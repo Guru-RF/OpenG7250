@@ -134,12 +134,25 @@ impl Client {
     /// The leased address is in conflict (0049): returns the DHCPDECLINE to send (address and
     /// server), drops the lease, and starts again after 10 s (RFC 2131 section 3.1 item 5: "a
     /// minimum of ten seconds before restarting the configuration process").
+    /// The first DISCOVER after it is the start of the configuration again, so the retries after
+    /// it follow the back-off from its first gap of 4 s (A1.11; 0083 point 3).
     pub fn decline(&mut self, now: u64) -> Option<(Ip, Ip)> {
         let (cfg, server, _, _) = self.lease.take()?;
         self.retry_at = None;
         self.xid = self.xid.wrapping_add(1);
-        self.state = State::Init { attempt: 1, next_ms: now + DECLINE_WAIT_MS };
+        self.state = State::Init { attempt: 0, next_ms: now + DECLINE_WAIT_MS };
         Some((cfg.ip, server))
+    }
+
+    /// The DHCPDECLINE has left the chip at `sent_ms`: the first DISCOVER is due 10 s after it,
+    /// not after the conflict was seen (0083 point 1: "no earlier than 10 s after it"). The net
+    /// loop polls on every pass, also on the first one after the link-local probe, so the
+    /// DISCOVER leaves within 12 s of the DECLINE, or right after a probe that ends later
+    /// (0083 point 2).
+    pub fn decline_sent(&mut self, sent_ms: u64) {
+        if let State::Init { attempt: 0, next_ms } = self.state {
+            self.state = State::Init { attempt: 0, next_ms: next_ms.max(sent_ms + DECLINE_WAIT_MS) };
+        }
     }
 
     /// The lease in use, if any: configuration and server.

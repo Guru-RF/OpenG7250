@@ -1186,6 +1186,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mut mgmt: crate::mgmt_ini
                                 if let Some((ip, srv)) = d.decline(now) {
                                     p2.address_changed(&mut chip, now);
                                     send_decline(&mut chip, mac, xid, ip, srv).await;
+                                    // The 10 s count from the DECLINE on the wire (0083 point 1).
+                                    d.decline_sent(Instant::now().as_millis());
                                     println!("net: DHCPDECLINE for {} sent; link-local, DHCP again in 10 s", ip_str(ip).as_str());
                                 }
                             }

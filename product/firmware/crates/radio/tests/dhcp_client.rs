@@ -239,6 +239,41 @@ fn a_conflict_on_the_leased_address_declines_and_starts_again_after_10_s_0049() 
     assert_eq!(c.decline(5), None);
 }
 
+#[test]
+fn dhcp_again_after_a_decline_t_a1_73_0083() {
+    // The conflict is seen at 1 000, the DECLINE leaves at 1 030 (address change, the send).
+    let mut c = bound(3600);
+    assert!(c.decline(1_000).is_some());
+    c.decline_sent(1_030);
+    // Point 1: no earlier than 10 s after the DECLINE, and at once then (well within 12 s).
+    assert_eq!(c.next_due(), 11_030);
+    assert_eq!(c.poll(11_029), Action::None);
+    assert_eq!(c.poll(11_030), Action::Send { to: [255; 4], msg: Msg::Discover });
+    // Point 3: no answer, then the back-off of A1.11 from 4 s: 4, 8, 16 s after each wait.
+    let mut sends = vec![11_030];
+    let mut t = 11_031;
+    while sends.len() < 4 {
+        if let Action::Send { msg: Msg::Discover, .. } = c.poll(t) {
+            sends.push(t);
+        }
+        t += 1;
+    }
+    assert_eq!(sends[1] - sends[0], WAIT_MS + 4_000);
+    assert_eq!(sends[2] - sends[1], WAIT_MS + 8_000);
+    assert_eq!(sends[3] - sends[2], WAIT_MS + 16_000);
+    // Point 2: a probe that ends late (rate limit after 10 conflicts): the net loop's first
+    // poll after it sends the DISCOVER.
+    let mut c = bound(3600);
+    assert!(c.decline(1_000).is_some());
+    c.decline_sent(1_030);
+    assert!(matches!(c.poll(61_500), Action::Send { msg: Msg::Discover, .. }));
+    // A decline_sent that comes before the 10 s of decline() moves nothing earlier.
+    let mut c = bound(3600);
+    assert!(c.decline(1_000).is_some());
+    c.decline_sent(900);
+    assert_eq!(c.next_due(), 11_000);
+}
+
 /// The actions of a client polled every millisecond, and of the same client polled only at its
 /// `next_due` (the net loop's idle sleep): the same actions at the same times.
 fn run_both(mut fine: Client, end_ms: u64, start: u64) {
