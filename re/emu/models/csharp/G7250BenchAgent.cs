@@ -1492,6 +1492,14 @@ namespace Antmicro.Renode.Peripherals.SPI
                         if(w.Length >= 2 && w[1] != "?") pr.SetValue(ch, int.Parse(w[1], CultureInfo.InvariantCulture));
                         return "ok " + pr.GetValue(ch) + " " + ch.GetType().GetProperty("SilentNow").GetValue(ch);
                     }
+                    case "macrawfail":     // macraw.fail: "macrawfail 0|1|?"
+                    {
+                        IPeripheral ch;
+                        if(!machine.TryGetByName("sysbus.spi6.ch394", out ch)) return "err no CH394";
+                        var pr = ch.GetType().GetProperty("MacrawFail");
+                        if(w.Length >= 2 && w[1] != "?") pr.SetValue(ch, w[1] == "1");
+                        return "ok " + ((bool)pr.GetValue(ch) ? "1" : "0");
+                    }
                     case "wdt": return WatchdogReset();
                     case "resets": return "resets " + resetCount;
                     case "keylog": return KeyLogCommand(w);

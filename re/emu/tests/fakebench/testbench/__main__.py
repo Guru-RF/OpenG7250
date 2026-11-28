@@ -17,6 +17,7 @@ of the runner itself against firmware-tests/bench/net_test.c:
   T-EMU-12  power.cut: the core stops at at_us, the image boots again from the kept flash
   T-EMU-36  an address move: radio.former, delivery on the current map, the chip's drop for the old address
   T-EMU-37  MACRAW socket 0: the frames the image sends in eth.log (format v1.6), UDP beside it
+  T-EMU-41  macraw.fail (format v1.6 item 4): every OPEN of socket 0 in MACRAW fails, across a power cycle
   T-EMU-39  power.cut, flash.fault and cpu.fault {clear: true}: nothing armed from an earlier test
   T-EMU-38  arp.peer and ip.conflict (format v1.6): answers, announce, defend, CONFLICT, the MAC filter
 """
@@ -1592,10 +1593,10 @@ def run_test(tid, ep):
                       "echo %s, drops %s, taken %d" % (old, json.dumps(drops)[:200], len(took))),
                 check("a second move (%s to %s): radio.former.ip is the address just before it" % (ip1, ip2),
                       m2 is not None and (e2.get("radio") or {}).get("ip") == ip2 and f2.get("ip") == ip1, "%s %s" % (m2 is not None, f2.get("ip")))]
-    if tid in ("T-EMU-37", "T-EMU-38"):
+    if tid in ("T-EMU-37", "T-EMU-38", "T-EMU-41"):
         h = ep["hosts"][0]
         sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sk.bind((h["bind"], h["ports"][0] + (22 if tid == "T-EMU-37" else 23)))
+        sk.bind((h["bind"], h["ports"][0] + {"T-EMU-37": 22, "T-EMU-38": 23, "T-EMU-41": 25}[tid]))
 
         def ask(payload, wait=20.0, again=True):
             sk.setblocking(False)
@@ -1690,6 +1691,36 @@ def run_test(tid, ep):
                 check("eth.log across a power cycle: started before it, read after it, the probe of each boot with its boot number (one apart), none dropped",
                       st2.get("ok") and pc.get("ok") and again == b"echo37-cycle" and len(pr2) == 2 and isinstance(b2[0], int) and b2[1] == b2[0] + 1
                       and dr2 == 0 and j2[:2] == (0x22, 0x00), "%s %s %s boots %s dropped %s" % (pc.get("ok"), again, len(pr2), b2, dr2))]
+    if tid == "T-EMU-41":
+        # macraw.fail (format v1.6 item 4, T-A1-76): held until {on: false}, kept across a power cycle;
+        # every OPEN of socket 0 in MACRAW fails (Sn_SR stays 0x00), three tries in a row and again in the
+        # next boot; UDP on socket 1 beside it; off: the OPEN succeeds again; FJ at the end, as in T-EMU-37
+        offered = "macraw.fail" in ep.get("fixtures", [])
+        on = ctl.op("macraw.fail", on=True)
+        undo_push("macraw.fail off", lambda: ctl.op("macraw.fail", on=False))
+        undo_push("FJ: socket 0 UDP 1024 again, socket 1 closed", lambda: ask(b"FJ"))
+        tries = [words(ask(b"FO\x00"))[:2] for _ in range(3)]
+        got = ask(b"echo41")
+        pc = ctl.op("power.cycle")
+        again = ask(b"echo41-cycle")
+        after = [words(ask(b"FO\x00"))[:2] for _ in range(2)]
+        off = ctl.op("macraw.fail", on=False)
+        opened = words(ask(b"FO\x00"))[:2]
+        j = words(ask(b"FJ"))[:2]
+        back = ask(b"echo41-back")
+        bad = [ctl.op("macraw.fail", on=1), ctl.op("macraw.fail"), ctl.op("macraw.fail", on=True, boots=1)]
+        UNDO[:] = [u for u in UNDO if u[1] not in ("macraw.fail off", "FJ: socket 0 UDP 1024 again, socket 1 closed")]
+        return [check("macraw.fail offered", offered, str(ep.get("fixtures"))[:200]),
+                check("on: ok, was off", on.get("ok") and on.get("value") == {"on": True, "was": False}, str(on)),
+                check("three OPENs of socket 0 in MACRAW in a row: each fails (Sn_SR 0x00), socket 1 UDP (0x22)",
+                      tries == [(0x00, 0x22)] * 3, str(tries)),
+                check("UDP goes on beside it (echo on 1024, socket 1)", got == b"echo41", str(got)),
+                check("kept across a power cycle: after it two OPENs fail too", pc.get("ok") and again == b"echo41-cycle" and after == [(0x00, 0x22)] * 2,
+                      "%s %s %s" % (pc.get("ok"), again, after)),
+                check("off: ok, was on; the OPEN succeeds again (Sn_SR 0x42)", off.get("ok") and off.get("value") == {"on": False, "was": True} and opened == (0x42, 0x22),
+                      "%s %s" % (off, opened)),
+                check("FJ: socket 0 UDP again (0x22), socket 1 closed; echo on 1024", j == (0x22, 0x00) and back == b"echo41-back", "%s %s" % (j, back)),
+                check("refused: on not a boolean, on missing, another argument", all(b.get("ok") is False for b in bad), str(bad))]
     if tid == "T-EMU-39":
         # no fault armed from an earlier test (m1_smoke [15]: after T-EMU-23 raised with an erase fault
         # armed); then the three clears: power.cut, flash.fault and cpu.fault {clear: true}

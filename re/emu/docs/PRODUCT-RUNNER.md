@@ -218,6 +218,14 @@ or `power.cut` starts a new emulator):
   auto (CONFLICT on arrival), raise, BCASTB dropping a peer's broadcast, clear, the
   refusals, and FJ at the end. Also by arp_peer_check (step [2l], no emulator), which
   covers the peers' answers in the bridge and type 12.
+- `macraw.fail {on: true|false}` (format v1.6 item 4, offered since 2026-11-28, for T-A1-76): while
+  on, every OPEN of socket 0 in MACRAW fails, on every try: Sn_SR stays SOCK_CLOSED (0x00), an
+  emulator choice (the format says only "fails to open"). Held until `{on: false}`, kept across
+  power cycles (in the new emulator's start-up script, as `ch394.silent`) and across the image's
+  own resets; gone with the test's emulator, so the next test starts without it. Answer
+  `{on, was}`; `on` must be a boolean and alone. Each call is in fixture-log.jsonl. Checked by
+  T-EMU-41 (runner-selfcheck.json, step [7]): three failing OPENs in a row, UDP on socket 1 beside
+  them, two more after a power cycle, the OPEN succeeding after off, the refusals, FJ at the end.
 
 - `net.log {action: start|read|stop, from?}`: every UDP datagram at the radio in
   emulated time, kept by the CH394 model: `to_radio` when the datagram is placed
@@ -388,8 +396,8 @@ What each does in the model: docs/FLASH-model.md "Format v1.8".
 - `flash.log` runs from power-on; `start` moves the read origin, entries of every boot
   carry `boot`; the server pulls the layer's log at reads and before a power cycle.
 - What a new emulator must keep (power cycle): the flash dump, the ECC words (and the
-  torn word of a cut), the `flash.timing` erase duration and the rest of `ch394.silent`
-  go into its start-up script.
+  torn word of a cut), the `flash.timing` erase duration, the rest of `ch394.silent` and
+  `macraw.fail` when on go into its start-up script.
 - `ch394.silent {boots}`: for the next `boots` MCU boots (a reset of any kind) the CH394
   gives no answer: MISO reads 0xFF (HYPOTHESIS: the level of an absent chip is not in the
   HIS), writes and arriving datagrams are ignored.

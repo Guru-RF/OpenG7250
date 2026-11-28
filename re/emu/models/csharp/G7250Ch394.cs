@@ -239,6 +239,10 @@ namespace Antmicro.Renode.Peripherals.SPI
         public int SilentBoots { get; set; }
         public bool SilentNow { get; set; }
 
+        // macraw.fail (format v1.6 item 4, 2026-11-28): every OPEN of socket 0 in MACRAW fails (Sn_SR stays
+        // SOCK_CLOSED 0x00), on every try, until cleared; the runner carries it over power cycles
+        public bool MacrawFail { get; set; }
+
         // an MCU reset of any kind (from the bench agent): the next boot is silent or not
         public void McuBoot()
         {
@@ -402,6 +406,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     P16(r, 0x22, 0); P16(r, 0x24, 0); P16(r, 0x28, 0); P16(r, 0x2A, 0);
                     LogSocket("open", n, r);
                     if(proto == 0x02) r[0x03] = 0x22;                      // SOCK_UDP
+                    else if(proto == 0x04 && n == 0 && MacrawFail) r[0x03] = 0x00;   // macraw.fail: the OPEN fails
                     else if(proto == 0x04 && n == 0) r[0x03] = 0x42;       // SOCK_MACRAW, socket 0 only (HYPOTHESIS: W5500)
                     else
                     {

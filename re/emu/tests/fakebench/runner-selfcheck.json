@@ -314,6 +314,20 @@
    "timeout_s": 240
   },
   {
+   "id": "T-EMU-41",
+   "title": "macraw.fail (format v1.6 item 4): on, every OPEN of socket 0 in MACRAW fails (Sn_SR 0x00), three in a row, UDP on socket 1 beside it; kept across a power cycle; off, the OPEN succeeds again; the refusals; FJ at the end",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "macraw.fail",
+    "power.cycle"
+   ],
+   "timeout_s": 240
+  },
+  {
    "id": "T-EMU-38",
    "title": "arp.peer and ip.conflict (format v1.6): a probe answered or not, announce with count, defend, ip.conflict auto and raise (IR bit 7), BCASTB and MFEN on MACRAW socket 0, clear, the refusals; FJ at the end",
    "reqs": [

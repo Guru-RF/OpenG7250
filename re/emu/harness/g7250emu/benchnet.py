@@ -737,6 +737,8 @@ class FixtureServer:
                "gpio.force", "dac.force", "time.advance", "console.log",
                # format v1.8 with the flash controller model (docs/FLASH-model.md)
                "flash.log", "flash.timing", "flash.fault", "flash.ecc", "slot.corrupt", "ch394.silent",
+               # format v1.6 item 4: socket 0 fails to open in MACRAW (T-A1-76)
+               "macraw.fail",
                # format v1.9
                "flash.dump", "flash.fill", "reset.flags",
                # 0075, way (a): an undefined instruction at a chosen emulated time (name and shape proposed, not yet agreed)
@@ -794,6 +796,7 @@ class FixtureServer:
         self.ecc = {}                         # word address -> "double"|"single", kept like the flash
         self.corrupt = {}                     # slot -> (address, xor)
         self.silent_left = 0                  # ch394.silent boots still to come at a power cycle
+        self.macraw_fail = False              # macraw.fail on: kept across power cycles, gone with the test's emulator
         self.ctrl_state = "absent"
         self.trace_pins = []
         self.stop = False
@@ -847,7 +850,7 @@ class FixtureServer:
         return out
 
     def record(self, op, args, rep):
-        """flash.ecc, flash.fill, log.corrupt, cpu.fault, ip.conflict (raise: t_us and already_set) and
+        """flash.ecc, flash.fill, log.corrupt, cpu.fault, ip.conflict (raise: t_us and already_set), macraw.fail and
         power.cut calls and their answers
         (fixture-log.jsonl). A power.cut entry gets its outcome later: fired, the boot it fired in
         and the flash.log entry it ended (cut_outcome)."""
@@ -862,7 +865,7 @@ class FixtureServer:
             v["answer"] = rep
             self.fx_records.append(v)
             return
-        if op in ("flash.ecc", "flash.fill", "log.corrupt", "cpu.fault", "ip.conflict"):
+        if op in ("flash.ecc", "flash.fill", "log.corrupt", "cpu.fault", "ip.conflict", "macraw.fail"):
             v = {"op": op, "boot": self.boot_no, "t_wall": time.time(), "args": args, "answer": rep}
             if op == "flash.fill":
                 v["after"] = self.fill_after         # number of flash.log entries before it
@@ -1029,6 +1032,8 @@ class FixtureServer:
                 out.append("sysbus.flashtiming CutAfterWords %d" % a["after_flash_words"])
             rec["armed_boot"] = self.boot_no + 1
             self.cut_rec = rec
+        if self.macraw_fail:
+            out.append("sysbus.spi6.ch394 MacrawFail true")
         if self.silent_left > 0:
             out.append("sysbus.spi6.ch394 SilentNow true")
             out.append("sysbus.spi6.ch394 SilentBoots %d" % (self.silent_left - 1))
@@ -1579,6 +1584,17 @@ class FixtureServer:
             if fm == 1:
                 v["faultmask"] = 1
             return {"ok": True, "value": v}
+        if op == "macraw.fail":
+            # held until {on: false}, kept across power cycles (boot_lines), gone with the test's emulator;
+            # every OPEN of socket 0 in MACRAW fails while on (Sn_SR stays 0x00)
+            on = args.get("on")
+            if not isinstance(on, bool) or len(args) != 1:
+                return {"ok": False, "error": "on must be true or false, and alone"}
+            r = agent.ask("macrawfail %d" % on) if agent else None
+            if not r or not r.startswith("ok "):
+                return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+            was, self.macraw_fail = self.macraw_fail, on
+            return {"ok": True, "value": {"on": on, "was": was}}
         if op == "ch394.silent":
             n = args.get("boots", 1)
             if not isinstance(n, int) or n < 0:
