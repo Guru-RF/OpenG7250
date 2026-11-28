@@ -757,6 +757,10 @@ def trial_confirms(ctx, u: Updater, a, counted: bool):
         if up is not None and up < TRIAL_JUDGED_BELOW_S:
             ctx.check(f"{up:.1f} s with the network up: still a trial (tag 10 = 1)", t.get(10) == b"\x01",
                       f"tag 10 {t.get(10)!r}; {seen}")
+        elif up is None:  # hw.observe gave no stamp after the advance: the check cannot be placed in time
+            ctx.part(f"'still a trial before 10 s with the network up' not judged: hw.observe gave no time after the "
+                     f"advance; 7251 OPEN at {open_us / 1e6:.3f} s (sock.log)")
+            ctx.no_pass = True
         else:
             ctx.notes.append(f"'still a trial before 10 s with the network up' not judged: {up} s; {seen}")
         now = observe_us(ctx)

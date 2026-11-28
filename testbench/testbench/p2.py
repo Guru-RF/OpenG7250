@@ -298,7 +298,12 @@ REACH_S = 20.0
 
 def reread_endpoint(ctx):
     """net.endpoint (v1.4): the endpoint as it is now (hosts[] follow the radio to a new subnet)."""
-    ep = ctx.fixture("net.endpoint")
+    from .core import Skip
+    try:
+        ep = ctx.fixture("net.endpoint")
+    except Skip as e:
+        ctx.notes.append(f"net.endpoint answered {e}: the endpoint not read again (the test is skipped on it)")
+        raise
     old = dict(ctx.endpoint)
     ctx.endpoint.clear()
     ctx.endpoint.update(ep)

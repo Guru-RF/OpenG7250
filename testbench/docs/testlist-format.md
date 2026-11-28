@@ -237,6 +237,14 @@ reason. The coordinator turns each such reason into a HIS question.
 `"emulator not ready"`. The bench retries such a request every 0.2 s for up to 60 s; after
 that the test is an `error` (a runner fault, not a verdict).
 
+**(v1.11, proposed)** An `ok: false` answer may carry `carried_out`: `false` (the op was not
+carried out) or `"unknown"` (no reply to the agent's request: it may have been). The bench
+retries a "not ready" answer only with `carried_out: false`, or with no `carried_out` field
+(runners before v1.11, noted in the result). An answer with `carried_out: "unknown"` is never
+retried: the test is an `error` with the runner's text. Every call that needed a retry is
+noted in the test's `reason` (op, retries, wall time), and the result's `fixture_retries`
+counts them.
+
 `hw.observe` snapshot. Keys and values are taken from the HIS 85 safe-state table only (latching
 per HIS 85, emulator answer c):
 
@@ -451,7 +459,8 @@ a real input.
 | `not_run` | listed but never started (runner aborted) |
 
 **(v1.1)** `duration_s` is emulated time and `wall_s` wall-clock time. `artifacts` (optional)
-names files relative to the run directory.
+names files relative to the run directory. **(v1.11, proposed)** `fixture_retries`: the number
+of "not ready" answers the bench retried in this test (0 for none).
 
 Runner exit code: 0 if there is no `fail` and no `error`, 1 if there is a `fail`, 2 if there is an `error`.
 

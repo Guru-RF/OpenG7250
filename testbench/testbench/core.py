@@ -76,10 +76,22 @@ class Ctx:
     notes: list = field(default_factory=list)
     parts: list = field(default_factory=list)  # parts of the claim that did not run
     no_pass: bool = False  # a part that did not run leaves no pass here, whatever the test's `whole`
-    trace_file: str | None = None  # v1.3: the live trace file of this test, from hw.trace start
     trace_pins: list | None = None  # extra pins a test watches (hw.trace start {pins})
     trace_since: str = "start"  # from when pin levels are judged: "start" or "boot" (+20 us)
     trace_start_t_us: int | None = None  # emulated time of the trace start, if the runner gives it
+
+    fixture_retries: int = 0  # "not ready" answers retried in this test (result.json fixture_retries)
+
+    @property
+    def trace_file(self) -> str | None:
+        """v1.3: the live trace file of this test, from hw.trace start. Reading it marks the test as one that uses
+        the trace, so a trace start or stop that failed is a part of it (run_one)."""
+        self.__dict__["_trace_used"] = True
+        return self.__dict__.get("_trace_path")
+
+    @trace_file.setter
+    def trace_file(self, v: str | None):
+        self.__dict__["_trace_path"] = v
 
     @property
     def net(self):
@@ -149,8 +161,12 @@ class Ctx:
         addr = self.endpoint["control"]["address"]
         host, port = addr.rsplit(":", 1)
         # emulated time can run slower than wall time: allow 30 s per fixture call. During a
-        # power cycle the runner answers "emulator not ready" at once (v1.4): retry for 60 s.
-        deadline = time.monotonic() + NOT_READY_RETRY_S
+        # power cycle the runner answers "emulator not ready" at once (v1.4): retried for 60 s,
+        # only where the op was not carried out (carried_out false, or no such field before v1.11);
+        # carried_out "unknown" is a runner error, never retried. Each retried call is noted.
+        w_first = time.monotonic()
+        deadline = w_first + NOT_READY_RETRY_S
+        retries = 0
         while True:
             t_call = time.monotonic()
             try:
@@ -161,11 +177,26 @@ class Ctx:
             except (OSError, ValueError) as e:  # socket.timeout is an OSError
                 raise RunnerFault(f"runner: fixture {op}: {type(e).__name__}: {e} (after {time.monotonic() - t_call:.1f} s "
                                   f"wall, bench timeout {_timeout:.0f} s)") from None
-            if rep.get("ok") or "not ready" not in str(rep.get("error", "")):
+            if not rep.get("ok") and rep.get("carried_out") == "unknown":
+                # the op may have been carried out (a request with no reply): a retry could do it twice
+                self.fixture_retries += retries
+                raise RunnerFault(f"runner: fixture {op}: {rep.get('error')!r} (carried_out unknown: not retried)")
+            if rep.get("ok") or "not ready" not in str(rep.get("error", "")) or rep.get("carried_out", False) is not False:
                 break
+            if retries == 0:
+                first_err, first_rep = rep.get("error"), rep
             if time.monotonic() >= deadline:
-                raise RunnerFault(f"runner: fixture {op}: still {rep.get('error')!r} after {NOT_READY_RETRY_S} s")
+                self.fixture_retries += retries
+                raise RunnerFault(f"runner: fixture {op}: still {rep.get('error')!r} after {NOT_READY_RETRY_S} s "
+                                  f"({retries} retries)")
+            retries += 1
             time.sleep(NOT_READY_POLL_S)
+        if retries:
+            self.fixture_retries += retries
+            self.notes.append(f"runner: fixture {op} answered {first_err!r} and was retried {retries} times over "
+                              f"{time.monotonic() - w_first:.1f} s wall before its answer"
+                              + ("" if "carried_out" in first_rep else " (no carried_out field: the runner did not "
+                                 "say whether the op was carried out)"))
         if not rep.get("ok"):
             raise Skip(rep.get("error", f"fixture:{op}"))
         return rep.get("value")
@@ -182,17 +213,24 @@ class RadioClock:
         self.total, self.last, self.wall, self.misses = 0.0, None, time.monotonic(), 0
 
     def now(self) -> float:
-        t = None
+        t, err = None, None
         if self.emu:
             try:
                 t = (self.ctx.fixture("hw.observe") or {}).get("t_us")
-            except (Skip, RunnerFault):
+            except (Skip, RunnerFault) as e:
                 self.misses += 1
+                err = str(e)
         w = time.monotonic()
         if t is not None and self.last is not None:
             self.total += (t - self.last if t >= self.last else t) / 1e6
         else:
             self.total += w - self.wall
+            if self.emu and (t is None or self.misses):  # a step counted in wall time for want of hw.observe
+                miss = self.ctx.__dict__.setdefault("_clock_misses", dict(n=0, wall_s=0.0, steps=0, first=None))
+                miss["n"] += t is None
+                miss["steps"] += 1
+                miss["wall_s"] += w - self.wall
+                miss["first"] = miss["first"] or err
         self.last, self.wall = t, w
         return self.total
 
@@ -236,6 +274,7 @@ def run_one(tid: str, ctx: Ctx) -> dict:
     ctx.trace_pins = getattr(fn, "trace_pins", None)
     ctx.trace_since = getattr(fn, "trace_since", "start")
     flash = False
+    lost: list[tuple[str, str]] = []  # (what, why): a fixture error that left a check of this test not run
 
     def flash_rules():
         if not flash:
@@ -272,14 +311,18 @@ def run_one(tid: str, ctx: Ctx) -> dict:
                 rep = ctx.fixture("hw.trace", action="start", **({"pins": ctx.trace_pins} if ctx.trace_pins else {}))
                 ctx.trace_file = (rep or {}).get("file") if isinstance(rep, dict) else None
                 ctx.trace_start_t_us = (rep or {}).get("t_us") if isinstance(rep, dict) else None
-            except Skip:
-                pass
+            except Skip as e:
+                lost.append(("trace_start", f"hw.trace start answered {e}: no trace for this test, so its trace checks "
+                                            "(safe state since the start, boot, link and force events) did not run"))
         flash = "flash.log" in ctx.endpoint.get("fixtures", []) and not getattr(fn, "flash_log_own", False)
         if flash:  # v1.8: run-wide flash rules from the start of each test
             try:
                 ctx.fixture("flash.log", action="start")
-            except Skip:
+            except Skip as e:
                 flash = False
+                lost.append(("flash_log", f"flash.log start answered {e}: the run-wide flash rules of this test did "
+                                          "not run"))
+        ctx.__dict__.pop("_trace_used", None)  # from here: whether the test itself reads the trace
         fn(ctx)
         own = len(ctx.checks)  # the run-wide flash rules alone are no verdict on the test's claim
         flash_rules()
@@ -305,19 +348,36 @@ def run_one(tid: str, ctx: Ctx) -> dict:
         res.update(status="blocked", reason=str(e))
     except Exception as e:  # noqa: BLE001 - a broken test is an error result
         res.update(status="error", reason=f"{type(e).__name__}: {e}")
-    if ctx.trace_file:
+    used = ctx.__dict__.get("_trace_used", False)
+    if ctx.__dict__.get("_trace_path"):
         try:  # v1.3: dropped events make the trace checks incomplete
             rep = ctx.fixture("hw.trace", action="stop") or {}
             if rep.get("dropped"):
                 ctx.checks.append({"name": "hw.trace: no events dropped", "ok": False, "detail": str(rep)})
                 if res.get("status") == "pass":
                     res["status"] = "fail"
-        except Skip:
-            pass
+        except Skip as e:
+            lost.append(("trace_stop", f"hw.trace stop answered {e}: 'hw.trace: no events dropped' not checked, so "
+                                       "the trace this test read may be incomplete"))
         except RunnerFault as e:
             ctx.notes.append(f"{e} (at the end of the test)")
             if res.get("status") == "pass":
                 res["status"] = "error"
+    for what, why in lost:
+        # the verdict relies on it: the flash rules always; the trace where the test read it
+        if what == "flash_log" or used:
+            ctx.part(why)
+            ctx.no_pass = True
+            if res.get("status") == "pass":
+                res.update(status="skip", reason=f"part not run: {why}")
+        else:
+            ctx.notes.append(f"{why} (this test reads no trace: its verdict does not rely on it)")
+    miss = ctx.__dict__.get("_clock_misses")
+    if miss:
+        ctx.notes.append(f"radio clock: hw.observe gave no time {miss['n']} times ({miss['first'] or 'no t_us'}); "
+                         f"{miss['steps']} steps, {miss['wall_s']:.1f} s in all, counted in wall time instead of "
+                         "emulated time")
+    res["fixture_retries"] = ctx.fixture_retries
     if ctx.notes:
         res["reason"] = "; ".join(filter(None, [res.get("reason", ""), *ctx.notes]))
     res["duration_s"] = round(time.monotonic() - t0, 3)
