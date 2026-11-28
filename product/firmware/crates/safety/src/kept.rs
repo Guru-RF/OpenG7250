@@ -65,6 +65,27 @@ pub fn unexpected_stop(flags: Flags, word: Option<u32>, last: Option<(u32, &[u8]
     !matches!((word, last), (Some(w), Some((seq, text))) if w == seq && is_reason_line(text))
 }
 
+/// The console line after `start: unexpected stop`: the last entry kept, the one that made the
+/// start an unexpected stop (a `restart: processor fault <kind>` or `restart: stop <code>` line,
+/// another line, or none), so the console shows the cause (A3.6 "Evidence at the next start").
+/// Only on the console: the entry is in the ring already. The entry is (sequence number, uptime
+/// in ms, text), `None` with the log lost or empty; a byte outside printable ASCII shows as `?`.
+pub struct LastKept<'a>(pub Option<(u32, u32, &'a [u8])>);
+
+impl core::fmt::Display for LastKept<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        use core::fmt::Write as _;
+        let Some((seq, up, text)) = self.0 else {
+            return f.write_str("start: last entry kept: none (log lost or empty)");
+        };
+        write!(f, "start: last entry kept: #{seq} at {up} ms: ")?;
+        for &b in text {
+            f.write_char(if (0x20..0x7F).contains(&b) { b as char } else { '?' })?;
+        }
+        Ok(())
+    }
+}
+
 const HANDOVER_MAGIC: u32 = 0x4737_4842; // "G7HB"
 
 /// What the boot stage's TX path check found (A3.6b; 0066 addendum), and the reset flags of this
@@ -245,6 +266,16 @@ mod tests {
         for t in ["restart: processor fault hard", "restart: stop panic", "start after software: log kept", "start: unexpected stop", "restart: restart2", "restart: update-activated slot ", "", "restart:"] {
             assert!(!is_reason_line(t.as_bytes()), "{t}");
         }
+    }
+
+    #[test]
+    fn an_unexpected_stop_shows_the_last_entry_kept_on_the_console() {
+        let show = |e: Option<(u32, u32, &[u8])>| std::format!("{}", LastKept(e));
+        assert_eq!(show(Some((41, 132, b"restart: processor fault bus"))), "start: last entry kept: #41 at 132 ms: restart: processor fault bus");
+        assert_eq!(show(Some((7, 0, b"restart: stop panic"))), "start: last entry kept: #7 at 0 ms: restart: stop panic");
+        assert_eq!(show(Some((3, 5, b"net: a\x00b\xffc\n"))), "start: last entry kept: #3 at 5 ms: net: a?b?c?");
+        assert_eq!(show(Some((3, 5, b""))), "start: last entry kept: #3 at 5 ms: ");
+        assert_eq!(show(None), "start: last entry kept: none (log lost or empty)");
     }
 
     #[test]

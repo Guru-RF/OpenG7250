@@ -94,6 +94,8 @@ fn main() -> ! {
     note(format_args!("start after {}: log {}", flags.cause().name(), if kept { "kept" } else { "lost" }));
     if unexpected {
         note(format_args!("start: unexpected stop"));
+        // Its cause on the console too: the last entry kept (only there: it is in the ring).
+        println!("{}", g7250_safety::kept::LastKept(last.as_ref().filter(|_| kept).map(|(s, e)| (*s, e.uptime_ms, e.text()))));
     }
 
     if !safe::holds() {
