@@ -43,6 +43,9 @@ python3 board/check-faultmask.py "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$
 echo "== RAM kept over a reset: one address in every image (0068, A3.5)"
 python3 board/check-kept-ram.py "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
 
+echo "== the stack holds the deepest call chain (a task's future is built on the stack at its spawn)"
+python3 board/check-stack.py "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
+
 echo "== every fault vector to the handler of A3.6 \"Unexpected stop of the firmware\" (0075)"
 python3 board/check-fault-vectors.py "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
 

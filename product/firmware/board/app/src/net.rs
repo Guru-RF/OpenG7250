@@ -623,7 +623,7 @@ fn print_cfg(c: &NetConfig, s: Source) {
 }
 
 #[embassy_executor::task]
-pub async fn run(pins: NetPins<'static>, id: Identity, mut mgmt: crate::mgmt_init::MgmtInit, tx: g7250_safety::tx::TxCore, log: g7250_safety::logring::Ring<g7250_board::logmem::Mem>) {
+pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate::mgmt_init::MgmtInit, tx: g7250_safety::tx::TxCore, log: g7250_safety::logring::Ring<g7250_board::logmem::Mem>) {
     let (mut chip, mut int) = match bring_up(pins).await {
         Ok(c) => c,
         Err(e) => {
@@ -653,7 +653,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mut mgmt: crate::mgmt_ini
     // items before a SET_CONFIG change, for the fall-back of A1.6 C-4 (0049).
     // The start brings up the stored C-1 items (A1.6: the configuration survives a restart), the
     // factory configuration only when the store has none or they are not valid; logged below.
-    let (start_cfg, start_note) = crate::mgmt_init::network_at_start(&mgmt);
+    let (start_cfg, start_note) = crate::mgmt_init::network_at_start(mgmt);
     println!("net: {}", start_note);
     let mut configured = start_cfg;
     let mut prev_cfg: Option<NetConfig> = None;
@@ -678,7 +678,11 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mut mgmt: crate::mgmt_ini
         // DDC0: set by set_rx_cal below (the bus gate and P-RX-2 of the calibration set).
         rx_rates: None,
     });
-    let mut p2 = crate::p2::P2::new(tx, g7250_radio::regmap::RegMap::new(rec));
+    // The large state in statics, not in this task's future: the executor builds the future on
+    // the stack at the spawn (once.rs; board/check-stack.py).
+    static P2: crate::once::Once<crate::p2::P2> = crate::once::Once::new();
+    static SERVER: crate::once::Once<Server<g7250_board::logmem::Mem>> = crate::once::Once::new();
+    let p2 = P2.init(crate::p2::P2::new(tx, g7250_radio::regmap::RegMap::new(rec)));
     p2.set_rx_cal(g7250_radio::calset::rx_cal_of_set(mgmt.calibration.get(32..).unwrap_or(&[])));
     p2.set_link(link);
     // TRIP_COUNT kept over a reset without power loss (A3.5; persist.rs).
@@ -691,7 +695,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mut mgmt: crate::mgmt_ini
         println!("net: FAULT cannot open the management port {} ({:?})", m::PORT, e);
         return;
     }
-    let mut server = Server::with_log(log);
+    let server = SERVER.init(Server::with_log(log));
     server.network_up(Instant::now().as_millis());
     mgmt.identify.mac = mac;
     // The first TX path check, from the boot stage's start (A3.6b; 0066 addendum: <= 100 ms).
@@ -761,26 +765,26 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mut mgmt: crate::mgmt_ini
         let pass_start = Instant::now();
         // Console bytes into the USART FIFO (never waits): the loop may not yield for a while.
         g7250_board::console::pump();
-        read_hp(&mut chip, &mut p2, &mut rx, &mut hp_rx, &mut steps);
+        read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
         // Session watchdog and status first, on every pass, so that no branch below can delay
         // the standby beyond B5.6's 1100 ms (T-B5-10).
-        flash_failures(&mut server);
+        flash_failures(server);
         p2.sync_faults(&mut chip, Instant::now().as_millis());
         let t = Instant::now();
         p2.tick(&mut chip, Instant::now().as_millis());
         step(&mut steps, 0, t);
-        read_hp(&mut chip, &mut p2, &mut rx, &mut hp_rx, &mut steps);
+        read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
         // DHCP after the power-on exchange (A1.11), also on every pass: no traffic on the other
         // sockets can hold a borrow of socket 7 past its 2 s (0041).
         if let Some(c) = dhcpc.as_mut() {
             let t = Instant::now();
-            let relink_now = dhcp_step(&mut chip, c, &mut dhcp_borrowed, &mut cfg, &mut p2, &mut mrx, Instant::now().as_millis());
+            let relink_now = dhcp_step(&mut chip, c, &mut dhcp_borrowed, &mut cfg, p2, &mut mrx, Instant::now().as_millis());
             step(&mut steps, 1, t);
-            read_hp(&mut chip, &mut p2, &mut rx, &mut hp_rx, &mut steps);
+            read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
             if relink_now {
                 // Lease end or DHCPNAK: the link-local address is probed again (0049).
                 claim.restart(Instant::now().as_millis());
-                if !relink(&mut chip, &mut claim, &mut p2, &mut dhcpc, &mut cfg, &mut dhcp_borrowed).await {
+                if !relink(&mut chip, &mut claim, p2, &mut dhcpc, &mut cfg, &mut dhcp_borrowed).await {
                     return;
                 }
                 continue;
@@ -809,7 +813,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mut mgmt: crate::mgmt_ini
         if mgmt.update.stager.abandoned(Instant::now().as_millis()) {
             mgmt.update.stager.abort(Instant::now().as_millis());
             println!("net: update abandoned (10 min); restarting into the running image");
-            crate::safe_reset(&mut mgmt, g7250_radio::mgmt::Reason::UpdateAbandoned);
+            crate::safe_reset(mgmt, g7250_radio::mgmt::Reason::UpdateAbandoned);
         }
         match chip.udp_recv(SOCK_DISCOVERY, &mut rx) {
             // General packet on 1024: byte 4 = 0x00 (B11.4; Table B11-1).
@@ -818,7 +822,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mut mgmt: crate::mgmt_ini
                 let t = Instant::now();
                 p2.cnc(&mut chip, (d.src_ip, d.src_port), g7250_radio::session::CnC::General, &rx[..d.len], now);
                 step(&mut steps, 7, t);
-                read_hp(&mut chip, &mut p2, &mut rx, &mut hp_rx, &mut steps);
+                read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
             }
             Ok(Some(d)) => {
                 let now = Instant::now().as_millis();
@@ -866,7 +870,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mut mgmt: crate::mgmt_ini
                             // for SET_CONFIG; the address is applied all the same (B3.9: no
                             // preconditions; the reply has gone).
                             let before = mgmt.config.clone();
-                            prev_stored = match crate::mgmt_init::store_set_ip(&mut mgmt, &want) {
+                            prev_stored = match crate::mgmt_init::store_set_ip(mgmt, &want) {
                                 Ok(true) => Some(before),
                                 Ok(false) => None,
                                 Err(msg) => {
@@ -875,7 +879,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mut mgmt: crate::mgmt_ini
                                     None
                                 }
                             };
-                            flash_failures(&mut server);
+                            flash_failures(server);
                             close_all(&mut chip);
                             prev_cfg = Some(configured);
                             configured = want;
@@ -963,7 +967,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mut mgmt: crate::mgmt_ini
                 let t = Instant::now();
                 p2.tick(&mut chip, Instant::now().as_millis());
                 step(&mut steps, 0, t);
-                handled |= read_hp(&mut chip, &mut p2, &mut rx, &mut hp_rx, &mut steps);
+                handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
                 if handled {
                     busy_pass_max_us = busy_pass_max_us.max(pass_start.elapsed().as_micros());
                     continue;
@@ -1066,7 +1070,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mut mgmt: crate::mgmt_ini
                             p2.disarm_for_maintenance(&mut chip, Instant::now().as_millis());
                         }
                         let cal_write = matches!(e, g7250_radio::mgmt::Effect::SetCalibration(_) | g7250_radio::mgmt::Effect::ClearCalibration);
-                        let r = crate::mgmt_init::apply_stored(&mut mgmt, e);
+                        let r = crate::mgmt_init::apply_stored(mgmt, e);
                         if cal_write {
                             // From the next session on (A1.12 item 3): P-RX-2 of the stored set.
                             p2.set_rx_cal(g7250_radio::calset::rx_cal_of_set(mgmt.calibration.get(32..).unwrap_or(&[])));
@@ -1089,7 +1093,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mut mgmt: crate::mgmt_ini
                     if store_failed && reply.is_some() {
                         reply = server.fail_reply((d.src_ip, d.src_port), m::Status::VerificationFailed, &mut mtx);
                     }
-                    flash_failures(&mut server);
+                    flash_failures(server);
                     p2.sync_faults(&mut chip, Instant::now().as_millis());
                     if let Some(n) = reply {
                         let _ = chip.udp_send(SOCK_MGMT, d.src_ip, d.src_port, &mtx[..n]);
@@ -1155,7 +1159,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mut mgmt: crate::mgmt_ini
                                     _ => g7250_radio::mgmt::Reason::FactoryReset,
                                 };
                                 Timer::after_millis(20).await; // let the reply leave the CH394
-                                crate::safe_reset(&mut mgmt, reason);
+                                crate::safe_reset(mgmt, reason);
                             }
                             g7250_radio::mgmt::Effect::UpdateStarted => {
                                 // A1.8: the session ends, streams stop, arms get MAINTENANCE,
@@ -1166,7 +1170,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mut mgmt: crate::mgmt_ini
                         }
                     }
                     step(&mut steps, 8, t_mgmt);
-                    read_hp(&mut chip, &mut p2, &mut rx, &mut hp_rx, &mut steps);
+                    read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
                     continue;
                 }
                 if let Ok(irq) = chip.take_irq() {
@@ -1204,11 +1208,11 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mut mgmt: crate::mgmt_ini
                             // The arm is dropped above: the store write is no flash work while
                             // armed (B2.3; 0055).
                             if let Some(v) = prev_stored.take() {
-                                if let Err(msg) = crate::mgmt_init::restore_network(&mut mgmt, &v) {
+                                if let Err(msg) = crate::mgmt_init::restore_network(mgmt, &v) {
                                     println!("net: FAULT store write failed ({})", msg);
                                     server.log.push(now, format_args!("store write failed ({msg}); old values kept"));
                                 }
-                                flash_failures(&mut server);
+                                flash_failures(server);
                             }
                             prev_cfg = None;
                             configured = p;
@@ -1228,7 +1232,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mut mgmt: crate::mgmt_ini
                             prev_cfg = None;
                             claim.restart(now);
                         }
-                        if !relink(&mut chip, &mut claim, &mut p2, &mut dhcpc, &mut cfg, &mut dhcp_borrowed).await {
+                        if !relink(&mut chip, &mut claim, p2, &mut dhcpc, &mut cfg, &mut dhcp_borrowed).await {
                             return;
                         }
                         continue;

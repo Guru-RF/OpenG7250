@@ -14,6 +14,7 @@ mod net;
 mod p2;
 mod mgmt_init;
 mod nv;
+mod once;
 mod update;
 
 use embassy_executor::Spawner;
@@ -250,7 +251,9 @@ async fn main(spawner: Spawner) {
 
     let id = g7250_proto::discovery::Identity { mac: [0; 6], fw_major: FW_MAJOR, fw_minor: FW_MINOR, beta: FW_BETA, num_ddc: 1 };
     let pins = net::NetPins { spi: p.SPI6, sck: p.PG13, mosi: p.PG14, miso: p.PG12, cs: p.PG15, rst: p.PB5, rx_dma: p.BDMA_CH0, tx_dma: p.BDMA_CH1, int: p.PC13, int_exti: p.EXTI13 };
-    let mgmt = mgmt_init::MgmtInit::new(store, tx.arm_state_reg(), SLOT, flags.cause());
+    // In a static, not in the network task's future (once.rs; board/check-stack.py).
+    static MGMT: once::Once<mgmt_init::MgmtInit> = once::Once::new();
+    let mgmt = MGMT.init(mgmt_init::MgmtInit::new(store, tx.arm_state_reg(), SLOT, flags.cause()));
     // The log ring goes on where the boot stage left it.
     let log = g7250_board::logmem::open(handover.is_none()).0;
     spawner.spawn(net::run(pins, id, mgmt, tx, log).unwrap());

@@ -263,15 +263,7 @@ fn network_items(cfg: &[u8]) -> Option<g7250_proto::netcfg::NetConfig> {
 /// the log line that names it. The factory configuration only when the store holds no readable
 /// configuration record or its C-1 items are not valid.
 pub fn network_at_start(m: &MgmtInit) -> (g7250_proto::netcfg::NetConfig, &'static str) {
-    use g7250_proto::netcfg::{Mode, NetConfig};
-    if m.fell_back.0 {
-        return (NetConfig::FACTORY, "network at start: factory configuration (no stored configuration)");
-    }
-    match network_items(&m.config) {
-        Some(c) if c.mode == Mode::Static => (c, "network at start: stored configuration (static)"),
-        Some(c) => (c, "network at start: stored configuration (DHCP)"),
-        None => (NetConfig::FACTORY, "network at start: factory configuration (stored C-1 items not valid)"),
-    }
+    g7250_proto::netcfg::at_start((!m.fell_back.0).then_some(&m.config[..]))
 }
 
 /// The fall-back of A1.6 C-4 after an address conflict on a static address: the C-1 items of

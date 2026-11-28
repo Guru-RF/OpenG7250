@@ -148,6 +148,25 @@ pub fn from_items(mode: Option<u8>, ip: Option<Ip>, mask: Option<Ip>, gateway: O
     }
 }
 
+/// The C-1 configuration a start brings up (A1.6: the configuration survives a restart), and the
+/// line that names it. `record` is the stored configuration record, `None` when the store holds
+/// none that passed its check (an erased store, the state after a FACTORY_RESET's erase, or a
+/// record that fails its check). The factory configuration unless the record decodes and its C-1
+/// items are valid.
+pub fn at_start(record: Option<&[u8]>) -> (NetConfig, &'static str) {
+    let Some(r) = record else {
+        return (NetConfig::FACTORY, "network at start: factory configuration (no stored configuration)");
+    };
+    let Ok(c) = crate::mgmt::payload::Config::decode(r) else {
+        return (NetConfig::FACTORY, "network at start: factory configuration (stored configuration not readable)");
+    };
+    match from_items(c.address_mode, c.address, c.netmask, c.gateway) {
+        Some(c) if c.mode == Mode::Static => (c, "network at start: stored configuration (static)"),
+        Some(c) => (c, "network at start: stored configuration (DHCP)"),
+        None => (NetConfig::FACTORY, "network at start: factory configuration (stored C-1 items not valid)"),
+    }
+}
+
 /// What an address conflict on the address in use leads to (A1.6 C-4; A1.11 "Conflict on a
 /// DHCP or static address"; 0049 point 4). Each is an address change of A1.11a.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,6 +240,33 @@ mod tests {
         assert_eq!(from_items(Some(1), Some([192, 168, 1, 255]), Some(mask), None), None, "not a host");
         assert_eq!(from_items(Some(1), Some(ip), Some([255, 0, 255, 0]), None), None, "bad netmask");
         assert_eq!(from_items(Some(1), Some(ip), Some(mask), Some([10, 0, 0, 1])), None, "gateway outside the subnet");
+    }
+
+    #[test]
+    fn a_start_on_an_erased_store_or_a_bad_record_brings_up_the_factory_configuration() {
+        use crate::mgmt::payload::{Config, MAX_CONFIG};
+        let enc = |c: &Config| {
+            let mut b = [0u8; MAX_CONFIG];
+            let n = c.encode(&mut b).unwrap();
+            b[..n].to_vec()
+        };
+        // An erased store (a new radio, a FACTORY_RESET's erase), or a record that fails its
+        // check (the store returns none).
+        assert_eq!(at_start(None), (NetConfig::FACTORY, "network at start: factory configuration (no stored configuration)"));
+        // A record that does not decode: erased flash content, a cut TLV.
+        for r in [&[0xFF; 16][..], &[1, 0, 4, 192, 168][..]] {
+            assert_eq!(at_start(Some(r)), (NetConfig::FACTORY, "network at start: factory configuration (stored configuration not readable)"));
+        }
+        // An empty record, and the factory record: DHCP.
+        assert_eq!(at_start(Some(&[])).0, NetConfig::FACTORY);
+        assert_eq!(at_start(Some(&enc(&Config::factory()))), (NetConfig::FACTORY, "network at start: stored configuration (DHCP)"));
+        // C-1 items that are not valid.
+        let bad = Config { address_mode: Some(1), address: None, ..Config::factory() };
+        assert_eq!(at_start(Some(&enc(&bad))), (NetConfig::FACTORY, "network at start: factory configuration (stored C-1 items not valid)"));
+        // A valid static record.
+        let (ip, mask) = ([192, 168, 1, 20], [255, 255, 255, 0]);
+        let st = Config { address_mode: Some(1), address: Some(ip), netmask: Some(mask), gateway: None, ..Config::factory() };
+        assert_eq!(at_start(Some(&enc(&st))), (NetConfig { mode: Mode::Static, ip, mask, gateway: [0; 4] }, "network at start: stored configuration (static)"));
     }
 
     #[test]
