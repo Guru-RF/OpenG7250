@@ -650,6 +650,7 @@ def activate_new(ctx, s, seed: int, net_down: bool = False):
             return None
         ctx.__dict__["_activated_at"] = u.c.clock
         ctx.__dict__["_activated_t"] = u.c.clock.now()
+        ctx.__dict__["_activated_t_us"] = observe_us(ctx)  # raw emulated time: the clock of sock.log
     if silent:
         return run, other, ver, newver
     time.sleep(0.3)
@@ -685,15 +686,102 @@ def rollback_logged(ctx, u: Updater, slot: int):
     ctx.check(f"the rollback is logged: '{want}' after the start entry", bool(k) and want in texts[k[-1]:], f"{texts[-5:]}")
 
 
-TRIAL_JUDGED_BELOW_S = 9.5  # s of uptime: under the 10 s of network up (0044), with 0.5 s for the IDENTIFY
+TRIAL_JUDGED_BELOW_S = 9.5  # s: under the 10 s of network up (0044), with 0.5 s for the IDENTIFY
+CONFIRMED_AFTER_S = 11.0  # s of network up: "at least 10 s" (0044), with 1 s for the boot record write
 
 
 def trial_step(up: float | None) -> float | None:
     """'Still a trial': the seconds to advance before judging it (0 at once; up to 8 s where the radio was reached
-    early), or None where it cannot be judged (uptime unknown or not under TRIAL_JUDGED_BELOW_S)."""
+    early), or None where it cannot be judged (the time unknown or not under TRIAL_JUDGED_BELOW_S). `up`: the
+    seconds with the network up, or, without sock.log, the uptime (the network up at the start at the earliest)."""
     if up is None or up >= TRIAL_JUDGED_BELOW_S:
         return None
     return 8 - up if up < 7.5 else 0.0
+
+
+def observe_us(ctx) -> int | None:
+    """hw.observe t_us now (emulated time), or None where not offered."""
+    if "hw.observe" not in ctx.endpoint.get("fixtures", []) or "model" in ctx.endpoint:
+        return None
+    try:
+        return (ctx.fixture("hw.observe") or {}).get("t_us")
+    except (Skip, Blocked):
+        return None
+
+
+def network_up_us(sock: list[dict], after_us: int | None) -> int | None:
+    """The network up of the trial (0044: the management socket open), from sock.log (pure): the first OPEN of
+    port 7251 in the last boot at or after after_us (the UPDATE_ACTIVATE reply; a commanded reset is not a new
+    boot in sock.log). Later OPENs of 7251 are the ends of borrows (0041). None if there is none."""
+    if not sock or after_us is None:
+        return None
+    boot = max(e.get("boot", 0) for e in sock)
+    t = [e["t_us"] for e in sock if e.get("boot", 0) == boot and e.get("action") == "OPEN" and e.get("port") == 7251
+         and e["t_us"] >= after_us]
+    return min(t) if t else None
+
+
+def net_up_offered(ctx) -> bool:
+    fx = ctx.endpoint.get("fixtures", [])
+    return "sock.log" in fx and "hw.observe" in fx and "model" not in ctx.endpoint
+
+
+def trial_confirms(ctx, u: Updater, a, counted: bool):
+    """T-A1-68 / T-A1-09, the confirm case: 'still a trial' under 9.5 s with the network up, 'confirmed' after 11 s.
+    Counted from the trial's network up (`counted`: sock.log started before the activate, and hw.observe): the
+    first OPEN of 7251 after the UPDATE_ACTIVATE reply, against the hw.observe stamp right after each IDENTIFY
+    reply; without them from the start (the uptime, tag 16), the network up at the start at the earliest."""
+    if counted:
+        from .t_mgmt import sock_log_read
+        t = u.identify()
+        stamp = observe_us(ctx)
+        open_us = network_up_us(sock_log_read(ctx, judge=False), ctx.__dict__.get("_activated_t_us"))
+        if open_us is None or stamp is None:
+            ctx.part(f"'still a trial' and 'confirmed after 10 s', counted from the network up: no OPEN of 7251 in "
+                     f"sock.log after the UPDATE_ACTIVATE reply at {ctx.__dict__.get('_activated_t_us')} us (stamp {stamp})")
+            ctx.no_pass = True
+            ctx.notes.append("the trial's network up not found in sock.log: neither trial check is judged")
+            return
+        up = (stamp - open_us) / 1e6
+        step = trial_step(up)
+        if step:
+            advance(ctx, step)
+            t, stamp = u.identify(), observe_us(ctx)
+            up = (stamp - open_us) / 1e6 if stamp is not None else None
+        seen = f"7251 OPEN at {open_us / 1e6:.3f} s, hw.observe after the IDENTIFY reply at " \
+               f"{(stamp or 0) / 1e6:.3f} s (sock.log, hw.observe)"
+        if up is not None and up < TRIAL_JUDGED_BELOW_S:
+            ctx.check(f"{up:.1f} s with the network up: still a trial (tag 10 = 1)", t.get(10) == b"\x01",
+                      f"tag 10 {t.get(10)!r}; {seen}")
+        else:
+            ctx.notes.append(f"'still a trial before 10 s with the network up' not judged: {up} s; {seen}")
+        now = observe_us(ctx)
+        left = CONFIRMED_AFTER_S - ((now - open_us) / 1e6 if now is not None else 0.0)
+        if left > 0:
+            advance(ctx, left)
+        t, stamp = u.identify(), observe_us(ctx)
+        ctx.check(f"after {CONFIRMED_AFTER_S:g} s with the network up: confirmed (tag 10 = 0), the new slot runs",
+                  (t.get(10), t.get(23, b"")[:1]) == (b"\x00", bytes([a[1]])),
+                  f"tag 10 {t.get(10)!r}, tag 23 {t.get(23, b'')[:1]!r}; 7251 OPEN at {open_us / 1e6:.3f} s, "
+                  f"hw.observe after the IDENTIFY reply at {(stamp or 0) / 1e6:.3f} s")
+        return
+    # without sock.log: any uptime under 10 s is before 10 s of network up; the network came up at the latest
+    # when the radio was reached, so it is confirmed 11 s from here
+    up = uptime_s(u)
+    step = trial_step(up)
+    t = {}
+    if step is not None:
+        if step:
+            advance(ctx, step)
+        t, up = u.identify(), uptime_s(u)
+    if step is not None and up is not None and up < TRIAL_JUDGED_BELOW_S:
+        ctx.eq(f"{up:.1f} s after start: still a trial (tag 10 = 1)", t.get(10), b"\x01")
+    else:
+        ctx.notes.append(f"reached {up} s after the trial's start: 'still a trial before 10 s' not judged")
+    advance(ctx, CONFIRMED_AFTER_S)
+    t = u.identify()
+    ctx.eq("after 10 s with the network up: confirmed (tag 10 = 0), the new slot runs", (t.get(10), t.get(23, b"")[:1]),
+           (b"\x00", bytes([a[1]])))
 
 
 @test("T-A1-68", "T-A1-09")
@@ -703,27 +791,14 @@ def t_a1_68(ctx: Ctx):
     before confirming starts the previous image at the next start; each rollback is logged."""
     need_clock(ctx)
     s = secret(ctx)
-    # confirms itself after 10 s, without a host
+    # confirms itself after 10 s with the network up, without a host
+    counted = net_up_offered(ctx)
+    if counted:
+        ctx.fixture("sock.log", action="start")
     a = activate_new(ctx, s, 681)
     if ctx.check("update activated (confirm case)", a is not None, ctx.__dict__.get("_upd_fail") or "the update did not complete"):
         with updating(ctx, s, restart_at_end=False) as u:
-            # 10 s with the network up (0044): the network came up at the latest when the radio
-            # was reached, so it is confirmed 11 s from here; under 10 s of uptime it cannot be
-            # any uptime under 10 s is before 10 s of network up: still a trial; 0.5 s kept for the IDENTIFY
-            up = uptime_s(u)
-            step = trial_step(up)
-            if step is not None:
-                if step:
-                    advance(ctx, step)
-                t, up = u.identify(), uptime_s(u)
-            if step is not None and up is not None and up < TRIAL_JUDGED_BELOW_S:
-                ctx.eq(f"{up:.1f} s after start: still a trial (tag 10 = 1)", t.get(10), b"\x01")
-            else:
-                ctx.notes.append(f"reached {up} s after the trial's start: 'still a trial before 10 s' not judged")
-            advance(ctx, 11)
-            t = u.identify()
-            ctx.eq("after 10 s with the network up: confirmed (tag 10 = 0), the new slot runs", (t.get(10), t.get(23, b"")[:1]),
-                   (b"\x00", bytes([a[1]])))
+            trial_confirms(ctx, u, a, counted)
     # keeps its network down: rolls back after 60 s
     a = activate_new(ctx, s, 682, net_down=True)
     if ctx.check("update activated (network-down case)", a is not None, ctx.__dict__.get("_upd_fail") or "the update did not complete"):
