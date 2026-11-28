@@ -313,6 +313,22 @@ def reread_endpoint(ctx):
     ctx.__dict__.pop("_net", None)
 
 
+def stored_address_note(ep: dict, reached: str) -> str | None:
+    """A note (never a verdict) when the address the radio was reached at is not the one the stored C-1
+    configuration gives (A1.6: in force at every start; fw/v2 512764a), as the bench last set it
+    (mgmt.stored_record); None when they agree or the bench does not know a stored static address."""
+    from .mgmt import STORED_KEY
+    rec = ep.get(STORED_KEY) or {}
+    mode, addr = rec.get(1), rec.get(2)
+    if mode != b"\x01" or addr is None or len(addr) != 4:
+        return None
+    want = ".".join(str(b) for b in addr)
+    if want == reached:
+        return None
+    return (f"reached at {reached}, while the stored configuration the bench last set (SET_CONFIG answered 0) gives "
+            f"static {want}: a fall-back (C-4), a store not kept, or an earlier test's setting")
+
+
 def wait_reachable(ctx, what: str = "power-on", limit_s: float = REACH_S) -> float:
     """Poll discovery until the radio answers (rereading the endpoint where the runner offers
     net.endpoint, since the address can change); the wall seconds it took. Not reachable within
@@ -328,6 +344,9 @@ def wait_reachable(ctx, what: str = "power-on", limit_s: float = REACH_S) -> flo
                 if h.discover(0.5):
                     took = time.monotonic() - t0
                     ctx.notes.append(f"reachable {took:.1f} s after {what} (discovery answered)")
+                    note = stored_address_note(ctx.endpoint, ctx.endpoint["radio"]["ip"])
+                    if note:
+                        ctx.notes.append(f"after {what}: {note}")
                     return took
         except Skip:
             time.sleep(0.5)

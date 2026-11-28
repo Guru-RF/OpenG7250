@@ -38,6 +38,23 @@ def config_tlv(*items: tuple[int, bytes]) -> bytes:
     return b"".join(bytes([t, len(v)]) + v for t, v in items)
 
 
+STORED_KEY = "_stored_c1"  # endpoint key ("_": the bench's own, kept by reread_endpoint) for stored_record()
+
+
+def stored_record(ep: dict | None, sent: dict | None, rep: dict):
+    """The C-1 address items (tag 1 address mode, tag 2 address) of each SET_CONFIG the radio answered with 0,
+    kept in the endpoint for the run (A1.6: they are stored and in force at the next start); a FACTORY_RESET
+    answered with 0 makes them unknown again. Read by p2.stored_address_note(); a note, never a verdict."""
+    if ep is None or sent is None or rep.get("status") != 0 or rep.get("cmd") != sent["cmd"]:
+        return
+    if sent["cmd"] == CMD["FACTORY_RESET"]:
+        ep.pop(STORED_KEY, None)
+    elif sent["cmd"] == CMD["SET_CONFIG"]:
+        items = {k: v for k, v in tlv(sent["payload"]).items() if k in (1, 2)}
+        if items:
+            ep.setdefault(STORED_KEY, {}).update(items)
+
+
 def build(cmd: int, payload: bytes = b"", rid: int = 1, major: int = 1, minor: int = 0,
           typ: int = 1, flags: int = 0, declared_n: int | None = None) -> bytes:
     n = len(payload) if declared_n is None else declared_n
@@ -128,6 +145,8 @@ class Mgmt:
                     self.stale = getattr(self, "stale", 0) + 1
                     continue
                 got.append(rep or {"raw": d})
+                if rep is not None:
+                    stored_record(getattr(self.net, "ep", None), sent, rep)
                 break
         return got
 
