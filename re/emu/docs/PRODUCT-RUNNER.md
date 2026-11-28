@@ -317,7 +317,10 @@ test is listed as such. Checked without an emulator by tests/baseline/slow_calls
   firmware's layout makes the fixture wrong. (8a2a100 changed the RAM at once, while the image
   ran: the log.corrupt checks of T-A1-91 in the runs on that build do not count.)
 - Every `flash.ecc`, `flash.fill`, `log.corrupt`, `cpu.fault` and `power.cut` call with its answer
-  is in the test folder's fixture-log.jsonl, with `boot`, the boot of the call. A `power.cut` entry
+  is in the test folder's fixture-log.jsonl, with `boot`, the boot of the call. Every `flash.dump`
+  call is there too, without the data: `args` {address, len} and `answer` {ok, len given} or {ok: false,
+  error}. (T-EMU-28 fails a check by name, "dump failed at offset X: error", when a dump is not given in
+  full, never reading a short dump as content; its case 6 checks that, dump_log_check.py in m1_smoke [11].) A `power.cut` entry
   also gets its outcome: `fired` true with `fired_boot` (the boot it fired in) and `fired_entry`
   (the flash.log entry it ended: op, address, t_us, fraction_done or the torn word; `at_us` for a
   time cut), or `fired` false with `outcome` (dropped at the power cycle that ended its boot,

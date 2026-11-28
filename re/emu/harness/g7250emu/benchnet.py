@@ -852,7 +852,8 @@ class FixtureServer:
 
     def record(self, op, args, rep):
         """flash.ecc, flash.fill, log.corrupt, cpu.fault, ip.conflict (raise: t_us and already_set), macraw.fail and
-        power.cut calls and their answers
+        power.cut calls and their answers; flash.dump calls with address, len, ok and the length given or the error
+        (not the data)
         (fixture-log.jsonl). A power.cut entry gets its outcome later: fired, the boot it fired in
         and the flash.log entry it ended (cut_outcome)."""
         if op in CLEAR_OPS and "clear" in args:
@@ -865,6 +866,17 @@ class FixtureServer:
             self.local.cut_rec = None
             v["answer"] = rep
             self.fx_records.append(v)
+            return
+        if op == "flash.dump":
+            # the call and its outcome, never the data: address, len asked, ok, length given or the error
+            h = (rep.get("value") or {}).get("hex") if rep.get("ok") else None
+            a = {"ok": bool(rep.get("ok"))}
+            if h is not None:
+                a["len"] = len(h) // 2
+            else:
+                a["error"] = rep.get("error")
+            self.fx_records.append({"op": op, "boot": self.boot_no, "t_wall": time.time(),
+                                    "args": {"address": args.get("address"), "len": args.get("len")}, "answer": a})
             return
         if op in ("flash.ecc", "flash.fill", "log.corrupt", "cpu.fault", "ip.conflict", "macraw.fail"):
             v = {"op": op, "boot": self.boot_no, "t_wall": time.time(), "args": args, "answer": rep}

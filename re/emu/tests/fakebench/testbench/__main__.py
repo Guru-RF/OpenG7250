@@ -979,15 +979,27 @@ def run_test(tid, ep):
                 if d[:2] == payload[:2]:
                     return d
             return None
-        S7, N, out = 0x080E0000, 131072, []
+        S7, N, out, dumperr = 0x080E0000, 131072, [], []
         old = b"".join((0x5A000000 + i).to_bytes(4, "little") for i in range(N // 4))
 
-        def dump():
+        def dump(base=0x080E0000):
+            """The sector, or the first failed chunk as a str ("dump failed at offset X: error"): a failed or short
+            answer is never read as content."""
             b = b""
             for o in range(0, N, 32768):
-                r = ctl.op("flash.dump", address=S7 + o, len=32768)
-                b += bytes.fromhex((r.get("value") or {}).get("hex", ""))
+                r = ctl.op("flash.dump", address=base + o, len=32768)
+                h = (r.get("value") or {}).get("hex") if r.get("ok") else None
+                if h is None or len(h) != 2 * 32768:
+                    dumperr.append("dump failed at offset 0x%X: %s" % (o, r.get("error") if h is None else "%d bytes given" % (len(h) // 2)))
+                    return dumperr[-1]
+                b += bytes.fromhex(h)
             return b
+
+        def dumpnote():
+            # the failed dumps since the last check, by name, then cleared
+            t = "; ".join(dumperr)
+            del dumperr[:]
+            return (" | " + t) if t else ""
 
         def prepare(erase_us):
             ctl.op("flash.timing", erase_us=erase_us)
@@ -1001,13 +1013,16 @@ def run_test(tid, ep):
         def verdict(name, ready, lo, hi, quiet=True):
             e = [x for x in (ctl.op("flash.log", action="read").get("value") or {}).get("entries", []) if x.get("op") == "erase"]
             b = dump()
+            if isinstance(b, str):
+                out.append(check(name, False, "ready %s, entries %s%s" % (ready, [(x.get("result"), x.get("fraction_done")) for x in e], dumpnote())))
+                return
             f = e[0].get("fraction_done", -1) if e else -1
             edge = int(N * f) & ~31 if f >= 0 else -1
             near = any(b[:k] == b"\xff" * k and b[k:] == old[k:] for k in (edge - 32, edge, edge + 32) if 0 <= k <= N)
             kept = next((i for i in range(0, N, 32) if b[i:i + 32] != b"\xff" * 32), N)
             out.append(check(name, ready and len(e) == 1 and e[0]["result"] == "cut" and lo <= f <= hi and near and quiet,
                              "ready %s, entries %s, first word not 0xFF at fraction %.4f, recorded %.4f, quiet %s" % (
-                                 ready, [(x.get("result"), x.get("fraction_done")) for x in e], kept / N, f, quiet)))
+                                 ready, [(x.get("result"), x.get("fraction_done")) for x in e], kept / N, f, quiet) + dumpnote()))
         # 1. a cut during an erase, the runner slow after it
         ok = prepare(200000)
         ctl.op("power.cut", during_erase=0.5)
@@ -1055,9 +1070,17 @@ def run_test(tid, ep):
         cmd(b"FR", again=True, wait=90.0)
         e = [x for x in (ctl.op("flash.log", action="read").get("value") or {}).get("entries", []) if x.get("op") == "program"]
         b = dump()
+        ok = isinstance(b, bytes)
         out.append(check("a cut after the first of two words written back to back: the second is not programmed, the log has one word",
-                         len(e) == 1 and e[0]["result"] == "cut" and e[0]["words"] == 1 and e[0].get("torn") == "0x080E0000" and b[32:64] == b"\xff" * 32,
-                         "%s second word %s" % (e, b[32:40].hex())))
+                         ok and len(e) == 1 and e[0]["result"] == "cut" and e[0]["words"] == 1 and e[0].get("torn") == "0x080E0000" and b[32:64] == b"\xff" * 32,
+                         "%s second word %s%s" % (e, b[32:40].hex() if ok else "not read", dumpnote())))
+        # 6. a failed dump is named, never read as content: from 0x080F0000 the chunks at 0x0 and 0x8000 are given,
+        # the one at 0x10000 passes the bank's end and is refused
+        b = dump(0x080F0000)
+        n = dumpnote()
+        out.append(check("a failed flash.dump fails by name: 'dump failed at offset 0x10000', not a short read",
+                         isinstance(b, str) and b.startswith("dump failed at offset 0x10000: ") and "within the bank" in b and n == " | " + b
+                         and not dumperr, "%r%s" % (b if isinstance(b, str) else "%d bytes" % len(b), n)))
         ctl.op("flash.timing", erase_us=None)
         return out
     if tid == "T-EMU-29":
