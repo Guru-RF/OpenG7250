@@ -344,7 +344,7 @@
   },
   {
    "id": "T-EMU-39",
-   "title": "power.cut, flash.fault and cpu.fault {clear: true} (stand-in bench only until tb agrees): no fault armed from an earlier test; each clear drops what is armed and says so; refused when not true or not alone",
+   "title": "power.cut, flash.fault and cpu.fault {clear: true}, offered always and named in fixture_options: no fault armed from an earlier test; each clear drops what is armed and says so (cpu.fault cleared too); refused when not true or not alone; with nothing armed each answers, no error, no reset, no time jump",
    "reqs": [
     "runner"
    ],

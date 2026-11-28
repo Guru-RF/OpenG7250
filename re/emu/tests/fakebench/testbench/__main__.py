@@ -1768,14 +1768,34 @@ def run_test(tid, ep):
         bad = [ctl.op("power.cut", clear=False), ctl.op("flash.fault", clear=True, op="erase")]
         ctl.op("flash.timing", erase_us=None)
         del UNDO[:]                                  # all cleared here
+        # offered always (2026-11-28) and named in the endpoint; with nothing armed each clear answers, no
+        # error, and neither resets the radio (no new boot line on the console) nor moves the clock
+        opts = ep.get("fixture_options")
+        n0 = sum("bench net_test" in str(e) for e in (ctl.op("console.log", action="read").get("value") or {}).get("entries", []))
+        t0 = (ctl.op("time.wait", us=0).get("value") or {}).get("t_us")
+        z = [ctl.op("power.cut", clear=True), ctl.op("flash.fault", clear=True), ctl.op("cpu.fault", clear=True)]
+        t1 = (ctl.op("time.wait", us=0).get("value") or {}).get("t_us")
+        echo39 = cmd(b"echo39")
+        n1 = sum("bench net_test" in str(e) for e in (ctl.op("console.log", action="read").get("value") or {}).get("entries", []))
+        zv = [x.get("value") for x in z]
         return [check("no cpu.fault armed from an earlier test", cf0 != "armed", str(cf0)),
                 check("no flash.fault armed from an earlier test: an erase with no error flag, word erased", e1[0] is not None and not e1[0] & ERRS and e1[1] == FF, str(e1)),
                 check("and a program with no error flag", p1[0] is not None and not p1[0] & ERRS and p1[1] == 0xA5000500, str(p1)),
                 check("power.cut clear: the armed cut cleared, named in the answer", k1.get("ok") and kc.get("ok") and (kc.get("value") or {}).get("cleared") == [{"at_us": 600000000}], str(kc)),
                 check("flash.fault clear: cleared true, a second clear false", f1.get("ok") and (fc.get("value") or {}).get("cleared") is True and (fc2.get("value") or {}).get("cleared") is False, "%s %s" % (fc, fc2)),
                 check("the erase after the clear: no error flag", e2[0] is not None and not e2[0] & ERRS and e2[1] == FF, str(e2)),
-                check("cpu.fault clear: state before armed, after none", a1.get("ok") and (ac.get("value") or {}).get("state_before") == "armed" and cf1 == "none", "%s %s" % (ac, cf1)),
-                check("refused: clear false, clear with other arguments", all(b.get("ok") is False for b in bad), str(bad))]
+                check("cpu.fault clear: cleared true, state before armed, after none",
+                      a1.get("ok") and (ac.get("value") or {}).get("cleared") is True and (ac.get("value") or {}).get("state_before") == "armed" and cf1 == "none",
+                      "%s %s" % (ac, cf1)),
+                check("refused: clear false, clear with other arguments", all(b.get("ok") is False for b in bad), str(bad)),
+                check("the endpoint names the clears: fixture_options {power.cut, flash.fault, cpu.fault: [clear]}",
+                      opts == {"power.cut": ["clear"], "flash.fault": ["clear"], "cpu.fault": ["clear"]}, str(opts)),
+                check("with nothing armed: power.cut {cleared: []}, flash.fault {cleared: false}, cpu.fault {cleared: false, state_before: none}, all ok",
+                      all(x.get("ok") for x in z) and zv[0] == {"cleared": []} and zv[1] == {"cleared": False}
+                      and zv[2] == {"cleared": False, "state_before": "none"}, str(z)),
+                check("and no reset or time jump: no new boot line, the clock moved under 1 s over the three clears, the image echoes",
+                      n0 >= 1 and n1 == n0 and isinstance(t0, int) and isinstance(t1, int) and 0 <= t1 - t0 < 1000000 and echo39 == b"echo39",
+                      "boot lines %s %s, t_us %s %s, echo %s" % (n0, n1, t0, t1, echo39))]
     if tid == "T-EMU-38":
         # arp.peer and ip.conflict (format v1.6), MACRAW socket 0 with MFEN (FO 0x80): a probe unanswered,
         # then answered (a unicast reply to the radio's MAC, through the filter); announce with count 2,

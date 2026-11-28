@@ -403,16 +403,19 @@ What each does in the model: docs/FLASH-model.md "Format v1.8".
   HIS), writes and arriving datagrams are ignored.
 - A new `power.cut` (any form) replaces one still armed.
 - `power.cut {clear: true}`, `flash.fault {clear: true}`, `cpu.fault {clear: true}` (2026-11-26): drop
-  what is armed and has not fired, with no power cycle. **The stand-in bench only until tb agrees to
-  the format addition:** the runner answers them only with `G7250_FIXTURE_CLEAR=1` (m1_smoke sets it),
-  else "not offered". `clear` must be `true` and alone.
+  what is armed and has not fired, with no power cycle. Offered always since 2026-11-28 (tb's
+  request; before, only with `G7250_FIXTURE_CLEAR=1` on the stand-in bench), and named in the
+  endpoint: `"fixture_options": {"power.cut": ["clear"], "flash.fault": ["clear"], "cpu.fault":
+  ["clear"]}` (tb puts it into the format as v1.11). `clear` must be `true` and alone. With nothing
+  armed a clear is no error (`{cleared: []}` or `{cleared: false}`); no clear resets the radio or
+  moves the emulated clock (it only disarms a timer, a hook or the flash layer's armed fault).
   - `power.cut`: the cut armed in this boot (at_us, after_flash_words, at_address, during_erase, also
     one placed in an erase that runs now) and an `at_power_on` cut for the next power-on; answer
     `{cleared: [the args of each]}`; each such entry in fixture-log.jsonl gets `fired` false and
     `outcome` "cleared by power.cut clear (boot N)".
   - `flash.fault`: answer `{cleared: true|false}` (whether one was armed). **Limit:** an erase that a
     `never_end` fault has already taken is not ended by a clear; a reset ends it, as before.
-  - `cpu.fault`: answer `{state_before}`. **Limit:** a clear after the injection does not undo the
+  - `cpu.fault`: answer `{cleared, state_before}`, `cleared` true when it was armed and had not fired. **Limit:** a clear after the injection does not undo the
     fault (the image is in its handler or locked up); it only stops a later sample. The stub memory
     at 0x0FFF0000 stays mapped.
   - The clear calls are in fixture-log.jsonl as `{"op": "clear", "of": <fixture>}`, never as a

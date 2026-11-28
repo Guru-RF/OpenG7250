@@ -56,10 +56,10 @@ CONNECT_OFF, LIMITED_OFF, DIRECTED_OFF, FORMER_OFF, HOST_OFF = 0, 100, 200, 300,
 # reference model never binds 1024-7251 (v1.4).
 HOST0_FIXED = (1024, 7250)
 NO_FIXED = os.environ.get("G7250_NO_FIXED_PORTS") == "1"
-# power.cut, flash.fault and cpu.fault {clear: true}: for the stand-in bench only until tb agrees to the
-# format addition (m1_smoke sets it); without it a clear is refused as not offered
-FIXTURE_CLEAR = os.environ.get("G7250_FIXTURE_CLEAR") == "1"
+# power.cut, flash.fault and cpu.fault {clear: true}: offered always since 2026-11-28 (tb's request, format
+# v1.11 to come), and named in the endpoint's fixture_options
 CLEAR_OPS = ("power.cut", "flash.fault", "cpu.fault")
+FIXTURE_OPTIONS = {op: ["clear"] for op in CLEAR_OPS}
 ETH_LOG_CAP = 100000    # eth.log entries kept (the CH394's LogCap); more are counted as dropped
 RADIO_MAC = "02:00:00:00:72:50"
 
@@ -267,7 +267,8 @@ class Bridge:
                           "send_to": {"limited": {str(p): "127.0.0.1:%d" % (self.base + LIMITED_OFF + p) for p in (1024, 7251)},
                                       "directed": {str(p): "127.0.0.1:%d" % (self.base + DIRECTED_OFF + p) for p in (1024, 7251)}}},
             "control": {"transport": "tcp", "address": "127.0.0.1:%d" % control_port},
-            "fixtures": fixtures, "time_scale": 1.0,
+            "fixtures": fixtures, "fixture_options": {k: list(v) for k, v in FIXTURE_OPTIONS.items() if k in fixtures},
+            "time_scale": 1.0,
             "runner": {"port_base": self.base},
         }
         if self.former_ip is not None:
@@ -1412,8 +1413,7 @@ class FixtureServer:
                                           if eu is None else "set by the bench (flash.timing); the datasheet maximum is %d us"
                                           % self.FLASH_TIMING["t_erase_max_us"]}}
         if op in CLEAR_OPS and "clear" in args:
-            if not FIXTURE_CLEAR:
-                return {"ok": False, "error": "not offered: %s clear (the stand-in bench only, G7250_FIXTURE_CLEAR=1)" % op}
+            # nothing armed is no error ({cleared: []} or false); no clear resets the radio or moves the clock
             if args["clear"] is not True or len(args) != 1:
                 return {"ok": False, "error": "clear must be true and alone"}
             if not agent:
@@ -1439,7 +1439,8 @@ class FixtureServer:
             r = agent.ask("fault clear")
             if not r or not r.startswith("ok"):
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
-            return {"ok": True, "value": {"state_before": r[3:].strip() or None}}
+            was = r[3:].strip() or None
+            return {"ok": True, "value": {"cleared": was == "armed", "state_before": was}}
         if op == "flash.fault":
             fop = args.get("op")
             after = int(args.get("after") or 0)

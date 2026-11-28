@@ -16,7 +16,6 @@ REPO="$PWD"
 RN="$REPO/tools/renode-1.17.0/Renode.app/Contents/MacOS/renode"
 OUT="$REPO/.private/m1"; mkdir -p "$OUT"
 fail=0
-export G7250_FIXTURE_CLEAR=1     # power.cut, flash.fault, cpu.fault {clear: true}: the stand-in bench only until tb agrees
 ok()   { printf '  ok   %s\n' "$1"; }
 bad()  { printf '  FAIL %s\n' "$1"; fail=1; }
 
