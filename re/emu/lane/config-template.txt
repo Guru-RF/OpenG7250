@@ -1,0 +1,21 @@
+# Template for re/emu/local.config (git-ignored; copy this file there and fill in the values on each host).
+# Key names only: no value here, and none belongs in git. Lines are "key = value".
+#
+# Needed by a product-image lane (lane/prun.sh, diag_gated.sh, full_gated.sh, regr_gated.sh with the smoke parts):
+#   nothing. Every key is optional; the defaults below are folders inside this tree (git-ignored).
+#
+# Optional lane keys (the environment variable in brackets wins over the key):
+lane_images =
+#   the product-image folder, one sub-folder per image (lane/take_images.py) [G7250_LANE_IMAGES];
+#   default .private/product-images
+lane_logs =
+#   the folder for load logs, notes and kept run folders [G7250_LANE_LOGS]; default .private/reg-timer
+#
+# Needed only for A-to-E (lane/regr_gated.sh part "acc", tests/baseline/acceptance_ae.sh) and the stock-image runs
+# (harness/g7250emu/m1_run.py, control_run.py, superloop_run.py, slip_run.py, fpga_nco_probe.py). Their values
+# name or check STOCK-FIRMWARE material: keep them on the host, never in git, a message or a report.
+image_map =
+image_sha256.main =
+image_sha256.control =
+his_dir =
+#   his_dir: the HIS folder (the his/next branch); A-to-E E4 also takes the env G7250_HIS.
