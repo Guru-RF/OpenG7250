@@ -574,31 +574,43 @@ def link_up_t_us(ctx) -> int | None:
     return ups[-1]["t_us"] if ups else None
 
 
-def reachable_both(ctx, limit_s: float) -> float | None:
-    """Seconds until both IDENTIFY and P2 discovery are answered (polled every 0.25 s), or None."""
+REACH_GRACE_S = 5.0  # radio s waited past the bound before "not answered"
+
+
+def reachable_both(ctx, limit_s: float) -> tuple[float | None, float, bool]:
+    """(radio s until both IDENTIFY and P2 discovery are answered or None, radio s waited, capped by the wall
+    clock), polled every 0.25 s for limit_s + REACH_GRACE_S of radio time (core.radio_poll): on an emulator slower
+    than real time the wait is longer on the wall clock, never shorter in emulated time."""
+    from .core import radio_poll
     from .p2 import Host, reread_endpoint
-    t0 = time.monotonic()
-    while time.monotonic() - t0 < limit_s + 5:
+
+    def answered():
         if "net.endpoint" in ctx.endpoint.get("fixtures", []):
             reread_endpoint(ctx)
         try:
             with Host(ctx.net) as h, Mgmt(ctx.net) as c:
-                if h.discover(0.25) and c.req("IDENTIFY", timeout=0.25):
-                    return time.monotonic() - t0
+                return bool(h.discover(0.25) and c.req("IDENTIFY", timeout=0.25))
         except Skip:
             time.sleep(0.25)
-    return None
+            return False
+    got, waited, capped = radio_poll(ctx, limit_s + REACH_GRACE_S, answered, every=0)
+    return (waited if got else None), waited, capped
 
 
 def startup(ctx, label: str, limit_s: float):
     from .t_linklocal import dhcp_mode_stored
     dhcp_mode_stored(ctx, label)
     ctx.fixture("power.cycle")
-    t_cycle = time.monotonic()
     emu0 = None
-    took = reachable_both(ctx, limit_s)
+    took, waited, capped = reachable_both(ctx, limit_s)
+    if took is None and capped:
+        ctx.part(f"{label}: 'answered within {limit_s:.0f} s' not judged: the bench's wall cap ended the wait after "
+                 f"{waited:.1f} s of radio time, before {limit_s + REACH_GRACE_S:.0f} s had passed (a slow host)")
+        ctx.no_pass = True
+        return
     if took is None:
-        ctx.check(f"{label}: IDENTIFY and discovery answered", False, f"nothing within {limit_s + 5:.0f} s of the power cycle")
+        ctx.check(f"{label}: IDENTIFY and discovery answered", False,
+                  f"nothing within {waited:.1f} s of radio time after the power cycle")
         return
     up = link_up_t_us(ctx)
     if up is not None and "hw.observe" in ctx.endpoint.get("fixtures", []):
@@ -610,7 +622,7 @@ def startup(ctx, label: str, limit_s: float):
                   since <= limit_s, f"answered by {since:.1f} s after link up (upper bound)")
     else:
         ctx.check(f"{label}: answered within {limit_s:.0f} s, counted from the power cycle (includes boot and "
-                  "link negotiation, so stricter than the spec; no link-up event offered)", took <= limit_s, f"{took:.1f} s")
+                  "link negotiation, so stricter than the spec; no link-up event offered)", took <= limit_s, f"{took:.1f} s of radio time")
 
 
 @test("T-A1-69")
@@ -624,6 +636,9 @@ def t_a1_69(ctx):
         ctx.fixture("dhcp.stop")
     startup(ctx, "no DHCP server (link-local)", START_LINKLOCAL_S)
     ctx.notes.append("'after both announcements' not checked yet: needs the ARP frames of eth.log (v1.6)")
+    if "net.endpoint" in ctx.endpoint.get("fixtures", []):
+        from .p2 import reread_endpoint
+        reread_endpoint(ctx)  # the address now, not the one of the last poll (a give-up leaves the lease's)
     ip = ctx.endpoint["radio"]["ip"]
     ctx.check("with no DHCP server the answers come from the link-local address", ip.startswith("169.254."), ip)
 
@@ -659,22 +674,26 @@ def t_a1_74(ctx):
     ctx.check("power-on DHCPDISCOVER (before any address): IP source 0.0.0.0", bool(first) and str(first[0].get("src", "")).split(":")[0] == "0.0.0.0",
               str(first[0]) if first else "no DISCOVER in dhcp.log")
     # wait for a retry while link-local (from 4 s, doubling), then let a server answer
-    deadline, retry = time.monotonic() + 20, None
-    while time.monotonic() < deadline and retry is None:
-        time.sleep(0.5)
-        retry = next((m for m in (dhcp_messages(ctx)) if mtype(m) == "DISCOVER"
-                      and str(m.get("src", "")).split(":")[0] == ll), None)
-    if not ctx.check("a DHCPDISCOVER retry while link-local", retry is not None, "none within 20 s"):
+    from .core import radio_poll
+    retry, waited, capped = radio_poll(ctx, 20, lambda: next(
+        (m for m in dhcp_messages(ctx) if mtype(m) == "DISCOVER" and str(m.get("src", "")).split(":")[0] == ll), None))
+    if retry is None and capped:
+        ctx.part(f"'a DHCPDISCOVER retry while link-local' not judged: the wall cap ended the wait after {waited:.1f} s "
+                 "of radio time, before 20 s (a slow host)")
+        ctx.no_pass = True
+        return
+    if not ctx.check("a DHCPDISCOVER retry while link-local", retry is not None, f"none within {waited:.1f} s of radio time"):
         return
     ctx.eq("while link-local: DISCOVER source is the link-local address, ciaddr 0.0.0.0, BROADCAST flag set",
            (str(retry.get("src", "")).split(":")[0], retry.get("ciaddr"), bflag(retry)), (ll, "0.0.0.0", True))
     ctx.fixture("dhcp.start")
     try:
-        deadline, req = time.monotonic() + 40, None
-        while time.monotonic() < deadline and req is None:
-            time.sleep(0.5)
-            req = next((m for m in (dhcp_messages(ctx)) if mtype(m) == "REQUEST"), None)
-        if ctx.check("a DHCPREQUEST after the server's OFFER", req is not None, "none within 40 s"):
+        req, waited, capped = radio_poll(ctx, 40, lambda: next((m for m in dhcp_messages(ctx) if mtype(m) == "REQUEST"), None))
+        if req is None and capped:
+            ctx.part(f"'a DHCPREQUEST after the server's OFFER' not judged: the wall cap ended the wait after {waited:.1f} s "
+                     "of radio time, before 40 s (a slow host)")
+            ctx.no_pass = True
+        elif ctx.check("a DHCPREQUEST after the server's OFFER", req is not None, f"none within {waited:.1f} s of radio time"):
             ctx.eq("while link-local: REQUEST source is the link-local address, ciaddr 0.0.0.0, BROADCAST flag set",
                    (str(req.get("src", "")).split(":")[0], req.get("ciaddr"), bflag(req)), (ll, "0.0.0.0", True))
             took = wait_reachable(ctx, "the lease", 10)

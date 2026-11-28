@@ -234,10 +234,14 @@ def t_a1_67(ctx: Ctx):
         ctx.eq("IDENTIFY update state: trial boot (tag 10 = 1)", t.get(10), b"\x01")
         r = u.begin(pkg(image(SMALL, seed=68), newer(newer(ver)), run))
         ctx.eq("during the unconfirmed trial boot UPDATE_BEGIN gets 58", r["status"] if r else None, 58)
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline and u.identify().get(10) == b"\x01":
-            time.sleep(0.5)
+        from .core import radio_poll
+        _, waited, capped = radio_poll(ctx, 20, lambda: u.identify().get(10) != b"\x01", clock=u.c.clock)
         t = u.identify()
+        if capped and t.get(10) == b"\x01":
+            ctx.part(f"'the trial image confirms itself' not judged: the wall cap ended the wait after {waited:.1f} s of "
+                     "radio time, before 20 s (a slow host)")
+            ctx.no_pass = True
+            return
         ctx.eq("the trial image confirms itself (tag 10 = 0) and keeps running", (t.get(10), t.get(23, b"")[:1]), (b"\x00", bytes([other])))
         ctx.eq("the other slot holds the previous version (tag 5)", version_of(t, 5), ver)
         ctx.eq("tag 25 unchanged across the update (T-A1-79)", layout(t), lay)

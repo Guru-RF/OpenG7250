@@ -197,6 +197,29 @@ class RadioClock:
         return self.total
 
 
+WALL_CAP = (12, 60)  # a radio-time wait gives up on the wall clock only after 12x its radio time + 60 s
+
+
+def radio_poll(ctx, limit_s: float, probe, every: float = 0.5, clock: RadioClock | None = None):
+    """probe() until it gives a truthy value or limit_s of radio time has passed (hw.observe on an emulator, the
+    wall clock on the model), so a slow host makes the wait longer on the wall clock and never shorter in radio
+    time. (value or None, radio s waited, capped): capped is True where the wall cap ended the wait before
+    limit_s of radio time had passed, which is the bench's give-up, not the radio's failure."""
+    clock = clock or RadioClock(ctx)
+    w0, r0 = time.monotonic(), clock.now()
+    while True:
+        got = probe()
+        el = clock.now() - r0
+        if got:
+            return got, el, False
+        if el >= limit_s:
+            return None, el, False
+        if time.monotonic() - w0 > WALL_CAP[0] * limit_s + WALL_CAP[1]:
+            return None, el, True
+        if every:
+            time.sleep(every)
+
+
 def fmt(v):
     if isinstance(v, int) and v > 255:
         return hex(v)
