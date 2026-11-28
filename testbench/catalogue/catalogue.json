@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "68c0ff5",
-  "sha256_of_inputs": "89cf0ad30ef7420a17ce481d6d3f11bf8b48bace46e2784185348b510307e2b2"
+  "commit": "6c0dec8",
+  "sha256_of_inputs": "acd469dd5efc4598c1076f85581de9b9adece36b8076d32c86f2b70b7cc2acb9"
  },
  "his": {
   "commit": "069ea0b"
@@ -1618,12 +1618,13 @@
    "id": "T-A1-73",
    "origin": "spec",
    "part": "A-B",
-   "title": "A conflict on a DHCP-leased address sends DHCPDECLINE, moves to link-local and restarts DHCP; a conflict on a static address falls back to the previous configuration (C-4), or to link-local if there is none; each is logged (A1.6 C-4, A1.11; 0049).",
+   "title": "A conflict on a DHCP-leased address sends DHCPDECLINE, moves to link-local and restarts DHCP; a conflict on a static address falls back to the previous configuration (C-4), or to link-local if there is none; each is logged. After a conflict on a leased address the first DHCPDISCOVER comes no earlier than 10 s and no later than 12 s after the DHCPDECLINE, or within 2 s of the end of the probe if that is later, with `ciaddr` 0.0.0.0, the BROADCAST flag and the link-local address as IP source (A1.6 C-4, A1.11; 0049, 0083).",
    "reqs": [
     "A1",
     "A1.6",
     "A1.11",
-    "0049"
+    "0049",
+    "0083"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -2252,6 +2253,33 @@
     "static addresses in dhcp.start's default subnet (192.168.73.50, .51; the lease .10); the borrows and 'closed for at most 10 s' from sock.log, the probe and the 6 s from eth.log, the message fields from dhcp.log; the link-local start in static mode by a conflict on a static address whose previous configuration is taken too (arp.peer, ip.conflict); each fixture not offered is a part, no pass"
    ],
    "timeout_s": 900
+  },
+  {
+   "id": "T-A1-101",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "A static C-1 configuration (address mode static, an address other than the factory one, netmask, gateway) set by `SET_CONFIG` is in force after a power cycle, a `RESTART` and a processor watchdog reset: the radio answers discovery and `IDENTIFY` sent to the stored address, with it as IP source; nothing answers at the former address; `GET_CONFIG` shows the stored items. Stored DHCP mode starts with a DHCP exchange, stored static mode with none. Netmask and gateway are not visible on the wire here and are judged through `GET_CONFIG` only (emulator; A1.6 C-1, \"configuration ... survive a restart\"; A1.11; 0008, 0035).",
+   "reqs": [
+    "A1",
+    "A1.6",
+    "A1.11",
+    "0008",
+    "0035"
+   ],
+   "scope": "v1.0",
+   "target": "emulator",
+   "also": [],
+   "needs": [
+    "dhcp.server",
+    "power.cycle",
+    "net.endpoint"
+   ],
+   "pending": [],
+   "tx_part": false,
+   "notes": [
+    "static 192.168.73.60/24, gateway .1, no DHCP server; the stored address from net.endpoint (the chip's own address, the source of its sends), the former one by radio.former (v1.10); netmask and gateway through GET_CONFIG only; the watchdog start by reset.wdt, else a part, no pass"
+   ],
+   "timeout_s": 600
   },
   {
    "id": "T-A1-88",

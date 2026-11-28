@@ -358,6 +358,10 @@ OVERRIDES: dict[str, dict] = {
     "T-A1-76": {"target": "emulator", "also": [], "needs": ["dhcp.server", "power.cycle"],
                 "notes": ["MACRAW failing: macraw.fail where offered (proposed), else a runner without MACRAW; console line not checked"]},
     "T-A1-74": {"target": "emulator", "also": ["host"], "needs": ["dhcp.server", "power.cycle"]},
+    "T-A1-101": {"target": "emulator", "also": [], "needs": ["dhcp.server", "power.cycle", "net.endpoint"],
+                 "notes": ["static 192.168.73.60/24, gateway .1, no DHCP server; the stored address from net.endpoint (the "
+                           "chip's own address, the source of its sends), the former one by radio.former (v1.10); netmask and "
+                           "gateway through GET_CONFIG only; the watchdog start by reset.wdt, else a part, no pass"]},
     "T-A1-100": {"target": "emulator", "also": [], "needs": ["dhcp.server", "power.cycle", "net.endpoint"],
                  "notes": ["static addresses in dhcp.start's default subnet (192.168.73.50, .51; the lease .10); the borrows "
                            "and 'closed for at most 10 s' from sock.log, the probe and the 6 s from eth.log, the message fields "
@@ -503,7 +507,7 @@ TIMEOUTS: dict[str, int] = {
     "T-A1-88": 900, "T-A1-89": 900, "T-A1-90": 900, "T-A1-67": 300, "T-A1-80": 1000,
     "T-A1-05": 120, "T-A1-33": 120, "T-A1-23": 120, "T-A1-59": 120, "T-A1-78": 120, "T-A1-79": 120, "T-A1-81": 120,
     "T-B8-10": 120, "T-A1-91": 1500, "T-A1-28": 240, "T-A1-39": 300, "T-A1-92": 2700,
-    "T-A3-61": 300, "T-A1-66": 400, "T-A1-69": 120, "T-A1-74": 120, "T-A1-100": 900, "T-A1-76": 120,
+    "T-A3-61": 300, "T-A1-66": 400, "T-A1-69": 120, "T-A1-74": 120, "T-A1-100": 900, "T-A1-76": 120, "T-A1-101": 600,
     # requests that may do flash work: each may take 15 s (0069), a factory reset 17 s more
     "T-A1-03": 90, "T-A1-04": 1800, "T-A1-16": 1800, "T-A1-20": 90, "T-A1-22": 90, "T-A1-63": 240, "T-A1-64": 90, "T-A1-65": 120,
     "T-A1-75": 120, "T-B5-21": 180,
