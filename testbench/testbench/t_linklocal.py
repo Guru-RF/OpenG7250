@@ -407,7 +407,8 @@ def reacted(ctx, label: str, why: str | None) -> bool:
                      "no CLOSE of port 1024, no probe, the same address")
 
 
-DHCP_AGAIN_S = 30.0  # radio s: [RFC2131] 3.1 item 5 (10 s after a DECLINE) + the probe (10 s) + the first retry (4 s) + slack
+DHCP_AGAIN_S = 30.0  # radio s the bench reads dhcp.log for: past the 0083 bounds (12 s, or the probe end + 2 s)
+AGAIN_MIN_S, AGAIN_MAX_S, AFTER_PROBE_S = 10.0, 12.0, 2.0  # 0083 items 1 and 2 ([RFC2131] 3.1 item 5; 0041)
 
 
 def discover_after_decline(kinds: list[str]) -> bool:
@@ -415,18 +416,79 @@ def discover_after_decline(kinds: list[str]) -> bool:
     return d is not None and "DISCOVER" in kinds[d + 1:]
 
 
-def wait_dhcp_again(ctx, before: int, limit_s: float = DHCP_AGAIN_S) -> list[str]:
-    """The kinds of the DHCP messages since `before`, read until a DISCOVER follows the DECLINE or limit_s of radio
-    time have passed."""
+def wait_dhcp_again_msgs(ctx, before: int, limit_s: float = DHCP_AGAIN_S) -> list[dict]:
+    """The DHCP messages since `before`, read until a DISCOVER follows the DECLINE or limit_s of radio time have
+    passed."""
     from .core import RadioClock
     from .t_mgmt import dhcp_messages, mtype
     clock, wall0 = RadioClock(ctx), time.monotonic()
     r0 = clock.now()
     while True:
-        kinds = [mtype(x) for x in dhcp_messages(ctx)[before:]]
-        if discover_after_decline(kinds) or clock.now() - r0 >= limit_s or time.monotonic() - wall0 > 12 * limit_s + 60:
-            return kinds
+        msgs = dhcp_messages(ctx)[before:]
+        if discover_after_decline([mtype(x) for x in msgs]) or clock.now() - r0 >= limit_s \
+                or time.monotonic() - wall0 > 12 * limit_s + 60:
+            return msgs
         time.sleep(0.5)
+
+
+def wait_dhcp_again(ctx, before: int, limit_s: float = DHCP_AGAIN_S) -> list[str]:
+    from .t_mgmt import mtype
+    return [mtype(x) for x in wait_dhcp_again_msgs(ctx, before, limit_s)]
+
+
+def probe_end(frames: list | None, sock: list[dict] | None, addr: str | None) -> float | None:
+    """The end of the link-local probe of `addr` (pure), radio s: its first announcement ([RFC3927] 2.3: the
+    address is claimed), else port 1024 open again after it was closed (sock.log); None if neither shows."""
+    if frames and addr:
+        a = announcements(frames, addr)
+        if a:
+            return a[0]
+    if sock:
+        closes = [e["t_us"] / 1e6 for e in sock if e.get("action") == "CLOSE" and e.get("port") == 1024]
+        if closes:
+            return opened(sock, 1024, min(closes))
+    return None
+
+
+def judge_dhcp_again(ctx, msgs: list[dict], end_s: float | None, ll: str | None):
+    """0083, T-A1-73: the first DHCPDISCOVER after the DHCPDECLINE no earlier than 10 s and no later than 12 s after
+    it, or within 2 s of the end of the probe (end_s) if that is later; ciaddr 0.0.0.0, the BROADCAST flag and the
+    link-local address `ll` as IP source (A1.11, 0052)."""
+    from .t_mgmt import bflag, mtype
+    kinds = [mtype(m) for m in msgs]
+    if "DECLINE" not in kinds:
+        return  # "DHCPDECLINE sent" fails on its own
+    d = kinds.index("DECLINE")
+    decline = msgs[d]
+    disc = next((m for m in msgs[d + 1:] if mtype(m) == "DISCOVER"), None)
+    label = "DHCP again (0083): the first DHCPDISCOVER after the DHCPDECLINE"
+    if decline.get("t_us") is None or (disc is not None and disc.get("t_us") is None):
+        ctx.part(f"{label}: its time not judged, dhcp.log gives no t_us ({decline}, {disc})")
+        ctx.no_pass = True
+    else:
+        t_d = decline["t_us"] / 1e6
+        hi = t_d + AGAIN_MAX_S if end_s is None else max(t_d + AGAIN_MAX_S, end_s + AFTER_PROBE_S)
+        why_hi = f"{AGAIN_MAX_S:g} s after it" + ("" if end_s is None else
+                                                  f", or {AFTER_PROBE_S:g} s after the probe ended at {end_s - t_d:.3f} s")
+        if disc is None:
+            ctx.check(f"{label}: sent, at most {why_hi}", False, f"none in dhcp.log ({kinds})")
+        elif disc["t_us"] / 1e6 > t_d + AGAIN_MAX_S and end_s is None:
+            ctx.part(f"{label}: {disc['t_us'] / 1e6 - t_d:.3f} s after the DECLINE, later than {AGAIN_MAX_S:g} s; the "
+                     "end of the probe is not seen (no announcement in eth.log, no sock.log), so not judged")
+            ctx.no_pass = True
+        else:
+            dt = disc["t_us"] / 1e6 - t_d
+            ctx.check(f"{label}: no earlier than {AGAIN_MIN_S:g} s and no later than {why_hi}",
+                      AGAIN_MIN_S - 1e-6 <= dt and disc["t_us"] / 1e6 <= hi + 1e-6, f"{dt:.3f} s after the DECLINE")
+    if disc is not None and ll is None:
+        ctx.eq(f"{label}: ciaddr 0.0.0.0, BROADCAST flag set (A1.11, 0052)", (disc.get("ciaddr"), bflag(disc)), ("0.0.0.0", True))
+        ctx.part(f"{label}: its IP source not judged, the link-local address is not known (no probe seen, the "
+                 "endpoint not on a link-local address)")
+        ctx.no_pass = True
+    elif disc is not None:
+        src = str(disc.get("src", "")).split(":")[0]
+        ctx.eq(f"{label}: IP source the link-local address, ciaddr 0.0.0.0, BROADCAST flag set (A1.11, 0052)",
+               (src, disc.get("ciaddr"), bflag(disc)), (ll, "0.0.0.0", True))
 
 
 def static_back(ctx, s: bytes, mode0: bytes | None):
@@ -441,10 +503,11 @@ def static_back(ctx, s: bytes, mode0: bytes | None):
 
 @test("T-A1-73", own_boot=True)
 def t_a1_73(ctx: Ctx):
-    """A1.6 C-4, A1.11 (0049): a conflict on a DHCP-leased address: DHCPDECLINE, link-local, DHCP again; on a
-    static address: the previous configuration, or link-local; each logged."""
+    """A1.6 C-4, A1.11 (0049, 0083): a conflict on a DHCP-leased address: DHCPDECLINE, link-local, DHCP again with
+    the first DISCOVER 10 to 12 s after the DECLINE (or 2 s after a later probe end), ciaddr 0.0.0.0, BROADCAST,
+    the link-local source; on a static address: the previous configuration, or link-local; each logged."""
     need(ctx, "eth.log", "ip.conflict", "power.cycle", "dhcp.server")
-    from .t_mgmt import dhcp_messages, secret_of
+    from .t_mgmt import dhcp_messages, mtype, secret_of
     from .t_store import get_config
     from .t_update import updating
     dhcp_mode_stored(ctx, "a power cycle with a DHCP server")
@@ -456,20 +519,19 @@ def t_a1_73(ctx: Ctx):
         s = secret_of(ctx)
         n0 = last_seq(ctx, s)
         before = len(dhcp_messages(ctx))
-        entries, _, _, _ = conflict(ctx, "a conflict on the leased address")
-        kinds = wait_dhcp_again(ctx, before)
+        entries, sock, _, _ = conflict(ctx, "a conflict on the leased address")
+        moved_to = current_ip(ctx)
+        msgs = wait_dhcp_again_msgs(ctx, before)
+        kinds = [mtype(m) for m in msgs]
         ctx.check("a conflict on the leased address: DHCPDECLINE sent", "DECLINE" in kinds, f"{kinds}")
         frames = frames_or_part(ctx, "the link-local probe after the DECLINE", entries)
+        ll = moved_to if is_link_local(moved_to) else None
         if frames is not None:
             p = probes(frames)
             ctx.check("then a link-local address probed", bool(p) and is_link_local(p[0][1]), f"{p[:3]}")
-        if "DECLINE" in kinds and not discover_after_decline(kinds):
-            # A1.11 (0049) bounds no time for "DHCP again": not seen within the bench's window is no fail
-            ctx.part(f"and DHCP restarted (a DISCOVER after the DECLINE): none within {DHCP_AGAIN_S:g} s of radio time "
-                     f"after the radio was reachable again ({kinds}); the spec gives no bound, so not judged")
-            ctx.no_pass = True
-        else:
-            ctx.check("and DHCP restarted (a DISCOVER after the DECLINE)", discover_after_decline(kinds), f"{kinds}")
+            if p and is_link_local(p[0][1]):
+                ll = p[0][1]
+        judge_dhcp_again(ctx, msgs, probe_end(frames, sock, ll), ll)
         conflict_logged(ctx, "the conflict on the leased address", s, n0)
     finally:
         ctx.fixture("dhcp.stop")
