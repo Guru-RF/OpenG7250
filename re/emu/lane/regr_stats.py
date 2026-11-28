@@ -45,7 +45,7 @@ for part in parts:
             crash += len(r.get("emulator_crash_reports") or [])
             slow += ["%s %s %.1f s" % (fn[len(P) + len(tag) + 2:-5], x["op"], x["wait_s"]) for x in walk(r)]
             for e in r["results"]:
-                if e["id"] in ("T-EMU-28", "T-EMU-37", "T-EMU-38", "T-EMU-39", "T-EMU-41"):
+                if e["id"] in ("T-EMU-28", "T-EMU-37", "T-EMU-38", "T-EMU-39", "T-EMU-41", "T-EMU-42"):
                     ch = e.get("checks", [])
                     print(tag, e["id"], e["status"], sum(c["ok"] for c in ch), "of", len(ch))
                 if e["status"] not in ("pass", "skip"):

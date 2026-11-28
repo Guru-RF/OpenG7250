@@ -246,8 +246,9 @@ if command -v arm-none-eabi-gcc >/dev/null 2>&1 && [ -x "$RN" ]; then
   if G7250_TEST_CUT_DELAY_S=3 G7250_NO_FIXED_PORTS=1 G7250_TESTBENCH="$REPO/tests/fakebench" python3 harness/g7250emu/product_run.py .private/bench/net_test.elf \
        tests/fakebench/cut-freeze.json --run-id smoke-cut >/dev/null 2>&1 \
      && python3 harness/g7250emu/flash_dump_check.py .private/product-runs/smoke-cut list | grep -q "^list: dumps equal the log" \
-     && python3 tests/fakebench/dump_log_check.py .private/product-runs/smoke-cut/list >/dev/null; then
-    ok "cut freeze: T-EMU-28 passes, the dumps agree with the recorded fractions, every flash.dump call is in the fixture log"
+     && python3 tests/fakebench/dump_log_check.py .private/product-runs/smoke-cut/list >/dev/null \
+     && python3 tests/fakebench/cycle_wait_check.py .private/product-runs/smoke-cut/list >/dev/null; then
+    ok "cut freeze: T-EMU-28 passes, the dumps agree with the recorded fractions, every flash.dump call is in the fixture log, every wait for a power cycle ended"
   else
     bad "cut freeze (see .private/product-runs/smoke-cut/result.json)"
   fi
@@ -302,6 +303,20 @@ if command -v arm-none-eabi-gcc >/dev/null 2>&1 && [ -x "$RN" ]; then
     ok "undo: T-EMU-22 and T-EMU-23 one error each, their silent boot and armed fault undone, T-EMU-39 passes"
   else
     bad "undo (see .private/product-runs/smoke-undo/result.json, undo_raise_check.py)"
+  fi
+else
+  echo "  skip (no arm-none-eabi-gcc or Renode)"
+fi
+
+echo "[16] the restart after a cut, ten times: case 2 of T-EMU-28 (T-EMU-42); a bench request during the runner's power cycle waits for it, bounded and logged (calibA, 2026-11-28)"
+if command -v arm-none-eabi-gcc >/dev/null 2>&1 && [ -x "$RN" ]; then
+  if G7250_TEST_CUT_DELAY_S=3 G7250_NO_FIXED_PORTS=1 G7250_TESTBENCH="$REPO/tests/fakebench" python3 harness/g7250emu/product_run.py .private/bench/net_test.elf \
+       tests/fakebench/cut-restart.json --run-id smoke-restart >/dev/null 2>&1 \
+     && python3 tests/fakebench/cycle_wait_check.py .private/product-runs/smoke-restart/list >/dev/null \
+     && python3 harness/g7250emu/flash_dump_check.py .private/product-runs/smoke-restart list | grep -q "^list: dumps equal the log"; then
+    ok "restart race: T-EMU-42 passes 10 of 10, every wait for a power cycle ended, no dump 'not ready', the dumps agree"
+  else
+    bad "restart race (see .private/product-runs/smoke-restart/result.json, cycle_wait_check.py)"
   fi
 else
   echo "  skip (no arm-none-eabi-gcc or Renode)"

@@ -7,7 +7,7 @@
 . "$(dirname "$0")/lib.sh"
 P=$1; PARTS=${2:-"1 2 3 acc"}
 sampler "$R/$P-load5s.txt"
-RUNS="smoke-runner smoke-ecc-crash smoke-timmono smoke-cut smoke-cpu-fault smoke-readlog smoke-cut-pon smoke-undo"
+RUNS="smoke-runner smoke-ecc-crash smoke-timmono smoke-cut smoke-cpu-fault smoke-readlog smoke-cut-pon smoke-undo smoke-restart"
 for part in $PARTS; do
   for t in 1 2 3; do
     gate
@@ -15,7 +15,9 @@ for part in $PARTS; do
     echo "$tag start $(date +%s) $(uptime)" >> "$R/$P-load.txt"
     a=$(date +%s)
     if [ "$part" = acc ]; then
-      bash tests/baseline/acceptance_ae.sh > "$R/$P-$tag.out" 2>&1; rr=smoke-runner
+      # the run folders of A-to-E's inner m1_smoke too, and its output (.private/m1/acc_smoke.out)
+      bash tests/baseline/acceptance_ae.sh > "$R/$P-$tag.out" 2>&1; rr=$RUNS
+      [ -f .private/m1/acc_smoke.out ] && cp .private/m1/acc_smoke.out "$R/$P-$tag-acc_smoke.out"
     else
       bash tests/baseline/m1_smoke.sh > "$R/$P-$tag.out" 2>&1; rr=$RUNS
     fi

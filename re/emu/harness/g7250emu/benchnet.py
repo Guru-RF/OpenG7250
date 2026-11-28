@@ -268,6 +268,8 @@ class Bridge:
                                       "directed": {str(p): "127.0.0.1:%d" % (self.base + DIRECTED_OFF + p) for p in (1024, 7251)}}},
             "control": {"transport": "tcp", "address": "127.0.0.1:%d" % control_port},
             "fixtures": fixtures, "fixture_options": {k: list(v) for k, v in FIXTURE_OPTIONS.items() if k in fixtures},
+            # every error answer of a fixture has carried_out: false or "unknown" (2026-11-28; PRODUCT-RUNNER.md)
+            "fixture_error_fields": {"carried_out": {"false": CARRIED_OUT["false"], "unknown": CARRIED_OUT["unknown"]}},
             "time_scale": 1.0,
             "runner": {"port_base": self.base},
         }
@@ -616,6 +618,8 @@ class Agent:
         self.slow_asks = []                   # requests over SLOW_ASK_S (wall), with their answer
         self.events = 0
         self.lock = threading.Lock()
+        self.tl = threading.local()           # per request thread: the waits for a power cycle, why a request got None
+        self.desync = False                   # the last request timed out: its late reply may still come
         threading.Thread(target=self._accept, daemon=True).start()
 
     def _accept(self):
@@ -668,11 +672,33 @@ class Agent:
 
     def ask(self, line, timeout=10.0, internal=False):
         # during a power cycle only the runner's own steps (halt, flash dump) reach the
-        # emulator; a bench request gets "emulator not ready" at once, not after the
-        # dump (which can take longer than the bench's socket timeout)
-        if self.conn is None or (self.cycling and not internal):
+        # emulator. A bench request waits until the cycle has ended (the new emulator connected
+        # and its clock running), at most CYCLE_WAIT_S (G7250_CYCLE_WAIT_S, default 20 s: below
+        # the bench's 30 s socket timeout). Each wait is kept (cycle_waits) for the fixture log;
+        # a wait that ends with the cycle still running gives None ("emulator not ready", named by
+        # the caller with the wait). Before 2026-11-28 the request got None at once: a bench that
+        # had an answer of the new image already could meet it (T-EMU-28 in calibA).
+        if self.cycling and not internal:
+            t0, lim = time.time(), float(os.environ.get("G7250_CYCLE_WAIT_S", "20"))
+            while self.cycling and time.time() - t0 < lim:
+                time.sleep(0.02)
+            w = {"request": line.split(" ", 1)[0], "wait_s": round(time.time() - t0, 3), "ended": not self.cycling,
+                 "limit_s": lim}
+            if not hasattr(self.tl, "waits"):
+                self.tl.waits = []
+            self.tl.waits.append(w)
+            if self.cycling:
+                self._why(internal, {"why": "cycle", "request": w["request"], "limit_s": lim, "wait_s": w["wait_s"]})
+                return None
+        if self.conn is None:
+            self._why(internal, {"why": "no_link", "request": line.split(" ", 1)[0]})
             return None
         with self.lock:
+            if self.desync:
+                # the request before timed out: its late reply may still come; let it come and drop it
+                # (the line protocol has no request ids)
+                time.sleep(0.5)
+                self.desync = False
             while not self.replies.empty():
                 self.replies.get_nowait()
             self.conn.sendall((line + "\n").encode())
@@ -681,9 +707,20 @@ class Agent:
                 r = self.replies.get(timeout=timeout)
             except queue.Empty:
                 r = None
+                self.desync = True
+                self._why(internal, {"why": "timeout", "request": line.split(" ", 1)[0], "timeout_s": timeout})
             if time.time() - t > SLOW_ASK_S:
                 self.slow_asks.append({"t_wall": t, "request": line[:60], "wait_s": round(time.time() - t, 3), "answered": r is not None})
             return r
+
+    def _why(self, internal, v):
+        # why a bench request got None (cycle: the power cycle did not end within its limit; no_link: no
+        # emulator connected; timeout: sent, no answer within the timeout, so it may have been carried out)
+        if internal:
+            return
+        if not hasattr(self.tl, "why"):
+            self.tl.why = []
+        self.tl.why.append(v)
 
     def new_trace(self):
         """Open trace-<n>.jsonl (one file per start); returns its absolute path."""
@@ -719,6 +756,48 @@ class Agent:
 
 SLOW_CALL_S = 10.0      # a fixture call that took longer is written to the result (the stand-in waits 30 s)
 SLOW_ASK_S = 1.0        # an agent request that took longer is named with it
+
+# carried_out (2026-11-28, docs/PRODUCT-RUNNER.md "Error answers"): every error answer of a fixture says whether
+# the request may have changed anything. false: not carried out (refused, a power cycle that did not end within its
+# limit, no link to the emulator, or the emulator said no); a retry is safe. "unknown": an agent request was sent and
+# not answered within its timeout, or a step after a first one failed (time.advance ran out): it may have been
+# carried out, fully or partly; no blind retry.
+CARRIED_OUT = {"false": "not carried out: a retry is safe",
+               "unknown": "it may have been carried out, fully or partly: do not retry blindly"}
+
+
+def mark_error(rep, why, no_agent):
+    """Set carried_out on an error answer and name a None of the agent (why: Agent.ask's reasons)."""
+    if "carried_out" in rep:
+        return
+    t = [w for w in why if w["why"] == "timeout"]
+    c = [w for w in why if w["why"] == "cycle"]
+    n = [w for w in why if w["why"] == "no_link"]
+    err = str(rep.get("error"))
+    if t:
+        rep["carried_out"] = "unknown"
+        rep["error"] = "no answer from the emulator within %g s to '%s': it may have been carried out (%s)" % (
+            t[-1]["timeout_s"], t[-1]["request"], err)
+    elif err.startswith("advance timed out"):
+        rep["carried_out"] = "unknown"
+    elif c and "not ready" in err:
+        rep["carried_out"] = False
+        rep["error"] = "emulator not ready: the power cycle did not end within %g s (waited %.1f s): not carried out" % (
+            c[-1]["limit_s"], c[-1]["wait_s"])
+    elif (n or no_agent) and "not ready" in err:
+        rep["carried_out"] = False
+        rep["error"] = "emulator not ready (no link to the emulator): not carried out"
+    else:
+        rep["carried_out"] = False
+
+
+def small_args(a):
+    """The arguments of a request for the fixture log, long values (fill data) shortened."""
+    out = {}
+    for k, v in a.items():
+        s = json.dumps(v)
+        out[k] = v if len(s) <= 80 else "<%d chars>" % len(s)
+    return out
 
 
 class FixtureServer:
@@ -817,6 +896,7 @@ class FixtureServer:
     def _serve(self, c):
         f = c.makefile("rw")
         for line in f:
+            req = None
             try:
                 req = json.loads(line)
                 key, t = object(), time.time()
@@ -824,8 +904,19 @@ class FixtureServer:
                 agent = self.agent_getter()
                 n = len(agent.slow_asks) if agent else 0
                 self.local.parts = None
+                if agent:
+                    agent.tl.waits, agent.tl.why = [], []
+                waits, why = [], []
                 try:
                     rep = self.handle(req.get("op"), req.get("args") or {})
+                    waits = list(getattr(agent.tl, "waits", [])) if agent else []
+                    why = list(getattr(agent.tl, "why", [])) if agent else []
+                    for w in waits:
+                        # every bench request that had to wait for a power cycle, in the fixture log
+                        self.fx_records.append({"op": "cycle_wait", "of": req.get("op"), "boot": self.boot_no,
+                                                "t_wall": time.time(), **w})
+                    if isinstance(rep, dict) and not rep.get("ok"):
+                        mark_error(rep, why, agent is None)
                 finally:
                     self.calls_open.pop(key, None)
                     if time.time() - t > SLOW_CALL_S:
@@ -836,8 +927,27 @@ class FixtureServer:
                         v["agent_requests_over_1s"] = list(agent.slow_asks[n:]) if agent else []
                         self.slow_calls.append(v)
                 self.record(req.get("op"), req.get("args") or {}, rep)
+                # every request and its answer in the fixture log (2026-11-28): name, time, wall time, ok or the
+                # error with carried_out, the waits for a power cycle and why an agent request got no answer
+                cr = {"op": "call", "of": req.get("op"), "boot": self.boot_no, "t_wall": t, "wall_s": round(time.time() - t, 3),
+                     "args": small_args(req.get("args") or {}), "ok": bool(isinstance(rep, dict) and rep.get("ok"))}
+                if not cr["ok"]:
+                    cr["error"], cr["carried_out"] = rep.get("error"), rep.get("carried_out")
+                if waits:
+                    cr["cycle_waits"] = waits
+                if why:
+                    cr["why"] = why
+                self.fx_records.append(cr)
             except Exception as e:  # noqa: BLE001
-                rep = {"ok": False, "error": "bad request: %s" % e}
+                # a handler that raised may have done part of its work: unknown, not false
+                rep = {"ok": False, "error": "bad request: %s" % e,
+                       "carried_out": False if req is None else "unknown"}
+                try:
+                    self.fx_records.append({"op": "call", "of": req.get("op") if isinstance(req, dict) else None,
+                                            "boot": self.boot_no, "t_wall": time.time(), "ok": False,
+                                            "error": rep["error"], "carried_out": rep["carried_out"]})
+                except Exception:  # noqa: BLE001
+                    pass
             f.write(json.dumps(rep) + "\n")
             f.flush()
 

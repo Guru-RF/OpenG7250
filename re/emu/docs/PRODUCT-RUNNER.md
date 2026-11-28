@@ -320,7 +320,33 @@ test is listed as such. Checked without an emulator by tests/baseline/slow_calls
   is in the test folder's fixture-log.jsonl, with `boot`, the boot of the call. Every `flash.dump`
   call is there too, without the data: `args` {address, len} and `answer` {ok, len given} or {ok: false,
   error}. (T-EMU-28 fails a check by name, "dump failed at offset X: error", when a dump is not given in
-  full, never reading a short dump as content; its case 6 checks that, dump_log_check.py in m1_smoke [11].) A `power.cut` entry
+  full, never reading a short dump as content; its case 6 checks that, dump_log_check.py in m1_smoke [11].)
+- Every bench request and its answer is in fixture-log.jsonl as `{"op": "call", "of": <fixture>}` (2026-11-28):
+  `t_wall`, `wall_s`, `boot`, `args` (long values shortened), `ok`, and for an error `error` and `carried_out`;
+  `cycle_waits` when it waited for a power cycle, `why` when an agent request gave no answer (`cycle`,
+  `no_link`, `timeout`). Each wait is also its own `{"op": "cycle_wait"}` entry. result.json gives per test
+  `emulator.fixture_requests`: `calls`, `cycle_waits`, `cycle_wait_max_s`, `errors_not_carried_out`,
+  `errors_carried_out_unknown`.
+
+## Error answers: carried_out
+
+Every error answer of a fixture (`{"ok": false, "error": ...}`) also has `carried_out` (2026-11-28; the endpoint
+names it under `fixture_error_fields`). A bench reads this field, not the text:
+
+- `false`: not carried out, so a retry is safe. The request was refused (bad arguments, not offered, the emulator
+  said no), or it came during the runner's power cycle and the cycle did not end within its limit ("emulator not
+  ready: the power cycle did not end within 20 s ...: not carried out"), or no emulator was connected ("emulator
+  not ready (no link to the emulator): not carried out").
+- `"unknown"`: it may have been carried out, fully or partly, so no blind retry. An agent request was sent and not
+  answered within its timeout ("no answer from the emulator within <t> s to '<request>': it may have been carried
+  out ..."), time.advance ran out after it had started, or the handler failed after its first step.
+
+A bench request that comes while the runner power-cycles the emulator (power.cycle, power.cut, a timed cut) waits
+until the cycle has ended, the new emulator connected and its clock running, at most 20 s
+(`G7250_CYCLE_WAIT_S`, below the bench's 30 s socket timeout). It then runs on the new emulator. Before
+2026-11-28 it got "emulator not ready" at once, with no record (T-EMU-28 in calibration run A; T-EMU-42 and
+m1_smoke [16] check it ten times in a row). The agent's line protocol has no request ids: after a request timed
+out, the next request lets a late reply come for 0.5 s and drops it before it sends. A `power.cut` entry
   also gets its outcome: `fired` true with `fired_boot` (the boot it fired in) and `fired_entry`
   (the flash.log entry it ended: op, address, t_us, fraction_done or the torn word; `at_us` for a
   time cut), or `fired` false with `outcome` (dropped at the power cycle that ended its boot,

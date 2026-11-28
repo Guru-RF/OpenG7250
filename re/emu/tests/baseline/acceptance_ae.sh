@@ -14,7 +14,9 @@ if ! python3 harness/g7250emu/imagemap.py main >/dev/null 2>&1; then
   echo "acceptance: SKIP (no image-map)"; exit 0; fi
 
 echo "[1/5] smoke (models + platforms: B1/C models, observe/E1, r0_sim/E2-pred)"
-bash tests/baseline/m1_smoke.sh >/dev/null 2>&1 && pass "E1 observe + models (smoke 17 checks)" || fail "E1/models (smoke)"
+# the inner smoke's output is kept (2026-11-28: an E1 failure was unreadable on both hosts)
+bash tests/baseline/m1_smoke.sh > "$OUT/acc_smoke.out" 2>&1 && pass "E1 observe + models (smoke 17 checks)" \
+  || fail "E1/models (smoke: $(grep -c '^  FAIL' "$OUT/acc_smoke.out") failed, see .private/m1/acc_smoke.out: $(grep '^  FAIL' "$OUT/acc_smoke.out" | head -3 | sed 's/^  FAIL *//' | tr '\n' ';'))"
 
 echo "[2/5] boot milestones + superloop (A, A1.12, B2 chip-side IP)"
 bash tests/baseline/boot_milestone.sh > "$OUT/boot_milestone.out" 2>&1 && rc=0 || rc=1

@@ -572,6 +572,13 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
                 " (start of the emulator %.1f s, quit %.1f s)" % (x["parts"]["start_s"], x["parts"]["quit_s"]) if x.get("parts") else "") for x in slow)
             e["reason"] = txt + ("; " + e["reason"] if e.get("reason") else "")
         fx = [x for x in bt.fixtures.fx_records if x["t_wall"] >= test_t0]
+        # the bench requests of this test: those that waited for a power cycle, and the error answers by carried_out
+        calls = [x for x in fx if x["op"] == "call"]
+        cw = [x for x in fx if x["op"] == "cycle_wait"]
+        e.setdefault("emulator", {})["fixture_requests"] = {
+            "calls": len(calls), "cycle_waits": len(cw), "cycle_wait_max_s": max([x["wait_s"] for x in cw] or [0]),
+            "errors_not_carried_out": sum(1 for x in calls if not x["ok"] and x.get("carried_out") is False),
+            "errors_carried_out_unknown": sum(1 for x in calls if not x["ok"] and x.get("carried_out") == "unknown")}
         ecc = [x for x in fx if x["op"] == "flash.ecc" and x["answer"].get("ok")]
         if ecc:
             no = [x["answer"]["value"]["address"] for x in ecc if not x["answer"]["value"].get("in_force")]

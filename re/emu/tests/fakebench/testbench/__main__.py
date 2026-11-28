@@ -946,9 +946,10 @@ def run_test(tid, ep):
                          len(cuts) == 1 and cuts[0]["op"] == "erase" and cuts[0]["sector"] == 7 and 0.45 <= cuts[0]["fraction_done"] <= 0.55, str(cuts)))
         ctl.op("flash.timing", erase_us=None)
         return out
-    if tid == "T-EMU-28":
+    if tid in ("T-EMU-28", "T-EMU-42"):
         # the state at a cut is the state at that instant, also when the runner is slow after it
-        # (run with G7250_TEST_CUT_DELAY_S; without it the checks say little)
+        # (run with G7250_TEST_CUT_DELAY_S; without it the checks say little). T-EMU-42: case 2 (the
+        # watchdog over a cut, the restart race of calibA on 2026-11-28) ten times in a row
         undo_push("flash.timing erase_us null", lambda: ctl.op("flash.timing", erase_us=None))
         h = ep["hosts"][0]
         sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -965,7 +966,10 @@ def run_test(tid, ep):
                 return n
 
         def cmd(payload, wait=20.0, again=False):
-            drain()
+            n = drain()
+            if n:
+                # answers left from before (an older request or the boot before): counted, named in the next check
+                drained.append("%d old answer(s) drained before %s" % (n, payload[:2].decode("latin1")))
             sk.settimeout(2.0)
             t0, sent = time.time(), False
             while time.time() - t0 < wait:
@@ -979,7 +983,23 @@ def run_test(tid, ep):
                 if d[:2] == payload[:2]:
                     return d
             return None
-        S7, N, out, dumperr = 0x080E0000, 131072, [], []
+        S7, N, out, dumperr, drained = 0x080E0000, 131072, [], [], []
+
+        def fx(op, **a):
+            # a fixture call whose failure is named in the next check, never ignored
+            r = ctl.op(op, **a)
+            if not r.get("ok"):
+                dumperr.append("%s failed: %s" % (op, r.get("error")))
+            return r
+
+        def back():
+            # after a cut or a power cycle: the image answers FR, then a fixture call must see the new emulator
+            # (the runner holds a request until its power cycle has ended: benchnet Agent.ask)
+            d = cmd(b"FR", again=True, wait=90.0)
+            if d is None:
+                dumperr.append("no FR answer within 90 s of the restart")
+            fx("hw.observe")
+            return d
         old = b"".join((0x5A000000 + i).to_bytes(4, "little") for i in range(N // 4))
 
         def dump(base=0x080E0000):
@@ -997,18 +1017,19 @@ def run_test(tid, ep):
 
         def dumpnote():
             # the failed dumps since the last check, by name, then cleared
-            t = "; ".join(dumperr)
+            t = "; ".join(dumperr + drained)
             del dumperr[:]
+            del drained[:]
             return (" | " + t) if t else ""
 
         def prepare(erase_us):
-            ctl.op("flash.timing", erase_us=erase_us)
-            cmd(b"FR", again=True, wait=90.0)
-            f = ctl.op("flash.fill", address=S7, len=4096, data=old[:4096].hex())
-            for o in range(4096, N, 4096):
-                ctl.op("flash.fill", address=S7 + o, len=4096, data=old[o:o + 4096].hex())
-            ctl.op("flash.log", action="start")
-            return f.get("ok") and dump() == old
+            n0 = len(dumperr)
+            fx("flash.timing", erase_us=erase_us)
+            back()
+            for o in range(0, N, 4096):
+                fx("flash.fill", address=S7 + o, len=4096, data=old[o:o + 4096].hex())
+            fx("flash.log", action="start")
+            return dump() == old and len(dumperr) == n0
 
         def verdict(name, ready, lo, hi, quiet=True):
             e = [x for x in (ctl.op("flash.log", action="read").get("value") or {}).get("entries", []) if x.get("op") == "erase"]
@@ -1023,19 +1044,27 @@ def run_test(tid, ep):
             out.append(check(name, ready and len(e) == 1 and e[0]["result"] == "cut" and lo <= f <= hi and near and quiet,
                              "ready %s, entries %s, first word not 0xFF at fraction %.4f, recorded %.4f, quiet %s" % (
                                  ready, [(x.get("result"), x.get("fraction_done")) for x in e], kept / N, f, quiet) + dumpnote()))
+        # case 2 (below), also run ten times as T-EMU-42
+        def case2(name):
+            ok = prepare(400000)
+            fx("power.cut", during_erase=0.5)
+            fw = cmd(b"FW")
+            cmd(b"FE", wait=1.0)
+            back()
+            verdict(name, ok and fw is not None, 0.49, 0.51)
+        if tid == "T-EMU-42":
+            for k in range(1, 11):
+                case2("case 2 of T-EMU-28, try %d of 10: the watchdog runs over a cut; the restart seen by every fixture call after it" % k)
+            fx("flash.timing", erase_us=None)
+            return out
         # 1. a cut during an erase, the runner slow after it
         ok = prepare(200000)
         ctl.op("power.cut", during_erase=0.5)
         cmd(b"FE", wait=1.0)
-        cmd(b"FR", again=True, wait=90.0)
+        back()
         verdict("a cut at half of an erase, the runner slow after it: the entry is cut, the sector is erased to that word and kept beyond it", ok, 0.49, 0.51)
         # 2. the watchdog running over the cut (0.5 s, the cut at 0.2 s of the erase)
-        ok = prepare(400000)
-        ctl.op("power.cut", during_erase=0.5)
-        fw = cmd(b"FW")
-        cmd(b"FE", wait=1.0)
-        cmd(b"FR", again=True, wait=90.0)
-        verdict("the watchdog runs over a cut: no reset after it, the entry is cut, the content as at the cut", ok and fw is not None, 0.49, 0.51)
+        case2("the watchdog runs over a cut: no reset after it, the entry is cut, the content as at the cut")
         # 3. a timed cut while the core is stalled by a fetch during the erase: the core does not run again
         ok = prepare(2000000)
         t = (ctl.op("hw.observe").get("value") or {}).get("t_us")
@@ -1047,7 +1076,7 @@ def run_test(tid, ep):
             late = sk.recv(2048)
         except socket.timeout:
             late = None
-        cmd(b"FR", again=True, wait=90.0)
+        back()
         verdict("a timed cut during a fetch stall: no answer of the image after it, the entry is cut, the content as at the cut",
                 ok and t is not None and k.get("ok"), 0.1, 0.4, quiet=late is None)
         # 4. a power cycle during an erase: the moment of its halt (emulated time runs fast while the core is
@@ -1058,16 +1087,16 @@ def run_test(tid, ep):
         time.sleep(0.3)
         p = ctl.op("power.cycle")
         n = drain()
-        cmd(b"FR", again=True, wait=90.0)
+        back()
         verdict("a power cycle during an erase: the entry is cut at the halt, the content as then", ok and p.get("ok"), 0.005, 0.95, quiet=n == 0)
         # 5. a cut after a flash word: the next word, programmed back to back by the image, is not programmed
         ctl.op("flash.timing", erase_us=200000)
-        cmd(b"FR", again=True, wait=90.0)
+        back()
         cmd(b"FE")
         ctl.op("flash.log", action="start")
         ctl.op("power.cut", after_flash_words=1)
         cmd(b"FQ\x00", wait=1.0)
-        cmd(b"FR", again=True, wait=90.0)
+        back()
         e = [x for x in (ctl.op("flash.log", action="read").get("value") or {}).get("entries", []) if x.get("op") == "program"]
         b = dump()
         ok = isinstance(b, bytes)

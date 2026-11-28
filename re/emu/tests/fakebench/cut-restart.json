@@ -1,0 +1,22 @@
+{
+ "format": "g7250-testlist",
+ "version": 1,
+ "minor": 2,
+ "defaults": {
+  "timeout_s": 20
+ },
+ "boot": "per-list",
+ "tests": [
+  {
+   "id": "T-EMU-42",
+   "title": "the restart after a cut, ten times in a row: case 2 of T-EMU-28 (the watchdog over a cut); every fixture call after the restart sees the new emulator",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "timeout_s": 600
+  }
+ ],
+ "note": "Run with G7250_TEST_CUT_DELAY_S (a runner that is slow after a cut). Added 2026-11-28 after calibA: a bench request during the runner's power cycle got 'emulator not ready' at once (T-EMU-28 failed 2 of 4 runs on m6cmini, 1 of 4 on m5cmini). Each try is one check; the fixture log has a cycle_wait entry for every request that had to wait (cycle_wait_check.py)."
+}
