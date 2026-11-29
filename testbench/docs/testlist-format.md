@@ -1,6 +1,6 @@
-# Test list and result format (v1.10)
+# Test list and result format (v1.11)
 
-- Status: **v1.10**, 2026-11-26. v1 was the proposal of openg7250-tb (2026-11-20). v1.1 folded in
+- Status: **v1.11**, 2026-11-29. v1 was the proposal of openg7250-tb (2026-11-20). v1.1 folded in
   the first answers of the emulator side (openg7250-emu, relayed by openg7250): the address
   mapping of section 3, the fixture plan of section 4, and its four proposals (emulated-time
   timeouts, boot per test, artifacts, "not modelled" errors), all accepted. v1.2 folded in its
@@ -20,6 +20,9 @@
   fixtures newer than it: `flash.dump`, `flash.fill`, `log.corrupt`, `reset.flags`, and the
   reference model's `flash.delay` and `store.full`. v1.10 adds the endpoint's `radio.former` and the
   net.log drop reason `"not our address"` (emu/bench `135043c`), for the address change of A1.11a.
+  v1.11 takes over the emulator's error field `carried_out` and the clears of `power.cut`,
+  `flash.fault` and `cpu.fault`, with the endpoint's `fixture_error_fields` and
+  `fixture_options` (emu/bench `60a7aa3`), and adds the result's `fixture_retries`.
   The `minor`, one value shared by all three files, is informative only:
   no reader decides anything by it; what a runner offers is in the endpoint's `fixtures`. Changes
   are marked **(v1.1)** to **(v1.7)**, later ones by their version in the text. Each version only adds fields, apart
@@ -64,7 +67,7 @@ hand-written subset.
 ```json
 {
   "format": "g7250-testlist",
-  "version": 1, "minor": 10,
+  "version": 1, "minor": 11,
   "spec":  { "branch": "spec/draft", "commit": "0e075f2" },
   "his":   { "commit": "d07627e" },
   "catalogue": { "commit": "<tb/main commit>", "sha256": "<of catalogue.json>" },
@@ -108,7 +111,7 @@ hand-written subset.
 
 ```json
 {
-  "format": "g7250-endpoint", "version": 1, "minor": 10,
+  "format": "g7250-endpoint", "version": 1, "minor": 11,
   "kind": "emulator",
   "radio": { "ip": "192.168.73.10", "netmask": "255.255.255.0", "mac": "02:00:00:00:72:50",
              "connect": { "1024": "127.0.0.1:41024", "1025": "127.0.0.1:41025",
@@ -149,6 +152,11 @@ the test host cannot bind those addresses without root. So:
   file. So a test that compares the owner's port in `IDENTIFY` (A1.5 I-4) with its own works
   unchanged. Tests that need a fixed source port (1024, 7250: T-B3-33, T-B8-19) bind that port
   and skip if it is taken or outside the range.
+- **(v1.11)** `fixture_options` (optional): per fixture, the forms offered beyond its plain call,
+  e.g. `{"power.cut": ["clear"], "flash.fault": ["clear"], "cpu.fault": ["clear"]}`. The bench
+  uses a form only where it is listed here. `fixture_error_fields` (optional): the fields every
+  error answer carries, with their meanings, e.g. `{"carried_out": {"false": "...", "unknown": "..."}}`
+  (section 4).
 - **(v1.10)** `radio.former` (optional): `{"ip", "connect"}`, the radio's address before its last
   move (DHCP, Set IP, C-1, link-local) and a map like `radio.connect` for it, at base + 300 + *p*
   on the emulator. Absent before any move; after a second move it names the address just before
@@ -237,13 +245,32 @@ reason. The coordinator turns each such reason into a HIS question.
 `"emulator not ready"`. The bench retries such a request every 0.2 s for up to 60 s; after
 that the test is an `error` (a runner fault, not a verdict).
 
-**(v1.11, proposed)** An `ok: false` answer may carry `carried_out`: `false` (the op was not
-carried out) or `"unknown"` (no reply to the agent's request: it may have been). The bench
-retries a "not ready" answer only with `carried_out: false`, or with no `carried_out` field
-(runners before v1.11, noted in the result). An answer with `carried_out: "unknown"` is never
-retried: the test is an `error` with the runner's text. Every call that needed a retry is
-noted in the test's `reason` (op, retries, wall time), and the result's `fixture_retries`
-counts them.
+**(v1.11)** Every `ok: false` answer carries `carried_out` where the endpoint names it in
+`fixture_error_fields`: `false`, the op was not carried out and a retry is safe (refused, or no
+emulator or power cycle within the runner's limit); `"unknown"`, it may have been carried out,
+fully or partly (an agent request not answered in time, a `time.advance` that ran out after it
+started, a handler that failed after its first step). The bench reads the field, not the text:
+- `"unknown"`: never retried; the test is an `error` with the runner's text;
+- `false`: a "not ready" answer is retried as above; any other error is a `skip` as before;
+- no field: with `fixture_error_fields` naming it, an `error`, not retried; without it (a runner
+  before v1.11) the retry above, noted as made without the field.
+
+A request during the runner's own power cycle waits in the runner for up to 20 s
+(`G7250_CYCLE_WAIT_S`, below the bench's 30 s socket timeout) and then runs on the new emulator.
+Every call that needed a retry is noted in the test's `reason` (op, retries, wall time), and
+the result's `fixture_retries` counts them.
+
+**(v1.11)** The clears: `power.cut {clear: true}`, `flash.fault {clear: true}`,
+`cpu.fault {clear: true}` (`clear` true and alone) drop what is armed and has not fired, with no
+power cycle; none resets the radio or moves the emulated clock, and with nothing armed none is
+an error. `power.cut` drops the cut armed in this boot (also one placed in an erase that runs
+now) and an `at_power_on` cut, answer `{cleared: [the args of each]}`; `flash.fault` answers
+`{cleared: true|false}` (an erase a `never_end` fault already took is not ended; a reset ends
+it); `cpu.fault` answers `{cleared, state_before}` (after the injection a clear does not undo the
+fault). The bench, where `fixture_options` lists the clear: at the end of every test that armed
+one of the three (and before a test's own put-back of the store), it clears it; a clear that
+still found something armed is noted. A plain cut that did not fire is dropped by the clear
+instead of a power cycle.
 
 `hw.observe` snapshot. Keys and values are taken from the HIS 85 safe-state table only (latching
 per HIS 85, emulator answer c):
@@ -432,7 +459,7 @@ a real input.
 
 ```json
 {
-  "format": "g7250-testresult", "version": 1, "minor": 10,
+  "format": "g7250-testresult", "version": 1, "minor": 11,
   "testlist": { "sha256": "…" },
   "subject":  { "kind": "emulator", "elf_sha256": "…", "fw_version": "0.1.0+12" },
   "runner":   { "name": "product_run.py", "version": "…", "emulator_commit": "…" },
@@ -459,7 +486,7 @@ a real input.
 | `not_run` | listed but never started (runner aborted) |
 
 **(v1.1)** `duration_s` is emulated time and `wall_s` wall-clock time. `artifacts` (optional)
-names files relative to the run directory. **(v1.11, proposed)** `fixture_retries`: the number
+names files relative to the run directory. **(v1.11)** `fixture_retries`: the number
 of "not ready" answers the bench retried in this test (0 for none).
 
 Runner exit code: 0 if there is no `fail` and no `error`, 1 if there is a `fail`, 2 if there is an `error`.

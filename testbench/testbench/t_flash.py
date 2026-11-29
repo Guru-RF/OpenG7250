@@ -930,7 +930,12 @@ def log_end(u: Updater) -> int:
 def drop_cut(ctx, label: str) -> bool:
     """A planned plain cut that did not fire is still armed and would cut a later case's own flash work:
     a power cycle drops it (a plain cut does not survive one). False, with the later cut cases not run,
-    where power.cycle is not offered."""
+    where power.cycle is not offered. (v1.11) Where fixture_options offers power.cut's clear, the clear drops it,
+    with no power cycle."""
+    if "clear" in ((ctx.endpoint.get("fixture_options") or {}).get("power.cut") or []):
+        r = ctx.fixture("power.cut", clear=True) or {}
+        ctx.notes.append(f"{label}: the unfired cut dropped by power.cut clear (cleared {r.get('cleared')})")
+        return True
     if "power.cycle" in ctx.endpoint.get("fixtures", []):
         ctx.fixture("power.cycle")
         wait_reachable(ctx, f"{label}: the unfired cut dropped by a power cycle")
@@ -1151,6 +1156,7 @@ def lost_on_model(ctx):
                 if not lost_case(ctx, u, conf0, with_set):
                     break
         finally:
+            ctx.clear_armed("before the C-3 put-back")
             saved.restore(s)
             back = [(7, conf0[7])] + [(8, bytes([i]) + U16(v)) for i, v in sorted(conf0[8].items())]
             back += [(k, conf0[k]) for k in (9, 10) if k in conf0]

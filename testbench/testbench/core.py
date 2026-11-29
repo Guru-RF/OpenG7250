@@ -56,6 +56,7 @@ FIXTURE_GROUP["time.advance"] = "time.scale"
 
 NOT_READY_RETRY_S = 60
 NOT_READY_POLL_S = 0.2
+CLEARABLE = ("power.cut", "flash.fault", "cpu.fault")  # (v1.11) fixtures that arm something a clear can drop
 
 
 class RunnerFault(Exception):
@@ -177,6 +178,12 @@ class Ctx:
             except (OSError, ValueError) as e:  # socket.timeout is an OSError
                 raise RunnerFault(f"runner: fixture {op}: {type(e).__name__}: {e} (after {time.monotonic() - t_call:.1f} s "
                                   f"wall, bench timeout {_timeout:.0f} s)") from None
+            if not rep.get("ok") and "carried_out" not in rep and \
+                    "carried_out" in (self.endpoint.get("fixture_error_fields") or {}):
+                # (v1.11) the endpoint names the field: an error answer without it says nothing safe
+                self.fixture_retries += retries
+                raise RunnerFault(f"runner: fixture {op}: {rep.get('error')!r} with no carried_out, which the endpoint "
+                                  "names in fixture_error_fields: not retried")
             if not rep.get("ok") and rep.get("carried_out") == "unknown":
                 # the op may have been carried out (a request with no reply): a retry could do it twice
                 self.fixture_retries += retries
@@ -199,7 +206,37 @@ class Ctx:
                                  "say whether the op was carried out)"))
         if not rep.get("ok"):
             raise Skip(rep.get("error", f"fixture:{op}"))
+        if op in CLEARABLE:
+            armed = self.__dict__.setdefault("_armed_fixtures", [])
+            if args.get("clear"):
+                if op in armed:
+                    armed.remove(op)
+            elif not args.get("read") and op not in armed:
+                armed.append(op)
         return rep.get("value")
+
+    def clear_armed(self, where: str):
+        """(v1.11) Drop what this test armed with power.cut, flash.fault or cpu.fault and has not fired, with the
+        fixture's clear where the endpoint's fixture_options lists it, so that it cannot fire in a put-back or in
+        the next test. What a clear still found armed is noted; a fault not clearable here is noted too."""
+        armed = self.__dict__.get("_armed_fixtures") or []
+        opts = self.endpoint.get("fixture_options") or {}
+        for op in list(armed):
+            if "clear" not in (opts.get(op) or []):
+                armed.remove(op)
+                self.notes.append(f"{where}: {op} was armed in this test and fixture_options offers no clear for it: "
+                                  "if it did not fire, it may still")
+                continue
+            try:
+                r = self.fixture(op, clear=True)
+            except (Skip, RunnerFault) as e:
+                armed.remove(op)
+                self.notes.append(f"{where}: {op} clear answered {e}: what it armed may still fire")
+                continue
+            r = r if isinstance(r, dict) else {}
+            if r.get("cleared"):
+                extra = f", state before {r['state_before']}" if r.get("state_before") is not None else ""
+                self.notes.append(f"{where}: {op} still armed, dropped by its clear (cleared {r['cleared']}{extra})")
 
 
 class RadioClock:
@@ -348,6 +385,10 @@ def run_one(tid: str, ctx: Ctx) -> dict:
         res.update(status="blocked", reason=str(e))
     except Exception as e:  # noqa: BLE001 - a broken test is an error result
         res.update(status="error", reason=f"{type(e).__name__}: {e}")
+    try:  # (v1.11) nothing this test armed reaches the next one
+        ctx.clear_armed("at the test end")
+    except Exception as e:  # noqa: BLE001 - the result is already judged; say what was not cleared
+        ctx.notes.append(f"at the test end: the clears did not run: {type(e).__name__}: {e}")
     used = ctx.__dict__.get("_trace_used", False)
     if ctx.__dict__.get("_trace_path"):
         try:  # v1.3: dropped events make the trace checks incomplete

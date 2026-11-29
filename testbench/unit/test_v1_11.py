@@ -1,0 +1,172 @@
+"""Format v1.11 (emu/bench 60a7aa3): the clears of power.cut, flash.fault and cpu.fault, used only where the
+endpoint's fixture_options lists them, at a test's end and before its put-back; an error answer without
+carried_out where fixture_error_fields names it is an error, not retried. Fake fixtures and a fake control socket.
+No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+import unittest
+from unittest import mock
+
+from testbench import core
+from testbench.core import Ctx, RunnerFault, Skip
+from unit.test_fixture_visible import NOT_READY, Control
+
+OPTS = {"power.cut": ["clear"], "flash.fault": ["clear"], "cpu.fault": ["clear"]}
+FX = ["power.cut", "flash.fault", "cpu.fault", "power.cycle"]
+
+
+class Runner:
+    """Fixtures whose arms stay armed until fired or cleared; the clear answers as emu's do."""
+
+    def __init__(self):
+        self.calls, self.armed = [], {}
+
+    def fixture(self, op, /, **a):
+        self.calls.append((op, a))
+        if a.get("clear"):
+            was = self.armed.pop(op, None)
+            if op == "power.cut":
+                return dict(cleared=[was] if was else [])
+            if op == "cpu.fault":
+                return dict(cleared=was is not None, state_before="armed" if was else "none")
+            return dict(cleared=was is not None)
+        if op in self.armed and a.get("fire"):
+            self.armed.pop(op)
+        elif op in FX[:3] and not a.get("read"):
+            self.armed[op] = a
+        return {}
+
+
+def ctx_for(runner, opts=OPTS):
+    """A Ctx whose fixture calls go through Ctx.fixture (its arm tracking) to a fake control socket answered by
+    `runner`."""
+    ctx = Ctx(dict(radio=dict(ip="169.254.1.2"), control=dict(address="127.0.0.1:20999"), fixtures=list(FX),
+                   **({"fixture_options": opts} if opts else {})))
+    real = Ctx.fixture.__get__(ctx)
+
+    def fixture(op, /, **a):
+        def connect(addr, timeout=None):
+            return Control([dict(ok=True, value=runner.fixture(op, **a))]).connect(addr)
+        with mock.patch.object(core.socket, "create_connection", connect):
+            return real(op, **a)
+    ctx.fixture = fixture
+    return ctx
+
+
+def run(fn, opts=OPTS):
+    r = Runner()
+    ctx = ctx_for(r, opts)
+    with mock.patch.dict(core.REGISTRY, {"T-X": fn}):
+        res = core.run_one("T-X", ctx)
+    return res, ctx, r
+
+
+def clears(r):
+    return [op for op, a in r.calls if a.get("clear")]
+
+
+class Clears(unittest.TestCase):
+    def test_an_unfired_arm_is_cleared_at_the_test_end_and_noted(self):
+        def t(ctx):
+            ctx.fixture("power.cut", after_flash_words=3)
+            ctx.fixture("cpu.fault", in_us=300_000, mode="thread")
+            ctx.check("a check", True)
+        res, ctx, r = run(t)
+        self.assertEqual(sorted(clears(r)), ["cpu.fault", "power.cut"])
+        self.assertEqual(r.armed, {})
+        self.assertIn("at the test end: power.cut still armed, dropped by its clear", res["reason"])
+        self.assertIn("state before armed", res["reason"])
+        self.assertEqual(res["status"], "pass")  # a note: the test judged its own claim
+
+    def test_a_fired_arm_is_cleared_quietly(self):
+        def t(ctx):
+            ctx.fixture("flash.fault", op="erase", flag="PGSERR")
+            ctx.fixture("flash.fault", fire=True)  # the fake: the fault taken
+            ctx.check("a check", True)
+        res, ctx, r = run(t)
+        self.assertEqual(clears(r), ["flash.fault"])
+        self.assertNotIn("still armed", res.get("reason", ""))
+
+    def test_the_clear_also_after_a_failure_and_a_skip(self):
+        for end in (lambda: (_ for _ in ()).throw(Skip("x")), lambda: (_ for _ in ()).throw(core.Missing("y: z"))):
+            def t(ctx, end=end):
+                ctx.fixture("power.cut", during_erase=0.5)
+                next(end())
+            res, ctx, r = run(t)
+            self.assertEqual(clears(r), ["power.cut"])
+
+    def test_no_arm_no_clear_and_reads_do_not_arm(self):
+        def t(ctx):
+            ctx.fixture("cpu.fault", read=True)
+            ctx.fixture("power.cycle")
+            ctx.check("a check", True)
+        res, ctx, r = run(t)
+        self.assertEqual(clears(r), [])
+
+    def test_only_where_fixture_options_lists_it(self):
+        def t(ctx):
+            ctx.fixture("power.cut", at_us=5)
+            ctx.check("a check", True)
+        res, ctx, r = run(t, opts=None)
+        self.assertEqual(clears(r), [])
+        self.assertIn("fixture_options offers no clear for it", res["reason"])
+        res, ctx, r = run(t, opts={"flash.fault": ["clear"]})
+        self.assertEqual(clears(r), [])
+
+    def test_before_the_put_back(self):
+        from testbench import t_stale
+        r = Runner()
+        ctx = ctx_for(r)
+        ctx.fixture("power.cut", after_flash_words=2)
+        t_stale.put_back(ctx, mock.Mock(wiped=False, cur=b"k"), b"k", None)  # nothing to put back but the clear
+        self.assertEqual(r.calls, [("power.cut", {"after_flash_words": 2}), ("power.cut", {"clear": True})])
+
+    def test_drop_cut_uses_the_clear(self):
+        from testbench import t_flash
+        r = Runner()
+        ctx = ctx_for(r)
+        ctx.fixture("power.cut", after_flash_words=2)
+        self.assertTrue(t_flash.drop_cut(ctx, "a case"))
+        self.assertEqual([op for op, _ in r.calls], ["power.cut", "power.cut"])  # no power.cycle
+        self.assertIn("dropped by power.cut clear", ctx.notes[-1])
+        ctx2 = ctx_for(Runner(), opts=None)
+        with mock.patch.object(t_flash, "wait_reachable", lambda *a, **k: 0.1):
+            self.assertTrue(t_flash.drop_cut(ctx2, "a case"))  # the power cycle, as before
+
+
+class DeclaredField(unittest.TestCase):
+    def call(self, answers, declared):
+        ctl = Control(answers)
+        ep = dict(radio=dict(ip="169.254.1.2"), control=dict(address="127.0.0.1:20999"), fixtures=["time.advance"])
+        if declared:
+            ep["fixture_error_fields"] = {"carried_out": {"false": "not carried out", "unknown": "may have been"}}
+        ctx = Ctx(ep)
+        with mock.patch.object(core.socket, "create_connection", ctl.connect), mock.patch.object(core.time, "sleep", lambda s: None):
+            try:
+                got = ctx.fixture("time.advance", us=1)
+            except (RunnerFault, Skip) as e:
+                got = e
+        return ctx, ctl, got
+
+    def test_no_field_where_declared_is_an_error_not_retried(self):
+        ctx, ctl, got = self.call([NOT_READY, dict(ok=True, value=1)], declared=True)
+        self.assertIsInstance(got, RunnerFault)
+        self.assertEqual(len(ctl.sent), 1)
+
+    def test_false_where_declared_is_retried(self):
+        ctx, ctl, got = self.call([dict(NOT_READY, carried_out=False), dict(ok=True, value=1)], declared=True)
+        self.assertEqual(got, 1)
+        self.assertEqual(ctx.fixture_retries, 1)
+
+    def test_no_field_and_not_declared_keeps_the_old_retry(self):
+        ctx, ctl, got = self.call([NOT_READY, dict(ok=True, value=1)], declared=False)
+        self.assertEqual(got, 1)
+        self.assertIn("no carried_out field", ctx.notes[0])
+
+
+class Minor(unittest.TestCase):
+    def test_format_minor_11(self):
+        from testbench import __main__ as m
+        self.assertEqual(m.FORMAT_MINOR, 11)
+
+
+if __name__ == "__main__":
+    unittest.main()

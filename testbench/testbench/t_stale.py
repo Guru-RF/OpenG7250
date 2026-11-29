@@ -230,7 +230,9 @@ def t_a1_92(ctx: Ctx):
 
 
 def put_back(ctx, st: State, original: bytes, snapshot: dict | None):
-    """The radio with the store, or at least the secret, of the start of the test."""
+    """The radio with the store, or at least the secret, of the start of the test; first (v1.11) a cut or fault a
+    case armed and that did not fire is dropped, so it cannot cut the put-back."""
+    ctx.clear_armed("before the put-back")
     if st.wiped and snapshot is not None:
         for x, data in snapshot.items():
             for k in range(0, SECTOR, PAGE):
