@@ -6,9 +6,14 @@ runs, `docs/PRODUCT-RUNNER.md`). Replaces the earlier register-file model in
 `G7250Slaves.cs`.
 
 Sources: his/40-ethernet.md (SPI6; CS# PG15, RST# PB5, INT# PC13 active low;
-register-compatible with the W5500 per the CH394 datasheet) and the public
-W5500 datasheet (register map, socket commands, buffer handling). No
-firmware-specific behaviour.
+register-compatible with the W5500 per the CH394 datasheet), the public
+W5500 datasheet (register map, socket commands, buffer handling) and, since
+gate review 11 (2026-11-28), **CH394DS1 V1.2** ("CH394 手册 1", 2025-06-19,
+the CH394Q over SPI). No firmware-specific behaviour. CH394DS1 names the
+registers differently at the same addresses: VERSIONR is CHIPV (0x0039), Sn_SR
+is Sn_STA, Sn_MR is Sn_MODE, Sn_CR is Sn_CTRL, IR is GINT, CONFLICT is
+IP_CONFLI. The model and this page keep the W5500 names, with the CH394 ones
+where it helps.
 
 ## What it models
 
@@ -18,8 +23,9 @@ firmware-specific behaviour.
 - Common registers: GAR, SUBR, SHAR (the chip's own MAC, set at
   construction: 02:00:00:00:72:50), SIPR, IR/IMR, SIR/SIMR, RTR, RCR, PHYCFGR
   (link up, 100 Mbit/s full duplex; `SetLinkSpeed` 0/10/100 changes it; no
-  traffic while the link is down), VERSIONR (0x04, the
-  W5500 value; the CH394 value is a HYPOTHESIS).
+  traffic while the link is down), VERSIONR (CHIPV: 0x04, the W5500 value;
+  **emulator assumption**, not stated in CH394DS1 V1.2, which gives the reset
+  value as 0xXX, §7.1.16 and table 6-1).
 - 8 sockets: Sn_MR, Sn_CR (OPEN, CLOSE, SEND, SEND_MAC, RECV), Sn_IR (write 1
   to clear), Sn_SR, Sn_PORT, Sn_DIPR, Sn_DPORT, buffer sizes, Sn_TX_FSR,
   Sn_TX_RD/WR, Sn_RX_RSR, Sn_RX_RD/WR, Sn_IMR; TX and RX buffers with
@@ -44,48 +50,76 @@ firmware-specific behaviour.
   frame from the bridge (type 11) keeps its place among the datagrams (the same
   arrival pacing), goes into socket 0's RX buffer behind a 2-byte length, sets
   RECV, and is logged `to_radio`; a frame not taken is logged `dropped` with its
-  reason (link down, no socket, BCASTB, MFEN, MMB, MIP6B, no buffer, buffer full).
+  reason (link down, no socket, BCASTB, MMB, MFEN, MIP6B, no buffer, buffer full).
   UDP sockets keep their datagrams; frames reach only MACRAW.
-  - **HYPOTHESIS for the CH394** (taken from the W5500 datasheet, as VERSIONR; for
-    the gate to check against the CH394 datasheet):
-    1. MACRAW exists on socket 0 only;
-    2. Sn_SR reads 0x42 when it is open;
-    3. the TX buffer holds the frame from the destination MAC on, without FCS, and
-       the chip adds no padding;
-    4. a received frame is stored behind a 2-byte big-endian length;
-    5. the Sn_MR bits in MACRAW: bit 7 MFEN (only the chip's own MAC, broadcast and
-       multicast), bit 6 BCASTB (no broadcast), bit 5 MMB (no multicast while MFEN
-       is set), bit 4 MIP6B (no IPv6, ethertype 0x86DD).
-  - Emulator assumptions of format v1.6, kept as they are: the RX length is the
-    frame alone (`G7250_MACRAW_LEN_HEADER=1` counts the 2 header bytes too, as the
-    W5500 datasheet does); the chip does no ARP of its own in UDP mode.
+  - **VERIFIED** against CH394DS1 V1.2 (gate review 11):
+    1. MACRAW exists on socket 0 only (table 7-8 §7.2.1 p. 15, table 7-11 p. 17,
+       table 8-5 p. 24, §12.2.7 p. 41);
+    2. Sn_SR (Sn_STA) reads 0x42 when it is open (table 7-9 p. 16, table 7-11
+       p. 17);
+    3. a received frame is stored behind a 2-byte length field (§12.2.7 p. 41);
+    4. the Sn_MR (Sn_MODE) bits in MACRAW (table 7-8 §7.2.1 p. 15): bit 7 MFEN
+       passes only the chip's own MAC and broadcast (no multicast); bit 6 BCASTB
+       drops broadcast; bit 5 MMB drops multicast, with no MFEN condition; bit 4
+       MIP6B drops IPv6 (ethertype 0x86DD). The model checks BCASTB, MMB, MFEN,
+       MIP6B in that order, and the first that matches names the drop (with MFEN
+       and MMB both set, a multicast is "multicast blocked (MMB)"). Until
+       2026-11-29 the model followed the W5500 (MFEN passed multicast unless MMB,
+       MMB only with MFEN; gate review 11 F1 and F2).
+  - **Emulator assumptions**, not stated in CH394DS1 V1.2:
+    1. the TX buffer holds the frame from the destination MAC on, without FCS,
+       and the chip adds no padding (§12.2.7 says only that MACRAW passes data
+       transparently);
+    2. the RX length field is big-endian (§7.1 gives big-endian for the
+       registers only) and counts the frame alone (`G7250_MACRAW_LEN_HEADER=1`
+       counts the 2 header bytes too, as the W5500 datasheet does);
+    3. with none of the four filter bits set, the socket takes every frame.
 - IP conflict (2026-11-27, format v1.6 ip.conflict). IR bit 7 (CONFLICT) is set by
   the bench's `ip.conflict raise`. While `ip.conflict auto` is on, the bridge sends
   the arp.peer frames as type 12, and one of them sets CONFLICT on arrival when it is
   ARP, its sender IP is the chip's own non-zero SIPR, and the link is up. Writing 1
-  to the bit clears it. This is an emulator assumption of format v1.6; when the chip
-  itself raises CONFLICT is for the gate to check against the CH394 datasheet.
+  to the bit clears it: **VERIFIED** (GINT bit 7 IP_CONFLI, RW1Z, §7.1.7 table 7-2
+  p. 11; its enable is GINTE bit 7, §7.1.8 p. 12). The trigger is an **emulator
+  assumption**: CH394DS1 V1.2 says the chip raises it when another device on the
+  subnet uses its IP address, not which frames, in which socket modes, or whether
+  it needs the link. The IPv6 bit (GINT bit 2, IP_CONFLI_V6, table 8-3 p. 23) is
+  not modelled (the model is IPv4 only).
 - INT# from (SIR & SIMR) and (IR & IMR).
 - The network is the runner's bridge (local TCP link). The address the image
   programs (SIPR, SUBR) is reported on it, so the runner learns the radio's
   address from the image itself.
 
 - Socket buffers: Sn_RXBUF_SIZE (0x1E) and Sn_TXBUF_SIZE (0x1F) per socket in
-  whole KiB, 0 to 16, not only powers of two. Size 0 means no buffer: received
+  whole KiB, 0 to 16 (**VERIFIED**: 1 KiB blocks, 0 to 16 KiB per socket, 16 KiB
+  per direction, CH394DS1 V1.2 §6.2 p. 9 and §7.2.12-13 p. 19; the 32 KiB of the
+  feature list is the total of both directions), not only powers of two. Size 0
+  means no buffer: received
   datagrams for that socket are dropped, TX_FS reads 0, SEND sends nothing. A
   buffer byte is addressed by (16-bit pointer or SPI address) mod size, the same
   in the SPI access and in the model's own copies. **Emulator assumption:** how
   the CH394 maps a 16-bit pointer onto a buffer whose size is not a power of two
-  is not documented (CH394DS1 V1.2 says only that each socket's buffers can be
-  configured freely within the 32 KiB). The sum per direction is not checked
-  against 16 KiB.
+  is not stated in CH394DS1 V1.2. The sum per direction is not checked against
+  16 KiB.
 
 ## Not modelled
 
-TCP and MACRAW on sockets 1 to 7 ("not modelled: CH394/Sn_MR protocol ..."), the
-chip's own ARP in UDP mode (an emulator assumption of format v1.6) and ICMP
-behaviour, timeouts and retransmission, fragmentation, wake-on-LAN, PPPoE,
-timing.
+- **The chip's own ARP in UDP mode** (gate review 11 F3). CH394DS1 V1.2: SEND
+  (20H) in UDP mode first gets the peer's MAC by ARP (table 7-9 p. 16, where
+  SEND_MAC 21H is "the same as SEND, but without ARP", sending to Sn_DMAC);
+  Sn_DMAC holds the MAC the ARP found (§7.2.6 p. 18); an ARP timeout sets Sn_INT
+  bit 3 TIMEOUT (§7.2.3 p. 17); RTIME and RCOUNT time the retries (§7.1.11
+  p. 13); MODE bit 1 FARP forces an ARP request before every UDP send (§7.1.1
+  pp. 10-11). The model does none of this: SEND delivers at once, with no ARP
+  request on the link, Sn_DMAC is not filled, TIMEOUT is never set, SEND_MAC is
+  sent as SEND, and FARP has no effect. The model logs it once per boot ("CH394:
+  not modelled: ARP in UDP mode", and FARP and SEND_MAC once each), and every
+  product run's result.json names it in its run-level `notes`. Until
+  2026-11-29 this page said "the chip does no ARP of its own in UDP mode"; that
+  was wrong. Modelling it is an open item, taken up only if the firmware or the
+  bench needs the chip's ARP timing.
+- TCP and MACRAW on sockets 1 to 7 ("not modelled: CH394/Sn_MR protocol ..."),
+  ICMP behaviour, timeouts and retransmission, fragmentation, wake-on-LAN, PPPoE,
+  IPv6, timing.
 
 ## Tests
 

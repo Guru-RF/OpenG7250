@@ -26,17 +26,24 @@
 //   - MACRAW on socket 0 (2026-11-26): OPEN with protocol 0x04 gives Sn_SR 0x42; SEND passes
 //     TX_RD..TX_WR as one Ethernet frame (no FCS) to eth.log and to the bridge (frame type 10);
 //     a frame from the bridge (type 11) goes into socket 0's RX buffer behind a 2-byte length,
-//     with RECV; BCASTB, MFEN, MMB and MIP6B of Sn_MR filter it. HYPOTHESIS for the CH394 (taken
-//     from the W5500 datasheet, as VERSIONR): MACRAW on socket 0 only; Sn_SR 0x42; the TX frame
-//     without FCS or padding; the 2-byte RX header; the meaning of the four filter bits (MFEN:
-//     only the chip's own MAC, broadcast and, unless MMB, multicast). Emulator assumptions of
-//     format v1.6, kept: the RX length is the frame alone (G7250_MACRAW_LEN_HEADER=1 adds the
-//     2 header bytes, as the W5500 counts it); the chip does no ARP of its own in UDP mode.
-//   - ip.conflict (format v1.6): raise sets IR bit 7 (CONFLICT) now; frames of type 12 (arp.peer
-//     with auto on) set it on arrival when their ARP sender IP is the chip's non-zero SIPR
-// Not modelled: TCP (logged "not modelled: CH394/Sn_MR ..."), the chip's own ARP in UDP mode
-// and ICMP behaviour, timeouts and retransmission, IP fragmentation, wake-on-LAN, PPPoE,
-// socket-less commands, timing.
+//     with RECV; BCASTB, MFEN, MMB and MIP6B of Sn_MR filter it. Checked against CH394DS1 V1.2
+//     (gate review 11, 2026-11-28): VERIFIED MACRAW on socket 0 only (table 7-8); Sn_SR (Sn_STA)
+//     0x42 (table 7-9); the 2-byte RX header (§12.2.7); the filter bits (table 7-8: MFEN own MAC
+//     and broadcast only, BCASTB, MMB with no MFEN condition, MIP6B). Not stated there, kept as
+//     emulator assumptions: VERSIONR (CHIPV) 0x04; the TX frame from the destination MAC on,
+//     without FCS or padding; the RX length's byte order and that it counts the frame alone
+//     (G7250_MACRAW_LEN_HEADER=1 adds the 2 header bytes, as the W5500 counts it); every frame
+//     taken with no filter bit set.
+//   - ip.conflict (format v1.6): raise sets IR bit 7 (CONFLICT, IP_CONFLI) now; frames of type 12
+//     (arp.peer with auto on) set it on arrival when their ARP sender IP is the chip's non-zero
+//     SIPR (the trigger is an emulator assumption: CH394DS1 V1.2 §7.1.7 does not say which frames)
+// Not modelled: the chip's own ARP in UDP mode (CH394DS1 V1.2: SEND resolves the peer by ARP
+// first, SEND_MAC 21H sends to Sn_DMAC without it, Sn_INT bit 3 TIMEOUT on an ARP failure, MODE
+// bit 1 FARP; tables 7-9, §7.2.3, §7.2.6, §7.1.1, §7.1.11): SEND delivers at once, no ARP on the
+// link, Sn_DMAC not filled, no TIMEOUT, SEND_MAC sent as SEND; logged once per boot, "CH394: not
+// modelled: ARP in UDP mode". Also not modelled: TCP (logged "not modelled: CH394/Sn_MR ..."),
+// ICMP behaviour, timeouts and retransmission, IP fragmentation, wake-on-LAN, PPPoE, IPv6
+// (GINT bit 2, IP_CONFLI_V6), socket-less commands, timing.
 using System;
 using System.Collections.Generic;
 using System.Net.Sockets;
@@ -396,6 +403,29 @@ namespace Antmicro.Renode.Peripherals.SPI
             }
         }
 
+        // the chip's ARP in UDP mode is not modelled (gate review 11 F3, way A): named once per boot at the
+        // first UDP SEND, once when the image has FARP (MODE bit 1) set, once per socket at its first SEND_MAC
+        private bool arpNoted, farpNoted;
+        private readonly bool[] sendMacNoted = new bool[8];
+        private void NoteArp(int n, bool sendMac)
+        {
+            if(!arpNoted)
+            {
+                arpNoted = true;
+                this.Log(LogLevel.Warning, "CH394: not modelled: ARP in UDP mode (SEND delivers at once, no ARP on the link, Sn_DMAC not filled, no TIMEOUT; CH394DS1 V1.2 table 7-9)");
+            }
+            if(!farpNoted && (common[0x00] & 0x02) != 0)
+            {
+                farpNoted = true;
+                this.Log(LogLevel.Warning, "CH394: not modelled: FARP (MODE bit 1 set): no forced ARP request before the UDP send");
+            }
+            if(sendMac && !sendMacNoted[n])
+            {
+                sendMacNoted[n] = true;
+                this.Log(LogLevel.Warning, "CH394: not modelled: SEND_MAC on socket {0}: sent as SEND, Sn_DMAC not used", n);
+            }
+        }
+
         private void Command(int n, byte c)
         {
             var r = sreg[n];
@@ -417,7 +447,10 @@ namespace Antmicro.Renode.Peripherals.SPI
                     break;
                 }
                 case 0x10: LogSocket("close", n, r); r[0x03] = 0x00; break;   // CLOSE
-                case 0x20: case 0x21: Send(n); break;                      // SEND, SEND_MAC
+                case 0x20: case 0x21:                                      // SEND, SEND_MAC
+                    if(r[0x03] == 0x22) NoteArp(n, c == 0x21);
+                    Send(n);
+                    break;
                 case 0x40:                                                 // RECV: RX_RD already updated
                     if(runLog.Count < 200000)
                         runLog.Add("{\"t_us\": " + NowUs() + ", \"dir\": \"recv\", \"socket\": " + n + ", \"radio_port\": " + U16(r, 0x04)

@@ -328,6 +328,13 @@ test is listed as such. Checked without an emulator by tests/baseline/slow_calls
   `emulator.fixture_requests`: `calls`, `cycle_waits`, `cycle_wait_max_s`, `errors_not_carried_out`,
   `errors_carried_out_unknown`.
 
+## Run-level notes
+
+Every result.json has `notes`, the gaps of the emulator that hold for the whole run: the bus fault of a double ECC
+read is not delivered, and (since 2026-11-29, gate review 11 F3) the CH394's own ARP in UDP mode is not modelled:
+the model's SEND delivers at once, with no ARP request on the link, Sn_DMAC not filled and no Sn_INT TIMEOUT
+(docs/CH394-model.md, "Not modelled").
+
 ## Runner self-check fixtures
 
 Offered always and named in the endpoint under `self_check_fixtures`, but not in the format until tb asks for them

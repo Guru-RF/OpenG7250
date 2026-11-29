@@ -31,6 +31,9 @@ import benchnet  # noqa: E402
 
 FORMAT_MINOR = 10
 # in every result and run report; also in the entry of the tests that read a word with a double error
+CH394_ARP_NOTE = ("not modelled: the CH394's own ARP in UDP mode (gate review 11 F3): the model's SEND delivers at once, "
+                  "with no ARP request on the link, Sn_DMAC not filled, no Sn_INT TIMEOUT; SEND_MAC is sent as SEND and FARP "
+                  "has no effect (CH394DS1 V1.2 table 7-9, §7.2.3, §7.2.6, §7.1.1)")
 BUS_FAULT_NOTE = ("not modelled: the bus fault of a double ECC read, flash and retained RAM (flash: only the flags "
                   "DBECCERR and FLASH_ECC_FA1R are set and the data reads as stored; retained RAM: an ECC error is not "
                   "modelled at all, no fault status is set and the value is returned). A pass does not show that an image "
@@ -420,7 +423,7 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
     defaults = spec.get("defaults", {})
     per_list = spec.get("boot") == "per-list"
     results = []
-    run_notes = {BUS_FAULT_NOTE}
+    run_notes = {BUS_FAULT_NOTE, CH394_ARP_NOTE}
     n_slow = 0
     shared = None
 
