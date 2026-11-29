@@ -3,6 +3,7 @@ each): T-EMU-37, -38, -39, -41 and -28 check counts, every non-pass test, the cr
 10 s, the erases (longest host, over 120 s), and the load line of each try (<logs>/<prefix>-load.txt)."""
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -32,8 +33,8 @@ if os.path.isfile(lf):
         if " window " in line:
             print(line.rstrip())
 for part in parts:
-    tries = sorted(int(f[len("%s-%s-t" % (P, part)):].split(".")[0]) for f in os.listdir(L)
-                   if f.startswith("%s-%s-t" % (P, part)) and f.endswith(".out"))
+    tries = sorted(int(m.group(1)) for m in (re.fullmatch(r"%s-%s-t(\d+)\.out" % (re.escape(P), re.escape(part)), f)
+                                             for f in os.listdir(L)) if m)
     if not tries:
         print(part, "no tries")
         continue
