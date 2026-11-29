@@ -140,3 +140,85 @@ is involved, so it may pass to the product side once it is in his/.
 header of 5, BCASTB and MIP6B of 6, the RW1Z clear of 8, and the block sizes
 of 9. Not stated: 1, 4, the byte order and length meaning of 5, the trigger
 of 8, and the pointer mapping of 9.
+
+## Final check — emu/bench d6fc0e1 and 00c372f (on 1ce84ae)
+
+Scope: (1) d6fc0e1, the MACRAW filter (`G7250Ch394.cs:567-575`), and (3)
+00c372f, F3 way A: the header comment, `NoteArp`, `CH394-model.md`, the
+run-level note in `testlist_run.py` and `PRODUCT-RUNNER.md`. a9b754a (eth.frame,
+T-EMU-43) is out of scope. Judged against CH394DS1 V1.2, as above.
+
+**(1) Filter, against table 7-8 (p. 15): OK.**
+- Each drop matches the datasheet:
+  - BCASTB drops broadcast;
+  - MMB drops multicast with no MFEN condition (F2);
+  - MFEN drops every frame that is neither the chip's own MAC nor broadcast,
+    so multicast too (F1);
+  - MIP6B drops IPv6.
+- The order: table 7-8 gives none. Each test only drops, so the set of
+  dropped frames does not depend on the order. The order chooses only the
+  reason that is logged, and the doc states it as the model's choice. OK.
+- "With no filter bit set, every frame is taken" is named as an emulator
+  assumption. OK.
+- Small point, no change needed: IPv6 is recognised by EtherType 0x86DD at
+  offset 12, so a VLAN-tagged IPv6 frame is not caught. The datasheet says
+  only "IPv6 包".
+
+**(3) F3 and the doc: one wording fix (C1); everything else OK.**
+- The "not stated" points of review 11 are all kept as named emulator
+  assumptions, not as facts:
+  - CHIPV 0x04;
+  - the TX frame start, FCS and padding;
+  - the RX length's byte order and whether it counts the header;
+  - the CONFLICT trigger;
+  - the pointer mapping for sizes that are not a power of two.
+
+  The confirmed points that moved to VERIFIED are each cited correctly:
+  - MACRAW on socket 0 only;
+  - Sn_STA 0x42;
+  - the 2-byte header;
+  - the four filter bits;
+  - IP_CONFLI RW1Z and GINTE bit 7;
+  - 1 KiB blocks, 16 KiB per direction, and the 32 KiB total.
+
+  The register-name mapping is correct.
+- The F3 text, checked against pp. 10–18, is accurate on these points:
+  - SEND in UDP mode resolves the peer by ARP, read from the SEND_MAC
+    definition (table 7-9, p. 16);
+  - Sn_DMAC holds the ARP result (§7.2.6, p. 18);
+  - an ARP timeout sets Sn_INT bit 3 (§7.2.3, p. 17);
+  - FARP is MODE bit 1, with an ARP request before each UDP packet
+    (§7.1.1, pp. 10–11).
+
+  The model's warnings and the run-level note say the same, and "the chip
+  does no ARP" is withdrawn.
+- **C1 (`CH394-model.md`, "Not modelled"):** "RTIME and RCOUNT time the
+  retries (§7.1.11 p. 13)" is not accurate.
+  - §7.1.11 RTIME (p. 13) gives the retransmission time for TCP and for ARP.
+  - The retry count is **RCN** (§7.1.12, p. 13; RCNT in table 6-1, p. 7),
+    not RCOUNT. §7.1.12 does not name ARP.
+
+  Suggested wording: "RTIME times the ARP retries (§7.1.11 p. 13); the retry
+  count RCN (§7.1.12) does not name ARP". The header comment and the
+  run-level note do not have this error.
+
+**Final check verdict: CHANGES (C1 only).** (1) is CLEARED at d6fc0e1. (3) is
+CLEARED at 00c372f apart from C1, a one-line doc fix. C1 needs only a diff
+check.
+
+Side remarks for HIS (his session, not part of this verdict). CH394DS1 V1.2
+answers or corrects these his/40 items:
+- **RST# low time:** at least 1 µs (tRSTTEMP0). Power-on reset to host
+  access takes 27–35 ms (tRSTTEMP3). Both are in §10.4.3, table 10-6, p. 36.
+- **The 62 MHz feature:** it is on p. 2 (chapter 2, "特点", the features
+  list), not chapter 1.
+- **MAC (F2-Q3):** "芯片出厂时已经烧录了由 IEEE 分配的 MAC 地址" (the chip leaves the
+  factory with an IEEE-assigned MAC address), §7.1.4, p. 11.
+- **PHY_CFG at 0x002E (§7.1.15, pp. 13–14):** the bits are RST 7, OPWD 6,
+  OPMDC 5:3, DUPS 2, SPDS 1 and LINKS 0. That is the W5500 layout, so it can
+  move from MEDIUM to VERIFIED.
+- **UDP receive header (F2-Q5):** §12.2.4 (p. 39) gives 8 bytes: IP 4, port
+  2, length 2. No destination address is reported.
+- **"W5500-register-compatible, per its datasheet":** CH394DS1 V1.2 never
+  names the W5500. The compatibility rests on the matching map, not on a
+  datasheet statement.
