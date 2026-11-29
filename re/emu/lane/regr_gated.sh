@@ -12,7 +12,7 @@ for part in $PARTS; do
   for t in 1 2 3; do
     gate
     tag=$part-t$t
-    echo "$tag start $(date +%s) $(uptime)" >> "$R/$P-load.txt"
+    echo "$tag start $(date +%s) $(uptime) | $(lanecfg)" >> "$R/$P-load.txt"
     a=$(date +%s)
     if [ "$part" = acc ]; then
       # the run folders of A-to-E's inner m1_smoke too, and its output (.private/m1/acc_smoke.out)

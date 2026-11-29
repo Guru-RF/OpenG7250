@@ -16,7 +16,7 @@ EOF
   for t in $(seq 1 "${MAXT:-3}"); do
     gate
     run="$P-$id-t$t"
-    echo "$run start $(date +%s) $(uptime)" >> "$R/$P-load.txt"
+    echo "$run start $(date +%s) $(uptime) | $(lanecfg)" >> "$R/$P-load.txt"
     a=$(date +%s)
     bash lane/prun.sh "$IMG" "$TB" "$L" "$run" > "$R/$run.prun.txt" 2>&1
     b=$(date +%s)

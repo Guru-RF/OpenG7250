@@ -6,9 +6,12 @@ They take the tree from their own location (re/emu); other paths come from the e
 relative to re/emu. They need bash, python3 (with PyYAML), sysctl and uptime (macOS), Renode at
 `tools/renode-1.17.0` and, for the stand-in bench parts of m1_smoke, arm-none-eabi-gcc.
 
-The gate (lib.sh `gate`): a run or part starts only when the 1-min AND the 5-min load have both been below 8
-(`G7250_LANE_GATE`) for 60 s. Load is sampled every 5 s; a run or part with a 1-min sample over 30 is spoiled,
-does not count, and is repeated alone (at most 3 tries).
+The gate (lib.sh `gate`): a run or part starts only when the 1-min AND the 5-min load have both been below the
+lane's gate for 60 s: the local.config key `lane_gate`, default 8 (`G7250_LANE_GATE` wins; its value per host and
+lane count comes from the calibration runs). Load is sampled every 5 s; a run or part with a 1-min sample over 30 is
+spoiled, does not count, and is repeated alone (at most 3 tries). Every start line in the load logs ends with the
+lane's gate and port base ("| gate 8 port_base search"), so a run shows what it ran with. A lane's port base:
+`lane_port_base` (`G7250_LANE_PORT_BASE`), one of 10000, 17500, 25000, 32500 per lane on a host.
 
 | Script | Use |
 |---|---|

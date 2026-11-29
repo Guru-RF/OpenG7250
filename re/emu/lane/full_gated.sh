@@ -5,7 +5,7 @@
 . "$(dirname "$0")/lib.sh"
 IMG=$1; TB=$2; FULL=$3; RUN=$4
 gate
-echo "gate passed $(date -u +%H:%M:%SZ) $(uptime)"
+echo "gate passed $(date -u +%H:%M:%SZ) $(uptime) | $(lanecfg)"
 bash lane/prun.sh "$IMG" "$TB" "$FULL" "$RUN"
 python3 lane/spoiled_tests.py "$RUN" > "$R/spoiled-$RUN.txt"
 head -1 "$R/spoiled-$RUN.txt"
