@@ -197,17 +197,18 @@ namespace Antmicro.Renode.Peripherals.SPI
         private int sockLogDropped;
         public string SockLogRead(int from) { lock(sync) return Page(sockList, from, sockLogDropped, NowUs(), "entries"); }
 
+        // sock.log: "mode" the protocol (Sn_MR bits 3..0), "mr" the whole Sn_MR (the filter bits too; 2026-11-29)
         private void LogSocket(string op, int n, byte[] r)
         {
             if(sockList.Count >= 100000) sockLogDropped++;
             else sockList.Add("{\"t_us\": " + NowUs() + ", \"socket\": " + n + ", \"action\": \"" + op.ToUpperInvariant()
-                + "\", \"port\": " + U16(r, 0x04) + ", \"mode\": " + (r[0x00] & 0x0F) + "}");
+                + "\", \"port\": " + U16(r, 0x04) + ", \"mode\": " + (r[0x00] & 0x0F) + ", \"mr\": " + r[0x00] + "}");
             if(string.IsNullOrEmpty(sockLog)) return;
             ulong t = machine == null ? 0 : (ulong)machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds;
             try
             {
                 System.IO.File.AppendAllText(sockLog, "{\"t_us\": " + t + ", \"op\": \"" + op + "\", \"socket\": " + n
-                    + ", \"port\": " + U16(r, 0x04) + ", \"mode\": " + (r[0x00] & 0x0F) + "}\n");
+                    + ", \"port\": " + U16(r, 0x04) + ", \"mode\": " + (r[0x00] & 0x0F) + ", \"mr\": " + r[0x00] + "}\n");
             }
             catch(Exception) { }
         }
@@ -564,10 +565,14 @@ namespace Antmicro.Renode.Peripherals.SPI
                 int et = (p[9 + 12] << 8) | p[9 + 13];
                 byte mr = r[0x00];
                 string why = null;
-                // Sn_MR in MACRAW (HYPOTHESIS: W5500): bit 7 MFEN, 6 BCASTB, 5 MMB, 4 MIP6B
+                // Sn_MODE (Sn_MR) in MACRAW, CH394DS1 V1.2 table 7-8 (§7.2.1, p. 15): bit 7 MFEN passes only the
+                // chip's own MAC and broadcast (no multicast: gate review 11 F1); bit 6 BCASTB blocks broadcast;
+                // bit 5 MMB blocks multicast, with no MFEN condition (F2); bit 4 MIP6B blocks IPv6. The first
+                // that matches names the drop. With none set, every frame is taken (an emulator assumption:
+                // the datasheet says what each bit drops, not what an unfiltered socket takes).
                 if(bcast && (mr & 0x40) != 0) why = "broadcast blocked (BCASTB)";
-                else if((mr & 0x80) != 0 && !bcast && !own && !mcast) why = "MAC filter (MFEN)";
-                else if((mr & 0x80) != 0 && mcast && (mr & 0x20) != 0) why = "multicast blocked (MMB)";
+                else if(mcast && (mr & 0x20) != 0) why = "multicast blocked (MMB)";
+                else if((mr & 0x80) != 0 && !bcast && !own) why = "MAC filter (MFEN)";
                 else if((mr & 0x10) != 0 && et == 0x86DD) why = "IPv6 blocked (MIP6B)";
                 if(why != null) { dropped++; EthRecord("dropped", p, 9, len, why); return; }
                 int size = BufSize(0, false);
