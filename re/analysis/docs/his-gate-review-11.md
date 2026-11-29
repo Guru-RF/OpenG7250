@@ -222,3 +222,13 @@ answers or corrects these his/40 items:
 - **"W5500-register-compatible, per its datasheet":** CH394DS1 V1.2 never
   names the W5500. The compatibility rests on the matching map, not on a
   datasheet statement.
+
+## C1 diff check — emu/bench b2dcae5 (on 00c372f)
+
+`git diff 00c372f b2dcae5`: `re/emu/docs/CH394-model.md` only, 3 lines in and
+2 out. The new text says RTIME is the TCP and ARP retransmission time
+(§7.1.11, p. 13), and that the retry count register RCN (§7.1.12; RCNT in
+table 6-1) does not name ARP. Both match CH394DS1 V1.2, and nothing else
+changes.
+
+**CLEARED** at b2dcae5. Review 11 is closed: F1 to F3 and C1 are done.
