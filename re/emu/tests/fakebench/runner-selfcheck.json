@@ -343,6 +343,20 @@
    "timeout_s": 240
   },
   {
+   "id": "T-EMU-43",
+   "title": "the MACRAW receive filter (CH394DS1 V1.2 table 7-8): own, other, broadcast and multicast frames and IPv6 under MFEN, MMB, BCASTB, MIP6B (eth.frame)",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "eth.log",
+    "eth.frame"
+   ],
+   "timeout_s": 240
+  },
+  {
    "id": "T-EMU-39",
    "title": "power.cut, flash.fault and cpu.fault {clear: true}, offered always and named in fixture_options: no fault armed from an earlier test; each clear drops what is armed and says so (cpu.fault cleared too); refused when not true or not alone; with nothing armed each answers, no error, no reset, no time jump",
    "reqs": [

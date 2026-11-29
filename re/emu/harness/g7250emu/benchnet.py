@@ -270,6 +270,8 @@ class Bridge:
             "fixtures": fixtures, "fixture_options": {k: list(v) for k, v in FIXTURE_OPTIONS.items() if k in fixtures},
             # every error answer of a fixture has carried_out: false or "unknown" (2026-11-28; PRODUCT-RUNNER.md)
             "fixture_error_fields": {"carried_out": {"false": CARRIED_OUT["false"], "unknown": CARRIED_OUT["unknown"]}},
+            # fixtures for the runner's own self-checks, offered always but not in the format until tb asks (2026-11-29)
+            "self_check_fixtures": [k for k in ("eth.frame",) if k in fixtures],
             "time_scale": 1.0,
             "runner": {"port_base": self.base},
         }
@@ -803,7 +805,7 @@ def small_args(a):
 class FixtureServer:
     """JSON Lines control socket for the test bench (format section 4)."""
 
-    OFFERED = ["hw.observe", "hw.trace", "hw.input", "ctrl.set", "time.scale",
+    OFFERED = ["hw.observe", "hw.trace", "hw.input", "ctrl.set", "time.scale", "eth.frame",
                "net.broadcast", "net.hosts", "power.cycle", "power.cut", "reset.wdt", "link.set",
                "dhcp.server",
                # the operations of dhcp.server and net.endpoint by name too: the bench's
@@ -1707,6 +1709,26 @@ class FixtureServer:
             if fm == 1:
                 v["faultmask"] = 1
             return {"ok": True, "value": v}
+        if op == "eth.frame":
+            # a runner self-check fixture (2026-11-29, gate review 11 F1 and F2; not in the format until tb asks):
+            # one Ethernet frame on the link to the chip's MACRAW socket 0, placed as arp.peer's frames are (type 11)
+            # and in eth.log; dst "own" (the radio's MAC as the endpoint names it), "other" (a unicast MAC not the
+            # radio's), "broadcast" or "multicast" (01:00:5e:00:00:fb); ethertype (default 0x88B5); len 60..1514
+            kinds = {"own": bytes(int(x, 16) for x in RADIO_MAC.split(":")), "other": bytes([0x02, 0, 0, 0, 0x55, 0x01]),
+                     "broadcast": b"\xff" * 6, "multicast": bytes([0x01, 0x00, 0x5E, 0x00, 0x00, 0xFB])}
+            dst, et, n = args.get("dst"), args.get("ethertype", 0x88B5), args.get("len", 60)
+            if dst not in kinds or not isinstance(et, int) or not 0x0600 <= et <= 0xFFFF or not isinstance(n, int) \
+                    or not 60 <= n <= 1514 or set(args) - {"dst", "ethertype", "len"}:
+                return {"ok": False, "error": "dst own|other|broadcast|multicast, ethertype 0x0600..0xFFFF, len 60..1514"}
+            br = self.bridge_getter() if self.bridge_getter else None
+            if not br:
+                return {"ok": False, "error": "no bridge"}
+            src = bytes([0x02, 0, 0, 0, 0x55, 0x02])
+            fr = kinds[dst] + src + struct.pack("!H", et)
+            fr += bytes((i & 0xFF) for i in range(n - len(fr)))
+            if not br.send_frame(fr):
+                return {"ok": False, "error": "emulator not ready (the chip's link is not up)"}
+            return {"ok": True, "value": {"dst": ":".join("%02x" % x for x in kinds[dst]), "ethertype": et, "len": n}}
         if op == "macraw.fail":
             # held until {on: false}, kept across power cycles (boot_lines), gone with the test's emulator;
             # every OPEN of socket 0 in MACRAW fails while on (Sn_SR stays 0x00)

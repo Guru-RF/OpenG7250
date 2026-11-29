@@ -328,6 +328,17 @@ test is listed as such. Checked without an emulator by tests/baseline/slow_calls
   `emulator.fixture_requests`: `calls`, `cycle_waits`, `cycle_wait_max_s`, `errors_not_carried_out`,
   `errors_carried_out_unknown`.
 
+## Runner self-check fixtures
+
+Offered always and named in the endpoint under `self_check_fixtures`, but not in the format until tb asks for them
+(2026-11-29):
+
+- `eth.frame {dst, ethertype, len}`: one Ethernet frame on the link to the chip's MACRAW socket 0, placed as
+  arp.peer's frames are and recorded in eth.log. `dst` is `own` (the radio's MAC as the endpoint names it),
+  `other` (a unicast MAC that is not the radio's), `broadcast` or `multicast` (01:00:5e:00:00:fb). `ethertype` is
+  0x0600..0xFFFF (default 0x88B5), `len` is 60..1514 (default 60). It answers `{dst, ethertype, len}`. T-EMU-43
+  uses it for the receive filter (CH394DS1 V1.2 table 7-8, gate review 11 F1 and F2).
+
 ## Error answers: carried_out
 
 Every error answer of a fixture (`{"ok": false, "error": ...}`) also has `carried_out` (2026-11-28; the endpoint

@@ -1645,10 +1645,10 @@ def run_test(tid, ep):
                       "echo %s, drops %s, taken %d" % (old, json.dumps(drops)[:200], len(took))),
                 check("a second move (%s to %s): radio.former.ip is the address just before it" % (ip1, ip2),
                       m2 is not None and (e2.get("radio") or {}).get("ip") == ip2 and f2.get("ip") == ip1, "%s %s" % (m2 is not None, f2.get("ip")))]
-    if tid in ("T-EMU-37", "T-EMU-38", "T-EMU-41"):
+    if tid in ("T-EMU-37", "T-EMU-38", "T-EMU-41", "T-EMU-43"):
         h = ep["hosts"][0]
         sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sk.bind((h["bind"], h["ports"][0] + {"T-EMU-37": 22, "T-EMU-38": 23, "T-EMU-41": 25}[tid]))
+        sk.bind((h["bind"], h["ports"][0] + {"T-EMU-37": 22, "T-EMU-38": 23, "T-EMU-41": 25, "T-EMU-43": 26}[tid]))
 
         def ask(payload, wait=20.0, again=True):
             sk.setblocking(False)
@@ -1686,6 +1686,64 @@ def run_test(tid, ep):
         ask(b"echo-first")
         radio_mac = ep["radio"]["mac"].lower()
         radio_ip = ep["radio"]["ip"]
+    if tid == "T-EMU-43":
+        # the MACRAW receive filter (gate review 11 F1, F2; CH394DS1 V1.2 table 7-8, §7.2.1, p. 15): each of
+        # four destinations (own MAC, another unicast, broadcast, multicast) and an IPv6 frame, under Sn_MR
+        # 0x00, 0x80 MFEN, 0x20 MMB, 0xA0 MFEN+MMB, 0x40 BCASTB, 0x10 MIP6B; a frame passes or is dropped with
+        # the named reason in eth.log
+        def frame_in(wait=2.0):
+            t0 = time.time()
+            while time.time() - t0 < wait:
+                y = words(ask(b"FY"))
+                if y and y[0] > 0:
+                    return y
+                time.sleep(0.1)
+            return ()
+
+        st = ctl.op("eth.log", action="start")
+        undo_push("eth.log stopped", lambda: ctl.op("eth.log", action="stop"))
+        undo_push("FJ: socket 0 UDP 1024 again, socket 1 closed", lambda: ask(b"FJ"))
+        R = {"BCASTB": "broadcast blocked (BCASTB)", "MMB": "multicast blocked (MMB)",
+             "MFEN": "MAC filter (MFEN)", "MIP6B": "IPv6 blocked (MIP6B)"}
+        # (Sn_MR, destination, ethertype) -> None (passes) or the reason
+        cases = []
+        for mr, name in ((0x00, "none"), (0x80, "MFEN"), (0x20, "MMB"), (0xA0, "MFEN+MMB"), (0x40, "BCASTB"), (0x10, "MIP6B")):
+            for dst in ("own", "other", "broadcast", "multicast"):
+                if dst == "broadcast" and mr & 0x40:
+                    want = R["BCASTB"]
+                elif dst == "multicast" and mr & 0x20:
+                    want = R["MMB"]
+                elif mr & 0x80 and dst in ("other", "multicast"):
+                    want = R["MFEN"]
+                else:
+                    want = None
+                cases.append((mr, name, dst, 0x88B5, want))
+            cases.append((mr, name, "own", 0x86DD, R["MIP6B"] if mr & 0x10 else None))
+        out, ok_send = [], True
+        for mr, name, dst, et, want in cases:
+            ask(bytes([ord("F"), ord("O"), mr]))
+            while frame_in(0.3):
+                pass                                   # nothing left over from the case before
+            n0 = len(eth_all()[0])
+            f = ctl.op("eth.frame", dst=dst, ethertype=et)
+            ok_send &= bool(f.get("ok"))
+            y = frame_in(1.5)
+            time.sleep(0.2)
+            ents = eth_all()[0][n0:]
+            drops = [e.get("reason") for e in ents if e.get("dir") == "dropped"]
+            got = None if y else (drops[-1] if drops else "nothing received, no drop named")
+            out.append(check("Sn_MR 0x%02X (%s), %s frame, ethertype 0x%04X: %s" % (mr, name, dst, et, "passes" if want is None else want),
+                             f.get("ok") and got == want and (y == () or (y[2] >> 16) == et),
+                             "eth.frame %s, received %s, drops %s" % (f.get("ok"), y[:3] if y else (), drops)))
+        bad = [ctl.op("eth.frame", dst="anycast"), ctl.op("eth.frame", dst="own", len=20), ctl.op("eth.frame", dst="own", ethertype=0x0100)]
+        ctl.op("eth.log", action="stop")
+        j = words(ask(b"FJ"))
+        back = ask(b"echo43-back")
+        out.append(check("eth.frame offered, named in the endpoint, refuses bad arguments (carried_out false)",
+                         "eth.frame" in ep.get("fixtures", []) and st.get("ok") and all(b.get("ok") is False and b.get("carried_out") is False for b in bad),
+                         str(bad)[:200]))
+        out.append(check("FJ at the end: socket 0 UDP again, the echo answers", j[:2] == (0x22, 0x00) and back == b"echo43-back", "%s %r" % (j, back)))
+        return out
     if tid == "T-EMU-37":
         # MACRAW socket 0 (format v1.6 eth.log): net_test FO opens it (the UDP commands move to socket 1);
         # the frames it sends (FA: an ARP probe, an announcement, a frame that is not ARP) are in eth.log as
