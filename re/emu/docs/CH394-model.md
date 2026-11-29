@@ -107,8 +107,9 @@ where it helps.
   (20H) in UDP mode first gets the peer's MAC by ARP (table 7-9 p. 16, where
   SEND_MAC 21H is "the same as SEND, but without ARP", sending to Sn_DMAC);
   Sn_DMAC holds the MAC the ARP found (§7.2.6 p. 18); an ARP timeout sets Sn_INT
-  bit 3 TIMEOUT (§7.2.3 p. 17); RTIME and RCOUNT time the retries (§7.1.11
-  p. 13); MODE bit 1 FARP forces an ARP request before every UDP send (§7.1.1
+  bit 3 TIMEOUT (§7.2.3 p. 17); RTIME is the TCP and ARP retransmission time
+  (§7.1.11 p. 13; the retry count register RCN, §7.1.12, RCNT in table 6-1,
+  does not name ARP); MODE bit 1 FARP forces an ARP request before every UDP send (§7.1.1
   pp. 10-11). The model does none of this: SEND delivers at once, with no ARP
   request on the link, Sn_DMAC is not filled, TIMEOUT is never set, SEND_MAC is
   sent as SEND, and FARP has no effect. The model logs it once per boot ("CH394:
