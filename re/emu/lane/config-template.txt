@@ -10,6 +10,10 @@ lane_images =
 #   default .private/product-images
 lane_logs =
 #   the folder for load logs, notes and kept run folders [G7250_LANE_LOGS]; default .private/reg-timer
+lane_port_base =
+#   the lane's port base [G7250_LANE_PORT_BASE]: 10000, 17500, 25000 or 32500, one per lane on a host; unset: the
+#   runner takes the first free of the four. A held base fails by name. The one lane per host that runs the
+#   fixed-port tests (T-B3-33, T-B8-19) is the only one without G7250_NO_FIXED_PORTS=1.
 #
 # Needed only for A-to-E (lane/regr_gated.sh part "acc", tests/baseline/acceptance_ae.sh) and the stock-image runs
 # (harness/g7250emu/m1_run.py, control_run.py, superloop_run.py, slip_run.py, fpga_nco_probe.py). Their values

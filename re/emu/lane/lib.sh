@@ -6,6 +6,10 @@ cd "$E" || exit 1
 R="${G7250_LANE_LOGS:-$(python3 lane/cfg.py lane_logs .private/reg-timer)}"
 IMAGES="${G7250_LANE_IMAGES:-$(python3 lane/cfg.py lane_images .private/product-images)}"
 mkdir -p "$R"
+# the lane's port base (local.config lane_port_base: 10000, 17500, 25000 or 32500; G7250_LANE_PORT_BASE wins;
+# unset: the runner's search over the four)
+LPB="${G7250_LANE_PORT_BASE:-$(python3 lane/cfg.py lane_port_base)}"
+[ -n "$LPB" ] && export G7250_LANE_PORT_BASE="$LPB"
 
 # gate: returns once the 1-min AND the 5-min load have both been below G7250_LANE_GATE (default 8) for 60 s
 # (12 samples 5 s apart, every one below).

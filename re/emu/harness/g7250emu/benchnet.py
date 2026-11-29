@@ -45,7 +45,27 @@ SPEC_PORTS = list(range(1024, 1036)) + [7250, 7251]
 # (format v1.10, radio.former), host ranges from B + 8000. The base B is chosen per boot from bases whose whole span (B + 1024 .. B + 8299)
 # stays clear of the ports the format doc uses as examples (41024-47451,
 # 52000-52299), and only if every port in that span can be bound.
-PORT_BASES = (20000, 30000, 10000)
+PORT_BASES = (10000, 17500, 25000, 32500)
+# Four bases since 2026-11-29 (up to 4 lanes per host): their spans B + 1024 .. B + 8299 are 11024-18299, 18524-25799,
+# 26024-33299 and 33524-40799; they don't overlap, stay above 11000 (the fixed host ports and the bench's own lie
+# below), below 41024 (the format doc's example ports) and below macOS's ephemeral range (49152-65535, where the
+# agent and CH394 links bind port 0). A lane pins its base with G7250_LANE_PORT_BASE (lane/lib.sh exports it from
+# local.config lane_port_base): only these values, and a held one fails by name, never moving to another lane's.
+LANE_PORT_ENV = "G7250_LANE_PORT_BASE"
+
+
+def lane_bases():
+    """The bases this Bridge may take: the lane's own (G7250_LANE_PORT_BASE), or all of PORT_BASES in order."""
+    v = os.environ.get(LANE_PORT_ENV)
+    if not v:
+        return PORT_BASES, False
+    try:
+        b = int(v)
+    except ValueError:
+        b = None
+    if b not in PORT_BASES:
+        raise RuntimeError("%s=%s: not one of the lane port bases %s" % (LANE_PORT_ENV, v, ", ".join(str(x) for x in PORT_BASES)))
+    return (b,), True
 CONNECT_OFF, LIMITED_OFF, DIRECTED_OFF, FORMER_OFF, HOST_OFF = 0, 100, 200, 300, 8000
 # The fixed source ports the spec tests need (T-B3-33: 1024, T-B8-19: 7250).
 # Format v1.4: hosts[0].fixed_ports lists them; the bench binds one only when a
@@ -154,12 +174,20 @@ class Bridge:
         self.dhcp = DhcpServer(self._dhcp_send, lambda: self.now_us() if self.now_us else None)
         self.now_us = None
         self.base = None
-        for b in PORT_BASES:
+        try:
+            bases, pinned = lane_bases()
+        except RuntimeError:
+            self.close()
+            raise
+        for b in bases:
             if self._claim(b):
                 self.base = b
                 break
         if self.base is None:
             self.close()
+            if pinned:
+                raise RuntimeError("the lane's port base %d is in use (%s): a port of its span %d-%d is bound by another "
+                                   "process" % (bases[0], LANE_PORT_ENV, bases[0] + CONNECT_OFF + 1024, bases[0] + HOST_OFF + 299))
             raise RuntimeError("no free local port base (tried %s): a port of every span is in use" %
                                ", ".join(str(b) for b in PORT_BASES))
         threading.Thread(target=self._accept, daemon=True).start()

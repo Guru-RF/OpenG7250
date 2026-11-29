@@ -77,13 +77,22 @@ Exit code: 0 no fail and no error, 1 a fail, 2 an error.
 The CH394 model (`docs/CH394-model.md`) exchanges UDP datagrams with the
 runner over a local TCP link (`harness/g7250emu/benchnet.py`, `Bridge`):
 
-- Port plan per boot: a base B chosen from 20000, 30000, 10000, the first whose
-  whole span (B + 1024 … B + 8299) can be bound, and clear of the ports the
-  format doc uses as examples (41024–47451, 52000–52299). The bridge binds its
-  UDP sockets without SO_REUSEADDR, so a port another process holds fails the
-  check. If no base is free, the test is `error` "runner: no free local port
-  base ...", before anything boots. B is recorded in `endpoint.json` as
-  `runner.port_base`.
+- Port plan per boot: a base B chosen from 10000, 17500, 25000, 32500 (four since
+  2026-11-29, for up to 4 lanes per host; before, 20000, 30000, 10000), the first whose
+  whole span (B + 1024 … B + 8299) can be bound. The four spans are 11024–18299,
+  18524–25799, 26024–33299 and 33524–40799: disjoint, above 11000, clear of the ports the
+  format doc uses as examples (41024–47451, 52000–52299) and below macOS's ephemeral
+  ports (49152–65535). The bridge binds its UDP sockets without SO_REUSEADDR, so a port
+  another process holds fails the check. If no base is free, the test is `error`
+  "runner: no free local port base ...", before anything boots. B is recorded in
+  `endpoint.json` as `runner.port_base`.
+- A lane pins its base with `G7250_LANE_PORT_BASE` (lane/lib.sh exports it from the
+  local.config key `lane_port_base`): only the four values above, anything else is
+  `error` "runner: G7250_LANE_PORT_BASE=...: not one of the lane port bases ...". A pinned
+  base that another process holds is `error` "runner: the lane's port base B is in use
+  ...", never a move to another lane's base. Each test's Boot is closed before the next
+  is made, and a power cycle keeps the Boot's bridge, so one lane needs one base.
+  Checked without an emulator by `tests/baseline/port_base_check.py` (m1_smoke [2o]).
 - `radio.connect[P]` = 127.0.0.1:(B + P) for the spec ports 1024–1035,
   7250, 7251. A datagram the bench sends there from local port p reaches the
   image from `hosts[i].ip`:p (host i owns p by its `ports` range).
