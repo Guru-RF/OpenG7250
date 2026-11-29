@@ -66,6 +66,8 @@ echo "[2o] port bases per lane: four bases, disjoint spans, four Bridges at once
 python3 tests/baseline/port_base_check.py >/dev/null 2>&1 && ok port_base || bad port_base
 echo "[2p] a split full run merged: the same counts and checks as one run, a missing or doubled test or a fixed-port skip a split error (no emulator; skips without a counted full run)"
 python3 tests/baseline/merge_check.py >/dev/null 2>&1 && ok merge || bad merge
+echo "[2q] lane/multi_lane.sh: N lanes at once, each in its own tree, a host sampler, the summary with the overlap, a lane's failure the job's (no emulator)"
+python3 tests/baseline/multi_lane_check.py >/dev/null 2>&1 && ok multi_lane || bad multi_lane
 
 if [ ! -x "$RN" ] && [ ! -f "$RN" ]; then
   echo "[3-4] SKIP (pinned Renode not found at tools/renode-1.17.0)"

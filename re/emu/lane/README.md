@@ -22,6 +22,7 @@ lane's gate and port base ("| gate 8 port_base search"), so a run shows what it 
 | `diag_gated.sh <image folder> <tb commit> <full list> <prefix> <id>...` | each test alone, gated, spoiled tries repeated |
 | `full_gated.sh <image folder> <tb commit> <full list> <run id>` | a full run, gated, spoiled tests repeated alone |
 | `regr_gated.sh <prefix> [parts]` | the regression: parts `1 2 3 acc` (three M1 smokes, A-to-E) by default |
+| `multi_lane.sh <prefix> <parts> <tree 1> <tree 2> [...]` | N lanes on one host as one job: `regr_gated.sh <prefix>-l<k>` in each tree at once, each under its own local.config (gate, port base); a host sampler (`<prefix>-host5s.txt`); the summary (`<prefix>-multi.txt`: per lane start, end, wall, exit, and the overlap); non-zero if any lane is |
 | `spoiled_tests.py <run id>` | the tests of a run with a 1-min sample over 30 in their window |
 | `full_cmp.py <run> [earlier run]` or `--merge <run 1> .. <run N> --manifest <m> [--earlier <run>] [--out <json>]` | the report items of a full run, or of a split run's N parts as one |
 | `regr_stats.py <prefix> [parts]` | the report items of a regression |
