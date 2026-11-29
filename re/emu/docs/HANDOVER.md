@@ -3,10 +3,48 @@
 The G7250 emulator and test harness. Imported with its full history from the
 stand-alone `g7250-emu` repository (historical name) at tag **emu-v1** (commit
 d64f0d4) into `re/emu/`, then extended on branch `emu/integrate` (PR #3).
-Historical repository names are explained in `docs/REPO_LAYOUT.md`, "Historical
-names".
+Historical repository and session names are explained in `docs/REPO_LAYOUT.md`,
+"Historical names" and "Sessions and clones".
 
-## State (2026-11-20)
+## Where things stand (2026-11-29, after the merge of PRs #1 to #4)
+
+- **main** (`db65250`, the merge of PRs #1 to #4) holds `re/emu` as merged with
+  PR #3: the state of 2026-11-20 described in "State in main" below (the A–E
+  acceptance, the MDMA, PA plant and USART2 RX shim models, the HIS-02 probe).
+- **Work goes on on the branch `emu/bench`** of Guru-RF/OpenG7250, on top of that
+  state (78 commits after main's `re/emu`, head `2aba0a2` today). It is reviewed
+  and pushed there by the coordinator session; it reaches main only by a later PR.
+  What `emu/bench` adds, in short:
+  - the product runner: product firmware images run against the test bench
+    (`harness/g7250emu/product_run.py`, `testlist_run.py`, `benchnet.py`: the
+    network bridge, the fixtures of the bench format, the fixture log, the
+    run-level notes and the crash-report check); described in
+    `docs/PRODUCT-RUNNER.md` on that branch;
+  - generic DMA and USART models, the flash controller model with erase timing,
+    cuts and ECC faults, and `cpu.fault`;
+  - the CH394 model with UDP and MACRAW, checked against the CH394 datasheet
+    CH394DS1 V1.2 by HIS gate review 11 (`docs/CH394-model.md` on that branch);
+  - the stand-in bench (`firmware-tests/bench`, `net_test`) and the runner
+    self-checks (T-EMU tests), run by `tests/baseline/m1_smoke.sh`;
+  - the lane scripts (below).
+- **Lanes.** An emulator lane is one working tree of `emu/bench` with its own
+  git-ignored `.private/` and `local.config`. The scripts are in `re/emu/lane/` on
+  `emu/bench` (`lane/README.md` there): the two-load start gate (`lane/lib.sh`, the
+  key `lane_gate`), the regression (`lane/regr_gated.sh`: three M1 smokes and
+  A–E), product runs (`prun.sh`, `diag_gated.sh`, `full_gated.sh`), a port base per
+  lane (`lane_port_base`, four bases per host), a full run split over N lanes and
+  merged (`mklist.py --lanes`, `full_cmp.py --merge`), and N lanes on one host as one
+  job (`multi_lane.sh`). A run or part that a 1-min load sample over 30 spoils does
+  not count and is repeated alone. Lanes run on m6cmini (up to three, as the
+  emulator session) and on m5cmini (up to four, as the project's RE user). The
+  calibration of the lane counts (1 to 4 lanes per host, timings within 10 % of a
+  one-lane run) is in progress.
+- **Sessions** (see `docs/REPO_LAYOUT.md`, "Sessions and clones"): the emulator
+  session is `openg7250-emu`; the RE side and coordinator is `openg7250`; the
+  others are `openg7250-fw`, `openg7250-tb`, `openg7250-gate`, `openg7250-spec`,
+  `openg7250-ctl` and `openg7250-website`.
+
+## State in main (2026-11-20)
 
 Consolidated gate `tests/baseline/acceptance_ae.sh`, expected result:
 **A–E ACCEPTANCE: ALL PASS (with 1 known failure(s))**, the known failure
@@ -118,5 +156,6 @@ goes to `.private/`.
 
 ## Continuation
 
-Maintained by the `openg7250-emu` session on request of the RE session
-(`openg7250`).
+Maintained by the `openg7250-emu` session (historically named `g7250-base`, see
+`docs/REPO_LAYOUT.md`) on request of the RE side and coordinator session
+(`openg7250`), on the branch `emu/bench`.

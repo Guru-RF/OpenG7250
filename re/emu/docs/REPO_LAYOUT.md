@@ -33,6 +33,27 @@ mean the following:
 | `g7250-his` | Separate hardware-interface-spec repository | `his/` in the umbrella (PR #4, branch `his/integrate`) |
 | `g7250-fw` | Firmware repository | `product/firmware/` (product side, never in an RE work tree) |
 | Local checkouts of the above | Working copies on the RE machine | Worktrees of the umbrella; local paths are not recorded in tracked files |
+| `g7250-base` (as a session name) | The emulator's working session before the umbrella (its ais session name) | The session `openg7250-emu` (see "Sessions and clones"). In the docs and source comments here, `g7250-base` means the data pin above, not the session. |
+| `g7250-his`, `g7250-fw` (as clone or session names) | The working copies and sessions of the HIS and firmware repositories | The umbrella clone on `his/next` (`openg7250-his`), whose changes reach the product side only after review by the gate session `openg7250-gate`; the firmware clone (still named `g7250-fw`) and its session `openg7250-fw` |
+
+## Sessions and clones (2026-11-29)
+
+The work is split over sessions (ais session names), each in its own clone or
+worktree of Guru-RF/OpenG7250 on its own branch. Local paths are not recorded here.
+
+| Session | Role | Branch |
+| --- | --- | --- |
+| `openg7250` | RE side and coordinator: review, push, relay between the sessions | `main`, `restructure/umbrella` |
+| `openg7250-emu` | This component: emulator, harness, lanes (historically `g7250-base`) | `emu/bench` |
+| `openg7250-gate` | HIS gate reviews | `gate/review-2` |
+| `openg7250-fw` | Clean-room product firmware (product side) | `fw/v2` |
+| `openg7250-tb` | Test bench and reference model | `tb/v1.1` |
+| `openg7250-spec` | Network-interface spec | `spec/draft` |
+| `openg7250-ctl` | Host control tool | `ctl/main` |
+| `openg7250-website` | Project website | its own repository |
+
+The HIS work goes on on `his/next` (the clone `openg7250-his`) and reaches the
+product side only through the gate.
 
 ## Component structure (§13.1)
 
