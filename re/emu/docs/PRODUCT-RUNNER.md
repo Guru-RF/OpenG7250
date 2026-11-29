@@ -431,6 +431,19 @@ reports of the emulator written in a test's or the run's time window (names only
 readable). A test with either is an error ("the emulator process died"), never a pass, fail or
 hang of the image.
 
+Since 2026-11-29 (before calibration run B, two lanes on one host) a crash report counts only when the crashed
+process's pid (the report's `"pid"`) is one of the Renode processes this run started. Its time in the window is
+the second filter. A report in the window with another pid is another process's crash, such as the other lane's
+Renode. It goes into `other_process_crash_reports` (per test under `emulator`, and per run) with its name and pid,
+and never makes a test an error. A report whose pid can't be read counts as ours, named "(pid not readable:
+counted as ours)". Checked without an emulator by `tests/baseline/crash_pid_check.py` (m1_smoke [2n]).
+
+`crash_report_folder` in result.json says what the runner could see: `read`; `absent` (the user's
+~/Library/Logs/DiagnosticReports does not exist: macOS makes it at that user's first crash report, so none was ever
+written; counted as none, `[]`); or `not readable` (`emulator_crash_reports` is then `null`: no claim about
+crashes). The lane's stats scripts print "not readable" for `null`, never 0. Before 2026-11-29 an absent folder also
+gave `null`, as in the m5cmini runs of calibration run A.
+
 ## Format v1.8 (part 3): the flash controller fixtures
 
 `flash.log`, `flash.timing`, `flash.fault` (also `{op: erase, end_after_us}`, decision 0081), `flash.ecc`, `power.cut

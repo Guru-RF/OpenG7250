@@ -196,6 +196,7 @@ class Boot:
                                       "-e", "path add @%s" % self.pr.REPO, "-e", "include @%s" % resc],
                                      stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL, text=True, env=env)
+        RENODE_PIDS.add(self.proc.pid)
 
     def process_died(self):
         """Record an emulator process that ended although nobody asked it to."""
@@ -348,13 +349,41 @@ class Boot:
         self.bridge.close()
 
 
-def crash_reports(t0, t1):
-    """macOS crash reports of the emulator (names only) written between two wall times."""
-    d = os.path.join(os.path.expanduser("~"), "Library", "Logs", "DiagnosticReports")
+RENODE_PIDS = set()          # every Renode this run started (Boot.start): its crash reports are ours
+CRASH_DIR = os.path.join(os.path.expanduser("~"), "Library", "Logs", "DiagnosticReports")
+CRASH_FOLDER_STATE = {}       # "read", "absent" (no report ever written for this user) or "not readable"
+_IPS_PID = re.compile(r'"pid"\s*:\s*(\d+)')
+
+
+def ips_pid(path):
+    """The crashed process's pid from a macOS .ips report (its first "pid" field), or None."""
     try:
-        names = os.listdir(d)
+        with open(path, errors="replace") as f:
+            m = _IPS_PID.search(f.read(1 << 20))
     except OSError:
         return None
+    return int(m.group(1)) if m else None
+
+
+def crash_reports(t0, t1, pids=None, others=None, folder=None):
+    """macOS crash reports of this run's emulators (names only) written between two wall times. A report counts
+    only when its pid is one of this run's Renode pids (2026-11-29: two lanes on one host see each other's
+    reports); the time in its name is the second filter. A report in the window with another pid is "another
+    process's crash" and goes to others (name and pid), never into the result; one whose pid can't be read
+    counts as ours, named so."""
+    pids = RENODE_PIDS if pids is None else pids
+    d = folder or CRASH_DIR
+    try:
+        names = os.listdir(d)
+    except FileNotFoundError:
+        # no crash report was ever written for this user (macOS makes the folder at the first one): none,
+        # named "absent" in the result (crash_report_folder), never confused with "not readable"
+        CRASH_FOLDER_STATE["state"] = "absent"
+        return []
+    except OSError:
+        CRASH_FOLDER_STATE["state"] = "not readable"
+        return None
+    CRASH_FOLDER_STATE.setdefault("state", "read")
     out = []
     for n in names:
         if n.startswith("renode-") and n.endswith(".ips"):
@@ -362,8 +391,15 @@ def crash_reports(t0, t1):
                 m = datetime.datetime.strptime(n[7:24], "%Y-%m-%d-%H%M%S").timestamp()
             except ValueError:
                 continue
-            if t0 - 1.0 <= m <= t1 + 5.0:
+            if not t0 - 1.0 <= m <= t1 + 5.0:
+                continue
+            pid = ips_pid(os.path.join(d, n))
+            if pid is None:
+                out.append(n + " (pid not readable: counted as ours)")
+            elif pid in pids:
                 out.append(n)
+            elif others is not None:
+                others.append({"report": n, "pid": pid, "note": "another process's crash, not this run's"})
     return sorted(out)
 
 
@@ -601,9 +637,12 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
         if t["id"] in BUS_FAULT_TESTS and e.get("status") in ("pass", "fail"):
             e.setdefault("emulator", {}).setdefault("not_modelled", []).append(BUS_FAULT_NOTE)
             e["reason"] = BUS_FAULT_NOTE + ("; bench: %s" % e["reason"] if e.get("reason") else "")
-        rep = crash_reports(test_t0, time.time())
+        other = []
+        rep = crash_reports(test_t0, time.time(), others=other)
         if rep:
             e.setdefault("emulator", {})["crash_reports"] = rep
+        if other:
+            e.setdefault("emulator", {})["other_process_crash_reports"] = other
         if died or rep:
             e["reason"] = ("runner: the emulator process died (%s%s); no verdict on the image; bench: %s %s"
                            % (", ".join("boot %d, exit code %s" % x for x in died) or "no exit seen",
@@ -622,6 +661,7 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
         tbcommit = testbench_commit(tbdir, pr.REPO)
     except Exception:  # noqa: BLE001
         commit = tbcommit = ""
+    run_other_crash = []          # crash reports in the run's window from processes not ours (another lane)
     result = {
         "format": "g7250-testresult", "version": 1, "minor": FORMAT_MINOR,
         "testlist": {"sha256": _sha256(tests_path)},
@@ -635,7 +675,9 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
                             **({"flash_erase_us": flash_erase_us} if flash_erase_us else {}),
                             **({"dhcp_server_at_power_on": True} if dhcp_on else {}),
                             **({"flash_preload": ["0x%08X" % a for a, _ in flash_preload]} if flash_preload else {})),
-        "emulator_crash_reports": crash_reports(run_t0, time.time()),
+        "emulator_crash_reports": crash_reports(run_t0, time.time(), others=run_other_crash),
+        **({"other_process_crash_reports": run_other_crash} if run_other_crash else {}),
+        "crash_report_folder": CRASH_FOLDER_STATE.get("state", "read"),
         "slow_fixture_calls": n_slow,
         "started": started,
         "finished": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -648,7 +690,12 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
         print("  %-7s %s %s" % (r.get("status", "?").upper(), r["id"], r.get("reason", "")))
     print("fixture calls over 10 s: %d" % n_slow)
     cr = result["emulator_crash_reports"]
-    print("emulator crash reports in the run's window: %s" % ("not readable" if cr is None else "%d%s" % (len(cr), " " + ", ".join(cr) if cr else "")))
+    print("emulator crash reports in the run's window: %s" % ("not readable" if cr is None else "%d%s%s" % (
+        len(cr), " " + ", ".join(cr) if cr else "",
+        " (the crash report folder is absent: no report was ever written for this user)" if result.get("crash_report_folder") == "absent" else "")))
+    if run_other_crash:
+        print("another process's crash reports in the run's window (not this run's, not counted): %s" % ", ".join(
+            "%s (pid %s)" % (x["report"], x["pid"]) for x in run_other_crash))
     print("boot: %s" % pr.BOOT_MODES[boot][1])
     print("PRODUCT RUN %s: %s -> %s" % (run_id, " ".join("%s=%d" % kv for kv in summary.items()),
                                         os.path.relpath(out_path, pr.REPO)))

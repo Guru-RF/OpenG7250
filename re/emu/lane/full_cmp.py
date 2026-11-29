@@ -101,4 +101,10 @@ if os.path.isfile(lf):
     w = [float(m.group(1)) for m in (re.search(r"load averages?: ([\d.]+)", x) for x in open(lf)) if m]
     if w:
         print("load samples", len(w), "min", min(w), "max", max(w), "mean %.1f" % (sum(w) / len(w)), "over 30", sum(v > 30 for v in w))
+cr = r.get("emulator_crash_reports")
+print("emulator crash reports:", "not readable (the crash report folder could not be read; not 0)" if cr is None else
+      "%d%s%s" % (len(cr), " " + ", ".join(cr) if cr else "",
+                  " (the folder absent: no report ever written for this user)" if r.get("crash_report_folder") == "absent" else ""))
+if r.get("other_process_crash_reports"):
+    print("another process's crash reports (not counted):", r["other_process_crash_reports"])
 print("started", r.get("started"), "finished", r.get("finished"))

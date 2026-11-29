@@ -39,11 +39,16 @@ for part in parts:
         print(part, "no tries")
         continue
     tag = "%s-t%d" % (part, tries[-1])
-    crash, slow, erase = 0, [], []
+    crash, slow, erase, unread, absent = 0, [], [], 0, 0
     for fn in sorted(os.listdir(L)):
         if fn.startswith("%s-%s-" % (P, tag)) and fn.endswith(".json"):
             r = json.load(open(os.path.join(L, fn)))
-            crash += len(r.get("emulator_crash_reports") or [])
+            cr = r.get("emulator_crash_reports")
+            if cr is None:
+                unread += 1                    # the crash report folder could not be read: not 0
+            else:
+                crash += len(cr)
+            absent += r.get("crash_report_folder") == "absent"
             slow += ["%s %s %.1f s" % (fn[len(P) + len(tag) + 2:-5], x["op"], x["wait_s"]) for x in walk(r)]
             for e in r["results"]:
                 if e["id"] in ("T-EMU-28", "T-EMU-37", "T-EMU-38", "T-EMU-39", "T-EMU-41", "T-EMU-42"):
@@ -60,5 +65,7 @@ for part in parts:
                     erase.append((x["wall_s"], os.path.relpath(root, k)))
     erase.sort()
     print(tag, "last line:", open(os.path.join(L, "%s-%s.out" % (P, tag))).read().strip().split("\n")[-1])
-    print(tag, "crash reports", crash, "fixture calls over 10 s", slow, "erases", len(erase),
+    cr_txt = ("not readable (in %d of the part's runs)%s" % (unread, ", %d more read" % crash if crash else "") if unread
+              else "%d%s" % (crash, " (the folder absent: no report ever written for the user)" if absent else ""))
+    print(tag, "crash reports", cr_txt, "fixture calls over 10 s", slow, "erases", len(erase),
           "longest host", erase[-1] if erase else None, "over 120 s", sum(e[0] > 120 for e in erase))

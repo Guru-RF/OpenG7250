@@ -60,6 +60,8 @@ echo "[2l] arp.peer in the bridge: probe answers, ordinary requests, defend, ann
 python3 tests/baseline/arp_peer_check.py >/dev/null 2>&1 && ok arp_peer || bad arp_peer
 echo "[2m] the bridge's reader thread never waits for the agent: a datagram behind a DHCP message passes at once, dhcp.log times (no emulator)"
 python3 tests/baseline/dhcp_reader_check.py >/dev/null 2>&1 && ok dhcp_reader || bad dhcp_reader
+echo "[2n] crash reports by pid: a report counts only with a pid of this run's Renode, another pid in the window is another process's crash (no emulator)"
+python3 tests/baseline/crash_pid_check.py >/dev/null 2>&1 && ok crash_pid || bad crash_pid
 
 if [ ! -x "$RN" ] && [ ! -f "$RN" ]; then
   echo "[3-4] SKIP (pinned Renode not found at tools/renode-1.17.0)"
