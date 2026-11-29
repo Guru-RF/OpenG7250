@@ -51,7 +51,8 @@ inserted is a valid real state); it does not block the GUI loop. CLOSED.
 - E2 ✅ PW-1 emulator confirmation (r0_confirm.py): Main matches the prediction.
 - E3 ✅ boot-milestone regression (tests/baseline/boot_milestone.sh).
 - E4 ✅ HIS started, then as the separate `g7250-his` repo (historical; now
-  `his/` in the umbrella, PR #4): README (role +
+  `his/` in the umbrella, PR #4, merged into main `db65250`; its work goes on on
+  `his/next`): README (role +
   clean-room process) and HIS sections 00–80 populated from the emulator-proven
   behaviour + public RE (reset/clock, power, I2C, ethernet, audio, display/input,
   SLIP interlink, RF/FPGA), behaviour-only with evidence cited. All eight HIS
@@ -75,6 +76,19 @@ inserted is a valid real state); it does not block the GUI loop. CLOSED.
 - PR #1 scaffold merged into emu/integrate; tools/leak-check.sh passes.
 - Historical repository names marked; see docs/REPO_LAYOUT.md, "Historical
   names".
+
+## Update 2026-11-29 (main at db65250; work on emu/bench)
+- main holds the A–E state of 2026-11-20 above (PR #3, merged with PRs #1, #2 and
+  #4 into `db65250`). The work since goes on on the branch `emu/bench` (head
+  `2aba0a2`), not yet in main; see `docs/HANDOVER.md`, "Where things stand".
+- On `emu/bench` the A–E acceptance gives "ALL PASS (with 1 known failure(s))" in
+  every regression since 2026-11-28 on both build hosts, D2b still the known
+  failure; the last boot milestone comes at 19 to 20 s of emulated time. E1 now
+  runs the full M1 smoke of that branch (its runner self-checks included) and
+  keeps its output.
+- Not modelled, named in every product run's result there: the bus fault of a
+  double ECC read; the CH394's own ARP in UDP mode (HIS gate review 11, F3; an
+  open item). The `cpu.fault` fixture maps a small stub memory in every run.
 
 ## Open items (PR #3, before leaving draft)
 - **D2b FPGA runtime health — KNOWN-FAIL.** In the superloop the firmware's

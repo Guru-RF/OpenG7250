@@ -23,5 +23,8 @@ Fallback renderer if Chrome is absent: `weasyprint .private/arch/G7250-architect
 ## Clean-room
 
 Hardware facts come from the `g7250-base` RE docs (historical data pin; see `../REPO_LAYOUT.md`, "Historical names") and the emulator study v0.5;
+the figures and `G7250-architecture.html` show the repositories by their historical names (`g7250-base`, `g7250-emu`,
+`g7250-his`, `g7250-fw`): today `re/analysis/` (the pin itself is an external source), `re/emu/`, `his/` and
+`product/firmware/` in the umbrella;
 confidence tags (VERIFIED/HIGH/HYPOTHESIS) are carried over. No stock firmware
 code, no image bytes, no decryption. Owner ON8ST. Not for distribution.
