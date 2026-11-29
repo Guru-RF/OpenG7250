@@ -17,16 +17,29 @@ lane's gate and port base ("| gate 8 port_base search"), so a run shows what it 
 |---|---|
 | `take_images.py <fw image folder> <name>` | copy fw's images flat into the product-image folder, every SHA256SUMS entry checked |
 | `tb_extract.sh <tb commit>` | the bench at that commit into `.private/tb-<commit>` (from git) |
-| `mklist.py <tb commit> <image folder> <out json> [ids...]` | the bench's emulator list with the image's package params |
+| `mklist.py <tb commit> <image folder> <out json> [ids...] [--lanes N --times <result.json> [--fixed-lane K]]` | the bench's emulator list with the image's package params; with --lanes, N part lists and a manifest (below) |
 | `prun.sh <image folder> <tb commit> <list> <run id>` | one product run, load sampled (no gate) |
 | `diag_gated.sh <image folder> <tb commit> <full list> <prefix> <id>...` | each test alone, gated, spoiled tries repeated |
 | `full_gated.sh <image folder> <tb commit> <full list> <run id>` | a full run, gated, spoiled tests repeated alone |
 | `regr_gated.sh <prefix> [parts]` | the regression: parts `1 2 3 acc` (three M1 smokes, A-to-E) by default |
 | `spoiled_tests.py <run id>` | the tests of a run with a 1-min sample over 30 in their window |
-| `full_cmp.py <run> [earlier run]` | the report items of a full run |
+| `full_cmp.py <run> [earlier run]` or `--merge <run 1> .. <run N> --manifest <m> [--earlier <run>] [--out <json>]` | the report items of a full run, or of a split run's N parts as one |
 | `regr_stats.py <prefix> [parts]` | the report items of a regression |
 | `window_load.py <load file> <from> <to>` | the load samples in a window, clean or spoiled |
 
 Outputs stay in git-ignored folders: `.private/product-runs/<run id>` and the logs folder.
 A-to-E (part `acc`) needs the stock images and the HIS folder named in local.config; the smoke parts and product
 runs do not.
+
+A full run split over N lanes (2026-11-29): `mklist.py ... --lanes N --times <last full run's result.json>` writes
+`<out>-lane<k>.json` and `<out>-manifest.json`. The tests are balanced by their last wall time plus each test's share
+of the run's boot and stop overhead, longest first, each to the lane with the least so far. The tests that bind a
+fixed host port (T-B3-33: 1024, T-B8-19: 7250; the list in mklist.py, checked against the bench's code at each split:
+a test that binds one and isn't listed stops the split) all go to the fixed-port lane (`--fixed-lane`, default 1).
+Every other lane's list carries `"lane_no_fixed_ports": true`, and `prun.sh` then sets `G7250_NO_FIXED_PORTS=1`, so
+only one runner per host offers those ports. Each lane runs its part with `full_gated.sh` in its own tree, with its
+own `lane_port_base`. `full_cmp.py --merge` takes the N part runs and the manifest. It first checks that every test
+is in exactly one part, that the parts make the full list, and that no fixed-port test skipped for want of its port;
+any of these is "SPLIT ERROR" (exit 2). Then it gives the same items as for one run, plus each lane's crash reports,
+folder, load and the lanes' overlap. `--out` writes the merged result.json. Checked without an emulator by
+`tests/baseline/merge_check.py` (m1_smoke [2p]).

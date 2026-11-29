@@ -64,6 +64,8 @@ echo "[2n] crash reports by pid: a report counts only with a pid of this run's R
 python3 tests/baseline/crash_pid_check.py >/dev/null 2>&1 && ok crash_pid || bad crash_pid
 echo "[2o] port bases per lane: four bases, disjoint spans, four Bridges at once, a pinned base held or invalid fails by name (no emulator)"
 python3 tests/baseline/port_base_check.py >/dev/null 2>&1 && ok port_base || bad port_base
+echo "[2p] a split full run merged: the same counts and checks as one run, a missing or doubled test or a fixed-port skip a split error (no emulator; skips without a counted full run)"
+python3 tests/baseline/merge_check.py >/dev/null 2>&1 && ok merge || bad merge
 
 if [ ! -x "$RN" ] && [ ! -f "$RN" ]; then
   echo "[3-4] SKIP (pinned Renode not found at tools/renode-1.17.0)"

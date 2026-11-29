@@ -1,7 +1,16 @@
-"""full_cmp.py <run> [earlier run]: the report items of a full run: the summary, every status change against the
-earlier run, every false check, the fixture calls over 10 s per test, the erases (longest, over 104.6 s and over
-120 s host), the dump check per test with dumps (harness/g7250emu/flash_dump_check.py), T-B5-20 (bursts, dropped,
-'not our address' anywhere in its folder), every 'start: last entry kept' line, and the run's load."""
+"""full_cmp.py <run> [earlier run]
+   full_cmp.py --merge <run 1> .. <run N> --manifest <split manifest> [--earlier <run>] [--out <merged result.json>]
+The report items of a full run: the summary, every status change against the earlier run, every false check, the
+fixture calls over 10 s per test, the erases (longest, over 104.6 s and over 120 s host), the dump check per test
+with dumps (harness/g7250emu/flash_dump_check.py), T-B5-20 (bursts, dropped, 'not our address' anywhere in its
+folder), every 'start: last entry kept' line, the crash reports, and the run's load.
+
+--merge (2026-11-29, a full run split over N lanes by lane/mklist.py --lanes): the N part results are one run. Checked
+first, each a split error that stops the report: every test exactly once over the parts; the parts together equal
+the manifest's full list; no fixed-port test skipped for want of its port ("is not in hosts[0].fixed_ports"). Then
+the same items as for a single run, over all parts (each test's folder in its own part), plus per lane: crash
+reports, crash_report_folder, load, wall window, and the overlap of the lanes. --out writes the merged result.json in
+the single-run format (results in the full list's order, summary summed, notes the union)."""
 import collections
 import json
 import os
@@ -13,27 +22,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cfg  # noqa: E402
 
 os.chdir(cfg.E)
-RUN = sys.argv[1]
-D = os.path.join(".private", "product-runs", RUN)
-r = json.load(open(os.path.join(D, "result.json")))
-B = {e["id"]: e for e in r["results"]}
-print("summary", r.get("summary"))
-if len(sys.argv) > 2:
-    a = {e["id"]: e for e in json.load(open(os.path.join(".private", "product-runs", sys.argv[2], "result.json")))["results"]}
-    moved = 0
-    for k in sorted(set(a) | set(B)):
-        x, y = a.get(k, {}).get("status"), B.get(k, {}).get("status")
-        if x != y:
-            moved += 1
-            print("MOVED", k, x, "->", y, (B.get(k, {}).get("reason") or "")[:300])
-    print("moved", moved)
-nf = 0
-for e in r["results"]:
-    for c in e.get("checks", []):
-        if not c["ok"]:
-            nf += 1
-            print("FALSE", e["id"], e["status"], "|", c["name"][:200], "|", str(c.get("detail"))[:600])
-print("false checks", nf)
+STATUSES = ("pass", "fail", "skip", "blocked", "error", "not_run")
+
+
+def rdir(run):
+    return os.path.join(".private", "product-runs", run)
 
 
 def walk(o, tid=None):
@@ -50,61 +43,169 @@ def walk(o, tid=None):
             yield from walk(v, tid)
 
 
-c, n = collections.defaultdict(list), 0
-for t, x in walk(r):
-    n += 1
-    c[t].append("%s %.1f s%s" % (x["op"], x["wait_s"], " (agent request over 1 s)" if x.get("agent_requests_over_1s") else ""))
-print("fixture calls over 10 s", n)
-for t in sorted(c):
-    print("  - %s: %s" % (t, ", ".join(c[t])))
-er = []
-for root, _, fs in os.walk(D):
-    if "flash-log.jsonl" in fs:
-        for line in open(os.path.join(root, "flash-log.jsonl")):
-            x = json.loads(line)
-            if x.get("op") in ("erase", "bank_erase") and "wall_s" in x:
-                er.append((x["wall_s"], os.path.relpath(root, D)))
-er.sort()
-print("erases", len(er), "longest", er[-3:], "over 104.6 s", sum(e[0] > 104.6 for e in er), "over 120 s", sum(e[0] > 120 for e in er))
-nd, eq = 0, 0
-for t in sorted(os.listdir(D)):
-    if os.path.isfile(os.path.join(D, t, "flash-1.bin")):
-        nd += 1
-        o = subprocess.run(["python3", "harness/g7250emu/flash_dump_check.py", D, t], capture_output=True, text=True).stdout
-        if ("%s: dumps equal the log" % t) in o:
-            eq += 1
+def merge(runs, man_path):
+    man = json.load(open(man_path))
+    parts = [(run, json.load(open(os.path.join(rdir(run), "result.json")))) for run in runs]
+    seen = collections.defaultdict(list)
+    for run, r in parts:
+        for e in r["results"]:
+            seen[e["id"]].append(run)
+    errs = []
+    twice = {i: v for i, v in seen.items() if len(v) > 1}
+    if twice:
+        errs.append("tests in more than one part: %s" % twice)
+    missing = [i for i in man["ids"] if i not in seen]
+    if missing:
+        errs.append("tests of the full list in no part: %s" % missing)
+    extra = [i for i in seen if i not in set(man["ids"])]
+    if extra:
+        errs.append("tests in a part but not in the full list: %s" % extra)
+    for run, r in parts:
+        for e in r["results"]:
+            if e["status"] == "skip" and "not in hosts[0].fixed_ports" in (e.get("reason") or ""):
+                errs.append("%s skipped for want of a fixed host port in %s: the split put it on a lane without them" % (e["id"], run))
+    if errs:
+        print("SPLIT ERROR: " + "; ".join(errs))
+        sys.exit(2)
+    by_id = {e["id"]: (run, e) for run, r in parts for e in r["results"]}
+    results = [by_id[i][1] for i in man["ids"]]
+    summary = {k: sum(1 for e in results if e["status"] == k) for k in STATUSES}
+    first = parts[0][1]
+    merged = {k: v for k, v in first.items() if k not in ("results", "summary", "notes", "emulator_crash_reports",
+                                                          "other_process_crash_reports", "slow_fixture_calls",
+                                                          "started", "finished", "crash_report_folder")}
+    crs = [r.get("emulator_crash_reports") for _, r in parts]
+    merged.update({
+        "results": results, "summary": summary,
+        "notes": sorted(set(n for _, r in parts for n in r.get("notes", []))),
+        "emulator_crash_reports": None if any(c is None for c in crs) else sorted(x for c in crs for x in c),
+        "slow_fixture_calls": sum(r.get("slow_fixture_calls") or 0 for _, r in parts),
+        "started": min(r["started"] for _, r in parts), "finished": max(r["finished"] for _, r in parts),
+        "merged_from": [{"run": run, "lane": k + 1, "tests": len(r["results"]), "started": r["started"],
+                         "finished": r["finished"], "emulator_crash_reports": r.get("emulator_crash_reports"),
+                         "crash_report_folder": r.get("crash_report_folder"),
+                         "other_process_crash_reports": r.get("other_process_crash_reports")} for k, (run, r) in enumerate(parts)],
+    })
+    folder = {i: rdir(by_id[i][0]) for i in by_id}
+    return merged, folder, [run for run, _ in parts]
+
+
+def report(r, folder, load_runs, earlier=None):
+    B = {e["id"]: e for e in r["results"]}
+    print("summary", r.get("summary"))
+    if earlier:
+        a = {e["id"]: e for e in json.load(open(os.path.join(rdir(earlier), "result.json")))["results"]}
+        moved = 0
+        for k in sorted(set(a) | set(B)):
+            x, y = a.get(k, {}).get("status"), B.get(k, {}).get("status")
+            if x != y:
+                moved += 1
+                print("MOVED", k, x, "->", y, (B.get(k, {}).get("reason") or "")[:300])
+        print("moved", moved)
+    nf = 0
+    for e in r["results"]:
+        for c in e.get("checks", []):
+            if not c["ok"]:
+                nf += 1
+                print("FALSE", e["id"], e["status"], "|", c["name"][:200], "|", str(c.get("detail"))[:600])
+    print("false checks", nf)
+    c, n = collections.defaultdict(list), 0
+    for t, x in walk(r["results"]):
+        n += 1
+        c[t].append("%s %.1f s%s" % (x["op"], x["wait_s"], " (agent request over 1 s)" if x.get("agent_requests_over_1s") else ""))
+    print("fixture calls over 10 s", n)
+    for t in sorted(c):
+        print("  - %s: %s" % (t, ", ".join(c[t])))
+    er = []
+    for t, d in sorted(folder.items()):
+        for root, _, fs in os.walk(os.path.join(d, t)):
+            if "flash-log.jsonl" in fs:
+                for line in open(os.path.join(root, "flash-log.jsonl")):
+                    x = json.loads(line)
+                    if x.get("op") in ("erase", "bank_erase") and "wall_s" in x:
+                        er.append((x["wall_s"], os.path.relpath(root, d)))
+    er.sort()
+    print("erases", len(er), "longest", er[-3:], "over 104.6 s", sum(e[0] > 104.6 for e in er), "over 120 s", sum(e[0] > 120 for e in er))
+    nd, eq = 0, 0
+    for t, d in sorted(folder.items()):
+        if os.path.isfile(os.path.join(d, t, "flash-1.bin")):
+            nd += 1
+            o = subprocess.run(["python3", "harness/g7250emu/flash_dump_check.py", d, t], capture_output=True, text=True).stdout
+            if ("%s: dumps equal the log" % t) in o:
+                eq += 1
+            else:
+                print("  dumps not equal:", t)
+    print("dump check %d of %d equal" % (eq, nd))
+    e = B.get("T-B5-20", {})
+    em = e.get("emulator", {})
+    nota = 0
+    if "T-B5-20" in folder:
+        for root, _, fs in os.walk(os.path.join(folder["T-B5-20"], "T-B5-20")):
+            for f in fs:
+                try:
+                    nota += open(os.path.join(root, f), errors="ignore").read().count("not our address")
+                except OSError:
+                    pass
+    print("T-B5-20", e.get("status"), sum(x["ok"] for x in e.get("checks", [])), "of", len(e.get("checks", [])), "bursts", len(em.get("bursts", [])),
+          "dropped", sum(b.get("dropped", 0) for b in em.get("bursts", [])), "shift_us", em.get("max_delivery_shift_us"), "'not our address'", nota)
+    for t, d in sorted(folder.items()):
+        td = os.path.join(d, t)
+        if not os.path.isdir(td):
+            continue
+        for f in sorted(os.listdir(td)):
+            if f.startswith("console") and "timed" not in f:
+                for line in open(os.path.join(td, f), errors="ignore"):
+                    if "start: last entry kept" in line:
+                        print("  last entry kept:", t, f, line.strip())
+    cr = r.get("emulator_crash_reports")
+    print("emulator crash reports:", "not readable (the crash report folder could not be read; not 0)" if cr is None else
+          "%d%s%s" % (len(cr), " " + ", ".join(cr) if cr else "",
+                      " (the folder absent: no report ever written for this user)" if r.get("crash_report_folder") == "absent" else ""))
+    if r.get("other_process_crash_reports"):
+        print("another process's crash reports (not counted):", r["other_process_crash_reports"])
+    wins = []
+    for k, run in enumerate(load_runs, 1):
+        lf = os.path.join(cfg.LOGS, "load-%s.txt" % run)
+        if os.path.isfile(lf):
+            s = [(int(m.group(1)), float(m.group(2))) for m in (re.match(r"(\d+) .*load averages?: ([\d.]+)", x) for x in open(lf)) if m]
+            if s:
+                w = [v for _, v in s]
+                wins.append((s[0][0], s[-1][0]))
+                print("load%s samples %d min %s max %s mean %.1f over 30 %d, window %d..%d" % (
+                    " lane %d (%s)" % (k, run) if len(load_runs) > 1 else "", len(w), min(w), max(w), sum(w) / len(w),
+                    sum(v > 30 for v in w), s[0][0], s[-1][0]))
+    if len(wins) > 1:
+        lo, hi = max(a for a, _ in wins), min(b for _, b in wins)
+        span = max(b for _, b in wins) - min(a for a, _ in wins)
+        print("lanes overlap: %d s of %d s = %.1f %%" % (max(0, hi - lo), span, 100.0 * max(0, hi - lo) / span if span else 0))
+    for m in r.get("merged_from", []):
+        print("  lane %d %s: %d tests, %s .. %s, crash reports %s, folder %s, other-process %s" % (
+            m["lane"], m["run"], m["tests"], m["started"], m["finished"],
+            "not readable" if m["emulator_crash_reports"] is None else len(m["emulator_crash_reports"]),
+            m.get("crash_report_folder"), len(m.get("other_process_crash_reports") or [])))
+    print("started", r.get("started"), "finished", r.get("finished"))
+
+
+a = sys.argv[1:]
+if a and a[0] == "--merge":
+    opt, runs = {}, []
+    i = 1
+    while i < len(a):
+        if a[i] in ("--manifest", "--earlier", "--out"):
+            opt[a[i]] = a[i + 1]
+            i += 2
         else:
-            print("  dumps not equal:", t)
-print("dump check %d of %d equal" % (eq, nd))
-e = B.get("T-B5-20", {})
-em = e.get("emulator", {})
-nota = 0
-for root, _, fs in os.walk(os.path.join(D, "T-B5-20")):
-    for f in fs:
-        try:
-            nota += open(os.path.join(root, f), errors="ignore").read().count("not our address")
-        except OSError:
-            pass
-print("T-B5-20", e.get("status"), sum(x["ok"] for x in e.get("checks", [])), "of", len(e.get("checks", [])), "bursts", len(em.get("bursts", [])),
-      "dropped", sum(b.get("dropped", 0) for b in em.get("bursts", [])), "shift_us", em.get("max_delivery_shift_us"), "'not our address'", nota)
-for t in sorted(os.listdir(D)):
-    td = os.path.join(D, t)
-    if not os.path.isdir(td):
-        continue
-    for f in sorted(os.listdir(td)):
-        if f.startswith("console") and "timed" not in f:
-            for line in open(os.path.join(td, f), errors="ignore"):
-                if "start: last entry kept" in line:
-                    print("  last entry kept:", t, f, line.strip())
-lf = os.path.join(cfg.LOGS, "load-%s.txt" % RUN)
-if os.path.isfile(lf):
-    w = [float(m.group(1)) for m in (re.search(r"load averages?: ([\d.]+)", x) for x in open(lf)) if m]
-    if w:
-        print("load samples", len(w), "min", min(w), "max", max(w), "mean %.1f" % (sum(w) / len(w)), "over 30", sum(v > 30 for v in w))
-cr = r.get("emulator_crash_reports")
-print("emulator crash reports:", "not readable (the crash report folder could not be read; not 0)" if cr is None else
-      "%d%s%s" % (len(cr), " " + ", ".join(cr) if cr else "",
-                  " (the folder absent: no report ever written for this user)" if r.get("crash_report_folder") == "absent" else ""))
-if r.get("other_process_crash_reports"):
-    print("another process's crash reports (not counted):", r["other_process_crash_reports"])
-print("started", r.get("started"), "finished", r.get("finished"))
+            runs.append(a[i])
+            i += 1
+    if "--manifest" not in opt or len(runs) < 2:
+        sys.exit("--merge needs two or more runs and --manifest")
+    r, folder, load_runs = merge(runs, opt["--manifest"])
+    print("merged from %d lanes: %s" % (len(runs), ", ".join(runs)))
+    if "--out" in opt:
+        json.dump(r, open(opt["--out"], "w"), indent=2)
+        print("merged result ->", opt["--out"])
+    report(r, folder, load_runs, opt.get("--earlier"))
+else:
+    run = a[0]
+    r = json.load(open(os.path.join(rdir(run), "result.json")))
+    report(r, {e["id"]: rdir(run) for e in r["results"]}, [run], a[1] if len(a) > 1 else None)
