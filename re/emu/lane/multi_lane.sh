@@ -6,7 +6,9 @@
 # background and the lanes together: <logs>/<prefix>-host5s.txt of the tree this script runs in). It waits for every
 # lane and exits non-zero if any lane did. The summary (<logs>/<prefix>-multi.txt, also printed) gives per lane its
 # prefix, tree, start, end, wall and exit, and the overlap: the time all lanes ran at once, as a share of the whole.
-# Each lane's own output: <logs>/<prefix>-l<k>.multi.out in this tree.
+# Each lane's own output: <logs>/<prefix>-l<k>.multi.out in this tree. Each lane starts with this tree's lane settings
+# cleared (G7250_LANE_PORT_BASE, _GATE, _LOGS, _IMAGES), so it takes its own from its own local.config, and with
+# G7250_MULTI_LANE=<k>/<N> set (tests/baseline/port_base_check.py then tests only the lane's own base).
 # G7250_MULTI_LANE_CMD (for the no-emulator check only) replaces "bash lane/regr_gated.sh" for every lane.
 . "$(dirname "$0")/lib.sh"
 P=$1; PARTS=$2; shift 2
@@ -25,7 +27,11 @@ for t in "$@"; do
   dirs+=("$d")
   starts+=("$(date +%s)")
   rm -f "$R/$P-l$k.end" "$R/$P-l$k.rc"
-  ( cd "$d" && $CMD "$P-l$k" "$PARTS"; c=$?; date +%s > "$R/$P-l$k.end"; echo $c > "$R/$P-l$k.rc"; exit $c ) > "$R/$P-l$k.multi.out" 2>&1 &
+  # the lane reads its own local.config: none of this tree's lane settings (lib.sh exports them) may reach it
+  # (calibM6n2 on 2026-11-29: lane 2 inherited lane 1's G7250_LANE_PORT_BASE and took its base)
+  ( cd "$d" && exec env -u G7250_LANE_PORT_BASE -u G7250_LANE_GATE -u G7250_LANE_LOGS -u G7250_LANE_IMAGES \
+      G7250_MULTI_LANE="$k/$#" bash -c "$CMD \"\$1\" \"\$2\"; c=\$?; date +%s > \"$R/$P-l$k.end\"; echo \$c > \"$R/$P-l$k.rc\"; exit \$c" _ "$P-l$k" "$PARTS" ) \
+      > "$R/$P-l$k.multi.out" 2>&1 &
   pids+=($!)
   echo "lane $k started $(date +%H:%M:%S) in $d (pid ${pids[$((k-1))]})"
 done
