@@ -38,6 +38,30 @@ class Judged(unittest.TestCase):
         self.assertTrue(all(c["ok"] for c in ctx.checks), ctx.checks)
 
 
+class Pushed(unittest.TestCase):
+    """A3.2: the push at the event, with the row's reason (spec's check of the bodies, 30 Nov)."""
+
+    def owner(self, pairs):
+        from testbench.p2 import PORT_REG, regs
+
+        class H:
+            def recv(self, timeout=0.5, from_port=None):
+                return [(PORT_REG, regs(pairs), 0.0)] if pairs else []
+        return H()
+
+    def test_the_right_reason_passes_another_or_none_fails(self):
+        for pairs, ok in (([(TX_ARM_STATE, 3 << 16)], True), ([(TX_ARM_STATE, 4 << 16)], False), ([], False),
+                          ([(TX_ARM_STATE, 3 << 16 | 1)], False)):
+            ctx = core.Ctx({"radio": {"ip": "192.0.2.1"}})
+            D.pushed(ctx, "WATCHDOG", self.owner(pairs))
+            self.assertEqual(ctx.checks[0]["ok"], ok, pairs)
+
+    def test_pairs_answered_to_the_write_count(self):
+        ctx = core.Ctx({"radio": {"ip": "192.0.2.1"}})
+        D.pushed(ctx, "HOST_DISARM", self.owner([]), got=[(TX_ARM_STATE, 1 << 16)])
+        self.assertTrue(ctx.checks[0]["ok"])
+
+
 class Parts(unittest.TestCase):
     def test_without_the_fixtures_and_the_secret_the_rows_are_parts_and_no_pass(self):
         calls = []

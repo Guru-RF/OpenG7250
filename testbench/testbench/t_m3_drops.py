@@ -13,7 +13,8 @@ from __future__ import annotations
 import struct
 
 from .core import Ctx, radio_wait, test
-from .p2 import (PORT_REG, TX_ARM, TX_ARM_STATE, Host, need_token, parse_regs, value, wait_reachable)
+from .p2 import (PORT_DISC, PORT_REG, TX_ARM, TX_ARM_STATE, Host, discovery, need_token, parse_regs, value,
+                 wait_reachable)
 from .t_atu import read, tx_state
 from .t_m3_atu import CLASS_SSB, Owner
 
@@ -43,6 +44,15 @@ def judged(ctx, row: str, reader: Host, tok0: int, pairs=None):
     ctx.check(f"{row}: a new token", tok != tok0, f"before {tok0:#010x}, after {tok:#010x}")
 
 
+def pushed(ctx, row: str, owner: Host, got=None):
+    """A3.2: the drop pushes TX_ARM_STATE with the reason at the event: a pair that reads disarmed with the row's
+    reason among the register packets the owner received since the event (and `got`, pairs answered to a write)."""
+    pairs = list(got or []) + sum((parse_regs(d) for _, d, _ in owner.recv(0.2, PORT_REG)), [])
+    sts = [v for a, v in pairs if a == TX_ARM_STATE]
+    ctx.check(f"{row}: TX_ARM_STATE pushed at the event, disarmed with reason {DROP[row]} (A3.2)",
+              any(v & 0xF == 0 and (v >> 16) & 0xFF == DROP[row] for v in sts), f"{[hex(v) for v in sts]}")
+
+
 def new_session(h: Host) -> list:
     """Start a session of h; the register pairs pushed at its start (the token, TX_ARM_STATE)."""
     h.start()
@@ -58,8 +68,12 @@ def in_session(ctx, row: str, event):
     False did not happen (a part noted by it): nothing is judged."""
     with Host(ctx.net) as h:
         o = keyed_owner(ctx, h)
-        if o and event(ctx, o) is not False:
-            judged(ctx, row, h, o.tok)
+        if o:
+            h.drain(0.05)
+            got = event(ctx, o)
+            if got is not False:
+                pushed(ctx, row, h, got if isinstance(got, list) else None)
+                judged(ctx, row, h, o.tok)
         h.stop()
 
 
@@ -69,7 +83,10 @@ def session_ends(ctx, row: str, event, after=None):
         o = keyed_owner(ctx, h)
         if not o:
             return
+        h.drain(0.05)
         event(ctx, o)
+        if row != "RESET":  # a reset pushes nothing before it; after it the register reads RESET (Table A3-1 event 5)
+            pushed(ctx, row, h)
         if after:
             after(ctx)
         with Host(ctx.net) as r:
@@ -106,15 +123,18 @@ def t_a3_01(ctx: Ctx):
         ctx.__dict__["_m3_secret"] = secret(ctx)
     except Skip as e:
         ctx.__dict__["_m3_why"] = str(e)
-    in_session(ctx, "HOST_DISARM", lambda c, o: o.write([(TX_ARM, 0)]))
-    session_ends(ctx, "RUN_CLEARED", lambda c, o: o.h.stop())
+    in_session(ctx, "HOST_DISARM", lambda c, o: o.write([(TX_ARM, 0)], 0.2))  # its answer may carry the push
+    session_ends(ctx, "RUN_CLEARED", lambda c, o: o.h.stop(settle=0))  # no read: the push stays for pushed()
     session_ends(ctx, "WATCHDOG", lambda c, o: radio_wait(c, WATCHDOG_S + 0.5))  # the owner falls silent
 
     in_session(ctx, "MAINTENANCE", c3_change)  # before the power cycle below
     with Host(ctx.net) as h, Host(ctx.net) as b:  # 4: B's C&C takes the session over
         o = keyed_owner(ctx, h)
         if o:
-            judged(ctx, "TAKEOVER", b, o.tok, new_session(b))
+            h.drain(0.05)
+            pairs_b = new_session(b)
+            pushed(ctx, "TAKEOVER", h)  # the old owner gets the final TX_ARM_STATE (A2.4 step 1 copies)
+            judged(ctx, "TAKEOVER", b, o.tok, pairs_b)
             b.stop()
 
     if "power.cycle" in fx:
@@ -130,13 +150,13 @@ def t_a3_01(ctx: Ctx):
         session_ends(ctx, "LINK_DOWN", down)
     else:
         ctx.part("row 8 LINK_DOWN: no link.set here")
-    in_session(ctx, "REDISCOVERY", lambda c, o: o.h.discover(0.2))
+    in_session(ctx, "REDISCOVERY", lambda c, o: o.h.send(PORT_DISC, discovery()))  # no read: the push stays
     if "sensor.set" in fx and "power.cycle" in fx:
         from .t_m3_faults import HOT_MC, NORMAL, sensors
 
         def fault(c, o):  # a PA above T4 (Table A3-2: FAULT PA_OVERTEMP; A3.5 entry)
             sensors(c, pa_temp_mc=HOT_MC)
-            o.idle(0.05)
+            radio_wait(c, 0.05)  # no read: the push stays for pushed()
         try:
             in_session(ctx, "FAULT", fault)
         finally:  # the fault state ends with a reset (no 10 s hold-off for the next rows and tests)
