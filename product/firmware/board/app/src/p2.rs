@@ -51,8 +51,6 @@ pub const PORTS: [(u8, u16); 7] = [(S1024, 1024), (S1025, 1025), (S1026, 1026), 
 /// (g7250_radio::wideband frames the packets once there is one).
 const WB_OFFERED: bool = false;
 
-/// High Priority status period while not transmitting (B9.4; record `status_rates`).
-const STATUS_MS: u64 = 50;
 
 pub struct P2 {
     pub session: Session,
@@ -86,7 +84,8 @@ pub struct P2 {
     /// Link refusals (B5.8): once per 100 ms per source, 10 per second in total.
     refused_last: Spaced<8>,
     refused_total: RateLimit<1>,
-    next_status_ms: u64,
+    /// When the High Priority status packet goes (B9.4; g7250_radio::telemetry::StatusClock).
+    status_clock: g7250_radio::telemetry::StatusClock,
     pub link_ok: bool,
     pub dropped_reg_from_7250: u64,
     pub dropped_not_owner: u64,
@@ -189,7 +188,7 @@ impl P2 {
             not_owner_last: Spaced::new(),
             refused_last: Spaced::new(),
             refused_total: RateLimit::new(u16::MAX, 10),
-            next_status_ms: 0,
+            status_clock: g7250_radio::telemetry::StatusClock::default(),
             link_ok: true,
             dropped_reg_from_7250: 0,
             dropped_not_owner: 0,
@@ -452,7 +451,7 @@ impl P2 {
                         self.seq7250.session_reset();
                     }
                     self.regs.watchdog_written = self.session.general.map(|g| g.timer);
-                    self.next_status_ms = now;
+                    self.status_clock.start(now);
                     // The new owner's set-up packets apply now (B5.1a item 2): PA enable from its
                     // General packet, if any (after a takeover by a High Priority packet alone it
                     // stays cleared, A3.6a), and its DUC-specific settings.
@@ -788,8 +787,11 @@ impl P2 {
             self.sync_tx_state(chip, now);
         }
         if let Some(owner) = self.session.owner() {
-            if now >= self.next_status_ms {
-                self.next_status_ms = now + STATUS_MS;
+            // B9.4: every 50 ms, every 1 ms while transmitting, at once when byte 4 or 5
+            // changes (at most one per 1 ms). Bytes 4 and 5 are 0 in this build (no PTT/KEY input
+            // in v1.0, 0030; FPGA bus closed), so only the periods act; the 1 ms needs this tick
+            // every 1 ms while keyed (M4).
+            if self.status_clock.due(now, self.was_keyed, [0, 0]) {
                 // Table B9-1, built and tested in g7250_radio::telemetry::status_packet: byte 30
                 // bit [2] DUC underflow (B10.7) and bit [0] DDC0 data lost since the last status
                 // packet (B11.7); bytes 31-32 and 35-36 the DDC0 ring and DUC FIFO depths in

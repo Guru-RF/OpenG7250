@@ -125,6 +125,50 @@ pub fn status_packet(i: &StatusInputs) -> [u8; 60] {
     b
 }
 
+/// High Priority status period while not transmitting, ms (B9.4; record `status_rates`
+/// [31:16]).
+pub const STATUS_PERIOD_MS: u64 = 50;
+/// High Priority status period while transmitting, and the least spacing of the immediate
+/// sends on an input change, ms (B9.4; record `status_rates` [15:0]).
+pub const STATUS_FAST_MS: u64 = 1;
+
+/// When the High Priority status packet goes (B9.4): every [`STATUS_PERIOD_MS`], every
+/// [`STATUS_FAST_MS`] while transmitting, and at once when an input bit (bytes 4, 5) changes,
+/// with immediate sends at most one per [`STATUS_FAST_MS`]. No two packets ever go in the same
+/// millisecond.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StatusClock {
+    next_ms: u64,
+    last_ms: Option<u64>,
+    inputs: [u8; 2],
+}
+
+impl StatusClock {
+    /// A session starts: the first packet goes at once.
+    pub fn start(&mut self, now: u64) {
+        self.next_ms = now;
+    }
+
+    /// Whether a packet goes at `now`, given whether the radio is transmitting and bytes 4 and 5
+    /// of the packet that would go. Call often; when it answers `true` the packet must be sent.
+    pub fn due(&mut self, now: u64, transmitting: bool, inputs: [u8; 2]) -> bool {
+        let period = if transmitting { STATUS_FAST_MS } else { STATUS_PERIOD_MS };
+        let spaced = self.last_ms.is_none_or(|l| now >= l + STATUS_FAST_MS);
+        // The period in force counts from the last packet, so the start of a transmission
+        // shortens it at once.
+        let periodic = now >= self.next_ms || self.last_ms.is_some_and(|l| now >= l + period);
+        let changed = self.last_ms.is_some() && inputs != self.inputs;
+        if spaced && (periodic || changed) {
+            self.last_ms = Some(now);
+            self.next_ms = now + period;
+            self.inputs = inputs;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// Record field `status_fill` (B4.9, offset 0xB9): the fields [`status_packet`] fills. Bit 5
 /// bytes 14-15, bit 6 bytes 22-23, bit 10 bytes 49-50 (the raw ADC1 words, B9.3); bit 7 byte 30;
 /// bit 8 bytes 31-36 (buffer depths; 33-34 is the microphone depth, 0 with no microphone).
@@ -337,6 +381,72 @@ mod tests {
         assert_eq!(STATUS_FILL >> 11, 0);
         // Byte 4 is never filled in v1.0: its bits 0-2 stay clear.
         assert_eq!(STATUS_FILL & 0b111, 0);
+    }
+
+    /// The times at which packets go, polling every `step` ms from `from` to `to`.
+    fn sends(c: &mut StatusClock, from: u64, to: u64, step: u64, tx: impl Fn(u64) -> bool, inputs: impl Fn(u64) -> [u8; 2]) -> std::vec::Vec<u64> {
+        let mut v = std::vec::Vec::new();
+        let mut t = from;
+        while t < to {
+            if c.due(t, tx(t), inputs(t)) {
+                v.push(t);
+            }
+            t += step;
+        }
+        v
+    }
+
+    #[test]
+    fn status_every_50_ms_from_the_session_start_b9_4() {
+        let mut c = StatusClock::default();
+        c.start(1_000);
+        assert!(!c.due(999, false, [0, 0]), "not before the start");
+        let v = sends(&mut c, 1_000, 1_200, 1, |_| false, |_| [0, 0]);
+        assert_eq!(v, [1_000, 1_050, 1_100, 1_150]);
+        assert_eq!(STATUS_PERIOD_MS, 50);
+    }
+
+    #[test]
+    fn status_every_1_ms_while_transmitting_b9_4() {
+        let mut c = StatusClock::default();
+        c.start(0);
+        // Keyed from 120 ms to 130 ms: the period drops to 1 ms at once; the packet due 1 ms
+        // after the last keyed one still goes (at 130, the first one unkeyed), then every 50 ms.
+        let v = sends(&mut c, 0, 300, 1, |t| (120..130).contains(&t), |_| [0, 0]);
+        let want: std::vec::Vec<u64> = [0, 50, 100].into_iter().chain(120..=130).chain([180, 230, 280]).collect();
+        assert_eq!(v, want);
+    }
+
+    #[test]
+    fn status_at_once_on_an_input_change_at_most_one_per_ms_b9_4() {
+        let mut c = StatusClock::default();
+        c.start(0);
+        assert!(c.due(0, false, [0, 0]));
+        // A change at 10.0 ms goes at once; the periodic packet then counts from it.
+        assert!(c.due(10, false, [0x02, 0]), "byte 4 bit [1] set");
+        assert!(!c.due(10, false, [0x02, 0x01]), "a second change in the same ms waits");
+        assert!(c.due(11, false, [0x02, 0x01]), "byte 5 change, 1 ms later");
+        assert!(!c.due(12, false, [0x02, 0x01]), "no change, no packet");
+        assert!(!c.due(60, false, [0x02, 0x01]));
+        assert!(c.due(61, false, [0x02, 0x01]), "50 ms after the last packet");
+        // Polled every 0.25 ms (in quarter steps) with the inputs toggling each step: never two
+        // packets less than 1 ms apart.
+        let mut c = StatusClock::default();
+        c.start(0);
+        let mut last: Option<u64> = None;
+        for q in 0..4_000u64 {
+            let t = q / 4;
+            if c.due(t, false, [(q % 2) as u8, 0]) {
+                assert!(last.is_none_or(|l| t >= l + 1), "{t} after {last:?}");
+                last = Some(t);
+            }
+        }
+    }
+
+    #[test]
+    fn status_rates_in_the_record_match_the_clock() {
+        let r = crate::record::build(&crate::record::Params { fw_version: 1, tx_implemented: false, tx_calibrated: false, rate_384: false, rx_rates: None });
+        assert_eq!(r[0xBD], (STATUS_PERIOD_MS as u32) << 16 | STATUS_FAST_MS as u32, "status_rates");
     }
 
     #[test]
