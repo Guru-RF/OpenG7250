@@ -43,14 +43,13 @@ pub const DRDY_TOLERANCE_PCT: u32 = 10;
 /// The longest gap between two P2 ticks while the reader is on, ms: the net loop wakes every
 /// 2 ms while P2 needs its tick (net.rs); the worst-case gap under load is not measured yet.
 pub const TICK_MS: u64 = 2;
-/// Tick gaps the ring bridges at the highest rate offered without P-NET-1 (192 kS/s): the
-/// planned tick plus one tick of slack for other net work. At 384 kS/s (only with P-NET-1) it
-/// bridges one gap; a longer one overruns the ring, which drops whole DRDYs and sets High
-/// Priority status byte 30 bit [0] (B11.7). Two gaps at 384 kS/s need 1690 samples, more than
-/// the AXI RAM leaves (stack margin), so offering 384 needs the ring placed elsewhere.
+/// Tick gaps the ring bridges at every rate, 384 kS/s included: the planned tick plus one tick
+/// of slack for other net work. A longer gap overruns the ring, which drops whole DRDYs and
+/// sets High Priority status byte 30 bit [0] (B11.7).
 pub const RING_TICKS: u64 = 2;
-/// Ring size in samples (board rx.rs): 21 ms at 48 kS/s, 2.7 ms at 384 kS/s (nominal DRDY).
-pub const RING_SAMPLES: usize = 1024;
+/// Ring size in samples (board rx.rs, in DTCM): 42 ms at 48 kS/s, 5.3 ms at 384 kS/s (nominal
+/// DRDY). Two gaps at 384 kS/s and the upper DRDY rate need 1690.
+pub const RING_SAMPLES: usize = 2048;
 /// The DRDY handler's time for the largest DRDY (8 samples, 48 bus strobes), ns: not measured
 /// yet (first permit build). Until then the budget alone is checked: the handler must end
 /// within one DRDY period at the upper rate, less a quarter for the other interrupts.
@@ -352,6 +351,7 @@ impl<const N: usize> Ring<N> {
         r
     }
 
+    /// All bytes zero (the board places its ring in a section the start code zeroes).
     pub const fn new() -> Self {
         #[allow(clippy::let_unit_value)]
         let _ = Self::WHOLE;
@@ -442,14 +442,13 @@ mod tests {
 
     #[test]
     fn timing_ring_bridges_the_tick_gaps() {
-        // 192 kS/s (4 per DRDY), the highest rate without P-NET-1: two gaps of 2 ms at 52.8 kHz
-        // are 845 samples, under 1024.
-        let need = samples_in_ms(samples_per_drdy(1), TICK_MS * RING_TICKS);
-        assert_eq!(need, 845);
-        assert!(need <= RING_SAMPLES, "ring {RING_SAMPLES} < {need} samples for {RING_TICKS} gaps of {TICK_MS} ms");
-        // 384 kS/s: one gap fits (845), two do not (1690); see RING_TICKS.
-        assert!(samples_in_ms(MAX_PER_DRDY, TICK_MS) <= RING_SAMPLES);
+        // Every rate, 384 kS/s (8 per DRDY) included: two gaps of 2 ms at 52.8 kHz.
+        for index in 0..4 {
+            let need = samples_in_ms(samples_per_drdy(index), TICK_MS * RING_TICKS);
+            assert!(need <= RING_SAMPLES, "index {index}: ring {RING_SAMPLES} < {need} samples for {RING_TICKS} gaps of {TICK_MS} ms");
+        }
         assert_eq!(samples_in_ms(MAX_PER_DRDY, TICK_MS * RING_TICKS), 1690);
+        assert_eq!(samples_in_ms(samples_per_drdy(1), TICK_MS * RING_TICKS), 845);
         // One whole packet's worth of samples fits too, so a packet never waits on the ring.
         assert!(SAMPLES <= RING_SAMPLES);
         assert_eq!(samples_per_drdy(0), MAX_PER_DRDY);
@@ -693,6 +692,24 @@ mod tests {
         taken(&r, usize::MAX);
         assert!(unsafe { r.push(&block(7, 8)) });
         assert_eq!(r.dropped(), 3);
+    }
+
+    #[test]
+    fn an_all_zero_ring_is_a_new_empty_ring() {
+        // The board's ring lives in a NOLOAD section that the start code clears with zero words
+        // (rx.rs clear_dtcm): all-zero bytes must be exactly Ring::new().
+        let mut m = core::mem::MaybeUninit::<Ring<48>>::uninit();
+        let r = unsafe {
+            m.as_mut_ptr().write_bytes(0, 1);
+            m.assume_init_ref()
+        };
+        assert!(r.is_empty());
+        assert_eq!((r.len(), r.dropped()), (0, 0));
+        assert!(unsafe { r.push(&[7; 48]) });
+        assert!(!unsafe { r.push(&[7; 6]) });
+        let (v, _) = taken(r, usize::MAX);
+        assert_eq!(v, std::vec![7; 48]);
+        assert_eq!(r.dropped(), 1);
     }
 
     #[test]

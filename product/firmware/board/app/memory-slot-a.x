@@ -13,6 +13,9 @@ MEMORY
   /* SRAM4 (D3 domain, 16 KiB, RM0468): the only RAM the BDMA reaches, so the only place for
      SPI6 DMA buffers. The Backup SRAM at 0x38800000 is never used ([HIS] HIS 15 rule 4). */
   SRAM4 : ORIGIN = 0x38000000, LENGTH = 16K
+  /* DTCM (128 KiB, CPU only: no DMA reaches it, RM0468; [HIS] HIS 15: "DTCM and D2 SRAM add
+     RAM"): the DDC0 ring (rx.rs). NOLOAD; main zeroes it with word stores (rx::clear_dtcm). */
+  DTCM : ORIGIN = 0x20000000, LENGTH = 128K
 }
 
 /* Buffers for BDMA (SPI6): `#[unsafe(link_section = ".sram4")]`; not initialised at start. */
@@ -39,6 +42,16 @@ SECTIONS
     KEEP(*(.logring .logring.*));
   } > LOGRING
 } INSERT AFTER .persist;
+SECTIONS
+{
+  .dtcm (NOLOAD) : ALIGN(8)
+  {
+    __sdtcm = .;
+    KEEP(*(.dtcm .dtcm.*));
+    . = ALIGN(8);
+    __edtcm = .;
+  } > DTCM
+} INSERT AFTER .logring;
 /* Keep the stack limit and heap start in RAM, not after .sram4 (cortex-m-rt takes `.`). */
 _stack_end = ALIGN(__euninit, 4);
 __sheap = _stack_end;

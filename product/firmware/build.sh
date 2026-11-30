@@ -46,6 +46,9 @@ python3 board/check-kept-ram.py "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$o
 echo "== the stack holds the deepest call chain (a task's future is built on the stack at its spawn)"
 python3 board/check-stack.py "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
 
+echo "== the DDC0 ring in DTCM, out of the AXI RAM of the stack (2048 samples of 6 bytes, ddc::RING_SAMPLES)"
+python3 board/check-dtcm.py 12288 "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
+
 echo "== every fault vector to the handler of A3.6 \"Unexpected stop of the firmware\" (0075)"
 python3 board/check-fault-vectors.py "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
 

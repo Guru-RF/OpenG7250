@@ -14,7 +14,33 @@ use g7250_radio::ddc::{Ring, MAX_PER_DRDY, RING_SAMPLES, SAMPLE_BYTES};
 /// Ring size: `ddc::RING_SAMPLES` (its tests check it against the DRDY rate and tick gap).
 pub const RING_BYTES: usize = RING_SAMPLES * SAMPLE_BYTES;
 
-/// Producer: the DRDY interrupt. Consumer: the P2 tick.
+/// Zero the DTCM section (`.dtcm`, memory-slot-*.x) with word stores. Called first thing in
+/// main, before any interrupt is enabled and before anything uses the ring: the section is
+/// NOLOAD, and an all-zero `Ring` is `Ring::new()` (ddc tests). Word stores also leave every
+/// word with a valid ECC before the reader writes it byte by byte (RM0468: TCM ECC).
+pub fn clear_dtcm() {
+    unsafe extern "C" {
+        static mut __sdtcm: u32;
+        static mut __edtcm: u32;
+    }
+    let mut p = &raw mut __sdtcm;
+    let end = &raw mut __edtcm;
+    while p < end {
+        // SAFETY: inside the .dtcm section the linker script gives; nothing uses it yet.
+        unsafe {
+            p.write_volatile(0);
+            p = p.add(1);
+        }
+    }
+}
+
+/// Producer: the DRDY interrupt. Consumer: the P2 tick. In DTCM (CPU only, no DMA reaches
+/// it), out of the AXI RAM that holds the stack; zeroed at start by `clear_dtcm`. Kept in
+/// every build (`#[used]`, KEEP in the linker script), also while no bus permit exists and
+/// nothing reaches it, so that its place and size are checked now and not first in the
+/// permit build (board check-dtcm.py).
+#[used]
+#[unsafe(link_section = ".dtcm")]
 pub static RING: Ring<RING_BYTES> = Ring::new();
 /// Samples per DRDY at the rate of the frame in force; 0: the reader is off.
 static PER_DRDY: AtomicU8 = AtomicU8::new(0);
