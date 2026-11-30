@@ -41,13 +41,16 @@ pub fn radio(mut behaviour: Behaviour) -> (SocketAddr, mpsc::Receiver<Vec<u8>>) 
         sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         while let Ok((len, from)) = sock.recv_from(&mut buf) {
             let d = buf[..len].to_vec();
-            for r in behaviour(n, &d) {
+            let replies = behaviour(n, &d);
+            n += 1;
+            // Reported before the reply goes out: a test that reads the channel as soon as its
+            // request is answered must find that request there. The receiver may be dropped by
+            // a test that does not look at the requests; the radio goes on until 5 s without a
+            // datagram.
+            let _ = tx.send(d);
+            for r in replies {
                 sock.send_to(&r, from).unwrap();
             }
-            n += 1;
-            // The receiver may be dropped by a test that does not look at the requests; the
-            // radio goes on until 5 s without a datagram.
-            let _ = tx.send(d);
         }
     });
     (addr, rx)

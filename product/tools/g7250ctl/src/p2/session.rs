@@ -418,13 +418,29 @@ impl Session {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "no TX_ARM_TOKEN from the radio (B10.2 item 1)"));
         };
         let generation = self.registers.get(&regs::TX_ARM_STATE).map(|s| s >> 24);
-        self.registers.remove(&regs::TX_ARM_STATE);
         self.write_registers(&[(regs::TX_ARM, token ^ regs::ARM_MAGIC)])?;
-        let Some(state) = self.wait_register(regs::TX_ARM_STATE, end, &|_| true)? else {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "no TX_ARM_STATE after the arm write (B8.4)"));
-        };
-        let armed = state & 0xF == 1 && generation != Some(state >> 24);
-        Ok(ArmResult { armed, state })
+        // The arm took effect when TX_ARM_STATE reads armed with a new generation (B10.2 item
+        // 4). Any other TX_ARM_STATE may be a push that was already on its way (session start,
+        // another change), so it is only taken once no newer one follows within SETTLE; the
+        // answer to the write comes within 5 ms (B8.4).
+        const SETTLE: Duration = Duration::from_millis(200);
+        let new_arm = |v: u32| v & 0xF == 1 && generation != Some(v >> 24);
+        let mut last = None;
+        let mut until = end;
+        while let Some(i) = self.recv(until)? {
+            let Incoming::Registers(pairs) = i else { continue };
+            for &(_, v) in pairs.iter().filter(|p| p.0 == regs::TX_ARM_STATE) {
+                if new_arm(v) {
+                    return Ok(ArmResult { armed: true, state: v });
+                }
+                last = Some(v);
+                until = (Instant::now() + SETTLE).min(end);
+            }
+        }
+        match last {
+            Some(state) => Ok(ArmResult { armed: false, state }),
+            None => Err(io::Error::new(io::ErrorKind::TimedOut, "no TX_ARM_STATE after the arm write (B8.4)")),
+        }
     }
 
     /// Read read-only registers inside the session (B8.4a): write them and take the answers,

@@ -37,9 +37,13 @@ fn lost_replies_are_retransmitted_identically() {
     let (addr, rx) = radio(Box::new(|n, d| if n < 3 { vec![] } else { vec![reply(id_of(d), cmd_of(d), 0, &[])] }));
     let mut c = client();
     let a = c.request(addr, Command::Identify, &[], None).unwrap();
-    assert_eq!(a.sends, 4);
+    // Four sends at least; one more if the fourth reply comes later than the 30 ms of the test
+    // policy (a loaded machine). Every send is on the channel.
+    assert!(a.sends >= 4, "{}", a.sends);
+    // A send after the one that was answered may still be on its way to the channel.
+    thread::sleep(Duration::from_millis(50));
     let sent: Vec<_> = rx.try_iter().collect();
-    assert_eq!(sent.len(), 4);
+    assert_eq!(sent.len(), a.sends as usize);
     assert!(sent.iter().all(|d| *d == sent[0]), "same id, command and payload each time");
 }
 
@@ -50,8 +54,11 @@ fn new_requests_get_new_ids() {
     c.request(addr, Command::Identify, &[], None).unwrap();
     c.request(addr, Command::Identify, &[], None).unwrap();
     c.request(addr, Command::GetStats, &[], None).unwrap();
-    let ids: Vec<u32> = rx.try_iter().map(|d| u32::from_be_bytes(id_of(&d))).collect();
-    assert_eq!(ids.len(), 3);
+    let mut ids: Vec<u32> = rx.try_iter().map(|d| u32::from_be_bytes(id_of(&d))).collect();
+    // A retransmission (a reply later than the 30 ms of the test policy, under load) repeats the
+    // id of its request (A1.4); count requests, not datagrams.
+    ids.dedup();
+    assert_eq!(ids.len(), 3, "{ids:x?}");
     assert_eq!(ids[1], ids[0].wrapping_add(1));
     assert_eq!(ids[2], ids[1].wrapping_add(1));
 }

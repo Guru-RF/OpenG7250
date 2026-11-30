@@ -5,6 +5,7 @@
 //! without a session, demultiplexing by source port, the arm handshake.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -19,6 +20,8 @@ const TOKEN: u32 = 0x1234_0001;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ArmAnswer {
     Accept,
+    /// Accept, but first push the state as it was, as a push already on its way would arrive.
+    StaleThenAccept,
     Reject(u8),
 }
 
@@ -56,12 +59,15 @@ fn fake(arm: ArmAnswer) -> Fake {
     let find = |p: u16| by_port.iter().find(|s| s.0 == p).unwrap().1.try_clone().unwrap();
     let (hp_status, regs_out) = (find(port::HP_STATUS), find(port::REGISTERS));
     let ddc_out = find(port::DDC0_IQ);
+    // One TX_ARM_STATE for the whole fake, as one radio has: every port's thread pushes the
+    // same TX_ARM_STATE.
+    let arm_state = Arc::new(AtomicU32::new(0));
     for (p, s) in by_port {
+        let arm_state = arm_state.clone();
         let seen = seen.clone();
         let (hp_status, regs_out, ddc_out) = (hp_status.try_clone().unwrap(), regs_out.try_clone().unwrap(), ddc_out.try_clone().unwrap());
         thread::spawn(move || {
             let mut buf = [0u8; 2048];
-            let mut armed_gen = 0u32;
             while let Ok((n, from)) = s.recv_from(&mut buf) {
                 let d = buf[..n].to_vec();
                 seen.lock().unwrap().push((p, d.clone(), Instant::now()));
@@ -71,7 +77,7 @@ fn fake(arm: ArmAnswer) -> Fake {
                         let mut st = vec![0u8; 60];
                         st[14..16].copy_from_slice(&777u16.to_be_bytes());
                         let _ = hp_status.send_to(&st, from);
-                        let _ = regs_out.send_to(&packets::registers(0, &[(regs::TX_ARM_TOKEN, TOKEN), (regs::TX_ARM_STATE, armed_gen << 24)]), from);
+                        let _ = regs_out.send_to(&packets::registers(0, &[(regs::TX_ARM_TOKEN, TOKEN), (regs::TX_ARM_STATE, arm_state.load(Ordering::SeqCst))]), from);
                         let mut dd = vec![0u8; 16];
                         dd[12..14].copy_from_slice(&24u16.to_be_bytes());
                         dd[14..16].copy_from_slice(&2u16.to_be_bytes());
@@ -83,11 +89,21 @@ fn fake(arm: ArmAnswer) -> Fake {
                         for (a, v) in packets::parse_registers(&d) {
                             match a {
                                 regs::TX_ARM if v == TOKEN ^ regs::ARM_MAGIC => match arm {
-                                    ArmAnswer::Accept => {
-                                        armed_gen += 1;
-                                        out.push((regs::TX_ARM_STATE, armed_gen << 24 | 1));
+                                    ArmAnswer::Accept | ArmAnswer::StaleThenAccept => {
+                                        if arm == ArmAnswer::StaleThenAccept {
+                                            let stale = packets::registers(0, &[(regs::TX_ARM_STATE, arm_state.load(Ordering::SeqCst))]);
+                                            let _ = regs_out.send_to(&stale, from);
+                                        }
+                                        let v = ((arm_state.load(Ordering::SeqCst) >> 24) + 1) << 24 | 1;
+                                        arm_state.store(v, Ordering::SeqCst);
+                                        out.push((regs::TX_ARM_STATE, v));
                                     }
-                                    ArmAnswer::Reject(r) => out.push((regs::TX_ARM_STATE, (r as u32) << 8)),
+                                    // The reject reason stays in [15:8] (Table B8-2), so later pushes carry it.
+                                    ArmAnswer::Reject(r) => {
+                                        let v = (arm_state.load(Ordering::SeqCst) & 0xFFFF_00F0) | (r as u32) << 8;
+                                        arm_state.store(v, Ordering::SeqCst);
+                                        out.push((regs::TX_ARM_STATE, v));
+                                    }
                                 },
                                 regs::TX_MODE_CLASS => out.push((a, v)),
                                 // Read-only: the value in force and READ_ONLY (B8.4).
@@ -354,5 +370,20 @@ fn the_power_sweep_dry_run_never_keys_and_the_keyed_one_does() {
     // The keyed rows carry the status words seen while keyed (the fake sends 777 forward).
     assert!(keyed.lines().all(|l| l.contains(",777.00,777,777,")), "{keyed}");
     s.disarm().unwrap();
+    s.stop().unwrap();
+}
+
+#[test]
+fn a_stale_arm_state_push_is_not_taken_as_the_answer() {
+    // A TX_ARM_STATE push that was already on its way when the arm was written reads
+    // "disarmed"; the answer follows it. The client must wait for the armed state (B10.2 item 4).
+    let f = fake(ArmAnswer::StaleThenAccept);
+    let mut s = Session::new(client(), f.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    for _ in 0..5 {
+        let r = s.arm(4, Duration::from_millis(500)).unwrap();
+        assert!(r.armed, "{:08x}", r.state);
+        s.disarm().unwrap();
+    }
     s.stop().unwrap();
 }
