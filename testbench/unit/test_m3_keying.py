@@ -106,7 +106,9 @@ def failed(r):
 
 class A3_08(unittest.TestCase):
     def test_follows_the_retune(self):
-        self.assertEqual(run(K.t_a3_08)[0]["status"], "pass")
+        r = run(K.t_a3_08)[0]
+        self.assertEqual(failed(r), [])
+        self.assertEqual(r["status"], "skip")  # whole: "followed" (the frequency in use) is a part
 
     def test_an_unkey_on_retune_fails(self):
         self.assertEqual(run(K.t_a3_08, "retune")[0]["status"], "fail")

@@ -117,8 +117,8 @@ def t_b11_10(ctx: Ctx):
 
     def wrap(p: Phases):
         p.phase("engage with 0xFFFFFFFD, 0xFFFFFFFE, 0xFFFFFFFF", engage(0xFFFFFFFD), keyed=0)
-        p.phase("1 after 0xFFFFFFFF is newer: its PTT 1 keys", [(0, 1, 1)], keyed=1)
-        p.phase("0 after it: discarded", [(0, 1, 0)], keyed=1, hp_stale=1)
+        p.phase("0 directly after 0xFFFFFFFF (PTT 1): discarded, no key", [(0, 1, 0)], keyed=0, hp_stale=1)
+        p.phase("then 1, newer than 0xFFFFFFFF across the wrap: its PTT 1 keys", [(0, 0, 1), (16, 1, 2)], keyed=1)
     session(ctx, wrap)
 
 
@@ -142,7 +142,12 @@ def t_b11_15(ctx: Ctx):
         p.phase("engage with 998, 999, 1000", engage(998), keyed=0)
         p.phase("1 to 4 with PTT 1: discarded, none keys", [(2 * i, 1, i + 1) for i in range(4)], keyed=0,
                 hp_stale=4)
+        from .mgmt import read_log
+        n0 = len(read_log(p.c, complete=True))
         p.phase("5 with PTT 1: resynchronised, its 0->1 does not key", [(0, 1, 5)], keyed=0, hp_resync=1)
+        new = read_log(p.c, complete=True)[n0:]
+        ctx.check("the resynchronisation logged (Table M-6 hp_resync: 'each also logged'; the text is not fixed)",
+                  len(new) >= 1, f"{[e[2] for e in new]}")
         p.phase("then 0 and 1 >= 10 ms after the latest 1: keys", [(0, 0, 6), (16, 1, 7)], keyed=1)
         p.phase("released", [(0, 0, 8)], keyed=0)
     session(ctx, body)
@@ -178,12 +183,23 @@ def t_b11_16(ctx: Ctx):
 def t_b11_02(ctx: Ctx):
     """A truncated High Priority packet with PTT set does not key (B11.1: a packet not acted on has no effect)."""
     def body(p: Phases):
+        from .core import radio_wait
         full = high_priority(run=True, ptt=True, duc0_hz=F_TX)
+        log = "key.log" in ctx.endpoint.get("fixtures", [])
+        if log:
+            ctx.fixture("key.log", action="start")
+        before = tx_state(p.h)
         for n in (5, 60, 1443):
             p.h.send(PORT_HP, full[:n])
-            p.o.idle(0.03)  # keepalives with PTT 0 (the 1444-byte packets)
+            radio_wait(ctx, 0.05)  # no keepalive: a PTT 0 packet would hide a key (B11.3, Table B11-1)
             ts = tx_state(p.h)
-            ctx.eq(f"{n} of 1444 bytes with PTT set: no key", None if ts is None else ts & 1, 0)
+            ctx.eq(f"{n} of 1444 bytes with PTT set: not acted on (TX_STATE bit 0 and the last unkey reason "
+                   "[23:16] unchanged)", None if ts is None or before is None else (ts & 1, ts >> 16 & 0xFF),
+                   None if before is None else (0, before >> 16 & 0xFF))
+        if log:
+            from .t_cw import read_all
+            ons = [e for e in read_all(ctx)["key"] if e.get("on")]
+            ctx.eq("key.log: no key-on from the truncated packets", len(ons), 0)
         p.o.set(ptt=True)
         p.o.idle(0.05)
         ts = tx_state(p.h)

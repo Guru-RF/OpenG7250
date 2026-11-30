@@ -22,7 +22,7 @@ def keyed(h: Host):
     return keyed_by(tx_state(h))
 
 
-@test("T-A3-08")
+@test("T-A3-08", whole=True)  # "followed" is a part where the frequency in use is not shown
 def t_a3_08(ctx: Ctx):
     """While keyed, a DUC0 retune inside the same transmit range and RF-path state is followed without unkey."""
     with Host(ctx.net) as h:
@@ -42,6 +42,8 @@ def t_a3_08(ctx: Ctx):
                        (1, SRC_PTT, last))
         o.set(ptt=False)
         h.stop()
+    ctx.part("that the retune is followed (the DUC0 frequency in use) is not visible here: neither the reference "
+             "model nor the emulator offers the frequency in use; judged: no unkey")
 
 
 def blocked_then_edge(ctx, label: str, block, clear, cw: bool = False):

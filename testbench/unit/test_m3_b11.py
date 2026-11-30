@@ -20,6 +20,7 @@ class Radio:
     def __init__(self, broken=None):
         self.broken = broken
         self.stats = dict(hp_stale=0, hp_resync=0, hp_release=0)
+        self.log = []
         self.reset()
 
     def reset(self):
@@ -58,6 +59,7 @@ class Radio:
             return
         if v == "resync":
             self.stats["hp_resync"] += 1
+            self.log.append((len(self.log), 0, "resync"))
         ref = self.t1 if self.t1 is not None else self.armed_at
         was = self.ptt
         self.ptt = ptt
@@ -123,6 +125,7 @@ def run(fn, broken=None):
     with mock.patch.object(B, "Host", lambda net: FakeHost(radio)), \
             mock.patch.object(B, "Mgmt", lambda net: FakeMgmt(radio)), \
             mock.patch.object(B, "stats", lambda c: dict(radio.stats)), \
+            mock.patch("testbench.mgmt.read_log", lambda c, first=0, complete=False: list(radio.log)), \
             mock.patch.object(A, "need_record", lambda c, h: {0x20: 1 << 4}), \
             mock.patch.object(A, "need_token", lambda c, h, p=None: 5), \
             mock.patch.dict(core.REGISTRY, {"T-X": fn}):
@@ -136,6 +139,7 @@ class B11_6a(unittest.TestCase):
         for name in self.TESTS:
             r = run(getattr(B, name))
             self.assertEqual([c["name"] for c in r["checks"] if not c["ok"]], [], name)
+            self.assertNotEqual(r["status"], "error", (name, r.get("reason")))
 
     def test_without_numbered_mode_the_numbered_tests_fail(self):
         for name in ("t_b11_10", "t_b11_14", "t_b11_15", "t_b11_16"):

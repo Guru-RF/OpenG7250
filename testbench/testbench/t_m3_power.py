@@ -173,3 +173,5 @@ def t_a3_41(ctx: Ctx):
         g = measure(ctx, f"AM {label}", AM, am(m), "mean")
         at_most(ctx, f"AM {label}: PEP estimate <= L", g.get("estimate_mw"), L_MW)
         at_most(ctx, f"AM {label}: mean <= 25 W", g.get("mean_mw"), AM_MW)
+        if m == 1.0:  # the class bound binds (the estimate, about 66.7 W, is below L): held at 25 W, not lower
+            held(ctx, "AM 100 %: held to a mean of 25 W (the bound of Table A3-3)", g.get("mean_mw"), AM_MW)
