@@ -362,3 +362,35 @@ fn ptt_with_duc_samples_is_held_to_the_bound_a3_4c() {
     b.ptt(false);
     assert_eq!(b.r.pa.reduce, 1.0, "the next transmission starts uncapped");
 }
+
+#[test]
+fn rf_log_carries_the_safety_actions_for_the_reaction_times() {
+    // T-A3-02: REDUCE, LIMIT_STATUS and the fault entry are logged with their time (model only)
+    let mut b = B::armed();
+    b.r.rf.log = Some(Vec::new());
+    b.ptt(true);
+    let t0 = b.r.now;
+    b.set("pa_temp_mc", Some(65_000.0)); // above T2: REDUCE
+    b.at(2 * MS);
+    b.set("pa_temp_mc", Some(85_000.0)); // above T4: FAULT PA_OVERTEMP
+    b.at(2 * MS);
+    let ev = b.r.rf.log.clone().unwrap();
+    let first = |k: &str, v: u32| ev.iter().find(|(t, kk, vv)| *t >= t0 && *kk == k && *vv == v).map(|e| e.0);
+    let red = first("reduce", 1).expect("reduce logged");
+    assert!(red - t0 <= 2 * MS, "{} us", red - t0);
+    assert!(first("fault", code::PA_OVERTEMP as u32).is_some(), "{ev:?}");
+    assert!(ev.iter().any(|(_, k, v)| *k == "status" && v & (1 << limit::PA_TEMP) != 0), "{ev:?}");
+}
+
+#[test]
+fn an_under_voltage_reduce_is_logged() {
+    // the supply REDUCE reads the sensor directly: set between two ticks, it is logged at the next one
+    let mut b = B::armed();
+    b.r.rf.log = Some(Vec::new());
+    b.ptt(true);
+    let t0 = b.r.now;
+    b.set("supply_mv", Some(11_000.0));
+    b.at(2 * MS);
+    let ev = b.r.rf.log.clone().unwrap();
+    assert!(ev.iter().any(|(t, k, v)| *t >= t0 && *k == "reduce" && *v == 1 && *t - t0 <= 2 * MS), "{ev:?}");
+}

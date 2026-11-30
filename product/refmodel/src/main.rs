@@ -384,12 +384,14 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
             };
             let while_keyed = matches!(args.get("while_keyed"), Some(J::Bool(true)));
             match r.sensors.set_with(name, value, while_keyed) {
-                Ok(()) => ok(J::Null),
+                // t_us: the model's clock when the value is in place; the next safety tick reads it (T-A3-02)
+                Ok(()) => ok(J::obj(vec![("t_us", J::Num(now as f64))])),
                 Err(e) => err(&e),
             }
         }
         "rf.log" => {
-            // model only: the RF-path events of A3.9a since start (relay, tr, send, rf), t_us, value
+            // model only: the RF-path events of A3.9a since start (relay, tr, send, rf, key), t_us, value; and the
+            // safety core's actions (reduce 0/1, status = LIMIT_STATUS, fault = FAULT_CODE) for the reaction times
             let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("read");
             if action == "start" {
                 r.rf.log = Some(Vec::new());

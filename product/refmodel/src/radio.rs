@@ -510,6 +510,8 @@ pub struct Radio {
     /// RF commanded (A3.9a item 6): the end of the last RF-commanded interval (an element's RF off, an unkey), and,
     /// inside a PTT transmission once DUC I&Q came, the time of the last non-zero sample
     pub last_nonzero_duc: Option<u64>,
+    /// REDUCE as last logged in rf.log (a change is logged once, whatever set it)
+    pub reduce_logged: bool,
     /// the High Priority packet being applied resynchronises the numbering: its 0->1 edge is ignored (B11.6a)
     pub hp_no_edge: bool,
 }
@@ -648,6 +650,7 @@ impl Radio {
             cw_off_at: None,
             last_unkey_at: None,
             last_nonzero_duc: None,
+            reduce_logged: false,
             hp_no_edge: false,
             atu: Atu::default(),
             fw: Firmware { running: 1, slots: [None, None], trial: None, rolled_back: false, sim_net_down: false,
@@ -1236,6 +1239,7 @@ impl Radio {
             return;
         }
         self.count(&format!("fault_{c}"));
+        self.rf.note(now, "fault", c as u32);
         if let Some(id) = crate::safety::limit_of(c) {
             // a limit trip with action FAULT is a trip "UNKEY or stronger" (Table B8-2 TRIP_COUNT, LIMIT_STATUS)
             self.faults.trip_count = self.faults.trip_count.saturating_add(1);
@@ -1401,6 +1405,15 @@ impl Radio {
             self.arm.state = 1;
             let w = self.arm.word();
             self.push(&[(reg::TX_ARM_STATE, w)], out);
+        }
+        let reducing = self.reducing();
+        if reducing != self.reduce_logged {
+            self.reduce_logged = reducing;
+            self.rf.note(now, "reduce", reducing as u32); // rf.log: REDUCE on or off (Table A3-2 reaction times)
+        }
+        if self.faults.status != status0 {
+            let st = self.faults.status;
+            self.rf.note(now, "status", st);
         }
         if self.faults.inhibit != inhibit0 || self.faults.status != status0 {
             let w = self.tx_state_word();
