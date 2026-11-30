@@ -138,7 +138,9 @@ on 2026-11-19, as recorded in `decisions/`.
 
 | 0104 | Store faults the bench can aim at: a store map shipped with each build, and a log line for each compaction with its cause | proposed (2026-11-30) |
 
-All numbers 0001–0104 are now in use; 0084–0104 are proposed, not accepted.
+| 0105 | Keyed measurements before the calibration set is complete: a measurement build only, with an operator's flag in RAM, a power cap from 5 W, provisional limits, dummy loads | proposed (2026-11-30) |
+
+All numbers 0001–0105 are now in use; 0084–0105 are proposed, not accepted.
 
 ## Open questions for ON8ST
 
