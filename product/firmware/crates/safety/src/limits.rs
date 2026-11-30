@@ -141,7 +141,8 @@ impl FwdWindow {
 /// Supply-voltage row (Table A3-2): the range (starting values 13.8 V ± 15 %, 11.73-15.87 V
 /// [G7250-MAN], both edges inside); under-voltage while keyed: `REDUCE`, the drive lowered while
 /// the supply is under the range (A3.3, a closed loop), below `unkey_mv` `UNKEY` with inhibit;
-/// over-voltage: `UNKEY` with inhibit; `REDUCE` lifts inside the range; each inhibit lifts when
+/// while unkeyed, below `unkey_mv` the inhibit is held as well (0091 (a)); over-voltage: `UNKEY`
+/// with inhibit; `REDUCE` lifts inside the range; each inhibit lifts when
 /// the supply has been inside the range for 2 s. Final values HIS-11, HIS-12.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SupplyLimits {
@@ -429,7 +430,12 @@ impl Limits {
             o.lower_drive |= bit;
             v < l.unkey_mv
         } else {
-            // Under-voltage while unkeyed: nothing in today's text (proposed 0091 left out).
+            // Under-voltage while unkeyed (0091 (a)): below the lower (UNKEY) value the inhibit is
+            // held as well, so a key is not let through only to trip; between the lower value and
+            // the range nothing acts until a key (the supply sags under load).
+            if v < l.unkey_mv {
+                self.inhibit |= bit;
+            }
             false
         };
         if unkey {
@@ -936,10 +942,22 @@ mod tests {
     }
 
     #[test]
-    fn under_voltage_while_unkeyed_does_nothing_by_todays_text() {
+    fn under_voltage_while_unkeyed_holds_the_inhibit_below_the_lower_value_0091() {
+        // 0091 (a): below the UNKEY value while unkeyed, the inhibit holds (no trip, nothing to
+        // unkey); between it and the range nothing acts until a key.
         let mut l = supply_only();
-        assert_eq!(l.step(&volts(0, false, 9_000)), Outcome::default());
-        assert_eq!((l.limit_status(), l.inhibit(), l.trips()), (0, 0, 0));
+        assert_eq!(l.step(&volts(0, false, 10_499)), Outcome::default());
+        assert_eq!((l.limit_status(), l.inhibit(), l.trips()), (0, 1 << id::SUPPLY_VOLTAGE, 0));
+        // It lifts after 2 s inside the range, as every supply inhibit.
+        l.step(&volts(100, false, 13_800));
+        l.step(&volts(2_099, false, 13_800));
+        assert_eq!(l.inhibit(), 1 << id::SUPPLY_VOLTAGE);
+        l.step(&volts(2_100, false, 13_800));
+        assert_eq!(l.inhibit(), 0);
+        // Between the lower value and the range while unkeyed: nothing.
+        let mut l = supply_only();
+        assert_eq!(l.step(&volts(0, false, 11_000)), Outcome::default());
+        assert_eq!((l.limit_status(), l.inhibit()), (0, 0));
     }
 
     #[test]
