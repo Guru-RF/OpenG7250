@@ -14,6 +14,7 @@ from .p2 import ARM_MAGIC, TX_ARM, TX_ARM_STATE, Host, need_token, value
 from .t_atu import read, tx_state
 from .t_m3_atu import CLASS_SSB, Owner
 from .t_m3_faults import NORMAL, fresh, leave, sensors, wait_radio
+from .t_tx_locked import session
 
 TRIP_COUNT, LIMIT_STATUS, LIMIT_INHIBIT = 0x0214, 0x0220, 0x0221
 PA_TEMP_ID, SUPPLY_ID = 3, 5  # Table B8-3 limit ids
@@ -464,3 +465,158 @@ def t_a3_66(ctx: Ctx):
             h.stop()
     finally:
         leave(ctx)
+
+
+# ---- batch 5: 0099, 0100, 0103 ------------------------------------------------------------------------------------
+
+ATU_MODE, ANT_SELECT, ANT_STATE = 0x0402, 0x0501, 0x0500
+
+
+def write_answer(h, reg_, v):
+    """(the value answered for reg_, the reject reason or None)."""
+    from .p2 import write_status
+    ans = h.write([(reg_, v)], 0.2)
+    rej = [r for a, _, r in write_status(ans) if a == reg_]
+    return value(ans, reg_), (rej[0] if rej else None)
+
+
+def has_param(h, bit_owner: str) -> bool:
+    """P-ANT-1 / P-ATU-1 in the set: the model's unlocked set holds both; a locked one neither (record tx bit 4)."""
+    from .t_mgmt import tx_bit4
+    return tx_bit4(h) == 1
+
+
+@test("T-B8-22", whole=True)
+def t_b8_22(ctx: Ctx):
+    """Before P-ANT-1, ANT_SELECT = 2 gets READ_ONLY and 0; with a simulated P-ANT-1, ANT_SELECT = 2 gives ANT_STATE
+    2; while keyed it gets KEYED; after a stop and a restart by the same host the antenna is kept, after a session by
+    another host it is the default (0099). One model gives one half: a locked one (no P-ANT-1) the first, an
+    unlocked one the rest."""
+    need_proposed(ctx, "0099")
+    with Host(ctx.net) as h:
+        cal = has_param(h, "P-ANT-1")
+        if not cal:
+            session(h)
+            ctx.eq("before P-ANT-1: ANT_SELECT = 2 gets READ_ONLY and 0", write_answer(h, ANT_SELECT, 2), (0, "READ_ONLY"))
+            h.stop()
+            ctx.part("with P-ANT-1 (ANT_STATE, KEYED, kept, default): run on an unlocked model too")
+            return
+        o = owner(ctx, h)
+        ctx.eq("ANT_SELECT = 2: answered 2, no reject", write_answer(h, ANT_SELECT, 2), (2, None))
+        ctx.eq("ANT_STATE 2", read(h, ANT_STATE), 2)
+        o.set(ptt=True)
+        o.idle(0.1)
+        ctx.eq("keyed: ANT_SELECT = 1 gets KEYED", write_answer(h, ANT_SELECT, 1)[1], "KEYED")
+        o.set(ptt=False)
+        o.idle(0.1)
+        h.stop()
+        session(h)  # a restart by the same host
+        ctx.eq("after a stop and a restart by the same host: antenna 2 kept", read(h, ANT_STATE), 2)
+        h.stop()
+    with Host(ctx.net, 1) as other:
+        session(other)
+        ctx.eq("a session by another host: the default antenna (1)", read(other, ANT_STATE), 1)
+        other.stop()
+    ctx.part("before P-ANT-1 (READ_ONLY): run on a locked model too")
+
+
+@test("T-B8-23", whole=True)
+def t_b8_23(ctx: Ctx):
+    """Before P-ATU-1, ATU_MODE = 1 gets NOT_CALIBRATED; with a simulated P-ATU-1, ATU_MODE 1 and 0 give ATU_STATE 1
+    and 0; while keyed KEYED; an ATU_STATE 4 ends at the next in/out change (A3.9b; 0100). One model gives one half,
+    as T-B8-22."""
+    need_proposed(ctx, "0100")
+    from .t_atu import ATU_STATE, ATU_TUNE, atu_state
+    with Host(ctx.net) as h:
+        if not has_param(h, "P-ATU-1"):
+            session(h)
+            ctx.eq("before P-ATU-1: ATU_MODE = 1 gets NOT_CALIBRATED", write_answer(h, ATU_MODE, 1)[1], "NOT_CALIBRATED")
+            h.stop()
+            ctx.part("with P-ATU-1 (ATU_STATE, KEYED, the end of a 4): run on an unlocked model too")
+            return
+        o = owner(ctx, h)
+        write_answer(h, ATU_MODE, 1)
+        ctx.eq("ATU_MODE 1: ATU_STATE 1", atu_state(h), 1)
+        write_answer(h, ATU_MODE, 0)
+        ctx.eq("ATU_MODE 0: ATU_STATE 0", atu_state(h), 0)
+        o.set(ptt=True)
+        o.idle(0.1)
+        ctx.eq("keyed: ATU_MODE = 1 gets KEYED", write_answer(h, ATU_MODE, 1)[1], "KEYED")
+        o.set(ptt=False)
+        o.idle(0.1)
+        from .t_m3_faults import wait_radio
+        ctx.fixture("atu.sim", result="none")
+        try:
+            wait_radio(o, 2.2)
+            o.write([(ATU_TUNE, 1)])
+            o.idle(0.2)
+            o.write([(ATU_TUNE, 0)])  # an abort: ATU_STATE 4
+            o.idle(0.1)
+            ctx.eq("an aborted cycle: ATU_STATE 4", atu_state(h), 4)
+            write_answer(h, ATU_MODE, 1)
+            ctx.eq("the next in/out change ends the 4: ATU_STATE 1", atu_state(h), 1)
+        finally:
+            ctx.fixture("atu.sim", result="tuned")
+            h.stop()
+    ctx.part("before P-ATU-1 (NOT_CALIBRATED): run on a locked model too")
+
+
+@test("T-A3-67")
+def t_a3_67(ctx: Ctx):
+    """With a simulated P-ATU-1: a tune on 14 MHz, antenna 1, then a key on 7 MHz and back to 14 MHz recalls the 14
+    MHz state; after a RESTART the ATU is bypassed on 14 MHz (A3.9b item 7; 0103). From rf.log "atu_recall"."""
+    need_proposed(ctx, "0103")
+    from .t_atu import ATU_TUNE, atu_state
+    from .t_m3_atu import CLASS_CW
+    from .t_m3_rfpath import F14, F7, Path, mark
+    from .t_update import secret, updating
+    s = secret(ctx)  # before anything else: the first-secret window
+    ctx.fixture("atu.sim", result="tuned", after_ms=300)
+    with Host(ctx.net) as h:
+        p = Path(ctx, h, ddc=F14, duc=F14, cls=CLASS_CW)
+        try:
+            p.o.write([(ATU_TUNE, 1)])
+            p.o.idle(0.5)
+            ctx.eq("a tune on 14 MHz, antenna 1: ATU_STATE 3", atu_state(h), 3)
+            p.o.set(duc0_hz=F7)
+            p.o.idle(0.05)
+            t7 = mark(ctx)
+            p.o.set(ptt=True)
+            p.o.idle(0.1)
+            p.o.set(ptt=False)
+            p.o.idle(0.1)
+            p.o.set(duc0_hz=F14)
+            p.o.idle(0.05)
+            t0 = mark(ctx)
+            p.o.set(ptt=True)
+            p.o.idle(0.1)
+            ev = p.events()
+            key14 = p.at("key", 1, t0)
+            rec = [(e["t_us"], e["value"]) for e in ev if e["t_us"] >= t7 and e["kind"] == "atu_recall"]
+            at7 = [v for t, v in rec if t < t0]
+            at_key = [v for t, v in rec if key14 is not None and t <= key14]
+            ctx.check("the key on 7 MHz bypassed the ATU, and at the key back on 14 MHz the stored 14 MHz state is in "
+                      "force (recalled at the return to receive or at the key)", 0 in at7 and bool(at_key)
+                      and at_key[-1] != 0, f"recalls {rec}, key on 14 MHz at {key14}")
+            p.o.set(ptt=False)
+            p.o.idle(0.1)
+        finally:
+            p.stop()
+            h.stop()
+    with updating(ctx, s):
+        pass  # RESTART at the end
+    from .p2 import wait_reachable
+    wait_reachable(ctx, "after the RESTART", 40)
+    with Host(ctx.net) as h:
+        p = Path(ctx, h, ddc=F14, duc=F14, cls=CLASS_CW)
+        try:
+            t0 = mark(ctx)
+            p.o.set(ptt=True)
+            p.o.idle(0.1)
+            rec = [e["value"] for e in p.events() if e["t_us"] >= t0 and e["kind"] == "atu_recall"]
+            ctx.eq("after a RESTART: no stored state recalled on 14 MHz (bypassed)", [v for v in rec if v != 0], [])
+            p.o.set(ptt=False)
+            p.o.idle(0.1)
+        finally:
+            p.stop()
+            h.stop()
