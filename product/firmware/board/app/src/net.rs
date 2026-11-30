@@ -995,6 +995,14 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 // IDENTIFY tag 24: only while the address in use is that unprobed link-local one.
                 mgmt.identify.ll_unprobed = cfg.ip[..2] == [169, 254] && LL_UNPROBED_NOW.load(core::sync::atomic::Ordering::Relaxed);
                 server.stats.net_send_dropped = chip.dropped_busy.iter().map(|&n| n as u64).sum();
+                // A clamped hang delay or keyer speed is logged (A1.7) with the text of Table B10-1
+                // and B10.5a item 1, once per rise of its counter (not once per packet).
+                if p2.key.cw_hang_clamped > server.stats.cw_hang_clamped {
+                    server.log.push(Instant::now().as_millis(), format_args!("p2: CW hang delay {} clamped to 2000", p2.key.cw_hang_last));
+                }
+                if p2.key.cw_speed_clamped > server.stats.cw_speed_clamped {
+                    server.log.push(Instant::now().as_millis(), format_args!("p2: CW speed {} used as 60", p2.key.cw_speed_last));
+                }
                 server.stats.cw_hang_clamped = p2.key.cw_hang_clamped;
                 server.stats.cw_speed_clamped = p2.key.cw_speed_clamped;
                 server.stats.takeovers = p2.takeovers;

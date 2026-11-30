@@ -200,6 +200,10 @@ pub struct KeyPath {
     /// item 1; `GET_STATS`).
     pub cw_hang_clamped: u64,
     pub cw_speed_clamped: u64,
+    /// The latest clamped values received, for the log entry of A1.7 (`CW hang delay <ms>
+    /// clamped to 2000`, `CW speed <S> used as 60`; Table B10-1, B10.5a item 1).
+    pub cw_hang_last: u16,
+    pub cw_speed_last: u8,
 }
 
 impl Default for KeyPath {
@@ -232,6 +236,8 @@ impl KeyPath {
             element_on: false,
             cw_hang_clamped: 0,
             cw_speed_clamped: 0,
+            cw_hang_last: 0,
+            cw_speed_last: 0,
             atu_state: ATU_BYPASS,
             atu_tuned: false,
             atu_since: 0,
@@ -421,6 +427,8 @@ impl KeyPath {
     pub fn set_duc(&mut self, s: DucSettings, clamped: Clamped) {
         self.cw_hang_clamped += clamped.hang.is_some() as u64;
         self.cw_speed_clamped += clamped.speed.is_some() as u64;
+        self.cw_hang_last = clamped.hang.unwrap_or(self.cw_hang_last);
+        self.cw_speed_last = clamped.speed.unwrap_or(self.cw_speed_last);
         if self.source.is_some() {
             self.pending = Some(s);
         } else {
@@ -642,7 +650,7 @@ impl KeyPath {
     /// Session end or takeover: request levels and the TX frequency forgotten, PA enable cleared, DUC-specific
     /// settings back to their power-on values (A3.6a, Table A3-4).
     pub fn session_end(&mut self) {
-        let keep = (self.last_unkey, self.limit_id, self.cw_hang_clamped, self.cw_speed_clamped);
+        let keep = (self.last_unkey, self.limit_id, self.cw_hang_clamped, self.cw_speed_clamped, self.cw_hang_last, self.cw_speed_last);
         let atu = (self.atu_state, self.atu_last_end, self.now_ms);
         let limits = (self.tripped, self.trips, self.region);
         let mut order = self.order;
@@ -651,7 +659,7 @@ impl KeyPath {
         (self.tripped, self.trips, self.region) = limits;
         // Every session starts, and every takeover restarts, unnumbered; the counters stay.
         self.order = order;
-        (self.last_unkey, self.limit_id, self.cw_hang_clamped, self.cw_speed_clamped) = keep;
+        (self.last_unkey, self.limit_id, self.cw_hang_clamped, self.cw_speed_clamped, self.cw_hang_last, self.cw_speed_last) = keep;
         // ATU_STATE is the radio's: it stays until the next cycle or an in/out change (A3.9b).
         (self.atu_state, self.atu_last_end, self.now_ms) = atu;
     }
@@ -1279,5 +1287,45 @@ mod tests {
         k.session_end();
         assert!(!k.order.numbered());
         assert_eq!(k.order.stale, 7);
+    }
+
+    /// Step a key path every ms from `from` to `to`, packets every 10 ms while `packets(t)`;
+    /// returns the time at which it unkeyed, if it did.
+    fn unkey_time(k: &mut KeyPath, tx: &mut TxCore, rf: &mut Rf, from: u64, to: u64, keyed_timeout: u32, r: impl Fn(u64) -> Requests, packets: impl Fn(u64) -> bool) -> Option<u64> {
+        for t in from..to {
+            if t % 10 == 0 && packets(t) {
+                k.on_high_priority(r(t), t, tx, &ctx(), rf);
+            }
+            k.tick(t, keyed_timeout, 300_000, tx, rf);
+            if k.keyed().is_none() {
+                return Some(t);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn t_a3_51_the_hang_delay_is_clamped_to_2000_ms_and_ends_by_the_keyed_timeout() {
+        // 5000 ms written: 2000 ms in force, counted (GET_STATS cw_hang_clamped; the board logs
+        // the clamp).
+        let (mut tx, mut k, mut rf) = path();
+        k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 5000));
+        assert_eq!((k.cw_hang_clamped, k.cw_hang_last), (1, 5000), "counted; the value kept for the log entry");
+        // One dot at 20 wpm (60 ms and its space), packets going on: the hang delay is 2000 ms,
+        // not 5000 (released after it, reason 1).
+        let end = unkey_time(&mut k, &mut tx, &mut rf, 0, 6_000, 5_000, |t| cwx(t < 20, false), |_| true).expect("unkeyed");
+        assert!((2_000..2_300).contains(&end), "hang delay of 2000 ms: unkeyed at {end}");
+        assert_eq!(k.tx_state() >> 16 & 0xFF, UnkeyReason::Released as u32);
+        // Packets stop during the hang delay (the last at 40 ms): the hang delay ends between
+        // KEYED_TIMEOUT and KEYED_TIMEOUT + 10 ms after the last packet, reason 2.
+        let (mut tx, mut k, mut rf) = path();
+        k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 5000));
+        let end = unkey_time(&mut k, &mut tx, &mut rf, 0, 6_000, 500, |t| cwx(t < 20, false), |t| t <= 40).expect("unkeyed");
+        assert!((540..=550).contains(&end), "unkeyed at {end}, last packet at 40, KEYED_TIMEOUT 500");
+        assert_eq!(k.tx_state() >> 16 & 0xFF, UnkeyReason::KeyedTimeout as u32);
+        // RF is gone before the unkey (the keyer's element off first); SEND and the T/R relay
+        // follow the unkey on the board (A3.9a).
+        assert_eq!(rf.log, ["key", "on", "off", "unkey"]);
+        assert_ne!(tx.state(), crate::tx::ArmState::Disarmed, "arm kept");
     }
 }
