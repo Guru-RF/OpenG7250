@@ -99,7 +99,7 @@
 | 0095 | 0095 — Encodings of P-SEN-1 and P-PWR-2 | 2 | 1 | network-interface: Annex P — Pending hardware parameters | proposed, not applied |
 | 0096 | 0096 — P-SEN-5 out of the freeze rule | 1 | 0 |  | proposed, not applied |
 | 0097 | 0097 — One power calibration for the safety core and the host | 1 | 1 | network-interface: Annex P — Pending hardware parameters | proposed, not applied |
-| 0098 | 0098 — Raw sensor words over the management channel (GET_SENSORS_RAW) | 2 | 0 |  | proposed, not applied |
+| 0098 | 0098 — Raw sensor words over the management channel (GET_SENSORS_RAW) | 2 | 1 | network-interface: Annex P — Pending hardware parameters | proposed, not applied |
 | 0099 | 0099 — Antenna selection on level 1 (ANT_SELECT) | 2 | 0 |  | proposed, not applied |
 | 0100 | 0100 — ATU in or out on level 1 (ATU_MODE) | 2 | 0 |  | proposed, not applied |
 | 0101 | 0101 — RX attenuator and preamplifier on level 1 | 2 | 0 |  | proposed, not applied |
@@ -107,4 +107,5 @@
 | 0103 | 0103 — ATU tuned states: kept in RAM, per band and antenna | 2 | 0 |  | proposed, not applied |
 | 0104 | 0104 — Store faults the bench can aim at: a store map and a compaction log line | 1 | 0 |  | proposed, not applied |
 | 0105 | 0105 — Keyed measurements before the calibration set is complete | 2 | 0 |  | proposed, not applied |
+| 0106 | 0106 — Encodings of the other Annex P values | 2 | 1 | network-interface: Annex P — Pending hardware parameters | proposed, not applied |
 

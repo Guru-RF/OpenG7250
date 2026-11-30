@@ -4222,6 +4222,33 @@ the reference model; length 60 bytes)
 Under 0094 (a) each field of Table P-3 is a calibration entry of its own, named by the field,
 with the same type, unit and rule.
 
+**Proposed encodings (0106).** Proposed, not in force, under the same rules as 0095 above. Times
+are in µs unless named otherwise; "per set" means *n* sets, *n* = 1 or `tx_band_count` (set *i*
+for `tx_band[i]`, as P-SEN-1). Kind (unit or board) as 0094 proposes.
+
+Table P-4 — Proposed encodings of the other values of Table P-1 (0106)
+
+| Id | Kind | Encoding |
+|---|---|---|
+| P-RF-2 | unit or board | `t_settle` (u32, µs); re-command before settled (u8: 0 no, 1 yes) |
+| P-RF-3 | board | mode (u8: 0 threshold `P_rf_off`, 1 guard time `t_rf_off`); `P_rf_off` (u32, mW); `t_rf_off` (u32, µs); the field the mode does not use is 0 |
+| P-PWR-1 | unit | *n* (u8); per set: point count *k* (u8, 2–32), then *k* points of drive (u8, 0–255, increasing) and forward power (u32, mW, PEP); power between points is linear in drive; TCI `DRIVE` *d* uses drive *d* × 255 / 100 |
+| P-PWR-3 | board | margin on the PEP bound (u16, per mille) |
+| P-PWR-4 | board | PA needs faster protection than Table A3-2 (u8: 0 no, 1 yes); if 1, the reaction time it needs (u32, µs) |
+| P-PWR-5 | unit | transmit bias, DAC codes for channels 2, 7 and 8 (3 × u16, the DAC's own code) |
+| P-SEN-2 | board | count (u8); per sensor: kind and index (u8, u8, as 0098), read period (u32, µs), response time (u32, µs), detection time of missing, stuck or out of range (u32, ms) |
+| P-SEN-3 | unit or board | threshold (u32, mW); `t_blank` (u32, µs); shortest CW element gap where the check runs (u32, µs) |
+| P-SEN-4 | board | time constant of the PA temperature filter (u32, ms) |
+| P-SEN-5 | unit | *n* (u8); per set: level at ADC full scale (i32, 0.01 dBm) |
+| P-TIM-1 | board | delay from the DUC input to the coupler (u32, ns) |
+| P-TIM-2 | board | DUC FIFO capacity while keyed (u32, samples); underrun time (u32, µs), within the bounds of B10.5 |
+
+Not proposed now, because their form depends on facts the HIS has not given: P-RF-1, P-RF-4 and
+P-RF-5 (the chain A and B word layout and the filter segments, HIS-07), P-ANT-1 (antenna latch
+bits, HIS-06), P-ATU-1 (ATU latch meanings, HIS-08). No encoding is needed for the entries that
+are facts, drill results or build values, never data in a set: P-RX-1, P-TX-1, P-NET-1 to P-NET-3,
+P-SYS-1 to P-SYS-10, and P-L2-1 to P-L2-3 (pending G6).
+
 **Drill F3** (0076; P-SYS-10). Pending hardware: on the radio, with a supply switch the bench
 controls; ON8ST's, no date. The drill runs only with its own go from ON8ST. On the radio with
 RF in the safe state, a dummy load on both antenna ports and a supply switch the bench

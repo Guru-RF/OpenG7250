@@ -140,7 +140,9 @@ on 2026-11-19, as recorded in `decisions/`.
 
 | 0105 | Keyed measurements before the calibration set is complete: a measurement build only, with an operator's flag in RAM, a power cap from 5 W, provisional limits, dummy loads | proposed (2026-11-30) |
 
-All numbers 0001–0105 are now in use; 0084–0105 are proposed, not accepted.
+| 0106 | Encodings of the other Annex P values (Table P-4, proposed); P-RF-1, P-RF-4, P-RF-5, P-ANT-1, P-ATU-1 wait for the HIS; facts and build values need none | proposed (2026-11-30) |
+
+All numbers 0001–0106 are now in use; 0084–0106 are proposed, not accepted.
 
 ## Open questions for ON8ST
 
