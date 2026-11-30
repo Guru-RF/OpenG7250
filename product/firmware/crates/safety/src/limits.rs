@@ -431,6 +431,13 @@ impl Limits {
         }
     }
 
+    /// Whether a TX request may key, for the forward-power row (A3.1a, A3.4c): on a radio without
+    /// a PEP detector (mean only), a TX path whose RF the firmware does not feed to the DUC has no
+    /// PEP estimate and MUST NOT key; the key refuses it. True while the row is pending.
+    pub fn may_key(&self, has_estimate: bool) -> bool {
+        !matches!(self.th.fwd, Some(FwdLimits { detector: Detector::MeanOnly, .. })) || has_estimate
+    }
+
     /// Whether the window exceeds a bound of Table A3-3 for `class` under limit `l`.
     fn fwd_over(f: &FwdLimits, w: &FwdWindow, l: u32, class: ModeClass) -> bool {
         let l = l as u64;
@@ -465,14 +472,14 @@ impl Limits {
             return;
         }
         let Some(w) = s.fwd_window else { return };
-        // A window with no class declared cannot be judged (the arm needs one, B10.3), and a TX
-        // path with no estimate on a radio without a PEP detector MUST NOT key (A3.4c): both
-        // unkey at once.
+        // Keyed with no class (the arm needs one, B10.3), or with no estimate on a mean-only
+        // radio (refused at the key, may_key): neither can happen; if it does, it is an internal
+        // consistency error (A3.5), not a limit trip.
         let class = match s.class {
-            Some(c) if !(f.detector == Detector::MeanOnly && w.crest_x1000.is_none()) => c,
+            Some(c) if self.may_key(w.crest_x1000.is_some()) => c,
             _ => {
                 o.unkey(id::FWD_POWER);
-                self.trip(id::FWD_POWER);
+                o.fault(crate::fault::code::INTERNAL_ERROR);
                 return;
             }
         };
@@ -856,13 +863,20 @@ mod tests {
     }
 
     #[test]
-    fn fwd_mean_only_without_an_estimate_or_a_class_unkeys() {
+    fn fwd_a_path_without_an_estimate_is_refused_at_the_key_not_tripped() {
+        // Mean only: no estimate, no key (A3.1a, A3.4c); with a PEP detector, or pending, keys.
+        assert!(!fwd(Detector::MeanOnly).may_key(false));
+        assert!(fwd(Detector::MeanOnly).may_key(true));
+        assert!(fwd(Detector::Pep).may_key(false));
+        assert!(Limits::new(Thresholds::PENDING).may_key(false));
+        // Keyed anyway with no estimate, or with no class: an internal error, not a limit trip.
         let mut l = fwd(Detector::MeanOnly);
         let o = l.step(&win(0, FwdWindow { mean_mw: 1_000, crest_x1000: None, ..Default::default() }, 100_000, ModeClass::CwFm));
-        assert_eq!(o.unkey, Some(id::FWD_POWER), "a path with no estimate MUST NOT key (A3.4c)");
+        assert_eq!((o.unkey, o.fault), (Some(id::FWD_POWER), Some(crate::fault::code::INTERNAL_ERROR)));
+        assert_eq!((l.trips(), l.limit_status()), (0, 0), "no LIMIT_FWD_POWER trip");
         let mut l = fwd(Detector::Pep);
         let o = l.step(&Sample { now_ms: 0, keyed: true, fwd_window: Some(FwdWindow { mean_mw: 1, pep_mw: Some(1), ..Default::default() }), fwd_limit_mw: 100_000, class: None, ..Default::default() });
-        assert_eq!(o.unkey, Some(id::FWD_POWER), "no class declared");
+        assert_eq!((o.fault, l.trips()), (Some(crate::fault::code::INTERNAL_ERROR), 0), "no class declared");
         // Unkeyed: not evaluated.
         let mut l = fwd(Detector::MeanOnly);
         assert_eq!(l.step(&Sample { keyed: false, fwd_window: Some(FwdWindow::default()), ..Default::default() }), Outcome::default());
