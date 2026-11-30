@@ -23,6 +23,7 @@ pub mod id {
     pub const PA_TEMP: u8 = 3;
     pub const FWD_POWER: u8 = 4;
     pub const SUPPLY_VOLTAGE: u8 = 5;
+    pub const CURRENT: u8 = 6;
 }
 
 /// The thresholds in force of each row; `None`: pending hardware, the row does not act.
@@ -32,11 +33,14 @@ pub struct Thresholds {
     pub pa_temp: Option<TempLimits>,
     pub fwd: Option<FwdLimits>,
     pub supply: Option<SupplyLimits>,
+    /// Supply or PA current row (Table A3-2): `UNKEY` above this, mA (23 A [G7250-MAN]; final
+    /// HIS-12); recovery at the next TX request.
+    pub current_ma: Option<u32>,
 }
 
 impl Thresholds {
     /// This build: every row waits for its values (Annex P).
-    pub const PENDING: Thresholds = Thresholds { swr: None, pa_temp: None, fwd: None, supply: None };
+    pub const PENDING: Thresholds = Thresholds { swr: None, pa_temp: None, fwd: None, supply: None, current_ma: None };
 }
 
 /// SWR row (Table A3-2; A3.4a): `REDUCE` above S1 (cap `P_swr`, held to the end of the
@@ -170,6 +174,8 @@ pub struct Sample {
     pub class: Option<ModeClass>,
     /// Supply voltage at the power input, mV.
     pub supply_mv: Option<u32>,
+    /// PA supply current (Idd), mA.
+    pub current_ma: Option<u32>,
 }
 
 /// What the rows ask for after a sample.
@@ -275,7 +281,17 @@ impl Limits {
         self.pa_temp(s, &mut o);
         self.fwd_power(s, &mut o);
         self.supply(s, &mut o);
+        self.current(s, &mut o);
         o
+    }
+
+    fn current(&mut self, s: &Sample, o: &mut Outcome) {
+        let (Some(max), Some(i)) = (self.th.current_ma, s.current_ma) else { return };
+        // Above, strictly; an unkey needs something keyed.
+        if s.keyed && i > max {
+            o.unkey(id::CURRENT);
+            self.trip(id::CURRENT);
+        }
     }
 
     fn supply(&mut self, s: &Sample, o: &mut Outcome) {
@@ -809,5 +825,16 @@ mod tests {
         let mut l = supply_only();
         assert_eq!(l.step(&volts(0, false, 16_000)).unkey, None);
         assert_eq!((l.inhibit(), l.trips()), (1 << id::SUPPLY_VOLTAGE, 0));
+    }
+
+    #[test]
+    fn current_above_the_limit_unkeys_strictly() {
+        let mut l = Limits::new(Thresholds { current_ma: Some(23_000), ..Thresholds::PENDING });
+        let amps = |keyed, ma| Sample { keyed, current_ma: Some(ma), ..Default::default() };
+        assert_eq!(l.step(&amps(true, 23_000)), Outcome::default(), "at the limit");
+        assert_eq!(l.step(&amps(true, 23_001)).unkey, Some(id::CURRENT));
+        assert_eq!((l.trips(), l.limit_status() >> 16, l.inhibit()), (1, 1 << id::CURRENT, 0), "no inhibit: next request");
+        assert_eq!(l.step(&amps(false, 30_000)), Outcome::default(), "unkeyed: nothing to unkey");
+        assert_eq!(l.trips(), 1);
     }
 }
