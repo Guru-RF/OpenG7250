@@ -1,0 +1,108 @@
+"""M3 safety tests of A3.1a (the key conditions, an edge needed after a blocked request) that the catalogue puts on
+the radio: T-A3-08, T-A3-16 (T-A3-48 follows with the hang delay in the model). Checked first on the reference model with TX unlocked. The inhibit comes from
+a limit (PA temperature above T3, the supply voltage; Table A3-2), so it needs sensor.set: a part until then.
+
+GPL-3.0-or-later, (c) 2026 ON8ST.
+"""
+from __future__ import annotations
+
+from .core import Ctx, test
+from .p2 import (ARM_MAGIC, ARM_REJECT, PORT_DISC, PORT_DUC, TX_ARM, TX_ARM_STATE, Host, duc_specific, general,
+                 need_token, value)
+from .t_atu import ATU_TUNE, F_TX, tx_state
+from .t_cw import BREAK_IN, CWX, DOT
+from .t_m3_atu import CLASS_CW, CLASS_SSB, SRC_CWX, SRC_PTT, Owner, keyed_by, rejected
+
+F_RETUNE = 14.20e6  # the same tx_band entry as F_TX (Table A3-0: 14.000-14.350 MHz)
+F_OUT = 13.5e6  # outside every transmit range of Table A3-0
+HANG_MS = 200
+
+
+def keyed(h: Host):
+    return keyed_by(tx_state(h))
+
+
+@test("T-A3-08")
+def t_a3_08(ctx: Ctx):
+    """While keyed, a DUC0 retune inside the same transmit range and RF-path state is followed without unkey."""
+    with Host(ctx.net) as h:
+        o = Owner(ctx, h)
+        o.setup(CLASS_SSB)
+        o.set(ptt=True)
+        o.idle(0.1)
+        if ctx.eq("keyed by PTT on 14.05 MHz", keyed(h), (1, SRC_PTT)):
+            for f in (F_RETUNE, F_TX):
+                o.set(duc0_hz=f)
+                o.idle(0.1)
+                ts = tx_state(h)
+                ctx.eq(f"retuned to {f / 1e6:.2f} MHz (the same tx_band entry): still keyed, no unkey reason",
+                       None if ts is None else (ts & 1, (ts >> 8) & 0xF, (ts >> 16) & 0xFF), (1, SRC_PTT, 0))
+        o.set(ptt=False)
+        h.stop()
+
+
+def blocked_then_edge(ctx, label: str, block, clear, cw: bool = False):
+    """A request held across the condition: no key while it stands, none when it clears, a new 0->1 edge keys."""
+    with Host(ctx.net) as h:
+        o = Owner(ctx, h)
+        o.setup(CLASS_CW if cw else CLASS_SSB, cw_opts=BREAK_IN if cw else 0)
+        if cw:
+            o.write([])  # nothing; the DUC-specific of setup set break-in, iambic clear (a straight key)
+        block(o)
+        o.set(**({"cwx": CWX | DOT} if cw else {"ptt": True}))
+        o.idle(0.1)
+        ctx.eq(f"{label}: the request held does not key", keyed(h)[0] if keyed(h) else None, 0)
+        clear(o)
+        o.idle(0.15)
+        ctx.eq(f"{label}: the condition cleared, the request still held: no key", keyed(h)[0] if keyed(h) else None, 0)
+        o.set(**({"cwx": 0} if cw else {"ptt": False}))
+        o.idle(0.05 if not cw else 0.3)
+        o.set(**({"cwx": CWX | DOT} if cw else {"ptt": True}))
+        o.idle(0.1)
+        ctx.eq(f"{label}: a new 0->1 edge keys", keyed(h), (1, SRC_CWX if cw else SRC_PTT))
+        o.set(**({"cwx": 0} if cw else {"ptt": False}))
+        h.stop()
+
+
+def conditions(cw: bool):
+    """(label, block, clear) for the conditions of A3.1a a host can set and clear over P2."""
+    duc = (lambda o, **k: (o.h.send(PORT_DUC, duc_specific(cw=BREAK_IN if cw else 0, speed=20, weight=50,
+                                                           hang=HANG_MS, **k)), o.h.drain(0.03)))
+    out = [("PA enable 0 (General byte 58)", lambda o: o.h.send(PORT_DISC, general(pa=False)),
+            lambda o: o.h.send(PORT_DISC, general(pa=True))),
+           ("DUC0 outside the transmit ranges", lambda o: o.set(duc0_hz=F_OUT), lambda o: o.set(duc0_hz=F_TX))]
+    if not cw:
+        out += [("EER standing (DUC-specific byte 5 bit 0)", lambda o: duc(o, eer=True), lambda o: duc(o)),
+                ("a DUC rate refusal standing", lambda o: duc(o, rate=100), lambda o: duc(o))]
+    return out
+
+
+@test("T-A3-16", whole=True)
+def t_a3_16(ctx: Ctx):
+    """A PTT bit held at 1 under a condition of A3.1a does not key when the condition clears; a new edge keys."""
+    for label, block, clear in conditions(cw=False):
+        blocked_then_edge(ctx, label, block, clear)
+    # unarmed: an arm needs PTT 0 (B10.2 item 4), so the condition cannot clear while the PTT is held
+    with Host(ctx.net) as h:
+        o = Owner(ctx, h)
+        o.setup(CLASS_SSB, arm=False)
+        o.set(ptt=True)
+        o.idle(0.1)
+        ctx.eq("unarmed: the PTT held does not key", keyed(h)[0] if keyed(h) else None, 0)
+        tok = need_token(ctx, h)
+        st = value(o.write([(TX_ARM, tok ^ ARM_MAGIC)], 0.3), TX_ARM_STATE)
+        ctx.eq("unarmed: an arm with the PTT held is rejected with PTT_ACTIVE, nothing keys",
+               (None if st is None else (st & 0xF, ARM_REJECT.get((st >> 8) & 0xFF)), keyed(h)[0] if keyed(h) else None),
+               ((0, "PTT_ACTIVE"), 0))
+        o.set(ptt=False)
+        o.idle(0.05)
+        tok = need_token(ctx, h)
+        st = value(o.write([(TX_ARM, tok ^ ARM_MAGIC)], 0.3), TX_ARM_STATE)
+        ctx.eq("unarmed: with the PTT released the arm is accepted", None if st is None else st & 0xF, 1)
+        o.idle(0.05)
+        o.set(ptt=True)
+        o.idle(0.1)
+        ctx.eq("unarmed: then a new 0->1 edge keys", keyed(h), (1, SRC_PTT))
+        o.set(ptt=False)
+        h.stop()
+    ctx.part("while inhibited: the inhibit comes from a limit (Table A3-2) and needs sensor.set")
