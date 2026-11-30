@@ -13,6 +13,7 @@ class Radio:
         self.broken, self.now = broken, 0.0
         self.temp, self.armed, self.drop = 25_000, False, 0
         self.flags, self.code, self.entry = 0, 0, None
+        self.ptt = False
 
     def sensor(self, name, value, **_):
         if name == "pa_temp_mc" and value is not None:
@@ -20,7 +21,7 @@ class Radio:
         if self.temp >= 100_000 and not self.flags:
             self.flags, self.code, self.entry = 1 << F.PA_OVERTEMP, F.PA_OVERTEMP, self.now
             if self.armed:
-                self.armed, self.drop = False, 6
+                self.armed, self.drop = False, 0x43 if self.broken == "dropid" else 6
 
     def write(self, pairs):
         out = []
@@ -44,7 +45,7 @@ class Radio:
                     out.append((a, 0))
             else:
                 val = {F.SAFETY_STATE: int(bool(self.flags)), F.FAULT_CODE: self.code, F.FAULT_FLAGS: self.flags,
-                       F.FAULT_CLASS: 1 if self.flags else 0, TX_STATE: 0,
+                       F.FAULT_CLASS: 1 if self.flags else 0, TX_STATE: int(self.armed and self.ptt),
                        TX_ARM_STATE: int(self.armed) | self.drop << 16}.get(a)
                 if val is not None:
                     out.append((a, val))
@@ -68,7 +69,7 @@ class FakeHost:
         return []
 
     def keepalive(self, **k):
-        pass
+        self.r.ptt = bool(k.get("ptt"))
 
     def write(self, pairs, timeout=0.3):
         return self.r.write(pairs)
@@ -107,6 +108,11 @@ class Clearing(unittest.TestCase):
     def test_a3_23(self):
         self.assertEqual(run(F.t_a3_23)["status"], "pass")
         self.assertEqual(run(F.t_a3_23, "hold")["status"], "fail")
+
+
+    def test_a3_31(self):
+        self.assertEqual(run(F.t_a3_31)["status"], "pass")
+        self.assertEqual(run(F.t_a3_31, "dropid")["status"], "fail")
 
 
 if __name__ == "__main__":

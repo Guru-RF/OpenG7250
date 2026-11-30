@@ -260,3 +260,26 @@ def t_a3_24(ctx: Ctx):
             h.stop()
     finally:
         sensors(ctx, **NORMAL)
+
+
+@test("T-A3-31", own_boot=True)
+def t_a3_31(ctx: Ctx):
+    """A limit trip with action FAULT (PA temperature above T4) drops the arm with drop reason 6 FAULT and FAULT_CODE
+    PA_OVERTEMP, never with 0x40 + limit id (Table A3-1)."""
+    fresh(ctx)
+    with Host(ctx.net) as h:
+        try:
+            o = owner(ctx, h)
+            o.set(ptt=True)
+            o.idle(0.05)
+            ctx.eq("armed and keyed before", (tx_state(h) or 0) & 1, 1)
+            hot(ctx, o)
+            arm = read(h, TX_ARM_STATE)
+            reason = None if arm is None else arm >> 16 & 0xFF
+            ctx.eq("disarmed with drop reason 6 FAULT", None if arm is None else (arm & 0xF, reason), (0, 6))
+            ctx.check("never 0x40 + limit id (0x43 for LIMIT_PA_TEMP)", reason is not None and reason < 0x40, f"{reason}")
+            ctx.eq("FAULT_CODE PA_OVERTEMP", read(h, FAULT_CODE), PA_OVERTEMP)
+            o.set(ptt=False)
+        finally:
+            sensors(ctx, **NORMAL)
+            h.stop()
