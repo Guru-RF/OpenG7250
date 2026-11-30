@@ -1,0 +1,152 @@
+"""T-B11-10, -11, -14, -15, -16 (B11.6a) and T-B11-02 against a fake radio that follows B11.6a: each passes on it and
+fails on a radio without numbered mode or without the release in a discarded packet. No network.
+GPL-3.0-or-later, (c) 2026 ON8ST."""
+import struct
+import time
+import unittest
+from unittest import mock
+
+from testbench import core, t_m3_atu as A, t_m3_b11 as B
+from testbench.p2 import PORT_HP, TX_ARM, TX_ARM_STATE, TX_MODE_CLASS, TX_STATE
+
+
+def newer(a, b):
+    return a != 0 and a != b and (a - b) % 2**32 < 2**31
+
+
+class Radio:
+    """`broken`: "unnumbered" (numbers ignored), "release" (a 0 in a discarded packet does not unkey)."""
+
+    def __init__(self, broken=None):
+        self.broken = broken
+        self.stats = dict(hp_stale=0, hp_resync=0, hp_release=0)
+        self.reset()
+
+    def reset(self):
+        self.armed_at, self.ptt, self.keyed, self.reason = None, False, False, 0
+        self.t1 = None  # the latest packet with PTT 1
+        self.numbered, self.streak, self.last, self.acc, self.row = False, 0, None, 0, 0
+
+    def classify(self, n):
+        if self.broken == "unnumbered" or not self.numbered:
+            if self.broken != "unnumbered":
+                self.streak = self.streak + 1 if (self.last is not None and newer(n, self.last)) else int(n != 0)
+                self.last = n
+                if self.streak >= 3:
+                    self.numbered, self.acc, self.row = True, n, 0
+            return "accept"
+        if newer(n, self.acc):
+            self.acc, self.row = n, 0
+            return "accept"
+        self.row += 1
+        back = (self.acc - n) % 2**32
+        if self.row >= 5 or (n != 0 and 2**16 < back < 2**31):
+            self.numbered, self.streak, self.last, self.row = False, int(n != 0), n, 0
+            return "resync"
+        return "discard"
+
+    def hp(self, data, now):
+        if len(data) < 1444:
+            return
+        n, ptt = struct.unpack_from(">I", data)[0], bool(data[4] & 2)
+        v = self.classify(n)
+        if v == "discard":
+            self.stats["hp_stale"] += 1
+            if not ptt and self.keyed and self.broken != "release":
+                self.keyed, self.reason = False, 1
+                self.stats["hp_release"] += 1
+            return
+        if v == "resync":
+            self.stats["hp_resync"] += 1
+        ref = self.t1 if self.t1 is not None else self.armed_at
+        was = self.ptt
+        self.ptt = ptt
+        if ptt:
+            self.t1 = now
+        if ptt and not was and v != "resync" and self.armed_at is not None and now - ref >= 0.010:
+            self.keyed, self.reason = True, 0
+        elif not ptt and self.keyed:
+            self.keyed, self.reason = False, 1
+
+    def write(self, pairs):
+        out = []
+        for a, v in pairs:
+            if a == TX_ARM:
+                self.armed_at = time.perf_counter()
+                out.append((TX_ARM_STATE, 1))
+            elif a == TX_ARM_STATE:
+                out.append((a, int(self.armed_at is not None)))
+            elif a == TX_MODE_CLASS:
+                out.append((a, v))
+            elif a == TX_STATE:
+                out.append((a, int(self.keyed) | (1 << 8 if self.keyed else 0) | self.reason << 16))
+        return out
+
+
+class FakeHost:
+    def __init__(self, radio):
+        self.r, self.running, self.hp_kw = radio, False, {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def send(self, port, data, kind="unicast"):
+        if port == PORT_HP:
+            self.r.hp(data, time.perf_counter())
+
+    def recv(self, timeout=0.5, from_port=None):
+        return []
+
+    def keepalive(self, **kw):
+        from testbench.p2 import high_priority
+        self.send(PORT_HP, high_priority(run=True, **kw))
+
+    def write(self, pairs, timeout=0.3):
+        if self.running:
+            self.keepalive(**self.hp_kw)
+        return self.r.write(pairs)
+
+    def stop(self, *a, **k):
+        self.r.reset()
+
+
+class FakeMgmt(FakeHost):
+    pass
+
+
+def run(fn, broken=None):
+    radio = Radio(broken)
+    ctx = core.Ctx({"radio": {"ip": "192.0.2.1"}, "fixtures": []})
+    with mock.patch.object(B, "Host", lambda net: FakeHost(radio)), \
+            mock.patch.object(B, "Mgmt", lambda net: FakeMgmt(radio)), \
+            mock.patch.object(B, "stats", lambda c: dict(radio.stats)), \
+            mock.patch.object(A, "need_record", lambda c, h: {0x20: 1 << 4}), \
+            mock.patch.object(A, "need_token", lambda c, h, p=None: 5), \
+            mock.patch.dict(core.REGISTRY, {"T-X": fn}):
+        return core.run_one("T-X", ctx)
+
+
+class B11_6a(unittest.TestCase):
+    TESTS = ("t_b11_10", "t_b11_11", "t_b11_14", "t_b11_15", "t_b11_16")
+
+    def test_a_radio_that_follows_b11_6a(self):
+        for name in self.TESTS:
+            r = run(getattr(B, name))
+            self.assertEqual([c["name"] for c in r["checks"] if not c["ok"]], [], name)
+
+    def test_without_numbered_mode_the_numbered_tests_fail(self):
+        for name in ("t_b11_10", "t_b11_14", "t_b11_15", "t_b11_16"):
+            self.assertEqual(run(getattr(B, name), "unnumbered")["status"], "fail", name)
+
+    def test_without_the_release_t_b11_16_fails(self):
+        self.assertEqual(run(B.t_b11_16, "release")["status"], "fail")
+
+    def test_truncated_packets_do_not_key(self):
+        self.assertEqual(run(B.t_b11_02)["status"], "pass")
+
+
+if __name__ == "__main__":
+    unittest.main()

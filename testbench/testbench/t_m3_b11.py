@@ -1,0 +1,220 @@
+"""M3 safety tests of B11 that the catalogue puts on the radio: stale High Priority packets (B11.6a; T-B11-10, -11,
+-14, -15, -16), a truncated PTT packet (T-B11-02) and closed ports (T-B11-08). Checked first on the reference model
+with TX unlocked (the 10 ms rule exactly there; the radio ignores 9 ms or less and accepts 11 ms or more).
+
+Each test is a series of phases. Within a phase the owner's High Priority packets go out at their planned offsets
+(ms); between phases the bench reads TX_STATE and the GET_STATS counters hp_stale, hp_resync and hp_release
+(Table M-6). Planned gaps keep 3 ms or more from the 10 ms boundary, so host jitter cannot flip an edge.
+
+GPL-3.0-or-later, (c) 2026 ON8ST.
+"""
+from __future__ import annotations
+
+import socket
+import time
+
+from .core import Ctx, test
+from .mgmt import Mgmt, stats
+from .p2 import PORT_HP, Host, high_priority
+from .t_atu import F_TX, tx_state
+from .t_m3_atu import CLASS_SSB, Owner
+
+COUNTERS = ("hp_stale", "hp_resync", "hp_release")
+
+
+def play(o: Owner, plan: list[tuple[float, int, int]]):
+    """Send (t_ms, ptt, seq) High Priority packets of the owner at t_ms after the start (busy wait)."""
+    t0 = time.perf_counter()
+    for t_ms, ptt, seq in plan:
+        while (time.perf_counter() - t0) * 1000 < t_ms:
+            pass
+        o.h.send(PORT_HP, high_priority(run=True, ptt=bool(ptt), duc0_hz=F_TX, seq=seq))
+    o.hp = dict(o.hp, ptt=bool(plan[-1][1]))
+    o.h.hp_kw = dict(o.hp)
+
+
+class Phases:
+    """An armed owner (PTT class) and the counters before each phase."""
+
+    def __init__(self, ctx: Ctx, h: Host, c: Mgmt):
+        self.ctx, self.h, self.c = ctx, h, c
+        self.o = Owner(ctx, h)
+        self.o.setup(CLASS_SSB)
+        self.o.idle(0.03)  # 30 ms after the arm confirmation: a first edge passes the 10 ms rule
+        # from here only the planned packets: no keepalive before a register read (Host.write), since an unnumbered
+        # packet between phases would take part in the numbering. A test's phases end well inside the 1 s watchdog.
+        h.running = False
+        self.n = self.counts()
+
+    def counts(self) -> dict:
+        s = stats(self.c) or {}
+        return {k: s.get(k) for k in COUNTERS}
+
+    def phase(self, label: str, plan, keyed: int, **deltas):
+        """Play the plan, then: keyed or not, and each counter's increase as given (others unchanged)."""
+        play(self.o, plan)
+        ts = tx_state(self.h)
+        self.ctx.eq(f"{label}: keyed = {keyed}", None if ts is None else ts & 1, keyed)
+        n = self.counts()
+        want = {k: deltas.get(k, 0) for k in COUNTERS}
+        got = {k: (None if n[k] is None or self.n[k] is None else n[k] - self.n[k]) for k in COUNTERS}
+        self.ctx.eq(f"{label}: GET_STATS increases {want}", got, want)
+        self.n = n
+        return ts
+
+
+def session(ctx: Ctx, body):
+    with Host(ctx.net) as h, Mgmt(ctx.net) as c:
+        try:
+            body(Phases(ctx, h, c))
+        finally:
+            h.stop()
+
+
+def engage(first: int) -> list:
+    """Three consecutive newer non-zero numbers, PTT 0, 2 ms apart: numbered mode from the third (B11.6a)."""
+    return [(2 * i, 0, (first + i - 1) % 2**32 + (1 if (first + i - 1) % 2**32 == 0 else 0)) for i in range(3)]
+
+
+@test("T-B11-11")
+def t_b11_11(ctx: Ctx):
+    """Unnumbered: PTT 1, 0, 1 within 5 ms keys once only; a 1 10 ms or more after the latest 1 keys again."""
+    def body(p: Phases):
+        log = "key.log" in ctx.endpoint.get("fixtures", [])
+        if log:
+            ctx.fixture("key.log", action="start")
+        p.phase("1, 0, 1 at 0, 2, 4 ms", [(0, 1, 0), (2, 0, 0), (4, 1, 0)], keyed=0)
+        p.phase("0, then 1 at 16 ms after the latest 1 (>= 10 ms)", [(0, 0, 0), (16, 1, 0)], keyed=1)
+        if log:
+            from .t_cw import read_all
+            ons = [e for e in read_all(ctx)["key"] if e.get("on")]
+            ctx.eq("key.log: two key-ons in all (the first 1 and the late one)", len(ons), 2)
+        else:
+            ctx.part("'keys once only' counted by key.log: not offered here; judged by TX_STATE at the phase ends")
+    session(ctx, body)
+
+
+@test("T-B11-10")
+def t_b11_10(ctx: Ctx):
+    """Numbered: a duplicate or older packet is discarded and counted and does not key; 0xFFFFFFFF -> 1 is newer; 0
+    after 0xFFFFFFFF is discarded."""
+    def body(p: Phases):
+        p.phase("engage with 1, 2, 3", engage(1), keyed=0)
+        p.phase("4 with PTT 1 keys", [(0, 1, 4)], keyed=1)
+        p.phase("5 with PTT 0 unkeys", [(0, 0, 5)], keyed=0)
+        p.phase("an older 4 with PTT 1 (after the newer PTT 0): discarded, no key", [(15, 1, 4)], keyed=0,
+                hp_stale=1)
+        p.phase("a duplicate 5: discarded", [(0, 0, 5)], keyed=0, hp_stale=1)
+    session(ctx, body)
+
+    def wrap(p: Phases):
+        p.phase("engage with 0xFFFFFFFD, 0xFFFFFFFE, 0xFFFFFFFF", engage(0xFFFFFFFD), keyed=0)
+        p.phase("1 after 0xFFFFFFFF is newer: its PTT 1 keys", [(0, 1, 1)], keyed=1)
+        p.phase("0 after it: discarded", [(0, 1, 0)], keyed=1, hp_stale=1)
+    session(ctx, wrap)
+
+
+@test("T-B11-14")
+def t_b11_14(ctx: Ctx):
+    """1, 2: the unnumbered rule still applies; after 3 numbered: a duplicate of 2 and a single 0 are discarded."""
+    def body(p: Phases):
+        # in one phase: the 5 ms are counted from the packet with PTT 1, so no register read between them
+        p.phase("1 PTT 1, 2 PTT 0, 3 PTT 1 at 0, 2, 5 ms: 3's edge, 5 ms after the latest 1, ignored (the unnumbered "
+                "rule still applies to the three)", [(0, 1, 1), (2, 0, 2), (5, 1, 3)], keyed=0)
+        p.phase("numbered from 3: a duplicate of 2 discarded", [(0, 0, 2)], keyed=0, hp_stale=1)
+        p.phase("a single 0 after 3: discarded", [(0, 0, 0)], keyed=0, hp_stale=1)
+    session(ctx, body)
+
+
+@test("T-B11-15")
+def t_b11_15(ctx: Ctx):
+    """Restart at 1 after 1000: 1 to 4 discarded, 5 resynchronises without keying, a later edge keys; older by more
+    than 2^16 resynchronises at once; a 0->1 in a discarded packet never keys."""
+    def body(p: Phases):
+        p.phase("engage with 998, 999, 1000", engage(998), keyed=0)
+        p.phase("1 to 4 with PTT 1: discarded, none keys", [(2 * i, 1, i + 1) for i in range(4)], keyed=0,
+                hp_stale=4)
+        p.phase("5 with PTT 1: resynchronised, its 0->1 does not key", [(0, 1, 5)], keyed=0, hp_resync=1)
+        p.phase("then 0 and 1 >= 10 ms after the latest 1: keys", [(0, 0, 6), (16, 1, 7)], keyed=1)
+        p.phase("released", [(0, 0, 8)], keyed=0)
+    session(ctx, body)
+
+    def far(p: Phases):
+        p.phase("engage with 100000, 100001, 100002", engage(100000), keyed=0)
+        p.phase("1 (older by more than 2^16) with PTT 1: resynchronised at once, no key", [(0, 1, 1)], keyed=0,
+                hp_resync=1)
+    session(ctx, far)
+
+
+@test("T-B11-16")
+def t_b11_16(ctx: Ctx):
+    """Numbered, keyed by PTT: an older packet with PTT 0 is discarded but unkeys (reason 1, arm kept); later accepted
+    1s do not key; an accepted 0 then 1 keys."""
+    def body(p: Phases):
+        p.phase("engage with 1, 2, 3", engage(1), keyed=0)
+        p.phase("4 with PTT 1 keys", [(0, 1, 4)], keyed=1)
+        ts = p.phase("an older 3 with PTT 0: discarded, unkeys", [(0, 0, 3)], keyed=0, hp_stale=1, hp_release=1)
+        ctx.eq("unkey reason 1 (TX_STATE [23:16])", None if ts is None else (ts >> 16) & 0xFF, 1)
+        from .p2 import TX_ARM_STATE
+        from .t_atu import read
+        st = read(p.h, TX_ARM_STATE)
+        ctx.eq("the arm kept (TX_ARM_STATE [3:0] = 1)", None if st is None else st & 0xF, 1)
+        p.phase("accepted 5, 6 with PTT 1: no key (the bit counts as 1)", [(0, 1, 5), (16, 1, 6)], keyed=0)
+        p.phase("accepted 7 with PTT 0, then 8 with PTT 1 >= 10 ms after the latest 1: keys", [(0, 0, 7), (16, 1, 8)],
+                keyed=1)
+        p.phase("released", [(0, 0, 9)], keyed=0)
+    session(ctx, body)
+
+
+@test("T-B11-02")
+def t_b11_02(ctx: Ctx):
+    """A truncated High Priority packet with PTT set does not key (B11.1: a packet not acted on has no effect)."""
+    def body(p: Phases):
+        full = high_priority(run=True, ptt=True, duc0_hz=F_TX)
+        for n in (5, 60, 1443):
+            p.h.send(PORT_HP, full[:n])
+            p.o.idle(0.03)  # keepalives with PTT 0 (the 1444-byte packets)
+            ts = tx_state(p.h)
+            ctx.eq(f"{n} of 1444 bytes with PTT set: no key", None if ts is None else ts & 1, 0)
+        p.o.set(ptt=True)
+        p.o.idle(0.05)
+        ts = tx_state(p.h)
+        ctx.eq("the whole packet with PTT set keys (the session works)", None if ts is None else ts & 1, 1)
+        p.o.set(ptt=False)
+    session(ctx, body)
+
+
+CLOSED = (1028, 1030, 1036, 1100, 7249, 7252)  # not in Table B2-1
+
+
+@test("T-B11-08")
+def t_b11_08(ctx: Ctx):
+    """Datagrams to port 1028 and other closed ports get no reply from the firmware; whether the CH394Q sends ICMP is
+    recorded (a connected UDP socket sees an ICMP port unreachable as a refused connection)."""
+    from .p2 import none_for
+    ports = [p for p in CLOSED if not ctx.net.connect or p in ctx.net.connect]
+    if not ports:
+        from .core import Skip
+        raise Skip("radio.connect maps no closed port")
+    icmp = {}
+    with Host(ctx.net) as h:
+        for p in ports:
+            h.send(p, b"\0" * 64)
+            dest = ctx.net.dest(p)
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                s.connect(dest)
+                s.send(b"\0" * 64)
+                s.settimeout(0.3)
+                s.recv(2048)
+                icmp[p] = "a datagram"
+            except ConnectionRefusedError:
+                icmp[p] = "ICMP port unreachable"
+            except (socket.timeout, OSError):
+                icmp[p] = "nothing"
+            finally:
+                s.close()
+        none_for(ctx, h, f"no datagram from closed ports {ports} (0.5 s of radio time)", 0.5)
+    ctx.check("no datagram reply on a connected socket either", all(v != "a datagram" for v in icmp.values()),
+              f"{icmp}")
+    ctx.notes.append(f"ICMP recorded per closed port: {icmp}")
