@@ -79,6 +79,53 @@ pub fn fill_status(raw: Option<&Raw>, b: &mut [u8; 60]) {
     b[49..51].copy_from_slice(&r.supply.to_be_bytes());
 }
 
+/// What the High Priority status packet carries besides its constants (Table B9-1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StatusInputs {
+    /// Bytes 0-3, the packet's sequence number (B2.7).
+    pub seq: u32,
+    /// Byte 30 bit [0]: DDC0 data lost since the last status packet (B11.7).
+    pub ddc_lost: bool,
+    /// Byte 30 bit [2]: the DUC FIFO has had no samples while keyed (B10.7).
+    pub duc_underflow: bool,
+    /// Bytes 31-32: DDC samples waiting in the firmware's own buffer.
+    pub ddc_samples: u32,
+    /// Bytes 35-36: DUC samples waiting in the firmware's own buffer.
+    pub duc_samples: u32,
+    /// Bytes 14-15, 22-23, 49-50: the ADC1 reading, if there is one.
+    pub raw: Option<Raw>,
+}
+
+/// The High Priority status packet (Table B9-1). Every byte not set here is 0, which is what
+/// Table B9-1 gives for this unit and version:
+/// - byte 4: PTT, dot and dash are 0 in v1.0 (0030); bit [4] needs a reference PLL that is
+///   known and locked, none is (HIS-05; record `clock_ref` 0);
+/// - byte 5 (ADC0 overload) and bytes 39-40 (ADC0 peak) come from the FPGA bus, closed in this
+///   build (HIS 80);
+/// - bytes 6-7: no separate exciter detector (HIS 85); 33-34, 37-38: no microphone, no speaker
+///   (0031, 0017); 8-13, 16-21, 24-29, 41-48, 51-59: reserved, no second ADC, no general
+///   purpose inputs.
+pub fn status_packet(i: &StatusInputs) -> [u8; 60] {
+    let mut b = [0u8; 60];
+    b[0..4].copy_from_slice(&i.seq.to_be_bytes());
+    fill_status(i.raw.as_ref(), &mut b);
+    if i.ddc_lost {
+        b[30] |= 0x01;
+    }
+    if i.duc_underflow {
+        b[30] |= 0x04;
+    }
+    let depth = |n: u32| (n.min(u16::MAX as u32) as u16).to_be_bytes();
+    b[31..33].copy_from_slice(&depth(i.ddc_samples));
+    b[35..37].copy_from_slice(&depth(i.duc_samples));
+    b
+}
+
+/// Record field `status_fill` (B4.9, offset 0xB9): the fields [`status_packet`] fills. Bit 5
+/// bytes 14-15, bit 6 bytes 22-23, bit 10 bytes 49-50 (the raw ADC1 words, B9.3); bit 7 byte 30;
+/// bit 8 bytes 31-36 (buffer depths; 33-34 is the microphone depth, 0 with no microphone).
+pub const STATUS_FILL: u32 = 1 << 5 | 1 << 6 | 1 << 7 | 1 << 8 | 1 << 10;
+
 /// Calibration of the engineering-unit values, from the calibration set (A1.12). Its
 /// encodings are fixed in Table P-1 when P-SEN-1 is measured; this build has none, so
 /// [`SensorCal::from_entries`] finds nothing and every value stays invalid.
@@ -177,6 +224,98 @@ mod tests {
         for i in [14, 22, 49] {
             assert_eq!(u16::from_be_bytes([b[i], b[i + 1]]), ADC_FULL_SCALE, "byte {i}");
         }
+    }
+
+    /// Bytes of Table B9-1 each [`StatusInputs`] field may touch.
+    fn touched(i: &StatusInputs) -> std::vec::Vec<usize> {
+        let base = status_packet(&StatusInputs::default());
+        let b = status_packet(i);
+        (0..60).filter(|&n| b[n] != base[n]).collect()
+    }
+
+    #[test]
+    fn status_packet_with_nothing_to_report_is_all_zero_t_b9_02() {
+        assert_eq!(status_packet(&StatusInputs::default()), [0u8; 60]);
+    }
+
+    #[test]
+    fn status_bytes_0_to_3_are_the_sequence_number() {
+        let b = status_packet(&StatusInputs { seq: 0x0102_0304, ..Default::default() });
+        assert_eq!(&b[0..4], &[1, 2, 3, 4]);
+        assert_eq!(touched(&StatusInputs { seq: u32::MAX, ..Default::default() }), [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn status_byte_30_bits_0_and_2_only() {
+        let b = status_packet(&StatusInputs { ddc_lost: true, ..Default::default() });
+        assert_eq!(b[30], 0x01, "bit [0] DDC FIFO overflow");
+        let b = status_packet(&StatusInputs { duc_underflow: true, ..Default::default() });
+        assert_eq!(b[30], 0x04, "bit [2] DUC FIFO underflow");
+        let b = status_packet(&StatusInputs { ddc_lost: true, duc_underflow: true, ..Default::default() });
+        assert_eq!(b[30], 0x05, "bits [1] (microphone) and [3] (speaker) stay 0");
+        assert_eq!(touched(&StatusInputs { ddc_lost: true, duc_underflow: true, ..Default::default() }), [30]);
+    }
+
+    #[test]
+    fn status_bytes_31_32_and_35_36_are_the_buffer_depths() {
+        let i = StatusInputs { ddc_samples: 0x0123, duc_samples: 0x0456, ..Default::default() };
+        let b = status_packet(&i);
+        assert_eq!(&b[31..33], &[0x01, 0x23], "DDC depth");
+        assert_eq!(&b[35..37], &[0x04, 0x56], "DUC depth");
+        assert_eq!(&b[33..35], &[0, 0], "microphone depth: no microphone data (0031)");
+        assert_eq!(touched(&i), [31, 32, 35, 36]);
+        // A depth that does not fit 16 bits reads 65535, never a wrapped value.
+        let b = status_packet(&StatusInputs { ddc_samples: 70_000, duc_samples: u32::MAX, ..Default::default() });
+        assert_eq!((&b[31..33], &b[35..37]), (&[0xff, 0xff][..], &[0xff, 0xff][..]));
+    }
+
+    #[test]
+    fn status_power_and_supply_bytes_come_from_the_reading() {
+        let i = StatusInputs { raw: Some(R), ..Default::default() };
+        assert_eq!(touched(&i), [14, 15, 22, 23, 49, 50]);
+    }
+
+    #[test]
+    fn every_byte_table_b9_1_gives_as_0_stays_0_t_b9_02() {
+        let i = StatusInputs { seq: u32::MAX, ddc_lost: true, duc_underflow: true, ddc_samples: u32::MAX, duc_samples: u32::MAX, raw: Some(Raw { fwd: 4095, rev: 4095, pa_current: 4095, pa_temp: 4095, supply: 4095 }) };
+        let b = status_packet(&i);
+        let filled = [0, 1, 2, 3, 14, 15, 22, 23, 30, 31, 32, 35, 36, 49, 50];
+        for n in 0..60 {
+            if !filled.contains(&n) {
+                assert_eq!(b[n], 0, "byte {n}");
+            }
+        }
+        assert_eq!(b[30] & !0x05, 0, "byte 30 bits [1], [3]-[7]");
+        // Bytes 39-40 never exceed 32767 (T-B9-02): 0 here, no ADC0 peak without the bus.
+        assert_eq!(u16::from_be_bytes([b[39], b[40]]), 0);
+    }
+
+    #[test]
+    fn status_fill_names_exactly_the_filled_fields() {
+        // Record status_fill bit -> the bytes of Table B9-1 it stands for.
+        let groups: [(u32, &[usize]); 11] = [
+            (0, &[]), // byte 4 [0]
+            (1, &[]), // byte 4 [1]-[2]
+            (2, &[]), // byte 4 [4]
+            (3, &[5]),
+            (4, &[6, 7]),
+            (5, &[14, 15]),
+            (6, &[22, 23]),
+            (7, &[30]),
+            (8, &[31, 32, 33, 34, 35, 36]),
+            (9, &[39, 40]),
+            (10, &[49, 50]),
+        ];
+        let i = StatusInputs { seq: 0, ddc_lost: true, duc_underflow: true, ddc_samples: 1, duc_samples: 1, raw: Some(Raw { fwd: 1, rev: 1, pa_current: 1, pa_temp: 1, supply: 1 }) };
+        let t = touched(&i);
+        for (bit, bytes) in groups {
+            let set = STATUS_FILL & (1 << bit) != 0;
+            let any = bytes.iter().any(|n| t.contains(n));
+            assert_eq!(set, any, "status_fill bit {bit}");
+        }
+        assert_eq!(STATUS_FILL >> 11, 0);
+        // Byte 4 is never filled in v1.0: its bits 0-2 stay clear.
+        assert_eq!(STATUS_FILL & 0b111, 0);
     }
 
     #[test]

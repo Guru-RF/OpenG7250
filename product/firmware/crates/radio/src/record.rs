@@ -104,7 +104,7 @@ pub fn build(p: &Params) -> [u32; LEN] {
     // wb_format, wb_frame: 0 (no wideband before M2).
     r[0x57] = (4095 << 16) | (1 << 8); // cal_info: N = 4095, one constant set, no constants yet (P-SEN-1)
     // cal_supply_c, cal_power: 0 until calibrated.
-    r[0xB9] = 0; // status_fill: no standard status field filled with a measurement yet (HIS-11, P-SEN-1)
+    r[0xB9] = crate::telemetry::STATUS_FILL; // status_fill: the fields status_packet fills (Table B9-1)
     r[0xBA] = 0; // clock_ref: no reference PLL known (HIS-05)
     r[0xBB] = 0; // coupler: not reported (P-SEN-1)
     r[0xBC] = (1000 << 16) | (10 << 8) | 1; // tlm_rates

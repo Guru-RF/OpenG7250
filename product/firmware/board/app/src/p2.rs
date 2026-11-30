@@ -790,19 +790,22 @@ impl P2 {
         if let Some(owner) = self.session.owner() {
             if now >= self.next_status_ms {
                 self.next_status_ms = now + STATUS_MS;
-                // Table B9-1: sequence number; no PTT/KEY in v1.0 (0030).
-                let mut b = [0u8; 60];
-                b[0..4].copy_from_slice(&self.seq_status.to_be_bytes());
-                // Bytes 14-15, 22-23, 49-50: the raw ADC1 words, always filled (B9.3; PLAN 22).
-                g7250_radio::telemetry::fill_status(crate::telemetry::latest().as_ref(), &mut b);
-                // Byte 30 bit [2]: DUC FIFO underflow from the firmware's own buffer (Table B9-1).
-                if duc(|f| f.underflow_since().is_some()) {
-                    b[30] |= 0x04;
-                }
-                // Byte 30 bit [0]: DDC0 data lost since the last status packet (B11.7).
-                if core::mem::take(&mut self.rx_overrun) {
-                    b[30] |= 0x01;
-                }
+                // Table B9-1, built and tested in g7250_radio::telemetry::status_packet: byte 30
+                // bit [2] DUC underflow (B10.7) and bit [0] DDC0 data lost since the last status
+                // packet (B11.7); bytes 31-32 and 35-36 the DDC0 ring and DUC FIFO depths in
+                // samples; bytes 14-15, 22-23, 49-50 the raw ADC1 words (B9.3; PLAN 22).
+                let (duc_underflow, duc_samples) = duc(|f| (f.underflow_since().is_some(), f.len_samples()));
+                // The DDC0 ring is only filled with a bus permit; without one it reads 0 and is
+                // not linked in (6 KiB of RAM the stack keeps; board/check-stack.py).
+                let ddc_samples = if g7250_safety::fpga_gate::permit().is_some() { crate::rx::RING.len() / g7250_radio::ddc::SAMPLE_BYTES } else { 0 };
+                let b = g7250_radio::telemetry::status_packet(&g7250_radio::telemetry::StatusInputs {
+                    seq: self.seq_status,
+                    ddc_lost: core::mem::take(&mut self.rx_overrun),
+                    duc_underflow,
+                    ddc_samples: ddc_samples as u32,
+                    duc_samples: duc_samples.min(u32::MAX as u64) as u32,
+                    raw: crate::telemetry::latest(),
+                });
                 self.seq_status = self.seq_status.wrapping_add(1);
                 let _ = chip.udp_send(S1025, owner.0, owner.1, &b);
             }
