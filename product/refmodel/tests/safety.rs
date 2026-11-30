@@ -445,3 +445,27 @@ fn proposed_0107a_at_a_start_the_temperature_inhibit_comes_from_the_first_readin
         assert_eq!(r.read(reg::LIMIT_INHIBIT).unwrap() >> limit::PA_TEMP & 1, want, "0107a {on}, {temp}");
     }
 }
+
+fn ticked(cal: bool, p90: bool, temp: Option<f64>) -> Radio {
+    let mut r = Radio::new(Config { calibrated: cal, proposed_0090: p90, proposed_0089: true, ..Config::default() }, 0);
+    r.sensors.set("pa_temp_mc", temp).unwrap();
+    r.reset("power-on", None);
+    for t in 1..5u64 {
+        r.tick(t * MS);
+    }
+    r
+}
+
+#[test]
+fn proposed_0090_an_out_of_range_temperature_is_implausible_only_with_tx_bit_4() {
+    let code = |r: &Radio| r.read(reg::FAULT_CODE).unwrap();
+    assert_eq!(code(&ticked(true, true, Some(200_000.0))), code::SENSOR_IMPLAUSIBLE as u32, "0090, calibrated");
+    assert_eq!(code(&ticked(true, false, Some(200_000.0))), code::PA_OVERTEMP as u32, "without 0090: T4");
+    assert_eq!(code(&ticked(false, true, Some(200_000.0))), 0, "tx bit 4 = 0: read, not judged");
+}
+
+#[test]
+fn proposed_0089_a_sensor_missing_at_start_is_sensor_implausible_class_2() {
+    let r = ticked(true, false, None);
+    assert_eq!((r.read(reg::FAULT_CODE).unwrap(), r.read(reg::FAULT_CLASS).unwrap()), (code::SENSOR_IMPLAUSIBLE as u32, 2));
+}

@@ -165,6 +165,9 @@ pub const ATU_SLOT_HZ: u32 = 100_000;
 /// algorithm), the first 20 ms after RF on, so that the tune power is in force before any relay moves (A3.9b item 3).
 pub const ATU_STEP_US: u64 = 20_000;
 
+/// 0090: the PA temperature sensor's plausible range in m degC (simulated; HIS-11 gives the sensor's range).
+pub const PA_TEMP_RANGE_MC: (i32, i32) = (-40_000, 150_000);
+
 impl Default for Atu {
     fn default() -> Atu {
         // tune time: the manual's "initial tuning <= 10 s" plus a 1 s margin (P-ATU-1 pending)
@@ -207,6 +210,12 @@ pub struct Config {
     pub proposed_0108: bool,
     /// 0084 (A3.1a): a tx_band entry whose C-3 power limit is 0 W is not a transmit range in force
     pub proposed_0084: bool,
+    /// 0089 (A3.5): the first sensor read at start judges plausibility; code 18 is never raised. The model already
+    /// does so (sensors outlast a power cycle; the first tick judges them), so the switch names it for the bench.
+    pub proposed_0089: bool,
+    /// 0090 (Table A3-2): "out of range" judged too (once tx bit 4 = 1, armed or not): the PA temperature outside
+    /// PA_TEMP_RANGE_MC (simulated; HIS-11)
+    pub proposed_0090: bool,
     /// The TX IQ underrun unkey of B10.5 (reason 3): on by default since the bench feeds DUC I&Q wherever it keys
     /// PTT (step 3 of the coordinator's plan, 30 Nov 2026); --underrun off turns it off.
     pub underrun: bool,
@@ -246,6 +255,8 @@ impl Default for Config {
             proposed_0107a: false,
             proposed_0108: false,
             proposed_0084: false,
+            proposed_0089: false,
+            proposed_0090: false,
             underrun: true,
             relays_settle: false,
             t_rf_off_ms: 0,
@@ -1561,6 +1572,11 @@ impl Radio {
         let sens = self.sensors.seen(self.hw.tx_levels); // a while_keyed sensor follows RF enabled
         if sens.missing != 0 {
             self.enter_fault(code::SENSOR_IMPLAUSIBLE, out); // sensor plausibility: FAULT
+        }
+        if self.cfg.proposed_0090 && sens.missing & (1 << 2) == 0
+            && !(PA_TEMP_RANGE_MC.0..=PA_TEMP_RANGE_MC.1).contains(&sens.pa_temp_mc)
+        {
+            self.enter_fault(code::SENSOR_IMPLAUSIBLE, out); // 0090: out of range, before the T4 check
         }
         // "RF while not keyed" judges RF commanded (Table A3-2; A3.9a item 6): an element on with its ramps, so the
         // check also runs in the gaps between CW elements and in the hang delay; inside a PTT transmission with
