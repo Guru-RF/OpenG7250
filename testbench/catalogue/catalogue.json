@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "6c0dec8",
-  "sha256_of_inputs": "eeb9ac35b46e91d8c33c3a5aa6d920e0fecedb77fb13d7becb6e3a1fcb143737"
+  "commit": "614b721",
+  "sha256_of_inputs": "ffd2956ec54278df1b0cffd2baf3b7344d043cf4b8447130278f2ed97bc0e15e"
  },
  "his": {
   "commit": "069ea0b"
@@ -3109,10 +3109,11 @@
    "id": "T-A3-21",
    "origin": "spec",
    "part": "A-B",
-   "title": "At a key the T/R relay and the RX attenuator during TX reach their TX position before SEND and RF; at an unkey they return only after RF is gone; at a session end, takeover or fault entry while keyed the A3.6 relay set is applied only after RF is gone.",
+   "title": "At a key the T/R relay and the RX attenuator during TX reach their TX position before SEND and RF; at an unkey they return only after RF is gone; at a session end, takeover or fault entry while keyed the A3.6 relay set is applied only after RF is gone: its TX-side part at a stop, standby, link loss or takeover, the RX-side relay state staying for a restart by the same host (A3.6; B5.4).",
    "reqs": [
     "A3",
-    "A3.6"
+    "A3.6",
+    "B5.4"
    ],
    "scope": "v1.0",
    "target": "needs-radio",
@@ -3120,6 +3121,7 @@
     "host"
    ],
    "needs": [
+    "link.set",
     "hw.observe"
    ],
    "pending": [],
@@ -5378,6 +5380,30 @@
    "notes": [
     "the reference model has no socket buffers: it always passes there; the emulator honours the sizes of Table B2-2"
    ]
+  },
+  {
+   "id": "T-B5-23",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "The cases of T-B5-20 under load: while the owner streams DUC I&Q to port 1029 at 192 ksps, a management read (`GET_STATS`, `IDENTIFY`) is answered on port 7251 and, where DHCP is offered, a renewal borrows the management socket (A1.11): both back-to-back pairs are processed and none of the 20 packets 1 ms apart is lost; `GET_STATS` `hp_rx` rises by exactly the number of packets sent. A third packet within 2 ms of a back-to-back pair is outside the figures; its loss is not judged (emulator, at the SPI clock known to work, with no management write, store compaction or firmware update in progress; B2.3 \"High Priority bursts\" and \"Flash work\"; A3.10; 0054, 0055, 0058).",
+   "reqs": [
+    "B5",
+    "A1.11",
+    "B2.3",
+    "A3.10",
+    "0054",
+    "0055",
+    "0058"
+   ],
+   "scope": "v1.0",
+   "target": "emulator",
+   "also": [],
+   "needs": [
+    "dhcp.server"
+   ],
+   "pending": [],
+   "tx_part": false,
+   "notes": []
   },
   {
    "id": "T-B5-21",
