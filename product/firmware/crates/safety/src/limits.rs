@@ -989,4 +989,52 @@ mod tests {
         let mut l = Limits::new(th);
         assert_eq!(l.step(&Sample { keyed: false, fwd_mw: Some(200), ..Default::default() }).fault, Some(crate::fault::code::RF_NOT_KEYED));
     }
+
+    /// Every field of a sample at a value that would trip each row with test thresholds.
+    fn hostile(now: u64) -> Sample {
+        Sample {
+            now_ms: now,
+            keyed: true,
+            fwd_mw: Some(500_000),
+            rev_mw: Some(500_000),
+            pa_temp_mc: Some(200_000),
+            fwd_window: Some(FwdWindow { mean_mw: 500_000, pep_mw: Some(500_000), carrier_mw: Some(500_000), crest_x1000: None }),
+            fwd_limit_mw: 0,
+            class: None,
+            supply_mv: Some(30_000),
+            current_ma: Some(100_000),
+            rf_commanded: false,
+        }
+    }
+
+    #[test]
+    fn with_every_threshold_pending_no_row_ever_acts() {
+        let mut l = Limits::new(Thresholds::PENDING);
+        for t in 0..1_000 {
+            assert_eq!(l.step(&hostile(t)), Outcome::default());
+            assert_eq!(l.step(&Sample { now_ms: t, ..Default::default() }), Outcome::default());
+        }
+        l.transmission_ended();
+        l.new_request();
+        assert_eq!((l.limit_status(), l.inhibit(), l.trips()), (0, 0, 0));
+        assert!(!l.pa_overtemp_gone(), "and PA_OVERTEMP is never cleared on a guess");
+    }
+
+    #[test]
+    fn the_lowest_cap_of_the_reducing_rows_wins_and_the_status_bits_add_up() {
+        let th = Thresholds { swr: Some(SWR), pa_temp: Some(TEMP), supply: Some(SUPPLY), ..Thresholds::PENDING };
+        let mut l = Limits::new(th);
+        // SWR between S1 and S2 (cap 20 W), temperature at T2 (cap 30 W), under-voltage while
+        // keyed (cap 50 W): the cap is 20 W.
+        let s = Sample { now_ms: 0, keyed: true, fwd_mw: Some(50_000), rev_mw: Some(r_at(50_000, 2500)), pa_temp_mc: Some(70_000), supply_mv: Some(11_000), ..Default::default() };
+        let o = l.step(&s);
+        assert_eq!((o.cap_mw, o.unkey, o.fault), (Some(20_000), None, None));
+        assert_eq!(l.limit_status(), 1 << id::SWR | 1 << id::PA_TEMP | 1 << id::SUPPLY_VOLTAGE);
+        // Then T3 and S2 together: the first row's id is reported, both are trips.
+        let o = l.step(&Sample { now_ms: 1, rev_mw: Some(50_000), pa_temp_mc: Some(80_000), ..s });
+        assert_eq!(o.unkey, Some(id::SWR));
+        assert_eq!(l.trips(), 2);
+        assert_eq!(l.limit_status() >> 16, 1 << id::SWR | 1 << id::PA_TEMP);
+        assert_eq!(l.inhibit(), 1 << id::PA_TEMP);
+    }
 }
