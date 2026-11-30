@@ -511,7 +511,8 @@ reference model or an emulator stands in) and `tx_guard` (`{"key", "arm", "dummy
 UDP datagram the bench sends passes a TX guard first, which refuses the TX requests of B10.1 (High
 Priority byte 4 bit [1]; byte 5 bit [1] or [2] with bit [0]; a write of `ATU_TUNE` other than 0)
 unless the run gives `--allow-key` and `--dummy-load` (HIS 90) and the test's `params.pending`
-are set; `--no-arm` refuses `TX_ARM` writes too. A refused datagram never leaves the host; the test
+are set; `--no-arm` refuses `TX_ARM` writes too. The guard sits on every send method of a socket
+(`sendto`, `send`, `sendall`, `sendmsg`, connected or not); a raw socket sends nothing while it is in. A refused datagram never leaves the host; the test
 is judged as a part not run, never a pass, and its `reason` names each refusal. `--plan` sends
 nothing and lists, per test, what the endpoint allows at most. The M3 safety tests are the
 `needs-radio` tests of A3 and B11: `list --target needs-radio --section A3 --section B11` (58 at

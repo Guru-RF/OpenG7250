@@ -135,6 +135,69 @@ class GuardOnSockets(unittest.TestCase):
             self.assertIsNotNone(lb.got(lb.rx))
             self.assertEqual(g.sent_keys, [("T-X", "PTT (High Priority byte 4 bit [1])")])
 
+    def test_a_connected_socket_send_sendall_and_sendmsg(self):
+        with Loopback() as lb, radio.Guard(lb.ep) as g:
+            g.begin("T-X", {}, [])
+            c = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                c.connect(lb.dest(1027))
+                c.send(high_priority(run=True))
+                self.assertIsNotNone(lb.got(lb.rx))
+                for go in (lambda: c.send(high_priority(ptt=True)), lambda: c.sendall(high_priority(ptt=True)),
+                           lambda: c.sendmsg([high_priority(ptt=True)[:4], high_priority(ptt=True)[4:]])):
+                    with self.assertRaises(radio.TxRefused):
+                        go()
+                    self.assertIsNone(lb.got(lb.rx))
+            finally:
+                c.close()
+            with self.assertRaises(radio.TxRefused):  # sendmsg with an address
+                lb.tx.sendmsg([regs([(ATU_TUNE, 1)])], [], 0, lb.dest(7250))
+            self.assertIsNone(lb.got(lb.reg))
+            self.assertEqual(len(g.refused), 4)
+
+    def test_an_unknown_destination_is_judged_as_either_port(self):
+        g = radio.Guard({"radio": {"ip": "192.0.2.1"}})
+        g.begin("T-X", {}, [])
+        for pkt in (high_priority(ptt=True), regs([(ATU_TUNE, 1)])):
+            with self.assertRaises(radio.TxRefused):
+                g.check(None, pkt)
+        g.check(None, high_priority(run=True))
+
+    def test_a_raw_socket_sends_nothing_and_a_stream_passes(self):
+        class Raw:
+            type = socket.SOCK_RAW
+        with radio.Guard({"radio": {"ip": "192.0.2.1"}}) as g:
+            g.begin("T-X", {}, [])
+            for m, args in (("sendto", (b"x", ("192.0.2.1", 1027))), ("send", (b"x",)), ("sendall", (b"x",)),
+                            ("sendmsg", ([b"x"],))):
+                with self.assertRaises(radio.TxRefused):
+                    getattr(socket.socket, m)(Raw(), *args)
+            a, b = socket.socketpair()
+            try:
+                a.sendall(high_priority(ptt=True))  # a stream socket (the fixture control socket) is no radio port
+                self.assertEqual(len(b.recv(4096)), 1444)
+            finally:
+                a.close()
+                b.close()
+
+    def test_uninstall_restores_every_send_method(self):
+        before = {m: getattr(socket.socket, m) for m in radio.Guard.SEND_METHODS}
+        with radio.Guard({}):
+            self.assertTrue(all(getattr(socket.socket, m) is not before[m] for m in before))
+        self.assertEqual({m: getattr(socket.socket, m) for m in before}, before)
+        self.assertFalse(any(m in vars(socket.socket) for m in ("sendto", "send", "sendmsg")))
+
+    def test_the_bench_has_no_other_send_path(self):
+        src = Path(radio.__file__).parent
+        bad = []
+        for f in sorted(src.glob("*.py")):
+            if f.name == "radio.py":
+                continue
+            text = f.read_text()
+            bad += [f"{f.name}: {w}" for w in ("import _socket", "_socket.", "os.write(", "SOCK_RAW", "sendfile(")
+                    if w in text]
+        self.assertEqual(bad, [])
+
     def test_one_guard_at_a_time(self):
         with radio.Guard({}):
             with self.assertRaises(RuntimeError):

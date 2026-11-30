@@ -79,7 +79,7 @@ class Policy:
 
 @dataclass
 class Guard:
-    """Installed around a run: every UDP sendto of this process passes check() first."""
+    """Installed around a run: every UDP datagram this process sends passes check() first (install())."""
     endpoint: dict
     policy: Policy = field(default_factory=Policy)
     test_id: str = ""
@@ -87,8 +87,8 @@ class Guard:
     pending: list = field(default_factory=list)  # this test's params.pending (Annex P "Tests")
     refused: list = field(default_factory=list)  # (test id, what) of this run
     sent_keys: list = field(default_factory=list)  # (test id, what) let through under --allow-key
-    _orig = None
-    _own = False
+    _orig = None  # {method: the original} while installed
+    _own = None
 
     def begin(self, tid: str, params: dict, pending: list):
         self.test_id, self.params, self.pending = tid, params, list(pending)
@@ -104,11 +104,16 @@ class Guard:
         return None
 
     def check(self, dest, data: bytes):
+        """dest None or unreadable: the datagram is judged as if meant for each radio port that can carry a request."""
         try:
-            port = radio_port(self.endpoint, dest)
-        except (ValueError, TypeError):
-            port = int(dest[1]) if isinstance(dest, tuple) and len(dest) > 1 else -1
+            ports = [radio_port(self.endpoint, dest)]
+        except (ValueError, TypeError, IndexError):
+            ports = [PORT_HP, PORT_REG]
         data = bytes(data)
+        for port in ports:
+            self._check(port, data)
+
+    def _check(self, port: int, data: bytes):
         what = tx_request(port, data)
         if what:
             why = self.why_not_key()
@@ -121,27 +126,60 @@ class Guard:
             self.refused.append((self.test_id, arm))
             raise TxRefused(f"TX guard: {arm} not sent: arming is off (--no-arm)")
 
+    SEND_METHODS = ("sendto", "send", "sendall", "sendmsg")
+
     def install(self):
+        """Patch every send method of socket.socket. UDP: each datagram is checked, to the address given
+        (sendto, sendmsg with an address) or the connected peer (send, sendall, sendmsg). A raw socket sends
+        nothing while the guard is in: the bench has no use for one, and its payload could carry any request.
+        Stream sockets (the fixture control socket) pass. The bench uses no other send path (_socket or the file
+        descriptor; unit/test_radio.py checks the sources)."""
         if Guard._orig is not None:
             raise RuntimeError("a TX guard is already installed")
-        orig = socket.socket.sendto
-        self._own = "sendto" in vars(socket.socket)  # else inherited from _socket.socket: removed again after
         guard = self
+        orig = {m: getattr(socket.socket, m) for m in self.SEND_METHODS}
+        own = {m: m in vars(socket.socket) for m in self.SEND_METHODS}  # else inherited from _socket.socket
+
+        def judged(sock, dest, data):
+            if sock.type == socket.SOCK_RAW:
+                guard.refused.append((guard.test_id, "a raw socket send"))
+                raise TxRefused("TX guard: a raw socket send refused (the radio target sends UDP only)")
+            if sock.type == socket.SOCK_DGRAM:
+                if dest is None:
+                    try:
+                        dest = sock.getpeername()
+                    except OSError:
+                        dest = None  # not connected: the send fails by itself; the data is still checked
+                guard.check(dest, data)
 
         def sendto(sock, data, *rest):
-            if sock.type == socket.SOCK_DGRAM:
-                guard.check(rest[-1], data)
-            return orig(sock, data, *rest)
-        Guard._orig = orig
-        socket.socket.sendto = sendto
+            judged(sock, rest[-1] if rest else None, data)
+            return orig["sendto"](sock, data, *rest)
+
+        def send(sock, data, *rest):
+            judged(sock, None, data)
+            return orig["send"](sock, data, *rest)
+
+        def sendall(sock, data, *rest):
+            judged(sock, None, data)
+            return orig["sendall"](sock, data, *rest)
+
+        def sendmsg(sock, buffers, *rest):
+            dest = rest[2] if len(rest) > 2 else None
+            judged(sock, dest, b"".join(bytes(b) for b in buffers))
+            return orig["sendmsg"](sock, buffers, *rest)
+        Guard._orig, Guard._own = orig, own
+        for m, f in (("sendto", sendto), ("send", send), ("sendall", sendall), ("sendmsg", sendmsg)):
+            setattr(socket.socket, m, f)
 
     def uninstall(self):
         if Guard._orig is not None:
-            if self._own:
-                socket.socket.sendto = Guard._orig
-            else:
-                del socket.socket.sendto
-            Guard._orig = None
+            for m, f in Guard._orig.items():
+                if Guard._own[m]:
+                    setattr(socket.socket, m, f)
+                else:
+                    delattr(socket.socket, m)
+            Guard._orig = Guard._own = None
 
     def __enter__(self):
         self.install()
