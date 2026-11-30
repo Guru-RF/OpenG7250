@@ -102,6 +102,10 @@ impl PSen1 {
         RecordCal { cal_info, cal_supply_c: self.supply_c, cal_power: self.sets, coupler: self.coupler as u32 }
     }
 
+    /// Depends on 0097 (a) as well as 0095 (spec review): the safety core uses the record's
+    /// constants through the [P2] Appendix A formula only if 0097 (a) is accepted; under another
+    /// option of 0097 the core's own laws replace this.
+    ///
     /// The laws of the safety core and the telemetry (B9.3 formula, 0097): forward and reverse
     /// power from set 0 (per band from the band's set once the caller passes it), the supply
     /// V = x / N × c. PA temperature and current are not in P-SEN-1 (0106).
@@ -139,6 +143,9 @@ pub struct PPwr2 {
     pub p_swr_mw: u32,
     pub p_temp_mw: u32,
     pub p_ssb_mean_mw: u32,
+    /// The maximum power at 50 MHz, mW PEP. Decoded and checked only: OPEN (spec review), its
+    /// use waits: the 50 MHz `tx_band` entry of the record (B4.8; its AM field as 0087 proposes)
+    /// and the C-3 check of that band (A1.6 C-3; 0079) still take 0 W from the built-in value.
     pub max_50mhz_mw: u32,
 }
 
@@ -192,8 +199,12 @@ impl PPwr2 {
     }
 }
 
-/// P-PWR-2 from a set's entries (0095 under 0094 (b) a board value; the 60-byte form is checked
-/// wherever it comes from): `Ok(None)` if absent, `Err` if it does not decode.
+/// P-PWR-2 from a set's entries: `Ok(None)` if absent, `Err` if it does not decode.
+///
+/// OPEN until 0094 is decided (spec review): reading P-PWR-2 as one 60-byte calibration entry
+/// fits neither branch of 0094. Under 0094 (b) it is a board value, built in, not read from the
+/// set; under 0094 (a) each field is an entry of its own (`P-PWR-2.S1` and so on). The decoder
+/// (Table P-3) stays; where it is read from is decided with 0094.
 pub fn p_pwr_2(entries: &[u8]) -> Result<Option<PPwr2>, Bad> {
     payload::calibration_value(entries, "P-PWR-2").map(PPwr2::decode).transpose()
 }
