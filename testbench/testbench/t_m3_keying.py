@@ -30,13 +30,16 @@ def t_a3_08(ctx: Ctx):
         o.setup(CLASS_SSB)
         o.set(ptt=True)
         o.idle(0.1)
-        if ctx.eq("keyed by PTT on 14.05 MHz", keyed(h), (1, SRC_PTT)):
+        ts0 = tx_state(h)
+        if ctx.eq("keyed by PTT on 14.05 MHz", keyed_by(ts0), (1, SRC_PTT)):
+            last = (ts0 >> 16) & 0xFF  # [23:16] is the last unkey reason: it must not change (no unkey)
             for f in (F_RETUNE, F_TX):
                 o.set(duc0_hz=f)
                 o.idle(0.1)
                 ts = tx_state(h)
-                ctx.eq(f"retuned to {f / 1e6:.2f} MHz (the same tx_band entry): still keyed, no unkey reason",
-                       None if ts is None else (ts & 1, (ts >> 8) & 0xF, (ts >> 16) & 0xFF), (1, SRC_PTT, 0))
+                ctx.eq(f"retuned to {f / 1e6:.2f} MHz (the same tx_band entry): still keyed by PTT, the last unkey "
+                       "reason unchanged", None if ts is None else (ts & 1, (ts >> 8) & 0xF, (ts >> 16) & 0xFF),
+                       (1, SRC_PTT, last))
         o.set(ptt=False)
         h.stop()
 
