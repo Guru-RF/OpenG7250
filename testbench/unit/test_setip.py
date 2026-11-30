@@ -204,5 +204,21 @@ class Flows(unittest.TestCase):
                           "1024 in 1 s)"])
 
 
+class StoredNote(unittest.TestCase):
+    """emu run of f1b6ce5 on de0c2e0: after a Set IP, 'reached at .61, while the stored configuration the bench last
+    set gives static .60' (8 times, all checks true): the bench's record, not the radio's store."""
+
+    def test_the_record_follows_an_answered_set_ip(self):
+        from testbench.mgmt import STORED_KEY
+        from testbench.p2 import stored_address_note
+        ctx = FakeCtx(Radio())
+        ctx.endpoint[STORED_KEY] = {1: b"\x01", 2: bytes([192, 168, 73, 60])}  # the SET_CONFIG of the static start
+        self.assertIsNotNone(stored_address_note(ctx.endpoint, "192.168.73.61"))  # the old note
+        t_setip.remember(ctx, "192.168.73.61")
+        self.assertIsNone(stored_address_note(ctx.endpoint, "192.168.73.61"))
+        t_setip.remember(ctx, "0.0.0.0")
+        self.assertIsNone(stored_address_note(ctx.endpoint, "192.168.73.10"))
+
+
 if __name__ == "__main__":
     unittest.main()

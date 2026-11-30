@@ -127,6 +127,19 @@ def send_setip(ctx, mac: bytes, ip: str, kind: str, idx: int = 0) -> tuple[list[
         return [d for _, d, _ in h.recv(REPLY_S, PORT_DISC)], src
 
 
+def remember(ctx, new: str):
+    """The bench's record of the stored C-1 address items (mgmt.stored_record, read by p2.stored_address_note) after a
+    Set IP the radio answered: it stores the address, or DHCP mode for 0.0.0.0 (B3.9). Without this the record kept
+    the last SET_CONFIG's address, and each start after a Set IP gave a note that read like an address not stored."""
+    from .mgmt import STORED_KEY
+    rec = ctx.endpoint.setdefault(STORED_KEY, {})
+    if new == "0.0.0.0":
+        rec[1] = b"\x00"
+        rec.pop(2, None)
+    else:
+        rec.update({1: b"\x01", 2: ip4(new)})
+
+
 def accepted(ctx, s: bytes, label: str, mac: bytes, new: str, kind: str, idx: int = 0, want_c1=None) -> bool:
     """A Set IP that must be accepted: answered with one Discovery reply (B3.9: "responds with a Discovery reply"),
     the new address in force after it, stored (GET_CONFIG: static, the address; `want_c1` (netmask, gateway) where
@@ -135,6 +148,7 @@ def accepted(ctx, s: bytes, label: str, mac: bytes, new: str, kind: str, idx: in
     replies, src = send_setip(ctx, mac, new, kind, idx)
     ok = ctx.eq(f"{label}: one Discovery reply (datagrams from port 1024 in {REPLY_S:g} s)", len(replies), 1)
     if replies:
+        remember(ctx, new)
         d = replies[0]
         ctx.check(f"{label}: the reply is a discovery reply (60 bytes, byte 4 0x02 or 0x03, the unit's MAC)",
                   len(d) == 60 and d[4] in (2, 3) and d[5:11] == mac, f"{len(d)} bytes, byte 4 {d[4] if len(d) > 4 else None}")
@@ -197,6 +211,8 @@ def dhcp_case(ctx, s: bytes, label: str, mac: bytes):
     before = len(dhcp_messages(ctx))
     replies, _ = send_setip(ctx, mac, "0.0.0.0", "limited")
     ctx.eq(f"{label}: one Discovery reply (datagrams from port 1024 in {REPLY_S:g} s)", len(replies), 1)
+    if replies:
+        remember(ctx, "0.0.0.0")
     kinds = wait_dhcp_seen(ctx, before)
     ctx.check(f"{label}: a DHCP exchange starts (a DHCPDISCOVER in dhcp.log)", "DISCOVER" in kinds, f"{kinds}")
     arrived(ctx, label, NET + "10", 20.0)  # dhcp.start's default offer
