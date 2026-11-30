@@ -7,7 +7,8 @@
   set, `tx` bit 4), 0060 and T-B6-28 (a test build for the P-RX-2 capture), 0076 (test builds for
   radio drills); 0094, 0095 (proposed).
 - Question for ON8ST: are the keyed calibration steps run only with a measurement build, under
-  the conditions below (yes = (a))?
+  the conditions below (yes = (a))? The command's code and payload (item 3) were added on
+  2026-11-30, after 0105 went on the list.
 
 ## Context
 
@@ -36,6 +37,16 @@ a radio drill ... not for a conformance test").
    command. Setting it is refused while a P2 session runs, so it is constant within a session, as
    `tx` bit 4 is (B4.7). The flag is held in RAM only: every reset, session end and fault entry
    clears it. Setting it is logged with the source and the cap.
+   **The command** (amended 2026-11-30, before acceptance, on a g7250ctl question: the first text
+   named no code and no payload). `SET_MEASUREMENT_FLAG`, code 0x0070, authenticated:
+   - request: the cap (u32, mW PEP, MSB first, B2.5); 0 clears the flag; any other length gets 17
+     (A1.4 "Malformed payload");
+   - reply: the cap in force (u32, mW; 0 with no flag);
+   - a first cap above 5 000 mW after a reset, or a cap above the highest `tx_band` maximum, gets
+     48 and changes nothing; on each band the cap in force is the lower of the cap and that band's
+     maximum (item 4), so 50 MHz stays at 0 W until P-PWR-2;
+   - refused with 57 while a P2 session runs (item 3) and with 50 while armed or keyed;
+   - a release build answers 16 (unknown command), whatever the payload.
 4. **The power cap.** The flag carries a forward-power cap, at most 5 W PEP at the first setting
    after a reset. The operator may raise it in later settings (a new flag, between sessions) up to
    the `tx_band` maximum of the band (Table A3-0), never beyond. The cap acts as a persistent C-3
