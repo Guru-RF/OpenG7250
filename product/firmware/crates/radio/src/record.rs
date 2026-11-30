@@ -101,7 +101,9 @@ pub fn build(p: &Params) -> [u32; LEN] {
     r[0x15] = 30_000_000;
     r[0x16] = 50_000_000;
     r[0x17] = 54_000_000;
-    r[0x1C] = 2; // two antenna connectors; host cannot select (P-ANT-1); no RX-only input
+    // Two antenna connectors; bit 8 (host can select, ANT_SELECT, 0099) once P-ANT-1 is set; no
+    // RX-only input.
+    r[0x1C] = 2 | ((crate::regmap::P_ANT_1.is_some() as u32) << 8);
     r[0x1D] = 0b0_1111; // atu: present, host-controlled (0032), per-band memory, external tuner present; bit 4 0 (P-SYS-8)
     r[0x1E] = (20 << 16) | 150; // atu_range
     r[0x1F] = 0b110_1111; // telemetry: fwd, rev, PA temp, supply V, PA current, ADC overload; no separate supply current

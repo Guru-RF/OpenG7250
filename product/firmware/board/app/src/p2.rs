@@ -491,6 +491,8 @@ impl P2 {
                 }
                 Event::Started { owner, restart, takeover, same_host } => {
                     self.unasked_sent = false;
+                    // RX-side register settings (0099): kept for the same host and a takeover.
+                    self.regs.session_start(same_host, takeover);
                     self.gaps_1027.session_start();
                     self.gaps_1029.session_start();
                     // Bit 17 is latched until the next session (Table B8-2); the start pushes

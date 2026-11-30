@@ -45,6 +45,8 @@ pub mod addr {
     pub const ATU_TUNE: u16 = 0x0400;
     pub const ATU_STATE: u16 = 0x0401;
     pub const ANT_STATE: u16 = 0x0500;
+    /// Proposed 0099: the connector to use, 1 to record `antennas` [7:0].
+    pub const ANT_SELECT: u16 = 0x0501;
 }
 use addr::*;
 
@@ -54,6 +56,16 @@ pub const BUILTIN_TX_TIME_MS: u32 = 300_000;
 pub const BUILTIN_FWD_POWER_MW: u32 = 100_000;
 /// `ATU_STATE` 5: unknown, until P-ATU-1 is set (B8.3 group 4; 0032).
 pub const ATU_STATE_UNKNOWN: u32 = 5;
+
+/// The antenna parameters (P-ANT-1; HIS-08): what `ANT_SELECT` needs from them (0099).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AntParams {
+    /// The antenna at power-on and when another host starts the next session (B5.2).
+    pub default: u8,
+}
+
+/// P-ANT-1 of this build: pending (Annex P). Until it is set, `ANT_SELECT` is read-only and 0.
+pub const P_ANT_1: Option<AntParams> = None;
 
 /// A parsed register pair.
 pub type Pair = (u16, u32);
@@ -167,6 +179,9 @@ pub struct RegMap {
     /// `ATU_STATE` and `ATU_TUNE` in force, from the key path (A3.9b; 5 until P-ATU-1).
     pub atu_state: u32,
     pub atu_tune: u32,
+    /// P-ANT-1, and the antenna in force (0099; 0 until P-ANT-1 is set). An RX-side setting.
+    pub ant: Option<AntParams>,
+    pub ant_select: u32,
 }
 
 impl RegMap {
@@ -192,6 +207,17 @@ impl RegMap {
             tx_state: 0,
             atu_state: ATU_STATE_UNKNOWN,
             atu_tune: 0,
+            ant: P_ANT_1,
+            ant_select: P_ANT_1.map_or(0, |a| a.default as u32),
+        }
+    }
+
+    /// A session starts (0099 point 4): the antenna is an RX-side setting, kept for the same host
+    /// (a restart, B5.4) and at a takeover for the new owner (A2.4); when another host starts the
+    /// next session, the default of P-ANT-1 (B5.2).
+    pub fn session_start(&mut self, same_host: bool, takeover: bool) {
+        if !same_host && !takeover {
+            self.ant_select = self.ant.map_or(0, |a| a.default as u32);
         }
     }
 
@@ -259,7 +285,9 @@ impl RegMap {
             SENSOR_VALID => self.tlm.sensor_valid,
             ATU_TUNE => self.atu_tune,
             ATU_STATE => self.atu_state,
-            ANT_STATE => 0, // unknown until P-ANT-1
+            // Unknown (0) until P-ANT-1; then the connector the latch was written with (0099).
+            ANT_STATE => self.ant_select,
+            ANT_SELECT => self.ant_select,
             _ => return None,
         })
     }
@@ -418,6 +446,22 @@ impl RegMap {
                     Err(e) => Some(e),
                 }
             }
+            // 0099: READ_ONLY until P-ANT-1 is set (the answer carries 0); then a connector of
+            // record `antennas` [7:0]; an RF-path relay of A3.9 (KEYED while keyed; in a CW gap the
+            // hang delay ends first, reason 6).
+            ANT_SELECT => {
+                if self.ant.is_none() {
+                    return Some(WriteReject::ReadOnly);
+                }
+                if v == 0 || v > self.record[0x1C] & 0xFF {
+                    return Some(WriteReject::BadValue);
+                }
+                if let Err(e) = c.path.rf_path_change(c.tx, c.rf) {
+                    return Some(e);
+                }
+                self.ant_select = v;
+                None
+            }
             _ => Some(WriteReject::ReadOnly),
         }
     }
@@ -435,7 +479,7 @@ impl RegMap {
             (SAFETY_STATE, 0),
             (SENSOR_VALID, self.tlm.sensor_valid),
             (ATU_STATE, self.atu_state),
-            (ANT_STATE, 0),
+            (ANT_STATE, self.ant_select),
         ]
     }
 }
@@ -688,5 +732,39 @@ mod tests {
             assert_eq!(ws.1 & 0xFF, WriteReject::LooserLimit as u32, "{a:#06x} = {}", max + 1);
             assert_eq!(if a == LIMIT_TX_TIME { m.limit_tx_time } else { m.limit_fwd_power }, max, "the value in force stays");
         }
+    }
+
+    #[test]
+    fn ant_select_read_only_until_p_ant_1_then_a_connector_kept_for_the_same_host_0099() {
+        let mut m = map();
+        let mut tx = TxCore::new(1, &MEASURED);
+        // Before P-ANT-1: READ_ONLY, the answer 0; ANT_STATE 0; record antennas bit 8 = 0.
+        let a = run(&mut m, &mut tx, true, &[(ANT_SELECT, 2)]);
+        assert_eq!(a.pairs[0], (ANT_SELECT, 0));
+        assert_eq!(a.pairs[1].1 & 0xFF, WriteReject::ReadOnly as u32);
+        assert_eq!(m.record[0x1C] >> 8 & 1, 0);
+        // A simulated P-ANT-1 (default 1): 2 gives ANT_STATE 2; 0 and 3 are BAD_VALUE (two
+        // connectors).
+        m.ant = Some(AntParams { default: 1 });
+        m.ant_select = 1;
+        let a = run(&mut m, &mut tx, true, &[(ANT_SELECT, 2)]);
+        assert_eq!(a.pairs.as_slice(), &[(ANT_SELECT, 2)]);
+        assert_eq!(m.read(ANT_STATE, &tx), Some(2));
+        for bad in [0, 3] {
+            let a = run(&mut m, &mut tx, true, &[(ANT_SELECT, bad)]);
+            assert_eq!((a.pairs[0], a.pairs[1].1 & 0xFF), ((ANT_SELECT, 2), WriteReject::BadValue as u32));
+        }
+        // Not the owner: NOT_OWNER.
+        let a = run(&mut m, &mut tx, false, &[(ANT_SELECT, 1)]);
+        assert_eq!(a.pairs[1].1 & 0xFF, WriteReject::NotOwner as u32);
+        // Kept over a stop and a restart by the same host, and at a takeover; the default when
+        // another host starts the next session.
+        m.session_end();
+        m.session_start(true, false);
+        assert_eq!(m.ant_select, 2);
+        m.session_start(false, true);
+        assert_eq!(m.ant_select, 2);
+        m.session_start(false, false);
+        assert_eq!(m.ant_select, 1);
     }
 }
