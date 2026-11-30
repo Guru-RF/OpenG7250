@@ -287,6 +287,11 @@ clear and PA enable clear on every path. Dropping a session unkeys it and sends 
 - `p2 session <host> [--seconds S] [--rate KSPS] [--freq HZ] [--trace]` runs a receive-only
   session and shows what came in: the register pushes, the High Priority status and the DDC0
   packets. It never arms.
+- `p2 rate <host> [--seconds S] [--rate KSPS]... [--tolerance PCT]` is the DDC0 receive check
+  of T-B6-08, read-only. At each offered rate (from `ddc_rates`, or those given) it compares the
+  packet rate with rate / 238 per second and counts gaps, losses, reorders and packets without
+  238 samples, one pass or STOP line per rate. It stops at once when the record does not offer
+  DDC0 (`streams` bit 0), as on today's emulator.
 - The set-up packets go 50 ms before the run bit (`--setup-gap`), since [P2] orders nothing
   between ports. On emu's instance, a set-up sent with no gap sometimes left
   `WATCHDOG_STATE` at "written 0, effective 0" (PLAN item 17; reported to the firmware line).

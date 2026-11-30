@@ -47,6 +47,25 @@ impl Target {
 
 #[derive(Subcommand)]
 pub enum P2Cmd {
+    /// DDC0 receive check (T-B6-08), read-only: at each offered rate, the packet rate against
+    /// rate / 238 per second, and the sequence gaps, losses and reorders over --seconds. Uses
+    /// a receive session; never arms or keys.
+    Rate {
+        #[command(flatten)]
+        target: Target,
+        /// Capture time per rate, in seconds.
+        #[arg(long, default_value_t = 5.0, value_name = "S")]
+        seconds: f64,
+        /// Rates in ksps to check; by default every rate the capability record offers.
+        #[arg(long = "rate", value_name = "KSPS")]
+        rates: Vec<u16>,
+        /// Allowed deviation of the packet rate, in per cent.
+        #[arg(long, default_value_t = 1.0, value_name = "PCT")]
+        tolerance: f64,
+        /// DDC0 frequency in Hz (B6.8).
+        #[arg(long, default_value_t = 7_100_000, value_name = "HZ")]
+        freq: u64,
+    },
     /// Read read-only registers (Table B8-2), without a session (B8.4a, B8.5).
     Regs {
         #[command(flatten)]
@@ -89,6 +108,10 @@ pub fn run(json: bool, policy: Policy, cmd: &P2Cmd) -> Outcome {
         return Err((exit::USAGE, "refusing local port 7250: the radio drops register packets from it (B8.5)".into()));
     }
     match cmd {
+        P2Cmd::Rate { target, seconds, rates, tolerance, freq } => {
+            drop(sock);
+            rate_cmd(policy, target, *seconds, rates, *tolerance, *freq)
+        }
         P2Cmd::Regs { target, regs: names, wait } => {
             let radio = target.radio()?;
             let mut addrs = Vec::new();
@@ -209,4 +232,56 @@ fn print_registers(json: bool, got: &BTreeMap<u16, u32>) {
     for (a, v) in got {
         println!("0x{a:04x} {:<18} 0x{v:08x}  {}", regs::name(*a).unwrap_or("-"), regs::describe(*a, *v));
     }
+}
+
+fn rate_cmd(policy: Policy, target: &Target, seconds: f64, asked: &[u16], tolerance: f64, freq: u64) -> Outcome {
+    use g7250ctl::measure::rate::{self, RateStats};
+    let radio = target.radio()?;
+    // The record says whether DDC0 is offered (streams bit 0) and at which rates (ddc_rates).
+    let record = {
+        let sock = g7250ctl::caps::socket_on(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+        let mut skipped = g7250ctl::caps::Skipped::default();
+        g7250ctl::caps::request(&sock, radio.addr(7250), g7250ctl::caps::INTERVAL, g7250ctl::caps::TRIES, &mut skipped).map_err(|e| (exit::NO_REPLY, e.to_string()))?
+    };
+    let streams = record.get(0x0C).unwrap_or(0);
+    let offered = rate::offered(record.get(0x10).unwrap_or(0));
+    if streams & 1 == 0 {
+        println!("DDC0 is not offered by this firmware (record streams bit 0 = 0; B6.1, P-RX-2): STOP");
+        return Err((exit::STATUS, "DDC0 not offered".into()));
+    }
+    if let Some(r) = asked.iter().find(|r| !offered.contains(r)) {
+        return Err((exit::USAGE, format!("{r} ksps is not offered (ddc_rates: {offered:?})")));
+    }
+    let rates = if asked.is_empty() { offered } else { asked.to_vec() };
+    let io = |e: std::io::Error| (exit::ERROR, e.to_string());
+    let sock = transport::bind(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+    let mut s = target.session(sock)?;
+    s.start(Setup { hw_timer: true, ddc0_rate: rates.first().copied(), ddc0_hz: freq }).map_err(io)?;
+    let mut all_ok = true;
+    for &r in &rates {
+        s.set_ddc0_rate(Some(r)).map_err(io)?;
+        s.pump(Instant::now() + Duration::from_millis(300), &mut |_| {}).map_err(io)?;
+        let st = s.read_ro(&[regs::STREAM_STATUS], Duration::from_millis(600)).map_err(io)?;
+        match st.get(&regs::STREAM_STATUS).map(|v| *v as u8) {
+            Some(b) if b & 0x80 != 0 => {}
+            other => {
+                all_ok = false;
+                let why = other.map(|b| regs::stream_reason(b & 0x7F)).unwrap_or("no STREAM_STATUS answer");
+                println!("{r:>4} ksps: DDC0 does not run ({why}): STOP");
+                continue;
+            }
+        }
+        let mut stats = RateStats::default();
+        s.pump(Instant::now() + Duration::from_secs_f64(seconds.max(0.5)), &mut |i| {
+            if let Incoming::Ddc(d) = i {
+                stats.add(d.seq, d.samples.len(), Instant::now());
+            }
+        })
+        .map_err(io)?;
+        let (ok, line) = rate::verdict(r, &stats, tolerance);
+        all_ok &= ok;
+        println!("{line}");
+    }
+    s.stop().map_err(io)?;
+    if all_ok { Ok(exit::OK) } else { Err((exit::STATUS, "T-B6-08 not met".into())) }
 }
