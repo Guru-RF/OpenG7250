@@ -138,6 +138,8 @@ pub struct Requests {
     pub dash: bool,
     /// Bytes 329-332: DUC0 frequency, phase word (B3.8; Table A3-2); `None` if not carried.
     pub duc0: Option<u32>,
+    /// Bytes 0-3: the packet's number ([P2] sequence number; B11.6a); 0 when unnumbered.
+    pub seq: u32,
 }
 
 impl Requests {
@@ -145,7 +147,8 @@ impl Requests {
         let (b4, b5) = (p.get(4).copied().unwrap_or(0), p.get(5).copied().unwrap_or(0));
         let cwx = b5 & 0x01 != 0;
         let duc0 = p.get(329..333).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
-        Requests { ptt: b4 & 0x02 != 0, cwx, dot: cwx && b5 & 0x02 != 0, dash: cwx && b5 & 0x04 != 0, duc0 }
+        let seq = p.get(0..4).map_or(0, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+        Requests { ptt: b4 & 0x02 != 0, cwx, dot: cwx && b5 & 0x02 != 0, dash: cwx && b5 & 0x04 != 0, duc0, seq }
     }
     /// The CWX TX request: bit [0] and at least one paddle (B10.5a).
     pub fn cwx_request(&self) -> bool {
@@ -191,6 +194,8 @@ pub struct KeyPath {
     tripped: u16,
     /// `TRIP_COUNT`: limit trips with `UNKEY` or stronger since power-on, saturating.
     pub trips: u32,
+    /// Stale High Priority packets (B11.6a): the order filter and its counters.
+    pub order: crate::hp_order::HpOrder,
     /// Hang delays above 2000 ms and keyer speeds above 60 wpm clamped (Table B10-1, B10.5a
     /// item 1; `GET_STATS`).
     pub cw_hang_clamped: u64,
@@ -234,6 +239,7 @@ impl KeyPath {
             now_ms: 0,
             tripped: 0,
             trips: 0,
+            order: crate::hp_order::HpOrder::new(),
         }
     }
 
@@ -422,10 +428,30 @@ impl KeyPath {
         }
     }
 
+    /// An arm was confirmed at `now`: `t_ref` of the 10 ms edge rule when no packet of the session
+    /// had the bit at 1 (B11.6a).
+    pub fn arm_confirmed(&mut self, now: u64) {
+        self.order.arm_confirmed(now);
+    }
+
     /// A High Priority packet from the owner (B10.1, B10.5b). Returns true if `TX_STATE` changed.
     pub fn on_high_priority(&mut self, r: Requests, now: u64, tx: &mut TxCore, ctx: &KeyContext, rf: &mut impl Keyer) -> bool {
         let before = self.tx_state();
         self.now_ms = now;
+        // Stale packets (B11.6a): a discarded packet has no effect, the keyed timeout runs on,
+        // except that a 0 of the request the radio is keyed by releases it (reason 1, arm kept).
+        let keyed_by = match self.source {
+            Some(Source::Ptt) => Some(crate::hp_order::KeyedBy::Ptt),
+            Some(Source::Cwx) => Some(crate::hp_order::KeyedBy::Cwx),
+            _ => None,
+        };
+        let v = self.order.on_packet(r.seq, now, r.ptt, r.cwx_request(), keyed_by);
+        if !v.act {
+            if v.release {
+                self.unkey(UnkeyReason::Released, tx, rf);
+            }
+            return self.tx_state() != before;
+        }
         self.last_hp_ms = now;
         self.dot_since = if r.dot { self.dot_since.or(Some(now)) } else { None };
         self.dash_since = if r.dash { self.dash_since.or(Some(now)) } else { None };
@@ -443,8 +469,10 @@ impl KeyPath {
         if self.source == Some(Source::Ptt) && !r.cwx_request() {
             self.cwx_ready = true;
         }
-        let ptt_edge = r.ptt && !self.prev.ptt;
-        let cwx_edge = r.cwx_request() && !self.prev.cwx_request();
+        // Edges as the order filter accepts them (the 10 ms rule unnumbered; none in a
+        // resynchronising packet; B11.6a).
+        let ptt_edge = v.ptt_edge;
+        let cwx_edge = v.cwx_edge;
         if ptt_edge || cwx_edge {
             // A new TX request: the trips of LIMIT_STATUS count from here (Table B8-2).
             self.tripped = 0;
@@ -617,8 +645,12 @@ impl KeyPath {
         let keep = (self.last_unkey, self.limit_id, self.cw_hang_clamped, self.cw_speed_clamped);
         let atu = (self.atu_state, self.atu_last_end, self.now_ms);
         let limits = (self.tripped, self.trips, self.region);
+        let mut order = self.order;
+        order.session_start();
         *self = KeyPath::new();
         (self.tripped, self.trips, self.region) = limits;
+        // Every session starts, and every takeover restarts, unnumbered; the counters stay.
+        self.order = order;
         (self.last_unkey, self.limit_id, self.cw_hang_clamped, self.cw_speed_clamped) = keep;
         // ATU_STATE is the radio's: it stays until the next cycle or an in/out change (A3.9b).
         (self.atu_state, self.atu_last_end, self.now_ms) = atu;
@@ -726,7 +758,7 @@ mod tests {
             if i % 7 == 0 {
                 k.on_duc_specific(&duc(if i % 2 == 0 { BREAK_IN | CW | IAMBIC } else { CW }, 20, 100));
             }
-            let r = Requests { ptt: i % 2 == 0, cwx: true, dot: i % 3 == 0, dash: i % 4 == 0, duc0: Some(word(14_100_000 + i as u64 * 1000)) };
+            let r = Requests { ptt: i % 2 == 0, cwx: true, dot: i % 3 == 0, dash: i % 4 == 0, seq: 0, duc0: Some(word(14_100_000 + i as u64 * 1000)) };
             k.on_high_priority(r, i * 10, &mut tx, &ctx(), &mut rf);
             k.tick(i * 10 + 5, 500, 300_000, &mut tx, &mut rf);
         }
@@ -1166,11 +1198,86 @@ mod tests {
         let mut p = [0u8; 1444];
         p[4] = 0x03;
         p[5] = 0x06; // paddles without bit 0: ignored
-        assert_eq!(Requests::parse(&p), Requests { ptt: true, cwx: false, dot: false, dash: false, duc0: Some(0) });
+        assert_eq!(Requests::parse(&p), Requests { ptt: true, cwx: false, dot: false, dash: false, duc0: Some(0), seq: 0 });
         p[329..333].copy_from_slice(&word(7_100_000).to_be_bytes());
         assert_eq!(Requests::parse(&p).duc0.map(phase_to_hz), Some(7_100_000));
         assert_eq!(Requests::parse(&p[..300]).duc0, None);
         p[5] = 0x07;
         assert!(Requests::parse(&p).cwx_request());
+    }
+
+    /// A numbered PTT packet.
+    fn nptt(seq: u32, on: bool) -> Requests {
+        Requests { ptt: on, seq, ..Default::default() }
+    }
+
+    #[test]
+    fn b11_6a_a_stale_release_unkeys_with_reason_1_arm_kept_and_never_rekeys_t_b11_16() {
+        let (mut tx, mut k, mut rf) = path();
+        for n in 1..=3 {
+            k.on_high_priority(nptt(n, false), n as u64, &mut tx, &ctx(), &mut rf);
+        }
+        assert!(k.order.numbered());
+        k.on_high_priority(nptt(4, true), 100, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        k.on_high_priority(nptt(6, true), 110, &mut tx, &ctx(), &mut rf);
+        // An older packet with PTT 0: discarded, but it unkeys (reason 1); the arm stays.
+        assert!(k.on_high_priority(nptt(5, false), 120, &mut tx, &ctx(), &mut rf));
+        assert_eq!(k.keyed(), None);
+        assert_eq!(k.tx_state() >> 16 & 0xFF, UnkeyReason::Released as u32);
+        assert_ne!(tx.state(), crate::tx::ArmState::Disarmed, "arm kept");
+        assert_eq!((k.order.release, k.order.stale), (1, 1));
+        // Later accepted packets with PTT 1 do not key; an accepted 0 then 1 keys.
+        k.on_high_priority(nptt(7, true), 130, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), None);
+        k.on_high_priority(nptt(8, false), 140, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(nptt(9, true), 150, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        assert_eq!(rf.log, ["key", "unkey", "key"]);
+    }
+
+    #[test]
+    fn b11_6a_discarded_packets_have_no_effect_and_the_keyed_timeout_runs_on_t_b11_10() {
+        let (mut tx, mut k, mut rf) = path();
+        for n in 1..=3 {
+            k.on_high_priority(nptt(n, false), n as u64, &mut tx, &ctx(), &mut rf);
+        }
+        // A newer PTT 0, then an older PTT 1: discarded, counted, no key.
+        k.on_high_priority(nptt(5, false), 1_000, &mut tx, &ctx(), &mut rf);
+        assert!(!k.on_high_priority(nptt(4, true), 1_001, &mut tx, &ctx(), &mut rf));
+        assert_eq!((k.keyed(), k.order.stale), (None, 1));
+        // Keyed, then only duplicates with PTT 1 (four, fewer than the five that resynchronise):
+        // the keyed timeout counts from the last accepted packet and unkeys (reason 2).
+        k.on_high_priority(nptt(6, true), 2_000, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        for t in 2_001..2_300u64 {
+            if t % 60 == 0 {
+                k.on_high_priority(nptt(6, true), t, &mut tx, &ctx(), &mut rf);
+            }
+            k.tick(t, 250, 300_000, &mut tx, &mut rf);
+        }
+        assert_eq!(k.order.stale, 1 + 4);
+        assert_eq!(k.keyed(), None, "duplicates do not hold the transmission");
+        assert_eq!(k.tx_state() >> 16 & 0xFF, UnkeyReason::KeyedTimeout as u32);
+    }
+
+    #[test]
+    fn b11_6a_unnumbered_edges_need_10_ms_from_the_latest_1_and_a_session_restarts_unnumbered() {
+        let (mut tx, mut k, mut rf) = path();
+        k.arm_confirmed(0);
+        k.on_high_priority(ptt(true), 20, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(ptt(false), 25, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(ptt(true), 28, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), None, "8 ms after the 1 at 20: ignored, not latched");
+        k.on_high_priority(ptt(true), 40, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), None, "the bit counts as 1: no edge");
+        k.on_high_priority(ptt(false), 41, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(ptt(true), 50, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt), "10 ms after the 1 at 40");
+        // A session end restarts the filter (unnumbered) and keeps its counters.
+        k.order.stale = 7;
+        k.session_end();
+        assert!(!k.order.numbered());
+        assert_eq!(k.order.stale, 7);
     }
 }

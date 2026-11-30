@@ -1010,6 +1010,12 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 server.stats.duc_cw_drop = cw;
                 server.stats.duc_fifo_drop = fifo;
                 server.stats.trip_count = p2.regs.trip_count as u64;
+                // B11.6a: stale, resynchronised and released High Priority packets (Table M-6); each
+                // resynchronisation is logged (A1.7).
+                if p2.key.order.resync > server.stats.hp_resync {
+                    server.log.push(Instant::now().as_millis(), format_args!("p2: High Priority numbering resynchronised (unnumbered again)"));
+                }
+                (server.stats.hp_stale, server.stats.hp_resync, server.stats.hp_release) = (p2.key.order.stale, p2.key.order.resync, p2.key.order.release);
                 server.stats.drop_port[0] = dropped_1024 as u64 + server.stats.discovery_dropped_rate;
                 server.stats.drop_port[4] = p2.duc_iq_ignored + cw;
                 server.stats.drop_port[5] = p2.dropped_reg_from_7250 + p2.dropped_not_owner + p2.dropped_record + p2.dropped_reg_short;

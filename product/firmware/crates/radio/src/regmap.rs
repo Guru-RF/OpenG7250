@@ -326,8 +326,14 @@ impl RegMap {
                 let mut arm = c.arm;
                 arm.mode_class_declared = self.tx_mode_class != 0;
                 arm.watchdog_ok = self.watchdog_written == Some(true) && self.watchdog_effective();
+                let was_armed = c.tx.state() != tx::ArmState::Disarmed;
                 let _ = c.tx.write_tx_arm(v, &arm, c.rf);
                 self.armed = c.tx.state() != tx::ArmState::Disarmed;
+                // The arm confirmation is t_ref of the 10 ms edge rule until a packet of the
+                // session has the bit at 1 (B11.6a).
+                if self.armed && !was_armed {
+                    c.path.arm_confirmed(c.now);
+                }
                 // A rejected arm precondition is reported in TX_ARM_STATE only (B8.4).
                 ans.arm_changed = c.tx.arm_state_reg() != before;
                 None
