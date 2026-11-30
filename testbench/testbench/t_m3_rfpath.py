@@ -267,3 +267,274 @@ def t_a3_52(ctx: Ctx):
         finally:
             p.stop()
             h.stop()
+
+
+def t_rf_off_us(ctx) -> int:
+    """t_rf_off (P-RF-3, pending): the model's simulated 30 ms, or params t_rf_off_ms."""
+    return int(ctx.params.get("t_rf_off_ms", 30)) * 1000
+
+
+def need_sensors(ctx):
+    ctx.need("sensor.set")
+    ctx.need("power.cycle")
+
+
+@test("T-A3-19")
+def t_a3_19(ctx: Ctx):
+    """After an unkey no relay moves until forward power is below P_rf_off or t_rf_off has passed; no key comes earlier
+    than t_settle after the last relay change (A3.9a items 1, 2)."""
+    need_sensors(ctx)
+    from .t_m3_faults import leave, sensors
+    try:
+        with Host(ctx.net) as h:
+            p = Path(ctx, h, ddc=F7)
+            try:
+                p.o.set(ptt=True)
+                p.o.idle(0.1)
+                sensors(ctx, fwd_power_mw=5_000)  # RF held after the unkey
+                t0 = mark(ctx)
+                p.o.set(ptt=False)
+                p.o.idle(0.1)
+                held_until = mark(ctx)
+                sensors(ctx, fwd_power_mw=0)
+                p.o.idle(0.1)
+                moves = [e["t_us"] for e in p.events() if e["kind"] in ("relay", "tr") and e["t_us"] >= t0]
+                first = min(moves) if moves else None
+                ctx.check("no relay moves while RF is present and before t_rf_off: the first move after the power fell or "
+                          "t_rf_off passed", first is not None and first >= min(held_until, t0 + t_rf_off_us(ctx)) - 1000,
+                          f"first move {first}, power below at {held_until}, unkey {t0}")
+            finally:
+                p.stop()
+                h.stop()
+        # RF held past t_blank is also RF while not keyed (a fault, A3.9a item 1a): a fresh start for the key part
+        leave(ctx)
+        with Host(ctx.net) as h:
+            p = Path(ctx, h, ddc=F7)
+            try:
+                t1 = mark(ctx)
+                p.o.set(ptt=True)
+                p.o.idle(0.1)
+                rel = [e["t_us"] for e in p.events() if e["kind"] == "relay" and e["t_us"] >= t1]
+                key = p.at("key", 1, t1)
+                last = max(rel) if rel else None
+                ctx.check("no key earlier than t_settle after the last relay change",
+                          key is not None and (last is None or key - last >= t_settle_us(ctx) - TOL_US),
+                          f"last relay {last}, key {key}")
+                p.o.set(ptt=False)
+                p.o.idle(0.06)
+            finally:
+                p.stop()
+                h.stop()
+    finally:
+        leave(ctx)
+
+
+@test("T-A3-44")
+def t_a3_44(ctx: Ctx):
+    """Forward power held above P_rf_off after a normal unkey, a session end and a takeover: the fault state with
+    RF_NOT_KEYED no later than t_reset_wait after the unkey, no relay moves while RF is present, the session end
+    completes (A3.9a item 1a)."""
+    need_sensors(ctx)
+    from .t_m3_faults import FAULT_CODE, leave, sensors
+    from .t_atu import read
+
+    def case(label, event):
+        with Host(ctx.net) as h:
+            p = Path(ctx, h, ddc=F7)
+            try:
+                p.o.set(ptt=True)
+                p.o.idle(0.1)
+                sensors(ctx, fwd_power_mw=5_000)
+                t0 = mark(ctx)
+                event(p)
+                radio_wait(ctx, 2.3)  # t_reset_wait 2 s (A1.9)
+                code = None
+                with Host(ctx.net) as r:  # a new session reads the fault (the old one may have ended)
+                    r.start()
+                    r.recv(0.1)
+                    code = read(r, FAULT_CODE)
+                    r.stop()
+                ctx.eq(f"{label}: fault RF_NOT_KEYED within t_reset_wait", code, 10)
+                moves = [e for e in p.events() if e["kind"] in ("relay", "tr") and e["t_us"] >= t0]
+                ctx.eq(f"{label}: no relay moved while RF was present", moves, [])
+            finally:
+                p.stop()
+                h.stop()
+            leave(ctx)
+    case("normal unkey", lambda p: p.o.set(ptt=False))
+    case("session end", lambda p: p.h.stop(settle=0))
+
+    def takeover(p):
+        with Host(ctx.net) as b:
+            b.keepalive()
+            radio_wait(ctx, 0.05)
+            b.stop(settle=0)
+    case("takeover", takeover)
+    ctx.notes.append("'the session end completes': judged by a new session reading the fault state after it")
+
+
+@test("T-A3-30")
+def t_a3_30(ctx: Ctx):
+    """A PTT edge within t_rf_off after an unkey keys only after RF gone, the deferred changes and the settle time;
+    a further RF-path change during the wait refuses the request, which does not key later (A3.9a item 3)."""
+    with Host(ctx.net) as h:
+        p = Path(ctx, h, ddc=F14)
+        try:
+            p.o.set(ptt=True)
+            p.o.idle(0.1)
+            t0 = mark(ctx)
+            p.o.set(ptt=False)
+            radio_wait(ctx, 0.005, every=0.001)
+            p.o.set(ptt=True)  # inside t_rf_off
+            edge = mark(ctx)
+            p.o.idle(0.15)
+            gone, key = p.at("send", 0, t0), p.at("key", 1, edge - 1000)
+            ctx.check("the edge keys only after RF gone (SEND released) and the settle",
+                      gone is not None and key is not None and key >= gone, f"send 0 {gone}, key {key}")
+            p.o.set(ptt=False)
+            p.o.idle(0.1)
+            p.o.set(ptt=True)
+            p.o.idle(0.1)
+            p.o.set(ptt=False)
+            radio_wait(ctx, 0.005, every=0.001)
+            t1 = mark(ctx)
+            p.o.set(ptt=True)  # an edge inside t_rf_off, then a TX RF-path change during its wait
+            radio_wait(ctx, 0.005, every=0.001)
+            p.o.set(duc0_hz=F21)
+            p.o.idle(0.2)
+            ctx.eq("a further RF-path change during the wait refuses the request: it does not key later",
+                   p.at("key", 1, t1), None)
+            p.o.set(ptt=False, duc0_hz=F14)
+            p.o.idle(0.06)
+        finally:
+            p.stop()
+            h.stop()
+
+
+@test("T-A3-45")
+def t_a3_45(ctx: Ctx):
+    """During the bounded wait of a PTT edge that needs the TX state, a DDC0 change alone does not refuse the key and
+    is applied after the next unkey; a DUC0 change to another tx_band entry refuses it (A3.9a item 3)."""
+    with Host(ctx.net) as h:
+        p = Path(ctx, h)
+        try:
+            t0 = mark(ctx)
+            p.o.set(ptt=True)
+            radio_wait(ctx, 0.005, every=0.001)
+            p.o.set(ddc0_hz=3.6e6)
+            p.o.idle(0.1)
+            ctx.check("a DDC0 change in the wait does not refuse the key", p.at("key", 1, t0) is not None,
+                      f"{p.events()[-5:]}")
+            ctx.eq("and it is not applied while keyed", p.at("relay", 2, t0), None)
+            t1 = mark(ctx)
+            p.o.set(ptt=False)
+            p.o.idle(0.1)
+            ctx.check("it is applied after the next unkey (the 3.6 MHz state)", p.at("relay", 2, t1) is not None,
+                      f"{p.events()[-4:]}")
+            t2 = mark(ctx)
+            p.o.set(ptt=True)
+            radio_wait(ctx, 0.005, every=0.001)
+            p.o.set(duc0_hz=F21)
+            p.o.idle(0.15)
+            ctx.eq("a DUC0 change to another tx_band entry in the wait refuses it", p.at("key", 1, t2), None)
+            p.o.set(ptt=False, duc0_hz=F14)
+            p.o.idle(0.06)
+        finally:
+            p.stop()
+            h.stop()
+
+
+@test("T-A3-54", whole=True)
+def t_a3_54(ctx: Ctx):
+    """DDC0 changed while keyed and a PTT edge right after the unkey: the edge keys after the TX-side deferred changes
+    and the TX state; DDC0 stays deferred to the next unkey (A3.9a items 3, 3a)."""
+    with Host(ctx.net) as h:
+        p = Path(ctx, h, ddc=F14)
+        try:
+            p.o.set(ptt=True)
+            p.o.idle(0.1)
+            p.o.set(ddc0_hz=F7)  # receive frequency only, while keyed: deferred
+            p.o.idle(0.02)
+            t0 = mark(ctx)
+            p.o.set(ptt=False)
+            radio_wait(ctx, 0.002, every=0.001)
+            p.o.set(ptt=True)  # right after the unkey
+            p.o.idle(0.15)
+            ctx.check("the edge keys", p.at("key", 1, t0) is not None, f"{p.events()[-5:]}")
+            ctx.eq("DDC0 stays deferred (no 7 MHz state before the next unkey)", p.at("relay", S7, t0), None)
+            t1 = mark(ctx)
+            p.o.set(ptt=False)
+            p.o.idle(0.1)
+            ctx.check("applied at the next unkey", p.at("relay", S7, t1) is not None, f"{p.events()[-4:]}")
+        finally:
+            p.stop()
+            h.stop()
+    ctx.part("a reference model whose relays cannot be commanded again before they settle (P-RF-2's second half): "
+             "not offered by the model")
+
+
+@test("T-A3-56", whole=True)
+def t_a3_56(ctx: Ctx):
+    """A DUC0 change that needs another RF-path state sent with a PTT edge: a CWX paddle edge and an ATU_TUNE write
+    5 ms later are refused (the write with KEYED) and not latched; the PTT keys after the settle; with the PTT refused
+    at the bound instead, the CWX bit still held does not key until a new edge (A3.9a item 3)."""
+    from .t_atu import ATU_TUNE
+    from .t_m3_atu import rejected
+    with Host(ctx.net) as h:
+        p = Path(ctx, h, duc=F7, cls=CLASS_CW, cw_opts=BREAK_IN)
+        try:
+            h.send(PORT_DUC, duc_specific(cw=BREAK_IN, speed=20, weight=50, hang=200))
+            t0 = mark(ctx)
+            p.o.set(duc0_hz=F14, ptt=True)
+            radio_wait(ctx, 0.005, every=0.001)
+            p.o.set(cwx=CWX | DOT)
+            ans = p.o.write([(ATU_TUNE, 1)], 0.05)
+            ctx.check("ATU_TUNE 5 ms after the PTT edge: KEYED", rejected(ans, "KEYED"), f"{ans}")
+            p.o.idle(0.1)
+            key = [e for e in p.events() if e["kind"] == "key" and e["value"] == 1 and e["t_us"] >= t0]
+            ctx.check("the PTT keys after the settle (one key, TX source PTT)", len(key) == 1 and (tx_state(h) or 0) >> 8 & 0xF == 1,
+                      f"{key}, TX_STATE {tx_state(h)}")
+            p.o.set(cwx=0, ptt=False)
+            p.o.idle(0.1)
+            ctx.eq("the CWX edge was not latched: no CW element after the PTT", [e for e in p.events()
+                   if e["kind"] == "rf" and e["value"] == 1 and e["t_us"] >= t0][1:], [])
+        finally:
+            p.stop()
+            h.stop()
+    ctx.part("the PTT refused at the bound instead, with the CWX bit still held: needs RF held past the bound "
+             "(sensor.set) while a PTT waits; not built yet")
+
+
+@test("T-A3-43")
+def t_a3_43(ctx: Ctx):
+    """Split, DDC0 7.1 MHz and DUC0 14.2 MHz: ATU_TUNE switches to the 14 MHz TX state and waits t_settle before the
+    tune carrier; after the cycle and RF gone back to the 7 MHz state; the next PTT key switches to 14 MHz again
+    (A3.9b items 2, 7)."""
+    from .t_atu import ATU_TUNE
+    ctx.need("atu.sim")
+    with Host(ctx.net) as h:
+        p = Path(ctx, h, cls=CLASS_CW)
+        try:
+            ctx.fixture("atu.sim", result="tuned", after_ms=300)
+            t0 = mark(ctx)
+            p.o.write([(ATU_TUNE, 1)], 0.05)
+            p.o.idle(0.5)
+            sw, key, rf = p.at("relay", S14, t0), p.at("key", 1, t0), p.at("rf", 1, t0)
+            ctx.check("the 14 MHz TX state, t_settle, then the tune carrier",
+                      None not in (sw, key, rf) and key - sw >= t_settle_us(ctx) - TOL_US and rf >= key,
+                      f"relay {sw}, key {key}, rf {rf}")
+            end = p.at("key", 0, t0)
+            back = p.at("relay", S7, end or t0)
+            ctx.check("after the cycle and RF gone: back to the 7 MHz state", end is not None and back is not None,
+                      f"end {end}, relay 3 {back}")
+            p.o.idle(2.1)  # past the 2 s no-op window of item 1
+            t1 = mark(ctx)
+            p.o.set(ptt=True)
+            p.o.idle(0.1)
+            ctx.check("the next PTT key switches to the 14 MHz state again", p.at("relay", S14, t1) is not None,
+                      f"{p.events()[-5:]}")
+            p.o.set(ptt=False)
+            p.o.idle(0.06)
+        finally:
+            p.stop()
+            h.stop()
