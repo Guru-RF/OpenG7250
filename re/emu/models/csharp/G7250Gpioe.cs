@@ -55,13 +55,14 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
         private ulong txBytes, forbidden, drdyCount;
         private readonly ulong[] cmdCount = new ulong[256];
         private double toneHz, amplitude;
+        private readonly double toneHzDefault, amplitudeDefault;
 
         public G7250GpioeFpga(IMachine machine, long drdyRate = 48000, double rxToneHz = 1000.0, double rxAmplitude = 0.01)
         {
             for(int i = 0; i < 16; i++) { pins[i] = new GPIO(); conn[i] = pins[i]; }
             Connections = conn;
-            toneHz = rxToneHz;
-            amplitude = rxAmplitude;
+            toneHz = toneHzDefault = rxToneHz;
+            amplitude = amplitudeDefault = rxAmplitude;
             drdy = new LimitTimer(machine.ClockSource, (ulong)drdyRate, this, "drdy", 1,
                                   direction: Direction.Descending, enabled: true,
                                   workMode: WorkMode.Periodic, eventEnabled: true);
@@ -87,6 +88,11 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
         public void SetVersion(int major, int minor, int patch) { version[0] = (byte)major; version[1] = (byte)minor; version[2] = (byte)patch; }
         public void SetStatusByte(int index, int value) { if(index >= 0 && index < status.Length) status[index] = (byte)value; }
         public void SetRxTone(double hz, double fullScaleFraction) { toneHz = hz; amplitude = fullScaleFraction; }
+        // the bench's fpga.rx clear (2026-11-30): the tone the platform set; the tone outlives a reset (the signal at
+        // the antenna is outside the radio), the recorded frame does not
+        public void ResetRxTone() { toneHz = toneHzDefault; amplitude = amplitudeDefault; }
+        public double RxToneHz { get { return toneHz; } }
+        public double RxLevel { get { return amplitude; } }
 
         public void Reset()
         {

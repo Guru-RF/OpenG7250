@@ -76,6 +76,8 @@ echo "[2t] a counted run's quiet and soft parts: the timing tests (lane/timing_t
 python3 tests/baseline/part_split_check.py >/dev/null 2>&1 && ok part_split || bad part_split
 echo "[2u] sensor.raw: an ADC1 conversion result per signal, as given, cleared by clear or a reset (fake agent; the ADC model in Renode, no product image)"
 python3 tests/baseline/sensor_raw_check.py >/dev/null 2>&1 && ok sensor_raw || bad sensor_raw
+echo "[2v] fpga.frame and fpga.rx: the last 0x01 frame and the RX tone of the FPGA model (fake agent; the model in Renode, no product image)"
+python3 tests/baseline/fpga_fixture_check.py >/dev/null 2>&1 && ok fpga_fixture || bad fpga_fixture
 
 if [ ! -x "$RN" ] && [ ! -f "$RN" ]; then
   echo "[3-4] SKIP (pinned Renode not found at tools/renode-1.17.0)"

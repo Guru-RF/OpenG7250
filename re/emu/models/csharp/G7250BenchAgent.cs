@@ -463,6 +463,46 @@ namespace Antmicro.Renode.Peripherals.SPI
             return "ok " + at;
         }
 
+        // fpga frame | fpga rx <hz> <level> | fpga rxdefault (2026-11-30, the bench's fpga.frame and fpga.rx): the
+        // FPGA model on GPIOE, in the nearest synced state. frame: "ok <0x01 writes> <hex or ->"; rx: "ok"
+        private string FpgaCommand(string[] w)
+        {
+            if(w.Length < 2) return "err fpga arguments";
+            IPeripheral f;
+            if(!machine.TryGetByName("sysbus.gpioPortE", out f)) return "err no FPGA model";
+            var ty = f.GetType();
+            if(ty.GetMethod("ResetRxTone") == null) return "err the GPIOE port is not the FPGA model";
+            string result = "err fpga " + w[1];
+            var done = new System.Threading.ManualResetEventSlim(false);
+            machine.LocalTimeSource.ExecuteInNearestSyncedState(ts =>
+            {
+                try
+                {
+                    if(w[1] == "frame")
+                    {
+                        var hex = (string)ty.GetProperty("FrameHex").GetValue(f, null);
+                        var n = (ulong)ty.GetMethod("CommandCount").Invoke(f, new object[] { 1 });
+                        result = "ok " + n + " " + (string.IsNullOrEmpty(hex) ? "-" : hex);
+                    }
+                    else if(w[1] == "rx" && w.Length >= 4)
+                    {
+                        double hz = double.Parse(w[2], CultureInfo.InvariantCulture), lv = double.Parse(w[3], CultureInfo.InvariantCulture);
+                        ty.GetMethod("SetRxTone").Invoke(f, new object[] { hz, lv });
+                        result = "ok";
+                    }
+                    else if(w[1] == "rxdefault")
+                    {
+                        ty.GetMethod("ResetRxTone").Invoke(f, new object[0]);
+                        result = "ok";
+                    }
+                }
+                catch(Exception e) { result = "err " + e.Message; }
+                done.Set();
+            });
+            done.Wait(30000);
+            return result;
+        }
+
         // advance_on / advance_off: Renode's GLOBAL advance-immediately (the master and every
         // machine's time source, as the monitor's "emulation SetGlobalAdvanceImmediately");
         // the fixture server switches it on, polls the emulated time to the target and
@@ -1550,6 +1590,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     case "force": return ForceCommand(w);
                     case "dacforce": return DacForceCommand(w);
                     case "adcraw": return AdcRawCommand(w);
+                    case "fpga": return FpgaCommand(w);
                     case "tsfields":     // diagnostics: the master time source's fields
                     {
                         var mts = Antmicro.Renode.Core.EmulationManager.Instance.CurrentEmulation.MasterTimeSource;

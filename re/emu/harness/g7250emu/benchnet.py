@@ -98,7 +98,7 @@ NO_FIXED = os.environ.get("G7250_NO_FIXED_PORTS") == "1"
 # power.cut, flash.fault and cpu.fault {clear: true}: offered always since 2026-11-28 (tb's request, format
 # v1.11 to come), and named in the endpoint's fixture_options
 CLEAR_OPS = ("power.cut", "flash.fault", "cpu.fault")
-FIXTURE_OPTIONS = {op: ["clear"] for op in CLEAR_OPS + ("sensor.raw",)}
+FIXTURE_OPTIONS = {op: ["clear"] for op in CLEAR_OPS + ("sensor.raw", "fpga.rx")}
 # sensor.raw: each signal's ADC1 input (RM0468's pin table; fw-m2's reader): PA1_C INP1, PF11 INP2, PA6 INP3, PC4 INP4,
 # PB1 INP5. A value set holds from the next conversion on, until set again, cleared or a power cycle (the ADC's reset)
 SENSOR_RAW_INPUTS = {"supply": 1, "forward": 2, "reverse": 3, "pa_current": 4, "pa_temp": 5}
@@ -892,7 +892,10 @@ class FixtureServer:
                "cpu.fault",
                # tb's ADC1 fixture (2026-11-30, name and shape agreed with tb, format version to come): a conversion
                # result per signal, as given (SENSOR_RAW_INPUTS)
-               "sensor.raw"] + (
+               "sensor.raw",
+               # the FPGA model at the bench (2026-11-30, names and shapes proposed to tb, not yet agreed): the last
+               # 0x01 configuration frame, and the RX tone that 0x04 reads
+               "fpga.frame", "fpga.rx"] + (
                # log.corrupt: only where the runner knows the ring (G7250_LOG_RING, not in the endpoint)
                ["log.corrupt"] if os.environ.get("G7250_LOG_RING") else [])
 
@@ -1415,6 +1418,34 @@ class FixtureServer:
                 return {"ok": False, "error": "unknown arguments %s" % sorted(set(args) - {"signal", "value"})}
             r = agent.ask("adcraw %d %d" % (SENSOR_RAW_INPUTS[sig], val))
             if not r or not r.startswith("ok "):
+                return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+            return {"ok": True, "value": {}}
+        if op == "fpga.frame":
+            if not agent:
+                return {"ok": False, "error": "emulator not ready"}
+            if args:
+                return {"ok": False, "error": "fpga.frame takes no arguments"}
+            r = agent.ask("fpga frame")
+            if not r or not r.startswith("ok "):
+                return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+            _, n, hx = r.split(" ", 2)
+            return {"ok": True, "value": {"frame": None if hx.strip() == "-" else hx.strip().lower(), "writes": int(n)}}
+        if op == "fpga.rx":
+            if not agent:
+                return {"ok": False, "error": "emulator not ready"}
+            if "clear" in args:
+                if args["clear"] is not True or len(args) != 1:
+                    return {"ok": False, "error": "clear must be true and alone"}
+                r = agent.ask("fpga rxdefault")
+            else:
+                hz, lv = args.get("tone_hz"), args.get("level")
+                num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)
+                if not num(hz) or not num(lv) or hz < 0 or not 0 <= lv <= 1:
+                    return {"ok": False, "error": "tone_hz (a number >= 0) and level (0 to 1 of full scale) needed"}
+                if set(args) - {"tone_hz", "level"}:
+                    return {"ok": False, "error": "unknown arguments %s" % sorted(set(args) - {"tone_hz", "level"})}
+                r = agent.ask("fpga rx %r %r" % (float(hz), float(lv)))
+            if r != "ok":
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
             return {"ok": True, "value": {}}
         if op == "time.advance":

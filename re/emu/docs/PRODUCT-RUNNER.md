@@ -300,6 +300,12 @@ or `power.cut` starts a new emulator):
   input voltages and the bias-trim plant until set again, `{clear: true}` (every signal back to its voltage), or
   a power cycle. An unknown signal, a value that is not an integer >= 0, or another argument: ok false. Trace
   event `adc_raw`. Offered with the clear option in `fixture_options`.
+- `fpga.frame {}` -> `{frame, writes}` (2026-11-30, name and shape proposed to tb): the last configuration frame
+  the image wrote with command 0x01, as lower-case hex (`null` before any), and how many 0x01 commands it sent
+  since the boot. A power cycle clears both.
+- `fpga.rx {tone_hz, level}` -> `{}`: the RX tone that command 0x04 reads, a complex tone of `tone_hz` at `level`
+  (0 to 1 of full scale), from the next sample on; `{clear: true}` brings back the platform's tone (1000 Hz, 0.01).
+  It outlives a power cycle (the signal at the antenna is outside the radio). Offered with the clear option.
 - `time.advance {us}` -> `{t_us}`: Renode's advance-immediately mode (idle time
   skipped to the next timer event) until emulated now + us. The gain depends on
   how much the image idles: fw-d01f507 with no traffic, 2.7 times real time.
