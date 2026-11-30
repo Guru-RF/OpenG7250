@@ -56,6 +56,9 @@ const STATUS_MS: u64 = 50;
 
 pub struct P2 {
     pub session: Session,
+    /// While no session runs, the set-up sockets are read before the High Priority socket
+    /// (B5.1a; session::SetupFirst; net.rs hp_may_read).
+    pub setup_first: g7250_radio::session::SetupFirst,
     pub regs: RegMap,
     /// P-RX-2 from the calibration set (0060), if it holds a valid one. DDC0 is offered only
     /// with it and the FPGA bus permit.
@@ -174,6 +177,7 @@ impl P2 {
         regs.stream_status = g7250_radio::stream::register(9, g7250_radio::stream::duc0(false, false, true, tx.calibrated()), 9, 9);
         P2 {
             session: Session::new(),
+            setup_first: g7250_radio::session::SetupFirst::new(),
             regs,
             rx_cal: None,
             tx,

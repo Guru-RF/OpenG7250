@@ -148,6 +148,43 @@ const KEPT: usize = 4;
 /// Watchdog: standby after 1 s without C&C from the owner; tolerance 1000-1100 ms (B5.6).
 pub const WATCHDOG_MS: u64 = 1000;
 
+/// How long the High Priority socket waits for the set-up sockets while no session runs, ms
+/// (`SetupFirst`).
+pub const SETUP_FIRST_MS: u64 = 5;
+
+/// Read order between the P2 receive sockets while no session runs (B5.1a). Each port has its
+/// own socket buffer on the CH394, so the order in which the net loop reads the sockets is not
+/// the order of arrival. A host that sends General, DDC-specific and DUC-specific packets and
+/// then the run bit within a millisecond finds all four waiting in one pass; reading the High
+/// Priority socket first would start the session without those set-up packets (on a restart,
+/// with the carried-over General whose byte 38 bit [0] is cleared, B5.4: `WATCHDOG_STATE` 0).
+/// So, while no session runs, the High Priority socket is read only once the set-up sockets
+/// (1024, 1025, 1026) are empty, for at most `SETUP_FIRST_MS` from the first time it waited, so
+/// that a stream of set-up packets cannot hold a start back. With a session running the order
+/// stays as it is (the owner's High Priority packets come first, 0054).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SetupFirst {
+    waiting_since: Option<u64>,
+}
+
+impl SetupFirst {
+    pub const fn new() -> Self {
+        SetupFirst { waiting_since: None }
+    }
+
+    /// Whether the High Priority socket may be read now. `session`: a session runs;
+    /// `setup_pending`: a set-up socket (1024, 1025, 1026) holds a datagram. The board asks
+    /// the chip for `setup_pending` only when no session runs.
+    pub fn hp_now(&mut self, session: bool, setup_pending: bool, now: u64) -> bool {
+        if session || !setup_pending {
+            self.waiting_since = None;
+            return true;
+        }
+        let since = *self.waiting_since.get_or_insert(now);
+        now.wrapping_sub(since) >= SETUP_FIRST_MS
+    }
+}
+
 /// High Priority bytes 9-12: the DDC0 phase word, MSB first (B6.8; [P2] High Priority packet).
 fn hp_word(p: &[u8]) -> u32 {
     u32::from_be_bytes([p[9], p[10], p[11], p[12]])
