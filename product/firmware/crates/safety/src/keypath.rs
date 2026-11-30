@@ -48,6 +48,8 @@ pub const ATU_REPEAT_MS: u64 = 2000;
 
 /// `ATU_STATE` (Table B8-2).
 pub const ATU_BYPASS: u8 = 0;
+/// `ATU_STATE` 1: in line (0100: `ATU_MODE` = 1).
+pub const ATU_IN_LINE: u8 = 1;
 pub const ATU_TUNING: u8 = 2;
 pub const ATU_TUNED: u8 = 3;
 pub const ATU_FAILED: u8 = 4;
@@ -197,6 +199,8 @@ pub struct KeyPath {
     element_on: bool,
     /// `ATU_STATE` once the ATU parameters are set (0 bypass, 2 tuning, 3 tuned, 4 failed).
     atu_state: u8,
+    /// `ATU_MODE` (0100): 0 bypass, 1 in line. An RX-side setting, kept over a session end.
+    atu_mode: u8,
     /// The running cycle ended tuned (set just before its unkey).
     atu_tuned: bool,
     atu_since: u64,
@@ -254,6 +258,7 @@ impl KeyPath {
             cw_hang_last: 0,
             cw_speed_last: 0,
             atu_state: ATU_BYPASS,
+            atu_mode: 0,
             atu_tuned: false,
             atu_since: 0,
             atu_last_end: None,
@@ -363,6 +368,11 @@ impl KeyPath {
     fn atu_ended(&mut self) {
         if self.source == Some(Source::Atu) {
             self.atu_state = if self.atu_tuned { ATU_TUNED } else { ATU_FAILED };
+            // 0100 point 5: the mode becomes 1 (in line) if the cycle ends tuned, and stays as it
+            // was otherwise.
+            if self.atu_tuned {
+                self.atu_mode = 1;
+            }
             self.atu_tuned = false;
             self.atu_last_end = Some(self.now_ms);
         }
@@ -702,6 +712,53 @@ impl KeyPath {
         self.tx_state() != before
     }
 
+    /// An owner's change to an RF-path relay (A3.9; the antenna, the ATU in/out, the RX front
+    /// end: 0099, 0100, 0101 proposed). Refused with `KEYED` while keyed, an ATU cycle included.
+    /// In a gap between CW elements (CWX keyed, in its hang delay, no element on) it ends the hang
+    /// delay first (`TX_STATE` unkey reason 6) and is then applied: `Ok`.
+    pub fn rf_path_change(&mut self, tx: &mut TxCore, rf: &mut impl RfActuator) -> Result<(), WriteReject> {
+        match self.source {
+            None => Ok(()),
+            Some(Source::Cwx) if !self.element_on => {
+                self.unkey(UnkeyReason::Retune, tx, rf);
+                Ok(())
+            }
+            Some(_) => Err(WriteReject::Keyed),
+        }
+    }
+
+    /// `ATU_MODE` in force (0100): 0 bypass, 1 in line; 0 until P-ATU-1 is set.
+    pub fn atu_mode(&self, tx: &TxCore) -> u32 {
+        if tx.atu_params().is_none() { 0 } else { self.atu_mode as u32 }
+    }
+
+    /// An owner's `ATU_MODE` write (0100 (a)): `BAD_VALUE` for anything but 0 and 1;
+    /// `NOT_CALIBRATED` until P-ATU-1 is set; an RF-path relay of A3.9 (`KEYED` while keyed and
+    /// during a tune cycle; in a CW gap the hang delay ends first, reason 6). A change sets
+    /// `ATU_STATE` to 0 or 1, which also ends a standing 4 (A3.9b item 7). In line means the stored
+    /// tuned state for the frequency in use (0103), or bypass where none is stored.
+    pub fn atu_mode_write(&mut self, v: u32, tx: &mut TxCore, rf: &mut impl RfActuator) -> Result<(), WriteReject> {
+        if v > 1 {
+            return Err(WriteReject::BadValue);
+        }
+        if tx.atu_params().is_none() {
+            return Err(WriteReject::NotCalibrated);
+        }
+        self.rf_path_change(tx, rf)?;
+        self.atu_mode = v as u8;
+        self.atu_state = if v == 1 { ATU_IN_LINE } else { ATU_BYPASS };
+        Ok(())
+    }
+
+    /// Another host starts the next session (0100 point 5; B5.2): the ATU is bypassed. The same
+    /// host and a takeover keep the mode.
+    pub fn atu_mode_default(&mut self) {
+        if self.atu_mode != 0 {
+            self.atu_mode = 0;
+            self.atu_state = ATU_BYPASS;
+        }
+    }
+
     /// `TX_MODE_CLASS` changed (A3.9c): unkey first, then the new class applies.
     pub fn mode_class_changed(&mut self, tx: &mut TxCore, rf: &mut impl RfActuator) -> bool {
         let k = self.source.is_some();
@@ -725,7 +782,7 @@ impl KeyPath {
     /// settings back to their power-on values (A3.6a, Table A3-4).
     pub fn session_end(&mut self) {
         let keep = (self.last_unkey, self.limit_id, self.cw_hang_clamped, self.cw_speed_clamped, self.cw_hang_last, self.cw_speed_last);
-        let atu = (self.atu_state, self.atu_last_end, self.now_ms);
+        let atu = (self.atu_state, self.atu_last_end, self.now_ms, self.atu_mode);
         let limits = (self.tripped, self.trips, self.region);
         let mut order = self.order;
         order.session_start();
@@ -738,7 +795,7 @@ impl KeyPath {
         self.order = order;
         (self.last_unkey, self.limit_id, self.cw_hang_clamped, self.cw_speed_clamped, self.cw_hang_last, self.cw_speed_last) = keep;
         // ATU_STATE is the radio's: it stays until the next cycle or an in/out change (A3.9b).
-        (self.atu_state, self.atu_last_end, self.now_ms) = atu;
+        (self.atu_state, self.atu_last_end, self.now_ms, self.atu_mode) = atu;
     }
 }
 
@@ -1597,5 +1654,48 @@ mod tests {
         k.on_sample(s(50), false, &mut tx, &mut rf);
         k.on_sample(Sample { now_ms: 60, fwd_mw: Some(5_000), ..Default::default() }, true, &mut tx, &mut rf);
         assert_eq!(k.on_sample(Sample { now_ms: 75, fwd_mw: Some(50), ..Default::default() }, true, &mut tx, &mut rf).fault, None, "decayed below the threshold");
+    }
+
+    #[test]
+    fn atu_mode_not_calibrated_until_p_atu_1_then_in_or_out_0100() {
+        // Before P-ATU-1: NOT_CALIBRATED, the mode reads 0, ATU_STATE stays 5.
+        let (mut tx, mut k, mut rf) = path();
+        assert_eq!(k.atu_mode_write(1, &mut tx, &mut rf), Err(WriteReject::NotCalibrated));
+        assert_eq!(k.atu_mode_write(2, &mut tx, &mut rf), Err(WriteReject::BadValue));
+        assert_eq!((k.atu_mode(&tx), k.atu_state(&tx)), (0, ATU_UNKNOWN as u32));
+        // With a simulated P-ATU-1: 1 and 0 give ATU_STATE 1 and 0.
+        let (mut tx, mut k, mut rf) = atu_path();
+        assert_eq!(k.atu_mode_write(1, &mut tx, &mut rf), Ok(()));
+        assert_eq!((k.atu_mode(&tx), k.atu_state(&tx)), (1, ATU_IN_LINE as u32));
+        assert_eq!(k.atu_mode_write(0, &mut tx, &mut rf), Ok(()));
+        assert_eq!((k.atu_mode(&tx), k.atu_state(&tx)), (0, ATU_BYPASS as u32));
+        // While keyed: KEYED; during a tune cycle too.
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.atu_mode_write(1, &mut tx, &mut rf), Err(WriteReject::Keyed));
+        k.on_high_priority(ptt(false), 10, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.atu_tune(1, 20, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::Started));
+        assert_eq!(k.atu_mode_write(1, &mut tx, &mut rf), Err(WriteReject::Keyed));
+        // The cycle fails by itself: ATU_STATE 4, the mode stays 0 (bypass) as it was.
+        rf.atu = Some(false);
+        k.tick(30, 500, 300_000, &mut tx, &mut rf);
+        assert_eq!((k.atu_state(&tx), k.atu_mode(&tx)), (ATU_FAILED as u32, 0));
+        // A 4 ends at the next in/out change.
+        assert_eq!(k.atu_mode_write(1, &mut tx, &mut rf), Ok(()));
+        assert_eq!(k.atu_state(&tx), ATU_IN_LINE as u32);
+        // Kept over a session end (same host, takeover); bypass when another host starts.
+        k.session_end();
+        assert_eq!(k.atu_mode(&tx), 1);
+        k.atu_mode_default();
+        assert_eq!((k.atu_mode(&tx), k.atu_state(&tx)), (0, ATU_BYPASS as u32));
+    }
+
+    #[test]
+    fn a_tune_from_bypass_that_ends_tuned_leaves_the_atu_in_line_0100() {
+        let (mut tx, mut k, mut rf) = atu_path();
+        assert_eq!(k.atu_mode(&tx), 0);
+        assert_eq!(k.atu_tune(1, 0, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::Started));
+        rf.atu = Some(true);
+        k.tick(10, 500, 300_000, &mut tx, &mut rf);
+        assert_eq!((k.atu_state(&tx), k.atu_mode(&tx)), (ATU_TUNED as u32, 1));
     }
 }

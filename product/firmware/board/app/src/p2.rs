@@ -410,6 +410,8 @@ impl P2 {
         }
         // ATU_STATE is an event register (Table B8-2): pushed on every change.
         self.regs.atu_tune = self.key.atu_tune_in_force();
+        // ATU_MODE follows the key path (0100: a tuned cycle puts the ATU in line).
+        self.regs.atu_mode = self.key.atu_mode(&self.tx);
         let a = self.key.atu_state(&self.tx);
         if a != self.regs.atu_state {
             self.regs.atu_state = a;
@@ -482,6 +484,11 @@ impl P2 {
                 }
                 Event::Started { owner, restart, takeover, same_host } => {
                     self.unasked_sent = false;
+                    // 0100 point 5: bypass when another host starts the next session; the same
+                    // host and a takeover keep the mode.
+                    if !same_host && !takeover {
+                        self.key.atu_mode_default();
+                    }
                     self.gaps_1027.session_start();
                     self.gaps_1029.session_start();
                     // Bit 17 is latched until the next session (Table B8-2); the start pushes

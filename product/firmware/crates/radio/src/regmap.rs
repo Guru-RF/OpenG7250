@@ -44,6 +44,8 @@ pub mod addr {
     pub const SENSOR_VALID: u16 = 0x0307;
     pub const ATU_TUNE: u16 = 0x0400;
     pub const ATU_STATE: u16 = 0x0401;
+    /// Proposed 0100: 0 bypass, 1 in line.
+    pub const ATU_MODE: u16 = 0x0402;
     pub const ANT_STATE: u16 = 0x0500;
 }
 use addr::*;
@@ -167,6 +169,8 @@ pub struct RegMap {
     /// `ATU_STATE` and `ATU_TUNE` in force, from the key path (A3.9b; 5 until P-ATU-1).
     pub atu_state: u32,
     pub atu_tune: u32,
+    /// `ATU_MODE` in force, from the key path (0100; 0 until P-ATU-1).
+    pub atu_mode: u32,
 }
 
 impl RegMap {
@@ -192,6 +196,7 @@ impl RegMap {
             tx_state: 0,
             atu_state: ATU_STATE_UNKNOWN,
             atu_tune: 0,
+            atu_mode: 0,
         }
     }
 
@@ -259,6 +264,7 @@ impl RegMap {
             SENSOR_VALID => self.tlm.sensor_valid,
             ATU_TUNE => self.atu_tune,
             ATU_STATE => self.atu_state,
+            ATU_MODE => self.atu_mode,
             ANT_STATE => 0, // unknown until P-ANT-1
             _ => return None,
         })
@@ -417,6 +423,13 @@ impl RegMap {
                     Ok(_) => None,
                     Err(e) => Some(e),
                 }
+            }
+            // 0100: the key path holds the mode (an RF-path relay; NOT_CALIBRATED until P-ATU-1).
+            ATU_MODE => {
+                let r = c.path.atu_mode_write(v, c.tx, c.rf);
+                self.atu_mode = c.path.atu_mode(c.tx);
+                self.atu_state = c.path.atu_state(c.tx);
+                r.err()
             }
             _ => Some(WriteReject::ReadOnly),
         }
@@ -688,5 +701,17 @@ mod tests {
             assert_eq!(ws.1 & 0xFF, WriteReject::LooserLimit as u32, "{a:#06x} = {}", max + 1);
             assert_eq!(if a == LIMIT_TX_TIME { m.limit_tx_time } else { m.limit_fwd_power }, max, "the value in force stays");
         }
+    }
+
+    #[test]
+    fn atu_mode_is_not_calibrated_before_p_atu_1_0100() {
+        // The answer carries 0 and ATU_STATE stays 5; a bad value is BAD_VALUE first.
+        let mut m = map();
+        let mut tx = TxCore::new(1, &MEASURED);
+        let a = run(&mut m, &mut tx, true, &[(ATU_MODE, 1)]);
+        assert_eq!((a.pairs[0], a.pairs[1].1 & 0xFF), ((ATU_MODE, 0), WriteReject::NotCalibrated as u32));
+        let a = run(&mut m, &mut tx, true, &[(ATU_MODE, 2)]);
+        assert_eq!(a.pairs[1].1 & 0xFF, WriteReject::BadValue as u32);
+        assert_eq!(m.read(ATU_STATE, &tx), Some(ATU_STATE_UNKNOWN));
     }
 }
