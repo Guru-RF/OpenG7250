@@ -33,7 +33,7 @@ radio run waits for `tx` bit 4, the freeze rule of Annex P, and for 0093.
 |---|---|---|---|---|---|
 | 58 radio-target M3 tests (50 T-A3, 8 T-B11) on the reference model | 39 | 14 | 2 | 3 | — |
 | B5 and T-B10 tests in the counted emulator run (section 6) | 16 | — | — | — | 8 blocked |
-| 12 emulator-target T-A3 tests on the emulator | 4 | — | 1 | — | 7 not in the run's list |
+| 12 emulator-target T-A3 tests on the emulator | 4 | — | 1 | — | 5 not in the run's list; 2 out of v1.0 scope (T-A3-07, -42; 0030) |
 | Radio | — | — | — | — | all (not yet) |
 
 Also in the emulator's Safety group, outside these sets: T-B11-03, T-B11-04 and T-EMU-IDLE pass;
@@ -112,10 +112,10 @@ body needs one. The last column is what its later radio run needs, from the cata
 |---|---|---|---|
 | T-A3-03 | A `LIMIT_<name>` write looser than the persistent value (C-3) is … | not in the run | a bench body and a counted run |
 | T-A3-06 | After power-on and after every session end the state of A3.6 holds. … | pass | nothing |
-| T-A3-07 | Not in v1.0 (0030). Controller PTT and KEY inputs are reported and … | not in the run | a bench body and a counted run |
+| T-A3-07 | Not in v1.0 (0030). Controller PTT and KEY inputs are reported and … | not in the run; out of v1.0 scope | nothing for M3: not in v1.0 (0030: local PTT and KEY not used) |
 | T-A3-15 | A processor watchdog reset seen at start-up gives … | not in the run | a bench body and a counted run (fixtures reset.wdt) |
 | T-A3-38 | After a power-on, a processor watchdog reset and a `RESTART` while … | not in the run | a bench body and a counted run (fixtures power.cycle, reset.wdt) |
-| T-A3-42 | Not in v1.0 (0030). With level 1 active and armed: KEY keys only … | not in the run | a bench body and a counted run (fixtures ctrl.set) |
+| T-A3-42 | Not in v1.0 (0030). With level 1 active and armed: KEY keys only … | not in the run; out of v1.0 scope | nothing for M3: not in v1.0 (0030: local PTT and KEY not used) |
 | T-A3-47 | A drop event while not armed that does not end the session (`TX_ARM` … | pass | nothing |
 | T-A3-58 | v1.0 (0030): with level 1 active, armed and unarmed, with and without … | pass | nothing |
 | T-A3-59 | With a simulated supply-configuration mismatch, and with a time-out, … | not in the run | a bench body and a counted run (fixtures sensor.set, hw.observe) |
@@ -123,6 +123,10 @@ body needs one. The last column is what its later radio run needs, from the cata
 | T-A3-61 | Not armed: forcing the level at each pin of Table A3-6b (PF4, PF6, … | pass | nothing |
 | T-A3-62 | Unexpected stop (emulator, pending the fault fixture that raises an … | skip (fixture call over 10 s: time.advance 17.0 s; part not run: pending: a fault in the boot stage before and right after its clear of the word (the bench cannot pla …) | the skipped parts run, or listed as not shown |
 
+
+T-A3-07 and T-A3-42 are out of v1.0's scope (0030: the controller PTT and the KEY input are not
+used in v1.0), as are T-B10-15 and T-B10-37 for the same reason; they do not count as missing
+for M3.
 
 ## 5. Item 2 of 0092 (a): the radio checks without RF
 
