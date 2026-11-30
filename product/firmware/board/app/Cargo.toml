@@ -18,6 +18,9 @@ default = []
 slot-b = []
 # Test build for the emulator: compact the store at every start (never in a product image).
 test-compact-at-start = []
+# Measurement build (proposed 0105; never a release): knows SET_MEASUREMENT_FLAG. Its board wiring
+# waits on ON8ST, so the flag reaches no arm yet.
+measurement = ["g7250-safety/measurement"]
 # Test build for the emulator: fill the live store sector at start until 6 flash words stay
 # unwritten, so that a first secret compacts in its own request (T-A1-04, T-A1-16; never in a
 # product image).

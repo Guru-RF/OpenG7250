@@ -64,10 +64,13 @@ pub enum Command {
     GetCalibration = 0x0060,
     SetCalibration = 0x0061,
     ClearCalibration = 0x0062,
+    /// Proposed 0105, measurement builds only (a release answers 16): set or clear the operator's
+    /// measurement flag with its power cap.
+    SetMeasurementFlag = 0x0070,
 }
 
 impl Command {
-    pub const ALL: [Command; 25] = [
+    pub const ALL: [Command; 26] = [
         Command::Identify,
         Command::GetStats,
         Command::GetChallenge,
@@ -93,6 +96,7 @@ impl Command {
         Command::GetCalibration,
         Command::SetCalibration,
         Command::ClearCalibration,
+        Command::SetMeasurementFlag,
     ];
 
     pub fn from_u16(v: u16) -> Option<Command> {

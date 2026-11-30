@@ -117,13 +117,15 @@ struct World {
     own: [u8; 4],
     /// Header flags of the last reply.
     flags: u8,
+    /// A measurement build (0105).
+    measurement_build: bool,
     /// The RNG fails (no challenge can be made).
     rng_fails: bool,
 }
 
 impl World {
     fn new() -> Self {
-        World { id: Identify { model: b"G7250", mac: [2, 0, 0, 0, 0x72, 0x50], versions: [1, 0, 44, 1, 1], active_level: 1, ..Default::default() }, n: 0, secret: None, p2: false, armed: false, c3_lost: false, prx2_candidates: false, up: Model::default(), config: vec![1, 1, 0], own: OWN, flags: 0, rng_fails: false }
+        World { id: Identify { model: b"G7250", mac: [2, 0, 0, 0, 0x72, 0x50], versions: [1, 0, 44, 1, 1], active_level: 1, ..Default::default() }, n: 0, secret: None, p2: false, armed: false, c3_lost: false, prx2_candidates: false, up: Model::default(), config: vec![1, 1, 0], own: OWN, flags: 0, rng_fails: false, measurement_build: false }
     }
     fn call(&mut self, srv: &mut Server, src: ([u8; 4], u16), d: &[u8], now: u64) -> Option<(u32, Status, Vec<u8>)> {
         let mut n = self.n;
@@ -142,6 +144,7 @@ impl World {
             armed: self.armed,
             c3_lost: self.c3_lost,
             prx2_candidates: self.prx2_candidates,
+            measurement_build: self.measurement_build,
             ..common::ctx(now, &self.id, &mut rng, &mut self.up)
         };
         let mut out = [0u8; mgmt::MAX_REPLY];
@@ -1635,4 +1638,80 @@ fn identify_fits_a_reply_at_its_largest_and_a_text_no_tlv_holds_is_too_large() {
     w.id.model = &TOO_LONG;
     let (_, st, p) = w.call(&mut s, HOST, &req(20, Command::Identify, &[]), 10).unwrap();
     assert_eq!((st, p.len()), (Status::TooLarge, 0));
+}
+
+#[test]
+fn set_measurement_flag_in_a_release_is_an_unknown_command_0105() {
+    // 0105: only a measurement build knows 0x0070; a release answers 16 whatever the payload,
+    // signed or not, and nothing changes.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    s.take_effects();
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetMeasurementFlag, &5000u32.to_be_bytes(), 0).0, Status::UnknownCommand);
+    assert_eq!(w.call(&mut s, HOST, &req(20, Command::SetMeasurementFlag, &[1]), 10).unwrap().1, Status::UnknownCommand);
+    assert!(s.take_effects().is_empty());
+    assert_eq!(s.measurement_cap(), 0);
+}
+
+#[test]
+fn set_measurement_flag_in_a_measurement_build_follows_0105() {
+    use g7250_radio::mgmt::Effect;
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    w.measurement_build = true;
+    s.take_effects();
+    let cap = |v: u32| v.to_be_bytes();
+    let mut t = 0u64;
+    let mut id = 0u32;
+    let mut send = |w: &mut World, s: &mut Server, p: &[u8]| {
+        t += 100;
+        id += 10;
+        authed(w, s, HOST, id, Command::SetMeasurementFlag, p, t)
+    };
+    // Any length but 4: 17, before authentication.
+    assert_eq!(w.call(&mut s, HOST, &req(1, Command::SetMeasurementFlag, &[0, 0, 5]), 0).unwrap().1, Status::Malformed);
+    // Unauthenticated: 32 (no trailer) as any authenticated command.
+    assert_eq!(w.call(&mut s, HOST, &req(2, Command::SetMeasurementFlag, &cap(1000)), 1).unwrap().1, Status::AuthRequired);
+    // A first cap above 5 W since the start: 48, nothing changes.
+    assert_eq!(send(&mut w, &mut s, &cap(5_001)).0, Status::InvalidConfig);
+    assert!(s.take_effects().is_empty());
+    // 57 in a P2 session, 50 while armed or keyed.
+    w.p2 = true;
+    assert_eq!(send(&mut w, &mut s, &cap(5_000)).0, Status::P2SessionRuns);
+    w.p2 = false;
+    w.armed = true;
+    assert_eq!(send(&mut w, &mut s, &cap(5_000)).0, Status::Armed);
+    w.armed = false;
+    // 5 W: set; the reply is the cap in force; logged.
+    let (st, p) = send(&mut w, &mut s, &cap(5_000));
+    assert_eq!((st, p.as_slice()), (Status::Ok, &cap(5_000)[..]));
+    assert_eq!(s.take_effects().as_slice(), &[Effect::MeasurementFlag(5_000)]);
+    assert_eq!(s.measurement_cap(), 5_000);
+    // Later settings may raise it up to the highest band maximum (100 W), never beyond.
+    assert_eq!(send(&mut w, &mut s, &cap(20_000)).0, Status::Ok);
+    assert_eq!(send(&mut w, &mut s, &cap(100_001)).0, Status::InvalidConfig);
+    assert_eq!(s.measurement_cap(), 20_000, "unchanged by the refusal");
+    // 0 clears it; the reply says 0.
+    let (st, p) = send(&mut w, &mut s, &cap(0));
+    assert_eq!((st, p.as_slice()), (Status::Ok, &cap(0)[..]));
+    assert_eq!(s.measurement_cap(), 0);
+    let log: Vec<String> = log_texts(&mut w, &mut s, 9_000);
+    assert!(log.iter().any(|l| l == "measurement flag set: cap 5000 mW by 192.168.1.5:50000"));
+    assert!(log.iter().any(|l| l == "measurement flag cleared by 192.168.1.5:50000"));
+    // A session end or fault: the board clears the server's copy.
+    assert_eq!(send(&mut w, &mut s, &cap(5_000)).0, Status::Ok);
+    s.clear_measurement();
+    assert_eq!(s.measurement_cap(), 0);
+}
+
+#[test]
+fn the_measurement_cap_per_band_keeps_50_mhz_at_0_w_0105() {
+    use g7250_radio::mgmt::write::{highest_band_max_mw, measurement_band_cap};
+    assert_eq!(highest_band_max_mw(), 100_000);
+    assert_eq!(measurement_band_cap(5_000, 0), 5_000, "1.8 MHz: the cap");
+    assert_eq!(measurement_band_cap(100_000, 4), 100_000);
+    assert_eq!(measurement_band_cap(5_000, 9), 0, "50 MHz: 0 W until P-PWR-2");
+    assert_eq!(measurement_band_cap(5_000, 99), 0, "no such band");
 }

@@ -45,6 +45,21 @@ pub(super) fn config_reply(stored: &[u8], p: &mut [u8]) -> Option<usize> {
     c.encode(p)
 }
 
+/// The first measurement cap after a start is at most this (0105 point 4): 5 W PEP.
+pub const MEASUREMENT_FIRST_CAP_MW: u32 = 5_000;
+
+/// The highest `tx_band` maximum, mW PEP (Table A3-0; record `tx_band`, 0.1 W): no measurement cap
+/// may exceed it (0105 point 4).
+pub fn highest_band_max_mw() -> u32 {
+    crate::record::TX_BANDS.iter().map(|b| b.2 as u32 * 100).max().unwrap_or(0)
+}
+
+/// The measurement cap in force on `tx_band` entry `band` (0105): the lower of the cap and that
+/// band's maximum, so 50 MHz stays at 0 W until P-PWR-2; it acts as a persistent C-3 power limit.
+pub fn measurement_band_cap(cap_mw: u32, band: usize) -> u32 {
+    crate::record::TX_BANDS.get(band).map_or(0, |b| cap_mw.min(b.2 as u32 * 100))
+}
+
 /// The request holds a C-3 item (A1.6 C-3: tags 7 to 10).
 fn has_c3(c: &Config) -> bool {
     c.max_tx_time_ms.is_some() || c.band_limit.iter().any(|l| l.is_some()) || c.swr_s2_x100.is_some() || c.pa_temp_t3.is_some()
@@ -73,6 +88,8 @@ pub enum Effect {
     ClearCalibration,
     /// Commanded reset after the reply (A1.9).
     Restart(Reason),
+    /// Set (cap in mW PEP) or clear (0) the measurement flag (0105; measurement builds).
+    MeasurementFlag(u32),
     /// Factory reset (Table A1-4) between steps 4 and 5 of the commanded reset, then the reset.
     FactoryReset,
     /// `UPDATE_BEGIN` accepted: the P2 session ends, streams stop, arms are refused with
@@ -180,6 +197,35 @@ impl<W: Words> Server<W> {
         }
     }
 
+    /// `SET_MEASUREMENT_FLAG` (0105; a measurement build only, the release answer is in
+    /// `handle`): the cap (u32, mW PEP; 0 clears the flag). 57 during a P2 session, 50 while armed
+    /// or keyed; 48, changing nothing, for a first cap above 5 W since the start or one above the
+    /// highest band maximum. Reply: the cap in force (0 with no flag). Logged with source and cap.
+    pub(super) fn set_measurement_flag(&mut self, src: Addr, payload: &[u8], ctx: &mut Ctx<'_>, p: &mut [u8]) -> (Status, usize) {
+        let now = ctx.now_ms;
+        let (a, b, c, d) = ip(src.0);
+        let Ok(cap) = <[u8; 4]>::try_from(payload).map(u32::from_be_bytes) else { return (Status::Malformed, 0) };
+        if ctx.p2_session {
+            return (Status::P2SessionRuns, 0);
+        }
+        if ctx.armed {
+            return (Status::Armed, 0);
+        }
+        if cap > highest_band_max_mw() || (!self.measurement_set_once && cap > MEASUREMENT_FIRST_CAP_MW) {
+            return (Status::InvalidConfig, 0);
+        }
+        if cap == 0 {
+            self.log.push(now, format_args!("measurement flag cleared by {a}.{b}.{c}.{d}:{}", src.1));
+        } else {
+            self.measurement_set_once = true;
+            self.log.push(now, format_args!("measurement flag set: cap {cap} mW by {a}.{b}.{c}.{d}:{}", src.1));
+        }
+        self.measurement_cap = cap;
+        let _ = self.effects.push(Effect::MeasurementFlag(cap));
+        p[..4].copy_from_slice(&cap.to_be_bytes());
+        (Status::Ok, 4)
+    }
+
     /// `SET_FIRST_SECRET` (A1.10): only in the one-time window while no secret is set.
     pub(super) fn set_first_secret(&mut self, src: Addr, payload: &[u8], ctx: &mut Ctx<'_>) -> (Status, usize) {
         let now = ctx.now_ms;
@@ -264,6 +310,7 @@ impl<W: Words> Server<W> {
                 Ok(_) => (Status::NotSupported, 0),
                 Err(_) => (Status::InvalidConfig, 0),
             },
+            Command::SetMeasurementFlag => self.set_measurement_flag(src, req.payload, ctx, p),
             Command::SetCalibration | Command::ClearCalibration => {
                 // Structure (17) is checked before authentication (0056). Then, in the Table
                 // A1-3 order, 58, 57, 50, and the values (48: an id outside Annex P, A1.12).

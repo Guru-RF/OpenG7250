@@ -844,6 +844,8 @@ pub fn well_formed(cmd: super::Command, p: &[u8]) -> bool {
         C::UpdateBlock => Block::decode(p).is_ok(),
         C::UpdateVerify | C::UpdateAbort | C::Rollback => p.is_empty(),
         C::SetCalibration => p.len() <= 1024 && parse_set_calibration(p).is_ok(),
+        // 0105: the cap, u32 mW PEP; 0 clears the flag.
+        C::SetMeasurementFlag => p.len() == 4,
         _ => true,
     }
 }
