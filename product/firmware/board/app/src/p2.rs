@@ -57,6 +57,8 @@ pub struct P2 {
     pub tx: TxCore,
     /// The network key path (B10.1, B10.5, B10.10; behind the calibration gate).
     pub key: KeyPath,
+    /// The DDC0 stream (B6): frame state, port 1035 counter, the packet being filled.
+    ddc0: g7250_radio::ddc::Ddc0,
     seq_status: u32,
     /// Port 7250 sequence numbers per destination (B2.7; 0051): the session's counter for the
     /// owner's register destination, and one for every answer to a non-owner (NOT_OWNER and
@@ -168,6 +170,7 @@ impl P2 {
             rx_cal: None,
             tx,
             key: KeyPath::new(),
+            ddc0: g7250_radio::ddc::Ddc0::new(),
             seq_status: 0,
             seq7250: regmap::Port7250Seq::default(),
             last_unasked: None,
@@ -416,6 +419,7 @@ impl P2 {
                     if matches!(reason, EndReason::Stop | EndReason::Takeover) {
                         self.seq_status = 0;
                         self.seq7250.session_reset();
+                        self.ddc0.reset_seq();
                     }
                     // A takeover is logged once with its new owner, at most once per second per
                     // pair (A2.4).
@@ -434,6 +438,7 @@ impl P2 {
                     if !restart {
                         self.seq_status = 0;
                         self.seq7250.session_reset();
+                        self.ddc0.reset_seq();
                     }
                     self.regs.watchdog_written = self.session.general.map(|g| g.timer);
                     self.next_status_ms = now;
@@ -780,6 +785,35 @@ impl P2 {
                 }
                 self.seq_status = self.seq_status.wrapping_add(1);
                 let _ = chip.udp_send(S1025, owner.0, owner.1, &b);
+            }
+        }
+        self.ddc0_pass();
+    }
+
+    /// DDC0 on this pass (B6), only with the FPGA bus permit and P-RX-2 (B6.1; 0060); neither
+    /// exists in this build, so nothing here runs. The 0x01 frame for the set-up in force (the
+    /// DDC-specific rate, the High Priority phase word) is written when the engine asks for it,
+    /// which is only with the RF section in the safe state of A3.6: not armed, not keyed (B6.1;
+    /// [HIS] HIS 80, HIS 85). Reading the 0x04 samples on DRDY is not here: DRDY comes at about
+    /// 48 kHz at every rate (HIS 80: 8/4/2/1 samples per DRDY), too fast for this pass, and the
+    /// read takes six strobes per sample at a strobe timing still to be cleared through the HIS.
+    fn ddc0_pass(&mut self) {
+        use g7250_radio::ddc::{Setup, Step};
+        let Some(permit) = g7250_safety::fpga_gate::permit() else { return };
+        let Some(cal) = self.rx_cal else { return };
+        let running = self.stream_status() as u8 == g7250_radio::stream::RUNNING;
+        let want = match (running, self.session.ddc, self.session.ddc0_word) {
+            (true, Some(d), Some(word)) => Some(Setup { ksps: d.rate_ksps, word }),
+            _ => None,
+        };
+        let rf_safe = self.tx.state() != g7250_safety::tx::ArmState::Armed && self.tx.keyed().is_none() && self.key.keyed().is_none();
+        if let Step::WriteFrame(w) = self.ddc0.step(want, rf_safe) {
+            if let Some(f) = g7250_safety::rx_frame::config_frame(&permit, &cal, w.ksps, w.word) {
+                let bus = crate::fpga::Bus::open(&permit);
+                if bus.command(g7250_safety::fpga_gate::Command::Config).is_ok() {
+                    bus.write(&f);
+                    self.ddc0.frame_written(w);
+                }
             }
         }
     }

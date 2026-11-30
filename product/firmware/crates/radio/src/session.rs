@@ -139,6 +139,11 @@ const KEPT: usize = 4;
 /// Watchdog: standby after 1 s without C&C from the owner; tolerance 1000-1100 ms (B5.6).
 pub const WATCHDOG_MS: u64 = 1000;
 
+/// High Priority bytes 9-12: the DDC0 phase word, MSB first (B6.8; [P2] High Priority packet).
+fn hp_word(p: &[u8]) -> u32 {
+    u32::from_be_bytes([p[9], p[10], p[11], p[12]])
+}
+
 pub struct Session {
     owner: Option<Addr>,
     last_cnc_ms: u64,
@@ -157,6 +162,10 @@ pub struct Session {
     pub ended_destination: Option<Addr>,
     /// The owner's High Priority byte 4 bit [1] (PTT) as last received (B10.2 item 3).
     pub ptt: bool,
+    /// DDC0 phase word, High Priority bytes 9-12 of the last owner's packet with run set (B6.8;
+    /// B3.8). An RX-side setting: kept over a session end and a takeover until the next High
+    /// Priority packet of an owner (A3.6); `None` until the first one.
+    pub ddc0_word: Option<u32>,
     /// Count of C&C packets discarded as short (B11.3).
     pub short_discarded: u64,
 }
@@ -169,7 +178,7 @@ impl Default for Session {
 
 impl Session {
     pub const fn new() -> Self {
-        Session { owner: None, last_cnc_ms: 0, kept: [None; KEPT], last_owner: None, general: None, ddc: None, duc_setup: None, ended_destination: None, ptt: false, short_discarded: 0 }
+        Session { owner: None, last_cnc_ms: 0, kept: [None; KEPT], last_owner: None, general: None, ddc: None, duc_setup: None, ended_destination: None, ptt: false, ddc0_word: None, short_discarded: 0 }
     }
 
     pub fn owner(&self) -> Option<Addr> {
@@ -241,7 +250,10 @@ impl Session {
                     CnC::HighPriority if !run => {
                         self.end(EndReason::Stop, &mut ev);
                     }
-                    CnC::HighPriority => self.ptt = p[4] & 0x02 != 0,
+                    CnC::HighPriority => {
+                        self.ptt = p[4] & 0x02 != 0;
+                        self.ddc0_word = Some(hp_word(p));
+                    }
                     _ => {}
                 }
             }
@@ -299,6 +311,9 @@ impl Session {
         self.general = general;
         self.ddc = ddc;
         self.ptt = kind == CnC::HighPriority && p[4] & 0x02 != 0;
+        if kind == CnC::HighPriority {
+            self.ddc0_word = Some(hp_word(p));
+        }
         self.owner = Some(from);
         self.last_cnc_ms = now;
         let _ = ev.push(Event::Started { owner: from, restart, takeover });
@@ -357,6 +372,36 @@ mod tests {
         p[38] = timer as u8;
         p[31..33].copy_from_slice(&reg_port.to_be_bytes());
         p
+    }
+
+    fn hp_tuned(run: bool, word: u32) -> std::vec::Vec<u8> {
+        let mut p = hp(run);
+        p[9..13].copy_from_slice(&word.to_be_bytes());
+        p
+    }
+
+    #[test]
+    fn the_ddc0_phase_word_follows_the_owner_and_is_kept_as_an_rx_setting() {
+        let mut s = Session::new();
+        assert_eq!(s.ddc0_word, None);
+        // Set-up phase packets of a host that does not own the radio do not tune it.
+        s.on_cnc(A, CnC::General, &general(false, 0), 0, true);
+        assert_eq!(s.ddc0_word, None);
+        s.on_cnc(A, CnC::HighPriority, &hp_tuned(true, 0x0ECB_1C2A), 10, true);
+        assert_eq!(s.ddc0_word, Some(0x0ECB_1C2A), "the start packet tunes DDC0");
+        s.on_cnc(A, CnC::HighPriority, &hp_tuned(true, 0x1000_0000), 20, true);
+        assert_eq!(s.ddc0_word, Some(0x1000_0000));
+        // A stop is not a retune: the stop packet's bytes 9-12 are not taken (A3.6: RX side kept).
+        s.on_cnc(A, CnC::HighPriority, &hp_tuned(false, 0x2000_0000), 30, true);
+        assert!(!s.running());
+        assert_eq!(s.ddc0_word, Some(0x1000_0000));
+        // A host that is not the owner does not tune while A runs, until it takes over.
+        s.on_cnc(A, CnC::HighPriority, &hp_tuned(true, 0x1000_0000), 40, true);
+        s.on_cnc(B, CnC::General, &general(false, 0), 50, true);
+        assert_eq!(s.owner(), Some(B), "takeover by a General packet");
+        assert_eq!(s.ddc0_word, Some(0x1000_0000), "a takeover keeps the RX side (A3.6)");
+        s.on_cnc(B, CnC::HighPriority, &hp_tuned(true, 0x0300_0000), 60, true);
+        assert_eq!(s.ddc0_word, Some(0x0300_0000));
     }
 
     #[test]
