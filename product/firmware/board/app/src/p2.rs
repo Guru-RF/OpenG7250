@@ -358,6 +358,15 @@ impl P2 {
             pa_enabled: self.session.general.is_some_and(|g| g.pa_enable),
             mode_class_declared: self.regs.tx_mode_class != 0,
             keyed_by_other: false,
+            // 0085: L for the drive cap; the session and built-in tiers here, the per-band C-3
+            // tier to be added with P-PWR-1 (per band where needed, HIS-12).
+            limit_mw: self.regs.fwd_power_in_force(),
+            class: match self.regs.tx_mode_class {
+                1 => Some(g7250_safety::limits::ModeClass::Ssb),
+                2 | 4 => Some(g7250_safety::limits::ModeClass::CwFm),
+                3 => Some(g7250_safety::limits::ModeClass::Am),
+                _ => None,
+            },
         }
     }
 
