@@ -86,6 +86,8 @@ pub struct P2 {
     refused_total: RateLimit<1>,
     /// When the High Priority status packet goes (B9.4; g7250_radio::telemetry::StatusClock).
     status_clock: g7250_radio::telemetry::StatusClock,
+    /// `SENSOR_VALID` of the latest sensor step, for the push in sync_tx_state.
+    tlm_valid_next: u32,
     pub link_ok: bool,
     pub dropped_reg_from_7250: u64,
     pub dropped_not_owner: u64,
@@ -189,6 +191,7 @@ impl P2 {
             refused_last: Spaced::new(),
             refused_total: RateLimit::new(u16::MAX, 10),
             status_clock: g7250_radio::telemetry::StatusClock::default(),
+            tlm_valid_next: 0,
             link_ok: true,
             dropped_reg_from_7250: 0,
             dropped_not_owner: 0,
@@ -362,6 +365,13 @@ impl P2 {
             (self.regs.limit_status, self.regs.trip_count) = (ls, tc);
             if let Some(dest) = self.session.register_destination() {
                 self.send_regs(chip, dest, &[(regmap::addr::LIMIT_STATUS, ls), (regmap::addr::TRIP_COUNT, tc)]);
+            }
+        }
+        // SENSOR_VALID is an event register (Table B8-2): pushed on change.
+        if self.tlm_valid_next != self.regs.tlm.sensor_valid {
+            self.regs.tlm.sensor_valid = self.tlm_valid_next;
+            if let Some(dest) = self.session.register_destination() {
+                self.send_regs(chip, dest, &[(regmap::addr::SENSOR_VALID, self.tlm_valid_next)]);
             }
         }
         // LIMIT_INHIBIT is an event register (Table B8-2): pushed on change.
@@ -781,7 +791,12 @@ impl P2 {
         // With DUC I&Q, RF is commanded only up to the last non-zero sample the DUC took (A3.9a
         // item 6): silent when none came in the last millisecond.
         let iq_silent = duc(|f| f.silent_since(now.saturating_sub(1)));
-        changed |= crate::telemetry::limits_step(&mut self.key, &mut self.tx, now, iq_silent, &mut rf);
+        let (lim_changed, tlm) = crate::telemetry::limits_step(&mut self.key, &mut self.tx, now, iq_silent, &mut rf);
+        changed |= lim_changed || tlm.valid_changed(&self.regs.tlm);
+        // TLM_* are read from here; SENSOR_VALID is pushed by sync_tx_state when it changes.
+        let valid_before = self.regs.tlm.sensor_valid;
+        self.regs.tlm = g7250_radio::telemetry::Registers { sensor_valid: valid_before, ..tlm };
+        self.tlm_valid_next = tlm.sensor_valid;
         // The DUC takes its samples while keyed; unkeyed, old I&Q ages out (B10.7). The underrun
         // check needs the underrun time of the calibration set (P-TIM-2), none in this build.
         let keyed = self.was_keyed;

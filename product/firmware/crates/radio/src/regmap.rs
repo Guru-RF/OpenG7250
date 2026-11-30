@@ -158,6 +158,8 @@ pub struct RegMap {
     pub limit_status: u32,
     /// `LIMIT_INHIBIT` (Table B8-2), from the key path's limits (limits.rs).
     pub limit_inhibit: u32,
+    /// `TLM_*` and `SENSOR_VALID` (Table B8-2), from the sensors through P-SEN-1 (telemetry.rs).
+    pub tlm: crate::telemetry::Registers,
     /// Session values of the `LIMIT_<name>` registers; 0 = back to the persistent value.
     pub limit_tx_time: u32,
     pub limit_fwd_power: u32,
@@ -184,6 +186,7 @@ impl RegMap {
             trip_count: 0,
             limit_status: 0,
             limit_inhibit: 0,
+            tlm: crate::telemetry::Registers { pa_temp: 0, pa_current: 0, swr: 0, sensor_valid: 0 },
             limit_tx_time: 0,
             limit_fwd_power: 0,
             tx_state: 0,
@@ -249,8 +252,11 @@ impl RegMap {
             // S2 and T3 need the calibration set (P-PWR-2): no value in force yet.
             LIMIT_SWR | LIMIT_PA_TEMP => 0,
             // Only the registers of present sensors exist (telemetry::PRESENT; T-B9-06).
-            TLM_PA_TEMP0 | TLM_PA_CURRENT | TLM_SWR => 0,
-            SENSOR_VALID => 0, // no sensor valid until calibrated (P-SEN-1)
+            TLM_PA_TEMP0 => self.tlm.pa_temp as u32,
+            TLM_PA_CURRENT => self.tlm.pa_current,
+            TLM_SWR => self.tlm.swr,
+            // A value is valid only once its P-SEN-1 law is set (telemetry.rs).
+            SENSOR_VALID => self.tlm.sensor_valid,
             ATU_TUNE => self.atu_tune,
             ATU_STATE => self.atu_state,
             ANT_STATE => 0, // unknown until P-ANT-1
@@ -427,7 +433,7 @@ impl RegMap {
             (STREAM_STATUS, self.stream_status),
             (LINK_STATUS, self.link_status),
             (SAFETY_STATE, 0),
-            (SENSOR_VALID, 0),
+            (SENSOR_VALID, self.tlm.sensor_valid),
             (ATU_STATE, self.atu_state),
             (ANT_STATE, 0),
         ]

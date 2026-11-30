@@ -210,19 +210,27 @@ pub fn latest() -> Option<Raw> {
     Some(raw)
 }
 
-/// One step of the sensor limits of Table A3-2 through the key path (keypath.rs `on_sample`).
-/// The engineering-unit values need the sensor calibration (P-SEN-1), none in this build, so
-/// every reading is `None` and, with every threshold pending, no limit acts. A fault the limits
-/// ask for is entered in the board's latch (the arm then drops with reason 6, A3.5). Returns
-/// whether `TX_STATE` or `LIMIT_STATUS` changed.
+/// The sensor calibration in force: P-SEN-1 has no encoding yet (proposed 0095), so no law is
+/// set and every engineering value is invalid.
+const CAL: g7250_radio::telemetry::SensorCal = g7250_radio::telemetry::SensorCal::PENDING;
+
+/// One step of the sensors: the latest ADC1 reading through the P-SEN-1 laws ([`CAL`]) into the
+/// telemetry registers (`TLM_*`, `SENSOR_VALID`) and into the limits of Table A3-2 through the
+/// key path (keypath.rs `on_sample`). With the laws and thresholds pending, every value is
+/// `None` and no limit acts. A fault the limits ask for is entered in the board's latch (the arm
+/// then drops with reason 6, A3.5). Returns whether `TX_STATE` or `LIMIT_STATUS` changed, and
+/// the registers.
 /// `iq_silent`: with DUC I&Q, the DUC has taken only zero samples in the last millisecond
 /// (DucFifo::silent_since), so RF is not commanded and "RF while not keyed" runs in that gap
 /// once it is longer than `t_blank` (A3.9a item 6; P-SEN-3).
-pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safety::tx::TxCore, now: u64, iq_silent: bool, rf: &mut impl g7250_safety::keypath::Keyer) -> bool {
-    let s = g7250_safety::limits::Sample { now_ms: now, ..Default::default() };
+pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safety::tx::TxCore, now: u64, iq_silent: bool, rf: &mut impl g7250_safety::keypath::Keyer) -> (bool, g7250_radio::telemetry::Registers) {
+    let raw = latest();
+    let v = raw.map(|r| CAL.values(&r)).unwrap_or_default();
+    let regs = g7250_radio::telemetry::Registers::from_reading(raw.as_ref(), Some(&CAL));
+    let s = g7250_safety::limits::Sample { now_ms: now, fwd_mw: v.fwd_mw, rev_mw: v.rev_mw, pa_temp_mc: v.pa_temp_mc, supply_mv: v.supply_mv, current_ma: v.pa_current_ma, ..Default::default() };
     let r = key.on_sample(s, iq_silent, tx, rf);
     if let Some(code) = r.fault {
         crate::fault::raise(code);
     }
-    r.changed
+    (r.changed, regs)
 }

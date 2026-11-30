@@ -174,20 +174,136 @@ impl StatusClock {
 /// bit 8 bytes 31-36 (buffer depths; 33-34 is the microphone depth, 0 with no microphone).
 pub const STATUS_FILL: u32 = 1 << 5 | 1 << 6 | 1 << 7 | 1 << 8 | 1 << 10;
 
-/// Calibration of the engineering-unit values, from the calibration set (A1.12). Its
-/// encodings are fixed in Table P-1 when P-SEN-1 is measured; this build has none, so
-/// [`SensorCal::from_entries`] finds nothing and every value stays invalid.
+/// A detector law of B9.3: W = (x / N × c1)² / c2, with *c1*, *c2* in units of 10⁻⁶ (the form
+/// of record `cal_power`; P-SEN-1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PowerLaw {
+    pub c1_micro: u32,
+    pub c2_micro: u32,
+}
+
+impl PowerLaw {
+    /// Power in mW for raw word `x`: x² c1² / (N² × 1000 × c2), with c in 10⁻⁶.
+    pub fn mw(&self, x: u16) -> Option<u32> {
+        if self.c2_micro == 0 {
+            return None;
+        }
+        let n = ADC_FULL_SCALE as u128;
+        let v = (x as u128 * x as u128 * self.c1_micro as u128 * self.c1_micro as u128) / (n * n * 1000 * self.c2_micro as u128);
+        Some(v.min(u32::MAX as u128) as u32)
+    }
+}
+
+/// A linear law: value = x × `num` / `den` + `offset`, in the register's unit (mV, mA).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Linear {
+    pub num: i32,
+    pub den: i32,
+    pub offset: i32,
+}
+
+impl Linear {
+    pub fn eval(&self, x: u16) -> Option<i32> {
+        (self.den != 0).then(|| (x as i64 * self.num as i64 / self.den as i64 + self.offset as i64).clamp(i32::MIN as i64, i32::MAX as i64) as i32)
+    }
+}
+
+/// A piecewise-linear law through up to 8 points (raw word, value), raw rising: the NTC of the
+/// PA temperature (no logarithm on the target). Outside the points the end segments go on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Table {
+    pub points: [(u16, i32); 8],
+    pub n: usize,
+}
+
+impl Table {
+    pub fn eval(&self, x: u16) -> Option<i32> {
+        if self.n < 2 {
+            return None;
+        }
+        let p = &self.points[..self.n];
+        let i = p.windows(2).position(|w| x <= w[1].0).unwrap_or(self.n - 2);
+        let ((x0, y0), (x1, y1)) = (p[i], p[i + 1]);
+        if x1 == x0 {
+            return Some(y0);
+        }
+        Some((y0 as i64 + (x as i64 - x0 as i64) * (y1 as i64 - y0 as i64) / (x1 as i64 - x0 as i64)) as i32)
+    }
+}
+
+/// Calibration of the engineering-unit values (P-SEN-1; HIS-11), from the calibration set
+/// (A1.12) once its encoding is fixed in Table P-1 (proposed 0095, not built against). Until then
+/// [`SensorCal::PENDING`] has no law: every value is invalid, every register 0 and `SENSOR_VALID`
+/// clear. A law per sensor; `p_min_mw` is the `P_min` of the SWR row (P-PWR-2), below which the
+/// safety core does not evaluate SWR, so `TLM_SWR` is not valid there.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SensorCal {
-    _pending: (),
+    pub fwd: Option<PowerLaw>,
+    pub rev: Option<PowerLaw>,
+    pub pa_temp: Option<Table>,
+    pub supply_mv: Option<Linear>,
+    pub pa_current_ma: Option<Linear>,
+    pub p_min_mw: Option<u32>,
+}
+
+/// One reading in engineering units; `None` where the law is pending.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Values {
+    pub fwd_mw: Option<u32>,
+    pub rev_mw: Option<u32>,
+    pub pa_temp_mc: Option<i32>,
+    pub supply_mv: Option<u32>,
+    pub pa_current_ma: Option<u32>,
 }
 
 impl SensorCal {
+    /// This build: no law (P-SEN-1 pending).
+    pub const PENDING: SensorCal = SensorCal { fwd: None, rev: None, pa_temp: None, supply_mv: None, pa_current_ma: None, p_min_mw: None };
+
     /// The sensor calibration in a set's entries (Table M-5): `None` in this build (P-SEN-1
     /// has no encoding in Table P-1 yet), whatever the set holds.
     pub fn from_entries(_entries: &[u8]) -> Option<Self> {
         None
     }
+
+    /// The engineering values of one reading.
+    pub fn values(&self, r: &Raw) -> Values {
+        let r = r.clamped();
+        let nonneg = |v: Option<i32>| v.map(|v| v.max(0) as u32);
+        Values {
+            fwd_mw: self.fwd.and_then(|l| l.mw(r.fwd)),
+            rev_mw: self.rev.and_then(|l| l.mw(r.rev)),
+            pa_temp_mc: self.pa_temp.and_then(|t| t.eval(r.pa_temp)),
+            supply_mv: nonneg(self.supply_mv.and_then(|l| l.eval(r.supply))),
+            pa_current_ma: nonneg(self.pa_current_ma.and_then(|l| l.eval(r.pa_current))),
+        }
+    }
+}
+
+/// Integer square root (floor).
+fn isqrt(v: u128) -> u128 {
+    if v < 2 {
+        return v;
+    }
+    let mut x = v;
+    let mut y = (x + 1) / 2;
+    while y < x {
+        x = y;
+        y = (x + v / x) / 2;
+    }
+    x
+}
+
+/// 1000 × SWR of forward power `f` and reflected power `r` (B9.5): SWR = (1 + Γ) / (1 - Γ), Γ =
+/// sqrt(r / f); `u32::MAX` when all is reflected (Γ >= 1).
+pub fn swr_x1000(f_mw: u32, r_mw: u32) -> u32 {
+    if f_mw == 0 || r_mw >= f_mw {
+        return u32::MAX;
+    }
+    const ONE: u128 = 1_000_000_000; // Γ in 10⁻⁹, the result rounded to the nearest thousandth
+    let g = isqrt(r_mw as u128 * ONE * ONE / f_mw as u128);
+    let (num, den) = (1000 * (ONE + g), ONE - g);
+    ((num + den / 2) / den).min(u32::MAX as u128) as u32
 }
 
 /// The telemetry registers this unit has (Table B8-2): one per sensor that [HIS] HIS 85
@@ -231,12 +347,36 @@ pub struct Registers {
 }
 
 impl Registers {
-    /// The registers for one reading. Without a sensor calibration every value is 0 and
-    /// `SENSOR_VALID` is 0 (P-SEN-1; record `telemetry`, `cal_info`).
-    /// No [`SensorCal`] can exist in this build, so this is always the all-zero set; the
-    /// conversions come with P-SEN-1's encoding in Table P-1.
-    pub fn from_reading(_raw: Option<&Raw>, _cal: Option<&SensorCal>) -> Self {
-        Registers::default()
+    /// The registers for one reading. A value is valid only where its law is set; an invalid
+    /// one reads 0 with its `SENSOR_VALID` bit clear (P-SEN-1; record `telemetry`, `cal_info`).
+    /// `TLM_SWR` needs both powers and forward power above `P_min`, as the safety core uses it.
+    pub fn from_reading(raw: Option<&Raw>, cal: Option<&SensorCal>) -> Self {
+        let (Some(raw), Some(cal)) = (raw, cal) else { return Registers::default() };
+        let v = cal.values(raw);
+        let mut r = Registers::default();
+        if let Some(t) = v.pa_temp_mc {
+            r.pa_temp = t;
+            r.sensor_valid |= valid::PA_TEMP;
+        }
+        if let Some(i) = v.pa_current_ma {
+            r.pa_current = i;
+            r.sensor_valid |= valid::PA_CURRENT;
+        }
+        if v.supply_mv.is_some() {
+            r.sensor_valid |= valid::SUPPLY_V;
+        }
+        if v.fwd_mw.is_some() {
+            r.sensor_valid |= valid::FWD_POWER;
+        }
+        if v.rev_mw.is_some() {
+            r.sensor_valid |= valid::REV_POWER;
+        }
+        if let (Some(f), Some(rv), Some(p_min)) = (v.fwd_mw, v.rev_mw, cal.p_min_mw) {
+            if f > p_min {
+                r.swr = swr_x1000(f, rv);
+            }
+        }
+        r
     }
 
     /// Register pairs in Table B8-2 order, for a push or a snapshot: the present registers and
@@ -488,5 +628,78 @@ mod tests {
         assert_eq!(pending::SENSOR_PLAUSIBLE_MS, None, "P-SEN-2: no plausibility judgement");
         assert_eq!(pending::PA_TEMP_TAU_MS, None, "P-SEN-4");
         assert!(pending::SENSOR_READ_MS <= 10, "B9.4: fast registers every 10 ms");
+    }
+
+    /// Test constants (not measured values): a power law with full scale at 100 W, linear supply
+    /// and current laws, a 3-point NTC table.
+    fn test_cal() -> SensorCal {
+        // W = (x / N × c1)² / c2: c1 = 10, c2 = 1 gives 100 W at full scale.
+        let p = PowerLaw { c1_micro: 10_000_000, c2_micro: 1_000_000 };
+        let mut pts = [(0u16, 0i32); 8];
+        pts[..3].copy_from_slice(&[(500, 120_000), (2000, 60_000), (3500, 0)]);
+        SensorCal {
+            fwd: Some(p),
+            rev: Some(p),
+            pa_temp: Some(Table { points: pts, n: 3 }),
+            supply_mv: Some(Linear { num: 20_000, den: 4095, offset: 0 }),
+            pa_current_ma: Some(Linear { num: 30_000, den: 4095, offset: -100 }),
+            p_min_mw: Some(1_000),
+        }
+    }
+
+    #[test]
+    fn pending_constants_leave_every_register_invalid() {
+        let r = Registers::from_reading(Some(&R), Some(&SensorCal::PENDING));
+        assert_eq!(r, Registers::default());
+        assert_eq!(SensorCal::PENDING.values(&R), Values::default());
+        assert_eq!(Registers::from_reading(None, Some(&test_cal())), Registers::default(), "no reading");
+    }
+
+    #[test]
+    fn laws_with_test_constants() {
+        let c = test_cal();
+        let p = c.fwd.unwrap();
+        assert_eq!(p.mw(4095), Some(100_000), "full scale: 100 W");
+        assert_eq!(p.mw(2048), Some(25_012), "half scale: a quarter, square law");
+        assert_eq!(p.mw(0), Some(0));
+        assert_eq!(PowerLaw { c1_micro: 1, c2_micro: 0 }.mw(100), None);
+        let t = c.pa_temp.unwrap();
+        assert_eq!((t.eval(500), t.eval(1250), t.eval(2000), t.eval(3500)), (Some(120_000), Some(90_000), Some(60_000), Some(0)));
+        assert_eq!(t.eval(4000), Some(-20_000), "the end segment goes on");
+        assert_eq!(c.supply_mv.unwrap().eval(4095), Some(20_000));
+        assert_eq!(c.values(&Raw { pa_current: 0, ..R }).pa_current_ma, Some(0), "negative clamped to 0");
+    }
+
+    #[test]
+    fn swr_from_the_two_powers() {
+        assert_eq!(swr_x1000(100_000, 0), 1000);
+        assert_eq!(swr_x1000(90_000, 10_000), 2000, "Γ = 1/3");
+        assert_eq!(swr_x1000(40_000, 10_000), 3000, "Γ = 1/2");
+        assert_eq!(swr_x1000(10_000, 10_000), u32::MAX, "all reflected");
+        // Consistent with the limit check of the safety core.
+        assert!(!g7250_safety::limits::swr_above(90_000, 10_000, 2000));
+    }
+
+    #[test]
+    fn registers_and_sensor_valid_with_test_constants() {
+        let c = test_cal();
+        let raw = Raw { fwd: 4095, rev: 1365, pa_current: 4095, pa_temp: 2000, supply: 2730 };
+        let r = Registers::from_reading(Some(&raw), Some(&c));
+        assert_eq!(r.pa_temp, 60_000);
+        assert_eq!(r.pa_current, 29_900);
+        assert_eq!(r.sensor_valid, valid::FWD_POWER | valid::REV_POWER | valid::PA_TEMP | valid::SUPPLY_V | valid::PA_CURRENT);
+        // rev = 1365/4095 = 1/3 of full scale: P = 100 W / 9, Γ = 1/3, SWR 2.
+        assert!((1995..=2005).contains(&r.swr), "{}", r.swr);
+        // Forward power at or below P_min: SWR not valid (the safety core does not evaluate it).
+        let low = Registers::from_reading(Some(&Raw { fwd: 12, rev: 1, ..raw }), Some(&c));
+        assert_eq!(low.swr, 0);
+        // A missing law: that value invalid, its bit clear, the others kept.
+        let no_temp = SensorCal { pa_temp: None, ..c };
+        let r = Registers::from_reading(Some(&raw), Some(&no_temp));
+        assert_eq!((r.pa_temp, r.sensor_valid & valid::PA_TEMP), (0, 0));
+        assert_ne!(r.sensor_valid & valid::PA_CURRENT, 0);
+        // No SWR without P_min.
+        let no_pmin = SensorCal { p_min_mw: None, ..c };
+        assert_eq!(Registers::from_reading(Some(&raw), Some(&no_pmin)).swr, 0);
     }
 }

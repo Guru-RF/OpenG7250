@@ -134,3 +134,15 @@ fn absent_sensors_have_no_register_and_the_record_says_so_t_b9_06() {
     let pushed: Vec<u16> = Registers::default().pairs().iter().map(|&(a, _)| a).collect();
     assert!(!pushed.iter().any(|a| [0x0301, 0x0302, 0x0303, 0x0305].contains(a)), "{pushed:?}");
 }
+
+#[test]
+fn computed_telemetry_reads_back_and_sensor_valid_starts_the_session() {
+    // With a law set (test values here), the register map reads what telemetry computed.
+    let (mut m, tx) = (map(), TxCore::new(1, &MEASURED));
+    m.tlm = Registers { pa_temp: -5_000, pa_current: 12_345, swr: 1_500, sensor_valid: telemetry::valid::PA_TEMP | telemetry::valid::PA_CURRENT };
+    assert_eq!(m.read(TLM_PA_TEMP0, &tx), Some(-5_000i32 as u32), "m°C, signed");
+    assert_eq!(m.read(TLM_PA_CURRENT, &tx), Some(12_345));
+    assert_eq!(m.read(TLM_SWR, &tx), Some(1_500));
+    assert_eq!(m.read(SENSOR_VALID, &tx), Some(0b10_0100));
+    assert!(m.session_start_pairs(&tx).contains(&(SENSOR_VALID, 0b10_0100)), "pushed at a session start");
+}
