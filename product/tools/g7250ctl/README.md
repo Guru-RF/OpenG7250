@@ -319,6 +319,14 @@ clear and PA enable clear on every path. Dropping a session unkeys it and sends 
 
   It never arms: the refusal is tried only while the record says TX is not calibrated. If a
   session of another host runs, it stops before the session steps. Exit 0 when there is no STOP.
+- `report <host> [--out DIR] [--tar]` writes a bundle for a fault report to a new folder
+  (default `g7250-report-<UTC time>`): `info`, `stats`, `config`, `calibration` (from `config
+  get` and `calibration get`), `log` (`READ_LOG` from 0 to the end), each as `.txt` and
+  `.json`; `caps` (`caps --raw`); `check.txt` (the `check` lines); and `report.txt` /
+  `report.json` with g7250ctl's version, the start and end time and each section read or
+  NOT READ with the reason. `--tar` also writes `DIR.tar`. It sends only read commands and
+  `check`'s steps, and reads no secret. Exit 0 when the management port answered, 3 when
+  not (the bundle is written either way).
 - `p2 rate <host> [--seconds S] [--rate KSPS]... [--tolerance PCT]` is the DDC0 receive check
   of T-B6-08, read-only. At each offered rate (from `ddc_rates`, or those given) it compares the
   packet rate with rate / 238 per second and counts gaps, losses, reorders and packets without

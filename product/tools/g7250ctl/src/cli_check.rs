@@ -24,12 +24,13 @@ enum Level {
     Stop,
 }
 
-#[derive(Default)]
-struct Report {
+struct Report<'a> {
     lines: Vec<(Level, String)>,
+    /// Where each line goes: stdout for `check`, the bundle for `report`.
+    out: &'a mut dyn FnMut(&str),
 }
 
-impl Report {
+impl Report<'_> {
     fn add(&mut self, level: Level, text: impl Into<String>) {
         let text = text.into();
         let tag = match level {
@@ -37,7 +38,7 @@ impl Report {
             Level::Note => "note",
             Level::Stop => "STOP",
         };
-        println!("{tag:<4}  {text}");
+        (self.out)(&format!("{tag:<4}  {text}"));
         self.lines.push((level, text));
     }
     fn check(&mut self, ok: bool, text: impl Into<String>) -> bool {
@@ -50,8 +51,21 @@ impl Report {
 }
 
 pub fn run(policy: Policy, target: &Target) -> Outcome {
+    let stops = collect(policy, target, &mut |l| println!("{l}"))?;
+    if stops == 0 { Ok(exit::OK) } else { Err((exit::STATUS, format!("{stops} STOP"))) }
+}
+
+/// Run the check, giving each line and the closing line to `out`; the number of STOP lines.
+pub fn collect(policy: Policy, target: &Target, out: &mut dyn FnMut(&str)) -> Result<usize, (u8, String)> {
+    let mut r = Report { lines: Vec::new(), out };
+    steps(policy, target, &mut r)?;
+    let stops = r.stops();
+    (r.out)(&if stops == 0 { "check passed: no STOP".to_string() } else { format!("check: {stops} STOP line(s); do not go on before each is understood") });
+    Ok(stops)
+}
+
+fn steps(policy: Policy, target: &Target, r: &mut Report) -> Result<(), (u8, String)> {
     let radio = target.radio()?;
-    let mut r = Report::default();
     let io = |e: std::io::Error| (exit::ERROR, e.to_string());
 
     // 1. Management: IDENTIFY (A1.5).
@@ -62,7 +76,7 @@ pub fn run(policy: Policy, target: &Target) -> Outcome {
     match reads::identify(&mut c, radio.addr(7251)) {
         Err(f) => {
             r.add(Level::Stop, format!("management: {f}"));
-            return finish(&r);
+            return Ok(());
         }
         Ok(a) => {
             let i = Identify::decode(&a.payload).expect("checked by reads::identify");
@@ -145,7 +159,7 @@ pub fn run(policy: Policy, target: &Target) -> Outcome {
         }
     }
     if !session_ok {
-        return finish(&r);
+        return Ok(());
     }
 
     // 5. A receive session (B5): status every 50 ms, the record unasked, the token, the timer.
@@ -186,11 +200,5 @@ pub fn run(policy: Policy, target: &Target) -> Outcome {
         None => r.add(Level::Note, "no capability record: the arm refusal is not tried"),
     }
     s.stop().map_err(io)?;
-    finish(&r)
-}
-
-fn finish(r: &Report) -> Outcome {
-    let stops = r.stops();
-    println!("{}", if stops == 0 { "check passed: no STOP".to_string() } else { format!("check: {stops} STOP line(s); do not go on before each is understood") });
-    if stops == 0 { Ok(exit::OK) } else { Err((exit::STATUS, format!("{stops} STOP"))) }
+    Ok(())
 }

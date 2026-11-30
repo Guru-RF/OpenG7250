@@ -20,6 +20,7 @@ details, and the spec (product/spec) is the contract.
 |---|---|
 | First power-up of the open firmware: read-only pass/STOP list (never arms) | `g7250ctl check HOST` |
 | Who is it, what runs, is a secret set | `g7250ctl info ADDR` |
+| Bundle for a fault report: info, stats, config, calibration, caps, the whole log and check, with the time and version; read-only, no secret | `g7250ctl report HOST --tar` |
 | Counters | `g7250ctl stats ADDR` |
 | Log (add `--follow` to keep reading) | `g7250ctl logs ADDR` |
 | Configuration | `g7250ctl config get ADDR`, `g7250ctl config set ADDR --secret-file F ...` |
@@ -75,7 +76,8 @@ you try again.
 - **Log line `config: C-3 lost, TX closed until rewritten`.** TX stays closed. Write every C-3
   item in one `config set` (the 48 text names them), from known-good values only.
 - **Log line `fault N entered (class 2)`, or a fault you don't know.** Leave the radio as it
-  is and report the log.
+  is and report the log: `g7250ctl report HOST --tar` collects it with the rest, and the
+  `.tar` goes with the report.
 - **"the radio kept its old address".** The new network setting did not come up (A1.6 C-4).
   Check `config get` and the log before you change the network again.
 - **Exit 5 from `calibration restore`, or "restoring the saved set failed" from `measure rx`.**

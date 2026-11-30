@@ -6,6 +6,7 @@ mod cli_cal;
 mod cli_check;
 mod cli_measure;
 mod cli_p2;
+mod cli_report;
 mod cli_stock;
 mod cli_update;
 mod cli_write;
@@ -24,8 +25,11 @@ use g7250ctl::render::{self, Json};
 use g7250ctl::transport::{Client, Policy};
 use g7250ctl::{discover, exit, resolve};
 
+/// The version `--version` shows, also written into a `report` bundle.
+pub(crate) const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (commit ", env!("G7250CTL_REV"), ")");
+
 #[derive(Parser)]
-#[command(name = "g7250ctl", version = concat!(env!("CARGO_PKG_VERSION"), " (commit ", env!("G7250CTL_REV"), ")"), about = "Manage a G7250 running the OpenG7250 firmware (management channel, UDP 7251)")]
+#[command(name = "g7250ctl", version = VERSION, about = "Manage a G7250 running the OpenG7250 firmware (management channel, UDP 7251)")]
 struct Cli {
     /// Print JSON instead of text.
     #[arg(long, global = true)]
@@ -128,6 +132,10 @@ enum Cmd {
         #[command(flatten)]
         target: cli_p2::Target,
     },
+    /// Collect a read-only bundle for a fault report: info, stats, config, calibration, the
+    /// capability record, the whole log and the check, with the time and g7250ctl's version.
+    /// Asks for no secret and writes nothing to the radio.
+    Report(cli_report::ReportArgs),
     /// Measurement tools for the pending hardware parameters (Annex P).
     Measure {
         #[command(subcommand)]
@@ -261,6 +269,7 @@ fn run(cli: &Cli, policy: Policy) -> Outcome {
         Cmd::P2 { op } => cli_p2::run(cli.json, policy, op),
         Cmd::Measure { op } => cli_measure::run(cli.json, policy, op),
         Cmd::Check { target } => cli_check::run(policy, target),
+        Cmd::Report(a) => cli_report::run(cli.json, policy, a),
         Cmd::Calibration { op: CalibrationOp::Get { addr } } => {
             let (mut c, to) = open(policy, addr)?;
             let cal = reads::get_calibration(&mut c, to).map_err(fail)?;
