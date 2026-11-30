@@ -1146,6 +1146,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     ident.tx_arm_state = p2.tx.arm_state_reg();
                     ident.owner = p2.session.owner().unwrap_or(([0; 4], 0));
                     let mut rng = |c: &mut [u8; 16]| crate::nv::rng_fill(c);
+                    // GET_SENSORS_RAW (proposed 0098): the cached sensor words.
+                    let mut raw_buf = [0u8; 5 + 5 * g7250_proto::mgmt::payload::SENSOR_RAW_LEN];
+                    let raw_n = crate::telemetry::sensors_raw_reply(now, &mut raw_buf);
                     let mut ctx = Ctx {
                         now_ms: now,
                         own_ip: cfg.ip,
@@ -1160,6 +1163,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         c3_lost: mgmt.c3_lost,
                         update: &mut crate::update::Port { u: &mut mgmt.update, store: mgmt.store.as_mut() },
                         prx2_candidates: cfg!(feature = "prx2-candidate"),
+                        sensors_raw: &raw_buf[..raw_n],
                     };
                     // A datagram longer than the buffer arrives cut off; the header still decides
                     // (A1.4: 19 for a declared length above 1000, else 17 for the length mismatch).

@@ -119,11 +119,13 @@ struct World {
     flags: u8,
     /// The RNG fails (no challenge can be made).
     rng_fails: bool,
+    /// The board's GET_SENSORS_RAW reply (proposed 0098).
+    sensors_raw: Vec<u8>,
 }
 
 impl World {
     fn new() -> Self {
-        World { id: Identify { model: b"G7250", mac: [2, 0, 0, 0, 0x72, 0x50], versions: [1, 0, 44, 1, 1], active_level: 1, ..Default::default() }, n: 0, secret: None, p2: false, armed: false, c3_lost: false, prx2_candidates: false, up: Model::default(), config: vec![1, 1, 0], own: OWN, flags: 0, rng_fails: false }
+        World { id: Identify { model: b"G7250", mac: [2, 0, 0, 0, 0x72, 0x50], versions: [1, 0, 44, 1, 1], active_level: 1, ..Default::default() }, n: 0, secret: None, p2: false, armed: false, c3_lost: false, prx2_candidates: false, up: Model::default(), config: vec![1, 1, 0], own: OWN, flags: 0, rng_fails: false, sensors_raw: Vec::new() }
     }
     fn call(&mut self, srv: &mut Server, src: ([u8; 4], u16), d: &[u8], now: u64) -> Option<(u32, Status, Vec<u8>)> {
         let mut n = self.n;
@@ -142,6 +144,7 @@ impl World {
             armed: self.armed,
             c3_lost: self.c3_lost,
             prx2_candidates: self.prx2_candidates,
+            sensors_raw: &self.sensors_raw,
             ..common::ctx(now, &self.id, &mut rng, &mut self.up)
         };
         let mut out = [0u8; mgmt::MAX_REPLY];
@@ -1635,4 +1638,31 @@ fn identify_fits_a_reply_at_its_largest_and_a_text_no_tlv_holds_is_too_large() {
     w.id.model = &TOO_LONG;
     let (_, st, p) = w.call(&mut s, HOST, &req(20, Command::Identify, &[]), 10).unwrap();
     assert_eq!((st, p.len()), (Status::TooLarge, 0));
+}
+
+#[test]
+fn get_sensors_raw_needs_no_auth_works_without_a_session_and_changes_nothing_0098() {
+    use g7250_proto::mgmt::payload::{decode_sensors_raw, encode_sensors_raw, sensor_kind, SensorRaw};
+    let mut s = Server::new();
+    let mut w = World::new();
+    let e = [
+        SensorRaw { kind: sensor_kind::FWD_POWER, index: 0, raw: 100, read_ms: 990 },
+        SensorRaw { kind: sensor_kind::PA_TEMP, index: 0, raw: 2000, read_ms: 990 },
+    ];
+    let mut b = [0u8; 64];
+    let n = encode_sensors_raw(1000, &e, &mut b).unwrap();
+    w.sensors_raw = b[..n].to_vec();
+    s.take_effects();
+    let (id, st, p) = w.call(&mut s, HOST, &req(10, Command::GetSensorsRaw, &[]), 1000).unwrap();
+    assert_eq!((id, st), (10, Status::Ok), "no secret, no session, no authentication");
+    let (up, it) = decode_sensors_raw(&p).unwrap();
+    assert_eq!((up, it.collect::<Vec<_>>()), (1000, e.to_vec()));
+    assert!(s.take_effects().is_empty(), "reading changes nothing");
+    // No reading yet: an empty payload from the board stands for "nothing to list"; the reply
+    // is what the board gave.
+    w.sensors_raw = { let mut b = [0u8; 8]; let n = encode_sensors_raw(5, &[], &mut b).unwrap(); b[..n].to_vec() };
+    let p = w.call(&mut s, HOST, &req(20, Command::GetSensorsRaw, &[]), 1100).unwrap().2;
+    assert_eq!(p, [0, 0, 0, 5, 0]);
+    // The decoder refuses a cut reply.
+    assert!(decode_sensors_raw(&[0, 0, 0, 5, 1, 0]).is_err());
 }
