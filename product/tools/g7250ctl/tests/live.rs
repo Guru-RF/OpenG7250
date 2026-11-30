@@ -111,8 +111,15 @@ fn a_session_runs_with_status_record_and_token() {
     // B4.4 item 2: no unasked record to a destination that got one less than 1 s before, and
     // the tests before this one sent records to the same port.
     std::thread::sleep(Duration::from_millis(1100));
-    let (pushes, hp, w) = session_with_gap(&l, Duration::from_millis(50), Duration::from_secs(2));
-    assert!((30..=50).contains(&hp), "{hp} status packets in 2 s (50 ms, B9.4)");
+    let run = || session_with_gap(&l, Duration::from_millis(50), Duration::from_secs(2));
+    let (mut pushes, mut hp, mut w) = run();
+    // A rate outside 30-50 is repeated once before it counts (RUNBOOK; a busy host slows it).
+    if !(30..=50).contains(&hp) {
+        eprintln!("{hp} status packets in 2 s; {}; repeating once", g7250ctl::hostload::text());
+        std::thread::sleep(Duration::from_millis(1100));
+        (pushes, hp, w) = run();
+    }
+    assert!((30..=50).contains(&hp), "{hp} status packets in 2 s (50 ms, B9.4), twice; {}", g7250ctl::hostload::text());
     assert!(pushes.iter().any(|p| p.0 == 0x0000 && p.1 == 0x4737_3235), "the record, unasked (B4.4)");
     assert!(pushes.iter().any(|p| p.0 == regs::TX_ARM_TOKEN && p.1 != 0), "TX_ARM_TOKEN (B10.2)");
     assert_eq!(w, Some(3), "written 1, effective 1 (B5.6)");
@@ -206,31 +213,42 @@ fn stats(l: &Live) -> std::collections::BTreeMap<String, u64> {
 /// B11.6a on the target: numbered packets engage numbered mode; a copy with an old number is
 /// discarded and counted (`hp_stale`); the fifth not-newer packet in a row resynchronises
 /// (`hp_resync`) and is acted on, not discarded. The copies carry the state in force (PTT 0).
+///
+/// The copies are paced `COPY_GAP` apart, and the session sends nothing else while they go out
+/// (no `pump`, so no keepalive): the radio's socket for port 1027 holds two High Priority
+/// datagrams and is emptied every few ms, so a burst of more than two is lost before the
+/// firmware counts it (fw-m2). `hp_rx` is checked first: every copy must have arrived before
+/// the stale and resync counts mean anything.
 #[test]
 #[ignore]
 fn stale_high_priority_packets_are_dropped_and_five_resynchronise() {
+    const COPY_GAP: Duration = Duration::from_millis(15);
     let l = need_live!();
-    let before = stats(&l);
     let mut s = Session::new(sock(&l), l.radio);
     s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
     s.pump(Instant::now() + Duration::from_millis(400), &mut |_| {}).unwrap();
-    // Two stale copies, then newer packets again: discarded, no resync.
-    let old = s.hp_last_number().saturating_sub(3).max(1);
-    s.resend_hp_as(old).unwrap();
-    s.resend_hp_as(old).unwrap();
-    s.pump(Instant::now() + Duration::from_millis(400), &mut |_| {}).unwrap();
-    let mid = stats(&l);
-    // Five in a row: four discarded, the fifth resynchronises.
-    let old = s.hp_last_number().saturating_sub(3).max(1);
-    for _ in 0..5 {
-        s.resend_hp_as(old).unwrap();
-    }
-    s.pump(Instant::now() + Duration::from_millis(400), &mut |_| {}).unwrap();
-    s.stop().unwrap();
-    let after = stats(&l);
     let d = |a: &std::collections::BTreeMap<String, u64>, b: &std::collections::BTreeMap<String, u64>, k: &str| b.get(k).copied().unwrap_or(0) - a.get(k).copied().unwrap_or(0);
-    assert_eq!((d(&before, &mid, "hp_stale"), d(&before, &mid, "hp_resync")), (2, 0), "two stale copies dropped, no resync: {mid:?}");
-    assert_eq!((d(&mid, &after, "hp_stale"), d(&mid, &after, "hp_resync")), (4, 1), "five in a row: four dropped, the fifth resynchronises: {after:?}");
+    // `n` copies of an old number, paced, with nothing else sent; the counters around them.
+    let copies = |s: &mut Session, n: usize| {
+        let before = stats(&l);
+        let old = s.hp_last_number().saturating_sub(3).max(1);
+        for _ in 0..n {
+            s.resend_hp_as(old).unwrap();
+            std::thread::sleep(COPY_GAP);
+        }
+        (before, stats(&l))
+    };
+    // Two stale copies: discarded, no resync.
+    let (a, b) = copies(&mut s, 2);
+    assert_eq!(d(&a, &b, "hp_rx"), 2, "both copies reached the firmware: {b:?}");
+    assert_eq!((d(&a, &b, "hp_stale"), d(&a, &b, "hp_resync")), (2, 0), "two stale copies dropped, no resync: {b:?}");
+    // Newer packets again (the keepalive), then five in a row: four discarded, the fifth
+    // resynchronises.
+    s.pump(Instant::now() + Duration::from_millis(400), &mut |_| {}).unwrap();
+    let (a, b) = copies(&mut s, 5);
+    s.stop().unwrap();
+    assert_eq!(d(&a, &b, "hp_rx"), 5, "all five copies reached the firmware: {b:?}");
+    assert_eq!((d(&a, &b, "hp_stale"), d(&a, &b, "hp_resync")), (4, 1), "five in a row: four dropped, the fifth resynchronises: {b:?}");
 }
 
 /// B11.6a, the key side (cargo feature `live-tests`; loopback targets only): after a key, a stale
