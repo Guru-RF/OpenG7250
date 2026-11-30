@@ -512,12 +512,11 @@ def t_a1_96(ctx: Ctx):
             g = ctx.got(c.req("GET_CALIBRATION"), "GET_CALIBRATION")
             ctx.eq("GET_CALIBRATION: 37 bytes, id zeros, date 0, source length 0, no entries", (g["status"], g["payload"]), (0, bytes(37)))
             r = c.authed("SET_CALIBRATION", s, simulated_set())
-            if not r or r["status"] != 0:
-                ctx.part(f"with a set holding S2 and T3: the simulated set is refused ({r['status'] if r else None})")
-                return
-            conf = get_config(c)
-            ctx.check("with a set holding S2 and T3 both tags are there, 2 bytes each, not 0",
-                      all(len(conf.get(t, b"")) == 2 and conf[t] != b"\0\0" for t in (9, 10)), f"{conf.get(9)!r}, {conf.get(10)!r}")
+            ctx.eq("SET_CALIBRATION of the simulated set (P-RX-2 in the encoding of Table P-1): 0",
+                   r["status"] if r else None, 0)
+            # S2 and T3 are P-PWR-2 values, whose encoding Table P-1 does not fix yet: a set cannot be said to hold
+            # them until it does
+            ctx.part("with a set holding S2 and T3: needs 0094 and 0095 (P-PWR-2 encoding)")
         finally:
             saved.restore(s)
 
