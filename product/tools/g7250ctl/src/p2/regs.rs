@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 ON8ST
+//! G7250 register map, host side (Table B8-2, Table B8-3).
+
+pub const CAP_REQUEST: u16 = 0x0100;
+pub const STREAM_STATUS: u16 = 0x0101;
+pub const LINK_STATUS: u16 = 0x0102;
+pub const WRITE_STATUS: u16 = 0x0103;
+pub const TX_ARM_TOKEN: u16 = 0x0200;
+pub const TX_ARM: u16 = 0x0201;
+pub const TX_ARM_STATE: u16 = 0x0202;
+pub const TX_STATE: u16 = 0x0203;
+pub const TX_MODE_CLASS: u16 = 0x0204;
+pub const KEYED_TIMEOUT: u16 = 0x0205;
+pub const WATCHDOG_STATE: u16 = 0x0206;
+pub const SAFETY_STATE: u16 = 0x0210;
+pub const FAULT_CODE: u16 = 0x0211;
+pub const FAULT_FLAGS: u16 = 0x0212;
+pub const FAULT_CLASS: u16 = 0x0213;
+pub const TRIP_COUNT: u16 = 0x0214;
+pub const FAULT_CLEAR: u16 = 0x0215;
+pub const LIMIT_STATUS: u16 = 0x0220;
+pub const LIMIT_INHIBIT: u16 = 0x0221;
+pub const LIMIT_TX_TIME: u16 = 0x0230;
+pub const LIMIT_FWD_POWER: u16 = 0x0231;
+pub const LIMIT_SWR: u16 = 0x0232;
+pub const LIMIT_PA_TEMP: u16 = 0x0233;
+pub const TLM_PA_TEMP: [u16; 4] = [0x0300, 0x0301, 0x0302, 0x0303];
+pub const TLM_PA_CURRENT: u16 = 0x0304;
+pub const TLM_SUPPLY_CURRENT: u16 = 0x0305;
+pub const TLM_SWR: u16 = 0x0306;
+pub const SENSOR_VALID: u16 = 0x0307;
+pub const ATU_TUNE: u16 = 0x0400;
+pub const ATU_STATE: u16 = 0x0401;
+pub const ANT_STATE: u16 = 0x0500;
+
+/// `ARM_MAGIC` = "G7TX" (B8.6).
+pub const ARM_MAGIC: u32 = 0x4737_5458;
+
+/// Every register of Table B8-2 with its name and whether it is read-only (RO).
+pub const TABLE: &[(u16, &str, bool)] = &[
+    (CAP_REQUEST, "CAP_REQUEST", false),
+    (STREAM_STATUS, "STREAM_STATUS", true),
+    (LINK_STATUS, "LINK_STATUS", true),
+    (WRITE_STATUS, "WRITE_STATUS", true),
+    (TX_ARM_TOKEN, "TX_ARM_TOKEN", true),
+    (TX_ARM, "TX_ARM", false),
+    (TX_ARM_STATE, "TX_ARM_STATE", true),
+    (TX_STATE, "TX_STATE", true),
+    (TX_MODE_CLASS, "TX_MODE_CLASS", false),
+    (KEYED_TIMEOUT, "KEYED_TIMEOUT", false),
+    (WATCHDOG_STATE, "WATCHDOG_STATE", true),
+    (SAFETY_STATE, "SAFETY_STATE", true),
+    (FAULT_CODE, "FAULT_CODE", true),
+    (FAULT_FLAGS, "FAULT_FLAGS", true),
+    (FAULT_CLASS, "FAULT_CLASS", true),
+    (TRIP_COUNT, "TRIP_COUNT", true),
+    (FAULT_CLEAR, "FAULT_CLEAR", false),
+    (LIMIT_STATUS, "LIMIT_STATUS", true),
+    (LIMIT_INHIBIT, "LIMIT_INHIBIT", true),
+    (LIMIT_TX_TIME, "LIMIT_TX_TIME", false),
+    (LIMIT_FWD_POWER, "LIMIT_FWD_POWER", false),
+    (LIMIT_SWR, "LIMIT_SWR", false),
+    (LIMIT_PA_TEMP, "LIMIT_PA_TEMP", false),
+    (0x0300, "TLM_PA_TEMP0", true),
+    (0x0301, "TLM_PA_TEMP1", true),
+    (0x0302, "TLM_PA_TEMP2", true),
+    (0x0303, "TLM_PA_TEMP3", true),
+    (TLM_PA_CURRENT, "TLM_PA_CURRENT", true),
+    (TLM_SUPPLY_CURRENT, "TLM_SUPPLY_CURRENT", true),
+    (TLM_SWR, "TLM_SWR", true),
+    (SENSOR_VALID, "SENSOR_VALID", true),
+    (ATU_TUNE, "ATU_TUNE", false),
+    (ATU_STATE, "ATU_STATE", true),
+    (ANT_STATE, "ANT_STATE", true),
+];
+
+/// The sensor registers the P-SEN logger reads (group 3).
+pub const TELEMETRY: [u16; 8] = [0x0300, 0x0301, 0x0302, 0x0303, TLM_PA_CURRENT, TLM_SUPPLY_CURRENT, TLM_SWR, SENSOR_VALID];
+
+/// Read-only registers of Table B8-2 and the capability record (0x0000-0x00EE, B4.6). Only
+/// these may be "read" by writing them (B8.4a); a write to any other address changes it.
+pub fn is_read_only(addr: u16) -> bool {
+    addr <= 0x00EE || TABLE.iter().any(|&(a, _, ro)| a == addr && ro)
+}
+
+pub fn name(addr: u16) -> Option<&'static str> {
+    TABLE.iter().find(|r| r.0 == addr).map(|r| r.1)
+}
+
+/// A name of Table B8-2 or a hex address (0x0307 or 0307).
+pub fn parse(s: &str) -> Option<u16> {
+    if let Some(&(a, _, _)) = TABLE.iter().find(|r| r.1.eq_ignore_ascii_case(s)) {
+        return Some(a);
+    }
+    u16::from_str_radix(s.strip_prefix("0x").unwrap_or(s), 16).ok()
+}
+
+/// Arm reject reason, `TX_ARM_STATE` [15:8] (Table B8-3).
+pub fn arm_reject(code: u8) -> &'static str {
+    match code {
+        0 => "none",
+        1 => "NOT_OWNER",
+        2 => "NOT_RUNNING",
+        3 => "WATCHDOG_DISABLED",
+        4 => "IN_FAULT",
+        5 => "INHIBITED",
+        6 => "PTT_ACTIVE",
+        7 => "LEVEL_NOT_ACTIVE",
+        8 => "MAINTENANCE",
+        9 => "NO_MODE_CLASS",
+        10 => "BAD_TOKEN",
+        11 => "TX_NOT_IMPLEMENTED",
+        12 => "NOT_CALIBRATED",
+        _ => "reserved",
+    }
+}
+
+/// Stream reason, `STREAM_STATUS` [6:0] per byte (Table B8-3).
+pub fn stream_reason(code: u8) -> &'static str {
+    match code {
+        0 => "none or running",
+        1 => "not enabled by the host",
+        2 => "not offered by this firmware",
+        3 => "sample rate not offered",
+        4 => "sample size not offered",
+        5 => "data format not offered",
+        6 => "time stamp or VITA-49 requested",
+        7 => "wideband parameters not offered",
+        8 => "link below 100 Mbit/s",
+        9 => "run bit clear",
+        10 => "update in progress",
+        11 => "VNA mode requested",
+        12 => "EER requested",
+        13 => "frequency encoding mismatch",
+        14 => "TX not calibrated",
+        _ => "reserved",
+    }
+}
+
+/// Write reject reason, `WRITE_STATUS` [7:0] (Table B8-3).
+pub fn write_reject(code: u8) -> &'static str {
+    match code {
+        1 => "UNKNOWN_ADDRESS",
+        2 => "READ_ONLY",
+        3 => "NOT_OWNER",
+        4 => "BAD_VALUE",
+        5 => "LOOSER_LIMIT",
+        6 => "BUSY",
+        7 => "NOT_CLEARABLE",
+        8 => "KEYED",
+        9 => "NOT_ARMED",
+        10 => "NOT_KEYABLE",
+        11 => "NOT_CALIBRATED",
+        _ => "reserved",
+    }
+}
+
+/// One line on a register value, decoded where Table B8-2 gives a layout.
+pub fn describe(addr: u16, v: u32) -> String {
+    let stream = |b: u8| format!("{}{}", if b & 0x80 != 0 { "running" } else { "stopped" }, if b & 0x7F != 0 { format!(" ({})", stream_reason(b & 0x7F)) } else { String::new() });
+    match addr {
+        STREAM_STATUS => format!("DDC0 {}, DUC0 {}", stream(v as u8), stream((v >> 8) as u8)),
+        LINK_STATUS => format!("{} Mbit/s{}{}", v & 0xFFFF, if v & 1 << 16 != 0 { " full duplex" } else { "" }, if v >> 24 == 1 { ", session refused: link below 100 Mbit/s" } else { "" }),
+        WRITE_STATUS => format!("0x{:04x} rejected: {} (count {})", v >> 16, write_reject(v as u8), (v >> 8) as u8),
+        TX_ARM_STATE => format!(
+            "{}; last reject {}; last drop {}; generation {}",
+            match v & 0xF {
+                0 => "disarmed",
+                1 => "armed",
+                2 => "inhibited",
+                _ => "reserved",
+            },
+            arm_reject((v >> 8) as u8),
+            (v >> 16) as u8,
+            v >> 24
+        ),
+        TX_STATE => format!("{}keyed; last unkey reason {}", if v & 1 != 0 { "" } else { "not " }, (v >> 16) as u8),
+        WATCHDOG_STATE => format!("written {}, effective {}{}", v & 1, (v >> 1) & 1, if v & 4 != 0 { ", no General packet yet" } else { "" }),
+        0x0300..=0x0303 => format!("{} m°C", v as i32),
+        TLM_PA_CURRENT | TLM_SUPPLY_CURRENT => format!("{} mA", v as i32),
+        TLM_SWR => if v == 0 { "not valid".into() } else { format!("SWR {:.3}", v as f64 / 1000.0) },
+        SENSOR_VALID => format!("0b{:08b}", v),
+        _ => format!("0x{v:08x}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_only_set_holds_no_writable_register() {
+        for w in [CAP_REQUEST, TX_ARM, TX_MODE_CLASS, KEYED_TIMEOUT, FAULT_CLEAR, LIMIT_TX_TIME, LIMIT_FWD_POWER, LIMIT_SWR, LIMIT_PA_TEMP, ATU_TUNE] {
+            assert!(!is_read_only(w), "0x{w:04x}");
+        }
+        for r in TELEMETRY.iter().chain(&[STREAM_STATUS, TX_ARM_TOKEN, TX_ARM_STATE, 0x0000, 0x00EE]) {
+            assert!(is_read_only(*r), "0x{r:04x}");
+        }
+        assert!(!is_read_only(0x00EF), "reserved");
+        assert!(!is_read_only(0x0399), "not in the table");
+    }
+
+    #[test]
+    fn names_and_addresses() {
+        assert_eq!(parse("sensor_valid"), Some(0x0307));
+        assert_eq!(parse("0x0202"), Some(0x0202));
+        assert_eq!(parse("0306"), Some(0x0306));
+        assert_eq!(name(0x0301), Some("TLM_PA_TEMP1"));
+        assert!(describe(TX_ARM_STATE, 12 << 8).contains("NOT_CALIBRATED"));
+        assert_eq!(describe(STREAM_STATUS, 2), "DDC0 stopped (not offered by this firmware), DUC0 stopped");
+    }
+}

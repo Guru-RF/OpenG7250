@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 ON8ST
+//! The P2 host client against a fake radio that listens on every radio port at an offset, as
+//! emu's instance does: set-up order, keepalive, stop on drop, never PTT, register reads
+//! without a session, demultiplexing by source port, the arm handshake.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use g7250ctl::p2::packets::{self, port};
+use g7250ctl::p2::regs;
+use g7250ctl::p2::session::{self, Incoming, Radio, Session, Setup};
+
+const PORTS: [u16; 6] = [1024, 1025, 1026, 1027, 1035, 7250];
+const TOKEN: u32 = 0x1234_0001;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArmAnswer {
+    Accept,
+    Reject(u8),
+}
+
+/// (radio port, datagram, time of receipt).
+type Seen = Arc<Mutex<Vec<(u16, Vec<u8>, Instant)>>>;
+
+struct Fake {
+    radio: Radio,
+    /// (radio port, datagram, time) of everything received.
+    seen: Seen,
+}
+
+fn bind_all() -> (u16, Vec<UdpSocket>) {
+    for _ in 0..50 {
+        let offset = 20_000 + (std::process::id() as u16 % 20_000) + rand_u16() % 5_000;
+        let socks: Result<Vec<_>, _> = PORTS.iter().map(|p| UdpSocket::bind(("127.0.0.1", p + offset))).collect();
+        if let Ok(s) = socks {
+            return (offset, s);
+        }
+    }
+    panic!("no free port set");
+}
+
+fn rand_u16() -> u16 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u8(0);
+    h.finish() as u16
+}
+
+fn fake(arm: ArmAnswer) -> Fake {
+    let (offset, socks) = bind_all();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let by_port: Vec<(u16, UdpSocket)> = PORTS.iter().copied().zip(socks).collect();
+    let find = |p: u16| by_port.iter().find(|s| s.0 == p).unwrap().1.try_clone().unwrap();
+    let (hp_status, regs_out) = (find(port::HP_STATUS), find(port::REGISTERS));
+    let ddc_out = find(port::DDC0_IQ);
+    for (p, s) in by_port {
+        let seen = seen.clone();
+        let (hp_status, regs_out, ddc_out) = (hp_status.try_clone().unwrap(), regs_out.try_clone().unwrap(), ddc_out.try_clone().unwrap());
+        thread::spawn(move || {
+            let mut buf = [0u8; 2048];
+            let mut armed_gen = 0u32;
+            while let Ok((n, from)) = s.recv_from(&mut buf) {
+                let d = buf[..n].to_vec();
+                seen.lock().unwrap().push((p, d.clone(), Instant::now()));
+                match p {
+                    port::HIGH_PRIORITY if d[4] & 1 == 1 => {
+                        // Status, a token push and one DDC0 packet of two samples.
+                        let mut st = vec![0u8; 60];
+                        st[14..16].copy_from_slice(&777u16.to_be_bytes());
+                        let _ = hp_status.send_to(&st, from);
+                        let _ = regs_out.send_to(&packets::registers(0, &[(regs::TX_ARM_TOKEN, TOKEN), (regs::TX_ARM_STATE, armed_gen << 24)]), from);
+                        let mut dd = vec![0u8; 16];
+                        dd[12..14].copy_from_slice(&24u16.to_be_bytes());
+                        dd[14..16].copy_from_slice(&2u16.to_be_bytes());
+                        dd.extend([0, 0, 1, 0xFF, 0xFF, 0xFF, 0, 0, 2, 0, 0, 3]);
+                        let _ = ddc_out.send_to(&dd, from);
+                    }
+                    port::REGISTERS => {
+                        let mut out = Vec::new();
+                        for (a, v) in packets::parse_registers(&d) {
+                            match a {
+                                regs::TX_ARM if v == TOKEN ^ regs::ARM_MAGIC => match arm {
+                                    ArmAnswer::Accept => {
+                                        armed_gen += 1;
+                                        out.push((regs::TX_ARM_STATE, armed_gen << 24 | 1));
+                                    }
+                                    ArmAnswer::Reject(r) => out.push((regs::TX_ARM_STATE, (r as u32) << 8)),
+                                },
+                                regs::TX_MODE_CLASS => out.push((a, v)),
+                                // Read-only: the value in force and READ_ONLY (B8.4).
+                                _ => {
+                                    out.push((a, 0x100 + a as u32));
+                                    out.push((regs::WRITE_STATUS, (a as u32) << 16 | 2));
+                                }
+                            }
+                        }
+                        let _ = regs_out.send_to(&packets::registers(0, &out), from);
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
+    Fake { radio: Radio { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), offset }, seen }
+}
+
+fn client() -> UdpSocket {
+    UdpSocket::bind("127.0.0.1:0").unwrap()
+}
+
+fn hp_packets(f: &Fake) -> Vec<Vec<u8>> {
+    f.seen.lock().unwrap().iter().filter(|s| s.0 == port::HIGH_PRIORITY).map(|s| s.1.clone()).collect()
+}
+
+#[test]
+fn setup_goes_before_run_and_keepalive_follows() {
+    let f = fake(ArmAnswer::Accept);
+    let mut s = Session::new(client(), f.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: Some(96), ddc0_hz: 7_100_000 }).unwrap();
+    let mut kinds = Vec::new();
+    s.pump(Instant::now() + Duration::from_millis(450), &mut |i| kinds.push(std::mem::discriminant(i))).unwrap();
+    s.stop().unwrap();
+    thread::sleep(Duration::from_millis(50));
+    let seen = f.seen.lock().unwrap().clone();
+    let order: Vec<u16> = seen.iter().map(|x| x.0).filter(|p| *p != port::REGISTERS).collect();
+    // The three set-up packets, in whatever order the fake's per-port threads take them (as
+    // between a radio's ports, [P2] orders nothing), and only then the run bit (B5.1).
+    let mut setup = order[..3].to_vec();
+    setup.sort();
+    assert_eq!((setup.as_slice(), order[3]), (&[1024, 1025, 1026][..], 1027));
+    // The run bit came at least the set-up gap after the set-up packets.
+    let t = |p: u16| seen.iter().find(|x| x.0 == p).unwrap().2;
+    assert!(t(1027) - t(1026) >= Duration::from_millis(45));
+    let by = |p: u16| &seen.iter().find(|x| x.0 == p).unwrap().1;
+    let general = by(port::GENERAL);
+    assert_eq!((general[38], general[37]), (1, 8), "hardware timer on, phase word");
+    let ddc = by(port::DDC_SPECIFIC);
+    assert_eq!((ddc[7], u16::from_be_bytes([ddc[18], ddc[19]])), (1, 96));
+    let hp = hp_packets(&f);
+    // About every 100 ms over 450 ms, then the stop.
+    assert!((4..=7).contains(&hp.len()), "{} High Priority packets", hp.len());
+    assert!(hp[..hp.len() - 1].iter().all(|p| p[4] == 1));
+    assert_eq!(hp.last().unwrap()[4], 0, "stop: run clear");
+    assert_eq!(packets::phase_hz(u32::from_be_bytes([hp[0][9], hp[0][10], hp[0][11], hp[0][12]])), 7_100_000);
+    // Every kind of incoming packet was told apart.
+    assert!(kinds.len() >= 3);
+}
+
+#[test]
+fn dropping_a_running_session_stops_it() {
+    let f = fake(ArmAnswer::Accept);
+    {
+        let mut s = Session::new(client(), f.radio);
+        s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    }
+    thread::sleep(Duration::from_millis(50));
+    let hp = hp_packets(&f);
+    assert_eq!(hp.last().unwrap()[4], 0, "the drop sent run clear");
+}
+
+#[test]
+fn incoming_packets_are_told_apart_by_source_port() {
+    let f = fake(ArmAnswer::Accept);
+    let mut s = Session::new(client(), f.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: Some(48), ddc0_hz: 0 }).unwrap();
+    let (mut hp, mut ddc, mut regs_seen) = (None, None, false);
+    s.pump(Instant::now() + Duration::from_millis(200), &mut |i| match i {
+        Incoming::HpStatus(h) => hp = Some(h.forward_power),
+        Incoming::Ddc(d) => ddc = Some(d.samples.clone()),
+        Incoming::Registers(_) => regs_seen = true,
+        Incoming::Other { .. } => {}
+    })
+    .unwrap();
+    assert_eq!(hp, Some(777));
+    assert_eq!(ddc, Some(vec![(1, -1), (2, 3)]));
+    assert!(regs_seen);
+    assert_eq!(s.registers.get(&regs::TX_ARM_TOKEN), Some(&TOKEN));
+}
+
+#[test]
+fn the_client_never_sets_ptt() {
+    let f = fake(ArmAnswer::Accept);
+    let mut s = Session::new(client(), f.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    let r = s.arm(1, Duration::from_millis(500)).unwrap();
+    assert!(r.armed);
+    s.set_ddc0_hz(14_000_000).unwrap();
+    s.pump(Instant::now() + Duration::from_millis(250), &mut |_| {}).unwrap();
+    s.disarm().unwrap();
+    drop(s);
+    thread::sleep(Duration::from_millis(50));
+    assert!(hp_packets(&f).iter().all(|p| p[4] & 0xFE == 0), "byte 4 bits 1-7 always clear");
+}
+
+#[test]
+fn arm_reports_the_reject_reason() {
+    let f = fake(ArmAnswer::Reject(12));
+    let mut s = Session::new(client(), f.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    let r = s.arm(1, Duration::from_millis(500)).unwrap();
+    assert!(!r.armed);
+    assert_eq!(regs::arm_reject(r.reject_reason()), "NOT_CALIBRATED");
+    // The mode class went first, then the token XOR ARM_MAGIC (B10.2).
+    let writes: Vec<(u16, u32)> = f.seen.lock().unwrap().iter().filter(|x| x.0 == port::REGISTERS).flat_map(|x| packets::parse_registers(&x.1)).collect();
+    assert_eq!(writes, vec![(regs::TX_MODE_CLASS, 1), (regs::TX_ARM, TOKEN ^ regs::ARM_MAGIC)]);
+}
+
+#[test]
+fn registers_are_read_without_a_session_and_only_read_only_ones() {
+    let f = fake(ArmAnswer::Accept);
+    let sock = client();
+    let got = session::read_registers(&sock, f.radio, &[regs::SENSOR_VALID, regs::TLM_SWR], Duration::from_millis(500)).unwrap();
+    assert_eq!(got.get(&regs::SENSOR_VALID), Some(&(0x100 + regs::SENSOR_VALID as u32)));
+    assert_eq!(got.len(), 2, "WRITE_STATUS pairs are not taken as answers");
+    let e = session::read_registers(&sock, f.radio, &[regs::TX_ARM], Duration::from_millis(100)).unwrap_err();
+    assert!(e.to_string().contains("not a read-only register"), "{e}");
+    // Nothing was written but the read-only addresses.
+    let written: Vec<u16> = f.seen.lock().unwrap().iter().flat_map(|x| packets::parse_registers(&x.1)).map(|p| p.0).collect();
+    assert!(written.iter().all(|a| regs::is_read_only(*a)), "{written:?}");
+    assert!(f.seen.lock().unwrap().iter().all(|x| x.0 == port::REGISTERS), "no C&C packet: no session");
+}
+
+#[test]
+fn packets_from_another_address_are_ignored() {
+    // The radio is 127.0.0.3; a register packet from 127.0.0.1 is not the radio's.
+    let s0 = client();
+    let mut s = Session::new(s0, Radio { ip: IpAddr::V4(Ipv4Addr::new(127, 0, 0, 3)), offset: 0 });
+    let me: SocketAddr = s.local_addr().unwrap();
+    let other = client();
+    other.send_to(&packets::registers(0, &[(regs::SENSOR_VALID, 1)]), me).unwrap();
+    assert!(s.recv(Instant::now() + Duration::from_millis(150)).unwrap().is_none());
+    assert!(s.registers.is_empty());
+}

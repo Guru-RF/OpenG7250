@@ -2,6 +2,7 @@
 // Copyright (C) 2026 ON8ST
 //! `g7250ctl` command line. See README.md.
 
+mod cli_p2;
 mod cli_stock;
 mod cli_update;
 mod cli_write;
@@ -112,6 +113,11 @@ enum Cmd {
     Update(cli_update::UpdateCmd),
     #[command(flatten)]
     Stock(cli_stock::StockCmd),
+    /// Level-1 P2 host client (part B): registers and a receive-only session.
+    P2 {
+        #[command(subcommand)]
+        op: cli_p2::P2Cmd,
+    },
 }
 
 #[derive(Subcommand)]
@@ -221,6 +227,7 @@ fn run(cli: &Cli, policy: Policy) -> Outcome {
         Cmd::Write(w) => cli_write::run(cli.json, policy, w),
         Cmd::Update(u) => cli_update::run(cli.json, policy, u),
         Cmd::Stock(c) => cli_stock::run(cli.json, policy, c),
+        Cmd::P2 { op } => cli_p2::run(cli.json, policy, op),
         Cmd::Calibration { op: CalibrationOp::Get { addr } } => {
             let (mut c, to) = open(policy, addr)?;
             let cal = reads::get_calibration(&mut c, to).map_err(fail)?;

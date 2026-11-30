@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 ON8ST
+//! A level-1 P2 session from the host side (B5): set-up packets, run, the 100 ms keepalive,
+//! receive with demultiplexing by the radio's source port, register writes and answers, the
+//! arm handshake (B10.2), and stop. Reading registers without a session (B8.4a, B8.5) is here
+//! too.
+//!
+//! Safety: this module never sets the PTT bit. `Session` has no method that keys; a command
+//! that keys must build its own gate on top. Dropping a running `Session` sends a stop (run
+//! clear), so an error path leaves no session behind.
+
+use std::collections::{BTreeMap, HashMap};
+use std::io;
+use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::time::{Duration, Instant};
+
+use super::packets::{self, port, DdcPacket, HighPriority, HpStatus};
+use super::regs;
+
+/// Where the radio's ports are: port p of the radio is reached at (ip, p + offset). On a real
+/// network the offset is 0; an emulator that maps every radio port to a local port at a fixed
+/// distance uses that distance. Packets from the radio come from the same mapped ports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Radio {
+    pub ip: IpAddr,
+    pub offset: u16,
+}
+
+impl Radio {
+    pub fn addr(&self, radio_port: u16) -> SocketAddr {
+        SocketAddr::new(self.ip, radio_port.wrapping_add(self.offset))
+    }
+
+    /// The radio port a datagram came from, if it came from the radio.
+    pub fn port_of(&self, from: SocketAddr) -> Option<u16> {
+        (from.ip() == self.ip).then(|| from.port().wrapping_sub(self.offset))
+    }
+}
+
+/// A datagram from the radio, by the port it came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Incoming {
+    /// From port 7250 (B8.1).
+    Registers(Vec<(u16, u32)>),
+    /// From port 1025 (B9.2).
+    HpStatus(HpStatus),
+    /// From port 1035 (B6.1).
+    Ddc(DdcPacket),
+    /// Anything else from the radio: the port and the length.
+    Other { port: u16, len: usize },
+}
+
+fn classify(radio_port: u16, d: &[u8]) -> Incoming {
+    match radio_port {
+        port::REGISTERS => Incoming::Registers(packets::parse_registers(d)),
+        port::HP_STATUS => match packets::parse_hp_status(d) {
+            Some(s) => Incoming::HpStatus(s),
+            None => Incoming::Other { port: radio_port, len: d.len() },
+        },
+        port::DDC0_IQ => match packets::parse_ddc(d) {
+            Some(p) => Incoming::Ddc(p),
+            None => Incoming::Other { port: radio_port, len: d.len() },
+        },
+        _ => Incoming::Other { port: radio_port, len: d.len() },
+    }
+}
+
+/// Receive one datagram from the radio until `until`; datagrams from elsewhere are skipped.
+fn recv_from_radio(sock: &UdpSocket, radio: Radio, until: Instant, buf: &mut [u8]) -> io::Result<Option<Incoming>> {
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(None);
+        }
+        sock.set_read_timeout(Some(left))?;
+        match sock.recv_from(buf) {
+            Ok((n, from)) => {
+                if let Some(p) = radio.port_of(from) {
+                    return Ok(Some(classify(p, &buf[..n])));
+                }
+            }
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::ConnectionReset) => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Read read-only registers without a session (B8.4a): write 0 to each; the radio answers
+/// with the value in force and `READ_ONLY` or, to a non-owner, `NOT_OWNER` (B8.4, B8.5). Only
+/// addresses that `regs::is_read_only` accepts are written, so nothing can change. A missing
+/// answer is asked again after 150 ms, since `NOT_OWNER` answers are limited to one per
+/// 100 ms (B8.5).
+pub fn read_registers(sock: &UdpSocket, radio: Radio, addrs: &[u16], wait: Duration) -> io::Result<BTreeMap<u16, u32>> {
+    if let Some(a) = addrs.iter().find(|a| !regs::is_read_only(**a)) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("0x{a:04x} is not a read-only register; reading it would write it")));
+    }
+    let mut got = BTreeMap::new();
+    let end = Instant::now() + wait;
+    let mut buf = [0u8; 2048];
+    let mut seq = 0u32;
+    while Instant::now() < end {
+        let missing: Vec<(u16, u32)> = addrs.iter().filter(|a| !got.contains_key(*a)).map(|a| (*a, 0)).collect();
+        if missing.is_empty() {
+            break;
+        }
+        sock.send_to(&packets::registers(seq, &missing), radio.addr(port::REGISTERS))?;
+        seq = seq.wrapping_add(1);
+        let round = (Instant::now() + Duration::from_millis(150)).min(end);
+        while let Some(i) = recv_from_radio(sock, radio, round, &mut buf)? {
+            if let Incoming::Registers(pairs) = i {
+                for (a, v) in pairs {
+                    if addrs.contains(&a) {
+                        got.insert(a, v);
+                    }
+                }
+            }
+        }
+    }
+    Ok(got)
+}
+
+/// The set-up of a session (B5.1, B5.1a).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Setup {
+    /// General byte 38 bit 0; must be set for an arm (B5.6).
+    pub hw_timer: bool,
+    /// DDC0 enabled at this rate in ksps; None leaves it disabled (B5.2).
+    pub ddc0_rate: Option<u16>,
+    /// DDC0 frequency in Hz (High Priority bytes 9-12, B6.8).
+    pub ddc0_hz: u64,
+}
+
+/// What the arm handshake ended in (B10.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArmResult {
+    pub armed: bool,
+    /// `TX_ARM_STATE` as last pushed.
+    pub state: u32,
+}
+
+impl ArmResult {
+    /// [15:8]: the reject reason (Table B8-3).
+    pub fn reject_reason(&self) -> u8 {
+        (self.state >> 8) as u8
+    }
+}
+
+pub struct Session {
+    sock: UdpSocket,
+    radio: Radio,
+    seq: HashMap<u16, u32>,
+    hp: HighPriority,
+    running: bool,
+    last_cc: Instant,
+    /// C&C keepalive period (B5.6: the host SHOULD send one every 100 ms).
+    pub keepalive: Duration,
+    /// Pause between the set-up packets and the run bit.
+    pub setup_gap: Duration,
+    /// Every register value the radio pushed or answered, latest first wins.
+    pub registers: BTreeMap<u16, u32>,
+    buf: Vec<u8>,
+}
+
+impl Session {
+    pub fn new(sock: UdpSocket, radio: Radio) -> Session {
+        Session {
+            sock,
+            radio,
+            seq: HashMap::new(),
+            hp: HighPriority::default(),
+            running: false,
+            last_cc: Instant::now(),
+            keepalive: Duration::from_millis(100),
+            setup_gap: Duration::from_millis(50),
+            registers: BTreeMap::new(),
+            buf: vec![0u8; 2048],
+        }
+    }
+
+    pub fn radio(&self) -> Radio {
+        self.radio
+    }
+
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.sock.local_addr()
+    }
+
+    pub fn running(&self) -> bool {
+        self.running
+    }
+
+    fn next_seq(&mut self, radio_port: u16) -> u32 {
+        let s = self.seq.entry(radio_port).or_insert(0);
+        let v = *s;
+        *s = s.wrapping_add(1);
+        v
+    }
+
+    fn send(&mut self, radio_port: u16, build: impl FnOnce(u32) -> Vec<u8>) -> io::Result<()> {
+        let seq = self.next_seq(radio_port);
+        let p = build(seq);
+        self.sock.send_to(&p, self.radio.addr(radio_port))?;
+        Ok(())
+    }
+
+    fn send_hp(&mut self) -> io::Result<()> {
+        let hp = self.hp;
+        debug_assert!(!hp.ptt, "this module never keys");
+        self.send(port::HIGH_PRIORITY, |s| packets::high_priority(s, &hp))?;
+        self.last_cc = Instant::now();
+        Ok(())
+    }
+
+    /// Set-up phase and run (B5.1 steps 3 to 5): General, DDC-specific, DUC-specific, then the
+    /// High Priority packet with run set.
+    pub fn start(&mut self, setup: Setup) -> io::Result<()> {
+        self.send(port::GENERAL, |s| packets::general(s, setup.hw_timer, false))?;
+        self.send(port::DDC_SPECIFIC, |s| packets::ddc_specific(s, setup.ddc0_rate.is_some(), setup.ddc0_rate.unwrap_or(48)))?;
+        self.send(port::DUC_SPECIFIC, packets::duc_specific)?;
+        // [P2] orders nothing between ports (B8.4): give the set-up packets time to be taken
+        // before the run bit, so that they count for the session (B5.1a).
+        std::thread::sleep(self.setup_gap);
+        self.hp = HighPriority { run: true, ptt: false, ddc0: packets::phase_word(setup.ddc0_hz), duc0: 0, drive: 0 };
+        self.running = true;
+        self.send_hp()
+    }
+
+    /// Change the DDC0 rate (a DDC-specific packet, B6.5) or disable DDC0 with None.
+    pub fn set_ddc0_rate(&mut self, rate: Option<u16>) -> io::Result<()> {
+        self.send(port::DDC_SPECIFIC, |s| packets::ddc_specific(s, rate.is_some(), rate.unwrap_or(48)))
+    }
+
+    /// Tune DDC0 (High Priority bytes 9-12, B6.8).
+    pub fn set_ddc0_hz(&mut self, hz: u64) -> io::Result<()> {
+        self.hp.ddc0 = packets::phase_word(hz);
+        self.send_hp()
+    }
+
+    /// Stop the session (B5.4): run clear.
+    pub fn stop(&mut self) -> io::Result<()> {
+        self.hp.run = false;
+        self.hp.ptt = false;
+        self.running = false;
+        self.send_hp()
+    }
+
+    /// Write registers as the owner (B8.4). The answers come in through `recv`.
+    pub fn write_registers(&mut self, pairs: &[(u16, u32)]) -> io::Result<()> {
+        self.send(port::REGISTERS, |s| packets::registers(s, pairs))
+    }
+
+    /// Next datagram from the radio until `until`, sending the keepalive while running.
+    /// Register values are also kept in `registers`.
+    pub fn recv(&mut self, until: Instant) -> io::Result<Option<Incoming>> {
+        loop {
+            let now = Instant::now();
+            if self.running && now >= self.last_cc + self.keepalive {
+                self.send_hp()?;
+            }
+            if now >= until {
+                return Ok(None);
+            }
+            let step = if self.running { (self.last_cc + self.keepalive).min(until) } else { until };
+            let mut buf = std::mem::take(&mut self.buf);
+            let r = recv_from_radio(&self.sock, self.radio, step, &mut buf);
+            self.buf = buf;
+            if let Some(i) = r? {
+                if let Incoming::Registers(pairs) = &i {
+                    self.registers.extend(pairs.iter().copied());
+                }
+                return Ok(Some(i));
+            }
+        }
+    }
+
+    /// Keep the session going until `until`, handing every datagram to `each`.
+    pub fn pump(&mut self, until: Instant, each: &mut dyn FnMut(&Incoming)) -> io::Result<()> {
+        while let Some(i) = self.recv(until)? {
+            each(&i);
+        }
+        Ok(())
+    }
+
+    /// Wait until `addr` has a value for which `done` holds, or `until` passes.
+    pub fn wait_register(&mut self, addr: u16, until: Instant, done: &dyn Fn(u32) -> bool) -> io::Result<Option<u32>> {
+        if let Some(v) = self.registers.get(&addr).copied().filter(|v| done(*v)) {
+            return Ok(Some(v));
+        }
+        while let Some(i) = self.recv(until)? {
+            if let Incoming::Registers(pairs) = i
+                && let Some(v) = pairs.iter().rev().find(|(a, _)| *a == addr).map(|p| p.1)
+                && done(v)
+            {
+                return Ok(Some(v));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The arm handshake (B10.2): declare the TX mode class, take the token pushed at session
+    /// start, write `token XOR ARM_MAGIC` to `TX_ARM`, and wait for `TX_ARM_STATE`. An arm
+    /// alone keys nothing (B10.2 item 4).
+    pub fn arm(&mut self, mode_class: u32, wait: Duration) -> io::Result<ArmResult> {
+        let end = Instant::now() + wait;
+        self.write_registers(&[(regs::TX_MODE_CLASS, mode_class)])?;
+        let Some(token) = self.wait_register(regs::TX_ARM_TOKEN, end, &|t| t != 0)? else {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "no TX_ARM_TOKEN from the radio (B10.2 item 1)"));
+        };
+        let generation = self.registers.get(&regs::TX_ARM_STATE).map(|s| s >> 24);
+        self.registers.remove(&regs::TX_ARM_STATE);
+        self.write_registers(&[(regs::TX_ARM, token ^ regs::ARM_MAGIC)])?;
+        let Some(state) = self.wait_register(regs::TX_ARM_STATE, end, &|_| true)? else {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "no TX_ARM_STATE after the arm write (B8.4)"));
+        };
+        let armed = state & 0xF == 1 && generation != Some(state >> 24);
+        Ok(ArmResult { armed, state })
+    }
+
+    /// Disarm (B10.2 item 2: 0 disarms).
+    pub fn disarm(&mut self) -> io::Result<()> {
+        self.write_registers(&[(regs::TX_ARM, 0)])
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if self.running {
+            let _ = self.stop();
+        }
+    }
+}

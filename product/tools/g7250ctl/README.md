@@ -234,6 +234,29 @@ for Linux, macOS and Windows.
 | `config get <addr>` | every configuration item of Table M-3 (done, M2) | A1.6 |
 | `calibration get <addr>` | the calibration set: id, date, source, Table M-5 entries (values in hex until Table P-1 fixes their encodings) (done, M2) | A1.12 |
 
+## P2 host client (part B, B5 to B10)
+
+`src/p2/` is a level-1 P2 host client. The measurement tools of Annex P are built on it.
+- `packets`: the C&C packets (General, DDC-specific, DUC-specific, High Priority), register
+  packets both ways, and the High Priority status and DDC0 I&Q packets the radio sends.
+- `regs`: the register map of Table B8-2 and the codes of Table B8-3.
+- `session`: set-up, run, the 100 ms keepalive, receive by source port, register writes, the
+  arm handshake, and stop.
+
+The client never sets the PTT bit: `Session` has no method that keys. Dropping a running
+session sends a stop.
+- `p2 regs <host> REG...` reads read-only registers without a session: it writes them, and
+  the radio answers with the value in force (B8.4a, B8.5). It refuses any register that a
+  write would change.
+- `p2 session <host> [--seconds S] [--rate KSPS] [--freq HZ] [--trace]` runs a receive-only
+  session and shows what came in: the register pushes, the High Priority status and the DDC0
+  packets. It never arms.
+- The set-up packets go 50 ms before the run bit (`--setup-gap`), since [P2] orders nothing
+  between ports. On emu's instance, a set-up sent with no gap sometimes left
+  `WATCHDOG_STATE` at "written 0, effective 0" (PLAN item 17; reported to the firmware line).
+- `--port-offset N` reaches radio port p at local port p + N, for an emulator that maps its
+  ports at a fixed distance (emu's instance: 32500). Use `--local-port` for its host ranges.
+
 ## Capability record (B4)
 
 - `caps <addr>` writes 1 to `CAP_REQUEST` (0x0100) on the radio's register port (7250, or
