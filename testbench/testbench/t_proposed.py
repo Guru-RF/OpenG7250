@@ -690,3 +690,97 @@ def t_b8_24(ctx: Ctx):
             p.stop()
             h.stop()
     ctx.part("before P-RF-4 (byte 1443 changes nothing, group 6 absent): run on a locked model too")
+
+
+# ---- batch 7: 0098, 0102 ------------------------------------------------------------------------------------------
+
+KINDS = {0: "forward", 1: "reverse", 2: "PA temperature", 3: "supply voltage", 4: "supply current", 5: "PA current",
+         6: "exciter power"}
+SENSOR_OF_KIND = {0: "fwd_power_mw", 1: "rev_power_mw", 2: "pa_temp_mc", 3: "supply_mv", 5: "current_ma"}
+
+
+def sensors_raw(ctx) -> dict | None:
+    """GET_SENSORS_RAW from a socket that holds no session and sends no authentication: {kind: raw}."""
+    import struct
+    from .mgmt import Mgmt
+    with Mgmt(ctx.net) as c:
+        r = c.req("GET_SENSORS_RAW")
+    if not r or r.get("status") != 0:
+        ctx.check("GET_SENSORS_RAW answered with status 0", False, f"{r}")
+        return None
+    pl = r["payload"]
+    n = pl[4]
+    out = {}
+    for i in range(n):
+        kind, idx, raw, _t = struct.unpack_from(">BBHI", pl, 5 + 8 * i)
+        out[kind] = raw
+    return out
+
+
+def raw_of(ctx, name: str, eng: int) -> int:
+    """The raw word of an engineering value by the endpoint's conversion (model.sensor_conv: eng = raw x scale +
+    offset), clamped to 12 bits."""
+    scale, off = (ctx.endpoint.get("model") or {}).get("sensor_conv", {})[name]
+    return max(0, min(4095, int((eng - off) // scale)))
+
+
+@test("T-A1-103")
+def t_a1_103(ctx: Ctx):
+    """With no calibration set, GET_SENSORS_RAW from a host without a session and without authentication lists forward
+    and reverse power, PA temperature, supply voltage and PA current, with raw words that follow the simulated inputs,
+    and the radio's state does not change (B9.5; 0098)."""
+    need_proposed(ctx, "0098")
+    from .t_mgmt import tx_bit4
+    ctx.need("sensor.set")
+    with Host(ctx.net) as h:
+        if tx_bit4(h) == 1:
+            raise Skip("the claim is about a radio with no calibration set: run on a locked model")
+        state0 = h.discover()
+    vals = dict(fwd_power_mw=0, rev_power_mw=0, pa_temp_mc=31_000, supply_mv=13_700, current_ma=1_200)
+    try:
+        for k, v in vals.items():
+            ctx.fixture("sensor.set", name=k, value=v)
+        got = sensors_raw(ctx)
+        if got is None:
+            return
+        ctx.eq("the kinds listed: forward, reverse, PA temperature, supply voltage, PA current",
+               sorted(got), [0, 1, 2, 3, 5])
+        want = {k: raw_of(ctx, SENSOR_OF_KIND[k], vals[SENSOR_OF_KIND[k]]) for k in (0, 1, 2, 3, 5)}
+        ctx.eq("the raw words follow the simulated inputs (the endpoint's conversion)", got, want)
+        sensors(ctx, pa_temp_mc=45_000)
+        got2 = sensors_raw(ctx) or {}
+        ctx.eq("a new PA temperature: its raw word follows", got2.get(2), raw_of(ctx, "pa_temp_mc", 45_000))
+        with Host(ctx.net) as h:
+            ctx.eq("the radio's state did not change (its discovery reply, no session started)", h.discover(), state0)
+    finally:
+        sensors(ctx, **NORMAL)
+
+
+@test("T-B9-07", whole=True)
+def t_b9_07(ctx: Ctx):
+    """With a simulated P-SEN-6, a raw temperature word gives the expected m degC in TLM_PA_TEMP and sets the sensor's
+    bit in SENSOR_VALID; without it the register stays invalid (0102). One model gives one half: an unlocked one
+    (its set holds P-SEN-6) the first, a locked one the second."""
+    need_proposed(ctx, "0102")
+    from .t_mgmt import tx_bit4
+    ctx.need("sensor.set")
+    TLM_PA_TEMP, SENSOR_VALID = 0x0300, 0x0307
+    try:
+        sensors(ctx, pa_temp_mc=41_234)
+        with Host(ctx.net) as h:
+            cal = tx_bit4(h) == 1
+            session(h)
+            t, v = read(h, TLM_PA_TEMP), read(h, SENSOR_VALID)
+            h.stop()
+        if cal:
+            scale, off = (ctx.endpoint.get("model") or {}).get("sensor_conv", {})["pa_temp_mc"]
+            want = raw_of(ctx, "pa_temp_mc", 41_234) * scale + off
+            ctx.eq("with P-SEN-6: TLM_PA_TEMP the raw word converted (m degC, signed)",
+                   None if t is None else (t - (1 << 32) if t >= 1 << 31 else t), want)
+            ctx.eq("and SENSOR_VALID bit 2 (PA temperature) set", None if v is None else v >> 2 & 1, 1)
+            ctx.part("without P-SEN-6 (the register invalid): run on a locked model too")
+        else:
+            ctx.eq("without P-SEN-6: SENSOR_VALID bit 2 clear (the register invalid)", None if v is None else v >> 2 & 1, 0)
+            ctx.part("with P-SEN-6 (the conversion): run on an unlocked model too")
+    finally:
+        sensors(ctx, **NORMAL)
