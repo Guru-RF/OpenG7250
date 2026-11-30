@@ -1290,7 +1290,8 @@ impl Radio {
         }
     }
 
-    /// DUC-specific byte 59 (spec ef61499): with P-RF-4 set, an RF-path field. Unkeyed it applies at once; while
+    /// DUC-specific byte 59 (spec ef61499): with P-RF-4 set, an RF-path field. Unkeyed it is stored at once (no
+    /// relay moves: it is the attenuation during TX, in effect from the next key); while
     /// keyed it is deferred to the end of the transmission; a change in a CW gap (the hang delay, RF off) ends the
     /// hang delay with unkey reason 6 and applies after RF gone. A value equal to the one in force or deferred is no
     /// change. rf.log "rx_att" when it applies. Alex words and the step attenuators of Table B7-2 stay ignored.
@@ -1304,9 +1305,9 @@ impl Radio {
         }
         let now = self.now;
         if !self.tx.keyed && self.rf.unkey_at.is_none() {
+            // unkeyed nothing switches: the attenuation during TX takes effect with the next key
             self.rx_att = Some(v);
             self.rx_att_pending = None;
-            self.rf.last_cmd = now;
             self.rf.note(now, "rx_att", v as u32);
         } else if self.tx.keyed && self.tx.source == SRC_CWX && !self.hw.tx_levels {
             self.rx_att_pending = Some(v);
