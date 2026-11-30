@@ -126,7 +126,16 @@ pub mod unkey {
 
 /// Limit ids, TX_STATE [31:24] (Table B8-3).
 pub mod limit {
+    pub const TX_FREQ: u8 = 1;
+    pub const SWR: u8 = 2;
+    pub const PA_TEMP: u8 = 3;
+    pub const FWD_POWER: u8 = 4;
+    pub const SUPPLY_VOLTAGE: u8 = 5;
+    pub const CURRENT: u8 = 6;
+    pub const TX_TIME: u8 = 7;
     pub const ATU_TIME: u8 = 8;
+    pub const SENSOR: u8 = 9;
+    pub const RF_NOT_KEYED: u8 = 10;
 }
 
 /// Stream reasons, `STREAM_STATUS` [6:0] (Table B8-3).

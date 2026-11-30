@@ -1,0 +1,187 @@
+//! Sensors, the sensor limits of Table A3-2 and the fault state of A3.5 (model extension c1).
+//!
+//! PLACEHOLDERS: every threshold, hysteresis and time below is a simulated value for the reference model (Annex P
+//! "Tests": the model runs with simulated values for the parameters of Table P-1). None is a measured value and none
+//! comes from the HIS. A pass on the model with these values says nothing about the radio until Annex P is measured.
+//!
+//! Sensors are set by the model fixture `sensor.set {name, value}` (testlist-format section 4); a sensor set to
+//! `null` is missing. The limits act only while TX is enabled (record `tx` bit 4 = 1): Annex P P-SEN-2's
+//! placeholder, "sensors read, but not used for limits while TX is disabled".
+//!
+//! Not modelled here: forward-power bounds and the PEP estimate (A3.4c), the fold-back caps' effect on power (only
+//! the `REDUCE` state is shown), the temperature filter (P-SEN-4: the raw value is the filtered value).
+//!
+//! GPL-3.0-or-later, (c) 2026 ON8ST.
+
+/// Simulated values (placeholders, see the module header).
+pub mod sim {
+    pub const S1_X1000: u32 = 2_000; // SWR REDUCE (P-PWR-2)
+    // S2 and T3 are the built-in limits of Config (builtin_swr_s2, builtin_pa_temp_t3_mc), in force through LIMIT_SWR
+    // and LIMIT_PA_TEMP (A3.4 rule 1)
+    pub const P_MIN_MW: u32 = 1_000; // SWR evaluated only above it (P-PWR-2)
+    pub const T1_MC: i32 = 50_000; // WARN
+    pub const T2_MC: i32 = 60_000; // REDUCE (T3 built-in 70 000)
+    pub const T4_MC: i32 = 80_000; // FAULT PA_OVERTEMP
+    pub const HYST_MC: i32 = 5_000;
+    pub const SUPPLY_LO_MV: u32 = 11_730; // 13.8 V -15 % [G7250-MAN] (Table A3-2 starting values)
+    pub const SUPPLY_HI_MV: u32 = 15_870; // 13.8 V +15 %
+    pub const SUPPLY_UNKEY_MV: u32 = 10_500; // the lower UNKEY value (HIS-12): simulated
+    pub const CURRENT_MAX_MA: u32 = 23_000; // [G7250-MAN] (Table A3-2)
+    pub const RF_NOT_KEYED_MW: u32 = 500; // P-SEN-3 threshold, not above P_rf_off
+    pub const T_BLANK_US: u64 = 10_000; // P-SEN-3 t_blank
+    pub const SUPPLY_OK_US: u64 = 2_000_000; // inhibit lifts after 2 s inside the range (Table A3-2)
+    pub const HOLD_OFF_US: u64 = 10_000_000; // FAULT_CLEAR hold-off (A3.5)
+    pub const SWR_WINDOW_US: u64 = 10_000_000; // 3 UNKEY trips within 10 s (A3.5)
+}
+
+/// Fault codes, Table B8-3.
+pub mod code {
+    pub const SWR_REPEATED: u8 = 2;
+    pub const PA_OVERTEMP: u8 = 3;
+    pub const SENSOR_IMPLAUSIBLE: u8 = 9;
+    pub const RF_NOT_KEYED: u8 = 10;
+    pub const TX_PATH_NOT_BLOCKED: u8 = 16;
+    pub const WDT_RESET_AT_START: u8 = 17;
+    pub const SELFTEST_FAILED: u8 = 18;
+    pub const INTERNAL_ERROR: u8 = 19;
+}
+
+/// The class of a fault code (Table B8-3): 1 host-clearable, 2 latched until reset.
+pub fn class_of(c: u8) -> u8 {
+    match c {
+        code::SWR_REPEATED | code::PA_OVERTEMP | code::WDT_RESET_AT_START => 1,
+        _ => 2,
+    }
+}
+
+/// Sensor names of `sensor.set` and their bit in `Sensors::missing`.
+pub const SENSORS: [&str; 5] = ["fwd_power_mw", "rev_power_mw", "pa_temp_mc", "supply_mv", "current_ma"];
+
+#[derive(Debug, Clone)]
+pub struct Sensors {
+    pub fwd_mw: u32,
+    pub refl_mw: u32,
+    pub pa_temp_mc: i32,
+    pub supply_mv: u32,
+    pub current_ma: u32,
+    /// bit n: SENSORS[n] missing (set to null)
+    pub missing: u32,
+}
+
+impl Default for Sensors {
+    fn default() -> Self {
+        Sensors { fwd_mw: 0, refl_mw: 0, pa_temp_mc: 25_000, supply_mv: 13_800, current_ma: 0, missing: 0 }
+    }
+}
+
+impl Sensors {
+    /// `sensor.set {name, value}`; value None: the sensor is missing. Err: an unknown name.
+    pub fn set(&mut self, name: &str, value: Option<f64>) -> Result<(), String> {
+        let i = SENSORS.iter().position(|n| *n == name).ok_or_else(|| format!("sensor not offered: {name}"))?;
+        match value {
+            None => self.missing |= 1 << i,
+            Some(v) => {
+                self.missing &= !(1 << i);
+                match i {
+                    0 => self.fwd_mw = v.max(0.0) as u32,
+                    1 => self.refl_mw = v.max(0.0) as u32,
+                    2 => self.pa_temp_mc = v as i32,
+                    3 => self.supply_mv = v.max(0.0) as u32,
+                    _ => self.current_ma = v.max(0.0) as u32,
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 1000 x SWR from forward and reflected power; None below P_min (not evaluated) or without a valid reading.
+    pub fn swr_x1000(&self) -> Option<u32> {
+        if self.fwd_mw < sim::P_MIN_MW || self.missing & 0b11 != 0 {
+            return None;
+        }
+        let g = (self.refl_mw as f64 / self.fwd_mw as f64).sqrt();
+        if g >= 1.0 {
+            return Some(u32::MAX);
+        }
+        Some(((1.0 + g) / (1.0 - g) * 1000.0).round() as u32)
+    }
+}
+
+/// The fault state (A3.5) and the limit state of the sensor limits.
+#[derive(Debug, Clone, Default)]
+pub struct Faults {
+    /// FAULT_FLAGS: bit c for every code c since the last clear
+    pub flags: u32,
+    /// FAULT_CODE: the first cause since the last clear
+    pub code: u8,
+    pub last_entry: Option<u64>,
+    /// fault entries per code since power-on (fault_<code>); the third of a class-1 code escalates it
+    pub entries: [u8; 32],
+    pub trip_count: u32,
+    /// times of SWR UNKEY trips (the last 10 s)
+    pub swr_trips: Vec<u64>,
+    /// LIMIT_INHIBIT: bit n, limit id n holds an inhibit
+    pub inhibit: u32,
+    /// LIMIT_STATUS: bit n limiting (WARN or REDUCE), bit 16 + n tripped since the last TX request
+    pub status: u32,
+    /// since when the supply has been inside its range (the supply inhibit lifts after 2 s)
+    pub supply_in_since: Option<u64>,
+    /// the SWR cap holds to the end of the continuous transmission (A3.4a)
+    pub swr_reduce: bool,
+}
+
+impl Faults {
+    pub fn in_fault(&self) -> bool {
+        self.flags != 0
+    }
+
+    pub fn escalated(&self, c: u8) -> bool {
+        class_of(c) == 1 && self.entries[c as usize] >= 3
+    }
+
+    /// FAULT_CLASS: the highest class among the flagged codes (an escalated class-1 code counts as 2).
+    pub fn class(&self) -> u32 {
+        (1..32u8)
+            .filter(|c| self.flags & 1 << c != 0)
+            .map(|c| if self.escalated(c) { 2 } else { class_of(c) as u32 })
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// A fault entry of code c at `now`; false where c is already flagged (no new entry).
+    pub fn enter(&mut self, c: u8, now: u64) -> bool {
+        if self.flags & 1 << c != 0 {
+            return false;
+        }
+        self.flags |= 1 << c;
+        if self.code == 0 {
+            self.code = c;
+        }
+        self.entries[c as usize] = self.entries[c as usize].saturating_add(1);
+        self.last_entry = Some(now);
+        true
+    }
+
+    /// FAULT_CLEAR with value v (A3.5 "Clearing"); Err(write reject reason) where nothing is cleared.
+    pub fn clear(&mut self, v: u32, now: u64, gone: impl Fn(u8) -> bool) -> Result<(), u8> {
+        use crate::codes::wr;
+        if v != self.code as u32 || v == 0 {
+            return Err(if self.flags == 0 && v == 0 { wr::NOT_CLEARABLE } else { wr::BAD_VALUE });
+        }
+        let flagged: Vec<u8> = (1..32u8).filter(|c| self.flags & 1 << c != 0).collect();
+        let hold = self.last_entry.map_or(false, |t| now < t + sim::HOLD_OFF_US);
+        if hold || flagged.iter().any(|&c| class_of(c) != 1 || self.escalated(c) || !gone(c)) {
+            return Err(wr::NOT_CLEARABLE);
+        }
+        self.flags = 0;
+        self.code = 0;
+        Ok(())
+    }
+
+    /// A reset without loss of power: the fault state is not stored (class 2 found again by the start-up check);
+    /// the counters since power-on stay (A3.5 "Counters").
+    pub fn reset_kept_counts(&mut self) {
+        let (entries, trips) = (self.entries, self.trip_count);
+        *self = Faults { entries, trip_count: trips, ..Faults::default() };
+    }
+}

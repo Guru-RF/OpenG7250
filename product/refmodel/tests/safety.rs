@@ -1,0 +1,236 @@
+//! Sensors, sensor limits and the fault state (A3.4, Table A3-2, A3.5) of the model, with the simulated values of
+//! safety.rs (placeholders until Annex P is measured). No network. GPL-3.0-or-later, (c) 2026 ON8ST.
+
+use std::net::{Ipv4Addr, SocketAddrV4};
+
+use g7250_refmodel::codes::*;
+use g7250_refmodel::radio::{Config, Radio, Rx, Tx, MS, S};
+use g7250_refmodel::safety::{code, sim};
+
+const T3: i32 = 70_000; // Config builtin_pa_temp_t3_mc, LIMIT_PA_TEMP in force
+
+fn host(p: u16) -> SocketAddrV4 {
+    SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 1), p)
+}
+fn rx<'a>(src: SocketAddrV4, port: u16, data: &'a [u8]) -> Rx<'a> {
+    Rx { src, local_port: port, to_ip: None, data }
+}
+fn hp(ptt: bool) -> Vec<u8> {
+    let mut h = vec![0u8; 1444];
+    h[4] = 1 | (ptt as u8) << 1;
+    let pw = (14.1e6 * 4_294_967_296.0 / DSP_CLOCK_HZ as f64) as u32;
+    h[329..333].copy_from_slice(&pw.to_be_bytes());
+    h
+}
+fn regw(pairs: &[(u16, u32)]) -> Vec<u8> {
+    let mut v = vec![0u8; 4];
+    for (a, d) in pairs {
+        v.extend_from_slice(&a.to_be_bytes());
+        v.extend_from_slice(&d.to_be_bytes());
+    }
+    v
+}
+fn find(out: &[Tx], a: u16) -> Option<u32> {
+    out.iter()
+        .filter(|t| t.src_port == port::REGMAP)
+        .flat_map(|t| t.data[4..].chunks(6).map(|c| (u16::from_be_bytes([c[0], c[1]]), u32::from_be_bytes([c[2], c[3], c[4], c[5]]))).collect::<Vec<_>>())
+        .find(|(x, _)| *x == a)
+        .map(|(_, v)| v)
+}
+
+struct B {
+    r: Radio,
+    a: SocketAddrV4,
+    t: u64,
+}
+
+impl B {
+    /// An armed owner session, TX unlocked (the simulated calibration set).
+    fn armed() -> B {
+        let mut r = Radio::new(Config { calibrated: true, ..Config::default() }, 0);
+        let a = host(50000);
+        let mut g = vec![0u8; 60];
+        g[37] = 0b1000;
+        g[38] = 1;
+        g[58] = 1;
+        r.on_datagram(0, &rx(a, port::DISCOVERY, &g));
+        r.on_datagram(0, &rx(a, port::HIGH_PRIORITY, &hp(false)));
+        let mut b = B { r, a, t: 0 };
+        b.w(&[(reg::TX_MODE_CLASS, 1)]);
+        b.arm();
+        b
+    }
+    fn at(&mut self, dt: u64) {
+        let end = self.t + dt;
+        while self.t < end {
+            self.t += MS;
+            self.r.tick(self.t);
+            if self.t % (50 * MS) == 0 {
+                let d = hp(self.r.session.as_ref().map_or(false, |s| s.s.hp.ptt));
+                self.r.on_datagram(self.t, &rx(self.a, port::HIGH_PRIORITY, &d)); // keepalive, the same PTT
+            }
+        }
+    }
+    fn w(&mut self, pairs: &[(u16, u32)]) -> Vec<Tx> {
+        self.t += MS;
+        self.r.on_datagram(self.t, &rx(self.a, port::REGMAP, &regw(pairs)))
+    }
+    fn arm(&mut self) -> u32 {
+        let tok = self.r.token;
+        let out = self.w(&[(reg::TX_ARM, tok ^ ARM_MAGIC)]);
+        find(&out, reg::TX_ARM_STATE).unwrap()
+    }
+    fn ptt(&mut self, on: bool) {
+        self.at(20 * MS);
+        self.t += MS;
+        self.r.on_datagram(self.t, &rx(self.a, port::HIGH_PRIORITY, &hp(on)));
+    }
+    fn set(&mut self, name: &str, v: Option<f64>) {
+        self.r.sensors.set(name, v).unwrap();
+    }
+    fn reg(&self, a: u16) -> u32 {
+        self.r.read(a).unwrap()
+    }
+    fn clear(&mut self) -> Option<u32> {
+        let c = self.reg(reg::FAULT_CODE);
+        find(&self.w(&[(reg::FAULT_CLEAR, c)]), reg::WRITE_STATUS).map(|v| v & 0xFF)
+    }
+}
+
+#[test]
+fn pa_temperature_t3_unkeys_and_inhibits_until_below_t3_minus_hysteresis() {
+    let mut b = B::armed();
+    b.ptt(true);
+    assert!(b.r.tx.keyed);
+    b.set("pa_temp_mc", Some(T3 as f64));
+    b.at(2 * MS);
+    assert!(!b.r.tx.keyed);
+    assert_eq!(b.reg(reg::TX_STATE) >> 24, limit::PA_TEMP as u32, "limit id 3");
+    assert_eq!(b.reg(reg::LIMIT_INHIBIT), 1 << limit::PA_TEMP);
+    assert_eq!(b.reg(reg::TX_STATE) >> 5 & 1, 1, "TX_STATE bit 5");
+    assert_eq!(b.reg(reg::TX_ARM_STATE) & 0xF, 2, "inhibited");
+    assert_eq!(b.reg(reg::TRIP_COUNT), 1);
+    b.ptt(false);
+    b.ptt(true);
+    assert!(!b.r.tx.keyed, "no key while inhibited");
+    b.set("pa_temp_mc", Some((T3 - sim::HYST_MC + 1) as f64));
+    b.at(2 * MS);
+    assert_eq!(b.reg(reg::TX_ARM_STATE) & 0xF, 2, "inside the hysteresis: still inhibited");
+    b.set("pa_temp_mc", Some((T3 - sim::HYST_MC - 1) as f64));
+    b.at(2 * MS);
+    assert_eq!((b.reg(reg::TX_ARM_STATE) & 0xF, b.reg(reg::LIMIT_INHIBIT)), (1, 0));
+    b.ptt(false);
+    b.ptt(true);
+    assert!(b.r.tx.keyed, "a new edge keys");
+}
+
+#[test]
+fn pa_overtemp_fault_hold_off_condition_and_no_rearm() {
+    let mut b = B::armed();
+    b.ptt(true);
+    b.set("pa_temp_mc", Some(sim::T4_MC as f64));
+    b.at(2 * MS);
+    assert_eq!((b.reg(reg::SAFETY_STATE), b.reg(reg::FAULT_CODE), b.reg(reg::FAULT_CLASS)), (1, code::PA_OVERTEMP as u32, 1));
+    assert!(!b.r.tx.keyed && !b.r.armed());
+    assert_eq!(b.r.arm.drop, drop::FAULT);
+    b.set("pa_temp_mc", Some(25_000.0));
+    b.at(2 * MS);
+    assert_eq!(b.clear(), Some(wr::NOT_CLEARABLE as u32), "within 10 s of the entry");
+    b.at(10 * S);
+    b.set("pa_temp_mc", Some(sim::T4_MC as f64 - 1.0)); // below T4 but not below T4 - hysteresis
+    assert_eq!(b.clear(), Some(wr::NOT_CLEARABLE as u32), "condition not gone");
+    b.set("pa_temp_mc", Some(25_000.0));
+    let w = b.reg(reg::FAULT_CODE);
+    assert_eq!(find(&b.w(&[(reg::FAULT_CLEAR, w + 1)]), reg::WRITE_STATUS).map(|v| v & 0xFF), Some(wr::BAD_VALUE as u32));
+    assert_eq!(b.clear(), None, "cleared");
+    assert_eq!((b.reg(reg::SAFETY_STATE), b.reg(reg::FAULT_FLAGS)), (0, 0));
+    assert!(!b.r.armed(), "a clear does not re-arm");
+    b.ptt(false); // an arm needs PTT 0 (B10.2 item 4)
+    assert_eq!(b.arm() & 0xF, 1, "an arm is accepted again");
+}
+
+#[test]
+fn arm_refused_in_fault() {
+    let mut b = B::armed();
+    b.set("pa_temp_mc", Some(sim::T4_MC as f64));
+    b.at(2 * MS);
+    let st = b.arm();
+    assert_eq!((st & 0xF, st >> 8 & 0xFF), (0, arm::IN_FAULT as u32));
+}
+
+#[test]
+fn three_swr_trips_in_10_s_are_swr_repeated() {
+    let mut b = B::armed();
+    for i in 0..3 {
+        b.ptt(false);
+        b.ptt(true);
+        assert!(b.r.tx.keyed, "key {i}");
+        b.set("fwd_power_mw", Some(10_000.0));
+        b.set("rev_power_mw", Some(5_000.0)); // SWR about 5.8, above S2
+        b.at(2 * MS);
+        assert!(!b.r.tx.keyed);
+        b.set("fwd_power_mw", Some(0.0)); // RF gone after the unkey
+        b.set("rev_power_mw", Some(0.0));
+    }
+    assert_eq!((b.reg(reg::FAULT_CODE), b.reg(reg::TRIP_COUNT)), (code::SWR_REPEATED as u32, 3));
+}
+
+#[test]
+fn a_missing_sensor_is_class_2_found_again_after_a_reset() {
+    let mut b = B::armed();
+    b.set("supply_mv", None);
+    b.at(2 * MS);
+    assert_eq!((b.reg(reg::FAULT_CODE), b.reg(reg::FAULT_CLASS)), (code::SENSOR_IMPLAUSIBLE as u32, 2));
+    b.at(11 * S);
+    assert_eq!(b.clear(), Some(wr::NOT_CLEARABLE as u32), "class 2: only a reset");
+    b.r.reset("software", Some("restart: management"));
+    b.at(2 * MS);
+    assert_eq!(b.reg(reg::FAULT_CODE), code::SENSOR_IMPLAUSIBLE as u32, "the start-up check finds it again");
+    b.set("supply_mv", Some(13_800.0));
+    b.r.reset("software", Some("restart: management"));
+    b.at(2 * MS);
+    assert_eq!(b.reg(reg::SAFETY_STATE), 0, "not stored across a reset");
+}
+
+#[test]
+fn the_third_entry_of_a_class_1_code_escalates_until_power_on() {
+    let mut b = B::armed();
+    for n in 1..=3u32 {
+        b.set("pa_temp_mc", Some(sim::T4_MC as f64));
+        b.at(2 * MS);
+        assert_eq!(b.reg(reg::FAULT_CLASS), if n < 3 { 1 } else { 2 }, "entry {n}");
+        b.set("pa_temp_mc", Some(25_000.0));
+        b.at(11 * S);
+        if n < 3 {
+            assert_eq!(b.clear(), None);
+        }
+    }
+    assert_eq!(b.clear(), Some(wr::NOT_CLEARABLE as u32), "escalated");
+    b.r.reset("software", Some("restart: management"));
+    b.set("pa_temp_mc", Some(sim::T4_MC as f64));
+    b.at(2 * MS);
+    assert_eq!(b.reg(reg::FAULT_CLASS), 2, "the count survives a RESTART");
+    b.set("pa_temp_mc", Some(25_000.0));
+    b.r.reset("power-on", None);
+    b.set("pa_temp_mc", Some(sim::T4_MC as f64));
+    b.at(2 * MS);
+    assert_eq!(b.reg(reg::FAULT_CLASS), 1, "a power cycle clears the count");
+}
+
+#[test]
+fn rf_while_not_keyed_after_t_blank() {
+    let mut b = B::armed();
+    b.set("fwd_power_mw", Some(sim::RF_NOT_KEYED_MW as f64));
+    b.at(sim::T_BLANK_US / 2);
+    assert_eq!(b.reg(reg::SAFETY_STATE), 1, "unkeyed since the start: past t_blank at once");
+    assert_eq!((b.reg(reg::FAULT_CODE), b.reg(reg::FAULT_CLASS)), (code::RF_NOT_KEYED as u32, 2));
+}
+
+#[test]
+fn tx_locked_nothing_acts() {
+    let mut r = Radio::new(Config::default(), 0);
+    r.sensors.set("pa_temp_mc", Some(200_000.0)).unwrap();
+    r.sensors.set("supply_mv", None).unwrap();
+    r.tick(MS);
+    assert_eq!((r.read(reg::SAFETY_STATE), r.read(reg::LIMIT_INHIBIT)), (Some(0), Some(0)));
+}

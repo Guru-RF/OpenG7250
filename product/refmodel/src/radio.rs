@@ -7,10 +7,15 @@
 //! map with every write rejection, B9 status packet, B10 arm handshake (locked and unlocked) with
 //! a minimal keying model (PTT edge, keyed timeout, PA enable, TX ranges, mode class), the CWX
 //! keyer of B10.5a with its timing (keyer.rs; 0046) and the key.log fixture, B11 minimum
-//! lengths, A1 management channel (mgmt.rs). Not modelled: relays and settle times, sensors and
-//! limit actions, faults, the hang delay, the hardware keyer from KEY, ATU tune cycle (always
-//! NOT_CALIBRATED), DUC
-//! FIFO, wideband, level 2, firmware update transfer.
+//! lengths and B11.6a numbering, A1 management channel (mgmt.rs), the ATU tune cycle (atu.sim),
+//! sensors, the sensor limits of Table A3-2 and the fault state of A3.5 (safety.rs; sensor.set).
+//! Not modelled: relays and settle times, forward-power bounds (A3.4c), the hang delay, the hardware
+//! keyer from KEY, DUC FIFO, wideband, level 2, firmware update transfer.
+//!
+//! PLACEHOLDERS: with TX unlocked the model runs on simulated values of Annex P (Annex P "Tests"):
+//! the calibration set, the thresholds, hysteresis and times of safety.rs, the built-in limits of
+//! Config, and every time named "simulated". None is measured and none comes from the HIS. A pass on
+//! the model is no radio result until Annex P is measured on the radio.
 
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -455,6 +460,11 @@ pub struct Radio {
     pub fw: Firmware,
     /// The key.log fixture (format v1.5): key changes and High Priority arrivals since start.
     pub keylog: Option<KeyLog>,
+    /// sensors and the fault state (A3.4, A3.5; safety.rs, simulated values)
+    pub sensors: crate::safety::Sensors,
+    pub faults: crate::safety::Faults,
+    /// the end of the last RF-commanded interval (t_blank of "RF while not keyed")
+    pub last_unkey_at: Option<u64>,
     /// the High Priority packet being applied resynchronises the numbering: its 0->1 edge is ignored (B11.6a)
     pub hp_no_edge: bool,
 }
@@ -582,6 +592,9 @@ impl Radio {
             cal,
             keyer: Keyer::new(keyer::Settings { iambic: false, mode_b: false, strict: false, speed: 0, weight: 50 }),
             keylog: None,
+            sensors: Default::default(),
+            faults: Default::default(),
+            last_unkey_at: None,
             hp_no_edge: false,
             atu: Atu::default(),
             fw: Firmware { running: 1, slots: [None, None], trial: None, rolled_back: false, sim_net_down: false,
@@ -771,7 +784,10 @@ impl Radio {
     pub fn tx_state_word(&self) -> u32 {
         let pa_disabled = !self.session.as_ref().and_then(|s| s.s.general.as_ref()).map_or(false, |g| g.pa_enable());
         (self.tx.keyed as u32)
+            | ((self.faults.status & 0xFFFF != 0) as u32) << 1
+            | ((self.faults.status & (1 << 2 | 1 << 3 | 1 << 5) != 0 && self.reducing()) as u32) << 2
             | (self.tx.outside as u32) << 3
+            | ((self.faults.inhibit != 0) as u32) << 5
             | (pa_disabled as u32) << 4
             | (self.tx.source as u32) << 8
             | (self.tx.unkey as u32) << 16
@@ -946,6 +962,8 @@ impl Radio {
             self.tx.keyed = false;
             self.tx.source = 0;
             self.tx.unkey = reason;
+            self.last_unkey_at = Some(self.now);
+            self.faults.swr_reduce = false;
             self.hw.tx_levels = false;
             if let Some(s) = self.session.as_mut() {
                 s.keyed_at = None;
@@ -954,6 +972,146 @@ impl Radio {
             self.push(&[(reg::TX_STATE, w)], out);
         }
     }
+    fn reducing(&self) -> bool {
+        self.faults.swr_reduce
+            || self.sensors.pa_temp_mc >= crate::safety::sim::T2_MC
+            || (self.tx.keyed && self.sensors.supply_mv < crate::safety::sim::SUPPLY_LO_MV)
+    }
+    fn fault_pairs(&self) -> Vec<(u16, u32)> {
+        [reg::SAFETY_STATE, reg::FAULT_CODE, reg::FAULT_FLAGS, reg::FAULT_CLASS, reg::TRIP_COUNT]
+            .iter()
+            .map(|&a| (a, self.read(a).unwrap_or(0)))
+            .collect()
+    }
+    /// A3.5 "Entry": unkey, drop the arm (FAULT), refuse arms; RX continues. Logged and counted (fault_<code>).
+    pub fn enter_fault(&mut self, c: u8, out: &mut Vec<Tx>) {
+        let now = self.now;
+        if !self.faults.enter(c, now) {
+            return;
+        }
+        self.count(&format!("fault_{c}"));
+        self.logf(&format!("fault {c} (class {})", self.faults.class()));
+        if self.armed() {
+            self.drop_arm(drop::FAULT, out);
+        } else {
+            self.unkey(unkey::ARM_DROPPED, out);
+        }
+        let p = self.fault_pairs();
+        self.push(&p, out);
+    }
+    /// A limit trip with action UNKEY: unkey (arm kept), TRIP_COUNT, LIMIT_STATUS tripped bit.
+    fn trip(&mut self, id: u8, out: &mut Vec<Tx>) {
+        if !self.tx.keyed {
+            return;
+        }
+        self.tx.limit = id;
+        self.unkey(unkey::LIMIT, out);
+        self.faults.trip_count = self.faults.trip_count.saturating_add(1);
+        self.count("trip_count");
+        self.faults.status |= 1 << (16 + id);
+        let p = self.fault_pairs();
+        self.push(&p, out);
+    }
+    /// The sensor limits of Table A3-2 and the faults of A3.5, every tick, only while TX is enabled (P-SEN-2's
+    /// placeholder). Values: safety::sim (simulated, placeholders).
+    fn safety_tick(&mut self, out: &mut Vec<Tx>) {
+        use crate::safety::{code, sim};
+        if !self.tx_calibrated() {
+            return;
+        }
+        let now = self.now;
+        let (inhibit0, status0) = (self.faults.inhibit, self.faults.status);
+        let sens = self.sensors.clone();
+        if sens.missing != 0 {
+            self.enter_fault(code::SENSOR_IMPLAUSIBLE, out); // sensor plausibility: FAULT
+        }
+        if !self.tx.keyed && sens.missing & 1 == 0 && sens.fwd_mw >= sim::RF_NOT_KEYED_MW
+            && self.last_unkey_at.map_or(true, |t| now >= t + sim::T_BLANK_US)
+        {
+            self.enter_fault(code::RF_NOT_KEYED, out);
+        }
+        // PA temperature: T1 WARN, T2 REDUCE, T3 UNKEY with inhibit (T3 in force: LIMIT_PA_TEMP may tighten it), T4 FAULT
+        let t3 = self.limit_in_force(3) as i32; // built-in, persistent, session (A3.4 rule 1)
+        let t = sens.pa_temp_mc;
+        let lid = |n: u8| 1u32 << n;
+        if t >= sim::T4_MC {
+            self.enter_fault(code::PA_OVERTEMP, out);
+        }
+        if t >= t3 {
+            self.faults.inhibit |= lid(limit::PA_TEMP);
+            self.trip(limit::PA_TEMP, out);
+        } else if t < t3 - sim::HYST_MC {
+            self.faults.inhibit &= !lid(limit::PA_TEMP);
+        }
+        if t >= sim::T1_MC {
+            self.faults.status |= lid(limit::PA_TEMP);
+        } else if t < sim::T1_MC - sim::HYST_MC {
+            self.faults.status &= !lid(limit::PA_TEMP);
+        }
+        // SWR, while keyed and above P_min: above S1 REDUCE (held to the end of the transmission), above S2 UNKEY;
+        // 3 UNKEY trips within 10 s: FAULT SWR_REPEATED
+        if self.tx.keyed {
+            if let Some(swr) = sens.swr_x1000() {
+                let s2 = self.limit_in_force(2);
+                let s1 = sim::S1_X1000.min(s2);
+                if swr > s2 {
+                    self.trip(limit::SWR, out);
+                    self.faults.swr_trips.retain(|&x| now < x + sim::SWR_WINDOW_US);
+                    self.faults.swr_trips.push(now);
+                    if self.faults.swr_trips.len() >= 3 {
+                        self.faults.swr_trips.clear();
+                        self.enter_fault(code::SWR_REPEATED, out);
+                    }
+                } else if swr > s1 {
+                    self.faults.swr_reduce = true;
+                    self.faults.status |= lid(limit::SWR);
+                }
+            }
+        }
+        if !self.faults.swr_reduce {
+            self.faults.status &= !lid(limit::SWR);
+        }
+        // supply: over-voltage or below the lower value UNKEY with inhibit; under-voltage while keyed REDUCE; each
+        // inhibit lifts after 2 s inside the range
+        let mv = sens.supply_mv;
+        if mv > sim::SUPPLY_HI_MV || mv < sim::SUPPLY_UNKEY_MV {
+            self.faults.inhibit |= lid(limit::SUPPLY_VOLTAGE);
+            self.faults.supply_in_since = None;
+            self.trip(limit::SUPPLY_VOLTAGE, out);
+        } else if mv >= sim::SUPPLY_LO_MV {
+            let since = *self.faults.supply_in_since.get_or_insert(now);
+            if now >= since + sim::SUPPLY_OK_US {
+                self.faults.inhibit &= !lid(limit::SUPPLY_VOLTAGE);
+            }
+        } else {
+            self.faults.supply_in_since = None;
+        }
+        if self.tx.keyed && mv < sim::SUPPLY_LO_MV {
+            self.faults.status |= lid(limit::SUPPLY_VOLTAGE);
+        } else {
+            self.faults.status &= !lid(limit::SUPPLY_VOLTAGE);
+        }
+        if sens.current_ma > sim::CURRENT_MAX_MA {
+            self.trip(limit::CURRENT, out);
+        }
+        // TX_ARM_STATE 1 <-> 2 with the inhibit (Table B8-2)
+        if self.arm.state == 1 && self.faults.inhibit != 0 {
+            self.unkey(unkey::LIMIT, out);
+            self.arm.state = 2;
+            let w = self.arm.word();
+            self.push(&[(reg::TX_ARM_STATE, w)], out);
+        } else if self.arm.state == 2 && self.faults.inhibit == 0 {
+            self.arm.state = 1;
+            let w = self.arm.word();
+            self.push(&[(reg::TX_ARM_STATE, w)], out);
+        }
+        if self.faults.inhibit != inhibit0 || self.faults.status != status0 {
+            let w = self.tx_state_word();
+            let (i, st) = (self.faults.inhibit, self.faults.status);
+            self.push(&[(reg::LIMIT_INHIBIT, i), (reg::LIMIT_STATUS, st), (reg::TX_STATE, w)], out);
+        }
+    }
+
     /// A3.2: unkey, disarm, new token, push. While not armed nothing changes (exceptions of A3.2).
     pub fn drop_arm(&mut self, reason: u8, out: &mut Vec<Tx>) {
         if !self.armed() {
@@ -1534,6 +1692,7 @@ impl Radio {
         let inside = cap::TX_BANDS.iter().any(|(lo, hi)| freq >= *lo && freq <= *hi);
         let pa = s.s.general.as_ref().map_or(false, |g| g.pa_enable());
         inside && pa && self.mode_class != 0 && self.tx_calibrated() && !self.update_in_progress
+            && !self.faults.in_fault() && self.faults.inhibit == 0
     }
 
     /// The conditions of A3.1a for a keyer element, as far as modelled (as try_key, with
@@ -1770,8 +1929,14 @@ impl Radio {
             reg::TX_MODE_CLASS => self.mode_class as u32,
             reg::KEYED_TIMEOUT => self.keyed_timeout_ms,
             reg::WATCHDOG_STATE => self.watchdog_state(),
-            reg::SAFETY_STATE | reg::FAULT_CODE | reg::FAULT_FLAGS | reg::FAULT_CLASS => 0,
-            reg::TRIP_COUNT | reg::FAULT_CLEAR | reg::LIMIT_STATUS | reg::LIMIT_INHIBIT => 0,
+            reg::SAFETY_STATE => self.faults.in_fault() as u32,
+            reg::FAULT_CODE => self.faults.code as u32,
+            reg::FAULT_FLAGS => self.faults.flags,
+            reg::FAULT_CLASS => self.faults.class(),
+            reg::TRIP_COUNT => self.faults.trip_count,
+            reg::FAULT_CLEAR => 0,
+            reg::LIMIT_STATUS => self.faults.status,
+            reg::LIMIT_INHIBIT => self.faults.inhibit,
             reg::LIMIT_TX_TIME..=reg::LIMIT_PA_TEMP => self.limit_in_force((a - reg::LIMIT_TX_TIME) as usize),
             // group 3: the HIS 85 sensors exist; values stay invalid (SENSOR_VALID 0) until the
             // calibration set holds P-SEN-1 (record telemetry, 0039). No separate supply current
@@ -1831,9 +1996,25 @@ impl Radio {
                 W::Answer(vec![(a, v)])
             }
             reg::FAULT_CLEAR => {
-                // No fault is modelled: FAULT_CODE is 0. Writing the current code (0) is
-                // "not clearable" (nothing to clear); any other value is BAD_VALUE (SF-09).
-                if v == 0 { W::Reject(cur, wr::NOT_CLEARABLE) } else { W::Reject(cur, wr::BAD_VALUE) }
+                // A3.5 "Clearing": the current code, every flagged code class 1 and its condition gone, 10 s since
+                // the latest entry; else NOT_CLEARABLE and nothing cleared; another value BAD_VALUE. With no fault,
+                // writing the current code (0) is NOT_CLEARABLE (SF-09). A clear does not re-arm.
+                let (now, keyed, t) = (self.now, self.tx.keyed, self.sensors.pa_temp_mc);
+                let gone = |c: u8| match c {
+                    crate::safety::code::SWR_REPEATED => !keyed,
+                    crate::safety::code::PA_OVERTEMP => t < crate::safety::sim::T4_MC - crate::safety::sim::HYST_MC,
+                    crate::safety::code::WDT_RESET_AT_START => true,
+                    _ => false,
+                };
+                match self.faults.clear(v, now, gone) {
+                    Ok(()) => {
+                        self.logf("fault cleared");
+                        let p = self.fault_pairs();
+                        self.push(&p, out);
+                        W::Answer(vec![(a, 0)])
+                    }
+                    Err(r) => W::Reject(cur, r),
+                }
             }
             reg::LIMIT_TX_TIME..=reg::LIMIT_PA_TEMP => {
                 let i = (a - reg::LIMIT_TX_TIME) as usize;
@@ -1912,9 +2093,13 @@ impl Radio {
         // B10.2 item 3 order: BAD_TOKEN (above), NOT_RUNNING, WATCHDOG_DISABLED, IN_FAULT,
         // INHIBITED, PTT_ACTIVE, LEVEL_NOT_ACTIVE, MAINTENANCE, NO_MODE_CLASS,
         // TX_NOT_IMPLEMENTED, NOT_CALIBRATED. NOT_RUNNING is not set over P2 (Table B8-3);
-        // fault, inhibit and level are not modelled (always pass); TX is implemented (0036).
+        // level is not modelled (always passes); fault and inhibit from safety.rs; TX is implemented (0036).
         let reason = if !(wd_written && s.s.wd_general_seen) {
             arm::WATCHDOG_DISABLED
+        } else if self.faults.in_fault() {
+            arm::IN_FAULT
+        } else if self.faults.inhibit != 0 {
+            arm::INHIBITED
         } else if s.s.hp.ptt {
             arm::PTT_ACTIVE
         } else if self.update_in_progress || self.fw.trial.is_some() {
@@ -1948,6 +2133,7 @@ impl Radio {
         }
         self.confirm_trial();
         self.run_keyer(now, &mut out);
+        self.safety_tick(&mut out);
         let mut due: Vec<Tx> = Vec::new();
         self.scheduled.retain(|(t, p)| {
             if *t <= now {
@@ -2105,7 +2291,12 @@ impl Radio {
         let unexpected = cause == "software" && !power_lost && !commanded;
         // A3.5 "Counters": the resets per cause (fault entries and trips stay 0 in the model) are kept
         // over a reset without loss of power; every other counter starts at 0
-        self.stats.retain(|k, _| !power_lost && k.starts_with("reset_"));
+        self.stats.retain(|k, _| !power_lost && (k.starts_with("reset_") || k.starts_with("fault_") || k == "trip_count"));
+        if power_lost {
+            self.faults = Default::default();
+        } else {
+            self.faults.reset_kept_counts(); // A3.5: class 2 is found again by the start-up check (safety_tick)
+        }
         if !power_lost {
             self.count(&format!("reset_{cause}"));
         }

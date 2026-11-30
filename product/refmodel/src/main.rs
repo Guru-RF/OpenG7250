@@ -116,7 +116,7 @@ fn main() {
         }
     });
 
-    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose"];
+    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "sensor.set"];
     if cfg.f1_open {
         fixtures.push("installer.state");
     }
@@ -359,6 +359,22 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
             let cfg = r.cfg.clone();
             *r = Radio::new(cfg, now);
             ok(J::Null)
+        }
+        "sensor.set" => {
+            // model only (testlist-format section 4): a sensor value in the units of its name; null: missing.
+            // The values act only while TX is enabled, with the simulated limits of safety.rs (placeholders).
+            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let value = match args.get("value") {
+                Some(J::Null) | None => None,
+                Some(v) => match v.as_f64() {
+                    Some(x) => Some(x),
+                    None => return err("sensor.set: value must be a number or null"),
+                },
+            };
+            match r.sensors.set(name, value) {
+                Ok(()) => ok(J::Null),
+                Err(e) => err(&e),
+            }
         }
         "link.set" => {
             let sp = args.get("speed").and_then(|v| v.as_f64()).unwrap_or(100.0) as u16;
