@@ -128,6 +128,8 @@ fn clock_config() -> embassy_stm32::Config {
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     early_init();
+    // The DDC0 ring's NOLOAD section, before any interrupt can reach the ring (rx.rs).
+    rx::clear_dtcm();
     // The instruction cache: code runs from flash with wait states (RM0468). Safe here: the
     // application never writes the flash it runs from. The data cache stays off: flash read back
     // after a program or erase, and the store, would need cache maintenance.

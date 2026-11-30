@@ -37,8 +37,16 @@ pub fn target(name: &str) -> Option<(Kind, Range)> {
 pub const RAM: Range = Range::new(0x2400_0000, 0x2402_0000);
 /// SRAM4 (D3), for BDMA buffers only; zero-fill or no-load sections only.
 pub const SRAM4: Range = Range::new(0x3800_0000, 0x3800_4000);
+/// DTCM, for the DDC0 ring of the application (board/app/memory-slot-*.x); zero-fill or no-load
+/// sections only.
+pub const DTCM: Range = Range::new(0x2000_0000, 0x2002_0000);
 /// Backup SRAM: never used ([HIS] HIS 15 rule 4).
 pub const BACKUP_SRAM: Range = Range::new(0x3880_0000, 0x3880_1000);
+
+/// A zero-fill (no-load) segment may lie in RAM, SRAM4 or DTCM, wholly inside one of them.
+fn zero_fill_ok(vaddr: u32, memsz: u32) -> bool {
+    [RAM, SRAM4, DTCM].iter().any(|r| r.contains_span(vaddr, memsz))
+}
 
 /// The flat flash image of an ELF, and where each flash byte came from in the file.
 pub struct Flat {
@@ -71,7 +79,7 @@ pub fn flatten(file: &[u8], region: Range) -> Result<Flat, String> {
         if s.memsz > 0 && BACKUP_SRAM.overlaps_span(s.vaddr, s.memsz) {
             return Err(format!("segment at {:#010x} is in the Backup SRAM", s.vaddr));
         }
-        if s.filesz == 0 && s.memsz > 0 && !RAM.contains_span(s.vaddr, s.memsz) && !SRAM4.contains_span(s.vaddr, s.memsz) {
+        if s.filesz == 0 && s.memsz > 0 && !zero_fill_ok(s.vaddr, s.memsz) {
             return Err(format!("zero-fill segment at {:#010x} is outside RAM", s.vaddr));
         }
     }
@@ -281,6 +289,16 @@ mod tests {
             }
             assert_eq!(bad_image(&mut good, region, "other"), None);
         }
+    }
+
+    #[test]
+    fn zero_fill_in_ram_sram4_or_dtcm_only() {
+        assert!(zero_fill_ok(0x2400_0470, 0x1_2950)); // .bss
+        assert!(zero_fill_ok(0x3800_0000, 0x600)); // .sram4
+        assert!(zero_fill_ok(0x2000_0000, 0x3010)); // .dtcm, the DDC0 ring
+        assert!(!zero_fill_ok(0x2001_F000, 0x2000), "past the end of DTCM");
+        assert!(!zero_fill_ok(0x3880_0000, 0x10), "Backup SRAM");
+        assert!(!zero_fill_ok(0x3000_0000, 0x10), "D2 SRAM is not used");
     }
 
     #[test]

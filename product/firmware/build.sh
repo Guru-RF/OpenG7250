@@ -46,11 +46,17 @@ python3 board/check-kept-ram.py "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$o
 echo "== the stack holds the deepest call chain (a task's future is built on the stack at its spawn)"
 python3 board/check-stack.py "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
 
+echo "== the DDC0 ring in DTCM, out of the AXI RAM of the stack (2048 samples of 6 bytes, ddc::RING_SAMPLES)"
+python3 board/check-dtcm.py 12288 "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
+
 echo "== every fault vector to the handler of A3.6 \"Unexpected stop of the firmware\" (0075)"
 python3 board/check-fault-vectors.py "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
 
 echo "== safe state within 20 us of the boot stage's first instruction and of a fault (0045, 0075)"
 python3 board/check-safe-margin.py --reset "$out/g7250-boot.elf" --fault "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
+
+echo "== no test text in the product images (test builds mark theirs with \"TEST \")"
+python3 board/check-no-test-text.py "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
 
 echo "== seal and check"
 tool="cargo run --quiet -p g7250-imgtool --"
@@ -74,6 +80,7 @@ echo "== test build: compaction at every start (emulator only)"
 mkdir -p "$out/test"
 cp board/target/test-compact/thumbv7em-none-eabihf/release/g7250-app "$out/test/g7250-app-a-compact.elf"
 sh board/check-ramfunc.sh "$out/test/g7250-app-a-compact.elf"
+python3 board/check-no-test-text.py "$out/g7250-app-a.elf" --expect "$out/test/g7250-app-a-compact.elf"
 $tool seal app-a "$out/test/g7250-app-a-compact.elf"
 $tool merge "$out/test/g7250-compact.elf" "$out/g7250-boot.elf" "$out/test/g7250-app-a-compact.elf"
 
@@ -83,6 +90,7 @@ cp board/target/test-fill/thumbv7em-none-eabihf/release/g7250-app "$out/test/g72
 sh board/check-ramfunc.sh "$out/test/g7250-app-a-fill.elf"
 $tool seal app-a "$out/test/g7250-app-a-fill.elf"
 $tool merge "$out/test/g7250-fill.elf" "$out/g7250-boot.elf" "$out/test/g7250-app-a-fill.elf"
+python3 board/check-no-test-text.py "$out/g7250-app-a.elf" --expect "$out/test/g7250-app-a-fill.elf"
 
 echo "== no test-build text in a product image"
 for f in "$out/g7250.elf" "$out/g7250-boot.bin" "$out/g7250-app-a.bin" "$out/g7250-app-b.bin" "$out"/*.g7pk; do

@@ -43,14 +43,13 @@ pub const DRDY_TOLERANCE_PCT: u32 = 10;
 /// The longest gap between two P2 ticks while the reader is on, ms: the net loop wakes every
 /// 2 ms while P2 needs its tick (net.rs); the worst-case gap under load is not measured yet.
 pub const TICK_MS: u64 = 2;
-/// Tick gaps the ring bridges at the highest rate offered without P-NET-1 (192 kS/s): the
-/// planned tick plus one tick of slack for other net work. At 384 kS/s (only with P-NET-1) it
-/// bridges one gap; a longer one overruns the ring, which drops whole DRDYs and sets High
-/// Priority status byte 30 bit [0] (B11.7). Two gaps at 384 kS/s need 1690 samples, more than
-/// the AXI RAM leaves (stack margin), so offering 384 needs the ring placed elsewhere.
+/// Tick gaps the ring bridges at every rate, 384 kS/s included: the planned tick plus one tick
+/// of slack for other net work. A longer gap overruns the ring, which drops whole DRDYs and
+/// sets High Priority status byte 30 bit [0] (B11.7).
 pub const RING_TICKS: u64 = 2;
-/// Ring size in samples (board rx.rs): 21 ms at 48 kS/s, 2.7 ms at 384 kS/s (nominal DRDY).
-pub const RING_SAMPLES: usize = 1024;
+/// Ring size in samples (board rx.rs, in DTCM): 42 ms at 48 kS/s, 5.3 ms at 384 kS/s (nominal
+/// DRDY). Two gaps at 384 kS/s and the upper DRDY rate need 1690.
+pub const RING_SAMPLES: usize = 2048;
 /// The DRDY handler's time for the largest DRDY (8 samples, 48 bus strobes), ns: not measured
 /// yet (first permit build). Until then the budget alone is checked: the handler must end
 /// within one DRDY period at the upper rate, less a quarter for the other interrupts.
@@ -316,7 +315,11 @@ pub const SAMPLE_BYTES: usize = 6;
 /// a sample never wraps.
 pub struct Ring<const N: usize> {
     buf: core::cell::UnsafeCell<[u8; N]>,
-    /// Bytes pushed and bytes taken since the start, wrapping; `head - tail` bytes wait.
+    /// Bytes pushed and bytes taken, counted modulo 2N (`SPAN`): `head - tail` (mod 2N) bytes
+    /// wait, the position in `buf` is the counter mod N. The counters never wrap at the width of
+    /// `usize`: on the target (32 bits) a free-running counter would wrap after 2^32 bytes, and
+    /// as N is not a power of two the position mod N would jump there (2^32 mod 6144 = 4096;
+    /// about 31 min at 384 kS/s), mixing old and new samples.
     head: core::sync::atomic::AtomicUsize,
     tail: core::sync::atomic::AtomicUsize,
     /// DRDYs whose samples found the ring full and were dropped.
@@ -334,8 +337,21 @@ impl<const N: usize> Default for Ring<N> {
 }
 
 impl<const N: usize> Ring<N> {
-    const WHOLE: () = assert!(N > 0 && N % SAMPLE_BYTES == 0);
+    const WHOLE: () = assert!(N > 0 && N % SAMPLE_BYTES == 0 && N <= usize::MAX / 4);
+    /// The counters run modulo 2N (see `head`).
+    const SPAN: usize = 2 * N;
 
+    /// A ring whose counters start at `at` (mod 2N), to test the turn of the counters.
+    #[cfg(test)]
+    fn starting_at(at: usize) -> Self {
+        let r = Self::new();
+        let at = at % Self::SPAN;
+        r.head.store(at, core::sync::atomic::Ordering::Relaxed);
+        r.tail.store(at, core::sync::atomic::Ordering::Relaxed);
+        r
+    }
+
+    /// All bytes zero (the board places its ring in a section the start code zeroes).
     pub const fn new() -> Self {
         #[allow(clippy::let_unit_value)]
         let _ = Self::WHOLE;
@@ -346,7 +362,7 @@ impl<const N: usize> Ring<N> {
     /// Bytes waiting.
     pub fn len(&self) -> usize {
         use core::sync::atomic::Ordering::Acquire;
-        self.head.load(Acquire).wrapping_sub(self.tail.load(Acquire))
+        (self.head.load(Acquire) + Self::SPAN - self.tail.load(Acquire)) % Self::SPAN
     }
 
     pub fn is_empty(&self) -> bool {
@@ -367,7 +383,7 @@ impl<const N: usize> Ring<N> {
     pub unsafe fn push(&self, data: &[u8]) -> bool {
         use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
         let head = self.head.load(Relaxed);
-        let used = head.wrapping_sub(self.tail.load(Acquire));
+        let used = (head + Self::SPAN - self.tail.load(Acquire)) % Self::SPAN;
         if data.len() % SAMPLE_BYTES != 0 || data.len() > N - used {
             self.dropped.fetch_add(1, Relaxed);
             return false;
@@ -378,7 +394,7 @@ impl<const N: usize> Ring<N> {
         let buf = unsafe { &mut *self.buf.get() };
         buf[at..at + first].copy_from_slice(&data[..first]);
         buf[..data.len() - first].copy_from_slice(&data[first..]);
-        self.head.store(head.wrapping_add(data.len()), Release);
+        self.head.store((head + data.len()) % Self::SPAN, Release);
         true
     }
 
@@ -390,7 +406,7 @@ impl<const N: usize> Ring<N> {
     pub unsafe fn take(&self, max: usize, mut f: impl FnMut(&[u8])) {
         use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
         let tail = self.tail.load(Relaxed);
-        let n = self.head.load(Acquire).wrapping_sub(tail).min(max - max % SAMPLE_BYTES);
+        let n = ((self.head.load(Acquire) + Self::SPAN - tail) % Self::SPAN).min(max - max % SAMPLE_BYTES);
         if n == 0 {
             return;
         }
@@ -402,7 +418,7 @@ impl<const N: usize> Ring<N> {
         if n > first {
             f(&buf[..n - first]);
         }
-        self.tail.store(tail.wrapping_add(n), Release);
+        self.tail.store((tail + n) % Self::SPAN, Release);
     }
 
     /// Drop what waits (a new frame: samples of the old rate or frequency never go out).
@@ -426,14 +442,13 @@ mod tests {
 
     #[test]
     fn timing_ring_bridges_the_tick_gaps() {
-        // 192 kS/s (4 per DRDY), the highest rate without P-NET-1: two gaps of 2 ms at 52.8 kHz
-        // are 845 samples, under 1024.
-        let need = samples_in_ms(samples_per_drdy(1), TICK_MS * RING_TICKS);
-        assert_eq!(need, 845);
-        assert!(need <= RING_SAMPLES, "ring {RING_SAMPLES} < {need} samples for {RING_TICKS} gaps of {TICK_MS} ms");
-        // 384 kS/s: one gap fits (845), two do not (1690); see RING_TICKS.
-        assert!(samples_in_ms(MAX_PER_DRDY, TICK_MS) <= RING_SAMPLES);
+        // Every rate, 384 kS/s (8 per DRDY) included: two gaps of 2 ms at 52.8 kHz.
+        for index in 0..4 {
+            let need = samples_in_ms(samples_per_drdy(index), TICK_MS * RING_TICKS);
+            assert!(need <= RING_SAMPLES, "index {index}: ring {RING_SAMPLES} < {need} samples for {RING_TICKS} gaps of {TICK_MS} ms");
+        }
         assert_eq!(samples_in_ms(MAX_PER_DRDY, TICK_MS * RING_TICKS), 1690);
+        assert_eq!(samples_in_ms(samples_per_drdy(1), TICK_MS * RING_TICKS), 845);
         // One whole packet's worth of samples fits too, so a packet never waits on the ring.
         assert!(SAMPLES <= RING_SAMPLES);
         assert_eq!(samples_per_drdy(0), MAX_PER_DRDY);
@@ -471,9 +486,62 @@ mod tests {
     #[test]
     fn rates() {
         assert_eq!(rate_index(384), Some(0));
+        assert_eq!(rate_index(192), Some(1));
+        assert_eq!(rate_index(96), Some(2));
         assert_eq!(rate_index(48), Some(3));
         assert_eq!(rate_index(768), None);
-        assert_eq!((samples_per_drdy(0), samples_per_drdy(1), samples_per_drdy(3)), (8, 4, 1));
+        assert_eq!(rate_index(0), None);
+        assert_eq!((samples_per_drdy(0), samples_per_drdy(1), samples_per_drdy(2), samples_per_drdy(3)), (8, 4, 2, 1));
+        assert_eq!(samples_per_drdy(9), 1, "an index past 3 reads as 48 kS/s");
+    }
+
+    /// A board whose bus takes every frame, also one P-RX-2 has no rate for (as a faulty
+    /// caller might): the reader must still not start at a rate P-RX-2 does not know.
+    #[derive(Default)]
+    struct LaxBoard {
+        frames: std::vec::Vec<Setup>,
+        on: Option<usize>,
+        starts: usize,
+    }
+
+    impl RxBoard for LaxBoard {
+        fn write_frame(&mut self, w: Setup) -> bool {
+            self.frames.push(w);
+            true
+        }
+        fn reader_start(&mut self, per_drdy: usize) {
+            self.on = Some(per_drdy);
+            self.starts += 1;
+        }
+        fn reader_stop(&mut self) {
+            self.on = None;
+        }
+        fn reader_on(&self) -> bool {
+            self.on.is_some()
+        }
+    }
+
+    #[test]
+    fn no_reader_at_a_rate_p_rx_2_has_no_frame_for() {
+        let mut c = cal(0);
+        c.rates[2] = None; // no 96 kS/s frame
+        let ring: Ring<{ 16 * SAMPLE_BYTES }> = Ring::new();
+        let mut d = Ddc0::new();
+        let mut b = LaxBoard::default();
+        let w = Setup { ksps: 96, word: 7 };
+        // Pass 1 writes the frame; pass 2 streams, and finds the reader off: neither starts it.
+        for _ in 0..2 {
+            let lost = unsafe { d.pass(&mut b, &ring, &c, Some(w), true, |_| true) };
+            assert!(!lost);
+        }
+        assert_eq!(b.frames, std::vec![w]);
+        assert_eq!((b.on, b.starts), (None, 0));
+        // A rate it has: the reader starts at 4 samples per DRDY, once.
+        let w = Setup { ksps: 192, word: 7 };
+        for _ in 0..3 {
+            let _ = unsafe { d.pass(&mut b, &ring, &c, Some(w), true, |_| true) };
+        }
+        assert_eq!((b.on, b.starts), (Some(4), 1));
     }
 
     use g7250_safety::rx_frame::{RateFrame, RxCal, FLAG_IQ_SWAPPED, FLAG_SPECTRUM_INVERTED};
@@ -624,6 +692,71 @@ mod tests {
         taken(&r, usize::MAX);
         assert!(unsafe { r.push(&block(7, 8)) });
         assert_eq!(r.dropped(), 3);
+    }
+
+    #[test]
+    fn an_all_zero_ring_is_a_new_empty_ring() {
+        // The board's ring lives in a NOLOAD section that the start code clears with zero words
+        // (rx.rs clear_dtcm): all-zero bytes must be exactly Ring::new().
+        let mut m = core::mem::MaybeUninit::<Ring<48>>::uninit();
+        let r = unsafe {
+            m.as_mut_ptr().write_bytes(0, 1);
+            m.assume_init_ref()
+        };
+        assert!(r.is_empty());
+        assert_eq!((r.len(), r.dropped()), (0, 0));
+        assert!(unsafe { r.push(&[7; 48]) });
+        assert!(!unsafe { r.push(&[7; 6]) });
+        let (v, _) = taken(r, usize::MAX);
+        assert_eq!(v, std::vec![7; 48]);
+        assert_eq!(r.dropped(), 1);
+    }
+
+    #[test]
+    fn the_ring_counters_turn_without_a_jump() {
+        // The counters run modulo 2N, never at the width of usize. Start at every position
+        // near the turn and push and take more than 2N bytes in uneven pieces: every byte comes
+        // out once, in order, and len never exceeds N.
+        const N: usize = 48;
+        // The counters move in whole samples from 0, and 2N is a multiple of six, so every
+        // position they reach is a whole-sample one: start at each of those.
+        for start in (0..2 * N).step_by(SAMPLE_BYTES) {
+            let r = Ring::<N>::starting_at(start);
+            let (mut next_in, mut next_out) = (0u8, 0u8);
+            for round in 0..40usize {
+                let samples = 1 + round % 5;
+                let mut d = std::vec::Vec::new();
+                for _ in 0..samples * SAMPLE_BYTES {
+                    d.push(next_in);
+                    next_in = next_in.wrapping_add(1);
+                }
+                if !unsafe { r.push(&d) } {
+                    next_in = next_in.wrapping_sub(d.len() as u8); // dropped whole
+                }
+                assert!(r.len() <= N);
+                let (v, _) = taken(&r, (round % 3 + 1) * 2 * SAMPLE_BYTES);
+                for b in v {
+                    assert_eq!(b, next_out, "start {start} round {round}");
+                    next_out = next_out.wrapping_add(1);
+                }
+            }
+            let (v, _) = taken(&r, usize::MAX);
+            for b in v {
+                assert_eq!(b, next_out);
+                next_out = next_out.wrapping_add(1);
+            }
+            assert_eq!(next_out, next_in, "start {start}: all out");
+            assert!(r.is_empty());
+            // Full and empty stay apart at every position: N bytes fit, N + 6 do not.
+            assert!(unsafe { r.push(&[1; N]) });
+            assert_eq!(r.len(), N);
+            assert!(!unsafe { r.push(&[1; SAMPLE_BYTES]) });
+            unsafe { r.clear() };
+            assert!(r.is_empty());
+        }
+        // The old free-running counter on a 32-bit target: 2^32 is not a multiple of the ring's
+        // N, so the position jumps at the turn (the reason for the modulo-2N counters).
+        assert_ne!((1u64 << 32) % (crate::ddc::RING_SAMPLES * SAMPLE_BYTES) as u64, 0);
     }
 
     #[test]

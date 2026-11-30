@@ -301,11 +301,17 @@ impl<W: Words> Server<W> {
                 let mut v = heapless::Vec::new();
                 let _ = v.extend_from_slice(req.payload);
                 let _ = self.effects.push(Effect::SetCalibration(v));
+                // In a product build a candidate never gets here (the app sets prx2_candidates
+                // from the feature), and without the feature the test text is not compiled in
+                // (board check-no-test-text.py, run by build.sh).
+                #[cfg(feature = "prx2-candidate")]
                 if candidate {
                     self.log.push(now, format_args!("TEST P-RX-2 candidate taken from {a}.{b}.{c}.{d}:{} (RAM only, not stored)", src.1));
                 } else {
                     self.log.push(now, format_args!("calibration set by {a}.{b}.{c}.{d}:{}", src.1));
                 }
+                #[cfg(not(feature = "prx2-candidate"))]
+                self.log.push(now, format_args!("calibration set by {a}.{b}.{c}.{d}:{}", src.1));
                 // Reply: set id (SHA-256 of the set), TX calibrated. No parameter encoding of
                 // Table P-1 is fixed yet, so no set is complete: 0 (A1.12; Annex P).
                 p[..32].copy_from_slice(&auth::sha256(req.payload));

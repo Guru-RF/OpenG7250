@@ -83,9 +83,22 @@ fn step(steps: &mut [u64; g7250_radio::mgmt::STEPS], i: usize, t: Instant) {
 /// the parsed bytes over SPI. Called at the start of every pass and after every step that can
 /// take long (each tick, DHCP, a General packet, a management request), so that 1027 is read
 /// between any two of them (0054; T-B5-20). Returns true if a packet was handled.
+/// Whether the High Priority socket may be read now (B5.1a; session::SetupFirst): while no
+/// session runs, not before the set-up sockets 1024, 1025 and 1026 are empty, for at most
+/// SETUP_FIRST_MS. The chip is asked only while no session runs.
+fn hp_may_read(chip: &mut Chip, p2: &mut crate::p2::P2) -> bool {
+    let session = p2.session.running();
+    let mask = (1 << crate::p2::S1024) | (1 << crate::p2::S1025) | (1 << crate::p2::S1026);
+    let pending = !session && chip.rx_pending(mask).is_ok_and(|m| m != 0);
+    p2.setup_first.hp_now(session, pending, Instant::now().as_millis())
+}
+
 fn read_hp(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> bool {
     let mut any = false;
     for _ in 0..HP_DUC_PER_PASS {
+        if !hp_may_read(chip, p2) {
+            break;
+        }
         let t = Instant::now();
         let want = g7250_radio::session::HP_BYTES_USED.min(rx.len());
         let Ok(Some(mut d)) = chip.udp_recv(crate::p2::S1027, &mut rx[..want]) else { break };
@@ -926,6 +939,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     HP,
                 ] {
                     for _ in 0..per_pass {
+                        if sock == crate::p2::S1027 && !hp_may_read(&mut chip, p2) {
+                            break;
+                        }
                         let t = Instant::now();
                         // Only the bytes the firmware parses are read over SPI (0054); the chip
                         // moves past the whole datagram, and the rest of the buffer is zeroed so

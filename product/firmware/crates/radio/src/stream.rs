@@ -95,13 +95,40 @@ pub fn ddc0(i: &DdcInputs) -> u8 {
     RUNNING
 }
 
-/// DUC0 byte: the radio-wide reasons first, then 14 TX not calibrated (record `tx` bit 4 = 0,
-/// 0039).
-pub fn duc0(update: bool, running: bool, link_ok: bool, tx_calibrated: bool) -> u8 {
-    if let Some(r) = radio_wide(update, running, link_ok) {
+/// What DUC0 depends on.
+#[derive(Clone, Copy, Debug)]
+pub struct DucInputs {
+    pub update: bool,
+    pub running: bool,
+    pub link_ok: bool,
+    /// The session's General packet, if any: byte 37 bit [3] (13).
+    pub general: Option<General>,
+    /// DUC-specific byte 5 bit [0] EER as in force (12; Table B10-2: "EER not offered").
+    pub eer: bool,
+    /// Record `tx` bit 1 (2: TX not implemented; B10, 0039).
+    pub tx_implemented: bool,
+    /// Record `tx` bit 4 (14: TX not calibrated; A1.12, 0039).
+    pub tx_calibrated: bool,
+}
+
+/// DUC0 byte of `STREAM_STATUS`, in the order of Table B8-3: 10, 9, 8 (radio-wide); 13
+/// frequency encoding mismatch (General byte 37 bit [3], B3.8); 12 EER requested (DUC-specific
+/// byte 5 bit [0]); 2 TX not implemented; 14 TX not calibrated. [P2] has no host enable for
+/// DUC0, so 1 does not apply; the other General refusals (6, 11, 5) concern the DDC data.
+pub fn duc0(i: &DucInputs) -> u8 {
+    if let Some(r) = radio_wide(i.update, i.running, i.link_ok) {
         return r;
     }
-    if tx_calibrated { 0 } else { 14 }
+    if i.general.is_some_and(|g| !g.phase_word) {
+        return 13;
+    }
+    if i.eer {
+        return 12;
+    }
+    if !i.tx_implemented {
+        return 2;
+    }
+    if i.tx_calibrated { 0 } else { 14 }
 }
 
 /// Whether General bytes 24-28 ask for the fixed wideband parameters (B6.10; Annex X1 D14):
@@ -223,10 +250,36 @@ mod tests {
         assert_eq!(ddc0(&i), 2);
         i.general = Some(General { phase_word: true, format: 0x02, ..Default::default() });
         assert_eq!(ddc0(&i), 5);
-        assert_eq!(duc0(false, true, true, false), 14);
-        assert_eq!(duc0(false, false, true, false), 9);
-        assert_eq!(duc0(true, true, true, false), 10);
         assert_eq!(register(9, 14, 9, 9), 0x0909_0E09);
+    }
+
+    #[test]
+    fn duc0_reasons_in_table_b8_3_order() {
+        let ok = DucInputs {
+            update: false,
+            running: true,
+            link_ok: true,
+            general: Some(General { phase_word: true, ..Default::default() }),
+            eer: false,
+            tx_implemented: true,
+            tx_calibrated: true,
+        };
+        assert_eq!(duc0(&ok), 0);
+        assert_eq!(duc0(&DucInputs { tx_calibrated: false, ..ok }), 14);
+        assert_eq!(duc0(&DucInputs { tx_implemented: false, tx_calibrated: false, ..ok }), 2, "2 before 14");
+        assert_eq!(duc0(&DucInputs { eer: true, tx_implemented: false, ..ok }), 12, "12 before 2");
+        let mismatch = Some(General { phase_word: false, ..Default::default() });
+        assert_eq!(duc0(&DucInputs { general: mismatch, eer: true, ..ok }), 13, "13 before 12");
+        // No General packet yet: no mismatch to report.
+        assert_eq!(duc0(&DucInputs { general: None, tx_calibrated: false, ..ok }), 14);
+        // The other General refusals are DDC's, not DUC0's.
+        let ddc_only = Some(General { phase_word: true, timestamp: true, vna: true, format: 0x02, ..Default::default() });
+        assert_eq!(duc0(&DucInputs { general: ddc_only, ..ok }), 0);
+        // The radio-wide reasons come first: 8, then 9, then 10.
+        let all = DucInputs { general: mismatch, eer: true, tx_implemented: false, tx_calibrated: false, ..ok };
+        assert_eq!(duc0(&DucInputs { link_ok: false, ..all }), 8);
+        assert_eq!(duc0(&DucInputs { running: false, link_ok: false, ..all }), 9);
+        assert_eq!(duc0(&DucInputs { update: true, running: false, link_ok: false, ..all }), 10);
     }
 
     #[test]
