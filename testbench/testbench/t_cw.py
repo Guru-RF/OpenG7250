@@ -262,6 +262,9 @@ def repeated(ctx, cw: Cw, label: str, paddle: int, hold_ms: int, dash: bool):
     dot_m, dash_m, sp = lengths(cw.speed, cw.weight)
     mark = dash_m if dash else dot_m
     period = mark + sp
+    # the earlier transmission ended (its hang delay and RF gone), so this one starts with its own key sequence and
+    # its key-on is not delayed by the wait for RF gone (A3.9a item 3), whatever the timing between the groups
+    cw.idle((HANG_MS + 100) / 1000)
     log = cw.play([(0, paddle), (hold_ms, 0)], hold_ms + int(4 * period / 1000) + 100)
     p, r = log.edge(0), log.edge(1)
     if not ctx.check(f"{label}: keys", bool(log.marks),
