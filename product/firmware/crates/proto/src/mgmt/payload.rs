@@ -847,3 +847,64 @@ pub fn well_formed(cmd: super::Command, p: &[u8]) -> bool {
         _ => true,
     }
 }
+
+#[cfg(test)]
+mod host_parser_tests {
+    // The host-side parsers g7250ctl uses for READ_LOG, GET_STATS and UPDATE_STATUS replies
+    // (Table M-1): round trips, and every way a reply can be cut or wrong.
+    use super::*;
+
+    #[test]
+    fn read_log_entries_round_trip_and_a_cut_entry_ends_the_list() {
+        let long = [b'x'; 300];
+        let es = [LogEntry { seq: 1, uptime_ms: 10, text: b"start after power-on: log lost" }, LogEntry { seq: 2, uptime_ms: 20, text: b"" }, LogEntry { seq: u32::MAX, uptime_ms: u32::MAX, text: &long }];
+        let mut b = [0u8; 600];
+        let mut at = 0;
+        for e in &es {
+            at += e.encode(&mut b[at..]).unwrap();
+        }
+        let back: std::vec::Vec<_> = log_entries(&b[..at]).collect();
+        assert_eq!(back.len(), 3);
+        assert_eq!(back[0], Ok(es[0]));
+        assert_eq!(back[1], Ok(es[1]), "an empty text");
+        assert_eq!(back[2].unwrap().text.len(), 255, "a text is cut to 255 bytes");
+        assert_eq!(es[2].encoded_len(), 9 + 255);
+        // Cut inside the header, inside the text: one error, then the list ends.
+        for cut in [1, 8, 9 + 10] {
+            let r: std::vec::Vec<_> = log_entries(&b[..cut]).collect();
+            assert_eq!(r, [Err(Bad)], "cut at {cut}");
+        }
+        assert_eq!(log_entries(&[]).count(), 0, "an empty reply: no entry");
+        assert_eq!(LogEntry { seq: 0, uptime_ms: 0, text: b"abc" }.encode(&mut [0u8; 11]), None, "too small a buffer");
+    }
+
+    #[test]
+    fn get_stats_entries_round_trip_and_a_cut_entry_ends_the_list() {
+        let mut b = [0u8; 64];
+        let at = stat(&mut b, 0, b"hp_stale", 7).unwrap();
+        let at = stat(&mut b, at, b"", u64::MAX).unwrap();
+        let back: std::vec::Vec<_> = stats(&b[..at]).collect();
+        assert_eq!(back, [Ok((&b"hp_stale"[..], 7)), Ok((&b""[..], u64::MAX))]);
+        // Cut in the first entry's name, in its value, and one byte into the second entry.
+        for cut in [1, 9, 18] {
+            let r: std::vec::Vec<_> = stats(&b[..cut]).collect();
+            assert_eq!(r.last(), Some(&Err(Bad)), "cut at {cut}");
+        }
+        assert_eq!(stats(&b[..17]).collect::<std::vec::Vec<_>>(), [Ok((&b"hp_stale"[..], 7))], "the first entry whole (17 bytes)");
+        assert_eq!(stat(&mut b, 60, b"x", 1), None, "no room");
+        assert_eq!(stat(&mut [0u8; 400], 0, &[b'n'; 256], 1), None, "a name over 255 bytes");
+    }
+
+    #[test]
+    fn update_status_round_trip_and_its_rules() {
+        let u = UpdateStatus { state: 4, received: 1234, count: 5678, sectors_written: 3 };
+        assert_eq!(UpdateStatus::decode(&u.encode()), Ok(u));
+        let mut b = u.encode();
+        b[0] = 5;
+        assert_eq!(UpdateStatus::decode(&b), Err(Bad), "states 0-4 only");
+        assert_eq!(UpdateStatus::decode(&u.encode()[..9]), Err(Bad), "10 bytes");
+        let mut longer = u.encode().to_vec();
+        longer.push(0);
+        assert_eq!(UpdateStatus::decode(&longer), Err(Bad));
+    }
+}

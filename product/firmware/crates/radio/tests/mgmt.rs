@@ -115,18 +115,21 @@ struct World {
     own: [u8; 4],
     /// Header flags of the last reply.
     flags: u8,
+    /// The RNG fails (no challenge can be made).
+    rng_fails: bool,
 }
 
 impl World {
     fn new() -> Self {
-        World { id: Identify { model: b"G7250", mac: [2, 0, 0, 0, 0x72, 0x50], versions: [1, 0, 44, 1, 1], active_level: 1, ..Default::default() }, n: 0, secret: None, p2: false, armed: false, c3_lost: false, prx2_candidates: false, up: Model::default(), config: vec![1, 1, 0], own: OWN, flags: 0 }
+        World { id: Identify { model: b"G7250", mac: [2, 0, 0, 0, 0x72, 0x50], versions: [1, 0, 44, 1, 1], active_level: 1, ..Default::default() }, n: 0, secret: None, p2: false, armed: false, c3_lost: false, prx2_candidates: false, up: Model::default(), config: vec![1, 1, 0], own: OWN, flags: 0, rng_fails: false }
     }
     fn call(&mut self, srv: &mut Server, src: ([u8; 4], u16), d: &[u8], now: u64) -> Option<(u32, Status, Vec<u8>)> {
         let mut n = self.n;
+        let fails = self.rng_fails;
         let mut rng = |c: &mut [u8; 16]| {
             n = n.wrapping_add(1);
             *c = [n; 16];
-            true
+            !fails
         };
         let mut ctx = Ctx {
             now_ms: now,
@@ -1520,4 +1523,66 @@ fn a_datagram_on_7251_that_is_no_request_is_dropped_and_counted() {
     let before = s.stats.drop_port[6];
     assert!(w.call(&mut s, HOST, &good, 1000).is_some());
     assert_eq!(s.stats.drop_port[6], before);
+}
+
+#[test]
+fn update_payload_checks_verify_abort_rollback_and_the_activate_flags() {
+    // A1.8; Table M-1; 0056: UPDATE_VERIFY, UPDATE_ABORT and ROLLBACK take no payload, so one is
+    // a malformed request (17, before authentication); UPDATE_ACTIVATE takes one flag byte: any
+    // other size is 17, the foreign flag (and any other value but 0) 56 (A1.8a item 3).
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    for (i, c) in [Command::UpdateVerify, Command::UpdateAbort, Command::Rollback].into_iter().enumerate() {
+        let id = 10 + 10 * i as u32;
+        assert_eq!(authed(&mut w, &mut s, HOST, id, c, &[0], 100 * i as u64).0, Status::Malformed, "{c:?} with a payload");
+    }
+    assert_eq!(authed(&mut w, &mut s, HOST, 50, Command::UpdateActivate, &[], 500).0, Status::Malformed);
+    assert_eq!(authed(&mut w, &mut s, HOST, 60, Command::UpdateActivate, &[0, 0], 600).0, Status::Malformed);
+    s.take_effects();
+    assert_eq!(authed(&mut w, &mut s, HOST, 70, Command::UpdateActivate, &[1], 700).0, Status::NotSupported, "a foreign image");
+    assert_eq!(authed(&mut w, &mut s, HOST, 80, Command::UpdateActivate, &[2], 800).0, Status::NotSupported);
+    assert!(s.take_effects().is_empty(), "nothing activated");
+}
+
+#[test]
+fn a_failing_rng_gives_no_challenge_and_nothing_is_kept() {
+    // GET_CHALLENGE needs a random challenge (A1.10); without one it is refused (56) rather than
+    // answered with a guessable value, and no challenge is held for the host.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    w.rng_fails = true;
+    let (_, st, p) = w.call(&mut s, HOST, &req(10, Command::GetChallenge, &[]), 0).unwrap();
+    assert_eq!((st, p.len()), (Status::NotSupported, 0));
+    // A write signed with any challenge then fails (33): none is held.
+    let mut b = [0u8; 1000];
+    let n = mgmt::build_request(&mut b, 11, Command::ClearLog, &[], Some((&[7; 32], &[0u8; 16]))).unwrap();
+    assert_eq!(w.call(&mut s, HOST, &b[..n], 1).unwrap().1, Status::AuthFailed);
+    // The RNG back: challenges again.
+    w.rng_fails = false;
+    assert_eq!(w.call(&mut s, HOST, &req(12, Command::GetChallenge, &[]), 2).unwrap().1, Status::Ok);
+}
+
+static LONG_MODEL: [u8; 255] = [b'G'; 255];
+static LONG_SERIAL: [u8; 255] = [b'S'; 255];
+static TOO_LONG: [u8; 256] = [b'G'; 256];
+
+#[test]
+fn identify_fits_a_reply_at_its_largest_and_a_text_no_tlv_holds_is_too_large() {
+    // IDENTIFY (Table M-2) is TLVs of at most 255 bytes each: with the model and serial at 255
+    // bytes the reply still fits the 1400 bytes of A1.4 and is answered 0. A text longer than a
+    // TLV can carry cannot be encoded: 19, never a cut reply. (No such text occurs in this
+    // firmware; the answer is the guard.)
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.id.model = &LONG_MODEL;
+    w.id.serial = Some(&LONG_SERIAL);
+    let (_, st, p) = w.call(&mut s, HOST, &req(10, Command::Identify, &[]), 0).unwrap();
+    assert_eq!(st, Status::Ok);
+    let back = Identify::decode(&p).unwrap();
+    assert_eq!((back.model.len(), back.serial.map(|x| x.len())), (255, Some(255)));
+    w.id.model = &TOO_LONG;
+    let (_, st, p) = w.call(&mut s, HOST, &req(20, Command::Identify, &[]), 10).unwrap();
+    assert_eq!((st, p.len()), (Status::TooLarge, 0));
 }
