@@ -66,18 +66,31 @@ pub struct Sensors {
     pub current_ma: u32,
     /// bit n: SENSORS[n] missing (set to null)
     pub missing: u32,
+    /// bit n: SENSORS[n] reads its value only while the radio keys, 0 while unkeyed (sensor.set while_keyed: the
+    /// PA's output follows the key at once)
+    pub while_keyed: u32,
 }
 
 impl Default for Sensors {
     fn default() -> Self {
-        Sensors { fwd_mw: 0, refl_mw: 0, pa_temp_mc: 25_000, supply_mv: 13_800, current_ma: 0, missing: 0 }
+        Sensors { fwd_mw: 0, refl_mw: 0, pa_temp_mc: 25_000, supply_mv: 13_800, current_ma: 0, missing: 0, while_keyed: 0 }
     }
 }
 
 impl Sensors {
     /// `sensor.set {name, value}`; value None: the sensor is missing. Err: an unknown name.
     pub fn set(&mut self, name: &str, value: Option<f64>) -> Result<(), String> {
+        self.set_with(name, value, false)
+    }
+
+    /// `sensor.set {name, value, while_keyed}`.
+    pub fn set_with(&mut self, name: &str, value: Option<f64>, while_keyed: bool) -> Result<(), String> {
         let i = SENSORS.iter().position(|n| *n == name).ok_or_else(|| format!("sensor not offered: {name}"))?;
+        if while_keyed {
+            self.while_keyed |= 1 << i;
+        } else {
+            self.while_keyed &= !(1 << i);
+        }
         match value {
             None => self.missing |= 1 << i,
             Some(v) => {
@@ -92,6 +105,23 @@ impl Sensors {
             }
         }
         Ok(())
+    }
+
+    /// The readings as the safety core sees them: a while_keyed sensor reads 0 while unkeyed.
+    pub fn seen(&self, keyed: bool) -> Sensors {
+        let mut s = self.clone();
+        if !keyed {
+            if s.while_keyed & 1 != 0 {
+                s.fwd_mw = 0;
+            }
+            if s.while_keyed & 2 != 0 {
+                s.refl_mw = 0;
+            }
+            if s.while_keyed & 16 != 0 {
+                s.current_ma = 0;
+            }
+        }
+        s
     }
 
     /// 1000 x SWR from forward and reflected power; None below P_min (not evaluated) or without a valid reading.

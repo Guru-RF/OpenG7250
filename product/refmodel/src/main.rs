@@ -371,7 +371,8 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
                     None => return err("sensor.set: value must be a number or null"),
                 },
             };
-            match r.sensors.set(name, value) {
+            let while_keyed = matches!(args.get("while_keyed"), Some(J::Bool(true)));
+            match r.sensors.set_with(name, value, while_keyed) {
                 Ok(()) => ok(J::Null),
                 Err(e) => err(&e),
             }

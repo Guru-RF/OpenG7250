@@ -234,3 +234,18 @@ fn tx_locked_nothing_acts() {
     r.tick(MS);
     assert_eq!((r.read(reg::SAFETY_STATE), r.read(reg::LIMIT_INHIBIT)), (Some(0), Some(0)));
 }
+
+#[test]
+fn a_while_keyed_sensor_reads_0_unkeyed() {
+    // sensor.set while_keyed: the PA's output stops with the key, so an SWR trip is no RF while not keyed
+    let mut b = B::armed();
+    for _ in 0..3 {
+        b.ptt(false);
+        b.ptt(true);
+        b.r.sensors.set_with("fwd_power_mw", Some(10_000.0), true).unwrap();
+        b.r.sensors.set_with("rev_power_mw", Some(9_000.0), true).unwrap();
+        b.at(50 * MS);
+        assert!(!b.r.tx.keyed);
+    }
+    assert_eq!(b.reg(reg::FAULT_FLAGS), 1 << code::SWR_REPEATED, "SWR_REPEATED, no RF_NOT_KEYED");
+}

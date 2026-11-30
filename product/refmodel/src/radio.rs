@@ -1021,7 +1021,7 @@ impl Radio {
         }
         let now = self.now;
         let (inhibit0, status0) = (self.faults.inhibit, self.faults.status);
-        let sens = self.sensors.clone();
+        let sens = self.sensors.seen(self.tx.keyed);
         if sens.missing != 0 {
             self.enter_fault(code::SENSOR_IMPLAUSIBLE, out); // sensor plausibility: FAULT
         }
