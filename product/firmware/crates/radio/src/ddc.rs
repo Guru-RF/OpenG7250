@@ -316,7 +316,11 @@ pub const SAMPLE_BYTES: usize = 6;
 /// a sample never wraps.
 pub struct Ring<const N: usize> {
     buf: core::cell::UnsafeCell<[u8; N]>,
-    /// Bytes pushed and bytes taken since the start, wrapping; `head - tail` bytes wait.
+    /// Bytes pushed and bytes taken, counted modulo 2N (`SPAN`): `head - tail` (mod 2N) bytes
+    /// wait, the position in `buf` is the counter mod N. The counters never wrap at the width of
+    /// `usize`: on the target (32 bits) a free-running counter would wrap after 2^32 bytes, and
+    /// as N is not a power of two the position mod N would jump there (2^32 mod 6144 = 4096;
+    /// about 31 min at 384 kS/s), mixing old and new samples.
     head: core::sync::atomic::AtomicUsize,
     tail: core::sync::atomic::AtomicUsize,
     /// DRDYs whose samples found the ring full and were dropped.
@@ -334,7 +338,19 @@ impl<const N: usize> Default for Ring<N> {
 }
 
 impl<const N: usize> Ring<N> {
-    const WHOLE: () = assert!(N > 0 && N % SAMPLE_BYTES == 0);
+    const WHOLE: () = assert!(N > 0 && N % SAMPLE_BYTES == 0 && N <= usize::MAX / 4);
+    /// The counters run modulo 2N (see `head`).
+    const SPAN: usize = 2 * N;
+
+    /// A ring whose counters start at `at` (mod 2N), to test the turn of the counters.
+    #[cfg(test)]
+    fn starting_at(at: usize) -> Self {
+        let r = Self::new();
+        let at = at % Self::SPAN;
+        r.head.store(at, core::sync::atomic::Ordering::Relaxed);
+        r.tail.store(at, core::sync::atomic::Ordering::Relaxed);
+        r
+    }
 
     pub const fn new() -> Self {
         #[allow(clippy::let_unit_value)]
@@ -346,7 +362,7 @@ impl<const N: usize> Ring<N> {
     /// Bytes waiting.
     pub fn len(&self) -> usize {
         use core::sync::atomic::Ordering::Acquire;
-        self.head.load(Acquire).wrapping_sub(self.tail.load(Acquire))
+        (self.head.load(Acquire) + Self::SPAN - self.tail.load(Acquire)) % Self::SPAN
     }
 
     pub fn is_empty(&self) -> bool {
@@ -367,7 +383,7 @@ impl<const N: usize> Ring<N> {
     pub unsafe fn push(&self, data: &[u8]) -> bool {
         use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
         let head = self.head.load(Relaxed);
-        let used = head.wrapping_sub(self.tail.load(Acquire));
+        let used = (head + Self::SPAN - self.tail.load(Acquire)) % Self::SPAN;
         if data.len() % SAMPLE_BYTES != 0 || data.len() > N - used {
             self.dropped.fetch_add(1, Relaxed);
             return false;
@@ -378,7 +394,7 @@ impl<const N: usize> Ring<N> {
         let buf = unsafe { &mut *self.buf.get() };
         buf[at..at + first].copy_from_slice(&data[..first]);
         buf[..data.len() - first].copy_from_slice(&data[first..]);
-        self.head.store(head.wrapping_add(data.len()), Release);
+        self.head.store((head + data.len()) % Self::SPAN, Release);
         true
     }
 
@@ -390,7 +406,7 @@ impl<const N: usize> Ring<N> {
     pub unsafe fn take(&self, max: usize, mut f: impl FnMut(&[u8])) {
         use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
         let tail = self.tail.load(Relaxed);
-        let n = self.head.load(Acquire).wrapping_sub(tail).min(max - max % SAMPLE_BYTES);
+        let n = ((self.head.load(Acquire) + Self::SPAN - tail) % Self::SPAN).min(max - max % SAMPLE_BYTES);
         if n == 0 {
             return;
         }
@@ -402,7 +418,7 @@ impl<const N: usize> Ring<N> {
         if n > first {
             f(&buf[..n - first]);
         }
-        self.tail.store(tail.wrapping_add(n), Release);
+        self.tail.store((tail + n) % Self::SPAN, Release);
     }
 
     /// Drop what waits (a new frame: samples of the old rate or frequency never go out).
@@ -677,6 +693,53 @@ mod tests {
         taken(&r, usize::MAX);
         assert!(unsafe { r.push(&block(7, 8)) });
         assert_eq!(r.dropped(), 3);
+    }
+
+    #[test]
+    fn the_ring_counters_turn_without_a_jump() {
+        // The counters run modulo 2N, never at the width of usize. Start at every position
+        // near the turn and push and take more than 2N bytes in uneven pieces: every byte comes
+        // out once, in order, and len never exceeds N.
+        const N: usize = 48;
+        // The counters move in whole samples from 0, and 2N is a multiple of six, so every
+        // position they reach is a whole-sample one: start at each of those.
+        for start in (0..2 * N).step_by(SAMPLE_BYTES) {
+            let r = Ring::<N>::starting_at(start);
+            let (mut next_in, mut next_out) = (0u8, 0u8);
+            for round in 0..40usize {
+                let samples = 1 + round % 5;
+                let mut d = std::vec::Vec::new();
+                for _ in 0..samples * SAMPLE_BYTES {
+                    d.push(next_in);
+                    next_in = next_in.wrapping_add(1);
+                }
+                if !unsafe { r.push(&d) } {
+                    next_in = next_in.wrapping_sub(d.len() as u8); // dropped whole
+                }
+                assert!(r.len() <= N);
+                let (v, _) = taken(&r, (round % 3 + 1) * 2 * SAMPLE_BYTES);
+                for b in v {
+                    assert_eq!(b, next_out, "start {start} round {round}");
+                    next_out = next_out.wrapping_add(1);
+                }
+            }
+            let (v, _) = taken(&r, usize::MAX);
+            for b in v {
+                assert_eq!(b, next_out);
+                next_out = next_out.wrapping_add(1);
+            }
+            assert_eq!(next_out, next_in, "start {start}: all out");
+            assert!(r.is_empty());
+            // Full and empty stay apart at every position: N bytes fit, N + 6 do not.
+            assert!(unsafe { r.push(&[1; N]) });
+            assert_eq!(r.len(), N);
+            assert!(!unsafe { r.push(&[1; SAMPLE_BYTES]) });
+            unsafe { r.clear() };
+            assert!(r.is_empty());
+        }
+        // The old free-running counter on a 32-bit target: 2^32 is not a multiple of the ring's
+        // N, so the position jumps at the turn (the reason for the modulo-2N counters).
+        assert_ne!((1u64 << 32) % (crate::ddc::RING_SAMPLES * SAMPLE_BYTES) as u64, 0);
     }
 
     #[test]
