@@ -665,6 +665,18 @@ impl P2 {
             return;
         }
         let first_general = kind == CnC::General && self.session.owner() == Some(from);
+        // A High Priority packet of the owner that the order filter discards (B11.6a) has no
+        // effect (B11.1): it feeds no session watchdog, run and stop alike (B5.6), and stops or
+        // retunes nothing. It goes to the key path alone, which counts it and takes a release
+        // from it; the 1027 gap count sees it as before.
+        if kind == CnC::HighPriority && self.session.running() && self.session.owner() == Some(from) && p.len() >= kind.min_len() && !g7250_radio::session::hp_reaches_session(&self.key.order, p) {
+            self.gaps_1027.on(u32::from_be_bytes([p[0], p[1], p[2], p[3]]));
+            let ctx = self.key_ctx(p);
+            let mut rf = crate::BoardRf;
+            self.key.on_high_priority(Requests::parse(p), now, &mut self.tx, &ctx, &mut rf);
+            self.sync_tx_state(chip, now);
+            return;
+        }
         let ev = self.session.on_cnc(from, kind, p, now, self.link_ok);
         // The status of a new session is part of its start pushes; compute it first.
         self.regs.stream_status = self.stream_status();
