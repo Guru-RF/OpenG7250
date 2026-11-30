@@ -149,12 +149,19 @@ pub struct Atu {
     pub sim_result: Option<bool>,
     pub sim_after_us: u64,
     pub tune_time_us: u64,
+    /// the next ATU relay step of the running cycle (rf.log "atu_relay"): (due at, step number)
+    pub next_relay: Option<(u64, u32)>,
 }
+
+/// The ATU's relay steps during a tune cycle: one every 20 ms of tune carrier (simulated; HIS-08 gives no
+/// algorithm), the first 20 ms after RF on, so that the tune power is in force before any relay moves (A3.9b item 3).
+pub const ATU_STEP_US: u64 = 20_000;
 
 impl Default for Atu {
     fn default() -> Atu {
         // tune time: the manual's "initial tuning <= 10 s" plus a 1 s margin (P-ATU-1 pending)
-        Atu { state: 0, cycle: None, last_end: None, sim_result: Some(true), sim_after_us: 300 * MS, tune_time_us: 11 * S }
+        Atu { state: 0, cycle: None, last_end: None, sim_result: Some(true), sim_after_us: 300 * MS, tune_time_us: 11 * S,
+              next_relay: None }
     }
 }
 pub const S: u64 = 1_000_000;
@@ -1173,16 +1180,19 @@ impl Radio {
                     self.straight_delta = Some(delta);
                 }
             }
-            self.rf.note(now, "rf", 1);
-            self.duc_fifo.rf_on(now); // the DUC takes its first sample from the FIFO's head (B10.7)
-            self.last_nonzero_duc = None; // a new transmission: none of its DUC I&Q yet
             if p.source == SRC_ATU {
-                // the drive at the tune power before RF starts (A3.9b item 3): the lower of the profile's and L
+                // the drive at the tune power before RF starts (A3.9b item 3): the lower of the profile's and L;
+                // rf.log "tune_power" (mW) comes before "rf" 1, and the first ATU relay step after it
                 let drive = self.session.as_ref().map_or(0, |s| s.s.hp.drive);
                 let tune = crate::pa::ATU_TUNE_MW.min(self.limit_in_force(1) as f64);
                 self.pa.reduce = crate::pa::Pa::scale_for(tune, drive);
                 self.pa.cap = Some(tune);
+                self.rf.note(now, "tune_power", tune as u32);
+                self.atu.next_relay = Some((now + ATU_STEP_US, 1));
             }
+            self.rf.note(now, "rf", 1);
+            self.duc_fifo.rf_on(now); // the DUC takes its first sample from the FIFO's head (B10.7)
+            self.last_nonzero_duc = None; // a new transmission: none of its DUC I&Q yet
             self.log_key(now, true); // key.log: RF enabled (the first mark is measured from it, B10.5a item 6)
             self.hw.tx_levels = true;
             self.hw.chain_a_bit7_ever = true;
@@ -2561,6 +2571,18 @@ impl Radio {
         let mut m = self.mgmt.take().expect("management state");
         m.tick(self, &mut out);
         self.put_mgmt(m);
+        // the ATU's relay steps while its tune carrier is on (rf.log "atu_relay", the step number)
+        if self.atu.cycle.is_some() && self.tx.keyed && self.tx.source == SRC_ATU && self.hw.tx_levels {
+            while let Some((t, n)) = self.atu.next_relay {
+                if now < t {
+                    break;
+                }
+                self.rf.note(t, "atu_relay", n);
+                self.atu.next_relay = Some((t + ATU_STEP_US, n + 1));
+            }
+        } else {
+            self.atu.next_relay = None;
+        }
         // ATU tune cycle (A3.9b item 6; 0047): ended by itself, or by the ATU tune time
         if let Some((start, end_at, _)) = self.atu.cycle {
             if self.tx.keyed && self.tx.source == SRC_ATU {

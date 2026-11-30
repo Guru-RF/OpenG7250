@@ -451,3 +451,25 @@ fn the_maximum_continuous_tx_time_from_the_key_hang_delay_included() {
     assert_eq!((ts >> 16 & 0xFF, ts >> 24), (unkey::LIMIT as u32, limit::TX_TIME as u32));
     assert!(b.r.armed(), "arm kept");
 }
+
+#[test]
+fn the_tune_power_comes_before_rf_and_before_the_first_atu_relay_a3_9b_item_3() {
+    let mut b = B::new(0);
+    b.w(&[(reg::TX_MODE_CLASS, 2)]);
+    b.w(&[(reg::ATU_TUNE, 1)]);
+    let start = b.t;
+    b.at(120 * MS);
+    let ev = b.events();
+    let idx = |k: &str| ev.iter().position(|e| e.0 >= start && e.1 == k);
+    let (tp, rf, relay) = (idx("tune_power").expect("tune power"), idx("rf").expect("rf"), idx("atu_relay").expect("atu relay"));
+    assert!(tp < rf && rf < relay, "{ev:?}");
+    assert!(ev[relay].0 >= ev[rf].0 + g7250_refmodel::radio::ATU_STEP_US);
+    let steps = ev.iter().filter(|e| e.1 == "atu_relay").count();
+    assert!(steps >= 2, "a step every 20 ms of tune carrier");
+    // the steps stop with the cycle
+    b.w(&[(reg::ATU_TUNE, 0)]);
+    b.at(100 * MS);
+    let after = b.events().iter().filter(|e| e.1 == "atu_relay").count();
+    b.at(100 * MS);
+    assert_eq!(b.events().iter().filter(|e| e.1 == "atu_relay").count(), after, "no step after the abort");
+}
