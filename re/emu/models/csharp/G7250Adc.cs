@@ -10,7 +10,9 @@
 //     resolution 16/14/12/10/8 bit (RES, both RM0468 encodings), left alignment
 //     (LSHIFT) not modelled
 //   - raw = round(V / Vref * (2^bits - 1)) from per-channel input voltages set by
-//     the harness or a plant (SetChannelVoltage); unset channels read 0 V
+//     the harness or a plant (SetChannelVoltage); unset channels read 0 V; a raw
+//     result set per channel (SetChannelRaw, the bench's sensor.raw) takes
+//     precedence as given, unclamped, until cleared or Reset
 //   - EOC, EOS, OVR (DR not read before the next result, DMNGT = 0), with the
 //     interrupt line from IER; DR read clears EOC
 //   - DMA: a request edge per conversion when DMNGT is one-shot (01) or
@@ -43,6 +45,9 @@ namespace Antmicro.Renode.Peripherals.Analog
         private readonly object sync = new object();
         private readonly uint[] adc1 = new uint[0x100 / 4], adc2 = new uint[0x100 / 4], common = new uint[0x10 / 4];
         private readonly double[] volts = new double[20];
+        // sensor.raw (2026-11-30, tb's fixture): a conversion result set as given per channel, -1 = none; it takes
+        // precedence over the voltage, is not clamped to the resolution, and is cleared by Reset (a power cycle)
+        private readonly long[] raws = new long[20];
         private readonly LimitTimer timer;
         private readonly double vref;
         private uint isr, dr;
@@ -79,6 +84,24 @@ namespace Antmicro.Renode.Peripherals.Analog
             return channel >= 0 && channel < volts.Length ? volts[channel] : 0.0;
         }
 
+        // the result the next conversions of channel INPx give, as given (no scaling, no clamp); -1 clears it
+        public void SetChannelRaw(int channel, long value)
+        {
+            if(channel < 0 || channel >= raws.Length) return;
+            lock(sync) raws[channel] = value < 0 ? -1 : value;
+        }
+
+        // every channel's raw result cleared: the voltages apply again
+        public void ClearChannelRaws()
+        {
+            lock(sync) for(int i = 0; i < raws.Length; i++) raws[i] = -1;
+        }
+
+        public long GetChannelRaw(int channel)
+        {
+            return channel >= 0 && channel < raws.Length ? raws[channel] : -1;
+        }
+
         public ulong Conversions { get { return conversions; } }
 
         public void Reset()
@@ -91,6 +114,7 @@ namespace Antmicro.Renode.Peripherals.Analog
                 adc1[0x08 / 4] = DEEPPWD;     // CR reset value: deep power-down
                 adc2[0x08 / 4] = DEEPPWD;
                 isr = 0; dr = 0; rank = 0; running = false; conversions = 0;
+                for(int i = 0; i < raws.Length; i++) raws[i] = -1;
                 timer.Enabled = false;
             }
             IRQ.Unset(); DmaRequest.Unset();
@@ -127,6 +151,8 @@ namespace Antmicro.Renode.Peripherals.Analog
 
         private uint Convert(int ch)
         {
+            if(ch >= 0 && ch < raws.Length && raws[ch] >= 0)
+                return (uint)Math.Min(raws[ch], (long)uint.MaxValue);
             int bits = Bits();
             double full = (1u << bits) - 1;
             double v = ch < volts.Length ? volts[ch] : 0.0;

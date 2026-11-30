@@ -26,6 +26,10 @@ metering inputs").
 - raw = round(V / Vref × (2^bits − 1)), clamped; Vref 3.3 V by default. Input
   voltages per channel come from `SetChannelVoltage(channel, volts)` (harness,
   test-bench fixture or a plant model); unset channels read 0 V.
+- A raw result per channel, `SetChannelRaw(channel, value)` (the bench's
+  `sensor.raw`, 2026-11-30): the next conversions of that channel give the value
+  as given, not scaled and not clamped, ahead of the voltage, until
+  `SetChannelRaw(channel, -1)`, `ClearChannelRaws()` or a reset.
 - EOC, EOSMP, EOS; OVR when DR is not read before the next result without DMA
   (OVRMOD selects keep or overwrite); a DR read clears EOC. Interrupt line from
   IER.

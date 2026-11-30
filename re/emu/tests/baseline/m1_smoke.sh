@@ -74,6 +74,8 @@ echo "[2s] lane/serve.sh: one emulated G7250 held for a client outside the bench
 python3 tests/baseline/serve_check.py >/dev/null 2>&1 && ok serve || bad serve
 echo "[2t] a counted run's quiet and soft parts: the timing tests (lane/timing_tests.json) apart, each part named with its rgate mode, a test compared only in its own part (no emulator)"
 python3 tests/baseline/part_split_check.py >/dev/null 2>&1 && ok part_split || bad part_split
+echo "[2u] sensor.raw: an ADC1 conversion result per signal, as given, cleared by clear or a reset (fake agent; the ADC model in Renode, no product image)"
+python3 tests/baseline/sensor_raw_check.py >/dev/null 2>&1 && ok sensor_raw || bad sensor_raw
 
 if [ ! -x "$RN" ] && [ ! -f "$RN" ]; then
   echo "[3-4] SKIP (pinned Renode not found at tools/renode-1.17.0)"

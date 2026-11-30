@@ -442,6 +442,27 @@ namespace Antmicro.Renode.Peripherals.SPI
             return "ok " + at;
         }
 
+        // adcraw <channel|all> <value|-1>: sensor.raw (2026-11-30): the ADC1 conversion result of INP<channel> as given
+        // from now on (value -1, or "all -1": back to the voltages), in the nearest synced state; "ok <t_us>"
+        private string AdcRawCommand(string[] w)
+        {
+            if(w.Length < 3) return "err adcraw arguments";
+            IPeripheral adc;
+            if(!machine.TryGetByName("sysbus.adc12", out adc)) return "err no ADC1 model";
+            long val = long.Parse(w[2], CultureInfo.InvariantCulture);
+            bool all = w[1] == "all";
+            int ch = all ? -1 : int.Parse(w[1], CultureInfo.InvariantCulture);
+            var mi = all ? adc.GetType().GetMethod("ClearChannelRaws") : adc.GetType().GetMethod("SetChannelRaw");
+            if(mi == null) return "err no raw setter in the ADC1 model";
+            if(all && val >= 0) return "err all takes -1 only";
+            ulong at = ScheduleAt(0, () =>
+            {
+                mi.Invoke(adc, all ? new object[0] : new object[] { ch, val });
+                lock(sync) if(tracing) Send("ev " + Event("\"kind\": \"adc_raw\", \"channel\": " + ch + ", \"value\": " + val));
+            });
+            return "ok " + at;
+        }
+
         // advance_on / advance_off: Renode's GLOBAL advance-immediately (the master and every
         // machine's time source, as the monitor's "emulation SetGlobalAdvanceImmediately");
         // the fixture server switches it on, polls the emulated time to the target and
@@ -1528,6 +1549,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                             + ", \"after_boot_us\": " + (firstIdrReadUs - firstIdrBootUs) + ", \"port\": \"" + firstIdrPort + "\"}";
                     case "force": return ForceCommand(w);
                     case "dacforce": return DacForceCommand(w);
+                    case "adcraw": return AdcRawCommand(w);
                     case "tsfields":     // diagnostics: the master time source's fields
                     {
                         var mts = Antmicro.Renode.Core.EmulationManager.Instance.CurrentEmulation.MasterTimeSource;

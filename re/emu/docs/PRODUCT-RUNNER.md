@@ -293,6 +293,13 @@ or `power.cut` starts a new emulator):
 - `dac.force {channel: 2|7|8, value, from_us?}`: the PA DAC channel's output word
   is written as a simulated firmware fault; `value: null` restores the word
   the image last wrote. Trace event `dac_force`.
+- `sensor.raw {signal, value}` -> `{}` (2026-11-30, tb's ADC1 fixture, format version to come): the ADC1
+  conversion result of `signal` from the next conversion on, as given (no scaling to the resolution the image
+  set, no clamp: a value above 4095 reaches the image). `signal`: supply (INP1, PA1_C), forward (INP2, PF11),
+  reverse (INP3, PA6), pa_current (INP4, PC4), pa_temp (INP5, PB1). It takes precedence over the harness's own
+  input voltages and the bias-trim plant until set again, `{clear: true}` (every signal back to its voltage), or
+  a power cycle. An unknown signal, a value that is not an integer >= 0, or another argument: ok false. Trace
+  event `adc_raw`. Offered with the clear option in `fixture_options`.
 - `time.advance {us}` -> `{t_us}`: Renode's advance-immediately mode (idle time
   skipped to the next timer event) until emulated now + us. The gain depends on
   how much the image idles: fw-d01f507 with no traffic, 2.7 times real time.

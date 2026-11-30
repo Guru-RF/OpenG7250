@@ -98,7 +98,10 @@ NO_FIXED = os.environ.get("G7250_NO_FIXED_PORTS") == "1"
 # power.cut, flash.fault and cpu.fault {clear: true}: offered always since 2026-11-28 (tb's request, format
 # v1.11 to come), and named in the endpoint's fixture_options
 CLEAR_OPS = ("power.cut", "flash.fault", "cpu.fault")
-FIXTURE_OPTIONS = {op: ["clear"] for op in CLEAR_OPS}
+FIXTURE_OPTIONS = {op: ["clear"] for op in CLEAR_OPS + ("sensor.raw",)}
+# sensor.raw: each signal's ADC1 input (RM0468's pin table; fw-m2's reader): PA1_C INP1, PF11 INP2, PA6 INP3, PC4 INP4,
+# PB1 INP5. A value set holds from the next conversion on, until set again, cleared or a power cycle (the ADC's reset)
+SENSOR_RAW_INPUTS = {"supply": 1, "forward": 2, "reverse": 3, "pa_current": 4, "pa_temp": 5}
 ETH_LOG_CAP = 100000    # eth.log entries kept (the CH394's LogCap); more are counted as dropped
 RADIO_MAC = "02:00:00:00:72:50"
 
@@ -886,7 +889,10 @@ class FixtureServer:
                # format v1.9
                "flash.dump", "flash.fill", "reset.flags",
                # 0075, way (a): an undefined instruction at a chosen emulated time (name and shape proposed, not yet agreed)
-               "cpu.fault"] + (
+               "cpu.fault",
+               # tb's ADC1 fixture (2026-11-30, name and shape agreed with tb, format version to come): a conversion
+               # result per signal, as given (SENSOR_RAW_INPUTS)
+               "sensor.raw"] + (
                # log.corrupt: only where the runner knows the ring (G7250_LOG_RING, not in the endpoint)
                ["log.corrupt"] if os.environ.get("G7250_LOG_RING") else [])
 
@@ -1390,6 +1396,27 @@ class FixtureServer:
             if not r or not r.startswith("ok "):
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
             return {"ok": True, "value": {"channel": ch, "value": val, "t_us": int(r.split()[1])}}
+        if op == "sensor.raw":
+            if not agent:
+                return {"ok": False, "error": "emulator not ready"}
+            if "clear" in args:
+                if args["clear"] is not True or len(args) != 1:
+                    return {"ok": False, "error": "clear must be true and alone"}
+                r = agent.ask("adcraw all -1")
+                if not r or not r.startswith("ok "):
+                    return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+                return {"ok": True, "value": {}}
+            sig, val = args.get("signal"), args.get("value")
+            if sig not in SENSOR_RAW_INPUTS:
+                return {"ok": False, "error": "unknown signal %r: one of %s" % (sig, ", ".join(SENSOR_RAW_INPUTS))}
+            if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+                return {"ok": False, "error": "value must be an integer >= 0 (the raw conversion result)"}
+            if set(args) - {"signal", "value"}:
+                return {"ok": False, "error": "unknown arguments %s" % sorted(set(args) - {"signal", "value"})}
+            r = agent.ask("adcraw %d %d" % (SENSOR_RAW_INPUTS[sig], val))
+            if not r or not r.startswith("ok "):
+                return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+            return {"ok": True, "value": {}}
         if op == "time.advance":
             if not agent:
                 return {"ok": False, "error": "emulator not ready"}
