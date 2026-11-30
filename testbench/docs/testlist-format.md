@@ -163,7 +163,12 @@ the test host cannot bind those addresses without root. So:
   e.g. `{"power.cut": ["clear"], "flash.fault": ["clear"], "cpu.fault": ["clear"]}`. The bench
   uses a form only where it is listed here. `fixture_error_fields` (optional): the fields every
   error answer carries, with their meanings, e.g. `{"carried_out": {"false": "...", "unknown": "..."}}`
-  (section 4).
+  (section 4). **(v1.12, 2026-12-01)** `sensor_conv` (optional): `{name: [scale, offset]}` for the
+  names of `sensor.set`, the conversion of the calibration set the run uses (engineering value = raw x
+  scale + offset). Where `fixture_options` lists `"raw"` for `sensor.set`, the bench sends
+  `{name, raw}` converted with it; without a conversion for a name, or for a missing sensor (value null),
+  the test skips with the reason. The reference model gives its simulated conversion as `model.sensor_conv`
+  on branch tb/proposed; it takes `value` itself.
 - **(v1.10)** `radio.former` (optional): `{"ip", "connect"}`, the radio's address before its last
   move (DHCP, Set IP, C-1, link-local) and a map like `radio.connect` for it, at base + 300 + *p*
   on the emulator. Absent before any move; after a second move it names the address just before

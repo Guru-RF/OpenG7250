@@ -157,9 +157,31 @@ class Ctx:
             return
         raise Skip(f"fixture:{fixture}")
 
+    def sensor_raw_args(self, args: dict) -> dict:
+        """(v1.12) sensor.set where the endpoint offers the raw form (fixture_options lists "raw"): the engineering
+        `value` turned into `raw` with the endpoint's `sensor_conv` {name: [scale, offset]} (engineering = raw x scale
+        + offset; the conversion of the calibration set the run uses), so a test written in engineering units runs
+        there. No conversion known for the name, or a missing sensor (value null, which raw cannot say): a skip that
+        names it. Elsewhere (the reference model) the value goes as it is."""
+        if "raw" not in ((self.endpoint.get("fixture_options") or {}).get("sensor.set") or []):
+            return args
+        args = dict(args)
+        name, v = args.get("name"), args.pop("value")
+        if v is None:
+            raise Skip("fixture:sensor.set (a missing sensor: this endpoint takes the raw form only)")
+        conv = (self.endpoint.get("sensor_conv") or {}).get(name)
+        if not conv:
+            # the bench's own calibration set would give one once P-SEN-1 has an encoding in force (0095, proposed)
+            raise Skip(f"fixture:sensor.set (raw, no conversion known: {name})")
+        scale, off = conv
+        args["raw"] = max(0, int((v - off) // scale))
+        return args
+
     def fixture(self, op: str, /, _timeout: float = 30.0, **args):  # "op" may be an argument too (flash.fault)
         """Call a fixture on the control socket (section 4). `_timeout`: the wall time the answer
         may take (30 s; a blocking fixture such as time.advance passes more)."""
+        if op == "sensor.set" and "value" in args:
+            args = self.sensor_raw_args(args)
         self.need(op)
         addr = self.endpoint["control"]["address"]
         host, port = addr.rsplit(":", 1)
