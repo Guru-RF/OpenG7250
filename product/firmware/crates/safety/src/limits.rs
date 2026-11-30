@@ -137,10 +137,10 @@ impl FwdWindow {
 }
 
 /// Supply-voltage row (Table A3-2): the range (starting values 13.8 V ± 15 %, 11.73-15.87 V
-/// [G7250-MAN], both edges inside); under-voltage while keyed: `REDUCE` (cap `p_low_mw`), below
-/// `unkey_mv` `UNKEY` with inhibit; over-voltage: `UNKEY` with inhibit; `REDUCE` lifts inside
-/// the range; each inhibit lifts when the supply has been inside the range for 2 s. Final values
-/// HIS-11, HIS-12.
+/// [G7250-MAN], both edges inside); under-voltage while keyed: `REDUCE`, the drive lowered while
+/// the supply is under the range (A3.3, a closed loop), below `unkey_mv` `UNKEY` with inhibit;
+/// over-voltage: `UNKEY` with inhibit; `REDUCE` lifts inside the range; each inhibit lifts when
+/// the supply has been inside the range for 2 s. Final values HIS-11, HIS-12.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SupplyLimits {
     /// The range, mV.
@@ -148,8 +148,6 @@ pub struct SupplyLimits {
     pub high_mv: u32,
     /// The lower value below which under-voltage unkeys, mV (below `low_mv`).
     pub unkey_mv: u32,
-    /// The forward-power cap of the under-voltage `REDUCE`, mW.
-    pub p_low_mw: u32,
 }
 
 /// Sensor plausibility row (Table A3-2): a sensor missing or out of range gives `FAULT`
@@ -210,11 +208,16 @@ pub struct Sample {
     pub rf_commanded: bool,
 }
 
-/// What the rows ask for after a sample.
+/// What the rows ask for after a sample. `REDUCE` comes in two kinds (A3.3): SWR and PA
+/// temperature cap forward power at a fixed value ([`Outcome::cap_mw`]); forward power and
+/// supply voltage lower the drive until the value is back inside the limit, a closed loop
+/// ([`Outcome::lower_drive`]: while a bit is set, the caller lowers the drive a further step).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
-    /// The lowest forward-power cap of the rows that `REDUCE`, mW.
+    /// The lowest forward-power cap of the rows that `REDUCE` with a fixed cap, mW.
     pub cap_mw: Option<u32>,
+    /// Bit *n*: limit *n* is outside its limit now and asks for a lower drive (closed loop).
+    pub lower_drive: u16,
     /// `UNKEY` (or stronger) by this limit id; the first row that asks.
     pub unkey: Option<u8>,
     /// Enter the fault state with this code (A3.5 "Entry").
@@ -407,9 +410,10 @@ impl Limits {
             // Over-voltage: UNKEY with inhibit, keyed or not (the inhibit stands either way).
             true
         } else if s.keyed {
-            // Under-voltage while keyed: REDUCE; below the lower value UNKEY with inhibit.
+            // Under-voltage while keyed: REDUCE, the drive lowered while under (closed loop);
+            // below the lower value UNKEY with inhibit.
             self.limiting |= bit;
-            o.cap(l.p_low_mw);
+            o.lower_drive |= bit;
             v < l.unkey_mv
         } else {
             // Under-voltage while unkeyed: nothing in today's text (proposed 0091 left out).
@@ -859,7 +863,7 @@ mod tests {
         assert_eq!(l.step(&Sample { keyed: false, fwd_window: Some(FwdWindow::default()), ..Default::default() }), Outcome::default());
     }
 
-    const SUPPLY: SupplyLimits = SupplyLimits { low_mv: 11_730, high_mv: 15_870, unkey_mv: 10_500, p_low_mw: 50_000 };
+    const SUPPLY: SupplyLimits = SupplyLimits { low_mv: 11_730, high_mv: 15_870, unkey_mv: 10_500 };
 
     fn volts(now: u64, keyed: bool, mv: u32) -> Sample {
         Sample { now_ms: now, keyed, supply_mv: Some(mv), ..Default::default() }
@@ -882,9 +886,10 @@ mod tests {
     fn under_voltage_while_keyed_reduces_and_below_the_lower_value_unkeys_with_inhibit() {
         let mut l = supply_only();
         let o = l.step(&volts(0, true, 11_729));
-        assert_eq!((o.cap_mw, o.unkey), (Some(50_000), None), "REDUCE");
+        assert_eq!((o.cap_mw, o.lower_drive, o.unkey), (None, 1 << id::SUPPLY_VOLTAGE, None), "REDUCE: lower the drive, no fixed cap");
         assert_eq!(l.limit_status(), 1 << id::SUPPLY_VOLTAGE);
-        assert_eq!(l.step(&volts(1, true, 12_000)).cap_mw, None, "REDUCE lifts inside the range");
+        assert_eq!(l.step(&volts(1, true, 11_600)).lower_drive, 1 << id::SUPPLY_VOLTAGE, "still under: lower further");
+        assert_eq!(l.step(&volts(1, true, 12_000)).lower_drive, 0, "REDUCE lifts inside the range");
         assert_eq!(l.limit_status(), 0);
         let o = l.step(&volts(2, true, 10_499));
         assert_eq!(o.unkey, Some(id::SUPPLY_VOLTAGE));
@@ -1025,10 +1030,10 @@ mod tests {
         let th = Thresholds { swr: Some(SWR), pa_temp: Some(TEMP), supply: Some(SUPPLY), ..Thresholds::PENDING };
         let mut l = Limits::new(th);
         // SWR between S1 and S2 (cap 20 W), temperature at T2 (cap 30 W), under-voltage while
-        // keyed (cap 50 W): the cap is 20 W.
+        // keyed (lower the drive): the cap is 20 W, and the drive is lowered too.
         let s = Sample { now_ms: 0, keyed: true, fwd_mw: Some(50_000), rev_mw: Some(r_at(50_000, 2500)), pa_temp_mc: Some(70_000), supply_mv: Some(11_000), ..Default::default() };
         let o = l.step(&s);
-        assert_eq!((o.cap_mw, o.unkey, o.fault), (Some(20_000), None, None));
+        assert_eq!((o.cap_mw, o.lower_drive, o.unkey, o.fault), (Some(20_000), 1 << id::SUPPLY_VOLTAGE, None, None));
         assert_eq!(l.limit_status(), 1 << id::SWR | 1 << id::PA_TEMP | 1 << id::SUPPLY_VOLTAGE);
         // Then T3 and S2 together: the first row's id is reported, both are trips.
         let o = l.step(&Sample { now_ms: 1, rev_mw: Some(50_000), pa_temp_mc: Some(80_000), ..s });
