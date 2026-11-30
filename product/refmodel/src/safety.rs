@@ -9,7 +9,12 @@
 //! placeholder, "sensors read, but not used for limits while TX is disabled".
 //!
 //! Not modelled here: forward-power bounds and the PEP estimate (A3.4c), the fold-back caps' effect on power (only
-//! the `REDUCE` state is shown), the temperature filter (P-SEN-4: the raw value is the filtered value).
+//! the `REDUCE` state is shown), the temperature filter (P-SEN-4: the raw value is the filtered value); of sensor
+//! plausibility only a missing sensor (a stuck or out-of-range sensor is not modelled); "RF while not keyed" only
+//! outside the model's keyed state, not in the gaps between CW elements nor in all-zero DUC runs longer than
+//! `t_blank` inside a PTT transmission (A3.9a item 6). The under-voltage below the lower value acts only while
+//! keyed (today's Table A3-2 text), and a reset clears the inhibits; proposed 0091 (a) and 0107 (a) item 2 follow
+//! with --proposed 0091a and --proposed 0107a.
 //!
 //! GPL-3.0-or-later, (c) 2026 ON8ST.
 
@@ -51,6 +56,17 @@ pub fn class_of(c: u8) -> u8 {
     match c {
         code::SWR_REPEATED | code::PA_OVERTEMP | code::WDT_RESET_AT_START => 1,
         _ => 2,
+    }
+}
+
+/// The limit id of a fault code entered by a limit trip with action FAULT (Table A3-2), for TRIP_COUNT and the
+/// LIMIT_STATUS tripped bit ("UNKEY or stronger", Table B8-2).
+pub fn limit_of(c: u8) -> Option<u8> {
+    match c {
+        code::PA_OVERTEMP => Some(3),
+        code::SENSOR_IMPLAUSIBLE => Some(9),
+        code::RF_NOT_KEYED => Some(10),
+        _ => None,
     }
 }
 
@@ -126,7 +142,7 @@ impl Sensors {
 
     /// 1000 x SWR from forward and reflected power; None below P_min (not evaluated) or without a valid reading.
     pub fn swr_x1000(&self) -> Option<u32> {
-        if self.fwd_mw < sim::P_MIN_MW || self.missing & 0b11 != 0 {
+        if self.fwd_mw <= sim::P_MIN_MW || self.missing & 0b11 != 0 { // judged only above P_min (Table A3-2)
             return None;
         }
         let g = (self.refl_mw as f64 / self.fwd_mw as f64).sqrt();
@@ -158,6 +174,8 @@ pub struct Faults {
     pub supply_in_since: Option<u64>,
     /// the SWR cap holds to the end of the continuous transmission (A3.4a)
     pub swr_reduce: bool,
+    /// the temperature cap: from T2, lifted below T2 minus the hysteresis (A3.4a; Table A3-2)
+    pub temp_reduce: bool,
 }
 
 impl Faults {
@@ -211,7 +229,7 @@ impl Faults {
     /// A reset without loss of power: the fault state is not stored (class 2 found again by the start-up check);
     /// the counters since power-on stay (A3.5 "Counters").
     pub fn reset_kept_counts(&mut self) {
-        let (entries, trips) = (self.entries, self.trip_count);
+        let (entries, trips) = (self.entries, self.trip_count);  // A3.5 "Counters"
         *self = Faults { entries, trip_count: trips, ..Faults::default() };
     }
 }

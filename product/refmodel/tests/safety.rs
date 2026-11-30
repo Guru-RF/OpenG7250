@@ -221,6 +221,9 @@ fn the_third_entry_of_a_class_1_code_escalates_until_power_on() {
 fn rf_while_not_keyed_after_t_blank() {
     let mut b = B::armed();
     b.set("fwd_power_mw", Some(sim::RF_NOT_KEYED_MW as f64));
+    b.at(2 * MS);
+    assert_eq!(b.reg(reg::SAFETY_STATE), 0, "at the threshold: not above it, no fault");
+    b.set("fwd_power_mw", Some(sim::RF_NOT_KEYED_MW as f64 + 1.0));
     b.at(sim::T_BLANK_US / 2);
     assert_eq!(b.reg(reg::SAFETY_STATE), 1, "unkeyed since the start: past t_blank at once");
     assert_eq!((b.reg(reg::FAULT_CODE), b.reg(reg::FAULT_CLASS)), (code::RF_NOT_KEYED as u32, 2));
@@ -248,4 +251,80 @@ fn a_while_keyed_sensor_reads_0_unkeyed() {
         assert!(!b.r.tx.keyed);
     }
     assert_eq!(b.reg(reg::FAULT_FLAGS), 1 << code::SWR_REPEATED, "SWR_REPEATED, no RF_NOT_KEYED");
+}
+
+#[test]
+fn fault_action_trips_count_and_set_the_tripped_bit() {
+    // Table B8-2: TRIP_COUNT and LIMIT_STATUS bit 16 + id count trips "UNKEY or stronger", FAULT included
+    let mut b = B::armed();
+    b.set("pa_temp_mc", Some(sim::T4_MC as f64));
+    b.at(2 * MS);
+    assert!(b.reg(reg::LIMIT_STATUS) & 1 << (16 + limit::PA_TEMP) != 0);
+    assert!(b.reg(reg::TRIP_COUNT) >= 1);
+    let mut b = B::armed();
+    b.set("supply_mv", None);
+    b.at(2 * MS);
+    assert_eq!(b.reg(reg::TRIP_COUNT), 1, "sensor plausibility (FAULT) is a trip");
+    assert!(b.reg(reg::LIMIT_STATUS) & 1 << (16 + limit::SENSOR) != 0);
+}
+
+#[test]
+fn temperature_cap_lifts_below_t2_minus_hysteresis() {
+    let mut b = B::armed();
+    b.set("pa_temp_mc", Some(sim::T2_MC as f64));
+    b.at(2 * MS);
+    assert_eq!(b.reg(reg::TX_STATE) >> 2 & 1, 1, "REDUCE at T2");
+    b.set("pa_temp_mc", Some((sim::T2_MC - sim::HYST_MC + 1) as f64));
+    b.at(2 * MS);
+    assert_eq!(b.reg(reg::TX_STATE) >> 2 & 1, 1, "still capped inside the hysteresis");
+    b.set("pa_temp_mc", Some((sim::T2_MC - sim::HYST_MC - 1) as f64));
+    b.at(2 * MS);
+    assert_eq!(b.reg(reg::TX_STATE) >> 2 & 1, 0, "lifted below T2 minus the hysteresis");
+}
+
+#[test]
+fn swr_judged_only_above_p_min() {
+    let mut s = g7250_refmodel::safety::Sensors::default();
+    s.set("fwd_power_mw", Some(sim::P_MIN_MW as f64)).unwrap();
+    s.set("rev_power_mw", Some(sim::P_MIN_MW as f64 * 0.9)).unwrap();
+    assert_eq!(s.swr_x1000(), None, "at P_min: not judged");
+    s.set("fwd_power_mw", Some(sim::P_MIN_MW as f64 + 1.0)).unwrap();
+    assert!(s.swr_x1000().is_some());
+}
+
+#[test]
+fn under_voltage_while_unkeyed_today_and_with_0091a() {
+    // today's Table A3-2: below the lower value UNKEY with inhibit while keyed; unkeyed nothing acts
+    let mut b = B::armed();
+    b.set("supply_mv", Some((sim::SUPPLY_UNKEY_MV - 1) as f64));
+    b.at(2 * MS);
+    assert_eq!(b.reg(reg::LIMIT_INHIBIT), 0, "today: nothing while unkeyed");
+    b.ptt(true);
+    b.at(2 * MS);
+    assert!(!b.r.tx.keyed);
+    assert_eq!(b.reg(reg::LIMIT_INHIBIT), 1 << limit::SUPPLY_VOLTAGE, "keyed: UNKEY with inhibit");
+    // proposed 0091 (a): unkeyed too
+    let mut b = B::armed();
+    b.r.cfg.proposed_0091a = true;
+    b.set("supply_mv", Some((sim::SUPPLY_UNKEY_MV - 1) as f64));
+    b.at(2 * MS);
+    assert_eq!(b.reg(reg::LIMIT_INHIBIT), 1 << limit::SUPPLY_VOLTAGE);
+    assert_eq!(b.reg(reg::TRIP_COUNT), 0, "an inhibit while unkeyed is no trip");
+}
+
+#[test]
+fn inhibits_at_a_reset_today_and_with_0107a() {
+    for proposed in [false, true] {
+        let mut b = B::armed();
+        b.r.cfg.proposed_0107a = proposed;
+        b.set("supply_mv", Some(20_000.0)); // over-voltage: inhibit
+        b.at(2 * MS);
+        b.set("supply_mv", Some(13_800.0));
+        b.r.reset("software", Some("restart: management"));
+        b.at(MS);
+        let want = if proposed { 1 << limit::SUPPLY_VOLTAGE } else { 0 };
+        assert_eq!(b.reg(reg::LIMIT_INHIBIT), want, "0107a {proposed}: right after the reset");
+        b.at(sim::SUPPLY_OK_US + 10 * MS);
+        assert_eq!(b.reg(reg::LIMIT_INHIBIT), 0, "lifted 2 s inside the range from the first reading");
+    }
 }

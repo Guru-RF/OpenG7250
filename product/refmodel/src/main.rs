@@ -66,6 +66,12 @@ fn main() {
                 "open" => true,
                 o => panic!("--f1 closed|open, not {o}"),
             },
+            // proposed decisions, today's text without them: --proposed 0091a, --proposed 0107a (repeatable)
+            "--proposed" => match v.as_str() {
+                "0091a" => cfg.proposed_0091a = true,
+                "0107a" => cfg.proposed_0107a = true,
+                o => panic!("--proposed 0091a|0107a, not {o}"),
+            },
             "--control" => control = Some(v),
             "--port-base" => base = v.parse().expect("port base"),
             "--endpoint-file" => endpoint_file = Some(v),

@@ -10,7 +10,9 @@
 //! lengths and B11.6a numbering, A1 management channel (mgmt.rs), the ATU tune cycle (atu.sim),
 //! sensors, the sensor limits of Table A3-2 and the fault state of A3.5 (safety.rs; sensor.set).
 //! Not modelled: relays and settle times, forward-power bounds (A3.4c), the hang delay, the hardware
-//! keyer from KEY, DUC FIFO, wideband, level 2, firmware update transfer.
+//! keyer from KEY, DUC FIFO, wideband, level 2, firmware update transfer; the parts of the safety limits
+//! that safety.rs names in its header (stuck and out-of-range sensors, "RF while not keyed" in CW gaps and
+//! all-zero DUC runs; proposed 0091 (a) and 0107 (a) item 2 only with --proposed).
 //!
 //! PLACEHOLDERS: with TX unlocked the model runs on simulated values of Annex P (Annex P "Tests"):
 //! the calibration set, the thresholds, hysteresis and times of safety.rs, the built-in limits of
@@ -175,6 +177,11 @@ pub struct Config {
     pub boot_counter: u32,
     /// The F1 gate of A1.8a item 3 (P-SYS-5): closed unless the model is started with --f1 open.
     pub f1_open: bool,
+    /// proposed decisions the model follows instead of today's text (--proposed): 0091 (a) the under-voltage
+    /// inhibit also while unkeyed; 0107 (a) item 2, a reset clears no inhibit (each judged again from the first
+    /// reading). Both default to today's text until ON8ST accepts them.
+    pub proposed_0091a: bool,
+    pub proposed_0107a: bool,
 }
 
 /// What the application area holds: this firmware, or after a streaming installation (A1.8a item 3)
@@ -203,6 +210,8 @@ impl Default for Config {
             builtin_pa_temp_t3_mc: 70_000,
             boot_counter: 1,
             f1_open: false,
+            proposed_0091a: false,
+            proposed_0107a: false,
         }
     }
 }
@@ -974,7 +983,7 @@ impl Radio {
     }
     fn reducing(&self) -> bool {
         self.faults.swr_reduce
-            || self.sensors.pa_temp_mc >= crate::safety::sim::T2_MC
+            || self.faults.temp_reduce
             || (self.tx.keyed && self.sensors.supply_mv < crate::safety::sim::SUPPLY_LO_MV)
     }
     fn fault_pairs(&self) -> Vec<(u16, u32)> {
@@ -990,6 +999,12 @@ impl Radio {
             return;
         }
         self.count(&format!("fault_{c}"));
+        if let Some(id) = crate::safety::limit_of(c) {
+            // a limit trip with action FAULT is a trip "UNKEY or stronger" (Table B8-2 TRIP_COUNT, LIMIT_STATUS)
+            self.faults.trip_count = self.faults.trip_count.saturating_add(1);
+            self.count("trip_count");
+            self.faults.status |= 1 << (16 + id);
+        }
         self.logf(&format!("fault {c} (class {})", self.faults.class()));
         if self.armed() {
             self.drop_arm(drop::FAULT, out);
@@ -1025,7 +1040,7 @@ impl Radio {
         if sens.missing != 0 {
             self.enter_fault(code::SENSOR_IMPLAUSIBLE, out); // sensor plausibility: FAULT
         }
-        if !self.tx.keyed && sens.missing & 1 == 0 && sens.fwd_mw >= sim::RF_NOT_KEYED_MW
+        if !self.tx.keyed && sens.missing & 1 == 0 && sens.fwd_mw > sim::RF_NOT_KEYED_MW
             && self.last_unkey_at.map_or(true, |t| now >= t + sim::T_BLANK_US)
         {
             self.enter_fault(code::RF_NOT_KEYED, out);
@@ -1043,9 +1058,14 @@ impl Radio {
         } else if t < t3 - sim::HYST_MC {
             self.faults.inhibit &= !lid(limit::PA_TEMP);
         }
-        if t >= sim::T1_MC {
+        if t >= sim::T2_MC {
+            self.faults.temp_reduce = true;
+        } else if t < sim::T2_MC - sim::HYST_MC {
+            self.faults.temp_reduce = false;
+        }
+        if t >= sim::T1_MC || self.faults.temp_reduce {
             self.faults.status |= lid(limit::PA_TEMP);
-        } else if t < sim::T1_MC - sim::HYST_MC {
+        } else if t < sim::T1_MC - sim::HYST_MC && !self.faults.temp_reduce {
             self.faults.status &= !lid(limit::PA_TEMP);
         }
         // SWR, while keyed and above P_min: above S1 REDUCE (held to the end of the transmission), above S2 UNKEY;
@@ -1074,7 +1094,10 @@ impl Radio {
         // supply: over-voltage or below the lower value UNKEY with inhibit; under-voltage while keyed REDUCE; each
         // inhibit lifts after 2 s inside the range
         let mv = sens.supply_mv;
-        if mv > sim::SUPPLY_HI_MV || mv < sim::SUPPLY_UNKEY_MV {
+        // below the lower value: UNKEY with inhibit while keyed (Table A3-2 today); while unkeyed only with
+        // proposed 0091 (a)
+        let low = mv < sim::SUPPLY_UNKEY_MV && (self.tx.keyed || self.cfg.proposed_0091a);
+        if mv > sim::SUPPLY_HI_MV || low {
             self.faults.inhibit |= lid(limit::SUPPLY_VOLTAGE);
             self.faults.supply_in_since = None;
             self.trip(limit::SUPPLY_VOLTAGE, out);
@@ -2295,7 +2318,13 @@ impl Radio {
         if power_lost {
             self.faults = Default::default();
         } else {
+            let inhibit = self.faults.inhibit;
             self.faults.reset_kept_counts(); // A3.5: class 2 is found again by the start-up check (safety_tick)
+            if self.cfg.proposed_0107a {
+                // 0107 (a) item 2: a reset clears no inhibit; each is judged again from the first reading (the supply's
+                // 2 s inside the range counted from it)
+                self.faults.inhibit = inhibit;
+            }
         }
         if !power_lost {
             self.count(&format!("reset_{cause}"));
