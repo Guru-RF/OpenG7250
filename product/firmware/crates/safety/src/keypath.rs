@@ -2005,4 +2005,14 @@ mod tests {
         k.tick(10, 500, 300_000, &mut tx, &mut rf);
         assert_eq!((k.atu_state(&tx), k.atu_mode(&tx)), (ATU_TUNED as u32, 1));
     }
+
+    #[test]
+    fn an_rx_preamp_change_while_keyed_is_refused_0101() {
+        // The register map refuses RX_PREAMP through rf_path_change (A3.9).
+        let (mut tx, mut k, mut rf) = path();
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.rf_path_change(&mut tx, &mut rf), Err(WriteReject::Keyed));
+        k.on_high_priority(ptt(false), 10, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.rf_path_change(&mut tx, &mut rf), Ok(()));
+    }
 }

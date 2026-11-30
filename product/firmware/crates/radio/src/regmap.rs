@@ -49,6 +49,9 @@ pub mod addr {
     pub const ANT_STATE: u16 = 0x0500;
     /// Proposed 0099: the connector to use, 1 to record `antennas` [7:0].
     pub const ANT_SELECT: u16 = 0x0501;
+    /// Group 6 (proposed 0101), present once P-RF-4 is set.
+    pub const RX_PREAMP: u16 = 0x0600;
+    pub const FRONTEND_STATE: u16 = 0x0601;
 }
 use addr::*;
 
@@ -186,6 +189,8 @@ pub struct RegMap {
     pub ant_select: u32,
     /// `ATU_MODE` in force, from the key path (0100; 0 until P-ATU-1).
     pub atu_mode: u32,
+    /// The RX front end (0101): byte 1443 and group 6, once P-RF-4 is set.
+    pub frontend: crate::frontend::FrontEnd,
 }
 
 impl RegMap {
@@ -211,6 +216,7 @@ impl RegMap {
             tx_state: 0,
             atu_state: ATU_STATE_UNKNOWN,
             atu_tune: 0,
+            frontend: crate::frontend::FrontEnd::new(crate::frontend::P_RF_4),
             atu_mode: 0,
             ant: P_ANT_1,
             ant_select: P_ANT_1.map_or(0, |a| a.default as u32),
@@ -294,6 +300,9 @@ impl RegMap {
             // Unknown (0) until P-ANT-1; then the connector the latch was written with (0099).
             ANT_STATE => self.ant_select,
             ANT_SELECT => self.ant_select,
+            // Group 6 only once P-RF-4 is set (0101 point 4).
+            RX_PREAMP if self.frontend.present() => self.frontend.preamp(),
+            FRONTEND_STATE if self.frontend.present() => self.frontend.state(),
             _ => return None,
         })
     }
@@ -474,6 +483,18 @@ impl RegMap {
                 self.atu_mode = c.path.atu_mode(c.tx);
                 self.atu_state = c.path.atu_state(c.tx);
                 r.err()
+            }
+            // 0101: 0 off, 1 on; an RF-path relay of A3.9 (KEYED while keyed; in a CW gap the
+            // hang delay ends first, reason 6).
+            RX_PREAMP => {
+                if v > 1 {
+                    return Some(WriteReject::BadValue);
+                }
+                if let Err(e) = c.path.rf_path_change(c.tx, c.rf) {
+                    return Some(e);
+                }
+                self.frontend.set_preamp(v == 1);
+                None
             }
             _ => Some(WriteReject::ReadOnly),
         }
@@ -774,6 +795,24 @@ mod tests {
         let a = run(&mut m, &mut tx, true, &[(ATU_MODE, 2)]);
         assert_eq!(a.pairs[1].1 & 0xFF, WriteReject::BadValue as u32);
         assert_eq!(m.read(ATU_STATE, &tx), Some(ATU_STATE_UNKNOWN));
+    }
+
+    #[test]
+    fn group_6_is_absent_before_p_rf_4_and_rx_preamp_takes_0_or_1_0101() {
+        let mut m = map();
+        let mut tx = TxCore::new(1, &MEASURED);
+        // Before P-RF-4: unknown addresses; regmap_groups bit 6 = 0.
+        let a = run(&mut m, &mut tx, true, &[(RX_PREAMP, 1)]);
+        assert_eq!(a.pairs[1].1 & 0xFF, WriteReject::UnknownAddress as u32);
+        assert_eq!(m.record[0x53] >> 6 & 1, 0);
+        // A simulated P-RF-4.
+        m.frontend = crate::frontend::FrontEnd::new(Some(crate::frontend::RfSteps { steps_db: &[0, 10, 20] }));
+        let a = run(&mut m, &mut tx, true, &[(RX_PREAMP, 1), (FRONTEND_STATE, 0)]);
+        assert_eq!(a.pairs[0], (RX_PREAMP, 1));
+        assert_eq!(a.pairs[1], (FRONTEND_STATE, crate::frontend::PREAMP_ON));
+        assert_eq!(a.pairs[2].1 & 0xFF, WriteReject::ReadOnly as u32);
+        let a = run(&mut m, &mut tx, true, &[(RX_PREAMP, 2)]);
+        assert_eq!((a.pairs[0], a.pairs[1].1 & 0xFF), ((RX_PREAMP, 1), WriteReject::BadValue as u32));
     }
 
     #[test]

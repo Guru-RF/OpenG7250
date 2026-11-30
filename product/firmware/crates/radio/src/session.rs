@@ -114,8 +114,18 @@ impl CnC {
 
 /// Bytes of a High Priority packet ([P2], 1444 bytes) that this firmware parses: byte 4 (run,
 /// PTT), 5 (CWX), 329-332 (DUC0 frequency, A3.9), and up to 345 (drive level, B10.8, for the key
-/// sequence). The net loop reads only these over SPI (0054) and zero-fills the rest.
-pub const HP_BYTES_USED: usize = 346;
+/// sequence); and, once P-RF-4 is set, byte 1443 (the step attenuator, proposed 0101), so the
+/// whole packet. The net loop reads only these over SPI (0054) and zero-fills the rest. The whole
+/// packet costs about 0.55 ms more SPI per packet at 16 MHz: checked against 0054 when P-RF-4
+/// comes; until then byte 1443 has no use and is not read.
+///
+/// TRIPWIRE for P-RF-4 (fw re-review N1): before setting P-RF-4, do not keep this switch to
+/// 1444. Read byte 1443 alone instead, at its offset in the socket's receive buffer (the
+/// datagram's start plus 1443), next to the first 346 bytes, so that a High Priority packet
+/// costs no more SPI time than today (B2.3 "High Priority bursts": 1027 read at least every
+/// 2 ms). The test `byte_1443_is_read_from_the_wire_once_p_rf_4_is_set_0101` then checks that
+/// read.
+pub const HP_BYTES_USED: usize = if crate::frontend::P_RF_4.is_some() { 1444 } else { 346 };
 /// Bytes of a DDC-specific packet that this firmware parses (7, 18-19, 22; Table B6-2).
 pub const DDC_BYTES_USED: usize = 64;
 
