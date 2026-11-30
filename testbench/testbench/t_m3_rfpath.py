@@ -841,6 +841,50 @@ def t_a3_10(ctx: Ctx):
 @test("T-A3-25", whole=True)
 def t_a3_25(ctx: Ctx):
     """While keyed, a retune inside one tx_band entry that would make the ATU recall another stored state unkeys with
-    reason 6 before the recall; no ATU state changes while keyed (HIS-08; reference model)."""
-    ctx.need("rf.log")
-    raise Skip("not modelled: the ATU's stored states per frequency (HIS-08)")
+    reason 6 before the recall; no ATU state changes while keyed (A3.9 "ATU memory recall"; HIS-08; reference
+    model: rf.log "atu_recall")."""
+    from .t_atu import ATU_TUNE, atu_state
+    from .t_m3_faults import wait_radio
+    for f in ("rf.log", "atu.sim"):
+        ctx.need(f)
+    with Host(ctx.net) as h:
+        p = Path(ctx, h, ddc=F7, duc=F14, cls=CLASS_CW)
+        o = p.o
+        try:
+            ctx.fixture("atu.sim", result="tuned", after_ms=300)
+            for f, wait in ((F14, 0.0), (F14B, 2.2)):  # two stored states in one tx_band entry
+                wait_radio(o, wait)  # a start within 2 s of the last cycle's end is a no-op
+                o.set(duc0_hz=f)
+                o.idle(0.05)
+                o.write([(ATU_TUNE, 1)])
+                o.idle(0.5)
+                if not ctx.eq(f"a tuned cycle at {f / 1e6:.1f} MHz (ATU_STATE 3)", atu_state(h), 3):
+                    return
+            o.set(duc0_hz=F14)
+            o.idle(0.1)
+            edge = mark(ctx)
+            o.set(ptt=True)
+            o.idle(0.1)
+            ev = p.events()
+            key = p.at("key", 1, edge)
+            rec = [e for e in ev if e["kind"] == "atu_recall" and e["t_us"] >= edge]
+            ctx.check("the key recalls the state stored for 14.2 MHz before it keys", key is not None and bool(rec)
+                      and rec[0]["t_us"] < key, f"recall {rec[:1]}, key {key}")
+            rt = mark(ctx)
+            o.set(duc0_hz=F14B)  # inside the same TX state, another stored ATU state
+            o.idle(0.15)
+            ts = tx_state(h)
+            ctx.eq("a retune that would recall another ATU state: unkeyed, reason 6",
+                   None if ts is None else (ts & 1, ts >> 16 & 0xFF), (0, 6))
+            un = p.at("key", 0, rt)
+            rec = [e["t_us"] for e in p.events() if e["kind"] == "atu_recall" and e["t_us"] >= rt]
+            ctx.check("no ATU state changes while keyed: every recall after the unkey and RF gone",
+                      un is not None and all(t >= un + t_rf_off_us(ctx) - TOL_US for t in rec),
+                      f"unkey {un}, recalls {rec}")
+        finally:
+            ctx.fixture("atu.sim", result="tuned")
+            o.set(ptt=False)
+            o.idle(0.1)
+            p.stop()
+            h.stop()
+    ctx.notes.append("the ATU memory's frequency slot (100 kHz) is the model's placeholder; HIS-08 decides it")
