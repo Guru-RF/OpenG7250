@@ -15,4 +15,5 @@ pub mod record;
 pub mod regmap;
 pub mod session;
 pub mod stream;
+pub mod telemetry;
 pub mod wideband;
