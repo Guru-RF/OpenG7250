@@ -11,10 +11,12 @@
 //! tuning_offset = 1         # 1 or 5
 //! other_word = 0x00000000   # the other receive tuning word, as captured
 //! word19 = 0x00000000       # the word at offset 19, as captured
-//! rate = 48 index=0 byte0=0x00 bytes9_18=00000000000000000000
+//! rate = 48 byte0=0x00 bytes9_18=00000000000000000000
 //! ```
-//! Multi-byte values are written MSB first, as everywhere in Annex M (an assumption until the
-//! spec says so for Table P-1).
+//! Multi-byte values are written MSB first, in frame order (Table P-1, spec 8da4764). The rate
+//! index is byte 23 of the captured frame: 0, 1, 2, 3 for 384, 192, 96, 48 kS/s, the reverse of
+//! the `ddc_rates` bits (Table P-1, spec 8da4764). The tool derives it from the rate; an
+//! `index=` in the file must agree with it.
 
 use std::fmt::Write as _;
 
@@ -23,6 +25,18 @@ use crate::reads::Calibration;
 
 /// The calibration entry id (Table P-1).
 pub const ENTRY_ID: &str = "P-RX-2";
+
+/// The rate index of a rate in kS/s: byte 23 of the captured frame, 0 = 384, 1 = 192, 2 = 96,
+/// 3 = 48 (Table P-1, spec 8da4764).
+pub fn rate_index(ksps: u16) -> Option<u8> {
+    match ksps {
+        384 => Some(0),
+        192 => Some(1),
+        96 => Some(2),
+        48 => Some(3),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RateFrame {
@@ -90,11 +104,17 @@ pub fn parse_params(text: &str) -> Result<Params, String> {
             "rate" => {
                 let mut it = v.split_whitespace();
                 let mut f = RateFrame { ksps: small(it.next().unwrap_or(""), "rate").map_err(at)?, ..Default::default() };
-                let mut have = [false; 3];
+                f.index = rate_index(f.ksps).ok_or_else(|| at(format!("rate {}: one of 48, 96, 192, 384 kS/s (B6.7)", f.ksps)))?;
+                let mut have = [true, false, false];
                 for kv in it {
                     let (a, b) = kv.split_once('=').ok_or_else(|| at(format!("{kv}: expected NAME=VALUE")))?;
                     match a {
-                        "index" => (f.index, have[0]) = (small(b, a).map_err(at)?, true),
+                        "index" => {
+                            let i: u8 = small(b, a).map_err(at)?;
+                            if i != f.index {
+                                return Err(at(format!("index={i} does not match rate {} (frame byte 23: {} for {} kS/s)", f.ksps, f.index, f.ksps)));
+                            }
+                        }
                         "byte0" => (f.byte0, have[1]) = (small(b, a).map_err(at)?, true),
                         "bytes9_18" => {
                             let bytes: Result<Vec<u8>, _> = (0..b.len()).step_by(2).map(|i| u8::from_str_radix(b.get(i..i + 2).unwrap_or("x"), 16)).collect();
@@ -105,10 +125,10 @@ pub fn parse_params(text: &str) -> Result<Params, String> {
                     }
                 }
                 if have != [true; 3] {
-                    return Err(at("rate needs index=, byte0= and bytes9_18=".into()));
+                    return Err(at("rate needs byte0= and bytes9_18=".into()));
                 }
-                if p.rates.iter().any(|r| r.ksps == f.ksps || r.index == f.index) {
-                    return Err(at(format!("rate {} or its index given twice", f.ksps)));
+                if p.rates.iter().any(|r| r.ksps == f.ksps) {
+                    return Err(at(format!("rate {} given twice", f.ksps)));
                 }
                 p.rates.push(f);
             }
@@ -248,7 +268,16 @@ mod tests {
     use super::*;
 
     const FILE: &str = "flags = 3\ntuning_offset = 5  # DDC0\nother_word = 0x01020304\nword19 = 7\n\
-        rate = 48 index=0 byte0=0x11 bytes9_18=000102030405060708ff\nrate = 96 index=1 byte0=0 bytes9_18=00000000000000000000\n";
+        rate = 48 byte0=0x11 bytes9_18=000102030405060708ff\nrate = 96 index=2 byte0=0 bytes9_18=00000000000000000000\n";
+
+    #[test]
+    fn rate_indices_are_frame_byte_23() {
+        assert_eq!(rate_index(48), Some(3), "48 kS/s is index 3");
+        assert_eq!(rate_index(96), Some(2));
+        assert_eq!(rate_index(192), Some(1));
+        assert_eq!(rate_index(384), Some(0));
+        assert_eq!(rate_index(768), None);
+    }
 
     #[test]
     fn params_and_encoding() {
@@ -256,7 +285,9 @@ mod tests {
         assert_eq!((p.flags, p.tuning_offset, p.rates.len()), (3, 5, 2));
         let e = encode(&p);
         assert_eq!(&e[..10], &[3, 5, 1, 2, 3, 4, 0, 0, 0, 7]);
-        assert_eq!(&e[10..22], &[0, 0x11, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0xff]);
+        // 48 kS/s is rate index 3 (frame byte 23, Table P-1), 96 kS/s index 2.
+        assert_eq!(&e[10..22], &[3, 0x11, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0xff]);
+        assert_eq!(e[22], 2);
         assert_eq!(e.len(), 10 + 2 * 12);
     }
 
@@ -266,7 +297,9 @@ mod tests {
             (FILE.replace("tuning_offset = 5", "tuning_offset = 2"), "1 or 5"),
             (FILE.replace("flags = 3", "flags = 4"), "bits 0 and 1"),
             (FILE.replace("word19 = 7\n", ""), "all needed"),
-            (FILE.replace("index=1", "index=0"), "twice"),
+            (FILE.replace("rate = 96 index=2", "rate = 48"), "twice"),
+            (FILE.replace("index=2", "index=1"), "does not match rate 96"),
+            (FILE.replace("rate = 96", "rate = 768"), "one of 48, 96, 192, 384"),
             (FILE.replace("bytes9_18=000102030405060708ff", "bytes9_18=0001"), "20 hex"),
             ("flags=0\ntuning_offset=1\nother_word=0\nword19=0\n".to_string(), "no rate"),
         ] {

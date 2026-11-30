@@ -294,9 +294,10 @@ its own confirmation.
   - `--result` writes one line per rate. `--compare` checks a run after a power cycle against
     an earlier result (levels within 1 dB, offsets within 10 Hz).
   - Parameter file: `flags`, `tuning_offset`, `other_word`, `word19`, and one line per rate:
-    `rate = KSPS index=N byte0=0xNN bytes9_18=<20 hex digits>`. The u32 words are written MSB
-    first, as elsewhere in Annex M; the rate index is written as given. Both are questions to
-    spec.
+    `rate = KSPS byte0=0xNN bytes9_18=<20 hex digits>`. The u32 words are MSB first, in frame
+    order. The rate index is byte 23 of the captured frame (0, 1, 2, 3 for 384, 192, 96, 48
+    kS/s), so the tool derives it from the rate. An `index=N` on the line must agree (Table
+    P-1, spec 8da4764).
   - On emu's instance (no test build) it stops at "DDC0 does not run: not offered by this
     firmware" and restores the set with the same id.
 
