@@ -109,7 +109,11 @@ pub fn build(p: &Params) -> [u32; LEN] {
     r[0xBB] = 0; // coupler: not reported (P-SEN-1)
     r[0xBC] = (1000 << 16) | (10 << 8) | 1; // tlm_rates
     r[0xBD] = (50 << 16) | 1; // status_rates
-    r[0xBE] = 0; // tlm_count: no telemetry descriptors yet (HIS-11)
+    // tlm_count and tlm_desc[0..7]: one descriptor per present telemetry register (B4.8;
+    // telemetry::tlm_desc; T-B9-06).
+    let (n, d) = crate::telemetry::tlm_desc();
+    r[0xBE] = n;
+    r[0xBF..=0xCE].copy_from_slice(&d);
     r
 }
 

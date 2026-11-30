@@ -25,6 +25,10 @@ pub mod pending {
     /// Time constant of the PA temperature filter, ms (P-SEN-4): not applicable while TX is
     /// disabled.
     pub const PA_TEMP_TAU_MS: Option<u32> = None;
+    /// Resolution and hysteresis of each telemetry register in record `tlm_desc`, milli-units
+    /// (P-SEN-1, P-SEN-2; B4.8): 0, not reported (B4.10 rule 2).
+    pub const TLM_RESOLUTION: u16 = 0;
+    pub const TLM_HYSTERESIS: u16 = 0;
 }
 
 /// ADC full-scale divisor *N* of record `cal_info` [31:16] (B9.3): 12-bit words, as [P2]
@@ -142,15 +146,40 @@ impl SensorCal {
     }
 }
 
-/// The telemetry registers of Table B8-2 (0x0300-0x0307).
+/// The telemetry registers this unit has (Table B8-2): one per sensor that [HIS] HIS 85
+/// confirms. `TLM_PA_TEMP` 0 (the one NTC on PB1), `TLM_PA_CURRENT` (Idd on PC4) and `TLM_SWR`
+/// (computed from the forward and reflected detectors, B9.5). Absent: `TLM_PA_TEMP` 1-3 (no
+/// further temperature sensor) and `TLM_SUPPLY_CURRENT` (record `telemetry` bit 4 = 0). An absent
+/// sensor has no register: no descriptor in `tlm_desc`, never pushed, `UNKNOWN_ADDRESS` on a
+/// read or write (B8, B9.5; 0006; T-B9-06).
+pub const PRESENT: [u16; 3] = [crate::regmap::addr::TLM_PA_TEMP0, crate::regmap::addr::TLM_PA_CURRENT, crate::regmap::addr::TLM_SWR];
+
+/// Whether `a` is a telemetry register of [`PRESENT`].
+pub fn present(a: u16) -> bool {
+    PRESENT.contains(&a)
+}
+
+/// Record fields `tlm_count` and `tlm_desc[0..7]` (B4.8 offsets 0xBE-0xCE): one descriptor per
+/// register of [`PRESENT`], two record words each: [31:16] address, [15:0] sensor update period
+/// in ms; [31:16] resolution, [15:0] hysteresis, in the register's milli-units. The period is
+/// the read period of [`pending::SENSOR_READ_MS`]; resolution and hysteresis are not reported
+/// (0) until P-SEN-1 and P-SEN-2 are measured. Unused entries 0.
+pub fn tlm_desc() -> (u32, [u32; 16]) {
+    let mut d = [0u32; 16];
+    for (i, a) in PRESENT.iter().enumerate() {
+        d[2 * i] = (*a as u32) << 16 | pending::SENSOR_READ_MS as u32;
+        d[2 * i + 1] = (pending::TLM_RESOLUTION as u32) << 16 | pending::TLM_HYSTERESIS as u32;
+    }
+    (PRESENT.len() as u32, d)
+}
+
+/// The telemetry registers of Table B8-2 that this unit has ([`PRESENT`]), and `SENSOR_VALID`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Registers {
-    /// `TLM_PA_TEMP` 0-3, m°C.
-    pub pa_temp: [i32; 4],
+    /// `TLM_PA_TEMP` 0, m°C.
+    pub pa_temp: i32,
     /// `TLM_PA_CURRENT`, mA.
     pub pa_current: u32,
-    /// `TLM_SUPPLY_CURRENT`, mA: 0, no separate input (record `telemetry` bit 4 = 0).
-    pub supply_current: u32,
     /// `TLM_SWR`, 1000 × SWR; 0 = not valid.
     pub swr: u32,
     /// `SENSOR_VALID`.
@@ -166,19 +195,11 @@ impl Registers {
         Registers::default()
     }
 
-    /// Register pairs in Table B8-2 order, for a push or a snapshot.
-    pub fn pairs(&self) -> [(u16, u32); 8] {
+    /// Register pairs in Table B8-2 order, for a push or a snapshot: the present registers and
+    /// `SENSOR_VALID`, never an absent one.
+    pub fn pairs(&self) -> [(u16, u32); 4] {
         use crate::regmap::addr::*;
-        [
-            (TLM_PA_TEMP0, self.pa_temp[0] as u32),
-            (TLM_PA_TEMP0 + 1, self.pa_temp[1] as u32),
-            (TLM_PA_TEMP0 + 2, self.pa_temp[2] as u32),
-            (TLM_PA_TEMP3, self.pa_temp[3] as u32),
-            (TLM_PA_CURRENT, self.pa_current),
-            (TLM_SUPPLY_CURRENT, self.supply_current),
-            (TLM_SWR, self.swr),
-            (SENSOR_VALID, self.sensor_valid),
-        ]
+        [(TLM_PA_TEMP0, self.pa_temp as u32), (TLM_PA_CURRENT, self.pa_current), (TLM_SWR, self.swr), (SENSOR_VALID, self.sensor_valid)]
     }
 
     /// `SENSOR_VALID` is an event register (Table B8-2): pushed when it changes.
@@ -330,9 +351,25 @@ mod tests {
     }
 
     #[test]
-    fn pairs_cover_0x0300_to_0x0307_in_order() {
-        let a: [u16; 8] = Registers::default().pairs().map(|(a, _)| a);
-        assert_eq!(a, [0x0300, 0x0301, 0x0302, 0x0303, 0x0304, 0x0305, 0x0306, 0x0307]);
+    fn pairs_hold_the_present_registers_and_never_an_absent_one_t_b9_06() {
+        let a: [u16; 4] = Registers::default().pairs().map(|(a, _)| a);
+        assert_eq!(a, [0x0300, 0x0304, 0x0306, 0x0307]);
+        for absent in [0x0301, 0x0302, 0x0303, 0x0305] {
+            assert!(!present(absent), "{absent:#06x}");
+        }
+    }
+
+    #[test]
+    fn tlm_desc_describes_exactly_the_present_registers() {
+        let (n, d) = tlm_desc();
+        assert_eq!(n, 3);
+        let described: std::vec::Vec<u16> = (0..n as usize).map(|i| (d[2 * i] >> 16) as u16).collect();
+        assert_eq!(described, PRESENT);
+        for i in 0..n as usize {
+            assert_eq!(d[2 * i] & 0xFFFF, pending::SENSOR_READ_MS as u32, "update period");
+            assert_eq!(d[2 * i + 1], 0, "resolution and hysteresis not reported (P-SEN-1, P-SEN-2)");
+        }
+        assert!(d[2 * n as usize..].iter().all(|&w| w == 0), "unused entries 0");
     }
 
     #[test]

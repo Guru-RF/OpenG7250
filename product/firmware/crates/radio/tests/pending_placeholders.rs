@@ -110,3 +110,27 @@ fn record_coupler_is_the_pending_value() {
     assert_eq!(r[0x57] >> 16, telemetry::ADC_FULL_SCALE as u32, "cal_info N");
     assert_eq!(r[0x57] & 0x1F, 0, "cal_info: no constants filled (P-SEN-1)");
 }
+
+#[test]
+fn absent_sensors_have_no_register_and_the_record_says_so_t_b9_06() {
+    // One NTC (TLM_PA_TEMP 0 only) and no separate supply-current input ([HIS] HIS 85).
+    let (mut m, mut tx) = (map(), TxCore::new(1, &MEASURED));
+    for a in [TLM_PA_TEMP0 + 1, TLM_PA_TEMP0 + 2, TLM_PA_TEMP3, TLM_SUPPLY_CURRENT] {
+        assert_eq!(m.read(a, &tx), None, "{a:#06x} is not in the map");
+        let ans = write(&mut m, &mut tx, &[(a, 1)]);
+        assert_eq!(ans.pairs[0], (a, 0), "answered with value 0");
+        assert_eq!(reject(&ans), WriteReject::UnknownAddress as u32, "{a:#06x}");
+    }
+    for a in telemetry::PRESENT {
+        assert_eq!(m.read(a, &tx), Some(0), "{a:#06x} present");
+    }
+    // The record: tlm_count descriptors, one per present register, the rest 0.
+    let r = record::build(&record::Params { fw_version: 0x0001_0001, tx_implemented: false, tx_calibrated: false, rate_384: false, rx_rates: None });
+    assert_eq!(r[0xBE], 3, "tlm_count");
+    let described: Vec<u16> = (0..3).map(|i| (r[0xBF + 2 * i] >> 16) as u16).collect();
+    assert_eq!(described, telemetry::PRESENT);
+    assert!(r[0xBF + 6..=0xCE].iter().all(|&w| w == 0));
+    // Nothing pushes an absent register.
+    let pushed: Vec<u16> = Registers::default().pairs().iter().map(|&(a, _)| a).collect();
+    assert!(!pushed.iter().any(|a| [0x0301, 0x0302, 0x0303, 0x0305].contains(a)), "{pushed:?}");
+}

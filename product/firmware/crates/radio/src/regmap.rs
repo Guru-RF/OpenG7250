@@ -245,7 +245,8 @@ impl RegMap {
             LIMIT_FWD_POWER => self.fwd_power_in_force(),
             // S2 and T3 need the calibration set (P-PWR-2): no value in force yet.
             LIMIT_SWR | LIMIT_PA_TEMP => 0,
-            TLM_PA_TEMP0..=TLM_PA_TEMP3 | TLM_PA_CURRENT | TLM_SUPPLY_CURRENT | TLM_SWR => 0,
+            // Only the registers of present sensors exist (telemetry::PRESENT; T-B9-06).
+            TLM_PA_TEMP0 | TLM_PA_CURRENT | TLM_SWR => 0,
             SENSOR_VALID => 0, // no sensor valid until calibrated (P-SEN-1)
             ATU_TUNE => self.atu_tune,
             ATU_STATE => self.atu_state,
