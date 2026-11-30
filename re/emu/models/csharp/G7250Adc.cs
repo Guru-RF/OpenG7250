@@ -48,6 +48,10 @@ namespace Antmicro.Renode.Peripherals.Analog
         // sensor.raw (2026-11-30, tb's fixture): a conversion result set as given per channel, -1 = none; it takes
         // precedence over the voltage, is not clamped to the resolution, and is cleared by Reset (a power cycle)
         private readonly long[] raws = new long[20];
+        // sensor.set while_keyed (2026-12-01): a raw result that reads only while RF is on (the probe, registered by
+        // the bench agent: the TX levels off their safe levels), else 0; -1 = none
+        private readonly long[] rawsKeyed = new long[20];
+        private Func<bool> rfOn;
         private readonly LimitTimer timer;
         private readonly double vref;
         private uint isr, dr;
@@ -88,13 +92,23 @@ namespace Antmicro.Renode.Peripherals.Analog
         public void SetChannelRaw(int channel, long value)
         {
             if(channel < 0 || channel >= raws.Length) return;
-            lock(sync) raws[channel] = value < 0 ? -1 : value;
+            lock(sync) { raws[channel] = value < 0 ? -1 : value; rawsKeyed[channel] = -1; }
         }
+
+        // the same, read only while RF is on (rfOn), else 0; -1 clears it. Setting one form clears the other
+        public void SetChannelRawKeyed(int channel, long value)
+        {
+            if(channel < 0 || channel >= raws.Length) return;
+            lock(sync) { rawsKeyed[channel] = value < 0 ? -1 : value; raws[channel] = -1; }
+        }
+
+        // the bench agent's "RF on" (it follows the TX level outputs); without one, a keyed value reads 0
+        public void SetRfOnProbe(Func<bool> probe) { rfOn = probe; }
 
         // every channel's raw result cleared: the voltages apply again
         public void ClearChannelRaws()
         {
-            lock(sync) for(int i = 0; i < raws.Length; i++) raws[i] = -1;
+            lock(sync) for(int i = 0; i < raws.Length; i++) { raws[i] = -1; rawsKeyed[i] = -1; }
         }
 
         public long GetChannelRaw(int channel)
@@ -114,7 +128,7 @@ namespace Antmicro.Renode.Peripherals.Analog
                 adc1[0x08 / 4] = DEEPPWD;     // CR reset value: deep power-down
                 adc2[0x08 / 4] = DEEPPWD;
                 isr = 0; dr = 0; rank = 0; running = false; conversions = 0;
-                for(int i = 0; i < raws.Length; i++) raws[i] = -1;
+                for(int i = 0; i < raws.Length; i++) { raws[i] = -1; rawsKeyed[i] = -1; }
                 timer.Enabled = false;
             }
             IRQ.Unset(); DmaRequest.Unset();
@@ -153,6 +167,11 @@ namespace Antmicro.Renode.Peripherals.Analog
         {
             if(ch >= 0 && ch < raws.Length && raws[ch] >= 0)
                 return (uint)Math.Min(raws[ch], (long)uint.MaxValue);
+            if(ch >= 0 && ch < raws.Length && rawsKeyed[ch] >= 0)
+            {
+                var probe = rfOn;
+                return probe != null && probe() ? (uint)Math.Min(rawsKeyed[ch], (long)uint.MaxValue) : 0u;
+            }
             int bits = Bits();
             double full = (1u << bits) - 1;
             double v = ch < volts.Length ? volts[ch] : 0.0;

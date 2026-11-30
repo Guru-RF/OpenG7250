@@ -304,6 +304,14 @@ or `power.cut` starts a new emulator):
   input voltages and the bias-trim plant until set again, `{clear: true}` (every signal back to its voltage), or
   a power cycle. An unknown signal, a value that is not an integer >= 0, or another argument: ok false. Trace
   event `adc_raw`. Offered with the clear option in `fixture_options`.
+- `sensor.set {name, raw, while_keyed?}` -> `{}` (format v1.11, in raw form as agreed with tb on 2026-12-01): `name`
+  supply_mv, fwd_power_mw, rev_power_mw, current_ma or pa_temp_mc, the ADC1 inputs of sensor.raw (INP1, 2, 3, 4,
+  5). The HIS gives no conversion constants for them (calibration on the radio), so a value in engineering units
+  answers ok false "not in HIS: <name>"; the bench converts with the simulated calibration set it writes and gives
+  `raw`. `while_keyed: true`: the raw value reads only while RF is on, the TX levels off their safe levels (the moment
+  key.log reports as key 1 with the bias on: chain A's key output active with its enable, a bias output above 0),
+  judged at every conversion, and 0 otherwise (CW gaps, the hang delay). `{name, clear: true}` clears it; it lasts
+  like sensor.raw (until set again, cleared, or a power cycle). Setting one form clears the other.
 - `fpga.frame {}` -> `{frame, writes}` (2026-11-30, name and shape proposed to tb): the last configuration frame
   the image wrote with command 0x01, as lower-case hex (`null` before any), and how many 0x01 commands it sent
   since the boot. A power cycle clears both.

@@ -30,6 +30,10 @@ metering inputs").
   `sensor.raw`, 2026-11-30): the next conversions of that channel give the value
   as given, not scaled and not clamped, ahead of the voltage, until
   `SetChannelRaw(channel, -1)`, `ClearChannelRaws()` or a reset.
+- A keyed raw result, `SetChannelRawKeyed(channel, value)` (the bench's `sensor.set`
+  with while_keyed, 2026-12-01): the value while the RF-on probe (`SetRfOnProbe`,
+  registered by the bench agent) says RF is on, else 0; without a probe 0. Setting
+  either form clears the other.
 - EOC, EOSMP, EOS; OVR when DR is not read before the next result without DMA
   (OVRMOD selects keep or overwrite); a DR read clears EOC. Interrupt line from
   IER.

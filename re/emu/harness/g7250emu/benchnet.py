@@ -98,10 +98,15 @@ NO_FIXED = os.environ.get("G7250_NO_FIXED_PORTS") == "1"
 # power.cut, flash.fault and cpu.fault {clear: true}: offered always since 2026-11-28 (tb's request, format
 # v1.11 to come), and named in the endpoint's fixture_options
 CLEAR_OPS = ("power.cut", "flash.fault", "cpu.fault")
-FIXTURE_OPTIONS = {op: ["clear"] for op in CLEAR_OPS + ("sensor.raw", "fpga.rx")}
+FIXTURE_OPTIONS = {op: ["clear"] for op in CLEAR_OPS + ("sensor.raw", "fpga.rx", "sensor.set")}
 # sensor.raw: each signal's ADC1 input (RM0468's pin table; fw-m2's reader): PA1_C INP1, PF11 INP2, PA6 INP3, PC4 INP4,
 # PB1 INP5. A value set holds from the next conversion on, until set again, cleared or a power cycle (the ADC's reset)
 SENSOR_RAW_INPUTS = {"supply": 1, "forward": 2, "reverse": 3, "pa_current": 4, "pa_temp": 5}
+# sensor.set (format v1.11) in raw form: the same inputs by the format's names. The HIS gives no conversion constants
+# for them (calibration on the radio), so a value in engineering units is refused "not in HIS"; the bench converts
+# with the simulated calibration set it writes and passes raw. while_keyed: the raw value reads only while RF is on
+# (the TX levels off their safe levels, as key.log's key 1 with the bias on), else 0
+SENSOR_SET_NAMES = {"supply_mv": 1, "fwd_power_mw": 2, "rev_power_mw": 3, "current_ma": 4, "pa_temp_mc": 5}
 ETH_LOG_CAP = 100000    # eth.log entries kept (the CH394's LogCap); more are counted as dropped
 RADIO_MAC = "02:00:00:00:72:50"
 
@@ -901,7 +906,9 @@ class FixtureServer:
                # 0x01 configuration frame, and the RX tone that 0x04 reads
                "fpga.frame", "fpga.rx",
                # format v1.12 (agreed with tb): the boot stage's supply check, from the next power-on
-               "supply.sim"] + (
+               "supply.sim",
+               # format v1.11's sensor.set in raw form (2026-12-01, agreed with tb): SENSOR_SET_NAMES
+               "sensor.set"] + (
                # log.corrupt: only where the runner knows the ring (G7250_LOG_RING, not in the endpoint)
                ["log.corrupt"] if os.environ.get("G7250_LOG_RING") else [])
 
@@ -1428,6 +1435,29 @@ class FixtureServer:
             if set(args) - {"signal", "value"}:
                 return {"ok": False, "error": "unknown arguments %s" % sorted(set(args) - {"signal", "value"})}
             r = agent.ask("adcraw %d %d" % (SENSOR_RAW_INPUTS[sig], val))
+            if not r or not r.startswith("ok "):
+                return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+            return {"ok": True, "value": {}}
+        if op == "sensor.set":
+            if not agent:
+                return {"ok": False, "error": "emulator not ready"}
+            name = args.get("name")
+            if name not in SENSOR_SET_NAMES:
+                return {"ok": False, "error": "unknown name %r: one of %s" % (name, ", ".join(SENSOR_SET_NAMES))}
+            ch = SENSOR_SET_NAMES[name]
+            if "clear" in args:
+                if args["clear"] is not True or set(args) != {"name", "clear"}:
+                    return {"ok": False, "error": "clear must be true, with the name only"}
+                r = agent.ask("adcraw %d -1" % ch)
+            elif "raw" not in args:
+                return {"ok": False, "error": "not in HIS: %s (no conversion constants; give raw)" % name}
+            else:
+                raw, wk = args.get("raw"), args.get("while_keyed", False)
+                if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+                    return {"ok": False, "error": "raw must be an integer >= 0 (the conversion result)"}
+                if not isinstance(wk, bool) or set(args) - {"name", "raw", "while_keyed"}:
+                    return {"ok": False, "error": "arguments: name, raw, while_keyed (true or false)"}
+                r = agent.ask("adcraw %d %d%s" % (ch, raw, " keyed" if wk else ""))
             if not r or not r.startswith("ok "):
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
             return {"ok": True, "value": {}}

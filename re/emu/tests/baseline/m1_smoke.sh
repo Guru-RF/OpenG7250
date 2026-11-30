@@ -88,6 +88,8 @@ echo "[2z] supply.sim (v1.12): every power-on after it starts the PWR model in m
 python3 tests/baseline/supply_sim_check.py >/dev/null 2>&1 && ok supply_sim || bad supply_sim
 echo "[2za] spoiled tests: load spoils in the quiet part; in the soft part only an error, a crash or a moved verdict under load (no emulator)"
 python3 tests/baseline/spoil_rule_check.py >/dev/null 2>&1 && ok spoil_rule || bad spoil_rule
+echo "[2zb] sensor.set in raw form: the five names, while_keyed, not in HIS for engineering units (fake agent; the ADC model in Renode)"
+python3 tests/baseline/sensor_set_check.py >/dev/null 2>&1 && ok sensor_set || bad sensor_set
 
 if [ ! -x "$RN" ] && [ ! -f "$RN" ]; then
   echo "[3-4] SKIP (pinned Renode not found at tools/renode-1.17.0)"

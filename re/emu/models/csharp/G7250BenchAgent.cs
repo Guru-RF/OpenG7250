@@ -153,6 +153,15 @@ namespace Antmicro.Renode.Peripherals.SPI
             return (chainA >= 0 && (chainA & 0x80) != 0 && pa10 == "0") ? 1 : 0;
         }
 
+        // RF on (sensor.set while_keyed, 2026-12-01): the TX levels off their safe levels, the moment key.log reports
+        // as key 1 with the bias on: chain A's key output active with its enable, and a bias output above 0
+        private bool RfOn()
+        {
+            int k;
+            lock(sync) k = KeyNow();
+            return k == 1 && BiasNonzero();
+        }
+
         private bool BiasNonzero()
         {
             IPeripheral pa;
@@ -442,7 +451,8 @@ namespace Antmicro.Renode.Peripherals.SPI
             return "ok " + at;
         }
 
-        // adcraw <channel|all> <value|-1>: sensor.raw (2026-11-30): the ADC1 conversion result of INP<channel> as given
+        // adcraw <channel|all> <value|-1> [keyed]: sensor.raw (2026-11-30), sensor.set (keyed: only while RfOn), the
+        // ADC1 conversion result of INP<channel> as given
         // from now on (value -1, or "all -1": back to the voltages), in the nearest synced state; "ok <t_us>"
         private string AdcRawCommand(string[] w)
         {
@@ -451,10 +461,18 @@ namespace Antmicro.Renode.Peripherals.SPI
             if(!machine.TryGetByName("sysbus.adc12", out adc)) return "err no ADC1 model";
             long val = long.Parse(w[2], CultureInfo.InvariantCulture);
             bool all = w[1] == "all";
+            bool keyed = w.Length > 3 && w[3] == "keyed";      // sensor.set while_keyed
             int ch = all ? -1 : int.Parse(w[1], CultureInfo.InvariantCulture);
-            var mi = all ? adc.GetType().GetMethod("ClearChannelRaws") : adc.GetType().GetMethod("SetChannelRaw");
+            var mi = all ? adc.GetType().GetMethod("ClearChannelRaws")
+                         : adc.GetType().GetMethod(keyed ? "SetChannelRawKeyed" : "SetChannelRaw");
             if(mi == null) return "err no raw setter in the ADC1 model";
             if(all && val >= 0) return "err all takes -1 only";
+            if(keyed)
+            {
+                var pr = adc.GetType().GetMethod("SetRfOnProbe");
+                if(pr == null) return "err no RF-on probe in the ADC1 model";
+                pr.Invoke(adc, new object[] { (Func<bool>)RfOn });
+            }
             ulong at = ScheduleAt(0, () =>
             {
                 mi.Invoke(adc, all ? new object[0] : new object[] { ch, val });
