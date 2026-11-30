@@ -24,7 +24,7 @@ use g7250ctl::transport::{Client, Policy};
 use g7250ctl::{discover, exit, resolve};
 
 #[derive(Parser)]
-#[command(name = "g7250ctl", version, about = "Manage a G7250 running the OpenG7250 firmware (management channel, UDP 7251)")]
+#[command(name = "g7250ctl", version = concat!(env!("CARGO_PKG_VERSION"), " (commit ", env!("G7250CTL_REV"), ")"), about = "Manage a G7250 running the OpenG7250 firmware (management channel, UDP 7251)")]
 struct Cli {
     /// Print JSON instead of text.
     #[arg(long, global = true)]
