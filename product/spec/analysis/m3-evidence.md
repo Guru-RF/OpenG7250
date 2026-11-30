@@ -10,7 +10,8 @@
     openg7250 session: every check true, one named part each);
   - the counted emulator run fw-a10d45f-56a7-s4 (image a10d45f, bench 56a7e9c), Safety group
     and the B5 and T-B10 tests, relayed by the openg7250 session; the part texts of T-A3-02 and
-    T-A3-18 at tb ddd6bcc from tb's report.
+    T-A3-18 at tb ddd6bcc from tb's report; tb's reference-model run of the B5 and T-B10 tests at
+    tb/v1.1 ae43b50.
 - Words: **pass**, the body ran and every check passed; **part**, every check that ran passed,
   but the claim has parts the model cannot run (the runner reports skip, never pass);
   **skip**, nothing of the test runs there; **no body**, no test code yet.
@@ -33,6 +34,7 @@ radio run waits for `tx` bit 4, the freeze rule of Annex P, and for 0093.
 |---|---|---|---|---|---|
 | 58 radio-target M3 tests (50 T-A3, 8 T-B11) on the reference model | 39 | 14 | 2 | 3 | — |
 | B5 and T-B10 tests in the counted emulator run (section 6) | 16 | — | — | — | 8 blocked |
+| B5 and T-B10 tests on the reference model (section 6) | 18 | — | — | 3 | — |
 | 12 emulator-target T-A3 tests on the emulator | 4 | — | 1 | — | 5 not in the run's list; 2 out of v1.0 scope (T-A3-07, -42; 0030) |
 | Radio | — | — | — | — | all (not yet) |
 
@@ -148,9 +150,9 @@ stopped the test at a missing Annex P value before it started.
 | T-B5-02 | pass | nothing |
 | T-B5-05 | pass | nothing |
 | T-B5-10 | pass | nothing |
-| T-B5-11 | blocked: P-RX-2 (DDC0 not offered until the FPGA frame is set, B6.1; 0042) | a reference-model result, or the test waits for P-RX-2; it is a receive test, not a safety one |
+| T-B5-11 | blocked: P-RX-2 (DDC0 not offered until the FPGA frame is set, B6.1; 0042) | nothing on the reference model (pass, below); on the emulator it waits for P-RX-2 (a receive test) |
 | T-B5-20 | pass | nothing |
-| T-B5-21 | blocked: `tx` bit 4 = 0 (TX locked until the calibration set is complete, Annex P) | a reference-model result with TX unlocked; on the emulator it waits for the calibration set |
+| T-B5-21 | blocked: `tx` bit 4 = 0 (TX locked until the calibration set is complete, Annex P) | nothing on the reference model (pass, below); on the emulator it waits for the calibration set |
 | T-B5-22 | pass | nothing |
 | T-B10-03 | pass | nothing |
 | T-B10-08 | pass | nothing |
@@ -160,8 +162,33 @@ stopped the test at a missing Annex P value before it started.
 | T-B10-L01, -L07, -L09, -L11, -L13 | pass | nothing |
 | T-B10-33, -43, -44, -45, -46, -47 | blocked: `tx` bit 4 = 0 | none for M3: they key, so they need a calibrated radio, which 0092 item 1 leaves out; their reference-model results come from tb with TX unlocked |
 
-Not in this run's list: the other T-B10 tests that need no calibrated radio, if any; tb's
-catalogue names them, and they are to be added in the same form.
+**On the reference model** (tb/v1.1 ae43b50, 30 Nov 2026, relayed by the openg7250 session).
+The 21 B5 and T-B10 tests of v1.0 that need no calibrated radio (catalogue target emulator or
+host), plus T-B10-33 and -43 to -47, run twice: with TX unlocked on simulated Annex P values, and
+locked in factory state. A TX-locked test (the state before calibration) counts on the locked
+instance and fails on the unlocked one by design; every other test counts on the unlocked one.
+
+| Test | Unlocked | Locked | Counts | Missing for M3 (0092 (a)) |
+|---|---|---|---|---|
+| T-B5-11 | pass | blocked (P-RX-2) | pass | nothing |
+| T-B5-21 | pass (factory-state instance, the bench sets the secret in the open window) | skip (needs the secret) | pass | nothing |
+| T-B10-01 | no body | no body | no body | a body |
+| T-B10-03 | pass | pass | pass | nothing |
+| T-B10-08 | pass | pass | pass | nothing |
+| T-B10-16 | no body | no body | no body | a body |
+| T-B10-18 | no body | no body | no body | a body |
+| T-B10-19 | pass | pass | pass | nothing |
+| T-B10-41 | fail by design (TX-locked test) | pass | pass | nothing |
+| T-B10-42 | fail by design (TX-locked test) | pass | pass | nothing |
+| T-B10-L01 | fail by design (TX-locked test) | pass | pass | nothing |
+| T-B10-L07 | fail by design (TX-locked test) | pass | pass | nothing |
+| T-B10-L09 | pass | pass | pass | nothing |
+| T-B10-L11 | fail by design (TX-locked test) | pass | pass | nothing |
+| T-B10-L13 | pass | pass | pass | nothing |
+| T-B10-33, -43, -44, -45, -46, -47 | pass | blocked (`tx` bit 4 = 0) | pass (keying; outside 0092 item 1, recorded) | nothing for M3 |
+
+On the reference model: 18 pass and 3 without a body (T-B10-01, -16, -18). T-B10-15 and -37
+are out of v1.0's scope (0030).
 
 ## 7. Candidates for item 3 (not shown)
 
