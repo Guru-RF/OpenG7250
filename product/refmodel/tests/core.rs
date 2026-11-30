@@ -419,3 +419,24 @@ fn stream_status_radio_wide_reasons_first_b8_7() {
     session(&mut r, a, 0);
     assert_eq!(r.stream_status() >> 16, 0x0202, "microphone and wideband not offered in a session");
 }
+
+#[test]
+fn watchdog_state_on_a_restart_by_the_run_bit_before_the_general_0039() {
+    // ctl, 30 Nov: a restart by the same host whose run bit is read before its new General packet read 0 (written 0,
+    // effective 0). The General carried from the ended session (B5.4, byte 38 bit 0 not carried) is no General of
+    // the new session: bit 2 "no General packet yet" is set, counting as enabled.
+    let mut r = Radio::new(Config::default(), 0);
+    let a = host(50000);
+    session(&mut r, a, 0); // General with byte 38 bit 0 = 1
+    assert_eq!(r.watchdog_state(), 0b011);
+    r.on_datagram(10 * MS, &rx(a, port::HIGH_PRIORITY, &hp(false, false, 14.1e6))); // stop
+    assert!(r.session.is_none());
+    r.on_datagram(20 * MS, &rx(a, port::HIGH_PRIORITY, &hp(true, false, 14.1e6))); // the run bit first
+    assert!(r.session.is_some());
+    assert_eq!(r.watchdog_state(), 0b110, "no General packet yet in this session: in force");
+    r.on_datagram(20 * MS, &rx(a, port::DISCOVERY, &general(true, true))); // then the host's General
+    assert_eq!(r.watchdog_state(), 0b011);
+    // a takeover by a High Priority packet alone: the new owner has sent no General yet
+    r.on_datagram(30 * MS, &rx(host(50001), port::HIGH_PRIORITY, &hp(true, false, 14.1e6)));
+    assert_eq!(r.watchdog_state(), 0b110);
+}

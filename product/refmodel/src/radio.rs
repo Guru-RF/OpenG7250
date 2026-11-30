@@ -274,6 +274,9 @@ pub struct Settings {
     pub general: Option<General>,
     /// A General packet with byte 38 bit [0] set was acted on in this session or its set-up.
     pub wd_general_seen: bool,
+    /// A General packet was received in this session or its set-up. A General carried from an ended session
+    /// (B5.4) is not one: WATCHDOG_STATE bit 2 "no General packet yet" (0039).
+    pub general_seen: bool,
     pub ddc: Option<Vec<u8>>,
     pub duc: Option<Vec<u8>>,
     pub hp: HpState,
@@ -807,10 +810,13 @@ impl Radio {
             | (self.tx.limit as u32) << 24
     }
     pub fn watchdog_state(&self) -> u32 {
-        let g = self.session.as_ref().and_then(|s| s.s.general.as_ref());
-        // 0039: bit 0 reads 0 and bit 1 reads 1 while bit 2 (no General packet yet) is set.
-        let none = g.is_none();
-        let written = g.map_or(false, |g| g.wd_bit());
+        let s = self.session.as_ref();
+        let g = s.and_then(|s| s.s.general.as_ref());
+        // 0039: bit 0 reads 0 and bit 1 reads 1 while bit 2 (no General packet yet) is set. "Yet" is this session:
+        // a General carried from an ended session (B5.4, byte 38 bit 0 not carried) is no General of this one, so a
+        // restart by a run bit read before the host's new General shows the watchdog in force, as it is.
+        let none = !s.map_or(false, |s| s.s.general_seen);
+        let written = !none && g.map_or(false, |g| g.wd_bit());
         let effective = none || written || self.armed();
         (written as u32) | (effective as u32) << 1 | (none as u32) << 2
     }
@@ -1175,6 +1181,7 @@ impl Radio {
         if let Some(s) = self.session.as_mut() {
             s.s.duc = None;
             s.s.wd_general_seen = false;
+            s.s.general_seen = false;
             if let Some(g) = s.s.general.as_mut() {
                 g.raw[58] &= !1;
             }
@@ -1192,6 +1199,7 @@ impl Radio {
             let mut carry = s.s.clone();
             carry.duc = None;
             carry.wd_general_seen = false;
+            carry.general_seen = false;
             if let Some(g) = carry.general.as_mut() {
                 g.raw[38] &= !1; // byte 38 bit 0 not carried (B5.4 item 2)
                 g.raw[58] &= !1;
@@ -1575,6 +1583,7 @@ impl Radio {
                 if g.wd_bit() {
                     s.s.wd_general_seen = true;
                 }
+                s.s.general_seen = true;
                 let pa_was = s.s.general.as_ref().map_or(false, |g| g.pa_enable());
                 s.s.general = Some(g);
                 self.check_ports();
@@ -2443,6 +2452,7 @@ impl Settings {
                 if g.wd_bit() {
                     self.wd_general_seen = true;
                 }
+                self.general_seen = true;
                 self.general = Some(g);
             }
             CcKind::Ddc => self.ddc = Some(d.to_vec()),
@@ -2456,6 +2466,9 @@ impl Settings {
         }
         if o.wd_general_seen {
             self.wd_general_seen = true;
+        }
+        if o.general_seen {
+            self.general_seen = true;
         }
         if o.ddc.is_some() {
             self.ddc = o.ddc;
