@@ -2833,7 +2833,10 @@ B5.6 **Watchdog** (0007, sub-decision 2):
   2.1; Annex X2, C6; 0022 §21).
   Memory-mapped register packets are not C&C: they MUST NOT feed the watchdog (0007 sub-decision
   2.1 and Resolved 8; 0003, Resolved) and MUST NOT cause a takeover (B5.7). Packets from hosts
-  other than the owner MUST NOT feed the watchdog (0007 sub-decision 2.1).
+  other than the owner MUST NOT feed the watchdog (0007 sub-decision 2.1). Nor does a C&C packet
+  of the owner that the G7250 discards: too short (B11.3), or a stale High Priority packet in
+  numbered mode (B11.6a), a run packet and a stop packet alike. A packet not acted on has no
+  effect at all (B11.1), and the watchdog counts only packets acted on.
 - **Timeout.** In RUN, if no C&C packet from the owner arrives for 1 s, the G7250 MUST go to
   standby: unkey, drop the arm (`WATCHDOG`), release SEND and the TUNER trigger, and stop the
   RX streams by leaving RUN ([P2] "Detailed operation": "switch out of the RUN state into
