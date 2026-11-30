@@ -132,6 +132,13 @@ impl fmt::Display for Failure {
                         " (no secret is set on the radio: set one with `g7250ctl set-secret` while the first-secret window is open, after the first start or a factory reset; A1.10)"
                     )?;
                 }
+                if a.status_code == 55 && matches!(cmd, Command::Rollback) {
+                    // Table A1-2: a ROLLBACK without a good other image gets 55 (A1.8; 0064, 0067).
+                    write!(
+                        f,
+                        " (the other slot holds no good image: it is empty, bad, or erased by an update that was begun; `g7250ctl info` shows the other slot; nothing changed; A1.8, 0064)"
+                    )?;
+                }
                 if a.status_code == 33 && a.sends > 1 && restart_may_explain_33(*cmd) {
                     // A retransmission is answered from the stored reply; a 33 to one means the
                     // stored reply is gone. Flash work that never ends takes the stall path: a
@@ -359,4 +366,33 @@ pub fn decode_calibration(p: &[u8]) -> Option<Calibration> {
 pub fn get_calibration(client: &mut Client, to: SocketAddr) -> Result<Calibration, Failure> {
     let a = call(client, to, Command::GetCalibration, &[])?;
     decode_calibration(&a.payload).ok_or_else(|| bad(&a, "GET_CALIBRATION reply does not decode (Tables M-1, M-5)"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(code: u16, cmd: Command) -> String {
+        let a = Answer {
+            from: "127.0.0.1:7251".parse().unwrap(),
+            request_id: 1,
+            command: cmd as u16,
+            version: (1, 0),
+            status_code: code,
+            flags: 0,
+            status: None,
+            payload: Vec::new(),
+            sends: 1,
+        };
+        Failure::Status(a, cmd).to_string()
+    }
+
+    #[test]
+    fn a_55_to_rollback_points_to_the_other_slot() {
+        // Table A1-2: ROLLBACK without a good other image gets 55 (A1.8; 0064).
+        let t = status(55, Command::Rollback);
+        assert!(t.contains("status 55") && t.contains("other slot holds no good image"), "{t}");
+        // A 55 to another command keeps the plain text.
+        assert!(!status(55, Command::UpdateVerify).contains("other slot"));
+    }
 }

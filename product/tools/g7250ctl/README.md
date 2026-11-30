@@ -92,7 +92,9 @@ self-contained but links the system libraries (libSystem), as every macOS binary
   above 0 there gets 49; 0079), and 0 W on every band while C-3 is lost (log line
   `config: C-3 lost, TX closed until rewritten`; 0072). The tool checks no limit itself. A 48
   to a `config set` with a C-3 item names the lost state as a possible cause: it ends only
-  with one `config set` of every C-3 item (max TX time, every band, S2 and T3).
+  with one `config set` of every C-3 item (max TX time, every band, S2 and T3). When the
+  request also gives a region other than 0, the text names the region instead: only region 0
+  exists in this version (A1.6 C-6; 0039).
 - A 32 to an authenticated command means no secret is set (the tool always sends the HMAC;
   A1.10, 0080): the text points to `set-secret` in the first-secret window. In the installer
   the secret is kept in RAM, so a wrong secret there gets 33, as elsewhere. `stats` lists the
@@ -160,7 +162,9 @@ self-contained but links the system libraries (libSystem), as every macOS binary
   version runs in the target slot, as a trial, until it has confirmed itself (0044), or the
   rollback is reported. `--no-wait` skips this.
 - `--downgrade` sets the downgrade flag for an older image (U-8). `rollback` starts the
-  image in the other slot (0064) and waits the same way. `package <file>` checks a file
+  image in the other slot (0064) and waits the same way. A 55 to it means the other slot
+  holds no good image (empty, bad, or erased by a begun update); nothing changes, and
+  `info` shows the other slot. `package <file>` checks a file
   and shows its header without sending anything.
 
 ## Runs against the reference model

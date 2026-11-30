@@ -351,9 +351,13 @@ fn config_failure(f: g7250ctl::reads::Failure, change: &Config) -> (u8, String) 
         || change.band_limit.iter().any(Option::is_some)
         || change.swr_s2_x100.is_some()
         || change.pa_temp_t3.is_some();
-    let lost = c3 && matches!(&f, g7250ctl::reads::Failure::Status(a, Command::SetConfig) if a.status_code == 48);
+    let is_48 = matches!(&f, g7250ctl::reads::Failure::Status(a, Command::SetConfig) if a.status_code == 48);
     let (code, text) = fail(f);
-    if !lost {
+    // A region other than 0 alone explains the 48 (A1.6 C-6: refused with 48; 0039).
+    if let Some(r) = change.region.filter(|&r| is_48 && r != 0) {
+        return (code, format!("{text}; region {r} does not exist in this version, only region 0 (A1.6 C-6; 0039)"));
+    }
+    if !(c3 && is_48) {
         return (code, text);
     }
     (

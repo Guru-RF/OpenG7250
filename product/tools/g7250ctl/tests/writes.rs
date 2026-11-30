@@ -195,7 +195,9 @@ fn handle(st: &mut State, stored: &mut Stored, from: SocketAddr, d: &[u8]) -> Ve
                 let mut every: Vec<(u8, u8)> = st.config.keys().filter(|k| k.0 == 8).copied().collect();
                 every.extend([(7, 0), (9, 0), (10, 0)]);
                 let some = given.iter().any(|k| (7..=10).contains(&k.0));
-                if st.c3_lost && some && !every.iter().all(|k| given.contains(k)) {
+                // A region other than 0 gets 48 (A1.6 C-6; 0039).
+                let bad_region = given.contains(&(6, 0)) && next.get(&(6, 0)).is_some_and(|v| v.iter().any(|&b| b != 0));
+                if bad_region || (st.c3_lost && some && !every.iter().all(|k| given.contains(k))) {
                     r(48, &[])
                 } else {
                     let out = r(0, &config_payload(&next));
@@ -681,6 +683,11 @@ fn a_48_to_a_c3_write_names_the_lost_state() {
     assert_ne!(code, Some(g7250ctl::exit::OK as i32), "{text}");
     assert!(text.contains("status 48") && text.contains("config: C-3 lost, TX closed until rewritten"), "{text}");
     assert!(text.contains("every C-3 item"), "{text}");
+    // A region other than 0 in the same request: the region explains the 48, not C-3.
+    let (code, text) = run(&["--band-limit", "0=50", "--region", "1"]);
+    assert_ne!(code, Some(g7250ctl::exit::OK as i32), "{text}");
+    assert!(text.contains("status 48") && text.contains("only region 0"), "{text}");
+    assert!(!text.contains("every C-3 item"), "{text}");
     let (code, text) = run(&["--max-tx-time", "60000", "--band-limit", "0=50", "--band-limit", "1=0", "--swr-limit", "2.5", "--pa-temp-limit", "70"]);
     assert_eq!(code, Some(g7250ctl::exit::OK as i32), "{text}");
     assert!(text.contains("power tx_band[0]   50.0 W"), "{text}");
