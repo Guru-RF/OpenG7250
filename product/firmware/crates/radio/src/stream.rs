@@ -139,10 +139,17 @@ pub fn wideband(i: &WbInputs) -> u8 {
     RUNNING
 }
 
-/// The whole register: [7:0] DDC0, [15:8] DUC0, [23:16] microphone, [31:24] wideband; the
-/// microphone stream is not offered in this version (reason 2; 0031; B6.11).
-pub fn register(ddc0: u8, duc0: u8, wideband: u8) -> u32 {
-    ddc0 as u32 | ((duc0 as u32) << 8) | (2 << 16) | ((wideband as u32) << 24)
+/// Microphone byte: not offered in this version (B6.11; 0031), so never running. The radio-wide
+/// reasons come first, then 2 not offered (Table B8-3 order). [P2] has no host enable for the
+/// microphone stream, so reason 1 never applies; nor do the General-packet refusals, which
+/// concern the DDC data.
+pub fn microphone(update: bool, running: bool, link_ok: bool) -> u8 {
+    radio_wide(update, running, link_ok).unwrap_or(2)
+}
+
+/// The whole register: [7:0] DDC0, [15:8] DUC0, [23:16] microphone, [31:24] wideband.
+pub fn register(ddc0: u8, duc0: u8, mic: u8, wideband: u8) -> u32 {
+    ddc0 as u32 | ((duc0 as u32) << 8) | ((mic as u32) << 16) | ((wideband as u32) << 24)
 }
 
 #[cfg(test)]
@@ -219,7 +226,22 @@ mod tests {
         assert_eq!(duc0(false, true, true, false), 14);
         assert_eq!(duc0(false, false, true, false), 9);
         assert_eq!(duc0(true, true, true, false), 10);
-        assert_eq!(register(9, 14, 9), 0x0902_0E09);
+        assert_eq!(register(9, 14, 9, 9), 0x0909_0E09);
+    }
+
+    #[test]
+    fn microphone_never_runs() {
+        // B6.11: not offered; the radio-wide reasons first (Table B8-3: 10, 9, 8, then 2).
+        assert_eq!(microphone(false, true, true), 2);
+        assert_eq!(microphone(false, true, false), 8);
+        assert_eq!(microphone(false, false, false), 9);
+        assert_eq!(microphone(true, false, false), 10);
+        assert_eq!(microphone(true, true, true), 10);
+        for b in 0..8u8 {
+            let m = microphone(b & 1 != 0, b & 2 != 0, b & 4 != 0);
+            assert_eq!(m & RUNNING, 0);
+            assert_eq!((register(0, 0, m, 0) >> 16) as u8, m);
+        }
     }
 
     #[test]

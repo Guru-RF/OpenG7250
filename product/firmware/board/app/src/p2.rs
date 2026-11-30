@@ -170,8 +170,8 @@ const LINK_PORT_NOT_HONOURED: u32 = 1 << 17;
 
 impl P2 {
     pub fn new(tx: TxCore, mut regs: RegMap) -> Self {
-        // Before any session: DDC0 9 (run bit clear), DUC0 14 (TX not calibrated), Table B8-3.
-        regs.stream_status = g7250_radio::stream::register(9, g7250_radio::stream::duc0(false, false, true, tx.calibrated()), 9);
+        // Before any session: DDC0, DUC0, microphone and wideband 9 (run bit clear), Table B8-3.
+        regs.stream_status = g7250_radio::stream::register(9, g7250_radio::stream::duc0(false, false, true, tx.calibrated()), 9, 9);
         P2 {
             session: Session::new(),
             regs,
@@ -571,7 +571,8 @@ impl P2 {
         };
         let duc = stream::duc0(self.update_in_progress, self.session.running(), self.link_ok, self.tx.calibrated());
         let wb = stream::WbInputs { link_ok: self.link_ok, running: self.session.running(), update: self.update_in_progress, general: self.session.general, offered: WB_OFFERED };
-        stream::register(stream::ddc0(&i), duc, stream::wideband(&wb))
+        let mic = stream::microphone(self.update_in_progress, self.session.running(), self.link_ok);
+        stream::register(stream::ddc0(&i), duc, mic, stream::wideband(&wb))
     }
 
     /// Recompute `STREAM_STATUS` and push it to the owner on change (B8.2; Table B8-3).
