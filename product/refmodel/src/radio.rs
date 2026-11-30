@@ -1322,8 +1322,15 @@ impl Radio {
         self.session.as_ref().map_or(0, |s| phase_to_hz(s.s.hp.duc0_phase).round() as u32)
     }
 
+    /// The receive frequency the RF path follows (A3.1b). Between a session end and the next session the RX-side
+    /// settings carried for a restart by the same host stay in force (B5.4; 0022 §78; A3.6: at a stop, a watchdog
+    /// standby, a link loss or a takeover only the TX-side part of the safe state applies), so the band relays keep
+    /// the receive state of that DDC0. The RX-side part applies only when another host starts (B5.2) or at a reset.
     fn ddc_hz(&self) -> u32 {
-        self.session.as_ref().map_or(0, |s| phase_to_hz(s.s.hp.ddc0_phase).round() as u32)
+        match self.session.as_ref() {
+            Some(s) => phase_to_hz(s.s.hp.ddc0_phase).round() as u32,
+            None => self.carried.as_ref().map_or(0, |c| phase_to_hz(c.hp.ddc0_phase).round() as u32),
+        }
     }
 
     /// The ATU state a frequency recalls: its slot's stored state, else bypass (0); without P-ATU-1 the ATU stays
@@ -1348,7 +1355,7 @@ impl Radio {
 
     /// The relay state of the receive frequency (DDC0; A3.1b while unkeyed).
     fn rx_state(&self) -> u16 {
-        let f = self.session.as_ref().map_or(0, |s| phase_to_hz(s.s.hp.ddc0_phase).round() as u32);
+        let f = self.ddc_hz();
         crate::rfpath::state_of(f, &cap::TX_BANDS)
     }
 

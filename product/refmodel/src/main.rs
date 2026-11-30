@@ -422,7 +422,10 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
             // safety core's actions (reduce 0/1, status = LIMIT_STATUS, fault = FAULT_CODE) for the reaction times
             let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("read");
             if action == "start" {
-                r.rf.log = Some(Vec::new());
+                // the relay state in force as the first event: a state that does not change still shows (A3.6: at a
+                // session end the receive relay state stays for the same host's restart)
+                let st = r.rf.state as u32;
+                r.rf.log = Some(vec![(now, "relay", st)]);
                 return ok(J::obj(vec![("t_us", J::Num(now as f64))]));
             }
             let ev = r.rf.log.clone().unwrap_or_default();

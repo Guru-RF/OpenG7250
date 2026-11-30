@@ -738,3 +738,36 @@ fn byte_59_in_a_cw_gap_ends_the_hang_delay_during_an_element_it_is_deferred_spec
     assert!(!b.r.tx.keyed);
     assert_eq!(b.att_events(t).last().map(|e| e.1), Some(4), "applied at the end of the transmission");
 }
+
+#[test]
+fn after_a_stop_or_a_watchdog_standby_the_band_relays_keep_the_receive_state_a3_6_b5_4() {
+    // A3.6 (spec, 1 Dec): at a stop, a watchdog standby, a link loss or a takeover only the TX-side part of the safe
+    // state applies; the receive relay state that follows DDC0 stays for a restart by the same host (B5.4)
+    for standby in [false, true] {
+        let mut b = B::new(0);
+        b.ddc = 14.2e6;
+        b.hp();
+        b.at(30 * MS);
+        assert_eq!(b.r.rf.state, 5);
+        let t0 = b.t;
+        if standby {
+            for _ in 0..1_200 {
+                b.t += MS;
+                b.r.tick(b.t); // no C&C: the watchdog standby after 1 s
+            }
+            assert!(b.r.session.is_none(), "standby");
+        } else {
+            let mut h = vec![0u8; 1444]; // a stop
+            h[9..13].copy_from_slice(&phase(14.2e6));
+            b.t += MS;
+            b.r.on_datagram(b.t, &rx(b.a, port::HIGH_PRIORITY, &h));
+            for _ in 0..50 {
+                b.t += MS;
+                b.r.tick(b.t);
+            }
+        }
+        let moved: Vec<_> = b.events().into_iter().filter(|e| e.0 >= t0 && e.1 == "relay").collect();
+        assert!(moved.is_empty(), "standby {standby}: no band relay moves: {moved:?}");
+        assert_eq!(b.r.rf.state, 5);
+    }
+}
