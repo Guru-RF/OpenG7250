@@ -280,8 +280,8 @@ P_NET_3 = ("reported", "not-reported")  # params["P-NET-3"]: whether the control
 def t_b3_32(ctx: Ctx):
     """B3.9, B11.15 (0039): a Set IP with the unit's MAC to the unicast or directed broadcast address from outside the
     radio's subnet is ignored and counted. To 255.255.255.255 from there: accepted where the controller reports the
-    destination; where it does not (P-NET-3) ignored and counted, except on a link-local address, where it is
-    accepted."""
+    destination; where it does not (P-NET-3), and while P-NET-3 is pending (its Annex P placeholder), ignored and
+    counted, except on a link-local address, where it is accepted."""
     outside = ctx.net.host_index(False)  # Skip fixture:net.hosts (outside subnet)
     s = begin(ctx)
     try:
@@ -292,10 +292,11 @@ def t_b3_32(ctx: Ctx):
         ignored(ctx, "from outside, to the directed broadcast address", mac, NET + "66", "directed", outside)
         p3 = ctx.params.get("P-NET-3")
         if p3 not in P_NET_3:
-            ctx.part("from outside, to 255.255.255.255: not judged, pending P-NET-3 (whether the controller reports "
-                     f"the destination; params P-NET-3 = {' or '.join(P_NET_3)})")
-            ctx.no_pass = True
-            return
+            # Annex P: until P-NET-3 is measured its placeholder applies, "treat every Set IP as unicast or directed
+            # broadcast: own subnet only, any source while link-local", which is the not-reported case
+            ctx.notes.append("P-NET-3 pending: the limited broadcast judged against its Annex P placeholder (every Set "
+                             "IP as unicast or directed: own subnet only, any source while link-local)")
+            p3 = "not-reported"
         if p3 == "reported":
             accepted(ctx, s, "from outside, to 255.255.255.255 (destination reported)", mac, NET + "67", "limited", outside)
             return

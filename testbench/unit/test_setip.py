@@ -183,10 +183,9 @@ class Flows(unittest.TestCase):
         self.assertEqual(run(t_setip.t_b3_34, Radio("mask"))["status"], "fail")
 
     def test_outside(self):
-        res = run(t_setip.t_b3_32, Radio())
-        self.assertEqual(failed(res), [])
-        self.assertEqual(res["status"], "skip")  # P-NET-3 pending: a part
-        self.assertTrue("pending P-NET-3" in res["reason"])
+        res = run(t_setip.t_b3_32, Radio())  # accepts a limited broadcast from outside on a static address
+        self.assertEqual(res["status"], "fail")  # P-NET-3 pending: its placeholder is the not-reported case
+        self.assertTrue("P-NET-3 pending" in res["reason"])
         self.assertEqual(run(t_setip.t_b3_32, Radio(), {"P-NET-3": "reported"})["status"], "pass")
         self.assertEqual(run(t_setip.t_b3_32, Radio("outside"))["status"], "fail")
         self.assertEqual(run(t_setip.t_b3_32, Radio("nocount"))["status"], "fail")
@@ -199,6 +198,7 @@ class Flows(unittest.TestCase):
                     return []
                 return Radio.setip(self, mac, new, "limited", src)
         self.assertEqual(failed(run(t_setip.t_b3_32, R(), {"P-NET-3": "not-reported"})), [])
+        self.assertEqual(failed(run(t_setip.t_b3_32, R())), [])  # pending: the placeholder, the same case
         self.assertEqual(failed(run(t_setip.t_b3_32, Radio(), {"P-NET-3": "not-reported"}))[:1],
                          ["from outside, to 255.255.255.255 (destination not reported): no reply (datagrams from port "
                           "1024 in 1 s)"])
