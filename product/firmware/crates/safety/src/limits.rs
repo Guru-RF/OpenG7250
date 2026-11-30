@@ -25,6 +25,7 @@ pub mod id {
     pub const SUPPLY_VOLTAGE: u8 = 5;
     pub const CURRENT: u8 = 6;
     pub const SENSOR: u8 = 9;
+    pub const RF_NOT_KEYED: u8 = 10;
 }
 
 /// The thresholds in force of each row; `None`: pending hardware, the row does not act.
@@ -38,11 +39,12 @@ pub struct Thresholds {
     /// HIS-12); recovery at the next TX request.
     pub current_ma: Option<u32>,
     pub sensors: Option<Plausibility>,
+    pub rf_not_keyed: Option<RfNotKeyed>,
 }
 
 impl Thresholds {
     /// This build: every row waits for its values (Annex P).
-    pub const PENDING: Thresholds = Thresholds { swr: None, pa_temp: None, fwd: None, supply: None, current_ma: None, sensors: None };
+    pub const PENDING: Thresholds = Thresholds { swr: None, pa_temp: None, fwd: None, supply: None, current_ma: None, sensors: None, rf_not_keyed: None };
 }
 
 /// SWR row (Table A3-2; A3.4a): `REDUCE` above S1 (cap `P_swr`, held to the end of the
@@ -165,6 +167,17 @@ pub struct Plausibility {
     pub current_ma: Option<(u32, u32)>,
 }
 
+/// "RF while not keyed" row (Table A3-2; A3.9a item 6): forward power strictly above the threshold
+/// while no RF is commanded and `t_blank` after the end of the last RF-commanded interval gives
+/// `FAULT` `RF_NOT_KEYED` (class 2). "Commanded" is [`Sample::rf_commanded`]: with CW an element
+/// on, its ramps included, so the check runs in every element gap; with DUC I&Q up to the last
+/// non-zero sample. Threshold and `t_blank` P-SEN-3; the threshold is not above `P_rf_off`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RfNotKeyed {
+    pub threshold_mw: u32,
+    pub t_blank_ms: u64,
+}
+
 /// The supply must be inside the range this long before an inhibit lifts (0020 §29; 0022 §42).
 pub const SUPPLY_INHIBIT_LIFT_MS: u64 = 2_000;
 
@@ -193,6 +206,8 @@ pub struct Sample {
     pub supply_mv: Option<u32>,
     /// PA supply current (Idd), mA.
     pub current_ma: Option<u32>,
+    /// RF is commanded now (for "RF while not keyed"; see [`RfNotKeyed`]).
+    pub rf_commanded: bool,
 }
 
 /// What the rows ask for after a sample.
@@ -238,6 +253,9 @@ pub struct Limits {
     /// and whether the fault has been entered (class 2: once, until a reset).
     sensor_seen_ms: [Option<u64>; 5],
     implausible: bool,
+    /// The end of the last RF-commanded interval (the last sample with RF commanded).
+    rf_commanded_until: Option<u64>,
+    rf_fault: bool,
     /// `LIMIT_STATUS` bits 0-15: limiting now.
     limiting: u16,
     /// `LIMIT_STATUS` bits 16-31: tripped since the last TX request.
@@ -250,7 +268,7 @@ pub struct Limits {
 
 impl Limits {
     pub const fn new(th: Thresholds) -> Self {
-        Limits { th, swr_capped: false, swr_trips: [None; SWR_REPEAT_COUNT], temp_capped: false, overtemp: false, fwd_reduce_at: None, supply_inside_since: None, sensor_seen_ms: [None; 5], implausible: false, limiting: 0, tripped: 0, inhibit: 0, trips: 0 }
+        Limits { th, swr_capped: false, swr_trips: [None; SWR_REPEAT_COUNT], temp_capped: false, overtemp: false, fwd_reduce_at: None, supply_inside_since: None, sensor_seen_ms: [None; 5], implausible: false, rf_commanded_until: None, rf_fault: false, limiting: 0, tripped: 0, inhibit: 0, trips: 0 }
     }
 
     /// New thresholds in force (a tier changed, A3.4 rule 2); the state of the rows is kept.
@@ -304,7 +322,26 @@ impl Limits {
         self.supply(s, &mut o);
         self.current(s, &mut o);
         self.plausibility(s, &mut o);
+        self.rf_not_keyed(s, &mut o);
         o
+    }
+
+    fn rf_not_keyed(&mut self, s: &Sample, o: &mut Outcome) {
+        let Some(l) = self.th.rf_not_keyed else { return };
+        if s.rf_commanded {
+            self.rf_commanded_until = Some(s.now_ms);
+            return;
+        }
+        if self.rf_fault {
+            return;
+        }
+        let blanked = self.rf_commanded_until.is_some_and(|t| s.now_ms.saturating_sub(t) < l.t_blank_ms);
+        if !blanked && s.fwd_mw.is_some_and(|f| f > l.threshold_mw) {
+            self.rf_fault = true;
+            o.unkey(id::RF_NOT_KEYED);
+            o.fault(crate::fault::code::RF_NOT_KEYED);
+            self.trip(id::RF_NOT_KEYED);
+        }
     }
 
     fn plausibility(&mut self, s: &Sample, o: &mut Outcome) {
@@ -929,5 +966,27 @@ mod tests {
         let t = |t| Sample { now_ms: t, pa_temp_mc: Some(25_000), supply_mv: Some(13_800), fwd_mw: None, current_ma: Some(u32::MAX), ..Default::default() };
         assert_eq!(l.step(&t(0)), Outcome::default());
         assert_eq!(l.step(&t(1_000)), Outcome::default());
+    }
+
+    #[test]
+    fn rf_while_not_keyed_strictly_above_the_threshold_after_t_blank_enters_rf_not_keyed() {
+        let th = Thresholds { rf_not_keyed: Some(RfNotKeyed { threshold_mw: 100, t_blank_ms: 20 }), ..Thresholds::PENDING };
+        let rf = |t, cmd, f| Sample { now_ms: t, keyed: true, rf_commanded: cmd, fwd_mw: Some(f), ..Default::default() };
+        let mut l = Limits::new(th);
+        // Never commanded, at the threshold: no fault; 1 mW above: fault.
+        assert_eq!(l.step(&rf(0, false, 100)), Outcome::default());
+        let o = l.step(&rf(1, false, 101));
+        assert_eq!(o.fault, Some(crate::fault::code::RF_NOT_KEYED));
+        assert_eq!(l.trips(), 1, "a FAULT is a trip");
+        assert_eq!(l.step(&rf(2, false, 5_000)).fault, None, "class 2: once until a reset");
+        // A CW element ends at 1000 ms: RF decaying within t_blank is no fault; after it, it is,
+        // also while the PA stays keyed in the gap (the hang delay).
+        let mut l = Limits::new(th);
+        assert_eq!(l.step(&rf(1_000, true, 50_000)), Outcome::default(), "commanded: not judged");
+        assert_eq!(l.step(&rf(1_019, false, 5_000)), Outcome::default(), "19 ms after: blanked");
+        assert_eq!(l.step(&rf(1_020, false, 101)).fault, Some(crate::fault::code::RF_NOT_KEYED), "t_blank over");
+        // Unkeyed too (no RF commanded at all).
+        let mut l = Limits::new(th);
+        assert_eq!(l.step(&Sample { keyed: false, fwd_mw: Some(200), ..Default::default() }).fault, Some(crate::fault::code::RF_NOT_KEYED));
     }
 }
