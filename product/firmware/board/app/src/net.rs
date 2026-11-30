@@ -34,6 +34,31 @@ use g7250_radio::mgmt::{Ctx, Server};
 /// is measured (P-NET-1). SPI6 kernel clock is PCLK4 = 64 MHz here; 64 / 4 = 16 MHz.
 const SPI_HZ: u32 = 16_000_000;
 const SOCK_DISCOVERY: u8 = 0;
+/// An effect that acts after the reply (A1.6, A1.9), without the store payloads of
+/// [`g7250_radio::mgmt::Effect`]: a few bytes, where an effect is 1 KB, so that the net task's
+/// future does not hold one across the awaits of the network change and the reset
+/// (board/check-stack.py: the future is built on the stack at the spawn).
+enum Later {
+    ApplyNetwork,
+    /// A commanded reset, a factory reset included.
+    Reset(g7250_radio::mgmt::Reason),
+    UpdateStarted,
+}
+
+impl Later {
+    /// The effects that mgmt_init::apply_stored hands back for after the reply.
+    fn of(e: g7250_radio::mgmt::Effect) -> Option<Later> {
+        use g7250_radio::mgmt::Effect;
+        match e {
+            Effect::ApplyNetwork => Some(Later::ApplyNetwork),
+            Effect::Restart(r) => Some(Later::Reset(r)),
+            Effect::FactoryReset => Some(Later::Reset(g7250_radio::mgmt::Reason::FactoryReset)),
+            Effect::UpdateStarted => Some(Later::UpdateStarted),
+            _ => None,
+        }
+    }
+}
+
 /// A failed flash operation (error flag, or not done within 2 x t_erase_max) raises
 /// INTERNAL_ERROR (class 2) and is logged; every fault entered is logged once (A3.5; A1.7).
 fn flash_failures(server: &mut Server<g7250_board::logmem::Mem>) {
@@ -1087,13 +1112,14 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // (A1.4: 19 for a declared length above 1000, else 17 for the length mismatch).
                     let mut reply = server.handle((d.src_ip, d.src_port), &mrx[..d.len], &mut ctx, &mut mtx);
                     let mut store_failed = false;
-                    let effects = server.take_effects();
                     // Store writes before the reply (A1.6: stored with a check value before it
-                    // counts); network changes and resets after it (A1.6, A1.9).
-                    let mut after: heapless::Vec<g7250_radio::mgmt::Effect, 4> = heapless::Vec::new();
+                    // counts); network changes and resets after it (A1.6, A1.9). Those wait in
+                    // `after` as small `Later`s, and the effects end with this block, before any
+                    // await: the task's future holds no 1 KB effect across one (check-stack).
+                    let mut after: heapless::Vec<Later, 4> = heapless::Vec::new();
                     // The stored items before a network change, for the fall-back of A1.6 C-4.
-                    let before = effects.iter().any(|e| matches!(e, g7250_radio::mgmt::Effect::ApplyNetwork)).then(|| mgmt.config.clone());
-                    for e in effects {
+                    let before = server.effects.iter().any(|e| matches!(e, g7250_radio::mgmt::Effect::ApplyNetwork)).then(|| mgmt.config.clone());
+                    for e in server.take_effects() {
                         // No flash work while TX is armed or keyed (B2.3 "Flash work"; 0055): a
                         // SET_CONFIG while armed, and a commanded reset (A1.9), unkey and drop the
                         // arm (MAINTENANCE) first, before any store write and before the reply.
@@ -1124,7 +1150,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         match r {
                             Ok(None) => {}
                             Ok(Some(later)) => {
-                                let _ = after.push(later);
+                                if let Some(l) = Later::of(later) {
+                                    let _ = after.push(l);
+                                }
                             }
                             Err(msg) => {
                                 // B2.3 "flash work that fails" (0065 point 2): the store keeps
@@ -1150,7 +1178,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     p2.key.set_region(crate::mgmt_init::region_from_config(&mgmt.config));
                     for e in after {
                         match e {
-                            g7250_radio::mgmt::Effect::ApplyNetwork => {
+                            Later::ApplyNetwork => {
                                 let want = crate::mgmt_init::network_from_config(&mgmt.config);
                                 // Only another address closes the sockets: socket 7 stays open
                                 // apart from DHCP borrows of at most 2 s (A1.2, A1.11; 0041).
@@ -1195,24 +1223,19 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                                     return;
                                 }
                             }
-                            g7250_radio::mgmt::Effect::Restart(_) | g7250_radio::mgmt::Effect::FactoryReset => {
+                            Later::Reset(reason) => {
                                 // Commanded reset (A1.9): unkeyed and disarmed (above, before the
                                 // reply), RF gone (never keyed in this build), reply sent, relays to
                                 // the A3.6 state, then the reset. A factory reset writes the items of
                                 // Table A1-4 only now, between steps 4 and 5 (A1.6a).
-                                let reason = match e {
-                                    g7250_radio::mgmt::Effect::Restart(r) => r,
-                                    _ => g7250_radio::mgmt::Reason::FactoryReset,
-                                };
                                 Timer::after_millis(20).await; // let the reply leave the CH394
                                 crate::safe_reset(mgmt, reason);
                             }
-                            g7250_radio::mgmt::Effect::UpdateStarted => {
+                            Later::UpdateStarted => {
                                 // A1.8: the session ends, streams stop, arms get MAINTENANCE,
                                 // until a restart.
                                 p2.enter_update(Instant::now().as_millis());
                             }
-                            _ => {}
                         }
                     }
                     step(&mut steps, 8, t_mgmt);
