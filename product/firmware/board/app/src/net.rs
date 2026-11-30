@@ -142,9 +142,10 @@ fn read_hp(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u
     any
 }
 
-/// The most datagrams read from the High Priority and the DUC I&Q socket in one pass: what their
-/// 4 KiB holds (two 1452-byte packets), so that each pass empties them (T-B5-20).
-const HP_DUC_PER_PASS: usize = 2;
+/// The most datagrams read from the High Priority socket per check: what its 4 KiB holds (two
+/// 1452-byte packets), so that each check empties it (T-B5-20; session::HP_DUC_PER_PASS).
+const HP_DUC_PER_PASS: usize = g7250_radio::session::HP_DUC_PER_PASS;
+const _: () = assert!(g7250_radio::session::RX_BUF == 1444);
 /// Socket receive and transmit buffers, KiB, sockets 0-7 = ports 1024, 1025, 1026, 1027, 1029,
 /// 1035, 7250, 7251 (from 0004 "CH394Q buffer split", B2.3; the normative split goes to part B).
 /// - 1027 (High Priority) receives 4 KiB: two packets back to back (a stop and a new run,
@@ -956,25 +957,20 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
             Ok(None) => {
                 // P2 sockets: DDC-specific, DUC-specific, High Priority, DUC I&Q, registers.
                 let mut handled = false;
-                // Datagrams read per socket and pass. The High Priority and DUC I&Q sockets hold
-                // only two packets each (Table B2-2; 0053): they are emptied (up to the most that
-                // fits) on every pass, so a burst is read within the time two packets take to
-                // arrive (T-B5-20); the others take one per pass.
-                // The High Priority socket is checked again after each other socket, so that at
-                // most one other datagram (up to 1444 bytes, about 0.75 ms over SPI) is read
-                // between two High Priority reads (0054: packets 1 ms apart without loss).
-                const HP: (u8, Option<g7250_radio::session::CnC>, usize) = (crate::p2::S1027, Some(g7250_radio::session::CnC::HighPriority), HP_DUC_PER_PASS);
-                for (sock, kind, per_pass) in [
-                    HP,
-                    (crate::p2::S1025, Some(g7250_radio::session::CnC::DdcSpecific), 1),
-                    HP,
-                    (crate::p2::S1026, Some(g7250_radio::session::CnC::DucSpecific), 1),
-                    HP,
-                    (crate::p2::S1029, None, HP_DUC_PER_PASS),
-                    HP,
-                    (crate::p2::S7250, None, 1),
-                    HP,
-                ] {
+                // The pass of session::P2_PASS: 1027 checked before and after every other entry,
+                // every other entry one datagram, so at most one datagram (up to 1444 bytes, about
+                // 0.75 ms over SPI) is read between two checks of 1027 (B2.3 "High Priority
+                // bursts"; 0054). The High Priority and DUC I&Q sockets are still emptied every
+                // pass (two datagrams each, T-B5-20): DUC I&Q has two entries.
+                for (s, per_pass) in g7250_radio::session::P2_PASS {
+                    use g7250_radio::session::{CnC, P2Socket};
+                    let (sock, kind) = match s {
+                        P2Socket::HighPriority => (crate::p2::S1027, Some(CnC::HighPriority)),
+                        P2Socket::DdcSpecific => (crate::p2::S1025, Some(CnC::DdcSpecific)),
+                        P2Socket::DucSpecific => (crate::p2::S1026, Some(CnC::DucSpecific)),
+                        P2Socket::DucIq => (crate::p2::S1029, None),
+                        P2Socket::Registers => (crate::p2::S7250, None),
+                    };
                     if sock == crate::p2::S1027 {
                         p2.hp_gap.check(Instant::now().as_micros(), p2.session.running());
                     }
@@ -1120,6 +1116,10 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     continue;
                 }
                 if let Ok(Some(d)) = chip.udp_recv(SOCK_MGMT, &mut mrx) {
+                    // 1027 between the request's receipt and its handling, and again before the
+                    // reply (B2.3 "High Priority bursts"; 0054): a management request is never one
+                    // stretch without a read.
+                    read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
                     let now = Instant::now().as_millis();
                     let t_mgmt = Instant::now();
                     let mut ident = mgmt.identify;
@@ -1211,6 +1211,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     flash_failures(server);
                     p2.sync_faults(&mut chip, Instant::now().as_millis());
                     if let Some(n) = reply {
+                        read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
                         let _ = chip.udp_send(SOCK_MGMT, d.src_ip, d.src_port, &mtx[..n]);
                         // The repeat window counts from the reply, after the flash work (0069).
                         server.reply_sent((d.src_ip, d.src_port), Instant::now().as_millis());

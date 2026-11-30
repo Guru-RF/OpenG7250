@@ -202,6 +202,61 @@ pub fn hp_reaches_session(order: &g7250_safety::hp_order::HpOrder, p: &[u8]) -> 
     }
 }
 
+/// The P2 receive sockets the net loop reads in its pass, besides 1024 (B2.4a).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum P2Socket {
+    /// 1027.
+    HighPriority,
+    /// 1025.
+    DdcSpecific,
+    /// 1026.
+    DucSpecific,
+    /// 1029, DUC I&Q.
+    DucIq,
+    /// 7250.
+    Registers,
+}
+
+/// The receive buffer the net loop reads a datagram into: a whole [P2] datagram.
+pub const RX_BUF: usize = 1444;
+
+impl P2Socket {
+    /// The most bytes one datagram of this socket costs over SPI: what the net loop reads of it.
+    /// High Priority and DDC-specific: only the bytes the firmware parses (0054). The others: up
+    /// to the whole receive buffer, whatever the host sent.
+    pub const fn spi_bytes(self) -> usize {
+        match self {
+            P2Socket::HighPriority => HP_BYTES_USED,
+            P2Socket::DdcSpecific => DDC_BYTES_USED,
+            P2Socket::DucSpecific | P2Socket::DucIq | P2Socket::Registers => RX_BUF,
+        }
+    }
+}
+
+/// High Priority datagrams read per check of 1027, and DUC I&Q datagrams per pass: what each
+/// 4 KB socket holds (two datagrams, Table B2-2; 0053), so that a burst is read within the time
+/// two packets take to arrive (T-B5-20).
+pub const HP_DUC_PER_PASS: usize = 2;
+
+/// One pass of the net loop over the P2 sockets, after 1024: (socket, datagrams at most). Port
+/// 1027 is checked before and after every other entry, and every other entry takes one datagram,
+/// so at most one datagram (≤ 1444 bytes, about 0.75 ms over SPI) is read between two checks of
+/// 1027 (B2.3 "High Priority bursts": 1027 read at least every 2 ms; 0054). DUC I&Q has two
+/// entries, so the pass still empties its socket (T-B5-20).
+pub const P2_PASS: [(P2Socket, usize); 11] = [
+    (P2Socket::HighPriority, HP_DUC_PER_PASS),
+    (P2Socket::DdcSpecific, 1),
+    (P2Socket::HighPriority, HP_DUC_PER_PASS),
+    (P2Socket::DucSpecific, 1),
+    (P2Socket::HighPriority, HP_DUC_PER_PASS),
+    (P2Socket::DucIq, 1),
+    (P2Socket::HighPriority, HP_DUC_PER_PASS),
+    (P2Socket::DucIq, 1),
+    (P2Socket::HighPriority, HP_DUC_PER_PASS),
+    (P2Socket::Registers, 1),
+    (P2Socket::HighPriority, HP_DUC_PER_PASS),
+];
+
 /// The longest stretch the net loop spends between two checks of port 1027 while a session
 /// runs, in µs (`GET_STATS` `hp_gap_max_us`). B2.3 "High Priority bursts" (0054): with two
 /// datagrams in the socket buffer, port 1027 must be read at least every 2 ms. A sleep that INT#
@@ -611,6 +666,32 @@ mod tests {
         let mut dc = d.clone();
         dc[DDC_BYTES_USED..].fill(0);
         assert_eq!(Ddc::parse(&d), Ddc::parse(&dc));
+    }
+
+    #[test]
+    fn the_p2_pass_reads_at_most_one_datagram_between_two_checks_of_1027() {
+        // 0054: between two checks of 1027 at most one datagram, whatever its socket.
+        let mut since = 0;
+        for (s, n) in P2_PASS {
+            if s == P2Socket::HighPriority {
+                assert_eq!(n, HP_DUC_PER_PASS, "each check empties the socket");
+                since = 0;
+            } else {
+                since += n * s.spi_bytes();
+                assert!(since <= RX_BUF, "{since} bytes between two checks of 1027 at {s:?}");
+            }
+        }
+        assert_eq!((P2_PASS[0].0, P2_PASS[P2_PASS.len() - 1].0), (P2Socket::HighPriority, P2Socket::HighPriority), "1027 first and last");
+        // Every other socket once per pass at least; DUC I&Q twice (T-B5-20).
+        let count = |s: P2Socket| P2_PASS.iter().filter(|e| e.0 == s).map(|e| e.1).sum::<usize>();
+        assert_eq!(count(P2Socket::DucIq), HP_DUC_PER_PASS);
+        for s in [P2Socket::DdcSpecific, P2Socket::DucSpecific, P2Socket::Registers] {
+            assert_eq!(count(s), 1, "{s:?}");
+        }
+        // One full datagram is the worst between two checks: about 0.72 ms at 16 MHz SPI, under
+        // the 2 ms with the two High Priority reads (2 x 346 bytes) around it.
+        let worst_us = (RX_BUF + 2 * HP_BYTES_USED) * 8 * 1_000_000 / 16_000_000;
+        assert!(worst_us < 2_000, "{worst_us}");
     }
 
     #[test]
