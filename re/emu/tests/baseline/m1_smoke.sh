@@ -84,6 +84,8 @@ echo "[2x] the flag fixed_ports (v1.12): in the endpoint where hosts[0] lists 10
 python3 tests/baseline/fixed_ports_flag_check.py >/dev/null 2>&1 && ok fixed_ports_flag || bad fixed_ports_flag
 echo "[2y] lane/full_gated.sh exits 1 when its run wrote no result.json (no emulator)"
 python3 tests/baseline/full_gated_check.py >/dev/null 2>&1 && ok full_gated || bad full_gated
+echo "[2z] supply.sim (v1.12): every power-on after it starts the PWR model in mismatch or timeout until null (no product image)"
+python3 tests/baseline/supply_sim_check.py >/dev/null 2>&1 && ok supply_sim || bad supply_sim
 
 if [ ! -x "$RN" ] && [ ! -f "$RN" ]; then
   echo "[3-4] SKIP (pinned Renode not found at tools/renode-1.17.0)"

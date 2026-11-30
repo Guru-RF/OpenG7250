@@ -310,6 +310,12 @@ or `power.cut` starts a new emulator):
 - `fpga.rx {tone_hz, level}` -> `{}`: the RX tone that command 0x04 reads, a complex tone of `tone_hz` at `level`
   (0 to 1 of full scale), from the next sample on; `{clear: true}` brings back the platform's tone (1000 Hz, 0.01).
   It outlives a power cycle (the signal at the antenna is outside the radio). Offered with the clear option.
+- `supply.sim {result: "mismatch"|"timeout"|null}` -> `{}` (format v1.12, agreed with tb): from the next power-on
+  (a power.cycle, or the start after a power.cut) and every one after it until `null`, the PWR model starts in that
+  state: "mismatch" locks another valid supply configuration than the one the image writes first (CR3 reads back
+  other supply bits, ACTVOSRDY set); "timeout" lets the write take but never sets ACTVOSRDY, VOSRDY or SMPSEXTRDY.
+  Each test's result carries `emulator.supply_at_power_on` (the boot and the state of each such power-on). Another
+  result, no result, or another argument: ok false.
 - `time.advance {us}` -> `{t_us}`: Renode's advance-immediately mode (idle time
   skipped to the next timer event) until emulated now + us. The gain depends on
   how much the image idles: fw-d01f507 with no traffic, 2.7 times real time.

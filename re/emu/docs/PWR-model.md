@@ -25,6 +25,10 @@ his/10 ("SMPS supplies the LDO", MEDIUM).
   next power-on, as the MCU would not reach a valid core voltage.
 - ACTVOS follows D3CR.VOS; D3CR.VOSRDY is set while ACTVOSRDY is.
 - CR1 (reset 0xF000C000), CR2, CPUCR, WKUPCR, WKUPEPR are stored.
+- `SetSupplySim(result)` (the bench's `supply.sim`, 2026-11-30), set in the monitor before the core runs at
+  a power-on: "mismatch" makes the first supply write lock another valid configuration (the reset value, or
+  SMPSLEVEL 01 when the image wrote the reset value), so CR3 reads back other supply bits than written;
+  "timeout" lets the write take but ACTVOSRDY, VOSRDY and SMPSEXTRDY never come; "" or none: as above.
 
 ## Stock image (regression)
 

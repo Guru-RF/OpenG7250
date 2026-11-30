@@ -899,7 +899,9 @@ class FixtureServer:
                "sensor.raw",
                # the FPGA model at the bench (2026-11-30, names and shapes proposed to tb, not yet agreed): the last
                # 0x01 configuration frame, and the RX tone that 0x04 reads
-               "fpga.frame", "fpga.rx"] + (
+               "fpga.frame", "fpga.rx",
+               # format v1.12 (agreed with tb): the boot stage's supply check, from the next power-on
+               "supply.sim"] + (
                # log.corrupt: only where the runner knows the ring (G7250_LOG_RING, not in the endpoint)
                ["log.corrupt"] if os.environ.get("G7250_LOG_RING") else [])
 
@@ -954,6 +956,8 @@ class FixtureServer:
         self.corrupt = {}                     # slot -> (address, xor)
         self.silent_left = 0                  # ch394.silent boots still to come at a power cycle
         self.macraw_fail = False              # macraw.fail on: kept across power cycles, gone with the test's emulator
+        self.supply_sim = None                # supply.sim: "mismatch" or "timeout" from the next power-on, until null
+        self.supply_boots = []                # (t_wall, boot, result) of each power-on that started with it
         self.ctrl_state = "absent"
         self.trace_pins = []
         self.stop = False
@@ -1232,6 +1236,9 @@ class FixtureServer:
                 out.append("sysbus.flashtiming CutAfterWords %d" % a["after_flash_words"])
             rec["armed_boot"] = self.boot_no + 1
             self.cut_rec = rec
+        if self.supply_sim:                   # every power-on (power.cycle, the start after power.cut) until null
+            out.append('sysbus.pwr SetSupplySim "%s"' % self.supply_sim)
+            self.supply_boots.append((time.time(), self.boot_no + 1, self.supply_sim))
         if self.macraw_fail:
             out.append("sysbus.spi6.ch394 MacrawFail true")
         if self.silent_left > 0:
@@ -1423,6 +1430,12 @@ class FixtureServer:
             r = agent.ask("adcraw %d %d" % (SENSOR_RAW_INPUTS[sig], val))
             if not r or not r.startswith("ok "):
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+            return {"ok": True, "value": {}}
+        if op == "supply.sim":
+            res = args.get("result", "missing")
+            if set(args) != {"result"} or res not in ("mismatch", "timeout", None):
+                return {"ok": False, "error": 'result must be "mismatch", "timeout" or null, and alone'}
+            self.supply_sim = res
             return {"ok": True, "value": {}}
         if op == "fpga.frame":
             if not agent:

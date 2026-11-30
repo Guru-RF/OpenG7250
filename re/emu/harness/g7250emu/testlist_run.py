@@ -29,7 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import benchnet  # noqa: E402
 
-FORMAT_MINOR = 10
+FORMAT_MINOR = 12   # v1.12 (2026-11-30): fpga.frame, fpga.rx, supply.sim, the flag fixed_ports
 # in every result and run report; also in the entry of the tests that read a word with a double error
 CH394_ARP_NOTE = ("not modelled: the CH394's own ARP in UDP mode (gate review 11 F3): the model's SEND delivers at once, "
                   "with no ARP request on the link, Sn_DMAC not filled, no Sn_INT TIMEOUT; SEND_MAC is sent as SEND and FARP "
@@ -624,6 +624,9 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
             e.setdefault("emulator", {})["flash_ecc"] = {"calls": len(ecc), "not_in_force": no}
             if no:
                 e["reason"] = "flash.ecc not in force when answered: %s%s" % (", ".join(no), "; " + e["reason"] if e.get("reason") else "")
+        sup = [{"boot": b, "result": r} for t, b, r in bt.fixtures.supply_boots if t >= test_t0]
+        if sup:   # supply.sim: the power-on state in force at each boot of this test
+            e.setdefault("emulator", {})["supply_at_power_on"] = sup
         if bt.fixtures.freeze_us:
             e.setdefault("emulator", {})["cut_copy_host_us"] = {"cuts": len(bt.fixtures.freeze_us), "max": max(bt.fixtures.freeze_us)}
         sp = dict(bt.fixtures.ecc_spans)

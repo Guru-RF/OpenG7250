@@ -18,6 +18,11 @@
 //   - CSR1.ACTVOS follows D3CR.VOS; D3CR.VOSRDY is set while ACTVOSRDY is
 //   - CR3.USB33RDY follows USB33DEN; CR3.SMPSEXTRDY is set while SMPSEXTHP is
 //     set in a valid configuration (the SMPS external supply is ready)
+//   - SetSupplySim (the bench's supply.sim, 2026-11-30, set before the core runs at a power-on):
+//     "mismatch": the first supply write is not the one that takes: another valid configuration
+//     is locked (the reset value, or SMPSLEVEL 01 when the image wrote the reset value), so CR3
+//     reads back other supply bits than written; "timeout": the write takes, but ACTVOSRDY,
+//     VOSRDY and SMPSEXTRDY never come; "" or none: as above
 // Not modelled: voltage levels and timing, PVD/AVD thresholds, low-power modes
 // (Stop/Standby), wake-up pins, the backup domain regulator.
 using Antmicro.Renode.Core;
@@ -36,6 +41,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         private readonly object sync = new object();
         private uint cr1, cr2, cr3, cpucr, d3cr, wkupcr, wkupepr;
         private bool supplyLocked, supplyValid = true;
+        private string supplySim = "";
 
         // power-on: the supply configuration is unlocked and at its reset value.
         // A test can start from another power-on state (powerOnCr3, powerOnLocked),
@@ -51,6 +57,16 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         public long Size { get { return 0x400; } }
         public bool SupplyLocked { get { return supplyLocked; } }
         public bool SupplyValid { get { return supplyValid; } }
+        public string SupplySim { get { return supplySim; } }
+
+        // the power-on state the bench chose (supply.sim): "mismatch", "timeout", or "" (none)
+        public void SetSupplySim(string result)
+        {
+            lock(sync) supplySim = result == "mismatch" || result == "timeout" ? result : "";
+            if(supplySim != "") this.Log(LogLevel.Info, "PWR: supply.sim {0} from this power-on", supplySim);
+        }
+
+        private bool Ready { get { return supplyValid && supplySim != "timeout"; } }
 
         // a system reset (watchdog, software): the supply configuration and its
         // lock survive; only a power-on (a new emulator boot) clears them
@@ -81,7 +97,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                     case 0x04:
                     {
                         uint v = 0;
-                        if(supplyValid) v |= ACTVOSRDY;
+                        if(Ready) v |= ACTVOSRDY;
                         v |= ((d3cr >> 14) & 3u) << 14;    // ACTVOS = VOS
                         return v;
                     }
@@ -90,11 +106,11 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                     {
                         uint v = cr3 | ((cr3 & USB33DEN) != 0 ? USB33RDY : 0u);
                         // SMPSEXTRDY: the SMPS external supply is ready (SMPSEXTHP in a valid configuration)
-                        if(supplyValid && (cr3 & (1u << 3)) != 0) v |= SMPSEXTRDY;
+                        if(Ready && (cr3 & (1u << 3)) != 0) v |= SMPSEXTRDY;
                         return v;
                     }
                     case 0x10: return cpucr;
-                    case 0x18: return d3cr | (supplyValid ? VOSRDY : 0u);
+                    case 0x18: return d3cr | (Ready ? VOSRDY : 0u);
                     case 0x20: return wkupcr;
                     case 0x24: return 0;
                     case 0x28: return wkupepr;
@@ -117,6 +133,12 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                         if(!supplyLocked)
                         {
                             supply = value & SupplyMask;
+                            if(supplySim == "mismatch")
+                            {
+                                uint other = supply == CR3Reset ? (CR3Reset | 0x10u) : CR3Reset;
+                                this.Log(LogLevel.Info, "PWR: supply.sim mismatch: 0x{0:X2} written, 0x{1:X2} in force", supply, other);
+                                supply = other;
+                            }
                             supplyLocked = true;
                             supplyValid = Valid(supply);
                             if(!supplyValid)
