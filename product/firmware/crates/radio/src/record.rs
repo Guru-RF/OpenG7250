@@ -167,6 +167,25 @@ mod tests {
     }
 
     #[test]
+    fn no_audio_microphone_or_time_stamps_in_any_record() {
+        // T-B6-23, B6.11: `streams` bit 3 stays 0, so no microphone packets; bits 2 (DDC
+        // audio, 0017) and 5 (time stamps, 0004 point 1) too; whatever the other inputs.
+        for b in 0..32u8 {
+            let p = Params {
+                fw_version: 0,
+                tx_implemented: b & 1 != 0,
+                tx_calibrated: b & 2 != 0,
+                rate_384: b & 4 != 0,
+                rx_rates: if b & 8 != 0 { Some(0x0F) } else { None },
+            };
+            let mut r = build(&p);
+            apply_wb(&mut r, b & 16 != 0);
+            apply_rx(&mut r, p.rate_384, p.rx_rates);
+            assert_eq!(r[0x0C] & 0b10_1100, 0, "{b}");
+        }
+    }
+
+    #[test]
     fn tx_bits() {
         let r = rec();
         assert_eq!(r[0x20], 0b0_1101); // present, arm required, mode class required; not implemented, not calibrated

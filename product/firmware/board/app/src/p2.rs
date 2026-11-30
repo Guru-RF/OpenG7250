@@ -67,8 +67,6 @@ pub struct P2 {
     ddc0: g7250_radio::ddc::Ddc0,
     /// A DDC0 packet or samples were lost since the last status packet (B11.7: byte 30 bit 0).
     rx_overrun: bool,
-    /// `rx::RING.dropped()` when last looked at.
-    ring_dropped_seen: u32,
     seq_status: u32,
     /// Port 7250 sequence numbers per destination (B2.7; 0051): the session's counter for the
     /// owner's register destination, and one for every answer to a non-owner (NOT_OWNER and
@@ -172,8 +170,8 @@ const LINK_PORT_NOT_HONOURED: u32 = 1 << 17;
 
 impl P2 {
     pub fn new(tx: TxCore, mut regs: RegMap) -> Self {
-        // Before any session: DDC0 9 (run bit clear), DUC0 14 (TX not calibrated), Table B8-3.
-        regs.stream_status = g7250_radio::stream::register(9, g7250_radio::stream::duc0(false, false, true, tx.calibrated()), 9);
+        // Before any session: DDC0, DUC0, microphone and wideband 9 (run bit clear), Table B8-3.
+        regs.stream_status = g7250_radio::stream::register(9, g7250_radio::stream::duc0(false, false, true, tx.calibrated()), 9, 9);
         P2 {
             session: Session::new(),
             regs,
@@ -182,7 +180,6 @@ impl P2 {
             key: KeyPath::new(),
             ddc0: g7250_radio::ddc::Ddc0::new(),
             rx_overrun: false,
-            ring_dropped_seen: 0,
             seq_status: 0,
             seq7250: regmap::Port7250Seq::default(),
             last_unasked: None,
@@ -388,11 +385,10 @@ impl P2 {
 
     fn events_inner(&mut self, chip: &mut Chip, ev: &[Event], now: u64) {
         for e in ev {
+            // DDC0: the partial packet at every end, the 1035 counter as B2.7 says.
+            self.ddc0.session_event(e);
             match *e {
                 Event::Ended { owner, reason } => {
-                    // DDC0 stops with the session (B5.4, B5.6, B5.8): the partial packet is
-                    // dropped here; the next tick turns the reader off and clears the ring.
-                    self.ddc0.step(None, true);
                     let r = match reason {
                         EndReason::Stop => DropReason::RunCleared,
                         EndReason::Watchdog => DropReason::Watchdog,
@@ -434,7 +430,6 @@ impl P2 {
                     if matches!(reason, EndReason::Stop | EndReason::Takeover) {
                         self.seq_status = 0;
                         self.seq7250.session_reset();
-                        self.ddc0.reset_seq();
                     }
                     // A takeover is logged once with its new owner, at most once per second per
                     // pair (A2.4).
@@ -455,7 +450,6 @@ impl P2 {
                     if !same_host {
                         self.seq_status = 0;
                         self.seq7250.session_reset();
-                        self.ddc0.reset_seq();
                     }
                     self.regs.watchdog_written = self.session.general.map(|g| g.timer);
                     self.next_status_ms = now;
@@ -577,7 +571,8 @@ impl P2 {
         };
         let duc = stream::duc0(self.update_in_progress, self.session.running(), self.link_ok, self.tx.calibrated());
         let wb = stream::WbInputs { link_ok: self.link_ok, running: self.session.running(), update: self.update_in_progress, general: self.session.general, offered: WB_OFFERED };
-        stream::register(stream::ddc0(&i), duc, stream::wideband(&wb))
+        let mic = stream::microphone(self.update_in_progress, self.session.running(), self.link_ok);
+        stream::register(stream::ddc0(&i), duc, mic, stream::wideband(&wb))
     }
 
     /// Recompute `STREAM_STATUS` and push it to the owner on change (B8.2; Table B8-3).
@@ -823,54 +818,19 @@ impl P2 {
     /// ring go out in packets to the owner from port 1035 (B6.1); a packet the CH394 does not
     /// take, or samples the full ring dropped, set High Priority status byte 30 bit [0] (B11.7).
     fn ddc0_pass(&mut self, chip: &mut Chip) {
-        use g7250_radio::ddc::{Setup, Step};
         let Some(permit) = g7250_safety::fpga_gate::permit() else { return };
         let Some(cal) = self.rx_cal else { return };
-        let running = self.stream_status() as u8 == g7250_radio::stream::RUNNING;
-        let want = match (running, self.session.ddc, self.session.ddc0_word) {
-            (true, Some(d), Some(word)) => Some(Setup { ksps: d.rate_ksps, word }),
-            _ => None,
-        };
+        let want = g7250_radio::ddc::want(self.stream_status() as u8, self.session.ddc, self.session.ddc0_word);
         let rf_safe = self.tx.state() != g7250_safety::tx::ArmState::Armed && self.tx.keyed().is_none() && self.key.keyed().is_none();
-        match self.ddc0.step(want, rf_safe) {
-            Step::WriteFrame(w) => {
-                let Some(f) = g7250_safety::rx_frame::config_frame(&permit, &cal, w.ksps, w.word) else { return };
-                let bus = crate::fpga::Bus::open(&permit);
-                crate::rx::stop(&bus);
-                // SAFETY: the tick is the ring's only consumer.
-                unsafe { crate::rx::RING.clear() };
-                if bus.command(g7250_safety::fpga_gate::Command::Config).is_ok() {
-                    bus.write(&f);
-                    self.ddc0.frame_written(w);
-                    if let Some(i) = cal.rate_index(w.ksps) {
-                        crate::rx::start(&bus, g7250_radio::ddc::samples_per_drdy(i));
-                    }
-                }
-            }
-            Step::Idle => {
-                if crate::rx::on() {
-                    crate::rx::stop(&crate::fpga::Bus::attach(&permit));
-                }
-                // SAFETY: as above.
-                unsafe { crate::rx::RING.clear() };
-            }
-            Step::Stream => {
-                let Some(owner) = self.session.owner() else { return };
-                let mut lost = false;
-                let d = &mut self.ddc0;
-                // SAFETY: as above.
-                unsafe {
-                    crate::rx::RING.take(usize::MAX, |s| {
-                        d.samples(&cal, s, |p| lost |= chip.udp_send(S1035, owner.0, owner.1, p).is_err());
-                    })
-                };
-                let dropped = crate::rx::RING.dropped();
-                if lost || dropped != self.ring_dropped_seen {
-                    self.ring_dropped_seen = dropped;
-                    self.rx_overrun = true;
-                }
-            }
-        }
+        let owner = self.session.owner();
+        let mut board = crate::rx::Board { permit: &permit, cal: &cal };
+        // SAFETY: the tick is the ring's only consumer.
+        let lost = unsafe {
+            self.ddc0.pass(&mut board, &crate::rx::RING, &cal, want, rf_safe, |p| {
+                owner.is_some_and(|o| chip.udp_send(S1035, o.0, o.1, p).is_ok())
+            })
+        };
+        self.rx_overrun |= lost;
     }
 
     /// Unkey and drop the arm with `MAINTENANCE` (Table A3-1 event 11) before flash work or a
