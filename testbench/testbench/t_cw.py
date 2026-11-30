@@ -332,8 +332,8 @@ def t_b10_44(ctx):
 
 @test("T-A3-51", whole=True)
 def t_a3_51(ctx):
-    """Table B10-1 bytes 11-12 (0022 §83 item 1): the clamp logged and counted; it needs no arm. The
-    hang delay itself does not run here, so this never gives a pass."""
+    """Table B10-1 bytes 11-12 (0022 §83 item 1): the clamp logged and counted (it needs no arm); then the hang
+    delay in force (2000 ms) and its end by the keyed timeout (hang_in_force)."""
     with Host(ctx.net) as h, Mgmt(ctx.net) as c:
         h.start()
         try:
@@ -358,8 +358,63 @@ def t_a3_51(ctx):
             ctx.eq("hang delay 2000: neither counted nor logged as clamped", (rise, [t for t in texts if "CW hang delay" in t]), (0, []))
         finally:
             h.stop()
-    ctx.part("'the hang delay in force is 2000 ms' and its end by the keyed timeout not run: not built (needs a key-down; the "
-             "reference model has no hang delay)")
+    hang_in_force(ctx)
+
+
+def hang_in_force(ctx):
+    """T-A3-51's second half: with 5000 ms written the hang delay in force is 2000 ms; with the High Priority packets
+    stopping inside it, it ends between KEYED_TIMEOUT and KEYED_TIMEOUT + 10 ms after the last packet, unkey reason 2,
+    then SEND released and the T/R relay back. Judged on the radio's clock from key.log and rf.log (model)."""
+    if "rf.log" not in ctx.endpoint.get("fixtures", []) or "key.log" not in ctx.endpoint.get("fixtures", []):
+        ctx.part("the hang delay in force and its end by the keyed timeout: needs key.log and rf.log (the end of the "
+                 "transmission, SEND and the T/R relay)")
+        return
+    with Host(ctx.net) as h:
+        cw = Cw(ctx, h)
+        try:
+            cw.setup(IAMBIC, 20)
+        except Blocked as e:
+            ctx.part(f"the hang delay in force and its end by the keyed timeout: needs TX ({e})")
+            return
+        try:
+            h.send(PORT_DUC, duc_specific(cw=IAMBIC | BREAK_IN, speed=20, weight=50, hang=5000))
+            cw.idle(0.05)
+            # keepalives go on: the transmission ends with the hang delay in force, 2000 ms after the last mark
+            log = cw.play([(0, DOT), (20, 0)], 2500)
+            off = [e["t_us"] for e in (log.rf or []) if e["kind"] == "rf" and e["value"] == 0]
+            end = [e["t_us"] for e in (log.rf or []) if e["kind"] == "key" and e["value"] == 0]
+            if ctx.check("the dot ended and the transmission ended", bool(off) and bool(end), f"{log.rf}"):
+                d = (end[0] - off[0]) / 1000
+                ctx.check("with 5000 written the hang delay in force is 2000 ms (end 2000-2010 ms after the mark)",
+                          2000 <= d <= 2010, f"{d:.1f} ms")
+            cw.idle(0.1)
+            # the packets stop inside the hang delay: the keyed timeout ends it (B10.5)
+            ctx.fixture("key.log", action="start")
+            ctx.fixture("rf.log", action="start")
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 0.02:
+                h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, cwx=CWX | DOT))
+                time.sleep(0.005)
+            h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX))  # released; the last packet
+            time.sleep(0.9)
+            rep = read_all(ctx)
+            ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
+            last = max(e["t_us"] for e in rep["hp"]) if rep["hp"] else None
+            end = [e["t_us"] for e in ev if e["kind"] == "key" and e["value"] == 0]
+            if ctx.check("the packets stopped: the transmission ended", last is not None and bool(end), f"{ev}"):
+                kt = 500  # KEYED_TIMEOUT after a session start (B10.5, Table B8-2)
+                d = (end[0] - last) / 1000
+                ctx.check(f"it ends {kt}-{kt + 10} ms after the last packet (the keyed timeout)", kt <= d <= kt + 10,
+                          f"{d:.1f} ms")
+                after = lambda kind, v: [e["t_us"] for e in ev if e["kind"] == kind and e["value"] == v and e["t_us"] >= end[0]]
+                s0, t0_ = after("send", 0), after("tr", 0)
+                ctx.check("then SEND released (after RF gone) and the T/R relay back, in that order",
+                          bool(s0) and bool(t0_) and s0[0] <= t0_[0], f"send {s0[:1]}, tr {t0_[:1]}")
+            from .t_atu import tx_state
+            ts = tx_state(h)  # the session lasts (watchdog 1 s): read on the owner's host
+            ctx.eq("TX_STATE: unkey reason 2 (keyed timeout)", None if ts is None else (ts >> 16) & 0xFF, 2)
+        finally:
+            h.stop()
 
 
 def one_dot_then(ctx, cw: Cw, label: str, press_ms: int, release_ms: int):

@@ -1,5 +1,5 @@
 """M3 safety tests of A3.1a (the key conditions, an edge needed after a blocked request) that the catalogue puts on
-the radio: T-A3-08, T-A3-16 (T-A3-48 follows with the hang delay in the model). Checked first on the reference model with TX unlocked. The inhibit comes from
+the radio: T-A3-08, T-A3-16, T-A3-48. Checked first on the reference model with TX unlocked. The inhibit comes from
 a limit (PA temperature above T3, the supply voltage; Table A3-2), so it needs sensor.set: a part until then.
 
 GPL-3.0-or-later, (c) 2026 ON8ST.
@@ -126,3 +126,39 @@ def t_a3_16(ctx: Ctx):
             sensors(ctx, **NORMAL)
     else:
         ctx.part("while inhibited: the inhibit comes from a limit (Table A3-2) and needs sensor.set")
+
+
+@test("T-A3-48", whole=True)
+def t_a3_48(ctx: Ctx):
+    """CW break-in, hang delay 200 ms, CWX: an element under a condition of A3.1a does not key, and keys again only
+    after a new paddle closure; ATU_TUNE = 1 during the hang delay gets KEYED (A3.1a, A3.4d, A3.9b)."""
+    for label, block, clear in conditions(cw=True):
+        blocked_then_edge(ctx, f"CWX, {label}", block, clear, cw=True)
+    if "sensor.set" in ctx.endpoint.get("fixtures", []):
+        from .t_m3_faults import NORMAL, sensors, wait_radio
+
+        def over(o):
+            sensors(ctx, supply_mv=20_000)
+            o.idle(0.05)
+
+        def back(o):
+            sensors(ctx, supply_mv=NORMAL["supply_mv"])
+            wait_radio(o, 2.3)
+        try:
+            blocked_then_edge(ctx, "CWX, inhibited (supply over-voltage)", over, back, cw=True)
+        finally:
+            sensors(ctx, **NORMAL)
+    else:
+        ctx.part("while inhibited: needs sensor.set (a limit inhibit, Table A3-2)")
+    with Host(ctx.net) as h:
+        o = Owner(ctx, h)
+        o.setup(CLASS_CW, cw_opts=BREAK_IN)
+        h.send(PORT_DUC, duc_specific(cw=BREAK_IN, speed=20, weight=50, hang=HANG_MS))
+        o.set(cwx=CWX | DOT)
+        o.idle(0.06)
+        o.set(cwx=0)
+        o.idle(0.03)  # inside the element or the 200 ms hang delay after it: keyed (A3.4d)
+        ans = o.write([(ATU_TUNE, 1)])
+        ctx.check("ATU_TUNE = 1 during the hang delay: KEYED (A3.9b item 1)", rejected(ans, "KEYED"), f"{ans}")
+        h.stop()
+    ctx.notes.append("KEY and the hardware keyer: KEY is no requester in v1.0 (0030); CWX only")
