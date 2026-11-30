@@ -854,3 +854,72 @@ fn proposed_0108_a_stop_moves_no_relay_and_a_restart_on_the_same_frequency_none_
         assert!(b.events().iter().all(|e| !(e.0 >= t1 && e.1 == "relay")), "no relay at the restart");
     }
 }
+
+#[test]
+fn proposed_0099_ant_select_ant_state_and_keyed() {
+    let mut b = B::new(0);
+    b.r.cfg.underrun = false;
+    b.r.cfg.proposed_0099 = true;
+    b.w(&[(reg::ANT_SELECT, 2)]);
+    assert_eq!((b.r.read(reg::ANT_SELECT).unwrap(), b.r.read(reg::ANT_STATE).unwrap()), (2, 2));
+    b.ptt = true;
+    b.hp();
+    b.at(80 * MS);
+    assert!(b.r.tx.keyed);
+    b.w(&[(reg::ANT_SELECT, 1)]);
+    assert_eq!(b.r.read(reg::ANT_STATE).unwrap(), 2, "KEYED: not applied");
+    assert!(b.r.tx.keyed, "PTT keyed: a refusal, no unkey");
+}
+
+#[test]
+fn proposed_0100_atu_mode_sets_atu_state_and_is_keyed_while_keyed() {
+    let mut b = B::new(0);
+    b.r.cfg.underrun = false;
+    b.r.cfg.proposed_0100 = true;
+    b.w(&[(reg::ATU_MODE, 1)]);
+    assert_eq!(b.r.read(reg::ATU_STATE).unwrap(), 1);
+    b.w(&[(reg::ATU_MODE, 0)]);
+    assert_eq!(b.r.read(reg::ATU_STATE).unwrap(), 0);
+    b.ptt = true;
+    b.hp();
+    b.at(80 * MS);
+    b.w(&[(reg::ATU_MODE, 1)]);
+    assert_eq!(b.r.read(reg::ATU_MODE).unwrap(), 0, "KEYED: not applied");
+}
+
+#[test]
+fn proposed_0103_the_tuned_state_per_band_and_antenna_lost_at_a_restart() {
+    let mut b = B::new(0);
+    b.r.cfg.underrun = false;
+    b.r.cfg.proposed_0103 = true;
+    b.r.cfg.proposed_0100 = true;
+    b.w(&[(reg::TX_MODE_CLASS, 2)]);
+    b.w(&[(reg::ATU_TUNE, 1)]); // DUC0 14.2 MHz, antenna 1
+    b.at(500 * MS);
+    assert_eq!(b.r.read(reg::ATU_STATE).unwrap(), 3, "tuned");
+    let stored = *b.r.atu.memory.values().next().expect("stored");
+    // a key on 7.1 MHz, then back to 14.2 MHz: the 14 MHz state recalled at that key
+    b.at(2_100 * MS);
+    b.duc = 7.1e6;
+    b.hp();
+    b.ptt = true;
+    b.hp();
+    b.at(80 * MS);
+    b.ptt = false;
+    b.hp();
+    b.at(100 * MS);
+    b.duc = 14.2e6;
+    b.hp();
+    let edge = b.t + MS;
+    b.ptt = true;
+    b.hp();
+    b.at(80 * MS);
+    let rec: Vec<_> = b.events().into_iter().filter(|e| e.0 >= edge && e.1 == "atu_recall").collect();
+    assert!(b.r.tx.keyed && rec.iter().any(|e| e.2 == stored), "the 14 MHz state recalled: {rec:?}");
+    b.ptt = false;
+    b.hp();
+    b.at(100 * MS);
+    // a RESTART: in RAM only, the ATU bypassed on 14 MHz
+    b.r.reset("software", None);
+    assert!(b.r.atu.memory.is_empty() && b.r.atu.current == 0);
+}

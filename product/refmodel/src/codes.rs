@@ -60,6 +60,10 @@ pub mod reg {
     pub const ATU_TUNE: u16 = 0x0400;
     pub const ATU_STATE: u16 = 0x0401;
     pub const ANT_STATE: u16 = 0x0500;
+    /// 0100 (proposed): ATU in line (1) or bypass (0)
+    pub const ATU_MODE: u16 = 0x0402;
+    /// 0099 (proposed): the antenna connector to use
+    pub const ANT_SELECT: u16 = 0x0501;
     pub const PADDING: u16 = 0xFFFF;
 }
 

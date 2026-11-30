@@ -216,6 +216,10 @@ pub struct Config {
     /// 0090 (Table A3-2): "out of range" judged too (once tx bit 4 = 1, armed or not): the PA temperature outside
     /// PA_TEMP_RANGE_MC (simulated; HIS-11)
     pub proposed_0090: bool,
+    /// 0099: ANT_SELECT; 0100: ATU_MODE; 0103: the ATU's tuned states per band and antenna, in RAM (lost at a start)
+    pub proposed_0099: bool,
+    pub proposed_0100: bool,
+    pub proposed_0103: bool,
     /// The TX IQ underrun unkey of B10.5 (reason 3): on by default since the bench feeds DUC I&Q wherever it keys
     /// PTT (step 3 of the coordinator's plan, 30 Nov 2026); --underrun off turns it off.
     pub underrun: bool,
@@ -257,6 +261,9 @@ impl Default for Config {
             proposed_0084: false,
             proposed_0089: false,
             proposed_0090: false,
+            proposed_0099: false,
+            proposed_0100: false,
+            proposed_0103: false,
             underrun: true,
             relays_settle: false,
             t_rf_off_ms: 0,
@@ -579,6 +586,10 @@ pub struct Radio {
     /// 0107 (a): at a start, the PA temperature inhibit is set if the first reading is at or above T3 minus the
     /// hysteresis (Table A3-2, PA temperature, recovery)
     pub first_reading_due: bool,
+    /// 0099, 0100: the antenna (1-based) and ATU_MODE in force, RX-side settings of `rx_side_host` (A3.6, B5.4)
+    pub antenna: u8,
+    pub atu_mode: u8,
+    pub rx_side_host: Option<Host>,
     /// the High Priority packet being applied resynchronises the numbering: its 0->1 edge is ignored (B11.6a)
     pub hp_no_edge: bool,
 }
@@ -735,6 +746,9 @@ impl Radio {
             rx_att: None,
             rx_att_pending: None,
             first_reading_due: proposed_0107a,
+            antenna: 1,
+            atu_mode: 0,
+            rx_side_host: None,
             hp_no_edge: false,
             atu: Atu::default(),
             fw: Firmware { running: 1, slots: [None, None], trial: None, rolled_back: false, sim_net_down: false,
@@ -1186,7 +1200,10 @@ impl Radio {
             let tuned = reason == unkey::ATU_ENDED && self.atu.cycle.map_or(false, |c| c.2);
             if tuned {
                 // the result stored for the TX frequency (A3.9b item 7); the ATU is at it
-                let slot = self.duc_hz() / ATU_SLOT_HZ;
+                let slot = self.atu_key(self.duc_hz());
+                if self.cfg.proposed_0100 {
+                    self.atu_mode = 1; // a tuned cycle leaves the ATU in line (0100)
+                }
                 let id = self.atu.next_id;
                 self.atu.next_id += 1;
                 self.atu.memory.insert(slot, id);
@@ -1462,6 +1479,20 @@ impl Radio {
         })
     }
 
+    /// An owner's write of an RF-path relay (A3.9; 0099, 0100): KEYED while keyed, except in a gap between CW
+    /// elements, where it ends the hang delay (unkey reason 6) and then applies. None: it may apply now.
+    fn rf_path_write_keyed(&mut self, out: &mut Vec<Tx>) -> Option<u8> {
+        if !self.tx.keyed && self.rf.pending.is_none() {
+            return None;
+        }
+        if self.tx.keyed && self.tx.source == SRC_CWX && !self.hw.tx_levels {
+            self.logf("an RF-path write in a CW gap: the hang delay ends (A3.4d)");
+            self.unkey(unkey::RF_PATH, out);
+            return None;
+        }
+        Some(wr::KEYED)
+    }
+
     fn duc_hz(&self) -> u32 {
         self.session.as_ref().map_or(0, |s| phase_to_hz(s.s.hp.duc0_phase).round() as u32)
     }
@@ -1483,7 +1514,20 @@ impl Radio {
         if !self.has_param("P-ATU-1") {
             return self.atu.current;
         }
-        self.atu.memory.get(&(f / ATU_SLOT_HZ)).copied().unwrap_or(0)
+        if self.cfg.proposed_0100 && self.atu_mode == 0 {
+            return 0; // ATU_MODE 0: bypassed whatever is stored
+        }
+        self.atu.memory.get(&self.atu_key(f)).copied().unwrap_or(0)
+    }
+
+    /// The ATU memory's key: the frequency slot (placeholder), or with 0103 the tx_band entry and the antenna.
+    fn atu_key(&self, f: u32) -> u32 {
+        if self.cfg.proposed_0103 {
+            let band = crate::rfpath::state_of(f, &cap::TX_BANDS) as u32;
+            1_000_000 + band * 10 + self.antenna as u32
+        } else {
+            f / ATU_SLOT_HZ
+        }
     }
 
     /// Recall the ATU state for `f` where it differs: an RF-path change (A3.9), settled as a relay (rf.log
@@ -2005,6 +2049,10 @@ impl Radio {
 
     fn start_session(&mut self, host: Host, out: &mut Vec<Tx>) {
         let same = self.last_owner == Some(host);
+        if self.rx_side_host != Some(host) && !same {
+            (self.antenna, self.atu_mode) = (1, 0); // 0099, 0100: another host gets the defaults (B5.2)
+        }
+        self.rx_side_host = Some(host);
         let mut s = if same { self.carried.take().unwrap_or_default() } else { Settings::default() };
         let kept: Vec<(Host, Settings)> = self.setup.take_all();
         for (h, st) in kept {
@@ -2071,6 +2119,7 @@ impl Radio {
         // TX settings back (A3.6a); RX settings kept (A2.4 step 4)
         self.reset_tx_settings();
         self.keyer.reset();
+        self.rx_side_host = Some(newhost); // 0099, 0100: kept at a takeover
         let s = self.session.as_mut().unwrap();
         s.owner = newhost;
         s.last_cc = self.now;
@@ -2667,7 +2716,10 @@ impl Radio {
             0x0300..=0x0304 | 0x0306 | reg::SENSOR_VALID => 0,
             reg::ATU_TUNE => 0,
             reg::ATU_STATE => self.atu_state(),
+            reg::ANT_STATE if self.cfg.proposed_0099 && self.has_param("P-ANT-1") => self.antenna as u32,
             reg::ANT_STATE => 0, // unknown until P-ANT-1 (Annex P)
+            reg::ATU_MODE if self.cfg.proposed_0100 => if self.has_param("P-ATU-1") { self.atu_mode as u32 } else { 0 },
+            reg::ANT_SELECT if self.cfg.proposed_0099 => if self.has_param("P-ANT-1") { self.antenna as u32 } else { 0 },
             _ => return None,
         })
     }
@@ -2800,6 +2852,43 @@ impl Radio {
                 }
                 _ => W::Reject(cur, wr::BAD_VALUE),
             },
+            reg::ANT_SELECT if self.cfg.proposed_0099 => {
+                if !self.has_param("P-ANT-1") {
+                    W::Reject(0, wr::READ_ONLY)
+                } else if !(1..=2).contains(&v) {
+                    W::Reject(cur, wr::BAD_VALUE)
+                } else if let Some(w) = self.rf_path_write_keyed(out) {
+                    W::Reject(cur, w)
+                } else {
+                    if self.antenna as u32 != v {
+                        self.antenna = v as u8;
+                        let now = self.now;
+                        self.rf.last_cmd = now;
+                        self.rf.note(now, "ant", v);
+                        let f = self.ddc_hz();
+                        self.atu_follow(now, f); // 0103: the stored state is per antenna too
+                    }
+                    W::Answer(vec![(a, v), (reg::ANT_STATE, v)])
+                }
+            }
+            reg::ATU_MODE if self.cfg.proposed_0100 => {
+                if !self.has_param("P-ATU-1") {
+                    W::Reject(0, wr::NOT_CALIBRATED)
+                } else if v > 1 {
+                    W::Reject(cur, wr::BAD_VALUE)
+                } else if self.atu.cycle.is_some() {
+                    W::Reject(cur, wr::KEYED)
+                } else if let Some(w) = self.rf_path_write_keyed(out) {
+                    W::Reject(cur, w)
+                } else {
+                    self.atu_mode = v as u8;
+                    self.atu.state = v; // 0 bypassed, 1 in line; a 4 ends here (0100)
+                    let now = self.now;
+                    let f = self.ddc_hz();
+                    self.atu_follow(now, f);
+                    W::Answer(vec![(a, v), (reg::ATU_STATE, self.atu_state())])
+                }
+            }
             _ => W::Reject(cur, wr::READ_ONLY),
         }
     }
@@ -3107,6 +3196,11 @@ impl Radio {
                 self.faults.inhibit = inhibit;
             }
         }
+        if self.cfg.proposed_0103 {
+            self.atu.memory.clear(); // 0103: tuned states in RAM only: bypassed after a start
+            self.atu.current = 0;
+        }
+        (self.antenna, self.atu_mode, self.rx_side_host) = (1, 0, None); // 0099, 0100: the defaults at a start
         if self.cfg.proposed_0107a {
             self.first_reading_due = true; // every start, with or without a power loss
         }
