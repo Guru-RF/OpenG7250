@@ -413,3 +413,18 @@ fn rf_log_gives_the_c_and_c_ages_at_the_keyed_timeout_and_the_standby() {
     let sb = age("standby");
     assert!(sb > 1000 * MS && sb <= 1100 * MS, "{sb}");
 }
+
+#[test]
+fn a_watchdog_reset_is_wdt_reset_at_start_class_1_drop_reason_still_reset() {
+    // A3.5 (T-A3-15, T-A3-38): the fault at the start after a processor watchdog reset; the drop reason stays 5
+    let mut b = B::armed();
+    b.r.reset("watchdog", None);
+    b.at(2 * MS);
+    assert_eq!((b.reg(reg::SAFETY_STATE), b.reg(reg::FAULT_CODE)), (1, code::WDT_RESET_AT_START as u32));
+    assert_eq!(b.reg(reg::FAULT_FLAGS) >> code::WDT_RESET_AT_START & 1, 1);
+    assert_eq!(b.reg(reg::TX_ARM_STATE) >> 16 & 0xFF, drop::RESET as u32);
+    let mut p = B::armed();
+    p.r.reset("power-on", None);
+    p.at(2 * MS);
+    assert_eq!(p.reg(reg::FAULT_CODE), 0, "a power-on is no fault");
+}

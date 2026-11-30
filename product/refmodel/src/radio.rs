@@ -2680,8 +2680,8 @@ impl Radio {
         }
         let kept = !power_lost && !self.log.is_empty();
         // A3.6 "Evidence at the next start" (0075, 0078): a software reset is commanded only if the word
-        // names the last entry kept and that is a reason line. Faults are not modelled, so the line is
-        // all there is (no WDT_RESET_AT_START here).
+        // names the last entry kept and that is a reason line. A processor watchdog reset gives its fault
+        // WDT_RESET_AT_START at the start (below).
         let commanded = self.log.last().map_or(false, |e| word == Some(e.0) && reason_line(&e.2));
         let unexpected = cause == "software" && !power_lost && !commanded;
         // A3.5 "Counters": the resets per cause (fault entries and trips stay 0 in the model) are kept
@@ -2744,6 +2744,12 @@ impl Radio {
         }
         if unexpected {
             self.logf("start: unexpected stop");
+        }
+        // A3.5: a processor watchdog reset seen at start-up is the fault WDT_RESET_AT_START, class 1 (T-A3-15,
+        // T-A3-38); nothing is armed at a start, so the drop reason stays RESET
+        if cause == "watchdog" {
+            let mut o = Vec::new();
+            self.enter_fault(crate::safety::code::WDT_RESET_AT_START, &mut o);
         }
         // A1.6 "C-3 at a start", "Lost" (0072): an unreadable C-3 record makes C-3 lost; while lost the
         // power limit of every band is 0 W and the other C-3 items take their built-in values,
