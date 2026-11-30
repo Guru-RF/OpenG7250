@@ -13,7 +13,7 @@
 //! The RF path of A3.1b, A3.9, A3.9a for PTT and the ATU tune cycle (rfpath.rs; rf.log): relay states, the
 //! key and unkey sequences, RF gone, the bounded wait; the CWX keyer with break-in: its first element held
 //! until RF (B10.5a item 4), the hang delay (A3.4d; TX_STATE bit 0 for the whole transmission).
-//! Not modelled: the hardware
+//! Not modelled: break-in clear (CWX or KEY inside the owner's PTT transmission, B10.5b item 2), the hardware
 //! keyer from KEY, DUC FIFO, wideband, level 2, firmware update transfer; the parts of the safety limits
 //! that safety.rs names in its header (stuck and out-of-range sensors, "RF while not keyed" in CW gaps and
 //! all-zero DUC runs; proposed 0091 (a) and 0107 (a) item 2 only with --proposed).
@@ -1021,9 +1021,9 @@ impl Radio {
             self.push(&[(reg::ATU_STATE, st)], out);
         }
         if self.tx.keyed {
-            if self.tx.source != SRC_CWX {
+            if self.tx.source != SRC_CWX && rf_was {
                 let now = self.now;
-                self.log_key(now, false); // key.log: every key change (format v1.5); CWX logged above
+                self.log_key(now, false); // key.log: RF off (format v1.5); CWX logged above
             }
             if reason != unkey::LIMIT {
                 self.tx.limit = 0;
@@ -1068,7 +1068,7 @@ impl Radio {
         let now = self.now;
         if let Some(u) = self.rf.unkey_at {
             let fwd = self.sensors.seen(false).fwd_mw;
-            if now >= u + T_RF_OFF_US && fwd <= P_RF_OFF_MW {
+            if now >= u + T_RF_OFF_US && fwd < P_RF_OFF_MW {
                 self.rf.unkey_at = None;
                 self.rf.set_send(now, false);
                 if self.rf.pending.is_none() {
@@ -1081,8 +1081,11 @@ impl Radio {
                 self.enter_fault(crate::safety::code::RF_NOT_KEYED, out); // A3.9a item 1a
             }
         }
-        if self.rf.pending.is_none() && !self.tx.keyed && self.rf.unkey_at.is_none() && (self.rf.tr_tx || self.rf.send) {
-            // a key that was refused or released before RF: no RF to wait for, back to receive at once (A3.1b)
+        if self.rf.pending.is_none() && !self.tx.keyed && self.rf.unkey_at.is_none()
+            && (self.rf.tr_tx || self.rf.send || self.rf.state != self.rx_state())
+        {
+            // a key refused or released before it keyed (or before RF): no RF to wait for, back to the receive state
+            // at once (A3.1b: unkeyed, the relays follow DDC0)
             self.rf.set_send(now, false);
             self.rf.tr(now, false);
             let rx = self.rx_state();
@@ -1115,8 +1118,25 @@ impl Radio {
         if self.rf.unkey_at.is_some() {
             return; // RF still going: no relay moves (item 1)
         }
-        self.rf.relays(now, p.target);
-        self.rf.tr(now, true);
+        if p.key_at.is_none() {
+            // the wait of item 3: the band relays to the TX state, settled while unkeyed
+            self.rf.relays(now, p.target);
+            if !self.rf.settled(now) {
+                self.rf.pending = Some(p);
+                return;
+            }
+            // the key (A3.1a): T/R relay and RX attenuator to TX; TX_STATE bit 0 and the TX time from here (A3.4d)
+            self.rf.tr(now, true);
+            p.key_at = Some(now);
+            self.tx.keyed = true;
+            self.tx.source = p.source;
+            if let Some(s) = self.session.as_mut() {
+                s.keyed_at = Some(now);
+            }
+            let w = self.tx_state_word();
+            self.push(&[(reg::TX_STATE, w)], out);
+        }
+        // item 4: the T/R settle, SEND, the RF delay, RF
         if p.send_at.is_none() && self.rf.settled(now) {
             self.rf.set_send(now, true);
             p.send_at = Some(now);
@@ -1133,17 +1153,10 @@ impl Radio {
                 }
             }
             self.rf.note(now, "rf", 1);
-            self.log_key(now, true);
-            self.tx.keyed = true;
-            self.tx.source = p.source;
+            self.log_key(now, true); // key.log: RF enabled (the first mark is measured from it, B10.5a item 6)
             self.hw.tx_levels = true;
             self.hw.chain_a_bit7_ever = true;
             self.hw.bias_nonzero_ever = true;
-            if let Some(s) = self.session.as_mut() {
-                s.keyed_at = Some(now);
-            }
-            let w = self.tx_state_word();
-            self.push(&[(reg::TX_STATE, w)], out);
         }
     }
 
@@ -1330,7 +1343,7 @@ impl Radio {
         // forward power (A3.4c, Table A3-3): the keyer and the tune carrier have a constant envelope
         if self.tx.keyed {
             let drive = self.session.as_ref().map_or(0, |s| s.s.hp.drive);
-            if self.tx.source == SRC_CWX || self.tx.source == SRC_ATU {
+            if self.hw.tx_levels && (self.tx.source == SRC_CWX || self.tx.source == SRC_ATU) {
                 self.pa.push(now, 1.0, drive);
             }
             let l = self.limit_in_force(1) as f64;
@@ -1858,7 +1871,7 @@ impl Radio {
             }
         } else if !ptt && was && self.tx.keyed && self.tx.source == 1 {
             self.unkey(unkey::RELEASED, out);
-        } else if !ptt && was && self.rf.pending.map_or(false, |p| p.source == 1) {
+        } else if !ptt && was && !self.tx.keyed && self.rf.pending.map_or(false, |p| p.source == 1) {
             self.rf.pending = None; // released during the wait: no key, not latched (A3.9a item 3)
             let w = self.tx_state_word();
             self.push(&[(reg::TX_STATE, w)], out);
@@ -1870,8 +1883,8 @@ impl Radio {
     /// keyed by that request unkeys (reason 1, arm kept) and counts hp_release. The bit then counts as 1 until
     /// an accepted packet reads 0 (the session's PTT state stays 1).
     fn stale_release(&mut self, d: &[u8], out: &mut Vec<Tx>) {
-        if self.rf.pending.map_or(false, |p| p.source == 1) && d[4] & 0b10 == 0 {
-            self.rf.pending = None; // a release while the key waits: no key (the bit counts as 1)
+        if !self.tx.keyed && self.rf.pending.map_or(false, |p| p.source == 1) && d[4] & 0b10 == 0 {
+            self.rf.pending = None; // a release while the key still waits: no key (the bit counts as 1)
             self.count("hp_release");
             return;
         }
@@ -1993,13 +2006,16 @@ impl Radio {
                         continue;
                     }
                     if self.rf.pending.is_some() {
+                        // another source's key waits (it holds the transmission, A3.9a item 3): refused, not
+                        // latched; the keyer stops, the next element needs a new request edge (A3.1a)
+                        self.keyer.stop(t, &mut Vec::new());
                         continue;
                     }
                     // the first element of a transmission is the key of A3.1a: the A3.9a item 4 sequence, the keyer
                     // held until RF is enabled (B10.5a item 4)
                     let f = self.session.as_ref().map_or(0, |s| phase_to_hz(s.s.hp.duc0_phase).round() as u32);
                     let target = crate::rfpath::state_of(f, &cap::TX_BANDS);
-                    self.rf.pending = Some(crate::rfpath::Pending { source: SRC_CWX, edge: t, target, send_at: None });
+                    self.rf.pending = Some(crate::rfpath::Pending { source: SRC_CWX, edge: t, target, key_at: None, send_at: None });
                     self.cw_hold = Some(t);
                     self.rf_tick(out);
                 }
@@ -2065,7 +2081,7 @@ impl Radio {
             // A3.9a items 3, 4: the key waits for the RF path (TX state, T/R relay, settle, SEND, RF delay)
             let target = crate::rfpath::state_of(freq, &cap::TX_BANDS);
             let now = self.now;
-            self.rf.pending = Some(crate::rfpath::Pending { source: 1, edge: now, target, send_at: None });
+            self.rf.pending = Some(crate::rfpath::Pending { source: 1, edge: now, target, key_at: None, send_at: None });
             self.rf_tick(out);
             return;
         }
@@ -2098,8 +2114,8 @@ impl Radio {
             // B10.7: while TX is not calibrated the owner's DUC I&Q is discarded and counted.
             self.count("duc_not_tx");
             self.discard(port::DUC_IQ, "tx-not-calibrated");
-        } else if self.tx.keyed && self.tx.source == 1 {
-            // keyed by PTT: the samples fed to the DUC (A3.4c; the model's PA, pa.rs)
+        } else if self.hw.tx_levels && self.tx.source == 1 {
+            // keyed by PTT with RF enabled: the samples fed to the DUC (A3.4c; the model's PA, pa.rs)
             let drive = self.session.as_ref().map_or(0, |s| s.s.hp.drive);
             let now = self.now;
             self.pa.push_packet(now, rx.data, drive);
@@ -2358,7 +2374,7 @@ impl Radio {
                     // A3.9b item 2: the TX state of the TX frequency and its settle before the tune carrier
                     let f = self.session.as_ref().map_or(0, |s| phase_to_hz(s.s.hp.duc0_phase).round() as u32);
                     let target = crate::rfpath::state_of(f, &cap::TX_BANDS);
-                    self.rf.pending = Some(crate::rfpath::Pending { source: SRC_ATU, edge: now, target, send_at: None });
+                    self.rf.pending = Some(crate::rfpath::Pending { source: SRC_ATU, edge: now, target, key_at: None, send_at: None });
                     self.rf_tick(out);
                     W::Answer(vec![(a, 1), (reg::ATU_STATE, 2)])
                 }

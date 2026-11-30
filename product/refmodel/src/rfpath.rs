@@ -5,8 +5,14 @@
 //! 1 W are simulated (P-RF-2, P-RF-3); each `tx_band` entry is its own relay state (P-RF-1's placeholder). None is
 //! measured and none comes from the HIS. A pass on the model is no radio result.
 //!
-//! RF gone: `t_rf_off` after the unkey and forward power (the safety core's reading) at or below `P_rf_off`; at
-//! `t_reset_wait` (2 s) with RF still present, the fault state with RF_NOT_KEYED (A3.9a item 1a).
+//! RF gone: the spec takes the forward power below `P_rf_off` or the guard time `t_rf_off`, whichever the hardware
+//! design uses; the model asks for both (stricter): `t_rf_off` after the unkey and forward power (the safety core's
+//! reading) below `P_rf_off`. At `t_reset_wait` (2 s) with RF still present, the fault state with RF_NOT_KEYED
+//! (A3.9a item 1a).
+//!
+//! The sequence of a key (A3.9a items 3, 4): the wait (RF gone; the band relays to the TX state and settled, while
+//! unkeyed; bounded by `t_rf_off` + `t_settle` from the edge), then the key (T/R relay and RX attenuator to TX:
+//! TX_STATE bit 0 and the TX time from here, A3.4d), the T/R settle, SEND, the RF delay, RF.
 //!
 //! GPL-3.0-or-later, (c) 2026 ON8ST.
 
@@ -29,6 +35,8 @@ pub struct Pending {
     pub edge: u64,
     /// the TX state it keys in
     pub target: u16,
+    /// the key: T/R moved to TX after the band relays settled (A3.9a items 3, 4); TX_STATE bit 0 from here
+    pub key_at: Option<u64>,
     /// SEND asserted at; RF follows after the RF delay
     pub send_at: Option<u64>,
 }
@@ -85,8 +93,9 @@ impl RfPath {
         t >= self.last_cmd + T_SETTLE_US
     }
 
-    /// The bound of the wait (A3.9a item 3): `t_rf_off` + `t_settle` from the edge, for the relays to have settled.
+    /// The bound of the wait (A3.9a item 3): `t_rf_off` + `t_settle` from the edge, for the band relays to have
+    /// settled before the key.
     pub fn past_bound(&self, p: &Pending, t: u64) -> bool {
-        p.send_at.is_none() && t > p.edge + T_RF_OFF_US + T_SETTLE_US
+        p.key_at.is_none() && t > p.edge + T_RF_OFF_US + T_SETTLE_US
     }
 }

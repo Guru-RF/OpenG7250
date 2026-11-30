@@ -93,13 +93,14 @@ fn split_receive_in_7_mhz_state_key_in_14_mhz_with_settle_send_rf_delay() {
     b.ptt = true;
     b.hp();
     let edge = b.t;
-    assert!(b.r.keying() && !b.r.tx.keyed, "the edge accepted, no RF yet");
-    b.at(40 * MS);
+    assert!(b.r.keying() && !b.r.tx.keyed, "the edge accepted; the band relays settle while unkeyed first");
+    b.at(80 * MS);
     let relay = b.when("relay", 5, edge).expect("relays to the 14 MHz TX state");
     let tr = b.when("tr", 1, edge).expect("T/R to TX");
     let send = b.when("send", 1, edge).expect("SEND");
     let rf = b.when("rf", 1, edge).expect("RF");
-    assert!(relay <= tr && tr + T_SETTLE_US <= send, "settle after the last relay command before SEND");
+    assert!(relay + T_SETTLE_US <= tr, "the band relays settle before the key moves T/R (A3.9a items 3, 4)");
+    assert!(tr + T_SETTLE_US <= send, "the T/R settle before SEND");
     assert_eq!(rf - send, 5 * MS, "the RF delay of DUC-specific byte 13");
     assert!(b.r.tx.keyed);
     // unkey: RF off at once, SEND released and T/R back after RF gone, then the receive state
@@ -362,10 +363,50 @@ fn a_key_released_before_rf_returns_to_receive() {
     b.ptt = true;
     b.hp();
     b.at(2 * MS);
-    assert!(b.r.rf.tr_tx, "T/R to TX for the key");
+    assert_eq!(b.r.rf.state, 5, "the band relays move to the TX state during the wait");
+    assert!(!b.r.tx.keyed && !b.r.rf.tr_tx, "no key yet: the relays settle first");
     b.ptt = false;
     b.hp();
     b.at(2 * MS);
-    assert!(!b.r.keying() && !b.r.rf.tr_tx && !b.r.rf.send, "no RF came: back to receive");
+    assert!(!b.r.keying() && !b.r.rf.tr_tx && !b.r.rf.send, "released in the wait: no key, back to receive");
     assert_eq!(b.r.rf.state, 3, "the receive state of DDC0");
+}
+
+#[test]
+fn keyed_rises_at_the_key_not_at_rf_and_a_release_in_the_sequence_unkeys() {
+    // spec's check of the RF path (30 Nov): TX_STATE bit 0 and keyed_at at T/R to TX (A3.4d, Table B8-2, B10.9)
+    let mut b = B::new(10); // RF delay 10 ms
+    b.ptt = true;
+    b.hp();
+    let edge = b.t;
+    b.at(25 * MS); // the band relays settled (20 ms), T/R moved: keyed, no RF yet
+    let tr = b.when("tr", 1, edge).expect("T/R to TX");
+    assert!(b.r.tx.keyed, "keyed from the key (T/R)");
+    assert!(!b.r.hw.tx_levels, "no RF yet: the T/R settle and the RF delay come first");
+    assert_eq!(b.r.session.as_ref().unwrap().keyed_at, Some(tr), "the TX time counts from the key");
+    b.ptt = false;
+    b.hp();
+    let ts = b.r.read(reg::TX_STATE).unwrap();
+    assert_eq!((ts & 1, ts >> 16 & 0xFF), (0, unkey::RELEASED as u32), "a release in the sequence is an unkey");
+    b.at(60 * MS);
+    assert!(b.when("rf", 1, edge).is_none(), "no RF came");
+    assert!(!b.r.rf.tr_tx, "T/R back after RF gone");
+}
+
+#[test]
+fn a_cwx_element_while_a_ptt_key_waits_stops_the_keyer() {
+    let mut b = B::cw_with(500, true);
+    b.ptt = true;
+    b.hp(); // the PTT key waits for the band relays
+    b.paddle(true); // a CWX element meanwhile: refused, the keyer stops (A3.1a, A3.9a item 3)
+    b.ptt = false;
+    b.hp();
+    b.at(100 * MS);
+    let ev = b.events();
+    assert!(!ev.iter().any(|e| e.1 == "rf" && e.2 == 1), "no element keys while held after the refusal: {ev:?}");
+    b.paddle(false);
+    b.at(60 * MS);
+    b.paddle(true); // a new request edge keys
+    b.at(100 * MS);
+    assert!(b.events().iter().any(|e| e.1 == "rf" && e.2 == 1));
 }
