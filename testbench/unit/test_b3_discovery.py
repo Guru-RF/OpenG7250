@@ -132,3 +132,25 @@ class NonOwnerWhileStreaming(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class B6_27_Counted(unittest.TestCase):
+    """fw (30 Nov): STREAM_STATUS before any session reads 9 in all four bytes; after a takeover by a High Priority
+    packet alone DDC0 has reason 2 before P-RX-2 (both in T-B6-27)."""
+
+    def go(self, before, after_takeover):
+        from testbench import mgmt
+        statuses = iter([before, 2, after_takeover])
+        with mock.patch.object(t_p2, "need_record", lambda ctx, h: {0x0C: 2}), \
+                mock.patch.object(t_p2, "running_seen_by", lambda h, t=0.3: 2), \
+                mock.patch.object(t_p2, "_stream_status", lambda h, *a: next(statuses)), \
+                mock.patch.object(mgmt, "Mgmt", mock.MagicMock()), \
+                mock.patch.object(mgmt, "identify", lambda ctx, c: {1: b"G7250"}):
+            return run(t_p2.t_b6_27, dict(recv=lambda h, p: []))
+
+    def test_right_values_pass(self):
+        self.assertEqual(self.go(0x09090909, 2)["status"], "pass")
+
+    def test_a_not_offered_byte_before_a_session_or_another_reason_after_takeover_fails(self):
+        self.assertEqual(self.go(0x02020909, 2)["status"], "fail")
+        self.assertEqual(self.go(0x09090909, 1)["status"], "fail")

@@ -790,6 +790,11 @@ def t_b6_27(ctx):
         streams = need_record(ctx, h)[0x0C]
         offered = bool(streams & 1)
         ctx.notes.append(f"record streams = {streams:#x}")
+        if running_seen_by(h) == 2:  # no session runs (B3.3): the radio-wide reason 9 comes first (Table B8-3 order)
+            s0 = _stream_status(h)
+            ctx.eq("STREAM_STATUS before any session: all four bytes reason 9 (run bit clear)", s0, 0x09090909)
+        else:
+            ctx.notes.append("a session ran at the start: STREAM_STATUS before any session not read")
         h.start(192)
         got = h.recv(0.4)
         ss = _stream_status(h)
@@ -802,7 +807,19 @@ def t_b6_27(ctx):
             ctx.notes.append("P-RX-2 set here: checked that DDC0 runs")
             ctx.at_least("with P-RX-2 set, DDC0 runs", n, what="DDC0 packets in 0.4 s")
             ctx.check("STREAM_STATUS DDC0 running", ss is not None and ss & 0x80, hex(ss or 0))
-        idle(h)
+        with host(ctx) as b:  # a takeover by a High Priority packet alone keeps A's RX settings (A2.4 step 4)
+            b.keepalive()
+            got_b = b.recv_alive(0.3)
+            ss_b = _stream_status(b)
+            n_b = sum(p == PORT_DDC0 for p, _, _ in got_b)
+            if not offered:
+                ctx.eq("takeover by a High Priority packet alone: DDC0 reason 2, not running", None if ss_b is None
+                       else ss_b & 0xFF, 2)
+                ctx.eq("and no DDC0 packets to the new owner", n_b, 0)
+            else:
+                ctx.at_least("takeover by a High Priority packet alone: DDC0 runs to the new owner", n_b,
+                             what="DDC0 packets in 0.3 s")
+            idle(b)
     from .mgmt import Mgmt, identify
     with Mgmt(ctx.net) as c:
         ctx.eq("management channel answers (IDENTIFY model)", identify(ctx, c).get(1), b"G7250")
