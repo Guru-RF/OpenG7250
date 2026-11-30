@@ -852,7 +852,11 @@ class FixtureServer:
     """JSON Lines control socket for the test bench (format section 4)."""
 
     OFFERED = ["hw.observe", "hw.trace", "hw.input", "ctrl.set", "time.scale", "eth.frame",
-               "net.broadcast", "net.hosts", "power.cycle", "power.cut", "reset.wdt", "link.set",
+               "net.broadcast", "net.hosts",
+               # format v1.11 (tb 97b288f): hosts has an entry with in_subnet false (the last, 10.99.0.20, or
+               # 192.0.2.20 when 10.99.0.20 is in the radio's subnet), reaching the radio by connect and both broadcasts
+               "net.outside",
+               "power.cycle", "power.cut", "reset.wdt", "link.set",
                "dhcp.server",
                # the operations of dhcp.server and net.endpoint by name too: the bench's
                # fixture() looks up the operation name (cdfe899, T-A1-66 dhcp.stop)

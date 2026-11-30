@@ -5,7 +5,8 @@ format as `python3 -m testbench run` (g7250-testlist v1.2), with a few tests
 of the runner itself against firmware-tests/bench/net_test.c:
 
   T-EMU-01  UDP echo on 1024 from host 0 (address mapping, same source port)
-  T-EMU-02  UDP echo from the host outside the subnet
+  T-EMU-02  UDP echo from the host outside the subnet; net.outside offered, the host outside the radio's subnet,
+            and a limited and a directed broadcast from it come back to it (format v1.11)
   T-EMU-03  limited broadcast to 1024 reaches the radio (echo back)
   T-EMU-04  hw.observe: T/R lines at the levels the scaffold sets
   T-EMU-05  hw.trace start/stop with a hw.input edge on PH6, file readable
@@ -104,7 +105,20 @@ def run_test(tid, ep):
         return [check("echo", d == b"ping-0", repr(d)), check("from connect[1024]", src == addr(c), str(src))]
     if tid == "T-EMU-02":
         d, src = echo(ep, 2, c, b"ping-out")
-        return [check("echo outside host", d == b"ping-out", repr(d))]
+        out = [check("echo outside host", d == b"ping-out", repr(d))]
+        # net.outside (format v1.11, tb 97b288f): offered, the host is outside the radio's subnet, and both
+        # broadcasts from it reach the radio and come back to it
+        import ipaddress
+        h = ep["hosts"][2]
+        net = ipaddress.ip_network("%s/%s" % (ep["radio"]["ip"], ep["radio"]["netmask"]), strict=False)
+        out.append(check("net.outside offered, hosts[2] in_subnet false and outside the radio's subnet",
+                         "net.outside" in ep.get("fixtures", []) and h.get("in_subnet") is False
+                         and ipaddress.ip_address(h["ip"]) not in net, "%s %s %s" % (ep.get("fixtures"), h, net)))
+        for kind in ("limited", "directed"):
+            d, src = echo(ep, 2, ep["broadcast"]["send_to"][kind]["1024"], b"bcast-out-" + kind.encode())
+            out.append(check("%s broadcast from the outside host comes back to it" % kind,
+                             d == b"bcast-out-" + kind.encode(), repr(d)))
+        return out
     if tid == "T-EMU-03":
         d, src = echo(ep, 1, ep["broadcast"]["send_to"]["limited"]["1024"], b"bcast")
         return [check("broadcast echo", d == b"bcast", repr(d)), check("reply from connect[1024]", src == addr(c), str(src))]
