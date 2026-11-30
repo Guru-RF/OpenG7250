@@ -383,6 +383,25 @@ its own confirmation.
   - On emu's instance (`tx` bit 4 = 0) the dry run goes to the end, and `--key` is refused at
     the preflight.
 
+## Watching another P2 host (interop)
+
+- `scripts/p2-relay.py` is a recording relay. A P2 host talks to it as to the radio, and it
+  forwards every datagram byte for byte to a radio, emulator or reference model, logging each
+  one both ways. It changes no packet.
+  - `--offset` (where the target has its ports) and `--source` (the target's host range) are
+    always given; nothing of a bench is built in.
+  - `--listen-offset` keeps the relay off ports that belong to others.
+  - It forwards to an address that is not loopback only when `--target` names one.
+  - Start it before the host. Otherwise the host's set-up packets go to ports nobody listens
+    on yet.
+- `scripts/p2-capture-check.py CAPTURE` reads the capture and lists each field value the host
+  sent once, decoded against Tables B7-1, B7-2, B6-2, B10-1 and B8-2 and B11.6a (per session).
+  Each value gets a verdict: OK, IGNORED, REFUSED (with the STREAM_STATUS reason),
+  NOT-HONOURED, NOT-OPENED or NOTE.
+- `scripts/test_p2_capture_check.py` runs the checker on `scripts/testdata/p2-faulty-capture.log`
+  (one clean session and deliberate faults) and expects each verdict; `scripts/check.sh` runs it.
+- g7250ctl's own baseline through the relay against tb's model (2026-11-30): every line OK.
+
 ## Capability record (B4)
 
 - `caps <addr>` writes 1 to `CAP_REQUEST` (0x0100) on the radio's register port (7250, or
