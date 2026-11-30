@@ -705,6 +705,26 @@ impl<F: FlashIo> Store<F> {
         if self.free() >= bytes { Ok(()) } else { Err(Error::TooLarge) }
     }
 
+    /// Test builds only (board feature `test-fill-store`, emulator): append records of `kind`
+    /// with `payload` until [`Self::free`] is at most `free`, without a compaction; returns how
+    /// many were added. `each` runs after every record (the caller refreshes its watchdog
+    /// there). With `kind` the boot counter and `payload` its current value, nothing a host can
+    /// see changes: the newest copy wins and holds the same value.
+    pub fn fill_until_free(&mut self, free: u32, kind: Kind, payload: &[u8], mut each: impl FnMut()) -> Result<u32, Error<F::Error>> {
+        let mut n = 0;
+        while self.free() > free && self.free() >= padded(payload.len()) {
+            self.end = self.write_at(STORE_SECTORS[self.live], self.end, kind, 1, payload)?;
+            n += 1;
+            each();
+        }
+        Ok(n)
+    }
+
+    /// The address the next record goes to in the live sector.
+    pub fn next_free_address(&self) -> u32 {
+        self.end
+    }
+
     /// [`Self::free`] of a sector that holds no record: the most any compaction can give.
     pub const fn max_free() -> u32 {
         g7250_layout::SECTOR_SIZE - FLASH_WORD - STATE_ROOM
@@ -2525,5 +2545,33 @@ mod tests {
         }
         // The run covered both kinds of cut, and cuts that let the step finish.
         assert!(erase_cuts >= 10 && word_cuts >= 100 && completed >= 10, "erase cuts {erase_cuts}, word cuts {word_cuts}, completed {completed}");
+    }
+
+    #[test]
+    fn a_store_filled_to_six_free_words_compacts_at_the_first_secret_t_a1_04_t_a1_16() {
+        // The test build "test-fill-store": after the start's boot-counter record the live sector
+        // is filled with copies of it until 6 flash words stay unwritten (free() = 32, the 5 words
+        // kept included). Then a first secret (a 64-byte record) compacts: one erase, in the
+        // request; the next start's boot counter still fits without one.
+        let mut s = Store::open(Sim::new(), APP).unwrap();
+        s.put(Kind::Config, 1, b"config v1").unwrap();
+        let n = s.next_boot_counter().unwrap();
+        let mut ticks = 0;
+        let added = s.fill_until_free(FLASH_WORD, Kind::BootCounter, &n.to_le_bytes(), || ticks += 1).unwrap();
+        assert!(added > 4000 && ticks == added, "{added} records, {ticks} watchdog ticks");
+        assert_eq!(s.free(), FLASH_WORD, "6 words unwritten: 1 free plus the 5 kept");
+        assert_eq!(STORE_SECTORS[s.live_sector()].end - s.end, 6 * FLASH_WORD);
+        // A restart: the boot counter fits, no erase; the fill finds nothing more to do.
+        let mut s = Store::open(s.release(), APP).unwrap();
+        let e = s.io.erases;
+        assert_eq!(s.next_boot_counter().unwrap(), n + 1);
+        assert_eq!(s.fill_until_free(FLASH_WORD, Kind::BootCounter, &(n + 1).to_le_bytes(), || {}).unwrap(), 0);
+        assert_eq!(s.io.erases, e, "no erase at the start");
+        // The first secret: one erase in its own request, everything kept.
+        s.put(Kind::Secret, 1, &[0x5Au8; 32]).unwrap();
+        assert_eq!(s.io.erases, e + 1, "the first secret compacts");
+        assert_eq!(get(&mut s, Kind::Secret), Some(vec![0x5Au8; 32]));
+        assert_eq!(get(&mut s, Kind::Config), Some(b"config v1".to_vec()));
+        assert_eq!(get(&mut s, Kind::BootCounter), Some((n + 1).to_le_bytes().to_vec()));
     }
 }

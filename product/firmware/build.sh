@@ -77,6 +77,27 @@ sh board/check-ramfunc.sh "$out/test/g7250-app-a-compact.elf"
 $tool seal app-a "$out/test/g7250-app-a-compact.elf"
 $tool merge "$out/test/g7250-compact.elf" "$out/g7250-boot.elf" "$out/test/g7250-app-a-compact.elf"
 
+echo "== test build: store filled at start, 6 words left (emulator only; T-A1-04, T-A1-16)"
+(cd board && cargo build --release -p g7250-app --features test-fill-store --target-dir target/test-fill)
+cp board/target/test-fill/thumbv7em-none-eabihf/release/g7250-app "$out/test/g7250-app-a-fill.elf"
+sh board/check-ramfunc.sh "$out/test/g7250-app-a-fill.elf"
+$tool seal app-a "$out/test/g7250-app-a-fill.elf"
+$tool merge "$out/test/g7250-fill.elf" "$out/g7250-boot.elf" "$out/test/g7250-app-a-fill.elf"
+
+echo "== no test-build text in a product image"
+for f in "$out/g7250.elf" "$out/g7250-boot.bin" "$out/g7250-app-a.bin" "$out/g7250-app-b.bin" "$out"/*.g7pk; do
+  if grep -a -q "app: TEST" "$f"; then
+    echo "$f: holds test-build text (app: TEST)" >&2
+    exit 1
+  fi
+done
+for f in "$out/test/g7250-compact.elf" "$out/test/g7250-fill.elf"; do
+  if ! grep -a -q "app: TEST" "$f"; then
+    echo "$f: a test image without its test text: the check above would see nothing" >&2
+    exit 1
+  fi
+done
+
 echo "== test packages (T-A1-88, 0067): never shipped"
 for slot in a b; do
   for case in bad-hw bad-kind bad-entry; do
@@ -84,6 +105,6 @@ for slot in a b; do
   done
 done
 
-(cd "$out" && shasum -a 256 g7250.elf g7250-boot.elf g7250-app-a.elf g7250-app-b.elf ./*.bin ./*.g7pk test/g7250-compact.elf test/*.pkg > SHA256SUMS)
+(cd "$out" && shasum -a 256 g7250.elf g7250-boot.elf g7250-app-a.elf g7250-app-b.elf ./*.bin ./*.g7pk test/g7250-compact.elf test/g7250-fill.elf test/*.pkg > SHA256SUMS)
 echo "== done"
 cat "$out/SHA256SUMS"

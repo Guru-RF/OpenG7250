@@ -159,6 +159,17 @@ What the emulator should force, and what passes:
 "Every value present" can be read over the management channel once step 4 exists; until then
 the console boot counter (monotonic, never back to 1) is the visible check.
 
+Image `out/test/g7250-fill.elf` (test build `test-fill-store`; never for the radio): after the
+boot counter, each start appends copies of that boot-counter record to the live sector until at
+most 6 flash words (192 bytes) stay unwritten, and logs `app: TEST store filled: live sector S
+generation G, K records added, W words unwritten`. A first `SET_FIRST_SECRET` (a 64-byte record)
+then no longer fits: its request compacts, with one erase of the other sector between the request
+and the reply (T-A1-04, T-A1-16). The starts alternate: a start that fills (K large, W 6), then
+one that only adds its boot counter (K 0, W 5). The start after that finds no room for its boot
+counter: it compacts at the start (an erase before network up, generation G+1) and fills again
+(W 6). Only the very first start from an empty store fills without that compaction.
+Nothing a host can see changes: the copies hold the current boot counter.
+
 ## Update path (A1.8; 0043)
 
 Files: `out/g7250-<version>-slot-a.g7pk`, `out/g7250-<version>-slot-b.g7pk` (0071): the Table M-4 header (53 bytes, the

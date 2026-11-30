@@ -234,6 +234,18 @@ async fn main(spawner: Spawner) {
             Err(e) => println!("app: TEST compaction FAILED ({:?})", e),
         }
     }
+    // Test build only: fill the live store sector with copies of this start's boot-counter
+    // record until 6 flash words stay unwritten, so that the next record of 64 bytes or more
+    // (a first SET_FIRST_SECRET) compacts in its own request (T-A1-04, T-A1-16; emulator only).
+    #[cfg(feature = "test-fill-store")]
+    if let Some(s) = store.as_mut() {
+        let r = s.fill_until_free(g7250_layout::FLASH_WORD, g7250_store::Kind::BootCounter, &boot_counter.to_le_bytes(), || wd.pet());
+        let unwritten = (g7250_layout::STORE_SECTORS[s.live_sector()].end - s.next_free_address()) / g7250_layout::FLASH_WORD;
+        match r {
+            Ok(n) => println!("app: TEST store filled: live sector {} generation {}, {} records added, {} words unwritten", 6 + s.live_sector(), s.generation(), n, unwritten),
+            Err(e) => println!("app: TEST store fill FAILED ({:?})", e),
+        }
+    }
     // Transmit gate (F3). With no calibration the core can never arm.
     let tx = TxCore::new(boot_counter, &MEASURED);
     println!(
