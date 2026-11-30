@@ -22,7 +22,8 @@
   net.log drop reason `"not our address"` (emu/bench `135043c`), for the address change of A1.11a.
   v1.11 takes over the emulator's error field `carried_out` and the clears of `power.cut`,
   `flash.fault` and `cpu.fault`, with the endpoint's `fixture_error_fields` and
-  `fixture_options` (emu/bench `60a7aa3`), and adds the result's `fixture_retries`.
+  `fixture_options` (emu/bench `60a7aa3`), and adds the result's `fixture_retries`; on 2026-11-30 it
+  defines the flag `net.outside`, a name the catalogue already used (T-A1-12, T-A1-42, T-B3-32, T-B11-12).
   The `minor`, one value shared by all three files, is informative only:
   no reader decides anything by it; what a runner offers is in the endpoint's `fixtures`. Changes
   are marked **(v1.1)** to **(v1.7)**, later ones by their version in the text. Each version only adds fields, apart
@@ -218,6 +219,7 @@ delivery is given in the last column; the reference model offers the ones marked
 | `time.scale` | fixed 1.0 (flag); later `time.advance {s: n}` | 10 min update abandonment, 300 s window, 5 min TX time | fixed now; advance later |
 | `net.broadcast` | none (flag) | B3.2 limited and directed broadcast | emulator second |
 | `net.hosts` | none (flag: `hosts` has ≥ 2 in-subnet entries and 1 outside) | takeover, A1.10 S4, B11.15 | emulator second (network bridge); model (ports on one address) |
+| `net.outside` | **(v1.11, 2026-11-30)** none (flag): `hosts` has at least one entry with `in_subnet: false`, whose datagrams reach the radio from `hosts[i].ip`:*p* (an address outside the radio's subnet) when sent to `radio.connect` (unicast) and to `broadcast.send_to` `directed` and `limited`, and whose replies come back to it as for any host (section 3). It promises no routing beyond that: the radio's subnet is whatever it is at the time, and the flag holds while `net.endpoint` keeps that entry outside it | requests from outside the subnet: A1 (T-A1-12, T-A1-42), B3.9 Set IP (T-B3-32), B11.12 | emulator (network bridge) |
 | `link.set` | `link.set {speed: 0\|10\|100}` | B5.8, B5.9, B5.13 (0 = link down) | emulator later; model |
 | `power.cut` | `power.cut {at_us: t}`; v1.8 `{after_flash_words: k}`, `{during_erase: f}`; with `at_power_on: true` (announced by emu, 2026-11-23) the cut is armed for the next start after a power cycle, which drops a plain armed cut; a planned cut with no flash.log entry makes its case a part and the test no pass | A1.8 U-5, T-A1-08; T-A1-86, T-A1-92 | emulator |
 | `dhcp.server` | **(v1.4)** the server is off at power-on. `dhcp.start {server?, address?, netmask?, router?, lease_s?}` starts answering (defaults 192.168.73.1, .10, 255.255.255.0, .1, 3600 s); `dhcp.stop {}` stops; `dhcp.offer {address?, lease_s?, …}` sets what is offered and acknowledged next and starts (a later renewal is acknowledged with the new address); `dhcp.nak {count?}` NAKs the next `count` REQUESTs (default 1); `dhcp.expire {}` forgets the binding (the next renewal is NAKed); `dhcp.log {}` → `{"messages": [...]}`, every DHCP message both ways: `type`, `src`, `dst`, `ciaddr`, options 50 and 54, broadcast flag, `yiaddr`, `lease`, `t_us` (emulated: for a message from the radio the CH394's exact SEND time, the clock of `net.log`; the server's replies approximate, marked `"t_us_approx": true` and never used in a timing check), `t_wall` | A1.11, A1.11a, T-A1-66 (and T-A1-35 once TX can be armed) | emulator now |
