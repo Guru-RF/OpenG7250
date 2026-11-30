@@ -1409,3 +1409,21 @@ fn a_datagram_that_is_no_request_is_dropped_silently_and_counted() {
     assert_eq!(s.stats.drop_port[6] - before, 3, "each counted on the management port");
     assert_eq!(s.stats.mgmt_dropped_not_request, 1);
 }
+
+#[test]
+fn stale_high_priority_packets_count_in_drop_1027_and_each_resync_is_reported_b11_6a() {
+    let mut s = Server::new();
+    // drop_1027 may hold other discards of port 1027 already; the stale ones add to it.
+    s.stats.drop_port[3] = 2;
+    assert_eq!(s.stats.set_hp_order(3, 0, 1), 0);
+    assert_eq!((s.stats.hp_stale, s.stats.hp_release, s.stats.drop_port[3]), (3, 1, 5));
+    // Two resyncs since the last copy: two log entries; the stale count goes on, not twice.
+    assert_eq!(s.stats.set_hp_order(7, 2, 1), 2);
+    assert_eq!((s.stats.hp_stale, s.stats.hp_resync, s.stats.drop_port[3]), (7, 2, 9));
+    assert_eq!(s.stats.set_hp_order(7, 2, 1), 0, "nothing new");
+    assert_eq!(s.stats.drop_port[3], 9);
+    // GET_STATS names them as Table M-6 does.
+    let t = s.stats.table_m6();
+    let get = |n: &[u8]| t.iter().find(|(k, _)| *k == n).map(|(_, v)| *v);
+    assert_eq!((get(b"hp_stale"), get(b"hp_resync"), get(b"hp_release"), get(b"drop_1027")), (Some(7), Some(2), Some(1), Some(9)));
+}

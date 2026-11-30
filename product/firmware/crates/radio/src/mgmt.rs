@@ -147,6 +147,17 @@ pub const STEP_NAMES: [&[u8]; STEPS] = [
 ];
 
 impl Stats {
+    /// The B11.6a counters of the key path's order filter into Table M-6 (0078): `hp_stale`,
+    /// `hp_resync`, `hp_release`; a stale packet is also a discard on its port, so `drop_1027`
+    /// (B11.1) holds them too. Returns how many resynchronisations are new since the last copy,
+    /// each to be logged (A1.7).
+    pub fn set_hp_order(&mut self, stale: u64, resync: u64, release: u64) -> u64 {
+        let new_resyncs = resync.saturating_sub(self.hp_resync);
+        self.drop_port[3] = self.drop_port[3].saturating_sub(self.hp_stale).saturating_add(stale);
+        (self.hp_stale, self.hp_resync, self.hp_release) = (stale, resync, release);
+        new_resyncs
+    }
+
     /// The names and values of Table M-6, in its order (0074; 46 names, 0080).
     pub fn table_m6(&self) -> [(&'static [u8], u64); 46] {
         let d = &self.drop_port;

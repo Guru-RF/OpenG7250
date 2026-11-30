@@ -514,6 +514,9 @@ impl KeyPath {
         self.now_ms = now;
         // Stale packets (B11.6a): a discarded packet has no effect, the keyed timeout runs on,
         // except that a 0 of the request the radio is keyed by releases it (reason 1, arm kept).
+        // A key waiting under A3.9a item 3 (relays settling) would count as keyed here too; this
+        // firmware has no such wait yet (t_settle is pending, P-RF-2: a key happens at once or is
+        // refused), so the source is the only state to consult.
         let keyed_by = match self.source {
             Some(Source::Ptt) => Some(crate::hp_order::KeyedBy::Ptt),
             Some(Source::Cwx) => Some(crate::hp_order::KeyedBy::Cwx),
