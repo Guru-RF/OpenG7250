@@ -1945,7 +1945,8 @@ relay of A3.9.
    RF-path change is pending, in progress or settling waits until the relays have settled
    (item 2), and then keys if the request is still asserted and every condition of A3.1a holds
    at that moment. This covers: changes that arrive with the request (a High Priority packet
-   that carries a new DUC0 frequency, Alex word or step attenuator and a PTT or CWX 0→1 edge;
+   that carries a new DUC0 frequency, or an RF-path field the G7250 honours (B7), and a PTT or
+   CWX 0→1 edge;
    a TCI frame with a frequency command and `TRX:0,true`), which are applied first; changes
    from an earlier packet or frame that are still moving or settling when the edge arrives;
    the switch to the TX state at the key (A3.1b); and an edge right after an unkey, while RF
@@ -1955,7 +1956,7 @@ relay of A3.9.
    deferred to the next unkey (item 3a; 0022 §86 item 3).
    The wait is bounded by `t_rf_off` + `t_settle` from the edge, pending hardware (P-RF-2, P-RF-3; HIS-07, HIS-12). A
    further change of the TX RF-path state requested during the wait (a DUC0 frequency that
-   needs another state, an Alex word, a step attenuator, an antenna or ATU change), or
+   needs another state, an RF-path field the G7250 honours (B7), an antenna or ATU change), or
    reaching the bound, refuses the request, which is not latched (A3.1a). A change of the
    receive frequency alone (DDC0; on TCI the receiver centre frequency) during the wait does
    not refuse it: it is deferred to the next unkey, as while keyed (A3.1b) (0022 §73 item
@@ -3101,7 +3102,15 @@ Table B7-2 — High Priority packet ([P2] High Priority data packet)
 | 1443 | Step attenuator ADC0 | ignored: the G7250 attenuator is a bit of SPI1 chain B with steps pending hardware (P-RF-4), not identical in meaning ([HIS] HIS 85; HIS-07; 0005 rule 1) | [P2] byte 1443 |
 
 Fields of Tables B7-2 and B10-1 that switch an RF-path relay (Alex words, step attenuators)
-are deferred while keyed and applied after the unkey (A3.9; 0022 §2).
+are deferred while keyed and applied after the unkey (A3.9; 0022 §2). This holds only for a
+field the G7250 honours. A field these tables mark as ignored has no effect at all, so a change
+of it is no RF-path change: it is not deferred, does not end a CW hang delay (A3.4d) and does not
+refuse a waiting key (A3.9a item 3). In this version that is the case for the Alex 0 and Alex 1
+words (bytes 1428–1435) and the step attenuators of Table B7-2. DUC-specific byte 59 (Table
+B10-1) becomes such a field once P-RF-4 is set; from then a change of it is an RF-path change of
+the owner as A3.9 and A3.4d describe: deferred while keyed, and in a gap between CW elements it
+ends the hang delay (`TX_STATE` unkey reason 6). The same holds for any other attenuator field
+once the G7250 honours it.
 
 Other host-to-radio packets: DUC I&Q (B10.7); memory-mapped registers from PC (B8); Erase,
 Program, Set IP (B3.9); DDC audio (not received, B2.3).
@@ -4539,7 +4548,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A3-07 | Not in v1.0 (0030). Controller PTT and KEY inputs are reported and never key the radio without arm, with and without a P2 session while level 1 is active. |
 | T-A3-08 | While keyed, a DUC0 retune inside the same transmit range and RF-path state is followed without unkey. |
 | T-A3-09 | While keyed, a DUC0 change to another `tx_band` entry, or out of all ranges, unkeys before the frequency applies (`TX_STATE` reason 6, or 4 with `LIMIT_TX_FREQ`), keeps the arm, and switches relays only after the unkey; keying again needs a new 0→1 edge. |
-| T-A3-10 | While keyed, an Alex word or step-attenuator change in the High Priority packet is applied only after the unkey; a register write that would switch an RF-path relay is rejected with `KEYED`; a controller ANT or ATU press is ignored and logged. |
+| T-A3-10 | While keyed, an Alex word or step-attenuator change in the High Priority packet has no effect and is not applied after the unkey either (ignored, Table B7-2); with P-RF-4 simulated (reference model), a change of DUC-specific byte 59 while keyed is applied only after the unkey; a register write that would switch an RF-path relay is rejected with `KEYED`; a controller ANT or ATU press is ignored and logged. |
 | T-A3-11 | SWR above S1 caps forward power at `P_swr` to the end of the continuous transmission even if SWR falls back; with CW break-in the cap holds across element gaps shorter than the hang delay and lifts only after the hang delay has run out; the next continuous transmission starts uncapped (reference model; A3.4a). |
 | T-A3-12 | PA temperature at or above T2 caps power at `P_temp`; the cap lifts below T2 minus the hysteresis; a short temperature spike below the filter time constant does not cap (reference model). |
 | T-A3-13 | Under a received flood at line rate to every open port, the watchdog, keyed timeout and limit actions keep their timing (the unkey may come earlier, never later). |
@@ -4578,13 +4587,13 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A3-46 | With CW break-in and a hang delay of 200 ms, SEND and the T/R relay stay in their TX position between elements 100 ms apart and return only after 200 ms without an element and RF gone; a drop event during the hang delay releases SEND at once after RF gone (A3.9a item 4). |
 | T-A3-47 | A drop event while not armed that does not end the session (`TX_ARM` = 0, a C-3 change) changes no field of `TX_ARM_STATE` and issues no new token (a C-3 change: if the session ends by its watchdog over the flash work, B2.3, that end issues its token as usual and is not a failure; 0072); one that ends it (the watchdog stop, `RUN_CLEARED`) changes no field of `TX_ARM_STATE` but issues a new token at the session end, pushed at the next session start; a takeover while not armed sets drop reason 4 `TAKEOVER` (A3.2, A3.6). |
 | T-A3-48 | With CW break-in (hang delay 200 ms) and CWX, KEY and the hardware keyer: an element that comes while PA enable is 0, while inhibited or after a TX frequency outside the ranges does not key, the keyer stops, and it keys again only after a new paddle or KEY closure; on level 1 `ATU_TUNE` = 1 during the hang delay gets `KEYED` (A3.1a, A3.4d, A3.9b). |
-| T-A3-49 | With CW break-in (hang delay 200 ms), in a 100 ms gap between elements: a DUC0 change to another `tx_band` entry, an Alex word change or a `TX_MODE_CLASS` change ends the hang delay with unkey reason 6 or 10, and RF gone, SEND released and the T/R return all come before the relay or class change; PA enable cleared ends it with reason 7; a DDC0 change alone keeps the hang delay and is applied after it (reference model; A3.4d, A3.9a item 4). |
+| T-A3-49 | With CW break-in (hang delay 200 ms), in a 100 ms gap between elements: a DUC0 change to another `tx_band` entry, a change of DUC-specific byte 59 (with P-RF-4 simulated) or a `TX_MODE_CLASS` change ends the hang delay with unkey reason 6 or 10, and RF gone, SEND released and the T/R return all come before the relay or class change; PA enable cleared ends it with reason 7; a DDC0 change alone keeps the hang delay and is applied after it; an Alex word change has no effect and keeps it (reference model; A3.4d, A3.9a item 4; Table B7-2). |
 | T-A3-50 | `ATU_TUNE` = 0 from the owner is accepted while the tune cycle keys (the cycle ends unkeyed), while unarmed and while no cycle runs (no-op, nothing changes) (A3.9b item 1). |
 | T-A3-51 | With break-in and a hang delay of 5000 ms written, the hang delay in force is 2000 ms, the clamp is logged and counted; with High Priority packets stopping during the hang delay, the hang delay ends between `KEYED_TIMEOUT` and `KEYED_TIMEOUT` + 10 ms after the last packet, with `TX_STATE` unkey reason 2, SEND released after RF gone and the T/R relay returned (A3.4d, B10.5). |
 | T-A3-52 | With DDC0 at 7.1 MHz and DUC0 at 14.2 MHz, a PTT 0→1 edge arriving while the RF path returns to the 7 MHz state after an unkey keys after one `t_settle` from the switch to the 14 MHz state, never later than `t_rf_off` + `t_settle` after the edge; a DDC0-only change deferred meanwhile is applied at the next unkey (reference model; A3.9a item 3a). |
 | T-A3-53 | With `t_blank` below the gap between elements (reference model): with break-in and a hang delay of 500 ms, and with break-in clear inside a PTT transmission, RF above the "RF while not keyed" threshold injected in a gap after `t_blank` from the end of the last element's trailing ramp enters the fault state with `RF_NOT_KEYED`, although SEND and the T/R relay are in their TX position; RF that decays within `t_blank` after each element gives no fault (Table A3-2, A3.9a item 6). |
 | T-A3-54 | With DDC0 changed while keyed (receive frequency only) and a PTT 0→1 edge right after the unkey, the edge keys after the TX-side deferred changes and the TX state, and DDC0 stays deferred to the next unkey; in a reference model whose relays cannot be commanded again before they settle, an edge during the return to the receive state keys once the relay has settled, been commanded to the TX state and settled again, within the bound of A3.9a item 3, and is refused when that bound is shorter (A3.9a items 3, 3a). |
-| T-A3-55 | With break-in and a hang delay of 500 ms: High Priority packets in a gap that repeat the Alex word in force do not end the hang delay; an Alex word change received while an element is on is deferred, does not end the hang delay in the following gap and is applied when it ends; a different Alex word received in a gap ends it with unkey reason 6; a DUC0 frequency outside the transmit ranges received in a gap ends it with unkey reason 4 and limit id `LIMIT_TX_FREQ` (A3.4d). |
+| T-A3-55 | With break-in and a hang delay of 500 ms and P-RF-4 simulated (reference model): DUC-specific packets in a gap that repeat byte 59 in force do not end the hang delay; a byte 59 change received while an element is on is deferred, does not end the hang delay in the following gap and is applied when it ends; a different byte 59 received in a gap ends it with unkey reason 6; an Alex word change in a gap has no effect and does not end it; a DUC0 frequency outside the transmit ranges received in a gap ends it with unkey reason 4 and limit id `LIMIT_TX_FREQ` (A3.4d). |
 | T-A3-56 | With a DUC0 change that needs another RF-path state sent with a PTT 0→1 edge (reference model, `t_settle` 20 ms), a CWX paddle edge and an `ATU_TUNE` write 5 ms after the PTT edge are refused (the write with `KEYED`) and not latched; the PTT request keys after the settle; with the PTT request refused at the bound instead, the CWX bit still held does not key until a new edge (A3.9a item 3; 0022 §87 item 4). |
 | T-A3-57 | Level 1, a P2 host sending CW as DUC I&Q with PTT, zero samples (I = Q = 0) between elements and a gap of 300 ms, `t_blank` below the gap (reference model): RF above the "RF while not keyed" threshold injected in a gap is detected, the fault state with `RF_NOT_KEYED` entered, no later than `t_blank` + 10 ms after the last non-zero sample (or after the injection, if later), while PTT stays set; RF that decays within `t_blank` after each element gives no fault; the same with the zero samples fed during an underflow shorter than the underrun time; with non-zero noise samples in the gaps the check does not run there (known limit) (Table A3-2, A3.9a item 6; 0022 §88 item 1). |
 | T-A3-58 | v1.0 (0030): with level 1 active, armed and unarmed, with and without hardware CW selected, toggling the local PTT input (PH6) and the KEY contacts (PH3, PH4) keys nothing, and High Priority status byte 4 bits [0]–[2] stay 0 (reference model with simulated inputs; [HIS] HIS 85). |
