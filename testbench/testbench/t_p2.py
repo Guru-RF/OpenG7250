@@ -20,6 +20,25 @@ def idle(h: Host):
 
 
 # ---------------- B3 discovery ----------------
+@test("T-B3-01")
+def t_b3_01(ctx):
+    """B3.2: a request to the limited broadcast 255.255.255.255:1024 is answered with exactly one reply."""
+    with host(ctx) as h:
+        h.send(PORT_DISC, discovery(), "limited")  # Skip fixture:net.broadcast where the endpoint gives no way
+        got = h.recv(1.0, PORT_DISC)
+        ctx.eq("one reply to a discovery sent to 255.255.255.255:1024 (datagrams from port 1024 in 1 s)", len(got), 1)
+
+
+@test("T-B3-03")
+def t_b3_03(ctx):
+    """B3.2: a request to the directed broadcast address of the radio's subnet is answered with exactly one reply."""
+    with host(ctx) as h:
+        h.send(PORT_DISC, discovery(), "directed")
+        got = h.recv(1.0, PORT_DISC)
+        ctx.eq("one reply to a discovery sent to the subnet's directed broadcast address (datagrams from port 1024 "
+               "in 1 s)", len(got), 1)
+
+
 @test("T-B3-02")
 def t_b3_02(ctx):
     with host(ctx) as h:
@@ -104,6 +123,29 @@ def t_b3_14(ctx):
         ctx.eq("byte 20 = record num_ddc (B4.8)", d[20], rec[0x0E])
 
 
+@test("T-B3-15", whole=True)
+def t_b3_15(ctx):
+    """B3.8: byte 21 is 1 (phase word), the record's dsp_clock_hz is 122 880 000, and the phase word
+    2^32 x 7 100 000 / 122 880 000 in High Priority bytes 9-12 tunes DDC0 to 7.1 MHz within the resolution of
+    the hardware clock. The tuned frequency is not visible through any fixture here: that part is not run,
+    and the test gives no pass (it is also a needs-radio test)."""
+    with host(ctx) as h:
+        d = need_discovery(ctx, h)
+        ctx.eq("byte 21 = 1, phase word (B3.8; Table B3-1)", d[21], 1)
+        rec = need_record(ctx, h)
+        ctx.eq("record dsp_clock_hz = 122 880 000 (B3.8; B4.8)", rec.get(0x12), 122_880_000)
+        if ddc0_offered(ctx, h):
+            h.start()  # General byte 37 bit [3] = 1, as byte 21; High Priority bytes 9-12 the phase word of 7.1 MHz
+            h.recv_alive(0.3)
+            ss = _stream_status(h)
+            ctx.check("with the phase word of 7.1 MHz and General byte 37 bit [3] = 1: DDC0 not stopped for an "
+                      "encoding mismatch (STREAM_STATUS reason not 13; B3.8)", ss is not None and ss & 0x7F != 13,
+                      "no STREAM_STATUS" if ss is None else f"reason {ss & 0x7F}")
+            idle(h)
+        ctx.part("DDC0 tuned to 7.1 MHz within the resolution of the hardware clock: not run, no fixture here shows "
+                 "the frequency DDC0 tunes (needs-radio)")
+
+
 @test("T-B3-17")
 def t_b3_17(ctx):
     with host(ctx) as h:
@@ -122,6 +164,35 @@ def t_b3_18(ctx):
         ctx.eq("answered with non-zero bytes 5-59", len(r), 1)
         h.send(PORT_DISC, bytes(b[:5]))
         ctx.eq("answered with a 5-byte request", len(h.recv(0.5, PORT_DISC)), 1)
+
+
+@test("T-B3-19")
+def t_b3_19(ctx):
+    """B3.1, B3.4: a discovery from a host that is not the owner, while the owner streams DDC0, is answered
+    (byte 4 = 0x03) and does not interrupt the stream: DDC0's sequence numbers go on by one, without a restart."""
+    other = ctx.net.host_index(True, 1)  # a second host inside the subnet; Skip fixture:net.hosts
+    with host(ctx) as a, Host(ctx.net, other) as b:
+        need_ddc0(ctx, a)
+        a.start(192)
+        ddc = [d for _, d, _ in a.recv_alive(0.3, PORT_DDC0)]
+        if not ctx.check("DDC0 streams to the owner before the discoveries", len(ddc) > 0, f"{len(ddc)} packets in 0.3 s"):
+            idle(a)
+            return
+        replies, n = [], 20
+        for _ in range(n):  # one discovery every 100 ms from host B, within B3.2's rate limit (10 per second)
+            b.send(PORT_DISC, discovery())
+            ddc += [d for _, d, _ in a.recv_alive(0.1, PORT_DDC0)]
+            replies += [d for _, d, _ in b.recv(0.01, PORT_DISC)]
+        tail = [d for _, d, _ in a.recv_alive(0.3, PORT_DDC0)]
+        ddc += tail
+        replies += [d for _, d, _ in b.recv(0.2, PORT_DISC)]
+        idle(a)
+        ctx.eq(f"host B's {n} discoveries while A streams: one reply each", len(replies), n)
+        ctx.all_of("byte 4 = 0x03 in each reply to host B (B3.4)", [r[4] for r in replies], lambda x: x == 3)
+        seqs = [struct.unpack_from(">I", d)[0] for d in ddc]
+        ctx.all_of("DDC0 not interrupted: its sequence numbers go on by one", list(zip(seqs, seqs[1:])),
+                   lambda x: x[1] - x[0] == 1)
+        ctx.at_least("DDC0 still streams after the discoveries", len(tail), what="DDC0 packets in 0.3 s")
 
 
 @test("T-B3-20", "T-B11-03")
