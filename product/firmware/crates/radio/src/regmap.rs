@@ -484,6 +484,30 @@ mod tests {
     }
 
     #[test]
+    fn factory_reads_of_limit_swr_and_limit_pa_temp_are_0_not_known_t_a3_03() {
+        // Until the calibration set holds S2 and T3 (P-PWR-2), neither limit has a value, not
+        // even a built-in one: GET_CONFIG leaves out tags 9 and 10 (0074). A register answer
+        // must carry a value (B8.4), so they read 0, "not known", and writes get NOT_CALIBRATED
+        // (A1.12 item 4; T-A1-64). LIMIT_TX_TIME and LIMIT_FWD_POWER have built-in values and
+        // read them (Table B8-2).
+        let mut m = map();
+        let tx = TxCore::new(1, &MEASURED);
+        assert!(!MEASURED.complete_for_tx(), "factory state: no calibration set");
+        assert_eq!((m.read(LIMIT_SWR, &tx), m.read(LIMIT_PA_TEMP, &tx)), (Some(0), Some(0)));
+        assert_eq!((m.read(LIMIT_TX_TIME, &tx), m.read(LIMIT_FWD_POWER, &tx)), (Some(BUILTIN_TX_TIME_MS), Some(BUILTIN_FWD_POWER_MW)));
+        // A write, stricter or 0: NOT_CALIBRATED, and the answer still carries 0.
+        let mut tx = tx;
+        let a = run(&mut m, &mut tx, true, &[(LIMIT_SWR, 1500), (LIMIT_PA_TEMP, 60_000), (LIMIT_SWR, 0)]);
+        for i in [0, 2, 4] {
+            assert_eq!(a.pairs[i].1, 0, "answer {i}: {:?}", a.pairs[i]);
+            assert_eq!(a.pairs[i + 1].1 & 0xFF, WriteReject::NotCalibrated as u32);
+        }
+        // Read again after a session end: still 0.
+        m.session_end();
+        assert_eq!((m.read(LIMIT_SWR, &tx), m.read(LIMIT_PA_TEMP, &tx)), (Some(0), Some(0)));
+    }
+
+    #[test]
     fn fault_clear_of_a_class_1_code_after_10_s_t_a3_23() {
         use g7250_safety::fault::code::WDT_RESET_AT_START;
         let mut m = map();
