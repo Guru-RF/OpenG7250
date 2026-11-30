@@ -545,6 +545,11 @@ impl Limits {
             self.inhibit &= !(1 << id::PA_TEMP);
         }
         // FAULT PA_OVERTEMP: entered once per crossing of T4 (a FAULT is a trip, keyed or not).
+        // Proposed 0107 point 4 (not accepted): one sample crossing T3 and T4 together would be
+        // one trip, the strongest action. Today's text is silent, so this counts 2 trips (the T3
+        // UNKEY above and this FAULT) until ON8ST decides; the test
+        // pa_temp_t4_enters_pa_overtemp_once_and_its_condition_goes_below_t4_minus_hysteresis pins
+        // it.
         if t >= t4 {
             if !self.overtemp {
                 self.overtemp = true;
