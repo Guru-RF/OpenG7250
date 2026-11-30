@@ -171,6 +171,106 @@ impl Limits {
     }
 }
 
+/// Why a compaction ran, for the log line `store: compaction (<cause>)` (A1.7; proposed 0104
+/// point 2). The words are fixed; a later cause adds a word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// A C-3 write (A1.6 C-3; 0072 point 1).
+    C3,
+    /// The live sector had no room for a record, or for the room a caller reserved.
+    SectorFull,
+    /// A new secret over an old one, by a compaction (A1.10; 0069).
+    StaleSecret,
+    /// A factory reset, begun or finished (A1.6a).
+    FactoryReset,
+    /// Not in 0104's list (reported to spec): `CLEAR_CALIBRATION`'s compaction (A1.12).
+    CalibrationCleared,
+    /// Not in 0104's list (reported to spec): a forced compaction of a test build.
+    Forced,
+}
+
+impl Cause {
+    /// The log line (0104 point 2).
+    pub const fn line(self) -> &'static str {
+        match self {
+            Cause::C3 => "store: compaction (C-3)",
+            Cause::SectorFull => "store: compaction (sector full)",
+            Cause::StaleSecret => "store: compaction (stale secret)",
+            Cause::FactoryReset => "store: compaction (factory reset)",
+            Cause::CalibrationCleared => "store: compaction (calibration cleared)",
+            Cause::Forced => "store: compaction (forced)",
+        }
+    }
+}
+
+/// The store map of this build (proposed 0104 point 1): where in a generation the number, its
+/// second place, the commit word and the C-3 record lie, and how a record is framed. A build
+/// output next to the packages, read by the emulator's fixtures only; not part of the network
+/// interface, and the radio never reads it. It describes the layout, which stays the firmware's
+/// choice (A1.6, 0104 point 3). Written from this crate's constants, so it cannot drift.
+pub fn write_map(w: &mut impl core::fmt::Write) -> core::fmt::Result {
+    let c3 = padded(LIMITS_LEN);
+    writeln!(w, "# G7250 store map (proposed 0104). For the emulator's fixtures only; the radio never reads it.")?;
+    writeln!(w, "# Addresses are absolute; offsets in bytes; numbers little-endian unless said.")?;
+    writeln!(w)?;
+    writeln!(w, "[sectors]")?;
+    for (i, r) in STORE_SECTORS.iter().enumerate() {
+        writeln!(w, "sector{} = 0x{:08X}-0x{:08X}  (flash sector {})", i, r.start, r.end, 6 + i)?;
+    }
+    writeln!(w, "flash_word = {}  (programmed once, whole and aligned; erased = 0xFF)", FLASH_WORD)?;
+    writeln!(w)?;
+    writeln!(w, "[record]")?;
+    writeln!(w, "# A record is a {}-byte header and its payload, padded with 0xFF to whole flash words.", HEADER)?;
+    writeln!(w, "magic = 0  u32 0x{:08X} (\"G7ST\")", MAGIC)?;
+    writeln!(w, "kind = 4  u8")?;
+    writeln!(w, "version = 5  u8 (payload format version)")?;
+    writeln!(w, "length = 6  u16 (payload bytes)")?;
+    writeln!(w, "sequence = 8  u32 (+1 per record written)")?;
+    writeln!(w, "crc = 12  u32 (CRC-32 of header bytes 0-11, then the payload)")?;
+    writeln!(w, "payload = {}", HEADER)?;
+    writeln!(w)?;
+    writeln!(w, "[kinds]")?;
+    for (k, n) in [
+        (Kind::BootRecord, "boot record"),
+        (Kind::BootCounter, "boot counter"),
+        (Kind::Config, "configuration"),
+        (Kind::Calibration, "calibration set"),
+        (Kind::Secret, "secret"),
+        (Kind::Commit, "commit: payload the generation number u32 (the commit word)"),
+        (Kind::Staging, "staging"),
+        (Kind::Wipe, "factory reset mark"),
+        (Kind::Begin, "begin: payload the generation number u32, then the commit word's address u32; version 2 = a first generation"),
+        (Kind::Limits, "C-3 record of a generation"),
+        (Kind::LimitsState, "C-3 state record: payload a number u32, then a C-3 payload"),
+    ] {
+        writeln!(w, "{} = {}", k as u8, n)?;
+    }
+    writeln!(w)?;
+    writeln!(w, "[generation]")?;
+    writeln!(w, "# Every compaction writes one generation from the start of the sector it erased, in this order:")?;
+    writeln!(w, "begin = sector start  (kind 9)")?;
+    writeln!(w, "number_second_place = sector start + {}  u32 (the begin record's payload, bytes 0-3)", HEADER)?;
+    writeln!(w, "commit_address = sector start + {}  u32 (the begin record's payload, bytes 4-7)", HEADER + 4)?;
+    writeln!(w, "data = after the begin record: the newest record of each kind kept, in kind order 1, 2, 3, 4, 5, 7, 8")?;
+    writeln!(w, "c3_record = commit_address - {}  (kind 10; payload {} bytes)", c3, LIMITS_LEN)?;
+    writeln!(w, "commit = commit_address  (kind 6)")?;
+    writeln!(w, "commit_word = commit_address + {}  u32 (the generation number, its first place)", HEADER)?;
+    writeln!(w, "appended = after the commit record: records written since, newest last; C-3 state records (kind 11) among them")?;
+    writeln!(w, "live = the sector whose valid commit has the highest generation; none anywhere: sector1 as generation 0")?;
+    writeln!(w)?;
+    writeln!(w, "[c3_payload]")?;
+    writeln!(w, "# {} bytes; an item of all ones is \"not tightened\" (the built-in value).", LIMITS_LEN)?;
+    writeln!(w, "lost = 0  u8 (1 = C-3 lost)")?;
+    writeln!(w, "max_tx_time_ms = 1  u32")?;
+    writeln!(w, "band = 5  u16 x {} (tx_band entries; Table M-3 tag 8)", LIMIT_BANDS)?;
+    writeln!(w, "swr_s2_x100 = {}  u16", 5 + 2 * LIMIT_BANDS)?;
+    writeln!(w, "pa_temp_t3 = {}  u16", 7 + 2 * LIMIT_BANDS)?;
+    Ok(())
+}
+
+/// Compactions remembered until the caller logs them (a factory reset makes two).
+const CAUSES: usize = 4;
+
 /// How C-3 was judged at open (A1.6 "C-3 at a start"), for the log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Judged {
@@ -308,13 +408,15 @@ pub struct Store<F> {
     /// The live sector held a complete generation at open ([`Self::live_complete`]), before
     /// anything this start writes (A1.10 "Start check").
     complete_at_open: bool,
+    /// The causes of the compactions not yet taken for the log, oldest first (0104).
+    causes: [Option<Cause>; CAUSES],
 }
 
 impl<F: FlashIo> Store<F> {
     /// Scan both sectors and pick the live one. `writer` is who writes: the application or the
     /// boot stage.
     pub fn open(io: F, writer: Writer) -> Result<Self, Error<F::Error>> {
-        let mut s = Store { io, writer, live: 1, generation: 0, end: STORE_SECTORS[1].start, seq: 0, unreadable: 0, unreadable_at_open: 0, fell_back: false, limits: Limits::BUILTIN, judged: Judged::Factory, number: 0, complete_at_open: false };
+        let mut s = Store { io, writer, live: 1, generation: 0, end: STORE_SECTORS[1].start, seq: 0, unreadable: 0, unreadable_at_open: 0, fell_back: false, limits: Limits::BUILTIN, judged: Judged::Factory, number: 0, complete_at_open: false, causes: [None; CAUSES] };
         let a = s.scan(STORE_SECTORS[0])?;
         let unreadable_a = s.unreadable;
         let b = s.scan(STORE_SECTORS[1])?;
@@ -675,7 +777,7 @@ impl<F: FlashIo> Store<F> {
             return Err(Error::TooLarge);
         }
         if padded(payload.len()) > if kind == Kind::Wipe { self.room() } else { self.free() } {
-            self.compact_keep(|_| true)?;
+            self.compact_keep(|_| true, Cause::SectorFull)?;
         }
         self.end = self.write_at(STORE_SECTORS[self.live], self.end, kind, version, payload)?;
         Ok(())
@@ -685,8 +787,8 @@ impl<F: FlashIo> Store<F> {
     /// factory reset or before a switch to stock, 0024 R5), by a compaction that leaves them out.
     /// The old sector still holds them until the next compaction erases it; a caller that must
     /// destroy a kind for good calls this twice.
-    pub fn compact_without(&mut self, drop: impl Fn(Kind) -> bool) -> Result<(), Error<F::Error>> {
-        self.compact_keep(|k| !drop(k))
+    pub fn compact_without(&mut self, drop: impl Fn(Kind) -> bool, cause: Cause) -> Result<(), Error<F::Error>> {
+        self.compact_keep(|k| !drop(k), cause)
     }
 
     /// Make sure that `bytes` of records can be appended without an erase: compacts now if the
@@ -701,7 +803,7 @@ impl<F: FlashIo> Store<F> {
         if bytes > Self::max_free() {
             return Err(Error::TooLarge);
         }
-        self.compact()?;
+        self.compact_keep(|_| true, Cause::SectorFull)?;
         if self.free() >= bytes { Ok(()) } else { Err(Error::TooLarge) }
     }
 
@@ -732,7 +834,14 @@ impl<F: FlashIo> Store<F> {
 
     /// Force a compaction now (management or test).
     pub fn compact(&mut self) -> Result<(), Error<F::Error>> {
-        self.compact_keep(|_| true)
+        self.compact_keep(|_| true, Cause::Forced)
+    }
+
+    /// The cause of the oldest compaction not yet taken, for the log line of 0104 point 2.
+    pub fn take_compaction(&mut self) -> Option<Cause> {
+        let c = self.causes[0].take()?;
+        self.causes.rotate_left(1);
+        Some(c)
     }
 
     /// Write a record by a compaction into the other sector, which never holds an older record
@@ -742,7 +851,8 @@ impl<F: FlashIo> Store<F> {
         if payload.len() > MAX_PAYLOAD || !Kind::DATA.contains(&kind) {
             return Err(Error::TooLarge);
         }
-        self.compact_with(|_| true, Some((kind, version, payload)))
+        let cause = if kind == Kind::Secret { Cause::StaleSecret } else { Cause::Forced };
+        self.compact_with(|_| true, Some((kind, version, payload)), cause)
     }
 
     /// A factory reset (A1.6a): remove the kinds for which `drop` is true from both sectors and
@@ -758,12 +868,12 @@ impl<F: FlashIo> Store<F> {
     /// the old items and no mark.
     pub fn wipe(&mut self, drop: impl Fn(Kind) -> bool, kind: Kind, remake: impl Fn(Option<&[u8]>, &mut [u8]) -> Option<usize>) -> Result<(), Error<F::Error>> {
         if self.room() < FLASH_WORD {
-            self.compact_with(|_| true, Some((Kind::Wipe, 1, &[1])))?;
+            self.compact_with(|_| true, Some((Kind::Wipe, 1, &[1])), Cause::FactoryReset)?;
             return self.finish_wipe(drop, kind, remake);
         }
         self.put(Kind::Wipe, 1, &[1])?;
         self.finish_wipe(drop, kind, remake)?;
-        self.compact()
+        self.compact_keep(|_| true, Cause::FactoryReset)
     }
 
     /// A wipe was begun and its first compaction did not end.
@@ -777,7 +887,7 @@ impl<F: FlashIo> Store<F> {
         let (mut old, mut new) = ([0u8; MAX_PAYLOAD], [0u8; MAX_PAYLOAD]);
         let n = self.get(kind, &mut old)?.map(|(_, n)| n);
         let len = remake(n.map(|n| &old[..n]), &mut new);
-        self.compact_with(|k| k != Kind::Wipe && k != kind && !drop(k), len.map(|l| (kind, 1, &new[..l])))
+        self.compact_with(|k| k != Kind::Wipe && k != kind && !drop(k), len.map(|l| (kind, 1, &new[..l])), Cause::FactoryReset)
     }
 
     /// The live sector holds a complete generation (A1.10; 0069 addendum): one with a readable
@@ -848,7 +958,7 @@ impl<F: FlashIo> Store<F> {
         if new.is_some_and(|n| n.2.len() > MAX_PAYLOAD || !Kind::DATA.contains(&n.0)) {
             return Err(Error::TooLarge);
         }
-        self.compact_full(|_| true, new, limits)
+        self.compact_full(|_| true, new, limits, Cause::C3)
     }
 
     /// Erase the sector that is not live. For the start check only after
@@ -877,17 +987,22 @@ impl<F: FlashIo> Store<F> {
         self.fell_back
     }
 
-    fn compact_keep(&mut self, keep: impl Fn(Kind) -> bool) -> Result<(), Error<F::Error>> {
-        self.compact_with(keep, None)
+    fn compact_keep(&mut self, keep: impl Fn(Kind) -> bool, cause: Cause) -> Result<(), Error<F::Error>> {
+        self.compact_with(keep, None, cause)
     }
 
-    fn compact_with(&mut self, keep: impl Fn(Kind) -> bool, new: Option<(Kind, u8, &[u8])>) -> Result<(), Error<F::Error>> {
-        self.compact_full(keep, new, self.limits)
+    fn compact_with(&mut self, keep: impl Fn(Kind) -> bool, new: Option<(Kind, u8, &[u8])>, cause: Cause) -> Result<(), Error<F::Error>> {
+        self.compact_full(keep, new, self.limits, cause)
     }
 
     /// A compaction: begin record, the kinds kept (or the new record), the C-3 record with
     /// `limits` (the judged ones, unless a C-3 write sets new ones), the commit (0072 points 1, 2).
-    fn compact_full(&mut self, keep: impl Fn(Kind) -> bool, new: Option<(Kind, u8, &[u8])>, limits: Limits) -> Result<(), Error<F::Error>> {
+    fn compact_full(&mut self, keep: impl Fn(Kind) -> bool, new: Option<(Kind, u8, &[u8])>, limits: Limits, cause: Cause) -> Result<(), Error<F::Error>> {
+        // Logged whether it completes or not (0104 point 2: every compaction); the oldest kept
+        // when more than CAUSES wait.
+        if let Some(slot) = self.causes.iter_mut().find(|c| c.is_none()) {
+            *slot = Some(cause);
+        }
         // A first generation if the live sector holds no complete one (A1.10 "Start check").
         let begin = if self.live_complete()? { 1 } else { BEGIN_FIRST };
         // (1) Erase the other sector. The live sector is not touched.
@@ -1442,7 +1557,7 @@ mod tests {
         let mut s = Store::open(Sim::new(), APP).unwrap();
         s.put(Kind::Secret, 1, &[1u8; 32]).unwrap();
         s.put(Kind::Config, 1, b"cfg").unwrap();
-        s.compact_without(|k| k == Kind::Secret).unwrap();
+        s.compact_without(|k| k == Kind::Secret, Cause::Forced).unwrap();
         let mut s = Store::open(s.release(), APP).unwrap();
         assert_eq!(get(&mut s, Kind::Secret), None);
         assert!(get(&mut s, Kind::Config).is_some());
@@ -2411,7 +2526,7 @@ mod tests {
         s.compact().unwrap();
         let mut s = reopen(s);
         assert!(s.live_complete().unwrap());
-        s.compact_without(|k| k == Kind::Secret || k == Kind::Config).unwrap();
+        s.compact_without(|k| k == Kind::Secret || k == Kind::Config, Cause::Forced).unwrap();
         assert!(reopen(s).live_complete().unwrap(), "a committed generation of the owner's store");
     }
     #[test]
@@ -2657,5 +2772,73 @@ mod tests {
         let free = s.free();
         assert_eq!(s.reserve(free), Ok(()));
         assert_eq!(s.generation(), g, "no compaction for an exact fit");
+    }
+
+    #[test]
+    fn every_compaction_is_logged_with_its_cause_0104() {
+        let mut s = Store::open(Sim::new(), APP).unwrap();
+        assert_eq!(s.take_compaction(), None);
+        // C-3: a configuration write with a C-3 item.
+        s.write_limits(Some((Kind::Config, 1, b"cfg")), Limits::BUILTIN).unwrap();
+        // Stale secret: a new secret over an old one.
+        s.put(Kind::Secret, 1, &[1; 32]).unwrap();
+        s.replace(Kind::Secret, 1, &[2; 32]).unwrap();
+        // Calibration cleared; forced.
+        s.compact_without(|k| k == Kind::Calibration, Cause::CalibrationCleared).unwrap();
+        s.compact().unwrap();
+        let lines: std::vec::Vec<&str> = core::iter::from_fn(|| s.take_compaction()).map(Cause::line).collect();
+        assert_eq!(lines, ["store: compaction (C-3)", "store: compaction (stale secret)", "store: compaction (calibration cleared)", "store: compaction (forced)"]);
+        // Sector full: records until a put compacts.
+        let g = s.generation();
+        while s.generation() == g {
+            s.put(Kind::Calibration, 1, &[3; 900]).unwrap();
+        }
+        assert_eq!(s.take_compaction(), Some(Cause::SectorFull));
+        // A factory reset: its compactions.
+        s.wipe(|k| k == Kind::Secret, Kind::Config, |_, b| {
+            b[..3].copy_from_slice(b"new");
+            Some(3)
+        })
+        .unwrap();
+        let mut n = 0;
+        while let Some(c) = s.take_compaction() {
+            assert_eq!(c, Cause::FactoryReset);
+            n += 1;
+        }
+        assert!(n >= 1);
+        assert_eq!(Cause::FactoryReset.line(), "store: compaction (factory reset)");
+    }
+
+    #[test]
+    fn the_store_map_names_the_places_a_compaction_writes_0104() {
+        // The places the map gives, read back after a real compaction.
+        let mut s = Store::open(Sim::new(), APP).unwrap();
+        s.put(Kind::Config, 1, b"config").unwrap();
+        s.put(Kind::Secret, 1, &[9; 32]).unwrap();
+        s.compact().unwrap();
+        let g = s.generation();
+        let start = STORE_SECTORS[s.live_sector()].start;
+        let mut io = s.release();
+        let u32_at = |io: &mut Sim, a: u32| {
+            let mut b = [0u8; 4];
+            io.read(a, &mut b).unwrap();
+            u32::from_le_bytes(b)
+        };
+        let mut h = [0u8; HEADER];
+        io.read(start, &mut h).unwrap();
+        assert_eq!((u32::from_le_bytes([h[0], h[1], h[2], h[3]]), h[4]), (MAGIC, Kind::Begin as u8));
+        assert_eq!(u32_at(&mut io, start + HEADER as u32), g, "number_second_place");
+        let commit = u32_at(&mut io, start + HEADER as u32 + 4);
+        io.read(commit, &mut h).unwrap();
+        assert_eq!(h[4], Kind::Commit as u8);
+        assert_eq!(u32_at(&mut io, commit + HEADER as u32), g, "commit_word");
+        io.read(commit - padded(LIMITS_LEN), &mut h).unwrap();
+        assert_eq!((h[4], u16::from_le_bytes([h[6], h[7]]) as usize), (Kind::Limits as u8, LIMITS_LEN), "c3_record");
+        // The text names those places.
+        let mut m = std::string::String::new();
+        write_map(&mut m).unwrap();
+        for l in ["number_second_place = sector start + 16", "commit_address = sector start + 20", "commit_word = commit_address + 16", "c3_record = commit_address - 64", "sector0 = 0x080C0000-0x080E0000"] {
+            assert!(m.contains(l), "{l}");
+        }
     }
 }

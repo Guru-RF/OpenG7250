@@ -334,6 +334,12 @@ pub fn safe_reset(mgmt: &mut mgmt_init::MgmtInit, reason: Reason) -> ! {
             let up = Instant::now().as_millis() as u32;
             g7250_board::logmem::last(|r| r.log(up, format_args!("store: factory reset not finished; the next start finishes it")));
         }
+        // Each compaction of the reset, with its cause (0104 point 2), kept over the reset.
+        while let Some(c) = mgmt.store.as_mut().and_then(|s| s.take_compaction()) {
+            println!("app: {}", c.line());
+            let up = Instant::now().as_millis() as u32;
+            g7250_board::logmem::last(|r| r.log(up, format_args!("{}", c.line())));
+        }
     }
     commanded_reset(reason)
 }

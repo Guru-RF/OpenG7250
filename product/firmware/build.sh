@@ -111,6 +111,9 @@ $tool merge "$out/g7250.elf" "$out/g7250-boot.elf" "$out/g7250-app-a.elf"
 # Named g7250-<version>-slot-<a|b>.g7pk (0071); out/ starts empty, so no earlier one is left.
 $tool package app-a "$out/g7250-app-a.bin" "$out"
 $tool package app-b "$out/g7250-app-b.bin" "$out"
+# The store map of this build, next to its packages (proposed 0104 point 1): for the
+# emulator's fixtures only; the radio never reads it.
+cargo run --quiet -p g7250-store --example store_map > "$out/g7250-store-map.txt"
 
 echo "== test build: compaction at every start (emulator only)"
 (cd board && cargo build --release -p g7250-app --features test-compact-at-start --target-dir target/test-compact)
@@ -154,6 +157,10 @@ for slot in a b; do
   done
 done
 
+(cd "$out" && shasum -a 256 size.txt g7250.elf g7250-boot.elf g7250-app-a.elf g7250-app-b.elf ./*.bin ./*.g7pk g7250-store-map.txt test/g7250-app-a-compact.elf test/g7250-app-a-fill.elf test/g7250-compact.elf test/g7250-fill.elf test/*.pkg > SHA256SUMS)
+    }
+
+    #[test]
 echo "== the built packages through the update path (A1.8; crates/update/tests/built_packages.rs)"
 # The .g7pk files that leave this build, staged and verified by the stager the radio runs: each
 # accepted with the other slot running, refused with its own, refused with a byte flipped; the
