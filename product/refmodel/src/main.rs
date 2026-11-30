@@ -122,7 +122,7 @@ fn main() {
         }
     });
 
-    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "sensor.set", "pa.detector", "pa.observe"];
+    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "sensor.set", "pa.detector", "pa.observe", "rf.log"];
     if cfg.f1_open {
         fixtures.push("installer.state");
     }
@@ -382,6 +382,20 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
                 Ok(()) => ok(J::Null),
                 Err(e) => err(&e),
             }
+        }
+        "rf.log" => {
+            // model only: the RF-path events of A3.9a since start (relay, tr, send, rf), t_us, value
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("read");
+            if action == "start" {
+                r.rf.log = Some(Vec::new());
+                return ok(J::obj(vec![("t_us", J::Num(now as f64))]));
+            }
+            let ev = r.rf.log.clone().unwrap_or_default();
+            if action == "stop" {
+                r.rf.log = None;
+            }
+            ok(J::obj(vec![("events", J::Arr(ev.iter().map(|(t, k, v)| J::obj(vec![
+                ("t_us", J::Num(*t as f64)), ("kind", J::Str(k.to_string())), ("value", J::Num(*v as f64))])).collect()))]))
         }
         "pa.detector" => {
             // model only: the detector kind of Table A3-3 (pep_env, pep, mean); simulated, default mean

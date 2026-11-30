@@ -116,6 +116,8 @@ pub mod unkey {
     pub const RELEASED: u8 = 1;
     pub const KEYED_TIMEOUT: u8 = 2;
     pub const ARM_DROPPED: u8 = 5;
+    /// a change that needs another TX RF-path state while keyed (A3.9)
+    pub const RF_PATH: u8 = 6;
     pub const PA_DISABLED: u8 = 7;
     pub const LIMIT: u8 = 4;
     pub const CW_CAP: u8 = 9;

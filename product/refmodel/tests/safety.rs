@@ -85,6 +85,7 @@ impl B {
         self.at(20 * MS);
         self.t += MS;
         self.r.on_datagram(self.t, &rx(self.a, port::HIGH_PRIORITY, &hp(on)));
+        self.at(30 * MS); // a key reaches RF after the A3.9a item 4 sequence (t_settle 20 ms); RF gone 30 ms
     }
     fn set(&mut self, name: &str, v: Option<f64>) {
         self.r.sensors.set(name, v).unwrap();

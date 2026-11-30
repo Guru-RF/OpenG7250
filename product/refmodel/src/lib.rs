@@ -10,5 +10,6 @@ pub mod mgmt;
 pub mod pa;
 pub mod prx2;
 pub mod radio;
+pub mod rfpath;
 pub mod safety;
 pub mod util;

@@ -1,0 +1,371 @@
+//! The RF path of A3.1b, A3.9 and A3.9a on the model (rfpath.rs; simulated t_settle 20 ms, t_rf_off 30 ms,
+//! P_rf_off 1 W). No network. GPL-3.0-or-later, (c) 2026 ON8ST.
+
+use std::net::{Ipv4Addr, SocketAddrV4};
+
+use g7250_refmodel::codes::*;
+use g7250_refmodel::radio::{Config, Radio, Rx, MS};
+use g7250_refmodel::rfpath::{T_RF_OFF_US, T_SETTLE_US};
+
+fn rx<'a>(src: SocketAddrV4, port: u16, data: &'a [u8]) -> Rx<'a> {
+    Rx { src, local_port: port, to_ip: None, data }
+}
+fn phase(hz: f64) -> [u8; 4] {
+    ((hz * 4_294_967_296.0 / DSP_CLOCK_HZ as f64) as u32).to_be_bytes()
+}
+fn regw(pairs: &[(u16, u32)]) -> Vec<u8> {
+    let mut v = vec![0u8; 4];
+    for (a, d) in pairs {
+        v.extend_from_slice(&a.to_be_bytes());
+        v.extend_from_slice(&d.to_be_bytes());
+    }
+    v
+}
+
+struct B {
+    r: Radio,
+    a: SocketAddrV4,
+    t: u64,
+    ddc: f64,
+    duc: f64,
+    ptt: bool,
+    /// CWX dot paddle held (High Priority byte 5 bits 0 and 1)
+    dot: bool,
+}
+
+impl B {
+    /// Armed, SSB, DDC0 7.1 MHz and DUC0 14.2 MHz (split, A3.1b), RF delay `rf_delay_ms`.
+    fn new(rf_delay_ms: u8) -> B {
+        let mut r = Radio::new(Config { calibrated: true, ..Config::default() }, 0);
+        let a = SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 1), 50000);
+        let mut g = vec![0u8; 60];
+        g[37] = 0b1000;
+        g[38] = 1;
+        g[58] = 1;
+        r.on_datagram(0, &rx(a, port::DISCOVERY, &g));
+        let mut duc = vec![0u8; 60];
+        duc[13] = rf_delay_ms;
+        r.on_datagram(0, &rx(a, port::DUC_SPECIFIC, &duc));
+        let mut b = B { r, a, t: 0, ddc: 7.1e6, duc: 14.2e6, ptt: false, dot: false };
+        b.hp();
+        b.w(&[(reg::TX_MODE_CLASS, 1)]);
+        let tok = b.r.token;
+        b.w(&[(reg::TX_ARM, tok ^ ARM_MAGIC)]);
+        b.r.rf.log = Some(Vec::new());
+        b.at(50 * MS);
+        b
+    }
+    fn hp(&mut self) {
+        let mut h = vec![0u8; 1444];
+        h[4] = 1 | (self.ptt as u8) << 1;
+        h[5] = if self.dot { 0b011 } else { 0 };
+        h[9..13].copy_from_slice(&phase(self.ddc));
+        h[329..333].copy_from_slice(&phase(self.duc));
+        self.t += MS;
+        self.r.on_datagram(self.t, &rx(self.a, port::HIGH_PRIORITY, &h));
+    }
+    fn w(&mut self, pairs: &[(u16, u32)]) {
+        self.t += MS;
+        self.r.on_datagram(self.t, &rx(self.a, port::REGMAP, &regw(pairs)));
+    }
+    fn at(&mut self, dt: u64) {
+        let end = self.t + dt;
+        while self.t < end {
+            self.t += MS;
+            self.r.tick(self.t);
+            if self.t % (40 * MS) == 0 {
+                self.hp();
+            }
+        }
+    }
+    fn events(&self) -> Vec<(u64, &'static str, u32)> {
+        self.r.rf.log.clone().unwrap_or_default()
+    }
+    fn when(&self, kind: &str, v: u32, after: u64) -> Option<u64> {
+        self.events().iter().find(|e| e.1 == kind && e.2 == v && e.0 >= after).map(|e| e.0)
+    }
+}
+
+#[test]
+fn split_receive_in_7_mhz_state_key_in_14_mhz_with_settle_send_rf_delay() {
+    let mut b = B::new(5);
+    assert_eq!(b.r.rf.state, 3, "unkeyed: the state of DDC0 7.1 MHz (tx_band entry 3)");
+    b.ptt = true;
+    b.hp();
+    let edge = b.t;
+    assert!(b.r.keying() && !b.r.tx.keyed, "the edge accepted, no RF yet");
+    b.at(40 * MS);
+    let relay = b.when("relay", 5, edge).expect("relays to the 14 MHz TX state");
+    let tr = b.when("tr", 1, edge).expect("T/R to TX");
+    let send = b.when("send", 1, edge).expect("SEND");
+    let rf = b.when("rf", 1, edge).expect("RF");
+    assert!(relay <= tr && tr + T_SETTLE_US <= send, "settle after the last relay command before SEND");
+    assert_eq!(rf - send, 5 * MS, "the RF delay of DUC-specific byte 13");
+    assert!(b.r.tx.keyed);
+    // unkey: RF off at once, SEND released and T/R back after RF gone, then the receive state
+    b.ptt = false;
+    b.hp();
+    let off = b.t;
+    assert!(!b.r.tx.keyed);
+    b.at(60 * MS);
+    let send0 = b.when("send", 0, off).unwrap();
+    let tr0 = b.when("tr", 0, off).unwrap();
+    assert!(send0 >= off + T_RF_OFF_US && tr0 >= send0);
+    assert_eq!(b.r.rf.state, 3, "back to the 7 MHz state");
+}
+
+#[test]
+fn while_keyed_a_duc0_change_to_another_state_unkeys_first() {
+    let mut b = B::new(0);
+    b.ptt = true;
+    b.hp();
+    b.at(40 * MS);
+    b.duc = 14.3e6; // the same tx_band entry: followed
+    b.hp();
+    assert!(b.r.tx.keyed);
+    b.duc = 21.2e6; // entry 7: another TX state
+    b.hp();
+    assert!(!b.r.tx.keyed);
+    assert_eq!(b.r.read(reg::TX_STATE).unwrap() >> 16 & 0xFF, unkey::RF_PATH as u32);
+    b.ptt = false;
+    b.hp();
+    b.at(60 * MS);
+    b.duc = 14.2e6;
+    b.ptt = true;
+    b.hp();
+    b.at(40 * MS);
+    b.duc = 13.0e6; // out of every range
+    b.hp();
+    let ts = b.r.read(reg::TX_STATE).unwrap();
+    assert_eq!((ts & 1, ts >> 16 & 0xFF, ts >> 24), (0, unkey::LIMIT as u32, limit::TX_FREQ as u32));
+}
+
+#[test]
+fn a_waiting_key_is_refused_when_the_tx_state_changes() {
+    let mut b = B::new(0);
+    b.ptt = true;
+    b.hp();
+    b.at(5 * MS);
+    b.duc = 21.2e6;
+    b.hp();
+    assert!(!b.r.keying(), "refused, not latched");
+    b.at(60 * MS);
+    assert!(!b.r.tx.keyed);
+}
+
+#[test]
+fn a_ddc0_change_while_keyed_is_deferred_to_the_return() {
+    let mut b = B::new(0);
+    b.ptt = true;
+    b.hp();
+    b.at(40 * MS);
+    b.ddc = 3.6e6; // entry 2
+    b.hp();
+    assert_eq!(b.r.rf.state, 5, "keyed: the TX state stays");
+    b.ptt = false;
+    b.hp();
+    b.at(10 * MS);
+    assert_eq!(b.r.rf.state, 5, "RF still going: no relay moves");
+    b.at(50 * MS);
+    assert_eq!(b.r.rf.state, 2, "after RF gone: the state of the new receive frequency");
+}
+
+#[test]
+fn an_edge_while_rf_goes_waits_and_goes_straight_to_tx() {
+    let mut b = B::new(0);
+    b.ptt = true;
+    b.hp();
+    b.at(40 * MS);
+    b.ptt = false;
+    b.hp();
+    b.at(20 * MS); // inside t_rf_off
+    b.ptt = true;
+    b.hp();
+    let edge = b.t;
+    b.at(60 * MS);
+    assert!(b.r.tx.keyed, "keyed within t_rf_off + t_settle");
+    assert!(b.when("relay", 3, edge).is_none(), "no return to the receive state in between (item 3a)");
+}
+
+#[test]
+fn rf_held_after_the_unkey_blocks_relays_and_faults_at_2_s() {
+    let mut b = B::new(0);
+    b.ptt = true;
+    b.hp();
+    b.at(40 * MS);
+    b.r.sensors.set("fwd_power_mw", Some(5_000.0)).unwrap();
+    b.ptt = false;
+    b.hp();
+    b.r.sensors.set("fwd_power_mw", Some(5_000.0)).unwrap();
+    b.at(500 * MS);
+    assert!(b.r.rf.tr_tx, "RF present: no relay moves");
+    b.at(1_600 * MS);
+    assert_eq!(b.r.read(reg::FAULT_CODE).unwrap(), 10, "RF_NOT_KEYED at t_reset_wait");
+}
+
+#[test]
+fn the_tune_carrier_comes_after_the_tx_state_and_settle() {
+    let mut b = B::new(0);
+    // the simulated full set (calibrated) holds P-ATU-1
+    b.w(&[(reg::TX_MODE_CLASS, 2)]);
+    b.w(&[(reg::ATU_TUNE, 1)]);
+    let start = b.t;
+    b.at(40 * MS);
+    let relay = b.when("relay", 5, start).expect("14 MHz TX state");
+    let rf = b.when("rf", 1, start).expect("tune carrier");
+    assert!(rf >= relay + T_SETTLE_US);
+    assert_eq!(b.r.tx.source, 4);
+}
+
+impl B {
+    /// CW class, break-in, `iambic` or a straight key, 20 wpm (unit 60 ms), weight 50, hang delay `hang` ms.
+    fn cw_with(hang: u16, iambic: bool) -> B {
+        let mut b = B::new(0);
+        let mut duc = vec![0u8; 60];
+        duc[5] = 0x80 | if iambic { 0x08 } else { 0 };
+        duc[9] = 20;
+        duc[10] = 50;
+        duc[11..13].copy_from_slice(&hang.to_be_bytes());
+        b.t += MS;
+        b.r.on_datagram(b.t, &rx(b.a, port::DUC_SPECIFIC, &duc));
+        b.w(&[(reg::TX_MODE_CLASS, 2)]);
+        b
+    }
+    fn cw(hang: u16) -> B {
+        B::cw_with(hang, false)
+    }
+    fn paddle(&mut self, dot: bool) {
+        self.dot = dot;
+        self.hp();
+    }
+    fn hold(&mut self, ms: u64, dot: bool) {
+        for _ in 0..ms / 10 {
+            self.at(10 * MS - MS);
+            self.paddle(dot);
+        }
+    }
+}
+
+#[test]
+fn first_cw_element_waits_for_rf_and_keeps_its_length_then_the_hang_delay() {
+    let mut b = B::cw_with(200, true); // iambic: one dot of 1 unit (60 ms at 20 wpm)
+    b.paddle(true);
+    let edge = b.t;
+    assert!(b.r.keying() && !b.r.tx.keyed);
+    b.at(10 * MS);
+    b.paddle(false); // released inside the mark: one dot (mode A)
+    b.at(100 * MS);
+    let ev = b.events();
+    let on = ev.iter().find(|e| e.1 == "rf" && e.2 == 1 && e.0 >= edge).unwrap().0;
+    let off = ev.iter().find(|e| e.1 == "rf" && e.2 == 0 && e.0 > on).unwrap().0;
+    assert!(on >= edge + T_SETTLE_US, "RF after T/R and the settle");
+    assert_eq!(off - on, 60 * MS, "the dot's full 60 ms from RF on, not shortened by the wait (B10.5a item 4)");
+    assert_eq!(b.r.read(reg::TX_STATE).unwrap() & 1, 1, "TX_STATE keyed through the hang delay");
+    assert!(b.r.rf.send && b.r.rf.tr_tx, "SEND and T/R stay in TX between elements");
+    // a second element inside the hang delay, after the dot's 1-unit space (the keyer decides at its end): RF at
+    // once, no sequence
+    b.at(50 * MS);
+    b.paddle(true);
+    let edge2 = b.t;
+    b.at(2 * MS);
+    let on2 = b.events().iter().find(|e| e.1 == "rf" && e.2 == 1 && e.0 >= edge2).unwrap().0;
+    assert!(on2 - edge2 <= MS, "no sequence inside the transmission");
+    b.paddle(false);
+    let off2 = b.t;
+    b.at(150 * MS);
+    assert!(b.r.tx.keyed, "still inside the 200 ms hang delay");
+    b.at(150 * MS); // the hang delay runs from the end of the dot's mark (60 ms after its RF on)
+    let ts = b.r.read(reg::TX_STATE).unwrap();
+    assert_eq!((ts & 1, ts >> 16 & 0xFF), (0, unkey::RELEASED as u32), "one unkey when the hang delay ends");
+    b.at(50 * MS);
+    let send0 = b.when("send", 0, off2).unwrap();
+    assert!(send0 >= on2 + 60 * MS + 200 * MS + T_RF_OFF_US, "SEND released after the hang delay and RF gone");
+    assert!(!b.r.rf.tr_tx);
+}
+
+#[test]
+fn a_hang_delay_of_0_makes_every_element_a_transmission() {
+    let mut b = B::cw_with(0, true);
+    b.paddle(true); // dots held: each dot its own transmission, each with the key sequence
+    let edge = b.t;
+    b.at(400 * MS);
+    b.paddle(false);
+    let ons: Vec<u64> = b.events().iter().filter(|e| e.1 == "rf" && e.2 == 1 && e.0 >= edge).map(|e| e.0).collect();
+    let trs = b.events().iter().filter(|e| e.1 == "tr" && e.2 == 1 && e.0 >= edge).count();
+    assert!(ons.len() >= 2, "the keyer goes on after each element's unkey: {ons:?}");
+    assert!(trs >= 2, "T/R to TX again for each element");
+}
+
+#[test]
+fn the_keyed_timeout_ends_the_hang_delay_with_reason_2() {
+    let mut b = B::cw(2000);
+    b.paddle(true);
+    b.hold(60, true);
+    b.paddle(false);
+    // no High Priority packets from here: the keyed timeout (500 ms) ends the hang delay
+    let last = b.t;
+    while b.t < last + 600 * MS {
+        b.t += MS;
+        b.r.tick(b.t);
+    }
+    let ts = b.r.read(reg::TX_STATE).unwrap();
+    assert_eq!((ts & 1, ts >> 16 & 0xFF), (0, unkey::KEYED_TIMEOUT as u32));
+}
+
+#[test]
+fn a_held_first_element_at_60_wpm_is_not_advanced_by_paddle_packets() {
+    // unit 20 ms = t_settle: the paddle keepalives during the wait must not run the held mark out
+    let mut b = B::cw_with(500, true);
+    let mut duc = vec![0u8; 60];
+    duc[5] = 0x88;
+    duc[9] = 60;
+    duc[10] = 50;
+    duc[11..13].copy_from_slice(&500u16.to_be_bytes());
+    b.t += MS;
+    b.r.on_datagram(b.t, &rx(b.a, port::DUC_SPECIFIC, &duc));
+    b.paddle(true);
+    let edge = b.t;
+    for _ in 0..19 {
+        b.at(9 * MS);
+        b.paddle(true);
+    }
+    b.paddle(false);
+    b.at(100 * MS);
+    let ev = b.events();
+    let ons: Vec<u64> = ev.iter().filter(|e| e.1 == "rf" && e.2 == 1 && e.0 >= edge).map(|e| e.0).collect();
+    let offs: Vec<u64> = ev.iter().filter(|e| e.1 == "rf" && e.2 == 0 && e.0 >= edge).map(|e| e.0).collect();
+    assert!(ons.len() >= 4, "dots keep coming: {ons:?}");
+    assert_eq!(offs[0] - ons[0], 20 * MS, "the first mark full length");
+}
+
+#[test]
+fn a_straight_key_first_key_down_keeps_its_held_length() {
+    let mut b = B::cw(500);
+    b.paddle(true);
+    let press = b.t;
+    for _ in 0..30 {
+        b.at(9 * MS);
+        b.paddle(true);
+    }
+    b.paddle(false);
+    let release = b.t;
+    b.at(100 * MS);
+    let ev = b.events();
+    let on = ev.iter().find(|e| e.1 == "rf" && e.2 == 1 && e.0 >= press).unwrap().0;
+    let off = ev.iter().find(|e| e.1 == "rf" && e.2 == 0 && e.0 > on).unwrap().0;
+    assert_eq!(off - on, release - press, "held {} us, key-down {} us", release - press, off - on);
+}
+
+#[test]
+fn a_key_released_before_rf_returns_to_receive() {
+    let mut b = B::new(0);
+    b.ptt = true;
+    b.hp();
+    b.at(2 * MS);
+    assert!(b.r.rf.tr_tx, "T/R to TX for the key");
+    b.ptt = false;
+    b.hp();
+    b.at(2 * MS);
+    assert!(!b.r.keying() && !b.r.rf.tr_tx && !b.r.rf.send, "no RF came: back to receive");
+    assert_eq!(b.r.rf.state, 3, "the receive state of DDC0");
+}

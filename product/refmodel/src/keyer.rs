@@ -128,6 +128,11 @@ impl Keyer {
         matches!(self.st, State::Mark { .. } | State::Straight)
     }
 
+    /// A straight-key element (iambic clear): it ends at the release, not at a scheduled time.
+    pub fn straight(&self) -> bool {
+        matches!(self.st, State::Straight)
+    }
+
     pub fn active(&self) -> bool {
         !matches!(self.st, State::Idle | State::Stopped)
     }
@@ -306,6 +311,19 @@ impl Keyer {
     }
 
     /// A key condition of A3.1a failed: stop; keying needs both bits 0 and a new edge.
+    /// Delay every scheduled boundary by dt: the first element of a transmission is held until RF is enabled, so
+    /// its mark keeps its full length (B10.5a item 4, "First element of a transmission").
+    pub fn shift(&mut self, dt: u64) {
+        match &mut self.st {
+            State::Wait { at } => *at += dt,
+            State::Mark { end, .. } | State::Space { end, .. } => *end += dt,
+            _ => {}
+        }
+        if let Some(t) = self.last_mark_end.as_mut() {
+            *t += dt;
+        }
+    }
+
     pub fn stop(&mut self, t: u64, out: &mut Vec<Out>) {
         if self.keyed() {
             out.push(Out::Off(t, Off::Element));

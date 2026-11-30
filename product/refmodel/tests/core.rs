@@ -43,6 +43,9 @@ fn regw(pairs: &[(u16, u32)]) -> Vec<u8> {
 fn pairs(t: &Tx) -> Vec<(u16, u32)> {
     t.data[4..].chunks(6).map(|c| (u16::from_be_bytes([c[0], c[1]]), u32::from_be_bytes([c[2], c[3], c[4], c[5]]))).collect()
 }
+fn find_last(out: &[Tx], a: u16) -> Option<u32> {
+    out.iter().filter(|t| t.src_port == port::REGMAP).flat_map(pairs).filter(|(x, _)| *x == a).last().map(|(_, v)| v)
+}
 fn find(out: &[Tx], a: u16) -> Option<u32> {
     out.iter().filter(|t| t.src_port == port::REGMAP).flat_map(pairs).find(|(x, _)| *x == a).map(|(_, v)| v)
 }
@@ -125,8 +128,13 @@ fn unlocked_arm_and_key() {
     let tok = r.token;
     let out = r.on_datagram(2 * MS, &rx(a, port::REGMAP, &regw(&[(reg::TX_ARM, tok ^ ARM_MAGIC)])));
     assert_eq!(find(&out, reg::TX_ARM_STATE).unwrap() & 0xF, 1);
-    let out = r.on_datagram(30 * MS, &rx(a, port::HIGH_PRIORITY, &hp(true, true, 14.1e6)));
-    assert_eq!(find(&out, reg::TX_STATE).unwrap() & 1, 1);
+    r.on_datagram(30 * MS, &rx(a, port::HIGH_PRIORITY, &hp(true, true, 14.1e6)));
+    assert!(r.keying(), "the edge is accepted; RF follows the A3.9a item 4 sequence");
+    let mut out = Vec::new();
+    for t in 31..=60u64 {
+        out.extend(r.tick(t * MS));
+    }
+    assert_eq!(find_last(&out, reg::TX_STATE).unwrap() & 1, 1, "keyed after T/R, settle (20 ms) and SEND");
     // keyed timeout 500 ms: no HP packet -> unkey, arm kept
     let mut t = 30 * MS;
     let mut unkeyed = None;
@@ -283,9 +291,12 @@ fn link_below_100_ends_the_session_b5_8() {
     let tok = r.token;
     r.on_datagram(2 * MS, &rx(a, port::REGMAP, &regw(&[(reg::TX_ARM, tok ^ ARM_MAGIC)])));
     r.on_datagram(30 * MS, &rx(a, port::HIGH_PRIORITY, &hp(true, true, 14.1e6)));
+    for ms in 31..=60u64 {
+        r.tick(ms * MS);
+    }
     assert!(r.tx.keyed);
     r.link_mbit = 10;
-    r.tick(31 * MS);
+    r.tick(61 * MS);
     assert!(!r.tx.keyed, "unkeyed");
     assert!(r.session.is_none(), "the session ended");
     assert_eq!((r.armed(), r.arm.drop), (false, drop::LINK_DOWN));
@@ -314,7 +325,7 @@ fn duc_rate_or_bits_refusal_blocks_the_ptt_b10_6() {
         let tok = r.token;
         r.on_datagram(3 * MS, &rx(a, port::REGMAP, &regw(&[(reg::TX_ARM, tok ^ ARM_MAGIC)])));
         r.on_datagram(30 * MS, &rx(a, port::HIGH_PRIORITY, &hp(true, true, 14.1e6)));
-        assert_eq!(r.tx.keyed, keys, "rate {rate} bits {bits}");
+        assert_eq!(r.keying(), keys, "rate {rate} bits {bits}");
     }
 }
 
@@ -345,7 +356,7 @@ fn unnumbered_test_vector_b11_6a() {
     for (t, ptt, keyed) in [(20, true, true), (25, false, false), (28, true, false), (30, true, false), (40, false, false),
                             (42, true, true), (45, false, false), (50, true, false), (55, false, false), (60, true, true)] {
         r.on_datagram(t0 + t * MS, &rx(a, port::HIGH_PRIORITY, &hpn(0, ptt)));
-        assert_eq!(r.tx.keyed, keyed, "at {t} ms");
+        assert_eq!(r.keying(), keyed, "at {t} ms"); // B11.6a "keys": the edge accepted
     }
 }
 
@@ -354,8 +365,13 @@ fn numbered_mode_stale_release_resync_b11_6a() {
     let (mut r, a) = armed_session();
     let mut t = 20 * MS;
     let mut send = |r: &mut Radio, seq: u32, ptt: bool| {
-        t += 16 * MS;
+        // then 30 ms of ticks: a key reaches RF after the A3.9a item 4 sequence (t_settle 20 ms)
+        t += MS;
         r.on_datagram(t, &rx(a, port::HIGH_PRIORITY, &hpn(seq, ptt)));
+        for _ in 0..30 {
+            t += MS;
+            r.tick(t);
+        }
     };
     for n in 1..=3 {
         send(&mut r, n, false);
@@ -391,8 +407,13 @@ fn numbered_far_back_wrap_and_zero_b11_6a() {
     let (mut r, a) = armed_session();
     let mut t = 20 * MS;
     let mut send = |r: &mut Radio, seq: u32, ptt: bool| {
-        t += 16 * MS;
+        // then 30 ms of ticks: a key reaches RF after the A3.9a item 4 sequence (t_settle 20 ms)
+        t += MS;
         r.on_datagram(t, &rx(a, port::HIGH_PRIORITY, &hpn(seq, ptt)));
+        for _ in 0..30 {
+            t += MS;
+            r.tick(t);
+        }
     };
     for n in [0xFFFF_FFFDu32, 0xFFFF_FFFE, 0xFFFF_FFFF] {
         send(&mut r, n, false);
