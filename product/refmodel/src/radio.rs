@@ -8,8 +8,9 @@
 //! a minimal keying model (PTT edge, keyed timeout, PA enable, TX ranges, mode class), the CWX
 //! keyer of B10.5a with its timing (keyer.rs; 0046) and the key.log fixture, B11 minimum
 //! lengths and B11.6a numbering, A1 management channel (mgmt.rs), the ATU tune cycle (atu.sim),
-//! sensors, the sensor limits of Table A3-2 and the fault state of A3.5 (safety.rs; sensor.set).
-//! Not modelled: relays and settle times, forward-power bounds (A3.4c), the hang delay, the hardware
+//! sensors, the sensor limits of Table A3-2 and the fault state of A3.5 (safety.rs; sensor.set), the
+//! forward-power bounds of A3.4c and Table A3-3 with a simulated linear PA (pa.rs; pa.detector, pa.observe).
+//! Not modelled: relays and settle times, the hang delay, the hardware
 //! keyer from KEY, DUC FIFO, wideband, level 2, firmware update transfer; the parts of the safety limits
 //! that safety.rs names in its header (stuck and out-of-range sensors, "RF while not keyed" in CW gaps and
 //! all-zero DUC runs; proposed 0091 (a) and 0107 (a) item 2 only with --proposed).
@@ -472,6 +473,8 @@ pub struct Radio {
     /// sensors and the fault state (A3.4, A3.5; safety.rs, simulated values)
     pub sensors: crate::safety::Sensors,
     pub faults: crate::safety::Faults,
+    /// forward power, A3.4c and Table A3-3 (pa.rs, simulated)
+    pub pa: crate::pa::Pa,
     /// the end of the last RF-commanded interval (t_blank of "RF while not keyed")
     pub last_unkey_at: Option<u64>,
     /// the High Priority packet being applied resynchronises the numbering: its 0->1 edge is ignored (B11.6a)
@@ -603,6 +606,7 @@ impl Radio {
             keylog: None,
             sensors: Default::default(),
             faults: Default::default(),
+            pa: Default::default(),
             last_unkey_at: None,
             hp_no_edge: false,
             atu: Atu::default(),
@@ -794,7 +798,7 @@ impl Radio {
         let pa_disabled = !self.session.as_ref().and_then(|s| s.s.general.as_ref()).map_or(false, |g| g.pa_enable());
         (self.tx.keyed as u32)
             | ((self.faults.status & 0xFFFF != 0) as u32) << 1
-            | ((self.faults.status & (1 << 2 | 1 << 3 | 1 << 5) != 0 && self.reducing()) as u32) << 2
+            | (self.reducing() as u32) << 2 // REDUCE active: SWR, temperature, supply or forward power
             | (self.tx.outside as u32) << 3
             | ((self.faults.inhibit != 0) as u32) << 5
             | (pa_disabled as u32) << 4
@@ -973,6 +977,7 @@ impl Radio {
             self.tx.unkey = reason;
             self.last_unkey_at = Some(self.now);
             self.faults.swr_reduce = false;
+            self.pa.clear();
             self.hw.tx_levels = false;
             if let Some(s) = self.session.as_mut() {
                 s.keyed_at = None;
@@ -984,6 +989,7 @@ impl Radio {
     fn reducing(&self) -> bool {
         self.faults.swr_reduce
             || self.faults.temp_reduce
+            || self.pa.reduce < 1.0
             || (self.tx.keyed && self.sensors.supply_mv < crate::safety::sim::SUPPLY_LO_MV)
     }
     fn fault_pairs(&self) -> Vec<(u16, u32)> {
@@ -1116,6 +1122,20 @@ impl Radio {
         }
         if sens.current_ma > sim::CURRENT_MAX_MA {
             self.trip(limit::CURRENT, out);
+        }
+        // forward power (A3.4c, Table A3-3): the keyer and the tune carrier have a constant envelope
+        if self.tx.keyed {
+            let drive = self.session.as_ref().map_or(0, |s| s.s.hp.drive);
+            if self.tx.source == SRC_CWX || self.tx.source == SRC_ATU {
+                self.pa.push(now, 1.0, drive);
+            }
+            let l = self.limit_in_force(1) as f64;
+            // every 5 ms: within the 10 ms of Table A3-2 for REDUCE, and a window scan of ~19 200 samples stays cheap
+            if now % (5 * MS) == 0 && self.pa.evaluate(now, l, self.mode_class) {
+                self.faults.status |= lid(limit::FWD_POWER);
+            } else if self.pa.reduce >= 1.0 {
+                self.faults.status &= !lid(limit::FWD_POWER);
+            }
         }
         // TX_ARM_STATE 1 <-> 2 with the inhibit (Table B8-2)
         if self.arm.state == 1 && self.faults.inhibit != 0 {
@@ -1838,6 +1858,11 @@ impl Radio {
             // B10.7: while TX is not calibrated the owner's DUC I&Q is discarded and counted.
             self.count("duc_not_tx");
             self.discard(port::DUC_IQ, "tx-not-calibrated");
+        } else if self.tx.keyed && self.tx.source == 1 {
+            // keyed by PTT: the samples fed to the DUC (A3.4c; the model's PA, pa.rs)
+            let drive = self.session.as_ref().map_or(0, |s| s.s.hp.drive);
+            let now = self.now;
+            self.pa.push_packet(now, rx.data, drive);
         }
     }
 

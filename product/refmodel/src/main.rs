@@ -122,7 +122,7 @@ fn main() {
         }
     });
 
-    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "sensor.set"];
+    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "sensor.set", "pa.detector", "pa.observe"];
     if cfg.f1_open {
         fixtures.push("installer.state");
     }
@@ -382,6 +382,24 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
                 Ok(()) => ok(J::Null),
                 Err(e) => err(&e),
             }
+        }
+        "pa.detector" => {
+            // model only: the detector kind of Table A3-3 (pep_env, pep, mean); simulated, default mean
+            let k = args.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            match g7250_refmodel::pa::Detector::parse(k) {
+                Some(d) => {
+                    r.pa.detector = d;
+                    ok(J::Null)
+                }
+                None => err(&format!("pa.detector: kind {k} (pep_env, pep, mean)")),
+            }
+        }
+        "pa.observe" => {
+            // model only: the 100 ms window of A3.4c as the coupler sees it (REDUCE applied)
+            let o = r.pa.observe(now);
+            ok(J::obj(vec![("mean_mw", J::Num(o.mean_mw)), ("pep_mw", J::Num(o.pep_mw)),
+                           ("carrier_mw", J::Num(o.carrier_mw)), ("estimate_mw", J::Num(o.estimate_mw)),
+                           ("cf", J::Num(o.cf)), ("reduce", J::Num(o.reduce))]))
         }
         "link.set" => {
             let sp = args.get("speed").and_then(|v| v.as_f64()).unwrap_or(100.0) as u16;

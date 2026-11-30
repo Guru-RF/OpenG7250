@@ -20,6 +20,7 @@ fn hp(ptt: bool) -> Vec<u8> {
     h[4] = 1 | (ptt as u8) << 1;
     let pw = (14.1e6 * 4_294_967_296.0 / DSP_CLOCK_HZ as f64) as u32;
     h[329..333].copy_from_slice(&pw.to_be_bytes());
+    h[345] = 255; // full drive
     h
 }
 fn regw(pairs: &[(u16, u32)]) -> Vec<u8> {
@@ -327,4 +328,36 @@ fn inhibits_at_a_reset_today_and_with_0107a() {
         b.at(sim::SUPPLY_OK_US + 10 * MS);
         assert_eq!(b.reg(reg::LIMIT_INHIBIT), 0, "lifted 2 s inside the range from the first reading");
     }
+}
+
+#[test]
+fn ptt_with_duc_samples_is_held_to_the_bound_a3_4c() {
+    // class CW (2), mean-only detector (the model's default), full drive, full-scale constant envelope: the
+    // simulated PA gives 150 W, held to L = 100 W
+    let mut b = B::armed();
+    b.w(&[(reg::TX_MODE_CLASS, 2)]);
+    b.ptt(true);
+    assert!(b.r.tx.keyed);
+    let mut pkt = vec![0u8; 1444];
+    for k in 0..240 {
+        let o = 4 + 6 * k;
+        pkt[o..o + 3].copy_from_slice(&[0x7F, 0xFF, 0xFF]); // I full scale, Q 0
+    }
+    for n in 0..120u64 {
+        b.t += 1_250;
+        b.r.tick(b.t);
+        pkt[0..4].copy_from_slice(&(n as u32 + 1).to_be_bytes());
+        let d = pkt.clone();
+        b.r.on_datagram(b.t, &rx(b.a, port::DUC_IQ, &d));
+        if n % 40 == 0 {
+            b.r.on_datagram(b.t, &rx(b.a, port::HIGH_PRIORITY, &hp(true)));
+        }
+    }
+    b.at(5 * MS);
+    let o = b.r.pa.observe(b.t);
+    assert!((o.mean_mw - 100_000.0).abs() < 2_000.0, "{o:?}");
+    assert_eq!(b.reg(reg::TX_STATE) >> 2 & 1, 1, "REDUCE shown");
+    assert!(b.reg(reg::LIMIT_STATUS) & 1 << limit::FWD_POWER != 0);
+    b.ptt(false);
+    assert_eq!(b.r.pa.reduce, 1.0, "the next transmission starts uncapped");
 }

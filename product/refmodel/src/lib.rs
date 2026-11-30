@@ -7,6 +7,7 @@ pub mod crypto;
 pub mod json;
 pub mod keyer;
 pub mod mgmt;
+pub mod pa;
 pub mod prx2;
 pub mod radio;
 pub mod safety;
