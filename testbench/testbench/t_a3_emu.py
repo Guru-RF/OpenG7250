@@ -1,0 +1,238 @@
+"""A3 tests whose catalogue target is the emulator (also the reference model where `also` names host): T-A3-03,
+T-A3-15, T-A3-38, T-A3-59, T-A3-60. None needs a calibrated radio except the parts named in each test; an arm
+that the radio refuses (TX not calibrated, Annex P) leaves those parts not run.
+
+GPL-3.0-or-later, (c) 2026 ON8ST.
+"""
+from __future__ import annotations
+
+import re
+import time
+
+from .core import Blocked, Ctx, RadioClock, Skip, test
+from .p2 import (ARM_MAGIC, LIMIT_FWD_POWER, LIMIT_PA_TEMP, LIMIT_SWR, LIMIT_TX_TIME, PORT_DDC as PORT_STATUS, TX_ARM,
+                 TX_ARM_STATE, Host, discovery_silent, need_token, value, wait_reachable, write_status)
+from .t_atu import read
+from .t_m3_drops import DROP, pushed
+from .t_m3_faults import FAULT_CLASS, FAULT_CLEAR, FAULT_CODE, SAFETY_STATE
+from .t_tx_locked import NOT_CALIBRATED_ARM, arm_reason, safe, session
+
+WDT_RESET_AT_START = 17  # FAULT_CODE (Table B8-3)
+HOLD_OFF_S = 10.0  # A3.5 "Clearing"
+# the host-tunable limits (Table B8-2) and a stricter value from the one in force: looser is larger for all four
+LIMITS = {"LIMIT_TX_TIME": (LIMIT_TX_TIME, lambda p: p - 1000), "LIMIT_FWD_POWER": (LIMIT_FWD_POWER, lambda p: p // 2),
+          "LIMIT_SWR": (LIMIT_SWR, lambda p: p - 500), "LIMIT_PA_TEMP": (LIMIT_PA_TEMP, lambda p: p - 5000)}
+
+
+def keep_radio(ctx, h: Host, s: float):
+    clock = RadioClock(ctx)
+    t0 = clock.now()
+    while clock.now() - t0 < s:
+        h.keepalive()
+        h.recv(0.05)
+
+
+def arm_state(ctx) -> int | None:
+    """TX_ARM_STATE as the first read of a new session."""
+    with Host(ctx.net) as r:
+        session(r)
+        st = read(r, TX_ARM_STATE)
+        r.stop()
+    return st
+
+
+def drop_is(ctx, label: str, st, reason: str):
+    ctx.eq(f"{label}: disarmed, drop reason {DROP[reason]} {reason} (TX_ARM_STATE [3:0], [23:16])",
+           None if st is None else (st & 0xF, st >> 16 & 0xFF), (0, DROP[reason]))
+
+
+def cycle(ctx, label: str):
+    ctx.fixture("power.cycle")
+    wait_reachable(ctx, label, 40)
+
+
+@test("T-A3-03")
+def t_a3_03(ctx: Ctx):
+    """A LIMIT_<name> write looser than the persistent value (C-3) is rejected with LOOSER_LIMIT, a stricter one
+    accepted; writing 0 and the session end return to the persistent value; the answer carries the limit in force.
+    The persistent value is read as the limit in force at the start of a session without a session limit."""
+    for name, (reg, stricter) in LIMITS.items():
+        with Host(ctx.net) as h:
+            session(h)
+            p = read(h, reg)
+            if not ctx.check(f"{name}: the limit in force at the session start (the persistent value)", p, f"{p}"):
+                h.stop()
+                continue
+            ans = h.write([(reg, p + 1)])
+            if any(a == reg and r == "NOT_CALIBRATED" for a, _, r in write_status(ans)):
+                ctx.part(f"{name}: writes rejected with NOT_CALIBRATED before calibration (its threshold pending, "
+                         "Annex P)")
+                h.stop()
+                continue
+            ctx.check(f"{name}: {p + 1} (looser) rejected with LOOSER_LIMIT",
+                      any(a == reg and r == "LOOSER_LIMIT" for a, _, r in write_status(ans)), f"{write_status(ans)}")
+            ctx.eq(f"{name}: the answer to the looser write carries the limit in force", value(ans, reg), p)
+            s = stricter(p)
+            ans = h.write([(reg, s)])
+            ctx.eq(f"{name}: {s} (stricter) accepted (no WRITE_STATUS), the answer carries it",
+                   ([w for w in write_status(ans) if w[0] == reg], value(ans, reg)), ([], s))
+            ans = h.write([(reg, 0)])
+            ctx.eq(f"{name}: 0 returns to the persistent value", value(ans, reg), p)
+            h.write([(reg, s)])
+            h.stop()
+        with Host(ctx.net) as h:
+            session(h)
+            ctx.eq(f"{name}: after the session end the persistent value is in force", read(h, reg), p)
+            h.stop()
+
+
+@test("T-A3-15", own_boot=True)
+def t_a3_15(ctx: Ctx):
+    """A processor watchdog reset seen at start-up gives WDT_RESET_AT_START, class 1, clearable by FAULT_CLEAR
+    without another reset; the radio never resets itself to clear a fault."""
+    ctx.need("reset.wdt")
+    ctx.fixture("reset.wdt")
+    wait_reachable(ctx, "after the processor watchdog reset", 40)
+    with Host(ctx.net) as h:
+        session(h)
+        ctx.eq("SAFETY_STATE 1, FAULT_CODE WDT_RESET_AT_START, FAULT_CLASS 1",
+               (read(h, SAFETY_STATE), read(h, FAULT_CODE), read(h, FAULT_CLASS)), (1, WDT_RESET_AT_START, 1))
+        keep_radio(ctx, h, HOLD_OFF_S + 0.5)  # the hold-off of A3.5, in radio time
+        ans = h.write([(FAULT_CLEAR, WDT_RESET_AT_START)], 0.2)
+        ctx.eq("FAULT_CLEAR with the code accepted (no WRITE_STATUS)",
+               [w for w in write_status(ans) if w[0] == FAULT_CLEAR], [])
+        h.recv(0.2)
+        ctx.eq("cleared: SAFETY_STATE 0, FAULT_CODE 0", (read(h, SAFETY_STATE), read(h, FAULT_CODE)), (0, 0))
+        h.drain(0.05)
+        got = h.recv_alive(0.5, PORT_STATUS)
+        ctx.check("without another reset: the same session's High Priority status packets go on after the clear",
+                  len(got) > 0, f"{len(got)} status packets (port 1025) in 0.5 s")
+        h.stop()
+    if "power.cycle" in ctx.endpoint.get("fixtures", []):
+        cycle(ctx, "a power cycle at the test end")
+    ctx.notes.append("'never resets itself': judged by the session and its status packets running on after the clear")
+
+
+@test("T-A3-38", own_boot=True, whole=True)
+def t_a3_38(ctx: Ctx):
+    """After a power-on, a processor watchdog reset and a RESTART while armed, the first TX_ARM_STATE of the next
+    session reads disarmed with drop reason 5 RESET until the next drop; after the watchdog reset SAFETY_STATE is 1
+    with WDT_RESET_AT_START and the drop reason still 5, not 6; the RESTART pushed drop reason 11 MAINTENANCE
+    before the reset (A1.9; Table A3-1)."""
+    ctx.need("power.cycle")
+    ctx.need("reset.wdt")
+    cycle(ctx, "power-on")
+    drop_is(ctx, "after power-on", arm_state(ctx), "RESET")
+    drop_is(ctx, "after power-on, a second session (no drop in between)", arm_state(ctx), "RESET")
+    ctx.fixture("reset.wdt")
+    wait_reachable(ctx, "after the processor watchdog reset", 40)
+    with Host(ctx.net) as h:
+        session(h)
+        st = read(h, TX_ARM_STATE)
+        drop_is(ctx, "after the watchdog reset (5, not 6 FAULT)", st, "RESET")
+        ctx.eq("after the watchdog reset: SAFETY_STATE 1, FAULT_CODE WDT_RESET_AT_START",
+               (read(h, SAFETY_STATE), read(h, FAULT_CODE)), (1, WDT_RESET_AT_START))
+        h.stop()
+    cycle(ctx, "a power cycle: the watchdog fault gone")
+    # a RESTART while armed
+    from .t_update import secret, updating
+    try:
+        s = secret(ctx)
+    except Skip as e:
+        ctx.part(f"a RESTART while armed: no management secret ({e})")
+        return
+    with Host(ctx.net) as h:
+        pairs = session(h)
+        from .p2 import TX_MODE_CLASS
+        h.write([(TX_MODE_CLASS, 1)])  # a mode class set, so that only the calibration can refuse the arm
+        tok = need_token(ctx, h, pairs)
+        st = value(h.write([(TX_ARM, tok ^ ARM_MAGIC)], 0.3), TX_ARM_STATE)
+        if st is None or st & 0xF != 1:
+            ctx.part(f"a RESTART while armed: the arm was refused ({arm_reason(st)}): needs TX calibrated")
+            h.stop()
+            return
+        h.drain(0.05)
+        with updating(ctx, s):
+            pass  # RESTART at the end
+        pushed(ctx, "MAINTENANCE", h)
+        h.stop(settle=0)
+    wait_reachable(ctx, "after the RESTART", 40)
+    drop_is(ctx, "after the RESTART while armed", arm_state(ctx), "RESET")
+
+
+SUPPLY_LINE = re.compile(r"^G7250 FAULT SUPPLY [0-9A-F]{8} (MISMATCH|TIMEOUT)$")
+
+
+def console_lines(ctx, since: int = 0) -> list:
+    out: list = []
+    for _ in range(1000):
+        r = ctx.fixture("console.log", action="read", **{"from": len(out)}) or {}
+        out += r.get("entries", [])
+        if len(out) >= r.get("count", 0):
+            break
+    if any("boot" in e for e in out):
+        last = max(e.get("boot", 0) for e in out)
+        out = [e for e in out if e.get("boot", 0) == last]
+    return [e for e in out if e.get("t_us", 0) >= since]
+
+
+@test("T-A3-59", own_boot=True)
+def t_a3_59(ctx: Ctx):
+    """With a simulated supply-configuration mismatch, and with a time-out, the boot stage keeps the A3.6 safe state,
+    holds CH394 RST# (PB5, HIS 85) low, writes no flash, answers no discovery or management request, and sends
+    `G7250 FAULT SUPPLY <8 hex> MISMATCH` (or TIMEOUT) with CR LF on USART1 once per second (A3.5a; 0040).
+    `supply.sim {result: "mismatch"|"timeout"|null}` (proposed): applied at the next power.cycle."""
+    for f in ("supply.sim", "power.cycle", "console.log", "hw.observe", "flash.log"):
+        ctx.need(f)
+    from .mgmt import Mgmt
+    try:
+        for result, word in (("mismatch", "MISMATCH"), ("timeout", "TIMEOUT")):
+            ctx.fixture("supply.sim", result=result)
+            ctx.fixture("flash.log", action="start")
+            ctx.fixture("power.cycle")
+            keep_s = 3.5
+            clock = RadioClock(ctx)
+            t0 = clock.now()
+            while clock.now() - t0 < keep_s:
+                time.sleep(0.1)
+            safe(ctx, f"{result}: the boot stage holds the safe state")
+            pins = (ctx.fixture("hw.observe") or {}).get("pins") or {}
+            ctx.eq(f"{result}: CH394 RST# (PB5) held low", (pins.get("PB5") or {}).get("level"), 0)
+            with Host(ctx.net) as h:
+                ctx.check(f"{result}: no discovery reply (1 s of radio time)",
+                          discovery_silent(ctx, h, f"{result}: discovery", 1.0), "a reply came")
+            with Mgmt(ctx.net) as c:
+                ans = c.req("IDENTIFY", timeout=1.0)
+            ctx.check(f"{result}: no management answer (IDENTIFY)", not ans, f"{ans}")
+            fl = ctx.fixture("flash.log", action="stop") or {}
+            ctx.eq(f"{result}: no flash write or erase", fl.get("count", 0), 0)
+            lines = [e for e in console_lines(ctx) if word in str(e.get("line", ""))]
+            ctx.check(f"{result}: the console line in its exact form", lines and all(
+                SUPPLY_LINE.match(str(e["line"])) for e in lines), f"{[e.get('line') for e in lines[:2]]}")
+            ts = [e["t_us"] for e in lines]
+            gaps = [(b - a) / 1e6 for a, b in zip(ts, ts[1:])]
+            ctx.check(f"{result}: once per second (at least 3 lines, 0.9-1.1 s apart)",
+                      len(ts) >= 3 and all(0.9 <= g <= 1.1 for g in gaps), f"{len(ts)} lines, gaps {gaps}")
+    finally:
+        ctx.fixture("supply.sim", result=None)
+        ctx.fixture("power.cycle")
+        wait_reachable(ctx, "a power cycle with the supply check passing", 40)
+
+
+@test("T-A3-60", whole=True)
+def t_a3_60(ctx: Ctx):
+    """Before P-SYS-9 is set the arm is rejected with NOT_CALIBRATED (A3.5; Annex P; 0050). The fault entry counter
+    across a RESTART and a processor watchdog reset needs the radio (P-SYS-9): a part."""
+    from .p2 import TX_MODE_CLASS
+    with Host(ctx.net) as h:
+        pairs = session(h)
+        h.write([(TX_MODE_CLASS, 1)])  # a mode class set, so that only the calibration can refuse the arm
+        tok = need_token(ctx, h, pairs)
+        st = value(h.write([(TX_ARM, tok ^ ARM_MAGIC)], 0.3), TX_ARM_STATE)
+        h.stop()
+    if st is not None and st & 0xF == 1:
+        raise Blocked("armed: P-SYS-9 is set here; the counter part needs the radio")
+    ctx.eq("the arm before P-SYS-9: rejected with NOT_CALIBRATED (TX_ARM_STATE [15:8] = 12)",
+           None if st is None else (st & 0xF, st >> 8 & 0xFF), (0, NOT_CALIBRATED_ARM))
+    ctx.part("after two SWR_REPEATED entries, a RESTART and a processor watchdog reset keep the fault entry counter "
+             "and TRIP_COUNT, the third entry class 2; a power cycle clears them: needs the radio (P-SYS-9)")
