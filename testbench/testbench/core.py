@@ -377,6 +377,8 @@ def run_one(tid: str, ctx: Ctx) -> dict:
                    f"{bad[0]['name']}: {bad[0]['detail']}" + (f" (+{len(bad) - 1} more)" if len(bad) > 1 else ""))
         if bad and reason:
             ctx.notes.append(reason)
+    from . import p2
+    p2.Host.radio_clock = (lambda: RadioClock(ctx).now)  # the quiet I&Q feed paced in this test's radio time
     try:
         if "hw.trace" in ctx.endpoint.get("fixtures", []):
             # safe-state checks count from the start of each test (format v1.1 section 4)
@@ -421,6 +423,7 @@ def run_one(tid: str, ctx: Ctx) -> dict:
         res.update(status="blocked", reason=str(e))
     except Exception as e:  # noqa: BLE001 - a broken test is an error result
         res.update(status="error", reason=f"{type(e).__name__}: {e}")
+    p2.Host.radio_clock = None
     try:  # (v1.11) nothing this test armed reaches the next one
         ctx.clear_armed("at the test end")
     except Exception as e:  # noqa: BLE001 - the result is already judged; say what was not cleared

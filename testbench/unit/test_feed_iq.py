@@ -108,5 +108,44 @@ class RadioTarget(unittest.TestCase):
         self.assertEqual(len(p2.QUIET_IQ), 1440)
 
 
+class Paced(unittest.TestCase):
+    def test_paced_in_radio_time_on_a_quarter_speed_emulator(self):
+        t0 = time.perf_counter()
+        p2.Host.radio_clock = lambda: (lambda: 0.25 * (time.perf_counter() - t0))
+        try:
+            h = host()
+            h.keepalive(ptt=True)
+            time.sleep(0.4)  # 0.1 s of radio time: 80 packets, not the 320 of host time
+            h.close()
+        finally:
+            p2.Host.radio_clock = None
+        n = len(iq(h))
+        self.assertTrue(60 <= n <= 100, n)
+
+    def test_a_jump_of_radio_time_sends_no_burst(self):
+        state = {"r": 0.0}
+        p2.Host.radio_clock = lambda: (lambda: state["r"])
+        try:
+            h = host()
+            h.keepalive(ptt=True)
+            time.sleep(0.03)
+            state["r"] = 10.0  # time.advance 10 s
+            time.sleep(0.05)
+            h.close()
+        finally:
+            p2.Host.radio_clock = None
+        self.assertLess(len(iq(h)), 60, "not 8000 packets for the jump")
+
+    def test_run_one_hands_its_clock_and_takes_it_back(self):
+        from testbench import core
+        from testbench.core import Ctx
+        from unittest import mock
+        seen = []
+        with mock.patch.dict(core.REGISTRY, {"T-X": lambda ctx: seen.append(p2.Host.radio_clock)}):
+            core.run_one("T-X", Ctx({"radio": {"ip": "192.0.2.1"}}))
+        self.assertIsNotNone(seen[0])
+        self.assertIsNone(p2.Host.radio_clock)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -145,6 +145,11 @@ class Host:
 
     feed_iq = True
     ask_iq = False
+    # radio_clock: a factory of a radio-time clock (seconds), set by core.run_one for each test (core.RadioClock:
+    # hw.observe on an emulator, the wall clock on the model). The feed is paced on it, a packet every 1.25 ms of
+    # radio time, so what reaches the radio per radio second does not follow the host's load. None: host time
+    # (the radio, the drill), where host time is radio time.
+    radio_clock = None
     _own_iq = False
     _feeder = None
 
@@ -195,10 +200,26 @@ class Host:
         stop = threading.Event()
         dest = self.net.dest(PORT_DUCIQ, "unicast")
 
+        clock = Host.radio_clock() if Host.radio_clock else None
+
         def run():
-            t0, n = time.perf_counter(), 0
+            # radio time: read the clock at most every 20 ms of host time (a fixture call on an emulator), and in
+            # between extrapolate with the emulated-to-wall ratio last measured
+            w0 = last_w = time.perf_counter()
+            r0 = last_r = clock() if clock else 0.0
+            ratio, n = 1.0, 0
             while not stop.is_set():
-                if time.perf_counter() - t0 >= n * IQ_PERIOD_S:
+                w = time.perf_counter()
+                if clock and w - last_w >= 0.02:
+                    r = clock()
+                    if r - last_r <= 2 * (w - last_w) + 0.05:  # else a jump (time.advance): the ratio stays
+                        ratio = min(2.0, max(0.0, (r - last_r) / (w - last_w)))
+                    last_r, last_w = r, w
+                r_now = (last_r + (w - last_w) * ratio) if clock else w - w0
+                due = int((r_now - (r0 if clock else 0.0)) / IQ_PERIOD_S) + 1
+                if due - n > 40:  # a jump of radio time (time.advance): no burst of old packets
+                    n = due - 1
+                if n < due:
                     try:
                         self.s.sendto(struct.pack(">I", n + 1) + QUIET_IQ, dest)
                     except OSError:
