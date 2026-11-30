@@ -64,10 +64,12 @@ pub enum Command {
     GetCalibration = 0x0060,
     SetCalibration = 0x0061,
     ClearCalibration = 0x0062,
+    /// Proposed 0098 (not accepted before ON8ST does): the raw sensor words.
+    GetSensorsRaw = 0x0063,
 }
 
 impl Command {
-    pub const ALL: [Command; 25] = [
+    pub const ALL: [Command; 26] = [
         Command::Identify,
         Command::GetStats,
         Command::GetChallenge,
@@ -93,6 +95,7 @@ impl Command {
         Command::GetCalibration,
         Command::SetCalibration,
         Command::ClearCalibration,
+        Command::GetSensorsRaw,
     ];
 
     pub fn from_u16(v: u16) -> Option<Command> {
@@ -112,6 +115,7 @@ impl Command {
                 | Command::ReadLog
                 | Command::UpdateStatus
                 | Command::GetCalibration
+                | Command::GetSensorsRaw
         )
     }
 }

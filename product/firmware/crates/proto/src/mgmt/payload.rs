@@ -829,6 +829,60 @@ pub const PARAMETER_IDS: [&str; 37] = [
     "P-L2-1", "P-L2-2", "P-L2-3",
 ];
 
+/// One entry of the `GET_SENSORS_RAW` reply (proposed 0098): kind (the order of record field
+/// `telemetry`, B4.8, with exciter power as 6), the sensor's index within its kind, the raw ADC
+/// word as read, and the uptime in ms at which it was read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SensorRaw {
+    pub kind: u8,
+    pub index: u8,
+    pub raw: u16,
+    pub read_ms: u32,
+}
+
+/// Sensor kinds of `GET_SENSORS_RAW` (proposed 0098).
+pub mod sensor_kind {
+    pub const FWD_POWER: u8 = 0;
+    pub const REV_POWER: u8 = 1;
+    pub const PA_TEMP: u8 = 2;
+    pub const SUPPLY_V: u8 = 3;
+    pub const SUPPLY_CURRENT: u8 = 4;
+    pub const PA_CURRENT: u8 = 5;
+    pub const EXCITER_POWER: u8 = 6;
+}
+
+/// Bytes of one `GET_SENSORS_RAW` entry.
+pub const SENSOR_RAW_LEN: usize = 8;
+
+/// The `GET_SENSORS_RAW` reply (proposed 0098): uptime of the reply in ms (u32), entry count
+/// (u8), then the entries, MSB first. `None` if `out` is too short.
+pub fn encode_sensors_raw(uptime_ms: u32, e: &[SensorRaw], out: &mut [u8]) -> Option<usize> {
+    let n = 5 + SENSOR_RAW_LEN * e.len();
+    if out.len() < n || e.len() > u8::MAX as usize {
+        return None;
+    }
+    out[..4].copy_from_slice(&uptime_ms.to_be_bytes());
+    out[4] = e.len() as u8;
+    for (i, s) in e.iter().enumerate() {
+        let o = &mut out[5 + SENSOR_RAW_LEN * i..5 + SENSOR_RAW_LEN * (i + 1)];
+        o[0] = s.kind;
+        o[1] = s.index;
+        o[2..4].copy_from_slice(&s.raw.to_be_bytes());
+        o[4..8].copy_from_slice(&s.read_ms.to_be_bytes());
+    }
+    Some(n)
+}
+
+/// Read a `GET_SENSORS_RAW` reply back: the uptime and the entries.
+pub fn decode_sensors_raw(p: &[u8]) -> Result<(u32, impl Iterator<Item = SensorRaw> + '_), Bad> {
+    let (&[a, b, c, d, n], rest) = p.split_first_chunk::<5>().ok_or(Bad)?;
+    if rest.len() != SENSOR_RAW_LEN * n as usize {
+        return Err(Bad);
+    }
+    let it = rest.chunks(SENSOR_RAW_LEN).map(|o| SensorRaw { kind: o[0], index: o[1], raw: u16::from_be_bytes([o[2], o[3]]), read_ms: u32::from_be_bytes([o[4], o[5], o[6], o[7]]) });
+    Ok((u32::from_be_bytes([a, b, c, d]), it))
+}
+
 /// Whether a request payload has the size and structure Annex M gives for its command (A1.4
 /// "Malformed payload", 0056): if not, the request cannot be read and gets 17 in the framing
 /// group, before authentication and every state check. Whether its values are allowed is the
@@ -844,6 +898,8 @@ pub fn well_formed(cmd: super::Command, p: &[u8]) -> bool {
         C::UpdateBlock => Block::decode(p).is_ok(),
         C::UpdateVerify | C::UpdateAbort | C::Rollback => p.is_empty(),
         C::SetCalibration => p.len() <= 1024 && parse_set_calibration(p).is_ok(),
+        // 0098: the request is empty; a payload is malformed (A1.4, 0056).
+        C::GetSensorsRaw => p.is_empty(),
         _ => true,
     }
 }

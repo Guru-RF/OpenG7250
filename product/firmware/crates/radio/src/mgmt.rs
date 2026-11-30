@@ -351,6 +351,9 @@ pub struct Ctx<'a> {
     /// This build takes a P-RX-2 candidate set (`calset::CANDIDATE_SOURCE`): only a test build
     /// with the app feature `prx2-candidate`; false in every product image.
     pub prx2_candidates: bool,
+    /// The `GET_SENSORS_RAW` reply as the board encoded it from the sensor words it holds
+    /// (proposed 0098); empty with no reading yet.
+    pub sensors_raw: &'a [u8],
 }
 
 #[derive(Clone, Copy)]
@@ -788,6 +791,9 @@ impl<W: logring::Words> Server<W> {
             }
             Command::GetConfig => write::config_reply(ctx.config, p).map_or((Status::TooLarge, 0), |n| (Status::Ok, n)),
             Command::GetCalibration => copy(p, ctx.calibration),
+            // Proposed 0098: a read, no authentication, with or without a session; reading
+            // changes nothing.
+            Command::GetSensorsRaw => copy(p, ctx.sensors_raw),
             Command::SetFirstSecret => self.set_first_secret(src, req.payload, ctx),
             Command::ReadLog => self.read_log(req.payload, p),
             Command::UpdateStatus => {
