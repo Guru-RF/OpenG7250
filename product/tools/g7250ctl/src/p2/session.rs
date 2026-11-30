@@ -263,6 +263,12 @@ impl Session {
     }
 
     fn next_seq(&mut self, radio_port: u16) -> u32 {
+        // [P2] gives the host's sequence number as 0 in the General, DDC-specific and
+        // DUC-specific packets (B2.7). Register and DUC I&Q packets count per port; High Priority
+        // packets are numbered by B11.6a (send_hp).
+        if matches!(radio_port, port::GENERAL | port::DDC_SPECIFIC | port::DUC_SPECIFIC) {
+            return 0;
+        }
         let s = self.seq.entry(radio_port).or_insert(0);
         let v = *s;
         *s = s.wrapping_add(1);

@@ -480,3 +480,29 @@ fn a_ptt_edge_comes_30_ms_after_the_arm_and_after_the_last_ptt() {
     let last_ptt_of_first = (0..edges[1]).rev().find(|&i| ptt[i]).unwrap();
     assert!(hp[edges[1]].1 - hp[last_ptt_of_first].1 >= gap, "second edge {:?} after the last PTT 1", hp[edges[1]].1 - hp[last_ptt_of_first].1);
 }
+
+#[test]
+fn general_ddc_and_duc_specific_carry_sequence_number_0() {
+    // B2.7: [P2] gives the host's number as 0 in these packets, also when they are sent again
+    // (a rate change, the PA enable around a key); High Priority keeps its B11.6a numbering.
+    let f = fake(ArmAnswer::Accept);
+    let mut s = Session::new(client(), f.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: Some(48), ddc0_hz: 0 }).unwrap();
+    s.set_ddc0_rate(Some(96)).unwrap();
+    let arm = s.arm(4, Duration::from_millis(500)).unwrap();
+    let permit = KeyPermit::grant(true, true, &arm).unwrap();
+    s.key_carrier(&permit, &Carrier { duc_hz: 7_100_000, drive: 1, amplitude: 0.1, duration: Duration::from_millis(100) }, &mut |_| {}).unwrap();
+    s.stop().unwrap();
+    thread::sleep(Duration::from_millis(50));
+    let seq = |p: &Vec<u8>| u32::from_be_bytes([p[0], p[1], p[2], p[3]]);
+    for port in [port::GENERAL, port::DDC_SPECIFIC, port::DUC_SPECIFIC] {
+        let packets = by_port(&f, port);
+        assert!(!packets.is_empty(), "port {port}");
+        assert!(packets.iter().all(|p| seq(&p.0) == 0), "port {port}: {:?}", packets.iter().map(|p| seq(&p.0)).collect::<Vec<_>>());
+    }
+    assert_eq!(by_port(&f, port::GENERAL).len(), 3, "start, PA enable, PA disable");
+    assert_eq!(by_port(&f, port::DDC_SPECIFIC).len(), 2, "start and the rate change");
+    let iq: Vec<u32> = by_port(&f, port::DUC_IQ).iter().map(|p| seq(&p.0)).collect();
+    assert_eq!(iq, (0..iq.len() as u32).collect::<Vec<_>>(), "DUC I&Q counts per port");
+    assert_eq!(hp_numbers(&f)[0], 1, "High Priority numbered from 1");
+}
