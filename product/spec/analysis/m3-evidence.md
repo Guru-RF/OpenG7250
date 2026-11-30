@@ -8,8 +8,9 @@
   - tb's reference-model run at tb/v1.1 0c405a1 (30 Nov 2026, TX unlocked on simulated Annex P
     values), with two later bodies, T-A3-02 and T-A3-18, from tb/v1.1 ddd6bcc (relayed by the
     openg7250 session: every check true, one named part each);
-  - the counted emulator run fw-a10d45f-56a7-s4 (image a10d45f, bench 56a7e9c), Safety group,
-    relayed by the openg7250 session.
+  - the counted emulator run fw-a10d45f-56a7-s4 (image a10d45f, bench 56a7e9c), Safety group
+    and the B5 and T-B10 tests, relayed by the openg7250 session; the part texts of T-A3-02 and
+    T-A3-18 at tb ddd6bcc from tb's report.
 - Words: **pass**, the body ran and every check passed; **part**, every check that ran passed,
   but the claim has parts the model cannot run (the runner reports skip, never pass);
   **skip**, nothing of the test runs there; **no body**, no test code yet.
@@ -31,6 +32,7 @@ radio run waits for `tx` bit 4, the freeze rule of Annex P, and for 0093.
 | Set | Pass | Part | Skip | No body | Not run |
 |---|---|---|---|---|---|
 | 58 radio-target M3 tests (50 T-A3, 8 T-B11) on the reference model | 39 | 14 | 2 | 3 | — |
+| B5 and T-B10 tests in the counted emulator run (section 6) | 16 | — | — | — | 8 blocked |
 | 12 emulator-target T-A3 tests on the emulator | 4 | — | 1 | — | 7 not in the run's list |
 | Radio | — | — | — | — | all (not yet) |
 
@@ -46,7 +48,7 @@ body needs one. The last column is what its later radio run needs, from the cata
 | Test | Subject (catalogue title, shortened) | Reference model (ddd6bcc) | Missing for M3 (0092 (a)) | On the radio later: needs |
 |---|---|---|---|---|
 | T-A3-01 | Each drop event of Table A3-1 unkeys, disarms, issues a new token and … | part | each part: build it, or list it as not shown (0092 item 3): row 13 FAULT (a TX path found not blocked, A3.7): no way to cause it here; row 9 SESSION_CHANGED: an address change while armed and keyed | keying (calibrated radio, after Annex P) |
-| T-A3-02 | Each limit row of Table A3-2 gives its action and recovery, and the … | part | each part: build it, or list it as not shown (0092 item 3): one named part (text to follow from tb, ddd6bcc) | keying (calibrated radio, after Annex P); fixtures sensor.set |
+| T-A3-02 | Each limit row of Table A3-2 gives its action and recovery, and the … | part | each part: build it, or list it as not shown (0092 item 3): forward power UNKEY 200–210 ms after REDUCE is not shown (the model's REDUCE always succeeds); the ATU tune-time row uses the model's 11 s placeholder | keying (calibrated radio, after Annex P); fixtures sensor.set |
 | T-A3-04 | A class 1 fault clears only with the current code and only when the … | pass | nothing | keying (calibrated radio, after Annex P) |
 | T-A3-05 | A class 2 fault clears only by reset and is detected again at … | pass | nothing | keying (calibrated radio, after Annex P) |
 | T-A3-08 | While keyed, a DUC0 retune inside the same transmit range and RF-path … | part | each part: build it, or list it as not shown (0092 item 3): that the retune is followed (the DUC0 frequency in use) is not visible here: neither the reference model nor the emulator offers the frequency in use | keying (calibrated radio, after Annex P) |
@@ -58,7 +60,7 @@ body needs one. The last column is what its later radio run needs, from the cata
 | T-A3-14 | With a class 1 and a class 2 code flagged, `FAULT_CLASS` is 2 and … | pass | nothing | keying (calibrated radio, after Annex P) |
 | T-A3-16 | A PTT bit held at 1 while PA enable is 0, while EER or a DUC rate … | pass | nothing | keying (calibrated radio, after Annex P) |
 | T-A3-17 | `ATU_TUNE` = 1 while the owner is keyed with PTT, CWX or KEY is … | pass | nothing | keying (calibrated radio, after Annex P) |
-| T-A3-18 | In a tune cycle the drive is at the tune power before RF starts and … | part | each part: build it, or list it as not shown (0092 item 3): one named part (text to follow from tb, ddd6bcc) | keying (calibrated radio, after Annex P); values P-ATU-1; fixtures hw.observe |
+| T-A3-18 | In a tune cycle the drive is at the tune power before RF starts and … | part | each part: build it, or list it as not shown (0092 item 3): before the first ATU relay (the ATU relays are not in rf.log) | keying (calibrated radio, after Annex P); values P-ATU-1; fixtures hw.observe |
 | T-A3-19 | After an unkey no RF-path relay moves until forward power is below … | pass | nothing | keying (calibrated radio, after Annex P); values P-RF-3, P-RF-2; fixtures sensor.set, hw.observe |
 | T-A3-20 | A High Priority packet with a DUC0 frequency in another `tx_band` … | pass | nothing | keying (calibrated radio, after Annex P); values P-RF-2; fixtures hw.observe |
 | T-A3-21 | At a key the T/R relay and the RX attenuator during TX reach their TX … | pass | nothing | keying (calibrated radio, after Annex P); fixtures hw.observe |
@@ -131,11 +133,31 @@ body needs one. The last column is what its later radio run needs, from the cata
 | Reset flags name each cause (P-SYS-2) | not yet | the radio check of Table P-1 P-SYS-2 |
 | Counters over a `RESTART` and a watchdog reset (P-SYS-9; T-A3-60) | not yet; T-A3-60 not in the emulator run | the radio check of Table P-1 P-SYS-9 |
 
-## 6. Not in this file yet (item 1 of 0092 (a))
+## 6. The safety tests of B5 and the T-B10 tests (item 1 of 0092 (a))
 
-- The safety tests of B5 (watchdog, takeover, session end) and the T-B10 tests that need no
-  calibrated radio: their reference-model and emulator results are to be added in the same form.
-- The part texts of T-A3-02 and T-A3-18 at tb ddd6bcc.
+Counted emulator run fw-a10d45f-56a7-s4 (relayed by the openg7250 session). "Blocked": the run
+stopped the test at a missing Annex P value before it started.
+
+| Test | Emulator | Missing for M3 (0092 (a)) |
+|---|---|---|
+| T-B5-01 | pass | nothing |
+| T-B5-02 | pass | nothing |
+| T-B5-05 | pass | nothing |
+| T-B5-10 | pass | nothing |
+| T-B5-11 | blocked: P-RX-2 (DDC0 not offered until the FPGA frame is set, B6.1; 0042) | a reference-model result, or the test waits for P-RX-2; it is a receive test, not a safety one |
+| T-B5-20 | pass | nothing |
+| T-B5-21 | blocked: `tx` bit 4 = 0 (TX locked until the calibration set is complete, Annex P) | a reference-model result with TX unlocked; on the emulator it waits for the calibration set |
+| T-B5-22 | pass | nothing |
+| T-B10-03 | pass | nothing |
+| T-B10-08 | pass | nothing |
+| T-B10-19 | pass | nothing |
+| T-B10-41 | pass | nothing |
+| T-B10-42 | pass | nothing |
+| T-B10-L01, -L07, -L09, -L11, -L13 | pass | nothing |
+| T-B10-33, -43, -44, -45, -46, -47 | blocked: `tx` bit 4 = 0 | none for M3: they key, so they need a calibrated radio, which 0092 item 1 leaves out; their reference-model results come from tb with TX unlocked |
+
+Not in this run's list: the other T-B10 tests that need no calibrated radio, if any; tb's
+catalogue names them, and they are to be added in the same form.
 
 ## 7. Candidates for item 3 (not shown)
 
