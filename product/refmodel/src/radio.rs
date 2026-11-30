@@ -542,6 +542,10 @@ pub struct Radio {
     pub reduce_logged: bool,
     /// B10.5: the start of the DUC FIFO underflow of a PTT transmission (None: no underflow)
     pub underflow_since: Option<u64>,
+    /// DUC-specific byte 59, the RX attenuator during TX (Table B10-1), an RF-path field once P-RF-4 is set
+    /// (spec ef61499): the value in force and one deferred to the end of the transmission
+    pub rx_att: Option<u8>,
+    pub rx_att_pending: Option<u8>,
     /// the High Priority packet being applied resynchronises the numbering: its 0->1 edge is ignored (B11.6a)
     pub hp_no_edge: bool,
 }
@@ -685,6 +689,8 @@ impl Radio {
             last_nonzero_duc: None,
             reduce_logged: false,
             underflow_since: None,
+            rx_att: None,
+            rx_att_pending: None,
             hp_no_edge: false,
             atu: Atu::default(),
             fw: Firmware { running: 1, slots: [None, None], trial: None, rolled_back: false, sim_net_down: false,
@@ -1134,6 +1140,10 @@ impl Radio {
                     self.rf.relays(now, rx);
                     let f = self.ddc_hz();
                     self.atu_follow(now, f);
+                    if let Some(v) = self.rx_att_pending.take() {
+                        self.rx_att = Some(v); // the deferred RX attenuator (spec ef61499)
+                        self.rf.note(now, "rx_att", v as u32);
+                    }
                 }
             } else if now >= u + T_RESET_WAIT_US && self.tx_calibrated() {
                 self.enter_fault(crate::safety::code::RF_NOT_KEYED, out); // A3.9a item 1a
@@ -1277,6 +1287,33 @@ impl Radio {
             self.rf.relays(now, rx); // unkeyed: the state of the receive frequency (A3.1b)
             let f = self.ddc_hz();
             self.atu_follow(now, f);
+        }
+    }
+
+    /// DUC-specific byte 59 (spec ef61499): with P-RF-4 set, an RF-path field. Unkeyed it applies at once; while
+    /// keyed it is deferred to the end of the transmission; a change in a CW gap (the hang delay, RF off) ends the
+    /// hang delay with unkey reason 6 and applies after RF gone. A value equal to the one in force or deferred is no
+    /// change. rf.log "rx_att" when it applies. Alex words and the step attenuators of Table B7-2 stay ignored.
+    fn rx_att_write(&mut self, v: u8, out: &mut Vec<Tx>) {
+        if !self.has_param("P-RF-4") {
+            return;
+        }
+        let target = self.rx_att_pending.or(self.rx_att);
+        if target == Some(v) {
+            return;
+        }
+        let now = self.now;
+        if !self.tx.keyed && self.rf.unkey_at.is_none() {
+            self.rx_att = Some(v);
+            self.rx_att_pending = None;
+            self.rf.last_cmd = now;
+            self.rf.note(now, "rx_att", v as u32);
+        } else if self.tx.keyed && self.tx.source == SRC_CWX && !self.hw.tx_levels {
+            self.rx_att_pending = Some(v);
+            self.logf("RX attenuator change in a CW gap: the hang delay ends (A3.4d)");
+            self.unkey(unkey::RF_PATH, out);
+        } else {
+            self.rx_att_pending = Some(v); // keyed, or RF still going after the unkey: at the return
         }
     }
 
@@ -1964,6 +2001,7 @@ impl Radio {
             }
             CcKind::Ddc => self.session.as_mut().unwrap().s.ddc = Some(d.to_vec()),
             CcKind::Duc => {
+                self.rx_att_write(d[59], out);
                 self.session.as_mut().unwrap().s.duc = Some(d.to_vec());
                 // B10.5a item 1 (0046): once per DUC-specific packet that carries S > 60
                 if d.len() > 9 && d[9] > 60 {

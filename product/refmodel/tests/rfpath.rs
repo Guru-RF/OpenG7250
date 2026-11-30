@@ -660,3 +660,81 @@ fn atu_memory_a_keyed_retune_that_would_recall_another_state_unkeys_first_a3_9()
     assert!(recalls.iter().all(|e| e.0 >= un + 30_000), "no recall while keyed, only after RF gone: {recalls:?}");
     assert!(!recalls.is_empty(), "the return recalls the state for the receive frequency (bypass)");
 }
+
+impl B {
+    /// A DUC-specific packet: break-in (iambic off), 20 wpm, weight 50, hang delay `hang`, byte 59 `att`.
+    fn duc59(&mut self, hang: u16, att: u8, cw: bool) {
+        let mut duc = vec![0u8; 60];
+        if cw {
+            duc[5] = 0x80;
+            duc[9] = 20;
+            duc[10] = 50;
+            duc[11..13].copy_from_slice(&hang.to_be_bytes());
+        }
+        duc[59] = att;
+        self.t += MS;
+        self.r.on_datagram(self.t, &rx(self.a, port::DUC_SPECIFIC, &duc));
+    }
+    fn att_events(&self, after: u64) -> Vec<(u64, u32)> {
+        self.events().into_iter().filter(|e| e.0 >= after && e.1 == "rx_att").map(|e| (e.0, e.2)).collect()
+    }
+}
+
+#[test]
+fn byte_59_unkeyed_applies_at_once_keyed_by_ptt_at_the_return_spec_ef61499() {
+    let mut b = B::new(0);
+    b.r.cfg.underrun = false;
+    let t0 = b.t;
+    b.duc59(0, 3, false);
+    assert_eq!(b.att_events(t0).last().map(|e| e.1), Some(3), "unkeyed: at once");
+    b.ptt = true;
+    b.hp();
+    b.at(60 * MS);
+    assert!(b.r.tx.keyed);
+    let t1 = b.t;
+    b.duc59(0, 5, false);
+    b.at(20 * MS);
+    assert!(b.att_events(t1).is_empty(), "keyed: deferred");
+    assert!(b.r.tx.keyed, "PTT: no unkey");
+    let un = b.t;
+    b.ptt = false;
+    b.hp();
+    b.at(80 * MS);
+    let ev = b.att_events(un);
+    assert_eq!(ev.last().map(|e| e.1), Some(5));
+    assert!(ev[0].0 >= un + 30_000, "after RF gone");
+}
+
+#[test]
+fn byte_59_in_a_cw_gap_ends_the_hang_delay_during_an_element_it_is_deferred_spec_ef61499() {
+    let mut b = B::cw_with(500, false);
+    b.duc59(500, 1, true);
+    // a change in the gap ends the hang delay, reason 6, applied after RF gone
+    b.paddle(true);
+    b.at(60 * MS);
+    b.paddle(false);
+    b.at(80 * MS);
+    assert!(b.r.tx.keyed, "in the hang delay");
+    let g = b.t;
+    b.duc59(500, 2, true);
+    b.at(60 * MS);
+    let ts = b.r.read(reg::TX_STATE).unwrap();
+    assert_eq!((ts & 1, ts >> 16 & 0xFF), (0, 6), "the hang delay ended, reason 6");
+    assert_eq!(b.att_events(g).last().map(|e| e.1), Some(2));
+    // a change during an element: deferred; repeated in the next gap it keeps the hang delay; applied at the end
+    b.at(100 * MS);
+    let t = b.t;
+    b.paddle(true);
+    b.at(60 * MS);
+    b.duc59(500, 4, true);
+    b.at(10 * MS);
+    b.paddle(false);
+    b.at(80 * MS);
+    b.duc59(500, 4, true);
+    b.at(50 * MS);
+    assert!(b.r.tx.keyed, "the repeat in the gap keeps the hang delay");
+    assert!(b.att_events(t).is_empty(), "deferred while keyed");
+    b.at(600 * MS);
+    assert!(!b.r.tx.keyed);
+    assert_eq!(b.att_events(t).last().map(|e| e.1), Some(4), "applied at the end of the transmission");
+}
