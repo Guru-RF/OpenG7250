@@ -2343,4 +2343,35 @@ mod tests {
         let mut s = Store::open(s.release(), APP).unwrap();
         assert!(start_check(&mut s) && s.io.mem[w * 32] == 0xFF);
     }
+
+    #[test]
+    fn too_large_and_wrong_kind_refusals_write_nothing_and_reserve_compacts_only_when_short() {
+        let mut s = Store::open(Sim::new(), APP).unwrap();
+        s.put(Kind::Calibration, 1, &[3u8; 700]).unwrap();
+        let (e, p) = (s.io.erases, s.io.programs);
+        // A read into a buffer shorter than the record: refused, the record untouched.
+        assert_eq!(s.get(Kind::Calibration, &mut [0u8; 699]), Err(Error::TooLarge));
+        // replace and write_limits: a payload over MAX_PAYLOAD or a kind that holds no data.
+        assert_eq!(s.replace(Kind::Secret, 1, &[0u8; MAX_PAYLOAD + 1]), Err(Error::TooLarge));
+        assert_eq!(s.replace(Kind::Commit, 1, &[0u8; 4]), Err(Error::TooLarge));
+        let l = Limits { lost: false, max_tx_time_ms: None, band: [None; LIMIT_BANDS], swr_s2_x100: None, pa_temp_t3: None };
+        assert_eq!(s.write_limits(Some((Kind::Config, 1, &[0u8; MAX_PAYLOAD + 1])), l), Err(Error::TooLarge));
+        assert_eq!(s.write_limits(Some((Kind::Commit, 1, &[0u8; 4])), l), Err(Error::TooLarge));
+        assert_eq!((s.io.erases, s.io.programs), (e, p), "nothing programmed or erased");
+        // reserve (0069: at most one erase per request): none while the room is enough, one
+        // compaction when it is short, which gives back the room of superseded records; every
+        // newest record kept.
+        for i in 0..40u8 {
+            s.put(Kind::Config, 1, &[i; 100]).unwrap();
+        }
+        let e = s.io.erases;
+        let free = s.free();
+        s.reserve(free).unwrap();
+        assert_eq!(s.io.erases, e, "room enough: no erase");
+        s.reserve(free + 1024).unwrap();
+        assert_eq!(s.io.erases, e + 1, "short: one compaction");
+        assert!(s.free() >= free + 1024, "{} after, {} before", s.free(), free);
+        assert_eq!(get(&mut s, Kind::Calibration), Some(vec![3u8; 700]));
+        assert_eq!(get(&mut s, Kind::Config), Some(vec![39u8; 100]));
+    }
 }

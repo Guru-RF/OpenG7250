@@ -1353,3 +1353,59 @@ fn a_region_change_in_a_p2_session_is_57_before_the_other_codes() {
     let c = Config { region: Some(1), ..Default::default() };
     assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::SetConfig, &enc(&c), 3000).0, Status::InvalidConfig);
 }
+
+#[test]
+fn a_fifth_host_evicts_the_least_recently_used_challenge_a1_10() {
+    // A1.10 "Challenge per host": one per host (IP and port), up to 4; a fifth evicts the least
+    // recently used.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let hosts: Vec<([u8; 4], u16)> = (0..5).map(|i| ([192, 168, 1, 30 + i as u8], 40_000)).collect();
+    let mut ch = Vec::new();
+    for (i, h) in hosts.iter().enumerate() {
+        let c = w.call(&mut s, *h, &req(10 + i as u32, Command::GetChallenge, &[]), 100 * i as u64).unwrap().2;
+        ch.push(<[u8; 16]>::try_from(c).unwrap());
+    }
+    // Host 0 asked first and is gone; hosts 1-4 still hold theirs.
+    let use_it = |w: &mut World, s: &mut Server, h: ([u8; 4], u16), c: &[u8; 16], id: u32, now: u64| {
+        let mut b = [0u8; 1000];
+        let n = mgmt::build_request(&mut b, id, Command::ClearLog, &[], Some((&[7u8; 32], c))).unwrap();
+        w.call(s, h, &b[..n], now).unwrap().1
+    };
+    assert_eq!(use_it(&mut w, &mut s, hosts[0], &ch[0], 100, 1_000), Status::AuthFailed, "evicted");
+    // Hosts 1-4: accepted (the first opens the write session; the others wait for it, 35, which
+    // is past the HMAC check, so their challenges were still there).
+    assert_eq!(use_it(&mut w, &mut s, hosts[1], &ch[1], 110, 1_100), Status::Ok);
+    for (k, i) in (2..5).enumerate() {
+        assert_eq!(use_it(&mut w, &mut s, hosts[i], &ch[i], 120 + k as u32, 1_200), Status::Busy, "host {i}");
+    }
+
+    // Least recently used, not first asked: hosts 0-3 ask at 0, 100, 200, 300 ms; host 0 asks
+    // again at 400; a fifth host at 500 evicts host 1, the oldest now, not host 0.
+    let mut s = Server::new();
+    let mut c = Vec::new();
+    for (i, h) in hosts.iter().take(4).enumerate() {
+        c.push(<[u8; 16]>::try_from(w.call(&mut s, *h, &req(200 + i as u32, Command::GetChallenge, &[]), 100 * i as u64).unwrap().2).unwrap());
+    }
+    c[0] = <[u8; 16]>::try_from(w.call(&mut s, hosts[0], &req(210, Command::GetChallenge, &[]), 400).unwrap().2).unwrap();
+    w.call(&mut s, hosts[4], &req(211, Command::GetChallenge, &[]), 500).unwrap();
+    assert_eq!(use_it(&mut w, &mut s, hosts[1], &c[1], 220, 1_000), Status::AuthFailed, "host 1 evicted");
+    assert_eq!(use_it(&mut w, &mut s, hosts[0], &c[0], 221, 1_100), Status::Ok, "host 0 kept");
+    assert_eq!(use_it(&mut w, &mut s, hosts[2], &c[2], 222, 1_200), Status::Busy, "host 2 kept (past the HMAC check)");
+}
+
+#[test]
+fn a_datagram_that_is_no_request_is_dropped_silently_and_counted() {
+    // A1.4: no magic, or a reply instead of a request: no answer at all.
+    let mut s = Server::new();
+    let mut w = World::new();
+    let before = s.stats.drop_port[6];
+    assert!(w.call(&mut s, HOST, b"XXXXXXXXXXXXXXXXXX", 0).is_none(), "no magic");
+    let mut r = req(1, Command::Identify, &[]);
+    assert!(w.call(&mut s, HOST, &r[..11], 10).is_none(), "under 12 bytes");
+    r[6] = 2; // not a request
+    assert!(w.call(&mut s, HOST, &r, 20).is_none(), "a reply type");
+    assert_eq!(s.stats.drop_port[6] - before, 3, "each counted on the management port");
+    assert_eq!(s.stats.mgmt_dropped_not_request, 1);
+}
