@@ -11,7 +11,7 @@ import time
 
 from .core import Ctx, RadioClock, Skip, test
 from .mgmt import Mgmt, build, CMD, req_retransmit, send_retransmit, signed, tlv
-from .p2 import Host, wait_reachable
+from .p2 import Host, discovery_silent, none_for, wait_reachable
 from .t_store import get_config, has
 from .t_update import advance, last_log_seq, logs_since, secret, updating
 from .update import FLAG_FOREIGN, SECTOR, Updater, begin_payload, block_payload, header, image
@@ -79,9 +79,9 @@ def installer_answers(ctx, u: Updater, erased: bool):
     for cmd, p in (("RESTART", b""), ("CLEAR_LOG", b""), ("SET_CONFIG", b""), ("ROLLBACK", b"")):
         ctx.eq(f"{when}: {cmd}: 58", st_of(u.req(cmd, p)), 58)
     with Host(ctx.net) as h:
-        ctx.check(f"{when}: discovery gets no answer", not h.discover(0.5), "a discovery reply")
+        discovery_silent(ctx, h, f"{when}: discovery gets no answer (0.5 s of radio time)", 0.5)
         h.start()
-        ctx.eq(f"{when}: P2 gets no answer", len(h.recv(0.5)), 0)
+        none_for(ctx, h, f"{when}: P2 gets no answer (0.5 s of radio time)", 0.5)
         h.running = False
     if has(ctx, "hw.input") and has(ctx, "hw.observe"):
         from .t_tx_locked import safe

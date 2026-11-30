@@ -202,7 +202,7 @@ def t_b3_20(ctx):
             b = bytearray(264)
             b[4] = cmd
             h.send(PORT_DISC, bytes(b))
-        ctx.eq("no reply to Erase/Program/unknown (datagrams)", len(h.recv(0.5)), 0)
+        none_for(ctx, h, "no reply to Erase/Program/unknown (datagrams in 0.5 s of radio time)", 0.5)
         ctx.eq("still answers discovery", len(h.discover()), 1)
 
 
@@ -231,7 +231,7 @@ def t_b3_26(ctx):
         b[5:11] = bytes.fromhex("0affffffff01")
         b[11:15] = bytes([127, 0, 0, 99])
         h.send(PORT_DISC, bytes(b))
-        ctx.eq("Set IP with another MAC: no reply (datagrams)", len(h.recv(0.5)), 0)
+        none_for(ctx, h, "Set IP with another MAC: no reply (datagrams in 0.5 s of radio time)", 0.5)
         ctx.eq("address unchanged", len(h.discover()), 1)
 
 
@@ -252,7 +252,7 @@ def t_b3_33(ctx):
         raise Skip(f"cannot bind source port 1024 here: {e}")
     with h:
         h.send(PORT_DISC, discovery())
-        ctx.eq("no reply to a discovery from source port 1024 (datagrams)", len(h.recv(0.5)), 0)
+        none_for(ctx, h, "no reply to a discovery from source port 1024 (datagrams in 0.5 s of radio time)", 0.5)
     with host(ctx) as h2:  # liveness: the same request from another port is answered
         ctx.eq("a discovery from another port is answered", len(h2.discover()), 1)
 
@@ -611,7 +611,7 @@ def t_b6_10(ctx):
             h.send(PORT_DDC, ddc_specific(rate))
             ss = _stream_status(h)
             h.drain(0.05)
-            ctx.eq(f"rate {rate}: DDC0 stops (packets in 0.15 s)", len(h.recv(0.15, PORT_DDC0)), 0)
+            none_for(ctx, h, f"rate {rate}: DDC0 stops (no packets in 0.15 s of radio time)", 0.15, PORT_DDC0)
             ctx.eq(f"rate {rate}: reason {want}", None if ss is None else ss & 0x7F, want)
             h.keepalive()
         if offered:
@@ -631,7 +631,7 @@ def t_b6_13(ctx):
         h.recv(0.1)
         h.send(PORT_DDC, ddc_specific(192, enable=False))
         h.drain(0.05)
-        ctx.eq("enable bit clear stops DDC0", len(h.recv(0.2, PORT_DDC0)), 0)
+        none_for(ctx, h, "enable bit clear stops DDC0 (no packets in 0.2 s of radio time)", 0.2, PORT_DDC0)
         h.send(PORT_DDC, ddc_specific(192))
         ctx.at_least("set resumes", len(h.recv(0.2, PORT_DDC0)), what="DDC0 packets in 0.2 s")
         idle(h)
@@ -654,7 +654,7 @@ def t_b6_refusals(ctx):
             act(h)
             ss = _stream_status(h)
             h.drain(0.05)
-            ctx.eq(f"{name}: DDC0 stops (packets in 0.15 s)", len(h.recv(0.15, PORT_DDC0)), 0)
+            none_for(ctx, h, f"{name}: DDC0 stops (no packets in 0.15 s of radio time)", 0.15, PORT_DDC0)
             ctx.eq(f"{name}: reason", None if ss is None else ss & 0x7F, reason)
             idle(h)
 
@@ -754,7 +754,8 @@ def t_b8_07(ctx):
         h.start()
         h.drain(0.2)
         h.send(PORT_REG, regs([(0xFFFF, 5), (0x0000, 0)]) + b"\x02\x05\x00")
-        ctx.eq("padding and a trailing incomplete pair not answered (register packets)", len(h.recv(0.2, PORT_REG)), 0)
+        none_for(ctx, h, "padding and a trailing incomplete pair not answered (register packets in 0.2 s of radio "
+                 "time)", 0.2, PORT_REG)
         # liveness: a real pair in the same session is answered
         ctx.eq("a real write is answered", value(h.write([(KEYED_TIMEOUT, 400)]), KEYED_TIMEOUT), 400)
         idle(h)

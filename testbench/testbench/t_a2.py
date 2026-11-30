@@ -17,7 +17,7 @@ import struct
 import time
 
 from .core import Ctx, test
-from .p2 import (PORT_DISC, PORT_DUCIQ, PORT_REG, TX_ARM_STATE, TX_ARM_TOKEN, Host, general,
+from .p2 import (collect_for, PORT_DISC, PORT_DUCIQ, PORT_REG, TX_ARM_STATE, TX_ARM_TOKEN, Host, general,
                  need_token, parse_regs, value, write_status)
 
 DROP_TAKEOVER = 4  # TX_ARM_STATE [23:16] (Table B8-3)
@@ -184,7 +184,8 @@ def t_a2_10(ctx):
         before = begin(a)
         last = last_reg_seq(before)
         b.keepalive()  # the takeover: B's first C&C packet
-        got = a.recv(1.0)  # A sends nothing now: any C&C from A would take the radio back
+        # A sends nothing now: any C&C from A would take the radio back. 1 s of radio time (scaled on an emulator)
+        got = collect_for(ctx, a, 1.0, what="A's window after the takeover")
         keep(b, 0.0)
         n = check_copies(ctx, "old owner A", got, last, a.port)
         # a stream packet the radio sent before it handled the takeover can still arrive after
@@ -319,7 +320,7 @@ def t_a2_13(ctx):
         begin(a, reg_dest=dest.port)
         dest.recv(0.05)
         b.keepalive()
-        got_dest = dest.recv(0.5)
+        got_dest = collect_for(ctx, dest, 0.5, what="the copies at General bytes 31-32")  # radio time
         got_a = a.recv(0.05)
         check_copies(ctx, f"General bytes 31-32 = {dest.port}: copies at that port", got_dest, None, dest.port)
         ctx.eq("no copy at A's source port", len(notices(got_a)), 0)
@@ -412,7 +413,7 @@ def t_a2_16(ctx):
         b.keepalive()
         t_take = time.monotonic()
         t_take_radio = emu_now(ctx)  # the radio's clock at the takeover (just after it)
-        n = check_copies(ctx, "A not armed", a.recv(0.5), None, a.port)
+        n = check_copies(ctx, "A not armed", collect_for(ctx, a, 0.5, what="the copies to A"), None, a.port)
         b.keepalive()
         tok_b = token_now(ctx, b)
         ctx.check("the token in force after the takeover differs from the one before (A3.2)", tok_b != tok_a,
@@ -424,7 +425,7 @@ def t_a2_16(ctx):
             wait_radio_time(ctx, b, t_take_radio, t_take, at)
             a.recv(0.01)
             a.send(PORT_DUCIQ, duc_iq())
-            res[at] = len(notices(a.recv(0.2)))
+            res[at] = len(notices(collect_for(ctx, a, 0.2, what=f"the notice at {at} s")))  # radio time
         log = netlog_read(ctx) if ctx.__dict__.get("_netlog") else None
         if log:
             # emulated arrival of B's takeover packet, of A's DUC I&Q, and the notices sent to A

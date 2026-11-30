@@ -4,7 +4,7 @@ early is a part, never a pass. A fake radio clock; no network. GPL-3.0-or-later,
 import unittest
 from unittest import mock
 
-from testbench import core
+from testbench import core, p2
 from testbench import t_stored
 from testbench.core import Ctx
 
@@ -61,6 +61,70 @@ class JudgeSilent(unittest.TestCase):
         self.assertEqual(ctx.checks, [])
         self.assertTrue(ctx.no_pass)
         self.assertTrue(any("not judged" in p for p in ctx.parts))
+
+
+class FakeHost:
+    """recv() steps the slow clock one host second and hands out what `script(radio_t)` gives then."""
+
+    def __init__(self, clock, script):
+        self.clock, self.script, self.sent = clock, script, 0
+
+    def recv(self, timeout=0.5, from_port=None):
+        self.clock.step()
+        return [g for g in self.script(self.clock.radio) if from_port is None or g[0] == from_port]
+
+    def discover(self, timeout=0.5):
+        self.sent += 1
+        return [x for _, x, _ in self.recv(timeout, 1024)]
+
+
+def with_clock(clock, fn, cap=False):
+    mono = iter(range(0, 10 ** 6, 1000 if cap else 1))
+    with mock.patch.object(core.RadioClock, "now", lambda self: clock.now()), \
+            mock.patch.object(core.time, "monotonic", lambda: float(next(mono))), \
+            mock.patch.object(p2.time, "monotonic", lambda: float(next(mono))), \
+            mock.patch.object(core.time, "sleep", lambda s: None):
+        return fn()
+
+
+class HostWindows(unittest.TestCase):
+    """p2.none_for, discovery_silent, collect_for (group N: T-B6-10, -13, -18 to -20, T-B7-04, T-B3-20, -26, -33,
+    T-B8-07, T-B11-03, T-A2-10, -13, -16, T-A1-60)."""
+
+    def test_none_for_fails_on_a_late_packet_from_the_port_it_watches(self):
+        late = lambda t: [(1035, b"x" * 8, 0.0)] if t >= 0.12 else [(1025, b"s", 0.0)]  # status packets pass
+        ctx = Ctx({"radio": {"ip": "192.0.2.1"}})
+        clock = SlowClock(0.01)  # 0.01 radio s per host s: 0.15 radio s is 15 host s
+        ok = with_clock(clock, lambda: p2.none_for(ctx, FakeHost(clock, late), "DDC0 stops", 0.15, 1035))
+        self.assertFalse(ok)
+        self.assertIn("radio port 1035", ctx.checks[0]["detail"])
+        ctx = Ctx({"radio": {"ip": "192.0.2.1"}})
+        clock = SlowClock(0.01)
+        ok = with_clock(clock, lambda: p2.none_for(ctx, FakeHost(clock, lambda t: [(1025, b"s", 0.0)]), "x", 0.15,
+                                                   1035))
+        self.assertTrue(ok)
+        self.assertGreaterEqual(clock.host, 15)
+
+    def test_discovery_silent_keeps_asking(self):
+        ctx = Ctx({"radio": {"ip": "192.0.2.1"}})
+        clock = SlowClock(0.1)
+        h = FakeHost(clock, lambda t: [(1024, b"r" * 60, 0.0)] if t >= 0.45 else [])
+        self.assertFalse(with_clock(clock, lambda: p2.discovery_silent(ctx, h, "silent", 0.5)))
+        self.assertGreaterEqual(h.sent, 4)
+
+    def test_collect_for_gathers_the_whole_radio_window(self):
+        ctx = Ctx({"radio": {"ip": "192.0.2.1"}})
+        clock = SlowClock(0.25)
+        got = with_clock(clock, lambda: p2.collect_for(ctx, FakeHost(clock, lambda t: [(7250, b"n", t)]), 1.0, 7250))
+        self.assertEqual(len(got), 4)  # one per host s, four host s for one radio s
+        self.assertFalse(ctx.no_pass)
+
+    def test_collect_for_capped_is_a_part(self):
+        ctx = Ctx({"radio": {"ip": "192.0.2.1"}})
+        clock = SlowClock(0.0)
+        with_clock(clock, lambda: p2.collect_for(ctx, FakeHost(clock, lambda t: []), 1.0, what="copies"), cap=True)
+        self.assertTrue(ctx.no_pass)
+        self.assertTrue(any(x.startswith("copies: the bench's wall cap") for x in ctx.parts))
 
 
 class FormerAddress(unittest.TestCase):

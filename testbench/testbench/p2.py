@@ -232,6 +232,42 @@ class Host:
         return None
 
 
+def none_for(ctx, h: "Host", name: str, radio_s: float, port: int | None = None, keep=None) -> bool:
+    """The negative check "nothing from the radio at h" (from radio port `port`, or any) held for radio_s of radio
+    time: core.judge_silent, so a slow emulator stretches the host wait by the emulated-to-wall ratio. `keep`:
+    which received datagrams count (all where None)."""
+    from .core import judge_silent
+
+    def probe():
+        got = [g for g in h.recv(min(0.05, radio_s), port) if keep is None or keep(g)]
+        return f"{len(got)} datagrams, the first from radio port {got[0][0]} ({len(got[0][1])} bytes)" if got else None
+    return judge_silent(ctx, name, radio_s, probe)
+
+
+def discovery_silent(ctx, h: "Host", name: str, radio_s: float = 0.5) -> bool:
+    """No answer to discovery for radio_s of radio time; a discovery about every 0.25 s of host time."""
+    from .core import judge_silent
+    return judge_silent(ctx, name, radio_s, lambda: h.discover(min(0.25, radio_s)) or None)
+
+
+def collect_for(ctx, h: "Host", radio_s: float, port: int | None = None, what: str = "") -> list:
+    """Everything h receives (from radio port `port`, or any) over radio_s of radio time (Host.recv tuples), for a
+    count judged on the whole window. A window the bench's wall cap ended early is a part, and no pass."""
+    from .core import RadioClock, WALL_CAP
+    clock = RadioClock(ctx)
+    r0, w0, got = clock.now(), time.monotonic(), []
+    while True:
+        got += h.recv(min(0.05, radio_s), port)
+        el = clock.now() - r0
+        if el >= radio_s:
+            return got
+        if time.monotonic() - w0 > WALL_CAP[0] * radio_s + WALL_CAP[1]:
+            ctx.part(f"{what or 'a receive window'}: the bench's wall cap ended it after {el:.2f} of {radio_s:g} s of "
+                     "radio time")
+            ctx.no_pass = True
+            return got
+
+
 class Record(dict):
     """Capability record by offset; an absent register is a failed test, not a KeyError."""
 
