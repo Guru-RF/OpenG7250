@@ -12,6 +12,11 @@
 # LICENSES/GPL-3.0-or-later.txt (GPL_TEXT=FILE points elsewhere, for a trial). The tarball is reproducible: sorted names, owner 0:0, and the
 # commit's time as every mtime (scripts/package-tar.py).
 # Extra cargo flags (for example --offline) can be given in CARGO_FLAGS.
+# The build is reproducible for one checkout path: the tree's root, CARGO_HOME and the build's
+# target folder are remapped (--remap-path-prefix), so no local path is left in the binary, and
+# two builds of one commit at the same path are the same bytes. Built at another path the binary
+# differs: cargo hashes a path dependency's absolute path into its symbol names (-C metadata), and
+# the linker's LC_UUID follows the target folder's path. Build at one fixed path to compare.
 set -eu
 cd "$(dirname "$0")/.."
 flags=${CARGO_FLAGS:-}
@@ -20,8 +25,12 @@ if [ ! -s "$gpl" ]; then
     echo "package: $gpl is missing: g7250ctl is GPL-3.0-or-later and its text goes into the package" >&2
     exit 1
 fi
-cargo build $flags --release
-bin=target/release/g7250ctl
+root=$(cd ../../.. && pwd)
+target="$(pwd)/target/package-build"
+cargo_home=${CARGO_HOME:-$HOME/.cargo}
+remap="--remap-path-prefix=$root=/g7250 --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$target=/target"
+RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$remap" CARGO_TARGET_DIR="$target" cargo build $flags --release
+bin="$target/release/g7250ctl"
 version=$("$bin" --version)
 case "$version" in
     *-dirty*)
