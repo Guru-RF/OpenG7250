@@ -898,6 +898,8 @@ pub fn well_formed(cmd: super::Command, p: &[u8]) -> bool {
         C::UpdateBlock => Block::decode(p).is_ok(),
         C::UpdateVerify | C::UpdateAbort | C::Rollback => p.is_empty(),
         C::SetCalibration => p.len() <= 1024 && parse_set_calibration(p).is_ok(),
+        // 0098: the request is empty; a payload is malformed (A1.4, 0056).
+        C::GetSensorsRaw => p.is_empty(),
         _ => true,
     }
 }

@@ -1665,4 +1665,6 @@ fn get_sensors_raw_needs_no_auth_works_without_a_session_and_changes_nothing_009
     assert_eq!(p, [0, 0, 0, 5, 0]);
     // The decoder refuses a cut reply.
     assert!(decode_sensors_raw(&[0, 0, 0, 5, 1, 0]).is_err());
+    // A request with a payload is malformed: 17 (A1.4 "Malformed payload"; 0056).
+    assert_eq!(w.call(&mut s, HOST, &req(30, Command::GetSensorsRaw, &[0]), 1200).unwrap().1, Status::Malformed);
 }
