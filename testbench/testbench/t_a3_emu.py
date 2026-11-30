@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 import time
 
-from .core import Blocked, Ctx, RadioClock, Skip, test
+from .core import Blocked, Ctx, RadioClock, Skip, judge_silent, test
 from .p2 import (ARM_MAGIC, LIMIT_FWD_POWER, LIMIT_PA_TEMP, LIMIT_SWR, LIMIT_TX_TIME, PORT_DDC as PORT_STATUS, TX_ARM,
                  TX_ARM_STATE, Host, discovery_silent, need_token, value, wait_reachable, write_status)
 from .t_atu import read
@@ -202,8 +202,10 @@ def t_a3_59(ctx: Ctx):
                 ctx.check(f"{result}: no discovery reply (1 s of radio time)",
                           discovery_silent(ctx, h, f"{result}: discovery", 1.0), "a reply came")
             with Mgmt(ctx.net) as c:
-                ans = c.req("IDENTIFY", timeout=1.0)
-            ctx.check(f"{result}: no management answer (IDENTIFY)", not ans, f"{ans}")
+                # held for 1 s of radio time, an IDENTIFY about every 0.1 s (group N: radio time, not host time)
+                judge_silent(ctx, f"{result}: no management answer (IDENTIFY, 1 s of radio time)", 1.0,
+                             lambda: (lambda r: f"answered: status {r.get('status')}" if r else None)(
+                                 c.req("IDENTIFY", timeout=0.1)))
             fl = ctx.fixture("flash.log", action="stop") or {}
             ctx.eq(f"{result}: no flash write or erase", fl.get("count", 0), 0)
             lines = [e for e in console_lines(ctx) if word in str(e.get("line", ""))]
