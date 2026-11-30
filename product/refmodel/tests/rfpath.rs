@@ -410,3 +410,22 @@ fn a_cwx_element_while_a_ptt_key_waits_stops_the_keyer() {
     b.at(100 * MS);
     assert!(b.events().iter().any(|e| e.1 == "rf" && e.2 == 1));
 }
+
+#[test]
+fn atu_tune_while_a_ptt_key_waits_gets_keyed_a3_9a_item_3() {
+    let mut b = B::new(0);
+    b.w(&[(reg::TX_MODE_CLASS, 2)]);
+    b.ptt = true;
+    b.hp(); // the PTT key waits for the band relays (7 -> 14 MHz)
+    let mut v = vec![0u8; 4];
+    v.extend_from_slice(&reg::ATU_TUNE.to_be_bytes());
+    v.extend_from_slice(&1u32.to_be_bytes());
+    b.t += MS;
+    let out = b.r.on_datagram(b.t, &rx(b.a, port::REGMAP, &v));
+    let ws = out.iter().filter(|t| t.src_port == port::REGMAP)
+        .flat_map(|t| t.data[4..].chunks(6).map(|c| (u16::from_be_bytes([c[0], c[1]]), u32::from_be_bytes([c[2], c[3], c[4], c[5]]))).collect::<Vec<_>>())
+        .find(|(a, _)| *a == reg::WRITE_STATUS).map(|(_, v)| v & 0xFF);
+    assert_eq!(ws, Some(wr::KEYED as u32));
+    b.at(60 * MS);
+    assert_eq!(b.r.tx.source, 1, "the PTT keys, no tune cycle");
+}

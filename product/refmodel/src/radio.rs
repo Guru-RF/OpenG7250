@@ -2366,7 +2366,8 @@ impl Radio {
                     let run = self.atu.cycle.is_some() as u32;
                     W::Answer(vec![(a, run), (reg::ATU_STATE, self.atu_state())])
                 }
-                1 if self.tx.keyed => W::Reject(0, wr::KEYED),
+                // keyed, or another source's key waiting for the RF path (it holds the transmission, A3.9a item 3)
+                1 if self.keying() => W::Reject(0, wr::KEYED),
                 1 if !self.atu_keyable() => W::Reject(0, wr::NOT_KEYABLE),
                 1 => {
                     let now = self.now;
