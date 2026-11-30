@@ -622,3 +622,41 @@ fn redirect_default_an_edge_during_the_return_goes_straight_to_the_tx_state_a3_9
     assert!(tx < ret + T_SETTLE_US, "commanded at once, not after the return settled");
     assert!(b.when("key", 1, edge).is_some());
 }
+
+#[test]
+fn atu_memory_a_keyed_retune_that_would_recall_another_state_unkeys_first_a3_9() {
+    let mut b = B::new(0);
+    b.r.cfg.underrun = false;
+    b.w(&[(reg::TX_MODE_CLASS, 2)]);
+    // two tuned cycles: 14.2 MHz and 14.3 MHz (other memory slots, the same tx_band entry)
+    for (f, wait) in [(14.2e6, 0u64), (14.3e6, 2_100)] {
+        b.at(wait * MS);
+        b.duc = f;
+        b.hp();
+        b.w(&[(reg::ATU_TUNE, 1)]);
+        b.at(500 * MS);
+        assert_eq!(b.r.read(reg::ATU_STATE).unwrap(), 3, "tuned at {f}");
+    }
+    assert_eq!(b.r.atu.memory.len(), 2);
+    b.duc = 14.2e6;
+    b.hp();
+    b.at(100 * MS);
+    let edge = b.t;
+    b.ptt = true;
+    b.hp();
+    b.at(80 * MS);
+    let key = b.when("key", 1, edge).expect("keyed");
+    let rec = b.events().into_iter().find(|e| e.0 >= edge && e.1 == "atu_recall").expect("the stored state recalled");
+    assert!(rec.0 < key && rec.2 == b.r.atu.memory[&142], "recalled before the key: {rec:?}");
+    // a retune to 14.3 MHz while keyed: another stored state
+    b.duc = 14.3e6;
+    let rt = b.t + MS;
+    b.hp();
+    b.at(100 * MS);
+    let un = b.when("key", 0, rt).expect("unkeyed");
+    let ts = b.r.read(reg::TX_STATE).unwrap();
+    assert_eq!(ts >> 16 & 0xFF, 6, "reason 6");
+    let recalls: Vec<_> = b.events().into_iter().filter(|e| e.0 >= rt && e.1 == "atu_recall").collect();
+    assert!(recalls.iter().all(|e| e.0 >= un + 30_000), "no recall while keyed, only after RF gone: {recalls:?}");
+    assert!(!recalls.is_empty(), "the return recalls the state for the receive frequency (bypass)");
+}

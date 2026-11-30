@@ -151,7 +151,15 @@ pub struct Atu {
     pub tune_time_us: u64,
     /// the next ATU relay step of the running cycle (rf.log "atu_relay"): (due at, step number)
     pub next_relay: Option<(u64, u32)>,
+    /// the ATU memory (A3.9 "ATU memory recall", A3.9b item 7): a stored state per frequency slot (ATU_SLOT_HZ, a
+    /// placeholder: whether and per which frequencies the ATU stores states is HIS-08); 0 is bypass
+    pub memory: std::collections::BTreeMap<u32, u32>,
+    pub current: u32,
+    pub next_id: u32,
 }
+
+/// The ATU memory's frequency slot (simulated; HIS-08).
+pub const ATU_SLOT_HZ: u32 = 100_000;
 
 /// The ATU's relay steps during a tune cycle: one every 20 ms of tune carrier (simulated; HIS-08 gives no
 /// algorithm), the first 20 ms after RF on, so that the tune power is in force before any relay moves (A3.9b item 3).
@@ -161,7 +169,7 @@ impl Default for Atu {
     fn default() -> Atu {
         // tune time: the manual's "initial tuning <= 10 s" plus a 1 s margin (P-ATU-1 pending)
         Atu { state: 0, cycle: None, last_end: None, sim_result: Some(true), sim_after_us: 300 * MS, tune_time_us: 11 * S,
-              next_relay: None }
+              next_relay: None, memory: Default::default(), current: 0, next_id: 1 }
     }
 }
 pub const S: u64 = 1_000_000;
@@ -1053,6 +1061,14 @@ impl Radio {
         if self.tx.keyed && self.tx.source == SRC_ATU {
             // A3.9b items 6, 7 (0047): every end but a tuned one leaves ATU_STATE 4
             let tuned = reason == unkey::ATU_ENDED && self.atu.cycle.map_or(false, |c| c.2);
+            if tuned {
+                // the result stored for the TX frequency (A3.9b item 7); the ATU is at it
+                let slot = self.duc_hz() / ATU_SLOT_HZ;
+                let id = self.atu.next_id;
+                self.atu.next_id += 1;
+                self.atu.memory.insert(slot, id);
+                self.atu.current = id;
+            }
             self.atu.cycle = None;
             self.atu.last_end = Some(self.now);
             self.atu.state = if tuned { 3 } else { 4 };
@@ -1116,6 +1132,8 @@ impl Radio {
                     self.rf.tr(now, false);
                     let rx = self.rx_state();
                     self.rf.relays(now, rx);
+                    let f = self.ddc_hz();
+                    self.atu_follow(now, f);
                 }
             } else if now >= u + T_RESET_WAIT_US && self.tx_calibrated() {
                 self.enter_fault(crate::safety::code::RF_NOT_KEYED, out); // A3.9a item 1a
@@ -1130,6 +1148,8 @@ impl Radio {
             self.rf.tr(now, false);
             let rx = self.rx_state();
             self.rf.relays(now, rx);
+            let f = self.ddc_hz();
+            self.atu_follow(now, f);
         }
         let Some(mut p) = self.rf.pending else { return };
         let keyable = match p.source {
@@ -1166,6 +1186,10 @@ impl Radio {
                 return;
             }
             self.rf.relays(now, p.target);
+            if p.source != SRC_ATU {
+                let f = self.duc_hz();
+                self.atu_follow(now, f); // the key recalls the stored state for the TX frequency, or bypass (A3.9b item 7)
+            }
             if !self.rf.settled(now) {
                 self.rf.pending = Some(p);
                 return;
@@ -1226,7 +1250,13 @@ impl Radio {
     fn rf_on_frequency(&mut self, duc_changed: bool, out: &mut Vec<Tx>) {
         let f = self.session.as_ref().map_or(0, |s| phase_to_hz(s.s.hp.duc0_phase).round() as u32);
         let tx_state = crate::rfpath::state_of(f, &cap::TX_BANDS);
-        if self.tx.keyed && duc_changed && tx_state != self.rf.state {
+        if self.tx.keyed && duc_changed && tx_state == self.rf.state && self.tx.source != SRC_ATU
+            && self.atu_want(f) != self.atu.current
+        {
+            // A3.9 "ATU memory recall": a retune inside the TX state that would recall another ATU state unkeys first
+            self.logf("retune: another stored ATU state: unkey before the recall");
+            self.unkey(unkey::RF_PATH, out);
+        } else if self.tx.keyed && duc_changed && tx_state != self.rf.state {
             if tx_state == 0 {
                 self.tx.limit = limit::TX_FREQ;
                 self.tx.outside = true;
@@ -1245,6 +1275,36 @@ impl Radio {
             let now = self.now;
             let rx = self.rx_state();
             self.rf.relays(now, rx); // unkeyed: the state of the receive frequency (A3.1b)
+            let f = self.ddc_hz();
+            self.atu_follow(now, f);
+        }
+    }
+
+    fn duc_hz(&self) -> u32 {
+        self.session.as_ref().map_or(0, |s| phase_to_hz(s.s.hp.duc0_phase).round() as u32)
+    }
+
+    fn ddc_hz(&self) -> u32 {
+        self.session.as_ref().map_or(0, |s| phase_to_hz(s.s.hp.ddc0_phase).round() as u32)
+    }
+
+    /// The ATU state a frequency recalls: its slot's stored state, else bypass (0); without P-ATU-1 the ATU stays
+    /// as it is (bypassed, its latches unwritten).
+    fn atu_want(&self, f: u32) -> u32 {
+        if !self.has_param("P-ATU-1") {
+            return self.atu.current;
+        }
+        self.atu.memory.get(&(f / ATU_SLOT_HZ)).copied().unwrap_or(0)
+    }
+
+    /// Recall the ATU state for `f` where it differs: an RF-path change (A3.9), settled as a relay (rf.log
+    /// "atu_recall", the state; 0 bypass). Never while keyed: the callers are the key's wait and the unkeyed path.
+    fn atu_follow(&mut self, now: u64, f: u32) {
+        let want = self.atu_want(f);
+        if want != self.atu.current {
+            self.atu.current = want;
+            self.rf.last_cmd = now;
+            self.rf.note(now, "atu_recall", want);
         }
     }
 
