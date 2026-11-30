@@ -747,7 +747,7 @@ impl P2 {
                     // Byte 1443, the step attenuator (0101): to the nearest P-RF-4 step, deferred
                     // while keyed; ignored until P-RF-4 is set. The chain B write is the board's
                     // (P-RF-4 pending).
-                    if self.regs.frontend.on_byte_1443(p[1443], self.key.keyed().is_some()) {
+                    if self.regs.frontend.on_packet(p, self.key.keyed().is_some()) {
                         self.push_frontend(chip);
                     }
                 }

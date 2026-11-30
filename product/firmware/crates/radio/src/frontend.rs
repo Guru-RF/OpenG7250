@@ -75,6 +75,16 @@ impl FrontEnd {
         changed
     }
 
+    /// The owner's High Priority packet while the session runs: its byte 1443, if the packet
+    /// holds it (a short packet changes nothing; B11.3 discards it whole). True if the applied
+    /// attenuation changed.
+    pub fn on_packet(&mut self, p: &[u8], keyed: bool) -> bool {
+        match p.get(1443) {
+            Some(&db) => self.on_byte_1443(db, keyed),
+            None => false,
+        }
+    }
+
     /// Call when unkeyed: a deferred attenuation applies. True if it changed.
     pub fn unkeyed(&mut self) -> bool {
         match self.pending_db.take() {
@@ -162,5 +172,35 @@ mod tests {
         assert_eq!(f.state(), 20 | PREAMP_ON);
         f.session_start(false, false);
         assert_eq!(f.state(), 0);
+    }
+
+    #[test]
+    fn a_short_packet_changes_nothing_and_never_panics_0101() {
+        // fw review H1: the byte is read with get; packets of 0, 5, 346 and 1443 bytes leave the
+        // front end as it is; a whole packet applies it.
+        let mut f = FrontEnd::new(Some(STEPS));
+        for n in [0usize, 5, 346, 1443] {
+            let p = std::vec![20u8; n];
+            assert!(!f.on_packet(&p, false), "{n} bytes");
+            assert_eq!(f.state(), 0);
+        }
+        let mut p = std::vec![0u8; 1444];
+        p[1443] = 20;
+        assert!(f.on_packet(&p, false));
+        assert_eq!(f.state(), 20);
+    }
+
+    #[test]
+    fn byte_1443_is_read_from_the_wire_once_p_rf_4_is_set_0101() {
+        // fw review H2: the net loop reads HP_BYTES_USED bytes and zero-fills the rest; once P-RF-4
+        // is set that must include byte 1443, or every packet would command the 0 dB step.
+        assert!(P_RF_4.is_none() || crate::session::HP_BYTES_USED > 1443);
+        let mut wire = std::vec![0u8; 1444];
+        wire[1443] = 20;
+        let mut read = wire.clone();
+        read[crate::session::HP_BYTES_USED.min(1444)..].fill(0);
+        let mut f = FrontEnd::new(P_RF_4);
+        f.on_packet(&read, false);
+        assert_eq!(f.state() & 0xFF, if P_RF_4.is_some() { nearest_step(P_RF_4.unwrap().steps_db, 20).unwrap() as u32 } else { 0 });
     }
 }
