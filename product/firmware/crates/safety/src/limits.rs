@@ -22,6 +22,7 @@ pub mod id {
     pub const SWR: u8 = 2;
     pub const PA_TEMP: u8 = 3;
     pub const FWD_POWER: u8 = 4;
+    pub const SUPPLY_VOLTAGE: u8 = 5;
 }
 
 /// The thresholds in force of each row; `None`: pending hardware, the row does not act.
@@ -30,11 +31,12 @@ pub struct Thresholds {
     pub swr: Option<SwrLimits>,
     pub pa_temp: Option<TempLimits>,
     pub fwd: Option<FwdLimits>,
+    pub supply: Option<SupplyLimits>,
 }
 
 impl Thresholds {
     /// This build: every row waits for its values (Annex P).
-    pub const PENDING: Thresholds = Thresholds { swr: None, pa_temp: None, fwd: None };
+    pub const PENDING: Thresholds = Thresholds { swr: None, pa_temp: None, fwd: None, supply: None };
 }
 
 /// SWR row (Table A3-2; A3.4a): `REDUCE` above S1 (cap `P_swr`, held to the end of the
@@ -126,6 +128,25 @@ impl FwdWindow {
     }
 }
 
+/// Supply-voltage row (Table A3-2): the range (starting values 13.8 V ± 15 %, 11.73-15.87 V
+/// [G7250-MAN], both edges inside); under-voltage while keyed: `REDUCE` (cap `p_low_mw`), below
+/// `unkey_mv` `UNKEY` with inhibit; over-voltage: `UNKEY` with inhibit; `REDUCE` lifts inside
+/// the range; each inhibit lifts when the supply has been inside the range for 2 s. Final values
+/// HIS-11, HIS-12.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SupplyLimits {
+    /// The range, mV.
+    pub low_mv: u32,
+    pub high_mv: u32,
+    /// The lower value below which under-voltage unkeys, mV (below `low_mv`).
+    pub unkey_mv: u32,
+    /// The forward-power cap of the under-voltage `REDUCE`, mW.
+    pub p_low_mw: u32,
+}
+
+/// The supply must be inside the range this long before an inhibit lifts (0020 §29; 0022 §42).
+pub const SUPPLY_INHIBIT_LIFT_MS: u64 = 2_000;
+
 /// The window of the repeated-trip rule: 3 SWR `UNKEY` trips within 10 s (0020 §29).
 pub const SWR_REPEAT_MS: u64 = 10_000;
 pub const SWR_REPEAT_COUNT: usize = 3;
@@ -147,6 +168,8 @@ pub struct Sample {
     pub fwd_limit_mw: u32,
     /// The TX mode class in force.
     pub class: Option<ModeClass>,
+    /// Supply voltage at the power input, mV.
+    pub supply_mv: Option<u32>,
 }
 
 /// What the rows ask for after a sample.
@@ -186,6 +209,8 @@ pub struct Limits {
     overtemp: bool,
     /// Forward power: when `REDUCE` started (held to the next TX request).
     fwd_reduce_at: Option<u64>,
+    /// Supply: since when it has been inside the range (for the inhibit's 2 s).
+    supply_inside_since: Option<u64>,
     /// `LIMIT_STATUS` bits 0-15: limiting now.
     limiting: u16,
     /// `LIMIT_STATUS` bits 16-31: tripped since the last TX request.
@@ -198,7 +223,7 @@ pub struct Limits {
 
 impl Limits {
     pub const fn new(th: Thresholds) -> Self {
-        Limits { th, swr_capped: false, swr_trips: [None; SWR_REPEAT_COUNT], temp_capped: false, overtemp: false, fwd_reduce_at: None, limiting: 0, tripped: 0, inhibit: 0, trips: 0 }
+        Limits { th, swr_capped: false, swr_trips: [None; SWR_REPEAT_COUNT], temp_capped: false, overtemp: false, fwd_reduce_at: None, supply_inside_since: None, limiting: 0, tripped: 0, inhibit: 0, trips: 0 }
     }
 
     /// New thresholds in force (a tier changed, A3.4 rule 2); the state of the rows is kept.
@@ -249,7 +274,44 @@ impl Limits {
         self.swr(s, &mut o);
         self.pa_temp(s, &mut o);
         self.fwd_power(s, &mut o);
+        self.supply(s, &mut o);
         o
+    }
+
+    fn supply(&mut self, s: &Sample, o: &mut Outcome) {
+        let Some(l) = self.th.supply else { return };
+        let Some(v) = s.supply_mv else { return };
+        let bit = 1 << id::SUPPLY_VOLTAGE;
+        let inside = (l.low_mv..=l.high_mv).contains(&v);
+        if inside {
+            let since = *self.supply_inside_since.get_or_insert(s.now_ms);
+            if s.now_ms.saturating_sub(since) >= SUPPLY_INHIBIT_LIFT_MS {
+                self.inhibit &= !bit;
+            }
+            self.limiting &= !bit;
+            return;
+        }
+        self.supply_inside_since = None;
+        let unkey = if v > l.high_mv {
+            // Over-voltage: UNKEY with inhibit, keyed or not (the inhibit stands either way).
+            true
+        } else if s.keyed {
+            // Under-voltage while keyed: REDUCE; below the lower value UNKEY with inhibit.
+            self.limiting |= bit;
+            o.cap(l.p_low_mw);
+            v < l.unkey_mv
+        } else {
+            // Under-voltage while unkeyed: nothing in today's text (proposed 0091 left out).
+            false
+        };
+        if unkey {
+            self.inhibit |= bit;
+            self.limiting &= !bit;
+            if s.keyed {
+                o.unkey(id::SUPPLY_VOLTAGE);
+                self.trip(id::SUPPLY_VOLTAGE);
+            }
+        }
     }
 
     /// Whether the window exceeds a bound of Table A3-3 for `class` under limit `l`.
@@ -684,5 +746,68 @@ mod tests {
         // Unkeyed: not evaluated.
         let mut l = fwd(Detector::MeanOnly);
         assert_eq!(l.step(&Sample { keyed: false, fwd_window: Some(FwdWindow::default()), ..Default::default() }), Outcome::default());
+    }
+
+    const SUPPLY: SupplyLimits = SupplyLimits { low_mv: 11_730, high_mv: 15_870, unkey_mv: 10_500, p_low_mw: 50_000 };
+
+    fn volts(now: u64, keyed: bool, mv: u32) -> Sample {
+        Sample { now_ms: now, keyed, supply_mv: Some(mv), ..Default::default() }
+    }
+
+    fn supply_only() -> Limits {
+        Limits::new(Thresholds { supply: Some(SUPPLY), ..Thresholds::PENDING })
+    }
+
+    #[test]
+    fn supply_range_edges_are_inside() {
+        let mut l = supply_only();
+        for v in [11_730, 13_800, 15_870] {
+            assert_eq!(l.step(&volts(0, true, v)), Outcome::default(), "{v} mV");
+        }
+        assert_eq!((l.limit_status(), l.inhibit()), (0, 0));
+    }
+
+    #[test]
+    fn under_voltage_while_keyed_reduces_and_below_the_lower_value_unkeys_with_inhibit() {
+        let mut l = supply_only();
+        let o = l.step(&volts(0, true, 11_729));
+        assert_eq!((o.cap_mw, o.unkey), (Some(50_000), None), "REDUCE");
+        assert_eq!(l.limit_status(), 1 << id::SUPPLY_VOLTAGE);
+        assert_eq!(l.step(&volts(1, true, 12_000)).cap_mw, None, "REDUCE lifts inside the range");
+        assert_eq!(l.limit_status(), 0);
+        let o = l.step(&volts(2, true, 10_499));
+        assert_eq!(o.unkey, Some(id::SUPPLY_VOLTAGE));
+        assert_eq!((l.inhibit(), l.trips()), (1 << id::SUPPLY_VOLTAGE, 1));
+        assert_eq!(l.step(&volts(3, true, 10_500)).unkey, None, "at the lower value: REDUCE only");
+    }
+
+    #[test]
+    fn under_voltage_while_unkeyed_does_nothing_by_todays_text() {
+        let mut l = supply_only();
+        assert_eq!(l.step(&volts(0, false, 9_000)), Outcome::default());
+        assert_eq!((l.limit_status(), l.inhibit(), l.trips()), (0, 0, 0));
+    }
+
+    #[test]
+    fn over_voltage_unkeys_with_inhibit_also_unkeyed_and_the_inhibit_lifts_after_2_s_inside() {
+        let mut l = supply_only();
+        let o = l.step(&volts(0, true, 15_871));
+        assert_eq!(o.unkey, Some(id::SUPPLY_VOLTAGE));
+        assert_eq!((l.inhibit(), l.trips()), (1 << id::SUPPLY_VOLTAGE, 1));
+        // Inside again: the inhibit stands for 2 s, restarted by any sample outside.
+        l.step(&volts(100, false, 13_800));
+        l.step(&volts(2_099, false, 13_800));
+        assert_eq!(l.inhibit(), 1 << id::SUPPLY_VOLTAGE, "1.999 s inside");
+        l.step(&volts(2_100, false, 16_000));
+        assert_eq!(l.trips(), 1, "over-voltage while unkeyed: inhibit, no trip");
+        l.step(&volts(2_200, false, 13_800));
+        l.step(&volts(4_199, false, 13_800));
+        assert_eq!(l.inhibit(), 1 << id::SUPPLY_VOLTAGE, "the outside sample restarted the 2 s");
+        l.step(&volts(4_200, false, 13_800));
+        assert_eq!(l.inhibit(), 0, "2 s inside: lifted");
+        // Over-voltage while unkeyed sets the inhibit (no key while it stands).
+        let mut l = supply_only();
+        assert_eq!(l.step(&volts(0, false, 16_000)).unkey, None);
+        assert_eq!((l.inhibit(), l.trips()), (1 << id::SUPPLY_VOLTAGE, 0));
     }
 }
