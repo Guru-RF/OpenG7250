@@ -72,6 +72,104 @@ impl Packer {
     }
 }
 
+/// One DDC0 set-up: the rate of the DDC-specific packet (bytes 18-19, an offered rate) and the
+/// phase word of High Priority bytes 9-12 (B3.8, B6.8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Setup {
+    pub ksps: u16,
+    pub word: u32,
+}
+
+/// What the caller does on this pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// No samples are read: DDC0 does not run, or a frame waits for the safe state.
+    Idle,
+    /// Write the 0x01 frame for this set-up (`rx_frame::config_frame`), then call
+    /// [`Ddc0::frame_written`]. No samples are read on this pass.
+    WriteFrame(Setup),
+    /// The frame in the FPGA is this set-up: read the 0x04 samples and pass them to
+    /// [`Ddc0::samples`].
+    Stream,
+}
+
+/// The DDC0 stream (B6): when a 0x01 frame is written, the sequence counter of port 1035 and the
+/// packet being filled. It does not touch the bus: the caller holds the `BusPermit` and does
+/// what [`Ddc0::step`] says.
+pub struct Ddc0 {
+    packer: Packer,
+    seq: u32,
+    /// The set-up of the last frame written; `None` after a reset (nothing written yet).
+    written: Option<Setup>,
+}
+
+impl Default for Ddc0 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Ddc0 {
+    pub const fn new() -> Self {
+        Ddc0 { packer: Packer::new(), seq: 0, written: None }
+    }
+
+    /// One pass. `want` is `Some` while the DDC0 byte of `STREAM_STATUS` is running (Table B8-3),
+    /// with the set-up in force. `rf_safe`: the RF section is in the safe state of A3.6 (not
+    /// armed, not keyed). A frame is written only then, because its byte 0 may hold a transmit
+    /// enable (B6.1; [HIS] HIS 80, HIS 85). Until it is written no samples are read, so none
+    /// are sent for a rate or frequency the FPGA has not been given.
+    pub fn step(&mut self, want: Option<Setup>, rf_safe: bool) -> Step {
+        let Some(w) = want else {
+            // Stopped or refused: a partial packet is dropped (B6.7: DDC0 does not run).
+            self.packer.reset();
+            return Step::Idle;
+        };
+        if self.written == Some(w) {
+            Step::Stream
+        } else if rf_safe {
+            Step::WriteFrame(w)
+        } else {
+            Step::Idle
+        }
+    }
+
+    /// The frame for `w` has been written. A new rate drops the partial packet, so a packet never
+    /// mixes two rates; a new frequency alone does not (B6.5: a rate change takes effect without
+    /// a stop). The sequence counter goes on in both cases (B2.7; 0020 §19).
+    pub fn frame_written(&mut self, w: Setup) {
+        if self.written.map(|x| x.ksps) != Some(w.ksps) {
+            self.packer.reset();
+        }
+        self.written = Some(w);
+    }
+
+    /// The bytes of a 0x04 read, six per sample: two big-endian 24-bit signed values ([HIS]
+    /// HIS 80), put in host order by P-RX-2's flags (Table P-1). Each full packet goes to `send`
+    /// with the next sequence number of port 1035; a packet counts whether or not it leaves, so
+    /// a lost packet shows as a gap (B2.7). A trailing part of a sample is ignored.
+    pub fn samples(&mut self, cal: &g7250_safety::rx_frame::RxCal, raw: &[u8], mut send: impl FnMut(&[u8; LEN])) {
+        for s in raw.chunks_exact(6) {
+            let (i, q) = cal.sample(s24(&s[0..3]), s24(&s[3..6]));
+            if let Some(p) = self.packer.push(i, q, self.seq) {
+                send(p);
+                self.seq = self.seq.wrapping_add(1);
+            }
+        }
+    }
+
+    /// The counter of port 1035 back to 0: at a stop, a takeover and a session start by another
+    /// host (B2.7), as the other counters of the session.
+    pub fn reset_seq(&mut self) {
+        self.seq = 0;
+    }
+}
+
+/// A big-endian 24-bit two's-complement value.
+fn s24(b: &[u8]) -> i32 {
+    (i32::from_be_bytes([b[0], b[1], b[2], 0])) >> 8
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,5 +197,108 @@ mod tests {
         assert_eq!(rate_index(48), Some(3));
         assert_eq!(rate_index(768), None);
         assert_eq!((samples_per_drdy(0), samples_per_drdy(1), samples_per_drdy(3)), (8, 4, 1));
+    }
+
+    use g7250_safety::rx_frame::{RateFrame, RxCal, FLAG_IQ_SWAPPED, FLAG_SPECTRUM_INVERTED};
+
+    fn cal(flags: u8) -> RxCal {
+        let r = Some(RateFrame { byte0: 0, bytes_9_18: [0; 10] });
+        RxCal { flags, ddc0_offset: 1, other_word: [0; 4], word_19: [0; 4], rates: [r; 4] }
+    }
+
+    /// `n` samples of a 0x04 read, sample k = (k, -k - 1) as two big-endian 24-bit values.
+    fn raw(from: i32, n: i32) -> std::vec::Vec<u8> {
+        let mut v = std::vec::Vec::new();
+        for k in from..from + n {
+            v.extend_from_slice(&k.to_be_bytes()[1..]);
+            v.extend_from_slice(&(-k - 1).to_be_bytes()[1..]);
+        }
+        v
+    }
+
+    fn run(d: &mut Ddc0, c: &RxCal, bytes: &[u8]) -> std::vec::Vec<std::vec::Vec<u8>> {
+        let mut out = std::vec::Vec::new();
+        d.samples(c, bytes, |p| out.push(p.to_vec()));
+        out
+    }
+
+    const A: Setup = Setup { ksps: 192, word: 0x0ECB_1C2A };
+
+    #[test]
+    fn a_frame_is_written_only_in_the_safe_state_and_before_any_sample() {
+        let mut d = Ddc0::new();
+        assert_eq!(d.step(None, true), Step::Idle);
+        assert_eq!(d.step(Some(A), false), Step::Idle, "not in the safe state: no frame, no samples");
+        assert_eq!(d.step(Some(A), true), Step::WriteFrame(A));
+        assert_eq!(d.step(Some(A), true), Step::WriteFrame(A), "asked again until written");
+        d.frame_written(A);
+        assert_eq!(d.step(Some(A), true), Step::Stream);
+        assert_eq!(d.step(Some(A), false), Step::Stream, "a written frame streams while armed or keyed");
+        let b = Setup { word: 0x1000_0000, ..A };
+        assert_eq!(d.step(Some(b), false), Step::Idle, "a new frequency waits for the safe state");
+        assert_eq!(d.step(Some(b), true), Step::WriteFrame(b));
+        assert_eq!(d.step(None, true), Step::Idle, "stopped");
+        assert_eq!(d.step(Some(A), true), Step::Stream, "b was never written: A is still in the FPGA");
+        d.frame_written(b);
+        assert_eq!(d.step(Some(A), false), Step::Idle);
+    }
+
+    #[test]
+    fn samples_are_packed_in_host_order_with_the_port_counter() {
+        let mut d = Ddc0::new();
+        d.frame_written(A);
+        let out = run(&mut d, &cal(0), &raw(0, 2 * SAMPLES as i32 + 5));
+        assert_eq!(out.len(), 2);
+        assert_eq!((&out[0][0..4], &out[1][0..4]), (&[0u8, 0, 0, 0][..], &[0u8, 0, 0, 1][..]));
+        // Sample 1 of packet 0: I = 1, Q = -2.
+        assert_eq!(&out[0][22..28], &[0, 0, 1, 0xFF, 0xFF, 0xFE]);
+        // Sample 0 of packet 1 is sample 238 of the read.
+        assert_eq!(&out[1][16..22], &[0, 0, 238, 0xFF, 0xFF, 0x11]);
+        // P-RX-2 flags: swapped, then Q negated (Table P-1): (Q, -I) for both set.
+        for (flags, want) in [(FLAG_IQ_SWAPPED, [0xFFu8, 0xFF, 0xFE, 0, 0, 1]), (FLAG_SPECTRUM_INVERTED, [0, 0, 1, 0, 0, 2]), (FLAG_IQ_SWAPPED | FLAG_SPECTRUM_INVERTED, [0xFF, 0xFF, 0xFE, 0xFF, 0xFF, 0xFF])] {
+            let mut d = Ddc0::new();
+            let out = run(&mut d, &cal(flags), &raw(0, SAMPLES as i32));
+            assert_eq!(&out[0][22..28], &want, "flags {flags}");
+        }
+        // Full scale both ways keeps its sign: 0x7FFFFF and 0x800000.
+        let mut d = Ddc0::new();
+        let mut v = std::vec![0x7F, 0xFF, 0xFF, 0x80, 0x00, 0x00];
+        v.extend_from_slice(&raw(1, SAMPLES as i32 - 1));
+        let out = run(&mut d, &cal(0), &v);
+        assert_eq!(&out[0][16..22], &[0x7F, 0xFF, 0xFF, 0x80, 0x00, 0x00]);
+        assert_eq!(s24(&[0x80, 0, 0]), -0x80_0000);
+        assert_eq!(s24(&[0xFF, 0xFF, 0xFF]), -1);
+    }
+
+    #[test]
+    fn a_rate_change_drops_the_partial_packet_and_the_counter_goes_on() {
+        let mut d = Ddc0::new();
+        let c = cal(0);
+        d.frame_written(A);
+        assert_eq!(run(&mut d, &c, &raw(0, SAMPLES as i32)).len(), 1);
+        assert!(run(&mut d, &c, &raw(0, 100)).is_empty());
+        // A new frequency alone keeps the 100 samples: 138 more fill the packet.
+        d.frame_written(Setup { word: 1, ..A });
+        let out = run(&mut d, &c, &raw(500, 138));
+        assert_eq!(out.len(), 1);
+        assert_eq!(&out[0][0..4], &[0, 0, 0, 1]);
+        assert_eq!(&out[0][16..19], &[0, 0, 0], "the first sample is still sample 0 of the earlier read");
+        // A new rate drops a partial packet; the counter goes on (B2.7; 0020 §19).
+        assert!(run(&mut d, &c, &raw(0, 100)).is_empty());
+        d.frame_written(Setup { ksps: 48, word: 1 });
+        let out = run(&mut d, &c, &raw(1000, SAMPLES as i32));
+        assert_eq!(out.len(), 1);
+        assert_eq!(&out[0][0..4], &[0, 0, 0, 2]);
+        assert_eq!(&out[0][16..19], &[0, 0x03, 0xE8], "the packet starts with the first sample at the new rate");
+        // A stop drops the partial packet too; a stop's counter reset is the caller's (B2.7).
+        assert!(run(&mut d, &c, &raw(0, 10)).is_empty());
+        assert_eq!(d.step(None, true), Step::Idle);
+        d.reset_seq();
+        assert_eq!(d.step(Some(Setup { ksps: 48, word: 1 }), true), Step::Stream, "the frame is still in the FPGA");
+        let out = run(&mut d, &c, &raw(7, SAMPLES as i32));
+        assert_eq!(&out[0][0..4], &[0, 0, 0, 0]);
+        assert_eq!(&out[0][16..19], &[0, 0, 7]);
+        // A trailing part of a sample is ignored.
+        assert!(run(&mut d, &c, &[1, 2, 3, 4, 5]).is_empty());
     }
 }
