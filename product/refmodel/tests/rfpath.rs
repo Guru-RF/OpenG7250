@@ -819,3 +819,38 @@ fn without_0084_the_band_at_0_w_still_keys() {
     b.at(100 * MS);
     assert!(b.when("key", 1, edge).is_some());
 }
+
+fn stop_with_7_1(b: &mut B) {
+    let mut h = vec![0u8; 1444];
+    h[4] = 0; // run clear
+    h[9..13].copy_from_slice(&phase(7.1e6));
+    h[329..333].copy_from_slice(&phase(14.2e6));
+    b.t += MS;
+    b.r.on_datagram(b.t, &rx(b.a, port::HIGH_PRIORITY, &h));
+}
+
+#[test]
+fn proposed_0108_a_stop_moves_no_relay_and_a_restart_on_the_same_frequency_none_b5_4() {
+    for on in [true, false] {
+        let mut b = B::new(0);
+        b.r.cfg.proposed_0108 = on;
+        b.ddc = 14.2e6;
+        b.hp();
+        b.at(30 * MS);
+        assert_eq!(b.r.rf.state, 5, "receiving in the 14 MHz state");
+        let t0 = b.t;
+        stop_with_7_1(&mut b);
+        for _ in 0..50 {
+            b.t += MS;
+            b.r.tick(b.t);
+        }
+        let moved: Vec<_> = b.events().into_iter().filter(|e| e.0 >= t0 && e.1 == "relay").collect();
+        // with or without the switch: today's text keeps the receive relay state at a stop (A3.6, B5.4; 998fea6),
+        // and the model applies no field of a stop packet
+        assert!(moved.is_empty(), "0108 {on}: no relay moves after the stop: {moved:?}");
+        let t1 = b.t;
+        b.hp(); // the restart: run and DDC0 14.2 MHz
+        b.at(30 * MS);
+        assert!(b.events().iter().all(|e| !(e.0 >= t1 && e.1 == "relay")), "no relay at the restart");
+    }
+}
