@@ -3,6 +3,10 @@
   python3 -m testbench list [--target emulator] [--scope v1.0] [-o tests.json]
   python3 -m testbench run --endpoint ep.json (--test ID ... | --tests tests.json) [--json] [-o result.json]
       [--param key=value ...]
+  python3 -m testbench radio --endpoint ep.json (--test ID ... | --tests tests.json) [--dry-run | --plan]
+      [--allow-key --dummy-load] [--no-arm] [...the options of run]   (testbench/radio.py)
+
+The M3 safety tests on the radio: list --target needs-radio --section A3 --section B11 -o m3.json.
 
 Run from the testbench/ folder (or with testbench/ on PYTHONPATH).
 GPL-3.0-or-later, (c) 2026 ON8ST.
@@ -45,6 +49,8 @@ def cmd_list(a) -> int:
             continue
         if a.scope and t["scope"] != a.scope:
             continue
+        if a.section and t["id"].split("-")[1] not in a.section:
+            continue
         if a.implemented and t["id"] not in core.REGISTRY:
             continue
         if a.boot == "per-list" and getattr(core.REGISTRY.get(t["id"]), "own_boot", False):
@@ -71,8 +77,9 @@ def cmd_list(a) -> int:
     return 0
 
 
-def cmd_run(a) -> int:
+def cmd_run(a, run_one=None, runner_extra: dict | None = None) -> int:
     endpoint = json.loads(Path(a.endpoint).read_text(encoding="utf-8"))
+    run_one = run_one or (lambda tid, ctx, pending: core.run_one(tid, ctx))
     params = dict(p.split("=", 1) for p in a.param)
     for k, v in list(params.items()):
         if v.isdigit():
@@ -96,7 +103,7 @@ def cmd_run(a) -> int:
             r["reason"] = (r.get("reason", "") + f" (shared with {memo[fn]['id']})").strip()
         else:
             ctx = core.Ctx(endpoint, {**per_test_params.get(tid, {}), **params})
-            r = core.run_one(tid, ctx)
+            r = run_one(tid, ctx, per_test_params.get(tid, {}).get("pending") or pending_of(tid))
             if fn is not None:
                 memo[fn] = r
         results.append(r)
@@ -112,13 +119,60 @@ def cmd_run(a) -> int:
                    for s in ("pass", "fail", "skip", "blocked", "error", "not_run")}
         doc = {"format": "g7250-testresult", "version": 1, "minor": FORMAT_MINOR, "testlist": {"sha256": tl_hash},
                "subject": {"kind": endpoint.get("kind"), "model": endpoint.get("model")},
-               "runner": {"name": "testbench", "version": 1}, "testbench": {"commit": git_commit()},
+               "runner": {"name": "testbench", "version": 1, **(runner_extra or {})},
+               "testbench": {"commit": git_commit()},
                "started": started,
                "finished": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
                "results": results, "summary": summary}
         Path(a.o).write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
         print(json.dumps(summary), file=sys.stderr)
     return 0
+
+
+def pending_of(tid: str) -> list:
+    for t in load_catalogue()["tests"]:
+        if t["id"] == tid:
+            return t.get("pending", [])
+    return []
+
+
+def cmd_radio(a) -> int:
+    from . import radio
+    endpoint = json.loads(Path(a.endpoint).read_text(encoding="utf-8"))
+    policy = radio.Policy(allow_key=a.allow_key, allow_arm=not a.no_arm, dummy_load=a.dummy_load)
+    ids = list(a.test)
+    if a.tests:
+        ids += [t["id"] for t in json.loads(Path(a.tests).read_text(encoding="utf-8"))["tests"]]
+    if a.plan:
+        cat = {t["id"]: t for t in load_catalogue()["tests"]}
+        params = dict(p.split("=", 1) for p in a.param)
+        rows = radio.plan([dict(cat.get(i, {"id": i}), params={"pending": cat.get(i, {}).get("pending", [])})
+                           for i in ids], endpoint, policy, params)
+        for e in rows:
+            print(f"{e['at_most']:16} {e['id']}  {e.get('why', '')}")
+        print(json.dumps({k: sum(1 for e in rows if e["at_most"] == k) for k in ("pass", "skip or blocked", "skip")}),
+              file=sys.stderr)
+        return 0
+    bad = radio.preflight(endpoint, policy, a.dry_run)
+    if bad:
+        for b in bad:
+            print(f"radio: {b}", file=sys.stderr)
+        return 2
+    with radio.Guard(endpoint, policy) as g:
+        rc = cmd_run(a, lambda tid, ctx, pending: radio.run_one(g, tid, ctx, pending),
+                     {"target": "dry-run" if a.dry_run else "radio", "tx_guard": policy.describe()})
+    if g.refused:
+        print(f"TX guard: {len(g.refused)} datagrams refused in {len({t for t, _ in g.refused})} tests", file=sys.stderr)
+    return rc
+
+
+def add_run_args(r):
+    r.add_argument("--endpoint", required=True)
+    r.add_argument("--test", action="append", default=[])
+    r.add_argument("--tests")
+    r.add_argument("--json", action="store_true")
+    r.add_argument("--param", action="append", default=[])
+    r.add_argument("-o")
 
 
 def main() -> int:
@@ -128,19 +182,23 @@ def main() -> int:
     l.add_argument("--target", choices=["host", "emulator", "needs-radio"])
     l.add_argument("--include-also", action="store_true", help="also tests whose `also` names the target")
     l.add_argument("--scope", default="v1.0")
+    l.add_argument("--section", action="append", help="only these requirement sections of the id (A3, B11, ...)")
     l.add_argument("--implemented", action="store_true", help="only tests the bench implements")
     l.add_argument("--boot", choices=["per-test", "per-list"], default="per-test",
                    help="per-list only for lists whose tests restore what they change")
     l.add_argument("-o")
-    r = sub.add_parser("run")
-    r.add_argument("--endpoint", required=True)
-    r.add_argument("--test", action="append", default=[])
-    r.add_argument("--tests")
-    r.add_argument("--json", action="store_true")
-    r.add_argument("--param", action="append", default=[])
-    r.add_argument("-o")
+    add_run_args(sub.add_parser("run"))
+    rd = sub.add_parser("radio", help="run on the radio behind the TX guard (testbench/radio.py)")
+    add_run_args(rd)
+    mode = rd.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="the reference model or an emulator stands in for the radio")
+    mode.add_argument("--plan", action="store_true", help="send nothing: what each test can give at most here")
+    rd.add_argument("--allow-key", action="store_true", help="let TX requests through (with --dummy-load and the "
+                                                             "test's pending parameters set); only after M4's go")
+    rd.add_argument("--dummy-load", action="store_true", help="the operator confirms the dummy load on both ports")
+    rd.add_argument("--no-arm", action="store_true", help="refuse arms too")
     a = p.parse_args()
-    return cmd_list(a) if a.cmd == "list" else cmd_run(a)
+    return {"list": cmd_list, "run": cmd_run, "radio": cmd_radio}[a.cmd](a)
 
 
 if __name__ == "__main__":

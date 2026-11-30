@@ -1,0 +1,214 @@
+"""Radio target: the needs-radio tests on the real radio (testlist-format section 6), with the same test lists
+and result files as the emulator runs, and a TX guard in front of every datagram the bench sends.
+
+The guard reads each outgoing UDP datagram for a TX request of B10.1 (High Priority byte 4 bit [1] PTT;
+byte 5 bits [1] or [2] with bit [0] set, CWX; a register write of `ATU_TUNE` other than 0) and for an arm
+(a register write of `TX_ARM`). A request is refused before it leaves the host unless the run allows it:
+keying needs `--allow-key`, the dummy load on both ports confirmed (HIS 90, section 6 of the format), and
+the test's `params.pending` set. A refused request ends the test as a part not run (PartSkip); a test
+with a refusal never passes. KEY is not a requester in v1.0 (0030), so nothing on the network can make it one.
+
+Safety tests of M3 on the radio (design-note.md M3; the coordinator, 30 Nov 2026): the needs-radio tests
+of A3 and B11 (`list --target needs-radio --section A3 --section B11`).
+
+GPL-3.0-or-later, (c) 2026 ON8ST.
+"""
+from __future__ import annotations
+
+import socket
+from dataclasses import dataclass, field
+
+from . import core
+from .core import PartSkip
+from .p2 import ATU_TUNE, PORT_HP, PORT_REG, TX_ARM, parse_regs
+
+M3_SECTIONS = ("A3", "B11")
+
+
+class TxRefused(PartSkip):
+    """The TX guard refused a datagram: the part of the test that needs it did not run."""
+
+
+def tx_request(port: int, data: bytes) -> str | None:
+    """The TX request of B10.1 that a datagram to radio port `port` carries, or None."""
+    if port == PORT_HP:
+        if len(data) > 4 and data[4] & 0x02:
+            return "PTT (High Priority byte 4 bit [1])"
+        if len(data) > 5 and data[5] & 0x01 and data[5] & 0x06:
+            return "CWX (High Priority byte 5 bit [1] or [2] with bit [0])"
+    if port == PORT_REG and len(data) >= 10:
+        for a, d in parse_regs(data):
+            if a == ATU_TUNE and d:
+                return f"ATU_TUNE = {d} (register write)"
+    return None
+
+
+def arm_request(port: int, data: bytes) -> str | None:
+    """A register write of TX_ARM (B10.2) in a datagram to radio port `port`, or None."""
+    if port == PORT_REG and len(data) >= 10 and any(a == TX_ARM for a, _ in parse_regs(data)):
+        return "TX_ARM (register write)"
+    return None
+
+
+def radio_port(ep: dict, dest: tuple) -> int:
+    """The radio port a datagram to `dest` reaches: through radio.connect, radio.former.connect or
+    broadcast.send_to where the endpoint maps it; otherwise the destination port itself (the radio's
+    own ports without mapping, section 3). Read from the endpoint at each send, since a test may move it."""
+    host, port = dest[0], int(dest[1])
+    maps = [(ep.get("radio") or {}).get("connect") or {},
+            ((ep.get("radio") or {}).get("former") or {}).get("connect") or {},
+            *(((ep.get("broadcast") or {}).get("send_to") or {}).values())]
+    for m in maps:
+        for rp, addr in m.items():
+            h, p = str(addr).rsplit(":", 1)
+            if h == host and int(p) == port:
+                return int(rp)
+    return port
+
+
+@dataclass
+class Policy:
+    allow_key: bool = False  # --allow-key: TX requests may leave the host (with dummy_load and the pending set)
+    allow_arm: bool = True  # an arm alone gives no RF (B10.1: no request keys without it); --no-arm refuses it
+    dummy_load: bool = False  # --dummy-load: the operator confirms the dummy load on both ports (HIS 90)
+
+    def describe(self) -> dict:
+        return {"key": "allowed" if self.allow_key and self.dummy_load else "refused",
+                "arm": "allowed" if self.allow_arm else "refused", "dummy_load": self.dummy_load}
+
+
+@dataclass
+class Guard:
+    """Installed around a run: every UDP sendto of this process passes check() first."""
+    endpoint: dict
+    policy: Policy = field(default_factory=Policy)
+    test_id: str = ""
+    params: dict = field(default_factory=dict)
+    pending: list = field(default_factory=list)  # this test's params.pending (Annex P "Tests")
+    refused: list = field(default_factory=list)  # (test id, what) of this run
+    sent_keys: list = field(default_factory=list)  # (test id, what) let through under --allow-key
+    _orig = None
+    _own = False
+
+    def begin(self, tid: str, params: dict, pending: list):
+        self.test_id, self.params, self.pending = tid, params, list(pending)
+
+    def why_not_key(self) -> str | None:
+        if not self.policy.allow_key:
+            return "keying is off (no --allow-key)"
+        if not self.policy.dummy_load:
+            return "the dummy load on both ports is not confirmed (no --dummy-load; HIS 90)"
+        missing = [p for p in self.pending if p not in self.params]
+        if missing:
+            return "pending " + ", ".join(missing) + " not set"
+        return None
+
+    def check(self, dest, data: bytes):
+        try:
+            port = radio_port(self.endpoint, dest)
+        except (ValueError, TypeError):
+            port = int(dest[1]) if isinstance(dest, tuple) and len(dest) > 1 else -1
+        data = bytes(data)
+        what = tx_request(port, data)
+        if what:
+            why = self.why_not_key()
+            if why:
+                self.refused.append((self.test_id, what))
+                raise TxRefused(f"TX guard: {what} not sent: {why}")
+            self.sent_keys.append((self.test_id, what))
+        arm = arm_request(port, data)
+        if arm and not self.policy.allow_arm:
+            self.refused.append((self.test_id, arm))
+            raise TxRefused(f"TX guard: {arm} not sent: arming is off (--no-arm)")
+
+    def install(self):
+        if Guard._orig is not None:
+            raise RuntimeError("a TX guard is already installed")
+        orig = socket.socket.sendto
+        self._own = "sendto" in vars(socket.socket)  # else inherited from _socket.socket: removed again after
+        guard = self
+
+        def sendto(sock, data, *rest):
+            if sock.type == socket.SOCK_DGRAM:
+                guard.check(rest[-1], data)
+            return orig(sock, data, *rest)
+        Guard._orig = orig
+        socket.socket.sendto = sendto
+
+    def uninstall(self):
+        if Guard._orig is not None:
+            if self._own:
+                socket.socket.sendto = Guard._orig
+            else:
+                del socket.socket.sendto
+            Guard._orig = None
+
+    def __enter__(self):
+        self.install()
+        return self
+
+    def __exit__(self, *a):
+        self.uninstall()
+        return False
+
+
+def preflight(ep: dict, policy: Policy, dry_run: bool) -> list[str]:
+    """What stops a run on this endpoint: an empty list runs. A radio run needs an endpoint of kind
+    "radio"; a dry run takes any other kind (the reference model or an emulator stands in for the radio)
+    and never one of kind "radio"."""
+    bad = []
+    kind = ep.get("kind")
+    if dry_run and kind == "radio":
+        bad.append("a dry run never talks to the radio: give an endpoint of the reference model or an emulator")
+    if not dry_run and kind != "radio":
+        bad.append(f"endpoint kind {kind!r}: a radio run needs kind \"radio\" (or --dry-run for a stand-in)")
+    if not (ep.get("radio") or {}).get("ip"):
+        bad.append("endpoint has no radio.ip")
+    if policy.allow_key and not policy.dummy_load:
+        bad.append("--allow-key needs --dummy-load: the dummy load on both ports confirmed (HIS 90)")
+    return bad
+
+
+def run_one(guard: Guard, tid: str, ctx: core.Ctx, pending: list) -> dict:
+    """core.run_one under the guard: a test with a refusal never passes, and its result names each refusal."""
+    guard.begin(tid, ctx.params, pending)
+    n0 = len(guard.refused)
+    r = core.run_one(tid, ctx)
+    mine = [w for t, w in guard.refused[n0:]]
+    if mine:
+        seen = sorted(set(mine), key=mine.index)
+        note = "TX guard refused " + ", ".join(f"{w} x{mine.count(w)}" for w in seen)
+        if r.get("status") == "pass":  # judged on the checks before the refusal: the claim was not shown
+            r["status"] = "skip"
+            if "TX guard" not in r.get("reason", ""):
+                r["reason"] = "; ".join(filter(None, [f"part not run: {note}", r.get("reason", "")]))
+        elif "TX guard" not in r.get("reason", ""):
+            r["reason"] = "; ".join(filter(None, [r.get("reason", ""), note]))
+    return r
+
+
+def plan(tests: list[dict], ep: dict, policy: Policy, params: dict) -> list[dict]:
+    """Without sending anything: per test, what a run on this endpoint can give at most (not implemented,
+    a fixture the endpoint lacks, a pending parameter, a TX part refused by the guard)."""
+    have = set(ep.get("fixtures", []))
+    out = []
+    for t in tests:
+        tid = t["id"]
+        e = {"id": tid}
+        if tid not in core.REGISTRY:
+            e["at_most"], e["why"] = "skip", "not implemented in the test bench yet"
+        else:
+            lack = [n for n in t.get("needs", []) if n not in have and core.FIXTURE_GROUP.get(n, n) not in have]
+            pend = [p for p in (t.get("params") or {}).get("pending", []) if p not in params]
+            why = []
+            if lack:
+                why.append("fixtures not offered: " + ", ".join(lack))
+            if pend:
+                why.append("pending: " + ", ".join(pend))
+            if t.get("tx_part") and policy.describe()["key"] == "refused":
+                why.append("TX part refused by the guard")
+            e["at_most"] = "pass" if not why else "skip or blocked"
+            if why:
+                e["why"] = "; ".join(why)
+        out.append(e)
+    return out

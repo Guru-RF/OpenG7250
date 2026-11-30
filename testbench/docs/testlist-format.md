@@ -504,6 +504,19 @@ Runner exit code: 0 if there is no `fail` and no `error`, 1 if there is a `fail`
 A test with target `emulator` is also run against the reference model. A test with target
 `host` is not sent to `product_run.py`.
 
+**The radio target** (2026-11-30, no minor bump): `python3 -m testbench radio` runs a test list on
+an endpoint of kind `radio` (normally no fixtures and no `control`) and writes the same result
+file as `run`, with two more `runner` fields: `target` (`"radio"`, or `"dry-run"` where the
+reference model or an emulator stands in) and `tx_guard` (`{"key", "arm", "dummy_load"}`). Every
+UDP datagram the bench sends passes a TX guard first, which refuses the TX requests of B10.1 (High
+Priority byte 4 bit [1]; byte 5 bit [1] or [2] with bit [0]; a write of `ATU_TUNE` other than 0)
+unless the run gives `--allow-key` and `--dummy-load` (HIS 90) and the test's `params.pending`
+are set; `--no-arm` refuses `TX_ARM` writes too. A refused datagram never leaves the host; the test
+is judged as a part not run, never a pass, and its `reason` names each refusal. `--plan` sends
+nothing and lists, per test, what the endpoint allows at most. The M3 safety tests are the
+`needs-radio` tests of A3 and B11: `list --target needs-radio --section A3 --section B11` (58 at
+catalogue 6c0dec8).
+
 ## 7. Open points for the emulator side (v1.5)
 
 1. Settled: the address mapping (section 3, v1.2), the `hw.trace` schema and `hw.input`
