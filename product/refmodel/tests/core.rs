@@ -461,3 +461,30 @@ fn watchdog_state_on_a_restart_by_the_run_bit_before_the_general_0039() {
     r.on_datagram(30 * MS, &rx(host(50001), port::HIGH_PRIORITY, &hp(true, false, 14.1e6)));
     assert_eq!(r.watchdog_state(), 0b110);
 }
+
+#[test]
+fn a_stop_set_up_and_run_read_in_one_pass_give_the_new_session_its_general() {
+    // ctl, 30 Nov: stop (1027, run 0), General (1024), run (1027) pending together; the shell acts on them in
+    // pass_rank order, so the General belongs to the new session (WATCHDOG_STATE 3, the record at the start)
+    use g7250_refmodel::radio::pass_rank;
+    let stop = hp(false, false, 14.1e6);
+    let run = hp(true, false, 14.1e6);
+    let g = general(true, true);
+    let mut pass = vec![(port::DISCOVERY, g.clone()), (port::HIGH_PRIORITY, stop.clone())];
+    pass.sort_by_key(|(p, d)| pass_rank(*p, d));
+    assert_eq!(pass[0].0, port::HIGH_PRIORITY, "the stop first");
+    let mut pass = vec![(port::HIGH_PRIORITY, run.clone()), (port::DISCOVERY, g.clone())];
+    pass.sort_by_key(|(p, d)| pass_rank(*p, d));
+    assert_eq!(pass[0].0, port::DISCOVERY, "the set-up before the run bit");
+    // and the model in that order: the restarted session has its General
+    let mut r = Radio::new(Config::default(), 0);
+    let a = host(50000);
+    session(&mut r, a, 0);
+    // 1.1 s after the first start: B4.4 item 2 leaves out an unasked record to the same destination within 1 s
+    let t = 1_100 * MS;
+    r.on_datagram(t, &rx(a, port::HIGH_PRIORITY, &stop));
+    r.on_datagram(t, &rx(a, port::DISCOVERY, &g));
+    let out = r.on_datagram(t, &rx(a, port::HIGH_PRIORITY, &run));
+    assert_eq!(r.watchdog_state(), 0b011);
+    assert!(out.iter().any(|t| t.src_port == port::REGMAP && t.data.len() > 200), "the unasked record at the start");
+}

@@ -177,19 +177,24 @@ fn main() {
         let mut busy = false;
         // Round robin, one datagram per socket per pass: closer to arrival order than draining
         // each socket in port order (the sockets give no order between ports).
+        // Within a pass: a High Priority stop first, the set-up packets next, a High Priority run bit last
+        // (radio::pass_rank).
         loop {
-            let mut any = false;
+            let mut pass: Vec<(u16, SocketAddrV4, Vec<u8>)> = Vec::new();
             for (p, s) in &socks {
                 if let Ok((n, from)) = s.recv_from(&mut buf) {
-                    any = true;
                     let SocketAddr::V4(src) = from else { continue };
-                    let rx = Rx { src, local_port: *p, to_ip: None, data: &buf[..n] };
-                    let out = radio.on_datagram(now(), &rx);
-                    send(&socks, out);
+                    pass.push((*p, src, buf[..n].to_vec()));
                 }
             }
-            if !any {
+            if pass.is_empty() {
                 break;
+            }
+            pass.sort_by_key(|(p, _, d)| g7250_refmodel::radio::pass_rank(*p, d));
+            for (p, src, d) in &pass {
+                let rx = Rx { src: *src, local_port: *p, to_ip: None, data: d };
+                let out = radio.on_datagram(now(), &rx);
+                send(&socks, out);
             }
             busy = true;
         }

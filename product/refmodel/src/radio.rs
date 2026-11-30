@@ -271,6 +271,19 @@ pub struct HpState {
     pub cwx_ignored: bool,
 }
 
+/// The order in which the UDP shell acts on the datagrams it read in one pass (one per socket): a High Priority
+/// stop (run bit 0) first, then the set-up packets (General, DDC- and DUC-specific, registers, others), then a High
+/// Priority packet with the run bit. [P2] orders nothing between ports (B2.4a); a host that ends a session and sets
+/// up the next one at once (B5.1a) sends stop, set-up, run, and reading the set-up first would apply it to the old
+/// session, which the stop then ends (ctl, 30 Nov: WATCHDOG_STATE 6 and no record at the start).
+pub fn pass_rank(local_port: u16, data: &[u8]) -> u8 {
+    if local_port == port::HIGH_PRIORITY && data.len() > 4 {
+        if data[4] & 1 == 0 { 0 } else { 2 }
+    } else {
+        1
+    }
+}
+
 /// RX-side and TX-side settings of a session (B5.1a, A3.6a).
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
