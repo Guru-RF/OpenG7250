@@ -702,6 +702,21 @@ impl KeyPath {
         self.tx_state() != before
     }
 
+    /// An owner's change to an RF-path relay (A3.9; the antenna, the ATU in/out, the RX front
+    /// end: 0099, 0100, 0101 proposed). Refused with `KEYED` while keyed, an ATU cycle included.
+    /// In a gap between CW elements (CWX keyed, in its hang delay, no element on) it ends the hang
+    /// delay first (`TX_STATE` unkey reason 6) and is then applied: `Ok`.
+    pub fn rf_path_change(&mut self, tx: &mut TxCore, rf: &mut impl RfActuator) -> Result<(), WriteReject> {
+        match self.source {
+            None => Ok(()),
+            Some(Source::Cwx) if !self.element_on => {
+                self.unkey(UnkeyReason::Retune, tx, rf);
+                Ok(())
+            }
+            Some(_) => Err(WriteReject::Keyed),
+        }
+    }
+
     /// `TX_MODE_CLASS` changed (A3.9c): unkey first, then the new class applies.
     pub fn mode_class_changed(&mut self, tx: &mut TxCore, rf: &mut impl RfActuator) -> bool {
         let k = self.source.is_some();
@@ -1597,5 +1612,15 @@ mod tests {
         k.on_sample(s(50), false, &mut tx, &mut rf);
         k.on_sample(Sample { now_ms: 60, fwd_mw: Some(5_000), ..Default::default() }, true, &mut tx, &mut rf);
         assert_eq!(k.on_sample(Sample { now_ms: 75, fwd_mw: Some(50), ..Default::default() }, true, &mut tx, &mut rf).fault, None, "decayed below the threshold");
+    }
+
+    #[test]
+    fn an_rx_preamp_change_while_keyed_is_refused_0101() {
+        // The register map refuses RX_PREAMP through rf_path_change (A3.9).
+        let (mut tx, mut k, mut rf) = path();
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.rf_path_change(&mut tx, &mut rf), Err(WriteReject::Keyed));
+        k.on_high_priority(ptt(false), 10, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.rf_path_change(&mut tx, &mut rf), Ok(()));
     }
 }

@@ -99,7 +99,8 @@ pub fn build(p: &Params) -> [u32; LEN] {
         r[0x24 + 3 * i] = ((*pmax as u32) << 16) | *pam as u32;
     }
     r[0x52] = (7251 << 16) | 1; // mgmt
-    r[0x53] = 0b11_1111; // regmap_groups: 0-5 present; 6, 7 not in this version
+    // regmap_groups: 0-5 present; 6 (front end, 0101) once P-RF-4 is set; 7 not in this version.
+    r[0x53] = 0b11_1111 | ((crate::frontend::P_RF_4.is_some() as u32) << 6);
     r[0x54] = 100; // link: minimum 100 Mbit/s
     // wb_format, wb_frame: 0 (no wideband before M2).
     r[0x57] = (4095 << 16) | (1 << 8); // cal_info: N = 4095, one constant set, no constants yet (P-SEN-1)

@@ -408,6 +408,10 @@ impl P2 {
                 self.send_regs(chip, dest, &[(regmap::addr::LIMIT_INHIBIT, inh)]);
             }
         }
+        // A byte 1443 deferred while keyed applies right after the unkey (0101 point 3).
+        if self.key.keyed().is_none() && self.regs.frontend.unkeyed() {
+            self.push_frontend(chip);
+        }
         // ATU_STATE is an event register (Table B8-2): pushed on every change.
         self.regs.atu_tune = self.key.atu_tune_in_force();
         let a = self.key.atu_state(&self.tx);
@@ -482,6 +486,8 @@ impl P2 {
                 }
                 Event::Started { owner, restart, takeover, same_host } => {
                     self.unasked_sent = false;
+                    // RX-side front end (0101): kept for the same host and a takeover.
+                    self.regs.frontend.session_start(same_host, takeover);
                     self.gaps_1027.session_start();
                     self.gaps_1029.session_start();
                     // Bit 17 is latched until the next session (Table B8-2); the start pushes
@@ -676,6 +682,17 @@ impl P2 {
         let _ = now;
     }
 
+    /// `FRONTEND_STATE` is an event register (0101): pushed to the owner on a change, once group 6
+    /// is present.
+    fn push_frontend(&mut self, chip: &mut Chip) {
+        if !self.regs.frontend.present() {
+            return;
+        }
+        if let Some(dest) = self.session.register_destination() {
+            self.send_regs(chip, dest, &[(regmap::addr::FRONTEND_STATE, self.regs.frontend.state())]);
+        }
+    }
+
     /// A C&C packet on 1024 (General), 1025, 1026 or 1027.
     /// B11.15: from outside the radio's own subnet it is discarded first, counted, before anything
     /// sees it (the update answer, the session, the key path).
@@ -727,6 +744,12 @@ impl P2 {
                 CnC::HighPriority if self.session.running() => {
                     let ctx = self.key_ctx(p);
                     self.key.on_high_priority(Requests::parse(p), now, &mut self.tx, &ctx, &mut rf);
+                    // Byte 1443, the step attenuator (0101): to the nearest P-RF-4 step, deferred
+                    // while keyed; ignored until P-RF-4 is set. The chain B write is the board's
+                    // (P-RF-4 pending).
+                    if self.regs.frontend.on_byte_1443(p[1443], self.key.keyed().is_some()) {
+                        self.push_frontend(chip);
+                    }
                 }
                 CnC::DucSpecific => {
                     log_clamped(self.key.on_duc_specific(p));
