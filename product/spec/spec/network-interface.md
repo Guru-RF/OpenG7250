@@ -3011,7 +3011,10 @@ B6.10 **Wideband data (milestone M2).** (0004 point 4; option 5C; Resolved.)
 B6.11 **Microphone data.** Not offered in this version: the main unit carries no audio and its
 codec stays in reset (0031; [HIS] HIS 50, HIS 85). The G7250 MUST NOT send a microphone stream,
 nor a silent one for timing (0004 point 3; option 4C rejected). Record `streams` bit 3 = 0
-(B4.8). A later version that offers it would follow the [P2] Microphone Data packet: 48 ksps,
+(B4.8). [P2] gives the host no enable for the microphone stream (the General packet has none,
+Table B7-1), so the microphone byte of `STREAM_STATUS` never carries reason 1 or a
+General-packet refusal (13, 6, 11, 12, 5): it reads 10, 9 or 8 where one applies, and
+otherwise 2 (Table B8-3 order). A later version that offers it would follow the [P2] Microphone Data packet: 48 ksps,
 16-bit, 64 samples per packet, 132 bytes, out from port 1026 (0004 point 3).
 
 B6.12 **DDC audio.** Not offered (0017; B2.3).
