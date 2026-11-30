@@ -445,6 +445,15 @@ def run_bench(tbdir, endpoint_path, test, agent, wall_cap):
     return entries, err, emu, wall
 
 
+def need_offered():
+    """What the runner's own need check counts as offered: the fixture server's list, and the flag fixed_ports
+    (format v1.12) unless this runner offers no fixed ports (G7250_NO_FIXED_PORTS=1, a lane other than the
+    fixed-port lane). Until 2026-12-01 the flag was only in the endpoint, so this check skipped T-B3-33 and T-B8-19
+    with "fixture:fixed_ports" on the fixed-port lane too (the soft part of fw-622f00c on 1623594). Whether the
+    ports were free at the boot is in hosts[0].fixed_ports; the bench skips by name when one is missing."""
+    return list(benchnet.FixtureServer.OFFERED) + ([] if benchnet.NO_FIXED else ["fixed_ports"])
+
+
 def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin", pwr_cr3=None, no_address=False,
         flash_erase_us=0, flash_preload=(), dhcp_on=False):
     spec = json.load(open(tests_path))
@@ -455,7 +464,7 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
     os.makedirs(root, exist_ok=True)
     started = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     run_t0 = time.time()
-    offered = benchnet.FixtureServer.OFFERED
+    offered = need_offered()
     defaults = spec.get("defaults", {})
     per_list = spec.get("boot") == "per-list"
     results = []
