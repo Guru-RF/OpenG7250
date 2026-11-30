@@ -77,6 +77,12 @@ fn main() {
                 "off" => false,
                 o => panic!("--underrun on|off, not {o}"),
             },
+            "--relays" => cfg.relays_settle = match v.as_str() {
+                "settle" => true,
+                "redirect" => false,
+                o => panic!("--relays settle|redirect, not {o}"),
+            },
+            "--t-rf-off-ms" => cfg.t_rf_off_ms = v.parse().expect("--t-rf-off-ms N"),
             "--control" => control = Some(v),
             "--port-base" => base = v.parse().expect("port base"),
             "--endpoint-file" => endpoint_file = Some(v),
@@ -161,7 +167,9 @@ fn main() {
         ("fixtures", J::Arr(fixtures.iter().map(|f| J::Str(f.to_string())).collect())),
         ("time_scale", J::Num(1.0)),
         ("model", J::obj(vec![("tx", J::Str(if cfg.calibrated { "unlocked" } else { "locked" }.into())),
-                              ("f1_gate", J::Str(if cfg.f1_open { "open" } else { "closed" }.into()))])),
+                              ("f1_gate", J::Str(if cfg.f1_open { "open" } else { "closed" }.into())),
+                              ("relays", J::Str(if cfg.relays_settle { "settle" } else { "redirect" }.into())),
+                              ("t_rf_off_ms", J::Num((if cfg.t_rf_off_ms == 0 { 30 } else { cfg.t_rf_off_ms }) as f64))])),
     ]);
     if let Some(p) = &endpoint_file {
         std::fs::write(p, ep.dump() + "\n").expect("endpoint file");

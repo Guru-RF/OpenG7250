@@ -54,6 +54,11 @@ pub struct RfPath {
     pub pending: Option<Pending>,
     /// rf.log (model only): (t_us, kind, value)
     pub log: Option<Vec<(u64, &'static str, u32)>>,
+    /// --t-rf-off-ms: the RF-gone guard time (0: T_RF_OFF_US); the bound of item 3 follows it
+    pub t_rf_off_us: u64,
+    /// --relays settle: a relay still moving is not commanded again before it settles (P-RF-2's second half);
+    /// an edge during the return to the receive state waits for it, then for the TX state (A3.9a items 3, 3a)
+    pub settle_first: bool,
 }
 
 impl RfPath {
@@ -89,6 +94,10 @@ impl RfPath {
         }
     }
 
+    pub fn t_rf_off(&self) -> u64 {
+        if self.t_rf_off_us == 0 { T_RF_OFF_US } else { self.t_rf_off_us }
+    }
+
     pub fn settled(&self, t: u64) -> bool {
         t >= self.last_cmd + T_SETTLE_US
     }
@@ -96,6 +105,6 @@ impl RfPath {
     /// The bound of the wait (A3.9a item 3): `t_rf_off` + `t_settle` from the edge, for the band relays to have
     /// settled before the key.
     pub fn past_bound(&self, p: &Pending, t: u64) -> bool {
-        p.key_at.is_none() && t > p.edge + T_RF_OFF_US + T_SETTLE_US
+        p.key_at.is_none() && t > p.edge + self.t_rf_off() + T_SETTLE_US
     }
 }

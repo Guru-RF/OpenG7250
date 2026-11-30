@@ -197,6 +197,10 @@ pub struct Config {
     /// The TX IQ underrun unkey of B10.5 (reason 3): on by default since the bench feeds DUC I&Q wherever it keys
     /// PTT (step 3 of the coordinator's plan, 30 Nov 2026); --underrun off turns it off.
     pub underrun: bool,
+    /// --relays settle (RfPath::settle_first) and --t-rf-off-ms (RfPath::t_rf_off_us; 0 the built-in 30 ms): the
+    /// model variants of P-RF-2 and P-RF-3 for T-A3-54; named in the endpoint's `model` entry
+    pub relays_settle: bool,
+    pub t_rf_off_ms: u64,
 }
 
 /// What the application area holds: this firmware, or after a streaming installation (A1.8a item 3)
@@ -228,6 +232,8 @@ impl Default for Config {
             proposed_0091a: false,
             proposed_0107a: false,
             underrun: true,
+            relays_settle: false,
+            t_rf_off_ms: 0,
         }
     }
 }
@@ -593,6 +599,7 @@ pub fn phase_to_hz(p: u32) -> f64 {
 
 impl Radio {
     pub fn new(cfg: Config, now: u64) -> Self {
+        let (rf_off_us, settle_first) = (cfg.t_rf_off_ms * MS, cfg.relays_settle);
         let cal = if cfg.calibrated {
             Some(Calibration::simulated())
         } else if cfg.rx_params {
@@ -659,7 +666,8 @@ impl Radio {
             faults: Default::default(),
             pa: Default::default(),
             duc_fifo: Default::default(),
-            rf: Default::default(),
+            rf: crate::rfpath::RfPath { t_rf_off_us: rf_off_us, settle_first,
+                                        ..Default::default() },
             cw_hold: None,
             hang_until: None,
             keyer_ends: false,
@@ -1096,11 +1104,11 @@ impl Radio {
     /// The RF path every tick (A3.9a): RF gone after an unkey, then SEND released, T/R back and the deferred changes
     /// (the relay state of the receive frequency); a pending key: TX state, T/R, settle, SEND, RF delay, RF.
     pub fn rf_tick(&mut self, out: &mut Vec<Tx>) {
-        use crate::rfpath::{P_RF_OFF_MW, T_RESET_WAIT_US, T_RF_OFF_US};
+        use crate::rfpath::{P_RF_OFF_MW, T_RESET_WAIT_US};
         let now = self.now;
         if let Some(u) = self.rf.unkey_at {
             let fwd = self.sensors.seen(false).fwd_mw;
-            if now >= u + T_RF_OFF_US && fwd < P_RF_OFF_MW {
+            if now >= u + self.rf.t_rf_off() && fwd < P_RF_OFF_MW {
                 self.rf.unkey_at = None;
                 self.rf.set_send(now, false);
                 if self.rf.pending.is_none() {
@@ -1151,7 +1159,12 @@ impl Radio {
             return; // RF still going: no relay moves (item 1)
         }
         if p.key_at.is_none() {
-            // the wait of item 3: the band relays to the TX state, settled while unkeyed
+            // the wait of item 3: the band relays to the TX state, settled while unkeyed. With --relays settle a
+            // relay still moving (the return to receive) is not commanded again before it settles
+            if self.rf.settle_first && self.rf.state != p.target && !self.rf.settled(now) {
+                self.rf.pending = Some(p);
+                return;
+            }
             self.rf.relays(now, p.target);
             if !self.rf.settled(now) {
                 self.rf.pending = Some(p);

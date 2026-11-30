@@ -554,3 +554,71 @@ fn the_underrun_is_waived_with_cw_selected_and_break_in_clear_b10_5b() {
     b.at(500 * MS);
     assert!(b.r.tx.keyed);
 }
+
+/// Split (DDC0 7.1 MHz receive state 3, DUC0 14.2 MHz TX state 5): key, release, and wait until the return to the
+/// receive state starts (relay 3 after the unkey); its time.
+fn key_release_until_return(b: &mut B) -> u64 {
+    b.r.cfg.underrun = false; // PTT without DUC I&Q: the underrun would unkey first
+    b.ptt = true;
+    b.hp();
+    b.at(60 * MS);
+    assert!(b.r.tx.keyed);
+    let un = b.t;
+    b.ptt = false;
+    b.hp();
+    for _ in 0..100 {
+        b.at(MS);
+        if let Some(t) = b.when("relay", 3, un) {
+            return t;
+        }
+    }
+    panic!("no return to the receive state");
+}
+
+#[test]
+fn relays_settle_variant_an_edge_during_the_return_waits_for_it_then_the_tx_state_a3_9a_3a() {
+    let mut b = B::new(0);
+    b.r.rf.settle_first = true;
+    let ret = key_release_until_return(&mut b);
+    b.at(5 * MS);
+    let edge = b.t + MS;
+    b.ptt = true;
+    b.hp();
+    b.at(80 * MS);
+    let tx = b.when("relay", 5, edge).expect("the TX state commanded");
+    let key = b.when("key", 1, edge).expect("keyed");
+    assert!(tx >= ret + T_SETTLE_US, "the TX state only after the return settled: {} us", tx - ret);
+    assert!(key >= tx + T_SETTLE_US, "and settled again");
+    assert!(key - edge <= 30_000 + T_SETTLE_US, "within the bound: {} us", key - edge);
+}
+
+#[test]
+fn relays_settle_variant_with_a_shorter_bound_the_edge_is_refused_a3_9a_3() {
+    let mut b = B::new(0);
+    b.r.rf.settle_first = true;
+    b.r.rf.t_rf_off_us = 5_000; // bound 5 + 20 = 25 ms
+    let _ret = key_release_until_return(&mut b);
+    b.at(2 * MS);
+    let edge = b.t + MS;
+    b.ptt = true;
+    b.hp();
+    b.at(100 * MS);
+    assert_eq!(b.when("key", 1, edge), None, "refused: the wait (return settle + TX settle) exceeds the bound");
+    assert!(!b.r.tx.keyed);
+    b.at(100 * MS);
+    assert!(!b.r.tx.keyed, "not latched");
+}
+
+#[test]
+fn redirect_default_an_edge_during_the_return_goes_straight_to_the_tx_state_a3_9a_3a() {
+    let mut b = B::new(0);
+    let ret = key_release_until_return(&mut b);
+    b.at(2 * MS);
+    let edge = b.t + MS;
+    b.ptt = true;
+    b.hp();
+    b.at(80 * MS);
+    let tx = b.when("relay", 5, edge).expect("the TX state commanded");
+    assert!(tx < ret + T_SETTLE_US, "commanded at once, not after the return settled");
+    assert!(b.when("key", 1, edge).is_some());
+}
