@@ -146,6 +146,17 @@ impl ArmResult {
     }
 }
 
+/// The next High Priority number (B11.6a): 1 upwards, 0 skipped at the wrap (after 0xFFFFFFFF
+/// comes 1, which is newer in RFC 1982 arithmetic).
+pub fn next_hp_number(next: &mut u32) -> u32 {
+    if *next == 0 {
+        *next = 1;
+    }
+    let n = *next;
+    *next = next.wrapping_add(1);
+    n
+}
+
 /// The longest single key this client makes.
 pub const MAX_KEY: Duration = Duration::from_secs(2);
 
@@ -193,6 +204,12 @@ pub struct Session {
     pub keepalive: Duration,
     /// Pause between the set-up packets and the run bit.
     pub setup_gap: Duration,
+    /// Number the High Priority packets (B11.6a): from 1, never 0, restarting at 1 with each
+    /// session, so that the radio engages numbered mode and drops stale packets. False sends 0 in
+    /// every one, as plain [P2] does (unnumbered mode).
+    pub hp_numbered: bool,
+    /// The number the next High Priority packet carries when numbered.
+    hp_next: u32,
     /// Every register value the radio pushed or answered, latest first wins.
     pub registers: BTreeMap<u16, u32>,
     buf: Vec<u8>,
@@ -211,6 +228,8 @@ impl Session {
             last_cc: Instant::now(),
             keepalive: Duration::from_millis(100),
             setup_gap: Duration::from_millis(50),
+            hp_numbered: true,
+            hp_next: 1,
             registers: BTreeMap::new(),
             buf: vec![0u8; 2048],
         }
@@ -243,17 +262,39 @@ impl Session {
     }
 
     fn send_hp(&mut self) -> io::Result<()> {
+        let n = if self.hp_numbered { next_hp_number(&mut self.hp_next) } else { 0 };
+        self.send_hp_numbered(n)
+    }
+
+    fn send_hp_numbered(&mut self, n: u32) -> io::Result<()> {
         let hp = self.hp;
         debug_assert!(!hp.ptt || self.keying, "PTT only inside key_carrier");
-        self.send(port::HIGH_PRIORITY, |s| packets::high_priority(s, &hp))?;
+        self.sock.send_to(&packets::high_priority(n, &hp), self.radio.addr(port::HIGH_PRIORITY))?;
         self.last_cc = Instant::now();
         Ok(())
+    }
+
+    /// The number the last numbered High Priority packet carried (0 before the first).
+    pub fn hp_last_number(&self) -> u32 {
+        match self.hp_next {
+            1 => 0,
+            n => n.wrapping_sub(1),
+        }
+    }
+
+    /// For tests of B11.6a on a live target: send the High Priority packet in force again under
+    /// the number `n`, as a reordered or duplicated copy would arrive. It carries the state in
+    /// force, PTT included, so it can never make a TX request that the session has not made.
+    pub fn resend_hp_as(&mut self, n: u32) -> io::Result<()> {
+        self.send_hp_numbered(n)
     }
 
     /// Set-up phase and run (B5.1 steps 3 to 5): General, DDC-specific, DUC-specific, then the
     /// High Priority packet with run set.
     pub fn start(&mut self, setup: Setup) -> io::Result<()> {
         self.hw_timer = setup.hw_timer;
+        // A new session numbers its High Priority packets from 1 again (B11.6a).
+        self.hp_next = 1;
         self.send(port::GENERAL, |s| packets::general(s, setup.hw_timer, false))?;
         self.send(port::DDC_SPECIFIC, |s| packets::ddc_specific(s, setup.ddc0_rate.is_some(), setup.ddc0_rate.unwrap_or(48)))?;
         self.send(port::DUC_SPECIFIC, packets::duc_specific)?;
@@ -481,5 +522,19 @@ impl Drop for Session {
         if self.running {
             let _ = self.stop();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn high_priority_numbers_start_at_1_and_skip_0_at_the_wrap() {
+        let mut next = 1;
+        assert_eq!((next_hp_number(&mut next), next_hp_number(&mut next)), (1, 2));
+        let mut next = 0xFFFF_FFFE;
+        let seq: Vec<u32> = (0..4).map(|_| next_hp_number(&mut next)).collect();
+        assert_eq!(seq, vec![0xFFFF_FFFE, 0xFFFF_FFFF, 1, 2], "after 0xFFFFFFFF comes 1 (B11.6a)");
     }
 }

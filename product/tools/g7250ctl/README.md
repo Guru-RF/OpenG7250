@@ -192,6 +192,8 @@ The offset is where port p sits (p + offset; tb's model on base 14000; emu's ins
   (B5.1a);
 - the arm rejected on an uncalibrated target (NOT_CALIBRATED or IN_FAULT);
 - the power sweep dry run, with nothing keyed;
+- B11.6a: stale copies of a High Priority packet are dropped (`hp_stale`), and the fifth in a
+  row resynchronises (`hp_resync`);
 - with `G7250_LIVE_SECRET_FILE` also: `measure rx`, which restores the calibration set.
 
 Nothing keys.
@@ -281,6 +283,9 @@ clear and PA enable clear on every path. Dropping a session unkeys it and sends 
 - The set-up packets go 50 ms before the run bit (`--setup-gap`), since [P2] orders nothing
   between ports. On emu's instance, a set-up sent with no gap sometimes left
   `WATCHDOG_STATE` at "written 0, effective 0" (PLAN item 17; reported to the firmware line).
+- High Priority packets are numbered from 1, never 0, and restart at 1 with each session
+  (B11.6a), so the radio engages numbered mode and drops stale or reordered copies.
+  `--hp-unnumbered` sends 0 in every packet, as plain [P2] does.
 - `--port-offset N` reaches radio port p at local port p + N, for an emulator that maps its
   ports at a fixed distance (emu's instance: 32500). Use `--local-port` for its host ranges.
 

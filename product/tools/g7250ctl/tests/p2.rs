@@ -387,3 +387,43 @@ fn a_stale_arm_state_push_is_not_taken_as_the_answer() {
     }
     s.stop().unwrap();
 }
+
+fn hp_numbers(f: &Fake) -> Vec<u32> {
+    by_port(f, port::HIGH_PRIORITY).iter().map(|p| u32::from_be_bytes([p.0[0], p.0[1], p.0[2], p.0[3]])).collect()
+}
+
+#[test]
+fn high_priority_packets_are_numbered_from_1_per_session() {
+    // B11.6a: numbered from 1 upwards, never 0, restarting at 1 only with a new session.
+    let f = fake(ArmAnswer::Accept);
+    let mut s = Session::new(client(), f.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    s.pump(Instant::now() + Duration::from_millis(350), &mut |_| {}).unwrap();
+    let arm = s.arm(4, Duration::from_millis(500)).unwrap();
+    let permit = KeyPermit::grant(true, true, &arm).unwrap();
+    s.key_carrier(&permit, &Carrier { duc_hz: 7_100_000, drive: 1, amplitude: 0.1, duration: Duration::from_millis(150) }, &mut |_| {}).unwrap();
+    s.stop().unwrap();
+    thread::sleep(Duration::from_millis(50));
+    let first = hp_numbers(&f);
+    assert!(first.len() >= 6, "{first:?}");
+    assert_eq!(first, (1..=first.len() as u32).collect::<Vec<_>>(), "1, 2, 3, ... with no gap and no 0, keyed packets included");
+    assert_eq!(s.hp_last_number(), *first.last().unwrap());
+    // A new session starts again at 1.
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    s.stop().unwrap();
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(&hp_numbers(&f)[first.len()..], &[1, 2]);
+}
+
+#[test]
+fn unnumbered_sends_0_in_every_high_priority_packet() {
+    let f = fake(ArmAnswer::Accept);
+    let mut s = Session::new(client(), f.radio);
+    s.hp_numbered = false;
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    s.pump(Instant::now() + Duration::from_millis(250), &mut |_| {}).unwrap();
+    s.stop().unwrap();
+    thread::sleep(Duration::from_millis(50));
+    let n = hp_numbers(&f);
+    assert!(n.len() >= 3 && n.iter().all(|x| *x == 0), "{n:?}");
+}

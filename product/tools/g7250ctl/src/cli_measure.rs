@@ -12,7 +12,7 @@ use clap::Subcommand;
 use g7250ctl::measure::rx::{self, RateResult};
 use g7250ctl::measure::{pwr, sen, spectrum};
 use g7250ctl::p2::regs;
-use g7250ctl::p2::session::{self, Incoming, KeyPermit, Session, Setup};
+use g7250ctl::p2::session::{self, Incoming, KeyPermit, Setup};
 use g7250ctl::calset::backup_text;
 use g7250ctl::reads;
 use g7250ctl::transport::{self, Client, Policy};
@@ -138,7 +138,8 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
             if let Some(r) = refs.iter().find(|r| r.is_empty() || !r.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
                 return Err((exit::USAGE, format!("--ref {r:?}: letters, digits and _ only")));
             }
-            let radio = target.radio()?;
+            // Check the address before the CSV file is made.
+            target.radio()?;
             let mut file = OpenOptions::new().write(true).create_new(true).open(out).map_err(|e| (exit::USAGE, format!("{}: {e}", out.display())))?;
             writeln!(file, "{}", sen::csv_header(refs)).map_err(|e| (exit::ERROR, e.to_string()))?;
             let (tx, rx) = mpsc::channel();
@@ -163,7 +164,7 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
                 }
             }
             let sock = transport::bind(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
-            let mut s = Session::new(sock, radio);
+            let mut s = target.session(sock)?;
             s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).map_err(|e| (exit::ERROR, e.to_string()))?;
             let mut say = |m: &str| {
                 eprint!("{m}");
@@ -215,7 +216,7 @@ fn rx_cmd(policy: Policy, target: &Target, secret: &SecretArg, a: &RxArgs) -> Ou
     drop(c);
 
     // 2. Measure; whatever happens, the set is restored below unless the run passed with --keep.
-    let measured = rx_measure(policy, radio, &params, a);
+    let measured = rx_measure(policy, target, &params, a);
     let verdict = match &measured {
         Ok((results, keyed)) => Some(rx::evaluate(results, a.f0, a.delta, *keyed)),
         Err(_) => None,
@@ -258,10 +259,10 @@ fn rx_cmd(policy: Policy, target: &Target, secret: &SecretArg, a: &RxArgs) -> Ou
 }
 
 /// The session part: per rate, tune, check DDC0 runs, and capture the tone above and below.
-fn rx_measure(policy: Policy, radio: g7250ctl::p2::session::Radio, params: &rx::Params, a: &RxArgs) -> Result<(Vec<RateResult>, bool), (u8, String)> {
+fn rx_measure(policy: Policy, target: &Target, params: &rx::Params, a: &RxArgs) -> Result<(Vec<RateResult>, bool), (u8, String)> {
     let io = |e: std::io::Error| (exit::ERROR, e.to_string());
     let sock = transport::bind(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
-    let mut s = Session::new(sock, radio);
+    let mut s = target.session(sock)?;
     let first = params.rates[0].ksps;
     s.start(Setup { hw_timer: true, ddc0_rate: Some(first), ddc0_hz: a.f0 }).map_err(io)?;
     let (tx, lines) = mpsc::channel();
@@ -356,7 +357,7 @@ fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
 
     let io = |e: std::io::Error| (exit::ERROR, e.to_string());
     let sock = transport::bind(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
-    let mut s = Session::new(sock, radio);
+    let mut s = target.session(sock)?;
     s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).map_err(io)?;
     // Session limits before the arm (B8, Table B8-2): TX time just above one key, and the power.
     let mut limits = vec![(regs::LIMIT_TX_TIME, a.key_ms as u32 + 500)];

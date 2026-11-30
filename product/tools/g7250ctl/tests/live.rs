@@ -190,3 +190,42 @@ fn measure_rx_restores_the_calibration_set() {
     assert!(text.contains("restored"), "{code}: {text}");
     assert_eq!(before, after, "the set is the same before and after");
 }
+
+/// GET_STATS counters by name, from the management port (a second local port: the session
+/// holds the first).
+fn stats(l: &Live) -> std::collections::BTreeMap<String, u64> {
+    let port = if l.local_port == 0 { 0 } else { l.local_port + 1 };
+    let mut c = g7250ctl::transport::Client::on_port(port).unwrap();
+    let a = g7250ctl::reads::call(&mut c, l.radio.addr(7251), g7250_proto::mgmt::Command::GetStats, &[]).unwrap();
+    g7250_proto::mgmt::payload::stats(&a.payload).map_while(Result::ok).map(|(n, v)| (String::from_utf8_lossy(n).into_owned(), v)).collect()
+}
+
+/// B11.6a on the target: numbered packets engage numbered mode; a copy with an old number is
+/// discarded and counted (`hp_stale`); the fifth not-newer packet in a row resynchronises
+/// (`hp_resync`) and is acted on, not discarded. The copies carry the state in force (PTT 0).
+#[test]
+#[ignore]
+fn stale_high_priority_packets_are_dropped_and_five_resynchronise() {
+    let l = need_live!();
+    let before = stats(&l);
+    let mut s = Session::new(sock(&l), l.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    s.pump(Instant::now() + Duration::from_millis(400), &mut |_| {}).unwrap();
+    // Two stale copies, then newer packets again: discarded, no resync.
+    let old = s.hp_last_number().saturating_sub(3).max(1);
+    s.resend_hp_as(old).unwrap();
+    s.resend_hp_as(old).unwrap();
+    s.pump(Instant::now() + Duration::from_millis(400), &mut |_| {}).unwrap();
+    let mid = stats(&l);
+    // Five in a row: four discarded, the fifth resynchronises.
+    let old = s.hp_last_number().saturating_sub(3).max(1);
+    for _ in 0..5 {
+        s.resend_hp_as(old).unwrap();
+    }
+    s.pump(Instant::now() + Duration::from_millis(400), &mut |_| {}).unwrap();
+    s.stop().unwrap();
+    let after = stats(&l);
+    let d = |a: &std::collections::BTreeMap<String, u64>, b: &std::collections::BTreeMap<String, u64>, k: &str| b.get(k).copied().unwrap_or(0) - a.get(k).copied().unwrap_or(0);
+    assert_eq!((d(&before, &mid, "hp_stale"), d(&before, &mid, "hp_resync")), (2, 0), "two stale copies dropped, no resync: {mid:?}");
+    assert_eq!((d(&mid, &after, "hp_stale"), d(&mid, &after, "hp_resync")), (4, 1), "five in a row: four dropped, the fifth resynchronises: {after:?}");
+}

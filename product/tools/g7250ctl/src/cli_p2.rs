@@ -25,12 +25,23 @@ pub struct Target {
     /// distance); 0 on a real network.
     #[arg(long, default_value_t = 0, value_name = "N")]
     pub port_offset: u16,
+    /// Send every High Priority packet with number 0, as plain [P2] does (unnumbered mode,
+    /// B11.6a). By default they are numbered from 1, so the radio drops stale copies.
+    #[arg(long)]
+    pub hp_unnumbered: bool,
 }
 
 impl Target {
     pub fn radio(&self) -> Result<Radio, (u8, String)> {
         let ip: IpAddr = resolve(&self.host, 0).map_err(|e| (exit::USAGE, e))?.ip();
         Ok(Radio { ip, offset: self.port_offset })
+    }
+
+    /// A session on `sock` to this target, numbered or not as asked.
+    pub fn session(&self, sock: std::net::UdpSocket) -> Result<Session, (u8, String)> {
+        let mut s = Session::new(sock, self.radio()?);
+        s.hp_numbered = !self.hp_unnumbered;
+        Ok(s)
     }
 }
 
@@ -97,7 +108,7 @@ pub fn run(json: bool, policy: Policy, cmd: &P2Cmd) -> Outcome {
             Ok(exit::OK)
         }
         P2Cmd::Session { target, seconds, rate, freq, setup_gap, trace } => {
-            let mut s = Session::new(sock, target.radio()?);
+            let mut s = target.session(sock)?;
             s.setup_gap = Duration::from_millis(*setup_gap);
             let r = session_run(&mut s, *seconds, *rate, *freq, *trace);
             let stop = s.stop();
