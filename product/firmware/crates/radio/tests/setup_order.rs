@@ -191,3 +191,45 @@ fn without_the_rule_the_run_comes_first() {
     regs.watchdog_written = s.general.map(|g| g.timer);
     assert_eq!(regs.watchdog_state(), 0x0);
 }
+
+#[test]
+fn plan_42_a_stop_and_the_next_set_up_in_one_pass_the_stop_acts_first() {
+    // PLAN 42 (tb fixed its reference model for this in 8922ce7): from the same host and port,
+    // the stop on 1027 and the next session's set-up on 1024-1026, then its run, all waiting when
+    // one pass begins (1027 holds the stop and the run back to back, Table B2-2). With a session
+    // running the pass reads 1027 first, so the stop ends it before the set-up is read; the run
+    // then waits for the set-up (SetupFirst) and the new session starts with it.
+    let mut r = Radio::new();
+    back_to_back(&mut r, 1000);
+    assert!(r.s.running());
+    let mut k = Sockets::default();
+    k.s1027.push_back(hp(false));
+    k.s1027.push_back(hp(true));
+    k.s1024.push_back(general(true));
+    k.s1025.push_back(ddc());
+    k.s1026.push_back(duc());
+    for t in 0..4 {
+        r.pass(&mut k, 2000 + t);
+    }
+    assert!(k.s1027.is_empty() && !k.setup_pending(), "all read");
+    assert!(r.s.running(), "the next session runs");
+    assert_eq!(r.pushed, vec![0x3, 0x3], "its start counts its own General: written 1, effective 1");
+    assert!(r.s.ddc.is_some_and(|d| d.enable) && r.s.duc_setup.is_some(), "and its DDC- and DUC-specific packets");
+}
+
+#[test]
+fn plan_42_the_set_up_taken_before_the_stop_would_be_lost() {
+    // The fault this guards against, played by hand: the set-up read while the old session
+    // still runs, then the stop, then the run. The restart then starts with the carried-over
+    // General, byte 38 bit [0] cleared (B5.4): WATCHDOG_STATE 0, not 3. So the test above can
+    // tell the two orders apart.
+    let mut r = Radio::new();
+    back_to_back(&mut r, 1000);
+    r.cnc(CnC::General, &general(true), 2000);
+    r.cnc(CnC::DdcSpecific, &ddc(), 2000);
+    r.cnc(CnC::DucSpecific, &duc(), 2000);
+    r.cnc(CnC::HighPriority, &hp(false), 2001);
+    r.cnc(CnC::HighPriority, &hp(true), 2002);
+    assert!(r.s.running());
+    assert_eq!(r.pushed, vec![0x3, 0x0]);
+}
