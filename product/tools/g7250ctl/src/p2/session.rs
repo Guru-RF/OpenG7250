@@ -480,10 +480,25 @@ impl Session {
     /// alone keys nothing (B10.2 item 4).
     pub fn arm(&mut self, mode_class: u32, wait: Duration) -> io::Result<ArmResult> {
         let end = Instant::now() + wait;
-        self.write_registers(&[(regs::TX_MODE_CLASS, mode_class)])?;
+        // The session is up once the radio pushes TX_ARM_TOKEN (B10.2 item 1). A register write
+        // before that can overtake the run bit on its way (another port, nothing orders them)
+        // and be refused as NOT_OWNER (B8.5), so the writes wait for the token.
         let Some(token) = self.wait_register(regs::TX_ARM_TOKEN, end, &|t| t != 0)? else {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "no TX_ARM_TOKEN from the radio (B10.2 item 1)"));
         };
+        // The class must be in force before the arm (B10.2 item 3: else NO_MODE_CLASS). A value
+        // is in force when its answer is sent, and a host that needs it so waits for that answer;
+        // a write without an answer may be repeated after 100 ms (B8.4).
+        self.registers.remove(&regs::TX_MODE_CLASS);
+        let mut confirmed = false;
+        while !confirmed && Instant::now() < end {
+            self.write_registers(&[(regs::TX_MODE_CLASS, mode_class)])?;
+            let round = (Instant::now() + Duration::from_millis(150)).min(end);
+            confirmed = self.wait_register(regs::TX_MODE_CLASS, round, &|v| v == mode_class)?.is_some();
+        }
+        if !confirmed {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, format!("TX_MODE_CLASS {mode_class} not confirmed by the radio (B8.4)")));
+        }
         let generation = self.registers.get(&regs::TX_ARM_STATE).map(|s| s >> 24);
         self.write_registers(&[(regs::TX_ARM, token ^ regs::ARM_MAGIC)])?;
         // The arm took effect when TX_ARM_STATE reads armed with a new generation (B10.2 item

@@ -108,6 +108,9 @@ fn session_with_gap(l: &Live, gap: Duration, run_for: Duration) -> (Vec<(u16, u3
 #[ignore]
 fn a_session_runs_with_status_record_and_token() {
     let l = need_live!();
+    // B4.4 item 2: no unasked record to a destination that got one less than 1 s before, and
+    // the tests before this one sent records to the same port.
+    std::thread::sleep(Duration::from_millis(1100));
     let (pushes, hp, w) = session_with_gap(&l, Duration::from_millis(50), Duration::from_secs(2));
     assert!((30..=50).contains(&hp), "{hp} status packets in 2 s (50 ms, B9.4)");
     assert!(pushes.iter().any(|p| p.0 == 0x0000 && p.1 == 0x4737_3235), "the record, unasked (B4.4)");
