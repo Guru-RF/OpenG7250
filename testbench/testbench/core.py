@@ -229,9 +229,9 @@ class Ctx:
                 continue
             try:
                 r = self.fixture(op, clear=True)
-            except (Skip, RunnerFault) as e:
+            except Exception as e:  # noted only: it runs in finally blocks, where it must not hide the first error
                 armed.remove(op)
-                self.notes.append(f"{where}: {op} clear answered {e}: what it armed may still fire")
+                self.notes.append(f"{where}: {op} clear answered {type(e).__name__}: {e}: what it armed may still fire")
                 continue
             r = r if isinstance(r, dict) else {}
             if r.get("cleared"):

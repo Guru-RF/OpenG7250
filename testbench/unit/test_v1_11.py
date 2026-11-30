@@ -205,6 +205,60 @@ class LateEraseOf0073(unittest.TestCase):
         self.assertEqual(r.armed, {})
         self.assertTrue(any("after the late erase of 0073: flash.fault still armed" in n for n in ctx.notes), ctx.notes)
 
+    def run_0073(self, answer, log):
+        from testbench import t_flash, t_store
+        r = Runner()
+        ctx = ctx_for(r)
+        ctx.endpoint["fixtures"] += ["flash.log"]
+
+        class M:
+            def __init__(self, net):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def next_id(self):
+                return 1
+
+            def post(self, msg):
+                pass
+
+            def listen(self, msg, t):
+                return [dict(status=answer)]
+        with mock.patch.object(t_store, "Mgmt", M), mock.patch.object(t_store, "flog_start", lambda ctx: None), \
+                mock.patch.object(t_store, "flog", lambda ctx, first=0: log), \
+                mock.patch.object(t_store, "keep_secret", lambda ctx, s: None), \
+                mock.patch.object(t_flash, "flog", lambda ctx, first=0: log):
+            going_on = t_store.hung_at_the_end(ctx, mock.Mock(), lambda: (False, True, 2))
+        return going_on, ctx
+
+    def test_answered_0_names_whether_an_erase_came(self):
+        going_on, ctx = self.run_0073(0, [])
+        self.assertFalse(going_on)
+        self.assertIn("with no erase in flash.log", ctx.parts[-1])
+        going_on, ctx = self.run_0073(0, [dict(op="erase", address=0x080E0000, len=131072, result="ok")])
+        self.assertIn("not its own (erases in flash.log: ['ok'])", ctx.parts[-1])
+
+
+class ClearErrors(unittest.TestCase):
+    def test_any_error_of_a_clear_is_noted_not_raised(self):
+        r = Runner()
+        ctx = ctx_for(r)
+        ctx.fixture("cpu.fault", in_us=5, mode="thread")
+        real = ctx.fixture
+
+        def broken(op, /, **a):
+            if a.get("clear"):
+                raise ValueError("bad answer")
+            return real(op, **a)
+        ctx.fixture = broken
+        ctx.clear_armed("at the test end")
+        self.assertIn("cpu.fault clear answered ValueError: bad answer", ctx.notes[-1])
+
 
 if __name__ == "__main__":
     unittest.main()

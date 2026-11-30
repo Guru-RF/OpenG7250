@@ -470,7 +470,10 @@ def hung_at_the_end(ctx, clock, window) -> bool:
             st = got[0]["status"] if got else None
             if st == 0:
                 keep_secret(ctx, msg_a[18:])
-                ctx.part("a SET_FIRST_SECRET whose erase ends late over the end of the window: answered 0, the late erase was not its own")
+                erases = [e.get("result") for e in flog(ctx) if is_erase(e)]
+                ctx.part("a SET_FIRST_SECRET whose erase ends late over the end of the window: answered 0, " + (
+                    f"the late erase was not its own (erases in flash.log: {erases})" if erases else
+                    "with no erase in flash.log: the write took no erase, so the late erase had none to end late"))
                 return False
             if not seen:
                 ctx.part(f"a SET_FIRST_SECRET whose erase ends late over the end of the window: no erase running in flash.log (answered {st})")
