@@ -23,9 +23,10 @@ covers, so neither can be built or raised by a conformance test.
    - 9 at the first sensor read (0090);
    - 17 for a processor watchdog reset or an unexpected stop (A3.5, A3.6).
 2. Code 18 stays reserved for a later self-test. It is not raised in r1.0.
-3. Code 19 is raised for a firmware consistency check that fails without stopping the firmware
-   (a stop is A3.6 "Unexpected stop"). The log names the check by a short fixed code, in the
-   form of `restart: stop <code>` (A3.6).
+3. Code 19 is raised, as now, for flash work that fails (B2.3; 0065), and for a firmware
+   consistency check that fails without stopping the firmware (a stop is A3.6 "Unexpected
+   stop"). The log names the check by a short fixed code, in the form of `restart: stop <code>`
+   (A3.6). (Amended 2026-11-30, before acceptance: the 0065 use was left out.)
 4. "The start-up self-check" in A3.5 means these first checks.
 
 ## Alternatives considered
