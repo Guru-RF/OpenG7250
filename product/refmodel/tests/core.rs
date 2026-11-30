@@ -271,3 +271,29 @@ fn stream_reason_order_0042() {
     r.on_datagram(2 * MS, &rx(a, port::DDC_SPECIFIC, &ddc(768)));
     assert_eq!(reason(&mut r, 3 * MS), sr::RATE as u32);
 }
+
+#[test]
+fn link_below_100_ends_the_session_b5_8() {
+    // B5.8: link below 100 Mbit/s during a session: unkey, disarm LINK_DOWN (Table A3-1 event 8), session ends
+    let cfg = Config { calibrated: true, ..Config::default() };
+    let mut r = Radio::new(cfg, 0);
+    let a = host(50000);
+    session(&mut r, a, 0);
+    r.on_datagram(MS, &rx(a, port::REGMAP, &regw(&[(reg::TX_MODE_CLASS, 1)])));
+    let tok = r.token;
+    r.on_datagram(2 * MS, &rx(a, port::REGMAP, &regw(&[(reg::TX_ARM, tok ^ ARM_MAGIC)])));
+    r.on_datagram(30 * MS, &rx(a, port::HIGH_PRIORITY, &hp(true, true, 14.1e6)));
+    assert!(r.tx.keyed);
+    r.link_mbit = 10;
+    r.tick(31 * MS);
+    assert!(!r.tx.keyed, "unkeyed");
+    assert!(r.session.is_none(), "the session ended");
+    assert_eq!((r.armed(), r.arm.drop), (false, drop::LINK_DOWN));
+    assert_ne!(r.token, tok, "a new token");
+    // no new session while the link stays below 100 Mbit/s; at 100 the owner's run restarts it
+    r.on_datagram(40 * MS, &rx(a, port::HIGH_PRIORITY, &hp(true, false, 14.1e6)));
+    assert!(r.session.is_none());
+    r.link_mbit = 100;
+    r.on_datagram(50 * MS, &rx(a, port::HIGH_PRIORITY, &hp(true, false, 14.1e6)));
+    assert!(r.session.is_some());
+}

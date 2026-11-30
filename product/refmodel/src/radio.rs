@@ -1846,6 +1846,13 @@ impl Radio {
             }
         }
         let Some(s) = self.session.as_ref() else { return out };
+        // link down or below 100 Mbit/s during a session (B5.8): the session ends, unkey, disarm
+        // LINK_DOWN (Table A3-1 event 8); the RX-side settings are kept for the last owner (B5.4)
+        if self.link_mbit < 100 {
+            self.logf("link below 100 Mbit/s: session ended");
+            self.end_session(drop::LINK_DOWN, true, &mut out);
+            return out;
+        }
         // watchdog (B5.6): standby between 1000 and 1100 ms
         let wd_on = self.watchdog_state() & 2 != 0;
         if wd_on && now.saturating_sub(s.last_cc) > S {
