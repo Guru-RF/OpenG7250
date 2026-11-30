@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import time
 
-from .core import Ctx, Skip, test
+from .core import radio_wait, Ctx, Skip, test
 from .p2 import *  # noqa: F401,F403
 
 NOT_CALIBRATED_ARM = 12  # Table B8-3 arm reject reason
@@ -133,10 +133,13 @@ def t_b10_03(ctx):
     with host(ctx) as h:
         pairs = session(h)
         tok = token_of(ctx, h, pairs)
+        # P2 orders nothing between ports (B8.4): the PTT change is given time to arrive before the arm write
         h.keepalive(ptt=True)
+        radio_wait(ctx, 0.02, every=0.005)
         st = value(h.write([(TX_ARM, tok ^ ARM_MAGIC)]), TX_ARM_STATE)
         ctx.eq("PTT at 1: PTT_ACTIVE before NO_MODE_CLASS", arm_reason(st), "PTT_ACTIVE")
         h.keepalive(ptt=False)
+        radio_wait(ctx, 0.02, every=0.005)
         st = value(h.write([(TX_ARM, tok ^ ARM_MAGIC)]), TX_ARM_STATE)
         ctx.eq("no mode class: NO_MODE_CLASS before NOT_CALIBRATED", arm_reason(st), "NO_MODE_CLASS")
         h.write([(TX_MODE_CLASS, 1)])
