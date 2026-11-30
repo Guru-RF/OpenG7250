@@ -620,3 +620,73 @@ def t_a3_67(ctx: Ctx):
         finally:
             p.stop()
             h.stop()
+
+
+# ---- batch 6: 0101 ------------------------------------------------------------------------------------------------
+
+RX_PREAMP, FRONTEND_STATE = 0x0600, 0x0601
+
+
+@test("T-B8-24", whole=True)
+def t_b8_24(ctx: Ctx):
+    """With simulated P-RF-4 steps of 0, 10 and 20 dB: High Priority byte 1443 = 12 gives FRONTEND_STATE 10 dB, 15
+    gives 20 dB; a change while keyed applies after the unkey; RX_PREAMP while keyed gets KEYED; before P-RF-4, byte
+    1443 changes nothing and group 6 is absent (0101). One model gives one half: an unlocked one (P-RF-4 in its set)
+    the first part, a locked one the last."""
+    need_proposed(ctx, "0101")
+    from .p2 import PORT_HP, high_priority, write_status
+    from .t_m3_rfpath import F14, F7, Path, mark
+
+    def hp_att(o, att):
+        """A High Priority packet with byte 1443 = att; the FRONTEND_STATE it pushes (None: no push). Read back
+        through a register write, the keepalive in front of it would carry byte 1443 = 0 and change it again."""
+        from .p2 import PORT_REG, parse_regs
+        b = bytearray(high_priority(run=True, **o.hp))
+        b[1443] = att
+        o.h.send(PORT_HP, bytes(b))
+        pairs = sum((parse_regs(d) for _, d, _ in o.h.recv(0.05, PORT_REG)), [])
+        st = [v for a, v in pairs if a == FRONTEND_STATE]
+        return st[-1] & 0xFF if st else None
+
+    with Host(ctx.net) as h:
+        if not has_param(h, "P-RF-4"):
+            session(h)
+            hp = bytearray(high_priority(run=True))
+            hp[1443] = 20
+            h.send(PORT_HP, bytes(hp))
+            h.recv(0.05)
+            ans = h.write([(FRONTEND_STATE, 0)], 0.2)
+            ctx.check("before P-RF-4: group 6 absent (FRONTEND_STATE UNKNOWN_ADDRESS)",
+                      any(a == FRONTEND_STATE and r == "UNKNOWN_ADDRESS" for a, _, r in write_status(ans)),
+                      f"{write_status(ans)}")
+            h.stop()
+            ctx.part("with P-RF-4 (the steps, the deferral while keyed, RX_PREAMP KEYED): run on an unlocked model too")
+            return
+        p = Path(ctx, h, ddc=F14, duc=F14)
+        o = p.o
+        try:
+            ctx.eq("byte 1443 = 12: FRONTEND_STATE 10 dB (the nearest step; its push)", hp_att(o, 12), 10)
+            ctx.eq("byte 1443 = 15: FRONTEND_STATE 20 dB (a tie: the higher step; its push)", hp_att(o, 15), 20)
+            fe = lambda: (read(h, FRONTEND_STATE) or 0) & 0xFF
+            o.hp = dict(o.hp, ptt=True)
+            hp_att(o, 15)
+            o.idle(0.1)
+            t0 = mark(ctx)
+            o.hp = dict(o.hp, ptt=True)
+            hp_att(o, 0)
+            ctx.eq("keyed: a change to 0 dB is deferred (still 20 dB)", fe(), 20)
+            ans = h.write([(RX_PREAMP, 1)], 0.2)
+            ctx.check("keyed: RX_PREAMP gets KEYED", any(a == RX_PREAMP and r == "KEYED" for a, _, r in write_status(ans)),
+                      f"{write_status(ans)}")
+            o.hp = dict(o.hp, ptt=False)
+            hp_att(o, 0)
+            o.idle(0.1)
+            un, at = p.at("key", 0, t0), p.at("fe_att", 0, t0)
+            ctx.check("applied after the unkey (and RF gone)", None not in (un, at) and at >= un, f"unkey {un}, fe_att {at}")
+            ctx.eq("then FRONTEND_STATE 0 dB", fe(), 0)
+        finally:
+            o.set(ptt=False)
+            o.idle(0.06)
+            p.stop()
+            h.stop()
+    ctx.part("before P-RF-4 (byte 1443 changes nothing, group 6 absent): run on a locked model too")
