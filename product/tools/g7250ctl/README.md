@@ -42,6 +42,17 @@ Give extra cargo flags in `CARGO_FLAGS`, for example `CARGO_FLAGS=--offline scri
 In doc comments, a citation in brackets that is not a link is escaped (`\[P2\]`). In the
 comments that clap shows as `--help`, write it without brackets instead.
 
+`scripts/package.sh` makes a release package for this host in `target/package/`, and publishes
+nothing:
+- `g7250ctl-<version>-<commit>-<host>.tar.gz` with the binary, README, OPERATOR, RUNBOOK,
+  CALIBRATION and DEPENDENCIES, `LICENSES/GPL-3.0-or-later.txt`, and under `licences/` the
+  licence files of every crate linked in;
+- `SHA256SUMS` for the binary and the tarball.
+
+The name comes from `--version`. The script refuses a tree whose tool folder has uncommitted
+changes, and refuses to run without the GPL-3.0 text at `LICENSES/GPL-3.0-or-later.txt`. The
+tarball is reproducible: sorted names, owner 0:0, and the commit's time as every mtime.
+
 Its own cargo workspace; the protocol crate is `../../firmware/crates/proto` (`g7250-proto`).
 Static builds: `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`, Windows
 `x86_64-pc-windows-msvc` with `-C target-feature=+crt-static`; on macOS the binary is
