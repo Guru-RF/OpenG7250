@@ -39,6 +39,12 @@ pub fn may_do_flash_work(cmd: Command) -> bool {
     )
 }
 
+/// A UDP socket on `port` of every interface (0: an ephemeral port). A port in use is an
+/// error that names the port.
+pub fn bind(port: u16) -> io::Result<UdpSocket> {
+    UdpSocket::bind(("0.0.0.0", port)).map_err(|e| if port == 0 { e } else { io::Error::new(e.kind(), format!("local port {port}: {e}")) })
+}
+
 /// Retransmission policy. The default is the one of A1.4 and 0069; tests shorten it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Policy {
@@ -48,11 +54,13 @@ pub struct Policy {
     pub retransmits: u32,
     /// How long a request that may do flash work keeps being retransmitted: 16 s (0069 item 4).
     pub flash_window: Duration,
+    /// Local UDP port to send from and receive on; 0 lets the system pick an ephemeral one.
+    pub local_port: u16,
 }
 
 impl Default for Policy {
     fn default() -> Self {
-        Policy { interval: Duration::from_millis(500), retransmits: 5, flash_window: Duration::from_secs(16) }
+        Policy { interval: Duration::from_millis(500), retransmits: 5, flash_window: Duration::from_secs(16), local_port: 0 }
     }
 }
 
@@ -142,7 +150,12 @@ fn random_u32() -> u32 {
 impl Client {
     /// Bind an ephemeral port on every interface.
     pub fn new() -> io::Result<Client> {
-        Self::with_socket(UdpSocket::bind("0.0.0.0:0")?)
+        Self::on_port(0)
+    }
+
+    /// Bind `port` on every interface (0: an ephemeral port), with the default policy.
+    pub fn on_port(port: u16) -> io::Result<Client> {
+        Self::with_socket(bind(port)?)
     }
 
     pub fn with_socket(sock: UdpSocket) -> io::Result<Client> {
@@ -256,7 +269,7 @@ mod tests {
         for c in [Command::SetConfig, Command::UpdateBlock, Command::FactoryReset, Command::Rollback] {
             assert_eq!(p.sends(c), 33, "{c:?}");
         }
-        let short = Policy { interval: Duration::from_millis(20), retransmits: 5, flash_window: Duration::from_millis(50) };
+        let short = Policy { interval: Duration::from_millis(20), retransmits: 5, flash_window: Duration::from_millis(50), local_port: 0 };
         assert_eq!(short.sends(Command::UpdateBlock), 6, "never fewer than an ordinary request");
     }
 

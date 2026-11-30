@@ -13,7 +13,7 @@ use g7250ctl::transport::{Client, Policy};
 
 /// Short timings so the tests run fast; same rules as the defaults.
 pub fn fast() -> Policy {
-    Policy { interval: Duration::from_millis(30), retransmits: 5, flash_window: Duration::from_millis(300) }
+    Policy { interval: Duration::from_millis(30), retransmits: 5, flash_window: Duration::from_millis(300), local_port: 0 }
 }
 
 /// Table A1-1 reply header, by hand.

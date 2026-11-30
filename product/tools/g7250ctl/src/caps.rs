@@ -55,6 +55,18 @@ impl std::fmt::Display for CapsError {
 
 /// A socket for the request: any local port but 7250 (B8.5).
 pub fn socket() -> std::io::Result<UdpSocket> {
+    socket_on(0)
+}
+
+/// A socket for the request on local port `port` (0: an ephemeral one, never 7250; B8.5).
+/// Port 7250 itself is refused.
+pub fn socket_on(port: u16) -> std::io::Result<UdpSocket> {
+    if port == caprec_host::REGISTER_PORT {
+        return Err(std::io::Error::other("refusing to send from local port 7250 (B8.5)"));
+    }
+    if port != 0 {
+        return crate::transport::bind(port);
+    }
     for _ in 0..4 {
         let s = UdpSocket::bind("0.0.0.0:0")?;
         if s.local_addr()?.port() != caprec_host::REGISTER_PORT {

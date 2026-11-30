@@ -43,6 +43,11 @@ self-contained but links the system libraries (libSystem), as every macOS binary
 - Only a reply from the address the request went to, with the same request id and command,
   is taken; of several copies the first is used.
 - `--interval` and `--retries` change the timing for tests; the 16 s flash-work window stays.
+- Requests go out from an ephemeral local UDP port. `--local-port <port>` sends from that
+  port instead and reads the replies there, for every command. Use it behind a firewall, or
+  on a network or emulator that passes only known ports. The tool refuses port 7250 for
+  `caps` (B8.5) and port 1024 for `discover --p2` (B3.2). A port in use is an error that
+  names it.
 
 ## Secrets and authenticated commands (A1.10)
 

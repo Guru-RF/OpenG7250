@@ -33,6 +33,11 @@ struct Cli {
     /// retransmitting for at least 16 s (0069).
     #[arg(long, global = true, default_value_t = 5, value_name = "N")]
     retries: u32,
+    /// Send from this local UDP port instead of an ephemeral one, for a firewall or a network
+    /// that passes only known ports. Not 7250 for `caps` (B8.5), not 1024 for `discover --p2`
+    /// (B3.2).
+    #[arg(long, global = true, value_name = "PORT", value_parser = clap::value_parser!(u16).range(1..))]
+    local_port: Option<u16>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -140,7 +145,7 @@ enum CalibrationOp {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let policy = Policy { interval: Duration::from_millis(cli.interval.max(1)), retransmits: cli.retries, ..Policy::default() };
+    let policy = Policy { interval: Duration::from_millis(cli.interval.max(1)), retransmits: cli.retries, local_port: cli.local_port.unwrap_or(0), ..Policy::default() };
     let code = match run(&cli, policy) {
         Ok(c) => c,
         Err((c, msg)) => {
@@ -158,7 +163,7 @@ pub(crate) fn fail(f: Failure) -> (u8, String) {
 }
 
 fn client(policy: Policy) -> Result<Client, (u8, String)> {
-    let mut c = Client::new().map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+    let mut c = Client::on_port(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
     c.policy = policy;
     Ok(c)
 }
@@ -172,21 +177,7 @@ pub(crate) fn open(policy: Policy, addr: &str) -> Result<(Client, SocketAddr), (
 fn run(cli: &Cli, policy: Policy) -> Outcome {
     match &cli.cmd {
         Cmd::Discover { wait, broadcast, port, p2, p2_port } => discover_cmd(cli.json, policy, *wait, broadcast, *port, *p2, *p2_port),
-        Cmd::Caps { addr, raw } => {
-            let to = resolve(addr, g7250_proto::caprec_host::REGISTER_PORT).map_err(|e| (exit::USAGE, e))?;
-            let sock = g7250ctl::caps::socket().map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
-            let mut skipped = g7250ctl::caps::Skipped::default();
-            let r = g7250ctl::caps::request(&sock, to, g7250ctl::caps::INTERVAL, g7250ctl::caps::TRIES, &mut skipped).map_err(|e| {
-                let code = if matches!(e, g7250ctl::caps::CapsError::NoAnswer { .. }) { exit::NO_REPLY } else { exit::ERROR };
-                (code, e.to_string())
-            })?;
-            if cli.json {
-                println!("{}", g7250ctl::caps::json(&r));
-            } else {
-                print!("{}", g7250ctl::caps::human(&r, *raw));
-            }
-            Ok(exit::OK)
-        }
+        Cmd::Caps { addr, raw } => caps_cmd(cli.json, policy, addr, *raw),
         Cmd::Info { addr } => {
             let (mut c, to) = open(policy, addr)?;
             let a = reads::identify(&mut c, to).map_err(fail)?;
@@ -243,6 +234,22 @@ fn run(cli: &Cli, policy: Policy) -> Outcome {
     }
 }
 
+fn caps_cmd(json: bool, policy: Policy, addr: &str, raw: bool) -> Outcome {
+    let to = resolve(addr, g7250_proto::caprec_host::REGISTER_PORT).map_err(|e| (exit::USAGE, e))?;
+    let sock = g7250ctl::caps::socket_on(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+    let mut skipped = g7250ctl::caps::Skipped::default();
+    let r = g7250ctl::caps::request(&sock, to, g7250ctl::caps::INTERVAL, g7250ctl::caps::TRIES, &mut skipped).map_err(|e| {
+        let code = if matches!(e, g7250ctl::caps::CapsError::NoAnswer { .. }) { exit::NO_REPLY } else { exit::ERROR };
+        (code, e.to_string())
+    })?;
+    if json {
+        println!("{}", g7250ctl::caps::json(&r));
+    } else {
+        print!("{}", g7250ctl::caps::human(&r, raw));
+    }
+    Ok(exit::OK)
+}
+
 fn logs_cmd(json: bool, policy: Policy, addr: &str, from: u32, follow: bool, poll: f64) -> Outcome {
     let (mut c, to) = open(policy, addr)?;
     // Without --follow, JSON is one array; with it, one object per line as entries come.
@@ -278,7 +285,7 @@ fn logs_cmd(json: bool, policy: Policy, addr: &str, from: u32, follow: bool, pol
 fn discover_cmd(json: bool, policy: Policy, wait: f64, broadcast: &[Ipv4Addr], port: u16, p2: bool, p2_port: u16) -> Outcome {
     let wait = Duration::from_secs_f64(wait.max(0.0));
     if p2 {
-        let found = discover::p2_all(&discover::targets(broadcast, p2_port), p2_port, wait, policy.interval, policy.retransmits)
+        let found = discover::p2_all_on(policy.local_port, &discover::targets(broadcast, p2_port), p2_port, wait, policy.interval, policy.retransmits)
             .map_err(|e| (exit::ERROR, e.to_string()))?;
         if json {
             println!("{}", Json::array(found.iter().map(|f| render::p2_json(f.from, &f.reply))));

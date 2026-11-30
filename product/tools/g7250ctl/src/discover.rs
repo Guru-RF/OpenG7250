@@ -5,10 +5,10 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use g7250_proto::discovery_host;
+use g7250_proto::{discovery, discovery_host};
 use g7250_proto::mgmt::{self, Command};
 
 use crate::transport::{matching, Answer, Client};
@@ -59,7 +59,16 @@ pub struct P2Found {
 /// P2 discovery (B3.2): send the request to `targets` (port 1024 normally) from an ephemeral
 /// port (never 1024), and collect replies that come from `radio_port` until `wait` has passed.
 pub fn p2_all(targets: &[SocketAddr], radio_port: u16, wait: Duration, interval: Duration, retransmits: u32) -> io::Result<Vec<P2Found>> {
-    let sock = UdpSocket::bind("0.0.0.0:0")?;
+    p2_all_on(0, targets, radio_port, wait, interval, retransmits)
+}
+
+/// As [`p2_all`], sent from local port `local_port` (0: an ephemeral one). Port 1024 is
+/// refused, since the host never sends discovery from it (B3.2).
+pub fn p2_all_on(local_port: u16, targets: &[SocketAddr], radio_port: u16, wait: Duration, interval: Duration, retransmits: u32) -> io::Result<Vec<P2Found>> {
+    if local_port == discovery::PORT {
+        return Err(io::Error::other(format!("refusing to send P2 discovery from local port {} (B3.2)", discovery::PORT)));
+    }
+    let sock = crate::transport::bind(local_port)?;
     sock.set_broadcast(true)?;
     let req = discovery_host::request();
     let end = Instant::now() + wait;
