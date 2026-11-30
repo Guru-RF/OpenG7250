@@ -101,6 +101,8 @@ pub struct Ddc0 {
     seq: u32,
     /// The set-up of the last frame written; `None` after a reset (nothing written yet).
     written: Option<Setup>,
+    /// `Ring::dropped` when [`Ddc0::pass`] last looked.
+    dropped_seen: u32,
 }
 
 impl Default for Ddc0 {
@@ -111,7 +113,7 @@ impl Default for Ddc0 {
 
 impl Ddc0 {
     pub const fn new() -> Self {
-        Ddc0 { packer: Packer::new(), seq: 0, written: None }
+        Ddc0 { packer: Packer::new(), seq: 0, written: None, dropped_seen: 0 }
     }
 
     /// One pass. `want` is `Some` while the DDC0 byte of `STREAM_STATUS` is running (Table B8-3),
@@ -162,6 +164,105 @@ impl Ddc0 {
     /// host (B2.7), as the other counters of the session.
     pub fn reset_seq(&mut self) {
         self.seq = 0;
+    }
+}
+
+/// The board side of the DDC0 path: the FPGA bus behind the permit and the DRDY reader
+/// (board/app/src/fpga.rs, rx.rs). A host test puts a fake in its place.
+pub trait RxBoard {
+    /// Write the 0x01 frame for `w` (rx_frame::config_frame with P-RX-2); false if it was not
+    /// written (no frame for the rate, or the bus refused the command).
+    fn write_frame(&mut self, w: Setup) -> bool;
+    /// The DRDY reader on, `per_drdy` samples per DRDY, or off.
+    fn reader_start(&mut self, per_drdy: usize);
+    fn reader_stop(&mut self);
+    fn reader_on(&self) -> bool;
+}
+
+/// The set-up DDC0 should run with: `Some` only while the DDC0 byte of `STREAM_STATUS` is
+/// running, with the DDC-specific rate and the High Priority phase word (B6.5, B6.8).
+pub fn want(ddc0_status: u8, ddc: Option<crate::session::Ddc>, word: Option<u32>) -> Option<Setup> {
+    match (ddc0_status == crate::stream::RUNNING, ddc, word) {
+        (true, Some(d), Some(word)) => Some(Setup { ksps: d.rate_ksps, word }),
+        _ => None,
+    }
+}
+
+impl Ddc0 {
+    /// The session events for DDC0 (p2.rs calls it for each): every end drops the partial
+    /// packet; the port 1035 counter restarts at a stop, a takeover and a start by a host other
+    /// than the last owner (B2.7).
+    pub fn session_event(&mut self, e: &crate::session::Event) {
+        use crate::session::{EndReason, Event};
+        match *e {
+            Event::Ended { reason, .. } => {
+                self.packer.reset();
+                if matches!(reason, EndReason::Stop | EndReason::Takeover) {
+                    self.seq = 0;
+                }
+            }
+            Event::Started { same_host: false, .. } => self.seq = 0,
+            _ => {}
+        }
+    }
+
+    /// One pass of the DDC0 path, every tick while a permit and P-RX-2 exist (p2.rs). Around a
+    /// frame write the reader is off and the ring cleared, so no sample of the old rate or
+    /// frequency goes out; the reader then runs at the new rate's samples per DRDY (HIS 80).
+    /// Not running: the reader off and the ring cleared. Streaming: the ring's samples go out
+    /// through `send` (false: the CH394 did not take the packet). Returns true when data was
+    /// lost since the last pass, a packet not taken or a DRDY the full ring dropped (B11.7).
+    ///
+    /// # Safety
+    /// The caller is the ring's only consumer (see [`Ring::take`]).
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn pass<const N: usize>(
+        &mut self,
+        board: &mut impl RxBoard,
+        ring: &Ring<N>,
+        cal: &g7250_safety::rx_frame::RxCal,
+        want: Option<Setup>,
+        rf_safe: bool,
+        mut send: impl FnMut(&[u8; LEN]) -> bool,
+    ) -> bool {
+        let mut lost = false;
+        match self.step(want, rf_safe) {
+            Step::WriteFrame(w) => {
+                board.reader_stop();
+                // SAFETY: the caller is the only consumer.
+                unsafe { ring.clear() };
+                if board.write_frame(w) {
+                    self.frame_written(w);
+                    if let Some(i) = cal.rate_index(w.ksps) {
+                        board.reader_start(samples_per_drdy(i));
+                    }
+                }
+            }
+            Step::Idle => {
+                if board.reader_on() {
+                    board.reader_stop();
+                }
+                // SAFETY: as above.
+                unsafe { ring.clear() };
+            }
+            Step::Stream => {
+                // The frame in force is the set-up wanted, but the reader may be off: after a
+                // stop, a standby or a refusal DDC0 resumes without a new frame (B5.4; T-B5-17).
+                if !board.reader_on() {
+                    if let Some(i) = self.written.and_then(|w| cal.rate_index(w.ksps)) {
+                        board.reader_start(samples_per_drdy(i));
+                    }
+                }
+                // SAFETY: as above.
+                unsafe { ring.take(usize::MAX, |s| self.samples(cal, s, |p| lost |= !send(p))) };
+            }
+        }
+        let dropped = ring.dropped();
+        if dropped != self.dropped_seen {
+            self.dropped_seen = dropped;
+            lost = true;
+        }
+        lost
     }
 }
 

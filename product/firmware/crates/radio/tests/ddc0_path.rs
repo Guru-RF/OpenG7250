@@ -1,0 +1,372 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 ON8ST
+//! The whole DDC0 path on the host, with a fake FPGA bus: session events, STREAM_STATUS, frame
+//! writes, DRDY into the ring, packets out of port 1035, through session ends and takeovers (B5,
+//! B6, B2.7, B11.7). It runs what p2.rs runs, `Ddc0::pass` and `Ddc0::session_event`, so it is
+//! the guard for the first build with a bus permit.
+
+use g7250_radio::ddc::{self, Ddc0, Ring, RxBoard, Setup, SAMPLES, SAMPLE_BYTES};
+use g7250_radio::session::{Addr, CnC, Event, Session};
+use g7250_radio::stream::{self, DdcInputs};
+use g7250_safety::rx_frame::{RateFrame, RxCal};
+
+const A: Addr = ([192, 168, 1, 5], 50000);
+const B: Addr = ([192, 168, 1, 6], 50001);
+const W1: u32 = 0x0ECB_1C2A; // 7.1 MHz at 122.88 MHz (B3.8)
+const W2: u32 = 0x1000_0000;
+
+/// The FPGA and its DRDY: frames written, the reader's state, and a sample counter.
+struct Fake {
+    frames: Vec<Setup>,
+    per_drdy: usize,
+    refuse: bool,
+    next: i32,
+}
+
+impl RxBoard for Fake {
+    fn write_frame(&mut self, w: Setup) -> bool {
+        if self.refuse {
+            return false;
+        }
+        self.frames.push(w);
+        true
+    }
+    fn reader_start(&mut self, per_drdy: usize) {
+        self.per_drdy = per_drdy;
+    }
+    fn reader_stop(&mut self) {
+        self.per_drdy = 0;
+    }
+    fn reader_on(&self) -> bool {
+        self.per_drdy != 0
+    }
+}
+
+/// What a packet carried: owner, sequence number, first sample's I.
+#[derive(Debug, PartialEq)]
+struct Out {
+    to: Addr,
+    seq: u32,
+    first: i32,
+}
+
+struct Radio {
+    s: Session,
+    d: Ddc0,
+    fake: Fake,
+    ring: Ring<{ 256 * SAMPLE_BYTES }>,
+    cal: RxCal,
+    out: Vec<Out>,
+    now: u64,
+    armed: bool,
+    send_ok: bool,
+    lost: bool,
+}
+
+fn s24(b: &[u8]) -> i32 {
+    i32::from_be_bytes([b[0], b[1], b[2], 0]) >> 8
+}
+
+impl Radio {
+    fn new() -> Self {
+        let r = Some(RateFrame { byte0: 0, bytes_9_18: [0; 10] });
+        Radio {
+            s: Session::new(),
+            d: Ddc0::new(),
+            fake: Fake { frames: vec![], per_drdy: 0, refuse: false, next: 0 },
+            ring: Ring::new(),
+            // 48, 96 and 192 kS/s have a frame (index 1-3); 384 does not (P-NET-1).
+            cal: RxCal { flags: 0, ddc0_offset: 1, other_word: [0; 4], word_19: [0; 4], rates: [None, r, r, r] },
+            out: vec![],
+            now: 0,
+            armed: false,
+            send_ok: true,
+            lost: false,
+        }
+    }
+
+    /// A C&C packet, its events handled as p2.rs does for DDC0.
+    fn cnc(&mut self, from: Addr, kind: CnC, p: &[u8]) -> Vec<Event> {
+        self.now += 10;
+        let ev = self.s.on_cnc(from, kind, p, self.now, true);
+        for e in &ev {
+            self.d.session_event(e);
+        }
+        ev.to_vec()
+    }
+
+    fn watchdog(&mut self) {
+        self.now += 2000;
+        if let Some(e) = self.s.tick(self.now, true, true) {
+            self.d.session_event(&e);
+        }
+    }
+
+    fn status(&self) -> u8 {
+        stream::ddc0(&DdcInputs {
+            link_ok: true,
+            running: self.s.running(),
+            general: self.s.general,
+            ddc: self.s.ddc,
+            rates: self.cal.rate_mask() & 0x07,
+            ddc0_built: true,
+            update: false,
+        })
+    }
+
+    /// One tick of p2.rs.
+    fn tick(&mut self) {
+        let want = ddc::want(self.status(), self.s.ddc, self.s.ddc0_word);
+        let owner = self.s.owner();
+        let (out, ok) = (&mut self.out, self.send_ok);
+        let lost = unsafe {
+            self.d.pass(&mut self.fake, &self.ring, &self.cal, want, !self.armed, |p| {
+                if ok {
+                    out.push(Out { to: owner.unwrap(), seq: u32::from_be_bytes([p[0], p[1], p[2], p[3]]), first: s24(&p[16..19]) });
+                }
+                ok
+            })
+        };
+        self.lost |= lost;
+    }
+
+    /// `n` DRDYs: while the reader is on, each pushes its samples (k, -k - 1), k counting on.
+    fn drdy(&mut self, n: usize) {
+        for _ in 0..n {
+            if self.fake.per_drdy == 0 {
+                continue;
+            }
+            let mut b = vec![];
+            for _ in 0..self.fake.per_drdy {
+                let k = self.fake.next;
+                self.fake.next += 1;
+                b.extend_from_slice(&k.to_be_bytes()[1..]);
+                b.extend_from_slice(&(-k - 1).to_be_bytes()[1..]);
+            }
+            unsafe { self.ring.push(&b) };
+        }
+    }
+
+    /// Enough DRDYs and ticks for `packets` more packets at the reader's rate, ticking every 16
+    /// DRDYs; a sample or few past the last packet stay in the packer.
+    fn stream(&mut self, packets: usize) {
+        let per = self.fake.per_drdy.max(1);
+        let drdys = (packets * SAMPLES).div_ceil(per);
+        for _ in 0..drdys / 16 {
+            self.drdy(16);
+            self.tick();
+        }
+        self.drdy(drdys % 16);
+        self.tick();
+    }
+
+    fn take_out(&mut self) -> Vec<Out> {
+        std::mem::take(&mut self.out)
+    }
+}
+
+fn ddc_packet(enable: bool, ksps: u16) -> Vec<u8> {
+    let mut p = vec![0u8; 1444];
+    p[7] = enable as u8;
+    p[18..20].copy_from_slice(&ksps.to_be_bytes());
+    p[22] = 24;
+    p
+}
+
+fn general() -> Vec<u8> {
+    let mut p = vec![0u8; 60];
+    p[37] = 0x08; // phase word (B3.8)
+    p[38] = 0x01; // hardware timer
+    p
+}
+
+fn hp(run: bool, word: u32) -> Vec<u8> {
+    let mut p = vec![0u8; 1444];
+    p[4] = run as u8;
+    p[9..13].copy_from_slice(&word.to_be_bytes());
+    p
+}
+
+/// Owner A set up at 192 kS/s on 7.1 MHz, its first frame written, the reader on.
+fn streaming() -> Radio {
+    let mut r = Radio::new();
+    r.cnc(A, CnC::General, &general());
+    r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 192));
+    r.tick();
+    assert!(r.fake.frames.is_empty(), "no frame and no reader before the run bit (T-B6-01)");
+    r.cnc(A, CnC::HighPriority, &hp(true, W1));
+    assert_eq!(r.status(), stream::RUNNING);
+    r.tick();
+    assert_eq!(r.fake.frames, vec![Setup { ksps: 192, word: W1 }]);
+    assert_eq!(r.fake.per_drdy, 4, "192 kS/s: 4 samples per DRDY (HIS 80)");
+    r
+}
+
+#[test]
+fn ddc0_streams_to_the_owner_in_order_with_its_port_counter() {
+    let mut r = streaming();
+    r.stream(3);
+    let out = r.take_out();
+    assert_eq!(out.len(), 3);
+    for (n, o) in out.iter().enumerate() {
+        assert_eq!((o.to, o.seq, o.first), (A, n as u32, (n * SAMPLES) as i32));
+    }
+    assert!(!r.lost);
+    assert_eq!(r.fake.frames.len(), 1, "no frame written while nothing changes");
+}
+
+#[test]
+fn a_retune_waits_for_the_safe_state_and_a_rate_change_drops_the_partial_packet() {
+    let mut r = streaming();
+    r.stream(1);
+    r.take_out();
+    // 240 samples were read for the first packet: 2 wait in the packer.
+    assert_eq!(r.fake.next, 240);
+    r.tick();
+    // Half a packet in the ring, then a retune while armed: no frame, the reader stops, the
+    // ring is cleared (no sample of the old frequency goes out after the change).
+    r.drdy(30);
+    r.armed = true;
+    r.cnc(A, CnC::HighPriority, &hp(true, W2));
+    r.tick();
+    assert_eq!(r.fake.frames.len(), 1);
+    assert_eq!(r.fake.per_drdy, 0);
+    assert!(r.ring.is_empty());
+    r.drdy(100);
+    assert!(r.ring.is_empty(), "the reader is off while the frame waits");
+    // Safe again: the frame for W2, the reader back at 4 per DRDY; the counter goes on.
+    r.armed = false;
+    r.tick();
+    assert_eq!(r.fake.frames.last(), Some(&Setup { ksps: 192, word: W2 }));
+    let at = r.fake.next;
+    r.stream(1);
+    let out = r.take_out();
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].seq, 1);
+    // The packet starts with the 2 samples the packer held before the retune (a new frequency
+    // alone keeps them, B6.5); the 120 in the ring then (240-359) were cleared, and the reader
+    // was off while the frame waited, so the packet goes on at 360.
+    assert_eq!(out[0].first, 238);
+    assert_eq!(at, 360);
+    // A rate change to 48 kS/s: the partial packet dropped, 1 sample per DRDY, counter on.
+    r.drdy(10);
+    r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 48));
+    r.tick();
+    assert_eq!(r.fake.frames.last(), Some(&Setup { ksps: 48, word: W2 }));
+    assert_eq!(r.fake.per_drdy, 1);
+    let first = r.fake.next;
+    r.stream(1);
+    let out = r.take_out();
+    assert_eq!((out[0].seq, out[0].first), (2, first), "a packet never mixes two rates (B6.5, B2.7)");
+    // A rate P-RX-2 has no frame for (384, T-B6-10): reason 3, DDC0 stops, nothing written.
+    r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 384));
+    assert_eq!(r.status(), 3);
+    r.tick();
+    assert_eq!(r.fake.per_drdy, 0);
+    assert_eq!(r.fake.frames.last(), Some(&Setup { ksps: 48, word: W2 }));
+    // A valid rate resumes it; the counter does not restart (T-B6-24).
+    r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 96));
+    r.tick();
+    r.stream(1);
+    assert_eq!(r.take_out()[0].seq, 3);
+}
+
+#[test]
+fn a_stop_ends_ddc0_and_a_restart_starts_its_counter_at_zero() {
+    let mut r = streaming();
+    r.stream(2);
+    r.take_out();
+    r.drdy(20);
+    r.cnc(A, CnC::HighPriority, &hp(false, W1));
+    assert_eq!(r.status(), 9);
+    r.tick();
+    assert_eq!(r.fake.per_drdy, 0, "the reader stops with the session (T-B6-14)");
+    assert!(r.ring.is_empty());
+    r.drdy(200);
+    r.tick();
+    assert!(r.take_out().is_empty(), "nothing after a stop");
+    // Restart by A: its RX settings carry over (B5.4), the frame is still in force (no new
+    // write), and after a stop the counter starts at 0 (B2.7).
+    r.cnc(A, CnC::HighPriority, &hp(true, W1));
+    r.tick();
+    assert_eq!(r.fake.frames.len(), 1, "the frame is still in force: no new write");
+    assert_eq!(r.fake.per_drdy, 4, "the reader is back on");
+    let first = r.fake.next;
+    r.stream(1);
+    let out = r.take_out();
+    assert_eq!((out[0].seq, out[0].first), (0, first), "counter from 0, no sample from before the stop");
+}
+
+#[test]
+fn after_a_stop_the_reader_comes_back_without_a_new_frame() {
+    // The engine streams at once when the frame in the FPGA is the set-up in force; the reader
+    // must then be on again.
+    let mut r = streaming();
+    r.cnc(A, CnC::HighPriority, &hp(false, W1));
+    r.tick();
+    r.cnc(A, CnC::HighPriority, &hp(true, W1));
+    r.tick();
+    r.stream(1);
+    let out = r.take_out();
+    assert_eq!(out.len(), 1, "DDC0 resumes after a stop and run (T-B5-17: after a stop and run the counters start at 0)");
+    assert_eq!(out[0].seq, 0);
+}
+
+#[test]
+fn a_watchdog_standby_keeps_the_counter_and_a_takeover_restarts_it_for_the_new_owner() {
+    let mut r = streaming();
+    r.stream(2);
+    r.take_out();
+    r.watchdog();
+    assert!(!r.s.running());
+    r.tick();
+    // Restart by the same host with its keepalive: counters go on (T-B5-17).
+    r.cnc(A, CnC::HighPriority, &hp(true, W1));
+    r.tick();
+    r.stream(1);
+    let out = r.take_out();
+    assert_eq!((out.len(), out[0].to, out[0].seq), (1, A, 2));
+    // B takes over with a High Priority packet alone: A's DDC0 settings stay (A2.4 step 4), the
+    // stream goes to B from the next packet, its counter from 0 (B2.7).
+    r.cnc(B, CnC::HighPriority, &hp(true, W1));
+    assert_eq!(r.status(), stream::RUNNING);
+    r.tick();
+    r.stream(1);
+    let out = r.take_out();
+    assert_eq!((out[0].to, out[0].seq), (B, 0));
+    assert_eq!(r.fake.frames.len(), 1, "same rate and frequency: no new frame");
+    // Another host after a standby starts with no DDC0 settings: reason 1 (T-B5-18).
+    r.watchdog();
+    r.tick();
+    r.cnc(A, CnC::HighPriority, &hp(true, W1));
+    assert_eq!(r.status(), 1);
+    r.tick();
+    assert_eq!(r.fake.per_drdy, 0);
+}
+
+#[test]
+fn lost_data_is_reported_and_a_refused_frame_is_tried_again() {
+    let mut r = streaming();
+    // A full ring drops DRDYs (256 samples fit): reported once, on the next pass (B11.7).
+    r.drdy(100);
+    r.tick();
+    assert!(r.lost);
+    r.lost = false;
+    r.stream(1);
+    assert!(!r.lost);
+    // A packet the CH394 does not take.
+    r.send_ok = false;
+    r.stream(1);
+    assert!(r.lost);
+    r.send_ok = true;
+    // A frame the bus refuses: not counted as written, the reader stays off, asked again.
+    r.fake.refuse = true;
+    r.cnc(A, CnC::HighPriority, &hp(true, W2));
+    r.tick();
+    r.tick();
+    assert_eq!(r.fake.per_drdy, 0);
+    r.fake.refuse = false;
+    r.tick();
+    assert_eq!(r.fake.frames.last(), Some(&Setup { ksps: 192, word: W2 }));
+    assert_eq!(r.fake.per_drdy, 4);
+}

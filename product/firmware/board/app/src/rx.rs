@@ -66,3 +66,33 @@ impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::type
         }
     }
 }
+
+/// The board side of the DDC0 path (g7250_radio::ddc::RxBoard), with the bus permit and P-RX-2.
+pub struct Board<'a> {
+    pub permit: &'a g7250_safety::fpga_gate::BusPermit,
+    pub cal: &'a g7250_safety::rx_frame::RxCal,
+}
+
+impl g7250_radio::ddc::RxBoard for Board<'_> {
+    fn write_frame(&mut self, w: g7250_radio::ddc::Setup) -> bool {
+        let Some(f) = g7250_safety::rx_frame::config_frame(self.permit, self.cal, w.ksps, w.word) else { return false };
+        let bus = crate::fpga::Bus::open(self.permit);
+        if bus.command(g7250_safety::fpga_gate::Command::Config).is_err() {
+            return false;
+        }
+        bus.write(&f);
+        true
+    }
+
+    fn reader_start(&mut self, per_drdy: usize) {
+        start(&crate::fpga::Bus::attach(self.permit), per_drdy);
+    }
+
+    fn reader_stop(&mut self) {
+        stop(&crate::fpga::Bus::attach(self.permit));
+    }
+
+    fn reader_on(&self) -> bool {
+        on()
+    }
+}
