@@ -3291,7 +3291,7 @@ Table B9-1 — High Priority status packet ([P2]; 0006, Decision)
 | 4 [1], [2] | dot, dash of the KEY input, if it reaches the main unit; else 0; 0 in v1.0 | HIS-17; 0030 |
 | 4 [4] | 1 only if a reference PLL exists and is locked; otherwise 0 | HIS-05 |
 | 4 [3], [5]–[7] | 0 | [P2] ([5], [6] "no longer supported") |
-| 5 | bit [0] ADC0 overload; other bits 0 unless more ADCs exist | HIS-01, HIS-03 |
+| 5 | bit [0] ADC0 overload, 0 while the firmware does not read it (record `status_fill` bit 3 = 0); other bits 0 unless more ADCs exist | HIS-01, HIS-03 |
 | 6–7 | exciter forward power, raw ADC word, only if a separate exciter detector exists; else 0 | HIS-11 |
 | 8–13, 16–21, 24–29, 43–48 | 0 (reserved / unused) | 0005 rule 3 |
 | 14–15 | PA forward power, raw ADC word, always filled (no Alex) | HIS-11; Annex X1, D19 |
