@@ -6,7 +6,8 @@
 - Builds on: 0022 §76, §78 (restart by the same host), 0020 §28 (packets not acted on); B5.4,
   A2.4 step 4.
 - Question for ON8ST: does a stop packet (run bit 0) stop the session and change nothing else, so
-  a restart by the same host uses the receive state in force before the stop (yes = (a))?
+  a restart by the same host uses the receive state in force before the stop (yes = (a))? Point 4
+  (a stale stop releases) was added on 2026-11-30, after 0108 went on the list.
 
 ## Context
 
@@ -27,6 +28,14 @@ stop packet's fields are taken, the two hosts restart on different frequencies.
    (the set-up phase, B5.1a).
 3. The stop packet takes part in B11.6a's numbering like any packet acted on, so a host that
    numbers its packets keeps counting through the stop.
+4. In the order filter of B11.6a, the stop packet's PTT and CWX request read as 0, whatever its
+   bits. An accepted stop ends the transmission with the session (B5.4). A stale stop, one that
+   numbered mode discards, is still a release of B11.6a "Release in a discarded packet": while
+   the radio is keyed by PTT or CWX it unkeys (`TX_STATE` unkey reason 1, arm kept, `hp_release`),
+   and the bit counts as 1 until an accepted packet reads 0. It does not stop the session and
+   does not feed the watchdog (B5.6). (Amended 2026-11-30, before acceptance, from fw's review of
+   fw-m2's prepared branch: the first text did not say how the order filter reads a stop
+   packet's request bits.)
 
 ## Alternatives considered
 

@@ -144,7 +144,7 @@ on 2026-11-19, as recorded in `decisions/`.
 
 | 0107 | `WARN` lifts below T1 minus the hysteresis; a reset clears no inhibit (judged again from the first reading; supply at start: over-voltage, or below the `UNKEY` value with 0091, amended); a trip counts when its action takes effect (`UNKEY` ends a transmission, `FAULT` at every entry); one sample over T3 and T4 is one trip (point 4, added) | proposed (2026-11-30) |
 
-| 0108 | A stop packet (run 0) stops the session and changes nothing else; a restart by the same host uses the receive state in force before the stop | proposed (2026-11-30) |
+| 0108 | A stop packet (run 0) stops the session and changes nothing else; a restart by the same host uses the receive state in force before the stop; a stale stop releases (point 4, amended) | proposed (2026-11-30) |
 
 All numbers 0001–0108 are now in use; 0084–0108 are proposed, not accepted.
 
