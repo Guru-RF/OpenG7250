@@ -85,4 +85,18 @@
 | 0081 | 0081 — Flash work that never ends | 3 | 4 | network-interface: (top); network-interface: A1 Management channel; network-interface: B2 Transport; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0082 | 0082 — Change into DHCP mode while running | 2 | 3 | network-interface: (top); network-interface: A1 Management channel; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0083 | 0083 — DHCP again after a decline | 2 | 3 | network-interface: (top); network-interface: A1 Management channel; network-interface: Management channel, ownership, safety (A1–A3) |  |
+| 0084 | 0084 — A band whose limit in force is 0 W is closed | 2 | 0 |  | proposed, not applied |
+| 0085 | 0085 — Drive capped at the key, before RF | 2 | 0 |  | proposed, not applied |
+| 0086 | 0086 — One drive path for every TX source | 2 | 0 |  | proposed, not applied |
+| 0087 | 0087 — The AM field of the 50 MHz band entry | 1 | 0 |  | proposed, not applied |
+| 0088 | 0088 — The arm opens nothing; the TX path check runs whenever unkeyed | 2 | 0 |  | proposed, not applied |
+| 0089 | 0089 — No separate start-up self-test in r1.0 | 2 | 0 |  | proposed, not applied |
+| 0090 | 0090 — When sensor plausibility is judged | 2 | 0 |  | proposed, not applied |
+| 0091 | 0091 — Under-voltage while unkeyed holds the inhibit | 2 | 0 |  | proposed, not applied |
+| 0092 | 0092 — Closing M3 | 1 | 0 |  | proposed, not applied |
+| 0093 | 0093 — P-SYS-1 gates the first key on the radio | 1 | 0 |  | proposed, not applied |
+| 0094 | 0094 — Unit values and board values in Annex P | 2 | 0 |  | proposed, not applied |
+| 0095 | 0095 — Encodings of P-SEN-1 and P-PWR-2 | 2 | 0 |  | proposed, not applied |
+| 0096 | 0096 — P-SEN-5 out of the freeze rule | 1 | 0 |  | proposed, not applied |
+| 0097 | 0097 — One power calibration for the safety core and the host | 1 | 0 |  | proposed, not applied |
 

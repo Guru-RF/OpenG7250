@@ -114,7 +114,22 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0082 | Change into DHCP mode while running: no address change in itself; from link-local the address is kept, from static for at most 6 s of DHCP attempts by borrows, then a lease or a probed link-local address | accepted (2026-11-25) |
 | 0083 | DHCP again after a DHCPDECLINE: the first DHCPDISCOVER no earlier than 10 s and no later than 12 s after it, or within 2 s of the end of the probe if later | accepted (2026-11-27) |
 
-All numbers 0001–0083 are now in use.
+| 0084 | A band whose limit in force is 0 W is not a transmit range in force: no key, as outside the ranges | proposed (2026-11-30) |
+| 0085 | Drive capped from P-PWR-1 at every key, before RF; the closed loop stays as backstop | proposed (2026-11-30) |
+| 0086 | One drive path for every TX source (PTT I&Q, CWX, KEY); the tune cycle uses the tune power | proposed (2026-11-30) |
+| 0087 | AM field of the 50 MHz entry: 25 W, or P50 / 4 if lower, set with P-PWR-2 | proposed (2026-11-30) |
+| 0088 | The arm opens nothing; the key sequence opens the TX path; the TX path check runs whenever unkeyed | proposed (2026-11-30) |
+| 0089 | No separate start-up self-test in r1.0; start faults take the code of the check that finds them; code 18 reserved | proposed (2026-11-30) |
+| 0090 | Sensor plausibility once `tx` bit 4 = 1: missing and out of range at every read; stuck only where a change is expected | proposed (2026-11-30) |
+| 0091 | Under-voltage below the `UNKEY` value while unkeyed holds the inhibit | proposed (2026-11-30) |
+| 0092 | M3 closes by an ON8ST decision on a fixed list of evidence (model, emulator, radio checks without RF) | proposed (2026-11-30) |
+| 0093 | P-SYS-1 shown, or a mitigation decided, gates the first key on the radio | proposed (2026-11-30) |
+| 0094 | Annex P values marked unit or board; board values fixed in the spec and the build, never written over the network | proposed (2026-11-30) |
+| 0095 | Encodings of P-SEN-1 and P-PWR-2 fixed now (Annex P, "Proposed encodings (0095)") | proposed (2026-11-30) |
+| 0096 | P-SEN-5 out of the freeze rule | proposed (2026-11-30) |
+| 0097 | One power calibration (P-SEN-1) for the safety core and the host | proposed (2026-11-30) |
+
+All numbers 0001–0097 are now in use; 0084–0097 are proposed, not accepted.
 
 ## Open questions for ON8ST
 
