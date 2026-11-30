@@ -39,7 +39,11 @@ printed, and decide with ON8ST before going on.
   - a link below 100 Mbit/s;
   - WATCHDOG_STATE not 3;
   - the arm not refused with NOT_CALIBRATED, or accepted (the check disarms at once).
-- **Save:** the check output, `g7250ctl logs ADDR` and `g7250ctl stats ADDR`.
+- **A rate STOP is repeated once before it counts.** "N status packets in 2 s" outside 30-50
+  can come from a busy host (or an emulator on it): the line then names the host's load. Run
+  the check once more; only a second STOP on the rate counts. Note both loads.
+- **Save:** the check output, `g7250ctl logs ADDR` and `g7250ctl stats ADDR` (or
+  `g7250ctl report HOST --tar`, which holds all three).
 - **Way back:** nothing changes. The check reads, runs a receive session, and tries an arm that
   must be refused.
 
@@ -52,7 +56,8 @@ printed, and decide with ON8ST before going on.
 - **Pass:** one pass line per offered rate: the packet rate within the tolerance of rate / 238
   per second, no lost packet, no reorder, 238 samples per packet.
 - **STOP:** "DDC0 is not offered" (expected before P-RX-2: go to phase 3, and run this phase
-  again after phase 4), or a STOP line for a rate.
+  again after phase 4), or a STOP line for a rate. A rate STOP is repeated once before it
+  counts, as in phase 1: the line after it names the host's load.
 - **Save:** the output.
 - **Way back:** nothing changes (a receive session only).
 

@@ -309,6 +309,9 @@ fn rate_cmd(policy: Policy, target: &Target, seconds: f64, asked: &[u16], tolera
         let (ok, line) = rate::verdict(r, &stats, tolerance);
         all_ok &= ok;
         println!("{line}");
+        if !ok {
+            println!("           {}; repeat once before a rate STOP counts (RUNBOOK)", g7250ctl::hostload::text());
+        }
     }
     s.stop().map_err(io)?;
     if all_ok { Ok(exit::OK) } else { Err((exit::STATUS, "T-B6-08 not met".into())) }

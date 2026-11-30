@@ -178,7 +178,8 @@ fn steps(policy: Policy, target: &Target, r: &mut Report) -> Result<(), (u8, Str
         _ => {}
     })
     .map_err(io)?;
-    r.check((30..=50).contains(&hp), format!("session: {hp} status packets in 2 s (every 50 ms, B9.4)"));
+    let (ok, line) = status_rate_line(hp, &g7250ctl::hostload::text);
+    r.check(ok, line);
     r.check(record_pushed, "session: the capability record came unasked at the start (B4.4)");
     r.check(s.registers.get(&regs::TX_ARM_TOKEN).is_some_and(|t| *t != 0), "session: TX_ARM_TOKEN pushed (B10.2)");
     let w = s.read_ro(&[regs::WATCHDOG_STATE], Duration::from_millis(600)).map_err(io)?.get(&regs::WATCHDOG_STATE).copied();
@@ -201,4 +202,31 @@ fn steps(policy: Policy, target: &Target, r: &mut Report) -> Result<(), (u8, Str
     }
     s.stop().map_err(io)?;
     Ok(())
+}
+
+/// The status-rate line of step 5: 30 to 50 packets in 2 s (every 50 ms, B9.4). On a STOP it
+/// names the host's load (`load`), since a busy host also slows the count, and says to repeat
+/// the check once (RUNBOOK).
+fn status_rate_line(hp: u32, load: &dyn Fn() -> String) -> (bool, String) {
+    let ok = (30..=50).contains(&hp);
+    let mut line = format!("session: {hp} status packets in 2 s (every 50 ms, B9.4)");
+    if !ok {
+        line.push_str(&format!("; {}; repeat the check once before this STOP counts", load()));
+    }
+    (ok, line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rate_stop_names_the_load() {
+        let load = || "host load 12.9 (1 min) on 12 logical cores".to_string();
+        assert_eq!(status_rate_line(40, &load), (true, "session: 40 status packets in 2 s (every 50 ms, B9.4)".into()));
+        let (ok, line) = status_rate_line(14, &load);
+        assert!(!ok);
+        assert_eq!(line, "session: 14 status packets in 2 s (every 50 ms, B9.4); host load 12.9 (1 min) on 12 logical cores; repeat the check once before this STOP counts");
+        assert!(!status_rate_line(51, &load).0);
+    }
 }
