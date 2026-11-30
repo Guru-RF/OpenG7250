@@ -5,7 +5,8 @@
 - Date: 2026-11-30
 - Builds on: 0007 Decision 4 and 5 (limits, fault state), 0020 §29, 0022 §27, §32, §42 (counters,
   inhibits); 0091 (proposed).
-- Question for ON8ST: are the three points fixed as below (yes = (a))?
+- Question for ON8ST: are the four points fixed as below (yes = (a))? Point 4 was added on
+  2026-11-30, after the first three went on the list.
 
 ## Context
 
@@ -38,11 +39,16 @@ firmware could choose differently.
 
    A threshold crossed while unkeyed that sets an inhibit (T3, supply) is not a trip. It shows only
    in `LIMIT_INHIBIT` and `TX_STATE` bit 5.
+4. **One sample over two thresholds** (amended 2026-11-30, before acceptance, from the check of
+   fw-m2's limit evaluator). A sample that crosses T3 and T4 together (from below T3 to at or above
+   T4) is one trip: the strongest action that takes effect, `FAULT` `PA_OVERTEMP`. `TRIP_COUNT` rises
+   by 1, and `LIMIT_STATUS` bit 16 + 3 is set once. A later sample that crosses another threshold of
+   the same limit is a trip of its own. fw-m2's evaluator at `83fe785` counts 2.
 
 ## Alternatives considered
 
 - (b) No hysteresis on `WARN`; inhibits cleared by a reset; every threshold crossing counted as
-  a trip, keyed or not. It is simpler, but `WARN` flickers, a reset at T3 would let the next arm
+  a trip, keyed or not, and one per threshold when a sample crosses two (point 4). It is simpler, but `WARN` flickers, a reset at T3 would let the next arm
   through until the next reading, and `TRIP_COUNT` would rise for an idle radio.
 
 ## Cost
