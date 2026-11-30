@@ -1173,6 +1173,9 @@ mod tests {
         tx.write_tx_arm(v, &ArmContext { run: true, watchdog_ok: true, level1_active: true, mode_class_declared: true, ..Default::default() }, &mut Rf);
         let ctx = KeyContext { freq_in_range: true, rf_path_ready: true, pa_enabled: true, mode_class_declared: true, ..Default::default() };
         let mut k = KeyPath::new();
+        // Open, as the board sets them at start (0084's and 0085's fail-closed defaults).
+        k.set_closed_bands(0);
+        k.set_band_limits([u32::MAX; g7250_safety::keypath::TX_RANGES.len()]);
         k.pa_enable(true, &mut tx, &mut Rf);
         let w = |hz: u64| ((hz << 32) / 122_880_000) as u32;
         // A High Priority packet: number, run, PTT, DUC0.
