@@ -9,11 +9,16 @@
   the bases, so it overlaps no lane on another base;
 - eight Bridges at once in one process (no lane base set) take the eight bases, one each, and a ninth finds none;
 - with G7250_LANE_PORT_BASE set, a Bridge takes exactly that base, and fails by name when another holds it;
-- a value that is not one of the bases is refused by name.
+- a value that is not one of the bases is refused by name;
+- (2026-11-30) out of open files is named as such, not as a port in use: with RLIMIT_NOFILE lowered so that a Bridge
+  cannot open its sockets, the Bridge fails with "out of open files", and the limit is put back. The check holds eight
+  Bridges in one process, so it first raises its own soft limit to at least 4096 (an rgate job on m5cmini starts
+  with 256, which eight Bridges exceed; a lane runs one Bridge per process).
 
   python3 tests/baseline/port_base_check.py
 """
 import os
+import resource
 import sys
 import tempfile
 
@@ -30,6 +35,10 @@ def check(name, c, detail=""):
     print("%s %s%s" % ("ok  " if c else "FAIL", name, "" if c else " | %s" % (detail,)))
 
 
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+if soft != resource.RLIM_INFINITY and soft < 4096:
+    resource.setrlimit(resource.RLIMIT_NOFILE, (4096 if hard == resource.RLIM_INFINITY else min(4096, hard), hard))
+    print("note: RLIMIT_NOFILE soft raised from %d to %d for this check" % (soft, resource.getrlimit(resource.RLIMIT_NOFILE)[0]))
 if not os.environ.get("G7250_MULTI_LANE"):
     os.environ.pop(ENV, None)
 B = benchnet.PORT_BASES
@@ -82,6 +91,20 @@ if MULTI:
     sys.exit(0 if ok else 1)
 
 with tempfile.TemporaryDirectory() as d:
+    # out of open files: named, not "in use" (a lowered soft limit, a few files above what this process holds)
+    lim = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (len(os.listdir("/dev/fd")) + 6, lim[1]))
+    try:
+        y = benchnet.Bridge(os.path.join(d, "f.pcapng"))
+        y.close()
+        check("out of open files: named, not a port in use", False, "a Bridge on base %s" % y.base)
+    except RuntimeError as e:
+        check("out of open files: named, not a port in use", "out of open files" in str(e) and "in use" not in str(e).split(";")[0], e)
+    except OSError as e:
+        check("out of open files: named, not a port in use", False, "a bare %r" % e)
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, lim)
+    check("the limit put back", resource.getrlimit(resource.RLIMIT_NOFILE) == lim)
     held = []
     try:
         for i in range(len(benchnet.PORT_BASES)):

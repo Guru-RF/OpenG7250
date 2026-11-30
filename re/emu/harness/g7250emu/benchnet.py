@@ -29,6 +29,7 @@
 - Fixture server: JSON Lines on a TCP port for the test bench.
 """
 from __future__ import annotations
+import errno
 import ipaddress
 import json
 import os
@@ -197,10 +198,14 @@ class Bridge:
         except RuntimeError:
             self.close()
             raise
-        for b in bases:
-            if self._claim(b):
-                self.base = b
-                break
+        try:
+            for b in bases:
+                if self._claim(b):
+                    self.base = b
+                    break
+        except RuntimeError:
+            self.close()
+            raise
         if self.base is None:
             self.close()
             if pinned:
@@ -240,9 +245,16 @@ class Bridge:
                     t.bind(("127.0.0.1", port))
                 finally:
                     t.close()
-        except OSError:
+        except OSError as e:
             for s, _, _ in got:
                 s.close()
+            # out of file descriptors is not a port in use: say so (an rgate job on m5cmini has a soft limit of 256,
+            # and eight Bridges in one process need more; port_base_check, 2026-11-30)
+            if e.errno in (errno.EMFILE, errno.ENFILE):
+                import resource
+                raise RuntimeError("out of open files (%s) while claiming port base %d: RLIMIT_NOFILE soft %d; not a "
+                                   "port in use" % (errno.errorcode.get(e.errno), b,
+                                                    resource.getrlimit(resource.RLIMIT_NOFILE)[0])) from e
             return False
         self.fixed = []
         if not NO_FIXED:
