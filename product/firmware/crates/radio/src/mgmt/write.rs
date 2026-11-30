@@ -292,10 +292,20 @@ impl<W: Words> Server<W> {
                 if payload::parse_set_calibration(req.payload).is_ok_and(|h| crate::calset::rx_cal(h.entries).is_err()) {
                     return (Status::InvalidConfig, 0);
                 }
+                // A P-RX-2 candidate (T-B6-28 route; 0060): only a test build takes it, and only
+                // as P-RX-2 alone; it never becomes the stored set (the board keeps it in RAM).
+                let candidate = crate::calset::is_candidate(req.payload);
+                if candidate && !(ctx.prx2_candidates && crate::calset::candidate(req.payload).is_some()) {
+                    return (Status::InvalidConfig, 0);
+                }
                 let mut v = heapless::Vec::new();
                 let _ = v.extend_from_slice(req.payload);
                 let _ = self.effects.push(Effect::SetCalibration(v));
-                self.log.push(now, format_args!("calibration set by {a}.{b}.{c}.{d}:{}", src.1));
+                if candidate {
+                    self.log.push(now, format_args!("TEST P-RX-2 candidate taken from {a}.{b}.{c}.{d}:{} (RAM only, not stored)", src.1));
+                } else {
+                    self.log.push(now, format_args!("calibration set by {a}.{b}.{c}.{d}:{}", src.1));
+                }
                 // Reply: set id (SHA-256 of the set), TX calibrated. No parameter encoding of
                 // Table P-1 is fixed yet, so no set is complete: 0 (A1.12; Annex P).
                 p[..32].copy_from_slice(&auth::sha256(req.payload));

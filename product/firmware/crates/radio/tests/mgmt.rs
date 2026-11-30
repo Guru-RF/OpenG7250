@@ -107,6 +107,7 @@ struct World {
     p2: bool,
     armed: bool,
     c3_lost: bool,
+    prx2_candidates: bool,
     up: Model,
     /// The stored configuration (Table M-3 TLVs).
     config: Vec<u8>,
@@ -118,7 +119,7 @@ struct World {
 
 impl World {
     fn new() -> Self {
-        World { id: Identify { model: b"G7250", mac: [2, 0, 0, 0, 0x72, 0x50], versions: [1, 0, 44, 1, 1], active_level: 1, ..Default::default() }, n: 0, secret: None, p2: false, armed: false, c3_lost: false, up: Model::default(), config: vec![1, 1, 0], own: OWN, flags: 0 }
+        World { id: Identify { model: b"G7250", mac: [2, 0, 0, 0, 0x72, 0x50], versions: [1, 0, 44, 1, 1], active_level: 1, ..Default::default() }, n: 0, secret: None, p2: false, armed: false, c3_lost: false, prx2_candidates: false, up: Model::default(), config: vec![1, 1, 0], own: OWN, flags: 0 }
     }
     fn call(&mut self, srv: &mut Server, src: ([u8; 4], u16), d: &[u8], now: u64) -> Option<(u32, Status, Vec<u8>)> {
         let mut n = self.n;
@@ -140,6 +141,7 @@ impl World {
             armed: self.armed,
             c3_lost: self.c3_lost,
             update: &mut self.up,
+            prx2_candidates: self.prx2_candidates,
         };
         let mut out = [0u8; mgmt::MAX_REPLY];
         let mut flags = 0;
@@ -574,6 +576,46 @@ fn p_rx_2_that_does_not_decode_gets_48() {
     let (st, _) = authed(&mut w, &mut s, HOST, 20, Command::SetCalibration, &entry(&good), 10);
     assert_eq!(st, Status::Ok);
     assert!(matches!(s.take_effects()[0], Effect::SetCalibration(_)));
+}
+
+#[test]
+fn p_rx_2_candidate_only_in_a_test_build() {
+    // The T-B6-28 route (Annex P; 0060): a set with source "p-rx-2-candidate" holding P-RX-2
+    // alone. A product build refuses it with 48; a test build takes it (the board keeps it in RAM).
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let cand = |entries: &[(&[u8], &[u8])]| {
+        let src = g7250_radio::calset::CANDIDATE_SOURCE;
+        let mut e = vec![0, 0, 0, 1, src.len() as u8];
+        e.extend_from_slice(src);
+        for (id, v) in entries {
+            e.push(id.len() as u8);
+            e.extend_from_slice(id);
+            e.extend_from_slice(&(v.len() as u16).to_be_bytes());
+            e.extend_from_slice(v);
+        }
+        e
+    };
+    let mut good = vec![0x00, 5, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0x40];
+    good.extend_from_slice(&[0; 10]);
+    let one = cand(&[(b"P-RX-2", &good)]);
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetCalibration, &one, 0).0, Status::InvalidConfig);
+    assert!(s.take_effects().is_empty(), "a product build stores nothing");
+    w.prx2_candidates = true;
+    let (st, p) = authed(&mut w, &mut s, HOST, 20, Command::SetCalibration, &one, 10);
+    assert_eq!((st, p.len(), p[32]), (Status::Ok, 33, 0));
+    let e = s.take_effects();
+    assert!(matches!(&e[0], Effect::SetCalibration(v) if g7250_radio::calset::candidate(v).is_some()));
+    // Not alone, or no P-RX-2: 48 also in a test build.
+    let two = cand(&[(b"P-RX-2", &good), (b"P-RF-2", &[1, 2])]);
+    assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::SetCalibration, &two, 20).0, Status::InvalidConfig);
+    let none = cand(&[(b"P-RF-2", &[1, 2])]);
+    assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::SetCalibration, &none, 30).0, Status::InvalidConfig);
+    assert!(s.take_effects().is_empty());
+    // The session and arm rules of A1.12 still come first.
+    w.p2 = true;
+    assert_eq!(authed(&mut w, &mut s, HOST, 50, Command::SetCalibration, &one, 40).0, Status::P2SessionRuns);
 }
 
 fn package(len: u32, slot: u8) -> Vec<u8> {

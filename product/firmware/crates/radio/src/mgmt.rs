@@ -268,6 +268,9 @@ pub struct Ctx<'a> {
     pub c3_lost: bool,
     /// The update path (A1.8).
     pub update: &'a mut dyn Updater,
+    /// This build takes a P-RX-2 candidate set (`calset::CANDIDATE_SOURCE`): only a test build
+    /// with the app feature `prx2-candidate`; false in every product image.
+    pub prx2_candidates: bool,
 }
 
 #[derive(Clone, Copy)]

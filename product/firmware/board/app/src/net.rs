@@ -1048,6 +1048,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         armed: p2.tx.state() != g7250_safety::tx::ArmState::Disarmed,
                         c3_lost: mgmt.c3_lost,
                         update: &mut crate::update::Port { u: &mut mgmt.update, store: mgmt.store.as_mut() },
+                        prx2_candidates: cfg!(feature = "prx2-candidate"),
                     };
                     // A datagram longer than the buffer arrives cut off; the header still decides
                     // (A1.4: 19 for a declared length above 1000, else 17 for the length mismatch).
@@ -1068,6 +1069,18 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                             g7250_radio::mgmt::Effect::DisarmForMaintenance | g7250_radio::mgmt::Effect::Restart(_) | g7250_radio::mgmt::Effect::FactoryReset
                         ) {
                             p2.disarm_for_maintenance(&mut chip, Instant::now().as_millis());
+                        }
+                        // Test build only: a P-RX-2 candidate (T-B6-28 route; 0060) goes to RAM for
+                        // the next session and never to the store; a reset or a calibration write
+                        // ends it. The FPGA bus gate stays as it is: without the permit DDC0 is
+                        // still not offered.
+                        #[cfg(feature = "prx2-candidate")]
+                        if let g7250_radio::mgmt::Effect::SetCalibration(v) = &e {
+                            if let Some(c) = g7250_radio::calset::candidate(v) {
+                                println!("net: TEST P-RX-2 candidate in RAM (offset {}, rates {:#06b}); not stored", c.ddc0_offset, c.rate_mask());
+                                p2.set_rx_cal(Some(c));
+                                continue;
+                            }
                         }
                         let cal_write = matches!(e, g7250_radio::mgmt::Effect::SetCalibration(_) | g7250_radio::mgmt::Effect::ClearCalibration);
                         let r = crate::mgmt_init::apply_stored(mgmt, e);
