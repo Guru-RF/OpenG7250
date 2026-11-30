@@ -111,7 +111,8 @@ impl PSen1 {
     /// V = x / N × c. PA temperature and current are not in P-SEN-1 (0106).
     pub fn sensor_cal(&self, set: usize) -> crate::telemetry::SensorCal {
         use crate::telemetry::{Linear, PowerLaw};
-        let s = self.sets[set.min(self.set_count.saturating_sub(1))];
+        // decode guarantees set_count >= 1.
+        let s = self.sets[set.min(self.set_count - 1)];
         let law = |c1, c2| PowerLaw { c1_micro: c1, c2_micro: c2, n: self.n };
         crate::telemetry::SensorCal {
             fwd: Some(law(s[0], s[1])),
@@ -149,6 +150,10 @@ pub struct PPwr2 {
     pub max_50mhz_mw: u32,
 }
 
+/// The range of a plausible PA temperature threshold, m°C (fw review L5).
+pub const T_MIN_MC: i32 = -40_000;
+pub const T_MAX_MC: i32 = 200_000;
+
 impl PPwr2 {
     /// Decode and check a P-PWR-2 value (Table P-3): 60 bytes and the order rules.
     pub fn decode(v: &[u8]) -> Result<Self, Bad> {
@@ -172,13 +177,17 @@ impl PPwr2 {
             max_50mhz_mw: u(56),
         };
         let [t1, t2, t3, t4] = p.t_mc;
+        // Plausible temperatures, and a hysteresis below the smallest step (T2 - T1), so that no
+        // threshold minus the hysteresis can overflow (fw review L5).
+        let plausible = |t: i32| (T_MIN_MC..=T_MAX_MC).contains(&t);
         let ok = p.s1_x1000 > 1000
             && p.s2_x1000 > p.s1_x1000
+            && p.t_mc.iter().all(|&t| plausible(t))
             && t2 > t1
             && t3 > t2
             && t4 > t3
             && p.hyst_mc != 0
-            && p.hyst_mc <= i32::MAX as u32
+            && (p.hyst_mc as i64) < (t2 as i64 - t1 as i64)
             && p.uv_reduce_mv > p.uv_unkey_mv
             && p.ov_mv > p.uv_reduce_mv
             && p.p_swr_mw > p.p_min_mw;
@@ -379,5 +388,15 @@ mod tests {
         assert_eq!(bad(44, 1_000), Err(Bad), "P_swr above P_min");
         // Negative temperatures are i32.
         assert!(bad(12, (-10_000i32) as u32).is_ok());
+        // fw review L5: implausible temperatures, and a hysteresis of at least T2 - T1 (one that
+        // could overflow T3 - hyst included), are refused.
+        assert_eq!(bad(12, (-50_000i32) as u32), Err(Bad), "T1 below -40 C");
+        assert_eq!(bad(24, 250_000), Err(Bad), "T4 above 200 C");
+        assert_eq!(bad(12, i32::MIN as u32), Err(Bad));
+        let p = PPwr2::decode(&p_pwr_2_value()).unwrap();
+        let step = (p.t_mc[1] - p.t_mc[0]) as u32;
+        assert_eq!(bad(28, step), Err(Bad), "hysteresis below T2 - T1");
+        assert_eq!(bad(28, u32::MAX), Err(Bad));
+        assert!(bad(28, step - 1).is_ok());
     }
 }
