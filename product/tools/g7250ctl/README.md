@@ -19,9 +19,11 @@ from the computer, without the controller and without AetherSDR.
   tested there. The T-A1 tests themselves are tests of the radio; `g7250ctl` may be the host
   that runs them.
 - Operators: OPERATOR.md is the one-page guide (how to run it, and which output means stop).
+  RUNBOOK.md is the order of work for the first radio session, one page per phase (check, p2
+  rate, measure sen, measure rx, the power dry run, and keyed steps only under 0105).
   CALIBRATION.md is the TX calibration procedure: the order of work, the tool per parameter,
   the stored result and the way back (`calibration status`, `save`, `add`, `restore`).
-  `tests/operator_guide.rs` checks that every command and option the two pages name exists.
+  `tests/operator_guide.rs` checks that every command and option the three pages name exists.
 - Dependencies: DEPENDENCIES.md lists every crate of `Cargo.lock` with its licence, all of them
   compatible with GPL-3.0-or-later; `tests/dependencies.rs` keeps it in step with the lock file.
 

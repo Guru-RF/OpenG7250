@@ -1,0 +1,144 @@
+# First radio session: runbook (mid-December)
+
+The order of work with g7250ctl for the first session with the open firmware on the radio. Each
+phase is one page with the same headings:
+- **Set-up:** what the bench needs ([HIS] HIS 90 and the spec are the sources; nothing here adds
+  to them).
+- **Command.**
+- **Pass** and **STOP:** what each looks like.
+- **Save:** what to keep.
+- **Way back.**
+
+OPERATOR.md and CALIBRATION.md apply throughout. On any STOP, stop the phase, save what was
+printed, and decide with ON8ST before going on.
+
+**For the whole session.**
+- Every phase runs in RX, with a dummy load on **both** ANT1 and ANT2. Which port is selected,
+  and the ATU latches after a reset, are not known ([HIS] HIS 90, "Safe order").
+- No PTT, keys or CAT transmit command outside phase 6.
+- Keep every output: make one folder for the session and run each command with `| tee FILE`.
+- Before phase 1, keep the radio's state:
+  - `g7250ctl info ADDR`;
+  - `g7250ctl logs ADDR`;
+  - `g7250ctl calibration save ADDR --out start-set.txt`.
+- **Out of scope:** the first install of the open firmware (drill F1, [HIS] HIS 90 steps 1-4)
+  and the P-RX-2 capture on the factory firmware (Annex P "P-RX-2 route") come before this
+  runbook.
+
+---
+
+## Phase 1: check (first power-up)
+
+- **Set-up:** the bench rules above. The radio is on the bench LAN at 100 Mbit/s (B5.8).
+- **Command:** `g7250ctl check HOST`
+- **Pass:** "check passed: no STOP". The notes on the secret, TX calibrated and the reset cause
+  are expected on a first power-up.
+- **STOP:** any STOP line, in particular:
+  - the update state rolled back;
+  - SAFETY_STATE not 0, or a FAULT_CODE;
+  - a link below 100 Mbit/s;
+  - WATCHDOG_STATE not 3;
+  - the arm not refused with NOT_CALIBRATED, or accepted (the check disarms at once).
+- **Save:** the check output, `g7250ctl logs ADDR` and `g7250ctl stats ADDR`.
+- **Way back:** nothing changes. The check reads, runs a receive session, and tries an arm that
+  must be refused.
+
+---
+
+## Phase 2: DDC0 packet rate (T-B6-08)
+
+- **Set-up:** as phase 1. DDC0 must be offered; until P-RX-2 is set, it is not (B6.1).
+- **Command:** `g7250ctl p2 rate HOST --seconds 10`
+- **Pass:** one pass line per offered rate: the packet rate within the tolerance of rate / 238
+  per second, no lost packet, no reorder, 238 samples per packet.
+- **STOP:** "DDC0 is not offered" (expected before P-RX-2: go to phase 3, and run this phase
+  again after phase 4), or a STOP line for a rate.
+- **Save:** the output.
+- **Way back:** nothing changes (a receive session only).
+
+---
+
+## Phase 3: sensors (P-SEN-1, P-SEN-2, P-SEN-5)
+
+- **Set-up:** as phase 1, plus the reference instruments for the values you log: a supply meter
+  at the power input, a thermometer at the PA. RX only, so the power detectors read their idle
+  values.
+- **Command:** `g7250ctl measure sen HOST --out sen.csv --ref supply_v --ref temp_c`. At each
+  point, type the label and what the instruments show, for example `cold supply_v=13.80
+  temp_c=21.5`.
+- **Pass:** one CSV row per point, with status packets counted. The raw PA temperature and
+  current columns stay empty until the spec names their command (0098, proposed).
+- **STOP:** no status packets, or registers that do not answer. The tool ends with an error and
+  writes no row for that point.
+- **Save:** sen.csv, with the instrument types and serials written next to it.
+- **Way back:** nothing changes. The logger writes nothing to the radio.
+
+---
+
+## Phase 4: receive check of the P-RX-2 candidate (T-B6-28)
+
+- **Set-up:**
+  - The candidate build (a test build that takes a candidate P-RX-2 entry, T-B6-28).
+  - The candidate parameter file from the capture.
+  - A signal generator under the signal-generator rule of [HIS] HIS 90: through an attenuator
+    rated for the radio's full transmit power, or a reverse-power-protected generator; a dummy
+    load on the other port; no PTT, keys or CAT transmit.
+  - The secret file.
+- **Command:** `g7250ctl measure rx HOST --secret-file F --params cand.txt --f0 HZ --backup
+  rx-backup.txt --result rx-1.txt`. Then, after a power cycle, the same command with `--compare
+  rx-1.txt` and a new `--backup` and `--result`.
+- **Pass:** "T-B6-28 on this run: PASS", and after the power cycle the repeat lines ok. Only then
+  run again with `--keep` to keep the candidate (Annex P: written only with values that passed).
+- **STOP:**
+  - an offset, image or level line that FAILs;
+  - TX_STATE keyed during the run;
+  - "restoring the saved set failed" (restore by hand from the backup file before anything
+    else).
+- **Save:** the backup, result and output files, and the parameter file.
+- **Way back:** without `--keep` the tool restores the saved set by its id. Otherwise run
+  `g7250ctl calibration restore ADDR --secret-file F --from rx-backup.txt --backup FILE2`.
+
+---
+
+## Phase 5: power sweep, dry run (P-PWR-2)
+
+- **Set-up:** as phase 1. Nothing is keyed.
+- **Command:** `g7250ctl measure pwr HOST --out pwr-dry.csv --freq HZ --drive N`, one `--freq`
+  per band to cover and the drive levels of the later keyed steps.
+- **Pass:** one row per step with keyed_ms 0, TX_STATE not keyed, and the arm refused with
+  NOT_CALIBRATED (shown at the start).
+- **STOP:**
+  - "outside every TX range";
+  - an arm that is not refused;
+  - TX_STATE keyed in any row.
+- **Save:** pwr-dry.csv and the output.
+- **Way back:** the session limits return to the persistent values at the session end (the
+  note under Table B8-2). Nothing else changes.
+
+---
+
+## Phase 6: keyed steps, only under 0105 if ON8ST accepts it
+
+0105 (keyed measurements before calibration) is **proposed, not accepted**. Without it there is
+no phase 6: every keyed value of Annex P waits. If ON8ST accepts it, the phase needs:
+- **Set-up:**
+  - a measurement build (0105 item 1);
+  - the bench conditions of 0105 item 6: a dummy load rated for the cap on the antenna port in
+    use and one on the other, an external wattmeter in line, the operator at the bench for every
+    keyed step, no antenna connected;
+  - the power cap of 0105 item 4: at most 5 W PEP at the first setting.
+- **g7250ctl:** not ready yet. `measure pwr --key` is refused while record tx bit 4 is 0, which
+  0105 keeps. The measurement flag (0105 item 3) is a command g7250ctl does not have. Both
+  follow 0105's acceptance, as a commit of their own.
+- **Way back** (0105 item 3): the measurement flag is cleared at every reset, session end and
+  fault entry. Restore the calibration set with `g7250ctl calibration restore ADDR --secret-file
+  F --from start-set.txt --backup FILE2`.
+
+---
+
+## End of the session
+
+- Save `g7250ctl info ADDR`, `g7250ctl logs ADDR` and `g7250ctl calibration status ADDR`.
+- Any test or candidate build that ran: replace it with a release build before the radio leaves
+  the bench (0105 item 1; T-B6-28 test build). `g7250ctl install ADDR a.g7pk b.g7pk --secret-file
+  F` for an update; check afterwards with `g7250ctl check HOST`.
