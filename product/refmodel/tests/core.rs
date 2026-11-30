@@ -489,3 +489,13 @@ fn a_stop_set_up_and_run_read_in_one_pass_give_the_new_session_its_general() {
     assert_eq!(r.watchdog_state(), 0b011);
     assert!(out.iter().any(|t| t.src_port == port::REGMAP && t.data.len() > 200), "the unasked record at the start");
 }
+
+#[test]
+fn before_p_pwr_2_limit_swr_and_limit_pa_temp_read_0_table_b8_2() {
+    // spec d619a19: S2 and T3 have no value until the set holds P-PWR-2 (0074); the other two limits read as before
+    let r = Radio::new(Config { calibrated: false, ..Config::default() }, 0);
+    assert_eq!((r.read(reg::LIMIT_SWR), r.read(reg::LIMIT_PA_TEMP)), (Some(0), Some(0)));
+    assert_ne!(r.read(reg::LIMIT_TX_TIME), Some(0));
+    let c = Radio::new(Config { calibrated: true, ..Config::default() }, 0);
+    assert_ne!(c.read(reg::LIMIT_SWR), Some(0), "with the set: S2 in force");
+}

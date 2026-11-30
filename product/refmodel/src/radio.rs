@@ -2458,6 +2458,8 @@ impl Radio {
             reg::FAULT_CLEAR => 0,
             reg::LIMIT_STATUS => self.faults.status,
             reg::LIMIT_INHIBIT => self.faults.inhibit,
+            // S2 and T3 have no value until P-PWR-2 (0074; Table B8-2, spec d619a19): they read 0 until then
+            reg::LIMIT_SWR | reg::LIMIT_PA_TEMP if !self.has_param("P-PWR-2") => 0,
             reg::LIMIT_TX_TIME..=reg::LIMIT_PA_TEMP => self.limit_in_force((a - reg::LIMIT_TX_TIME) as usize),
             // group 3: the HIS 85 sensors exist; values stay invalid (SENSOR_VALID 0) until the
             // calibration set holds P-SEN-1 (record telemetry, 0039). No separate supply current
