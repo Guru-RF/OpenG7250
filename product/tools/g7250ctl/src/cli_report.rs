@@ -176,13 +176,13 @@ fn tar_path(dir: &Path) -> PathBuf {
 
 fn summary_text(t: &Target, started: u32, finished: u32, b: &Bundle) -> String {
     let mut s = String::from("g7250ctl report (read-only; no secret is read or kept)\n");
-    s.push_str(&format!("version    g7250ctl {}\n", crate::VERSION));
-    s.push_str(&format!("radio      {}{}\n", t.host, if t.port_offset != 0 { format!(" (port offset {})", t.port_offset) } else { String::new() }));
-    s.push_str(&format!("started    {}\nfinished   {}\n", render::utc(started), render::utc(finished)));
+    s.push_str(&format!("version     g7250ctl {}\n", crate::VERSION));
+    s.push_str(&format!("radio       {}{}\n", t.host, if t.port_offset != 0 { format!(" (port offset {})", t.port_offset) } else { String::new() }));
+    s.push_str(&format!("started     {}\nfinished    {}\n", render::utc(started), render::utc(finished)));
     for (name, err) in &b.sections {
         match err {
-            None => s.push_str(&format!("{name:<11}read\n")),
-            Some(e) => s.push_str(&format!("{name:<11}NOT READ: {e}\n")),
+            None => s.push_str(&format!("{name:<12}read\n")),
+            Some(e) => s.push_str(&format!("{name:<12}NOT READ: {e}\n")),
         }
     }
     s

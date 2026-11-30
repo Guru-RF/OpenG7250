@@ -77,13 +77,14 @@ fn bundle_holds_every_section_and_no_secret() {
     assert_eq!(out.status.code(), Some(0), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
 
     let summary = read(&dir, "report.txt");
-    assert!(summary.contains(&format!("version    g7250ctl {}", env!("CARGO_PKG_VERSION"))), "{summary}");
-    assert!(summary.contains("started    20") && summary.contains("finished   20"), "{summary}");
+    assert!(summary.contains(&format!("version     g7250ctl {}", env!("CARGO_PKG_VERSION"))), "{summary}");
+    assert!(summary.contains("started     20") && summary.contains("finished    20"), "{summary}");
     for s in ["info", "stats", "config", "calibration", "log", "check"] {
-        assert!(summary.contains(&format!("{s:<11}read\n")), "{s}: {summary}");
+        assert!(summary.contains(&format!("{s:<12}read\n")), "{s}: {summary}");
     }
     // Nothing listens on the register port of the fake.
-    assert!(summary.contains("caps       NOT READ"), "{summary}");
+    assert!(summary.contains("caps        NOT READ"), "{summary}");
+    assert!(summary.contains("calibration read\n"), "a space after the longest name: {summary}");
     assert!(read(&dir, "report.json").contains("\"started_unix\":"));
 
     assert!(read(&dir, "info.txt").contains("02:00:00:00:00:07"));
@@ -131,7 +132,7 @@ fn silent_radio_still_gives_a_bundle_and_an_existing_folder_is_refused() {
     assert_eq!(out.status.code(), Some(3), "{}", String::from_utf8_lossy(&out.stderr));
     let summary = read(&dir, "report.txt");
     for s in ["info", "stats", "config", "calibration", "log", "caps", "check"] {
-        assert!(summary.contains(&format!("{s:<11}NOT READ")) || (s == "check" && summary.contains("check      read")), "{s}: {summary}");
+        assert!(summary.contains(&format!("{s:<12}NOT READ")) || (s == "check" && summary.contains("check       read")), "{s}: {summary}");
     }
     assert!(read(&dir, "check.txt").starts_with("STOP  management:"));
 
