@@ -175,6 +175,26 @@ class Pacing(unittest.TestCase):
         self.assertLessEqual(worst, 18)
         self.assertGreater(times[-1] - times[0], 1.5)
 
+    def test_a_late_arrival_does_not_let_a_19th_in(self):
+        """The flake of 30 Nov (bcb6afa's clean extract, load 7): the pacing judged each request by a radio time taken
+        before it was sent. A request that reached the radio later than that time (host load) let one more in within
+        a radio second. Here every 36th request is held 80 ms of host time on its way, the one 18 after it not."""
+        clk, times = SlowClock(0.3), []
+        n = [0]
+
+        def radio(d, send):
+            n[0] += 1
+            if n[0] % 36 == 1:  # request k held, request k + 18 not
+                time.sleep(0.08)  # on its way to the radio: arrives later than when the client let it go
+            times.append(clk.now())
+            send(reply(d, 0))
+        c = client(radio, clk)
+        c.pace = 18
+        for k in range(40):
+            c.req("IDENTIFY")
+        worst = max(len([t for t in times if a <= t < a + 1.0]) for a in times)
+        self.assertLessEqual(worst, 18)
+
 
 class Fixture(unittest.TestCase):
     def test_op_as_an_argument(self):

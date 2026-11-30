@@ -109,7 +109,16 @@ class Mgmt:
         return self.listen(data, timeout)
 
     def post(self, data: bytes, kind: str = "unicast"):
-        """Send one datagram, paced on the wall clock and, on an emulator, in radio time."""
+        """Send one datagram, paced on the wall clock and, on an emulator, in radio time. The radio time of a datagram
+        is taken after it has been sent, never before: a send that reaches the radio later than a time taken before it
+        (host load) would let one more in within a radio second (the flake of 30 Nov)."""
+        if self.pace:
+            sent = self.__dict__.setdefault("_sent", [])
+            now = time.monotonic()
+            sent[:] = [t for t in sent if now - t < 1.0]
+            if len(sent) >= self.pace:
+                time.sleep(max(0.0, 1.0 - (now - sent[0])) + 0.005)
+        rt = None
         if self.pace and self.clock is not None and self.clock.emu:
             # the radio counts its cap in radio time: at most `pace` datagrams in any second of it
             rt = self.__dict__.setdefault("_sent_rt", [])
@@ -117,16 +126,12 @@ class Mgmt:
             while len(rt) >= self.pace and now - rt[-self.pace] < 1.0 and time.monotonic() - w0 < 20:
                 time.sleep(0.02)
                 now = self.clock.now()
-            rt.append(now)
-            del rt[:-self.pace]
-        if self.pace:
-            sent = self.__dict__.setdefault("_sent", [])
-            now = time.monotonic()
-            sent[:] = [t for t in sent if now - t < 1.0]
-            if len(sent) >= self.pace:
-                time.sleep(max(0.0, 1.0 - (now - sent[0])) + 0.005)
-            sent.append(time.monotonic())
         self.s.sendto(data, self.net.dest(7251, kind))
+        if self.pace:
+            self.__dict__["_sent"].append(time.monotonic())
+        if rt is not None:
+            rt.append(self.clock.now())
+            del rt[:-self.pace]
 
     def listen(self, data: bytes, timeout: float) -> list[dict]:
         """The reply to the request `data`, within timeout seconds of wall time; [] if none."""
