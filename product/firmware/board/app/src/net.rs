@@ -789,6 +789,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     let mut limit: RateLimit<16> = RateLimit::new(10, 50);
     let mut rx = [0u8; 1444];
     let mut dropped_1024: u32 = 0;
+    // B11.1: the reason of a discard logged at most once per second per port and reason: short
+    // packets on 1024-1027 (slots 0-3, B11.3) and stale High Priority packets (slot 4, B11.6a).
+    let mut drop_reasons = g7250_radio::mgmt::DropReasons::<5>::new();
     let mut answered: u32 = 0;
     let mut last_link = link;
     // The longest pass that handled a P2 packet, µs (GET_STATS `busy_pass_max_us`): the
@@ -1070,7 +1073,19 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 for _ in 0..server.stats.set_hp_order(o.stale, o.resync, o.release) {
                     server.log.push(Instant::now().as_millis(), format_args!("p2: High Priority numbering resynchronised (unnumbered again)"));
                 }
-                server.stats.drop_port[0] = dropped_1024 as u64 + server.stats.discovery_dropped_rate;
+                // Short C&C packets are discards of their port as well (B11.1, B11.3; 0078).
+                let short = p2.session.short_by_port;
+                server.stats.drop_port[0] = dropped_1024 as u64 + server.stats.discovery_dropped_rate + short[0];
+                server.stats.set_short_drops(short);
+                let now_ms = Instant::now().as_millis();
+                for (i, port) in g7250_radio::session::CNC_PORTS.iter().enumerate() {
+                    if let Some(n) = drop_reasons.step(i, short[i], now_ms) {
+                        server.log.push(now_ms, format_args!("p2: {n} short packet(s) on {port} discarded (B11.3)"));
+                    }
+                }
+                if let Some(n) = drop_reasons.step(4, o.stale, now_ms) {
+                    server.log.push(now_ms, format_args!("p2: {n} stale High Priority packet(s) on 1027 discarded (B11.6a)"));
+                }
                 server.stats.drop_port[4] = p2.duc_iq_ignored + cw;
                 server.stats.drop_port[5] = p2.dropped_reg_from_7250 + p2.dropped_not_owner + p2.dropped_record + p2.dropped_reg_short;
                 // Management channel, socket 7 (not while lent to DHCP). While the unasked record

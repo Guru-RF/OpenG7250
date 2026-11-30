@@ -98,6 +98,8 @@ pub struct Stats {
     pub hp_stale: u64,
     pub hp_resync: u64,
     pub hp_release: u64,
+    /// The short C&C packets already in `drop_port[1..4]` (B11.3; `set_short_drops`).
+    pub short_seen: [u64; 4],
     pub gap_1027: u64,
     pub gap_1029: u64,
     /// DUC I&Q discarded (B10.7): from another source or with no session; from the owner while
@@ -146,6 +148,42 @@ pub const STEP_NAMES: [&[u8]; STEPS] = [
     b"step_send_us",
 ];
 
+/// B11.1: the reason of discarded packets is logged at most once per second per port and reason
+/// (0074). One slot per (port, reason); [`DropReasons::step`] takes that reason's running count
+/// and says how many are new since the slot last logged, when a line is due.
+pub struct DropReasons<const N: usize> {
+    logged: [u64; N],
+    at_ms: [Option<u64>; N],
+}
+
+impl<const N: usize> Default for DropReasons<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> DropReasons<N> {
+    /// A line per (port, reason) at most this often, ms.
+    pub const EVERY_MS: u64 = 1000;
+
+    pub const fn new() -> Self {
+        DropReasons { logged: [0; N], at_ms: [None; N] }
+    }
+
+    /// Slot `i` with its running count `count` at `now`: `Some(n)`, the discards since its last
+    /// line, if there are any and no line of that slot came in the last second; else `None` (they
+    /// go into the next line).
+    pub fn step(&mut self, i: usize, count: u64, now: u64) -> Option<u64> {
+        if count <= self.logged[i] || self.at_ms[i].is_some_and(|t| now - t < Self::EVERY_MS) {
+            return None;
+        }
+        let n = count - self.logged[i];
+        self.logged[i] = count;
+        self.at_ms[i] = Some(now);
+        Some(n)
+    }
+}
+
 impl Stats {
     /// The B11.6a counters of the key path's order filter into Table M-6 (0078): `hp_stale`,
     /// `hp_resync`, `hp_release`; a stale packet is also a discard on its port, so `drop_1027`
@@ -156,6 +194,17 @@ impl Stats {
         self.drop_port[3] = self.drop_port[3].saturating_sub(self.hp_stale).saturating_add(stale);
         (self.hp_stale, self.hp_resync, self.hp_release) = (stale, resync, release);
         new_resyncs
+    }
+
+    /// Short C&C packets per port (B11.3; `Session::short_by_port`, in the order 1024-1027): each
+    /// is a discard on its port, so `drop_1025`, `drop_1026` and `drop_1027` hold them as well
+    /// (B11.1; 0078). As `set_hp_order`, a delta: the other discards of those ports stay.
+    /// `drop_1024`'s share is added where the board sets `drop_1024` from its own counts.
+    pub fn set_short_drops(&mut self, short: [u64; 4]) {
+        for i in 1..4 {
+            self.drop_port[i] = self.drop_port[i] - self.short_seen[i] + short[i];
+        }
+        self.short_seen = short;
     }
 
     /// The names and values of Table M-6, in its order (0074; 46 names, 0080).
@@ -424,6 +473,7 @@ impl<W: logring::Words> Server<W> {
                     hp_stale: 0,
                     hp_resync: 0,
                     hp_release: 0,
+                    short_seen: [0; 4],
                     gap_1027: 0,
                     gap_1029: 0,
                     duc_foreign: 0,
@@ -745,4 +795,39 @@ fn copy(p: &mut [u8], src: &[u8]) -> (Status, usize) {
     }
     p[..src.len()].copy_from_slice(src);
     (Status::Ok, src.len())
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+
+    #[test]
+    fn short_and_stale_packets_count_in_drop_port_beside_their_own_counters_b11_1() {
+        // L1 and L2 for Table M-6: short packets on 1025-1027 and stale ones on 1027 are discards
+        // of their port; the other discards of a port stay (deltas), and nothing counts twice.
+        let mut s = Stats::default();
+        s.drop_port[3] = 2; // other discards of 1027 already counted
+        s.set_hp_order(3, 0, 0);
+        s.set_short_drops([1, 4, 5, 6]);
+        assert_eq!(&s.drop_port[1..4], &[4, 5, 2 + 3 + 6]);
+        // Copied again every pass: only what is new adds.
+        s.set_hp_order(4, 0, 0);
+        s.set_short_drops([1, 4, 7, 6]);
+        s.set_short_drops([1, 4, 7, 6]);
+        assert_eq!(&s.drop_port[1..4], &[4, 7, 2 + 4 + 6]);
+        assert_eq!(s.short_seen, [1, 4, 7, 6]);
+    }
+
+    #[test]
+    fn the_reason_is_logged_at_most_once_per_second_per_port_and_reason_b11_1() {
+        let mut d = DropReasons::<2>::new();
+        assert_eq!(d.step(0, 0, 0), None, "nothing discarded");
+        assert_eq!(d.step(0, 3, 10), Some(3));
+        assert_eq!(d.step(0, 5, 500), None, "within the second: held");
+        assert_eq!(d.step(1, 1, 500), Some(1), "another reason has its own second");
+        assert_eq!(d.step(0, 5, 1009), None);
+        assert_eq!(d.step(0, 5, 1010), Some(2), "the held ones in the next line");
+        assert_eq!(d.step(0, 5, 5000), None, "nothing new: no line");
+        assert_eq!(d.step(0, 6, 5001), Some(1));
+    }
 }

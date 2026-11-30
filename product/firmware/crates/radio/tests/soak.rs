@@ -139,6 +139,13 @@ impl Radio {
         if self.session.discard_short(kind, p) {
             return;
         }
+        // As p2.rs: an owner's High Priority packet that the order filter discards (B11.6a)
+        // goes to the key path alone; it feeds no session watchdog and stops nothing (B5.6).
+        if kind == CnC::HighPriority && self.session.running() && self.session.owner() == Some(from) && !g7250_radio::session::hp_reaches_session(&self.key.order, p) {
+            let ctx = self.key_ctx();
+            self.key.on_high_priority(Requests::parse(p), now, &mut self.tx, &ctx, &mut self.rf);
+            return;
+        }
         let ev = self.session.on_cnc(from, kind, p, now, true);
         self.events(&ev);
         if self.session.owner() == Some(from) {
@@ -153,6 +160,13 @@ impl Radio {
                 _ => {}
             }
         }
+    }
+
+    /// The counters into GET_STATS as net.rs copies them each pass (B11.1, B11.6a; 0078).
+    fn copy_counters(&mut self) {
+        let o = &self.key.order;
+        self.server.stats.set_hp_order(o.stale, o.resync, o.release);
+        self.server.stats.set_short_drops(self.session.short_by_port);
     }
 
     fn registers(&mut self, from: Addr, pairs: &[(u16, u32)], now: u64) {
@@ -368,4 +382,51 @@ fn short_cnc_packets_from_the_owner_are_discarded_whole_before_the_key_path_b11_
     r.cnc(o, CnC::DucSpecific, &duc, 40);
     assert!(r.key.duc().eer);
     assert_eq!(r.session.short_discarded, before + 4);
+}
+
+#[test]
+fn short_and_stale_packets_together_feed_no_watchdog_and_each_is_counted_where_it_belongs() {
+    // L1 and L2 together, through the p2 order of this model's cnc: a short packet is discarded
+    // whole first (B11.3), never seen by the order filter; a stale full-length packet goes to the
+    // key path alone (B11.6a). Neither feeds the session watchdog (B5.6) nor stops anything, so
+    // with only those arriving the session ends 1 s after the last packet acted on. Each is a
+    // discard of 1027 (B11.1: drop_1027, copied as net.rs does) beside its own counter
+    // (short_discarded, hp_stale). Four stale ones at most: a fifth in a row resynchronises and is
+    // acted on (B11.6a), so a stale stop then would stop the session, rightly.
+    let o = HOSTS[0];
+    let mut r = Radio::new();
+    r.cnc(o, CnC::General, &general(true), 0);
+    for n in 1..=4u32 {
+        r.cnc(o, CnC::HighPriority, &hp(n, true, false, 0), n as u64 * 10);
+    }
+    assert!(r.key.order.numbered() && r.session.running());
+    r.copy_counters();
+    let (short0, stale0, drop0) = (r.session.short_discarded, r.key.order.stale, r.server.stats.drop_port[3]);
+    // After the last packet acted on (40 ms): at 190, 440, 690 and 940 ms a short packet with a
+    // newer number and a stale one numbered 2, run and stop alternating.
+    for (i, t) in [190u64, 440, 690, 940].into_iter().enumerate() {
+        let run = i % 2 == 0;
+        r.cnc(o, CnC::HighPriority, &hp(100 + t as u32, run, false, 0)[..10], t);
+        r.cnc(o, CnC::HighPriority, &hp(2, run, false, 0), t + 1);
+        r.copy_counters();
+        assert!(r.session.running(), "nothing stops it at {t}");
+        assert_eq!(r.session.tick(t + 2, true, true), None, "the watchdog runs on at {t}");
+    }
+    // The watchdog counts from 40 ms: the session ends at 1040 ms, not later.
+    assert_eq!(r.session.tick(1_039, true, true), None);
+    assert!(matches!(r.session.tick(1_040, true, true), Some(Event::Ended { reason: g7250_radio::session::EndReason::Watchdog, .. })));
+    // Counted where each belongs: four short ones (none reached the order filter, so the stale
+    // count is exactly the four number-2 copies), and drop_1027 holds both kinds.
+    assert_eq!(r.session.short_discarded - short0, 4);
+    assert_eq!(r.session.short_by_port, [0, 0, 0, 4]);
+    assert_eq!(r.key.order.stale - stale0, 4);
+    assert_eq!(r.server.stats.hp_stale - stale0, 4);
+    assert_eq!(r.server.stats.drop_port[3] - drop0, 8);
+    // Short packets on the other ports count on theirs.
+    r.cnc(o, CnC::General, &general(true)[..59], 1_100);
+    r.cnc(o, CnC::DdcSpecific, &[0u8; 100], 1_101);
+    r.cnc(o, CnC::DucSpecific, &[0u8; 59], 1_102);
+    r.copy_counters();
+    assert_eq!(r.session.short_by_port, [1, 1, 1, 4]);
+    assert_eq!(&r.server.stats.drop_port[1..4], &[1, 1, drop0 + 8]);
 }

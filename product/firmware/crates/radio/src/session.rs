@@ -20,6 +20,11 @@ pub enum CnC {
     HighPriority,
 }
 
+/// The receiving port of each C&C kind, in the order of `CnC` (B2.4a): General on 1024,
+/// DDC-specific on 1025, DUC-specific on 1026, High Priority on 1027. Also the index of the
+/// kind's `drop_<port>` in Table M-6 (`Stats::drop_port`).
+pub const CNC_PORTS: [u16; 4] = [1024, 1025, 1026, 1027];
+
 impl CnC {
     /// Minimum payload length (Table B11-1); shorter packets are discarded whole (B11.3).
     pub const fn min_len(self) -> usize {
@@ -185,6 +190,18 @@ impl SetupFirst {
     }
 }
 
+/// Whether a High Priority packet of the running session's owner goes on to the session layer
+/// ([`Session::on_cnc`]): not if the order filter of B11.6a discards it. A discarded packet has
+/// no effect (B11.1): it feeds no session watchdog, run and stop alike (B5.6), stops nothing,
+/// retunes nothing; it goes to the key path alone, which counts it and takes a release from it.
+/// A packet too short to hold its number is left to the length check of the session layer.
+pub fn hp_reaches_session(order: &g7250_safety::hp_order::HpOrder, p: &[u8]) -> bool {
+    match p {
+        [a, b, c, d, ..] => !order.discards(u32::from_be_bytes([*a, *b, *c, *d])),
+        _ => true,
+    }
+}
+
 /// High Priority bytes 9-12: the DDC0 phase word, MSB first (B6.8; [P2] High Priority packet).
 fn hp_word(p: &[u8]) -> u32 {
     u32::from_be_bytes([p[9], p[10], p[11], p[12]])
@@ -217,6 +234,9 @@ pub struct Session {
     pub ddc0_word: Option<u32>,
     /// Count of C&C packets discarded as short (B11.3).
     pub short_discarded: u64,
+    /// The same, per receiving port ([`CNC_PORTS`]): each is a discard on its port, so it counts
+    /// in that port's `drop_<port>` as well (B11.1; 0078).
+    pub short_by_port: [u64; 4],
 }
 
 impl Default for Session {
@@ -227,7 +247,7 @@ impl Default for Session {
 
 impl Session {
     pub const fn new() -> Self {
-        Session { owner: None, last_cnc_ms: 0, kept: [None; KEPT], last_owner: None, last_host: None, general: None, ddc: None, duc_setup: None, ended_destination: None, ptt: false, ddc0_word: None, short_discarded: 0 }
+        Session { owner: None, last_cnc_ms: 0, kept: [None; KEPT], last_owner: None, last_host: None, general: None, ddc: None, duc_setup: None, ended_destination: None, ptt: false, ddc0_word: None, short_discarded: 0, short_by_port: [0; 4] }
     }
 
     pub fn owner(&self) -> Option<Addr> {
@@ -289,6 +309,7 @@ impl Session {
         let short = p.len() < kind.min_len();
         if short {
             self.short_discarded += 1;
+            self.short_by_port[kind as usize] += 1;
         }
         short
     }
@@ -567,6 +588,8 @@ mod tests {
             assert!(!s.discard_short(kind, &std::vec![0u8; len + 8]), "{kind:?} longer");
         }
         assert_eq!(s.short_discarded, 16);
+        assert_eq!(s.short_by_port, [4; 4], "four short ones of each kind, each on its own port");
+        assert_eq!(CNC_PORTS[CnC::DucSpecific as usize], 1026);
     }
 
     #[test]
@@ -725,5 +748,45 @@ mod tests {
         assert!(!s.running());
         s.on_cnc(A, CnC::HighPriority, &hp(true), 0, true);
         assert_eq!(s.tick(10, true, false), Some(Event::Ended { owner: A, reason: EndReason::LinkDown }));
+    }
+
+    #[test]
+    fn a_stale_high_priority_packet_feeds_no_watchdog_stops_nothing_and_retunes_nothing_b5_6() {
+        // The board's routing (p2.rs): an owner's High Priority packet reaches the session layer
+        // only if the order filter would not discard it; the key path's filter sees every one.
+        use g7250_safety::hp_order::HpOrder;
+        let numbered = |run: bool, seq: u32, word: u32| {
+            let mut p = hp_tuned(run, word);
+            p[..4].copy_from_slice(&seq.to_be_bytes());
+            p
+        };
+        let route = |s: &mut Session, o: &mut HpOrder, p: &[u8], now: u64| {
+            let reaches = hp_reaches_session(o, p);
+            if reaches {
+                s.on_cnc(A, CnC::HighPriority, p, now, true);
+            }
+            o.on_packet(u32::from_be_bytes([p[0], p[1], p[2], p[3]]), now, false, false, None);
+            reaches
+        };
+        let mut s = Session::new();
+        let mut o = HpOrder::new();
+        for n in 1..=4u32 {
+            assert!(route(&mut s, &mut o, &numbered(true, n, 0x1000_0000), n as u64 * 10));
+        }
+        assert!(o.numbered() && s.running());
+        // From 40 ms on, only stale copies (run 1, a stop, again run 1), one every 300 ms: none
+        // reaches the session, so none feeds the watchdog, none stops it, none retunes DDC0.
+        for (i, run) in [true, false, true].into_iter().enumerate() {
+            let t = 340 + 300 * i as u64;
+            assert!(!route(&mut s, &mut o, &numbered(run, 3, 0x2000_0000), t), "stale");
+            assert!(s.running(), "a stale stop stops nothing");
+        }
+        assert_eq!(s.ddc0_word, Some(0x1000_0000), "a stale packet retunes nothing");
+        assert_eq!(o.stale, 3);
+        // The watchdog counts from the last packet acted on (40 ms): it ends the session at 1040.
+        assert_eq!(s.tick(1_039, true, true), None);
+        assert_eq!(s.tick(1_040, true, true), Some(Event::Ended { owner: A, reason: EndReason::Watchdog }));
+        // A packet too short for its number is left to the session layer's own length check.
+        assert!(hp_reaches_session(&o, &[0, 0]));
     }
 }
