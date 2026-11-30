@@ -1,0 +1,327 @@
+"""T-B3-25, T-B3-29, T-B3-32, T-B3-34: Set IP on port 1024 (B3.9; [P2] Set IP Address packet; 0008 point 6, 0039;
+B11.15). Emulator: power.cycle, net.endpoint (the endpoint follows the radio's address), dhcp.server, the hosts
+and broadcasts of the endpoint. Each test starts from a static address it sets with SET_CONFIG, and ends with DHCP
+mode stored and in force, as the address tests before it. GPL-3.0-or-later, (c) 2026 ON8ST."""
+from __future__ import annotations
+
+import ipaddress
+import re
+import time
+
+from .core import Ctx, test
+from .p2 import PORT_DISC, Host, need_discovery, reread_endpoint, wait_reachable
+
+NET = "192.168.73."  # dhcp.start's subnet (testlist-format, dhcp.server)
+BASE = dict(ip=NET + "60", mask="255.255.255.0", gw=NET + "1")
+MOVE_S = 10.0  # radio s after the reply within which the new address must be in force ("applied after the reply")
+REPLY_S = 1.0  # s: the discovery reply to a Set IP waited for
+QUIET_S = 2.0  # s: an ignored Set IP: the address watched for this long
+
+
+# ---------------- pure parts (unit-tested) ----------------
+def ip4(s: str) -> bytes:
+    return bytes(int(x) for x in s.split("."))
+
+
+def setip(mac: bytes, ip: str) -> bytes:
+    """[P2] Set IP Address packet: byte 4 = 0x03, bytes 5-10 the MAC, bytes 11-14 the new address."""
+    b = bytearray(60)
+    b[4] = 0x03
+    b[5:11] = mac
+    b[11:15] = ip4(ip)
+    return bytes(b)
+
+
+def after_setip(ip: str, mask: str, gw: str, new: str) -> tuple[str, str]:
+    """B3.9 (0039): (netmask, gateway) after a Set IP to `new` from `ip`/`mask` with gateway `gw`: the netmask kept
+    where `new` is a host address of the subnet in use, else 255.255.255.0; the gateway kept where it lies inside the
+    resulting subnet, else cleared (0.0.0.0)."""
+    net = ipaddress.ip_network(f"{ip}/{mask}", strict=False)
+    a = ipaddress.ip_address(new)
+    inside = a in net and a not in (net.network_address, net.broadcast_address)
+    m = mask if inside else "255.255.255.0"
+    res = ipaddress.ip_network(f"{new}/{m}", strict=False)
+    g = gw if gw != "0.0.0.0" and ipaddress.ip_address(gw) in res else "0.0.0.0"
+    return m, g
+
+
+def names_source(lines: list[str], src: str) -> bool:
+    """A log line names the source address (A1.7): the IP as a whole, optionally with :port."""
+    pat = re.compile(r"(?<![\d.])" + re.escape(src) + r"(?![\d]|\.\d)")
+    return any(pat.search(t) for t in lines)
+
+
+def dotted(b: bytes | None) -> str | None:
+    return ".".join(str(x) for x in b) if b is not None and len(b) == 4 else None
+
+
+# ---------------- the radio ----------------
+def current_ip(ctx) -> str:
+    return ctx.endpoint["radio"]["ip"]
+
+
+def c1(ctx, s: bytes) -> tuple:
+    """(mode, address, netmask, gateway) of GET_CONFIG, the last three dotted."""
+    from .t_store import get_config
+    from .t_update import updating
+    with updating(ctx, s, restart_at_end=False) as u:
+        c = get_config(u.c)
+    return c.get(1), dotted(c.get(2)), dotted(c.get(3)), dotted(c.get(4))
+
+
+def log_mark(ctx, s: bytes) -> int:
+    from .t_linklocal import last_seq
+    return last_seq(ctx, s)
+
+
+def log_since(ctx, s: bytes, n0: int) -> list[str]:
+    from .mgmt import read_log
+    from .t_update import updating
+    with updating(ctx, s, restart_at_end=False) as u:
+        return [t for _, _, t in read_log(u.c, n0 + 1)]
+
+
+def ignored_count(ctx) -> int | None:
+    from .mgmt import Mgmt, stats
+    with Mgmt(ctx.net) as c:
+        st = stats(c)
+    return None if st is None else st.get("setip_ignored")
+
+
+def mac_of(ctx) -> bytes:
+    with Host(ctx.net) as h:
+        return need_discovery(ctx, h)[5:11]
+
+
+def base(ctx, s: bytes, ip: str = BASE["ip"], mask: str = BASE["mask"], gw: str = BASE["gw"]) -> bool:
+    """The static configuration the cases start from, set by SET_CONFIG and in force."""
+    from .t_dhcpmode import set_config
+    st = set_config(ctx, s, (1, b"\x01"), (2, ip4(ip)), (3, ip4(mask)), (4, ip4(gw)))
+    if not ctx.eq(f"the static start {ip}/{mask} gateway {gw} set by SET_CONFIG: 0", st, 0):
+        return False
+    return arrived(ctx, f"the static start {ip}", ip)
+
+
+def arrived(ctx, label: str, ip: str, limit_s: float = MOVE_S) -> bool:
+    """The radio at `ip` (net.endpoint follows it) within limit_s of radio time, and answering there."""
+    from .core import RadioClock
+    clock, wall0 = RadioClock(ctx), time.monotonic()
+    r0 = clock.now()
+    while True:
+        reread_endpoint(ctx)
+        if current_ip(ctx) == ip or clock.now() - r0 >= limit_s or time.monotonic() - wall0 > 12 * limit_s + 60:
+            break
+        time.sleep(0.3)
+    if not ctx.eq(f"{label}: the radio at {ip} within {limit_s:g} s of radio time (net.endpoint)", current_ip(ctx), ip):
+        return False
+    wait_reachable(ctx, label, 40)
+    return True
+
+
+def send_setip(ctx, mac: bytes, ip: str, kind: str, idx: int = 0) -> tuple[list[bytes], str]:
+    """A Set IP from host `idx` to `kind` ("limited", "directed", "unicast"); (the replies from port 1024 within
+    REPLY_S, the source address the radio sees)."""
+    src = ctx.net.hosts[idx]["ip"]
+    with Host(ctx.net, idx) as h:
+        h.send(PORT_DISC, setip(mac, ip), kind)
+        return [d for _, d, _ in h.recv(REPLY_S, PORT_DISC)], src
+
+
+def accepted(ctx, s: bytes, label: str, mac: bytes, new: str, kind: str, idx: int = 0, want_c1=None) -> bool:
+    """A Set IP that must be accepted: answered with one Discovery reply (B3.9: "responds with a Discovery reply"),
+    the new address in force after it, stored (GET_CONFIG: static, the address; `want_c1` (netmask, gateway) where
+    given), and logged with its source address (A1.7)."""
+    n0 = log_mark(ctx, s)
+    replies, src = send_setip(ctx, mac, new, kind, idx)
+    ok = ctx.eq(f"{label}: one Discovery reply (datagrams from port 1024 in {REPLY_S:g} s)", len(replies), 1)
+    if replies:
+        d = replies[0]
+        ctx.check(f"{label}: the reply is a discovery reply (60 bytes, byte 4 0x02 or 0x03, the unit's MAC)",
+                  len(d) == 60 and d[4] in (2, 3) and d[5:11] == mac, f"{len(d)} bytes, byte 4 {d[4] if len(d) > 4 else None}")
+    if not arrived(ctx, label, new):
+        return False
+    mode, addr, mask, gw = c1(ctx, s)
+    ctx.eq(f"{label}: stored (GET_CONFIG: static mode, the address)", (mode, addr), (b"\x01", new))
+    if want_c1 is not None:
+        ctx.eq(f"{label}: netmask and gateway after it (GET_CONFIG; B3.9, 0039)", (mask, gw), want_c1)
+    lines = log_since(ctx, s, n0)
+    ctx.check(f"{label}: logged with its source address {src} (A1.7; 0008 L-2)", names_source(lines, src), f"{lines[-5:]}")
+    return ok
+
+
+def ignored(ctx, label: str, mac: bytes, new: str, kind: str, idx: int) -> None:
+    """A Set IP that must be ignored and counted (B3.9; setip_ignored, Table M-6): no reply, the address unchanged,
+    the counter up by one."""
+    held = current_ip(ctx)
+    n0 = ignored_count(ctx)
+    replies, src = send_setip(ctx, mac, new, kind, idx)
+    ctx.eq(f"{label}: no reply (datagrams from port 1024 in {REPLY_S:g} s)", len(replies), 0)
+    time.sleep(QUIET_S)
+    reread_endpoint(ctx)
+    ctx.eq(f"{label}: the address unchanged after {QUIET_S + REPLY_S:g} s (net.endpoint)", current_ip(ctx), held)
+    with Host(ctx.net) as h:
+        ctx.eq(f"{label}: still answers discovery at {held}", len(h.discover()), 1)
+    n1 = ignored_count(ctx)
+    if n0 is None or n1 is None:
+        ctx.check(f"{label}: counted in setip_ignored (GET_STATS)", False, f"GET_STATS setip_ignored {n0} before, {n1} after")
+    else:
+        ctx.eq(f"{label}: counted in setip_ignored (GET_STATS, Table M-6)", n1 - n0, 1)
+
+
+def begin(ctx, *fx) -> bytes:
+    """DHCP mode stored, no server, a power cycle: the start of the address tests (T-A1-101); the secret."""
+    for f in ("power.cycle", "net.endpoint") + fx:
+        ctx.need(f)
+    from .t_linklocal import dhcp_mode_stored
+    from .t_mgmt import secret_of
+    dhcp_mode_stored(ctx, "a power cycle with no DHCP server")
+    if "dhcp.server" in ctx.endpoint.get("fixtures", []):
+        ctx.fixture("dhcp.stop")
+    ctx.fixture("power.cycle")
+    wait_reachable(ctx, "a power cycle with no DHCP server", 40)
+    return secret_of(ctx)
+
+
+def end(ctx, s: bytes):
+    from .t_stored import dhcp_back
+    if "dhcp.server" in ctx.endpoint.get("fixtures", []):
+        ctx.fixture("dhcp.stop")
+    dhcp_back(ctx, s)
+
+
+def dhcp_case(ctx, s: bytes, label: str, mac: bytes):
+    """Set IP 0.0.0.0 selects DHCP: answered, DHCP mode stored, a DHCPDISCOVER follows and the lease is in force."""
+    from .t_mgmt import dhcp_messages
+    from .t_stored import wait_dhcp_seen
+    ctx.fixture("dhcp.start")
+    before = len(dhcp_messages(ctx))
+    replies, _ = send_setip(ctx, mac, "0.0.0.0", "limited")
+    ctx.eq(f"{label}: one Discovery reply (datagrams from port 1024 in {REPLY_S:g} s)", len(replies), 1)
+    kinds = wait_dhcp_seen(ctx, before)
+    ctx.check(f"{label}: a DHCP exchange starts (a DHCPDISCOVER in dhcp.log)", "DISCOVER" in kinds, f"{kinds}")
+    arrived(ctx, label, NET + "10", 20.0)  # dhcp.start's default offer
+    ctx.eq(f"{label}: DHCP mode stored (GET_CONFIG tag 1)", c1(ctx, s)[0], b"\x00")
+
+
+# ---------------- the tests ----------------
+@test("T-B3-25", own_boot=True)
+def t_b3_25(ctx: Ctx):
+    """B3.9: a Set IP with the unit's MAC to 255.255.255.255:1024 sets and stores the address, is answered with a
+    Discovery reply, works while a P2 session runs and while armed, is logged with its source; 0.0.0.0 selects DHCP."""
+    s = begin(ctx, "dhcp.server")
+    try:
+        if not base(ctx, s):
+            return
+        mac = mac_of(ctx)
+        accepted(ctx, s, "idle, to 255.255.255.255", mac, NET + "61", "limited")
+        with Host(ctx.net) as a:  # a P2 session runs (another host socket sends the Set IP)
+            a.start()
+            a.recv_alive(0.2)
+            accepted(ctx, s, "while a P2 session runs", mac, NET + "62", "limited")
+            a.stop()
+        armed_case(ctx, s, mac)
+        dhcp_case(ctx, s, "Set IP 0.0.0.0", mac)
+    finally:
+        end(ctx, s)
+
+
+def armed_case(ctx, s: bytes, mac: bytes):
+    from .t_cw import pending_reason
+    from .t_mgmt import arm_once, tx_bit4
+    with Host(ctx.net) as a:
+        if tx_bit4(a) != 1:
+            ctx.part(f"while armed: not run, TX cannot be armed here ({pending_reason(ctx)})")
+            ctx.no_pass = True
+            return
+        st = arm_once(ctx, a)
+        if not ctx.eq("while armed: armed first (TX_ARM_STATE 1)", None if st is None else st & 0xF, 1):
+            a.stop()
+            return
+        a.keepalive()
+        accepted(ctx, s, "while armed", mac, NET + "63", "limited")
+        a.stop()
+
+
+@test("T-B3-29", own_boot=True)
+def t_b3_29(ctx: Ctx):
+    """B3.9: a Set IP with the unit's MAC to the unit's unicast address or to the subnet's directed broadcast
+    address, from inside the subnet, is accepted with the same effects as one to 255.255.255.255."""
+    s = begin(ctx)
+    try:
+        if not base(ctx, s):
+            return
+        mac = mac_of(ctx)
+        accepted(ctx, s, "to the unit's unicast address", mac, NET + "64", "unicast")
+        accepted(ctx, s, "to the directed broadcast address", mac, NET + "65", "directed")
+    finally:
+        end(ctx, s)
+
+
+P_NET_3 = ("reported", "not-reported")  # params["P-NET-3"]: whether the controller reports the destination (Annex P)
+
+
+@test("T-B3-32", own_boot=True)
+def t_b3_32(ctx: Ctx):
+    """B3.9, B11.15 (0039): a Set IP with the unit's MAC to the unicast or directed broadcast address from outside the
+    radio's subnet is ignored and counted. To 255.255.255.255 from there: accepted where the controller reports the
+    destination; where it does not (P-NET-3) ignored and counted, except on a link-local address, where it is
+    accepted."""
+    outside = ctx.net.host_index(False)  # Skip fixture:net.hosts (outside subnet)
+    s = begin(ctx)
+    try:
+        if not base(ctx, s):
+            return
+        mac = mac_of(ctx)
+        ignored(ctx, "from outside, to the unicast address", mac, NET + "66", "unicast", outside)
+        ignored(ctx, "from outside, to the directed broadcast address", mac, NET + "66", "directed", outside)
+        p3 = ctx.params.get("P-NET-3")
+        if p3 not in P_NET_3:
+            ctx.part("from outside, to 255.255.255.255: not judged, pending P-NET-3 (whether the controller reports "
+                     f"the destination; params P-NET-3 = {' or '.join(P_NET_3)})")
+            ctx.no_pass = True
+            return
+        if p3 == "reported":
+            accepted(ctx, s, "from outside, to 255.255.255.255 (destination reported)", mac, NET + "67", "limited", outside)
+            return
+        ignored(ctx, "from outside, to 255.255.255.255 (destination not reported)", mac, NET + "67", "limited", outside)
+        link_local_case(ctx, s, mac, outside)
+    finally:
+        end(ctx, s)
+
+
+def link_local_case(ctx, s: bytes, mac: bytes, outside: int):
+    from .t_dhcpmode import set_config
+    from .t_linklocal import is_link_local
+    st = set_config(ctx, s, (1, b"\x00"))
+    if not ctx.eq("DHCP mode set (no server: link-local next): 0", st, 0):
+        return
+    ctx.fixture("power.cycle")
+    wait_reachable(ctx, "a power cycle with no DHCP server", 40)
+    reread_endpoint(ctx)
+    if not ctx.check("on a link-local address", is_link_local(current_ip(ctx)), current_ip(ctx)):
+        return
+    accepted(ctx, s, "from outside, to 255.255.255.255, on a link-local address", mac, NET + "68", "limited", outside)
+
+
+@test("T-B3-34", own_boot=True)
+def t_b3_34(ctx: Ctx):
+    """B3.9 (0039): after a Set IP to an address inside the current subnet the netmask is unchanged (and a gateway
+    inside it kept); to an address outside it the netmask becomes 255.255.255.0 and a gateway outside the new subnet
+    is cleared; 0.0.0.0 starts DHCP."""
+    s = begin(ctx, "dhcp.server")
+    try:
+        wide = dict(ip=NET + "60", mask="255.255.0.0", gw="192.168.1.1")
+        if not base(ctx, s, **wide):
+            return
+        mac = mac_of(ctx)
+        ctx.notes.append("netmask and gateway are not visible on the wire here: judged through GET_CONFIG only")
+        inside = "192.168.80.61"
+        want = after_setip(wide["ip"], wide["mask"], wide["gw"], inside)
+        if not accepted(ctx, s, f"to {inside}, inside {wide['ip']}/{wide['mask']}", mac, inside, "limited", want_c1=want):
+            return
+        out = "10.20.30.40"
+        want2 = after_setip(inside, want[0], want[1], out)
+        accepted(ctx, s, f"to {out}, outside {inside}/{want[0]}", mac, out, "limited", want_c1=want2)
+        dhcp_case(ctx, s, "Set IP 0.0.0.0", mac)
+    finally:
+        end(ctx, s)
