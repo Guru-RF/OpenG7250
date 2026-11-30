@@ -177,6 +177,9 @@ pub struct KeyPath {
     tx_hz: Option<u64>,
     /// The configured region (A1.6 C-6): whose transmit ranges apply.
     region: u8,
+    /// Bit *i*: `tx_band` entry *i* has a forward-power limit in force of 0 W and is closed, not
+    /// a transmit range in force (0084 (a)).
+    closed: u16,
     source: Option<Source>,
     keyed_at: u64,
     last_hp_ms: u64,
@@ -234,6 +237,7 @@ impl KeyPath {
             req: Requests::default(),
             tx_hz: None,
             region: 0,
+            closed: 0,
             source: None,
             keyed_at: 0,
             last_hp_ms: 0,
@@ -280,7 +284,16 @@ impl KeyPath {
 
     /// The RF-path state of a TX frequency in the configured region.
     pub fn state_of(&self, hz: u64) -> Option<usize> {
-        tx_state_in(self.region, hz)
+        // A band at 0 W is not a transmit range in force (0084 (a)): outside, as any frequency
+        // outside the ranges (no key, not latched, TX_STATE bit 3; a retune into it unkeys with
+        // LIMIT_TX_FREQ; ATU_TUNE NOT_KEYABLE).
+        tx_state_in(self.region, hz).filter(|&i| self.closed & (1 << i) == 0)
+    }
+
+    /// The bands closed at 0 W (0084 (a)), bit *i* for `tx_band` entry *i*; set with the region,
+    /// from the limits in force (built-in and C-3, which do not change while armed).
+    pub fn set_closed_bands(&mut self, mask: u16) {
+        self.closed = mask;
     }
 
     /// The configured region (A1.6 C-6). Management refuses a change while a session runs, and
@@ -726,14 +739,14 @@ impl KeyPath {
     pub fn session_end(&mut self) {
         let keep = (self.last_unkey, self.limit_id, self.cw_hang_clamped, self.cw_speed_clamped, self.cw_hang_last, self.cw_speed_last);
         let atu = (self.atu_state, self.atu_last_end, self.now_ms);
-        let limits = (self.tripped, self.trips, self.region);
+        let limits = (self.tripped, self.trips, self.region, self.closed);
         let mut order = self.order;
         order.session_start();
         let lim = self.limits;
         *self = KeyPath::new();
         // The sensor limits are the radio's: inhibits, caps' state and counts stay.
         self.limits = lim;
-        (self.tripped, self.trips, self.region) = limits;
+        (self.tripped, self.trips, self.region, self.closed) = limits;
         // Every session starts, and every takeover restarts, unnumbered; the counters stay.
         self.order = order;
         (self.last_unkey, self.limit_id, self.cw_hang_clamped, self.cw_speed_clamped, self.cw_hang_last, self.cw_speed_last) = keep;
@@ -1597,5 +1610,36 @@ mod tests {
         k.on_sample(s(50), false, &mut tx, &mut rf);
         k.on_sample(Sample { now_ms: 60, fwd_mw: Some(5_000), ..Default::default() }, true, &mut tx, &mut rf);
         assert_eq!(k.on_sample(Sample { now_ms: 75, fwd_mw: Some(50), ..Default::default() }, true, &mut tx, &mut rf).fault, None, "decayed below the threshold");
+    }
+
+    #[test]
+    fn a_band_at_0_w_is_outside_the_transmit_ranges_0084() {
+        // 0084 (a): with the 14 MHz band closed (C-3 limit 0 W), 14.1 MHz is not a transmit range
+        // in force: the caller's freq_in_range is false (no key, not latched, TX_STATE bit 3), and
+        // a retune into it while keyed unkeys with reason 4 and LIMIT_TX_FREQ; other bands are open.
+        let (mut tx, mut k, mut rf) = path();
+        let b14 = tx_state_in(0, 14_100_000).unwrap();
+        k.set_closed_bands(1 << b14);
+        assert_eq!(k.state_of(14_100_000), None, "closed");
+        assert_eq!(k.state_of(7_100_000), tx_state_in(0, 7_100_000), "open");
+        // Keyed on 7.1 MHz, then a packet with DUC0 at 14.1 MHz: unkey with LIMIT_TX_FREQ first.
+        k.on_high_priority(Requests { ptt: true, duc0: Some(word(7_100_000)), ..Default::default() }, 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        k.on_high_priority(Requests { ptt: true, duc0: Some(word(14_100_000)), ..Default::default() }, 10, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), None);
+        assert_eq!(k.tx_state() >> 16, (LIMIT_TX_FREQ_ID as u32) << 8 | UnkeyReason::Limit as u32);
+        // The caller's key context for a new edge there reads out of range (p2.rs key_ctx), so the
+        // edge does not key and sets bit 3; it is not latched.
+        let mut c = ctx();
+        c.freq_in_range = k.state_of(14_100_000).is_some();
+        k.on_high_priority(Requests { ptt: false, duc0: Some(word(14_100_000)), ..Default::default() }, 20, &mut tx, &c, &mut rf);
+        k.on_high_priority(Requests { ptt: true, duc0: Some(word(14_100_000)), ..Default::default() }, 40, &mut tx, &c, &mut rf);
+        assert_eq!((k.keyed(), k.tx_state() & 0b1000), (None, 0b1000));
+        // A session end keeps the closed bands (they come from the configuration, not the session).
+        k.session_end();
+        assert_eq!(k.state_of(14_100_000), None);
+        // Reopened.
+        k.set_closed_bands(0);
+        assert!(k.state_of(14_100_000).is_some());
     }
 }
