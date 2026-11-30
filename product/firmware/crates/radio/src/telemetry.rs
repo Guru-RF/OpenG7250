@@ -293,7 +293,12 @@ pub fn decode_p_sen_6(mut b: &[u8]) -> Result<PSen6, BadPSen6> {
         let l = match law {
             0 => {
                 let v = take(&mut b, 8)?;
-                SenLaw::Linear { offset: i32_of(&v[..4]), scale: i32_of(&v[4..]) }
+                // A scale of 0 is a constant reading, no law (fw review L5).
+                let scale = i32_of(&v[4..]);
+                if scale == 0 {
+                    return Err(BadPSen6);
+                }
+                SenLaw::Linear { offset: i32_of(&v[..4]), scale }
             }
             1 => {
                 let n = take(&mut b, 1)?[0] as usize;
@@ -867,9 +872,11 @@ mod tests {
         let mut twice = ok.clone();
         twice.extend_from_slice(&ok[ok.len() - 11..]);
         assert!(decode_p_sen_6(&twice).is_err(), "a sensor given twice");
-        assert!(decode_p_sen_6(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_err(), "kind 0 is no P-SEN-6 sensor");
-        assert!(decode_p_sen_6(&[2, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_err(), "temperature index 4");
+        assert!(decode_p_sen_6(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]).is_err(), "kind 0 is no P-SEN-6 sensor");
+        assert!(decode_p_sen_6(&[2, 4, 0, 0, 0, 0, 0, 0, 0, 0, 1]).is_err(), "temperature index 4");
         assert!(decode_p_sen_6(&[5, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0]).is_err(), "law 2");
+        assert!(decode_p_sen_6(&[5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_err(), "a linear law with scale 0");
+        assert!(decode_p_sen_6(&[5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]).is_ok());
         let mut falling = std::vec![2u8, 0, 1, 2];
         for raw in [2000u16, 500] {
             falling.extend_from_slice(&raw.to_be_bytes());
