@@ -153,6 +153,8 @@ pub struct Requests {
     pub duc0: Option<u32>,
     /// Bytes 0-3: the packet's number ([P2] sequence number; B11.6a); 0 when unnumbered.
     pub seq: u32,
+    /// Byte 345: the DUC0 drive level, 0-255 (B10.8; Table B7-2); `None` if not carried.
+    pub drive: Option<u8>,
 }
 
 impl Requests {
@@ -161,7 +163,8 @@ impl Requests {
         let cwx = b5 & 0x01 != 0;
         let duc0 = p.get(329..333).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
         let seq = p.get(0..4).map_or(0, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
-        Requests { ptt: b4 & 0x02 != 0, cwx, dot: cwx && b5 & 0x02 != 0, dash: cwx && b5 & 0x04 != 0, duc0, seq }
+        let drive = p.get(345).copied();
+        Requests { ptt: b4 & 0x02 != 0, cwx, dot: cwx && b5 & 0x02 != 0, dash: cwx && b5 & 0x04 != 0, duc0, seq, drive }
     }
     /// The CWX TX request: bit [0] and at least one paddle (B10.5a).
     pub fn cwx_request(&self) -> bool {
@@ -209,6 +212,10 @@ pub struct KeyPath {
     pub trips: u32,
     /// Stale High Priority packets (B11.6a): the order filter and its counters.
     pub order: crate::hp_order::HpOrder,
+    /// The host's drive level (High Priority byte 345; B10.8).
+    host_drive: u8,
+    /// The ATU profile's tune drive (A3.9b item 3; P-ATU-1 pending: 0).
+    pub tune_drive: u8,
     /// The sensor limits of Table A3-2 (limits.rs); radio state, kept over a session end.
     pub limits: crate::limits::Limits,
     /// Hang delays above 2000 ms and keyer speeds above 60 wpm clamped (Table B10-1, B10.5a
@@ -261,7 +268,22 @@ impl KeyPath {
             tripped: 0,
             trips: 0,
             order: crate::hp_order::HpOrder::new(),
+            host_drive: 0,
+            tune_drive: 0,
             limits: crate::limits::Limits::new(crate::limits::Thresholds::PENDING),
+        }
+    }
+
+    /// The drive the radio commands (0086 (a)): one drive path for every TX source. PTT with
+    /// DUC I&Q, CWX and KEY all transmit at the host's drive level (High Priority byte 345,
+    /// B10.8), through the mapping of P-PWR-1; `REDUCE` lowers that same path. The ATU tune cycle
+    /// alone uses the tune power (A3.9b item 3). 0 while unkeyed. Whether the board applies it by
+    /// DAC channel 1, by scaling the DUC samples, or both, is its choice within P-PWR-1.
+    pub fn drive_in_force(&self) -> u8 {
+        match self.source {
+            None => 0,
+            Some(Source::Atu) => self.tune_drive,
+            Some(Source::Ptt) | Some(Source::Cwx) | Some(Source::Key) => self.host_drive,
         }
     }
 
@@ -540,6 +562,9 @@ impl KeyPath {
             self.cwx_blocked = false;
         }
         self.req = r;
+        if let Some(d) = r.drive {
+            self.host_drive = d;
+        }
         // A frequency that comes with the edge is applied first (A3.9a item 3).
         if let Some(w) = r.duc0 {
             self.tx_frequency(w, tx, rf);
@@ -843,7 +868,7 @@ mod tests {
             if i % 7 == 0 {
                 k.on_duc_specific(&duc(if i % 2 == 0 { BREAK_IN | CW | IAMBIC } else { CW }, 20, 100));
             }
-            let r = Requests { ptt: i % 2 == 0, cwx: true, dot: i % 3 == 0, dash: i % 4 == 0, seq: 0, duc0: Some(word(14_100_000 + i as u64 * 1000)) };
+            let r = Requests { ptt: i % 2 == 0, cwx: true, dot: i % 3 == 0, dash: i % 4 == 0, seq: 0, drive: None, duc0: Some(word(14_100_000 + i as u64 * 1000)) };
             k.on_high_priority(r, i * 10, &mut tx, &ctx(), &mut rf);
             k.tick(i * 10 + 5, 500, 300_000, &mut tx, &mut rf);
         }
@@ -1371,7 +1396,7 @@ mod tests {
         let mut p = [0u8; 1444];
         p[4] = 0x03;
         p[5] = 0x06; // paddles without bit 0: ignored
-        assert_eq!(Requests::parse(&p), Requests { ptt: true, cwx: false, dot: false, dash: false, duc0: Some(0), seq: 0 });
+        assert_eq!(Requests::parse(&p), Requests { ptt: true, cwx: false, dot: false, dash: false, duc0: Some(0), seq: 0, drive: Some(0) });
         p[329..333].copy_from_slice(&word(7_100_000).to_be_bytes());
         assert_eq!(Requests::parse(&p).duc0.map(phase_to_hz), Some(7_100_000));
         assert_eq!(Requests::parse(&p[..300]).duc0, None);
@@ -1597,5 +1622,26 @@ mod tests {
         k.on_sample(s(50), false, &mut tx, &mut rf);
         k.on_sample(Sample { now_ms: 60, fwd_mw: Some(5_000), ..Default::default() }, true, &mut tx, &mut rf);
         assert_eq!(k.on_sample(Sample { now_ms: 75, fwd_mw: Some(50), ..Default::default() }, true, &mut tx, &mut rf).fault, None, "decayed below the threshold");
+    }
+
+    #[test]
+    fn one_drive_path_for_every_source_the_keyer_included_0086() {
+        // 0086 (a): CWX keyed by the radio's own keyer transmits at the host's drive level, as
+        // PTT does; drive 128 and 255 give those two drives (P-PWR-1 maps them to power).
+        for d in [128u8, 255] {
+            let (mut tx, mut k, mut rf) = path();
+            k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
+            k.on_high_priority(Requests { cwx: true, dot: true, drive: Some(d), ..Default::default() }, 0, &mut tx, &ctx(), &mut rf);
+            assert_eq!(k.keyed(), Some(Source::Cwx));
+            assert_eq!(k.drive_in_force(), d, "CWX at drive {d}");
+            // A new drive level during the transmission applies to the keyer too.
+            k.on_high_priority(Requests { cwx: true, dot: true, drive: Some(d / 2), ..Default::default() }, 10, &mut tx, &ctx(), &mut rf);
+            assert_eq!(k.drive_in_force(), d / 2);
+        }
+        let (mut tx, mut k, mut rf) = path();
+        k.on_high_priority(Requests { ptt: true, drive: Some(200), ..Default::default() }, 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!((k.keyed(), k.drive_in_force()), (Some(Source::Ptt), 200), "PTT the same path");
+        k.on_high_priority(Requests { ptt: false, drive: Some(200), ..Default::default() }, 20, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.drive_in_force(), 0, "unkeyed");
     }
 }
