@@ -272,7 +272,12 @@ impl Session {
             Some(_) => {
                 // Takeover by any C&C packet of another host (B5.7); the packet counts for the
                 // new session (A2.4 step 5).
+                // The RX-side settings stay until the new owner writes them (A2.4 step 4): the
+                // DDC0 rate and enable of the DDC-specific packet (the frequency, `ddc0_word`, is
+                // kept anyway).
+                let rx = self.ddc;
                 self.end(EndReason::Takeover, &mut ev);
+                self.ddc = rx;
                 self.start(from, kind, p, now, false, true, &mut ev);
             }
             None => {
@@ -298,7 +303,9 @@ impl Session {
         // Carried over from the same host's ended session (B5.4 item 1), except byte 38 bit [0]
         // and byte 58 bit [0]; then the kept set-up packets on top (B5.1a item 2).
         let mut general = None;
-        let mut ddc = None;
+        // A takeover keeps the old owner's DDC0 settings (A2.4 step 4); any other start begins
+        // without (B5.2), unless carried over below.
+        let mut ddc = if takeover { self.ddc } else { None };
         self.duc_setup = None;
         if restart {
             if let Some((_, g, d)) = self.last_owner {
@@ -542,6 +549,39 @@ mod tests {
         // The owner's IP on a new port is a takeover too (0007 Resolved 4).
         let e = s.on_cnc((B.0, 1), CnC::General, &general(true, 0), 20, true);
         assert_eq!(e.len(), 2);
+    }
+
+    #[test]
+    fn a_takeover_keeps_the_ddc0_settings_until_the_new_owner_writes_them() {
+        let mut ddc = std::vec![0u8; 1444];
+        ddc[7] = 1; // DDC0 enable
+        ddc[18..20].copy_from_slice(&192u16.to_be_bytes());
+        ddc[22] = 24;
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::DdcSpecific, &ddc, 0, true);
+        s.on_cnc(A, CnC::HighPriority, &hp(true), 1, true);
+        let a = s.ddc;
+        assert_eq!(a, Some(Ddc { enable: true, rate_ksps: 192, size: 24 }));
+        // B takes over with a High Priority packet alone: DDC0 goes on at A's rate (A2.4 step 4).
+        let e = s.on_cnc(B, CnC::HighPriority, &hp(true), 10, true);
+        assert!(matches!(e.as_slice(), [Event::Ended { reason: EndReason::Takeover, .. }, Event::Started { owner: B, takeover: true, .. }]));
+        assert_eq!(s.ddc, a);
+        assert_eq!(s.general, None, "the General packet is not an RX-side setting kept here");
+        // B's own DDC-specific packet replaces it.
+        let mut d2 = ddc.clone();
+        d2[18..20].copy_from_slice(&48u16.to_be_bytes());
+        s.on_cnc(B, CnC::DdcSpecific, &d2, 20, true);
+        assert_eq!(s.ddc.map(|d| d.rate_ksps), Some(48));
+        // A takeover by a DDC-specific packet uses that packet.
+        let mut d3 = ddc.clone();
+        d3[7] = 0;
+        s.on_cnc(A, CnC::DdcSpecific, &d3, 30, true);
+        assert_eq!(s.owner(), Some(A));
+        assert_eq!(s.ddc.map(|d| d.enable), Some(false));
+        // A start that is not a takeover begins without them (B5.2): stop, then another host.
+        s.on_cnc(A, CnC::HighPriority, &hp(false), 40, true);
+        s.on_cnc(B, CnC::HighPriority, &hp(true), 50, true);
+        assert_eq!(s.ddc, None);
     }
 
     #[test]

@@ -390,6 +390,9 @@ impl P2 {
         for e in ev {
             match *e {
                 Event::Ended { owner, reason } => {
+                    // DDC0 stops with the session (B5.4, B5.6, B5.8): the partial packet is
+                    // dropped here; the next tick turns the reader off and clears the ring.
+                    self.ddc0.step(None, true);
                     let r = match reason {
                         EndReason::Stop => DropReason::RunCleared,
                         EndReason::Watchdog => DropReason::Watchdog,
@@ -510,8 +513,10 @@ impl P2 {
     /// 50 ms, session watchdog, key path and keyed timeout, DUC), the record goes out in parts,
     /// or a takeover notice is still being repeated. Otherwise the tick has nothing to do and
     /// the net loop may sleep longer.
+    /// The DRDY reader still on also needs it: the tick stops it and clears the ring after a
+    /// session end, so no sample from before the end goes out in a later session.
     pub fn needs_tick(&self) -> bool {
-        self.session.running() || self.record_pending() || self.notice.is_some()
+        self.session.running() || self.record_pending() || self.notice.is_some() || crate::rx::on()
     }
 
     /// One part of the unasked record (RECORD_PART pairs from `at`, ascending register address);
