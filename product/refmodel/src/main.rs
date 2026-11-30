@@ -169,7 +169,11 @@ fn main() {
         ("model", J::obj(vec![("tx", J::Str(if cfg.calibrated { "unlocked" } else { "locked" }.into())),
                               ("f1_gate", J::Str(if cfg.f1_open { "open" } else { "closed" }.into())),
                               ("relays", J::Str(if cfg.relays_settle { "settle" } else { "redirect" }.into())),
-                              ("t_rf_off_ms", J::Num((if cfg.t_rf_off_ms == 0 { 30 } else { cfg.t_rf_off_ms }) as f64))])),
+                              ("t_rf_off_ms", J::Num((if cfg.t_rf_off_ms == 0 { 30 } else { cfg.t_rf_off_ms }) as f64)),
+                              // the proposed decisions this model follows (--proposed), for the bench of branch
+                              // tb/proposed: a test of a proposed row runs only where its switch is listed
+                              ("proposed", J::Arr([("0091a", cfg.proposed_0091a), ("0107a", cfg.proposed_0107a)]
+                                  .iter().filter(|x| x.1).map(|x| J::Str(x.0.into())).collect()))])),
     ]);
     if let Some(p) = &endpoint_file {
         std::fs::write(p, ep.dump() + "\n").expect("endpoint file");
