@@ -3536,6 +3536,13 @@ PARIS).
      (key-on) within 5 ms of the arrival of the High Priority packet that carries the edge,
      measured on the reference model and the emulator; when the edge needs an RF-path change,
      the bounded wait of A3.9a item 3 comes first.
+   - **First element of a transmission.** With break-in set, an element that starts from the
+     unkeyed state (not inside the hang delay) is the key of A3.1a: key-on starts the key
+     sequence of A3.9a item 4 (T/R relay, `t_settle`, SEND, the RF delay of byte 13), and the
+     keyer holds the element until RF is enabled at its end. The mark then has its full length,
+     and the transmission starts later by that sequence; the latency above runs to key-on.
+     Later elements in the hang delay need no sequence and keep the timing of this list. This is
+     the same as "the PTT key" with break-in clear (B10.5b item 2.1).
 5. **Strict character spacing** (byte 5 bit [6]). Set: when no paddle is held at the end of the
    1 *T* space after an element, the character has ended, and the next element MUST NOT start
    before 3 *T* of space have passed since the end of the last mark; at that point it starts
@@ -3546,7 +3553,8 @@ PARIS).
    whichever is larger, and the length of a whole character within ±2 ms or ±2 %. On the radio
    it is measured between the 50 % points of the RF envelope (the ramp of byte 17 is
    symmetric); on the reference model and the emulator between the key-on and key-off events of
-   the keyed state. Tests: T-B10-43 to T-B10-46.
+   the keyed state, the first mark of a transmission from RF enabled (item 4, "First element of
+   a transmission"). Tests: T-B10-43 to T-B10-46.
 
 Host note (0022 §61). The cap counts how long a paddle bit stays at 1, not how long one
 element lasts. A host that holds a paddle bit at 1 for an iambic string or a run of dots
