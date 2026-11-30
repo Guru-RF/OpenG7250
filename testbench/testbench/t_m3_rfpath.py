@@ -11,7 +11,7 @@ GPL-3.0-or-later, (c) 2026 ON8ST.
 from __future__ import annotations
 
 from .core import Ctx, Skip, radio_wait, test
-from .p2 import PORT_DUC, TX_ARM, Host, duc_specific
+from .p2 import PORT_DUC, PORT_HP, TX_ARM, Host, duc_specific
 from .t_atu import tx_state
 from .t_cw import BREAK_IN, CWX, DOT
 from .t_m3_atu import CLASS_CW, CLASS_SSB, Owner
@@ -722,14 +722,34 @@ def element(p, hold=0.03):
     p.o.set(cwx=0)
 
 
+def duc59(att: int, hang: int, cw: bool = True) -> bytes:
+    """A DUC-specific packet with byte 59 (the RX attenuator during TX, Table B10-1) = att."""
+    from .p2 import duc_specific
+    b = bytearray(duc_specific(cw=BREAK_IN, speed=20, weight=50, hang=hang) if cw else duc_specific())
+    b[59] = att
+    return bytes(b)
+
+
+def alex(p, word: int = 0x5A):
+    """A High Priority packet of the state in force with the Alex 0/1 words (bytes 1428-1435) and the step attenuator
+    ADC0 (byte 1443) changed: ignored fields (Table B7-2; spec ef61499), with no effect at all."""
+    from .p2 import high_priority
+    b = bytearray(high_priority(run=True, **p.o.hp))
+    b[1428:1436] = bytes([word]) * 8
+    b[1443] = word & 0x1F
+    p.h.send(PORT_HP, bytes(b))
+
+
 @test("T-A3-49", whole=True)
 def t_a3_49(ctx: Ctx):
-    """Break-in, hang delay 200 ms, in a 100 ms gap: a DUC0 change to another entry or a TX_MODE_CLASS change ends the
-    hang delay (reason 6, 10), RF gone, SEND released and the T/R return before the relay or class change; PA enable
-    cleared ends it with reason 7; a DDC0 change alone keeps it and is applied after it (A3.4d, A3.9a item 4)."""
+    """Break-in, hang delay 200 ms, in a 100 ms gap: a DUC0 change to another entry, a DUC-specific byte 59 change
+    (P-RF-4 simulated) or a TX_MODE_CLASS change ends the hang delay (reason 6, 6, 10), RF gone, SEND released and the
+    T/R return before the relay, attenuator or class change; PA enable cleared ends it with reason 7; a DDC0 change
+    alone keeps it and is applied after it; an Alex word change has no effect and keeps it (A3.4d, A3.9a item 4;
+    spec ef61499)."""
     from .p2 import PORT_DISC, TX_MODE_CLASS, general
 
-    def case(label, change, want_reason, relay_after=None):
+    def case(label, change, want_reason, relay_after=None, kind="relay"):
         with Host(ctx.net) as h:
             p = Path(ctx, h, ddc=F14, cls=CLASS_CW, cw_opts=BREAK_IN)
             try:
@@ -744,8 +764,11 @@ def t_a3_49(ctx: Ctx):
                 if want_reason is None:  # the hang delay goes on to its end
                     ctx.check(f"{label}: the hang delay goes on (no unkey in the next 50 ms)",
                               end is None or end - t0 >= 50_000, f"unkey {end}")
-                    ctx.check(f"{label}: applied after it", relay_after is None or p.at("relay", relay_after, t0) is not None
-                              and p.at("relay", relay_after, t0) >= (end or 0), f"{p.events()[-4:]}")
+                    ctx.check(f"{label}: applied after it", relay_after is None or p.at(kind, relay_after, t0) is not None
+                              and p.at(kind, relay_after, t0) >= (end or 0), f"{p.events()[-4:]}")
+                    if relay_after is None:
+                        ctx.eq(f"{label}: no RF-path event at all", [e for e in p.events() if e["t_us"] >= t0
+                                                                      and e["kind"] in ("relay", "rx_att")], [])
                     return
                 ctx.eq(f"{label}: ends the hang delay, unkey reason {want_reason}", None if got is None else got[:2],
                        (0, want_reason))
@@ -753,9 +776,9 @@ def t_a3_49(ctx: Ctx):
                 ctx.check(f"{label}: RF gone, SEND released, then T/R back", None not in (end, s0, tr0)
                           and end <= s0 <= tr0, f"unkey {end}, send 0 {s0}, tr 0 {tr0}")
                 if relay_after is not None:
-                    r = p.at("relay", relay_after, t0)
-                    ctx.check(f"{label}: the relay change only after the T/R return", r is None or tr0 is not None and r >= tr0,
-                              f"relay {r}, tr 0 {tr0}")
+                    r = p.at(kind, relay_after, t0)
+                    ctx.check(f"{label}: the {kind} change only after the T/R return", r is not None and tr0 is not None
+                              and r >= tr0, f"{kind} {r}, tr 0 {tr0}")
             finally:
                 p.stop()
                 h.stop()
@@ -763,21 +786,60 @@ def t_a3_49(ctx: Ctx):
     case("TX_MODE_CLASS change", lambda p: p.o.write([(TX_MODE_CLASS, CLASS_SSB)], 0.05), 10)
     case("PA enable cleared", lambda p: p.h.send(PORT_DISC, general(pa=False)), 7)
     case("DDC0 change alone", lambda p: p.o.set(ddc0_hz=F7), None, relay_after=S7)
-    ctx.part("an Alex word change in the gap: the Alex word is not modelled")
+    case("byte 59 (RX attenuator during TX) change", lambda p: p.h.send(PORT_DUC, duc59(9, 200)), 6, relay_after=9,
+         kind="rx_att")
+    case("Alex word and step attenuator change (ignored)", alex, None)
 
 
 @test("T-A3-55", whole=True)
 def t_a3_55(ctx: Ctx):
-    """Break-in, hang delay 500 ms: High Priority packets in a gap that repeat the fields in force do not end the hang
-    delay; a DUC0 outside the transmit ranges received in a gap ends it with reason 4, LIMIT_TX_FREQ (A3.4d)."""
+    """Break-in, hang delay 500 ms, DUC-specific byte 59 (P-RF-4 simulated): packets in a gap that repeat byte 59 in
+    force do not end the hang delay; a byte 59 change during an element is deferred, does not end it in the following
+    gap and is applied at its end; a change in a gap ends it with reason 6; an Alex word change in a gap has no
+    effect; a DUC0 outside the transmit ranges in a gap ends it with reason 4, LIMIT_TX_FREQ (A3.4d; spec ef61499)."""
     with Host(ctx.net) as h:
         p = Path(ctx, h, ddc=F14, cls=CLASS_CW, cw_opts=BREAK_IN)
         try:
-            h.send(PORT_DUC, duc_specific(cw=BREAK_IN, speed=20, weight=50, hang=500))
+            h.send(PORT_DUC, duc59(1, 500))
+            p.o.idle(0.05)
             element(p)
             t0 = mark(ctx)
-            p.o.idle(0.3)  # keepalives repeating the state in force, inside the gap
-            ctx.eq("packets that repeat the state in force: the hang delay goes on", p.at("key", 0, t0), None)
+            for _ in range(3):  # DUC-specific packets repeating byte 59 in force, and keepalives, inside the gap
+                h.send(PORT_DUC, duc59(1, 500))
+                p.o.idle(0.08)
+            ctx.eq("packets that repeat byte 59 in force: the hang delay goes on", p.at("key", 0, t0), None)
+            alex(p)
+            p.o.idle(0.08)
+            ctx.eq("an Alex word change in the gap: no effect, the hang delay goes on", p.at("key", 0, t0), None)
+            p.o.idle(0.6)  # the transmission ends
+            # a change during an element: deferred, kept through the next gap, applied at the end
+            t2 = mark(ctx)
+            p.o.set(cwx=CWX | DOT)
+            p.o.idle(0.06)
+            h.send(PORT_DUC, duc59(5, 500))
+            p.o.idle(0.01)
+            p.o.set(cwx=0)
+            p.o.idle(0.1)
+            h.send(PORT_DUC, duc59(5, 500))  # the same value again in the gap
+            p.o.idle(0.1)
+            ctx.eq("byte 59 changed during an element: no unkey in the following gap", p.at("key", 0, t2), None)
+            ctx.eq("and not applied while keyed", p.at("rx_att", 5, t2), None)
+            p.o.idle(0.6)
+            end, att = p.at("key", 0, t2), p.at("rx_att", 5, t2)
+            ctx.check("applied at the end of the transmission", None not in (end, att) and att >= end,
+                      f"unkey {end}, rx_att {att}")
+            # a change in a gap: ends the hang delay, reason 6
+            element(p)
+            p.o.idle(0.08)
+            t3 = mark(ctx)
+            h.send(PORT_DUC, duc59(7, 500))
+            p.o.idle(0.06)
+            got = unkey_reason(h)
+            ctx.eq("byte 59 changed in a gap: unkey reason 6", None if got is None else got[:2], (0, 6))
+            ctx.check("at once", (p.at("key", 0, t3) or 1 << 60) - t3 < 20_000, f"{p.at('key', 0, t3)}")
+            p.o.idle(0.1)
+            element(p)
+            p.o.idle(0.05)
             t1 = mark(ctx)
             p.o.set(duc0_hz=F_OUT)
             p.o.idle(0.05)
@@ -788,7 +850,6 @@ def t_a3_55(ctx: Ctx):
         finally:
             p.stop()
             h.stop()
-    ctx.part("the Alex word repeated, changed during an element (deferred) and changed in a gap: not modelled")
 
 
 @test("T-A3-34")
@@ -829,13 +890,37 @@ def t_a3_34(ctx: Ctx):
 
 @test("T-A3-10", whole=True)
 def t_a3_10(ctx: Ctx):
-    """While keyed, an Alex word or step-attenuator change in the High Priority packet is applied only after the
-    unkey; a register write that would switch an RF-path relay is rejected with KEYED; a controller ANT or ATU press
-    is ignored and logged (A3.9)."""
-    ctx.need("rf.log")
-    raise Skip("not modelled: the Alex word and the step attenuator in the High Priority packet; a register write that "
-               "switches an RF-path relay (the antenna is read-only until P-ANT-1, the ATU network not addressable); a "
-               "controller ANT or ATU press (ctrl.set)")
+    """While keyed, an Alex word or step-attenuator change has no effect; with P-RF-4 simulated, a DUC-specific byte 59
+    change applies only after the unkey; a register write that would switch an RF-path relay is rejected with KEYED;
+    a controller ANT or ATU press is ignored and logged (A3.9; spec ef61499)."""
+    with Host(ctx.net) as h:
+        p = Path(ctx, h, ddc=F14, duc=F14)
+        try:
+            h.send(PORT_DUC, duc59(1, 0, cw=False))
+            p.o.idle(0.05)
+            p.o.set(ptt=True)
+            p.o.idle(0.1)
+            t0 = mark(ctx)
+            alex(p)
+            h.send(PORT_DUC, duc59(6, 0, cw=False))
+            p.o.idle(0.1)
+            ctx.eq("keyed: the Alex word change has no effect and byte 59 is deferred (still keyed, no RF-path event)",
+                   ((tx_state(h) or 0) & 1, [e for e in p.events() if e["t_us"] >= t0
+                                             and e["kind"] in ("relay", "rx_att")]), (1, []))
+            t1 = mark(ctx)
+            p.o.set(ptt=False)
+            p.o.idle(0.1)
+            un, att = p.at("key", 0, t1), p.at("rx_att", 6, t1)
+            ctx.check("byte 59 applied only after the unkey and RF gone", None not in (un, att)
+                      and att >= un + t_rf_off_us(ctx) - TOL_US, f"unkey {un}, rx_att {att}")
+        finally:
+            p.o.set(ptt=False)
+            p.o.idle(0.06)
+            p.stop()
+            h.stop()
+    ctx.part("a register write that switches an RF-path relay: the antenna is read-only until P-ANT-1 and the ATU "
+             "network is not addressable, so no such register exists yet")
+    ctx.part("a controller ANT or ATU press (ctrl.set): not modelled")
 
 
 @test("T-A3-25", whole=True)
