@@ -1226,3 +1226,95 @@ fn every_reason_is_a_reason_line_0078() {
         assert!(g7250_safety::kept::is_reason_line(e.text()), "{r:?}: {}", String::from_utf8_lossy(e.text()));
     }
 }
+
+fn log_texts(w: &mut World, s: &mut Server, id: u32, now: u64) -> Vec<String> {
+    let log = w.call(s, HOST, &req(id, Command::ReadLog, &[0, 0, 0, 0]), now).unwrap().2;
+    mgmt::payload::log_entries(&log).map(|e| String::from_utf8(e.unwrap().text.to_vec()).unwrap()).collect()
+}
+
+#[test]
+fn clear_calibration_ends_the_set_and_its_p_rx_2_in_the_table_a1_3_order() {
+    // The way back from a P-RX-2 candidate or set (A1.12; 0060): CLEAR_CALIBRATION. Refused
+    // in the Table A1-3 order 58, 57, 50; then the effect and a log line with the source.
+    use g7250_radio::mgmt::Effect;
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    w.up.began = true;
+    w.p2 = true;
+    w.armed = true;
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::ClearCalibration, &[], 0).0, Status::UpdateInProgress);
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::SetCalibration, &[0, 0, 0, 1, 0], 100).0, Status::UpdateInProgress);
+    w.up.began = false;
+    assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::ClearCalibration, &[], 200).0, Status::P2SessionRuns);
+    w.p2 = false;
+    assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::ClearCalibration, &[], 300).0, Status::Armed);
+    assert!(s.take_effects().is_empty(), "nothing cleared while refused");
+    w.armed = false;
+    assert_eq!(authed(&mut w, &mut s, HOST, 50, Command::ClearCalibration, &[], 400).0, Status::Ok);
+    assert_eq!(s.take_effects().as_slice(), &[Effect::ClearCalibration]);
+    assert!(log_texts(&mut w, &mut s, 60, 500).iter().any(|t| t == "calibration cleared by 192.168.1.5:50000"));
+}
+
+#[test]
+fn switch_level_1_is_taken_and_2_is_not_supported_yet() {
+    // Level 1, the level in force: 0; level 2 only after G6 (0011): 56; any other value: 48.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SwitchLevel, &[1], 0).0, Status::Ok);
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::SwitchLevel, &[2], 100).0, Status::NotSupported);
+    assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::SwitchLevel, &[0], 200).0, Status::InvalidConfig);
+    assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::SwitchLevel, &[3], 300).0, Status::InvalidConfig);
+}
+
+#[test]
+fn a_static_address_must_be_a_host_with_its_gateway_in_the_subnet() {
+    // SET_CONFIG with address mode 1 (A1.6 C-1, C-4; B3.9): the address must be a host of its
+    // netmask, and a gateway other than 0.0.0.0 inside that subnet; otherwise 48 and nothing
+    // stored.
+    use g7250_proto::mgmt::payload::Config;
+    use g7250_radio::mgmt::Effect;
+    let enc = |c: &Config| {
+        let mut b = [0u8; 256];
+        let n = c.encode(&mut b).unwrap();
+        b[..n].to_vec()
+    };
+    let st = |a: [u8; 4], g: Option<[u8; 4]>| Config { address_mode: Some(1), address: Some(a), netmask: Some([255, 255, 255, 0]), gateway: g, ..Default::default() };
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let mut id = 10;
+    for (c, want) in [
+        (st([192, 168, 1, 0], None), Status::InvalidConfig),   // the network address
+        (st([192, 168, 1, 255], None), Status::InvalidConfig), // the broadcast address
+        (st([192, 168, 1, 20], Some([10, 0, 0, 1])), Status::InvalidConfig),
+        (st([192, 168, 1, 20], Some([192, 168, 2, 1])), Status::InvalidConfig),
+        (st([192, 168, 1, 20], Some([0, 0, 0, 0])), Status::Ok), // no gateway
+        (st([192, 168, 1, 21], None), Status::Ok),               // the gateway item left out
+        (st([192, 168, 1, 20], Some([192, 168, 1, 1])), Status::Ok),
+    ] {
+        let (got, _) = authed(&mut w, &mut s, HOST, id, Command::SetConfig, &enc(&c), id as u64 * 100);
+        assert_eq!(got, want, "{c:?}");
+        let fx = s.take_effects();
+        assert_eq!(fx.iter().any(|e| matches!(e, Effect::SetConfig(..))), want == Status::Ok, "{c:?}: {fx:?}");
+        id += 10;
+    }
+}
+
+#[test]
+fn a_datagram_on_7251_that_is_no_request_is_dropped_and_counted() {
+    // B11.1: discarded datagrams per receiving port; 7251 is drop_port[6] (drop_7251).
+    let mut s = Server::new();
+    let mut w = World::new();
+    let good = req(1, Command::Identify, &[]);
+    for (i, d) in [vec![0u8; 20], good[..3].to_vec(), good[..8].to_vec(), good[..11].to_vec()].into_iter().enumerate() {
+        let before = s.stats.drop_port[6];
+        assert!(w.call(&mut s, HOST, &d, 100 * i as u64).is_none(), "case {i}: no reply");
+        assert_eq!(s.stats.drop_port[6], before + 1, "case {i}");
+    }
+    // A whole request is not counted there.
+    let before = s.stats.drop_port[6];
+    assert!(w.call(&mut s, HOST, &good, 1000).is_some());
+    assert_eq!(s.stats.drop_port[6], before);
+}
