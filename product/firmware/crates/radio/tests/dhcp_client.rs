@@ -366,3 +366,33 @@ fn a_change_into_dhcp_mode_from_a_link_local_address_keeps_it_t_a1_100() {
     assert!(sends >= 3, "DHCP keeps trying ({sends})");
     assert_eq!(c.link_local(), held);
 }
+
+#[test]
+fn nak_to_the_request_starts_over_with_the_backoff_and_keeps_link_local() {
+    // RFC 2131 section 3.1 item 4: a DHCPNAK in REQUESTING restarts the configuration. No
+    // address was in use from this exchange, so nothing changes until the next DISCOVER.
+    let mut c = Client::new(MAC, 100, ll(), None, 0);
+    assert!(matches!(c.poll(4_000), Action::Send { msg: Msg::Discover, .. }));
+    let x = c.xid;
+    assert!(matches!(c.on_reply(&reply(dhcp::OFFER, x, [192, 168, 1, 77], 3600), 4_100), Action::Send { msg: Msg::Request { .. }, .. }));
+    assert_eq!(c.on_reply(&reply(dhcp::NAK, x, [0; 4], 0), 4_200), Action::None);
+    // The power-on exchange was attempt 1 (Client::new with no lease); the NAK counts it.
+    assert!(matches!(c.state, State::Init { attempt: 2, .. }), "{:?}", c.state);
+    assert_eq!(c.lease(), None);
+    assert!(!c.listening(), "the socket is given back");
+    // The next DISCOVER after the back-off of attempt 1 (8 s after the NAK), not before.
+    assert_eq!(c.poll(12_199), Action::None);
+    assert!(matches!(c.poll(12_200), Action::Send { msg: Msg::Discover, .. }));
+}
+
+#[test]
+fn an_ack_whose_address_is_no_host_address_is_ignored() {
+    // A1.11: only a valid host address is used; the exchange runs on to its deadline.
+    let mut c = Client::new(MAC, 100, ll(), None, 0);
+    c.poll(4_000);
+    let x = c.xid;
+    c.on_reply(&reply(dhcp::OFFER, x, [192, 168, 1, 255], 3600), 4_100);
+    assert_eq!(c.on_reply(&reply(dhcp::ACK, x, [192, 168, 1, 255], 3600), 4_200), Action::None, "broadcast address");
+    assert_eq!(c.lease(), None);
+    assert!(c.listening());
+}

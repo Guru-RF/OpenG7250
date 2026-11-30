@@ -1226,3 +1226,130 @@ fn every_reason_is_a_reason_line_0078() {
         assert!(g7250_safety::kept::is_reason_line(e.text()), "{r:?}: {}", String::from_utf8_lossy(e.text()));
     }
 }
+
+fn log_texts(w: &mut World, s: &mut Server, now: u64) -> Vec<String> {
+    let log = w.call(s, HOST, &req(9_000, Command::ReadLog, &[0, 0, 0, 0]), now).unwrap().2;
+    mgmt::payload::log_entries(&log).map(|e| String::from_utf8(e.unwrap().text.to_vec()).unwrap()).collect()
+}
+
+#[test]
+fn factory_reset_is_executed_once_logged_and_blocks_the_other_resets() {
+    // A1.9: one commanded reset at a time; a RESTART after it gets 1, the other resets 35.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    s.take_effects();
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::FactoryReset, &[], 1000).0, Status::Ok);
+    assert_eq!(s.take_effects().as_slice(), &[Effect::FactoryReset]);
+    assert!(log_texts(&mut w, &mut s, 1100).iter().any(|t| t == "FACTORY_RESET by 192.168.1.5:50000"));
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::Restart, &[], 1200).0, Status::InProgress);
+    assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::FactoryReset, &[], 1300).0, Status::Busy);
+    assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::Rollback, &[], 1400).0, Status::Busy);
+    assert!(s.take_effects().is_empty(), "nothing else executed");
+}
+
+#[test]
+fn switch_level_to_the_active_level_is_0_and_to_level_2_is_56() {
+    // A2.5a step 1: target already active, 0 and no change; level 2 before G6, 56.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    s.take_effects();
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SwitchLevel, &[1], 1000).0, Status::Ok);
+    assert!(s.take_effects().is_empty(), "no change");
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::SwitchLevel, &[2], 2000).0, Status::NotSupported);
+    assert!(s.take_effects().is_empty());
+}
+
+#[test]
+fn clear_calibration_refusals_in_order_then_cleared_and_logged() {
+    // A1.12 item 1 and Table A1-2: 58 during an update, 57 in a P2 session, 50 while armed.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    w.up.began = true;
+    w.p2 = true;
+    w.armed = true;
+    s.take_effects();
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::ClearCalibration, &[], 1000).0, Status::UpdateInProgress);
+    w.up.began = false;
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::ClearCalibration, &[], 2000).0, Status::P2SessionRuns);
+    w.p2 = false;
+    assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::ClearCalibration, &[], 3000).0, Status::Armed);
+    w.armed = false;
+    assert!(s.take_effects().is_empty(), "nothing cleared while refused");
+    assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::ClearCalibration, &[], 4000).0, Status::Ok);
+    assert_eq!(s.take_effects().as_slice(), &[Effect::ClearCalibration]);
+    assert!(log_texts(&mut w, &mut s, 4100).iter().any(|t| t == "calibration cleared by 192.168.1.5:50000"));
+    // SET_CALIBRATION has the same 58 first.
+    w.up.began = true;
+    assert_eq!(authed(&mut w, &mut s, HOST, 50, Command::SetCalibration, &[0, 0, 0, 1, 0], 5000).0, Status::UpdateInProgress);
+}
+
+#[test]
+fn set_config_refusals_of_the_whole_result_a1_6_c_4() {
+    use g7250_proto::mgmt::payload::Config;
+    let enc = |c: &Config| {
+        let mut b = [0u8; 256];
+        let n = c.encode(&mut b).unwrap();
+        b[..n].to_vec()
+    };
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    w.config = enc(&Config::factory());
+    let mut id = 10;
+    let mut now = 0;
+    let mut try_cfg = |w: &mut World, s: &mut Server, c: Config| {
+        id += 10;
+        now += 1000;
+        let st = authed(w, s, HOST, id, Command::SetConfig, &enc(&c), now).0;
+        s.take_effects();
+        st
+    };
+    // Maximum continuous TX time 0: invalid (48), not "tighter".
+    assert_eq!(try_cfg(&mut w, &mut s, Config { max_tx_time_ms: Some(0), ..Default::default() }), Status::InvalidConfig);
+    // A static address that is no host address of its netmask, and a gateway outside the subnet.
+    let st = |a, g| Config { address_mode: Some(1), address: Some(a), netmask: Some([255, 255, 255, 0]), gateway: Some(g), ..Default::default() };
+    assert_eq!(try_cfg(&mut w, &mut s, st([192, 168, 1, 255], [0; 4])), Status::InvalidConfig, "broadcast address");
+    assert_eq!(try_cfg(&mut w, &mut s, st([192, 168, 1, 0], [0; 4])), Status::InvalidConfig, "network address");
+    assert_eq!(try_cfg(&mut w, &mut s, st([192, 168, 1, 50], [192, 168, 2, 1])), Status::InvalidConfig, "gateway outside");
+    // Gateway 0.0.0.0 means none and is allowed.
+    assert_eq!(try_cfg(&mut w, &mut s, st([192, 168, 1, 50], [0; 4])), Status::Ok);
+    // C-7 allow-list: a prefix longer than 32 is invalid; a valid list is stored and answered.
+    let mut allow = [([0u8; 4], 0u8); g7250_proto::mgmt::payload::MAX_ALLOW];
+    allow[0] = ([10, 0, 0, 0], 33);
+    assert_eq!(try_cfg(&mut w, &mut s, Config { allow_count: Some(1), allow, ..Default::default() }), Status::InvalidConfig);
+    allow[0] = ([10, 0, 0, 0], 8);
+    id += 10;
+    now += 1000;
+    let (st_, p) = authed(&mut w, &mut s, HOST, id, Command::SetConfig, &enc(&Config { allow_count: Some(1), allow, ..Default::default() }), now);
+    assert_eq!(st_, Status::Ok);
+    let back = Config::decode(&p).unwrap();
+    assert_eq!((back.allow_count, back.allow[0]), (Some(1), ([10, 0, 0, 0], 8)));
+}
+
+#[test]
+fn a_region_change_in_a_p2_session_is_57_before_the_other_codes() {
+    use g7250_proto::mgmt::payload::Config;
+    let enc = |c: &Config| {
+        let mut b = [0u8; 256];
+        let n = c.encode(&mut b).unwrap();
+        b[..n].to_vec()
+    };
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    w.config = enc(&Config::factory());
+    w.p2 = true;
+    // Region 1 is also invalid (48), but the session's 57 comes first (A1.6 C-6).
+    let c = Config { region: Some(1), ..Default::default() };
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetConfig, &enc(&c), 1000).0, Status::P2SessionRuns);
+    // The region in force, written again, is no change: accepted in a session.
+    let c = Config { region: Some(0), ..Default::default() };
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::SetConfig, &enc(&c), 2000).0, Status::Ok);
+    // Outside the session region 1 is 48.
+    w.p2 = false;
+    let c = Config { region: Some(1), ..Default::default() };
+    assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::SetConfig, &enc(&c), 3000).0, Status::InvalidConfig);
+}
