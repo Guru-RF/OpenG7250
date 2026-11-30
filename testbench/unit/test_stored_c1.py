@@ -61,6 +61,10 @@ class Radio:
         ok = at_now or self.former_answers
         return ok, (dict(status=0) if ok else None)
 
+    def silent_at(self, ctx, net, name, radio_s=T.FORMER_S):
+        ok, _ = self.answers_at(net)
+        return ctx.check(name, not ok, "discovery and IDENTIFY answered" if ok else "nothing")
+
 
 def run(radio):
     ctx = Ctx(dict(radio=dict(ip=radio.ip), fixtures=radio.fixtures))
@@ -84,6 +88,7 @@ def run(radio):
     with contextlib.ExitStack() as st:
         for target, value in (
                 ("testbench.t_stored.wait_reachable", reachable), ("testbench.t_stored.answers_at", radio.answers_at),
+                ("testbench.t_stored.silent_at", radio.silent_at),
                 ("testbench.t_stored.time.sleep", lambda s: None),
                 ("testbench.t_dhcpmode.set_config", radio.set_config),
                 ("testbench.t_dhcpmode.address_mode", lambda c, s: radio.stored[1]),

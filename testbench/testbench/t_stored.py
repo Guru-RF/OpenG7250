@@ -12,7 +12,7 @@ from .p2 import Host, wait_reachable
 
 NET = "192.168.73."  # dhcp.start's subnet (testlist-format, dhcp.server); no server runs in this test
 STORED = dict(ip=NET + "60", mask="255.255.255.0", gw=NET + "1")  # not the factory C-1 (DHCP, A1.6 Table A1-4)
-FORMER_S = 2.0  # s: "nothing answers at the former address" waited for this long per request
+FORMER_S = 2.0  # radio s: "nothing answers at the former address" watched for this long
 DHCP_SEEN_S = 10.0  # radio s after reachable: a DHCP exchange of a DHCP-mode start shows within this
 
 
@@ -67,6 +67,17 @@ def answers_at(net, wait_s: float | None = None) -> tuple[bool, dict | None]:
     return disc, ident
 
 
+def silent_at(ctx, net, name: str, radio_s: float = FORMER_S) -> bool:
+    """Discovery and IDENTIFY sent to `net`'s radio address again and again for radio_s of radio time (scaled by the
+    emulated-to-wall ratio on an emulator): the check fails on any answer."""
+    from .core import judge_silent
+    with Host(net) as h, Mgmt(net) as c:
+        def probe():
+            return [w for w, ok in (("discovery", bool(h.discover(0.25))),
+                                    ("IDENTIFY", c.req("IDENTIFY", timeout=0.25) is not None)) if ok]
+        return judge_silent(ctx, name, radio_s, probe)
+
+
 def judge_start(ctx, label: str, s: bytes, before: int):
     """After one start with the static configuration stored: at the stored address (discovery and IDENTIFY, the
     chip's own address the source of each send), silent at the former one, GET_CONFIG the stored items, and no
@@ -88,9 +99,8 @@ def judge_start(ctx, label: str, s: bytes, before: int):
                  f"other than the stored address ({f.radio_ip if f else None})")
         ctx.no_pass = True
     else:
-        disc, r = answers_at(f, FORMER_S)
-        ctx.check(f"{label}: nothing answers at the former address {f.radio_ip} (discovery, IDENTIFY; {FORMER_S:g} s each)",
-                  not disc and r is None, f"discovery {'answered' if disc else 'silent'}, IDENTIFY {'answered' if r else 'silent'}")
+        silent_at(ctx, f, f"{label}: nothing answers at the former address {f.radio_ip} (discovery, IDENTIFY; "
+                          f"{FORMER_S:g} s of radio time)")
     with updating(ctx, s, restart_at_end=False) as u:
         got = items(get_config(u.c))
     ctx.eq(f"{label}: GET_CONFIG shows the stored C-1 items (mode, address, netmask, gateway)", got, want_items())

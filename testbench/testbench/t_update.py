@@ -15,7 +15,7 @@ import struct
 import time
 from contextlib import contextmanager
 
-from .core import Blocked, Ctx, PartSkip, RadioClock, Skip, test
+from .core import Blocked, Ctx, PartSkip, RadioClock, Skip, judge_silent, radio_wait, test
 from .mgmt import Mgmt
 from .p2 import (PORT_REG, STREAM_STATUS, TX_MODE_CLASS, Host, parse_regs, value, wait_reachable, write_status)
 from .update import HW_ID, SECTOR, Updater, header, image, layout, version_of
@@ -1342,9 +1342,11 @@ def t_a1_90(ctx: Ctx):
         corrupt(ctx, 1)
         corrupt(ctx, 2)
         ctx.fixture("power.cycle")
-        time.sleep(3)
+        radio_wait(ctx, 3.0)  # radio time: on a slow emulator the start is given as long as on the radio
         with Host(ctx.net) as h:
-            ctx.check("both slots changed: the radio does not answer (discovery, 5 s)", not h.discover(5.0), "a discovery answer")
+            # a discovery about every second, for 5 s of radio time (scaled by the emulated-to-wall ratio)
+            judge_silent(ctx, "both slots changed: the radio does not answer (discovery, 5 s of radio time)", 5.0,
+                         lambda: h.discover(0.25), every=0.75)
     finally:
         corrupt(ctx, 1, release=True)
         corrupt(ctx, 2, release=True)

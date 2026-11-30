@@ -295,6 +295,27 @@ def radio_poll(ctx, limit_s: float, probe, every: float = 0.5, clock: RadioClock
             time.sleep(every)
 
 
+def judge_silent(ctx, name: str, radio_s: float, probe, every: float = 0.0) -> bool:
+    """A negative check ("nothing answers") held for radio_s of radio time, not host time: on an emulator slower than
+    the host the window grows on the wall clock by the emulated-to-wall ratio (hw.observe), so it never covers less
+    of the radio's time than the claim. probe(): one short send and listen, truthy (what came) on an answer. An
+    answer fails the check; a window the wall cap ended early is a part not judged, and no pass."""
+    got, el, capped = radio_poll(ctx, radio_s, probe, every=every)
+    if got:
+        return ctx.check(name, False, f"{got!r} after {el:.2f} s of radio time"[:300])
+    if capped:
+        ctx.part(f"{name}: not judged: the bench's wall cap ended the window after {el:.2f} of {radio_s:g} s of radio "
+                 "time")
+        ctx.no_pass = True
+        return True
+    return ctx.check(name, True, f"nothing in {el:.2f} s of radio time")
+
+
+def radio_wait(ctx, radio_s: float, every: float = 0.25) -> float:
+    """Wait radio_s of radio time (wall time on the model); the radio s waited."""
+    return radio_poll(ctx, radio_s, lambda: None, every=every)[1]
+
+
 def fmt(v):
     if isinstance(v, int) and v > 255:
         return hex(v)
