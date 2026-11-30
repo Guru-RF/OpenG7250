@@ -108,4 +108,19 @@ def t_a3_16(ctx: Ctx):
         ctx.eq("unarmed: then a new 0->1 edge keys", keyed(h), (1, SRC_PTT))
         o.set(ptt=False)
         h.stop()
-    ctx.part("while inhibited: the inhibit comes from a limit (Table A3-2) and needs sensor.set")
+    if "sensor.set" in ctx.endpoint.get("fixtures", []):
+        from .t_m3_faults import NORMAL, sensors, wait_radio
+
+        def over(o):  # an over-voltage: UNKEY with inhibit, no fault (Table A3-2)
+            sensors(ctx, supply_mv=20_000)
+            o.idle(0.05)
+
+        def back(o):  # inside the range for 2 s of radio time lifts the inhibit (Table A3-2)
+            sensors(ctx, supply_mv=NORMAL["supply_mv"])
+            wait_radio(o, 2.3)
+        try:
+            blocked_then_edge(ctx, "inhibited (supply over-voltage)", over, back)
+        finally:
+            sensors(ctx, **NORMAL)
+    else:
+        ctx.part("while inhibited: the inhibit comes from a limit (Table A3-2) and needs sensor.set")

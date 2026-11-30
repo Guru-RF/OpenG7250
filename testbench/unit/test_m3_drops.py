@@ -54,7 +54,7 @@ class Parts(unittest.TestCase):
             ctx.check("something", True)
             r = core.run_one("T-X", ctx)
         self.assertEqual(r["status"], "skip")
-        for p in ("row 5 RESET", "row 8 LINK_DOWN", "row 11 MAINTENANCE", "rows 6 and 13 FAULT", "row 9"):
+        for p in ("row 5 RESET", "row 8 LINK_DOWN", "row 11 MAINTENANCE", "row 6 FAULT", "row 13 FAULT", "row 9"):
             self.assertTrue(any(x.startswith(p) for x in ctx.parts), p)
         self.assertEqual(calls, ["HOST_DISARM", "RUN_CLEARED", "WATCHDOG", "MAINTENANCE", "REDISCOVERY"])
 

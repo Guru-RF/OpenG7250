@@ -17,7 +17,7 @@ from .p2 import (PORT_REG, TX_ARM, TX_ARM_STATE, Host, need_token, parse_regs, v
 from .t_atu import read, tx_state
 from .t_m3_atu import CLASS_SSB, Owner
 
-DROP = {"HOST_DISARM": 1, "RUN_CLEARED": 2, "WATCHDOG": 3, "TAKEOVER": 4, "RESET": 5, "LINK_DOWN": 8,
+DROP = {"HOST_DISARM": 1, "RUN_CLEARED": 2, "WATCHDOG": 3, "TAKEOVER": 4, "RESET": 5, "FAULT": 6, "LINK_DOWN": 8,
         "MAINTENANCE": 11, "REDISCOVERY": 12}  # Table B8-3
 WATCHDOG_S = 1.0  # B5.6
 
@@ -131,6 +131,20 @@ def t_a3_01(ctx: Ctx):
     else:
         ctx.part("row 8 LINK_DOWN: no link.set here")
     in_session(ctx, "REDISCOVERY", lambda c, o: o.h.discover(0.2))
-    ctx.part("rows 6 and 13 FAULT: no way to enter the fault state here (the reference model models no fault)")
+    if "sensor.set" in fx and "power.cycle" in fx:
+        from .t_m3_faults import HOT_MC, NORMAL, sensors
+
+        def fault(c, o):  # a PA above T4 (Table A3-2: FAULT PA_OVERTEMP; A3.5 entry)
+            sensors(c, pa_temp_mc=HOT_MC)
+            o.idle(0.05)
+        try:
+            in_session(ctx, "FAULT", fault)
+        finally:  # the fault state ends with a reset (no 10 s hold-off for the next rows and tests)
+            sensors(ctx, **NORMAL)
+            ctx.fixture("power.cycle")
+            wait_reachable(ctx, "T-A3-01 after the FAULT row", 40)
+    else:
+        ctx.part("row 6 FAULT: no sensor.set or power.cycle here to enter and leave the fault state")
+    ctx.part("row 13 FAULT (a TX path found not blocked, A3.7): no way to cause it here")
     ctx.part("row 9 SESSION_CHANGED: an address change while armed and keyed; T-A1-30 and T-B3-25 judge it")
     ctx.notes.append("row 7 has no limit with the action DISARM in this version, row 10 needs level 2 (after G6)")
