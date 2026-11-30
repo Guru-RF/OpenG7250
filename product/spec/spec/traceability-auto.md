@@ -108,4 +108,5 @@
 | 0104 | 0104 — Store faults the bench can aim at: a store map and a compaction log line | 1 | 0 |  | proposed, not applied |
 | 0105 | 0105 — Keyed measurements before the calibration set is complete | 2 | 0 |  | proposed, not applied |
 | 0106 | 0106 — Encodings of the other Annex P values | 2 | 1 | network-interface: Annex P — Pending hardware parameters | proposed, not applied |
+| 0107 | 0107 — WARN hysteresis, inhibits at a reset, and what counts as a trip | 2 | 0 |  | proposed, not applied |
 

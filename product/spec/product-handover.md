@@ -142,7 +142,9 @@ on 2026-11-19, as recorded in `decisions/`.
 
 | 0106 | Encodings of the other Annex P values (Table P-4, proposed); P-RF-1, P-RF-4, P-RF-5, P-ANT-1, P-ATU-1 wait for the HIS; facts and build values need none | proposed (2026-11-30) |
 
-All numbers 0001–0106 are now in use; 0084–0106 are proposed, not accepted.
+| 0107 | `WARN` lifts below T1 minus the hysteresis; a reset clears no inhibit (judged again from the first reading); a trip counts when its action takes effect (`UNKEY` ends a transmission, `FAULT` at every entry) | proposed (2026-11-30) |
+
+All numbers 0001–0107 are now in use; 0084–0107 are proposed, not accepted.
 
 ## Open questions for ON8ST
 
