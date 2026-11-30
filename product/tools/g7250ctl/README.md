@@ -274,6 +274,31 @@ its own confirmation.
   - The columns `raw_pa_temp0..3` and `raw_pa_current` stay empty. B9.5 puts those raw words on
     the management channel, but no command reads them yet (question to spec, 2026-11-30).
   - The keyboard is read on its own thread, so the session keeps its keepalive while you type.
+- `measure rx <host> --secret-file F --params FILE --f0 HZ [--delta HZ] --backup FILE
+  [--result FILE] [--compare FILE] [--keep]` is the T-B6-28 confirmation of a candidate P-RX-2
+  (Annex P "P-RX-2 route", 0060). It never arms or keys. The candidate values come from the
+  logic capture on the radio, not from this tool.
+  1. The current calibration set is saved to `--backup`. The file must not exist, and it holds
+     the command to restore the set by hand.
+  2. The set is written with the candidate `P-RX-2` entry (Table P-1 encoding), every other
+     entry kept.
+  3. At every rate in the parameter file, the tool tunes DDC0 to F0 and checks that DDC0 runs.
+     It asks for the generator at F0 + DELTA, then F0 - DELTA, and captures I&Q. It finds the
+     tone with a Hann-windowed FFT and checks:
+     - the offset is within 10 Hz + 1 ppm;
+     - each image is at least 30 dB down;
+     - the level spread over the rates is within 1 dB;
+     - `TX_STATE` never shows keyed.
+  4. The saved set is restored, unless the run passed and `--keep` is given. The restore is
+     checked by the set id.
+  - `--result` writes one line per rate. `--compare` checks a run after a power cycle against
+    an earlier result (levels within 1 dB, offsets within 10 Hz).
+  - Parameter file: `flags`, `tuning_offset`, `other_word`, `word19`, and one line per rate:
+    `rate = KSPS index=N byte0=0xNN bytes9_18=<20 hex digits>`. The u32 words are written MSB
+    first, as elsewhere in Annex M; the rate index is written as given. Both are questions to
+    spec.
+  - On emu's instance (no test build) it stops at "DDC0 does not run: not offered by this
+    firmware" and restores the set with the same id.
 
 ## Capability record (B4)
 

@@ -9,13 +9,19 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use clap::Subcommand;
-use g7250ctl::measure::sen;
-use g7250ctl::p2::session::{Session, Setup};
-use g7250ctl::transport::{self, Policy};
-use g7250ctl::exit;
+use g7250ctl::measure::rx::{self, RateResult};
+use g7250ctl::measure::{sen, spectrum};
+use g7250ctl::p2::regs;
+use g7250ctl::p2::session::{Incoming, Session, Setup};
+use g7250ctl::measure::rx::{backup_text, hex};
+use g7250ctl::reads::{self, Calibration};
+use g7250ctl::secret::Secret;
+use g7250ctl::transport::{self, Client, Policy};
+use g7250ctl::{exit, writes};
 
 use crate::cli_p2::Target;
-use crate::Outcome;
+use crate::cli_write::SecretArg;
+use crate::{fail, Outcome};
 
 #[derive(Subcommand)]
 pub enum MeasureCmd {
@@ -39,10 +45,50 @@ pub enum MeasureCmd {
         #[arg(long, value_name = "FILE")]
         points: Option<PathBuf>,
     },
+    /// T-B6-28 confirmation of a candidate P-RX-2 (Annex P "P-RX-2 route"). The current
+    /// calibration set is saved to --backup first. The set is then written with the candidate
+    /// entry, every other entry kept. At every rate in the file the tool tunes DDC0 to F0, asks
+    /// for the generator at F0 + DELTA and then F0 - DELTA, and measures the offset, the image
+    /// and the level. Afterwards the saved set is restored, unless the run passed and --keep
+    /// is given. Never arms or keys. Needs a firmware that takes a candidate entry (the test
+    /// build) and the radio session set-up of HIS 90.
+    Rx {
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        secret: SecretArg,
+        /// The candidate parameter file (see README).
+        #[arg(long, value_name = "FILE")]
+        params: PathBuf,
+        /// DDC0 centre frequency F0 in Hz.
+        #[arg(long, value_name = "HZ")]
+        f0: u64,
+        /// Tone offset DELTA in Hz.
+        #[arg(long, default_value_t = 1000.0, value_name = "HZ")]
+        delta: f64,
+        /// Samples per capture (a power of two is used).
+        #[arg(long, default_value_t = 65536, value_name = "N")]
+        samples: usize,
+        /// Where to save the current calibration set; must not exist.
+        #[arg(long, value_name = "FILE")]
+        backup: PathBuf,
+        /// Write the per-rate results here (must not exist), for the repeat after a power cycle.
+        #[arg(long, value_name = "FILE")]
+        result: Option<PathBuf>,
+        /// Compare with the result file of an earlier run (the repeat after a power cycle).
+        #[arg(long, value_name = "FILE")]
+        compare: Option<PathBuf>,
+        /// Keep the candidate in the calibration set if this run passes.
+        #[arg(long)]
+        keep: bool,
+    },
 }
 
 pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
     match cmd {
+        MeasureCmd::Rx { target, secret, params, f0, delta, samples, backup, result, compare, keep } => {
+            rx_cmd(policy, target, secret, &RxArgs { params, f0: *f0, delta: *delta, samples: *samples, backup, result: result.as_deref(), compare: compare.as_deref(), keep: *keep })
+        }
         MeasureCmd::Sen { target, out, refs, window, points } => {
             if let Some(r) = refs.iter().find(|r| r.is_empty() || !r.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
                 return Err((exit::USAGE, format!("--ref {r:?}: letters, digits and _ only")));
@@ -86,4 +132,153 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
             Ok(exit::OK)
         }
     }
+}
+
+struct RxArgs<'a> {
+    params: &'a std::path::Path,
+    f0: u64,
+    delta: f64,
+    samples: usize,
+    backup: &'a std::path::Path,
+    result: Option<&'a std::path::Path>,
+    compare: Option<&'a std::path::Path>,
+    keep: bool,
+}
+
+fn restore(c: &mut Client, to: std::net::SocketAddr, secret: &Secret, old: &Calibration) -> Result<(), (u8, String)> {
+    if old.is_none() {
+        return writes::clear_calibration(c, to, secret).map_err(fail);
+    }
+    let (id, _) = writes::set_calibration(c, to, secret, old.date, &old.source, &old.entries).map_err(fail)?;
+    if id != old.id {
+        return Err((exit::NOT_CONFIRMED, format!("the restored set has id {}, the saved one {}", hex(&id), hex(&old.id))));
+    }
+    Ok(())
+}
+
+fn rx_cmd(policy: Policy, target: &Target, secret: &SecretArg, a: &RxArgs) -> Outcome {
+    let text = std::fs::read_to_string(a.params).map_err(|e| (exit::USAGE, format!("{}: {e}", a.params.display())))?;
+    let params = rx::parse_params(&text).map_err(|e| (exit::USAGE, format!("{}: {e}", a.params.display())))?;
+    let previous = a.compare.map(|p| std::fs::read_to_string(p).map_err(|e| (exit::USAGE, format!("{}: {e}", p.display())))).transpose()?;
+    let mut result_file = a.result.map(|p| OpenOptions::new().write(true).create_new(true).open(p).map_err(|e| (exit::USAGE, format!("{}: {e}", p.display())))).transpose()?;
+    let secret = secret.load()?;
+    let radio = target.radio()?;
+    let mgmt = radio.addr(7251);
+    let addr_text = mgmt.to_string();
+
+    // 1. Save the set, then write it with the candidate.
+    let mut c = Client::on_port(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+    c.policy = policy;
+    let old = reads::get_calibration(&mut c, mgmt).map_err(fail)?;
+    let mut f = OpenOptions::new().write(true).create_new(true).open(a.backup).map_err(|e| (exit::USAGE, format!("{}: {e}", a.backup.display())))?;
+    f.write_all(backup_text(&addr_text, &old).as_bytes()).and_then(|_| f.sync_all()).map_err(|e| (exit::ERROR, format!("{}: {e}", a.backup.display())))?;
+    eprintln!("calibration set saved to {}", a.backup.display());
+    let mut entries: Vec<(String, Vec<u8>)> = old.entries.iter().filter(|e| e.0 != rx::ENTRY_ID).cloned().collect();
+    entries.push((rx::ENTRY_ID.to_string(), rx::encode(&params)));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as u32).unwrap_or(0);
+    writes::set_calibration(&mut c, mgmt, &secret, now, "g7250ctl measure rx: T-B6-28 candidate", &entries).map_err(fail)?;
+    eprintln!("candidate {} written ({} bytes)", rx::ENTRY_ID, rx::encode(&params).len());
+    drop(c);
+
+    // 2. Measure; whatever happens, the set is restored below unless the run passed with --keep.
+    let measured = rx_measure(policy, radio, &params, a);
+    let verdict = match &measured {
+        Ok((results, keyed)) => Some(rx::evaluate(results, a.f0, a.delta, *keyed)),
+        Err(_) => None,
+    };
+    let keep = a.keep && verdict.as_ref().is_some_and(|v| v.pass);
+    let mut c = Client::on_port(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+    c.policy = policy;
+    let restored = if keep { Ok(()) } else { restore(&mut c, mgmt, &secret, &old) };
+
+    let (results, _) = measured.map_err(|e| {
+        let r = match &restored {
+            Ok(()) => "the saved calibration set is restored".to_string(),
+            Err(x) => format!("restoring the saved set failed ({}): restore it by hand, see {}", x.1, a.backup.display()),
+        };
+        (e.0, format!("{}; {r}", e.1))
+    })?;
+    let verdict = verdict.expect("measured");
+    for l in &verdict.lines {
+        println!("{l}");
+    }
+    if let Some(f) = result_file.as_mut() {
+        f.write_all(rx::result_text(&results).as_bytes()).map_err(|e| (exit::ERROR, e.to_string()))?;
+    }
+    let mut pass = verdict.pass;
+    if let Some(p) = previous {
+        match rx::compare(&p, &results) {
+            Ok(l) => l.iter().for_each(|x| println!("repeat: {x}")),
+            Err(l) => {
+                l.iter().for_each(|x| println!("repeat: {x}"));
+                pass = false;
+            }
+        }
+    }
+    match (&restored, keep) {
+        (_, true) => println!("candidate kept in the calibration set (PASS, --keep)"),
+        (Ok(()), false) => println!("saved calibration set restored"),
+        (Err(x), false) => return Err((x.0, format!("restoring the saved set failed ({}): restore it by hand, see {}", x.1, a.backup.display()))),
+    }
+    if pass { Ok(exit::OK) } else { Err((exit::STATUS, "T-B6-28 not met on this run".into())) }
+}
+
+/// The session part: per rate, tune, check DDC0 runs, and capture the tone above and below.
+fn rx_measure(policy: Policy, radio: g7250ctl::p2::session::Radio, params: &rx::Params, a: &RxArgs) -> Result<(Vec<RateResult>, bool), (u8, String)> {
+    let io = |e: std::io::Error| (exit::ERROR, e.to_string());
+    let sock = transport::bind(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+    let mut s = Session::new(sock, radio);
+    let first = params.rates[0].ksps;
+    s.start(Setup { hw_timer: true, ddc0_rate: Some(first), ddc0_hz: a.f0 }).map_err(io)?;
+    let (tx, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        for l in std::io::stdin().lock().lines() {
+            let Ok(l) = l else { break };
+            if tx.send(l).is_err() {
+                break;
+            }
+        }
+    });
+    let mut keyed = false;
+    let mut results = Vec::new();
+    for r in &params.rates {
+        s.set_ddc0_rate(Some(r.ksps)).map_err(io)?;
+        s.set_ddc0_hz(a.f0).map_err(io)?;
+        s.pump(std::time::Instant::now() + Duration::from_millis(300), &mut |_| {}).map_err(io)?;
+        let st = s.read_ro(&[regs::STREAM_STATUS], Duration::from_millis(600)).map_err(io)?;
+        let ddc = st.get(&regs::STREAM_STATUS).map(|v| *v as u8);
+        if ddc.is_none_or(|b| b & 0x80 == 0) {
+            let why = ddc.map(|b| regs::stream_reason(b & 0x7F)).unwrap_or("no STREAM_STATUS answer");
+            return Err((exit::STATUS, format!("DDC0 does not run at {} ksps: {why} (a firmware that takes the candidate is needed: the test build)", r.ksps)));
+        }
+        let mut tones = Vec::new();
+        for (sign, what) in [(1.0, "F0 + DELTA"), (-1.0, "F0 - DELTA")] {
+            let hz = a.f0 as f64 + sign * a.delta;
+            eprint!("{} ksps: set the generator to {what} = {hz:.0} Hz, then press Enter> ", r.ksps);
+            loop {
+                match lines.try_recv() {
+                    Ok(_) => break,
+                    Err(mpsc::TryRecvError::Empty) => s.pump(std::time::Instant::now() + Duration::from_millis(50), &mut |_| {}).map_err(io)?,
+                    Err(mpsc::TryRecvError::Disconnected) => return Err((exit::USAGE, "input ended before the run".into())),
+                }
+            }
+            let mut buf: Vec<(i32, i32)> = Vec::with_capacity(a.samples);
+            let end = std::time::Instant::now() + Duration::from_secs_f64(a.samples as f64 / (r.ksps as f64 * 1e3) + 3.0);
+            while buf.len() < a.samples && std::time::Instant::now() < end {
+                s.pump((std::time::Instant::now() + Duration::from_millis(100)).min(end), &mut |i| match i {
+                    Incoming::Ddc(d) => buf.extend(&d.samples),
+                    Incoming::Registers(p) => keyed |= p.iter().any(|(ad, v)| *ad == regs::TX_STATE && v & 1 != 0),
+                    _ => {}
+                })
+                .map_err(io)?;
+            }
+            let t = spectrum::strongest_tone(&buf, r.ksps as f64 * 1e3, 50.0)
+                .ok_or((exit::NO_REPLY, format!("{} ksps: {} samples received, too few to analyse", r.ksps, buf.len())))?;
+            eprintln!("  tone at {:+.1} Hz, {:.2} dBFS, image {:.1} dB down", t.offset_hz, t.level_dbfs, t.image_db);
+            tones.push(t);
+        }
+        results.push(RateResult { ksps: r.ksps, upper: tones[0], lower: tones[1] });
+    }
+    s.stop().map_err(io)?;
+    Ok((results, keyed))
 }
