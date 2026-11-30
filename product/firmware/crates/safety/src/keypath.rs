@@ -692,6 +692,26 @@ impl KeyPath {
         }
     }
 
+    /// A High Priority packet of the owner with the run bit clear (0108 (a)): it takes part in
+    /// B11.6a's numbering like any packet acted on, read with PTT and CWX at 0, and none of its
+    /// other fields is applied (DUC0, drive, the front end). Returns true if it is acted on: the
+    /// session stops (B5.4). In numbered mode a stale one is discarded with no effect (B11.1) and
+    /// the session runs on; as any discarded packet, its PTT or CWX at 0 still releases the
+    /// request the radio is keyed by (reason 1, arm kept).
+    pub fn stop_packet(&mut self, seq: u32, now: u64, tx: &mut TxCore, rf: &mut impl RfActuator) -> bool {
+        self.now_ms = now;
+        let keyed_by = match self.source {
+            Some(Source::Ptt) => Some(crate::hp_order::KeyedBy::Ptt),
+            Some(Source::Cwx) => Some(crate::hp_order::KeyedBy::Cwx),
+            _ => None,
+        };
+        let v = self.order.on_packet(seq, now, false, false, keyed_by);
+        if !v.act && v.release {
+            self.unkey(UnkeyReason::Released, tx, rf);
+        }
+        v.act
+    }
+
     /// General byte 58 bit [0] (B10.10): clearing it while keyed unkeys; setting it never keys.
     pub fn pa_enable(&mut self, enabled: bool, tx: &mut TxCore, rf: &mut impl RfActuator) -> bool {
         let before = self.tx_state();
@@ -1597,5 +1617,34 @@ mod tests {
         k.on_sample(s(50), false, &mut tx, &mut rf);
         k.on_sample(Sample { now_ms: 60, fwd_mw: Some(5_000), ..Default::default() }, true, &mut tx, &mut rf);
         assert_eq!(k.on_sample(Sample { now_ms: 75, fwd_mw: Some(50), ..Default::default() }, true, &mut tx, &mut rf).fault, None, "decayed below the threshold");
+    }
+
+    #[test]
+    fn a_stop_packet_is_numbered_and_applies_none_of_its_fields_0108() {
+        // Numbered mode on 14.1 MHz with drive 200; a stop packet newer than the last: acted on
+        // (the caller ends the session), and its DUC0 and drive are not applied.
+        let (mut tx, mut k, mut rf) = path();
+        for n in 1..=3 {
+            k.on_high_priority(Requests { seq: n, duc0: Some(word(14_100_000)), ..Default::default() }, n as u64, &mut tx, &ctx(), &mut rf);
+        }
+        assert!(k.order.numbered());
+        assert!(k.stop_packet(4, 10, &mut tx, &mut rf));
+        assert_eq!(k.tx_hz, Some(14_100_000), "the stop packet's DUC0 is not taken");
+        // A stale stop packet (number not newer) is discarded: the session runs on; counted.
+        let (mut tx, mut k, mut rf) = path();
+        for n in 1..=3 {
+            k.on_high_priority(nptt(n, false), n as u64, &mut tx, &ctx(), &mut rf);
+        }
+        k.on_high_priority(nptt(10, true), 100, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        assert!(!k.stop_packet(9, 110, &mut tx, &mut rf), "stale: no stop");
+        assert_eq!(k.order.stale, 1);
+        // Its PTT 0 still releases the key (B11.6a), arm kept.
+        assert_eq!((k.keyed(), k.tx_state() >> 16 & 0xFF), (None, UnkeyReason::Released as u32));
+        assert_ne!(tx.state(), crate::tx::ArmState::Disarmed);
+        // Unnumbered (numbers 0, as [P2] gives them): every stop packet is acted on.
+        let (mut tx, mut k, mut rf) = path();
+        k.on_high_priority(nptt(0, false), 0, &mut tx, &ctx(), &mut rf);
+        assert!(k.stop_packet(0, 5, &mut tx, &mut rf));
     }
 }

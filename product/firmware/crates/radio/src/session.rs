@@ -370,6 +370,28 @@ impl GapMeter {
     }
 }
 
+/// The owner's High Priority packet `p` (whole, B11.3) while its session runs, before the session
+/// layer (the board's routing, p2.rs; B11.6a, B5.6; proposed 0108 (a)). Returns true if it goes on
+/// to [`Session::on_cnc`] (and a run packet then to the key path with its fields, as always):
+/// - a stop (run bit 0) takes part in the numbering through `KeyPath::stop_packet`, with PTT and
+///   CWX read as 0 whatever its bits say, and none of its other fields applied; acted on, it goes
+///   on (the session layer ends the session); discarded, the session runs on, and its 0s still
+///   release the request the radio is keyed by;
+/// - a run packet that the order filter discards goes to the key path alone, which counts it and
+///   takes a release from it; it feeds no watchdog, retunes nothing.
+pub fn hp_before_session(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safety::tx::TxCore, ctx: &g7250_safety::tx::KeyContext, rf: &mut impl g7250_safety::keypath::Keyer, p: &[u8], now: u64) -> bool {
+    let [a, b, c, d, _, ..] = p else { return true };
+    let seq = u32::from_be_bytes([*a, *b, *c, *d]);
+    if p[4] & 0x01 == 0 {
+        return key.stop_packet(seq, now, tx, rf);
+    }
+    if key.order.discards(seq) {
+        key.on_high_priority(g7250_safety::keypath::Requests::parse(p), now, tx, ctx, rf);
+        return false;
+    }
+    true
+}
+
 /// High Priority bytes 9-12: the DDC0 phase word, MSB first (B6.8; [P2] High Priority packet).
 fn hp_word(p: &[u8]) -> u32 {
     u32::from_be_bytes([p[9], p[10], p[11], p[12]])
@@ -1095,5 +1117,90 @@ mod tests {
         assert_eq!(s.tick(1_040, true, true), Some(Event::Ended { owner: A, reason: EndReason::Watchdog }));
         // A packet too short for its number is left to the session layer's own length check.
         assert!(hp_reaches_session(&o, &[0, 0]));
+    }
+
+    #[test]
+    fn a_restart_by_the_same_host_uses_the_receive_state_before_the_stop_0108() {
+        // 0108's test: host A runs on 14.2 MHz, stops with a packet carrying DDC0 7.1 MHz; the
+        // stop's fields are not applied, so DDC0 stays on 14.2 MHz through the stop, and a
+        // restart that carries A's state keeps it (a host wanting another state sends it with,
+        // or before, the restarting packet: B5.1a).
+        let w = |hz: u64| ((hz << 32) / 122_880_000) as u32;
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::DdcSpecific, &[0u8; 1444], 0, true);
+        s.on_cnc(A, CnC::HighPriority, &hp_tuned(true, w(14_200_000)), 10, true);
+        assert_eq!(s.ddc0_word, Some(w(14_200_000)));
+        s.on_cnc(A, CnC::HighPriority, &hp_tuned(false, w(7_100_000)), 20, true);
+        assert!(!s.running());
+        assert_eq!(s.ddc0_word, Some(w(14_200_000)), "the stop packet does not retune");
+        let e = s.on_cnc(A, CnC::HighPriority, &hp_tuned(true, w(14_200_000)), 30, true);
+        assert!(matches!(e.as_slice(), [Event::Started { restart: true, .. }]));
+        assert_eq!(s.ddc0_word, Some(w(14_200_000)));
+        assert!(s.ddc.is_some(), "the DDC-specific settings carried over");
+    }
+
+    #[test]
+    fn the_board_routing_of_stops_and_stale_packets_0108_and_b5_6() {
+        // fw review L3: the routing p2.rs uses (hp_before_session), with a key path that keys.
+        use g7250_safety::keypath::{KeyPath, Keyer, Requests, UnkeyReason};
+        use g7250_safety::tx::{ARM_MAGIC, ArmContext, KeyContext, KeyPermit, Measured, RfActuator, Source, TxCore};
+        struct Rf;
+        impl RfActuator for Rf {
+            fn unkey(&mut self) {}
+        }
+        impl Keyer for Rf {
+            fn key(&mut self, _p: &KeyPermit<'_>) -> bool {
+                true
+            }
+            fn cw_element(&mut self, _on: bool) {}
+            fn atu_step(&mut self, _now: u64) -> Option<bool> {
+                None
+            }
+        }
+        let m = Measured { bias_words: Some([0; 3]), drive_map: Some(()), power_detector: Some(()), swr_limits: Some(()), temperature: Some(()), supply: Some(()), rf_off: Some(()), tr_timing: Some(()), underrun_ms: Some(50), reset_ram_kept: Some(()), atu: None };
+        let mut tx = TxCore::new(1, &m);
+        let v = tx.token() ^ ARM_MAGIC;
+        tx.write_tx_arm(v, &ArmContext { run: true, watchdog_ok: true, level1_active: true, mode_class_declared: true, ..Default::default() }, &mut Rf);
+        let ctx = KeyContext { freq_in_range: true, rf_path_ready: true, pa_enabled: true, mode_class_declared: true, ..Default::default() };
+        let mut k = KeyPath::new();
+        k.pa_enable(true, &mut tx, &mut Rf);
+        let w = |hz: u64| ((hz << 32) / 122_880_000) as u32;
+        // A High Priority packet: number, run, PTT, DUC0.
+        let pkt = |seq: u32, run: bool, ptt: bool, hz: u64| {
+            let mut p = std::vec![0u8; 1444];
+            p[..4].copy_from_slice(&seq.to_be_bytes());
+            p[4] = run as u8 | (ptt as u8) << 1;
+            p[329..333].copy_from_slice(&w(hz).to_be_bytes());
+            p
+        };
+        // As p2.rs: a packet that goes on reaches the key path with its fields.
+        let mut send = |k: &mut KeyPath, tx: &mut TxCore, p: &[u8], now: u64| {
+            let on = hp_before_session(k, tx, &ctx, &mut Rf, p, now);
+            if on && p[4] & 1 == 1 {
+                k.on_high_priority(Requests::parse(p), now, tx, &ctx, &mut Rf);
+            }
+            on
+        };
+        for n in 1..=3 {
+            assert!(send(&mut k, &mut tx, &pkt(n, true, false, 14_100_000), n as u64 * 10));
+        }
+        assert!(k.order.numbered());
+        assert!(send(&mut k, &mut tx, &pkt(10, true, true, 14_100_000), 100));
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        // A stale run packet: the key path alone, counted; still keyed (its PTT is 1).
+        assert!(!send(&mut k, &mut tx, &pkt(9, true, true, 21_200_000), 110));
+        assert_eq!((k.keyed(), k.order.stale), (Some(Source::Ptt), 1));
+        // A stale stop whose PTT bit says 1: read as 0 (0108 (a); spec on 7a7a501), so it
+        // releases the key (reason 1); the session runs on (it does not go on).
+        assert!(!send(&mut k, &mut tx, &pkt(9, false, true, 14_100_000), 120));
+        assert_eq!((k.keyed(), k.tx_state() >> 16 & 0xFF), (None, UnkeyReason::Released as u32));
+        assert_eq!(k.order.stale, 2);
+        // Keyed again; a newer stop that carries DUC0 in another range: it goes on (the session
+        // layer ends the session), and its DUC0 is not applied: no retune unkey (reason 6).
+        assert!(send(&mut k, &mut tx, &pkt(11, true, false, 14_100_000), 130));
+        assert!(send(&mut k, &mut tx, &pkt(12, true, true, 14_100_000), 150));
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        assert!(send(&mut k, &mut tx, &pkt(13, false, true, 21_200_000), 160));
+        assert_eq!(k.keyed(), Some(Source::Ptt), "no retune from the stop's DUC0");
     }
 }
