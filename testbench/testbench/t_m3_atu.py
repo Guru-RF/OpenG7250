@@ -46,7 +46,7 @@ class Owner:
         h.write([(TX_MODE_CLASS, mode_class)])
         if not arm:
             return
-        tok = need_token(ctx, h, pairs)
+        tok = self.tok = need_token(ctx, h, pairs)
         st = value(h.write([(TX_ARM, tok ^ ARM_MAGIC)]), TX_ARM_STATE)
         if not ctx.check("armed (TX_ARM_STATE [3:0] = 1)", st is not None and st & 0xF == 1, f"TX_ARM_STATE {st}"):
             raise Skip("arm not accepted")

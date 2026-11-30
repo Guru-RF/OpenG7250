@@ -1,0 +1,136 @@
+"""T-A3-01: each arm drop event of Table A3-1 while armed and keyed unkeys, disarms, issues a new token and reports
+its reason in TX_ARM_STATE [23:16] (Table B8-3). One case per row, each with a fresh armed owner keyed by PTT.
+
+Rows run here: 1 HOST_DISARM, 2 RUN_CLEARED, 3 WATCHDOG, 4 TAKEOVER, 5 RESET (power.cycle), 8 LINK_DOWN (link.set),
+11 MAINTENANCE (a C-3 change), 12 REDISCOVERY. Not run (parts): 6 and 13 FAULT (no fault entry on the reference
+model), 9 SESSION_CHANGED (an address change; judged by T-A1-30 and T-B3-25 with it). Not applicable in v1.0: 7 (no
+limit of Table A3-2 has the action DISARM) and 10 (a level change needs level 2, after G6).
+
+GPL-3.0-or-later, (c) 2026 ON8ST.
+"""
+from __future__ import annotations
+
+import struct
+
+from .core import Ctx, radio_wait, test
+from .p2 import (PORT_REG, TX_ARM, TX_ARM_STATE, Host, need_token, parse_regs, value, wait_reachable)
+from .t_atu import read, tx_state
+from .t_m3_atu import CLASS_SSB, Owner
+
+DROP = {"HOST_DISARM": 1, "RUN_CLEARED": 2, "WATCHDOG": 3, "TAKEOVER": 4, "RESET": 5, "LINK_DOWN": 8,
+        "MAINTENANCE": 11, "REDISCOVERY": 12}  # Table B8-3
+WATCHDOG_S = 1.0  # B5.6
+
+
+def keyed_owner(ctx, h: Host) -> Owner | None:
+    o = Owner(ctx, h)
+    o.setup(CLASS_SSB)
+    o.set(ptt=True)
+    o.idle(0.1)
+    ts = tx_state(h)
+    return o if ctx.check("keyed by PTT before the event", ts is not None and ts & 1, f"TX_STATE {ts}") else None
+
+
+def judged(ctx, row: str, reader: Host, tok0: int, pairs=None):
+    """After the event, read by `reader` (a host with a running session): unkeyed, disarmed with the row's reason,
+    and a token other than the one before."""
+    st = value(pairs or [], TX_ARM_STATE) or read(reader, TX_ARM_STATE)
+    ctx.eq(f"{row}: disarmed, drop reason {DROP[row]} (TX_ARM_STATE [3:0], [23:16])",
+           None if st is None else (st & 0xF, (st >> 16) & 0xFF), (0, DROP[row]))
+    ts = tx_state(reader)
+    ctx.eq(f"{row}: unkeyed (TX_STATE bit 0)", None if ts is None else ts & 1, 0)
+    tok = need_token(ctx, reader, pairs)
+    ctx.check(f"{row}: a new token", tok != tok0, f"before {tok0:#010x}, after {tok:#010x}")
+
+
+def new_session(h: Host) -> list:
+    """Start a session of h; the register pairs pushed at its start (the token, TX_ARM_STATE)."""
+    h.start()
+    pairs = []
+    for _ in range(3):
+        h.keepalive()
+        pairs += sum((parse_regs(d) for _, d, _ in h.recv(0.1, PORT_REG)), [])
+    return pairs
+
+
+def in_session(ctx, row: str, event):
+    """A row whose event leaves the owner's session running: read on the owner's own host. An event that answers
+    False did not happen (a part noted by it): nothing is judged."""
+    with Host(ctx.net) as h:
+        o = keyed_owner(ctx, h)
+        if o and event(ctx, o) is not False:
+            judged(ctx, row, h, o.tok)
+        h.stop()
+
+
+def session_ends(ctx, row: str, event, after=None):
+    """A row whose event ends the session: read by a new session of another host."""
+    with Host(ctx.net) as h:
+        o = keyed_owner(ctx, h)
+        if not o:
+            return
+        event(ctx, o)
+        if after:
+            after(ctx)
+        with Host(ctx.net) as r:
+            pairs = new_session(r)
+            judged(ctx, row, r, o.tok, pairs)
+            r.stop()
+
+
+def c3_change(ctx, o: Owner):
+    """A C-3 change over the management channel (A1.6; event 11): the maximum TX time 1 s tighter, then back."""
+    from .mgmt import config_tlv, req_retransmit, tlv
+    from .t_update import updating
+    s = ctx.__dict__.get("_m3_secret")
+    if s is None:
+        ctx.part(f"row 11 MAINTENANCE: no C-3 change without the management secret ({ctx.__dict__.get('_m3_why')})")
+        return False
+    with updating(ctx, s, restart_at_end=False) as u:
+        conf = tlv((req_retransmit(u.c, "GET_CONFIG") or {"payload": b""})["payload"])
+        ms = struct.unpack(">I", ctx.got(conf.get(7), "GET_CONFIG tag 7 (C-3 maximum TX time)"))[0]
+        r = u.req("SET_CONFIG", config_tlv((7, struct.pack(">I", ms - 1000))))
+        ctx.eq("MAINTENANCE: the C-3 change answered 0", r["status"] if r else None, 0)
+        o.h.keepalive(**o.hp)
+        r = u.req("SET_CONFIG", config_tlv((7, struct.pack(">I", ms))))
+        ctx.eq("MAINTENANCE: the C-3 limit put back toward its built-in value: 0", r["status"] if r else None, 0)
+    return True
+
+
+@test("T-A3-01", whole=True)
+def t_a3_01(ctx: Ctx):
+    fx = ctx.endpoint.get("fixtures", [])
+    from .core import Skip
+    from .t_update import secret
+    try:  # before anything is keyed: a SET_FIRST_SECRET in the open window is a write of its own
+        ctx.__dict__["_m3_secret"] = secret(ctx)
+    except Skip as e:
+        ctx.__dict__["_m3_why"] = str(e)
+    in_session(ctx, "HOST_DISARM", lambda c, o: o.write([(TX_ARM, 0)]))
+    session_ends(ctx, "RUN_CLEARED", lambda c, o: o.h.stop())
+    session_ends(ctx, "WATCHDOG", lambda c, o: radio_wait(c, WATCHDOG_S + 0.5))  # the owner falls silent
+
+    in_session(ctx, "MAINTENANCE", c3_change)  # before the power cycle below
+    with Host(ctx.net) as h, Host(ctx.net) as b:  # 4: B's C&C takes the session over
+        o = keyed_owner(ctx, h)
+        if o:
+            judged(ctx, "TAKEOVER", b, o.tok, new_session(b))
+            b.stop()
+
+    if "power.cycle" in fx:
+        session_ends(ctx, "RESET", lambda c, o: c.fixture("power.cycle"),
+                     after=lambda c: wait_reachable(c, "T-A3-01 RESET"))
+    else:
+        ctx.part("row 5 RESET: no power.cycle here")
+    if "link.set" in fx:
+        def down(c, o):
+            c.fixture("link.set", speed=10)  # renegotiated below 100 Mbit/s (B5.8)
+            radio_wait(c, 0.2)
+            c.fixture("link.set", speed=100)
+        session_ends(ctx, "LINK_DOWN", down)
+    else:
+        ctx.part("row 8 LINK_DOWN: no link.set here")
+    in_session(ctx, "REDISCOVERY", lambda c, o: o.h.discover(0.2))
+    ctx.part("rows 6 and 13 FAULT: no way to enter the fault state here (the reference model models no fault)")
+    ctx.part("row 9 SESSION_CHANGED: an address change while armed and keyed; T-A1-30 and T-B3-25 judge it")
+    ctx.notes.append("row 7 has no limit with the action DISARM in this version, row 10 needs level 2 (after G6)")

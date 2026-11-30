@@ -1,0 +1,63 @@
+"""T-A3-01 (Table A3-1): the judgement of one row (disarmed with the row's reason, unkeyed, a new token) against
+fake readings, and the test's parts where the endpoint lacks a way to cause a row. No network.
+GPL-3.0-or-later, (c) 2026 ON8ST."""
+import unittest
+from unittest import mock
+
+from testbench import core, t_m3_drops as D
+from testbench.p2 import TX_ARM_STATE, TX_ARM_TOKEN, TX_STATE
+
+
+class Reader:
+    def __init__(self, arm_state, tx_state, token):
+        self.v = {TX_ARM_STATE: arm_state, TX_STATE: tx_state, TX_ARM_TOKEN: token}
+
+    def write(self, pairs, timeout=0.3):
+        return [(a, self.v[a]) for a, _ in pairs if a in self.v]
+
+
+def judge(arm_state, tx_state, token, row="WATCHDOG", tok0=7):
+    ctx = core.Ctx({"radio": {"ip": "192.0.2.1"}})
+    D.judged(ctx, row, Reader(arm_state, tx_state, token), tok0)
+    return [c["name"] for c in ctx.checks if not c["ok"]]
+
+
+class Judged(unittest.TestCase):
+    def test_a_row_done_right(self):
+        self.assertEqual(judge(3 << 16, 0, 8), [])
+
+    def test_still_armed_another_reason_still_keyed_or_the_old_token_fail(self):
+        self.assertEqual(len(judge(3 << 16 | 1, 0, 8)), 1)
+        self.assertEqual(len(judge(4 << 16, 0, 8)), 1)
+        self.assertEqual(len(judge(3 << 16, 1 | 1 << 8, 8)), 1)
+        self.assertEqual(len(judge(3 << 16, 0, 7)), 1)
+
+    def test_pushed_pairs_take_precedence(self):
+        ctx = core.Ctx({"radio": {"ip": "192.0.2.1"}})
+        D.judged(ctx, "RESET", Reader(0, 0, 1), 7, [(TX_ARM_STATE, 5 << 16), (TX_ARM_TOKEN, 9)])
+        self.assertTrue(all(c["ok"] for c in ctx.checks), ctx.checks)
+
+
+class Parts(unittest.TestCase):
+    def test_without_the_fixtures_and_the_secret_the_rows_are_parts_and_no_pass(self):
+        calls = []
+        ctx = core.Ctx({"radio": {"ip": "192.0.2.1"}, "fixtures": []})
+
+        def secret(c):
+            raise core.Skip("no secret")
+        with mock.patch.object(D, "in_session", lambda c, row, ev: calls.append(row) or (ev(c, None) if row ==
+                                                                                       "MAINTENANCE" else None)), \
+                mock.patch.object(D, "session_ends", lambda c, row, ev, after=None: calls.append(row)), \
+                mock.patch.object(D, "Host", mock.MagicMock()), mock.patch.object(D, "keyed_owner", lambda c, h: None), \
+                mock.patch("testbench.t_update.secret", secret), \
+                mock.patch.dict(core.REGISTRY, {"T-X": D.t_a3_01}):
+            ctx.check("something", True)
+            r = core.run_one("T-X", ctx)
+        self.assertEqual(r["status"], "skip")
+        for p in ("row 5 RESET", "row 8 LINK_DOWN", "row 11 MAINTENANCE", "rows 6 and 13 FAULT", "row 9"):
+            self.assertTrue(any(x.startswith(p) for x in ctx.parts), p)
+        self.assertEqual(calls, ["HOST_DISARM", "RUN_CLEARED", "WATCHDOG", "MAINTENANCE", "REDISCOVERY"])
+
+
+if __name__ == "__main__":
+    unittest.main()
