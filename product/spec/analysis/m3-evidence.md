@@ -1,0 +1,198 @@
+# M3 evidence (for 0092 (a))
+
+- Status: analysis, 2026-11-30. Changes nothing normative. It is the list ON8ST closes M3 on, if
+  0092 (a) is accepted; until then it is a status report. Test outcomes only; no RE content.
+- Inputs:
+  - the catalogue in the tb tree (`testbench/catalogue/catalogue.json`, built from `spec/draft`
+    6c0dec8): targets, needed fixtures, pending Annex P values and whether a test keys;
+  - tb's reference-model run at tb/v1.1 0c405a1 (30 Nov 2026, TX unlocked on simulated Annex P
+    values), with two later bodies, T-A3-02 and T-A3-18, from tb/v1.1 ddd6bcc (relayed by the
+    openg7250 session: every check true, one named part each);
+  - the counted emulator run fw-a10d45f-56a7-s4 (image a10d45f, bench 56a7e9c), Safety group
+    and the B5 and T-B10 tests, relayed by the openg7250 session; the part texts of T-A3-02 and
+    T-A3-18 at tb ddd6bcc from tb's report; tb's reference-model run of the B5 and T-B10 tests at
+    tb/v1.1 ae43b50.
+- Words: **pass**, the body ran and every check passed; **part**, every check that ran passed,
+  but the claim has parts the model cannot run (the runner reports skip, never pass);
+  **skip**, nothing of the test runs there; **no body**, no test code yet.
+
+## 1. What 0092 (a) asks
+
+1. On the reference model and the emulator: every T-A3 test, the safety tests of B5 and the
+   T-B10 tests that do not need a calibrated radio pass.
+2. On the radio, RF in the safe state, dummy loads: the A3.6 pin levels within 20 µs (scope), the
+   unexpected-stop timing (drill F3 item 5), the reset flags (P-SYS-2), the counters over a
+   `RESTART` and a watchdog reset (P-SYS-9, T-A3-60).
+3. A list of what was not shown.
+
+Keying on the radio is not part of M3. Most tests below also key (the last column), and their
+radio run waits for `tx` bit 4, the freeze rule of Annex P, and for 0093.
+
+## 2. Summary
+
+| Set | Pass | Part | Skip | No body | Not run |
+|---|---|---|---|---|---|
+| 58 radio-target M3 tests (50 T-A3, 8 T-B11) on the reference model | 39 | 14 | 2 | 3 | — |
+| B5 and T-B10 tests in the counted emulator run (section 6) | 16 | — | — | — | 8 blocked |
+| B5 and T-B10 tests on the reference model (section 6) | 18 | — | — | 3 | — |
+| 12 emulator-target T-A3 tests on the emulator | 4 | — | 1 | — | 5 not in the run's list; 2 out of v1.0 scope (T-A3-07, -42; 0030) |
+| Radio | — | — | — | — | all (not yet) |
+
+Also in the emulator's Safety group, outside these sets: T-B11-03, T-B11-04 and T-EMU-IDLE pass;
+T-A3-51 is skipped there by target (needs-radio) and passes on the reference model.
+
+## 3. The 58 radio-target tests on the reference model
+
+"Missing for M3" is what item 1 of 0092 (a) still needs: nothing for a pass; for a part or a
+skip, either the missing piece is built or ON8ST accepts it as not shown (item 3); a test with no
+body needs one. The last column is what its later radio run needs, from the catalogue.
+
+| Test | Subject (catalogue title, shortened) | Reference model (ddd6bcc) | Missing for M3 (0092 (a)) | On the radio later: needs |
+|---|---|---|---|---|
+| T-A3-01 | Each drop event of Table A3-1 unkeys, disarms, issues a new token and … | part | each part: build it, or list it as not shown (0092 item 3): row 13 FAULT (a TX path found not blocked, A3.7): no way to cause it here; row 9 SESSION_CHANGED: an address change while armed and keyed | keying (calibrated radio, after Annex P) |
+| T-A3-02 | Each limit row of Table A3-2 gives its action and recovery, and the … | part | each part: build it, or list it as not shown (0092 item 3): forward power UNKEY 200–210 ms after REDUCE is not shown (the model's REDUCE always succeeds); the ATU tune-time row uses the model's 11 s placeholder | keying (calibrated radio, after Annex P); fixtures sensor.set |
+| T-A3-04 | A class 1 fault clears only with the current code and only when the … | pass | nothing | keying (calibrated radio, after Annex P) |
+| T-A3-05 | A class 2 fault clears only by reset and is detected again at … | pass | nothing | keying (calibrated radio, after Annex P) |
+| T-A3-08 | While keyed, a DUC0 retune inside the same transmit range and RF-path … | part | each part: build it, or list it as not shown (0092 item 3): that the retune is followed (the DUC0 frequency in use) is not visible here: neither the reference model nor the emulator offers the frequency in use | keying (calibrated radio, after Annex P) |
+| T-A3-09 | While keyed, a DUC0 change to another `tx_band` entry, or out of all … | pass | nothing | keying (calibrated radio, after Annex P); fixtures hw.observe |
+| T-A3-10 | While keyed, an Alex word or step-attenuator change in the High … | skip | a model extension, or list it as not shown: not modelled: the Alex word and the step attenuator in the High Priority packet; a register write that switches an RF-path relay (the antenna is read-only until P-ANT-1, the ATU network not addressable); a controller ANT or ATU press (ctrl.set) | keying (calibrated radio, after Annex P); fixtures ctrl.set, hw.observe |
+| T-A3-11 | SWR above S1 caps forward power at `P_swr` to the end of the … | pass | nothing | keying (calibrated radio, after Annex P); values P-PWR-2; fixtures sensor.set |
+| T-A3-12 | PA temperature above T2 caps power at `P_temp` | part | each part: build it, or list it as not shown (0092 item 3): a spike shorter than the filter time constant does not cap: the model has no temperature filter (P-SEN-4) | keying (calibrated radio, after Annex P); values P-PWR-2; fixtures sensor.set |
+| T-A3-13 | Under a received flood at line rate to every open port, the watchdog, … | no body | a body | keying (calibrated radio, after Annex P) |
+| T-A3-14 | With a class 1 and a class 2 code flagged, `FAULT_CLASS` is 2 and … | pass | nothing | keying (calibrated radio, after Annex P) |
+| T-A3-16 | A PTT bit held at 1 while PA enable is 0, while EER or a DUC rate … | pass | nothing | keying (calibrated radio, after Annex P) |
+| T-A3-17 | `ATU_TUNE` = 1 while the owner is keyed with PTT, CWX or KEY is … | pass | nothing | keying (calibrated radio, after Annex P) |
+| T-A3-18 | In a tune cycle the drive is at the tune power before RF starts and … | part | each part: build it, or list it as not shown (0092 item 3): before the first ATU relay (the ATU relays are not in rf.log) | keying (calibrated radio, after Annex P); values P-ATU-1; fixtures hw.observe |
+| T-A3-19 | After an unkey no RF-path relay moves until forward power is below … | pass | nothing | keying (calibrated radio, after Annex P); values P-RF-3, P-RF-2; fixtures sensor.set, hw.observe |
+| T-A3-20 | A High Priority packet with a DUC0 frequency in another `tx_band` … | pass | nothing | keying (calibrated radio, after Annex P); values P-RF-2; fixtures hw.observe |
+| T-A3-21 | At a key the T/R relay and the RX attenuator during TX reach their TX … | pass | nothing | keying (calibrated radio, after Annex P); fixtures hw.observe |
+| T-A3-22 | Decaying RF within `t_blank` after a normal unkey gives no … | pass | nothing | keying (calibrated radio, after Annex P); values P-SEN-3 |
+| T-A3-23 | `FAULT_CLEAR` less than 10 s after the latest fault entry is rejected … | pass | nothing | keying (calibrated radio, after Annex P) |
+| T-A3-24 | The third `SWR_REPEATED` entry since power-on gives `FAULT_CLASS` 2 … | pass | nothing | keying (calibrated radio, after Annex P); fixtures power.cycle, sensor.set |
+| T-A3-25 | While keyed, a retune inside one `tx_band` entry that would make the … | skip | a model extension, or list it as not shown: not modelled: the ATU's stored states per frequency (HIS-08) | keying (calibrated radio, after Annex P) |
+| T-A3-26 | After an unkey, a session end and a takeover, the DUC FIFO is empty: … | no body | a body | keying (calibrated radio, after Annex P); fixtures time.scale |
+| T-A3-27 | With DDC0 at 7.1 MHz and DUC0 at 14.2 MHz, unkeyed, the RF path is in … | pass | nothing | keying (calibrated radio, after Annex P); values P-RF-2 |
+| T-A3-28 | Unkeyed, a DUC0 change into another `tx_band` entry moves no relay, … | pass | nothing | keying (calibrated radio, after Annex P); fixtures hw.observe |
+| T-A3-29 | A High Priority packet with a DUC0 change that needs other relays and … | pass | nothing | keying (calibrated radio, after Annex P); fixtures hw.observe |
+| T-A3-30 | A PTT 0→1 edge within `t_rf_off` after an unkey keys only after RF … | part | each part: build it, or list it as not shown (0092 item 3): 'the deferred changes and the settle time': the TX-side deferred fields are ignored on the G7250, so only RF gone and the settle are judged | keying (calibrated radio, after Annex P); values P-RF-3 |
+| T-A3-31 | A limit trip with action `FAULT` (PA temperature above T4) drops the … | pass | nothing | keying (calibrated radio, after Annex P); values P-PWR-2; fixtures sensor.set |
+| T-A3-32 | In class AM at full drive, a carrier with 100 % sine modulation and … | pass | nothing | keying (calibrated radio, after Annex P); values P-PWR-3 |
+| T-A3-33 | With a detector model without envelope samples, AM is held to a mean … | pass | nothing | keying (calibrated radio, after Annex P); values P-PWR-2; fixtures sensor.set |
+| T-A3-34 | CW break-in with element gaps shorter than the hang delay for 5 min … | pass | nothing | keying (calibrated radio, after Annex P); fixtures time.scale |
+| T-A3-35 | A key whose only relay movement is the T/R relay and the RX … | pass | nothing | keying (calibrated radio, after Annex P); fixtures hw.observe |
+| T-A3-36 | With a mean-only detector model and `LIMIT_FWD_POWER` = 10 000 mW: … | part | each part: build it, or list it as not shown (0092 item 3): the same bounds with the 10 W as the persistent C-3 value (a management write) and on TCI (G7250_LIMIT, level 2 after G6): not run in this test | keying (calibrated radio, after Annex P); values P-PWR-2; fixtures sensor.set |
+| T-A3-37 | With a session power limit below the ATU profile's tune power, the … | part | each part: build it, or list it as not shown (0092 item 3): the tune power set before the first ATU relay moves: the model's rf.log has no ATU relays | keying (calibrated radio, after Annex P); values P-ATU-1; fixtures hw.observe |
+| T-A3-39 | With a mean-only detector model, *L* = 100 W and class SSB, voice … | pass | nothing | keying (calibrated radio, after Annex P); fixtures sensor.set |
+| T-A3-40 | With a mean-only detector model and class CW declared, SSB I&Q with a … | pass | nothing | keying (calibrated radio, after Annex P); fixtures sensor.set |
+| T-A3-41 | With a mean-only detector model and class AM, a 25 W carrier … | pass | nothing | keying (calibrated radio, after Annex P); fixtures sensor.set |
+| T-A3-43 | With DDC0 at 7.1 MHz and DUC0 at 14.2 MHz, `ATU_TUNE` switches the RF … | pass | nothing | keying (calibrated radio, after Annex P); values P-RF-2 |
+| T-A3-44 | With forward power held above `P_rf_off` after a normal unkey, after … | pass | nothing | keying (calibrated radio, after Annex P); values P-RF-3; fixtures sensor.set, hw.observe |
+| T-A3-45 | During the bounded wait of a PTT edge that needs the TX state, a DDC0 … | pass | nothing | keying (calibrated radio, after Annex P) |
+| T-A3-46 | With CW break-in and a hang delay of 200 ms, SEND and the T/R relay … | pass | nothing | keying (calibrated radio, after Annex P); fixtures hw.observe |
+| T-A3-48 | With CW break-in (hang delay 200 ms) and CWX, KEY and the hardware … | pass | nothing | keying (calibrated radio, after Annex P) |
+| T-A3-49 | With CW break-in (hang delay 200 ms), in a 100 ms gap between … | part | each part: build it, or list it as not shown (0092 item 3): an Alex word change in the gap: the Alex word is not modelled | keying (calibrated radio, after Annex P); fixtures hw.observe |
+| T-A3-50 | `ATU_TUNE` = 0 from the owner is accepted while the tune cycle keys … | pass | nothing | keying (calibrated radio, after Annex P) |
+| T-A3-51 | With break-in and a hang delay of 5000 ms written, the hang delay in … | pass | nothing | keying (calibrated radio, after Annex P); fixtures hw.observe |
+| T-A3-52 | With DDC0 at 7.1 MHz and DUC0 at 14.2 MHz, a PTT 0→1 edge arriving … | pass | nothing | keying (calibrated radio, after Annex P); values P-RF-3, P-RF-2 |
+| T-A3-53 | With `t_blank` below the gap between elements (reference model): with … | part | each part: build it, or list it as not shown (0092 item 3): break-in clear inside a PTT transmission: the model keys CWX elements only with break-in | keying (calibrated radio, after Annex P); values P-SEN-3; fixtures hw.observe |
+| T-A3-54 | With DDC0 changed while keyed (receive frequency only) and a PTT 0→1 … | part | each part: build it, or list it as not shown (0092 item 3): a reference model whose relays cannot be commanded again before they settle (P-RF-2's second half): not offered by the model | keying (calibrated radio, after Annex P); fixtures hw.observe |
+| T-A3-55 | With break-in and a hang delay of 500 ms: High Priority packets in a … | part | each part: build it, or list it as not shown (0092 item 3): the Alex word repeated, changed during an element (deferred) and changed in a gap: not modelled | keying (calibrated radio, after Annex P) |
+| T-A3-56 | With a DUC0 change that needs another RF-path state sent with a PTT … | part | each part: build it, or list it as not shown (0092 item 3): the PTT refused at the bound instead, with the CWX bit still held: needs RF held past the bound (sensor.set) while a PTT waits; not built yet | keying (calibrated radio, after Annex P); values P-RF-2 |
+| T-A3-57 | Level 1, a P2 host sending CW as DUC I&Q with PTT, zero samples (I = … | part | each part: build it, or list it as not shown (0092 item 3): zero samples fed during an underflow shorter than the underrun time: the model has no DUC FIFO | keying (calibrated radio, after Annex P); values P-SEN-3, P-TIM-2 |
+| T-B11-02 | A truncated High Priority packet with PTT set does not key | pass | nothing | none (runs on an uncalibrated radio) |
+| T-B11-06 | DUC I&Q arriving faster than 192 ksps loses whole packets only | no body | a body | keying (calibrated radio, after Annex P) |
+| T-B11-08 | Datagrams to port 1028 and other closed ports get no reply from the … | pass | nothing | none (runs on an uncalibrated radio) |
+| T-B11-10 | With a host that numbers its High Priority packets, a duplicate or … | pass | nothing | none (runs on an uncalibrated radio) |
+| T-B11-11 | With unnumbered High Priority packets, PTT 1, 0, 1 within 5 ms keys … | pass | nothing | keying (calibrated radio, after Annex P) |
+| T-B11-14 | Numbered packets 1, 2: unnumbered rule still applies (a PTT edge 5 ms … | pass | nothing | keying (calibrated radio, after Annex P) |
+| T-B11-15 | In numbered mode after 1000 a host restarts at 1: packets 1 to 4 are … | pass | nothing | keying (calibrated radio, after Annex P) |
+| T-B11-16 | In numbered mode while keyed by PTT, an older packet with PTT 0 is … | pass | nothing | keying (calibrated radio, after Annex P) |
+
+## 4. The 12 emulator-target T-A3 tests
+
+| Test | Subject (catalogue title, shortened) | Emulator (fw-a10d45f-56a7-s4) | Missing for M3 (0092 (a)) |
+|---|---|---|---|
+| T-A3-03 | A `LIMIT_<name>` write looser than the persistent value (C-3) is … | not in the run | a bench body and a counted run |
+| T-A3-06 | After power-on and after every session end the state of A3.6 holds. … | pass | nothing |
+| T-A3-07 | Not in v1.0 (0030). Controller PTT and KEY inputs are reported and … | not in the run; out of v1.0 scope | nothing for M3: not in v1.0 (0030: local PTT and KEY not used) |
+| T-A3-15 | A processor watchdog reset seen at start-up gives … | not in the run | a bench body and a counted run (fixtures reset.wdt) |
+| T-A3-38 | After a power-on, a processor watchdog reset and a `RESTART` while … | not in the run | a bench body and a counted run (fixtures power.cycle, reset.wdt) |
+| T-A3-42 | Not in v1.0 (0030). With level 1 active and armed: KEY keys only … | not in the run; out of v1.0 scope | nothing for M3: not in v1.0 (0030: local PTT and KEY not used) |
+| T-A3-47 | A drop event while not armed that does not end the session (`TX_ARM` … | pass | nothing |
+| T-A3-58 | v1.0 (0030): with level 1 active, armed and unarmed, with and without … | pass | nothing |
+| T-A3-59 | With a simulated supply-configuration mismatch, and with a time-out, … | not in the run | a bench body and a counted run (fixtures sensor.set, hw.observe) |
+| T-A3-60 | Needs the radio (P-SYS-9): after two `SWR_REPEATED` entries, a … | not in the run | a bench body and a counted run (fixtures power.cycle, reset.wdt, sensor.set) (value P-SYS-9) |
+| T-A3-61 | Not armed: forcing the level at each pin of Table A3-6b (PF4, PF6, … | pass | nothing |
+| T-A3-62 | Unexpected stop (emulator, pending the fault fixture that raises an … | skip (fixture call over 10 s: time.advance 17.0 s; part not run: pending: a fault in the boot stage before and right after its clear of the word (the bench cannot pla …) | the skipped parts run, or listed as not shown |
+
+
+T-A3-07 and T-A3-42 are out of v1.0's scope (0030: the controller PTT and the KEY input are not
+used in v1.0), as are T-B10-15 and T-B10-37 for the same reason; they do not count as missing
+for M3.
+
+## 5. Item 2 of 0092 (a): the radio checks without RF
+
+| Check | Where it stands | Missing |
+|---|---|---|
+| A3.6 pin levels within 20 µs of the boot stage's first instruction (0045) | not yet | a scope on the RF control pins of Table A3-6b, the radio in the safe state |
+| Unexpected-stop timing (drill F3 item 5; 0075) | not yet; emulator T-A3-62 skipped (above) | drill F3's own go from ON8ST (0076), a build that reads an unmapped address |
+| Reset flags name each cause (P-SYS-2) | not yet | the radio check of Table P-1 P-SYS-2 |
+| Counters over a `RESTART` and a watchdog reset (P-SYS-9; T-A3-60) | not yet; T-A3-60 not in the emulator run | the radio check of Table P-1 P-SYS-9 |
+
+## 6. The safety tests of B5 and the T-B10 tests (item 1 of 0092 (a))
+
+Counted emulator run fw-a10d45f-56a7-s4 (relayed by the openg7250 session). "Blocked": the run
+stopped the test at a missing Annex P value before it started.
+
+| Test | Emulator | Missing for M3 (0092 (a)) |
+|---|---|---|
+| T-B5-01 | pass | nothing |
+| T-B5-02 | pass | nothing |
+| T-B5-05 | pass | nothing |
+| T-B5-10 | pass | nothing |
+| T-B5-11 | blocked: P-RX-2 (DDC0 not offered until the FPGA frame is set, B6.1; 0042) | nothing on the reference model (pass, below); on the emulator it waits for P-RX-2 (a receive test) |
+| T-B5-20 | pass | nothing |
+| T-B5-21 | blocked: `tx` bit 4 = 0 (TX locked until the calibration set is complete, Annex P) | nothing on the reference model (pass, below); on the emulator it waits for the calibration set |
+| T-B5-22 | pass | nothing |
+| T-B10-03 | pass | nothing |
+| T-B10-08 | pass | nothing |
+| T-B10-19 | pass | nothing |
+| T-B10-41 | pass | nothing |
+| T-B10-42 | pass | nothing |
+| T-B10-L01, -L07, -L09, -L11, -L13 | pass | nothing |
+| T-B10-33, -43, -44, -45, -46, -47 | blocked: `tx` bit 4 = 0 | none for M3: they key, so they need a calibrated radio, which 0092 item 1 leaves out; their reference-model results come from tb with TX unlocked |
+
+**On the reference model** (tb/v1.1 ae43b50, 30 Nov 2026, relayed by the openg7250 session).
+The 21 B5 and T-B10 tests of v1.0 that need no calibrated radio (catalogue target emulator or
+host), plus T-B10-33 and -43 to -47, run twice: with TX unlocked on simulated Annex P values, and
+locked in factory state. A TX-locked test (the state before calibration) counts on the locked
+instance and fails on the unlocked one by design; every other test counts on the unlocked one.
+
+| Test | Unlocked | Locked | Counts | Missing for M3 (0092 (a)) |
+|---|---|---|---|---|
+| T-B5-11 | pass | blocked (P-RX-2) | pass | nothing |
+| T-B5-21 | pass (factory-state instance, the bench sets the secret in the open window) | skip (needs the secret) | pass | nothing |
+| T-B10-01 | no body | no body | no body | a body |
+| T-B10-03 | pass | pass | pass | nothing |
+| T-B10-08 | pass | pass | pass | nothing |
+| T-B10-16 | no body | no body | no body | a body |
+| T-B10-18 | no body | no body | no body | a body |
+| T-B10-19 | pass | pass | pass | nothing |
+| T-B10-41 | fail by design (TX-locked test) | pass | pass | nothing |
+| T-B10-42 | fail by design (TX-locked test) | pass | pass | nothing |
+| T-B10-L01 | fail by design (TX-locked test) | pass | pass | nothing |
+| T-B10-L07 | fail by design (TX-locked test) | pass | pass | nothing |
+| T-B10-L09 | pass | pass | pass | nothing |
+| T-B10-L11 | fail by design (TX-locked test) | pass | pass | nothing |
+| T-B10-L13 | pass | pass | pass | nothing |
+| T-B10-33, -43, -44, -45, -46, -47 | pass | blocked (`tx` bit 4 = 0) | pass (keying; outside 0092 item 1, recorded) | nothing for M3 |
+
+On the reference model: 18 pass and 3 without a body (T-B10-01, -16, -18). T-B10-15 and -37
+are out of v1.0's scope (0030).
+
+## 7. Candidates for item 3 (not shown)
+
+The parts and skips of section 3 that the model cannot run (Alex word and step attenuator,
+which the G7250 ignores; the temperature filter; the DUC FIFO; the ATU's stored states; break-in
+clear inside PTT; relays that cannot be commanded twice; TCI and C-3 variants), and the skipped
+parts of T-A3-62. Each is either built later or accepted by ON8ST as not shown when M3 closes.

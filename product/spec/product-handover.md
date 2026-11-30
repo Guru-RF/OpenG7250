@@ -114,7 +114,39 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0082 | Change into DHCP mode while running: no address change in itself; from link-local the address is kept, from static for at most 6 s of DHCP attempts by borrows, then a lease or a probed link-local address | accepted (2026-11-25) |
 | 0083 | DHCP again after a DHCPDECLINE: the first DHCPDISCOVER no earlier than 10 s and no later than 12 s after it, or within 2 s of the end of the probe if later | accepted (2026-11-27) |
 
-All numbers 0001–0083 are now in use.
+| 0084 | A band whose limit in force is 0 W is not a transmit range in force: no key, as outside the ranges | proposed (2026-11-30) |
+| 0085 | Drive capped from P-PWR-1 at every key, before RF; the closed loop stays as backstop | proposed (2026-11-30) |
+| 0086 | One drive path for every TX source (PTT I&Q, CWX, KEY); the tune cycle uses the tune power | proposed (2026-11-30) |
+| 0087 | AM field of the 50 MHz entry: 25 W, or P50 / 4 if lower, set with P-PWR-2 | proposed (2026-11-30) |
+| 0088 | The arm opens nothing; the key sequence opens the TX path; the TX path check runs whenever unkeyed, pausing for the key and unkey sequences (amended) | proposed (2026-11-30) |
+| 0089 | No separate start-up self-test in r1.0; start faults take the code of the check that finds them; code 18 reserved | proposed (2026-11-30) |
+| 0090 | Sensor plausibility once `tx` bit 4 = 1: missing and out of range at every read; stuck only where a change is expected | proposed (2026-11-30) |
+| 0091 | Under-voltage below the `UNKEY` value while unkeyed holds the inhibit | proposed (2026-11-30) |
+| 0092 | M3 closes by an ON8ST decision on a fixed list of evidence (model, emulator, radio checks without RF) | proposed (2026-11-30) |
+| 0093 | P-SYS-1 shown, or a mitigation decided, gates the first key on the radio | proposed (2026-11-30) |
+| 0094 | Annex P values marked unit or board; board values fixed in the spec and the build, never written over the network | proposed (2026-11-30) |
+| 0095 | Encodings of P-SEN-1 and P-PWR-2 fixed now (Annex P, "Proposed encodings (0095)") | proposed (2026-11-30) |
+| 0096 | P-SEN-5 out of the freeze rule | proposed (2026-11-30) |
+| 0097 | One power calibration (P-SEN-1) for the safety core and the host | proposed (2026-11-30) |
+| 0098 | `GET_SENSORS_RAW` 0x0063: raw sensor words over the management channel, no session or authentication needed | proposed (2026-11-30) |
+
+| 0099 | Antenna selection on level 1: `ANT_SELECT` 0x0501, `READ_ONLY` until P-ANT-1; an RF-path relay of A3.9, an RX-side setting | proposed (2026-11-30) |
+| 0100 | ATU in or out on level 1: `ATU_MODE` 0x0402, `NOT_CALIBRATED` until P-ATU-1; default bypass | proposed (2026-11-30) |
+| 0101 | RX attenuator: byte 1443 honoured to the nearest step once P-RF-4 is set; `RX_PREAMP` and `FRONTEND_STATE` in group 6 | proposed (2026-11-30) |
+| 0102 | A new Annex P sensor entry: conversion of the PA temperature and current sensors, in the freeze rule | proposed (2026-11-30) |
+| 0103 | ATU tuned states kept in RAM only in r1.0, one per `tx_band` entry and antenna | proposed (2026-11-30) |
+
+| 0104 | Store faults the bench can aim at: a store map shipped with each build, and a log line for each compaction with its cause (six causes; calibration cleared and forced added, amended) | proposed (2026-11-30) |
+
+| 0105 | Keyed measurements before the calibration set is complete: a measurement build only, with an operator's flag in RAM, a power cap from 5 W, provisional limits, dummy loads; the command `SET_MEASUREMENT_FLAG` 0x0070 (cap u32 mW, 0 clears; amended) | proposed (2026-11-30) |
+
+| 0106 | Encodings of the other Annex P values (Table P-4, proposed); P-RF-1, P-RF-4, P-RF-5, P-ANT-1, P-ATU-1 wait for the HIS; facts and build values need none | proposed (2026-11-30) |
+
+| 0107 | `WARN` lifts below T1 minus the hysteresis; a reset clears no inhibit (judged again from the first reading; supply at start: over-voltage, or below the `UNKEY` value with 0091, amended); a trip counts when its action takes effect (`UNKEY` ends a transmission, `FAULT` at every entry); one sample over T3 and T4 is one trip (point 4, added) | proposed (2026-11-30) |
+
+| 0108 | A stop packet (run 0) stops the session and changes nothing else; a restart by the same host uses the receive state in force before the stop; a stale stop releases (point 4, amended) | proposed (2026-11-30) |
+
+All numbers 0001–0108 are now in use; 0084–0108 are proposed, not accepted.
 
 ## Open questions for ON8ST
 

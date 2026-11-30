@@ -4,7 +4,7 @@
 
 All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 
-## After 1.0 (2026-11-21 and 2026-11-22; not a version)
+## After 1.0 (2026-11-21 to 2026-11-30; not a version)
 
 - 0067, 0068, 0069, 0070 and 0071 accepted by ON8ST on 2026-11-22, as they stand at `f3c15c1`.
 - The 0067 addenda (log words; full store, status 64) and the 0068 addendum (build readings)
@@ -157,6 +157,46 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
   a gap. A1.7, A3.6, B11.1, B11.6, Table M-6, P-SYS-9; T-A1-95, T-A3-62 and T-B11-04 extended.
 - Lint L6 counts a test id as defined only in a table row whose first cell is the id, so that
   a row may cite another test; a second definition is still a finding (542 ids, as before).
+
+### Editorial changes and tools since 1.0
+
+Clarifications that change no decision, each with its commit on `spec/draft`:
+
+- B2.3 "Flash work that fails", T-A1-85: RX goes on after a failed flash write, except in the
+  update state of A1.8, which wins (`68c0ff5`).
+- T-A1-101 new: a stored static C-1 configuration is in force after a power cycle, a `RESTART`
+  and a watchdog reset (`cab14fe`).
+- B6.11: the microphone byte of `STREAM_STATUS` reads only 10, 9, 8 or 2; [P2] has no host enable
+  for it (`7ba936d`).
+- Table P-1, P-RX-2 encoding: every field MSB first; the rate index is byte 23 of the captured
+  frame, not a bit of `ddc_rates` (`8da4764`).
+- T-A1-58 runs with the F1 gate simulated as open; with it closed the foreign `UPDATE_BEGIN`
+  gets 56 (`ef736e5`).
+- B4.8 `status_fill`: a bit means the field carries data, calibrated or not (`e0b6df3`).
+- Table B9-1 byte 5: the ADC0 overload bit is 0 while the firmware does not read it (`d0ee54d`).
+- B10.5a: the first element of a CW transmission is the key and keeps its full mark; the
+  transmission starts later by the key sequence (`41325c5`).
+- Table B8-2 `TX_STATE` bit 0: keyed for the whole continuous transmission of A3.4d, the hang
+  delay included, not per element (`b1b8b62`).
+- PA temperature thresholds read "at or above" throughout: `LIMIT_INHIBIT`, Table B8-3,
+  T-A3-12, T-A3-31, T-B8-13 (`7a62517`).
+- B11.6a: the packet that resynchronises is not one of the three that engage numbered mode; a
+  key waiting under A3.9a item 3 counts as keyed for a release (`1d1da6b`).
+- A3.1b: a DUC0 outside every transmit range while unkeyed moves no relay (`022ce25`).
+- B3.8: how a host rounds the phase word is its choice; every check uses the frequency the word
+  gives (`071057f`).
+- B2.3 "High Priority bursts": a firmware note (read port 1027 at least every 2 ms) and a host
+  note (keep packets within the 0054 figures) (`cd8acde`).
+- B5.6: a C&C packet the G7250 discards (too short, or stale in numbered mode) does not feed the
+  watchdog (`a4f30fc`).
+
+Tools: `tools/trace.py` lists a decision whose status is "proposed" as "proposed, not applied"
+instead of failing it as untraced (`75a35d4`); `tools/spec_lint.py` (L1, L3) and `tools/trace.py`
+check every four-digit decision number, not only those below 0100 (`bb0160b`).
+
+Not changes in force: the proposed decisions 0084–0108 and the draft encodings of Annex P
+(Tables P-2, P-3 and P-4, marked "proposed, not in force") wait for ON8ST; they are listed in
+`product-handover.md`.
 
 ## 1.0 — version 1.0, 2026-11-21 (tag `spec-v1.0`)
 
