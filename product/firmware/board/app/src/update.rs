@@ -142,7 +142,17 @@ impl Updater for Port<'_> {
         let n = self.u.stager.begin(&o, &self.u.run, now).map_err(status)?;
         // Room in the store for the staging marks of this transfer, so that no block and no
         // verify needs a second erase (0069: one erase per request; here it is BEGIN's own).
-        if !self.store.as_deref_mut().is_some_and(|s| s.reserve(MARK_ROOM).is_ok()) {
+        // Without a store, or when even a compaction cannot free the room (Store::reserve
+        // refuses then), the transfer cannot record its marks: BEGIN is refused as a write
+        // failure (55, B2.3) and nothing is staged.
+        let why = match self.store.as_deref_mut().map(|s| s.reserve(MARK_ROOM)) {
+            Some(Ok(())) => None,
+            Some(Err(g7250_store::Error::TooLarge)) => Some("no room in the store for the staging marks"),
+            Some(Err(_)) => Some("the store could not make room"),
+            None => Some("no store"),
+        };
+        if let Some(why) = why {
+            g7250_board::println!("update: BEGIN refused: {}", why);
             self.u.stager.abort(now);
             return Err(Status::VerificationFailed);
         }

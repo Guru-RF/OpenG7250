@@ -691,9 +691,23 @@ impl<F: FlashIo> Store<F> {
 
     /// Make sure that `bytes` of records can be appended without an erase: compacts now if the
     /// live sector has less room (0069: one erase per request, at a request of the caller's
-    /// choice).
+    /// choice). `TooLarge` if the room cannot be had: at once, with no erase, when `bytes` is
+    /// more than an empty sector holds ([`Self::max_free`]); after the compaction when the
+    /// records kept leave too little. The caller then has no room and must not append.
     pub fn reserve(&mut self, bytes: u32) -> Result<(), Error<F::Error>> {
-        if self.free() < bytes { self.compact() } else { Ok(()) }
+        if self.free() >= bytes {
+            return Ok(());
+        }
+        if bytes > Self::max_free() {
+            return Err(Error::TooLarge);
+        }
+        self.compact()?;
+        if self.free() >= bytes { Ok(()) } else { Err(Error::TooLarge) }
+    }
+
+    /// [`Self::free`] of a sector that holds no record: the most any compaction can give.
+    pub const fn max_free() -> u32 {
+        g7250_layout::SECTOR_SIZE - FLASH_WORD - STATE_ROOM
     }
 
     /// Force a compaction now (management or test).
@@ -2373,5 +2387,20 @@ mod tests {
         assert!(s.free() >= free + 1024, "{} after, {} before", s.free(), free);
         assert_eq!(get(&mut s, Kind::Calibration), Some(vec![3u8; 700]));
         assert_eq!(get(&mut s, Kind::Config), Some(vec![39u8; 100]));
+        // More than a compaction can free: refused, never Ok. Beyond an empty sector: at once,
+        // with no erase.
+        let e = s.io.erases;
+        assert_eq!(s.reserve(Store::<Sim>::max_free() + 1), Err(Error::TooLarge));
+        assert_eq!(s.io.erases, e, "no erase for a request no sector can hold");
+        // Within an empty sector, but more than is left once the records kept are copied: the
+        // one compaction is made, then refused.
+        assert_eq!(s.reserve(Store::<Sim>::max_free()), Err(Error::TooLarge));
+        assert_eq!(s.io.erases, e + 1, "one erase, then refused");
+        assert_eq!(get(&mut s, Kind::Calibration), Some(vec![3u8; 700]), "nothing lost");
+        assert_eq!(get(&mut s, Kind::Config), Some(vec![39u8; 100]));
+        // An empty store can give the whole sector.
+        let mut s = Store::open(Sim::new(), APP).unwrap();
+        assert_eq!(s.free(), Store::<Sim>::max_free());
+        assert_eq!(s.reserve(Store::<Sim>::max_free()), Ok(()));
     }
 }
