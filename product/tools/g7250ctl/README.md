@@ -178,6 +178,14 @@ python3 scripts/lossy-relay.py 22251 21251 120 &
 g7250ctl install 127.0.0.1:22251 a.g7pk b.g7pk --secret-file radio.secret
 ```
 
+`scripts/mkimg.py [--out DIR] [--version M.m.b]` makes a synthetic application image, never
+a real one, as two packages (`syn-img-a.g7pk`, `syn-img-b.g7pk`). The image holds a vector
+table, the image header and a single `b .` loop. It passes the image check (A1.8, 0067) but
+never confirms itself, so `install` ends in a watchdog reset and a rollback to the previous
+slot (T-A1-68), and a `rollback` to it does the same (T-A1-84, T-A1-89). The layout comes from
+product/firmware/docs/memory-layout.md ("Images") and crates/layout/src/header.rs, both at
+b1b1abe. It was run on emu's instance for PLAN item 17.
+
 ## Exit codes
 
 | Code | Meaning |
