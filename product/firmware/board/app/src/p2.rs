@@ -174,7 +174,7 @@ const LINK_PORT_NOT_HONOURED: u32 = 1 << 17;
 impl P2 {
     pub fn new(tx: TxCore, mut regs: RegMap) -> Self {
         // Before any session: DDC0, DUC0, microphone and wideband 9 (run bit clear), Table B8-3.
-        regs.stream_status = g7250_radio::stream::register(9, g7250_radio::stream::duc0(false, false, true, tx.calibrated()), 9, 9);
+        regs.stream_status = g7250_radio::stream::register(9, 9, 9, 9);
         P2 {
             session: Session::new(),
             setup_first: g7250_radio::session::SetupFirst::new(),
@@ -573,7 +573,15 @@ impl P2 {
             ddc0_built: self.ddc0_offered(),
             update: self.update_in_progress,
         };
-        let duc = stream::duc0(self.update_in_progress, self.session.running(), self.link_ok, self.tx.calibrated());
+        let duc = stream::duc0(&stream::DucInputs {
+            update: self.update_in_progress,
+            running: self.session.running(),
+            link_ok: self.link_ok,
+            general: self.session.general,
+            eer: self.key.duc().eer,
+            tx_implemented: g7250_safety::tx::TX_IMPLEMENTED,
+            tx_calibrated: self.tx.calibrated(),
+        });
         let wb = stream::WbInputs { link_ok: self.link_ok, running: self.session.running(), update: self.update_in_progress, general: self.session.general, offered: WB_OFFERED };
         let mic = stream::microphone(self.update_in_progress, self.session.running(), self.link_ok);
         stream::register(stream::ddc0(&i), duc, mic, stream::wideband(&wb))
@@ -652,6 +660,8 @@ impl P2 {
                 _ => {}
             }
             self.sync_tx_state(chip, now);
+            // EER (DUC0 reason 12) is in force only once the key path applied the packet.
+            self.update_stream_status(chip);
         }
         if kind == CnC::General && self.session.owner() == Some(from) && self.foreign_port(self.session.general) {
             if let Some(dest) = self.session.register_destination() {
@@ -790,6 +800,8 @@ impl P2 {
         }
         if changed {
             self.sync_tx_state(chip, now);
+            // DUC settings deferred while keyed apply at the unkey (EER: DUC0 reason 12).
+            self.update_stream_status(chip);
         }
         if let Some(owner) = self.session.owner() {
             if now >= self.next_status_ms {
