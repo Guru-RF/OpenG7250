@@ -1,0 +1,53 @@
+# 0108 — The fields of a stop packet
+
+- Status: proposed (2026-11-30), not accepted. From ctl's cross-check of its P2 encoders against
+  tb's bench (ctl/main d3cb1c1, tb/v1.1 e9beb23), item 6, relayed by the openg7250 session.
+- Date: 2026-11-30
+- Builds on: 0022 §76, §78 (restart by the same host), 0020 §28 (packets not acted on); B5.4,
+  A2.4 step 4.
+- Question for ON8ST: does a stop packet (run bit 0) stop the session and change nothing else, so
+  a restart by the same host uses the receive state in force before the stop (yes = (a))?
+
+## Context
+
+B5.4 "Restart", item 1: after a stop, "the receive state set by the High Priority packet (DDC0
+frequency, front end)" stays in force for the same host, and a run bit restarts the session with
+it. B5.4 does not say whether the stop packet itself sets that state: a High Priority packet with
+byte 4 bit [0] clear also carries a DDC0 frequency, a DUC0 frequency, PTT and the other fields. Two
+hosts differ: tb's stop packet carries defaults (DDC0 7.1 MHz), ctl's keeps the last state. If the
+stop packet's fields are taken, the two hosts restart on different frequencies.
+
+## Decision (proposed default, (a))
+
+1. A High Priority packet from the owner with the run bit clear stops the session (B5.4) and
+   changes nothing else: its other fields (DDC0 and DUC0 frequencies, drive, PTT, CWX, the
+   front-end fields of Table B7-2) are not applied.
+2. A restart by the same host (B5.4 "Restart", item 1) uses the receive state in force before
+   the stop. A host that wants another state sends it with, or before, the restarting packet
+   (the set-up phase, B5.1a).
+3. The stop packet takes part in B11.6a's numbering like any packet acted on, so a host that
+   numbers its packets keeps counting through the stop.
+
+## Alternatives considered
+
+- (b) The stop packet is acted on like any High Priority packet, and only then the session
+  stops: its fields become the receive state that a restart uses. A host that fills its stop
+  packet with defaults then restarts on them. This is [P2]'s plain reading, but it makes the
+  restart depend on what each host puts in a packet that ends the session.
+
+## Cost
+
+- Firmware: the stop path skips the field handling of the High Priority packet.
+- Host: none for a host that keeps its state in the stop packet; a host that sends defaults
+  there restarts on its last running state.
+
+## Consequences
+
+- Spec B5.4 (one sentence in the stop and in "Restart" item 1), Table B7-2 (a note that the
+  fields of a run-0 packet are not applied).
+- Test: host A runs on 14.2 MHz, stops with a packet carrying DDC0 7.1 MHz, then restarts with
+  run alone; DDC0 streams on 14.2 MHz (reference model).
+
+## Sources
+
+- Spec A2.4, B5.1a, B5.4, B11.6a, Table B7-2; decisions 0020, 0022; [P2] "Detailed operation".
