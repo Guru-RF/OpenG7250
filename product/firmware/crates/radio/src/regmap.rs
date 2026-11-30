@@ -44,6 +44,8 @@ pub mod addr {
     pub const SENSOR_VALID: u16 = 0x0307;
     pub const ATU_TUNE: u16 = 0x0400;
     pub const ATU_STATE: u16 = 0x0401;
+    /// Proposed 0100: 0 bypass, 1 in line.
+    pub const ATU_MODE: u16 = 0x0402;
     pub const ANT_STATE: u16 = 0x0500;
     /// Proposed 0099: the connector to use, 1 to record `antennas` [7:0].
     pub const ANT_SELECT: u16 = 0x0501;
@@ -182,6 +184,8 @@ pub struct RegMap {
     /// P-ANT-1, and the antenna in force (0099; 0 until P-ANT-1 is set). An RX-side setting.
     pub ant: Option<AntParams>,
     pub ant_select: u32,
+    /// `ATU_MODE` in force, from the key path (0100; 0 until P-ATU-1).
+    pub atu_mode: u32,
 }
 
 impl RegMap {
@@ -207,6 +211,7 @@ impl RegMap {
             tx_state: 0,
             atu_state: ATU_STATE_UNKNOWN,
             atu_tune: 0,
+            atu_mode: 0,
             ant: P_ANT_1,
             ant_select: P_ANT_1.map_or(0, |a| a.default as u32),
         }
@@ -285,6 +290,7 @@ impl RegMap {
             SENSOR_VALID => self.tlm.sensor_valid,
             ATU_TUNE => self.atu_tune,
             ATU_STATE => self.atu_state,
+            ATU_MODE => self.atu_mode,
             // Unknown (0) until P-ANT-1; then the connector the latch was written with (0099).
             ANT_STATE => self.ant_select,
             ANT_SELECT => self.ant_select,
@@ -461,6 +467,13 @@ impl RegMap {
                 }
                 self.ant_select = v;
                 None
+            }
+            // 0100: the key path holds the mode (an RF-path relay; NOT_CALIBRATED until P-ATU-1).
+            ATU_MODE => {
+                let r = c.path.atu_mode_write(v, c.tx, c.rf);
+                self.atu_mode = c.path.atu_mode(c.tx);
+                self.atu_state = c.path.atu_state(c.tx);
+                r.err()
             }
             _ => Some(WriteReject::ReadOnly),
         }
@@ -718,23 +731,6 @@ mod tests {
     }
 
     #[test]
-    fn limit_tx_time_and_limit_fwd_power_take_exactly_the_built_in_value_item_22() {
-        // B8.4, Table B8-2: up to the built-in value taken, one above LOOSER_LIMIT.
-        for (a, max) in [(LIMIT_TX_TIME, BUILTIN_TX_TIME_MS), (LIMIT_FWD_POWER, BUILTIN_FWD_POWER_MW)] {
-            let mut m = map();
-            let mut tx = TxCore::new(1, &MEASURED);
-            m.watchdog_written = Some(true);
-            let ans = run(&mut m, &mut tx, true, &[(a, max)]);
-            assert!(!ans.pairs.iter().any(|p| p.0 == WRITE_STATUS), "{a:#06x} = {max}: taken, {:?}", ans.pairs);
-            assert_eq!(if a == LIMIT_TX_TIME { m.limit_tx_time } else { m.limit_fwd_power }, max);
-            let ans = run(&mut m, &mut tx, true, &[(a, max + 1)]);
-            let ws = ans.pairs.iter().find(|p| p.0 == WRITE_STATUS).expect("refused");
-            assert_eq!(ws.1 & 0xFF, WriteReject::LooserLimit as u32, "{a:#06x} = {}", max + 1);
-            assert_eq!(if a == LIMIT_TX_TIME { m.limit_tx_time } else { m.limit_fwd_power }, max, "the value in force stays");
-        }
-    }
-
-    #[test]
     fn ant_select_read_only_until_p_ant_1_then_a_connector_kept_for_the_same_host_0099() {
         let mut m = map();
         let mut tx = TxCore::new(1, &MEASURED);
@@ -766,5 +762,34 @@ mod tests {
         assert_eq!(m.ant_select, 2);
         m.session_start(false, false);
         assert_eq!(m.ant_select, 1);
+    }
+
+    #[test]
+    fn atu_mode_is_not_calibrated_before_p_atu_1_0100() {
+        // The answer carries 0 and ATU_STATE stays 5; a bad value is BAD_VALUE first.
+        let mut m = map();
+        let mut tx = TxCore::new(1, &MEASURED);
+        let a = run(&mut m, &mut tx, true, &[(ATU_MODE, 1)]);
+        assert_eq!((a.pairs[0], a.pairs[1].1 & 0xFF), ((ATU_MODE, 0), WriteReject::NotCalibrated as u32));
+        let a = run(&mut m, &mut tx, true, &[(ATU_MODE, 2)]);
+        assert_eq!(a.pairs[1].1 & 0xFF, WriteReject::BadValue as u32);
+        assert_eq!(m.read(ATU_STATE, &tx), Some(ATU_STATE_UNKNOWN));
+    }
+
+    #[test]
+    fn limit_tx_time_and_limit_fwd_power_take_exactly_the_built_in_value_item_22() {
+        // B8.4, Table B8-2: up to the built-in value taken, one above LOOSER_LIMIT.
+        for (a, max) in [(LIMIT_TX_TIME, BUILTIN_TX_TIME_MS), (LIMIT_FWD_POWER, BUILTIN_FWD_POWER_MW)] {
+            let mut m = map();
+            let mut tx = TxCore::new(1, &MEASURED);
+            m.watchdog_written = Some(true);
+            let ans = run(&mut m, &mut tx, true, &[(a, max)]);
+            assert!(!ans.pairs.iter().any(|p| p.0 == WRITE_STATUS), "{a:#06x} = {max}: taken, {:?}", ans.pairs);
+            assert_eq!(if a == LIMIT_TX_TIME { m.limit_tx_time } else { m.limit_fwd_power }, max);
+            let ans = run(&mut m, &mut tx, true, &[(a, max + 1)]);
+            let ws = ans.pairs.iter().find(|p| p.0 == WRITE_STATUS).expect("refused");
+            assert_eq!(ws.1 & 0xFF, WriteReject::LooserLimit as u32, "{a:#06x} = {}", max + 1);
+            assert_eq!(if a == LIMIT_TX_TIME { m.limit_tx_time } else { m.limit_fwd_power }, max, "the value in force stays");
+        }
     }
 }
