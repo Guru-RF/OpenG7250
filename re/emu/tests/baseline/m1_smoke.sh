@@ -82,6 +82,8 @@ echo "[2w] DTCM at power-on: a pseudo-random pattern with its own seed, loaded a
 python3 tests/baseline/dtcm_fill_check.py >/dev/null 2>&1 && ok dtcm_fill || bad dtcm_fill
 echo "[2x] the flag fixed_ports (v1.12): in the endpoint where hosts[0] lists 1024 and 7250, nowhere else (no emulator)"
 python3 tests/baseline/fixed_ports_flag_check.py >/dev/null 2>&1 && ok fixed_ports_flag || bad fixed_ports_flag
+echo "[2y] lane/full_gated.sh exits 1 when its run wrote no result.json (no emulator)"
+python3 tests/baseline/full_gated_check.py >/dev/null 2>&1 && ok full_gated || bad full_gated
 
 if [ ! -x "$RN" ] && [ ! -f "$RN" ]; then
   echo "[3-4] SKIP (pinned Renode not found at tools/renode-1.17.0)"
