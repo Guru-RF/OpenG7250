@@ -65,6 +65,14 @@ lists and the manifest carry `run_part` (the part and its rgate mode), `run_info
 only in its own part. A lane whose run-info names another part than the manifest is a SPLIT ERROR. Checked without an
 emulator by `tests/baseline/part_split_check.py` (m1_smoke [2t]).
 
+Spoiled tests (2026-12-01): in the quiet part, and in any run without a part, a test with a 1-min load sample over
+30 in its window is spoiled and repeated alone (`full_gated.sh`, at most 2 more tries). In the soft part, whose tests
+judge in emulated time, load alone spoils nothing (27 of 27 load-spoiled soft tests of fw-622f00c gave the same
+verdict on their repeat): `spoiled_tests.py` spoils a soft test only on status error (a runner error, the wall cap,
+the emulator died) or emulator crash reports, or when its verdict moved against the reference run in
+`G7250_SPOIL_REF` and its window had load over 30; the other loaded tests are printed as LOADED, information only.
+The lane gate at start holds for both parts. `tests/baseline/spoil_rule_check.py` (m1_smoke [2za]).
+
 ## One emulated G7250 for a client (`serve.sh`, PLAN item 17)
 
 `lane/serve.sh start <image folder> <name> [hours]` holds one boot of `<image folder>/g7250.elf` for a client

@@ -86,6 +86,8 @@ echo "[2y] lane/full_gated.sh exits 1 when its run wrote no result.json (no emul
 python3 tests/baseline/full_gated_check.py >/dev/null 2>&1 && ok full_gated || bad full_gated
 echo "[2z] supply.sim (v1.12): every power-on after it starts the PWR model in mismatch or timeout until null (no product image)"
 python3 tests/baseline/supply_sim_check.py >/dev/null 2>&1 && ok supply_sim || bad supply_sim
+echo "[2za] spoiled tests: load spoils in the quiet part; in the soft part only an error, a crash or a moved verdict under load (no emulator)"
+python3 tests/baseline/spoil_rule_check.py >/dev/null 2>&1 && ok spoil_rule || bad spoil_rule
 
 if [ ! -x "$RN" ] && [ ! -f "$RN" ]; then
   echo "[3-4] SKIP (pinned Renode not found at tools/renode-1.17.0)"

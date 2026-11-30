@@ -2,6 +2,8 @@
 # lane/full_gated.sh <image folder> <tb commit> <full list> <run id>: a full product run started under the two-load
 # gate (lib.sh); then every spoiled test (a 1-min sample over 30 in its window, lane/spoiled_tests.py) repeated
 # alone under the same gate, at most 2 more tries (3 in all). Exit 1 when the run wrote no result.json, else 0.
+# The soft part of a counted run (its list's run_part, 2026-12-01): spoiled_tests.py spoils only an error, a crash
+# report, or a verdict moved against G7250_SPOIL_REF under load; load alone is printed as LOADED, not repeated.
 . "$(dirname "$0")/lib.sh"
 IMG=$1; TB=$2; FULL=$3; RUN=$4
 gate
