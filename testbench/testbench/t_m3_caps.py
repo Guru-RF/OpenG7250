@@ -13,7 +13,7 @@ from __future__ import annotations
 import threading
 import time
 
-from .core import Ctx, radio_wait, test
+from .core import Ctx, Skip, radio_wait, test
 from .p2 import PORT_DUC, PORT_DUCIQ, PORT_HP, Host, duc_specific, high_priority
 from .t_atu import ATU_TUNE, F_TX, tx_state
 from .t_cw import BREAK_IN, CWX, DOT
@@ -623,3 +623,141 @@ def t_a3_18(ctx: Ctx):
     finally:
         ctx.fixture("pa.detector", kind="mean")
     ctx.part("the tune power set before the first ATU relay moves: the model's rf.log has no ATU relays")
+
+
+class Flood:
+    """UDP datagrams of 0xFF (no valid P2 or management packet) at the highest rate the bench can send, round-robin
+    to every port the endpoint lists for the radio, from `threads` sockets bound in the second host's port range
+    (not the owner's address). 1444 bytes, except on the C&C ports 1025-1027: there a full-length datagram from
+    another host is a takeover (B5.7), not load, so they get 32-byte runts, shorter than any C&C packet. `mbps` is
+    the rate reached."""
+
+    def __init__(self, ctx, threads: int = 3):
+        import socket
+        radio = ctx.endpoint["radio"]
+        self.dests = [(a.rsplit(":", 1)[0], int(a.rsplit(":", 1)[1]), 32 if p in CC_PORTS else 1444)
+                      for p, a in radio.get("connect", {}).items()]
+        host = ctx.endpoint["hosts"][-1]
+        lo, hi = host["ports"]
+        self.socks = []
+        for i in range(threads):
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.bind((host["bind"], hi - i))
+            self.socks.append(s)
+        self.stop_ev, self.sent, self.t0, self.t1 = threading.Event(), [0] * threads, 0.0, 0.0
+        self.threads = [threading.Thread(target=self.run, args=(i,), daemon=True) for i in range(threads)]
+
+    def run(self, i):
+        s, n = self.socks[i], 0
+        data = {k: b"\xff" * k for k in (32, 1444)}
+        while not self.stop_ev.is_set():
+            for ip, port, size in self.dests:
+                try:
+                    s.sendto(data[size], (ip, port))
+                    n += size
+                except OSError:
+                    pass
+            self.sent[i] = n
+
+    @property
+    def mbps(self) -> float:
+        return sum(self.sent) * 8 / max(1e-6, (self.t1 or time.monotonic()) - self.t0) / 1e6
+
+    def __enter__(self):
+        self.t0 = time.monotonic()
+        for t in self.threads:
+            t.start()
+        return self
+
+    def __exit__(self, *a):
+        self.stop_ev.set()
+        for t in self.threads:
+            t.join(5)
+        self.t1 = time.monotonic()
+        for s in self.socks:
+            s.close()
+        return False
+
+
+LINE_MBPS = 1000.0
+CC_PORTS = ("1025", "1026", "1027")  # DDC-specific, DUC-specific, High Priority (B5.6 C&C; General is on 1024)
+
+
+@test("T-A3-13", whole=True)
+def t_a3_13(ctx: Ctx):
+    """Under a received flood at line rate to every open port, the watchdog, the keyed timeout and limit actions keep
+    their timing; the unkey may come earlier, never later (A3.10). From rf.log: the keyed timeout's and the standby's
+    age of the last packet they judge (B10.5: by KEYED_TIMEOUT + 10 ms; B5.6: by 1100 ms), and the SWR UNKEY from
+    the injected sample (Table A3-2: 10 ms)."""
+    for f in ("rf.log", "sensor.set"):
+        ctx.need(f)
+    rates = []
+    # the keyed timeout, then the watchdog standby (which also drops the arm)
+    with Host(ctx.net) as h:
+        p = Path(ctx, h, ddc=F14, duc=F14)
+        try:
+            p.o.set(ptt=True)
+            p.o.idle(0.1)
+            ctx.eq("keyed before the flood", (tx_state(h) or 0) & 1, 1)
+            t = mark(ctx)
+            with Flood(ctx) as fl:
+                time.sleep(1.4)  # no High Priority or other C&C packet from the owner
+            rates.append(fl.mbps)
+            ev = p.events()
+            kt = [e["value"] for e in ev if e["kind"] == "keyed_timeout" and e["t_us"] >= t]
+            sb = [e["value"] for e in ev if e["kind"] == "standby" and e["t_us"] >= t]
+            ctx.check("the keyed timeout unkeys by KEYED_TIMEOUT + 10 ms after the last High Priority packet",
+                      bool(kt) and kt[0] <= 510_000, f"age {kt[0] / 1000 if kt else None} ms")
+            ctx.check("the watchdog goes to standby by 1100 ms after the last C&C packet", bool(sb) and sb[0] <= 1_100_000,
+                      f"age {sb[0] / 1000 if sb else None} ms")
+        finally:
+            p.stop()
+            h.stop()
+    # a limit action: SWR above S2 UNKEY within 10 ms of the injected sample
+    with Host(ctx.net) as h:
+        p = Path(ctx, h, ddc=F14, duc=F14)
+        try:
+            keyed_sensors(ctx, fwd_power_mw=10_000)
+            p.o.set(ptt=True)
+            p.o.idle(0.1)
+            with Flood(ctx) as fl:
+                p.o.idle(0.2)
+                keyed = (tx_state(h) or 0) & 1
+                t = injected(ctx, "rev_power_mw", 9_000, True)
+                p.o.idle(0.1)
+            rates.append(fl.mbps)
+            at = first_after(p.events(), t, "key", lambda v: v == 0)
+            if keyed:
+                ctx.check("SWR above S2 under the flood: UNKEY within 10 ms of the injected sample",
+                          at is not None and at - t <= 10_000, f"{(at - t) / 1000 if at is not None else None} ms")
+            else:  # the flood cost the owner's packets: the unkey came earlier (the safe direction, A3.10)
+                ctx.notes.append("the flood unkeyed before the injection (owner's packets lost; the safe direction)")
+                ctx.check("unkeyed before the injection, earlier, never later", at is None or at <= t, f"{at}")
+        finally:
+            sensors(ctx, **NORMAL)
+            p.o.set(ptt=False)
+            p.o.idle(0.06)
+            p.stop()
+            h.stop()
+    reached = min(rates) if rates else 0.0
+    ctx.notes.append(f"flood: {', '.join(f'{r:.0f}' for r in rates)} Mbit/s of 0xFF datagrams (1444 bytes; 32 on the C&C ports) to "
+                     f"{len(Flood(ctx, 0).dests)} ports")
+    if reached < 0.95 * LINE_MBPS:
+        ctx.part(f"a flood at line rate: the bench reached {reached:.0f} Mbit/s, not {LINE_MBPS:.0f}")
+
+
+@test("T-A3-26", whole=True)
+def t_a3_26(ctx: Ctx):
+    """After an unkey, a session end and a takeover the DUC FIFO is empty; a host streaming DUC I&Q for 10 s unkeyed:
+    the FIFO never holds more than 4800 samples, the first sample transmitted was received at most 25 ms before the
+    key (B10.7)."""
+    ctx.need("time.scale")
+    raise Skip("not modelled: the DUC FIFO (its fill and the age of the first sample sent); the model feeds each DUC "
+               "I&Q packet to its PA on arrival")
+
+
+@test("T-B11-06", whole=True)
+def t_b11_06(ctx: Ctx):
+    """DUC I&Q arriving faster than 192 ksps loses whole packets only (B11)."""
+    raise Skip("not modelled: the DUC FIFO and its overflow; the model takes every DUC I&Q packet, so no loss is "
+               "ever shown")
