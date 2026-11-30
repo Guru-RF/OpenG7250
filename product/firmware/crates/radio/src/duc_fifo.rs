@@ -50,6 +50,9 @@ pub struct DucFifo<const N: usize> {
     drop_all: bool,
     last_ms: u64,
     underflow_since: Option<u64>,
+    /// The time of the last non-zero sample the DUC took in this transmission (A3.9a item 6:
+    /// with DUC I&Q, RF is commanded only up to it); `None` before the first one.
+    last_nonzero_ms: Option<u64>,
     /// Counted for `GET_STATS` (B10.7, B11.7).
     pub dropped_old: u64,
     pub dropped_full: u64,
@@ -73,6 +76,7 @@ impl<const N: usize> DucFifo<N> {
             drop_all: false,
             last_ms: 0,
             underflow_since: None,
+            last_nonzero_ms: None,
             dropped_old: 0,
             dropped_full: 0,
             dropped_cw: 0,
@@ -159,6 +163,7 @@ impl<const N: usize> DucFifo<N> {
     pub fn key(&mut self, now: u64, iq: bool) {
         self.keyed = true;
         self.last_ms = now;
+        self.last_nonzero_ms = None;
         if iq {
             self.expire(now);
             self.underflow_since = (self.len == 0).then_some(now);
@@ -177,17 +182,31 @@ impl<const N: usize> DucFifo<N> {
         self.underflow_since = None;
     }
 
+    /// Whether the DUC has had only zero samples since `since` ms (inclusive), the zeros of an
+    /// underflow included: with DUC I&Q, RF is commanded only up to the last non-zero sample
+    /// (A3.9a item 6), so such a run is a gap where "RF while not keyed" runs once it is longer
+    /// than `t_blank`. True while unkeyed or before the first non-zero sample.
+    pub fn silent_since(&self, since: u64) -> bool {
+        self.last_nonzero_ms.is_none_or(|t| t < since)
+    }
+
     /// The DUC takes its samples up to `now` (192 per ms). Returns how many it took from the
     /// FIFO; the rest of the period it gets zeros.
     pub fn consume(&mut self, now: u64) -> u64 {
         if !self.keyed || self.drop_all {
             return 0;
         }
+        let start = self.last_ms;
         let want = now.saturating_sub(self.last_ms) * SAMPLES_PER_MS;
         self.last_ms = now.max(self.last_ms);
         let mut taken = 0;
         while taken < want && self.len > 0 {
             let n = (PACKET_SAMPLES - self.read).min(want - taken);
+            // The last non-zero sample of these n (6 bytes each: 24-bit I and Q), and its time.
+            let d = &self.slots[self.head].data[(self.read * 6) as usize..((self.read + n) * 6) as usize];
+            if let Some(j) = d.chunks(6).rposition(|s| s.iter().any(|&b| b != 0)) {
+                self.last_nonzero_ms = Some(start + (taken + j as u64) / SAMPLES_PER_MS);
+            }
             self.read += n;
             taken += n;
             if self.read == PACKET_SAMPLES {
@@ -270,5 +289,41 @@ mod tests {
         assert_eq!(f.dropped_cw, 1);
         assert_eq!(f.consume(50), 0);
         assert!(f.underflow_since().is_none());
+    }
+
+    /// A packet whose samples are all zero except sample `nz` (if any), I = 1.
+    fn iq(seq: u32, nz: Option<usize>) -> [u8; PACKET_LEN] {
+        let mut p = [0u8; PACKET_LEN];
+        p[..4].copy_from_slice(&seq.to_be_bytes());
+        if let Some(k) = nz {
+            p[4 + k * 6 + 2] = 1;
+        }
+        p
+    }
+
+    #[test]
+    fn the_last_non_zero_sample_marks_the_end_of_commanded_rf_a3_9a_item_6() {
+        let mut f = DucFifo::<20>::new();
+        f.key(1_000, true);
+        assert!(f.silent_since(1_000), "nothing taken yet");
+        // Two packets: the first has its last non-zero sample at index 200, the second is all
+        // zero (host CW sent as I&Q: a silence between elements).
+        f.push(&iq(1, Some(200)), 1_000);
+        f.push(&iq(2, None), 1_000);
+        f.consume(1_002); // 384 samples: all of packet 1, 144 of packet 2
+        // Sample 200 is taken 200 / 192 ms after 1000: at 1001.
+        assert!(!f.silent_since(1_001));
+        assert!(f.silent_since(1_002), "only zeros from 1002 on");
+        // The rest of packet 2 and an underflow: still zeros.
+        f.consume(1_010);
+        assert!(f.silent_since(1_002));
+        // A non-zero sample again ends the silence.
+        f.push(&iq(3, Some(0)), 1_010);
+        f.consume(1_011);
+        assert!(!f.silent_since(1_005));
+        // Each key starts afresh; unkeyed the DUC takes nothing.
+        f.unkey();
+        f.key(2_000, true);
+        assert!(f.silent_since(0));
     }
 }

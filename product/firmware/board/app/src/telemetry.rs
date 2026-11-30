@@ -215,13 +215,12 @@ pub fn latest() -> Option<Raw> {
 /// every reading is `None` and, with every threshold pending, no limit acts. A fault the limits
 /// ask for is entered in the board's latch (the arm then drops with reason 6, A3.5). Returns
 /// whether `TX_STATE` or `LIMIT_STATUS` changed.
-pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safety::tx::TxCore, now: u64, rf: &mut impl g7250_safety::keypath::Keyer) -> bool {
+/// `iq_silent`: with DUC I&Q, the DUC has taken only zero samples in the last millisecond
+/// (DucFifo::silent_since), so RF is not commanded and "RF while not keyed" runs in that gap
+/// once it is longer than `t_blank` (A3.9a item 6; P-SEN-3).
+pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safety::tx::TxCore, now: u64, iq_silent: bool, rf: &mut impl g7250_safety::keypath::Keyer) -> bool {
     let s = g7250_safety::limits::Sample { now_ms: now, ..Default::default() };
-    // With DUC I&Q, whether the samples fed are all zero (RF not commanded, A3.9a item 6) is
-    // the DUC's to report. Not wired yet: a PTT transmission with I&Q counts as commanded
-    // throughout, so "RF while not keyed" does not run in its silences. That MUST be wired
-    // before the row gets its values (P-SEN-3); until then the row is pending and inert.
-    let r = key.on_sample(s, false, tx, rf);
+    let r = key.on_sample(s, iq_silent, tx, rf);
     if let Some(code) = r.fault {
         crate::fault::raise(code);
     }

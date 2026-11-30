@@ -1481,4 +1481,26 @@ mod tests {
         let r = k.on_sample(Sample { now_ms: 101, fwd_mw: Some(200), ..Default::default() }, false, &mut tx, &mut rf);
         assert_eq!(r.fault, Some(crate::fault::code::RF_NOT_KEYED));
     }
+
+    #[test]
+    fn wired_rf_not_keyed_runs_in_a_ptt_i_and_q_silence_longer_than_t_blank_t_a3_57() {
+        let th = Thresholds { rf_not_keyed: Some(RfNotKeyed { threshold_mw: 100, t_blank_ms: 20 }), ..Thresholds::PENDING };
+        let (mut tx, mut k, mut rf) = with_limits(th);
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        let s = |t| Sample { now_ms: t, fwd_mw: Some(5_000), ..Default::default() };
+        // Non-zero samples up to 100 ms: commanded, no fault at any power.
+        for t in 1..=100 {
+            assert_eq!(k.on_sample(s(t), false, &mut tx, &mut rf).fault, None);
+        }
+        // Zeros from then on (host CW as I&Q, PTT still set): RF that has not decayed after
+        // t_blank is a fault; within t_blank it is not.
+        assert_eq!(k.on_sample(s(119), true, &mut tx, &mut rf).fault, None, "19 ms: blanked");
+        assert_eq!(k.on_sample(s(120), true, &mut tx, &mut rf).fault, Some(crate::fault::code::RF_NOT_KEYED), "20 ms");
+        // RF that decays within t_blank: no fault.
+        let (mut tx, mut k, mut rf) = with_limits(th);
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        k.on_sample(s(50), false, &mut tx, &mut rf);
+        k.on_sample(Sample { now_ms: 60, fwd_mw: Some(5_000), ..Default::default() }, true, &mut tx, &mut rf);
+        assert_eq!(k.on_sample(Sample { now_ms: 75, fwd_mw: Some(50), ..Default::default() }, true, &mut tx, &mut rf).fault, None, "decayed below the threshold");
+    }
 }

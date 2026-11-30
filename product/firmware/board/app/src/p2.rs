@@ -778,7 +778,10 @@ impl P2 {
         let mut rf = crate::BoardRf;
         let mut changed = self.key.tick(now, self.regs.keyed_timeout_ms, self.regs.tx_time_in_force(), &mut self.tx, &mut rf);
         // The sensor limits of Table A3-2 (telemetry.rs; inert while their values are pending).
-        changed |= crate::telemetry::limits_step(&mut self.key, &mut self.tx, now, &mut rf);
+        // With DUC I&Q, RF is commanded only up to the last non-zero sample the DUC took (A3.9a
+        // item 6): silent when none came in the last millisecond.
+        let iq_silent = duc(|f| f.silent_since(now.saturating_sub(1)));
+        changed |= crate::telemetry::limits_step(&mut self.key, &mut self.tx, now, iq_silent, &mut rf);
         // The DUC takes its samples while keyed; unkeyed, old I&Q ages out (B10.7). The underrun
         // check needs the underrun time of the calibration set (P-TIM-2), none in this build.
         let keyed = self.was_keyed;
