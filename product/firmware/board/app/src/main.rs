@@ -16,6 +16,7 @@ mod mgmt_init;
 mod nv;
 mod once;
 mod rx;
+mod telemetry;
 mod update;
 
 use embassy_executor::Spawner;
@@ -247,6 +248,9 @@ async fn main(spawner: Spawner) {
         // Unreachable in this build; a calibrated build must not start without a review.
         panic!("calibrated build without a reviewed key path");
     }
+
+    // The ADC1 metering inputs (PLAN 22; [HIS] HIS 85): set up once, read on demand (telemetry.rs).
+    telemetry::init();
 
     spawner.spawn(watchdog(wd).unwrap());
 

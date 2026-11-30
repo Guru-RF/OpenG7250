@@ -790,10 +790,11 @@ impl P2 {
         if let Some(owner) = self.session.owner() {
             if now >= self.next_status_ms {
                 self.next_status_ms = now + STATUS_MS;
-                // Table B9-1: sequence number, everything else 0 in this build (no PTT/KEY in
-                // v1.0, 0030; ADC words follow with the sensor driver, P-SEN-1).
+                // Table B9-1: sequence number; no PTT/KEY in v1.0 (0030).
                 let mut b = [0u8; 60];
                 b[0..4].copy_from_slice(&self.seq_status.to_be_bytes());
+                // Bytes 14-15, 22-23, 49-50: the raw ADC1 words, always filled (B9.3; PLAN 22).
+                g7250_radio::telemetry::fill_status(crate::telemetry::latest().as_ref(), &mut b);
                 // Byte 30 bit [2]: DUC FIFO underflow from the firmware's own buffer (Table B9-1).
                 if duc(|f| f.underflow_since().is_some()) {
                     b[30] |= 0x04;

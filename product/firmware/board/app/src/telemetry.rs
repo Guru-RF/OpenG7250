@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 ON8ST
+//! ADC1 reader for the metering inputs of [HIS] HIS 85 (PLAN 22, M2; B9; P-SEN-2: the sensors
+//! are read, not used for limits while TX is disabled). What the words mean is in
+//! `g7250_radio::telemetry`.
+//!
+//! No task of its own: a reading is made when the High Priority status packet asks for one
+//! (every 50 ms in a session, B9.4) and kept for `pending::SENSOR_READ_MS`, so the idle radio
+//! gains no wakes. Every wait on the ADC is bounded; an ADC that does not answer is logged once
+//! and the status words stay 0, so a missing clock can never stall the network loop.
+//!
+//! Register facts (RM0468, ADC and RCC chapters; channel numbers from the STM32H725 pin data):
+//! - inputs: PA1_C ADC1_INP1 (supply), PF11 INP2 (forward), PA6 INP3 (reflected), PC4 INP4
+//!   (PA current), PB1 INP5 (PA temperature); PA1_C is an analogue-only pad;
+//! - the GPIO pins are not written here: only the safe state writes pins of the RF ports
+//!   (docs/tx-lock-audit.md; test `forbidden`). PF11, PA6, PC4 and PB1 are in analogue mode from
+//!   reset (RM0468, GPIOx_MODER reset values) and in no row of the safe-state table, so nothing
+//!   changes them; if an earlier stage did, only the reading is wrong, never a pin level;
+//! - the analogue switch between PA1 and PA1_C (SYSCFG_PMCR) is left as it is;
+//! - kernel clock: per_ck (RCC_D3CCIPR ADCSEL = PER), which must be HSI (RCC_D1CCIPR PERSEL =
+//!   HSI, 64 MHz, the only oscillator in use, main.rs); prescaler /2 in asynchronous mode; boost
+//!   for up to 50 MHz, which covers the clock with or without the extra /2 of asynchronous mode;
+//! - 12-bit results (N = 4095, record `cal_info`), single conversions, software start.
+
+use core::cell::Cell;
+use cortex_m::interrupt::{Mutex, free};
+use embassy_stm32::pac;
+use embassy_stm32::pac::adc::vals::{Adcaldif, Boost, Difsel, Pcsel, Res, SampleTime};
+use embassy_stm32::pac::adccommon::vals::{Ckmode, Presc};
+use embassy_time::Instant;
+use g7250_board::println;
+use g7250_radio::telemetry::{Raw, pending};
+
+/// Channels of ADC1 in the order of [`Raw`]'s fields: forward, reflected, PA current, PA
+/// temperature, supply.
+const CHANNELS: [u8; 5] = [2, 3, 4, 5, 1];
+/// Sampling time for every channel: long, for the detector and divider sources of unknown
+/// impedance (HIS-11); 5 conversions take well under 0.2 ms at the clock above.
+const SAMPLE: SampleTime = SampleTime::CYCLES64_5;
+/// Bounds on the waits: regulator start-up (10 us in RM0468), calibration, enable, conversion.
+const REGULATOR_US: u64 = 50;
+const CALIBRATION_US: u64 = 20_000;
+const READY_US: u64 = 1_000;
+const CONVERSION_US: u64 = 200;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    Off,
+    Ready,
+    Failed,
+}
+
+#[derive(Clone, Copy)]
+struct Reader {
+    state: State,
+    last: Option<Raw>,
+    at_ms: u64,
+}
+
+static READER: Mutex<Cell<Reader>> = Mutex::new(Cell::new(Reader { state: State::Off, last: None, at_ms: 0 }));
+
+/// Wait until `done` holds, at most `us` microseconds.
+fn wait(us: u64, done: impl Fn() -> bool) -> bool {
+    let t = Instant::now();
+    while !done() {
+        if t.elapsed().as_micros() > us {
+            return false;
+        }
+    }
+    true
+}
+
+/// Set ADC1 up once, after `embassy_stm32::init`. Never fails loudly: an ADC that does not come
+/// up leaves the status words at 0 and says why on the console.
+pub fn init() {
+    let state = match start() {
+        Ok(()) => {
+            println!("app: sensors: ADC1 ready (12 bit; fwd, rev, PA current, PA temperature, supply; P-SEN-1 pending)");
+            State::Ready
+        }
+        Err(why) => {
+            println!("app: sensors: ADC1 not started ({}); status power and supply words stay 0", why);
+            State::Failed
+        }
+    };
+    free(|cs| {
+        let c = READER.borrow(cs);
+        let mut r = c.get();
+        r.state = state;
+        c.set(r);
+    });
+}
+
+fn start() -> Result<(), &'static str> {
+    if pac::RCC.d1ccipr().read().persel() != pac::rcc::vals::Persel::HSI {
+        return Err("per_ck is not HSI");
+    }
+    pac::RCC.d3ccipr().modify(|w| w.set_adcsel(pac::rcc::vals::Adcsel::PER));
+    pac::RCC.ahb1enr().modify(|w| w.set_adc12en(true));
+    let _ = pac::RCC.ahb1enr().read();
+
+    pac::ADC12_COMMON.ccr().modify(|w| {
+        w.set_ckmode(Ckmode::ASYNCHRONOUS);
+        w.set_presc(Presc::DIV2);
+    });
+    let adc = pac::ADC1;
+    if adc.cr().read().aden() {
+        return Err("ADC1 already enabled by an earlier stage");
+    }
+    adc.cr().modify(|w| {
+        w.set_deeppwd(false);
+        w.set_advregen(true);
+        w.set_boost(Boost::LT50);
+    });
+    let t = Instant::now();
+    while t.elapsed().as_micros() < REGULATOR_US {}
+
+    adc.difsel().write(|w| {
+        for n in 0..20 {
+            w.set_difsel(n, Difsel::SINGLE_ENDED);
+        }
+    });
+    adc.cr().modify(|w| {
+        w.set_adcaldif(Adcaldif::SINGLE_ENDED);
+        w.set_adcallin(true);
+        w.set_adcal(true);
+    });
+    if !wait(CALIBRATION_US, || !adc.cr().read().adcal()) {
+        return Err("calibration did not end");
+    }
+
+    adc.isr().write(|w| w.set_adrdy(true));
+    adc.cr().modify(|w| w.set_aden(true));
+    if !wait(READY_US, || adc.isr().read().adrdy()) {
+        return Err("ADRDY not set");
+    }
+
+    adc.cfgr().modify(|w| {
+        w.set_res(Res::BITS12V);
+        w.set_cont(false);
+    });
+    adc.cfgr2().modify(|w| w.set_lshift(0));
+    adc.pcsel().modify(|w| {
+        for c in CHANNELS {
+            w.set_pcsel(c as usize, Pcsel::PRESELECTED);
+        }
+    });
+    adc.smpr(0).modify(|w| {
+        for c in CHANNELS {
+            w.set_smp(c as usize, SAMPLE);
+        }
+    });
+    adc.sqr1().modify(|w| w.set_l(0));
+    Ok(())
+}
+
+/// One conversion of channel `c`, or `None` if it does not end in time.
+fn convert(c: u8) -> Option<u16> {
+    let adc = pac::ADC1;
+    adc.sqr1().modify(|w| w.set_sq(0, c));
+    adc.isr().write(|w| {
+        w.set_eoc(true);
+        w.set_eos(true);
+        w.set_ovr(true);
+    });
+    adc.cr().modify(|w| w.set_adstart(true));
+    if !wait(CONVERSION_US, || adc.isr().read().eoc()) {
+        return None;
+    }
+    Some(adc.dr().read().rdata() as u16)
+}
+
+/// The latest reading, new if the last one is `SENSOR_READ_MS` old; `None` while ADC1 is not
+/// ready. A conversion that does not end marks the ADC failed (logged once).
+pub fn latest() -> Option<Raw> {
+    let now = Instant::now().as_millis();
+    let r = free(|cs| READER.borrow(cs).get());
+    match r.state {
+        State::Ready => {}
+        State::Off | State::Failed => return None,
+    }
+    if r.last.is_some() && now.saturating_sub(r.at_ms) < pending::SENSOR_READ_MS {
+        return r.last;
+    }
+    let mut w = [0u16; 5];
+    for (i, c) in CHANNELS.into_iter().enumerate() {
+        match convert(c) {
+            Some(v) => w[i] = v,
+            None => {
+                println!("app: sensors: ADC1 conversion of channel {} did not end; reading stopped", c);
+                free(|cs| {
+                    let cell = READER.borrow(cs);
+                    let mut s = cell.get();
+                    s.state = State::Failed;
+                    s.last = None;
+                    cell.set(s);
+                });
+                return None;
+            }
+        }
+    }
+    let raw = Raw { fwd: w[0], rev: w[1], pa_current: w[2], pa_temp: w[3], supply: w[4] };
+    free(|cs| {
+        let cell = READER.borrow(cs);
+        let mut s = cell.get();
+        s.last = Some(raw);
+        s.at_ms = now;
+        cell.set(s);
+    });
+    Some(raw)
+}
