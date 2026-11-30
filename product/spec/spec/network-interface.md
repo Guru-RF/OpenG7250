@@ -2241,7 +2241,16 @@ These figures hold at the SPI clock known to work and do not depend on P-NET-1; 
 from port 1027, from any source and before the owner check, under the name `hp_rx` (0058), so
 that a lost packet shows even when it repeats the state in force. The [CH394] datasheet gives no
 per-socket receive-overflow count for UDP sockets, so none is defined; a drop shows as a
-shortfall in `hp_rx`.
+shortfall in `hp_rx`, and for a host that numbers its packets also in `gap_1027` (B11.6).
+
+Firmware note: with two packets in the 4 KB buffer (Table B2-2), item 2 means the firmware reads
+port 1027 at least every 2 ms; a read pass every 2 to 4 ms does not meet it.
+
+Host note: a host that sends a High Priority packet on every change (as some [P2] hosts do) stays
+within these figures if it sends no more than two packets within 2 ms and otherwise keeps them
+at least 1 ms apart, for example by merging the changes of 1 ms into one packet. Packets beyond
+that may be lost at the CH394 without a count of their own; since every packet carries the whole
+state, the next packet restores it, but a PTT or CWX edge in a lost packet is lost with it.
 
 **Flash work** (0055). Writing or erasing the MCU's flash can stall the processor for up to a
 few seconds (a sector erase). While a management write that writes flash (`SET_CONFIG`,
