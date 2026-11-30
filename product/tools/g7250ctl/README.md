@@ -197,6 +197,11 @@ The offset is where port p sits (p + offset; tb's model on base 14000; emu's ins
 - B11.6a: stale copies of a High Priority packet are dropped (`hp_stale`), and the fifth in a
   row resynchronises (`hp_resync`);
 - with `G7250_LIVE_SECRET_FILE` also: `measure rx`, which restores the calibration set.
+- with `--features live-tests`, `G7250_LIVE_SECRET_FILE` and `G7250_LIVE_TX_CALSET` (a
+  complete synthetic set from the target's owner): a key, then a stale copy of a keyed High
+  Priority packet (PTT 1, old number), which must not key again (B11.6a). The feature exists
+  for this test only. It works on loopback targets only, a release build refuses it, and the
+  binary never uses it. The target's set is restored by its id afterwards.
 
 Nothing keys.
 

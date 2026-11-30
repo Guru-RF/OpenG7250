@@ -5,6 +5,9 @@
 //! with the firmware (`g7250-proto`); this crate holds the host side: transport and
 //! retransmission, discovery, and output.
 
+#[cfg(all(feature = "live-tests", not(debug_assertions)))]
+compile_error!("the live-tests feature is for test builds only; it is never part of a release build");
+
 pub mod args;
 pub mod calset;
 pub mod caps;

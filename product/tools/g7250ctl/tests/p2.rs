@@ -427,3 +427,30 @@ fn unnumbered_sends_0_in_every_high_priority_packet() {
     let n = hp_numbers(&f);
     assert!(n.len() >= 3 && n.iter().all(|x| *x == 0), "{n:?}");
 }
+
+/// The live-tests feature's stale keyed copy: refused off loopback, before a key, while
+/// unnumbered; after a key it carries PTT 1 under an old number.
+#[cfg(feature = "live-tests")]
+#[test]
+fn the_stale_keyed_copy_is_fenced() {
+    // Not loopback: refused before anything is sent.
+    let mut far = Session::new(client(), Radio { ip: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), offset: 0 });
+    assert!(far.send_stale_keyed_copy().unwrap_err().to_string().contains("not a loopback"));
+    let f = fake(ArmAnswer::Accept);
+    let mut s = Session::new(client(), f.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    assert!(s.send_stale_keyed_copy().unwrap_err().to_string().contains("no key"));
+    let arm = s.arm(4, Duration::from_millis(500)).unwrap();
+    let permit = KeyPermit::grant(true, true, &arm).unwrap();
+    s.key_carrier(&permit, &Carrier { duc_hz: 7_100_000, drive: 1, amplitude: 0.1, duration: Duration::from_millis(120) }, &mut |_| {}).unwrap();
+    let last = s.hp_last_number();
+    let n = s.send_stale_keyed_copy().unwrap();
+    assert!(n < last, "{n} is older than {last}");
+    s.hp_numbered = false;
+    assert!(s.send_stale_keyed_copy().unwrap_err().to_string().contains("unnumbered"));
+    s.stop().unwrap();
+    thread::sleep(Duration::from_millis(50));
+    let hp = by_port(&f, port::HIGH_PRIORITY);
+    let with_n = hp.iter().filter(|p| u32::from_be_bytes([p.0[0], p.0[1], p.0[2], p.0[3]]) == n && p.0[4] & 2 != 0).count();
+    assert_eq!(with_n, 2, "the keyed packet and its one stale copy, both PTT 1 under number {n}");
+}

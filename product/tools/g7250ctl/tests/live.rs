@@ -229,3 +229,92 @@ fn stale_high_priority_packets_are_dropped_and_five_resynchronise() {
     assert_eq!((d(&before, &mid, "hp_stale"), d(&before, &mid, "hp_resync")), (2, 0), "two stale copies dropped, no resync: {mid:?}");
     assert_eq!((d(&mid, &after, "hp_stale"), d(&mid, &after, "hp_resync")), (4, 1), "five in a row: four dropped, the fifth resynchronises: {after:?}");
 }
+
+/// B11.6a, the key side (cargo feature `live-tests`; loopback targets only): after a key, a stale
+/// copy of a keyed High Priority packet (PTT 1, old number) must not key again; it is dropped
+/// and counted (`hp_stale`). Needs a target that can arm: G7250_LIVE_SECRET_FILE, and
+/// G7250_LIVE_TX_CALSET, a file of `ID=HEX` lines forming a complete synthetic calibration set
+/// (as the target's owner gives it). The target's set is saved first and restored by its id at
+/// the end, also when the test fails.
+#[cfg(feature = "live-tests")]
+#[test]
+#[ignore]
+fn a_stale_keyed_copy_does_not_key_again() {
+    use g7250ctl::p2::session::{Carrier, KeyPermit};
+    use g7250ctl::{reads, secret::Secret, transport::Client, writes};
+    let l = need_live!();
+    assert!(l.radio.ip.is_loopback(), "keying tests run on loopback targets only");
+    let (Ok(key), Ok(calset)) = (std::env::var("G7250_LIVE_SECRET_FILE"), std::env::var("G7250_LIVE_TX_CALSET")) else {
+        eprintln!("G7250_LIVE_SECRET_FILE or G7250_LIVE_TX_CALSET not set: skipped");
+        return;
+    };
+    let secret = Secret::load(Some(std::path::Path::new(&key))).unwrap();
+    let entries: Vec<(String, Vec<u8>)> = std::fs::read_to_string(&calset)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .map(|l| g7250ctl::args::parse_entry(l.trim()).unwrap())
+        .collect();
+    let mgmt = l.radio.addr(7251);
+    let mport = if l.local_port == 0 { 0 } else { l.local_port + 1 };
+    let mut c = Client::on_port(mport).unwrap();
+    let old = reads::get_calibration(&mut c, mgmt).unwrap();
+    let (_, tx) = writes::set_calibration(&mut c, mgmt, &secret, 1, "g7250ctl live test: synthetic, restored after the test", &entries).unwrap();
+    drop(c);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert!(tx, "the synthetic set must unlock TX (record tx bit 4) on this target");
+        let before = stats(&l);
+        let mut s = Session::new(sock(&l), l.radio);
+        s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+        s.pump(Instant::now() + Duration::from_millis(300), &mut |_| {}).unwrap();
+        let arm = s.arm(4, Duration::from_secs(1)).unwrap();
+        let permit = KeyPermit::grant(true, tx, &arm).unwrap_or_else(|e| panic!("{e}"));
+        let mut keyed_seen = false;
+        // Every TX_STATE and TX_ARM_STATE seen around the key, with its time, for the message.
+        let t0 = Instant::now();
+        let mut trace: Vec<String> = vec![format!("arm {}", regs::describe(regs::TX_ARM_STATE, arm.state))];
+        let note = |i: &Incoming, trace: &mut Vec<String>| {
+            if let Incoming::Registers(p) = i {
+                for (a, v) in p.iter().filter(|p| matches!(p.0, regs::TX_STATE | regs::TX_ARM_STATE | regs::STREAM_STATUS)) {
+                    trace.push(format!("{:>5} ms {} {}", t0.elapsed().as_millis(), regs::name(*a).unwrap_or("-"), regs::describe(*a, *v)));
+                }
+            }
+        };
+        s.key_carrier(&permit, &Carrier { duc_hz: 7_100_000, drive: 1, amplitude: 0.05, duration: Duration::from_millis(200) }, &mut |i| {
+            note(i, &mut trace);
+            if let Incoming::Registers(p) = i {
+                keyed_seen |= p.iter().any(|(a, v)| *a == regs::TX_STATE && v & 1 != 0);
+            }
+        })
+        .unwrap();
+        s.pump(Instant::now() + Duration::from_millis(300), &mut |i| note(i, &mut trace)).unwrap();
+        assert!(keyed_seen, "the key itself did not key, so the test would prove nothing:\n{}", trace.join("\n"));
+        let mid = stats(&l);
+        let n = s.send_stale_keyed_copy().unwrap();
+        let mut rekeyed = false;
+        s.pump(Instant::now() + Duration::from_millis(400), &mut |i| {
+            if let Incoming::Registers(p) = i {
+                rekeyed |= p.iter().any(|(a, v)| *a == regs::TX_STATE && v & 1 != 0);
+            }
+        })
+        .unwrap();
+        let tx_state = s.read_ro(&[regs::TX_STATE], Duration::from_millis(600)).unwrap();
+        s.disarm().unwrap();
+        s.stop().unwrap();
+        let after = stats(&l);
+        assert!(!rekeyed && tx_state.get(&regs::TX_STATE).is_some_and(|v| v & 1 == 0), "the stale copy {n} keyed again");
+        let d = |a: &std::collections::BTreeMap<String, u64>, b: &std::collections::BTreeMap<String, u64>| b.get("hp_stale").copied().unwrap_or(0) - a.get("hp_stale").copied().unwrap_or(0);
+        assert_eq!(d(&mid, &after), 1, "the copy is dropped and counted once (before the key: {before:?})");
+    }));
+    // Restore the target's set by its id, whatever happened above.
+    let mut c = Client::on_port(mport).unwrap();
+    let restored = if old.is_none() {
+        writes::clear_calibration(&mut c, mgmt, &secret).map(|_| true)
+    } else {
+        writes::set_calibration(&mut c, mgmt, &secret, old.date, &old.source, &old.entries).map(|(id, _)| id == old.id)
+    };
+    assert!(matches!(restored, Ok(true)), "the target's calibration set was not restored: {restored:?}");
+    if let Err(p) = result {
+        std::panic::resume_unwind(p);
+    }
+}

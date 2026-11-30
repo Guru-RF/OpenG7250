@@ -210,6 +210,10 @@ pub struct Session {
     pub hp_numbered: bool,
     /// The number the next High Priority packet carries when numbered.
     hp_next: u32,
+    /// The first keyed High Priority packet of the last key and its number (for the
+    /// `live-tests` feature's stale copy).
+    #[cfg_attr(not(feature = "live-tests"), allow(dead_code))]
+    keyed_copy: Option<(HighPriority, u32)>,
     /// Every register value the radio pushed or answered, latest first wins.
     pub registers: BTreeMap<u16, u32>,
     buf: Vec<u8>,
@@ -230,6 +234,7 @@ impl Session {
             setup_gap: Duration::from_millis(50),
             hp_numbered: true,
             hp_next: 1,
+            keyed_copy: None,
             registers: BTreeMap::new(),
             buf: vec![0u8; 2048],
         }
@@ -370,6 +375,7 @@ impl Session {
         }
         self.hp.ptt = true;
         self.send_hp()?;
+        self.keyed_copy = Some((self.hp, if self.hp_numbered { self.hp_last_number() } else { 0 }));
         let t0 = Instant::now();
         let period = Duration::from_micros(1_250);
         let mut next = t0;
@@ -511,6 +517,41 @@ impl Session {
     /// Disarm (B10.2 item 2: 0 disarms).
     pub fn disarm(&mut self) -> io::Result<()> {
         self.write_registers(&[(regs::TX_ARM, 0)])
+    }
+}
+
+/// Test-only (cargo feature `live-tests`, debug builds, never the binary): stale copies of a
+/// keyed packet, to show on a loopback target that a reorder does not key (B11.6a).
+#[cfg(feature = "live-tests")]
+impl Session {
+    /// Send again, after the unkey, the first keyed High Priority packet of the last key under
+    /// its own number: a reordered copy carrying PTT 1. It is refused unless all of these hold:
+    /// - the target is a loopback address (a reference model or emulator, never a radio);
+    /// - the session numbers its packets, and the copy's number is older than the last one
+    ///   sent, so a conforming radio in numbered mode must discard it;
+    /// - the key has ended.
+    ///
+    /// Returns the number the copy carried.
+    pub fn send_stale_keyed_copy(&mut self) -> io::Result<u32> {
+        let refuse = |why: &str| Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("stale keyed copy refused: {why}")));
+        if !self.radio.ip.is_loopback() {
+            return refuse("the target is not a loopback address");
+        }
+        if !self.hp_numbered {
+            return refuse("the session sends unnumbered packets");
+        }
+        if self.keying {
+            return refuse("the key has not ended");
+        }
+        let Some((hp, n)) = self.keyed_copy else {
+            return refuse("no key in this session");
+        };
+        let behind = self.hp_last_number().wrapping_sub(n);
+        if n == 0 || behind == 0 || behind >= 1 << 31 {
+            return refuse("its number is not older than the last one sent");
+        }
+        self.sock.send_to(&packets::high_priority(n, &hp), self.radio.addr(port::HIGH_PRIORITY))?;
+        Ok(n)
     }
 }
 
