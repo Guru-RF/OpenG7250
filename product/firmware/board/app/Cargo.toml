@@ -18,6 +18,13 @@ default = []
 slot-b = []
 # Test build for the emulator: compact the store at every start (never in a product image).
 test-compact-at-start = []
+# Test build for the emulator: fill the live store sector at start until 6 flash words stay
+# unwritten, so that a first secret compacts in its own request (T-A1-04, T-A1-16; never in a
+# product image).
+test-fill-store = []
+# Test build for the T-B6-28 confirmation (Annex P "P-RX-2 route"; 0060): take a P-RX-2
+# candidate set (source "p-rx-2-candidate") into RAM, never the store (never in a product image).
+prx2-candidate = ["g7250-radio/prx2-candidate"]
 
 [dependencies]
 g7250-board = { workspace = true }

@@ -49,6 +49,10 @@ use crate::pac::rcc::vals::{Hpre, Hsidiv, Ppre, Sw, Usart16910sel};
 
 pub const BAUD: u32 = 115_200;
 pub const HSI_HZ: u32 = 64_000_000;
+/// The core clock, which the DWT cycle counter counts: SYSCLK is the HSI, undivided, no PLL, in
+/// both stages (the application's `clock_config`; forbidden.rs checks it). Whoever changes the
+/// clocks changes this too.
+pub const CORE_HZ: u32 = HSI_HZ;
 
 /// Put the system clock on HSI 64 MHz with all bus prescalers at /1, whatever the previous
 /// stage left. No external clock is assumed: the HSE frequency of the Main is not in the HIS
@@ -120,7 +124,9 @@ pub fn wait_100ms() {
     syst.clear_current();
     syst.disable_interrupt();
     syst.enable_counter();
-    while !syst.has_wrapped() {}
+    while !syst.has_wrapped() {
+        crate::safe::boot_poll();
+    }
     syst.disable_counter();
 }
 
@@ -129,6 +135,7 @@ fn write_blocking(b: &[u8]) {
     for &c in b {
         while !u.isr().read().txe() {
             crate::wdg::refresh();
+            crate::safe::boot_poll();
         }
         u.tdr().write_value(pac::usart::regs::Dr(c as u32));
     }
@@ -197,7 +204,9 @@ fn drain() {
 /// Empty the ring (blocking) and wait until the last byte has left the shift register.
 pub fn flush() {
     drain();
-    while !pac::USART1.isr().read().tc() {}
+    while !pac::USART1.isr().read().tc() {
+        crate::safe::boot_poll();
+    }
 }
 
 pub struct Console;

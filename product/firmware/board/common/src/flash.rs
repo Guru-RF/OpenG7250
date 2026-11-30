@@ -16,11 +16,13 @@
 //! Reads are fault-tolerant (R0): a flash word left half-programmed or half-erased by a power
 //! loss can carry an invalid ECC, and a CPU read of it returns a bus error (RM0468, flash ECC:
 //! double error, DBECCERR1). [`read_tolerant`] reads with bus faults ignored (FAULTMASK set and
-//! SCB CCR.BFHFNMIGN, ARMv7-M) and reports such a word from FLASH_SR1, instead of a fault and a
-//! watchdog reset at every start. The store scan skips the word like a torn one; a slot with
-//! one is not bootable ([`probe`]).
+//! SCB CCR.BFHFNMIGN, ARMv7-M) and reports such a word from FLASH_SR1 and the BusFault status
+//! (g7250_safety::tolerant), instead of a fault and a watchdog reset at every start. The store
+//! scan skips the word like a torn one; an image with one fails the image check
+//! (g7250_update::image).
 
 use g7250_layout::{FLASH_BASE, FLASH_WORD, FlashGuard, Op, SECTOR_SIZE, Writer};
+use g7250_safety::tolerant::{self, CFSR_BFSR};
 use g7250_store::FlashIo;
 
 const FLASH_KEYR1: u32 = 0x5200_2004;
@@ -31,13 +33,12 @@ const IWDG1_KR: u32 = 0x5800_4800;
 /// FLASH_SR1 / FLASH_CCR1: SNECCERR1 bit 25 (single error, corrected), DBECCERR1 bit 26 (double
 /// error: the read returned a bus error).
 const SR_SNECC: u32 = 1 << 25;
-const SR_DBECC: u32 = 1 << 26;
+const SR_DBECC: u32 = tolerant::DBECCERR1;
 /// SCB CCR.BFHFNMIGN (bit 8): at priority -1 (FAULTMASK) a precise data bus fault is ignored.
 const SCB_CCR: u32 = 0xE000_ED14;
 const CCR_BFHFNMIGN: u32 = 1 << 8;
 /// SCB CFSR; the BusFault status is bits 8-15, cleared by writing ones.
 const SCB_CFSR: u32 = 0xE000_ED28;
-const CFSR_BFSR: u32 = 0x0000_FF00;
 /// FLASH_CR1: LOCK bit 0, PG bit 1, SER bit 2, START bit 7, SNB bits 10:8.
 const CR_LOCK: u32 = 1 << 0;
 const CR_PG: u32 = 1 << 1;
@@ -48,22 +49,26 @@ const SR_BUSY: u32 = (1 << 0) | (1 << 1) | (1 << 2);
 const SR_ERRORS: u32 = 0x07EE_0000;
 /// Returned instead of SR when the operation did not end within [`LIMIT_MS`].
 pub const TIMEOUT: u32 = 1 << 31;
+/// Returned when a programmed flash word reads back different from what was written.
+pub const READBACK: u32 = 1 << 30;
 const FAILED: u32 = SR_ERRORS | TIMEOUT;
-/// `t_erase_max`: the maximum 128 KiB sector erase time of the MCU fitted, from its datasheet
-/// ([STM32H72x]; B2.3; 0065 point 1).
-/// PENDING: the datasheet value is not in the repository yet (the public PDF could not be fetched
-/// here); this placeholder is NOT a datasheet figure, chosen long so that a slow but good erase
-/// is not taken as a failure. Replace it with the datasheet maximum.
+/// `t_erase_max`: the maximum 128 KiB sector erase time of the MCU fitted (B2.3; 0065 point 1):
+/// [STM32H72x] ST DS13311 Rev 5 (November 2023), section 6.3.13, Table 48 "Flash memory
+/// programming", tERASE (sector, 128 KiB) max, guaranteed by characterization: 4 s at
+/// parallelism x8, 3.6 s at x16, 2.2 s at x32; no x64 row. This driver never writes FLASH_CR
+/// PSIZE (it keeps its reset value), so the bound is the largest row, x8, 4 s, which covers every
+/// parallelism. Word programming (266 bits) is at most 580 us (x8, after 10k cycles), far inside
+/// the same 2 x t_erase_max limit.
 pub const T_ERASE_MAX_MS: u32 = 4_000;
 /// An erase or program that does not end within 2 x `t_erase_max` has failed (B2.3 "flash work
 /// that fails"; 0065 point 2).
 pub const LIMIT_MS: u32 = 2 * T_ERASE_MAX_MS;
 /// The same limit in core cycles (SYSCLK is HSI 64 MHz, no PLL); measured with the DWT cycle
 /// counter, which wraps after 67 s, far above the limit.
-const LIMIT_CYCLES: u32 = LIMIT_MS * (crate::console::HSI_HZ / 1000);
-const _: () = assert!((LIMIT_MS as u64) * (crate::console::HSI_HZ as u64 / 1000) < u32::MAX as u64 / 2);
+const LIMIT_CYCLES: u32 = LIMIT_MS * (crate::console::CORE_HZ / 1000);
+const _: () = assert!((LIMIT_MS as u64) * (crate::console::CORE_HZ as u64 / 1000) < u32::MAX as u64 / 2);
 /// The TX path check's 10 ms in cycles (A3.6b).
-const HOLD_CYCLES: u32 = g7250_safety::txpath::HOLD_MS as u32 * (crate::console::HSI_HZ / 1000);
+const HOLD_CYCLES: u32 = g7250_safety::txpath::HOLD_MS as u32 * (crate::console::CORE_HZ / 1000);
 /// DWT cycle counter (ARMv7-M): DEMCR.TRCENA (bit 24), DWT_CTRL.CYCCNTENA (bit 0), CYCCNT, and
 /// the Cortex-M7 DWT lock access register.
 const DEMCR: u32 = 0xE000_EDFC;
@@ -115,6 +120,33 @@ static SAMPLES: cortex_m::interrupt::Mutex<core::cell::Cell<Option<(Option<u8>, 
 /// Called when a flash operation ends (the application wakes its TX path check); 0 = none.
 static ON_END: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
+/// Called around the masked part of every erase and program with the operation to run (the
+/// application keeps its time over it, timekeep.rs); 0 = none (the boot stage has no time driver).
+static AROUND: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Register the hook around the masked part; it must call its argument exactly once.
+pub fn around_operation(f: fn(&mut dyn FnMut())) {
+    AROUND.store(f as usize, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Run one operation with interrupts masked; the hook runs masked too, from flash, before the
+/// operation starts and after it has ended or failed.
+fn masked(op: impl Fn(&mut g7250_safety::txpath::Sampler) -> u32, smp: &mut g7250_safety::txpath::Sampler) -> u32 {
+    let mut sr = TIMEOUT;
+    cortex_m::interrupt::free(|_| {
+        let mut run = || sr = op(smp);
+        match AROUND.load(core::sync::atomic::Ordering::Relaxed) {
+            0 => run(),
+            f => {
+                // SAFETY: only `around_operation` stores here, always this type.
+                let f: fn(&mut dyn FnMut()) = unsafe { core::mem::transmute::<usize, fn(&mut dyn FnMut())>(f) };
+                f(&mut run)
+            }
+        }
+    });
+    sr
+}
+
 /// Register the hook called after every erase or program.
 pub fn on_operation_end(f: fn()) {
     ON_END.store(f as usize, core::sync::atomic::Ordering::Relaxed);
@@ -145,7 +177,8 @@ fn operation_ended(s: &g7250_safety::txpath::Sampler) {
     }
 }
 
-fn cycles_now() -> u32 {
+/// The DWT cycle counter (running from the first flash operation on, [`cycle_counter_on`]).
+pub fn cycles_now() -> u32 {
     // SAFETY: a read of DWT CYCCNT.
     unsafe { core::ptr::read_volatile(DWT_CYCCNT as *const u32) }
 }
@@ -197,8 +230,8 @@ pub enum FlashError {
 }
 
 /// Read `buf.len()` bytes of flash at `addr` without faulting on an unreadable word: `Err(())` if
-/// any word read had a double ECC error (the bytes from it are not valid). Interrupts (and every
-/// fault but NMI) are held off for the copy only.
+/// any word read had a double ECC error or the read met a bus fault (the bytes are not valid).
+/// Interrupts (and every fault but NMI) are held off for the copy only.
 /// One instance (never inlined): `board/check-faultmask.py` checks that nothing between `cpsid f`
 /// and `cpsie f` calls or branches out of it.
 #[inline(never)]
@@ -207,7 +240,9 @@ pub fn read_tolerant(addr: u32, buf: &mut [u8]) -> Result<(), ()> {
     // SAFETY: on-chip flash, always mapped; the SCB and FLASH registers are the core's and the
     // flash interface's. FAULTMASK is set only around the copy and restored before returning.
     unsafe {
+        // Both statuses cleared first, so that what they say afterwards is of this read.
         wr(FLASH_CCR1 as *mut u32, SR_DBECC | SR_SNECC);
+        wr(SCB_CFSR as *mut u32, CFSR_BFSR);
         core::arch::asm!("cpsid f", options(nostack, preserves_flags));
         let ccr = rd(SCB_CCR as *const u32);
         wr(SCB_CCR as *mut u32, ccr | CCR_BFHFNMIGN);
@@ -219,42 +254,19 @@ pub fn read_tolerant(addr: u32, buf: &mut [u8]) -> Result<(), ()> {
             *b = rd(src.add(i));
         }
         cortex_m::asm::dsb();
+        // Both judged and cleared before anything else runs: an ignored fault's status must not
+        // be left for a later real fault, nor a later read's taken for this one's.
+        let sr1 = rd(FLASH_SR1 as *const u32);
+        let cfsr = rd(SCB_CFSR as *const u32);
+        wr(FLASH_CCR1 as *mut u32, SR_DBECC | SR_SNECC);
+        wr(SCB_CFSR as *mut u32, CFSR_BFSR);
         wr(SCB_CCR as *mut u32, ccr);
         cortex_m::asm::dsb();
         cortex_m::asm::isb();
         core::arch::asm!("cpsie f", options(nostack, preserves_flags));
-        let bad = rd(FLASH_SR1 as *const u32) & SR_DBECC != 0;
-        wr(FLASH_CCR1 as *mut u32, SR_DBECC | SR_SNECC);
-        if bad {
-            // The ignored fault left its status in the BFSR; clear it so that a later real fault
-            // is reported alone.
-            wr(SCB_CFSR as *mut u32, CFSR_BFSR);
+        if tolerant::flash_unreadable(sr1, cfsr) {
             return Err(());
         }
-    }
-    Ok(())
-}
-
-/// The flash of `r` as a slice, once [`probe`] found every word of it readable; else the address
-/// of the first unreadable word. Image checks read through this, never through a raw slice.
-pub fn mapped(r: g7250_layout::Range) -> Result<&'static [u8], u32> {
-    probe(r.start, r.end)?;
-    // SAFETY: on-chip flash, always mapped, and every word of it reads without an ECC error.
-    Ok(unsafe { core::slice::from_raw_parts(r.start as *const u8, r.len() as usize) })
-}
-
-/// Check that every flash word of `[start, end)` can be read (one read per 32-byte word, which
-/// makes the flash check the whole word's ECC). Returns the address of the first unreadable
-/// word. A caller validates an image from its mapped slice only after this, so that a torn word
-/// in it cannot fault (a slot staged when the power failed).
-pub fn probe(start: u32, end: u32) -> Result<(), u32> {
-    let mut a = start & !(FLASH_WORD - 1);
-    let mut b = [0u8; 1];
-    while a < end {
-        if read_tolerant(a, &mut b).is_err() {
-            return Err(a);
-        }
-        a += FLASH_WORD;
     }
     Ok(())
 }
@@ -345,6 +357,7 @@ impl FlashIo for RawFlash {
     type Error = FlashError;
 
     fn read(&mut self, addr: u32, buf: &mut [u8]) -> Result<(), FlashError> {
+        crate::safe::boot_poll();
         read_tolerant(addr, buf).map_err(|_| FlashError::Ecc)
     }
 
@@ -365,11 +378,19 @@ impl FlashIo for RawFlash {
             let mut smp = g7250_safety::txpath::Sampler::default();
             // SAFETY: the guard allowed [addr, addr+len) for this writer; the routine runs from
             // RAM and touches only FLASH bank 1, the target word and IWDG1 (and reads GPIO).
-            let sr = cortex_m::interrupt::free(|_| unsafe { flash_program_from_ram(a, &w, &pins, &mut smp) });
+            let sr = masked(|s| unsafe { flash_program_from_ram(a, &w, &pins, s) }, &mut smp);
             operation_ended(&smp);
             if sr & FAILED != 0 {
                 note_failure(sr);
                 return Err(FlashError::Hw(sr));
+            }
+            // Read the word back: a program that ended without an error flag but did not land
+            // (a word not taken by the flash) is a failure too, so that its block gets 55, not 0
+            // (B2.3 "flash work that fails"; A1.8).
+            let mut back = [0u8; FLASH_WORD as usize];
+            if read_tolerant(a, &mut back).is_err() || back[..] != chunk[..] {
+                note_failure(READBACK);
+                return Err(FlashError::Hw(READBACK));
             }
         }
         Ok(())
@@ -385,7 +406,7 @@ impl FlashIo for RawFlash {
         let pins = ram_pins();
         let mut smp = g7250_safety::txpath::Sampler::default();
         // SAFETY: as above, for one whole sector the guard allowed.
-        let sr = cortex_m::interrupt::free(|_| unsafe { flash_erase_from_ram(snb, &pins, &mut smp) });
+        let sr = masked(|s| unsafe { flash_erase_from_ram(snb, &pins, s) }, &mut smp);
         operation_ended(&smp);
         if sr & FAILED != 0 {
             note_failure(sr);

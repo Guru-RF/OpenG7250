@@ -37,6 +37,14 @@ pub struct Params {
     pub rx_rates: Option<u8>,
 }
 
+/// Wideband in the record (B4.8; B6.10): `streams` bit 4, `wb_format` (512 samples, 16 bits,
+/// 50 ms) and `wb_frame` (8 packets per frame) while offered; 0 while not.
+pub fn apply_wb(r: &mut [u32; LEN], offered: bool) {
+    r[0x0C] = (r[0x0C] & !(1 << 4)) | ((offered as u32) << 4);
+    r[0x55] = if offered { 0x0200_1032 } else { 0 };
+    r[0x56] = if offered { 8 } else { 0 };
+}
+
 /// `streams` bit 0 and `ddc_rates` for the DDC0 state (B4.8; 0042; 0060 point 2.4): while
 /// DDC0 is not offered `ddc_rates` keeps the rates of this firmware; once it is, only those
 /// P-RX-2 has a frame for.
@@ -96,12 +104,16 @@ pub fn build(p: &Params) -> [u32; LEN] {
     // wb_format, wb_frame: 0 (no wideband before M2).
     r[0x57] = (4095 << 16) | (1 << 8); // cal_info: N = 4095, one constant set, no constants yet (P-SEN-1)
     // cal_supply_c, cal_power: 0 until calibrated.
-    r[0xB9] = 0; // status_fill: no standard status field filled with a measurement yet (HIS-11, P-SEN-1)
+    r[0xB9] = crate::telemetry::STATUS_FILL; // status_fill: the fields status_packet fills (Table B9-1)
     r[0xBA] = 0; // clock_ref: no reference PLL known (HIS-05)
     r[0xBB] = 0; // coupler: not reported (P-SEN-1)
     r[0xBC] = (1000 << 16) | (10 << 8) | 1; // tlm_rates
     r[0xBD] = (50 << 16) | 1; // status_rates
-    r[0xBE] = 0; // tlm_count: no telemetry descriptors yet (HIS-11)
+    // tlm_count and tlm_desc[0..7]: one descriptor per present telemetry register (B4.8;
+    // telemetry::tlm_desc; T-B9-06).
+    let (n, d) = crate::telemetry::tlm_desc();
+    r[0xBE] = n;
+    r[0xBF..=0xCE].copy_from_slice(&d);
     r
 }
 
@@ -142,6 +154,39 @@ mod tests {
         assert_eq!(r[0x10], 0b1001);
         apply_rx(&mut r, false, None);
         assert_eq!((r[0x0C] & 1, r[0x10]), (0, 0x07));
+    }
+
+    #[test]
+    fn wideband_fields_follow_the_offer() {
+        let mut r = rec();
+        assert_eq!((r[0x0C] & 0x10, r[0x55], r[0x56]), (0, 0, 0), "not offered: bit 4 and both fields 0");
+        apply_wb(&mut r, true);
+        assert_eq!((r[0x0C] & 0x10, r[0x55], r[0x56]), (0x10, 0x0200_1032, 8));
+        assert_eq!(r[0x55] >> 16, 512);
+        assert_eq!((r[0x55] >> 8) & 0xFF, 16);
+        assert_eq!(r[0x55] & 0xFF, 50);
+        let other = r[0x0C] & !0x10;
+        apply_wb(&mut r, false);
+        assert_eq!((r[0x0C], r[0x55], r[0x56]), (other, 0, 0), "the other streams bits stay");
+    }
+
+    #[test]
+    fn no_audio_microphone_or_time_stamps_in_any_record() {
+        // T-B6-23, B6.11: `streams` bit 3 stays 0, so no microphone packets; bits 2 (DDC
+        // audio, 0017) and 5 (time stamps, 0004 point 1) too; whatever the other inputs.
+        for b in 0..32u8 {
+            let p = Params {
+                fw_version: 0,
+                tx_implemented: b & 1 != 0,
+                tx_calibrated: b & 2 != 0,
+                rate_384: b & 4 != 0,
+                rx_rates: if b & 8 != 0 { Some(0x0F) } else { None },
+            };
+            let mut r = build(&p);
+            apply_wb(&mut r, b & 16 != 0);
+            apply_rx(&mut r, p.rate_384, p.rx_rates);
+            assert_eq!(r[0x0C] & 0b10_1100, 0, "{b}");
+        }
     }
 
     #[test]

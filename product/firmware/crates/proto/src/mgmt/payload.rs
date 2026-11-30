@@ -189,7 +189,65 @@ pub struct Config {
     pub allow: [([u8; 4], u8); MAX_ALLOW],
 }
 
+/// Longest stored configuration; a longer one is not used (the radio keeps its copy in this size).
+pub const MAX_CONFIG: usize = 256;
+
 impl Config {
+    /// Factory configuration (Table A1-4; A1.6): DHCP with link-local fall-back, no static
+    /// address, default level 1, region 0 (Table A3-0), maximum continuous TX time 5 min (0007
+    /// Resolved 3), empty TCI allow-list. Not reported yet: per-band power limits (tag 8) and
+    /// S2/T3 (tags 9, 10: they need the calibration set).
+    pub fn factory() -> Config {
+        Config {
+            address_mode: Some(0),
+            address: Some([0; 4]),
+            netmask: Some([0; 4]),
+            gateway: Some([0; 4]),
+            default_level: Some(1),
+            region: Some(0),
+            max_tx_time_ms: Some(300_000),
+            allow_count: Some(0),
+            ..Default::default()
+        }
+    }
+
+    /// This configuration with the C-1 items (address mode, address, netmask, gateway) of
+    /// `prev`, every other item kept: the fall-back of A1.6 C-4 after an address conflict.
+    pub fn with_network_of(&self, prev: &Config) -> Config {
+        Config { address_mode: prev.address_mode, address: prev.address, netmask: prev.netmask, gateway: prev.gateway, ..*self }
+    }
+
+    /// This configuration with the C-1 items a Set IP stores (B3.9; T-B3-25): `None` (address
+    /// 0.0.0.0, or an address that is no usable host) selects DHCP and keeps the address items;
+    /// `Some` is the static address, netmask and gateway brought up. Every other item is kept.
+    pub fn with_set_ip(&self, static_items: Option<([u8; 4], [u8; 4], [u8; 4])>) -> Config {
+        match static_items {
+            None => Config { address_mode: Some(0), ..*self },
+            Some((ip, mask, gw)) => Config { address_mode: Some(1), address: Some(ip), netmask: Some(mask), gateway: Some(gw), ..*self },
+        }
+    }
+
+    /// The stored record as a start uses it: `None` (then the factory values apply) if there is
+    /// none or it does not decode.
+    pub fn stored(p: Option<&[u8]>) -> Option<Config> {
+        p.filter(|p| p.len() <= MAX_CONFIG).and_then(|p| Config::decode(p).ok())
+    }
+
+    /// The record a factory reset writes over the stored one (Table A1-4): the factory values, with
+    /// the C-3 limits (tags 7 to 10) kept. With no usable record the built-in limits, as at a start.
+    pub fn after_factory_reset(stored: Option<&[u8]>, out: &mut [u8]) -> Option<usize> {
+        let f = Config::factory();
+        let c = Config::stored(stored).unwrap_or(f);
+        Config {
+            max_tx_time_ms: c.max_tx_time_ms.or(f.max_tx_time_ms),
+            band_limit: c.band_limit,
+            swr_s2_x100: c.swr_s2_x100,
+            pa_temp_t3: c.pa_temp_t3,
+            ..f
+        }
+        .encode(out)
+    }
+
     pub fn encode(&self, out: &mut [u8]) -> Option<usize> {
         let mut w = tlv::Writer::new(out);
         if let Some(v) = self.address_mode {
@@ -591,6 +649,44 @@ pub fn calibration_entries(mut p: &[u8]) -> impl Iterator<Item = Result<(&[u8], 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_set_ip_is_stored_and_comes_back_at_the_next_start_t_b3_25() {
+        use crate::netcfg::{after_set_ip, from_items, valid_host, Mode, NetConfig};
+        let mut stored = Config::factory();
+        stored.max_tx_time_ms = Some(60_000);
+        let back_at_start = |c: &Config| {
+            let mut b = [0u8; MAX_CONFIG];
+            let n = c.encode(&mut b).unwrap();
+            let d = Config::decode(&b[..n]).unwrap();
+            assert_eq!(d.max_tx_time_ms, Some(60_000), "the other items stay");
+            from_items(d.address_mode, d.address, d.netmask, d.gateway)
+        };
+        // From DHCP on a lease: a static address, brought up and stored as the C-1 items.
+        let lease = NetConfig { mode: Mode::Dhcp, ip: [192, 168, 1, 20], mask: [255, 255, 255, 0], gateway: [192, 168, 1, 1] };
+        let want = after_set_ip(&lease, [192, 168, 1, 50]);
+        assert!(valid_host(want.ip, want.mask));
+        let c = stored.with_set_ip(Some((want.ip, want.mask, want.gateway)));
+        assert_eq!(back_at_start(&c), Some(want));
+        // 0.0.0.0 selects DHCP: address mode 0, the address items kept.
+        let d = c.with_set_ip(None);
+        assert_eq!((d.address_mode, d.address), (Some(0), Some([192, 168, 1, 50])));
+        assert_eq!(back_at_start(&d), Some(NetConfig::FACTORY));
+    }
+
+    #[test]
+    fn the_c4_fall_back_restores_the_c1_items_only_t_a1_73() {
+        let prev = Config::factory();
+        let mut now = Config { address_mode: Some(1), address: Some([169, 254, 77, 77]), netmask: Some([255, 255, 0, 0]), gateway: Some([0; 4]), ..Config::factory() };
+        now.max_tx_time_ms = Some(60_000);
+        now.band_limit[3] = Some(500);
+        let back = now.with_network_of(&prev);
+        assert_eq!((back.address_mode, back.address, back.netmask, back.gateway), (Some(0), Some([0; 4]), Some([0; 4]), Some([0; 4])));
+        assert_eq!((back.max_tx_time_ms, back.band_limit[3]), (Some(60_000), Some(500)), "the other items stay");
+        let mut b = [0u8; MAX_CONFIG];
+        let n = back.encode(&mut b).unwrap();
+        assert_eq!(Config::decode(&b[..n]).unwrap(), back);
+    }
 
     #[test]
     fn identify_roundtrip_and_tags() {

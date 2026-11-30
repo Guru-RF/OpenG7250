@@ -7,11 +7,18 @@
 
 pub mod fault;
 pub mod fpga_gate;
+pub mod hp_order;
+pub mod reset;
 pub mod rx_frame;
 pub mod counters;
 pub mod cw;
+pub mod kept;
 pub mod keypath;
+pub mod limits;
+pub mod logring;
 pub mod safe_state;
 pub mod supply;
+pub mod timekeep;
+pub mod tolerant;
 pub mod tx;
 pub mod txpath;

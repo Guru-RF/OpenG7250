@@ -2,7 +2,7 @@
 //! DHCP client (A1.11, A1.11a; RFC 2131).
 use g7250_proto::dhcp;
 use g7250_proto::netcfg::{self, Mode, NetConfig};
-use g7250_radio::dhcp_client::{Action, BORROW_MS, Client, Msg, RETURN_MS, State, WAIT_MS};
+use g7250_radio::dhcp_client::{Action, BORROW_MS, BORROW_TARGET_MS, Client, KEEP_STATIC_MS, Msg, RETURN_MS, State, WAIT_MS};
 
 const MAC: [u8; 6] = [2, 0, 0, 0, 0x72, 0x50];
 const SERVER: [u8; 4] = [192, 168, 1, 1];
@@ -59,7 +59,7 @@ fn no_server_at_power_on_keeps_trying_with_backoff() {
 
 fn bound(lease: u32) -> Client {
     let cfg = NetConfig { mode: Mode::Dhcp, ip: [192, 168, 1, 77], mask: [255, 255, 255, 0], gateway: SERVER };
-    Client::new(MAC, 5, ll(), Some((cfg, SERVER, lease)), 0)
+    Client::new(MAC, 5, ll(), Some((cfg, SERVER, dhcp::Timers::of(Some(lease), None, None))), 0)
 }
 
 #[test]
@@ -169,12 +169,13 @@ fn one_borrow_lasts_at_most_2_s_decision_0041() {
     let mut c = Client::new(MAC, 100, ll(), None, 0);
     assert!(matches!(c.poll(4_000), Action::Send { .. }));
     let x = c.xid;
-    assert!(matches!(c.on_reply(&reply(dhcp::OFFER, x, [192, 168, 1, 77], 3600), 5_900), Action::Send { .. }));
+    assert!(matches!(c.on_reply(&reply(dhcp::OFFER, x, [192, 168, 1, 77], 3600), 5_700), Action::Send { .. }));
     assert!(c.listening());
-    assert_eq!(c.poll(6_000), Action::None);
-    assert!(!c.listening(), "abandoned 2 s after the first send");
+    assert_eq!(c.poll(4_000 + WAIT_MS), Action::None);
+    assert!(!c.listening(), "abandoned 1.78 s after the first send");
     assert!(matches!(c.state, State::Init { .. }), "retried at the next interval");
-    assert_eq!(WAIT_MS + RETURN_MS, BORROW_MS);
+    assert_eq!(WAIT_MS + RETURN_MS, BORROW_TARGET_MS);
+    assert!(BORROW_TARGET_MS + 200 <= BORROW_MS, "200 ms under the bound of 0041");
 }
 
 #[test]
@@ -194,8 +195,8 @@ fn the_whole_borrow_close_and_reopen_included_is_at_most_2_s() {
             c.poll(t);
         }
         let end = t + REOPEN_MAX_MS;
-        assert!(end - t0 <= BORROW_MS, "borrow {} ms", end - t0);
-        assert!(end - t0 > BORROW_MS - 50, "not much shorter either: {} ms", end - t0);
+        assert!(end - t0 <= BORROW_TARGET_MS && BORROW_TARGET_MS < BORROW_MS, "borrow {} ms", end - t0);
+        assert!(end - t0 > BORROW_TARGET_MS - 50, "not much shorter either: {} ms", end - t0);
     }
 }
 
@@ -238,6 +239,41 @@ fn a_conflict_on_the_leased_address_declines_and_starts_again_after_10_s_0049() 
     assert_eq!(c.decline(5), None);
 }
 
+#[test]
+fn dhcp_again_after_a_decline_t_a1_73_0083() {
+    // The conflict is seen at 1 000, the DECLINE leaves at 1 030 (address change, the send).
+    let mut c = bound(3600);
+    assert!(c.decline(1_000).is_some());
+    c.decline_sent(1_030);
+    // Point 1: no earlier than 10 s after the DECLINE, and at once then (well within 12 s).
+    assert_eq!(c.next_due(), 11_030);
+    assert_eq!(c.poll(11_029), Action::None);
+    assert_eq!(c.poll(11_030), Action::Send { to: [255; 4], msg: Msg::Discover });
+    // Point 3: no answer, then the back-off of A1.11 from 4 s: 4, 8, 16 s after each wait.
+    let mut sends = vec![11_030];
+    let mut t = 11_031;
+    while sends.len() < 4 {
+        if let Action::Send { msg: Msg::Discover, .. } = c.poll(t) {
+            sends.push(t);
+        }
+        t += 1;
+    }
+    assert_eq!(sends[1] - sends[0], WAIT_MS + 4_000);
+    assert_eq!(sends[2] - sends[1], WAIT_MS + 8_000);
+    assert_eq!(sends[3] - sends[2], WAIT_MS + 16_000);
+    // Point 2: a probe that ends late (rate limit after 10 conflicts): the net loop's first
+    // poll after it sends the DISCOVER.
+    let mut c = bound(3600);
+    assert!(c.decline(1_000).is_some());
+    c.decline_sent(1_030);
+    assert!(matches!(c.poll(61_500), Action::Send { msg: Msg::Discover, .. }));
+    // A decline_sent that comes before the 10 s of decline() moves nothing earlier.
+    let mut c = bound(3600);
+    assert!(c.decline(1_000).is_some());
+    c.decline_sent(900);
+    assert_eq!(c.next_due(), 11_000);
+}
+
 /// The actions of a client polled every millisecond, and of the same client polled only at its
 /// `next_due` (the net loop's idle sleep): the same actions at the same times.
 fn run_both(mut fine: Client, end_ms: u64, start: u64) {
@@ -270,4 +306,144 @@ fn next_due_is_when_poll_acts() {
     run_both(Client::new(MAC, 100, ll(), None, 0), 200_000, 0);
     // A silent server and a short lease: renewal at T1, rebinding at T2, the pauses, the end.
     run_both(bound(120), 200_000, 0);
+}
+
+#[test]
+fn a_change_into_dhcp_mode_from_a_static_address_t_a1_100() {
+    // A1.11 (0082): the static address is kept for at most 6 s of attempts, each exchange a
+    // borrow within the bound (0041); no lease by then: the link-local fall-back (the board
+    // probes it), and DHCP goes on trying.
+    let mut c = Client::start(MAC, 7, ll(), true, 50_000);
+    assert_eq!(c.next_due(), 50_000);
+    assert!(matches!(c.poll(50_000), Action::Send { msg: Msg::Discover, .. }));
+    let mut t = 50_000;
+    let mut borrow_start = Some(50_000);
+    let mut used = None;
+    while t < 70_000 {
+        t += 10;
+        let listening = c.listening();
+        match c.poll(t) {
+            Action::Use(u) => {
+                used = Some((u, t));
+                break;
+            }
+            Action::Send { msg: Msg::Discover, .. } => borrow_start = Some(t),
+            _ => {}
+        }
+        if listening && !c.listening() {
+            let b = borrow_start.take().unwrap();
+            assert!(t - b <= BORROW_TARGET_MS - RETURN_MS, "borrow {} ms", t - b);
+        }
+    }
+    assert_eq!(used, Some((ll(), 50_000 + KEEP_STATIC_MS)), "link-local after 6 s with no lease");
+    assert!(!c.listening(), "an exchange still running is abandoned");
+    // DHCP keeps trying after the probe.
+    assert!(matches!(c.poll(56_000 + 4_000), Action::Send { msg: Msg::Discover, .. }));
+    // A lease within the 6 s: used, and no fall-back after it.
+    let mut c = Client::start(MAC, 7, ll(), true, 0);
+    assert!(matches!(c.poll(0), Action::Send { .. }));
+    let x = c.xid;
+    assert!(matches!(c.on_reply(&reply(dhcp::OFFER, x, [192, 168, 1, 77], 3600), 100), Action::Send { .. }));
+    let a = c.on_reply(&reply(dhcp::ACK, x, [192, 168, 1, 77], 3600), 200);
+    assert_eq!(a, Action::Use(NetConfig { mode: Mode::Dhcp, ip: [192, 168, 1, 77], mask: [255, 255, 255, 0], gateway: SERVER }));
+    assert_eq!(c.poll(KEEP_STATIC_MS + 10), Action::None);
+}
+
+#[test]
+fn a_change_into_dhcp_mode_from_a_link_local_address_keeps_it_t_a1_100() {
+    // A1.11 (0082): from a link-local address (the fall-back of a static one after a
+    // conflict): kept with no time limit and no probe; DHCP by borrows with the back-off.
+    let held = netcfg::link_local(MAC, 3);
+    let mut c = Client::start(MAC, 7, held, false, 0);
+    let mut sends = 0;
+    for t in (0..120_000).step_by(10) {
+        match c.poll(t) {
+            Action::Use(_) => panic!("no address change without a lease"),
+            Action::Send { .. } => sends += 1,
+            _ => {}
+        }
+    }
+    assert!(sends >= 3, "DHCP keeps trying ({sends})");
+    assert_eq!(c.link_local(), held);
+}
+
+#[test]
+fn nak_to_the_request_starts_over_with_the_backoff_and_keeps_link_local() {
+    // RFC 2131 section 3.1 item 4: a DHCPNAK in REQUESTING restarts the configuration. No
+    // address was in use from this exchange, so nothing changes until the next DISCOVER.
+    let mut c = Client::new(MAC, 100, ll(), None, 0);
+    assert!(matches!(c.poll(4_000), Action::Send { msg: Msg::Discover, .. }));
+    let x = c.xid;
+    assert!(matches!(c.on_reply(&reply(dhcp::OFFER, x, [192, 168, 1, 77], 3600), 4_100), Action::Send { msg: Msg::Request { .. }, .. }));
+    assert_eq!(c.on_reply(&reply(dhcp::NAK, x, [0; 4], 0), 4_200), Action::None);
+    // The power-on exchange was attempt 1 (Client::new with no lease); the NAK counts it.
+    assert!(matches!(c.state, State::Init { attempt: 2, .. }), "{:?}", c.state);
+    assert_eq!(c.lease(), None);
+    assert!(!c.listening(), "the socket is given back");
+    // The next DISCOVER after the back-off of attempt 1 (8 s after the NAK), not before.
+    assert_eq!(c.poll(12_199), Action::None);
+    assert!(matches!(c.poll(12_200), Action::Send { msg: Msg::Discover, .. }));
+}
+
+#[test]
+fn an_ack_whose_address_is_no_host_address_is_ignored() {
+    // A1.11: only a valid host address is used; the exchange runs on to its deadline.
+    let mut c = Client::new(MAC, 100, ll(), None, 0);
+    c.poll(4_000);
+    let x = c.xid;
+    c.on_reply(&reply(dhcp::OFFER, x, [192, 168, 1, 255], 3600), 4_100);
+    assert_eq!(c.on_reply(&reply(dhcp::ACK, x, [192, 168, 1, 255], 3600), 4_200), Action::None, "broadcast address");
+    assert_eq!(c.lease(), None);
+    assert!(c.listening());
+}
+
+/// An ACK as the T-A1-98 bench server sends it: lease 16 s, T1 8 s (option 58), T2 14 s (59).
+fn short_ack(t: u8, xid: u32) -> Vec<u8> {
+    let mut b = reply(t, xid, [192, 168, 73, 10], 16);
+    b.pop();
+    b.extend_from_slice(&[58, 4, 0, 0, 0, 8, 59, 4, 0, 0, 0, 14, 255]);
+    b
+}
+
+#[test]
+fn a_16_s_lease_is_renewed_at_8_s_and_again_after_each_ack_t_a1_98() {
+    // The bench's server (T-A1-98): the radio must renew at T1 = 8 s, not hold the address past
+    // the lease end; each ACK starts the timers again, so renewals come every 8 s.
+    let mut c = Client::new(MAC, 100, ll(), None, 0);
+    c.poll(4_000);
+    let x = c.xid;
+    c.on_reply(&short_ack(dhcp::OFFER, x), 4_100);
+    assert!(matches!(c.on_reply(&short_ack(dhcp::ACK, x), 4_200), Action::Use(cfg) if cfg.ip == [192, 168, 73, 10]));
+    let mut renewals = vec![];
+    let mut t = 4_200;
+    while t < 30_000 {
+        if let Action::Send { msg: Msg::Renew { ciaddr }, to } = c.poll(t) {
+            assert_eq!((ciaddr, to), ([192, 168, 73, 10], SERVER), "unicast to the server at T1");
+            renewals.push(t);
+            let x = c.xid;
+            // The same address again: nothing in use changes (A1.11a).
+            assert!(matches!(c.on_reply(&short_ack(dhcp::ACK, x), t + 50), Action::Use(cfg) if cfg.ip == [192, 168, 73, 10]));
+        }
+        t += 10;
+    }
+    assert_eq!(renewals, [12_200, 20_250, 28_300], "T1 after the ACK, then 8 s after each renewal's ACK");
+}
+
+#[test]
+fn a_16_s_lease_without_answers_ends_at_16_s_not_later() {
+    // No floor: with no answer to the renewals the address is given up at the lease end.
+    let mut c = Client::new(MAC, 100, ll(), None, 0);
+    c.poll(4_000);
+    let x = c.xid;
+    c.on_reply(&short_ack(dhcp::OFFER, x), 4_100);
+    c.on_reply(&short_ack(dhcp::ACK, x), 4_200);
+    let mut ended = None;
+    let mut t = 4_200;
+    while t < 40_000 && ended.is_none() {
+        if c.poll(t) == Action::Use(ll()) {
+            ended = Some(t);
+        }
+        t += 10;
+    }
+    assert_eq!(ended, Some(20_200), "4.2 s + 16 s");
 }

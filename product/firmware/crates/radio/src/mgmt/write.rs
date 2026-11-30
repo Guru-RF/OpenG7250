@@ -8,6 +8,7 @@
 //! before step 5). The update commands (`UPDATE_*`, `ROLLBACK`, A1.8) go to the context's
 //! [`Updater`](super::Updater).
 
+use g7250_safety::logring::{Entry, Ring, Words};
 use super::{Addr, Ctx, Server};
 use g7250_proto::mgmt::payload::{self, Config};
 use g7250_proto::mgmt::{self, auth, Command, Request, Status};
@@ -17,9 +18,42 @@ use g7250_proto::netcfg;
 pub const WRITE_SESSION_MS: u64 = 60_000;
 /// Built-in maximum continuous TX time, ms (0007 Resolved 3).
 const BUILTIN_TX_TIME_MS: u32 = 300_000;
-/// Built-in maximum power per band, 0.1 W (Table A3-0: 100 W).
-const BUILTIN_BAND_POWER: u16 = 1000;
-const TX_BANDS: usize = 10;
+/// Built-in maximum power of band `i`, 0.1 W: the maximum power of its `tx_band` entry (0079;
+/// B4.8), so 0 at 50 MHz until P-PWR-2. `None` for an index with no band.
+fn builtin_band_power(i: usize) -> Option<u16> {
+    crate::record::TX_BANDS.get(i).map(|b| b.2)
+}
+
+/// The configuration as `GET_CONFIG` and `SET_CONFIG` answer it (Table M-3, every item): the
+/// stored items, and tag 8 for every `tx_band` the stored record does not tighten, with the
+/// persistent value, which is then the built-in maximum of the capability record (A3.4 rule 1:
+/// "equal to the built-in value unless tightened"; [`crate::record::TX_BANDS`], SSB/CW/FM). Only
+/// the answer: the stored record keeps what was written. A record that does not decode is answered
+/// as it is.
+pub(super) fn config_reply(stored: &[u8], p: &mut [u8]) -> Option<usize> {
+    let Ok(mut c) = Config::decode(stored) else {
+        return (stored.len() <= p.len()).then(|| {
+            p[..stored.len()].copy_from_slice(stored);
+            stored.len()
+        });
+    };
+    for (i, band) in crate::record::TX_BANDS.iter().enumerate() {
+        if c.band_limit[i].is_none() {
+            c.band_limit[i] = Some(band.2);
+        }
+    }
+    c.encode(p)
+}
+
+/// The request holds a C-3 item (A1.6 C-3: tags 7 to 10).
+fn has_c3(c: &Config) -> bool {
+    c.max_tx_time_ms.is_some() || c.band_limit.iter().any(|l| l.is_some()) || c.swr_s2_x100.is_some() || c.pa_temp_t3.is_some()
+}
+
+/// The request holds every C-3 item: the TX time, the power limit of every band, S2 and T3.
+fn every_c3(c: &Config) -> bool {
+    c.max_tx_time_ms.is_some() && c.band_limit[..crate::record::TX_BANDS.len()].iter().all(|l| l.is_some()) && c.swr_s2_x100.is_some() && c.pa_temp_t3.is_some()
+}
 
 /// What the board must do after a request.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,15 +63,16 @@ pub enum Effect {
     DisarmForMaintenance,
     /// Store the secret (before the reply).
     SetSecret([u8; 32]),
-    /// Store the configuration, the full Table M-3 TLV list (before the reply).
-    SetConfig(heapless::Vec<u8, 256>),
+    /// Store the configuration, the full Table M-3 TLV list (before the reply); `true` if the
+    /// request held a C-3 item, which is then written by a compaction (A1.6 C-3; 0072 point 1).
+    SetConfig(heapless::Vec<u8, 256>, bool),
     /// Apply the stored network items (C-1) after the reply.
     ApplyNetwork,
     /// Store the calibration set (`SET_CALIBRATION` payload, before the reply).
     SetCalibration(heapless::Vec<u8, 1024>),
     ClearCalibration,
     /// Commanded reset after the reply (A1.9).
-    Restart,
+    Restart(Reason),
     /// Factory reset (Table A1-4) between steps 4 and 5 of the commanded reset, then the reset.
     FactoryReset,
     /// `UPDATE_BEGIN` accepted: the P2 session ends, streams stop, arms are refused with
@@ -45,51 +80,70 @@ pub enum Effect {
     UpdateStarted,
 }
 
-const LOG_ENTRIES: usize = 64;
-const LOG_TEXT: usize = 72;
-
-/// RAM log ring (A1.7: kept in RAM, lost at power loss; size a firmware choice).
-pub struct Log {
-    entries: [(u32, u32, u8, [u8; LOG_TEXT]); LOG_ENTRIES],
-    next_seq: u32,
+/// A slot in a log line is named by its letter (A1.8 "Log names"; 0067).
+fn slot_letter(code: u8) -> char {
+    if code == 1 { 'A' } else { 'B' }
 }
 
-impl Default for Log {
-    fn default() -> Self {
-        Self::new()
+/// Why the firmware resets (A1.7 "The reason before a commanded reset"; 0068 point 3): the last
+/// entry of the run, written after the unkey and RF gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    Restart,
+    FactoryReset,
+    /// `UPDATE_ACTIVATE`: the slot (1 A, 2 B) and version that start as the trial.
+    Activated { slot: u8, version: u32 },
+    /// `ROLLBACK`: the line of A1.8 "`ROLLBACK`".
+    Rollback(super::Rollback),
+    UpdateAbandoned,
+    TrialUnconfirmed,
+}
+
+impl Reason {
+    /// Write the reason entry.
+    pub fn log<W: Words>(self, r: &mut Ring<W>, uptime_ms: u32) {
+        match self {
+            Reason::Restart => r.log(uptime_ms, format_args!("restart: restart")),
+            Reason::FactoryReset => r.log(uptime_ms, format_args!("restart: factory-reset")),
+            Reason::Activated { slot, version: v } => {
+                r.log(uptime_ms, format_args!("restart: update-activated slot {} {}.{}.{}", slot_letter(slot), v >> 24, (v >> 16) & 0xFF, v & 0xFFFF));
+            }
+            Reason::Rollback(super::Rollback { from: (f, fv), to: (t, tv) }) => r.log(
+                uptime_ms,
+                format_args!(
+                    "rollback commanded: slot {} {}.{}.{} to slot {} {}.{}.{}",
+                    slot_letter(f),
+                    fv >> 24,
+                    (fv >> 16) & 0xFF,
+                    fv & 0xFFFF,
+                    slot_letter(t),
+                    tv >> 24,
+                    (tv >> 16) & 0xFF,
+                    tv & 0xFFFF
+                ),
+            ),
+            Reason::UpdateAbandoned => r.log(uptime_ms, format_args!("restart: update-abandoned")),
+            Reason::TrialUnconfirmed => r.log(uptime_ms, format_args!("restart: trial-unconfirmed")),
+        }
     }
 }
 
-impl Log {
-    pub const fn new() -> Self {
-        Log { entries: [(0, 0, 0, [0; LOG_TEXT]); LOG_ENTRIES], next_seq: 1 }
-    }
+/// The log (A1.7), on the ring kept over a reset (g7250_safety::logring; 0068).
+pub struct Log<W>(pub Ring<W>);
 
+impl<W: Words> Log<W> {
     pub fn push(&mut self, uptime_ms: u64, args: core::fmt::Arguments<'_>) {
-        use core::fmt::Write;
-        let mut s: heapless::String<LOG_TEXT> = heapless::String::new();
-        let _ = s.write_fmt(args);
-        let mut t = [0u8; LOG_TEXT];
-        t[..s.len()].copy_from_slice(s.as_bytes());
-        let i = (self.next_seq as usize) % LOG_ENTRIES;
-        self.entries[i] = (self.next_seq, uptime_ms as u32, s.len() as u8, t);
-        self.next_seq = self.next_seq.wrapping_add(1).max(1);
+        self.0.log(uptime_ms as u32, args);
     }
 
     pub fn clear(&mut self) {
-        for e in &mut self.entries {
-            e.0 = 0;
-        }
+        self.0.clear();
     }
 
-    /// Entries in sequence order from `first` (0 = oldest kept).
-    fn from(&self, first: u32) -> impl Iterator<Item = &(u32, u32, u8, [u8; LOG_TEXT])> {
-        let oldest = self.next_seq.saturating_sub(LOG_ENTRIES as u32).max(1);
-        let start = if first == 0 { oldest } else { first.max(oldest) };
-        (start..self.next_seq).filter_map(move |q| {
-            let e = &self.entries[(q as usize) % LOG_ENTRIES];
-            (e.0 == q).then_some(e)
-        })
+    /// Entries in sequence order from `first`, or from the oldest kept if that is newer.
+    fn from(&self, first: u32) -> impl Iterator<Item = Entry> + '_ {
+        let (oldest, next) = self.0.range();
+        (first.max(oldest)..next).filter_map(|q| self.0.entry(q))
     }
 }
 
@@ -97,7 +151,7 @@ fn ip(a: [u8; 4]) -> (u8, u8, u8, u8) {
     (a[0], a[1], a[2], a[3])
 }
 
-impl Server {
+impl<W: Words> Server<W> {
     /// `READ_LOG` (Table M-1): as many entries as fit in a reply.
     pub(super) fn read_log(&mut self, req: &[u8], p: &mut [u8]) -> (Status, usize) {
         let Some(first) = req.get(..4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]])) else {
@@ -105,14 +159,25 @@ impl Server {
         };
         let room = (mgmt::MAX_REPLY - mgmt::HEADER_LEN).min(p.len());
         let mut at = 0;
-        for (seq, up, len, text) in self.log.from(first) {
-            let e = payload::LogEntry { seq: *seq, uptime_ms: *up, text: &text[..*len as usize] };
+        for l in self.log.from(first) {
+            let e = payload::LogEntry { seq: l.seq, uptime_ms: l.uptime_ms, text: l.text() };
             if at + e.encoded_len() > room {
+                // Entries after this page exist at the time of the reply: flag bit 1 ("more
+                // blocks follow"); the follower asks again from the next sequence number (A1.7;
+                // 0074 point 6).
+                self.more = true;
                 break;
             }
             at += e.encode(&mut p[at..]).unwrap_or(0);
         }
         (Status::Ok, at)
+    }
+
+    /// `UPDATE_BLOCK` or `UPDATE_VERIFY` made room in the store (0067 addendum).
+    fn note_room(&mut self, now: u64, ctx: &mut Ctx<'_>) {
+        if ctx.update.room_made() {
+            self.log.push(now, format_args!("store: room made (update)"));
+        }
     }
 
     /// `SET_FIRST_SECRET` (A1.10): only in the one-time window while no secret is set.
@@ -154,6 +219,7 @@ impl Server {
                 }
             }
             self.writer = Some((src, now));
+            self.writer_executing = true;
         }
         let (a, b, c, d) = ip(src.0);
         match cmd {
@@ -181,7 +247,7 @@ impl Server {
             }
             Command::Restart => {
                 self.reset_pending = true;
-                let _ = self.effects.push(Effect::Restart);
+                let _ = self.effects.push(Effect::Restart(Reason::Restart));
                 self.log.push(now, format_args!("RESTART by {a}.{b}.{c}.{d}:{}", src.1));
                 (Status::Ok, 0)
             }
@@ -226,9 +292,25 @@ impl Server {
                 if payload::parse_set_calibration(req.payload).is_ok_and(|h| crate::calset::rx_cal(h.entries).is_err()) {
                     return (Status::InvalidConfig, 0);
                 }
+                // A P-RX-2 candidate (T-B6-28 route; 0060): only a test build takes it, and only
+                // as P-RX-2 alone; it never becomes the stored set (the board keeps it in RAM).
+                let candidate = crate::calset::is_candidate(req.payload);
+                if candidate && !(ctx.prx2_candidates && crate::calset::candidate(req.payload).is_some()) {
+                    return (Status::InvalidConfig, 0);
+                }
                 let mut v = heapless::Vec::new();
                 let _ = v.extend_from_slice(req.payload);
                 let _ = self.effects.push(Effect::SetCalibration(v));
+                // In a product build a candidate never gets here (the app sets prx2_candidates
+                // from the feature), and without the feature the test text is not compiled in
+                // (board check-no-test-text.py, run by build.sh).
+                #[cfg(feature = "prx2-candidate")]
+                if candidate {
+                    self.log.push(now, format_args!("TEST P-RX-2 candidate taken from {a}.{b}.{c}.{d}:{} (RAM only, not stored)", src.1));
+                } else {
+                    self.log.push(now, format_args!("calibration set by {a}.{b}.{c}.{d}:{}", src.1));
+                }
+                #[cfg(not(feature = "prx2-candidate"))]
                 self.log.push(now, format_args!("calibration set by {a}.{b}.{c}.{d}:{}", src.1));
                 // Reply: set id (SHA-256 of the set), TX calibrated. No parameter encoding of
                 // Table P-1 is fixed yet, so no set is complete: 0 (A1.12; Annex P).
@@ -266,6 +348,7 @@ impl Server {
                     Ok(count) => {
                         let _ = self.effects.push(Effect::UpdateStarted);
                         let v = pkg.version;
+                        let staging = slot_letter(ctx.update.verify_note().0);
                         self.log.push(
                             now,
                             format_args!(
@@ -275,7 +358,7 @@ impl Server {
                                 v.minor,
                                 v.build,
                                 if downgrade { " (downgrade)" } else { "" },
-                                pkg.target_slot
+                                staging
                             ),
                         );
                         let r = payload::BeginReply { block_size: mgmt::BLOCK_DATA as u16, block_count: count, one_way: false };
@@ -287,14 +370,16 @@ impl Server {
             }
             Command::UpdateBlock => {
                 let Ok(blk) = payload::Block::decode(payload) else { return (Status::Malformed, 0) };
-                match ctx.update.block(blk.number, blk.crc_ok(), blk.data, now) {
+                let r = ctx.update.block(blk.number, blk.crc_ok(), blk.data, now);
+                self.note_room(now, ctx);
+                match r {
                     Ok(received) => {
                         p[..8].copy_from_slice(&payload::block_reply(blk.number, received));
                         (Status::Ok, 8)
                     }
                     Err(Status::VerificationFailed) => {
                         // 0043: a write failure discards the transfer and is logged.
-                        self.log.push(now, format_args!("update: write of block {} to the staging slot failed; transfer discarded", blk.number));
+                        self.log.push(now, format_args!("update: write of block {} to slot {} failed; transfer discarded", blk.number, slot_letter(ctx.update.verify_note().0)));
                         (Status::VerificationFailed, 0)
                     }
                     Err(s) => (s, 0),
@@ -304,12 +389,26 @@ impl Server {
                 if !payload.is_empty() {
                     return (Status::Malformed, 0);
                 }
-                match ctx.update.verify(now) {
+                let r = ctx.update.verify(now);
+                self.note_room(now, ctx);
+                // Every update step is logged (A1.7): a good verify with the slot and version,
+                // a failed one with the check that failed.
+                let (slot, v, failed) = ctx.update.verify_note();
+                let slot = slot_letter(slot);
+                match r {
                     Ok(h) => {
+                        self.log.push(now, format_args!("update verified: slot {slot} {}.{}.{}", v >> 24, (v >> 16) & 0xFF, v & 0xFFFF));
                         p[..32].copy_from_slice(&h);
                         (Status::Ok, 32)
                     }
-                    Err(s) => (s, 0),
+                    Err(s) => {
+                        // The check that failed; a write failure is logged as such, and a verify
+                        // with no transfer changes nothing.
+                        if let (Status::VerificationFailed, Some(word)) = (s, failed) {
+                            self.log.push(now, format_args!("update verify failed: {word}"));
+                        }
+                        (s, 0)
+                    }
                 }
             }
             Command::UpdateActivate => {
@@ -321,7 +420,8 @@ impl Server {
                 match ctx.update.activate(now) {
                     Ok(()) => {
                         self.reset_pending = true;
-                        let _ = self.effects.push(Effect::Restart);
+                        let (slot, version, _) = ctx.update.verify_note();
+                        let _ = self.effects.push(Effect::Restart(Reason::Activated { slot, version }));
                         self.log.push(now, format_args!("update activated by {a}.{b}.{c}.{d}:{}: trial boot follows", src.1));
                         p[0] = 0; // not permanent: a trial boot (A1.8a item 5)
                         (Status::Ok, 1)
@@ -332,6 +432,14 @@ impl Server {
             Command::UpdateAbort => {
                 if !payload.is_empty() {
                     return (Status::Malformed, 0);
+                }
+                // No update state (no UPDATE_BEGIN accepted since the start, also in a trial
+                // image): 0 with restart needed 0; nothing changes, no 10-minute restart; it is
+                // logged (A1.8 "No transfer in progress"; 0074 point 1).
+                if !ctx.update.begun() {
+                    self.log.push(now, format_args!("update abort by {a}.{b}.{c}.{d}:{}: no update state", src.1));
+                    p[0] = 0;
+                    return (Status::Ok, 1);
                 }
                 // A second abort: 0, no effect, not logged again (0063 addendum).
                 if ctx.update.abort(now) {
@@ -347,25 +455,9 @@ impl Server {
                 match ctx.update.rollback(now) {
                     Ok(r) => {
                         self.reset_pending = true;
-                        let _ = self.effects.push(Effect::Restart);
-                        let slot = |s: u8| if s == 2 { 'B' } else { 'A' };
-                        let v = |x: u32| (x >> 24, (x >> 16) & 0xFF, x & 0xFFFF);
-                        let (f, t) = (v(r.from.1), v(r.to.1));
-                        self.log.push(
-                            now,
-                            format_args!(
-                                "rollback commanded: slot {} {}.{}.{} to slot {} {}.{}.{} (by {a}.{b}.{c}.{d}:{})",
-                                slot(r.from.0),
-                                f.0,
-                                f.1,
-                                f.2,
-                                slot(r.to.0),
-                                t.0,
-                                t.1,
-                                t.2,
-                                src.1
-                            ),
-                        );
+                        // Its line of A1.8 is the last entry before the reset (0068 addendum).
+                        let _ = self.effects.push(Effect::Restart(Reason::Rollback(r)));
+                        self.log.push(now, format_args!("ROLLBACK by {a}.{b}.{c}.{d}:{}", src.1));
                         (Status::Ok, 0)
                     }
                     Err(s) => (s, 0),
@@ -385,6 +477,11 @@ impl Server {
         // Region change while a P2 session runs: 57, before the command-specific codes (A1.6 C-6).
         if new.region.is_some_and(|r| Some(r) != cur.region) && ctx.p2_session {
             return (Status::P2SessionRuns, 0);
+        }
+        // While C-3 is lost, only a write of every C-3 item ends it; one of some gets 48, before
+        // the 62 of S2 and T3 (A1.6 "Lost"; 0072 points 5, A, G).
+        if ctx.c3_lost && has_c3(&new) && !every_c3(&new) {
+            return (Status::InvalidConfig, 0);
         }
         // S2 and T3 need the calibration set (Table M-3 note; A1.12).
         if new.touches_calibrated_limits() {
@@ -425,10 +522,8 @@ impl Server {
         }
         for (i, l) in m.band_limit.iter().enumerate() {
             if let Some(l) = l {
-                if i >= TX_BANDS {
-                    return (Status::InvalidConfig, 0);
-                }
-                if *l > BUILTIN_BAND_POWER {
+                let Some(max) = builtin_band_power(i) else { return (Status::InvalidConfig, 0) };
+                if *l > max {
                     return (Status::NotAllowed, 0);
                 }
             }
@@ -454,6 +549,7 @@ impl Server {
         }
         let mut b = [0u8; 256];
         let Some(n) = m.encode(&mut b) else { return (Status::InvalidConfig, 0) };
+        let Some(r) = config_reply(&b[..n], p) else { return (Status::TooLarge, 0) };
         let net_changed = (m.address_mode, m.address, m.netmask, m.gateway) != (cur.address_mode, cur.address, cur.netmask, cur.gateway);
         let mut v = heapless::Vec::new();
         let _ = v.extend_from_slice(&b[..n]);
@@ -461,13 +557,34 @@ impl Server {
         if ctx.armed {
             let _ = self.effects.push(Effect::DisarmForMaintenance);
         }
-        let _ = self.effects.push(Effect::SetConfig(v));
+        let _ = self.effects.push(Effect::SetConfig(v, has_c3(&new)));
         if net_changed {
             let _ = self.effects.push(Effect::ApplyNetwork);
         }
         let (a, bb, c, d) = ip(src.0);
         self.log.push(now, format_args!("configuration changed by {a}.{bb}.{c}.{d}:{}{}", src.1, if net_changed { " (network)" } else { "" }));
-        p[..n].copy_from_slice(&b[..n]);
-        (Status::Ok, n)
+        // A C-3 loosening toward the built-in value: one entry per item, with the old value, the
+        // new value and the source (A1.6 C-3; T-A1-28). Values as in Table M-3; the longest entry
+        // ("band_limit[15] 1000 -> 1000" with a 21-character source) fits the 72 bytes of a line.
+        let mut loosened = |item: core::fmt::Arguments<'_>, old: u32, new: u32| {
+            if new > old {
+                self.log.push(now, format_args!("C-3 loosened: {item} {old} -> {new} by {a}.{bb}.{c}.{d}:{}", src.1));
+            }
+        };
+        if let (Some(o), Some(n)) = (cur.max_tx_time_ms, new.max_tx_time_ms) {
+            loosened(format_args!("max_tx_time_ms"), o, n);
+        }
+        for i in 0..payload::MAX_BANDS {
+            if let (Some(o), Some(n)) = (cur.band_limit[i], new.band_limit[i]) {
+                loosened(format_args!("band_limit[{i}]"), o as u32, n as u32);
+            }
+        }
+        if let (Some(o), Some(n)) = (cur.swr_s2_x100, new.swr_s2_x100) {
+            loosened(format_args!("swr_s2_x100"), o as u32, n as u32);
+        }
+        if let (Some(o), Some(n)) = (cur.pa_temp_t3, new.pa_temp_t3) {
+            loosened(format_args!("pa_temp_t3"), o as u32, n as u32);
+        }
+        (Status::Ok, r)
     }
 }

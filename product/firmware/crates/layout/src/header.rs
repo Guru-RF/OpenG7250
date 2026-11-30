@@ -135,8 +135,7 @@ pub enum Invalid {
 
 /// CRC over `image[..length]` with the header's `crc` field taken as zero.
 pub fn image_crc(image: &[u8], length: usize) -> u32 {
-    let h = crate::HEADER_OFFSET as usize;
-    let crc_at = h + CRC_FIELD;
+    let crc_at = crate::HEADER_OFFSET as usize + CRC_FIELD;
     let mut c = crc32::init();
     c = crc32::update(c, &image[..crc_at]);
     c = crc32::update(c, &[0, 0, 0, 0]);
@@ -146,6 +145,7 @@ pub fn image_crc(image: &[u8], length: usize) -> u32 {
 
 /// Check that `image` (the bytes of a slot, starting at the slot's first byte) holds a sealed,
 /// bootable application linked for `slot`.
+/// For the host tools; the radio streams the same check over its flash (`g7250_update::image`).
 pub fn validate(image: &[u8], kind: Kind, region: Range, ram: Range) -> Result<Header, Invalid> {
     let h = crate::HEADER_OFFSET as usize;
     let hdr = Header::parse(image.get(h..).ok_or(Invalid::NoHeader)?).ok_or(Invalid::NoHeader)?;

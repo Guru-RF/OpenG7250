@@ -18,6 +18,32 @@ pub fn rx_cal_of_set(set: &[u8]) -> Option<RxCal> {
     rx_cal(h.entries).ok().flatten()
 }
 
+/// Source of a P-RX-2 candidate set (the T-B6-28 confirmation route of Annex P; 0060): a
+/// `SET_CALIBRATION` with this source that holds P-RX-2 and nothing else. Only a test build
+/// (app feature `prx2-candidate`) takes it, into RAM, never into the store; any other build
+/// refuses it with 48 (`mgmt::Ctx::prx2_candidates`).
+pub const CANDIDATE_SOURCE: &[u8] = b"p-rx-2-candidate";
+
+/// Whether a `SET_CALIBRATION` payload carries the candidate source.
+pub fn is_candidate(set: &[u8]) -> bool {
+    payload::parse_set_calibration(set).is_ok_and(|h| h.source == CANDIDATE_SOURCE)
+}
+
+/// The P-RX-2 of a candidate set: `None` unless the source is `CANDIDATE_SOURCE`, the only
+/// entry is P-RX-2 and its value decodes (Table P-1).
+pub fn candidate(set: &[u8]) -> Option<RxCal> {
+    let h = payload::parse_set_calibration(set).ok()?;
+    if h.source != CANDIDATE_SOURCE {
+        return None;
+    }
+    let mut e = payload::calibration_entries(h.entries);
+    let (id, v) = e.next()?.ok()?;
+    if id != b"P-RX-2" || e.next().is_some() {
+        return None;
+    }
+    RxCal::decode(v).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -43,5 +69,33 @@ mod tests {
         assert_eq!(rx_cal_of_set(&set(&[("P-RF-2", &[1, 2])])), None);
         assert_eq!(rx_cal(&set(&[("P-RX-2", &[0, 3])])[8..]), Err(Bad));
         assert_eq!(rx_cal_of_set(&[0u8; 37][32..]), None, "no set stored (37 zero bytes)");
+    }
+
+    fn with_source(src: &[u8], entries: &[(&str, &[u8])]) -> std::vec::Vec<u8> {
+        let s = set(entries);
+        let mut v = std::vec![0, 0, 0, 1, src.len() as u8];
+        v.extend_from_slice(src);
+        v.extend_from_slice(&s[8..]);
+        v
+    }
+
+    #[test]
+    fn candidate_sets() {
+        let mut good = std::vec![0u8, 1, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0x40];
+        good.extend_from_slice(&[0; 10]);
+        let c = with_source(CANDIDATE_SOURCE, &[("P-RX-2", &good)]);
+        assert!(is_candidate(&c));
+        assert_eq!(candidate(&c).map(|r| (r.ddc0_offset, r.rate_mask())), Some((1, 0b0001)));
+        // The same entry under another source is an ordinary set, not a candidate.
+        let plain = with_source(b"cap", &[("P-RX-2", &good)]);
+        assert!(!is_candidate(&plain));
+        assert_eq!(candidate(&plain), None);
+        // Only P-RX-2, and only a value that decodes.
+        assert!(is_candidate(&with_source(CANDIDATE_SOURCE, &[("P-RF-2", &[1, 2]), ("P-RX-2", &good)])));
+        assert_eq!(candidate(&with_source(CANDIDATE_SOURCE, &[("P-RF-2", &[1, 2]), ("P-RX-2", &good)])), None);
+        assert_eq!(candidate(&with_source(CANDIDATE_SOURCE, &[("P-RX-2", &good), ("P-RF-2", &[1, 2])])), None);
+        assert_eq!(candidate(&with_source(CANDIDATE_SOURCE, &[("P-RX-2", &[0, 3])])), None);
+        assert_eq!(candidate(&with_source(CANDIDATE_SOURCE, &[])), None);
+        assert!(!is_candidate(&[0, 0]));
     }
 }

@@ -10,8 +10,8 @@
 //! A previous stage that writes there (the vendor bootloader, HIS 10) is caught by the checks
 //! and only costs the counts (P-SYS-9).
 //!
-//! When: the block is read only when the reset flags show no power-on or brown-out reset since
-//! the application last cleared them (the boot stage does not clear them, `reset::read`). After a
+//! When: the block is read only when the reset flags of this start (read and cleared by the boot
+//! stage, handed over) show no power-on or brown-out reset, and at least one reset. After a
 //! power loss it is written first: SRAM never written since power-up may hold words with a bad
 //! ECC, and a read of such a word is a bus error (RM0468, RAMECC). So every read is of a block
 //! this application wrote since power-up.
@@ -20,73 +20,86 @@
 //! a write goes to the slot that is not the newest valid one, header last, so a reset in the
 //! middle of a write leaves the other slot whole.
 
-use core::ptr::{addr_of_mut, read_volatile, write_volatile};
-use g7250_safety::counters::{Counters, SLOT_WORDS};
+//!
+//! What is taken from the words and written to them is g7250_safety::kept (host tests, also with
+//! words that cannot be read); here only the place and the accesses.
 
-/// Two slots. The AXI SRAM has a 64-bit ECC word: it is written in whole, aligned 64-bit words
-/// only ([HIS] HIS 10, MEDIUM), never in halves.
+use core::ptr::{addr_of, addr_of_mut, write_volatile};
+use g7250_safety::counters::Counters;
+pub use g7250_safety::kept::Handover;
+use g7250_safety::kept::{self, WORDS};
+use g7250_safety::logring::Words;
+
+/// Two counter slots, then the handover. The AXI SRAM has a 64-bit ECC word: it is written in
+/// whole, aligned 64-bit words only ([HIS] HIS 10, MEDIUM), never in halves.
+/// The whole block as one static, so that the boot stage (which uses only the handover) and the
+/// application place every part at the same address: the counter slots at 0x2401FF80, the
+/// handover after them. (Two statics let the boot stage's linker drop the unused slots and put
+/// the handover 96 bytes lower than the application looked for it.)
 #[unsafe(link_section = ".persist")]
-static mut BLOCK: core::mem::MaybeUninit<[[u64; SLOT_WORDS]; 2]> = core::mem::MaybeUninit::uninit();
-const _: () = assert!(core::mem::size_of::<[[u64; SLOT_WORDS]; 2]>() <= 128);
+static mut REGION: core::mem::MaybeUninit<[u64; WORDS]> = core::mem::MaybeUninit::uninit();
+const _: () = assert!(core::mem::size_of::<[u64; WORDS]>() <= 128);
 
-fn slot(i: usize) -> *mut u64 {
-    // SAFETY: a static of this module; only raw pointers, read and written volatile.
-    unsafe { (addr_of_mut!(BLOCK) as *mut [u64; SLOT_WORDS]).add(i) as *mut u64 }
-}
+struct Mem;
 
-fn read(i: usize) -> [u64; SLOT_WORDS] {
-    let mut w = [0u64; SLOT_WORDS];
-    for (k, x) in w.iter_mut().enumerate() {
-        // SAFETY: `slot` points into the `.persist` block (8-aligned); volatile, as it outlives
-        // the program.
-        *x = unsafe { read_volatile(slot(i).add(k)) };
+impl Words for Mem {
+    fn get(&self, i: usize) -> Option<u64> {
+        assert!(i < WORDS);
+        // SAFETY: inside the static above, only raw pointers; 8-aligned.
+        unsafe { crate::kept::read_tolerant((addr_of!(REGION) as *const u64).add(i)) }
     }
-    w
-}
-
-fn write(i: usize, w: &[u64; SLOT_WORDS]) {
-    // SAFETY: as `read`. Values and check first, the header (magic, sequence) last: a reset in
-    // between leaves this slot invalid and the other one is used.
-    unsafe {
-        for k in (1..SLOT_WORDS).rev() {
-            write_volatile(slot(i).add(k), w[k]);
-        }
-        write_volatile(slot(i), w[0]);
+    fn set(&mut self, i: usize, v: u64) {
+        assert!(i < WORDS);
+        // SAFETY: inside the static above; volatile, as it outlives the program.
+        unsafe { write_volatile((addr_of_mut!(REGION) as *mut u64).add(i), v) }
     }
 }
 
-fn newest() -> Option<(usize, u32, Counters)> {
-    Counters::newest(&read(0), &read(1))
+/// The boot stage, just before the jump.
+pub fn write_handover(h: &Handover) {
+    kept::write_handover(&mut Mem, h)
+}
+
+/// The application, at start: the boot stage's handover of this start, then cleared.
+pub fn take_handover() -> Option<Handover> {
+    kept::take_handover(&mut Mem)
 }
 
 /// At start, before any other use: `power_lost` from the reset flags (power-on or brown-out).
 /// Returns the counters kept over the reset, and whether they were found (false after a power
 /// loss, or when a previous stage overwrote the block: then they start again at 0).
 pub fn start(power_lost: bool) -> (Counters, bool) {
-    if !power_lost {
-        if let Some((_, _, c)) = newest() {
-            return (c, true);
-        }
-    }
-    let z = Counters::default();
-    write(0, &z.encode(0));
-    write(1, &z.encode(0));
-    (z, false)
+    kept::start(&mut Mem, power_lost)
 }
 
 /// The counters kept (zero if none; after [`start`] there always are some).
 pub fn get() -> Counters {
-    newest().map_or(Counters::default(), |n| n.2)
+    kept::get(&Mem)
 }
 
 /// Keep new counters (call on every change).
 pub fn set(c: &Counters) {
-    let (i, seq) = match newest() {
-        Some((_, _, old)) if old == *c => return,
-        Some((i, s, _)) => (1 - i, s.wrapping_add(1)),
-        None => (0, 1),
-    };
-    write(i, &c.encode(seq));
+    kept::set(&mut Mem, c)
+}
+
+/// The commanded-reset word (A1.7; 0078): set as the last write before a commanded reset, after
+/// the reason line `seq`. The barrier makes the write reach the RAM (the kept RAM is not cached:
+/// the D-cache is never enabled in either image).
+pub fn set_commanded(seq: u32) {
+    kept::set_commanded(&mut Mem, seq);
+    cortex_m::asm::dsb();
+}
+
+/// Clear the commanded-reset word: one write of a whole word, no read (the boot stage at every
+/// start, the fault handler).
+pub fn clear_commanded() {
+    kept::clear_commanded(&mut Mem);
+    cortex_m::asm::dsb();
+}
+
+/// The sequence number a valid commanded-reset word names (only after a start with no power loss).
+pub fn read_commanded() -> Option<u32> {
+    kept::read_commanded(&Mem)
 }
 
 /// The trip count kept.

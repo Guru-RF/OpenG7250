@@ -17,8 +17,8 @@ The checksums of the delivered files are in `out/SHA256SUMS`.
 | F1-04 | Safe state before anything else | Within 20 us of the boot stage's first instruction at 0x08020000 (0045; T-A3-06), and before any RCC clock-tree change or RAM initialisation: GPIO clocks on (AHB4ENR), then one step per port in this order: port A (PA10 high), H (PH10 high, PH11 low, PH9 high), B (PB14 low, PB5 low, PB10 low), F (PF4 high, PF6 low), C (PC7 low), D (PD12 low, PD13 high, PD5 input with pull-up), G (PG2 high, PG5 high: ATU strobes inactive, never pulsed). Per port: one BSRR write with all levels, then OTYPER, PUPDR (port D only), MODER; so each pin's level is written before it becomes an output, and PD5's pull-up is on before it leaves its analog reset mode. Then the full per-pin safe state again in table order (also speed and pulls), with no level change. ([HIS] HIS 85 `d199d33`; 0029) |
 | F1-05 | Pins never driven | PA4, PA12, PA11, PH12, PH3–PH6 stay in their reset mode for the whole run. PD5 (USART2 TX to the controller) is an input with pull-up from the safe state on: never an output, never low (HIS 70, HIS 85; T-B10-L11); nothing is sent on USART2. PD13, PG2, PG5 go high once and never low (no strobe pulse, so no ATU latch is written). |
 | F1-06 | No forbidden write | No flash write outside sectors 6 and 7 (0x080C0000–0x080FFFFF, the store, used in turn: A1.8 "Store location", 0061; the application writes one 32-byte record there at every start, the boot counter of B10.2 item 5, and compacts into the other sector when one is full); in particular nothing in 0x08000000–0x0801FFFF; no write to OPTKEYR, OPTCR or any `*_PRG` option-byte register (FLASH_ACR, KEYR, CR, SR, CCR are used for sectors 6 and 7); no I²C traffic to 0x50; no write to RCC_BDCR, PWR_CR1.DBP or PWR_BDCR; no access to the Backup SRAM (0x38800000). |
-| F1-07 | No valid slot | With slot A erased (0xFF), the boot stage prints `boot: slot A not bootable: BadMagic` (and the same for B), then `boot: no bootable image in slot A or B; holding the safe state`, then `boot: idle N` once a second, and does not reset. |
-| F1-08 | Corrupt slot | With one byte of slot A changed after loading, `boot: slot A not bootable: BadCrc`; slot A is not started. |
+| F1-07 | No valid slot | With slot A erased (0xFF), the boot stage prints `boot: slot A refused: no-record` (and the same for B; an unreadable or corrupt slot names its check instead, 0067), then `boot: no bootable image in slot A or B; holding the safe state`, then `boot: idle N` once a second, and does not reset. |
+| F1-08 | Corrupt slot | With one byte of slot A changed after loading, `boot: slot A refused: integrity`; slot A is not started; with a good slot B whose staging is not open, `boot: fallback to slot B (active slot refused, no trial)` and B starts (0067, 0068 addendum). Slot B is checked, and named, only when it is about to be started. |
 | F1-10 (T-A3-59) | Supply fault before the network (A3.5a; 0040) | With PWR_CR3 starting at another supply configuration (for example 0x00000002), or with ACTVOSRDY never set: after the banner and the `boot: start …` lines, exactly `G7250 FAULT SUPPLY <PWR_CR3, 8 upper-case hex digits> MISMATCH` (or `TIMEOUT`) CR LF, once per second, nothing else; PWR_CR3 not written; safe state held; PB5 (CH394 RST#) stays low; the IWDG is not started by the image (only refreshed); no flash write; no application start; no discovery or management answer. |
 | F1-09 | Panic or hang | Not provoked from outside; covered by the watchdog: any reset prints the boot banner again with reset cause `watchdog`. |
 
@@ -35,7 +35,7 @@ Expected console after F1-01: `net: CH394 answers, version register …`, `net: 
 | T-B3-14 | byte 20 = 1 only | no DDC streams yet |
 | T-B3-18, -20, -26, -33 | yes | |
 | T-B3-31 | replies only | at most 10/s per source; the `GET_STATS` count does not exist yet |
-| T-B3-25 | partly | address applied and answered; not stored across restart (no configuration store yet); "while running/armed" not testable yet |
+| T-B3-25 | yes | address applied, answered, stored as the C-1 items and brought up again at the next start; logged with its source in the log ring |
 | T-B3-21 | yes | only port 1024 is open in F2 (plus 68 during DHCP at start) |
 | T-B3-32 | expected to fail | second half: see spec question SQ-F2-2 |
 | T-B3-07, -08, -15, -17, -19, -22, -23, -27, -28, -29 | no | need the P2 session (B5), streams or the arm |
@@ -154,14 +154,25 @@ What the emulator should force, and what passes:
 | ST-03 | Power cut during the erase of the other sector (any point) | Next start: same generation as before, every value present, N ≥ the last value |
 | ST-04 | Power cut after each flash word written during steps 2-3 (copy, commit) | Next start: generation G or G+1, every value present, N never goes back |
 | ST-05 | During ST-01, check the bus | No instruction fetch from 0x08000000–0x080FFFFF between START and the end of BSY/QW; interrupts masked; IWDG KR written with 0xAAAA during the poll |
-| ST-06 | Flash ECC: a word with a double ECC error (DBECCERR1, the read a bus error), if the emulator can model it: (a) in the live store sector, in a record's header or payload; (b) in the other slot (a power cut while a block was programmed); (c) in the newest commit word | No fault and no watchdog reset. (a) the store opens, the older record of that kind is used, writes go on after the word; (b) `boot: slot B not bootable: unreadable flash word at 0x… (ECC)` and slot A starts; IDENTIFY tag 9 of that slot 2 (bad); ROLLBACK refused; (c) the previous generation stays live. See `docs/memory-layout.md`, "Flash ECC (R0)" |
+| ST-06 | Flash ECC: a word with a double ECC error (DBECCERR1, the read a bus error), if the emulator can model it: (a) in the live store sector, in a record's header or payload; (b) in the other slot (a power cut while a block was programmed); (c) in the newest commit word | No fault and no watchdog reset. (a) the store opens, the older record of that kind is used, writes go on after the word; (b) `boot: slot B refused: unreadable` and slot A starts; IDENTIFY tag 9 of that slot 2 (bad); ROLLBACK refused; (c) the previous generation stays live. See `docs/memory-layout.md`, "Flash ECC (R0)" |
 
 "Every value present" can be read over the management channel once step 4 exists; until then
 the console boot counter (monotonic, never back to 1) is the visible check.
 
+Image `out/test/g7250-fill.elf` (test build `test-fill-store`; never for the radio): after the
+boot counter, each start appends copies of that boot-counter record to the live sector until at
+most 6 flash words (192 bytes) stay unwritten, and logs `app: TEST store filled: live sector S
+generation G, K records added, W words unwritten`. A first `SET_FIRST_SECRET` (a 64-byte record)
+then no longer fits: its request compacts, with one erase of the other sector between the request
+and the reply (T-A1-04, T-A1-16). The starts alternate: a start that fills (K large, W 6), then
+one that only adds its boot counter (K 0, W 5). The start after that finds no room for its boot
+counter: it compacts at the start (an erase before network up, generation G+1) and fills again
+(W 6). Only the very first start from an empty store fills without that compaction.
+Nothing a host can see changes: the copies hold the current boot counter.
+
 ## Update path (A1.8; 0043)
 
-Files: `out/g7250-update-a.pkg`, `out/g7250-update-b.pkg`: the Table M-4 header (53 bytes, the
+Files: `out/g7250-<version>-slot-a.g7pk`, `out/g7250-<version>-slot-b.g7pk` (0071): the Table M-4 header (53 bytes, the
 `UPDATE_BEGIN` payload after the flags byte) followed by the sealed image for that slot. The
 running image is in slot A (`IDENTIFY` tag 23 = 1), so the B package is the one to send; both
 have the running version (accepted: not older). Console lines: `boot: record active … trial …`,
@@ -192,7 +203,8 @@ gate itself is covered by host tests (`cargo test -p g7250-safety`).
 
 | Id | Check | Expected |
 |---|---|---|
-| RD-01 (T-A3-60, P-SYS-9) | TRIP_COUNT over a reset without power loss (A3.5; persist.rs; 0050: part of the freeze rule, TX stays locked until shown). Make `TRIP_COUNT` non-zero (any limit trip once the lock opens; until then a debugger write of the `.persist` block through `persist::set_trip_count` semantics), then a software reset (`RESTART`) and, separately, a watchdog reset. | After each: `app: TRIP_COUNT n (kept over the reset)` with the same n, and `TRIP_COUNT` reads n. If it reads `(power-on or not found: from 0)`, the stage before the boot stage overwrites 0x2401FF80-0x2401FFFF: an open HIS item gets the measured answer and the block moves to the address it gives. Pending hardware parameter. |
+| RD-01 (T-A3-60, P-SYS-9; the log ring 0x2401E700–0x2401FF7F too, 0068: `start after software: log kept` after a `RESTART`) | TRIP_COUNT over a reset without power loss (A3.5; persist.rs; 0050: part of the freeze rule, TX stays locked until shown). Make `TRIP_COUNT` non-zero (any limit trip once the lock opens; until then a debugger write of the `.persist` block through `persist::set_trip_count` semantics), then a software reset (`RESTART`) and, separately, a watchdog reset. | After each: `app: TRIP_COUNT n (kept over the reset)` with the same n, and `TRIP_COUNT` reads n. If it reads `(power-on or not found: from 0)`, the stage before the boot stage overwrites 0x2401FF80-0x2401FFFF: an open HIS item gets the measured answer and the block moves to the address it gives. Pending hardware parameter. |
 | RD-02 | MACRAW length header ([CH394] 12.2.7). With no DHCP server, capture the start-up probe and look at the console. | Three ARP probes and two announcements on the wire, each 60 bytes. If `net: link-local ... probed` never comes or the frames read wrong, the 2-byte length counts itself: set `MACRAW_LEN_INCLUDES_HEADER` (crates/ch394). |
 
-| RD-03 (T-B5-20, 0054) | Busy-pass time on the radio. With a session running, send 20 High Priority packets 1 ms apart (no management write, compaction or update in progress, 0055), then read `GET_STATS`. | `net_busy_pass_max_us` well under 2000 (two packets held by port 1027's 4 KiB); about 900 expected at SPI6 16 MHz (estimate). `net_send_dropped` 0 with a live host. A value near or above 2000 means the margin of 0054 is not met: report it with the SPI clock. |
+| RD-03 (T-B5-20, 0054) | Busy-pass time on the radio. With a session running, send 20 High Priority packets 1 ms apart (no management write, compaction or update in progress, 0055), then read `GET_STATS`. | `busy_pass_max_us` well under 2000 (two packets held by port 1027's 4 KiB); about 900 expected at SPI6 16 MHz (estimate). `net_send_dropped` 0 with a live host. A value near or above 2000 means the margin of 0054 is not met: report it with the SPI clock. |
+| RD-04 (B2.3, 0065 item 1) | Flash parallelism for the erase bound. The driver never writes FLASH_CR PSIZE (board/common flash.rs), so it erases and programs at the reset value. With a debugger, read FLASH_CR1 after reset and before the first store write, and note PSIZE (bits 5:4, RM0468 FLASH_CR). | PSIZE recorded. `T_ERASE_MAX_MS` = 4 s (DS13311 Rev 5, Table 48, the x8 row, the largest) bounds every PSIZE value, so nothing changes. A value other than the reset value the RM gives is a finding: report it to the HIS. |

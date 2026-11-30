@@ -1,0 +1,1091 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 ON8ST
+//! The sensor limits of Table A3-2 (A3.4, A3.4a, A3.5), as a pure evaluator: one [`Sample`] of
+//! the measured values in, the actions of the rows out ([`Outcome`]: a power cap, an unkey with
+//! its limit id, a fault). The caller (the key path) carries the actions out.
+//!
+//! Every threshold waits for a radio measurement (Annex P: P-PWR-2, P-SEN-1 to P-SEN-4; HIS-11,
+//! HIS-12). [`Thresholds::PENDING`] has none, and a row without its thresholds never acts, so
+//! this evaluator is inert until Annex P is measured. Transmit stays closed meanwhile anyway
+//! (`NOT_CALIBRATED` at the arm, tx.rs). The host tests set test values.
+//!
+//! The thresholds given are those in force (A3.4 rule 1: the strictest of the built-in,
+//! persistent and session tiers); the tiers are combined by the caller.
+//!
+//! Reporting (Table B8-2): `LIMIT_STATUS` bit *n* limit *n* limiting (`WARN` or `REDUCE`), bit
+//! 16 + *n* tripped (`UNKEY` or stronger) since the last TX request; `TRIP_COUNT` counts the trips
+//! with action `UNKEY` or stronger (A3.5); `LIMIT_INHIBIT` bit *n* limit *n* holds an inhibit.
+//! Limit ids: Table B8-3.
+
+/// Limit ids (Table B8-3) of the rows here.
+pub mod id {
+    pub const SWR: u8 = 2;
+    pub const PA_TEMP: u8 = 3;
+    pub const FWD_POWER: u8 = 4;
+    pub const SUPPLY_VOLTAGE: u8 = 5;
+    pub const CURRENT: u8 = 6;
+    pub const SENSOR: u8 = 9;
+    pub const RF_NOT_KEYED: u8 = 10;
+}
+
+/// The thresholds in force of each row; `None`: pending hardware, the row does not act.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Thresholds {
+    pub swr: Option<SwrLimits>,
+    pub pa_temp: Option<TempLimits>,
+    pub fwd: Option<FwdLimits>,
+    pub supply: Option<SupplyLimits>,
+    /// Supply or PA current row (Table A3-2): `UNKEY` above this, mA (23 A [G7250-MAN]; final
+    /// HIS-12); recovery at the next TX request.
+    pub current_ma: Option<u32>,
+    pub sensors: Option<Plausibility>,
+    pub rf_not_keyed: Option<RfNotKeyed>,
+}
+
+impl Thresholds {
+    /// This build: every row waits for its values (Annex P).
+    pub const PENDING: Thresholds = Thresholds { swr: None, pa_temp: None, fwd: None, supply: None, current_ma: None, sensors: None, rf_not_keyed: None };
+}
+
+/// SWR row (Table A3-2; A3.4a): `REDUCE` above S1 (cap `P_swr`, held to the end of the
+/// continuous transmission), `UNKEY` above S2, both only while forward power is above `P_min`;
+/// 3 `UNKEY` trips within 10 s give `FAULT` `SWR_REPEATED` (P-PWR-2; HIS-11, HIS-12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SwrLimits {
+    /// S1 and S2, 1000 × SWR (the unit of `LIMIT_SWR`, Table B8-2).
+    pub s1_x1000: u32,
+    pub s2_x1000: u32,
+    /// `P_min`, mW: SWR is evaluated only while forward power is strictly above it.
+    pub p_min_mw: u32,
+    /// `P_swr`, mW: the cap above S1; above `P_min` (A3.4a).
+    pub p_swr_mw: u32,
+}
+
+/// PA temperature row (Table A3-2; A3.4a), on the filtered temperature (filter P-SEN-4): `WARN`
+/// at T1, `REDUCE` at T2 (cap `P_temp`, lifted below T2 minus the hysteresis; it may change during
+/// a transmission), `UNKEY` with inhibit at T3 (the inhibit lifts below T3 minus the hysteresis),
+/// `FAULT` `PA_OVERTEMP` at T4 (its condition is gone below T4 minus the hysteresis, A3.5
+/// "Clearing"). "At or above" each threshold, as A3.4a words T2. `WARN` lifts below T1 (no
+/// hysteresis in today's text). All values P-PWR-2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TempLimits {
+    /// T1 to T4, m°C (the unit of `TLM_PA_TEMP` and `LIMIT_PA_TEMP`, Table B8-2).
+    pub t_mc: [i32; 4],
+    /// Hysteresis, m°C.
+    pub hyst_mc: i32,
+    /// `P_temp`, mW.
+    pub p_temp_mw: u32,
+}
+
+/// What the forward-power detector delivers (HIS-11; the rows of Table A3-3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Detector {
+    /// PEP and envelope samples (a carrier estimate).
+    PepEnvelope,
+    /// PEP, no envelope samples.
+    Pep,
+    /// Mean only: the PEP estimate from the digital crest factor stands in for PEP (A3.4c).
+    MeanOnly,
+}
+
+/// TX mode class (`TX_MODE_CLASS`, Table B8-2): the columns of Table A3-3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModeClass {
+    Ssb,
+    /// CW and FM (constant envelope).
+    CwFm,
+    Am,
+}
+
+/// Forward-power row (Table A3-2; A3.4c; Table A3-3): the bounds of Table A3-3 on the 100 ms
+/// window; over any bound `REDUCE`, the drive lowered while the window is over (A3.3, a closed
+/// loop: whichever bound it is, PEP, PEP estimate, the class mean or the AM carrier); still over
+/// 200 ms after `REDUCE` started `UNKEY`; recovery at the next TX request. Detector kind HIS-11;
+/// `P_ssb_mean` P-PWR-2; margin P-PWR-3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FwdLimits {
+    pub detector: Detector,
+    /// `P_ssb_mean`, mW: the mean of an SSB signal of 100 W PEP (starting value 25 W).
+    pub p_ssb_mean_mw: u32,
+    /// Margin on the PEP estimate, per mille (P-PWR-3): the estimate is held to L × (1000 +
+    /// margin) / 1000.
+    pub pep_margin_permille: u32,
+}
+
+/// The AM carrier bound, built in and not host-tunable (A3.4c; [G7250-MAN]).
+pub const AM_CARRIER_MW: u32 = 25_000;
+/// `UNKEY` if still over the bound this long after `REDUCE` started (0020 §29).
+pub const FWD_REDUCE_TO_UNKEY_MS: u64 = 200;
+
+/// The 100 ms forward-power window (A3.4c), from the coupler and the DUC samples.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FwdWindow {
+    /// Mean forward power, mW.
+    pub mean_mw: u32,
+    /// Measured PEP, mW, where the detector delivers it.
+    pub pep_mw: Option<u32>,
+    /// Carrier estimate (square of the mean envelope amplitude), mW, with envelope samples.
+    pub carrier_mw: Option<u32>,
+    /// Digital crest factor max(I²+Q²) / mean(I²+Q²) of the DUC samples in the window, ×1000;
+    /// `None` for a TX path whose RF the firmware does not feed (it has no estimate).
+    pub crest_x1000: Option<u32>,
+}
+
+impl FwdWindow {
+    /// The PEP estimate (A3.4c): mean × CF; 0 with no RF in the window.
+    pub fn pep_estimate_mw(&self) -> Option<u64> {
+        self.crest_x1000.map(|cf| self.mean_mw as u64 * cf as u64 / 1000)
+    }
+}
+
+/// Supply-voltage row (Table A3-2): the range (starting values 13.8 V ± 15 %, 11.73-15.87 V
+/// [G7250-MAN], both edges inside); under-voltage while keyed: `REDUCE`, the drive lowered while
+/// the supply is under the range (A3.3, a closed loop), below `unkey_mv` `UNKEY` with inhibit;
+/// over-voltage: `UNKEY` with inhibit; `REDUCE` lifts inside the range; each inhibit lifts when
+/// the supply has been inside the range for 2 s. Final values HIS-11, HIS-12.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SupplyLimits {
+    /// The range, mV.
+    pub low_mv: u32,
+    pub high_mv: u32,
+    /// The lower value below which under-voltage unkeys, mV (below `low_mv`).
+    pub unkey_mv: u32,
+}
+
+/// Sensor plausibility row (Table A3-2): a sensor missing or out of range gives `FAULT`
+/// `SENSOR_IMPLAUSIBLE` (class 2, A3.5). The detection time and the ranges are P-SEN-2 (HIS-11).
+/// "Stuck" needs P-SEN-2's rule (a steady temperature is no fault) and is not judged here yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Plausibility {
+    /// A sensor whose range is given and that has had no reading this long is missing, ms.
+    pub missing_ms: u64,
+    /// The plausible range of each sensor, inclusive; `None`: not judged.
+    pub fwd_mw: Option<(u32, u32)>,
+    pub rev_mw: Option<(u32, u32)>,
+    pub pa_temp_mc: Option<(i32, i32)>,
+    pub supply_mv: Option<(u32, u32)>,
+    pub current_ma: Option<(u32, u32)>,
+}
+
+/// "RF while not keyed" row (Table A3-2; A3.9a item 6): forward power strictly above the threshold
+/// while no RF is commanded and `t_blank` after the end of the last RF-commanded interval gives
+/// `FAULT` `RF_NOT_KEYED` (class 2). "Commanded" is [`Sample::rf_commanded`]: with CW an element
+/// on, its ramps included, so the check runs in every element gap; with DUC I&Q up to the last
+/// non-zero sample. Threshold and `t_blank` P-SEN-3; the threshold is not above `P_rf_off`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RfNotKeyed {
+    pub threshold_mw: u32,
+    pub t_blank_ms: u64,
+}
+
+/// The supply must be inside the range this long before an inhibit lifts (0020 §29; 0022 §42).
+pub const SUPPLY_INHIBIT_LIFT_MS: u64 = 2_000;
+
+/// The window of the repeated-trip rule: 3 SWR `UNKEY` trips within 10 s (0020 §29).
+pub const SWR_REPEAT_MS: u64 = 10_000;
+pub const SWR_REPEAT_COUNT: usize = 3;
+
+/// One reading of the sensors, in engineering units (after the calibration of P-SEN-1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sample {
+    pub now_ms: u64,
+    /// The PA is keyed (RF commanded).
+    pub keyed: bool,
+    /// Forward and reflected power, mW; `None` if not measured.
+    pub fwd_mw: Option<u32>,
+    pub rev_mw: Option<u32>,
+    /// PA temperature, filtered (A3.4a; P-SEN-4), m°C.
+    pub pa_temp_mc: Option<i32>,
+    /// The 100 ms forward-power window, while keyed.
+    pub fwd_window: Option<FwdWindow>,
+    /// *L*: the forward-power limit in force for the band, PEP, mW (A3.4c "One mapping").
+    pub fwd_limit_mw: u32,
+    /// The TX mode class in force.
+    pub class: Option<ModeClass>,
+    /// Supply voltage at the power input, mV.
+    pub supply_mv: Option<u32>,
+    /// PA supply current (Idd), mA.
+    pub current_ma: Option<u32>,
+    /// RF is commanded now (for "RF while not keyed"; see [`RfNotKeyed`]).
+    pub rf_commanded: bool,
+}
+
+/// What the rows ask for after a sample. `REDUCE` comes in two kinds (A3.3): SWR and PA
+/// temperature cap forward power at a fixed value ([`Outcome::cap_mw`]); forward power and
+/// supply voltage lower the drive until the value is back inside the limit, a closed loop
+/// ([`Outcome::lower_drive`]: while a bit is set, the caller lowers the drive a further step).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Outcome {
+    /// The lowest forward-power cap of the rows that `REDUCE` with a fixed cap, mW.
+    pub cap_mw: Option<u32>,
+    /// Bit *n*: limit *n* is outside its limit now and asks for a lower drive (closed loop).
+    pub lower_drive: u16,
+    /// `UNKEY` (or stronger) by this limit id; the first row that asks.
+    pub unkey: Option<u8>,
+    /// Enter the fault state with this code (A3.5 "Entry").
+    pub fault: Option<u8>,
+}
+
+impl Outcome {
+    fn cap(&mut self, mw: u32) {
+        self.cap_mw = Some(self.cap_mw.map_or(mw, |c| c.min(mw)));
+    }
+    fn unkey(&mut self, id: u8) {
+        self.unkey.get_or_insert(id);
+    }
+    fn fault(&mut self, code: u8) {
+        self.fault.get_or_insert(code);
+    }
+}
+
+/// The evaluator: the thresholds in force and the state of each row.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    th: Thresholds,
+    /// SWR above S1 in this continuous transmission: the cap holds to its end (A3.4a).
+    swr_capped: bool,
+    /// Times of the latest SWR `UNKEY` trips, newest last.
+    swr_trips: [Option<u64>; SWR_REPEAT_COUNT],
+    /// PA temperature: at or above T2 and not yet below T2 minus the hysteresis.
+    temp_capped: bool,
+    /// At or above T4 and not yet below T4 minus the hysteresis (`PA_OVERTEMP` condition).
+    overtemp: bool,
+    /// Forward power: when `REDUCE` started (held to the next TX request).
+    fwd_reduce_at: Option<u64>,
+    /// Supply: since when it has been inside the range (for the inhibit's 2 s).
+    supply_inside_since: Option<u64>,
+    /// Plausibility: the last reading of each sensor (fwd, rev, temperature, supply, current),
+    /// and whether the fault has been entered (class 2: once, until a reset).
+    sensor_seen_ms: [Option<u64>; 5],
+    implausible: bool,
+    /// The end of the last RF-commanded interval (the last sample with RF commanded).
+    rf_commanded_until: Option<u64>,
+    rf_fault: bool,
+    /// `LIMIT_STATUS` bits 0-15: limiting now.
+    limiting: u16,
+    /// `LIMIT_STATUS` bits 16-31: tripped since the last TX request.
+    tripped: u16,
+    /// `LIMIT_INHIBIT` bits 1-15.
+    inhibit: u16,
+    /// Trips with action `UNKEY` or stronger (`TRIP_COUNT`), saturating.
+    trips: u32,
+}
+
+impl Limits {
+    pub const fn new(th: Thresholds) -> Self {
+        Limits { th, swr_capped: false, swr_trips: [None; SWR_REPEAT_COUNT], temp_capped: false, overtemp: false, fwd_reduce_at: None, supply_inside_since: None, sensor_seen_ms: [None; 5], implausible: false, rf_commanded_until: None, rf_fault: false, limiting: 0, tripped: 0, inhibit: 0, trips: 0 }
+    }
+
+    /// New thresholds in force (a tier changed, A3.4 rule 2); the state of the rows is kept.
+    pub fn set_thresholds(&mut self, th: Thresholds) {
+        self.th = th;
+    }
+
+    /// The continuous transmission ended (an unkey after which the T/R path returns to receive,
+    /// A3.4d): the SWR cap is released; the next transmission starts uncapped (A3.4a).
+    pub fn transmission_ended(&mut self) {
+        self.swr_capped = false;
+        self.limiting &= !(1 << id::SWR);
+    }
+
+    /// A new TX request: `LIMIT_STATUS` bits 16 + n count from here (Table B8-2).
+    pub fn new_request(&mut self) {
+        self.tripped = 0;
+        // Forward power: recovery at the next TX request (Table A3-2).
+        self.fwd_reduce_at = None;
+        self.limiting &= !(1 << id::FWD_POWER);
+    }
+
+    /// `LIMIT_STATUS` (Table B8-2).
+    pub fn limit_status(&self) -> u32 {
+        (self.tripped as u32) << 16 | self.limiting as u32
+    }
+
+    /// `TX_STATE` bit 1: a `WARN` is active (PA temperature at or above T1, below the cap).
+    pub fn warn_active(&self) -> bool {
+        self.limiting & (1 << id::PA_TEMP) != 0 && !self.temp_capped
+    }
+
+    /// `TX_STATE` bit 2: a `REDUCE` is active (a fixed cap, or the drive lowered by forward power
+    /// or supply voltage).
+    pub fn reduce_active(&self) -> bool {
+        self.swr_capped || self.temp_capped || self.fwd_reduce_at.is_some() || self.limiting & (1 << id::SUPPLY_VOLTAGE) != 0
+    }
+
+    /// `LIMIT_INHIBIT` (Table B8-2); non-zero: no key (`TX_STATE` bit 5).
+    pub fn inhibit(&self) -> u32 {
+        self.inhibit as u32
+    }
+
+    /// Trips with action `UNKEY` or stronger since this evaluator started (`TRIP_COUNT` adds the
+    /// count kept over resets, A3.5).
+    pub fn trips(&self) -> u32 {
+        self.trips
+    }
+
+    /// A trip of `limit` with action `UNKEY` or stronger.
+    fn trip(&mut self, limit: u8) {
+        self.tripped |= 1 << limit;
+        self.trips = self.trips.saturating_add(1);
+    }
+
+    /// Evaluate one sample.
+    pub fn step(&mut self, s: &Sample) -> Outcome {
+        let mut o = Outcome::default();
+        self.swr(s, &mut o);
+        self.pa_temp(s, &mut o);
+        self.fwd_power(s, &mut o);
+        self.supply(s, &mut o);
+        self.current(s, &mut o);
+        self.plausibility(s, &mut o);
+        self.rf_not_keyed(s, &mut o);
+        o
+    }
+
+    fn rf_not_keyed(&mut self, s: &Sample, o: &mut Outcome) {
+        let Some(l) = self.th.rf_not_keyed else { return };
+        if s.rf_commanded {
+            self.rf_commanded_until = Some(s.now_ms);
+            return;
+        }
+        if self.rf_fault {
+            return;
+        }
+        let blanked = self.rf_commanded_until.is_some_and(|t| s.now_ms.saturating_sub(t) < l.t_blank_ms);
+        if !blanked && s.fwd_mw.is_some_and(|f| f > l.threshold_mw) {
+            self.rf_fault = true;
+            o.unkey(id::RF_NOT_KEYED);
+            o.fault(crate::fault::code::RF_NOT_KEYED);
+            self.trip(id::RF_NOT_KEYED);
+        }
+    }
+
+    fn plausibility(&mut self, s: &Sample, o: &mut Outcome) {
+        let Some(p) = self.th.sensors else { return };
+        if self.implausible {
+            return;
+        }
+        let w = |v: Option<u32>, r: Option<(u32, u32)>| (v.map(|v| v as i64), r.map(|(a, b)| (a as i64, b as i64)));
+        let readings = [
+            w(s.fwd_mw, p.fwd_mw),
+            w(s.rev_mw, p.rev_mw),
+            (s.pa_temp_mc.map(|v| v as i64), p.pa_temp_mc.map(|(a, b)| (a as i64, b as i64))),
+            w(s.supply_mv, p.supply_mv),
+            w(s.current_ma, p.current_ma),
+        ];
+        let mut bad = false;
+        for (i, (v, range)) in readings.into_iter().enumerate() {
+            let Some((lo, hi)) = range else { continue };
+            match v {
+                Some(v) => {
+                    self.sensor_seen_ms[i] = Some(s.now_ms);
+                    bad |= v < lo || v > hi;
+                }
+                None => {
+                    // Missing: no reading since the first sample (or the last reading) for this long.
+                    let since = *self.sensor_seen_ms[i].get_or_insert(s.now_ms);
+                    bad |= s.now_ms.saturating_sub(since) >= p.missing_ms;
+                }
+            }
+        }
+        if bad {
+            self.implausible = true;
+            o.unkey(id::SENSOR);
+            o.fault(crate::fault::code::SENSOR_IMPLAUSIBLE);
+            self.trip(id::SENSOR);
+        }
+    }
+
+    fn current(&mut self, s: &Sample, o: &mut Outcome) {
+        let (Some(max), Some(i)) = (self.th.current_ma, s.current_ma) else { return };
+        // Above, strictly; an unkey needs something keyed.
+        if s.keyed && i > max {
+            o.unkey(id::CURRENT);
+            self.trip(id::CURRENT);
+        }
+    }
+
+    fn supply(&mut self, s: &Sample, o: &mut Outcome) {
+        let Some(l) = self.th.supply else { return };
+        let Some(v) = s.supply_mv else { return };
+        let bit = 1 << id::SUPPLY_VOLTAGE;
+        let inside = (l.low_mv..=l.high_mv).contains(&v);
+        if inside {
+            let since = *self.supply_inside_since.get_or_insert(s.now_ms);
+            if s.now_ms.saturating_sub(since) >= SUPPLY_INHIBIT_LIFT_MS {
+                self.inhibit &= !bit;
+            }
+            self.limiting &= !bit;
+            return;
+        }
+        self.supply_inside_since = None;
+        let unkey = if v > l.high_mv {
+            // Over-voltage: UNKEY with inhibit, keyed or not (the inhibit stands either way).
+            true
+        } else if s.keyed {
+            // Under-voltage while keyed: REDUCE, the drive lowered while under (closed loop);
+            // below the lower value UNKEY with inhibit.
+            self.limiting |= bit;
+            o.lower_drive |= bit;
+            v < l.unkey_mv
+        } else {
+            // Under-voltage while unkeyed: nothing in today's text (proposed 0091 left out).
+            false
+        };
+        if unkey {
+            self.inhibit |= bit;
+            self.limiting &= !bit;
+            if s.keyed {
+                o.unkey(id::SUPPLY_VOLTAGE);
+                self.trip(id::SUPPLY_VOLTAGE);
+            }
+        }
+    }
+
+    /// Whether a TX request may key, for the forward-power row (A3.1a, A3.4c): on a radio without
+    /// a PEP detector (mean only), a TX path whose RF the firmware does not feed to the DUC has no
+    /// PEP estimate and MUST NOT key; the key refuses it. True while the row is pending.
+    pub fn may_key(&self, has_estimate: bool) -> bool {
+        !matches!(self.th.fwd, Some(FwdLimits { detector: Detector::MeanOnly, .. })) || has_estimate
+    }
+
+    /// Whether the window exceeds a bound of Table A3-3 for `class` under limit `l`.
+    fn fwd_over(f: &FwdLimits, w: &FwdWindow, l: u32, class: ModeClass) -> bool {
+        let l = l as u64;
+        match f.detector {
+            Detector::PepEnvelope | Detector::Pep => {
+                let pep = w.pep_mw.unwrap_or(u32::MAX) as u64;
+                let am_extra = match (class, f.detector) {
+                    (ModeClass::Am, Detector::PepEnvelope) => w.carrier_mw.unwrap_or(u32::MAX) > AM_CARRIER_MW,
+                    (ModeClass::Am, _) => w.mean_mw > AM_CARRIER_MW,
+                    _ => false,
+                };
+                pep > l || am_extra
+            }
+            Detector::MeanOnly => {
+                // The PEP estimate holds for every class; the class-based mean bound only adds.
+                let held = l * (1000 + f.pep_margin_permille as u64) / 1000;
+                let est = w.pep_estimate_mw().unwrap_or(u64::MAX);
+                let mean = w.mean_mw as u64;
+                let mean_bound = match class {
+                    ModeClass::Ssb => l * f.p_ssb_mean_mw as u64 / 100_000,
+                    ModeClass::CwFm => l,
+                    ModeClass::Am => (l / 4).min(AM_CARRIER_MW as u64),
+                };
+                est > held || mean > mean_bound
+            }
+        }
+    }
+
+    fn fwd_power(&mut self, s: &Sample, o: &mut Outcome) {
+        let Some(f) = self.th.fwd else { return };
+        if !s.keyed {
+            return;
+        }
+        let Some(w) = s.fwd_window else { return };
+        // Keyed with no class (the arm needs one, B10.3), or with no estimate on a mean-only
+        // radio (refused at the key, may_key): neither can happen; if it does, it is an internal
+        // consistency error (A3.5), not a limit trip.
+        let class = match s.class {
+            Some(c) if self.may_key(w.crest_x1000.is_some()) => c,
+            _ => {
+                o.unkey(id::FWD_POWER);
+                o.fault(crate::fault::code::INTERNAL_ERROR);
+                return;
+            }
+        };
+        if !Self::fwd_over(&f, &w, s.fwd_limit_mw, class) {
+            return;
+        }
+        // Over a bound: lower the drive while over (closed loop).
+        o.lower_drive |= 1 << id::FWD_POWER;
+        match self.fwd_reduce_at {
+            None => {
+                self.fwd_reduce_at = Some(s.now_ms);
+                self.limiting |= 1 << id::FWD_POWER;
+            }
+            Some(t) if s.now_ms.saturating_sub(t) >= FWD_REDUCE_TO_UNKEY_MS => {
+                o.unkey(id::FWD_POWER);
+                self.trip(id::FWD_POWER);
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// `PA_OVERTEMP`'s condition is gone (A3.5 "Clearing"): below T4 minus the hysteresis. With
+    /// the thresholds pending it is never gone: the clear is refused, the safe side.
+    pub fn pa_overtemp_gone(&self) -> bool {
+        self.th.pa_temp.is_some() && !self.overtemp
+    }
+
+    fn pa_temp(&mut self, s: &Sample, o: &mut Outcome) {
+        let Some(l) = self.th.pa_temp else { return };
+        let Some(t) = s.pa_temp_mc else {
+            // No reading this time: the caps and the inhibit stand as they are.
+            if self.temp_capped {
+                o.cap(l.p_temp_mw);
+            }
+            return;
+        };
+        let [t1, t2, t3, t4] = l.t_mc;
+        // WARN: limiting while at or above T1.
+        let warn = t >= t1;
+        // REDUCE: from T2 until below T2 - hysteresis.
+        if t >= t2 {
+            self.temp_capped = true;
+        } else if t < t2 - l.hyst_mc {
+            self.temp_capped = false;
+        }
+        if warn || self.temp_capped {
+            self.limiting |= 1 << id::PA_TEMP;
+        } else {
+            self.limiting &= !(1 << id::PA_TEMP);
+        }
+        if self.temp_capped {
+            o.cap(l.p_temp_mw);
+        }
+        // UNKEY with inhibit: from T3; the inhibit until below T3 - hysteresis. The inhibit stands
+        // also while unkeyed (no key while it stands); a trip is an unkey that happens.
+        if t >= t3 {
+            self.inhibit |= 1 << id::PA_TEMP;
+            if s.keyed {
+                o.unkey(id::PA_TEMP);
+                self.trip(id::PA_TEMP);
+            }
+        } else if t < t3 - l.hyst_mc {
+            self.inhibit &= !(1 << id::PA_TEMP);
+        }
+        // FAULT PA_OVERTEMP: entered once per crossing of T4 (a FAULT is a trip, keyed or not).
+        // Proposed 0107 point 4 (not accepted): one sample crossing T3 and T4 together would be
+        // one trip, the strongest action. Today's text is silent, so this counts 2 trips (the T3
+        // UNKEY above and this FAULT) until ON8ST decides; the test
+        // pa_temp_t4_enters_pa_overtemp_once_and_its_condition_goes_below_t4_minus_hysteresis pins
+        // it.
+        if t >= t4 {
+            if !self.overtemp {
+                self.overtemp = true;
+                o.fault(crate::fault::code::PA_OVERTEMP);
+                self.trip(id::PA_TEMP);
+            }
+        } else if t < t4 - l.hyst_mc {
+            self.overtemp = false;
+        }
+    }
+
+    fn swr(&mut self, s: &Sample, o: &mut Outcome) {
+        let Some(l) = self.th.swr else { return };
+        if self.swr_capped {
+            o.cap(l.p_swr_mw);
+        }
+        let (Some(f), Some(r)) = (s.fwd_mw, s.rev_mw) else { return };
+        // Only above P_min, strictly (Table A3-2 "above"); only while keyed (RF commanded).
+        if !s.keyed || f <= l.p_min_mw {
+            return;
+        }
+        if swr_above(f, r, l.s2_x1000) {
+            o.unkey(id::SWR);
+            self.trip(id::SWR);
+            // 3 UNKEY trips within 10 s: FAULT SWR_REPEATED (A3.5 "Entry").
+            self.swr_trips.rotate_left(1);
+            self.swr_trips[SWR_REPEAT_COUNT - 1] = Some(s.now_ms);
+            if self.swr_trips.iter().all(|t| t.is_some_and(|t| s.now_ms - t < SWR_REPEAT_MS)) {
+                o.fault(crate::fault::code::SWR_REPEATED);
+                self.swr_trips = [None; SWR_REPEAT_COUNT];
+            }
+        } else if swr_above(f, r, l.s1_x1000) && !self.swr_capped {
+            self.swr_capped = true;
+            self.limiting |= 1 << id::SWR;
+            o.cap(l.p_swr_mw);
+        }
+    }
+}
+
+/// Whether the SWR of forward power `f` and reflected power `r` is strictly above `s_x1000` /
+/// 1000: SWR = (1 + Γ) / (1 - Γ) with Γ = sqrt(r / f), so SWR > S exactly when
+/// r × (S + 1)² > f × (S - 1)² (all in thousandths, no square root).
+pub fn swr_above(f_mw: u32, r_mw: u32, s_x1000: u32) -> bool {
+    if s_x1000 <= 1000 {
+        return r_mw > 0;
+    }
+    if r_mw >= f_mw {
+        return true; // Γ >= 1: SWR infinite
+    }
+    let (sp, sm) = (s_x1000 as u128 + 1000, s_x1000 as u128 - 1000);
+    r_mw as u128 * sp * sp > f_mw as u128 * sm * sm
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SWR: SwrLimits = SwrLimits { s1_x1000: 2000, s2_x1000: 3000, p_min_mw: 1_000, p_swr_mw: 20_000 };
+
+    fn swr_only() -> Limits {
+        Limits::new(Thresholds { swr: Some(SWR), ..Thresholds::PENDING })
+    }
+
+    /// Reflected power giving exactly SWR `s` at forward power `f`: r = f × ((s-1)/(s+1))².
+    fn r_at(f: u32, s_x1000: u32) -> u32 {
+        let (sp, sm) = (s_x1000 as u64 + 1000, s_x1000 as u64 - 1000);
+        (f as u64 * sm * sm / (sp * sp)) as u32
+    }
+
+    fn keyed(now: u64, f: u32, r: u32) -> Sample {
+        Sample { now_ms: now, keyed: true, fwd_mw: Some(f), rev_mw: Some(r), ..Default::default() }
+    }
+
+    #[test]
+    fn pending_thresholds_never_act() {
+        let mut l = Limits::new(Thresholds::PENDING);
+        for (f, r) in [(100_000, 100_000), (50_000, 0), (1, 1)] {
+            assert_eq!(l.step(&keyed(0, f, r)), Outcome::default());
+        }
+        assert_eq!((l.limit_status(), l.inhibit(), l.trips()), (0, 0, 0));
+    }
+
+    #[test]
+    fn swr_comparison_is_strict_and_exact() {
+        // SWR 2: Γ = 1/3, r = f/9.
+        assert!(!swr_above(9_000, 1_000, 2000), "exactly 2 is not above 2");
+        assert!(swr_above(9_000, 1_001, 2000));
+        // SWR 3: Γ = 1/2, r = f/4.
+        assert!(!swr_above(4_000, 1_000, 3000));
+        assert!(swr_above(4_000, 1_001, 3000));
+        assert!(swr_above(1_000, 1_000, 3000), "all reflected");
+        assert!(!swr_above(1_000, 0, 1500), "no reflection: SWR 1");
+    }
+
+    #[test]
+    fn swr_above_s1_caps_and_the_cap_holds_to_the_end_of_the_transmission() {
+        let mut l = swr_only();
+        let f = 50_000;
+        assert_eq!(l.step(&keyed(0, f, r_at(f, 1500))), Outcome::default(), "below S1");
+        let o = l.step(&keyed(1, f, r_at(f, 2500)));
+        assert_eq!(o, Outcome { cap_mw: Some(20_000), ..Default::default() }, "above S1: REDUCE to P_swr");
+        assert_eq!(l.limit_status(), 1 << id::SWR, "limiting, not tripped");
+        // SWR falls below S1 again: the cap holds (A3.4a), also across a gap shorter than the
+        // hang delay (the transmission goes on).
+        assert_eq!(l.step(&keyed(2, 20_000, 0)).cap_mw, Some(20_000));
+        assert_eq!(l.step(&Sample { now_ms: 3, ..Default::default() }).cap_mw, Some(20_000));
+        // The continuous transmission ends: the next one starts uncapped.
+        l.transmission_ended();
+        assert_eq!(l.step(&keyed(4, f, 0)), Outcome::default());
+        assert_eq!(l.limit_status(), 0);
+        assert_eq!(l.trips(), 0, "REDUCE is no trip");
+    }
+
+    #[test]
+    fn swr_is_evaluated_only_above_p_min_strictly() {
+        let mut l = swr_only();
+        // At P_min exactly, all reflected: not evaluated.
+        assert_eq!(l.step(&keyed(0, 1_000, 1_000)), Outcome::default());
+        // 1 mW above: evaluated, above S2.
+        assert_eq!(l.step(&keyed(1, 1_001, 1_001)).unkey, Some(id::SWR));
+        // Unkeyed: not evaluated (no RF commanded; RF while not keyed is its own row).
+        let mut l = swr_only();
+        assert_eq!(l.step(&Sample { now_ms: 0, keyed: false, fwd_mw: Some(50_000), rev_mw: Some(50_000), ..Default::default() }), Outcome::default());
+    }
+
+    #[test]
+    fn swr_above_s2_unkeys_and_counts_a_trip() {
+        let mut l = swr_only();
+        let f = 50_000;
+        let o = l.step(&keyed(0, f, r_at(f, 3500)));
+        assert_eq!((o.unkey, o.fault), (Some(id::SWR), None));
+        assert_eq!(l.limit_status(), 1 << (16 + id::SWR), "tripped since the last request");
+        assert_eq!(l.trips(), 1, "TRIP_COUNT: UNKEY or stronger");
+        l.new_request();
+        assert_eq!(l.limit_status(), 0, "tripped bits count from the next TX request");
+        assert_eq!(l.trips(), 1, "TRIP_COUNT is not cleared by a request");
+    }
+
+    #[test]
+    fn three_swr_unkey_trips_within_10_s_enter_swr_repeated() {
+        let mut l = swr_only();
+        let bad = |t| keyed(t, 50_000, 50_000);
+        assert_eq!(l.step(&bad(0)).fault, None);
+        assert_eq!(l.step(&bad(5_000)).fault, None);
+        // The third 9.999 s after the first: FAULT.
+        let o = l.step(&bad(9_999));
+        assert_eq!((o.unkey, o.fault), (Some(id::SWR), Some(crate::fault::code::SWR_REPEATED)));
+        assert_eq!(l.trips(), 3, "each UNKEY is one trip; the FAULT entry adds none");
+        // Spread over more than 10 s: no FAULT.
+        let mut l = swr_only();
+        assert_eq!(l.step(&bad(0)).fault, None);
+        assert_eq!(l.step(&bad(5_000)).fault, None);
+        assert_eq!(l.step(&bad(10_000)).fault, None, "the first is 10 s old: out of the window");
+        assert_eq!(l.step(&bad(14_000)).fault, Some(crate::fault::code::SWR_REPEATED), "5, 10 and 14 s");
+    }
+
+    const TEMP: TempLimits = TempLimits { t_mc: [60_000, 70_000, 80_000, 90_000], hyst_mc: 5_000, p_temp_mw: 30_000 };
+
+    fn temp(now: u64, keyed: bool, t: i32) -> Sample {
+        Sample { now_ms: now, keyed, pa_temp_mc: Some(t), ..Default::default() }
+    }
+
+    fn temp_only() -> Limits {
+        Limits::new(Thresholds { pa_temp: Some(TEMP), ..Thresholds::PENDING })
+    }
+
+    #[test]
+    fn pa_temp_warn_at_t1_without_hysteresis() {
+        let mut l = temp_only();
+        assert_eq!(l.step(&temp(0, true, 59_999)), Outcome::default());
+        assert_eq!(l.limit_status(), 0);
+        assert_eq!(l.step(&temp(1, true, 60_000)), Outcome::default(), "WARN: no action");
+        assert_eq!(l.limit_status(), 1 << id::PA_TEMP, "limiting");
+        l.step(&temp(2, true, 59_999));
+        assert_eq!(l.limit_status(), 0, "below T1: WARN lifts (no WARN hysteresis today)");
+    }
+
+    #[test]
+    fn pa_temp_cap_from_t2_lifts_only_below_t2_minus_hysteresis() {
+        let mut l = temp_only();
+        assert_eq!(l.step(&temp(0, true, 69_999)).cap_mw, None);
+        assert_eq!(l.step(&temp(1, true, 70_000)).cap_mw, Some(30_000), "at T2: REDUCE");
+        assert_eq!(l.step(&temp(2, true, 65_000)).cap_mw, Some(30_000), "at T2 - hysteresis: still capped");
+        assert_eq!(l.step(&temp(3, true, 64_999)).cap_mw, None, "below T2 - hysteresis: lifted");
+        assert_eq!(l.limit_status() & (1 << id::PA_TEMP), 1 << id::PA_TEMP, "still above T1: WARN");
+        // The cap may change during a transmission: it comes back at T2 again.
+        assert_eq!(l.step(&temp(4, true, 70_500)).cap_mw, Some(30_000));
+        // A sample without a reading keeps the cap.
+        assert_eq!(l.step(&Sample { now_ms: 5, keyed: true, ..Default::default() }).cap_mw, Some(30_000));
+        assert_eq!(l.trips(), 0, "REDUCE is no trip");
+    }
+
+    #[test]
+    fn pa_temp_t3_unkeys_with_an_inhibit_that_lifts_below_t3_minus_hysteresis() {
+        let mut l = temp_only();
+        let o = l.step(&temp(0, true, 80_000));
+        assert_eq!(o.unkey, Some(id::PA_TEMP));
+        assert_eq!((l.inhibit(), l.trips()), (1 << id::PA_TEMP, 1));
+        assert_eq!(l.limit_status() >> 16, 1 << id::PA_TEMP, "tripped");
+        // Unkeyed: the inhibit stands while not below T3 - hysteresis; no further trip.
+        assert_eq!(l.step(&temp(1, false, 75_000)).unkey, None);
+        assert_eq!(l.inhibit(), 1 << id::PA_TEMP, "at T3 - hysteresis: still inhibited");
+        l.step(&temp(2, false, 74_999));
+        assert_eq!(l.inhibit(), 0, "below T3 - hysteresis: lifted");
+        assert_eq!(l.trips(), 1);
+        // At T3 while unkeyed: the inhibit is set, nothing to unkey, no trip (today's text).
+        let mut l = temp_only();
+        assert_eq!(l.step(&temp(0, false, 85_000)).unkey, None);
+        assert_eq!((l.inhibit(), l.trips()), (1 << id::PA_TEMP, 0));
+    }
+
+    #[test]
+    fn pa_temp_t4_enters_pa_overtemp_once_and_its_condition_goes_below_t4_minus_hysteresis() {
+        let mut l = temp_only();
+        assert_eq!(l.step(&temp(0, false, 20_000)), Outcome::default());
+        assert!(l.pa_overtemp_gone(), "no crossing yet: nothing to clear stands in the way");
+        let o = l.step(&temp(1, true, 90_000));
+        assert_eq!((o.unkey, o.fault), (Some(id::PA_TEMP), Some(crate::fault::code::PA_OVERTEMP)));
+        assert_eq!(l.trips(), 2, "the T3 UNKEY and the T4 FAULT, each a trip of UNKEY or stronger");
+        assert!(!l.pa_overtemp_gone());
+        // Held above T4: no second entry.
+        assert_eq!(l.step(&temp(2, false, 95_000)).fault, None);
+        l.step(&temp(3, false, 85_000));
+        assert!(!l.pa_overtemp_gone(), "at T4 - hysteresis: not gone");
+        l.step(&temp(4, false, 84_999));
+        assert!(l.pa_overtemp_gone(), "below T4 - hysteresis: gone");
+        // A new crossing is a new entry, also while unkeyed (a FAULT is a trip keyed or not).
+        let o = l.step(&temp(5, false, 90_000));
+        assert_eq!((o.unkey, o.fault), (None, Some(crate::fault::code::PA_OVERTEMP)));
+        assert_eq!(l.trips(), 3);
+        // Thresholds pending: never gone (the clear is refused).
+        assert!(!Limits::new(Thresholds::PENDING).pa_overtemp_gone());
+    }
+
+    /// The forward-power row's lower-drive bit.
+    const F: u16 = 1 << id::FWD_POWER;
+
+    fn fwd(detector: Detector) -> Limits {
+        Limits::new(Thresholds { fwd: Some(FwdLimits { detector, p_ssb_mean_mw: 25_000, pep_margin_permille: 0 }), ..Thresholds::PENDING })
+    }
+
+    fn win(now: u64, w: FwdWindow, l: u32, class: ModeClass) -> Sample {
+        Sample { now_ms: now, keyed: true, fwd_window: Some(w), fwd_limit_mw: l, class: Some(class), ..Default::default() }
+    }
+
+    fn mean_cf(mean: u32, cf: u32) -> FwdWindow {
+        FwdWindow { mean_mw: mean, crest_x1000: Some(cf), ..Default::default() }
+    }
+
+    #[test]
+    fn fwd_pep_detector_holds_pep_to_l_and_the_am_carrier_to_25_w() {
+        let mut l = fwd(Detector::Pep);
+        let pep = |p, mean| FwdWindow { mean_mw: mean, pep_mw: Some(p), ..Default::default() };
+        assert_eq!(l.step(&win(0, pep(100_000, 40_000), 100_000, ModeClass::Ssb)).lower_drive, 0, "PEP = L");
+        assert_eq!(l.step(&win(1, pep(100_001, 40_000), 100_000, ModeClass::Ssb)).lower_drive, F, "PEP > L: REDUCE");
+        // AM without envelope samples: mean <= 25 W as well.
+        let mut l = fwd(Detector::Pep);
+        assert_eq!(l.step(&win(0, pep(90_000, 25_000), 100_000, ModeClass::Am)).lower_drive, 0);
+        assert_eq!(l.step(&win(1, pep(90_000, 25_001), 100_000, ModeClass::Am)).lower_drive, F);
+        // AM with envelope samples: the carrier estimate <= 25 W instead (mean 37.5 W at 100 %).
+        let mut l = fwd(Detector::PepEnvelope);
+        let am = |c| FwdWindow { mean_mw: 37_500, pep_mw: Some(100_000), carrier_mw: Some(c), ..Default::default() };
+        assert_eq!(l.step(&win(0, am(25_000), 100_000, ModeClass::Am)).lower_drive, 0, "25 W carrier, 100 % sine");
+        assert_eq!(l.step(&win(1, am(25_001), 100_000, ModeClass::Am)).lower_drive, F);
+    }
+
+    #[test]
+    fn fwd_mean_only_uses_the_pep_estimate_for_every_class_and_the_class_mean_on_top() {
+        // SSB voice, 12 dB crest factor (CF 15.85), L = 100 W: held to a mean of about 6.3 W.
+        let mut l = fwd(Detector::MeanOnly);
+        assert_eq!(l.step(&win(0, mean_cf(6_300, 15_850), 100_000, ModeClass::Ssb)).lower_drive, 0);
+        assert_eq!(l.step(&win(1, mean_cf(6_400, 15_850), 100_000, ModeClass::Ssb)).lower_drive, F, "estimate over L");
+        // CW declared but SSB I&Q sent (6 dB, CF 4): held to 25 W by the estimate, not 100 W.
+        let mut l = fwd(Detector::MeanOnly);
+        assert_eq!(l.step(&win(0, mean_cf(25_000, 4_000), 100_000, ModeClass::CwFm)).lower_drive, 0);
+        assert_eq!(l.step(&win(1, mean_cf(25_001, 4_000), 100_000, ModeClass::CwFm)).lower_drive, F);
+        // SSB mean bound: L × P_ssb_mean / 100 W; with L = 10 W, 2.5 W, even with CF 1.
+        let mut l = fwd(Detector::MeanOnly);
+        assert_eq!(l.step(&win(0, mean_cf(2_500, 1_000), 10_000, ModeClass::Ssb)).lower_drive, 0);
+        assert_eq!(l.step(&win(1, mean_cf(2_501, 1_000), 10_000, ModeClass::Ssb)).lower_drive, F);
+        // AM: mean <= min(L / 4, 25 W).
+        let mut l = fwd(Detector::MeanOnly);
+        assert_eq!(l.step(&win(0, mean_cf(10_000, 1_000), 40_000, ModeClass::Am)).lower_drive, 0);
+        assert_eq!(l.step(&win(1, mean_cf(10_001, 1_000), 40_000, ModeClass::Am)).lower_drive, F);
+        // The margin (P-PWR-3) raises only the estimate's bound.
+        let mut l = Limits::new(Thresholds { fwd: Some(FwdLimits { detector: Detector::MeanOnly, p_ssb_mean_mw: 25_000, pep_margin_permille: 50 }), ..Thresholds::PENDING });
+        assert_eq!(l.step(&win(0, mean_cf(26_000, 4_000), 100_000, ModeClass::CwFm)).lower_drive, 0, "104 W estimate within 5 %");
+        // 50 MHz until P-PWR-2: L = 0 W, any RF is over.
+        let mut l = fwd(Detector::MeanOnly);
+        assert_eq!(l.step(&win(0, mean_cf(1, 1_000), 0, ModeClass::CwFm)).lower_drive, F);
+        assert_eq!(l.step(&win(1, mean_cf(0, 1_000), 0, ModeClass::CwFm)).lower_drive, 0, "no RF: inside, nothing more to lower");
+    }
+
+    #[test]
+    fn fwd_still_over_200_ms_after_reduce_unkeys_and_the_next_request_recovers() {
+        let mut l = fwd(Detector::Pep);
+        let over = |t| win(t, FwdWindow { mean_mw: 50_000, pep_mw: Some(120_000), ..Default::default() }, 100_000, ModeClass::Ssb);
+        let o = l.step(&over(1_000));
+        assert_eq!((o.cap_mw, o.lower_drive, o.unkey), (None, F, None), "REDUCE: lower the drive, no fixed cap");
+        assert_eq!(l.limit_status(), 1 << id::FWD_POWER, "limiting");
+        assert_eq!(l.step(&over(1_199)).unkey, None, "199 ms: still REDUCE");
+        assert_eq!(l.step(&over(1_200)).unkey, Some(id::FWD_POWER), "200 ms: UNKEY");
+        assert_eq!(l.trips(), 1);
+        assert_eq!(l.limit_status() >> 16, 1 << id::FWD_POWER);
+        // Back inside within the 200 ms (the lowered drive did it): no further lowering, no
+        // unkey; REDUCE stays reported until the next TX request.
+        let mut l = fwd(Detector::Pep);
+        l.step(&over(0));
+        let ok = |t| win(t, FwdWindow { mean_mw: 40_000, pep_mw: Some(90_000), ..Default::default() }, 100_000, ModeClass::Ssb);
+        let o = l.step(&ok(150));
+        assert_eq!((o.cap_mw, o.lower_drive, o.unkey), (None, 0, None));
+        assert_eq!(l.step(&ok(400)).unkey, None, "inside: never an unkey");
+        assert_eq!(l.limit_status(), 1 << id::FWD_POWER, "REDUCE reported to the next request");
+        l.new_request();
+        assert_eq!(l.limit_status(), 0);
+    }
+
+    #[test]
+    fn fwd_a_path_without_an_estimate_is_refused_at_the_key_not_tripped() {
+        // Mean only: no estimate, no key (A3.1a, A3.4c); with a PEP detector, or pending, keys.
+        assert!(!fwd(Detector::MeanOnly).may_key(false));
+        assert!(fwd(Detector::MeanOnly).may_key(true));
+        assert!(fwd(Detector::Pep).may_key(false));
+        assert!(Limits::new(Thresholds::PENDING).may_key(false));
+        // Keyed anyway with no estimate, or with no class: an internal error, not a limit trip.
+        let mut l = fwd(Detector::MeanOnly);
+        let o = l.step(&win(0, FwdWindow { mean_mw: 1_000, crest_x1000: None, ..Default::default() }, 100_000, ModeClass::CwFm));
+        assert_eq!((o.unkey, o.fault), (Some(id::FWD_POWER), Some(crate::fault::code::INTERNAL_ERROR)));
+        assert_eq!((l.trips(), l.limit_status()), (0, 0), "no LIMIT_FWD_POWER trip");
+        let mut l = fwd(Detector::Pep);
+        let o = l.step(&Sample { now_ms: 0, keyed: true, fwd_window: Some(FwdWindow { mean_mw: 1, pep_mw: Some(1), ..Default::default() }), fwd_limit_mw: 100_000, class: None, ..Default::default() });
+        assert_eq!((o.fault, l.trips()), (Some(crate::fault::code::INTERNAL_ERROR), 0), "no class declared");
+        // Unkeyed: not evaluated.
+        let mut l = fwd(Detector::MeanOnly);
+        assert_eq!(l.step(&Sample { keyed: false, fwd_window: Some(FwdWindow::default()), ..Default::default() }), Outcome::default());
+    }
+
+    const SUPPLY: SupplyLimits = SupplyLimits { low_mv: 11_730, high_mv: 15_870, unkey_mv: 10_500 };
+
+    fn volts(now: u64, keyed: bool, mv: u32) -> Sample {
+        Sample { now_ms: now, keyed, supply_mv: Some(mv), ..Default::default() }
+    }
+
+    fn supply_only() -> Limits {
+        Limits::new(Thresholds { supply: Some(SUPPLY), ..Thresholds::PENDING })
+    }
+
+    #[test]
+    fn supply_range_edges_are_inside() {
+        let mut l = supply_only();
+        for v in [11_730, 13_800, 15_870] {
+            assert_eq!(l.step(&volts(0, true, v)), Outcome::default(), "{v} mV");
+        }
+        assert_eq!((l.limit_status(), l.inhibit()), (0, 0));
+    }
+
+    #[test]
+    fn under_voltage_while_keyed_reduces_and_below_the_lower_value_unkeys_with_inhibit() {
+        let mut l = supply_only();
+        let o = l.step(&volts(0, true, 11_729));
+        assert_eq!((o.cap_mw, o.lower_drive, o.unkey), (None, 1 << id::SUPPLY_VOLTAGE, None), "REDUCE: lower the drive, no fixed cap");
+        assert_eq!(l.limit_status(), 1 << id::SUPPLY_VOLTAGE);
+        assert_eq!(l.step(&volts(1, true, 11_600)).lower_drive, 1 << id::SUPPLY_VOLTAGE, "still under: lower further");
+        assert_eq!(l.step(&volts(1, true, 12_000)).lower_drive, 0, "REDUCE lifts inside the range");
+        assert_eq!(l.limit_status(), 0);
+        let o = l.step(&volts(2, true, 10_499));
+        assert_eq!(o.unkey, Some(id::SUPPLY_VOLTAGE));
+        assert_eq!((l.inhibit(), l.trips()), (1 << id::SUPPLY_VOLTAGE, 1));
+        assert_eq!(l.step(&volts(3, true, 10_500)).unkey, None, "at the lower value: REDUCE only");
+    }
+
+    #[test]
+    fn under_voltage_while_unkeyed_does_nothing_by_todays_text() {
+        let mut l = supply_only();
+        assert_eq!(l.step(&volts(0, false, 9_000)), Outcome::default());
+        assert_eq!((l.limit_status(), l.inhibit(), l.trips()), (0, 0, 0));
+    }
+
+    #[test]
+    fn over_voltage_unkeys_with_inhibit_also_unkeyed_and_the_inhibit_lifts_after_2_s_inside() {
+        let mut l = supply_only();
+        let o = l.step(&volts(0, true, 15_871));
+        assert_eq!(o.unkey, Some(id::SUPPLY_VOLTAGE));
+        assert_eq!((l.inhibit(), l.trips()), (1 << id::SUPPLY_VOLTAGE, 1));
+        // Inside again: the inhibit stands for 2 s, restarted by any sample outside.
+        l.step(&volts(100, false, 13_800));
+        l.step(&volts(2_099, false, 13_800));
+        assert_eq!(l.inhibit(), 1 << id::SUPPLY_VOLTAGE, "1.999 s inside");
+        l.step(&volts(2_100, false, 16_000));
+        assert_eq!(l.trips(), 1, "over-voltage while unkeyed: inhibit, no trip");
+        l.step(&volts(2_200, false, 13_800));
+        l.step(&volts(4_199, false, 13_800));
+        assert_eq!(l.inhibit(), 1 << id::SUPPLY_VOLTAGE, "the outside sample restarted the 2 s");
+        l.step(&volts(4_200, false, 13_800));
+        assert_eq!(l.inhibit(), 0, "2 s inside: lifted");
+        // Over-voltage while unkeyed sets the inhibit (no key while it stands).
+        let mut l = supply_only();
+        assert_eq!(l.step(&volts(0, false, 16_000)).unkey, None);
+        assert_eq!((l.inhibit(), l.trips()), (1 << id::SUPPLY_VOLTAGE, 0));
+    }
+
+    #[test]
+    fn current_above_the_limit_unkeys_strictly() {
+        let mut l = Limits::new(Thresholds { current_ma: Some(23_000), ..Thresholds::PENDING });
+        let amps = |keyed, ma| Sample { keyed, current_ma: Some(ma), ..Default::default() };
+        assert_eq!(l.step(&amps(true, 23_000)), Outcome::default(), "at the limit");
+        assert_eq!(l.step(&amps(true, 23_001)).unkey, Some(id::CURRENT));
+        assert_eq!((l.trips(), l.limit_status() >> 16, l.inhibit()), (1, 1 << id::CURRENT, 0), "no inhibit: next request");
+        assert_eq!(l.step(&amps(false, 30_000)), Outcome::default(), "unkeyed: nothing to unkey");
+        assert_eq!(l.trips(), 1);
+    }
+
+    const PLAUSIBLE: Plausibility = Plausibility { missing_ms: 50, fwd_mw: None, rev_mw: None, pa_temp_mc: Some((-40_000, 150_000)), supply_mv: Some((5_000, 20_000)), current_ma: None };
+
+    fn sensors_only() -> Limits {
+        Limits::new(Thresholds { sensors: Some(PLAUSIBLE), ..Thresholds::PENDING })
+    }
+
+    #[test]
+    fn a_sensor_out_of_range_enters_sensor_implausible_once() {
+        let mut l = sensors_only();
+        let ok = |t| Sample { now_ms: t, pa_temp_mc: Some(25_000), supply_mv: Some(13_800), ..Default::default() };
+        assert_eq!(l.step(&ok(0)), Outcome::default());
+        // Range edges are plausible.
+        assert_eq!(l.step(&Sample { pa_temp_mc: Some(150_000), supply_mv: Some(5_000), ..ok(1) }), Outcome::default());
+        let o = l.step(&Sample { supply_mv: Some(20_001), ..ok(2) });
+        assert_eq!((o.unkey, o.fault), (Some(id::SENSOR), Some(crate::fault::code::SENSOR_IMPLAUSIBLE)));
+        assert_eq!((l.trips(), l.limit_status() >> 16), (1, 1 << id::SENSOR), "a FAULT is a trip, keyed or not");
+        // Class 2: entered once, until a reset.
+        assert_eq!(l.step(&Sample { supply_mv: Some(30_000), ..ok(3) }), Outcome::default());
+        assert_eq!(l.trips(), 1);
+    }
+
+    #[test]
+    fn a_sensor_without_a_reading_for_the_detection_time_is_missing() {
+        let mut l = sensors_only();
+        let no_temp = |t| Sample { now_ms: t, supply_mv: Some(13_800), ..Default::default() };
+        l.step(&Sample { pa_temp_mc: Some(25_000), ..no_temp(0) });
+        assert_eq!(l.step(&no_temp(49)).fault, None, "49 ms without a reading");
+        assert_eq!(l.step(&no_temp(50)).fault, Some(crate::fault::code::SENSOR_IMPLAUSIBLE), "50 ms: missing");
+        // A sensor with no range given is not judged (fwd, rev, current here).
+        let mut l = sensors_only();
+        let t = |t| Sample { now_ms: t, pa_temp_mc: Some(25_000), supply_mv: Some(13_800), fwd_mw: None, current_ma: Some(u32::MAX), ..Default::default() };
+        assert_eq!(l.step(&t(0)), Outcome::default());
+        assert_eq!(l.step(&t(1_000)), Outcome::default());
+    }
+
+    #[test]
+    fn rf_while_not_keyed_strictly_above_the_threshold_after_t_blank_enters_rf_not_keyed() {
+        let th = Thresholds { rf_not_keyed: Some(RfNotKeyed { threshold_mw: 100, t_blank_ms: 20 }), ..Thresholds::PENDING };
+        let rf = |t, cmd, f| Sample { now_ms: t, keyed: true, rf_commanded: cmd, fwd_mw: Some(f), ..Default::default() };
+        let mut l = Limits::new(th);
+        // Never commanded, at the threshold: no fault; 1 mW above: fault.
+        assert_eq!(l.step(&rf(0, false, 100)), Outcome::default());
+        let o = l.step(&rf(1, false, 101));
+        assert_eq!(o.fault, Some(crate::fault::code::RF_NOT_KEYED));
+        assert_eq!(l.trips(), 1, "a FAULT is a trip");
+        assert_eq!(l.step(&rf(2, false, 5_000)).fault, None, "class 2: once until a reset");
+        // A CW element ends at 1000 ms: RF decaying within t_blank is no fault; after it, it is,
+        // also while the PA stays keyed in the gap (the hang delay).
+        let mut l = Limits::new(th);
+        assert_eq!(l.step(&rf(1_000, true, 50_000)), Outcome::default(), "commanded: not judged");
+        assert_eq!(l.step(&rf(1_019, false, 5_000)), Outcome::default(), "19 ms after: blanked");
+        assert_eq!(l.step(&rf(1_020, false, 101)).fault, Some(crate::fault::code::RF_NOT_KEYED), "t_blank over");
+        // Unkeyed too (no RF commanded at all).
+        let mut l = Limits::new(th);
+        assert_eq!(l.step(&Sample { keyed: false, fwd_mw: Some(200), ..Default::default() }).fault, Some(crate::fault::code::RF_NOT_KEYED));
+    }
+
+    /// Every field of a sample at a value that would trip each row with test thresholds.
+    fn hostile(now: u64) -> Sample {
+        Sample {
+            now_ms: now,
+            keyed: true,
+            fwd_mw: Some(500_000),
+            rev_mw: Some(500_000),
+            pa_temp_mc: Some(200_000),
+            fwd_window: Some(FwdWindow { mean_mw: 500_000, pep_mw: Some(500_000), carrier_mw: Some(500_000), crest_x1000: None }),
+            fwd_limit_mw: 0,
+            class: None,
+            supply_mv: Some(30_000),
+            current_ma: Some(100_000),
+            rf_commanded: false,
+        }
+    }
+
+    #[test]
+    fn with_every_threshold_pending_no_row_ever_acts() {
+        let mut l = Limits::new(Thresholds::PENDING);
+        for t in 0..1_000 {
+            assert_eq!(l.step(&hostile(t)), Outcome::default());
+            assert_eq!(l.step(&Sample { now_ms: t, ..Default::default() }), Outcome::default());
+        }
+        l.transmission_ended();
+        l.new_request();
+        assert_eq!((l.limit_status(), l.inhibit(), l.trips()), (0, 0, 0));
+        assert!(!l.pa_overtemp_gone(), "and PA_OVERTEMP is never cleared on a guess");
+    }
+
+    #[test]
+    fn the_lowest_cap_of_the_reducing_rows_wins_and_the_status_bits_add_up() {
+        let th = Thresholds { swr: Some(SWR), pa_temp: Some(TEMP), supply: Some(SUPPLY), ..Thresholds::PENDING };
+        let mut l = Limits::new(th);
+        // SWR between S1 and S2 (cap 20 W), temperature at T2 (cap 30 W), under-voltage while
+        // keyed (lower the drive): the cap is 20 W, and the drive is lowered too.
+        let s = Sample { now_ms: 0, keyed: true, fwd_mw: Some(50_000), rev_mw: Some(r_at(50_000, 2500)), pa_temp_mc: Some(70_000), supply_mv: Some(11_000), ..Default::default() };
+        let o = l.step(&s);
+        assert_eq!((o.cap_mw, o.lower_drive, o.unkey, o.fault), (Some(20_000), 1 << id::SUPPLY_VOLTAGE, None, None));
+        assert_eq!(l.limit_status(), 1 << id::SWR | 1 << id::PA_TEMP | 1 << id::SUPPLY_VOLTAGE);
+        // Then T3 and S2 together: the first row's id is reported, both are trips.
+        let o = l.step(&Sample { now_ms: 1, rev_mw: Some(50_000), pa_temp_mc: Some(80_000), ..s });
+        assert_eq!(o.unkey, Some(id::SWR));
+        assert_eq!(l.trips(), 2);
+        assert_eq!(l.limit_status() >> 16, 1 << id::SWR | 1 << id::PA_TEMP);
+        assert_eq!(l.inhibit(), 1 << id::PA_TEMP);
+    }
+
+    #[test]
+    fn tx_state_bits_warn_and_reduce() {
+        let mut l = temp_only();
+        l.step(&temp(0, true, 60_000));
+        assert!(l.warn_active() && !l.reduce_active(), "T1: WARN");
+        l.step(&temp(1, true, 70_000));
+        assert!(!l.warn_active() && l.reduce_active(), "T2: REDUCE, not WARN");
+        let l = Limits::new(Thresholds::PENDING);
+        assert!(!l.warn_active() && !l.reduce_active());
+    }
+}

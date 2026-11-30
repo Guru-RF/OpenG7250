@@ -101,9 +101,194 @@ pub fn link_local(mac: [u8; 6], attempt: u32) -> NetConfig {
     NetConfig { mode: Mode::Static, ip: ip_of(v), mask: [255, 255, 0, 0], gateway: [0; 4] }
 }
 
+/// How a stored C-1 change is applied while running, after the reply (A1.6). Socket 7 is open
+/// whenever the network is up, apart from a DHCP borrow of at most 2 s (A1.2, A1.11; 0041), so
+/// only a change of the address in use closes the sockets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Apply {
+    /// Nothing changes on the chip: DHCP stays the address mode and its client goes on.
+    Keep,
+    /// The same static address and netmask: only the gateway is set; no socket closes.
+    Gateway,
+    /// Another address or mode: the sockets close and the configuration comes up again.
+    Reconfigure,
+    /// Into DHCP mode from static mode (a static address, or its link-local fall-back after a
+    /// conflict): no address change in itself; the DHCP client starts and borrows socket 7 at
+    /// most 2 s per exchange (A1.11 "Change into DHCP mode while running"; 0082).
+    StartDhcp,
+}
+
+/// The way to apply `want` over `current`. `dhcp_running`: the address in use is DHCP's, or
+/// the link-local fall-back with the DHCP client running. A static `want` that is not a usable
+/// host is brought up as DHCP, as at the start.
+pub fn apply_plan(dhcp_running: bool, current: &NetConfig, want: &NetConfig) -> Apply {
+    if want.mode == Mode::Static && valid_host(want.ip, want.mask) {
+        if !dhcp_running && current.ip == want.ip && current.mask == want.mask {
+            return if current.gateway == want.gateway { Apply::Keep } else { Apply::Gateway };
+        }
+        return Apply::Reconfigure;
+    }
+    if dhcp_running { Apply::Keep } else { Apply::StartDhcp }
+}
+
+/// The C-1 configuration of the stored items (address mode, address, netmask, gateway of Table
+/// M-3), as a start brings it up: the configuration survives a restart (A1.6). `None` when they
+/// are no valid configuration under the checks of `SET_CONFIG` (A1.6 C-4): a mode other than 0
+/// or 1, a static mode without a usable host address, or a gateway outside its subnet.
+pub fn from_items(mode: Option<u8>, ip: Option<Ip>, mask: Option<Ip>, gateway: Option<Ip>) -> Option<NetConfig> {
+    match mode {
+        None | Some(0) => Some(NetConfig::FACTORY),
+        Some(1) => {
+            let (Some(ip), Some(mask)) = (ip, mask) else { return None };
+            let gateway = gateway.unwrap_or([0; 4]);
+            let usable = valid_host(ip, mask) && (gateway == [0; 4] || in_subnet(ip, mask, gateway));
+            usable.then_some(NetConfig { mode: Mode::Static, ip, mask, gateway })
+        }
+        _ => None,
+    }
+}
+
+/// The C-1 configuration a start brings up (A1.6: the configuration survives a restart), and the
+/// line that names it. `record` is the stored configuration record, `None` when the store holds
+/// none that passed its check (an erased store, the state after a FACTORY_RESET's erase, or a
+/// record that fails its check). The factory configuration unless the record decodes and its C-1
+/// items are valid.
+pub fn at_start(record: Option<&[u8]>) -> (NetConfig, &'static str) {
+    let Some(r) = record else {
+        return (NetConfig::FACTORY, "network at start: factory configuration (no stored configuration)");
+    };
+    let Ok(c) = crate::mgmt::payload::Config::decode(r) else {
+        return (NetConfig::FACTORY, "network at start: factory configuration (stored configuration not readable)");
+    };
+    match from_items(c.address_mode, c.address, c.netmask, c.gateway) {
+        Some(c) if c.mode == Mode::Static => (c, "network at start: stored configuration (static)"),
+        Some(c) => (c, "network at start: stored configuration (DHCP)"),
+        None => (NetConfig::FACTORY, "network at start: factory configuration (stored C-1 items not valid)"),
+    }
+}
+
+/// What an address conflict on the address in use leads to (A1.6 C-4; A1.11 "Conflict on a
+/// DHCP or static address"; 0049 point 4). Each is an address change of A1.11a.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnConflict {
+    /// A leased address: DHCPDECLINE, link-local, DHCP again.
+    Decline,
+    /// A link-local address in use (no static address configured on it): the next candidate.
+    LinkLocalAgain,
+    /// A static address: back to this previous configuration, in mode and items (C-4).
+    Previous(NetConfig),
+    /// A static address with no usable previous configuration: link-local.
+    LinkLocal,
+}
+
+/// `in_use` is the address on the chip, `configured` the C-1 configuration it came from (a
+/// link-local fall-back holds a link-local address under either mode), `prev` the
+/// configuration before the last change. A previous configuration in DHCP mode is always
+/// usable; a static one only when it is a usable host other than the address in conflict.
+pub fn on_conflict(leased: bool, in_use: &NetConfig, configured: &NetConfig, prev: Option<NetConfig>) -> OnConflict {
+    if leased {
+        return OnConflict::Decline;
+    }
+    let static_in_use = configured.mode == Mode::Static && configured.ip == in_use.ip;
+    if !static_in_use {
+        return if in_use.ip[..2] == [169, 254] { OnConflict::LinkLocalAgain } else { OnConflict::LinkLocal };
+    }
+    match prev {
+        Some(p) if p.mode == Mode::Dhcp => OnConflict::Previous(p),
+        Some(p) if valid_host(p.ip, p.mask) && p.ip != in_use.ip => OnConflict::Previous(p),
+        _ => OnConflict::LinkLocal,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_c1_change_closes_the_sockets_only_for_another_address_t_a1_86() {
+        let st = NetConfig { mode: Mode::Static, ip: [192, 168, 1, 20], mask: [255, 255, 255, 0], gateway: [192, 168, 1, 1] };
+        let ll = link_local([2, 0, 0, 0, 0x72, 0x50], 0);
+        // DHCP (or its link-local fall-back) in use, the stored mode still DHCP: a gateway
+        // item, or any other C-1 item that leaves the mode, changes nothing on the chip.
+        assert_eq!(apply_plan(true, &ll, &NetConfig::FACTORY), Apply::Keep);
+        assert_eq!(apply_plan(true, &ll, &NetConfig { mode: Mode::Static, ip: [0; 4], ..NetConfig::FACTORY }), Apply::Keep, "not a usable host: DHCP");
+        // The same static address: the gateway in place, or nothing.
+        assert_eq!(apply_plan(false, &st, &NetConfig { gateway: [192, 168, 1, 254], ..st }), Apply::Gateway);
+        assert_eq!(apply_plan(false, &st, &st), Apply::Keep);
+        // Another address, netmask or mode: brought up again.
+        assert_eq!(apply_plan(false, &st, &NetConfig { ip: [192, 168, 1, 21], ..st }), Apply::Reconfigure);
+        assert_eq!(apply_plan(false, &st, &NetConfig { mask: [255, 255, 0, 0], ..st }), Apply::Reconfigure);
+        assert_eq!(apply_plan(false, &st, &NetConfig::FACTORY), Apply::StartDhcp, "static to DHCP");
+        assert_eq!(apply_plan(false, &st, &NetConfig { mode: Mode::Static, ip: [0; 4], ..st }), Apply::StartDhcp, "not a usable host: DHCP");
+        assert_eq!(apply_plan(true, &ll, &st), Apply::Reconfigure, "DHCP to static");
+    }
+
+    #[test]
+    fn a_start_brings_up_the_stored_c1_items_a1_6() {
+        let (ip, mask, gw) = ([192, 168, 1, 20], [255, 255, 255, 0], [192, 168, 1, 1]);
+        assert_eq!(from_items(Some(1), Some(ip), Some(mask), Some(gw)), Some(NetConfig { mode: Mode::Static, ip, mask, gateway: gw }));
+        assert_eq!(from_items(Some(1), Some(ip), Some(mask), None), Some(NetConfig { mode: Mode::Static, ip, mask, gateway: [0; 4] }));
+        let ll = [169, 254, 77, 77];
+        assert_eq!(from_items(Some(1), Some(ll), Some([255, 255, 0, 0]), Some([0; 4])).map(|c| c.ip), Some(ll), "a static link-local address");
+        // DHCP mode, whatever address items it holds.
+        assert_eq!(from_items(Some(0), Some(ip), Some(mask), Some(gw)), Some(NetConfig::FACTORY));
+        assert_eq!(from_items(None, None, None, None), Some(NetConfig::FACTORY));
+        // Invalid items: the caller falls back to the factory configuration and logs it.
+        assert_eq!(from_items(Some(2), Some(ip), Some(mask), None), None, "unknown mode");
+        assert_eq!(from_items(Some(1), None, Some(mask), None), None, "no address");
+        assert_eq!(from_items(Some(1), Some(ip), None, None), None, "no netmask");
+        assert_eq!(from_items(Some(1), Some([192, 168, 1, 255]), Some(mask), None), None, "not a host");
+        assert_eq!(from_items(Some(1), Some(ip), Some([255, 0, 255, 0]), None), None, "bad netmask");
+        assert_eq!(from_items(Some(1), Some(ip), Some(mask), Some([10, 0, 0, 1])), None, "gateway outside the subnet");
+    }
+
+    #[test]
+    fn a_start_on_an_erased_store_or_a_bad_record_brings_up_the_factory_configuration() {
+        use crate::mgmt::payload::{Config, MAX_CONFIG};
+        let enc = |c: &Config| {
+            let mut b = [0u8; MAX_CONFIG];
+            let n = c.encode(&mut b).unwrap();
+            b[..n].to_vec()
+        };
+        // An erased store (a new radio, a FACTORY_RESET's erase), or a record that fails its
+        // check (the store returns none).
+        assert_eq!(at_start(None), (NetConfig::FACTORY, "network at start: factory configuration (no stored configuration)"));
+        // A record that does not decode: erased flash content, a cut TLV.
+        for r in [&[0xFF; 16][..], &[1, 0, 4, 192, 168][..]] {
+            assert_eq!(at_start(Some(r)), (NetConfig::FACTORY, "network at start: factory configuration (stored configuration not readable)"));
+        }
+        // An empty record, and the factory record: DHCP.
+        assert_eq!(at_start(Some(&[])).0, NetConfig::FACTORY);
+        assert_eq!(at_start(Some(&enc(&Config::factory()))), (NetConfig::FACTORY, "network at start: stored configuration (DHCP)"));
+        // C-1 items that are not valid.
+        let bad = Config { address_mode: Some(1), address: None, ..Config::factory() };
+        assert_eq!(at_start(Some(&enc(&bad))), (NetConfig::FACTORY, "network at start: factory configuration (stored C-1 items not valid)"));
+        // A valid static record.
+        let (ip, mask) = ([192, 168, 1, 20], [255, 255, 255, 0]);
+        let st = Config { address_mode: Some(1), address: Some(ip), netmask: Some(mask), gateway: None, ..Config::factory() };
+        assert_eq!(at_start(Some(&enc(&st))), (NetConfig { mode: Mode::Static, ip, mask, gateway: [0; 4] }, "network at start: stored configuration (static)"));
+    }
+
+    #[test]
+    fn a_conflict_on_a_static_address_goes_back_to_the_previous_mode_t_a1_73() {
+        let ll = link_local([2, 0, 0, 0, 0x72, 0x50], 0);
+        // T-A1-73 part 2: DHCP mode on its link-local fall-back, then static 169.254.77.77.
+        let st = NetConfig { mode: Mode::Static, ip: [169, 254, 77, 77], mask: [255, 255, 0, 0], gateway: [0; 4] };
+        assert_eq!(on_conflict(false, &st, &st, Some(NetConfig::FACTORY)), OnConflict::Previous(NetConfig::FACTORY));
+        // The same while a lease was held before.
+        let lease = NetConfig { mode: Mode::Dhcp, ip: [192, 168, 1, 20], mask: [255, 255, 255, 0], gateway: [192, 168, 1, 1] };
+        assert_eq!(on_conflict(false, &st, &st, Some(lease)), OnConflict::Previous(lease));
+        // Static before static: the previous one, unless it is the address in conflict.
+        let a = NetConfig { mode: Mode::Static, ip: [192, 168, 1, 30], mask: [255, 255, 255, 0], gateway: [0; 4] };
+        let b = NetConfig { ip: [192, 168, 1, 31], ..a };
+        assert_eq!(on_conflict(false, &b, &b, Some(a)), OnConflict::Previous(a));
+        assert_eq!(on_conflict(false, &b, &b, Some(b)), OnConflict::LinkLocal);
+        assert_eq!(on_conflict(false, &b, &b, None), OnConflict::LinkLocal);
+        // Not a static address in use: a lease, or a link-local address under either mode.
+        assert_eq!(on_conflict(true, &lease, &NetConfig::FACTORY, Some(a)), OnConflict::Decline);
+        assert_eq!(on_conflict(false, &ll, &NetConfig::FACTORY, Some(a)), OnConflict::LinkLocalAgain);
+        assert_eq!(on_conflict(false, &ll, &b, Some(a)), OnConflict::LinkLocalAgain, "static mode on its link-local fall-back");
+    }
 
     #[test]
     fn broadcast_and_subnet() {

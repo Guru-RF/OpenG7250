@@ -16,6 +16,16 @@ pub trait Updater {
     fn block(&mut self, number: u32, crc_ok: bool, data: &[u8], now: u64) -> Result<u32, Status>;
     /// `UPDATE_VERIFY`: the computed SHA-256.
     fn verify(&mut self, now: u64) -> Result<[u8; 32], Status>;
+    /// For the log after UPDATE_VERIFY (A1.7 "every update step"): the staging slot (1 A, 2 B)
+    /// and the staged version after a good verify; after a failed one, the failed check
+    /// ("missing-blocks", "hash", a word of the image check, or "header"; 0067).
+    fn verify_note(&self) -> (u8, u32, Option<&'static str>) {
+        (0, 0, None)
+    }
+    /// The last `UPDATE_BLOCK` or `UPDATE_VERIFY` made room in the store (for the log, once).
+    fn room_made(&mut self) -> bool {
+        false
+    }
     /// `UPDATE_ACTIVATE`: the boot record names the staged image as the trial (U-5).
     fn activate(&mut self, now: u64) -> Result<(), Status>;
     /// `UPDATE_ABORT`; false if it had no effect (a second abort: 0063 addendum).
@@ -28,6 +38,9 @@ pub trait Updater {
     /// The update state of A1.8 holds (from `UPDATE_BEGIN` until a restart), or the running image
     /// is an unconfirmed trial.
     fn in_progress(&self) -> bool;
+    /// An `UPDATE_BEGIN` was accepted since the start: there is an update state to leave
+    /// (A1.8; 0074). False in a trial image that has not begun one.
+    fn begun(&self) -> bool;
 }
 
 /// What an accepted `ROLLBACK` goes from and to, for its log line: slot (1 A, 2 B) and the
@@ -64,6 +77,9 @@ impl Updater for NoUpdate {
         Err(Status::NotSupported)
     }
     fn in_progress(&self) -> bool {
+        false
+    }
+    fn begun(&self) -> bool {
         false
     }
 }

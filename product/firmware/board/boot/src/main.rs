@@ -11,13 +11,15 @@
 #![no_std]
 #![no_main]
 
+use core::cell::{Cell, RefCell};
 use cortex_m_rt::entry;
-use g7250_board::{FW_BETA, FW_MAJOR, FW_MINOR, FW_BUILD, FW_VERSION, console, early_init, println, reset, safe, wdg};
+use g7250_board::{FW_BETA, FW_MAJOR, FW_MINOR, FW_BUILD, FW_VERSION, console, early_init, logmem, println, reset, safe, wdg};
 use g7250_layout::header::{self, Header, Kind};
 use g7250_board::flash::RawFlash;
 use g7250_layout::select::Choice;
 use g7250_layout::{BOOT_STAGE, Range, Slot, Writer};
 use g7250_store::Store;
+use g7250_update::image;
 
 #[unsafe(link_section = ".image_header")]
 #[used]
@@ -45,16 +47,23 @@ pub unsafe extern "C" fn __pre_init() {
 
 #[entry]
 fn main() -> ! {
+    // The reset flags first, read once per start here and cleared (0068); then the commanded-reset
+    // word: read only at a start that is no power loss, and cleared at every start by one whole
+    // word written with no read, before any other work after the safe state (A3.6 "Evidence at
+    // the next start"; 0078). The start is judged from the value read.
+    let flags = reset::read_and_clear();
+    let word = if flags.power_lost() { None } else { g7250_board::persist::read_commanded() };
+    g7250_board::persist::clear_commanded();
     // The time base for the first TX path check (A3.6b: within 100 ms of the boot stage's start;
     // __pre_init's safe-state set-up, some us, comes before it).
     safe::start_cycle_count();
+    // The TX path check from here to the jump (A3.6b; 0066 addendum), polled from the long loops.
+    safe::boot_check_start();
     // What the vendor bootloader left, before anything is changed ([HIS] HIS 90, F1-Q3/F1-Q4).
     let start = g7250_board::start_state::capture();
     early_init();
     console::clocks_hsi();
     console::init();
-    let cause = reset::read(false);
-
     println!("");
     println!(
         "OpenG7250 boot {}.{}.{}{} rev {} (G7250-P2, board type 200)",
@@ -64,8 +73,30 @@ fn main() -> ! {
         if FW_BETA { "-beta" } else { "" },
         env!("G7250_REV")
     );
-    println!("boot: reset cause {}", cause.name());
+    println!("boot: reset cause {}", flags.cause().name());
     start.print();
+    // The log ring kept over a reset (A1.7; 0068): the start entry, the first of the run, written
+    // here and nowhere else; then the outcomes of this stage. The application continues the ring.
+    let (ring, kept) = logmem::open(flags.power_lost());
+    let log = RefCell::new(ring);
+    let note = |args: core::fmt::Arguments<'_>| {
+        println!("{}", args);
+        log.borrow_mut().log(safe::us_since_boot_stage() / 1000, args);
+    };
+    // The evidence of a commanded reset (0075 point 4; 0078): the last entry kept, before this
+    // run's first.
+    let last = {
+        let r = log.borrow();
+        let (a, b) = r.range();
+        (b != a).then(|| r.entry(b.wrapping_sub(1))).flatten().map(|e| (e.seq, e))
+    };
+    let unexpected = g7250_safety::kept::unexpected_stop(flags, word, last.as_ref().filter(|_| kept).map(|(s, e)| (*s, e.text())));
+    note(format_args!("start after {}: log {}", flags.cause().name(), if kept { "kept" } else { "lost" }));
+    if unexpected {
+        note(format_args!("start: unexpected stop"));
+        // Its cause on the console too: the last entry kept (only there: it is in the ring).
+        println!("{}", g7250_safety::kept::LastKept(last.as_ref().filter(|_| kept).map(|(s, e)| (*s, e.uptime_ms, e.text()))));
+    }
 
     if !safe::holds() {
         // The safe state could not be established: class 2 fault, stay here (0007 sub-decision 5).
@@ -83,27 +114,22 @@ fn main() -> ! {
     wdg::start();
     println!("boot: safe state held, watchdog {} ms", wdg::TIMEOUT_MS);
 
+    // The image check (A1.8; 0067) of a slot about to be started, once; the reads poll the TX path
+    // check. A refusal is named in the log words of A1.8.
+    let checked = [Cell::new(None), Cell::new(None)];
     let valid = |s: Slot| {
-        let r = s.range();
-        // A word torn by a power loss while the slot was staged reads with an ECC error: the
-        // slot is then not bootable, and the scan does not fault (R0).
-        let image = match g7250_board::flash::mapped(r) {
-            Ok(i) => i,
-            Err(at) => {
-                println!("boot: slot {} not bootable: unreadable flash word at {:#010x} (ECC)", slot_name(s), at);
-                return false;
-            }
-        };
-        match header::validate(image, Kind::Application, r, APP_RAM) {
-            Ok(_) => true,
-            Err(e) => {
-                println!("boot: slot {} not bootable: {:?}", slot_name(s), e);
-                false
-            }
+        let c = &checked[s as usize];
+        if let Some(ok) = c.get() {
+            return ok;
         }
+        let mut io = RawFlash::new(Writer::BootStage);
+        let r = image::check(&mut io, Kind::Application, s.range(), APP_RAM, &mut safe::boot_poll);
+        if let Err(e) = r {
+            note(format_args!("boot: slot {} refused: {}", slot_name(s), e.word()));
+        }
+        c.set(Some(r.is_ok()));
+        r.is_ok()
     };
-    let (va, vb) = (valid(Slot::A), valid(Slot::B));
-    let valid = |s: Slot| if s == Slot::A { va } else { vb };
     let choice = match Store::open(RawFlash::new(Writer::BootStage), Writer::BootStage) {
         Ok(mut store) => {
             let before = g7250_update::boot::load(&mut store).ok().flatten();
@@ -117,17 +143,25 @@ fn main() -> ! {
                     r.seq
                 );
             }
+            if let Ok(Some(s)) = g7250_update::boot::staging_open(&mut store) {
+                println!("boot: slot {} not for a start: its staging did not end with a good verify", slot_name(s));
+            }
             let c = g7250_update::boot::boot_stage(&mut store, valid);
-            let after = g7250_update::boot::load(&mut store).ok().flatten();
-            if after.is_some_and(|r| r.rolled_back) && before.is_some_and(|r| !r.rolled_back) {
-                println!("boot: trial not confirmed: rolled back (U-6)");
+            let trial = before.is_some_and(|r| r.trial.is_some() && !r.confirmed);
+            let active = before.map_or(Slot::A, |r| r.active);
+            match c {
+                Choice::Trial(s) => note(format_args!("boot: trial of slot {} started", slot_name(s))),
+                // The active slot was refused: the other one, also if that was a used-up trial.
+                Choice::Boot(s) if s != active => note(format_args!("boot: fallback to slot {} (active slot refused, no trial)", slot_name(s))),
+                Choice::Boot(s) if trial => note(format_args!("boot: rollback to slot {} (trial not confirmed)", slot_name(s))),
+                _ => {}
             }
             c
         }
         Err(e) => {
             // No record can be read or written: no trial (it could not be counted).
             println!("boot: store not readable ({:?}); no trial boot", e);
-            g7250_layout::select::choose(None, valid)
+            g7250_layout::select::choose(None, None, valid)
         }
     };
     match choice {
@@ -135,6 +169,8 @@ fn main() -> ! {
             let trial = if matches!(choice, Choice::Trial(_)) { " as a trial" } else { "" };
             println!("boot: starting slot {}{} at {:#010x}", slot_name(s), trial, s.range().start);
             console::flush();
+            // The TX path check goes on in the application, with what this one saw.
+            safe::boot_check_handover(flags, unexpected);
             // SAFETY: the slot holds a sealed application linked for this address, checked above.
             unsafe { jump(s.range().start) }
         }
@@ -190,12 +226,9 @@ unsafe fn jump(base: u32) -> ! {
     }
 }
 
+/// A stop of the boot stage itself (A3.6 "Unexpected stop of the firmware"; 0075): pins, the
+/// commanded-reset word cleared, `restart: stop panic`, a reset. No panic text anywhere.
 #[panic_handler]
-fn panic(info: &core::panic::PanicInfo) -> ! {
-    safe::apply();
-    println!("boot: PANIC {}", info);
-    // No refresh: the watchdog resets the MCU, and the reset brings the safe state back.
-    loop {
-        cortex_m::asm::nop();
-    }
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    g7250_board::stop::stop("panic")
 }

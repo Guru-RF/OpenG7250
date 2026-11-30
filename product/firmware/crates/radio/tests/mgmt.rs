@@ -2,7 +2,7 @@
 //! Radio end of the management channel, step 2 (A1.4, A1.10, Annex M).
 use g7250_proto::mgmt::{self, payload::Identify, Command, Status};
 use g7250_proto::mgmt::payload::Package;
-use g7250_radio::mgmt::{Ctx, Effect, Server, Updater, FIRST_SECRET_WINDOW_MS};
+use g7250_radio::mgmt::{Ctx, Effect, Reason, Server, Updater, FIRST_SECRET_WINDOW_MS};
 
 /// A model of the update side: counts blocks, verifies once complete.
 #[derive(Default)]
@@ -14,6 +14,9 @@ struct Model {
     activated: bool,
     fail_writes: bool,
     trial: bool,
+    /// The next block finds the store full (64, once).
+    full: bool,
+    room: bool,
 }
 
 impl Updater for Model {
@@ -39,6 +42,10 @@ impl Updater for Model {
         if n != self.received {
             return Err(Status::BlockOutOfOrder);
         }
+        if core::mem::take(&mut self.full) {
+            self.room = true;
+            return Err(Status::RoomMade);
+        }
         if self.fail_writes {
             self.received = 0;
             return Err(Status::VerificationFailed);
@@ -52,6 +59,12 @@ impl Updater for Model {
         }
         self.verified = true;
         Ok([0x5A; 32])
+    }
+    fn room_made(&mut self) -> bool {
+        core::mem::take(&mut self.room)
+    }
+    fn verify_note(&self) -> (u8, u32, Option<&'static str>) {
+        (2, 0x0001_0002, (!self.verified).then_some("missing-blocks"))
     }
     fn activate(&mut self, _: u64) -> Result<(), Status> {
         if !self.verified {
@@ -78,6 +91,9 @@ impl Updater for Model {
     fn in_progress(&self) -> bool {
         self.began || self.trial
     }
+    fn begun(&self) -> bool {
+        self.began
+    }
 }
 
 const OWN: [u8; 4] = [192, 168, 1, 20];
@@ -90,12 +106,20 @@ struct World {
     secret: Option<[u8; 32]>,
     p2: bool,
     armed: bool,
+    c3_lost: bool,
+    prx2_candidates: bool,
     up: Model,
+    /// The stored configuration (Table M-3 TLVs).
+    config: Vec<u8>,
+    /// The radio's own address in use.
+    own: [u8; 4],
+    /// Header flags of the last reply.
+    flags: u8,
 }
 
 impl World {
     fn new() -> Self {
-        World { id: Identify { model: b"G7250", mac: [2, 0, 0, 0, 0x72, 0x50], versions: [1, 0, 44, 1, 1], active_level: 1, ..Default::default() }, n: 0, secret: None, p2: false, armed: false, up: Model::default() }
+        World { id: Identify { model: b"G7250", mac: [2, 0, 0, 0, 0x72, 0x50], versions: [1, 0, 44, 1, 1], active_level: 1, ..Default::default() }, n: 0, secret: None, p2: false, armed: false, c3_lost: false, prx2_candidates: false, up: Model::default(), config: vec![1, 1, 0], own: OWN, flags: 0 }
     }
     fn call(&mut self, srv: &mut Server, src: ([u8; 4], u16), d: &[u8], now: u64) -> Option<(u32, Status, Vec<u8>)> {
         let mut n = self.n;
@@ -106,23 +130,28 @@ impl World {
         };
         let mut ctx = Ctx {
             now_ms: now,
-            own_ip: OWN,
+            own_ip: self.own,
             own_mask: MASK,
             identify: &self.id,
-            config: &[1, 1, 0],
+            config: &self.config,
             calibration: &[0u8; 37],
             rng: &mut rng,
             secret: self.secret.as_ref(),
             p2_session: self.p2,
             armed: self.armed,
+            c3_lost: self.c3_lost,
             update: &mut self.up,
+            prx2_candidates: self.prx2_candidates,
         };
         let mut out = [0u8; mgmt::MAX_REPLY];
+        let mut flags = 0;
         let r = srv.handle(src, d, &mut ctx, &mut out).map(|len| {
             let p = mgmt::parse_reply(&out[..len]).unwrap();
+            flags = p.header.flags;
             (p.header.request_id, p.status.unwrap(), p.payload.to_vec())
         });
         self.n = n;
+        self.flags = flags;
         r
     }
 }
@@ -153,7 +182,8 @@ fn identify_from_anywhere_reads_from_own_subnet_only() {
 fn reads_return_their_payloads() {
     let mut s = Server::new();
     let mut w = World::new();
-    assert_eq!(w.call(&mut s, HOST, &req(1, Command::GetConfig, &[]), 0).unwrap().2, vec![1, 1, 0]);
+    let c = mgmt::payload::Config::decode(&w.call(&mut s, HOST, &req(1, Command::GetConfig, &[]), 0).unwrap().2).unwrap();
+    assert_eq!(c.address_mode, Some(0));
     assert_eq!(w.call(&mut s, HOST, &req(2, Command::GetCalibration, &[]), 0).unwrap().2.len(), 37);
     let st = w.call(&mut s, HOST, &req(3, Command::GetStats, &[]), 0).unwrap();
     let names: Vec<_> = mgmt::payload::stats(&st.2).map(|e| e.unwrap().0.to_vec()).collect();
@@ -182,25 +212,78 @@ fn repeat_is_answered_from_the_cache() {
     assert_ne!(c.2, d.2);
 }
 
+fn auth_required_count(w: &mut World, s: &mut Server, id: u32, now: u64) -> u64 {
+    let r = w.call(s, HOST, &req(id, Command::GetStats, &[]), now).unwrap();
+    mgmt::payload::stats(&r.2).map(|e| e.unwrap()).find(|(n, _)| *n == b"mg_auth_required").unwrap().1
+}
+
 #[test]
-fn authenticated_requests_before_a_secret_exists() {
+fn authenticated_requests_before_a_secret_exists_t_a1_99() {
+    use g7250_radio::mgmt::Effect;
     let mut s = Server::new();
     let mut w = World::new();
-    // No trailer: 32.
-    assert_eq!(w.call(&mut s, HOST, &req(1, Command::SetConfig, &[]), 0).unwrap().1, Status::AuthRequired);
-    // With a trailer but no secret stored: 33; five of them in 10 s: 34, also for GET_CHALLENGE.
-    for i in 0..5u32 {
-        let mut b = [0u8; 1000];
+    // No secret set: 32 with and without a trailer, not executed; ten in 10 s never give 34
+    // (0080). Commands whose empty payload is well formed (a malformed one gets 17 first, 0056).
+    // The trailer is made with a challenge the radio gave, which stays unused.
+    let ch: [u8; 16] = w.call(&mut s, HOST, &req(1, Command::GetChallenge, &[]), 0).unwrap().2.try_into().unwrap();
+    let mut b = [0u8; 1000];
+    for i in 0..10u32 {
+        let cmd = [Command::SetConfig, Command::FactoryReset, Command::Restart, Command::UpdateAbort][i as usize % 4];
+        let trailer = (i % 2 == 0).then_some((&[1u8; 32], &ch));
+        let n = mgmt::build_request(&mut b, 100 + i, cmd, &[], trailer).unwrap();
+        assert_eq!(w.call(&mut s, HOST, &b[..n], 100 + 900 * i as u64).unwrap().1, Status::AuthRequired, "{cmd:?} trailer {}", trailer.is_some());
+        assert!(s.take_effects().is_empty(), "not executed");
+    }
+    assert_eq!(auth_required_count(&mut w, &mut s, 200, 9_500), 10);
+    assert_eq!(s.stats.mgmt_auth_failures, 0, "a 32 is no authentication failure");
+    assert_eq!(w.call(&mut s, HOST, &req(201, Command::GetChallenge, &[]), 9_600).unwrap().1, Status::Ok);
+    // Reads stay answered.
+    assert_eq!(w.call(&mut s, HOST, &req(202, Command::Identify, &[]), 9_700).unwrap().1, Status::Ok);
+}
+
+#[test]
+fn five_failures_in_10_s_give_34_and_a_32_does_not_count() {
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let mut b = [0u8; 1000];
+    // Four wrong HMACs (33), then ten requests without a trailer (32): still no 34.
+    for i in 0..4u32 {
         let n = mgmt::build_request(&mut b, 100 + i, Command::SetConfig, &[], Some((&[1; 32], &[2; 16]))).unwrap();
         assert_eq!(w.call(&mut s, HOST, &b[..n], 100 * i as u64).unwrap().1, Status::AuthFailed);
     }
-    let mut b = [0u8; 1000];
+    for i in 0..10u32 {
+        assert_eq!(w.call(&mut s, HOST, &req(120 + i, Command::SetConfig, &[]), 400 + 60 * i as u64).unwrap().1, Status::AuthRequired);
+    }
+    // The fifth 33 within 10 s: from then on 34, also for GET_CHALLENGE.
+    let n = mgmt::build_request(&mut b, 140, Command::SetConfig, &[], Some((&[1; 32], &[2; 16]))).unwrap();
+    assert_eq!(w.call(&mut s, HOST, &b[..n], 1_100).unwrap().1, Status::AuthFailed);
     let n = mgmt::build_request(&mut b, 200, Command::SetConfig, &[], Some((&[1; 32], &[2; 16]))).unwrap();
-    assert_eq!(w.call(&mut s, HOST, &b[..n], 600).unwrap().1, Status::RateLimited);
-    assert_eq!(w.call(&mut s, HOST, &req(201, Command::GetChallenge, &[]), 700).unwrap().1, Status::RateLimited);
-    // Reads stay answered; after 10 s without a failure the limit lifts.
-    assert_eq!(w.call(&mut s, HOST, &req(202, Command::Identify, &[]), 800).unwrap().1, Status::Ok);
-    assert_eq!(w.call(&mut s, HOST, &req(203, Command::GetChallenge, &[]), 11_000).unwrap().1, Status::Ok);
+    assert_eq!(w.call(&mut s, HOST, &b[..n], 1_200).unwrap().1, Status::RateLimited);
+    assert_eq!(w.call(&mut s, HOST, &req(201, Command::GetChallenge, &[]), 1_300).unwrap().1, Status::RateLimited);
+    // Reads stay answered; 10 s after the last failure the limit lifts.
+    assert_eq!(w.call(&mut s, HOST, &req(202, Command::Identify, &[]), 1_400).unwrap().1, Status::Ok);
+    assert_eq!(w.call(&mut s, HOST, &req(203, Command::GetChallenge, &[]), 11_099).unwrap().1, Status::RateLimited);
+    assert_eq!(w.call(&mut s, HOST, &req(204, Command::GetChallenge, &[]), 11_100).unwrap().1, Status::Ok);
+}
+
+#[test]
+fn a_32_with_a_secret_set_leaves_the_challenge_usable_t_a1_99() {
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let ch: [u8; 16] = w.call(&mut s, HOST, &req(1, Command::GetChallenge, &[]), 0).unwrap().2.try_into().unwrap();
+    // No trailer: 32, the challenge still there.
+    assert_eq!(w.call(&mut s, HOST, &req(2, Command::SetConfig, &[]), 100).unwrap().1, Status::AuthRequired);
+    let mut b = [0u8; 1000];
+    let n = mgmt::build_request(&mut b, 4, Command::SetConfig, &[], Some((&[7; 32], &ch))).unwrap();
+    assert_eq!(w.call(&mut s, HOST, &b[..n], 200).unwrap().1, Status::Ok);
+    // A wrong HMAC: 33, counted as a failure, not as a 32.
+    let ch: [u8; 16] = w.call(&mut s, HOST, &req(6, Command::GetChallenge, &[]), 300).unwrap().2.try_into().unwrap();
+    let n = mgmt::build_request(&mut b, 8, Command::SetConfig, &[], Some((&[8; 32], &ch))).unwrap();
+    assert_eq!(w.call(&mut s, HOST, &b[..n], 400).unwrap().1, Status::AuthFailed);
+    assert_eq!(s.stats.mgmt_auth_failures, 1);
+    assert_eq!(auth_required_count(&mut w, &mut s, 10, 500), 1);
 }
 
 #[test]
@@ -358,8 +441,102 @@ fn set_config_validated_as_a_whole() {
     assert_eq!(back.address_mode, Some(1));
     assert_eq!(back.netmask, Some([255, 255, 255, 0]), "every item after the change");
     let fx = s.take_effects();
-    assert!(matches!(fx[0], Effect::SetConfig(_)));
+    assert!(matches!(fx[0], Effect::SetConfig(..)));
     assert_eq!(fx[1], Effect::ApplyNetwork);
+    // A band limit against the built-in value of its band (0079): 100 W on HF, 0 W at 50 MHz
+    // until P-PWR-2; an index with no band is invalid.
+    let band = |i: usize, l: u16| Config { band_limit: core::array::from_fn(|j| (j == i).then_some(l)), ..Default::default() };
+    let cases = [(0, 1001, Status::NotAllowed), (8, 1001, Status::NotAllowed), (9, 1, Status::NotAllowed), (9, 500, Status::NotAllowed), (10, 0, Status::InvalidConfig), (8, 1000, Status::Ok), (9, 0, Status::Ok)];
+    for (k, (i, l, want)) in cases.into_iter().enumerate() {
+        let id = 60 + 2 * k as u32;
+        assert_eq!(authed(&mut w, &mut s, HOST, id, Command::SetConfig, &enc(&band(i, l)), 1000 + 1000 * k as u64).0, want, "band {i} limit {l}");
+        s.take_effects();
+    }
+}
+
+/// T-A1-28: GET_CONFIG and SET_CONFIG answer every item of Table M-3, so tag 8 holds one TLV
+/// per `tx_band` with its persistent value: the built-in maximum where nothing tightens it (A3.4
+/// rule 1), the tightened value where something does. The stored record is not changed by this.
+#[test]
+fn every_band_limit_is_answered_also_where_none_is_stored() {
+    use g7250_proto::mgmt::payload::{Config, MAX_BANDS};
+    use g7250_radio::record::TX_BANDS;
+    let enc = |c: &Config| {
+        let mut b = [0u8; 256];
+        let n = c.encode(&mut b).unwrap();
+        b[..n].to_vec()
+    };
+    let builtin: Vec<Option<u16>> = (0..MAX_BANDS).map(|i| TX_BANDS.get(i).map(|b| b.2)).collect();
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.config = enc(&Config::factory());
+    let tags8 = |p: &[u8]| g7250_proto::mgmt::tlv::iter(p).filter(|t| t.unwrap().0 == 8).count();
+    let p = w.call(&mut s, HOST, &req(1, Command::GetConfig, &[]), 0).unwrap().2;
+    let c = Config::decode(&p).unwrap();
+    assert_eq!(c.band_limit.to_vec(), builtin, "factory configuration: every band, built-in");
+    assert_eq!(tags8(&p), TX_BANDS.len(), "one TLV per band");
+    assert_eq!((c.max_tx_time_ms, c.address_mode), (Some(300_000), Some(0)), "the other items as stored");
+    // A tightened band keeps its value; the rest stay built-in.
+    let mut t = Config::factory();
+    t.band_limit[4] = Some(500);
+    w.config = enc(&t);
+    let c = Config::decode(&w.call(&mut s, HOST, &req(2, Command::GetConfig, &[]), 0).unwrap().2).unwrap();
+    let mut want = builtin.clone();
+    want[4] = Some(500);
+    assert_eq!(c.band_limit.to_vec(), want);
+    // SET_CONFIG of another item answers the same; what it stores has only the tightened band.
+    w.secret = Some([7; 32]);
+    s.take_effects();
+    let (st, p) = authed(&mut w, &mut s, HOST, 10, Command::SetConfig, &enc(&Config { default_level: Some(1), ..Default::default() }), 0);
+    assert_eq!(st, Status::Ok);
+    assert_eq!(Config::decode(&p).unwrap().band_limit.to_vec(), want);
+    let fx = s.take_effects();
+    let Effect::SetConfig(v, _) = &fx[0] else { panic!("{fx:?}") };
+    let stored = Config::decode(v).unwrap();
+    assert_eq!(stored.band_limit.iter().filter(|l| l.is_some()).count(), 1, "the store holds what was written");
+    assert_eq!(stored.band_limit[4], Some(500));
+    // A stored record that does not decode is answered as it is.
+    w.config = vec![8, 2, 0, 0];
+    assert_eq!(w.call(&mut s, HOST, &req(3, Command::GetConfig, &[]), 0).unwrap().2, vec![8, 2, 0, 0]);
+}
+
+/// T-A1-28 (A1.6 C-3): a loosening toward the built-in value is accepted and logged in one entry
+/// per item with the old value, the new value and the source; a tightening and an unchanged value
+/// are not logged as a loosening.
+#[test]
+fn a_c3_loosening_is_logged_with_old_new_and_source_t_a1_28() {
+    use g7250_proto::mgmt::payload::Config;
+    let enc = |c: &Config| {
+        let mut b = [0u8; 256];
+        let n = c.encode(&mut b).unwrap();
+        b[..n].to_vec()
+    };
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let mut t = Config::factory();
+    t.max_tx_time_ms = Some(200_000);
+    t.band_limit[0] = Some(300);
+    t.band_limit[2] = Some(400);
+    w.config = enc(&t);
+    let mut c = Config { max_tx_time_ms: Some(250_000), ..Default::default() };
+    c.band_limit[0] = Some(500);
+    c.band_limit[1] = Some(200); // nothing stored: from the built-in value, a tightening
+    c.band_limit[2] = Some(400); // unchanged
+    let (st, _) = authed(&mut w, &mut s, HOST, 10, Command::SetConfig, &enc(&c), 1000);
+    assert_eq!(st, Status::Ok);
+    let log = w.call(&mut s, HOST, &req(20, Command::ReadLog, &[0, 0, 0, 0]), 2000).unwrap().2;
+    let e: Vec<_> = mgmt::payload::log_entries(&log).map(|e| String::from_utf8(e.unwrap().text.to_vec()).unwrap()).collect();
+    let loose: Vec<_> = e.iter().filter(|t| t.starts_with("C-3 loosened")).cloned().collect();
+    assert_eq!(
+        loose,
+        ["C-3 loosened: max_tx_time_ms 200000 -> 250000 by 192.168.1.5:50000", "C-3 loosened: band_limit[0] 300 -> 500 by 192.168.1.5:50000"],
+        "{e:?}"
+    );
+    // The longest entry there can be (Table M-3: 16 bands, 0.1 W; the longest source) fits a
+    // log line whole.
+    let n = "C-3 loosened: band_limit[15] 1000 -> 1000 by 169.254.255.255:65535".len();
+    assert!(n <= g7250_safety::logring::TEXT, "{n}");
 }
 
 #[test]
@@ -399,6 +576,46 @@ fn p_rx_2_that_does_not_decode_gets_48() {
     let (st, _) = authed(&mut w, &mut s, HOST, 20, Command::SetCalibration, &entry(&good), 10);
     assert_eq!(st, Status::Ok);
     assert!(matches!(s.take_effects()[0], Effect::SetCalibration(_)));
+}
+
+#[test]
+fn p_rx_2_candidate_only_in_a_test_build() {
+    // The T-B6-28 route (Annex P; 0060): a set with source "p-rx-2-candidate" holding P-RX-2
+    // alone. A product build refuses it with 48; a test build takes it (the board keeps it in RAM).
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let cand = |entries: &[(&[u8], &[u8])]| {
+        let src = g7250_radio::calset::CANDIDATE_SOURCE;
+        let mut e = vec![0, 0, 0, 1, src.len() as u8];
+        e.extend_from_slice(src);
+        for (id, v) in entries {
+            e.push(id.len() as u8);
+            e.extend_from_slice(id);
+            e.extend_from_slice(&(v.len() as u16).to_be_bytes());
+            e.extend_from_slice(v);
+        }
+        e
+    };
+    let mut good = vec![0x00, 5, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0x40];
+    good.extend_from_slice(&[0; 10]);
+    let one = cand(&[(b"P-RX-2", &good)]);
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetCalibration, &one, 0).0, Status::InvalidConfig);
+    assert!(s.take_effects().is_empty(), "a product build stores nothing");
+    w.prx2_candidates = true;
+    let (st, p) = authed(&mut w, &mut s, HOST, 20, Command::SetCalibration, &one, 10);
+    assert_eq!((st, p.len(), p[32]), (Status::Ok, 33, 0));
+    let e = s.take_effects();
+    assert!(matches!(&e[0], Effect::SetCalibration(v) if g7250_radio::calset::candidate(v).is_some()));
+    // Not alone, or no P-RX-2: 48 also in a test build.
+    let two = cand(&[(b"P-RX-2", &good), (b"P-RF-2", &[1, 2])]);
+    assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::SetCalibration, &two, 20).0, Status::InvalidConfig);
+    let none = cand(&[(b"P-RF-2", &[1, 2])]);
+    assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::SetCalibration, &none, 30).0, Status::InvalidConfig);
+    assert!(s.take_effects().is_empty());
+    // The session and arm rules of A1.12 still come first.
+    w.p2 = true;
+    assert_eq!(authed(&mut w, &mut s, HOST, 50, Command::SetCalibration, &one, 40).0, Status::P2SessionRuns);
 }
 
 fn package(len: u32, slot: u8) -> Vec<u8> {
@@ -474,7 +691,7 @@ fn update_commands_through_the_updater() {
     assert_eq!((st, p), (Status::Ok, vec![0x5A; 32]));
     let (st, p) = authed(&mut w, &mut s, HOST, 420, Command::UpdateActivate, &[0], 42000);
     assert_eq!((st, p), (Status::Ok, vec![0]));
-    assert_eq!(s.take_effects().as_slice(), &[Effect::Restart]);
+    assert_eq!(s.take_effects().as_slice(), &[Effect::Restart(Reason::Activated { slot: 2, version: 0x0001_0002 })]);
     assert!(w.up.activated);
     // One commanded reset at a time.
     assert_eq!(authed(&mut w, &mut s, HOST, 430, Command::Rollback, &[], 43000).0, Status::Busy);
@@ -497,6 +714,139 @@ fn a_store_write_that_fails_turns_the_reply_into_55_also_for_a_repeat() {
 }
 
 #[test]
+fn update_verify_is_logged_good_and_failed() {
+    // A1.7 "every update step": a failed verify names its check, a good one the slot and version.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::UpdateBegin, &package(1300, 2), 0).0, Status::Ok);
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::UpdateVerify, &[], 1000).0, Status::VerificationFailed);
+    for n in 0..3u32 {
+        let len = if n == 2 { 276 } else { 512 };
+        authed(&mut w, &mut s, HOST, 30 + 10 * n, Command::UpdateBlock, &block(n, &vec![n as u8; len]), 2000 + n as u64);
+    }
+    assert_eq!(authed(&mut w, &mut s, HOST, 70, Command::UpdateVerify, &[], 3000).0, Status::Ok);
+    let log = w.call(&mut s, HOST, &req(80, Command::ReadLog, &[0, 0, 0, 0]), 4000).unwrap().2;
+    let e: Vec<_> = mgmt::payload::log_entries(&log).map(|e| String::from_utf8(e.unwrap().text.to_vec()).unwrap()).collect();
+    assert!(e.iter().any(|t| t == "update verify failed: missing-blocks"), "{e:?}");
+    assert!(e.iter().any(|t| t == "update verified: slot B 0.1.2"), "{e:?}");
+}
+
+#[test]
+fn read_log_flag_bit_1_on_every_page_but_the_last_t_a1_97() {
+    // A1.7 (0074 point 6): bit 1 when entries after the page exist at the time of the reply;
+    // clear on the last page and on an empty one; a new entry is read from last + 1.
+    let mut s = Server::new();
+    let mut w = World::new();
+    for i in 0..60 {
+        s.log.push(i, format_args!("entry {i:02} with some text to fill the page up"));
+    }
+    let mut first = 0u32;
+    let mut pages = vec![];
+    loop {
+        let p = w.call(&mut s, HOST, &req(100 + pages.len() as u32, Command::ReadLog, &first.to_be_bytes()), 1_000).unwrap().2;
+        let seqs: Vec<u32> = mgmt::payload::log_entries(&p).map(|e| e.unwrap().seq).collect();
+        let more = w.flags & mgmt::FLAG_MORE != 0;
+        if seqs.is_empty() {
+            assert!(!more, "an empty page has bit 1 clear");
+            break;
+        }
+        pages.push(more);
+        first = seqs.last().unwrap() + 1;
+    }
+    assert!(pages.len() >= 2, "{pages:?}");
+    assert!(pages[..pages.len() - 1].iter().all(|&m| m) && !pages[pages.len() - 1], "{pages:?}");
+    s.log.push(2_000, format_args!("a new entry"));
+    let p = w.call(&mut s, HOST, &req(200, Command::ReadLog, &first.to_be_bytes()), 2_000).unwrap().2;
+    assert_eq!(mgmt::payload::log_entries(&p).count(), 1);
+    assert_eq!(w.flags & mgmt::FLAG_MORE, 0);
+    // Every other reply has it clear.
+    w.call(&mut s, HOST, &req(201, Command::Identify, &[]), 2_000).unwrap();
+    assert_eq!(w.flags & mgmt::FLAG_MORE, 0);
+}
+
+#[test]
+fn an_address_change_ends_the_write_session_and_drops_the_challenges_t_a1_98() {
+    // A1.10 (0074 point 9): after a change of address or netmask (the SET_CONFIG answered
+    // first), a write with a challenge from before it gets 33, the former holder's session is
+    // gone (END_WRITE_SESSION 0, another host not refused with 35); a renewal with the same
+    // address changes nothing.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let other = ([192, 168, 1, 9], 40000);
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::ClearLog, &[], 0).0, Status::Ok);
+    // The same address at every request (as after a renewal): the session holds.
+    assert_eq!(authed(&mut w, &mut s, other, 20, Command::ClearLog, &[], 500).0, Status::Busy);
+    let old = w.call(&mut s, other, &req(30, Command::GetChallenge, &[]), 1_000).unwrap().2;
+    let old: [u8; 16] = old.try_into().unwrap();
+    // The address changes.
+    w.own = [192, 168, 1, 30];
+    let mut b = [0u8; 1000];
+    let n = mgmt::build_request(&mut b, 40, Command::ClearLog, &[], Some((w.secret.as_ref().unwrap(), &old))).unwrap();
+    assert_eq!(w.call(&mut s, other, &b[..n], 3_000).unwrap().1, Status::AuthFailed, "a challenge from before the change (35 if it still counted)");
+    assert_eq!(authed(&mut w, &mut s, other, 50, Command::ClearLog, &[], 4_000).0, Status::Ok, "not refused with 35");
+    assert_eq!(authed(&mut w, &mut s, HOST, 60, Command::ClearLog, &[], 5_000).0, Status::Busy, "the new holder's session");
+    // The former holder's END_WRITE_SESSION after a change: 0, no session of its own left.
+    let mut s = Server::new();
+    w.own = OWN;
+    assert_eq!(authed(&mut w, &mut s, HOST, 70, Command::ClearLog, &[], 0).0, Status::Ok);
+    w.own = [192, 168, 1, 30];
+    assert_eq!(authed(&mut w, &mut s, HOST, 80, Command::EndWriteSession, &[], 1_000).0, Status::Ok);
+}
+
+#[test]
+fn the_idle_time_runs_again_from_the_reply_of_the_holders_request_t_a1_15() {
+    // A1.10 (0077 point 2): from the receipt of the holder's request until its reply the idle
+    // time does not run; it runs again from the reply. A SET_CALIBRATION received at 55 s whose
+    // flash work takes 9 s: replied at 64 s, so the session holds until 124 s, not 115 s.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let other = ([192, 168, 1, 9], 40000);
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::ClearLog, &[], 0).0, Status::Ok);
+    s.reply_sent(HOST, 0);
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::SetCalibration, &[0, 0, 0, 1, 0], 55_000).0, Status::Ok);
+    s.reply_sent(HOST, 64_000);
+    assert_eq!(authed(&mut w, &mut s, other, 30, Command::ClearLog, &[], 64_100).0, Status::Busy, "straight after the reply");
+    assert_eq!(authed(&mut w, &mut s, other, 40, Command::ClearLog, &[], 123_900).0, Status::Busy, "under 60 s after the reply");
+    assert_eq!(authed(&mut w, &mut s, other, 50, Command::ClearLog, &[], 124_100).0, Status::Ok, "60 s after the reply");
+    // A read from the holder, and its reply, refresh nothing: the session lapses 60 s after the
+    // last reply of a request that refreshed it.
+    let mut s = Server::new();
+    assert_eq!(authed(&mut w, &mut s, HOST, 60, Command::ClearLog, &[], 0).0, Status::Ok);
+    s.reply_sent(HOST, 1_000);
+    assert!(w.call(&mut s, HOST, &req(70, Command::GetStats, &[]), 50_000).is_some());
+    s.reply_sent(HOST, 50_000);
+    assert_eq!(authed(&mut w, &mut s, other, 80, Command::ClearLog, &[], 60_900).0, Status::Busy);
+    assert_eq!(authed(&mut w, &mut s, other, 90, Command::ClearLog, &[], 61_100).0, Status::Ok);
+}
+
+#[test]
+fn a_retransmission_read_after_slow_flash_work_is_a_repeat() {
+    // 0069 point 3 (A1.4): a request whose flash work takes 9 s; its retransmission, read only
+    // after the reply (it waited in the socket buffer), is answered from the stored reply and
+    // not executed again, because the repeat window counts from the reply.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let ch = w.call(&mut s, HOST, &req(1, Command::GetChallenge, &[]), 0).unwrap().2;
+    let ch: [u8; 16] = ch.try_into().unwrap();
+    let mut b = [0u8; 1000];
+    let n = mgmt::build_request(&mut b, 2, Command::SetCalibration, &[0, 0, 0, 1, 0], Some((w.secret.as_ref().unwrap(), &ch))).unwrap();
+    let first = w.call(&mut s, HOST, &b[..n], 10).unwrap();
+    assert_eq!(first.1, Status::Ok);
+    assert_eq!(s.take_effects().len(), 1, "executed once");
+    // The store write took 9 s; the reply goes out then.
+    s.reply_sent(HOST, 9_010);
+    // The retransmission sent during the work, read at 12 s: a repeat.
+    let again = w.call(&mut s, HOST, &b[..n], 12_000).unwrap();
+    assert_eq!((again.0, again.1, &again.2), (first.0, first.1, &first.2), "the stored reply");
+    assert!(s.take_effects().is_empty(), "not executed again");
+    // Without the reply stamp it would have been more than 5 s after the receipt: a new request.
+}
+
+#[test]
 fn rollback_is_logged_with_slots_and_versions() {
     // T-A1-84 (0064 point 3.3): reply 0, the log line, then a commanded reset; 58 during a
     // trial boot.
@@ -508,10 +858,15 @@ fn rollback_is_logged_with_slots_and_versions() {
     assert!(s.take_effects().is_empty());
     w.up.trial = false;
     assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::Rollback, &[], 1000).0, Status::Ok);
-    assert_eq!(s.take_effects().as_slice(), &[Effect::Restart]);
+    let fx = s.take_effects();
+    assert!(matches!(fx.as_slice(), [Effect::Restart(Reason::Rollback(_))]));
+    let Effect::Restart(reason) = fx[0].clone() else { unreachable!() };
+    s.log.push(1_500, format_args!("something in between"));
+    reason.log(&mut s.log.0, 1_600);
     let log = w.call(&mut s, HOST, &req(30, Command::ReadLog, &[0, 0, 0, 0]), 2000).unwrap().2;
     let e: Vec<_> = mgmt::payload::log_entries(&log).map(|e| String::from_utf8(e.unwrap().text.to_vec()).unwrap()).collect();
-    assert!(e.iter().any(|t| t.contains("rollback commanded: slot A 0.1.2 to slot B 0.1.1")), "{e:?}");
+    assert_eq!(e.last().unwrap(), "rollback commanded: slot A 0.1.2 to slot B 0.1.1");
+    assert_eq!(e.iter().filter(|t| t.contains("rollback commanded")).count(), 1, "once, as the last entry");
 }
 
 #[test]
@@ -528,9 +883,36 @@ fn update_write_failure_is_55_and_logged_and_begin_in_trial_is_58() {
     let (st, p) = authed(&mut w, &mut s, HOST, 130, Command::ReadLog, &[0, 0, 0, 0], 13000);
     assert_eq!(st, Status::Ok);
     let text = String::from_utf8_lossy(&p);
-    assert!(text.contains("write of block 0 to the staging slot failed"), "{text}");
+    assert!(text.contains("write of block 0 to slot B failed"), "{text}");
     // Abort says a restart is needed.
     let (st, p) = authed(&mut w, &mut s, HOST, 140, Command::UpdateAbort, &[], 14000);
+    assert_eq!((st, p), (Status::Ok, vec![1]));
+}
+
+#[test]
+fn update_abort_with_no_update_state_needs_no_restart_t_a1_80() {
+    // A1.8 (0074): UPDATE_ABORT with no UPDATE_BEGIN accepted since the start gets 0 with
+    // restart needed 0, also in a trial image before confirmation, changes nothing and is
+    // logged.
+    for trial in [false, true] {
+        let mut s = Server::new();
+        let mut w = World::new();
+        w.secret = Some([7; 32]);
+        w.up.trial = trial;
+        let (st, p) = authed(&mut w, &mut s, HOST, 10, Command::UpdateAbort, &[], 1000);
+        assert_eq!((st, p), (Status::Ok, vec![0]), "trial {trial}");
+        assert!(!w.up.began && w.up.received == 0, "nothing changed");
+        let (_, log) = authed(&mut w, &mut s, HOST, 20, Command::ReadLog, &[0, 0, 0, 0], 2000);
+        let log = String::from_utf8_lossy(&log);
+        assert!(log.contains("update abort by 192.168.1.5:50000: no update state"), "logged: {log}");
+        assert!(!log.contains("update aborted"), "not as the abort of an update");
+    }
+    // After an UPDATE_BEGIN it says a restart is needed.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::UpdateBegin, &package(1300, 2), 3000).0, Status::Ok);
+    let (st, p) = authed(&mut w, &mut s, HOST, 40, Command::UpdateAbort, &[], 4000);
     assert_eq!((st, p), (Status::Ok, vec![1]));
 }
 
@@ -561,11 +943,11 @@ fn t_b5_21_no_flash_work_while_armed() {
     assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::SetConfig, &b[..n], 300).0, Status::Ok);
     let e = s.take_effects();
     assert_eq!(e[0], Effect::DisarmForMaintenance);
-    assert!(matches!(e[1], Effect::SetConfig(_)));
+    assert!(matches!(e[1], Effect::SetConfig(..)));
     // Unarmed: no disarm.
     w.armed = false;
     assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::SetConfig, &b[..n], 400).0, Status::Ok);
-    assert!(matches!(s.take_effects().as_slice(), [Effect::SetConfig(_)]));
+    assert!(matches!(s.take_effects().as_slice(), [Effect::SetConfig(..)]));
 }
 
 #[test]
@@ -640,4 +1022,502 @@ fn t_a1_76_get_stats_has_ll_unprobed() {
     let r = w.call(&mut s, HOST, &req(1, Command::GetStats, &[]), 0).unwrap();
     let got: Vec<(String, u64)> = mgmt::payload::stats(&r.2).map(|e| e.unwrap()).map(|(n, v)| (String::from_utf8(n.to_vec()).unwrap(), v)).collect();
     assert!(got.contains(&("ll_unprobed".to_string(), 2)), "{got:?}");
+}
+
+#[test]
+fn reasons_before_a_commanded_reset_0068() {
+    let last = |r: Reason| {
+        let mut s = Server::new();
+        s.log.push(1, format_args!("before"));
+        r.log(&mut s.log.0, 77);
+        let (a, b) = s.log.0.range();
+        assert_eq!(a, 0, "sequence numbers start at 0");
+        let e = s.log.0.entry(b - 1).unwrap();
+        String::from_utf8(e.text().to_vec()).unwrap()
+    };
+    assert_eq!(last(Reason::Restart), "restart: restart");
+    assert_eq!(last(Reason::FactoryReset), "restart: factory-reset");
+    assert_eq!(last(Reason::Activated { slot: 2, version: 0x0001_0002 }), "restart: update-activated slot B 0.1.2");
+    assert_eq!(last(Reason::UpdateAbandoned), "restart: update-abandoned");
+    assert_eq!(last(Reason::TrialUnconfirmed), "restart: trial-unconfirmed");
+    assert_eq!(last(Reason::Rollback(g7250_radio::mgmt::Rollback { from: (2, 0x0001_0002), to: (1, 0x0001_0001) })), "rollback commanded: slot B 0.1.2 to slot A 0.1.1");
+}
+
+#[test]
+fn read_log_goes_on_over_a_reset_t_a1_34() {
+    // The old run's last entry, the boot stage's lines, the new run: one sequence, no gap.
+    use g7250_safety::logring::Ring;
+    let mut s = Server::new();
+    s.log.push(600_000, format_args!("update aborted by 192.168.1.5:50000"));
+    Reason::UpdateAbandoned.log(&mut s.log.0, 600_700);
+    let mem = s.log.0.into_memory();
+    let (mut r, kept) = Ring::open(mem, false);
+    assert!(kept);
+    r.log(0, format_args!("start after software: log kept"));
+    let mut s = Server::with_log(Ring::open(r.into_memory(), false).0);
+    let mut w = World::new();
+    s.log.push(6_000, format_args!("new run"));
+    let log = w.call(&mut s, HOST, &req(1, Command::ReadLog, &[0, 0, 0, 0]), 7_000).unwrap().2;
+    let e: Vec<_> = mgmt::payload::log_entries(&log).map(|e| e.unwrap()).map(|e| (e.seq, e.uptime_ms, String::from_utf8(e.text.to_vec()).unwrap())).collect();
+    assert_eq!(
+        e,
+        [
+            (0, 600_000, "update aborted by 192.168.1.5:50000".to_string()),
+            (1, 600_700, "restart: update-abandoned".to_string()),
+            (2, 0, "start after software: log kept".to_string()),
+            (3, 6_000, "new run".to_string()),
+        ]
+    );
+    // From a sequence number on.
+    let log = w.call(&mut s, HOST, &req(2, Command::ReadLog, &[0, 0, 0, 3]), 8_000).unwrap().2;
+    assert_eq!(mgmt::payload::log_entries(&log).count(), 1);
+}
+
+#[test]
+fn store_full_64_is_logged_and_a_repeat_gets_it_again() {
+    // 0067 addendum, T-A1-88: 64 from the updater; a repeat with the same id is answered from the
+    // stored reply; a new request is a new try.
+    assert_eq!(Status::from_u16(64), Some(Status::RoomMade));
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::UpdateBegin, &package(1300, 2), 0).0, Status::Ok);
+    w.up.full = true;
+    let ch = w.call(&mut s, HOST, &req(20, Command::GetChallenge, &[]), 1000).unwrap().2;
+    let ch: [u8; 16] = ch.try_into().unwrap();
+    let mut b = [0u8; 1000];
+    let n = mgmt::build_request(&mut b, 21, Command::UpdateBlock, &block(0, &[0; 512]), Some((w.secret.as_ref().unwrap(), &ch))).unwrap();
+    assert_eq!(w.call(&mut s, HOST, &b[..n], 1001).unwrap().1, Status::RoomMade);
+    assert_eq!(w.call(&mut s, HOST, &b[..n], 1500).unwrap().1, Status::RoomMade, "a repeat: the stored 64");
+    assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::UpdateBlock, &block(0, &[0; 512]), 2000).0, Status::Ok, "a new request");
+    let log = w.call(&mut s, HOST, &req(40, Command::ReadLog, &[0, 0, 0, 0]), 3000).unwrap().2;
+    let e: Vec<_> = mgmt::payload::log_entries(&log).map(|e| String::from_utf8(e.unwrap().text.to_vec()).unwrap()).collect();
+    assert_eq!(e.iter().filter(|t| *t == "store: room made (update)").count(), 1, "{e:?}");
+}
+
+/// T-A1-87 (radio part): while C-3 is lost, a SET_CONFIG of some C-3 items gets 48 and changes
+/// nothing; with no calibration set a write of every C-3 item gets 62, one without tags 9 and 10
+/// gets 48; a write with no C-3 item is stored as usual. The effect says whether a C-3 item was
+/// written, for the compaction of 0072 point 1.
+#[test]
+fn c3_lost_ends_only_with_every_item_0072() {
+    use g7250_radio::mgmt::Effect;
+    use g7250_proto::mgmt::payload::Config;
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let enc = |c: &Config| {
+        let mut b = [0u8; 256];
+        let n = c.encode(&mut b).unwrap();
+        b[..n].to_vec()
+    };
+    let bands = g7250_radio::record::TX_BANDS.len();
+    let all_but_calibrated = Config { max_tx_time_ms: Some(60_000), band_limit: core::array::from_fn(|i| (i < bands).then_some(0)), ..Default::default() };
+    let every = Config { swr_s2_x100: Some(200), pa_temp_t3: Some(700), ..all_but_calibrated };
+    let one_band = Config { band_limit: core::array::from_fn(|i| (i == 0).then_some(500)), ..Default::default() };
+    let c1 = Config { default_level: Some(1), ..Default::default() };
+    // Not lost: a C-3 item is flagged, a C-1 write is not.
+    let mut k = 0u32;
+    let mut send = |w: &mut World, s: &mut Server, c: &Config| {
+        k += 1;
+        let r = authed(w, s, HOST, 10 * k, Command::SetConfig, &enc(c), 1000 * k as u64).0;
+        (r, s.take_effects())
+    };
+    let (st, fx) = send(&mut w, &mut s, &one_band);
+    assert_eq!(st, Status::Ok);
+    assert!(matches!(fx.as_slice(), [Effect::SetConfig(_, true)]), "{fx:?}");
+    let (st, fx) = send(&mut w, &mut s, &c1);
+    assert_eq!(st, Status::Ok);
+    assert!(matches!(fx.as_slice(), [Effect::SetConfig(_, false)]), "{fx:?}");
+    // Lost.
+    w.c3_lost = true;
+    for (c, want) in [(&one_band, Status::InvalidConfig), (&all_but_calibrated, Status::InvalidConfig), (&every, Status::NeedsCalibration)] {
+        let (st, fx) = send(&mut w, &mut s, c);
+        assert_eq!(st, want, "{c:?}");
+        assert!(fx.is_empty(), "changes nothing");
+    }
+    let (st, fx) = send(&mut w, &mut s, &c1);
+    assert_eq!(st, Status::Ok);
+    assert!(matches!(fx.as_slice(), [Effect::SetConfig(_, false)]), "{fx:?}");
+}
+
+/// A1.6 "Lost" (0072): the write that ends the lost state is "a loosening toward the built-in
+/// values ... logged as A1.6 C-3 says": its old values are the ones reported while lost, 0 W for
+/// every band. In this build that write always gets 62 first (S2 and T3 need the calibration
+/// set), so the entries are checked from the reported values with the 62 out of the way: a write
+/// of every band and the TX time against the lost report.
+#[test]
+fn the_write_that_ends_the_lost_state_logs_each_band_from_0_w_0072() {
+    use g7250_proto::mgmt::payload::Config;
+    let enc = |c: &Config| {
+        let mut b = [0u8; 256];
+        let n = c.encode(&mut b).unwrap();
+        b[..n].to_vec()
+    };
+    let bands = g7250_radio::record::TX_BANDS.len();
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    // GET_CONFIG while lost: every band 0 W, the TX time built-in (board mgmt_init merged_config).
+    let lost = Config { max_tx_time_ms: Some(300_000), band_limit: core::array::from_fn(|i| (i < bands).then_some(0)), ..Config::factory() };
+    w.config = enc(&lost);
+    let new = Config { max_tx_time_ms: Some(300_000), band_limit: core::array::from_fn(|i| (i < bands).then_some(if i == bands - 1 { 0 } else { 900 })), ..Default::default() };
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetConfig, &enc(&new), 1000).0, Status::Ok);
+    let log = w.call(&mut s, HOST, &req(20, Command::ReadLog, &[0, 0, 0, 0]), 2000).unwrap().2;
+    let e: Vec<_> = mgmt::payload::log_entries(&log).map(|e| String::from_utf8(e.unwrap().text.to_vec()).unwrap()).collect();
+    let loose: Vec<_> = e.iter().filter(|t| t.starts_with("C-3 loosened")).cloned().collect();
+    let want: Vec<_> = (0..bands - 1).map(|i| format!("C-3 loosened: band_limit[{i}] 0 -> 900 by 192.168.1.5:50000")).collect();
+    assert_eq!(loose, want, "the 50 MHz band stays at 0 W: no loosening");
+}
+
+/// T-A1-95 (management part): GET_STATS lists every name of Table M-6 first, in table order,
+/// each at 0 on a fresh start, then the firmware's own, all in one reply of at most 1400 bytes;
+/// the excess of 25 requests in one second from one source is counted in mg_rate_drop and
+/// drop_7251, not in mg_cap_drop (T-A1-26; 0074).
+#[test]
+fn get_stats_lists_table_m6_first_t_a1_95() {
+    const M6: [&str; 46] = [
+        "mg_not_request", "mg_rate_drop", "mg_cap_drop", "mg_auth_required", "disc_rate_drop", "disc_src1024", "setip_ignored", "gen1024_ignored", "cap_rate_drop", "notowner_drop", "reg7250_drop", "takeovers", "icmp_unreach", "hp_rx", "hp_stale", "hp_resync", "hp_release", "gap_1027", "gap_1029", "duc_foreign", "duc_not_tx", "duc_cw_drop", "duc_fifo_drop", "cw_speed_clamped", "cw_hang_clamped", "ll_unprobed", "drop_1024", "drop_1025", "drop_1026", "drop_1027", "drop_1029", "drop_7250", "drop_7251", "fault_2", "fault_3", "fault_9", "fault_10", "fault_16", "fault_17", "fault_18", "fault_19", "reset_unknown", "reset_software", "reset_watchdog", "reset_pin", "trip_count",
+    ];
+    let stats = |w: &mut World, s: &mut Server, id: u32, now: u64| {
+        let r = w.call(s, HOST, &req(id, Command::GetStats, &[]), now).unwrap();
+        assert!(mgmt::HEADER_LEN + r.2.len() <= 1400);
+        mgmt::payload::stats(&r.2).map(|e| e.unwrap()).map(|(n, v)| (String::from_utf8(n.to_vec()).unwrap(), v)).collect::<Vec<_>>()
+    };
+    let mut s = Server::new();
+    let mut w = World::new();
+    let got = stats(&mut w, &mut s, 1, 0);
+    let names: Vec<&str> = got.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(&names[..46], &M6[..], "Table M-6 first, in its order");
+    assert!(got[..46].iter().all(|(n, v)| *v == 0 && n.len() <= 16), "{got:?}");
+    assert!(names.len() > 46, "the firmware's own after them");
+    assert!(!names[46..].iter().any(|n| M6.contains(n)), "no name twice");
+    // Every name, the firmware's own too, at most 16 ASCII characters (Table M-1 GET_STATS).
+    let long: Vec<_> = names.iter().filter(|n| n.len() > 16 || !n.is_ascii()).collect();
+    assert!(long.is_empty(), "{long:?}");
+    for n in g7250_radio::mgmt::STEP_NAMES {
+        assert!(n.len() <= 16, "{}", String::from_utf8_lossy(n));
+    }
+    let answered = (0..25u32).filter(|i| w.call(&mut s, HOST, &req(100 + i, Command::Identify, &[]), 2000 + 10 * *i as u64).is_some()).count() as u64;
+    assert!(answered < 25);
+    let got = stats(&mut w, &mut s, 200, 5000);
+    let v = |n: &str| got.iter().find(|(k, _)| k == n).unwrap().1;
+    assert_eq!((v("mg_rate_drop"), v("drop_7251"), v("mg_cap_drop")), (25 - answered, 25 - answered, 0));
+}
+
+/// Every reason line this firmware writes before a commanded reset is one the boot stage takes as
+/// a commanded reset (A3.6 "Evidence at the next start"; 0078).
+#[test]
+fn every_reason_is_a_reason_line_0078() {
+    let reasons = [
+        Reason::Restart,
+        Reason::FactoryReset,
+        Reason::Activated { slot: 2, version: 0x0001_0002 },
+        Reason::Activated { slot: 1, version: 0x0001_0001 },
+        Reason::UpdateAbandoned,
+        Reason::TrialUnconfirmed,
+        Reason::Rollback(g7250_radio::mgmt::Rollback { from: (2, 0x0001_0002), to: (1, 0x0001_0001) }),
+    ];
+    for r in reasons {
+        let mut s = Server::new();
+        r.log(&mut s.log.0, 1);
+        let (_, b) = s.log.0.range();
+        let e = s.log.0.entry(b - 1).unwrap();
+        assert!(g7250_safety::kept::is_reason_line(e.text()), "{r:?}: {}", String::from_utf8_lossy(e.text()));
+    }
+}
+
+fn log_texts(w: &mut World, s: &mut Server, now: u64) -> Vec<String> {
+    let log = w.call(s, HOST, &req(9_000, Command::ReadLog, &[0, 0, 0, 0]), now).unwrap().2;
+    mgmt::payload::log_entries(&log).map(|e| String::from_utf8(e.unwrap().text.to_vec()).unwrap()).collect()
+}
+
+#[test]
+fn factory_reset_is_executed_once_logged_and_blocks_the_other_resets() {
+    // A1.9: one commanded reset at a time; a RESTART after it gets 1, the other resets 35.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    s.take_effects();
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::FactoryReset, &[], 1000).0, Status::Ok);
+    assert_eq!(s.take_effects().as_slice(), &[Effect::FactoryReset]);
+    assert!(log_texts(&mut w, &mut s, 1100).iter().any(|t| t == "FACTORY_RESET by 192.168.1.5:50000"));
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::Restart, &[], 1200).0, Status::InProgress);
+    assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::FactoryReset, &[], 1300).0, Status::Busy);
+    assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::Rollback, &[], 1400).0, Status::Busy);
+    assert!(s.take_effects().is_empty(), "nothing else executed");
+}
+
+#[test]
+fn switch_level_to_the_active_level_is_0_and_to_level_2_is_56() {
+    // A2.5a step 1: target already active, 0 and no change; level 2 before G6, 56.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    s.take_effects();
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SwitchLevel, &[1], 1000).0, Status::Ok);
+    assert!(s.take_effects().is_empty(), "no change");
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::SwitchLevel, &[2], 2000).0, Status::NotSupported);
+    assert!(s.take_effects().is_empty());
+}
+
+#[test]
+fn clear_calibration_refusals_in_order_then_cleared_and_logged() {
+    // A1.12 item 1 and Table A1-2: 58 during an update, 57 in a P2 session, 50 while armed.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    w.up.began = true;
+    w.p2 = true;
+    w.armed = true;
+    s.take_effects();
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::ClearCalibration, &[], 1000).0, Status::UpdateInProgress);
+    w.up.began = false;
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::ClearCalibration, &[], 2000).0, Status::P2SessionRuns);
+    w.p2 = false;
+    assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::ClearCalibration, &[], 3000).0, Status::Armed);
+    w.armed = false;
+    assert!(s.take_effects().is_empty(), "nothing cleared while refused");
+    assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::ClearCalibration, &[], 4000).0, Status::Ok);
+    assert_eq!(s.take_effects().as_slice(), &[Effect::ClearCalibration]);
+    assert!(log_texts(&mut w, &mut s, 4100).iter().any(|t| t == "calibration cleared by 192.168.1.5:50000"));
+    // SET_CALIBRATION has the same 58 first.
+    w.up.began = true;
+    assert_eq!(authed(&mut w, &mut s, HOST, 50, Command::SetCalibration, &[0, 0, 0, 1, 0], 5000).0, Status::UpdateInProgress);
+}
+
+#[test]
+fn set_config_refusals_of_the_whole_result_a1_6_c_4() {
+    use g7250_proto::mgmt::payload::Config;
+    let enc = |c: &Config| {
+        let mut b = [0u8; 256];
+        let n = c.encode(&mut b).unwrap();
+        b[..n].to_vec()
+    };
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    w.config = enc(&Config::factory());
+    let mut id = 10;
+    let mut now = 0;
+    let mut try_cfg = |w: &mut World, s: &mut Server, c: Config| {
+        id += 10;
+        now += 1000;
+        let st = authed(w, s, HOST, id, Command::SetConfig, &enc(&c), now).0;
+        s.take_effects();
+        st
+    };
+    // Maximum continuous TX time 0: invalid (48), not "tighter".
+    assert_eq!(try_cfg(&mut w, &mut s, Config { max_tx_time_ms: Some(0), ..Default::default() }), Status::InvalidConfig);
+    // A static address that is no host address of its netmask, and a gateway outside the subnet.
+    let st = |a, g| Config { address_mode: Some(1), address: Some(a), netmask: Some([255, 255, 255, 0]), gateway: Some(g), ..Default::default() };
+    assert_eq!(try_cfg(&mut w, &mut s, st([192, 168, 1, 255], [0; 4])), Status::InvalidConfig, "broadcast address");
+    assert_eq!(try_cfg(&mut w, &mut s, st([192, 168, 1, 0], [0; 4])), Status::InvalidConfig, "network address");
+    assert_eq!(try_cfg(&mut w, &mut s, st([192, 168, 1, 50], [192, 168, 2, 1])), Status::InvalidConfig, "gateway outside");
+    // Gateway 0.0.0.0 means none and is allowed.
+    assert_eq!(try_cfg(&mut w, &mut s, st([192, 168, 1, 50], [0; 4])), Status::Ok);
+    // C-7 allow-list: a prefix longer than 32 is invalid; a valid list is stored and answered.
+    let mut allow = [([0u8; 4], 0u8); g7250_proto::mgmt::payload::MAX_ALLOW];
+    allow[0] = ([10, 0, 0, 0], 33);
+    assert_eq!(try_cfg(&mut w, &mut s, Config { allow_count: Some(1), allow, ..Default::default() }), Status::InvalidConfig);
+    allow[0] = ([10, 0, 0, 0], 8);
+    id += 10;
+    now += 1000;
+    let (st_, p) = authed(&mut w, &mut s, HOST, id, Command::SetConfig, &enc(&Config { allow_count: Some(1), allow, ..Default::default() }), now);
+    assert_eq!(st_, Status::Ok);
+    let back = Config::decode(&p).unwrap();
+    assert_eq!((back.allow_count, back.allow[0]), (Some(1), ([10, 0, 0, 0], 8)));
+}
+
+#[test]
+fn a_region_change_in_a_p2_session_is_57_before_the_other_codes() {
+    use g7250_proto::mgmt::payload::Config;
+    let enc = |c: &Config| {
+        let mut b = [0u8; 256];
+        let n = c.encode(&mut b).unwrap();
+        b[..n].to_vec()
+    };
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    w.config = enc(&Config::factory());
+    w.p2 = true;
+    // Region 1 is also invalid (48), but the session's 57 comes first (A1.6 C-6).
+    let c = Config { region: Some(1), ..Default::default() };
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetConfig, &enc(&c), 1000).0, Status::P2SessionRuns);
+    // The region in force, written again, is no change: accepted in a session.
+    let c = Config { region: Some(0), ..Default::default() };
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::SetConfig, &enc(&c), 2000).0, Status::Ok);
+    // Outside the session region 1 is 48.
+    w.p2 = false;
+    let c = Config { region: Some(1), ..Default::default() };
+    assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::SetConfig, &enc(&c), 3000).0, Status::InvalidConfig);
+}
+
+#[test]
+fn a_fifth_host_evicts_the_least_recently_used_challenge_a1_10() {
+    // A1.10 "Challenge per host": one per host (IP and port), up to 4; a fifth evicts the least
+    // recently used.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let hosts: Vec<([u8; 4], u16)> = (0..5).map(|i| ([192, 168, 1, 30 + i as u8], 40_000)).collect();
+    let mut ch = Vec::new();
+    for (i, h) in hosts.iter().enumerate() {
+        let c = w.call(&mut s, *h, &req(10 + i as u32, Command::GetChallenge, &[]), 100 * i as u64).unwrap().2;
+        ch.push(<[u8; 16]>::try_from(c).unwrap());
+    }
+    // Host 0 asked first and is gone; hosts 1-4 still hold theirs.
+    let use_it = |w: &mut World, s: &mut Server, h: ([u8; 4], u16), c: &[u8; 16], id: u32, now: u64| {
+        let mut b = [0u8; 1000];
+        let n = mgmt::build_request(&mut b, id, Command::ClearLog, &[], Some((&[7u8; 32], c))).unwrap();
+        w.call(s, h, &b[..n], now).unwrap().1
+    };
+    assert_eq!(use_it(&mut w, &mut s, hosts[0], &ch[0], 100, 1_000), Status::AuthFailed, "evicted");
+    // Hosts 1-4: accepted (the first opens the write session; the others wait for it, 35, which
+    // is past the HMAC check, so their challenges were still there).
+    assert_eq!(use_it(&mut w, &mut s, hosts[1], &ch[1], 110, 1_100), Status::Ok);
+    for (k, i) in (2..5).enumerate() {
+        assert_eq!(use_it(&mut w, &mut s, hosts[i], &ch[i], 120 + k as u32, 1_200), Status::Busy, "host {i}");
+    }
+
+    // Least recently used, not first asked: hosts 0-3 ask at 0, 100, 200, 300 ms; host 0 asks
+    // again at 400; a fifth host at 500 evicts host 1, the oldest now, not host 0.
+    let mut s = Server::new();
+    let mut c = Vec::new();
+    for (i, h) in hosts.iter().take(4).enumerate() {
+        c.push(<[u8; 16]>::try_from(w.call(&mut s, *h, &req(200 + i as u32, Command::GetChallenge, &[]), 100 * i as u64).unwrap().2).unwrap());
+    }
+    c[0] = <[u8; 16]>::try_from(w.call(&mut s, hosts[0], &req(210, Command::GetChallenge, &[]), 400).unwrap().2).unwrap();
+    w.call(&mut s, hosts[4], &req(211, Command::GetChallenge, &[]), 500).unwrap();
+    assert_eq!(use_it(&mut w, &mut s, hosts[1], &c[1], 220, 1_000), Status::AuthFailed, "host 1 evicted");
+    assert_eq!(use_it(&mut w, &mut s, hosts[0], &c[0], 221, 1_100), Status::Ok, "host 0 kept");
+    assert_eq!(use_it(&mut w, &mut s, hosts[2], &c[2], 222, 1_200), Status::Busy, "host 2 kept (past the HMAC check)");
+}
+
+#[test]
+fn a_datagram_that_is_no_request_is_dropped_silently_and_counted() {
+    // A1.4: no magic, or a reply instead of a request: no answer at all.
+    let mut s = Server::new();
+    let mut w = World::new();
+    let before = s.stats.drop_port[6];
+    assert!(w.call(&mut s, HOST, b"XXXXXXXXXXXXXXXXXX", 0).is_none(), "no magic");
+    let mut r = req(1, Command::Identify, &[]);
+    assert!(w.call(&mut s, HOST, &r[..11], 10).is_none(), "under 12 bytes");
+    r[6] = 2; // not a request
+    assert!(w.call(&mut s, HOST, &r, 20).is_none(), "a reply type");
+    assert_eq!(s.stats.drop_port[6] - before, 3, "each counted on the management port");
+    assert_eq!(s.stats.mgmt_dropped_not_request, 1);
+}
+
+#[test]
+fn stale_high_priority_packets_count_in_drop_1027_and_each_resync_is_reported_b11_6a() {
+    let mut s = Server::new();
+    // drop_1027 may hold other discards of port 1027 already; the stale ones add to it.
+    s.stats.drop_port[3] = 2;
+    assert_eq!(s.stats.set_hp_order(3, 0, 1), 0);
+    assert_eq!((s.stats.hp_stale, s.stats.hp_release, s.stats.drop_port[3]), (3, 1, 5));
+    // Two resyncs since the last copy: two log entries; the stale count goes on, not twice.
+    assert_eq!(s.stats.set_hp_order(7, 2, 1), 2);
+    assert_eq!((s.stats.hp_stale, s.stats.hp_resync, s.stats.drop_port[3]), (7, 2, 9));
+    assert_eq!(s.stats.set_hp_order(7, 2, 1), 0, "nothing new");
+    assert_eq!(s.stats.drop_port[3], 9);
+    // GET_STATS names them as Table M-6 does.
+    let t = s.stats.table_m6();
+    let get = |n: &[u8]| t.iter().find(|(k, _)| *k == n).map(|(_, v)| *v);
+    assert_eq!((get(b"hp_stale"), get(b"hp_resync"), get(b"hp_release"), get(b"drop_1027")), (Some(7), Some(2), Some(1), Some(9)));
+}
+
+// From fw/v2-m1 (fe3bd06), merged; its log helper is log_texts_at (the request id given).
+
+fn log_texts_at(w: &mut World, s: &mut Server, id: u32, now: u64) -> Vec<String> {
+    let log = w.call(s, HOST, &req(id, Command::ReadLog, &[0, 0, 0, 0]), now).unwrap().2;
+    mgmt::payload::log_entries(&log).map(|e| String::from_utf8(e.unwrap().text.to_vec()).unwrap()).collect()
+}
+
+#[test]
+fn clear_calibration_ends_the_set_and_its_p_rx_2_in_the_table_a1_3_order() {
+    // The way back from a P-RX-2 candidate or set (A1.12; 0060): CLEAR_CALIBRATION. Refused
+    // in the Table A1-3 order 58, 57, 50; then the effect and a log line with the source.
+    use g7250_radio::mgmt::Effect;
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    w.up.began = true;
+    w.p2 = true;
+    w.armed = true;
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::ClearCalibration, &[], 0).0, Status::UpdateInProgress);
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::SetCalibration, &[0, 0, 0, 1, 0], 100).0, Status::UpdateInProgress);
+    w.up.began = false;
+    assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::ClearCalibration, &[], 200).0, Status::P2SessionRuns);
+    w.p2 = false;
+    assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::ClearCalibration, &[], 300).0, Status::Armed);
+    assert!(s.take_effects().is_empty(), "nothing cleared while refused");
+    w.armed = false;
+    assert_eq!(authed(&mut w, &mut s, HOST, 50, Command::ClearCalibration, &[], 400).0, Status::Ok);
+    assert_eq!(s.take_effects().as_slice(), &[Effect::ClearCalibration]);
+    assert!(log_texts_at(&mut w, &mut s, 60, 500).iter().any(|t| t == "calibration cleared by 192.168.1.5:50000"));
+}
+
+#[test]
+fn switch_level_1_is_taken_and_2_is_not_supported_yet() {
+    // Level 1, the level in force: 0; level 2 only after G6 (0011): 56; any other value: 48.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SwitchLevel, &[1], 0).0, Status::Ok);
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::SwitchLevel, &[2], 100).0, Status::NotSupported);
+    assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::SwitchLevel, &[0], 200).0, Status::InvalidConfig);
+    assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::SwitchLevel, &[3], 300).0, Status::InvalidConfig);
+}
+
+#[test]
+fn a_static_address_must_be_a_host_with_its_gateway_in_the_subnet() {
+    // SET_CONFIG with address mode 1 (A1.6 C-1, C-4; B3.9): the address must be a host of its
+    // netmask, and a gateway other than 0.0.0.0 inside that subnet; otherwise 48 and nothing
+    // stored.
+    use g7250_proto::mgmt::payload::Config;
+    use g7250_radio::mgmt::Effect;
+    let enc = |c: &Config| {
+        let mut b = [0u8; 256];
+        let n = c.encode(&mut b).unwrap();
+        b[..n].to_vec()
+    };
+    let st = |a: [u8; 4], g: Option<[u8; 4]>| Config { address_mode: Some(1), address: Some(a), netmask: Some([255, 255, 255, 0]), gateway: g, ..Default::default() };
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let mut id = 10;
+    for (c, want) in [
+        (st([192, 168, 1, 0], None), Status::InvalidConfig),   // the network address
+        (st([192, 168, 1, 255], None), Status::InvalidConfig), // the broadcast address
+        (st([192, 168, 1, 20], Some([10, 0, 0, 1])), Status::InvalidConfig),
+        (st([192, 168, 1, 20], Some([192, 168, 2, 1])), Status::InvalidConfig),
+        (st([192, 168, 1, 20], Some([0, 0, 0, 0])), Status::Ok), // no gateway
+        (st([192, 168, 1, 21], None), Status::Ok),               // the gateway item left out
+        (st([192, 168, 1, 20], Some([192, 168, 1, 1])), Status::Ok),
+    ] {
+        let (got, _) = authed(&mut w, &mut s, HOST, id, Command::SetConfig, &enc(&c), id as u64 * 100);
+        assert_eq!(got, want, "{c:?}");
+        let fx = s.take_effects();
+        assert_eq!(fx.iter().any(|e| matches!(e, Effect::SetConfig(..))), want == Status::Ok, "{c:?}: {fx:?}");
+        id += 10;
+    }
+}
+
+#[test]
+fn a_datagram_on_7251_that_is_no_request_is_dropped_and_counted() {
+    // B11.1: discarded datagrams per receiving port; 7251 is drop_port[6] (drop_7251).
+    let mut s = Server::new();
+    let mut w = World::new();
+    let good = req(1, Command::Identify, &[]);
+    for (i, d) in [vec![0u8; 20], good[..3].to_vec(), good[..8].to_vec(), good[..11].to_vec()].into_iter().enumerate() {
+        let before = s.stats.drop_port[6];
+        assert!(w.call(&mut s, HOST, &d, 100 * i as u64).is_none(), "case {i}: no reply");
+        assert_eq!(s.stats.drop_port[6], before + 1, "case {i}");
+    }
+    // A whole request is not counted there.
+    let before = s.stats.drop_port[6];
+    assert!(w.call(&mut s, HOST, &good, 1000).is_some());
+    assert_eq!(s.stats.drop_port[6], before);
 }

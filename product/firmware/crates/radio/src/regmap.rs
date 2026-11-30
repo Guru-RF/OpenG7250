@@ -156,6 +156,10 @@ pub struct RegMap {
     pub trip_count: u32,
     /// `LIMIT_STATUS`, from the key path.
     pub limit_status: u32,
+    /// `LIMIT_INHIBIT` (Table B8-2), from the key path's limits (limits.rs).
+    pub limit_inhibit: u32,
+    /// `TLM_*` and `SENSOR_VALID` (Table B8-2), from the sensors through P-SEN-1 (telemetry.rs).
+    pub tlm: crate::telemetry::Registers,
     /// Session values of the `LIMIT_<name>` registers; 0 = back to the persistent value.
     pub limit_tx_time: u32,
     pub limit_fwd_power: u32,
@@ -181,6 +185,8 @@ impl RegMap {
             fault_cleared: None,
             trip_count: 0,
             limit_status: 0,
+            limit_inhibit: 0,
+            tlm: crate::telemetry::Registers { pa_temp: 0, pa_current: 0, swr: 0, sensor_valid: 0 },
             limit_tx_time: 0,
             limit_fwd_power: 0,
             tx_state: 0,
@@ -236,7 +242,7 @@ impl RegMap {
             SAFETY_STATE => self.faults.safety_state(),
             FAULT_CODE => self.faults.first_code(),
             FAULT_CLASS => self.faults.class(),
-            LIMIT_INHIBIT => 0,
+            LIMIT_INHIBIT => self.limit_inhibit,
             LIMIT_STATUS => self.limit_status,
             FAULT_FLAGS => self.faults.flags(),
             TRIP_COUNT => self.trip_count,
@@ -245,8 +251,12 @@ impl RegMap {
             LIMIT_FWD_POWER => self.fwd_power_in_force(),
             // S2 and T3 need the calibration set (P-PWR-2): no value in force yet.
             LIMIT_SWR | LIMIT_PA_TEMP => 0,
-            TLM_PA_TEMP0..=TLM_PA_TEMP3 | TLM_PA_CURRENT | TLM_SUPPLY_CURRENT | TLM_SWR => 0,
-            SENSOR_VALID => 0, // no sensor valid until calibrated (P-SEN-1)
+            // Only the registers of present sensors exist (telemetry::PRESENT; T-B9-06).
+            TLM_PA_TEMP0 => self.tlm.pa_temp as u32,
+            TLM_PA_CURRENT => self.tlm.pa_current,
+            TLM_SWR => self.tlm.swr,
+            // A value is valid only once its P-SEN-1 law is set (telemetry.rs).
+            SENSOR_VALID => self.tlm.sensor_valid,
             ATU_TUNE => self.atu_tune,
             ATU_STATE => self.atu_state,
             ANT_STATE => 0, // unknown until P-ANT-1
@@ -323,10 +333,18 @@ impl RegMap {
             TX_ARM => {
                 let before = c.tx.arm_state_reg();
                 let mut arm = c.arm;
+                // An inhibit of Table A3-2 refuses the arm (B10.2; LIMIT_INHIBIT).
+                arm.inhibit |= c.path.limit_inhibit() != 0;
                 arm.mode_class_declared = self.tx_mode_class != 0;
                 arm.watchdog_ok = self.watchdog_written == Some(true) && self.watchdog_effective();
+                let was_armed = c.tx.state() != tx::ArmState::Disarmed;
                 let _ = c.tx.write_tx_arm(v, &arm, c.rf);
                 self.armed = c.tx.state() != tx::ArmState::Disarmed;
+                // The arm confirmation is t_ref of the 10 ms edge rule until a packet of the
+                // session has the bit at 1 (B11.6a).
+                if self.armed && !was_armed {
+                    c.path.arm_confirmed(c.now);
+                }
                 // A rejected arm precondition is reported in TX_ARM_STATE only (B8.4).
                 ans.arm_changed = c.tx.arm_state_reg() != before;
                 None
@@ -348,12 +366,14 @@ impl RegMap {
             FAULT_CLEAR => {
                 // A3.5 "Clearing" (B8.4; 0039; Table B8-2 0x0215): the latch's rules. The
                 // condition of each class 1 code: WDT_RESET_AT_START always gone (the clear
-                // acknowledges a past event); SWR_REPEATED gone when unkeyed; PA_OVERTEMP not
-                // known gone (P-PWR-2 pending). The board then clears its own latch.
+                // acknowledges a past event); SWR_REPEATED gone when unkeyed; PA_OVERTEMP gone below
+                // T4 minus the hysteresis (limits.rs; never while P-PWR-2 is pending). The board then clears its own latch.
                 let keyed = c.tx.keyed().is_some();
                 let gone = |code: u8| match code {
                     g7250_safety::fault::code::WDT_RESET_AT_START => true,
                     g7250_safety::fault::code::SWR_REPEATED => !keyed,
+                    // Below T4 minus the hysteresis; never while P-PWR-2 is pending.
+                    g7250_safety::fault::code::PA_OVERTEMP => c.path.pa_overtemp_gone(),
                     _ => false,
                 };
                 let mut f = self.faults;
@@ -413,7 +433,7 @@ impl RegMap {
             (STREAM_STATUS, self.stream_status),
             (LINK_STATUS, self.link_status),
             (SAFETY_STATE, 0),
-            (SENSOR_VALID, 0),
+            (SENSOR_VALID, self.tlm.sensor_valid),
             (ATU_STATE, self.atu_state),
             (ANT_STATE, 0),
         ]

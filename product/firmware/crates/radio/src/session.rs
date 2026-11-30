@@ -54,6 +54,11 @@ pub struct General {
     pub format: u8,
     /// Byte 58 bit [0]: PA enable (B10.10).
     pub pa_enable: bool,
+    /// Byte 23 bit [0]: wideband enable for ADC0 (B6.10); other bits are not followed.
+    pub wb_enable: bool,
+    /// Bytes 24-28: wideband samples per packet (24-25), bits per sample (26), update rate in ms
+    /// (27), packets per frame (28), as sent (B6.10).
+    pub wb_params: [u8; 5],
     /// A G7250 local port in bytes 5-12, 15-22 or 29-30 that is neither zero nor its default:
     /// not honoured, logged, `LINK_STATUS` bit 17 (B2.3, Table B7-1; 0020 §13).
     pub foreign_port: bool,
@@ -74,6 +79,8 @@ impl General {
             timer: p[38] & 0x01 != 0,
             format: p[39],
             pa_enable: p[58] & 0x01 != 0,
+            wb_enable: p[23] & 0x01 != 0,
+            wb_params: [p[24], p[25], p[26], p[27], p[28]],
             foreign_port: GENERAL_PORTS.iter().any(|&(at, def)| {
                 let v = u16::from_be_bytes([p[at], p[at + 1]]);
                 v != 0 && v != def
@@ -116,8 +123,10 @@ pub enum EndReason {
 pub enum Event {
     /// A session started. `restart`: the same host as the last owner after a stop, watchdog or
     /// link loss, with its RX-side settings carried over (B5.4 item 1). `takeover`: it took the
-    /// radio from a running owner (B5.7).
-    Started { owner: Addr, restart: bool, takeover: bool },
+    /// radio from a running owner (B5.7). `same_host`: the owner of the session that ended last
+    /// (by any end, an address change included), so the outgoing sequence counters go on;
+    /// otherwise they restart at zero (B2.7; 0022 §83 item 4, §86 item 10).
+    Started { owner: Addr, restart: bool, takeover: bool, same_host: bool },
     Ended { owner: Addr, reason: EndReason },
     /// A run bit on a link below 100 Mbit/s: no session; answer with `LINK_STATUS` and
     /// `STREAM_STATUS` (B5.8).
@@ -139,6 +148,48 @@ const KEPT: usize = 4;
 /// Watchdog: standby after 1 s without C&C from the owner; tolerance 1000-1100 ms (B5.6).
 pub const WATCHDOG_MS: u64 = 1000;
 
+/// How long the High Priority socket waits for the set-up sockets while no session runs, ms
+/// (`SetupFirst`).
+pub const SETUP_FIRST_MS: u64 = 5;
+
+/// Read order between the P2 receive sockets while no session runs (B5.1a). Each port has its
+/// own socket buffer on the CH394, so the order in which the net loop reads the sockets is not
+/// the order of arrival. A host that sends General, DDC-specific and DUC-specific packets and
+/// then the run bit within a millisecond finds all four waiting in one pass; reading the High
+/// Priority socket first would start the session without those set-up packets (on a restart,
+/// with the carried-over General whose byte 38 bit [0] is cleared, B5.4: `WATCHDOG_STATE` 0).
+/// So, while no session runs, the High Priority socket is read only once the set-up sockets
+/// (1024, 1025, 1026) are empty, for at most `SETUP_FIRST_MS` from the first time it waited, so
+/// that a stream of set-up packets cannot hold a start back. With a session running the order
+/// stays as it is (the owner's High Priority packets come first, 0054).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SetupFirst {
+    waiting_since: Option<u64>,
+}
+
+impl SetupFirst {
+    pub const fn new() -> Self {
+        SetupFirst { waiting_since: None }
+    }
+
+    /// Whether the High Priority socket may be read now. `session`: a session runs;
+    /// `setup_pending`: a set-up socket (1024, 1025, 1026) holds a datagram. The board asks
+    /// the chip for `setup_pending` only when no session runs.
+    pub fn hp_now(&mut self, session: bool, setup_pending: bool, now: u64) -> bool {
+        if session || !setup_pending {
+            self.waiting_since = None;
+            return true;
+        }
+        let since = *self.waiting_since.get_or_insert(now);
+        now.wrapping_sub(since) >= SETUP_FIRST_MS
+    }
+}
+
+/// High Priority bytes 9-12: the DDC0 phase word, MSB first (B6.8; [P2] High Priority packet).
+fn hp_word(p: &[u8]) -> u32 {
+    u32::from_be_bytes([p[9], p[10], p[11], p[12]])
+}
+
 pub struct Session {
     owner: Option<Addr>,
     last_cnc_ms: u64,
@@ -146,6 +197,9 @@ pub struct Session {
     /// The last owner whose session ended by stop, watchdog or link loss, with its General
     /// fields (restart, B5.4 item 1). Cleared by a reset or a change of address.
     last_owner: Option<(Addr, Option<General>, Option<Ddc>)>,
+    /// The owner of the session that ended last, by any end. Unlike `last_owner` it outlives a
+    /// change of address: it decides whether the next start keeps the counters (B2.7).
+    last_host: Option<Addr>,
     /// General fields in force for the current session.
     pub general: Option<General>,
     /// DDC0 fields in force for the current session; `None` = no DDC-specific packet (B5.2).
@@ -157,6 +211,10 @@ pub struct Session {
     pub ended_destination: Option<Addr>,
     /// The owner's High Priority byte 4 bit [1] (PTT) as last received (B10.2 item 3).
     pub ptt: bool,
+    /// DDC0 phase word, High Priority bytes 9-12 of the last owner's packet with run set (B6.8;
+    /// B3.8). An RX-side setting: kept over a session end and a takeover until the next High
+    /// Priority packet of an owner (A3.6); `None` until the first one.
+    pub ddc0_word: Option<u32>,
     /// Count of C&C packets discarded as short (B11.3).
     pub short_discarded: u64,
 }
@@ -169,7 +227,7 @@ impl Default for Session {
 
 impl Session {
     pub const fn new() -> Self {
-        Session { owner: None, last_cnc_ms: 0, kept: [None; KEPT], last_owner: None, general: None, ddc: None, duc_setup: None, ended_destination: None, ptt: false, short_discarded: 0 }
+        Session { owner: None, last_cnc_ms: 0, kept: [None; KEPT], last_owner: None, last_host: None, general: None, ddc: None, duc_setup: None, ended_destination: None, ptt: false, ddc0_word: None, short_discarded: 0 }
     }
 
     pub fn owner(&self) -> Option<Addr> {
@@ -241,14 +299,22 @@ impl Session {
                     CnC::HighPriority if !run => {
                         self.end(EndReason::Stop, &mut ev);
                     }
-                    CnC::HighPriority => self.ptt = p[4] & 0x02 != 0,
+                    CnC::HighPriority => {
+                        self.ptt = p[4] & 0x02 != 0;
+                        self.ddc0_word = Some(hp_word(p));
+                    }
                     _ => {}
                 }
             }
             Some(_) => {
                 // Takeover by any C&C packet of another host (B5.7); the packet counts for the
                 // new session (A2.4 step 5).
+                // The RX-side settings stay until the new owner writes them (A2.4 step 4): the
+                // DDC0 rate and enable of the DDC-specific packet (the frequency, `ddc0_word`, is
+                // kept anyway).
+                let rx = self.ddc;
                 self.end(EndReason::Takeover, &mut ev);
+                self.ddc = rx;
                 self.start(from, kind, p, now, false, true, &mut ev);
             }
             None => {
@@ -274,7 +340,9 @@ impl Session {
         // Carried over from the same host's ended session (B5.4 item 1), except byte 38 bit [0]
         // and byte 58 bit [0]; then the kept set-up packets on top (B5.1a item 2).
         let mut general = None;
-        let mut ddc = None;
+        // A takeover keeps the old owner's DDC0 settings (A2.4 step 4); any other start begins
+        // without (B5.2), unless carried over below.
+        let mut ddc = if takeover { self.ddc } else { None };
         self.duc_setup = None;
         if restart {
             if let Some((_, g, d)) = self.last_owner {
@@ -299,9 +367,13 @@ impl Session {
         self.general = general;
         self.ddc = ddc;
         self.ptt = kind == CnC::HighPriority && p[4] & 0x02 != 0;
+        if kind == CnC::HighPriority {
+            self.ddc0_word = Some(hp_word(p));
+        }
         self.owner = Some(from);
         self.last_cnc_ms = now;
-        let _ = ev.push(Event::Started { owner: from, restart, takeover });
+        let same_host = self.last_host == Some(from);
+        let _ = ev.push(Event::Started { owner: from, restart, takeover, same_host });
     }
 
     fn end(&mut self, reason: EndReason, ev: &mut heapless::Vec<Event, 2>) {
@@ -309,6 +381,7 @@ impl Session {
         // (A2.4, "Notice destination"; carried-over General bytes 31-32 included).
         self.ended_destination = self.register_destination();
         if let Some(o) = self.owner.take() {
+            self.last_host = Some(o);
             self.last_owner = match reason {
                 EndReason::Stop | EndReason::Watchdog | EndReason::LinkDown => Some((o, self.general, self.ddc)),
                 EndReason::Takeover => None,
@@ -334,6 +407,18 @@ impl Session {
 
     /// The radio's address changed, or any other reason that makes the network session not the
     /// same (B5.4 item 3): nothing is carried over.
+    /// The radio's address changed: the session ends and nothing of it is carried over, not even
+    /// to a restart (B3.9; A1.6), but the host it belonged to is still the last owner, whose next
+    /// start continues the sequence counters (B2.7: an address change keeps them). Returns the
+    /// owner of the session that ended, if one ran.
+    pub fn address_changed(&mut self) -> Option<Addr> {
+        let owner = self.owner;
+        let host = owner.or(self.last_host);
+        *self = Session::new();
+        self.last_host = host;
+        owner
+    }
+
     pub fn forget(&mut self) {
         self.last_owner = None;
         self.kept = [None; KEPT];
@@ -357,6 +442,36 @@ mod tests {
         p[38] = timer as u8;
         p[31..33].copy_from_slice(&reg_port.to_be_bytes());
         p
+    }
+
+    fn hp_tuned(run: bool, word: u32) -> std::vec::Vec<u8> {
+        let mut p = hp(run);
+        p[9..13].copy_from_slice(&word.to_be_bytes());
+        p
+    }
+
+    #[test]
+    fn the_ddc0_phase_word_follows_the_owner_and_is_kept_as_an_rx_setting() {
+        let mut s = Session::new();
+        assert_eq!(s.ddc0_word, None);
+        // Set-up phase packets of a host that does not own the radio do not tune it.
+        s.on_cnc(A, CnC::General, &general(false, 0), 0, true);
+        assert_eq!(s.ddc0_word, None);
+        s.on_cnc(A, CnC::HighPriority, &hp_tuned(true, 0x0ECB_1C2A), 10, true);
+        assert_eq!(s.ddc0_word, Some(0x0ECB_1C2A), "the start packet tunes DDC0");
+        s.on_cnc(A, CnC::HighPriority, &hp_tuned(true, 0x1000_0000), 20, true);
+        assert_eq!(s.ddc0_word, Some(0x1000_0000));
+        // A stop is not a retune: the stop packet's bytes 9-12 are not taken (A3.6: RX side kept).
+        s.on_cnc(A, CnC::HighPriority, &hp_tuned(false, 0x2000_0000), 30, true);
+        assert!(!s.running());
+        assert_eq!(s.ddc0_word, Some(0x1000_0000));
+        // A host that is not the owner does not tune while A runs, until it takes over.
+        s.on_cnc(A, CnC::HighPriority, &hp_tuned(true, 0x1000_0000), 40, true);
+        s.on_cnc(B, CnC::General, &general(false, 0), 50, true);
+        assert_eq!(s.owner(), Some(B), "takeover by a General packet");
+        assert_eq!(s.ddc0_word, Some(0x1000_0000), "a takeover keeps the RX side (A3.6)");
+        s.on_cnc(B, CnC::HighPriority, &hp_tuned(true, 0x0300_0000), 60, true);
+        assert_eq!(s.ddc0_word, Some(0x0300_0000));
     }
 
     #[test]
@@ -437,7 +552,7 @@ mod tests {
         assert_eq!(s.short_discarded, 1);
         assert!(!s.running());
         let e = s.on_cnc(A, CnC::HighPriority, &hp(true), 0, true);
-        assert_eq!(e.as_slice(), &[Event::Started { owner: A, restart: false, takeover: false }]);
+        assert_eq!(e.as_slice(), &[Event::Started { owner: A, restart: false, takeover: false, same_host: false }]);
         assert!(!s.discovery_in_use(A));
         assert!(s.discovery_in_use(B));
         assert!(s.discovery_in_use((A.0, 1234))); // same IP, other port
@@ -465,12 +580,45 @@ mod tests {
         let e = s.on_cnc(B, CnC::DucSpecific, &[0u8; 60], 10, true);
         assert_eq!(
             e.as_slice(),
-            &[Event::Ended { owner: A, reason: EndReason::Takeover }, Event::Started { owner: B, restart: false, takeover: true }]
+            &[Event::Ended { owner: A, reason: EndReason::Takeover }, Event::Started { owner: B, restart: false, takeover: true, same_host: false }]
         );
         assert_eq!(s.owner(), Some(B));
         // The owner's IP on a new port is a takeover too (0007 Resolved 4).
         let e = s.on_cnc((B.0, 1), CnC::General, &general(true, 0), 20, true);
         assert_eq!(e.len(), 2);
+    }
+
+    #[test]
+    fn a_takeover_keeps_the_ddc0_settings_until_the_new_owner_writes_them() {
+        let mut ddc = std::vec![0u8; 1444];
+        ddc[7] = 1; // DDC0 enable
+        ddc[18..20].copy_from_slice(&192u16.to_be_bytes());
+        ddc[22] = 24;
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::DdcSpecific, &ddc, 0, true);
+        s.on_cnc(A, CnC::HighPriority, &hp(true), 1, true);
+        let a = s.ddc;
+        assert_eq!(a, Some(Ddc { enable: true, rate_ksps: 192, size: 24 }));
+        // B takes over with a High Priority packet alone: DDC0 goes on at A's rate (A2.4 step 4).
+        let e = s.on_cnc(B, CnC::HighPriority, &hp(true), 10, true);
+        assert!(matches!(e.as_slice(), [Event::Ended { reason: EndReason::Takeover, .. }, Event::Started { owner: B, takeover: true, .. }]));
+        assert_eq!(s.ddc, a);
+        assert_eq!(s.general, None, "the General packet is not an RX-side setting kept here");
+        // B's own DDC-specific packet replaces it.
+        let mut d2 = ddc.clone();
+        d2[18..20].copy_from_slice(&48u16.to_be_bytes());
+        s.on_cnc(B, CnC::DdcSpecific, &d2, 20, true);
+        assert_eq!(s.ddc.map(|d| d.rate_ksps), Some(48));
+        // A takeover by a DDC-specific packet uses that packet.
+        let mut d3 = ddc.clone();
+        d3[7] = 0;
+        s.on_cnc(A, CnC::DdcSpecific, &d3, 30, true);
+        assert_eq!(s.owner(), Some(A));
+        assert_eq!(s.ddc.map(|d| d.enable), Some(false));
+        // A start that is not a takeover begins without them (B5.2): stop, then another host.
+        s.on_cnc(A, CnC::HighPriority, &hp(false), 40, true);
+        s.on_cnc(B, CnC::HighPriority, &hp(true), 50, true);
+        assert_eq!(s.ddc, None);
     }
 
     #[test]
@@ -510,15 +658,40 @@ mod tests {
         s.on_cnc(A, CnC::HighPriority, &hp(true), 1, true);
         s.tick(2000, true, true); // watchdog standby
         let e = s.on_cnc(A, CnC::HighPriority, &hp(true), 3000, true);
-        assert_eq!(e.as_slice(), &[Event::Started { owner: A, restart: true, takeover: false }]);
+        assert_eq!(e.as_slice(), &[Event::Started { owner: A, restart: true, takeover: false, same_host: true }]);
         let g = s.general.unwrap();
         assert_eq!(g.reg_port, 7000);
         assert!(!g.timer, "byte 38 bit 0 is not carried over (B5.4 item 2)");
         // Another host after that end gets nothing carried over.
         s.on_cnc(A, CnC::HighPriority, &hp(false), 3100, true);
         let e = s.on_cnc(B, CnC::HighPriority, &hp(true), 3200, true);
-        assert_eq!(e.as_slice(), &[Event::Started { owner: B, restart: false, takeover: false }]);
+        assert_eq!(e.as_slice(), &[Event::Started { owner: B, restart: false, takeover: false, same_host: false }]);
         assert_eq!(s.general, None);
+    }
+
+    #[test]
+    fn an_address_change_ends_the_session_but_the_same_host_keeps_its_counters() {
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::General, &general(true, 7000), 0, true);
+        s.on_cnc(A, CnC::HighPriority, &hp(true), 1, true);
+        assert_eq!(s.address_changed(), Some(A));
+        assert!(!s.running());
+        assert_eq!(s.general, None);
+        // Not a restart (B5.4 lists stop, watchdog and link loss): nothing is carried over, but
+        // the same host continues the counters (B2.7: an address change keeps them).
+        let e = s.on_cnc(A, CnC::HighPriority, &hp(true), 10, true);
+        assert_eq!(e.as_slice(), &[Event::Started { owner: A, restart: false, takeover: false, same_host: true }]);
+        assert_eq!(s.general, None);
+        // A second change with no session in between keeps the last host.
+        s.on_cnc(A, CnC::HighPriority, &hp(false), 20, true);
+        assert_eq!(s.address_changed(), None);
+        assert_eq!(s.address_changed(), None);
+        let e = s.on_cnc(A, CnC::HighPriority, &hp(true), 30, true);
+        assert!(matches!(e.as_slice(), [Event::Started { same_host: true, .. }]));
+        // Another host starts at zero.
+        s.address_changed();
+        let e = s.on_cnc(B, CnC::HighPriority, &hp(true), 40, true);
+        assert!(matches!(e.as_slice(), [Event::Started { same_host: false, .. }]));
     }
 
     #[test]

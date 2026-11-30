@@ -55,6 +55,37 @@ impl<'p> Bus<'p> {
         b
     }
 
+    /// The bus as `open` left it, without touching the pins: for the DRDY interrupt, which runs
+    /// only while the reader is on (`drdy_irq`), after an `open`.
+    pub fn attach(p: &'p BusPermit) -> Self {
+        Bus { p }
+    }
+
+    /// EXTI line 10 on PE10 (DRDY), on the edge of the bus parameters, or off. The line shares
+    /// EXTI15_10 with the CH394 interrupt on PC13: its handler (rx.rs) runs after embassy's,
+    /// which masks a line that fired, so a masked line 10 while on means a DRDY came.
+    pub fn drdy_irq(&self, on: bool) {
+        cortex_m::interrupt::free(|_| {
+            // SYSCFG EXTICR3 field 2: line 10 from port E (4).
+            pac::SYSCFG.exticr(2).modify(|w| w.set_exti(2, 4));
+            let rising = self.p.params.drdy_rising;
+            pac::EXTI.rtsr(0).modify(|w| w.set_line(DRDY, on && rising));
+            pac::EXTI.ftsr(0).modify(|w| w.set_line(DRDY, on && !rising));
+            pac::EXTI.pr(0).write(|w| w.set_line(DRDY, true));
+            pac::EXTI.imr(0).modify(|w| w.set_line(DRDY, on));
+        });
+    }
+
+    /// In the DRDY interrupt: whether line 10 fired (embassy's handler masked it), and unmask
+    /// it again.
+    pub fn drdy_fired_rearm(&self) -> bool {
+        let fired = !pac::EXTI.imr(0).read().line(DRDY);
+        if fired {
+            pac::EXTI.imr(0).modify(|w| w.set_line(DRDY, true));
+        }
+        fired
+    }
+
     fn set(&self, n: usize, high: bool) {
         pac::GPIOE.bsrr().write(|w| if high { w.set_bs(n, true) } else { w.set_br(n, true) });
     }

@@ -84,6 +84,46 @@ pub struct Reply {
     pub mask: Option<Ip>,
     pub router: Option<Ip>,
     pub lease_s: Option<u32>,
+    /// Options 58 and 59: renewal (T1) and rebinding (T2) time, seconds (RFC 2132 section 9.11,
+    /// 9.12).
+    pub t1_s: Option<u32>,
+    pub t2_s: Option<u32>,
+}
+
+/// Lease length when an ACK carries no option 51 (RFC 2131 section 3.3 makes it mandatory in an
+/// ACK; a server that leaves it out gets this).
+pub const DEFAULT_LEASE_S: u32 = 3600;
+
+/// The timers of a lease, in ms from the time it was obtained (RFC 2131 section 4.4.5): renewal
+/// at `t1`, rebinding at `t2`, end at `end`, with `0 < t1 < t2 < end` whenever `end > 0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timers {
+    pub t1: u64,
+    pub t2: u64,
+    pub end: u64,
+}
+
+impl Timers {
+    /// The server's lease as given, never lengthened: T1 and T2 from options 58 and 59 when they
+    /// are consistent (0 < T1 < T2 < lease), else the RFC 2131 defaults lease / 2 and lease x 7/8.
+    /// An infinite lease (0xFFFFFFFF) is never renewed.
+    pub fn of(lease_s: Option<u32>, t1_s: Option<u32>, t2_s: Option<u32>) -> Timers {
+        let lease = lease_s.unwrap_or(DEFAULT_LEASE_S);
+        if lease == u32::MAX {
+            return Timers { t1: u64::MAX, t2: u64::MAX, end: u64::MAX };
+        }
+        let end = lease as u64 * 1000;
+        let given = (t1_s.map(|t| t as u64 * 1000).unwrap_or(end / 2), t2_s.map(|t| t as u64 * 1000).unwrap_or(end * 7 / 8));
+        let (t1, t2) = if 0 < given.0 && given.0 < given.1 && given.1 < end { given } else { (end / 2, end * 7 / 8) };
+        Timers { t1, t2, end }
+    }
+}
+
+impl Reply {
+    /// This reply's lease timers ([`Timers::of`]).
+    pub fn timers(&self) -> Timers {
+        Timers::of(self.lease_s, self.t1_s, self.t2_s)
+    }
 }
 
 /// Parse a server reply for our `xid` and `mac`. Anything malformed or not for us is `None`.
@@ -95,7 +135,7 @@ pub fn parse(b: &[u8], xid: u32, mac: [u8; 6]) -> Option<Reply> {
         return None;
     }
     let ip4 = |s: &[u8]| -> Option<Ip> { s.try_into().ok() };
-    let mut r = Reply { msg_type: 0, yiaddr: ip4(&b[16..20])?, server: [0; 4], mask: None, router: None, lease_s: None };
+    let mut r = Reply { msg_type: 0, yiaddr: ip4(&b[16..20])?, server: [0; 4], mask: None, router: None, lease_s: None, t1_s: None, t2_s: None };
     let mut i = 240;
     while i < b.len() {
         let code = b[i];
@@ -113,6 +153,8 @@ pub fn parse(b: &[u8], xid: u32, mac: [u8; 6]) -> Option<Reply> {
             (1, 4) => r.mask = ip4(v),
             (3, l) if l >= 4 => r.router = ip4(&v[..4]),
             (51, 4) => r.lease_s = Some(u32::from_be_bytes([v[0], v[1], v[2], v[3]])),
+            (58, 4) => r.t1_s = Some(u32::from_be_bytes([v[0], v[1], v[2], v[3]])),
+            (59, 4) => r.t2_s = Some(u32::from_be_bytes([v[0], v[1], v[2], v[3]])),
             (54, 4) => r.server = ip4(v)?,
             _ => {}
         }
@@ -186,5 +228,36 @@ mod tests {
         let mut t = server_reply(ACK, 7, mac);
         t.truncate(245); // option cut in the middle
         assert_eq!(parse(&t, 7, mac), None);
+    }
+
+    #[test]
+    fn options_58_and_59_are_read() {
+        let mac = [2, 0, 0, 0, 0x72, 0x50];
+        let mut b = server_reply(ACK, 7, mac);
+        b.pop(); // the end option
+        b.extend_from_slice(&[58, 4, 0, 0, 0, 8, 59, 4, 0, 0, 0, 14, 255]);
+        let r = parse(&b, 7, mac).unwrap();
+        assert_eq!((r.lease_s, r.t1_s, r.t2_s), (Some(3600), Some(8), Some(14)));
+        assert_eq!(parse(&server_reply(ACK, 7, mac), 7, mac).unwrap().t1_s, None);
+    }
+
+    #[test]
+    fn timers_follow_the_server_and_never_lengthen_the_lease() {
+        // T-A1-98's server: lease 16 s, T1 8 s, T2 14 s. No floor: the lease ends at 16 s.
+        assert_eq!(Timers::of(Some(16), Some(8), Some(14)), Timers { t1: 8_000, t2: 14_000, end: 16_000 });
+        // No options 58/59: lease / 2 and lease x 7/8 (RFC 2131 section 4.4.5).
+        assert_eq!(Timers::of(Some(16), None, None), Timers { t1: 8_000, t2: 14_000, end: 16_000 });
+        assert_eq!(Timers::of(Some(3600), None, None), Timers { t1: 1_800_000, t2: 3_150_000, end: 3_600_000 });
+        // Options that are not 0 < T1 < T2 < lease: both defaults.
+        for (t1, t2) in [(Some(0), Some(14)), (Some(14), Some(8)), (Some(8), Some(16)), (Some(20), None), (None, Some(4))] {
+            assert_eq!(Timers::of(Some(16), t1, t2), Timers { t1: 8_000, t2: 14_000, end: 16_000 }, "{t1:?} {t2:?}");
+        }
+        // One option given and consistent with the default of the other.
+        assert_eq!(Timers::of(Some(16), Some(4), None), Timers { t1: 4_000, t2: 14_000, end: 16_000 });
+        // Short leases keep T1 < T2 < end in ms; no option 51: the default lease.
+        assert_eq!(Timers::of(Some(1), None, None), Timers { t1: 500, t2: 875, end: 1_000 });
+        assert_eq!(Timers::of(None, None, None).end, DEFAULT_LEASE_S as u64 * 1000);
+        // Infinite: never renewed, never ends.
+        assert_eq!(Timers::of(Some(u32::MAX), Some(8), None), Timers { t1: u64::MAX, t2: u64::MAX, end: u64::MAX });
     }
 }

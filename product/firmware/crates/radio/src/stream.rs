@@ -95,19 +95,88 @@ pub fn ddc0(i: &DdcInputs) -> u8 {
     RUNNING
 }
 
-/// DUC0 byte: the radio-wide reasons first, then 14 TX not calibrated (record `tx` bit 4 = 0,
-/// 0039).
-pub fn duc0(update: bool, running: bool, link_ok: bool, tx_calibrated: bool) -> u8 {
-    if let Some(r) = radio_wide(update, running, link_ok) {
-        return r;
-    }
-    if tx_calibrated { 0 } else { 14 }
+/// What DUC0 depends on.
+#[derive(Clone, Copy, Debug)]
+pub struct DucInputs {
+    pub update: bool,
+    pub running: bool,
+    pub link_ok: bool,
+    /// The session's General packet, if any: byte 37 bit [3] (13).
+    pub general: Option<General>,
+    /// DUC-specific byte 5 bit [0] EER as in force (12; Table B10-2: "EER not offered").
+    pub eer: bool,
+    /// Record `tx` bit 1 (2: TX not implemented; B10, 0039).
+    pub tx_implemented: bool,
+    /// Record `tx` bit 4 (14: TX not calibrated; A1.12, 0039).
+    pub tx_calibrated: bool,
 }
 
-/// The whole register: [7:0] DDC0, [15:8] DUC0, [23:16] microphone, [31:24] wideband; the
-/// microphone and wideband streams are not offered in this version (reason 2; 0031; B6.10).
-pub fn register(ddc0: u8, duc0: u8) -> u32 {
-    ddc0 as u32 | ((duc0 as u32) << 8) | (2 << 16) | (2 << 24)
+/// DUC0 byte of `STREAM_STATUS`, in the order of Table B8-3: 10, 9, 8 (radio-wide); 13
+/// frequency encoding mismatch (General byte 37 bit [3], B3.8); 12 EER requested (DUC-specific
+/// byte 5 bit [0]); 2 TX not implemented; 14 TX not calibrated. [P2] has no host enable for
+/// DUC0, so 1 does not apply; the other General refusals (6, 11, 5) concern the DDC data.
+pub fn duc0(i: &DucInputs) -> u8 {
+    if let Some(r) = radio_wide(i.update, i.running, i.link_ok) {
+        return r;
+    }
+    if i.general.is_some_and(|g| !g.phase_word) {
+        return 13;
+    }
+    if i.eer {
+        return 12;
+    }
+    if !i.tx_implemented {
+        return 2;
+    }
+    if i.tx_calibrated { 0 } else { 14 }
+}
+
+/// Whether General bytes 24-28 ask for the fixed wideband parameters (B6.10; Annex X1 D14):
+/// each byte 0 or the fixed value (512 samples, 16 bits, 50 ms, 8 packets per frame); zero in
+/// byte 26 is the [P2] default 16, the same value.
+pub fn wb_params_offered(p: [u8; 5]) -> bool {
+    let spp = u16::from_be_bytes([p[0], p[1]]);
+    matches!(spp, 0 | 512) && matches!(p[2], 0 | 16) && matches!(p[3], 0 | 50) && matches!(p[4], 0 | 8)
+}
+
+/// What the wideband stream depends on (B6.10).
+#[derive(Clone, Copy, Debug)]
+pub struct WbInputs {
+    pub link_ok: bool,
+    pub running: bool,
+    pub update: bool,
+    pub general: Option<General>,
+    /// Wideband is offered: record `streams` bit 4 (B4.8).
+    pub offered: bool,
+}
+
+/// Wideband byte of `STREAM_STATUS` (Table B8-3 order): 10, 9, 8; 1 not enabled (General byte 23
+/// bit [0], or no General packet); 2 not offered; 7 parameters not offered.
+pub fn wideband(i: &WbInputs) -> u8 {
+    if let Some(r) = radio_wide(i.update, i.running, i.link_ok) {
+        return r;
+    }
+    let Some(g) = i.general.filter(|g| g.wb_enable) else { return 1 };
+    if !i.offered {
+        return 2;
+    }
+    if !wb_params_offered(g.wb_params) {
+        return 7;
+    }
+    RUNNING
+}
+
+/// Microphone byte: not offered in this version (B6.11; 0031), so never running. The radio-wide
+/// reasons come first, then 2 not offered (Table B8-3 order). [P2] has no host enable for the
+/// microphone stream, so reason 1 never applies; nor do the General-packet refusals, which
+/// concern the DDC data.
+pub fn microphone(update: bool, running: bool, link_ok: bool) -> u8 {
+    radio_wide(update, running, link_ok).unwrap_or(2)
+}
+
+/// The whole register: [7:0] DDC0, [15:8] DUC0, [23:16] microphone, [31:24] wideband.
+pub fn register(ddc0: u8, duc0: u8, mic: u8, wideband: u8) -> u32 {
+    ddc0 as u32 | ((duc0 as u32) << 8) | ((mic as u32) << 16) | ((wideband as u32) << 24)
 }
 
 #[cfg(test)]
@@ -181,9 +250,69 @@ mod tests {
         assert_eq!(ddc0(&i), 2);
         i.general = Some(General { phase_word: true, format: 0x02, ..Default::default() });
         assert_eq!(ddc0(&i), 5);
-        assert_eq!(duc0(false, true, true, false), 14);
-        assert_eq!(duc0(false, false, true, false), 9);
-        assert_eq!(duc0(true, true, true, false), 10);
-        assert_eq!(register(9, 14), 0x0202_0E09);
+        assert_eq!(register(9, 14, 9, 9), 0x0909_0E09);
+    }
+
+    #[test]
+    fn duc0_reasons_in_table_b8_3_order() {
+        let ok = DucInputs {
+            update: false,
+            running: true,
+            link_ok: true,
+            general: Some(General { phase_word: true, ..Default::default() }),
+            eer: false,
+            tx_implemented: true,
+            tx_calibrated: true,
+        };
+        assert_eq!(duc0(&ok), 0);
+        assert_eq!(duc0(&DucInputs { tx_calibrated: false, ..ok }), 14);
+        assert_eq!(duc0(&DucInputs { tx_implemented: false, tx_calibrated: false, ..ok }), 2, "2 before 14");
+        assert_eq!(duc0(&DucInputs { eer: true, tx_implemented: false, ..ok }), 12, "12 before 2");
+        let mismatch = Some(General { phase_word: false, ..Default::default() });
+        assert_eq!(duc0(&DucInputs { general: mismatch, eer: true, ..ok }), 13, "13 before 12");
+        // No General packet yet: no mismatch to report.
+        assert_eq!(duc0(&DucInputs { general: None, tx_calibrated: false, ..ok }), 14);
+        // The other General refusals are DDC's, not DUC0's.
+        let ddc_only = Some(General { phase_word: true, timestamp: true, vna: true, format: 0x02, ..Default::default() });
+        assert_eq!(duc0(&DucInputs { general: ddc_only, ..ok }), 0);
+        // The radio-wide reasons come first: 8, then 9, then 10.
+        let all = DucInputs { general: mismatch, eer: true, tx_implemented: false, tx_calibrated: false, ..ok };
+        assert_eq!(duc0(&DucInputs { link_ok: false, ..all }), 8);
+        assert_eq!(duc0(&DucInputs { running: false, link_ok: false, ..all }), 9);
+        assert_eq!(duc0(&DucInputs { update: true, running: false, link_ok: false, ..all }), 10);
+    }
+
+    #[test]
+    fn microphone_never_runs() {
+        // B6.11: not offered; the radio-wide reasons first (Table B8-3: 10, 9, 8, then 2).
+        assert_eq!(microphone(false, true, true), 2);
+        assert_eq!(microphone(false, true, false), 8);
+        assert_eq!(microphone(false, false, false), 9);
+        assert_eq!(microphone(true, false, false), 10);
+        assert_eq!(microphone(true, true, true), 10);
+        for b in 0..8u8 {
+            let m = microphone(b & 1 != 0, b & 2 != 0, b & 4 != 0);
+            assert_eq!(m & RUNNING, 0);
+            assert_eq!((register(0, 0, m, 0) >> 16) as u8, m);
+        }
+    }
+
+    #[test]
+    fn wideband_reasons_and_parameters() {
+        let g = |enable: bool, p: [u8; 5]| Some(General { wb_enable: enable, wb_params: p, ..Default::default() });
+        let ok = WbInputs { link_ok: true, running: true, update: false, general: g(true, [0; 5]), offered: true };
+        assert_eq!(wideband(&ok), RUNNING, "zeros read as the fixed values");
+        assert_eq!(wideband(&WbInputs { general: g(true, [0x02, 0x00, 16, 50, 8]), ..ok }), RUNNING);
+        assert_eq!(wideband(&WbInputs { general: g(true, [0x02, 0x00, 0, 0, 0]), ..ok }), RUNNING);
+        for p in [[0x01, 0x00, 0, 0, 0], [0, 0, 8, 0, 0], [0, 0, 0, 20, 0], [0, 0, 0, 0, 32], [0x02, 0x01, 0, 0, 0]] {
+            assert_eq!(wideband(&WbInputs { general: g(true, p), ..ok }), 7, "{p:?}");
+        }
+        // Not enabled beats not offered beats the parameters (Table B8-3: 1, then 2, then 7).
+        assert_eq!(wideband(&WbInputs { general: g(false, [9; 5]), offered: false, ..ok }), 1);
+        assert_eq!(wideband(&WbInputs { general: None, ..ok }), 1);
+        assert_eq!(wideband(&WbInputs { general: g(true, [9; 5]), offered: false, ..ok }), 2);
+        assert_eq!(wideband(&WbInputs { running: false, ..ok }), 9);
+        assert_eq!(wideband(&WbInputs { link_ok: false, ..ok }), 8);
+        assert_eq!(wideband(&WbInputs { update: true, running: false, ..ok }), 10);
     }
 }

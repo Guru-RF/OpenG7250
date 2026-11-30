@@ -6,26 +6,34 @@
 //! each exchange (A1.11) without blocking the P2 sockets.
 //!
 //! Timers (RFC 2131 sections 4.1, 4.4.5): retransmission of DISCOVER with an exponential back-off
-//! 4, 8, 16, 32, 64 s (then every 64 s); T1 = lease / 2 and T2 = lease × 7/8 when the server
-//! gives no option 58/59; a reply is awaited for [`WAIT_MS`].
+//! 4, 8, 16, 32, 64 s (then every 64 s); the lease as the server gives it, never lengthened, with
+//! T1 and T2 from options 58/59, or lease / 2 and lease × 7/8 ([`dhcp::Timers`]); a reply is
+//! awaited for [`WAIT_MS`].
 
-use g7250_proto::dhcp::{self, Reply};
+use g7250_proto::dhcp::{self, Reply, Timers};
 use g7250_proto::netcfg::{Ip, Mode, NetConfig};
 
 /// Longest borrow of the management socket by one exchange (0041: at most 2 s, since a host
 /// gives up after about 2.5 s), the close of port 7251 and its reopen included (T-A1-66).
 pub const BORROW_MS: u64 = 2_000;
+/// What a borrow is made to last: 200 ms under [`BORROW_MS`], so that a slower clock or a slow
+/// pass of the net loop does not bring it to the bound (emulator run of adb8f45: a borrow of
+/// 1.98 s; openg7250, 2026-11-23).
+pub const BORROW_TARGET_MS: u64 = 1_800;
 /// What follows the end of the wait before 7251 is open again: the net loop polls the client
 /// at most every 2 ms while it borrows the socket, then the close of 68 and the open of 7251
 /// (a few CH394 commands over SPI, well under 1 ms each).
 pub const RETURN_MS: u64 = 20;
 /// The wait for a reply, from the first send (made right after the socket was taken): the
-/// borrow ends by BORROW_MS with RETURN_MS to spare. An exchange not finished by then is
+/// borrow ends by BORROW_TARGET_MS with RETURN_MS to spare. An exchange not finished by then is
 /// abandoned and retried at the next interval.
-pub const WAIT_MS: u64 = BORROW_MS - RETURN_MS;
+pub const WAIT_MS: u64 = BORROW_TARGET_MS - RETURN_MS;
 const BACKOFF_MS: [u64; 5] = [4_000, 8_000, 16_000, 32_000, 64_000];
 /// After a DHCPDECLINE (RFC 2131 section 3.1 item 5).
 pub const DECLINE_WAIT_MS: u64 = 10_000;
+/// A change from a static address into DHCP mode while running: how long the static address is
+/// kept with no lease, the DHCP attempts of "Bound on start-up" (A1.11; 0082).
+pub const KEEP_STATIC_MS: u64 = 6_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -81,22 +89,37 @@ pub struct Client {
     pub xid: u32,
     mac: [u8; 6],
     link_local: NetConfig,
-    /// The lease in use: config, server, time it was obtained, and its length.
-    lease: Option<(NetConfig, Ip, u64, u32)>,
+    /// The lease in use: config, server, time it was obtained, and its timers.
+    lease: Option<(NetConfig, Ip, u64, Timers)>,
     /// After a renewal without answer: no new try before this time.
     retry_at: Option<u64>,
+    /// A change into DHCP mode from a static address: with no lease by this time, the client
+    /// falls back to its link-local address (0082).
+    keep_until: Option<u64>,
 }
 
 impl Client {
-    /// After the power-on exchange: `lease` if it gave one (config, server, lease seconds), else
+    /// After the power-on exchange: `lease` if it gave one (config, server, its timers), else
     /// the radio is on `link_local` and keeps trying.
-    pub fn new(mac: [u8; 6], xid: u32, link_local: NetConfig, lease: Option<(NetConfig, Ip, u32)>, now: u64) -> Self {
+    pub fn new(mac: [u8; 6], xid: u32, link_local: NetConfig, lease: Option<(NetConfig, Ip, Timers)>, now: u64) -> Self {
         let (state, lease) = match lease {
             Some((c, s, l)) => (State::Bound, Some((c, s, now, l))),
             // The power-on exchange was borrow 0: gap 0 now, and gap 1 after the next DISCOVER.
             None => (State::Init { attempt: 1, next_ms: now + BACKOFF_MS[0] }, None),
         };
-        Client { state, xid, mac, link_local, lease, retry_at: None }
+        Client { state, xid, mac, link_local, lease, retry_at: None, keep_until: None }
+    }
+
+    /// A change into DHCP mode while running (A1.11 "Change into DHCP mode while running";
+    /// 0082): no address change in itself. The first DISCOVER is due at once, and every exchange
+    /// is a borrow of at most [`WAIT_MS`] (0041).
+    /// - From a static address (`static_held`): it is kept for at most [`KEEP_STATIC_MS`]; with
+    ///   no lease by then [`Self::poll`] gives `Use(link_local)`, the probed fall-back.
+    /// - From a link-local address: `link_local` is that address, kept with no time limit and
+    ///   no probe; the client is in the state "no lease held".
+    pub fn start(mac: [u8; 6], xid: u32, link_local: NetConfig, static_held: bool, now: u64) -> Self {
+        let keep_until = static_held.then_some(now + KEEP_STATIC_MS);
+        Client { state: State::Init { attempt: 0, next_ms: now }, xid, mac, link_local, lease: None, retry_at: None, keep_until }
     }
 
     /// The link-local address the client falls back to (A1.11).
@@ -112,12 +135,25 @@ impl Client {
     /// The leased address is in conflict (0049): returns the DHCPDECLINE to send (address and
     /// server), drops the lease, and starts again after 10 s (RFC 2131 section 3.1 item 5: "a
     /// minimum of ten seconds before restarting the configuration process").
+    /// The first DISCOVER after it is the start of the configuration again, so the retries after
+    /// it follow the back-off from its first gap of 4 s (A1.11; 0083 point 3).
     pub fn decline(&mut self, now: u64) -> Option<(Ip, Ip)> {
         let (cfg, server, _, _) = self.lease.take()?;
         self.retry_at = None;
         self.xid = self.xid.wrapping_add(1);
-        self.state = State::Init { attempt: 1, next_ms: now + DECLINE_WAIT_MS };
+        self.state = State::Init { attempt: 0, next_ms: now + DECLINE_WAIT_MS };
         Some((cfg.ip, server))
+    }
+
+    /// The DHCPDECLINE has left the chip at `sent_ms`: the first DISCOVER is due 10 s after it,
+    /// not after the conflict was seen (0083 point 1: "no earlier than 10 s after it"). The net
+    /// loop polls on every pass, also on the first one after the link-local probe, so the
+    /// DISCOVER leaves within 12 s of the DECLINE, or right after a probe that ends later
+    /// (0083 point 2).
+    pub fn decline_sent(&mut self, sent_ms: u64) {
+        if let State::Init { attempt: 0, next_ms } = self.state {
+            self.state = State::Init { attempt: 0, next_ms: next_ms.max(sent_ms + DECLINE_WAIT_MS) };
+        }
     }
 
     /// The lease in use, if any: configuration and server.
@@ -135,10 +171,7 @@ impl Client {
     }
 
     fn t1_t2_end(&self) -> Option<(u64, u64, u64)> {
-        self.lease.map(|(_, _, t0, l)| {
-            let l = l as u64 * 1000;
-            (t0 + l / 2, t0 + l * 7 / 8, t0 + l)
-        })
+        self.lease.map(|(_, _, t0, l)| (t0.saturating_add(l.t1), t0.saturating_add(l.t2), t0.saturating_add(l.end)))
     }
 
     fn backoff(attempt: u8) -> u64 {
@@ -149,6 +182,10 @@ impl Client {
     /// The next time [`Self::poll`] can act (send, give up, end the lease); the net loop sleeps
     /// until then when nothing else is due. `poll` before it does nothing.
     pub fn next_due(&self) -> u64 {
+        self.next_due_inner().min(self.keep_until.unwrap_or(u64::MAX))
+    }
+
+    fn next_due_inner(&self) -> u64 {
         match self.state {
             State::Init { next_ms, .. } => next_ms,
             State::Selecting { until_ms, .. } | State::Requesting { until_ms, .. } => until_ms,
@@ -166,6 +203,16 @@ impl Client {
     }
 
     pub fn poll(&mut self, now: u64) -> Action {
+        // A static address kept for a change into DHCP mode, with no lease in time: the
+        // link-local address, an address change with the probe; an exchange still running is
+        // abandoned, and DHCP goes on trying (0082).
+        if let Some(t) = self.keep_until {
+            if self.lease.is_none() && now >= t {
+                self.keep_until = None;
+                self.state = State::Init { attempt: 1, next_ms: now + BACKOFF_MS[0] };
+                return Action::Use(self.link_local);
+            }
+        }
         match self.state {
             State::Init { attempt, next_ms } if now >= next_ms => {
                 self.xid = self.xid.wrapping_add(1);
@@ -240,8 +287,8 @@ impl Client {
                 }
                 let server = if r.server == [0; 4] { self.lease.map_or([0; 4], |l| l.1) } else { r.server };
                 let cfg = NetConfig { mode: Mode::Dhcp, ip: r.yiaddr, mask, gateway: gw };
-                let lease_s = r.lease_s.unwrap_or(3600).max(60);
-                self.lease = Some((cfg, server, now, lease_s));
+                self.lease = Some((cfg, server, now, r.timers()));
+                self.keep_until = None;
                 self.state = State::Bound;
                 self.retry_at = None;
                 // A renewal that keeps address and netmask changes nothing (A1.11a); the board

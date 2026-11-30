@@ -7,6 +7,10 @@ license.workspace = true
 authors.workspace = true
 publish.workspace = true
 
+[features]
+# Test build only (app feature prx2-candidate): the log text of a taken P-RX-2 candidate.
+prx2-candidate = []
+
 [dependencies]
 g7250-proto = { path = "../proto" }
 g7250-safety = { path = "../safety" }

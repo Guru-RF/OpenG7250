@@ -37,7 +37,29 @@ Single bank, 1 MiB, eight sectors of 128 KiB ([HIS] HIS 15, `9d10e72`, part MEDI
 programmed once; header (magic "G7ST", kind, payload version, length, sequence number, CRC-32)
 and payload, padded with 0xFF. The newest valid record of a kind wins; a torn record fails its CRC
 and is skipped. Kinds: boot record (1), boot counter (2), configuration (3, Table M-3 TLVs),
-calibration set (4, the `SET_CALIBRATION` payload), management secret (5), commit (6).
+calibration set (4, the `SET_CALIBRATION` payload), management secret (5), commit (6), staging
+(7), factory-reset mark (8), begin (9), C-3 limits (10), C-3 state record (11).
+
+**C-3** (A1.6 "C-3 at a start", "Keeping the judgment", "Lost"; 0072). The C-3 items are not in
+the configuration record (the application strips them) but in their own record (kind 10: a flag
+for "lost", the TX time, 16 band limits, S2, T3; all ones = not tightened), which only a
+compaction writes: every compaction writes the C-3 in force, and a `SET_CONFIG` with any C-3
+item is written by one (`Store::write_limits`), with its other items in the same generation.
+Every compaction starts with a begin record (kind 9: the generation number and the address of
+its commit word), so the number is in two places and a **failed generation** can be told: its
+commit word is neither erased nor a valid commit of that number. A new generation takes a number
+above every readable one. At open (boot stage and application) the store judges C-3 in the
+order of the spec: a failed generation whose number is above the live generation's (0 if not
+committed) and every state record's gives the stricter of it and the live value, or lost if its
+C-3 record cannot be read; else the newest state record; else the committed generation's C-3
+record, or lost if unreadable; else the built-in values. Before a sector is erased that holds a
+generation without a valid commit and with such a number, a state record (kind 11: number and
+C-3 as judged) is written into the live sector and read back; `put` keeps room for two. While
+lost, the application reports 0 W for every band and the built-in values for the other C-3
+items, logs `config: C-3 lost, TX closed until rewritten` once per start, and the management
+server refuses a `SET_CONFIG` of some but not every C-3 item with 48. A store written before
+0072 has no C-3 record: its committed generation reads as lost, and the owner sets the limits
+again (0072, Consequences).
 
 **Generations.** A commit record (payload: generation) marks a sector as complete. The live sector
 is the one whose newest commit has the highest generation; with no commit anywhere (a fresh unit,
@@ -53,31 +75,74 @@ the new one (after), with every value present. Host tests cut power at every fla
 compaction, at every word of a plain append (old value or new, never a mix) and halfway
 through the erase; a second cut during the recovery from a first; each both with the cut word
 written and with it left torn (unreadable, R0); and check that a half-erased sector's old commit
-does not win (`crates/store`, 14 tests).
+does not win (`crates/store`).
 
-**Erase from RAM.** A 128 KiB sector erase can outlast the 2 s IWDG, and the CPU cannot fetch
-from the bank being erased (RM0468). `board/app/src/nv.rs` erases with `erase_sector_from_ram`:
-placed in `.data` (AXI SRAM), interrupts masked for its duration (vector table and handlers are
-in that bank), own FLASH register access, IWDG refreshed on every poll of BSY/QW, poll count
-bounded (far above the datasheet maximum); a timeout or an error flag is an error, the store
-stays on the old sector. `board/check-ramfunc.sh` (run by `build.sh`) fails the build if the
-function is not in RAM or branches out of it.
+**Start check** (A1.10 "Start check"; 0069). It erases the other sector only when the live sector
+held a complete generation at open, before anything the start writes. A compaction whose live
+sector held none (an erased store, or data that is not this firmware's: the boot counter of the
+first start into a full sector of foreign data) writes its begin record with format version 2
+(`BEGIN_FIRST`). That generation has a commit word, but it is the store's first generation and
+qualifies, like generation 0, only once it holds a checked secret, configuration or calibration
+record. So foreign data in both sectors gives one erase (the sector written into) and no
+start-check line; the other sector is erased at the start after the first such record. The boot
+stage's writes are covered the same way.
+
+**Factory reset** (A1.6a; 0069). A mark record (kind 8) is written in the live sector without an
+erase, then a compaction leaves out the secret and the mark and writes the factory configuration
+(erase one), then a second compaction erases the sector with the old secret (erase two). A start
+that finds the mark finishes the first compaction before the management socket opens. `put` always
+leaves one flash word free in the live sector for the mark (`Store::free` reports the room without
+it), so the mark is written however full the store is. **Known limit:** a store whose live sector
+has no word left at all can only come from a build before 4154fca (pre-0.1.1; no such image has
+run on a radio). There the mark comes with a first compaction that keeps everything, the drop is
+the second erase, and the sector left with the old secret is erased by the start check of the next
+start, not before the reset; a cut in that first compaction leaves the old items and no mark, so
+the reset is not finished at the next start.
+
+**Erase and program from RAM.** A 128 KiB sector erase can outlast the 2 s IWDG, and the CPU
+cannot fetch from the bank being erased or programmed (RM0468). `board/common/src/flash.rs`
+(boot stage and application) erases with `flash_erase_from_ram` and programs a flash word with
+`flash_program_from_ram`: both in `.data` (AXI SRAM), interrupts masked for their duration (vector
+table and handlers are in that bank), own FLASH register access, IWDG refreshed on every poll of
+BSY/WBNE/QW, the time bounded at 2 x `t_erase_max` = 8 s with the DWT cycle counter (B2.3; 0065);
+a timeout or an error flag is an error, and a compaction that failed leaves the store on the old
+sector. A programmed word is read back. `board/check-ramfunc.sh` (run by `build.sh`) fails the
+build if a routine is not in RAM or branches out of it.
 
 **Flash ECC (R0).** On the radio, a word left half-programmed or half-erased by a power loss may
 carry an invalid ECC; a CPU read of it returns a bus error (RM0468, flash ECC: double error,
-DBECCERR1 in FLASH_SR1), which the CRC scheme alone cannot catch. Every flash read of the store
-and of the stager goes through `g7250_board::flash::read_tolerant`: FAULTMASK set and SCB
-CCR.BFHFNMIGN for the copy only (a precise data bus fault at priority -1 is ignored, ARMv7-M),
-then FLASH_SR1 says whether a word was unreadable (flags and the BusFault status cleared). The
-store skips such a word like a torn record and never programs it (`FlashIo::unreadable`; host
-tests cut power at every word of a compaction and during the erase with the cut word left
-unreadable, and put unreadable words in a header, a payload and a commit). A slot is read
-through its mapped slice only after `flash::probe` read every word of it: the boot stage, the
-rollback check and IDENTIFY's integrity code treat a slot with an unreadable word as not
-bootable / bad (code 2), and the stager's VERIFY answers 55. `board/check-faultmask.py` (run by
-`build.sh`) checks in each ELF that nothing between `cpsid f` and `cpsie f` calls or branches
-out. Not covered: an unreadable word in the image that is running, or in the boot stage itself
-(both are only written by the vendor bootloader or a completed, verified update).
+DBECCERR1 in FLASH_SR1), which the CRC scheme alone cannot catch. Every read of the store and of a
+slot, also of an image by the image check, goes through `g7250_board::flash::read_tolerant`:
+FAULTMASK set and SCB CCR.BFHFNMIGN for the copy only (a precise data bus fault at priority -1 is
+ignored, ARMv7-M), then FLASH_SR1 and the BusFault status say whether a word was unreadable
+(`g7250_safety::tolerant`; either is enough, both cleared before FAULTMASK is released). Nothing
+reads a slot through a mapped slice. The store skips such a word like a torn record and never
+programs it (`FlashIo::unreadable`; host tests cut power at every word of a compaction and during
+the erase with the cut word left unreadable, and put unreadable words in a header, a payload and
+a commit). A slot with an unreadable word within the length its image record gives fails the
+image check of A1.8 (`g7250_update::image::check`, word `unreadable`): one function, read in
+chunks, for `UPDATE_VERIFY`, the boot stage's start of a slot, the rollback check and IDENTIFY.
+`board/check-faultmask.py` (run by `build.sh`) checks in each ELF, for this read and that of the
+RAM kept over a reset (`kept.rs`), that between `cpsid f` and `cpsie f` the CCR store, the
+barriers, the read and the CCR restore are there in this order, and that nothing calls or
+branches out. Not covered: an unreadable word in the image that is running, or in the boot stage
+itself (both are only written by the vendor bootloader or a completed, verified update).
+
+**Unexpected stop** (A3.6; 0075, 0078; `board/common/src/stop.rs`). Every processor fault
+vector (HardFault, MemManage, BusFault, UsageFault) of both images is an entry that loads the
+stack pointer from a literal (the reset value; the old stack is not trusted), calls
+`g7250_fault_pins` (the reset-time pin code, straight-line), and goes on in `fault_entry`: the
+commanded-reset word cleared by one write, `restart: processor fault <kind>` (the kind from the
+vector, or for an escalated HardFault from CFSR) as the last log entry, a software reset. The
+panic handler of both images does the same with `restart: stop panic`, and prints no panic text.
+`board/check-fault-vectors.py` checks each vector and its entry; `board/check-safe-margin.py`
+bounds the path to the pins with the exception entry (19.3 us at most in this build, of 20; the
+panic path is not bounded). At a start the boot stage reads the reset flags, then, if the start is
+no power loss, the commanded-reset word, clears it, opens the log ring and judges: a software
+reset is commanded only if the word names the last entry kept and that entry is a reason line
+(`g7250_safety::kept::unexpected_stop`); else it logs `start: unexpected stop` after the start
+entry and hands that to the application, which enters `WDT_RESET_AT_START`. Not covered: a fault
+in the first 20 us, or during stacking (a lockup, ended by the watchdog; 0075 point 5).
 
 **Test build.** `out/test/g7250-compact.elf` (feature `test-compact-at-start`) compacts at every
 start, for the emulator run (`docs/emulator-run.md`, "Store").
@@ -86,8 +151,9 @@ start, for the emulator run (`docs/emulator-run.md`, "Store").
 
 | Range | Use |
 |---|---|
-| 0x24000000–0x2401FFDF | AXI SRAM: `.data`, `.bss`, stack (128 KiB less 32 bytes, present in every TCM/AXI option setting); the same for the boot stage |
-| 0x2401FF80–0x2401FFFF | AXI SRAM: `.persist` (application, NOLOAD, 128 bytes), kept over a reset without power loss: the counters of A3.5 (`TRIP_COUNT`, the fault entry counter per class 1 code, the reset counter per reset cause; g7250_safety::counters). Two slots of six 64-bit words `[magic | sequence, values, check]`, written alternately in whole aligned 64-bit words (`strd`; the AXI SRAM's ECC word is 64 bits, [HIS] HIS 10, MEDIUM), value and check first, magic last; read only when the reset flags show no power-on or brown-out reset (after a power loss it is written first, so no never-written SRAM word with a bad ECC is read, RM0468); a block overwritten by a previous stage fails the check and the count starts at 0. Not the Backup SRAM ([HIS] HIS 15 rule 4). **Pending hardware parameter P-SYS-9** (0050): whether this range survives the stage that runs before the boot stage at a reset is not known ([HIS] HIS 10, HIS 90, gate review 9, with its measurement; first-radio check RD-01, T-A3-60); part of the freeze rule |
+| 0x24000000–0x2401E6FF | AXI SRAM: `.data`, `.bss`, stack (128 KiB less 6400 bytes, present in every TCM/AXI option setting); the same for the boot stage |
+| 0x2401E700–0x2401FF7F | AXI SRAM: `.logring` (NOLOAD, 6272 bytes), the log ring of A1.7, kept over a reset without power loss (0068): header in two copies, 64 entries of 96 bytes, each with a check word (g7250_safety::logring). Opened and, after a power loss (or with no reset flag), written first by the boot stage, which writes the start entry; continued by the application. Same rules as `.persist`: never the Backup SRAM, whole 64-bit words, P-SYS-9. `board/check-kept-ram.py` checks both regions in every image |
+| 0x2401FF80–0x2401FFFF | AXI SRAM: `.persist` (NOLOAD, 128 bytes; the boot stage writes the handover, the application reads it and keeps the counters), kept over a reset without power loss: the counters of A3.5 (`TRIP_COUNT`, the fault entry counter per class 1 code, the reset counter per reset cause; g7250_safety::counters). Two slots of six 64-bit words `[magic | sequence, values, check]`, then the boot stage's handover (three words; with the reset flags and whether the boot stage judged the start an unexpected stop), then the commanded-reset word of A1.7 and A3.6 (0078: the reason line's sequence number and its inverted mix, so 0 and a half-written word do not check; set as the last write before every commanded reset, cleared by the fault handler and by the boot stage at every start with one write and no read, read only after a start with no power loss), all written in whole aligned 64-bit words (`strd`; the AXI SRAM's ECC word is 64 bits, [HIS] HIS 10, MEDIUM), the slots alternately, value and check first, magic last (g7250_safety::kept); read only when the reset flags show no power-on or brown-out reset (after a power loss it is written first, so no never-written SRAM word with a bad ECC is read, RM0468); a block overwritten by a previous stage fails the check and the count starts at 0. Not the Backup SRAM ([HIS] HIS 15 rule 4). **Pending hardware parameter P-SYS-9** (0050): whether this range survives the stage that runs before the boot stage at a reset is not known ([HIS] HIS 10, HIS 90, gate review 9, with its measurement; first-radio check RD-01, T-A3-60); part of the freeze rule |
 | 0x38000000–0x38003FFF | SRAM4 (D3): section `.sram4`, the **only** place for SPI6 DMA buffers. SPI6 is in D3 and can use only the BDMA, which reaches only D3 memory (RM0468); a BDMA buffer in AXI or D2 SRAM gives a transfer error. Today SPI6 runs without DMA. |
 | 0x38800000–0x38800FFF | Backup SRAM: never used ([HIS] HIS 15 rule 4); `g7250-imgtool` refuses any segment there |
 
@@ -103,7 +169,7 @@ It refuses, in this order:
 
 Tests (`crates/layout/tests/guard.rs`) try every flash word of sector 0 with four lengths, for
 every writer and both operations, plus spans that start below sector 0, wrap around, or run
-from an allowed region into a forbidden one. In milestone F1 no code writes flash at all.
+from an allowed region into a forbidden one.
 
 ## Images
 

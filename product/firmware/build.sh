@@ -40,8 +40,23 @@ sh board/check-ramfunc.sh "$out/g7250-app-b.elf"
 echo "== fault-tolerant flash read: nothing leaves the FAULTMASK window (R0)"
 python3 board/check-faultmask.py "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
 
-echo "== safe state within 20 us of the boot stage's first instruction (0045)"
-python3 board/check-safe-margin.py "$out/g7250-boot.elf"
+echo "== RAM kept over a reset: one address in every image (0068, A3.5)"
+python3 board/check-kept-ram.py "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
+
+echo "== the stack holds the deepest call chain (a task's future is built on the stack at its spawn)"
+python3 board/check-stack.py "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
+
+echo "== the DDC0 ring in DTCM, out of the AXI RAM of the stack (2048 samples of 6 bytes, ddc::RING_SAMPLES)"
+python3 board/check-dtcm.py 12288 "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
+
+echo "== every fault vector to the handler of A3.6 \"Unexpected stop of the firmware\" (0075)"
+python3 board/check-fault-vectors.py "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
+
+echo "== safe state within 20 us of the boot stage's first instruction and of a fault (0045, 0075)"
+python3 board/check-safe-margin.py --reset "$out/g7250-boot.elf" --fault "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
+
+echo "== no test text in the product images (test builds mark theirs with \"TEST \")"
+python3 board/check-no-test-text.py "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
 
 echo "== seal and check"
 tool="cargo run --quiet -p g7250-imgtool --"
@@ -53,17 +68,51 @@ $tool check app-a "$out/g7250-app-a.elf"
 $tool check app-b "$out/g7250-app-b.elf"
 $tool merge "$out/g7250.elf" "$out/g7250-boot.elf" "$out/g7250-app-a.elf"
 # Update packages, one per slot (A1.8; 0043): Table M-4 header, then the sealed image.
-$tool package app-a "$out/g7250-app-a.bin" "$out/g7250-update-a.pkg"
-$tool package app-b "$out/g7250-app-b.bin" "$out/g7250-update-b.pkg"
+# Named g7250-<version>-slot-<a|b>.g7pk (0071); those of an earlier build, or name, go first.
+for old in "$out"/*.g7pk "$out"/g7250-update-a.pkg "$out"/g7250-update-b.pkg; do
+  if [ -e "$old" ]; then rm "$old"; fi
+done
+$tool package app-a "$out/g7250-app-a.bin" "$out"
+$tool package app-b "$out/g7250-app-b.bin" "$out"
 
 echo "== test build: compaction at every start (emulator only)"
 (cd board && cargo build --release -p g7250-app --features test-compact-at-start --target-dir target/test-compact)
 mkdir -p "$out/test"
 cp board/target/test-compact/thumbv7em-none-eabihf/release/g7250-app "$out/test/g7250-app-a-compact.elf"
 sh board/check-ramfunc.sh "$out/test/g7250-app-a-compact.elf"
+python3 board/check-no-test-text.py "$out/g7250-app-a.elf" --expect "$out/test/g7250-app-a-compact.elf"
 $tool seal app-a "$out/test/g7250-app-a-compact.elf"
 $tool merge "$out/test/g7250-compact.elf" "$out/g7250-boot.elf" "$out/test/g7250-app-a-compact.elf"
 
-(cd "$out" && shasum -a 256 g7250.elf g7250-boot.elf g7250-app-a.elf g7250-app-b.elf ./*.bin ./*.pkg test/g7250-compact.elf > SHA256SUMS)
+echo "== test build: store filled at start, 6 words left (emulator only; T-A1-04, T-A1-16)"
+(cd board && cargo build --release -p g7250-app --features test-fill-store --target-dir target/test-fill)
+cp board/target/test-fill/thumbv7em-none-eabihf/release/g7250-app "$out/test/g7250-app-a-fill.elf"
+sh board/check-ramfunc.sh "$out/test/g7250-app-a-fill.elf"
+$tool seal app-a "$out/test/g7250-app-a-fill.elf"
+$tool merge "$out/test/g7250-fill.elf" "$out/g7250-boot.elf" "$out/test/g7250-app-a-fill.elf"
+python3 board/check-no-test-text.py "$out/g7250-app-a.elf" --expect "$out/test/g7250-app-a-fill.elf"
+
+echo "== no test-build text in a product image"
+for f in "$out/g7250.elf" "$out/g7250-boot.bin" "$out/g7250-app-a.bin" "$out/g7250-app-b.bin" "$out"/*.g7pk; do
+  if grep -a -q "app: TEST" "$f"; then
+    echo "$f: holds test-build text (app: TEST)" >&2
+    exit 1
+  fi
+done
+for f in "$out/test/g7250-compact.elf" "$out/test/g7250-fill.elf"; do
+  if ! grep -a -q "app: TEST" "$f"; then
+    echo "$f: a test image without its test text: the check above would see nothing" >&2
+    exit 1
+  fi
+done
+
+echo "== test packages (T-A1-88, 0067): never shipped"
+for slot in a b; do
+  for case in bad-hw bad-kind bad-entry; do
+    $tool test-package "app-$slot" "$out/g7250-app-$slot.bin" "$out/test/g7250-test-$case-$slot.pkg" "$case"
+  done
+done
+
+(cd "$out" && shasum -a 256 g7250.elf g7250-boot.elf g7250-app-a.elf g7250-app-b.elf ./*.bin ./*.g7pk test/g7250-compact.elf test/g7250-fill.elf test/*.pkg > SHA256SUMS)
 echo "== done"
 cat "$out/SHA256SUMS"
