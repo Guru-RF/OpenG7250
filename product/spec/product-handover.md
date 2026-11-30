@@ -130,7 +130,13 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0097 | One power calibration (P-SEN-1) for the safety core and the host | proposed (2026-11-30) |
 | 0098 | `GET_SENSORS_RAW` 0x0063: raw sensor words over the management channel, no session or authentication needed | proposed (2026-11-30) |
 
-All numbers 0001–0098 are now in use; 0084–0098 are proposed, not accepted.
+| 0099 | Antenna selection on level 1: `ANT_SELECT` 0x0501, `READ_ONLY` until P-ANT-1; an RF-path relay of A3.9, an RX-side setting | proposed (2026-11-30) |
+| 0100 | ATU in or out on level 1: `ATU_MODE` 0x0402, `NOT_CALIBRATED` until P-ATU-1; default bypass | proposed (2026-11-30) |
+| 0101 | RX attenuator: byte 1443 honoured to the nearest step once P-RF-4 is set; `RX_PREAMP` and `FRONTEND_STATE` in group 6 | proposed (2026-11-30) |
+| 0102 | A new Annex P sensor entry: conversion of the PA temperature and current sensors, in the freeze rule | proposed (2026-11-30) |
+| 0103 | ATU tuned states kept in RAM only in r1.0, one per `tx_band` entry and antenna | proposed (2026-11-30) |
+
+All numbers 0001–0103 are now in use; 0084–0103 are proposed, not accepted.
 
 ## Open questions for ON8ST
 
