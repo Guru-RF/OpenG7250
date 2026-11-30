@@ -78,9 +78,13 @@ def swr_repeated(ctx, o: Owner, label: str) -> bool:
             tok = need_token(ctx, o.h)
             value(o.write([(TX_ARM, tok ^ ARM_MAGIC)], 0.3), TX_ARM_STATE)
         o.set(ptt=False)
-        o.idle(0.03)
+        sensors(ctx, fwd_power_mw=0, rev_power_mw=0)  # the last trip's powers would trip the next key at once
+        o.idle(0.06)  # RF gone after the unkey (A3.9a item 1)
         o.set(ptt=True)
         o.idle(0.05)
+        k = tx_state(o.h)
+        if not ctx.check(f"{label}: trip {i + 1}: keyed before the SWR rises", k is not None and k & 1, f"{k}"):
+            return False
         for name, v in (("fwd_power_mw", 10_000), ("rev_power_mw", 9_000)):  # the PA's output follows the key
             ctx.fixture("sensor.set", name=name, value=v, while_keyed=True)
         o.idle(0.05)
@@ -254,6 +258,11 @@ def t_a3_24(ctx: Ctx):
         wait_reachable(ctx, "RESTART", 40)
         with Mgmt(ctx.net) as c:
             ctx.eq("after RESTART the counter is kept (fault_2 = 3)", (stats(c) or {}).get("fault_2"), 3)
+        with Host(ctx.net) as h:
+            o = owner(ctx, h, arm=False)
+            ctx.eq("after RESTART the class 2 fault is gone (A3.5: not stored across a reset): SAFETY_STATE 0",
+                   read(h, SAFETY_STATE), 0)
+            h.stop()
         with Host(ctx.net) as h:
             o = owner(ctx, h)
             if swr_repeated(ctx, o, "after RESTART"):
