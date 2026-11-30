@@ -225,6 +225,9 @@ pub struct Config {
     pub proposed_0103: bool,
     /// 0101: High Priority byte 1443 honoured once P-RF-4 is set (steps FE_STEPS_DB), RX_PREAMP, FRONTEND_STATE
     pub proposed_0101: bool,
+    /// 0098: GET_SENSORS_RAW; 0102: P-SEN-6 (the simulated set holds it): TLM_PA_TEMP valid, converted from the raw word
+    pub proposed_0098: bool,
+    pub proposed_0102: bool,
     /// The TX IQ underrun unkey of B10.5 (reason 3): on by default since the bench feeds DUC I&Q wherever it keys
     /// PTT (step 3 of the coordinator's plan, 30 Nov 2026); --underrun off turns it off.
     pub underrun: bool,
@@ -270,6 +273,8 @@ impl Default for Config {
             proposed_0100: false,
             proposed_0103: false,
             proposed_0101: false,
+            proposed_0098: false,
+            proposed_0102: false,
             underrun: true,
             relays_settle: false,
             t_rf_off_ms: 0,
@@ -2759,6 +2764,20 @@ impl Radio {
             // group 3: the HIS 85 sensors exist; values stay invalid (SENSOR_VALID 0) until the
             // calibration set holds P-SEN-1 (record telemetry, 0039). No separate supply current
             // input (telemetry bit 4 = 0), so 0x0305 has no register.
+            // 0102: with P-SEN-6 (the simulated full set holds it) TLM_PA_TEMP (sensor 0) is the raw word converted
+            // (SIM_CONV) and SENSOR_VALID bit 2 is set; the others stay invalid
+            0x0300 if self.cfg.proposed_0102 && self.tx_calibrated() => {
+                let s = self.sensors.seen(self.hw.tx_levels);
+                if s.missing >> 2 & 1 != 0 {
+                    0
+                } else {
+                    let raw = crate::safety::raw_of("pa_temp_mc", s.pa_temp_mc as i64);
+                    crate::safety::eng_of("pa_temp_mc", raw) as i32 as u32
+                }
+            }
+            reg::SENSOR_VALID if self.cfg.proposed_0102 && self.tx_calibrated() => {
+                u32::from(self.sensors.seen(self.hw.tx_levels).missing >> 2 & 1 == 0) << 2
+            }
             0x0300..=0x0304 | 0x0306 | reg::SENSOR_VALID => 0,
             reg::ATU_TUNE => 0,
             reg::ATU_STATE => self.atu_state(),

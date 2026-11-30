@@ -354,7 +354,7 @@ impl Mgmt {
                 Some(st::MALFORMED)
             } else if d[4] != VERSION.0 {
                 Some(st::VERSION)
-            } else if !known(cmd) {
+            } else if !(known(cmd) || (cmd == GET_SENSORS_RAW && r.cfg.proposed_0098)) {
                 Some(st::UNKNOWN_COMMAND)
             } else {
                 None
@@ -572,6 +572,25 @@ impl Mgmt {
                 (st::OK, v, None)
             }
             GET_CALIBRATION => (st::OK, cal_payload(r), None),
+            // 0098: uptime (u32 ms), count (u8), per sensor kind, index, raw word (u16), read time (u32 ms); a missing
+            // sensor is left out; reading changes nothing
+            GET_SENSORS_RAW => {
+                let up = (r.now.saturating_sub(r.booted_at) / MS) as u32;
+                let s = r.sensors.seen(r.hw.tx_levels);
+                let vals: [(usize, i64); 5] = [(0, s.fwd_mw as i64), (1, s.refl_mw as i64), (2, s.pa_temp_mc as i64),
+                                               (3, s.supply_mv as i64), (4, s.current_ma as i64)];
+                let mut v = up.to_be_bytes().to_vec();
+                let present: Vec<_> = vals.iter().filter(|(i, _)| s.missing >> i & 1 == 0).collect();
+                v.push(present.len() as u8);
+                for (i, val) in present {
+                    let (name, kind, _, _) = crate::safety::SIM_CONV[*i];
+                    v.push(kind);
+                    v.push(0);
+                    v.extend_from_slice(&crate::safety::raw_of(name, *val).to_be_bytes());
+                    v.extend_from_slice(&up.to_be_bytes());
+                }
+                (st::OK, v, None)
+            }
             SET_CALIBRATION => match parse_cal(payload) {
                 // A1.12 item 1: a value that does not decode gets 48 and changes nothing. P-RX-2 is the one value
                 // whose encoding Table P-1 fixes (0060); the others have none yet, so any value of them decodes.

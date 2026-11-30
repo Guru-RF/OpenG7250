@@ -74,6 +74,25 @@ pub fn limit_of(c: u8) -> Option<u8> {
 /// Sensor names of `sensor.set` and their bit in `Sensors::missing`.
 pub const SENSORS: [&str; 5] = ["fwd_power_mw", "rev_power_mw", "pa_temp_mc", "supply_mv", "current_ma"];
 
+/// The model's simulated 12-bit conversion per sensor: engineering value = raw x scale + offset (placeholders for
+/// P-SEN-1 and P-SEN-6, not from the HIS). The endpoint lists them (`model.sensor_conv`), so a bench can turn an
+/// engineering value into the raw word and back. GET_SENSORS_RAW kinds (0098): 0 forward, 1 reverse, 2 PA
+/// temperature, 3 supply voltage, 5 PA current.
+pub const SIM_CONV: [(&str, u8, i64, i64); 5] = [("fwd_power_mw", 0, 50, 0), ("rev_power_mw", 1, 50, 0),
+    ("pa_temp_mc", 2, 50, -50_000), ("supply_mv", 3, 5, 0), ("current_ma", 5, 10, 0)];
+
+/// The raw word of an engineering value (the conversion of SIM_CONV inverted, clamped to 12 bits).
+pub fn raw_of(name: &str, eng: i64) -> u16 {
+    let (_, _, scale, off) = SIM_CONV.iter().find(|c| c.0 == name).expect("a sensor of SIM_CONV");
+    ((eng - off) / scale).clamp(0, 4095) as u16
+}
+
+/// The engineering value of a raw word (SIM_CONV).
+pub fn eng_of(name: &str, raw: u16) -> i64 {
+    let (_, _, scale, off) = SIM_CONV.iter().find(|c| c.0 == name).expect("a sensor of SIM_CONV");
+    raw as i64 * scale + off
+}
+
 #[derive(Debug, Clone)]
 pub struct Sensors {
     pub fwd_mw: u32,

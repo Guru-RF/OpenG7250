@@ -195,6 +195,8 @@ pub mod mgmt {
     pub const GET_CALIBRATION: u16 = 0x0060;
     pub const SET_CALIBRATION: u16 = 0x0061;
     pub const CLEAR_CALIBRATION: u16 = 0x0062;
+    /// 0098 (proposed): the raw sensor words, without authentication, with or without a P2 session
+    pub const GET_SENSORS_RAW: u16 = 0x0063;
 
     pub mod st {
         pub const OK: u16 = 0;

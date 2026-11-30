@@ -469,3 +469,28 @@ fn proposed_0089_a_sensor_missing_at_start_is_sensor_implausible_class_2() {
     let r = ticked(true, false, None);
     assert_eq!((r.read(reg::FAULT_CODE).unwrap(), r.read(reg::FAULT_CLASS).unwrap()), (code::SENSOR_IMPLAUSIBLE as u32, 2));
 }
+
+#[test]
+fn the_simulated_conversion_round_trips_within_a_step() {
+    use g7250_refmodel::safety::{eng_of, raw_of};
+    for (name, v) in [("pa_temp_mc", 25_000i64), ("pa_temp_mc", 65_432), ("supply_mv", 13_800), ("fwd_power_mw", 5_000)] {
+        let back = eng_of(name, raw_of(name, v));
+        assert!((back - v).abs() < 50, "{name} {v} -> {back}");
+    }
+    assert_eq!(raw_of("pa_temp_mc", 1_000_000), 4095, "clamped to 12 bits");
+}
+
+#[test]
+fn proposed_0102_tlm_pa_temp_valid_from_the_raw_word() {
+    for on in [true, false] {
+        let mut r = Radio::new(Config { calibrated: true, proposed_0102: on, ..Config::default() }, 0);
+        r.sensors.set("pa_temp_mc", Some(41_234.0)).unwrap();
+        let want = g7250_refmodel::safety::eng_of("pa_temp_mc", g7250_refmodel::safety::raw_of("pa_temp_mc", 41_234));
+        let (t, v) = (r.read(0x0300).unwrap() as i32 as i64, r.read(reg::SENSOR_VALID).unwrap());
+        if on {
+            assert_eq!((t, v >> 2 & 1), (want, 1), "0102: converted and valid");
+        } else {
+            assert_eq!((t, v), (0, 0), "without 0102: invalid");
+        }
+    }
+}
