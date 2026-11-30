@@ -471,9 +471,62 @@ mod tests {
     #[test]
     fn rates() {
         assert_eq!(rate_index(384), Some(0));
+        assert_eq!(rate_index(192), Some(1));
+        assert_eq!(rate_index(96), Some(2));
         assert_eq!(rate_index(48), Some(3));
         assert_eq!(rate_index(768), None);
-        assert_eq!((samples_per_drdy(0), samples_per_drdy(1), samples_per_drdy(3)), (8, 4, 1));
+        assert_eq!(rate_index(0), None);
+        assert_eq!((samples_per_drdy(0), samples_per_drdy(1), samples_per_drdy(2), samples_per_drdy(3)), (8, 4, 2, 1));
+        assert_eq!(samples_per_drdy(9), 1, "an index past 3 reads as 48 kS/s");
+    }
+
+    /// A board whose bus takes every frame, also one P-RX-2 has no rate for (as a faulty
+    /// caller might): the reader must still not start at a rate P-RX-2 does not know.
+    #[derive(Default)]
+    struct LaxBoard {
+        frames: std::vec::Vec<Setup>,
+        on: Option<usize>,
+        starts: usize,
+    }
+
+    impl RxBoard for LaxBoard {
+        fn write_frame(&mut self, w: Setup) -> bool {
+            self.frames.push(w);
+            true
+        }
+        fn reader_start(&mut self, per_drdy: usize) {
+            self.on = Some(per_drdy);
+            self.starts += 1;
+        }
+        fn reader_stop(&mut self) {
+            self.on = None;
+        }
+        fn reader_on(&self) -> bool {
+            self.on.is_some()
+        }
+    }
+
+    #[test]
+    fn no_reader_at_a_rate_p_rx_2_has_no_frame_for() {
+        let mut c = cal(0);
+        c.rates[2] = None; // no 96 kS/s frame
+        let ring: Ring<{ 16 * SAMPLE_BYTES }> = Ring::new();
+        let mut d = Ddc0::new();
+        let mut b = LaxBoard::default();
+        let w = Setup { ksps: 96, word: 7 };
+        // Pass 1 writes the frame; pass 2 streams, and finds the reader off: neither starts it.
+        for _ in 0..2 {
+            let lost = unsafe { d.pass(&mut b, &ring, &c, Some(w), true, |_| true) };
+            assert!(!lost);
+        }
+        assert_eq!(b.frames, std::vec![w]);
+        assert_eq!((b.on, b.starts), (None, 0));
+        // A rate it has: the reader starts at 4 samples per DRDY, once.
+        let w = Setup { ksps: 192, word: 7 };
+        for _ in 0..3 {
+            let _ = unsafe { d.pass(&mut b, &ring, &c, Some(w), true, |_| true) };
+        }
+        assert_eq!((b.on, b.starts), (Some(4), 1));
     }
 
     use g7250_safety::rx_frame::{RateFrame, RxCal, FLAG_IQ_SWAPPED, FLAG_SPECTRUM_INVERTED};
