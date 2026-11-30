@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The quiet and soft parts of a counted run (lane/mklist.py --part, lane/timing_tests.json, 2026-11-30), no
 emulator. Holds when:
-- the timing file: format g7250-timing-tests, each id once, each in group H, B or N with its check and its clock;
+- the timing file: format g7250-timing-tests, each id once, each in group H or B with its check and its clock (group N
+  is soft since bench d8c45cc: listed under moved_to_soft, none of them quiet);
 - apply_part: "quiet" keeps exactly the timing ids the list has, "soft" every other test; the two are disjoint and
   together the whole list; each names its part and its rgate mode (quiet host, quiet soft); a timing id the list
   lacks is returned, not an error; any other part name is refused;
@@ -41,9 +42,11 @@ def check(name, c, detail=""):
 
 T = json.load(open(mklist.TIMING))
 tids = [x["id"] for x in T["quiet"]]
-check("the timing file: format, each id once, group H, B or N with its check and clock",
+check("the timing file: format, each id once, group H or B with its check and clock",
       T.get("format") == "g7250-timing-tests" and len(tids) == len(set(tids)) and tids
-      and all(x.get("group") in ("H", "B", "N") and x.get("check") and x.get("clock") for x in T["quiet"]), tids)
+      and all(x.get("group") in ("H", "B") and x.get("check") and x.get("clock") for x in T["quiet"]), tids)
+moved = [x["id"] for x in T.get("moved_to_soft", [])]
+check("group N listed as moved to soft, none of it quiet", moved and not set(moved) & set(tids), (moved, tids))
 
 # a fake list: all timing ids but the last, and 20 other tests
 other = ["T-X-%02d" % i for i in range(20)]

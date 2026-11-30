@@ -54,9 +54,10 @@ without an emulator. A counted run uses no replacement and nothing from `.privat
 
 A counted run in two parts (2026-11-30, the operator's rule: rgate `--quiet host` only for the tests that measure
 time). `timing_tests.json` names the timing tests, each with its group, the check and the clock: H (a time judged on
-the host clock), B (judged in emulated time, but what the bench sends is paced by host-clock loops) and N (a negative
-check whose window runs on the host clock, which a loaded host can pass falsely). A check judged in emulated time
-keeps its verdict under load, so the other tests of the rule's categories stay in the soft part.
+the host clock) and B (judged in emulated time, but what the bench sends is paced by host-clock loops). A check
+judged in emulated time keeps its verdict under load, so the other tests of the rule's categories are soft. Group N (a
+negative check whose window ran on the host clock, which a loaded host can pass falsely) was quiet against bench
+56a7e9c and is soft since tb held those windows for radio time (f47e7bc, d8c45cc): the file lists it as moved_to_soft.
 `mklist.py ... --part quiet` keeps only these tests (one job under `--quiet host`, one lane, `full_gated.sh`);
 `--part soft` keeps every other test (one job under `--quiet soft`, `--lanes N` and `multi_lane.sh --full`). The
 lists and the manifest carry `run_part` (the part and its rgate mode), `run_info.py` records it per run, and
