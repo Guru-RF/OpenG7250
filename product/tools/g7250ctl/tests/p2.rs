@@ -53,6 +53,11 @@ fn rand_u16() -> u16 {
 }
 
 fn fake(arm: ArmAnswer) -> Fake {
+    fake_with(arm, 0x7FF)
+}
+
+/// A fake whose record field `status_fill` (0x00B9) reads `fill`.
+fn fake_with(arm: ArmAnswer, fill: u32) -> Fake {
     let (offset, socks) = bind_all();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let by_port: Vec<(u16, UdpSocket)> = PORTS.iter().copied().zip(socks).collect();
@@ -108,7 +113,7 @@ fn fake(arm: ArmAnswer) -> Fake {
                                 regs::TX_MODE_CLASS => out.push((a, v)),
                                 // Read-only: the value in force and READ_ONLY (B8.4).
                                 _ => {
-                                    out.push((a, 0x100 + a as u32));
+                                    out.push((a, if a == 0x00B9 { fill } else { 0x100 + a as u32 }));
                                     out.push((regs::WRITE_STATUS, (a as u32) << 16 | 2));
                                 }
                             }
@@ -522,4 +527,50 @@ fn set_tx_at_a_lower_range_edge_sends_a_word_inside_the_range() {
     let w = u32::from_be_bytes([hp[1].0[329], hp[1].0[330], hp[1].0[331], hp[1].0[332]]);
     assert!((w as u128) * 122_880_000 >= 7_000_000u128 << 32, "word {w} gives a frequency below 7.000 MHz");
     assert_eq!(w, packets::phase_word(7_000_000) + 1, "the nearest word plus one");
+}
+
+/// The sensor logger's CSV with status_fill 0 (nothing filled) and with every bit set.
+fn sen_row(fill: u32) -> String {
+    use g7250ctl::measure::sen;
+    let f = fake_with(ArmAnswer::Accept, fill);
+    let mut s = Session::new(client(), f.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send("p1".to_string()).unwrap();
+    drop(tx);
+    let mut out = Vec::new();
+    sen::log_points(&mut s, &rx, &[], Duration::from_millis(250), &mut out, &mut |_| {}).unwrap();
+    s.stop().unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+#[test]
+fn unfilled_status_words_leave_empty_csv_cells() {
+    // B4.8 status_fill 0: no word is filled, so no word is logged as a value; the overload count
+    // is empty too (Table B9-1 byte 5: 0 while not read).
+    let row = sen_row(0);
+    let f: Vec<&str> = row.trim().split(',').collect();
+    // unix_time, label, hp_packets, then 5 words x (mean, min, max), then the overloads.
+    assert!(f[2].parse::<u32>().unwrap() > 0, "status packets counted: {row}");
+    assert!(f[3..19].iter().all(|c| c.is_empty()), "every word and the overload count empty: {row}");
+    // Every bit set: the fake's forward word 777 and the other words (0) are values.
+    let row = sen_row(0x7FF);
+    let f: Vec<&str> = row.trim().split(',').collect();
+    assert_eq!(&f[3..6], &["777.00", "777", "777"], "{row}");
+    assert_eq!(&f[6..9], &["0.00", "0", "0"], "reverse is filled and 0: {row}");
+    assert_eq!(f[18], "0", "overloads counted: {row}");
+}
+
+#[test]
+fn p2_session_shows_unfilled_words_as_not_filled() {
+    for (fill, want, not) in [(0u32, "forward not filled", "forward 777"), (0x7FF, "forward 777", "not filled")] {
+        let f = fake_with(ArmAnswer::Accept, fill);
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl"))
+            .args(["p2", "session", "127.0.0.1", "--port-offset", &f.radio.offset.to_string(), "--seconds", "0.5"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(0), "{text}");
+        assert!(text.contains(want) && !text.contains(not), "status_fill {fill:#x}: {text}");
+    }
 }

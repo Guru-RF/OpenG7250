@@ -40,6 +40,14 @@ impl Stats {
 /// The raw words of the High Priority status, by name, in CSV column order.
 pub const WORDS: [&str; 5] = ["forward", "reverse", "exciter", "supply", "adc0_max"];
 
+/// The record field `status_fill` (B4.8, 0x00B9).
+pub const STATUS_FILL: u16 = 0x00B9;
+/// Its bit per entry of `WORDS`: bytes 14-15 bit 5, 22-23 bit 6, 6-7 bit 4, 49-50 bit 10,
+/// 39-40 bit 9.
+pub const WORD_FILL_BIT: [u32; 5] = [5, 6, 4, 10, 9];
+/// Its bit for byte 5 (ADC0 overload, 0 while not read: Table B9-1).
+pub const OVERLOAD_FILL_BIT: u32 = 3;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Capture {
     /// Per entry of `WORDS`.
@@ -48,6 +56,30 @@ pub struct Capture {
     pub overloads: u32,
     /// The telemetry registers and `SENSOR_VALID` as read at the end of the window.
     pub registers: BTreeMap<u16, u32>,
+    /// `status_fill` of the record; `None` when it could not be read (then every word counts as
+    /// filled, as before the field existed).
+    pub fill: Option<u32>,
+}
+
+impl Capture {
+    /// Whether word `i` of `WORDS` carries data (B4.8 `status_fill`); an unfilled one is shown as
+    /// such, not as a value.
+    pub fn word_filled(&self, i: usize) -> bool {
+        self.fill.is_none_or(|f| f >> WORD_FILL_BIT[i] & 1 == 1)
+    }
+
+    pub fn overload_filled(&self) -> bool {
+        self.fill.is_none_or(|f| f >> OVERLOAD_FILL_BIT & 1 == 1)
+    }
+}
+
+/// `status_fill`, from the record values the session holds, else read once (a record register is
+/// read-only, so writing it reads it, B8.4a); the answer is kept in the session's registers.
+pub fn status_fill(s: &mut Session) -> io::Result<Option<u32>> {
+    if let Some(v) = s.registers.get(&STATUS_FILL) {
+        return Ok(Some(*v));
+    }
+    Ok(s.read_ro(&[STATUS_FILL], Duration::from_millis(600))?.get(&STATUS_FILL).copied())
 }
 
 /// Collect the High Priority status packets for `window`, then read the telemetry registers.
@@ -63,6 +95,7 @@ pub fn capture(s: &mut Session, window: Duration) -> io::Result<Capture> {
         }
     })?;
     c.registers = s.read_ro(&regs::TELEMETRY, Duration::from_millis(600))?;
+    c.fill = status_fill(s)?;
     Ok(c)
 }
 
@@ -78,5 +111,14 @@ mod tests {
             s.add(v);
         }
         assert_eq!((s.n, s.min, s.max, s.mean()), (3, 10, 30, Some(20.0)));
+    }
+
+    #[test]
+    fn fill_bits() {
+        let mut c = Capture { fill: Some(1 << 5 | 1 << 10), ..Default::default() };
+        assert!(c.word_filled(0) && c.word_filled(3), "forward and supply");
+        assert!(!c.word_filled(1) && !c.word_filled(2) && !c.word_filled(4) && !c.overload_filled());
+        c.fill = None;
+        assert!((0..5).all(|i| c.word_filled(i)) && c.overload_filled(), "unknown: as before");
     }
 }

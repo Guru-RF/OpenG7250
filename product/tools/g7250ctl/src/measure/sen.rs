@@ -74,12 +74,14 @@ pub fn csv_row(unix_time: f64, p: &Point, c: &Capture) -> String {
     let mut r = vec![format!("{unix_time:.3}"), csv_field(&p.label)];
     r.extend(p.values.iter().cloned());
     r.push(c.words[0].n.to_string());
-    for w in &c.words {
-        r.push(w.mean().map(|m| format!("{m:.2}")).unwrap_or_default());
-        r.push(if w.n > 0 { w.min.to_string() } else { String::new() });
-        r.push(if w.n > 0 { w.max.to_string() } else { String::new() });
+    // A field the firmware does not fill (B4.8 status_fill) gives empty cells, not a 0.
+    for (i, w) in c.words.iter().enumerate() {
+        let filled = c.word_filled(i) && w.n > 0;
+        r.push(if filled { w.mean().map(|m| format!("{m:.2}")).unwrap_or_default() } else { String::new() });
+        r.push(if filled { w.min.to_string() } else { String::new() });
+        r.push(if filled { w.max.to_string() } else { String::new() });
     }
-    r.push(c.overloads.to_string());
+    r.push(if c.overload_filled() { c.overloads.to_string() } else { String::new() });
     // Signed for the analogue registers (B8.6); SENSOR_VALID as its bits.
     r.extend(regs::TELEMETRY.iter().map(|a| match c.registers.get(a) {
         None => String::new(),
@@ -117,7 +119,7 @@ pub fn log_points(s: &mut Session, lines: &Receiver<String>, refs: &[String], wi
         writeln!(out, "{}", csv_row(t, &p, &c))?;
         out.flush()?;
         n += 1;
-        let m = |i: usize| c.words[i].mean().map(|v| format!("{v:.1}")).unwrap_or("-".into());
+        let m = |i: usize| if c.word_filled(i) { c.words[i].mean().map(|v| format!("{v:.1}")).unwrap_or("-".into()) } else { "not filled".into() };
         say(&format!(
             "{}: {} status packets; forward {} reverse {} supply {}; SENSOR_VALID {}\n",
             p.label,

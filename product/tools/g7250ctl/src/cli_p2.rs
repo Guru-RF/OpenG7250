@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand};
 use g7250ctl::p2::packets::HpStatus;
+use g7250ctl::measure::capture;
 use g7250ctl::p2::regs;
 use g7250ctl::p2::session::{self, Incoming, Radio, Session, Setup};
 use g7250ctl::render::Json;
@@ -155,6 +156,8 @@ struct Report {
     samples: u64,
     ddc_gaps: u32,
     other: u32,
+    /// `status_fill` of the record (B4.8); `None` if it could not be read.
+    fill: Option<u32>,
 }
 
 impl Report {
@@ -168,7 +171,9 @@ impl Report {
                 .raw("ddc_sequence_gaps", self.ddc_gaps)
                 .raw("other_packets", self.other);
             if let Some(h) = self.hp_last {
-                o = o.raw("hp_forward_power", h.forward_power).raw("hp_reverse_power", h.reverse_power).raw("hp_supply", h.supply);
+                // A field the firmware does not fill (B4.8 status_fill) is null, not 0.
+                let w = |v: u16, i: usize| if self.filled(i) { v.to_string() } else { "null".into() };
+                o = o.raw("hp_forward_power", w(h.forward_power, 0)).raw("hp_reverse_power", w(h.reverse_power, 1)).raw("hp_supply", w(h.supply, 3));
             }
             println!("{}", o.raw("registers", registers_json(regs_seen)).end());
             return;
@@ -176,13 +181,35 @@ impl Report {
         println!("register packets   {}", self.registers);
         println!("HP status packets  {}", self.hp);
         if let Some(h) = self.hp_last {
-            println!("  last raw words   forward {} reverse {} exciter {} supply {} ADC0 max {}{}", h.forward_power, h.reverse_power, h.exciter_power, h.supply, h.adc0_max, if h.adc0_overload { " OVERLOAD" } else { "" });
+            let w = |v: u16, i: usize| if self.filled(i) { v.to_string() } else { "not filled".into() };
+            let overload = if self.fill.is_some_and(|f| f >> capture::OVERLOAD_FILL_BIT & 1 == 0) {
+                ", overload not read"
+            } else if h.adc0_overload {
+                " OVERLOAD"
+            } else {
+                ""
+            };
+            println!(
+                "  last raw words   forward {} reverse {} exciter {} supply {} ADC0 max {}{overload}",
+                w(h.forward_power, 0),
+                w(h.reverse_power, 1),
+                w(h.exciter_power, 2),
+                w(h.supply, 3),
+                w(h.adc0_max, 4)
+            );
         }
         println!("DDC0 packets       {} ({} samples, {} sequence gaps)", self.ddc, self.samples, self.ddc_gaps);
         if self.other > 0 {
             println!("other packets      {}", self.other);
         }
         print_registers(false, regs_seen);
+    }
+}
+
+impl Report {
+    /// Whether word `i` of `capture::WORDS` is filled (unknown: as before, filled).
+    fn filled(&self, i: usize) -> bool {
+        self.fill.is_none_or(|f| f >> capture::WORD_FILL_BIT[i] & 1 == 1)
     }
 }
 
@@ -215,6 +242,7 @@ fn session_run(s: &mut Session, seconds: f64, rate: Option<u16>, freq: u64, trac
         }
         Incoming::Other { .. } => rep.other += 1,
     })?;
+    rep.fill = capture::status_fill(s)?;
     Ok(rep)
 }
 

@@ -339,6 +339,10 @@ its own confirmation.
   - The columns `raw_pa_temp0..3` and `raw_pa_current` stay empty. B9.5 puts those raw words on
     the management channel, but no command reads them yet (question to spec, 2026-11-30).
   - The keyboard is read on its own thread, so the session keeps its keepalive while you type.
+  - A High Priority status field the firmware does not fill (record `status_fill`, B4.8) is
+    logged as empty cells, not as 0. That includes the overload count while byte 5 is not read
+    (Table B9-1). `p2 session` shows such a field as "not filled", and `measure pwr` leaves its
+    cells empty too.
 - `measure rx <host> --secret-file F --params FILE --f0 HZ [--delta HZ] --backup FILE
   [--result FILE] [--compare FILE] [--keep]` is the T-B6-28 confirmation of a candidate P-RX-2
   (Annex P "P-RX-2 route", 0060). It never arms or keys. The candidate values come from the

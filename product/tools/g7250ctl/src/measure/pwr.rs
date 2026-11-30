@@ -66,12 +66,14 @@ pub fn csv_header() -> String {
 
 pub fn csv_row(unix_time: f64, step: &Step, keyed: Option<Duration>, c: &Capture) -> String {
     let mut r = vec![format!("{unix_time:.3}"), step.duc_hz.to_string(), step.drive.to_string(), keyed.map(|d| d.as_millis().to_string()).unwrap_or("0".into()), c.words[0].n.to_string()];
-    for w in &c.words {
-        r.push(w.mean().map(|m| format!("{m:.2}")).unwrap_or_default());
-        r.push(if w.n > 0 { w.min.to_string() } else { String::new() });
-        r.push(if w.n > 0 { w.max.to_string() } else { String::new() });
+    // A field the firmware does not fill (B4.8 status_fill) gives empty cells, not a 0.
+    for (i, w) in c.words.iter().enumerate() {
+        let filled = c.word_filled(i) && w.n > 0;
+        r.push(if filled { w.mean().map(|m| format!("{m:.2}")).unwrap_or_default() } else { String::new() });
+        r.push(if filled { w.min.to_string() } else { String::new() });
+        r.push(if filled { w.max.to_string() } else { String::new() });
     }
-    r.push(c.overloads.to_string());
+    r.push(if c.overload_filled() { c.overloads.to_string() } else { String::new() });
     r.extend(regs::TELEMETRY.iter().chain(&STATE).map(|a| match c.registers.get(a) {
         None => String::new(),
         Some(v) if regs::TELEMETRY[..7].contains(a) => (*v as i32).to_string(),
