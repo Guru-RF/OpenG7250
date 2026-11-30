@@ -45,12 +45,18 @@ SPEC_PORTS = list(range(1024, 1036)) + [7250, 7251]
 # (format v1.10, radio.former), host ranges from B + 8000. The base B is chosen per boot from bases whose whole span (B + 1024 .. B + 8299)
 # stays clear of the ports the format doc uses as examples (41024-47451,
 # 52000-52299), and only if every port in that span can be bound.
-PORT_BASES = (10000, 17500, 25000, 32500)
+PORT_BASES = (10000, 17500, 25000, 32500, 12500, 15000, 20250, 28250)
 # Four bases since 2026-11-29 (up to 4 lanes per host): their spans B + 1024 .. B + 8299 are 11024-18299, 18524-25799,
 # 26024-33299 and 33524-40799; they don't overlap, stay above 11000 (the fixed host ports and the bench's own lie
 # below), below 41024 (the format doc's example ports) and below macOS's ephemeral range (49152-65535, where the
 # agent and CH394 links bind port 0). A lane pins its base with G7250_LANE_PORT_BASE (lane/lib.sh exports it from
 # local.config lane_port_base): only these values, and a held one fails by name, never moving to another lane's.
+# Eight since 2026-11-30 (up to 8 lanes per host, calibration C6 and C8 on m5cmini): a base binds only its used
+# ports (base_ports below: three blocks of about 300 ports in its span), not the whole span, so the four added bases
+# sit between the blocks of the first four. Every base's used ports are disjoint from every other base's, inside
+# 11024-40799, and clear of the reference model's default ports (base 20000: 21024-21035, 27250, 27251, 27290,
+# 29000-29199); tests/baseline/port_base_check.py checks this. The first four keep their order, so a runner without
+# a lane base still takes 10000 first.
 LANE_PORT_ENV = "G7250_LANE_PORT_BASE"
 
 
@@ -67,6 +73,18 @@ def lane_bases():
         raise RuntimeError("%s=%s: not one of the lane port bases %s" % (LANE_PORT_ENV, v, ", ".join(str(x) for x in PORT_BASES)))
     return (b,), True
 CONNECT_OFF, LIMITED_OFF, DIRECTED_OFF, FORMER_OFF, HOST_OFF = 0, 100, 200, 300, 8000
+HOST_PORTS = 300    # three hosts of 100 ports each from B + HOST_OFF
+
+
+def base_ports(b):
+    """Every local port a Bridge on base b binds or hands out (what _claim binds and the host ranges)."""
+    ps = set()
+    for p in SPEC_PORTS:
+        ps.update((b + CONNECT_OFF + p, b + FORMER_OFF + p))
+        if p in (1024, 7251):
+            ps.update((b + LIMITED_OFF + p, b + DIRECTED_OFF + p))
+    ps.update(range(b + HOST_OFF, b + HOST_OFF + HOST_PORTS))
+    return ps
 # The fixed source ports the spec tests need (T-B3-33: 1024, T-B8-19: 7250).
 # Format v1.4: hosts[0].fixed_ports lists them; the bench binds one only when a
 # test asks for that exact port, so they are not in hosts[0].ports. Each is
@@ -216,7 +234,7 @@ class Bridge:
                     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                     got.append((s, kind, p))
                     s.bind(("127.0.0.1", b + off + p))
-            for port in range(b + HOST_OFF, b + HOST_OFF + 300):
+            for port in range(b + HOST_OFF, b + HOST_OFF + HOST_PORTS):
                 t = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 try:
                     t.bind(("127.0.0.1", port))

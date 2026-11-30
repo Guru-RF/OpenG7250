@@ -82,12 +82,17 @@ runner over a local TCP link (`harness/g7250emu/benchnet.py`, `Bridge`):
   whole span (B + 1024 … B + 8299) can be bound. The four spans are 11024–18299,
   18524–25799, 26024–33299 and 33524–40799: disjoint, above 11000, clear of the ports the
   format doc uses as examples (41024–47451, 52000–52299) and below macOS's ephemeral
-  ports (49152–65535). The bridge binds its UDP sockets without SO_REUSEADDR, so a port
+  ports (49152–65535). Since 2026-11-30 (up to 8 lanes per host) four more bases follow:
+  12500, 15000, 20250, 28250. A base binds only its used ports (three blocks of about 300
+  in its span: B + 1024 … B + 1335, B + 7250 … B + 7551, B + 8000 … B + 8299), so the four
+  added bases sit between the first four's blocks; every base's used ports are disjoint from
+  every other's and clear of the reference model's default ports
+  (`tests/baseline/port_base_check.py`). The bridge binds its UDP sockets without SO_REUSEADDR, so a port
   another process holds fails the check. If no base is free, the test is `error`
   "runner: no free local port base ...", before anything boots. B is recorded in
   `endpoint.json` as `runner.port_base`.
 - A lane pins its base with `G7250_LANE_PORT_BASE` (lane/lib.sh exports it from the
-  local.config key `lane_port_base`): only the four values above, anything else is
+  local.config key `lane_port_base`): only the eight values above, anything else is
   `error` "runner: G7250_LANE_PORT_BASE=...: not one of the lane port bases ...". A pinned
   base that another process holds is `error` "runner: the lane's port base B is in use
   ...", never a move to another lane's base. Each test's Boot is closed before the next

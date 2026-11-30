@@ -7,7 +7,8 @@ R="${G7250_LANE_LOGS:-$(python3 lane/cfg.py lane_logs .private/reg-timer)}"
 IMAGES="${G7250_LANE_IMAGES:-$(python3 lane/cfg.py lane_images .private/product-images)}"
 mkdir -p "$R"
 # the lane's gate (local.config lane_gate, default 8; the env G7250_LANE_GATE wins) and its port base (lane_port_base:
-# 10000, 17500, 25000 or 32500; G7250_LANE_PORT_BASE wins; unset: the runner's search over the four)
+# 10000, 17500, 25000, 32500, 12500, 15000, 20250 or 28250; G7250_LANE_PORT_BASE wins; unset: the runner's search
+# over all of them)
 export G7250_LANE_GATE="${G7250_LANE_GATE:-$(python3 lane/cfg.py lane_gate 8)}"
 LPB="${G7250_LANE_PORT_BASE:-$(python3 lane/cfg.py lane_port_base)}"
 [ -n "$LPB" ] && export G7250_LANE_PORT_BASE="$LPB"

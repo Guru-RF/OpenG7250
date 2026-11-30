@@ -11,7 +11,7 @@ lane's gate for 60 s: the local.config key `lane_gate`, default 8 (`G7250_LANE_G
 lane count comes from the calibration runs). Load is sampled every 5 s; a run or part with a 1-min sample over 30 is
 spoiled, does not count, and is repeated alone (at most 3 tries). Every start line in the load logs ends with the
 lane's gate and port base ("| gate 8 port_base search"), so a run shows what it ran with. A lane's port base:
-`lane_port_base` (`G7250_LANE_PORT_BASE`), one of 10000, 17500, 25000, 32500 per lane on a host.
+`lane_port_base` (`G7250_LANE_PORT_BASE`), one of 10000, 17500, 25000, 32500, 12500, 15000, 20250, 28250 per lane on a host (lanes 1 to 4 the first four, as before; 5 to 8 the others, since 2026-11-30).
 
 | Script | Use |
 |---|---|

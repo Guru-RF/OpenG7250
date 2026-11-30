@@ -14,8 +14,8 @@ lane_gate =
 #   the lane's start gate: a run or part starts only when the 1-min and the 5-min load have both been below it for
 #   60 s [G7250_LANE_GATE]; default 8. Its value per host and lane count comes from the calibration runs.
 lane_port_base =
-#   the lane's port base [G7250_LANE_PORT_BASE]: 10000, 17500, 25000 or 32500, one per lane on a host; unset: the
-#   runner takes the first free of the four. A held base fails by name. The one lane per host that runs the
+#   the lane's port base [G7250_LANE_PORT_BASE]: 10000, 17500, 25000 or 32500 for lanes 1 to 4, 12500, 15000,
+#   20250 or 28250 for lanes 5 to 8, one per lane on a host; unset: the runner takes the first free of the eight. A held base fails by name. The one lane per host that runs the
 #   fixed-port tests (T-B3-33, T-B8-19) is the only one without G7250_NO_FIXED_PORTS=1.
 #
 # Needed only for A-to-E (lane/regr_gated.sh part "acc", tests/baseline/acceptance_ae.sh) and the stock-image runs
