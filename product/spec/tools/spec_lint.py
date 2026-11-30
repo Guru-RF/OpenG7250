@@ -4,7 +4,7 @@
 Checks over spec/*.md:
   L1  no "pending 0xxx" left
   L2  every "TBD" carries a HIS id (HIS-nn) or "G6" on the same line
-  L3  every referenced decision number (0001..0099 in decision context) exists in decisions/
+  L3  every referenced decision number (0001..0999 in decision context) exists in decisions/
   L4  every referenced HIS-nn exists in open-questions-his.md
   L5  every paragraph or table row with MUST/SHOULD/MAY (upper case, RFC 2119) cites a source:
       [KEY], a decision number, or a section reference "Bn"/"An"/"Cn"
@@ -30,8 +30,8 @@ HIS_IDS = set(re.findall(r"### (HIS-\d\d)", (ROOT / "open-questions-his.md").rea
 REGMAP = ROOT / "spec" / "register-map.yaml"
 
 RE_NORM = re.compile(r"\b(MUST|SHOULD|MAY|REQUIRED|SHALL)\b")
-RE_CITE = re.compile(r"§ ?\d|\[[A-Z][A-Za-z0-9.\-]+\]|\b00[0-9]{2}\b|\b[ABC]\d{1,2}(\.\d+)?\b|\bHIS-\d\d\b|RFC ?\d{3,4}")
-RE_DEC = re.compile(r"(?<![\d.x])(00[0-9]{2})(?![\d.x])")
+RE_CITE = re.compile(r"§ ?\d|\[[A-Z][A-Za-z0-9.\-]+\]|\b0[0-9]{3}\b|\b[ABC]\d{1,2}(\.\d+)?\b|\bHIS-\d\d\b|RFC ?\d{3,4}")
+RE_DEC = re.compile(r"(?<![\dA-Za-z.])(0[0-9]{3})(?![\d.x])")
 RE_HIS = re.compile(r"\bHIS-(\d\d)\b")
 RE_TEST = re.compile(r"\b(T-[A-Z0-9]+(?:-[A-Z0-9]+)*-\d{2,3})\b")
 RE_REG = re.compile(r"`([A-Z][A-Z0-9]*_[A-Z0-9_]+)`")
@@ -69,7 +69,7 @@ def main():
         text = path.read_text()
         rel = path.relative_to(ROOT)
         for i, line in enumerate(text.splitlines(), 1):
-            if re.search(r"pending 00\d\d", line, re.I):
+            if re.search(r"pending 0\d{3}", line, re.I):
                 findings.append(f"L1 {rel}:{i}: 'pending' left: {line.strip()[:90]}")
             if "TBD" in line and not re.search(r"HIS-\d\d|\bG6\b", line):
                 findings.append(f"L2 {rel}:{i}: TBD without HIS id: {line.strip()[:90]}")

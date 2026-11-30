@@ -2,7 +2,7 @@
 
 - Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
 - Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0082, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25),
+  (`product-handover.md`); after 1.0 also 0067–0083, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27),
   listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
   radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
   gate G6 (0011).
@@ -1065,7 +1065,12 @@ change under A1.11a (0035).
   power-on), the source is 0.0.0.0 as [RFC2131] section 4.1 says.
 - **Conflict on a DHCP or static address** (0049). A conflict on a leased address: the G7250
   sends DHCPDECLINE ([RFC2131] section 3.1 item 5), uses a link-local address and starts DHCP
-  again. A conflict on a static address: fall back to the previous configuration and log it
+  again. The first DHCPDISCOVER after the DHCPDECLINE MUST be sent no earlier than 10 s after
+  it ([RFC2131] section 3.1 item 5: "SHOULD wait a minimum of ten seconds") and no later than
+  12 s after it; if the probe of the link-local address (at most 10 s, or later under the rate
+  limit after 10 conflicts) ends after that, the DISCOVER is sent within 2 s of the end of the
+  probe. The retries then follow the back-off above (from 4 s, doubling up to 64 s) (0083).
+  A conflict on a static address: fall back to the previous configuration and log it
   (A1.6 C-4); if there is none, or it conflicts too, use a link-local address. Each is an
   address change of A1.11a.
 - **Bound on a borrow** (0041). One borrow MUST last at most 2 s, so that a host's
@@ -2649,7 +2654,7 @@ Table B4-1 — Capability record, version 1.1 (0003 §3; 0020 §26)
 | 0x57 | `cal_info` | bit 0 power constants per band (set *i* applies to `tx_band[i]`; else set 0 applies to all bands); bits 1–4 forward power, reverse power, exciter power, supply volts filled; [15:8] number of power constant sets (1, or `tx_band_count`); [31:16] ADC full-scale divisor *N* | 0006; per unit and per band HIS-11; *N* = 4095 in [P2] Appendix A; until the calibration set holds P-SEN-1, bits 0–4 = 0 (no constants) while the raw status words are still filled (B9.3), and the engineering-unit registers stay invalid in `SENSOR_VALID` (0039) |
 | 0x58 | `cal_supply_c` | supply constant *c* in units of 10⁻⁶, for `V = x / N × c` | this unit's calibration (0006; HIS-11) |
 | 0x59–0xB8 | `cal_power[0..15]` | 6 registers per set, units of 10⁻⁶: forward *c1*, *c2*; reverse *c1*, *c2*; exciter *c1*, *c2*, for `W = (x / N × c1)² / c2` | this unit's calibration (0006; HIS-11); unused sets 0 |
-| 0xB9 | `status_fill` | High Priority status fields filled: bit 0 byte 4 [0]; bit 1 byte 4 [1]–[2]; bit 2 byte 4 [4]; bit 3 byte 5; bit 4 bytes 6–7; bit 5 bytes 14–15; bit 6 bytes 22–23; bit 7 byte 30; bit 8 bytes 31–36; bit 9 bytes 39–40; bit 10 bytes 49–50 | per Table B9-1 (0006; 0020 §26); HIS-11, HIS-17 |
+| 0xB9 | `status_fill` | High Priority status fields filled: bit 0 byte 4 [0]; bit 1 byte 4 [1]–[2]; bit 2 byte 4 [4]; bit 3 byte 5; bit 4 bytes 6–7; bit 5 bytes 14–15; bit 6 bytes 22–23; bit 7 byte 30; bit 8 bytes 31–36; bit 9 bytes 39–40; bit 10 bytes 49–50. A bit is 1 when this firmware fills the field with data as Table B9-1 describes it (a raw ADC word, a buffer depth, a flag), whether or not the record holds constants to convert it; whether it does is `cal_info` bits 1–4 | per Table B9-1 (0006; 0020 §26); HIS-11, HIS-17 |
 | 0xBA | `clock_ref` | bit 0 reference PLL present; 0 means "no reference PLL" and status byte 4 [4] is always 0 | HIS-05 (0020 §26) |
 | 0xBB | `coupler` | [3:0] coupler position: 0 not reported, 1 between PA and ATU, 2 antenna side of the ATU | HIS-08, HIS-11 (0006; 0020 §26) |
 | 0xBC | `tlm_rates` | [31:16] snapshot period, ms; [15:8] fast period during TX, ms; [7:0] minimum spacing of event pushes, ms | 1000, 10, 1 (B9.4; 0006; 0020 §26) |
@@ -3006,7 +3011,10 @@ B6.10 **Wideband data (milestone M2).** (0004 point 4; option 5C; Resolved.)
 B6.11 **Microphone data.** Not offered in this version: the main unit carries no audio and its
 codec stays in reset (0031; [HIS] HIS 50, HIS 85). The G7250 MUST NOT send a microphone stream,
 nor a silent one for timing (0004 point 3; option 4C rejected). Record `streams` bit 3 = 0
-(B4.8). A later version that offers it would follow the [P2] Microphone Data packet: 48 ksps,
+(B4.8). [P2] gives the host no enable for the microphone stream (the General packet has none,
+Table B7-1), so the microphone byte of `STREAM_STATUS` never carries reason 1 or a
+General-packet refusal (13, 6, 11, 12, 5): it reads 10, 9 or 8 where one applies, and
+otherwise 2 (Table B8-3 order). A later version that offers it would follow the [P2] Microphone Data packet: 48 ksps,
 16-bit, 64 samples per packet, 132 bytes, out from port 1026 (0004 point 3).
 
 B6.12 **DDC audio.** Not offered (0017; B2.3).
@@ -3195,7 +3203,7 @@ echoed with the value in force, B8.4)
 | `TX_ARM_TOKEN` | 0x0200 | RO | 32-bit token; never 0, 0xFFFFFFFF or `ARM_MAGIC`; differs from the previous token, also from the last one before a reset (boot counter, B10.2 item 5) | at session start and on every change | 0007 Decision 1; 0020 §7; 0022 §73 item 4 |
 | `TX_ARM` | 0x0201 | W, owner | `token XOR ARM_MAGIC` arms; 0 disarms; any other value rejected (`BAD_TOKEN` in `TX_ARM_STATE`) | answer is `TX_ARM_STATE` | 0007 Decision 1; 0020 §7 |
 | `TX_ARM_STATE` | 0x0202 | RO | [3:0] state 0 disarmed, 1 armed, 2 inhibited (armed, but a limit inhibit is active so TX requests do not key; entered from 1 when an inhibit starts, back to 1 when it lifts, no new generation); [15:8] last reject reason of the owner; [23:16] last drop reason, 5 `RESET` after any reset until the next drop (Table A3-1 event 5); [31:24] arm generation (+1 per arm, wraps) (Table B8-3) | on every change | 0007 Decision 1; 0006; 0020 §8; 0022 §13, §61 |
-| `TX_STATE` | 0x0203 | RO | bit 0 keyed (PA actually keyed); bit 1 `WARN` active; bit 2 `REDUCE` active; bit 3 last TX request outside the TX ranges; bit 4 PA disabled by the host (General byte 58 bit [0]); bit 5 inhibit active; [11:8] TX source 0 none, 1 PTT, 2 CWX, 3 KEY, 4 ATU; [23:16] last unkey reason 0 none, 1 TX request released, 2 keyed timeout, 3 TX IQ underrun, 4 limit, 5 arm dropped, 6 retune needs RF-path change, ATU memory recall included (A3.9), 7 PA disabled by the host while keyed (B10.10), 8 keying client lost (TCI only, part C C8.2; never set by the radio over P2), 9 CW key-down longer than 1 s (B10.5a; TCI `KEYER`), 10 TX mode class changed while keyed (A3.9c), 11 ATU tune cycle ended by itself, tuned or failed (A3.9b item 6; 0047); [31:24] limit id when reason 4 | on every change (event) | 0007 Decisions 1, 2, 4; 0006; 0020 §8, §22; 0022 §1, §14, §25, §26, §28, §32 |
+| `TX_STATE` | 0x0203 | RO | bit 0 keyed (PA actually keyed, as opposed to armed: the continuous transmission of A3.4d, from the key to the unkey that ends it, the CW hang delay included, so it does not follow RF from element to element; the narrower "RF commanded" of the check "RF while not keyed" is not shown); bit 1 `WARN` active; bit 2 `REDUCE` active; bit 3 last TX request outside the TX ranges; bit 4 PA disabled by the host (General byte 58 bit [0]); bit 5 inhibit active; [11:8] TX source 0 none, 1 PTT, 2 CWX, 3 KEY, 4 ATU; [23:16] last unkey reason 0 none, 1 TX request released, 2 keyed timeout, 3 TX IQ underrun, 4 limit, 5 arm dropped, 6 retune needs RF-path change, ATU memory recall included (A3.9), 7 PA disabled by the host while keyed (B10.10), 8 keying client lost (TCI only, part C C8.2; never set by the radio over P2), 9 CW key-down longer than 1 s (B10.5a; TCI `KEYER`), 10 TX mode class changed while keyed (A3.9c), 11 ATU tune cycle ended by itself, tuned or failed (A3.9b item 6; 0047); [31:24] limit id when reason 4 | on every change (event) | 0007 Decisions 1, 2, 4; 0006; 0020 §8, §22; 0022 §1, §14, §25, §26, §28, §32 |
 | `TX_MODE_CLASS` | 0x0204 | W, owner | 0 none declared (not writable); 1 SSB (including data modes sent as SSB), 2 CW, 3 AM, 4 FM; other values `BAD_VALUE`; power class 100 W PEP for 1, 2, 4 and 25 W carrier for 3 [G7250-MAN] (A3.4c); back to 0 at session end and at a takeover; a change to another value while keyed unkeys first (`TX_STATE` unkey reason 10, arm kept), then applies; the value in force is a no-op (A3.9c) | answer | 0007 Decision 4 rule 3; 0020 §9; 0022 §3, §17, §26 |
 | `KEYED_TIMEOUT` | 0x0205 | W, owner | ms; default 500; 100–500 accepted, other values `BAD_VALUE`; back to 500 at session end | answer | 0007 Decision 2; Resolved 2; 0020 §17 |
 | `WATCHDOG_STATE` | 0x0206 | RO | bit 0 General byte 38 bit [0] as last written, 0 while bit 2 is set; bit 1 effective state (1 while bit 2 is set); bit 2 no General packet yet (counts as enabled) (0039) | on change | 0007 Decision 2.3; 0020 §8 |
@@ -3206,7 +3214,7 @@ echoed with the value in force, B8.4)
 | `TRIP_COUNT` | 0x0214 | RO | limit trips with action `UNKEY` or stronger since power-on; saturates at 0xFFFFFFFF; not cleared over P2; survives `RESTART` and resets without power loss (A3.5) | event | 0007 Decision 5; 0020 §8; 0022 §27 |
 | `FAULT_CLEAR` | 0x0215 | W, owner | write the current `FAULT_CODE`; clears all flags if every flagged code is class 1 (not escalated), its condition is gone and 10 s have passed since the latest fault entry (A3.5), else `NOT_CLEARABLE`; other values `BAD_VALUE` | answer | 0007 Decision 5; 0022 §5, §27 |
 | `LIMIT_STATUS` | 0x0220 | RO | bit *n*: limit *n* limiting (`WARN` or `REDUCE`); bit 16 + *n*: limit *n* tripped (`UNKEY` or stronger) since the last TX request; limit ids in Table B8-3 | event | 0006; 0007; 0020 §8 |
-| `LIMIT_INHIBIT` | 0x0221 | RO | bit *n* (1–15): limit id *n* holds an inhibit (Table A3-2: `LIMIT_PA_TEMP` above T3; `LIMIT_SUPPLY_VOLTAGE` after an over-voltage or under-voltage `UNKEY`, until the supply has been inside the range for 2 s); bit 0 and bits 16–31 are 0; `TX_STATE` bit 5 is the OR of all bits | event | 0007 Decision 4; 0022 §32, §42 |
+| `LIMIT_INHIBIT` | 0x0221 | RO | bit *n* (1–15): limit id *n* holds an inhibit (Table A3-2: `LIMIT_PA_TEMP` at or above T3; `LIMIT_SUPPLY_VOLTAGE` after an over-voltage or under-voltage `UNKEY`, until the supply has been inside the range for 2 s); bit 0 and bits 16–31 are 0; `TX_STATE` bit 5 is the OR of all bits | event | 0007 Decision 4; 0022 §32, §42 |
 | `LIMIT_TX_TIME` | 0x0230 | W, owner | maximum continuous TX time, ms; built-in 300 000; 0 = back to the persistent value, not "no TX time" (B8.6) | answer | 0007 Resolved 3; 0020 §10; 0022 §73 item 5 |
 | `LIMIT_FWD_POWER` | 0x0231 | W, owner | upper bound *L* on forward power, PEP, mW, all bands and classes; enforced through Table A3-3 like every other tier: on the measured PEP, or without a PEP detector on the PEP estimate from the digital crest factor of the DUC samples for every class, with the class-based mean bounds (SSB *L* × `P_ssb_mean` / 100 W, AM min(*L* / 4, 25 W), CW and FM *L*) in addition (A3.4c); also bounds the tune power (A3.4 rule 5); 0 = back to the persistent value, not "no power" (B8.6) | answer | 0007 Decision 4; 0020 §10; 0022 §17, §52, §53, §62; §73 item 5 |
 | `LIMIT_SWR` | 0x0232 | W, owner | 1000 × SWR; checked against the persistent value of S2 (accepted if equal to or stricter than it, else `LOOSER_LIMIT`); replaces S2 when stricter, S1 in force becomes the lower of S1 and this value; 0 = back to the persistent value (B8.6) | answer | 0007 Decision 4; 0020 §10; 0022 §73 item 6 |
@@ -3249,7 +3257,7 @@ Table B8-3 — Reason and fault codes (0020 §8; 0022 §5, §19)
 | Arm reject reason (`TX_ARM_STATE` [15:8]) | 0 none; 1 `NOT_OWNER` (reserved, not set since 0022 §13; a non-owner gets `WRITE_STATUS`); 2 `NOT_RUNNING` (not set over P2: without RUN there is no session and every write is `NOT_OWNER`, B8.5; set on TCI, part C C5.5.6 item 1); 3 `WATCHDOG_DISABLED`; 4 `IN_FAULT`; 5 `INHIBITED`; 6 `PTT_ACTIVE`; 7 `LEVEL_NOT_ACTIVE`; 8 `MAINTENANCE`; 9 `NO_MODE_CLASS`; 10 `BAD_TOKEN`; 11 `TX_NOT_IMPLEMENTED`; 12 `NOT_CALIBRATED` (transmit parameters of Annex P not set; 0035) |
 | Drop reason (`TX_ARM_STATE` [23:16]; Table A3-1) | 0 none; 1 `HOST_DISARM`; 2 `RUN_CLEARED`; 3 `WATCHDOG`; 4 `TAKEOVER`; 5 `RESET`; 6 `FAULT` (events 6 and 13); 8 `LINK_DOWN`; 9 `SESSION_CHANGED`; 10 `LEVEL_CHANGE`; 11 `MAINTENANCE`; 12 `REDISCOVERY`; 13 `STOP` (TCI only: `STOP` command, part C C5.5.5 row 2); 14 `HOLDER_LOST` (TCI only: arm holder's connection closed, part C C5.5.5 row 3); 7 unused; 13 and 14 are never set over P2; 0x40 + limit id `LIMIT_<name>` (event 7: action `DISARM` only; a trip with action `FAULT` gives 6 `FAULT`, the cause in `FAULT_CODE`; 0022 §41) (0022 §30) |
 | Limit id (`TX_STATE` [31:24]; `LIMIT_STATUS` bit *n*; drop reason 0x40 + id) | 1 `LIMIT_TX_FREQ` (TX frequency); 2 `LIMIT_SWR` (SWR; host-tunable); 3 `LIMIT_PA_TEMP` (PA temperature; host-tunable); 4 `LIMIT_FWD_POWER` (forward power; host-tunable); 5 `LIMIT_SUPPLY_VOLTAGE` (supply voltage); 6 `LIMIT_CURRENT` (supply or PA current); 7 `LIMIT_TX_TIME` (maximum continuous TX time; host-tunable); 8 `LIMIT_ATU_TIME` (ATU tune time); 9 `LIMIT_SENSOR` (sensor plausibility); 10 `LIMIT_RF_NOT_KEYED` (RF while not keyed) |
-| Fault code (`FAULT_CODE`, `FAULT_FLAGS` bit) and class | 0 none; 2 `SWR_REPEATED` (3 SWR trips in 10 s), class 1; 3 `PA_OVERTEMP` (PA temperature above T4), class 1; 9 `SENSOR_IMPLAUSIBLE` (sensor missing, stuck or out of range), class 2; 10 `RF_NOT_KEYED` (RF while not keyed), class 2; 16 `TX_PATH_NOT_BLOCKED` (drop event 13), class 2; 17 `WDT_RESET_AT_START` (processor watchdog reset seen at start-up, HIS-13), class 1; 18 `SELFTEST_FAILED` (start-up self-test failed), class 2; 19 `INTERNAL_ERROR` (internal consistency error), class 2; codes 1 and 4–8 reserved (those limits have no `FAULT` action) |
+| Fault code (`FAULT_CODE`, `FAULT_FLAGS` bit) and class | 0 none; 2 `SWR_REPEATED` (3 SWR trips in 10 s), class 1; 3 `PA_OVERTEMP` (PA temperature at or above T4), class 1; 9 `SENSOR_IMPLAUSIBLE` (sensor missing, stuck or out of range), class 2; 10 `RF_NOT_KEYED` (RF while not keyed), class 2; 16 `TX_PATH_NOT_BLOCKED` (drop event 13), class 2; 17 `WDT_RESET_AT_START` (processor watchdog reset seen at start-up, HIS-13), class 1; 18 `SELFTEST_FAILED` (start-up self-test failed), class 2; 19 `INTERNAL_ERROR` (internal consistency error), class 2; codes 1 and 4–8 reserved (those limits have no `FAULT` action) |
 | Stream reason (`STREAM_STATUS` [6:0] per byte) | 0 none or running; 1 not enabled by the host; 2 not offered by this firmware; 3 sample rate not offered; 4 sample size not offered; 5 data format not offered (General byte 39); 6 time stamp or VITA-49 requested; 7 wideband parameters not offered; 8 link below 100 Mbit/s; 9 run bit clear; 10 update in progress; 11 VNA mode requested; 12 EER requested; 13 frequency encoding mismatch (General byte 37 bit [3] differs from discovery byte 21, B3.8; 0022 §73 item 12); 14 TX not calibrated (record `tx` bit 4 = 0, A1.12; 0039). Where several apply to one stream, the byte carries the first in this order: 10, 9, 8 (radio-wide), 1 (not enabled by the host), 13, 6, 11, 12, 5 (General-packet refusals), 2, 14 (not offered or not calibrated in this firmware), 3, 4, 7 (stream parameters) (0042) |
 | Write reject reason (`WRITE_STATUS` [7:0]) | 1 `UNKNOWN_ADDRESS`; 2 `READ_ONLY`; 3 `NOT_OWNER`; 4 `BAD_VALUE`; 5 `LOOSER_LIMIT`; 6 `BUSY`; 7 `NOT_CLEARABLE`; 8 `KEYED` (RF-path change or ATU tune while keyed); 9 `NOT_ARMED`; 10 `NOT_KEYABLE` (ATU tune while another key condition of A3.1a fails, A3.9b); 11 `NOT_CALIBRATED` (ATU tune before the ATU parameters are set, A3.9b; 0032) (B8.4; 0022 §22, §51) |
 
@@ -3283,7 +3291,7 @@ Table B9-1 — High Priority status packet ([P2]; 0006, Decision)
 | 4 [1], [2] | dot, dash of the KEY input, if it reaches the main unit; else 0; 0 in v1.0 | HIS-17; 0030 |
 | 4 [4] | 1 only if a reference PLL exists and is locked; otherwise 0 | HIS-05 |
 | 4 [3], [5]–[7] | 0 | [P2] ([5], [6] "no longer supported") |
-| 5 | bit [0] ADC0 overload; other bits 0 unless more ADCs exist | HIS-01, HIS-03 |
+| 5 | bit [0] ADC0 overload, 0 while the firmware does not read it (record `status_fill` bit 3 = 0); other bits 0 unless more ADCs exist | HIS-01, HIS-03 |
 | 6–7 | exciter forward power, raw ADC word, only if a separate exciter detector exists; else 0 | HIS-11 |
 | 8–13, 16–21, 24–29, 43–48 | 0 (reserved / unused) | 0005 rule 3 |
 | 14–15 | PA forward power, raw ADC word, always filled (no Alex) | HIS-11; Annex X1, D19 |
@@ -3528,6 +3536,13 @@ PARIS).
      (key-on) within 5 ms of the arrival of the High Priority packet that carries the edge,
      measured on the reference model and the emulator; when the edge needs an RF-path change,
      the bounded wait of A3.9a item 3 comes first.
+   - **First element of a transmission.** With break-in set, an element that starts from the
+     unkeyed state (not inside the hang delay) is the key of A3.1a: key-on starts the key
+     sequence of A3.9a item 4 (T/R relay, `t_settle`, SEND, the RF delay of byte 13), and the
+     keyer holds the element until RF is enabled at its end. The mark then has its full length,
+     and the transmission starts later by that sequence; the latency above runs to key-on.
+     Later elements in the hang delay need no sequence and keep the timing of this list. This is
+     the same as "the PTT key" with break-in clear (B10.5b item 2.1).
 5. **Strict character spacing** (byte 5 bit [6]). Set: when no paddle is held at the end of the
    1 *T* space after an element, the character has ended, and the next element MUST NOT start
    before 3 *T* of space have passed since the end of the last mark; at that point it starts
@@ -3538,7 +3553,8 @@ PARIS).
    whichever is larger, and the length of a whole character within ±2 ms or ±2 %. On the radio
    it is measured between the 50 % points of the RF envelope (the ramp of byte 17 is
    symmetric); on the reference model and the emulator between the key-on and key-off events of
-   the keyed state. Tests: T-B10-43 to T-B10-46.
+   the keyed state, the first mark of a transmission from RF enabled (item 4, "First element of
+   a transmission"). Tests: T-B10-43 to T-B10-46.
 
 Host note (0022 §61). The cap counts how long a paddle bit stays at 1, not how long one
 element lasts. A host that holds a paddle bit at 1 for an iambic string or a run of dots
@@ -3800,7 +3816,9 @@ discarded under B11.1, B11.3) take part (0022 §35, §56).
   on a LAN this needs a reordering delay above 10 ms.
 - **Engaging numbered mode** (0022 §56). Numbered mode engages with the third of three
   consecutive packets whose numbers are non-zero and each newer than the one before. Until
-  then the unnumbered rule applies, also to the three packets.
+  then the unnumbered rule applies, also to the three packets. After a resynchronisation the
+  packet that resynchronised is not one of the three: numbered mode engages again with the third
+  newer packet after it.
 - **Numbered mode.** The G7250 MUST discard, with no effect (B11.1), every High Priority
   packet whose number is not newer than the last one accepted, and count it (`hp_stale`, Table M-6).
 - **Resynchronisation** (0022 §56). The G7250 MUST leave numbered mode, return to unnumbered
@@ -3817,7 +3835,9 @@ discarded under B11.1, B11.3) take part (0022 §35, §56).
   always taken as a release. After such an unkey the bit counts as 1 until an accepted packet
   reads 0, so keying again needs an accepted packet with the bit at 0 and a later 0→1 edge;
   a stale release therefore ends the transmission and never re-keys it. This is the same
-  outcome as a stale 0 in unnumbered mode, where the next 1 fails the 10 ms test.
+  outcome as a stale 0 in unnumbered mode, where the next 1 fails the 10 ms test. A request
+  whose key waits under A3.9a item 3 counts as keyed by that request for this rule (as it does
+  for A3.1a): such a 0 ends the wait, the key is refused and not latched.
 - **Wrap-around** (0022 §72). Because 0 is never newer, a host that numbers its packets MUST
   skip 0 at the wrap: after 0xFFFFFFFF comes 1, which is newer (RFC 1982). A packet numbered
   0 in numbered mode is discarded (and counts for resynchronisation).
@@ -4162,11 +4182,84 @@ Table P-1 — Pending hardware parameters
 | P-SYS-9 | Whether AXI SRAM content kept by the firmware survives a reset without power loss, through the vendor bootloader that runs before the boot stage (fault entry counters, reset counters, `TRIP_COUNT`, and the log ring of A1.7, 0068, and the commanded-reset word, 0078), [HIS] HIS 10, HIS 90 (`72591aa`, range at `069ea0b`: a system reset does not clear SRAM and AXI SRAM has a 64-bit ECC word, both MEDIUM; whether the stage before 0x08020000 writes the firmware's persist block is not known). The persist block is a range of AXI SRAM that the firmware chooses (currently 0x2401FF80–0x2401FFFF, 128 bytes, the range [HIS] `069ea0b` names); it holds every counter named here. Radio check: test T-A3-60 (the counters kept over a `RESTART` and over a processor watchdog reset, cleared by a power cycle) | A3.5 "Counters", A1.7 "Kept over a reset", Table A1-4, `TRIP_COUNT` | HIS-13, HIS-18 | part of the freeze rule: TX stays locked; the counters and the log are kept as far as the hardware keeps them, and nothing relies on them; the log may start empty (`log lost`) |
 | P-SYS-10 | Whether the store reads a word with a double ECC error without a fault and without a reset on the radio (0065; T-A1-87). Radio check: drill F3 (0076), below | A1.6 "Store writes" | — | pending hardware: on the radio, with a supply switch the bench controls; ON8ST's, no date. Until set, not proven: the store's read path is shown by review and by the emulator's flags only (the emulator raises no bus fault on a double ECC error) |
 | P-RX-1 | Physical receive paths behind the two receive tuning words ([HIS] HIS 80) | B2, B3, 0004 | HIS-02 | one DDC |
-| P-RX-2 | FPGA configuration frame (command 0x01, [HIS] HIS 80): meaning and safe values of the status byte 0 and of bytes 9–18 (per-rate calibration among them), position of the spectral-inversion flag; which tuning word (offset 1 or 5) is DDC0; I/Q order of the 0x04 samples; bus set-up, strobe width and turnaround. Set from the unit's factory calibration, confirmed on the radio ("P-RX-2 route" below; 0060). Encoding: flags (u8: bit 0 I and Q swapped, bit 1 spectrum inverted), tuning-word offset (u8: 1 or 5), the other receive tuning word (u32) and the word at offset 19 (u32), both from the capture at its lowest frequency and written unchanged, then per offered rate: rate index (u8), byte 0 (u8), bytes 9–18 (10 bytes). The flags act on the 0x04 samples, bit 0 first, then bit 1 (negate Q after any swap): both set give (Q, −I) | B6.1, B6.7, B4.8 `streams` | HIS-01, HIS-02 | DDC0 not offered (`streams` bit 0 = 0, `STREAM_STATUS` reason 2); no configuration frame written outside the A3.6 safe state |
+| P-RX-2 | FPGA configuration frame (command 0x01, [HIS] HIS 80): meaning and safe values of the status byte 0 and of bytes 9–18 (per-rate calibration among them), position of the spectral-inversion flag; which tuning word (offset 1 or 5) is DDC0; I/Q order of the 0x04 samples; bus set-up, strobe width and turnaround. Set from the unit's factory calibration, confirmed on the radio ("P-RX-2 route" below; 0060). Encoding: flags (u8: bit 0 I and Q swapped, bit 1 spectrum inverted), tuning-word offset (u8: 1 or 5), the other receive tuning word (u32) and the word at offset 19 (u32), both from the capture at its lowest frequency and written unchanged, then per offered rate: rate index (u8), byte 0 (u8), bytes 9–18 (10 bytes). Every multi-byte field is MSB first (B2.5): each u32 holds the four frame bytes in frame order, which is the big-endian order of the frame's tuning words ([HIS] HIS 80). The rate index is byte 23 of the captured frame, as captured (0060); [HIS] HIS 80 reads 0, 1, 2, 3 as 384, 192, 96, 48 ksps (MEDIUM), the reverse of the bit order of `ddc_rates`, and it is not a bit number of `ddc_rates`. The flags act on the 0x04 samples, bit 0 first, then bit 1 (negate Q after any swap): both set give (Q, −I) | B6.1, B6.7, B4.8 `streams` | HIS-01, HIS-02 | DDC0 not offered (`streams` bit 0 = 0, `STREAM_STATUS` reason 2); no configuration frame written outside the A3.6 safe state |
 | P-TX-1 | The third tuning word as the transmit word ([HIS] HIS 80, HYPOTHESIS) | B10 (firmware) | HIS-02 | not applicable while TX is disabled |
 | P-L2-1 | Level 2: receiver bandwidth for `IF_LIMITS`, TCI `KEYER` jitter budget | part C C3, C4 | HIS-01, G6 | level 2 not offered before G6 |
 | P-L2-2 | Level 2: stream budget and socket buffer split | part C C6 | HIS-14, HIS-18, G6 | level 2 not offered before G6 |
 | P-L2-3 | Level 2: TX chain values of the on-board DSP | part C C8 | G6 | level 2 not offered before G6 |
+
+**Proposed encodings (0095).** Proposed, not in force: these encodings apply only once ON8ST
+accepts 0095, and are then moved into Table P-1. They are drafted here so that g7250ctl, the
+firmware and the reference model can build against them. Only the form is proposed; the
+values stay pending. Fields are MSB first (B2.5), in the units of B8.6; "u" is unsigned, "i"
+signed. A value whose length differs from the length given here, or that breaks a rule of its
+table, gets status 48 (A1.12 item 1).
+
+Table P-2 — Proposed encoding of P-SEN-1 (a unit value, 0094; length 10 + 24 × *n* bytes)
+
+| Offset | Field | Type | Rule; where it goes |
+|---|---|---|---|
+| 0 | detector kind | u8 | 0 mean only, 1 PEP without envelope samples, 2 PEP and envelope samples: the row of Table A3-3 that applies; other values refused |
+| 1 | coupler | u8 | 1 between PA and ATU, 2 antenna side of the ATU; record `coupler` (B4.9); other values refused |
+| 2 | filled | u8 | bit 0 forward power, bit 1 reverse power, bit 2 exciter power, bit 3 supply volts; record `cal_info` bits 1–4; bits 4–7 are 0; bits 0 and 1 must be set |
+| 3 | *N* | u16 | ADC full-scale divisor, not 0; `cal_info` [31:16] |
+| 5 | supply *c* | u32 | 10⁻⁶; `cal_supply_c`; 0 if bit 3 of "filled" is clear |
+| 9 | *n* | u8 | number of power-constant sets, 1 or `tx_band_count`; `cal_info` [15:8], and `cal_info` bit 0 = 1 when *n* > 1 (set *i* applies to `tx_band[i]`) |
+| 10 + 24 × *i* | set *i* | 6 × u32 | 10⁻⁶: forward *c1*, *c2*; reverse *c1*, *c2*; exciter *c1*, *c2*; `cal_power[i]`; the constants of a quantity not filled are 0, *c2* of a filled one is not 0 |
+
+The record of B4.8 is filled from this value unchanged, from the next session on (B4.7). Under
+0097 the safety core uses the same constants through the [P2] Appendix A formula (B9.3).
+
+Table P-3 — Proposed encoding of P-PWR-2 (a board value under 0094 (b), used by the build and
+the reference model; length 60 bytes)
+
+| Offset | Field | Type | Rule |
+|---|---|---|---|
+| 0 | S1 | u32 | 1000 × SWR; above 1000 |
+| 4 | S2 | u32 | 1000 × SWR; above S1 |
+| 8 | `P_min` | u32 | mW |
+| 12 | T1 | i32 | m°C |
+| 16 | T2 | i32 | m°C; above T1 |
+| 20 | T3 | i32 | m°C; above T2 |
+| 24 | T4 | i32 | m°C; above T3 |
+| 28 | temperature hysteresis | u32 | m°C; not 0 |
+| 32 | under-voltage `UNKEY` value | u32 | mV |
+| 36 | under-voltage `REDUCE` value | u32 | mV; above the `UNKEY` value; the lower edge of the supply range |
+| 40 | over-voltage value | u32 | mV; above the `REDUCE` value; the upper edge of the supply range |
+| 44 | `P_swr` | u32 | mW; above `P_min` (A3.4a) |
+| 48 | `P_temp` | u32 | mW |
+| 52 | `P_ssb_mean` | u32 | mW, the mean of an SSB signal of 100 W PEP (A3.4c) |
+| 56 | maximum power at 50 MHz | u32 | mW, PEP; the 50 MHz `tx_band` entry (0079), its AM field as 0087 proposes |
+
+Under 0094 (a) each field of Table P-3 is a calibration entry of its own, named by the field,
+with the same type, unit and rule.
+
+**Proposed encodings (0106).** Proposed, not in force, under the same rules as 0095 above. Times
+are in µs unless named otherwise; "per set" means *n* sets, *n* = 1 or `tx_band_count` (set *i*
+for `tx_band[i]`, as P-SEN-1). Kind (unit or board) as 0094 proposes.
+
+Table P-4 — Proposed encodings of the other values of Table P-1 (0106)
+
+| Id | Kind | Encoding |
+|---|---|---|
+| P-RF-2 | unit or board | `t_settle` (u32, µs); re-command before settled (u8: 0 no, 1 yes) |
+| P-RF-3 | board | mode (u8: 0 threshold `P_rf_off`, 1 guard time `t_rf_off`); `P_rf_off` (u32, mW); `t_rf_off` (u32, µs); the field the mode does not use is 0 |
+| P-PWR-1 | unit | *n* (u8); per set: point count *k* (u8, 2–32), then *k* points of drive (u8, 0–255, increasing) and forward power (u32, mW, PEP); power between points is linear in drive; TCI `DRIVE` *d* uses drive *d* × 255 / 100 |
+| P-PWR-3 | board | margin on the PEP bound (u16, per mille) |
+| P-PWR-4 | board | PA needs faster protection than Table A3-2 (u8: 0 no, 1 yes); if 1, the reaction time it needs (u32, µs) |
+| P-PWR-5 | unit | transmit bias, DAC codes for channels 2, 7 and 8 (3 × u16, the DAC's own code) |
+| P-SEN-2 | board | count (u8); per sensor: kind and index (u8, u8, as 0098), read period (u32, µs), response time (u32, µs), detection time of missing, stuck or out of range (u32, ms) |
+| P-SEN-3 | unit or board | threshold (u32, mW); `t_blank` (u32, µs); shortest CW element gap where the check runs (u32, µs) |
+| P-SEN-4 | board | time constant of the PA temperature filter (u32, ms) |
+| P-SEN-5 | unit | *n* (u8); per set: level at ADC full scale (i32, 0.01 dBm) |
+| P-TIM-1 | board | delay from the DUC input to the coupler (u32, ns) |
+| P-TIM-2 | board | DUC FIFO capacity while keyed (u32, samples); underrun time (u32, µs), within the bounds of B10.5 |
+
+Not proposed now, because their form depends on facts the HIS has not given: P-RF-1, P-RF-4 and
+P-RF-5 (the chain A and B word layout and the filter segments, HIS-07), P-ANT-1 (antenna latch
+bits, HIS-06), P-ATU-1 (ATU latch meanings, HIS-08). No encoding is needed for the entries that
+are facts, drill results or build values, never data in a set: P-RX-1, P-TX-1, P-NET-1 to P-NET-3,
+P-SYS-1 to P-SYS-10, and P-L2-1 to P-L2-3 (pending G6).
 
 **Drill F3** (0076; P-SYS-10). Pending hardware: on the radio, with a supply switch the bench
 controls; ON8ST's, no date. The drill runs only with its own go from ON8ST. On the radio with
@@ -4355,7 +4448,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A1-55 | A synthetic opaque image sent with the "foreign image" flag is accepted only if the hardware id matches (else 51) and it fits sectors 1–7 (else 61); a block with a bad CRC gets 53 and is not written; `UPDATE_VERIFY` with a hash that differs from the owner-supplied SHA-256 gets 55; `UPDATE_ACTIVATE` without the flag gets 17, before a good verify 55; with both, the activation is permanent, with no trial boot and no rollback (reference model; A1.8a items 3, 5). |
 | T-A1-56 | No update writes the vendor bootloader region or the option bytes; an update to an image of this firmware writes neither the boot stage nor the running slot; only the streaming installation writes sector 1 (reference model; A1.8a item 1). |
 | T-A1-57 | With the controller disconnected, and with a controller that does not respond, discovery, RX IQ on level 1 and the management channel work; identification reports the controller state (reference model; part A scope, A1.5 I-6; 0023). |
-| T-A1-58 | With the controller disconnected, an image of this firmware (staged in the other slot) and then a synthetic opaque stock image with the "foreign image" flag (streaming installer) are installed through the same management commands (`UPDATE_BEGIN`, `UPDATE_BLOCK`, `UPDATE_VERIFY`, `UPDATE_ACTIVATE`) and the same commanded-reset order; both succeed and no step waits for, or sends anything to, the controller (reference model; A1.8a "Installation paths"; 0025 R2, 0028). |
+| T-A1-58 | With the controller disconnected, an image of this firmware (staged in the other slot) and then a synthetic opaque stock image with the "foreign image" flag (streaming installer) are installed through the same management commands (`UPDATE_BEGIN`, `UPDATE_BLOCK`, `UPDATE_VERIFY`, `UPDATE_ACTIVATE`) and the same commanded-reset order; both succeed and no step waits for, or sends anything to, the controller (reference model with the F1 gate simulated as open; with the gate closed, the foreign `UPDATE_BEGIN` gets 56, Annex P P-SYS-5; A1.8a "Installation paths"; 0025 R2, 0028). |
 | T-A1-59 | For an image of this firmware and for a foreign image alike, a block with a wrong CRC-32 gets status 53, an image whose SHA-256 differs from the header gets status 55 at `UPDATE_VERIFY`, and an image for other hardware gets status 51 before anything is written or erased (reference model; A1.8, A1.8a; 0025 R3). |
 | T-A1-60 | During a streaming installation (A1.8a item 3): `UPDATE_STATUS` reports the sectors written; `IDENTIFY` reports the installer state; any other management command than those listed gets 58, and discovery, P2 and TCI get no answer; the TX-side state of A3.6 is unchanged and toggling the local PTT and KEY inputs keys nothing; `UPDATE_ABORT` before the first erase restarts into this firmware with its secret and configuration unchanged, after it gets status 60; a transfer that stops for more than 10 min does not restart the main unit and resumes when blocks arrive again; sector 0 and the option bytes are never written, and no sector is written before all its blocks arrived with a good CRC (reference model; 0028). After the first erase: `IDENTIFY` tag 11 = 0 and tag 12 not open; `SET_FIRST_SECRET` gets 36, also before the first erase; a command outside item 3's list with no earlier code gets 58 (for example `GET_CONFIG`); the next `UPDATE_BLOCK` is still accepted with the old secret. Host A holds the session; host B's `UPDATE_BLOCK` gets 35; after A's `END_WRITE_SESSION` (0), and in a second run after 60 s with no request from A, B's blocks are accepted and B completes the transfer. With every sector erase stretched to `t_erase_max`, A sends the block that completes a sector 57 s after the previous reply, and the next block 57 s after that block's late reply; the session holds across both, and B gets 35 throughout (emulator; A1.8a item 3, A1.10; 0077, 0078). |
 | T-A1-61 | Before the F1 gate (P-SYS-5) is set, a foreign `UPDATE_BEGIN` that passes every other check gets status 56 and changes nothing (also an oversized one: 56 precedes 61); after it is set (reference model) the same request is accepted (A1.8a item 3, "Gate"; 0028). |
@@ -4370,7 +4463,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A1-70 | At start-up with no DHCP server: the radio sends the RFC 3927 probes for its chosen link-local address with the section 9 timing before it answers discovery; an ARP reply claiming that address during the probe makes it choose another and probe again (reference model or emulator; A1.11; 0049). |
 | T-A1-71 | After a successful probe the radio sends the RFC 3927 announcements, and only then answers discovery and `IDENTIFY` on the link-local address, within the start-up bound (A1.11; 0048, 0049). |
 | T-A1-72 | While running on a link-local address, a conflict (IP_CONFLI) makes the radio give the address up at once without a defending ARP, end the session as an address change (A1.11a), probe a new address with discovery and management closed for at most 10 s, and log the conflict; after 10 conflicts it waits 60 s before the next probe (A1.11; 0049). |
-| T-A1-73 | A conflict on a DHCP-leased address sends DHCPDECLINE, moves to link-local and restarts DHCP; a conflict on a static address falls back to the previous configuration (C-4), or to link-local if there is none; each is logged (A1.6 C-4, A1.11; 0049). |
+| T-A1-73 | A conflict on a DHCP-leased address sends DHCPDECLINE, moves to link-local and restarts DHCP; a conflict on a static address falls back to the previous configuration (C-4), or to link-local if there is none; each is logged. After a conflict on a leased address the first DHCPDISCOVER comes no earlier than 10 s and no later than 12 s after the DHCPDECLINE, or within 2 s of the end of the probe if that is later, with `ciaddr` 0.0.0.0, the BROADCAST flag and the link-local address as IP source (A1.6 C-4, A1.11; 0049, 0083). |
 | T-A1-74 | At power-on before any address, DHCPDISCOVER has IP source 0.0.0.0; while link-local, DHCPDISCOVER and DHCPREQUEST have the link-local address as IP source, `ciaddr` 0.0.0.0 and the BROADCAST flag set, and a server's broadcast OFFER and ACK give the radio its lease (emulator or reference model; A1.11; 0052). |
 | T-A1-75 | While armed and during a P2 session: `SET_FIRST_SECRET` with a 31-byte payload and `SET_CALIBRATION` with a TLV that runs past the end get 17, not 50 or 57; `SET_CALIBRATION` with a well-formed payload and an unknown parameter id gets 57 during the session and, outside it while armed, 50; unarmed and outside a session, 48 (A1.4 "Malformed payload", Table A1-3; 0056). |
 | T-A1-76 | With socket 0 failing to open in MACRAW (simulated): after three tries 10 ms apart the radio uses the chosen link-local address unprobed, answers `IDENTIFY` with tag 24 = 1, logs an entry containing `link-local <address> used without a complete RFC 3927 probe`, raises `GET_STATS` `ll_unprobed`, prints a `G7250 FAULT LINKLOCAL` console line, and still gives the address up on IP_CONFLI; no A3.5 fault is set (emulator; A1.11; 0057). |
@@ -4395,6 +4488,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A1-98 | After a `SET_CONFIG` that changes the address (answered first), a write from the former holder to the new address with the old challenge gets 33, one with a new challenge is accepted and opens a new session, and a write from another host is not refused with 35; a DHCP renewal with the same address leaves the write session, challenges and stored replies as they were (A1.10; 0074). |
 | T-A1-99 | With no secret set (factory state, and after a `FACTORY_RESET`), every command marked "yes" in the Auth column gets 32 with and without an HMAC trailer and is not executed; ten such requests within 10 s get 32 each, never 34, and a `SET_FIRST_SECRET` in the window after them gets 0; the retransmission of a `FACTORY_RESET` that arrives after its reset gets 32; `mg_auth_required` counts each 32. With a secret set, a write without an HMAC trailer gets 32 and one with a wrong HMAC 33; a 32 leaves the host's challenge usable. In the installer after the first sector erase (tag 11 = 0), an `UPDATE_BLOCK` with a wrong HMAC gets 33 and one with the secret kept in RAM 0 (reference model; A1.4, A1.9, A1.10, Table M-6; 0080). |
 | T-A1-100 | A running `SET_CONFIG` that sets the C-1 address mode to DHCP (emulator): from a static address with a DHCP server, the request is answered, the session does not end for the mode change, the management channel is never closed for more than 2 s at a time, and the DHCP messages carry `ciaddr` 0.0.0.0, the BROADCAST flag and the static address as IP source; a lease with another address ends the session as an address change (A1.11a), one with the same address and netmask does not. From a static address with no server: after at most 6 s of attempts a link-local address is chosen and probed, discovery and management closed for at most 10 s, and DHCP retries go on. From a link-local address (static mode, after a conflict): no probe, no session end until a lease. In DHCP mode already, DHCP set again starts no exchange (A1.11; 0082). |
+| T-A1-101 | A static C-1 configuration (address mode static, an address other than the factory one, netmask, gateway) set by `SET_CONFIG` is in force after a power cycle, a `RESTART` and a processor watchdog reset: the radio answers discovery and `IDENTIFY` sent to the stored address, with it as IP source; nothing answers at the former address; `GET_CONFIG` shows the stored items. Stored DHCP mode starts with a DHCP exchange, stored static mode with none. Netmask and gateway are not visible on the wire here and are judged through `GET_CONFIG` only (emulator; A1.6 C-1, "configuration ... survive a restart"; A1.11; 0008, 0035). |
 | T-A1-88 | Packages for the other slot whose SHA-256 matches the header but whose image is not runnable: no image record, a record for other hardware or for the boot stage, linked for the running slot, a failing integrity check, an entry point outside the slot, and a record whose version or length differs from the header, one of them an intact image with 32 bytes appended (header length and hash adjusted), which the log names `header`, not `integrity`. Each gets 55 at `UPDATE_VERIFY` with the failed check in the log, then 55 at `UPDATE_ACTIVATE`; the running image and the boot record are unchanged and `IDENTIFY` tag 9 reports 0 for the staging slot; sending every block again with new request ids, in order, replaces the received data and the next verify succeeds; an `UPDATE_VERIFY` with the last block not sent (a block left out in the middle would make the next one 54, out of order) gets 55 with `missing-blocks` in the log, not `hash`, and sending that last block then lets the verify succeed (0067 addendum); with the store made full, an `UPDATE_BLOCK` gets 64, the log shows `store: room made (update)`, `UPDATE_STATUS` shows the transfer still receiving with the same blocks received, and the block sent again with a new request id is taken, while a repeat with the same id gets 64 again; a verify with the store full succeeds (0067 addendum, full store); a block sent again alone is accepted and written, and `UPDATE_STATUS` shows any blocks the radio counts as not received again (reference model or emulator; A1.8 "Image check", "`UPDATE_VERIFY`"; 0067). |
 | T-A1-89 | `IDENTIFY` tag 9 for the other slot: 1 after a good verify; 0 from the first erase of `UPDATE_BEGIN`, after `UPDATE_ABORT` and after a failed verify, also after a restart; 2 when one byte of a confirmed other image is changed and the radio restarts; `ROLLBACK` with the other slot at 0 or 2 gets 55 and changes nothing; after a trial that failed to confirm itself, tag 9 for that slot stays 1 and `ROLLBACK` to it is accepted and starts it as a trial (reference model or emulator; A1.8 "Integrity in `IDENTIFY`"; 0067). |
 | T-A1-90 | One byte of the staged image changed after a good verify and `UPDATE_ACTIVATE`: the boot stage does not start the trial slot, starts the previous image, logs `boot: slot B refused: integrity` (slot named by its letter) and the rollback, and tag 10 reports 2; one byte of the confirmed active image changed with a good other slot: the other slot starts without a trial and the log shows `boot: slot A refused: integrity` then `boot: fallback to slot B (active slot refused, no trial)` (0068 addendum); both slots changed: the boot stage holds the safe state and the radio does not answer (emulator; A1.8 "Boot-stage refusals"; 0067). |
@@ -4426,7 +4520,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A3-09 | While keyed, a DUC0 change to another `tx_band` entry, or out of all ranges, unkeys before the frequency applies (`TX_STATE` reason 6, or 4 with `LIMIT_TX_FREQ`), keeps the arm, and switches relays only after the unkey; keying again needs a new 0→1 edge. |
 | T-A3-10 | While keyed, an Alex word or step-attenuator change in the High Priority packet is applied only after the unkey; a register write that would switch an RF-path relay is rejected with `KEYED`; a controller ANT or ATU press is ignored and logged. |
 | T-A3-11 | SWR above S1 caps forward power at `P_swr` to the end of the continuous transmission even if SWR falls back; with CW break-in the cap holds across element gaps shorter than the hang delay and lifts only after the hang delay has run out; the next continuous transmission starts uncapped (reference model; A3.4a). |
-| T-A3-12 | PA temperature above T2 caps power at `P_temp`; the cap lifts below T2 minus the hysteresis; a short temperature spike below the filter time constant does not cap (reference model). |
+| T-A3-12 | PA temperature at or above T2 caps power at `P_temp`; the cap lifts below T2 minus the hysteresis; a short temperature spike below the filter time constant does not cap (reference model). |
 | T-A3-13 | Under a received flood at line rate to every open port, the watchdog, keyed timeout and limit actions keep their timing (the unkey may come earlier, never later). |
 | T-A3-14 | With a class 1 and a class 2 code flagged, `FAULT_CLASS` is 2 and `FAULT_CLEAR` is rejected with `NOT_CLEARABLE`, clearing nothing; with only class 1 codes whose conditions are gone, all flags clear. |
 | T-A3-15 | A processor watchdog reset seen at start-up gives `WDT_RESET_AT_START`, class 1, clearable by `FAULT_CLEAR` without another reset; the radio never resets itself to clear a fault. |
@@ -4445,7 +4539,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A3-28 | Unkeyed, a DUC0 change into another `tx_band` entry moves no relay, apart from the TX low-pass filter where HIS-07 lets it follow the TX frequency; the switch comes at the next key (A3.1b). |
 | T-A3-29 | A High Priority packet with a DUC0 change that needs other relays and PTT 0, followed 10 ms later by a packet with PTT 0→1, keys once the relays have settled, not earlier, and is not refused (A3.9a item 3). |
 | T-A3-30 | A PTT 0→1 edge within `t_rf_off` after an unkey keys only after RF gone, the deferred changes and the settle time; a further RF-path change during the wait refuses the request, which does not key later (A3.9a item 3). |
-| T-A3-31 | A limit trip with action `FAULT` (PA temperature above T4) drops the arm with drop reason 6 `FAULT` and `FAULT_CODE` `PA_OVERTEMP`, never with 0x40 + limit id (Table A3-1). |
+| T-A3-31 | A limit trip with action `FAULT` (PA temperature at or above T4) drops the arm with drop reason 6 `FAULT` and `FAULT_CODE` `PA_OVERTEMP`, never with 0x40 + limit id (Table A3-1). |
 | T-A3-32 | In class AM at full drive, a carrier with 100 % sine modulation and an unmodulated carrier each give a carrier estimate of at most 25 W plus the margin and a PEP of at most 100 W; the modulated carrier is not reduced below 25 W (reference model; A3.4c). |
 | T-A3-33 | With a detector model without envelope samples, AM is held to a mean of 25 W; without PEP, SSB with a 6 dB crest factor is held to a mean of `P_ssb_mean`, and CW and FM with a constant envelope to a mean of 100 W (reference model; A3.4c). |
 | T-A3-34 | CW break-in with element gaps shorter than the hang delay for 5 min unkeys at the maximum continuous TX time; with gaps longer than the hang delay the timer restarts at every key (A3.4d). |
@@ -4623,7 +4717,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B8-10 | During a firmware update a non-owner's write gets `BUSY`, not `NOT_OWNER`. |
 | T-B8-11 | `NOT_OWNER` answers to one source are at most one per 100 ms. |
 | T-B8-12 | With an inhibit active while armed, `TX_ARM_STATE` shows state 2 without a new generation and returns to 1 when it lifts; while disarmed an arm is rejected with `INHIBITED`. |
-| T-B8-13 | `LIMIT_INHIBIT` bit 3 is set while the PA temperature is above T3 and bit 5 during supply over-voltage, each cleared when its inhibit lifts; `TX_STATE` bit 5 equals the OR of the bits. |
+| T-B8-13 | `LIMIT_INHIBIT` bit 3 is set while the PA temperature is at or above T3 and bit 5 during supply over-voltage, each cleared when its inhibit lifts; `TX_STATE` bit 5 equals the OR of the bits. |
 | T-B8-14 | An under-voltage `UNKEY` sets `LIMIT_INHIBIT` bit 5; a TX request does not key until the supply has been inside the range for 2 s; an under-voltage `REDUCE` sets no inhibit (reference model). |
 | T-B8-15 | A non-owner's write to `TX_ARM_TOKEN` is answered with the current token and `NOT_OWNER`; the owner's write with the token and `READ_ONLY`; neither changes it (B8.4a). |
 | T-B8-16 | `ATU_TUNE` = 1 while armed and unkeyed but inhibited, in fault or with DUC0 outside the ranges is rejected with `NOT_KEYABLE` and does not start later. |

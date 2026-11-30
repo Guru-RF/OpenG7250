@@ -9,7 +9,7 @@
 | 0005 | 0005 — Control fields on P2: standard fields where identical, G7250 functions in memory-mapped registers | 8 | 18 | annex-aethersdr: 3.3 Summary; annex-aethersdr: Aether-gate (option D); annex-aethersdr: G-03 G7250 register map over P2 memory-mapped packets on one port (0005) — M; annex-aethersdr: G-08 Transmit (0004, 0007, 0012, 0015) — L in total; annex-aethersdr: G-10 Antenna, filters, attenuator, ATU (0005, 0003, 0007) — M; annex-aethersdr: Sources … |  |
 | 0006 | 0006 — Telemetry: standard High Priority status where the meaning fits, G7250 telemetry in the register map | 12 | 18 | annex-aethersdr: 3.1 Already compatible; annex-aethersdr: 3.3 Summary; annex-aethersdr: G-03 G7250 register map over P2 memory-mapped packets on one port (0005) — M; annex-aethersdr: G-07 Raw ADC telemetry with per-unit constants (0006) — M; annex-aethersdr: G-10 Antenna, filters, attenuator, ATU (0005, 0003, 0007) — M; annex-aethersdr: Sources … |  |
 | 0007 | 0007 — Watchdog and safety core as seen on the network | 8 | 43 | annex-aethersdr: 2.3 Hermes-Lite 2 backend (Protocol 1) as the model for transmit; annex-aethersdr: 3.1 Already compatible; annex-aethersdr: 3.3 Summary; annex-aethersdr: Aether-gate (option D); annex-aethersdr: For ON8ST; annex-aethersdr: For the spec (part B), raised by this survey — answered … |  |
-| 0008 | 0008 — Management channel: own UDP port on the free socket; boundaries and requirements | 9 | 24 | annex-aethersdr: 3.3 Summary; annex-aethersdr: For ON8ST; annex-aethersdr: G-12 Management channel client (0008) — L as a tool, S in AetherSDR; annex-aethersdr: Sources; glossary: (top); network-interface: A1 Management channel … |  |
+| 0008 | 0008 — Management channel: own UDP port on the free socket; boundaries and requirements | 9 | 25 | annex-aethersdr: 3.3 Summary; annex-aethersdr: For ON8ST; annex-aethersdr: G-12 Management channel client (0008) — L as a tool, S in AetherSDR; annex-aethersdr: Sources; glossary: (top); network-interface: A1 Management channel … |  |
 | 0009 | 0009 — Stay as close to standard Protocol 1 as possible | 3 | 2 | network-interface: B1 Scope and conformance language; network-interface: Sources |  |
 | 0010 | 0010 — No compatibility modes for now | 2 | 0 |  | scope: no compatibility modes |
 | 0011 | 0011 — Two-level product interface | 6 | 22 | glossary: (top); network-interface: (top); network-interface: A1 Management channel; network-interface: A2 Ownership and level selection; network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters … |  |
@@ -36,7 +36,7 @@
 | 0032 | 0032 — Own control of the internal ATU; bypass until its parameters are measured | 2 | 9 | annex-aethersdr: G-10 Antenna, filters, attenuator, ATU (0005, 0003, 0007) — M; glossary: (top); network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters; network-interface: B4 Capability block; network-interface: B8 G7250 register map … |  |
 | 0033 | 0033 — Firmware language: Rust, no_std, on Embassy | 2 | 0 |  | firmware language |
 | 0034 | 0034 — Every firmware image is tested on the emulator, as a black box, before the radio | 2 | 0 |  | test process before the radio |
-| 0035 | 0035 — Choices for the v1.0 freeze without the radio | 2 | 13 | annex-aethersdr: G-10 Antenna, filters, attenuator, ATU (0005, 0003, 0007) — M; annex-aethersdr: G-13 TCI profile alignment (0014) — M, after part C; glossary: (top); network-interface: (top); network-interface: A1 Management channel; network-interface: Annex P — Pending hardware parameters … |  |
+| 0035 | 0035 — Choices for the v1.0 freeze without the radio | 2 | 14 | annex-aethersdr: G-10 Antenna, filters, attenuator, ATU (0005, 0003, 0007) — M; annex-aethersdr: G-13 TCI profile alignment (0014) — M, after part C; glossary: (top); network-interface: (top); network-interface: A1 Management channel; network-interface: Annex P — Pending hardware parameters … |  |
 | 0036 | 0036 — Transmit is part of r1.0, armable only once calibrated | 2 | 8 | annex-aethersdr: G-13 TCI profile alignment (0014) — M, after part C; glossary: (top); network-interface: A3 Safety behaviour visible on the network; network-interface: B10 Transmit (milestone M4); network-interface: B4 Capability block; network-interface: Capability record (B4) … |  |
 | 0037 | 0037 — g7250ctl in Rust, sharing the protocol crate with the firmware; an independent reference model | 2 | 0 |  | language of the management CLI |
 | 0038 | 0038 — The AetherSDR G7250 backend: C++/Qt, after firmware milestone F2, offered through the RFC | 2 | 1 | annex-aethersdr: For ON8ST |  |
@@ -80,8 +80,33 @@
 | 0076 | 0076 — Radio drill F3: torn store words, the unreadable word, and kept RAM | 3 | 2 | network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0077 | 0077 — The streaming installer: write session, power loss, identification | 4 | 3 | network-interface: A1 Management channel; network-interface: B2 Transport; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0078 | 0078 — Evidence of a commanded reset, test timings, counter details | 10 | 7 | network-interface: A1 Management channel; network-interface: A3 Safety behaviour visible on the network; network-interface: Annex M — Management payloads; network-interface: Annex P — Pending hardware parameters; network-interface: B11 Error handling and robustness; network-interface: Error handling (B11) … |  |
-| 0079 | 0079 — Built-in power limit at 50 MHz; the `SET_CONFIG` reply | 3 | 6 | network-interface: (top); network-interface: A1 Management channel; network-interface: A3 Safety behaviour visible on the network; network-interface: Annex M — Management payloads; network-interface: B4 Capability block; network-interface: Management channel, ownership, safety (A1–A3) |  |
+| 0079 | 0079 — Built-in power limit at 50 MHz; the `SET_CONFIG` reply | 3 | 7 | network-interface: (top); network-interface: A1 Management channel; network-interface: A3 Safety behaviour visible on the network; network-interface: Annex M — Management payloads; network-interface: Annex P — Pending hardware parameters; network-interface: B4 Capability block … |  |
 | 0080 | 0080 — Status 32 with no HMAC or no secret set | 4 | 4 | network-interface: (top); network-interface: A1 Management channel; network-interface: Annex M — Management payloads; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0081 | 0081 — Flash work that never ends | 3 | 4 | network-interface: (top); network-interface: A1 Management channel; network-interface: B2 Transport; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0082 | 0082 — Change into DHCP mode while running | 2 | 3 | network-interface: (top); network-interface: A1 Management channel; network-interface: Management channel, ownership, safety (A1–A3) |  |
+| 0083 | 0083 — DHCP again after a decline | 2 | 3 | network-interface: (top); network-interface: A1 Management channel; network-interface: Management channel, ownership, safety (A1–A3) |  |
+| 0084 | 0084 — A band whose limit in force is 0 W is closed | 2 | 0 |  | proposed, not applied |
+| 0085 | 0085 — Drive capped at the key, before RF | 2 | 0 |  | proposed, not applied |
+| 0086 | 0086 — One drive path for every TX source | 2 | 0 |  | proposed, not applied |
+| 0087 | 0087 — The AM field of the 50 MHz band entry | 1 | 1 | network-interface: Annex P — Pending hardware parameters | proposed, not applied |
+| 0088 | 0088 — The arm opens nothing; the TX path check runs whenever unkeyed | 2 | 0 |  | proposed, not applied |
+| 0089 | 0089 — No separate start-up self-test in r1.0 | 2 | 0 |  | proposed, not applied |
+| 0090 | 0090 — When sensor plausibility is judged | 2 | 0 |  | proposed, not applied |
+| 0091 | 0091 — Under-voltage while unkeyed holds the inhibit | 2 | 0 |  | proposed, not applied |
+| 0092 | 0092 — Closing M3 | 1 | 0 |  | proposed, not applied |
+| 0093 | 0093 — P-SYS-1 gates the first key on the radio | 1 | 0 |  | proposed, not applied |
+| 0094 | 0094 — Unit values and board values in Annex P | 2 | 1 | network-interface: Annex P — Pending hardware parameters | proposed, not applied |
+| 0095 | 0095 — Encodings of P-SEN-1 and P-PWR-2 | 2 | 1 | network-interface: Annex P — Pending hardware parameters | proposed, not applied |
+| 0096 | 0096 — P-SEN-5 out of the freeze rule | 1 | 0 |  | proposed, not applied |
+| 0097 | 0097 — One power calibration for the safety core and the host | 1 | 1 | network-interface: Annex P — Pending hardware parameters | proposed, not applied |
+| 0098 | 0098 — Raw sensor words over the management channel (GET_SENSORS_RAW) | 2 | 1 | network-interface: Annex P — Pending hardware parameters | proposed, not applied |
+| 0099 | 0099 — Antenna selection on level 1 (ANT_SELECT) | 2 | 0 |  | proposed, not applied |
+| 0100 | 0100 — ATU in or out on level 1 (ATU_MODE) | 2 | 0 |  | proposed, not applied |
+| 0101 | 0101 — RX attenuator and preamplifier on level 1 | 2 | 0 |  | proposed, not applied |
+| 0102 | 0102 — Temperature and current sensor conversion, a new Annex P entry | 2 | 0 |  | proposed, not applied |
+| 0103 | 0103 — ATU tuned states: kept in RAM, per band and antenna | 2 | 0 |  | proposed, not applied |
+| 0104 | 0104 — Store faults the bench can aim at: a store map and a compaction log line | 1 | 0 |  | proposed, not applied |
+| 0105 | 0105 — Keyed measurements before the calibration set is complete | 2 | 0 |  | proposed, not applied |
+| 0106 | 0106 — Encodings of the other Annex P values | 2 | 1 | network-interface: Annex P — Pending hardware parameters | proposed, not applied |
+| 0107 | 0107 — WARN hysteresis, inhibits at a reset, and what counts as a trip | 2 | 0 |  | proposed, not applied |
 
