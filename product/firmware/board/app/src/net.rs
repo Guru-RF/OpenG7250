@@ -708,7 +708,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         println!("net: FAULT cannot open the management port {} ({:?})", m::PORT, e);
         return;
     }
-    let server = SERVER.init(Server::with_log(log));
+    // Made in place: the server is 14 KB (Server::init_at; board/check-stack.py).
+    // SAFETY: init_at writes every field of the server.
+    let server = unsafe { SERVER.init_in_place(|p| Server::init_at(p, log)) };
     server.network_up(Instant::now().as_millis());
     mgmt.identify.mac = mac;
     // The first TX path check, from the boot stage's start (A3.6b; 0066 addendum: <= 100 ms).

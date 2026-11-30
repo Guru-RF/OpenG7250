@@ -359,70 +359,96 @@ impl Server {
 }
 
 impl<W: logring::Words> Server<W> {
-    pub const fn with_log(ring: logring::Ring<W>) -> Self {
-        Server {
-            repeat: [None; HOSTS],
-            challenges: [None; HOSTS],
-            fails: [None; HOSTS],
-            per_source: RateLimit::new(20, 100),
-            identify_all: RateLimit::new(u16::MAX, 50),
-            identify_off_subnet: RateLimit::new(u16::MAX, 10),
-            net_up_ms: None,
-            window_used: false,
-            stats: Stats {
-                mgmt_requests: 0,
-                mgmt_replies: 0,
-                mgmt_dropped_not_request: 0,
-                mgmt_dropped_source: 0,
-                mgmt_dropped_rate: 0,
-                mgmt_repeats: 0,
-                mgmt_auth_failures: 0,
-                mg_auth_required: 0,
-                discovery_answered: 0,
-                discovery_dropped_rate: 0,
-                discovery_from_port_1024: 0,
-                set_ip_ignored: 0,
-                cw_hang_clamped: 0,
-                cw_speed_clamped: 0,
-                takeovers: 0,
-                net_busy_pass_max_us: 0,
-                net_send_dropped: 0,
-                ll_unprobed: 0,
-                tx_check_first_us: 0,
-                fault_entries: [0; 3],
-                resets: [0; 5],
-                wakes_per_s: [0; 5],
-                busy_us_per_s: [0; 5],
-                console_dropped: 0,
-                hp_rx: 0,
-                steps: [0; STEPS],
-                mgmt_dropped_cap: 0,
-                gen1024_ignored: 0,
-                cap_rate_drop: 0,
-                notowner_drop: 0,
-                reg7250_drop: 0,
-                icmp_unreach: 0,
-                hp_stale: 0,
-                hp_resync: 0,
-                hp_release: 0,
-                gap_1027: 0,
-                gap_1029: 0,
-                duc_foreign: 0,
-                duc_not_tx: 0,
-                duc_cw_drop: 0,
-                duc_fifo_drop: 0,
-                drop_port: [0; 7],
-                trip_count: 0,
-            },
-            writer: None,
-            writer_executing: false,
-            own: None,
-            more: false,
-            reset_pending: false,
-            used_challenge: [0; 16],
-            effects: heapless::Vec::new(),
-            log: Log(ring),
+    /// A server with `ring` as its log. Made by [`Self::init_at`], the one place of its initial
+    /// values.
+    pub fn with_log(ring: logring::Ring<W>) -> Self {
+        let mut s = core::mem::MaybeUninit::<Self>::uninit();
+        // SAFETY: `init_at` writes every field (`_every_field_is_written`).
+        unsafe {
+            Self::init_at(s.as_mut_ptr(), ring);
+            s.assume_init()
         }
+    }
+
+    /// Write a new server with `ring` as its log at `p`, field by field: the board's static is
+    /// made in place, with no 14-KB temporary on the stack that is then moved
+    /// (board/check-stack.py).
+    ///
+    /// # Safety
+    /// `p` is valid for writes and aligned. What it held is overwritten without a drop.
+    pub unsafe fn init_at(p: *mut Self, ring: logring::Ring<W>) {
+        use core::ptr::addr_of_mut;
+        // SAFETY: the caller's.
+        unsafe {
+            addr_of_mut!((*p).repeat).write([None; HOSTS]);
+            addr_of_mut!((*p).challenges).write([None; HOSTS]);
+            addr_of_mut!((*p).fails).write([None; HOSTS]);
+            addr_of_mut!((*p).per_source).write(RateLimit::new(20, 100));
+            addr_of_mut!((*p).identify_all).write(RateLimit::new(u16::MAX, 50));
+            addr_of_mut!((*p).identify_off_subnet).write(RateLimit::new(u16::MAX, 10));
+            addr_of_mut!((*p).net_up_ms).write(None);
+            addr_of_mut!((*p).window_used).write(false);
+            addr_of_mut!((*p).stats).write(Stats {
+                    mgmt_requests: 0,
+                    mgmt_replies: 0,
+                    mgmt_dropped_not_request: 0,
+                    mgmt_dropped_source: 0,
+                    mgmt_dropped_rate: 0,
+                    mgmt_repeats: 0,
+                    mgmt_auth_failures: 0,
+                    mg_auth_required: 0,
+                    discovery_answered: 0,
+                    discovery_dropped_rate: 0,
+                    discovery_from_port_1024: 0,
+                    set_ip_ignored: 0,
+                    cw_hang_clamped: 0,
+                    cw_speed_clamped: 0,
+                    takeovers: 0,
+                    net_busy_pass_max_us: 0,
+                    net_send_dropped: 0,
+                    ll_unprobed: 0,
+                    tx_check_first_us: 0,
+                    fault_entries: [0; 3],
+                    resets: [0; 5],
+                    wakes_per_s: [0; 5],
+                    busy_us_per_s: [0; 5],
+                    console_dropped: 0,
+                    hp_rx: 0,
+                    steps: [0; STEPS],
+                    mgmt_dropped_cap: 0,
+                    gen1024_ignored: 0,
+                    cap_rate_drop: 0,
+                    notowner_drop: 0,
+                    reg7250_drop: 0,
+                    icmp_unreach: 0,
+                    hp_stale: 0,
+                    hp_resync: 0,
+                    hp_release: 0,
+                    gap_1027: 0,
+                    gap_1029: 0,
+                    duc_foreign: 0,
+                    duc_not_tx: 0,
+                    duc_cw_drop: 0,
+                    duc_fifo_drop: 0,
+                    drop_port: [0; 7],
+                    trip_count: 0,
+                });
+            addr_of_mut!((*p).writer).write(None);
+            addr_of_mut!((*p).writer_executing).write(false);
+            addr_of_mut!((*p).own).write(None);
+            addr_of_mut!((*p).more).write(false);
+            addr_of_mut!((*p).reset_pending).write(false);
+            addr_of_mut!((*p).used_challenge).write([0; 16]);
+            addr_of_mut!((*p).effects).write(heapless::Vec::new());
+            addr_of_mut!((*p).log).write(Log(ring));
+        }
+    }
+
+    /// Fails to compile when a field is added to the server and not to [`Self::init_at`]: the
+    /// pattern names every field, with no `..`.
+    #[allow(dead_code)]
+    fn _every_field_is_written(s: &Self) {
+        let Server { repeat: _, challenges: _, fails: _, per_source: _, identify_all: _, identify_off_subnet: _, net_up_ms: _, window_used: _, stats: _, writer: _, writer_executing: _, own: _, more: _, reset_pending: _, used_challenge: _, effects: _, log: _ } = s;
     }
 
     /// The network came up: the first-secret window starts (A1.10).
