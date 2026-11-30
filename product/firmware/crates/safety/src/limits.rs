@@ -416,11 +416,13 @@ impl Limits {
         let Some(v) = s.supply_mv else { return };
         let bit = 1 << id::SUPPLY_VOLTAGE;
         let inside = (l.low_mv..=l.high_mv).contains(&v);
-        // The first reading after a start (0107 point 2): outside the range, the inhibit is set,
-        // and lifts after 2 s inside counted from this reading; a reset clears none by itself.
+        // The first reading after a start (0107 point 2 as amended): above the range
+        // (over-voltage) the inhibit is set, and lifts after 2 s inside counted from this reading;
+        // a reset clears none by itself. Below the range it is set only with 0091 (a), below the
+        // UNKEY value (prep/0091; not on this branch).
         if !self.supply_seen {
             self.supply_seen = true;
-            if !inside {
+            if v > l.high_mv {
                 self.inhibit |= bit;
             }
         }
@@ -994,14 +996,20 @@ mod tests {
         let mut l = temp_only();
         l.step(&temp(0, false, 74_999));
         assert_eq!(l.inhibit(), 0, "below it: not");
-        // The supply outside the range at start: inhibited, lifting 2 s inside from then on.
+        // The supply above the range at start (over-voltage): inhibited, lifting 2 s inside from
+        // then on; no trip, nothing unkeyed.
         let mut l = supply_only();
-        assert_eq!(l.step(&volts(0, false, 11_000)).unkey, None);
-        assert_eq!((l.inhibit(), l.trips()), (1 << id::SUPPLY_VOLTAGE, 0), "no trip: nothing unkeyed");
+        assert_eq!(l.step(&volts(0, false, 16_000)).unkey, None);
+        assert_eq!((l.inhibit(), l.trips()), (1 << id::SUPPLY_VOLTAGE, 0));
         l.step(&volts(10, false, 13_800));
         l.step(&volts(2_009, false, 13_800));
         assert_eq!(l.inhibit(), 1 << id::SUPPLY_VOLTAGE);
         l.step(&volts(2_010, false, 13_800));
+        assert_eq!(l.inhibit(), 0);
+        // Below the range but above the UNKEY value at start (11.0 V): no inhibit (point 2 as
+        // amended; with 0091 (a) only below the UNKEY value).
+        let mut l = supply_only();
+        l.step(&volts(0, false, 11_000));
         assert_eq!(l.inhibit(), 0);
         // Inside the range at start: no inhibit at all.
         let mut l = supply_only();
@@ -1158,9 +1166,9 @@ mod tests {
         assert_eq!(o.unkey, Some(id::SWR));
         assert_eq!(l.trips(), 2);
         assert_eq!(l.limit_status() >> 16, 1 << id::SWR | 1 << id::PA_TEMP);
-        // The supply's first reading was under the range: its inhibit is set at start too
-        // (0107 point 2).
-        assert_eq!(l.inhibit(), 1 << id::PA_TEMP | 1 << id::SUPPLY_VOLTAGE);
+        // The supply's first reading was under the range but above the UNKEY value: no inhibit at
+        // start (0107 point 2 as amended).
+        assert_eq!(l.inhibit(), 1 << id::PA_TEMP);
     }
 
     #[test]

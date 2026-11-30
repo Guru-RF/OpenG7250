@@ -1598,4 +1598,20 @@ mod tests {
         k.on_sample(Sample { now_ms: 60, fwd_mw: Some(5_000), ..Default::default() }, true, &mut tx, &mut rf);
         assert_eq!(k.on_sample(Sample { now_ms: 75, fwd_mw: Some(50), ..Default::default() }, true, &mut tx, &mut rf).fault, None, "decayed below the threshold");
     }
+
+    #[test]
+    fn t3_and_t4_in_one_sample_unkey_as_the_faults_arm_drop_0107() {
+        // 0107 point 4 for the caller: one sample from below T3 to T4 while keyed gives the T3
+        // UNKEY and the T4 FAULT together; the key path reports the unkey as the fault's arm drop
+        // (A3.5: the fault path drops the arm with reason 6), not as a limit unkey (reason 4 with
+        // LIMIT_PA_TEMP), and the pair is one trip.
+        let th = TempLimits { t_mc: [60_000, 70_000, 80_000, 90_000], hyst_mc: 5_000, p_temp_mw: 30_000 };
+        let (mut tx, mut k, mut rf) = with_limits(Thresholds { pa_temp: Some(th), ..Thresholds::PENDING });
+        k.on_sample(Sample { now_ms: 0, pa_temp_mc: Some(20_000), ..Default::default() }, false, &mut tx, &mut rf);
+        k.on_high_priority(ptt(true), 10, &mut tx, &ctx(), &mut rf);
+        let r = k.on_sample(Sample { now_ms: 20, pa_temp_mc: Some(95_000), ..Default::default() }, false, &mut tx, &mut rf);
+        assert_eq!(r.fault, Some(crate::fault::code::PA_OVERTEMP));
+        assert_ne!(k.tx_state() >> 16 & 0xFF, UnkeyReason::Limit as u32, "not a limit unkey");
+        assert_eq!(k.trips, 1, "one trip");
+    }
 }
