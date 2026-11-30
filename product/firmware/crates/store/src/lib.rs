@@ -947,6 +947,9 @@ mod tests {
         ecc_on_cut: bool,
         budget: Option<usize>,
         erase_cut: bool,
+        /// With `erase_cut`: bytes of the sector erased when the power goes (a multiple of 32);
+        /// `None` is half the sector.
+        erase_at: Option<usize>,
         erases: usize,
         /// Erases begun, by sector (6, 7).
         erased: [usize; 2],
@@ -963,12 +966,13 @@ mod tests {
     impl Sim {
         fn new() -> Self {
             let n = STORE.len() as usize;
-            Sim { mem: vec![0xFF; n], written: vec![false; n / 32], bad: vec![false; n / 32], ecc_on_cut: false, budget: None, erase_cut: false, erases: 0, erased: [0; 2], programs: 0 }
+            Sim { mem: vec![0xFF; n], written: vec![false; n / 32], bad: vec![false; n / 32], ecc_on_cut: false, budget: None, erase_cut: false, erase_at: None, erases: 0, erased: [0; 2], programs: 0 }
         }
         /// Power comes back: no more failures.
         fn power_on(mut self) -> Self {
             self.budget = None;
             self.erase_cut = false;
+            self.erase_at = None;
             self
         }
     }
@@ -1020,17 +1024,18 @@ mod tests {
             let n = SECTOR_SIZE as usize;
             self.erased[(addr != STORE_SECTORS[0].start) as usize] += 1;
             if self.erase_cut {
-                // Half erased: the first half is 0xFF, the rest keeps its old content (and may
-                // still hold old commits).
-                self.mem[o..o + n / 2].fill(0xFF);
-                for w in &mut self.written[o / 32..(o + n / 2) / 32] {
+                // Partly erased (half unless `erase_at` says otherwise): the first part is 0xFF,
+                // the rest keeps its old content (and may still hold old commits).
+                let h = self.erase_at.unwrap_or(n / 2).min(n - 32) / 32 * 32;
+                self.mem[o..o + h].fill(0xFF);
+                for w in &mut self.written[o / 32..(o + h) / 32] {
                     *w = false;
                 }
-                self.bad[o / 32..(o + n / 2) / 32].fill(false);
+                self.bad[o / 32..(o + h) / 32].fill(false);
                 if self.ecc_on_cut {
                     // The word at the boundary was being erased: unreadable.
-                    self.bad[(o + n / 2) / 32] = true;
-                    self.written[(o + n / 2) / 32] = true;
+                    self.bad[(o + h) / 32] = true;
+                    self.written[(o + h) / 32] = true;
                 }
                 return Err(SimErr::PowerLost);
             }
@@ -2402,5 +2407,123 @@ mod tests {
         let mut s = Store::open(Sim::new(), APP).unwrap();
         assert_eq!(s.free(), Store::<Sim>::max_free());
         assert_eq!(s.reserve(Store::<Sim>::max_free()), Ok(()));
+    }
+
+    /// A small fixed-seed generator (xorshift64*), so that the property test below is the same
+    /// on every run.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Op {
+        Put(Kind, usize),
+        Counter,
+        Compact,
+        ReplaceSecret,
+    }
+
+    /// A payload no other step writes: the step number first, then a fill byte from it.
+    fn unique(step: u32, len: usize) -> std::vec::Vec<u8> {
+        let mut v = std::vec![(step as u8) ^ 0x5A; len];
+        let b = step.to_le_bytes();
+        let k = len.min(4);
+        v[..k].copy_from_slice(&b[..k]);
+        v
+    }
+
+    fn run(s: &mut Store<Sim>, op: Op, step: u32) -> Result<(), Error<SimErr>> {
+        match op {
+            Op::Put(k, len) => s.put(k, 1, &unique(step, len)),
+            Op::Counter => s.next_boot_counter().map(|_| ()),
+            Op::Compact => s.compact(),
+            Op::ReplaceSecret => s.replace(Kind::Secret, 1, &unique(step, 32)),
+        }
+    }
+
+    #[test]
+    fn random_power_cuts_never_lose_a_committed_record_nor_show_a_torn_one() {
+        // A bounded, fixed-seed run: each step writes or compacts, with the power cut at a
+        // random word of its programs or at a random fraction of its erase; after the restart
+        // (open and the start check) every kind holds its last committed value, or, for the kind
+        // the cut step wrote, the new one; a step that returned Ok is committed; nothing else is
+        // ever read; the generation never goes back; the store goes on working.
+        const STEPS: u32 = 300;
+        let mut rng = Rng(0x0067_2025_1130_0001);
+        let mut io = Sim::new();
+        let kinds = [Kind::Config, Kind::Calibration, Kind::Secret, Kind::BootCounter];
+        let mut model: std::collections::HashMap<u8, std::vec::Vec<u8>> = std::collections::HashMap::new();
+        let mut generation = 0;
+        let (mut erase_cuts, mut word_cuts, mut completed) = (0, 0, 0);
+        for step in 1..=STEPS {
+            let op = match rng.below(10) {
+                0..=2 => Op::Put(Kind::Calibration, 1 + rng.below(MAX_PAYLOAD as u64) as usize),
+                3..=4 => Op::Put(Kind::Config, 1 + rng.below(300) as usize),
+                5 => Op::Put(Kind::Secret, 32),
+                6..=7 => Op::Counter,
+                8 => Op::Compact,
+                _ => Op::ReplaceSecret,
+            };
+            io.ecc_on_cut = rng.below(4) == 0;
+            // How many words the step programs, and whether it erases, without a cut.
+            let mut probe = Store::open(io.clone(), APP).unwrap();
+            let (p0, e0) = (probe.io.programs, probe.io.erases);
+            run(&mut probe, op, step).unwrap();
+            let (words, erases) = (probe.io.programs - p0, probe.io.erases - e0);
+            if erases > 0 && rng.below(3) == 0 {
+                io.erase_cut = true;
+                io.erase_at = Some(32 * (1 + rng.below(SECTOR_SIZE as u64 / 32 - 2)) as usize);
+                erase_cuts += 1;
+            } else {
+                io.budget = Some(rng.below(words as u64 + 1) as usize);
+                word_cuts += 1;
+            }
+            let mut s = Store::open(io, APP).unwrap();
+            let r = run(&mut s, op, step);
+            completed += r.is_ok() as u32;
+            // Restart: power back, open, and the start's check of the old secret.
+            let mut s = Store::open(s.release().power_on(), APP).unwrap_or_else(|e| panic!("step {step} {op:?}: open {e:?}"));
+            start_check(&mut s);
+            assert!(s.generation() >= generation, "step {step}: generation {} < {generation}", s.generation());
+            generation = s.generation();
+            let written: Option<(Kind, std::vec::Vec<u8>)> = match op {
+                Op::Put(k, len) => Some((k, unique(step, len))),
+                Op::ReplaceSecret => Some((Kind::Secret, unique(step, 32))),
+                Op::Counter => {
+                    let n = model.get(&(Kind::BootCounter as u8)).map_or(1, |v| u32::from_le_bytes(v[..].try_into().unwrap()).wrapping_add(1));
+                    Some((Kind::BootCounter, n.to_le_bytes().to_vec()))
+                }
+                Op::Compact => None,
+            };
+            for k in kinds {
+                let got = get(&mut s, k);
+                let old = model.get(&(k as u8)).cloned();
+                let new = written.as_ref().filter(|w| w.0 == k).map(|w| w.1.clone());
+                match &new {
+                    Some(n) if r.is_ok() => assert_eq!(got.as_ref(), Some(n), "step {step} {op:?}: {k:?} committed but not read"),
+                    Some(n) => assert!(got == old || got.as_ref() == Some(n), "step {step} {op:?} cut: {k:?} reads {got:?}, neither old nor new"),
+                    None => assert_eq!(got, old, "step {step} {op:?}: {k:?} changed although not written"),
+                }
+                match got {
+                    Some(v) => model.insert(k as u8, v),
+                    None => model.remove(&(k as u8)),
+                };
+            }
+            // The store goes on working after the restart.
+            s.put(Kind::Config, 1, b"after").unwrap();
+            model.insert(Kind::Config as u8, b"after".to_vec());
+            io = s.release();
+        }
+        // The run covered both kinds of cut, and cuts that let the step finish.
+        assert!(erase_cuts >= 10 && word_cuts >= 100 && completed >= 10, "erase cuts {erase_cuts}, word cuts {word_cuts}, completed {completed}");
     }
 }
