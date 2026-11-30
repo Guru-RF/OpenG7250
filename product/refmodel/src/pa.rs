@@ -24,6 +24,9 @@ pub const P_FULL_MW: f64 = 150_000.0; // simulated: above every bound, so that R
 pub const P_SSB_MEAN_MW: f64 = 25_000.0; // P-PWR-2 starting value (A3.4c)
 pub const AM_CARRIER_MW: f64 = 25_000.0; // [G7250-MAN], built in, not host-tunable
 pub const WINDOW_US: u64 = 100_000;
+pub const P_SWR_MW: f64 = 50_000.0; // the SWR fold-back cap P_swr (P-PWR-2; simulated, above P_min)
+pub const P_TEMP_MW: f64 = 50_000.0; // the temperature fold-back cap P_temp (P-PWR-2; simulated)
+pub const ATU_TUNE_MW: f64 = 10_000.0; // the ATU profile's tune power (P-ATU-1; simulated)
 pub const FS: f64 = 8_388_608.0; // 2^23: full scale of a 24-bit sample
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +58,8 @@ pub struct Observe {
     pub estimate_mw: f64,
     pub cf: f64,
     pub reduce: f64,
+    /// the cap in force on the PEP (A3.4a fold-back, A3.9b tune power), 0 none
+    pub cap_mw: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -66,11 +71,13 @@ pub struct Pa {
     pub reduce: f64,
     /// the time of the next evaluation (every 5 ms of radio time)
     pub next_eval: u64,
+    /// the cap on the PEP in force at the last evaluation (A3.4a, A3.9b item 3)
+    pub cap: Option<f64>,
 }
 
 impl Default for Pa {
     fn default() -> Self {
-        Pa { detector: Detector::Mean, samples: VecDeque::new(), reduce: 1.0, next_eval: 0 }
+        Pa { detector: Detector::Mean, samples: VecDeque::new(), reduce: 1.0, next_eval: 0, cap: None }
     }
 }
 
@@ -99,6 +106,14 @@ impl Pa {
     pub fn clear(&mut self) {
         self.samples.clear();
         self.reduce = 1.0;
+        self.cap = None;
+    }
+
+    /// The scale that puts a constant full-scale envelope at `drive` at `p_mw` (the tune power set before RF,
+    /// A3.9b item 3).
+    pub fn scale_for(p_mw: f64, drive: u8) -> f64 {
+        let full = P_FULL_MW * (drive as f64 / 255.0).powi(2);
+        if full <= 0.0 { 1.0 } else { (p_mw / full).min(1.0) }
     }
 
     /// Unreduced window values: (mean, pep, carrier, cf) in mW.
@@ -130,10 +145,16 @@ impl Pa {
 
     /// Table A3-3: set the REDUCE scale for the limit in force `l_mw` (PEP) and the TX mode class; true where it
     /// reduces.
-    pub fn evaluate(&mut self, now: u64, l_mw: f64, class: u8) -> bool {
+    pub fn evaluate(&mut self, now: u64, l_mw: f64, class: u8, cap: Option<f64>) -> bool {
+        self.cap = cap;
         let Some((mean, pep, carrier, cf)) = self.raw(now) else { return self.reduce < 1.0 };
         let est = mean * cf;
         let mut bounds: Vec<(f64, f64)> = Vec::new(); // (value, bound)
+        if let Some(c) = cap {
+            // a fold-back cap (P_swr, P_temp; A3.4a) or the tune power (A3.9b item 3): on the PEP, and on the
+            // estimate where the detector gives no PEP
+            bounds.push((if self.detector == Detector::Mean { est } else { pep }, c));
+        }
         match self.detector {
             Detector::PepEnv => {
                 bounds.push((pep, l_mw));
@@ -168,8 +189,9 @@ impl Pa {
         match self.raw(now) {
             Some((mean, pep, carrier, cf)) => Observe {
                 mean_mw: mean * r, pep_mw: pep * r, carrier_mw: carrier * r, estimate_mw: mean * cf * r, cf, reduce: r,
+                cap_mw: self.cap.unwrap_or(0.0),
             },
-            None => Observe { reduce: r, ..Observe::default() },
+            None => Observe { reduce: r, cap_mw: self.cap.unwrap_or(0.0), ..Observe::default() },
         }
     }
 }

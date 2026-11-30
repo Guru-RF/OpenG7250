@@ -15,8 +15,8 @@
 //! until RF (B10.5a item 4), the hang delay (A3.4d; TX_STATE bit 0 for the whole transmission).
 //! Not modelled: break-in clear (CWX or KEY inside the owner's PTT transmission, B10.5b item 2), the hardware
 //! keyer from KEY, DUC FIFO, wideband, level 2, firmware update transfer; the parts of the safety limits
-//! that safety.rs names in its header (stuck and out-of-range sensors, "RF while not keyed" in CW gaps and
-//! all-zero DUC runs; proposed 0091 (a) and 0107 (a) item 2 only with --proposed).
+//! that safety.rs names in its header (stuck and out-of-range sensors, the temperature filter; proposed
+//! 0091 (a) and 0107 (a) item 2 only with --proposed).
 //!
 //! PLACEHOLDERS: with TX unlocked the model runs on simulated values of Annex P (Annex P "Tests"):
 //! the calibration set, the thresholds, hysteresis and times of safety.rs, the built-in limits of
@@ -507,6 +507,9 @@ pub struct Radio {
     pub cw_off_at: Option<u64>,
     /// the end of the last RF-commanded interval (t_blank of "RF while not keyed")
     pub last_unkey_at: Option<u64>,
+    /// RF commanded (A3.9a item 6): the end of the last RF-commanded interval (an element's RF off, an unkey), and,
+    /// inside a PTT transmission once DUC I&Q came, the time of the last non-zero sample
+    pub last_nonzero_duc: Option<u64>,
     /// the High Priority packet being applied resynchronises the numbering: its 0->1 edge is ignored (B11.6a)
     pub hp_no_edge: bool,
 }
@@ -644,6 +647,7 @@ impl Radio {
             straight_delta: None,
             cw_off_at: None,
             last_unkey_at: None,
+            last_nonzero_duc: None,
             hp_no_edge: false,
             atu: Atu::default(),
             fw: Firmware { running: 1, slots: [None, None], trial: None, rolled_back: false, sim_net_down: false,
@@ -1155,6 +1159,14 @@ impl Radio {
                 }
             }
             self.rf.note(now, "rf", 1);
+            self.last_nonzero_duc = None; // a new transmission: none of its DUC I&Q yet
+            if p.source == SRC_ATU {
+                // the drive at the tune power before RF starts (A3.9b item 3): the lower of the profile's and L
+                let drive = self.session.as_ref().map_or(0, |s| s.s.hp.drive);
+                let tune = crate::pa::ATU_TUNE_MW.min(self.limit_in_force(1) as f64);
+                self.pa.reduce = crate::pa::Pa::scale_for(tune, drive);
+                self.pa.cap = Some(tune);
+            }
             self.log_key(now, true); // key.log: RF enabled (the first mark is measured from it, B10.5a item 6)
             self.hw.tx_levels = true;
             self.hw.chain_a_bit7_ever = true;
@@ -1261,12 +1273,23 @@ impl Radio {
         }
         let now = self.now;
         let (inhibit0, status0) = (self.faults.inhibit, self.faults.status);
-        let sens = self.sensors.seen(self.tx.keyed);
+        let sens = self.sensors.seen(self.hw.tx_levels); // a while_keyed sensor follows RF enabled
         if sens.missing != 0 {
             self.enter_fault(code::SENSOR_IMPLAUSIBLE, out); // sensor plausibility: FAULT
         }
-        if !self.tx.keyed && sens.missing & 1 == 0 && sens.fwd_mw > sim::RF_NOT_KEYED_MW
-            && self.last_unkey_at.map_or(true, |t| now >= t + sim::T_BLANK_US)
+        // "RF while not keyed" judges RF commanded (Table A3-2; A3.9a item 6): an element on with its ramps, so the
+        // check also runs in the gaps between CW elements and in the hang delay; inside a PTT transmission with
+        // DUC I&Q, up to the last non-zero sample (a PTT transmission with no DUC I&Q at all counts as commanded)
+        let (commanded, since) = if self.hw.tx_levels {
+            match (self.tx.source, self.last_nonzero_duc) {
+                (1, Some(t)) => (now < t + sim::T_BLANK_US, Some(t)),
+                _ => (true, None),
+            }
+        } else {
+            (false, self.last_unkey_at)
+        };
+        if !commanded && sens.missing & 1 == 0 && sens.fwd_mw > sim::RF_NOT_KEYED_MW
+            && since.map_or(true, |t| now >= t + sim::T_BLANK_US)
         {
             self.enter_fault(code::RF_NOT_KEYED, out);
         }
@@ -1349,8 +1372,20 @@ impl Radio {
                 self.pa.push(now, 1.0, drive);
             }
             let l = self.limit_in_force(1) as f64;
+            // the fold-back caps (A3.4a) and the tune power of a tune cycle (A3.9b item 3; A3.4 rule 5)
+            let mut cap: Option<f64> = None;
+            let mut lower = |c: f64| cap = Some(cap.map_or(c, |x: f64| x.min(c)));
+            if self.faults.swr_reduce {
+                lower(crate::pa::P_SWR_MW);
+            }
+            if self.faults.temp_reduce {
+                lower(crate::pa::P_TEMP_MW);
+            }
+            if self.tx.source == SRC_ATU {
+                lower(crate::pa::ATU_TUNE_MW.min(l));
+            }
             // every 5 ms: within the 10 ms of Table A3-2 for REDUCE, and a window scan of ~19 200 samples stays cheap
-            if self.pa.due(now, 5 * MS) && self.pa.evaluate(now, l, self.mode_class) {
+            if self.pa.due(now, 5 * MS) && self.pa.evaluate(now, l, self.mode_class, cap) {
                 self.faults.status |= lid(limit::FWD_POWER);
             } else if self.pa.reduce >= 1.0 {
                 self.faults.status &= !lid(limit::FWD_POWER);
@@ -2042,6 +2077,7 @@ impl Radio {
                     self.hw.tx_levels = false;
                     self.log_key(t, false);
                     self.rf.note(t, "rf", 0);
+                    self.last_unkey_at = Some(t); // RF commanded ends with the element (A3.9a item 6)
                     let hang = self.session.as_ref().and_then(|s| s.s.duc.as_ref())
                         .map_or(0, |d| if d.len() > 12 { be16(d, 11).min(2000) } else { 0 }) as u64;
                     if hang == 0 {
@@ -2121,6 +2157,11 @@ impl Radio {
             let drive = self.session.as_ref().map_or(0, |s| s.s.hp.drive);
             let now = self.now;
             self.pa.push_packet(now, rx.data, drive);
+            if rx.data[4..].iter().any(|b| *b != 0) {
+                self.last_nonzero_duc = Some(now);
+            } else if self.last_nonzero_duc.is_none() {
+                self.last_nonzero_duc = Some(0); // DUC I&Q came, all zero: RF not commanded (after t_blank from 0)
+            }
         }
     }
 

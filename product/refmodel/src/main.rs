@@ -418,7 +418,7 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
             let o = r.pa.observe(now);
             ok(J::obj(vec![("mean_mw", J::Num(o.mean_mw)), ("pep_mw", J::Num(o.pep_mw)),
                            ("carrier_mw", J::Num(o.carrier_mw)), ("estimate_mw", J::Num(o.estimate_mw)),
-                           ("cf", J::Num(o.cf)), ("reduce", J::Num(o.reduce))]))
+                           ("cf", J::Num(o.cf)), ("reduce", J::Num(o.reduce)), ("cap_mw", J::Num(o.cap_mw))]))
         }
         "link.set" => {
             let sp = args.get("speed").and_then(|v| v.as_f64()).unwrap_or(100.0) as u16;

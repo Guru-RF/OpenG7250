@@ -15,7 +15,7 @@ fn run(det: Detector, class: u8, l: f64, env2: impl Fn(usize) -> f64) -> g7250_r
     let mut pa = Pa::default();
     pa.detector = det;
     fill(&mut pa, env2);
-    pa.evaluate(99_999, l, class);
+    pa.evaluate(99_999, l, class, None);
     pa.observe(99_999)
 }
 fn near(a: f64, b: f64) -> bool {
@@ -81,8 +81,18 @@ fn pep_detector_without_envelope_holds_am_to_a_mean_of_25_w_t_a3_33() {
 fn the_window_slides_and_clear_lifts_reduce() {
     let mut pa = Pa::default();
     fill(&mut pa, |_| 1.0);
-    assert!(pa.evaluate(99_999, L, 2));
+    assert!(pa.evaluate(99_999, L, 2, None));
     assert!(pa.observe(300_000).mean_mw == 0.0, "outside the 100 ms window nothing is left");
     pa.clear();
     assert_eq!(pa.reduce, 1.0);
+}
+
+#[test]
+fn a_cap_holds_the_pep_to_it_a3_4a() {
+    let mut pa = Pa::default();
+    pa.detector = Detector::PepEnv;
+    fill(&mut pa, |_| 1.0);
+    pa.evaluate(99_999, L, 2, Some(g7250_refmodel::pa::P_SWR_MW));
+    let o = pa.observe(99_999);
+    assert!(near(o.pep_mw, g7250_refmodel::pa::P_SWR_MW) && o.cap_mw == g7250_refmodel::pa::P_SWR_MW, "{o:?}");
 }

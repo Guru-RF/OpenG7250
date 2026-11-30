@@ -8,11 +8,12 @@
 //! `null` is missing. The limits act only while TX is enabled (record `tx` bit 4 = 1): Annex P P-SEN-2's
 //! placeholder, "sensors read, but not used for limits while TX is disabled".
 //!
-//! Not modelled here: forward-power bounds and the PEP estimate (A3.4c), the fold-back caps' effect on power (only
-//! the `REDUCE` state is shown), the temperature filter (P-SEN-4: the raw value is the filtered value); of sensor
-//! plausibility only a missing sensor (a stuck or out-of-range sensor is not modelled); "RF while not keyed" only
-//! outside the model's keyed state, not in the gaps between CW elements nor in all-zero DUC runs longer than
-//! `t_blank` inside a PTT transmission (A3.9a item 6). The under-voltage below the lower value acts only while
+//! The forward-power bounds and the fold-back caps act on the simulated PA (pa.rs). "RF while not keyed" judges RF
+//! commanded (A3.9a item 6): in the gaps between CW elements, in the hang delay, and inside a PTT transmission with
+//! DUC I&Q from `t_blank` after the last non-zero sample; a PTT transmission with no DUC I&Q at all counts as
+//! commanded throughout (the model's choice). A `while_keyed` sensor follows RF enabled.
+//! Not modelled here: the temperature filter (P-SEN-4: the raw value is the filtered value); of sensor plausibility
+//! only a missing sensor (a stuck or out-of-range sensor is not modelled). The under-voltage below the lower value acts only while
 //! keyed (today's Table A3-2 text), and a reset clears the inhibits; proposed 0091 (a) and 0107 (a) item 2 follow
 //! with --proposed 0091a and --proposed 0107a.
 //!
