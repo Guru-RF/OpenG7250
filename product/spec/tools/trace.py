@@ -45,7 +45,7 @@ def main():
             if h:
                 heading = h.group(1).strip()
                 continue
-            for d in set(re.findall(r"(?<![\d.x])(00[0-9]{2})(?![\d.x])", line)):
+            for d in set(re.findall(r"(?<![\dA-Za-z.])(0[0-9]{3})(?![\d.x])", line)):
                 cites.setdefault(d, set()).add(f"{path.stem}: {heading}")
     rows, missing = [], []
     for p in sorted((ROOT / "decisions").glob("[0-9][0-9][0-9][0-9]-*.md")):
