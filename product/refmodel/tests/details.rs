@@ -4,7 +4,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 
 use g7250_refmodel::codes::mgmt::{
     st, CLEAR_LOG, END_WRITE_SESSION as END, GET_CALIBRATION, GET_CHALLENGE as CHALLENGE, GET_CONFIG, GET_STATS,
-    IDENTIFY, READ_LOG, RESTART, SET_CONFIG, SET_FIRST_SECRET as FIRST, UPDATE_ABORT as ABORT, UPDATE_BEGIN as BEGIN,
+    IDENTIFY, READ_LOG, RESTART, SET_CALIBRATION, SET_CONFIG, SET_FIRST_SECRET as FIRST, UPDATE_ABORT as ABORT, UPDATE_BEGIN as BEGIN,
     UPDATE_BLOCK as BLOCK, UPDATE_STATUS as STATUS,
 };
 use g7250_refmodel::codes::{port, COUNTERS};
@@ -583,4 +583,34 @@ fn status_32() {
     }
     assert!(answered < sent, "{answered} of {sent}");
     assert_eq!(b.stat("mg_auth_required") - n0, answered);
+}
+
+fn cal(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let mut p = vec![0u8; 4];
+    p.push(4);
+    p.extend_from_slice(b"test");
+    for (k, v) in entries {
+        p.push(k.len() as u8);
+        p.extend_from_slice(k.as_bytes());
+        p.extend_from_slice(&(v.len() as u16).to_be_bytes());
+        p.extend_from_slice(v);
+    }
+    p
+}
+
+#[test]
+fn a_p_rx_2_that_does_not_decode_gets_48_a1_12() {
+    // A1.12 item 1: a value that does not decode gets 48 and changes nothing; P-RX-2's encoding is Table P-1's (0060)
+    let mut b = Bench::new(Config { rx_params: false, ..Config::default() });
+    let before = b.plain(A, GET_CALIBRATION, &[]).p;
+    assert_eq!(b.req(A, SET_CALIBRATION, &cal(&[("P-RX-2", vec![1])])).status, st::INVALID_CONFIG);
+    assert_eq!(b.plain(A, GET_CALIBRATION, &[]).p, before, "nothing changed");
+    let mut v = vec![0u8, 1];
+    v.extend_from_slice(&[0; 8]);
+    for r in 0..3u8 {
+        v.push(r);
+        v.push(0);
+        v.extend_from_slice(&[0; 10]);
+    }
+    assert_eq!(b.req(A, SET_CALIBRATION, &cal(&[("P-RX-2", v)])).status, st::OK);
 }

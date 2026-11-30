@@ -509,6 +509,12 @@ impl Mgmt {
             }
             GET_CALIBRATION => (st::OK, cal_payload(r), None),
             SET_CALIBRATION => match parse_cal(payload) {
+                // A1.12 item 1: a value that does not decode gets 48 and changes nothing. P-RX-2 is the one value
+                // whose encoding Table P-1 fixes (0060); the others have none yet, so any value of them decodes.
+                Some(c) if c.entries.iter().any(|(k, v)| k == "P-RX-2" && crate::prx2::decode(v).is_none()) => {
+                    r.logf("calibration refused: P-RX-2 not in the encoding of Table P-1");
+                    (st::INVALID_CONFIG, vec![], None)
+                }
                 Some(c) => {
                     let complete = c.complete();
                     let id = c.id;
@@ -517,7 +523,7 @@ impl Mgmt {
                         match crate::prx2::decode(v) {
                             Some(p) => r.logf(&format!("P-RX-2: swap {} invert {} offset {} rates {}", p.swap_iq, p.invert,
                                                        p.tuning_offset, p.rates.len())),
-                            None => r.logf("P-RX-2: value not in the encoding of Table P-1 (kept; no status for it)"),
+                            None => {} // refused above
                         }
                     }
                     r.cal = Some(c);
