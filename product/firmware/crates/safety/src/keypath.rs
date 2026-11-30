@@ -767,6 +767,8 @@ impl KeyPath {
         let keep = (self.last_unkey, self.limit_id, self.cw_hang_clamped, self.cw_speed_clamped, self.cw_hang_last, self.cw_speed_last);
         let atu = (self.atu_state, self.atu_last_end, self.now_ms);
         let limits = (self.tripped, self.trips, self.region);
+        // The band limits and the drive map are the configuration's and the radio's: kept.
+        let drive = (self.band_limit_mw, self.drive_map);
         let mut order = self.order;
         order.session_start();
         let lim = self.limits;
@@ -774,6 +776,7 @@ impl KeyPath {
         // The sensor limits are the radio's: inhibits, caps' state and counts stay.
         self.limits = lim;
         (self.tripped, self.trips, self.region) = limits;
+        (self.band_limit_mw, self.drive_map) = drive;
         // Every session starts, and every takeover restarts, unnumbered; the counters stay.
         self.order = order;
         (self.last_unkey, self.limit_id, self.cw_hang_clamped, self.cw_speed_clamped, self.cw_hang_last, self.cw_speed_last) = keep;
@@ -1689,6 +1692,13 @@ mod tests {
         k.on_high_priority(at(14_100_000, false), 10, &mut tx, &c, &mut rf);
         k.on_high_priority(at(7_100_000, true), 30, &mut tx, &c, &mut rf);
         assert_eq!(k.drive_in_force(), 255, "7 MHz: 100 W");
+        // A session end keeps the band limits and the map (they are the configuration's and the
+        // radio's): the next session's key on 14 MHz is capped at 5 W again.
+        k.on_high_priority(at(7_100_000, false), 40, &mut tx, &c, &mut rf);
+        k.session_end();
+        k.on_high_priority(at(14_100_000, true), 60, &mut tx, &c, &mut rf);
+        let d = k.drive_in_force();
+        assert!(m.power_mw(d) <= 5_000 && d < 255, "after a session end, 14 MHz capped at {d}");
     }
 
     #[test]
