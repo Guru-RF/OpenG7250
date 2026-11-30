@@ -2508,6 +2508,14 @@ impl Radio {
         if self.tx.keyed && now.saturating_sub(s.last_hp) > self.keyed_timeout_ms as u64 * MS {
             self.unkey(unkey::KEYED_TIMEOUT, &mut out);
         }
+        // the maximum continuous TX time (Table A3-2; A3.4d: from the key, the hang delay included): UNKEY, arm kept
+        let max_tx = self.limit_in_force(0) as u64 * MS;
+        let keyed_for = self.session.as_ref().and_then(|s| s.keyed_at).map(|k| now.saturating_sub(k));
+        if self.tx.keyed && max_tx > 0 && keyed_for.map_or(false, |d| d >= max_tx) {
+            self.logf("maximum continuous TX time: unkey");
+            self.tx.limit = limit::TX_TIME;
+            self.unkey(unkey::LIMIT, &mut out);
+        }
         let s = self.session.as_ref().unwrap();
         let owner = s.owner;
         // High Priority status: every 50 ms, every 1 ms while keyed (B9.4)

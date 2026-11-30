@@ -429,3 +429,25 @@ fn atu_tune_while_a_ptt_key_waits_gets_keyed_a3_9a_item_3() {
     b.at(60 * MS);
     assert_eq!(b.r.tx.source, 1, "the PTT keys, no tune cycle");
 }
+
+#[test]
+fn the_maximum_continuous_tx_time_from_the_key_hang_delay_included() {
+    // Table A3-2 / A3.4d: LIMIT_TX_TIME 2000 ms (stricter than the built-in 5 min): CW elements with gaps shorter
+    // than the hang delay make one transmission, unkeyed 2 s after its key with reason 4, limit id 7, arm kept
+    let mut b = B::cw_with(500, true);
+    b.w(&[(reg::LIMIT_TX_TIME, 2000)]);
+    let edge = b.t;
+    for _ in 0..30 {
+        // a dot every 100 ms: gaps well inside the hang delay, and no paddle bit held over 1 s (the cap, B10.5a)
+        b.paddle(true);
+        b.at(40 * MS);
+        b.paddle(false);
+        b.at(60 * MS);
+    }
+    let key = b.when("key", 1, edge).unwrap();
+    let end = b.when("key", 0, edge).expect("unkeyed by the TX time");
+    assert!((end - key) >= 2000 * MS && end - key <= 2000 * MS + 10 * MS, "{} ms", (end - key) / MS);
+    let ts = b.r.read(reg::TX_STATE).unwrap();
+    assert_eq!((ts >> 16 & 0xFF, ts >> 24), (unkey::LIMIT as u32, limit::TX_TIME as u32));
+    assert!(b.r.armed(), "arm kept");
+}
