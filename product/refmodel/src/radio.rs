@@ -825,8 +825,18 @@ impl Radio {
             0 => if self.tx.keyed { 0x80 } else { 0 },
             r => r as u32,
         };
-        let mic = sr::NOT_OFFERED as u32;
-        let wb = sr::NOT_OFFERED as u32;
+        // microphone and wideband are not offered (2), but the radio-wide reasons come first (Table B8-3 order:
+        // 10, 9, 8, then 1, ..., 2): before any session all four bytes read 9
+        let not_offered = if self.update_in_progress {
+            sr::UPDATE
+        } else if self.session.is_none() {
+            sr::RUN_CLEAR
+        } else if self.link_mbit < 100 {
+            sr::LINK
+        } else {
+            sr::NOT_OFFERED
+        } as u32;
+        let (mic, wb) = (not_offered, not_offered);
         ddc | duc << 8 | mic << 16 | wb << 24
     }
     pub fn link_status(&self) -> u32 {

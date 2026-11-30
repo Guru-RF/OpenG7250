@@ -409,3 +409,13 @@ fn numbered_far_back_wrap_and_zero_b11_6a() {
     assert_eq!(stat(&r, "hp_resync"), 1);
     assert!(!r.tx.keyed);
 }
+
+#[test]
+fn stream_status_radio_wide_reasons_first_b8_7() {
+    // Table B8-3 order 10, 9, 8 (radio-wide) before 2: with no session all four bytes read 9
+    let mut r = Radio::new(Config::default(), 0);
+    assert_eq!(r.stream_status(), 0x0909_0909);
+    let a = host(50000);
+    session(&mut r, a, 0);
+    assert_eq!(r.stream_status() >> 16, 0x0202, "microphone and wideband not offered in a session");
+}
