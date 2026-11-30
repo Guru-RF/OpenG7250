@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 ON8ST
+//! Integration tests against a live target: the reference model, emu's instance, or a radio.
+//! They are `#[ignore]`, so `cargo test` never touches the network; run them with
+//!
+//! ```text
+//! G7250_LIVE_HOST=127.0.0.1 G7250_LIVE_OFFSET=14000 [G7250_LIVE_LOCAL_PORT=40500] \
+//!   [G7250_LIVE_SECRET_FILE=radio.secret] cargo test --test live -- --ignored --test-threads=1
+//! ```
+//!
+//! `G7250_LIVE_OFFSET` is the distance of the mapped ports (radio port p at p + offset; 0 for a
+//! radio). Nothing here keys: the arm is tried and its rejection checked, and the power sweep
+//! is the dry run. The calibration test runs only with a secret file and restores the set.
+
+use std::net::{IpAddr, UdpSocket};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use g7250ctl::measure::pwr::{self, Plan, Step};
+use g7250ctl::p2::regs;
+use g7250ctl::p2::session::{self, Incoming, Radio, Session, Setup};
+
+struct Live {
+    radio: Radio,
+    local_port: u16,
+}
+
+fn live() -> Option<Live> {
+    let host = std::env::var("G7250_LIVE_HOST").ok()?;
+    let ip: IpAddr = host.parse().expect("G7250_LIVE_HOST: an IP address");
+    let offset = std::env::var("G7250_LIVE_OFFSET").map(|v| v.parse().expect("G7250_LIVE_OFFSET")).unwrap_or(0);
+    let local_port = std::env::var("G7250_LIVE_LOCAL_PORT").map(|v| v.parse().expect("G7250_LIVE_LOCAL_PORT")).unwrap_or(0);
+    Some(Live { radio: Radio { ip, offset }, local_port })
+}
+
+macro_rules! need_live {
+    () => {
+        match live() {
+            Some(l) => l,
+            None => {
+                eprintln!("G7250_LIVE_HOST not set: skipped");
+                return;
+            }
+        }
+    };
+}
+
+fn sock(l: &Live) -> UdpSocket {
+    g7250ctl::transport::bind(l.local_port).unwrap()
+}
+
+/// The binary with the target's local port.
+fn ctl(l: &Live, args: &[&str]) -> (i32, String) {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_g7250ctl"));
+    if l.local_port != 0 {
+        c.args(["--local-port", &l.local_port.to_string()]);
+    }
+    let out = c.args(args).output().unwrap();
+    (out.status.code().unwrap_or(-1), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+}
+
+#[test]
+#[ignore]
+fn p2_discovery_finds_board_200() {
+    let l = need_live!();
+    let (code, text) = ctl(&l, &["discover", "--p2", "--broadcast", &l.radio.ip.to_string(), "--p2-port", &l.radio.addr(1024).port().to_string()]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("board 200 (G7250)"), "{text}");
+}
+
+#[test]
+#[ignore]
+fn capability_record_reads() {
+    let l = need_live!();
+    let (code, text) = ctl(&l, &["caps", &l.radio.addr(7250).to_string()]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("cap_magic") && text.contains("tx_band[0]"), "{text}");
+}
+
+#[test]
+#[ignore]
+fn registers_read_without_a_session() {
+    let l = need_live!();
+    let got = session::read_registers(&sock(&l), l.radio, &[regs::STREAM_STATUS, regs::LINK_STATUS, regs::WATCHDOG_STATE, regs::SENSOR_VALID], Duration::from_secs(2)).unwrap();
+    assert_eq!(got.len(), 4, "{got:?}");
+    assert_eq!(got[&regs::LINK_STATUS] & 0xFFFF, 100, "100 Mbit/s");
+}
+
+/// A receive-only session; returns the register pushes in arrival order, the status count, and
+/// `WATCHDOG_STATE` read inside the session (B8.4a; it is pushed only on change, Table B8-2).
+fn session_with_gap(l: &Live, gap: Duration, run_for: Duration) -> (Vec<(u16, u32)>, u32, Option<u32>) {
+    let mut s = Session::new(sock(l), l.radio);
+    s.setup_gap = gap;
+    s.start(Setup { hw_timer: true, ddc0_rate: Some(48), ddc0_hz: 7_100_000 }).unwrap();
+    let (mut pushes, mut hp) = (Vec::new(), 0);
+    s.pump(Instant::now() + run_for, &mut |i| match i {
+        Incoming::Registers(p) => pushes.extend(p.iter().copied()),
+        Incoming::HpStatus(_) => hp += 1,
+        _ => {}
+    })
+    .unwrap();
+    let w = s.read_ro(&[regs::WATCHDOG_STATE], Duration::from_millis(600)).unwrap().get(&regs::WATCHDOG_STATE).copied();
+    s.stop().unwrap();
+    (pushes, hp, w)
+}
+
+#[test]
+#[ignore]
+fn a_session_runs_with_status_record_and_token() {
+    let l = need_live!();
+    let (pushes, hp, w) = session_with_gap(&l, Duration::from_millis(50), Duration::from_secs(2));
+    assert!((30..=50).contains(&hp), "{hp} status packets in 2 s (50 ms, B9.4)");
+    assert!(pushes.iter().any(|p| p.0 == 0x0000 && p.1 == 0x4737_3235), "the record, unasked (B4.4)");
+    assert!(pushes.iter().any(|p| p.0 == regs::TX_ARM_TOKEN && p.1 != 0), "TX_ARM_TOKEN (B10.2)");
+    assert_eq!(w, Some(3), "written 1, effective 1 (B5.6)");
+}
+
+/// Backlog 5: the set-up packets and the run bit back to back. B5.1a: the set-up counts however
+/// it arrives, so `WATCHDOG_STATE` reads 3 in every run once the session runs.
+#[test]
+#[ignore]
+fn watchdog_state_is_written_without_a_setup_gap() {
+    let l = need_live!();
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        let (_, _, w) = session_with_gap(&l, Duration::ZERO, Duration::from_millis(400));
+        seen.push(w);
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    assert!(seen.iter().all(|w| *w == Some(3)), "WATCHDOG_STATE per run: {seen:?}");
+}
+
+#[test]
+#[ignore]
+fn the_arm_is_rejected_on_an_uncalibrated_target() {
+    let l = need_live!();
+    let mut s = Session::new(sock(&l), l.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    let r = s.arm(4, Duration::from_secs(1)).unwrap();
+    s.stop().unwrap();
+    assert!(!r.armed);
+    let why = regs::arm_reject(r.reject_reason());
+    assert!(matches!(why, "NOT_CALIBRATED" | "IN_FAULT"), "{why}");
+}
+
+#[test]
+#[ignore]
+fn the_power_sweep_dry_run_keys_nothing() {
+    let l = need_live!();
+    let mut s = Session::new(sock(&l), l.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    let steps = [Step { duc_hz: 7_100_000, drive: 0 }, Step { duc_hz: 7_100_000, drive: 64 }];
+    let plan = Plan { steps: &steps, key_for: Duration::from_millis(100), amplitude: 0.1, window: Duration::from_millis(500), rest: Duration::ZERO };
+    let mut out = Vec::new();
+    assert_eq!(pwr::run(&mut s, &plan, None, &mut out, &mut |_| {}).unwrap(), 2);
+    s.stop().unwrap();
+    let text = String::from_utf8(out).unwrap();
+    for row in text.lines() {
+        let f: Vec<&str> = row.split(',').collect();
+        assert_eq!(f[3], "0", "keyed_ms: {row}");
+        let tx_state = u32::from_str_radix(f[f.len() - 3].trim_start_matches("0x"), 16).unwrap();
+        assert_eq!(tx_state & 1, 0, "TX_STATE not keyed: {row}");
+    }
+}
+
+#[test]
+#[ignore]
+fn measure_rx_restores_the_calibration_set() {
+    let l = need_live!();
+    let Ok(secret) = std::env::var("G7250_LIVE_SECRET_FILE") else {
+        eprintln!("G7250_LIVE_SECRET_FILE not set: skipped");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("g7250ctl-live-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let params = dir.join("params.txt");
+    std::fs::write(&params, "flags = 0\ntuning_offset = 1\nother_word = 0\nword19 = 0\nrate = 48 byte0=0 bytes9_18=00000000000000000000\n").unwrap();
+    let mgmt = l.radio.addr(7251).to_string();
+    let before = ctl(&l, &["calibration", "get", &mgmt]);
+    let backup = dir.join("backup.txt");
+    let (code, text) = ctl(
+        &l,
+        &[
+            "measure", "rx", &l.radio.ip.to_string(), "--port-offset", &l.radio.offset.to_string(), "--secret-file", &secret,
+            "--params", params.to_str().unwrap(), "--f0", "7100000", "--backup", backup.to_str().unwrap(),
+        ],
+    );
+    let after = ctl(&l, &["calibration", "get", &mgmt]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(text.contains("restored"), "{code}: {text}");
+    assert_eq!(before, after, "the set is the same before and after");
+}

@@ -171,6 +171,29 @@ self-contained but links the system libraries (libSystem), as every macOS binary
 
 ## Runs against the reference model
 
+`tests/live.rs` checks the P2 client and the measurement tools against a live target: the
+reference model, emu's instance, or a radio. The tests are `#[ignore]`, so a plain
+`cargo test` never touches the network. Ask tb before a run against the model.
+
+```sh
+G7250_LIVE_HOST=127.0.0.1 G7250_LIVE_OFFSET=14000 G7250_LIVE_LOCAL_PORT=23000 \
+  cargo test --test live -- --ignored --test-threads=1
+```
+
+The offset is where port p sits (p + offset; tb's model on base 14000; emu's instance
+32500; 0 for a radio). The local port must be in the target's host range (tb's model:
+23000-23099; emu's instance: 40500-40599), and never 1024 or 7250. The checks:
+- P2 discovery (board 200) and the capability record;
+- reading registers without a session;
+- a session: status every 50 ms, the record unasked, the token, `WATCHDOG_STATE` = 3;
+- `WATCHDOG_STATE` = 3 with no gap between the set-up packets and the run bit, five times
+  (B5.1a);
+- the arm rejected on an uncalibrated target (NOT_CALIBRATED or IN_FAULT);
+- the power sweep dry run, with nothing keyed;
+- with `G7250_LIVE_SECRET_FILE` also: `measure rx`, which restores the calibration set.
+
+Nothing keys.
+
 `scripts/lossy-relay.py LISTEN TARGET SECONDS` sits between the tool and the model and drops
 the first reply to every request once, so that retransmission is exercised (the model's
 fixtures delay replies but lose none):
