@@ -1,6 +1,6 @@
-# Test list and result format (v1.11)
+# Test list and result format (v1.12)
 
-- Status: **v1.11**, 2026-11-29. v1 was the proposal of openg7250-tb (2026-11-20). v1.1 folded in
+- Status: **v1.12**, 2026-11-30. v1 was the proposal of openg7250-tb (2026-11-20). v1.1 folded in
   the first answers of the emulator side (openg7250-emu, relayed by openg7250): the address
   mapping of section 3, the fixture plan of section 4, and its four proposals (emulated-time
   timeouts, boot per test, artifacts, "not modelled" errors), all accepted. v1.2 folded in its
@@ -24,6 +24,9 @@
   `flash.fault` and `cpu.fault`, with the endpoint's `fixture_error_fields` and
   `fixture_options` (emu/bench `60a7aa3`), and adds the result's `fixture_retries`; on 2026-11-30 it
   defines the flag `net.outside`, a name the catalogue already used (T-A1-12, T-A1-42, T-B3-32, T-B11-12).
+  v1.12 (2026-11-30) adds the emulator's `fpga.frame` and `fpga.rx` (fw's bench interfaces part B) and
+  `supply.sim` (the boot stage's supply check, A3.5a; T-A3-59), all three agreed with the emulator side,
+  and the flag `fixed_ports`, the need of the tests that bind a fixed source port (T-B3-33, T-B8-19).
   The `minor`, one value shared by all three files, is informative only:
   no reader decides anything by it; what a runner offers is in the endpoint's `fixtures`. Changes
   are marked **(v1.1)** to **(v1.7)**, later ones by their version in the text. Each version only adds fields, apart
@@ -143,7 +146,10 @@ the test host cannot bind those addresses without root. So:
 - **(v1.4)** `hosts[i].fixed_ports` (optional), for example `[1024, 7250]`: ports the bench
   binds only when a test asks for that exact port (T-B3-33 source port 1024, T-B8-19 source port
   7250). An ordinary socket never takes one, also when it lies inside `ports`. A test that needs
-  a fixed port not listed here skips with the reason.
+  a fixed port not listed here skips with the reason. **(v1.12)** Such a test lists the need
+  `fixed_ports` (T-B3-33, T-B8-19); a runner offers the flag `fixed_ports` in `fixtures` when its
+  `hosts` list the ports those tests bind (1024 and 7250). The bench also takes the need as met
+  when any `hosts[i].fixed_ports` is given, so an endpoint of v1.4 to v1.11 keeps working.
 - `hosts[i].bind` and `hosts[i].ports` [lo, hi] (optional): the local address and the port
   range the bench binds for host *i*. **(v1.2, confirmed by the emulator side)** Each local
   port *p* in [lo, hi] maps 1:1: the radio sees the source `hosts[i].ip`:*p*. A reply to
@@ -226,6 +232,9 @@ delivery is given in the last column; the reference model offers the ones marked
 | `net.endpoint` | **(v1.4)** `net.endpoint {}` → the endpoint as it is now. When the image moves to a new subnet (DHCP, Set IP, link-local), `hosts[]` follow it; the bench re-reads the endpoint after an address change. The answer is a full endpoint; a key it lacks keeps its value from before, and the result's `reason` names it (a runner fault) | T-A1-66 | emulator now |
 | `sensor.set` | `sensor.set {name, value}`; **(v1.11, 2026-11-30)** with `while_keyed: true` the value reads only while the radio keys and 0 while it is unkeyed (a PA whose output stops with the key; without it the value holds, as for RF that lingers after an unkey); names `supply_mv`, `current_ma`, `pa_temp_mc`, `fwd_power_mw`, `rev_power_mw` | Table A3-2 rows, RF-gone waits, A3.4c | after the emulator's analog models; **(v1.1)** only in the units and scales the HIS gives, else `ok: false`, `"not in HIS: <name>"` |
 | `sensor.raw` | **(v1.11, 2026-11-30)** `sensor.raw {signal, value}`: `signal` one of `forward`, `reverse`, `supply`, `pa_current`, `pa_temp`; `value` the raw conversion result (an integer >= 0) the firmware reads for that signal, as given: no scaling and no clamp, so a value above the converter's full scale reaches the firmware. It holds from the next conversion on until set again, cleared (`{signal, clear: true}`; the bench clears every signal a test set at that test's end) or a `power.cycle`; it takes precedence over the endpoint's own drive of that input. An unknown signal: `ok: false`. Keyed by signal, never by converter channel (a hardware fact, HIS: the endpoint maps it) | High Priority status bytes 14-15 (PA forward), 22-23 (PA reverse), 49-50 (supply), raw words, big-endian (B9.3, Table B9-1) | emulator
+| `fpga.frame` | **(v1.12, 2026-11-30)** `fpga.frame {}` → `{frame, writes}`: the last configuration frame the image sent with FPGA command 0x01, as lower-case hex (`null` before any), and how many 0x01 commands it sent since the boot. A power cycle clears both. The bench decodes the frame itself | T-B3-15 | emulator |
+| `fpga.rx` | **(v1.12, 2026-11-30)** `fpga.rx {tone_hz, level}` → `{}`: the RX signal that FPGA command 0x04 reads becomes a complex tone of `tone_hz` (a number >= 0) at `level` (0 to 1 of full scale), from the next sample on; `{clear: true}` brings back the default tone (listed in `fixture_options`). It outlives a power cycle (the signal comes from outside the radio). Any other argument, or a value out of range: `ok: false` | RX path checks of fw's bench interfaces (part B) | emulator |
+| `supply.sim` | **(v1.12, 2026-11-30)** `supply.sim {result: "mismatch"\|"timeout"\|null}` → `{}`: the boot stage's core supply check (A3.5a; 0040) finds a supply configuration that does not match, or cannot confirm one within its time-out, at the next `power.cycle` and at every power-on after it (a start after `power.cut` included) until set to `null`. Any other `result`: `ok: false`. The start state in force shows in the result's environment | T-A3-59 | emulator |
 | `pa.detector` | **(v1.11, 2026-11-30)** reference model only: `pa.detector {kind: "pep_env"|"pep"|"mean"}` chooses the detector row of Table A3-3 (PEP and envelope samples, PEP only, mean only); default `mean`. A simulated linear PA (placeholder, not the radio's) turns drive and DUC samples into forward power | A3.4c, T-A3-32, -33, -36, -39, -40, -41 | model
 | `pa.observe` | **(v1.11, 2026-11-30)** reference model only: `pa.observe {}` -> `{mean_mw, pep_mw, carrier_mw, estimate_mw, cf, reduce}`, the sliding 100 ms window of A3.4c as the coupler sees it (REDUCE applied): mean, PEP, carrier estimate, PEP estimate (mean x digital crest factor), the crest factor and the REDUCE scale on power (1 none) | A3.4c, Table A3-3 | model
 | `rf.log` | **(v1.11, 2026-11-30)** reference model only: `rf.log {action: "start"}` -> `{t_us}`; `{action: "read"}` and `{action: "stop"}` -> `{events: [{t_us, kind, value}]}`, the RF-path events of A3.9a since start: `relay` (the relay state commanded: the 1-based `tx_band` entry, 0 outside them; P-RF-1's placeholder), `tr` (T/R relay and RX attenuator during TX: 1 TX, 0 RX), `send` (1, 0), `rf` (RF enabled 1, RF off 0, per CW element) and `key` (1 the key of A3.1a, T/R to TX; 0 the unkey that ends the transmission, the hang delay included). Times are the model's simulated `t_settle` 20 ms and `t_rf_off` 30 ms | A3.1b, A3.9, A3.9a, A3.4d, B10.5a item 4 (key-on: the start of the sequence) | model

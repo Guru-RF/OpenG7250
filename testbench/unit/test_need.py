@@ -27,5 +27,23 @@ class NeedTest(unittest.TestCase):
                 c.need(op)
 
 
+class FixedPorts(unittest.TestCase):
+    """v1.12: the need fixed_ports is met by the flag or by hosts[i].fixed_ports (endpoints of v1.4-v1.11)."""
+
+    def ctx(self, fixtures, hosts):
+        return Ctx({"fixtures": fixtures, "hosts": hosts, "radio": {"ip": "192.0.2.1"}})
+
+    def test_the_flag(self):
+        self.ctx(["fixed_ports"], [{"ip": "192.0.2.9"}]).need("fixed_ports")
+
+    def test_an_older_endpoint_with_fixed_ports(self):
+        self.ctx([], [{"ip": "192.0.2.9", "fixed_ports": [1024, 7250]}]).need("fixed_ports")
+
+    def test_neither_skips(self):
+        with self.assertRaises(Skip) as e:
+            self.ctx([], [{"ip": "192.0.2.9", "ports": [20000, 20099]}]).need("fixed_ports")
+        self.assertEqual(str(e.exception), "fixture:fixed_ports")
+
+
 if __name__ == "__main__":
     unittest.main()

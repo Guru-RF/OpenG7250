@@ -137,6 +137,10 @@ CAL_SET = ([f"P-RF-{i}" for i in range(1, 6)] + [f"P-PWR-{i}" for i in range(1, 
 ECC_LIMIT = ("it shows a double ECC error only in the flash flags and cannot deliver the bus fault the chip "
              "gives on the read")
 OVERRIDES: dict[str, dict] = {
+    # format v1.12 (PLAN 7): a fixed source port is a need of its own, met by hosts[i].fixed_ports
+    "T-B3-33": {"needs": ["fixed_ports"], "notes": ["source port 1024: hosts[i].fixed_ports (need fixed_ports, v1.12)"]},
+    "T-B8-19": {"needs": ["net.hosts", "fixed_ports"],
+                "notes": ["source port 7250: hosts[i].fixed_ports (need fixed_ports, v1.12)"]},
     **{t: {"target": "emulator", "also": ["host"], "needs": ["power.cycle", "time.advance"],
            "notes": ["ends without a secret and without a window: never on a radio, and not in a per-list boot"]}
        for t in ("T-A1-04", "T-A1-16")},

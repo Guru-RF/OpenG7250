@@ -163,9 +163,14 @@ class DeclaredField(unittest.TestCase):
 
 
 class Minor(unittest.TestCase):
-    def test_format_minor_11(self):
+    def test_format_minor_matches_the_doc(self):
+        # the minor the bench writes is the version in the format doc's title (v1.12 since 2026-11-30)
+        import re
+        from pathlib import Path
         from testbench import __main__ as m
-        self.assertEqual(m.FORMAT_MINOR, 11)
+        title = (Path(m.__file__).resolve().parents[1] / "docs" / "testlist-format.md").read_text().splitlines()[0]
+        self.assertEqual(int(re.search(r"\(v1\.(\d+)\)", title).group(1)), m.FORMAT_MINOR)
+        self.assertGreaterEqual(m.FORMAT_MINOR, 12)
 
 
 class LateEraseOf0073(unittest.TestCase):

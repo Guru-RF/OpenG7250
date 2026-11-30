@@ -149,6 +149,8 @@ class Ctx:
         """A fixture is offered when `fixtures` lists it by its group name (section 4 table) or
         by the operation name; either form satisfies a need for the other."""
         have = set(self.endpoint.get("fixtures", []))
+        if fixture == "fixed_ports" and any(h.get("fixed_ports") for h in self.endpoint.get("hosts", [])):
+            return  # v1.12: met by hosts[i].fixed_ports also where the endpoint (v1.4-v1.11) lacks the flag
         group = FIXTURE_GROUP.get(fixture, fixture)
         ops = {op for op, g in FIXTURE_GROUP.items() if g == group}
         if fixture in have or group in have or ops & have:

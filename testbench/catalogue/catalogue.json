@@ -4634,10 +4634,14 @@
    "scope": "v1.0",
    "target": "emulator",
    "also": [],
-   "needs": [],
+   "needs": [
+    "fixed_ports"
+   ],
    "pending": [],
    "tx_part": false,
-   "notes": []
+   "notes": [
+    "source port 1024: hosts[i].fixed_ports (need fixed_ports, v1.12)"
+   ]
   },
   {
    "id": "T-B3-34",
@@ -6462,11 +6466,14 @@
    "target": "emulator",
    "also": [],
    "needs": [
-    "net.hosts"
+    "net.hosts",
+    "fixed_ports"
    ],
    "pending": [],
    "tx_part": false,
-   "notes": []
+   "notes": [
+    "source port 7250: hosts[i].fixed_ports (need fixed_ports, v1.12)"
+   ]
   },
   {
    "id": "T-B8-20",
