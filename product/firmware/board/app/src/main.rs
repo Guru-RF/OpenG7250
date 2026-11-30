@@ -340,6 +340,10 @@ pub fn safe_reset(mgmt: &mut mgmt_init::MgmtInit, reason: Reason) -> ! {
             let up = Instant::now().as_millis() as u32;
             g7250_board::logmem::last(|r| r.log(up, format_args!("{}", c.line())));
         }
+        if let Some(k) = mgmt.store.as_mut().map(|s| s.take_lost_compactions()).filter(|&k| k > 0) {
+            let up = Instant::now().as_millis() as u32;
+            g7250_board::logmem::last(|r| r.log(up, format_args!("store: compaction (and {k} more)")));
+        }
     }
     commanded_reset(reason)
 }

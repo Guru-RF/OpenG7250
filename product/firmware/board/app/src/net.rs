@@ -66,6 +66,10 @@ fn log_compactions(mgmt: &mut crate::mgmt_init::MgmtInit, server: &mut Server<g7
         println!("net: {}", c.line());
         server.log.push(Instant::now().as_millis(), format_args!("{}", c.line()));
     }
+    if let Some(k) = mgmt.store.as_mut().map(|s| s.take_lost_compactions()).filter(|&k| k > 0) {
+        println!("net: store: compaction (and {} more)", k);
+        server.log.push(Instant::now().as_millis(), format_args!("store: compaction (and {k} more)"));
+    }
 }
 
 /// A failed flash operation (error flag, or not done within 2 x t_erase_max) raises

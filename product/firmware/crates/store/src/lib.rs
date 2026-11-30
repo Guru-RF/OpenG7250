@@ -410,13 +410,15 @@ pub struct Store<F> {
     complete_at_open: bool,
     /// The causes of the compactions not yet taken for the log, oldest first (0104).
     causes: [Option<Cause>; CAUSES],
+    /// Compactions past the CAUSES kept, not yet taken (fw review L6).
+    causes_lost: u32,
 }
 
 impl<F: FlashIo> Store<F> {
     /// Scan both sectors and pick the live one. `writer` is who writes: the application or the
     /// boot stage.
     pub fn open(io: F, writer: Writer) -> Result<Self, Error<F::Error>> {
-        let mut s = Store { io, writer, live: 1, generation: 0, end: STORE_SECTORS[1].start, seq: 0, unreadable: 0, unreadable_at_open: 0, fell_back: false, limits: Limits::BUILTIN, judged: Judged::Factory, number: 0, complete_at_open: false, causes: [None; CAUSES] };
+        let mut s = Store { io, writer, live: 1, generation: 0, end: STORE_SECTORS[1].start, seq: 0, unreadable: 0, unreadable_at_open: 0, fell_back: false, limits: Limits::BUILTIN, judged: Judged::Factory, number: 0, complete_at_open: false, causes: [None; CAUSES], causes_lost: 0 };
         let a = s.scan(STORE_SECTORS[0])?;
         let unreadable_a = s.unreadable;
         let b = s.scan(STORE_SECTORS[1])?;
@@ -837,6 +839,12 @@ impl<F: FlashIo> Store<F> {
         self.compact_keep(|_| true, Cause::Forced)
     }
 
+    /// How many compactions ran past the causes kept since the last call, for a log line
+    /// "and N more" (fw review L6).
+    pub fn take_lost_compactions(&mut self) -> u32 {
+        core::mem::take(&mut self.causes_lost)
+    }
+
     /// The cause of the oldest compaction not yet taken, for the log line of 0104 point 2.
     pub fn take_compaction(&mut self) -> Option<Cause> {
         let c = self.causes[0].take()?;
@@ -1000,8 +1008,9 @@ impl<F: FlashIo> Store<F> {
     fn compact_full(&mut self, keep: impl Fn(Kind) -> bool, new: Option<(Kind, u8, &[u8])>, limits: Limits, cause: Cause) -> Result<(), Error<F::Error>> {
         // Logged whether it completes or not (0104 point 2: every compaction); the oldest kept
         // when more than CAUSES wait.
-        if let Some(slot) = self.causes.iter_mut().find(|c| c.is_none()) {
-            *slot = Some(cause);
+        match self.causes.iter_mut().find(|c| c.is_none()) {
+            Some(slot) => *slot = Some(cause),
+            None => self.causes_lost = self.causes_lost.wrapping_add(1),
         }
         // A first generation if the live sector holds no complete one (A1.10 "Start check").
         let begin = if self.live_complete()? { 1 } else { BEGIN_FIRST };
@@ -2807,6 +2816,13 @@ mod tests {
         }
         assert!(n >= 1);
         assert_eq!(Cause::FactoryReset.line(), "store: compaction (factory reset)");
+        // fw review L6: past the four kept, compactions are counted, not dropped silently.
+        assert_eq!(s.take_lost_compactions(), 0);
+        for _ in 0..6 {
+            s.compact().unwrap();
+        }
+        assert_eq!(core::iter::from_fn(|| s.take_compaction()).count(), 4);
+        assert_eq!((s.take_lost_compactions(), s.take_lost_compactions()), (2, 0));
     }
 
     #[test]
