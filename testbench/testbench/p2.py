@@ -34,8 +34,30 @@ ARM_REJECT = {0: "none", 2: "NOT_RUNNING", 3: "WATCHDOG_DISABLED", 4: "IN_FAULT"
               10: "BAD_TOKEN", 11: "TX_NOT_IMPLEMENTED"}
 
 
+# Table A3-0, region 0 (0039): the transmit ranges in Hz, both edges inside
+TX_RANGES_HZ = [(1_800_000, 2_000_000), (3_500_000, 3_900_000), (7_000_000, 7_200_000), (10_100_000, 10_150_000),
+                (14_000_000, 14_350_000), (18_068_000, 18_168_000), (21_000_000, 21_450_000), (24_890_000, 24_990_000),
+                (28_000_000, 29_700_000), (50_000_000, 54_000_000)]
+
+
+def word_hz(word: int) -> float:
+    """The frequency a phase word gives (B3.8: f = word x 122.88 MHz / 2^32)."""
+    return word * DSP_CLOCK / 2**32
+
+
 def phase(hz: float) -> int:
-    return int(round(hz * 2**32 / DSP_CLOCK)) & 0xFFFFFFFF
+    """The phase word nearest to hz; where hz lies in a transmit range and that word's frequency would fall just
+    outside it (a word aimed at a range edge), the word one step inside (B3.8: every check uses the frequency the
+    word gives; spec's check of the encoders, 30 Nov)."""
+    word = int(round(hz * 2**32 / DSP_CLOCK))
+    for lo, hi in TX_RANGES_HZ:
+        if lo <= hz <= hi:
+            if word_hz(word) < lo:
+                word += 1
+            elif word_hz(word) > hi:
+                word -= 1
+            break
+    return word & 0xFFFFFFFF
 
 
 def discovery(pad: int = 60) -> bytes:
