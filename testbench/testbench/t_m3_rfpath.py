@@ -10,7 +10,7 @@ GPL-3.0-or-later, (c) 2026 ON8ST.
 """
 from __future__ import annotations
 
-from .core import Ctx, radio_wait, test
+from .core import Ctx, Skip, radio_wait, test
 from .p2 import PORT_DUC, TX_ARM, Host, duc_specific
 from .t_atu import tx_state
 from .t_cw import BREAK_IN, CWX, DOT
@@ -557,3 +557,227 @@ def t_a3_43(ctx: Ctx):
         finally:
             p.stop()
             h.stop()
+
+
+F_OUT = 13.0e6  # outside every transmit range
+
+
+def unkey_reason(h) -> tuple | None:
+    ts = tx_state(h)
+    return None if ts is None else (ts & 1, ts >> 16 & 0xFF, ts >> 24)
+
+
+@test("T-A3-09")
+def t_a3_09(ctx: Ctx):
+    """While keyed, a DUC0 change to another tx_band entry, or out of all ranges, unkeys before it applies (reason 6,
+    or 4 with LIMIT_TX_FREQ), keeps the arm, switches relays only after the unkey; keying again needs a new edge."""
+    from .t_atu import read
+    from .p2 import TX_ARM_STATE
+    with Host(ctx.net) as h:
+        p = Path(ctx, h, ddc=F14)
+        try:
+            for f, want, label in ((F21, (0, 6, 0), "another tx_band entry"), (F_OUT, (0, 4, 1), "out of all ranges")):
+                p.o.set(duc0_hz=F14, ptt=False)
+                p.o.idle(0.1)
+                p.o.set(ptt=True)
+                p.o.idle(0.1)
+                t0 = mark(ctx)
+                p.o.set(duc0_hz=f)  # PTT still held
+                p.o.idle(0.1)
+                got = unkey_reason(h)
+                ctx.eq(f"keyed, DUC0 to {label}: unkeyed, reason and limit id", None if got is None else
+                       (got[0], got[1], got[2] if want[1] == 4 else 0), want)
+                st = read(h, TX_ARM_STATE)
+                ctx.eq(f"{label}: the arm kept", None if st is None else st & 0xF, 1)
+                end = p.at("key", 0, t0)
+                moves = [e["t_us"] for e in p.events() if e["kind"] == "relay" and e["t_us"] >= t0]
+                ctx.check(f"{label}: no relay switched before the unkey", end is not None and all(m >= end for m in moves),
+                          f"unkey {end}, relays {moves}")
+                ctx.eq(f"{label}: the PTT still held does not key again", p.at("key", 1, t0), None)
+            p.o.set(duc0_hz=F21, ptt=False)
+            p.o.idle(0.1)
+            t1 = mark(ctx)
+            p.o.set(ptt=True)
+            p.o.idle(0.15)
+            ctx.check("a new 0->1 edge keys (on the new frequency's state)", p.at("key", 1, t1) is not None
+                      and p.at("relay", S21, t1) is not None, f"{p.events()[-5:]}")
+            p.o.set(ptt=False)
+            p.o.idle(0.06)
+        finally:
+            p.stop()
+            h.stop()
+
+
+@test("T-A3-29")
+def t_a3_29(ctx: Ctx):
+    """A packet with a DUC0 change that needs other relays and PTT 0, then 10 ms later PTT 0->1: keys once the relays
+    have settled, not earlier, and is not refused (A3.9a item 3)."""
+    with Host(ctx.net) as h:
+        p = Path(ctx, h, ddc=F7, duc=F7)
+        try:
+            p.o.set(duc0_hz=F14)  # PTT 0: unkeyed, no relay moves (A3.1b)
+            radio_wait(ctx, 0.010, every=0.001)
+            t0 = mark(ctx)
+            p.o.set(ptt=True)
+            p.o.idle(0.15)
+            sw, key = p.at("relay", S14, t0 - 15_000), p.at("key", 1, t0)
+            ctx.check("keys once the relays have settled, not earlier, and is not refused",
+                      None not in (sw, key) and key - sw >= t_settle_us(ctx) - TOL_US, f"relay 5 {sw}, key {key}")
+            p.o.set(ptt=False)
+            p.o.idle(0.06)
+        finally:
+            p.stop()
+            h.stop()
+
+
+@test("T-A3-35")
+def t_a3_35(ctx: Ctx):
+    """A key whose only relay movement is the T/R relay and the RX attenuator during TX is not held by the "relays
+    settled" condition; it keys after the sequence of A3.9a item 4 (A3.1a)."""
+    with Host(ctx.net) as h:
+        p = Path(ctx, h, ddc=F14, duc=F14)  # the band relays already in the TX state
+        try:
+            t0 = mark(ctx)
+            p.o.set(ptt=True)
+            p.o.idle(0.1)
+            key, tr, send = p.at("key", 1, t0), p.at("tr", 1, t0), p.at("send", 1, t0)
+            ctx.eq("no band relay moves", [e for e in p.events() if e["kind"] == "relay" and e["t_us"] >= t0], [])
+            ctx.check("the key at once (not held for a settle), with T/R", key is not None and tr is not None
+                      and key - t0 < t_settle_us(ctx) // 2, f"key {(key - t0) / 1000 if key else None} ms after the edge")
+            ctx.check("then the sequence of item 4: SEND t_settle after T/R", None not in (tr, send)
+                      and send - tr >= t_settle_us(ctx) - TOL_US, f"tr {tr}, send {send}")
+            p.o.set(ptt=False)
+            p.o.idle(0.06)
+        finally:
+            p.stop()
+            h.stop()
+
+
+def element(p, hold=0.03):
+    p.o.set(cwx=CWX | DOT)
+    p.o.idle(hold)
+    p.o.set(cwx=0)
+
+
+@test("T-A3-49", whole=True)
+def t_a3_49(ctx: Ctx):
+    """Break-in, hang delay 200 ms, in a 100 ms gap: a DUC0 change to another entry or a TX_MODE_CLASS change ends the
+    hang delay (reason 6, 10), RF gone, SEND released and the T/R return before the relay or class change; PA enable
+    cleared ends it with reason 7; a DDC0 change alone keeps it and is applied after it (A3.4d, A3.9a item 4)."""
+    from .p2 import PORT_DISC, TX_MODE_CLASS, general
+
+    def case(label, change, want_reason, relay_after=None):
+        with Host(ctx.net) as h:
+            p = Path(ctx, h, ddc=F14, cls=CLASS_CW, cw_opts=BREAK_IN)
+            try:
+                h.send(PORT_DUC, duc_specific(cw=BREAK_IN, speed=20, weight=50, hang=200))
+                element(p)
+                p.o.idle(0.1)  # inside the gap
+                t0 = mark(ctx)
+                change(p)
+                p.o.idle(0.15)
+                got = unkey_reason(h)
+                end = p.at("key", 0, t0)
+                if want_reason is None:  # the hang delay goes on to its end
+                    ctx.check(f"{label}: the hang delay goes on (no unkey in the next 50 ms)",
+                              end is None or end - t0 >= 50_000, f"unkey {end}")
+                    ctx.check(f"{label}: applied after it", relay_after is None or p.at("relay", relay_after, t0) is not None
+                              and p.at("relay", relay_after, t0) >= (end or 0), f"{p.events()[-4:]}")
+                    return
+                ctx.eq(f"{label}: ends the hang delay, unkey reason {want_reason}", None if got is None else got[:2],
+                       (0, want_reason))
+                s0, tr0 = p.at("send", 0, t0), p.at("tr", 0, t0)
+                ctx.check(f"{label}: RF gone, SEND released, then T/R back", None not in (end, s0, tr0)
+                          and end <= s0 <= tr0, f"unkey {end}, send 0 {s0}, tr 0 {tr0}")
+                if relay_after is not None:
+                    r = p.at("relay", relay_after, t0)
+                    ctx.check(f"{label}: the relay change only after the T/R return", r is None or tr0 is not None and r >= tr0,
+                              f"relay {r}, tr 0 {tr0}")
+            finally:
+                p.stop()
+                h.stop()
+    case("DUC0 to another entry", lambda p: p.o.set(duc0_hz=F21), 6)
+    case("TX_MODE_CLASS change", lambda p: p.o.write([(TX_MODE_CLASS, CLASS_SSB)], 0.05), 10)
+    case("PA enable cleared", lambda p: p.h.send(PORT_DISC, general(pa=False)), 7)
+    case("DDC0 change alone", lambda p: p.o.set(ddc0_hz=F7), None, relay_after=S7)
+    ctx.part("an Alex word change in the gap: the Alex word is not modelled")
+
+
+@test("T-A3-55", whole=True)
+def t_a3_55(ctx: Ctx):
+    """Break-in, hang delay 500 ms: High Priority packets in a gap that repeat the fields in force do not end the hang
+    delay; a DUC0 outside the transmit ranges received in a gap ends it with reason 4, LIMIT_TX_FREQ (A3.4d)."""
+    with Host(ctx.net) as h:
+        p = Path(ctx, h, ddc=F14, cls=CLASS_CW, cw_opts=BREAK_IN)
+        try:
+            h.send(PORT_DUC, duc_specific(cw=BREAK_IN, speed=20, weight=50, hang=500))
+            element(p)
+            t0 = mark(ctx)
+            p.o.idle(0.3)  # keepalives repeating the state in force, inside the gap
+            ctx.eq("packets that repeat the state in force: the hang delay goes on", p.at("key", 0, t0), None)
+            t1 = mark(ctx)
+            p.o.set(duc0_hz=F_OUT)
+            p.o.idle(0.05)
+            got = unkey_reason(h)
+            ctx.eq("a DUC0 outside the ranges in the gap: unkey reason 4, limit id 1 LIMIT_TX_FREQ", got, (0, 4, 1))
+            ctx.check("at once (not at the hang delay's end)", (p.at("key", 0, t1) or 0) - t1 < 20_000,
+                      f"{p.at('key', 0, t1)}")
+        finally:
+            p.stop()
+            h.stop()
+    ctx.part("the Alex word repeated, changed during an element (deferred) and changed in a gap: not modelled")
+
+
+@test("T-A3-34")
+def t_a3_34(ctx: Ctx):
+    """CW break-in with element gaps shorter than the hang delay unkeys at the maximum continuous TX time; with gaps
+    longer than the hang delay the timer restarts at every key (A3.4d). Run with LIMIT_TX_TIME 3000 ms (Table A3-2:
+    the limit may be set stricter), not the built-in 5 min."""
+    from .p2 import LIMIT_TX_TIME
+    with Host(ctx.net) as h:
+        p = Path(ctx, h, ddc=F14, cls=CLASS_CW, cw_opts=BREAK_IN)
+        try:
+            h.send(PORT_DUC, duc_specific(cw=BREAK_IN, speed=20, weight=50, hang=500))
+            p.o.write([(LIMIT_TX_TIME, 3000)], 0.05)
+            t0 = mark(ctx)
+            for _ in range(40):  # 4 s of dots every 100 ms: one transmission
+                element(p, 0.04)
+                p.o.idle(0.06)
+            key, end = p.at("key", 1, t0), p.at("key", 0, t0)
+            got = unkey_reason(h)
+            ctx.check("gaps shorter than the hang delay: unkeyed 3000-3010 ms after the key", None not in (key, end)
+                      and 3_000_000 <= end - key <= 3_010_000, f"{(end - key) / 1000 if None not in (key, end) else None} ms")
+            ctx.eq("reason 4, limit id 7 LIMIT_TX_TIME", None if got is None else got[1:], (4, 7))
+            p.o.idle(0.6)
+            t1 = mark(ctx)
+            for _ in range(7):  # 4.2 s of dots every 600 ms: each a transmission of its own
+                element(p, 0.04)
+                p.o.idle(0.56)
+            ends = [e for e in p.events() if e["kind"] == "key" and e["value"] == 0 and e["t_us"] >= t1]
+            ctx.check("gaps longer than the hang delay: every transmission ends with its hang delay, the timer restarts "
+                      "(no LIMIT_TX_TIME unkey)", len(ends) >= 6 and (unkey_reason(h) or (0, 0, 0))[1] == 1,
+                      f"{len(ends)} ends, TX_STATE {unkey_reason(h)}")
+        finally:
+            p.o.write([(LIMIT_TX_TIME, 0)], 0.05)
+            p.stop()
+            h.stop()
+    ctx.notes.append("run with LIMIT_TX_TIME 3000 ms (stricter, Table A3-2); the built-in 5 min is the same rule")
+
+
+@test("T-A3-10", whole=True)
+def t_a3_10(ctx: Ctx):
+    """While keyed, an Alex word or step-attenuator change in the High Priority packet is applied only after the
+    unkey; a register write that would switch an RF-path relay is rejected with KEYED; a controller ANT or ATU press
+    is ignored and logged (A3.9)."""
+    ctx.need("rf.log")
+    raise Skip("not modelled: the Alex word and the step attenuator in the High Priority packet; a register write that "
+               "switches an RF-path relay (the antenna is read-only until P-ANT-1, the ATU network not addressable); a "
+               "controller ANT or ATU press (ctrl.set)")
+
+
+@test("T-A3-25", whole=True)
+def t_a3_25(ctx: Ctx):
+    """While keyed, a retune inside one tx_band entry that would make the ATU recall another stored state unkeys with
+    reason 6 before the recall; no ATU state changes while keyed (HIS-08; reference model)."""
+    ctx.need("rf.log")
+    raise Skip("not modelled: the ATU's stored states per frequency (HIS-08)")
