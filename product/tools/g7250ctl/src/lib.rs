@@ -42,7 +42,7 @@ pub mod exit {
 }
 
 /// Resolve `host` or `host:port` to an IPv4 socket address, with `default_port` when the port is
-/// left out. The management channel is IPv4 only ([CH394]; A1.11).
+/// left out. The management channel is IPv4 only (\[CH394\]; A1.11).
 pub fn resolve(addr: &str, default_port: u16) -> Result<SocketAddr, String> {
     let with_port = if addr.parse::<std::net::Ipv4Addr>().is_ok() || !addr.contains(':') {
         format!("{addr}:{default_port}")

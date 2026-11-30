@@ -18,7 +18,7 @@ pub mod port {
     pub const HP_STATUS: u16 = 1025;
 }
 
-/// Lengths: General and DUC-specific 60 bytes, DDC-specific and High Priority 1444 ([P2]).
+/// Lengths: General and DUC-specific 60 bytes, DDC-specific and High Priority 1444 (\[P2\]).
 pub const SHORT_LEN: usize = 60;
 pub const LONG_LEN: usize = 1444;
 

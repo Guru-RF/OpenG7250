@@ -34,6 +34,14 @@ cargo build --release     # target/release/g7250ctl
 cargo test                # unit tests and the local-socket tests in tests/socket.rs
 ```
 
+`scripts/check.sh` runs everything a review checks:
+- the tests and clippy (`-D warnings`), each without and with `--features live-tests`;
+- `cargo doc --no-deps` with `RUSTDOCFLAGS='-D warnings'`, public and private items, both ways.
+
+Give extra cargo flags in `CARGO_FLAGS`, for example `CARGO_FLAGS=--offline scripts/check.sh`.
+In doc comments, a citation in brackets that is not a link is escaped (`\[P2\]`). In the
+comments that clap shows as `--help`, write it without brackets instead.
+
 Its own cargo workspace; the protocol crate is `../../firmware/crates/proto` (`g7250-proto`).
 Static builds: `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`, Windows
 `x86_64-pc-windows-msvc` with `-C target-feature=+crt-static`; on macOS the binary is

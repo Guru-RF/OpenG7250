@@ -25,7 +25,7 @@ pub struct Target {
     /// distance); 0 on a real network.
     #[arg(long, default_value_t = 0, value_name = "N")]
     pub port_offset: u16,
-    /// Send every High Priority packet with number 0, as plain [P2] does (unnumbered mode,
+    /// Send every High Priority packet with number 0, as plain openHPSDR P2 does (unnumbered mode,
     /// B11.6a). By default they are numbered from 1, so the radio drops stale copies.
     #[arg(long)]
     pub hp_unnumbered: bool,
@@ -92,7 +92,7 @@ pub enum P2Cmd {
         /// DDC0 frequency in Hz (B6.8).
         #[arg(long, default_value_t = 7_100_000, value_name = "HZ")]
         freq: u64,
-        /// Pause between the set-up packets and the run bit, in ms ([P2] orders nothing
+        /// Pause between the set-up packets and the run bit, in ms (openHPSDR P2 orders nothing
         /// between ports).
         #[arg(long, default_value_t = 50, value_name = "MS")]
         setup_gap: u64,

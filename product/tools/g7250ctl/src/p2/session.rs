@@ -140,7 +140,7 @@ pub struct ArmResult {
 }
 
 impl ArmResult {
-    /// [15:8]: the reject reason (Table B8-3).
+    /// \[15:8\]: the reject reason (Table B8-3).
     pub fn reject_reason(&self) -> u8 {
         (self.state >> 8) as u8
     }
@@ -210,7 +210,7 @@ pub struct Session {
     pub setup_gap: Duration,
     /// Number the High Priority packets (B11.6a): from 1, never 0, restarting at 1 with each
     /// session, so that the radio engages numbered mode and drops stale packets. False sends 0 in
-    /// every one, as plain [P2] does (unnumbered mode).
+    /// every one, as plain \[P2\] does (unnumbered mode).
     pub hp_numbered: bool,
     /// The number the next High Priority packet carries when numbered.
     hp_next: u32,

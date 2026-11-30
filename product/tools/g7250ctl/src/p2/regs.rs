@@ -96,7 +96,7 @@ pub fn parse(s: &str) -> Option<u16> {
     u16::from_str_radix(s.strip_prefix("0x").unwrap_or(s), 16).ok()
 }
 
-/// Arm reject reason, `TX_ARM_STATE` [15:8] (Table B8-3).
+/// Arm reject reason, `TX_ARM_STATE` \[15:8\] (Table B8-3).
 pub fn arm_reject(code: u8) -> &'static str {
     match code {
         0 => "none",
@@ -116,7 +116,7 @@ pub fn arm_reject(code: u8) -> &'static str {
     }
 }
 
-/// Stream reason, `STREAM_STATUS` [6:0] per byte (Table B8-3).
+/// Stream reason, `STREAM_STATUS` \[6:0\] per byte (Table B8-3).
 pub fn stream_reason(code: u8) -> &'static str {
     match code {
         0 => "none or running",
@@ -138,7 +138,7 @@ pub fn stream_reason(code: u8) -> &'static str {
     }
 }
 
-/// Write reject reason, `WRITE_STATUS` [7:0] (Table B8-3).
+/// Write reject reason, `WRITE_STATUS` \[7:0\] (Table B8-3).
 pub fn write_reject(code: u8) -> &'static str {
     match code {
         1 => "UNKNOWN_ADDRESS",
