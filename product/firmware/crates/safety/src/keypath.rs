@@ -178,7 +178,8 @@ pub struct KeyPath {
     /// The configured region (A1.6 C-6): whose transmit ranges apply.
     region: u8,
     /// Bit *i*: `tx_band` entry *i* has a forward-power limit in force of 0 W and is closed, not
-    /// a transmit range in force (0084 (a)).
+    /// a transmit range in force (0084 (a)). Every band closed until the board sets it from the
+    /// configuration (fail-closed; fw re-review N4).
     closed: u16,
     source: Option<Source>,
     keyed_at: u64,
@@ -237,7 +238,7 @@ impl KeyPath {
             req: Requests::default(),
             tx_hz: None,
             region: 0,
-            closed: 0,
+            closed: u16::MAX,
             source: None,
             keyed_at: 0,
             last_hp_ms: 0,
@@ -830,6 +831,7 @@ mod tests {
     fn path() -> (TxCore, KeyPath, Rf) {
         let mut tx = armed();
         let mut k = KeyPath::new();
+        k.set_closed_bands(0); // open, as the board sets it at start
         let mut rf = Rf::default();
         k.pa_enable(true, &mut tx, &mut rf);
         (tx, k, rf)
@@ -851,6 +853,7 @@ mod tests {
         // never called.
         let mut tx = TxCore::new(1, &MEASURED);
         let mut k = KeyPath::new();
+        k.set_closed_bands(0); // open, as the board sets it at start
         let mut rf = Rf::default();
         for i in 0..40u64 {
             if i % 7 == 0 {
@@ -1062,6 +1065,7 @@ mod tests {
     fn pa_enable_cleared_and_mode_class_change_unkey_and_never_rekey() {
         let mut tx = armed();
         let mut k = KeyPath::new();
+        k.set_closed_bands(0); // open, as the board sets it at start
         let mut rf = Rf::default();
         assert_eq!(k.tx_state() & 0x10, 0x10); // PA disabled until the host sets it
         k.pa_enable(true, &mut tx, &mut rf);
@@ -1181,6 +1185,7 @@ mod tests {
         let a = ArmContext { run: true, watchdog_ok: true, level1_active: true, mode_class_declared: true, ..Default::default() };
         assert_eq!(tx.write_tx_arm(v, &a, &mut Rf::default()), ArmOutcome::Armed);
         let mut k = KeyPath::new();
+        k.set_closed_bands(0); // open, as the board sets it at start
         let mut rf = Rf::default();
         k.pa_enable(true, &mut tx, &mut rf);
         (tx, k, rf)
@@ -1218,6 +1223,7 @@ mod tests {
         // This build: 1 is NOT_CALIBRATED, ATU_STATE 5; 0 is accepted and does nothing.
         let mut tx = TxCore::new(1, &MEASURED);
         let mut k = KeyPath::new();
+        k.set_closed_bands(0); // open, as the board sets it at start
         let mut rf = Rf::default();
         assert_eq!(k.atu_tune(1, 0, &mut tx, &ctx(), &mut rf), Err(WriteReject::NotCalibrated));
         assert_eq!(k.atu_tune(0, 0, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::Nothing));
