@@ -2479,7 +2479,12 @@ is a firmware convention with a fixed scale, the **virtual DSP clock** of 122 88
 `phase_word = 2^32 × f(Hz) / 122 880 000` ([P2] General packet byte 37, Discovery reply byte
 21), whatever clock the hardware uses. The firmware converts the phase word to its own
 tuning word; the frequency it tunes is `phase_word × 122 880 000 / 2^32` Hz, to within the
-resolution of its own clock. Record field `dsp_clock_hz` reports 122 880 000 (B4.8; 0003 §3;
+resolution of its own clock. The phase word is the host's: the G7250 takes it as sent. How a host
+rounds `2^32 × f / 122 880 000` to an integer (to nearest with halves up or to even, or down) is
+the host's choice; the results differ by at most 1 LSB, about 0.029 Hz, and the G7250 accepts
+each. Every check on a frequency (the transmit ranges of Table A3-0, A3.4b; the RF-path state,
+A3.1b) uses the frequency the word gives by the formula above, so a host that wants a range
+edge itself sends a word whose frequency is not outside it. Record field `dsp_clock_hz` reports 122 880 000 (B4.8; 0003 §3;
 Annex X2, C4). The real clock of the DDC and DUC is HIS-04; it does not enter the wire
 format. Reason: [P2] states that all openHPSDR FPGA code requires phase words ([P2] General
 packet byte 37 NOTE), and every board of [P2] Appendix A that gives a DSP clock gives
