@@ -5,6 +5,8 @@
       [--param key=value ...]
   python3 -m testbench radio --endpoint ep.json (--test ID ... | --tests tests.json) [--dry-run | --plan]
       [--allow-key --dummy-load] [--no-arm] [...the options of run]   (testbench/radio.py)
+  python3 -m testbench drill --endpoint ep.json [--dry-run] [--allow-key --dummy-load] [--param k=v] [-o out.json]
+      the radio drill toward M4 (testbench/drill.py): a stop on every safety check
 
 The M3 safety tests on the radio: list --target needs-radio --section A3 --section B11 -o m3.json.
 
@@ -197,7 +199,18 @@ def main() -> int:
                                                              "test's pending parameters set); only after M4's go")
     rd.add_argument("--dummy-load", action="store_true", help="the operator confirms the dummy load on both ports")
     rd.add_argument("--no-arm", action="store_true", help="refuse arms too")
+    dr = sub.add_parser("drill", help="the radio drill toward M4 (testbench/drill.py)")
+    dr.add_argument("--endpoint", required=True)
+    dr.add_argument("--dry-run", action="store_true", help="the reference model or an emulator stands in for the radio")
+    dr.add_argument("--allow-key", action="store_true", help="the keyed steps may run (with --dummy-load); only "
+                                                             "after the TX values are measured")
+    dr.add_argument("--dummy-load", action="store_true", help="the operator confirms the dummy load on both ports")
+    dr.add_argument("--param", action="append", default=[])
+    dr.add_argument("-o")
     a = p.parse_args()
+    if a.cmd == "drill":
+        from . import drill
+        return drill.main(a)
     return {"list": cmd_list, "run": cmd_run, "radio": cmd_radio}[a.cmd](a)
 
 
