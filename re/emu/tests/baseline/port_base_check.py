@@ -27,7 +27,7 @@ out, ok = [], True
 def check(name, c, detail=""):
     global ok
     ok &= bool(c)
-    print("%s %s%s" % ("ok  " if c else "FAIL", name, "" if c else " | %s" % detail))
+    print("%s %s%s" % ("ok  " if c else "FAIL", name, "" if c else " | %s" % (detail,)))
 
 
 if not os.environ.get("G7250_MULTI_LANE"):

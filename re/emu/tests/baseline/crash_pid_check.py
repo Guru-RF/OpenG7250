@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory() as d:
                             ("a report before the window: neither", c3, old),
                             ("an absent folder: none ([]), named absent", c4, testlist_run.CRASH_FOLDER_STATE),
                             ("a folder that can't be read: None, named not readable", c5, "")):
-        print("%s %s%s" % ("ok  " if c else "FAIL", name, "" if c else " | %s" % detail))
+        print("%s %s%s" % ("ok  " if c else "FAIL", name, "" if c else " | %s" % (detail,)))
         ok &= c
 print("crash_pid_check: %s" % ("ok" if ok else "FAIL"))
 sys.exit(0 if ok else 1)

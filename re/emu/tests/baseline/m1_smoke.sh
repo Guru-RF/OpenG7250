@@ -70,6 +70,8 @@ echo "[2q] lane/multi_lane.sh: N lanes at once, each in its own tree, a host sam
 python3 tests/baseline/multi_lane_check.py >/dev/null 2>&1 && ok multi_lane || bad multi_lane
 echo "[2r] lane/run_info.py: a product run's bench commit (its extract against git, file for file) and emulator commit beside its result.json (no emulator)"
 python3 tests/baseline/run_info_check.py >/dev/null 2>&1 && ok run_info || bad run_info
+echo "[2s] lane/serve.sh: one emulated G7250 held for a client outside the bench, reached from a host port, stopped by name (stand-in program, base 28250; skips without it)"
+python3 tests/baseline/serve_check.py >/dev/null 2>&1 && ok serve || bad serve
 
 if [ ! -x "$RN" ] && [ ! -f "$RN" ]; then
   echo "[3-4] SKIP (pinned Renode not found at tools/renode-1.17.0)"

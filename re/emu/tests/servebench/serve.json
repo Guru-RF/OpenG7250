@@ -1,0 +1,9 @@
+{
+  "format": "g7250-testlist", "version": 1, "minor": 11,
+  "defaults": { "timeout_s": 30 },
+  "boot": "per-test",
+  "tests": [
+    { "id": "T-SERVE", "title": "hold one emulated G7250 for a client outside the bench (lane/serve.sh)", "reqs": ["runner"],
+      "target": "emulator", "scope": "v1.0", "needs": [], "timeout_s": 86400 }
+  ]
+}

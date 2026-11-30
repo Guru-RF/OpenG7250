@@ -51,3 +51,15 @@ folder, load and the lanes' overlap. `--out` writes the merged result.json. Chec
 `G7250_MULTI_LANE_CMD` replaces a lane's command in `multi_lane.sh` (`bash lane/regr_gated.sh`, or with `--full`
 `bash lane/full_gated.sh <image folder> <tb commit>`); `tests/baseline/multi_lane_check.py` uses it to check the logic
 without an emulator. A counted run uses no replacement and nothing from `.private` in its path.
+
+## One emulated G7250 for a client (`serve.sh`, PLAN item 17)
+
+`lane/serve.sh start <image folder> <name> [hours]` holds one boot of `<image folder>/g7250.elf` for a client
+outside the bench (g7250ctl), not a counted run: `product_run.py` with `tests/servebench`, whose one test T-SERVE
+calls no fixture and holds until `lane/serve.sh stop <name>` or the hours (default 8). It takes the port base
+`G7250_SERVE_PORT_BASE` (default 32500; on m6cmini the lanes take 10000, 17500 and 25000), offers no fixed host
+ports, and runs with the LAN's DHCP server off unless `G7250_SERVE_DHCP=1`. Every start boots on fresh flash. While
+it holds, `.private/serve/<name>/interface.json` gives the radio's address, a local port per spec port, the broadcast
+ports for 1024 and 7251 and the three host ranges (no control socket); `lane/serve.sh status <name>` prints it. Start
+it in the background; it waits for the lane's gate first. `tests/baseline/serve_check.py` (m1_smoke [2s]) runs it with
+the stand-in program on base 28250.
