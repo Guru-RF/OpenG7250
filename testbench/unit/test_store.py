@@ -21,6 +21,12 @@ def word(kind: bytes, value: int = 0) -> bytes:
     return kind + struct.pack(">I", value) + b"\0" * (W - 5)
 
 
+def is_kind(w: bytes, kind: bytes) -> bool:
+    """A kind word: its kind byte and zeros after the value. A secret word that only starts with the kind byte
+    (os.urandom: about 8 in 256 secrets have one) is no kind word (the 30 Nov flake of leaves-rest)."""
+    return w[:1] == kind and w[5:] == b"\0" * (W - 5)
+
+
 class Store:
     """Words of 32 bytes: F first generation, H n compacted generation n, S then 32 bytes a secret,
     T a configuration value, X the C-3 TX time (written only by a compaction, 0072), B the boot counter,
@@ -167,7 +173,7 @@ class Store:
         if n is None or self.broken == "no-state-record":
             return
         v = self.c3()
-        failed = any(w[:1] == b"C" and y + k * W in self.ecc for k, w in self.mem[y].items())
+        failed = any(is_kind(w, b"C") and y + k * W in self.ecc for k, w in self.mem[y].items())
         own = [m for k, m in self.read(y)[1] if k == b"X"]
         if failed and own and self.broken != "looser-after-fallback":
             v = own[-1] if v is None else min(v, own[-1])  # a shorter TX time is the stricter value
@@ -232,7 +238,7 @@ class Store:
             return
         if br == "keeps-torn":
             junk = False
-        if br == "leaves-rest" and not any(w[:1] == b"H" for w in self.mem[y].values()):
+        if br == "leaves-rest" and not any(is_kind(w, b"H") for w in self.mem[y].values()):
             return  # a sector whose first words are gone counts as erased
         if br == "whole-records-only" and not any(k != b"B" for k, _ in recs) and len(self.mem[y]) > 1:
             junk = False

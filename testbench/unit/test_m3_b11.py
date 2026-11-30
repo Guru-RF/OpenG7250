@@ -74,7 +74,7 @@ class Radio:
         out = []
         for a, v in pairs:
             if a == TX_ARM:
-                self.armed_at = time.perf_counter()
+                self.armed_at = CLOCK.perf_counter()
                 out.append((TX_ARM_STATE, 1))
             elif a == TX_ARM_STATE:
                 out.append((a, int(self.armed_at is not None)))
@@ -83,6 +83,28 @@ class Radio:
             elif a == TX_STATE:
                 out.append((a, int(self.keyed) | (1 << 8 if self.keyed else 0) | self.reason << 16))
         return out
+
+
+class VClock:
+    """A virtual clock for the fake and the code under test: every read advances it 0.1 ms, a sleep by its time. The
+    10 ms rule of B11.6a is judged on it, so host load cannot stretch the planned 2-5 ms gaps (the flake of 30 Nov:
+    3 of 20 runs failed with 4 suites in parallel, when the real clock was used)."""
+
+    def __init__(self):
+        self.t = 1000.0
+
+    def perf_counter(self):
+        self.t += 0.0001
+        return self.t
+
+    monotonic = perf_counter
+    time = perf_counter
+
+    def sleep(self, s):
+        self.t += max(0.0, s)
+
+
+CLOCK = VClock()
 
 
 class FakeHost:
@@ -97,7 +119,7 @@ class FakeHost:
 
     def send(self, port, data, kind="unicast"):
         if port == PORT_HP:
-            self.r.hp(data, time.perf_counter())
+            self.r.hp(data, CLOCK.perf_counter())
 
     def recv(self, timeout=0.5, from_port=None):
         return []
@@ -122,7 +144,8 @@ class FakeMgmt(FakeHost):
 def run(fn, broken=None):
     radio = Radio(broken)
     ctx = core.Ctx({"radio": {"ip": "192.0.2.1"}, "fixtures": []})
-    with mock.patch.object(B, "Host", lambda net: FakeHost(radio)), \
+    with mock.patch.object(B, "time", CLOCK), mock.patch.object(A, "time", CLOCK), \
+            mock.patch.object(B, "Host", lambda net: FakeHost(radio)), \
             mock.patch.object(B, "Mgmt", lambda net: FakeMgmt(radio)), \
             mock.patch.object(B, "stats", lambda c: dict(radio.stats)), \
             mock.patch("testbench.mgmt.read_log", lambda c, first=0, complete=False: list(radio.log)), \
