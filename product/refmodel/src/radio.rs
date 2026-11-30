@@ -194,8 +194,8 @@ pub struct Config {
     /// reading). Both default to today's text until ON8ST accepts them.
     pub proposed_0091a: bool,
     pub proposed_0107a: bool,
-    /// --underrun on: the TX IQ underrun unkey of B10.5 (reason 3). Off by default while the bench does not yet feed
-    /// DUC I&Q wherever it keys PTT (the coordinator's steps, 30 Nov 2026).
+    /// The TX IQ underrun unkey of B10.5 (reason 3): on by default since the bench feeds DUC I&Q wherever it keys
+    /// PTT (step 3 of the coordinator's plan, 30 Nov 2026); --underrun off turns it off.
     pub underrun: bool,
 }
 
@@ -227,7 +227,7 @@ impl Default for Config {
             f1_open: false,
             proposed_0091a: false,
             proposed_0107a: false,
-            underrun: false,
+            underrun: true,
         }
     }
 }
@@ -2568,8 +2568,9 @@ impl Radio {
             if self.cfg.underrun && self.tx.source == 1 && !waived && self.duc_fifo.fill() == 0 {
                 let since = *self.underflow_since.get_or_insert(now);
                 let limit = crate::duc::UNDERRUN_US.min(self.keyed_timeout_ms as u64 * MS);
-                if now - since > limit {
-                    self.rf.note(now, "underrun", (now - since) as u32);
+                let len = now.saturating_sub(since); // a tick may come with an earlier time than the one that set it
+                if len > limit {
+                    self.rf.note(now, "underrun", len as u32);
                     self.logf("TX IQ underrun: unkey");
                     self.unkey(unkey::IQ_UNDERRUN, &mut out);
                     self.underflow_since = None;

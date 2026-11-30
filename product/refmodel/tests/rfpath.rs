@@ -499,6 +499,7 @@ fn underrun_on(b: &mut B) {
 #[test]
 fn without_the_switch_no_underrun_unkey() {
     let mut b = B::new(0);
+    b.r.cfg.underrun = false; // --underrun off (on by default since step 3)
     b.ptt = true;
     b.hp();
     b.at(500 * MS);

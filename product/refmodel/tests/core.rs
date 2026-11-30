@@ -120,7 +120,8 @@ fn locked_arm_rejected_and_atu_not_calibrated() {
 
 #[test]
 fn unlocked_arm_and_key() {
-    let cfg = Config { calibrated: true, ..Config::default() };
+    // the keyed timeout with PTT and no DUC I&Q: the underrun (B10.5, on by default) would unkey first: off here
+    let cfg = Config { calibrated: true, underrun: false, ..Config::default() };
     let mut r = Radio::new(cfg, 0);
     let a = host(50000);
     session(&mut r, a, 0);

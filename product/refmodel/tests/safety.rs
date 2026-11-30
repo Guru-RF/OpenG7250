@@ -334,8 +334,9 @@ fn inhibits_at_a_reset_today_and_with_0107a() {
 #[test]
 fn ptt_with_duc_samples_is_held_to_the_bound_a3_4c() {
     // class CW (2), mean-only detector (the model's default), full drive, full-scale constant envelope: the
-    // simulated PA gives 150 W, held to L = 100 W
+    // simulated PA gives 150 W, held to L = 100 W. The samples stop before the judging: the underrun (B10.5, on by default) would unkey first: off here
     let mut b = B::armed();
+    b.r.cfg.underrun = false;
     b.w(&[(reg::TX_MODE_CLASS, 2)]);
     b.ptt(true);
     assert!(b.r.tx.keyed);
@@ -398,8 +399,9 @@ fn an_under_voltage_reduce_is_logged() {
 #[test]
 fn rf_log_gives_the_c_and_c_ages_at_the_keyed_timeout_and_the_standby() {
     // T-A3-13: the keyed timeout (B10.5, by KEYED_TIMEOUT + 10 ms) and the watchdog standby (B5.6, 1000-1100 ms),
-    // each logged with the age of the last packet it judges
+    // each logged with the age of the last packet it judges. PTT without DUC I&Q: the underrun (B10.5, on by default) would unkey first: off here
     let mut b = B::armed();
+    b.r.cfg.underrun = false;
     b.r.rf.log = Some(Vec::new());
     b.ptt(true);
     for _ in 0..1200 {
