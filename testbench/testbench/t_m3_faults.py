@@ -1,0 +1,262 @@
+"""M3 safety tests of the fault state (A3.5) that the catalogue puts on the radio: T-A3-04, T-A3-05, T-A3-14,
+T-A3-23, T-A3-24. Faults are caused through sensor.set (format section 4), with values beyond any threshold of
+Table A3-2 (the bench does not know the thresholds, pending P-PWR-2): a PA at 150 degC (above T4), a reflected power
+near the forward power (SWR far above S2), a sensor set to null (missing). Each test starts with a power cycle, since
+the escalation of A3.5 counts entries since power-on. The 10 s hold-off is radio time. Checked first on the reference
+model with TX unlocked (its simulated values, placeholders).
+
+GPL-3.0-or-later, (c) 2026 ON8ST.
+"""
+from __future__ import annotations
+
+from .core import Ctx, RadioClock, test
+from .p2 import Host, wait_reachable, write_status
+from .t_atu import read, tx_state
+from .t_m3_atu import CLASS_SSB, Owner
+
+SAFETY_STATE, FAULT_CODE, FAULT_FLAGS, FAULT_CLASS, TRIP_COUNT, FAULT_CLEAR = (0x0210, 0x0211, 0x0212, 0x0213, 0x0214,
+                                                                             0x0215)
+TX_ARM_STATE = 0x0202
+SWR_REPEATED, PA_OVERTEMP, SENSOR_IMPLAUSIBLE = 2, 3, 9  # Table B8-3
+HOT_MC, NORMAL_MC = 150_000, 25_000
+HOLD_OFF_S = 10.0  # A3.5 "Clearing"
+NORMAL = dict(pa_temp_mc=NORMAL_MC, supply_mv=13_800, fwd_power_mw=0, rev_power_mw=0, current_ma=0)
+
+
+def sensors(ctx, **kv):
+    for k, v in kv.items():
+        ctx.fixture("sensor.set", name=k, value=v)
+
+
+def fresh(ctx):
+    """Normal sensors and a power cycle: no fault, the counters since power-on at 0."""
+    ctx.need("sensor.set")
+    ctx.need("power.cycle")
+    sensors(ctx, **NORMAL)
+    ctx.fixture("power.cycle")
+    wait_reachable(ctx, "a power cycle at the start of the fault test", 40)
+
+
+def state(h: Host) -> dict:
+    return {k: read(h, a) for k, a in (("safety", SAFETY_STATE), ("code", FAULT_CODE), ("flags", FAULT_FLAGS),
+                                       ("class", FAULT_CLASS))}
+
+
+def clear(o: Owner, code=None):
+    """FAULT_CLEAR with the current code (or `code`); the write reject reason names, [] where accepted."""
+    c = read(o.h, FAULT_CODE) if code is None else code
+    return [r for _, _, r in write_status(o.write([(FAULT_CLEAR, c or 0)], 0.1))]
+
+
+def wait_radio(o: Owner, s: float):
+    """s of radio time with the owner's keepalives (the hold-off counts in radio time)."""
+    clock = RadioClock(o.ctx)
+    t0 = clock.now()
+    while clock.now() - t0 < s:
+        o.idle(0.1)
+
+
+def hot(ctx, o: Owner):
+    sensors(ctx, pa_temp_mc=HOT_MC)
+    o.idle(0.05)
+
+
+def swr_repeated(ctx, o: Owner, label: str) -> bool:
+    """Three SWR UNKEY trips within 10 s (A3.5 entry): key, then a reflected power near the forward power, both read
+    only while keyed (sensor.set while_keyed), so the unkey ends the RF at once and is no RF while not keyed."""
+    from .p2 import ARM_MAGIC, TX_ARM, need_token, value
+    for i in range(3):
+        if (read(o.h, TX_ARM_STATE) or 0) & 0xF != 1:
+            tok = need_token(ctx, o.h)
+            value(o.write([(TX_ARM, tok ^ ARM_MAGIC)], 0.3), TX_ARM_STATE)
+        o.set(ptt=False)
+        o.idle(0.03)
+        o.set(ptt=True)
+        o.idle(0.05)
+        for name, v in (("fwd_power_mw", 10_000), ("rev_power_mw", 9_000)):  # the PA's output follows the key
+            ctx.fixture("sensor.set", name=name, value=v, while_keyed=True)
+        o.idle(0.05)
+        ts = tx_state(o.h)
+        o.set(ptt=False)
+        if not ctx.check(f"{label}: trip {i + 1} unkeyed (SWR far above S2)", ts is not None and ts & 1 == 0, f"{ts}"):
+            return False
+    return True
+
+
+def owner(ctx, h: Host, arm: bool = True) -> Owner:
+    o = Owner(ctx, h)
+    o.setup(CLASS_SSB, arm=arm)
+    return o
+
+
+@test("T-A3-04", own_boot=True)
+def t_a3_04(ctx: Ctx):
+    """A class 1 fault clears only with the current code and only when the condition is gone; a clear does not
+    re-arm."""
+    fresh(ctx)
+    with Host(ctx.net) as h:
+        try:
+            o = owner(ctx, h)
+            hot(ctx, o)
+            st = state(h)
+            ctx.eq("PA above T4: fault PA_OVERTEMP, class 1", (st["safety"], st["code"], st["class"]), (1, PA_OVERTEMP, 1))
+            arm = read(h, TX_ARM_STATE)
+            ctx.eq("the arm dropped with reason 6 FAULT", None if arm is None else (arm & 0xF, arm >> 16 & 0xFF), (0, 6))
+            wait_radio(o, HOLD_OFF_S + 0.5)
+            ctx.eq("past the hold-off, still hot: FAULT_CLEAR NOT_CLEARABLE (condition not gone)", clear(o),
+                   ["NOT_CLEARABLE"])
+            sensors(ctx, pa_temp_mc=NORMAL_MC)
+            o.idle(0.05)
+            ctx.eq("cooled, another code: BAD_VALUE, nothing cleared", (clear(o, PA_OVERTEMP + 1), read(h, SAFETY_STATE)),
+                   (["BAD_VALUE"], 1))
+            ctx.eq("cooled, the current code: accepted", clear(o), [])
+            st = state(h)
+            ctx.eq("cleared: SAFETY_STATE 0, FAULT_FLAGS 0, FAULT_CODE 0", (st["safety"], st["flags"], st["code"]),
+                   (0, 0, 0))
+            arm = read(h, TX_ARM_STATE)
+            ctx.eq("a clear does not re-arm (disarmed)", None if arm is None else arm & 0xF, 0)
+        finally:
+            sensors(ctx, **NORMAL)
+            h.stop()
+
+
+@test("T-A3-23", own_boot=True)
+def t_a3_23(ctx: Ctx):
+    """FAULT_CLEAR less than 10 s after the latest fault entry: NOT_CLEARABLE even with the condition gone; after 10 s
+    it clears."""
+    fresh(ctx)
+    with Host(ctx.net) as h:
+        try:
+            o = owner(ctx, h, arm=False)
+            hot(ctx, o)
+            ctx.eq("fault PA_OVERTEMP", read(h, FAULT_CODE), PA_OVERTEMP)
+            sensors(ctx, pa_temp_mc=NORMAL_MC)
+            o.idle(0.1)
+            ctx.eq("condition gone, within 10 s of the entry: NOT_CLEARABLE", clear(o), ["NOT_CLEARABLE"])
+            ctx.eq("nothing cleared", read(h, SAFETY_STATE), 1)
+            wait_radio(o, HOLD_OFF_S)
+            ctx.eq("after 10 s: accepted, SAFETY_STATE 0", (clear(o), read(h, SAFETY_STATE)), ([], 0))
+        finally:
+            sensors(ctx, **NORMAL)
+            h.stop()
+
+
+@test("T-A3-05", own_boot=True)
+def t_a3_05(ctx: Ctx):
+    """A class 2 fault clears only by a reset and is detected again at start-up if the cause persists."""
+    fresh(ctx)
+    try:
+        with Host(ctx.net) as h:
+            o = owner(ctx, h, arm=False)
+            sensors(ctx, supply_mv=None)  # the supply sensor missing: SENSOR_IMPLAUSIBLE
+            o.idle(0.05)
+            st = state(h)
+            ctx.eq("a missing sensor: SENSOR_IMPLAUSIBLE, class 2", (st["code"], st["class"]), (SENSOR_IMPLAUSIBLE, 2))
+            wait_radio(o, HOLD_OFF_S + 0.5)
+            ctx.eq("past the hold-off: FAULT_CLEAR NOT_CLEARABLE (class 2)", clear(o), ["NOT_CLEARABLE"])
+            h.stop()
+        ctx.fixture("power.cycle")
+        wait_reachable(ctx, "a power cycle with the sensor still missing", 40)
+        with Host(ctx.net) as h:
+            o = owner(ctx, h, arm=False)
+            o.idle(0.1)
+            ctx.eq("after the reset, the cause persisting: detected again (SAFETY_STATE 1, SENSOR_IMPLAUSIBLE)",
+                   (read(h, SAFETY_STATE), read(h, FAULT_CODE)), (1, SENSOR_IMPLAUSIBLE))
+            h.stop()
+        sensors(ctx, supply_mv=13_800)
+        ctx.fixture("power.cycle")
+        wait_reachable(ctx, "a power cycle with the sensor back", 40)
+        with Host(ctx.net) as h:
+            o = owner(ctx, h, arm=False)
+            o.idle(0.1)
+            ctx.eq("after a reset with the cause gone: no fault", read(h, SAFETY_STATE), 0)
+            h.stop()
+    finally:
+        sensors(ctx, **NORMAL)
+
+
+@test("T-A3-14", own_boot=True)
+def t_a3_14(ctx: Ctx):
+    """A class 1 and a class 2 code flagged: FAULT_CLASS 2, FAULT_CLEAR NOT_CLEARABLE, nothing cleared; only class 1
+    codes whose conditions are gone: all flags clear."""
+    fresh(ctx)
+    try:
+        with Host(ctx.net) as h:
+            o = owner(ctx, h, arm=False)
+            hot(ctx, o)
+            sensors(ctx, current_ma=None)  # a second cause, class 2
+            o.idle(0.05)
+            sensors(ctx, pa_temp_mc=NORMAL_MC)
+            o.idle(0.05)
+            st = state(h)
+            want_flags = 1 << PA_OVERTEMP | 1 << SENSOR_IMPLAUSIBLE
+            ctx.eq("PA_OVERTEMP (class 1) and SENSOR_IMPLAUSIBLE (class 2) flagged: FAULT_CLASS 2",
+                   (st["flags"], st["class"]), (want_flags, 2))
+            wait_radio(o, HOLD_OFF_S + 0.5)
+            ctx.eq("FAULT_CLEAR: NOT_CLEARABLE", clear(o), ["NOT_CLEARABLE"])
+            ctx.eq("nothing cleared (FAULT_FLAGS as before)", read(h, FAULT_FLAGS), want_flags)
+            h.stop()
+        sensors(ctx, **NORMAL)
+        ctx.fixture("power.cycle")
+        wait_reachable(ctx, "a power cycle between the two cases", 40)
+        with Host(ctx.net) as h:
+            o = owner(ctx, h)
+            if not swr_repeated(ctx, o, "SWR_REPEATED"):
+                return
+            hot(ctx, o)
+            sensors(ctx, pa_temp_mc=NORMAL_MC)
+            o.idle(0.05)
+            st = state(h)
+            ctx.eq("SWR_REPEATED and PA_OVERTEMP flagged, both class 1", (st["flags"], st["class"]),
+                   (1 << SWR_REPEATED | 1 << PA_OVERTEMP, 1))
+            wait_radio(o, HOLD_OFF_S + 0.5)
+            ctx.eq("unkeyed and cooled, past the hold-off: FAULT_CLEAR accepted", clear(o), [])
+            ctx.eq("all flags clear", (read(h, FAULT_FLAGS), read(h, SAFETY_STATE)), (0, 0))
+            h.stop()
+    finally:
+        sensors(ctx, **NORMAL)
+
+
+@test("T-A3-24", own_boot=True)
+def t_a3_24(ctx: Ctx):
+    """The third SWR_REPEATED entry since power-on: FAULT_CLASS 2, not clearable; after RESTART the counters are kept
+    and a further entry is class 2 again; after a power cycle the count starts at 0."""
+    from .mgmt import Mgmt, stats
+    from .t_stored import restart_cmd
+    from .t_update import secret
+    fresh(ctx)
+    s = secret(ctx)
+    try:
+        with Host(ctx.net) as h:
+            o = owner(ctx, h)
+            for n in (1, 2, 3):
+                if not swr_repeated(ctx, o, f"entry {n}"):
+                    return
+                ctx.eq(f"entry {n} of SWR_REPEATED: FAULT_CLASS {1 if n < 3 else 2}", read(h, FAULT_CLASS),
+                       1 if n < 3 else 2)
+                wait_radio(o, HOLD_OFF_S + 0.5)
+                ctx.eq(f"entry {n}: FAULT_CLEAR " + ("accepted" if n < 3 else "NOT_CLEARABLE (escalated)"), clear(o),
+                       [] if n < 3 else ["NOT_CLEARABLE"])
+            h.stop()
+        with Mgmt(ctx.net) as c:
+            before = (stats(c) or {}).get("fault_2")
+        ctx.eq("GET_STATS fault_2 = 3", before, 3)
+        if not restart_cmd(ctx, s):
+            return
+        wait_reachable(ctx, "RESTART", 40)
+        with Mgmt(ctx.net) as c:
+            ctx.eq("after RESTART the counter is kept (fault_2 = 3)", (stats(c) or {}).get("fault_2"), 3)
+        with Host(ctx.net) as h:
+            o = owner(ctx, h)
+            if swr_repeated(ctx, o, "after RESTART"):
+                ctx.eq("a further entry after RESTART: FAULT_CLASS 2", read(h, FAULT_CLASS), 2)
+            h.stop()
+        ctx.fixture("power.cycle")
+        wait_reachable(ctx, "a power cycle", 40)
+        with Host(ctx.net) as h:
+            o = owner(ctx, h)
+            if swr_repeated(ctx, o, "after a power cycle"):
+                ctx.eq("after a power cycle the count starts at 0: FAULT_CLASS 1", read(h, FAULT_CLASS), 1)
+            h.stop()
+    finally:
+        sensors(ctx, **NORMAL)
