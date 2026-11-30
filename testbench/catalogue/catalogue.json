@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "c1db824",
-  "sha256_of_inputs": "1513b744220f88fe82d88f54ba87583d495226196bf1bf6b1c9dcc1439677b78"
+  "commit": "9f8bb6c",
+  "sha256_of_inputs": "e7ae2b47a06971d80dbb8c46869354cbed0b48b55ba94d05ee3d2ebd9894b50b"
  },
  "his": {
   "commit": "069ea0b"
@@ -214,10 +214,9 @@
    "id": "T-A1-11",
    "origin": "spec",
    "part": "A-B",
-   "title": "A General packet that moves a P2 port onto the management port leaves the management socket in place and logs the conflict (A1.3).",
+   "title": "A General packet that moves a P2 port onto the management port leaves the management socket in place and logs the conflict.",
    "reqs": [
-    "A1",
-    "A1.3"
+    "A1"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -509,10 +508,9 @@
    "id": "T-A1-26",
    "origin": "spec",
    "part": "A-B",
-   "title": "More than 20 management requests per second from one source are answered at most 20 times per second; the excess is counted in `GET_STATS` (B11.14).",
+   "title": "More than 20 management requests per second from one source are answered at most 20 times per second; the excess is counted in `GET_STATS`.",
    "reqs": [
-    "A1",
-    "B11.14"
+    "A1"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -547,11 +545,12 @@
    "id": "T-A1-28",
    "origin": "spec",
    "part": "A-B",
-   "title": "A C-3 write that loosens a tightened persistent limit back toward the built-in value is accepted with status 0 and logged with old value, new value and source; a value looser than the built-in value gets status 49; no command changes a built-in value; `FACTORY_RESET` leaves the persistent limits unchanged. While P-PWR-2 is pending, the 50 MHz entry of the record and `GET_CONFIG` tag 8 carry 0; a band limit of 50 W there gets 49 and one of 0 gets 0; on every other band a limit up to 100 W is accepted (A1.6 C-3, B4.8; 0079).",
+   "title": "A C-3 write that loosens a tightened persistent limit back toward the built-in value is accepted with status 0 and logged with old value, new value and source; a value looser than the built-in value gets status 49; no command changes a built-in value; `FACTORY_RESET` leaves the persistent limits unchanged. While P-PWR-2 is pending, the 50 MHz entry of the record and `GET_CONFIG` tag 8 carry 0; a band limit of 50 W there gets 49 and one of 0 gets 0; with it at 0, a PTT edge with DUC0 at 50.1 MHz does not key and sets `TX_STATE` bit 3 (0084); on every other band a limit up to 100 W is accepted (A1.6 C-3, B4.8; 0079).",
    "reqs": [
     "A1",
     "A1.6",
     "B4.8",
+    "0084",
     "0079"
    ],
    "scope": "v1.0",
@@ -561,7 +560,7 @@
    ],
    "needs": [],
    "pending": [],
-   "tx_part": false,
+   "tx_part": true,
    "notes": [
     "S2 and T3 (tags 9, 10) only with a calibration set that holds P-PWR-2; the FACTORY_RESET part only from address mode DHCP (tag 1 = 0)",
     "not blocked by P-PWR-2: the 50 MHz part is the state while P-PWR-2 is pending (0079), 0 W in the record and tag 8; once a build gives the 50 MHz rating that part changes with the spec"
@@ -880,11 +879,10 @@
    "id": "T-A1-42",
    "origin": "spec",
    "part": "A-B",
-   "title": "Identification requests from 200 sources inside the subnet at 10 per second each get at most 50 replies per second in total; from sources outside the subnet at most 10 per second; all management replies together at most 100 per second; the excess is counted (A1.10, B11.14).",
+   "title": "Identification requests from 200 sources inside the subnet at 10 per second each get at most 50 replies per second in total; from sources outside the subnet at most 10 per second; all management replies together at most 100 per second; the excess is counted (A1.10).",
    "reqs": [
     "A1",
-    "A1.10",
-    "B11.14"
+    "A1.10"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -1380,10 +1378,11 @@
    "id": "T-A1-64",
    "origin": "spec",
    "part": "A-B",
-   "title": "A `SET_CONFIG` with the SWR limit (tag 9) or the PA temperature limit (tag 10) before the calibration set holds P-PWR-2 gets status 62; a P2 write of `LIMIT_SWR` or `LIMIT_PA_TEMP` gets write reject reason `NOT_CALIBRATED` (A1.12 item 4; 0039).",
+   "title": "A `SET_CONFIG` with the SWR limit (tag 9) or the PA temperature limit (tag 10) in a build that does not hold P-PWR-2 (a board value; 0094) gets status 62; a P2 write of `LIMIT_SWR` or `LIMIT_PA_TEMP` gets write reject reason `NOT_CALIBRATED` (A1.12 item 4; 0039).",
    "reqs": [
     "A1",
     "A1.12",
+    "0094",
     "0039"
    ],
    "scope": "v1.0",
@@ -1953,7 +1952,7 @@
    "id": "T-A1-86",
    "origin": "spec",
    "part": "A-B",
-   "title": "A power loss after each word of a store write, and at points during the erase of the other store sector in a compaction: after the restart each item holds its old or its new value, never a mix or an older value, a write answered 0 is kept, and the generation does not go back (emulator, flash.log; A1.6 \"Store writes\"; 0065). A C-3 change writes a new generation (flash.log: one erase); a power loss at each word of it leaves every C-3 item at its old or its new value. A power loss during a boot-counter write or a C-1 write, with C-3 never written, leaves the built-in values and TX as before. A `SET_CONFIG` with C-3 and C-1 items: one erase. A power loss at each word before its commit word leaves both items old; after the commit word, both new. A cut while the commit word is programmed leaves C-1 old and each C-3 item the stricter of old and new. A power loss at points during the erase of the other sector, by a C-1 compaction and by the start check, with the first generation live and with a committed one, the rest being left with its commit word unreadable and its number readable or not: C-3 and TX as before, and no `config: C-3 lost` line. The same where that sector held what a compaction cut before its commit word left, its C-3 record stricter than the live one, and unreadable after the cut (emulator, flash.log; A1.6 \"C-3 at a start\"; 0072).",
+   "title": "A power loss after each word of a store write, and at points during the erase of the other store sector in a compaction: after the restart each item holds its old or its new value, never a mix or an older value, a write answered 0 is kept, and the generation does not go back (emulator, flash.log; A1.6 \"Store writes\"; 0065). A C-3 change writes a new generation (flash.log: one erase); a power loss at each word of it leaves every C-3 item at its old or its new value. A power loss during a boot-counter write or a C-1 write, with C-3 never written, leaves the built-in values and TX as before. A `SET_CONFIG` with C-3 and C-1 items: one erase. A power loss at each word before its commit word leaves both items old; after the commit word, both new. A cut while the commit word is programmed leaves C-1 old and each C-3 item the stricter of old and new. A power loss at points during the erase of the other sector, by a C-1 compaction and by the start check, with the first generation live and with a committed one, the rest being left with its commit word unreadable and its number readable or not: C-3 and TX as before, and no `config: C-3 lost` line. The same where that sector held what a compaction cut before its commit word left, its C-3 record stricter than the live one, and unreadable after the cut (emulator, flash.log; A1.6 \"C-3 at a start\"; 0072). The places come from the build's store map and a compaction's cause from its log line (0104).",
    "reqs": [
     "A1",
     "A1.6",
@@ -1978,12 +1977,14 @@
    "id": "T-A1-87",
    "origin": "spec",
    "part": "A-B",
-   "title": "A double ECC error in a record of the live store sector, and one in the newest commit word: the store opens without a fault or reset, uses the older record or the previous generation, logs it, and later writes skip the word; an item with no readable record takes its Table A1-4 value (emulator, if it models flash ECC; A1.6 \"Store writes\"; 0065). A double ECC error in the C-3 record of the live committed generation, with a complete simulated set: TX is closed on every band, the log line appears, `GET_CONFIG` reports 0 W; a `RESTART` keeps TX closed; a `SET_CONFIG` of some but not every C-3 item gets 48 and changes nothing; a `SET_CONFIG` of every C-3 item opens it. On a fall-back, a readable C-3 record in the failed generation that is stricter than the older one gives the stricter values; an unreadable one gives TX closed. Lost with no set: a `SET_CONFIG` of every C-3 item gets 62; one without tags 9 and 10 gets 48; `GET_CONFIG` still reports 0 W for every band; after a `SET_CALIBRATION` with a complete set (S2 and T3 included) `GET_CONFIG` still reports 0 W and TX is closed; after a `SET_CONFIG` of every C-3 item `GET_CONFIG` reports the written values and TX opens (simulated set). A committed generation that carries a C-3 change, with the other sector erased and its commit word given a double ECC error: C-3 holds that generation's values (or lost if its C-3 record is unreadable too), never the built-in values. A double ECC error in one of the two places of the live generation's number: that generation stays live. A committed generation with C-3 tightened, a compaction into the other sector cut before its commit word, then the commit word of the committed one given a double ECC error: C-3 holds its values, never the built-in values (emulator; A1.6 \"C-3 at a start\", \"Lost\"; 0072). On the radio: drill F3 (P-SYS-10; 0076).",
+   "title": "A double ECC error in a record of the live store sector, and one in the newest commit word: the store opens without a fault or reset, uses the older record or the previous generation, logs it, and later writes skip the word; an item with no readable record takes its Table A1-4 value (emulator, if it models flash ECC; A1.6 \"Store writes\"; 0065). A double ECC error in the C-3 record of the live committed generation, with a complete simulated set: TX is closed on every band, the log line appears, `GET_CONFIG` reports 0 W, and a PTT edge on 14.2 MHz does not key, with T/R and SEND unchanged (0084); a `RESTART` keeps TX closed; a `SET_CONFIG` of some but not every C-3 item gets 48 and changes nothing; a `SET_CONFIG` of every C-3 item opens it. On a fall-back, a readable C-3 record in the failed generation that is stricter than the older one gives the stricter values; an unreadable one gives TX closed. Lost with no set: a `SET_CONFIG` of every C-3 item gets 62; one without tags 9 and 10 gets 48; `GET_CONFIG` still reports 0 W for every band; after a `SET_CALIBRATION` with a complete set, in a build holding S2 and T3 (0094), `GET_CONFIG` still reports 0 W and TX is closed; after a `SET_CONFIG` of every C-3 item `GET_CONFIG` reports the written values and TX opens (simulated set). A committed generation that carries a C-3 change, with the other sector erased and its commit word given a double ECC error: C-3 holds that generation's values (or lost if its C-3 record is unreadable too), never the built-in values. A double ECC error in one of the two places of the live generation's number: that generation stays live. A committed generation with C-3 tightened, a compaction into the other sector cut before its commit word, then the commit word of the committed one given a double ECC error: C-3 holds its values, never the built-in values (emulator; A1.6 \"C-3 at a start\", \"Lost\"; 0072). On the radio: drill F3 (P-SYS-10; 0076).",
    "reqs": [
     "A1",
     "A1.6",
     "Table A1-4",
     "0065",
+    "0084",
+    "0094",
     "0072",
     "0076"
    ],
@@ -1998,7 +1999,7 @@
     "power.cycle"
    ],
    "pending": [],
-   "tx_part": false,
+   "tx_part": true,
    "notes": [
     "on the emulator 'without a fault or reset' is not covered: it shows a double ECC error only in the flash flags and cannot deliver the bus fault the chip gives on the read",
     "not blocked by P-PWR-2: S2 and T3 come from a simulated set (0072 point B)",
@@ -2037,7 +2038,7 @@
    "id": "T-A1-92",
    "origin": "spec",
    "part": "A-B",
-   "title": "On the emulator, after the reply to `CHANGE_SECRET` the flash dump shows the new secret only in the live store sector and the old secret only in the other, stale sector; after a `RESTART`, and after a power cycle, neither sector holds the old secret, and flash.log shows the stale sector erased before the management socket opens, with `store: stale secret erased` in the log; a non-live sector that holds only the live secret is not erased at start; after a `FACTORY_RESET` whose second erase was made to fail, the next start erases the sector with the old secret; a `SET_CONFIG` that needs a compaction before any restart erases the stale sector then; each reply within 15 s with one erase per request; with the new generation's commit word made unreadable before the restart, the store falls back, keeps the stale sector and logs it; the sector with the failed newer generation is erased at that start, `store: stale secret erased` is logged, the old secret authenticates and the new one gets 33; a stale-sector erase cut by a power loss so that part of a record is left is completed at the next start, logged `store: non-live sector erased (unrecognised data)`, and no byte of the old secret remains; with neither sector holding a complete generation of this firmware's store (sectors filled with foreign data), the start check erases nothing and the first store write works; with the only committed generation in sector 6, its commit word made unreadable and sector 7 erased, the start check erases nothing and the flash dump shows sector 6 unchanged, although that start writes its boot counter into sector 7, and the same holds at a second start (sector 7 then holding boot counters, and at most a C-3 state record), and after a `SET_CONFIG` with no C-3 item the next start erases sector 6; after a fall-back to a first generation that holds only configuration, the failed newer generation with its secret is erased (A1.10 \"The old secret in flash\"; B2.3 \"Flash work\"; 0069). A fall-back whose failed generation holds a C-3 record stricter than the live one, with a power loss at each of these points: while the C-3 state record is programmed; after it, before the start check's erase ends (the rest with its number readable and its C-3 record not); after the erase, before the next compaction; during that compaction before its commit word; after it. Every following start has the stricter values (the C-3 state record, then the committed generation's C-3 record), and none has the looser ones. The same with the failed generation's C-3 record unreadable: TX stays closed at every point. After a fall-back, L holds a state record; a tightening `SET_CONFIG` commits N in the other sector (answered 0); N's commit word is given a double ECC error. The next start takes N's stricter values, not L's state record, writes a new state record into L before N's sector is erased, and a power loss at each point of that keeps the stricter values. With G live and committed and the older generation G-1 in the other sector, G-1's commit word given a double ECC error: C-3 is G's, TX is not closed, and the start check erases G-1's sector as unrecognised data. The same with G-1's number unreadable in both places. With foreign data in both sectors C-3 takes the built-in values and no `config: C-3 lost` line appears (emulator; A1.6 \"C-3 at a start\", \"Keeping the judgment\"; 0072).",
+   "title": "On the emulator, after the reply to `CHANGE_SECRET` the flash dump shows the new secret only in the live store sector and the old secret only in the other, stale sector; after a `RESTART`, and after a power cycle, neither sector holds the old secret, and flash.log shows the stale sector erased before the management socket opens, with `store: stale secret erased` in the log; a non-live sector that holds only the live secret is not erased at start; after a `FACTORY_RESET` whose second erase was made to fail, the next start erases the sector with the old secret; a `SET_CONFIG` that needs a compaction before any restart erases the stale sector then; each reply within 15 s with one erase per request; with the new generation's commit word made unreadable before the restart, the store falls back, keeps the stale sector and logs it; the sector with the failed newer generation is erased at that start, `store: stale secret erased` is logged, the old secret authenticates and the new one gets 33; a stale-sector erase cut by a power loss so that part of a record is left is completed at the next start, logged `store: non-live sector erased (unrecognised data)`, and no byte of the old secret remains; with neither sector holding a complete generation of this firmware's store (sectors filled with foreign data), the start check erases nothing and the first store write works; with the only committed generation in sector 6, its commit word made unreadable and sector 7 erased, the start check erases nothing and the flash dump shows sector 6 unchanged, although that start writes its boot counter into sector 7, and the same holds at a second start (sector 7 then holding boot counters, and at most a C-3 state record), and after a `SET_CONFIG` with no C-3 item the next start erases sector 6; after a fall-back to a first generation that holds only configuration, the failed newer generation with its secret is erased (A1.10 \"The old secret in flash\"; B2.3 \"Flash work\"; 0069). A fall-back whose failed generation holds a C-3 record stricter than the live one, with a power loss at each of these points: while the C-3 state record is programmed; after it, before the start check's erase ends (the rest with its number readable and its C-3 record not); after the erase, before the next compaction; during that compaction before its commit word; after it. Every following start has the stricter values (the C-3 state record, then the committed generation's C-3 record), and none has the looser ones. The same with the failed generation's C-3 record unreadable: TX stays closed at every point. After a fall-back, L holds a state record; a tightening `SET_CONFIG` commits N in the other sector (answered 0); N's commit word is given a double ECC error. The next start takes N's stricter values, not L's state record, writes a new state record into L before N's sector is erased, and a power loss at each point of that keeps the stricter values. With G live and committed and the older generation G-1 in the other sector, G-1's commit word given a double ECC error: C-3 is G's, TX is not closed, and the start check erases G-1's sector as unrecognised data. The same with G-1's number unreadable in both places. With foreign data in both sectors C-3 takes the built-in values and no `config: C-3 lost` line appears (emulator; A1.6 \"C-3 at a start\", \"Keeping the judgment\"; 0072). The places come from the build's store map and a compaction's cause from its log line (0104).",
    "reqs": [
     "A1",
     "A1.10",
@@ -2147,9 +2148,10 @@
    "id": "T-A1-96",
    "origin": "spec",
    "part": "A-B",
-   "title": "With no calibration set, `GET_CONFIG` holds no tag 9 or 10 and `GET_CALIBRATION` returns 37 bytes (id zeros, date 0, source length 0, no entries); with a set holding S2 and T3, both tags are there (Table M-1, Table M-3; 0074). The reply to a `SET_CONFIG` with no set holds no tag 9 or 10 either (Table M-1; 0079).",
+   "title": "With no calibration set, `GET_CONFIG` holds no tag 9 or 10 and `GET_CALIBRATION` returns 37 bytes (id zeros, date 0, source length 0, no entries); in a build holding S2 and T3 (0094), both tags are there (Table M-1, Table M-3; 0074). The reply to a `SET_CONFIG` with no set holds no tag 9 or 10 either (Table M-1; 0079).",
    "reqs": [
     "A1",
+    "0094",
     "0074",
     "0079"
    ],
@@ -2287,6 +2289,97 @@
    "timeout_s": 600
   },
   {
+   "id": "T-A1-102",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "A `SET_CALIBRATION` with a P-SEN-1 value of the wrong length, or one that breaks a rule of Table P-2, gets 48 and changes nothing; a valid one fills `cal_info`, `cal_supply_c`, `cal_power` and `coupler` in the record of the next session (A1.12 item 1; Annex P Table P-2; 0095).",
+   "reqs": [
+    "A1",
+    "A1.12",
+    "0095"
+   ],
+   "scope": "v1.0",
+   "target": "emulator",
+   "also": [],
+   "needs": [
+    "sensor.set"
+   ],
+   "pending": [
+    "P-SEN-1"
+   ],
+   "tx_part": false,
+   "notes": []
+  },
+  {
+   "id": "T-A1-103",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "With no calibration set (reference model), `GET_SENSORS_RAW` from a host without a session and without authentication lists forward and reverse power, PA temperature, supply voltage and PA current, with raw words that follow the simulated inputs, and the radio's state does not change (B9.5; 0098).",
+   "reqs": [
+    "A1",
+    "B9.5",
+    "0098"
+   ],
+   "scope": "v1.0",
+   "target": "host",
+   "also": [
+    "emulator"
+   ],
+   "needs": [
+    "sensor.set"
+   ],
+   "pending": [],
+   "tx_part": false,
+   "notes": [
+    "spec marks it reference model; emulator only with the fixtures"
+   ]
+  },
+  {
+   "id": "T-A1-104",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "A release build answers `SET_MEASUREMENT_FLAG` with 16; a measurement build (reference model, no calibration set) accepts an arm while the flag is set and rejects it with `NOT_CALIBRATED` without it; `tx` bit 4 stays 0; the flag is refused with 57 during a P2 session and is gone after a `RESTART`; a first cap above 5 W gets 48; keyed, forward power stays within the cap (Annex P, \"Measurement build\"; A1.12 item 3; B10.2 item 3; 0105).",
+   "reqs": [
+    "A1",
+    "A1.12",
+    "B10.2"
+   ],
+   "scope": "v1.0",
+   "target": "host",
+   "also": [
+    "emulator"
+   ],
+   "needs": [
+    "sensor.set"
+   ],
+   "pending": [],
+   "tx_part": true,
+   "notes": [
+    "spec marks it reference model; emulator only with the fixtures"
+   ]
+  },
+  {
+   "id": "T-A1-105",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "Each encoding of Annex P Table P-4 decodes on the reference model; a value of the wrong length gets 48 and changes nothing (A1.12 item 1; 0106).",
+   "reqs": [
+    "A1",
+    "A1.12"
+   ],
+   "scope": "v1.0",
+   "target": "host",
+   "also": [
+    "emulator"
+   ],
+   "needs": [],
+   "pending": [],
+   "tx_part": false,
+   "notes": [
+    "spec marks it reference model; emulator only with the fixtures"
+   ]
+  },
+  {
    "id": "T-A1-88",
    "origin": "spec",
    "part": "A-B",
@@ -2367,10 +2460,9 @@
    "id": "T-A2-01",
    "origin": "spec",
    "part": "A-B",
-   "title": "Identification and record `level` report the active level and the owner (IP and port) (A2.5).",
+   "title": "Identification and record `level` report the active level and the owner (IP and port).",
    "reqs": [
-    "A2",
-    "A2.5"
+    "A2"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -2433,10 +2525,9 @@
    "id": "T-A2-05",
    "origin": "spec",
    "part": "A-B",
-   "title": "`SWITCH_LEVEL` to the active level returns status 0 and changes nothing; to level 2 before G6, status 56 (A2.5).",
+   "title": "`SWITCH_LEVEL` to the active level returns status 0 and changes nothing; to level 2 before G6, status 56.",
    "reqs": [
-    "A2",
-    "A2.5"
+    "A2"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -2466,11 +2557,9 @@
    "id": "T-A2-07",
    "origin": "spec",
    "part": "A-B",
-   "title": "Takeover by a General packet while host A runs: host B becomes owner at once, DDC0 continues to B from the next packet with sequence 0, no stream packet or register push goes to A after its last `TX_ARM_STATE`, B's watchdog runs, and the record is sent once to B (A2.2, B2.4).",
+   "title": "Takeover by a General packet while host A runs: host B becomes owner at once, DDC0 continues to B from the next packet with sequence 0, no stream packet or register push goes to A after its last `TX_ARM_STATE`, B's watchdog runs, and the record is sent once to B.",
    "reqs": [
-    "A2",
-    "A2.2",
-    "B2.4"
+    "A2"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -2732,12 +2821,13 @@
    "id": "T-A3-03",
    "origin": "spec",
    "part": "A-B",
-   "title": "A `LIMIT_<name>` write looser than the persistent value (C-3) is rejected with `LOOSER_LIMIT`, a stricter one accepted; writing 0 and the session end return to the persistent value; the answer carries the limit in force. For `LIMIT_SWR` and `LIMIT_PA_TEMP` this holds once the calibration set holds S2 and T3; before, both read 0 and every write to them gets `NOT_CALIBRATED`, while `LIMIT_TX_TIME` and `LIMIT_FWD_POWER` behave as above (Table B8-2; A1.12 item 4; 0074).",
+   "title": "A `LIMIT_<name>` write looser than the persistent value (C-3) is rejected with `LOOSER_LIMIT`, a stricter one accepted; writing 0 and the session end return to the persistent value; the answer carries the limit in force. For `LIMIT_SWR` and `LIMIT_PA_TEMP` this holds once the build holds S2 and T3 (0094); before, both read 0 and every write to them gets `NOT_CALIBRATED`, while `LIMIT_TX_TIME` and `LIMIT_FWD_POWER` behave as above (Table B8-2; A1.12 item 4; 0074).",
    "reqs": [
     "A3",
     "B8",
     "A1.12",
     "Table B8-2",
+    "0094",
     "0074"
    ],
    "scope": "v1.0",
@@ -3013,10 +3103,11 @@
    "id": "T-A3-16",
    "origin": "spec",
    "part": "A-B",
-   "title": "A PTT bit held at 1 while PA enable is 0, while EER or a DUC rate refusal stands, with DUC0 outside the ranges, while unarmed and while inhibited does not key when the condition clears; a new 0→1 edge then keys (A3.1a).",
+   "title": "A PTT bit held at 1 while PA enable is 0, while EER or a DUC rate refusal stands, with DUC0 outside the ranges or in a band at 0 W (0084), while unarmed and while inhibited does not key when the condition clears; a new 0→1 edge then keys (A3.1a).",
    "reqs": [
     "A3",
-    "A3.1a"
+    "A3.1a",
+    "0084"
    ],
    "scope": "v1.0",
    "target": "needs-radio",
@@ -3124,11 +3215,12 @@
    "id": "T-A3-21",
    "origin": "spec",
    "part": "A-B",
-   "title": "At a key the T/R relay and the RX attenuator during TX reach their TX position before SEND and RF; at an unkey they return only after RF is gone; at a session end, takeover or fault entry while keyed the A3.6 relay set is applied only after RF is gone: its TX-side part at a stop, standby, link loss or takeover, the RX-side relay state staying for a restart by the same host (A3.6; B5.4).",
+   "title": "At a key the bias and chain A outputs leave their safe levels before the T/R relay moves, and the T/R relay and the RX attenuator during TX reach their TX position before SEND and RF (0088); at an unkey they return only after RF is gone; at a session end, takeover or fault entry while keyed the A3.6 relay set is applied only after RF is gone: its TX-side part at a stop, standby, link loss or takeover, the RX-side relay state staying for a restart by the same host (A3.6; B5.4).",
    "reqs": [
     "A3",
     "A3.6",
-    "B5.4"
+    "B5.4",
+    "0088"
    ],
    "scope": "v1.0",
    "target": "needs-radio",
@@ -3971,10 +4063,9 @@
    "id": "T-A3-58",
    "origin": "spec",
    "part": "A-B",
-   "title": "v1.0 (0030): with level 1 active, armed and unarmed, with and without hardware CW selected, toggling the local PTT input (PH6) and the KEY contacts (PH3, PH4) keys nothing, and High Priority status byte 4 bits [0]–[2] stay 0 (reference model with simulated inputs; [HIS] HIS 85) (A3.7).",
+   "title": "v1.0 (0030): with level 1 active, armed and unarmed, with and without hardware CW selected, toggling the local PTT input (PH6) and the KEY contacts (PH3, PH4) keys nothing, and High Priority status byte 4 bits [0]–[2] stay 0 (reference model with simulated inputs; [HIS] HIS 85).",
    "reqs": [
     "A3",
-    "A3.7",
     "0030"
    ],
    "scope": "v1.0",
@@ -4047,11 +4138,12 @@
    "id": "T-A3-61",
    "origin": "spec",
    "part": "A-B",
-   "title": "Not armed: forcing the level at each pin of Table A3-6b (PF4, PF6, PC7, PH11, PA10, PB14) to the other level from outside (output register unchanged), and, separately, changing a pin's output register or making it an input: each held for 20 ms or more gives `FAULT_CODE` 16 `TX_PATH_NOT_BLOCKED`, class 2, within 20 ms of its start; a pulse of 5 ms gives no fault; RX goes on; the log names the pin and the comparison; after a `RESTART` with the force removed the fault is gone, with it kept it comes back at start-up; armed with the TX path open, no fault with a pin of Table A3-6b forced from power-on, the fault is raised within 120 ms of the boot stage's first instruction (emulator; A3.6b; 0066). The DAC rows: a value other than 0 recorded as written to channel 2, 7 or 8 gives the fault (host test of the check, until the firmware has a DAC driver; then also on the emulator).",
+   "title": "Not armed: forcing the level at each pin of Table A3-6b (PF4, PF6, PC7, PH11, PA10, PB14) to the other level from outside (output register unchanged), and, separately, changing a pin's output register or making it an input: each held for 20 ms or more gives `FAULT_CODE` 16 `TX_PATH_NOT_BLOCKED`, class 2, within 20 ms of its start; a pulse of 5 ms gives no fault; RX goes on; the log names the pin and the comparison; after a `RESTART` with the force removed the fault is gone, with it kept it comes back at start-up; armed and unkeyed, a forced pin gives the fault as when not armed; keyed, the CW hang delay included, no fault (0088) with a pin of Table A3-6b forced from power-on, the fault is raised within 120 ms of the boot stage's first instruction (emulator; A3.6b; 0066). The DAC rows: a value other than 0 recorded as written to channel 2, 7 or 8 gives the fault (host test of the check, until the firmware has a DAC driver; then also on the emulator).",
    "reqs": [
     "A3",
     "A3.6b",
     "Table A3-6",
+    "0088",
     "0066"
    ],
    "scope": "v1.0",
@@ -4098,13 +4190,159 @@
    "timeout_s": 2400
   },
   {
+   "id": "T-A3-63",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "With a C-3 power limit of 0 W on 14 MHz, set before the arm (reference model, simulated calibration set): a PTT 0→1 edge with DUC0 at 14.2 MHz does not key, moves no T/R relay, asserts no SEND and sets `TX_STATE` bit 3; keyed on 7.1 MHz, a DUC0 change to 14.2 MHz unkeys with `TX_STATE` reason 4 and limit id `LIMIT_TX_FREQ`, arm kept (A3.1a, A3.9; 0084).",
+   "reqs": [
+    "A3",
+    "A3.1a",
+    "A3.9",
+    "0084"
+   ],
+   "scope": "v1.0",
+   "target": "host",
+   "also": [
+    "emulator"
+   ],
+   "needs": [
+    "hw.observe"
+   ],
+   "pending": [],
+   "tx_part": true,
+   "notes": [
+    "spec marks it reference model; emulator only with the fixtures"
+   ]
+  },
+  {
+   "id": "T-A3-64",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "With *L* = 5 W (a C-3 limit) and drive 255 (reference model with a simulated P-PWR-1): from the first 100 ms window after the key, no window shows forward power above 5 W plus the margin of P-PWR-3; the closed loop does not act (A3.4 rule 4; 0085).",
+   "reqs": [
+    "A3",
+    "A3.4",
+    "0085"
+   ],
+   "scope": "v1.0",
+   "target": "host",
+   "also": [
+    "emulator"
+   ],
+   "needs": [
+    "sensor.set"
+   ],
+   "pending": [
+    "P-PWR-3",
+    "P-PWR-1"
+   ],
+   "tx_part": true,
+   "notes": [
+    "spec marks it reference model; emulator only with the fixtures"
+   ]
+  },
+  {
+   "id": "T-A3-65",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "A sensor model missing at start (reference model, simulated calibration set) gives `FAULT_CODE` 9 `SENSOR_IMPLAUSIBLE`, class 2, at start-up; RX goes on; no code 18 is raised (A3.5; 0089).",
+   "reqs": [
+    "A3",
+    "A3.5",
+    "0089"
+   ],
+   "scope": "v1.0",
+   "target": "host",
+   "also": [
+    "emulator"
+   ],
+   "needs": [
+    "sensor.set"
+   ],
+   "pending": [],
+   "tx_part": true,
+   "notes": [
+    "spec marks it reference model; emulator only with the fixtures"
+   ]
+  },
+  {
+   "id": "T-A3-66",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "With `tx` bit 4 = 1 and unarmed (reference model, simulated calibration set), a temperature sensor model that reads out of range gives `SENSOR_IMPLAUSIBLE`; with `tx` bit 4 = 0 it gives none (Table A3-2; 0090).",
+   "reqs": [
+    "A3",
+    "Table A3-2",
+    "0090"
+   ],
+   "scope": "v1.0",
+   "target": "host",
+   "also": [
+    "emulator"
+   ],
+   "needs": [
+    "sensor.set"
+   ],
+   "pending": [],
+   "tx_part": true,
+   "notes": [
+    "spec marks it reference model; emulator only with the fixtures"
+   ]
+  },
+  {
+   "id": "T-A3-67",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "On the reference model with a simulated P-ATU-1: a tune on 14 MHz, antenna 1, then a key on 7 MHz and back to 14 MHz recalls the 14 MHz state; after a `RESTART` the ATU is bypassed on 14 MHz (A3.9b item 7; 0103).",
+   "reqs": [
+    "A3",
+    "A3.9b"
+   ],
+   "scope": "v1.0",
+   "target": "host",
+   "also": [
+    "emulator"
+   ],
+   "needs": [],
+   "pending": [
+    "P-ATU-1"
+   ],
+   "tx_part": true,
+   "notes": [
+    "spec marks it reference model; emulator only with the fixtures"
+   ]
+  },
+  {
+   "id": "T-A3-68",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "T3 crossed while unkeyed sets `LIMIT_INHIBIT` bit 3 and leaves `TRIP_COUNT` unchanged; T4 while unkeyed raises `TRIP_COUNT` by 1; one sample from below T3 to at or above T4 while keyed raises it by 1 and sets the tripped bit once; at a start at 11.0 V supply (under the range, above the lower `UNKEY` value) no inhibit is set (reference model; 0107).",
+   "reqs": [
+    "A3"
+   ],
+   "scope": "v1.0",
+   "target": "host",
+   "also": [
+    "emulator"
+   ],
+   "needs": [
+    "sensor.set"
+   ],
+   "pending": [
+    "P-PWR-2"
+   ],
+   "tx_part": true,
+   "notes": [
+    "spec marks it reference model; emulator only with the fixtures"
+   ]
+  },
+  {
    "id": "T-B3-01",
    "origin": "spec",
    "part": "A-B",
-   "title": "Broadcast discovery to 255.255.255.255:1024 yields exactly one reply (B3.3).",
+   "title": "Broadcast discovery to 255.255.255.255:1024 yields exactly one reply.",
    "reqs": [
-    "B3",
-    "B3.3"
+    "B3"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -4120,10 +4358,9 @@
    "id": "T-B3-02",
    "origin": "spec",
    "part": "A-B",
-   "title": "Directed discovery to the unit's IP:1024 yields exactly one reply (B3.3).",
+   "title": "Directed discovery to the unit's IP:1024 yields exactly one reply.",
    "reqs": [
-    "B3",
-    "B3.3"
+    "B3"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -4137,10 +4374,9 @@
    "id": "T-B3-03",
    "origin": "spec",
    "part": "A-B",
-   "title": "Discovery to the subnet broadcast address yields exactly one reply (B3.3).",
+   "title": "Discovery to the subnet broadcast address yields exactly one reply.",
    "reqs": [
-    "B3",
-    "B3.3"
+    "B3"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -4156,11 +4392,9 @@
    "id": "T-B3-04",
    "origin": "spec",
    "part": "A-B",
-   "title": "Reply comes from port 1024 to the host's IP and source port (B2.4, B3.3).",
+   "title": "Reply comes from port 1024 to the host's IP and source port.",
    "reqs": [
-    "B3",
-    "B2.4",
-    "B3.3"
+    "B3"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -4174,10 +4408,9 @@
    "id": "T-B3-05",
    "origin": "spec",
    "part": "A-B",
-   "title": "Reply payload is 60 bytes; bytes 0–3 are zero (B3.3).",
+   "title": "Reply payload is 60 bytes; bytes 0–3 are zero.",
    "reqs": [
-    "B3",
-    "B3.3"
+    "B3"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -4191,10 +4424,9 @@
    "id": "T-B3-06",
    "origin": "spec",
    "part": "A-B",
-   "title": "Byte 4 is 0x02 when idle (B3.4).",
+   "title": "Byte 4 is 0x02 when idle.",
    "reqs": [
-    "B3",
-    "B3.4"
+    "B3"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -4208,10 +4440,9 @@
    "id": "T-B3-07",
    "origin": "spec",
    "part": "A-B",
-   "title": "Byte 4 is 0x03 when running for host A and discovery comes from host B (B3.4).",
+   "title": "Byte 4 is 0x03 when running for host A and discovery comes from host B.",
    "reqs": [
-    "B3",
-    "B3.4"
+    "B3"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -4227,10 +4458,9 @@
    "id": "T-B3-08",
    "origin": "spec",
    "part": "A-B",
-   "title": "Byte 4 is 0x02 when running for host A and discovery comes from host A on the same port (B3.4).",
+   "title": "Byte 4 is 0x02 when running for host A and discovery comes from host A on the same port.",
    "reqs": [
-    "B3",
-    "B3.4"
+    "B3"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -4244,10 +4474,9 @@
    "id": "T-B3-09",
    "origin": "spec",
    "part": "A-B",
-   "title": "Bytes 5–10 equal the unit's link MAC address and are stable across power cycles (B3.6).",
+   "title": "Bytes 5–10 equal the unit's link MAC address and are stable across power cycles.",
    "reqs": [
-    "B3",
-    "B3.6"
+    "B3"
    ],
    "scope": "v1.0",
    "target": "needs-radio",
@@ -4267,10 +4496,9 @@
    "id": "T-B3-10",
    "origin": "spec",
    "part": "A-B",
-   "title": "Byte 11 is 200 (0xC8) (B3.3).",
+   "title": "Byte 11 is 200 (0xC8).",
    "reqs": [
-    "B3",
-    "B3.3"
+    "B3"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -4284,11 +4512,9 @@
    "id": "T-B3-11",
    "origin": "spec",
    "part": "A-B",
-   "title": "Byte 12 is 44 and equals `p2_version` (B3.3, B3.5).",
+   "title": "Byte 12 is 44 and equals `p2_version`.",
    "reqs": [
-    "B3",
-    "B3.3",
-    "B3.5"
+    "B3"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -4302,11 +4528,9 @@
    "id": "T-B3-12",
    "origin": "spec",
    "part": "A-B",
-   "title": "Byte 13 equals major × 10 + minor of `fw_version` (B3.3, B3.5).",
+   "title": "Byte 13 equals major × 10 + minor of `fw_version`.",
    "reqs": [
-    "B3",
-    "B3.3",
-    "B3.5"
+    "B3"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -4320,11 +4544,9 @@
    "id": "T-B3-13",
    "origin": "spec",
    "part": "A-B",
-   "title": "Bytes 14–19 and 24–59 are zero (B1.7, B3.3).",
+   "title": "Bytes 14–19 and 24–59 are zero.",
    "reqs": [
-    "B3",
-    "B1.7",
-    "B3.3"
+    "B3"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -4338,10 +4560,9 @@
    "id": "T-B3-14",
    "origin": "spec",
    "part": "A-B",
-   "title": "Byte 20 equals `num_ddc` and the number of DDCs that can be enabled and streamed (B3.3).",
+   "title": "Byte 20 equals `num_ddc` and the number of DDCs that can be enabled and streamed.",
    "reqs": [
-    "B3",
-    "B3.3"
+    "B3"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -4376,10 +4597,9 @@
    "id": "T-B3-16",
    "origin": "spec",
    "part": "A-B",
-   "title": "Byte 22 is 0x00 (B3.7).",
+   "title": "Byte 22 is 0x00.",
    "reqs": [
-    "B3",
-    "B3.7"
+    "B3"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -4393,10 +4613,9 @@
    "id": "T-B3-17",
    "origin": "spec",
    "part": "A-B",
-   "title": "Discovery is answered in Big-Endian format after any General packet (B3.7).",
+   "title": "Discovery is answered in Big-Endian format after any General packet.",
    "reqs": [
-    "B3",
-    "B3.7"
+    "B3"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -4444,10 +4663,9 @@
    "id": "T-B3-20",
    "origin": "spec",
    "part": "A-B",
-   "title": "Erase and Program packets get no reply and change neither firmware nor stored state (B11.4).",
+   "title": "Erase and Program packets get no reply and change neither firmware nor stored state.",
    "reqs": [
-    "B3",
-    "B11.4"
+    "B3"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -4479,10 +4697,9 @@
    "id": "T-B3-22",
    "origin": "spec",
    "part": "A-B",
-   "title": "Byte 4 is 0x03 when running for host A and discovery comes from host A's IP on another port (B3.4).",
+   "title": "Byte 4 is 0x03 when running for host A and discovery comes from host A's IP on another port.",
    "reqs": [
-    "B3",
-    "B3.4"
+    "B3"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -4512,10 +4729,9 @@
    "id": "T-B3-24",
    "origin": "spec",
    "part": "A-B",
-   "title": "Byte 4 is never 0xFE or 0xFF, and byte 11 never 254 or 255 (B3.4).",
+   "title": "Byte 4 is never 0xFE or 0xFF, and byte 11 never 254 or 255.",
    "reqs": [
-    "B3",
-    "B3.4"
+    "B3"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -4625,10 +4841,9 @@
    "id": "T-B3-30",
    "origin": "spec",
    "part": "A-B",
-   "title": "Byte 13 equals major × 10 + minor of `fw_version`, capped at 255; byte 23 is non-zero only on a beta build (B3.5).",
+   "title": "Byte 13 equals major × 10 + minor of `fw_version`, capped at 255; byte 23 is non-zero only on a beta build.",
    "reqs": [
-    "B3",
-    "B3.5"
+    "B3"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -4642,10 +4857,9 @@
    "id": "T-B3-31",
    "origin": "spec",
    "part": "A-B",
-   "title": "100 discoveries per second from one source get at most 10 replies per second; the excess is counted in `GET_STATS` (B11.14).",
+   "title": "100 discoveries per second from one source get at most 10 replies per second; the excess is counted in `GET_STATS`.",
    "reqs": [
-    "B3",
-    "B11.14"
+    "B3"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -4774,10 +4988,9 @@
    "id": "T-B4-04",
    "origin": "spec",
    "part": "A-B",
-   "title": "A `CAP_REQUEST`-only packet from a host without a session starts no session, takes nothing over, does not feed the watchdog, and is answered to its source IP and port (B4.5).",
+   "title": "A `CAP_REQUEST`-only packet from a host without a session starts no session, takes nothing over, does not feed the watchdog, and is answered to its source IP and port.",
    "reqs": [
-    "B4",
-    "B4.5"
+    "B4"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -4809,10 +5022,9 @@
    "id": "T-B4-06",
    "origin": "spec",
    "part": "A-B",
-   "title": "Writes to the record range are ignored and answered with the current values (B4.6).",
+   "title": "Writes to the record range are ignored and answered with the current values.",
    "reqs": [
-    "B4",
-    "B4.6"
+    "B4"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -4927,10 +5139,9 @@
    "id": "T-B4-13",
    "origin": "spec",
    "part": "A-B",
-   "title": "A `CAP_REQUEST` from the future session socket before the first General packet is answered to that socket and does not make it the owner (B4.5).",
+   "title": "A `CAP_REQUEST` from the future session socket before the first General packet is answered to that socket and does not make it the owner.",
    "reqs": [
-    "B4",
-    "B4.5"
+    "B4"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -4944,10 +5155,9 @@
    "id": "T-B4-14",
    "origin": "spec",
    "part": "A-B",
-   "title": "`CAP_REQUEST`s from a non-owner source at 10 per second are answered at most once per second; from 20 sources, at most 10 answers per second in total (B11.14).",
+   "title": "`CAP_REQUEST`s from a non-owner source at 10 per second are answered at most once per second; from 20 sources, at most 10 answers per second in total.",
    "reqs": [
-    "B4",
-    "B11.14"
+    "B4"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -5060,10 +5270,9 @@
    "id": "T-B5-01",
    "origin": "spec",
    "part": "A-B",
-   "title": "Without C&C from the owner for more than one second in RUN, the unit goes to standby, stops streaming and drops the arm (B5.6).",
+   "title": "Without C&C from the owner for more than one second in RUN, the unit goes to standby, stops streaming and drops the arm.",
    "reqs": [
-    "B5",
-    "B5.6"
+    "B5"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -5077,10 +5286,9 @@
    "id": "T-B5-02",
    "origin": "spec",
    "part": "A-B",
-   "title": "Memory-mapped packets alone do not keep the session alive past one second (B5.6).",
+   "title": "Memory-mapped packets alone do not keep the session alive past one second.",
    "reqs": [
-    "B5",
-    "B5.6"
+    "B5"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -5094,10 +5302,9 @@
    "id": "T-B5-03",
    "origin": "spec",
    "part": "A-B",
-   "title": "C&C packets from a non-owner do not feed the owner's watchdog; the first one is a takeover (B5.5).",
+   "title": "C&C packets from a non-owner do not feed the owner's watchdog; the first one is a takeover.",
    "reqs": [
-    "B5",
-    "B5.5"
+    "B5"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -5133,11 +5340,9 @@
    "id": "T-B5-05",
    "origin": "spec",
    "part": "A-B",
-   "title": "A C&C packet from the owner's IP on a new source port is a takeover (A2.2, B5.5).",
+   "title": "A C&C packet from the owner's IP on a new source port is a takeover.",
    "reqs": [
-    "B5",
-    "A2.2",
-    "B5.5"
+    "B5"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -5151,10 +5356,9 @@
    "id": "T-B5-06",
    "origin": "spec",
    "part": "A-B",
-   "title": "General byte 38 bit [0] clear disables the watchdog while not armed; it is ignored while armed; `WATCHDOG_STATE` reports both values (B5.6).",
+   "title": "General byte 38 bit [0] clear disables the watchdog while not armed; it is ignored while armed; `WATCHDOG_STATE` reports both values.",
    "reqs": [
-    "B5",
-    "B5.6"
+    "B5"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -5168,10 +5372,9 @@
    "id": "T-B5-07",
    "origin": "spec",
    "part": "A-B",
-   "title": "An arm with General byte 38 bit [0] clear is rejected with `WATCHDOG_DISABLED` (B5.6).",
+   "title": "An arm with General byte 38 bit [0] clear is rejected with `WATCHDOG_DISABLED`.",
    "reqs": [
-    "B5",
-    "B5.6"
+    "B5"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -5185,10 +5388,9 @@
    "id": "T-B5-08",
    "origin": "spec",
    "part": "A-B",
-   "title": "Clearing the run bit stops all streams, resets sequence counters and drops the arm with `RUN_CLEARED` (B5.3).",
+   "title": "Clearing the run bit stops all streams, resets sequence counters and drops the arm with `RUN_CLEARED`.",
    "reqs": [
-    "B5",
-    "B5.3"
+    "B5"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -5220,10 +5422,9 @@
    "id": "T-B5-10",
    "origin": "spec",
    "part": "A-B",
-   "title": "With C&C every 900 ms the session stays; after the last C&C the unit is in standby within 1100 ms (B5.6).",
+   "title": "With C&C every 900 ms the session stays; after the last C&C the unit is in standby within 1100 ms.",
    "reqs": [
-    "B5",
-    "B5.6"
+    "B5"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -5237,10 +5438,9 @@
    "id": "T-B5-11",
    "origin": "spec",
    "part": "A-B",
-   "title": "A run bit without a preceding discovery, after a DDC-specific packet that enables DDC0, starts the streams to the sender's source port (B5.3).",
+   "title": "A run bit without a preceding discovery, after a DDC-specific packet that enables DDC0, starts the streams to the sender's source port.",
    "reqs": [
-    "B5",
-    "B5.3"
+    "B5"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -5461,6 +5661,30 @@
    "notes": []
   },
   {
+   "id": "T-B5-24",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "Host A runs with DDC0 at 14.2 MHz and stops with a packet that carries DDC0 7.1 MHz: no RF-path relay moves after the stop (rf.log: the 14 MHz receive state is kept; were the stop packet applied, the relays would switch to the 7 MHz state); a restart packet with DDC0 at 14.2 MHz then moves no relay either, and DDC0 streams on 14.2 MHz (reference model; B5.4, A3.1b; 0108).",
+   "reqs": [
+    "B5",
+    "B5.4",
+    "A3.1b"
+   ],
+   "scope": "v1.0",
+   "target": "host",
+   "also": [
+    "emulator"
+   ],
+   "needs": [
+    "hw.observe"
+   ],
+   "pending": [],
+   "tx_part": false,
+   "notes": [
+    "spec marks it reference model; emulator only with the fixtures"
+   ]
+  },
+  {
    "id": "T-B5-21",
    "origin": "spec",
    "part": "A-B",
@@ -5543,10 +5767,9 @@
    "id": "T-B6-01",
    "origin": "spec",
    "part": "A-B",
-   "title": "No DDC0 data before a High Priority packet with run set (B5.3).",
+   "title": "No DDC0 data before a High Priority packet with run set.",
    "reqs": [
-    "B6",
-    "B5.3"
+    "B6"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -5560,10 +5783,9 @@
    "id": "T-B6-02",
    "origin": "spec",
    "part": "A-B",
-   "title": "After General, DDC-specific and run, DDC0 packets arrive from port 1035 to the owner's source IP address and port, also when the host's discovery came from another port (B2.4).",
+   "title": "After General, DDC-specific and run, DDC0 packets arrive from port 1035 to the owner's source IP address and port, also when the host's discovery came from another port.",
    "reqs": [
-    "B6",
-    "B2.4"
+    "B6"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -5581,10 +5803,9 @@
    "id": "T-B6-03",
    "origin": "spec",
    "part": "A-B",
-   "title": "Every DDC0 payload is 1444 bytes with 24-bit samples (B6.3).",
+   "title": "Every DDC0 payload is 1444 bytes with 24-bit samples.",
    "reqs": [
-    "B6",
-    "B6.3"
+    "B6"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -5602,10 +5823,9 @@
    "id": "T-B6-04",
    "origin": "spec",
    "part": "A-B",
-   "title": "Bytes 12–13 are 24 and bytes 14–15 are 238 (B6.4).",
+   "title": "Bytes 12–13 are 24 and bytes 14–15 are 238.",
    "reqs": [
-    "B6",
-    "B6.4"
+    "B6"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -5683,10 +5903,9 @@
    "id": "T-B6-08",
    "origin": "spec",
    "part": "A-B",
-   "title": "Packet rate matches the selected sample rate (rate / 238 per second) within tolerance, per offered rate (B6.7).",
+   "title": "Packet rate matches the selected sample rate (rate / 238 per second) within tolerance, per offered rate.",
    "reqs": [
-    "B6",
-    "B6.7"
+    "B6"
    ],
    "scope": "v1.0",
    "target": "needs-radio",
@@ -5704,10 +5923,9 @@
    "id": "T-B6-09",
    "origin": "spec",
    "part": "A-B",
-   "title": "Each offered rate (48, 96, 192, and 384 if offered) streams without loss for a set duration, with and without TX IQ (B6.7).",
+   "title": "Each offered rate (48, 96, 192, and 384 if offered) streams without loss for a set duration, with and without TX IQ.",
    "reqs": [
-    "B6",
-    "B6.7"
+    "B6"
    ],
    "scope": "v1.0",
    "target": "needs-radio",
@@ -5725,12 +5943,10 @@
    "id": "T-B6-10",
    "origin": "spec",
    "part": "A-B",
-   "title": "A DDC0 rate outside `ddc_rates` (including 768 and 1536) stops DDC0, is not clamped, and is reported in `STREAM_STATUS`; a valid rate resumes it. With P-RX-2 set (reference model); before it, reason 2 (Table B8-3 order; 0042; B6.7, B11.2).",
+   "title": "A DDC0 rate outside `ddc_rates` (including 768 and 1536) stops DDC0, is not clamped, and is reported in `STREAM_STATUS`; a valid rate resumes it. With P-RX-2 set (reference model); before it, reason 2 (Table B8-3 order; 0042).",
    "reqs": [
     "B6",
     "B8",
-    "B6.7",
-    "B11.2",
     "Table B8-3",
     "0042"
    ],
@@ -5752,10 +5968,9 @@
    "id": "T-B6-11",
    "origin": "spec",
    "part": "A-B",
-   "title": "A known test tone at a set offset from the DDC0 frequency appears at the right frequency and sign (I before Q) (B6.8).",
+   "title": "A known test tone at a set offset from the DDC0 frequency appears at the right frequency and sign (I before Q).",
    "reqs": [
-    "B6",
-    "B6.8"
+    "B6"
    ],
    "scope": "v1.0",
    "target": "needs-radio",
@@ -5773,10 +5988,9 @@
    "id": "T-B6-12",
    "origin": "spec",
    "part": "A-B",
-   "title": "Samples are signed two's complement, MSB first (full-scale positive and negative test signals) (B6.3).",
+   "title": "Samples are signed two's complement, MSB first (full-scale positive and negative test signals).",
    "reqs": [
-    "B6",
-    "B6.3"
+    "B6"
    ],
    "scope": "v1.0",
    "target": "needs-radio",
@@ -5794,10 +6008,9 @@
    "id": "T-B6-13",
    "origin": "spec",
    "part": "A-B",
-   "title": "Clearing DDC-specific byte 7 bit [0] stops DDC0 data; setting it resumes (B6.5).",
+   "title": "Clearing DDC-specific byte 7 bit [0] stops DDC0 data; setting it resumes.",
    "reqs": [
-    "B6",
-    "B6.5"
+    "B6"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -5835,11 +6048,9 @@
    "id": "T-B6-15",
    "origin": "spec",
    "part": "A-B",
-   "title": "Changing between offered rates while running takes effect without a stop (B6.5, B6.7).",
+   "title": "Changing between offered rates while running takes effect without a stop.",
    "reqs": [
-    "B6",
-    "B6.5",
-    "B6.7"
+    "B6"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -5857,11 +6068,9 @@
    "id": "T-B6-16",
    "origin": "spec",
    "part": "A-B",
-   "title": "Fields listed as ignored in Table B6-2 have no effect on the stream (B1.7, B6.5).",
+   "title": "Fields listed as ignored in Table B6-2 have no effect on the stream.",
    "reqs": [
     "B6",
-    "B1.7",
-    "B6.5",
     "Table B6-2"
    ],
    "scope": "v1.0",
@@ -5903,11 +6112,10 @@
    "id": "T-B6-18",
    "origin": "spec",
    "part": "A-B",
-   "title": "A sample size other than 0 or 24 stops DDC0 with a reason. With P-RX-2 set (reference model); before it, reason 2 (Table B8-3 order; 0042; B11.2).",
+   "title": "A sample size other than 0 or 24 stops DDC0 with a reason. With P-RX-2 set (reference model); before it, reason 2 (Table B8-3 order; 0042).",
    "reqs": [
     "B6",
     "B8",
-    "B11.2",
     "Table B8-3",
     "0042"
    ],
@@ -5929,11 +6137,10 @@
    "id": "T-B6-19",
    "origin": "spec",
    "part": "A-B",
-   "title": "General byte 39 asking for little-endian, float or double stops DDC0 with a reason. The reason is 5, also before P-RX-2 (Table B8-3 order; 0042; B11.2).",
+   "title": "General byte 39 asking for little-endian, float or double stops DDC0 with a reason. The reason is 5, also before P-RX-2 (Table B8-3 order; 0042).",
    "reqs": [
     "B6",
     "B8",
-    "B11.2",
     "Table B8-3",
     "0042"
    ],
@@ -5951,12 +6158,10 @@
    "id": "T-B6-20",
    "origin": "spec",
    "part": "A-B",
-   "title": "General byte 37 bit [0] or [1] set stops DDC0 with a reason; time stamp bytes 4–11 are otherwise zero. The reason is 6, also before P-RX-2 (Table B8-3 order; 0042; B6.6, B11.2).",
+   "title": "General byte 37 bit [0] or [1] set stops DDC0 with a reason; time stamp bytes 4–11 are otherwise zero. The reason is 6, also before P-RX-2 (Table B8-3 order; 0042).",
    "reqs": [
     "B6",
     "B8",
-    "B6.6",
-    "B11.2",
     "Table B8-3",
     "0042"
    ],
@@ -5974,11 +6179,9 @@
    "id": "T-B6-21",
    "origin": "spec",
    "part": "A-B",
-   "title": "Before M2, a wideband enable sends nothing; from M2, ADC0 wideband gives 8 packets of 1028 bytes every 50 ms, with sequence numbers 0–7 in every frame (B6.10, B11.2).",
+   "title": "Before M2, a wideband enable sends nothing; from M2, ADC0 wideband gives 8 packets of 1028 bytes every 50 ms, with sequence numbers 0–7 in every frame.",
    "reqs": [
-    "B6",
-    "B6.10",
-    "B11.2"
+    "B6"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -5994,11 +6197,9 @@
    "id": "T-B6-22",
    "origin": "spec",
    "part": "A-B",
-   "title": "From M2, wideband parameters other than 0 or the fixed values stop wideband with a reason (B6.10, B11.2).",
+   "title": "From M2, wideband parameters other than 0 or the fixed values stop wideband with a reason.",
    "reqs": [
-    "B6",
-    "B6.10",
-    "B11.2"
+    "B6"
    ],
    "scope": "from-M2",
    "target": "emulator",
@@ -6012,10 +6213,9 @@
    "id": "T-B6-23",
    "origin": "spec",
    "part": "A-B",
-   "title": "No microphone packets are sent unless `streams` bit 3 is set (B6.11).",
+   "title": "No microphone packets are sent unless `streams` bit 3 is set.",
    "reqs": [
-    "B6",
-    "B6.11"
+    "B6"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -6111,7 +6311,7 @@
    "id": "T-B6-28",
    "origin": "spec",
    "part": "A-B",
-   "title": "On the radio, before P-RX-2 counts as set, with a test build, the RF section in the A3.6 safe state, the generator on one antenna port and a dummy load on the other, under the signal-generator rule ([HIS] HIS 90), at every offered rate with the frame values taken from the factory calibration: writing the frame keys nothing (no forward power above `P_rf_off`, SEND released); a tone at f₀ + Δ with DDC0 tuned to f₀ appears at +Δ within 10 Hz + 1 ppm; with the P-RX-2 flags applied, f₀ + Δ appears above the centre and f₀ − Δ below it, each image at least 30 dB down; the same tone gives the same level within 1 dB at every rate; the results repeat after a power cycle (Annex P \"P-RX-2 route\"; 0060).",
+   "title": "On the radio, before P-RX-2 counts as set, with a test build, the RF section in the A3.6 safe state, a dummy load on both antenna ports and the generator under the signal-generator rule ([HIS] HIS 90), at every offered rate with the frame values taken from the factory calibration: writing the frame keys nothing (no forward power above `P_rf_off`, SEND released); a tone at f₀ + Δ with DDC0 tuned to f₀ appears at +Δ within 10 Hz + 1 ppm; with the P-RX-2 flags applied, f₀ + Δ appears above the centre and f₀ − Δ below it, each image at least 30 dB down; the same tone gives the same level within 1 dB at every rate; the results repeat after a power cycle (Annex P \"P-RX-2 route\"; 0060).",
    "reqs": [
     "B6",
     "A3.6",
@@ -6243,10 +6443,9 @@
    "id": "T-B8-01",
    "origin": "spec",
    "part": "A-B",
-   "title": "All registers of Table B8-2 marked \"on change\" or \"event\" are pushed within 5 ms of a change (B8.2).",
+   "title": "All registers of Table B8-2 marked \"on change\" or \"event\" are pushed within 5 ms of a change.",
    "reqs": [
     "B8",
-    "B8.2",
     "Table B8-2"
    ],
    "scope": "v1.0",
@@ -6295,10 +6494,9 @@
    "id": "T-B8-04",
    "origin": "spec",
    "part": "A-B",
-   "title": "Every written pair is answered with the value in force within 5 ms, in write order (B8.2).",
+   "title": "Every written pair is answered with the value in force within 5 ms, in write order.",
    "reqs": [
-    "B8",
-    "B8.2"
+    "B8"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -6329,10 +6527,9 @@
    "id": "T-B8-06",
    "origin": "spec",
    "part": "A-B",
-   "title": "Writes from a non-owner, other than `CAP_REQUEST`, are rejected with `NOT_OWNER`, answered to the source, and cause no takeover or watchdog feed (B5.5).",
+   "title": "Writes from a non-owner, other than `CAP_REQUEST`, are rejected with `NOT_OWNER`, answered to the source, and cause no takeover or watchdog feed.",
    "reqs": [
-    "B8",
-    "B5.5"
+    "B8"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -6348,10 +6545,9 @@
    "id": "T-B8-07",
    "origin": "spec",
    "part": "A-B",
-   "title": "Padding pairs (0xFFFF, and 0x0000 with data 0) and a trailing incomplete pair are ignored and not answered (B8.1).",
+   "title": "Padding pairs (0xFFFF, and 0x0000 with data 0) and a trailing incomplete pair are ignored and not answered.",
    "reqs": [
-    "B8",
-    "B8.1"
+    "B8"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -6365,11 +6561,9 @@
    "id": "T-B8-08",
    "origin": "spec",
    "part": "A-B",
-   "title": "Register packets come from port 7250 and go to the owner's source port, or to General bytes 31–32 when non-zero (B2.4, B8.1).",
+   "title": "Register packets come from port 7250 and go to the owner's source port, or to General bytes 31–32 when non-zero.",
    "reqs": [
-    "B8",
-    "B2.4",
-    "B8.1"
+    "B8"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -6423,10 +6617,9 @@
    "id": "T-B8-11",
    "origin": "spec",
    "part": "A-B",
-   "title": "`NOT_OWNER` answers to one source are at most one per 100 ms (B11.14).",
+   "title": "`NOT_OWNER` answers to one source are at most one per 100 ms.",
    "reqs": [
-    "B8",
-    "B11.14"
+    "B8"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -6458,7 +6651,7 @@
    "id": "T-B8-13",
    "origin": "spec",
    "part": "A-B",
-   "title": "`LIMIT_INHIBIT` bit 3 is set while the PA temperature is at or above T3 and bit 5 during supply over-voltage, each cleared when its inhibit lifts; `TX_STATE` bit 5 equals the OR of the bits.",
+   "title": "`LIMIT_INHIBIT` bit 3 is set while the PA temperature is at or above T3 and bit 5 during supply over-voltage, each cleared when its inhibit lifts; `TX_STATE` bit 5 equals the OR of the bits; `WARN` lifts only below T1 minus the hysteresis; after a `RESTART` at a temperature at or above T3 minus the hysteresis an arm gets `INHIBITED` (0107).",
    "reqs": [
     "B8"
    ],
@@ -6473,16 +6666,17 @@
    "pending": [
     "P-PWR-2"
    ],
-   "tx_part": false,
+   "tx_part": true,
    "notes": []
   },
   {
    "id": "T-B8-14",
    "origin": "spec",
    "part": "A-B",
-   "title": "An under-voltage `UNKEY` sets `LIMIT_INHIBIT` bit 5; a TX request does not key until the supply has been inside the range for 2 s; an under-voltage `REDUCE` sets no inhibit (reference model).",
+   "title": "An under-voltage `UNKEY` sets `LIMIT_INHIBIT` bit 5; a TX request does not key until the supply has been inside the range for 2 s; an under-voltage `REDUCE` sets no inhibit; while unkeyed, a supply below the lower value sets bit 5, an arm is rejected with `INHIBITED` and an armed radio shows `TX_ARM_STATE` state 2, and a supply between that value and the range sets nothing (reference model; 0091).",
    "reqs": [
-    "B8"
+    "B8",
+    "0091"
    ],
    "scope": "v1.0",
    "target": "host",
@@ -6521,10 +6715,10 @@
    "id": "T-B8-16",
    "origin": "spec",
    "part": "A-B",
-   "title": "`ATU_TUNE` = 1 while armed and unkeyed but inhibited or with DUC0 outside the ranges is rejected with `NOT_KEYABLE` and does not start later; in fault (the arm dropped at the fault entry, A3.5) it is rejected with `NOT_ARMED` and does not start later.",
+   "title": "`ATU_TUNE` = 1 while armed and unkeyed but inhibited, in fault or with DUC0 outside the ranges or in a band at 0 W (0084) is rejected with `NOT_KEYABLE` and does not start later.",
    "reqs": [
     "B8",
-    "A3.5"
+    "0084"
    ],
    "scope": "v1.0",
    "target": "needs-radio",
@@ -6646,6 +6840,76 @@
    ]
   },
   {
+   "id": "T-B8-22",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "Before P-ANT-1, `ANT_SELECT` = 2 gets `READ_ONLY` and 0; with a simulated P-ANT-1 (reference model), `ANT_SELECT` = 2 gives `ANT_STATE` 2; while keyed it gets `KEYED`; after a stop and a restart by the same host the antenna is kept, after a session by another host it is the default (0099).",
+   "reqs": [
+    "B8",
+    "0099"
+   ],
+   "scope": "v1.0",
+   "target": "host",
+   "also": [
+    "emulator"
+   ],
+   "needs": [
+    "net.hosts"
+   ],
+   "pending": [
+    "P-ANT-1"
+   ],
+   "tx_part": true,
+   "notes": [
+    "spec marks it reference model; emulator only with the fixtures"
+   ]
+  },
+  {
+   "id": "T-B8-23",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "Before P-ATU-1, `ATU_MODE` = 1 gets `NOT_CALIBRATED`; with a simulated P-ATU-1 (reference model), `ATU_MODE` 1 and 0 give `ATU_STATE` 1 and 0; while keyed `KEYED`; an `ATU_STATE` 4 ends at the next in/out change (A3.9b; 0100).",
+   "reqs": [
+    "B8",
+    "A3.9b"
+   ],
+   "scope": "v1.0",
+   "target": "host",
+   "also": [
+    "emulator"
+   ],
+   "needs": [],
+   "pending": [
+    "P-ATU-1"
+   ],
+   "tx_part": true,
+   "notes": [
+    "spec marks it reference model; emulator only with the fixtures"
+   ]
+  },
+  {
+   "id": "T-B8-24",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "With simulated P-RF-4 steps of 0, 10 and 20 dB (reference model): High Priority byte 1443 = 12 gives `FRONTEND_STATE` 10 dB, 15 gives 20 dB; a change while keyed applies after the unkey; `RX_PREAMP` while keyed gets `KEYED`; before P-RF-4, byte 1443 changes nothing and group 6 is absent (0101).",
+   "reqs": [
+    "B8"
+   ],
+   "scope": "v1.0",
+   "target": "host",
+   "also": [
+    "emulator"
+   ],
+   "needs": [],
+   "pending": [
+    "P-RF-4"
+   ],
+   "tx_part": true,
+   "notes": [
+    "spec marks it reference model; emulator only with the fixtures"
+   ]
+  },
+  {
    "id": "T-B9-01",
    "origin": "spec",
    "part": "A-B",
@@ -6704,10 +6968,9 @@
    "id": "T-B9-04",
    "origin": "spec",
    "part": "A-B",
-   "title": "Event registers arrive before or with the next status packet after a change (B9.5).",
+   "title": "Event registers arrive before or with the next status packet after a change.",
    "reqs": [
-    "B9",
-    "B9.5"
+    "B9"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -6721,10 +6984,9 @@
    "id": "T-B9-05",
    "origin": "spec",
    "part": "A-B",
-   "title": "Fast registers arrive every 10 ms during TX; a snapshot of all telemetry registers arrives every 1 s (B9.5).",
+   "title": "Fast registers arrive every 10 ms during TX; a snapshot of all telemetry registers arrives every 1 s.",
    "reqs": [
-    "B9",
-    "B9.5"
+    "B9"
    ],
    "scope": "v1.0",
    "target": "needs-radio",
@@ -6742,10 +7004,9 @@
    "id": "T-B9-06",
    "origin": "spec",
    "part": "A-B",
-   "title": "An absent sensor is flagged absent in the record and has no register (B9.5).",
+   "title": "An absent sensor is flagged absent in the record and has no register.",
    "reqs": [
-    "B9",
-    "B9.5"
+    "B9"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -6756,6 +7017,30 @@
    "pending": [],
    "tx_part": false,
    "notes": []
+  },
+  {
+   "id": "T-B9-07",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "With a simulated P-SEN-6 (reference model), a raw temperature word gives the expected m°C in `TLM_PA_TEMP` and sets the sensor's bit in `SENSOR_VALID`; without it the register stays invalid (0102).",
+   "reqs": [
+    "B9"
+   ],
+   "scope": "v1.0",
+   "target": "host",
+   "also": [
+    "emulator"
+   ],
+   "needs": [
+    "sensor.set"
+   ],
+   "pending": [
+    "P-SEN-6"
+   ],
+   "tx_part": false,
+   "notes": [
+    "spec marks it reference model; emulator only with the fixtures"
+   ]
   },
   {
    "id": "T-B10-01",
@@ -6974,9 +7259,10 @@
    "id": "T-B10-12",
    "origin": "spec",
    "part": "A-B",
-   "title": "A TX request with DUC0 outside the transmit ranges does not key.",
+   "title": "A TX request with DUC0 outside the transmit ranges, or in a band whose limit in force is 0 W, does not key (0084).",
    "reqs": [
-    "B10"
+    "B10",
+    "0084"
    ],
    "scope": "v1.0",
    "target": "needs-radio",
@@ -6992,9 +7278,12 @@
    "id": "T-B10-13",
    "origin": "spec",
    "part": "A-B",
-   "title": "SEND is asserted only while armed and keyed, before RF, and released on every drop event, standby and fault.",
+   "title": "SEND is asserted only while armed and keyed, before RF, and released on every drop event, standby and fault; the bias and chain A outputs of Table A3-6b leave their safe levels only while keyed (0088).",
    "reqs": [
-    "B10"
+    "B10",
+    "A3",
+    "Table A3-6",
+    "0088"
    ],
    "scope": "v1.0",
    "target": "needs-radio",
@@ -7845,13 +8134,38 @@
    ]
   },
   {
+   "id": "T-B10-48",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "With CWX at drive 128 and at drive 255 (reference model with a simulated P-PWR-1), the forward power is the power P-PWR-1 maps each drive to; `REDUCE` lowers it on the same path (B10.8; 0086).",
+   "reqs": [
+    "B10",
+    "B10.8",
+    "0086"
+   ],
+   "scope": "v1.0",
+   "target": "host",
+   "also": [
+    "emulator"
+   ],
+   "needs": [
+    "sensor.set"
+   ],
+   "pending": [
+    "P-PWR-1"
+   ],
+   "tx_part": true,
+   "notes": [
+    "spec marks it reference model; emulator only with the fixtures"
+   ]
+  },
+  {
    "id": "T-B11-01",
    "origin": "spec",
    "part": "A-B",
-   "title": "Each packet type shorter than Table B11-1 is discarded with no effect (no watchdog feed, no takeover) (B11.3).",
+   "title": "Each packet type shorter than Table B11-1 is discarded with no effect (no watchdog feed, no takeover).",
    "reqs": [
     "B11",
-    "B11.3",
     "Table B11-1"
    ],
    "scope": "v1.0",
@@ -7866,10 +8180,9 @@
    "id": "T-B11-02",
    "origin": "spec",
    "part": "A-B",
-   "title": "A truncated High Priority packet with PTT set does not key (B11.3).",
+   "title": "A truncated High Priority packet with PTT set does not key.",
    "reqs": [
-    "B11",
-    "B11.3"
+    "B11"
    ],
    "scope": "v1.0",
    "target": "needs-radio",
@@ -7885,10 +8198,9 @@
    "id": "T-B11-03",
    "origin": "spec",
    "part": "A-B",
-   "title": "Unknown command bytes on port 1024 get no reply and change nothing (B11.4).",
+   "title": "Unknown command bytes on port 1024 get no reply and change nothing.",
    "reqs": [
-    "B11",
-    "B11.4"
+    "B11"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -7925,10 +8237,9 @@
    "id": "T-B11-05",
    "origin": "spec",
    "part": "A-B",
-   "title": "Under forced RX overrun only whole DDC0 packets are lost, the gap shows in the sequence numbers, and status byte 30 bit [0] is set (B11.7).",
+   "title": "Under forced RX overrun only whole DDC0 packets are lost, the gap shows in the sequence numbers, and status byte 30 bit [0] is set.",
    "reqs": [
-    "B11",
-    "B11.7"
+    "B11"
    ],
    "scope": "v1.0",
    "target": "host",
@@ -7947,10 +8258,9 @@
    "id": "T-B11-06",
    "origin": "spec",
    "part": "A-B",
-   "title": "DUC I&Q arriving faster than 192 ksps loses whole packets only (B11.7).",
+   "title": "DUC I&Q arriving faster than 192 ksps loses whole packets only.",
    "reqs": [
-    "B11",
-    "B11.7"
+    "B11"
    ],
    "scope": "v1.0",
    "target": "needs-radio",
@@ -7966,10 +8276,9 @@
    "id": "T-B11-07",
    "origin": "spec",
    "part": "A-B",
-   "title": "A DDC0 frequency outside `rx_range` is tuned without refusal (B6.8).",
+   "title": "A DDC0 frequency outside `rx_range` is tuned without refusal.",
    "reqs": [
-    "B11",
-    "B6.8"
+    "B11"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -7983,10 +8292,9 @@
    "id": "T-B11-08",
    "origin": "spec",
    "part": "A-B",
-   "title": "Datagrams to port 1028 and other closed ports get no reply from the firmware; whether the CH394Q sends ICMP is recorded (B11.9).",
+   "title": "Datagrams to port 1028 and other closed ports get no reply from the firmware; whether the CH394Q sends ICMP is recorded.",
    "reqs": [
-    "B11",
-    "B11.9"
+    "B11"
    ],
    "scope": "v1.0",
    "target": "needs-radio",
@@ -8004,10 +8312,9 @@
    "id": "T-B11-09",
    "origin": "spec",
    "part": "A-B",
-   "title": "With the hardware timer disabled and the owner gone, the session stays until a takeover; an ICMP port unreachable is logged and does not end it (B11.10).",
+   "title": "With the hardware timer disabled and the owner gone, the session stays until a takeover; an ICMP port unreachable is logged and does not end it.",
    "reqs": [
-    "B11",
-    "B11.10"
+    "B11"
    ],
    "scope": "v1.0",
    "target": "emulator",
@@ -11530,307 +11837,6 @@
    "tx_part": false,
    "notes": [
     "level 1: AetherSDR's TCI server vs a TCI test client (0013, 0014); the firmware part is level 2, after G6"
-   ]
-  },
-  {
-   "id": "T-A3-E01",
-   "origin": "spec-proposed",
-   "part": "A-B",
-   "title": "A3.1a key rule on the emulator: a PTT edge without an arm, and with TX locked one after the refused arm, gives no SEND (TX_STATE bit 0 clear, T/R lines at their RX levels, bias channels 2, 7 and 8 at 0, no key-on in `key.log`). Needs the TX path: under a valid arm, no SEND before the confirmation or with DUC0 outside the ranges in force, and SEND and the T/R relay on the allowed request (A3.1a).",
-   "reqs": [
-    "A3",
-    "A3.1a"
-   ],
-   "scope": "v1.0",
-   "target": "emulator",
-   "also": [],
-   "needs": [
-    "hw.observe"
-   ],
-   "pending": [],
-   "tx_part": false,
-   "notes": [
-    "proposed, not in force (Annex X3): the id changes at acceptance; the halves that need the TX path are named parts (M4)"
-   ]
-  },
-  {
-   "id": "T-A3-E02",
-   "origin": "spec-proposed",
-   "part": "A-B",
-   "title": "A3.1b on the emulator, needs the TX path: unkeyed, the band relays follow the DDC0 frequency; at a PTT edge on another `tx_band` entry the relays switch and settle before SEND (`rf.log`, `hw.observe` times) (A3.1b, A3.9a item 2).",
-   "reqs": [
-    "A3",
-    "A3.1b",
-    "A3.9a"
-   ],
-   "scope": "v1.0",
-   "target": "emulator",
-   "also": [],
-   "needs": [
-    "hw.observe"
-   ],
-   "pending": [],
-   "tx_part": false,
-   "notes": [
-    "proposed, not in force (Annex X3): the id changes at acceptance; the halves that need the TX path are named parts (M4)"
-   ]
-  },
-  {
-   "id": "T-A3-E03",
-   "origin": "spec-proposed",
-   "part": "A-B",
-   "title": "A3.4 on the emulator: unkeyed in a session with PA enable, nothing keys and the bias channels hold 0 (A3.6). Needs the TX path: at each key the drive DAC code (`hw.trace` pa_dac) is no higher than the one P-PWR-1 maps the limit in force to, and lower after a lower `LIMIT_FWD_POWER` (A3.4; 0085, proposed).",
-   "reqs": [
-    "A3",
-    "A3.4",
-    "A3.6",
-    "0085"
-   ],
-   "scope": "v1.0",
-   "target": "emulator",
-   "also": [],
-   "needs": [
-    "hw.observe"
-   ],
-   "pending": [],
-   "tx_part": false,
-   "notes": [
-    "proposed, not in force (Annex X3): the id changes at acceptance; the halves that need the TX path are named parts (M4)"
-   ]
-  },
-  {
-   "id": "T-A3-E04",
-   "origin": "spec-proposed",
-   "part": "A-B",
-   "title": "A3.4a on the emulator, needs the TX path and a sensor input fixture: a reverse-power or PA-temperature word above S1 or T2 while keyed lowers pa_dac to the code for `P_swr` or `P_temp`, and the cap lifts with the hysteresis (A3.4a).",
-   "reqs": [
-    "A3",
-    "A3.4a"
-   ],
-   "scope": "v1.0",
-   "target": "emulator",
-   "also": [],
-   "needs": [
-    "hw.observe"
-   ],
-   "pending": [],
-   "tx_part": false,
-   "notes": [
-    "proposed, not in force (Annex X3): the id changes at acceptance; the halves that need the TX path are named parts (M4)"
-   ]
-  },
-  {
-   "id": "T-A3-E05",
-   "origin": "spec-proposed",
-   "part": "A-B",
-   "title": "A3.4c on the emulator, needs the TX path and a sensor input fixture: a forward-power word above *L* while keyed gives `REDUCE`, then `UNKEY` (SEND released) within the reaction times of Table A3-2 (A3.4c).",
-   "reqs": [
-    "A3",
-    "A3.4c",
-    "Table A3-2"
-   ],
-   "scope": "v1.0",
-   "target": "emulator",
-   "also": [],
-   "needs": [
-    "hw.observe"
-   ],
-   "pending": [],
-   "tx_part": false,
-   "notes": [
-    "proposed, not in force (Annex X3): the id changes at acceptance; the halves that need the TX path are named parts (M4)"
-   ]
-  },
-  {
-   "id": "T-A3-E06",
-   "origin": "spec-proposed",
-   "part": "A-B",
-   "title": "A3.6a on the emulator: after a session end (watchdog) and after a takeover, the next owner finds the values of Table A3-4 in force: `TX_STATE` bit 4 = 1 (PA enable cleared), `TX_MODE_CLASS` 0, `KEYED_TIMEOUT` 500 ms; its PTT edge before it sets PA enable again gives no SEND. Needs the TX path: the edge keys once PA enable is set again (A3.6a, Table A3-4).",
-   "reqs": [
-    "A3",
-    "A3.6a",
-    "Table A3-4"
-   ],
-   "scope": "v1.0",
-   "target": "emulator",
-   "also": [],
-   "needs": [
-    "hw.observe"
-   ],
-   "pending": [],
-   "tx_part": false,
-   "notes": [
-    "proposed, not in force (Annex X3): the id changes at acceptance; the halves that need the TX path are named parts (M4)"
-   ]
-  },
-  {
-   "id": "T-A3-E07",
-   "origin": "spec-proposed",
-   "part": "A-B",
-   "title": "A3.9 on the emulator, needs the TX path: keyed, a DUC0 retune to another `tx_band` entry releases SEND before any relay moves (`TX_STATE` reason 6); an Alex word or attenuator change while keyed writes no relay (A3.9).",
-   "reqs": [
-    "A3",
-    "A3.9"
-   ],
-   "scope": "v1.0",
-   "target": "emulator",
-   "also": [],
-   "needs": [
-    "hw.observe"
-   ],
-   "pending": [],
-   "tx_part": false,
-   "notes": [
-    "proposed, not in force (Annex X3): the id changes at acceptance; the halves that need the TX path are named parts (M4)"
-   ]
-  },
-  {
-   "id": "T-A3-E08",
-   "origin": "spec-proposed",
-   "part": "A-B",
-   "title": "A3.9a on the emulator, needs the TX path: over a band change, SEND released, `t_rf_off` (P-RF-3, simulated), the relays, `t_settle` (P-RF-2, simulated), then SEND; no relay write while SEND is asserted, over 1000 random retunes (A3.9a).",
-   "reqs": [
-    "A3",
-    "A3.9a"
-   ],
-   "scope": "v1.0",
-   "target": "emulator",
-   "also": [],
-   "needs": [
-    "hw.observe"
-   ],
-   "pending": [],
-   "tx_part": false,
-   "notes": [
-    "proposed, not in force (Annex X3): the id changes at acceptance; the halves that need the TX path are named parts (M4)"
-   ]
-  },
-  {
-   "id": "T-A3-E09",
-   "origin": "spec-proposed",
-   "part": "A-B",
-   "title": "A3.9c on the emulator: unkeyed, a `TX_MODE_CLASS` write of the value in force reads back unchanged and leaves `TX_STATE` as it was, and a write of another value reads back changed. Needs the TX path: keyed, a write of another value releases SEND with `TX_STATE` reason 10 before the class reads back changed (A3.9c).",
-   "reqs": [
-    "A3",
-    "A3.9c"
-   ],
-   "scope": "v1.0",
-   "target": "emulator",
-   "also": [],
-   "needs": [],
-   "pending": [],
-   "tx_part": false,
-   "notes": [
-    "proposed, not in force (Annex X3): the id changes at acceptance; the halves that need the TX path are named parts (M4)"
-   ]
-  },
-  {
-   "id": "T-B10-E01",
-   "origin": "spec-proposed",
-   "part": "A-B",
-   "title": "B10.3 on the emulator: an arm without `TX_MODE_CLASS` is rejected with `NO_MODE_CLASS` (`TX_ARM_STATE` reason 9), and a PTT edge after it gives no SEND (B10.3, B10.2 item 3).",
-   "reqs": [
-    "B10",
-    "B10.3",
-    "B10.2"
-   ],
-   "scope": "v1.0",
-   "target": "emulator",
-   "also": [],
-   "needs": [
-    "hw.observe"
-   ],
-   "pending": [],
-   "tx_part": false,
-   "notes": [
-    "proposed, not in force (Annex X3): the id changes at acceptance; the halves that need the TX path are named parts (M4)"
-   ]
-  },
-  {
-   "id": "T-B10-E02",
-   "origin": "spec-proposed",
-   "part": "A-B",
-   "title": "B10.5 on the emulator, needs the TX path: keyed with no High Priority packet, SEND is released at `KEYED_TIMEOUT` (500 ms, then a written 100 ms) within the tolerance of B10.5, the arm kept; with DUC I&Q stopped, SEND is released after the underrun time (B10.5).",
-   "reqs": [
-    "B10",
-    "B10.5"
-   ],
-   "scope": "v1.0",
-   "target": "emulator",
-   "also": [],
-   "needs": [
-    "hw.observe"
-   ],
-   "pending": [],
-   "tx_part": false,
-   "notes": [
-    "proposed, not in force (Annex X3): the id changes at acceptance; the halves that need the TX path are named parts (M4)"
-   ]
-  },
-  {
-   "id": "T-B10-E03",
-   "origin": "spec-proposed",
-   "part": "A-B",
-   "title": "B10.5b on the emulator, needs the TX path: with CW and break-in, the T/R relay and SEND follow `key.log` (before the first element, held through the hang delay, released after it); with break-in clear, a PTT edge keys (B10.5b, A3.9a item 4).",
-   "reqs": [
-    "B10",
-    "B10.5b",
-    "A3.9a"
-   ],
-   "scope": "v1.0",
-   "target": "emulator",
-   "also": [],
-   "needs": [
-    "hw.observe"
-   ],
-   "pending": [],
-   "tx_part": false,
-   "notes": [
-    "proposed, not in force (Annex X3): the id changes at acceptance; the halves that need the TX path are named parts (M4)"
-   ]
-  },
-  {
-   "id": "T-B10-E04",
-   "origin": "spec-proposed",
-   "part": "A-B",
-   "title": "B10.6 on the emulator: a DUC0 rate other than 192 ksps or bits other than 24 stops DUC0 with `STREAM_STATUS` reason 3 or 4, and a PTT edge gives no SEND; with TX locked, reason 14 comes first (Table B8-3 order, as T-B10-10), and reasons 3 and 4 themselves need TX unlocked (B10.6).",
-   "reqs": [
-    "B10",
-    "B10.6",
-    "B8",
-    "Table B8-3"
-   ],
-   "scope": "v1.0",
-   "target": "emulator",
-   "also": [],
-   "needs": [
-    "hw.observe"
-   ],
-   "pending": [],
-   "tx_part": false,
-   "notes": [
-    "proposed, not in force (Annex X3): the id changes at acceptance; the halves that need the TX path are named parts (M4)"
-   ]
-  },
-  {
-   "id": "T-B10-E05",
-   "origin": "spec-proposed",
-   "part": "A-B",
-   "title": "B10.10 on the emulator, needs the TX path: clearing General byte 58 bit 0 while keyed releases SEND (`TX_STATE` reason 7, arm kept); setting it again asserts nothing until a new 0→1 request (B10.10).",
-   "reqs": [
-    "B10",
-    "B10.10"
-   ],
-   "scope": "v1.0",
-   "target": "emulator",
-   "also": [],
-   "needs": [
-    "hw.observe"
-   ],
-   "pending": [],
-   "tx_part": false,
-   "notes": [
-    "proposed, not in force (Annex X3): the id changes at acceptance; the halves that need the TX path are named parts (M4)"
    ]
   },
   {

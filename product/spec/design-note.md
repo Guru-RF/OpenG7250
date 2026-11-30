@@ -211,8 +211,8 @@ the Annex P values are measured (0036). The firmware is written in Rust on Embas
 |-----------|---------|--------------------------|------------|
 | **M1** | Discovery, capability block, RX-IQ on G7250-P2 | a P2 host finds the radio as board type 200, reads its capabilities and receives IQ at the supported rates | 0003, 0004; HIS-01, -02, -04, -14, -15, -18 |
 | **M2** | Control and telemetry: frequency, antenna, filters, ATU; forward/reflected power, temperature, supply; wideband data (4096 samples, 20 frames/s, 0004) | every control in the P2 field table and the G7250 register map works and is confirmed; telemetry at the specified rates | 0005, 0006; HIS-05 to -09, -11 |
-| **M3** | Watchdog and safety, specified and tested | host loss, takeover, reset and every limit lead to the specified safe state, without TX hardware active | 0007; HIS-10, -13 |
-| **M4** | Transmit (only after M3) | TX via arm and P2 transmit bit, TX IQ, drive level, within all limits; AetherSDR G7250 backend transmits | 0007, 0012, 0015; HIS-03, -10, -12, -17 |
+| **M3** | Watchdog and safety, specified and tested | host loss, takeover, reset and every limit lead to the specified safe state, without TX hardware active; closed by an ON8ST decision on the evidence of 0092 (reference model and emulator; radio checks without RF; what was not shown) | 0007, 0092; HIS-10, -13 |
+| **M4** | Transmit (only after M3; the first key on the radio after P-SYS-1 is shown or a mitigation is decided, 0093) | TX via arm and P2 transmit bit, TX IQ, drive level, within all limits; AetherSDR G7250 backend transmits | 0007, 0012, 0015; HIS-03, -10, -12, -17 |
 | **M5** | Management channel: firmware update, configuration, logs, identification | update with recovery after failure; configuration survives restart | 0008; HIS-19 |
 | **G6** | Feasibility gate for level 2 | HIS answers on processor, memory and network stack show that on-board DSP and a TCI server fit | HIS-18 |
 | **M6** | Level 2: TCI receive | a TCI client following the G7250 TCI profile receives and controls the radio | 0014, part C |
