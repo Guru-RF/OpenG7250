@@ -1642,4 +1642,20 @@ mod tests {
         k.set_closed_bands(0);
         assert!(k.state_of(14_100_000).is_some());
     }
+
+    #[test]
+    fn atu_tune_in_a_band_at_0_w_is_not_keyable_0084() {
+        // 0084 point 2 (fw review L3): with the 14 MHz band closed, ATU_TUNE there gets
+        // NOT_KEYABLE (the caller's key context reads the frequency out of range); not latched,
+        // nothing keyed; the same tune on an open band starts.
+        let (mut tx, mut k, mut rf) = atu_path();
+        k.set_closed_bands(1 << tx_state_of(14_100_000).unwrap());
+        k.on_high_priority(Requests { duc0: Some(word(14_100_000)), ..Default::default() }, 0, &mut tx, &ctx(), &mut rf);
+        let mut c = ctx();
+        c.freq_in_range = k.state_of(14_100_000).is_some();
+        assert_eq!(k.atu_tune(1, 10, &mut tx, &c, &mut rf), Err(WriteReject::NotKeyable));
+        assert_eq!((k.keyed(), k.atu_tune_in_force()), (None, 0));
+        k.on_high_priority(Requests { duc0: Some(word(7_100_000)), ..Default::default() }, 20, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.atu_tune(1, 30, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::Started));
+    }
 }
