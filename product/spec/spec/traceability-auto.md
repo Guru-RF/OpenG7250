@@ -99,4 +99,5 @@
 | 0095 | 0095 — Encodings of P-SEN-1 and P-PWR-2 | 2 | 1 | network-interface: Annex P — Pending hardware parameters | proposed, not applied |
 | 0096 | 0096 — P-SEN-5 out of the freeze rule | 1 | 0 |  | proposed, not applied |
 | 0097 | 0097 — One power calibration for the safety core and the host | 1 | 1 | network-interface: Annex P — Pending hardware parameters | proposed, not applied |
+| 0098 | 0098 — Raw sensor words over the management channel (GET_SENSORS_RAW) | 2 | 0 |  | proposed, not applied |
 

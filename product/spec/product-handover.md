@@ -128,8 +128,9 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0095 | Encodings of P-SEN-1 and P-PWR-2 fixed now (Annex P, "Proposed encodings (0095)") | proposed (2026-11-30) |
 | 0096 | P-SEN-5 out of the freeze rule | proposed (2026-11-30) |
 | 0097 | One power calibration (P-SEN-1) for the safety core and the host | proposed (2026-11-30) |
+| 0098 | `GET_SENSORS_RAW` 0x0063: raw sensor words over the management channel, no session or authentication needed | proposed (2026-11-30) |
 
-All numbers 0001–0097 are now in use; 0084–0097 are proposed, not accepted.
+All numbers 0001–0098 are now in use; 0084–0098 are proposed, not accepted.
 
 ## Open questions for ON8ST
 
