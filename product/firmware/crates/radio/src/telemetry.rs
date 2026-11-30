@@ -231,6 +231,100 @@ impl Table {
     }
 }
 
+/// A sensor law of P-SEN-6 (proposed 0102 point 4): from the raw word to milli-units (m°C, mA).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SenLaw {
+    /// value = `offset` + x × `scale` / 10⁶: offset in milli-units, scale in 10⁻⁶ milli-units per
+    /// count.
+    Linear { offset: i32, scale: i32 },
+    /// Piecewise linear through the points (raw rising).
+    Table(Table),
+}
+
+impl SenLaw {
+    pub fn eval(&self, x: u16) -> Option<i32> {
+        match self {
+            SenLaw::Linear { offset, scale } => Some((*offset as i64 + x as i64 * *scale as i64 / 1_000_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32),
+            SenLaw::Table(t) => t.eval(x),
+        }
+    }
+}
+
+/// P-SEN-6 (proposed 0102; HIS-11): the conversion of each PA temperature sensor (0-3) and of
+/// the PA and supply current sensors. A board value (0094 kind), with a per-unit offset if the
+/// measurements show one; in the freeze rule.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PSen6 {
+    pub pa_temp: [Option<SenLaw>; 4],
+    pub pa_current: Option<SenLaw>,
+    pub supply_current: Option<SenLaw>,
+}
+
+/// P-SEN-6 of this build: pending (Annex P). Placeholder: the registers invalid in
+/// `SENSOR_VALID`, the raw words readable (0098).
+pub const P_SEN_6: Option<PSen6> = None;
+
+/// A P-SEN-6 encoding that does not decode (0102 point 4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BadPSen6;
+
+/// Decode P-SEN-6 (0102 point 4, with 0095's rules; MSB first, B2.5). Per sensor: kind (u8, as
+/// 0098: 2 PA temperature, 4 supply current, 5 PA current), index (u8), law (u8: 0 linear, 1
+/// table); for linear an offset (i32, milli-units) and a scale (i32, 10⁻⁶ milli-units per
+/// count); for a table a point count (u8, 2 to 8) and the points (raw u16, value i32), raw rising.
+/// A sensor given twice, an unknown kind, index or law, or a cut entry: refused whole.
+pub fn decode_p_sen_6(mut b: &[u8]) -> Result<PSen6, BadPSen6> {
+    fn take<'a>(b: &mut &'a [u8], n: usize) -> Result<&'a [u8], BadPSen6> {
+        if b.len() < n {
+            return Err(BadPSen6);
+        }
+        let (h, t) = b.split_at(n);
+        *b = t;
+        Ok(h)
+    }
+    let i32_of = |s: &[u8]| i32::from_be_bytes([s[0], s[1], s[2], s[3]]);
+    let mut p = PSen6::default();
+    if b.is_empty() {
+        return Err(BadPSen6);
+    }
+    while !b.is_empty() {
+        let h = take(&mut b, 3)?;
+        let (kind, index, law) = (h[0], h[1], h[2]);
+        let l = match law {
+            0 => {
+                let v = take(&mut b, 8)?;
+                SenLaw::Linear { offset: i32_of(&v[..4]), scale: i32_of(&v[4..]) }
+            }
+            1 => {
+                let n = take(&mut b, 1)?[0] as usize;
+                if !(2..=8).contains(&n) {
+                    return Err(BadPSen6);
+                }
+                let mut t = Table { points: [(0, 0); 8], n };
+                for i in 0..n {
+                    let v = take(&mut b, 6)?;
+                    t.points[i] = (u16::from_be_bytes([v[0], v[1]]), i32_of(&v[2..]));
+                }
+                if t.points[..n].windows(2).any(|w| w[1].0 <= w[0].0) {
+                    return Err(BadPSen6);
+                }
+                SenLaw::Table(t)
+            }
+            _ => return Err(BadPSen6),
+        };
+        let slot = match (kind, index) {
+            (2, 0..=3) => &mut p.pa_temp[index as usize],
+            (4, 0) => &mut p.supply_current,
+            (5, 0) => &mut p.pa_current,
+            _ => return Err(BadPSen6),
+        };
+        if slot.replace(l).is_some() {
+            return Err(BadPSen6);
+        }
+    }
+    Ok(p)
+}
+
 /// Calibration of the engineering-unit values (P-SEN-1; HIS-11), from the calibration set
 /// (A1.12) once its encoding is fixed in Table P-1 (proposed 0095, not built against). Until then
 /// [`SensorCal::PENDING`] has no law: every value is invalid, every register 0 and `SENSOR_VALID`
@@ -240,9 +334,10 @@ impl Table {
 pub struct SensorCal {
     pub fwd: Option<PowerLaw>,
     pub rev: Option<PowerLaw>,
-    pub pa_temp: Option<Table>,
+    /// The PA temperature (sensor 0) and PA current laws come from P-SEN-6 (0102), not P-SEN-1.
+    pub pa_temp: Option<SenLaw>,
     pub supply_mv: Option<Linear>,
-    pub pa_current_ma: Option<Linear>,
+    pub pa_current_ma: Option<SenLaw>,
     pub p_min_mw: Option<u32>,
 }
 
@@ -264,6 +359,13 @@ impl SensorCal {
     /// has no encoding in Table P-1 yet), whatever the set holds.
     pub fn from_entries(_entries: &[u8]) -> Option<Self> {
         None
+    }
+
+    /// The PA temperature and current laws of P-SEN-6 (0102): until it is set these registers
+    /// stay invalid in `SENSOR_VALID`. This unit has one temperature sensor (index 0) and no
+    /// separate supply current input (record `telemetry`).
+    pub fn with_p_sen_6(self, p: Option<&PSen6>) -> Self {
+        SensorCal { pa_temp: p.and_then(|p| p.pa_temp[0]), pa_current_ma: p.and_then(|p| p.pa_current), ..self }
     }
 
     /// The engineering values of one reading.
@@ -640,9 +742,10 @@ mod tests {
         SensorCal {
             fwd: Some(p),
             rev: Some(p),
-            pa_temp: Some(Table { points: pts, n: 3 }),
+            pa_temp: Some(SenLaw::Table(Table { points: pts, n: 3 })),
             supply_mv: Some(Linear { num: 20_000, den: 4095, offset: 0 }),
-            pa_current_ma: Some(Linear { num: 30_000, den: 4095, offset: -100 }),
+            // 30 A at full scale: 30 000 / 4095 mA per count, in 10⁻⁶ mA.
+            pa_current_ma: Some(SenLaw::Linear { offset: -100, scale: 7_326_008 }),
             p_min_mw: Some(1_000),
         }
     }
@@ -721,5 +824,57 @@ mod tests {
         let above = Registers::from_reading(Some(&raw), Some(&SensorCal { p_min_mw: Some(f - 1), ..test_cal() }));
         assert_eq!(at.swr, 0, "forward power exactly P_min: no SWR");
         assert_ne!(above.swr, 0, "one mW above P_min: SWR");
+    }
+
+    /// A P-SEN-6 entry as 0102 point 4 encodes it.
+    fn p_sen_6_bytes() -> std::vec::Vec<u8> {
+        let mut v = std::vec::Vec::new();
+        // PA temperature 0: a table of 3 points (raw rising), m°C.
+        v.extend_from_slice(&[2, 0, 1, 3]);
+        for (raw, val) in [(500u16, 120_000i32), (2000, 60_000), (3500, 0)] {
+            v.extend_from_slice(&raw.to_be_bytes());
+            v.extend_from_slice(&val.to_be_bytes());
+        }
+        // PA current: linear, -100 mA offset, 7.326008 mA per count.
+        v.extend_from_slice(&[5, 0, 0]);
+        v.extend_from_slice(&(-100i32).to_be_bytes());
+        v.extend_from_slice(&7_326_008i32.to_be_bytes());
+        v
+    }
+
+    #[test]
+    fn p_sen_6_converts_the_pa_temperature_and_current_words_0102() {
+        // A simulated P-SEN-6: a raw temperature word gives the expected m°C in TLM_PA_TEMP and
+        // the sensor's bit in SENSOR_VALID; so does the current.
+        let p = decode_p_sen_6(&p_sen_6_bytes()).unwrap();
+        assert!(p.pa_temp[1].is_none() && p.supply_current.is_none());
+        let cal = SensorCal::PENDING.with_p_sen_6(Some(&p));
+        let r = Registers::from_reading(Some(&Raw { pa_temp: 1250, pa_current: 4095, ..R }), Some(&cal));
+        assert_eq!(r.pa_temp, 90_000);
+        assert_eq!(r.pa_current, 29_900, "-100 + 4095 x 7.326008");
+        assert_eq!(r.sensor_valid, valid::PA_TEMP | valid::PA_CURRENT);
+        // Pending (this build): both invalid, the registers 0.
+        assert!(P_SEN_6.is_none());
+        let r = Registers::from_reading(Some(&R), Some(&SensorCal::PENDING.with_p_sen_6(P_SEN_6.as_ref())));
+        assert_eq!((r.pa_temp, r.sensor_valid), (0, 0));
+    }
+
+    #[test]
+    fn p_sen_6_refuses_what_does_not_decode_0102() {
+        let ok = p_sen_6_bytes();
+        assert!(decode_p_sen_6(&ok[..ok.len() - 1]).is_err(), "cut");
+        assert!(decode_p_sen_6(&[]).is_err(), "empty");
+        let mut twice = ok.clone();
+        twice.extend_from_slice(&ok[ok.len() - 11..]);
+        assert!(decode_p_sen_6(&twice).is_err(), "a sensor given twice");
+        assert!(decode_p_sen_6(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_err(), "kind 0 is no P-SEN-6 sensor");
+        assert!(decode_p_sen_6(&[2, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_err(), "temperature index 4");
+        assert!(decode_p_sen_6(&[5, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0]).is_err(), "law 2");
+        let mut falling = std::vec![2u8, 0, 1, 2];
+        for raw in [2000u16, 500] {
+            falling.extend_from_slice(&raw.to_be_bytes());
+            falling.extend_from_slice(&0i32.to_be_bytes());
+        }
+        assert!(decode_p_sen_6(&falling).is_err(), "raw not rising");
     }
 }

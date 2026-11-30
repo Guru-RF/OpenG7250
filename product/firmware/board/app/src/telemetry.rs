@@ -212,6 +212,7 @@ pub fn latest() -> Option<Raw> {
 
 /// The sensor calibration in force: P-SEN-1 has no encoding yet (proposed 0095), so no law is
 /// set and every engineering value is invalid.
+// The PA temperature and current laws come from P-SEN-6 (0102; pending: invalid).
 const CAL: g7250_radio::telemetry::SensorCal = g7250_radio::telemetry::SensorCal::PENDING;
 
 /// One step of the sensors: the latest ADC1 reading through the P-SEN-1 laws ([`CAL`]) into the
@@ -225,8 +226,9 @@ const CAL: g7250_radio::telemetry::SensorCal = g7250_radio::telemetry::SensorCal
 /// once it is longer than `t_blank` (A3.9a item 6; P-SEN-3).
 pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safety::tx::TxCore, now: u64, iq_silent: bool, rf: &mut impl g7250_safety::keypath::Keyer) -> (bool, g7250_radio::telemetry::Registers) {
     let raw = latest();
-    let v = raw.map(|r| CAL.values(&r)).unwrap_or_default();
-    let regs = g7250_radio::telemetry::Registers::from_reading(raw.as_ref(), Some(&CAL));
+    let cal = CAL.with_p_sen_6(g7250_radio::telemetry::P_SEN_6.as_ref());
+    let v = raw.map(|r| cal.values(&r)).unwrap_or_default();
+    let regs = g7250_radio::telemetry::Registers::from_reading(raw.as_ref(), Some(&cal));
     let s = g7250_safety::limits::Sample { now_ms: now, fwd_mw: v.fwd_mw, rev_mw: v.rev_mw, pa_temp_mc: v.pa_temp_mc, supply_mv: v.supply_mv, current_ma: v.pa_current_ma, ..Default::default() };
     let r = key.on_sample(s, iq_silent, tx, rf);
     if let Some(code) = r.fault {
