@@ -1035,6 +1035,7 @@ impl Radio {
             self.faults.swr_reduce = false;
             self.pa.clear();
             let now = self.now;
+            self.rf.note(now, "key", 0);
             self.rf.unkey_at = Some(now); // A3.9a items 1, 4: RF off; SEND, T/R and relays wait for RF gone
             if rf_was {
                 self.rf.note(now, "rf", 0);
@@ -1127,6 +1128,7 @@ impl Radio {
             }
             // the key (A3.1a): T/R relay and RX attenuator to TX; TX_STATE bit 0 and the TX time from here (A3.4d)
             self.rf.tr(now, true);
+            self.rf.note(now, "key", 1);
             p.key_at = Some(now);
             self.tx.keyed = true;
             self.tx.source = p.source;
