@@ -410,6 +410,9 @@ def hang_in_force(ctx):
                 s0, t0_ = after("send", 0), after("tr", 0)
                 ctx.check("then SEND released (after RF gone) and the T/R relay back, in that order",
                           bool(s0) and bool(t0_) and s0[0] <= t0_[0], f"send {s0[:1]}, tr {t0_[:1]}")
+                rf_off_us = int(ctx.params.get("t_rf_off_ms", 30)) * 1000  # P-RF-3: the model's simulated 30 ms
+                ctx.check("SEND released no earlier than t_rf_off after the unkey (A3.9a item 1)",
+                          bool(s0) and s0[0] - end[0] >= rf_off_us - 2000, f"{(s0[0] - end[0]) / 1000 if s0 else None} ms")
             from .t_atu import tx_state
             ts = tx_state(h)  # the session lasts (watchdog 1 s): read on the owner's host
             ctx.eq("TX_STATE: unkey reason 2 (keyed timeout)", None if ts is None else (ts >> 16) & 0xFF, 2)

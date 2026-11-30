@@ -50,7 +50,7 @@ def blocked_then_edge(ctx, label: str, block, clear, cw: bool = False):
     """A request held across the condition: no key while it stands, none when it clears, a new 0->1 edge keys."""
     with Host(ctx.net) as h:
         o = Owner(ctx, h)
-        o.setup(CLASS_CW if cw else CLASS_SSB, cw_opts=BREAK_IN if cw else 0)
+        o.setup(CLASS_CW if cw else CLASS_SSB, cw_opts=BREAK_IN if cw else 0, hang=HANG_MS if cw else 0)
         if cw:
             o.write([])  # nothing; the DUC-specific of setup set break-in, iambic clear (a straight key)
         block(o)
@@ -72,7 +72,7 @@ def blocked_then_edge(ctx, label: str, block, clear, cw: bool = False):
 def conditions(cw: bool):
     """(label, block, clear) for the conditions of A3.1a a host can set and clear over P2."""
     duc = (lambda o, **k: (o.h.send(PORT_DUC, duc_specific(cw=BREAK_IN if cw else 0, speed=20, weight=50,
-                                                           hang=HANG_MS, **k)), o.h.drain(0.03)))
+                                                           hang=HANG_MS if cw else 0, **k)), o.h.drain(0.03)))
     out = [("PA enable 0 (General byte 58)", lambda o: o.h.send(PORT_DISC, general(pa=False)),
             lambda o: o.h.send(PORT_DISC, general(pa=True))),
            ("DUC0 outside the transmit ranges", lambda o: o.set(duc0_hz=F_OUT), lambda o: o.set(duc0_hz=F_TX))]

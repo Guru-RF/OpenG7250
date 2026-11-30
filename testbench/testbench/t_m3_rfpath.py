@@ -153,12 +153,20 @@ def t_a3_21(ctx: Ctx):
                 if label == "unkey":
                     ctx.check("at a key: T/R before SEND before RF", None not in (tr, send, rf) and tr <= send <= rf,
                               f"tr {tr}, send {send}, rf {rf}")
+                    ctx.check("and SEND only t_settle after the T/R relay (A3.9a item 4)",
+                              None not in (tr, send) and send - tr >= t_settle_us(ctx) - TOL_US,
+                              f"{(send - tr) / 1000 if None not in (tr, send) else None} ms")
+                if "sensor.set" in ctx.endpoint.get("fixtures", []):
+                    ctx.fixture("sensor.set", name="fwd_power_mw", value=0)  # no RF held: RF gone by t_rf_off
                 t1 = mark(ctx)
                 event(p)
                 radio_wait(ctx, 0.1)
                 off, gone, back = p.at("rf", 0, t1), p.at("send", 0, t1), p.at("tr", 0, t1)
                 ctx.check(f"{label} while keyed: RF off, then SEND released and T/R back only after RF gone",
                           None not in (off, gone, back) and off < gone <= back, f"rf 0 {off}, send 0 {gone}, tr 0 {back}")
+                ctx.check(f"{label}: SEND released no earlier than t_rf_off after RF off (item 1, the power at 0)",
+                          None not in (off, gone) and gone - off >= t_rf_off_us(ctx) - TOL_US,
+                          f"{(gone - off) / 1000 if None not in (off, gone) else None} ms")
             finally:
                 p.stop()
                 h.stop()
@@ -219,8 +227,9 @@ def t_a3_46(ctx: Ctx):
             radio_wait(ctx, 0.1)
             s0 = p.at("send", 0, t1)
             ctx.check("a drop event (TX_ARM = 0) in the hang delay: SEND released at once after RF gone, not after the "
-                      "200 ms", s0 is not None and s0 - t2 < 150_000, f"send 0 {(s0 - t2) / 1000 if s0 else None} ms "
-                      "after the drop")
+                      "200 ms", s0 is not None and s0 - t2 <= t_rf_off_us(ctx) + TOL_US + 10_000,
+                      f"send 0 {(s0 - t2) / 1000 if s0 else None} ms after the drop (t_rf_off + the ticks and the bench's "
+                      "own call, 10 ms)")
         finally:
             p.stop()
             h.stop()
@@ -240,10 +249,10 @@ def t_a3_52(ctx: Ctx):
             t0 = mark(ctx)
             p.o.set(ptt=False)
             # wait for the return to the 7 MHz state to start, then the edge inside its settle time
-            for _ in range(100):
+            for _ in range(200):
                 if p.at("relay", S7, t0) is not None:
                     break
-                radio_wait(ctx, 0.002)
+                radio_wait(ctx, 0.001, every=0.0005)
             back = p.at("relay", S7, t0)
             p.o.set(ptt=True)  # the edge
             edge = mark(ctx)
@@ -251,7 +260,8 @@ def t_a3_52(ctx: Ctx):
             p.o.set(ddc0_hz=3.6e6)  # a DDC0-only change during the wait (A3.9a item 3)
             p.o.idle(0.15)
             sw, key = p.at("relay", S14, edge - 1000), p.at("key", 1, edge - 1000)
-            ctx.check("the return was under way at the edge", back is not None, f"relay 3 at {back}")
+            ctx.check("the return was under way at the edge: the edge inside the return's settle (item 3a)",
+                      back is not None and edge - back < t_settle_us(ctx), f"relay 3 at {back}, edge {edge}")
             if ctx.check("the edge keys", sw is not None and key is not None, f"relay 5 {sw}, key {key}"):
                 ctx.check("one t_settle after the switch to the 14 MHz state", key - sw >= t_settle_us(ctx) - TOL_US,
                           f"{(key - sw) / 1000:.1f} ms")
@@ -314,7 +324,8 @@ def t_a3_19(ctx: Ctx):
                 t1 = mark(ctx)
                 p.o.set(ptt=True)
                 p.o.idle(0.1)
-                rel = [e["t_us"] for e in p.events() if e["kind"] == "relay" and e["t_us"] >= t1]
+                rel = [e["t_us"] for e in p.events() if e["kind"] in ("relay", "tr") and e["t_us"] >= t1
+                       and not (e["kind"] == "tr" and e["value"] == 1 and e["t_us"] == p.at("key", 1, t1))]
                 key = p.at("key", 1, t1)
                 last = max(rel) if rel else None
                 ctx.check("no key earlier than t_settle after the last relay change",
@@ -347,16 +358,16 @@ def t_a3_44(ctx: Ctx):
                 sensors(ctx, fwd_power_mw=5_000)
                 t0 = mark(ctx)
                 event(p)
-                radio_wait(ctx, 2.3)  # t_reset_wait 2 s (A1.9)
+                radio_wait(ctx, 1.95, every=0.05)  # inside t_reset_wait (2 s, A1.9): the fault must be there already
                 code = None
                 with Host(ctx.net) as r:  # a new session reads the fault (the old one may have ended)
                     r.start()
                     r.recv(0.1)
                     code = read(r, FAULT_CODE)
                     r.stop()
-                ctx.eq(f"{label}: fault RF_NOT_KEYED within t_reset_wait", code, 10)
+                ctx.eq(f"{label}: fault RF_NOT_KEYED by 2.0 s after the unkey (t_reset_wait)", code, 10)
                 moves = [e for e in p.events() if e["kind"] in ("relay", "tr") and e["t_us"] >= t0]
-                ctx.eq(f"{label}: no relay moved while RF was present", moves, [])
+                ctx.eq(f"{label}: no relay moved while RF was present (to 2.0 s)", moves, [])
             finally:
                 p.stop()
                 h.stop()
@@ -371,9 +382,11 @@ def t_a3_44(ctx: Ctx):
             b.stop(settle=0)
     case("takeover", takeover)
     ctx.notes.append("'the session end completes': judged by a new session reading the fault state after it")
+    ctx.notes.append("limit: with the power held, RF while not keyed (after t_blank, Table A3-2) enters RF_NOT_KEYED "
+                     "before the bound of A3.9a item 1a, so the 2 s bound itself is not what this shows")
 
 
-@test("T-A3-30")
+@test("T-A3-30", whole=True)
 def t_a3_30(ctx: Ctx):
     """A PTT edge within t_rf_off after an unkey keys only after RF gone, the deferred changes and the settle time;
     a further RF-path change during the wait refuses the request, which does not key later (A3.9a item 3)."""
@@ -409,6 +422,8 @@ def t_a3_30(ctx: Ctx):
         finally:
             p.stop()
             h.stop()
+    ctx.part("'the deferred changes and the settle time': the TX-side deferred fields are ignored on the G7250, so "
+             "only RF gone and the settle are judged")
 
 
 @test("T-A3-45")
@@ -494,6 +509,9 @@ def t_a3_56(ctx: Ctx):
             key = [e for e in p.events() if e["kind"] == "key" and e["value"] == 1 and e["t_us"] >= t0]
             ctx.check("the PTT keys after the settle (one key, TX source PTT)", len(key) == 1 and (tx_state(h) or 0) >> 8 & 0xF == 1,
                       f"{key}, TX_STATE {tx_state(h)}")
+            sw = p.at("relay", S14, t0)
+            ctx.check("the key t_settle after the switch to the 14 MHz state", sw is not None and key and
+                      key[0]["t_us"] - sw >= t_settle_us(ctx) - TOL_US, f"relay 5 {sw}, key {key[:1]}")
             p.o.set(cwx=0, ptt=False)
             p.o.idle(0.1)
             ctx.eq("the CWX edge was not latched: no CW element after the PTT", [e for e in p.events()
@@ -525,8 +543,9 @@ def t_a3_43(ctx: Ctx):
                       f"relay {sw}, key {key}, rf {rf}")
             end = p.at("key", 0, t0)
             back = p.at("relay", S7, end or t0)
-            ctx.check("after the cycle and RF gone: back to the 7 MHz state", end is not None and back is not None,
-                      f"end {end}, relay 3 {back}")
+            gone = p.at("send", 0, end or t0)
+            ctx.check("after the cycle and RF gone (SEND released): back to the 7 MHz state",
+                      None not in (end, back, gone) and back >= gone, f"end {end}, send 0 {gone}, relay 3 {back}")
             p.o.idle(2.1)  # past the 2 s no-op window of item 1
             t1 = mark(ctx)
             p.o.set(ptt=True)

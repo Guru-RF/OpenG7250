@@ -32,14 +32,14 @@ class Owner:
     def __init__(self, ctx: Ctx, h: Host):
         self.ctx, self.h, self.hp = ctx, h, dict(duc0_hz=F_TX)
 
-    def setup(self, mode_class: int, cw_opts: int = 0, arm: bool = True):
+    def setup(self, mode_class: int, cw_opts: int = 0, arm: bool = True, hang: int = 0):
         ctx, h = self.ctx, self.h
         rec = need_record(ctx, h)
         if not (rec[0x20] >> 4) & 1:
             raise Blocked(pending_reason(ctx))
         h.send(PORT_DISC, general(pa=True))
         h.send(PORT_DDC, ddc_specific(192, True))
-        h.send(PORT_DUC, duc_specific(cw=cw_opts, speed=20, weight=50))  # a keyer speed in range (B10.5a)
+        h.send(PORT_DUC, duc_specific(cw=cw_opts, speed=20, weight=50, hang=hang))  # a keyer speed in range (B10.5a)
         h.send(PORT_HP, high_priority(run=True, **self.hp))
         h.running, h.hp_kw = True, dict(self.hp)
         pairs = sum((parse_regs(d) for _, d, _ in h.recv(0.3, PORT_REG)), [])
