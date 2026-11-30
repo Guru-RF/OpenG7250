@@ -427,7 +427,7 @@ impl P2 {
                         println!("p2: session of {}:{} ended ({:?})", crate::net::ip_str(owner.0).as_str(), owner.1, reason);
                     }
                 }
-                Event::Started { owner, restart, takeover } => {
+                Event::Started { owner, restart, takeover, same_host } => {
                     self.unasked_sent = false;
                     self.gaps_1027.session_start();
                     self.gaps_1029.session_start();
@@ -435,7 +435,9 @@ impl P2 {
                     // below carry the value for this session's General packet.
                     self.regs.link_status &= !LINK_PORT_NOT_HONOURED;
                     self.foreign_port(self.session.general);
-                    if !restart {
+                    // Counters restart at a start by a host other than the last owner (B2.7); a
+                    // stop and a takeover have reset them already.
+                    if !same_host {
                         self.seq_status = 0;
                         self.seq7250.session_reset();
                         self.ddc0.reset_seq();
@@ -899,7 +901,9 @@ impl P2 {
     /// The radio's address changes (Set IP, B3.9; A1.6 C-1): a running session ends, the arm
     /// drops with SESSION_CHANGED (Table A3-1 event 9), nothing is carried over (B5.4 item 3).
     pub fn address_changed(&mut self, _chip: &mut Chip, _now: u64) {
-        if let Some(owner) = self.session.owner() {
+        // The session ends; its counters keep their value (B2.7; 0022 §86 item 10) and go on if
+        // the same host starts the next session.
+        if let Some(owner) = self.session.address_changed() {
             let mut rf = crate::BoardRf;
             let _ = self.tx.drop(DropReason::SessionChanged, &mut rf);
             self.tx.session_end(&mut rf);
@@ -912,9 +916,6 @@ impl P2 {
             self.regs.armed = false;
             println!("p2: session of {}:{} ended (address change)", crate::net::ip_str(owner.0).as_str(), owner.1);
         }
-        self.session = Session::new();
-        self.seq_status = 0;
-        self.seq7250.session_reset();
     }
 
     /// Discovery byte 4 (B3.4) and the REDISCOVERY drop (Table A3-1 event 12).

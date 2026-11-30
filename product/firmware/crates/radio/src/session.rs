@@ -116,8 +116,10 @@ pub enum EndReason {
 pub enum Event {
     /// A session started. `restart`: the same host as the last owner after a stop, watchdog or
     /// link loss, with its RX-side settings carried over (B5.4 item 1). `takeover`: it took the
-    /// radio from a running owner (B5.7).
-    Started { owner: Addr, restart: bool, takeover: bool },
+    /// radio from a running owner (B5.7). `same_host`: the owner of the session that ended last
+    /// (by any end, an address change included), so the outgoing sequence counters go on;
+    /// otherwise they restart at zero (B2.7; 0022 §83 item 4, §86 item 10).
+    Started { owner: Addr, restart: bool, takeover: bool, same_host: bool },
     Ended { owner: Addr, reason: EndReason },
     /// A run bit on a link below 100 Mbit/s: no session; answer with `LINK_STATUS` and
     /// `STREAM_STATUS` (B5.8).
@@ -151,6 +153,9 @@ pub struct Session {
     /// The last owner whose session ended by stop, watchdog or link loss, with its General
     /// fields (restart, B5.4 item 1). Cleared by a reset or a change of address.
     last_owner: Option<(Addr, Option<General>, Option<Ddc>)>,
+    /// The owner of the session that ended last, by any end. Unlike `last_owner` it outlives a
+    /// change of address: it decides whether the next start keeps the counters (B2.7).
+    last_host: Option<Addr>,
     /// General fields in force for the current session.
     pub general: Option<General>,
     /// DDC0 fields in force for the current session; `None` = no DDC-specific packet (B5.2).
@@ -178,7 +183,7 @@ impl Default for Session {
 
 impl Session {
     pub const fn new() -> Self {
-        Session { owner: None, last_cnc_ms: 0, kept: [None; KEPT], last_owner: None, general: None, ddc: None, duc_setup: None, ended_destination: None, ptt: false, ddc0_word: None, short_discarded: 0 }
+        Session { owner: None, last_cnc_ms: 0, kept: [None; KEPT], last_owner: None, last_host: None, general: None, ddc: None, duc_setup: None, ended_destination: None, ptt: false, ddc0_word: None, short_discarded: 0 }
     }
 
     pub fn owner(&self) -> Option<Addr> {
@@ -316,7 +321,8 @@ impl Session {
         }
         self.owner = Some(from);
         self.last_cnc_ms = now;
-        let _ = ev.push(Event::Started { owner: from, restart, takeover });
+        let same_host = self.last_host == Some(from);
+        let _ = ev.push(Event::Started { owner: from, restart, takeover, same_host });
     }
 
     fn end(&mut self, reason: EndReason, ev: &mut heapless::Vec<Event, 2>) {
@@ -324,6 +330,7 @@ impl Session {
         // (A2.4, "Notice destination"; carried-over General bytes 31-32 included).
         self.ended_destination = self.register_destination();
         if let Some(o) = self.owner.take() {
+            self.last_host = Some(o);
             self.last_owner = match reason {
                 EndReason::Stop | EndReason::Watchdog | EndReason::LinkDown => Some((o, self.general, self.ddc)),
                 EndReason::Takeover => None,
@@ -349,6 +356,18 @@ impl Session {
 
     /// The radio's address changed, or any other reason that makes the network session not the
     /// same (B5.4 item 3): nothing is carried over.
+    /// The radio's address changed: the session ends and nothing of it is carried over, not even
+    /// to a restart (B3.9; A1.6), but the host it belonged to is still the last owner, whose next
+    /// start continues the sequence counters (B2.7: an address change keeps them). Returns the
+    /// owner of the session that ended, if one ran.
+    pub fn address_changed(&mut self) -> Option<Addr> {
+        let owner = self.owner;
+        let host = owner.or(self.last_host);
+        *self = Session::new();
+        self.last_host = host;
+        owner
+    }
+
     pub fn forget(&mut self) {
         self.last_owner = None;
         self.kept = [None; KEPT];
@@ -482,7 +501,7 @@ mod tests {
         assert_eq!(s.short_discarded, 1);
         assert!(!s.running());
         let e = s.on_cnc(A, CnC::HighPriority, &hp(true), 0, true);
-        assert_eq!(e.as_slice(), &[Event::Started { owner: A, restart: false, takeover: false }]);
+        assert_eq!(e.as_slice(), &[Event::Started { owner: A, restart: false, takeover: false, same_host: false }]);
         assert!(!s.discovery_in_use(A));
         assert!(s.discovery_in_use(B));
         assert!(s.discovery_in_use((A.0, 1234))); // same IP, other port
@@ -510,7 +529,7 @@ mod tests {
         let e = s.on_cnc(B, CnC::DucSpecific, &[0u8; 60], 10, true);
         assert_eq!(
             e.as_slice(),
-            &[Event::Ended { owner: A, reason: EndReason::Takeover }, Event::Started { owner: B, restart: false, takeover: true }]
+            &[Event::Ended { owner: A, reason: EndReason::Takeover }, Event::Started { owner: B, restart: false, takeover: true, same_host: false }]
         );
         assert_eq!(s.owner(), Some(B));
         // The owner's IP on a new port is a takeover too (0007 Resolved 4).
@@ -555,15 +574,40 @@ mod tests {
         s.on_cnc(A, CnC::HighPriority, &hp(true), 1, true);
         s.tick(2000, true, true); // watchdog standby
         let e = s.on_cnc(A, CnC::HighPriority, &hp(true), 3000, true);
-        assert_eq!(e.as_slice(), &[Event::Started { owner: A, restart: true, takeover: false }]);
+        assert_eq!(e.as_slice(), &[Event::Started { owner: A, restart: true, takeover: false, same_host: true }]);
         let g = s.general.unwrap();
         assert_eq!(g.reg_port, 7000);
         assert!(!g.timer, "byte 38 bit 0 is not carried over (B5.4 item 2)");
         // Another host after that end gets nothing carried over.
         s.on_cnc(A, CnC::HighPriority, &hp(false), 3100, true);
         let e = s.on_cnc(B, CnC::HighPriority, &hp(true), 3200, true);
-        assert_eq!(e.as_slice(), &[Event::Started { owner: B, restart: false, takeover: false }]);
+        assert_eq!(e.as_slice(), &[Event::Started { owner: B, restart: false, takeover: false, same_host: false }]);
         assert_eq!(s.general, None);
+    }
+
+    #[test]
+    fn an_address_change_ends_the_session_but_the_same_host_keeps_its_counters() {
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::General, &general(true, 7000), 0, true);
+        s.on_cnc(A, CnC::HighPriority, &hp(true), 1, true);
+        assert_eq!(s.address_changed(), Some(A));
+        assert!(!s.running());
+        assert_eq!(s.general, None);
+        // Not a restart (B5.4 lists stop, watchdog and link loss): nothing is carried over, but
+        // the same host continues the counters (B2.7: an address change keeps them).
+        let e = s.on_cnc(A, CnC::HighPriority, &hp(true), 10, true);
+        assert_eq!(e.as_slice(), &[Event::Started { owner: A, restart: false, takeover: false, same_host: true }]);
+        assert_eq!(s.general, None);
+        // A second change with no session in between keeps the last host.
+        s.on_cnc(A, CnC::HighPriority, &hp(false), 20, true);
+        assert_eq!(s.address_changed(), None);
+        assert_eq!(s.address_changed(), None);
+        let e = s.on_cnc(A, CnC::HighPriority, &hp(true), 30, true);
+        assert!(matches!(e.as_slice(), [Event::Started { same_host: true, .. }]));
+        // Another host starts at zero.
+        s.address_changed();
+        let e = s.on_cnc(B, CnC::HighPriority, &hp(true), 40, true);
+        assert!(matches!(e.as_slice(), [Event::Started { same_host: false, .. }]));
     }
 
     #[test]
