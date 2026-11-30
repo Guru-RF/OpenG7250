@@ -4,6 +4,8 @@
 //! protocol crate, so the tests do not share the crate's reading of the header.
 #![allow(dead_code)]
 
+pub mod p2;
+
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::mpsc;
 use std::thread;

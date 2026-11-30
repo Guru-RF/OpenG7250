@@ -156,6 +156,26 @@ pub fn write_reject(code: u8) -> &'static str {
     }
 }
 
+/// The answer to an owner write of `asked` to `addr`, for a person: `Ok` with one line when that
+/// value is in force; else the exit code and the refusal. `why` gives the operator's words for a
+/// reject reason (Table B8-3) where the command has some; its name is always shown.
+pub fn write_outcome(addr: u16, asked: u32, a: &super::session::WriteAnswer, why: &dyn Fn(u8) -> Option<String>) -> Result<String, (u8, String)> {
+    let name = name(addr).map(str::to_string).unwrap_or_else(|| format!("0x{addr:04x}"));
+    if let Some(r) = a.reject {
+        let text = why(r).map(|t| format!(": {t}")).unwrap_or_default();
+        let shown = a.value.map(|v| format!(" (in force: {})", describe(addr, v))).unwrap_or_default();
+        return Err((crate::exit::STATUS, format!("{name} {asked} refused, {}{text}{shown}", write_reject(r))));
+    }
+    let Some(v) = a.value else {
+        return Err((crate::exit::NO_REPLY, format!("{name} {asked}: no answer from the radio")));
+    };
+    let shown = describe(addr, v);
+    if v != asked {
+        return Err((crate::exit::STATUS, format!("{name} {asked}: the radio answered {v} ({shown})")));
+    }
+    Ok(format!("{name} {asked}: in force ({shown})"))
+}
+
 /// One line on a register value, decoded where Table B8-2 gives a layout.
 pub fn describe(addr: u16, v: u32) -> String {
     let stream = |b: u8| format!("{}{}", if b & 0x80 != 0 { "running" } else { "stopped" }, if b & 0x7F != 0 { format!(" ({})", stream_reason(b & 0x7F)) } else { String::new() });
@@ -181,6 +201,19 @@ pub fn describe(addr: u16, v: u32) -> String {
         TLM_PA_CURRENT | TLM_SUPPLY_CURRENT => format!("{} mA", v as i32),
         TLM_SWR => if v == 0 { "not valid".into() } else { format!("SWR {:.3}", v as f64 / 1000.0) },
         SENSOR_VALID => format!("0b{:08b}", v),
+        ATU_STATE => match v {
+            0 => "off or bypassed".into(),
+            1 => "in line".into(),
+            2 => "tuning".into(),
+            3 => "tuned".into(),
+            4 => "failed (the last tune did not end tuned)".into(),
+            5 => "unknown (latches not written until P-ATU-1)".into(),
+            x => format!("{x} (reserved)"),
+        },
+        ANT_STATE => match v & 0xFF {
+            0 => "unknown (0 until P-ANT-1)".into(),
+            n => format!("connector {n}"),
+        },
         _ => format!("0x{v:08x}"),
     }
 }
@@ -209,5 +242,20 @@ mod tests {
         assert_eq!(name(0x0301), Some("TLM_PA_TEMP1"));
         assert!(describe(TX_ARM_STATE, 12 << 8).contains("NOT_CALIBRATED"));
         assert_eq!(describe(STREAM_STATUS, 2), "DDC0 stopped (not offered by this firmware), DUC0 stopped");
+        assert_eq!(describe(ATU_STATE, 5), "unknown (latches not written until P-ATU-1)");
+        assert_eq!(describe(ANT_STATE, 0), "unknown (0 until P-ANT-1)");
+        assert_eq!(describe(ANT_STATE, 2), "connector 2");
+    }
+
+    #[test]
+    fn write_outcomes() {
+        use crate::p2::session::WriteAnswer;
+        let none = |_| None;
+        assert_eq!(write_outcome(ANT_STATE, 2, &WriteAnswer { value: Some(2), reject: None }, &none), Ok("ANT_STATE 2: in force (connector 2)".into()));
+        let (code, text) = write_outcome(ATU_TUNE, 1, &WriteAnswer { value: Some(0), reject: Some(11) }, &|r| (r == 11).then(|| "not before P-ATU-1".to_string())).unwrap_err();
+        assert_eq!((code, text.as_str()), (crate::exit::STATUS, "ATU_TUNE 1 refused, NOT_CALIBRATED: not before P-ATU-1 (in force: 0x00000000)"));
+        assert_eq!(write_outcome(ATU_TUNE, 1, &WriteAnswer::default(), &none).unwrap_err().0, crate::exit::NO_REPLY);
+        assert_eq!(write_outcome(0x07f0, 1, &WriteAnswer { value: None, reject: Some(1) }, &none), Err((crate::exit::STATUS, "0x07f0 1 refused, UNKNOWN_ADDRESS".into())));
+        assert!(write_outcome(ATU_TUNE, 1, &WriteAnswer { value: Some(0), reject: None }, &none).unwrap_err().1.contains("answered 0"));
     }
 }

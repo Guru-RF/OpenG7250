@@ -120,6 +120,34 @@ pub fn read_registers(sock: &UdpSocket, radio: Radio, addrs: &[u16], wait: Durat
     Ok(got)
 }
 
+/// What the radio answered to an owner's write of one register (B8.4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WriteAnswer {
+    /// The value in force the answer carries; `None` when no answer came.
+    pub value: Option<u32>,
+    /// The reject reason of a `WRITE_STATUS` for this address after the write (Table B8-3);
+    /// `None` when the write was not refused.
+    pub reject: Option<u8>,
+}
+
+/// One owner write in a session of its own: start a receive session (DDC0 disabled), write
+/// `addr`, take the answer (`Session::write_answered`), then read `follow` (read-only registers
+/// that show the effect, such as `ANT_STATE`) and stop. The stop is sent on every path. An
+/// RX-side setting is kept at the stop for this host (B5.4) and set to its default when another
+/// host starts the next session (B5.2).
+pub fn write_once(s: &mut Session, addr: u16, value: u32, follow: &[u16], wait: Duration) -> io::Result<(WriteAnswer, BTreeMap<u16, u32>)> {
+    let r = (|| -> io::Result<(WriteAnswer, BTreeMap<u16, u32>)> {
+        s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 7_100_000 })?;
+        let a = s.write_answered(addr, value, wait)?;
+        let shown = if follow.is_empty() { BTreeMap::new() } else { s.read_ro(follow, Duration::from_millis(600))? };
+        Ok((a, shown))
+    })();
+    let stop = s.stop();
+    let r = r?;
+    stop?;
+    Ok(r)
+}
+
 /// The set-up of a session (B5.1, B5.1a).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Setup {
@@ -558,6 +586,44 @@ impl Session {
             }
         }
         Ok(got)
+    }
+
+    /// Write one writable register as the owner and wait for its answer (B8.4): the value in
+    /// force, and the reject reason if a `WRITE_STATUS` for this address follows. The write waits
+    /// for the `TX_ARM_TOKEN` push first, so that it cannot overtake the run bit and be refused as
+    /// `NOT_OWNER` (as `arm`). A write without an answer or a refusal is repeated every 150 ms
+    /// (B8.4 allows it after 100 ms). Read-only registers are refused: use `read_ro`.
+    pub fn write_answered(&mut self, addr: u16, value: u32, wait: Duration) -> io::Result<WriteAnswer> {
+        if regs::is_read_only(addr) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("0x{addr:04x} is read-only")));
+        }
+        let end = Instant::now() + wait;
+        if self.wait_register(regs::TX_ARM_TOKEN, end, &|t| t != 0)?.is_none() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "no TX_ARM_TOKEN from the radio: the session is not up (B10.2 item 1)"));
+        }
+        let mut answer = WriteAnswer::default();
+        while answer.value.is_none() && answer.reject.is_none() && Instant::now() < end {
+            self.write_registers(&[(addr, value)])?;
+            let round = (Instant::now() + Duration::from_millis(150)).min(end);
+            // The answer and a WRITE_STATUS may come in one packet or in two (B8.4): after the
+            // answer, wait a little for the status.
+            let mut until = round;
+            while let Some(i) = self.recv(until)? {
+                let Incoming::Registers(pairs) = i else { continue };
+                for (a, v) in pairs {
+                    if a == addr && answer.value.is_none() {
+                        answer.value = Some(v);
+                        until = (Instant::now() + Duration::from_millis(50)).min(end);
+                    } else if a == regs::WRITE_STATUS && (v >> 16) as u16 == addr {
+                        // A refusal may come without the pair (UNKNOWN_ADDRESS): it ends the wait
+                        // too, after a little more for the pair.
+                        answer.reject = Some(v as u8);
+                        until = until.min((Instant::now() + Duration::from_millis(50)).min(end));
+                    }
+                }
+            }
+        }
+        Ok(answer)
     }
 
     /// Disarm (B10.2 item 2: 0 disarms).
