@@ -24,6 +24,7 @@ pub mod id {
     pub const FWD_POWER: u8 = 4;
     pub const SUPPLY_VOLTAGE: u8 = 5;
     pub const CURRENT: u8 = 6;
+    pub const SENSOR: u8 = 9;
 }
 
 /// The thresholds in force of each row; `None`: pending hardware, the row does not act.
@@ -36,11 +37,12 @@ pub struct Thresholds {
     /// Supply or PA current row (Table A3-2): `UNKEY` above this, mA (23 A [G7250-MAN]; final
     /// HIS-12); recovery at the next TX request.
     pub current_ma: Option<u32>,
+    pub sensors: Option<Plausibility>,
 }
 
 impl Thresholds {
     /// This build: every row waits for its values (Annex P).
-    pub const PENDING: Thresholds = Thresholds { swr: None, pa_temp: None, fwd: None, supply: None, current_ma: None };
+    pub const PENDING: Thresholds = Thresholds { swr: None, pa_temp: None, fwd: None, supply: None, current_ma: None, sensors: None };
 }
 
 /// SWR row (Table A3-2; A3.4a): `REDUCE` above S1 (cap `P_swr`, held to the end of the
@@ -148,6 +150,21 @@ pub struct SupplyLimits {
     pub p_low_mw: u32,
 }
 
+/// Sensor plausibility row (Table A3-2): a sensor missing or out of range gives `FAULT`
+/// `SENSOR_IMPLAUSIBLE` (class 2, A3.5). The detection time and the ranges are P-SEN-2 (HIS-11).
+/// "Stuck" needs P-SEN-2's rule (a steady temperature is no fault) and is not judged here yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Plausibility {
+    /// A sensor whose range is given and that has had no reading this long is missing, ms.
+    pub missing_ms: u64,
+    /// The plausible range of each sensor, inclusive; `None`: not judged.
+    pub fwd_mw: Option<(u32, u32)>,
+    pub rev_mw: Option<(u32, u32)>,
+    pub pa_temp_mc: Option<(i32, i32)>,
+    pub supply_mv: Option<(u32, u32)>,
+    pub current_ma: Option<(u32, u32)>,
+}
+
 /// The supply must be inside the range this long before an inhibit lifts (0020 §29; 0022 §42).
 pub const SUPPLY_INHIBIT_LIFT_MS: u64 = 2_000;
 
@@ -217,6 +234,10 @@ pub struct Limits {
     fwd_reduce_at: Option<u64>,
     /// Supply: since when it has been inside the range (for the inhibit's 2 s).
     supply_inside_since: Option<u64>,
+    /// Plausibility: the last reading of each sensor (fwd, rev, temperature, supply, current),
+    /// and whether the fault has been entered (class 2: once, until a reset).
+    sensor_seen_ms: [Option<u64>; 5],
+    implausible: bool,
     /// `LIMIT_STATUS` bits 0-15: limiting now.
     limiting: u16,
     /// `LIMIT_STATUS` bits 16-31: tripped since the last TX request.
@@ -229,7 +250,7 @@ pub struct Limits {
 
 impl Limits {
     pub const fn new(th: Thresholds) -> Self {
-        Limits { th, swr_capped: false, swr_trips: [None; SWR_REPEAT_COUNT], temp_capped: false, overtemp: false, fwd_reduce_at: None, supply_inside_since: None, limiting: 0, tripped: 0, inhibit: 0, trips: 0 }
+        Limits { th, swr_capped: false, swr_trips: [None; SWR_REPEAT_COUNT], temp_capped: false, overtemp: false, fwd_reduce_at: None, supply_inside_since: None, sensor_seen_ms: [None; 5], implausible: false, limiting: 0, tripped: 0, inhibit: 0, trips: 0 }
     }
 
     /// New thresholds in force (a tier changed, A3.4 rule 2); the state of the rows is kept.
@@ -282,7 +303,44 @@ impl Limits {
         self.fwd_power(s, &mut o);
         self.supply(s, &mut o);
         self.current(s, &mut o);
+        self.plausibility(s, &mut o);
         o
+    }
+
+    fn plausibility(&mut self, s: &Sample, o: &mut Outcome) {
+        let Some(p) = self.th.sensors else { return };
+        if self.implausible {
+            return;
+        }
+        let w = |v: Option<u32>, r: Option<(u32, u32)>| (v.map(|v| v as i64), r.map(|(a, b)| (a as i64, b as i64)));
+        let readings = [
+            w(s.fwd_mw, p.fwd_mw),
+            w(s.rev_mw, p.rev_mw),
+            (s.pa_temp_mc.map(|v| v as i64), p.pa_temp_mc.map(|(a, b)| (a as i64, b as i64))),
+            w(s.supply_mv, p.supply_mv),
+            w(s.current_ma, p.current_ma),
+        ];
+        let mut bad = false;
+        for (i, (v, range)) in readings.into_iter().enumerate() {
+            let Some((lo, hi)) = range else { continue };
+            match v {
+                Some(v) => {
+                    self.sensor_seen_ms[i] = Some(s.now_ms);
+                    bad |= v < lo || v > hi;
+                }
+                None => {
+                    // Missing: no reading since the first sample (or the last reading) for this long.
+                    let since = *self.sensor_seen_ms[i].get_or_insert(s.now_ms);
+                    bad |= s.now_ms.saturating_sub(since) >= p.missing_ms;
+                }
+            }
+        }
+        if bad {
+            self.implausible = true;
+            o.unkey(id::SENSOR);
+            o.fault(crate::fault::code::SENSOR_IMPLAUSIBLE);
+            self.trip(id::SENSOR);
+        }
     }
 
     fn current(&mut self, s: &Sample, o: &mut Outcome) {
@@ -836,5 +894,40 @@ mod tests {
         assert_eq!((l.trips(), l.limit_status() >> 16, l.inhibit()), (1, 1 << id::CURRENT, 0), "no inhibit: next request");
         assert_eq!(l.step(&amps(false, 30_000)), Outcome::default(), "unkeyed: nothing to unkey");
         assert_eq!(l.trips(), 1);
+    }
+
+    const PLAUSIBLE: Plausibility = Plausibility { missing_ms: 50, fwd_mw: None, rev_mw: None, pa_temp_mc: Some((-40_000, 150_000)), supply_mv: Some((5_000, 20_000)), current_ma: None };
+
+    fn sensors_only() -> Limits {
+        Limits::new(Thresholds { sensors: Some(PLAUSIBLE), ..Thresholds::PENDING })
+    }
+
+    #[test]
+    fn a_sensor_out_of_range_enters_sensor_implausible_once() {
+        let mut l = sensors_only();
+        let ok = |t| Sample { now_ms: t, pa_temp_mc: Some(25_000), supply_mv: Some(13_800), ..Default::default() };
+        assert_eq!(l.step(&ok(0)), Outcome::default());
+        // Range edges are plausible.
+        assert_eq!(l.step(&Sample { pa_temp_mc: Some(150_000), supply_mv: Some(5_000), ..ok(1) }), Outcome::default());
+        let o = l.step(&Sample { supply_mv: Some(20_001), ..ok(2) });
+        assert_eq!((o.unkey, o.fault), (Some(id::SENSOR), Some(crate::fault::code::SENSOR_IMPLAUSIBLE)));
+        assert_eq!((l.trips(), l.limit_status() >> 16), (1, 1 << id::SENSOR), "a FAULT is a trip, keyed or not");
+        // Class 2: entered once, until a reset.
+        assert_eq!(l.step(&Sample { supply_mv: Some(30_000), ..ok(3) }), Outcome::default());
+        assert_eq!(l.trips(), 1);
+    }
+
+    #[test]
+    fn a_sensor_without_a_reading_for_the_detection_time_is_missing() {
+        let mut l = sensors_only();
+        let no_temp = |t| Sample { now_ms: t, supply_mv: Some(13_800), ..Default::default() };
+        l.step(&Sample { pa_temp_mc: Some(25_000), ..no_temp(0) });
+        assert_eq!(l.step(&no_temp(49)).fault, None, "49 ms without a reading");
+        assert_eq!(l.step(&no_temp(50)).fault, Some(crate::fault::code::SENSOR_IMPLAUSIBLE), "50 ms: missing");
+        // A sensor with no range given is not judged (fwd, rev, current here).
+        let mut l = sensors_only();
+        let t = |t| Sample { now_ms: t, pa_temp_mc: Some(25_000), supply_mv: Some(13_800), fwd_mw: None, current_ma: Some(u32::MAX), ..Default::default() };
+        assert_eq!(l.step(&t(0)), Outcome::default());
+        assert_eq!(l.step(&t(1_000)), Outcome::default());
     }
 }
