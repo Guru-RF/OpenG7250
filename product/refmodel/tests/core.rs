@@ -297,3 +297,23 @@ fn link_below_100_ends_the_session_b5_8() {
     r.on_datagram(50 * MS, &rx(a, port::HIGH_PRIORITY, &hp(true, false, 14.1e6)));
     assert!(r.session.is_some());
 }
+
+#[test]
+fn duc_rate_or_bits_refusal_blocks_the_ptt_b10_6() {
+    // B10.6 Table B10-1 bytes 14-16: rate other than 192 or bits other than 24 refused; PTT does not key
+    let cfg = Config { calibrated: true, ..Config::default() };
+    for (rate, bits, keys) in [(100u16, 24u8, false), (192, 16, false), (0, 0, true), (192, 24, true)] {
+        let mut r = Radio::new(cfg.clone(), 0);
+        let a = host(50000);
+        session(&mut r, a, 0);
+        let mut d = vec![0u8; 60];
+        d[14..16].copy_from_slice(&rate.to_be_bytes());
+        d[16] = bits;
+        r.on_datagram(MS, &rx(a, port::DUC_SPECIFIC, &d));
+        r.on_datagram(2 * MS, &rx(a, port::REGMAP, &regw(&[(reg::TX_MODE_CLASS, 1)])));
+        let tok = r.token;
+        r.on_datagram(3 * MS, &rx(a, port::REGMAP, &regw(&[(reg::TX_ARM, tok ^ ARM_MAGIC)])));
+        r.on_datagram(30 * MS, &rx(a, port::HIGH_PRIORITY, &hp(true, true, 14.1e6)));
+        assert_eq!(r.tx.keyed, keys, "rate {rate} bits {bits}");
+    }
+}

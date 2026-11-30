@@ -1487,8 +1487,15 @@ impl Radio {
         let pa = s.s.general.as_ref().map_or(false, |g| g.pa_enable());
         let enc_ok = s.s.general.as_ref().map_or(true, |g| g.b(37) & 0b1000 != 0);
         let eer = s.s.duc.as_ref().map_or(false, |d| d[5] & 1 != 0);
+        // B10.6 Table B10-1 bytes 14-16: a DUC0 rate other than 192 ksps or bits other than 24 (0 read as
+        // 192 and 24) stands as a refusal: the PTT does not key (A3.1a: PTT with DUC I&Q)
+        let duc_refused = s.s.duc.as_ref().map_or(false, |d| {
+            let rate = if d.len() > 15 { be16(d, 14) } else { 0 };
+            let bits = if d.len() > 16 { d[16] } else { 0 };
+            !(rate == 0 || rate == 192) || !(bits == 0 || bits == 24)
+        });
         let ok = self.tx_calibrated() && self.arm.state == 1 && s.arm_confirmed_at.is_some()
-            && inside && pa && enc_ok && !eer && self.mode_class != 0 && !self.tx.keyed
+            && inside && pa && enc_ok && !eer && !duc_refused && self.mode_class != 0 && !self.tx.keyed
             && !self.update_in_progress;
         if ok {
             self.tx.keyed = true;
