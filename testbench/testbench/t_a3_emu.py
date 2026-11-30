@@ -55,20 +55,30 @@ def cycle(ctx, label: str):
 def t_a3_03(ctx: Ctx):
     """A LIMIT_<name> write looser than the persistent value (C-3) is rejected with LOOSER_LIMIT, a stricter one
     accepted; writing 0 and the session end return to the persistent value; the answer carries the limit in force.
-    The persistent value is read as the limit in force at the start of a session without a session limit."""
+    The persistent value is read as the limit in force at the start of a session without a session limit. While
+    record tx bit 4 = 0 (no calibration set), LIMIT_SWR and LIMIT_PA_TEMP read 0 and every write to them gets
+    NOT_CALIBRATED, until the set holds S2 and T3 (Table B8-2; A1.12 item 4; 0074; spec d619a19)."""
+    from .t_mgmt import tx_bit4
+    with Host(ctx.net) as h:
+        uncalibrated = tx_bit4(h) != 1
     for name, (reg, stricter) in LIMITS.items():
         with Host(ctx.net) as h:
             session(h)
             p = read(h, reg)
+            if uncalibrated and name in ("LIMIT_SWR", "LIMIT_PA_TEMP"):
+                # until the set holds S2 and T3 (P-PWR-2; 0074; Table B8-2): reads 0, every write NOT_CALIBRATED
+                ctx.eq(f"{name}: before S2 and T3 are held: reads 0", p, 0)
+                for v in (1, 0, 0xFFFF):
+                    ans = h.write([(reg, v)])
+                    ctx.check(f"{name}: before S2 and T3 are held, a write of {v} gets NOT_CALIBRATED",
+                              any(a == reg and r == "NOT_CALIBRATED" for a, _, r in write_status(ans)),
+                              f"{write_status(ans)}")
+                h.stop()
+                continue
             if not ctx.check(f"{name}: the limit in force at the session start (the persistent value)", p, f"{p}"):
                 h.stop()
                 continue
             ans = h.write([(reg, p + 1)])
-            if any(a == reg and r == "NOT_CALIBRATED" for a, _, r in write_status(ans)):
-                ctx.part(f"{name}: writes rejected with NOT_CALIBRATED before calibration (its threshold pending, "
-                         "Annex P)")
-                h.stop()
-                continue
             ctx.check(f"{name}: {p + 1} (looser) rejected with LOOSER_LIMIT",
                       any(a == reg and r == "LOOSER_LIMIT" for a, _, r in write_status(ans)), f"{write_status(ans)}")
             ctx.eq(f"{name}: the answer to the looser write carries the limit in force", value(ans, reg), p)
