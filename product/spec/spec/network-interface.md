@@ -3816,7 +3816,9 @@ discarded under B11.1, B11.3) take part (0022 §35, §56).
   on a LAN this needs a reordering delay above 10 ms.
 - **Engaging numbered mode** (0022 §56). Numbered mode engages with the third of three
   consecutive packets whose numbers are non-zero and each newer than the one before. Until
-  then the unnumbered rule applies, also to the three packets.
+  then the unnumbered rule applies, also to the three packets. After a resynchronisation the
+  packet that resynchronised is not one of the three: numbered mode engages again with the third
+  newer packet after it.
 - **Numbered mode.** The G7250 MUST discard, with no effect (B11.1), every High Priority
   packet whose number is not newer than the last one accepted, and count it (`hp_stale`, Table M-6).
 - **Resynchronisation** (0022 §56). The G7250 MUST leave numbered mode, return to unnumbered
@@ -3833,7 +3835,9 @@ discarded under B11.1, B11.3) take part (0022 §35, §56).
   always taken as a release. After such an unkey the bit counts as 1 until an accepted packet
   reads 0, so keying again needs an accepted packet with the bit at 0 and a later 0→1 edge;
   a stale release therefore ends the transmission and never re-keys it. This is the same
-  outcome as a stale 0 in unnumbered mode, where the next 1 fails the 10 ms test.
+  outcome as a stale 0 in unnumbered mode, where the next 1 fails the 10 ms test. A request
+  whose key waits under A3.9a item 3 counts as keyed by that request for this rule (as it does
+  for A3.1a): such a 0 ends the wait, the key is refused and not latched.
 - **Wrap-around** (0022 §72). Because 0 is never newer, a host that numbers its packets MUST
   skip 0 at the wrap: after 0xFFFFFFFF comes 1, which is newer (RFC 1982). A packet numbered
   0 in numbered mode is discarded (and counts for resynchronisation).
