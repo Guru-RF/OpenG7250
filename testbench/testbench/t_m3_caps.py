@@ -19,7 +19,7 @@ from .t_atu import ATU_TUNE, F_TX, tx_state
 from .t_cw import BREAK_IN, CWX, DOT
 from .t_m3_atu import CLASS_CW, CLASS_SSB, Owner
 from .t_m3_faults import NORMAL, fresh, leave, sensors, state, wait_radio
-from .t_m3_power import LIMIT_FWD_POWER, TOL, constant, held, packet, stream
+from .t_m3_power import LIMIT_FWD_POWER, held, packet
 from .t_m3_rfpath import F14, Path, mark
 
 P_SWR_MW = P_TEMP_MW = 50_000.0  # the model's simulated caps
@@ -66,19 +66,26 @@ def t_a3_11(ctx: Ctx):
             o.hp = dict(duc0_hz=F_TX, drive=255)
             o.setup(CLASS_SSB)
             try:
-                keyed_sensors(ctx, **SWR_25)
-                stream(o, constant, 0.4)
-                got = cap_is(ctx, "PTT, SWR 2.5", P_SWR_MW)
-                held(ctx, "PTT, SWR 2.5: the PEP held at P_swr", got.get("pep_mw"), P_SWR_MW)
-                keyed_sensors(ctx, rev_power_mw=0)  # SWR falls back to 1.0
-                stream(o, constant, 0.3)
-                got = cap_is(ctx, "PTT, SWR back to 1.0 in the same transmission", P_SWR_MW)
-                held(ctx, "the same transmission: the PEP still at P_swr", got.get("pep_mw"), P_SWR_MW)
-                o.set(ptt=False)
-                o.idle(0.15)
-                stream(o, constant, 0.4)
-                got = cap_is(ctx, "PTT, the next transmission", 0)
-                held(ctx, "the next transmission: uncapped (the PEP at L)", got.get("pep_mw"), L_MW)
+                # one full-scale DUC I&Q stream on a thread for the whole run: the fixture calls between the steps
+                # leave no gap in the samples (a gap longer than t_blank is RF not commanded, A3.9a item 6)
+                with Load(h, 1.0):
+                    keyed_sensors(ctx, **SWR_25)
+                    o.set(ptt=True)
+                    o.idle(0.4)
+                    got = cap_is(ctx, "PTT, SWR 2.5", P_SWR_MW)
+                    held(ctx, "PTT, SWR 2.5: the PEP held at P_swr", got.get("pep_mw"), P_SWR_MW)
+                    keyed_sensors(ctx, rev_power_mw=0)  # SWR falls back to 1.0
+                    o.idle(0.3)
+                    got = cap_is(ctx, "PTT, SWR back to 1.0 in the same transmission", P_SWR_MW)
+                    held(ctx, "the same transmission: the PEP still at P_swr", got.get("pep_mw"), P_SWR_MW)
+                    o.set(ptt=False)
+                    o.idle(0.15)
+                    o.set(ptt=True)
+                    o.idle(0.4)
+                    got = cap_is(ctx, "PTT, the next transmission", 0)
+                    held(ctx, "the next transmission: uncapped (the PEP at L)", got.get("pep_mw"), L_MW)
+                    o.set(ptt=False)
+                    o.idle(0.06)
             finally:
                 o.set(ptt=False)
                 o.idle(0.06)
@@ -129,15 +136,19 @@ def t_a3_12(ctx: Ctx):
             o.hp = dict(duc0_hz=F_TX, drive=255)
             o.setup(CLASS_SSB)
             try:
-                stream(o, constant, 0.3)
-                cap_is(ctx, "25 degC", 0)
-                for t_mc, want, label in ((65_000, P_TEMP_MW, "65 degC (above T2)"),
-                                          (57_000, P_TEMP_MW, "57 degC (below T2, inside the hysteresis)"),
-                                          (54_000, 0, "54 degC (below T2 minus the hysteresis)")):
-                    sensors(ctx, pa_temp_mc=t_mc)
-                    stream(o, constant, 0.3)
-                    got = cap_is(ctx, label, want)
-                    held(ctx, f"{label}: the PEP", got.get("pep_mw"), want or L_MW)
+                with Load(h, 1.0):  # one stream for the whole transmission (as T-A3-11)
+                    o.set(ptt=True)
+                    o.idle(0.3)
+                    cap_is(ctx, "25 degC", 0)
+                    for t_mc, want, label in ((65_000, P_TEMP_MW, "65 degC (above T2)"),
+                                              (57_000, P_TEMP_MW, "57 degC (below T2, inside the hysteresis)"),
+                                              (54_000, 0, "54 degC (below T2 minus the hysteresis)")):
+                        sensors(ctx, pa_temp_mc=t_mc)
+                        o.idle(0.3)
+                        got = cap_is(ctx, label, want)
+                        held(ctx, f"{label}: the PEP", got.get("pep_mw"), want or L_MW)
+                    o.set(ptt=False)
+                    o.idle(0.06)
             finally:
                 o.set(ptt=False)
                 o.idle(0.06)
@@ -746,18 +757,118 @@ def t_a3_13(ctx: Ctx):
         ctx.part(f"a flood at line rate: the bench reached {reached:.0f} Mbit/s, not {LINE_MBPS:.0f}")
 
 
-@test("T-A3-26", whole=True)
+def iq(o: Owner, seconds: float, seq: int, period: float = 0.00125, amp: float = 0.01) -> int:
+    """DUC I&Q from the owner for `seconds` (a packet every `period`, 1.25 ms is 192 ksps), with a High Priority
+    keepalive every 20 ms; the next sequence number."""
+    t0, n, last_hp = time.perf_counter(), 0, -1.0
+    while True:
+        now = time.perf_counter() - t0
+        if now >= seconds:
+            break
+        if now - last_hp >= 0.02:
+            o.h.send(PORT_HP, high_priority(run=True, **o.hp))
+            last_hp = now
+        if now >= n * period:
+            o.h.send(PORT_DUCIQ, packet(seq, lambda k: amp, 240 * n))
+            seq += 1
+            n += 1
+        else:
+            time.sleep(0.0002)
+    o.h.hp_kw = dict(o.hp)
+    return seq
+
+
+def fifo(ctx, **kw) -> dict:
+    return ctx.fixture("duc.fifo", **kw) or {}
+
+
+@test("T-A3-26")
 def t_a3_26(ctx: Ctx):
-    """After an unkey, a session end and a takeover the DUC FIFO is empty; a host streaming DUC I&Q for 10 s unkeyed:
-    the FIFO never holds more than 4800 samples, the first sample transmitted was received at most 25 ms before the
-    key (B10.7)."""
+    """After an unkey, a session end and a takeover the DUC FIFO is empty: the first I&Q sent at the next key is from
+    packets received after it. A host streaming DUC I&Q for 10 s unkeyed and then keying: the FIFO never holds more
+    than 4800 samples while unkeyed, and the first sample sent was received at most 25 ms before the key (B10.7).
+    From the model-only fixture duc.fifo."""
+    ctx.need("duc.fifo")
     ctx.need("time.scale")
-    raise Skip("not modelled: the DUC FIFO (its fill and the age of the first sample sent); the model feeds each DUC "
-               "I&Q packet to its PA on arrival")
+    with Host(ctx.net) as h:
+        o = Owner(ctx, h)
+        o.hp = dict(duc0_hz=F_TX)
+        o.setup(CLASS_SSB)
+        try:
+            fifo(ctx, action="reset")
+            seq = iq(o, 10.0, 1)
+            f = fifo(ctx)
+            ctx.check("10 s of DUC I&Q unkeyed: the FIFO never held more than 4800 samples",
+                      f.get("max_unkeyed", 1 << 30) <= 4800, f"max {f.get('max_unkeyed')}, now {f.get('fill')}")
+            o.hp = dict(o.hp, ptt=True)
+            seq = iq(o, 0.15, seq)
+            f = fifo(ctx)
+            ctx.check("then the key: the first sample sent was at most 25 ms old when the key came",
+                      f.get("first_age_us") is not None and f["first_age_us"] <= 25_000,
+                      f"{f.get('first_age_us')} us, sequence {f.get('first_seq')}")
+            # an unkey: the stream paused 5 ms around it (well inside the 25 ms age rule), so only the emptying at
+            # the unkey can keep the packets before it out of the next key
+            s0 = seq - 1
+            o.set(ptt=False)
+            radio_wait(ctx, 0.005, every=0.001)
+            ctx.eq("right after the unkey the FIFO is empty", fifo(ctx).get("fill"), 0)
+            o.hp = dict(o.hp, ptt=False)
+            seq = iq(o, 0.01, seq)
+            o.hp = dict(o.hp, ptt=True)
+            seq = iq(o, 0.1, seq)
+            f = fifo(ctx)
+            ctx.check("the next key sends I&Q received after the unkey only", f.get("first_seq") is not None
+                      and f["first_seq"] > s0, f"first sequence {f.get('first_seq')}, last before the unkey {s0}")
+            o.set(ptt=False)
+            o.idle(0.06)
+            # a session end
+            o.hp = dict(o.hp, ptt=False)
+            seq = iq(o, 0.02, seq)
+            ctx.check("unkeyed, before the session end: the FIFO holds I&Q", (fifo(ctx).get("fill") or 0) > 0,
+                      f"{fifo(ctx).get('fill')}")
+            h.stop(settle=0)
+            ctx.eq("right after the session end the FIFO is empty", fifo(ctx).get("fill"), 0)
+        finally:
+            h.stop()
+    # a takeover
+    with Host(ctx.net) as h, Host(ctx.net) as b:
+        o = Owner(ctx, h)
+        o.hp = dict(duc0_hz=F_TX)
+        o.setup(CLASS_SSB)
+        iq(o, 0.02, 1)
+        ctx.check("unkeyed, before the takeover: the FIFO holds I&Q", (fifo(ctx).get("fill") or 0) > 0,
+                  f"{fifo(ctx).get('fill')}")
+        b.start()
+        b.recv(0.02)
+        ctx.eq("right after the takeover the FIFO is empty", fifo(ctx).get("fill"), 0)
+        b.stop()
+        h.stop()
 
 
-@test("T-B11-06", whole=True)
+@test("T-B11-06")
 def t_b11_06(ctx: Ctx):
-    """DUC I&Q arriving faster than 192 ksps loses whole packets only (B11)."""
-    raise Skip("not modelled: the DUC FIFO and its overflow; the model takes every DUC I&Q packet, so no loss is "
-               "ever shown")
+    """DUC I&Q arriving faster than 192 ksps loses whole packets only (B11.7): keyed, at twice the rate for 1 s, the
+    FIFO discards whole packets, drops no samples, and every sample of every accepted packet is sent or still held.
+    From the model-only fixture duc.fifo."""
+    ctx.need("duc.fifo")
+    with Host(ctx.net) as h:
+        o = Owner(ctx, h)
+        o.hp = dict(duc0_hz=F_TX)
+        o.setup(CLASS_SSB)
+        try:
+            o.hp = dict(o.hp, ptt=True)
+            h.send(PORT_HP, high_priority(run=True, **o.hp))
+            o.idle(0.1)
+            ctx.eq("keyed by PTT", (tx_state(h) or 0) & 1, 1)
+            fifo(ctx, action="reset")
+            iq(o, 1.0, 1, period=0.000625)
+            f = fifo(ctx)
+            ctx.check("faster than 192 ksps: packets discarded", f.get("discarded", 0) > 0, f"{f}")
+            ctx.eq("no samples dropped from inside the FIFO (no partial loss)", f.get("dropped"), 0)
+            ctx.eq("every sample of every accepted packet sent or still held (whole packets only)",
+                   f.get("accepted", 0) * 240, f.get("sent", 0) + f.get("fill", 0))
+        finally:
+            o.hp = dict(o.hp, ptt=False)
+            o.set(ptt=False)
+            o.idle(0.06)
+            h.stop()
