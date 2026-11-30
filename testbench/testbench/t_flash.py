@@ -882,6 +882,8 @@ def t_a1_86(ctx: Ctx):
             done = (e or {}).get("fraction_done")
             if e is None or done is None or abs(done - frac) > 0.02 or not in_range(e, lo, hi):
                 missing.append(f"erase at {frac} (entry {e}; {ctx.__dict__.get('_compaction', '')})")
+                if e is None and not drop_cut(ctx, f"the compaction erase cut at {frac}"):
+                    break  # still armed: it would cut a later case's own flash work
                 continue
             ctx.check(f"a cut during the erase of the other store sector at {frac}: the last write answered 0, or the one cut, is read",
                       got in (last, last + 1), f"read {got}, last answered {last}")
@@ -890,7 +892,8 @@ def t_a1_86(ctx: Ctx):
     with mg(ctx, s) as u:
         if old is not None:
             put_plain(u, old)
-    c3_writes(ctx, s, missing)
+    if not still_armed(ctx, "the C-3 writes of 0072"):
+        c3_writes(ctx, s, missing)
     planned_cuts_seen(ctx, missing)
 
 

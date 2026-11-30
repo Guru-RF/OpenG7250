@@ -245,5 +245,42 @@ class CompactionTest(unittest.TestCase):
         self.assertEqual((er, data, len(sent)), (None, None, 6))
 
 
+class UnfiredEraseCut(unittest.TestCase):
+    """T-A1-86's first erase cuts: an erase cut that did not fire (no erase came) is dropped before the next
+    case arms its own, and the C-3 writes do not start with it still armed."""
+
+    def go(self, fixtures):
+        class R(FakeRadio):
+            stacked, at_c3 = 0, "unset"
+
+            def fixture(self, op, **a):
+                if op == "power.cut" and "during_erase" in a and self.cut:
+                    R.stacked += 1
+                if op == "power.cycle":
+                    self.cut = None  # a plain cut does not survive a power cycle
+                return super().fixture(op, **a)
+        radio = R()
+        saved = t_flash.compaction_writes, t_flash.c3_writes
+        t_flash.compaction_writes = lambda *a, **k: None  # no erase came: the cut stays armed
+        t_flash.c3_writes = lambda ctx, s, missing: setattr(R, "at_c3", radio.cut)
+        try:
+            run(lambda c: (c.endpoint.update(fixtures=fixtures), t_flash.t_a1_86(c), setattr(self, "ctx", c)), radio)
+        finally:
+            t_flash.compaction_writes, t_flash.c3_writes = saved
+        return R, self.ctx
+
+    def test_dropped_by_the_power_cycle(self):
+        R, ctx = self.go(["flash.log", "power.cut", "power.cycle"])
+        self.assertEqual(R.stacked, 0)
+        self.assertIsNone(R.at_c3)
+        self.assertTrue(ctx.no_pass)
+
+    def test_no_way_to_drop_it_stops_the_erase_cases_and_the_c3_writes(self):
+        R, ctx = self.go(["flash.log", "power.cut"])
+        self.assertEqual(R.stacked, 0)
+        self.assertEqual(R.at_c3, "unset")
+        self.assertTrue(any("the C-3 writes of 0072: not run" in p for p in ctx.parts), ctx.parts)
+
+
 if __name__ == "__main__":
     unittest.main()
