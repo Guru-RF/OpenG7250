@@ -243,8 +243,10 @@ for Linux, macOS and Windows.
 - `session`: set-up, run, the 100 ms keepalive, receive by source port, register writes, the
   arm handshake, and stop.
 
-The client never sets the PTT bit: `Session` has no method that keys. Dropping a running
-session sends a stop.
+The client sets the PTT bit in one place only, `key_carrier`, and that takes a `KeyPermit`.
+Only `KeyPermit::grant` builds a permit, and it needs three things: the command's explicit
+key flag, record `tx` bit 4, and an accepted arm. A key is capped at 2 s. It ends with PTT
+clear and PA enable clear on every path. Dropping a session unkeys it and sends a stop.
 - `p2 regs <host> REG...` reads read-only registers without a session: it writes them, and
   the radio answers with the value in force (B8.4a, B8.5). It refuses any register that a
   write would change.
@@ -300,6 +302,23 @@ its own confirmation.
     P-1, spec 8da4764).
   - On emu's instance (no test build) it stops at "DDC0 does not run: not offered by this
     firmware" and restores the set with the same id.
+- `measure pwr <host> --out FILE.csv --freq HZ... --drive N... [--key --power-limit-mw MW]
+  [--key-ms MS] [--amplitude F] [--mode-class C] [--window S] [--rest S]` is the P-PWR-2
+  sweep: every frequency with every drive level, one CSV row per step.
+  - Preflight: the capability record gives the TX ranges (a frequency outside them is
+    refused) and `tx` bits 1 and 4.
+  - In the session the tool writes the session limits first: `LIMIT_TX_TIME` just above one
+    key, and `LIMIT_FWD_POWER` when given. Then it tries the arm and shows the result.
+  - Without `--key` (the dry run) nothing is keyed. At each step DUC0 and the drive are set,
+    and the sensors are logged over the window.
+  - `--key` needs `--power-limit-mw`, record `tx` bit 4 = 1 and an accepted arm. Otherwise it
+    stops before any step, never falling back to a dry run.
+  - With `--key`, each step keys a carrier for `--key-ms` (100 to 2000 ms): PA enable, I&Q
+    started before the PTT edge, High Priority packets every 100 ms, then PTT and PA enable
+    clear. It logs the status words seen while keyed, then rests.
+  - Key only under the radio session rules ([HIS] HIS 90), into a dummy load, with ON8ST's go.
+  - On emu's instance (`tx` bit 4 = 0) the dry run goes to the end, and `--key` is refused at
+    the preflight.
 
 ## Capability record (B4)
 

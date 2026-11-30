@@ -101,6 +101,24 @@ pub fn high_priority(seq: u32, h: &HighPriority) -> Vec<u8> {
     p
 }
 
+/// DUC I&Q samples per packet (B10.7: 240 at 192 ksps, 1.25 ms).
+pub const DUC_SAMPLES: usize = 240;
+/// The DUC rate in samples per second (B10.6, B10.7).
+pub const DUC_RATE: u32 = 192_000;
+
+/// DUC0 I&Q packet (B10.7): sequence number, then 240 samples of 24-bit I and Q, MSB first.
+/// A constant (I, Q) is a carrier at the DUC0 frequency.
+pub fn duc_iq(seq: u32, i: i32, q: i32) -> Vec<u8> {
+    let mut p = Vec::with_capacity(4 + 6 * DUC_SAMPLES);
+    p.extend(seq.to_be_bytes());
+    let (ib, qb) = (i.to_be_bytes(), q.to_be_bytes());
+    for _ in 0..DUC_SAMPLES {
+        p.extend(&ib[1..]);
+        p.extend(&qb[1..]);
+    }
+    p
+}
+
 /// Register packet (B8.1): sequence number, then (address u16, value u32) pairs; 4 + 6n bytes,
 /// 1 <= n <= 240.
 pub fn registers(seq: u32, pairs: &[(u16, u32)]) -> Vec<u8> {
@@ -220,6 +238,15 @@ mod tests {
         let h = high_priority(1, &HighPriority { run: true, ptt: false, ddc0: 0x01020304, duc0: 0x0a0b0c0d, drive: 9 });
         assert_eq!((h.len(), h[4], &h[9..13], &h[329..333], h[345]), (1444, 1, &[1, 2, 3, 4][..], &[10, 11, 12, 13][..], 9));
         assert_eq!(high_priority(0, &HighPriority { ptt: true, ..Default::default() })[4], 2);
+    }
+
+    #[test]
+    fn duc_packets() {
+        let p = duc_iq(5, 0x123456, -2);
+        assert_eq!(p.len(), 1444);
+        assert_eq!(&p[0..4], &[0, 0, 0, 5]);
+        assert_eq!(&p[4..10], &[0x12, 0x34, 0x56, 0xFF, 0xFF, 0xFE]);
+        assert_eq!(&p[1438..1444], &[0x12, 0x34, 0x56, 0xFF, 0xFF, 0xFE]);
     }
 
     #[test]

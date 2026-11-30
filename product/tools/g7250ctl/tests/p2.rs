@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 
 use g7250ctl::p2::packets::{self, port};
 use g7250ctl::p2::regs;
-use g7250ctl::p2::session::{self, Incoming, Radio, Session, Setup};
+use g7250ctl::p2::session::{self, ArmResult, Carrier, Incoming, KeyPermit, Radio, Session, Setup};
 
-const PORTS: [u16; 6] = [1024, 1025, 1026, 1027, 1035, 7250];
+const PORTS: [u16; 7] = [1024, 1025, 1026, 1027, 1029, 1035, 7250];
 const TOKEN: u32 = 0x1234_0001;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -268,4 +268,91 @@ fn the_sensor_logger_writes_one_row_per_point_and_keeps_the_session_alive() {
     let hp = hp_packets(&f);
     assert!(hp.len() >= 4, "{} High Priority packets", hp.len());
     assert!(hp.iter().all(|p| p[4] & 0xFE == 0), "never PTT");
+}
+
+fn armed() -> ArmResult {
+    ArmResult { armed: true, state: 1 << 24 | 1 }
+}
+
+#[test]
+fn a_key_permit_needs_the_flag_calibration_and_the_arm() {
+    assert!(KeyPermit::grant(false, true, &armed()).unwrap_err().contains("dry run"));
+    assert!(KeyPermit::grant(true, false, &armed()).unwrap_err().contains("tx bit 4"));
+    let rejected = ArmResult { armed: false, state: 12 << 8 };
+    assert!(KeyPermit::grant(true, true, &rejected).unwrap_err().contains("NOT_CALIBRATED"));
+    assert!(KeyPermit::grant(true, true, &armed()).is_ok());
+}
+
+/// (port, datagram) in the order the fake took them, from one port's view at a time.
+fn by_port(f: &Fake, p: u16) -> Vec<(Vec<u8>, Instant)> {
+    f.seen.lock().unwrap().iter().filter(|x| x.0 == p).map(|x| (x.1.clone(), x.2)).collect()
+}
+
+#[test]
+fn a_key_starts_the_stream_before_ptt_and_ends_with_ptt_and_pa_enable_clear() {
+    let f = fake(ArmAnswer::Accept);
+    let mut s = Session::new(client(), f.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    let arm = s.arm(4, Duration::from_millis(500)).unwrap();
+    let permit = KeyPermit::grant(true, true, &arm).unwrap();
+    let car = Carrier { duc_hz: 7_100_000, drive: 40, amplitude: 0.5, duration: Duration::from_millis(200) };
+    let keyed = s.key_carrier(&permit, &car, &mut |_| {}).unwrap();
+    assert!(keyed >= Duration::from_millis(200) && keyed < Duration::from_millis(400), "{keyed:?}");
+    s.stop().unwrap();
+    thread::sleep(Duration::from_millis(50));
+    let hp = by_port(&f, port::HIGH_PRIORITY);
+    let first_ptt = hp.iter().find(|p| p.0[4] & 2 != 0).expect("PTT was set").1;
+    let iq = by_port(&f, port::DUC_IQ);
+    assert!(iq.first().unwrap().1 <= first_ptt, "I&Q before the PTT edge (B10.5)");
+    // 200 ms at 1.25 ms a packet, plus the 8 primed ones.
+    assert!((140..=190).contains(&iq.len()), "{} I&Q packets", iq.len());
+    assert!(iq.iter().all(|p| p.0.len() == 1444));
+    let keyed_hp: Vec<_> = hp.iter().filter(|p| p.0[4] & 2 != 0).collect();
+    assert!(keyed_hp.len() >= 2, "a High Priority packet at least every 100 ms while keyed (B10.5)");
+    assert!(keyed_hp.iter().all(|p| p.0[345] == 40 && packets::phase_hz(u32::from_be_bytes([p.0[329], p.0[330], p.0[331], p.0[332]])) == 7_100_000));
+    assert_eq!(hp.last().unwrap().0[4] & 2, 0, "PTT clear at the end");
+    let general = by_port(&f, port::GENERAL);
+    assert_eq!(general.iter().map(|g| g.0[58]).collect::<Vec<_>>(), vec![0, 1, 0], "PA enable only around the key (B10.10)");
+    // After the PTT went clear, no packet set it again.
+    let last_ptt = hp.iter().rposition(|p| p.0[4] & 2 != 0).unwrap();
+    assert!(hp[last_ptt + 1..].iter().all(|p| p.0[4] & 2 == 0));
+}
+
+#[test]
+fn a_key_is_capped() {
+    let f = fake(ArmAnswer::Accept);
+    let mut s = Session::new(client(), f.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    let arm = s.arm(4, Duration::from_millis(500)).unwrap();
+    let permit = KeyPermit::grant(true, true, &arm).unwrap();
+    let car = Carrier { duc_hz: 7_100_000, drive: 1, amplitude: 0.1, duration: Duration::from_secs(30) };
+    let keyed = s.key_carrier(&permit, &car, &mut |_| {}).unwrap();
+    assert!(keyed < session::MAX_KEY + Duration::from_millis(100), "{keyed:?}");
+}
+
+#[test]
+fn the_power_sweep_dry_run_never_keys_and_the_keyed_one_does() {
+    use g7250ctl::measure::pwr::{self, Plan, Step};
+    let f = fake(ArmAnswer::Accept);
+    let mut s = Session::new(client(), f.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    let steps = [Step { duc_hz: 7_100_000, drive: 10 }, Step { duc_hz: 7_100_000, drive: 20 }];
+    let plan = Plan { steps: &steps, key_for: Duration::from_millis(150), amplitude: 0.5, window: Duration::from_millis(150), rest: Duration::from_millis(50) };
+    let mut out = Vec::new();
+    assert_eq!(pwr::run(&mut s, &plan, None, &mut out, &mut |_| {}).unwrap(), 2);
+    thread::sleep(Duration::from_millis(50));
+    assert!(by_port(&f, port::HIGH_PRIORITY).iter().all(|p| p.0[4] & 2 == 0), "dry run: no PTT");
+    assert!(by_port(&f, port::DUC_IQ).is_empty(), "dry run: no I&Q");
+    let dry = String::from_utf8(out).unwrap();
+    assert!(dry.lines().all(|l| l.split(',').nth(3) == Some("0")), "{dry}");
+    let arm = s.arm(4, Duration::from_millis(500)).unwrap();
+    let permit = KeyPermit::grant(true, true, &arm).unwrap();
+    let mut out = Vec::new();
+    assert_eq!(pwr::run(&mut s, &plan, Some(&permit), &mut out, &mut |_| {}).unwrap(), 2);
+    let keyed = String::from_utf8(out).unwrap();
+    assert!(keyed.lines().all(|l| l.split(',').nth(3).and_then(|v| v.parse::<u64>().ok()).is_some_and(|ms| ms >= 150)), "{keyed}");
+    // The keyed rows carry the status words seen while keyed (the fake sends 777 forward).
+    assert!(keyed.lines().all(|l| l.contains(",777.00,777,777,")), "{keyed}");
+    s.disarm().unwrap();
+    s.stop().unwrap();
 }

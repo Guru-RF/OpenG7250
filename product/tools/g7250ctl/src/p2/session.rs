@@ -5,9 +5,10 @@
 //! arm handshake (B10.2), and stop. Reading registers without a session (B8.4a, B8.5) is here
 //! too.
 //!
-//! Safety: this module never sets the PTT bit. `Session` has no method that keys; a command
-//! that keys must build its own gate on top. Dropping a running `Session` sends a stop (run
-//! clear), so an error path leaves no session behind.
+//! Safety: the PTT bit is set only by `key_carrier`, which takes a `KeyPermit`. Only
+//! `KeyPermit::grant` builds one: it needs the caller's explicit key flag, record `tx` bit 4,
+//! and an accepted arm. A key is capped at `MAX_KEY`. It ends with PTT clear and PA enable
+//! clear on every path, also on an error, and dropping a `Session` unkeys and stops it.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io;
@@ -145,12 +146,48 @@ impl ArmResult {
     }
 }
 
+/// The longest single key this client makes.
+pub const MAX_KEY: Duration = Duration::from_secs(2);
+
+/// Proof that keying was asked for and is allowed. Only `grant` builds one.
+#[derive(Debug)]
+pub struct KeyPermit(());
+
+impl KeyPermit {
+    /// Keying needs all three: the operator's explicit flag, record `tx` bit 4 (TX
+    /// calibrated, A1.12, B4.8), and an accepted arm (B10.2).
+    pub fn grant(key_flag: bool, tx_calibrated: bool, arm: &ArmResult) -> Result<KeyPermit, String> {
+        if !key_flag {
+            return Err("no key flag: dry run".into());
+        }
+        if !tx_calibrated {
+            return Err("record tx bit 4 is 0 (TX not calibrated): no key".into());
+        }
+        if !arm.armed {
+            return Err(format!("the arm was not accepted ({}): no key", regs::arm_reject(arm.reject_reason())));
+        }
+        Ok(KeyPermit(()))
+    }
+}
+
+/// A carrier to transmit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Carrier {
+    pub duc_hz: u64,
+    pub drive: u8,
+    /// I&Q amplitude as a fraction of full scale.
+    pub amplitude: f64,
+    pub duration: Duration,
+}
+
 pub struct Session {
     sock: UdpSocket,
     radio: Radio,
     seq: HashMap<u16, u32>,
     hp: HighPriority,
     running: bool,
+    keying: bool,
+    hw_timer: bool,
     last_cc: Instant,
     /// C&C keepalive period (B5.6: the host SHOULD send one every 100 ms).
     pub keepalive: Duration,
@@ -169,6 +206,8 @@ impl Session {
             seq: HashMap::new(),
             hp: HighPriority::default(),
             running: false,
+            keying: false,
+            hw_timer: true,
             last_cc: Instant::now(),
             keepalive: Duration::from_millis(100),
             setup_gap: Duration::from_millis(50),
@@ -205,7 +244,7 @@ impl Session {
 
     fn send_hp(&mut self) -> io::Result<()> {
         let hp = self.hp;
-        debug_assert!(!hp.ptt, "this module never keys");
+        debug_assert!(!hp.ptt || self.keying, "PTT only inside key_carrier");
         self.send(port::HIGH_PRIORITY, |s| packets::high_priority(s, &hp))?;
         self.last_cc = Instant::now();
         Ok(())
@@ -214,6 +253,7 @@ impl Session {
     /// Set-up phase and run (B5.1 steps 3 to 5): General, DDC-specific, DUC-specific, then the
     /// High Priority packet with run set.
     pub fn start(&mut self, setup: Setup) -> io::Result<()> {
+        self.hw_timer = setup.hw_timer;
         self.send(port::GENERAL, |s| packets::general(s, setup.hw_timer, false))?;
         self.send(port::DDC_SPECIFIC, |s| packets::ddc_specific(s, setup.ddc0_rate.is_some(), setup.ddc0_rate.unwrap_or(48)))?;
         self.send(port::DUC_SPECIFIC, packets::duc_specific)?;
@@ -240,8 +280,79 @@ impl Session {
     pub fn stop(&mut self) -> io::Result<()> {
         self.hp.run = false;
         self.hp.ptt = false;
+        self.keying = false;
         self.running = false;
         self.send_hp()
+    }
+
+    /// Set the DUC0 frequency and drive level (High Priority bytes 329-332 and 345). This
+    /// keys nothing (B10.1).
+    pub fn set_tx(&mut self, duc_hz: u64, drive: u8) -> io::Result<()> {
+        self.hp.duc0 = packets::phase_word(duc_hz);
+        self.hp.drive = drive;
+        self.send_hp()
+    }
+
+    /// End a key: PTT clear at once, then PA enable clear (General byte 58, B10.10).
+    fn unkey(&mut self) -> io::Result<()> {
+        self.hp.ptt = false;
+        let r = self.send_hp();
+        self.keying = false;
+        let hw = self.hw_timer;
+        let g = self.send(port::GENERAL, |s| packets::general(s, hw, false));
+        r.and(g)
+    }
+
+    /// Transmit a carrier for `c.duration` (capped at `MAX_KEY`): PA enable, the I&Q stream
+    /// started before the PTT edge (B10.5, B10.7), PTT, the stream paced at 1.25 ms a packet
+    /// with a High Priority packet every `keepalive`, then the unkey. `each` sees every
+    /// datagram from the radio meanwhile. Returns how long PTT was set.
+    pub fn key_carrier(&mut self, _permit: &KeyPermit, c: &Carrier, each: &mut dyn FnMut(&Incoming)) -> io::Result<Duration> {
+        let duration = c.duration.min(MAX_KEY);
+        let amp = (c.amplitude.clamp(0.0, 1.0) * 8_388_607.0) as i32;
+        self.hp.duc0 = packets::phase_word(c.duc_hz);
+        self.hp.drive = c.drive;
+        self.keying = true;
+        let r = self.key_inner(duration, amp, each);
+        let u = self.unkey();
+        let keyed = r?;
+        u?;
+        Ok(keyed)
+    }
+
+    fn key_inner(&mut self, duration: Duration, amp: i32, each: &mut dyn FnMut(&Incoming)) -> io::Result<Duration> {
+        let hw = self.hw_timer;
+        self.send(port::GENERAL, |s| packets::general(s, hw, true))?;
+        // Prime the FIFO with 10 ms of I&Q, then the edge (B10.5: start with or before PTT).
+        for _ in 0..8 {
+            self.send(port::DUC_IQ, |s| packets::duc_iq(s, amp, 0))?;
+        }
+        self.hp.ptt = true;
+        self.send_hp()?;
+        let t0 = Instant::now();
+        let period = Duration::from_micros(1_250);
+        let mut next = t0;
+        let mut buf = std::mem::take(&mut self.buf);
+        let r = (|| {
+            while t0.elapsed() < duration {
+                if Instant::now() >= next {
+                    self.send(port::DUC_IQ, |s| packets::duc_iq(s, amp, 0))?;
+                    next += period;
+                }
+                if Instant::now() >= self.last_cc + self.keepalive {
+                    self.send_hp()?;
+                }
+                if let Some(i) = recv_from_radio(&self.sock, self.radio, next.max(Instant::now() + Duration::from_micros(200)), &mut buf)? {
+                    if let Incoming::Registers(pairs) = &i {
+                        self.registers.extend(pairs.iter().copied());
+                    }
+                    each(&i);
+                }
+            }
+            Ok(t0.elapsed())
+        })();
+        self.buf = buf;
+        r
     }
 
     /// Write registers as the owner (B8.4). The answers come in through `recv`.
@@ -348,6 +459,9 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        if self.keying {
+            let _ = self.unkey();
+        }
         if self.running {
             let _ = self.stop();
         }

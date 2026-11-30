@@ -10,9 +10,9 @@ use std::time::Duration;
 
 use clap::Subcommand;
 use g7250ctl::measure::rx::{self, RateResult};
-use g7250ctl::measure::{sen, spectrum};
+use g7250ctl::measure::{pwr, sen, spectrum};
 use g7250ctl::p2::regs;
-use g7250ctl::p2::session::{Incoming, Session, Setup};
+use g7250ctl::p2::session::{self, Incoming, KeyPermit, Session, Setup};
 use g7250ctl::measure::rx::{backup_text, hex};
 use g7250ctl::reads::{self, Calibration};
 use g7250ctl::secret::Secret;
@@ -82,10 +82,55 @@ pub enum MeasureCmd {
         #[arg(long)]
         keep: bool,
     },
+    /// P-PWR-2 sweep: every --freq with every --drive. At each step DUC0 and the drive are set
+    /// and the sensors logged (one CSV row). Without --key this is the dry run: every step but
+    /// the key (the session limits are written and the arm is tried and reported, nothing is
+    /// keyed). --key keys a carrier for --key-ms per step, and is refused unless record tx
+    /// bit 4 is 1 and the arm is accepted. Keying only under the radio session rules (HIS 90),
+    /// into a dummy load, with ON8ST's go.
+    Pwr {
+        #[command(flatten)]
+        target: Target,
+        /// CSV file to write; it must not exist.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+        /// TX frequency in Hz, inside a TX range of the record. Repeatable.
+        #[arg(long = "freq", value_name = "HZ", required = true)]
+        freqs: Vec<u64>,
+        /// DUC0 drive level 0-255 (High Priority byte 345). Repeatable.
+        #[arg(long = "drive", value_name = "N", required = true)]
+        drives: Vec<u8>,
+        /// Key: transmit a carrier at every step. Without it nothing is keyed.
+        #[arg(long)]
+        key: bool,
+        /// Key time per step in ms (100 to 2000).
+        #[arg(long, default_value_t = 300, value_name = "MS", value_parser = clap::value_parser!(u64).range(100..=2000))]
+        key_ms: u64,
+        /// Session limit on forward power, PEP, in mW (LIMIT_FWD_POWER, B8). Needed with --key.
+        #[arg(long, value_name = "MW", value_parser = clap::value_parser!(u32).range(1..))]
+        power_limit_mw: Option<u32>,
+        /// I&Q amplitude of the carrier as a fraction of full scale.
+        #[arg(long, default_value_t = 0.5, value_name = "F")]
+        amplitude: f64,
+        /// TX mode class for the arm (B10.3): 1 SSB, 2 CW, 3 AM, 4 FM.
+        #[arg(long, default_value_t = 4, value_name = "C", value_parser = clap::value_parser!(u32).range(1..=4))]
+        mode_class: u32,
+        /// Sensor window per step without a key, in seconds.
+        #[arg(long, default_value_t = 1.0, value_name = "S")]
+        window: f64,
+        /// Pause after each keyed step, in seconds (cooling).
+        #[arg(long, default_value_t = 2.0, value_name = "S")]
+        rest: f64,
+    },
 }
 
 pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
     match cmd {
+        MeasureCmd::Pwr { target, out, freqs, drives, key, key_ms, power_limit_mw, amplitude, mode_class, window, rest } => pwr_cmd(
+            policy,
+            target,
+            &PwrArgs { out, freqs, drives, key: *key, key_ms: *key_ms, power_limit_mw: *power_limit_mw, amplitude: *amplitude, mode_class: *mode_class, window: *window, rest: *rest },
+        ),
         MeasureCmd::Rx { target, secret, params, f0, delta, samples, backup, result, compare, keep } => {
             rx_cmd(policy, target, secret, &RxArgs { params, f0: *f0, delta: *delta, samples: *samples, backup, result: result.as_deref(), compare: compare.as_deref(), keep: *keep })
         }
@@ -281,4 +326,86 @@ fn rx_measure(policy: Policy, radio: g7250ctl::p2::session::Radio, params: &rx::
     }
     s.stop().map_err(io)?;
     Ok((results, keyed))
+}
+
+struct PwrArgs<'a> {
+    out: &'a std::path::Path,
+    freqs: &'a [u64],
+    drives: &'a [u8],
+    key: bool,
+    key_ms: u64,
+    power_limit_mw: Option<u32>,
+    amplitude: f64,
+    mode_class: u32,
+    window: f64,
+    rest: f64,
+}
+
+fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
+    if a.key && a.power_limit_mw.is_none() {
+        return Err((exit::USAGE, "--key needs --power-limit-mw (the session limit on forward power)".into()));
+    }
+    if !(0.0..=1.0).contains(&a.amplitude) {
+        return Err((exit::USAGE, "--amplitude is a fraction of full scale, 0 to 1".into()));
+    }
+    let radio = target.radio()?;
+    // Preflight: the capability record gives the TX ranges and tx bits 1 and 4 (B4.8).
+    let record = {
+        let sock = g7250ctl::caps::socket_on(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+        let mut skipped = g7250ctl::caps::Skipped::default();
+        g7250ctl::caps::request(&sock, radio.addr(7250), g7250ctl::caps::INTERVAL, g7250ctl::caps::TRIES, &mut skipped).map_err(|e| (exit::NO_REPLY, e.to_string()))?
+    };
+    let regs_rec = record.registers().to_vec();
+    let (implemented, calibrated) = pwr::tx_bits(&regs_rec);
+    let steps = pwr::grid(a.freqs, a.drives, &pwr::bands(&regs_rec)).map_err(|e| (exit::USAGE, e))?;
+    eprintln!("record: TX implemented {implemented}, TX calibrated {calibrated}; {} steps", steps.len());
+    if a.key && !calibrated {
+        return Err((exit::STATUS, "--key refused: record tx bit 4 is 0 (TX not calibrated, A1.12); run without --key for the dry run".into()));
+    }
+    let mut file = OpenOptions::new().write(true).create_new(true).open(a.out).map_err(|e| (exit::USAGE, format!("{}: {e}", a.out.display())))?;
+    writeln!(file, "{}", pwr::csv_header()).map_err(|e| (exit::ERROR, e.to_string()))?;
+
+    let io = |e: std::io::Error| (exit::ERROR, e.to_string());
+    let sock = transport::bind(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+    let mut s = Session::new(sock, radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).map_err(io)?;
+    // Session limits before the arm (B8, Table B8-2): TX time just above one key, and the power.
+    let mut limits = vec![(regs::LIMIT_TX_TIME, a.key_ms as u32 + 500)];
+    if let Some(p) = a.power_limit_mw {
+        limits.push((regs::LIMIT_FWD_POWER, p));
+    }
+    s.write_registers(&limits).map_err(io)?;
+    s.pump(std::time::Instant::now() + Duration::from_millis(300), &mut |_| {}).map_err(io)?;
+    for (r, _) in &limits {
+        match s.registers.get(r) {
+            Some(v) => eprintln!("{} in force: {v}", regs::name(*r).unwrap_or("-")),
+            None => eprintln!("{}: no answer", regs::name(*r).unwrap_or("-")),
+        }
+    }
+    let arm = s.arm(a.mode_class, Duration::from_secs(1)).map_err(io)?;
+    eprintln!("arm: {}", regs::describe(regs::TX_ARM_STATE, arm.state));
+    let permit = match KeyPermit::grant(a.key, calibrated, &arm) {
+        Ok(p) => Some(p),
+        Err(_) if !a.key => None,
+        Err(e) => {
+            let _ = s.disarm();
+            return Err((exit::STATUS, format!("--key refused: {e}")));
+        }
+    };
+    let plan = pwr::Plan {
+        steps: &steps,
+        key_for: Duration::from_millis(a.key_ms).min(session::MAX_KEY),
+        amplitude: a.amplitude,
+        window: Duration::from_secs_f64(a.window.max(0.05)),
+        rest: Duration::from_secs_f64(a.rest.max(0.0)),
+    };
+    let mut say = |m: &str| eprint!("{m}");
+    let r = pwr::run(&mut s, &plan, permit.as_ref(), &mut file, &mut say);
+    let disarm = if arm.armed { s.disarm() } else { Ok(()) };
+    let stop = s.stop();
+    let n = r.map_err(io)?;
+    disarm.map_err(io)?;
+    stop.map_err(io)?;
+    println!("{n} steps written to {} ({})", a.out.display(), if permit.is_some() { "keyed" } else { "dry run, nothing keyed" });
+    Ok(exit::OK)
 }
