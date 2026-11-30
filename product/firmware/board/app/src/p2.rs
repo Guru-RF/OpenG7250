@@ -173,51 +173,66 @@ const NOTICE_REPEAT_MIN_MS: u64 = 100;
 const LINK_PORT_NOT_HONOURED: u32 = 1 << 17;
 
 impl P2 {
-    pub fn new(tx: TxCore, mut regs: RegMap) -> Self {
+    /// A new P2 at `p`, field by field: the net task's static is made in place, with no 5.5 KB
+    /// temporary on the stack that is then moved (board/check-stack.py). Every field is written
+    /// (`_every_field_is_written`).
+    ///
+    /// # Safety
+    /// `p` is valid for writes and aligned. What it held is overwritten without a drop.
+    pub unsafe fn init_at(p: *mut Self, tx: TxCore, mut regs: RegMap) {
+        use core::ptr::addr_of_mut;
         // Before any session: DDC0, DUC0, microphone and wideband 9 (run bit clear), Table B8-3.
         regs.stream_status = g7250_radio::stream::register(9, 9, 9, 9);
-        P2 {
-            session: Session::new(),
-            setup_first: g7250_radio::session::SetupFirst::new(),
-            regs,
-            rx_cal: None,
-            tx,
-            key: KeyPath::new(),
-            ddc0: g7250_radio::ddc::Ddc0::new(),
-            rx_overrun: false,
-            seq_status: 0,
-            seq7250: regmap::Port7250Seq::default(),
-            last_unasked: None,
-            unasked_sent: false,
-            record_last: Spaced::new(),
-            record_total: RateLimit::new(u16::MAX, 10),
-            not_owner_last: Spaced::new(),
-            refused_last: Spaced::new(),
-            refused_total: RateLimit::new(u16::MAX, 10),
-            status_clock: g7250_radio::telemetry::StatusClock::default(),
-            tlm_valid_next: 0,
-            link_ok: true,
-            dropped_reg_from_7250: 0,
-            dropped_not_owner: 0,
-            duc_iq_ignored: 0,
-            duc_foreign: 0,
-            duc_not_tx: 0,
-            gaps_1027: g7250_radio::gaps::Gaps::new(true),
-            gaps_1029: g7250_radio::gaps::Gaps::new(false),
-            dropped_reg_short: 0,
-            was_keyed: false,
-            notice: None,
-            record_due: false,
-            record_next: None,
-            max_events_us: 0,
-            max_send_us: 0,
-            takeovers: 0,
-            takeover_log: None,
-            dropped_record: 0,
-            update_in_progress: false,
-            trial: false,
-            last_update_answer: None,
+        // SAFETY: the caller's.
+        unsafe {
+            addr_of_mut!((*p).session).write(Session::new());
+            addr_of_mut!((*p).setup_first).write(g7250_radio::session::SetupFirst::new());
+            addr_of_mut!((*p).regs).write(regs);
+            addr_of_mut!((*p).rx_cal).write(None);
+            addr_of_mut!((*p).tx).write(tx);
+            addr_of_mut!((*p).key).write(KeyPath::new());
+            addr_of_mut!((*p).ddc0).write(g7250_radio::ddc::Ddc0::new());
+            addr_of_mut!((*p).rx_overrun).write(false);
+            addr_of_mut!((*p).seq_status).write(0);
+            addr_of_mut!((*p).seq7250).write(regmap::Port7250Seq::default());
+            addr_of_mut!((*p).last_unasked).write(None);
+            addr_of_mut!((*p).unasked_sent).write(false);
+            addr_of_mut!((*p).record_last).write(Spaced::new());
+            addr_of_mut!((*p).record_total).write(RateLimit::new(u16::MAX, 10));
+            addr_of_mut!((*p).not_owner_last).write(Spaced::new());
+            addr_of_mut!((*p).refused_last).write(Spaced::new());
+            addr_of_mut!((*p).refused_total).write(RateLimit::new(u16::MAX, 10));
+            addr_of_mut!((*p).status_clock).write(g7250_radio::telemetry::StatusClock::default());
+            addr_of_mut!((*p).tlm_valid_next).write(0);
+            addr_of_mut!((*p).link_ok).write(true);
+            addr_of_mut!((*p).dropped_reg_from_7250).write(0);
+            addr_of_mut!((*p).dropped_not_owner).write(0);
+            addr_of_mut!((*p).duc_iq_ignored).write(0);
+            addr_of_mut!((*p).duc_foreign).write(0);
+            addr_of_mut!((*p).duc_not_tx).write(0);
+            addr_of_mut!((*p).gaps_1027).write(g7250_radio::gaps::Gaps::new(true));
+            addr_of_mut!((*p).gaps_1029).write(g7250_radio::gaps::Gaps::new(false));
+            addr_of_mut!((*p).dropped_reg_short).write(0);
+            addr_of_mut!((*p).was_keyed).write(false);
+            addr_of_mut!((*p).notice).write(None);
+            addr_of_mut!((*p).record_due).write(false);
+            addr_of_mut!((*p).record_next).write(None);
+            addr_of_mut!((*p).max_events_us).write(0);
+            addr_of_mut!((*p).max_send_us).write(0);
+            addr_of_mut!((*p).takeovers).write(0);
+            addr_of_mut!((*p).takeover_log).write(None);
+            addr_of_mut!((*p).dropped_record).write(0);
+            addr_of_mut!((*p).update_in_progress).write(false);
+            addr_of_mut!((*p).trial).write(false);
+            addr_of_mut!((*p).last_update_answer).write(None);
         }
+    }
+
+    /// Fails to compile when a field is added to P2 and not to [`Self::init_at`]: the pattern
+    /// names every field, with no `..`.
+    #[allow(dead_code)]
+    fn _every_field_is_written(s: &Self) {
+        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, rx_overrun: _, seq_status: _, seq7250: _, last_unasked: _, unasked_sent: _, record_last: _, record_total: _, not_owner_last: _, refused_last: _, refused_total: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notice: _, record_due: _, record_next: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _ } = s;
     }
 
     /// Open the P2 sockets (Table B2-1). Port 1028 is never opened (0017).

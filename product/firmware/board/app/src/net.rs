@@ -720,7 +720,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     // the stack at the spawn (once.rs; board/check-stack.py).
     static P2: crate::once::Once<crate::p2::P2> = crate::once::Once::new();
     static SERVER: crate::once::Once<Server<g7250_board::logmem::Mem>> = crate::once::Once::new();
-    let p2 = P2.init(crate::p2::P2::new(tx, g7250_radio::regmap::RegMap::new(rec)));
+    // Made in place: P2 is 5.5 KB (P2::init_at; board/check-stack.py).
+    // SAFETY: init_at writes every field of P2.
+    let p2 = unsafe { P2.init_in_place(|p| crate::p2::P2::init_at(p, tx, g7250_radio::regmap::RegMap::new(rec))) };
     p2.set_rx_cal(g7250_radio::calset::rx_cal_of_set(mgmt.calibration.get(32..).unwrap_or(&[])));
     p2.set_link(link);
     // TRIP_COUNT kept over a reset without power loss (A3.5; persist.rs).
