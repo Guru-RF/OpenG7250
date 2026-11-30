@@ -13,12 +13,12 @@ use g7250ctl::measure::rx::{self, RateResult};
 use g7250ctl::measure::{pwr, sen, spectrum};
 use g7250ctl::p2::regs;
 use g7250ctl::p2::session::{self, Incoming, KeyPermit, Session, Setup};
-use g7250ctl::measure::rx::{backup_text, hex};
-use g7250ctl::reads::{self, Calibration};
-use g7250ctl::secret::Secret;
+use g7250ctl::calset::backup_text;
+use g7250ctl::reads;
 use g7250ctl::transport::{self, Client, Policy};
 use g7250ctl::{exit, writes};
 
+use crate::cli_cal::restore;
 use crate::cli_p2::Target;
 use crate::cli_write::SecretArg;
 use crate::{fail, Outcome};
@@ -188,17 +188,6 @@ struct RxArgs<'a> {
     result: Option<&'a std::path::Path>,
     compare: Option<&'a std::path::Path>,
     keep: bool,
-}
-
-fn restore(c: &mut Client, to: std::net::SocketAddr, secret: &Secret, old: &Calibration) -> Result<(), (u8, String)> {
-    if old.is_none() {
-        return writes::clear_calibration(c, to, secret).map_err(fail);
-    }
-    let (id, _) = writes::set_calibration(c, to, secret, old.date, &old.source, &old.entries).map_err(fail)?;
-    if id != old.id {
-        return Err((exit::NOT_CONFIRMED, format!("the restored set has id {}, the saved one {}", hex(&id), hex(&old.id))));
-    }
-    Ok(())
 }
 
 fn rx_cmd(policy: Policy, target: &Target, secret: &SecretArg, a: &RxArgs) -> Outcome {

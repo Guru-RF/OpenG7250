@@ -1,0 +1,61 @@
+# TX calibration: procedure
+
+TX stays locked until the radio's calibration set holds every parameter that the freeze rule
+of Annex P names, and the radio accepts them. Record `tx` bit 4 then reads 1, and `info` shows
+"TX calibrated: yes" (A1.12 item 3). This page gives the order of work with g7250ctl, the stored
+result, and the way back. The bench set-up and its safety rules are in [HIS] HIS 90, not here.
+Every keyed step needs ON8ST's go.
+
+## The stored result and the way back
+
+- `SET_CALIBRATION` replaces the stored set as a whole (A1.12 item 1). Never write a set by
+  hand with `calibration set` during this work. Use `calibration add`: it reads the set, keeps
+  every other entry, and changes one.
+- Every change saves the set in force first (`--backup FILE`; the file must not exist). The
+  file holds the id, the date, the source and the entries, plus the command that restores the
+  set by hand.
+- The way back is `g7250ctl calibration restore ADDR --secret-file F --from FILE --backup
+  FILE2`. It saves the set in force to FILE2, writes FILE's set, and checks the result by its
+  id. A mismatch ends with exit 5: stop there.
+- Keep the saved files with the unit's records. A return to stock loses the set (A1.12
+  item 2). After the firmware is installed again, `calibration restore` brings it back.
+
+## Order of work
+
+0. Start: `g7250ctl info ADDR`, then `g7250ctl calibration status ADDR`, then
+   `g7250ctl calibration save ADDR --out start.txt`.
+1. Measure each parameter with its tool (table below). Fit and decide the values offline.
+2. Confirm the value as Annex P asks for that parameter (for P-RX-2: T-B6-28 with
+   `measure rx`).
+3. Write it: `g7250ctl calibration add ADDR --secret-file F --entry ID=HEX --source "..."
+   --backup FILE`. The encoding of a value is fixed in Table P-1 when it is set (A1.12
+   item 5). A parameter whose encoding Table P-1 does not give yet cannot be written; that
+   is a spec change first.
+4. Check: `g7250ctl calibration status ADDR` shows what is set and what is missing.
+5. When every parameter is set: `g7250ctl info ADDR` shows "TX calibrated: yes" from the next
+   session on (A1.12 item 3). The first arm and key after that are a radio session step of
+   their own, with ON8ST's go.
+
+| Parameter (Table P-1) | g7250ctl | What it gives |
+|---|---|---|
+| P-SEN-1, P-SEN-2, P-SEN-5 | `measure sen` | raw words and registers against reference values, one CSV row per point; the fit is offline |
+| P-PWR-2, P-PWR-1, P-PWR-3 | `measure pwr` | the dry run now; keyed steps need `tx` bit 4 = 1 (see Open) |
+| P-RX-2 | `measure rx` | confirms a candidate from the logic capture (T-B6-28); the capture itself is not a g7250ctl step |
+| P-RF-1 to P-RF-5, P-ATU-1, P-ANT-1, P-TX-1, P-TIM-1, P-TIM-2, P-SEN-3, P-SEN-4, P-PWR-4, P-PWR-5, P-SYS-9 | none yet | from the HIS answers and their radio checks (Annex P), written with `calibration add` once Table P-1 gives the encoding |
+
+## Stop
+
+- **Status 48 to `calibration add`.** The radio refused the set as a whole: an unknown id, a
+  value that does not decode, or a value beyond the rating. Nothing changed (A1.12 item 1).
+- **Status 57.** A P2 session runs. End it first: no calibration write during a session.
+- **Status 50 or 58.** The radio is armed or keyed, or an update runs (A1.12 item 1).
+- **Exit 5 from `restore`.** The restored set does not match the saved one. Do not go on.
+- **`measure rx` says the restore failed.** Restore by hand from its backup file before
+  anything else.
+
+## Open
+
+- Keyed P-PWR-2 measurements need TX, and TX needs the whole set (freeze rule), P-PWR-2
+  included. How keyed steps run before that (a test build, as for P-RX-2, or provisional
+  values) is a question to spec and fw.
+- The encodings of every parameter but P-RX-2 are still to be fixed in Table P-1.

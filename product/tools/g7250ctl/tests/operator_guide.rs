@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 ON8ST
-//! OPERATOR.md names only commands and options the binary has.
+//! OPERATOR.md and CALIBRATION.md name only commands and options the binary has.
 
 use std::collections::BTreeSet;
 use std::process::Command;
 
+/// Both operator pages, one after the other.
 fn guide() -> String {
-    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/OPERATOR.md")).unwrap()
+    ["OPERATOR.md", "CALIBRATION.md"].iter().map(|f| std::fs::read_to_string(format!("{}/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap()).collect::<Vec<_>>().join("\n")
 }
 
 /// Every `g7250ctl ...` in backticks, as words.
@@ -24,8 +25,8 @@ fn every_command_in_the_guide_exists_with_its_options() {
     let cmds = commands(&guide());
     assert!(cmds.len() >= 10, "{cmds:?}");
     for words in cmds {
-        // The subcommand: one word, two for `config` and `calibration`.
-        let n = if matches!(words[0].as_str(), "config" | "calibration") { 2 } else { 1 };
+        // The subcommand: one word, two for the command groups.
+        let n = if matches!(words[0].as_str(), "config" | "calibration" | "measure" | "p2") { 2 } else { 1 };
         let sub: Vec<&str> = words[..n].iter().map(String::as_str).collect();
         let (ok, text) = help(&sub);
         assert!(ok, "`g7250ctl {}` is not a command", sub.join(" "));
@@ -47,7 +48,7 @@ fn every_option_the_guide_names_exists() {
         .flat_map(|s| s.split_whitespace())
         .filter(|w| w.starts_with("--"))
         .collect();
-    let all: String = ["discover", "info", "logs", "config set", "set-secret", "restart", "install", "caps"]
+    let all: String = ["discover", "info", "logs", "config set", "set-secret", "restart", "install", "caps", "calibration add", "calibration save", "calibration restore"]
         .iter()
         .map(|c| help(&c.split(' ').collect::<Vec<_>>()).1)
         .collect();

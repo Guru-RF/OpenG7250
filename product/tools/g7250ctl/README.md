@@ -19,7 +19,9 @@ from the computer, without the controller and without AetherSDR.
   tested there. The T-A1 tests themselves are tests of the radio; `g7250ctl` may be the host
   that runs them.
 - Operators: OPERATOR.md is the one-page guide (how to run it, and which output means stop).
-  `tests/operator_guide.rs` checks that every command and option it names exists.
+  CALIBRATION.md is the TX calibration procedure: the order of work, the tool per parameter,
+  the stored result and the way back (`calibration status`, `save`, `add`, `restore`).
+  `tests/operator_guide.rs` checks that every command and option the two pages name exists.
 
 ## Build and test
 

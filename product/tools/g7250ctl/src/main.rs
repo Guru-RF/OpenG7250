@@ -2,6 +2,7 @@
 // Copyright (C) 2026 ON8ST
 //! `g7250ctl` command line. See README.md.
 
+mod cli_cal;
 mod cli_measure;
 mod cli_p2;
 mod cli_stock;
@@ -153,6 +154,18 @@ enum CalibrationOp {
         #[command(flatten)]
         secret: cli_write::SecretArg,
     },
+    /// Which parameters of the Annex P freeze rule the set holds, and which it lacks.
+    Status {
+        /// Radio address, `host` or `host:port` (port 7251 by default).
+        addr: String,
+    },
+    /// Save the set to a file, to restore it later (A1.12 item 2: keep it before a return to
+    /// stock).
+    Save(cli_cal::SaveArgs),
+    /// Write a saved set back, checked by its id; the set it replaces is saved first.
+    Restore(cli_cal::RestoreArgs),
+    /// Set one entry and keep the others; the set in force is saved first.
+    Add(cli_cal::AddArgs),
 }
 
 fn main() -> ExitCode {
@@ -230,6 +243,10 @@ fn run(cli: &Cli, policy: Policy) -> Outcome {
         Cmd::Config { op: ConfigOp::Set(a) } => cli_write::config_set(cli.json, policy, a),
         Cmd::Calibration { op: CalibrationOp::Set(a) } => cli_write::calibration_set(cli.json, policy, a),
         Cmd::Calibration { op: CalibrationOp::Clear { addr, secret } } => cli_write::calibration_clear(cli.json, policy, addr, secret),
+        Cmd::Calibration { op: CalibrationOp::Status { addr } } => cli_cal::status(cli.json, policy, addr),
+        Cmd::Calibration { op: CalibrationOp::Save(a) } => cli_cal::save_cmd(cli.json, policy, a),
+        Cmd::Calibration { op: CalibrationOp::Restore(a) } => cli_cal::restore_cmd(cli.json, policy, a),
+        Cmd::Calibration { op: CalibrationOp::Add(a) } => cli_cal::add_cmd(cli.json, policy, a),
         Cmd::Write(w) => cli_write::run(cli.json, policy, w),
         Cmd::Update(u) => cli_update::run(cli.json, policy, u),
         Cmd::Stock(c) => cli_stock::run(cli.json, policy, c),

@@ -6,6 +6,7 @@
 //! retransmission, discovery, and output.
 
 pub mod args;
+pub mod calset;
 pub mod caps;
 pub mod discover;
 pub mod measure;

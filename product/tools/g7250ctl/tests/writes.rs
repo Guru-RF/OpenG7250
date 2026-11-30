@@ -800,3 +800,44 @@ fn a_secret_file_is_never_needed_on_the_command_line() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("--secret-file"));
 }
+
+#[test]
+fn calibration_add_keeps_the_others_and_restore_brings_the_set_back() {
+    let (addr, st) = start(State { secret: Some(OLD), ..Default::default() });
+    let mut c = client();
+    writes::set_calibration(&mut c, addr, &secret(OLD), 1_795_305_600, "bench", &[("P-RF-2".to_string(), vec![0, 10])]).unwrap();
+    let original = st.lock().unwrap().calibration.clone().unwrap();
+    let dir = std::env::temp_dir().join(format!("g7250ctl-calset-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = dir.join("secret");
+    std::fs::write(&key, "11".repeat(32)).unwrap();
+    let f = |n: &str| dir.join(n).to_str().unwrap().to_string();
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl")).args(args).output().unwrap();
+        (out.status.code(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+    let a = addr.to_string();
+    let k = key.to_str().unwrap();
+    let (code, text) = run(&["calibration", "save", &a, "--out", &f("start.txt")]);
+    assert_eq!(code, Some(0), "{text}");
+    let (code, text) = run(&["calibration", "add", &a, "--secret-file", k, "--entry", "P-SEN-1=0102", "--source", "fit 1", "--backup", &f("b1.txt")]);
+    assert_eq!(code, Some(0), "{text}");
+    let set = st.lock().unwrap().calibration.clone().unwrap();
+    let has = |id: &str, v: &[u8]| set.windows(id.len() + 3 + v.len()).any(|w| w[1..1 + id.len()] == *id.as_bytes() && w[id.len() + 3..] == *v);
+    assert!(has("P-RF-2", &[0, 10]) && has("P-SEN-1", &[1, 2]), "both entries kept");
+    // A backup file that exists already: refused before anything is written.
+    let (code, text) = run(&["calibration", "add", &a, "--secret-file", k, "--entry", "P-SEN-2=01", "--source", "x", "--backup", &f("b1.txt")]);
+    assert_eq!(code, Some(2), "{text}");
+    assert_eq!(st.lock().unwrap().calibration.as_ref(), Some(&set), "nothing changed");
+    let (code, text) = run(&["calibration", "restore", &a, "--secret-file", k, "--from", &f("start.txt"), "--backup", &f("b2.txt")]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(st.lock().unwrap().calibration.as_ref(), Some(&original), "the saved set is back, byte for byte");
+    let (code, text) = run(&["calibration", "restore", &a, "--secret-file", k, "--from", &f("start.txt"), "--backup", &f("b3.txt")]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("already the saved one"), "{text}");
+    let (code, text) = run(&["calibration", "status", &a]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("freeze rule 1 of 22") && text.contains("P-SYS-9"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

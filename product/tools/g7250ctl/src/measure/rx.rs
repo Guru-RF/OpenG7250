@@ -21,7 +21,6 @@
 use std::fmt::Write as _;
 
 use super::spectrum::{self, Tone};
-use crate::reads::Calibration;
 
 /// The calibration entry id (Table P-1).
 pub const ENTRY_ID: &str = "P-RX-2";
@@ -244,25 +243,6 @@ pub fn compare(previous: &str, now: &[RateResult]) -> Result<Vec<String>, Vec<St
     if ok { Ok(lines) } else { Err(lines) }
 }
 
-pub fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-/// The saved calibration set, with the command that restores it by hand.
-pub fn backup_text(addr: &str, c: &Calibration) -> String {
-    let mut s = format!("# calibration set before `measure rx`\nid {}\ndate {}\nsource {}\n", hex(&c.id), c.date, c.source);
-    for (id, v) in &c.entries {
-        s.push_str(&format!("entry {id} {}\n", hex(v)));
-    }
-    if c.is_none() {
-        s.push_str(&format!("# restore by hand: g7250ctl calibration clear {addr} --secret-file FILE\n"));
-    } else {
-        let entries: String = c.entries.iter().map(|(id, v)| format!(" --entry {id}={}", hex(v))).collect();
-        s.push_str(&format!("# restore by hand: g7250ctl calibration set {addr} --secret-file FILE --date {} --source '{}'{entries}\n", c.date, c.source.replace('\'', "'\\''")));
-    }
-    s
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,17 +318,5 @@ mod tests {
         moved[0].lower.level_dbfs = -21.5;
         assert!(compare(&text, &moved).is_err(), "1.4 dB from the earlier run");
         assert!(compare(&text, &good[..1]).is_err(), "a rate missing");
-    }
-
-    #[test]
-    fn backups_name_the_way_back() {
-        let set = Calibration { id: [1; 32], date: 7, source: "bench".into(), entries: vec![("P-RF-2".into(), vec![0, 10])] };
-        let t = backup_text("10.0.0.5:7251", &set);
-        assert!(t.contains("entry P-RF-2 000a"));
-        assert!(t.contains("calibration set 10.0.0.5:7251 --secret-file FILE --date 7 --source 'bench' --entry P-RF-2=000a"), "{t}");
-        let quoted = Calibration { source: "the bench's set".into(), ..set.clone() };
-        assert!(backup_text("a", &quoted).contains("--source 'the bench'\\''s set'"));
-        let none = Calibration { id: [0; 32], date: 0, source: String::new(), entries: vec![] };
-        assert!(backup_text("10.0.0.5:7251", &none).contains("calibration clear 10.0.0.5:7251"));
     }
 }
