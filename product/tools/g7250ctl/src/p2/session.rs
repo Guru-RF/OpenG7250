@@ -316,6 +316,30 @@ impl Session {
         Ok(ArmResult { armed, state })
     }
 
+    /// Read read-only registers inside the session (B8.4a): write them and take the answers,
+    /// keeping the session alive meanwhile. Writable registers are refused.
+    pub fn read_ro(&mut self, addrs: &[u16], wait: Duration) -> io::Result<BTreeMap<u16, u32>> {
+        if let Some(a) = addrs.iter().find(|a| !regs::is_read_only(**a)) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("0x{a:04x} is not a read-only register; reading it would write it")));
+        }
+        let end = Instant::now() + wait;
+        let mut got = BTreeMap::new();
+        while Instant::now() < end {
+            let missing: Vec<(u16, u32)> = addrs.iter().filter(|a| !got.contains_key(*a)).map(|a| (*a, 0)).collect();
+            if missing.is_empty() {
+                break;
+            }
+            self.write_registers(&missing)?;
+            let round = (Instant::now() + Duration::from_millis(150)).min(end);
+            while let Some(i) = self.recv(round)? {
+                if let Incoming::Registers(pairs) = i {
+                    got.extend(pairs.into_iter().filter(|(a, _)| addrs.contains(a)));
+                }
+            }
+        }
+        Ok(got)
+    }
+
     /// Disarm (B10.2 item 2: 0 disarms).
     pub fn disarm(&mut self) -> io::Result<()> {
         self.write_registers(&[(regs::TX_ARM, 0)])

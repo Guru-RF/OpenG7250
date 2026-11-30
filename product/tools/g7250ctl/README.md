@@ -257,6 +257,24 @@ session sends a stop.
 - `--port-offset N` reaches radio port p at local port p + N, for an emulator that maps its
   ports at a fixed distance (emu's instance: 32500). Use `--local-port` for its host ranges.
 
+## Measurement tools (Annex P)
+
+The measurement tools are built on the P2 client. Each writes what it measured. Fitting and
+deciding values happen offline, and a value goes into the calibration set (A1.12) only after
+its own confirmation.
+
+- `measure sen <host> --out FILE.csv --ref NAME... [--window S] [--points FILE]` is the P-SEN
+  logger (P-SEN-1, P-SEN-2, P-SEN-5). It runs a receive-only session and never arms or keys.
+  - At each point, type `LABEL NAME=VALUE...` with what the reference instruments show (a
+    power meter, a supply meter, a thermometer). An empty line or `q` ends the run.
+  - Over the window, the tool takes the High Priority status raw words (forward, reverse,
+    exciter, supply, ADC0 maximum; count, mean, minimum, maximum; B9.3) and the overload count.
+    Then it reads the telemetry registers with `SENSOR_VALID` (group 3).
+  - Each point is one CSV row. The file must not exist beforehand.
+  - The columns `raw_pa_temp0..3` and `raw_pa_current` stay empty. B9.5 puts those raw words on
+    the management channel, but no command reads them yet (question to spec, 2026-11-30).
+  - The keyboard is read on its own thread, so the session keeps its keepalive while you type.
+
 ## Capability record (B4)
 
 - `caps <addr>` writes 1 to `CAP_REQUEST` (0x0100) on the radio's register port (7250, or

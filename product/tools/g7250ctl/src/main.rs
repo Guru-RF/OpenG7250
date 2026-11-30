@@ -2,6 +2,7 @@
 // Copyright (C) 2026 ON8ST
 //! `g7250ctl` command line. See README.md.
 
+mod cli_measure;
 mod cli_p2;
 mod cli_stock;
 mod cli_update;
@@ -118,6 +119,11 @@ enum Cmd {
         #[command(subcommand)]
         op: cli_p2::P2Cmd,
     },
+    /// Measurement tools for the pending hardware parameters (Annex P).
+    Measure {
+        #[command(subcommand)]
+        op: cli_measure::MeasureCmd,
+    },
 }
 
 #[derive(Subcommand)]
@@ -228,6 +234,7 @@ fn run(cli: &Cli, policy: Policy) -> Outcome {
         Cmd::Update(u) => cli_update::run(cli.json, policy, u),
         Cmd::Stock(c) => cli_stock::run(cli.json, policy, c),
         Cmd::P2 { op } => cli_p2::run(cli.json, policy, op),
+        Cmd::Measure { op } => cli_measure::run(cli.json, policy, op),
         Cmd::Calibration { op: CalibrationOp::Get { addr } } => {
             let (mut c, to) = open(policy, addr)?;
             let cal = reads::get_calibration(&mut c, to).map_err(fail)?;

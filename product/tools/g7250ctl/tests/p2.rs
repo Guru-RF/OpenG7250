@@ -234,3 +234,38 @@ fn packets_from_another_address_are_ignored() {
     assert!(s.recv(Instant::now() + Duration::from_millis(150)).unwrap().is_none());
     assert!(s.registers.is_empty());
 }
+
+#[test]
+fn the_sensor_logger_writes_one_row_per_point_and_keeps_the_session_alive() {
+    use g7250ctl::measure::sen;
+    let f = fake(ArmAnswer::Accept);
+    let mut s = Session::new(client(), f.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    let refs = vec!["supply_v".to_string()];
+    let (tx, rx) = std::sync::mpsc::channel();
+    // The operator types the first point after 350 ms: the keepalive must run meanwhile.
+    let typist = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(350));
+        tx.send("p1 supply_v=13.8".to_string()).unwrap();
+        tx.send("oops nope=1".to_string()).unwrap();
+        tx.send("p2".to_string()).unwrap();
+    });
+    let mut out = Vec::new();
+    let mut said = String::new();
+    let n = sen::log_points(&mut s, &rx, &refs, Duration::from_millis(150), &mut out, &mut |m| said.push_str(m)).unwrap();
+    typist.join().unwrap();
+    s.stop().unwrap();
+    assert_eq!(n, 2);
+    assert!(said.contains("not a reference name"), "{said}");
+    let text = String::from_utf8(out).unwrap();
+    let rows: Vec<&str> = text.lines().collect();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].contains(",p1,13.8,"), "{}", rows[0]);
+    // The fake's status packet carries forward power 777; its read-only answer is 0x100 + addr.
+    assert!(rows[0].contains(",777.00,777,777,"), "{}", rows[0]);
+    assert!(rows[0].ends_with(&format!(",{},,,,,", 0x100 + regs::SENSOR_VALID as u32)), "{}", rows[0]);
+    // Keepalive: High Priority packets kept coming while the operator typed (B5.6).
+    let hp = hp_packets(&f);
+    assert!(hp.len() >= 4, "{} High Priority packets", hp.len());
+    assert!(hp.iter().all(|p| p[4] & 0xFE == 0), "never PTT");
+}

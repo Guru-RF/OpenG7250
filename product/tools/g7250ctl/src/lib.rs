@@ -8,6 +8,7 @@
 pub mod args;
 pub mod caps;
 pub mod discover;
+pub mod measure;
 pub mod p2;
 pub mod reads;
 pub mod render;
