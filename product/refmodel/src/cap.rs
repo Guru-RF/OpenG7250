@@ -30,8 +30,9 @@ pub const TX_BANDS: [(u32, u32); 10] = [
 
 /// B4.8 `regmap_groups`: bits 0, 1; bit 2 (TX, r1.0); bits 3, 4, 5 (sensors, ATU, antenna;
 /// values pending hardware); bits 6, 7 = 0 in this version (0035).
-pub fn regmap_groups(_cfg: &Config) -> u32 {
-    0b0011_1111
+pub fn regmap_groups(cfg: &Config, calibrated: bool) -> u32 {
+    // 0101 (proposed): group 6 (front end) present once P-RF-4 is set (the simulated full set holds it)
+    0b0011_1111 | if cfg.proposed_0101 && calibrated { 1 << 6 } else { 0 }
 }
 
 /// `calibrated`: the stored calibration set is complete for the freeze rule (`tx` bit 4).
@@ -78,7 +79,7 @@ pub fn build(cfg: &Config, calibrated: bool, rx_offered: bool) -> Vec<u32> {
         r[base + 2] = if *lo >= 50_000_000 { 0 } else { (1000 << 16) | 250 };
     }
     r[0x52] = 0x1C53_0001;
-    r[0x53] = regmap_groups(cfg);
+    r[0x53] = regmap_groups(cfg, calibrated);
     r[0x54] = 100;
     r[0x55] = 0; // wideband before M2
     r[0x56] = 0;

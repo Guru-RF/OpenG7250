@@ -923,3 +923,50 @@ fn proposed_0103_the_tuned_state_per_band_and_antenna_lost_at_a_restart() {
     b.r.reset("software", None);
     assert!(b.r.atu.memory.is_empty() && b.r.atu.current == 0);
 }
+
+fn hp_att(b: &mut B, att: u8) {
+    let mut h = vec![0u8; 1444];
+    h[4] = 1 | (b.ptt as u8) << 1;
+    h[9..13].copy_from_slice(&phase(b.ddc));
+    h[329..333].copy_from_slice(&phase(b.duc));
+    h[1443] = att;
+    b.t += MS;
+    b.r.on_datagram(b.t, &rx(b.a, port::HIGH_PRIORITY, &h));
+}
+
+#[test]
+fn proposed_0101_byte_1443_steps_frontend_state_deferred_while_keyed_preamp_keyed() {
+    let mut b = B::new(0);
+    b.r.cfg.underrun = false;
+    b.r.cfg.proposed_0101 = true;
+    b.r.record[0x53] |= 1 << 6; // group 6 present: the simulated set holds P-RF-4
+    let fe = |b: &B| b.r.read(reg::FRONTEND_STATE).unwrap() & 0xFF;
+    hp_att(&mut b, 12);
+    assert_eq!(fe(&b), 10, "12 dB: the nearest step, 10");
+    hp_att(&mut b, 15);
+    assert_eq!(fe(&b), 20, "15 dB: a tie, the higher step");
+    b.ptt = true;
+    hp_att(&mut b, 15);
+    b.at(80 * MS);
+    assert!(b.r.tx.keyed);
+    let t0 = b.t;
+    hp_att(&mut b, 0);
+    b.at(5 * MS);
+    assert_eq!(fe(&b), 20, "keyed: deferred");
+    b.w(&[(reg::RX_PREAMP, 1)]);
+    assert_eq!(b.r.read(reg::RX_PREAMP).unwrap(), 0, "RX_PREAMP while keyed: KEYED");
+    b.ptt = false;
+    hp_att(&mut b, 0);
+    b.at(80 * MS);
+    let at = b.events().into_iter().find(|e| e.0 >= t0 && e.1 == "fe_att").expect("applied after the unkey");
+    assert!(at.2 == 0 && at.0 >= b.when("key", 0, t0).unwrap() + 30_000, "after RF gone: {at:?}");
+}
+
+#[test]
+fn without_p_rf_4_byte_1443_changes_nothing_and_group_6_is_absent() {
+    let mut b = B::new(0);
+    b.r.cfg.proposed_0101 = true; // the record's group 6 bit stays clear: no P-RF-4 here
+    b.r.record[0x53] &= !(1 << 6);
+    hp_att(&mut b, 20);
+    assert_eq!(b.r.read(reg::FRONTEND_STATE), None, "group 6 absent");
+}

@@ -64,6 +64,9 @@ pub mod reg {
     pub const ATU_MODE: u16 = 0x0402;
     /// 0099 (proposed): the antenna connector to use
     pub const ANT_SELECT: u16 = 0x0501;
+    /// 0101 (proposed): group 6, the front end
+    pub const RX_PREAMP: u16 = 0x0600;
+    pub const FRONTEND_STATE: u16 = 0x0601;
     pub const PADDING: u16 = 0xFFFF;
 }
 

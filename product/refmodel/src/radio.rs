@@ -168,6 +168,9 @@ pub const ATU_STEP_US: u64 = 20_000;
 /// 0090: the PA temperature sensor's plausible range in m degC (simulated; HIS-11 gives the sensor's range).
 pub const PA_TEMP_RANGE_MC: (i32, i32) = (-40_000, 150_000);
 
+/// 0101: the simulated P-RF-4 attenuator steps in dB (HIS-07 gives the real ones).
+pub const FE_STEPS_DB: [u8; 3] = [0, 10, 20];
+
 impl Default for Atu {
     fn default() -> Atu {
         // tune time: the manual's "initial tuning <= 10 s" plus a 1 s margin (P-ATU-1 pending)
@@ -220,6 +223,8 @@ pub struct Config {
     pub proposed_0099: bool,
     pub proposed_0100: bool,
     pub proposed_0103: bool,
+    /// 0101: High Priority byte 1443 honoured once P-RF-4 is set (steps FE_STEPS_DB), RX_PREAMP, FRONTEND_STATE
+    pub proposed_0101: bool,
     /// The TX IQ underrun unkey of B10.5 (reason 3): on by default since the bench feeds DUC I&Q wherever it keys
     /// PTT (step 3 of the coordinator's plan, 30 Nov 2026); --underrun off turns it off.
     pub underrun: bool,
@@ -264,6 +269,7 @@ impl Default for Config {
             proposed_0099: false,
             proposed_0100: false,
             proposed_0103: false,
+            proposed_0101: false,
             underrun: true,
             relays_settle: false,
             t_rf_off_ms: 0,
@@ -590,6 +596,10 @@ pub struct Radio {
     pub antenna: u8,
     pub atu_mode: u8,
     pub rx_side_host: Option<Host>,
+    /// 0101: the attenuation applied (dB), one deferred to the unkey, and the preamplifier
+    pub fe_att: u8,
+    pub fe_att_pending: Option<u8>,
+    pub preamp: u8,
     /// the High Priority packet being applied resynchronises the numbering: its 0->1 edge is ignored (B11.6a)
     pub hp_no_edge: bool,
 }
@@ -749,6 +759,9 @@ impl Radio {
             antenna: 1,
             atu_mode: 0,
             rx_side_host: None,
+            fe_att: 0,
+            fe_att_pending: None,
+            preamp: 0,
             hp_no_edge: false,
             atu: Atu::default(),
             fw: Firmware { running: 1, slots: [None, None], trial: None, rolled_back: false, sim_net_down: false,
@@ -1278,6 +1291,10 @@ impl Radio {
                         self.rx_att = Some(v); // the deferred RX attenuator (spec ef61499)
                         self.rf.note(now, "rx_att", v as u32);
                     }
+                    if let Some(v) = self.fe_att_pending.take() {
+                        self.fe_att = v; // 0101: the deferred step attenuator
+                        self.rf.note(now, "fe_att", v as u32);
+                    }
                 }
             } else if now >= u + T_RESET_WAIT_US && self.tx_calibrated() {
                 self.enter_fault(crate::safety::code::RF_NOT_KEYED, out); // A3.9a item 1a
@@ -1447,6 +1464,31 @@ impl Radio {
     /// keyed it is deferred to the end of the transmission; a change in a CW gap (the hang delay, RF off) ends the
     /// hang delay with unkey reason 6 and applies after RF gone. A value equal to the one in force or deferred is no
     /// change. rf.log "rx_att" when it applies. Alex words and the step attenuators of Table B7-2 stay ignored.
+    /// 0101: High Priority byte 1443 (requested dB) to the nearest attenuator step, the higher one on a tie. Unkeyed
+    /// it applies at once; keyed it is deferred to the return to receive; in a CW gap it ends the hang delay
+    /// (reason 6). A request that maps to the step in force or deferred is no change. rf.log "fe_att" (dB).
+    fn fe_att_request(&mut self, req: u8, out: &mut Vec<Tx>) {
+        let step = *FE_STEPS_DB.iter().min_by_key(|s| ((**s as i32 - req as i32).abs(), u8::MAX - **s)).unwrap();
+        if self.fe_att_pending.unwrap_or(self.fe_att) == step {
+            return;
+        }
+        let now = self.now;
+        if !self.tx.keyed && self.rf.unkey_at.is_none() {
+            self.fe_att = step;
+            self.fe_att_pending = None;
+            self.rf.last_cmd = now;
+            self.rf.note(now, "fe_att", step as u32);
+        } else if self.tx.keyed && self.tx.source == SRC_CWX && !self.hw.tx_levels {
+            self.fe_att_pending = Some(step);
+            self.logf("the step attenuator changed in a CW gap: the hang delay ends (A3.4d)");
+            self.unkey(unkey::RF_PATH, out);
+        } else {
+            self.fe_att_pending = Some(step);
+        }
+        let st = self.fe_att as u32 | (self.preamp as u32) << 8;
+        self.push(&[(reg::FRONTEND_STATE, st)], out);
+    }
+
     fn rx_att_write(&mut self, v: u8, out: &mut Vec<Tx>) {
         if !self.has_param("P-RF-4") {
             return;
@@ -2051,6 +2093,7 @@ impl Radio {
         let same = self.last_owner == Some(host);
         if self.rx_side_host != Some(host) && !same {
             (self.antenna, self.atu_mode) = (1, 0); // 0099, 0100: another host gets the defaults (B5.2)
+            self.preamp = 0; // 0101: P-RF-5 default for another host
         }
         self.rx_side_host = Some(host);
         let mut s = if same { self.carried.take().unwrap_or_default() } else { Settings::default() };
@@ -2251,6 +2294,9 @@ impl Radio {
         if !run {
             self.end_session(drop::RUN_CLEARED, false, out);
             return;
+        }
+        if self.cfg.proposed_0101 && self.has_param("P-RF-4") {
+            self.fe_att_request(d[1443], out); // 0101: byte 1443, the RX step attenuator
         }
         let ptt = d[4] & 0b10 != 0;
         let now = self.now;
@@ -2719,6 +2765,8 @@ impl Radio {
             reg::ANT_STATE if self.cfg.proposed_0099 && self.has_param("P-ANT-1") => self.antenna as u32,
             reg::ANT_STATE => 0, // unknown until P-ANT-1 (Annex P)
             reg::ATU_MODE if self.cfg.proposed_0100 => if self.has_param("P-ATU-1") { self.atu_mode as u32 } else { 0 },
+            reg::RX_PREAMP if self.group_present(a) => self.preamp as u32,
+            reg::FRONTEND_STATE if self.group_present(a) => self.fe_att as u32 | (self.preamp as u32) << 8,
             reg::ANT_SELECT if self.cfg.proposed_0099 => if self.has_param("P-ANT-1") { self.antenna as u32 } else { 0 },
             _ => return None,
         })
@@ -2852,6 +2900,21 @@ impl Radio {
                 }
                 _ => W::Reject(cur, wr::BAD_VALUE),
             },
+            reg::RX_PREAMP if self.group_present(a) => {
+                if v > 1 {
+                    W::Reject(cur, wr::BAD_VALUE)
+                } else if self.tx.keyed || self.rf.pending.is_some() {
+                    W::Reject(cur, wr::KEYED)
+                } else {
+                    if self.preamp as u32 != v {
+                        self.preamp = v as u8;
+                        let now = self.now;
+                        self.rf.note(now, "preamp", v);
+                    }
+                    let st = self.fe_att as u32 | v << 8;
+                    W::Answer(vec![(a, v), (reg::FRONTEND_STATE, st)])
+                }
+            }
             reg::ANT_SELECT if self.cfg.proposed_0099 => {
                 if !self.has_param("P-ANT-1") {
                     W::Reject(0, wr::READ_ONLY)
@@ -3201,6 +3264,7 @@ impl Radio {
             self.atu.current = 0;
         }
         (self.antenna, self.atu_mode, self.rx_side_host) = (1, 0, None); // 0099, 0100: the defaults at a start
+        (self.preamp, self.fe_att, self.fe_att_pending) = (0, 0, None); // 0101: P-RF-5 defaults (off, first step)
         if self.cfg.proposed_0107a {
             self.first_reading_due = true; // every start, with or without a power loss
         }

@@ -77,7 +77,8 @@ fn main() {
                 "0099" => cfg.proposed_0099 = true,
                 "0100" => cfg.proposed_0100 = true,
                 "0103" => cfg.proposed_0103 = true,
-                o => panic!("--proposed 0084|0089|0090|0091a|0099|0100|0103|0107a|0108, not {o}"),
+                "0101" => cfg.proposed_0101 = true,
+                o => panic!("--proposed 0084|0089|0090|0091a|0099|0100|0101|0103|0107a|0108, not {o}"),
             },
             "--underrun" => cfg.underrun = match v.as_str() {
                 "on" => true,
@@ -179,7 +180,7 @@ fn main() {
                               ("t_rf_off_ms", J::Num((if cfg.t_rf_off_ms == 0 { 30 } else { cfg.t_rf_off_ms }) as f64)),
                               // the proposed decisions this model follows (--proposed), for the bench of branch
                               // tb/proposed: a test of a proposed row runs only where its switch is listed
-                              ("proposed", J::Arr([("0091a", cfg.proposed_0091a), ("0107a", cfg.proposed_0107a), ("0108", cfg.proposed_0108), ("0084", cfg.proposed_0084), ("0089", cfg.proposed_0089), ("0090", cfg.proposed_0090), ("0099", cfg.proposed_0099), ("0100", cfg.proposed_0100), ("0103", cfg.proposed_0103)]
+                              ("proposed", J::Arr([("0091a", cfg.proposed_0091a), ("0107a", cfg.proposed_0107a), ("0108", cfg.proposed_0108), ("0084", cfg.proposed_0084), ("0089", cfg.proposed_0089), ("0090", cfg.proposed_0090), ("0099", cfg.proposed_0099), ("0100", cfg.proposed_0100), ("0103", cfg.proposed_0103), ("0101", cfg.proposed_0101)]
                                   .iter().filter(|x| x.1).map(|x| J::Str(x.0.into())).collect()))])),
     ]);
     if let Some(p) = &endpoint_file {
