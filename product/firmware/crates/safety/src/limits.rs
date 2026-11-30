@@ -301,6 +301,17 @@ impl Limits {
         (self.tripped as u32) << 16 | self.limiting as u32
     }
 
+    /// `TX_STATE` bit 1: a `WARN` is active (PA temperature at or above T1, below the cap).
+    pub fn warn_active(&self) -> bool {
+        self.limiting & (1 << id::PA_TEMP) != 0 && !self.temp_capped
+    }
+
+    /// `TX_STATE` bit 2: a `REDUCE` is active (a fixed cap, or the drive lowered by forward power
+    /// or supply voltage).
+    pub fn reduce_active(&self) -> bool {
+        self.swr_capped || self.temp_capped || self.fwd_reduce_at.is_some() || self.limiting & (1 << id::SUPPLY_VOLTAGE) != 0
+    }
+
     /// `LIMIT_INHIBIT` (Table B8-2); non-zero: no key (`TX_STATE` bit 5).
     pub fn inhibit(&self) -> u32 {
         self.inhibit as u32
@@ -1065,5 +1076,16 @@ mod tests {
         assert_eq!(l.trips(), 2);
         assert_eq!(l.limit_status() >> 16, 1 << id::SWR | 1 << id::PA_TEMP);
         assert_eq!(l.inhibit(), 1 << id::PA_TEMP);
+    }
+
+    #[test]
+    fn tx_state_bits_warn_and_reduce() {
+        let mut l = temp_only();
+        l.step(&temp(0, true, 60_000));
+        assert!(l.warn_active() && !l.reduce_active(), "T1: WARN");
+        l.step(&temp(1, true, 70_000));
+        assert!(!l.warn_active() && l.reduce_active(), "T2: REDUCE, not WARN");
+        let l = Limits::new(Thresholds::PENDING);
+        assert!(!l.warn_active() && !l.reduce_active());
     }
 }

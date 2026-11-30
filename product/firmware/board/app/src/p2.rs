@@ -364,6 +364,14 @@ impl P2 {
                 self.send_regs(chip, dest, &[(regmap::addr::LIMIT_STATUS, ls), (regmap::addr::TRIP_COUNT, tc)]);
             }
         }
+        // LIMIT_INHIBIT is an event register (Table B8-2): pushed on change.
+        let inh = self.key.limit_inhibit();
+        if inh != self.regs.limit_inhibit {
+            self.regs.limit_inhibit = inh;
+            if let Some(dest) = self.session.register_destination() {
+                self.send_regs(chip, dest, &[(regmap::addr::LIMIT_INHIBIT, inh)]);
+            }
+        }
         // ATU_STATE is an event register (Table B8-2): pushed on every change.
         self.regs.atu_tune = self.key.atu_tune_in_force();
         let a = self.key.atu_state(&self.tx);
@@ -769,6 +777,8 @@ impl P2 {
         // Keyed timeout, CWX cap, maximum TX time, hang delay (B10.5, B10.5a, B10.5b, Table A3-2).
         let mut rf = crate::BoardRf;
         let mut changed = self.key.tick(now, self.regs.keyed_timeout_ms, self.regs.tx_time_in_force(), &mut self.tx, &mut rf);
+        // The sensor limits of Table A3-2 (telemetry.rs; inert while their values are pending).
+        changed |= crate::telemetry::limits_step(&mut self.key, &mut self.tx, now, &mut rf);
         // The DUC takes its samples while keyed; unkeyed, old I&Q ages out (B10.7). The underrun
         // check needs the underrun time of the calibration set (P-TIM-2), none in this build.
         let keyed = self.was_keyed;

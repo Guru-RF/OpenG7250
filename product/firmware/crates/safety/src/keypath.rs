@@ -53,6 +53,19 @@ pub const ATU_TUNED: u8 = 3;
 pub const ATU_FAILED: u8 = 4;
 pub const ATU_UNKNOWN: u8 = 5;
 
+/// What one sensor sample asked for ([`KeyPath::on_sample`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SampleResult {
+    /// `TX_STATE` or `LIMIT_STATUS` changed: push them (event registers).
+    pub changed: bool,
+    /// Enter the fault state with this code (A3.5).
+    pub fault: Option<u8>,
+    /// A fixed forward-power cap (SWR, PA temperature), mW.
+    pub cap_mw: Option<u32>,
+    /// Limits asking for a lower drive (forward power, supply), a bit per limit id.
+    pub lower_drive: u16,
+}
+
 /// What an accepted `ATU_TUNE` write did (A3.9b item 1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AtuWrite {
@@ -196,6 +209,8 @@ pub struct KeyPath {
     pub trips: u32,
     /// Stale High Priority packets (B11.6a): the order filter and its counters.
     pub order: crate::hp_order::HpOrder,
+    /// The sensor limits of Table A3-2 (limits.rs); radio state, kept over a session end.
+    pub limits: crate::limits::Limits,
     /// Hang delays above 2000 ms and keyer speeds above 60 wpm clamped (Table B10-1, B10.5a
     /// item 1; `GET_STATS`).
     pub cw_hang_clamped: u64,
@@ -246,6 +261,7 @@ impl KeyPath {
             tripped: 0,
             trips: 0,
             order: crate::hp_order::HpOrder::new(),
+            limits: crate::limits::Limits::new(crate::limits::Thresholds::PENDING),
         }
     }
 
@@ -290,8 +306,9 @@ impl KeyPath {
         self.tx_hz = Some(hz);
     }
 
-    /// `TX_STATE` (Table B8-2): bit 0 keyed, bit 3 last request outside the TX ranges, bit 4 PA
-    /// disabled by the host, [11:8] source, [23:16] last unkey reason, [31:24] limit id.
+    /// `TX_STATE` (Table B8-2): bit 0 keyed, bit 1 `WARN` active, bit 2 `REDUCE` active, bit 3
+    /// last request outside the TX ranges, bit 4 PA disabled by the host, bit 5 inhibit active,
+    /// [11:8] source, [23:16] last unkey reason, [31:24] limit id.
     pub fn tx_state(&self) -> u32 {
         let src = match self.source {
             None => 0,
@@ -301,7 +318,10 @@ impl KeyPath {
             Some(Source::Atu) => 4,
         };
         (self.source.is_some() as u32)
+            | ((self.limits.warn_active() as u32) << 1)
+            | ((self.limits.reduce_active() as u32) << 2)
             | ((self.outside as u32) << 3)
+            | (((self.limits.inhibit() != 0) as u32) << 5)
             | ((self.pa_disabled as u32) << 4)
             | (src << 8)
             | ((self.last_unkey as u32) << 16)
@@ -330,6 +350,8 @@ impl KeyPath {
     fn end(&mut self) {
         self.cw.stop();
         self.element_on = false;
+        // The continuous transmission ended: the SWR cap is released (A3.4a, A3.4d).
+        self.limits.transmission_ended();
         // Settings received while keyed apply right after the unkey (B10.5b item 3; B10.6).
         if let Some(p) = self.pending.take() {
             self.duc = p;
@@ -371,10 +393,16 @@ impl KeyPath {
     /// exists yet, they need the sensors, P-SEN-1), bits 16 + n tripped since the last TX
     /// request.
     pub fn limit_status(&self) -> u32 {
-        (self.tripped as u32) << 16
+        (self.tripped as u32) << 16 | self.limits.limit_status()
     }
 
     fn try_key(&mut self, s: Source, now: u64, tx: &mut TxCore, ctx: &KeyContext, rf: &mut impl Keyer) -> bool {
+        // An inhibit of Table A3-2 refuses the key, not latched (A3.1a; TX_STATE bit 5); so does
+        // a TX path with no PEP estimate on a mean-only radio (A3.4c). Every source here is fed
+        // through the DUC by the firmware, so it has an estimate (a path without one: HIS-18).
+        if self.limits.inhibit() != 0 || !self.limits.may_key(true) {
+            return false;
+        }
         let keyed = {
             // Bit 3 reports a request refused for its frequency; a request refused earlier
             // (not calibrated, not armed) says nothing about the frequency.
@@ -436,6 +464,44 @@ impl KeyPath {
         }
     }
 
+    /// One sensor sample through the limits of Table A3-2 (limits.rs). `keyed` and
+    /// `rf_commanded` are filled in here from the key path: RF is commanded while keyed, except
+    /// in a CW element gap (the keyer's element off) and, with DUC I&Q, after the last non-zero
+    /// sample (`iq_silent`, from the caller). An `UNKEY` unkeys with reason 4 and the limit id; a
+    /// fault is returned for the caller to enter (A3.5; the arm then drops with reason 6, never
+    /// 0x40 + id). Returns whether `TX_STATE` changed, and the fault and the drive actions.
+    pub fn on_sample(&mut self, mut s: crate::limits::Sample, iq_silent: bool, tx: &mut TxCore, rf: &mut impl Keyer) -> SampleResult {
+        let before = (self.tx_state(), self.limit_status());
+        s.keyed = self.source.is_some();
+        s.rf_commanded = match self.source {
+            None => false,
+            Some(Source::Cwx) => self.element_on,
+            Some(Source::Ptt) if self.keyer_feeds() => self.element_on,
+            Some(Source::Ptt) => !iq_silent,
+            Some(Source::Key) | Some(Source::Atu) => true,
+        };
+        let trips = self.limits.trips();
+        let o = self.limits.step(&s);
+        self.trips = self.trips.saturating_add(self.limits.trips() - trips);
+        if let (Some(id), None) = (o.unkey, o.fault) {
+            if self.source.is_some() {
+                self.unkey(UnkeyReason::Limit, tx, rf);
+                self.limit_id = id;
+            }
+        }
+        SampleResult { changed: (self.tx_state(), self.limit_status()) != before, fault: o.fault, cap_mw: o.cap_mw, lower_drive: o.lower_drive }
+    }
+
+    /// `PA_OVERTEMP`'s condition is gone (A3.5 "Clearing"; never while pending).
+    pub fn pa_overtemp_gone(&self) -> bool {
+        self.limits.pa_overtemp_gone()
+    }
+
+    /// `LIMIT_INHIBIT` (Table B8-2).
+    pub fn limit_inhibit(&self) -> u32 {
+        self.limits.inhibit()
+    }
+
     /// An arm was confirmed at `now`: `t_ref` of the 10 ms edge rule when no packet of the session
     /// had the bit at 1 (B11.6a).
     pub fn arm_confirmed(&mut self, now: u64) {
@@ -484,6 +550,7 @@ impl KeyPath {
         if ptt_edge || cwx_edge {
             // A new TX request: the trips of LIMIT_STATUS count from here (Table B8-2).
             self.tripped = 0;
+            self.limits.new_request();
         }
         match self.source {
             None if ptt_edge => {
@@ -655,7 +722,10 @@ impl KeyPath {
         let limits = (self.tripped, self.trips, self.region);
         let mut order = self.order;
         order.session_start();
+        let lim = self.limits;
         *self = KeyPath::new();
+        // The sensor limits are the radio's: inhibits, caps' state and counts stay.
+        self.limits = lim;
         (self.tripped, self.trips, self.region) = limits;
         // Every session starts, and every takeover restarts, unnumbered; the counters stay.
         self.order = order;
@@ -1327,5 +1397,88 @@ mod tests {
         // follow the unkey on the board (A3.9a).
         assert_eq!(rf.log, ["key", "on", "off", "unkey"]);
         assert_ne!(tx.state(), crate::tx::ArmState::Disarmed, "arm kept");
+    }
+
+    use crate::limits::{RfNotKeyed, Sample, SwrLimits, TempLimits, Thresholds};
+
+    fn with_limits(th: Thresholds) -> (TxCore, KeyPath, Rf) {
+        let (tx, mut k, rf) = path();
+        k.limits = crate::limits::Limits::new(th);
+        (tx, k, rf)
+    }
+
+    #[test]
+    fn wired_limits_with_pending_thresholds_never_act() {
+        let (mut tx, mut k, mut rf) = path();
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        let s = Sample { fwd_mw: Some(500_000), rev_mw: Some(500_000), pa_temp_mc: Some(200_000), supply_mv: Some(30_000), current_ma: Some(99_000), ..Default::default() };
+        for t in 1..1_000 {
+            let r = k.on_sample(Sample { now_ms: t, ..s }, false, &mut tx, &mut rf);
+            assert_eq!(r, SampleResult::default());
+        }
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        assert_eq!((k.trips, k.limit_status(), k.limit_inhibit(), k.tx_state() & 0b10_0110), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn wired_swr_above_s2_unkeys_with_reason_4_and_limit_id_2_and_counts() {
+        let swr = SwrLimits { s1_x1000: 2000, s2_x1000: 3000, p_min_mw: 1_000, p_swr_mw: 20_000 };
+        let (mut tx, mut k, mut rf) = with_limits(Thresholds { swr: Some(swr), ..Thresholds::PENDING });
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        let r = k.on_sample(Sample { now_ms: 1, fwd_mw: Some(50_000), rev_mw: Some(50_000), ..Default::default() }, false, &mut tx, &mut rf);
+        assert!(r.changed && r.fault.is_none());
+        assert_eq!(k.keyed(), None);
+        assert_eq!(k.tx_state() >> 16, (crate::limits::id::SWR as u32) << 8 | UnkeyReason::Limit as u32);
+        assert_eq!((k.trips, k.limit_status() >> 16), (1, 1 << crate::limits::id::SWR));
+        assert_ne!(tx.state(), crate::tx::ArmState::Disarmed, "UNKEY keeps the arm");
+        // Between S1 and S2 on the next transmission: capped, REDUCE in TX_STATE bit 2.
+        k.on_high_priority(ptt(false), 20, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(ptt(true), 40, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.limit_status() >> 16, 0, "a new request clears the tripped bits");
+        // 7 W reflected of 50 W: SWR 2.19, between S1 and S2.
+        let r = k.on_sample(Sample { now_ms: 41, fwd_mw: Some(50_000), rev_mw: Some(7_000), ..Default::default() }, false, &mut tx, &mut rf);
+        assert_eq!((r.cap_mw, k.keyed().is_some(), k.tx_state() & 0b100), (Some(20_000), true, 0b100));
+    }
+
+    #[test]
+    fn wired_inhibit_refuses_the_key_not_latched_and_t4_is_handed_to_the_fault_path_t_a3_16_t_a3_31() {
+        let th = TempLimits { t_mc: [60_000, 70_000, 80_000, 90_000], hyst_mc: 5_000, p_temp_mw: 30_000 };
+        let (mut tx, mut k, mut rf) = with_limits(Thresholds { pa_temp: Some(th), ..Thresholds::PENDING });
+        let hot = |t, c| Sample { now_ms: t, pa_temp_mc: Some(c), ..Default::default() };
+        // At T3 while unkeyed: the inhibit stands; a PTT edge does not key and is not latched.
+        k.on_sample(hot(0, 81_000), false, &mut tx, &mut rf);
+        assert_eq!((k.limit_inhibit(), k.tx_state() & 0b10_0000), (1 << crate::limits::id::PA_TEMP, 0b10_0000));
+        k.on_high_priority(ptt(true), 100, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), None);
+        // The inhibit lifts below T3 - hysteresis: the held PTT does not key; a new edge does.
+        k.on_sample(hot(200, 74_000), false, &mut tx, &mut rf);
+        assert_eq!(k.limit_inhibit(), 0);
+        k.on_high_priority(ptt(true), 210, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), None, "held bit: not latched");
+        k.on_high_priority(ptt(false), 220, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(ptt(true), 240, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt), "a new edge keys");
+        // T4 while keyed: the fault goes to the caller (the arm drops with reason 6 there), and
+        // the key path does not unkey with the limit id (Table A3-1).
+        let r = k.on_sample(hot(300, 95_000), false, &mut tx, &mut rf);
+        assert_eq!(r.fault, Some(crate::fault::code::PA_OVERTEMP));
+        assert_ne!(k.tx_state() >> 16 & 0xFF, UnkeyReason::Limit as u32, "no 0x40 + id path");
+        assert!(!k.pa_overtemp_gone());
+    }
+
+    #[test]
+    fn wired_rf_not_keyed_runs_in_a_cw_element_gap() {
+        let th = Thresholds { rf_not_keyed: Some(RfNotKeyed { threshold_mw: 100, t_blank_ms: 5 }), ..Thresholds::PENDING };
+        let (mut tx, mut k, mut rf) = with_limits(th);
+        k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
+        k.on_high_priority(cwx(true, false), 0, &mut tx, &ctx(), &mut rf);
+        // During the mark RF is commanded: no fault however strong.
+        let r = k.on_sample(Sample { now_ms: 10, fwd_mw: Some(50_000), ..Default::default() }, false, &mut tx, &mut rf);
+        assert_eq!(r.fault, None);
+        // Run into the gap after the dot (paddle released), then RF above the threshold.
+        drive(&mut k, &mut tx, &mut rf, 1, 100, |t| cwx(t < 20, false));
+        assert!(k.keyed().is_some(), "in the hang delay");
+        let r = k.on_sample(Sample { now_ms: 101, fwd_mw: Some(200), ..Default::default() }, false, &mut tx, &mut rf);
+        assert_eq!(r.fault, Some(crate::fault::code::RF_NOT_KEYED));
     }
 }

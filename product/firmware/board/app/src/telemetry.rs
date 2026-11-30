@@ -209,3 +209,21 @@ pub fn latest() -> Option<Raw> {
     });
     Some(raw)
 }
+
+/// One step of the sensor limits of Table A3-2 through the key path (keypath.rs `on_sample`).
+/// The engineering-unit values need the sensor calibration (P-SEN-1), none in this build, so
+/// every reading is `None` and, with every threshold pending, no limit acts. A fault the limits
+/// ask for is entered in the board's latch (the arm then drops with reason 6, A3.5). Returns
+/// whether `TX_STATE` or `LIMIT_STATUS` changed.
+pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safety::tx::TxCore, now: u64, rf: &mut impl g7250_safety::keypath::Keyer) -> bool {
+    let s = g7250_safety::limits::Sample { now_ms: now, ..Default::default() };
+    // With DUC I&Q, whether the samples fed are all zero (RF not commanded, A3.9a item 6) is
+    // the DUC's to report. Not wired yet: a PTT transmission with I&Q counts as commanded
+    // throughout, so "RF while not keyed" does not run in its silences. That MUST be wired
+    // before the row gets its values (P-SEN-3); until then the row is pending and inert.
+    let r = key.on_sample(s, false, tx, rf);
+    if let Some(code) = r.fault {
+        crate::fault::raise(code);
+    }
+    r.changed
+}
