@@ -215,8 +215,8 @@ pub struct KeyPath {
     /// P-PWR-1 (drive to power) for the band; `None` while pending (0085).
     pub drive_map: Option<crate::drive::DriveMap>,
     /// The power limit of each transmit range, mW: the lower of the band's built-in maximum and
-    /// its C-3 limit (radio record::band_limits_mw; fw review M1). Until the board sets it, no
-    /// band limit (the context's limit alone; host tests).
+    /// its C-3 limit (radio record::band_limits_mw; fw review M1). 0 on every band until the board
+    /// sets it from the configuration (fail-closed; fw re-review N4).
     band_limit_mw: [u32; TX_RANGES.len()],
     /// The host's drive level (High Priority byte 345) and the cap set at the key (0085).
     host_drive: u8,
@@ -274,7 +274,7 @@ impl KeyPath {
             trips: 0,
             order: crate::hp_order::HpOrder::new(),
             drive_map: None,
-            band_limit_mw: [u32::MAX; TX_RANGES.len()],
+            band_limit_mw: [0; TX_RANGES.len()],
             host_drive: 0,
             drive_cap: 0,
             limits: crate::limits::Limits::new(crate::limits::Thresholds::PENDING),
@@ -860,6 +860,7 @@ mod tests {
     fn path() -> (TxCore, KeyPath, Rf) {
         let mut tx = armed();
         let mut k = KeyPath::new();
+        k.set_band_limits([u32::MAX; TX_RANGES.len()]); // no band limit: the board sets the real ones
         let mut rf = Rf::default();
         k.pa_enable(true, &mut tx, &mut rf);
         (tx, k, rf)
@@ -881,6 +882,7 @@ mod tests {
         // never called.
         let mut tx = TxCore::new(1, &MEASURED);
         let mut k = KeyPath::new();
+        k.set_band_limits([u32::MAX; TX_RANGES.len()]); // no band limit: the board sets the real ones
         let mut rf = Rf::default();
         for i in 0..40u64 {
             if i % 7 == 0 {
@@ -1092,6 +1094,7 @@ mod tests {
     fn pa_enable_cleared_and_mode_class_change_unkey_and_never_rekey() {
         let mut tx = armed();
         let mut k = KeyPath::new();
+        k.set_band_limits([u32::MAX; TX_RANGES.len()]); // no band limit: the board sets the real ones
         let mut rf = Rf::default();
         assert_eq!(k.tx_state() & 0x10, 0x10); // PA disabled until the host sets it
         k.pa_enable(true, &mut tx, &mut rf);
@@ -1211,6 +1214,7 @@ mod tests {
         let a = ArmContext { run: true, watchdog_ok: true, level1_active: true, mode_class_declared: true, ..Default::default() };
         assert_eq!(tx.write_tx_arm(v, &a, &mut Rf::default()), ArmOutcome::Armed);
         let mut k = KeyPath::new();
+        k.set_band_limits([u32::MAX; TX_RANGES.len()]); // no band limit: the board sets the real ones
         let mut rf = Rf::default();
         k.pa_enable(true, &mut tx, &mut rf);
         (tx, k, rf)
@@ -1248,6 +1252,7 @@ mod tests {
         // This build: 1 is NOT_CALIBRATED, ATU_STATE 5; 0 is accepted and does nothing.
         let mut tx = TxCore::new(1, &MEASURED);
         let mut k = KeyPath::new();
+        k.set_band_limits([u32::MAX; TX_RANGES.len()]); // no band limit: the board sets the real ones
         let mut rf = Rf::default();
         assert_eq!(k.atu_tune(1, 0, &mut tx, &ctx(), &mut rf), Err(WriteReject::NotCalibrated));
         assert_eq!(k.atu_tune(0, 0, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::Nothing));
