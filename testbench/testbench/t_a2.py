@@ -103,25 +103,40 @@ def notices(pkts):
     return out
 
 
-def recv_multi(hosts: dict, timeout: float, tick=None, every: float = 0.0) -> dict:
+def recv_multi(hosts: dict, timeout: float, tick=None, every: float = 0.0, ctx=None) -> dict:
     """Datagrams of several hosts at once, each stamped when it arrives (one select over all
     sockets, so reading one host never delays the stamps of another): {name: [(port, data, t)]}.
-    `tick()` is called every `every` seconds (to send while receiving)."""
+    `tick()` is called every `every` seconds (to send while receiving). With `ctx`, `timeout` is radio
+    time (hw.observe on an emulator, scaled by the emulated-to-wall ratio; checked every 0.1 s of host
+    time), and a window the bench's wall cap ends early is a part, and no pass."""
+    from .core import WALL_CAP, RadioClock
     out = {k: [] for k in hosts}
     by_sock = {h.s: k for k, h in hosts.items()}
-    end = time.monotonic() + timeout
+    w0 = time.monotonic()
+    end = w0 + (timeout if ctx is None else WALL_CAP[0] * timeout + WALL_CAP[1])
+    clock = RadioClock(ctx) if ctx is not None else None
+    r0, next_clock = (clock.now() if clock else 0.0), w0 + 0.1
     next_tick = time.monotonic()
     while (now := time.monotonic()) < end:
+        if clock and now >= next_clock:
+            if clock.now() - r0 >= timeout:
+                return out
+            next_clock = now + 0.1
         if tick and now >= next_tick:
             tick()
             next_tick = now + every
-        wait = min(end, next_tick) - now if tick else end - now
+        lim = min(end, next_clock) if clock else end
+        wait = min(lim, next_tick) - now if tick else lim - now
         r, _, _ = select.select(list(by_sock), [], [], max(0.0, wait))
         t = time.monotonic()
         for sk in r:
             data, src = sk.recvfrom(4096)
             h = hosts[by_sock[sk]]
             out[by_sock[sk]].append((h.net.radio_port(src), data, t))
+    if clock:
+        ctx.part(f"a receive window of {timeout:g} s of radio time: the bench's wall cap ended it after "
+                 f"{clock.now() - r0:.2f} s")
+        ctx.no_pass = True
     return out
 
 
@@ -332,9 +347,9 @@ def t_a2_13(ctx):
             n_tick[0] += 1
             if n_tick[0] % 7 == 0:
                 b.keepalive()
-        # 1.5 s of host time: at least 0.45 s of radio time even on an emulator at 0.3 of real
-        # time, room for three answers and three notices at one per 100 ms
-        got = recv_multi({"a": a, "dest": dest, "b": b}, 1.5, tick, 0.03)
+        # 1.5 s of radio time (scaled on an emulator): room for three answers and three notices at one per 100 ms,
+        # and the window over which "no notice at A's source port" is judged
+        got = recv_multi({"a": a, "dest": dest, "b": b}, 1.5, tick, 0.03, ctx=ctx)
         at_src, at_dest = got["a"], got["dest"]
         no_owner = [d for p, d, _ in at_src
                     if p == PORT_REG and any(r == "NOT_OWNER" for _, _, r in write_status(parse_regs(d)))]
@@ -359,8 +374,8 @@ def t_a2_13(ctx):
                       f"{len(nts)} notices over {span:.3f} s of writes, want >= {want}")
         else:
             ctx.check("register writes from A: NOT_OWNER answers at A's source port (B8.5)", len(no_owner) >= 3,
-                      f"{len(no_owner)} answers at the source port in 1.5 s (host clock)")
-            ctx.check("and notices at the register destination", len(nd) >= 3, f"{len(nd)} notices in 1.5 s (host clock)")
+                      f"{len(no_owner)} answers at the source port in 1.5 s of radio time")
+            ctx.check("and notices at the register destination", len(nd) >= 3, f"{len(nd)} notices in 1.5 s of radio time")
         if log:  # on the radio's clock: an emulator faster than real time shortens host gaps
             gaps = [(nts[i + 1] - nts[i]) / 1e6 for i in range(len(nts) - 1)]
         else:

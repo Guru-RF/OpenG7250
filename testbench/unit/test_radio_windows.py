@@ -164,3 +164,40 @@ class FormerAddress(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RecvMulti(unittest.TestCase):
+    """t_a2.recv_multi with ctx (T-A2-13): the window is radio time; capped, a part."""
+
+    def hosts(self):
+        import socket as so
+
+        class H:
+            def __init__(self):
+                self.s = so.socket(so.AF_INET, so.SOCK_DGRAM)
+                self.s.bind(("127.0.0.1", 0))
+                self.net = type("N", (), {"radio_port": staticmethod(lambda src: src[1])})()
+        return {"a": H()}
+
+    def test_half_speed_radio_doubles_the_host_window(self):
+        import time as t
+        from testbench import t_a2
+        hs = self.hosts()
+        t0 = t.monotonic()
+        ctx = Ctx({"radio": {"ip": "192.0.2.1"}})
+        with mock.patch.object(core.RadioClock, "now", lambda self: (t.monotonic() - t0) * 0.5):
+            t_a2.recv_multi(hs, 0.3, ctx=ctx)
+        el = t.monotonic() - t0
+        hs["a"].s.close()
+        self.assertTrue(0.55 <= el <= 1.2, el)
+        self.assertFalse(ctx.no_pass)
+
+    def test_capped_window_is_a_part(self):
+        from testbench import t_a2
+        hs = self.hosts()
+        ctx = Ctx({"radio": {"ip": "192.0.2.1"}})
+        with mock.patch.object(core.RadioClock, "now", lambda self: 0.0), mock.patch.object(core, "WALL_CAP", (1, 0.2)):
+            t_a2.recv_multi(hs, 0.3, ctx=ctx)
+        hs["a"].s.close()
+        self.assertTrue(ctx.no_pass)
+        self.assertTrue(any("wall cap" in p for p in ctx.parts))
