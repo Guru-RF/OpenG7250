@@ -394,3 +394,22 @@ fn an_under_voltage_reduce_is_logged() {
     let ev = b.r.rf.log.clone().unwrap();
     assert!(ev.iter().any(|(t, k, v)| *t >= t0 && *k == "reduce" && *v == 1 && *t - t0 <= 2 * MS), "{ev:?}");
 }
+
+#[test]
+fn rf_log_gives_the_c_and_c_ages_at_the_keyed_timeout_and_the_standby() {
+    // T-A3-13: the keyed timeout (B10.5, by KEYED_TIMEOUT + 10 ms) and the watchdog standby (B5.6, 1000-1100 ms),
+    // each logged with the age of the last packet it judges
+    let mut b = B::armed();
+    b.r.rf.log = Some(Vec::new());
+    b.ptt(true);
+    for _ in 0..1200 {
+        b.t += MS;
+        b.r.tick(b.t); // no High Priority packet any more
+    }
+    let ev = b.r.rf.log.clone().unwrap();
+    let age = |k: &str| ev.iter().find(|e| e.1 == k).map(|e| e.2 as u64).unwrap_or_else(|| panic!("{k}: {ev:?}"));
+    let kt = age("keyed_timeout");
+    assert!(kt > 500 * MS && kt <= 510 * MS, "{kt}");
+    let sb = age("standby");
+    assert!(sb > 1000 * MS && sb <= 1100 * MS, "{sb}");
+}

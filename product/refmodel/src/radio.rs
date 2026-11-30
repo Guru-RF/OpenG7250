@@ -2554,12 +2554,16 @@ impl Radio {
         // watchdog (B5.6): standby between 1000 and 1100 ms
         let wd_on = self.watchdog_state() & 2 != 0;
         if wd_on && now.saturating_sub(s.last_cc) > S {
+            let age = now.saturating_sub(s.last_cc) as u32;
+            self.rf.note(now, "standby", age); // rf.log: the age of the owner's last C&C packet (B5.6)
             self.logf("watchdog standby");
             self.end_session(drop::WATCHDOG, true, &mut out);
             return out;
         }
         // keyed timeout (B10.5)
-        if self.tx.keyed && now.saturating_sub(s.last_hp) > self.keyed_timeout_ms as u64 * MS {
+        let hp_age = now.saturating_sub(s.last_hp);
+        if self.tx.keyed && hp_age > self.keyed_timeout_ms as u64 * MS {
+            self.rf.note(now, "keyed_timeout", hp_age as u32); // rf.log: the age of the last High Priority packet
             self.unkey(unkey::KEYED_TIMEOUT, &mut out);
         }
         // the maximum continuous TX time (Table A3-2; A3.4d: from the key, the hang delay included): UNKEY, arm kept
