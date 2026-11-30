@@ -7,7 +7,8 @@
   A2.4 step 4.
 - Question for ON8ST: does a stop packet (run bit 0) stop the session and change nothing else, so
   a restart by the same host uses the receive state in force before the stop (yes = (a))? Point 4
-  (a stale stop releases) was added on 2026-11-30, after 0108 went on the list.
+  (a stale stop releases) was added, and point 2 and the test amended, on 2026-11-30, after
+  0108 went on the list.
 
 ## Context
 
@@ -25,7 +26,12 @@ stop packet's fields are taken, the two hosts restart on different frequencies.
    front-end fields of Table B7-2) are not applied.
 2. A restart by the same host (B5.4 "Restart", item 1) uses the receive state in force before
    the stop. A host that wants another state sends it with, or before, the restarting packet
-   (the set-up phase, B5.1a).
+   (the set-up phase, B5.1a). The restarting packet is a High Priority packet acted on, so its
+   own fields, the DDC0 frequency among them, apply as usual. So 0108 shows between the stop and
+   the restart: the stop packet's fields change nothing, and the RF path, which follows DDC0
+   while unkeyed (A3.1b), does not move. (Amended 2026-11-30, before acceptance, on a
+   test-bench question: the first test could not tell the two readings apart, since every High
+   Priority packet carries a DDC0 phase word and the restart's own word applies.)
 3. The stop packet takes part in B11.6a's numbering like any packet acted on, so a host that
    numbers its packets keeps counting through the stop.
 4. In the order filter of B11.6a, the stop packet's PTT and CWX request read as 0, whatever its
@@ -48,14 +54,16 @@ stop packet's fields are taken, the two hosts restart on different frequencies.
 
 - Firmware: the stop path skips the field handling of the High Priority packet.
 - Host: none for a host that keeps its state in the stop packet; a host that sends defaults
-  there restarts on its last running state.
+  there sees no retune at the stop, and its restarting packet sets the state it carries.
 
 ## Consequences
 
 - Spec B5.4 (one sentence in the stop and in "Restart" item 1), Table B7-2 (a note that the
   fields of a run-0 packet are not applied).
-- Test: host A runs on 14.2 MHz, stops with a packet carrying DDC0 7.1 MHz, then restarts with
-  run alone; DDC0 streams on 14.2 MHz (reference model).
+- Test (amended): host A runs with DDC0 at 14.2 MHz. It stops with a packet carrying DDC0
+  7.1 MHz: no RF-path relay moves after the stop (rf.log shows the 14 MHz receive state kept);
+  under (b) the relays would switch to the 7 MHz state. A restart packet with DDC0 at 14.2 MHz
+  then moves no relay either, and DDC0 streams on 14.2 MHz (reference model).
 
 ## Sources
 
