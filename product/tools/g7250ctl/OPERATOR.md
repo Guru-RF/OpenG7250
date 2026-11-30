@@ -31,6 +31,22 @@ details, and the spec (product/spec) is the contract.
 
 Add `--json` for machine-readable output. Errors go to stderr.
 
+## Calibration and measurements (radio session only; CALIBRATION.md has the order of work)
+
+| What | Command |
+|---|---|
+| Which TX parameters are set, which missing | `g7250ctl calibration status ADDR` |
+| Keep the set (always before a change or a return to stock) | `g7250ctl calibration save ADDR --out FILE` |
+| Set one parameter, keep the others | `g7250ctl calibration add ADDR --secret-file F --entry ID=HEX --source TEXT --backup FILE` |
+| Put a saved set back | `g7250ctl calibration restore ADDR --secret-file F --from FILE --backup FILE2` |
+| Sensor readings against your instruments | `g7250ctl measure sen HOST --out FILE.csv --ref NAME` |
+| Receive check of a P-RX-2 candidate | `g7250ctl measure rx HOST --secret-file F --params FILE --f0 HZ --backup FILE` |
+| Power sweep, dry run (keys nothing) | `g7250ctl measure pwr HOST --out FILE.csv --freq HZ --drive N` |
+
+The P2 commands take the radio's host (no port). On an emulator add `--port-offset N`.
+`measure pwr --key` transmits. Use it only under the radio session rules, into a dummy load,
+with ON8ST's go. It is refused while the radio is not TX-calibrated.
+
 ## Exit codes
 
 0 done; 1 the radio refused (the status and its meaning are printed); 2 bad command line;
@@ -61,6 +77,13 @@ you try again.
   is and report the log.
 - **"the radio kept its old address".** The new network setting did not come up (A1.6 C-4).
   Check `config get` and the log before you change the network again.
+- **Exit 5 from `calibration restore`, or "restoring the saved set failed" from `measure rx`.**
+  The set in force is not the saved one. Restore it by hand from the backup file (its last
+  line is the command) before anything else.
+- **`measure rx` ends in FAIL.** The candidate is not written to stay. Do not use `--keep`;
+  report the per-rate lines.
+- **TX_STATE shows keyed during `measure rx` or a dry run.** Something keyed that should not
+  have. Stop the session and report it.
 
 ## Not a stop
 
