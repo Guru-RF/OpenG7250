@@ -536,6 +536,22 @@ impl P2 {
         self.send_record_part(chip, dest, 0, now);
     }
 
+    /// After a tick: one more part of the unasked record, only if the record is late (its first
+    /// part `RECORD_WINDOW_MS` ago), so that every part goes within 50 ms of the first (0059;
+    /// RECORD_WINDOW_MS leaves a margin). True if a part went: the net loop reads 1027 and calls
+    /// again, so that at most one part goes between two reads of 1027 (0054).
+    pub fn record_catch_up(&mut self, chip: &mut Chip, now: u64) -> bool {
+        match self.record_next {
+            // `f` is an earlier `now` (the record's first part), so the difference is never negative.
+            Some((d, a, f)) if now - f >= RECORD_WINDOW_MS => {
+                self.record_next = None;
+                self.send_record_part(chip, d, a, f);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// A record is being sent in parts: the net loop then leaves management requests (which may
     /// write flash for a long time) in their socket until it is done (0059: 50 ms).
     pub fn record_pending(&self) -> bool {
@@ -809,18 +825,10 @@ impl P2 {
                 self.send_unasked_record(chip, dest, now);
             }
         } else if let Some((dest, at, first)) = self.record_next.take() {
-            // One part per tick; if a long step held the loop, the rest at once, so that every
-            // part goes within 50 ms of the first (0059; RECORD_WINDOW_MS leaves a margin).
+            // One part per tick. If a long step held the loop, the net loop sends the rest at
+            // once with record_catch_up, one part at a time with a read of 1027 between (0059;
+            // B2.3 "High Priority bursts", 0054).
             self.send_record_part(chip, dest, at, first);
-            if let Some((d, a, f)) = self.record_next {
-                if now.saturating_sub(f) >= RECORD_WINDOW_MS {
-                    self.record_next = None;
-                    self.send_record_part(chip, d, a, f);
-                    if let Some((d, a, f)) = self.record_next.take() {
-                        self.send_record_part(chip, d, a, f);
-                    }
-                }
-            }
         }
         // The second and third copy of the takeover notice, about 10 ms apart (A2.4 step 1).
         if let Some(n) = self.notice.as_mut() {

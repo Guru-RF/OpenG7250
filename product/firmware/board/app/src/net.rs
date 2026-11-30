@@ -822,6 +822,10 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         p2.tick(&mut chip, Instant::now().as_millis());
         step(&mut steps, 0, t);
         read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+        // A late unasked record: the rest one part at a time, 1027 read between (0059; 0054).
+        while p2.record_catch_up(&mut chip, Instant::now().as_millis()) {
+            read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+        }
         // DHCP after the power-on exchange (A1.11), also on every pass: no traffic on the other
         // sockets can hold a borrow of socket 7 past its 2 s (0041).
         if let Some(c) = dhcpc.as_mut() {
@@ -1020,6 +1024,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 p2.tick(&mut chip, Instant::now().as_millis());
                 step(&mut steps, 0, t);
                 handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+                while p2.record_catch_up(&mut chip, Instant::now().as_millis()) {
+                    handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+                }
                 if handled {
                     busy_pass_max_us = busy_pass_max_us.max(pass_start.elapsed().as_micros());
                     continue;
