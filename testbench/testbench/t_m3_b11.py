@@ -211,6 +211,24 @@ def t_b11_02(ctx: Ctx):
 CLOSED = (1028, 1030, 1036, 1100, 7249, 7252)  # not in Table B2-1
 
 
+def connected_wait(ctx, s: socket.socket, radio_s: float) -> str:
+    """What a connected UDP socket gets within radio_s of radio time (group N: radio time, not host time):
+    "a datagram", "ICMP port unreachable" (a refused connection) or "nothing"."""
+    from .core import RadioClock
+    clock = RadioClock(ctx)
+    t0 = clock.now()
+    while clock.now() - t0 < radio_s:
+        try:
+            s.settimeout(0.05)
+            s.recv(2048)
+            return "a datagram"
+        except ConnectionRefusedError:
+            return "ICMP port unreachable"
+        except (socket.timeout, OSError):
+            continue
+    return "nothing"
+
+
 @test("T-B11-08")
 def t_b11_08(ctx: Ctx):
     """Datagrams to port 1028 and other closed ports get no reply from the firmware; whether the CH394Q sends ICMP is
@@ -229,13 +247,7 @@ def t_b11_08(ctx: Ctx):
             try:
                 s.connect(dest)
                 s.send(b"\0" * 64)
-                s.settimeout(0.3)
-                s.recv(2048)
-                icmp[p] = "a datagram"
-            except ConnectionRefusedError:
-                icmp[p] = "ICMP port unreachable"
-            except (socket.timeout, OSError):
-                icmp[p] = "nothing"
+                icmp[p] = connected_wait(ctx, s, 0.3)
             finally:
                 s.close()
         none_for(ctx, h, f"no datagram from closed ports {ports} (0.5 s of radio time)", 0.5)

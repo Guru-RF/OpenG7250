@@ -809,14 +809,15 @@ def t_b6_27(ctx):
             ctx.check("STREAM_STATUS DDC0 running", ss is not None and ss & 0x80, hex(ss or 0))
         with host(ctx) as b:  # a takeover by a High Priority packet alone keeps A's RX settings (A2.4 step 4)
             b.keepalive()
-            got_b = b.recv_alive(0.3)
-            ss_b = _stream_status(b)
-            n_b = sum(p == PORT_DDC0 for p, _, _ in got_b)
             if not offered:
+                # the negative held for 0.3 s of radio time, not host time (group N, as d8c45cc)
+                none_for(ctx, b, "and no DDC0 packets to the new owner (0.3 s of radio time)", 0.3, PORT_DDC0)
+                ss_b = _stream_status(b)
                 ctx.eq("takeover by a High Priority packet alone: DDC0 reason 2, not running", None if ss_b is None
                        else ss_b & 0xFF, 2)
-                ctx.eq("and no DDC0 packets to the new owner", n_b, 0)
             else:
+                got_b = b.recv_alive(0.3)
+                n_b = sum(p == PORT_DDC0 for p, _, _ in got_b)
                 ctx.at_least("takeover by a High Priority packet alone: DDC0 runs to the new owner", n_b,
                              what="DDC0 packets in 0.3 s")
             idle(b)
