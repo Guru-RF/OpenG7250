@@ -59,6 +59,10 @@ pub struct P2 {
     pub key: KeyPath,
     /// The DDC0 stream (B6): frame state, port 1035 counter, the packet being filled.
     ddc0: g7250_radio::ddc::Ddc0,
+    /// A DDC0 packet or samples were lost since the last status packet (B11.7: byte 30 bit 0).
+    rx_overrun: bool,
+    /// `rx::RING.dropped()` when last looked at.
+    ring_dropped_seen: u32,
     seq_status: u32,
     /// Port 7250 sequence numbers per destination (B2.7; 0051): the session's counter for the
     /// owner's register destination, and one for every answer to a non-owner (NOT_OWNER and
@@ -171,6 +175,8 @@ impl P2 {
             tx,
             key: KeyPath::new(),
             ddc0: g7250_radio::ddc::Ddc0::new(),
+            rx_overrun: false,
+            ring_dropped_seen: 0,
             seq_status: 0,
             seq7250: regmap::Port7250Seq::default(),
             last_unasked: None,
@@ -785,21 +791,26 @@ impl P2 {
                 if duc(|f| f.underflow_since().is_some()) {
                     b[30] |= 0x04;
                 }
+                // Byte 30 bit [0]: DDC0 data lost since the last status packet (B11.7).
+                if core::mem::take(&mut self.rx_overrun) {
+                    b[30] |= 0x01;
+                }
                 self.seq_status = self.seq_status.wrapping_add(1);
                 let _ = chip.udp_send(S1025, owner.0, owner.1, &b);
             }
         }
-        self.ddc0_pass();
+        self.ddc0_pass(chip);
     }
 
     /// DDC0 on this pass (B6), only with the FPGA bus permit and P-RX-2 (B6.1; 0060); neither
     /// exists in this build, so nothing here runs. The 0x01 frame for the set-up in force (the
     /// DDC-specific rate, the High Priority phase word) is written when the engine asks for it,
     /// which is only with the RF section in the safe state of A3.6: not armed, not keyed (B6.1;
-    /// [HIS] HIS 80, HIS 85). Reading the 0x04 samples on DRDY is not here: DRDY comes at about
-    /// 48 kHz at every rate (HIS 80: 8/4/2/1 samples per DRDY), too fast for this pass, and the
-    /// read takes six strobes per sample at a strobe timing still to be cleared through the HIS.
-    fn ddc0_pass(&mut self) {
+    /// [HIS] HIS 80, HIS 85). The DRDY reader (rx.rs) is off while the frame changes, and the
+    /// samples of the old frame are dropped. While streaming, the samples the reader put in the
+    /// ring go out in packets to the owner from port 1035 (B6.1); a packet the CH394 does not
+    /// take, or samples the full ring dropped, set High Priority status byte 30 bit [0] (B11.7).
+    fn ddc0_pass(&mut self, chip: &mut Chip) {
         use g7250_radio::ddc::{Setup, Step};
         let Some(permit) = g7250_safety::fpga_gate::permit() else { return };
         let Some(cal) = self.rx_cal else { return };
@@ -809,12 +820,42 @@ impl P2 {
             _ => None,
         };
         let rf_safe = self.tx.state() != g7250_safety::tx::ArmState::Armed && self.tx.keyed().is_none() && self.key.keyed().is_none();
-        if let Step::WriteFrame(w) = self.ddc0.step(want, rf_safe) {
-            if let Some(f) = g7250_safety::rx_frame::config_frame(&permit, &cal, w.ksps, w.word) {
+        match self.ddc0.step(want, rf_safe) {
+            Step::WriteFrame(w) => {
+                let Some(f) = g7250_safety::rx_frame::config_frame(&permit, &cal, w.ksps, w.word) else { return };
                 let bus = crate::fpga::Bus::open(&permit);
+                crate::rx::stop(&bus);
+                // SAFETY: the tick is the ring's only consumer.
+                unsafe { crate::rx::RING.clear() };
                 if bus.command(g7250_safety::fpga_gate::Command::Config).is_ok() {
                     bus.write(&f);
                     self.ddc0.frame_written(w);
+                    if let Some(i) = cal.rate_index(w.ksps) {
+                        crate::rx::start(&bus, g7250_radio::ddc::samples_per_drdy(i));
+                    }
+                }
+            }
+            Step::Idle => {
+                if crate::rx::on() {
+                    crate::rx::stop(&crate::fpga::Bus::attach(&permit));
+                }
+                // SAFETY: as above.
+                unsafe { crate::rx::RING.clear() };
+            }
+            Step::Stream => {
+                let Some(owner) = self.session.owner() else { return };
+                let mut lost = false;
+                let d = &mut self.ddc0;
+                // SAFETY: as above.
+                unsafe {
+                    crate::rx::RING.take(usize::MAX, |s| {
+                        d.samples(&cal, s, |p| lost |= chip.udp_send(S1035, owner.0, owner.1, p).is_err());
+                    })
+                };
+                let dropped = crate::rx::RING.dropped();
+                if lost || dropped != self.ring_dropped_seen {
+                    self.ring_dropped_seen = dropped;
+                    self.rx_overrun = true;
                 }
             }
         }

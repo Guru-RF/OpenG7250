@@ -15,6 +15,7 @@ mod p2;
 mod mgmt_init;
 mod nv;
 mod once;
+mod rx;
 mod update;
 
 use embassy_executor::Spawner;

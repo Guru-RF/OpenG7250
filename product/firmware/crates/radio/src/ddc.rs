@@ -165,6 +165,113 @@ impl Ddc0 {
     }
 }
 
+/// Bytes of one sample as read on the bus: two 24-bit values (HIS 80).
+pub const SAMPLE_BYTES: usize = 6;
+
+/// The raw 0x04 bytes between the DRDY interrupt (one producer) and the tick (one consumer):
+/// whole samples only, a DRDY's samples in or dropped together. `N` is a multiple of six, so
+/// a sample never wraps.
+pub struct Ring<const N: usize> {
+    buf: core::cell::UnsafeCell<[u8; N]>,
+    /// Bytes pushed and bytes taken since the start, wrapping; `head - tail` bytes wait.
+    head: core::sync::atomic::AtomicUsize,
+    tail: core::sync::atomic::AtomicUsize,
+    /// DRDYs whose samples found the ring full and were dropped.
+    dropped: core::sync::atomic::AtomicU32,
+}
+
+// SAFETY: one producer and one consumer, each through its `unsafe` methods (see there); the
+// counters are atomics, and each side touches only the bytes the counters give it.
+unsafe impl<const N: usize> Sync for Ring<N> {}
+
+impl<const N: usize> Default for Ring<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> Ring<N> {
+    const WHOLE: () = assert!(N > 0 && N % SAMPLE_BYTES == 0);
+
+    pub const fn new() -> Self {
+        #[allow(clippy::let_unit_value)]
+        let _ = Self::WHOLE;
+        use core::sync::atomic::{AtomicU32, AtomicUsize};
+        Ring { buf: core::cell::UnsafeCell::new([0; N]), head: AtomicUsize::new(0), tail: AtomicUsize::new(0), dropped: AtomicU32::new(0) }
+    }
+
+    /// Bytes waiting.
+    pub fn len(&self) -> usize {
+        use core::sync::atomic::Ordering::Acquire;
+        self.head.load(Acquire).wrapping_sub(self.tail.load(Acquire))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// DRDYs dropped because the ring was full.
+    pub fn dropped(&self) -> u32 {
+        self.dropped.load(core::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Put one DRDY's samples in, whole or not at all (counted in `dropped`). Bytes that are not
+    /// whole samples are refused the same way.
+    ///
+    /// # Safety
+    /// Only one context calls `push` (the DRDY interrupt), never at the same time as another
+    /// `push`.
+    pub unsafe fn push(&self, data: &[u8]) -> bool {
+        use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+        let head = self.head.load(Relaxed);
+        let used = head.wrapping_sub(self.tail.load(Acquire));
+        if data.len() % SAMPLE_BYTES != 0 || data.len() > N - used {
+            self.dropped.fetch_add(1, Relaxed);
+            return false;
+        }
+        let at = head % N;
+        let first = data.len().min(N - at);
+        // SAFETY: [head, head + len) is free: the consumer reads only [tail, head).
+        let buf = unsafe { &mut *self.buf.get() };
+        buf[at..at + first].copy_from_slice(&data[..first]);
+        buf[..data.len() - first].copy_from_slice(&data[first..]);
+        self.head.store(head.wrapping_add(data.len()), Release);
+        true
+    }
+
+    /// Take what waits, up to `max` bytes (rounded down to whole samples), in at most two pieces
+    /// in order, each whole samples.
+    ///
+    /// # Safety
+    /// Only one context calls `take` and `clear` (the tick), never at the same time.
+    pub unsafe fn take(&self, max: usize, mut f: impl FnMut(&[u8])) {
+        use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+        let tail = self.tail.load(Relaxed);
+        let n = self.head.load(Acquire).wrapping_sub(tail).min(max - max % SAMPLE_BYTES);
+        if n == 0 {
+            return;
+        }
+        let at = tail % N;
+        let first = n.min(N - at);
+        // SAFETY: [tail, tail + n) was written before the producer's Release store of head.
+        let buf = unsafe { &*self.buf.get() };
+        f(&buf[at..at + first]);
+        if n > first {
+            f(&buf[..n - first]);
+        }
+        self.tail.store(tail.wrapping_add(n), Release);
+    }
+
+    /// Drop what waits (a new frame: samples of the old rate or frequency never go out).
+    ///
+    /// # Safety
+    /// As for `take`.
+    pub unsafe fn clear(&self) {
+        use core::sync::atomic::Ordering::{Acquire, Release};
+        self.tail.store(self.head.load(Acquire), Release);
+    }
+}
+
 /// A big-endian 24-bit two's-complement value.
 fn s24(b: &[u8]) -> i32 {
     (i32::from_be_bytes([b[0], b[1], b[2], 0])) >> 8
@@ -300,5 +407,100 @@ mod tests {
         assert_eq!(&out[0][16..19], &[0, 0, 7]);
         // A trailing part of a sample is ignored.
         assert!(run(&mut d, &c, &[1, 2, 3, 4, 5]).is_empty());
+    }
+
+    fn taken<const N: usize>(r: &Ring<N>, max: usize) -> (std::vec::Vec<u8>, usize) {
+        let mut v = std::vec::Vec::new();
+        let mut pieces = 0;
+        unsafe { r.take(max, |s| {
+            assert_eq!(s.len() % SAMPLE_BYTES, 0, "pieces are whole samples");
+            v.extend_from_slice(s);
+            pieces += 1;
+        }) };
+        (v, pieces)
+    }
+
+    #[test]
+    fn the_ring_keeps_whole_drdys_in_order_and_counts_what_it_drops() {
+        // Room for 8 samples: one DRDY at 384 kS/s.
+        let r = Ring::<48>::new();
+        let block = |k: u8, n: usize| std::vec![k; n * SAMPLE_BYTES];
+        assert!(unsafe { r.push(&block(1, 4)) });
+        assert!(unsafe { r.push(&block(2, 2)) });
+        assert_eq!(r.len(), 36);
+        assert!(!unsafe { r.push(&block(3, 4)) }, "a DRDY that does not fit is dropped whole");
+        assert_eq!((r.len(), r.dropped()), (36, 1));
+        assert!(!unsafe { r.push(&[0; 5]) }, "not whole samples");
+        assert_eq!(r.dropped(), 2);
+        // Taken up to a limit, rounded down to whole samples.
+        let (v, _) = taken(&r, 29);
+        assert_eq!(v, block(1, 4));
+        // Wrap: 2 samples wait at 24..36; 4 more go to 36..48 and 0..12.
+        assert!(unsafe { r.push(&block(4, 4)) });
+        let (v, pieces) = taken(&r, usize::MAX);
+        assert_eq!(pieces, 2, "across the end in two pieces");
+        let mut want = block(2, 2);
+        want.extend_from_slice(&block(4, 4));
+        assert_eq!(v, want);
+        assert!(r.is_empty());
+        // Clear drops what waits.
+        assert!(unsafe { r.push(&block(5, 3)) });
+        unsafe { r.clear() };
+        assert!(r.is_empty());
+        assert_eq!(taken(&r, usize::MAX).1, 0);
+        // A full ring takes a DRDY again once read.
+        assert!(unsafe { r.push(&block(6, 8)) });
+        assert!(!unsafe { r.push(&block(7, 1)) });
+        taken(&r, usize::MAX);
+        assert!(unsafe { r.push(&block(7, 8)) });
+        assert_eq!(r.dropped(), 3);
+    }
+
+    #[test]
+    fn the_ring_feeds_the_packer_across_drdys_and_threads() {
+        // One producer thread, one consumer: every sample arrives once and in order, and the
+        // packets carry consecutive numbers.
+        static R: Ring<{ 64 * SAMPLE_BYTES }> = Ring::new();
+        const DRDYS: i32 = 2000;
+        let producer = std::thread::spawn(|| {
+            let mut k = 0i32;
+            let mut sent = 0;
+            while sent < DRDYS {
+                let mut b = std::vec::Vec::new();
+                for j in 0..4 {
+                    b.extend_from_slice(&(k + j).to_be_bytes()[1..]);
+                    b.extend_from_slice(&(-(k + j) - 1).to_be_bytes()[1..]);
+                }
+                if unsafe { R.push(&b) } {
+                    k += 4;
+                    sent += 1;
+                } else {
+                    std::thread::yield_now();
+                }
+            }
+        });
+        let mut d = Ddc0::new();
+        d.frame_written(A);
+        let c = cal(0);
+        let mut packets = std::vec::Vec::new();
+        let mut got = 0usize;
+        while got < (DRDYS as usize) * 4 * SAMPLE_BYTES {
+            unsafe { R.take(usize::MAX, |s| {
+                got += s.len();
+                d.samples(&c, s, |p| packets.push(p.to_vec()));
+            }) };
+        }
+        producer.join().unwrap();
+        assert_eq!(packets.len(), (DRDYS as usize * 4) / SAMPLES);
+        for (n, p) in packets.iter().enumerate() {
+            assert_eq!(u32::from_be_bytes([p[0], p[1], p[2], p[3]]), n as u32);
+            for s in 0..SAMPLES {
+                let k = (n * SAMPLES + s) as i32;
+                let at = 16 + 6 * s;
+                assert_eq!(s24(&p[at..at + 3]), k);
+                assert_eq!(s24(&p[at + 3..at + 6]), -k - 1);
+            }
+        }
+        // Drops counted by the producer's full-ring retries are not data losses here.
     }
 }
