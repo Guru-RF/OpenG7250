@@ -136,7 +136,9 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0102 | A new Annex P sensor entry: conversion of the PA temperature and current sensors, in the freeze rule | proposed (2026-11-30) |
 | 0103 | ATU tuned states kept in RAM only in r1.0, one per `tx_band` entry and antenna | proposed (2026-11-30) |
 
-All numbers 0001–0103 are now in use; 0084–0103 are proposed, not accepted.
+| 0104 | Store faults the bench can aim at: a store map shipped with each build, and a log line for each compaction with its cause | proposed (2026-11-30) |
+
+All numbers 0001–0104 are now in use; 0084–0104 are proposed, not accepted.
 
 ## Open questions for ON8ST
 

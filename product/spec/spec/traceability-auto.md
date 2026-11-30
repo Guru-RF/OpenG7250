@@ -105,4 +105,5 @@
 | 0101 | 0101 — RX attenuator and preamplifier on level 1 | 2 | 0 |  | proposed, not applied |
 | 0102 | 0102 — Temperature and current sensor conversion, a new Annex P entry | 2 | 0 |  | proposed, not applied |
 | 0103 | 0103 — ATU tuned states: kept in RAM, per band and antenna | 2 | 0 |  | proposed, not applied |
+| 0104 | 0104 — Store faults the bench can aim at: a store map and a compaction log line | 1 | 0 |  | proposed, not applied |
 
