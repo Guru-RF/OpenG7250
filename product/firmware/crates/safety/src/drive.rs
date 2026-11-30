@@ -12,14 +12,30 @@
 use crate::limits::{AM_CARRIER_MW, ModeClass};
 
 /// P-PWR-1 for one band: the forward power of a constant-envelope carrier at each drive, as
-/// points (drive, mW) rising in both, through which the power is linear between points.
+/// points (drive, mW), through which the power is linear between points. Made only by
+/// [`DriveMap::new`], which refuses a map whose cap could land high (fw review M2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DriveMap {
-    pub points: [(u8, u32); 8],
-    pub n: usize,
+    points: [(u8, u32); 8],
+    n: usize,
 }
 
+/// A drive map that [`DriveMap::new`] refuses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BadMap;
+
 impl DriveMap {
+    /// A map of 2 to 8 points, drive strictly rising and power not falling. Fewer points would
+    /// give every drive 0 mW and so a cap of full drive; a falling power would underflow.
+    pub fn new(points: &[(u8, u32)]) -> Result<Self, BadMap> {
+        if !(2..=8).contains(&points.len()) || points.windows(2).any(|w| w[1].0 <= w[0].0 || w[1].1 < w[0].1) {
+            return Err(BadMap);
+        }
+        let mut p = [(0u8, 0u32); 8];
+        p[..points.len()].copy_from_slice(points);
+        Ok(DriveMap { points: p, n: points.len() })
+    }
+
     /// The forward power at drive `d`, mW (linear between the points; flat beyond the ends).
     pub fn power_mw(&self, d: u8) -> u32 {
         let p = &self.points[..self.n.min(8)];
@@ -64,9 +80,7 @@ mod tests {
 
     /// A test map (not a measured one): 0 W at drive 0, 25 W at 128, 100 W at 255.
     fn map() -> DriveMap {
-        let mut points = [(0u8, 0u32); 8];
-        points[..3].copy_from_slice(&[(0, 0), (128, 25_000), (255, 100_000)]);
-        DriveMap { points, n: 3 }
+        DriveMap::new(&[(0, 0), (128, 25_000), (255, 100_000)]).unwrap()
     }
 
     #[test]
@@ -93,5 +107,20 @@ mod tests {
         assert_eq!(drive_cap(Some(&m), 100_000, ModeClass::Ssb), 255);
         // P-PWR-1 pending: 0, the safe side (no key happens before the map exists anyway).
         assert_eq!(drive_cap(None, 100_000, ModeClass::Ssb), 0);
+    }
+
+    #[test]
+    fn a_map_whose_cap_could_land_high_is_refused() {
+        // fw review M2: no points or one (every drive 0 mW: a cap of full drive), more than 8,
+        // drive not strictly rising, power falling (an underflow).
+        assert_eq!(DriveMap::new(&[]), Err(BadMap));
+        assert_eq!(DriveMap::new(&[(0, 0)]), Err(BadMap));
+        assert_eq!(DriveMap::new(&[(0, 0); 9]), Err(BadMap));
+        assert_eq!(DriveMap::new(&[(0, 0), (0, 10)]), Err(BadMap));
+        assert_eq!(DriveMap::new(&[(10, 0), (5, 10)]), Err(BadMap));
+        assert_eq!(DriveMap::new(&[(0, 5_000), (255, 1_000)]), Err(BadMap));
+        // Equal powers are allowed (a saturating PA): flat, no underflow.
+        let m = DriveMap::new(&[(0, 0), (200, 90_000), (255, 90_000)]).unwrap();
+        assert_eq!((m.power_mw(230), drive_cap(Some(&m), 50_000, ModeClass::CwFm) < 200), (90_000, true));
     }
 }

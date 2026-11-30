@@ -214,6 +214,10 @@ pub struct KeyPath {
     pub order: crate::hp_order::HpOrder,
     /// P-PWR-1 (drive to power) for the band; `None` while pending (0085).
     pub drive_map: Option<crate::drive::DriveMap>,
+    /// The power limit of each transmit range, mW: the lower of the band's built-in maximum and
+    /// its C-3 limit (radio record::band_limits_mw; fw review M1). Until the board sets it, no
+    /// band limit (the context's limit alone; host tests).
+    band_limit_mw: [u32; TX_RANGES.len()],
     /// The host's drive level (High Priority byte 345) and the cap set at the key (0085).
     host_drive: u8,
     drive_cap: u8,
@@ -270,6 +274,7 @@ impl KeyPath {
             trips: 0,
             order: crate::hp_order::HpOrder::new(),
             drive_map: None,
+            band_limit_mw: [u32::MAX; TX_RANGES.len()],
             host_drive: 0,
             drive_cap: 0,
             limits: crate::limits::Limits::new(crate::limits::Thresholds::PENDING),
@@ -299,6 +304,12 @@ impl KeyPath {
     /// The RF-path state of a TX frequency in the configured region.
     pub fn state_of(&self, hz: u64) -> Option<usize> {
         tx_state_in(self.region, hz)
+    }
+
+    /// The power limit of each transmit range (record::band_limits_mw: built-in band maximum
+    /// and C-3); set with the region, kept over a session end (it is the configuration's).
+    pub fn set_band_limits(&mut self, mw: [u32; TX_RANGES.len()]) {
+        self.band_limit_mw = mw;
     }
 
     /// The configured region (A1.6 C-6). Management refuses a change while a session runs, and
@@ -438,7 +449,13 @@ impl KeyPath {
                 }
             };
             // 0085 (a): the drive cap from P-PWR-1 is set at the key, before RF.
-            self.drive_cap = crate::drive::drive_cap(self.drive_map.as_ref(), ctx.limit_mw, ctx.class.unwrap_or(crate::limits::ModeClass::Am));
+            // L for the band: the session or built-in limit, and the band's own (built-in band
+            // maximum and C-3, fw review M1); a band the key path has no limit for gives 0.
+            let band = self.tx_hz.and_then(|h| self.state_of(h)).map_or(0, |b| self.band_limit_mw[b]);
+            // No class declared: a tune cycle is a constant carrier, capped at L; anything else
+            // takes the AM bound, the strictest (fw review L4).
+            let class = ctx.class.unwrap_or(if s == Source::Atu { crate::limits::ModeClass::CwFm } else { crate::limits::ModeClass::Am });
+            self.drive_cap = crate::drive::drive_cap(self.drive_map.as_ref(), ctx.limit_mw.min(band), class);
             rf.key(&permit)
         };
         self.outside = false;
@@ -1626,31 +1643,70 @@ mod tests {
     fn the_drive_is_capped_at_the_key_before_rf_0085() {
         // 0085 (a): with a test map (25 W at 128, 100 W at 255) and L = 5 W, a key at host drive
         // 255 commands at most the drive of 5 W from the key on; L of 100 W leaves 255.
-        let mut points = [(0u8, 0u32); 8];
-        points[..3].copy_from_slice(&[(0, 0), (128, 25_000), (255, 100_000)]);
-        let m = crate::drive::DriveMap { points, n: 3 };
+        let m = crate::drive::DriveMap::new(&[(0, 0), (128, 25_000), (255, 100_000)]).unwrap();
         let (mut tx, mut k, mut rf) = path();
         k.drive_map = Some(m);
         let mut c = ctx();
         c.limit_mw = 5_000;
         c.class = Some(crate::limits::ModeClass::CwFm);
-        k.on_high_priority(Requests { ptt: true, drive: Some(255), ..Default::default() }, 0, &mut tx, &c, &mut rf);
+        k.on_high_priority(Requests { duc0: Some(word(7_100_000)), ptt: true, drive: Some(255), ..Default::default() }, 0, &mut tx, &c, &mut rf);
         assert_eq!(k.keyed(), Some(Source::Ptt));
         let d = k.drive_in_force();
         assert!(m.power_mw(d) <= 5_000 && d < 255, "capped at {d}");
         // The host lowers its drive below the cap: the lower one acts.
-        k.on_high_priority(Requests { ptt: true, drive: Some(10), ..Default::default() }, 10, &mut tx, &c, &mut rf);
+        k.on_high_priority(Requests { duc0: Some(word(7_100_000)), ptt: true, drive: Some(10), ..Default::default() }, 10, &mut tx, &c, &mut rf);
         assert_eq!(k.drive_in_force(), 10);
         // Unkeyed: nothing commanded.
-        k.on_high_priority(Requests { ptt: false, drive: Some(255), ..Default::default() }, 20, &mut tx, &c, &mut rf);
+        k.on_high_priority(Requests { duc0: Some(word(7_100_000)), ptt: false, drive: Some(255), ..Default::default() }, 20, &mut tx, &c, &mut rf);
         assert_eq!(k.drive_in_force(), 0);
         // L = 100 W at the next key: full drive.
         c.limit_mw = 100_000;
-        k.on_high_priority(Requests { ptt: true, drive: Some(255), ..Default::default() }, 40, &mut tx, &c, &mut rf);
+        k.on_high_priority(Requests { duc0: Some(word(7_100_000)), ptt: true, drive: Some(255), ..Default::default() }, 40, &mut tx, &c, &mut rf);
         assert_eq!(k.drive_in_force(), 255);
         // P-PWR-1 pending: the cap is 0 (no key can happen then anyway: NOT_CALIBRATED).
         let (mut tx, mut k, mut rf) = path();
-        k.on_high_priority(Requests { ptt: true, drive: Some(255), ..Default::default() }, 0, &mut tx, &c, &mut rf);
+        k.on_high_priority(Requests { duc0: Some(word(7_100_000)), ptt: true, drive: Some(255), ..Default::default() }, 0, &mut tx, &c, &mut rf);
         assert_eq!(k.drive_in_force(), 0);
+    }
+
+    #[test]
+    fn the_cap_takes_the_bands_own_c3_limit_0085_m1() {
+        // fw review M1: C-3 5 W on 14 MHz, session or built-in 100 W: the cap's power is at most
+        // 5 W on 14 MHz and 100 W (full drive) on 7 MHz.
+        let m = crate::drive::DriveMap::new(&[(0, 0), (128, 25_000), (255, 100_000)]).unwrap();
+        let at = |hz: u64, on: bool| Requests { ptt: on, drive: Some(255), duc0: Some(word(hz)), ..Default::default() };
+        let (mut tx, mut k, mut rf) = path();
+        k.drive_map = Some(m);
+        let mut limits = [100_000u32; TX_RANGES.len()];
+        limits[tx_state_of(14_100_000).unwrap()] = 5_000;
+        k.set_band_limits(limits);
+        let mut c = ctx();
+        c.limit_mw = 100_000;
+        c.class = Some(crate::limits::ModeClass::CwFm);
+        k.on_high_priority(at(14_100_000, true), 0, &mut tx, &c, &mut rf);
+        let d = k.drive_in_force();
+        assert!(m.power_mw(d) <= 5_000 && d < 255, "14 MHz capped at {d}");
+        k.on_high_priority(at(14_100_000, false), 10, &mut tx, &c, &mut rf);
+        k.on_high_priority(at(7_100_000, true), 30, &mut tx, &c, &mut rf);
+        assert_eq!(k.drive_in_force(), 255, "7 MHz: 100 W");
+    }
+
+    #[test]
+    fn a_tune_cycle_with_no_class_is_capped_at_l_0085_l4() {
+        // fw review L4: no class declared: a tune cycle (a constant carrier) is capped at L, not
+        // at the AM carrier bound; any other source at the AM bound.
+        use crate::drive::drive_cap;
+        use crate::limits::ModeClass;
+        let m = crate::drive::DriveMap::new(&[(0, 0), (128, 25_000), (255, 100_000)]).unwrap();
+        assert_eq!(drive_cap(Some(&m), 100_000, ModeClass::CwFm), 255);
+        assert_eq!(drive_cap(Some(&m), 100_000, ModeClass::Am), 128);
+        let (mut tx, mut k, mut rf) = atu_path();
+        k.drive_map = Some(m);
+        let mut c = ctx();
+        c.limit_mw = 100_000;
+        c.class = None;
+        k.on_high_priority(Requests { duc0: Some(word(7_100_000)), drive: Some(255), ..Default::default() }, 0, &mut tx, &c, &mut rf);
+        k.atu_tune(1, 10, &mut tx, &c, &mut rf).unwrap();
+        assert_eq!(k.drive_in_force(), 255, "the tune cycle at L");
     }
 }

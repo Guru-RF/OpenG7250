@@ -61,6 +61,21 @@ const fn ascii4(s: &[u8; 4]) -> u32 {
     u32::from_be_bytes(*s)
 }
 
+/// The forward-power limit of each `tx_band` entry, mW, for the drive cap at the key (proposed
+/// 0085; fw review M1): the lower of the band's built-in maximum and its C-3 limit (Table M-3
+/// tag 8, 0.1 W) in `config`, the Table M-3 items as GET_CONFIG gives them (C-3 lost: 0 W). A
+/// configuration that does not decode gives 0 on every band, the safe side.
+pub fn band_limits_mw(config: &[u8]) -> [u32; TX_BANDS.len()] {
+    let c3 = g7250_proto::mgmt::payload::Config::decode(config).ok();
+    core::array::from_fn(|i| match &c3 {
+        Some(c) => {
+            let builtin = TX_BANDS[i].2 as u32 * 100;
+            c.band_limit[i].map_or(builtin, |v| builtin.min(v as u32 * 100))
+        }
+        None => 0,
+    })
+}
+
 pub fn build(p: &Params) -> [u32; LEN] {
     let mut r = [0u32; LEN];
     r[0x00] = ascii4(b"G725"); // cap_magic
@@ -209,5 +224,18 @@ mod tests {
         assert_eq!((r[0x22 + 27], r[0x23 + 27]), (50_000_000, 54_000_000));
         // Unused band entries are 0.
         assert!(r[0x22 + 30..0x52].iter().all(|&v| v == 0));
+    }
+
+    #[test]
+    fn band_limits_take_the_lower_of_built_in_and_c3_0085() {
+        use g7250_proto::mgmt::payload::Config;
+        let mut c = Config::factory();
+        c.band_limit[4] = Some(50); // 5 W on 14 MHz
+        let mut b = [0u8; 256];
+        let n = c.encode(&mut b).unwrap();
+        let l = band_limits_mw(&b[..n]);
+        assert_eq!((l[4], l[2]), (5_000, 100_000));
+        assert_eq!(l[9], 0, "50 MHz: 0 W built in");
+        assert_eq!(band_limits_mw(&[0xFF; 3]), [0; TX_BANDS.len()], "no decode: 0 everywhere");
     }
 }
