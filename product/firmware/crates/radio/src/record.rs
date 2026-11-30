@@ -37,6 +37,14 @@ pub struct Params {
     pub rx_rates: Option<u8>,
 }
 
+/// Wideband in the record (B4.8; B6.10): `streams` bit 4, `wb_format` (512 samples, 16 bits,
+/// 50 ms) and `wb_frame` (8 packets per frame) while offered; 0 while not.
+pub fn apply_wb(r: &mut [u32; LEN], offered: bool) {
+    r[0x0C] = (r[0x0C] & !(1 << 4)) | ((offered as u32) << 4);
+    r[0x55] = if offered { 0x0200_1032 } else { 0 };
+    r[0x56] = if offered { 8 } else { 0 };
+}
+
 /// `streams` bit 0 and `ddc_rates` for the DDC0 state (B4.8; 0042; 0060 point 2.4): while
 /// DDC0 is not offered `ddc_rates` keeps the rates of this firmware; once it is, only those
 /// P-RX-2 has a frame for.
@@ -142,6 +150,20 @@ mod tests {
         assert_eq!(r[0x10], 0b1001);
         apply_rx(&mut r, false, None);
         assert_eq!((r[0x0C] & 1, r[0x10]), (0, 0x07));
+    }
+
+    #[test]
+    fn wideband_fields_follow_the_offer() {
+        let mut r = rec();
+        assert_eq!((r[0x0C] & 0x10, r[0x55], r[0x56]), (0, 0, 0), "not offered: bit 4 and both fields 0");
+        apply_wb(&mut r, true);
+        assert_eq!((r[0x0C] & 0x10, r[0x55], r[0x56]), (0x10, 0x0200_1032, 8));
+        assert_eq!(r[0x55] >> 16, 512);
+        assert_eq!((r[0x55] >> 8) & 0xFF, 16);
+        assert_eq!(r[0x55] & 0xFF, 50);
+        let other = r[0x0C] & !0x10;
+        apply_wb(&mut r, false);
+        assert_eq!((r[0x0C], r[0x55], r[0x56]), (other, 0, 0), "the other streams bits stay");
     }
 
     #[test]

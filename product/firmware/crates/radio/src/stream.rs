@@ -104,10 +104,45 @@ pub fn duc0(update: bool, running: bool, link_ok: bool, tx_calibrated: bool) -> 
     if tx_calibrated { 0 } else { 14 }
 }
 
+/// Whether General bytes 24-28 ask for the fixed wideband parameters (B6.10; Annex X1 D14):
+/// each byte 0 or the fixed value (512 samples, 16 bits, 50 ms, 8 packets per frame); zero in
+/// byte 26 is the [P2] default 16, the same value.
+pub fn wb_params_offered(p: [u8; 5]) -> bool {
+    let spp = u16::from_be_bytes([p[0], p[1]]);
+    matches!(spp, 0 | 512) && matches!(p[2], 0 | 16) && matches!(p[3], 0 | 50) && matches!(p[4], 0 | 8)
+}
+
+/// What the wideband stream depends on (B6.10).
+#[derive(Clone, Copy, Debug)]
+pub struct WbInputs {
+    pub link_ok: bool,
+    pub running: bool,
+    pub update: bool,
+    pub general: Option<General>,
+    /// Wideband is offered: record `streams` bit 4 (B4.8).
+    pub offered: bool,
+}
+
+/// Wideband byte of `STREAM_STATUS` (Table B8-3 order): 10, 9, 8; 1 not enabled (General byte 23
+/// bit [0], or no General packet); 2 not offered; 7 parameters not offered.
+pub fn wideband(i: &WbInputs) -> u8 {
+    if let Some(r) = radio_wide(i.update, i.running, i.link_ok) {
+        return r;
+    }
+    let Some(g) = i.general.filter(|g| g.wb_enable) else { return 1 };
+    if !i.offered {
+        return 2;
+    }
+    if !wb_params_offered(g.wb_params) {
+        return 7;
+    }
+    RUNNING
+}
+
 /// The whole register: [7:0] DDC0, [15:8] DUC0, [23:16] microphone, [31:24] wideband; the
-/// microphone and wideband streams are not offered in this version (reason 2; 0031; B6.10).
-pub fn register(ddc0: u8, duc0: u8) -> u32 {
-    ddc0 as u32 | ((duc0 as u32) << 8) | (2 << 16) | (2 << 24)
+/// microphone stream is not offered in this version (reason 2; 0031; B6.11).
+pub fn register(ddc0: u8, duc0: u8, wideband: u8) -> u32 {
+    ddc0 as u32 | ((duc0 as u32) << 8) | (2 << 16) | ((wideband as u32) << 24)
 }
 
 #[cfg(test)]
@@ -184,6 +219,25 @@ mod tests {
         assert_eq!(duc0(false, true, true, false), 14);
         assert_eq!(duc0(false, false, true, false), 9);
         assert_eq!(duc0(true, true, true, false), 10);
-        assert_eq!(register(9, 14), 0x0202_0E09);
+        assert_eq!(register(9, 14, 9), 0x0902_0E09);
+    }
+
+    #[test]
+    fn wideband_reasons_and_parameters() {
+        let g = |enable: bool, p: [u8; 5]| Some(General { wb_enable: enable, wb_params: p, ..Default::default() });
+        let ok = WbInputs { link_ok: true, running: true, update: false, general: g(true, [0; 5]), offered: true };
+        assert_eq!(wideband(&ok), RUNNING, "zeros read as the fixed values");
+        assert_eq!(wideband(&WbInputs { general: g(true, [0x02, 0x00, 16, 50, 8]), ..ok }), RUNNING);
+        assert_eq!(wideband(&WbInputs { general: g(true, [0x02, 0x00, 0, 0, 0]), ..ok }), RUNNING);
+        for p in [[0x01, 0x00, 0, 0, 0], [0, 0, 8, 0, 0], [0, 0, 0, 20, 0], [0, 0, 0, 0, 32], [0x02, 0x01, 0, 0, 0]] {
+            assert_eq!(wideband(&WbInputs { general: g(true, p), ..ok }), 7, "{p:?}");
+        }
+        // Not enabled beats not offered beats the parameters (Table B8-3: 1, then 2, then 7).
+        assert_eq!(wideband(&WbInputs { general: g(false, [9; 5]), offered: false, ..ok }), 1);
+        assert_eq!(wideband(&WbInputs { general: None, ..ok }), 1);
+        assert_eq!(wideband(&WbInputs { general: g(true, [9; 5]), offered: false, ..ok }), 2);
+        assert_eq!(wideband(&WbInputs { running: false, ..ok }), 9);
+        assert_eq!(wideband(&WbInputs { link_ok: false, ..ok }), 8);
+        assert_eq!(wideband(&WbInputs { update: true, running: false, ..ok }), 10);
     }
 }

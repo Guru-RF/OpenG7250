@@ -54,6 +54,11 @@ pub struct General {
     pub format: u8,
     /// Byte 58 bit [0]: PA enable (B10.10).
     pub pa_enable: bool,
+    /// Byte 23 bit [0]: wideband enable for ADC0 (B6.10); other bits are not followed.
+    pub wb_enable: bool,
+    /// Bytes 24-28: wideband samples per packet (24-25), bits per sample (26), update rate in ms
+    /// (27), packets per frame (28), as sent (B6.10).
+    pub wb_params: [u8; 5],
     /// A G7250 local port in bytes 5-12, 15-22 or 29-30 that is neither zero nor its default:
     /// not honoured, logged, `LINK_STATUS` bit 17 (B2.3, Table B7-1; 0020 §13).
     pub foreign_port: bool,
@@ -74,6 +79,8 @@ impl General {
             timer: p[38] & 0x01 != 0,
             format: p[39],
             pa_enable: p[58] & 0x01 != 0,
+            wb_enable: p[23] & 0x01 != 0,
+            wb_params: [p[24], p[25], p[26], p[27], p[28]],
             foreign_port: GENERAL_PORTS.iter().any(|&(at, def)| {
                 let v = u16::from_be_bytes([p[at], p[at + 1]]);
                 v != 0 && v != def

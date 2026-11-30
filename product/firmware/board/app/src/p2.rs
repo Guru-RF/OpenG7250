@@ -45,6 +45,12 @@ pub const S7250: u8 = 6;
 pub const S7251: u8 = 7;
 pub const PORTS: [(u8, u16); 7] = [(S1024, 1024), (S1025, 1025), (S1026, 1026), (S1027, 1027), (S1029, 1029), (S1035, 1035), (S7250, 7250)];
 
+/// Wideband ADC0 data (B6.10) is offered: false until a source of raw ADC0 blocks is cleared
+/// through the HIS (HIS 80 names no FPGA command for them; HIS-01, HIS-18). Until then record
+/// `streams` bit 4, `wb_format` and `wb_frame` are 0, and an enable gets reason 2
+/// (g7250_radio::wideband frames the packets once there is one).
+const WB_OFFERED: bool = false;
+
 /// High Priority status period while not transmitting (B9.4; record `status_rates`).
 const STATUS_MS: u64 = 50;
 
@@ -167,7 +173,7 @@ const LINK_PORT_NOT_HONOURED: u32 = 1 << 17;
 impl P2 {
     pub fn new(tx: TxCore, mut regs: RegMap) -> Self {
         // Before any session: DDC0 9 (run bit clear), DUC0 14 (TX not calibrated), Table B8-3.
-        regs.stream_status = g7250_radio::stream::register(9, g7250_radio::stream::duc0(false, false, true, tx.calibrated()));
+        regs.stream_status = g7250_radio::stream::register(9, g7250_radio::stream::duc0(false, false, true, tx.calibrated()), 9);
         P2 {
             session: Session::new(),
             regs,
@@ -565,7 +571,8 @@ impl P2 {
             update: self.update_in_progress,
         };
         let duc = stream::duc0(self.update_in_progress, self.session.running(), self.link_ok, self.tx.calibrated());
-        stream::register(stream::ddc0(&i), duc)
+        let wb = stream::WbInputs { link_ok: self.link_ok, running: self.session.running(), update: self.update_in_progress, general: self.session.general, offered: WB_OFFERED };
+        stream::register(stream::ddc0(&i), duc, stream::wideband(&wb))
     }
 
     /// Recompute `STREAM_STATUS` and push it to the owner on change (B8.2; Table B8-3).
