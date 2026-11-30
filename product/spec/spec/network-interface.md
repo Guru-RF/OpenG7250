@@ -1362,7 +1362,11 @@ A3.1b **RF-path state for the TX frequency** (level-independent; 0022 §33).
   plan, pending hardware (P-RF-1; HIS-07). If HIS-07 shows that the TX low-pass filter is not in the receive path,
   the radio MAY keep that filter set for the TX frequency while unkeyed; the check at the key
   still applies. That filter, and only that filter, then follows DUC0 (the TCI TX frequency)
-  while unkeyed (0022 §73 item 11).
+  while unkeyed (0022 §73 item 11). A DUC0 outside every transmit range, 0 included (a host that
+  sends no TX frequency until it keys), moves no relay and leaves that filter where it is. So
+  hosts that send different DUC0 values while unkeyed leave the same relay state, the one of
+  the receive frequency; the TX state is set at the key for the DUC0 in force then (A3.9a
+  item 3).
 - **At every key** the radio MUST compare the state in use with the state required for the
   effective TX frequency in force. If they differ, it MUST switch while unkeyed, wait until
   the relays have settled (A3.9a item 2) and only then key, if the request is still asserted
