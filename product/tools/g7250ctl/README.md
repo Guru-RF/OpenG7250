@@ -287,6 +287,17 @@ clear and PA enable clear on every path. Dropping a session unkeys it and sends 
 - `p2 session <host> [--seconds S] [--rate KSPS] [--freq HZ] [--trace]` runs a receive-only
   session and shows what came in: the register pushes, the High Priority status and the DDC0
   packets. It never arms.
+- `check <host>` is the read-only first power-up check of the open firmware on a radio. It runs
+  the no-keying parts of `tests/live.rs` and prints one pass, note or STOP line each:
+  - IDENTIFY (image, update state, owner);
+  - P2 discovery, with the same MAC;
+  - the capability record;
+  - registers without a session (link, safety state, TX state);
+  - a 2 s receive session (status rate, the unasked record, the token, WATCHDOG_STATE);
+  - the arm refusal.
+
+  It never arms: the refusal is tried only while the record says TX is not calibrated. If a
+  session of another host runs, it stops before the session steps. Exit 0 when there is no STOP.
 - `p2 rate <host> [--seconds S] [--rate KSPS]... [--tolerance PCT]` is the DDC0 receive check
   of T-B6-08, read-only. At each offered rate (from `ddc_rates`, or those given) it compares the
   packet rate with rate / 238 per second and counts gaps, losses, reorders and packets without

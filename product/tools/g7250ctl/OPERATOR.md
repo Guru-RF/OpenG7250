@@ -18,6 +18,7 @@ details, and the spec (product/spec) is the contract.
 
 | What | Command |
 |---|---|
+| First power-up of the open firmware: read-only pass/STOP list (never arms) | `g7250ctl check HOST` |
 | Who is it, what runs, is a secret set | `g7250ctl info ADDR` |
 | Counters | `g7250ctl stats ADDR` |
 | Log (add `--follow` to keep reading) | `g7250ctl logs ADDR` |

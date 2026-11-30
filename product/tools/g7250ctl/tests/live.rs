@@ -321,3 +321,14 @@ fn a_stale_keyed_copy_does_not_key_again() {
         std::panic::resume_unwind(p);
     }
 }
+
+/// `g7250ctl check` on an uncalibrated target: every step passes or notes, with no STOP.
+#[test]
+#[ignore]
+fn the_check_command_passes() {
+    let l = need_live!();
+    std::thread::sleep(Duration::from_millis(1100));
+    let (code, text) = ctl(&l, &["check", &l.radio.ip.to_string(), "--port-offset", &l.radio.offset.to_string()]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("check passed: no STOP") && text.contains("arm refused: NOT_CALIBRATED"), "{text}");
+}

@@ -3,6 +3,7 @@
 //! `g7250ctl` command line. See README.md.
 
 mod cli_cal;
+mod cli_check;
 mod cli_measure;
 mod cli_p2;
 mod cli_stock;
@@ -119,6 +120,13 @@ enum Cmd {
     P2 {
         #[command(subcommand)]
         op: cli_p2::P2Cmd,
+    },
+    /// Read-only first-power-up check of a radio (or emulator): management, P2 discovery, the
+    /// capability record, registers, a receive session, WATCHDOG_STATE and the arm refusal; one
+    /// pass, note or STOP line each. Never arms or keys.
+    Check {
+        #[command(flatten)]
+        target: cli_p2::Target,
     },
     /// Measurement tools for the pending hardware parameters (Annex P).
     Measure {
@@ -252,6 +260,7 @@ fn run(cli: &Cli, policy: Policy) -> Outcome {
         Cmd::Stock(c) => cli_stock::run(cli.json, policy, c),
         Cmd::P2 { op } => cli_p2::run(cli.json, policy, op),
         Cmd::Measure { op } => cli_measure::run(cli.json, policy, op),
+        Cmd::Check { target } => cli_check::run(policy, target),
         Cmd::Calibration { op: CalibrationOp::Get { addr } } => {
             let (mut c, to) = open(policy, addr)?;
             let cal = reads::get_calibration(&mut c, to).map_err(fail)?;
