@@ -16,6 +16,9 @@ the code its tree asks for. The judgement uses the fake lanes' own windows, so a
   <split base>-lane<k>.json and the run id <prefix>-l<k>, in its own tree with its own settings; a tree without its
   lane's list, or (without the fake command) without the bench extract, is refused before any lane starts; one tree
   only is refused.
+- relative logs (2026-11-30): with no G7250_LANE_LOGS (each tree's own .private/reg-timer) and lane 1 running 12 s
+  while lanes 2 and 3 run 3 s, the summary gives every lane its own wall, within 2 s (on 7660c83 it fails: lanes 2
+  and 3 got lane 1's end, as in fw-de0c2e0-9490-s4).
 
   python3 tests/baseline/multi_lane_check.py
 """
@@ -160,5 +163,33 @@ with tempfile.TemporaryDirectory() as d:
           p7.returncode == 2 and "lane 1: no bench extract .private/tb-tb1" in p7.stdout, (p7.returncode, p7.stdout))
     p8 = subprocess.run(["bash", ml, "--full", "fw-x", "tb1", ".private/split/s", "mlf4", roots[0]], capture_output=True, text=True, env=envf)
     check("--full: one tree only is refused", p8.returncode == 2 and "two or more trees" in p8.stdout, p8.stdout)
+
+    # relative logs (no G7250_LANE_LOGS: each tree's default .private/reg-timer) and lane 1 ending last: the summary
+    # must give each lane its own end and wall (fw-de0c2e0-9490-s4 on 7660c83: lanes 2 to 4 got lane 1's end, since
+    # their .end files landed in their own trees and the caller fell back to the wait, which goes in lane order)
+    clear()
+    fake3 = os.path.join(d, "fake_ends.sh")
+    with open(fake3, "w") as f:
+        f.write('#!/bin/bash\ns=$(date +%s)\nsleep $(cat want-run)\necho "start=$s end=$(date +%s)" > fake-ran.txt\n')
+    os.chmod(fake3, 0o755)
+    runs = (12, 3, 3)
+    for t, r in zip(trees, runs):
+        open(os.path.join(t, "want-run"), "w").write("%d\n" % r)
+    envl = {k: v for k, v in env.items() if k != "G7250_LANE_LOGS"}
+    envl["G7250_MULTI_LANE_CMD"] = fake3
+    p9 = subprocess.run(["bash", ml, "mle", "1"] + roots, capture_output=True, text=True, env=envl)
+    s9p = os.path.join(trees[0], ".private", "reg-timer", "mle-multi.txt")
+    s9 = open(s9p).read() if os.path.isfile(s9p) else ""
+    walls = {}
+    for l in s9.split("\n"):
+        if l.startswith("lane ") and " wall " in l:
+            m, sec = l.split(" wall ")[1].split(",")[0].rstrip("s").split("m")
+            walls[int(l.split(":")[0][5:])] = int(m) * 60 + int(sec)
+    own = [w[1] - w[0] if w else None for w in windows(trees)]
+    check("relative logs, lane 1 ending last: the summary gives each lane its own wall (own %s, summary %s)" % (own, walls),
+          p9.returncode == 0 and len(walls) == 3 and all(o is not None and abs(walls[k] - o) <= 2 for k, o in zip((1, 2, 3), own)),
+          (p9.returncode, s9, p9.stdout[-300:]))
+    for t in trees:
+        os.remove(os.path.join(t, "want-run"))
 print("multi_lane_check: %s" % ("ok" if ok else "FAIL"))
 sys.exit(0 if ok else 1)

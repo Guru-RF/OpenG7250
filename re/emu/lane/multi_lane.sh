@@ -19,6 +19,10 @@
 # G7250_MULTI_LANE_CMD replaces the lane command ("bash lane/regr_gated.sh", or with --full "bash lane/full_gated.sh
 # <image folder> <tb commit>"); tests/baseline/multi_lane_check.py uses it to run the logic without an emulator.
 . "$(dirname "$0")/lib.sh"
+# R absolute: each lane's wrapper writes its .end and .rc after the cd into its own tree, and this script reads them
+# here (fw-de0c2e0-9490-s4 on 2026-11-30: with the relative .private/reg-timer they landed in each lane's own tree,
+# and lanes 2 to 4 got lane 1's later end in the summary)
+R="$(cd "$R" && pwd)" || exit 2
 FULL=
 if [ "$1" = "--full" ]; then
   [ $# -ge 7 ] || { echo "multi_lane.sh --full: give the image folder, the tb commit, the split base, a prefix and two or more trees"; exit 2; }
