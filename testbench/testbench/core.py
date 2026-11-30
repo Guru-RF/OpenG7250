@@ -206,6 +206,13 @@ class Ctx:
                                  "say whether the op was carried out)"))
         if not rep.get("ok"):
             raise Skip(rep.get("error", f"fixture:{op}"))
+        if op == "sensor.raw" and args.get("signal") is not None:  # (v1.11) cleared at the test end (run_one)
+            raw = self.__dict__.setdefault("_raw_signals", [])
+            if args.get("clear"):
+                if args["signal"] in raw:
+                    raw.remove(args["signal"])
+            elif args["signal"] not in raw:
+                raw.append(args["signal"])
         if op in CLEARABLE:
             armed = self.__dict__.setdefault("_armed_fixtures", [])
             if args.get("clear"):
@@ -237,6 +244,12 @@ class Ctx:
             if r.get("cleared"):
                 extra = f", state before {r['state_before']}" if r.get("state_before") is not None else ""
                 self.notes.append(f"{where}: {op} still armed, dropped by its clear (cleared {r['cleared']}{extra})")
+        for sig in list(self.__dict__.get("_raw_signals") or []):  # (v1.11) sensor.raw values set by this test
+            try:
+                self.fixture("sensor.raw", signal=sig, clear=True)
+            except Exception as e:  # noqa: BLE001 - noted only, as the clears above
+                self.__dict__["_raw_signals"].remove(sig)
+                self.notes.append(f"{where}: sensor.raw {sig} clear answered {type(e).__name__}: {e}: the value may stay")
 
 
 class RadioClock:
