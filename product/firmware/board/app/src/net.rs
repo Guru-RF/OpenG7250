@@ -734,6 +734,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     // The transmit ranges of the configured region (A1.6 C-6).
     p2.key.set_region(crate::mgmt_init::region_from_config(&mgmt.config));
     p2.key.set_closed_bands(g7250_radio::mgmt::write::closed_bands(&mgmt.config)); // 0084 (a)
+    p2.key.set_band_limits(g7250_radio::record::band_limits_mw(&mgmt.config));
     // Management channel on socket 7 (A1.2, A1.3), after DHCP has given the socket back.
     if let Err(e) = chip.udp_open(SOCK_MGMT, m::PORT) {
         println!("net: FAULT cannot open the management port {} ({:?})", m::PORT, e);
@@ -1238,6 +1239,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // A SET_CONFIG or FACTORY_RESET may have changed the region (A1.6 C-6).
                     p2.key.set_region(crate::mgmt_init::region_from_config(&mgmt.config));
                     p2.key.set_closed_bands(g7250_radio::mgmt::write::closed_bands(&mgmt.config)); // 0084 (a)
+                    p2.key.set_band_limits(g7250_radio::record::band_limits_mw(&mgmt.config));
                     for e in after {
                         match e {
                             Later::ApplyNetwork => {
