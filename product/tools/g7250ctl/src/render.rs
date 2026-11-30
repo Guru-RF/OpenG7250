@@ -9,43 +9,44 @@ use g7250_proto::discovery_host;
 use g7250_proto::mgmt::payload::{Config, Identify, Version};
 use g7250_proto::mgmt::Status;
 
+/// Text per status code (Table A1-3), by number. The numbers come from the protocol crate's
+/// `Status`, but the lookup is by number, so a status the crate adds later cannot break this
+/// build; `every_status_the_crate_knows_has_a_text` catches it instead.
+const STATUS_TEXT: &[(u16, &str)] = &[
+    (Status::Ok as u16, "OK"),
+    (Status::InProgress as u16, "accepted, in progress"),
+    (Status::UnknownCommand as u16, "unknown command"),
+    (Status::Malformed as u16, "malformed"),
+    (Status::UnsupportedVersion as u16, "unsupported protocol version"),
+    (Status::TooLarge as u16, "too large"),
+    (Status::AuthRequired as u16, "authentication required"),
+    (Status::AuthFailed as u16, "authentication failed"),
+    (Status::RateLimited as u16, "rate-limited"),
+    (Status::Busy as u16, "busy (another writer)"),
+    (Status::FirstSecretClosed as u16, "first-secret window closed or secret already set"),
+    (Status::InvalidConfig as u16, "invalid configuration"),
+    (Status::NotAllowed as u16, "not allowed (would loosen a limit beyond its built-in value, or touch TX)"),
+    (Status::Armed as u16, "refused while armed or transmitting"),
+    (Status::WrongHardware as u16, "wrong hardware"),
+    (Status::OlderImage as u16, "older image without downgrade flag"),
+    (Status::BadBlockCrc as u16, "bad block CRC"),
+    (Status::BlockOutOfOrder as u16, "block out of order"),
+    (Status::VerificationFailed as u16, "verification failed"),
+    (Status::NotSupported as u16, "not supported in this firmware"),
+    (Status::P2SessionRuns as u16, "refused while a P2 session runs"),
+    (Status::UpdateInProgress as u16, "refused while a firmware update is in progress"),
+    (Status::RfPresent as u16, "reset refused: RF present"),
+    (Status::OneWayInProgress as u16, "not possible: one-way installation in progress"),
+    (Status::ImageTooLarge as u16, "image too large"),
+    (Status::NeedsCalibration as u16, "refused: the value needs the calibration set"),
+    (Status::RunningSlot as u16, "image linked for the running slot"),
+    // 0067 addendum: in the protocol crate from fw/v2-m1 on (Status::RoomMade).
+    (64, "nothing taken: room made in the store, send the block again"),
+];
+
 /// Meaning of a status code (Table A1-3).
 pub fn status_text(code: u16) -> &'static str {
-    use Status::*;
-    if code == 64 {
-        // 0067 addendum; not yet in the protocol crate's Status.
-        return "nothing taken: room made in the store, send the block again";
-    }
-    match Status::from_u16(code) {
-        Some(Ok) => "OK",
-        Some(InProgress) => "accepted, in progress",
-        Some(UnknownCommand) => "unknown command",
-        Some(Malformed) => "malformed",
-        Some(UnsupportedVersion) => "unsupported protocol version",
-        Some(TooLarge) => "too large",
-        Some(AuthRequired) => "authentication required",
-        Some(AuthFailed) => "authentication failed",
-        Some(RateLimited) => "rate-limited",
-        Some(Busy) => "busy (another writer)",
-        Some(FirstSecretClosed) => "first-secret window closed or secret already set",
-        Some(InvalidConfig) => "invalid configuration",
-        Some(NotAllowed) => "not allowed (would loosen a limit beyond its built-in value, or touch TX)",
-        Some(Armed) => "refused while armed or transmitting",
-        Some(WrongHardware) => "wrong hardware",
-        Some(OlderImage) => "older image without downgrade flag",
-        Some(BadBlockCrc) => "bad block CRC",
-        Some(BlockOutOfOrder) => "block out of order",
-        Some(VerificationFailed) => "verification failed",
-        Some(NotSupported) => "not supported in this firmware",
-        Some(P2SessionRuns) => "refused while a P2 session runs",
-        Some(UpdateInProgress) => "refused while a firmware update is in progress",
-        Some(RfPresent) => "reset refused: RF present",
-        Some(OneWayInProgress) => "not possible: one-way installation in progress",
-        Some(ImageTooLarge) => "image too large",
-        Some(NeedsCalibration) => "refused: the value needs the calibration set",
-        Some(RunningSlot) => "image linked for the running slot",
-        None => "unknown status code",
-    }
+    STATUS_TEXT.iter().find(|t| t.0 == code).map_or("unknown status code", |t| t.1)
 }
 
 pub fn mac(m: &[u8; 6]) -> String {
@@ -489,6 +490,22 @@ pub fn calibration_json(c: &crate::reads::Calibration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_status_the_crate_knows_has_a_text() {
+        for code in 0..=u16::MAX {
+            if Status::from_u16(code).is_some() {
+                assert_ne!(status_text(code), "unknown status code", "status {code} has no text");
+            }
+        }
+        assert_eq!(status_text(64), "nothing taken: room made in the store, send the block again");
+        assert_eq!(status_text(33), "authentication failed");
+        assert_eq!(status_text(9999), "unknown status code");
+        let mut codes: Vec<u16> = STATUS_TEXT.iter().map(|t| t.0).collect();
+        codes.sort();
+        codes.dedup();
+        assert_eq!(codes.len(), STATUS_TEXT.len(), "no number twice");
+    }
 
     #[test]
     fn config_rendering() {
