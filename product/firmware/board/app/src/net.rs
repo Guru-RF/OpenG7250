@@ -1276,7 +1276,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // WFE in between.
                     let now = Instant::now().as_millis();
                     let due = if p2.needs_tick() {
-                        now + 2
+                        now + g7250_radio::ddc::TICK_MS
                     } else {
                         let mut d = dhcpc.as_ref().map_or(u64::MAX, |d| d.next_due());
                         if crate::update::trial_pending() {

@@ -26,7 +26,49 @@ pub fn rate_index(ksps: u16) -> Option<u8> {
 
 /// Samples the FPGA delivers per DRDY at a rate index ([HIS] HIS 80).
 pub fn samples_per_drdy(index: u8) -> usize {
-    8 >> index.min(3)
+    MAX_PER_DRDY >> index.min(3)
+}
+
+// Timing of the DDC0 path that waits on a measurement. Each value is named here, and the tests
+// `timing_*` below hold the relations the path needs; when T-B6-28 or the first build with a
+// bus permit measures a value, it replaces the assumption and the tests then pin it.
+
+/// The most samples one DRDY carries: rate index 0, 384 kS/s ([HIS] HIS 80).
+pub const MAX_PER_DRDY: usize = 8;
+/// DRDY rate, Hz: "~48 kHz (MEDIUM; absolute rate unmeasured)" ([HIS] HIS 80). Measured: not yet.
+pub const DRDY_HZ: u32 = 48_000;
+/// Tolerance on `DRDY_HZ` assumed until it is measured, percent: the ring and the handler
+/// budget are sized for `DRDY_HZ` plus this much.
+pub const DRDY_TOLERANCE_PCT: u32 = 10;
+/// The longest gap between two P2 ticks while the reader is on, ms: the net loop wakes every
+/// 2 ms while P2 needs its tick (net.rs); the worst-case gap under load is not measured yet.
+pub const TICK_MS: u64 = 2;
+/// Tick gaps the ring bridges at the highest rate offered without P-NET-1 (192 kS/s): the
+/// planned tick plus one tick of slack for other net work. At 384 kS/s (only with P-NET-1) it
+/// bridges one gap; a longer one overruns the ring, which drops whole DRDYs and sets High
+/// Priority status byte 30 bit [0] (B11.7). Two gaps at 384 kS/s need 1690 samples, more than
+/// the AXI RAM leaves (stack margin), so offering 384 needs the ring placed elsewhere.
+pub const RING_TICKS: u64 = 2;
+/// Ring size in samples (board rx.rs): 21 ms at 48 kS/s, 2.7 ms at 384 kS/s (nominal DRDY).
+pub const RING_SAMPLES: usize = 1024;
+/// The DRDY handler's time for the largest DRDY (8 samples, 48 bus strobes), ns: not measured
+/// yet (first permit build). Until then the budget alone is checked: the handler must end
+/// within one DRDY period at the upper rate, less a quarter for the other interrupts.
+pub const DRDY_HANDLER_MEASURED_NS: Option<u32> = None;
+
+/// The highest DRDY rate assumed, Hz.
+pub const fn drdy_hz_max() -> u32 {
+    DRDY_HZ + DRDY_HZ * DRDY_TOLERANCE_PCT / 100
+}
+
+/// The DRDY handler budget, ns: three quarters of the shortest DRDY period.
+pub const fn drdy_handler_budget_ns() -> u32 {
+    1_000_000_000 / drdy_hz_max() * 3 / 4
+}
+
+/// Samples that arrive during `ms` at `per_drdy` samples per DRDY and the upper DRDY rate.
+pub const fn samples_in_ms(per_drdy: usize, ms: u64) -> usize {
+    (drdy_hz_max() as u64 * per_drdy as u64 * ms).div_ceil(1000) as usize
 }
 
 /// Collects I&Q samples and emits full packets.
@@ -381,6 +423,33 @@ fn s24(b: &[u8]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timing_ring_bridges_the_tick_gaps() {
+        // 192 kS/s (4 per DRDY), the highest rate without P-NET-1: two gaps of 2 ms at 52.8 kHz
+        // are 845 samples, under 1024.
+        let need = samples_in_ms(samples_per_drdy(1), TICK_MS * RING_TICKS);
+        assert_eq!(need, 845);
+        assert!(need <= RING_SAMPLES, "ring {RING_SAMPLES} < {need} samples for {RING_TICKS} gaps of {TICK_MS} ms");
+        // 384 kS/s: one gap fits (845), two do not (1690); see RING_TICKS.
+        assert!(samples_in_ms(MAX_PER_DRDY, TICK_MS) <= RING_SAMPLES);
+        assert_eq!(samples_in_ms(MAX_PER_DRDY, TICK_MS * RING_TICKS), 1690);
+        // One whole packet's worth of samples fits too, so a packet never waits on the ring.
+        assert!(SAMPLES <= RING_SAMPLES);
+        assert_eq!(samples_per_drdy(0), MAX_PER_DRDY);
+        // 384 kS/s is 8 samples per DRDY at the nominal DRDY rate (HIS 80).
+        assert_eq!(DRDY_HZ as usize * MAX_PER_DRDY, 384_000);
+    }
+
+    #[test]
+    fn timing_drdy_handler_budget() {
+        // Shortest period at 52.8 kHz: 18 939 ns; the budget is three quarters, 14 204 ns.
+        assert_eq!(drdy_hz_max(), 52_800);
+        assert_eq!(drdy_handler_budget_ns(), 14_204);
+        if let Some(t) = DRDY_HANDLER_MEASURED_NS {
+            assert!(t <= drdy_handler_budget_ns(), "measured {t} ns over the budget");
+        }
+    }
 
     #[test]
     fn packet_layout_table_b6_1() {

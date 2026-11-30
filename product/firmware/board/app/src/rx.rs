@@ -9,13 +9,10 @@
 //! and the handler returns at once. The bus timing is the permit's (BusParams).
 
 use core::sync::atomic::{AtomicU8, Ordering};
-use g7250_radio::ddc::{Ring, SAMPLE_BYTES};
+use g7250_radio::ddc::{Ring, MAX_PER_DRDY, RING_SAMPLES, SAMPLE_BYTES};
 
-/// Ring size: 1024 samples, 21 ms at 48 kS/s, 2.7 ms at 384 kS/s (the tick runs at least every
-/// 2 ms while a session runs).
-pub const RING_BYTES: usize = 1024 * SAMPLE_BYTES;
-/// The most samples one DRDY carries (rate index 0).
-const MAX_PER_DRDY: usize = 8;
+/// Ring size: `ddc::RING_SAMPLES` (its tests check it against the DRDY rate and tick gap).
+pub const RING_BYTES: usize = RING_SAMPLES * SAMPLE_BYTES;
 
 /// Producer: the DRDY interrupt. Consumer: the P2 tick.
 pub static RING: Ring<RING_BYTES> = Ring::new();
