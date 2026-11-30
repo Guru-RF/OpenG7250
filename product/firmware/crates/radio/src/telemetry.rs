@@ -180,15 +180,17 @@ pub const STATUS_FILL: u32 = 1 << 5 | 1 << 6 | 1 << 7 | 1 << 8 | 1 << 10;
 pub struct PowerLaw {
     pub c1_micro: u32,
     pub c2_micro: u32,
+    /// *N*, the ADC full-scale divisor (`cal_info` [31:16]; 4095 for 12-bit words).
+    pub n: u16,
 }
 
 impl PowerLaw {
     /// Power in mW for raw word `x`: x² c1² / (N² × 1000 × c2), with c in 10⁻⁶.
     pub fn mw(&self, x: u16) -> Option<u32> {
-        if self.c2_micro == 0 {
+        if self.c2_micro == 0 || self.n == 0 {
             return None;
         }
-        let n = ADC_FULL_SCALE as u128;
+        let n = self.n as u128;
         let v = (x as u128 * x as u128 * self.c1_micro as u128 * self.c1_micro as u128) / (n * n * 1000 * self.c2_micro as u128);
         Some(v.min(u32::MAX as u128) as u32)
     }
@@ -634,7 +636,7 @@ mod tests {
     /// and current laws, a 3-point NTC table.
     fn test_cal() -> SensorCal {
         // W = (x / N × c1)² / c2: c1 = 10, c2 = 1 gives 100 W at full scale.
-        let p = PowerLaw { c1_micro: 10_000_000, c2_micro: 1_000_000 };
+        let p = PowerLaw { c1_micro: 10_000_000, c2_micro: 1_000_000, n: 4095 };
         let mut pts = [(0u16, 0i32); 8];
         pts[..3].copy_from_slice(&[(500, 120_000), (2000, 60_000), (3500, 0)]);
         SensorCal {
@@ -662,7 +664,7 @@ mod tests {
         assert_eq!(p.mw(4095), Some(100_000), "full scale: 100 W");
         assert_eq!(p.mw(2048), Some(25_012), "half scale: a quarter, square law");
         assert_eq!(p.mw(0), Some(0));
-        assert_eq!(PowerLaw { c1_micro: 1, c2_micro: 0 }.mw(100), None);
+        assert_eq!(PowerLaw { c1_micro: 1, c2_micro: 0, n: 4095 }.mw(100), None);
         let t = c.pa_temp.unwrap();
         assert_eq!((t.eval(500), t.eval(1250), t.eval(2000), t.eval(3500)), (Some(120_000), Some(90_000), Some(60_000), Some(0)));
         assert_eq!(t.eval(4000), Some(-20_000), "the end segment goes on");

@@ -1636,3 +1636,29 @@ fn identify_fits_a_reply_at_its_largest_and_a_text_no_tlv_holds_is_too_large() {
     let (_, st, p) = w.call(&mut s, HOST, &req(20, Command::Identify, &[]), 10).unwrap();
     assert_eq!((st, p.len()), (Status::TooLarge, 0));
 }
+
+#[test]
+fn set_calibration_checks_the_0095_encodings_of_p_sen_1_and_p_pwr_2() {
+    // 0095 (proposed): a P-SEN-1 or P-PWR-2 value whose length or rules do not hold gets 48 and
+    // nothing is stored; a valid one is taken.
+    let cal = |id: &[u8], v: &[u8]| {
+        let mut p = vec![0, 0, 0, 1, 0];
+        p.push(id.len() as u8);
+        p.extend_from_slice(id);
+        p.extend_from_slice(&(v.len() as u16).to_be_bytes());
+        p.extend_from_slice(v);
+        p
+    };
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    s.take_effects();
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetCalibration, &cal(b"P-SEN-1", &[1]), 100).0, Status::InvalidConfig);
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::SetCalibration, &cal(b"P-PWR-2", &[0; 59]), 200).0, Status::InvalidConfig);
+    assert!(s.take_effects().is_empty(), "nothing stored");
+    let mut v = vec![0u8, 1, 0b0011, 0x0F, 0xFF, 0, 0, 0, 0, 1];
+    for c in [1u32, 1, 1, 1, 0, 0] {
+        v.extend_from_slice(&c.to_be_bytes());
+    }
+    assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::SetCalibration, &cal(b"P-SEN-1", &v), 300).0, Status::Ok);
+}

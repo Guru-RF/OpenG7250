@@ -18,6 +18,186 @@ pub fn rx_cal_of_set(set: &[u8]) -> Option<RxCal> {
     rx_cal(h.entries).ok().flatten()
 }
 
+/// P-SEN-1 as proposed in 0095 (Annex P, Table P-2; not in force before ON8ST accepts it): the
+/// detector kind, the coupler and the constants of the record fields of B4.8, which it copies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PSen1 {
+    pub detector: g7250_safety::limits::Detector,
+    /// 1 between PA and ATU, 2 antenna side of the ATU (record `coupler`).
+    pub coupler: u8,
+    /// Bit 0 forward, 1 reverse, 2 exciter power, 3 supply volts (`cal_info` bits 1-4).
+    pub filled: u8,
+    /// *N* (`cal_info` [31:16]).
+    pub n: u16,
+    /// `cal_supply_c`, 10⁻⁶.
+    pub supply_c: u32,
+    /// The power-constant sets, `cal_power[i]`: forward c1, c2; reverse c1, c2; exciter c1, c2.
+    pub sets: [[u32; 6]; 16],
+    pub set_count: usize,
+}
+
+/// The record fields P-SEN-1 fills (B4.8): `cal_info`, `cal_supply_c`, `cal_power[0..16]`,
+/// `coupler`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecordCal {
+    pub cal_info: u32,
+    pub cal_supply_c: u32,
+    pub cal_power: [[u32; 6]; 16],
+    pub coupler: u32,
+}
+
+fn be32(v: &[u8], at: usize) -> u32 {
+    u32::from_be_bytes([v[at], v[at + 1], v[at + 2], v[at + 3]])
+}
+
+impl PSen1 {
+    /// Decode and check a P-SEN-1 value (Table P-2): length 10 + 24 n; every rule of the table.
+    pub fn decode(v: &[u8]) -> Result<Self, Bad> {
+        use g7250_safety::limits::Detector;
+        if v.len() < 10 {
+            return Err(Bad);
+        }
+        let detector = match v[0] {
+            0 => Detector::MeanOnly,
+            1 => Detector::Pep,
+            2 => Detector::PepEnvelope,
+            _ => return Err(Bad),
+        };
+        let (coupler, filled) = (v[1], v[2]);
+        let n = u16::from_be_bytes([v[3], v[4]]);
+        let supply_c = be32(v, 5);
+        let set_count = v[9] as usize;
+        let bands = crate::record::TX_BANDS.len();
+        let ok = matches!(coupler, 1 | 2)
+            && filled & 0xF0 == 0
+            && filled & 0b11 == 0b11
+            && n != 0
+            && (filled & 0b1000 != 0 || supply_c == 0)
+            && (set_count == 1 || set_count == bands)
+            && v.len() == 10 + 24 * set_count;
+        if !ok {
+            return Err(Bad);
+        }
+        let mut sets = [[0u32; 6]; 16];
+        for (i, set) in sets.iter_mut().enumerate().take(set_count) {
+            for (k, c) in set.iter_mut().enumerate() {
+                *c = be32(v, 10 + 24 * i + 4 * k);
+            }
+            // Per quantity (forward, reverse, exciter): not filled, both constants 0; filled, c2
+            // not 0.
+            for q in 0..3 {
+                let (c1, c2) = (set[2 * q], set[2 * q + 1]);
+                let ok = if filled & (1 << q) != 0 { c2 != 0 } else { c1 == 0 && c2 == 0 };
+                if !ok {
+                    return Err(Bad);
+                }
+            }
+        }
+        Ok(PSen1 { detector, coupler, filled, n, supply_c, sets, set_count })
+    }
+
+    /// The record fields, unchanged from the value (0095 point 2).
+    pub fn record_fields(&self) -> RecordCal {
+        let cal_info = (self.n as u32) << 16 | (self.set_count as u32) << 8 | ((self.filled & 0x0F) as u32) << 1 | (self.set_count > 1) as u32;
+        RecordCal { cal_info, cal_supply_c: self.supply_c, cal_power: self.sets, coupler: self.coupler as u32 }
+    }
+
+    /// The laws of the safety core and the telemetry (B9.3 formula, 0097): forward and reverse
+    /// power from set 0 (per band from the band's set once the caller passes it), the supply
+    /// V = x / N × c. PA temperature and current are not in P-SEN-1 (0106).
+    pub fn sensor_cal(&self, set: usize) -> crate::telemetry::SensorCal {
+        use crate::telemetry::{Linear, PowerLaw};
+        let s = self.sets[set.min(self.set_count.saturating_sub(1))];
+        let law = |c1, c2| PowerLaw { c1_micro: c1, c2_micro: c2, n: self.n };
+        crate::telemetry::SensorCal {
+            fwd: Some(law(s[0], s[1])),
+            rev: Some(law(s[2], s[3])),
+            supply_mv: (self.filled & 0b1000 != 0).then(|| Linear { num: (self.supply_c / 1000) as i32, den: self.n as i32, offset: 0 }),
+            ..crate::telemetry::SensorCal::PENDING
+        }
+    }
+}
+
+/// P-SEN-1 from a set's entries: `Ok(None)` if the set does not hold it, `Err` if its value
+/// does not decode (0095; A1.12 item 1).
+pub fn p_sen_1(entries: &[u8]) -> Result<Option<PSen1>, Bad> {
+    payload::calibration_value(entries, "P-SEN-1").map(PSen1::decode).transpose()
+}
+
+/// P-PWR-2 as proposed in 0095 (Annex P, Table P-3; 60 bytes): every limit value of Table A3-2
+/// in a fixed order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PPwr2 {
+    pub s1_x1000: u32,
+    pub s2_x1000: u32,
+    pub p_min_mw: u32,
+    pub t_mc: [i32; 4],
+    pub hyst_mc: u32,
+    pub uv_unkey_mv: u32,
+    pub uv_reduce_mv: u32,
+    pub ov_mv: u32,
+    pub p_swr_mw: u32,
+    pub p_temp_mw: u32,
+    pub p_ssb_mean_mw: u32,
+    pub max_50mhz_mw: u32,
+}
+
+impl PPwr2 {
+    /// Decode and check a P-PWR-2 value (Table P-3): 60 bytes and the order rules.
+    pub fn decode(v: &[u8]) -> Result<Self, Bad> {
+        if v.len() != 60 {
+            return Err(Bad);
+        }
+        let u = |i: usize| be32(v, i);
+        let t = |i: usize| be32(v, i) as i32;
+        let p = PPwr2 {
+            s1_x1000: u(0),
+            s2_x1000: u(4),
+            p_min_mw: u(8),
+            t_mc: [t(12), t(16), t(20), t(24)],
+            hyst_mc: u(28),
+            uv_unkey_mv: u(32),
+            uv_reduce_mv: u(36),
+            ov_mv: u(40),
+            p_swr_mw: u(44),
+            p_temp_mw: u(48),
+            p_ssb_mean_mw: u(52),
+            max_50mhz_mw: u(56),
+        };
+        let [t1, t2, t3, t4] = p.t_mc;
+        let ok = p.s1_x1000 > 1000
+            && p.s2_x1000 > p.s1_x1000
+            && t2 > t1
+            && t3 > t2
+            && t4 > t3
+            && p.hyst_mc != 0
+            && p.hyst_mc <= i32::MAX as u32
+            && p.uv_reduce_mv > p.uv_unkey_mv
+            && p.ov_mv > p.uv_reduce_mv
+            && p.p_swr_mw > p.p_min_mw;
+        if ok { Ok(p) } else { Err(Bad) }
+    }
+
+    /// The thresholds of the limit evaluator (limits.rs). The forward-power row needs the
+    /// detector kind (P-SEN-1); its margin (P-PWR-3) stays 0 until set.
+    pub fn thresholds(&self, detector: Option<g7250_safety::limits::Detector>) -> g7250_safety::limits::Thresholds {
+        use g7250_safety::limits::{FwdLimits, SupplyLimits, SwrLimits, TempLimits, Thresholds};
+        Thresholds {
+            swr: Some(SwrLimits { s1_x1000: self.s1_x1000, s2_x1000: self.s2_x1000, p_min_mw: self.p_min_mw, p_swr_mw: self.p_swr_mw }),
+            pa_temp: Some(TempLimits { t_mc: self.t_mc, hyst_mc: self.hyst_mc as i32, p_temp_mw: self.p_temp_mw }),
+            supply: Some(SupplyLimits { low_mv: self.uv_reduce_mv, high_mv: self.ov_mv, unkey_mv: self.uv_unkey_mv }),
+            fwd: detector.map(|d| FwdLimits { detector: d, p_ssb_mean_mw: self.p_ssb_mean_mw, pep_margin_permille: 0 }),
+            ..Thresholds::PENDING
+        }
+    }
+}
+
+/// P-PWR-2 from a set's entries (0095 under 0094 (b) a board value; the 60-byte form is checked
+/// wherever it comes from): `Ok(None)` if absent, `Err` if it does not decode.
+pub fn p_pwr_2(entries: &[u8]) -> Result<Option<PPwr2>, Bad> {
+    payload::calibration_value(entries, "P-PWR-2").map(PPwr2::decode).transpose()
+}
+
 /// Source of a P-RX-2 candidate set (the T-B6-28 confirmation route of Annex P; 0060): a
 /// `SET_CALIBRATION` with this source that holds P-RX-2 and nothing else. Only a test build
 /// (app feature `prx2-candidate`) takes it, into RAM, never into the store; any other build
@@ -97,5 +277,96 @@ mod tests {
         assert_eq!(candidate(&with_source(CANDIDATE_SOURCE, &[("P-RX-2", &[0, 3])])), None);
         assert_eq!(candidate(&with_source(CANDIDATE_SOURCE, &[])), None);
         assert!(!is_candidate(&[0, 0]));
+    }
+
+    /// A P-SEN-1 value (Table P-2) with test constants: mean only, coupler 1, forward, reverse
+    /// and supply filled, N = 4095, one set.
+    fn p_sen_1_value() -> std::vec::Vec<u8> {
+        let mut v = std::vec![0u8, 1, 0b1011];
+        v.extend_from_slice(&4095u16.to_be_bytes());
+        v.extend_from_slice(&20_000_000u32.to_be_bytes()); // supply c: 20 V at full scale
+        v.push(1);
+        for c in [10_000_000u32, 1_000_000, 10_000_000, 1_000_000, 0, 0] {
+            v.extend_from_slice(&c.to_be_bytes());
+        }
+        v
+    }
+
+    #[test]
+    fn p_sen_1_decodes_fills_the_record_fields_and_gives_the_laws_0095() {
+        let p = PSen1::decode(&p_sen_1_value()).unwrap();
+        assert_eq!((p.detector, p.coupler, p.n, p.set_count), (g7250_safety::limits::Detector::MeanOnly, 1, 4095, 1));
+        let r = p.record_fields();
+        assert_eq!(r.cal_info, 4095 << 16 | 1 << 8 | 0b1011 << 1, "N, one set, filled bits 1-4, bit 0 clear");
+        assert_eq!((r.cal_supply_c, r.coupler, r.cal_power[0][0]), (20_000_000, 1, 10_000_000));
+        let cal = p.sensor_cal(0);
+        assert_eq!(cal.fwd.unwrap().mw(4095), Some(100_000), "the B9.3 formula with the record's constants");
+        assert_eq!(cal.supply_mv.unwrap().eval(4095), Some(20_000));
+        assert!(cal.pa_temp.is_none() && cal.pa_current_ma.is_none(), "not in P-SEN-1 (0106)");
+        // Found in a set's entries.
+        let s = set(&[("P-SEN-1", &p_sen_1_value())]);
+        assert_eq!(p_sen_1(&s[8..]), Ok(Some(p)));
+    }
+
+    #[test]
+    fn p_sen_1_rules_of_table_p_2() {
+        let good = p_sen_1_value();
+        let bad = |f: &dyn Fn(&mut std::vec::Vec<u8>)| {
+            let mut v = good.clone();
+            f(&mut v);
+            PSen1::decode(&v)
+        };
+        assert_eq!(bad(&|v| v.truncate(33)), Err(Bad), "length 10 + 24 n");
+        assert_eq!(bad(&|v| v.push(0)), Err(Bad));
+        assert_eq!(bad(&|v| v[0] = 3), Err(Bad), "detector kind 0-2");
+        assert_eq!(bad(&|v| v[1] = 0), Err(Bad), "coupler 1 or 2");
+        assert_eq!(bad(&|v| v[2] = 0b1_0011), Err(Bad), "filled bits 4-7 are 0");
+        assert_eq!(bad(&|v| v[2] = 0b1001), Err(Bad), "forward and reverse must be filled");
+        assert_eq!(bad(&|v| v[3..5].copy_from_slice(&[0, 0])), Err(Bad), "N not 0");
+        assert_eq!(bad(&|v| v[2] = 0b0011), Err(Bad), "supply c must be 0 when not filled");
+        assert_eq!(bad(&|v| v[9] = 2), Err(Bad), "n is 1 or tx_band_count");
+        assert_eq!(bad(&|v| v[10 + 4..10 + 8].copy_from_slice(&[0; 4])), Err(Bad), "c2 of a filled quantity not 0");
+        assert_eq!(bad(&|v| v[10 + 16..10 + 20].copy_from_slice(&[0, 0, 0, 1])), Err(Bad), "constants of a quantity not filled are 0");
+        // tx_band_count sets: accepted, cal_info bit 0 set.
+        let mut v = good.clone();
+        v[9] = crate::record::TX_BANDS.len() as u8;
+        for _ in 1..crate::record::TX_BANDS.len() {
+            let s: std::vec::Vec<u8> = good[10..34].to_vec();
+            v.extend_from_slice(&s);
+        }
+        assert_eq!(PSen1::decode(&v).map(|p| p.record_fields().cal_info & 1), Ok(1));
+    }
+
+    fn p_pwr_2_value() -> std::vec::Vec<u8> {
+        let f: [u32; 15] = [2000, 3000, 1_000, 60_000, 70_000, 80_000, 90_000, 5_000, 10_500, 11_730, 15_870, 20_000, 30_000, 25_000, 0];
+        f.iter().flat_map(|x| x.to_be_bytes()).collect()
+    }
+
+    #[test]
+    fn p_pwr_2_decodes_to_the_thresholds_and_checks_the_order_rules_0095() {
+        let p = PPwr2::decode(&p_pwr_2_value()).unwrap();
+        let th = p.thresholds(Some(g7250_safety::limits::Detector::MeanOnly));
+        assert_eq!(th.swr.unwrap().s2_x1000, 3000);
+        assert_eq!(th.pa_temp.unwrap().t_mc, [60_000, 70_000, 80_000, 90_000]);
+        let sup = th.supply.unwrap();
+        assert_eq!((sup.low_mv, sup.high_mv, sup.unkey_mv), (11_730, 15_870, 10_500), "REDUCE value = lower edge, over-voltage = upper edge");
+        assert_eq!(th.fwd.unwrap().p_ssb_mean_mw, 25_000);
+        assert!(p.thresholds(None).fwd.is_none(), "the forward row needs the detector kind of P-SEN-1");
+        let bad = |i: usize, x: u32| {
+            let mut v = p_pwr_2_value();
+            v[i..i + 4].copy_from_slice(&x.to_be_bytes());
+            PPwr2::decode(&v)
+        };
+        assert_eq!(PPwr2::decode(&p_pwr_2_value()[..56]), Err(Bad), "60 bytes");
+        assert_eq!(bad(0, 1000), Err(Bad), "S1 above 1000");
+        assert_eq!(bad(4, 2000), Err(Bad), "S2 above S1");
+        assert_eq!(bad(16, 60_000), Err(Bad), "T2 above T1");
+        assert_eq!(bad(24, 80_000), Err(Bad), "T4 above T3");
+        assert_eq!(bad(28, 0), Err(Bad), "hysteresis not 0");
+        assert_eq!(bad(36, 10_500), Err(Bad), "REDUCE above UNKEY");
+        assert_eq!(bad(40, 11_730), Err(Bad), "over-voltage above REDUCE");
+        assert_eq!(bad(44, 1_000), Err(Bad), "P_swr above P_min");
+        // Negative temperatures are i32.
+        assert!(bad(12, (-10_000i32) as u32).is_ok());
     }
 }
