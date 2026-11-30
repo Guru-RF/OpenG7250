@@ -404,3 +404,63 @@ def t_b8_16(ctx: Ctx):
                  "armed, which drops the arm (A3.5); not built here")
     finally:
         leave(ctx)
+
+
+# ---- batch 4: 0089, 0090 ------------------------------------------------------------------------------------------
+
+SENSOR_IMPLAUSIBLE, SELFTEST_FAILED = 9, 18  # FAULT_CODE (Table B8-3)
+
+
+@test("T-A3-65", own_boot=True)
+def t_a3_65(ctx: Ctx):
+    """A sensor model missing at start (simulated calibration set) gives FAULT_CODE 9 SENSOR_IMPLAUSIBLE, class 2, at
+    start-up; RX goes on; no code 18 is raised (A3.5; 0089)."""
+    need_proposed(ctx, "0089")
+    from .p2 import PORT_DDC0, wait_reachable
+    from .t_m3_faults import FAULT_CLASS, FAULT_CODE
+    ctx.need("power.cycle")
+    fresh(ctx)
+    try:
+        sensors(ctx, pa_temp_mc=None)  # missing, through the power cycle (hardware outlasts it)
+        ctx.fixture("power.cycle")
+        wait_reachable(ctx, "a start with the PA temperature sensor missing", 40)
+        with Host(ctx.net) as h:
+            h.start()
+            got = h.recv_alive(0.4, PORT_DDC0)
+            code, cls = read(h, FAULT_CODE), read(h, FAULT_CLASS)
+            ctx.eq("at start-up: FAULT_CODE 9 SENSOR_IMPLAUSIBLE, class 2", (code, cls), (SENSOR_IMPLAUSIBLE, 2))
+            ctx.check("no code 18 (SELFTEST_FAILED, reserved)", code != SELFTEST_FAILED, f"{code}")
+            ctx.check("RX goes on (DDC0 streams in the fault state)", len(got) > 0, f"{len(got)} DDC0 packets in 0.4 s")
+            h.stop()
+    finally:
+        leave(ctx)
+
+
+@test("T-A3-66", own_boot=True, whole=True)
+def t_a3_66(ctx: Ctx):
+    """With tx bit 4 = 1 and unarmed, a temperature sensor model that reads out of range gives SENSOR_IMPLAUSIBLE; with
+    tx bit 4 = 0 it gives none (Table A3-2; 0090). One model gives one half: an unlocked model (bit 4 = 1) the
+    first, a locked one (bit 4 = 0) the second; the half this endpoint cannot give is a part."""
+    need_proposed(ctx, "0090")
+    from .t_m3_faults import FAULT_CODE
+    from .t_mgmt import tx_bit4
+    ctx.need("sensor.set")
+    fresh(ctx)
+    try:
+        with Host(ctx.net) as h:
+            bit4 = tx_bit4(h)
+            h.start()
+            h.recv(0.1)
+            sensors(ctx, pa_temp_mc=200_000)  # outside the sensor's range (the model's simulated -40..150 degC)
+            h.keepalive()
+            h.recv(0.1)
+            code = read(h, FAULT_CODE)
+            if bit4 == 1:
+                ctx.eq("tx bit 4 = 1, unarmed: SENSOR_IMPLAUSIBLE", code, SENSOR_IMPLAUSIBLE)
+                ctx.part("the other half (tx bit 4 = 0: no fault): run on a locked model too")
+            else:
+                ctx.eq("tx bit 4 = 0: read, not judged: no fault", code, 0)
+                ctx.part("the other half (tx bit 4 = 1: SENSOR_IMPLAUSIBLE): run on an unlocked model too")
+            h.stop()
+    finally:
+        leave(ctx)
