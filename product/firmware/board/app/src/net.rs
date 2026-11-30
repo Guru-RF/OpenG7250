@@ -59,6 +59,19 @@ impl Later {
     }
 }
 
+/// Log each compaction since the last call with its cause: `store: compaction (<cause>)` (A1.7;
+/// proposed 0104 point 2).
+fn log_compactions(mgmt: &mut crate::mgmt_init::MgmtInit, server: &mut Server<g7250_board::logmem::Mem>) {
+    while let Some(c) = mgmt.store.as_mut().and_then(|s| s.take_compaction()) {
+        println!("net: {}", c.line());
+        server.log.push(Instant::now().as_millis(), format_args!("{}", c.line()));
+    }
+    if let Some(k) = mgmt.store.as_mut().map(|s| s.take_lost_compactions()).filter(|&k| k > 0) {
+        println!("net: store: compaction (and {} more)", k);
+        server.log.push(Instant::now().as_millis(), format_args!("store: compaction (and {k} more)"));
+    }
+}
+
 /// A failed flash operation (error flag, or not done within 2 x t_erase_max) raises
 /// INTERNAL_ERROR (class 2) and is logged; every fault entered is logged once (A3.5; A1.7).
 fn flash_failures(server: &mut Server<g7250_board::logmem::Mem>) {
@@ -760,6 +773,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         println!("net: {}", n);
         server.log.push(Instant::now().as_millis(), format_args!("{n}"));
     }
+    // The compactions of the start (a factory reset finished, a test build's), each with its
+    // cause (0104 point 2).
+    log_compactions(mgmt, server);
     server.log.push(Instant::now().as_millis(), format_args!("{start_note}"));
     // Unreadable store words (double ECC error, 0065 point 5; T-A1-87): logged once per start,
     // with each item that then had no readable record. No fault, no reset.
@@ -1239,6 +1255,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         reply = server.fail_reply((d.src_ip, d.src_port), m::Status::VerificationFailed, &mut mtx);
                     }
                     flash_failures(server);
+                    // Every compaction of this request (a store write, UPDATE_BEGIN's room), with
+                    // its cause (0104 point 2).
+                    log_compactions(mgmt, server);
                     p2.sync_faults(&mut chip, Instant::now().as_millis());
                     if let Some(n) = reply {
                         read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);

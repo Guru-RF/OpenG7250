@@ -235,7 +235,7 @@ pub fn apply_stored(m: &mut MgmtInit, e: g7250_radio::mgmt::Effect) -> Result<Op
         }
         Effect::ClearCalibration => {
             let st = m.store.as_mut().ok_or("no store")?;
-            st.compact_without(|k| k == Kind::Calibration).map_err(|_| "calibration")?;
+            st.compact_without(|k| k == Kind::Calibration, g7250_store::Cause::CalibrationCleared).map_err(|_| "calibration")?;
             m.calibration.clear();
             let _ = m.calibration.extend_from_slice(&[0u8; 37]);
             m.identify.calibration_id = [0; 32];
