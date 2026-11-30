@@ -552,3 +552,74 @@ def t_a3_02(ctx: Ctx):
         leave(ctx)
     ctx.part("forward power still over 200 ms after REDUCE: UNKEY 200-210 ms; the model's REDUCE always brings the PA "
              "inside the bound")
+
+
+@test("T-A3-18", whole=True)
+def t_a3_18(ctx: Ctx):
+    """In a tune cycle the drive is at the tune power before RF starts; the cycle ends unkeyed in each end case
+    (tuned, failed, abort, time limit, keyed timeout), and a PTT held at 1 through the cycle does not key after it
+    (A3.9b). "Before the first ATU relay moves" is a part: the model's rf.log has no ATU relays."""
+    from .t_m3_atu import SRC_ATU
+    for f in ("atu.sim", "pa.detector", "pa.observe", "rf.log"):
+        ctx.need(f)
+    ctx.fixture("pa.detector", kind="pep_env")
+    try:
+        with Host(ctx.net) as h:
+            p = Path(ctx, h, ddc=F14, duc=F14, cls=CLASS_CW)
+            o = p.o
+            o.set(drive=255)
+            try:
+                def start(label, **sim):
+                    wait_radio(o, 2.2)  # a start within 2 s of the last cycle's end is a no-op
+                    ctx.fixture("atu.sim", **sim)
+                    t = mark(ctx)
+                    o.write([(ATU_TUNE, 1)])
+                    o.idle(0.1)
+                    ts = tx_state(h)
+                    ctx.eq(f"{label}: the cycle keys (source ATU)", None if ts is None else (ts & 1, ts >> 8 & 0xF),
+                           (1, SRC_ATU))
+                    return t
+
+                def ended(label, reason, limit=None):
+                    ts = tx_state(h)
+                    want = (0, reason) if limit is None else (0, reason, limit)
+                    got = None if ts is None else (ts & 1, ts >> 16 & 0xFF) + ((ts >> 24,) if limit is not None else ())
+                    ctx.eq(f"{label}: ends unkeyed, reason {reason}", got, want)
+
+                # tuned, with the PTT set to 1 during the cycle and held after it
+                t = start("tuned", result="tuned", after_ms=300)
+                got = observe(ctx)
+                held(ctx, "tuned: the PEP from RF on held at the tune power (the drive set before RF)", got.get("pep_mw"),
+                     TUNE_MW)
+                o.set(ptt=True)
+                o.idle(0.5)
+                ended("tuned", 11)
+                ev = p.events()
+                end = first_after(ev, t, "key", lambda v: v == 0)
+                ctx.eq("a PTT held at 1 through the cycle does not key after it",
+                       first_after(ev, (end or t) + 1, "key", lambda v: v == 1), None)
+                o.set(ptt=False)
+                o.idle(0.1)
+                start("failed", result="failed", after_ms=300)
+                o.idle(0.5)
+                ended("failed", 11)
+                start("abort", result="none")
+                o.write([(ATU_TUNE, 0)])
+                o.idle(0.1)
+                ended("abort (ATU_TUNE = 0)", 1)
+                start("time limit (atu.sim tune_time_ms 1000)", result="none", tune_time_ms=1000)
+                o.idle(1.2)
+                ended("time limit", 4, 8)
+                ctx.fixture("atu.sim", tune_time_ms=TUNE_LIMIT_S * 1000)
+                start("keyed timeout", result="none")
+                radio_wait(ctx, 0.7)  # no High Priority packet: the keyed timeout (500 ms)
+                ended("keyed timeout", 2)
+            finally:
+                ctx.fixture("atu.sim", result="tuned", after_ms=300, tune_time_ms=TUNE_LIMIT_S * 1000)
+                o.set(ptt=False)
+                o.idle(0.06)
+                p.stop()
+                h.stop()
+    finally:
+        ctx.fixture("pa.detector", kind="mean")
+    ctx.part("the tune power set before the first ATU relay moves: the model's rf.log has no ATU relays")
