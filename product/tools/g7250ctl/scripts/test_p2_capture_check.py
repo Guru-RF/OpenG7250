@@ -25,6 +25,8 @@ expected = [
     ("IGNORED", "High Priority 1428-1435 (Alex 0-1)"),
     ("NOT-OPENED", "DDC audio = 260 bytes"),
     ("NOTE", "High Priority numbering (B11.6a), per session = from 1, 1 not newer"),
+    ("NOTE", "High Priority bursts from 127.0.0.1:50001 (B2.3 host note) = 1x three or more within 2 ms"),
+    ("OK", "High Priority bursts from 127.0.0.1:50000 (B2.3 host note) = none"),
 ]
 failed = [f"{v} {f}" for v, f in expected if not any(f" {v} " in line and f in line for line in out.splitlines())]
 if "# STREAM_STATUS seen: DDC0 running (rate not offered)" not in out:

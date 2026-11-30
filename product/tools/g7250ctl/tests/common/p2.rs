@@ -8,6 +8,7 @@
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Instant;
 
 use g7250ctl::p2::packets::{self, port};
 use g7250ctl::p2::regs;
@@ -19,7 +20,8 @@ pub const TOKEN: u32 = 0x1234_0001;
 /// The pairs the fake sends back for one written pair (address, value).
 pub type Answer = Box<dyn FnMut(u16, u32) -> Vec<(u16, u32)> + Send>;
 
-pub type Seen = Arc<Mutex<Vec<(u16, Vec<u8>)>>>;
+/// (radio port, datagram, time of receipt).
+pub type Seen = Arc<Mutex<Vec<(u16, Vec<u8>, Instant)>>>;
 
 pub struct P2Fake {
     pub radio: Radio,
@@ -30,6 +32,11 @@ impl P2Fake {
     /// The datagrams received on one radio port.
     pub fn on(&self, p: u16) -> Vec<Vec<u8>> {
         self.seen.lock().unwrap().iter().filter(|s| s.0 == p).map(|s| s.1.clone()).collect()
+    }
+
+    /// When the datagrams on one radio port were received.
+    pub fn times_on(&self, p: u16) -> Vec<Instant> {
+        self.seen.lock().unwrap().iter().filter(|s| s.0 == p).map(|s| s.2).collect()
     }
 }
 
@@ -56,7 +63,7 @@ pub fn p2_fake(answer: Answer) -> P2Fake {
             let mut buf = [0u8; 2048];
             while let Ok((n, from)) = s.recv_from(&mut buf) {
                 let d = buf[..n].to_vec();
-                seen.lock().unwrap().push((p, d.clone()));
+                seen.lock().unwrap().push((p, d.clone(), Instant::now()));
                 match p {
                     port::HIGH_PRIORITY if d[4] & 1 == 1 => {
                         let _ = regs_out.send_to(&packets::registers(0, &[(regs::TX_ARM_TOKEN, TOKEN)]), from);

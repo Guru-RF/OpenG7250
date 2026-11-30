@@ -189,6 +189,13 @@ pub fn next_hp_number(next: &mut u32) -> u32 {
 /// edge (B11.6a: an edge under 10 ms after its reference is ignored).
 pub const EDGE_GAP: Duration = Duration::from_millis(30);
 
+/// The least time between two High Priority packets this client sends (B2.3 host note, 0054):
+/// the radio's port 1027 holds two packets and is read every 2 ms, so a host stays within its
+/// figures with no more than two packets in 2 ms and the rest at least 1 ms apart. Keeping every
+/// packet 1 ms after the one before meets both. Each packet carries the whole state, so a change
+/// asked for meanwhile goes out, merged with any other, in the packet sent after the wait.
+pub const HP_MIN_GAP: Duration = Duration::from_millis(1);
+
 /// The longest single key this client makes.
 pub const MAX_KEY: Duration = Duration::from_secs(2);
 
@@ -232,6 +239,8 @@ pub struct Session {
     keying: bool,
     hw_timer: bool,
     last_cc: Instant,
+    /// When the last High Priority packet went out (HP_MIN_GAP).
+    hp_sent_at: Option<Instant>,
     /// C&C keepalive period (B5.6: the host SHOULD send one every 100 ms).
     pub keepalive: Duration,
     /// Pause between the set-up packets and the run bit.
@@ -269,6 +278,7 @@ impl Session {
             keying: false,
             hw_timer: true,
             last_cc: Instant::now(),
+            hp_sent_at: None,
             keepalive: Duration::from_millis(100),
             setup_gap: Duration::from_millis(50),
             hp_numbered: true,
@@ -322,8 +332,14 @@ impl Session {
     fn send_hp_numbered(&mut self, n: u32) -> io::Result<()> {
         let hp = self.hp;
         debug_assert!(!hp.ptt || self.keying, "PTT only inside key_carrier");
+        // Every High Priority packet (keepalive, key edge, set_tx, stop, a test's copy) goes out
+        // here, at least HP_MIN_GAP after the one before (B2.3 host note).
+        if let Some(left) = self.hp_sent_at.and_then(|t| (t + HP_MIN_GAP).checked_duration_since(Instant::now())) {
+            std::thread::sleep(left);
+        }
         self.sock.send_to(&packets::high_priority(n, &hp), self.radio.addr(port::HIGH_PRIORITY))?;
         self.last_cc = Instant::now();
+        self.hp_sent_at = Some(self.last_cc);
         if hp.ptt {
             self.last_ptt_at = Some(self.last_cc);
         }

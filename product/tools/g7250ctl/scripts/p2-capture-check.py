@@ -182,6 +182,20 @@ def numbering(L, st):
               verdict, "numbered mode needs three newer non-zero numbers in a row")
 
 
+def bursts(L, hp_times):
+    """B2.3 host note (0054): port 1027 holds two High Priority packets and is read every 2 ms, so a
+    third packet within 2 ms may be lost at the CH394, uncounted (a PTT or CWX edge in it with it).
+    Times are the relay's receive times, per host socket."""
+    for host, t in sorted(hp_times.items()):
+        t.sort()
+        n = sum(1 for a, b in zip(t, t[2:]) if b - a < 0.002)
+        if n:
+            L.add(1027, f"High Priority bursts from {host} (B2.3 host note)", f"{n}x three or more within 2 ms", "NOTE",
+                  "at most two in 2 ms, else 1 ms apart: more may be lost at the CH394 without a count")
+        else:
+            L.add(1027, f"High Priority bursts from {host} (B2.3 host note)", "none", "OK", "at most two in 2 ms, else 1 ms apart")
+
+
 def registers(L, d):
     for i in range(4, len(d) - 5, 6):
         a, v = struct.unpack(">HI", d[i:i + 6])
@@ -205,6 +219,7 @@ def main():
     back = collections.Counter()
     stream = collections.Counter()
     sent = collections.Counter()
+    hp_times = collections.defaultdict(list)
     for line in open(a.capture):
         if line.startswith("#"):
             continue
@@ -232,6 +247,7 @@ def main():
             duc_specific(L, d)
         elif rp == 1027:
             high_priority(L, d, st, host)
+            hp_times[host].append(float(t))
         elif rp == 1028:
             L.add(1028, "DDC audio", f"{len(d)} bytes", "NOT-OPENED", "0017: no socket on 1028 (B11.9)")
         elif rp == 1029:
@@ -243,6 +259,7 @@ def main():
         else:
             L.add(rp, "packet to a port G7250 does not open", f"{len(d)} bytes", "NOT-OPENED", "B2.3")
     numbering(L, st)
+    bursts(L, hp_times)
     print(f"# Compatibility list: {a.name} against the G7250-P2 spec (from {a.capture})")
     print(f"# host sent: " + ", ".join(f"{p}: {c}" for p, c in sorted(sent.items())))
     print(f"# target answered: " + ", ".join(f"{p}: {c}" for p, c in sorted(back.items())))

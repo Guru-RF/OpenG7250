@@ -297,6 +297,10 @@ for Linux, macOS and Windows.
 - `regs`: the register map of Table B8-2 and the codes of Table B8-3.
 - `session`: set-up, run, the 100 ms keepalive, receive by source port, register writes, the
   arm handshake, and stop.
+  Its High Priority packets go out at least 1 ms apart (`HP_MIN_GAP`; B2.3 host note, 0054):
+  port 1027 holds two and is read every 2 ms. A change asked for sooner waits, and goes out with
+  the whole state in the next packet. `scripts/p2-capture-check.py` flags a host that sends three
+  within 2 ms.
 
 The client sets the PTT bit in one place only, `key_carrier`, and that takes a `KeyPermit`.
 Only `KeyPermit::grant` builds a permit, and it needs three things: the command's explicit
