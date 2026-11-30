@@ -20,17 +20,19 @@
 /// Limit ids (Table B8-3) of the rows here.
 pub mod id {
     pub const SWR: u8 = 2;
+    pub const PA_TEMP: u8 = 3;
 }
 
 /// The thresholds in force of each row; `None`: pending hardware, the row does not act.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Thresholds {
     pub swr: Option<SwrLimits>,
+    pub pa_temp: Option<TempLimits>,
 }
 
 impl Thresholds {
     /// This build: every row waits for its values (Annex P).
-    pub const PENDING: Thresholds = Thresholds { swr: None };
+    pub const PENDING: Thresholds = Thresholds { swr: None, pa_temp: None };
 }
 
 /// SWR row (Table A3-2; A3.4a): `REDUCE` above S1 (cap `P_swr`, held to the end of the
@@ -47,6 +49,22 @@ pub struct SwrLimits {
     pub p_swr_mw: u32,
 }
 
+/// PA temperature row (Table A3-2; A3.4a), on the filtered temperature (filter P-SEN-4): `WARN`
+/// at T1, `REDUCE` at T2 (cap `P_temp`, lifted below T2 minus the hysteresis; it may change during
+/// a transmission), `UNKEY` with inhibit at T3 (the inhibit lifts below T3 minus the hysteresis),
+/// `FAULT` `PA_OVERTEMP` at T4 (its condition is gone below T4 minus the hysteresis, A3.5
+/// "Clearing"). "At or above" each threshold, as A3.4a words T2. `WARN` lifts below T1 (no
+/// hysteresis in today's text). All values P-PWR-2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TempLimits {
+    /// T1 to T4, m°C (the unit of `TLM_PA_TEMP` and `LIMIT_PA_TEMP`, Table B8-2).
+    pub t_mc: [i32; 4],
+    /// Hysteresis, m°C.
+    pub hyst_mc: i32,
+    /// `P_temp`, mW.
+    pub p_temp_mw: u32,
+}
+
 /// The window of the repeated-trip rule: 3 SWR `UNKEY` trips within 10 s (0020 §29).
 pub const SWR_REPEAT_MS: u64 = 10_000;
 pub const SWR_REPEAT_COUNT: usize = 3;
@@ -60,6 +78,8 @@ pub struct Sample {
     /// Forward and reflected power, mW; `None` if not measured.
     pub fwd_mw: Option<u32>,
     pub rev_mw: Option<u32>,
+    /// PA temperature, filtered (A3.4a; P-SEN-4), m°C.
+    pub pa_temp_mc: Option<i32>,
 }
 
 /// What the rows ask for after a sample.
@@ -93,6 +113,10 @@ pub struct Limits {
     swr_capped: bool,
     /// Times of the latest SWR `UNKEY` trips, newest last.
     swr_trips: [Option<u64>; SWR_REPEAT_COUNT],
+    /// PA temperature: at or above T2 and not yet below T2 minus the hysteresis.
+    temp_capped: bool,
+    /// At or above T4 and not yet below T4 minus the hysteresis (`PA_OVERTEMP` condition).
+    overtemp: bool,
     /// `LIMIT_STATUS` bits 0-15: limiting now.
     limiting: u16,
     /// `LIMIT_STATUS` bits 16-31: tripped since the last TX request.
@@ -105,7 +129,7 @@ pub struct Limits {
 
 impl Limits {
     pub const fn new(th: Thresholds) -> Self {
-        Limits { th, swr_capped: false, swr_trips: [None; SWR_REPEAT_COUNT], limiting: 0, tripped: 0, inhibit: 0, trips: 0 }
+        Limits { th, swr_capped: false, swr_trips: [None; SWR_REPEAT_COUNT], temp_capped: false, overtemp: false, limiting: 0, tripped: 0, inhibit: 0, trips: 0 }
     }
 
     /// New thresholds in force (a tier changed, A3.4 rule 2); the state of the rows is kept.
@@ -151,7 +175,63 @@ impl Limits {
     pub fn step(&mut self, s: &Sample) -> Outcome {
         let mut o = Outcome::default();
         self.swr(s, &mut o);
+        self.pa_temp(s, &mut o);
         o
+    }
+
+    /// `PA_OVERTEMP`'s condition is gone (A3.5 "Clearing"): below T4 minus the hysteresis. With
+    /// the thresholds pending it is never gone: the clear is refused, the safe side.
+    pub fn pa_overtemp_gone(&self) -> bool {
+        self.th.pa_temp.is_some() && !self.overtemp
+    }
+
+    fn pa_temp(&mut self, s: &Sample, o: &mut Outcome) {
+        let Some(l) = self.th.pa_temp else { return };
+        let Some(t) = s.pa_temp_mc else {
+            // No reading this time: the caps and the inhibit stand as they are.
+            if self.temp_capped {
+                o.cap(l.p_temp_mw);
+            }
+            return;
+        };
+        let [t1, t2, t3, t4] = l.t_mc;
+        // WARN: limiting while at or above T1.
+        let warn = t >= t1;
+        // REDUCE: from T2 until below T2 - hysteresis.
+        if t >= t2 {
+            self.temp_capped = true;
+        } else if t < t2 - l.hyst_mc {
+            self.temp_capped = false;
+        }
+        if warn || self.temp_capped {
+            self.limiting |= 1 << id::PA_TEMP;
+        } else {
+            self.limiting &= !(1 << id::PA_TEMP);
+        }
+        if self.temp_capped {
+            o.cap(l.p_temp_mw);
+        }
+        // UNKEY with inhibit: from T3; the inhibit until below T3 - hysteresis. The inhibit stands
+        // also while unkeyed (no key while it stands); a trip is an unkey that happens.
+        if t >= t3 {
+            self.inhibit |= 1 << id::PA_TEMP;
+            if s.keyed {
+                o.unkey(id::PA_TEMP);
+                self.trip(id::PA_TEMP);
+            }
+        } else if t < t3 - l.hyst_mc {
+            self.inhibit &= !(1 << id::PA_TEMP);
+        }
+        // FAULT PA_OVERTEMP: entered once per crossing of T4 (a FAULT is a trip, keyed or not).
+        if t >= t4 {
+            if !self.overtemp {
+                self.overtemp = true;
+                o.fault(crate::fault::code::PA_OVERTEMP);
+                self.trip(id::PA_TEMP);
+            }
+        } else if t < t4 - l.hyst_mc {
+            self.overtemp = false;
+        }
     }
 
     fn swr(&mut self, s: &Sample, o: &mut Outcome) {
@@ -203,7 +283,7 @@ mod tests {
     const SWR: SwrLimits = SwrLimits { s1_x1000: 2000, s2_x1000: 3000, p_min_mw: 1_000, p_swr_mw: 20_000 };
 
     fn swr_only() -> Limits {
-        Limits::new(Thresholds { swr: Some(SWR) })
+        Limits::new(Thresholds { swr: Some(SWR), ..Thresholds::PENDING })
     }
 
     /// Reflected power giving exactly SWR `s` at forward power `f`: r = f × ((s-1)/(s+1))².
@@ -213,7 +293,7 @@ mod tests {
     }
 
     fn keyed(now: u64, f: u32, r: u32) -> Sample {
-        Sample { now_ms: now, keyed: true, fwd_mw: Some(f), rev_mw: Some(r) }
+        Sample { now_ms: now, keyed: true, fwd_mw: Some(f), rev_mw: Some(r), ..Default::default() }
     }
 
     #[test]
@@ -265,7 +345,7 @@ mod tests {
         assert_eq!(l.step(&keyed(1, 1_001, 1_001)).unkey, Some(id::SWR));
         // Unkeyed: not evaluated (no RF commanded; RF while not keyed is its own row).
         let mut l = swr_only();
-        assert_eq!(l.step(&Sample { now_ms: 0, keyed: false, fwd_mw: Some(50_000), rev_mw: Some(50_000) }), Outcome::default());
+        assert_eq!(l.step(&Sample { now_ms: 0, keyed: false, fwd_mw: Some(50_000), rev_mw: Some(50_000), ..Default::default() }), Outcome::default());
     }
 
     #[test]
@@ -297,5 +377,83 @@ mod tests {
         assert_eq!(l.step(&bad(5_000)).fault, None);
         assert_eq!(l.step(&bad(10_000)).fault, None, "the first is 10 s old: out of the window");
         assert_eq!(l.step(&bad(14_000)).fault, Some(crate::fault::code::SWR_REPEATED), "5, 10 and 14 s");
+    }
+
+    const TEMP: TempLimits = TempLimits { t_mc: [60_000, 70_000, 80_000, 90_000], hyst_mc: 5_000, p_temp_mw: 30_000 };
+
+    fn temp(now: u64, keyed: bool, t: i32) -> Sample {
+        Sample { now_ms: now, keyed, pa_temp_mc: Some(t), ..Default::default() }
+    }
+
+    fn temp_only() -> Limits {
+        Limits::new(Thresholds { pa_temp: Some(TEMP), ..Thresholds::PENDING })
+    }
+
+    #[test]
+    fn pa_temp_warn_at_t1_without_hysteresis() {
+        let mut l = temp_only();
+        assert_eq!(l.step(&temp(0, true, 59_999)), Outcome::default());
+        assert_eq!(l.limit_status(), 0);
+        assert_eq!(l.step(&temp(1, true, 60_000)), Outcome::default(), "WARN: no action");
+        assert_eq!(l.limit_status(), 1 << id::PA_TEMP, "limiting");
+        l.step(&temp(2, true, 59_999));
+        assert_eq!(l.limit_status(), 0, "below T1: WARN lifts (no WARN hysteresis today)");
+    }
+
+    #[test]
+    fn pa_temp_cap_from_t2_lifts_only_below_t2_minus_hysteresis() {
+        let mut l = temp_only();
+        assert_eq!(l.step(&temp(0, true, 69_999)).cap_mw, None);
+        assert_eq!(l.step(&temp(1, true, 70_000)).cap_mw, Some(30_000), "at T2: REDUCE");
+        assert_eq!(l.step(&temp(2, true, 65_000)).cap_mw, Some(30_000), "at T2 - hysteresis: still capped");
+        assert_eq!(l.step(&temp(3, true, 64_999)).cap_mw, None, "below T2 - hysteresis: lifted");
+        assert_eq!(l.limit_status() & (1 << id::PA_TEMP), 1 << id::PA_TEMP, "still above T1: WARN");
+        // The cap may change during a transmission: it comes back at T2 again.
+        assert_eq!(l.step(&temp(4, true, 70_500)).cap_mw, Some(30_000));
+        // A sample without a reading keeps the cap.
+        assert_eq!(l.step(&Sample { now_ms: 5, keyed: true, ..Default::default() }).cap_mw, Some(30_000));
+        assert_eq!(l.trips(), 0, "REDUCE is no trip");
+    }
+
+    #[test]
+    fn pa_temp_t3_unkeys_with_an_inhibit_that_lifts_below_t3_minus_hysteresis() {
+        let mut l = temp_only();
+        let o = l.step(&temp(0, true, 80_000));
+        assert_eq!(o.unkey, Some(id::PA_TEMP));
+        assert_eq!((l.inhibit(), l.trips()), (1 << id::PA_TEMP, 1));
+        assert_eq!(l.limit_status() >> 16, 1 << id::PA_TEMP, "tripped");
+        // Unkeyed: the inhibit stands while not below T3 - hysteresis; no further trip.
+        assert_eq!(l.step(&temp(1, false, 75_000)).unkey, None);
+        assert_eq!(l.inhibit(), 1 << id::PA_TEMP, "at T3 - hysteresis: still inhibited");
+        l.step(&temp(2, false, 74_999));
+        assert_eq!(l.inhibit(), 0, "below T3 - hysteresis: lifted");
+        assert_eq!(l.trips(), 1);
+        // At T3 while unkeyed: the inhibit is set, nothing to unkey, no trip (today's text).
+        let mut l = temp_only();
+        assert_eq!(l.step(&temp(0, false, 85_000)).unkey, None);
+        assert_eq!((l.inhibit(), l.trips()), (1 << id::PA_TEMP, 0));
+    }
+
+    #[test]
+    fn pa_temp_t4_enters_pa_overtemp_once_and_its_condition_goes_below_t4_minus_hysteresis() {
+        let mut l = temp_only();
+        assert_eq!(l.step(&temp(0, false, 20_000)), Outcome::default());
+        assert!(l.pa_overtemp_gone(), "no crossing yet: nothing to clear stands in the way");
+        let o = l.step(&temp(1, true, 90_000));
+        assert_eq!((o.unkey, o.fault), (Some(id::PA_TEMP), Some(crate::fault::code::PA_OVERTEMP)));
+        assert_eq!(l.trips(), 2, "the T3 UNKEY and the T4 FAULT, each a trip of UNKEY or stronger");
+        assert!(!l.pa_overtemp_gone());
+        // Held above T4: no second entry.
+        assert_eq!(l.step(&temp(2, false, 95_000)).fault, None);
+        l.step(&temp(3, false, 85_000));
+        assert!(!l.pa_overtemp_gone(), "at T4 - hysteresis: not gone");
+        l.step(&temp(4, false, 84_999));
+        assert!(l.pa_overtemp_gone(), "below T4 - hysteresis: gone");
+        // A new crossing is a new entry, also while unkeyed (a FAULT is a trip keyed or not).
+        let o = l.step(&temp(5, false, 90_000));
+        assert_eq!((o.unkey, o.fault), (None, Some(crate::fault::code::PA_OVERTEMP)));
+        assert_eq!(l.trips(), 3);
+        // Thresholds pending: never gone (the clear is refused).
+        assert!(!Limits::new(Thresholds::PENDING).pa_overtemp_gone());
     }
 }
