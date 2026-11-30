@@ -5,8 +5,8 @@
 - Date: 2026-11-30
 - Builds on: 0007 Decision 4 and 5 (limits, fault state), 0020 §29, 0022 §27, §32, §42 (counters,
   inhibits); 0091 (proposed).
-- Question for ON8ST: are the four points fixed as below (yes = (a))? Point 4 was added on
-  2026-11-30, after the first three went on the list.
+- Question for ON8ST: are the four points fixed as below (yes = (a))? Point 4 was added, and
+  point 2's supply rule amended, on 2026-11-30, after the first three went on the list.
 
 ## Context
 
@@ -26,9 +26,13 @@ firmware could choose differently.
    the first sensor reading after start:
    - the temperature inhibit holds while the filtered temperature is at or above T3 minus the
      hysteresis;
-   - the supply inhibit is set at start if the supply is outside the range, and lifts after the
-     supply has been inside the range for 2 s, counted from that first reading. With 0091 (a), the
-     same holds below the lower `UNKEY` value.
+   - the supply inhibit is set at start if the supply is above the range (over-voltage), and,
+     with 0091 (a), if it is below the lower `UNKEY` value. It lifts after the supply has been
+     inside the range for 2 s, counted from that first reading. A supply under the range but at
+     or above the lower `UNKEY` value sets no inhibit at start, as it sets none while running
+     unkeyed. (Amended 2026-11-30, before acceptance, from the check of fw-m2's prepared branch:
+     the first text set the inhibit for any supply outside the range, which a reset would have
+     added rather than judged again.)
 
    Since the arm is dropped by any reset (Table A3-1 event 5), this only changes whether the next
    arm is refused with `INHIBITED`.
