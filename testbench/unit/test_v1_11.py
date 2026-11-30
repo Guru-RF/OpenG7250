@@ -168,5 +168,43 @@ class Minor(unittest.TestCase):
         self.assertEqual(m.FORMAT_MINOR, 11)
 
 
+class LateEraseOf0073(unittest.TestCase):
+    """T-A1-16, T-A1-04: the late erase armed for 0073's SET_FIRST_SECRET, not taken (no erase came), is cleared
+    before the test's restarts after it, not left for the test end (emu run on 9490a74)."""
+
+    def test_cleared_before_the_return(self):
+        from testbench import t_flash, t_store
+        r = Runner()
+        ctx = ctx_for(r)
+        ctx.endpoint["fixtures"] += ["flash.log"]
+
+        class M:
+            def __init__(self, net):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def next_id(self):
+                return 1
+
+            def post(self, msg):
+                pass
+
+            def listen(self, msg, t):
+                return [dict(status=36)]  # answered at once: no erase ran
+        with mock.patch.object(t_store, "Mgmt", M), mock.patch.object(t_store, "flog_start", lambda ctx: None), \
+                mock.patch.object(t_flash, "flog", lambda ctx, first=0: []):
+            going_on = t_store.hung_at_the_end(ctx, mock.Mock(), lambda: (False, True, 2))
+        self.assertTrue(going_on)
+        self.assertEqual([op for op, a in r.calls if op == "flash.fault"], ["flash.fault", "flash.fault"])
+        self.assertEqual(r.calls[-1], ("flash.fault", {"clear": True}))
+        self.assertEqual(r.armed, {})
+        self.assertTrue(any("after the late erase of 0073: flash.fault still armed" in n for n in ctx.notes), ctx.notes)
+
+
 if __name__ == "__main__":
     unittest.main()

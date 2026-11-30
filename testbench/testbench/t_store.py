@@ -482,6 +482,8 @@ def hung_at_the_end(ctx, clock, window) -> bool:
             ra = req_retransmit(a, "SET_FIRST_SECRET", os.urandom(32))
             ctx.eq("A's retry after the 55: 36", ra["status"] if ra else None, 36)
     finally:
+        # (v1.11) a late erase not taken (no erase came) would hit the start check of a restart after this
+        ctx.clear_armed("after the late erase of 0073")
         back()
     return True
 
