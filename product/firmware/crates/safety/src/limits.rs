@@ -249,6 +249,12 @@ pub struct Limits {
     swr_trips: [Option<u64>; SWR_REPEAT_COUNT],
     /// PA temperature: at or above T2 and not yet below T2 minus the hysteresis.
     temp_capped: bool,
+    /// PA temperature WARN: at or above T1 and not yet below T1 minus the hysteresis (0107 point 1).
+    temp_warn: bool,
+    /// A first reading has been judged since this evaluator started (0107 point 2: a reset clears
+    /// no inhibit; every inhibit is judged again from the first reading).
+    temp_seen: bool,
+    supply_seen: bool,
     /// At or above T4 and not yet below T4 minus the hysteresis (`PA_OVERTEMP` condition).
     overtemp: bool,
     /// Forward power: when `REDUCE` started (held to the next TX request).
@@ -274,7 +280,7 @@ pub struct Limits {
 
 impl Limits {
     pub const fn new(th: Thresholds) -> Self {
-        Limits { th, swr_capped: false, swr_trips: [None; SWR_REPEAT_COUNT], temp_capped: false, overtemp: false, fwd_reduce_at: None, supply_inside_since: None, sensor_seen_ms: [None; 5], implausible: false, rf_commanded_until: None, rf_fault: false, limiting: 0, tripped: 0, inhibit: 0, trips: 0 }
+        Limits { th, swr_capped: false, swr_trips: [None; SWR_REPEAT_COUNT], temp_capped: false, temp_warn: false, temp_seen: false, supply_seen: false, overtemp: false, fwd_reduce_at: None, supply_inside_since: None, sensor_seen_ms: [None; 5], implausible: false, rf_commanded_until: None, rf_fault: false, limiting: 0, tripped: 0, inhibit: 0, trips: 0 }
     }
 
     /// New thresholds in force (a tier changed, A3.4 rule 2); the state of the rows is kept.
@@ -304,7 +310,7 @@ impl Limits {
 
     /// `TX_STATE` bit 1: a `WARN` is active (PA temperature at or above T1, below the cap).
     pub fn warn_active(&self) -> bool {
-        self.limiting & (1 << id::PA_TEMP) != 0 && !self.temp_capped
+        self.temp_warn && !self.temp_capped
     }
 
     /// `TX_STATE` bit 2: a `REDUCE` is active (a fixed cap, or the drive lowered by forward power
@@ -411,6 +417,16 @@ impl Limits {
         let Some(v) = s.supply_mv else { return };
         let bit = 1 << id::SUPPLY_VOLTAGE;
         let inside = (l.low_mv..=l.high_mv).contains(&v);
+        // The first reading after a start (0107 point 2 as amended): above the range
+        // (over-voltage) the inhibit is set, and lifts after 2 s inside counted from this reading;
+        // a reset clears none by itself. Below the UNKEY value it is set too, by the 0091 (a)
+        // rule below, which holds for every unkeyed reading, the first included.
+        if !self.supply_seen {
+            self.supply_seen = true;
+            if v > l.high_mv {
+                self.inhibit |= bit;
+            }
+        }
         if inside {
             let since = *self.supply_inside_since.get_or_insert(s.now_ms);
             if s.now_ms.saturating_sub(since) >= SUPPLY_INHIBIT_LIFT_MS {
@@ -534,8 +550,21 @@ impl Limits {
             return;
         };
         let [t1, t2, t3, t4] = l.t_mc;
-        // WARN: limiting while at or above T1.
-        let warn = t >= t1;
+        // WARN: from T1 until below T1 - hysteresis, so that it does not flicker (0107 point 1).
+        if t >= t1 {
+            self.temp_warn = true;
+        } else if t < t1 - l.hyst_mc {
+            self.temp_warn = false;
+        }
+        let warn = self.temp_warn;
+        // The first reading after a start: the inhibit holds while at or above T3 - hysteresis
+        // (0107 point 2; a reset clears no inhibit by itself).
+        if !self.temp_seen {
+            self.temp_seen = true;
+            if t >= t3 - l.hyst_mc {
+                self.inhibit |= 1 << id::PA_TEMP;
+            }
+        }
         // REDUCE: from T2 until below T2 - hysteresis.
         if t >= t2 {
             self.temp_capped = true;
@@ -552,26 +581,27 @@ impl Limits {
         }
         // UNKEY with inhibit: from T3; the inhibit until below T3 - hysteresis. The inhibit stands
         // also while unkeyed (no key while it stands); a trip is an unkey that happens.
+        let mut tripped_here = false;
         if t >= t3 {
             self.inhibit |= 1 << id::PA_TEMP;
             if s.keyed {
                 o.unkey(id::PA_TEMP);
                 self.trip(id::PA_TEMP);
+                tripped_here = true;
             }
         } else if t < t3 - l.hyst_mc {
             self.inhibit &= !(1 << id::PA_TEMP);
         }
         // FAULT PA_OVERTEMP: entered once per crossing of T4 (a FAULT is a trip, keyed or not).
-        // Proposed 0107 point 4 (not accepted): one sample crossing T3 and T4 together would be
-        // one trip, the strongest action. Today's text is silent, so this counts 2 trips (the T3
-        // UNKEY above and this FAULT) until ON8ST decides; the test
-        // pa_temp_t4_enters_pa_overtemp_once_and_its_condition_goes_below_t4_minus_hysteresis pins
-        // it.
+        // 0107 point 4: one sample that crosses T3 and T4 together is one trip, the strongest
+        // action (the FAULT); the T3 UNKEY of this same sample has counted it already.
         if t >= t4 {
             if !self.overtemp {
                 self.overtemp = true;
                 o.fault(crate::fault::code::PA_OVERTEMP);
-                self.trip(id::PA_TEMP);
+                if !tripped_here {
+                    self.trip(id::PA_TEMP);
+                }
             }
         } else if t < t4 - l.hyst_mc {
             self.overtemp = false;
@@ -737,14 +767,18 @@ mod tests {
     }
 
     #[test]
-    fn pa_temp_warn_at_t1_without_hysteresis() {
+    fn pa_temp_warn_at_t1_lifts_below_t1_minus_hysteresis_0107() {
         let mut l = temp_only();
         assert_eq!(l.step(&temp(0, true, 59_999)), Outcome::default());
         assert_eq!(l.limit_status(), 0);
         assert_eq!(l.step(&temp(1, true, 60_000)), Outcome::default(), "WARN: no action");
         assert_eq!(l.limit_status(), 1 << id::PA_TEMP, "limiting");
         l.step(&temp(2, true, 59_999));
-        assert_eq!(l.limit_status(), 0, "below T1: WARN lifts (no WARN hysteresis today)");
+        assert!(l.warn_active(), "just below T1: WARN holds (0107 point 1, no flicker)");
+        l.step(&temp(3, true, 55_000));
+        assert!(l.warn_active(), "at T1 - hysteresis: holds");
+        l.step(&temp(4, true, 54_999));
+        assert_eq!((l.limit_status(), l.warn_active()), (0, false), "below T1 - hysteresis: lifts");
     }
 
     #[test]
@@ -788,7 +822,8 @@ mod tests {
         assert!(l.pa_overtemp_gone(), "no crossing yet: nothing to clear stands in the way");
         let o = l.step(&temp(1, true, 90_000));
         assert_eq!((o.unkey, o.fault), (Some(id::PA_TEMP), Some(crate::fault::code::PA_OVERTEMP)));
-        assert_eq!(l.trips(), 2, "the T3 UNKEY and the T4 FAULT, each a trip of UNKEY or stronger");
+        assert_eq!(l.trips(), 1, "0107 point 4: T3 and T4 crossed in one sample are one trip");
+        assert_eq!(l.limit_status() >> 16, 1 << id::PA_TEMP);
         assert!(!l.pa_overtemp_gone());
         // Held above T4: no second entry.
         assert_eq!(l.step(&temp(2, false, 95_000)).fault, None);
@@ -799,7 +834,13 @@ mod tests {
         // A new crossing is a new entry, also while unkeyed (a FAULT is a trip keyed or not).
         let o = l.step(&temp(5, false, 90_000));
         assert_eq!((o.unkey, o.fault), (None, Some(crate::fault::code::PA_OVERTEMP)));
-        assert_eq!(l.trips(), 3);
+        assert_eq!(l.trips(), 2, "a later crossing is a trip of its own");
+        // Crossed one by one, keyed: the T3 UNKEY and later the T4 FAULT are two trips.
+        let mut l = temp_only();
+        l.step(&temp(0, true, 20_000));
+        assert_eq!(l.step(&temp(1, true, 80_000)).unkey, Some(id::PA_TEMP));
+        assert_eq!(l.step(&temp(2, false, 90_000)).fault, Some(crate::fault::code::PA_OVERTEMP));
+        assert_eq!(l.trips(), 2);
         // Thresholds pending: never gone (the clear is refused).
         assert!(!Limits::new(Thresholds::PENDING).pa_overtemp_gone());
     }
@@ -958,6 +999,55 @@ mod tests {
         let mut l = supply_only();
         assert_eq!(l.step(&volts(0, false, 11_000)), Outcome::default());
         assert_eq!((l.limit_status(), l.inhibit()), (0, 0));
+        // With 0107 point 2 as amended: a first reading after a start below the UNKEY value sets
+        // the inhibit too; one between it and the range does not (above).
+        let mut l = supply_only();
+        l.step(&volts(0, false, 10_000));
+        assert_eq!((l.inhibit(), l.trips()), (1 << id::SUPPLY_VOLTAGE, 0));
+    }
+
+    #[test]
+    fn inhibits_are_judged_again_from_the_first_reading_after_a_start_0107() {
+        // 0107 point 2: a reset clears no inhibit by itself. A new evaluator (a start) at a
+        // temperature at or above T3 - hysteresis holds the inhibit from its first reading.
+        let mut l = temp_only();
+        l.step(&temp(0, false, 75_000));
+        assert_eq!(l.inhibit(), 1 << id::PA_TEMP, "at T3 - hysteresis at start: inhibited");
+        let mut l = temp_only();
+        l.step(&temp(0, false, 74_999));
+        assert_eq!(l.inhibit(), 0, "below it: not");
+        // The supply above the range at start (over-voltage): inhibited, lifting 2 s inside from
+        // then on; no trip, nothing unkeyed.
+        let mut l = supply_only();
+        assert_eq!(l.step(&volts(0, false, 16_000)).unkey, None);
+        assert_eq!((l.inhibit(), l.trips()), (1 << id::SUPPLY_VOLTAGE, 0));
+        l.step(&volts(10, false, 13_800));
+        l.step(&volts(2_009, false, 13_800));
+        assert_eq!(l.inhibit(), 1 << id::SUPPLY_VOLTAGE);
+        l.step(&volts(2_010, false, 13_800));
+        assert_eq!(l.inhibit(), 0);
+        // Below the range but above the UNKEY value at start (11.0 V): no inhibit (point 2 as
+        // amended; with 0091 (a) only below the UNKEY value, tested in the 0091 test).
+        let mut l = supply_only();
+        l.step(&volts(0, false, 11_000));
+        assert_eq!(l.inhibit(), 0);
+        // Inside the range at start: no inhibit at all.
+        let mut l = supply_only();
+        l.step(&volts(0, false, 13_800));
+        assert_eq!(l.inhibit(), 0);
+    }
+
+    #[test]
+    fn a_threshold_crossed_while_unkeyed_that_sets_an_inhibit_is_no_trip_0107() {
+        // 0107 point 3: UNKEY counts only when it ends a transmission; T3 or an over-voltage
+        // while unkeyed shows only in LIMIT_INHIBIT; a FAULT counts keyed or not.
+        let mut l = Limits::new(Thresholds { pa_temp: Some(TEMP), supply: Some(SUPPLY), ..Thresholds::PENDING });
+        l.step(&Sample { now_ms: 0, pa_temp_mc: Some(20_000), supply_mv: Some(13_800), ..Default::default() });
+        l.step(&Sample { now_ms: 1, pa_temp_mc: Some(82_000), supply_mv: Some(16_000), ..Default::default() });
+        assert_eq!((l.trips(), l.limit_status() >> 16), (0, 0));
+        assert_eq!(l.inhibit(), 1 << id::PA_TEMP | 1 << id::SUPPLY_VOLTAGE);
+        l.step(&Sample { now_ms: 2, pa_temp_mc: Some(91_000), supply_mv: Some(16_000), ..Default::default() });
+        assert_eq!(l.trips(), 1, "T4 while unkeyed: a FAULT, one trip");
     }
 
     #[test]
@@ -1096,6 +1186,8 @@ mod tests {
         assert_eq!(o.unkey, Some(id::SWR));
         assert_eq!(l.trips(), 2);
         assert_eq!(l.limit_status() >> 16, 1 << id::SWR | 1 << id::PA_TEMP);
+        // The supply's first reading was under the range but above the UNKEY value: no inhibit at
+        // start (0107 point 2 as amended).
         assert_eq!(l.inhibit(), 1 << id::PA_TEMP);
     }
 
