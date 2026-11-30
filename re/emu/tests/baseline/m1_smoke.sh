@@ -68,6 +68,8 @@ echo "[2p] a split full run merged: the same counts and checks as one run, a mis
 python3 tests/baseline/merge_check.py >/dev/null 2>&1 && ok merge || bad merge
 echo "[2q] lane/multi_lane.sh: N lanes at once, each in its own tree, a host sampler, the summary with the overlap, a lane's failure the job's (no emulator)"
 python3 tests/baseline/multi_lane_check.py >/dev/null 2>&1 && ok multi_lane || bad multi_lane
+echo "[2r] lane/run_info.py: a product run's bench commit (its extract against git, file for file) and emulator commit beside its result.json (no emulator)"
+python3 tests/baseline/run_info_check.py >/dev/null 2>&1 && ok run_info || bad run_info
 
 if [ ! -x "$RN" ] && [ ! -f "$RN" ]; then
   echo "[3-4] SKIP (pinned Renode not found at tools/renode-1.17.0)"

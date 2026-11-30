@@ -5,12 +5,15 @@ runs by a manifest (T-B3-33 and T-B8-19 in lane 1, the rest round robin) and mer
 - the merged result has the same summary, the same status per test, the same false checks, the same number of
   fixture calls over 10 s and the same notes as the single run, and its results are in the full list's order;
 - a part without one test, a test in two parts, and a fixed-port test skipped for want of its port each stop the
-  merge with "SPLIT ERROR" (exit 2), named.
+  merge with "SPLIT ERROR" (exit 2), named;
+- with run-info.json in each part (lane/run_info.py, 2026-11-30): the same bench and emulator commits merge and keep
+  run_info per lane; a part on another emulator or bench commit, or run-info.json in some parts only, is a SPLIT ERROR.
 The fake runs live in .private/product-runs/mergecheck-<pid>-* and are removed at the end. Skips (exit 0, named)
 when the source run is not there.
 
   python3 tests/baseline/merge_check.py [run id]
 """
+import copy
 import json
 import os
 import shutil
@@ -36,7 +39,7 @@ def check(name, c, detail=""):
     print("%s %s%s" % ("ok  " if c else "FAIL", name, "" if c else " | %s" % str(detail)[:300]))
 
 
-def parts(lanes, mutate=None):
+def parts(lanes, mutate=None, info=None):
     runs = []
     for k, part_ids in enumerate(lanes, 1):
         run = "%s-%s-l%d" % (tag, len(made), k)
@@ -44,11 +47,14 @@ def parts(lanes, mutate=None):
         os.makedirs(d)
         made.append(d)
         p = dict(r)
-        p["results"] = [e for e in r["results"] if e["id"] in set(part_ids)]
+        # copies: a mutate must not change the source run's entries for the parts made after it
+        p["results"] = [copy.deepcopy(e) for e in r["results"] if e["id"] in set(part_ids)]
         if mutate:
             mutate(k, p)
         p["summary"] = {s: sum(1 for e in p["results"] if e["status"] == s) for s in ("pass", "fail", "skip", "blocked", "error", "not_run")}
         json.dump(p, open(os.path.join(d, "result.json"), "w"))
+        if info and info(k) is not None:
+            json.dump(info(k), open(os.path.join(d, "run-info.json"), "w"))
         runs.append(run)
     return runs
 
@@ -107,6 +113,27 @@ try:
     p = merge(parts(lanes, fixed_skip), man)
     check("a fixed-port test skipped for want of its port: SPLIT ERROR, named",
           p.returncode == 2 and "T-B3-33 skipped for want of a fixed host port" in p.stdout, p.stdout[-300:])
+
+    # run-info.json (lane/run_info.py, 2026-11-30): the parts must have run the same bench and emulator commits
+    def ri(k, emu="a" * 40, tb="b" * 40):
+        return {"format": "g7250-lane-run-info", "version": 1, "run": "x-l%d" % k, "host": "h", "image": {"folder": "fw-x"},
+                "bench": {"commit": tb, "given": tb[:7], "extract_matches_git": True}, "emulator": {"commit": emu, "dirty": 0},
+                "lane": {"gate": "16", "port_base": "10000"}}
+    out2 = os.path.join(".private", "product-runs", "%s-merged2.json" % tag)
+    made.append(out2)
+    p = merge(parts(lanes, info=ri), man, out2)
+    m2 = json.load(open(out2)) if os.path.isfile(out2) else {}
+    check("parts with the same bench and emulator commits merge, run_info kept per lane and printed",
+          p.returncode == 0 and len(m2.get("run_info") or []) == 3 and p.stdout.count("run-info ") >= 3, p.stdout[-300:])
+    p = merge(parts(lanes, info=lambda k: ri(k, emu=("c" if k == 2 else "a") * 40)), man)
+    check("a part on another emulator commit: SPLIT ERROR, named",
+          p.returncode == 2 and "different emulator commits" in p.stdout and "ccccccc" in p.stdout, p.stdout[-300:])
+    p = merge(parts(lanes, info=lambda k: ri(k, tb=("d" if k == 3 else "b") * 40)), man)
+    check("a part on another bench commit: SPLIT ERROR, named",
+          p.returncode == 2 and "different bench commits" in p.stdout and "ddddddd" in p.stdout, p.stdout[-300:])
+    p = merge(parts(lanes, info=lambda k: None if k == 1 else ri(k)), man)
+    check("run-info.json in some parts only: SPLIT ERROR, named",
+          p.returncode == 2 and "run-info.json in some parts only" in p.stdout, p.stdout[-300:])
 finally:
     for d in made:
         if os.path.isdir(d):

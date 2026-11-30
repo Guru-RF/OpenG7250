@@ -20,6 +20,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cfg  # noqa: E402
+from run_info import line as run_info_line  # noqa: E402
 
 os.chdir(cfg.E)
 STATUSES = ("pass", "fail", "skip", "blocked", "error", "not_run")
@@ -43,6 +44,12 @@ def walk(o, tid=None):
             yield from walk(v, tid)
 
 
+def run_info(run):
+    """The run's run-info.json (lane/run_info.py, written by lane/prun.sh since 2026-11-30), or None."""
+    p = os.path.join(rdir(run), "run-info.json")
+    return json.load(open(p)) if os.path.isfile(p) else None
+
+
 def merge(runs, man_path):
     man = json.load(open(man_path))
     parts = [(run, json.load(open(os.path.join(rdir(run), "result.json")))) for run in runs]
@@ -64,6 +71,15 @@ def merge(runs, man_path):
         for e in r["results"]:
             if e["status"] == "skip" and "not in hosts[0].fixed_ports" in (e.get("reason") or ""):
                 errs.append("%s skipped for want of a fixed host port in %s: the split put it on a lane without them" % (e["id"], run))
+    infos = [run_info(run) for run, _ in parts]
+    have = [i for i in infos if i]
+    if have:
+        if len(have) < len(infos):
+            errs.append("run-info.json in some parts only: %s" % [run for (run, _), i in zip(parts, infos) if not i])
+        for key in ("bench", "emulator"):
+            got = sorted({(i[key].get("commit") or "?") for i in have})
+            if len(got) > 1:
+                errs.append("the parts ran different %s commits: %s" % (key, [c[:7] for c in got]))
     if errs:
         print("SPLIT ERROR: " + "; ".join(errs))
         sys.exit(2)
@@ -81,6 +97,7 @@ def merge(runs, man_path):
         "emulator_crash_reports": None if any(c is None for c in crs) else sorted(x for c in crs for x in c),
         "slow_fixture_calls": sum(r.get("slow_fixture_calls") or 0 for _, r in parts),
         "started": min(r["started"] for _, r in parts), "finished": max(r["finished"] for _, r in parts),
+        "run_info": infos,
         "merged_from": [{"run": run, "lane": k + 1, "tests": len(r["results"]), "started": r["started"],
                          "finished": r["finished"], "emulator_crash_reports": r.get("emulator_crash_reports"),
                          "crash_report_folder": r.get("crash_report_folder"),
@@ -92,6 +109,9 @@ def merge(runs, man_path):
 
 def report(r, folder, load_runs, earlier=None):
     B = {e["id"]: e for e in r["results"]}
+    for run in load_runs + ([earlier] if earlier else []):
+        i = run_info(run)
+        print(run_info_line(i) if i else "run-info %s: none (a run before 2026-11-30: bench and emulator from its notes only)" % run)
     print("summary", r.get("summary"))
     if earlier:
         a = {e["id"]: e for e in json.load(open(os.path.join(rdir(earlier), "result.json")))["results"]}

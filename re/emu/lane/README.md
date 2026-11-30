@@ -18,7 +18,8 @@ lane's gate and port base ("| gate 8 port_base search"), so a run shows what it 
 | `take_images.py <fw image folder> <name>` | copy fw's images flat into the product-image folder, every SHA256SUMS entry checked |
 | `tb_extract.sh <tb commit>` | the bench at that commit into `.private/tb-<commit>` (from git, archived from the repo root); fails (exit 3, extract removed) unless the package `testbench/testbench` is there and the file count is git's |
 | `mklist.py <tb commit> <image folder> <out json> [ids...] [--lanes N --times <result.json> [--fixed-lane K]]` | the bench's emulator list with the image's package params; with --lanes, N part lists and a manifest (below) |
-| `prun.sh <image folder> <tb commit> <list> <run id>` | one product run, load sampled (no gate) |
+| `prun.sh <image folder> <tb commit> <list> <run id>` | one product run, load sampled (no gate); then its `run-info.json` |
+| `run_info.py <run id> <image folder> <tb commit> <list> <exit> <started>` or `--show <run id>` | `.private/product-runs/<run id>/run-info.json`: the bench commit and whether the extract the run used is git's tree file for file, the emulator commit and its dirty count, the image, list and lane settings (the runner's result.json gives the bench as unknown); `full_cmp.py` prints it per run, and `--merge` stops with SPLIT ERROR when the parts ran different bench or emulator commits |
 | `diag_gated.sh <image folder> <tb commit> <full list> <prefix> <id>...` | each test alone, gated, spoiled tries repeated |
 | `full_gated.sh <image folder> <tb commit> <full list> <run id>` | a full run, gated, spoiled tests repeated alone |
 | `regr_gated.sh <prefix> [parts]` | the regression: parts `1 2 3 acc` (three M1 smokes, A-to-E) by default |

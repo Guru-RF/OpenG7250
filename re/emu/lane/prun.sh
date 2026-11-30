@@ -2,6 +2,7 @@
 # lane/prun.sh <image folder> <tb commit> <list> <run id>: one product run of <image folder>/g7250.elf (under the
 # product-image folder) with the bench extract .private/tb-<tb commit> (lane/tb_extract.sh), the 1-min load
 # recorded every 5 s in <logs>/load-<run id>.txt. No gate here: the callers gate.
+# After the run: .private/product-runs/<run id>/run-info.json (lane/run_info.py): the bench and emulator commits.
 . "$(dirname "$0")/lib.sh"
 IMG=$1; TB=$2; LIST=$3; RUN=$4
 [ -f "$IMAGES/$IMG/g7250.elf" ] || { echo "no $IMAGES/$IMG/g7250.elf"; exit 2; }
@@ -15,6 +16,10 @@ if python3 -c "import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get(
   echo "lane list without the fixed host ports: G7250_NO_FIXED_PORTS=1"
 fi
 sampler "$R/load-$RUN.txt"
+a=$(date +%s)
 python3 harness/g7250emu/product_run.py "$IMAGES/$IMG/g7250.elf" "$LIST" --run-id "$RUN" > ".private/run-$RUN.out" 2>&1
-echo "exit $?"
+rc=$?
+echo "exit $rc"
+# what the run really ran (bench commit and extract against git, emulator commit, image, lane), beside its result.json
+python3 lane/run_info.py "$RUN" "$IMG" "$TB" "$LIST" "$rc" "$a"
 tail -4 ".private/run-$RUN.out"
