@@ -89,6 +89,10 @@ def conditions(cw: bool):
 @test("T-A3-16", whole=True)
 def t_a3_16(ctx: Ctx):
     """A PTT bit held at 1 under a condition of A3.1a does not key when the condition clears; a new edge keys."""
+    from .t_proposed import proposed
+    if proposed(ctx, "0084"):  # branch tb/proposed: the row adds "in a band at 0 W"
+        ctx.part("0084: a PTT held in a band at 0 W: the band reopens only by a C-3 change, refused with 57 while the "
+                 "P2 session runs, so the condition cannot clear under a held PTT")
     for label, block, clear in conditions(cw=False):
         blocked_then_edge(ctx, label, block, clear)
     # unarmed: an arm needs PTT 0 (B10.2 item 4), so the condition cannot clear while the PTT is held

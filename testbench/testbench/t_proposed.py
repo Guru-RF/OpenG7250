@@ -221,3 +221,186 @@ def t_b8_14(ctx: Ctx):
                 h.stop()
     finally:
         leave(ctx)
+
+
+# ---- batch 2: 0108 ------------------------------------------------------------------------------------------------
+
+
+@test("T-B5-23")
+def t_b5_23(ctx: Ctx):
+    """Host A runs with DDC0 at 14.2 MHz and stops with a packet that carries DDC0 7.1 MHz: no RF-path relay moves
+    after the stop (the stop's fields are not applied; the RF path follows DDC0 while unkeyed, A3.1b). A restart
+    packet with DDC0 at 14.2 MHz then moves no relay either, and DDC0 streams (B5.4; 0108)."""
+    need_proposed(ctx, "0108")
+    from .p2 import PORT_DDC0, PORT_HP, high_priority
+    from .t_m3_rfpath import F14, F7, Path, mark
+    with Host(ctx.net) as h:
+        p = Path(ctx, h, ddc=F14, duc=F14, arm=False)
+        try:
+            t0 = mark(ctx)
+            h.send(PORT_HP, high_priority(run=False, ddc0_hz=F7, duc0_hz=F14))  # a stop carrying 7.1 MHz
+            h.running = False
+            h.recv(0.15)
+            ctx.eq("after the stop: no RF-path relay moves (the 14 MHz receive state kept)",
+                   [e for e in p.events() if e["t_us"] >= t0 and e["kind"] == "relay"], [])
+            t1 = mark(ctx)
+            got = []
+            for _ in range(6):  # the restart with 14.2 MHz, kept alive with the same state (recv_alive would send the
+                h.keepalive(ddc0_hz=F14, duc0_hz=F14)  # builder's default DDC0, 7.1 MHz)
+                got += h.recv(0.05, PORT_DDC0)
+            ctx.eq("the restart with 14.2 MHz: no relay moves", [e for e in p.events() if e["t_us"] >= t1
+                                                                  and e["kind"] == "relay"], [])
+            ctx.check("DDC0 streams after the restart", len(got) > 0, f"{len(got)} DDC0 packets in 0.3 s")
+        finally:
+            p.stop()
+            h.stop()
+
+
+# ---- batch 3: 0084 ------------------------------------------------------------------------------------------------
+
+BAND_14 = 4  # the 14 MHz tx_band entry (Table A3-0, index from 0)
+
+
+def band_limit(ctx, idx: int, watts: int | None) -> int | None:
+    """A C-3 band power limit over management (A1.6 C-3, GET_CONFIG/SET_CONFIG tag 8, before a P2 session: a change
+    is refused with 57 while one runs). Returns the old value in W; None when there is no management secret."""
+    import struct
+    from .mgmt import config_tlv, req_retransmit, tlv
+    from .t_update import secret, updating
+    try:
+        s = secret(ctx)
+    except Skip as e:
+        ctx.__dict__["_no_secret"] = str(e)
+        return None
+    with updating(ctx, s, restart_at_end=False) as u:
+        raw = (req_retransmit(u.c, "GET_CONFIG") or {"payload": b""})["payload"]
+        old = None
+        i = 0
+        while i + 2 <= len(raw):  # tag 8 repeats per band: [band, W hi, W lo]
+            t, n = raw[i], raw[i + 1]
+            v = raw[i + 2:i + 2 + n]
+            if t == 8 and len(v) == 3 and v[0] == idx:
+                old = struct.unpack(">H", v[1:])[0]
+            i += 2 + n
+        if watts is not None:
+            r = u.req("SET_CONFIG", config_tlv((8, bytes([idx]) + struct.pack(">H", watts))))
+            ctx.eq(f"C-3 band {idx} limit set to {watts} W: status 0", r["status"] if r else None, 0)
+    return old
+
+
+def closed_14(ctx):
+    """The 14 MHz band closed (0 W) for the body; the old value back after it."""
+    class _C:
+        def __enter__(self):
+            self.old = band_limit(ctx, BAND_14, 0)
+            if self.old is None:
+                raise Skip(f"a C-3 band limit needs the management secret ({ctx.__dict__.get('_no_secret')})")
+            return self
+
+        def __exit__(self, *a):
+            band_limit(ctx, BAND_14, self.old)
+            return False
+    return _C()
+
+
+@test("T-A3-63")
+def t_a3_63(ctx: Ctx):
+    """With a C-3 power limit of 0 W on 14 MHz, set before the arm: a PTT edge with DUC0 at 14.2 MHz does not key,
+    moves no T/R relay, asserts no SEND and sets TX_STATE bit 3; keyed on 7.1 MHz, a DUC0 change to 14.2 MHz unkeys
+    with reason 4 and LIMIT_TX_FREQ, arm kept (A3.1a, A3.9; 0084)."""
+    need_proposed(ctx, "0084")
+    from .t_m3_rfpath import F14, F7, Path, mark
+    with closed_14(ctx):
+        with Host(ctx.net) as h:
+            p = Path(ctx, h, ddc=F14, duc=F14)
+            try:
+                t0 = mark(ctx)
+                p.o.set(ptt=True)
+                p.o.idle(0.1)
+                ts = tx_state(h)
+                ctx.eq("PTT edge at 14.2 MHz in the closed band: no key, TX_STATE bit 3",
+                       None if ts is None else (ts & 1, ts >> 3 & 1), (0, 1))
+                ctx.eq("no T/R relay move, no SEND", (p.at("tr", 1, t0), p.at("send", 1, t0)), (None, None))
+                p.o.set(ptt=False)
+                p.o.set(duc0_hz=F7)
+                p.o.idle(0.1)
+                p.o.set(ptt=True)
+                p.o.idle(0.1)
+                ctx.eq("keyed on 7.1 MHz", (tx_state(h) or 0) & 1, 1)
+                p.o.set(duc0_hz=F14)
+                p.o.idle(0.05)
+                ts, st = tx_state(h), read(h, TX_ARM_STATE)
+                ctx.eq("a retune to 14.2 MHz: unkeyed, reason 4, LIMIT_TX_FREQ; arm kept",
+                       (None if ts is None else (ts & 1, ts >> 16 & 0xFF, ts >> 24), None if st is None else st & 0xF),
+                       ((0, 4, 1), 1))
+            finally:
+                p.o.set(ptt=False)
+                p.o.idle(0.06)
+                p.stop()
+                h.stop()
+
+
+@test("T-B10-12", whole=True)
+def t_b10_12(ctx: Ctx):
+    """A TX request with DUC0 outside the transmit ranges, or in a band whose limit in force is 0 W, does not key
+    (0084)."""
+    from .t_m3_rfpath import F14, F_OUT
+
+    def no_key(label, duc):
+        with Host(ctx.net) as h:
+            o = Owner(ctx, h)
+            o.hp = dict(duc0_hz=duc)
+            o.setup(CLASS_SSB)
+            o.set(ptt=True)
+            o.idle(0.1)
+            ts = tx_state(h)
+            ctx.eq(f"{label}: no key, TX_STATE bit 3", None if ts is None else (ts & 1, ts >> 3 & 1), (0, 1))
+            o.set(ptt=False)
+            o.idle(0.05)
+            h.stop()
+    no_key("DUC0 at 13.0 MHz, outside every range", F_OUT)
+    if proposed(ctx, "0084"):
+        with closed_14(ctx):
+            no_key("0084: DUC0 at 14.2 MHz in a band at 0 W", F14)
+    else:
+        ctx.part("0084's part (a band at 0 W): needs --proposed 0084")
+
+
+@test("T-B8-16", own_boot=True, whole=True)
+def t_b8_16(ctx: Ctx):
+    """ATU_TUNE = 1 while armed and unkeyed but inhibited, in fault, or with DUC0 outside the ranges or in a band at
+    0 W (0084) is rejected with NOT_KEYABLE and does not start later."""
+    from .t_atu import ATU_TUNE, atu_state
+    from .t_m3_atu import CLASS_CW, rejected
+    from .t_m3_rfpath import F14, F_OUT
+    ctx.need("sensor.set")
+
+    def refused(label, duc=F14, before=None, after=None):
+        with Host(ctx.net) as h:
+            o = Owner(ctx, h)
+            o.hp = dict(duc0_hz=duc)
+            o.setup(CLASS_CW)
+            if before:
+                before(o)
+            ans = o.write([(ATU_TUNE, 1)])
+            ctx.check(f"{label}: ATU_TUNE = 1 rejected with NOT_KEYABLE", rejected(ans, "NOT_KEYABLE"), f"{ans}")
+            if after:
+                after(o)
+            o.idle(0.3)
+            ctx.eq(f"{label}: no cycle starts later (ATU_STATE not 2, unkeyed)",
+                   (atu_state(h) == 2, (tx_state(h) or 0) & 1), (False, 0))
+            h.stop()
+    fresh(ctx)
+    try:
+        refused("DUC0 outside the ranges", duc=F_OUT, after=lambda o: o.set(duc0_hz=F14))
+        refused("inhibited (PA at or above T3)", before=lambda o: (sensors(ctx, pa_temp_mc=T3 + 1_000), o.idle(0.05)),
+                after=lambda o: sensors(ctx, pa_temp_mc=NORMAL["pa_temp_mc"]))
+        if proposed(ctx, "0084"):
+            with closed_14(ctx):
+                refused("0084: DUC0 in a band at 0 W")
+        else:
+            ctx.part("0084's part (a band at 0 W): needs --proposed 0084")
+        ctx.part("in fault: an arm in fault is refused (IN_FAULT), so armed and in fault needs a fault entry while "
+                 "armed, which drops the arm (A3.5); not built here")
+    finally:
+        leave(ctx)
