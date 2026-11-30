@@ -1086,3 +1086,101 @@ def t_b4_19(ctx):
             ctx.check("the unasked record has the values of the CAP_REQUEST answer", not diff,
                       f"differ at {sorted(diff)[:5]}" if diff else f"{len(answer)} registers equal")
         idle(h)
+
+
+@test("T-B5-23")
+def t_b5_23(ctx):
+    """The cases of T-B5-20 under load (spec c98f5c2): while the owner streams DUC I&Q to port 1029 at 192 ksps and
+    management reads (GET_STATS, IDENTIFY) are answered on port 7251, both back-to-back pairs (run 1 then 0, and 0
+    then 1) are processed and none of 20 packets 1 ms apart is lost: GET_STATS hp_rx rises by the number sent
+    (B2.3 "High Priority bursts" and "Flash work": a read, a DHCP exchange and a DUC I&Q stream are no flash work;
+    A3.10; 0054, 0055, 0058). A third packet within 2 ms of a pair is outside B2.3's guarantee:
+    reported, not judged. hp_gap_max_us (fw 5223767), where listed, is reported as a part only: the emulator's SPI
+    timing is untimed, so it stands for the loop structure, not the radio's figure. Where net.inject and time.wait
+    are offered the bursts are placed in emulated time; else the host paces them."""
+    import threading
+    from .mgmt import Mgmt, stats
+    from .p2 import PORT_DUCIQ, QUIET_IQ
+    fx = ctx.endpoint.get("fixtures", [])
+    inject = "net.inject" in fx and "time.wait" in fx
+    mg = Mgmt(ctx.net)
+
+    def hp_rx():
+        st = stats(mg)
+        ctx.got(st, "GET_STATS")
+        return st.get("hp_rx"), st.get("hp_gap_max_us")
+
+    stop = threading.Event()
+    with Host(ctx.net) as h:
+        h.start()
+        h.feed_iq = False  # the load below is the test's own I&Q
+
+        def duc():  # DUC I&Q from the owner's socket at 192 ksps (host time)
+            n, t0 = 0, time.perf_counter()
+            while not stop.is_set():
+                if time.perf_counter() - t0 >= n * 0.00125:
+                    h.s.sendto(struct.pack(">I", n + 1) + QUIET_IQ, ctx.net.dest(PORT_DUCIQ))
+                    n += 1
+                else:
+                    time.sleep(0.0002)
+
+        def mgmt_reads():  # management reads, paced (A1.10 S4): GET_STATS and IDENTIFY
+            from .mgmt import req_retransmit
+            with Mgmt(ctx.net) as m2:
+                m2.pace = 10
+                while not stop.is_set():
+                    stats(m2)
+                    req_retransmit(m2, "IDENTIFY")
+
+        loads = [threading.Thread(target=f, daemon=True) for f in (duc, mgmt_reads)]
+        for t in loads:
+            t.start()
+        try:
+            for _ in range(5):
+                h.keepalive()
+                h.recv(0.05)
+
+            def burst(name, offsets_us, runs=None):
+                time.sleep(0.01)  # no High Priority packet within 2 ms before it
+                a, _ = hp_rx()
+                pkts = [high_priority(run=r) for r in (runs or [True] * len(offsets_us))]
+                if inject:
+                    ctx.fixture("net.inject", host=0, from_port=h.port, to_port=PORT_HP, at_us=offsets_us,
+                                payloads=[x.hex() for x in pkts])
+                    ctx.fixture("time.wait", _timeout=60, us=max(offsets_us) + 5_000)
+                else:
+                    t0 = time.perf_counter()
+                    for pkt, off in zip(pkts, offsets_us):
+                        while time.perf_counter() - t0 < off / 1e6:
+                            pass
+                        h.s.sendto(pkt, ctx.net.dest(PORT_HP))
+                    time.sleep(0.01)
+                z, gap = hp_rx()
+                return (None if a is None or z is None else z - a), gap
+
+            got, _ = burst("pair run 1, run 0", [0, WIRE_US], [True, False])
+            h.running = False
+            ctx.eq("under load, run 1 then run 0 back to back, no third within 2 ms: hp_rx +2", got, 2)
+            time.sleep(0.2)
+            got, _ = burst("pair run 0, run 1", [0, WIRE_US], [False, True])
+            h.running = True
+            ctx.eq("under load, run 0 then run 1 back to back: hp_rx +2", got, 2)
+            for _ in range(3):
+                h.keepalive()
+                h.recv(0.05)
+            got, _ = burst("1 ms stream", [k * 1000 for k in range(20)])
+            ctx.eq("under load, 20 packets 1 ms apart: hp_rx +20", got, 20)
+            got, gap = burst("third within 2 ms", [0, WIRE_US, 1000])
+            ctx.notes.append(f"under load, a third packet 1 ms after a pair (outside B2.3's guarantee): hp_rx +{got} "
+                             "of 3, not judged")
+            ctx.notes.append("bursts placed in emulated time (net.inject, time.wait)" if inject else
+                             "bursts paced by the host")
+            ctx.part(f"hp_gap_max_us = {gap} us: reported only (the emulator's SPI timing is untimed; fw 5223767)"
+                     if gap is not None else "hp_gap_max_us: not listed by GET_STATS here")
+            ctx.part("a DHCP renewal during the bursts: not placed yet")
+        finally:
+            stop.set()
+            for t in loads:
+                t.join(2)
+            h.stop()
+    mg.close()
