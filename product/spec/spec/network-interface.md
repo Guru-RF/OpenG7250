@@ -1361,7 +1361,12 @@ A3.1b **RF-path state for the TX frequency** (level-independent; 0022 §33).
   filter of another band degrades RX. Which state a receive frequency needs is the filter
   plan, pending hardware (P-RF-1; HIS-07). If HIS-07 shows that the TX low-pass filter is not in the receive path,
   the radio MAY keep that filter set for the TX frequency while unkeyed; the check at the key
-  still applies. That filter, and only that filter, then follows DUC0 (the TCI TX frequency)
+  still applies. This MAY never overrides the TX path rules of A3.6 and A3.6b. While unkeyed, the
+  outputs of Table A3-6b stay at their safe levels, SPI1 chain A's output enable (PA10) included.
+  So the filter follows DUC0 while unkeyed only where the hardware can set it with those outputs
+  safe, for example a filter latch that keeps its state with chain A's outputs disabled (HIS-07;
+  whether PA10 may be switched at every key is an open HIS question). Otherwise the filter is
+  set at the key, in the key sequence of A3.9a item 4. That filter, and only that filter, then follows DUC0 (the TCI TX frequency)
   while unkeyed (0022 §73 item 11). A DUC0 outside every transmit range, 0 included (a host that
   sends no TX frequency until it keys), moves no relay and leaves that filter where it is. So
   hosts that send different DUC0 values while unkeyed leave the same relay state, the one of
