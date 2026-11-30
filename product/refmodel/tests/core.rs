@@ -317,3 +317,95 @@ fn duc_rate_or_bits_refusal_blocks_the_ptt_b10_6() {
         assert_eq!(r.tx.keyed, keys, "rate {rate} bits {bits}");
     }
 }
+
+fn hpn(seq: u32, ptt: bool) -> Vec<u8> {
+    let mut h = hp(true, ptt, 14.1e6);
+    h[0..4].copy_from_slice(&seq.to_be_bytes());
+    h
+}
+fn armed_session() -> (Radio, SocketAddrV4) {
+    let cfg = Config { calibrated: true, ..Config::default() };
+    let mut r = Radio::new(cfg, 0);
+    let a = host(50000);
+    session(&mut r, a, 0);
+    r.on_datagram(MS, &rx(a, port::REGMAP, &regw(&[(reg::TX_MODE_CLASS, 1)])));
+    let tok = r.token;
+    r.on_datagram(2 * MS, &rx(a, port::REGMAP, &regw(&[(reg::TX_ARM, tok ^ ARM_MAGIC)])));
+    (r, a)
+}
+fn stat(r: &Radio, k: &str) -> u64 {
+    r.stats.get(k).copied().unwrap_or(0) as u64
+}
+
+#[test]
+fn unnumbered_test_vector_b11_6a() {
+    // B11.6a test vector, relative to the arm confirmation (here at 2 ms)
+    let (mut r, a) = armed_session();
+    let t0 = 2 * MS;
+    for (t, ptt, keyed) in [(20, true, true), (25, false, false), (28, true, false), (30, true, false), (40, false, false),
+                            (42, true, true), (45, false, false), (50, true, false), (55, false, false), (60, true, true)] {
+        r.on_datagram(t0 + t * MS, &rx(a, port::HIGH_PRIORITY, &hpn(0, ptt)));
+        assert_eq!(r.tx.keyed, keyed, "at {t} ms");
+    }
+}
+
+#[test]
+fn numbered_mode_stale_release_resync_b11_6a() {
+    let (mut r, a) = armed_session();
+    let mut t = 20 * MS;
+    let mut send = |r: &mut Radio, seq: u32, ptt: bool| {
+        t += 16 * MS;
+        r.on_datagram(t, &rx(a, port::HIGH_PRIORITY, &hpn(seq, ptt)));
+    };
+    for n in 1..=3 {
+        send(&mut r, n, false);
+    }
+    send(&mut r, 4, true);
+    assert!(r.tx.keyed);
+    send(&mut r, 3, false); // older, PTT 0: discarded but unkeys
+    assert!(!r.tx.keyed);
+    assert_eq!((stat(&r, "hp_stale"), stat(&r, "hp_release")), (1, 1));
+    assert!(r.armed(), "arm kept");
+    send(&mut r, 5, true); // accepted, but the bit counts as 1
+    assert!(!r.tx.keyed);
+    send(&mut r, 6, false);
+    send(&mut r, 7, true);
+    assert!(r.tx.keyed);
+    send(&mut r, 8, false);
+    // a restart at 1: 1-4 discarded (PTT 1 never keys), 5 resynchronises without keying
+    for n in 1..=4 {
+        send(&mut r, n, true);
+        assert!(!r.tx.keyed);
+    }
+    assert_eq!(stat(&r, "hp_stale"), 5);
+    send(&mut r, 5, true);
+    assert_eq!(stat(&r, "hp_resync"), 1);
+    assert!(!r.tx.keyed, "the 0->1 of the resynchronising packet is ignored");
+    send(&mut r, 6, false);
+    send(&mut r, 7, true);
+    assert!(r.tx.keyed, "a later edge keys under the 10 ms rule");
+}
+
+#[test]
+fn numbered_far_back_wrap_and_zero_b11_6a() {
+    let (mut r, a) = armed_session();
+    let mut t = 20 * MS;
+    let mut send = |r: &mut Radio, seq: u32, ptt: bool| {
+        t += 16 * MS;
+        r.on_datagram(t, &rx(a, port::HIGH_PRIORITY, &hpn(seq, ptt)));
+    };
+    for n in [0xFFFF_FFFDu32, 0xFFFF_FFFE, 0xFFFF_FFFF] {
+        send(&mut r, n, false);
+    }
+    send(&mut r, 1, true); // newer across the wrap
+    assert!(r.tx.keyed);
+    send(&mut r, 0, true); // 0 is never newer
+    assert_eq!(stat(&r, "hp_stale"), 1);
+    send(&mut r, 2, false);
+    for n in [100_000u32, 100_001, 100_002] {
+        send(&mut r, n, false);
+    }
+    send(&mut r, 1, true); // older by more than 2^16: resynchronised at once, no key
+    assert_eq!(stat(&r, "hp_resync"), 1);
+    assert!(!r.tx.keyed);
+}

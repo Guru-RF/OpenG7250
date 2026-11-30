@@ -278,6 +278,66 @@ pub struct Session {
     pub last_hp: u64,
     /// the newest sequence numbers received on ports 1027 and 1029 (B11.6)
     pub rx_seq: [Option<u32>; 2],
+    /// High Priority numbering of B11.6a (unnumbered at every start, takeover and resynchronisation)
+    pub hpn: HpNum,
+}
+
+/// B11.6a: the owner's High Priority numbering state.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HpNum {
+    pub numbered: bool,
+    /// consecutive packets with non-zero numbers each newer than the one before (unnumbered mode)
+    pub streak: u8,
+    pub last_num: Option<u32>,
+    /// the last number accepted (numbered mode)
+    pub last_acc: u32,
+    /// packets in a row not newer than last_acc
+    pub stale_row: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HpVerdict {
+    Accept,
+    Discard,
+    Resync,
+}
+
+/// RFC 1982 with SERIAL_BITS = 32; 0 is never newer (B11.6a).
+pub fn hp_newer(a: u32, b: u32) -> bool {
+    a != 0 && a != b && a.wrapping_sub(b) < 1 << 31
+}
+
+impl HpNum {
+    pub fn classify(&mut self, n: u32) -> HpVerdict {
+        if !self.numbered {
+            self.streak = match self.last_num {
+                Some(p) if n != 0 && hp_newer(n, p) => self.streak.saturating_add(1),
+                _ => (n != 0) as u8,
+            };
+            self.last_num = Some(n);
+            if self.streak >= 3 {
+                // numbered from the third of three; until then the unnumbered rule applies, also to it
+                self.numbered = true;
+                self.last_acc = n;
+                self.stale_row = 0;
+            }
+            return HpVerdict::Accept;
+        }
+        if hp_newer(n, self.last_acc) {
+            self.last_acc = n;
+            self.last_num = Some(n);
+            self.stale_row = 0;
+            return HpVerdict::Accept;
+        }
+        self.stale_row = self.stale_row.saturating_add(1);
+        let back = self.last_acc.wrapping_sub(n);
+        let far = n != 0 && back > 1 << 16 && back < 1 << 31;
+        if self.stale_row >= 5 || far {
+            *self = HpNum { numbered: false, streak: (n != 0) as u8, last_num: Some(n), last_acc: 0, stale_row: 0 };
+            return HpVerdict::Resync;
+        }
+        HpVerdict::Discard
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -395,6 +455,8 @@ pub struct Radio {
     pub fw: Firmware,
     /// The key.log fixture (format v1.5): key changes and High Priority arrivals since start.
     pub keylog: Option<KeyLog>,
+    /// the High Priority packet being applied resynchronises the numbering: its 0->1 edge is ignored (B11.6a)
+    pub hp_no_edge: bool,
 }
 
 /// key.log (format v1.5): changes of the keyed state and High Priority packets as received.
@@ -520,6 +582,7 @@ impl Radio {
             cal,
             keyer: Keyer::new(keyer::Settings { iambic: false, mode_b: false, strict: false, speed: 0, weight: 50 }),
             keylog: None,
+            hp_no_edge: false,
             atu: Atu::default(),
             fw: Firmware { running: 1, slots: [None, None], trial: None, rolled_back: false, sim_net_down: false,
                            trial_net_down: false },
@@ -863,6 +926,10 @@ impl Radio {
             self.push(&[(reg::ATU_STATE, st)], out);
         }
         if self.tx.keyed {
+            if self.tx.source != SRC_CWX {
+                let now = self.now;
+                self.log_key(now, false); // key.log: every key change (format v1.5); CWX logged above
+            }
             if reason != unkey::LIMIT {
                 self.tx.limit = 0;
             }
@@ -1104,6 +1171,7 @@ impl Radio {
             None => {
                 if kind == CcKind::Hp && d[4] & 1 != 0 {
                     self.start_session(rx.src, out);
+                    self.session.as_mut().unwrap().hpn.classify(be32(d, 0));
                     self.apply_cc(kind, d, out);
                 } else if kind != CcKind::Hp {
                     let mut st = self.setup.get(&rx.src).cloned().unwrap_or_default();
@@ -1112,11 +1180,35 @@ impl Radio {
                 }
             }
             Some(o) if o == rx.src => {
+                let mut no_edge = false;
+                if kind == CcKind::Hp {
+                    match self.session.as_mut().unwrap().hpn.classify(be32(d, 0)) {
+                        HpVerdict::Accept => {}
+                        HpVerdict::Discard => {
+                            // B11.6a numbered mode: discarded with no effect (B11.1: not even the watchdog)
+                            // and counted; a release in it still unkeys (0022 §72)
+                            self.count("hp_stale");
+                            self.discard(rx.local_port, "stale High Priority packet");
+                            self.stale_release(d, out);
+                            return;
+                        }
+                        HpVerdict::Resync => {
+                            self.count("hp_resync");
+                            self.logf("High Priority numbering resynchronised");
+                            no_edge = true;
+                        }
+                    }
+                }
                 self.session.as_mut().unwrap().last_cc = self.now;
+                self.hp_no_edge = no_edge;
                 self.apply_cc(kind, d, out);
+                self.hp_no_edge = false;
             }
             Some(_) => {
                 self.takeover(rx.src, out);
+                if kind == CcKind::Hp {
+                    self.session.as_mut().unwrap().hpn.classify(be32(d, 0));
+                }
                 self.apply_cc(kind, d, out);
             }
         }
@@ -1148,6 +1240,7 @@ impl Radio {
             keyed_at: None,
             last_hp: self.now,
             rx_seq: [None; 2],
+            hpn: HpNum::default(),
         });
         // counted from the start of the running session (Table M-6)
         self.stats.remove("gap_1027");
@@ -1196,6 +1289,7 @@ impl Radio {
         s.arm_confirmed_at = None;
         s.keyed_at = None;
         s.rx_seq = [None; 2];
+        s.hpn = HpNum::default();
         s.s.hp.ptt = false;
         s.s.hp.last_ptt1_at = None;
         s.s.hp.cwx_req = false;
@@ -1335,15 +1429,31 @@ impl Radio {
             s.s.hp.last_ptt1_at = Some(now);
         }
         if ptt && !was {
-            // B11.6a unnumbered rule: t_edge - t_ref >= 10 ms (exact on the model)
+            // B11.6a unnumbered rule: t_edge - t_ref >= 10 ms (exact on the model); a 0->1 in the packet that
+            // resynchronises is ignored and not latched
             let ok_10ms = t_ref.map_or(true, |t| now.saturating_sub(t) >= 10 * MS);
-            if ok_10ms {
+            if ok_10ms && !self.hp_no_edge {
                 self.try_key(out);
             }
         } else if !ptt && was && self.tx.keyed && self.tx.source == 1 {
             self.unkey(unkey::RELEASED, out);
         }
         self.cwx_input(d[5], out);
+    }
+
+    /// B11.6a "Release in a discarded packet" (0022 §72): a 0 of the PTT bit, or of the CWX request, while
+    /// keyed by that request unkeys (reason 1, arm kept) and counts hp_release. The bit then counts as 1 until
+    /// an accepted packet reads 0 (the session's PTT state stays 1).
+    fn stale_release(&mut self, d: &[u8], out: &mut Vec<Tx>) {
+        if !self.tx.keyed {
+            return;
+        }
+        let ptt0 = self.tx.source == 1 && d[4] & 0b10 == 0;
+        let cwx0 = self.tx.source == SRC_CWX && !(d[5] & 1 != 0 && d[5] & 0b110 != 0);
+        if ptt0 || cwx0 {
+            self.unkey(unkey::RELEASED, out);
+            self.count("hp_release");
+        }
     }
 
     // ---------- CWX keyer (B10.5a; 0046) ----------
@@ -1498,6 +1608,8 @@ impl Radio {
             && inside && pa && enc_ok && !eer && !duc_refused && self.mode_class != 0 && !self.tx.keyed
             && !self.update_in_progress;
         if ok {
+            let now = self.now;
+            self.log_key(now, true);
             self.tx.keyed = true;
             self.tx.source = 1;
             self.hw.tx_levels = true;

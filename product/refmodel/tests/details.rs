@@ -138,7 +138,10 @@ fn table_m_6() {
     assert_eq!((b.stat("gap_1027"), b.stat("gap_1029")), (1, 0));
     b.to(A, port::HIGH_PRIORITY, &[0; 10]);
     b.to(A, port::HIGH_PRIORITY, &[0; 10]);
-    assert_eq!(b.stat("drop_1027"), 2);
+    // 1, 2, 4 engage numbered mode (B11.6a): the repeat 4, the older 3 and 4 again are stale discards, counted
+    // under hp_stale and per port (B11.1; 0078), with the two short packets
+    assert_eq!(b.stat("hp_stale"), 3);
+    assert_eq!(b.stat("drop_1027"), 5);
     assert_eq!(b.r.log.iter().filter(|e| e.2 == "drop on port 1027: short").count(), 1); // once per second
     b.to(B, port::DUC_IQ, &[0; 1444]);
     assert_eq!((b.stat("duc_foreign"), b.stat("drop_1029")), (1, 1));
