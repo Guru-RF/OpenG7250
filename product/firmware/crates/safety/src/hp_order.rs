@@ -377,4 +377,28 @@ mod tests {
         assert_eq!(o.stale, 1, "counters since power-on");
         assert!(o.on_packet(1, 2, false, false, None).act);
     }
+
+    #[test]
+    fn every_stale_copy_that_reaches_the_filter_is_counted_ctl_live_steps() {
+        // ctl's live test (tests/live.rs, stale_high_priority_packets_are_dropped_and_five_
+        // resynchronise) as the filter sees it when every datagram reaches it: numbered mode from
+        // the third of three newer packets; two stale copies: +2 stale, no resync; a newer packet,
+        // then five copies of an older one: four discarded and counted, the fifth resynchronises.
+        // A count short of this on the radio means datagrams that never reached the filter.
+        let mut o = HpOrder::new();
+        for n in 1..=3 {
+            assert!(o.on_packet(n, n as u64, false, false, None).act);
+        }
+        assert!(o.numbered());
+        assert!(o.on_packet(10, 20, false, false, None).act);
+        for t in [30, 31] {
+            assert!(!o.on_packet(9, t, false, false, None).act);
+        }
+        assert_eq!((o.stale, o.resync), (2, 0));
+        assert!(o.on_packet(11, 40, false, false, None).act);
+        let acted: std::vec::Vec<bool> = (0..5).map(|i| o.on_packet(9, 50 + i, false, false, None).act).collect();
+        assert_eq!(acted, [false, false, false, false, true], "the fifth in a row is acted on");
+        assert_eq!((o.stale, o.resync), (6, 1));
+        assert!(!o.numbered(), "back to unnumbered");
+    }
 }
