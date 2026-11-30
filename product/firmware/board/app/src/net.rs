@@ -120,6 +120,8 @@ fn hp_may_read(chip: &mut Chip, p2: &mut crate::p2::P2) -> bool {
 
 fn read_hp(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> bool {
     let mut any = false;
+    // Every call is a check of 1027, whether or not a datagram waits (0054; GET_STATS hp_gap_max_us).
+    p2.hp_gap.check(Instant::now().as_micros(), p2.session.running());
     for _ in 0..HP_DUC_PER_PASS {
         if !hp_may_read(chip, p2) {
             break;
@@ -841,7 +843,10 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
             let now = Instant::now().as_millis();
             if crate::update::may_confirm(now, loop_start) && now.saturating_sub(last_confirm_try) >= 1000 {
                 last_confirm_try = now;
-                if mgmt.update.confirm(mgmt.store.as_mut()) {
+                let confirmed = mgmt.update.confirm(mgmt.store.as_mut());
+                // The confirmation writes flash: exempt from the 1027 bound (B2.3; 0054).
+                p2.hp_gap.restart(Instant::now().as_micros(), p2.session.running());
+                if confirmed {
                     p2.trial = false;
                     mgmt.identify.update_state = 0;
                     server.log.push(now, format_args!("trial image confirmed itself"));
@@ -970,6 +975,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     (crate::p2::S7250, None, 1),
                     HP,
                 ] {
+                    if sock == crate::p2::S1027 {
+                        p2.hp_gap.check(Instant::now().as_micros(), p2.session.running());
+                    }
                     for _ in 0..per_pass {
                         if sock == crate::p2::S1027 && !hp_may_read(&mut chip, p2) {
                             break;
@@ -1022,6 +1030,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 }
                 // Counters of the key path for GET_STATS (Table B10-1, B10.5a item 1).
                 server.stats.net_busy_pass_max_us = busy_pass_max_us;
+                server.stats.hp_gap_max_us = p2.hp_gap.max_us;
                 let unprobed = UNPROBED_CLAIMS.load(core::sync::atomic::Ordering::Relaxed);
                 server.stats.ll_unprobed = unprobed as u64;
                 server.stats.console_dropped = g7250_board::console::DROPPED.load(core::sync::atomic::Ordering::Relaxed) as u64;
@@ -1136,6 +1145,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     let mut after: heapless::Vec<Later, 4> = heapless::Vec::new();
                     // The stored items before a network change, for the fall-back of A1.6 C-4.
                     let before = server.effects.iter().any(|e| matches!(e, g7250_radio::mgmt::Effect::ApplyNetwork)).then(|| mgmt.config.clone());
+                    // A request with effects writes flash, resets or starts an update: flash work,
+                    // exempt from the 1027 bound (B2.3 "Flash work"; 0054).
+                    let flash_work = !server.effects.is_empty();
                     for e in server.take_effects() {
                         // No flash work while TX is armed or keyed (B2.3 "Flash work"; 0055): a
                         // SET_CONFIG while armed, and a commanded reset (A1.9), unkey and drop the
@@ -1180,6 +1192,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                                 store_failed = true;
                             }
                         }
+                    }
+                    if flash_work {
+                        p2.hp_gap.restart(Instant::now().as_micros(), p2.session.running());
                     }
                     if store_failed && reply.is_some() {
                         reply = server.fail_reply((d.src_ip, d.src_port), m::Status::VerificationFailed, &mut mtx);
@@ -1363,6 +1378,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     crate::wakes::note(crate::wakes::Task::Net, woke.elapsed().as_micros());
                     let _ = embassy_futures::select::select3(int.wait_for_low(), Timer::at(embassy_time::Instant::from_millis(due)), crate::fault::WAKE.wait()).await;
                     woke = Instant::now();
+                    // An arrival on 1027 would have ended this sleep (INT#): it is no stretch
+                    // without a read (0054).
+                    p2.hp_gap.restart(woke.as_micros(), p2.session.running());
                 }
             }
             Err(e) => {

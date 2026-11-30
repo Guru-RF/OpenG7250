@@ -202,6 +202,42 @@ pub fn hp_reaches_session(order: &g7250_safety::hp_order::HpOrder, p: &[u8]) -> 
     }
 }
 
+/// The longest stretch the net loop spends between two checks of port 1027 while a session
+/// runs, in µs (`GET_STATS` `hp_gap_max_us`). B2.3 "High Priority bursts" (0054): with two
+/// datagrams in the socket buffer, port 1027 must be read at least every 2 ms. A sleep that INT#
+/// ends (an arrival on 1027 wakes the loop) and flash work (exempt, B2.3 "Flash work") restart the
+/// reference without counting; every other wait counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GapMeter {
+    from_us: Option<u64>,
+    /// The longest stretch seen since the start.
+    pub max_us: u64,
+}
+
+impl GapMeter {
+    pub const fn new() -> Self {
+        GapMeter { from_us: None, max_us: 0 }
+    }
+
+    /// A check of port 1027 at `now_us` (whether or not a datagram was waiting). `session`: a
+    /// session runs; without one nothing is measured.
+    pub fn check(&mut self, now_us: u64, session: bool) {
+        if !session {
+            self.from_us = None;
+            return;
+        }
+        if let Some(f) = self.from_us {
+            self.max_us = self.max_us.max(now_us - f);
+        }
+        self.from_us = Some(now_us);
+    }
+
+    /// Back from a sleep that INT# ends, or from flash work: the stretch starts again at `now_us`.
+    pub fn restart(&mut self, now_us: u64, session: bool) {
+        self.from_us = session.then_some(now_us);
+    }
+}
+
 /// High Priority bytes 9-12: the DDC0 phase word, MSB first (B6.8; [P2] High Priority packet).
 fn hp_word(p: &[u8]) -> u32 {
     u32::from_be_bytes([p[9], p[10], p[11], p[12]])
@@ -575,6 +611,35 @@ mod tests {
         let mut dc = d.clone();
         dc[DDC_BYTES_USED..].fill(0);
         assert_eq!(Ddc::parse(&d), Ddc::parse(&dc));
+    }
+
+    #[test]
+    fn the_gap_meter_counts_busy_stretches_between_1027_checks_only_in_a_session() {
+        let mut g = GapMeter::new();
+        // No session: nothing measured.
+        g.check(0, false);
+        g.check(5_000, false);
+        assert_eq!(g.max_us, 0);
+        // A session: the stretches between checks.
+        g.check(10_000, true);
+        g.check(10_400, true);
+        g.check(11_900, true);
+        assert_eq!(g.max_us, 1_500);
+        // A sleep that INT# ends (or flash work): the time before the restart does not count.
+        g.restart(20_000, true);
+        g.check(20_300, true);
+        assert_eq!(g.max_us, 1_500);
+        // A wait that is not ended by INT# (no restart) counts in full.
+        g.check(22_600, true);
+        assert_eq!(g.max_us, 2_300);
+        // The session ends: the next one starts afresh, the maximum stays.
+        g.check(23_000, false);
+        g.check(90_000, true);
+        g.check(90_100, true);
+        assert_eq!(g.max_us, 2_300);
+        g.restart(95_000, false);
+        g.check(99_000, true);
+        assert_eq!(g.max_us, 2_300, "a restart without a session sets no reference");
     }
 
     #[test]

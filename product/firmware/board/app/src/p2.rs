@@ -57,6 +57,8 @@ pub struct P2 {
     /// While no session runs, the set-up sockets are read before the High Priority socket
     /// (B5.1a; session::SetupFirst; net.rs hp_may_read).
     pub setup_first: g7250_radio::session::SetupFirst,
+    /// The longest stretch between two checks of port 1027 in a session (0054; net.rs).
+    pub hp_gap: g7250_radio::session::GapMeter,
     pub regs: RegMap,
     /// P-RX-2 from the calibration set (0060), if it holds a valid one. DDC0 is offered only
     /// with it and the FPGA bus permit.
@@ -225,6 +227,7 @@ impl P2 {
             addr_of_mut!((*p).update_in_progress).write(false);
             addr_of_mut!((*p).trial).write(false);
             addr_of_mut!((*p).last_update_answer).write(None);
+            addr_of_mut!((*p).hp_gap).write(g7250_radio::session::GapMeter::new());
         }
     }
 
@@ -232,7 +235,7 @@ impl P2 {
     /// names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, rx_overrun: _, seq_status: _, seq7250: _, last_unasked: _, unasked_sent: _, record_last: _, record_total: _, not_owner_last: _, refused_last: _, refused_total: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notice: _, record_due: _, record_next: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _ } = s;
+        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, rx_overrun: _, seq_status: _, seq7250: _, last_unasked: _, unasked_sent: _, record_last: _, record_total: _, not_owner_last: _, refused_last: _, refused_total: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notice: _, record_due: _, record_next: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _ } = s;
     }
 
     /// Open the P2 sockets (Table B2-1). Port 1028 is never opened (0017).

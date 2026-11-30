@@ -58,6 +58,9 @@ pub struct Stats {
     pub takeovers: u64,
     /// The longest net-loop pass that handled a P2 packet since start, µs (0054 margin).
     pub net_busy_pass_max_us: u64,
+    /// The longest stretch between two checks of port 1027 while a session runs, µs (B2.3
+    /// "High Priority bursts": under 2 ms; 0054; session::GapMeter).
+    pub hp_gap_max_us: u64,
     /// Datagrams not sent because the previous send on their socket was still in its ARP
     /// (dropped, not queued; 0054).
     pub net_send_dropped: u64,
@@ -270,7 +273,9 @@ impl Stats {
             at = mgmt::payload::stat(out, at, n, v).unwrap_or(at);
         }
         // Then this firmware's own; one that does not fit is left out.
-        let items: [(&[u8], u64); 21] = [
+        let items: [(&[u8], u64); 22] = [
+            // First after Table M-6, so that it always fits: the 1027 read gap (0054).
+            (b"hp_gap_max_us", self.hp_gap_max_us),
             (b"mgmt_requests", self.mgmt_requests),
             (b"mgmt_replies", self.mgmt_replies),
             (b"mg_drop_source", self.mgmt_dropped_source),
@@ -454,6 +459,7 @@ impl<W: logring::Words> Server<W> {
                     cw_speed_clamped: 0,
                     takeovers: 0,
                     net_busy_pass_max_us: 0,
+                    hp_gap_max_us: 0,
                     net_send_dropped: 0,
                     ll_unprobed: 0,
                     tx_check_first_us: 0,

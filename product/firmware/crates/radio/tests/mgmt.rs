@@ -1194,6 +1194,7 @@ fn get_stats_lists_table_m6_first_t_a1_95() {
     assert_eq!(&names[..46], &M6[..], "Table M-6 first, in its order");
     assert!(got[..46].iter().all(|(n, v)| *v == 0 && n.len() <= 16), "{got:?}");
     assert!(names.len() > 46, "the firmware's own after them");
+    assert_eq!(names[46], "hp_gap_max_us", "the 1027 read gap first after them, so it always fits (0054)");
     assert!(!names[46..].iter().any(|n| M6.contains(n)), "no name twice");
     // Every name, the firmware's own too, at most 16 ASCII characters (Table M-1 GET_STATS).
     let long: Vec<_> = names.iter().filter(|n| n.len() > 16 || !n.is_ascii()).collect();
