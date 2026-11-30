@@ -702,6 +702,21 @@ impl KeyPath {
         self.tx_state() != before
     }
 
+    /// An owner's change to an RF-path relay (A3.9; the antenna, the ATU in/out, the RX front
+    /// end: 0099, 0100, 0101 proposed). Refused with `KEYED` while keyed, an ATU cycle included.
+    /// In a gap between CW elements (CWX keyed, in its hang delay, no element on) it ends the hang
+    /// delay first (`TX_STATE` unkey reason 6) and is then applied: `Ok`.
+    pub fn rf_path_change(&mut self, tx: &mut TxCore, rf: &mut impl RfActuator) -> Result<(), WriteReject> {
+        match self.source {
+            None => Ok(()),
+            Some(Source::Cwx) if !self.element_on => {
+                self.unkey(UnkeyReason::Retune, tx, rf);
+                Ok(())
+            }
+            Some(_) => Err(WriteReject::Keyed),
+        }
+    }
+
     /// `TX_MODE_CLASS` changed (A3.9c): unkey first, then the new class applies.
     pub fn mode_class_changed(&mut self, tx: &mut TxCore, rf: &mut impl RfActuator) -> bool {
         let k = self.source.is_some();
@@ -1597,5 +1612,26 @@ mod tests {
         k.on_sample(s(50), false, &mut tx, &mut rf);
         k.on_sample(Sample { now_ms: 60, fwd_mw: Some(5_000), ..Default::default() }, true, &mut tx, &mut rf);
         assert_eq!(k.on_sample(Sample { now_ms: 75, fwd_mw: Some(50), ..Default::default() }, true, &mut tx, &mut rf).fault, None, "decayed below the threshold");
+    }
+
+    #[test]
+    fn an_rf_path_change_is_refused_while_keyed_and_ends_a_cw_hang_delay_0099() {
+        // Unkeyed: applied.
+        let (mut tx, mut k, mut rf) = path();
+        assert_eq!(k.rf_path_change(&mut tx, &mut rf), Ok(()));
+        // PTT keyed: KEYED, still keyed.
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.rf_path_change(&mut tx, &mut rf), Err(WriteReject::Keyed));
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        // CWX in its hang delay, no element on: the hang delay ends (reason 6), then applied.
+        let (mut tx, mut k, mut rf) = path();
+        k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 500));
+        k.on_high_priority(cwx(true, false), 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.rf_path_change(&mut tx, &mut rf), Err(WriteReject::Keyed), "an element is on");
+        k.on_high_priority(cwx(false, false), 10, &mut tx, &ctx(), &mut rf);
+        k.tick(200, 500, 300_000, &mut tx, &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Cwx), "in the hang delay");
+        assert_eq!(k.rf_path_change(&mut tx, &mut rf), Ok(()));
+        assert_eq!((k.keyed(), k.tx_state() >> 16 & 0xFF), (None, UnkeyReason::Retune as u32));
     }
 }
