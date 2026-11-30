@@ -194,6 +194,9 @@ pub struct Config {
     /// reading). Both default to today's text until ON8ST accepts them.
     pub proposed_0091a: bool,
     pub proposed_0107a: bool,
+    /// --underrun on: the TX IQ underrun unkey of B10.5 (reason 3). Off by default while the bench does not yet feed
+    /// DUC I&Q wherever it keys PTT (the coordinator's steps, 30 Nov 2026).
+    pub underrun: bool,
 }
 
 /// What the application area holds: this firmware, or after a streaming installation (A1.8a item 3)
@@ -224,6 +227,7 @@ impl Default for Config {
             f1_open: false,
             proposed_0091a: false,
             proposed_0107a: false,
+            underrun: false,
         }
     }
 }
@@ -522,6 +526,8 @@ pub struct Radio {
     pub last_nonzero_duc: Option<u64>,
     /// REDUCE as last logged in rf.log (a change is logged once, whatever set it)
     pub reduce_logged: bool,
+    /// B10.5: the start of the DUC FIFO underflow of a PTT transmission (None: no underflow)
+    pub underflow_since: Option<u64>,
     /// the High Priority packet being applied resynchronises the numbering: its 0->1 edge is ignored (B11.6a)
     pub hp_no_edge: bool,
 }
@@ -662,6 +668,7 @@ impl Radio {
             last_unkey_at: None,
             last_nonzero_duc: None,
             reduce_logged: false,
+            underflow_since: None,
             hp_no_edge: false,
             atu: Atu::default(),
             fw: Firmware { running: 1, slots: [None, None], trial: None, rolled_back: false, sim_net_down: false,
@@ -2553,7 +2560,25 @@ impl Radio {
         self.rf_tick(&mut out);
         if self.tx.keyed {
             self.duc_fifo.drain(now);
+            // B10.5 (with --underrun on): a PTT transmission whose DUC FIFO is empty from the key on, or runs empty
+            // while keyed, unkeys after the underrun time, arm kept, reason 3; waived with CW selected and break-in
+            // clear (the keyer forms the RF, no DUC I&Q, B10.5b)
+            let b5 = self.session.as_ref().and_then(|s| s.s.duc.as_ref()).and_then(|d| d.get(5).copied()).unwrap_or(0);
+            let waived = b5 & 0x02 != 0 && b5 & 0x80 == 0;
+            if self.cfg.underrun && self.tx.source == 1 && !waived && self.duc_fifo.fill() == 0 {
+                let since = *self.underflow_since.get_or_insert(now);
+                let limit = crate::duc::UNDERRUN_US.min(self.keyed_timeout_ms as u64 * MS);
+                if now - since > limit {
+                    self.rf.note(now, "underrun", (now - since) as u32);
+                    self.logf("TX IQ underrun: unkey");
+                    self.unkey(unkey::IQ_UNDERRUN, &mut out);
+                    self.underflow_since = None;
+                }
+            } else {
+                self.underflow_since = None;
+            }
         } else {
+            self.underflow_since = None;
             let d = self.duc_fifo.tick_unkeyed(now);
             self.count_n("duc_fifo_drop", d);
         }

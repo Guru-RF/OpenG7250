@@ -19,6 +19,10 @@ pub const DEPTH_UNKEYED: usize = 4800;
 pub const AGE_UNKEYED_US: u64 = 25_000;
 pub const CAPACITY_KEYED: usize = 9600; // P-TIM-2 pending: simulated
 pub const SAMPLES_PER_MS: u64 = 192;
+/// The underrun time of B10.5 (P-TIM-2 pending: simulated). Within the spec's bounds for the model's values: at least
+/// the key latency t_rf_off + t_settle (30 + 20 ms) plus one packet period (1.25 ms), at most 100 ms; and never more
+/// than the KEYED_TIMEOUT in force (radio.rs takes the lower).
+pub const UNDERRUN_US: u64 = 75_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Pkt {

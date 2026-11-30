@@ -473,3 +473,83 @@ fn the_tune_power_comes_before_rf_and_before_the_first_atu_relay_a3_9b_item_3() 
     b.at(100 * MS);
     assert_eq!(b.events().iter().filter(|e| e.1 == "atu_relay").count(), after, "no step after the abort");
 }
+
+impl B {
+    /// `ms` of time with a DUC I&Q packet (small non-zero samples) about every 1.25 ms: 4 in every 5 ms.
+    fn iq(&mut self, ms: u64, seq: &mut u32) {
+        for _ in 0..ms {
+            self.at(MS);
+            if self.t / MS % 5 != 0 {
+                let mut p = vec![0u8; 1444];
+                p[0..4].copy_from_slice(&seq.to_be_bytes());
+                for k in 0..240 {
+                    p[4 + 6 * k + 2] = 64;
+                }
+                *seq += 1;
+                self.r.on_datagram(self.t, &rx(self.a, port::DUC_IQ, &p));
+            }
+        }
+    }
+}
+
+fn underrun_on(b: &mut B) {
+    b.r.cfg.underrun = true;
+}
+
+#[test]
+fn without_the_switch_no_underrun_unkey() {
+    let mut b = B::new(0);
+    b.ptt = true;
+    b.hp();
+    b.at(500 * MS);
+    assert!(b.r.tx.keyed, "--underrun off: PTT without DUC I&Q stays keyed");
+}
+
+#[test]
+fn ptt_without_duc_iq_unkeys_after_the_underrun_time_from_the_key_b10_5() {
+    let mut b = B::new(0);
+    underrun_on(&mut b);
+    b.ptt = true;
+    b.hp();
+    let edge = b.t;
+    b.at(300 * MS);
+    let key = b.when("key", 1, edge).expect("keyed");
+    let end = b.when("key", 0, edge).expect("unkeyed by the underrun");
+    let d = end - key;
+    assert!(d > g7250_refmodel::duc::UNDERRUN_US && d <= g7250_refmodel::duc::UNDERRUN_US + 10 * MS, "{d}");
+    let ts = b.r.read(reg::TX_STATE).unwrap();
+    assert_eq!(ts >> 16 & 0xFF, 3, "reason 3");
+    assert!(b.r.armed(), "arm kept");
+}
+
+#[test]
+fn a_stream_at_the_nominal_rate_keeps_the_key_and_its_end_unkeys_after_the_underrun_time() {
+    let mut b = B::new(0);
+    underrun_on(&mut b);
+    let mut seq = 1;
+    b.iq(20, &mut seq);
+    b.ptt = true;
+    b.hp();
+    b.iq(400, &mut seq);
+    assert!(b.r.tx.keyed, "fed: no underrun");
+    let stop = b.t;
+    b.at(300 * MS);
+    let end = b.when("key", 0, stop).expect("unkeyed after the stream stopped");
+    // the FIFO runs empty a few ms after the last packet; then the underrun time
+    assert!(end - stop > g7250_refmodel::duc::UNDERRUN_US, "{}", end - stop);
+    assert!(end - stop <= g7250_refmodel::duc::UNDERRUN_US + 60 * MS, "{}", end - stop);
+}
+
+#[test]
+fn the_underrun_is_waived_with_cw_selected_and_break_in_clear_b10_5b() {
+    let mut b = B::new(0);
+    underrun_on(&mut b);
+    let mut duc = vec![0u8; 60];
+    duc[5] = 0x02; // CW selected, break-in clear
+    b.t += MS;
+    b.r.on_datagram(b.t, &rx(b.a, port::DUC_SPECIFIC, &duc));
+    b.ptt = true;
+    b.hp();
+    b.at(500 * MS);
+    assert!(b.r.tx.keyed);
+}

@@ -115,6 +115,8 @@ pub mod drop {
 pub mod unkey {
     pub const RELEASED: u8 = 1;
     pub const KEYED_TIMEOUT: u8 = 2;
+    /// a TX IQ underrun longer than the underrun time (B10.5)
+    pub const IQ_UNDERRUN: u8 = 3;
     pub const ARM_DROPPED: u8 = 5;
     /// a change that needs another TX RF-path state while keyed (A3.9)
     pub const RF_PATH: u8 = 6;

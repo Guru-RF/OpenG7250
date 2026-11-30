@@ -72,6 +72,11 @@ fn main() {
                 "0107a" => cfg.proposed_0107a = true,
                 o => panic!("--proposed 0091a|0107a, not {o}"),
             },
+            "--underrun" => cfg.underrun = match v.as_str() {
+                "on" => true,
+                "off" => false,
+                o => panic!("--underrun on|off, not {o}"),
+            },
             "--control" => control = Some(v),
             "--port-base" => base = v.parse().expect("port base"),
             "--endpoint-file" => endpoint_file = Some(v),
