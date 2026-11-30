@@ -462,7 +462,9 @@ def t_a3_45(ctx: Ctx):
 @test("T-A3-54", whole=True)
 def t_a3_54(ctx: Ctx):
     """DDC0 changed while keyed and a PTT edge right after the unkey: the edge keys after the TX-side deferred changes
-    and the TX state; DDC0 stays deferred to the next unkey (A3.9a items 3, 3a)."""
+    and the TX state; DDC0 stays deferred to the next unkey (A3.9a items 3, 3a). On a model started with --relays
+    settle (relays not commanded again before they settle), an edge during the return keys after the return's settle,
+    the TX state and its settle within the bound, and is refused where the bound is shorter."""
     with Host(ctx.net) as h:
         p = Path(ctx, h, ddc=F14)
         try:
@@ -484,8 +486,69 @@ def t_a3_54(ctx: Ctx):
         finally:
             p.stop()
             h.stop()
-    ctx.part("a reference model whose relays cannot be commanded again before they settle (P-RF-2's second half): "
-             "not offered by the model")
+    variant = ctx.endpoint.get("model") or {}
+    if variant.get("relays") != "settle":
+        ctx.part("a reference model whose relays cannot be commanded again before they settle (P-RF-2's second half): "
+                 "needs a model started with --relays settle")
+        return
+    settle_edges(ctx, int(variant.get("t_rf_off_ms", 30)) * 1000)
+
+
+def settle_edges(ctx, t_rf_off_us: int):
+    """--relays settle: an edge d after the return to the receive state started waits for the return to settle,
+    the TX state and its settle: 2 t_settle - d, against the bound t_rf_off + t_settle (A3.9a items 3, 3a). The
+    edges are placed about 6 ms on each side of the bound; a side the model's bound cannot reach is a part."""
+    S = t_settle_us(ctx)
+    B = t_rf_off_us + S
+    d0 = 2 * S - B  # the earliest edge that keys
+    cases = []
+    if d0 - 6000 >= 1000:
+        cases.append((d0 - 6000, False))
+    else:
+        ctx.part(f"the refusal at the bound: the model's bound ({B / 1000:.0f} ms) is never shorter than the wait; "
+                 "run it with a smaller --t-rf-off-ms (10)")
+    cases.append((min(S - 2000, max(1000, d0 + 6000)), True))
+    for d, keys in cases:
+        with Host(ctx.net) as h:
+            p = Path(ctx, h, ddc=F7, duc=F14)
+            try:
+                p.o.set(ptt=True)
+                p.o.idle(0.1)
+                t0 = mark(ctx)
+                p.o.set(ptt=False)
+                ret = None
+                for _ in range(200):
+                    radio_wait(ctx, 0.001, every=0.0005)
+                    ret = p.at("relay", S7, t0)
+                    if ret is not None:
+                        break
+                while mark(ctx) < (ret or 0) + d:
+                    pass
+                p.o.set(ptt=True)
+                edge = mark(ctx)
+                p.o.idle(0.15)
+                wait = 2 * S - (edge - ret) if ret else None
+                key, tx = p.at("key", 1, edge - 2000), p.at("relay", S14, edge - 2000)
+                label = f"settle variant, an edge {(edge - ret) / 1000 if ret else None:.1f} ms into the return " \
+                        f"(wait {wait / 1000 if wait else 0:.0f} ms, bound {B / 1000:.0f} ms)"
+                if ret is None or abs(wait - B) < 3000:
+                    ctx.notes.append(f"{label}: too near the bound to judge")
+                    continue
+                if wait <= B:
+                    ctx.check(f"{label}: keys, the TX state commanded after the return settled, settled again, "
+                              "within the bound", None not in (key, tx) and tx >= ret + S - TOL_US
+                              and key >= tx + S - TOL_US and key - edge <= B + TOL_US, f"tx {tx}, key {key}")
+                else:
+                    ctx.eq(f"{label}: refused (no key)", key, None)
+                    p.o.idle(0.1)
+                    ctx.eq(f"{label}: not latched", p.at("key", 1, edge - 2000), None)
+                if keys != (wait <= B):
+                    ctx.notes.append(f"{label}: placed on the other side of the bound than planned")
+            finally:
+                p.o.set(ptt=False)
+                p.o.idle(0.1)
+                p.stop()
+                h.stop()
 
 
 @test("T-A3-56", whole=True)
