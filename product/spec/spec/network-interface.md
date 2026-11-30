@@ -4176,6 +4176,52 @@ Table P-1 — Pending hardware parameters
 | P-L2-2 | Level 2: stream budget and socket buffer split | part C C6 | HIS-14, HIS-18, G6 | level 2 not offered before G6 |
 | P-L2-3 | Level 2: TX chain values of the on-board DSP | part C C8 | G6 | level 2 not offered before G6 |
 
+**Proposed encodings (0095).** Proposed, not in force: these encodings apply only once ON8ST
+accepts 0095, and are then moved into Table P-1. They are drafted here so that g7250ctl, the
+firmware and the reference model can build against them. Only the form is proposed; the
+values stay pending. Fields are MSB first (B2.5), in the units of B8.6; "u" is unsigned, "i"
+signed. A value whose length differs from the length given here, or that breaks a rule of its
+table, gets status 48 (A1.12 item 1).
+
+Table P-2 — Proposed encoding of P-SEN-1 (a unit value, 0094; length 10 + 24 × *n* bytes)
+
+| Offset | Field | Type | Rule; where it goes |
+|---|---|---|---|
+| 0 | detector kind | u8 | 0 mean only, 1 PEP without envelope samples, 2 PEP and envelope samples: the row of Table A3-3 that applies; other values refused |
+| 1 | coupler | u8 | 1 between PA and ATU, 2 antenna side of the ATU; record `coupler` (B4.9); other values refused |
+| 2 | filled | u8 | bit 0 forward power, bit 1 reverse power, bit 2 exciter power, bit 3 supply volts; record `cal_info` bits 1–4; bits 4–7 are 0; bits 0 and 1 must be set |
+| 3 | *N* | u16 | ADC full-scale divisor, not 0; `cal_info` [31:16] |
+| 5 | supply *c* | u32 | 10⁻⁶; `cal_supply_c`; 0 if bit 3 of "filled" is clear |
+| 9 | *n* | u8 | number of power-constant sets, 1 or `tx_band_count`; `cal_info` [15:8], and `cal_info` bit 0 = 1 when *n* > 1 (set *i* applies to `tx_band[i]`) |
+| 10 + 24 × *i* | set *i* | 6 × u32 | 10⁻⁶: forward *c1*, *c2*; reverse *c1*, *c2*; exciter *c1*, *c2*; `cal_power[i]`; the constants of a quantity not filled are 0, *c2* of a filled one is not 0 |
+
+The record of B4.8 is filled from this value unchanged, from the next session on (B4.7). Under
+0097 the safety core uses the same constants through the [P2] Appendix A formula (B9.3).
+
+Table P-3 — Proposed encoding of P-PWR-2 (a board value under 0094 (b), used by the build and
+the reference model; length 60 bytes)
+
+| Offset | Field | Type | Rule |
+|---|---|---|---|
+| 0 | S1 | u32 | 1000 × SWR; above 1000 |
+| 4 | S2 | u32 | 1000 × SWR; above S1 |
+| 8 | `P_min` | u32 | mW |
+| 12 | T1 | i32 | m°C |
+| 16 | T2 | i32 | m°C; above T1 |
+| 20 | T3 | i32 | m°C; above T2 |
+| 24 | T4 | i32 | m°C; above T3 |
+| 28 | temperature hysteresis | u32 | m°C; not 0 |
+| 32 | under-voltage `UNKEY` value | u32 | mV |
+| 36 | under-voltage `REDUCE` value | u32 | mV; above the `UNKEY` value; the lower edge of the supply range |
+| 40 | over-voltage value | u32 | mV; above the `REDUCE` value; the upper edge of the supply range |
+| 44 | `P_swr` | u32 | mW; above `P_min` (A3.4a) |
+| 48 | `P_temp` | u32 | mW |
+| 52 | `P_ssb_mean` | u32 | mW, the mean of an SSB signal of 100 W PEP (A3.4c) |
+| 56 | maximum power at 50 MHz | u32 | mW, PEP; the 50 MHz `tx_band` entry (0079), its AM field as 0087 proposes |
+
+Under 0094 (a) each field of Table P-3 is a calibration entry of its own, named by the field,
+with the same type, unit and rule.
+
 **Drill F3** (0076; P-SYS-10). Pending hardware: on the radio, with a supply switch the bench
 controls; ON8ST's, no date. The drill runs only with its own go from ON8ST. On the radio with
 RF in the safe state, a dummy load on both antenna ports and a supply switch the bench
