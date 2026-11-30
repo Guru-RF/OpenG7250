@@ -1,0 +1,112 @@
+"""p2.Host's quiet DUC I&Q while it holds PTT (B10.5): it starts with a High Priority packet with run and PTT,
+stops with PTT 0, with run 0 and at close; a host that sends its own DUC I&Q takes over for good; feed_iq False
+keeps it off. A fake socket; no network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+import time
+import unittest
+
+from testbench import p2
+
+
+class Sock:
+    def __init__(self):
+        self.sent = []
+
+    def sendto(self, data, dest):
+        self.sent.append((dest[1], bytes(data)))
+
+    def close(self):
+        pass
+
+
+class Net:
+    radio_ip = "192.0.2.1"
+
+    def dest(self, port, kind="unicast"):
+        return ("192.0.2.1", port)
+
+
+def host():
+    h = p2.Host.__new__(p2.Host)
+    h.net, h.radio, h.s, h.port = Net(), "192.0.2.1", Sock(), 1
+    return h
+
+
+def iq(h):
+    return [d for p, d in h.s.sent if p == p2.PORT_DUCIQ]
+
+
+class Feed(unittest.TestCase):
+    def test_ptt_starts_quiet_iq_and_ptt_0_stops_it(self):
+        h = host()
+        h.keepalive(ptt=True)
+        time.sleep(0.05)
+        n = len(iq(h))
+        self.assertGreater(n, 10)  # about 40 in 50 ms
+        self.assertTrue(all(len(d) == 1444 and d[4:] == p2.QUIET_IQ for d in iq(h)))
+        self.assertTrue(any(d[4:] != bytes(1440) for d in iq(h)), "quiet, not zero")
+        h.keepalive(ptt=False)
+        k = len(iq(h))
+        time.sleep(0.03)
+        self.assertEqual(len(iq(h)), k)
+        h.close()
+
+    def test_run_0_and_close_stop_it(self):
+        h = host()
+        h.keepalive(ptt=True)
+        time.sleep(0.01)
+        h.stop(settle=0)
+        k = len(iq(h))
+        time.sleep(0.02)
+        self.assertEqual(len(iq(h)), k)
+        h2 = host()
+        h2.keepalive(ptt=True)
+        h2.close()
+        k = len(iq(h2))
+        time.sleep(0.02)
+        self.assertEqual(len(iq(h2)), k)
+
+    def test_own_iq_takes_over_for_good(self):
+        h = host()
+        h.keepalive(ptt=True)
+        time.sleep(0.01)
+        h.send(p2.PORT_DUCIQ, b"\x00\x00\x00\x01" + bytes(1440))
+        k = len(iq(h))
+        h.keepalive(ptt=True)
+        time.sleep(0.02)
+        self.assertEqual(len(iq(h)), k, "no quiet I&Q after the test's own")
+        h.close()
+
+    def test_feed_iq_false_keeps_it_off(self):
+        h = host()
+        h.feed_iq = False
+        h.keepalive(ptt=True)
+        time.sleep(0.02)
+        self.assertEqual(iq(h), [])
+        h.close()
+
+
+class RadioTarget(unittest.TestCase):
+    def test_the_guard_turns_the_automatic_feed_off_and_back(self):
+        from testbench import radio
+        g = radio.Guard({"radio": {"ip": "192.0.2.1"}})
+        with g:
+            h = host()
+            h.keepalive(ptt=True)
+            time.sleep(0.02)
+            self.assertEqual(iq(h), [], "no automatic I&Q on the radio target")
+            h2 = host()
+            h2.ask_iq = True  # a test that asks for it (the drill)
+            h2.keepalive(ptt=True)
+            time.sleep(0.02)
+            self.assertTrue(iq(h2))
+            h.close()
+            h2.close()
+        self.assertTrue(p2.Host.feed_iq, "back on after the guard")
+
+    def test_the_constant_is_quiet_and_not_zero(self):
+        self.assertEqual(p2.QUIET_IQ[:6], bytes([0, 0, p2.QUIET_IQ_LSB, 0, 0, 0]))
+        self.assertEqual(len(p2.QUIET_IQ), 1440)
+
+
+if __name__ == "__main__":
+    unittest.main()

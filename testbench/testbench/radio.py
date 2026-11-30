@@ -88,6 +88,7 @@ class Guard:
     refused: list = field(default_factory=list)  # (test id, what) of this run
     sent_keys: list = field(default_factory=list)  # (test id, what) let through under --allow-key
     _orig = None  # {method: the original} while installed
+    _feed_iq = None  # p2.Host.feed_iq before install
     _own = None
 
     def begin(self, tid: str, params: dict, pending: list):
@@ -136,6 +137,9 @@ class Guard:
         descriptor; unit/test_radio.py checks the sources)."""
         if Guard._orig is not None:
             raise RuntimeError("a TX guard is already installed")
+        # no automatic quiet DUC I&Q on the radio target (p2.Host.feed_iq): only what a test asks for (ask_iq)
+        from . import p2
+        Guard._feed_iq, p2.Host.feed_iq = p2.Host.feed_iq, False
         guard = self
         orig = {m: getattr(socket.socket, m) for m in self.SEND_METHODS}
         own = {m: m in vars(socket.socket) for m in self.SEND_METHODS}  # else inherited from _socket.socket
@@ -173,6 +177,9 @@ class Guard:
             setattr(socket.socket, m, f)
 
     def uninstall(self):
+        if Guard._feed_iq is not None:
+            from . import p2
+            p2.Host.feed_iq, Guard._feed_iq = Guard._feed_iq, None
         if Guard._orig is not None:
             for m, f in Guard._orig.items():
                 if Guard._own[m]:

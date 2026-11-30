@@ -123,8 +123,30 @@ def parse_regs(data: bytes) -> list[tuple[int, int]]:
     return [struct.unpack_from(">HI", data, 4 + 6 * i) for i in range(n)]
 
 
+# Quiet DUC I&Q, fed while a host holds PTT so that the TX IQ underrun of B10.5 does not unkey: one packet's 240
+# samples of I = +64 LSB, Q = 0 (about -100 dBFS, no measurable power). Not zero, on purpose: inside a PTT
+# transmission with DUC I&Q, zero samples are "RF not commanded" (A3.9a item 6; Table A3-2), so a test that
+# simulates the PA's output while keyed would enter RF_NOT_KEYED.
+QUIET_IQ_LSB = 64
+QUIET_IQ = QUIET_IQ_LSB.to_bytes(3, "big") + b"\x00\x00\x00"
+QUIET_IQ *= 240
+IQ_PERIOD_S = 0.00125  # 240 samples at 192 ksps
+
+
 class Host:
-    """One P2 host: one UDP socket (one source port) for everything of its session."""
+    """One P2 host: one UDP socket (one source port) for everything of its session.
+
+    While this host holds PTT (a High Priority packet with run and PTT set) it feeds quiet DUC I&Q at 192 ksps on a
+    thread of its own, as a P2 host does, so that the TX IQ underrun of B10.5 does not unkey a test that keys by PTT.
+    A host that sends DUC I&Q itself takes over: the feeder stops and stays off for this host.
+    `feed_iq` (class-wide): the automatic feed, on for the model and emulator targets; the radio target's guard
+    turns it off (radio.Guard), so radio runs send no I&Q a test did not ask for. `ask_iq` (per host): a test's own
+    request for the feed, which holds on every target (the drill)."""
+
+    feed_iq = True
+    ask_iq = False
+    _own_iq = False
+    _feeder = None
 
     def __init__(self, net, idx: int = 0, port: int = 0):
         """`net`: a testbench.net.Net; `idx`: the endpoint host entry; `port`: a fixed source
@@ -140,6 +162,7 @@ class Host:
             raise
 
     def close(self):
+        self._stop_feed()
         self.s.close()
 
     def __enter__(self):
@@ -150,7 +173,48 @@ class Host:
 
     def send(self, port: int, data: bytes, kind: str = "unicast"):
         """Send to a radio port; kind "limited" or "directed" for a broadcast."""
+        if port == PORT_DUCIQ:
+            self._own_iq = True  # the test's own I&Q from here on
+            self._stop_feed()
+        elif port == PORT_HP and len(data) > 4:
+            if data[4] & 0b11 == 0b11 and (self.feed_iq or self.ask_iq) and not self._own_iq:
+                self._start_feed()
+            elif data[4] & 0b10 == 0 or data[4] & 1 == 0:
+                self._stop_feed()
         self.s.sendto(data, self.net.dest(port, kind))
+
+    def mute(self):
+        """The host falls silent: no automatic I&Q any more (a test of a host that stops, e.g. the watchdog)."""
+        self.feed_iq = self.ask_iq = False
+        self._stop_feed()
+
+    def _start_feed(self):
+        if self._feeder is not None:
+            return
+        import threading
+        stop = threading.Event()
+        dest = self.net.dest(PORT_DUCIQ, "unicast")
+
+        def run():
+            t0, n = time.perf_counter(), 0
+            while not stop.is_set():
+                if time.perf_counter() - t0 >= n * IQ_PERIOD_S:
+                    try:
+                        self.s.sendto(struct.pack(">I", n + 1) + QUIET_IQ, dest)
+                    except OSError:
+                        return
+                    n += 1
+                else:
+                    time.sleep(0.0002)
+        t = threading.Thread(target=run, daemon=True)
+        self._feeder = (t, stop)
+        t.start()
+
+    def _stop_feed(self):
+        f, self._feeder = self._feeder, None
+        if f is not None:
+            f[1].set()
+            f[0].join(1)
 
     def recv(self, timeout: float = 0.5, from_port: int | None = None, until=None):
         """Datagrams (src_port, data, t) until timeout; filtered by sender port if given.

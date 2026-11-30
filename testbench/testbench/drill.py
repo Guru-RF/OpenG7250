@@ -101,6 +101,7 @@ class Drill:
 
     def session(self):
         self.h = Host(self.ctx.net).__enter__()
+        self.h.ask_iq = True  # quiet DUC I&Q while PTT is held (p2.QUIET_IQ), else the TX IQ underrun (B10.5) unkeys
         self.h.start(pa=True)
         self.h.hp_kw = {}
         got = self.h.recv(0.5, PORT_DDC)

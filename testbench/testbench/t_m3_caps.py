@@ -248,8 +248,9 @@ def join(started: list):
 
 
 def cw_iq(o: Owner, plan, hook=None):
-    """PTT held, DUC I&Q at 192 ksps after `plan`: [(seconds, kind)], kind 'on' (full scale), 'zero' or 'noise'
-    (+-64 LSB). hook(segment index, seconds into it) is called on every packet; it may block (the loop catches up)."""
+    """One PTT transmission with DUC I&Q at 192 ksps after `plan`: [(seconds, kind)], kind 'on' (full scale), 'zero'
+    or 'noise' (+-64 LSB); PTT released at its end (between transmissions no I&Q flows, and a PTT held without it
+    is a TX IQ underrun, B10.5). hook(segment index, seconds into it) is called on every packet; it may block."""
     o.hp = dict(o.hp, ptt=True, drive=255)
     o.h.send(PORT_HP, high_priority(run=True, **o.hp))
     o.idle(0.06)  # the key sequence before RF (A3.9a item 4)
@@ -274,6 +275,9 @@ def cw_iq(o: Owner, plan, hook=None):
                 time.sleep(0.0002)
         start += dur
     o.h.hp_kw = dict(o.hp)
+    o.hp = dict(o.hp, ptt=False)
+    o.h.send(PORT_HP, high_priority(run=True, **o.hp))
+    o.idle(0.06)
 
 
 @test("T-A3-57", own_boot=True, whole=True)
@@ -331,11 +335,11 @@ def t_a3_57(ctx: Ctx):
                         at["t"] = mark(ctx)
                         sensors(ctx, fwd_power_mw=INJECT_MW)
                         radio_wait(ctx, T_BLANK_S + 0.010, every=0.001)
-                        at["code"], at["ts"] = code(h), tx_state(h)
+                        at["code"], at["ts"], at["ptt"] = code(h), tx_state(h), o.hp.get("ptt")
                 cw_iq(o, [(0.1, "on"), (0.3, "zero")], inject2)
                 ctx.eq("RF injected in a zero gap: FAULT_CODE RF_NOT_KEYED within t_blank + 10 ms of the injection "
                        "(read just after)", at.get("code"), RF_NOT_KEYED)
-                ctx.eq("PTT still set at the fault (the High Priority state)", o.hp.get("ptt"), True)
+                ctx.eq("PTT still set at the fault (the High Priority state)", at.get("ptt"), True)
                 sensors(ctx, fwd_power_mw=0)
             finally:
                 o.set(ptt=False)
@@ -880,13 +884,13 @@ def t_b11_06(ctx: Ctx):
             h.send(PORT_HP, high_priority(run=True, **o.hp))
             o.idle(0.1)
             ctx.eq("keyed by PTT", (tx_state(h) or 0) & 1, 1)
-            fifo(ctx, action="reset")
+            held0 = fifo(ctx, action="reset").get("fill", 0)  # quiet I&Q the host fed while keying (p2.QUIET_IQ)
             iq(o, 1.0, 1, period=0.000625)
             f = fifo(ctx)
             ctx.check("faster than 192 ksps: packets discarded", f.get("discarded", 0) > 0, f"{f}")
             ctx.eq("no samples dropped from inside the FIFO (no partial loss)", f.get("dropped"), 0)
             ctx.eq("every sample of every accepted packet sent or still held (whole packets only)",
-                   f.get("accepted", 0) * 240, f.get("sent", 0) + f.get("fill", 0))
+                   f.get("accepted", 0) * 240 + held0, f.get("sent", 0) + f.get("fill", 0))
         finally:
             o.hp = dict(o.hp, ptt=False)
             o.set(ptt=False)

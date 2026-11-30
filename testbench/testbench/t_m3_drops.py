@@ -125,7 +125,7 @@ def t_a3_01(ctx: Ctx):
         ctx.__dict__["_m3_why"] = str(e)
     in_session(ctx, "HOST_DISARM", lambda c, o: o.write([(TX_ARM, 0)], 0.2))  # its answer may carry the push
     session_ends(ctx, "RUN_CLEARED", lambda c, o: o.h.stop(settle=0))  # no read: the push stays for pushed()
-    session_ends(ctx, "WATCHDOG", lambda c, o: radio_wait(c, WATCHDOG_S + 0.5))  # the owner falls silent
+    session_ends(ctx, "WATCHDOG", lambda c, o: (o.h.mute(), radio_wait(c, WATCHDOG_S + 0.5)))  # the owner falls silent
 
     in_session(ctx, "MAINTENANCE", c3_change)  # before the power cycle below
     with Host(ctx.net) as h, Host(ctx.net) as b:  # 4: B's C&C takes the session over
