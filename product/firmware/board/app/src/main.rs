@@ -36,16 +36,23 @@ use g7250_safety::tx::{KeyPermit, MEASURED, RfActuator, TxCore};
 /// assertion below stops a build with a complete calibration set until the sequence is in.
 pub struct BoardRf;
 
-const _: () = assert!(!MEASURED.complete_for_tx(), "calibrated build: write the A3.9a key sequence in BoardRf::key first");
+const _: () = assert!(
+    !MEASURED.complete_for_tx(),
+    "calibrated build: first write the A3.9a key sequence in BoardRf::key (safe::pins_out() before its first pin) and the unkey sequence in BoardRf::unkey (safe::pins_back() after its last), and drive DAC channel 1 from KeyPath::drive_in_force() every pass (0085, 0086)"
+);
 
 impl RfActuator for BoardRf {
     fn unkey(&mut self) {
+        // The A3.9a unkey sequence ends with every TX-side pin at its safe level; reassert then
+        // clears PINS_OUT.
         safe::reassert();
     }
 }
 
 impl Keyer for BoardRf {
     fn key(&mut self, _permit: &KeyPermit<'_>) -> bool {
+        // The A3.9a key sequence calls safe::pins_out() before it moves the first TX-side pin.
+        // This build moves none and never keys.
         safe::reassert();
         false
     }
@@ -425,7 +432,7 @@ async fn tx_path() {
     // A check when a flash operation ends (0066 addendum (a)), besides the 5 ms period.
     g7250_board::flash::on_operation_end(|| FLASH_ENDED.signal(()));
     loop {
-        let open = fault::TX_OPEN.load(core::sync::atomic::Ordering::Relaxed);
+        let open = safe::tx_check_paused();
         let t0 = Instant::now();
         let now = t0.as_millis();
         // The wait-loop samples of flash work since the last check: a mismatch they saw for
