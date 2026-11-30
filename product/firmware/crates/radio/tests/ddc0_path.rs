@@ -370,3 +370,65 @@ fn lost_data_is_reported_and_a_refused_frame_is_tried_again() {
     assert_eq!(r.fake.frames.last(), Some(&Setup { ksps: 192, word: W2 }));
     assert_eq!(r.fake.per_drdy, 4);
 }
+
+fn ddc_packet_size(ksps: u16, size: u8) -> Vec<u8> {
+    let mut p = ddc_packet(true, ksps);
+    p[22] = size;
+    p
+}
+
+/// T-B6-10, with P-RX-2 set (target:host): a DDC0 rate outside `ddc_rates` (768 and 1536
+/// among them) stops DDC0, is not clamped, and is reported in STREAM_STATUS (reason 3); a valid
+/// rate resumes it (B6.7; Table B8-3; 0042).
+#[test]
+fn t_b6_10_a_rate_outside_ddc_rates_stops_ddc0_unclamped_and_a_valid_rate_resumes_it() {
+    let mut r = streaming();
+    r.stream(1);
+    r.take_out();
+    // ddc_rates here: 48, 96, 192 (P-RX-2 has frames for those; 384 is not offered).
+    for bad in [384u16, 768, 1536, 0, 100, 191] {
+        r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, bad));
+        assert_eq!(r.status(), 3, "{bad} kS/s: reason 3");
+        let frames = r.fake.frames.len();
+        r.drdy(200);
+        r.tick();
+        assert_eq!(r.fake.per_drdy, 0, "{bad} kS/s: DDC0 stopped");
+        assert_eq!(r.fake.frames.len(), frames, "{bad} kS/s: no frame for a nearby rate (not clamped)");
+        r.drdy(500);
+        r.tick();
+        assert!(r.take_out().is_empty(), "{bad} kS/s: no packet");
+    }
+    // The previous rate is not kept either: a valid rate resumes at that rate.
+    r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 96));
+    assert_eq!(r.status(), stream::RUNNING);
+    r.tick();
+    assert_eq!(r.fake.frames.last(), Some(&Setup { ksps: 96, word: W1 }));
+    assert_eq!(r.fake.per_drdy, 2);
+    r.stream(1);
+    assert_eq!(r.take_out().len(), 1);
+}
+
+/// T-B6-18, with P-RX-2 set (target:host): a sample size other than 0 or 24 stops DDC0 with
+/// reason 4; 0 is read as 24 (Table B6-2 byte 22; B8-3).
+#[test]
+fn t_b6_18_a_sample_size_other_than_0_or_24_stops_ddc0_with_a_reason() {
+    let mut r = streaming();
+    for bad in [16u8, 32, 8, 23, 25, 255] {
+        r.cnc(A, CnC::DdcSpecific, &ddc_packet_size(192, bad));
+        assert_eq!(r.status(), 4, "size {bad}: reason 4");
+        r.tick();
+        assert_eq!(r.fake.per_drdy, 0, "size {bad}: DDC0 stopped");
+        r.drdy(500);
+        r.tick();
+        assert!(r.take_out().is_empty(), "size {bad}: no packet");
+    }
+    for good in [0u8, 24] {
+        r.cnc(A, CnC::DdcSpecific, &ddc_packet_size(192, good));
+        assert_eq!(r.status(), stream::RUNNING, "size {good} runs");
+        r.tick();
+        assert_eq!(r.fake.per_drdy, 4);
+        r.stream(1);
+        let out = r.take_out();
+        assert_eq!(out.len(), 1, "size {good}: 24-bit packets");
+    }
+}
