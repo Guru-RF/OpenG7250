@@ -23,6 +23,7 @@ lane's gate and port base ("| gate 8 port_base search"), so a run shows what it 
 | `full_gated.sh <image folder> <tb commit> <full list> <run id>` | a full run, gated, spoiled tests repeated alone |
 | `regr_gated.sh <prefix> [parts]` | the regression: parts `1 2 3 acc` (three M1 smokes, A-to-E) by default |
 | `multi_lane.sh <prefix> <parts> <tree 1> <tree 2> [...]` | N lanes on one host as one job: `regr_gated.sh <prefix>-l<k>` in each tree at once, each under its own local.config (gate, port base); a host sampler (`<prefix>-host5s.txt`); the summary (`<prefix>-multi.txt`: per lane start, end, wall, exit, and the overlap); non-zero if any lane is |
+| `multi_lane.sh --full <image folder> <tb commit> <split base> <prefix> <tree 1> <tree 2> [...]` | a split full run as one job: lane k runs `full_gated.sh <image folder> <tb commit> <split base>-lane<k>.json <prefix>-l<k>` in tree k (the split base relative to each tree's re/emu); nothing starts unless every tree has its lane's list, the manifest and the bench extract; the same sampler, summary and exit |
 | `spoiled_tests.py <run id>` | the tests of a run with a 1-min sample over 30 in their window |
 | `full_cmp.py <run> [earlier run]` or `--merge <run 1> .. <run N> --manifest <m> [--earlier <run>] [--out <json>]` | the report items of a full run, or of a split run's N parts as one |
 | `regr_stats.py <prefix> [parts]` | the report items of a regression |
@@ -39,8 +40,13 @@ fixed host port (T-B3-33: 1024, T-B8-19: 7250; the list in mklist.py, checked ag
 a test that binds one and isn't listed stops the split) all go to the fixed-port lane (`--fixed-lane`, default 1).
 Every other lane's list carries `"lane_no_fixed_ports": true`, and `prun.sh` then sets `G7250_NO_FIXED_PORTS=1`, so
 only one runner per host offers those ports. Each lane runs its part with `full_gated.sh` in its own tree, with its
-own `lane_port_base`. `full_cmp.py --merge` takes the N part runs and the manifest. It first checks that every test
+own `lane_port_base`: `multi_lane.sh --full` starts them as one job (run `mklist.py --lanes N` in every tree first, with
+the same times file, so each tree has the same split with its own image paths). `full_cmp.py --merge` takes the N part runs and the manifest. It first checks that every test
 is in exactly one part, that the parts make the full list, and that no fixed-port test skipped for want of its port;
 any of these is "SPLIT ERROR" (exit 2). Then it gives the same items as for one run, plus each lane's crash reports,
 folder, load and the lanes' overlap. `--out` writes the merged result.json. Checked without an emulator by
 `tests/baseline/merge_check.py` (m1_smoke [2p]).
+
+`G7250_MULTI_LANE_CMD` replaces a lane's command in `multi_lane.sh` (`bash lane/regr_gated.sh`, or with `--full`
+`bash lane/full_gated.sh <image folder> <tb commit>`); `tests/baseline/multi_lane_check.py` uses it to check the logic
+without an emulator. A counted run uses no replacement and nothing from `.private` in its path.

@@ -12,6 +12,10 @@ the code its tree asks for. The judgement uses the fake lanes' own windows, so a
 - negative control: with lane 3 starting 15 s late and lane 2 exiting 3, the same two judgements say "late" and
   "too little overlap", the summary names lane 2's exit 3, and the script exits non-zero;
 - fewer than two trees, or a tree without lane/, is refused.
+- --full <image> <tb> <split base> <prefix> (2026-11-30): lane k runs the full command with its own tree's
+  <split base>-lane<k>.json and the run id <prefix>-l<k>, in its own tree with its own settings; a tree without its
+  lane's list, or (without the fake command) without the bench extract, is refused before any lane starts; one tree
+  only is refused.
 
   python3 tests/baseline/multi_lane_check.py
 """
@@ -121,5 +125,40 @@ with tempfile.TemporaryDirectory() as d:
     check("one tree only is refused", p3.returncode == 2 and "two or more trees" in p3.stdout, p3.stdout)
     p4 = subprocess.run(["bash", ml, "mlc4", "1", roots[0], d], capture_output=True, text=True, env=env)
     check("a tree without lane/ is refused", p4.returncode == 2 and "no lane/lib.sh" in p4.stdout, p4.stdout)
+
+    # --full <image> <tb> <split base> <prefix> <trees>: lane k gets its own tree's <split base>-lane<k>.json and the
+    # run id <prefix>-l<k>; the lane command is "bash lane/full_gated.sh <image> <tb>" (faked here)
+    clear()
+    fake2 = os.path.join(d, "fake_full.sh")
+    with open(fake2, "w") as f:
+        f.write('#!/bin/bash\n. lane/lib.sh; echo "img=$1 tb=$2 list=$3 run=$4 multi=$G7250_MULTI_LANE $(lanecfg | tr " " _)'
+                ' tree=$PWD" > fake-ran.txt\n')
+    os.chmod(fake2, 0o755)
+    for t in trees:
+        os.makedirs(os.path.join(t, ".private", "split"), exist_ok=True)
+        for k in range(1, 4):
+            open(os.path.join(t, ".private", "split", "s-lane%d.json" % k), "w").write("{}")
+        open(os.path.join(t, ".private", "split", "s-manifest.json"), "w").write("{}")
+    envf = dict(env, G7250_MULTI_LANE_CMD="bash %s fw-x tb1" % fake2)
+    p5 = subprocess.run(["bash", ml, "--full", "fw-x", "tb1", ".private/split/s", "mlf"] + roots, capture_output=True, text=True, env=envf)
+    ran5 = [open(os.path.join(t, "fake-ran.txt")).read().split() if os.path.isfile(os.path.join(t, "fake-ran.txt")) else [] for t in trees]
+    want5 = [["img=fw-x", "tb=tb1", "list=.private/split/s-lane%d.json" % k, "run=mlf-l%d" % k, "multi=%d/3" % k,
+              "gate_%d_port_base_%d" % (10 + k, (10000, 17500, 25000)[k - 1])] for k in (1, 2, 3)]
+    check("--full: lane k runs the full command with its own tree's <split base>-lane<k>.json and run id <prefix>-l<k>",
+          p5.returncode == 0 and [r[:6] for r in ran5] == want5, (p5.returncode, ran5, p5.stdout[-300:]))
+    check("--full: each in its own tree", all(r and os.path.realpath(r[-1][5:]) == os.path.realpath(t) for r, t in zip(ran5, trees)), ran5)
+    clear()
+    os.remove(os.path.join(trees[1], ".private", "split", "s-lane2.json"))
+    p6 = subprocess.run(["bash", ml, "--full", "fw-x", "tb1", ".private/split/s", "mlf2"] + roots, capture_output=True, text=True, env=envf)
+    check("--full: a tree without its lane's list is refused before any lane starts",
+          p6.returncode == 2 and "lane 2: no .private/split/s-lane2.json" in p6.stdout
+          and not any(os.path.isfile(os.path.join(t, "fake-ran.txt")) for t in trees), (p6.returncode, p6.stdout))
+    open(os.path.join(trees[1], ".private", "split", "s-lane2.json"), "w").write("{}")
+    envr = {k: v for k, v in env.items() if k != "G7250_MULTI_LANE_CMD"}
+    p7 = subprocess.run(["bash", ml, "--full", "fw-x", "tb1", ".private/split/s", "mlf3"] + roots, capture_output=True, text=True, env=envr)
+    check("--full: a tree without the bench extract .private/tb-<tb> is refused before any lane starts",
+          p7.returncode == 2 and "lane 1: no bench extract .private/tb-tb1" in p7.stdout, (p7.returncode, p7.stdout))
+    p8 = subprocess.run(["bash", ml, "--full", "fw-x", "tb1", ".private/split/s", "mlf4", roots[0]], capture_output=True, text=True, env=envf)
+    check("--full: one tree only is refused", p8.returncode == 2 and "two or more trees" in p8.stdout, p8.stdout)
 print("multi_lane_check: %s" % ("ok" if ok else "FAIL"))
 sys.exit(0 if ok else 1)

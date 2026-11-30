@@ -9,11 +9,37 @@
 # Each lane's own output: <logs>/<prefix>-l<k>.multi.out in this tree. Each lane starts with this tree's lane settings
 # cleared (G7250_LANE_PORT_BASE, _GATE, _LOGS, _IMAGES), so it takes its own from its own local.config, and with
 # G7250_MULTI_LANE=<k>/<N> set (tests/baseline/port_base_check.py then tests only the lane's own base).
-# G7250_MULTI_LANE_CMD (for the no-emulator check only) replaces "bash lane/regr_gated.sh" for every lane.
+#
+# lane/multi_lane.sh --full <image folder> <tb commit> <split base> <prefix> <tree 1> <tree 2> [...] (2026-11-30): a
+# full run split over N lanes (lane/mklist.py --lanes N, made in every tree, so each lane's image params are its own
+# tree's). Lane k runs lane/full_gated.sh <image folder> <tb commit> <split base>-lane<k>.json <prefix>-l<k> in tree
+# k; <split base> is the mklist out file without .json, relative to each tree's re/emu. Every tree must have its
+# lane's list, a manifest, and the bench extract .private/tb-<tb commit>, or nothing starts. The run ids
+# <prefix>-l<k> go to lane/full_cmp.py --merge with the manifest.
+# G7250_MULTI_LANE_CMD replaces the lane command ("bash lane/regr_gated.sh", or with --full "bash lane/full_gated.sh
+# <image folder> <tb commit>"); tests/baseline/multi_lane_check.py uses it to run the logic without an emulator.
 . "$(dirname "$0")/lib.sh"
-P=$1; PARTS=$2; shift 2
-[ $# -ge 2 ] || { echo "multi_lane.sh: give a prefix, the parts and two or more trees"; exit 2; }
-CMD=${G7250_MULTI_LANE_CMD:-bash lane/regr_gated.sh}
+FULL=
+if [ "$1" = "--full" ]; then
+  [ $# -ge 7 ] || { echo "multi_lane.sh --full: give the image folder, the tb commit, the split base, a prefix and two or more trees"; exit 2; }
+  IMG=$2; TB=$3; SPLIT=$4; FULL=1; P=$5; PARTS=; shift 5
+  CMD=${G7250_MULTI_LANE_CMD:-bash lane/full_gated.sh $(printf %q "$IMG") $(printf %q "$TB")}
+else
+  P=$1; PARTS=$2; shift 2
+  [ $# -ge 2 ] || { echo "multi_lane.sh: give a prefix, the parts and two or more trees"; exit 2; }
+  CMD=${G7250_MULTI_LANE_CMD:-bash lane/regr_gated.sh}
+fi
+# with --full: every tree has its lane's list, the manifest and the bench extract before any lane starts
+if [ -n "$FULL" ]; then
+  k=0
+  for t in "$@"; do
+    k=$((k+1)); d="$t"; [ -f "$d/re/emu/lane/lib.sh" ] && d="$d/re/emu"
+    for f in "$SPLIT-lane$k.json" "$SPLIT-manifest.json"; do
+      [ -f "$d/$f" ] || { echo "lane $k: no $f in $t"; exit 2; }
+    done
+    [ -n "$G7250_MULTI_LANE_CMD" ] || [ -d "$d/.private/tb-$TB/testbench/testbench" ] || { echo "lane $k: no bench extract .private/tb-$TB in $t (lane/tb_extract.sh $TB)"; exit 2; }
+  done
+fi
 S="$R/$P-multi.txt"
 : > "$S"
 sampler "$R/$P-host5s.txt"
@@ -27,10 +53,13 @@ for t in "$@"; do
   dirs+=("$d")
   starts+=("$(date +%s)")
   rm -f "$R/$P-l$k.end" "$R/$P-l$k.rc"
+  # the lane command's two arguments: <prefix>-l<k> and the parts, or with --full the lane's list and its run id
+  if [ -n "$FULL" ]; then A1=("$SPLIT-lane$k.json" "$P-l$k"); else A1=("$P-l$k" "$PARTS"); fi
   # the lane reads its own local.config: none of this tree's lane settings (lib.sh exports them) may reach it
   # (calibM6n2 on 2026-11-29: lane 2 inherited lane 1's G7250_LANE_PORT_BASE and took its base)
   ( cd "$d" && exec env -u G7250_LANE_PORT_BASE -u G7250_LANE_GATE -u G7250_LANE_LOGS -u G7250_LANE_IMAGES \
-      G7250_MULTI_LANE="$k/$#" bash -c "$CMD \"\$1\" \"\$2\"; c=\$?; date +%s > \"$R/$P-l$k.end\"; echo \$c > \"$R/$P-l$k.rc\"; exit \$c" _ "$P-l$k" "$PARTS" ) \
+      G7250_MULTI_LANE="$k/$#" bash -c "$CMD \"\$1\" \"\$2\"; c=\$?; date +%s > \"$R/$P-l$k.end\"; echo \$c > \"$R/$P-l$k.rc\"; exit \$c" _ \
+      "${A1[@]}" ) \
       > "$R/$P-l$k.multi.out" 2>&1 &
   pids+=($!)
   echo "lane $k started $(date +%H:%M:%S) in $d (pid ${pids[$((k-1))]})"
