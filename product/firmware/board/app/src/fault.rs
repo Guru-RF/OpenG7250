@@ -35,9 +35,33 @@ pub fn detail() -> Option<g7250_safety::txpath::Mismatch> {
     cortex_m::interrupt::free(|cs| *DETAIL.borrow(cs).borrow())
 }
 
+/// The check that raised INTERNAL_ERROR, for its log line (0089 (a) point 3).
+static INTERNAL: Mutex<core::cell::Cell<Option<&'static str>>> = Mutex::new(core::cell::Cell::new(None));
+
+/// Raise INTERNAL_ERROR (19) for the check `which` (one of g7250_safety::fault::internal); the
+/// log names it ("internal error <which>").
+pub fn raise_internal(which: &'static str) -> bool {
+    cortex_m::interrupt::free(|cs| {
+        let c = INTERNAL.borrow(cs);
+        if c.get().is_none() {
+            c.set(Some(which));
+        }
+    });
+    raise(g7250_safety::fault::code::INTERNAL_ERROR)
+}
+
+/// The check behind the INTERNAL_ERROR entry, once.
+pub fn take_internal() -> Option<&'static str> {
+    cortex_m::interrupt::free(|cs| INTERNAL.borrow(cs).take())
+}
+
 /// Raise `code`. Returns true for a new entry. A class 1 code's new entry is counted in the
 /// persist block (A3.5 "Counters": since power-on, over resets); its third is escalated.
 pub fn raise(code: u8) -> bool {
+    // Code 18 is reserved (0089 (a)): never entered, nothing locked by it.
+    if !g7250_safety::fault::may_raise(code) {
+        return false;
+    }
     let now = embassy_time::Instant::now().as_millis();
     let new = cortex_m::interrupt::free(|cs| {
         let mut l = LATCH.borrow(cs).borrow_mut();

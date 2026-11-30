@@ -229,8 +229,14 @@ pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safe
     let regs = g7250_radio::telemetry::Registers::from_reading(raw.as_ref(), Some(&CAL));
     let s = g7250_safety::limits::Sample { now_ms: now, fwd_mw: v.fwd_mw, rev_mw: v.rev_mw, pa_temp_mc: v.pa_temp_mc, supply_mv: v.supply_mv, current_ma: v.pa_current_ma, ..Default::default() };
     let r = key.on_sample(s, iq_silent, tx, rf);
-    if let Some(code) = r.fault {
-        crate::fault::raise(code);
+    match r.fault {
+        Some(g7250_safety::fault::code::INTERNAL_ERROR) => {
+            crate::fault::raise_internal(g7250_safety::fault::internal::LIMITS);
+        }
+        Some(code) => {
+            crate::fault::raise(code);
+        }
+        None => {}
     }
     (r.changed, regs)
 }
