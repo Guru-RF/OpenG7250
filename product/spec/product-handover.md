@@ -136,7 +136,7 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0102 | A new Annex P sensor entry: conversion of the PA temperature and current sensors, in the freeze rule | proposed (2026-11-30) |
 | 0103 | ATU tuned states kept in RAM only in r1.0, one per `tx_band` entry and antenna | proposed (2026-11-30) |
 
-| 0104 | Store faults the bench can aim at: a store map shipped with each build, and a log line for each compaction with its cause | proposed (2026-11-30) |
+| 0104 | Store faults the bench can aim at: a store map shipped with each build, and a log line for each compaction with its cause (six causes; calibration cleared and forced added, amended) | proposed (2026-11-30) |
 
 | 0105 | Keyed measurements before the calibration set is complete: a measurement build only, with an operator's flag in RAM, a power cap from 5 W, provisional limits, dummy loads; the command `SET_MEASUREMENT_FLAG` 0x0070 (cap u32 mW, 0 clears; amended) | proposed (2026-11-30) |
 

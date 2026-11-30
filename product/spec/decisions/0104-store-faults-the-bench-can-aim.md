@@ -6,7 +6,8 @@
 - Builds on: 0065 (store writes, ECC errors), 0069 (the old secret in flash), 0072 (C-3 at a
   start); A1.6 "Store writes" ("encoding and places the firmware's choice").
 - Question for ON8ST: does every firmware build ship a store map, and does the firmware log each
-  compaction with its cause, as below (yes = (a))?
+  compaction with its cause, as below (yes = (a))? Two causes were added to item 2 on
+  2026-11-30, after 0104 went on the list.
 
 ## Context
 
@@ -26,7 +27,12 @@ skipped in every run.
    and the radio never reads it.
 2. **Compaction log line.** Every compaction is logged (A1.7) with its cause, one of:
    `store: compaction (C-3)`, `store: compaction (sector full)`, `store: compaction (stale secret)`,
-   `store: compaction (factory reset)`. The words are fixed; a later cause adds a word.
+   `store: compaction (factory reset)`, `store: compaction (calibration cleared)` (the compaction
+   of `CLEAR_CALIBRATION`, A1.12 item 1), and, in a test build only, `store: compaction (forced)`
+   (a compaction the bench asks for; a release build never logs it). The words are fixed; a later
+   cause adds a word. Where one compaction has two causes, the line names the first in this list.
+   (Amended 2026-11-30, before acceptance, from fw-m2's prepared branch: the first text had only
+   the first four causes, and `CLEAR_CALIBRATION` and a test build's forced compaction fit none.)
 3. The layout stays the firmware's choice (A1.6). The map only describes it.
 
 ## Alternatives considered
