@@ -38,7 +38,7 @@ pub struct BoardRf;
 
 const _: () = assert!(
     !MEASURED.complete_for_tx(),
-    "calibrated build: first write the A3.9a key sequence in BoardRf::key (safe::pins_out() before its first pin) and the unkey sequence in BoardRf::unkey (safe::pins_back() after its last), and drive DAC channel 1 from KeyPath::drive_in_force() every pass (0085, 0086)"
+    "calibrated build: first write the A3.9a key sequence in BoardRf::key (safe::pins_out() before its first pin) and the unkey sequence in BoardRf::unkey (safe::pins_back() after its last), drive DAC channel 1 from KeyPath::drive_in_force() every pass (0085, 0086), and check that the watchdog task's hold check pauses under safe::tx_check_paused() for every pin the key sequence moves"
 );
 
 impl RfActuator for BoardRf {
@@ -85,11 +85,13 @@ async fn watchdog(mut wd: IndependentWatchdog<'static, embassy_stm32::peripheral
     let mut t = Ticker::every(WDG_PET);
     loop {
         let t0 = Instant::now();
-        // Not transmitting (TX is never armed in this build): the safe state must hold. If it
-        // does not, put it back; the fault path comes with the safety core (F3).
-        // The TX-side pins are the TX path check's (tx_path task, A3.6b); the other safety pins
-        // here.
-        if !safe::holds_except_tx_path() {
+        // Not transmitting: the safe state must hold. If it does not, put it back; the fault path
+        // comes with the safety core (F3). The TX-side pins are the TX path check's (tx_path
+        // task, A3.6b); the other safety pins here. Paused as the TX path check is, while keyed or
+        // while the key or unkey sequence has pins out (safe::tx_check_paused; fw review N2): a
+        // key that moves PH10 or the ATU strobes must not be reasserted under it, and a reassert
+        // would also clear PINS_OUT.
+        if !safe::tx_check_paused() && !safe::holds_except_tx_path() {
             // A3.5: a TX path not blocked (drop event 13), class 2, latched until a reset; the
             // safe state is put back at once (HIS 85).
             safe::reassert();
