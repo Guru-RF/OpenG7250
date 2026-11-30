@@ -18,6 +18,8 @@ from the computer, without the controller and without AetherSDR.
   rules (request ids, retransmission, authentication, the update sequence, package checks) are
   tested there. The T-A1 tests themselves are tests of the radio; `g7250ctl` may be the host
   that runs them.
+- Operators: OPERATOR.md is the one-page guide (how to run it, and which output means stop).
+  `tests/operator_guide.rs` checks that every command and option it names exists.
 
 ## Build and test
 

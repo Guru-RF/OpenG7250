@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 ON8ST
+//! OPERATOR.md names only commands and options the binary has.
+
+use std::collections::BTreeSet;
+use std::process::Command;
+
+fn guide() -> String {
+    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/OPERATOR.md")).unwrap()
+}
+
+/// Every `g7250ctl ...` in backticks, as words.
+fn commands(text: &str) -> Vec<Vec<String>> {
+    text.split('`').skip(1).step_by(2).filter_map(|s| s.strip_prefix("g7250ctl ")).map(|s| s.split_whitespace().map(String::from).collect()).collect()
+}
+
+fn help(args: &[&str]) -> (bool, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_g7250ctl")).args(args).arg("--help").output().unwrap();
+    (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+#[test]
+fn every_command_in_the_guide_exists_with_its_options() {
+    let cmds = commands(&guide());
+    assert!(cmds.len() >= 10, "{cmds:?}");
+    for words in cmds {
+        // The subcommand: one word, two for `config` and `calibration`.
+        let n = if matches!(words[0].as_str(), "config" | "calibration") { 2 } else { 1 };
+        let sub: Vec<&str> = words[..n].iter().map(String::as_str).collect();
+        let (ok, text) = help(&sub);
+        assert!(ok, "`g7250ctl {}` is not a command", sub.join(" "));
+        for opt in words[n..].iter().filter(|w| w.starts_with("--")) {
+            assert!(text.contains(opt.as_str()), "`g7250ctl {}` has no {opt}", sub.join(" "));
+        }
+    }
+}
+
+#[test]
+fn every_option_the_guide_names_exists() {
+    // Options named in the text outside a full command line.
+    let text = guide();
+    let named: BTreeSet<&str> = text
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|s| !s.starts_with("cargo "))
+        .flat_map(|s| s.split_whitespace())
+        .filter(|w| w.starts_with("--"))
+        .collect();
+    let all: String = ["discover", "info", "logs", "config set", "set-secret", "restart", "install", "caps"]
+        .iter()
+        .map(|c| help(&c.split(' ').collect::<Vec<_>>()).1)
+        .collect();
+    for opt in named {
+        assert!(all.contains(opt), "no command has {opt}");
+    }
+}
