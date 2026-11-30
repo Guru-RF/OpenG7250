@@ -202,6 +202,11 @@ pub struct Config {
     /// reading). Both default to today's text until ON8ST accepts them.
     pub proposed_0091a: bool,
     pub proposed_0107a: bool,
+    /// 0108 (B5.4): a stop packet's other fields are not applied. The model already applies none (the run check
+    /// comes first), so the switch only names it for the bench of tb/proposed.
+    pub proposed_0108: bool,
+    /// 0084 (A3.1a): a tx_band entry whose C-3 power limit is 0 W is not a transmit range in force
+    pub proposed_0084: bool,
     /// The TX IQ underrun unkey of B10.5 (reason 3): on by default since the bench feeds DUC I&Q wherever it keys
     /// PTT (step 3 of the coordinator's plan, 30 Nov 2026); --underrun off turns it off.
     pub underrun: bool,
@@ -239,6 +244,8 @@ impl Default for Config {
             f1_open: false,
             proposed_0091a: false,
             proposed_0107a: false,
+            proposed_0108: false,
+            proposed_0084: false,
             underrun: true,
             relays_settle: false,
             t_rf_off_ms: 0,
@@ -1372,7 +1379,12 @@ impl Radio {
     fn rf_on_frequency(&mut self, duc_changed: bool, out: &mut Vec<Tx>) {
         let f = self.session.as_ref().map_or(0, |s| phase_to_hz(s.s.hp.duc0_phase).round() as u32);
         let tx_state = crate::rfpath::state_of(f, &cap::TX_BANDS);
-        if self.tx.keyed && duc_changed && tx_state == self.rf.state && self.tx.source != SRC_ATU
+        if self.tx.keyed && duc_changed && tx_state != 0 && !self.in_range(f) {
+            // 0084: a band closed at 0 W is outside the ranges in force: unkey, reason 4, LIMIT_TX_FREQ
+            self.tx.limit = limit::TX_FREQ;
+            self.tx.outside = true;
+            self.unkey(unkey::LIMIT, out);
+        } else if self.tx.keyed && duc_changed && tx_state == self.rf.state && self.tx.source != SRC_ATU
             && self.atu_want(f) != self.atu.current
         {
             // A3.9 "ATU memory recall": a retune inside the TX state that would recall another ATU state unkeys first
@@ -1430,6 +1442,15 @@ impl Radio {
         }
     }
 
+    /// A3.1a: the TX frequency inside a transmit range in force. With 0084, a tx_band entry whose C-3 power limit
+    /// is 0 W is none (0 W closes a band).
+    fn in_range(&self, f: u32) -> bool {
+        cap::TX_BANDS.iter().enumerate().any(|(i, (lo, hi))| {
+            f >= *lo && f <= *hi
+                && !(self.cfg.proposed_0084 && self.mgmt.as_ref().map_or(false, |m| m.conf.band_limits.get(i) == Some(&0)))
+        })
+    }
+
     fn duc_hz(&self) -> u32 {
         self.session.as_ref().map_or(0, |s| phase_to_hz(s.s.hp.duc0_phase).round() as u32)
     }
@@ -1475,7 +1496,7 @@ impl Radio {
     fn ptt_keyable(&self) -> bool {
         let Some(s) = self.session.as_ref() else { return false };
         let freq = phase_to_hz(s.s.hp.duc0_phase).round() as u32;
-        let inside = cap::TX_BANDS.iter().any(|(lo, hi)| freq >= *lo && freq <= *hi);
+        let inside = self.in_range(freq);
         let pa = s.s.general.as_ref().map_or(false, |g| g.pa_enable());
         self.tx_calibrated() && self.arm.state == 1 && inside && pa && self.mode_class != 0 && !self.update_in_progress
     }
@@ -2313,7 +2334,7 @@ impl Radio {
     fn atu_keyable(&self) -> bool {
         let Some(s) = self.session.as_ref() else { return false };
         let freq = phase_to_hz(s.s.hp.duc0_phase).round() as u32;
-        let inside = cap::TX_BANDS.iter().any(|(lo, hi)| freq >= *lo && freq <= *hi);
+        let inside = self.in_range(freq);
         let pa = s.s.general.as_ref().map_or(false, |g| g.pa_enable());
         inside && pa && self.mode_class != 0 && self.tx_calibrated() && !self.update_in_progress
             && !self.faults.in_fault() && self.faults.inhibit == 0
@@ -2324,7 +2345,7 @@ impl Radio {
     fn cwx_may_key(&self) -> bool {
         let Some(s) = self.session.as_ref() else { return false };
         let freq = phase_to_hz(s.s.hp.duc0_phase).round() as u32;
-        let inside = cap::TX_BANDS.iter().any(|(lo, hi)| freq >= *lo && freq <= *hi);
+        let inside = self.in_range(freq);
         let pa = s.s.general.as_ref().map_or(false, |g| g.pa_enable());
         let enc_ok = s.s.general.as_ref().map_or(true, |g| g.b(37) & 0b1000 != 0);
         let eer = s.s.duc.as_ref().map_or(false, |d| d[5] & 1 != 0);
@@ -2423,7 +2444,7 @@ impl Radio {
     fn try_key(&mut self, out: &mut Vec<Tx>) {
         let Some(s) = self.session.as_ref() else { return };
         let freq = phase_to_hz(s.s.hp.duc0_phase).round() as u32; // within the phase-word resolution
-        let inside = cap::TX_BANDS.iter().any(|(lo, hi)| freq >= *lo && freq <= *hi);
+        let inside = self.in_range(freq);
         self.tx.outside = !inside;
         let pa = s.s.general.as_ref().map_or(false, |g| g.pa_enable());
         let enc_ok = s.s.general.as_ref().map_or(true, |g| g.b(37) & 0b1000 != 0);
@@ -2991,6 +3012,10 @@ impl Radio {
     }
     pub fn mgmt(&self) -> &Mgmt {
         self.mgmt.as_ref().expect("management state")
+    }
+    /// The management state, for tests that set a stored item directly (e.g. a C-3 band limit).
+    pub fn mgmt_mut(&mut self) -> &mut Mgmt {
+        self.mgmt.as_mut().expect("management state")
     }
 
     /// Power lost, or a reset, outside this firmware (A1.8a item 3): after the installer's first erase

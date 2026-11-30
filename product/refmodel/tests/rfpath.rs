@@ -771,3 +771,51 @@ fn after_a_stop_or_a_watchdog_standby_the_band_relays_keep_the_receive_state_a3_
         assert_eq!(b.r.rf.state, 5);
     }
 }
+
+fn band_closed_14(b: &mut B, on: bool) {
+    b.r.cfg.underrun = false;
+    b.r.cfg.proposed_0084 = on;
+    b.r.mgmt_mut().conf.band_limits[4] = 0; // the 14 MHz entry at 0 W
+}
+
+#[test]
+fn proposed_0084_a_band_at_0_w_is_closed_no_key_bit_3() {
+    let mut b = B::new(0);
+    band_closed_14(&mut b, true);
+    let edge = b.t + MS;
+    b.ptt = true;
+    b.hp();
+    b.at(100 * MS);
+    assert_eq!(b.when("key", 1, edge), None, "no key");
+    assert_eq!((b.when("tr", 1, edge), b.when("send", 1, edge)), (None, None), "no T/R, no SEND");
+    assert_eq!(b.r.read(reg::TX_STATE).unwrap() >> 3 & 1, 1, "TX_STATE bit 3");
+}
+
+#[test]
+fn proposed_0084_keyed_a_retune_into_a_closed_band_unkeys_tx_freq() {
+    let mut b = B::new(0);
+    band_closed_14(&mut b, true);
+    b.duc = 7.1e6;
+    b.hp();
+    b.ptt = true;
+    b.hp();
+    b.at(100 * MS);
+    assert!(b.r.tx.keyed, "keyed on 7.1 MHz");
+    b.duc = 14.2e6;
+    b.hp();
+    b.at(5 * MS);
+    let ts = b.r.read(reg::TX_STATE).unwrap();
+    assert_eq!((ts & 1, ts >> 16 & 0xFF, ts >> 24), (0, 4, 1), "reason 4, LIMIT_TX_FREQ");
+    assert!(b.r.armed(), "arm kept");
+}
+
+#[test]
+fn without_0084_the_band_at_0_w_still_keys() {
+    let mut b = B::new(0);
+    band_closed_14(&mut b, false);
+    let edge = b.t + MS;
+    b.ptt = true;
+    b.hp();
+    b.at(100 * MS);
+    assert!(b.when("key", 1, edge).is_some());
+}

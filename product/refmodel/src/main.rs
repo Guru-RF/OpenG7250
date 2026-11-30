@@ -70,7 +70,9 @@ fn main() {
             "--proposed" => match v.as_str() {
                 "0091a" => cfg.proposed_0091a = true,
                 "0107a" => cfg.proposed_0107a = true,
-                o => panic!("--proposed 0091a|0107a, not {o}"),
+                "0108" => cfg.proposed_0108 = true,
+                "0084" => cfg.proposed_0084 = true,
+                o => panic!("--proposed 0084|0091a|0107a|0108, not {o}"),
             },
             "--underrun" => cfg.underrun = match v.as_str() {
                 "on" => true,
@@ -172,7 +174,7 @@ fn main() {
                               ("t_rf_off_ms", J::Num((if cfg.t_rf_off_ms == 0 { 30 } else { cfg.t_rf_off_ms }) as f64)),
                               // the proposed decisions this model follows (--proposed), for the bench of branch
                               // tb/proposed: a test of a proposed row runs only where its switch is listed
-                              ("proposed", J::Arr([("0091a", cfg.proposed_0091a), ("0107a", cfg.proposed_0107a)]
+                              ("proposed", J::Arr([("0091a", cfg.proposed_0091a), ("0107a", cfg.proposed_0107a), ("0108", cfg.proposed_0108), ("0084", cfg.proposed_0084)]
                                   .iter().filter(|x| x.1).map(|x| J::Str(x.0.into())).collect()))])),
     ]);
     if let Some(p) = &endpoint_file {
