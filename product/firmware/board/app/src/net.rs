@@ -1105,9 +1105,18 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     continue;
                 }
                 if dhcp_borrowed {
-                    crate::wakes::note(crate::wakes::Task::Net, woke.elapsed().as_micros());
-                    Timer::after_millis(2).await;
-                    woke = Instant::now();
+                    // While DHCP has socket 7 (0041): the next pass in 2 ms for its exchange, but an
+                    // arrival on any socket ends the wait at once (INT#), as in the sleep below, so
+                    // port 1027 is still read within 2 ms (B2.3 "High Priority bursts"; 0054). Data
+                    // already waiting means another pass now.
+                    embassy_futures::yield_now().await;
+                    if chip.rx_pending(0xFF).map_or(true, |m| m == 0) {
+                        crate::wakes::note(crate::wakes::Task::Net, woke.elapsed().as_micros());
+                        let due = embassy_time::Instant::now() + embassy_time::Duration::from_millis(2);
+                        let _ = embassy_futures::select::select3(int.wait_for_low(), Timer::at(due), crate::fault::WAKE.wait()).await;
+                        woke = Instant::now();
+                        p2.hp_gap.restart(woke.as_micros(), p2.session.running());
+                    }
                     continue;
                 }
                 if let Ok(Some(d)) = chip.udp_recv(SOCK_MGMT, &mut mrx) {
