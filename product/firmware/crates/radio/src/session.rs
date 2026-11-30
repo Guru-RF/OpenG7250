@@ -281,12 +281,23 @@ impl Session {
         k
     }
 
+    /// B11.3: a C&C packet shorter than its [P2] length is discarded whole and counted
+    /// (`short_discarded`). True if `p` is such a packet. The board asks this before anything acts
+    /// on the packet (p2.rs: the session, the key path, the DUC settings, the gap counter), so a
+    /// short packet from the owner changes nothing; `on_cnc` asks the same.
+    pub fn discard_short(&mut self, kind: CnC, p: &[u8]) -> bool {
+        let short = p.len() < kind.min_len();
+        if short {
+            self.short_discarded += 1;
+        }
+        short
+    }
+
     /// A C&C packet from `from`. `link_ok`: link up at 100 Mbit/s or more (B5.8). Returns the
     /// events in order (at most two: an end, then a start).
     pub fn on_cnc(&mut self, from: Addr, kind: CnC, p: &[u8], now: u64, link_ok: bool) -> heapless::Vec<Event, 2> {
         let mut ev = heapless::Vec::new();
-        if p.len() < kind.min_len() {
-            self.short_discarded += 1;
+        if self.discard_short(kind, p) {
             return ev;
         }
         let run = kind == CnC::HighPriority && p[4] & 0x01 != 0;
@@ -543,6 +554,19 @@ mod tests {
         let mut dc = d.clone();
         dc[DDC_BYTES_USED..].fill(0);
         assert_eq!(Ddc::parse(&d), Ddc::parse(&dc));
+    }
+
+    #[test]
+    fn discard_short_counts_each_short_packet_once_and_passes_full_ones() {
+        let mut s = Session::new();
+        for (kind, len) in [(CnC::General, 60), (CnC::DucSpecific, 60), (CnC::DdcSpecific, 1444), (CnC::HighPriority, 1444)] {
+            for short in [0, 1, 5, len - 1] {
+                assert!(s.discard_short(kind, &std::vec![0u8; short]), "{kind:?} {short}");
+            }
+            assert!(!s.discard_short(kind, &std::vec![0u8; len]), "{kind:?} full");
+            assert!(!s.discard_short(kind, &std::vec![0u8; len + 8]), "{kind:?} longer");
+        }
+        assert_eq!(s.short_discarded, 16);
     }
 
     #[test]

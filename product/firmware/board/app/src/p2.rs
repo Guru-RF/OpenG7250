@@ -664,6 +664,11 @@ impl P2 {
             }
             return;
         }
+        // B11.3: a packet shorter than its [P2] length is discarded whole, before the session, the
+        // key path, the DUC settings or the gap counter sees it; counted in `short_discarded`.
+        if self.session.discard_short(kind, p) {
+            return;
+        }
         let first_general = kind == CnC::General && self.session.owner() == Some(from);
         let ev = self.session.on_cnc(from, kind, p, now, self.link_ok);
         // The status of a new session is part of its start pushes; compute it first.

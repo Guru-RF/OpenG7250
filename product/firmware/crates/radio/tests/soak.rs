@@ -135,6 +135,10 @@ impl Radio {
     }
 
     fn cnc(&mut self, from: Addr, kind: CnC, p: &[u8], now: u64) {
+        // As p2.rs: a short packet is discarded whole before anything acts on it (B11.3).
+        if self.session.discard_short(kind, p) {
+            return;
+        }
         let ev = self.session.on_cnc(from, kind, p, now, true);
         self.events(&ev);
         if self.session.owner() == Some(from) {
@@ -329,4 +333,39 @@ fn soak_one_simulated_hour_of_p2_and_management_with_the_lock_closed() {
     // The run covered what it claims to (so a change that starves a path shows here).
     assert!(starts > 3_000 && ends > 3_000 && hp_sent > 300_000 && reg_writes > 80_000 && mgmt_sent > 50_000 && replies > 60_000, "starts {starts}, ends {ends}, hp {hp_sent}, regs {reg_writes}, mgmt {mgmt_sent}, replies {replies}");
     assert!(r.key.order.stale > 300 && r.key.order.resync > 0, "the B11.6a paths ran: stale {}, resync {}", r.key.order.stale, r.key.order.resync);
+}
+
+#[test]
+fn short_cnc_packets_from_the_owner_are_discarded_whole_before_the_key_path_b11_3() {
+    // B11.3 through the p2 order (this model's cnc mirrors p2.rs): a High Priority or
+    // DUC-specific packet shorter than its [P2] length from the running owner changes nothing in
+    // the key path. Seen through the B11.6a order filter (three numbered packets engage numbered
+    // mode) and the DUC settings (EER); the same packets at full length do act (the control).
+    let o = HOSTS[0];
+    let mut r = Radio::new();
+    r.cnc(o, CnC::General, &general(true), 0);
+    r.cnc(o, CnC::HighPriority, &hp(0, true, false, 0), 1);
+    assert!(r.session.running());
+    let before = r.session.short_discarded;
+    // Three numbered run packets, cut to 10 bytes (bytes 0-5 intact: number, run, PTT).
+    for n in 1..=3u32 {
+        r.cnc(o, CnC::HighPriority, &hp(n, true, true, 0)[..10], 10 + n as u64);
+    }
+    assert!(!r.key.order.numbered(), "short packets never reached the order filter");
+    assert!(r.key.keyed().is_none());
+    // A DUC-specific packet with EER set (byte 5 bit 0), cut to 59 bytes.
+    let mut duc = vec![0u8; 60];
+    duc[5] = 0x01;
+    r.cnc(o, CnC::DucSpecific, &duc[..59], 20);
+    assert!(!r.key.duc().eer, "a short DUC-specific packet sets nothing");
+    assert_eq!(r.session.short_discarded, before + 4, "each one counted");
+    assert!(r.session.running(), "and the session runs on");
+    // Control: the same packets at full length act.
+    for n in 1..=3u32 {
+        r.cnc(o, CnC::HighPriority, &hp(n, true, false, 0), 30 + n as u64);
+    }
+    assert!(r.key.order.numbered());
+    r.cnc(o, CnC::DucSpecific, &duc, 40);
+    assert!(r.key.duc().eer);
+    assert_eq!(r.session.short_discarded, before + 4);
 }
