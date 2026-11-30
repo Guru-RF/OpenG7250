@@ -349,8 +349,8 @@ def t_a3_57(ctx: Ctx):
 @test("T-A3-37", whole=True)
 def t_a3_37(ctx: Ctx):
     """With a session power limit below the ATU profile's tune power the tune carrier stays at the limit; with no
-    stricter limit it is at the profile's tune power (A3.4 rule 5, A3.9b item 3). "Before the first ATU relay moves"
-    is a part: the model's rf.log has no ATU relays."""
+    stricter limit it is at the profile's tune power (A3.4 rule 5, A3.9b item 3), set before RF and before the first
+    ATU relay moves (rf.log: tune_power, rf, atu_relay; without rf.log that order is a part)."""
     for f in ("atu.sim", "pa.detector", "pa.observe"):
         ctx.need(f)
     ctx.fixture("pa.detector", kind="pep_env")
@@ -367,10 +367,16 @@ def t_a3_37(ctx: Ctx):
                         o.write([(LIMIT_FWD_POWER, limit)], 0.1)
                     else:
                         wait_radio(o, 2.5)  # with keepalives; a start within 2 s of the previous cycle's end is a no-op (A3.9b)
+                    log = "rf.log" in ctx.endpoint.get("fixtures", [])
+                    if log:
+                        ctx.fixture("rf.log", action="start")
                     o.write([(ATU_TUNE, 1)])
                     o.idle(0.2)
                     got = cap_is(ctx, label, want)
                     held(ctx, f"{label}: the tune carrier's PEP", got.get("pep_mw"), want)
+                    if log:
+                        tune_order(ctx, label, (ctx.fixture("rf.log", action="read") or {}).get("events") or [], want)
+                        ctx.fixture("rf.log", action="stop")
                     o.write([(ATU_TUNE, 0)])
                 finally:
                     o.idle(0.3)  # RF gone and the relays back before the next session
@@ -378,7 +384,21 @@ def t_a3_37(ctx: Ctx):
     finally:
         ctx.fixture("atu.sim", result="tuned")
         ctx.fixture("pa.detector", kind="mean")
-    ctx.part("the tune power set before the first ATU relay moves: the model's rf.log has no ATU relays")
+    if "rf.log" not in ctx.endpoint.get("fixtures", []):
+        ctx.part("the tune power set before RF and before the first ATU relay moves: needs rf.log")
+
+
+def tune_order(ctx, label: str, ev: list, want_mw: float | None = None):
+    """rf.log: the tune power set, then RF, then the first ATU relay step (A3.9b item 3; the log is in event order)."""
+    idx = {k: next((i for i, e in enumerate(ev) if e["kind"] == k and (k != "rf" or e["value"] == 1)), None)
+           for k in ("tune_power", "rf", "atu_relay")}
+    tp, rf, rl = idx["tune_power"], idx["rf"], idx["atu_relay"]
+    ctx.check(f"{label}: the tune power set before RF, RF before the first ATU relay moves",
+              None not in (tp, rf, rl) and tp < rf < rl and ev[rl]["t_us"] >= ev[rf]["t_us"],
+              f"tune_power #{tp}, rf #{rf}, atu_relay #{rl}")
+    if want_mw is not None and tp is not None:
+        ctx.check(f"{label}: the tune power logged {want_mw:.0f} mW", abs(ev[tp]["value"] - want_mw) <= 1,
+                  f"{ev[tp]['value']} mW")
 
 
 class Load:
@@ -569,7 +589,7 @@ def t_a3_02(ctx: Ctx):
 def t_a3_18(ctx: Ctx):
     """In a tune cycle the drive is at the tune power before RF starts; the cycle ends unkeyed in each end case
     (tuned, failed, abort, time limit, keyed timeout), and a PTT held at 1 through the cycle does not key after it
-    (A3.9b). "Before the first ATU relay moves" is a part: the model's rf.log has no ATU relays."""
+    (A3.9b); the tune power is set before RF and before the first ATU relay moves (rf.log)."""
     from .t_m3_atu import SRC_ATU
     for f in ("atu.sim", "pa.detector", "pa.observe", "rf.log"):
         ctx.need(f)
@@ -599,6 +619,7 @@ def t_a3_18(ctx: Ctx):
 
                 # tuned, with the PTT set to 1 during the cycle and held after it
                 t = start("tuned", result="tuned", after_ms=300)
+                tune_order(ctx, "tuned", [e for e in p.events() if e["t_us"] >= t], TUNE_MW)
                 got = observe(ctx)
                 held(ctx, "tuned: the PEP from RF on held at the tune power (the drive set before RF)", got.get("pep_mw"),
                      TUNE_MW)
@@ -633,7 +654,6 @@ def t_a3_18(ctx: Ctx):
                 h.stop()
     finally:
         ctx.fixture("pa.detector", kind="mean")
-    ctx.part("the tune power set before the first ATU relay moves: the model's rf.log has no ATU relays")
 
 
 class Flood:

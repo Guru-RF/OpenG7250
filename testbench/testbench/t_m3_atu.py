@@ -86,6 +86,10 @@ def t_a3_17(ctx: Ctx):
     with Host(ctx.net) as h:
         o = Owner(ctx, h)
         o.setup(CLASS_SSB)
+        # a start within 2 s of a previous cycle's end is a no-op, which comes before KEYED in A3.9b item 1's
+        # order: an earlier test's cycle must lie 2 s back (radio time, with keepalives)
+        from .t_m3_faults import wait_radio
+        wait_radio(o, 2.2)
         o.set(ptt=True)
         o.idle(0.1)
         if ctx.eq("PTT: keyed, source PTT", keyed_by(tx_state(h)), (1, SRC_PTT)):
