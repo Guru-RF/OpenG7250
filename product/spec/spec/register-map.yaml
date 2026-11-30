@@ -138,13 +138,13 @@ registers:
   - name: LIMIT_SWR
     address: 0x0232
     access: "W, owner"
-    content: "1000 × SWR; checked against the persistent value of S2 (accepted if equal to or stricter than it, else `LOOSER_LIMIT`); replaces S2 when stricter, S1 in force becomes the lower of S1 and this value; 0 = back to the persistent value (B8.6)"
+    content: "1000 × SWR; checked against the persistent value of S2 (accepted if equal to or stricter than it, else `LOOSER_LIMIT`); replaces S2 when stricter, S1 in force becomes the lower of S1 and this value; 0 = back to the persistent value (B8.6); until the calibration set holds S2, reads 0 (not known: a register answer carries a value, and `GET_CONFIG` leaves tag 9 out; 0074) and a write gets `NOT_CALIBRATED` (A1.12 item 4)"
     sent: "answer"
     source: "0007 Decision 4; 0020 §10; 0022 §73 item 6"
   - name: LIMIT_PA_TEMP
     address: 0x0233
     access: "W, owner"
-    content: "m°C; replaces T3 when stricter; 0 = back to the persistent value (B8.6)"
+    content: "m°C; replaces T3 when stricter; 0 = back to the persistent value (B8.6); until the calibration set holds T3, reads 0 (not known: a register answer carries a value, and `GET_CONFIG` leaves tag 10 out; 0074) and a write gets `NOT_CALIBRATED` (A1.12 item 4)"
     sent: "answer"
     source: "0007 Decision 4; 0020 §10; 0022 §73 item 5"
   - name: TLM_PA_TEMP

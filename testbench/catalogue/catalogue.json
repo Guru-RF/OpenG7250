@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "614b721",
-  "sha256_of_inputs": "ffd2956ec54278df1b0cffd2baf3b7344d043cf4b8447130278f2ed97bc0e15e"
+  "commit": "548365e",
+  "sha256_of_inputs": "ccb7e3462511e4cbcb97b0c7bafae8eb664e0f749104bc33e7b56d6b31569519"
  },
  "his": {
   "commit": "069ea0b"
@@ -2725,17 +2725,25 @@
    "id": "T-A3-03",
    "origin": "spec",
    "part": "A-B",
-   "title": "A `LIMIT_<name>` write looser than the persistent value (C-3) is rejected with `LOOSER_LIMIT`, a stricter one accepted; writing 0 and the session end return to the persistent value; the answer carries the limit in force.",
+   "title": "A `LIMIT_<name>` write looser than the persistent value (C-3) is rejected with `LOOSER_LIMIT`, a stricter one accepted; writing 0 and the session end return to the persistent value; the answer carries the limit in force. For `LIMIT_SWR` and `LIMIT_PA_TEMP` this holds once the calibration set holds S2 and T3; before, both read 0 and every write to them gets `NOT_CALIBRATED`, while `LIMIT_TX_TIME` and `LIMIT_FWD_POWER` behave as above (Table B8-2; A1.12 item 4; 0074).",
    "reqs": [
-    "A3"
+    "A3",
+    "B8",
+    "A1.12",
+    "Table B8-2",
+    "0074"
    ],
    "scope": "v1.0",
    "target": "emulator",
    "also": [
     "host"
    ],
-   "needs": [],
-   "pending": [],
+   "needs": [
+    "sensor.set"
+   ],
+   "pending": [
+    "P-PWR-2"
+   ],
    "tx_part": false,
    "notes": [
     "LIMIT_* writes need register group 2 only, no arm"
