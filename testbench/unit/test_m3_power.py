@@ -1,0 +1,59 @@
+"""T-A3-32, -33, -36, -39, -40, -41 (A3.4c): the DUC packet the bench streams, the envelopes, and the judging
+against pa.observe values from a fake. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+import unittest
+from unittest import mock
+
+from testbench import core, t_m3_power as P
+
+
+def power_cf(env, n=19_200):
+    s2 = [env(k) ** 2 for k in range(n)]
+    return max(s2) / (sum(s2) / n)
+
+
+class Signals(unittest.TestCase):
+    def test_packet_is_b10_7(self):
+        d = P.packet(7, P.constant, 0)
+        self.assertEqual(len(d), 1444)
+        self.assertEqual(d[:4], (7).to_bytes(4, "big"))
+        self.assertEqual(d[4:10], P.FS.to_bytes(3, "big", signed=True) + bytes(3))
+
+    def test_crest_factors_and_am(self):
+        self.assertAlmostEqual(power_cf(P.crest(4)), 4.0)
+        self.assertAlmostEqual(power_cf(P.crest(16)), 16.0)
+        self.assertAlmostEqual(max(P.am(1.0)(k) for k in range(192)), 1.0, places=2)
+        self.assertAlmostEqual(power_cf(P.am(1.0)), 8 / 3, places=1)  # (2A)^2 / (1.5 A^2)
+
+
+def run(fn, observed):
+    ctx = core.Ctx({"radio": {"ip": "192.0.2.1"}, "fixtures": ["pa.detector", "pa.observe"]})
+    with mock.patch.object(P, "measure", lambda c, label, cls, env, det, limit_mw=None: dict(observed(label))), \
+            mock.patch.dict(core.REGISTRY, {"T-X": fn}):
+        return core.run_one("T-X", ctx)
+
+
+class Judging(unittest.TestCase):
+    def test_a3_39(self):
+        good = lambda l: {"estimate_mw": 100_000, "mean_mw": 6_250}
+        self.assertEqual(run(P.t_a3_39, good)["status"], "pass")
+        class_bound = lambda l: {"estimate_mw": 400_000, "mean_mw": 25_000}  # held only to the class bound
+        self.assertEqual(run(P.t_a3_39, class_bound)["status"], "fail")
+
+    def test_a3_32_modulated_carrier_not_below_25_w(self):
+        over_reduced = lambda l: {"carrier_mw": 16_000, "pep_mw": 64_000}
+        r = run(P.t_a3_32, over_reduced)
+        self.assertEqual(r["status"], "fail")
+        self.assertTrue(any("not reduced below 25 W" in c["name"] and not c["ok"] for c in r["checks"]))
+
+    def test_a3_36_is_whole(self):
+        ok = lambda l: {"mean_mw": 2_500 if "CW" not in l else 10_000, "estimate_mw": 10_000}
+        self.assertEqual(run(P.t_a3_36, ok)["status"], "skip")
+
+    def test_without_the_model_fixtures_a_skip(self):
+        ctx = core.Ctx({"radio": {"ip": "192.0.2.1"}, "fixtures": []})
+        with mock.patch.dict(core.REGISTRY, {"T-X": P.t_a3_40}):
+            self.assertEqual(core.run_one("T-X", ctx)["status"], "skip")
+
+
+if __name__ == "__main__":
+    unittest.main()
