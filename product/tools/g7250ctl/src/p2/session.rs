@@ -157,6 +157,10 @@ pub fn next_hp_number(next: &mut u32) -> u32 {
     n
 }
 
+/// The least time from the arm confirmation, or from the last packet with PTT 1, to a PTT 0->1
+/// edge (B11.6a: an edge under 10 ms after its reference is ignored).
+pub const EDGE_GAP: Duration = Duration::from_millis(30);
+
 /// The longest single key this client makes.
 pub const MAX_KEY: Duration = Duration::from_secs(2);
 
@@ -214,6 +218,10 @@ pub struct Session {
     /// `live-tests` feature's stale copy).
     #[cfg_attr(not(feature = "live-tests"), allow(dead_code))]
     keyed_copy: Option<(HighPriority, u32)>,
+    /// When the last arm was confirmed, and when a High Priority packet with PTT 1 last went
+    /// out: the two references of the 10 ms edge rule (B11.6a).
+    arm_at: Option<Instant>,
+    last_ptt_at: Option<Instant>,
     /// Every register value the radio pushed or answered, latest first wins.
     pub registers: BTreeMap<u16, u32>,
     buf: Vec<u8>,
@@ -235,6 +243,8 @@ impl Session {
             hp_numbered: true,
             hp_next: 1,
             keyed_copy: None,
+            arm_at: None,
+            last_ptt_at: None,
             registers: BTreeMap::new(),
             buf: vec![0u8; 2048],
         }
@@ -276,6 +286,9 @@ impl Session {
         debug_assert!(!hp.ptt || self.keying, "PTT only inside key_carrier");
         self.sock.send_to(&packets::high_priority(n, &hp), self.radio.addr(port::HIGH_PRIORITY))?;
         self.last_cc = Instant::now();
+        if hp.ptt {
+            self.last_ptt_at = Some(self.last_cc);
+        }
         Ok(())
     }
 
@@ -367,6 +380,13 @@ impl Session {
     }
 
     fn key_inner(&mut self, duration: Duration, amp: i32, each: &mut dyn FnMut(&Incoming)) -> io::Result<Duration> {
+        // B11.6a, unnumbered mode and before numbered mode engages: a 0->1 edge less than 10 ms
+        // after the arm confirmation, or after the last packet with PTT 1, is ignored and not
+        // latched, so the whole key would be lost. Keep the session alive until EDGE_GAP past
+        // both (tb's bench waits 30 ms; the radio accepts 11 ms or more).
+        if let Some(t) = self.arm_at.into_iter().chain(self.last_ptt_at).max() {
+            self.pump(t + EDGE_GAP, each)?;
+        }
         let hw = self.hw_timer;
         self.send(port::GENERAL, |s| packets::general(s, hw, true))?;
         // Prime the FIFO with 10 ms of I&Q, then the edge (B10.5: start with or before PTT).
@@ -478,6 +498,7 @@ impl Session {
             let Incoming::Registers(pairs) = i else { continue };
             for &(_, v) in pairs.iter().filter(|p| p.0 == regs::TX_ARM_STATE) {
                 if new_arm(v) {
+                    self.arm_at = Some(Instant::now());
                     return Ok(ArmResult { armed: true, state: v });
                 }
                 last = Some(v);

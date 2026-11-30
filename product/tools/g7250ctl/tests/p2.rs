@@ -454,3 +454,29 @@ fn the_stale_keyed_copy_is_fenced() {
     let with_n = hp.iter().filter(|p| u32::from_be_bytes([p.0[0], p.0[1], p.0[2], p.0[3]]) == n && p.0[4] & 2 != 0).count();
     assert_eq!(with_n, 2, "the keyed packet and its one stale copy, both PTT 1 under number {n}");
 }
+
+#[test]
+fn a_ptt_edge_comes_30_ms_after_the_arm_and_after_the_last_ptt() {
+    // B11.6a: an edge less than 10 ms after the arm confirmation, or after the last packet with
+    // PTT 1, is ignored by a radio in unnumbered mode. The client keeps 30 ms (EDGE_GAP).
+    let f = fake(ArmAnswer::Accept);
+    let mut s = Session::new(client(), f.radio);
+    s.hp_numbered = false;
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    let arm = s.arm(4, Duration::from_millis(500)).unwrap();
+    let permit = KeyPermit::grant(true, true, &arm).unwrap();
+    let car = Carrier { duc_hz: 7_100_000, drive: 1, amplitude: 0.1, duration: Duration::from_millis(100) };
+    s.key_carrier(&permit, &car, &mut |_| {}).unwrap();
+    s.key_carrier(&permit, &car, &mut |_| {}).unwrap();
+    s.stop().unwrap();
+    thread::sleep(Duration::from_millis(50));
+    let arm_write = f.seen.lock().unwrap().iter().find(|x| x.0 == port::REGISTERS && packets::parse_registers(&x.1).iter().any(|p| p.0 == regs::TX_ARM)).unwrap().2;
+    let hp = by_port(&f, port::HIGH_PRIORITY);
+    let ptt: Vec<bool> = hp.iter().map(|p| p.0[4] & 2 != 0).collect();
+    let edges: Vec<usize> = (1..hp.len()).filter(|&i| ptt[i] && !ptt[i - 1]).collect();
+    assert_eq!(edges.len(), 2, "two keys, two edges");
+    let gap = Duration::from_millis(28);
+    assert!(hp[edges[0]].1 - arm_write >= gap, "first edge {:?} after the arm write", hp[edges[0]].1 - arm_write);
+    let last_ptt_of_first = (0..edges[1]).rev().find(|&i| ptt[i]).unwrap();
+    assert!(hp[edges[1]].1 - hp[last_ptt_of_first].1 >= gap, "second edge {:?} after the last PTT 1", hp[edges[1]].1 - hp[last_ptt_of_first].1);
+}
