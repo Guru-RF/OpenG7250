@@ -328,7 +328,11 @@ class Bridge:
                           "send_to": {"limited": {str(p): "127.0.0.1:%d" % (self.base + LIMITED_OFF + p) for p in (1024, 7251)},
                                       "directed": {str(p): "127.0.0.1:%d" % (self.base + DIRECTED_OFF + p) for p in (1024, 7251)}}},
             "control": {"transport": "tcp", "address": "127.0.0.1:%d" % control_port},
-            "fixtures": fixtures, "fixture_options": {k: list(v) for k, v in FIXTURE_OPTIONS.items() if k in fixtures},
+            # format v1.12: the flag fixed_ports where hosts[0] lists every fixed port the tests with that need bind
+            # (1024 and 7250): the lane that offers them (lane 1 of a split run), never with G7250_NO_FIXED_PORTS
+            "fixtures": list(fixtures) + (["fixed_ports"] if self.hosts and set(HOST0_FIXED) <= set(self.hosts[0].get("fixed_ports") or ())
+                                          and "fixed_ports" not in fixtures else []),
+            "fixture_options": {k: list(v) for k, v in FIXTURE_OPTIONS.items() if k in fixtures},
             # every error answer of a fixture has carried_out: false or "unknown" (2026-11-28; PRODUCT-RUNNER.md)
             "fixture_error_fields": {"carried_out": {"false": CARRIED_OUT["false"], "unknown": CARRIED_OUT["unknown"]}},
             # fixtures for the runner's own self-checks, offered always but not in the format until tb asks (2026-11-29)

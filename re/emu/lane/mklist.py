@@ -79,6 +79,11 @@ def split(d, n, times_path, fixed_lane, out, tbdir):
     if users - set(FIXED_PORT_TESTS):
         sys.exit("split stopped: these tests bind a fixed host port but are not in lane/mklist.py FIXED_PORT_TESTS: %s"
                  % sorted(users - set(FIXED_PORT_TESTS)))
+    # format v1.12: the bench marks them with the need fixed_ports; it must agree with the list and the code scan
+    need = {t["id"] for t in d["tests"] if "fixed_ports" in (t.get("needs") or [])}
+    if need and need != {i for i in ids if i in FIXED_PORT_TESTS or i in users}:
+        sys.exit("split stopped: the bench's need fixed_ports %s differs from FIXED_PORT_TESTS and the code scan %s"
+                 % (sorted(need), sorted(i for i in ids if i in FIXED_PORT_TESTS or i in users)))
     wall, over = {}, 0.0
     if times_path:
         tr = json.load(open(times_path))
@@ -104,7 +109,8 @@ def split(d, n, times_path, fixed_lane, out, tbdir):
     by_id = {t["id"]: t for t in d["tests"]}
     base = os.path.splitext(out)[0]
     man = {"format": "g7250-lane-split", "version": 1, "full_list": os.path.abspath(out), "ids": ids, "lanes": [],
-           "fixed_port_tests": list(FIXED_PORT_TESTS), "fixed_port_tests_in_bench": sorted(users), "fixed_lane": fixed_lane,
+           "fixed_port_tests": list(FIXED_PORT_TESTS), "fixed_port_tests_in_bench": sorted(users),
+           "fixed_port_tests_by_need": sorted(need), "fixed_lane": fixed_lane,
            "times_from": os.path.abspath(times_path) if times_path else None, "overhead_per_test_s": round(over, 1)}
     if d.get("run_part"):
         man["run_part"] = d["run_part"]

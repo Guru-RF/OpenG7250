@@ -80,6 +80,8 @@ echo "[2v] fpga.frame and fpga.rx: the last 0x01 frame and the RX tone of the FP
 python3 tests/baseline/fpga_fixture_check.py >/dev/null 2>&1 && ok fpga_fixture || bad fpga_fixture
 echo "[2w] DTCM at power-on: a pseudo-random pattern with its own seed, loaded at 0x20000000 as the AXI SRAM's (no product image)"
 python3 tests/baseline/dtcm_fill_check.py >/dev/null 2>&1 && ok dtcm_fill || bad dtcm_fill
+echo "[2x] the flag fixed_ports (v1.12): in the endpoint where hosts[0] lists 1024 and 7250, nowhere else (no emulator)"
+python3 tests/baseline/fixed_ports_flag_check.py >/dev/null 2>&1 && ok fixed_ports_flag || bad fixed_ports_flag
 
 if [ ! -x "$RN" ] && [ ! -f "$RN" ]; then
   echo "[3-4] SKIP (pinned Renode not found at tools/renode-1.17.0)"

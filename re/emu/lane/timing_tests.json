@@ -1,9 +1,9 @@
 {
  "format": "g7250-timing-tests",
- "version": 3,
+ "version": 4,
  "date": "2026-11-30",
- "bench": "e020cbc",
- "rule": "The operator's rule of 2026-11-30 17:40: --quiet host only for the tests that measure time. A counted run is two parts: 'quiet' (these tests, rgate --quiet host) and 'soft' (every other test of the list, rgate --quiet soft, which does not hold the host). A test counts only in its own part. Only a check judged on the host clock can change its verdict under host load: a check judged in emulated time (net.log, sock.log, dhcp.log t_us, uptime, time.wait, time.advance, 'radio time') keeps it, since the radio's clock slows with the host. So the quiet part is group H (a time judged on the host clock) and group B (judged in emulated time, but what the bench sends is paced by host-clock loops). The other tests of the rule as written (fault paths, safe state, DHCP, time limits in emulated time) are in the soft part. Group N (a negative check whose window ran on the host clock, which a loaded host can pass falsely) was quiet in version 1 (bench 56a7e9c) and is soft since tb held those windows for radio time (scaled by the emulated-to-wall ratio, a wall cap a part with no pass): tb f47e7bc (T-A1-90, T-A1-101) and d8c45cc (the other 14 and T-A1-60). Version 3 (bench e020cbc): T-B6-27 and the new T-B11-08 hold a negative check on a host-clock window again (group N), so they are quiet until tb holds those windows for radio time too.",
+ "bench": "6daa00a",
+ "rule": "The operator's rule of 2026-11-30 17:40: --quiet host only for the tests that measure time. A counted run is two parts: 'quiet' (these tests, rgate --quiet host) and 'soft' (every other test of the list, rgate --quiet soft, which does not hold the host). A test counts only in its own part. Only a check judged on the host clock can change its verdict under host load: a check judged in emulated time (net.log, sock.log, dhcp.log t_us, uptime, time.wait, time.advance, 'radio time') keeps it, since the radio's clock slows with the host. So the quiet part is group H (a time judged on the host clock) and group B (judged in emulated time, but what the bench sends is paced by host-clock loops). The other tests of the rule as written (fault paths, safe state, DHCP, time limits in emulated time) are in the soft part. Group N (a negative check whose window ran on the host clock, which a loaded host can pass falsely) was quiet in version 1 (bench 56a7e9c) and is soft since tb held those windows for radio time (scaled by the emulated-to-wall ratio, a wall cap a part with no pass): tb f47e7bc (T-A1-90, T-A1-101) and d8c45cc (the other 14 and T-A1-60). Version 3 (bench e020cbc): T-B6-27 and the new T-B11-08 hold a negative check on a host-clock window again (group N), so they are quiet until tb holds those windows for radio time too. Version 4 (bench 6daa00a): tb holds T-B6-27's and T-B11-08's negatives for radio time (2912fc6), so they are soft again; the quiet part is H and B.",
  "wall_from": "fw-de0c2e0-9490-s4 (wall_s per test, s)",
  "quiet": [
   {
@@ -96,20 +96,6 @@
    "wall_s": 24.0,
    "check": "the safe state after PTT held 2 s",
    "clock": "PTT held 2 s on the host clock"
-  },
-  {
-   "id": "T-B6-27",
-   "group": "N",
-   "wall_s": 2.4,
-   "check": "takeover by a High Priority packet alone: ... and no DDC0 packets to the new owner",
-   "clock": "recv_alive(0.3), a 0.3 s host window"
-  },
-  {
-   "id": "T-B11-08",
-   "group": "N",
-   "wall_s": null,
-   "check": "no datagram reply on a connected socket either",
-   "clock": "a 0.3 s host timeout per closed port (its none_for part is in radio time)"
   }
  ],
  "moved_to_soft": [
@@ -214,6 +200,18 @@
    "was": "N",
    "bench": "d8c45cc",
    "check": "discovery gets no answer; P2 gets no answer (installer)"
+  },
+  {
+   "id": "T-B6-27",
+   "was": "N",
+   "bench": "2912fc6",
+   "check": "takeover by a High Priority packet alone: ... and no DDC0 packets to the new owner"
+  },
+  {
+   "id": "T-B11-08",
+   "was": "N",
+   "bench": "2912fc6",
+   "check": "no datagram reply on a connected socket either"
   }
  ]
 }

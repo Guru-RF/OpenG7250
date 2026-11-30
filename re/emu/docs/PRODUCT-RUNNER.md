@@ -133,7 +133,11 @@ runner over a local TCP link (`harness/g7250emu/benchnet.py`, `Bridge`):
   radio; tests/baseline/bridge_hosts_check.py, m1_smoke step [2j]). hosts[0] owns 1024 … 7250,
   so the fixed source ports 1024 and 7250 some spec tests need are bound at the
   same numbers (both checked free before booting); hosts[1] and hosts[2] have
-  B + 8100 … B + 8199 and B + 8200 … B + 8299.
+  B + 8100 … B + 8199 and B + 8200 … B + 8299. Format v1.12: where hosts[0] lists both, the
+  endpoint's fixtures name the flag `fixed_ports` (the need of T-B3-33 and T-B8-19), so lane 1
+  of a split run offers it and the others (`G7250_NO_FIXED_PORTS=1`) do not; `lane/mklist.py`
+  puts the tests with that need on the fixed-port lane and stops when the need, its own list and
+  its code scan disagree (tests/baseline/fixed_ports_flag_check.py, m1_smoke [2x]).
 - Every datagram in both directions is written to `network.pcapng`
   (Ethernet/IPv4/UDP, wall-clock time stamps).
 - The bridge's reader thread (every frame from the chip) never asks the agent. dhcp.log: a message
