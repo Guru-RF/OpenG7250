@@ -21,6 +21,7 @@
 pub mod id {
     pub const SWR: u8 = 2;
     pub const PA_TEMP: u8 = 3;
+    pub const FWD_POWER: u8 = 4;
 }
 
 /// The thresholds in force of each row; `None`: pending hardware, the row does not act.
@@ -28,11 +29,12 @@ pub mod id {
 pub struct Thresholds {
     pub swr: Option<SwrLimits>,
     pub pa_temp: Option<TempLimits>,
+    pub fwd: Option<FwdLimits>,
 }
 
 impl Thresholds {
     /// This build: every row waits for its values (Annex P).
-    pub const PENDING: Thresholds = Thresholds { swr: None, pa_temp: None };
+    pub const PENDING: Thresholds = Thresholds { swr: None, pa_temp: None, fwd: None };
 }
 
 /// SWR row (Table A3-2; A3.4a): `REDUCE` above S1 (cap `P_swr`, held to the end of the
@@ -65,6 +67,65 @@ pub struct TempLimits {
     pub p_temp_mw: u32,
 }
 
+/// What the forward-power detector delivers (HIS-11; the rows of Table A3-3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Detector {
+    /// PEP and envelope samples (a carrier estimate).
+    PepEnvelope,
+    /// PEP, no envelope samples.
+    Pep,
+    /// Mean only: the PEP estimate from the digital crest factor stands in for PEP (A3.4c).
+    MeanOnly,
+}
+
+/// TX mode class (`TX_MODE_CLASS`, Table B8-2): the columns of Table A3-3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModeClass {
+    Ssb,
+    /// CW and FM (constant envelope).
+    CwFm,
+    Am,
+}
+
+/// Forward-power row (Table A3-2; A3.4c; Table A3-3): the bounds of Table A3-3 on the 100 ms
+/// window; over a bound `REDUCE`, still over 200 ms after `REDUCE` started `UNKEY`; recovery at
+/// the next TX request. Detector kind HIS-11; `P_ssb_mean` P-PWR-2; margin P-PWR-3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FwdLimits {
+    pub detector: Detector,
+    /// `P_ssb_mean`, mW: the mean of an SSB signal of 100 W PEP (starting value 25 W).
+    pub p_ssb_mean_mw: u32,
+    /// Margin on the PEP estimate, per mille (P-PWR-3): the estimate is held to L × (1000 +
+    /// margin) / 1000.
+    pub pep_margin_permille: u32,
+}
+
+/// The AM carrier bound, built in and not host-tunable (A3.4c; [G7250-MAN]).
+pub const AM_CARRIER_MW: u32 = 25_000;
+/// `UNKEY` if still over the bound this long after `REDUCE` started (0020 §29).
+pub const FWD_REDUCE_TO_UNKEY_MS: u64 = 200;
+
+/// The 100 ms forward-power window (A3.4c), from the coupler and the DUC samples.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FwdWindow {
+    /// Mean forward power, mW.
+    pub mean_mw: u32,
+    /// Measured PEP, mW, where the detector delivers it.
+    pub pep_mw: Option<u32>,
+    /// Carrier estimate (square of the mean envelope amplitude), mW, with envelope samples.
+    pub carrier_mw: Option<u32>,
+    /// Digital crest factor max(I²+Q²) / mean(I²+Q²) of the DUC samples in the window, ×1000;
+    /// `None` for a TX path whose RF the firmware does not feed (it has no estimate).
+    pub crest_x1000: Option<u32>,
+}
+
+impl FwdWindow {
+    /// The PEP estimate (A3.4c): mean × CF; 0 with no RF in the window.
+    pub fn pep_estimate_mw(&self) -> Option<u64> {
+        self.crest_x1000.map(|cf| self.mean_mw as u64 * cf as u64 / 1000)
+    }
+}
+
 /// The window of the repeated-trip rule: 3 SWR `UNKEY` trips within 10 s (0020 §29).
 pub const SWR_REPEAT_MS: u64 = 10_000;
 pub const SWR_REPEAT_COUNT: usize = 3;
@@ -80,6 +141,12 @@ pub struct Sample {
     pub rev_mw: Option<u32>,
     /// PA temperature, filtered (A3.4a; P-SEN-4), m°C.
     pub pa_temp_mc: Option<i32>,
+    /// The 100 ms forward-power window, while keyed.
+    pub fwd_window: Option<FwdWindow>,
+    /// *L*: the forward-power limit in force for the band, PEP, mW (A3.4c "One mapping").
+    pub fwd_limit_mw: u32,
+    /// The TX mode class in force.
+    pub class: Option<ModeClass>,
 }
 
 /// What the rows ask for after a sample.
@@ -117,6 +184,8 @@ pub struct Limits {
     temp_capped: bool,
     /// At or above T4 and not yet below T4 minus the hysteresis (`PA_OVERTEMP` condition).
     overtemp: bool,
+    /// Forward power: when `REDUCE` started (held to the next TX request).
+    fwd_reduce_at: Option<u64>,
     /// `LIMIT_STATUS` bits 0-15: limiting now.
     limiting: u16,
     /// `LIMIT_STATUS` bits 16-31: tripped since the last TX request.
@@ -129,7 +198,7 @@ pub struct Limits {
 
 impl Limits {
     pub const fn new(th: Thresholds) -> Self {
-        Limits { th, swr_capped: false, swr_trips: [None; SWR_REPEAT_COUNT], temp_capped: false, overtemp: false, limiting: 0, tripped: 0, inhibit: 0, trips: 0 }
+        Limits { th, swr_capped: false, swr_trips: [None; SWR_REPEAT_COUNT], temp_capped: false, overtemp: false, fwd_reduce_at: None, limiting: 0, tripped: 0, inhibit: 0, trips: 0 }
     }
 
     /// New thresholds in force (a tier changed, A3.4 rule 2); the state of the rows is kept.
@@ -147,6 +216,9 @@ impl Limits {
     /// A new TX request: `LIMIT_STATUS` bits 16 + n count from here (Table B8-2).
     pub fn new_request(&mut self) {
         self.tripped = 0;
+        // Forward power: recovery at the next TX request (Table A3-2).
+        self.fwd_reduce_at = None;
+        self.limiting &= !(1 << id::FWD_POWER);
     }
 
     /// `LIMIT_STATUS` (Table B8-2).
@@ -176,7 +248,73 @@ impl Limits {
         let mut o = Outcome::default();
         self.swr(s, &mut o);
         self.pa_temp(s, &mut o);
+        self.fwd_power(s, &mut o);
         o
+    }
+
+    /// Whether the window exceeds a bound of Table A3-3 for `class` under limit `l`.
+    fn fwd_over(f: &FwdLimits, w: &FwdWindow, l: u32, class: ModeClass) -> bool {
+        let l = l as u64;
+        match f.detector {
+            Detector::PepEnvelope | Detector::Pep => {
+                let pep = w.pep_mw.unwrap_or(u32::MAX) as u64;
+                let am_extra = match (class, f.detector) {
+                    (ModeClass::Am, Detector::PepEnvelope) => w.carrier_mw.unwrap_or(u32::MAX) > AM_CARRIER_MW,
+                    (ModeClass::Am, _) => w.mean_mw > AM_CARRIER_MW,
+                    _ => false,
+                };
+                pep > l || am_extra
+            }
+            Detector::MeanOnly => {
+                // The PEP estimate holds for every class; the class-based mean bound only adds.
+                let held = l * (1000 + f.pep_margin_permille as u64) / 1000;
+                let est = w.pep_estimate_mw().unwrap_or(u64::MAX);
+                let mean = w.mean_mw as u64;
+                let mean_bound = match class {
+                    ModeClass::Ssb => l * f.p_ssb_mean_mw as u64 / 100_000,
+                    ModeClass::CwFm => l,
+                    ModeClass::Am => (l / 4).min(AM_CARRIER_MW as u64),
+                };
+                est > held || mean > mean_bound
+            }
+        }
+    }
+
+    fn fwd_power(&mut self, s: &Sample, o: &mut Outcome) {
+        let Some(f) = self.th.fwd else { return };
+        if !s.keyed {
+            return;
+        }
+        if self.fwd_reduce_at.is_some() {
+            o.cap(s.fwd_limit_mw);
+        }
+        let Some(w) = s.fwd_window else { return };
+        // A window with no class declared cannot be judged (the arm needs one, B10.3), and a TX
+        // path with no estimate on a radio without a PEP detector MUST NOT key (A3.4c): both
+        // unkey at once.
+        let class = match s.class {
+            Some(c) if !(f.detector == Detector::MeanOnly && w.crest_x1000.is_none()) => c,
+            _ => {
+                o.unkey(id::FWD_POWER);
+                self.trip(id::FWD_POWER);
+                return;
+            }
+        };
+        if !Self::fwd_over(&f, &w, s.fwd_limit_mw, class) {
+            return;
+        }
+        match self.fwd_reduce_at {
+            None => {
+                self.fwd_reduce_at = Some(s.now_ms);
+                self.limiting |= 1 << id::FWD_POWER;
+                o.cap(s.fwd_limit_mw);
+            }
+            Some(t) if s.now_ms.saturating_sub(t) >= FWD_REDUCE_TO_UNKEY_MS => {
+                o.unkey(id::FWD_POWER);
+                self.trip(id::FWD_POWER);
+            }
+            Some(_) => {}
+        }
     }
 
     /// `PA_OVERTEMP`'s condition is gone (A3.5 "Clearing"): below T4 minus the hysteresis. With
@@ -455,5 +593,96 @@ mod tests {
         assert_eq!(l.trips(), 3);
         // Thresholds pending: never gone (the clear is refused).
         assert!(!Limits::new(Thresholds::PENDING).pa_overtemp_gone());
+    }
+
+    fn fwd(detector: Detector) -> Limits {
+        Limits::new(Thresholds { fwd: Some(FwdLimits { detector, p_ssb_mean_mw: 25_000, pep_margin_permille: 0 }), ..Thresholds::PENDING })
+    }
+
+    fn win(now: u64, w: FwdWindow, l: u32, class: ModeClass) -> Sample {
+        Sample { now_ms: now, keyed: true, fwd_window: Some(w), fwd_limit_mw: l, class: Some(class), ..Default::default() }
+    }
+
+    fn mean_cf(mean: u32, cf: u32) -> FwdWindow {
+        FwdWindow { mean_mw: mean, crest_x1000: Some(cf), ..Default::default() }
+    }
+
+    #[test]
+    fn fwd_pep_detector_holds_pep_to_l_and_the_am_carrier_to_25_w() {
+        let mut l = fwd(Detector::Pep);
+        let pep = |p, mean| FwdWindow { mean_mw: mean, pep_mw: Some(p), ..Default::default() };
+        assert_eq!(l.step(&win(0, pep(100_000, 40_000), 100_000, ModeClass::Ssb)).cap_mw, None, "PEP = L");
+        assert_eq!(l.step(&win(1, pep(100_001, 40_000), 100_000, ModeClass::Ssb)).cap_mw, Some(100_000), "PEP > L: REDUCE");
+        // AM without envelope samples: mean <= 25 W as well.
+        let mut l = fwd(Detector::Pep);
+        assert_eq!(l.step(&win(0, pep(90_000, 25_000), 100_000, ModeClass::Am)).cap_mw, None);
+        assert_eq!(l.step(&win(1, pep(90_000, 25_001), 100_000, ModeClass::Am)).cap_mw, Some(100_000));
+        // AM with envelope samples: the carrier estimate <= 25 W instead (mean 37.5 W at 100 %).
+        let mut l = fwd(Detector::PepEnvelope);
+        let am = |c| FwdWindow { mean_mw: 37_500, pep_mw: Some(100_000), carrier_mw: Some(c), ..Default::default() };
+        assert_eq!(l.step(&win(0, am(25_000), 100_000, ModeClass::Am)).cap_mw, None, "25 W carrier, 100 % sine");
+        assert_eq!(l.step(&win(1, am(25_001), 100_000, ModeClass::Am)).cap_mw, Some(100_000));
+    }
+
+    #[test]
+    fn fwd_mean_only_uses_the_pep_estimate_for_every_class_and_the_class_mean_on_top() {
+        // SSB voice, 12 dB crest factor (CF 15.85), L = 100 W: held to a mean of about 6.3 W.
+        let mut l = fwd(Detector::MeanOnly);
+        assert_eq!(l.step(&win(0, mean_cf(6_300, 15_850), 100_000, ModeClass::Ssb)).cap_mw, None);
+        assert_eq!(l.step(&win(1, mean_cf(6_400, 15_850), 100_000, ModeClass::Ssb)).cap_mw, Some(100_000), "estimate over L");
+        // CW declared but SSB I&Q sent (6 dB, CF 4): held to 25 W by the estimate, not 100 W.
+        let mut l = fwd(Detector::MeanOnly);
+        assert_eq!(l.step(&win(0, mean_cf(25_000, 4_000), 100_000, ModeClass::CwFm)).cap_mw, None);
+        assert_eq!(l.step(&win(1, mean_cf(25_001, 4_000), 100_000, ModeClass::CwFm)).cap_mw, Some(100_000));
+        // SSB mean bound: L × P_ssb_mean / 100 W; with L = 10 W, 2.5 W, even with CF 1.
+        let mut l = fwd(Detector::MeanOnly);
+        assert_eq!(l.step(&win(0, mean_cf(2_500, 1_000), 10_000, ModeClass::Ssb)).cap_mw, None);
+        assert_eq!(l.step(&win(1, mean_cf(2_501, 1_000), 10_000, ModeClass::Ssb)).cap_mw, Some(10_000));
+        // AM: mean <= min(L / 4, 25 W).
+        let mut l = fwd(Detector::MeanOnly);
+        assert_eq!(l.step(&win(0, mean_cf(10_000, 1_000), 40_000, ModeClass::Am)).cap_mw, None);
+        assert_eq!(l.step(&win(1, mean_cf(10_001, 1_000), 40_000, ModeClass::Am)).cap_mw, Some(40_000));
+        // The margin (P-PWR-3) raises only the estimate's bound.
+        let mut l = Limits::new(Thresholds { fwd: Some(FwdLimits { detector: Detector::MeanOnly, p_ssb_mean_mw: 25_000, pep_margin_permille: 50 }), ..Thresholds::PENDING });
+        assert_eq!(l.step(&win(0, mean_cf(26_000, 4_000), 100_000, ModeClass::CwFm)).cap_mw, None, "104 W estimate within 5 %");
+        // 50 MHz until P-PWR-2: L = 0 W, any RF is over.
+        let mut l = fwd(Detector::MeanOnly);
+        assert_eq!(l.step(&win(0, mean_cf(1, 1_000), 0, ModeClass::CwFm)).cap_mw, Some(0));
+        assert_eq!(l.step(&win(1, mean_cf(0, 1_000), 0, ModeClass::CwFm)).cap_mw, Some(0), "REDUCE holds");
+    }
+
+    #[test]
+    fn fwd_still_over_200_ms_after_reduce_unkeys_and_the_next_request_recovers() {
+        let mut l = fwd(Detector::Pep);
+        let over = |t| win(t, FwdWindow { mean_mw: 50_000, pep_mw: Some(120_000), ..Default::default() }, 100_000, ModeClass::Ssb);
+        let o = l.step(&over(1_000));
+        assert_eq!((o.cap_mw, o.unkey), (Some(100_000), None));
+        assert_eq!(l.limit_status(), 1 << id::FWD_POWER, "limiting");
+        assert_eq!(l.step(&over(1_199)).unkey, None, "199 ms: still REDUCE");
+        assert_eq!(l.step(&over(1_200)).unkey, Some(id::FWD_POWER), "200 ms: UNKEY");
+        assert_eq!(l.trips(), 1);
+        assert_eq!(l.limit_status() >> 16, 1 << id::FWD_POWER);
+        // Back under the bound after REDUCE: the cap holds, no unkey.
+        let mut l = fwd(Detector::Pep);
+        l.step(&over(0));
+        let ok = win(250, FwdWindow { mean_mw: 40_000, pep_mw: Some(90_000), ..Default::default() }, 100_000, ModeClass::Ssb);
+        assert_eq!((l.step(&ok).cap_mw, l.step(&ok).unkey), (Some(100_000), None));
+        // The next TX request: uncapped again.
+        l.new_request();
+        assert_eq!(l.step(&ok).cap_mw, None);
+        assert_eq!(l.limit_status(), 0);
+    }
+
+    #[test]
+    fn fwd_mean_only_without_an_estimate_or_a_class_unkeys() {
+        let mut l = fwd(Detector::MeanOnly);
+        let o = l.step(&win(0, FwdWindow { mean_mw: 1_000, crest_x1000: None, ..Default::default() }, 100_000, ModeClass::CwFm));
+        assert_eq!(o.unkey, Some(id::FWD_POWER), "a path with no estimate MUST NOT key (A3.4c)");
+        let mut l = fwd(Detector::Pep);
+        let o = l.step(&Sample { now_ms: 0, keyed: true, fwd_window: Some(FwdWindow { mean_mw: 1, pep_mw: Some(1), ..Default::default() }), fwd_limit_mw: 100_000, class: None, ..Default::default() });
+        assert_eq!(o.unkey, Some(id::FWD_POWER), "no class declared");
+        // Unkeyed: not evaluated.
+        let mut l = fwd(Detector::MeanOnly);
+        assert_eq!(l.step(&Sample { keyed: false, fwd_window: Some(FwdWindow::default()), ..Default::default() }), Outcome::default());
     }
 }
