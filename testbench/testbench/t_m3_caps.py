@@ -298,16 +298,33 @@ def t_a3_57(ctx: Ctx):
                 # RF that decays within t_blank after each element: on during the element, gone 4 ms into the gap
                 done, th = set(), []
 
+                # RF on from 50 ms into each 100 ms element; its removal asked for in the element's last 2 ms, so
+                # that up to ~12 ms of call latency still lands within t_blank of the element's end. The sensor.set
+                # replies' t_us (model clock) show where it landed.
+                times = {}
+
+                def put(key, v):
+                    times[key] = injected(ctx, "fwd_power_mw", v)
+
                 def decay(i, s):
                     if i % 2 == 0 and (i, "on") not in done and s > 0.05:
                         done.add((i, "on"))
-                        aside(th, sensors, ctx, fwd_power_mw=INJECT_MW)
-                    if i % 2 == 1 and (i, "off") not in done and s > T_BLANK_S * 0.4:
+                        aside(th, put, (i, "on"), INJECT_MW)
+                    if i % 2 == 0 and (i, "off") not in done and s > 0.098:
                         done.add((i, "off"))
-                        aside(th, sensors, ctx, fwd_power_mw=0)
+                        aside(th, put, (i, "off"), 0)
                 cw_iq(o, [(0.1, "on"), (0.3, "zero"), (0.1, "on"), (0.3, "zero")], decay)
                 join(th)
-                ctx.eq("RF that decays within t_blank after each element: no fault", code(h), 0)
+                # an element ends about 50 ms after its injection; a removal later than that + t_blank is the bench's
+                late = [round((times[(i, "off")] - times[(i, "on")]) / 1000 - 50, 1) for i in (0, 2)
+                        if (i, "on") in times and (i, "off") in times
+                        and times[(i, "off")] - times[(i, "on")] > 50_000 + T_BLANK_S * 1e6]
+                got = code(h)
+                if late and got == RF_NOT_KEYED:
+                    ctx.part(f"RF that decays within t_blank: the bench removed it late ({late} ms after the "
+                             "element's end, host load); the cases after it not run")
+                    return
+                ctx.eq("RF that decays within t_blank after each element: no fault", got, 0)
                 # noise in the gaps: the check does not run there (known limit)
                 noisy = set()
 
@@ -347,7 +364,8 @@ def t_a3_57(ctx: Ctx):
                 h.stop()
     finally:
         leave(ctx)
-    ctx.part("zero samples fed during an underflow shorter than the underrun time: the model has no DUC FIFO")
+    ctx.part("zero samples fed during an underflow shorter than the underrun time: not built yet (the model's DUC FIFO "
+             "and underrun are in since 8c12249 and 62d7fd9)")
 
 
 @test("T-A3-37", whole=True)
