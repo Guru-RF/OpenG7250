@@ -86,9 +86,17 @@ def t_b11_11(ctx: Ctx):
         p.phase("1, 0, 1 at 0, 2, 4 ms", [(0, 1, 0), (2, 0, 0), (4, 1, 0)], keyed=0)
         p.phase("0, then 1 at 16 ms after the latest 1 (>= 10 ms)", [(0, 0, 0), (16, 1, 0)], keyed=1)
         if log:
+            # "keys" is an accepted edge (B11.6a); its RF follows the key sequence of A3.9a item 4, so the first 1,
+            # released 2 ms later, may never reach RF. Judged on RF key-ons by the packets' arrival times: none from
+            # the ignored 1 (third packet) until the late one (fifth), and the late one keys.
             from .t_cw import read_all
-            ons = [e for e in read_all(ctx)["key"] if e.get("on")]
-            ctx.eq("key.log: two key-ons in all (the first 1 and the late one)", len(ons), 2)
+            rep = read_all(ctx)
+            hp = [e["t_us"] for e in rep["hp"]]
+            ons = [e["t_us"] for e in rep["key"] if e.get("on")]
+            if ctx.check("key.log: the five High Priority packets", len(hp) >= 5, f"{len(hp)} packets"):
+                ctx.eq("no key-on from the ignored 1 (between the third and the fifth packet)",
+                       [t for t in ons if hp[2] <= t < hp[4]], [])
+                ctx.check("the late 1 keys (a key-on after the fifth packet)", any(t >= hp[4] for t in ons), f"{ons}")
         else:
             ctx.part("'keys once only' counted by key.log: not offered here; judged by TX_STATE at the phase ends")
     session(ctx, body)

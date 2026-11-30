@@ -30,6 +30,9 @@ CWX, DOT, DASH = 0x01, 0x02, 0x04  # High Priority byte 5
 REVERSE, IAMBIC, MODE_B, STRICT, BREAK_IN = 0x04, 0x08, 0x20, 0x40, 0x80  # DUC-specific byte 5
 F_TX = 14.05e6  # inside Table A3-0
 KEEPALIVE_MS = 20
+# A hang delay that holds a test's elements in one continuous transmission (A3.4d): with 0 every element is a
+# transmission of its own, each with the key sequence of A3.9a item 4, and the keyer's spacing is not what is judged.
+HANG_MS = 500
 LATENCY_US = 5_000  # B10.5a item 4 (SF-22): key-on within 5 ms of the packet with the edge
 GUARD = 0.2  # a planned edge must arrive at least 0.2 T from a decision point
 
@@ -92,6 +95,15 @@ class Log:
                 self.edges.append((e["t_us"], *st))
                 prev = st
         self.start_t = rep.get("start_t_us")
+        self.rf = rep.get("rf")  # rf.log events (model), or None
+
+    def key_on(self, after: float) -> float | None:
+        """Key-on (B10.5a item 4): the start of the A3.9a item 4 sequence for the first element of a transmission,
+        RF on for an element inside one; from rf.log, the first event at or after `after`. None without rf.log."""
+        if self.rf is None:
+            return None
+        t = [e["t_us"] for e in self.rf if e["t_us"] >= after and (e["kind"] in ("relay", "tr") or e["value"] == 1)]
+        return min(t) if t else None
 
     def mark_lens(self):
         return [b - a for a, b in self.marks]
@@ -114,7 +126,7 @@ class Cw:
 
     def duc(self, opts: int, speed: int, weight: int = 50):
         self.opts, self.speed, self.weight = opts, speed, weight
-        self.h.send(PORT_DUC, duc_specific(cw=opts | BREAK_IN, speed=speed, weight=weight))
+        self.h.send(PORT_DUC, duc_specific(cw=opts | BREAK_IN, speed=speed, weight=weight, hang=HANG_MS))
         self.h.drain(0.03)
 
     def setup(self, opts: int, speed: int, weight: int = 50):
@@ -126,7 +138,7 @@ class Cw:
         self.opts, self.speed, self.weight = opts, speed, weight
         h.send(PORT_DISC, general(pa=True))
         h.send(PORT_DDC, ddc_specific(192, True))
-        h.send(PORT_DUC, duc_specific(cw=opts | BREAK_IN, speed=speed, weight=weight))
+        h.send(PORT_DUC, duc_specific(cw=opts | BREAK_IN, speed=speed, weight=weight, hang=HANG_MS))
         h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX))
         h.running = True
         pairs = sum((parse_regs(d) for _, d, _ in h.recv(0.3, PORT_REG)), [])
@@ -143,11 +155,31 @@ class Cw:
             self.h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX))
             time.sleep(min(KEEPALIVE_MS / 1000, max(0.0, end - time.monotonic())))
 
+    prime = False  # play() first sends one priming dot (see prime_transmission)
+
+    def prime_transmission(self):
+        """One dot, then its mark and space and a margin: the schedule that follows starts inside the same
+        continuous transmission (hang delay HANG_MS), with no key sequence before its first element. Since B10.5a
+        item 4 the first element of a transmission waits for the A3.9a item 4 sequence, which a schedule planned
+        from the press does not know."""
+        unit = unit_us(self.speed) / 1000
+        h = self.h
+        t0 = time.monotonic()
+        while (time.monotonic() - t0) * 1000 < 10:
+            h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, cwx=CWX | DOT))
+            time.sleep(0.005)
+        self.idle((4 * unit + 60) / 1000)  # the key sequence, the dot's mark and space, a margin
+
     def play(self, sched: list[tuple[int, int]], end_ms: int) -> Log:
         """Send the paddle bits of `sched` [(t_ms, DOT|DASH)] at their times, with keepalives
         every 20 ms, until end_ms; return the key.log of that time."""
         ctx, h = self.ctx, self.h
+        if self.prime:
+            self.prime_transmission()
         start = ctx.fixture("key.log", action="start") or {}
+        rf = "rf.log" in ctx.endpoint.get("fixtures", [])
+        if rf:  # model only: the A3.9a events, for the start of the key sequence (key-on, B10.5a item 4)
+            ctx.fixture("rf.log", action="start")
         t0 = time.monotonic()
         bits, last_send, i = 0, -1e9, 0
         while True:
@@ -164,6 +196,7 @@ class Cw:
                 break
             time.sleep(0.0005)
         rep = read_all(ctx)
+        rep["rf"] = (ctx.fixture("rf.log", action="stop") or {}).get("events") if rf else None
         rep["start_t_us"] = start.get("t_us")
         log = Log(rep)
         if log.carries_rf:
@@ -234,9 +267,14 @@ def repeated(ctx, cw: Cw, label: str, paddle: int, hold_ms: int, dash: bool):
     if not ctx.check(f"{label}: keys", bool(log.marks),
                      f"{len(log.marks)} marks" if log.marks else "no key-on in key.log"):
         return log
-    m0 = log.marks[0][0]
-    ctx.check(f"{label}: first key-on within 5 ms of the press (item 4)", 0 <= m0 - p <= LATENCY_US,
-              f"{(m0 - p) / 1000:.2f} ms after the packet's arrival")
+    m0 = log.marks[0][0]  # the first mark is measured from RF enabled (B10.5a item 6)
+    k0 = log.key_on(p)
+    if k0 is None:
+        ctx.part(f"{label}: first key-on within 5 ms of the press (item 4): key-on is the start of the A3.9a key "
+                 "sequence, not RF; not visible here (rf.log is a model fixture)")
+    else:
+        ctx.check(f"{label}: first key-on within 5 ms of the press (item 4: to the start of the key sequence)",
+                  0 <= k0 - p <= LATENCY_US, f"{(k0 - p) / 1000:.2f} ms after the packet's arrival")
     points = [m0 + k * period for k in range(1, 40)]
     guard(ctx, f"{label}: release", r, points, unit_us(cw.speed))
     n = int((r - m0) // period) + 1
@@ -283,6 +321,7 @@ def t_b10_43(ctx):
 def t_b10_44(ctx):
     with owner(ctx) as cw:
         cw.setup(IAMBIC, 20, 50)
+        cw.prime = True  # decision points planned from the press: run inside a transmission (B10.5a item 4)
         for w, want in ((66, (79_200, 40_800)), (33, (39_600, 80_400)), (80, (79_200, 40_800)), (0, (60_000, 60_000))):
             cw.duc(IAMBIC, 20, w)
             log = repeated(ctx, cw, f"W {w}", DOT, 500, dash=False)
@@ -334,6 +373,7 @@ def t_b10_45(ctx):
     t = unit_us(20)
     with owner(ctx) as cw:
         cw.setup(IAMBIC | STRICT, 20)
+        cw.prime = True  # decision points planned from the press: run inside a transmission (B10.5a item 4)
         # strict, pressed at 1.5 T after the end of the first mark and held into the element
         log = one_dot_then(ctx, cw, "strict", 150, 290)
         if ctx.check("strict: two elements", len(log.marks) == 2, f"{len(log.marks)} marks"):
@@ -365,6 +405,7 @@ def t_b10_46(ctx):
     t = unit_us(20)
     with owner(ctx) as cw:
         cw.setup(IAMBIC, 20)
+        cw.prime = True  # decision points planned from the press: run inside a transmission (B10.5a item 4)
         for mode_b in (False, True):
             m = "B" if mode_b else "A"
             cw.duc(IAMBIC | (MODE_B if mode_b else 0), 20)
