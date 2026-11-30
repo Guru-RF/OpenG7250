@@ -14,7 +14,8 @@
 //! key and unkey sequences, RF gone, the bounded wait; the CWX keyer with break-in: its first element held
 //! until RF (B10.5a item 4), the hang delay (A3.4d; TX_STATE bit 0 for the whole transmission).
 //! Not modelled: break-in clear (CWX or KEY inside the owner's PTT transmission, B10.5b item 2), the hardware
-//! keyer from KEY, DUC FIFO, wideband, level 2, firmware update transfer; the parts of the safety limits
+//! keyer from KEY, the TX IQ underrun unkey (B10.5, reason 3; the DUC FIFO itself is in duc.rs), wideband, level 2,
+//! firmware update transfer; the parts of the safety limits
 //! that safety.rs names in its header (stuck and out-of-range sensors, the temperature filter; proposed
 //! 0091 (a) and 0107 (a) item 2 only with --proposed).
 //!
@@ -494,6 +495,8 @@ pub struct Radio {
     pub faults: crate::safety::Faults,
     /// forward power, A3.4c and Table A3-3 (pa.rs, simulated)
     pub pa: crate::pa::Pa,
+    /// the DUC FIFO of B10.7 (duc.rs)
+    pub duc_fifo: crate::duc::DucFifo,
     /// the RF path of A3.1b, A3.9, A3.9a (rfpath.rs, simulated times)
     pub rf: crate::rfpath::RfPath,
     /// CW break-in: the first element held until RF (its On time), and the end of the hang delay (A3.4d)
@@ -642,6 +645,7 @@ impl Radio {
             sensors: Default::default(),
             faults: Default::default(),
             pa: Default::default(),
+            duc_fifo: Default::default(),
             rf: Default::default(),
             cw_hold: None,
             hang_until: None,
@@ -774,6 +778,11 @@ impl Radio {
     pub fn count(&mut self, what: &str) {
         debug_assert!(what.len() <= 16, "counter name {what}");
         *self.stats.entry(what.to_string()).or_insert(0) += 1;
+    }
+    pub fn count_n(&mut self, what: &str, n: u64) {
+        if n > 0 {
+            *self.stats.entry(what.to_string()).or_insert(0) += n;
+        }
     }
     /// B11.1: a discarded packet is counted per port, the reason logged at most once per second per
     /// port and reason (0074).
@@ -995,6 +1004,7 @@ impl Radio {
     // ---------- arm / unkey / session end ----------
     fn unkey(&mut self, reason: u8, out: &mut Vec<Tx>) {
         let rf_was = self.hw.tx_levels;
+        self.duc_fifo.clear(); // B10.7: emptied at every unkey, session end and takeover (0022 §32)
         self.hang_until = None;
         self.straight_delta = None;
         self.cw_off_at = None;
@@ -1137,6 +1147,8 @@ impl Radio {
             self.rf.tr(now, true);
             self.rf.note(now, "key", 1);
             p.key_at = Some(now);
+            let d = self.duc_fifo.on_key(now); // B10.7: the first sample sent is at most 25 ms old when the key comes
+            self.count_n("duc_fifo_drop", d);
             self.tx.keyed = true;
             self.tx.source = p.source;
             if let Some(s) = self.session.as_mut() {
@@ -1162,6 +1174,7 @@ impl Radio {
                 }
             }
             self.rf.note(now, "rf", 1);
+            self.duc_fifo.rf_on(now); // the DUC takes its first sample from the FIFO's head (B10.7)
             self.last_nonzero_duc = None; // a new transmission: none of its DUC I&Q yet
             if p.source == SRC_ATU {
                 // the drive at the tune power before RF starts (A3.9b item 3): the lower of the profile's and L
@@ -1455,6 +1468,7 @@ impl Radio {
         if !was_armed {
             self.unkey(unkey::ARM_DROPPED, out);
         }
+        self.duc_fifo.clear();
         if let Some(s) = self.session.take() {
             self.last_owner = Some(s.owner);
             let mut carry = s.s.clone();
@@ -2165,7 +2179,18 @@ impl Radio {
             // B10.7: while TX is not calibrated the owner's DUC I&Q is discarded and counted.
             self.count("duc_not_tx");
             self.discard(port::DUC_IQ, "tx-not-calibrated");
-        } else if self.hw.tx_levels && self.tx.source == 1 {
+        } else {
+            // the DUC FIFO (B10.7, B11.7): unkeyed the latest 25 ms, keyed whole packets up to its capacity
+            let now = self.now;
+            let (accepted, dropped) = self.duc_fifo.push(now, be32(rx.data, 0), self.tx.keyed);
+            self.count_n("duc_fifo_drop", dropped);
+            if !accepted {
+                self.discard(port::DUC_IQ, "fifo-full");
+                return;
+            }
+            if !(self.hw.tx_levels && self.tx.source == 1) {
+                return;
+            }
             // keyed by PTT with RF enabled: the samples fed to the DUC (A3.4c; the model's PA, pa.rs)
             let drive = self.session.as_ref().map_or(0, |s| s.s.hp.drive);
             let now = self.now;
@@ -2516,6 +2541,12 @@ impl Radio {
             }
         }
         self.rf_tick(&mut out);
+        if self.tx.keyed {
+            self.duc_fifo.drain(now);
+        } else {
+            let d = self.duc_fifo.tick_unkeyed(now);
+            self.count_n("duc_fifo_drop", d);
+        }
         self.safety_tick(&mut out);
         let mut due: Vec<Tx> = Vec::new();
         self.scheduled.retain(|(t, p)| {

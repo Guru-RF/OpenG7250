@@ -122,7 +122,7 @@ fn main() {
         }
     });
 
-    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "sensor.set", "pa.detector", "pa.observe", "rf.log"];
+    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "sensor.set", "pa.detector", "pa.observe", "rf.log", "duc.fifo"];
     if cfg.f1_open {
         fixtures.push("installer.state");
     }
@@ -388,6 +388,21 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
                 Ok(()) => ok(J::obj(vec![("t_us", J::Num(now as f64))])),
                 Err(e) => err(&e),
             }
+        }
+        "duc.fifo" => {
+            // model only: the DUC FIFO of B10.7 (duc.rs); {action: "reset"} restarts the counts and the maximum
+            if args.get("action").and_then(|v| v.as_str()) == Some("reset") {
+                r.duc_fifo.reset_counts();
+            }
+            let f = &r.duc_fifo;
+            ok(J::obj(vec![
+                ("t_us", J::Num(now as f64)), ("fill", J::Num(f.fill() as f64)),
+                ("max_unkeyed", J::Num(f.max_unkeyed as f64)), ("accepted", J::Num(f.accepted as f64)),
+                ("discarded", J::Num(f.discarded as f64)), ("dropped", J::Num(f.dropped as f64)),
+                ("sent", J::Num(f.sent as f64)),
+                ("first_age_us", f.first.map_or(J::Null, |(a, _)| J::Num(a as f64))),
+                ("first_seq", f.first.map_or(J::Null, |(_, s)| J::Num(s as f64))),
+            ]))
         }
         "rf.log" => {
             // model only: the RF-path events of A3.9a since start (relay, tr, send, rf, key), t_us, value; and the
