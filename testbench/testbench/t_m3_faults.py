@@ -37,6 +37,14 @@ def fresh(ctx):
     wait_reachable(ctx, "a power cycle at the start of the fault test", 40)
 
 
+def leave(ctx):
+    """Normal sensors and a power cycle at the test end: no fault, no inhibit and no escalation count carried into
+    the next test (a class-1 fault left flagged refuses every later arm with IN_FAULT)."""
+    sensors(ctx, **NORMAL)
+    ctx.fixture("power.cycle")
+    wait_reachable(ctx, "a power cycle at the end of the fault test", 40)
+
+
 def state(h: Host) -> dict:
     return {k: read(h, a) for k, a in (("safety", SAFETY_STATE), ("code", FAULT_CODE), ("flags", FAULT_FLAGS),
                                        ("class", FAULT_CLASS))}
@@ -116,8 +124,8 @@ def t_a3_04(ctx: Ctx):
             arm = read(h, TX_ARM_STATE)
             ctx.eq("a clear does not re-arm (disarmed)", None if arm is None else arm & 0xF, 0)
         finally:
-            sensors(ctx, **NORMAL)
             h.stop()
+            leave(ctx)
 
 
 @test("T-A3-23", own_boot=True)
@@ -137,8 +145,8 @@ def t_a3_23(ctx: Ctx):
             wait_radio(o, HOLD_OFF_S)
             ctx.eq("after 10 s: accepted, SAFETY_STATE 0", (clear(o), read(h, SAFETY_STATE)), ([], 0))
         finally:
-            sensors(ctx, **NORMAL)
             h.stop()
+            leave(ctx)
 
 
 @test("T-A3-05", own_boot=True)
@@ -172,7 +180,7 @@ def t_a3_05(ctx: Ctx):
             ctx.eq("after a reset with the cause gone: no fault", read(h, SAFETY_STATE), 0)
             h.stop()
     finally:
-        sensors(ctx, **NORMAL)
+        leave(ctx)
 
 
 @test("T-A3-14", own_boot=True)
@@ -214,7 +222,7 @@ def t_a3_14(ctx: Ctx):
             ctx.eq("all flags clear", (read(h, FAULT_FLAGS), read(h, SAFETY_STATE)), (0, 0))
             h.stop()
     finally:
-        sensors(ctx, **NORMAL)
+        leave(ctx)
 
 
 @test("T-A3-24", own_boot=True)
@@ -259,7 +267,7 @@ def t_a3_24(ctx: Ctx):
                 ctx.eq("after a power cycle the count starts at 0: FAULT_CLASS 1", read(h, FAULT_CLASS), 1)
             h.stop()
     finally:
-        sensors(ctx, **NORMAL)
+        leave(ctx)
 
 
 @test("T-A3-31", own_boot=True)
@@ -281,5 +289,5 @@ def t_a3_31(ctx: Ctx):
             ctx.eq("FAULT_CODE PA_OVERTEMP", read(h, FAULT_CODE), PA_OVERTEMP)
             o.set(ptt=False)
         finally:
-            sensors(ctx, **NORMAL)
             h.stop()
+            leave(ctx)
