@@ -7,7 +7,9 @@ from the lane side, since the runner's result.json gives the bench as {"commit":
 - the emulator: this tree's commit, branch and the count of changed tracked files (dirty), untracked left out;
 - the image folder's name and its g7250.elf's sha256 (a product image built from fw, never a stock image), the list
   file and its sha256, the lane's gate, port base, G7250_MULTI_LANE and G7250_NO_FIXED_PORTS, the host's short name,
-  the start and end time and the runner's exit code.
+  the start and end time and the runner's exit code;
+- the list's run_part (lane/mklist.py --part, 2026-11-30): the part (quiet or soft) and the rgate mode it is run
+  under, or none for a list with no part.
   python3 lane/run_info.py --show <run id>   prints one line of it."""
 import datetime
 import hashlib
@@ -67,6 +69,14 @@ def bench(tb, extract):
     return out
 
 
+def run_part(lst):
+    try:
+        rp = json.load(open(lst)).get("run_part")
+    except (OSError, ValueError):
+        return None
+    return {"part": rp.get("part"), "mode": rp.get("mode")} if rp else None
+
+
 def main(a):
     run, img, tb, lst, rc, started = a[:6]
     extract = a[6] if len(a) > 6 else os.path.join(".private", "tb-%s" % tb, "testbench")
@@ -80,6 +90,7 @@ def main(a):
                      "dirty": len(dirty.split("\n")) if dirty else 0},
         "image": {"folder": img, "g7250_elf_sha256": sha(os.path.join(cfg.IMAGES, img, "g7250.elf"))},
         "list": {"path": lst, "sha256": sha(lst)},
+        "run_part": run_part(lst),
         "lane": {"gate": os.environ.get("G7250_LANE_GATE"), "port_base": os.environ.get("G7250_LANE_PORT_BASE") or "search",
                  "multi_lane": os.environ.get("G7250_MULTI_LANE"), "no_fixed_ports": os.environ.get("G7250_NO_FIXED_PORTS") == "1"},
         "host": socket.gethostname().split(".")[0],
@@ -94,13 +105,15 @@ def main(a):
 
 def line(i):
     b, e = i["bench"], i["emulator"]
-    return "run-info %s: bench %s (extract %s%s), emulator %s%s, image %s, %s %s" % (
+    rp = i.get("run_part")
+    return "run-info %s: bench %s (extract %s%s), emulator %s%s, image %s, %s %s%s" % (
         i["run"], (b.get("commit") or b.get("given"))[:7],
         "as git" if b.get("extract_matches_git") else "NOT as git",
         "" if b.get("extract_matches_git") else " (%d files vs git %d; differ %s, missing %s, extra %s)" % (
             b.get("files_extract", 0), b.get("files_git", 0), b.get("differ"), b.get("missing", [])[:3], b.get("extra", [])[:3]),
         (e.get("commit") or "?")[:7], " DIRTY %d" % e["dirty"] if e.get("dirty") else "", i["image"]["folder"], i["host"],
-        "gate %s port_base %s" % (i["lane"]["gate"], i["lane"]["port_base"]))
+        "gate %s port_base %s" % (i["lane"]["gate"], i["lane"]["port_base"]),
+        ", part %s (rgate --%s)" % (rp.get("part"), rp.get("mode")) if rp else "")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 """mklist.py <tb commit> <image folder> <out json> [ids...] [--lanes N --times <result.json> [--fixed-lane K]]
+          [--part quiet|soft [--timing <file>]]
 The bench's emulator list (python3 -m testbench list --target emulator --include-also --implemented, run in
 .private/tb-<tb commit>/testbench) with the image folder's package params set in every test (package_slot_a,
 package_slot_b, package_bad_<hw|kind|entry>_<a|b>). With ids, only those tests are kept.
@@ -9,7 +10,14 @@ plus each test's share of the run's overhead (boot and stop, outside wall_s: the
 count), longest first, each to the lane with the least so far (LPT); a test with no time there counts the overhead. The tests that
 bind a fixed host port (FIXED_PORT_TESTS, checked against the bench's code at each split) all go to the fixed-port
 lane (--fixed-lane, default 1) first. Every other lane's list says "lane_no_fixed_ports": true, and lane/prun.sh then
-runs it with G7250_NO_FIXED_PORTS=1: only one runner per host offers the fixed ports 1024 and 7250."""
+runs it with G7250_NO_FIXED_PORTS=1: only one runner per host offers the fixed ports 1024 and 7250.
+
+With --part (2026-11-30, the operator's rule: --quiet host only for the tests that measure time): the list keeps
+only the timing tests of --timing (default lane/timing_tests.json) for "quiet", or every other test for "soft". The
+list, each lane's part list and the manifest carry "run_part": the part, the rgate mode it is run under ("quiet
+host" or "quiet soft"), the timing file and its ids. lane/full_cmp.py names the part and its mode, and compares a part
+only over its own tests: a test counts only in its own part. A timing id not in the bench's list is printed, not an
+error (the bench may not list it for the emulator)."""
 import json
 import os
 import re
@@ -41,6 +49,28 @@ def fixed_port_users(tbdir):
             elif cur and pat.search(line):
                 found.add(cur)
     return found
+
+
+PART_MODE = {"quiet": "quiet host", "soft": "quiet soft"}
+TIMING = os.path.join(os.path.dirname(os.path.abspath(__file__)), "timing_tests.json")
+
+
+def apply_part(d, part, timing_path=TIMING):
+    """d with only the tests of its part (quiet: the timing file's ids; soft: the others) and "run_part" set; the
+    timing ids not in d are returned as the second value."""
+    if part not in PART_MODE:
+        sys.exit("--part must be quiet or soft, not %r" % part)
+    t = json.load(open(timing_path))
+    if t.get("format") != "g7250-timing-tests":
+        sys.exit("%s is not a timing-test file (format g7250-timing-tests)" % timing_path)
+    timing = [x["id"] for x in t["quiet"]]
+    have = {x["id"] for x in d["tests"]}
+    keep = (lambda i: i in set(timing)) if part == "quiet" else (lambda i: i not in set(timing))
+    d = dict(d)
+    d["tests"] = [x for x in d["tests"] if keep(x["id"])]
+    d["run_part"] = {"part": part, "mode": PART_MODE[part], "timing_file": os.path.abspath(timing_path),
+                     "timing_bench": t.get("bench"), "timing_ids": timing}
+    return d, [i for i in timing if i not in have]
 
 
 def split(d, n, times_path, fixed_lane, out, tbdir):
@@ -76,6 +106,8 @@ def split(d, n, times_path, fixed_lane, out, tbdir):
     man = {"format": "g7250-lane-split", "version": 1, "full_list": os.path.abspath(out), "ids": ids, "lanes": [],
            "fixed_port_tests": list(FIXED_PORT_TESTS), "fixed_port_tests_in_bench": sorted(users), "fixed_lane": fixed_lane,
            "times_from": os.path.abspath(times_path) if times_path else None, "overhead_per_test_s": round(over, 1)}
+    if d.get("run_part"):
+        man["run_part"] = d["run_part"]
     for k, ln in enumerate(lanes, 1):
         part = dict(d)
         part["tests"] = [by_id[i] for i in ids if i in set(ln["ids"])]      # the full list's order
@@ -95,7 +127,7 @@ def split(d, n, times_path, fixed_lane, out, tbdir):
 def main():
     a = sys.argv[1:]
     opt = {}
-    for k in ("--lanes", "--times", "--fixed-lane"):
+    for k in ("--lanes", "--times", "--fixed-lane", "--part", "--timing"):
         if k in a:
             i = a.index(k)
             opt[k] = a[i + 1]
@@ -125,6 +157,10 @@ def main():
         p = t.setdefault("params", {})
         for k, v in P.items():
             p[k] = os.path.join(F, v)
+    if "--part" in opt:
+        d, absent = apply_part(d, opt["--part"], opt.get("--timing", TIMING))
+        print("part %s (rgate --%s): %d tests%s" % (opt["--part"], d["run_part"]["mode"], len(d["tests"]),
+              "; timing ids not in the bench's list: %s" % absent if absent else ""))
     have = {t["id"] for t in d["tests"]}
     json.dump(d, open(out, "w"), indent=1)
     print("list", len(have), "minor", d.get("minor"), "boot", d.get("boot"), "missing", sorted(set(ids) - have), "params", len(P))

@@ -72,6 +72,8 @@ echo "[2r] lane/run_info.py: a product run's bench commit (its extract against g
 python3 tests/baseline/run_info_check.py >/dev/null 2>&1 && ok run_info || bad run_info
 echo "[2s] lane/serve.sh: one emulated G7250 held for a client outside the bench, reached from a host port, stopped by name (stand-in program, base 28250; skips without it)"
 python3 tests/baseline/serve_check.py >/dev/null 2>&1 && ok serve || bad serve
+echo "[2t] a counted run's quiet and soft parts: the timing tests (lane/timing_tests.json) apart, each part named with its rgate mode, a test compared only in its own part (no emulator)"
+python3 tests/baseline/part_split_check.py >/dev/null 2>&1 && ok part_split || bad part_split
 
 if [ ! -x "$RN" ] && [ ! -f "$RN" ]; then
   echo "[3-4] SKIP (pinned Renode not found at tools/renode-1.17.0)"

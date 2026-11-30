@@ -17,7 +17,7 @@ lane's gate and port base ("| gate 8 port_base search"), so a run shows what it 
 |---|---|
 | `take_images.py <fw image folder> <name>` | copy fw's images flat into the product-image folder, every SHA256SUMS entry checked |
 | `tb_extract.sh <tb commit>` | the bench at that commit into `.private/tb-<commit>` (from git, archived from the repo root); fails (exit 3, extract removed) unless the package `testbench/testbench` is there and the file count is git's |
-| `mklist.py <tb commit> <image folder> <out json> [ids...] [--lanes N --times <result.json> [--fixed-lane K]]` | the bench's emulator list with the image's package params; with --lanes, N part lists and a manifest (below) |
+| `mklist.py <tb commit> <image folder> <out json> [ids...] [--lanes N --times <result.json> [--fixed-lane K]] [--part quiet\|soft [--timing <file>]]` | the bench's emulator list with the image's package params; with --lanes, N part lists and a manifest (below); with --part, only the quiet or the soft part of a counted run (below) |
 | `prun.sh <image folder> <tb commit> <list> <run id>` | one product run, load sampled (no gate); then its `run-info.json` |
 | `run_info.py <run id> <image folder> <tb commit> <list> <exit> <started>` or `--show <run id>` | `.private/product-runs/<run id>/run-info.json`: the bench commit and whether the extract the run used is git's tree file for file, the emulator commit and its dirty count, the image, list and lane settings (the runner's result.json gives the bench as unknown); `full_cmp.py` prints it per run, and `--merge` stops with SPLIT ERROR when the parts ran different bench or emulator commits |
 | `diag_gated.sh <image folder> <tb commit> <full list> <prefix> <id>...` | each test alone, gated, spoiled tries repeated |
@@ -51,6 +51,18 @@ folder, load and the lanes' overlap. `--out` writes the merged result.json. Chec
 `G7250_MULTI_LANE_CMD` replaces a lane's command in `multi_lane.sh` (`bash lane/regr_gated.sh`, or with `--full`
 `bash lane/full_gated.sh <image folder> <tb commit>`); `tests/baseline/multi_lane_check.py` uses it to check the logic
 without an emulator. A counted run uses no replacement and nothing from `.private` in its path.
+
+A counted run in two parts (2026-11-30, the operator's rule: rgate `--quiet host` only for the tests that measure
+time). `timing_tests.json` names the timing tests, each with its group, the check and the clock: H (a time judged on
+the host clock), B (judged in emulated time, but what the bench sends is paced by host-clock loops) and N (a negative
+check whose window runs on the host clock, which a loaded host can pass falsely). A check judged in emulated time
+keeps its verdict under load, so the other tests of the rule's categories stay in the soft part.
+`mklist.py ... --part quiet` keeps only these tests (one job under `--quiet host`, one lane, `full_gated.sh`);
+`--part soft` keeps every other test (one job under `--quiet soft`, `--lanes N` and `multi_lane.sh --full`). The
+lists and the manifest carry `run_part` (the part and its rgate mode), `run_info.py` records it per run, and
+`full_cmp.py` names the part and its mode and compares the earlier run over the part's own tests only: a test counts
+only in its own part. A lane whose run-info names another part than the manifest is a SPLIT ERROR. Checked without an
+emulator by `tests/baseline/part_split_check.py` (m1_smoke [2t]).
 
 ## One emulated G7250 for a client (`serve.sh`, PLAN item 17)
 

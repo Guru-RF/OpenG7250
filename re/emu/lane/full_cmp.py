@@ -10,7 +10,10 @@ first, each a split error that stops the report: every test exactly once over th
 the manifest's full list; no fixed-port test skipped for want of its port ("is not in hosts[0].fixed_ports"). Then
 the same items as for a single run, over all parts (each test's folder in its own part), plus per lane: crash
 reports, crash_report_folder, load, wall window, and the overlap of the lanes. --out writes the merged result.json in
-the single-run format (results in the full list's order, summary summed, notes the union)."""
+the single-run format (results in the full list's order, summary summed, notes the union).
+A part of a counted run (lane/mklist.py --part, 2026-11-30): the report names the part and its rgate mode, every
+lane's run-info must name the same part, and the earlier run is compared over this part's tests only (a test counts
+only in its own part; the earlier run's other tests are counted and named once, not as moves)."""
 import collections
 import json
 import os
@@ -80,6 +83,11 @@ def merge(runs, man_path):
             got = sorted({(i[key].get("commit") or "?") for i in have})
             if len(got) > 1:
                 errs.append("the parts ran different %s commits: %s" % (key, [c[:7] for c in got]))
+    rp = man.get("run_part")
+    if rp and have:
+        got = sorted({str((i.get("run_part") or {}).get("part")) for i in infos if i})
+        if got != [rp["part"]]:
+            errs.append("the manifest is part %s but the lanes' run-info names %s" % (rp["part"], got))
     if errs:
         print("SPLIT ERROR: " + "; ".join(errs))
         sys.exit(2)
@@ -97,7 +105,7 @@ def merge(runs, man_path):
         "emulator_crash_reports": None if any(c is None for c in crs) else sorted(x for c in crs for x in c),
         "slow_fixture_calls": sum(r.get("slow_fixture_calls") or 0 for _, r in parts),
         "started": min(r["started"] for _, r in parts), "finished": max(r["finished"] for _, r in parts),
-        "run_info": infos,
+        "run_info": infos, "run_part": rp,
         "merged_from": [{"run": run, "lane": k + 1, "tests": len(r["results"]), "started": r["started"],
                          "finished": r["finished"], "emulator_crash_reports": r.get("emulator_crash_reports"),
                          "crash_report_folder": r.get("crash_report_folder"),
@@ -112,9 +120,17 @@ def report(r, folder, load_runs, earlier=None):
     for run in load_runs + ([earlier] if earlier else []):
         i = run_info(run)
         print(run_info_line(i) if i else "run-info %s: none (a run before 2026-11-30: bench and emulator from its notes only)" % run)
+    rp = r.get("run_part") or next((i.get("run_part") for i in map(run_info, load_runs) if i and i.get("run_part")), None)
+    if rp:
+        print("part %s, run under rgate --%s: %d tests; they count only in this part" % (rp["part"], rp["mode"], len(B)))
     print("summary", r.get("summary"))
     if earlier:
         a = {e["id"]: e for e in json.load(open(os.path.join(rdir(earlier), "result.json")))["results"]}
+        if rp:
+            other = sorted(k for k in a if k not in B)
+            a = {k: v for k, v in a.items() if k in B}
+            print("earlier %s over this part's tests: %d; its %d other tests belong to the other part, not compared%s" % (
+                earlier, len(a), len(other), (": " + " ".join(other)) if len(other) <= 40 else ""))
         moved = 0
         for k in sorted(set(a) | set(B)):
             x, y = a.get(k, {}).get("status"), B.get(k, {}).get("status")
