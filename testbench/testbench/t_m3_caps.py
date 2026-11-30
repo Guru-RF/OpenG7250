@@ -368,3 +368,187 @@ def t_a3_37(ctx: Ctx):
         ctx.fixture("atu.sim", result="tuned")
         ctx.fixture("pa.detector", kind="mean")
     ctx.part("the tune power set before the first ATU relay moves: the model's rf.log has no ATU relays")
+
+
+class Load:
+    """The host's full DUC I&Q stream (192 ksps, 800 packets per second) at `amp` of full scale, on a thread of its
+    own, from the owner's socket: the load of A3.10 under which the reaction times must hold."""
+
+    def __init__(self, h: Host, amp: float):
+        self.h, self.amp, self.stop_ev, self.n = h, amp, threading.Event(), 0
+        self.t = threading.Thread(target=self.run, daemon=True)
+
+    def run(self):
+        t0 = time.perf_counter()
+        while not self.stop_ev.is_set():
+            if time.perf_counter() - t0 >= self.n * 0.00125:
+                self.h.send(PORT_DUCIQ, packet(self.n + 1, lambda k: self.amp, 240 * self.n))
+                self.n += 1
+            else:
+                time.sleep(0.0002)
+
+    def __enter__(self):
+        self.t.start()
+        return self
+
+    def __exit__(self, *a):
+        self.stop_ev.set()
+        self.t.join(5)
+        return False
+
+
+LIMIT_PA_TEMP_ID = 3
+TUNE_LIMIT_S = 11.0  # the model's ATU tune time (placeholder)
+
+
+def first_after(events, t: int, kind: str, pred) -> int | None:
+    v = [e["t_us"] for e in events if e["kind"] == kind and e["t_us"] >= t and pred(e["value"])]
+    return v[0] if v else None
+
+
+def injected(ctx, name, value, while_keyed=False) -> int:
+    """sensor.set; the model's clock when the value is in place (its reply's t_us)."""
+    rep = ctx.fixture("sensor.set", name=name, value=value, while_keyed=while_keyed) or {}
+    return int(rep.get("t_us", 0))
+
+
+# (label, keyed, prep sensors while keyed, injection (name, value, while_keyed), action (kind, predicate), max ms)
+ROWS = [
+    ("SWR above S2: UNKEY", True, dict(fwd_power_mw=10_000), ("rev_power_mw", 9_000, True),
+     ("key", lambda v: v == 0), 10),
+    ("SWR above S1: REDUCE", True, dict(fwd_power_mw=10_000), ("rev_power_mw", 1_837, True),
+     ("reduce", lambda v: v == 1), 10),
+    ("PA temperature above T1: WARN", True, {}, ("pa_temp_mc", 52_000, False),
+     ("status", lambda v: v >> LIMIT_PA_TEMP_ID & 1), 100),
+    ("PA temperature above T2: REDUCE", True, {}, ("pa_temp_mc", 65_000, False), ("reduce", lambda v: v == 1), 100),
+    ("PA temperature above T3: UNKEY", True, {}, ("pa_temp_mc", 75_000, False), ("key", lambda v: v == 0), 100),
+    ("PA temperature above T4: FAULT PA_OVERTEMP", True, {}, ("pa_temp_mc", 85_000, False),
+     ("fault", lambda v: v == 3), 100),
+    ("supply over-voltage: UNKEY", True, {}, ("supply_mv", 16_500, False), ("key", lambda v: v == 0), 10),
+    ("supply under-voltage while keyed: REDUCE", True, {}, ("supply_mv", 11_000, False), ("reduce", lambda v: v == 1), 10),
+    ("supply below the lower value: UNKEY", True, {}, ("supply_mv", 10_000, False), ("key", lambda v: v == 0), 10),
+    ("current above 23 A: UNKEY", True, {}, ("current_ma", 25_000, False), ("key", lambda v: v == 0), 10),
+    ("sensor missing: FAULT SENSOR_IMPLAUSIBLE", True, {}, ("pa_temp_mc", None, False), ("fault", lambda v: v == 9), 10),
+    ("RF while not keyed: FAULT RF_NOT_KEYED", False, {}, ("fwd_power_mw", INJECT_MW, False),
+     ("fault", lambda v: v == RF_NOT_KEYED), 10),
+]
+
+
+@test("T-A3-02", own_boot=True, whole=True)
+def t_a3_02(ctx: Ctx):
+    """Each limit row of Table A3-2 gives its action within the maximum time from threshold to action, measured from
+    the injected sample beyond the threshold, also under full packet load (A3.10). Times from rf.log (model only):
+    the injection's t_us (sensor.set reply) to the first action event."""
+    from .p2 import LIMIT_TX_TIME
+    from .t_m3_rfpath import F_OUT
+    for f in ("sensor.set", "rf.log", "pa.detector", "pa.observe"):
+        ctx.need(f)
+
+    def keyed_run(load_amp, body):
+        fresh(ctx)
+        with Host(ctx.net) as h:
+            p = Path(ctx, h, ddc=F14, duc=F14)
+            try:
+                if load_amp is None:
+                    return body(h, p)
+                with Load(h, load_amp):
+                    return body(h, p)
+            finally:
+                p.o.set(ptt=False)
+                p.o.idle(0.06)
+                p.stop()
+                h.stop()
+
+    try:
+        for loaded in (False, True):
+            tag = "under load" if loaded else "idle"
+            for label, keyed, prep, (name, value, wk), (kind, pred), max_ms in ROWS:
+                def body(h, p):
+                    for k, v in prep.items():
+                        injected(ctx, k, v, True)
+                    if keyed:
+                        p.o.set(ptt=True)
+                        p.o.idle(0.1)
+                        if not ctx.eq(f"{label}, {tag}: keyed with RF before the injection",
+                                      (tx_state(h) or 0) & 1, 1):
+                            return
+                    else:
+                        p.o.idle(0.05)
+                    t = injected(ctx, name, value, wk)
+                    p.o.idle(max_ms / 1000 + 0.1)
+                    at = first_after(p.events(), t, kind, pred)
+                    ctx.check(f"{label}, {tag}: the action within {max_ms} ms of the injected sample",
+                              at is not None and at - t <= max_ms * 1000,
+                              f"{(at - t) / 1000 if at is not None else None} ms")
+                    sensors(ctx, **NORMAL)
+                keyed_run(0.5 if loaded else None, body)
+
+            # forward power: the bound of Table A3-3 exceeded from the first full-scale sample after RF
+            ctx.fixture("pa.detector", kind="pep_env")
+            try:
+                def fwd(h, p):
+                    p.o.hp = dict(p.o.hp, drive=255)
+                    with Load(h, 1.0):
+                        p.o.set(ptt=True)
+                        p.o.idle(0.2)
+                    ev = p.events()
+                    rf = first_after(ev, 0, "rf", lambda v: v == 1)
+                    red = first_after(ev, rf or 0, "reduce", lambda v: v == 1)
+                    ctx.check(f"forward power above L, {tag}: REDUCE within 10 ms of the first sample beyond the bound "
+                              "(RF on + one packet, 1.25 ms)", None not in (rf, red) and red - rf <= 11_250,
+                              f"{(red - rf) / 1000 if None not in (rf, red) else None} ms after RF on")
+                keyed_run(0.5 if loaded else None, fwd)
+            finally:
+                ctx.fixture("pa.detector", kind="mean")
+
+            # maximum continuous TX time (LIMIT_TX_TIME 1000 ms, stricter): not before it, by it + 10 ms
+            def txtime(h, p):
+                p.o.write([(LIMIT_TX_TIME, 1000)], 0.05)
+                p.o.set(ptt=True)
+                p.o.idle(1.3)
+                ev = p.events()
+                k1 = first_after(ev, 0, "key", lambda v: v == 1)
+                k0 = first_after(ev, k1 or 0, "key", lambda v: v == 0)
+                ctx.check(f"maximum continuous TX time 1000 ms, {tag}: unkeyed 1000-1010 ms after the key",
+                          None not in (k1, k0) and 1_000_000 <= k0 - k1 <= 1_010_000,
+                          f"{(k0 - k1) / 1000 if None not in (k1, k0) else None} ms")
+            keyed_run(0.5 if loaded else None, txtime)
+
+            # TX frequency, keyed: RF stopped before the new frequency applies (0)
+            def txfreq(h, p):
+                p.o.set(ptt=True)
+                p.o.idle(0.1)
+                t = mark(ctx)
+                p.o.set(duc0_hz=F_OUT)
+                p.o.idle(0.1)
+                ev = p.events()
+                off = first_after(ev, t, "rf", lambda v: v == 0)
+                rel = first_after(ev, t, "relay", lambda v: True)
+                ctx.check(f"TX frequency out of every range while keyed, {tag}: RF off before any relay of the new "
+                          "frequency", off is not None and (rel is None or rel >= off), f"rf off {off}, relay {rel}")
+            keyed_run(0.5 if loaded else None, txfreq)
+
+            # ATU tune time (the model's 11 s: 10 s [G7250-MAN] plus its 1 s placeholder margin, P-ATU-1 pending)
+            def tune(h, p):
+                ctx.fixture("atu.sim", result="none")  # the cycle runs until stopped
+                try:
+                    t = mark(ctx)
+                    p.o.write([(ATU_TUNE, 1)])
+                    p.o.idle(TUNE_LIMIT_S + 0.4)
+                    ev = p.events()
+                    k1 = first_after(ev, t, "key", lambda v: v == 1)
+                    k0 = first_after(ev, k1 or t, "key", lambda v: v == 0)
+                    ctx.check(f"ATU tune time, {tag}: not before the limit (from the start write), unkeyed by the limit "
+                              "+ 10 ms (from the cycle's key, which follows its start)", None not in (k1, k0)
+                              and k0 - t >= TUNE_LIMIT_S * 1e6 and k0 - k1 <= TUNE_LIMIT_S * 1e6 + 10_000,
+                              f"{(k0 - t) / 1000 if k0 else None} ms after the write")
+                    ts = tx_state(h)
+                    ctx.eq(f"ATU tune time, {tag}: unkey reason 4, limit id 8 LIMIT_ATU_TIME", None if ts is None else
+                           (ts >> 16 & 0xFF, ts >> 24), (4, 8))
+                finally:
+                    ctx.fixture("atu.sim", result="tuned")
+            keyed_run(0.5 if loaded else None, tune)
+    finally:
+        leave(ctx)
+    ctx.part("forward power still over 200 ms after REDUCE: UNKEY 200-210 ms; the model's REDUCE always brings the PA "
+             "inside the bound")
