@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 ON8ST
-//! The TX path check of A3.6b (0066 as corrected in c245f5e): while TX is not armed and not
-//! keyed, the TX-side outputs of A3.6 are checked at least every [`PERIOD_MS`]; a mismatch seen
+//! The TX path check of A3.6b (0066 as corrected in c245f5e; 0088 (a)): while no transmission is
+//! keyed (the CW hang delay counts as keyed; the arm opens nothing), the TX-side outputs of A3.6 are checked at least every [`PERIOD_MS`]; a mismatch seen
 //! by every check over at least [`HOLD_MS`] is drop event 13, fault 16 `TX_PATH_NOT_BLOCKED`
 //! (class 2). So a mismatch shorter than 10 ms never counts, and one of 20 ms or more always
 //! does, within 20 ms of its start (first seen within 5 ms, then 10 ms of checks).

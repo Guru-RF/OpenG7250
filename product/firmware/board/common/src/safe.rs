@@ -19,8 +19,9 @@ fn gpio(p: Port) -> pac::gpio::Gpio {
     }
 }
 
-/// TX is armed or keyed (set by the application every pass): the TX path check, also its
-/// samples during flash work, is not made (A3.6b).
+/// A transmission is keyed, the CW hang delay included (set by the application every pass;
+/// 0088 (a): the arm opens nothing): the TX path check, also its samples during flash work, is
+/// not made (A3.6b).
 pub static TX_OPEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// The register base address of a port, for the flash wait loop's samples.

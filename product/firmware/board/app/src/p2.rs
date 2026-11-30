@@ -954,7 +954,9 @@ impl P2 {
     /// (`FAULT`), and `SAFETY_STATE`, `FAULT_CODE`, `FAULT_FLAGS` and `FAULT_CLASS` are pushed to
     /// the owner (B8; on change). Called every pass.
     pub fn sync_faults(&mut self, chip: &mut Chip, now: u64) {
-        crate::fault::TX_OPEN.store(self.tx.state() != g7250_safety::tx::ArmState::Disarmed, core::sync::atomic::Ordering::Relaxed);
+        // 0088 (a): the arm opens nothing; the TX path check pauses only while keyed (A3.4d, the
+        // CW hang delay included).
+        crate::fault::TX_OPEN.store(self.key.tx_path_open(), core::sync::atomic::Ordering::Relaxed);
         let f = crate::fault::now();
         if f == self.regs.faults {
             return;

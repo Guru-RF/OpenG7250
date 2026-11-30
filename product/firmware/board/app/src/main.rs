@@ -389,7 +389,7 @@ unsafe fn CEC() {
 /// `tx_check_1st_us`; 0066 addendum).
 pub static TX_CHECK_FIRST_US: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-/// The TX path check (A3.6b; 0066): every 5 ms while not armed and not keyed, the TX-side pins'
+/// The TX path check (A3.6b; 0066; 0088 (a)): every 5 ms while not keyed (armed or not), the TX-side pins'
 /// configuration and input registers against the safe state; a mismatch over every check for
 /// 10 ms raises TX_PATH_NOT_BLOCKED (class 2), sets the safe state again, and stays in the fault.
 #[embassy_executor::task]
