@@ -506,3 +506,20 @@ fn general_ddc_and_duc_specific_carry_sequence_number_0() {
     assert_eq!(iq, (0..iq.len() as u32).collect::<Vec<_>>(), "DUC I&Q counts per port");
     assert_eq!(hp_numbers(&f)[0], 1, "High Priority numbered from 1");
 }
+
+#[test]
+fn set_tx_at_a_lower_range_edge_sends_a_word_inside_the_range() {
+    // B3.8, spec 071057f: every check uses the frequency the word gives. At 7.000 MHz the
+    // nearest word gives just below it; with the TX ranges known, the session rounds up.
+    let f = fake(ArmAnswer::Accept);
+    let mut s = Session::new(client(), f.radio);
+    s.tx_ranges = vec![(7_000_000, 7_200_000)];
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    s.set_tx(7_000_000, 0).unwrap();
+    s.stop().unwrap();
+    thread::sleep(Duration::from_millis(50));
+    let hp = by_port(&f, port::HIGH_PRIORITY);
+    let w = u32::from_be_bytes([hp[1].0[329], hp[1].0[330], hp[1].0[331], hp[1].0[332]]);
+    assert!((w as u128) * 122_880_000 >= 7_000_000u128 << 32, "word {w} gives a frequency below 7.000 MHz");
+    assert_eq!(w, packets::phase_word(7_000_000) + 1, "the nearest word plus one");
+}

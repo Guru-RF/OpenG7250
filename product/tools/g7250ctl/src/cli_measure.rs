@@ -358,6 +358,7 @@ fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
     let io = |e: std::io::Error| (exit::ERROR, e.to_string());
     let sock = transport::bind(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
     let mut s = target.session(sock)?;
+    s.tx_ranges = pwr::bands(&regs_rec).iter().map(|b| (b.start_hz, b.stop_hz)).collect();
     s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).map_err(io)?;
     // Session limits before the arm (B8, Table B8-2): TX time just above one key, and the power.
     let mut limits = vec![(regs::LIMIT_TX_TIME, a.key_ms as u32 + 500)];

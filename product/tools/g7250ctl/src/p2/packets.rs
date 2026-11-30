@@ -35,6 +35,37 @@ pub fn phase_hz(word: u32) -> u64 {
     ((word as u64) * PHASE_CLOCK_HZ + (1 << 31)) >> 32
 }
 
+/// Whether the frequency phase word `w` gives is below / above `hz` (exact: w x 122 880 000
+/// against hz x 2^32).
+fn gives_below(w: u32, hz: u64) -> bool {
+    (w as u128) * (PHASE_CLOCK_HZ as u128) < (hz as u128) << 32
+}
+
+fn gives_above(w: u32, hz: u64) -> bool {
+    (w as u128) * (PHASE_CLOCK_HZ as u128) > (hz as u128) << 32
+}
+
+/// The phase word for `hz` inside the range `lo..=hi`: the nearest word, one step inward if the
+/// frequency it gives would fall outside. Any rounding is accepted, but every check uses the
+/// frequency the word gives (B3.8; spec 071057f): at a lower edge such as 7.000 MHz the nearest
+/// word gives 6 999 999.99 Hz, outside the range, so it rounds up there.
+pub fn phase_word_in(hz: u64, lo: u64, hi: u64) -> u32 {
+    let w = phase_word(hz);
+    if gives_below(w, lo) {
+        w + 1
+    } else if gives_above(w, hi) {
+        w - 1
+    } else {
+        w
+    }
+}
+
+/// The DUC0 word for `hz`: inside the TX range that holds it (`ranges`, from the capability
+/// record's `tx_band`), else the nearest word (a frequency outside every range does not key).
+pub fn duc_word(hz: u64, ranges: &[(u64, u64)]) -> u32 {
+    ranges.iter().find(|r| (r.0..=r.1).contains(&hz)).map_or(phase_word(hz), |r| phase_word_in(hz, r.0, r.1))
+}
+
 fn put_seq(p: &mut [u8], seq: u32) {
     p[0..4].copy_from_slice(&seq.to_be_bytes());
 }
@@ -225,6 +256,37 @@ mod tests {
         assert_eq!(phase_hz(phase_word(14_100_000)), 14_100_000);
         assert_eq!(phase_word(0), 0);
         assert_eq!(phase_hz(phase_word(54_000_000)), 54_000_000);
+    }
+
+    /// The TX ranges of Table A3-0 (the record's `tx_band`).
+    const RANGES: [(u64, u64); 10] = [
+        (1_800_000, 2_000_000),
+        (3_500_000, 3_900_000),
+        (7_000_000, 7_200_000),
+        (10_100_000, 10_150_000),
+        (14_000_000, 14_350_000),
+        (18_068_000, 18_168_000),
+        (21_000_000, 21_450_000),
+        (24_890_000, 24_990_000),
+        (28_000_000, 29_700_000),
+        (50_000_000, 54_000_000),
+    ];
+
+    #[test]
+    fn duc_words_at_the_range_edges_stay_inside() {
+        // The nearest word at 7.000 MHz gives a frequency just below it: the case of 071057f.
+        assert!(gives_below(phase_word(7_000_000), 7_000_000));
+        for (lo, hi) in RANGES {
+            for hz in [lo, hi] {
+                let w = duc_word(hz, &RANGES);
+                assert!(!gives_below(w, lo) && !gives_above(w, hi), "{hz} Hz in {lo}..={hi}: word {w}");
+                // Never more than one step from the nearest word.
+                assert!(w.abs_diff(phase_word(hz)) <= 1);
+            }
+        }
+        // Inside a range, and outside every range, the nearest word is kept.
+        assert_eq!(duc_word(7_100_000, &RANGES), phase_word(7_100_000));
+        assert_eq!(duc_word(5_000_000, &RANGES), phase_word(5_000_000));
     }
 
     #[test]

@@ -214,6 +214,9 @@ pub struct Session {
     pub hp_numbered: bool,
     /// The number the next High Priority packet carries when numbered.
     hp_next: u32,
+    /// The TX ranges (the record's `tx_band`, start and stop in Hz). The DUC0 word for a
+    /// frequency in one of them stays inside it (`packets::duc_word`; B3.8, spec 071057f).
+    pub tx_ranges: Vec<(u64, u64)>,
     /// The first keyed High Priority packet of the last key and its number (for the
     /// `live-tests` feature's stale copy).
     #[cfg_attr(not(feature = "live-tests"), allow(dead_code))]
@@ -242,6 +245,7 @@ impl Session {
             setup_gap: Duration::from_millis(50),
             hp_numbered: true,
             hp_next: 1,
+            tx_ranges: Vec::new(),
             keyed_copy: None,
             arm_at: None,
             last_ptt_at: None,
@@ -353,7 +357,7 @@ impl Session {
     /// Set the DUC0 frequency and drive level (High Priority bytes 329-332 and 345). This
     /// keys nothing (B10.1).
     pub fn set_tx(&mut self, duc_hz: u64, drive: u8) -> io::Result<()> {
-        self.hp.duc0 = packets::phase_word(duc_hz);
+        self.hp.duc0 = packets::duc_word(duc_hz, &self.tx_ranges);
         self.hp.drive = drive;
         self.send_hp()
     }
@@ -375,7 +379,7 @@ impl Session {
     pub fn key_carrier(&mut self, _permit: &KeyPermit, c: &Carrier, each: &mut dyn FnMut(&Incoming)) -> io::Result<Duration> {
         let duration = c.duration.min(MAX_KEY);
         let amp = (c.amplitude.clamp(0.0, 1.0) * 8_388_607.0) as i32;
-        self.hp.duc0 = packets::phase_word(c.duc_hz);
+        self.hp.duc0 = packets::duc_word(c.duc_hz, &self.tx_ranges);
         self.hp.drive = c.drive;
         self.keying = true;
         let r = self.key_inner(duration, amp, each);
