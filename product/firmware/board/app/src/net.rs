@@ -72,7 +72,7 @@ fn flash_failures(server: &mut Server<g7250_board::logmem::Mem>) {
             "ended with an error flag"
         };
         server.log.push(now, format_args!("flash operation failed: {how} (FLASH_SR1 {sr:#010x})"));
-        crate::fault::raise(g7250_safety::fault::code::INTERNAL_ERROR);
+        crate::fault::raise_internal(g7250_safety::fault::internal::FLASH);
     }
     if let Some(c) = crate::fault::take_cleared() {
         server.log.push(now, format_args!("fault {c} cleared by the owner (FAULT_CLEAR)"));
@@ -81,6 +81,12 @@ fn flash_failures(server: &mut Server<g7250_board::logmem::Mem>) {
     for c in 1..32u8 {
         if codes & (1 << c) != 0 {
             server.log.push(now, format_args!("fault {} entered (class {}): TX locked until reset, RX goes on", c, g7250_safety::fault::class_of(c)));
+            // 0089 (a) point 3: INTERNAL_ERROR names the check that raised it.
+            if c == g7250_safety::fault::code::INTERNAL_ERROR {
+                if let Some(which) = crate::fault::take_internal() {
+                    server.log.push(now, format_args!("internal error {which}"));
+                }
+            }
             if c == g7250_safety::fault::code::TX_PATH_NOT_BLOCKED {
                 match crate::fault::detail() {
                     Some(m) => match m.what {
