@@ -558,6 +558,9 @@ pub struct Radio {
     /// (spec ef61499): the value in force and one deferred to the end of the transmission
     pub rx_att: Option<u8>,
     pub rx_att_pending: Option<u8>,
+    /// 0107 (a): at a start, the PA temperature inhibit is set if the first reading is at or above T3 minus the
+    /// hysteresis (Table A3-2, PA temperature, recovery)
+    pub first_reading_due: bool,
     /// the High Priority packet being applied resynchronises the numbering: its 0->1 edge is ignored (B11.6a)
     pub hp_no_edge: bool,
 }
@@ -626,6 +629,7 @@ pub fn phase_to_hz(p: u32) -> f64 {
 
 impl Radio {
     pub fn new(cfg: Config, now: u64) -> Self {
+        let proposed_0107a = cfg.proposed_0107a;
         let (rf_off_us, settle_first) = (cfg.t_rf_off_ms * MS, cfg.relays_settle);
         let cal = if cfg.calibrated {
             Some(Calibration::simulated())
@@ -712,6 +716,7 @@ impl Radio {
             underflow_since: None,
             rx_att: None,
             rx_att_pending: None,
+            first_reading_due: proposed_0107a,
             hp_no_edge: false,
             atu: Atu::default(),
             fw: Firmware { running: 1, slots: [None, None], trial: None, rolled_back: false, sim_net_down: false,
@@ -1558,6 +1563,9 @@ impl Radio {
         let lid = |n: u8| 1u32 << n;
         if t >= sim::T4_MC {
             self.enter_fault(code::PA_OVERTEMP, out);
+        }
+        if std::mem::take(&mut self.first_reading_due) && t >= t3 - sim::HYST_MC {
+            self.faults.inhibit |= lid(limit::PA_TEMP); // 0107 (a): at a start, from the first reading
         }
         if t >= t3 {
             self.faults.inhibit |= lid(limit::PA_TEMP);
@@ -3057,6 +3065,9 @@ impl Radio {
                 // 2 s inside the range counted from it)
                 self.faults.inhibit = inhibit;
             }
+        }
+        if self.cfg.proposed_0107a {
+            self.first_reading_due = true; // every start, with or without a power loss
         }
         if !power_lost {
             self.count(&format!("reset_{cause}"));

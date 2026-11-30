@@ -430,3 +430,18 @@ fn a_watchdog_reset_is_wdt_reset_at_start_class_1_drop_reason_still_reset() {
     p.at(2 * MS);
     assert_eq!(p.reg(reg::FAULT_CODE), 0, "a power-on is no fault");
 }
+
+#[test]
+fn proposed_0107a_at_a_start_the_temperature_inhibit_comes_from_the_first_reading() {
+    // 0107 (a), Table A3-2 PA temperature recovery: set if the first reading is at or above T3 minus the hysteresis
+    let t3 = 70_000.0;
+    for (on, temp, want) in [(true, t3 - 4_000.0, 1u32), (true, t3 - 6_000.0, 0), (false, t3 - 4_000.0, 0)] {
+        let mut r = Radio::new(Config { calibrated: true, proposed_0107a: on, ..Config::default() }, 0);
+        r.sensors.set("pa_temp_mc", Some(temp)).unwrap();
+        r.reset("software", None);
+        for t in 1..5u64 {
+            r.tick(t * MS);
+        }
+        assert_eq!(r.read(reg::LIMIT_INHIBIT).unwrap() >> limit::PA_TEMP & 1, want, "0107a {on}, {temp}");
+    }
+}
