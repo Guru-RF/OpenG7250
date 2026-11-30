@@ -59,7 +59,7 @@ fn no_server_at_power_on_keeps_trying_with_backoff() {
 
 fn bound(lease: u32) -> Client {
     let cfg = NetConfig { mode: Mode::Dhcp, ip: [192, 168, 1, 77], mask: [255, 255, 255, 0], gateway: SERVER };
-    Client::new(MAC, 5, ll(), Some((cfg, SERVER, lease)), 0)
+    Client::new(MAC, 5, ll(), Some((cfg, SERVER, dhcp::Timers::of(Some(lease), None, None))), 0)
 }
 
 #[test]
@@ -395,4 +395,55 @@ fn an_ack_whose_address_is_no_host_address_is_ignored() {
     assert_eq!(c.on_reply(&reply(dhcp::ACK, x, [192, 168, 1, 255], 3600), 4_200), Action::None, "broadcast address");
     assert_eq!(c.lease(), None);
     assert!(c.listening());
+}
+
+/// An ACK as the T-A1-98 bench server sends it: lease 16 s, T1 8 s (option 58), T2 14 s (59).
+fn short_ack(t: u8, xid: u32) -> Vec<u8> {
+    let mut b = reply(t, xid, [192, 168, 73, 10], 16);
+    b.pop();
+    b.extend_from_slice(&[58, 4, 0, 0, 0, 8, 59, 4, 0, 0, 0, 14, 255]);
+    b
+}
+
+#[test]
+fn a_16_s_lease_is_renewed_at_8_s_and_again_after_each_ack_t_a1_98() {
+    // The bench's server (T-A1-98): the radio must renew at T1 = 8 s, not hold the address past
+    // the lease end; each ACK starts the timers again, so renewals come every 8 s.
+    let mut c = Client::new(MAC, 100, ll(), None, 0);
+    c.poll(4_000);
+    let x = c.xid;
+    c.on_reply(&short_ack(dhcp::OFFER, x), 4_100);
+    assert!(matches!(c.on_reply(&short_ack(dhcp::ACK, x), 4_200), Action::Use(cfg) if cfg.ip == [192, 168, 73, 10]));
+    let mut renewals = vec![];
+    let mut t = 4_200;
+    while t < 30_000 {
+        if let Action::Send { msg: Msg::Renew { ciaddr }, to } = c.poll(t) {
+            assert_eq!((ciaddr, to), ([192, 168, 73, 10], SERVER), "unicast to the server at T1");
+            renewals.push(t);
+            let x = c.xid;
+            // The same address again: nothing in use changes (A1.11a).
+            assert!(matches!(c.on_reply(&short_ack(dhcp::ACK, x), t + 50), Action::Use(cfg) if cfg.ip == [192, 168, 73, 10]));
+        }
+        t += 10;
+    }
+    assert_eq!(renewals, [12_200, 20_250, 28_300], "T1 after the ACK, then 8 s after each renewal's ACK");
+}
+
+#[test]
+fn a_16_s_lease_without_answers_ends_at_16_s_not_later() {
+    // No floor: with no answer to the renewals the address is given up at the lease end.
+    let mut c = Client::new(MAC, 100, ll(), None, 0);
+    c.poll(4_000);
+    let x = c.xid;
+    c.on_reply(&short_ack(dhcp::OFFER, x), 4_100);
+    c.on_reply(&short_ack(dhcp::ACK, x), 4_200);
+    let mut ended = None;
+    let mut t = 4_200;
+    while t < 40_000 && ended.is_none() {
+        if c.poll(t) == Action::Use(ll()) {
+            ended = Some(t);
+        }
+        t += 10;
+    }
+    assert_eq!(ended, Some(20_200), "4.2 s + 16 s");
 }

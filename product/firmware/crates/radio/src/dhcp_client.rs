@@ -6,10 +6,11 @@
 //! each exchange (A1.11) without blocking the P2 sockets.
 //!
 //! Timers (RFC 2131 sections 4.1, 4.4.5): retransmission of DISCOVER with an exponential back-off
-//! 4, 8, 16, 32, 64 s (then every 64 s); T1 = lease / 2 and T2 = lease × 7/8 when the server
-//! gives no option 58/59; a reply is awaited for [`WAIT_MS`].
+//! 4, 8, 16, 32, 64 s (then every 64 s); the lease as the server gives it, never lengthened, with
+//! T1 and T2 from options 58/59, or lease / 2 and lease × 7/8 ([`dhcp::Timers`]); a reply is
+//! awaited for [`WAIT_MS`].
 
-use g7250_proto::dhcp::{self, Reply};
+use g7250_proto::dhcp::{self, Reply, Timers};
 use g7250_proto::netcfg::{Ip, Mode, NetConfig};
 
 /// Longest borrow of the management socket by one exchange (0041: at most 2 s, since a host
@@ -88,8 +89,8 @@ pub struct Client {
     pub xid: u32,
     mac: [u8; 6],
     link_local: NetConfig,
-    /// The lease in use: config, server, time it was obtained, and its length.
-    lease: Option<(NetConfig, Ip, u64, u32)>,
+    /// The lease in use: config, server, time it was obtained, and its timers.
+    lease: Option<(NetConfig, Ip, u64, Timers)>,
     /// After a renewal without answer: no new try before this time.
     retry_at: Option<u64>,
     /// A change into DHCP mode from a static address: with no lease by this time, the client
@@ -98,9 +99,9 @@ pub struct Client {
 }
 
 impl Client {
-    /// After the power-on exchange: `lease` if it gave one (config, server, lease seconds), else
+    /// After the power-on exchange: `lease` if it gave one (config, server, its timers), else
     /// the radio is on `link_local` and keeps trying.
-    pub fn new(mac: [u8; 6], xid: u32, link_local: NetConfig, lease: Option<(NetConfig, Ip, u32)>, now: u64) -> Self {
+    pub fn new(mac: [u8; 6], xid: u32, link_local: NetConfig, lease: Option<(NetConfig, Ip, Timers)>, now: u64) -> Self {
         let (state, lease) = match lease {
             Some((c, s, l)) => (State::Bound, Some((c, s, now, l))),
             // The power-on exchange was borrow 0: gap 0 now, and gap 1 after the next DISCOVER.
@@ -170,10 +171,7 @@ impl Client {
     }
 
     fn t1_t2_end(&self) -> Option<(u64, u64, u64)> {
-        self.lease.map(|(_, _, t0, l)| {
-            let l = l as u64 * 1000;
-            (t0 + l / 2, t0 + l * 7 / 8, t0 + l)
-        })
+        self.lease.map(|(_, _, t0, l)| (t0.saturating_add(l.t1), t0.saturating_add(l.t2), t0.saturating_add(l.end)))
     }
 
     fn backoff(attempt: u8) -> u64 {
@@ -289,8 +287,7 @@ impl Client {
                 }
                 let server = if r.server == [0; 4] { self.lease.map_or([0; 4], |l| l.1) } else { r.server };
                 let cfg = NetConfig { mode: Mode::Dhcp, ip: r.yiaddr, mask, gateway: gw };
-                let lease_s = r.lease_s.unwrap_or(3600).max(60);
-                self.lease = Some((cfg, server, now, lease_s));
+                self.lease = Some((cfg, server, now, r.timers()));
                 self.keep_until = None;
                 self.state = State::Bound;
                 self.retry_at = None;

@@ -353,7 +353,7 @@ async fn wait_link(chip: &mut Chip) -> g7250_ch394::Link {
 }
 
 /// DHCP at power-on (A1.11): DISCOVER, OFFER, REQUEST, ACK on socket 7 port 68.
-async fn dhcp(chip: &mut Chip, mac: [u8; 6], xid: u32) -> Option<(NetConfig, Option<u32>, Ip)> {
+async fn dhcp(chip: &mut Chip, mac: [u8; 6], xid: u32) -> Option<(NetConfig, g7250_proto::dhcp::Timers, Ip)> {
     chip.set_ip([0; 4], [0; 4], [0; 4]).ok()?;
     chip.udp_open(SOCK_MGMT, dhcp::CLIENT_PORT).ok()?;
     let mut msg = [0u8; dhcp::MSG_LEN];
@@ -376,7 +376,7 @@ async fn dhcp(chip: &mut Chip, mac: [u8; 6], xid: u32) -> Option<(NetConfig, Opt
                     let gw = ack.router.or(offer.router).unwrap_or([0; 4]);
                     if netcfg::valid_host(ack.yiaddr, mask) {
                         let server = if ack.server == [0; 4] { offer.server } else { ack.server };
-                        break 'outer Some((NetConfig { mode: Mode::Dhcp, ip: ack.yiaddr, mask, gateway: gw }, ack.lease_s, server));
+                        break 'outer Some((NetConfig { mode: Mode::Dhcp, ip: ack.yiaddr, mask, gateway: gw }, ack.timers(), server));
                     }
                 }
                 None => continue,
@@ -513,9 +513,9 @@ async fn configure(chip: &mut Chip, mac: [u8; 6], want: NetConfig, claim: &mut i
         // Not probed yet: it is probed when the client falls back to it (A1.11; 0049).
         let ll = claim.candidate();
         let _ = chip.set_ip(c.ip, c.mask, c.gateway);
-        let l = lease.unwrap_or(3600).max(60);
-        println!("net: DHCP lease {} s from {}; renewal at {} s", l, ip_str(server).as_str(), l / 2);
-        return (c, Source::Dhcp, Some(DhcpClient::new(mac, xid.wrapping_add(16), ll, Some((c, server, l)), now)));
+        // The lease as the server gives it, never lengthened (RFC 2131 section 4.4.5; T-A1-98).
+        println!("net: DHCP lease {} ms from {}; renewal at {} ms", lease.end, ip_str(server).as_str(), lease.t1);
+        return (c, Source::Dhcp, Some(DhcpClient::new(mac, xid.wrapping_add(16), ll, Some((c, server, lease)), now)));
     }
     // DHCP attempts first, then the probe and announcements, before any socket opens (0048, 0049).
     let _ = chip.udp_close(SOCK_MGMT);
