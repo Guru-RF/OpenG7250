@@ -226,8 +226,8 @@ def t_b8_14(ctx: Ctx):
 # ---- batch 2: 0108 ------------------------------------------------------------------------------------------------
 
 
-@test("T-B5-23")
-def t_b5_23(ctx: Ctx):
+@test("T-B5-24")  # 0108's row (spec b546580; was T-B5-23)
+def t_b5_24(ctx: Ctx):
     """Host A runs with DDC0 at 14.2 MHz and stops with a packet that carries DDC0 7.1 MHz: no RF-path relay moves
     after the stop (the stop's fields are not applied; the RF path follows DDC0 while unkeyed, A3.1b). A restart
     packet with DDC0 at 14.2 MHz then moves no relay either, and DDC0 streams (B5.4; 0108)."""
