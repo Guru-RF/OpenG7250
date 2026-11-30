@@ -116,6 +116,13 @@ pub const SAFE_STATE: &[PinRule] = &[
     r(H, 3, LeaveUntouched, "key contact, not used in v1.0 (0030)"),
     r(H, 4, LeaveUntouched, "key contact, not used in v1.0 (0030)"),
     r(H, 5, LeaveUntouched, "power key, ignored in v1.0 (0029 item 2)"),
+    // ADC1 metering inputs (HIS 85, VERIFIED pins): analog inputs from reset; the safe state
+    // never makes them outputs or gives them a pull, so no level is forced onto a detector or
+    // sensor. The ADC1 driver reads them in their reset (analog) mode.
+    r(F, 11, LeaveUntouched, "ADC1 forward-power detector input: analog, never driven (HIS 85)"),
+    r(A, 6, LeaveUntouched, "ADC1 reflected-power detector input: analog, never driven (HIS 85)"),
+    r(C, 4, LeaveUntouched, "ADC1 PA supply current (Idd) input: analog, never driven (HIS 85)"),
+    r(B, 1, LeaveUntouched, "ADC1 PA temperature (NTC) input: analog, never driven (HIS 85)"),
     // FPGA bus ([HIS] HIS 80): never driven until the bus parameters are cleared (fpga_gate).
     r(E, 0, LeaveUntouched, "FPGA bus D0: undriven until the FPGA bus gate opens (HIS 80)"),
     r(E, 1, LeaveUntouched, "FPGA bus D1: undriven until the FPGA bus gate opens (HIS 80)"),
@@ -258,6 +265,27 @@ mod tests {
     fn never_driven() {
         for (p, n) in [(A, 4), (A, 12), (H, 6), (H, 3), (H, 4), (H, 5)] {
             assert_eq!(act(p, n), LeaveUntouched, "P{p:?}{n}");
+        }
+    }
+
+    #[test]
+    fn adc1_metering_inputs_never_driven() {
+        // HIS 85 "ADC1 metering inputs": forward, reflected, PA current, PA temperature.
+        const ADC1: [(Port, u8); 4] = [(F, 11), (A, 6), (C, 4), (B, 1)];
+        for (p, n) in ADC1 {
+            assert_eq!(act(p, n), LeaveUntouched, "P{p:?}{n}");
+            // No step of the reset plan touches the pin: not its mode, pull, type or level.
+            for st in &RESET_PLAN[..RESET_PORTS] {
+                if st.port == p {
+                    assert_eq!(st.moder_clear & (3 << (2 * n)), 0, "P{p:?}{n} mode");
+                    assert_eq!(st.moder_set & (3 << (2 * n)), 0, "P{p:?}{n} mode");
+                    assert_eq!((st.pupdr_clear | st.pupdr_set) & (3 << (2 * n)), 0, "P{p:?}{n} pull");
+                    assert_eq!(st.otyper_clear & (1 << n), 0, "P{p:?}{n} type");
+                    assert_eq!(st.bsrr & ((1 << n) | (1 << (n + 16))), 0, "P{p:?}{n} level");
+                }
+            }
+            // Nor is it a TX path pin, which the TX path check drives to its safe level.
+            assert!(!TX_PATH_PINS.iter().any(|t| t.0 == p && t.1 == n), "P{p:?}{n} in TX_PATH_PINS");
         }
     }
 
