@@ -670,6 +670,8 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
         "testbench": {"commit": tbcommit},
         "environment": dict({"boot": pr.BOOT_MODES[boot][1],
                              "axi_sram_at_power_on": ("pseudo-random, seed 0x%X" % pr.RAM_FILL_SEED)
+                             if os.environ.get("G7250_RAM_FILL", "1") != "0" else "zero",
+                             "dtcm_at_power_on": ("pseudo-random, seed 0x%X" % pr.DTCM_FILL_SEED)
                              if os.environ.get("G7250_RAM_FILL", "1") != "0" else "zero"},
                             **({"pwr_cr3_at_power_on": "0x%08X locked" % pwr_cr3} if pwr_cr3 is not None else {}),
                             **({"flash_erase_us": flash_erase_us} if flash_erase_us else {}),

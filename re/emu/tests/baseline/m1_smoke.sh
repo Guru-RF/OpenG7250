@@ -78,6 +78,8 @@ echo "[2u] sensor.raw: an ADC1 conversion result per signal, as given, cleared b
 python3 tests/baseline/sensor_raw_check.py >/dev/null 2>&1 && ok sensor_raw || bad sensor_raw
 echo "[2v] fpga.frame and fpga.rx: the last 0x01 frame and the RX tone of the FPGA model (fake agent; the model in Renode, no product image)"
 python3 tests/baseline/fpga_fixture_check.py >/dev/null 2>&1 && ok fpga_fixture || bad fpga_fixture
+echo "[2w] DTCM at power-on: a pseudo-random pattern with its own seed, loaded at 0x20000000 as the AXI SRAM's (no product image)"
+python3 tests/baseline/dtcm_fill_check.py >/dev/null 2>&1 && ok dtcm_fill || bad dtcm_fill
 
 if [ ! -x "$RN" ] && [ ! -f "$RN" ]; then
   echo "[3-4] SKIP (pinned Renode not found at tools/renode-1.17.0)"

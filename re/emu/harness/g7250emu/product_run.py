@@ -276,6 +276,19 @@ def random_ram(out):
     return p
 
 
+DTCM_FILL_SEED = 0x7251
+
+
+def random_dtcm(out):
+    """A 128 KiB pseudo-random pattern with its own fixed seed: the DTCM at power-on (2026-11-30, before the first
+    counted run of fw/v2's head, which zeroes its DDC0 ring there at start; zeros at power-on would hide a missing
+    or short zeroing)."""
+    p = os.path.join(out, "dtcm-power-on.bin")
+    if not os.path.isfile(p) or os.path.getsize(p) != 0x20000:
+        open(p, "wb").write(random.Random(DTCM_FILL_SEED).randbytes(0x20000))
+    return p
+
+
 def readlog_file(out, boot_no=None):
     """flash-reads-N.jsonl: N is the power-on of the test (one file per emulator start)."""
     if boot_no is not None:
@@ -358,7 +371,8 @@ def build_product_resc(elf, out, console, log, ch_port, agent_port, boot="standi
         'logLevel 2',
         'sysbus.usart1 CreateFileBackend @%s true' % console,
         # after a power cycle or cut the flash keeps what it held (dump of both banks)
-    ] + (['sysbus LoadBinary @%s 0x24000000' % random_ram(out)] if os.environ.get("G7250_RAM_FILL", "1") != "0" else []) + (
+    ] + (['sysbus LoadBinary @%s 0x24000000' % random_ram(out), 'sysbus LoadBinary @%s 0x20000000' % random_dtcm(out)]
+         if os.environ.get("G7250_RAM_FILL", "1") != "0" else []) + (
         [('sysbus LoadBinary @%s 0x08000000' % flash_image)] if flash_image else [
         # a new board: the flash outside the image is in the erased state (0xFF, RM0468), not
         # Renode's zero-filled memory

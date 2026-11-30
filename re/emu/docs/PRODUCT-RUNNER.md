@@ -517,7 +517,9 @@ What each does in the model: docs/FLASH-model.md "Format v1.8".
 - **AXI SRAM** (320 KiB at 0x24000000) holds a pseudo-random pattern with a fixed seed
   (0x7250) at every power-on (a power cycle starts a new emulator), never zeros and never
   the old content; results carry `environment.axi_sram_at_power_on`. `G7250_RAM_FILL=0`
-  switches it off (diagnostics). The other RAMs (TCM, SRAM1/2/4, backup SRAM) are zero at
+  switches it off (diagnostics). **DTCM** (128 KiB at 0x20000000) likewise, with its own seed
+  (0x7251, since 2026-11-30: fw/v2 zeroes its DDC0 ring there at start); results carry
+  `environment.dtcm_at_power_on`. The other RAMs (ITCM, SRAM1/2/4, backup SRAM) are zero at
   power-on. A software or watchdog reset keeps the AXI SRAM (T-EMU-23 checks 0x2401E700
   and 0x2401FFFC). Not modelled: an ECC error on reading RAM not written since power-up.
 - **RCC_RSR** (0x580244D0): power-on 0x00E80000; a watchdog reset IWDG1RSTF | PINRSTF, any
