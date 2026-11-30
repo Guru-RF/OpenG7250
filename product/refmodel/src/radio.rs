@@ -1131,7 +1131,7 @@ impl Radio {
             }
             let l = self.limit_in_force(1) as f64;
             // every 5 ms: within the 10 ms of Table A3-2 for REDUCE, and a window scan of ~19 200 samples stays cheap
-            if now % (5 * MS) == 0 && self.pa.evaluate(now, l, self.mode_class) {
+            if self.pa.due(now, 5 * MS) && self.pa.evaluate(now, l, self.mode_class) {
                 self.faults.status |= lid(limit::FWD_POWER);
             } else if self.pa.reduce >= 1.0 {
                 self.faults.status &= !lid(limit::FWD_POWER);

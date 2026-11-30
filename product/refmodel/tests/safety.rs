@@ -344,7 +344,7 @@ fn ptt_with_duc_samples_is_held_to_the_bound_a3_4c() {
         pkt[o..o + 3].copy_from_slice(&[0x7F, 0xFF, 0xFF]); // I full scale, Q 0
     }
     for n in 0..120u64 {
-        b.t += 1_250;
+        b.t += 1_250 + 7; // tick times that are not multiples of 5 ms, as in the UDP shell
         b.r.tick(b.t);
         pkt[0..4].copy_from_slice(&(n as u32 + 1).to_be_bytes());
         let d = pkt.clone();

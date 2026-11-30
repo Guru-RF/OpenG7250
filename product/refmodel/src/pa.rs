@@ -64,11 +64,13 @@ pub struct Pa {
     samples: VecDeque<(u64, f64, u8)>,
     /// the REDUCE scale on power: 1 none
     pub reduce: f64,
+    /// the time of the next evaluation (every 5 ms of radio time)
+    pub next_eval: u64,
 }
 
 impl Default for Pa {
     fn default() -> Self {
-        Pa { detector: Detector::Mean, samples: VecDeque::new(), reduce: 1.0 }
+        Pa { detector: Detector::Mean, samples: VecDeque::new(), reduce: 1.0, next_eval: 0 }
     }
 }
 
@@ -115,6 +117,15 @@ impl Pa {
         let ms2 = self.samples.iter().map(|s| s.1).sum::<f64>() / n;
         let cf = if ms2 > 0.0 { self.samples.iter().map(|s| s.1).fold(0.0, f64::max) / ms2 } else { 0.0 };
         Some((mean, pep, amp * amp, cf))
+    }
+
+    /// Whether an evaluation is due at `now` (every `every_us`; the tick times need not be multiples of it).
+    pub fn due(&mut self, now: u64, every_us: u64) -> bool {
+        if now < self.next_eval {
+            return false;
+        }
+        self.next_eval = now + every_us;
+        true
     }
 
     /// Table A3-3: set the REDUCE scale for the limit in force `l_mw` (PEP) and the TX mode class; true where it
