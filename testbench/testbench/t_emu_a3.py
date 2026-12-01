@@ -1,0 +1,229 @@
+"""T-A3-E01 to T-A3-E09: the emulator counterparts of radio-only A3 tests (spec analysis/coverage-audit-m1-m5.md,
+section 3, e233fc8 on spec/draft). They judge SEND, the T/R relay, relay order, pa_dac codes and register answers
+through hw.observe, hw.trace, key.log and the register answers, never RF.
+
+The image does not key on the emulator yet (fw, 1 Dec: no run-time calibration set, no key sequence, relay or
+pa_dac drive; that is M4). So each test judges now the halves where nothing keys: an edge, an arm or a setting that
+is refused, and the TX settings a new session gets. Each half that asserts SEND or moves a relay or pa_dac is a
+named part, M4 below, and a test made only of such halves is a skip with that reason. The bench writes those halves
+when the image keys; then they light up. fw's host tests cover the rules of E01, E04 to E07 and E09 meanwhile.
+
+"No SEND" is judged three ways (testlist-format, hw.observe and key.log): TX_STATE bit 0 clear; the T/R lines at
+their RX levels (PF4 1, PF6, PC7, PH11 0) and the PA DAC bias channels 2, 7 and 8 zero or never written (hw.observe);
+and where key.log is offered, no key-on (chain A bit 7, the emulator's key signal).
+
+GPL-3.0-or-later, (c) 2026 ON8ST.
+"""
+from __future__ import annotations
+
+from .core import Ctx, Skip, radio_wait, test
+from .p2 import (ARM_MAGIC, KEYED_TIMEOUT, PORT_DDC, PORT_DISC, PORT_DUC, PORT_HP, PORT_REG, TX_ARM, TX_ARM_STATE,
+                 TX_MODE_CLASS, TX_STATE, Host, ddc_specific, duc_specific, general, high_priority, need_record,
+                 need_token, parse_regs, value)
+from .t_atu import F_TX, read
+
+M4 = "needs the TX path (M4): the image does not key on the emulator yet (no run-time calibration set, key sequence, " \
+     "relay or pa_dac drive)"
+RX_TR = {"PF4": 1, "PF6": 0, "PC7": 0, "PH11": 0}  # the T/R lines at their RX levels (testlist-format, key.log)
+BIAS = (2, 7, 8)  # the PA DAC bias channels (testlist-format, key.log bias_nonzero)
+EDGE_S = 0.1  # radio s after an edge before "no SEND" is judged
+
+
+def tx_path(ctx, h: Host) -> bool:
+    """Record tx bit 4: TX unlocked (a calibration set in force)."""
+    return bool(need_record(ctx, h)[0x20] >> 4 & 1)
+
+
+def up(h: Host, pa: bool = True, mode_class: int | None = None, **hp) -> list:
+    """A session from h: General (PA enable as given), DDC- and DUC-specific, High Priority with run on DUC0 = F_TX;
+    TX_MODE_CLASS written where given. The session-start pushes."""
+    h.send(PORT_DISC, general(pa=pa))
+    h.send(PORT_DDC, ddc_specific())
+    h.send(PORT_DUC, duc_specific())
+    kw = dict(duc0_hz=F_TX, **hp)
+    h.send(PORT_HP, high_priority(run=True, **kw))
+    h.running, h.hp_kw = True, kw
+    pairs = sum((parse_regs(d) for _, d, _ in h.recv(0.3, PORT_REG)), [])
+    if mode_class is not None:
+        h.write([(TX_MODE_CLASS, mode_class)])
+    return pairs
+
+
+def arm(ctx, h: Host, pairs) -> tuple | None:
+    """An arm with the session's token: TX_ARM_STATE's (state [3:0], reject reason [15:8])."""
+    tok = need_token(ctx, h, pairs)
+    st = value(h.write([(TX_ARM, tok ^ ARM_MAGIC)]), TX_ARM_STATE)
+    return None if st is None else (st & 0xF, st >> 8 & 0xFF)
+
+
+def key_log_on(ctx) -> bool:
+    if "key.log" not in ctx.endpoint.get("fixtures", []):
+        return False
+    ctx.fixture("key.log", action="start")
+    return True
+
+
+def tr_levels(o: dict) -> dict:
+    pins = o.get("pins") or {}
+    tr = o.get("tr_lines") or {}
+    return {p: (pins[p].get("level") if p in pins else tr.get(p)) for p in RX_TR}
+
+
+def no_send(ctx, h: Host, label: str, log: bool):
+    """Not keyed, T/R at RX, no bias (hw.observe), and no key-on in key.log since its start (where offered)."""
+    from .t_cw import read_all
+    ts = read(h, TX_STATE)
+    ctx.eq(f"{label}: not keyed (TX_STATE bit 0)", None if ts is None else ts & 1, 0)
+    if "hw.observe" in ctx.endpoint.get("fixtures", []):
+        o = ctx.fixture("hw.observe") or {}
+        ctx.eq(f"{label}: the T/R lines at their RX levels (hw.observe)", tr_levels(o), RX_TR)
+        ch = (o.get("pa_dac") or {}).get("ch") or []
+        bias = [ch[i] if i < len(ch) else None for i in BIAS]
+        ctx.check(f"{label}: PA DAC bias channels 2, 7, 8 zero or never written (hw.observe)",
+                  all(not v for v in bias), f"{bias}")
+    if log:
+        ons = [e for e in read_all(ctx)["key"] if e.get("on")]
+        ctx.eq(f"{label}: key.log: no key-on (chain A bit 7)", len(ons), 0)
+
+
+def ptt_edge(ctx, h: Host):
+    """A PTT 0 -> 1 edge on DUC0 = F_TX, held for EDGE_S of radio time."""
+    h.keepalive(**dict(h.hp_kw, ptt=False))
+    radio_wait(ctx, 0.02)
+    h.keepalive(**dict(h.hp_kw, ptt=True))
+    radio_wait(ctx, EDGE_S)
+
+
+def release(h: Host):
+    h.keepalive(**dict(h.hp_kw, ptt=False))
+
+
+@test("T-A3-E01", whole=True)  # the keyed half is an M4 part: no pass until it lights up
+def t_a3_e01(ctx: Ctx):
+    """A3.1a key rule: SEND and the T/R relay move only on an allowed request under a valid arm. Now: a PTT edge
+    without an arm, and (TX locked) one after a refused arm, give no SEND. Under a valid arm, an edge before the
+    confirmation, one with DUC0 outside the ranges in force, and the allowed request that keys: M4."""
+    ctx.need("hw.observe")
+    with Host(ctx.net) as h:
+        pairs = up(h, mode_class=1)
+        log = key_log_on(ctx)
+        ptt_edge(ctx, h)
+        no_send(ctx, h, "a PTT edge without an arm", log)
+        release(h)
+        if not tx_path(ctx, h):
+            st = arm(ctx, h, pairs)
+            ctx.check("TX locked: the arm is not accepted (TX_ARM_STATE [3:0] not 1)", st is not None and st[0] != 1,
+                      f"{st}")
+            log = key_log_on(ctx)
+            ptt_edge(ctx, h)
+            no_send(ctx, h, "TX locked: a PTT edge after the refused arm", log)
+            release(h)
+        h.stop()
+    ctx.part("under a valid arm: no SEND before the confirmation or with DUC0 outside the ranges in force, and SEND "
+             "and the T/R relay on the allowed request: " + M4)
+
+
+@test("T-A3-E02")
+def t_a3_e02(ctx: Ctx):
+    """A3.1b: unkeyed, the band relays follow the DDC0 frequency; at a PTT edge on another tx_band entry the relays
+    switch and settle before SEND (hw.trace and hw.observe times). Every half moves a relay or asserts SEND."""
+    raise Skip("the band relays following DDC0, and their switch and settle before SEND: " + M4)
+
+
+@test("T-A3-E03", whole=True)  # the keyed half is an M4 part: no pass until it lights up
+def t_a3_e03(ctx: Ctx):
+    """A3.4: at each key the drive DAC code (hw.trace pa_dac) is no higher than the one P-PWR-1 maps the limit in
+    force to; a lower LIMIT_FWD_POWER gives a lower code at the next key (0085, proposed). Now: unkeyed, the PA DAC
+    bias channels hold no drive (hw.observe). The codes at a key: M4."""
+    ctx.need("hw.observe")
+    with Host(ctx.net) as h:
+        up(h, mode_class=1)
+        no_send(ctx, h, "unkeyed, in a session with PA enable", False)
+        h.stop()
+    ctx.part("the drive DAC code at each key within the limit in force, and lower after a lower LIMIT_FWD_POWER: " + M4)
+
+
+@test("T-A3-E04")
+def t_a3_e04(ctx: Ctx):
+    """A3.4a fold-back caps: a reverse-power or PA-temperature word above S1 or T2 (sensor.set {name, raw} or
+    sensor.raw, raw from the calibration set the bench writes) lowers pa_dac to the code for P_swr or P_temp while
+    keyed, and the cap lifts with the hysteresis. Every half is a pa_dac move under a key."""
+    raise Skip("the fold-back cap on pa_dac while keyed (sensor.set or sensor.raw): " + M4)
+
+
+@test("T-A3-E05")
+def t_a3_e05(ctx: Ctx):
+    """A3.4c: a forward-power word above L while keyed gives REDUCE, then UNKEY (SEND released) within the reaction
+    times of Table A3-2, from hw.observe times. Every half needs a key."""
+    raise Skip("REDUCE and UNKEY after a forward-power word above L while keyed (sensor.set or sensor.raw): " + M4)
+
+
+@test("T-A3-E06", whole=True)  # the keyed half is an M4 part: no pass until it lights up
+def t_a3_e06(ctx: Ctx):
+    """A3.6a: after a session end and after a takeover, the values of Table A3-4 are in force for the next session:
+    PA enable cleared (TX_STATE bit 4, PA disabled), TX_MODE_CLASS 0, KEYED_TIMEOUT 500 ms; the new owner's PTT edge
+    gives no SEND until it sets PA enable again. That it keys once set again: M4."""
+    ctx.need("hw.observe")
+    for how in ("a session end (watchdog)", "a takeover"):
+        with Host(ctx.net) as a:
+            up(a, mode_class=1)
+            a.write([(KEYED_TIMEOUT, 100)])
+            got = (read(a, TX_MODE_CLASS), read(a, KEYED_TIMEOUT))
+            if not ctx.eq(f"{how}: the first owner's TX_MODE_CLASS 1 and KEYED_TIMEOUT 100 in force", got, (1, 100)):
+                a.stop()
+                continue
+            if how.startswith("a session end"):
+                a.running = False
+                radio_wait(ctx, 1.5)  # no C&C: the watchdog ends the session
+            with Host(ctx.net) as b:  # another source port: another host (a takeover while A's session runs)
+                b.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX))  # a run bit alone: no General packet
+                b.running, b.hp_kw = True, dict(duc0_hz=F_TX)
+                b.recv(0.15)
+                ts = read(b, TX_STATE)
+                ctx.eq(f"after {how}: PA enable cleared (TX_STATE bit 4, PA disabled = 1)",
+                       None if ts is None else ts >> 4 & 1, 1)
+                ctx.eq(f"after {how}: TX_MODE_CLASS 0", read(b, TX_MODE_CLASS), 0)
+                ctx.eq(f"after {how}: KEYED_TIMEOUT 500 ms", read(b, KEYED_TIMEOUT), 500)
+                log = key_log_on(ctx)
+                ptt_edge(ctx, b)
+                no_send(ctx, b, f"after {how}: the new owner's PTT edge before PA enable is set again", log)
+                release(b)
+                b.stop()
+            a.running = False
+    ctx.part("the new owner's PTT edge keys once it sets PA enable again: " + M4)
+
+
+@test("T-A3-E07")
+def t_a3_e07(ctx: Ctx):
+    """A3.9: keyed, a DUC0 retune to another tx_band entry releases SEND before any relay moves, with TX_STATE
+    reason 6; an Alex word or attenuator change while keyed writes no relay. Every half needs a key."""
+    raise Skip("SEND released before the relays on a keyed retune (reason 6), no relay write from an Alex word or "
+               "attenuator change while keyed: " + M4)
+
+
+@test("T-A3-E08")
+def t_a3_e08(ctx: Ctx):
+    """A3.9a: over a band change SEND released, t_rf_off (P-RF-3, simulated), the relays, t_settle (P-RF-2,
+    simulated), then SEND; no relay write while SEND is asserted, over 1000 random retunes. Every half needs a key."""
+    raise Skip("the relay switching sequence over a band change, 1000 random retunes: " + M4)
+
+
+@test("T-A3-E09", whole=True)  # the keyed half is an M4 part: no pass until it lights up
+def t_a3_e09(ctx: Ctx):
+    """A3.9c: a TX_MODE_CLASS write with another value while keyed releases SEND, with TX_STATE reason 10, before the
+    class reads back changed; a write of the value in force changes nothing. Now, unkeyed: a write of the value in
+    force reads back unchanged and leaves the unkey reason as it was; a write of another value reads back changed.
+    The keyed half: M4."""
+    with Host(ctx.net) as h:
+        up(h, mode_class=1)
+        ts0 = read(h, TX_STATE)
+        h.write([(TX_MODE_CLASS, 1)])
+        ts1 = read(h, TX_STATE)
+        ctx.eq("unkeyed: TX_MODE_CLASS 1 written again reads 1", read(h, TX_MODE_CLASS), 1)
+        ctx.eq("unkeyed: the write of the value in force leaves TX_STATE as it was (bit 0, unkey reason [23:16])",
+               None if ts1 is None else (ts1 & 1, ts1 >> 16 & 0xFF), None if ts0 is None else (ts0 & 1, ts0 >> 16 & 0xFF))
+        h.write([(TX_MODE_CLASS, 2)])
+        ctx.eq("unkeyed: TX_MODE_CLASS 2 written reads 2", read(h, TX_MODE_CLASS), 2)
+        h.stop()
+    ctx.part("keyed: another TX_MODE_CLASS releases SEND with TX_STATE reason 10 before the class reads back "
+             "changed: " + M4)

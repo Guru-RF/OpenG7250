@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 from . import core
-from . import t_a2, t_a3, t_a3_emu, t_b10_more, t_atu, t_auth, t_cw, t_details, t_dhcpmode, t_flash, t_installer, t_linklocal, t_log, t_m3_atu, t_m3_b11, t_m3_caps, t_m3_drops, t_m3_faults, t_m3_keying, t_m3_power, t_m3_rfpath, t_mgmt, t_setip, t_stale, t_store, t_stored, t_unarmed, t_update, t_p2, t_radio_bodies, t_b5_more, t_tx_locked  # noqa: F401  (register tests)
+from . import t_a2, t_a3, t_a3_emu, t_b10_more, t_atu, t_auth, t_cw, t_details, t_dhcpmode, t_flash, t_installer, t_linklocal, t_log, t_m3_atu, t_m3_b11, t_m3_caps, t_m3_drops, t_m3_faults, t_m3_keying, t_m3_power, t_m3_rfpath, t_mgmt, t_setip, t_stale, t_store, t_stored, t_unarmed, t_update, t_p2, t_radio_bodies, t_b5_more, t_tx_locked, t_emu_a3  # noqa: F401  (register tests)
 
 FORMAT_MINOR = 12  # docs/testlist-format.md; informative only: nothing is decided by it
 HERE = Path(__file__).resolve().parent

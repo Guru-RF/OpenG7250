@@ -183,6 +183,23 @@ These are not model gaps: the part is judged in another test, or the case cannot
 | T-B5-12 | the STREAM_STATUS reason on a slow link: pending proposed decision 0110 (8 under it, judged on tb/proposed with --proposed 0110; 9 by today's order) |
 | T-A1-03 (U, L) | skip: the first-secret window is not open in a run where an earlier test set the secret |
 
+## 15. The emulator counterparts' keyed halves (T-A3-E, T-B10-E; M4)
+
+The emulator counterparts of radio-only tests (spec analysis/coverage-audit-m1-m5.md, section 3) judge now only
+the halves where nothing keys: a refused edge, arm or setting, and the TX settings a new session gets. Each half
+that asserts SEND or moves a relay or pa_dac is the part "needs the TX path (M4)" on every target, the model too,
+until the image keys on the emulator and the bench writes it; a test made only of such halves is a skip.
+
+| Test | Part |
+|---|---|
+| T-A3-E01 | under a valid arm: no SEND before the confirmation or outside the ranges, SEND on the allowed request |
+| T-A3-E02 (U, L) | skip: the band relays following DDC0, their switch and settle before SEND |
+| T-A3-E03 | the drive DAC code at each key within the limit in force |
+| T-A3-E04, -E05 (U, L) | skip: the fold-back cap, and REDUCE then UNKEY, from a sensor word while keyed |
+| T-A3-E06 | the new owner's PTT edge keys once PA enable is set again |
+| T-A3-E07, -E08 (U, L) | skip: SEND before the relays on a keyed retune; the relay sequence over 1000 retunes |
+| T-A3-E09 | keyed: another TX_MODE_CLASS releases SEND with reason 10 |
+
 ## Follow-ups
 
 - **closed** T-A3-53: the part is a check since the follow-up commits (the model forms CWX elements with break-in clear,
