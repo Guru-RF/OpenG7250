@@ -79,12 +79,40 @@ fn update(s: &mut Sim, run: &Running, img: &[u8], version: u32) -> Result<(), Re
     g.activate(&mut st, run, 3)
 }
 
-/// Slot A holds V1 (first install), nothing else. `fill`: the store's live sector nearly full, so
-/// that the next record write compacts.
+/// The calibration set and the secret of the radio (A1.12, A1.10), in the same store as the boot
+/// record: an update and its starts must leave them as they were, at every cut (U-5).
+const CAL: [u8; 300] = {
+    let mut c = [0u8; 300];
+    let mut i = 0;
+    while i < 300 {
+        c[i] = (i as u8).wrapping_mul(7) ^ 0xC5;
+        i += 1;
+    }
+    c
+};
+const SECRET: [u8; 32] = [0x5E; 32];
+
+/// The records other than the boot record are intact (read as the boot stage reads the store).
+fn records_intact(s: &mut Sim, what: &str) {
+    let mut st = Store::open(&mut *s, Writer::BootStage).unwrap_or_else(|e| panic!("{what}: the store opens: {e:?}"));
+    let mut b = [0u8; 512];
+    assert_eq!(st.get(Kind::Calibration, &mut b).unwrap(), Some((1, CAL.len())), "{what}: the calibration set");
+    assert_eq!(&b[..CAL.len()], &CAL[..], "{what}: the calibration set's bytes");
+    assert_eq!(st.get(Kind::Secret, &mut b).unwrap(), Some((1, SECRET.len())), "{what}: the secret");
+    assert_eq!(&b[..32], &SECRET[..], "{what}: the secret's bytes");
+}
+
+/// Slot A holds V1 (first install), and the store a calibration set and a secret. `fill`: the
+/// store's live sector nearly full, so that the next record write compacts.
 fn installed(fill: bool) -> (Sim, Vec<u8>) {
     let mut s = Sim::new();
     let a = image(Slot::A, V1, 3000, 1);
     s.install(Slot::A.range().start, &a);
+    {
+        let mut st = Store::open(&mut s, Writer::Application { running: Slot::A }).unwrap();
+        st.put(Kind::Calibration, 1, &CAL).unwrap();
+        st.put(Kind::Secret, 1, &SECRET).unwrap();
+    }
     if fill {
         let mut st = Store::open(&mut s, Writer::BootStage).unwrap();
         while st.free() >= 64 {
@@ -127,6 +155,7 @@ fn power_loss_at_every_step_of_an_update_leaves_the_old_image_running() {
             // model (any write there fails the test).
             assert_eq!(s.bytes(Slot::A.range().start, a.len() as u32), &a[..]);
             let c = boot(&mut s);
+            records_intact(&mut s, &format!("update, fill {fill} ecc {ecc} cut {cut}/{total}"));
             if done {
                 assert_eq!(cut, total);
                 assert_eq!(c, Choice::Trial(Slot::B), "fill {fill}");
@@ -195,6 +224,7 @@ fn power_loss_at_every_step_of_a_trial_start_and_confirmation() {
                 Choice::Boot(Slot::B) // confirmed
             };
             assert_eq!(next, want, "fill {fill} cut {cut} of {n_boot}+{n_conf}");
+            records_intact(&mut s, &format!("trial start and confirmation, fill {fill} ecc {ecc} cut {cut}"));
             if want == Choice::Boot(Slot::A) {
                 assert_eq!(boot::state(record(&mut s), Slot::A), UpdateState::RolledBack);
             }
@@ -223,6 +253,7 @@ fn trial_without_confirmation_rolls_back_with_power_loss_at_every_step_of_the_ro
             s.power_on();
             // Whatever the cut: slot A starts, and the record says rolled back.
             assert_eq!(boot(&mut s), Choice::Boot(Slot::A), "fill {fill} cut {cut}/{n}");
+            records_intact(&mut s, &format!("rollback, fill {fill} ecc {ecc} cut {cut}/{n}"));
             let r = record(&mut s).unwrap();
             assert!(r.rolled_back && r.trial.is_none() && r.active == Slot::A);
             assert_eq!(s.bytes(Slot::A.range().start, a.len() as u32), &a[..]);
@@ -251,6 +282,7 @@ fn power_loss_at_every_step_of_a_rollback_command() {
         let lost = s.lost;
         s.power_on();
         assert_eq!(boot(&mut s), if lost { Choice::Boot(Slot::B) } else { Choice::Trial(Slot::A) }, "ecc {ecc} cut {cut}/{n}");
+        records_intact(&mut s, &format!("rollback command, ecc {ecc} cut {cut}/{n}"));
     }
   }
 }
@@ -923,6 +955,7 @@ fn power_loss_at_every_step_of_a_marked_transfer() {
             let (mut c, r) = go(c);
             c.power_on();
             assert_eq!(boot(&mut c), Choice::Boot(Slot::A), "ecc {ecc} cut {cut}");
+            records_intact(&mut c, &format!("marked transfer, ecc {ecc} cut {cut}/{n}"));
             let t = tag9(&mut c, Slot::B);
             let is = |img: &[u8]| c.bytes(Slot::B.range().start, img.len() as u32) == img;
             if r.is_ok() {
