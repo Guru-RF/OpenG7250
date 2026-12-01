@@ -2901,6 +2901,10 @@ impl Radio {
         // LINK_DOWN (Table A3-1 event 8); the RX-side settings are kept for the last owner (B5.4)
         if self.link_mbit < 100 {
             self.logf("link below 100 Mbit/s: session ended");
+            // LINK_STATUS is pushed on change (Table B8-2): the new speed and refusal reason 1, to the owner, before the
+            // session ends and takes its register destination with it
+            let ls = self.link_status();
+            self.push(&[(reg::LINK_STATUS, ls)], &mut out);
             self.end_session(drop::LINK_DOWN, true, &mut out);
             return out;
         }
