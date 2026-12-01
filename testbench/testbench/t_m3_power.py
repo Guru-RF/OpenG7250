@@ -68,8 +68,32 @@ def stream(o: Owner, env, seconds: float = 0.4):
     o.h.hp_kw = dict(o.hp)
 
 
+WATTMETER_W = 120.0  # the highest plausible wattmeter reading here, W (Table A3-0's 100 W and a margin)
+
+
+def wattmeter(ctx, label: str) -> dict:
+    """On the radio target (Ctx.operator): the external wattmeter's forward readings of the transmission just
+    ended (measurement-protocols.md 0.2, 0.3), average and PEP, as pa.observe's mean_mw and pep_mw. The firmware's
+    own estimates (carrier_mw, estimate_mw) are not visible to an instrument: absent, and judged as parts."""
+    out = {}
+    for k, what in (("mean_mw", "average"), ("pep_mw", "PEP")):
+        w = ctx.reading(f"{label}: forward {what} W", f"wattmeter: the forward {what} power of '{label}'", "W", 0.0,
+                        WATTMETER_W)
+        if w is not None:
+            out[k] = w * 1000.0
+    return out
+
+
 def measure(ctx, label: str, cls: int, env, detector: str, limit_mw: int | None = None) -> dict:
-    ctx.fixture("pa.detector", kind=detector)
+    """One transmission: the model's pa.observe after it, or on the radio target the wattmeter's readings. On the
+    radio the detector is the unit's own (P-SEN-1 kind): a case whose kind the operator does not confirm does not
+    key, and its checks are parts."""
+    if ctx.operator:
+        if not ctx.confirm(f"detector {detector}", f"the radio's forward detector is '{detector}' (P-SEN-1 detector "
+                                                   f"kind), as the case '{label}' assumes"):
+            return {}
+    else:
+        ctx.fixture("pa.detector", kind=detector)
     with Host(ctx.net) as h:
         o = Owner(ctx, h)
         o.hp = dict(duc0_hz=F_TX, drive=255)
@@ -78,25 +102,43 @@ def measure(ctx, label: str, cls: int, env, detector: str, limit_mw: int | None 
             if limit_mw is not None:
                 o.write([(LIMIT_FWD_POWER, limit_mw)], 0.1)
             stream(o, env)
-            got = ctx.fixture("pa.observe") or {}
+            got = (ctx.fixture("pa.observe") or {}) if not ctx.operator else {}
         finally:
             o.set(ptt=False)
             h.stop()
-    ctx.notes.append(f"{label}: {', '.join(f'{k} {v:.0f}' if k.endswith('mw') else f'{k} {v:.3f}' for k, v in got.items())}")
+    if ctx.operator:
+        got = wattmeter(ctx, label)
+    else:
+        ctx.notes.append(f"{label}: {', '.join(f'{k} {v:.0f}' if k.endswith('mw') else f'{k} {v:.3f}' for k, v in got.items())}")
     return got
 
 
+def unseen(ctx, name: str, got) -> bool:
+    """On the radio target a value no instrument shows (the firmware's estimate) is a part, not a failed check."""
+    if got is None and ctx.operator:
+        ctx.part(f"{name}: not shown by an instrument on the radio (the firmware's own estimate, or no reading)")
+        return True
+    return False
+
+
 def held(ctx, name: str, got: float | None, want: float) -> bool:
+    if unseen(ctx, name, got):
+        return False
     return ctx.check(name, got is not None and abs(got - want) <= want * TOL, f"{got:.0f} mW, want {want:.0f}"
                      if got is not None else "no value")
 
 
 def at_most(ctx, name: str, got: float | None, bound: float) -> bool:
+    if unseen(ctx, name, got):
+        return False
     return ctx.check(name, got is not None and got <= bound * (1 + TOL), f"{got:.0f} mW, bound {bound:.0f}"
                      if got is not None else "no value")
 
 
 def need(ctx):
+    """The model's PA fixtures; on the radio target (Ctx.operator) the wattmeter instead (measure)."""
+    if ctx.operator:  # the detector kind is confirmed per case (measure)
+        return
     ctx.need("pa.detector")
     ctx.need("pa.observe")
 
@@ -111,7 +153,8 @@ def t_a3_32(ctx: Ctx):
         g = measure(ctx, f"AM {label}", AM, env, "pep_env")
         at_most(ctx, f"AM {label}: carrier estimate <= 25 W", g.get("carrier_mw"), AM_MW)
         at_most(ctx, f"AM {label}: PEP <= 100 W", g.get("pep_mw"), L_MW)
-        if label != "unmodulated":
+        if label != "unmodulated" and not unseen(ctx, "the modulated carrier is not reduced below 25 W",
+                                                 g.get("carrier_mw")):
             ctx.check("the modulated carrier is not reduced below 25 W", (g.get("carrier_mw") or 0) >= AM_MW * (1 - TOL),
                       f"{g.get('carrier_mw', 0):.0f} mW")
 

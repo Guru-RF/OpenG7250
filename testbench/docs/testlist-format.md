@@ -537,6 +537,20 @@ nothing and lists, per test, what the endpoint allows at most. The M3 safety tes
 `needs-radio` tests of A3 and B11: `list --target needs-radio --section A3 --section B11` (58 at
 catalogue 6c0dec8).
 
+**Operator inputs on the radio target** (2026-12-01, PLAN 35 item 1, no minor bump). On the radio the
+instruments of spec analysis/measurement-protocols.md 0.3 stand in for the reference model's observation
+fixtures. A test asks for a set-up confirmation (`Ctx.confirm`: a load connected, the detector kind) or a typed
+instrument reading (`Ctx.reading`: a value in a unit, within a plausible range; wattmeter, analyser, oscilloscope
+times, DMM, thermometer). `radio --readings FILE` answers from a JSON file `{"<test id>" | "*": {"<key>": value}}`
+(the test's own entry first): a repeat of a radio day, or the dry run against the model. `radio --operator` asks at
+the terminal (prompt on stderr, answer on stdin; a value outside the range is asked again, an empty answer is no
+reading). With neither, or no answer, the reading is a named part ("…: no operator reading"), and a value only the
+firmware knows (an internal estimate) is a part on the radio, never a failed check. Every answer is in the result's
+`readings` (`key`, `prompt`, `unit`, `value`, `source`: `"operator"` or `"file:<path>"`), and the result's `runner`
+has `operator_inputs` (`readings`, `terminal`). First user: the power tests of A3.4c (T-A3-32, -33, -36, -39, -40,
+-41) take the wattmeter's forward average and PEP after each transmission, with the detector kind each case assumes
+confirmed per case (a case not confirmed does not key).
+
 ## 7. Open points for the emulator side (v1.5)
 
 1. Settled: the address mapping (section 3, v1.2), the `hw.trace` schema and `hw.input`

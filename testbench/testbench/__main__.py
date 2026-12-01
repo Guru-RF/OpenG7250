@@ -160,9 +160,16 @@ def cmd_radio(a) -> int:
         for b in bad:
             print(f"radio: {b}", file=sys.stderr)
         return 2
-    with radio.Guard(endpoint, policy) as g:
-        rc = cmd_run(a, lambda tid, ctx, pending: radio.run_one(g, tid, ctx, pending),
-                     {"target": "dry-run" if a.dry_run else "radio", "tx_guard": policy.describe()})
+    from . import readings
+    if a.readings or a.operator:  # instruments stand in for the model's observation fixtures (readings.py)
+        readings.SOURCES = readings.Sources.load(a.readings, a.operator)
+    try:
+        with radio.Guard(endpoint, policy) as g:
+            rc = cmd_run(a, lambda tid, ctx, pending: radio.run_one(g, tid, ctx, pending),
+                         {"target": "dry-run" if a.dry_run else "radio", "tx_guard": policy.describe(),
+                          "operator_inputs": {"readings": a.readings or None, "terminal": bool(a.operator)}})
+    finally:
+        readings.SOURCES = None
     if g.refused:
         print(f"TX guard: {len(g.refused)} datagrams refused in {len({t for t, _ in g.refused})} tests", file=sys.stderr)
     return rc
@@ -199,6 +206,10 @@ def main() -> int:
                                                              "test's pending parameters set); only after M4's go")
     rd.add_argument("--dummy-load", action="store_true", help="the operator confirms the dummy load on both ports")
     rd.add_argument("--no-arm", action="store_true", help="refuse arms too")
+    rd.add_argument("--readings", help="the operator's inputs as a JSON file {test id or '*': {key: value}} "
+                                       "(testbench/readings.py): a repeat of a radio day, or the dry run")
+    rd.add_argument("--operator", action="store_true", help="ask the operator at the terminal for the set-up "
+                                                            "confirmations and instrument readings not in --readings")
     dr = sub.add_parser("drill", help="the radio drill toward M4 (testbench/drill.py)")
     dr.add_argument("--endpoint", required=True)
     dr.add_argument("--dry-run", action="store_true", help="the reference model or an emulator stands in for the radio")

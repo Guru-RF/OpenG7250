@@ -112,6 +112,23 @@ class Ctx:
     def radio_ip(self) -> str:
         return self.endpoint["radio"]["ip"]
 
+    def reading(self, key: str, prompt: str, unit: str, lo: float | None = None, hi: float | None = None):
+        """An operator's instrument reading on the radio target (readings.py); None and a part where none is given."""
+        from .readings import reading
+        return reading(self, key, prompt, unit, lo, hi)
+
+    def confirm(self, key: str, prompt: str) -> bool:
+        """An operator's yes to a set-up step on the radio target (readings.py); False and a part otherwise."""
+        from .readings import confirm
+        return confirm(self, key, prompt)
+
+    @property
+    def operator(self) -> bool:
+        """The radio target with operator inputs (a readings file or the terminal): instruments stand in for the
+        model's observation fixtures."""
+        from . import readings
+        return readings.SOURCES is not None
+
     @property
     def host_ip(self) -> str:
         return self.endpoint["hosts"][0]["ip"]
@@ -375,6 +392,7 @@ def run_one(tid: str, ctx: Ctx) -> dict:
         return res
     ctx.trace_pins = getattr(fn, "trace_pins", None)
     ctx.trace_since = getattr(fn, "trace_since", "start")
+    ctx.__dict__["_test_id"] = tid  # the key of a readings file's entry (readings.py)
     flash = False
     lost: list[tuple[str, str]] = []  # (what, why): a fixture error that left a check of this test not run
 
@@ -492,4 +510,6 @@ def run_one(tid: str, ctx: Ctx) -> dict:
     res["duration_s"] = round(time.monotonic() - t0, 3)
     res["wall_s"] = res["duration_s"]  # the bench measures wall time; a runner may replace duration_s
     res["checks"] = ctx.checks
+    if ctx.__dict__.get("_readings"):
+        res["readings"] = ctx.__dict__["_readings"]  # the operator inputs the verdict used (readings.py)
     return res
