@@ -2882,8 +2882,25 @@ impl Radio {
                     crate::safety::eng_of("pa_temp_mc", raw) as i32 as u32
                 }
             }
-            reg::SENSOR_VALID if self.cfg.proposed_0102 && self.tx_calibrated() => {
-                u32::from(self.sensors.seen(self.hw.tx_levels).missing >> 2 & 1 == 0) << 2
+            reg::SENSOR_VALID if self.cfg.proposed_0095 || (self.cfg.proposed_0102 && self.tx_calibrated()) => {
+                let miss = self.sensors.seen(self.hw.tx_levels).missing;
+                let mut v = 0u32;
+                // 0095 point 6 (applied/all b4dbdc0): bits 0, 1 (forward, reverse power) and 3 (supply voltage) follow
+                // the record of this session: valid where cal_info bits 1, 2 and 4 carry their constants (P-SEN-1
+                // alone suffices); bits 2, 5 and 7 need a conversion no Annex P entry gives yet
+                if self.cfg.proposed_0095 {
+                    let filled = self.record[0x57] >> 1 & 0xF; // fwd, rev, exciter, supply
+                    for (f, bit) in [(0, 0), (1, 1), (3, 3)] {
+                        if filled >> f & 1 == 1 && miss >> bit & 1 == 0 {
+                            v |= 1 << bit;
+                        }
+                    }
+                }
+                // 0102: the PA temperature by P-SEN-6's conversion, once TX is calibrated
+                if self.cfg.proposed_0102 && self.tx_calibrated() && miss >> 2 & 1 == 0 {
+                    v |= 1 << 2;
+                }
+                v
             }
             0x0300..=0x0304 | 0x0306 | reg::SENSOR_VALID => 0,
             reg::ATU_TUNE => 0,
