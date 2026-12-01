@@ -208,6 +208,9 @@ pub struct Sample {
     pub current_ma: Option<u32>,
     /// RF is commanded now (for "RF while not keyed"; see [`RfNotKeyed`]).
     pub rf_commanded: bool,
+    /// Record `tx` bit 4 = 1: the radio is calibrated (A1.12 item 3). With it clear, sensors are
+    /// read and reported, never judged (proposed 0090 item 1), whatever ranges the build holds.
+    pub tx_calibrated: bool,
 }
 
 /// What the rows ask for after a sample. `REDUCE` comes in two kinds (A3.3): SWR and PA
@@ -362,6 +365,12 @@ impl Limits {
 
     fn plausibility(&mut self, s: &Sample, o: &mut Outcome) {
         let Some(p) = self.th.sensors else { return };
+        // 0090 item 1: with tx bit 4 = 0 never judged; items 2 and 4: once it is 1, at every read,
+        // armed or not, keyed or not, from the first read after start (this row runs on every
+        // sample), SENSOR_IMPLAUSIBLE class 2.
+        if !s.tx_calibrated {
+            return;
+        }
         if self.implausible {
             return;
         }
@@ -983,9 +992,25 @@ mod tests {
     }
 
     #[test]
+    fn sensors_are_never_judged_with_tx_bit_4_clear_and_judged_unarmed_once_set_0090() {
+        // Proposed 0090: item 1, with tx bit 4 = 0 read and reported, never judged, even with the
+        // ranges in the build; items 2 and 4, once it is 1, out of range or missing at every read,
+        // unkeyed too, from the first read: SENSOR_IMPLAUSIBLE.
+        let bad = |t, cal| Sample { now_ms: t, pa_temp_mc: Some(999_000), supply_mv: Some(1), tx_calibrated: cal, ..Default::default() };
+        let mut l = sensors_only();
+        for t in 0..1_000 {
+            assert_eq!(l.step(&bad(t, false)), Outcome::default(), "tx bit 4 = 0: never judged");
+        }
+        assert_eq!(l.step(&Sample { now_ms: 2_000, tx_calibrated: false, ..Default::default() }).fault, None, "missing, not judged either");
+        let mut l = sensors_only();
+        let o = l.step(&bad(0, true));
+        assert_eq!((o.fault, o.unkey), (Some(crate::fault::code::SENSOR_IMPLAUSIBLE), Some(id::SENSOR)), "the first read, unkeyed");
+    }
+
+    #[test]
     fn a_sensor_out_of_range_enters_sensor_implausible_once() {
         let mut l = sensors_only();
-        let ok = |t| Sample { now_ms: t, pa_temp_mc: Some(25_000), supply_mv: Some(13_800), ..Default::default() };
+        let ok = |t| Sample { now_ms: t, pa_temp_mc: Some(25_000), supply_mv: Some(13_800), tx_calibrated: true, ..Default::default() };
         assert_eq!(l.step(&ok(0)), Outcome::default());
         // Range edges are plausible.
         assert_eq!(l.step(&Sample { pa_temp_mc: Some(150_000), supply_mv: Some(5_000), ..ok(1) }), Outcome::default());
@@ -1000,13 +1025,13 @@ mod tests {
     #[test]
     fn a_sensor_without_a_reading_for_the_detection_time_is_missing() {
         let mut l = sensors_only();
-        let no_temp = |t| Sample { now_ms: t, supply_mv: Some(13_800), ..Default::default() };
+        let no_temp = |t| Sample { now_ms: t, supply_mv: Some(13_800), tx_calibrated: true, ..Default::default() };
         l.step(&Sample { pa_temp_mc: Some(25_000), ..no_temp(0) });
         assert_eq!(l.step(&no_temp(49)).fault, None, "49 ms without a reading");
         assert_eq!(l.step(&no_temp(50)).fault, Some(crate::fault::code::SENSOR_IMPLAUSIBLE), "50 ms: missing");
         // A sensor with no range given is not judged (fwd, rev, current here).
         let mut l = sensors_only();
-        let t = |t| Sample { now_ms: t, pa_temp_mc: Some(25_000), supply_mv: Some(13_800), fwd_mw: None, current_ma: Some(u32::MAX), ..Default::default() };
+        let t = |t| Sample { now_ms: t, pa_temp_mc: Some(25_000), supply_mv: Some(13_800), fwd_mw: None, current_ma: Some(u32::MAX), tx_calibrated: true, ..Default::default() };
         assert_eq!(l.step(&t(0)), Outcome::default());
         assert_eq!(l.step(&t(1_000)), Outcome::default());
     }
@@ -1014,7 +1039,7 @@ mod tests {
     #[test]
     fn rf_while_not_keyed_strictly_above_the_threshold_after_t_blank_enters_rf_not_keyed() {
         let th = Thresholds { rf_not_keyed: Some(RfNotKeyed { threshold_mw: 100, t_blank_ms: 20 }), ..Thresholds::PENDING };
-        let rf = |t, cmd, f| Sample { now_ms: t, keyed: true, rf_commanded: cmd, fwd_mw: Some(f), ..Default::default() };
+        let rf = |t, cmd, f| Sample { now_ms: t, keyed: true, rf_commanded: cmd, fwd_mw: Some(f), tx_calibrated: true, ..Default::default() };
         let mut l = Limits::new(th);
         // Never commanded, at the threshold: no fault; 1 mW above: fault.
         assert_eq!(l.step(&rf(0, false, 100)), Outcome::default());
@@ -1030,7 +1055,7 @@ mod tests {
         assert_eq!(l.step(&rf(1_020, false, 101)).fault, Some(crate::fault::code::RF_NOT_KEYED), "t_blank over");
         // Unkeyed too (no RF commanded at all).
         let mut l = Limits::new(th);
-        assert_eq!(l.step(&Sample { keyed: false, fwd_mw: Some(200), ..Default::default() }).fault, Some(crate::fault::code::RF_NOT_KEYED));
+        assert_eq!(l.step(&Sample { keyed: false, fwd_mw: Some(200), tx_calibrated: true, ..Default::default() }).fault, Some(crate::fault::code::RF_NOT_KEYED));
     }
 
     /// Every field of a sample at a value that would trip each row with test thresholds.
@@ -1047,6 +1072,7 @@ mod tests {
             supply_mv: Some(30_000),
             current_ma: Some(100_000),
             rf_commanded: false,
+            tx_calibrated: true,
         }
     }
 
