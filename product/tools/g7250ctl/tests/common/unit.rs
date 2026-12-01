@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 ON8ST
 //! A fake for the data-file commands: IDENTIFY on 7251 (MAC 02:00:00:00:00:aa, version 1.2.300),
-//! P2 discovery on 1024 (fw 0.1, beta) and the capability record on 7250 (one tx_band entry),
+//! P2 discovery on 1024 (fw 0.1, beta) and the capability record on 7250 (one tx_band entry,
+//! 7.0-7.2 MHz at 100 W),
 //! all at one offset.
 
 use std::net::UdpSocket;
@@ -11,7 +12,8 @@ use g7250_proto::discovery::{self, Identity, Status};
 use g7250ctl::p2::{packets, regs};
 
 pub fn record(tx_band_count: u32) -> Vec<u8> {
-    let len = 0x22u32;
+    // Band 0: 7.0-7.2 MHz, 100 W SSB/CW/FM, 25 W AM.
+    let len = 0x25u32;
     let mut pairs = vec![(regs::CAP_REQUEST, 1)];
     for a in 0..len {
         let v = match a {
@@ -19,6 +21,9 @@ pub fn record(tx_band_count: u32) -> Vec<u8> {
             1 => 0x0001_0001,
             2 => len,
             0x21 => tx_band_count,
+            0x22 => 7_000_000,
+            0x23 => 7_200_000,
+            0x24 => 1000 << 16 | 250,
             _ => 0,
         };
         pairs.push((a as u16, v));

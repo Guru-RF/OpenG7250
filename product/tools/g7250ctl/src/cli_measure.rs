@@ -119,6 +119,25 @@ pub enum MeasureCmd {
         #[arg(long, value_name = "DIR")]
         out_dir: PathBuf,
     },
+    /// The P-PWR-1 data file (measurement-protocols.md 0.5, 6.2): from the CSVs of the keyed
+    /// sweeps (`measure pwr --section 6.2`; a second run gives the repeats of 6.2-b), the mean
+    /// forward power per drive and band, checks 6.2-a to 6.2-e and the Table P-4 bytes, written
+    /// as <mac>-P-PWR-1-<UTC>Z.json in --out-dir. The unit, its build and the TX ranges are read
+    /// from the radio; nothing is written to it. A failed check gives verdict "fail", no encoded
+    /// value, and exit 1.
+    Pwr1File {
+        #[command(flatten)]
+        target: Target,
+        /// The operator's meta file, as for sen1-file.
+        #[arg(long, value_name = "FILE")]
+        meta: PathBuf,
+        /// A sweep CSV of `measure pwr`. Repeatable: every run of 6.2 for this unit.
+        #[arg(long = "sweep", value_name = "FILE", required = true)]
+        sweeps: Vec<PathBuf>,
+        /// Folder for the data file; the file must not exist.
+        #[arg(long, value_name = "DIR")]
+        out_dir: PathBuf,
+    },
     /// Receive level log (P-RX-2 level per rate, P-SEN-5): at each point, type the signal
     /// generator's level and frequency (`LABEL dbm=-73 hz=14001000`) or `LABEL off`. At every
     /// rate DDC0 is tuned to --f0 and captured; one CSV row per point and rate holds the raw
@@ -279,6 +298,7 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
             &RxArgs { params, f0: *f0, delta: *delta, samples: *samples, backup, result: result.as_deref(), compare: compare.as_deref(), keep: *keep, meter: rf_off_mw.filter(|_| *meter) },
         ),
         MeasureCmd::Rx1File { target, meta, params, capture, run1, run2, out_dir } => rx1_file_cmd(policy, target, &[meta, params, capture, run1, run2], out_dir),
+        MeasureCmd::Pwr1File { target, meta, sweeps, out_dir } => pwr1_file_cmd(policy, target, meta, sweeps, out_dir),
         MeasureCmd::Supply { target, out, points } => supply_cmd(policy, target, out, points.as_deref()),
         MeasureCmd::Sen1File { target, meta, supply, power, n_divisor, coupler, envelope_samples, out_dir } => sen1_file_cmd(
             policy,
@@ -846,5 +866,48 @@ fn rx1_file_cmd(policy: Policy, target: &Target, files: &[&PathBuf; 5], out_dir:
         Ok(exit::OK)
     } else {
         Err((exit::STATUS, "P-RX-2: a check failed; the file holds no encoded value".into()))
+    }
+}
+
+fn pwr1_file_cmd(policy: Policy, target: &Target, meta_p: &std::path::Path, sweeps: &[PathBuf], out_dir: &std::path::Path) -> Outcome {
+    use g7250ctl::measure::datafile::{self, File};
+    use g7250ctl::measure::pwr1;
+    let read = |p: &std::path::Path| std::fs::read_to_string(p).map_err(|e| (exit::USAGE, format!("{}: {e}", p.display())));
+    let meta = datafile::parse_meta(&read(meta_p)?).map_err(at(meta_p))?;
+    let mut files = Vec::new();
+    for p in sweeps {
+        let c = datafile::parse_csv(&read(p)?).map_err(at(p))?;
+        if let Some(m) = pwr::csv_header().split(',').find(|k| c.col(k).is_none()) {
+            return Err((exit::USAGE, format!("{}: no column {m} (a sweep file of measure pwr c962fa8 or later is needed)", p.display())));
+        }
+        files.push(c);
+    }
+    let unit = read_unit(policy, target, &meta)?;
+    let radio = target.radio()?;
+    let record = {
+        let sock = g7250ctl::caps::socket_on(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+        g7250ctl::caps::request(&sock, radio.addr(7250), g7250ctl::caps::INTERVAL, g7250ctl::caps::TRIES, &mut g7250ctl::caps::Skipped::default()).map_err(|e| (exit::NO_REPLY, e.to_string()))?
+    };
+    let bands = pwr::bands(record.registers());
+    let d = pwr1::derive(&files, &bands);
+    let mut readings = Vec::new();
+    for (c, u) in files.iter().zip(&d.used) {
+        readings.extend(datafile::readings(c, u));
+    }
+    let start = files
+        .iter()
+        .zip(&d.used)
+        .flat_map(|(c, u)| (0..c.rows.len()).filter(|r| u[*r]).filter_map(|r| c.num(r, "unix_time")))
+        .reduce(f64::min)
+        .ok_or((exit::STATUS, "no usable 6.2 step in the sweep files (section 6.2, keyed, with a wattmeter reading)".to_string()))? as u64;
+    let encoded = pwr1::encode(&d.sets);
+    let f = File { parameter: pwr1::PARAMETER, kind: "unit", section: "6.2", unit: &unit, start, meta: &meta, readings: &readings, value: pwr1::value_json(&d.sets), checks: &d.checks, encoded: Some(&encoded) };
+    write_data_file(&f, out_dir)?;
+    if f.verdict() {
+        let hex: String = encoded.iter().map(|b| format!("{b:02x}")).collect();
+        println!("to store it (a radio session step, with ON8ST's go): g7250ctl calibration add ADDR --secret-file F --entry {}={hex} --source \"{}\" --backup FILE", pwr1::PARAMETER, f.name());
+        Ok(exit::OK)
+    } else {
+        Err((exit::STATUS, "P-PWR-1: a check failed; the file holds no encoded value".into()))
     }
 }

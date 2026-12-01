@@ -426,6 +426,25 @@ its own confirmation.
     - 1.3-b: the value holds exactly the rates both runs measured.
   - The value is the 1.3 form. Only with every check passed is the verdict "pass" and the
     Table P-1 bytes are in `encoded`.
+- `measure pwr1-file <host> --meta FILE --sweep FILE.csv... --out-dir DIR` writes the P-PWR-1
+  data file of measurement-protocols.md 0.5 and 6.2. Nothing is written to the radio.
+  - It reads the unit as `sen1-file` does, and the TX ranges from the record.
+  - `--sweep` names each `measure pwr --section 6.2` CSV of this unit; the second run gives
+    the repeats.
+  - A row is used if it is a keyed 6.2 step with a wattmeter reading that did not stop the
+    sweep and was not limited by the radio (`REDUCE`, a limit limiting): "a point the cap
+    stops is left out". A drive read more than once in a set enters the value as the mean of
+    its readings.
+  - Checks:
+    - 6.2-a: power increases with drive;
+    - 6.2-b: every point read at least twice, each reading within 5 % of the point's mean;
+    - 6.2-c: one set (the mean over the bands) if every band is within 5 % at every point,
+      else one set per band;
+    - 6.2-d: every `tx_band` entry with a maximum above 0 W has points;
+    - 6.2-e: the rules of Table P-4 (2 to 32 points per set, drives increasing, 1 or
+      `tx_band_count` sets).
+  - The value is the 6.2 form; `encoded` holds the Table P-4 bytes only when every check
+    passes.
 - `measure supply <host> --out FILE.csv [--points FILE]` is step 2.2 of the P-SEN-1 protocol
   (spec analysis/measurement-protocols.md 2.2, spec/draft cf08668): the supply constant, no RF.
   It runs a receive-only session and never arms or keys.
@@ -534,8 +553,8 @@ its own confirmation.
   - The CSV starts with the power columns `measure sen1-file` takes (see there), so the
     rows of a keyed sweep are its `--power` file. Then come the reverse and exciter
     minimum and maximum, the supply mean, the status packet count, the overloads, the
-    telemetry and state registers, `band_limit_mW` and `note`. 6.2 rows are the P-PWR-1 data;
-    their data file is a later command.
+    telemetry and state registers, `band_limit_mW` and `note`. 6.2 rows are the P-PWR-1 data
+    for `measure pwr1-file`.
 
 ## Watching another P2 host (interop)
 

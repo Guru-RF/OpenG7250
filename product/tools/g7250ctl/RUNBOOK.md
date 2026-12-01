@@ -219,7 +219,8 @@ no phase 6: every keyed value of Annex P waits. If ON8ST accepts it, the phase n
   - PTT is held only while a step lasts (`--key-ms`, at most 2 s). The drive starts at 25 or
     below and rises only after the wattmeter has been read.
   - The rows are the `--power` file of `measure sen1-file` (2.3 to 2.5) and the P-PWR-1 data
-    (6.2).
+    (6.2). For P-PWR-1, run the 6.2 sweep twice per cap setting (6.2-b needs the repeat), then
+    `g7250ctl measure pwr1-file HOST --meta meta.txt --sweep a.csv --sweep b.csv --out-dir .`.
 - **DUC I&Q under PTT.** A newer reference model (tb/v1.1 8394acd and later), and the
   firmware, end a key that gets no DUC I&Q (the B10.5 underrun). `measure pwr --key` feeds the
   I&Q for the whole key. A key that ends early shows as unkey reason 3 and stops the sweep.
