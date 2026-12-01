@@ -849,13 +849,31 @@ def in_mode(rec: dict, mode: str) -> bool | None:
     return (ipsr & 0x1FF == 0) if mode == "thread" else (ipsr & 0x1FF != 0)
 
 
+def faultmask_at_raise(rec: dict) -> tuple[bool, list[str]]:
+    """cpu.fault's record (emu 8388c09): (a lockup, notes). FAULTMASK at the raise is injected.faultmask; 1 is the
+    lockup case of A3.6. held_by_faultmask_set counts the thread-mode samples the fixture held back while FAULTMASK
+    was 1 before it raised with FAULTMASK 0: a clean raise after a wait, noted, never a lockup. So is
+    waited_for_faultmask_us."""
+    inj = rec.get("injected") if isinstance(rec.get("injected"), dict) else {}
+    fm = next((inj[k] for k in ("faultmask", "FAULTMASK") if k in inj), None)
+    fm = int(fm, 0) if isinstance(fm, str) else fm
+    notes = []
+    waited, held = rec_get(rec, "waited_for_faultmask_us"), rec_get(rec, "held_by_faultmask_set")
+    if waited or held:
+        notes.append(f"cpu.fault waited {waited or 0} us for FAULTMASK 0 ({held or 0} samples held back), then raised")
+    if fm is None:
+        notes.append("cpu.fault's record gives no injected.faultmask: taken as 0")
+    return fm == 1, notes
+
+
 def fault_case(ctx, s: bytes, mode: str, judge):
     """T-A3-62, unarmed with a P2 session and RX running: an undefined-instruction fault (cpu.fault) in
     thread mode or inside an interrupt handler, and points (1) to (4). The row (spec ae417cd) places the fault outside
     the firmware's short FAULTMASK windows, where it would be a lockup left to the processor watchdog (A3.6): the
-    fixture places it (cpu.fault waits until FAULTMASK is 0, within within_us; emu 8388c09). Its record gives
-    waited_for_faultmask_us and held_by_faultmask_set; a record held by FAULTMASK set is a lockup case, not judged, and a
-    window with only FAULTMASK moments answers ok false: a skip with emu's reason, which names FAULTMASK."""
+    fixture places it (cpu.fault waits until FAULTMASK is 0, within within_us; emu 8388c09). What says FAULTMASK at the
+    raise is injected.faultmask (faultmask_at_raise): 0, the case is judged; 1, the lockup case (possible only in
+    handler or any mode), a part. waited_for_faultmask_us and held_by_faultmask_set (the samples held back before a
+    clean raise) are noted. A window with only FAULTMASK moments answers ok false: a skip with emu's reason."""
     from .p2 import value
     from .t_a3 import boot_t_us
     from .t_log import entries, last_start
@@ -875,12 +893,11 @@ def fault_case(ctx, s: bytes, mode: str, judge):
     if rec.get("missed") or rec.get("dropped"):
         ctx.part(f"{label}: not judged, the fault was {'missed' if rec.get('missed') else 'dropped by a reset first'} (cpu.fault read)")
         return
-    waited = rec_get(rec, "waited_for_faultmask_us")
-    if waited:
-        ctx.notes.append(f"{label}: cpu.fault waited {waited} us for FAULTMASK 0")
-    if rec_get(rec, "held_by_faultmask_set"):
-        ctx.part(f"{label}: not judged, the fault was raised with FAULTMASK set (a lockup, left to the processor "
-                 f"watchdog by A3.6; the row places its fault outside those windows): {rec}")
+    lockup, notes = faultmask_at_raise(rec)
+    ctx.notes += [f"{label}: {n}" for n in notes]
+    if lockup:
+        ctx.part(f"{label}: not judged, the fault was raised with FAULTMASK 1 (injected.faultmask; a lockup, left to "
+                 f"the processor watchdog by A3.6; the row places its fault outside those windows): {rec}")
         return
     m = in_mode(rec, mode)
     ctx.check(f"{label}: the fault came in {mode} mode (cpu.fault IPSR)", m is not False, f"{rec}")

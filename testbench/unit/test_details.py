@@ -229,3 +229,30 @@ class C3Rewrite(unittest.TestCase):
         self.assertEqual(c3_rewrite({7: tx, 11: b""}), bytes([7, 4]) + tx)
         self.assertIsNone(c3_rewrite({11: b""}))
         self.assertIsNone(c3_rewrite({7: b"\x01"}))
+
+
+class FaultmaskAtRaise(unittest.TestCase):
+    """T-A3-62's reading of cpu.fault (emu 8388c09): injected.faultmask says FAULTMASK at the raise."""
+
+    def test_a_wait_then_a_clean_raise_is_judged(self):
+        from testbench.t_details import faultmask_at_raise
+        lockup, notes = faultmask_at_raise({"state": "entered", "injected": {"faultmask": 0},
+                                            "held_by_faultmask_set": 12, "waited_for_faultmask_us": 340})
+        self.assertFalse(lockup)
+        self.assertTrue(any("340 us" in n and "12 samples" in n for n in notes))
+
+    def test_faultmask_1_at_the_raise_is_the_lockup_case(self):
+        from testbench.t_details import faultmask_at_raise
+        self.assertTrue(faultmask_at_raise({"state": "lockup", "injected": {"faultmask": 1}})[0])
+        self.assertTrue(faultmask_at_raise({"state": "lockup", "injected": {"FAULTMASK": "1"}})[0])
+
+    def test_no_wait_is_judged_without_a_note(self):
+        from testbench.t_details import faultmask_at_raise
+        self.assertEqual(faultmask_at_raise({"state": "injected", "injected": {"faultmask": 0},
+                                             "held_by_faultmask_set": 0, "waited_for_faultmask_us": 0}), (False, []))
+
+    def test_no_injected_faultmask_is_taken_as_0_and_noted(self):
+        from testbench.t_details import faultmask_at_raise
+        lockup, notes = faultmask_at_raise({"state": "entered"})
+        self.assertFalse(lockup)
+        self.assertIn("no injected.faultmask", notes[0])
