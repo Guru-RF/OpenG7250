@@ -2,23 +2,32 @@
 analysis/measurement-protocols.md section 0 (0.1 the order, from no RF to RF and from the lowest power up; 0.2 the
 bench rules of every keyed step, 0105 item 6 and 0109).
 
-  python3 -m testbench radio-day --endpoint ep.json [--stage 1|2|3] [--dry-run] [--allow-key --dummy-load]
+  python3 -m testbench radio-day --endpoint ep.json [--stage 1|2|3|4] [--dry-run] [--allow-key --dummy-load]
                                  [--readings FILE] [--operator] [--param k=v] [-o dir]
 
-Stages (each runs only after the one before it ended without a failure):
+Stages (each runs only after the one before it ended without a failure; spec's cross-check of b47f0b8 and the
+coordinator's decisions, 1 Dec):
 1. No RF: the drill with keying refused (it ends before the arm, or at NOT_CALIBRATED), then every needs-radio test
-   without a TX part. Set-up: a dummy load on both antenna ports, no antenna (HIS 90).
-2. Receive: the needs-radio tests of B6 (DDC0); a TX request among them is refused. Set-up: a dummy load on both ports, or for T-B6-28
-   the generator on one port and a dummy load on the other, under the signal-generator rule (HIS 90).
-3. Keyed at 5 W at most, on the measurement build of 0105 with its cap: the drill with keying (LIMIT_FWD_POWER
-   5 W), then the needs-radio tests with a TX part. Set-up, 0.2: a dummy load rated for the cap on the port in
-   use and one on the other port, no antenna; an external wattmeter in line; the operator at the bench; the supply
-   within 13.8 V +-15 % by the DMM (11.73 to 15.87 V), never above; the PA temperature read before the stage and
-   after it; each keyed step at most 30 s of continuous TX (the bench's keyed tests stay far below it). A test the
-   TX guard stopped in stage 1 or 2 runs again here for its keyed half. In this stage alone, while keying is
-   allowed, a test that holds PTT itself gets zero DUC I&Q (every sample exactly 0) so that the TX IQ underrun of
-   B10.5 does not unkey it; each such result says "zero I&Q feed while PTT held" (the coordinator, 1 Dec, pending
-   ON8ST).
+   without a TX part. Set-up: a dummy load on both antenna ports, no antenna (HIS 90); this image flashed after F1
+   passed (P-SYS-5).
+2. Receive: T-B6-28 first (protocol 1.2, the test build, the generator on one port and a dummy load on the other);
+   it must pass, and the P-RX-2 set is then written and kept (--keep), since DDC0 is not offered before it (B6.1);
+   then the other B6 tests, the generator with a known tone confirmed for T-B6-11 and -12. A TX request is refused.
+3. Keyed at 5 W at most, on the measurement build of 0105 with its cap: the drill with keying (LIMIT_FWD_POWER 5 W),
+   then the needs-radio tests with a TX part and those the TX guard stopped in stages 1 and 2, one at a time. Every
+   result is marked "measurement build: not counted" (Annex P: a test build is not for a conformance test). Here
+   alone, a test that holds PTT itself gets zero DUC I&Q (every sample 0; 0.2, ec1ef99), logged as "zero I&Q feed
+   while PTT held".
+4. Keyed conformance, counted: a release build with record tx bit 4 = 1 (0109 item 2); the same tests. It does not
+   start while the record says tx bit 4 = 0.
+Set-up of the keyed stages (0.2): a dummy load rated for the cap on the port in use and one on the other port, no
+antenna; the wattmeter in line; the operator at the bench; the supply within 13.8 V +-15 % by the DMM (11.73 to
+15.87 V), never above; 0093's gate, "first key: ON8ST's go" until 0093 is accepted. The PA temperature is read
+before the stage and after each keyed test (above 60 degC: a stop, to cool). Each keyed session gets
+LIMIT_TX_TIME = 30 s (0.2: at most 30 s of continuous TX), so the radio enforces it.
+Inside stage 3, after the drill and before the keyed tests, the operator confirms P-PWR-5 (the bias, 0112) in the
+stored set (protocol 6.1 done, 0.1's order: the bias, then P-SEN-3, then the power steps): keyed before the bias
+gives no output. Before P-PWR-1, 0105 item 4 caps the drive at 10 % of full scale.
 
 Stop rules: a set-up step not confirmed, a reading missing or outside its range, a drill stop, or a test with
 status fail or error ends the day at that stage; nothing after it runs. The confirmations and readings come from
@@ -38,8 +47,16 @@ from pathlib import Path
 from . import core, readings
 
 SUPPLY_V = (13.8 * 0.85, 13.8 * 1.15)  # 0.2: 13.8 V +-15 % ([G7250-MAN]), never above
-PA_TEMP_C = (-10.0, 60.0)  # a plausible heat-spreader reading before a keyed stage; the limits are the radio's
+PA_TEMP_C = (-10.0, 60.0)  # a heat-spreader reading at which a keyed step may start; above it: stop, let it cool
 DRILL_POWER_MW = 5000  # 0.1 steps 4 to 6: the cap of 0105 item 4
+TX_LIMIT_MS = 30_000  # 0.2: each keyed step at most 30 s of continuous TX: LIMIT_TX_TIME in each keyed session
+NOT_COUNTED = "measurement build: not counted"  # stage 3 (the coordinator, 1 Dec; Annex P, 0105)
+GO_0093 = ("first key: ON8ST's go", "first key: ON8ST's go (0093: P-SYS-1 shown or a mitigation decided; until 0093 "
+                                    "is accepted, ON8ST's go)")
+KEYED_SETUP = (("loads keyed", "a dummy load rated for the cap in force on the port in use and one on the other "
+                               "port, no antenna (0.2)"),
+               ("wattmeter", "an external wattmeter in line, read at every keyed step (0.2)"),
+               ("operator", "the operator at the bench for every keyed step (0.2)"))
 
 
 @dataclass
@@ -49,24 +66,30 @@ class Stage:
     key: bool
     setup: tuple  # (key, prompt) confirmations
     select: object  # catalogue entry -> bool
+    counted: bool = True
 
 
 def is_rx(t: dict) -> bool:
     return t["id"].startswith("T-B6-")
 
 
+FIRST_RX = "T-B6-28"  # B6.1: DDC0 is not offered until P-RX-2 is set; protocol 1.2 writes the set (--keep)
+TONE = ("T-B6-11", "T-B6-12")  # receive tests that need a known tone: the generator rule applies to them too
+
 STAGES = (
-    Stage(1, "no RF", False, (("loads both", "a dummy load on both antenna ports, no antenna connected (HIS 90)"),),
+    Stage(1, "no RF", False, (("loads both", "a dummy load on both antenna ports, no antenna connected (HIS 90)"),
+                              ("after F1", "this image was flashed after F1 passed (P-SYS-5)")),
           lambda t: not t.get("tx_part") and not is_rx(t)),
-    Stage(2, "receive", False, (("rx set-up", "a dummy load on both antenna ports, or for T-B6-28 the generator on one "
-                                              "port and a dummy load on the other, under the signal-generator rule "
-                                              "(HIS 90)"),),
-          lambda t: is_rx(t)),  # receive tests, T-B6-28 too (protocol 1.2): a TX request is refused here
+    Stage(2, "receive", False, (("rx set-up", "for T-B6-28: the generator on one antenna port and a dummy load on the "
+                                              "other, under the signal-generator rule (HIS 90), the test build"),),
+          lambda t: is_rx(t)),  # T-B6-28 first, then the others (main); a TX request among them is refused
     Stage(3, "keyed at 5 W at most (0105 measurement build)", True,
-          (("measurement build", "the measurement build of 0105 runs, with its cap of 5 W (0105 item 4)"),
-           ("loads keyed", "a dummy load rated for 5 W on the port in use and one on the other port, no antenna"),
-           ("wattmeter", "an external wattmeter in line, read at every keyed step"),
-           ("operator", "the operator at the bench for every keyed step")),
+          (("measurement build", "the measurement build of 0105 runs, with its cap of 5 W (0105 item 4)"),) +
+          KEYED_SETUP + (GO_0093,),
+          lambda t: bool(t.get("tx_part")) and not is_rx(t), counted=False),
+    Stage(4, "keyed conformance (release build, tx bit 4 = 1)", True,
+          (("release build", "a release build runs, with the calibration set complete (record tx bit 4 = 1; 0109 "
+                             "item 2)"),) + KEYED_SETUP + (GO_0093,),
           lambda t: bool(t.get("tx_part")) and not is_rx(t)),
 )
 
@@ -78,10 +101,15 @@ def gate(ctx, st: Stage) -> list[str]:
         v = ctx.reading("supply V", "DMM: the supply at the radio's terminals", "V", *SUPPLY_V)
         if v is None:
             why.append(f"the supply not read within {SUPPLY_V[0]:.2f} to {SUPPLY_V[1]:.2f} V (0.2)")
-        t = ctx.reading("PA temp before", "thermometer: the PA heat spreader before the keyed stage", "degC", *PA_TEMP_C)
-        if t is None:
-            why.append("the PA temperature not read before the keyed stage (0.2)")
+        if pa_temp(ctx, "before the keyed stage") is None:
+            why.append("the PA temperature not read before the keyed stage, or above "
+                       f"{PA_TEMP_C[1]:g} degC (0.2)")
     return [f"stage {st.n}: not confirmed or not read: {w}" for w in why]
+
+
+def pa_temp(ctx, when: str):
+    """0.2: the PA temperature read between keyed steps; None: not read, or too hot to go on (a stop)."""
+    return ctx.reading("PA temp", f"thermometer: the PA heat spreader {when}", "degC", *PA_TEMP_C)
 
 
 def tests_of(st: Stage, catalogue: list) -> list[str]:
@@ -97,13 +125,33 @@ def run_drill(a, key: bool, out: Path | None) -> int:
     return drill.main(ns)
 
 
-def run_tests(a, ids: list[str], key: bool, out: Path) -> list[dict]:
+def run_tests(a, ids: list[str], key: bool, out: Path, zero_iq: bool = False) -> list[dict]:
+    """The tests through the radio target; keyed: the guard allows keying, and each session gets LIMIT_TX_TIME 30 s
+    (0.2); zero_iq: stage 3's zero I&Q feed (0.2, ec1ef99)."""
     from .__main__ import cmd_radio
     ns = argparse.Namespace(endpoint=a.endpoint, test=ids, tests=None, json=False, param=list(a.param), o=str(out),
                             plan=False, dry_run=a.dry_run, allow_key=key and a.allow_key, dummy_load=a.dummy_load,
-                            no_arm=not key, readings=a.readings, operator=a.operator, zero_iq=key)
+                            no_arm=not key, readings=a.readings, operator=a.operator, zero_iq=zero_iq,
+                            tx_limit_ms=TX_LIMIT_MS if key else None)
     cmd_radio(ns)
     return json.loads(out.read_text(encoding="utf-8"))["results"] if out.exists() else []
+
+
+def tx_unlocked(ep: dict) -> bool | None:
+    """Record tx bit 4 (B4.8): TX unlocked, the calibration set complete; None: no record."""
+    from .p2 import Host, need_record
+    try:
+        with Host(core.Ctx(ep).net) as h:
+            return bool(need_record(core.Ctx(ep), h)[0x20] >> 4 & 1)
+    except Exception:  # noqa: BLE001 - no answer: not known
+        return None
+
+
+def operator_ctx(a, ep):
+    readings.SOURCES = readings.Sources.load(a.readings, a.operator)
+    ctx = core.Ctx(ep)
+    ctx.__dict__["_test_id"] = "radio-day"
+    return ctx
 
 
 def main(a) -> int:
@@ -119,22 +167,24 @@ def main(a) -> int:
     outdir = Path(a.o or ".")
     outdir.mkdir(parents=True, exist_ok=True)
     cat = load_catalogue()["tests"]
-    log, refused = [], []  # refused: tests the TX guard stopped before stage 3; their keyed halves run in stage 3
+    log, refused = [], []  # refused: tests the TX guard stopped before the keyed stages; they run there again
     for st in STAGES:
         if a.stage and st.n != a.stage:
             continue
         if st.key and not a.allow_key:
-            log.append(dict(stage=st.n, outcome="ended", why="keying not allowed (--allow-key --dummy-load): the keyed "
-                                                             "stage does not run"))
+            log.append(dict(stage=st.n, outcome="ended", why=["keying not allowed (--allow-key --dummy-load): the keyed "
+                                                              "stages do not run"]))
             break
-        readings.SOURCES = readings.Sources.load(a.readings, a.operator)
-        ctx = core.Ctx(ep)
-        ctx.__dict__["_test_id"] = "radio-day"
+        if st.n == 4 and tx_unlocked(ep) is not True:
+            log.append(dict(stage=st.n, outcome="ended", why=["stage 4: record tx bit 4 is not 1 (the calibration set "
+                                                              "is not complete): the keyed conformance tests wait"]))
+            break
+        ctx = operator_ctx(a, ep)
         try:
             stop = gate(ctx, st)
         finally:
             readings.SOURCES = None
-        entry = dict(stage=st.n, name=st.name, readings=ctx.__dict__.get("_readings", []))
+        entry = dict(stage=st.n, name=st.name, counted=st.counted, readings=ctx.__dict__.get("_readings", []))
         if stop:
             log.append(dict(entry, outcome="stopped", why=stop))
             break
@@ -146,16 +196,73 @@ def main(a) -> int:
         ids = tests_of(st, cat)
         if st.key:
             ids += [i for i in refused if i not in ids]
-        res = run_tests(a, ids, st.key, outdir / f"stage{st.n}-tests.json")
+        res, why = run_stage(a, ep, st, ids, outdir, entry)
         failed = [r["id"] for r in res if r.get("status") in ("fail", "error")]
         if not st.key:
             refused += [r["id"] for r in res if "TX guard" in (r.get("reason") or "")]
-        summary = {s: sum(1 for r in res if r.get("status") == s) for s in ("pass", "fail", "skip", "blocked", "error")}
-        log.append(dict(entry, outcome="stopped" if failed else "done", tests=len(ids), summary=summary,
-                        why=[f"stage {st.n}: failed or error: {', '.join(failed)}"] if failed else []))
         if failed:
+            why.append(f"stage {st.n}: failed or error: {', '.join(failed)}")
+        summary = {s: sum(1 for r in res if r.get("status") == s) for s in ("pass", "fail", "skip", "blocked", "error")}
+        log.append(dict(entry, outcome="stopped" if why else "done", tests=len(res), summary=summary, why=why))
+        if why:
             break
     (outdir / "radio-day.json").write_text(json.dumps(log, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     for e in log:
         print(f"stage {e['stage']}: {e['outcome']} {e.get('summary', '')} {'; '.join(e.get('why') or [])}".rstrip())
     return 1 if any(e["outcome"] == "stopped" for e in log) else 0
+
+
+def run_stage(a, ep, st: Stage, ids: list[str], outdir: Path, entry: dict) -> tuple[list[dict], list[str]]:
+    """The stage's tests; (results, stop reasons). Stage 2: T-B6-28 first, which must pass, with the P-RX-2 set
+    then kept, before the other receive tests (B6.1). Keyed stages: one test at a time, the PA temperature read
+    after each (0.2); stage 3's results marked NOT_COUNTED and fed zero I&Q while a test holds PTT."""
+    res: list[dict] = []
+    if st.n == 2 and FIRST_RX in ids:
+        first = run_tests(a, [FIRST_RX], False, outdir / "stage2-T-B6-28.json")
+        res += first
+        if not first or first[0].get("status") != "pass":
+            return res, [f"stage 2: {FIRST_RX} did not pass: the other receive tests need DDC0 (B6.1, P-RX-2)"]
+        ctx = operator_ctx(a, ep)
+        try:
+            stop = [p for k, p in (("rx kept", "the P-RX-2 set written and kept after T-B6-28 (protocol 1.2, --keep)"),
+                                   ("tone", "for T-B6-11 and T-B6-12: the generator with the known tone on one port "
+                                            "and a dummy load on the other, under the signal-generator rule (HIS 90)"))
+                    if not ctx.confirm(k, p)]
+        finally:
+            readings.SOURCES = None
+        entry["readings"] += ctx.__dict__.get("_readings", [])
+        if stop:
+            return res, [f"stage 2: not confirmed: {w}" for w in stop]
+        ids = [i for i in ids if i != FIRST_RX]
+    if not st.key:
+        return res + run_tests(a, ids, False, outdir / f"stage{st.n}-tests.json"), []
+    if st.n == 3:  # 0.1: the bias first (protocol 6.1), before any keyed test of this stage
+        ctx = operator_ctx(a, ep)
+        try:
+            ok = ctx.confirm("P-PWR-5", "P-PWR-5 (the bias, 0112) in the stored set: protocol 6.1 done")
+        finally:
+            readings.SOURCES = None
+        entry["readings"] += ctx.__dict__.get("_readings", [])
+        if not ok:
+            return res, ["stage 3: not confirmed: P-PWR-5 in the stored set (protocol 6.1, before the keyed tests)"]
+    for tid in ids:
+        r = run_tests(a, [tid], True, outdir / f"stage{st.n}-{tid}.json", zero_iq=not st.counted)
+        for x in r:
+            if not st.counted:
+                x["counted"] = False
+                x["reason"] = "; ".join(filter(None, [NOT_COUNTED, x.get("reason", "")]))
+        res += r
+        ctx = operator_ctx(a, ep)
+        try:
+            t = pa_temp(ctx, f"after {tid}")
+        finally:
+            readings.SOURCES = None
+        entry["readings"] += ctx.__dict__.get("_readings", [])
+        if any(x.get("status") in ("fail", "error") for x in r):
+            break
+        if t is None:
+            return res, [f"stage {st.n}: the PA temperature after {tid} not read, or above {PA_TEMP_C[1]:g} degC "
+                         "(0.2): let it cool, then go on with --stage"]
+    (outdir / f"stage{st.n}-tests.json").write_text(json.dumps({"results": res}, indent=1, ensure_ascii=False) + "\n",
+                                                    encoding="utf-8")
+    return res, []

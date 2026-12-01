@@ -142,7 +142,8 @@ def cmd_radio(a) -> int:
     from . import radio
     endpoint = json.loads(Path(a.endpoint).read_text(encoding="utf-8"))
     policy = radio.Policy(allow_key=a.allow_key, allow_arm=not a.no_arm, dummy_load=a.dummy_load,
-                          zero_iq=getattr(a, "zero_iq", False))  # zero_iq: set only by the radio day's stage 3
+                          zero_iq=getattr(a, "zero_iq", False),  # zero_iq: set only by the radio day's stage 3
+                          tx_limit_ms=getattr(a, "tx_limit_ms", None))  # the radio day's keyed stages (0.2)
     ids = list(a.test)
     if a.tests:
         ids += [t["id"] for t in json.loads(Path(a.tests).read_text(encoding="utf-8"))["tests"]]
@@ -221,7 +222,7 @@ def main() -> int:
     dr.add_argument("-o")
     rday = sub.add_parser("radio-day", help="the radio day in its order, with stop rules (testbench/radio_day.py)")
     rday.add_argument("--endpoint", required=True)
-    rday.add_argument("--stage", type=int, choices=[1, 2, 3], help="only this stage")
+    rday.add_argument("--stage", type=int, choices=[1, 2, 3, 4], help="only this stage")
     rday.add_argument("--dry-run", action="store_true", help="the reference model or an emulator stands in for the radio")
     rday.add_argument("--allow-key", action="store_true", help="stage 3 may key (with --dummy-load)")
     rday.add_argument("--dummy-load", action="store_true", help="the operator confirms the dummy loads (HIS 90)")

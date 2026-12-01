@@ -149,6 +149,9 @@ class Host:
     ask_iq = False
     zero_iq = False  # class-wide: the feed sends ZERO_IQ (the radio target's keyed stage), not QUIET_IQ
     feed_starts = 0  # class-wide count of feeds started (radio.run_one notes the zero feed per test)
+    # class-wide: the radio day's keyed stages (0.2: at most 30 s of continuous TX): each host writes LIMIT_TX_TIME
+    # with this value once, right after its first High Priority packet with run set, so the radio enforces it
+    session_tx_limit_ms = None
     # radio_clock: a factory of a radio-time clock (seconds), set by core.run_one for each test (core.RadioClock:
     # hw.observe on an emulator, the wall clock on the model). The feed is paced on it, a packet every 1.25 ms of
     # radio time, so what reaches the radio per radio second does not follow the host's load. None: host time
@@ -191,6 +194,10 @@ class Host:
             elif data[4] & 0b10 == 0 or data[4] & 1 == 0:
                 self._stop_feed()
         self.s.sendto(data, self.net.dest(port, kind))
+        if (port == PORT_HP and len(data) > 4 and data[4] & 1 and Host.session_tx_limit_ms
+                and not self.__dict__.get("_tx_limit_sent")):
+            self._tx_limit_sent = True
+            self.s.sendto(regs([(LIMIT_TX_TIME, int(Host.session_tx_limit_ms))]), self.net.dest(PORT_REG, "unicast"))
 
     def mute(self):
         """The host falls silent: no automatic I&Q any more (a test of a host that stops, e.g. the watchdog)."""

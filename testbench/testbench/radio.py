@@ -72,11 +72,12 @@ class Policy:
     allow_arm: bool = True  # an arm alone gives no RF (B10.1: no request keys without it); --no-arm refuses it
     dummy_load: bool = False  # --dummy-load: the operator confirms the dummy load on both ports (HIS 90)
     zero_iq: bool = False  # radio_day stage 3 only: zero I&Q while a test holds PTT itself (the coordinator, 1 Dec)
+    tx_limit_ms: int | None = None  # radio_day's keyed stages: LIMIT_TX_TIME in each session (0.2: 30 s at most)
 
     def describe(self) -> dict:
         return {"key": "allowed" if self.allow_key and self.dummy_load else "refused",
                 "arm": "allowed" if self.allow_arm else "refused", "dummy_load": self.dummy_load,
-                "zero_iq": self.feeds_zero()}
+                "zero_iq": self.feeds_zero(), "tx_limit_ms": self.tx_limit_ms}
 
     def feeds_zero(self) -> bool:
         """The zero I&Q feed only where keying is allowed (--allow-key with --dummy-load) and the keyed stage of the
@@ -97,6 +98,7 @@ class Guard:
     _orig = None  # {method: the original} while installed
     _feed_iq = None  # p2.Host.feed_iq before install
     _zero_iq = False  # p2.Host.zero_iq before install
+    _tx_limit = None  # p2.Host.session_tx_limit_ms before install
     _own = None
 
     def begin(self, tid: str, params: dict, pending: list):
@@ -150,6 +152,7 @@ class Guard:
         from . import p2
         Guard._feed_iq, p2.Host.feed_iq = p2.Host.feed_iq, self.policy.feeds_zero()
         Guard._zero_iq, p2.Host.zero_iq = p2.Host.zero_iq, self.policy.feeds_zero()
+        Guard._tx_limit, p2.Host.session_tx_limit_ms = p2.Host.session_tx_limit_ms, self.policy.tx_limit_ms
         guard = self
         orig = {m: getattr(socket.socket, m) for m in self.SEND_METHODS}
         own = {m: m in vars(socket.socket) for m in self.SEND_METHODS}  # else inherited from _socket.socket
@@ -191,6 +194,7 @@ class Guard:
             from . import p2
             p2.Host.feed_iq, Guard._feed_iq = Guard._feed_iq, None
             p2.Host.zero_iq, Guard._zero_iq = Guard._zero_iq, False
+            p2.Host.session_tx_limit_ms, Guard._tx_limit = Guard._tx_limit, None
         if Guard._orig is not None:
             for m, f in Guard._orig.items():
                 if Guard._own[m]:
