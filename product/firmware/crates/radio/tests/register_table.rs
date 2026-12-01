@@ -35,6 +35,7 @@ fn spec_registers() -> Vec<(u16, u16, String)> {
 /// Registers that proposed decisions add before the spec's table holds them (prep branches only):
 /// each must answer, and is not "undefined". Removed when the decision is accepted into the table.
 const PROPOSED: &[(u16, &str)] = &[
+    (0x0402, "ATU_MODE (proposed 0100)"),
     (0x0501, "ANT_SELECT (proposed 0099)"),
 ];
 
