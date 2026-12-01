@@ -455,3 +455,22 @@ fn a_command_does_not_take_another_hosts_session() {
     assert!(err.contains("a P2 session runs (owner 192.168.1.10:50000): end it first; starting one would take it over"), "{err}");
     std::fs::remove_dir_all(&day.dir).unwrap();
 }
+
+#[test]
+fn a_radio_with_no_telemetry_descriptor_is_asked_sensor_valid_only() {
+    // tlm_count 0: no telemetry register is present (B4.8), so only SENSOR_VALID is read.
+    let day = rx_day("tlm0", Bench { tlm_count: 0, ..Bench::test_build() });
+    std::fs::write(day.dir.join("points.txt"), "p1 supply_v=13.8\n").unwrap();
+    day.run("measure sen", &["--out", "sen.csv", "--ref", "supply_v", "--window", "0.2", "--points", "points.txt"]).done();
+    let asked = day.fake.asked.lock().unwrap().clone();
+    assert!(asked.contains(&g7250ctl::p2::regs::SENSOR_VALID), "{asked:?}");
+    assert!(!asked.iter().any(|a| (0x0300..=0x0306).contains(a)), "no telemetry register asked: {asked:?}");
+    // With fw/v2's three descriptors, those three and SENSOR_VALID, and none of the others.
+    let day2 = rx_day("tlm3", Bench::test_build());
+    std::fs::write(day2.dir.join("points.txt"), "p1 supply_v=13.8\n").unwrap();
+    day2.run("measure sen", &["--out", "sen.csv", "--ref", "supply_v", "--window", "0.2", "--points", "points.txt"]).done();
+    let asked = day2.fake.asked.lock().unwrap().clone();
+    assert!([0x0300, 0x0304, 0x0306].iter().all(|a| asked.contains(a)) && ![0x0301, 0x0302, 0x0303, 0x0305].iter().any(|a| asked.contains(a)), "{asked:?}");
+    std::fs::remove_dir_all(&day.dir).unwrap();
+    std::fs::remove_dir_all(&day2.dir).unwrap();
+}

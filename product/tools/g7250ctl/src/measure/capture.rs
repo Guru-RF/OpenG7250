@@ -84,8 +84,9 @@ pub fn status_fill(s: &mut Session) -> io::Result<Option<u32>> {
 
 /// The telemetry registers this radio has: those its record's `tlm_desc` names (count at 0xBE,
 /// descriptors at 0xBF + 2i, \[31:16\] the address; B4.8), and SENSOR_VALID. From the record values
-/// the session holds, else read once. A missing or malformed record gives the whole group, as
-/// before the field was read.
+/// the session holds, else read once. A count of 0, or descriptors naming no register of the
+/// group, give SENSOR_VALID only. A record that cannot be read, or a count above 8, give the whole
+/// group, as before the field was read.
 pub fn telemetry(s: &mut Session) -> io::Result<Vec<u16>> {
     const COUNT: u16 = 0x00BE;
     const DESC: u16 = 0x00BF;
@@ -93,17 +94,17 @@ pub fn telemetry(s: &mut Session) -> io::Result<Vec<u16>> {
         Some(v) => Some(*v),
         None => s.read_ro(&[COUNT], Duration::from_millis(600))?.get(&COUNT).copied(),
     };
-    let Some(n) = count.filter(|n| (1..=8).contains(n)) else { return Ok(regs::TELEMETRY.to_vec()) };
+    let Some(n) = count.filter(|n| *n <= 8) else { return Ok(regs::TELEMETRY.to_vec()) };
+    if n == 0 {
+        return Ok(vec![regs::SENSOR_VALID]);
+    }
     let addrs: Vec<u16> = (0..n as u16).map(|i| DESC + 2 * i).collect();
     let missing: Vec<u16> = addrs.iter().copied().filter(|a| !s.registers.contains_key(a)).collect();
     if !missing.is_empty() {
         let got = s.read_ro(&missing, Duration::from_millis(600))?;
         s.registers.extend(got);
     }
-    let mut present: Vec<u16> = addrs.iter().filter_map(|a| s.registers.get(a)).map(|d| (d >> 16) as u16).filter(|a| regs::TELEMETRY.contains(a)).collect();
-    if present.is_empty() {
-        return Ok(regs::TELEMETRY.to_vec());
-    }
+    let mut present: Vec<u16> = addrs.iter().filter_map(|a| s.registers.get(a)).map(|d| (d >> 16) as u16).filter(|a| regs::TELEMETRY.contains(a) && *a != regs::SENSOR_VALID).collect();
     present.push(regs::SENSOR_VALID);
     Ok(present)
 }

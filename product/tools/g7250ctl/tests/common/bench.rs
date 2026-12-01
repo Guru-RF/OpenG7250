@@ -73,12 +73,15 @@ pub struct Bench {
     /// A build that stores a candidate as an ordinary set (a build without the candidate route
     /// that still takes the source): the stored id changes.
     pub stores_candidate: bool,
+    /// The record's tlm_count (fw/v2: 3, with the descriptors of PA temperature 0, PA current
+    /// and SWR).
+    pub tlm_count: u32,
 }
 
 impl Bench {
     /// A test build on an open bus gate, at 13.8 V, nothing on the antenna port but 50 ohm.
     pub fn test_build() -> Bench {
-        Bench { supply_mv: 13_800, generator: None, load_ohm: 50, product_build: false, gate_open: true, fwd_limit_max_mw: 100_000, other_owner: false, session_end_ms: 0, stores_candidate: false }
+        Bench { supply_mv: 13_800, generator: None, load_ohm: 50, product_build: false, gate_open: true, fwd_limit_max_mw: 100_000, other_owner: false, session_end_ms: 0, stores_candidate: false, tlm_count: 3 }
     }
 }
 
@@ -119,9 +122,11 @@ struct RadioState {
 pub struct BenchFake {
     pub radio: Radio,
     pub bench: Arc<Mutex<Bench>>,
+    /// Every register address written to 7250 (a read of a read-only one is a write).
+    pub asked: Arc<Mutex<Vec<u16>>>,
 }
 
-fn record(ddc0: bool) -> Vec<(u16, u32)> {
+fn record(ddc0: bool, tlm_count: u32) -> Vec<(u16, u32)> {
     // To 0xCE, the record's end on fw/v2 (207 registers).
     let len = 0xCFu32;
     let mut v: Vec<(u16, u32)> = (0..len)
@@ -139,7 +144,7 @@ fn record(ddc0: bool) -> Vec<(u16, u32)> {
                 0x24 => BAND.2 << 16 | 250,
                 0xB9 => 0x7FF,
                 // tlm_desc as fw/v2 has it: PA temperature 0, PA current, SWR.
-                0xBE => 3,
+                0xBE => tlm_count,
                 0xBF => 0x0300 << 16 | 100,
                 0xC1 => 0x0304 << 16 | 100,
                 0xC3 => 0x0306 << 16 | 100,
@@ -199,9 +204,10 @@ pub fn bench_fake(start: Bench) -> BenchFake {
     let find = |p: u16| socks[PORTS.iter().position(|x| *x == p).unwrap()].try_clone().unwrap();
     let (regs_out, status_out, ddc_out) = (find(port::REGISTERS), find(port::HP_STATUS), find(port::DDC0_IQ));
     let alive = Arc::new(AtomicBool::new(true));
+    let asked: Arc<Mutex<Vec<u16>>> = Arc::new(Mutex::new(Vec::new()));
 
     for (p, s) in PORTS.iter().copied().zip(socks.iter().map(|s| s.try_clone().unwrap())) {
-        let (st, regs_out, bench) = (st.clone(), regs_out.try_clone().unwrap(), bench.clone());
+        let (st, regs_out, bench, asked) = (st.clone(), regs_out.try_clone().unwrap(), bench.clone(), asked.clone());
         thread::spawn(move || {
             let mut buf = [0u8; 2048];
             while let Ok((n, from)) = s.recv_from(&mut buf) {
@@ -233,9 +239,10 @@ pub fn bench_fake(start: Bench) -> BenchFake {
                     port::REGISTERS => {
                         let b = *bench.lock().unwrap();
                         let ddc0 = offered(&r, &b);
-                        let rec = record(ddc0);
+                        let rec = record(ddc0, b.tlm_count);
                         let mut out = Vec::new();
                         for (a, v) in packets::parse_registers(&d) {
+                            asked.lock().unwrap().push(a);
                             match a {
                                 regs::CAP_REQUEST => {
                                     let _ = s.send_to(&packets::registers(0, &rec), from);
@@ -410,5 +417,5 @@ pub fn bench_fake(start: Bench) -> BenchFake {
             }
         });
     }
-    BenchFake { radio: Radio { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), offset }, bench }
+    BenchFake { radio: Radio { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), offset }, bench, asked }
 }
