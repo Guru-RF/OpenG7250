@@ -87,6 +87,17 @@ def is_model(endpoint: dict) -> bool:
     return endpoint.get("kind") == "refmodel"
 
 
+def proposed_list(endpoint: dict) -> list:
+    """The proposed decisions the target follows (branch tb/proposed): the emulator's emulator.proposed (emu ed2e14e)
+    or the reference model's model.proposed, whichever the target gives; both are read."""
+    out = []
+    for block in ("emulator", "model"):
+        for sw in ((endpoint.get(block) or {}).get("proposed") or []):
+            if sw not in out:
+                out.append(sw)
+    return out
+
+
 @dataclass
 class Ctx:
     endpoint: dict

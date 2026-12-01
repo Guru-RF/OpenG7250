@@ -247,6 +247,20 @@ class Clock(unittest.TestCase):
             self.assertTrue(core.RadioClock(Ctx()).emu, ep)
             self.assertFalse(core.is_model(ep), ep)
         self.assertTrue(core.is_model(dict(kind="refmodel")))
+
+    def test_the_proposed_list_from_the_emulator_or_the_model(self):
+        """tb/proposed: emulator.proposed (emu ed2e14e) or model.proposed, whichever the target gives."""
+        from testbench import t_flash, t_proposed
+
+        class Ctx:
+            def __init__(self, ep):
+                self.endpoint = ep
+        for ep in (dict(kind="emulator", emulator=dict(proposed=["0104", "0088"])),
+                   dict(kind="refmodel", model=dict(proposed=["0104", "0088"]))):
+            self.assertEqual(core.proposed_list(ep), ["0104", "0088"])
+            self.assertTrue(t_flash.proposed_on(Ctx(ep), "0104") and t_proposed.proposed(Ctx(ep), "0088"))
+            self.assertFalse(t_flash.proposed_on(Ctx(ep), "0110"))
+        self.assertEqual(core.proposed_list(dict(kind="emulator")), [])
         self.assertFalse(core.is_model(dict(kind="radio", model={})))
 
 

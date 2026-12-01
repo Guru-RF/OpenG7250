@@ -23,7 +23,8 @@ T1, T3, T4, HYST = 50_000, 70_000, 80_000, 5_000  # the model's simulated thresh
 
 
 def proposed(ctx, sw: str) -> bool:
-    return sw in ((ctx.endpoint.get("model") or {}).get("proposed") or [])
+    from .core import proposed_list
+    return sw in proposed_list(ctx.endpoint)
 
 
 def need_proposed(ctx, sw: str):

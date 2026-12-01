@@ -1261,7 +1261,8 @@ def lost_on_model(ctx):
 
 def proposed_on(ctx, sw: str) -> bool:
     """A proposed decision the model follows (branch tb/proposed; endpoint model.proposed)."""
-    return sw in ((ctx.endpoint.get("model") or {}).get("proposed") or [])
+    from .core import proposed_list
+    return sw in proposed_list(ctx.endpoint)
 
 
 def build_without_s2t3(ctx) -> bool:
