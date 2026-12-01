@@ -144,6 +144,14 @@ def run_tests(a, ids: list[str], key: bool, out: Path, zero_iq: bool = False) ->
     return json.loads(out.read_text(encoding="utf-8"))["results"] if out.exists() else []
 
 
+def drill_outcome(path: Path) -> str | None:
+    """The drill's outcome ("completed", "ended", "stopped") from its result file; None where there is none."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8")).get("outcome")
+    except (OSError, ValueError):
+        return None
+
+
 def first_rx_stop(r: dict | None) -> str | None:
     """Stage 2's gate on T-B6-28 (fw's cross-check point 2, 2 Dec): T-B6-28 is whole and always names its standing
     part (the drill's half of the P-RX-2 route), so it is a skip at best. It counts when it ran checks, none failed
@@ -224,11 +232,20 @@ def main(a) -> int:
             if rc == 1:
                 log.append(dict(entry, outcome="stopped", why=[f"stage {st.n}: the drill stopped on a safety check"]))
                 break
+            if st.n == 3 and drill_outcome(outdir / "stage3-drill.json") != "completed":
+                # fw's cross-check point 3: a drill that ended before keying (TX locked: record tx bit 4 = 0 and no
+                # measurement flag in force; fw/v2 has no measurement build) leaves nothing to key in this stage
+                log.append(dict(entry, outcome="stopped", why=[
+                    f"stage 3: the drill ended before keying ({drill_outcome(outdir / 'stage3-drill.json')}): TX "
+                    "locked (record tx bit 4 = 0, no measurement flag in force): nothing keys in this stage"]))
+                break
         ids = tests_of(st, cat)
         if st.key:
             ids += [i for i in refused if i not in ids]
         res, why = run_stage(a, ep, st, ids, outdir, entry)
         failed = [r["id"] for r in res if r.get("status") in ("fail", "error")]
+        if st.key and res and all(r.get("status") == "blocked" for r in res):  # fw point 3: nothing keyed
+            why.append(f"stage {st.n}: every keyed test blocked ({len(res)}): nothing keyed, the stage is not done")
         if not st.key:
             refused += [r["id"] for r in res if "TX guard" in (r.get("reason") or "")]
         if failed:

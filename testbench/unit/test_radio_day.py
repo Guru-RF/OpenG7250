@@ -22,7 +22,7 @@ CAT = [dict(id="T-B3-09", target="needs-radio", scope="v1.0", tx_part=False),
 
 
 class T(unittest.TestCase):
-    def day(self, inputs, results=None, drill_rc=0, allow_key=True, stage=None, unlocked=True):
+    def day(self, inputs, results=None, drill_rc=0, allow_key=True, stage=None, unlocked=True, drill_out="completed"):
         tmp = Path(tempfile.mkdtemp())
         (tmp / "r.json").write_text(json.dumps({"radio-day": inputs}))
         (tmp / "ep.json").write_text(json.dumps({"kind": "refmodel", "radio": {"ip": "192.0.2.1"}}))
@@ -37,7 +37,11 @@ class T(unittest.TestCase):
                     for i in ids]
         a = argparse.Namespace(endpoint=str(tmp / "ep.json"), stage=stage, dry_run=True, allow_key=allow_key,
                                dummy_load=allow_key, readings=str(tmp / "r.json"), operator=False, param=[], o=str(tmp))
-        with mock.patch.object(D, "run_tests", tests), mock.patch.object(D, "run_drill", lambda *x: drill_rc), \
+        def drill(a, key, out):
+            if out is not None:
+                out.write_text(json.dumps({"outcome": drill_out}))
+            return drill_rc
+        with mock.patch.object(D, "run_tests", tests), mock.patch.object(D, "run_drill", drill), \
                 mock.patch.object(D, "tx_unlocked", lambda ep: unlocked), \
                 mock.patch("testbench.__main__.load_catalogue", lambda: {"tests": CAT}):
             rc = D.main(a)
@@ -266,6 +270,18 @@ class T(unittest.TestCase):
         why = D.first_rx_stop(dict(id="T-B6-28", status="skip", reason=PENDING_RX, checks=[]))
         self.assertIn("FPGA bus gate", why)
         self.assertIn("streams bit 0 = 0", why)
+
+    # --- fw's cross-check point 3 (2 Dec): stage 3 does not end "done" with nothing keyed ---
+    def test_fw3_a_drill_that_ended_before_keying_stops_stage_3(self):
+        rc, ran, log = self.day(OK, stage=3, drill_out="ended")
+        self.assertEqual(rc, 1)
+        self.assertEqual(ran, [])
+        self.assertIn("TX locked", log[-1]["why"][0])
+
+    def test_fw3_every_keyed_test_blocked_stops(self):
+        rc, ran, log = self.day(OK, stage=3, results={"T-A3-36": "blocked"})
+        self.assertEqual(rc, 1)
+        self.assertIn("every keyed test blocked", log[-1]["why"][0])
 
     def test_f1_confirmed_in_stage_1(self):
         rc, ran, log = self.day(dict(OK, **{"after F1": False}))
