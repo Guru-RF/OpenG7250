@@ -1000,3 +1000,150 @@ def t_b10_30(ctx: Ctx):
                 p.stop()
                 h.stop()
     ctx.part("a cycle that ends by a takeover: needs a second bench host taking the session (net.hosts)")
+
+
+# ---- M4 bodies, batch 5a: the CWX keyer (T-B10-26, -29, -36) -----------------------------------------------------
+def hold_b5(cw, b5: int, secs: float):
+    """High Priority byte 5 held at `b5` (CWX, dot, dash bits as given, nothing added) for `secs`, every 20 ms."""
+    import time as _t
+    from .p2 import PORT_HP, high_priority
+    from .t_atu import F_TX
+    end = _t.monotonic() + secs
+    while _t.monotonic() < end:
+        cw.h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, cwx=b5))
+        _t.sleep(0.02)
+
+
+def key_events(ctx, start: bool):
+    """key.log's key entries between a start and a stop (testlist-format v1.5)."""
+    from .t_cw import read_all
+    if start:
+        ctx.fixture("key.log", action="start")
+        return None
+    return read_all(ctx)["key"]
+
+
+@test("T-B10-29")
+def t_b10_29(ctx: Ctx):
+    """With byte 5 bit [0] clear, bits [1] and [2] never key; with bit [0] set, a dot or dash 0->1 keys the keyer,
+    whose elements follow the keyer speed of DUC-specific byte 9; bit [0] alone never keys."""
+    from .t_cw import DASH, IAMBIC, owner, repeated
+    with owner(ctx) as cw:
+        cw.setup(IAMBIC, 20)
+        for label, b5 in (("dot without CWX", DOT), ("dash without CWX", DASH), ("both without CWX", DOT | DASH),
+                          ("CWX alone", CWX)):
+            cw.idle(0.6)
+            key_events(ctx, True)
+            hold_b5(cw, b5, 0.3)
+            hold_b5(cw, 0, 0.1)
+            keys = [e for e in key_events(ctx, False) if e.get("on")]
+            ctx.eq(f"{label} held 300 ms: no key", len(keys), 0)
+        cw.idle(0.2)
+        repeated(ctx, cw, "CWX with dot, S 20 (unit 60 ms)", DOT, 690, dash=False)
+        cw.idle(0.2)
+        cw.duc(IAMBIC, 40)
+        repeated(ctx, cw, "CWX with dot, S 40 (unit 30 ms)", DOT, 430, dash=False)  # the release mid-period
+        cw.idle(0.2)
+        repeated(ctx, cw, "CWX with dash, S 40", DASH, 500, dash=True)
+
+
+@test("T-B10-26", whole=True)
+def t_b10_26(ctx: Ctx):
+    """With byte 5 bit [0] set, a dash bit held at 1 for 720 ms is not cut; held for more than 1 s it unkeys between
+    1000 and 1010 ms with TX_STATE reason 9, arm kept, also while the keyer forms elements; it keys again only after
+    both bits are 0 and a new 0->1 edge. The unkey's time from rf.log (model): the key event."""
+    from .t_atu import tx_state
+    from .t_cw import DASH, HANG_MS, IAMBIC, owner
+    with owner(ctx) as cw:
+        cw.setup(IAMBIC, 20)
+        if "rf.log" not in ctx.endpoint.get("fixtures", []):
+            ctx.part("the unkey between 1000 and 1010 ms after the press: rf.log (reference model)")
+        cw.idle((HANG_MS + 100) / 1000)
+        log = cw.play([(0, DASH), (720, 0)], 720 + HANG_MS + 200)
+        p = log.edge(0)
+        ctx.check("dash held 720 ms: the keyer forms elements", len(log.marks) >= 2, f"{len(log.marks)} marks")
+        ts = tx_state(h=cw.h)
+        ctx.check("dash held 720 ms: not cut (no reason 9)", ts is not None and ts >> 16 & 0xFF != 9, f"TX_STATE {ts}")
+        cw.idle((HANG_MS + 100) / 1000)
+        log = cw.play([(0, DASH)], 1250)  # still held at the end
+        p = log.edge(0)
+        ts = tx_state(cw.h)
+        ctx.eq("dash held 1.25 s: unkeyed, reason 9, the arm kept",
+               ((unkey_word(ts) or (None,))[:2], arm_state(cw.h)), ((0, 9), 1))
+        if log.rf is not None:
+            offs = [e["t_us"] for e in log.rf if e["kind"] == "key" and e["value"] == 0 and e["t_us"] > p]
+            ctx.check("the unkey between 1000 and 1010 ms after the press (rf.log key 0)",
+                      bool(offs) and 1_000_000 <= offs[0] - p <= 1_010_000,
+                      f"{(offs[0] - p) / 1000 if offs else None} ms after the press")
+            again = [e for e in log.rf if e["kind"] == "key" and e["value"] == 1 and offs and e["t_us"] > offs[0]]
+            ctx.eq("still held after the cut: no new key", len(again), 0)
+        log = cw.play([(0, 0), (150, DASH), (400, 0)], 400 + HANG_MS + 200)
+        ctx.check("after both bits at 0 and a new 0->1 edge: it keys again", bool(log.marks), f"{len(log.marks)} marks")
+
+
+@test("T-B10-36", whole=True)
+def t_b10_36(ctx: Ctx):
+    """Break-in set, armed: inside a PTT transmission a KEY closure or CWX paddle edge forms no RF, the keyer stops,
+    and the PTT transmission continues; during the hang delay of a CWX transmission a PTT 0->1 edge is refused and,
+    still held after the hang delay, does not key until a new 0->1 edge; a change of byte 5 bit [7] or bit [1] while
+    keyed applies only after the unkey (B10.5b)."""
+    from .t_atu import F_TX, tx_state
+    from .t_cw import BREAK_IN
+    from .t_m3_atu import Owner
+    with Host(ctx.net) as h:
+        o = Owner(ctx, h)
+        o.hp = dict(duc0_hz=F_TX)
+        o.setup(2, cw_opts=BREAK_IN, hang=500)
+        try:
+            o.set(ptt=True)
+            o.idle(0.15)
+            key_events(ctx, True)  # from inside the PTT transmission: its own key-on is not an element
+            ts0 = tx_state(h)
+            ctx.eq("a PTT transmission (break-in set): keyed, source 1", None if ts0 is None else (ts0 & 1, ts0 >> 8 & 0xF),
+                   (1, 1))
+            o.set(cwx=CWX | DOT)
+            o.idle(0.2)
+            o.set(cwx=0)
+            o.idle(0.1)
+            ts1 = tx_state(h)
+            ctx.eq("a CWX paddle edge inside it: the PTT transmission continues, source still 1",
+                   None if ts1 is None else (ts1 & 1, ts1 >> 8 & 0xF), (1, 1))
+            elems = [e for e in key_events(ctx, False) if e.get("on")]
+            o.set(ptt=False)
+            o.idle(0.1)
+            ctx.eq("and the keyer formed no element (key.log: no key-on of an element)", len(elems), 0)
+            o.idle(0.6)
+            # a CWX transmission, then PTT during its hang delay
+            o.set(cwx=CWX | DOT)
+            o.idle(0.08)
+            o.set(cwx=0)
+            o.idle(0.1)  # inside the 500 ms hang delay
+            o.set(ptt=True)
+            o.idle(0.1)
+            ts = tx_state(h)
+            ctx.eq("PTT 0->1 during the CWX hang delay: refused (the transmission stays source 2)",
+                   None if ts is None else (ts & 1, ts >> 8 & 0xF), (1, 2))
+            o.idle(0.6)  # past the hang delay, PTT still held
+            ctx.eq("PTT still held after the hang delay: not keyed", (tx_state(h) or 0) & 1, 0)
+            o.set(ptt=False)
+            o.idle(0.05)
+            o.set(ptt=True)
+            o.idle(0.15)
+            ts = tx_state(h)
+            ctx.eq("a new 0->1 edge: keyed, source 1", None if ts is None else (ts & 1, ts >> 8 & 0xF), (1, 1))
+            # break-in cleared while keyed (PTT): applies only after the unkey
+            h.send(PORT_DUC, duc_specific(cw=0, speed=20, weight=50, hang=500))
+            o.idle(0.05)
+            o.set(ptt=False)
+            o.idle(0.2)
+            o.set(cwx=CWX | DOT)
+            o.idle(0.15)
+            ctx.eq("after the unkey break-in is clear: a CWX edge with no PTT keys nothing", (tx_state(h) or 0) & 1, 0)
+            o.set(cwx=0)
+            o.idle(0.1)
+        finally:
+            o.set(ptt=False, cwx=0)
+            o.idle(0.6)
+            h.stop()
+    ctx.part("a KEY closure: the KEY pin (hw.input); the change of bit [7] or [1] judged while still keyed (its "
+             "deferral) beyond the state after the unkey")
