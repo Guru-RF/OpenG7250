@@ -2322,6 +2322,7 @@ impl Radio {
                         self.hw.tx_levels = false;
                         self.log_key(t, false);
                         self.rf.note(t, "rf", 0);
+                        self.last_unkey_at = Some(t); // RF commanded ends with the element: t_blank from here (A3.9a item 6)
                     }
                 }
                 keyer::Out::On(t) => {
