@@ -248,6 +248,10 @@ Readings: `band_index`, `freq_Hz`, `drive`, `meter_fwd_mW`, `raw_fwd_mean`, `raw
 On one band at 50 % of the cap: key a CW carrier at PEP *P*, then a two-tone signal (two equal
 tones 1 kHz apart) at the same PEP *P* on the wattmeter. A peak detector reads the same word for
 both; a mean detector reads the two-tone at half the power (mean = PEP / 2).
+The two-tone signal needs a host that sends two tones as DUC I&Q. g7250ctl's key path sends a
+constant carrier only, so until it can, the 2.4-two_tone rows come from another P2 host that
+sends two-tone I&Q under the same cap, or 2.4 waits and the detector kind is taken from the HIS
+(HIS-11: PEP or average detector), with 2.4-a open.
 Check: 2.4-a the two-tone reading over the CW reading, in power, that is (raw two-tone / raw CW)²
 as power goes with the word squared (B9.3), is above 0.9 (peak), or between 0.4 and 0.6 (mean); anything else stops and goes to ON8ST. Kind 2 (PEP with envelope samples) holds only if
 the HIS shows envelope samples reach the firmware (HIS-11); else 1 for a peak detector, 0 for a
