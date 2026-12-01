@@ -8,8 +8,8 @@
   the `tb/proposed` log (commits that carry each decision's test body or model change).
 - How to answer: per number, "a", "b" or a change. "Rec." is the proposed default of the
   decision file. "Tests" are the test ids in `applied/all` that the decision adds or rewrites.
-  "Trial" is the latest `tb/proposed` commit naming the decision. A result is shown only where
-  tb reported one to this session; the counted `--proposed` results are not reported yet.
+  "Trial" is the latest `tb/proposed` commit naming the decision. The verdicts of the third,
+  uncounted trial are in section "Third trial" below.
 
 | No. | Question (yes = rec.) | What it changes | Rec. | Tests | Trial |
 |-----|-----------------------|-----------------|------|-------|-------|
@@ -76,3 +76,49 @@ Also for your answer, from `analysis/measurement-protocols.md` (analysis, not de
   means one set per `tx_band` entry and does not fit a receive level. ctl proposes sets by receive
   frequency range, `{start_hz, stop_hz, level_fs_cdbm}`, and uses that form provisionally. If you
   agree, 0106 is amended to say so.
+
+## Third trial (uncounted), per decision
+
+The verdicts emu sent on 2026-12-01: an **uncounted** trial of the proposed decisions. Image fw-m2
+prep/all2 26a19e0, which holds 0084–0108 without 0105, so 0105 and 0110–0112 were not in it. Bench
+tb/proposed 09476f4, emulator bb33b50 with `emulator.proposed`, run 18:36–20:03. Totals over the
+whole run: pass 146, fail 3, skip 58, blocked 18, error 0, of 225.
+
+- skip: the bench cannot judge the test on this target (on the emulator, mostly a key or a
+  fixture it lacks);
+- blocked: the test waits for a measurement on the radio;
+- not run: the test is not among the 225, being a needs-radio target or not on this image.
+
+| No. | Tests and their verdicts |
+|-----|--------------------------|
+| 0084 | T-A3-63 skip; T-A1-28 blocked; T-A1-87 pass; T-A3-16, T-B8-16, T-B10-12 not run |
+| 0085 | T-A3-64 skip |
+| 0086 | T-B10-48 skip |
+| 0088 | T-A3-61 pass; T-A3-21, T-B10-13 not run |
+| 0089 | T-A3-65 skip |
+| 0090 | T-A3-66 skip |
+| 0091 | T-B8-14 not run |
+| 0094 | T-A1-87 pass; T-A3-03 pass; T-A1-64 skip; T-A1-96 **fail** |
+| 0095 | T-A1-102 pass |
+| 0098, 0099, 0100, 0101, 0102, 0103, 0106 | T-A1-103, T-B8-22, T-B8-23, T-B8-24, T-B9-07, T-A3-67, T-A1-105: each skip |
+| 0104 | T-A1-86 skip; T-A1-92 skip |
+| 0105 | T-A1-104 skip (0105 not in the image) |
+| 0107 | T-A3-68 skip; T-B8-13 not run |
+| 0108 | T-B5-24 skip |
+| 0110 | T-B5-12 **fail** (0110 not in the image) |
+| 0111 | T-B11-12 **fail**; T-A1-12 not run (0111 not in the image) |
+| 0112 | T-A1-106 not run (not in the image) |
+| 0087, 0092, 0093, 0096, 0097, 0109 | no test (process decisions, or checked through other tests) |
+
+The three fails, as emu reports them:
+- **T-A1-96** is a bench item with tb, under 0094 (T-A1-94, a skip, is with tb too). It is the same
+  fail as the second trial's.
+- **T-B11-12** is fixed in fw/v2 2626c4f, which this image does not hold. Its link-local case is
+  0111's, and 0111 was not in the image.
+- **T-B5-12** is a timing test, judged only in a counted run's quiet part. Its reason value is 0110's,
+  and 0110 was not in the image.
+
+So no fail points at a proposed decision's text. The many skips say that most of the decisions' own
+tests cannot yet be judged on the emulator: they need the TX path (M4) or a fixture
+(`analysis/coverage-audit-m1-m5.md` O1). Where they ran, they pass: T-A1-87, T-A1-102, T-A3-03 and
+T-A3-61. This trial counts for nothing; the counted run of item 3 is still to come.
