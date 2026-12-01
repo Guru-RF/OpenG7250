@@ -15,7 +15,7 @@ import struct
 import time
 from contextlib import contextmanager
 
-from .core import Blocked, Ctx, PartSkip, RadioClock, Skip, judge_silent, radio_wait, test
+from .core import is_model, Blocked, Ctx, PartSkip, RadioClock, Skip, judge_silent, radio_wait, test
 from .mgmt import Mgmt
 from .p2 import (PORT_REG, STREAM_STATUS, TX_MODE_CLASS, Host, parse_regs, value, wait_reachable, write_status)
 from .update import HW_ID, SECTOR, Updater, header, image, layout, version_of
@@ -106,7 +106,7 @@ def good_package(ctx, slot: int, ver, seed: int):
         if f["slot"] not in (0, slot):
             raise PartSkip(f"params.package_slot_{'ab'[slot - 1]} is linked for slot {f['slot']}")
         return img, h, f["version"]
-    if "model" in ctx.endpoint:
+    if is_model(ctx.endpoint):
         img = model_image(SMALL, slot, newer(ver), seed=seed)
         return img, pkg(img, newer(ver), slot), newer(ver)
     raise PartSkip(f"needs a real package (params.package_slot_{'ab'[slot - 1]}) to pass UPDATE_VERIFY")
@@ -472,7 +472,7 @@ def advance(ctx, s: float):
     assumed: about 1x while the image is busy) plus 60 s, at least 120 s (a restart inside a short
     step). Where hw.observe is offered, the emulated time before and after is read, and an answer
     that came before s seconds of radio time passed is noted."""
-    obs = "hw.observe" in ctx.endpoint.get("fixtures", []) and "model" not in ctx.endpoint
+    obs = "hw.observe" in ctx.endpoint.get("fixtures", []) and not is_model(ctx.endpoint)
     t0 = (ctx.fixture("hw.observe") or {}).get("t_us") if obs else None
     w0 = time.monotonic()
     ctx.fixture("time.advance", _timeout=max(s + 60, 120), us=int(s * 1e6))
@@ -705,7 +705,7 @@ def trial_step(up: float | None) -> float | None:
 
 def observe_us(ctx) -> int | None:
     """hw.observe t_us now (emulated time), or None where not offered."""
-    if "hw.observe" not in ctx.endpoint.get("fixtures", []) or "model" in ctx.endpoint:
+    if "hw.observe" not in ctx.endpoint.get("fixtures", []) or is_model(ctx.endpoint):
         return None
     try:
         return (ctx.fixture("hw.observe") or {}).get("t_us")
@@ -727,7 +727,7 @@ def network_up_us(sock: list[dict], after_us: int | None) -> int | None:
 
 def net_up_offered(ctx) -> bool:
     fx = ctx.endpoint.get("fixtures", [])
-    return "sock.log" in fx and "hw.observe" in fx and "model" not in ctx.endpoint
+    return "sock.log" in fx and "hw.observe" in fx and not is_model(ctx.endpoint)
 
 
 def trial_confirms(ctx, u: Updater, a, counted: bool):
@@ -1010,7 +1010,7 @@ def t_a1_88(ctx: Ctx):
     nv = newer(ver)
     # (case, image, header or None, the check words the log may name: A1.8 "Log names")
     cases = [("no image record", image(SMALL, seed=881), None, {"no-record"})]
-    if "model" in ctx.endpoint:
+    if is_model(ctx.endpoint):
         # the model's own record (0067 leaves the layout to the firmware)
         mi = lambda **kw: model_image(SMALL, other, nv, seed=882, **kw)
         base_run = 0x08000000 + {1: 2, 2: 4}[run] * 128 * 1024
@@ -1196,7 +1196,7 @@ def corrupt(ctx, slot: int, release: bool = False, length: int | None = None):
         real = real_package(ctx, slot)
         if real:
             length = real[2]["length"]
-        elif "model" in ctx.endpoint:
+        elif is_model(ctx.endpoint):
             length = 2
         else:
             raise PartSkip(f"the image length in slot {'AB'[slot - 1]} is unknown: needs params.package_slot_{'ab'[slot - 1]}")
@@ -1316,7 +1316,7 @@ def t_a1_90(ctx: Ctx):
     # the change (on the reference model, which runs no code from the slot, by a RESTART)
     corrupt(ctx, a[1])
     try:
-        cycled = "power.cycle" in ctx.endpoint.get("fixtures", []) and "model" not in ctx.endpoint
+        cycled = "power.cycle" in ctx.endpoint.get("fixtures", []) and not is_model(ctx.endpoint)
         if cycled:
             ctx.fixture("power.cycle")
             wait_reachable(ctx, "a power cycle after the active slot changed")
@@ -1334,7 +1334,7 @@ def t_a1_90(ctx: Ctx):
     finally:
         corrupt(ctx, a[1], release=True)
     # 3: both slots changed: safe state, no answer (an emulator; the model does not model it)
-    if "model" in ctx.endpoint:
+    if is_model(ctx.endpoint):
         ctx.part("both slots changed: not run on the reference model (the safe state without network is not modelled)")
         return
     ctx.need("power.cycle")

@@ -16,7 +16,7 @@ import select
 import struct
 import time
 
-from .core import Ctx, test
+from .core import is_model, Ctx, test
 from .p2 import (collect_for, PORT_DISC, PORT_DUCIQ, PORT_REG, TX_ARM_STATE, TX_ARM_TOKEN, Host, general,
                  need_token, parse_regs, value, write_status)
 
@@ -31,7 +31,7 @@ def same_clock(ctx) -> bool:
     """The host's wall clock is the radio's clock: the reference model (its endpoint has a
     "model" entry). On an emulator emulated time can run slower than wall time, so 10 ms gaps
     measured on the host are not the radio's gaps (until v1.6 stamps sends in emulated time)."""
-    return "model" in ctx.endpoint
+    return is_model(ctx.endpoint)
 
 
 def netlog_start(ctx) -> bool:

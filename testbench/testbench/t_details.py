@@ -11,7 +11,7 @@ import os
 import struct
 import time
 
-from .core import Ctx, NotShown, PartSkip, RadioClock, Skip, test
+from .core import is_model, Ctx, NotShown, PartSkip, RadioClock, Skip, test
 from .mgmt import (FLASH_WINDOW_S, SavedCalibration, Mgmt, build, CMD, config_tlv, parse_log, parse_stats, read_log, req_retransmit,
                    send_retransmit, signed, stats, tlv)
 from .p2 import (PORT_DDC, PORT_DISC, PORT_DUC, PORT_DUCIQ, PORT_HP, Host, ddc_specific, duc_specific, general, high_priority,
@@ -942,7 +942,7 @@ def t_a3_62(ctx: Ctx):
     from .t_update import activate_new, rx_works, trial_rolls_back, updating
     ctx.no_pass = True
     s = secret_of(ctx)
-    model = "model" in ctx.endpoint  # the model has the log line; it models no faults
+    model = is_model(ctx.endpoint)  # the model has the log line; it models no faults
 
     def judge(label: str, want: bool, reason: str | None = None):
         log = entries(ctx)

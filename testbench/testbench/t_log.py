@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import time
 
-from .core import Ctx, PartSkip, test
+from .core import is_model, Ctx, PartSkip, test
 from .mgmt import Mgmt, read_log, req_retransmit, tlv
 from .p2 import wait_reachable
 from .t_update import (SMALL, Updater, activate_new, advance, facts, image, need_clock, newer, pkg, restart, rx_works, secret,
@@ -33,7 +33,7 @@ def entries(ctx) -> list[tuple[int, int, str]]:
 
 def ram_kept(ctx) -> bool:
     """On the radio the log may start empty until P-SYS-9 is set (0068); elsewhere it is kept."""
-    return "model" in ctx.endpoint or ctx.endpoint.get("kind") != "radio" or bool(ctx.params.get("p_sys_9"))
+    return is_model(ctx.endpoint) or ctx.endpoint.get("kind") != "radio" or bool(ctx.params.get("p_sys_9"))
 
 
 def last_start(log: list) -> int | None:

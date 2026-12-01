@@ -234,8 +234,20 @@ class Clock(unittest.TestCase):
 
     def test_wall_clock_on_the_model(self):
         class Ctx:
-            endpoint = dict(fixtures=["hw.observe"], model={})
+            endpoint = dict(kind="refmodel", fixtures=["hw.observe"], model={})
         self.assertFalse(core.RadioClock(Ctx()).emu)
+
+    def test_an_emulator_with_a_proposed_list_still_reads_as_an_emulator(self):
+        """1 Dec: emu's model.proposed block made the bench take the emulator for the model (a "model" key), so every
+        radio-time wait ran in host time. The model is known by its kind only."""
+        for ep in (dict(kind="emulator", fixtures=["hw.observe"], emulator=dict(proposed=["0104"])),
+                   dict(kind="emulator", fixtures=["hw.observe"], model=dict(proposed=["0104"]))):
+            class Ctx:
+                endpoint = ep
+            self.assertTrue(core.RadioClock(Ctx()).emu, ep)
+            self.assertFalse(core.is_model(ep), ep)
+        self.assertTrue(core.is_model(dict(kind="refmodel")))
+        self.assertFalse(core.is_model(dict(kind="radio", model={})))
 
 
 class NoticeFloor(unittest.TestCase):

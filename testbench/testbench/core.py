@@ -69,6 +69,13 @@ class Missing(Exception):
     bench error). Raised by Ctx.got() and by the helpers that read replies."""
 
 
+def is_model(endpoint: dict) -> bool:
+    """The reference model, by its own marker: the endpoint's kind "refmodel". Not by a "model" key: another target
+    may carry one too (the emulator's model.proposed list of 1 Dec made the bench take the emulator for the model, so
+    every radio-time wait ran in host time)."""
+    return endpoint.get("kind") == "refmodel"
+
+
 @dataclass
 class Ctx:
     endpoint: dict
@@ -283,7 +290,7 @@ class RadioClock:
 
     def __init__(self, ctx):
         self.ctx = ctx
-        self.emu = "hw.observe" in ctx.endpoint.get("fixtures", []) and "model" not in ctx.endpoint
+        self.emu = "hw.observe" in ctx.endpoint.get("fixtures", []) and not is_model(ctx.endpoint)
         self.total, self.last, self.wall, self.misses = 0.0, None, time.monotonic(), 0
 
     def now(self) -> float:

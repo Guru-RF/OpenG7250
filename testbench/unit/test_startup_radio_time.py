@@ -110,7 +110,7 @@ class SlowHost(unittest.TestCase):
     def test_real_time_model_unchanged(self):
         """On the model (no hw.observe) radio time is the wall clock: the wait counts wall seconds, as before."""
         emu = Emu(answer_s=12.0, speed=1.0)
-        ctx = Ctx(dict(radio=dict(ip=LL), fixtures=["power.cycle"], model="refmodel"))
+        ctx = Ctx(dict(radio=dict(ip=LL), fixtures=["power.cycle"], kind="refmodel"))
         ctx.fixture = emu.fixture
         with mock.patch("time.monotonic", emu.monotonic), mock.patch("time.sleep", emu.sleep):
             got, waited, capped = core.radio_poll(ctx, 22, emu.answers, every=0.25)
