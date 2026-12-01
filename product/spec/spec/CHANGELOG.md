@@ -189,14 +189,35 @@ Clarifications that change no decision, each with its commit on `spec/draft`:
   note (keep packets within the 0054 figures) (`cd8acde`).
 - B5.6: a C&C packet the G7250 discards (too short, or stale in numbered mode) does not feed the
   watchdog (`a4f30fc`).
+- B7: an ignored field is no RF-path change; T-A3-10, T-A3-49 and T-A3-55 follow (`ef61499`).
+- A3.1b: the TX low-pass filter's MAY never overrides the TX path check (`8012cf2`).
+- T-A3-21: the A3.6 relay set at a stop, standby, link loss or takeover is its TX-side part
+  (`174e2f9`).
+- B2.3: reads, DHCP and DUC I&Q are not flash work; T-B5-23 new, the burst cases under load
+  (`c98f5c2`).
+- Table B8-2 `LIMIT_SWR`, `LIMIT_PA_TEMP`: read 0 until S2 (T3) is known; T-A3-03 follows
+  (`d619a19`).
+- A3.6: lockups include a fault raised with FAULTMASK set; T-A3-62 follows (`ae417cd`).
+- B10.6 DUC0 rate and bits: `STREAM_STATUS` reasons 3 and 4; T-B10-10 follows (`1e52198`).
+- A3.9b item 1, T-B8-16: an `ATU_TUNE` in fault gets `NOT_ARMED` (`ecca1e4`).
+- Test rows cite their sections: 76 rows that named no section now cite the 34 sections that
+  `analysis/coverage-audit-m1-m5.md` section 2 assigns them to; no test changes what it judges
+  (`befde40`).
+- T-B6-28: the generator on one antenna port and a dummy load on the other, under the
+  signal-generator rule of [HIS] HIS 90; it said a dummy load on both ports (2026-12-01).
+- Part B Sources: 0020 and 0022 are no longer marked "proposed"; both are accepted (2026-12-01).
 
 Tools: `tools/trace.py` lists a decision whose status is "proposed" as "proposed, not applied"
 instead of failing it as untraced (`75a35d4`); `tools/spec_lint.py` (L1, L3) and `tools/trace.py`
 check every four-digit decision number, not only those below 0100 (`bb0160b`).
 
-Not changes in force: the proposed decisions 0084–0108 and the draft encodings of Annex P
+Not changes in force: the proposed decisions 0084–0112 and the draft encodings of Annex P
 (Tables P-2, P-3 and P-4, marked "proposed, not in force") wait for ON8ST; they are listed in
 `product-handover.md`.
+
+Also not in force: the proposed emulator tests T-A3-E01 to -E09 and T-B10-E01 to -E05 in Annex X3
+(after the A3 and the B10 test tables), from `analysis/coverage-audit-m1-m5.md` section 3; they
+count as tests once ON8ST accepts them.
 
 ## 1.0 — version 1.0, 2026-11-21 (tag `spec-v1.0`)
 

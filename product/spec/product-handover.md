@@ -145,8 +145,12 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0107 | `WARN` lifts below T1 minus the hysteresis; a reset clears no inhibit (judged again from the first reading; supply at start: over-voltage, or below the `UNKEY` value with 0091, amended); a trip counts when its action takes effect (`UNKEY` ends a transmission, `FAULT` at every entry); one sample over T3 and T4 is one trip (point 4, added) | proposed (2026-11-30) |
 
 | 0108 | A stop packet (run 0) stops the session and changes nothing else; a restart by the same host uses the receive state in force before the stop; a stale stop releases (point 4, amended) | proposed (2026-11-30) |
+| 0109 | M4 closes by ON8ST's decision on evidence: every v1.0 T-B10 test on the reference model and the emulator; on the radio with dummy loads P-PWR-2 measured, keying within the per-band limit, the limit drill, the AetherSDR backend transmitting; a list of what was not shown | proposed (2026-12-01) |
+| 0110 | Stream reason order 10, 8, 9: on a link below 100 Mbit/s every `STREAM_STATUS` byte reads 8 (B5.8), whatever the run bit | proposed (2026-12-01) |
+| 0111 | While the radio is link-local, every source counts as inside its own subnet for B11.15 (and A1.10, A1.6 C-7); with a leased or static address nothing changes | proposed (2026-12-01) |
+| 0112 | A measurement build takes its bias while keyed from P-PWR-5 in the stored calibration set, also when the set is incomplete; 0 with none | proposed (2026-12-01) |
 
-All numbers 0001–0108 are now in use; 0084–0108 are proposed, not accepted.
+All numbers 0001–0112 are now in use; 0084–0112 are proposed, not accepted.
 
 ## Open questions for ON8ST
 

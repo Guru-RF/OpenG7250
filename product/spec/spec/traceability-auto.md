@@ -86,7 +86,7 @@
 | 0082 | 0082 — Change into DHCP mode while running | 2 | 3 | network-interface: (top); network-interface: A1 Management channel; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0083 | 0083 — DHCP again after a decline | 2 | 3 | network-interface: (top); network-interface: A1 Management channel; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0084 | 0084 — A band whose limit in force is 0 W is closed | 2 | 0 |  | proposed, not applied |
-| 0085 | 0085 — Drive capped at the key, before RF | 2 | 0 |  | proposed, not applied |
+| 0085 | 0085 — Drive capped at the key, before RF | 2 | 1 | network-interface: Management channel, ownership, safety (A1–A3) | proposed, not applied |
 | 0086 | 0086 — One drive path for every TX source | 2 | 0 |  | proposed, not applied |
 | 0087 | 0087 — The AM field of the 50 MHz band entry | 1 | 1 | network-interface: Annex P — Pending hardware parameters | proposed, not applied |
 | 0088 | 0088 — The arm opens nothing; the TX path check runs whenever unkeyed | 2 | 0 |  | proposed, not applied |
@@ -110,4 +110,8 @@
 | 0106 | 0106 — Encodings of the other Annex P values | 2 | 1 | network-interface: Annex P — Pending hardware parameters | proposed, not applied |
 | 0107 | 0107 — WARN hysteresis, inhibits at a reset, and what counts as a trip | 2 | 0 |  | proposed, not applied |
 | 0108 | 0108 — The fields of a stop packet | 2 | 0 |  | proposed, not applied |
+| 0109 | 0109 — Closing M4 | 2 | 0 |  | proposed, not applied |
+| 0110 | 0110 — The stream reason on a slow link | 1 | 0 |  | proposed, not applied |
+| 0111 | 0111 — The radio's own subnet while link-local | 1 | 0 |  | proposed, not applied |
+| 0112 | 0112 — The bias in a measurement build | 3 | 0 |  | proposed, not applied |
 

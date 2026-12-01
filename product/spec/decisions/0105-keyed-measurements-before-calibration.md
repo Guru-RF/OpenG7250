@@ -8,7 +8,8 @@
   radio drills); 0094, 0095 (proposed).
 - Question for ON8ST: are the keyed calibration steps run only with a measurement build, under
   the conditions below (yes = (a))? The command's code and payload (item 3) were added on
-  2026-11-30, after 0105 went on the list.
+  2026-11-30, and the drive cap in the payload (items 3 and 4) on 2026-12-01, after 0105 went on
+  the list.
 
 ## Context
 
@@ -39,9 +40,11 @@ a radio drill ... not for a conformance test").
    clears it. Setting it is logged with the source and the cap.
    **The command** (amended 2026-11-30, before acceptance, on a g7250ctl question: the first text
    named no code and no payload). `SET_MEASUREMENT_FLAG`, code 0x0070, authenticated:
-   - request: the cap (u32, mW PEP, MSB first, B2.5); 0 clears the flag; any other length gets 17
-     (A1.4 "Malformed payload");
-   - reply: the cap in force (u32, mW; 0 with no flag);
+   - request: the power cap (u32, mW PEP, MSB first, B2.5), then the drive cap (u8, on the scale
+     of the P2 drive level, 0–255; item 4); a power cap of 0 clears the flag; any length other
+     than 5 gets 17 (A1.4 "Malformed payload");
+   - reply: the power cap in force (u32, mW; 0 with no flag), then the drive cap in force (u8);
+   - a first drive cap above 25 after a reset gets 48 and changes nothing;
    - a first cap above 5 000 mW after a reset, or a cap above the highest `tx_band` maximum, gets
      48 and changes nothing; on each band the cap in force is the lower of the cap and that band's
      maximum (item 4), so 50 MHz stays at 0 W until P-PWR-2;
@@ -51,8 +54,15 @@ a radio drill ... not for a conformance test").
    after a reset. The operator may raise it in later settings (a new flag, between sessions) up to
    the `tx_band` maximum of the band (Table A3-0), never beyond. The cap acts as a persistent C-3
    power limit on every band (Table A3-3, A3.4c), through the drive (0085) and the closed loop.
-   Before P-PWR-1 is measured, the drive is capped at 10 % of full scale until the operator raises
-   it after reading the external meter.
+   **The drive cap** (sharpened 2026-12-01, before acceptance, on a question from ctl and tb: the
+   first text said the drive "is capped at 10 % of full scale until the operator raises it", and
+   named no way to raise it). While the stored set holds no P-PWR-1, the radio cannot turn the
+   power cap into a drive. So the flag also carries a drive cap, and the drive in force is the
+   lower of the host's drive level (byte 345), the reduced drive of `REDUCE` (0086) and the drive
+   cap. At the first setting after a reset the drive cap is at most 25, which is 10 % of full
+   scale. The operator raises it only by a later setting, between sessions, after reading the
+   external meter at the cap in force, up to 255. Once the stored set holds P-PWR-1, the drive cap
+   is not applied: 0085 caps the drive from the power cap at every key.
 5. **Provisional limits.** Values not yet measured take a provisional value built into the
    measurement build, each stricter than any expected final value: SWR `UNKEY` above 2.0 (S2);
    PA temperature `UNKEY` at 60 °C (T3) on the raw NTC word through a conservative law; maximum

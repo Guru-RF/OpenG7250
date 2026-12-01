@@ -1,0 +1,130 @@
+# M4 evidence (status report)
+
+- Status: analysis, 2026-12-01, with the 70476ff results. Changes nothing normative. No decision yet names what closes
+  M4; this file lists the transmit tests the way `analysis/m3-evidence.md` lists M3's, so that
+  such a list can be drawn up from it. Test outcomes only; no RE content.
+- Inputs:
+  - the T-B10 tests of `spec/network-interface.md` at spec/draft 6c020c1, with the extra
+    tests T-B10-L01, -L07, -L09, -L11 and -L13;
+  - the catalogue in the tb tree (`testbench/catalogue/catalogue.json`, built from `spec/draft`
+    2fc2667): scope, target, pending Annex P values and needed fixtures;
+  - tb's test bodies at tb/v1.1 28980de (the `@test` registrations in `testbench/testbench/`;
+    "whole" marks a test that has no pass while one of its parts stands);
+  - tb's gap list `testbench/docs/model-coverage.md` (tb/v1.1 28980de; run at tb/v1.1 70476ff):
+    the parts each test has on the reference model, by the gap behind them (tb's group numbers);
+  - tb's per-test results of the reference-model runs at tb/v1.1 70476ff (model 52eb4aa; TX
+    unlocked and locked, fresh; 1 Dec 2026, sent by tb directly), for every B10 test.
+- Words as in `analysis/m3-evidence.md`: **pass**, **part**, **skip**, **no body**.
+
+## 1. What M4 is
+
+Design note §6, M4 row: "TX via arm and P2 transmit bit, TX IQ, drive level, within all limits;
+AetherSDR G7250 backend transmits" (0007, 0012, 0015; HIS-03, -10, -12, -17). B10: transmit only
+after M3 is closed (0007, header; 0092, proposed, says how M3 closes).
+
+Gates before the first key on the radio, whatever list closes M4:
+- `tx` bit 4: the calibration set holds every value of the Annex P freeze rule (A1.12; 0035);
+- 0093 (proposed): P-SYS-1 shown, or a mitigation decided by ON8ST;
+- M3 closed (B10 first paragraph).
+
+The AetherSDR half of the M4 row is outside the bench and not covered here.
+
+## 2. Summary
+
+| Set | Count |
+|---|---|
+| T-B10 tests in the spec, with the five L tests | 52 |
+| Out of v1.0's scope (T-B10-15, -37; 0030: KEY and hardware CW not in v1.0) | 2 |
+| In v1.0 | 50: catalogue target needs-radio 31, emulator 19 |
+| With a bench body at tb 28980de | 50 of 50 (15 of them "whole") |
+| With a part on the reference model (tb's gap list) | 13 |
+| On the reference model (70476ff) | 39 pass, 10 part, 1 skip (T-B10-01, not applicable) |
+
+Every v1.0 T-B10 test has a body. Each part is a gap of section 4; no T-B10 test fails where it
+counts.
+
+## 3. The 50 v1.0 tests
+
+"Reference model" is the result at 70476ff that counts: the unlocked instance, the locked one
+for a TX-locked test (T-B10-41, -42, -L01, -L07, -L11), both for T-B10-10. "Part on the model" is
+tb's group and part, "none" where tb's list names no part. The last column is what the radio
+run needs beyond the gates of section 1, from the catalogue.
+
+| Test | Subject (spec, shortened) | Target | Body (28980de) | Reference model | Part on the model (tb group) | On the radio later: needs |
+|---|---|---|---|---|---|---|
+| T-B10-01 | With `tx` bit 1 = 0, no arm is accepted and nothing keys. | emulator | yes | skip (not applicable: the claim is about a build without TX; r1.0 reports `tx` bit 1 = 1, 0036) | 11: its second case on `--tx locked` | — |
+| T-B10-02 | An arm with the correct `token XOR ARM_MAGIC` is confirmed by … | needs-radio | yes | pass | none | — |
+| T-B10-03 | Each arm precondition of B10.2 item 3, when violated, rejects the arm … | emulator | yes | pass | none | — |
+| T-B10-04 | A PTT bit already 1 at confirmation does not key; a later 0→1 edge … | needs-radio | yes (whole) | part | 12: a PTT packet that crosses the arm confirmation (the model handles its sockets in order) | — |
+| T-B10-05 | A stale token from an earlier arm or session does not arm. | needs-radio | yes | pass | none | — |
+| T-B10-06 | An arm without `TX_MODE_CLASS` is rejected with `NO_MODE_CLASS`; with … | needs-radio | yes (whole) | part | 4: the AM carrier and PEP settling "within 200 ms" | values P-PWR-3 |
+| T-B10-07 | While keyed, no High Priority packet for 500 ms (or the written … | needs-radio | yes | pass | none | — |
+| T-B10-08 | `KEYED_TIMEOUT` values above 500 ms or below 100 ms are not accepted. | emulator | yes | pass | none | — |
+| T-B10-09 | Continuous TX for 5 min (or the stricter value) unkeys and keeps the … | needs-radio | yes | pass | none | fixtures time.scale |
+| T-B10-10 | A DUC rate other than 192 or bits other than 24 refuses TX IQ and … | needs-radio | yes (whole) | pass (both instances, each judging the half the other cannot) | 11: the 14-before-3 half on `--tx locked`, the 3, 4 and EER half on `--tx unlocked` | — |
+| T-B10-11 | With TX source PTT and CW select clear (DUC-specific byte 5 bit [1] = … | needs-radio | yes | pass | none | values P-TIM-2 |
+| T-B10-12 | A TX request with DUC0 outside the transmit ranges does not key. | needs-radio | yes | pass | none | — |
+| T-B10-13 | SEND is asserted only while armed and keyed, before RF, and released … | needs-radio | yes (whole) | part | 9: `hw.trace` pa_dac (0088, proposed); 14: SEND released at a fault entry, judged with the faults of A3.5 | fixtures hw.observe |
+| T-B10-14 | `ATU_TUNE` without arm does not tune; with arm it tunes within its … | needs-radio | yes (whole) | pass | none | — |
+| T-B10-16 | A `KEYED_TIMEOUT` write outside 100–500 is rejected with `BAD_VALUE`; … | emulator | yes (whole) | pass | 11: on a locked model | — |
+| T-B10-17 | DUC-specific byte 5 bit [0] (EER) set refuses TX IQ with reason 12. | needs-radio | yes | pass | none | — |
+| T-B10-18 | DUC-specific bytes 14–15 = 0 and byte 16 = 0 are read as 192 ksps and … | emulator | yes | pass | none | — |
+| T-B10-19 | `TX_MODE_CLASS` values 0 and above 4 are rejected; the class returns … | emulator | yes | pass | none | — |
+| T-B10-20 | A repeated correct arm write while armed is answered and does not … | needs-radio | yes | pass | none | — |
+| T-B10-21 | DUC I&Q from a source other than the owner's IP address and port … | needs-radio | yes (whole) | part | 8: DUC I&Q from another IP address (another port is judged) | — |
+| T-B10-22 | `ATU_TUNE` = 1 while not armed is rejected with `NOT_ARMED` and does … | needs-radio | yes | pass | none | — |
+| T-B10-23 | During ATU tuning a PTT edge neither keys nor ends the tune; no High … | needs-radio | yes | pass | none | — |
+| T-B10-24 | With TX source PTT, CW select clear and `TX_MODE_CLASS` = 2 (CW), a … | needs-radio | yes (whole) | part | 1: source KEY, no underrun check | values P-TIM-2 |
+| T-B10-25 | General byte 58 bit [0] cleared while keyed unkeys with `TX_STATE` … | needs-radio | yes | pass | none | — |
+| T-B10-26 | With byte 5 bit [0] set, a dash bit held at 1 for 720 ms is not cut; … | needs-radio | yes (whole) | pass | none | — |
+| T-B10-27 | A `TX_MODE_CLASS` write with another value while keyed unkeys first … | needs-radio | yes | pass | none | — |
+| T-B10-28 | `ATU_TUNE` = 1 while a tune cycle runs is a no-op and the cycle … | needs-radio | yes | pass | none | — |
+| T-B10-29 | With byte 5 bit [0] clear, bits [1] and [2] never key; with bit [0] … | needs-radio | yes | pass | none | — |
+| T-B10-30 | After a tune cycle that fails, is aborted or ends by a takeover, the … | needs-radio | yes (whole) | part | 8: a tune cycle ended by a takeover | — |
+| T-B10-31 | `ATU_TUNE` = 1 repeated 100 ms after a cycle ended is a no-op … | needs-radio | yes | pass | none | — |
+| T-B10-32 | With TX source PTT, CW select clear and no DUC I&Q at the key, the … | needs-radio | yes (whole) | part | 4: the DUC gets zero samples while the FIFO is empty | values P-RF-3, P-RF-2, P-TIM-2 |
+| T-B10-33 | With CWX selected and keyer speed 20 wpm: with iambic set, both bits … | emulator | yes | pass | none | values the full calibration set; fixtures key.log |
+| T-B10-34 | Break-in clear, CW selected, armed: a PTT 0→1 edge keys (T/R relay, … | needs-radio | yes (whole) | part | 1: KEY closures forming RF, a closure held at the PTT edge; 4: the element's trailing ramp at the PTT release | fixtures hw.observe |
+| T-B10-35 | Break-in clear, armed, no PTT: KEY closures and CWX paddle edges form … | needs-radio | yes (whole) | part | 1: KEY closures and their report in status byte 4 | — |
+| T-B10-36 | Break-in set, armed: inside a PTT transmission a KEY closure or CWX … | needs-radio | yes (whole) | part | 1: a KEY closure inside a PTT transmission; 14: the byte 5 change judged while still keyed | — |
+| T-B10-38 | With TX source PTT and CW select clear, a DUC-specific packet with … | needs-radio | yes (whole) | pass | none | — |
+| T-B10-39 | With break-in clear, CW selected and `t_settle` 20 ms (reference … | needs-radio | yes | pass | none | values P-RF-2 |
+| T-B10-40 | With break-in clear, CW selected and no element, a PTT bit held by … | needs-radio | yes | pass | none | — |
+| T-B10-41 | With record `tx` bit 1 = 1 and bit 4 = 0 (transmit parameters of … | emulator | yes | pass (locked; fails by design unlocked) | none | — |
+| T-B10-42 | With record `tx` bit 4 = 0, DUC I&Q from the owner is discarded and … | emulator | yes | pass (locked; fails by design unlocked) | none | fixtures hw.observe |
+| T-B10-43 | With CWX, iambic set, *S* = 20 wpm and *W* = 50: a held dot paddle … | emulator | yes | pass | none | values the full calibration set; fixtures key.log |
+| T-B10-44 | Weight: at *S* = 20 wpm, *W* = 66 gives dot marks of 79.2 ms with … | emulator | yes | pass | none | values the full calibration set; fixtures key.log |
+| T-B10-45 | Strict character spacing: with bit [6] set, a paddle pressed 1.5 *T* … | emulator | yes | pass | none | values the full calibration set; fixtures key.log |
+| T-B10-46 | Iambic, dash paddle held: (a) dot paddle also pressed during the dash … | emulator | yes | pass | none | values the full calibration set; fixtures key.log |
+| T-B10-47 | An ATU tune cycle (reference model with a complete calibration set) … | emulator | yes | pass | none | values the full calibration set |
+| T-B10-L01 | TX frozen: record `tx` reads bit 0 = 1, bit 1 = 1 (0036), bits 2 and … | emulator | yes | pass (locked; fails by design unlocked) | none | — |
+| T-B10-L07 | TX frozen: `ATU_TUNE` = 0 from the owner is accepted as a no-op, … | emulator | yes | pass (locked; fails by design unlocked) | none | — |
+| T-B10-L09 | TX frozen: `TX_MODE_CLASS`, `KEYED_TIMEOUT`, `LIMIT_TX_TIME` and … | emulator | yes | pass | none | fixtures hw.observe |
+| T-B10-L11 | TX frozen: the HIS 85 safe state is held, traced from power-on, … | emulator | yes | pass (locked; fails by design unlocked) | none | fixtures hw.observe, power.cycle, net.hosts |
+| T-B10-L13 | TX frozen: `TX_STATE` bit 4 (PA disabled by the host) reads 1 while … | emulator | yes | pass | none | — |
+
+## 4. What is missing to show it, by gap
+
+| Gap (tb group) | Tests and their part | Shown by |
+|---|---|---|
+| 1 The KEY input | T-B10-24, -34, -35, -36: KEY's half of each rule; the KEY pin is not in v1.0 (0030), the bodies run the CWX half | not needed for v1.0; on the emulator or the radio if KEY comes in |
+| 4 The PA's time course | T-B10-06 (AM carrier and PEP settling within 200 ms), T-B10-32 (zero samples while the FIFO is empty), T-B10-34 (the trailing ramp at the PTT release) | a model PA with a time course and sample values, the emulator, or the radio after Annex P |
+| 8 A second bench host | T-B10-21 (DUC I&Q from another IP address), T-B10-30 (a tune cycle ended by a takeover) | a bench with a second host or address (`net.hosts`) |
+| 9 Emulator-only fixtures | T-B10-13 (`hw.trace` pa_dac, 0088 proposed) | the emulator |
+| 11 A model with other options | T-B10-01, -10, -16 (halves on `--tx locked` or `--tx unlocked`) | the model started with that option: no gap, only a second instance |
+| 12 Not modelled | T-B10-04 (a PTT packet that crosses the arm confirmation) | a model that can reorder its sockets, or the emulator |
+| 14 The test's own scope | T-B10-13 (SEND at a fault entry, judged with A3.5), T-B10-36 (byte 5 judged while keyed) | nothing: no gap |
+
+Other tests on the transmit path with parts in tb's list: T-B11-04 (group 12, sequence gaps on
+port 1029; judged since tb 2b0db62, pass 11/11) and T-B5-23 (groups 10 and 12, a
+DHCP renewal and `hp_gap_max_us`; GET_STATS lists it since tb 1291db3, still
+reported only).
+
+## 5. Open
+
+- T-B10-01: whether ON8ST agrees that it applies to no r1.0 build (0036), and so is not part of
+  M4's evidence.
+- The catalogue was built from spec/draft 2fc2667. Test text changed since then (0084 to 0108
+  are proposed and not applied here; editorial changes up to 6c020c1) is not reflected in its
+  targets and pending values.
+- A decision on what closes M4, if ON8ST wants one like 0092 for M3.
