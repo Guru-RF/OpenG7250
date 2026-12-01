@@ -23,6 +23,7 @@ class FakeRadio:
         self.writes, self.next_addr, self.flags = 0, STORE, 0
         self.newest = []  # addresses of the newest record's words
         self.broken = broken
+        self.bus = False  # flash.ecc asked with bus_fault (emu/bench ff87042)
 
     # --- fixtures ---
     def fixture(self, op, **a):
@@ -44,6 +45,7 @@ class FakeRadio:
             if self.broken == "ecc-late":
                 return dict(in_force=False)
             self.ecc.add(a["address"])
+            self.bus = self.bus or bool(a.get("bus_fault"))
             return dict(in_force=True)
         if op == "power.cycle":
             self.boot()
@@ -56,6 +58,10 @@ class FakeRadio:
             self.log.append(dict(op="ecc", type="double", address=sorted(self.ecc)[0], boot=2))
             if self.broken != "ecc":
                 self.value = self.prev
+            if self.bus and self.broken == "bus-reset":  # the bus fault not handled: the image restarts
+                self.log.append(dict(op="ecc", type="double", address=sorted(self.ecc)[0], boot=3))
+            if self.bus and self.broken == "bus-flag":  # the bus fault taken as an A3.5 fault
+                self.flags |= 1 << 3
 
     # --- a store write ---
     def write(self, v):
@@ -171,6 +177,34 @@ class FlashTestsTest(unittest.TestCase):
         self.assertEqual(run(keep, FakeRadio()), [])
         self.assertEqual(notes.count(t_flash.ECC_LIMIT), 1)  # two errors set, said once
         self.assertTrue(run(t_flash.t_a1_87, FakeRadio(broken="ecc")))
+
+    def test_a1_87_with_the_bus_fault_judges_no_fault_or_reset(self):
+        seen = []
+
+        def keep(ctx):
+            ctx.endpoint["fixture_options"] = {"flash.ecc": ["bus_fault"]}
+            t_flash.t_a1_87(ctx)
+            seen.append(ctx)
+        r = FakeRadio()
+        self.assertEqual(run(keep, r), [])
+        self.assertTrue(r.bus)  # flash.ecc was asked with bus_fault
+        self.assertNotIn(t_flash.ECC_LIMIT, seen[0].notes)  # the limit does not apply
+        names = [c["name"] for c in seen[0].checks]
+        self.assertTrue(any("the bus fault handled, FAULT_FLAGS 0" in n for n in names), names)
+        self.assertTrue(any("no reset from the bus fault" in n for n in names), names)
+
+    def test_a1_87_bus_fault_reset_or_fault_fails(self):
+        def keep(ctx):
+            ctx.endpoint["fixture_options"] = {"flash.ecc": ["bus_fault"]}
+            t_flash.t_a1_87(ctx)
+        for broken, what in (("bus-reset", "no reset from the bus fault"), ("bus-flag", "FAULT_FLAGS 0")):
+            failed = run(keep, FakeRadio(broken=broken))
+            self.assertTrue(any(what in c["name"] for c in failed), (broken, failed))
+
+    def test_a1_87_without_the_option_no_bus_fault_asked(self):
+        r = FakeRadio()
+        self.assertEqual(run(t_flash.t_a1_87, r), [])
+        self.assertFalse(r.bus)
 
     def test_a1_87_mark_not_in_force_is_not_judged(self):
         kept = []

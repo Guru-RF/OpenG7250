@@ -22,6 +22,7 @@ from .core import Ctx, PartSkip, RadioClock, test
 from .mgmt import Mgmt, identify
 from .p2 import wait_reachable
 from .t_flash import (LOST_LINE, REPLY_S, SECTOR, compaction_writes, cut_at_word, cut_entry, double_ecc, flog, flog_start, in_range, is_erase,
+                      no_fault_or_reset,
                       mg, need, plain, planned_cuts_seen, set_plain, set_tx_time, store_range, tx_time, words)
 from .t_store import BUILT_IN_TX_MS, address, change_secret, first_secret, has, keep_secret, sectors, where
 from .t_update import secret, updating
@@ -188,7 +189,9 @@ class State:
 
 @test("T-A1-92", whole=("flash.ecc", "flash.dump", "flash.fill", "power.cut", "sock.log", "power.cycle"))
 def t_a1_92(ctx: Ctx):
-    """A1.10 "The old secret in flash", B2.3 "Flash work" (0069 and its addendum). Emulator."""
+    """A1.10 "The old secret in flash", B2.3 "Flash work" (0069 and its addendum). Emulator. Where flash.ecc offers
+    bus_fault (emu/bench ff87042), each case with a double ECC error also judges that its bus faults were handled
+    (FAULT_FLAGS 0 after the case)."""
     need(ctx, "flash.log")
     original = secret(ctx)
     st = State(ctx, original)
@@ -216,8 +219,11 @@ def t_a1_92(ctx: Ctx):
                 ctx.part(f"{case.__name__}: not run after {broken}")
             else:
                 try:
+                    ctx.__dict__.pop("_ecc_bus_set", None)
                     if case(ctx, st) is False:  # a request or state the later cases build on did not come
                         broken = case.__name__
+                    if ctx.__dict__.pop("_ecc_bus_set", None):  # flash.ecc bus_fault (emu/bench ff87042)
+                        no_fault_or_reset(ctx, f"{case.__name__}: after the double ECC error's bus faults")
                 except PartSkip as e:
                     ctx.part(f"{case.__name__}: {e}")
                     if ctx.no_pass:  # an ECC mark not in force may still come: the later cases would meet it

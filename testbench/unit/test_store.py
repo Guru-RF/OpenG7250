@@ -309,10 +309,13 @@ class FakeCtx(core.Ctx):
             raise AssertionError(op)
 
 
-def run(broken="", without=()):
+def run(broken="", without=(), options=None, flags=0):
+    """`options`: the endpoint's fixture_options; `flags`: what FAULT_FLAGS reads (t_flash.fault_flags)."""
     original = bytes(range(32))
     st = Store(original, broken)
     ctx = FakeCtx(st, without)
+    if options:
+        ctx.endpoint["fixture_options"] = options
 
     @contextmanager
     def mg(ctx_, s):
@@ -359,7 +362,7 @@ def run(broken="", without=()):
                ident=lambda c: {11: b"\1" if st.secret else b"\0", 12: b"\0" if st.secret else b"\1\1\x2c", 23: b"\1"},
                Mgmt=mock.MagicMock(), run_texts=lambda c: [e[2] for e in st.log[t_log.last_start(st.log):]])
     ctx.runner_fault = None
-    with mock.patch.multiple(t_stale, **new):
+    with mock.patch.multiple(t_stale, **new), mock.patch.object(t_flash, "fault_flags", lambda c: flags):
         try:
             t_stale.t_a1_92(ctx)
         except core.RunnerFault as e:  # a planned cut that never came: no pass, and the checks before it still count
@@ -370,6 +373,28 @@ def run(broken="", without=()):
 
 def failed(ctx):
     return [f"{c['name']}: {c['detail']}" for c in ctx.checks if not c["ok"]] + (["runner"] if ctx.runner_fault else [])
+
+
+class EccBusFault(unittest.TestCase):
+    """emu/bench ff87042: with flash.ecc's bus_fault offered, each case that sets a double ECC error also judges that
+    its bus faults were handled (FAULT_FLAGS 0 after the case)."""
+    BUS = {"flash.ecc": ["bus_fault"]}
+
+    def test_handled(self):
+        ctx = run(options=self.BUS)
+        self.assertEqual(failed(ctx), [])
+        n = [c["name"] for c in ctx.checks if "the bus fault handled, FAULT_FLAGS 0" in c["name"]]
+        self.assertTrue(n, [c["name"] for c in ctx.checks])
+        self.assertNotIn(t_flash.ECC_LIMIT, ctx.notes)
+
+    def test_a_fault_flag_fails(self):
+        ctx = run(options=self.BUS, flags=1 << 3)
+        self.assertTrue(any("the bus fault handled, FAULT_FLAGS 0" in f for f in failed(ctx)), failed(ctx))
+
+    def test_without_the_option_not_judged(self):
+        ctx = run(flags=1 << 3)
+        self.assertFalse(any("the bus fault handled" in c["name"] for c in ctx.checks))
+        self.assertIn(t_flash.ECC_LIMIT, ctx.notes)
 
 
 class OldSecret(unittest.TestCase):

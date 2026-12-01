@@ -36,15 +36,41 @@ ECC_LIMIT = ("limit of the emulator: a double ECC error shows only in the flash 
              "read is not delivered; a pass does not cover 'without a fault or reset'")
 
 
-def double_ecc(ctx, address: int):
-    """A double ECC error at `address`; the result then says what the emulator cannot show. A mark
-    the emulator says is not in force is not judged: PartSkip, and no pass for the test."""
-    r = ctx.fixture("flash.ecc", _timeout=63, address=address, type="double")  # in force within 3 s, or it says not
+def ecc_bus_fault(ctx) -> bool:
+    """emu/bench ff87042: flash.ecc {..., bus_fault: true} (opt-in, listed in fixture_options) makes every read of a
+    double-marked word a bus fault on the read instruction, with no fault address, as the chip gives it; cleared by an
+    erase or flash.fill."""
+    return "bus_fault" in ((ctx.endpoint.get("fixture_options") or {}).get("flash.ecc") or [])
+
+
+def double_ecc(ctx, address: int) -> bool:
+    """A double ECC error at `address`, with the bus fault on every read of it where the endpoint offers it
+    (ecc_bus_fault); without it the result says what the emulator cannot show (ECC_LIMIT). A mark the emulator
+    says is not in force is not judged: PartSkip, and no pass for the test. True: the bus fault is delivered."""
+    bus = ecc_bus_fault(ctx)
+    kw = dict(bus_fault=True) if bus else {}
+    r = ctx.fixture("flash.ecc", _timeout=63, address=address, type="double", **kw)  # in force within 3 s, or not
     if isinstance(r, dict) and r.get("in_force") is False:
         ctx.no_pass = True
         raise PartSkip(f"not judged: the double ECC error at {address:#x} was not in force (flash.ecc in_force false)")
-    if ECC_LIMIT not in ctx.notes:
+    if not bus and ECC_LIMIT not in ctx.notes:
         ctx.notes.append(ECC_LIMIT)
+    if bus:
+        ctx.__dict__["_ecc_bus_set"] = True  # a case set a bus-faulting word: T-A1-92 judges FAULT_FLAGS after it
+    return bus
+
+
+def no_fault_or_reset(ctx, label: str, entries: list | None = None):
+    """After a double ECC error with its bus fault delivered: FAULT_FLAGS 0 (handled, no A3.5 fault), and, from
+    flash.log, no start after the one that saw the error (the fault made no reset)."""
+    ff = fault_flags(ctx)
+    ctx.check(f"{label}: the bus fault handled, FAULT_FLAGS 0", ff == 0, f"FAULT_FLAGS {ff}")
+    if entries is None:
+        return
+    ecc = [e.get("boot") for e in entries if e.get("op") == "ecc" and e.get("boot") is not None]
+    boots = [e.get("boot") for e in entries if e.get("boot") is not None]
+    ctx.check(f"{label}: no reset from the bus fault (no start after the one that saw the error, flash.log)",
+              bool(ecc) and max(boots) == min(ecc), f"ecc in start {sorted(set(ecc))}, starts {sorted(set(boots))}")
 
 
 def flog_start(ctx):
@@ -1231,8 +1257,9 @@ def lost_case(ctx, u, conf0: dict, with_set: bool) -> bool:
 @test("T-A1-87")
 def t_a1_87(ctx: Ctx):
     """A1.6 "Store writes" (0065): a double ECC error in a store record and in the newest commit
-    word. Not covered on the emulator: ECC_LIMIT. On the reference model the lost state of 0072 only
-    (c3.lose)."""
+    word. Where flash.ecc offers bus_fault (emu/bench ff87042), every read of the word is a bus fault and
+    'without a fault or reset' is judged (FAULT_FLAGS 0, no later start in flash.log); else not covered on
+    the emulator: ECC_LIMIT. On the reference model the lost state of 0072 only (c3.lose)."""
     if "c3.lose" in ctx.endpoint.get("fixtures", []):
         return lost_on_model(ctx)
     need(ctx, "flash.log", "flash.ecc", "power.cycle")
@@ -1264,7 +1291,7 @@ def t_a1_87(ctx: Ctx):
             continue
         addr = w[i]
         try:
-            double_ecc(ctx, addr)
+            bus = double_ecc(ctx, addr)
         except PartSkip as e:  # the mark may still come: nothing after it in this run is judged
             ctx.part(f"{where}: {e}")
             break
@@ -1273,10 +1300,14 @@ def t_a1_87(ctx: Ctx):
         with mg(ctx, s) as u:
             got = plain(u)
             ctx.eq(f"{where} unreadable: the store opens and uses the older record or generation", got, base)
-            ff = fault_flags(ctx)
-            ctx.check(f"{where}: FAULT_FLAGS 0 (no bus fault is delivered by the emulator, so not 'without a fault or reset')",
-                      ff == 0, f"FAULT_FLAGS {ff}")
-            ecc = [e for e in flog(ctx) if e.get("op") == "ecc"]
+            entries = flog(ctx)
+            if bus:  # the bus fault on each read of the word: 'without a fault or reset' is judged
+                no_fault_or_reset(ctx, where, entries)
+            else:
+                ff = fault_flags(ctx)
+                ctx.check(f"{where}: FAULT_FLAGS 0 (no bus fault is delivered by the emulator, so not 'without a fault or "
+                          "reset')", ff == 0, f"FAULT_FLAGS {ff}")
+            ecc = [e for e in entries if e.get("op") == "ecc"]
             ctx.check(f"{where}: the ECC error was seen by the radio", bool(ecc), f"{len(ecc)} ecc entries")
             flog_start(ctx)
             set_plain(u, base + 5)
