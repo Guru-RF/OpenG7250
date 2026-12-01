@@ -251,14 +251,21 @@ def simulated_prx2() -> bytes:
     return v
 
 
-def simulated_set() -> bytes:
+UNIT_IDS = ("P-RX-2", "P-SEN-1", "P-SEN-5", "P-PWR-1", "P-PWR-5", "P-ATU-1", "P-SEN-3", "P-RF-2")  # 0094 items 2, 6
+
+
+def simulated_set(ctx=None) -> bytes:
+    """The simulated calibration set: every id of the freeze rule; under 0094 (b) (a model with --proposed 0094) the
+    unit ids only (0094 point 6: a set holding a board id or an id marked "-" gets 48)."""
     # Annex P: "Every test ... runs against the reference model, with simulated values". P-RX-2 is sent in the
     # encoding Table P-1 fixes (0060), and (branch tb/proposed) P-SEN-1, P-PWR-2 and the Table P-4 values in the
     # encodings 0095 and 0106 propose (testbench/encodings.py, the same values as the model's own set): a value that
     # does not decode gets 48 (A1.12 item 1). The others have no encoding; one byte each.
     from .encodings import simulated
+    from .t_flash import proposed_on
+    ids = [p for p in FREEZE_SET if p in UNIT_IDS] if ctx is not None and proposed_on(ctx, "0094") else FREEZE_SET
     return calibration_payload({p: (simulated_prx2() if p == "P-RX-2" else (simulated(p) or b"\x01"))
-                                for p in FREEZE_SET}, date=1_763_683_200)
+                                for p in ids}, date=1_763_683_200)
 
 
 def arm_once(ctx, h: Host) -> int | None:
@@ -286,14 +293,14 @@ def _t_a1_63(ctx, c, h, s, saved):
     if True:
         h.start()
         h.drain(0.1)
-        r = c.authed("SET_CALIBRATION", s, simulated_set())
+        r = c.authed("SET_CALIBRATION", s, simulated_set(ctx))
         ctx.eq("while a P2 session runs: 57", r["status"] if r else None, 57)
         h.stop()
         r = c.authed("SET_CALIBRATION", s, calibration_payload({"P-XX-9": b"\x01"}))
         ctx.eq("unknown parameter id: 48", r["status"] if r else None, 48)
         g = c.req("GET_CALIBRATION")
         ctx.eq("after 48 nothing changed (set id as before)", g["payload"][:32] if g else None, saved.set_id)
-        r = c.authed("SET_CALIBRATION", s, simulated_set())
+        r = c.authed("SET_CALIBRATION", s, simulated_set(ctx))
         ctx.eq("complete set: 0", r["status"] if r else None, 0)
         ctx.eq("reply: TX calibrated", r["payload"][32:33] if r else None, b"\x01")
         set_id = r["payload"][:32] if r else b""
@@ -378,7 +385,7 @@ def _t_a1_65(ctx, s, c):
         rec = need_record(ctx, h)
         bands = [(rec[0x22 + 3 * i], rec[0x23 + 3 * i]) for i in range(rec.get(0x21, 0))]
         ctx.eq("tx_band entries = Table A3-0", bands, [(round(a * 1e6), round(b * 1e6)) for a, b in ranges])
-        r = c.authed("SET_CALIBRATION", s, simulated_set())
+        r = c.authed("SET_CALIBRATION", s, simulated_set(ctx))
         if not ctx.eq("simulated calibration set accepted", r["status"] if r else None, 0):
             return
         st = arm_once(ctx, h)
@@ -781,7 +788,7 @@ def t_b5_21(ctx):
         r = c.authed("CHANGE_SECRET", s, bytes(a ^ b for a, b in zip(os.urandom(32), mask)), challenge=ch)
         ctx.eq("armed: CHANGE_SECRET refused with 50", r["status"] if r else None, 50)
         h.keepalive()
-        r = c.authed("SET_CALIBRATION", s, simulated_set())
+        r = c.authed("SET_CALIBRATION", s, simulated_set(ctx))
         ctx.eq("armed: SET_CALIBRATION refused with 57 (a P2 session runs; 57 comes before 50, Table A1-3)",
                r["status"] if r else None, 57)
         h.keepalive()

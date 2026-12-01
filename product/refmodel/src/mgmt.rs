@@ -622,6 +622,14 @@ impl Mgmt {
                 (st::OK, v, None)
             }
             SET_CALIBRATION => match parse_cal(payload) {
+                // 0094 (b) point 6: a set holds unit ids only; a board id or one marked "-" gets 48, nothing changed
+                Some(c) if r.cfg.proposed_0094
+                    && c.entries.iter().any(|(k, _)| !crate::radio::UNIT_IDS.contains(&k.as_str())) => {
+                    let bad: Vec<&str> = c.entries.iter().map(|(k, _)| k.as_str())
+                        .filter(|k| !crate::radio::UNIT_IDS.contains(k)).collect();
+                    r.logf(&format!("calibration refused: not unit values (0094): {}", bad.join(", ")));
+                    (st::INVALID_CONFIG, vec![], None)
+                }
                 // A1.12 item 1: a value that does not decode gets 48 and changes nothing. P-RX-2 is the one value
                 // whose encoding Table P-1 fixes (0060); the others have none yet, so any value of them decodes.
                 Some(c) if c.entries.iter().any(|(k, v)| k == "P-RX-2" && crate::prx2::decode(v).is_none()) => {
@@ -638,7 +646,7 @@ impl Mgmt {
                     (st::INVALID_CONFIG, vec![], None)
                 }
                 Some(c) => {
-                    let complete = c.complete();
+                    let complete = c.complete_for(r.cfg.proposed_0094);
                     let id = c.id;
                     r.logf(&format!("calibration set by {} ({} entries, complete {complete})", rx.src, c.entries.len()));
                     if let Some((_, v)) = c.entries.iter().find(|(k, _)| k == "P-RX-2") {

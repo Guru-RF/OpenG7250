@@ -665,6 +665,9 @@ pub const FREEZE_SET: [&str; 19] = [
     "P-PWR-5", "P-SEN-1", "P-SEN-2", "P-SEN-3", "P-SEN-4", "P-SEN-5", "P-TIM-1", "P-TIM-2",
     "P-TX-1", "P-ATU-1",
 ];
+/// 0094 (b) items 2 and 6: the unit ids, the only ones a calibration set may hold (P-SEN-3 and P-RF-2 until a spec
+/// change marks them board); the others are board values the build holds or ids marked "-", never data of a set.
+pub const UNIT_IDS: [&str; 8] = ["P-RX-2", "P-SEN-1", "P-SEN-5", "P-PWR-1", "P-PWR-5", "P-ATU-1", "P-SEN-3", "P-RF-2"];
 /// Annex P freeze rule as amended by 0042 (P-RX-2) and 0050 (P-SYS-9).
 pub const FREEZE_EXTRA: [&str; 3] = ["P-ANT-1", "P-RX-2", "P-SYS-9"];
 /// Every parameter id of Table P-1.
@@ -683,6 +686,22 @@ impl Calibration {
     /// Complete for the freeze rule (Annex P): every FREEZE_SET parameter and P-ANT-1.
     pub fn complete(&self) -> bool {
         FREEZE_SET.iter().all(|p| self.has(p)) && FREEZE_EXTRA.iter().all(|p| self.has(p))
+    }
+    /// The set's part of the freeze rule: under 0094 (b) every unit id of the rule (the build holds the rest, A1.12
+    /// item 3 as 0094 items 4 and 6 word it); else complete().
+    pub fn complete_for(&self, p94: bool) -> bool {
+        if !p94 {
+            return self.complete();
+        }
+        FREEZE_SET.iter().chain(FREEZE_EXTRA.iter()).filter(|p| UNIT_IDS.contains(p)).all(|p| self.has(p))
+    }
+    /// The simulated set, unit ids only under 0094 (b) (a set may hold nothing else, 0094 point 6).
+    pub fn simulated_for(p94: bool) -> Self {
+        let mut c = Self::simulated();
+        if p94 {
+            c.entries.retain(|(k, _)| UNIT_IDS.contains(&k.as_str()));
+        }
+        c
     }
     /// A simulated complete set, for `--tx unlocked` (Annex P "Tests": simulated values).
     pub fn simulated() -> Self {
@@ -711,13 +730,13 @@ impl Radio {
         let proposed_0107a = cfg.proposed_0107a;
         let (rf_off_us, settle_first) = (cfg.t_rf_off_ms * MS, cfg.relays_settle);
         let cal = if cfg.calibrated {
-            Some(Calibration::simulated())
+            Some(Calibration::simulated_for(cfg.proposed_0094))
         } else if cfg.rx_params {
             Some(Calibration::simulated_rx())
         } else {
             None
         };
-        let record = cap::build(&cfg, cal.as_ref().map_or(false, |c| c.complete()) && (!cfg.proposed_0094 || cfg.build_pwr2), cal.as_ref().map_or(false, |c| c.has("P-RX-2")));
+        let record = cap::build(&cfg, cal.as_ref().map_or(false, |c| c.complete_for(cfg.proposed_0094)) && (!cfg.proposed_0094 || cfg.build_pwr2), cal.as_ref().map_or(false, |c| c.has("P-RX-2")));
         let persistent = [cfg.builtin_tx_time_ms, cfg.builtin_fwd_power_mw, cfg.builtin_swr_s2,
                           cfg.builtin_pa_temp_t3_mc];
         let mut r = Radio {
@@ -953,6 +972,14 @@ impl Radio {
     pub fn holds_s2_t3(&self) -> bool {
         if self.cfg.proposed_0094 { self.cfg.build_pwr2 } else { self.has_param("P-PWR-2") }
     }
+    /// Whether a value is held: under 0094 (b) a unit id by the set, P-PWR-2 by the build (build_pwr2), any other
+    /// board id by the build (built in); else by the set.
+    pub fn holds(&self, id: &str) -> bool {
+        if !self.cfg.proposed_0094 || UNIT_IDS.contains(&id) {
+            return self.has_param(id);
+        }
+        if id == "P-PWR-2" { self.cfg.build_pwr2 } else { true }
+    }
     /// Values that need the calibration set (A1.12 item 4): S2 and T3 are part of P-PWR-2.
     pub fn has_param(&self, id: &str) -> bool {
         self.cal.as_ref().map_or(false, |c| c.has(id))
@@ -960,7 +987,7 @@ impl Radio {
     /// Rebuild the record after a calibration change; only while no session runs (A1.12 item 1).
     pub fn rebuild_record(&mut self) {
         // 0094 (b): tx bit 4 needs the unit values in the set and the board values in the build
-        let complete = self.cal.as_ref().map_or(false, |c| c.complete()) && (!self.cfg.proposed_0094 || self.cfg.build_pwr2);
+        let complete = self.cal.as_ref().map_or(false, |c| c.complete_for(self.cfg.proposed_0094)) && (!self.cfg.proposed_0094 || self.cfg.build_pwr2);
         self.record = cap::build(&self.cfg, complete, self.has_param("P-RX-2"));
         // 0095: a P-SEN-1 of Table P-2 fills cal_info, cal_supply_c, cal_power and coupler (B4.8; B4.7)
         if self.cfg.proposed_0095 {
@@ -1608,7 +1635,7 @@ impl Radio {
     }
 
     fn rx_att_write(&mut self, v: u8, out: &mut Vec<Tx>) {
-        if !self.has_param("P-RF-4") {
+        if !self.holds("P-RF-4") {
             return;
         }
         let target = self.rx_att_pending.or(self.rx_att);
@@ -2431,7 +2458,7 @@ impl Radio {
             self.end_session(drop::RUN_CLEARED, false, out);
             return;
         }
-        if self.cfg.proposed_0101 && self.has_param("P-RF-4") {
+        if self.cfg.proposed_0101 && self.holds("P-RF-4") {
             self.fe_att_request(d[1443], out); // 0101: byte 1443, the RX step attenuator
         }
         let ptt = d[4] & 0b10 != 0;
@@ -2931,12 +2958,12 @@ impl Radio {
             0x0300..=0x0304 | 0x0306 | reg::SENSOR_VALID => 0,
             reg::ATU_TUNE => 0,
             reg::ATU_STATE => self.atu_state(),
-            reg::ANT_STATE if self.cfg.proposed_0099 && self.has_param("P-ANT-1") => self.antenna as u32,
+            reg::ANT_STATE if self.cfg.proposed_0099 && self.holds("P-ANT-1") => self.antenna as u32,
             reg::ANT_STATE => 0, // unknown until P-ANT-1 (Annex P)
             reg::ATU_MODE if self.cfg.proposed_0100 => if self.has_param("P-ATU-1") { self.atu_mode as u32 } else { 0 },
             reg::RX_PREAMP if self.group_present(a) => self.preamp as u32,
             reg::FRONTEND_STATE if self.group_present(a) => self.fe_att as u32 | (self.preamp as u32) << 8,
-            reg::ANT_SELECT if self.cfg.proposed_0099 => if self.has_param("P-ANT-1") { self.antenna as u32 } else { 0 },
+            reg::ANT_SELECT if self.cfg.proposed_0099 => if self.holds("P-ANT-1") { self.antenna as u32 } else { 0 },
             _ => return None,
         })
     }
@@ -3085,7 +3112,7 @@ impl Radio {
                 }
             }
             reg::ANT_SELECT if self.cfg.proposed_0099 => {
-                if !self.has_param("P-ANT-1") {
+                if !self.holds("P-ANT-1") {
                     W::Reject(0, wr::READ_ONLY)
                 } else if !(1..=2).contains(&v) {
                     W::Reject(cur, wr::BAD_VALUE)

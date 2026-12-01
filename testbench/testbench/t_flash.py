@@ -1327,7 +1327,7 @@ def lost_case(ctx, u, conf0: dict, with_set: bool) -> bool:
     if not ctx.eq(f"{label}: CLEAR_CALIBRATION 0", r["status"] if r else None, 0):
         return False
     if with_set:
-        r = u.req("SET_CALIBRATION", simulated_set())
+        r = u.req("SET_CALIBRATION", simulated_set(ctx))
         if not ctx.eq(f"{label}: the simulated set accepted", r["status"] if r else None, 0):
             return False
     ctx.fixture("c3.lose")
@@ -1367,7 +1367,7 @@ def lost_case(ctx, u, conf0: dict, with_set: bool) -> bool:
     else:
         ctx.eq(f"{label}: a SET_CONFIG of one band limit and S2: 48 (48 before 62)", st(every[1], s2t3[0]), 48)
         ctx.eq(f"{label}: a SET_CONFIG of every C-3 item: 62", st(*every, *s2t3), 62)
-        r = u.req("SET_CALIBRATION", simulated_set())
+        r = u.req("SET_CALIBRATION", simulated_set(ctx))
         if not ctx.eq(f"{label}: then a complete simulated set accepted", r["status"] if r else None, 0):
             return False
         conf = get_config(u.c)

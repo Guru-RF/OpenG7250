@@ -515,7 +515,7 @@ def t_a1_96(ctx: Ctx):
                               9 not in tags and 10 not in tags and 7 in tags, f"tags {tags}")
             g = ctx.got(c.req("GET_CALIBRATION"), "GET_CALIBRATION")
             ctx.eq("GET_CALIBRATION: 37 bytes, id zeros, date 0, source length 0, no entries", (g["status"], g["payload"]), (0, bytes(37)))
-            r = c.authed("SET_CALIBRATION", s, simulated_set())
+            r = c.authed("SET_CALIBRATION", s, simulated_set(ctx))
             ctx.eq("SET_CALIBRATION of the simulated set (P-RX-2 in the encoding of Table P-1): 0",
                    r["status"] if r else None, 0)
             # S2 and T3 are P-PWR-2 values, whose encoding Table P-1 does not fix yet: a set cannot be said to hold
@@ -528,7 +528,8 @@ def t_a1_96(ctx: Ctx):
 def _t_a1_96_0094(ctx, s, c, conf: dict, build: bool):
     """T-A1-96 under 0094 (b, proposed; applied/all 920cb8d): tags 9 and 10 follow the build alone. In a build
     without S2 and T3, none, whatever the set, and none in a SET_CONFIG reply either; in a build holding them, both,
-    with or without a set. GET_CALIBRATION with no set: 37 bytes."""
+    with or without a set. GET_CALIBRATION with no set: 37 bytes. 0094 point 6 (added 2026-12-01): a set holds unit
+    ids only; one holding a board id (P-RF-1) or an id marked "-" (P-SYS-1) gets 48 and changes nothing."""
     has = lambda t: 9 in t and 10 in t
     none = lambda t: 9 not in t and 10 not in t
     what = "a build holding S2 and T3" if build else "a build without S2 and T3"
@@ -542,8 +543,15 @@ def _t_a1_96_0094(ctx, s, c, conf: dict, build: bool):
                       none(tags) and 7 in tags, f"tags {tags}")
     g = ctx.got(c.req("GET_CALIBRATION"), "GET_CALIBRATION")
     ctx.eq("GET_CALIBRATION: 37 bytes, id zeros, date 0, source length 0, no entries", (g["status"], g["payload"]), (0, bytes(37)))
-    r = c.authed("SET_CALIBRATION", s, simulated_set())
-    if ctx.eq("SET_CALIBRATION of the simulated set: 0", r["status"] if r else None, 0):
+    from .mgmt import calibration_payload
+    from .t_mgmt import simulated_prx2
+    for other, kind in (("P-RF-1", "a board id"), ("P-SYS-1", "an id marked \"-\"")):
+        r = c.authed("SET_CALIBRATION", s, calibration_payload({"P-RX-2": simulated_prx2(), other: b"\x01"}))
+        ctx.eq(f"0094 point 6: a set holding {kind} ({other}): 48", r["status"] if r else None, 48)
+        g = ctx.got(c.req("GET_CALIBRATION"), "GET_CALIBRATION")
+        ctx.eq(f"and it changed nothing (still no set: 37 bytes of zeros)", g["payload"], bytes(37))
+    r = c.authed("SET_CALIBRATION", s, simulated_set(ctx))
+    if ctx.eq("SET_CALIBRATION of the simulated set (unit ids only under 0094): 0", r["status"] if r else None, 0):
         conf = get_config(c)
         ctx.check(f"{what}, with the simulated set: GET_CONFIG " + ("holds tags 9 and 10" if build else "still holds no tag 9 or 10"),
                   has(conf) if build else none(conf), f"tags {sorted(conf)}")
