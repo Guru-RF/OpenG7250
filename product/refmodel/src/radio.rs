@@ -2181,6 +2181,9 @@ impl Radio {
             // B11.6a unnumbered rule: t_edge - t_ref >= 10 ms (exact on the model); a 0->1 in the packet that
             // resynchronises is ignored and not latched
             let ok_10ms = t_ref.map_or(true, |t| now.saturating_sub(t) >= 10 * MS);
+            // rf.log "ptt_edge" (model only): the verdict of B11.6a on this 0->1 edge, 1 accepted (a TX request
+            // that goes on to the key rule of A3.1a and the RF path), 0 ignored and not latched (T-B11-13)
+            self.rf.note(now, "ptt_edge", (ok_10ms && !self.hp_no_edge) as u32);
             if ok_10ms && !self.hp_no_edge {
                 self.try_key(out);
             }

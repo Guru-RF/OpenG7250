@@ -254,9 +254,11 @@ fn main() {
         }
         // injected datagrams that are due, in their order (v1.7)
         while inject.first().map_or(false, |x| x.0 <= now()) {
-            let (_, src, port, data) = inject.remove(0);
+            let (at, src, port, data) = inject.remove(0);
             let rx = Rx { src, local_port: port, to_ip: None, data: &data };
-            let out = radio.on_datagram(now(), &rx);
+            // the arrival time is the placed time net.inject returned (t_us), not the loop's later pass: the
+            // differences between injected packets are then exact (B11.6a's 10 ms rule, T-B11-13)
+            let out = radio.on_datagram(at, &rx);
             send(&socks, out);
         }
         let tnow = now();
