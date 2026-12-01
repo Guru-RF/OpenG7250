@@ -621,7 +621,7 @@ impl Mgmt {
                 }
                 (st::OK, v, None)
             }
-            SET_CALIBRATION => match parse_cal(payload) {
+            SET_CALIBRATION => match parse_cal(payload, r.cfg.proposed_0102) {
                 // 0094 (b) point 6: a set holds unit ids only; a board id or one marked "-" gets 48, nothing changed
                 Some(c) if r.cfg.proposed_0094
                     && c.entries.iter().any(|(k, _)| !crate::radio::UNIT_IDS.contains(&k.as_str())) => {
@@ -1423,7 +1423,8 @@ fn cal_structure_ok(p: &[u8]) -> bool {
     true
 }
 
-fn parse_cal(p: &[u8]) -> Option<Calibration> {
+/// `p0102`: 0102 (proposed) adds P-SEN-6 to Annex P, so a set may hold it (under 0094 a unit value, spec 7de364e).
+fn parse_cal(p: &[u8], p0102: bool) -> Option<Calibration> {
     if p.len() < 5 {
         return None;
     }
@@ -1439,7 +1440,8 @@ fn parse_cal(p: &[u8]) -> Option<Calibration> {
         let vl = be16(p.get(i..i + 2)?, 0) as usize;
         let val = p.get(i + 2..i + 2 + vl)?.to_vec();
         i += 2 + vl;
-        if !ALL_PARAMS.contains(&id.as_str()) || val.is_empty() || entries.iter().any(|(k, _): &(String, Vec<u8>)| *k == id) {
+        let known = ALL_PARAMS.contains(&id.as_str()) || (p0102 && id == "P-SEN-6");
+        if !known || val.is_empty() || entries.iter().any(|(k, _): &(String, Vec<u8>)| *k == id) {
             return None;
         }
         entries.push((id, val));

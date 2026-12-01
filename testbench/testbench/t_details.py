@@ -550,6 +550,13 @@ def _t_a1_96_0094(ctx, s, c, conf: dict, build: bool):
         ctx.eq(f"0094 point 6: a set holding {kind} ({other}): 48", r["status"] if r else None, 48)
         g = ctx.got(c.req("GET_CALIBRATION"), "GET_CALIBRATION")
         ctx.eq(f"and it changed nothing (still no set: 37 bytes of zeros)", g["payload"], bytes(37))
+    from .t_flash import proposed_on
+    if proposed_on(ctx, "0102"):  # P-SEN-6 exists under 0102 only
+        r = c.authed("SET_CALIBRATION", s, calibration_payload({"P-RX-2": simulated_prx2(), "P-SEN-6": b"\x01"}))
+        ctx.eq("a set holding P-SEN-6 (unit or board, a unit value until marked board; spec 7de364e): 0",
+               r["status"] if r else None, 0)
+    else:
+        ctx.part("a set holding P-SEN-6 accepted (a unit value, spec 7de364e): needs a model with --proposed 0102 too")
     r = c.authed("SET_CALIBRATION", s, simulated_set(ctx))
     if ctx.eq("SET_CALIBRATION of the simulated set (unit ids only under 0094): 0", r["status"] if r else None, 0):
         conf = get_config(c)

@@ -251,7 +251,8 @@ def simulated_prx2() -> bytes:
     return v
 
 
-UNIT_IDS = ("P-RX-2", "P-SEN-1", "P-SEN-5", "P-PWR-1", "P-PWR-5", "P-ATU-1", "P-SEN-3", "P-RF-2")  # 0094 items 2, 6
+UNIT_IDS = ("P-RX-2", "P-SEN-1", "P-SEN-5", "P-PWR-1", "P-PWR-5", "P-ATU-1", "P-SEN-3", "P-RF-2",
+            "P-SEN-6")  # 0094 items 2, 6; P-SEN-6 "unit or board" (spec 7de364e)
 
 
 def simulated_set(ctx=None) -> bytes:

@@ -665,9 +665,11 @@ pub const FREEZE_SET: [&str; 19] = [
     "P-PWR-5", "P-SEN-1", "P-SEN-2", "P-SEN-3", "P-SEN-4", "P-SEN-5", "P-TIM-1", "P-TIM-2",
     "P-TX-1", "P-ATU-1",
 ];
-/// 0094 (b) items 2 and 6: the unit ids, the only ones a calibration set may hold (P-SEN-3 and P-RF-2 until a spec
-/// change marks them board); the others are board values the build holds or ids marked "-", never data of a set.
-pub const UNIT_IDS: [&str; 8] = ["P-RX-2", "P-SEN-1", "P-SEN-5", "P-PWR-1", "P-PWR-5", "P-ATU-1", "P-SEN-3", "P-RF-2"];
+/// 0094 (b) items 2 and 6: the unit ids, the only ones a calibration set may hold (P-SEN-3, P-RF-2 and, spec
+/// 7de364e, P-SEN-6 "unit or board" until a spec change marks them board); the others are board values the build
+/// holds or ids marked "-", never data of a set.
+pub const UNIT_IDS: [&str; 9] = ["P-RX-2", "P-SEN-1", "P-SEN-5", "P-PWR-1", "P-PWR-5", "P-ATU-1", "P-SEN-3", "P-RF-2",
+                                 "P-SEN-6"];
 /// Annex P freeze rule as amended by 0042 (P-RX-2) and 0050 (P-SYS-9).
 pub const FREEZE_EXTRA: [&str; 3] = ["P-ANT-1", "P-RX-2", "P-SYS-9"];
 /// Every parameter id of Table P-1.
