@@ -51,6 +51,7 @@ pub enum P2Cmd {
     /// DDC0 receive check (T-B6-08), read-only: at each offered rate, the packet rate against
     /// rate / 238 per second, and the sequence gaps, losses and reorders over --seconds. Uses
     /// a receive session; never arms or keys.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl p2 rate HOST --seconds 10")]
     Rate {
         #[command(flatten)]
         target: Target,

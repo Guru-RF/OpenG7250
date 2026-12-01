@@ -28,6 +28,7 @@ pub enum MeasureCmd {
     /// P-SEN logger: at each point, type what the reference instruments show; the radio's raw
     /// status words and telemetry registers are captured over a window and written as one CSV
     /// row. Runs a receive-only session; never arms or keys; writes nothing to the radio.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl measure sen HOST --out sen.csv --ref supply_v --ref temp_c")]
     Sen {
         #[command(flatten)]
         target: Target,
@@ -49,6 +50,7 @@ pub enum MeasureCmd {
     /// setting, type it and what the DMM shows (`LABEL supply_set_mV=13800 dmm_mV=13795`); the
     /// tool takes 20 supply words from the High Priority status and writes one CSV row. Runs a
     /// receive-only session; never arms or keys; writes nothing to the radio.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl measure supply HOST --out supply.csv")]
     Supply {
         #[command(flatten)]
         target: Target,
@@ -65,6 +67,7 @@ pub enum MeasureCmd {
     /// unit, its build and tx_band_count are read from the radio (IDENTIFY, P2 discovery, the
     /// record); nothing is written to it. A failed check gives verdict "fail", no encoded
     /// value, and exit 1.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl measure sen1-file HOST --meta meta.txt --supply supply.csv --power pwr-2.3.csv --power pwr-2.5-25.csv --n-divisor N --coupler C --out-dir .")]
     Sen1File {
         #[command(flatten)]
         target: Target,
@@ -103,6 +106,7 @@ pub enum MeasureCmd {
     /// 1.3-a and 1.3-b; written as <mac>-P-RX-2-<UTC>Z.json in --out-dir. The unit and its
     /// build are read from the radio; nothing is written to it. A failed check gives verdict
     /// "fail", no encoded value, and exit 1.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl measure rx1-file HOST --meta meta.txt --params cand.txt --capture capture.csv --run1 rx-1.txt --run2 rx-2.txt --out-dir .")]
     Rx1File {
         #[command(flatten)]
         target: Target,
@@ -131,6 +135,7 @@ pub enum MeasureCmd {
     /// as <mac>-P-PWR-1-<UTC>Z.json in --out-dir. The unit, its build and the TX ranges are read
     /// from the radio; nothing is written to it. A failed check gives verdict "fail", no encoded
     /// value, and exit 1.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl measure pwr1-file HOST --meta meta.txt --sweep pwr-6.2-a.csv --sweep pwr-6.2-b.csv --out-dir .")]
     Pwr1File {
         #[command(flatten)]
         target: Target,
@@ -152,6 +157,7 @@ pub enum MeasureCmd {
     /// (P-RX-2, P-SEN-1, P-PWR-1): fields and types, integer units, the readings' `used`, the
     /// verdict and `encoded` rules and the file name. Every deviation is listed; exit 1 if any
     /// file has one. Reads only the files, from any tool.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl measure check DAYDIR/0200000000aa-P-SEN-1-20261215T100000Z.json")]
     Check {
         /// The data files.
         #[arg(required = true, value_name = "FILE")]
@@ -162,6 +168,7 @@ pub enum MeasureCmd {
     /// rate DDC0 is tuned to --f0 and captured; one CSV row per point and rate holds the raw
     /// values and the tone's level, so that the level at ADC full scale can be fitted offline.
     /// Runs a receive-only session; never arms or keys; writes nothing to the radio.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl measure rxlevel HOST --out rxlevel.csv --f0 HZ --iq rxlevel-iq")]
     Rxlevel {
         #[command(flatten)]
         target: Target,
@@ -191,6 +198,7 @@ pub enum MeasureCmd {
     /// and the level. Afterwards the saved set is restored, unless the run passed and --keep
     /// is given. Never arms or keys. Needs a firmware that takes a candidate entry (the test
     /// build) and the radio session set-up of HIS 90.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl measure rx HOST --secret-file F --params cand.txt --f0 HZ --backup rx-backup.txt --result rx-1.txt --meter --rf-off-mw MW\n  g7250ctl measure rx HOST --secret-file F --params cand.txt --f0 HZ --backup rx-backup-2.txt --result rx-2.txt --compare rx-1.txt")]
     Rx {
         #[command(flatten)]
         target: Target,
@@ -238,6 +246,7 @@ pub enum MeasureCmd {
     /// frequency at the band limit (the record's band maximum, or --power-limit-mw if lower).
     /// A keyed sweep starts at drive 25 or below and rises on each frequency (0105 item 4).
     /// Keying only under the radio session rules (HIS 90), into a dummy load, with ON8ST's go.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl measure pwr HOST --out pwr-dry.csv --freq HZ --drive N\n  g7250ctl measure pwr HOST --out pwr-6.2-a.csv --key --power-limit-mw 5000 --drive-cap 25 --meter --section 6.2 --freq HZ --drive 0 --drive 16")]
     Pwr {
         #[command(flatten)]
         target: Target,

@@ -54,7 +54,7 @@ passed; the cap of 0105 item 4 is raised only after the step before it passed (0
 | 1 | P-RX-2 capture (1.1) | none from the radio | factory firmware | none: the logic analyser; the capture CSV for step 2 | out of scope |
 | 2 | P-RX-2 confirmation, T-B6-28 (1.2, 1.3) | receive only | test build | `measure rx` twice (the second after a power cycle, `--compare`), then `measure rx1-file` | phase 4 |
 | 2a | DDC0 rate and receive levels | receive only | with P-RX-2 | `p2 rate HOST`, `measure rxlevel` | phases 2, 4a |
-| 3 | P-SEN-1 supply constant (2.2) | none | measurement or release | `measure supply`, then `measure sen1-file --supply` (fails until step 7: no power readings) | phase 3a |
+| 3 | P-SEN-1 supply constant (2.2) | none | measurement or release | `measure supply HOST --out supply.csv`, then `measure sen1-file HOST --meta meta.txt --supply supply.csv --out-dir .` (fails until step 7: no power readings) | phase 3a |
 | 3a | Dry run of the keyed steps | none | measurement | `measure pwr` without `--key` | phase 5 |
 | 4 | P-PWR-5 bias (6.1) | keyed, zero I&Q | measurement, cap 5 W | `calibration add --entry P-PWR-5=...` between keyed steps (0112); no logging command yet | phase 6 |
 | 5 | P-SEN-3 leakage (4) | keyed, zero I&Q | measurement, cap 5 W | no command yet (0098) | phase 6 |

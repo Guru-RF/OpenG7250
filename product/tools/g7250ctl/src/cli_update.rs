@@ -19,6 +19,7 @@ pub enum UpdateCmd {
     /// Install new firmware (A1.8): give the packages (.g7pk) for both slots; the one for the
     /// slot that is not running is sent, verified and activated, and the new image is watched
     /// until it has confirmed itself.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl install ADDR a.g7pk b.g7pk --secret-file F")]
     Install {
         /// Radio address, `host` or `host:port` (port 7251 by default).
         addr: String,

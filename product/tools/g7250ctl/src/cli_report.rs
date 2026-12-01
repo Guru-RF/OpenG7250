@@ -43,6 +43,7 @@ pub enum ReportSub {
     /// (measurement-protocols.md 0.5), CSVs, result files and logs, with SHA256SUMS and
     /// summary.txt / summary.json. A secret or key file is left out and named; a file that
     /// holds the local home folder's path stops the archive. Reads only the folder.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl report day DAYDIR")]
     Day {
         /// The day's folder.
         dir: PathBuf,

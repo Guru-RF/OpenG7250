@@ -82,16 +82,19 @@ enum Cmd {
         raw: bool,
     },
     /// Show identification: model, MAC, firmware versions, update state, owner (A1.5).
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl info ADDR")]
     Info {
         /// Radio address, `host` or `host:port` (port 7251 by default).
         addr: String,
     },
     /// Show the packet, error and gap counters (GET_STATS; A1.7, B11).
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl stats ADDR")]
     Stats {
         /// Radio address, `host` or `host:port` (port 7251 by default).
         addr: String,
     },
     /// Read the log (READ_LOG, in pages; A1.7).
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl logs ADDR")]
     Logs {
         /// Radio address, `host` or `host:port` (port 7251 by default).
         addr: String,
@@ -130,6 +133,7 @@ enum Cmd {
     /// DDC0 rates, status words and TX ranges, the calibration set, the session and safety
     /// state, and which protocols of measurement-protocols.md can start now and why not
     /// otherwise. Asks for no secret and writes nothing.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl preflight HOST")]
     Preflight {
         #[command(flatten)]
         target: cli_p2::Target,
@@ -137,6 +141,7 @@ enum Cmd {
     /// Read-only first-power-up check of a radio (or emulator): management, P2 discovery, the
     /// capability record, registers, a receive session, WATCHDOG_STATE and the arm refusal; one
     /// pass, note or STOP line each. Never arms or keys.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl check HOST")]
     Check {
         #[command(flatten)]
         target: cli_p2::Target,
@@ -144,6 +149,7 @@ enum Cmd {
     /// Collect a read-only bundle for a fault report: info, stats, config, calibration, the
     /// capability record, the whole log and the check, with the time and g7250ctl's version.
     /// Asks for no secret and writes nothing to the radio.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl report HOST --tar")]
     Report(cli_report::ReportArgs),
     /// Measurement tools for the pending hardware parameters (Annex P).
     Measure {
@@ -180,16 +186,20 @@ enum CalibrationOp {
         secret: cli_write::SecretArg,
     },
     /// Which parameters of the Annex P freeze rule the set holds, and which it lacks.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl calibration status ADDR")]
     Status {
         /// Radio address, `host` or `host:port` (port 7251 by default).
         addr: String,
     },
     /// Save the set to a file, to restore it later (A1.12 item 2: keep it before a return to
     /// stock).
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl calibration save ADDR --out start-set.txt")]
     Save(cli_cal::SaveArgs),
     /// Write a saved set back, checked by its id; the set it replaces is saved first.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl calibration restore ADDR --secret-file F --from start-set.txt --backup FILE2")]
     Restore(cli_cal::RestoreArgs),
     /// Set one entry and keep the others; the set in force is saved first.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl calibration add ADDR --secret-file F --entry P-PWR-5=000a000b000c --source bias-step-1 --backup FILE")]
     Add(cli_cal::AddArgs),
 }
 
@@ -393,4 +403,123 @@ fn discover_cmd(json: bool, policy: Policy, wait: f64, broadcast: &[Ipv4Addr], p
         }
     }
     if found.is_empty() { Err((exit::NO_REPLY, "no G7250 answered".into())) } else { Ok(exit::OK) }
+}
+
+#[cfg(test)]
+mod runbook {
+    //! Every command line the operator's pages tell them to type parses with the CLI as built.
+    use super::Cli;
+    use clap::error::ErrorKind;
+    use clap::{CommandFactory, Parser};
+
+    /// A placeholder of the pages, filled with a value of its kind; `prev` is the word before it
+    /// (the option it is the value of). The notation: `[...]` optional, `A|B` alternatives (the
+    /// first is taken), a trailing `...` repeats.
+    fn fill(prev: &str, t: &str) -> String {
+        if t == "ID=HEX" {
+            return "P-RX-2=00".into();
+        }
+        let bare = t.trim_start_matches('[').trim_end_matches(']').trim_end_matches("...");
+        let bare = bare.split('|').next().unwrap_or("");
+        let by_option = [("--coupler", "1"), ("--section", "2.3"), ("--mode-class", "4"), ("--window", "1"), ("--rest", "1")];
+        if bare.chars().all(|c| c.is_ascii_uppercase())
+            && !bare.is_empty()
+            && let Some((_, v)) = by_option.iter().find(|(o, _)| *o == prev)
+        {
+            return v.to_string();
+        }
+        let numeric = [("HZ", "7100000"), ("N", "25"), ("MW", "5000"), ("MS", "300"), ("KSPS", "48"), ("OHM", "50"), ("S", "1"), ("C", "4")];
+        match numeric.iter().find(|(k, _)| *k == bare) {
+            Some((_, v)) => v.to_string(),
+            None if bare.is_empty() => "x".to_string(),
+            None => bare.to_string(),
+        }
+    }
+
+    /// The command lines of a page: every backtick span whose first word (after an optional
+    /// `g7250ctl`) is a g7250ctl command, cut at a pipe.
+    pub(super) fn command_lines(page: &str) -> Vec<Vec<String>> {
+        let top: Vec<String> = Cli::command().get_subcommands().map(|c| c.get_name().to_string()).collect();
+        page.split('`')
+            .skip(1)
+            .step_by(2)
+            .filter_map(|span| {
+                // A shell pipe (` | tee FILE`) ends the command; `A|B` inside a word does not.
+                let span = span.split(" | ").next().unwrap_or("").trim();
+                let words: Vec<&str> = span.strip_prefix("g7250ctl ").unwrap_or(span).split_whitespace().collect();
+                let first = words.first()?;
+                if !top.iter().any(|t| t == first) {
+                    return None;
+                }
+                // A lone `...` is more of the same: a value after an option, else nothing.
+                let words: Vec<&str> = words.iter().enumerate().filter(|(i, w)| **w != "..." || (*i > 0 && words[i - 1].starts_with("--"))).map(|(_, w)| *w).collect();
+                Some(words.iter().enumerate().map(|(i, w)| fill(if i == 0 { "" } else { words[i - 1] }, w)).collect())
+            })
+            .collect()
+    }
+
+    /// Parses, or fails only for a missing required argument (the pages give parts of lines).
+    pub(super) fn parses(words: &[String]) -> Result<(), String> {
+        let argv = std::iter::once("g7250ctl".to_string()).chain(words.iter().cloned());
+        match Cli::try_parse_from(argv) {
+            Ok(_) => Ok(()),
+            Err(e) if matches!(e.kind(), ErrorKind::MissingRequiredArgument | ErrorKind::MissingSubcommand | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand) => Ok(()),
+            Err(e) => Err(format!("`{}`: {}", words.join(" "), e.to_string().lines().next().unwrap_or(""))),
+        }
+    }
+
+    /// The command a line runs: its first word, and the second if that is a subcommand of it.
+    fn path(words: &[String]) -> Vec<String> {
+        let cmd = Cli::command();
+        let Some(top) = cmd.get_subcommands().find(|c| c.get_name() == words[0]) else { return vec![] };
+        match words.get(1).filter(|w| top.get_subcommands().any(|c| c.get_name() == w.as_str())) {
+            Some(sub) => vec![words[0].clone(), sub.clone()],
+            None => vec![words[0].clone()],
+        }
+    }
+
+    /// The `--help` text of a command path.
+    fn help(p: &[String]) -> String {
+        let mut cmd = Cli::command();
+        let mut c = &mut cmd;
+        for w in p {
+            c = c.find_subcommand_mut(w).unwrap();
+        }
+        c.render_long_help().to_string()
+    }
+
+    /// The example lines of a help text: `  g7250ctl ...`.
+    fn examples(help: &str) -> Vec<Vec<String>> {
+        help.lines().filter_map(|l| l.trim_start().strip_prefix("g7250ctl ")).map(|l| l.split_whitespace().enumerate().map(|(i, w)| fill(if i == 0 { "" } else { l.split_whitespace().nth(i - 1).unwrap() }, w)).collect()).collect()
+    }
+
+    #[test]
+    fn every_command_the_runbook_uses_shows_an_example_that_parses() {
+        let mut paths: Vec<Vec<String>> = command_lines(include_str!("../RUNBOOK.md")).iter().map(|l| path(l)).filter(|p| !p.is_empty()).collect();
+        paths.sort();
+        paths.dedup();
+        let mut missing = Vec::new();
+        for p in &paths {
+            let h = help(p);
+            let ex: Vec<Vec<String>> = examples(&h).into_iter().filter(|e| e.starts_with(p)).collect();
+            if ex.is_empty() {
+                missing.push(p.join(" "));
+            }
+            for e in ex {
+                let argv = std::iter::once("g7250ctl".to_string()).chain(e.iter().cloned());
+                if let Err(err) = Cli::try_parse_from(argv) {
+                    missing.push(format!("{}: the example `{}` does not parse: {}", p.join(" "), e.join(" "), err.to_string().lines().next().unwrap_or("")));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "no example, or one that does not parse:\n{}", missing.join("\n"));
+    }
+
+    #[test]
+    fn every_command_line_of_the_runbook_parses() {
+        let lines: Vec<Vec<String>> = [include_str!("../RUNBOOK.md"), include_str!("../OPERATOR.md"), include_str!("../CALIBRATION.md")].iter().flat_map(|p| command_lines(p)).collect();
+        assert!(lines.len() > 60, "{} command lines", lines.len());
+        let bad: Vec<String> = lines.iter().filter_map(|l| parses(l).err()).collect();
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
 }
