@@ -1,6 +1,7 @@
 # Release notes r1.0 — first draft
 
-- Status: analysis, 2026-12-01; a first draft, not a release. Changes nothing normative. r1.0 is
+- Status: analysis, 2026-12-01; a first draft, not a release. Corrected the same day after fw's
+  check against the firmware as built (S1–S5). Changes nothing normative. r1.0 is
   not built or tagged, and its version, date and contents are ON8ST's to fix. Where these notes
   depend on a decision that is still proposed (0084–0112), they say so.
 - Sources: the spec at spec/draft c236877 (header, part A, part B, Annex P, Annex X1);
@@ -13,7 +14,8 @@
 Firmware for the **main unit** of the Xiegu G7250, replacing its stock firmware. The controller
 (head) keeps its stock firmware (0023). r1.0 contains milestones M1 to M5, transmit included
 (design note §6; 0036). On the radio, transmit is enabled only once the unit's Annex P values
-are measured (0036; Annex P, freeze rule).
+are measured (0036; Annex P, freeze rule), and r1.0 as built has no run-time path to enable it
+from them: transmit stays locked on every unit (section 4.2).
 
 ### 1.1 What it does
 
@@ -90,15 +92,20 @@ measured:
   P-SEN-5 out, and 0102 (proposed) adds P-SEN-6. Until then record `tx` bit 4 is 0 and every arm
   gets `NOT_CALIBRATED`.
 - **DDC0 is not offered** until P-RX-2, the FPGA configuration frame, is set for the unit from its
-  factory calibration and confirmed by T-B6-28 (Annex P "P-RX-2 route"; 0060). After that,
+  factory calibration and confirmed by T-B6-28 (Annex P "P-RX-2 route"; 0060). It also needs
+  the FPGA bus timing (set-up, strobe width, turnaround, which Table P-1 names under P-RX-2) to be
+  cleared in the HIS: [HIS] HIS 80 leaves it open, to be shown by the logic-analyser capture of
+  HIS 90 (F4-Q1). After that,
   reception depends on P-RF-1 and P-RF-5: a weak or silent DDC0 is possible and is not an error.
 - **ATU and antenna:**
   - the ATU stays in bypass and `ATU_STATE` reads 5 until P-ATU-1 (0032);
   - the antenna cannot be selected until P-ANT-1.
 - **384 ksps** is offered only once P-NET-1 shows a fast enough SPI link (about 17 MHz is seen in
   use; 50 MHz is needed).
-- **Return to stock over the network** is closed (status 56) until drill F1 has shown P-SYS-5
-  (A1.8a item 3, "Gate").
+- **Return to stock over the network** is not in r1.0 as built: the firmware has no streaming
+  installer, so a foreign `UPDATE_BEGIN` gets 56 whatever F1 shows. The spec closes it with 56
+  only until F1 has shown P-SYS-5 (A1.8a item 3, "Gate"), so once F1 passes, r1.0 differs from
+  A1.8a item 3 unless ON8ST decides to build the installer (section 5).
 - **The first key on the radio** waits until P-SYS-1 is shown or a mitigation is decided (0093,
   proposed).
 - The measurement days that set these values follow `analysis/measurement-protocols.md`, with a
@@ -154,7 +161,8 @@ closes (0092 item 3, 0109 item 3, both proposed):
    update menu; [HIS] HIS 15), with the r1.0 image (boot stage and first slot) in the form that
    path accepts (A1.8a item 9). This is the only step that needs the controller.
 4. **Set the management secret.** After the first install the radio has no secret. A
-   first-secret window of 300 s opens, and a restart opens a fresh one (A1.10). Set the secret
+   first-secret window of 300 s of uptime opens from the moment the network is up (not from
+   power-on), and a restart before it has run out opens a fresh one (A1.10). Set the secret
    with g7250ctl at once. Anyone on the LAN during the window can claim the radio (0008, S3).
 5. **Check:** discovery shows board type 200; identification shows the firmware version and no
    calibration set; the record shows `tx` bit 4 = 0.
@@ -163,8 +171,14 @@ closes (0092 item 3, 0109 item 3, both proposed):
 
 The unit's values are measured on the measurement days (`analysis/measurement-protocols.md`) and
 written as its calibration set with `SET_CALIBRATION` (A1.12). Values that are the same for every
-unit (board values) come with the build instead (0094 (b), proposed). Record `tx` bit 4 becomes 1
-from the next session after the set is complete.
+unit (board values) come with the build instead (0094 (b), proposed).
+
+**r1.0 as built does not unlock transmit from the set.** Its TX calibration is fixed when the
+firmware is built, and record `tx` bit 4 is never set at run time. The run-time TX path, which
+would read the stored set and set bit 4 from the next session (A1.12 item 3), waits on ON8ST
+(fw PLAN 33). So r1.0 keeps transmit locked on every unit, and these notes promise no run-time
+calibration; where the spec asks for it (A1.12 item 3), r1.0 differs from the spec until ON8ST
+decides (section 5). The set can still be written, read and kept.
 
 **Read the calibration set (`GET_CALIBRATION`) and keep a copy.** A return to stock loses it
 (A1.12 item 2).
@@ -172,24 +186,27 @@ from the next session after the set is complete.
 ### 4.3 Updates (r1.0 to a later image)
 
 Over the management channel with g7250ctl, no controller (A1.8; 0025):
+- send the package for the slot that is **not** running (0071): a package for the running slot
+  gets 63 and nothing is written (T-A1-67). `IDENTIFY` tag 23 names the running slot;
 - the new image goes into the other slot and is checked (hardware id, CRC-32 per block, SHA-256);
-- it then starts as a trial; a trial that is not confirmed rolls back to the previous image;
+- it then starts as a trial. It confirms itself once it meets the self-confirmation criterion
+  (0044); until then every arm is refused with `MAINTENANCE` (B10.2 item 3), and a trial that is
+  not confirmed rolls back to the previous image;
 - an older image needs the downgrade flag;
 - an update is refused while TX is armed or keyed.
 
-The configuration and the calibration set are kept.
+The configuration, the calibration set and the management secret are kept. No new first-secret
+window opens: it opens only in factory state and after a factory reset (A1.10).
 
 ### 4.4 Return to stock
 
-- **Over the network** (once F1 has passed; A1.8a item 3):
-  - send the owner's stock Main image with the "foreign image" flag;
-  - the radio hands over to an installer in RAM, which writes the image and checks its hash, then
-    switches;
-  - before the first sector erase, an abort leaves r1.0 as it was;
-  - read and keep the calibration set first.
+- **Not in r1.0 over the network.** r1.0 has no streaming installer: a foreign `UPDATE_BEGIN` gets
+  56 whatever F1 shows (section 3.1). The return to stock goes through the controller only,
+  unless ON8ST decides to build the installer of A1.8a item 3.
 - **Through the controller:** the vendor's update path stays intact, and r1.0 never writes the
-  vendor bootloader or the option bytes (A1.8a item 1). It is the recovery path if the network
-  path cannot be used.
+  vendor bootloader or the option bytes (A1.8a item 1). It is the one way back in r1.0, and the
+  recovery path.
+- Read and keep the calibration set first: a return to stock loses it (A1.12 item 2).
 - **A later re-install of r1.0** goes through the controller again (A1.8a item 9). It may reset the
   persistent C-3 limits, and the owner sets them again (Table A1-4; 0072).
 
@@ -199,3 +216,9 @@ The configuration and the calibration set are kept.
 - The spec version that r1.0 implements (1.0 plus 0067–0083 and the accepted proposals).
 - The closing of M3 and M4 (0092, 0109).
 - Drill F1 (P-SYS-5) before the first flash, and P-SYS-1 before the first key (0093).
+- **Where r1.0 as built differs from the spec** (fw's check of this draft, 2026-12-01):
+  - no streaming installer, so there is no return to stock over the network: A1.8a item 3 asks for
+    it once F1 has passed. Either it is built, or the spec or the release names the deviation;
+  - TX calibration fixed at build time, and `tx` bit 4 never set at run time: A1.12 item 3 asks
+    for bit 4 from the stored set. Either the run-time TX path (fw PLAN 33) is built, or the
+    deviation is named.
