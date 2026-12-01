@@ -133,8 +133,9 @@ def t_a3_e02(ctx: Ctx):
 @test("T-A3-E03", whole=True)  # the keyed half is an M4 part: no pass until it lights up
 def t_a3_e03(ctx: Ctx):
     """A3.4: at each key the drive DAC code (hw.trace pa_dac) is no higher than the one P-PWR-1 maps the limit in
-    force to; a lower LIMIT_FWD_POWER gives a lower code at the next key (0085, proposed). Now: unkeyed, the PA DAC
-    bias channels hold no drive (hw.observe). The codes at a key: M4."""
+    force to; a lower LIMIT_FWD_POWER gives a lower code at the next key (0085, proposed). The half judged now is
+    A3.6's safe state, not A3.4: unkeyed, the PA DAC bias channels 2, 7 and 8 hold no drive (hw.observe; spec
+    d5e64c7, Annex X3). The A3.4 drive-code half is all M4."""
     ctx.need("hw.observe")
     with Host(ctx.net) as h:
         up(h, mode_class=1)
