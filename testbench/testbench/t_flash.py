@@ -1265,9 +1265,34 @@ def proposed_on(ctx, sw: str) -> bool:
     return sw in proposed_list(ctx.endpoint)
 
 
+NO_BUILD_PWR2 = ("0094: the endpoint does not say whether the build holds S2 and T3 (P-PWR-2): no build_pwr2 in its "
+                 "emulator or model block")
+
+
+def build_pwr2(ctx):
+    """0094 (b): whether the build holds S2 and T3 (P-PWR-2), as the endpoint states it (emulator.build_pwr2 or
+    model.build_pwr2); the model's build holds them unless started with --build-pwr2 off. None: not stated. The
+    radio itself shows it only through the GET_CONFIG tags 9 and 10 that T-A1-96 judges."""
+    from .core import is_model
+    for block in ("emulator", "model"):
+        v = (ctx.endpoint.get(block) or {}).get("build_pwr2")
+        if isinstance(v, bool):
+            return v
+    return True if is_model(ctx.endpoint) else None
+
+
+def need_build_pwr2(ctx) -> bool:
+    """build_pwr2 under 0094, or a skip that names the missing endpoint key."""
+    from .core import Skip
+    v = build_pwr2(ctx)
+    if v is None:
+        raise Skip(NO_BUILD_PWR2)
+    return v
+
+
 def build_without_s2t3(ctx) -> bool:
-    """0094 (b): S2 and T3 are board values; the model's build holds them unless started with --build-pwr2 off."""
-    return proposed_on(ctx, "0094") and not (ctx.endpoint.get("model") or {}).get("build_pwr2", True)
+    """0094 (b): S2 and T3 are board values; True only where the endpoint states a build without them."""
+    return proposed_on(ctx, "0094") and build_pwr2(ctx) is False
 
 
 def ptt_closed(ctx, label: str):

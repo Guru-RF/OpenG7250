@@ -503,9 +503,9 @@ def t_a1_96(ctx: Ctx):
                     return
             conf = get_config(c)
             ctx.check("GET_CONFIG answered", 7 in conf, f"tags {sorted(conf)}")
-            from .t_flash import build_without_s2t3, proposed_on
+            from .t_flash import need_build_pwr2, proposed_on
             if proposed_on(ctx, "0094"):
-                return _t_a1_96_0094(ctx, s, c, conf, not build_without_s2t3(ctx))
+                return _t_a1_96_0094(ctx, s, c, conf, need_build_pwr2(ctx))
             ctx.check("with no calibration set GET_CONFIG holds no tag 9 or 10", 9 not in conf and 10 not in conf, f"tags {sorted(conf)}")
             if 7 in conf:  # 0079: the reply of a SET_CONFIG as GET_CONFIG gives it
                 r = c.authed("SET_CONFIG", s, config_tlv((7, conf[7])))

@@ -327,10 +327,10 @@ def _t_a1_63(ctx, c, h, s, saved):
 
 @test("T-A1-64")
 def t_a1_64(ctx):
-    from .t_flash import build_without_s2t3, proposed_on
+    from .t_flash import need_build_pwr2, proposed_on
     if proposed_on(ctx, "0094"):
         # 0094 (b, proposed): P-PWR-2 is a board value held by the build, whatever the calibration set
-        if not build_without_s2t3(ctx):
+        if need_build_pwr2(ctx):
             raise Skip("the build holds P-PWR-2 (0094): the test needs a build without it (--build-pwr2 off)")
     else:
         with m(ctx) as c:
