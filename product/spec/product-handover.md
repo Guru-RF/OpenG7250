@@ -116,7 +116,7 @@ on 2026-11-19, as recorded in `decisions/`.
 
 | 0084 | A band whose limit in force is 0 W is not a transmit range in force: no key, as outside the ranges | proposed (2026-11-30) |
 | 0085 | Drive capped from P-PWR-1 at every key, before RF; the closed loop stays as backstop | proposed (2026-11-30) |
-| 0086 | One drive path for every TX source (PTT I&Q, CWX, KEY); the tune cycle uses the tune power | proposed (2026-11-30) |
+| 0086 | One drive path for every TX source (PTT I&Q, CWX, KEY); the tune cycle uses the tune power; its test bounded by L (amended) | proposed (2026-11-30) |
 | 0087 | AM field of the 50 MHz entry: 25 W, or P50 / 4 if lower, set with P-PWR-2 | proposed (2026-11-30) |
 | 0088 | The arm opens nothing; the key sequence opens the TX path; the TX path check runs whenever unkeyed, pausing for the key and unkey sequences (amended) | proposed (2026-11-30) |
 | 0089 | No separate start-up self-test in r1.0; start faults take the code of the check that finds them; code 18 reserved | proposed (2026-11-30) |

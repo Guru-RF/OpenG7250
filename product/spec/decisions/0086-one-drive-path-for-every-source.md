@@ -5,7 +5,7 @@
 - Date: 2026-11-30
 - Builds on: 0007 rule 4 (drive and `REDUCE`), 0022 §62 (the PEP estimate), 0046 (keyer timing).
 - Question for ON8ST: does the drive level set the power of the radio's own keyer as well
-  (yes = (a))?
+  (yes = (a))? The test line was amended on 2026-12-01, after 0086 went on the list.
 
 ## Context
 
@@ -37,7 +37,9 @@ the drive also sets the power of CWX (B10.5a) and KEY (B10.9) is not said.
 - Spec B10.8 gains one sentence; A3.4c "after the drive scaling" becomes "at the drive in
   force".
 - One test on the reference model: CWX at drive 128 and at drive 255 gives the two powers
-  that P-PWR-1 maps those drives to.
+  that P-PWR-1 maps those drives to, each bounded by *L* (A3.4; with 0085 the drive is also
+  capped at the key). (Amended 2026-12-01, before acceptance, on a test-bench question: a
+  mapping may give more than *L* at full drive, and the limits, not the mapping, bound it.)
 
 ## Sources
 
