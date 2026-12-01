@@ -315,6 +315,10 @@ or `power.cut` starts a new emulator):
   radio-time waits in host time (the trial of 2026-12-01 lost 21 tests to it); tests/baseline/model_proposed_check.py
   holds that a proposed run's endpoint still reads as an emulator. For an uncounted trial only: run-info.json records it
   as `model_proposed`, and its line says "an uncounted trial".
+- The endpoint's `emulator.build_pwr2` (2026-12-01, tb ae2f360 for 0094): whether the build holds S2 and T3
+  (P-PWR-2), a fact of the build the emulator cannot see, so stated only as the run is told: `G7250_BUILD_PWR2=1`
+  or `0`; unset, not stated, and the bench skips 0094's parts by name. Another value refuses the endpoint.
+  run-info.json records it as `build_pwr2`.
 - `store.map {}` -> `{file, sha256, text}` (2026-12-01, agreed with tb for 0104): the store map of the build, as fw
   wrote it, from the image folder: the file named `*store-map*.txt` that the folder's SHA256SUMS lists, checked
   against its sum. The emulator does not interpret it; the bench parses fw's text. No such file: ok false "no store

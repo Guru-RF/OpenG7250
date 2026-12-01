@@ -362,6 +362,14 @@ class Bridge:
         prop = [x.strip() for x in os.environ.get("G7250_MODEL_PROPOSED", "").split(",") if x.strip()]
         if prop:
             ep["emulator"] = {"proposed": prop}
+        # emulator.build_pwr2 (2026-12-01, tb ae2f360 for 0094): whether the build holds S2 and T3 (P-PWR-2). A fact of
+        # the build that the emulator cannot see, so stated only as the run is told: G7250_BUILD_PWR2=1 or 0; unset,
+        # not stated (the bench then skips 0094's parts by name). Any other value stops the endpoint
+        bp = os.environ.get("G7250_BUILD_PWR2")
+        if bp is not None:
+            if bp not in ("0", "1"):
+                raise ValueError("G7250_BUILD_PWR2 must be 1 or 0, not %r" % bp)
+            ep.setdefault("emulator", {})["build_pwr2"] = bp == "1"
         if self.former_ip is not None:
             ep["radio"]["former"] = {"ip": self.former_ip,
                                      "connect": {str(p): "127.0.0.1:%d" % (self.base + FORMER_OFF + p) for p in SPEC_PORTS}}
