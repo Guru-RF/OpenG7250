@@ -638,6 +638,8 @@ impl KeyPath {
     pub fn on_sample(&mut self, mut s: crate::limits::Sample, iq_silent: bool, tx: &mut TxCore, rf: &mut impl Keyer) -> SampleResult {
         let before = (self.tx_state(), self.limit_status());
         s.keyed = self.source.is_some();
+        // Record tx bit 4 (0090 item 1): the TX core's calibration.
+        s.tx_calibrated = tx.calibrated();
         s.rf_commanded = match self.source {
             None => false,
             Some(Source::Cwx) => self.element_on,
