@@ -989,13 +989,14 @@ def t_b10_48(ctx: Ctx):
 NOT_CALIBRATED_ARM = 12  # TX_ARM_STATE [15:8] (Table B8-3)
 
 
-def meas_flag(u, cap_mw: int | None, raw: bytes | None = None):
-    """SET_MEASUREMENT_FLAG (0x0070; 0105): (status, cap in force) of the reply."""
-    r = u.req("SET_MEASUREMENT_FLAG", raw if raw is not None else cap_mw.to_bytes(4, "big"))
+def meas_flag(u, cap_mw: int | None, drive_cap: int = 25, raw: bytes | None = None):
+    """SET_MEASUREMENT_FLAG (0x0070; 0105, item 4 as spec a321d95): the power cap (u32, mW PEP), then the drive cap
+    (u8, the P2 drive scale). (status, power cap in force, drive cap in force) of the reply."""
+    r = u.req("SET_MEASUREMENT_FLAG", raw if raw is not None else cap_mw.to_bytes(4, "big") + bytes([drive_cap]))
     if not r:
-        return None, None
+        return None, None, None
     p = r.get("payload") or b""
-    return r["status"], (int.from_bytes(p[:4], "big") if len(p) >= 4 else None)
+    return (r["status"], int.from_bytes(p[:4], "big") if len(p) >= 4 else None, p[4] if len(p) >= 5 else None)
 
 
 def bare_owner(ctx, h, arm: bool):
@@ -1027,7 +1028,10 @@ def t_a1_104(ctx: Ctx):
     """A release build answers SET_MEASUREMENT_FLAG with 16; a measurement build (reference model, no calibration
     set) accepts an arm while the flag is set and rejects it with NOT_CALIBRATED without it; tx bit 4 stays 0; the
     flag is refused with 57 during a P2 session and is gone after a RESTART; a first cap above 5 W gets 48; keyed,
-    forward power stays within the cap (Annex P, "Measurement build"; A1.12 item 3; B10.2 item 3; 0105).
+    forward power stays within the cap (Annex P, "Measurement build"; A1.12 item 3; B10.2 item 3; 0105). Item 4 as
+    spec a321d95: the request is 5 bytes (power cap, drive cap; any other length 17); a first drive cap above 25 gets
+    48; with no P-PWR-1 the drive stays at or below the drive cap (pa.observe `drive`); a later setting between
+    sessions may raise it.
     The release half runs on a model without --proposed 0105, the measurement half on one with it (and --tx
     locked); each names the other a part."""
     from .t_stored import restart_cmd
@@ -1053,8 +1057,10 @@ def t_a1_104(ctx: Ctx):
         h.stop()
     with updating(ctx, s, restart_at_end=False) as u:
         ctx.eq("a payload of 3 bytes: 17", meas_flag(u, None, raw=b"\x00\x13\x88")[0], 17)
+        ctx.eq("a payload of 4 bytes (the power cap alone): 17", meas_flag(u, None, raw=(5_000).to_bytes(4, "big"))[0], 17)
         ctx.eq("a first cap above 5 W (6000 mW): 48", meas_flag(u, 6_000)[0], 48)
-        ctx.eq("a first cap of 5 W: 0, cap in force 5000 mW", meas_flag(u, 5_000), (0, 5_000))
+        ctx.eq("a first drive cap above 25 (26): 48", meas_flag(u, 5_000, 26)[0], 48)
+        ctx.eq("a first cap of 5 W, drive cap 25: 0, in force 5000 mW and 25", meas_flag(u, 5_000, 25), (0, 5_000, 25))
     ctx.fixture("pa.detector", kind="pep_env")
     try:
         with Host(ctx.net) as h:
@@ -1076,11 +1082,16 @@ def t_a1_104(ctx: Ctx):
         peps = [x.get("pep_mw") for x in obs if x.get("pep_mw")]
         ctx.check("keyed under the flag: windows with forward power", len(peps) >= 5, f"{len(peps)} windows")
         at_most(ctx, "keyed: the highest window PEP within the cap (5 W)", max(peps, default=None), 5_000.0)
+        drives = [x.get("drive") for x in obs if x.get("drive") is not None]
+        ctx.check("no P-PWR-1, the host's drive 255: the drive in force at or below the drive cap 25 (pa.observe)",
+                  bool(drives) and max(drives) <= 25, f"drives {sorted(set(drives))}")
     finally:
         ctx.fixture("pa.detector", kind="mean")
     # the session end cleared the flag (0105); set it again, then RESTART
     with updating(ctx, s, restart_at_end=False) as u:
         ctx.eq("set again between sessions (5 W): 0", meas_flag(u, 5_000)[0], 0)
+        ctx.eq("a later setting between sessions may raise the drive cap (64): 0, in force 5000 mW and 64",
+               meas_flag(u, 5_000, 64), (0, 5_000, 64))
     if not restart_cmd(ctx, s):
         return
     wait_reachable(ctx, "RESTART", 40)

@@ -634,6 +634,10 @@ pub struct Radio {
     /// 0105: the measurement flag's cap (mW PEP; 0: no flag), and whether it was set since the last reset
     pub meas_cap_mw: u32,
     pub meas_set_since_reset: bool,
+    /// 0105 item 4 (spec a321d95): the flag's drive cap (P2 drive scale 0-255), applied until P-PWR-1 is stored
+    pub meas_drive_cap: u8,
+    /// the drive in force at the last PA push (pa.observe `drive`, model only)
+    pub last_drive: u8,
     /// the High Priority packet being applied resynchronises the numbering: its 0->1 edge is ignored (B11.6a)
     pub hp_no_edge: bool,
 }
@@ -801,6 +805,8 @@ impl Radio {
             drive_cap: None,
             meas_cap_mw: 0,
             meas_set_since_reset: false,
+            meas_drive_cap: 0,
+            last_drive: 0,
             hp_no_edge: false,
             atu: Atu::default(),
             fw: Firmware { running: 1, slots: [None, None], trial: None, rolled_back: false, sim_net_down: false,
@@ -938,9 +944,10 @@ impl Radio {
         let bm = if band >= 1 { self.band_max_mw(band - 1) } else { 0 };
         Some(self.meas_cap_mw.min(bm) as f64)
     }
-    /// 0105: until P-PWR-1 is measured the drive is capped at 10 % of full scale while the flag is set.
+    /// 0105 item 4 (spec a321d95): while the flag is set and the stored set holds no P-PWR-1, the drive in force is
+    /// at most the flag's drive cap (at most 25 at the first setting after a reset); with P-PWR-1, 0085 caps it.
     fn meas_drive(&self, d: u8) -> u8 {
-        if self.meas_flag() && !self.has_param("P-PWR-1") { d.min(25) } else { d }
+        if self.meas_flag() && !self.has_param("P-PWR-1") { d.min(self.meas_drive_cap) } else { d }
     }
     /// S2 and T3 known (P-PWR-2): held by the calibration set, or under 0094 (b) by the build alone.
     pub fn holds_s2_t3(&self) -> bool {
@@ -1882,6 +1889,7 @@ impl Radio {
             let drive = self.session.as_ref().map_or(0, |s| s.s.hp.drive);
             if self.hw.tx_levels && (self.tx.source == SRC_CWX || self.tx.source == SRC_ATU || (self.tx.source == 1 && self.ptt_cw)) {
                 let drive = self.meas_drive(self.drive_cap.map_or(drive, |c| drive.min(c))); // 0085, 0105
+                self.last_drive = drive;
                 self.pa.push(now, 1.0, drive);
             }
             let l = self.limit_in_force(1) as f64;
@@ -2754,6 +2762,7 @@ impl Radio {
             let drive = self.session.as_ref().map_or(0, |s| s.s.hp.drive);
             let now = self.now;
             let drive = self.meas_drive(self.drive_cap.map_or(drive, |c| drive.min(c))); // 0085, 0105
+            self.last_drive = drive;
             self.pa.push_packet(now, rx.data, drive);
             if rx.data[4..].iter().any(|b| *b != 0) {
                 self.last_nonzero_duc = Some(now);

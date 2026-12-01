@@ -579,22 +579,29 @@ impl Mgmt {
             GET_CALIBRATION => (st::OK, cal_payload(r), None),
             // 0098: uptime (u32 ms), count (u8), per sensor kind, index, raw word (u16), read time (u32 ms); a missing
             // sensor is left out; reading changes nothing
-            // 0105 (proposed, a measurement build): cap (u32, mW PEP), 0 clears; at most 5 W at the first setting
-            // after a reset, never above the highest tx_band maximum (else 48); held in RAM, logged with source and cap
+            // 0105 (proposed, a measurement build; item 4 as spec a321d95): the power cap (u32, mW PEP), then the drive
+            // cap (u8, the P2 drive scale); a power cap of 0 clears. At the first setting after a reset at most 5 W and
+            // a drive cap of at most 25 (10 % of full scale), never above the highest tx_band maximum (else 48,
+            // nothing changed); a later setting between sessions may raise the drive cap up to 255. Reply: the power
+            // cap in force, then the drive cap in force. Held in RAM, logged with source and caps.
             SET_MEASUREMENT_FLAG => {
                 let cap = be32(payload, 0);
+                let dcap = payload[4];
                 let highest = (0..crate::cap::TX_BANDS.len()).map(|i| r.band_max_mw(i)).max().unwrap_or(0);
+                let reply = |c: u32, d: u8| { let mut v = c.to_be_bytes().to_vec(); v.push(d); v };
                 if cap == 0 {
                     r.meas_clear(&format!("by {}", rx.src));
-                    (st::OK, 0u32.to_be_bytes().to_vec(), None)
-                } else if (!r.meas_set_since_reset && cap > 5_000) || cap > highest {
-                    r.logf(&format!("measurement flag refused: cap {cap} mW by {}", rx.src));
+                    r.meas_drive_cap = 0;
+                    (st::OK, reply(0, 0), None)
+                } else if (!r.meas_set_since_reset && (cap > 5_000 || dcap > 25)) || cap > highest {
+                    r.logf(&format!("measurement flag refused: cap {cap} mW, drive cap {dcap} by {}", rx.src));
                     (st::INVALID_CONFIG, vec![], None)
                 } else {
                     r.meas_cap_mw = cap;
+                    r.meas_drive_cap = dcap;
                     r.meas_set_since_reset = true;
-                    r.logf(&format!("measurement flag set by {}: cap {cap} mW", rx.src));
-                    (st::OK, cap.to_be_bytes().to_vec(), None)
+                    r.logf(&format!("measurement flag set by {}: cap {cap} mW, drive cap {dcap}", rx.src));
+                    (st::OK, reply(cap, dcap), None)
                 }
             }
             GET_SENSORS_RAW => {
@@ -1363,7 +1370,7 @@ fn payload_malformed(cmd: u16, p: &[u8]) -> bool {
     match cmd {
         SET_FIRST_SECRET | CHANGE_SECRET => p.len() != 32,
         SWITCH_LEVEL => p.len() != 1,
-        SET_MEASUREMENT_FLAG => p.len() != 4, // 0105
+        SET_MEASUREMENT_FLAG => p.len() != 5, // 0105 (a321d95: power cap u32, drive cap u8)
         // 0063: a header that cannot be read (wrong magic, header version not 1) is 17 as well
         UPDATE_BEGIN => p.len() != 1 + 53 || be32(p, 1) != PK_MAGIC || p[5] != 1,
         UPDATE_BLOCK => p.len() < 8 || p.len() > 8 + BLOCK,
