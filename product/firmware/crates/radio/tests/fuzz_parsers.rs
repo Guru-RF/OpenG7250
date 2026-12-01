@@ -280,6 +280,169 @@ fn fuzz_management_payload_decoders() {
 }
 
 #[test]
+fn ports_1024_to_1027_short_packets_change_nothing_and_a_session_still_starts_and_stops_after_any_bytes_b11_3() {
+    // Beyond "no panic": a packet shorter than its [P2] length is discarded whole and counted on
+    // its own port (B11.3, Table B11-1; B11.1), the owner changes only with an event, and after
+    // any bytes the session is not stuck: the watchdog ends it, and a new host starts and stops
+    // one.
+    use g7250_radio::session::Event;
+    let mut r = Rng(0xB113);
+    let mut hp = vec![0u8; 1444];
+    hp[4] = 0x01;
+    let general = vec![0u8; 60];
+    let ddc = vec![1u8; 1444];
+    let duc = vec![0x8Fu8; 60];
+    let kinds = [CnC::General, CnC::DdcSpecific, CnC::DucSpecific, CnC::HighPriority];
+    let mut s = Session::new();
+    let mut now = 0u64;
+    let (mut shorts, mut events) = (0, 0);
+    for i in 0..N {
+        now += r.below(30);
+        let kind = kinds[r.below(4) as usize];
+        let p = r.input(&[&hp, &general, &ddc, &duc], 1600);
+        let (owner, general_before, short, by) = (s.owner(), s.general, s.short_discarded, s.short_by_port);
+        let ev = s.on_cnc(HOSTS[r.below(3) as usize], kind, &p, now, r.below(10) != 0);
+        let k = kind as usize;
+        if p.len() < kind.min_len() {
+            assert!(ev.is_empty(), "a short packet has no effect: {ev:?}");
+            assert_eq!((s.owner(), s.general), (owner, general_before));
+            assert_eq!((s.short_discarded, s.short_by_port[k]), (short + 1, by[k] + 1), "counted once, on its port");
+            shorts += 1;
+        } else {
+            assert_eq!((s.short_discarded, s.short_by_port), (short, by), "a whole packet is not counted short");
+        }
+        if s.owner() != owner {
+            assert!(!ev.is_empty(), "the owner changes only with an event");
+        }
+        events += ev.len();
+        if i % 100 == 0 {
+            let _ = s.tick(now, r.below(2) == 0, r.below(20) != 0);
+        }
+    }
+    assert!(shorts > N / 10 && events > 10, "both branches ran: {shorts} short, {events} events");
+    now += 10_000;
+    let _ = s.tick(now, true, true);
+    assert_eq!(s.owner(), None, "the watchdog ends any session the bytes left");
+    let host = ([10, 0, 0, 9], 40000);
+    let ev = s.on_cnc(host, CnC::HighPriority, &hp, now, true);
+    assert!(matches!(ev.last(), Some(Event::Started { owner, .. }) if *owner == host), "{ev:?}");
+    let mut stop = hp.clone();
+    stop[4] = 0;
+    let ev = s.on_cnc(host, CnC::HighPriority, &stop, now + 10, true);
+    assert!(matches!(ev.first(), Some(Event::Ended { .. })), "{ev:?}");
+    assert_eq!(s.owner(), None);
+}
+
+#[test]
+fn port_7250_incomplete_pairs_are_ignored_and_the_record_is_still_answered_after_any_bytes() {
+    // B8.1: bytes 4.. in whole 6-byte pairs, a trailing incomplete pair ignored; so a packet
+    // without one whole pair gets no answer pairs. After any bytes a CAP_REQUEST still gets the
+    // record (B4.4).
+    let mut r = Rng(0x7250_B8);
+    let mut m = RegMap::new(build(&Params { fw_version: 1, tx_implemented: false, tx_calibrated: false, rate_384: false, rx_rates: None }));
+    let mut tx = TxCore::new(1, &MEASURED);
+    let mut k = KeyPath::new();
+    let mut rf = Rf::default();
+    let mut seed = vec![0u8, 0, 0, 1];
+    for a in [regmap::addr::TX_ARM, regmap::addr::TX_MODE_CLASS, regmap::addr::KEYED_TIMEOUT, regmap::addr::FAULT_CLEAR] {
+        seed.extend_from_slice(&a.to_be_bytes());
+        seed.extend_from_slice(&1u32.to_be_bytes());
+    }
+    let ctx = |m: &mut RegMap, p: &[u8], owner: bool, now: u64, tx: &mut TxCore, k: &mut KeyPath, rf: &mut Rf| {
+        let arm = ArmContext { run: true, level1_active: true, watchdog_ok: true, mode_class_declared: true, ..Default::default() };
+        let mut c = WriteCtx { from_owner: owner, busy: false, tx, rf, arm, key: KeyContext::default(), path: k, now };
+        m.handle(p, &mut c)
+    };
+    for i in 0..N {
+        let p = r.input(&[&seed], 1500);
+        let a = ctx(&mut m, &p, r.below(2) == 0, i as u64, &mut tx, &mut k, &mut rf);
+        if p.len() < 10 {
+            assert!(a.pairs.is_empty() && !a.record_sent, "no whole pair, no answer: {} bytes", p.len());
+        }
+    }
+    let mut cap = vec![0u8, 0, 0, 2];
+    cap.extend_from_slice(&regmap::addr::CAP_REQUEST.to_be_bytes());
+    cap.extend_from_slice(&1u32.to_be_bytes());
+    let a = ctx(&mut m, &cap, false, N as u64, &mut tx, &mut k, &mut rf);
+    assert!(a.record_sent && a.pairs.len() > 1, "the record after any bytes");
+    assert_eq!(rf.keys, 0);
+}
+
+#[test]
+fn port_7251_dropped_frames_get_no_reply_answers_echo_the_id_and_identify_still_answers_after_any_bytes() {
+    // A1.4: another magic or a frame too short for a request id is dropped without a reply, and
+    // so is a frame that is not a request (counted in drop_7251); everything else that is
+    // answered echoes the request id. After any bytes the server is not stuck: IDENTIFY from a
+    // new host is answered with status 0.
+    let mut r = Rng(0x7251_A1);
+    let mut s = Server::new();
+    let secret = [7u8; 32];
+    let mut seeds: Vec<Vec<u8>> = Vec::new();
+    for c in Command::ALL {
+        let mut b = [0u8; 1000];
+        let auth = c.needs_auth().then_some((&secret, &[1u8; 16]));
+        let n = mgmt::build_request(&mut b, 9, c, &[], auth).unwrap();
+        seeds.push(b[..n].to_vec());
+    }
+    let seed_refs: Vec<&[u8]> = seeds.iter().map(|v| v.as_slice()).collect();
+    let id = payload::Identify { model: b"G7250", ..Default::default() };
+    let one = |s: &mut Server, src: g7250_radio::session::Addr, d: &[u8], now: u64, secret_set: bool| -> Option<Vec<u8>> {
+        let mut rng = |c: &mut [u8; 16]| {
+            *c = [(now & 0xFF) as u8; 16];
+            true
+        };
+        let mut up = NoUpdate;
+        let mut ctx = Ctx {
+            now_ms: now,
+            own_ip: [192, 168, 1, 20],
+            own_mask: [255, 255, 255, 0],
+            identify: &id,
+            config: &[1, 1, 0],
+            calibration: &[0u8; 37],
+            rng: &mut rng,
+            secret: secret_set.then_some(&secret),
+            p2_session: false,
+            armed: false,
+            c3_lost: false,
+            update: &mut up,
+            prx2_candidates: false,
+        };
+        let mut out = [0u8; mgmt::MAX_REPLY];
+        s.handle(src, d, &mut ctx, &mut out).map(|n| out[..n].to_vec())
+    };
+    let (mut drops, mut echoes) = (0, 0);
+    for i in 0..N {
+        let d = r.input(&seed_refs, 1100);
+        let expect = match mgmt::check(&d) {
+            mgmt::Incoming::Drop | mgmt::Incoming::DropNotRequest => None,
+            mgmt::Incoming::Answer { request_id, .. } => Some(request_id),
+            mgmt::Incoming::Request(q) => Some(q.header.request_id),
+        };
+        let dropped = s.stats.drop_port[6];
+        let reply = one(&mut s, HOSTS[r.below(3) as usize], &d, 100 * i as u64, r.below(2) == 0);
+        match (expect, reply) {
+            (None, reply) => {
+                assert!(reply.is_none(), "a dropped frame gets no reply");
+                assert_eq!(s.stats.drop_port[6], dropped + 1, "and is counted once");
+                drops += 1;
+            }
+            (Some(id), Some(rep)) => {
+                assert_eq!(mgmt::parse_reply(&rep).expect("parses").header.request_id, id, "the request id echoed");
+                echoes += 1;
+            }
+            (Some(_), None) => {}
+        }
+        let _ = s.take_effects();
+    }
+    assert!(drops > N / 10 && echoes > N / 100, "both branches ran: {drops} dropped, {echoes} answered");
+    let mut b = [0u8; 100];
+    let n = mgmt::build_request(&mut b, 0x5EED, Command::Identify, &[], None).unwrap();
+    let rep = one(&mut s, ([192, 168, 1, 77], 40000), &b[..n], 100 * N as u64 + 60_000, true).expect("IDENTIFY answered after any bytes");
+    let rep = mgmt::parse_reply(&rep).unwrap();
+    assert_eq!((rep.header.request_id, rep.header.status), (0x5EED, 0));
+}
+
+#[test]
 fn fuzz_dhcp_replies_and_arp_frames() {
     let mut r = Rng(0xD4C9);
     let mac = [2, 0, 0, 0, 0x72, 0x50];
