@@ -608,3 +608,159 @@ def t_b5_19(ctx: Ctx):
         ctx.check(f"stop and restart with run = 1 only, 1 s later: the unasked record at port {dest}",
                   any(pr and pr[0][0] == 0 for pr in later), f"{len(later)} register packets")
         a.stop()
+
+
+# ---- batch 4: the rest of B11 (T-B11-05, -07, -09, -12, -13) --------------------------------------------------------
+@test("T-B11-05")
+def t_b11_05(ctx: Ctx):
+    """Under forced RX overrun only whole DDC0 packets are lost, the gap shows in the sequence numbers, and status byte
+    30 bit [0] is set (B11.7). The testlist format defines no fixture that forces an RX overrun (the CH394Q's socket
+    transmit buffer full), so nothing of it runs on the model or the emulator yet; with one, the body judges whole
+    packets, the sequence gap and byte 30 bit [0]."""
+    if "rx.overrun" not in ctx.endpoint.get("fixtures", []):
+        from .core import PartSkip
+        raise PartSkip("a forced RX overrun: no fixture of the testlist format forces one (the CH394Q's transmit "
+                       "buffer full); needs one defined (emulator) or the radio under load")
+    with Host(ctx.net) as h:
+        h.start()
+        h.recv(0.1)
+        ctx.fixture("rx.overrun", ms=50)
+        got = h.recv(0.5)
+        dd = [d for p, d, _ in got if p == PORT_DDC0]
+        st = [d for p, d, _ in got if p == PORT_DDC]
+        ctx.check("only whole DDC0 packets (1444 bytes)", all(len(d) == 1444 for d in dd), f"{len(dd)} packets")
+        sq = [int.from_bytes(d[:4], "big") for d in dd]
+        ctx.check("the gap shows in the sequence numbers", any(b - a > 1 for a, b in zip(sq, sq[1:])), f"{sq[:6]}")
+        ctx.check("status byte 30 bit [0] set", any(len(d) > 30 and d[30] & 1 for d in st), f"{len(st)} status packets")
+        h.stop()
+
+
+@test("T-B11-07")
+def t_b11_07(ctx: Ctx):
+    """A DDC0 frequency outside rx_range is tuned without refusal (B4.8 rx_range; the row of B5.x on tuning). 40 MHz
+    lies outside both ranges (0.5-30 and 50-54 MHz): DDC0 runs (no STREAM_STATUS reason) and streams."""
+    from .p2 import need_record
+    with Host(ctx.net) as h:
+        rec = need_record(ctx, h)
+        rng = [(rec.get(0x14 + 2 * i, 0), rec.get(0x15 + 2 * i, 0)) for i in range(rec.get(0x13, 0))]
+        f = 40e6
+        ctx.check("40 MHz lies outside every rx_range of the record", not any(lo <= f <= hi for lo, hi in rng), f"{rng}")
+        h.send(PORT_DISC, general())
+        h.send(PORT_DDC, ddc_specific())
+        h.send(PORT_DUC, duc_specific())
+        h.send(PORT_HP, high_priority(run=True, ddc0_hz=f))
+        h.running = True
+        h.hp_kw = dict(ddc0_hz=f)
+        got = [d for p, d, _ in h.recv_alive(0.4, PORT_DDC0)]
+        v = read(h, STREAM_STATUS)
+        ctx.eq("DDC0 at 40 MHz: running, no refusal (STREAM_STATUS DDC0 bit 7, reason 0)",
+               None if v is None else (v >> 7 & 1, v & 0x7F), (1, 0))
+        ctx.check("and it streams", len(got) > 20, f"{len(got)} DDC0 packets in 0.4 s")
+        h.stop()
+
+
+@test("T-B11-09", whole=True)
+def t_b11_09(ctx: Ctx):
+    """With the hardware timer disabled and the owner gone, the session stays until a takeover; an ICMP port
+    unreachable is logged and does not end it. The timer disabled: General byte 38 bit [0] clear (the watchdog, B5.6).
+    The owner gone: its socket closed. The ICMP half is a part: no fixture makes or observes one (the format puts ICMP
+    behaviour on the radio)."""
+    with Host(ctx.net) as a:
+        a.start(wd=False)
+        a.recv(0.1)
+        port = a.port
+        a.running = False  # gone: no stop, the socket closes
+    radio_wait(ctx, 1.5)
+    with Host(ctx.net) as b:
+        d = b.discover()
+        ctx.eq(f"1.5 s after the owner went (port {port} closed): the session stays (discovery 0x03, busy)",
+               d[0][4] if d else None, 0x03)
+        n0 = stats_now(ctx).get("takeovers", 0)
+        b.start()
+        ctx.check("a takeover ends it: B is served (status packets)", status_count(b, 0.3) > 0, "no status packet")
+        ctx.eq("GET_STATS takeovers +1", stats_now(ctx).get("takeovers", 0) - n0, 1)
+        b.stop()
+    ctx.part("an ICMP port unreachable logged and not ending the session: no fixture makes or observes ICMP (radio)")
+
+
+@test("T-B11-12")
+def t_b11_12(ctx: Ctx):
+    """C&C, DUC I&Q and register packets from outside the radio's subnet start no session, take nothing over and get no
+    answer; discovery from there is still answered (B11.15). The outside host: an endpoint host entry with in_subnet
+    false (net.outside, format v1.11)."""
+    ctx.need("net.outside")
+    hosts = ctx.endpoint.get("hosts") or []
+    idx = next((i for i, x in enumerate(hosts) if x.get("in_subnet") is False), None)
+    if idx is None:
+        raise Skip("net.outside offered, but no host entry with in_subnet false")
+    from .p2 import PORT_DUCIQ, regs
+    n0 = stats_now(ctx).get("takeovers", 0)
+    with Host(ctx.net) as owner, Host(ctx.net, idx=idx) as out:
+        owner.start()
+        owner.recv(0.1)
+        out.send(PORT_DISC, general())
+        out.send(PORT_DDC, ddc_specific())
+        out.send(PORT_DUC, duc_specific())
+        out.send(PORT_HP, high_priority(run=True))
+        out.send(PORT_DUCIQ, bytes(1444))
+        out.send(PORT_REG, regs([(CAP_REQUEST, 1)]))
+        got = out.recv(0.4)
+        ctx.eq("no answer to the outside host's C&C, DUC I&Q and register packets", [p for p, _, _ in got], [])
+        owner.keepalive()
+        ctx.check("the owner's session goes on (nothing taken over)", status_count(owner, 0.2) > 0, "no status packet")
+        ctx.eq("GET_STATS takeovers unchanged", stats_now(ctx).get("takeovers", 0) - n0, 0)
+        d = out.discover()
+        ctx.check("discovery from outside the subnet is still answered", bool(d), "no reply")
+        owner.stop()
+
+
+VECTOR = [(20, 1), (25, 0), (28, 1), (30, 1), (40, 0), (42, 1), (45, 0), (50, 1), (55, 0), (60, 1)]  # B11.6a
+
+
+@test("T-B11-13", whole=True)
+def t_b11_13(ctx: Ctx):
+    """The test vector of B11.6a, sent unnumbered after an arm confirmed at 0 ms, gives exactly the stated results on
+    the reference model; on the radio the 8 ms and 12 ms cases give the stated results (B11.6a). The ten PTT packets go
+    in one net.inject call, so their differences are exact: each edge counts from the latest earlier packet with the bit
+    at 1 (the first from the arm confirmation, more than 10 ms before). The verdict on each 0->1 edge is rf.log's
+    ptt_edge event (the model's; 1 accepted, 0 ignored and not latched); whether an accepted edge then keys is A3.1a's
+    and the RF path's (the wait for RF gone after the release before it), not B11.6a's, and is not judged here.
+    Stated: edges at 20, 42 and 60 ms accepted (60 - 50 = 10 on the model); 28 and 50 ignored (8 ms); 30 no edge;
+    the releases at 25 and 45 unkey."""
+    ctx.need("net.inject")
+    ctx.need("rf.log")
+    from .t_m3_atu import CLASS_SSB, Owner
+    with Host(ctx.net) as h:
+        if not tx_unlocked(ctx, h):
+            raise Skip("needs an arm (TX unlocked)")
+        o = Owner(ctx, h)
+        o.hp = dict(ddc0_hz=14.2e6, duc0_hz=14.25e6)
+        o.setup(CLASS_SSB)  # armed; the confirmation is well over 10 ms before the vector
+        o.idle(0.1)
+        ctx.fixture("rf.log", action="start")
+        base = 200_000  # us after the call
+        pkts = [high_priority(run=True, ptt=bool(b), **o.hp) for _, b in VECTOR]
+        r = ctx.fixture("net.inject", host=0, from_port=h.port, to_port=PORT_HP,
+                        at_us=[base + t * 1000 for t, _ in VECTOR], payloads=[p.hex() for p in pkts]) or {}
+        t_at = r.get("t_us") or []
+        radio_wait(ctx, 0.35)
+        h.keepalive(**o.hp)
+        ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
+        h.stop()
+    if len(t_at) != len(VECTOR):
+        ctx.check("net.inject placed the ten packets", False, f"{r}")
+        return
+    t0 = t_at[0] - 20_000
+    rel = lambda t: round((t - t0) / 1000)
+    edges = [(rel(e["t_us"]), e["value"]) for e in ev if e["kind"] == "ptt_edge"]
+    if not edges:
+        ctx.part("the verdict on each edge: this runner's rf.log has no ptt_edge events (the model's)")
+        return
+    ctx.eq("the 0->1 edges and their verdicts: 20 accepted, 28 ignored (8 ms), 42 accepted (12 ms), 50 ignored "
+           "(8 ms), 60 accepted (10 ms, exact on the model); 30 makes no edge", edges,
+           [(20, 1), (28, 0), (42, 1), (50, 0), (60, 1)])
+    keys = [rel(e["t_us"]) for e in ev if e["kind"] == "key" and e["value"] == 1]
+    offs = [rel(e["t_us"]) for e in ev if e["kind"] == "key" and e["value"] == 0]
+    ctx.check("the 20 ms edge keys and the 25 ms release unkeys", keys[:1] == [20] and offs[:1] == [25],
+              f"keys {keys}, unkeys {offs}")
+    ctx.part("the radio's 8 ms and 12 ms cases: on the radio")
