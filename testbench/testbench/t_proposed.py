@@ -984,7 +984,11 @@ def t_a3_64(ctx: Ctx):
 def t_b10_48(ctx: Ctx):
     """With CWX at drive 128 and at drive 255 (reference model with a simulated P-PWR-1), the forward power is the
     power P-PWR-1 maps each drive to, bounded by L (A3.4); REDUCE lowers it on the same path (B10.8; 0086). Row text
-    of applied/all 514924e (spec/draft 613c619): the model's simulated P-PWR-1 maps 255 to 150 W, above L."""
+    of applied/all 514924e (spec/draft 613c619): the model's simulated P-PWR-1 maps 255 to 150 W, above L. Point 4
+    (added 2026-12-01, before acceptance; decisions/0086 at spec/draft 6fb7f87): REDUCE lowers the drive in force,
+    not byte 345 (the host still sends 255); the ATU tune carrier is under the same caps and loop, its drive the
+    lower of the tune power and the reduced drive, and a limit unkey ends the cycle (A3.9b item 6). How far each step
+    lowers the drive is the firmware's choice: the times are judged, not the step."""
     need_proposed(ctx, "0086")
     for f in ("sensor.set", "pa.detector", "pa.observe"):
         ctx.need(f)
@@ -1020,8 +1024,53 @@ def t_b10_48(ctx: Ctx):
             if sw:
                 ctx.check(f"CWX {label}: REDUCE acts on the CWX path", (got.get("reduce") or 1) < 1,
                           f"reduce {got.get('reduce')}")
+                dif = got.get("drive_in_force")
+                ctx.check(f"CWX {label}: REDUCE lowers the drive in force (below the host's byte 345 of 255, which the "
+                          "host still sends; 0086 point 4)", dif is not None and dif < 255 and o.hp.get("drive") == 255,
+                          f"drive in force {dif}, byte 345 {o.hp.get('drive')}")
+        tune_carrier(ctx)
     finally:
         ctx.fixture("pa.detector", kind="mean")
+
+
+def tune_carrier(ctx):
+    """0086 point 4: the ATU tune carrier under the same caps and loop. With LIMIT_FWD_POWER 5 W, below the tune
+    power (10 W, the model's ATU profile), its PEP is held to 5 W; an SWR above S2 during the cycle is a limit unkey,
+    which ends the cycle (A3.9b item 6)."""
+    if "atu.sim" not in ctx.endpoint.get("fixtures", []):
+        ctx.part("the ATU tune carrier under the caps and its end by a limit unkey: needs atu.sim")
+        return
+    from .p2 import LIMIT_FWD_POWER
+    from .t_atu import ATU_STATE, F_TX, read, start, tx_state
+    from .t_m3_atu import CLASS_SSB
+    from .t_m3_caps import keyed_sensors
+    from .t_m3_power import held
+    with Host(ctx.net) as h:
+        o = Owner(ctx, h)
+        o.hp = dict(duc0_hz=F_TX, drive=255)
+        o.setup(CLASS_SSB)
+        try:
+            ctx.fixture("atu.sim", result="none", tune_time_ms=11000)  # the cycle runs on until something ends it
+            o.write([(LIMIT_FWD_POWER, 5_000)], 0.1)
+            if not start(ctx, h, "tune carrier, L 5 W"):
+                return
+            o.idle(0.3)
+            got = ctx.fixture("pa.observe") or {}
+            held(ctx, "the tune carrier with L 5 W, below the tune power: its PEP held to 5 W (the lower of the tune "
+                      "power and the reduced drive)", got.get("pep_mw"), 5_000.0)
+            keyed_sensors(ctx, fwd_power_mw=5_000, rev_power_mw=1_600)  # SWR about 3.6: above S2 (3.0)
+            o.idle(0.3)
+            ts = tx_state(h)
+            ctx.eq("an SWR above S2 while tuning: unkeyed, reason 4 (limit), limit id 2 (SWR)",
+                   None if ts is None else (ts & 1, ts >> 16 & 0xFF, ts >> 24), (0, 4, 2))
+            ctx.check("and the limit unkey ended the cycle (ATU_STATE not 2, tuning; A3.9b item 6)",
+                      read(h, ATU_STATE) not in (None, 2), f"ATU_STATE {read(h, ATU_STATE)}")
+        finally:
+            sensors(ctx, **NORMAL)
+            ctx.fixture("atu.sim", result="tuned", tune_time_ms=11000)
+            o.set(ptt=False)
+            o.idle(0.06)
+            h.stop()
 
 
 # ---- batch 10: 0105 -----------------------------------------------------------------------------------------------

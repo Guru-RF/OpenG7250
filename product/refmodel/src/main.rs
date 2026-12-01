@@ -486,7 +486,10 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
             ok(J::obj(vec![("mean_mw", J::Num(o.mean_mw)), ("pep_mw", J::Num(o.pep_mw)),
                            ("carrier_mw", J::Num(o.carrier_mw)), ("estimate_mw", J::Num(o.estimate_mw)),
                            ("cf", J::Num(o.cf)), ("reduce", J::Num(o.reduce)), ("cap_mw", J::Num(o.cap_mw)),
-                           ("drive", J::Num(r.last_drive as f64))]))
+                           ("drive", J::Num(r.last_drive as f64)),
+                           // 0086 point 4: REDUCE lowers the drive in force, not byte 345; the model's PA maps drive
+                           // to power as drive^2, so the reduction factor on power is one of drive^2
+                           ("drive_in_force", J::Num(r.last_drive as f64 * o.reduce.sqrt()))]))
         }
         "link.set" => {
             let sp = args.get("speed").and_then(|v| v.as_f64()).unwrap_or(100.0) as u16;
