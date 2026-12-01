@@ -305,6 +305,13 @@ impl KeyPath {
         d.min(self.drive_cap)
     }
 
+    /// The TX path may be open (A3.6b; 0088 (a)): only while a transmission is keyed in the
+    /// sense of A3.4d, the CW hang delay included (the source stays set until the unkey at its
+    /// end). The arm opens nothing: armed and unkeyed, the TX path check runs as when unarmed.
+    pub fn tx_path_open(&self) -> bool {
+        self.source.is_some()
+    }
+
     pub fn keyed(&self) -> Option<Source> {
         self.source
     }
@@ -1831,5 +1838,34 @@ mod tests {
         assert_eq!((k.keyed(), k.drive_in_force()), (Some(Source::Ptt), 200), "PTT the same path");
         k.on_high_priority(Requests { duc0: Some(word(7_030_000)), ptt: false, drive: Some(200), ..Default::default() }, 20, &mut tx, &ctx(), &mut rf);
         assert_eq!(k.drive_in_force(), 0, "unkeyed");
+    }
+
+    #[test]
+    fn the_arm_opens_nothing_only_a_keyed_transmission_pauses_the_tx_path_check_0088() {
+        // 0088 (a): armed and unkeyed, the check runs (a forced pin gives TX_PATH_NOT_BLOCKED, as
+        // unarmed: T-A3-61 turned around); keyed, and in the CW hang delay, it pauses.
+        let (mut tx, mut k, mut rf) = path();
+        assert_ne!(tx.state(), crate::tx::ArmState::Disarmed, "armed");
+        assert!(!k.tx_path_open(), "armed and unkeyed: the check runs");
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        assert!(k.tx_path_open(), "keyed");
+        k.on_high_priority(ptt(false), 50, &mut tx, &ctx(), &mut rf);
+        assert!(!k.tx_path_open(), "unkeyed again, still armed: the check runs");
+        // CW with break-in: through the element, its gap and the hang delay, open; after it, not.
+        let (mut tx, mut k, mut rf) = path();
+        k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
+        k.on_high_priority(cwx(true, false), 0, &mut tx, &ctx(), &mut rf);
+        let mut open_until = 0;
+        for t in 1..1_000u64 {
+            if t % 10 == 0 {
+                k.on_high_priority(cwx(t < 20, false), t, &mut tx, &ctx(), &mut rf);
+            }
+            k.tick(t, 500, 300_000, &mut tx, &mut rf);
+            if k.tx_path_open() {
+                open_until = t;
+            }
+        }
+        assert!((200..600).contains(&open_until), "open through the dot and its 200 ms hang delay, then closed: last open at {open_until}");
+        assert!(k.keyed().is_none());
     }
 }

@@ -19,9 +19,32 @@ fn gpio(p: Port) -> pac::gpio::Gpio {
     }
 }
 
-/// TX is armed or keyed (set by the application every pass): the TX path check, also its
-/// samples during flash work, is not made (A3.6b).
+/// A transmission is keyed, the CW hang delay included (set by the application every pass;
+/// 0088 (a): the arm opens nothing): the TX path check, also its samples during flash work, is
+/// not made (A3.6b).
 pub static TX_OPEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// A TX-side pin is away from its safe level (fw review M3): set by the key sequence just
+/// before it moves the first pin ([`pins_out`]), cleared by the unkey sequence once the last one
+/// is back ([`pins_back`]). The check stays paused through the unkey tail of A3.9a, after the
+/// source has ended, and from the key edge, before the application's next pass sets `TX_OPEN`.
+pub static PINS_OUT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The key sequence is about to move the first TX-side pin.
+pub fn pins_out() {
+    PINS_OUT.store(true, core::sync::atomic::Ordering::SeqCst);
+}
+
+/// The unkey sequence put the last TX-side pin back at its safe level.
+pub fn pins_back() {
+    PINS_OUT.store(false, core::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether the TX path check (and its samples during flash work) is paused now
+/// (g7250_safety::txpath::paused).
+pub fn tx_check_paused() -> bool {
+    g7250_safety::txpath::paused(TX_OPEN.load(core::sync::atomic::Ordering::Relaxed), PINS_OUT.load(core::sync::atomic::Ordering::SeqCst))
+}
 
 /// The register base address of a port, for the flash wait loop's samples.
 pub fn gpio_base(p: Port) -> u32 {
@@ -293,6 +316,8 @@ pub fn reassert() {
             Action::LeaveUntouched => {}
         }
     }
+    // Every TX-side pin is at its safe level again: the check runs (PINS_OUT; fw review M3).
+    pins_back();
 }
 
 /// The TX path check's reading (A3.6b; g7250_safety::txpath): the first TX-side pin whose MCU

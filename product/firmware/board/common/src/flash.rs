@@ -104,7 +104,7 @@ struct RamPins {
 }
 
 fn ram_pins() -> RamPins {
-    let mut p = RamPins { base: [0; 6], pin: [0; 6], high: [false; 6], on: !crate::safe::TX_OPEN.load(core::sync::atomic::Ordering::Relaxed) };
+    let mut p = RamPins { base: [0; 6], pin: [0; 6], high: [false; 6], on: !crate::safe::tx_check_paused() };
     for (k, (port, pin, high)) in g7250_safety::txpath::PINS.iter().enumerate() {
         p.base[k] = crate::safe::gpio_base(*port);
         p.pin[k] = *pin as u32;

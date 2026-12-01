@@ -36,16 +36,23 @@ use g7250_safety::tx::{KeyPermit, MEASURED, RfActuator, TxCore};
 /// assertion below stops a build with a complete calibration set until the sequence is in.
 pub struct BoardRf;
 
-const _: () = assert!(!MEASURED.complete_for_tx(), "calibrated build: write the A3.9a key sequence in BoardRf::key first");
+const _: () = assert!(
+    !MEASURED.complete_for_tx(),
+    "calibrated build: first write the A3.9a key sequence in BoardRf::key (safe::pins_out() before its first pin) and the unkey sequence in BoardRf::unkey (safe::pins_back() after its last), drive DAC channel 1 from KeyPath::drive_in_force() every pass (0085, 0086), and check that the watchdog task's hold check pauses under safe::tx_check_paused() for every pin the key sequence moves"
+);
 
 impl RfActuator for BoardRf {
     fn unkey(&mut self) {
+        // The A3.9a unkey sequence ends with every TX-side pin at its safe level; reassert then
+        // clears PINS_OUT.
         safe::reassert();
     }
 }
 
 impl Keyer for BoardRf {
     fn key(&mut self, _permit: &KeyPermit<'_>) -> bool {
+        // The A3.9a key sequence calls safe::pins_out() before it moves the first TX-side pin.
+        // This build moves none and never keys.
         safe::reassert();
         false
     }
@@ -78,11 +85,13 @@ async fn watchdog(mut wd: IndependentWatchdog<'static, embassy_stm32::peripheral
     let mut t = Ticker::every(WDG_PET);
     loop {
         let t0 = Instant::now();
-        // Not transmitting (TX is never armed in this build): the safe state must hold. If it
-        // does not, put it back; the fault path comes with the safety core (F3).
-        // The TX-side pins are the TX path check's (tx_path task, A3.6b); the other safety pins
-        // here.
-        if !safe::holds_except_tx_path() {
+        // Not transmitting: the safe state must hold. If it does not, put it back; the fault path
+        // comes with the safety core (F3). The TX-side pins are the TX path check's (tx_path
+        // task, A3.6b); the other safety pins here. Paused as the TX path check is, while keyed or
+        // while the key or unkey sequence has pins out (safe::tx_check_paused; fw review N2): a
+        // key that moves PH10 or the ATU strobes must not be reasserted under it, and a reassert
+        // would also clear PINS_OUT.
+        if !safe::tx_check_paused() && !safe::holds_except_tx_path() {
             // A3.5: a TX path not blocked (drop event 13), class 2, latched until a reset; the
             // safe state is put back at once (HIS 85).
             safe::reassert();
@@ -389,7 +398,7 @@ unsafe fn CEC() {
 /// `tx_check_1st_us`; 0066 addendum).
 pub static TX_CHECK_FIRST_US: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-/// The TX path check (A3.6b; 0066): every 5 ms while not armed and not keyed, the TX-side pins'
+/// The TX path check (A3.6b; 0066; 0088 (a)): every 5 ms while not keyed (armed or not), the TX-side pins'
 /// configuration and input registers against the safe state; a mismatch over every check for
 /// 10 ms raises TX_PATH_NOT_BLOCKED (class 2), sets the safe state again, and stays in the fault.
 #[embassy_executor::task]
@@ -425,7 +434,7 @@ async fn tx_path() {
     // A check when a flash operation ends (0066 addendum (a)), besides the 5 ms period.
     g7250_board::flash::on_operation_end(|| FLASH_ENDED.signal(()));
     loop {
-        let open = fault::TX_OPEN.load(core::sync::atomic::Ordering::Relaxed);
+        let open = safe::tx_check_paused();
         let t0 = Instant::now();
         let now = t0.as_millis();
         // The wait-loop samples of flash work since the last check: a mismatch they saw for

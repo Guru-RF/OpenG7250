@@ -15,7 +15,8 @@ pub static WAKE: embassy_sync::signal::Signal<embassy_sync::blocking_mutex::raw:
 /// Codes raised and not yet logged (bit per code), for the net loop's event log.
 static UNLOGGED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-/// TX is armed or keyed (set by P2 every pass): the TX path check is not made (A3.6b). In
+/// A transmission is keyed (set by P2 every pass; 0088 (a)): the TX path check is not made
+/// (A3.6b). In
 /// board-common, so that the flash wait loop sees it too.
 pub use g7250_board::safe::TX_OPEN;
 /// The mismatch that raised TX_PATH_NOT_BLOCKED, for the log (A3.6b: the pin and the comparison).
