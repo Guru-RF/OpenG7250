@@ -784,3 +784,89 @@ def t_b9_07(ctx: Ctx):
             ctx.part("with P-SEN-6 (the conversion): run on an unlocked model too")
     finally:
         sensors(ctx, **NORMAL)
+
+
+# ---- batch 8: 0095, 0106 ------------------------------------------------------------------------------------------
+
+def _u32(x: int) -> bytes:
+    return (x & 0xFFFFFFFF).to_bytes(4, "big")
+
+
+def sen1_valid() -> bytes:
+    """A P-SEN-1 of Table P-2: PEP without envelope, coupler PA side, forward + reverse + supply filled, N 4095,
+    supply c 3.3, one set (forward and reverse c1, c2; exciter 0)."""
+    v = bytes([1, 1, 0b1011]) + (4095).to_bytes(2, "big") + _u32(3_300_000) + bytes([1])
+    for c in (1_200_000, 50_000_000, 1_100_000, 50_000_000, 0, 0):
+        v += _u32(c)
+    return v
+
+
+P4_EXAMPLES = {
+    "P-RF-2": _u32(20_000) + b"\x01",
+    "P-RF-3": b"\x01" + _u32(0) + _u32(30_000),
+    "P-PWR-1": bytes([1, 2, 0]) + _u32(0) + bytes([255]) + _u32(150_000),
+    "P-PWR-3": b"\x00\x32",
+    "P-PWR-4": b"\x00",
+    "P-PWR-5": bytes([0, 1, 0, 2, 0, 3]),
+    "P-SEN-2": bytes([1, 2, 0]) + _u32(1_000) + _u32(2_000),
+    "P-SEN-3": bytes(12),
+    "P-SEN-4": _u32(5_000),
+    "P-SEN-5": bytes([1]) + _u32(-1000),
+    "P-TIM-1": _u32(10),
+    "P-TIM-2": bytes(8),
+}
+
+
+def cal_write(ctx, u, entries: dict) -> int | None:
+    from .mgmt import calibration_payload
+    r = u.req("SET_CALIBRATION", calibration_payload(entries, date=1_764_547_200))
+    return r["status"] if r else None
+
+
+def cal_read(u) -> bytes | None:
+    from .mgmt import req_retransmit
+    r = req_retransmit(u.c, "GET_CALIBRATION")
+    return r["payload"] if r and r.get("status") == 0 else None
+
+
+@test("T-A1-102")
+def t_a1_102(ctx: Ctx):
+    """A SET_CALIBRATION with a P-SEN-1 value of the wrong length, or one that breaks a rule of Table P-2, gets 48 and
+    changes nothing; a valid one fills cal_info, cal_supply_c, cal_power and coupler in the record of the next
+    session (A1.12 item 1; Annex P Table P-2; 0095). It replaces the instance's calibration set: run it on an
+    instance of its own."""
+    need_proposed(ctx, "0095")
+    from .t_update import secret, updating
+    s = secret(ctx)
+    good = sen1_valid()
+    bad_rule = bytearray(good)
+    bad_rule[1] = 3  # coupler 3: not 1 or 2
+    with updating(ctx, s, restart_at_end=False) as u:
+        before = cal_read(u)
+        ctx.eq("P-SEN-1 one byte short: 48", cal_write(ctx, u, {"P-SEN-1": good[:-1]}), 48)
+        ctx.eq("P-SEN-1 with coupler 3 (a rule of Table P-2 broken): 48", cal_write(ctx, u, {"P-SEN-1": bytes(bad_rule)}), 48)
+        ctx.eq("and nothing changed (GET_CALIBRATION)", cal_read(u), before)
+        ctx.eq("a valid P-SEN-1: 0", cal_write(ctx, u, {"P-SEN-1": good}), 0)
+    with Host(ctx.net) as h:
+        pr = h.cap_request()
+        rec = {a: v for a, v in (pr or [])[1:]}
+    want = {0x57: 1 << 1 | 1 << 2 | 1 << 4 | 1 << 8 | 4095 << 16, 0x58: 3_300_000,
+            0x59: 1_200_000, 0x5A: 50_000_000, 0x5B: 1_100_000, 0x5C: 50_000_000, 0xBB: 1}
+    ctx.eq("the record of the next session: cal_info, cal_supply_c, cal_power[0] (forward, reverse) and coupler",
+           {a: rec.get(a) for a in want}, want)
+
+
+@test("T-A1-105")
+def t_a1_105(ctx: Ctx):
+    """Each encoding of Annex P Table P-4 decodes on the reference model; a value of the wrong length gets 48 and
+    changes nothing (A1.12 item 1; 0106). It replaces the instance's calibration set: run it on an instance of its
+    own."""
+    need_proposed(ctx, "0106")
+    from .t_update import secret, updating
+    s = secret(ctx)
+    with updating(ctx, s, restart_at_end=False) as u:
+        ctx.eq("all 12 values of Table P-4 in their encodings: 0", cal_write(ctx, u, dict(P4_EXAMPLES)), 0)
+        held = cal_read(u)
+        for pid, v in P4_EXAMPLES.items():
+            ctx.eq(f"{pid} one byte too long: 48", cal_write(ctx, u, dict(P4_EXAMPLES, **{pid: v + b"\x00"})), 48)
+        ctx.eq("and nothing changed (GET_CALIBRATION)", cal_read(u), held)
