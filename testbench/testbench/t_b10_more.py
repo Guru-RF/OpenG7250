@@ -305,3 +305,210 @@ def t_b10_06(ctx: Ctx):
     held(ctx, "the 100 ms mean about 37.5 W (25 W carrier, 100 % sine), not reduced to 25 W", g.get("mean_mw"),
          AM_MW * 1.5)
     ctx.part("'within 200 ms': the model's pa.observe gives the settled window, not its time course")
+
+
+# ---- M4 bodies, batch 2: unkeys and timeouts (T-B10-07, -09, -25, -27, -32) ----------------------------------------
+TX_TIME_ID = 7  # TX_STATE [31:24] with reason 4 (Table B8-3)
+
+
+def unkey_word(ts):
+    """(keyed, unkey reason, limit id) of a TX_STATE value."""
+    return None if ts is None else (ts & 1, ts >> 16 & 0xFF, ts >> 24)
+
+
+def armed_owner(ctx, h, mode_class: int = 1, **hp):
+    from .t_m3_atu import Owner
+    from .t_atu import F_TX
+    o = Owner(ctx, h)
+    o.hp = dict(duc0_hz=F_TX, **hp)
+    o.setup(mode_class)
+    return o
+
+
+def arm_state(h: Host):
+    st = read(h, TX_ARM_STATE)
+    return None if st is None else st & 0xF
+
+
+@test("T-B10-07")
+def t_b10_07(ctx: Ctx):
+    """While keyed, no High Priority packet for 500 ms (or the written shorter value) unkeys and keeps the arm. Timed
+    from rf.log where the model gives it: the unkey (key 0) comes the timeout after the last High Priority packet,
+    within the keepalive period and a tick; elsewhere judged by TX_STATE before and after."""
+    from .t_atu import tx_state
+    from .t_m3_atu import HP_EVERY_S
+    from .t_m3_rfpath import mark
+    timed = "rf.log" in ctx.endpoint.get("fixtures", [])
+    for label, kt in (("the default 500 ms", 500), ("KEYED_TIMEOUT 200 ms", 200)):
+        with Host(ctx.net) as h:
+            o = armed_owner(ctx, h)
+            try:
+                if kt != 500:
+                    ctx.eq(f"{label}: written", value(h.write([(KEYED_TIMEOUT, kt)]), KEYED_TIMEOUT), kt)
+                o.set(ptt=True)
+                o.idle(0.1)
+                ctx.eq(f"{label}: keyed", (tx_state(h) or 0) & 1, 1)
+                if timed:
+                    ctx.fixture("rf.log", action="start")
+                h.keepalive(**o.hp)  # the last High Priority packet
+                t_last = mark(ctx) if timed else None
+                radio_wait(ctx, kt / 1000 + 0.2)  # no High Priority packet (the I&Q feed goes on)
+                ctx.eq(f"{label}: unkeyed, reason 2 (keyed timeout)", (unkey_word(tx_state(h)) or (None,))[:2], (0, 2))
+                ctx.eq(f"{label}: the arm kept", arm_state(h), 1)
+                if timed:
+                    ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
+                    off = next((e["t_us"] for e in ev if e["kind"] == "key" and e["value"] == 0), None)
+                    lo, hi = kt * 1000 - HP_EVERY_S * 1e6 - 2_000, kt * 1000 + 2_000
+                    ctx.check(f"{label}: the unkey {kt} ms after the last High Priority packet (rf.log; within the "
+                              "keepalive period and a tick)", off is not None and lo <= off - t_last <= hi,
+                              f"{(off - t_last) / 1000 if off is not None else None} ms after the last packet")
+            finally:
+                o.set(ptt=False)
+                o.idle(0.06)
+                h.stop()
+    if not timed:
+        ctx.part("the unkey's time after the last High Priority packet: rf.log (reference model)")
+
+
+@test("T-B10-09")
+def t_b10_09(ctx: Ctx):
+    """Continuous TX for 5 min (or the stricter value) unkeys and keeps the arm. Judged with the stricter value
+    LIMIT_TX_TIME = 1000 ms (Table B8-2), which the row allows."""
+    from .p2 import LIMIT_TX_TIME
+    from .t_atu import tx_state
+    with Host(ctx.net) as h:
+        o = armed_owner(ctx, h)
+        try:
+            ctx.eq("LIMIT_TX_TIME 1000 ms written", value(h.write([(LIMIT_TX_TIME, 1000)]), LIMIT_TX_TIME), 1000)
+            o.set(ptt=True)
+            o.idle(0.8)
+            ctx.eq("0.8 s of continuous TX: still keyed", (tx_state(h) or 0) & 1, 1)
+            o.idle(0.5)
+            ctx.eq("1.3 s: unkeyed, reason 4, limit id 7 (TX time)", unkey_word(tx_state(h)), (0, 4, TX_TIME_ID))
+            ctx.eq("the arm kept", arm_state(h), 1)
+        finally:
+            o.set(ptt=False)
+            o.idle(0.06)
+            h.stop()
+
+
+@test("T-B10-25")
+def t_b10_25(ctx: Ctx):
+    """General byte 58 bit [0] cleared while keyed unkeys with TX_STATE reason 7, arm kept; setting it again does not
+    key without a new 0->1 edge."""
+    from .p2 import PORT_DISC, general
+    from .t_atu import tx_state
+    with Host(ctx.net) as h:
+        o = armed_owner(ctx, h)
+        try:
+            o.set(ptt=True)
+            o.idle(0.1)
+            ctx.eq("keyed", (tx_state(h) or 0) & 1, 1)
+            h.send(PORT_DISC, general(pa=False))
+            o.idle(0.1)
+            ts = tx_state(h)
+            ctx.eq("PA enable cleared while keyed: unkeyed, reason 7", (unkey_word(ts) or (None,))[:2], (0, 7))
+            ctx.eq("TX_STATE bit 4 (PA disabled by the host)", None if ts is None else ts >> 4 & 1, 1)
+            ctx.eq("the arm kept", arm_state(h), 1)
+            h.send(PORT_DISC, general(pa=True))
+            o.idle(0.1)
+            ctx.eq("PA enable set again, PTT still 1: not keyed", (tx_state(h) or 0) & 1, 0)
+            o.set(ptt=False)
+            o.idle(0.05)
+            o.set(ptt=True)
+            o.idle(0.1)
+            ctx.eq("a new 0->1 edge: keyed", (tx_state(h) or 0) & 1, 1)
+        finally:
+            o.set(ptt=False)
+            o.idle(0.06)
+            h.stop()
+
+
+@test("T-B10-27")
+def t_b10_27(ctx: Ctx):
+    """A TX_MODE_CLASS write with another value while keyed unkeys first with TX_STATE reason 10, arm kept, and then
+    applies; a write of the value in force while keyed changes nothing."""
+    from .t_atu import tx_state
+    with Host(ctx.net) as h:
+        o = armed_owner(ctx, h, mode_class=1)
+        try:
+            o.set(ptt=True)
+            o.idle(0.1)
+            ctx.eq("keyed in class 1 (SSB)", (tx_state(h) or 0) & 1, 1)
+            ans = h.write([(TX_MODE_CLASS, 3)])
+            o.idle(0.05)
+            ctx.eq("class 3 written while keyed: unkeyed, reason 10", (unkey_word(tx_state(h)) or (None,))[:2], (0, 10))
+            ctx.eq("the arm kept", arm_state(h), 1)
+            ctx.eq("then it applies: TX_MODE_CLASS 3", value(ans, TX_MODE_CLASS) if value(ans, TX_MODE_CLASS) is not None
+                   else read(h, TX_MODE_CLASS), 3)
+            o.set(ptt=False)
+            o.idle(0.05)
+            o.set(ptt=True)
+            o.idle(0.1)
+            ts0 = tx_state(h)
+            ctx.eq("keyed again (class 3)", (ts0 or 0) & 1, 1)
+            ans = h.write([(TX_MODE_CLASS, 3)])
+            o.idle(0.05)
+            ts1 = tx_state(h)
+            ctx.eq("the value in force written while keyed: still keyed, TX_STATE unchanged", ts1, ts0)
+            ctx.eq("and the class still 3", read(h, TX_MODE_CLASS), 3)
+        finally:
+            o.set(ptt=False)
+            o.idle(0.06)
+            h.stop()
+
+
+def underrun_us(ctx) -> int:
+    """The underrun time (B10.5; P-TIM-2 pending): the model's simulated 75 ms, or params underrun_ms."""
+    return int(ctx.params.get("underrun_ms", 75)) * 1000
+
+
+@test("T-B10-32", whole=True)
+def t_b10_32(ctx: Ctx):
+    """With TX source PTT, CW select clear and no DUC I&Q at the key, the radio unkeys with TX_STATE reason 3 between
+    the underrun time and the underrun time + 10 ms after the key; a host that sends its first DUC I&Q packet 1.25 ms
+    after the PTT edge is not cut; while the FIFO is empty the DUC gets zero samples (reference model); the underrun
+    time is at least t_rf_off + t_settle + 1.25 ms and at most KEYED_TIMEOUT (B10.5)."""
+    ctx.need("rf.log")
+    from .t_atu import tx_state
+    from .t_m3_caps import Load
+    from .t_m3_rfpath import t_rf_off_us, t_settle_us
+    u = underrun_us(ctx)
+    ctx.check("the underrun time at least t_rf_off + t_settle + 1.25 ms and at most KEYED_TIMEOUT (500 ms)",
+              t_rf_off_us(ctx) + t_settle_us(ctx) + 1250 <= u <= 500_000,
+              f"underrun {u / 1000} ms, t_rf_off {t_rf_off_us(ctx) / 1000} ms, t_settle {t_settle_us(ctx) / 1000} ms")
+    with Host(ctx.net) as h:
+        h.mute()  # no DUC I&Q at all
+        o = armed_owner(ctx, h)
+        try:
+            ctx.fixture("rf.log", action="start")
+            o.set(ptt=True)
+            o.idle(0.25)
+            ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
+            on = next((e["t_us"] for e in ev if e["kind"] == "key" and e["value"] == 1), None)
+            off = next((e["t_us"] for e in ev if e["kind"] == "key" and e["value"] == 0 and on is not None
+                        and e["t_us"] > on), None)
+            ctx.eq("no DUC I&Q: unkeyed, reason 3 (TX IQ underrun)", (unkey_word(tx_state(h)) or (None,))[:2], (0, 3))
+            ctx.check("the unkey between the underrun time and the underrun time + 10 ms after the key",
+                      None not in (on, off) and u <= off - on <= u + 10_000,
+                      f"{(off - on) / 1000 if None not in (on, off) else None} ms after the key (underrun {u / 1000} ms)")
+        finally:
+            o.set(ptt=False)
+            o.idle(0.06)
+            h.stop()
+    with Host(ctx.net) as h:
+        o = armed_owner(ctx, h)
+        h.mute()
+        try:
+            o.set(ptt=True)
+            with Load(h, 0.5):  # the host's own I&Q from right after the PTT edge (one 1.25 ms packet period)
+                o.idle(0.4)
+                ctx.eq("the first DUC I&Q packet right after the PTT edge: not cut (still keyed after 0.4 s)",
+                       (tx_state(h) or 0) & 1, 1)
+                o.set(ptt=False)
+                o.idle(0.06)
+        finally:
+            o.set(ptt=False)
+            o.idle(0.06)
+            h.stop()
+    ctx.part("the DUC gets zero samples while the FIFO is empty: the model's duc.fifo counts samples, not their values")
