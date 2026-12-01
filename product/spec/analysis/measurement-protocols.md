@@ -131,8 +131,13 @@ Rules:
   the key (a bench choice, O5): earlier words come from before the radio keys or from the detector's
   rise, and averaging them put a rehearsal's 2.3 fit about 13 % off (ctl). Protocol 3 runs after
   the power steps; if it gives a detector response time above 50 ms, the derivations of 2.3, 2.5
-  and 6.2 are run again with a settle time of at least that response, from logged words where they
-  are kept, or with the steps measured again.
+  and 6.2 are run again with a settle time of at least that response, from the kept words, or with
+  the steps measured again. The kept words: g7250ctl writes `<sweep>.words.csv` beside each keyed
+  sweep, with one row per status packet of each keyed step (`step`, `t_ms` from the PTT edge,
+  negative before it, then the raw forward, reverse, exciter, supply and `adc0_max` words). A run
+  again with a longer settle marks each reading it derives with `"settle_ms"`; a step with no
+  packet that late needs a longer key. For 6.2 the value is the wattmeter's, so only the
+  readings' raw columns change there.
 - Until 0098 is in force, raw words come from the High Priority status (`source` "hp_status":
   owner only, forward, reverse and exciter power and supply only, at the status rate of B9). The
   temperature and current steps of protocols 3 and 5 then cannot run (O3).
