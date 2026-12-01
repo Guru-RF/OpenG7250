@@ -499,3 +499,22 @@ fn before_p_pwr_2_limit_swr_and_limit_pa_temp_read_0_table_b8_2() {
     let c = Radio::new(Config { calibrated: true, ..Config::default() }, 0);
     assert_ne!(c.read(reg::LIMIT_SWR), Some(0), "with the set: S2 in force");
 }
+
+#[test]
+fn proposed_0110_on_a_slow_link_every_stream_byte_reads_8() {
+    // 0110 (a): the radio-wide order 10, 8, 9; on a link below 100 Mbit/s every byte reads 8 whatever the run bit,
+    // also before any session; without the switch, today's order 10, 9, 8 gives 9 with no session
+    for on in [false, true] {
+        let mut r = Radio::new(Config { calibrated: true, proposed_0110: on, ..Config::default() }, 0);
+        r.link_mbit = 10;
+        let want: u32 = if on { 8 } else { 9 };
+        assert_eq!(r.stream_status(), want | want << 8 | want << 16 | want << 24, "0110 {on}: no session");
+        let a = host(50000);
+        r.on_datagram(MS, &rx(a, port::HIGH_PRIORITY, &hp(true, false, 14.1e6)));
+        assert!(r.session.is_none(), "a run bit makes no owner on a slow link");
+        assert_eq!(r.stream_status(), want | want << 8 | want << 16 | want << 24, "0110 {on}: after a run bit");
+        // on a fast link 8 never applies: nothing changes
+        r.link_mbit = 100;
+        assert_eq!(r.stream_status() >> 16 & 0x7F, 9, "0110 {on}: fast link, no session");
+    }
+}

@@ -237,6 +237,9 @@ pub struct Config {
     /// 0094 (b): S2 and T3 (P-PWR-2) are board values held by the build, not by the calibration set; build_pwr2:
     /// whether this build holds them (--build-pwr2 on|off, default on)
     pub proposed_0094: bool,
+    /// proposed decision 0110 (spec abde78a, option (a)): the radio-wide stream reasons in the order 10, 8, 9, so on
+    /// a link below 100 Mbit/s every STREAM_STATUS byte reads 8 (LINK), with or without a session
+    pub proposed_0110: bool,
     pub build_pwr2: bool,
     pub proposed_0086: bool,
     pub proposed_0106: bool,
@@ -291,6 +294,7 @@ impl Default for Config {
             proposed_0085: false,
             proposed_0105: false,
             proposed_0094: false,
+            proposed_0110: false,
             build_pwr2: true,
             proposed_0086: false,
             proposed_0106: false,
@@ -1150,6 +1154,8 @@ impl Radio {
         // 10, 9, 8, then 1, ..., 2): before any session all four bytes read 9
         let not_offered = if self.update_in_progress {
             sr::UPDATE
+        } else if self.slow_link_first() {
+            sr::LINK
         } else if self.session.is_none() {
             sr::RUN_CLEAR
         } else if self.link_mbit < 100 {
@@ -1169,9 +1175,17 @@ impl Radio {
     /// Stream reason order of Table B8-3 (0042): 10, 9, 8 (radio-wide); 1 (not enabled by the
     /// host); 13, 6, 11, 12, 5 (General-packet refusals); 2, 14 (not offered, not calibrated);
     /// 3, 4, 7 (stream parameters).
+    /// 0110 (proposed): LINK (8) comes before RUN_CLEAR (9) in Table B8-3's radio-wide order
+    fn slow_link_first(&self) -> bool {
+        self.cfg.proposed_0110 && self.link_mbit < 100
+    }
+
     pub fn ddc0_reason(&self) -> u8 {
         if self.update_in_progress {
             return sr::UPDATE;
+        }
+        if self.slow_link_first() {
+            return sr::LINK;
         }
         let Some(s) = self.session.as_ref() else { return sr::RUN_CLEAR };
         if self.link_mbit < 100 {
@@ -1232,6 +1246,9 @@ impl Radio {
     pub fn duc0_reason(&self) -> u8 {
         if self.update_in_progress {
             return sr::UPDATE;
+        }
+        if self.slow_link_first() {
+            return sr::LINK;
         }
         if self.session.is_none() {
             return sr::RUN_CLEAR;
