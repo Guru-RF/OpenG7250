@@ -209,10 +209,41 @@ def t_a3_20(ctx: Ctx):
             h.stop()
 
 
+def key_order_on_trace(ctx: Ctx):
+    """T-A3-21's 0088 part on the emulator: one PTT key and unkey; in hw.trace (pa_dac events, emu b9d61da) the first
+    bias write other than 0 and chain A's enable come no later than the first T/R line leaving its RX level."""
+    from .t_m3_atu import CLASS_SSB, Owner
+    from .trace import key_order_0088, last_boot_t_us, load
+    if not ctx.trace_file:
+        raise Skip("fixture:hw.trace (the 0088 order needs the trace of the test)")
+    with Host(ctx.net) as h:
+        o = Owner(ctx, h)
+        o.hp = dict(duc0_hz=F14, drive=0)
+        o.setup(CLASS_SSB)
+        try:
+            o.set(ptt=True)
+            o.idle(0.1)
+        finally:
+            o.set(ptt=False)
+            o.idle(0.1)
+            h.stop()
+    events = load(ctx.trace_file)
+    ok, why = key_order_0088(events, last_boot_t_us(events) or 0)
+    ctx.check("at the key: the bias and chain A's enable leave their safe levels before the T/R relay moves (0088)",
+              ok, why)
+    ctx.part("the relay, SEND and RF order of A3.9a at the key, the unkey and the session end: rf.log (reference model)")
+
+
 @test("T-A3-21")
 def t_a3_21(ctx: Ctx):
     """At a key T/R reaches TX before SEND and RF; at an unkey it returns only after RF gone; at a session end, a
-    takeover and a fault entry while keyed the relay set of A3.6 only after RF gone."""
+    takeover and a fault entry while keyed the relay set of A3.6 only after RF gone. Under 0088 (proposed): the bias
+    and chain A's output enable leave their safe levels before the T/R relay moves, judged from hw.trace (emulator)."""
+    from .t_flash import proposed_on
+    if proposed_on(ctx, "0088"):
+        if "rf.log" not in ctx.endpoint.get("fixtures", []):
+            return key_order_on_trace(ctx)
+        ctx.part("bias and chain A before the T/R relay (0088): judged from hw.trace on the emulator")
     def keyed_then(label, event):
         with Host(ctx.net) as h:
             p = Path(ctx, h, ddc=F14)

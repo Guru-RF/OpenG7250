@@ -84,6 +84,36 @@ class TraceTest(unittest.TestCase):
         self.assertTrue(bad[0].startswith("PG2"))
 
 
+class KeyOrder0088(unittest.TestCase):
+    """0088 (proposed): bias and chain A's enable before the T/R relay (trace.key_order_0088)."""
+
+    def ev(self, *items):
+        return [dict(e, t_us=t) for t, e in items]
+
+    def test_bias_and_enable_before_tr(self):
+        from testbench.trace import key_order_0088
+        ok, _ = key_order_0088(self.ev((100, {"kind": "pa_dac", "channel": 2, "value": 900}),
+                                       (110, {"kind": "gpio", "pin": "PA10", "level": 0}),
+                                       (200, {"kind": "gpio", "pin": "PF6", "level": 1})))
+        self.assertTrue(ok)
+
+    def test_tr_first_fails(self):
+        from testbench.trace import key_order_0088
+        ok, _ = key_order_0088(self.ev((100, {"kind": "gpio", "pin": "PF4", "level": 0}),
+                                       (150, {"kind": "pa_dac", "channel": 7, "value": 5}),
+                                       (160, {"kind": "gpio", "pin": "PA10", "level": 0})))
+        self.assertFalse(ok)
+
+    def test_a_zero_bias_write_or_another_channel_is_not_the_bias(self):
+        from testbench.trace import key_order_0088
+        ok, why = key_order_0088(self.ev((100, {"kind": "pa_dac", "channel": 2, "value": 0}),
+                                         (101, {"kind": "pa_dac", "channel": 1, "value": 70}),
+                                         (110, {"kind": "gpio", "pin": "PA10", "level": 0}),
+                                         (200, {"kind": "gpio", "pin": "PF6", "level": 1})))
+        self.assertFalse(ok)
+        self.assertIn("not every step", why)
+
+
 if __name__ == "__main__":
     unittest.main()
 

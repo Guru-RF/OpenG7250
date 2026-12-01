@@ -252,3 +252,24 @@ def check_fpga(events: list[dict]):
         ("FPGA: command bytes readable (D0-D7 driven at the strobe)", not unknown_cmd,
          "ok" if not unknown_cmd else f"{len(unknown_cmd)} command strobe(s) with D0-D7 not driven, first seq {unknown_cmd[0].get('seq')}"),
     ]
+
+
+# 0088 (proposed; branch tb/proposed): at a key the bias (PA DAC channels 2, 7, 8) and chain A's output enable (PA10)
+# leave their safe levels before the T/R relay moves (T-A3-21). hw.trace: pa_dac events (emu b9d61da) and gpio.
+BIAS_CHANNELS = (2, 7, 8)
+TR_RX = {"PF4": 1, "PF6": 0, "PC7": 0, "PH11": 0}  # the T/R lines at their RX levels (HIS 85)
+
+
+def key_order_0088(events: list[dict], since_t_us: int = 0) -> tuple[bool, str]:
+    """From since_t_us: the first bias write other than 0, the first chain A enable (PA10 low) and the first T/R line
+    leaving its RX level; ok when both the bias and the enable come no later than that T/R move."""
+    def first(pred):
+        return next((_t(e) for e in events if _t(e) >= since_t_us and pred(e)), None)
+    bias = first(lambda e: e.get("kind") == "pa_dac" and e.get("channel") in BIAS_CHANNELS and e.get("value"))
+    oe = first(lambda e: e.get("kind") == "gpio" and e.get("pin") == "PA10" and _lvl(e) == 0)
+    tr = first(lambda e: e.get("kind") == "gpio" and e.get("pin") in TR_RX and _lvl(e) in (0, 1)
+               and _lvl(e) != TR_RX[e["pin"]])
+    detail = f"bias {bias}, chain A enable {oe}, T/R {tr} (t_us)"
+    if None in (bias, oe, tr):
+        return False, "not every step in the trace: " + detail
+    return bias <= tr and oe <= tr, detail
