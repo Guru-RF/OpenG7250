@@ -853,8 +853,9 @@ def fault_case(ctx, s: bytes, mode: str, judge):
     """T-A3-62, unarmed with a P2 session and RX running: an undefined-instruction fault (cpu.fault) in
     thread mode or inside an interrupt handler, and points (1) to (4). The row (spec ae417cd) places the fault outside
     the firmware's short FAULTMASK windows, where it would be a lockup left to the processor watchdog (A3.6): the
-    fixture places it (cpu.fault waits until FAULTMASK is 0, within within_us); a record that still shows FAULTMASK
-    set at the fault is a lockup case, not judged."""
+    fixture places it (cpu.fault waits until FAULTMASK is 0, within within_us; emu 8388c09). Its record gives
+    waited_for_faultmask_us and held_by_faultmask_set; a record held by FAULTMASK set is a lockup case, not judged, and a
+    window with only FAULTMASK moments answers ok false: a skip with emu's reason, which names FAULTMASK."""
     from .p2 import value
     from .t_a3 import boot_t_us
     from .t_log import entries, last_start
@@ -874,8 +875,10 @@ def fault_case(ctx, s: bytes, mode: str, judge):
     if rec.get("missed") or rec.get("dropped"):
         ctx.part(f"{label}: not judged, the fault was {'missed' if rec.get('missed') else 'dropped by a reset first'} (cpu.fault read)")
         return
-    fm = rec_get(rec, "faultmask")
-    if fm not in (None, 0, False, "0"):
+    waited = rec_get(rec, "waited_for_faultmask_us")
+    if waited:
+        ctx.notes.append(f"{label}: cpu.fault waited {waited} us for FAULTMASK 0")
+    if rec_get(rec, "held_by_faultmask_set"):
         ctx.part(f"{label}: not judged, the fault was raised with FAULTMASK set (a lockup, left to the processor "
                  f"watchdog by A3.6; the row places its fault outside those windows): {rec}")
         return
