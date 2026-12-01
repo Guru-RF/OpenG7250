@@ -186,7 +186,9 @@ pub enum Cause {
     /// `CLEAR_CALIBRATION`'s compaction (A1.12; 0104 item 4).
     CalibrationCleared,
     /// A forced compaction of a test build, by its own trigger (0104 item 4, spec/draft 996a51c):
-    /// a release build has no forcing path and never logs it.
+    /// a release build has no forcing path, and neither this cause nor its text is in it (fw
+    /// review; build.sh's check-no-test-text.py looks for the text).
+    #[cfg(any(test, feature = "force-compaction"))]
     Forced,
 }
 
@@ -199,6 +201,7 @@ impl Cause {
             Cause::StaleSecret => "store: compaction (stale secret)",
             Cause::FactoryReset => "store: compaction (factory reset)",
             Cause::CalibrationCleared => "store: compaction (calibration cleared)",
+            #[cfg(any(test, feature = "force-compaction"))]
             Cause::Forced => "store: compaction (forced)",
         }
     }
@@ -883,10 +886,15 @@ impl<F: FlashIo> Store<F> {
         // which a release build has none of (0104 item 4).
         let cause = if kind == Kind::Secret {
             Cause::StaleSecret
-        } else if cfg!(any(test, feature = "force-compaction")) {
-            Cause::Forced
         } else {
-            return Err(Error::TooLarge);
+            #[cfg(any(test, feature = "force-compaction"))]
+            {
+                Cause::Forced
+            }
+            #[cfg(not(any(test, feature = "force-compaction")))]
+            {
+                return Err(Error::TooLarge);
+            }
         };
         self.compact_with(|_| true, Some((kind, version, payload)), cause)
     }
