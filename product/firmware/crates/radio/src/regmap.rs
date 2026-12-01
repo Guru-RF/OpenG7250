@@ -613,6 +613,28 @@ mod tests {
     }
 
     #[test]
+    fn tx_mode_class_changes_only_on_an_accepted_other_value_t_a3_e09() {
+        // T-A3-E09 (coverage audit; A3.9c): the board unkeys when TX_MODE_CLASS reads otherwise
+        // after a request (p2.rs). So a write of the value in force, and a refused write, must
+        // leave it as it was; only an accepted other value changes it.
+        let mut m = map();
+        let mut tx = TxCore::new(1, &MEASURED);
+        m.watchdog_written = Some(true);
+        run(&mut m, &mut tx, true, &[(TX_MODE_CLASS, 2)]);
+        assert_eq!(m.tx_mode_class, 2);
+        for v in [2, 0, 5, u32::MAX] {
+            run(&mut m, &mut tx, true, &[(TX_MODE_CLASS, v)]);
+            assert_eq!(m.tx_mode_class, 2, "a write of {v}: the value in force, or refused");
+        }
+        let a = run(&mut m, &mut tx, true, &[(TX_MODE_CLASS, 0)]);
+        assert_eq!((a.pairs[0], a.pairs[1].1 & 0xFF), ((TX_MODE_CLASS, 2), WriteReject::BadValue as u32), "0 refused, the class in force answered");
+        run(&mut m, &mut tx, false, &[(TX_MODE_CLASS, 3)]);
+        assert_eq!(m.tx_mode_class, 2, "not the owner: no change");
+        run(&mut m, &mut tx, true, &[(TX_MODE_CLASS, 3)]);
+        assert_eq!(m.tx_mode_class, 3, "another value from the owner: changed");
+    }
+
+    #[test]
     fn tx_arm_is_answered_with_tx_arm_state_and_refused() {
         let mut m = map();
         let mut tx = TxCore::new(1, &MEASURED);

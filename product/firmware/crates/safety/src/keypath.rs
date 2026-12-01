@@ -1041,6 +1041,41 @@ mod tests {
     }
 
     #[test]
+    fn pa_enable_is_cleared_at_a_session_end_and_a_takeover_and_the_next_owner_must_set_it_t_a3_e06() {
+        // T-A3-E06 (coverage audit; A3.6a, Table A3-4): after a session end, and after a
+        // takeover, General byte 58 bit 0 reads cleared: the new owner's PTT edge keys nothing
+        // until it sets PA enable again, and then only on a new 0->1 edge.
+        for takeover in [false, true] {
+            let (mut tx, mut k, mut rf) = path();
+            assert!(k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf));
+            if takeover {
+                assert!(tx.drop(crate::tx::DropReason::Takeover, &mut rf), "a takeover drops the arm and unkeys");
+                k.arm_dropped();
+            } else {
+                rf.unkey();
+            }
+            k.session_end();
+            assert!(k.keyed().is_none());
+            assert_eq!(k.tx_state() & 0x10, 0x10, "PA enable reads cleared (takeover {takeover})");
+            // The next owner arms; its PTT edge with PA enable still clear keys nothing. The board
+            // gives the key context PA enable from the session's General packet, which the end
+            // and the takeover clear (session.rs) together with this one (p2.rs).
+            let mut tx = armed();
+            let no_pa = KeyContext { pa_enabled: false, ..ctx() };
+            k.on_high_priority(ptt(false), 100, &mut tx, &no_pa, &mut rf);
+            k.on_high_priority(ptt(true), 110, &mut tx, &no_pa, &mut rf);
+            assert!(k.keyed().is_none(), "no key before PA enable is set again (takeover {takeover})");
+            // Setting it asserts nothing; the held PTT does not key, a new edge does.
+            k.pa_enable(true, &mut tx, &mut rf);
+            assert!(k.keyed().is_none());
+            k.on_high_priority(ptt(true), 120, &mut tx, &ctx(), &mut rf);
+            assert!(k.keyed().is_none(), "a held PTT does not key after PA enable is set");
+            k.on_high_priority(ptt(false), 130, &mut tx, &ctx(), &mut rf);
+            assert!(k.on_high_priority(ptt(true), 140, &mut tx, &ctx(), &mut rf), "a new edge keys");
+        }
+    }
+
+    #[test]
     fn underrun_unkeys_ptt_after_the_underrun_time_bounded_by_the_keyed_timeout() {
         let (mut tx, mut k, mut rf) = path();
         k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
