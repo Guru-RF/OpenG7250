@@ -35,7 +35,7 @@ def read_with(fake, clock=True):
     h = p2.Host.__new__(p2.Host)
     h.running = False
     h.send = lambda port, data: None
-    h.recv = fake.recv
+    h._recv_host = fake.recv  # the host-clock layer under recv's radio-time hold (the host-clock audit, 2 Dec)
     with mock.patch.object(p2.Host, "radio_clock", (lambda: fake.clock) if clock else None), \
             mock.patch.object(p2.time, "monotonic", fake.monotonic):
         return t_atu.read(h, SAFETY_STATE), fake.w

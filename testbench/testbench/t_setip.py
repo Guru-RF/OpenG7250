@@ -8,6 +8,7 @@ import ipaddress
 import re
 import time
 
+from .p2 import radio_pause  # host and radio time pauses (the host-clock audit, 2 Dec)
 from .core import Ctx, test
 from .p2 import PORT_DISC, Host, need_discovery, reread_endpoint, wait_reachable
 
@@ -170,7 +171,7 @@ def ignored(ctx, label: str, mac: bytes, new: str, kind: str, idx: int) -> None:
     n0 = ignored_count(ctx)
     replies, src = send_setip(ctx, mac, new, kind, idx)
     ctx.eq(f"{label}: no reply (datagrams from port 1024 in {REPLY_S:g} s)", len(replies), 0)
-    time.sleep(QUIET_S)
+    radio_pause(QUIET_S)  # host and radio time (the host-clock audit, 2 Dec)
     reread_endpoint(ctx)
     ctx.eq(f"{label}: the address unchanged after {QUIET_S + REPLY_S:g} s (net.endpoint)", current_ip(ctx), held)
     with Host(ctx.net) as h:

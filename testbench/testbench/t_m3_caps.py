@@ -13,6 +13,7 @@ from __future__ import annotations
 import threading
 import time
 
+from .p2 import radio_pause  # host and radio time pauses (the host-clock audit, 2 Dec)
 from .core import Ctx, Skip, radio_wait, test
 from .p2 import PORT_DUC, PORT_DUCIQ, PORT_HP, Host, duc_specific, high_priority
 from .t_atu import ATU_TUNE, F_TX, tx_state
@@ -786,7 +787,7 @@ def t_a3_13(ctx: Ctx):
             ctx.eq("keyed before the flood", (tx_state(h) or 0) & 1, 1)
             t = mark(ctx)
             with Flood(ctx) as fl:
-                time.sleep(1.4)  # no High Priority or other C&C packet from the owner
+                radio_pause(1.4)  # no High Priority or other C&C packet: the watchdog's radio time (host-clock audit, 2 Dec) from the owner
             rates.append(fl.mbps)
             ev = p.events()
             kt = [e["value"] for e in ev if e["kind"] == "keyed_timeout" and e["t_us"] >= t]

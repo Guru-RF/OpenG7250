@@ -15,6 +15,7 @@ import struct
 import time
 from contextlib import contextmanager
 
+from .p2 import Elapsed  # host and radio time windows (the host-clock audit, 2 Dec)
 from .core import is_model, Blocked, Ctx, PartSkip, RadioClock, Skip, judge_silent, radio_wait, test
 from .mgmt import Mgmt
 from .p2 import (PORT_REG, STREAM_STATUS, TX_MODE_CLASS, Host, parse_regs, value, wait_reachable, write_status)
@@ -263,10 +264,10 @@ def t_a1_23(ctx: Ctx):
         streams = [p for p, d, _ in h.recv(0.3) if p in (1025, 1035)]
         ctx.eq("the session ended: no status or DDC0 packet after UPDATE_BEGIN", len(streams), 0)
         reason10 = []
-        end = time.monotonic() + 0.6
-        while time.monotonic() < end:
+        e = Elapsed(0.6)  # host and radio time (the host-clock audit, 2 Dec)
+        while e.more():
             h.keepalive()
-            for p, d, t in h.recv(0.02, PORT_REG):
+            for p, d, t in h.recv(min(0.02, e.left()), PORT_REG):
                 v = value(parse_regs(d), STREAM_STATUS)
                 if v is not None and v & 0x7F == 10:
                     reason10.append(t)

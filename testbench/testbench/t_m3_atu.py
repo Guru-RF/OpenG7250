@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import time
 
+from .p2 import Elapsed  # host and radio time windows (the host-clock audit, 2 Dec)
 from .core import Blocked, Ctx, Skip, test
 from .p2 import (ARM_MAGIC, PORT_DDC, PORT_DISC, PORT_DUC, PORT_HP, PORT_REG, TX_ARM, TX_ARM_STATE, TX_MODE_CLASS,
                  TX_STATE, Host, ddc_specific, duc_specific, general, high_priority, need_record, need_token,
@@ -57,10 +58,10 @@ class Owner:
         self.h.keepalive(**self.hp)
 
     def idle(self, s: float):
-        end = time.monotonic() + s
-        while time.monotonic() < end:
+        e = Elapsed(s)  # host and radio time (the host-clock audit, 2 Dec)
+        while e.more():
             self.h.keepalive(**self.hp)
-            self.h.recv(min(HP_EVERY_S, max(0.0, end - time.monotonic())))
+            self.h.recv(min(HP_EVERY_S, e.left()))
 
     def write(self, pairs, timeout: float = 0.05):
         """The answers over `timeout` of radio time (Host.recv_radio)."""

@@ -20,6 +20,8 @@ from __future__ import annotations
 import time
 from contextlib import contextmanager
 
+from .p2 import radio_pause  # host and radio time pauses (the host-clock audit, 2 Dec)
+from .p2 import Elapsed  # host and radio time windows (the host-clock audit, 2 Dec)
 from .core import Blocked, Ctx, RunnerFault, Skip, test
 from .mgmt import FREEZE_SET, Mgmt, parse_calibration, read_log, stats
 from .p2 import (ARM_MAGIC, PORT_DDC, PORT_DISC, PORT_DUC, PORT_HP, PORT_REG, TX_ARM, TX_ARM_STATE,
@@ -150,10 +152,10 @@ class Cw:
         self.idle(0.05)  # the first CWX edge comes >= 10 ms after the arm confirmation (B11.6a)
 
     def idle(self, s: float):
-        end = time.monotonic() + s
-        while time.monotonic() < end:
+        e = Elapsed(s)  # host and radio time (the host-clock audit, 2 Dec)
+        while e.more():
             self.h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX))
-            time.sleep(min(KEEPALIVE_MS / 1000, max(0.0, end - time.monotonic())))
+            time.sleep(min(KEEPALIVE_MS / 1000, e.left()))
 
     prime = False  # play() first sends one priming dot (see prime_transmission)
 
@@ -399,7 +401,7 @@ def hang_in_force(ctx):
                 h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, cwx=CWX | DOT))
                 time.sleep(0.005)
             h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX))  # released; the last packet
-            time.sleep(0.9)
+            radio_pause(0.9)  # host and radio time (the host-clock audit, 2 Dec)
             rep = read_all(ctx)
             ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
             last = max(e["t_us"] for e in rep["hp"]) if rep["hp"] else None

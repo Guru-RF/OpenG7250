@@ -134,15 +134,28 @@ class Mgmt:
             del rt[:-self.pace]
 
     def listen(self, data: bytes, timeout: float) -> list[dict]:
-        """The reply to the request `data`, within timeout seconds of wall time; [] if none."""
+        """The reply to the request `data`, within timeout seconds of host time and, where a test sets a radio clock
+        (p2.Host.radio_clock: hw.observe on an emulator), of radio time too (the host-clock audit, 2 Dec); [] if none.
+        The host wait gives up after core.WALL_CAP."""
         # only the reply to this request: a late reply to an earlier one (same socket) is not its
         # answer and is counted in self.stale (a framing-error reply, 16-19, may not carry the id)
+        from .core import WALL_CAP
+        from .p2 import Host
         sent = parse(data)
-        got, end = [], time.monotonic() + timeout
-        while (left := end - time.monotonic()) > 0:
-            r, _, _ = select.select([self.s], [], [], left)
+        clock = Host.radio_clock() if Host.radio_clock else None
+        r0, w0, got = (clock() if clock else 0.0), time.monotonic(), []
+
+        def left() -> float:
+            w = time.monotonic() - w0
+            if w > WALL_CAP[0] * timeout + WALL_CAP[1]:
+                return 0.0
+            if w < timeout:
+                return min(0.05, timeout - w) if clock else timeout - w
+            return 0.05 if clock and clock() - r0 < timeout else 0.0
+        while (wait := left()) > 0:
+            r, _, _ = select.select([self.s], [], [], wait)
             if not r:
-                break
+                continue  # left() ends the window (host and radio time)
             d, src = self.s.recvfrom(4096)
             if self.net.radio_port(src) == 7251:
                 rep = parse(d)
@@ -321,7 +334,8 @@ class SavedCalibration:
                 r = self.c.authed("SET_CALIBRATION", secret, calibration_payload(self.entries, self.date, self.source))
             if not r or r.get("status") != 57:
                 break
-            time.sleep(0.6)
+            from .p2 import radio_pause
+            radio_pause(0.6)  # the session's watchdog ends it in a radio second (the host-clock audit, 2 Dec)
         if not r or r.get("status") != 0:
             self.ctx.notes.append(f"calibration set not restored: {None if not r else r.get('status')}")
         self.c.authed("END_WRITE_SESSION", secret)

@@ -5,6 +5,7 @@ import os
 import struct
 import time
 
+from .p2 import radio_pause  # host and radio time pauses (the host-clock audit, 2 Dec)
 from .core import Ctx, RadioClock, RunnerFault, Skip, test
 from .mgmt import CMD, Mgmt, build, identify, req_retransmit, tlv
 
@@ -556,7 +557,7 @@ def t_a1_66(ctx):
     if wait > 70:
         ctx.notes.append(f"borrow part not run: next retry {wait:.0f} s away")
         return
-    time.sleep(max(0.0, wait))
+    radio_pause(max(0.0, wait))  # host and radio time (the host-clock audit, 2 Dec)
     answered = []
     with m(ctx) as c:
         rid = c.next_id()
@@ -822,7 +823,7 @@ def t_b5_21(ctx):
             r = c.req("SET_FIRST_SECRET", os.urandom(32))
             ctx.eq("armed, window open: SET_FIRST_SECRET refused with 50", r["status"] if r else None, 50)
         h.stop()
-        time.sleep(0.1)
+        radio_pause(0.1)  # host and radio time (the host-clock audit, 2 Dec)
         new = os.urandom(32)
         r = c.req("SET_FIRST_SECRET", new)
         if ctx.eq("unarmed, window open: SET_FIRST_SECRET 0", r["status"] if r else None, 0):
@@ -875,7 +876,7 @@ def _t_a1_75(ctx, c, s, past_end, unknown):
         h.stop()
     ctx.notes.append("'outside a session while armed, 50' not reachable over P2: an arm ends with its session "
                      "(Table A3-1); it needs another level")
-    time.sleep(0.1)
+    radio_pause(0.1)  # host and radio time (the host-clock audit, 2 Dec)
     # the same management socket: it holds the write session (A1.10)
     r = c.authed("SET_CALIBRATION", s, unknown)
     ctx.eq("unarmed, no session: the unknown id gets 48 (command-specific, after the state checks)",

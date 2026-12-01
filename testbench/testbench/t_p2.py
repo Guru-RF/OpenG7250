@@ -6,6 +6,8 @@ import socket
 import struct
 import time
 
+from .p2 import radio_pause  # host and radio time pauses (the host-clock audit, 2 Dec)
+from .p2 import Elapsed  # host and radio time windows (the host-clock audit, 2 Dec)
 from .core import Ctx, Skip, test
 from .p2 import *  # noqa: F401,F403
 
@@ -82,7 +84,7 @@ def t_b3_06(ctx):
 def t_b3_07(ctx):
     with host(ctx) as a, host(ctx) as b:
         a.start()
-        time.sleep(0.05)
+        radio_pause(0.05)  # host and radio time (the host-clock audit, 2 Dec)
         r = b.discover()
         ctx.eq("byte 4 for another host (port) while running", r[0][4] if r else None, 3)
         a.keepalive()
@@ -95,7 +97,7 @@ def t_b3_07(ctx):
 def t_b3_08(ctx):
     with host(ctx) as a:
         a.start()
-        time.sleep(0.05)
+        radio_pause(0.05)  # host and radio time (the host-clock audit, 2 Dec)
         r = a.discover()
         ctx.eq("byte 4 for the owner on the same port", r[0][4] if r else None, 2)
         idle(a)
@@ -294,7 +296,7 @@ def t_b4_04(ctx):
 def t_b4_06(ctx):
     with host(ctx) as h:
         h.start()
-        time.sleep(0.05)
+        radio_pause(0.05)  # host and radio time (the host-clock audit, 2 Dec)
         h.drain(0.1)
         ans = h.write([(0x0000, 0x12345678), (0x0020, 0xFFFFFFFF)])
         ctx.eq("magic answered unchanged", value(ans, 0x0000), 0x47373235)
@@ -342,9 +344,9 @@ def t_b4_11(ctx):
 def t_b4_17(ctx):
     with host(ctx) as h:
         ctx.check("first answered", h.cap_request(retry=False) is not None, "no answer within 0.5 s")
-        time.sleep(0.2)
+        radio_pause(0.2)  # host and radio time (the host-clock audit, 2 Dec)
         ctx.check("repeat after 200 ms dropped", h.cap_request(0.3, retry=False) is None, "answered")
-        time.sleep(0.6)
+        radio_pause(0.6)  # host and radio time (the host-clock audit, 2 Dec)
         ctx.check("repeat after 1 s answered", h.cap_request(retry=False) is not None, "no answer within 0.5 s")
 
 
@@ -412,7 +414,7 @@ def t_b5_01(ctx):
     with host(ctx) as h:
         netlog = netlog_on(ctx)
         h.start()
-        time.sleep(0.2)
+        radio_pause(0.2)  # host and radio time (the host-clock audit, 2 Dec)
         h.drain(0.01)
         got = h.recv(1.6)
         last = max((t for p, _, t in got if p in (PORT_DDC0, PORT_DDC)), default=None)
@@ -482,9 +484,9 @@ def t_b5_02(ctx):
 def t_b5_05(ctx):
     with host(ctx) as a, host(ctx) as a2:
         a.start()
-        time.sleep(0.05)
+        radio_pause(0.05)  # host and radio time (the host-clock audit, 2 Dec)
         a2.keepalive()
-        time.sleep(0.05)
+        radio_pause(0.05)  # host and radio time (the host-clock audit, 2 Dec)
         d = a.discover()
         ctx.eq("old port is no longer the owner", d[0][4] if d else None, 3)
         idle(a2)
@@ -897,7 +899,7 @@ def t_b5_20(ctx):
         if inject:
             ctx.fixture("time.wait", _timeout=sec + 60, us=int(sec * 1e6))  # radio time + 60 s
         else:
-            time.sleep(W(sec))
+            radio_pause(W(sec))  # host and radio time (the host-clock audit, 2 Dec)
 
     def collect(h: Host, sec: float):
         """Status packets of the next `sec` seconds of radio time."""
@@ -975,10 +977,10 @@ def t_b5_20(ctx):
     pair = [0, WIRE_US]
     with Host(ctx.net) as h, Host(ctx.net) as obs:
         h.start()
-        keep_until = time.monotonic() + W(0.3)
-        while time.monotonic() < keep_until:
+        e = Elapsed(W(0.3))  # host and radio time (the host-clock audit, 2 Dec)
+        while e.more():
             h.keepalive()
-            h.recv(W(0.05))
+            h.recv(min(W(0.05), e.left()))
         wait(0.005)  # no packet within 2 ms before the pair either
         # running, run = 1 then run = 0 back to back: the session ends
         b1 = Burst("pair-1 run1-run0")
@@ -1161,7 +1163,7 @@ def t_b5_23(ctx):
             got, _ = burst("pair run 1, run 0", [0, WIRE_US], [True, False])
             h.running = False
             ctx.eq("under load, run 1 then run 0 back to back, no third within 2 ms: hp_rx +2", got, 2)
-            time.sleep(0.2)
+            radio_pause(0.2)  # host and radio time (the host-clock audit, 2 Dec)
             got, _ = burst("pair run 0, run 1", [0, WIRE_US], [False, True])
             h.running = True
             ctx.eq("under load, run 0 then run 1 back to back: hp_rx +2", got, 2)

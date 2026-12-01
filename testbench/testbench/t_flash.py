@@ -14,6 +14,7 @@ from __future__ import annotations
 import struct
 import time
 
+from .p2 import radio_pause  # host and radio time pauses (the host-clock audit, 2 Dec)
 from .core import Ctx, NotShown, PartSkip, RunnerFault, Skip, test
 from .mgmt import config_tlv, tlv
 from .p2 import Host, value, wait_reachable
@@ -1472,7 +1473,7 @@ def t_a1_77(ctx: Ctx):
             if u.identify().get(10) == b"\x00":
                 confirmed = True
                 break
-        time.sleep(1.0)
+        radio_pause(1.0)  # host and radio time (the host-clock audit, 2 Dec)
     ctx.check("the trial boot confirmed itself", confirmed, "tag 10 not 0 within 30 s")
     judge_77(ctx, "UPDATE_BEGIN to the confirmed trial boot", flog(ctx), staging, store)
     with mg(ctx, s) as u:

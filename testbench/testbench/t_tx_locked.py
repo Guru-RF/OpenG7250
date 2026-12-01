@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import time
 
+from .p2 import radio_pause  # host and radio time pauses (the host-clock audit, 2 Dec)
+from .p2 import Elapsed  # host and radio time windows (the host-clock audit, 2 Dec)
 from .core import radio_wait, Ctx, Skip, test
 from .p2 import *  # noqa: F401,F403
 
@@ -300,7 +302,7 @@ def t_l13(ctx):
             a.stop()
             return
         b.keepalive()  # takeover with a High Priority packet only: no General from b
-        time.sleep(0.05)
+        radio_pause(0.05)  # host and radio time (the host-clock audit, 2 Dec)
         b.drain(0.05)
         ts = tx_state(b, "after takeover")
         if ts is not None:
@@ -342,13 +344,13 @@ def t_l11(ctx):
         safe(ctx, "session")
         tok = token_of(ctx, a, pairs)
         a.write([(TX_MODE_CLASS, 1), (TX_ARM, tok ^ ARM_MAGIC)])
-        t_end = time.monotonic() + 2.0
-        while time.monotonic() < t_end:
+        e = Elapsed(2.0)  # host and radio time (the host-clock audit, 2 Dec)
+        while e.more():
             a.keepalive(ptt=True, drive=255)
-            time.sleep(0.05)
+            time.sleep(min(0.05, e.left()))
         safe(ctx, "PTT held 2 s")
         b.keepalive(ptt=True)
-        time.sleep(0.05)
+        radio_pause(0.05)  # host and radio time (the host-clock audit, 2 Dec)
         safe(ctx, "takeover")
         watchdog_out(ctx)
         safe(ctx, "watchdog standby")
@@ -393,7 +395,7 @@ def t_a3_06(ctx):
                 watchdog_out(ctx)
             else:
                 b.keepalive()
-                time.sleep(0.05)
+                radio_pause(0.05)  # host and radio time (the host-clock audit, 2 Dec)
             safe(ctx, f"after {end}")
             owner = b if end == "takeover" else a
             if not group2:

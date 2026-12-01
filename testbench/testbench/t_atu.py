@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import time
 
+from .p2 import Elapsed  # host and radio time windows (the host-clock audit, 2 Dec)
 from .core import Blocked, Ctx, Skip, test
 from .p2 import (ARM_MAGIC, PORT_REG, TX_ARM, TX_ARM_STATE, TX_MODE_CLASS, TX_STATE, Host, need_record,
                  need_token, parse_regs, value, write_status)
@@ -51,10 +52,10 @@ def setup(ctx, h: Host):
 
 
 def wait(h: Host, s: float):
-    end = time.monotonic() + s
-    while time.monotonic() < end:
+    e = Elapsed(s)  # host and radio time (the host-clock audit, 2 Dec)
+    while e.more():
         h.keepalive(duc0_hz=F_TX)
-        h.recv(min(0.1, max(0.0, end - time.monotonic())))
+        h.recv(min(0.1, e.left()))
 
 
 def start(ctx, h: Host, label: str) -> bool:

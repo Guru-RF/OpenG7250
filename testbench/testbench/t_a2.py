@@ -16,6 +16,8 @@ import select
 import struct
 import time
 
+from .p2 import radio_pause  # host and radio time pauses (the host-clock audit, 2 Dec)
+from .p2 import Elapsed  # host and radio time windows (the host-clock audit, 2 Dec)
 from .core import is_model, Ctx, test
 from .p2 import (collect_for, PORT_DISC, PORT_DUCIQ, PORT_REG, TX_ARM_STATE, TX_ARM_TOKEN, Host, general,
                  need_token, parse_regs, value, write_status)
@@ -156,10 +158,10 @@ def begin(h: Host, reg_dest: int = 0):
 
 def keep(h: Host, s: float, every: float = 0.2):
     """The owner keeps its session alive for s seconds; what it received."""
-    got, end = [], time.monotonic() + s
-    while time.monotonic() < end:
+    got, e = [], Elapsed(s)  # host and radio time (the host-clock audit, 2 Dec)
+    while e.more():
         h.keepalive()
-        got += h.recv(min(every, max(0.0, end - time.monotonic())))
+        got += h.recv(min(every, e.left()))
     return got
 
 
@@ -536,7 +538,7 @@ def t_b8_21(ctx):
                   len(a_seqs) >= 4 and all(a_seqs[i + 1] == a_seqs[i] + 1 for i in range(len(a_seqs) - 1)), str(a_seqs))
         # not reset by a session end ...
         a.stop()
-        time.sleep(0.15)
+        radio_pause(0.15)  # host and radio time (the host-clock audit, 2 Dec)
         c.send(PORT_REG, read)
         after_end = [q for q, _ in regs_from(c, 0.2)]
         ctx.check("A's session end does not reset it", bool(after_end) and bool(c_seqs) and after_end[0] == c_seqs[-1] + 1,
@@ -545,7 +547,7 @@ def t_b8_21(ctx):
         begin(a)
         b.keepalive()
         a.recv(0.1)
-        time.sleep(0.15)
+        radio_pause(0.15)  # host and radio time (the host-clock audit, 2 Dec)
         c.send(PORT_REG, read)
         after_take = [q for q, _ in regs_from(c, 0.2)]
         last = (after_end or c_seqs or [None])[-1]

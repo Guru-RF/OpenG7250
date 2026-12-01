@@ -10,6 +10,8 @@ import hashlib
 import hmac
 import time
 
+from .p2 import radio_pause  # host and radio time pauses (the host-clock audit, 2 Dec)
+from .p2 import Elapsed  # host and radio time windows (the host-clock audit, 2 Dec)
 from .core import Ctx, Skip, radio_wait, test
 from .mgmt import CMD, build, config_tlv
 from .p2 import ARM_MAGIC, PORT_REG, TX_ARM, TX_ARM_STATE, TX_STATE, Host, parse_regs, value
@@ -332,7 +334,7 @@ def resend_twice(ctx, c, s: bytes, cmd: str, payload: bytes, gap_s: float):
     msg = build(CMD[cmd], payload, c.next_id(), flags=1)
     msg += hmac.new(s, ch + msg, hashlib.sha256).digest()
     c.post(msg)
-    time.sleep(gap_s)
+    radio_pause(gap_s)  # host and radio time (the host-clock audit, 2 Dec)
     c.post(msg)
     a = c.listen(msg, 1.0)
     b = c.listen(msg, 1.0)
@@ -596,7 +598,7 @@ def t_a2_14(ctx: Ctx):
                   d is not None and d[1] not in (3, 4, 12), f"{d}")
         for _ in range(5):
             h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, cwx=CWX | DOT))
-            time.sleep(0.02)
+            radio_pause(0.02)  # host and radio time (the host-clock audit, 2 Dec)
         h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX))
         h.recv(0.1)
         ts = read(h, TX_STATE)
@@ -759,10 +761,10 @@ def t_b8_16(ctx: Ctx):
     from .t_atu import ATU_TUNE, atu_state, setup, wait
     from .t_m3_faults import leave, sensors
     def hold(h, secs, hz):
-        end = time.monotonic() + secs
-        while time.monotonic() < end:
+        e = Elapsed(secs)  # host and radio time (the host-clock audit, 2 Dec)
+        while e.more():
             h.keepalive(duc0_hz=hz)
-            h.recv(0.05)
+            h.recv(min(0.05, e.left()))
 
     def case(label, prepare, undo, hz=None, want="NOT_KEYABLE"):
         from .t_atu import F_TX as F
@@ -858,10 +860,10 @@ def ddc_session(ctx, h, rate: int, hz: float = 7.1e6):
 def alive(h, secs: float, port: int | None = None):
     """recv() with a keepalive every 100 ms in the host's own High Priority state (Host.recv_alive sends the default
     state, DDC0 at 7.1 MHz, which would retune DDC0)."""
-    got, end = [], time.monotonic() + secs
-    while (left := end - time.monotonic()) > 0:
+    got, e = [], Elapsed(secs)  # host and radio time (the host-clock audit, 2 Dec)
+    while e.more():
         h.keepalive(**getattr(h, "hp_kw", {}))
-        got += h.recv(min(0.1, left), port)
+        got += h.recv(min(0.1, e.left()), port)
     return got
 
 
@@ -910,10 +912,10 @@ def t_b6_09(ctx: Ctx):
                     o.idle(0.2)
                     h.recv(0.05, PORT_DDC0)
                     got = []
-                    end = time.monotonic() + secs
-                    while time.monotonic() < end:
+                    e = Elapsed(secs)  # host and radio time (the host-clock audit, 2 Dec)
+                    while e.more():
                         h.keepalive(**dict(o.hp, ptt=True))
-                        got += [d for _, d, _ in h.recv(0.02, PORT_DDC0)]
+                        got += [d for _, d, _ in h.recv(min(0.02, e.left()), PORT_DDC0)]
                     o.set(ptt=False)
                 want = rate * 1000 / 238 * secs
                 ctx.check(f"{rate} ksps with TX IQ (keyed): {secs:g} s without loss", not seq_gaps(got) and

@@ -251,8 +251,30 @@ class Host:
             f[0].join(1)
 
     def recv(self, timeout: float = 0.5, from_port: int | None = None, until=None):
-        """Datagrams (src_port, data, t) until timeout; filtered by sender port if given.
-        Stops early when `until(list)` is true."""
+        """Datagrams (src_port, data, t) until timeout; filtered by sender port if given. Stops early when
+        `until(list)` is true. The window lasts the timeout in host time and, where a radio clock is set for the test
+        (Host.radio_clock: hw.observe on an emulator), in radio time too, so a slow emulator neither loses a late
+        answer nor lets a late datagram pass a "nothing came" check (the host-clock audit of 2 Dec, as t_atu.read's
+        hold of 03b7184); the host wait gives up after core.WALL_CAP. On the model and the radio the clock keeps host
+        time, and the window is the timeout exactly."""
+        if not Host.radio_clock or timeout <= 0:
+            return self._recv_host(timeout, from_port, until)
+        from .core import WALL_CAP
+        clock = Host.radio_clock()
+        r0, w0, got = clock(), time.monotonic(), []
+        while True:
+            w = time.monotonic() - w0
+            if (w >= timeout and clock() - r0 >= timeout) or w > WALL_CAP[0] * timeout + WALL_CAP[1]:
+                return got
+            # steps of 50 ms at most, the last host step cut to what is left (radio_s exactly where the clock keeps
+            # host time)
+            got += self._recv_host(min(0.05, timeout - w) if w < timeout else 0.05, from_port,
+                                   (lambda g: until(got + g)) if until else None)
+            if until and until(got):
+                return got
+
+    def _recv_host(self, timeout: float, from_port: int | None = None, until=None):
+        """recv on the host's clock alone."""
         got = []
         end = time.monotonic() + timeout
         while True:
@@ -321,11 +343,15 @@ class Host:
         High Priority state this host last sent (hp_kw: frequencies, PTT, CWX, drive), not the packet
         builder's defaults: a default packet would retune DDC0 and DUC0 to 7.1 and 14.2 MHz and release a
         PTT the test holds (it bit T-B5-23 and T-B6-17)."""
-        got, end = [], time.monotonic() + timeout
-        while (left := end - time.monotonic()) > 0:
-            self.keepalive(**getattr(self, "hp_kw", {}))
-            got += self.recv(min(every, left), from_port)
-        return got
+        from .core import WALL_CAP
+        clock = Host.radio_clock() if Host.radio_clock else time.monotonic  # radio time where a test sets a clock
+        r0, w0, got = clock(), time.monotonic(), []
+        while True:
+            w = time.monotonic() - w0
+            if (w >= timeout and clock() - r0 >= timeout) or w > WALL_CAP[0] * timeout + WALL_CAP[1]:
+                return got
+            self.keepalive(**getattr(self, "hp_kw", {}))  # every `every` (recv: host and radio time)
+            got += self.recv(min(every, timeout - w) if w < timeout else every, from_port)
 
     def write(self, pairs, timeout: float = 0.3, radio: bool = False):
         """Register write; returns all register pairs received within the timeout. While this
@@ -343,35 +369,61 @@ class Host:
         return out
 
     def recv_radio(self, radio_s: float, from_port: int | None = None) -> list:
-        """recv over radio_s of radio time (Host.radio_clock, set per test by core.run_one: hw.observe on an
-        emulator, the wall clock on the model); host time where no clock is set (the radio, the drill). The window
-        lasts at least radio_s of host time too, never shorter than a host-time window; the host wait gives up after
-        core.WALL_CAP (12 times radio_s + 60 s, as mgmt.send_retransmit)."""
-        if not Host.radio_clock:
-            return self.recv(radio_s, from_port)
-        from .core import WALL_CAP
-        clock = Host.radio_clock()
-        r0, w0, got = clock(), time.monotonic(), []
-        while True:
-            w = time.monotonic() - w0
-            if (w >= radio_s and clock() - r0 >= radio_s) or w > WALL_CAP[0] * radio_s + WALL_CAP[1]:
-                return got
-            # steps of 20 ms at most, the last host step cut to what is left: where the radio's clock keeps host time
-            # (the model) the window is radio_s exactly, as a host-time window; no later push gets into it
-            got += self.recv(min(0.02, radio_s - w) if w < radio_s else 0.02, from_port)
+        """The same as recv() since the host-clock audit (2 Dec): recv holds every window in radio time."""
+        return self.recv(radio_s, from_port)
 
     def cap_request(self, timeout: float = 0.5, retry: bool = True):
         """CAP_REQUEST; without an answer, one retry after 1 s (B4.4 item 4: a non-owner is
         answered at most once per second)."""
         for attempt in range(2 if retry else 1):
             if attempt:
-                time.sleep(1.05 - timeout if timeout < 1.05 else 0)
+                radio_pause(1.05 - timeout if timeout < 1.05 else 0)  # the radio's second (B4.4 item 4)
             self.send(PORT_REG, regs([(CAP_REQUEST, 1)]))
             for p, d, _ in self.recv(timeout, PORT_REG):
                 pr = parse_regs(d)
                 if pr and pr[0] == (CAP_REQUEST, 1):
                     return pr
         return None
+
+
+class Elapsed:
+    """A loop's window of s seconds in host time and, where a test sets a radio clock (Host.radio_clock), in radio
+    time too (the host-clock audit, 2 Dec): `while e.more(): ... h.recv(min(step, e.left()))`. left() is the host time
+    still to go, or a short step while radio time has not caught up. The host wait gives up after core.WALL_CAP."""
+
+    def __init__(self, s: float):
+        from .core import WALL_CAP
+        self.s, self.cap = s, WALL_CAP[0] * s + WALL_CAP[1]
+        self.clock = Host.radio_clock() if Host.radio_clock else None
+        self.r0, self.w0 = (self.clock() if self.clock else 0.0), time.monotonic()
+
+    def more(self) -> bool:
+        w = time.monotonic() - self.w0
+        if w > self.cap:
+            return False
+        return w < self.s or (self.clock is not None and self.clock() - self.r0 < self.s)
+
+    def left(self) -> float:
+        return max(self.s - (time.monotonic() - self.w0), 0.02)
+
+
+def radio_pause(s: float):
+    """A pause of s seconds in host time and, where a test sets a radio clock (Host.radio_clock), in radio time too:
+    a sleep before a check that counts radio seconds (the host-clock audit, 2 Dec). The host wait gives up after
+    core.WALL_CAP."""
+    if s <= 0:
+        return
+    if not Host.radio_clock:
+        time.sleep(s)
+        return
+    from .core import WALL_CAP
+    clock = Host.radio_clock()
+    r0, w0 = clock(), time.monotonic()
+    while True:
+        w = time.monotonic() - w0
+        if (w >= s and clock() - r0 >= s) or w > WALL_CAP[0] * s + WALL_CAP[1]:
+            return
+        time.sleep(min(0.02, s - w) if w < s else 0.02)
 
 
 def none_for(ctx, h: "Host", name: str, radio_s: float, port: int | None = None, keep=None) -> bool:

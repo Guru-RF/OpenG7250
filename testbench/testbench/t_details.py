@@ -11,6 +11,7 @@ import os
 import struct
 import time
 
+from .p2 import radio_pause  # host and radio time pauses (the host-clock audit, 2 Dec)
 from .core import is_model, Ctx, NotShown, PartSkip, RadioClock, Skip, test
 from .mgmt import (FLASH_WINDOW_S, SavedCalibration, Mgmt, build, CMD, config_tlv, parse_log, parse_stats, read_log, req_retransmit,
                    send_retransmit, signed, stats, tlv)
@@ -743,7 +744,7 @@ def renewal(ctx, s: bytes):
             wr = lambda c, ch=None: (c.authed("SET_CONFIG", s, config_tlv((7, tx)), challenge=ch) or {}).get("status")
             due = r2 + (r2 - r1)
             while now() < due - 4_000_000:
-                time.sleep(0.05)
+                radio_pause(0.05)  # host and radio time (the host-clock audit, 2 Dec)
             ctx.eq("renewal: A's write opens the session: 0", wr(a), 0)
             req = build(CMD["GET_CHALLENGE"], b"", a.next_id())
             while now() < due - 1_500_000:
