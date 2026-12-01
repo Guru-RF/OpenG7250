@@ -78,6 +78,8 @@ static void wr16(uint16_t a, uint8_t bsb, uint16_t v) { uint8_t b[2] = { (uint8_
  *   FS        word 9 and SR1 as the very first code of this start read them -> word, SR1
  *   FH n      TIM2's interrupt (exception 44) pended; its handler spins about n ms -> 0
  *   FN n      as FH, with FAULTMASK set while the handler spins -> 0
+ *   FN n t    (a third byte 't') FAULTMASK set while thread-mode code spins about n ms, not in a handler
+ *             (T-EMU-29: cpu.fault in mode thread waits it out) -> 0
  *   FI a b c d  the chip's source address (SIPR) set to a.b.c.d; the reply goes out from it -> 0
  *   FO m      socket 1 opened as UDP 1024 (the command socket from then on), then socket 0 opened in
  *             MACRAW with Sn_MR 0x04 | (m & 0xF0) -> Sn_SR of socket 0, Sn_SR of socket 1
@@ -310,6 +312,12 @@ static uint16_t command(uint8_t *d, uint16_t len)
         W32(0x2401E700u) = 0x4B455054u; W32(0x2401FFFCu) = 0x4B455055u;
     }
     else if(d[1] == 'X') { REG(0xE000ED0Cu) = 0x05FA0004u; for(;;) {} }
+    else if(d[1] == 'N' && len >= 4 && d[3] == 't')
+    {
+        __asm volatile ("cpsid f");           // T-EMU-29 (2026-12-01): a thread-mode stretch with FAULTMASK set
+        for(volatile uint32_t k = 0; k < d[2] * 6400u; k++) {}
+        __asm volatile ("cpsie f");
+    }
     else if((d[1] == 'H' || d[1] == 'N') && len >= 3)
     {
         spin_ms = d[2];

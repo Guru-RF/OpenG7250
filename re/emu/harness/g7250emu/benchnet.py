@@ -1851,7 +1851,13 @@ class FixtureServer:
                 r = agent.ask("fault read") if agent else None
                 if not r or not r.startswith("ok "):
                     return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
-                return {"ok": True, "value": json.loads(r[3:])}
+                rec = json.loads(r[3:])
+                # mode thread waits out FAULTMASK 1 (2026-12-01); a window that held only such moments is no fault
+                # of the image: ok false, naming FAULTMASK, with the record
+                if rec.get("mode") == "thread" and rec.get("state") == "missed" and rec.get("held_by_faultmask_set"):
+                    return {"ok": False, "error": "no thread-mode moment with FAULTMASK 0 within within_us (%d samples held by "
+                                                  "FAULTMASK 1)" % rec["held_by_faultmask_set"], "carried_out": False, "value": rec}
+                return {"ok": True, "value": rec}
             mode, exc, within = args.get("mode", "any"), args.get("exception"), args.get("within_us", 1000000)
             if mode not in ("any", "thread", "handler"):
                 return {"ok": False, "error": "mode must be any, thread or handler"}

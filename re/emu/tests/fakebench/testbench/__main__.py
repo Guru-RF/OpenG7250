@@ -1229,6 +1229,29 @@ def run_test(tid, ep):
         r = read()
         out.append(check("an MCU reset before the fault's time: dropped, no fault taken",
                          a.get("ok") and r.get("state") == "dropped" and (kept() or [None])[0] == n0, str(r)))
+        # 7. mode thread waits out FAULTMASK 1 (2026-12-01): a thread-mode stretch with FAULTMASK set (FN 250 t) and
+        # the fault's time inside it: held, then injected once FAULTMASK is 0, the wait recorded
+        n0 = k[0] if k else n0
+        sk.sendto(b"FN" + bytes([250, ord("t")]), addr(c))
+        a = ctl.op("cpu.fault", in_us=50000, mode="thread", within_us=3000000)
+        k = after_fault(n0)
+        r = read()
+        e, inj = r.get("entry") or {}, r.get("injected") or {}
+        out.append(check("mode thread inside a FAULTMASK stretch: held while FAULTMASK is 1, injected after it with FAULTMASK 0, "
+                         "the wait recorded, HardFault entered",
+                         a.get("ok") and r.get("state") == "entered" and r.get("held_by_faultmask_set", 0) >= 1
+                         and r.get("waited_for_faultmask_us", 0) > 0 and inj.get("faultmask") == 0 and inj.get("ipsr") == 0
+                         and e.get("exception") == 3, str(r)))
+        # 8. a window that ends inside the stretch: missed, and the read answers ok false naming FAULTMASK
+        n0 = k[0] if k else n0
+        sk.sendto(b"FN" + bytes([250, ord("t")]), addr(c))
+        a = ctl.op("cpu.fault", in_us=50000, mode="thread", within_us=20000)
+        w = ctl.op("time.wait", us=400000)
+        rr = ctl.op("cpu.fault", read=True)
+        out.append(check("mode thread, a window inside the FAULTMASK stretch: missed, the read ok false naming FAULTMASK, no fault taken",
+                         a.get("ok") and rr.get("ok") is False and "FAULTMASK" in str(rr.get("error"))
+                         and (rr.get("value") or {}).get("state") == "missed" and (kept() or [None])[0] == n0,
+                         "%s wait %s" % (rr, w)))
         # 6. refusals
         b1 = ctl.op("cpu.fault", in_us=10, mode="thread", exception=44)
         b2 = ctl.op("cpu.fault", mode="any")

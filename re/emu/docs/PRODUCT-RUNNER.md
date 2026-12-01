@@ -434,7 +434,10 @@ and does not call it yet.
   `{at_us, mode, exception, within_us, stub, faultmask?}`: from `at_us` (emulated us since the boot, as `hw.trace`)
   or `in_us` from now, the core's mode is looked at in a time event, between translated blocks, and
   then every 10 us of emulated time until `at_us + within_us`. When it is the mode asked for (thread:
-  IPSR 0; handler: IPSR not 0, or the one `exception` number given, 2 to 178; any), the PC is set to
+  IPSR 0, and since 2026-12-01 FAULTMASK 0: a thread-mode moment with FAULTMASK 1 is held back, as the core could
+  not take the fault there (a lockup, 0075 point 5's residual), and the record gives `held_by_faultmask_set` and
+  `waited_for_faultmask_us`; a window with no such moment ends "missed" and the read answers ok false naming
+  FAULTMASK; handler: IPSR not 0, or the one `exception` number given, 2 to 178; any), the PC is set to
   an undefined instruction (UDF) in the emulator's own stub memory at 0x0FFF0000 (a range the chip
   leaves reserved; a fetch there on the chip would itself fault). The whole stub (4 KiB) is UDF, with a
   branch-to-self (B .) right after the first: a UDF that does not trap stays in the stub, it does not run

@@ -1049,6 +1049,10 @@ namespace Antmicro.Renode.Peripherals.SPI
         private bool faultNeedFm;
         private int faultFmIndex = -1;           // the core's FAULTMASK register index, looked up at the arm
         private ulong faultHeld;
+        // mode thread (2026-12-01, the coordinator's fair fixture): a thread-mode sample with FAULTMASK 1 does not
+        // inject (a fault there cannot be taken: lockup, 0075 point 5's residual); sampling goes on until FAULTMASK
+        // is 0, within within_us. faultHeldSet counts those samples, faultFirstHoldUs is the first one's time
+        private ulong faultHeldSet, faultFirstHoldUs;
         private string faultEntry;               // JSON of the first vector entry after the injection
         private string faultInjMasks = "";       // FAULTMASK, BASEPRI, PRIMASK and the running priority at the injection
         public const uint FaultStubSize = 0x1000;
@@ -1141,8 +1145,8 @@ namespace Antmicro.Renode.Peripherals.SPI
             if(mode != "any" && mode != "thread" && mode != "handler") return "err mode must be any, thread or handler";
             if(exc != -1 && (mode != "handler" || exc < 2 || exc > 16 + 162)) return "err exception: only with mode handler, 2 to 178";
             if(needFm && mode != "handler") return "err faultmask: only with mode handler";
-            int fmIndex = needFm ? RegIndex(Core(), "FAULTMASK") : -1;
-            if(needFm && fmIndex < 0) return "err faultmask: the core names no FAULTMASK register";
+            int fmIndex = needFm || mode == "thread" ? RegIndex(Core(), "FAULTMASK") : -1;
+            if((needFm || mode == "thread") && fmIndex < 0) return "err faultmask: the core names no FAULTMASK register";
             if(PowerOff) return "err the supply is cut";
             string res = null;
             var done = new ManualResetEventSlim(false);
@@ -1159,7 +1163,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     if(at < now) at = now;
                     RemoveFaultHooks();
                     faultMode = mode; faultExc = exc; faultAtUs = at; faultUntilUs = at + within;
-                    faultNeedFm = needFm; faultFmIndex = fmIndex; faultHeld = 0;
+                    faultNeedFm = needFm; faultFmIndex = fmIndex; faultHeld = 0; faultHeldSet = 0; faultFirstHoldUs = 0;
                     faultInjUs = faultInjPc = faultInjXpsr = faultSamples = 0; faultEntry = null; faultInjMasks = ""; faultLockupPc = 0;
                     faultState = "armed";
                     // a new timer per arm, its limit the delay (a raised Limit of a descending LimitTimer
@@ -1242,9 +1246,14 @@ namespace Antmicro.Renode.Peripherals.SPI
                 bool hit = faultMode == "any" || (faultMode == "thread" && ipsr == 0)
                            || (faultMode == "handler" && ipsr != 0 && (faultExc < 0 || (int)ipsr == faultExc));
                 if(hit && faultNeedFm && CpuRegister(cpu, faultFmIndex) != 1) { hit = false; faultHeld++; }
+                else if(hit && faultMode == "thread" && faultFmIndex >= 0 && CpuRegister(cpu, faultFmIndex) == 1)
+                {
+                    hit = false;
+                    if(faultHeldSet++ == 0) faultFirstHoldUs = now;
+                }
                 if(!hit)
                 {
-                    if(now >= faultUntilUs) { faultTimer.Enabled = false; faultState = "missed"; ev = "\"kind\": \"fault\", \"result\": \"missed\""; }
+                    if(now >= faultUntilUs) { faultTimer.Enabled = false; faultState = "missed"; ev = "\"kind\": \"fault\", \"result\": \"missed\"" + (faultHeldSet > 0 ? ", \"held_by_faultmask_set\": " + faultHeldSet : ""); }
                     else faultTimer.Limit = 10;
                 }
                 else
@@ -1323,6 +1332,9 @@ namespace Antmicro.Renode.Peripherals.SPI
                 sb.AppendFormat(CultureInfo.InvariantCulture, "{{\"state\": \"{0}\", \"mode\": \"{1}\", \"exception\": {2}, \"at_us\": {3}, \"until_us\": {4}, \"samples\": {5}",
                                 faultState, faultMode, faultExc < 0 ? "null" : faultExc.ToString(CultureInfo.InvariantCulture), faultAtUs, faultUntilUs, faultSamples);
                 if(faultNeedFm) sb.AppendFormat(CultureInfo.InvariantCulture, ", \"faultmask\": 1, \"held_by_faultmask\": {0}", faultHeld);
+                if(faultMode == "thread")
+                    sb.AppendFormat(CultureInfo.InvariantCulture, ", \"held_by_faultmask_set\": {0}, \"waited_for_faultmask_us\": {1}", faultHeldSet,
+                                    faultHeldSet == 0 ? 0 : ((faultInjUs != 0 ? faultInjUs : faultUntilUs) - faultFirstHoldUs));
                 if(faultInjUs != 0 || faultState == "injected" || faultState == "entered" || faultState == "lockup")
                     sb.AppendFormat(CultureInfo.InvariantCulture, ", \"injected\": {{\"t_us\": {0}, \"pc\": \"0x{1:X8}\", \"ipsr\": {2}, \"stub\": \"0x{3:X8}\"{4}}}",
                                     faultInjUs, faultInjPc, faultInjXpsr & 0x1FF, FaultStub, faultInjMasks);
