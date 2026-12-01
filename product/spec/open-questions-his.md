@@ -141,6 +141,9 @@ Priority: **M1** = needed for milestone M1 (discovery, capability block, RX-IQ);
   exciter detector; does per-unit calibration data exist in the radio, and where; what is the
   fastest rate at which each sensor can be read?
 - Added by 0007: what plausibility check is possible per sensor (to detect a failed sensor)?
+- Added by `analysis/measurement-protocols.md` O7 (2026-12-01): the exciter power word measures
+  before the PA; is there a point where exciter power can be measured, so that P-SEN-1 can fill
+  its constants (Table P-2 "filled" bit 2)?
 - Added by 0022 §7, §17: is there a PEP detector, or only an average detector? What filter
   time constant does the PA temperature sensor need?
 - Added by 0022 §23: blanking time `t_blank` after unkey for the "RF while not keyed" check.
