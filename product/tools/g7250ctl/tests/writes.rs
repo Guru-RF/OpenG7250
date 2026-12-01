@@ -841,3 +841,91 @@ fn calibration_add_keeps_the_others_and_restore_brings_the_set_back() {
     assert!(text.contains("freeze rule 1 of 22") && text.contains("P-SYS-9"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Every place a secret could leak through output: stdout and stderr of each command that takes
+/// one, in text and JSON, the error paths included. No 8-byte run of any secret involved may
+/// appear, as hex in either case or as raw bytes.
+#[test]
+fn no_output_path_prints_the_secret() {
+    use std::process::Command as Cmd;
+    let s1: [u8; 32] = std::array::from_fn(|i| (i as u8).wrapping_mul(37).wrapping_add(0xA1));
+    let s2: [u8; 32] = std::array::from_fn(|i| (i as u8).wrapping_mul(53).wrapping_add(0x3C));
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let dir = std::env::temp_dir().join(format!("g7250ctl-no-secret-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let f1 = dir.join("s1");
+    let f2 = dir.join("s2");
+    std::fs::write(&f1, hex(&s1)).unwrap();
+    std::fs::write(&f2, hex(&s2).to_uppercase()).unwrap();
+    // A file with one bad digit at the end: the error must not quote the 63 good ones.
+    let bad = dir.join("bad");
+    std::fs::write(&bad, format!("{}g", &hex(&s1)[..63])).unwrap();
+    let (f1s, f2s, bads) = (f1.to_str().unwrap(), f2.to_str().unwrap(), bad.to_str().unwrap());
+    let mut secrets = vec![s1.to_vec(), s2.to_vec()];
+    let mut seen = Vec::new();
+    let mut run = |mk: &dyn Fn() -> State, args: &[&str], env: Option<String>, secrets: &mut Vec<Vec<u8>>, generated: Option<&std::path::Path>| {
+        for json in [false, true] {
+            if let Some(g) = generated {
+                let _ = std::fs::remove_file(g);
+            }
+            let (addr, _st) = start(mk());
+            let a = addr.to_string();
+            let mut argv: Vec<&str> = Vec::new();
+            if json {
+                argv.push("--json");
+            }
+            for x in args {
+                argv.push(if *x == "ADDR" { &a } else { x });
+            }
+            let mut c = Cmd::new(env!("CARGO_BIN_EXE_g7250ctl"));
+            c.args(&argv).env_remove("G7250_SECRET");
+            if let Some(e) = &env {
+                c.env("G7250_SECRET", e);
+            }
+            let out = c.output().unwrap();
+            if let Some(g) = generated {
+                // A generated secret is in its file, and must be nowhere in the output.
+                let t = std::fs::read_to_string(g).unwrap();
+                secrets.push(Secret::from_hex(&t).unwrap().0.to_vec());
+            }
+            seen.push((argv.join(" "), out.status.code(), [out.stdout, out.stderr].concat()));
+        }
+    };
+    let window = || State { window_open: true, ..Default::default() };
+    let with = |s: [u8; 32]| State { secret: Some(s), ..Default::default() };
+    run(&window, &["set-secret", "ADDR", "--secret-file", f1s], None, &mut secrets, None);
+    run(&window, &["set-secret", "ADDR", "--generate", dir.join("g1").to_str().unwrap()], None, &mut secrets, Some(&dir.join("g1")));
+    run(&|| with(s1), &["change-secret", "ADDR", "--secret-file", f1s, "--new-secret-file", f2s], None, &mut secrets, None);
+    run(&|| with(s1), &["change-secret", "ADDR", "--generate", dir.join("g2").to_str().unwrap()], Some(hex(&s1)), &mut secrets, Some(&dir.join("g2")));
+    for cmd in [&["end-session", "ADDR"][..], &["clear-log", "ADDR"], &["switch-level", "ADDR", "2"], &["calibration", "clear", "ADDR"], &["config", "set", "ADDR", "--dhcp"], &["restart", "ADDR"]] {
+        let mut a = cmd.to_vec();
+        a.extend(["--secret-file", f1s]);
+        run(&|| with(s1), &a, None, &mut secrets, None);
+        // The wrong secret: 33.
+        run(&|| with(s2), &a, None, &mut secrets, None);
+        // From the environment, in capitals.
+        run(&|| with(s1), cmd, Some(hex(&s1).to_uppercase()), &mut secrets, None);
+    }
+    // Malformed: a bad digit in a file, a short value and a long one in the environment.
+    run(&|| with(s1), &["end-session", "ADDR", "--secret-file", bads], None, &mut secrets, None);
+    run(&|| with(s1), &["end-session", "ADDR"], Some(hex(&s1)[..62].to_string()), &mut secrets, None);
+    run(&|| with(s1), &["end-session", "ADDR"], Some(format!("{}00", hex(&s1))), &mut secrets, None);
+    assert_eq!(secrets.len(), 2 + 2 * 2, "two generated secrets, each in text and JSON");
+    let mut ok = 0;
+    for (cmd, code, text) in &seen {
+        ok += usize::from(*code == Some(0));
+        let lower = String::from_utf8_lossy(text).to_lowercase();
+        for s in &secrets {
+            for w in s.windows(8) {
+                assert!(!lower.contains(&hex(w)), "{cmd}: part of a secret, as hex: {}", String::from_utf8_lossy(text));
+                assert!(!text.windows(8).any(|t| t == w), "{cmd}: part of a secret, as bytes");
+            }
+        }
+    }
+    assert!(ok >= 12, "the commands ran, not only failed: {ok} of {} ended 0", seen.len());
+    // The test's files are 0644: reading them warns, without quoting them.
+    #[cfg(unix)]
+    assert!(seen.iter().any(|(_, _, t)| String::from_utf8_lossy(t).contains("the secret file can be read by others (mode 644)")), "the rights warning");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 ON8ST
-//! OPERATOR.md, CALIBRATION.md and RUNBOOK.md name only commands and options the binary has.
+//! OPERATOR.md, CALIBRATION.md, RUNBOOK.md and SECURITY.md name only commands and options the binary has.
 
 use std::collections::BTreeSet;
 use std::process::Command;
 
 /// Both operator pages, one after the other.
 fn guide() -> String {
-    ["OPERATOR.md", "CALIBRATION.md", "RUNBOOK.md"].iter().map(|f| std::fs::read_to_string(format!("{}/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap()).collect::<Vec<_>>().join("\n")
+    ["OPERATOR.md", "CALIBRATION.md", "RUNBOOK.md", "SECURITY.md"].iter().map(|f| std::fs::read_to_string(format!("{}/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap()).collect::<Vec<_>>().join("\n")
 }
 
 /// Every `g7250ctl ...` in backticks, as words.
@@ -48,7 +48,7 @@ fn every_option_the_guide_names_exists() {
         .flat_map(|s| s.split_whitespace())
         .filter(|w| w.starts_with("--"))
         .collect();
-    let all: String = ["discover", "info", "logs", "config set", "set-secret", "restart", "install", "caps", "calibration add", "calibration save", "calibration restore", "measure sen", "measure rx", "measure rxlevel", "measure supply", "measure sen1-file", "measure rx1-file", "measure pwr1-file", "measure check", "measure pwr", "p2 rate", "check", "preflight", "capture", "report", "report day", "stats", "calibration status"]
+    let all: String = ["discover", "info", "logs", "config set", "set-secret", "change-secret", "restart", "install", "caps", "calibration add", "calibration save", "calibration restore", "measure sen", "measure rx", "measure rxlevel", "measure supply", "measure sen1-file", "measure rx1-file", "measure pwr1-file", "measure check", "measure pwr", "p2 rate", "p2 session", "check", "preflight", "capture", "report", "report day", "stats", "calibration status"]
         .iter()
         .map(|c| help(&c.split(' ').collect::<Vec<_>>()).1)
         .collect();

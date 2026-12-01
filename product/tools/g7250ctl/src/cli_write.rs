@@ -28,7 +28,11 @@ pub struct SecretArg {
 
 impl SecretArg {
     pub fn load(&self) -> Result<Secret, (u8, String)> {
-        Secret::load(self.secret_file.as_deref()).map_err(|e| (exit::USAGE, e))
+        let s = Secret::load(self.secret_file.as_deref()).map_err(|e| (exit::USAGE, e))?;
+        if let Some(w) = self.secret_file.as_deref().and_then(g7250ctl::secret::rights_on_read) {
+            eprintln!("{w}");
+        }
+        Ok(s)
     }
 }
 
@@ -255,7 +259,13 @@ pub fn run(json: bool, policy: g7250ctl::transport::Policy, cmd: &WriteCmd) -> O
                     }
                     s
                 }
-                (None, Some(f)) => Secret::from_file(f).map_err(|e| (exit::USAGE, e))?,
+                (None, Some(f)) => {
+                    let s = Secret::from_file(f).map_err(|e| (exit::USAGE, e))?;
+                    if let Some(w) = g7250ctl::secret::rights_on_read(f) {
+                        eprintln!("{w}");
+                    }
+                    s
+                }
                 (None, None) => unreachable!("clap requires one"),
             };
             if new == old {

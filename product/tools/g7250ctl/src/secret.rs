@@ -98,6 +98,23 @@ impl Secret {
     }
 }
 
+/// The warning for a secret file being read that others can read (Unix: any group or other
+/// permission bit). The tool writes its own files 0600; this does not refuse the file, so a bench
+/// that keeps it otherwise still works, but says so. `None` when the rights are owner-only, when
+/// they cannot be read, and on systems other than Unix.
+pub fn rights_on_read(path: &Path) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(path).ok()?.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            return Some(format!("warning: {}: the secret file can be read by others (mode {mode:03o}): chmod 600 it", path.display()));
+        }
+    }
+    let _ = path;
+    None
+}
+
 /// The warning for a new secret file on a system where the tool cannot restrict its rights
 /// (anything but Unix: on Windows it takes the rights of its folder). `None` on Unix (mode 0600).
 pub fn rights_warning(path: &Path) -> Option<String> {
@@ -146,6 +163,10 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(rights_on_read(&p), None, "its own file: no warning");
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
+            let w = rights_on_read(&p).unwrap();
+            assert!(w.contains("can be read by others (mode 644): chmod 600 it"), "{w}");
         }
         fs::remove_dir_all(&dir).unwrap();
     }

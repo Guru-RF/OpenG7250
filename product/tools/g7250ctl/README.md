@@ -82,8 +82,12 @@ installed. The musl targets of the static builds are not installed yet.
 
 ## Secrets and authenticated commands (A1.10)
 
+SECURITY.md has the short form: where the secret is read, the file modes, what is never shown,
+and the test that checks it.
+
 - The secret (32 bytes, 64 hex digits) comes from `--secret-file <file>` or the environment
-  variable `G7250_SECRET`, never from the command line. The tool never prints or logs it.
+  variable `G7250_SECRET`, never from the command line. The tool never prints or logs it. A
+  secret file that others can read gets a warning (chmod 600 it).
 - `set-secret --generate <file>` and `change-secret --generate <file>` write a new random
   secret to a new file (an existing file is never overwritten; mode 0600 on Unix) before
   sending it. On Windows the tool does not restrict the file: it takes the access rights of
