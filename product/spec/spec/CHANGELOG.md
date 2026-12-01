@@ -193,8 +193,11 @@ Clarifications that change no decision, each with its commit on `spec/draft`:
 Tools: `tools/trace.py` lists a decision whose status is "proposed" as "proposed, not applied"
 instead of failing it as untraced (`75a35d4`); `tools/spec_lint.py` (L1, L3) and `tools/trace.py`
 check every four-digit decision number, not only those below 0100 (`bb0160b`).
+- Test rows cite their sections: 76 rows that named no section now cite the 34 sections that
+  `analysis/coverage-audit-m1-m5.md` section 2 assigns them to; no test changes what it judges
+  (`befde40`).
 
-Not changes in force: the proposed decisions 0084–0108 and the draft encodings of Annex P
+Not changes in force: the proposed decisions 0084–0112 and the draft encodings of Annex P
 (Tables P-2, P-3 and P-4, marked "proposed, not in force") wait for ON8ST; they are listed in
 `product-handover.md`.
 

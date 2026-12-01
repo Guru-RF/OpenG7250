@@ -6,7 +6,8 @@
 - Builds on: 0006 (raw words in the standard fields; "raw readings behind the engineering-unit
   values ... via the management channel, not via extra register map entries"), 0008 (management
   channel), 0039 (calibration set), 0074 (management payloads).
-- Question for ON8ST: is `GET_SENSORS_RAW` 0x0063 added as below (yes = (a))?
+- Question for ON8ST: is `GET_SENSORS_RAW` 0x0063 added as below (yes = (a))? Item 2's index and
+  the test were amended on 2026-12-01, after 0098 went on the list.
 
 ## Context
 
@@ -28,7 +29,10 @@ and no sensor can be read without a P2 session.
      current, 5 PA current, 6 exciter power (the order of record field `telemetry`, B4.8, with
      exciter power added);
    - index (u8): the sensor's number within its kind (0–3 for PA temperature, as
-     `TLM_PA_TEMP`; else 0);
+     `TLM_PA_TEMP`; else 0). This hardware has one PA temperature input (record `telemetry`
+     bit 2; ADC1, [HIS] HIS 85), so the reply holds PA temperature index 0 only, and none for 1–3
+     (amended 2026-12-01, before acceptance, on fw's review of prep/all2: the first test expected
+     indices 0–3);
    - raw word (u16): the ADC word as read, not converted, not filtered, not judged;
    - read time (u32): the uptime in ms at which the word was read.
 3. The reply lists every sensor the hardware has (HIS-11), whether or not the calibration set
@@ -53,8 +57,11 @@ and no sensor can be read without a P2 session.
 - Spec Table A1-2 (new row 0x0063), Annex M Table M-1 (request and reply), B9.5 (names the
   command).
 - One test: with no calibration set, `GET_SENSORS_RAW` from a host without a session lists
-  forward and reverse power, PA temperature 0–3, supply voltage and PA current with raw words
-  that follow the simulated inputs, and the radio's state does not change (reference model).
+  one entry per sensor the record's `telemetry` field reports: forward and reverse power, PA
+  temperature index 0 only, supply voltage and PA current, with raw words that follow the
+  simulated inputs; no entry for PA temperature 1–3 or for a separate supply current (bit 4 = 0);
+  the radio's state does not change (reference model). (Amended 2026-12-01: the first text
+  expected PA temperature 0–3.)
 
 ## Sources
 
