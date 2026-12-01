@@ -976,6 +976,9 @@ mod tests {
         programs: usize,
         /// Every read fails with an error that is not an ECC error (a driver or bus fault).
         read_fails: bool,
+        /// Programs report success but leave a bit of each word flipped: a flash that programs
+        /// and reads back otherwise (a weak cell; no ECC error, the ECC was written for it).
+        misprograms: bool,
     }
 
     #[derive(Debug, PartialEq)]
@@ -988,7 +991,7 @@ mod tests {
     impl Sim {
         fn new() -> Self {
             let n = STORE.len() as usize;
-            Sim { mem: vec![0xFF; n], written: vec![false; n / 32], bad: vec![false; n / 32], ecc_on_cut: false, budget: None, erase_cut: false, erase_at: None, erases: 0, erased: [0; 2], programs: 0, read_fails: false }
+            Sim { mem: vec![0xFF; n], written: vec![false; n / 32], bad: vec![false; n / 32], ecc_on_cut: false, budget: None, erase_cut: false, erase_at: None, erases: 0, erased: [0; 2], programs: 0, read_fails: false, misprograms: false }
         }
         /// Power comes back: no more failures.
         fn power_on(mut self) -> Self {
@@ -1039,6 +1042,9 @@ mod tests {
                 }
                 self.written[wi] = true;
                 self.mem[wi * 32..wi * 32 + 32].copy_from_slice(w);
+                if self.misprograms {
+                    self.mem[wi * 32] ^= 0x01;
+                }
                 self.programs += 1;
             }
             Ok(())
@@ -1124,6 +1130,27 @@ mod tests {
         s.io.read_fails = false;
         assert_eq!(s.get(Kind::Secret, &mut b).unwrap(), Some((1, 32)), "the records are still there");
         assert_eq!(&b[..32], &[5u8; 32]);
+    }
+
+    #[test]
+    fn a_state_record_that_reads_back_otherwise_stops_the_erase_it_protects_a1_6() {
+        // A1.6 "Keeping the judgment": before the stale sector with a newer generation is erased,
+        // a C-3 state record keeps its number. If the flash programs it but reads back
+        // otherwise, the store says ReadBack and does not erase: the newer generation stays, so
+        // the next start judges it again instead of losing the judgment.
+        let mut s = Store::open(failed_newer(false), APP).unwrap();
+        let (limits, judged) = (s.limits(), s.judged());
+        let erases = s.io.erases;
+        s.io.misprograms = true;
+        assert_eq!(s.erase_stale(), Err(Error::ReadBack));
+        assert_eq!(s.io.erases, erases, "the erase it was to protect is not done");
+        // A good flash again: the next start judges as before, and the erase then goes ahead.
+        let mut io = s.release();
+        io.misprograms = false;
+        let mut s = Store::open(io, APP).unwrap();
+        assert_eq!((s.limits(), s.judged()), (limits, judged), "the judgment kept");
+        assert_eq!(s.erase_stale(), Ok(()));
+        assert_eq!(s.io.erases, erases + 1);
     }
 
     #[test]
