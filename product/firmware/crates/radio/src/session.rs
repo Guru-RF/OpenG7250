@@ -709,9 +709,13 @@ mod tests {
         let mut f = OwnSubnet::new();
         f.set([192, 168, 1, 20], [255, 255, 255, 0]);
         assert!(f.admit(3, ([192, 168, 1, 7], 1)));
-        f.set([169, 254, 7, 9], [255, 255, 0, 0]);
+        f.set([10, 0, 0, 5], [255, 255, 255, 0]);
         assert!(!f.admit(3, ([192, 168, 1, 7], 1)), "the old subnet");
+        assert!(f.admit(3, ([10, 0, 0, 7], 1)), "the new one");
+        // Proposed 0111: while link-local any source is inside, the old subnet's hosts included.
+        f.set([169, 254, 7, 9], [255, 255, 0, 0]);
         assert!(f.admit(3, ([169, 254, 200, 1], 1)), "the link-local /16");
+        assert!(f.admit(3, ([192, 168, 1, 7], 1)), "any source while link-local (0111)");
         f.set([192, 168, 1, 20], [0, 0, 0, 0]);
         assert!(!f.admit(3, ([192, 168, 1, 7], 1)), "an unusable mask takes nothing");
     }
