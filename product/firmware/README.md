@@ -25,6 +25,7 @@ G7250-P2 (level 1) and later TCI with on-board DSP (level 2), as specified in `p
 | `board/app` | application (slot A, or slot B with `--features slot-b`) | MCU |
 | `board/vendor` | embassy-stm32 0.6.0 with one patch: no backup-domain access (`board/vendor/README.md`) | MCU |
 | `docs/` | flash layout and boot, emulator run, open questions | |
+| `ARCHITECTURE.md` | the map of the code: crates, board tasks, boot stage, update path, safety core, build checks, each with its spec sections | |
 
 ## Build
 

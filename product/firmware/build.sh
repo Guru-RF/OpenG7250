@@ -6,6 +6,7 @@
 #   out/g7250-app-b.elf     application linked for slot B, 0x08080000 (with symbols)
 #   out/g7250.elf           boot stage + slot A in one file, for a single-file loader (0034)
 #   out/*.bin               flat sealed images; out/SHA256SUMS
+#   out/size.txt            flash and RAM per image against the budget (board/check-size.py)
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here"
@@ -92,6 +93,10 @@ $tool seal app-a "$out/test/g7250-app-a-fill.elf"
 $tool merge "$out/test/g7250-fill.elf" "$out/g7250-boot.elf" "$out/test/g7250-app-a-fill.elf"
 python3 board/check-no-test-text.py "$out/g7250-app-a.elf" --expect "$out/test/g7250-app-a-fill.elf"
 
+echo "== flash and RAM per image against the budget"
+(cd "$out" && python3 "$here/board/check-size.py" boot g7250-boot.elf app g7250-app-a.elf app g7250-app-b.elf > size.txt) || { cat "$out/size.txt"; exit 1; }
+cat "$out/size.txt"
+
 echo "== no test-build text in a product image"
 for f in "$out/g7250.elf" "$out/g7250-boot.bin" "$out/g7250-app-a.bin" "$out/g7250-app-b.bin" "$out"/*.g7pk; do
   if grep -a -q "app: TEST" "$f"; then
@@ -113,7 +118,7 @@ for slot in a b; do
   done
 done
 
-(cd "$out" && shasum -a 256 g7250.elf g7250-boot.elf g7250-app-a.elf g7250-app-b.elf ./*.bin ./*.g7pk test/g7250-app-a-compact.elf test/g7250-app-a-fill.elf test/g7250-compact.elf test/g7250-fill.elf test/*.pkg > SHA256SUMS)
+(cd "$out" && shasum -a 256 size.txt g7250.elf g7250-boot.elf g7250-app-a.elf g7250-app-b.elf ./*.bin ./*.g7pk test/g7250-app-a-compact.elf test/g7250-app-a-fill.elf test/g7250-compact.elf test/g7250-fill.elf test/*.pkg > SHA256SUMS)
 echo "== out/ holds exactly what SHA256SUMS lists"
 listed=$(cd "$out" && awk '{print $2}' SHA256SUMS | sed 's#^\./##' | sort)
 present=$(cd "$out" && find . -type f ! -name SHA256SUMS | sed 's#^\./##' | sort)
