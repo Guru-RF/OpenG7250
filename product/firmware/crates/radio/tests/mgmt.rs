@@ -164,6 +164,21 @@ fn req(id: u32, cmd: Command, payload: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn while_link_local_management_is_taken_from_any_source_0111() {
+    // Proposed 0111 item 3: while the radio uses a link-local address, a host on its link with a
+    // routable address (a direct cable, the emulator's 10.99.0.20) reaches every management
+    // command, as Set IP (B3.9); a broadcast source still gets nothing.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.own = [169, 254, 7, 9];
+    assert!(w.call(&mut s, ([10, 99, 0, 20], 4000), &req(2, Command::GetConfig, &[]), 0).is_some(), "link-local: answered");
+    assert!(w.call(&mut s, ([169, 254, 7, 255], 4000), &req(3, Command::GetConfig, &[]), 0).is_none(), "a broadcast source: no reply");
+    // With a leased or static address again, another subnet gets nothing (item 2).
+    w.own = OWN;
+    assert!(w.call(&mut s, ([10, 99, 0, 20], 4000), &req(4, Command::GetConfig, &[]), 0).is_none());
+}
+
+#[test]
 fn identify_from_anywhere_reads_from_own_subnet_only() {
     let mut s = Server::new();
     let mut w = World::new();

@@ -902,7 +902,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         // so a limited broadcast cannot be told from a unicast or directed one
                         // (spec question SQ-F2-2). Interim rule: accept from inside the subnet,
                         // or from anywhere while on a link-local address.
-                        let ok_src = netcfg::in_subnet(cfg.ip, cfg.mask, d.src_ip) || cfg.ip[..2] == [169, 254];
+                        let ok_src = netcfg::own_subnet(cfg.ip, cfg.mask, d.src_ip);
                         if !ok_src {
                             println!("net: Set IP from {} outside the subnet ignored", ip_str(d.src_ip).as_str());
                             server.stats.set_ip_ignored += 1;
