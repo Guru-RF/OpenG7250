@@ -550,11 +550,30 @@ def refused_case(ctx, label: str, duc: bytes, reason: int):
             h.stop()
 
 
-@test("T-B10-10")
+@test("T-B10-10", whole=True)  # the 14-before-3 case needs TX locked: a part on an unlocked target
 def t_b10_10(ctx: Ctx):
-    """A DUC rate other than 192 or bits other than 24 refuses TX IQ and keeps the PA off, with a reason."""
+    """A DUC rate other than 192 or bits other than 24 refuses TX IQ and keeps the PA off, STREAM_STATUS DUC0 reason 3
+    (rate) or 4 (bits); where several reasons apply, the DUC byte carries the first in the order of Table B8-3 (so 12
+    for EER before 3, and 2 or 14 before 3 and 4) (B10.6; Table B8-3; spec 1e52198)."""
+    with Host(ctx.net) as h:
+        tx = record_tx(h)
+    if tx is not None and not tx >> 4 & 1:  # TX locked: the order case 14 before 3 and 4; no arm here
+        for label, duc in (("rate 384", duc_raw(384, 24)), ("bits 16", duc_raw(192, 16))):
+            with Host(ctx.net) as h:
+                session(h, pa=True)
+                h.send(PORT_DUC, duc)
+                h.recv(0.1)
+                ctx.eq(f"TX not calibrated and {label}: reason 14 before 3 and 4", duc0_status(h), (0, 14))
+                h.stop()
+        ctx.part("rate 384 and bits 16 refused with reasons 3 and 4, and EER before 3: need TX unlocked (an arm), a "
+                 "target of its own")
+        return
     refused_case(ctx, "DUC0 rate 384", duc_raw(384, 24), SR_RATE)
     refused_case(ctx, "DUC0 bits 16", duc_raw(192, 16), SR_SIZE)
+    both = bytearray(duc_raw(384, 24))
+    both[5] |= 1  # EER too
+    refused_case(ctx, "EER set and rate 384: the first in Table B8-3's order", bytes(both), SR_EER)
+    ctx.part("2 or 14 before 3 and 4: needs TX locked (record tx bit 4 = 0), a target of its own")
 
 
 @test("T-B10-17")
