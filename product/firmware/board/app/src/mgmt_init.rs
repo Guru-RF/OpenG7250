@@ -250,7 +250,7 @@ pub fn apply_stored(m: &mut MgmtInit, e: g7250_radio::mgmt::Effect) -> Result<Op
         // core's flag, the cap as a C-3 limit, the 10 % drive) waits on ON8ST: until then the TX
         // core's flag stays clear, so every arm without a calibration set is still refused with
         // NOT_CALIBRATED.
-        Effect::MeasurementFlag(_) => Ok(None),
+        Effect::MeasurementFlag(..) => Ok(None),
     }
 }
 

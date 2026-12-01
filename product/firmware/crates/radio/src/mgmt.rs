@@ -409,6 +409,8 @@ pub struct Server<W = [u64; logring::WORDS]> {
     /// flag has been set since the start (the first one is at most 5 W). RAM only.
     measurement_cap: u32,
     measurement_set_once: bool,
+    /// The flag's drive cap, 0-255 (0105 as amended, a321d95); 0 with no flag.
+    measurement_drive_cap: u8,
     /// The challenge the current authenticated request used (`CHANGE_SECRET` mask, Table M-1).
     used_challenge: [u8; 16],
     /// Effects of the last request for the board (store, network, reset), in order.
@@ -518,6 +520,7 @@ impl<W: logring::Words> Server<W> {
             addr_of_mut!((*p).reset_pending).write(false);
             addr_of_mut!((*p).measurement_cap).write(0);
             addr_of_mut!((*p).measurement_set_once).write(false);
+            addr_of_mut!((*p).measurement_drive_cap).write(0);
             addr_of_mut!((*p).used_challenge).write([0; 16]);
             addr_of_mut!((*p).effects).write(heapless::Vec::new());
             addr_of_mut!((*p).log).write(Log(ring));
@@ -528,7 +531,7 @@ impl<W: logring::Words> Server<W> {
     /// pattern names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let Server { repeat: _, challenges: _, fails: _, per_source: _, identify_all: _, identify_off_subnet: _, net_up_ms: _, window_used: _, stats: _, writer: _, writer_executing: _, own: _, more: _, reset_pending: _, measurement_cap: _, measurement_set_once: _, used_challenge: _, effects: _, log: _ } = s;
+        let Server { repeat: _, challenges: _, fails: _, per_source: _, identify_all: _, identify_off_subnet: _, net_up_ms: _, window_used: _, stats: _, writer: _, writer_executing: _, own: _, more: _, reset_pending: _, measurement_cap: _, measurement_set_once: _, measurement_drive_cap: _, used_challenge: _, effects: _, log: _ } = s;
     }
 
     /// The measurement flag's cap in mW PEP, 0 with no flag (0105).
@@ -536,10 +539,16 @@ impl<W: logring::Words> Server<W> {
         self.measurement_cap
     }
 
+    /// The measurement flag's drive cap, 0-255; 0 with no flag (0105, a321d95).
+    pub fn measurement_drive_cap(&self) -> u8 {
+        self.measurement_drive_cap
+    }
+
     /// A session end or a fault entry cleared the flag (0105 point 3; the board mirrors the TX
     /// core's flag here).
     pub fn clear_measurement(&mut self) {
         self.measurement_cap = 0;
+        self.measurement_drive_cap = 0;
     }
 
     /// The network came up: the first-secret window starts (A1.10).

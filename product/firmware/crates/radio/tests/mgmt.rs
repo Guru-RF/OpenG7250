@@ -1662,54 +1662,77 @@ fn set_measurement_flag_in_a_measurement_build_follows_0105() {
     w.secret = Some([7; 32]);
     w.measurement_build = true;
     s.take_effects();
-    let cap = |v: u32| v.to_be_bytes();
+    // The request (0105 as amended, spec/draft a321d95): the power cap (u32, mW PEP), then the
+    // drive cap (u8); the reply gives both in force.
+    let cap = |v: u32, d: u8| [&v.to_be_bytes()[..], &[d]].concat();
     let mut t = 0u64;
     let mut id = 0u32;
+    // 250 ms apart: two replies per send stay under 20 per second per source (Table M-6).
     let mut send = |w: &mut World, s: &mut Server, p: &[u8]| {
-        t += 100;
+        t += 250;
         id += 10;
         authed(w, s, HOST, id, Command::SetMeasurementFlag, p, t)
     };
-    // Any length but 4: 17, before authentication.
+    // Any length but 5: 17, before authentication; the old 4-byte form too.
     assert_eq!(w.call(&mut s, HOST, &req(1, Command::SetMeasurementFlag, &[0, 0, 5]), 0).unwrap().1, Status::Malformed);
+    assert_eq!(w.call(&mut s, HOST, &req(3, Command::SetMeasurementFlag, &1000u32.to_be_bytes()), 0).unwrap().1, Status::Malformed);
+    assert_eq!(w.call(&mut s, HOST, &req(5, Command::SetMeasurementFlag, &[0; 6]), 0).unwrap().1, Status::Malformed);
     // Unauthenticated: 32 (no trailer) as any authenticated command.
-    assert_eq!(w.call(&mut s, HOST, &req(2, Command::SetMeasurementFlag, &cap(1000)), 1).unwrap().1, Status::AuthRequired);
-    // A first cap above 5 W since the start: 48, nothing changes.
-    assert_eq!(send(&mut w, &mut s, &cap(5_001)).0, Status::InvalidConfig);
+    assert_eq!(w.call(&mut s, HOST, &req(7, Command::SetMeasurementFlag, &cap(1000, 10)), 1).unwrap().1, Status::AuthRequired);
+    // A first setting since the start above 5 W or above drive 25: 48, nothing changes.
+    assert_eq!(send(&mut w, &mut s, &cap(5_001, 25)).0, Status::InvalidConfig);
+    assert_eq!(send(&mut w, &mut s, &cap(5_000, 26)).0, Status::InvalidConfig);
     assert!(s.take_effects().is_empty());
+    assert_eq!((s.measurement_cap(), s.measurement_drive_cap()), (0, 0));
     // 57 in a P2 session, 50 while armed or keyed.
     w.p2 = true;
-    assert_eq!(send(&mut w, &mut s, &cap(5_000)).0, Status::P2SessionRuns);
+    assert_eq!(send(&mut w, &mut s, &cap(5_000, 25)).0, Status::P2SessionRuns);
     w.p2 = false;
     w.armed = true;
-    assert_eq!(send(&mut w, &mut s, &cap(5_000)).0, Status::Armed);
+    assert_eq!(send(&mut w, &mut s, &cap(5_000, 25)).0, Status::Armed);
     w.armed = false;
-    // 5 W: set; the reply is the cap in force; logged.
-    let (st, p) = send(&mut w, &mut s, &cap(5_000));
-    assert_eq!((st, p.as_slice()), (Status::Ok, &cap(5_000)[..]));
-    assert_eq!(s.take_effects().as_slice(), &[Effect::MeasurementFlag(5_000)]);
-    assert_eq!(s.measurement_cap(), 5_000);
-    // Later settings may raise it up to the highest band maximum (100 W), never beyond.
-    assert_eq!(send(&mut w, &mut s, &cap(20_000)).0, Status::Ok);
-    assert_eq!(send(&mut w, &mut s, &cap(100_001)).0, Status::InvalidConfig);
-    assert_eq!(s.measurement_cap(), 20_000, "unchanged by the refusal");
-    // 0 clears it; the reply says 0.
-    let (st, p) = send(&mut w, &mut s, &cap(0));
-    assert_eq!((st, p.as_slice()), (Status::Ok, &cap(0)[..]));
-    assert_eq!(s.measurement_cap(), 0);
+    // 5 W and drive 25: set; the reply is both caps in force.
+    let (st, p) = send(&mut w, &mut s, &cap(5_000, 25));
+    assert_eq!((st, p.as_slice()), (Status::Ok, &cap(5_000, 25)[..]));
+    assert_eq!(s.take_effects().as_slice(), &[Effect::MeasurementFlag(5_000, 25)]);
+    assert_eq!((s.measurement_cap(), s.measurement_drive_cap()), (5_000, 25));
+    // Later settings may raise the power cap to the highest band maximum (100 W), never beyond,
+    // and the drive cap to 255.
+    assert_eq!(send(&mut w, &mut s, &cap(20_000, 255)).0, Status::Ok);
+    assert_eq!(send(&mut w, &mut s, &cap(100_001, 255)).0, Status::InvalidConfig);
+    assert_eq!((s.measurement_cap(), s.measurement_drive_cap()), (20_000, 255), "unchanged by the refusal");
+    // 0 clears it, whatever the drive byte; the reply says 0, 0.
+    let (st, p) = send(&mut w, &mut s, &cap(0, 99));
+    assert_eq!((st, p.as_slice()), (Status::Ok, &cap(0, 0)[..]));
+    assert_eq!((s.measurement_cap(), s.measurement_drive_cap()), (0, 0));
     // The log lines are in a measurement build's image only (radio feature measurement).
-    let log: Vec<String> = log_texts(&mut w, &mut s, 9_000);
+    let log: Vec<String> = log_texts(&mut w, &mut s, 20_000);
     #[cfg(feature = "measurement")]
     {
-        assert!(log.iter().any(|l| l == "measurement flag set: cap 5000 mW by 192.168.1.5:50000"));
+        assert!(log.iter().any(|l| l == "measurement flag set: cap 5000 mW, drive cap 25 by 192.168.1.5:50000"));
         assert!(log.iter().any(|l| l == "measurement flag cleared by 192.168.1.5:50000"));
     }
     #[cfg(not(feature = "measurement"))]
     assert!(!log.iter().any(|l| l.contains("measurement flag")), "no measurement text without the feature");
-    // A session end or fault: the board clears the server's copy.
-    assert_eq!(send(&mut w, &mut s, &cap(5_000)).0, Status::Ok);
+    // A session end or fault: the board clears the server's copy, both caps.
+    assert_eq!(send(&mut w, &mut s, &cap(5_000, 25)).0, Status::Ok);
     s.clear_measurement();
-    assert_eq!(s.measurement_cap(), 0);
+    assert_eq!((s.measurement_cap(), s.measurement_drive_cap()), (0, 0));
+}
+
+#[test]
+fn the_drive_under_the_flag_is_the_lowest_of_byte_345_reduce_and_the_drive_cap_0105() {
+    // 0105 as amended (a321d95): the drive in force is the lowest of the host's byte 345, the drive
+    // REDUCE leaves and the drive cap; with P-PWR-1 in the set the drive cap no longer applies.
+    use g7250_radio::mgmt::write::measurement_drive;
+    for host in [0u8, 10, 25, 200, 255] {
+        for reduced in [0u8, 20, 255] {
+            for drive_cap in [0u8, 25, 255] {
+                assert_eq!(measurement_drive(host, reduced, drive_cap, false), host.min(reduced).min(drive_cap));
+                assert_eq!(measurement_drive(host, reduced, drive_cap, true), host.min(reduced));
+            }
+        }
+    }
 }
 
 #[test]

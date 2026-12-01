@@ -844,8 +844,9 @@ pub fn well_formed(cmd: super::Command, p: &[u8]) -> bool {
         C::UpdateBlock => Block::decode(p).is_ok(),
         C::UpdateVerify | C::UpdateAbort | C::Rollback => p.is_empty(),
         C::SetCalibration => p.len() <= 1024 && parse_set_calibration(p).is_ok(),
-        // 0105: the cap, u32 mW PEP; 0 clears the flag.
-        C::SetMeasurementFlag => p.len() == 4,
+        // 0105 (spec/draft a321d95): the power cap, u32 mW PEP (0 clears the flag), then the
+        // drive cap, u8 0-255: 5 bytes.
+        C::SetMeasurementFlag => p.len() == 5,
         _ => true,
     }
 }
