@@ -4279,7 +4279,10 @@ with the same type, unit and rule.
 
 **Proposed encodings (0106).** Proposed, not in force, under the same rules as 0095 above. Times
 are in µs unless named otherwise; "per set" means *n* sets, *n* = 1 or `tx_band_count` (set *i*
-for `tx_band[i]`, as P-SEN-1). Kind (unit or board) as 0094 proposes.
+for `tx_band[i]`, as P-SEN-1), except for P-SEN-5. Kind (unit or board) as 0094 proposes. A
+field used is never 0 where it is a count, a time or a capacity; a u8 flag takes only its listed
+values; a field a flag leaves unused is 0, and the length stays fixed (as P-RF-3). Each of these
+broken gets 48.
 
 Table P-4 — Proposed encodings of the other values of Table P-1 (0106)
 
@@ -4289,14 +4292,14 @@ Table P-4 — Proposed encodings of the other values of Table P-1 (0106)
 | P-RF-3 | board | mode (u8: 0 threshold `P_rf_off`, 1 guard time `t_rf_off`); `P_rf_off` (u32, mW); `t_rf_off` (u32, µs); the field the mode does not use is 0 |
 | P-PWR-1 | unit | *n* (u8); per set: point count *k* (u8, 2–32), then *k* points of drive (u8, 0–255, increasing) and forward power (u32, mW, PEP); power between points is linear in drive; TCI `DRIVE` *d* uses drive *d* × 255 / 100 |
 | P-PWR-3 | board | margin on the PEP bound (u16, per mille) |
-| P-PWR-4 | board | PA needs faster protection than Table A3-2 (u8: 0 no, 1 yes); if 1, the reaction time it needs (u32, µs) |
+| P-PWR-4 | board | PA needs faster protection than Table A3-2 (u8: 0 no, 1 yes); the reaction time it needs (u32, µs): above 0 with the flag 1, and 0 with the flag 0; always 5 bytes |
 | P-PWR-5 | unit | transmit bias, DAC codes for channels 2, 7 and 8 (3 × u16, the DAC's own code) |
-| P-SEN-2 | board | count (u8); per sensor: kind and index (u8, u8, as 0098), read period (u32, µs), response time (u32, µs), detection time of missing, stuck or out of range (u32, ms) |
+| P-SEN-2 | board | count (u8, at least 1); per sensor: kind and index (u8, u8, as 0098; each pair at most once), read period (u32, µs), response time (u32, µs), detection time of missing, stuck or out of range (u32, ms), each above 0 |
 | P-SEN-3 | unit or board | threshold (u32, mW); `t_blank` (u32, µs); shortest CW element gap where the check runs (u32, µs) |
 | P-SEN-4 | board | time constant of the PA temperature filter (u32, ms) |
-| P-SEN-5 | unit | *n* (u8); per set: level at ADC full scale (i32, 0.01 dBm) |
+| P-SEN-5 | unit | *n* (u8, 1–16); per set, by receive frequency range: start (u32, Hz), stop (u32, Hz, above start), level at ADC full scale (i32, 0.01 dBm); the ranges in rising order, not overlapping |
 | P-TIM-1 | board | delay from the DUC input to the coupler (u32, ns) |
-| P-TIM-2 | board | DUC FIFO capacity while keyed (u32, samples); underrun time (u32, µs), within the bounds of B10.5 |
+| P-TIM-2 | board | DUC FIFO capacity while keyed (u32, samples, above 0); underrun time (u32, µs), within the bounds of B10.5 |
 
 Not proposed now, because their form depends on facts the HIS has not given: P-RF-1, P-RF-4 and
 P-RF-5 (the chain A and B word layout and the filter segments, HIS-07), P-ANT-1 (antenna latch
