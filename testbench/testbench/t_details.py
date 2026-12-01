@@ -503,6 +503,9 @@ def t_a1_96(ctx: Ctx):
                     return
             conf = get_config(c)
             ctx.check("GET_CONFIG answered", 7 in conf, f"tags {sorted(conf)}")
+            from .t_flash import build_without_s2t3, proposed_on
+            if proposed_on(ctx, "0094"):
+                return _t_a1_96_0094(ctx, s, c, conf, not build_without_s2t3(ctx))
             ctx.check("with no calibration set GET_CONFIG holds no tag 9 or 10", 9 not in conf and 10 not in conf, f"tags {sorted(conf)}")
             if 7 in conf:  # 0079: the reply of a SET_CONFIG as GET_CONFIG gives it
                 r = c.authed("SET_CONFIG", s, config_tlv((7, conf[7])))
@@ -520,6 +523,31 @@ def t_a1_96(ctx: Ctx):
             ctx.part("with a set holding S2 and T3: needs 0094 and 0095 (P-PWR-2 encoding)")
         finally:
             saved.restore(s)
+
+
+def _t_a1_96_0094(ctx, s, c, conf: dict, build: bool):
+    """T-A1-96 under 0094 (b, proposed; applied/all 920cb8d): tags 9 and 10 follow the build alone. In a build
+    without S2 and T3, none, whatever the set, and none in a SET_CONFIG reply either; in a build holding them, both,
+    with or without a set. GET_CALIBRATION with no set: 37 bytes."""
+    has = lambda t: 9 in t and 10 in t
+    none = lambda t: 9 not in t and 10 not in t
+    what = "a build holding S2 and T3" if build else "a build without S2 and T3"
+    ctx.check(f"{what}, no calibration set: GET_CONFIG " + ("holds tags 9 and 10" if build else "holds no tag 9 or 10"),
+              has(conf) if build else none(conf), f"tags {sorted(conf)}")
+    if not build and 7 in conf:
+        r = c.authed("SET_CONFIG", s, config_tlv((7, conf[7])))
+        if ctx.eq("SET_CONFIG of the TX time as it is: 0", r["status"] if r else None, 0):
+            tags = tlv_tags(r["payload"])
+            ctx.check(f"{what}: the SET_CONFIG reply holds no tag 9 or 10 either (Table M-1; 0079)",
+                      none(tags) and 7 in tags, f"tags {tags}")
+    g = ctx.got(c.req("GET_CALIBRATION"), "GET_CALIBRATION")
+    ctx.eq("GET_CALIBRATION: 37 bytes, id zeros, date 0, source length 0, no entries", (g["status"], g["payload"]), (0, bytes(37)))
+    r = c.authed("SET_CALIBRATION", s, simulated_set())
+    if ctx.eq("SET_CALIBRATION of the simulated set: 0", r["status"] if r else None, 0):
+        conf = get_config(c)
+        ctx.check(f"{what}, with the simulated set: GET_CONFIG " + ("holds tags 9 and 10" if build else "still holds no tag 9 or 10"),
+                  has(conf) if build else none(conf), f"tags {sorted(conf)}")
+    ctx.part("the other build (0094): " + ("--build-pwr2 off" if build else "--build-pwr2 on"))
 
 
 # ---------------- T-A1-97 ----------------

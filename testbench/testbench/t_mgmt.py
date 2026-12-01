@@ -325,10 +325,16 @@ def _t_a1_63(ctx, c, h, s, saved):
 
 @test("T-A1-64")
 def t_a1_64(ctx):
-    with m(ctx) as c:
-        g = ctx.got(c.req("GET_CALIBRATION"), "GET_CALIBRATION", "no reply on port 7251 within 0.5 s")
-        if "P-PWR-2" in parse_calibration(g["payload"])[3]:
-            raise Skip("the calibration set already holds P-PWR-2: the test needs a radio before that")
+    from .t_flash import build_without_s2t3, proposed_on
+    if proposed_on(ctx, "0094"):
+        # 0094 (b, proposed): P-PWR-2 is a board value held by the build, whatever the calibration set
+        if not build_without_s2t3(ctx):
+            raise Skip("the build holds P-PWR-2 (0094): the test needs a build without it (--build-pwr2 off)")
+    else:
+        with m(ctx) as c:
+            g = ctx.got(c.req("GET_CALIBRATION"), "GET_CALIBRATION", "no reply on port 7251 within 0.5 s")
+            if "P-PWR-2" in parse_calibration(g["payload"])[3]:
+                raise Skip("the calibration set already holds P-PWR-2: the test needs a radio before that")
     with Host(ctx.net) as h:
         h.start()
         h.drain(0.1)

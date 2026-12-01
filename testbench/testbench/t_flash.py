@@ -1185,6 +1185,7 @@ def lost_on_model(ctx):
         conf0 = get_config(u.c)
         if not ctx.check("GET_CONFIG lists the TX time and a power limit per band", 7 in conf0 and bool(conf0[8]), f"{conf0}"):
             return
+        stuck = build_without_s2t3(ctx)
         try:
             for with_set in (True, False):
                 if not lost_case(ctx, u, conf0, with_set):
@@ -1192,13 +1193,52 @@ def lost_on_model(ctx):
         finally:
             ctx.clear_armed("before the C-3 put-back")
             saved.restore(s)
-            back = [(7, conf0[7])] + [(8, bytes([i]) + U16(v)) for i, v in sorted(conf0[8].items())]
-            back += [(k, conf0[k]) for k in (9, 10) if k in conf0]
-            r = u.req("SET_CONFIG", config_tlv(*back))
-            ctx.eq("the C-3 limits put back as they were", r["status"] if r else None, 0)
+            if stuck:  # 0094 (b): the lost state cannot end in a build without S2 and T3
+                ctx.notes.append("the instance is left in the C-3 lost state (0094: it cannot end in a build without S2 "
+                                 "and T3): run this test on an instance of its own")
+            else:
+                back = [(7, conf0[7])] + [(8, bytes([i]) + U16(v)) for i, v in sorted(conf0[8].items())]
+                back += [(k, conf0[k]) for k in (9, 10) if k in conf0]
+                r = u.req("SET_CONFIG", config_tlv(*back))
+                ctx.eq("the C-3 limits put back as they were", r["status"] if r else None, 0)
+    if not proposed_on(ctx, "0084"):
+        ctx.part("a PTT edge on 14.2 MHz in the lost state does not key (0084): needs a model with --proposed 0084")
+    if not proposed_on(ctx, "0094"):
+        ctx.part("the lost state in a build with and without S2 and T3 (0094): needs a model with --proposed 0094")
     ctx.part("the double ECC error in the C-3 record of the live generation, and the fall-backs: on the emulator only")
     ctx.notes.append("on the model 'TX is closed on every band' is judged by the 0 W limits of GET_CONFIG only: its keying "
                      "model does not apply the band limits")
+
+
+def proposed_on(ctx, sw: str) -> bool:
+    """A proposed decision the model follows (branch tb/proposed; endpoint model.proposed)."""
+    return sw in ((ctx.endpoint.get("model") or {}).get("proposed") or [])
+
+
+def build_without_s2t3(ctx) -> bool:
+    """0094 (b): S2 and T3 are board values; the model's build holds them unless started with --build-pwr2 off."""
+    return proposed_on(ctx, "0094") and not (ctx.endpoint.get("model") or {}).get("build_pwr2", True)
+
+
+def ptt_closed(ctx, label: str):
+    """0084 in the lost state: a PTT edge on 14.2 MHz does not key; T/R and SEND unchanged (as T-A3-63)."""
+    from .p2 import Host
+    from .t_atu import tx_state
+    from .t_m3_rfpath import F14, Path, mark
+    with Host(ctx.net) as h:
+        p = Path(ctx, h, ddc=F14, duc=F14)
+        try:
+            t0 = mark(ctx)
+            p.o.set(ptt=True)
+            p.o.idle(0.1)
+            ts = tx_state(h)
+            ctx.eq(f"{label}: a PTT edge on 14.2 MHz does not key (0084)", None if ts is None else ts & 1, 0)
+            ctx.eq(f"{label}: T/R and SEND unchanged", (p.at("tr", 1, t0), p.at("send", 1, t0)), (None, None))
+        finally:
+            p.o.set(ptt=False)
+            p.o.idle(0.06)
+            p.stop()
+            h.stop()
 
 
 def lost_case(ctx, u, conf0: dict, with_set: bool) -> bool:
@@ -1227,13 +1267,25 @@ def lost_case(ctx, u, conf0: dict, with_set: bool) -> bool:
     conf = get_config(u.c)
     zero = lambda c: bool(c[8]) and all(v == 0 for v in c[8].values())
     ctx.check(f"{label}: GET_CONFIG reports 0 W for every band", zero(conf), f"{conf[8]}")
+    p94, no_build = proposed_on(ctx, "0094"), build_without_s2t3(ctx)
+    # TX calibrated (tx bit 4): the set, and under 0094 (b) the build's S2 and T3 too
+    if proposed_on(ctx, "0084") and with_set and not no_build:
+        ptt_closed(ctx, label)
     # every C-3 item: the TX time, every band (0 where it was 0 before, the 50 MHz band of 0079), S2 and T3
     every = [(7, U32(250_000))] + [(8, bytes([i]) + U16(900 if v else 0)) for i, v in sorted(conf0[8].items())]
-    s2t3 = [(9, conf[9]), (10, conf[10])] if with_set else [(9, U16(300)), (10, U16(700))]
+    # S2 and T3 known: with the set, or under 0094 (b) in a build that holds them, with or without a set
+    has_s2t3 = (not no_build) if p94 else with_set
+    s2t3 = [(9, conf[9]), (10, conf[10])] if has_s2t3 else [(9, U16(300)), (10, U16(700))]
     ctx.eq(f"{label}: a SET_CONFIG of one band limit: 48", st(every[1]), 48)
     ctx.eq(f"{label}: a SET_CONFIG of every C-3 item but S2 and T3: 48", st(*every), 48)
     ctx.check(f"{label}: they changed nothing (0 W on every band)", zero(get_config(u.c)), f"{get_config(u.c)[8]}")
-    if with_set:
+    if no_build:  # 0094 (b): in a build without S2 and T3 the lost state cannot end
+        ctx.eq(f"{label}, a build without S2 and T3 (0094): a SET_CONFIG of every C-3 item: 62", st(*every, *s2t3), 62)
+        ctx.check(f"{label}: still 0 W on every band", zero(get_config(u.c)), f"{get_config(u.c)[8]}")
+        return True
+    if p94 and not with_set:  # 0094 (b): the build holds S2 and T3, so no set is needed to end the lost state
+        pass
+    elif with_set:
         texts = start(f"{label}, a RESTART")
         ctx.check(f"{label}: after a RESTART still 0 W on every band, '{LOST}' logged again",
                   zero(get_config(u.c)) and texts.count(LOST) == 1, f"{texts[-3:]}")
