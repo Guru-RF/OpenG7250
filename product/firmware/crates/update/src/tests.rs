@@ -1104,3 +1104,47 @@ fn the_staging_mark_names_either_slot_and_a_bad_byte_names_none_0067() {
     assert_eq!(boot::staging_open(&mut st).unwrap(), None, "a byte of no slot");
     assert_eq!(boot::state(None, Slot::A), UpdateState::Normal);
 }
+
+#[test]
+fn the_image_check_and_the_stager_at_their_boundaries_item_22() {
+    // An image that fills its slot exactly is good; one byte more is Length (A1.8; 0067).
+    let full = image(Slot::B, V2, Slot::B.range().len() as usize, 5);
+    let mut s = Sim::new();
+    s.install(Slot::B.range().start, &full);
+    assert!(valid(&mut s, Slot::B), "an image of exactly the slot's length");
+    // The shortest image: exactly its vectors and its header, nothing after them.
+    let min = image(Slot::B, V2, HEADER_OFFSET as usize + header::HEADER_LEN, 5);
+    let mut s = Sim::new();
+    s.install(Slot::B.range().start, &min);
+    assert!(valid(&mut s, Slot::B), "an image of exactly its header's end");
+    let mut over = image(Slot::B, V2, 3000, 5);
+    let at = HEADER_OFFSET as usize + header::LENGTH_FIELD;
+    over[at..at + 4].copy_from_slice(&(Slot::B.range().len() + 1).to_le_bytes());
+    let mut s = Sim::new();
+    s.install(Slot::B.range().start, &over);
+    assert_eq!(crate::image::check(&mut s, ImgKind::Application, Slot::B.range(), RAM, &mut || {}).err(), Some(crate::image::Check::Length));
+    // The initial stack pointer may be the top of the application RAM; one word above is not.
+    for (sp, ok) in [(RAM.end, true), (RAM.end + 4, false)] {
+        let mut v = image(Slot::B, V2, 3000, 6);
+        v[0..4].copy_from_slice(&sp.to_le_bytes());
+        header::seal(&mut v).unwrap();
+        let mut s = Sim::new();
+        s.install(Slot::B.range().start, &v);
+        assert_eq!(valid(&mut s, Slot::B), ok, "sp {sp:#x}");
+    }
+    // A package for exactly the running hardware revision is taken (U-2); one above is not.
+    let b = image(Slot::B, V2, 1300, 9);
+    let run = Running { hw_revision: 3, ..running(Slot::A, V1) };
+    assert!(Stager::new().begin(&Offer { min_hw_revision: 3, ..offer(&b, V2) }, &run, 0).is_ok());
+    assert_eq!(Stager::new().begin(&Offer { min_hw_revision: 4, ..offer(&b, V2) }, &run, 0), Err(Refusal::WrongHardware));
+    // The block numbers of a package: 0 to count - 1; the one past the last is out of order.
+    let (mut s, _) = installed(false);
+    let run = running(Slot::A, V1);
+    let mut g = Stager::new();
+    assert_eq!(g.begin(&offer(&b, V2), &run, 0), Ok(3));
+    for n in 0..3u32 {
+        let d = &b[(n * stage::BLOCK) as usize..((n + 1) * stage::BLOCK).min(b.len() as u32) as usize];
+        assert!(g.block(&mut s, &run, n, true, d, 1).is_ok());
+    }
+    assert_eq!(g.block(&mut s, &run, 3, true, &b[..276], 1), Err(Refusal::OutOfOrder), "block 3 of 3");
+}

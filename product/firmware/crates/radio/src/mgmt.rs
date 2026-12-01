@@ -872,4 +872,24 @@ mod drop_tests {
         assert_eq!(d.step(0, 5, 5000), None, "nothing new: no line");
         assert_eq!(d.step(0, 6, 5001), Some(1));
     }
+
+    #[test]
+    fn multicast_sources_are_broadcast_ones_and_a_reply_may_fill_its_buffer_item_22() {
+        // A1.10: no answer to a multicast (224.0.0.0/4 and above) or broadcast source; 223.x is
+        // an ordinary address.
+        let (own, mask) = ([192, 168, 1, 20], [255, 255, 255, 0]);
+        assert!(is_broadcast_source([224, 0, 0, 1], own, mask));
+        assert!(!is_broadcast_source([223, 255, 255, 1], own, mask));
+        // A payload exactly the size of the reply buffer is copied; one byte more is TooLarge.
+        let mut p = [0u8; 4];
+        assert_eq!(copy(&mut p, &[1, 2, 3, 4]), (Status::Ok, 4));
+        assert_eq!(copy(&mut p, &[1, 2, 3, 4, 5]), (Status::TooLarge, 0));
+        // GET_CONFIG with a stored configuration it cannot decode: given back as it is when it
+        // fits exactly, not at all when it does not.
+        let stored = [11u8, 4, 1, 2, 3, 4]; // an allow list of 4 bytes: not a multiple of 5
+        let mut p = [0u8; 6];
+        assert_eq!(write::config_reply(&stored, &mut p), Some(6));
+        assert_eq!(&p, &stored);
+        assert_eq!(write::config_reply(&stored, &mut [0u8; 5]), None);
+    }
 }

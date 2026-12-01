@@ -326,4 +326,12 @@ mod tests {
         f.key(2_000, true);
         assert!(f.silent_since(0));
     }
+
+    #[test]
+    fn an_empty_fifo_has_no_oldest_packet_item_22() {
+        let mut f: DucFifo<20> = DucFifo::new();
+        assert_eq!(f.oldest_ms(), None, "empty");
+        f.push(&pkt(1), 7);
+        assert_eq!(f.oldest_ms(), Some(7));
+    }
 }

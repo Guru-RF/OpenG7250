@@ -243,6 +243,57 @@ fn authenticated_requests_before_a_secret_exists_t_a1_99() {
 }
 
 #[test]
+fn the_management_timers_at_their_boundaries_item_22() {
+    // A1.4 repeat: within 5 s a repeat, at exactly 5 s executed again.
+    let mut s = Server::new();
+    let mut w = World::new();
+    let a = w.call(&mut s, HOST, &req(9, Command::GetChallenge, &[]), 0).unwrap().2;
+    assert_eq!(w.call(&mut s, HOST, &req(9, Command::GetChallenge, &[]), 4_999).unwrap().2, a, "4999 ms: a repeat");
+    assert_ne!(w.call(&mut s, HOST, &req(9, Command::GetChallenge, &[]), 5_000).unwrap().2, a, "5000 ms: executed again");
+    // A1.10 challenge: good for 10 s, expired at exactly 10 s.
+    w.secret = Some([7; 32]);
+    let mut b = [0u8; 1000];
+    for (age, want) in [(9_999u64, Status::Ok), (10_000, Status::AuthFailed)] {
+        let mut s = Server::new();
+        let ch: [u8; 16] = w.call(&mut s, HOST, &req(20, Command::GetChallenge, &[]), 1_000).unwrap().2.try_into().unwrap();
+        let n = mgmt::build_request(&mut b, 21, Command::SetConfig, &[], Some((&[7; 32], &ch))).unwrap();
+        assert_eq!(w.call(&mut s, HOST, &b[..n], 1_000 + age).unwrap().1, want, "challenge {age} ms old");
+    }
+    // A1.10 write session: another host is busy until exactly 60 s after the holder's request.
+    let other = ([192, 168, 1, 9], 40000);
+    for (gap, want) in [(59_999u64, Status::Busy), (60_000, Status::Ok)] {
+        let mut s = Server::new();
+        assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::ClearLog, &[], 0).0, Status::Ok); // request at 1
+        assert_eq!(authed(&mut w, &mut s, other, 40, Command::ClearLog, &[], gap).0, want, "{gap} ms + 1 after the holder");
+    }
+    // A1.10: the failure count goes on within 10 s of the last failure and starts again at 10 s.
+    let mut s = Server::new();
+    for i in 0..4u32 {
+        let n = mgmt::build_request(&mut b, 100 + i, Command::SetConfig, &[], Some((&[1; 32], &[2; 16]))).unwrap();
+        assert_eq!(w.call(&mut s, HOST, &b[..n], 100 * i as u64).unwrap().1, Status::AuthFailed);
+    }
+    let n = mgmt::build_request(&mut b, 110, Command::SetConfig, &[], Some((&[1; 32], &[2; 16]))).unwrap();
+    assert_eq!(w.call(&mut s, HOST, &b[..n], 300 + 10_000).unwrap().1, Status::AuthFailed, "10 s after the 4th: the count starts again");
+    let n = mgmt::build_request(&mut b, 111, Command::SetConfig, &[], Some((&[1; 32], &[2; 16]))).unwrap();
+    assert_eq!(w.call(&mut s, HOST, &b[..n], 10_400).unwrap().1, Status::AuthFailed, "2 failures, not 6: no 34");
+}
+
+#[test]
+fn an_allow_entry_of_a_32_bit_prefix_is_taken_33_is_not_item_22() {
+    use g7250_proto::mgmt::payload::Config;
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    for (len, want) in [(32u8, Status::Ok), (33, Status::InvalidConfig)] {
+        let mut c = Config { allow_count: Some(1), ..Default::default() };
+        c.allow[0] = ([192, 168, 1, 7], len);
+        let mut b = [0u8; 256];
+        let n = c.encode(&mut b).unwrap();
+        assert_eq!(authed(&mut w, &mut s, HOST, 10 + len as u32 * 10, Command::SetConfig, &b[..n], len as u64 * 1000).0, want, "/{len}");
+    }
+}
+
+#[test]
 fn five_failures_in_10_s_give_34_and_a_32_does_not_count() {
     let mut s = Server::new();
     let mut w = World::new();

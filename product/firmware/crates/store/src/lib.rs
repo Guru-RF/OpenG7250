@@ -2632,4 +2632,30 @@ mod tests {
         assert_eq!(get(&mut s, Kind::Config), Some(b"config v1".to_vec()));
         assert_eq!(get(&mut s, Kind::BootCounter), Some((n + 1).to_le_bytes().to_vec()));
     }
+
+    #[test]
+    fn a_record_of_exactly_max_payload_is_kept_one_byte_more_is_not_and_an_exact_reserve_needs_no_compaction_item_22() {
+        // Every writer takes a payload of exactly MAX_PAYLOAD bytes, and the scan reads it back
+        // after a reopen; one byte more is TooLarge with nothing written.
+        let max = vec![0x5Au8; MAX_PAYLOAD];
+        let over = vec![0x5Au8; MAX_PAYLOAD + 1];
+        let mut s = Store::open(Sim::new(), APP).unwrap();
+        assert_eq!(s.put(Kind::Calibration, 1, &over), Err(Error::TooLarge));
+        assert_eq!(s.replace(Kind::Calibration, 1, &over), Err(Error::TooLarge));
+        let lim = s.limits();
+        assert_eq!(s.write_limits(Some((Kind::Calibration, 1, &over)), lim), Err(Error::TooLarge));
+        s.put(Kind::Calibration, 1, &max).unwrap();
+        let mut s = Store::open(s.release(), APP).unwrap();
+        assert_eq!(get(&mut s, Kind::Calibration).unwrap(), max, "put, read back after a reopen");
+        s.replace(Kind::Config, 1, &max).unwrap();
+        let lim = s.limits();
+        s.write_limits(Some((Kind::Secret, 1, &max)), lim).unwrap();
+        let mut s = Store::open(s.release(), APP).unwrap();
+        assert_eq!((get(&mut s, Kind::Config).unwrap(), get(&mut s, Kind::Secret).unwrap()), (max.clone(), max.clone()), "replace and write_limits");
+        // reserve: exactly the free room is there, so no compaction (no erase) is made.
+        let g = s.generation();
+        let free = s.free();
+        assert_eq!(s.reserve(free), Ok(()));
+        assert_eq!(s.generation(), g, "no compaction for an exact fit");
+    }
 }

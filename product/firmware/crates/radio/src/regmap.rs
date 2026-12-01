@@ -672,4 +672,21 @@ mod tests {
         m.armed = true;
         assert_eq!(m.watchdog_state(), 0b010);
     }
+
+    #[test]
+    fn limit_tx_time_and_limit_fwd_power_take_exactly_the_built_in_value_item_22() {
+        // B8.4, Table B8-2: up to the built-in value taken, one above LOOSER_LIMIT.
+        for (a, max) in [(LIMIT_TX_TIME, BUILTIN_TX_TIME_MS), (LIMIT_FWD_POWER, BUILTIN_FWD_POWER_MW)] {
+            let mut m = map();
+            let mut tx = TxCore::new(1, &MEASURED);
+            m.watchdog_written = Some(true);
+            let ans = run(&mut m, &mut tx, true, &[(a, max)]);
+            assert!(!ans.pairs.iter().any(|p| p.0 == WRITE_STATUS), "{a:#06x} = {max}: taken, {:?}", ans.pairs);
+            assert_eq!(if a == LIMIT_TX_TIME { m.limit_tx_time } else { m.limit_fwd_power }, max);
+            let ans = run(&mut m, &mut tx, true, &[(a, max + 1)]);
+            let ws = ans.pairs.iter().find(|p| p.0 == WRITE_STATUS).expect("refused");
+            assert_eq!(ws.1 & 0xFF, WriteReject::LooserLimit as u32, "{a:#06x} = {}", max + 1);
+            assert_eq!(if a == LIMIT_TX_TIME { m.limit_tx_time } else { m.limit_fwd_power }, max, "the value in force stays");
+        }
+    }
 }

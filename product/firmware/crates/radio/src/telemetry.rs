@@ -702,4 +702,24 @@ mod tests {
         let no_pmin = SensorCal { p_min_mw: None, ..c };
         assert_eq!(Registers::from_reading(Some(&raw), Some(&no_pmin)).swr, 0);
     }
+
+    #[test]
+    fn boundaries_of_the_status_clock_a_two_point_table_and_swr_at_p_min_item_22() {
+        // The status packet: the first one of a session goes at its start, not a ms later (B9.4).
+        let mut c = StatusClock::default();
+        c.start(100);
+        assert!(c.due(100, false, [0, 0]), "the first packet at the start");
+        // A table of two points is a law (the least B9.3 allows); one point is none.
+        let mut pts = [(0u16, 0i32); 8];
+        pts[..2].copy_from_slice(&[(0, 0), (100, 1000)]);
+        assert_eq!(Table { points: pts, n: 2 }.eval(50), Some(500));
+        assert_eq!(Table { points: pts, n: 1 }.eval(50), None);
+        // SWR only strictly above P_min, as the safety core judges it (A3.4a).
+        let f = test_cal().fwd.unwrap().mw(1365).unwrap();
+        let raw = Raw { fwd: 1365, rev: 400, pa_current: 0, pa_temp: 2000, supply: 0 };
+        let at = Registers::from_reading(Some(&raw), Some(&SensorCal { p_min_mw: Some(f), ..test_cal() }));
+        let above = Registers::from_reading(Some(&raw), Some(&SensorCal { p_min_mw: Some(f - 1), ..test_cal() }));
+        assert_eq!(at.swr, 0, "forward power exactly P_min: no SWR");
+        assert_ne!(above.swr, 0, "one mW above P_min: SWR");
+    }
 }
