@@ -83,10 +83,12 @@ pub fn csv_row(unix_time: f64, p: &Point, c: &Capture) -> String {
     }
     r.push(if c.overload_filled() { c.overloads.to_string() } else { String::new() });
     // Signed for the analogue registers (B8.6); SENSOR_VALID as its bits.
-    r.extend(regs::TELEMETRY.iter().map(|a| match c.registers.get(a) {
+    // A register the radio does not have, or whose SENSOR_VALID bits are clear, is an empty
+    // cell, not a 0.
+    r.extend(regs::TELEMETRY.iter().map(|a| match regs::telemetry_value(&c.registers, *a) {
         None => String::new(),
         Some(v) if *a == regs::SENSOR_VALID => v.to_string(),
-        Some(v) => (*v as i32).to_string(),
+        Some(v) => (v as i32).to_string(),
     }));
     r.extend(RAW_PENDING.iter().map(|_| String::new()));
     r.join(",")

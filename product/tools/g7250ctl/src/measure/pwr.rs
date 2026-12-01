@@ -252,11 +252,14 @@ pub fn csv_row(r: &Row) -> String {
         w[0].n.to_string(),
         if c.overload_filled() { c.overloads.to_string() } else { String::new() },
     ];
-    f.extend(regs::TELEMETRY.iter().chain(&STATE).map(|a| match c.registers.get(a) {
+    // A telemetry register the radio does not have, or whose SENSOR_VALID bits are clear, is an
+    // empty cell, not a 0.
+    f.extend(regs::TELEMETRY.iter().map(|a| match regs::telemetry_value(&c.registers, *a) {
         None => String::new(),
-        Some(v) if regs::TELEMETRY[..7].contains(a) => (*v as i32).to_string(),
-        Some(v) => format!("0x{v:08x}"),
+        Some(v) if *a == regs::SENSOR_VALID => format!("0x{v:08x}"),
+        Some(v) => (v as i32).to_string(),
     }));
+    f.extend(STATE.iter().map(|a| c.registers.get(a).map(|v| format!("0x{v:08x}")).unwrap_or_default()));
     f.push(r.limit_mw.map(|l| l.to_string()).unwrap_or_default());
     f.push(r.meter.and_then(|m| m.pa_c).map(|t| format!("{t}")).unwrap_or_default());
     f.push(if r.note.contains([',', '"']) { format!("\"{}\"", r.note.replace('"', "\"\"")) } else { r.note.to_string() });
@@ -475,7 +478,8 @@ pub fn run(
                 sum.keyed_steps += 1;
                 c.words = words;
                 c.overloads = overloads;
-                c.registers = s.read_ro(&regs::TELEMETRY, Duration::from_millis(600))?;
+                let present = capture::telemetry(s)?;
+                c.registers = s.read_ro(&present, Duration::from_millis(600))?;
                 say(&format!("{} Hz drive {}: keyed {} ms\n", step.duc_hz, step.drive, keyed.as_millis()));
                 (Some(keyed), c)
             }

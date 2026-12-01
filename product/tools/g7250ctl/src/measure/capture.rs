@@ -82,6 +82,32 @@ pub fn status_fill(s: &mut Session) -> io::Result<Option<u32>> {
     Ok(s.read_ro(&[STATUS_FILL], Duration::from_millis(600))?.get(&STATUS_FILL).copied())
 }
 
+/// The telemetry registers this radio has: those its record's `tlm_desc` names (count at 0xBE,
+/// descriptors at 0xBF + 2i, \[31:16\] the address; B4.8), and SENSOR_VALID. From the record values
+/// the session holds, else read once. A missing or malformed record gives the whole group, as
+/// before the field was read.
+pub fn telemetry(s: &mut Session) -> io::Result<Vec<u16>> {
+    const COUNT: u16 = 0x00BE;
+    const DESC: u16 = 0x00BF;
+    let count = match s.registers.get(&COUNT) {
+        Some(v) => Some(*v),
+        None => s.read_ro(&[COUNT], Duration::from_millis(600))?.get(&COUNT).copied(),
+    };
+    let Some(n) = count.filter(|n| (1..=8).contains(n)) else { return Ok(regs::TELEMETRY.to_vec()) };
+    let addrs: Vec<u16> = (0..n as u16).map(|i| DESC + 2 * i).collect();
+    let missing: Vec<u16> = addrs.iter().copied().filter(|a| !s.registers.contains_key(a)).collect();
+    if !missing.is_empty() {
+        let got = s.read_ro(&missing, Duration::from_millis(600))?;
+        s.registers.extend(got);
+    }
+    let mut present: Vec<u16> = addrs.iter().filter_map(|a| s.registers.get(a)).map(|d| (d >> 16) as u16).filter(|a| regs::TELEMETRY.contains(a)).collect();
+    if present.is_empty() {
+        return Ok(regs::TELEMETRY.to_vec());
+    }
+    present.push(regs::SENSOR_VALID);
+    Ok(present)
+}
+
 /// Collect the High Priority status packets for `window`, then read the telemetry registers.
 pub fn capture(s: &mut Session, window: Duration) -> io::Result<Capture> {
     let mut c = Capture::default();
@@ -94,7 +120,8 @@ pub fn capture(s: &mut Session, window: Duration) -> io::Result<Capture> {
             c.overloads += h.adc0_overload as u32;
         }
     })?;
-    c.registers = s.read_ro(&regs::TELEMETRY, Duration::from_millis(600))?;
+    let present = telemetry(s)?;
+    c.registers = s.read_ro(&present, Duration::from_millis(600))?;
     c.fill = status_fill(s)?;
     Ok(c)
 }

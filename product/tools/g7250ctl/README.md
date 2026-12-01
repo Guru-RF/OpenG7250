@@ -451,7 +451,12 @@ its own confirmation.
     power meter, a supply meter, a thermometer). An empty line or `q` ends the run.
   - Over the window, the tool takes the High Priority status raw words (forward, reverse,
     exciter, supply, ADC0 maximum; count, mean, minimum, maximum; B9.3) and the overload count.
-    Then it reads the telemetry registers with `SENSOR_VALID` (group 3).
+    Then it reads the telemetry registers with `SENSOR_VALID` (group 3): those the record's
+    `tlm_desc` names (B4.8, "a register is present when it has a descriptor"), so none that
+    the radio does not have is asked. A missing or malformed record gives the whole group.
+  - A telemetry cell is empty when its register was not read, or when `SENSOR_VALID` does not
+    hold its bits (an invalid value is not a 0; fw/v2 keeps every value invalid until P-SEN-1
+    is decoded). `measure pwr` does the same.
   - Each point is one CSV row. The file must not exist beforehand.
   - The columns `raw_pa_temp0..3` and `raw_pa_current` stay empty. B9.5 puts those raw words on
     the management channel, but no command reads them yet (question to spec, 2026-11-30).

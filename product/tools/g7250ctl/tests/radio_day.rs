@@ -272,6 +272,16 @@ fn a_radio_day_in_the_protocols_order_gives_every_data_file() {
         assert!(j.contains("\"verdict\": \"pass\"") && j.contains("\"encoded\":"), "{p}: {j}");
         assert!(j.contains("\"unit\": {\"mac\":\"0200000000aa\",\"serial\":\"7250-0042\"}"), "{p}");
     }
+    // Telemetry as fw/v2 gives it: only the registers tlm_desc names are read, and with
+    // SENSOR_VALID 0 (P-SEN-1 not decoded) every value cell is empty, not 0.
+    let sweep = std::fs::read_to_string(dir.join("pwr-2.3.csv")).unwrap();
+    let header: Vec<&str> = sweep.lines().next().unwrap().split(',').collect();
+    let row: Vec<&str> = sweep.lines().nth(1).unwrap().split(',').collect();
+    let cell = |n: &str| row[header.iter().position(|h| *h == n).unwrap()];
+    for n in ["tlm_pa_temp0", "tlm_pa_temp1", "tlm_pa_current", "tlm_supply_current", "tlm_swr"] {
+        assert_eq!(cell(n), "", "{n}: {sweep}");
+    }
+    assert_eq!(cell("sensor_valid"), "0x00000000");
     let sen1 = data_file(&dir, "P-SEN-1");
     assert!(sen1.contains("\"detector_kind\":1,\"coupler\":1,\"filled\":11,\"n_divisor\":4000,\"supply_c\":"), "a peak detector: {sen1}");
     // The fitted constants are the bench's: c = 20, forward c1 = 2 √50, reverse c1 = 1.6 √50.

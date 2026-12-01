@@ -114,7 +114,8 @@ pub struct BenchFake {
 }
 
 fn record(ddc0: bool) -> Vec<(u16, u32)> {
-    let len = 0xC0u32;
+    // To 0xCE, the record's end on fw/v2 (207 registers).
+    let len = 0xCFu32;
     let mut v: Vec<(u16, u32)> = (0..len)
         .map(|a| {
             let x = match a {
@@ -129,6 +130,11 @@ fn record(ddc0: bool) -> Vec<(u16, u32)> {
                 0x23 => BAND.1 as u32,
                 0x24 => BAND.2 << 16 | 250,
                 0xB9 => 0x7FF,
+                // tlm_desc as fw/v2 has it: PA temperature 0, PA current, SWR.
+                0xBE => 3,
+                0xBF => 0x0300 << 16 | 100,
+                0xC1 => 0x0304 << 16 | 100,
+                0xC3 => 0x0306 << 16 | 100,
                 _ => 0,
             };
             (a as u16, x)
@@ -229,6 +235,11 @@ pub fn bench_fake(start: Bench) -> BenchFake {
                                     out.push((regs::WRITE_STATUS, (a as u32) << 16 | 5));
                                 }
                                 regs::TX_MODE_CLASS | regs::LIMIT_TX_TIME | regs::LIMIT_FWD_POWER => out.push((a, v)),
+                                // Registers fw/v2 does not have: the value 0 and UNKNOWN_ADDRESS.
+                                0x0301..=0x0303 | 0x0305 => {
+                                    out.push((a, 0));
+                                    out.push((regs::WRITE_STATUS, (a as u32) << 16 | 1));
+                                }
                                 _ if regs::is_read_only(a) => {
                                     let v = match a {
                                         regs::STREAM_STATUS => match (r.ddc_enabled, ddc0) {
@@ -239,7 +250,7 @@ pub fn bench_fake(start: Bench) -> BenchFake {
                                         regs::TX_STATE => (r.ptt as u32) | 1 << 16,
                                         regs::TX_ARM_STATE => r.arm,
                                         regs::SAFETY_STATE | regs::FAULT_CODE | regs::LIMIT_STATUS => 0,
-                                        a if a < 0xC0 => rec.iter().find(|x| x.0 == a).map(|x| x.1).unwrap_or(0),
+                                        a if a < 0xCF => rec.iter().find(|x| x.0 == a).map(|x| x.1).unwrap_or(0),
                                         _ => 0,
                                     };
                                     out.push((a, v));

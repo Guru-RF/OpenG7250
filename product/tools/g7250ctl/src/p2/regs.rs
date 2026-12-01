@@ -75,8 +75,33 @@ pub const TABLE: &[(u16, &str, bool)] = &[
     (ANT_STATE, "ANT_STATE", true),
 ];
 
-/// The sensor registers the P-SEN logger reads (group 3).
+/// The sensor registers of group 3, in CSV column order. A radio has those its record's
+/// `tlm_desc` names (B4.8: "a register is present when it has a descriptor"), and SENSOR_VALID.
 pub const TELEMETRY: [u16; 8] = [0x0300, 0x0301, 0x0302, 0x0303, TLM_PA_CURRENT, TLM_SUPPLY_CURRENT, TLM_SWR, SENSOR_VALID];
+
+/// The SENSOR_VALID bits a telemetry register's value needs (B8-2: bit n as record `telemetry`
+/// bit n, bit 7 PA temperature sensors 1-3): PA temperature 0 bit 2, sensors 1-3 bit 7, PA
+/// current bit 5, supply current bit 4, SWR bits 0 and 1 (forward and reverse).
+pub fn valid_bits(addr: u16) -> u32 {
+    match addr {
+        0x0300 => 1 << 2,
+        0x0301..=0x0303 => 1 << 7,
+        TLM_PA_CURRENT => 1 << 5,
+        TLM_SUPPLY_CURRENT => 1 << 4,
+        TLM_SWR => 0b11,
+        _ => 0,
+    }
+}
+
+/// A telemetry register's value as a CSV cell may show it: absent when not read, and when
+/// SENSOR_VALID (if read) does not hold its bits: an invalid value is not a 0.
+pub fn telemetry_value(registers: &std::collections::BTreeMap<u16, u32>, addr: u16) -> Option<u32> {
+    let v = *registers.get(&addr)?;
+    match registers.get(&SENSOR_VALID) {
+        Some(valid) if addr != SENSOR_VALID && valid & valid_bits(addr) != valid_bits(addr) => None,
+        _ => Some(v),
+    }
+}
 
 /// Read-only registers of Table B8-2 and the capability record (0x0000-0x00EE, B4.6). Only
 /// these may be "read" by writing them (B8.4a); a write to any other address changes it.
@@ -244,6 +269,13 @@ mod tests {
         assert_eq!(name(0x0301), Some("TLM_PA_TEMP1"));
         assert!(describe(TX_ARM_STATE, 12 << 8).contains("NOT_CALIBRATED"));
         assert_eq!(describe(STREAM_STATUS, 2), "DDC0 stopped (not offered by this firmware), DUC0 stopped");
+        // A telemetry value counts only with its SENSOR_VALID bits.
+        let mut r: std::collections::BTreeMap<u16, u32> = [(0x0300, 31_500), (TLM_SWR, 1500)].into();
+        assert_eq!((telemetry_value(&r, 0x0300), telemetry_value(&r, 0x0301)), (Some(31_500), None), "no SENSOR_VALID read: as read");
+        r.insert(SENSOR_VALID, 0b100);
+        assert_eq!((telemetry_value(&r, 0x0300), telemetry_value(&r, TLM_SWR), telemetry_value(&r, SENSOR_VALID)), (Some(31_500), None, Some(0b100)));
+        r.insert(SENSOR_VALID, 0b11);
+        assert_eq!((telemetry_value(&r, 0x0300), telemetry_value(&r, TLM_SWR)), (None, Some(1500)));
         assert_eq!(describe(ATU_STATE, 5), "unknown (latches not written until P-ATU-1)");
         assert_eq!(describe(ANT_STATE, 0), "unknown (0 until P-ANT-1)");
         assert_eq!(describe(ANT_STATE, 2), "connector 2");
