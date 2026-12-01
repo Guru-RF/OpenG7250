@@ -2156,6 +2156,55 @@ def run_test(tid, ep):
                       "%s %s" % (b, f)),
                 check("... flash.log: the bus fault ignored under FAULTMASK and BFHFNMIGN, nothing pended",
                       len(bf) >= 1 and all(str(e.get("result", "")).startswith("ignored") for e in bf), str(bf[-2:]))]
+    if tid == "T-EMU-46":
+        # a time.advance, then requests (2026-12-01, the clock stall after a long advance): the radio clock goes on,
+        # every request is answered (net_test runs far below real time, so 20 s of radio time, not hundreds); the
+        # agent's renode.log line "lead after catch-up" gives the emulated time's lead over the host clock
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 21))
+
+        def cmd(payload, wait=20.0, again=False):
+            sk.setblocking(False)
+            try:
+                while True:
+                    sk.recv(2048)
+            except OSError:
+                pass
+            sk.settimeout(1.0)
+            t0, sent = time.time(), False
+            while time.time() - t0 < wait:
+                if again or not sent:
+                    sk.sendto(payload, addr(c))
+                    sent = True
+                try:
+                    d = sk.recv(2048)
+                except socket.timeout:
+                    continue
+                if d[:2] == payload[:2]:
+                    return d
+            return None
+
+        def words(d):
+            return tuple(int.from_bytes(d[i:i + 4], "big") for i in range(2, len(d) - 3, 4)) if d else ()
+
+        cmd(b"FR", again=True, wait=60.0)
+        o0 = (ctl.op("hw.observe").get("value") or {}).get("t_us")
+        ctl.s.settimeout(600)                   # net_test runs far below real time
+        av = ctl.op("time.advance", us=20_000_000)
+        ctl.s.settimeout(30)
+        o1 = (ctl.op("hw.observe").get("value") or {}).get("t_us")
+        ans, ts = 0, []
+        for _ in range(20):
+            if cmd(b"FR", wait=3.0):
+                ans += 1
+            ts.append((ctl.op("hw.observe").get("value") or {}).get("t_us"))
+            time.sleep(0.5)
+        moved = [y - x for x, y in zip(ts, ts[1:]) if x is not None and y is not None]
+        return [check("time.advance 20 s answered", av.get("ok"), str(av)),
+                check("after it every request is answered (20 of 20)", ans == 20, "%d of 20" % ans),
+                check("the radio clock moves on after it (every step forward)", len(moved) == 19 and all(m > 0 for m in moved),
+                      "after the advance %s, then %s" % (o1, ts[:6]))]
     if tid == "T-EMU-44":
         # the bus error of a double ECC read (flash.ecc bus_fault, 2026-12-01; ST RM0468's flash ECC section, a
         # public reference, not checked on this unit): every CPU read of a word marked double with bus_fault is

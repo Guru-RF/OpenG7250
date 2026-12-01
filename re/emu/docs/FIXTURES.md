@@ -290,7 +290,9 @@ answers "fixture not offered: <name>".
 - Answer: `{t_us}`.
 - Refusals: "emulator not ready"; "advance timed out at <t> us" (carried_out "unknown").
 - Limits: Limit: skips idle time to the next timer event; the gain depends on how much the image idles; at most
-  3600 s of wall time; the bench sends nothing but net.inject meanwhile.
+  3600 s of wall time; the bench sends nothing but net.inject meanwhile. Limit: at its end the emulation goes on at
+  real time from where the advance ended (the host clock it paces against is caught up); twice on 2026-12-01 a
+  clock stood still after a long advance under load, not reproduced since (T-EMU-46 checks the clock goes on).
 
 ## `console.log`
 
