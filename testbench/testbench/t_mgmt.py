@@ -252,11 +252,13 @@ def simulated_prx2() -> bytes:
 
 
 def simulated_set() -> bytes:
-    # Annex P: "Every test ... runs against the reference model, with simulated values". P-RX-2 is the one
-    # parameter whose encoding Table P-1 fixes (0060), so it is sent in that encoding: a value that does not
-    # decode gets 48 (A1.12 item 1). The others have no encoding yet; one byte each.
-    return calibration_payload({p: (simulated_prx2() if p == "P-RX-2" else b"\x01") for p in FREEZE_SET},
-                               date=1_763_683_200)
+    # Annex P: "Every test ... runs against the reference model, with simulated values". P-RX-2 is sent in the
+    # encoding Table P-1 fixes (0060), and (branch tb/proposed) P-SEN-1, P-PWR-2 and the Table P-4 values in the
+    # encodings 0095 and 0106 propose (testbench/encodings.py, the same values as the model's own set): a value that
+    # does not decode gets 48 (A1.12 item 1). The others have no encoding; one byte each.
+    from .encodings import simulated
+    return calibration_payload({p: (simulated_prx2() if p == "P-RX-2" else (simulated(p) or b"\x01"))
+                                for p in FREEZE_SET}, date=1_763_683_200)
 
 
 def arm_once(ctx, h: Host) -> int | None:

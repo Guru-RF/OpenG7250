@@ -788,33 +788,10 @@ def t_b9_07(ctx: Ctx):
 
 # ---- batch 8: 0095, 0106 ------------------------------------------------------------------------------------------
 
-def _u32(x: int) -> bytes:
-    return (x & 0xFFFFFFFF).to_bytes(4, "big")
-
-
-def sen1_valid() -> bytes:
-    """A P-SEN-1 of Table P-2: PEP without envelope, coupler PA side, forward + reverse + supply filled, N 4095,
-    supply c 3.3, one set (forward and reverse c1, c2; exciter 0)."""
-    v = bytes([1, 1, 0b1011]) + (4095).to_bytes(2, "big") + _u32(3_300_000) + bytes([1])
-    for c in (1_200_000, 50_000_000, 1_100_000, 50_000_000, 0, 0):
-        v += _u32(c)
-    return v
-
-
-P4_EXAMPLES = {
-    "P-RF-2": _u32(20_000) + b"\x01",
-    "P-RF-3": b"\x01" + _u32(0) + _u32(30_000),
-    "P-PWR-1": bytes([1, 2, 0]) + _u32(0) + bytes([255]) + _u32(150_000),
-    "P-PWR-3": b"\x00\x32",
-    "P-PWR-4": b"\x00",
-    "P-PWR-5": bytes([0, 1, 0, 2, 0, 3]),
-    "P-SEN-2": bytes([1, 2, 0]) + _u32(1_000) + _u32(2_000),
-    "P-SEN-3": bytes(12),
-    "P-SEN-4": _u32(5_000),
-    "P-SEN-5": bytes([1]) + _u32(-1000),
-    "P-TIM-1": _u32(10),
-    "P-TIM-2": bytes(8),
-}
+# the encodings: testbench/encodings.py (shared with simulated_set())
+from .encodings import P4 as P4_EXAMPLES  # noqa: E402
+from .encodings import sen1 as sen1_valid  # noqa: E402
+from .encodings import u32 as _u32  # noqa: E402,F401
 
 
 def cal_write(ctx, u, entries: dict) -> int | None:
