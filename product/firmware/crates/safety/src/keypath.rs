@@ -219,12 +219,14 @@ pub struct KeyPath {
     /// P-PWR-1 (drive to power) for the band; `None` while pending (0085).
     pub drive_map: Option<crate::drive::DriveMap>,
     /// The power limit of each transmit range, mW: the lower of the band's built-in maximum and
-    /// its C-3 limit (radio record::band_limits_mw; fw review M1). 0 on every band until the board
-    /// sets it from the configuration (fail-closed; fw re-review N4).
+    /// its C-3 limit (radio record::band_limits_mw; fw review M1). Until the board sets it, no
+    /// band limit (the context's limit alone; host tests).
     band_limit_mw: [u32; TX_RANGES.len()],
-    /// The host's drive level (High Priority byte 345) and the cap set at the key (0085).
+    /// The host's drive level (High Priority byte 345; B10.8) and the cap set at the key (0085).
     host_drive: u8,
     drive_cap: u8,
+    /// The ATU profile's tune drive (A3.9b item 3; P-ATU-1 pending: 0).
+    pub tune_drive: u8,
     /// The sensor limits of Table A3-2 (limits.rs); radio state, kept over a session end.
     pub limits: crate::limits::Limits,
     /// Hang delays above 2000 ms and keyer speeds above 60 wpm clamped (Table B10-1, B10.5a
@@ -279,18 +281,28 @@ impl KeyPath {
             trips: 0,
             order: crate::hp_order::HpOrder::new(),
             drive_map: None,
-            band_limit_mw: [0; TX_RANGES.len()],
+            band_limit_mw: [u32::MAX; TX_RANGES.len()],
             host_drive: 0,
             drive_cap: 0,
+            tune_drive: 0,
             limits: crate::limits::Limits::new(crate::limits::Thresholds::PENDING),
         }
     }
 
-    /// The drive the radio commands (0085 (a)): the host's drive level, capped at the drive that
-    /// P-PWR-1 maps to *L* for the band (set at each key, before RF); 0 while unkeyed. The closed
-    /// loop of Table A3-2 (`REDUCE`, then `UNKEY`) stays as the backstop.
+    /// The drive the radio commands: one drive path for every TX source (0086 (a)), capped at the
+    /// key (0085 (a)). PTT with DUC I&Q, CWX and KEY all transmit at the host's drive level (High
+    /// Priority byte 345, B10.8) through the mapping of P-PWR-1; the ATU tune cycle alone uses the
+    /// tune power (A3.9b item 3). Either is capped at the drive that P-PWR-1 maps to *L* for the
+    /// band, set at each key before RF; `REDUCE` lowers that same path, and the closed loop of
+    /// Table A3-2 stays as the backstop. 0 while unkeyed. Whether the board applies it by DAC
+    /// channel 1, by scaling the DUC samples, or both, is its choice within P-PWR-1.
     pub fn drive_in_force(&self) -> u8 {
-        if self.source.is_some() { self.host_drive.min(self.drive_cap) } else { 0 }
+        let d = match self.source {
+            None => return 0,
+            Some(Source::Atu) => self.tune_drive,
+            Some(Source::Ptt) | Some(Source::Cwx) | Some(Source::Key) => self.host_drive,
+        };
+        d.min(self.drive_cap)
     }
 
     pub fn keyed(&self) -> Option<Source> {
@@ -1787,7 +1799,37 @@ mod tests {
         c.limit_mw = 100_000;
         c.class = None;
         k.on_high_priority(Requests { duc0: Some(word(7_100_000)), drive: Some(255), ..Default::default() }, 0, &mut tx, &c, &mut rf);
+        k.tune_drive = 255;
         k.atu_tune(1, 10, &mut tx, &c, &mut rf).unwrap();
         assert_eq!(k.drive_in_force(), 255, "the tune cycle at L");
+    }
+
+    #[test]
+    fn one_drive_path_for_every_source_the_keyer_included_0086() {
+        // 0086 (a): CWX keyed by the radio's own keyer transmits at the host's drive level, as
+        // PTT does; drive 128 and 255 give those two drives (P-PWR-1 maps them to power). With
+        // 0085: a map whose L (100 W) caps at full drive, so the cap does not act here.
+        let map = crate::drive::DriveMap::new(&[(0, 0), (255, 100_000)]).unwrap();
+        let mut c = ctx();
+        c.limit_mw = 100_000;
+        c.class = Some(crate::limits::ModeClass::CwFm);
+        let ctx = || c;
+        for d in [128u8, 255] {
+            let (mut tx, mut k, mut rf) = path();
+            k.drive_map = Some(map);
+            k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
+            k.on_high_priority(Requests { duc0: Some(word(7_030_000)), cwx: true, dot: true, drive: Some(d), ..Default::default() }, 0, &mut tx, &ctx(), &mut rf);
+            assert_eq!(k.keyed(), Some(Source::Cwx));
+            assert_eq!(k.drive_in_force(), d, "CWX at drive {d}");
+            // A new drive level during the transmission applies to the keyer too.
+            k.on_high_priority(Requests { duc0: Some(word(7_030_000)), cwx: true, dot: true, drive: Some(d / 2), ..Default::default() }, 10, &mut tx, &ctx(), &mut rf);
+            assert_eq!(k.drive_in_force(), d / 2);
+        }
+        let (mut tx, mut k, mut rf) = path();
+        k.drive_map = Some(map);
+        k.on_high_priority(Requests { duc0: Some(word(7_030_000)), ptt: true, drive: Some(200), ..Default::default() }, 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!((k.keyed(), k.drive_in_force()), (Some(Source::Ptt), 200), "PTT the same path");
+        k.on_high_priority(Requests { duc0: Some(word(7_030_000)), ptt: false, drive: Some(200), ..Default::default() }, 20, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.drive_in_force(), 0, "unkeyed");
     }
 }
