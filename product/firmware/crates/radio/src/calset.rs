@@ -18,6 +18,15 @@ pub fn rx_cal_of_set(set: &[u8]) -> Option<RxCal> {
     rx_cal(h.entries).ok().flatten()
 }
 
+/// The record fields of P-SEN-1 in a stored set as `SET_CALIBRATION` gave it (proposed 0095:
+/// a valid P-SEN-1 fills `cal_info`, `cal_supply_c`, `cal_power` and `coupler`, from the next
+/// session, A1.12 item 3); `None` if there is no set, it does not parse, or it holds no valid
+/// P-SEN-1. The set need not hold anything else.
+pub fn record_cal_of_set(set: &[u8]) -> Option<RecordCal> {
+    let h = payload::parse_set_calibration(set).ok()?;
+    p_sen_1(h.entries).ok().flatten().map(|p| p.record_fields())
+}
+
 /// P-SEN-1 as proposed in 0095 (Annex P, Table P-2; not in force before ON8ST accepts it): the
 /// detector kind, the coupler and the constants of the record fields of B4.8, which it copies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -398,5 +407,30 @@ mod tests {
         assert_eq!(bad(28, step), Err(Bad), "hysteresis below T2 - T1");
         assert_eq!(bad(28, u32::MAX), Err(Bad));
         assert!(bad(28, step - 1).is_ok());
+    }
+
+    #[test]
+    fn a_set_with_p_sen_1_alone_fills_the_record_t_a1_102() {
+        // T-A1-102 (emu's trial of prep/all2): a SET_CALIBRATION holding only P-SEN-1 (82 bytes,
+        // valid by Table P-2) left the record empty: the fields were decoded but never written.
+        // The bench's values: one set, filled bits 1-4 = 0b1011, N 4095, supply 3.3, coupler 1.
+        let mut v = std::vec![0u8, 1, 0b1011];
+        v.extend_from_slice(&4095u16.to_be_bytes());
+        v.extend_from_slice(&3_300_000u32.to_be_bytes());
+        v.push(1);
+        for k in [1_200_000u32, 50_000_000, 1_100_000, 50_000_000, 0, 0] {
+            v.extend_from_slice(&k.to_be_bytes());
+        }
+        let mut set = std::vec![0u8, 0, 0, 1, 0, 7];
+        set.extend_from_slice(b"P-SEN-1");
+        set.extend_from_slice(&(v.len() as u16).to_be_bytes());
+        set.extend_from_slice(&v);
+        let r = record_cal_of_set(&set).expect("a set with P-SEN-1 alone");
+        let mut rec = [0u32; crate::record::LEN];
+        crate::record::apply_sen(&mut rec, Some(&r));
+        assert_eq!((rec[87], rec[88], &rec[89..93], rec[187]), (268_370_198, 3_300_000, &[1_200_000, 50_000_000, 1_100_000, 50_000_000][..], 1));
+        // No set, or none with P-SEN-1: the built-in values again (N, one set, no constants).
+        crate::record::apply_sen(&mut rec, record_cal_of_set(&[]).as_ref());
+        assert_eq!((rec[87], rec[88], rec[89], rec[187]), (4095 << 16 | 1 << 8, 0, 0, 0));
     }
 }
