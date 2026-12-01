@@ -91,6 +91,34 @@ pub enum MeasureCmd {
         #[arg(long, value_name = "DIR")]
         out_dir: PathBuf,
     },
+    /// The P-RX-2 data file (measurement-protocols.md 0.5, 1): from the logic capture (1.1), the
+    /// candidate parameter file, and the result files of the two `measure rx` runs (1.2; the
+    /// second after a power cycle with --compare). Checks 1.1-a to 1.1-c, 1.2-a to 1.2-e,
+    /// 1.3-a and 1.3-b; written as <mac>-P-RX-2-<UTC>Z.json in --out-dir. The unit and its
+    /// build are read from the radio; nothing is written to it. A failed check gives verdict
+    /// "fail", no encoded value, and exit 1.
+    Rx1File {
+        #[command(flatten)]
+        target: Target,
+        /// The operator's meta file, as for sen1-file.
+        #[arg(long, value_name = "FILE")]
+        meta: PathBuf,
+        /// The candidate parameter file (the --params of measure rx).
+        #[arg(long, value_name = "FILE")]
+        params: PathBuf,
+        /// The capture CSV of 1.1 (columns in README).
+        #[arg(long, value_name = "FILE")]
+        capture: PathBuf,
+        /// The --result file of the first measure rx run.
+        #[arg(long, value_name = "FILE")]
+        run1: PathBuf,
+        /// The --result file of the second run, after a power cycle, with --compare.
+        #[arg(long, value_name = "FILE")]
+        run2: PathBuf,
+        /// Folder for the data file; the file must not exist.
+        #[arg(long, value_name = "DIR")]
+        out_dir: PathBuf,
+    },
     /// Receive level log (P-RX-2 level per rate, P-SEN-5): at each point, type the signal
     /// generator's level and frequency (`LABEL dbm=-73 hz=14001000`) or `LABEL off`. At every
     /// rate DDC0 is tuned to --f0 and captured; one CSV row per point and rate holds the raw
@@ -250,6 +278,7 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
             secret,
             &RxArgs { params, f0: *f0, delta: *delta, samples: *samples, backup, result: result.as_deref(), compare: compare.as_deref(), keep: *keep, meter: rf_off_mw.filter(|_| *meter) },
         ),
+        MeasureCmd::Rx1File { target, meta, params, capture, run1, run2, out_dir } => rx1_file_cmd(policy, target, &[meta, params, capture, run1, run2], out_dir),
         MeasureCmd::Supply { target, out, points } => supply_cmd(policy, target, out, points.as_deref()),
         MeasureCmd::Sen1File { target, meta, supply, power, n_divisor, coupler, envelope_samples, out_dir } => sen1_file_cmd(
             policy,
@@ -342,18 +371,22 @@ fn rx_cmd(policy: Policy, target: &Target, secret: &SecretArg, a: &RxArgs) -> Ou
     for l in &verdict.lines {
         println!("{l}");
     }
-    if let Some(f) = result_file.as_mut() {
-        f.write_all(rx::result_text(&results, &verdict.lines).as_bytes()).map_err(|e| (exit::ERROR, e.to_string()))?;
-    }
     let mut pass = verdict.pass;
+    let mut lines = verdict.lines.clone();
     if let Some(p) = previous {
-        match rx::compare(&p, &results) {
-            Ok(l) => l.iter().for_each(|x| println!("repeat: {x}")),
-            Err(l) => {
-                l.iter().for_each(|x| println!("repeat: {x}"));
-                pass = false;
-            }
-        }
+        let (ok, l) = match rx::compare(&p, &results) {
+            Ok(l) => (true, l),
+            Err(l) => (false, l),
+        };
+        l.iter().for_each(|x| println!("repeat: {x}"));
+        pass &= ok;
+        lines.extend(l.iter().map(|x| format!("repeat: {x}")));
+        let line = format!("1.2-e the results repeat after a power cycle: {}", if ok { "ok" } else { "FAIL" });
+        println!("{line}");
+        lines.push(line);
+    }
+    if let Some(f) = result_file.as_mut() {
+        f.write_all(rx::result_text(&results, a.f0, a.delta, &lines).as_bytes()).map_err(|e| (exit::ERROR, e.to_string()))?;
     }
     match (&restored, keep) {
         (_, true) => println!("candidate kept in the calibration set (PASS, --keep)"),
@@ -686,9 +719,46 @@ struct Sen1Args<'a> {
     out_dir: &'a std::path::Path,
 }
 
-fn sen1_file_cmd(policy: Policy, target: &Target, a: &Sen1Args) -> Outcome {
+/// The unit and its build for a data file (0.5), read from the radio: IDENTIFY for the MAC, the
+/// serial and the version string, P2 discovery for fw_version and beta. Nothing is written. A
+/// serial in the meta file must match the radio's; without one on the radio, the meta file
+/// gives it.
+fn read_unit(policy: Policy, target: &Target, meta: &g7250ctl::measure::datafile::Meta) -> Result<g7250ctl::measure::datafile::Unit, (u8, String)> {
     use g7250_proto::mgmt::payload::Identify;
-    use g7250ctl::measure::datafile::{self, File, Unit};
+    let radio = target.radio()?;
+    let mut c = Client::on_port(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+    c.policy = policy;
+    let id = reads::identify(&mut c, radio.addr(7251)).map_err(fail)?;
+    let i = Identify::decode(&id.payload).expect("checked by reads::identify");
+    let radio_serial = i.serial.map(|s| String::from_utf8_lossy(s).trim_end_matches('\0').trim().to_string()).filter(|s| !s.is_empty());
+    let serial = match (&meta.serial, &radio_serial) {
+        (Some(m), Some(r)) if m != r => return Err((exit::USAGE, format!("serial: the meta file says {m}, the radio {r}"))),
+        (Some(s), _) | (None, Some(s)) => s.clone(),
+        (None, None) => return Err((exit::USAGE, "serial: the radio reports none; give serial = LABEL in the meta file".into())),
+    };
+    let version_string = format!("{}.{}.{}", i.running.major, i.running.minor, i.running.build);
+    let mac = i.mac.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    drop(c);
+    let disc = radio.addr(1024);
+    let found = g7250ctl::discover::p2_all_on(policy.local_port, &[disc], disc.port(), Duration::from_secs(1), policy.interval, policy.retransmits).map_err(|e| (exit::ERROR, e.to_string()))?;
+    let reply = found.first().ok_or((exit::NO_REPLY, "no P2 discovery reply (fw_version and beta of the build)".to_string()))?.reply;
+    Ok(g7250ctl::measure::datafile::Unit { mac, serial, fw_version: reply.fw_code, beta: reply.beta, version_string })
+}
+
+/// Write a data file into `dir`, never over an existing one; print the checks and the verdict.
+fn write_data_file(f: &g7250ctl::measure::datafile::File, dir: &std::path::Path) -> Result<std::path::PathBuf, (u8, String)> {
+    let path = dir.join(f.name());
+    let mut out = OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| (exit::USAGE, format!("{}: {e} (a data file is never overwritten)", path.display())))?;
+    out.write_all(f.json().as_bytes()).and_then(|_| out.sync_all()).map_err(|e| (exit::ERROR, format!("{}: {e}", path.display())))?;
+    for ch in f.checks {
+        println!("{:<12} {:<4} {}", ch.id, if ch.pass { "pass" } else { "FAIL" }, ch.detail);
+    }
+    println!("{} written: verdict {}", path.display(), if f.verdict() { "pass" } else { "fail" });
+    Ok(path)
+}
+
+fn sen1_file_cmd(policy: Policy, target: &Target, a: &Sen1Args) -> Outcome {
+    use g7250ctl::measure::datafile::{self, File};
     use g7250ctl::measure::psen1::{self, Fixed};
     let read = |p: &std::path::Path| std::fs::read_to_string(p).map_err(|e| (exit::USAGE, format!("{}: {e}", p.display())));
     let meta = datafile::parse_meta(&read(a.meta)?).map_err(|e| (exit::USAGE, format!("{}: {e}", a.meta.display())))?;
@@ -708,28 +778,12 @@ fn sen1_file_cmd(policy: Policy, target: &Target, a: &Sen1Args) -> Outcome {
     }
 
     // The unit, its build and tx_band_count, read from the radio; nothing is written.
+    let unit = read_unit(policy, target, &meta)?;
     let radio = target.radio()?;
-    let mut c = Client::on_port(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
-    c.policy = policy;
-    let id = reads::identify(&mut c, radio.addr(7251)).map_err(fail)?;
-    let i = Identify::decode(&id.payload).expect("checked by reads::identify");
-    let radio_serial = i.serial.map(|s| String::from_utf8_lossy(s).trim_end_matches('\0').trim().to_string()).filter(|s| !s.is_empty());
-    let serial = match (&meta.serial, &radio_serial) {
-        (Some(m), Some(r)) if m != r => return Err((exit::USAGE, format!("serial: the meta file says {m}, the radio {r}"))),
-        (Some(s), _) | (None, Some(s)) => s.clone(),
-        (None, None) => return Err((exit::USAGE, "serial: the radio reports none; give serial = LABEL in the meta file".into())),
-    };
-    let version_string = format!("{}.{}.{}", i.running.major, i.running.minor, i.running.build);
-    let mac = i.mac.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    drop(c);
-    let disc = radio.addr(1024);
-    let found = g7250ctl::discover::p2_all_on(policy.local_port, &[disc], disc.port(), Duration::from_secs(1), policy.interval, policy.retransmits).map_err(|e| (exit::ERROR, e.to_string()))?;
-    let reply = found.first().ok_or((exit::NO_REPLY, "no P2 discovery reply (fw_version and beta of the build)".into()))?.reply;
     let record = {
         let sock = g7250ctl::caps::socket_on(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
         g7250ctl::caps::request(&sock, radio.addr(7250), g7250ctl::caps::INTERVAL, g7250ctl::caps::TRIES, &mut g7250ctl::caps::Skipped::default()).map_err(|e| (exit::NO_REPLY, e.to_string()))?
     };
-    let unit = Unit { mac, serial, fw_version: reply.fw_code, beta: reply.beta, version_string };
     let fx = Fixed { n_divisor: a.n_divisor, coupler: a.coupler, envelope_samples: a.envelope_samples, tx_band_count: record.get(0x21).unwrap_or(0) as usize };
 
     let d = psen1::derive(supply.as_ref(), power.as_ref(), &fx);
@@ -748,18 +802,49 @@ fn sen1_file_cmd(policy: Policy, target: &Target, a: &Sen1Args) -> Outcome {
         .ok_or((exit::USAGE, "no row with a unix_time".to_string()))? as u64;
     let encoded = d.value.encode();
     let f = File { parameter: psen1::PARAMETER, kind: "unit", section: "2", unit: &unit, start, meta: &meta, readings: &readings, value: d.value.json(), checks: &d.checks, encoded: Some(&encoded) };
-    let path = a.out_dir.join(f.name());
-    let mut out = OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| (exit::USAGE, format!("{}: {e} (a data file is never overwritten)", path.display())))?;
-    out.write_all(f.json().as_bytes()).and_then(|_| out.sync_all()).map_err(|e| (exit::ERROR, format!("{}: {e}", path.display())))?;
-    for ch in &d.checks {
-        println!("{:<12} {:<4} {}", ch.id, if ch.pass { "pass" } else { "FAIL" }, ch.detail);
-    }
-    println!("{} written: verdict {}", path.display(), if f.verdict() { "pass" } else { "fail" });
+    write_data_file(&f, a.out_dir)?;
     if f.verdict() {
         let hex: String = encoded.iter().map(|b| format!("{b:02x}")).collect();
         println!("to store it (a radio session step, with ON8ST's go): g7250ctl calibration add ADDR --secret-file F --entry {}={hex} --source \"{}\" --backup FILE", psen1::PARAMETER, f.name());
         Ok(exit::OK)
     } else {
         Err((exit::STATUS, "P-SEN-1: a check failed; the file holds no encoded value".into()))
+    }
+}
+
+/// A usage error that names its file.
+fn at(p: &std::path::Path) -> impl Fn(String) -> (u8, String) + '_ {
+    move |e| (exit::USAGE, format!("{}: {e}", p.display()))
+}
+
+/// `measure rx1-file`: files are meta, params, capture, run 1, run 2.
+fn rx1_file_cmd(policy: Policy, target: &Target, files: &[&PathBuf; 5], out_dir: &std::path::Path) -> Outcome {
+    use g7250ctl::measure::datafile::{self, File};
+    use g7250ctl::measure::rx1;
+    let read = |p: &std::path::Path| std::fs::read_to_string(p).map_err(|e| (exit::USAGE, format!("{}: {e}", p.display())));
+    let [meta_p, params_p, capture_p, run1_p, run2_p] = *files;
+    let meta = datafile::parse_meta(&read(meta_p)?).map_err(at(meta_p))?;
+    let params = rx::parse_params(&read(params_p)?).map_err(at(params_p))?;
+    let capture = datafile::parse_csv(&read(capture_p)?).map_err(at(capture_p))?;
+    if let Some(m) = rx1::CAPTURE_COLUMNS.iter().find(|k| capture.col(k).is_none()) {
+        return Err((exit::USAGE, format!("{}: no column {m}", capture_p.display())));
+    }
+    let frames = rx1::frames(&capture).map_err(at(capture_p))?;
+    let runs = [rx1::parse_run(&read(run1_p)?).map_err(at(run1_p))?, rx1::parse_run(&read(run2_p)?).map_err(at(run2_p))?];
+    let unit = read_unit(policy, target, &meta)?;
+    let d = rx1::derive(&frames, capture.rows.len(), &params, &runs);
+    let mut readings = datafile::readings(&capture, &d.used);
+    let rc = rx1::runs_csv(&runs);
+    readings.extend(datafile::readings(&rc, &vec![true; rc.rows.len()]));
+    let start = (0..capture.rows.len()).filter_map(|r| capture.num(r, "capture_time")).reduce(f64::min).ok_or((exit::USAGE, "no capture row with a capture_time".to_string()))? as u64;
+    let encoded = rx::encode(&params);
+    let f = File { parameter: rx1::PARAMETER, kind: "unit", section: "1", unit: &unit, start, meta: &meta, readings: &readings, value: rx1::value_json(&params), checks: &d.checks, encoded: Some(&encoded) };
+    write_data_file(&f, out_dir)?;
+    if f.verdict() {
+        let hex: String = encoded.iter().map(|b| format!("{b:02x}")).collect();
+        println!("the candidate passed 1.1 and 1.2; it is stored by measure rx --keep on a passing run, or: g7250ctl calibration add ADDR --secret-file F --entry {}={hex} --source \"{}\" --backup FILE", rx1::PARAMETER, f.name());
+        Ok(exit::OK)
+    } else {
+        Err((exit::STATUS, "P-RX-2: a check failed; the file holds no encoded value".into()))
     }
 }

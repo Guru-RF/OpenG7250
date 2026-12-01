@@ -46,7 +46,7 @@ Every keyed step needs ON8ST's go.
 | P-SEN-2 (protocol 3) | `measure sen` for the words; the scope times typed in | read rates and response times need a scope; its temperature and current steps need `GET_SENSORS_RAW` (0098, O3). No command of its own yet |
 | P-SEN-1 (protocol 2) | `measure supply`, then `measure sen1-file` | the supply step 2.2 now; the data file of measurement-protocols.md 0.5 with the fits, the checks and the Table P-2 bytes once the keyed steps 2.3 to 2.5 are logged |
 | P-PWR-2, P-PWR-1, P-PWR-3 | `measure pwr` | the dry run now. The keyed sweep (protocols 2.3, 2.4-cw, 2.5 and 6.2: P-PWR-1 with drives 0, 16, ... 240, 255 per band) takes the wattmeter reading per step and stops at the band limit and on any fault; it needs `tx` bit 4 = 1 or the measurement build (see Open) |
-| P-RX-2 | `measure rx` | confirms a candidate from the logic capture (T-B6-28); the capture itself is not a g7250ctl step |
+| P-RX-2 | `measure rx`, then `measure rx1-file` | confirms a candidate from the logic capture (T-B6-28); the data file of protocol 1.3 from the capture and both runs. The capture itself is not a g7250ctl step |
 | P-RX-2 level per rate, P-SEN-5 | `measure rxlevel` | DDC0 data at known generator levels, one CSV row per point and rate, with the level at ADC full scale; the fit is offline |
 | P-PWR-5 (protocol 6.1) | `calibration add`, between keyed steps | the bias steps, each written with `calibration add` keeping the other entries (0112, proposed) |
 | P-SEN-3 (protocol 4) | `measure pwr` for the forward words; the analyser reading typed in | the leakage from an analyser reading with the forward words. No command of its own yet; keyed (0105) |

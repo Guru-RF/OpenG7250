@@ -10,6 +10,7 @@ pub mod psen1;
 pub mod pwr;
 pub mod rate;
 pub mod rx;
+pub mod rx1;
 pub mod rxlevel;
 pub mod sen;
 pub mod spectrum;

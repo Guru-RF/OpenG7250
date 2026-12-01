@@ -264,15 +264,19 @@ pub fn evaluate(results: &[RateResult], f0_hz: u64, delta_hz: f64, rf: &RfWatch)
     Verdict { pass, lines }
 }
 
-/// One line per rate, for the result file and the repeat after a power cycle. The verdict lines
-/// follow as comments (`# 1.2-a ...`), for the P-RX-2 data file.
-pub fn result_text(results: &[RateResult], verdict: &[String]) -> String {
-    let mut s = String::from("# ksps upper_offset_hz upper_level_dbfs lower_offset_hz lower_level_dbfs\n");
+/// The columns of a result line (the first five are what `compare` reads).
+pub const RESULT_COLUMNS: [&str; 7] = ["ksps", "upper_offset_hz", "upper_level_dbfs", "lower_offset_hz", "lower_level_dbfs", "upper_image_db", "lower_image_db"];
+
+/// One line per rate, for the result file and the repeat after a power cycle. f0, delta and
+/// the verdict lines follow as comments (`# f0_hz=...`, `# 1.2-a ...`), for the P-RX-2 data
+/// file.
+pub fn result_text(results: &[RateResult], f0_hz: u64, delta_hz: f64, verdict: &[String]) -> String {
+    let mut s = format!("# {}\n# f0_hz={f0_hz} delta_hz={delta_hz}\n", RESULT_COLUMNS.join(" "));
     for l in verdict {
         let _ = writeln!(s, "# {l}");
     }
     for r in results {
-        let _ = writeln!(s, "{} {:.3} {:.3} {:.3} {:.3}", r.ksps, r.upper.offset_hz, r.upper.level_dbfs, r.lower.offset_hz, r.lower.level_dbfs);
+        let _ = writeln!(s, "{} {:.3} {:.3} {:.3} {:.3} {:.1} {:.1}", r.ksps, r.upper.offset_hz, r.upper.level_dbfs, r.lower.offset_hz, r.lower.level_dbfs, r.upper.image_db, r.lower.image_db);
     }
     s
 }
@@ -283,7 +287,8 @@ pub fn compare(previous: &str, now: &[RateResult]) -> Result<Vec<String>, Vec<St
     let mut ok = true;
     for line in previous.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
         let f: Vec<f64> = line.split_whitespace().filter_map(|x| x.parse().ok()).collect();
-        if f.len() != 5 {
+        // Five fields in a result file written before the images were added, seven since.
+        if f.len() != 5 && f.len() != RESULT_COLUMNS.len() {
             return Err(vec![format!("{line}: not a result line")]);
         }
         let Some(r) = now.iter().find(|r| r.ksps as f64 == f[0]) else {
@@ -395,8 +400,11 @@ mod tests {
         assert!(!evaluate(&lvl, 14_000_000, 1000.0, &quiet()).pass, "1.2 dB spread");
         assert!(!evaluate(&[], 14_000_000, 1000.0, &quiet()).pass);
         // The repeat after a power cycle.
-        let text = result_text(&good, &["1.2-a ok".to_string()]);
-        assert!(text.contains("\n# 1.2-a ok\n"), "{text}");
+        let text = result_text(&good, 14_000_000, 1000.0, &["1.2-a ok".to_string()]);
+        assert!(text.contains("\n# f0_hz=14000000 delta_hz=1000\n# 1.2-a ok\n"), "{text}");
+        assert!(text.contains("\n48 1000.500 -20.000 -999.000 -20.100 45.0 44.0\n"), "{text}");
+        // A result file of five columns (before the images) still compares.
+        assert!(compare("48 1000.5 -20 -999 -20.1\n96 1001 -20.6 -1000.2 -20.5\n", &good).is_ok());
         assert!(compare(&text, &good).is_ok());
         assert!(compare(&text, &lvl).is_ok(), "0.6 dB from the earlier run");
         let mut moved = good;

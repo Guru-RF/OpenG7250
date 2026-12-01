@@ -405,6 +405,27 @@ its own confirmation.
     P-1, spec 8da4764).
   - On emu's instance (no test build) it stops at "DDC0 does not run: not offered by this
     firmware" and restores the set with the same id.
+- `measure rx1-file <host> --meta FILE --params FILE --capture FILE.csv --run1 FILE --run2
+  FILE --out-dir DIR` writes the P-RX-2 data file of measurement-protocols.md 0.5 and 1.3.
+  Nothing is written to the radio.
+  - It reads the unit as `sen1-file` does.
+  - `--params` is the candidate file of `measure rx`. `--run1` and `--run2` are the `--result`
+    files of its two runs; the second is after a power cycle, with `--compare`. Result files
+    from before 8a01fb0 lack f0 and the images, and are refused.
+  - `--capture` is the logic capture of 1.1, one row per 0x01 frame: `capture_time`,
+    `rate_ksps`, `freq_Hz`, `settings` (`default`, or the one setting changed in step 4) and
+    `frame_hex` (all frame bytes, at least 24).
+  - Checks:
+    - 1.1-a: every rate at two frequencies or more;
+    - 1.1-b: bytes 0 and 9-18 the same at every frequency;
+    - 1.1-c: no byte used (0, 9-23) changes with another setting;
+    - 1.3-a: the parameter file agrees with the capture (bytes, rate index = byte 23, and the
+      two u32 words from the capture at its lowest frequency);
+    - 1.2-a and 1.2-e: from the runs' verdict lines;
+    - 1.2-b to 1.2-d: recomputed from the runs' numbers;
+    - 1.3-b: the value holds exactly the rates both runs measured.
+  - The value is the 1.3 form. Only with every check passed is the verdict "pass" and the
+    Table P-1 bytes are in `encoded`.
 - `measure supply <host> --out FILE.csv [--points FILE]` is step 2.2 of the P-SEN-1 protocol
   (spec analysis/measurement-protocols.md 2.2, spec/draft cf08668): the supply constant, no RF.
   It runs a receive-only session and never arms or keys.

@@ -129,7 +129,12 @@ printed, and decide with ON8ST before going on.
     (protocol 1.2-a). SEND released is checked on the bench (HIS 90), not by the tool;
   - "restoring the saved set failed" (restore by hand from the backup file before anything
     else).
-- **Save:** the backup, result and output files, and the parameter file.
+- **Save:** the backup, result and output files, the parameter file, and the capture CSV of the
+  P-RX-2 route.
+- **Data file:** after both runs, `g7250ctl measure rx1-file HOST --meta meta.txt --params
+  cand.txt --capture capture.csv --run1 rx-1.txt --run2 rx-2.txt --out-dir .`
+  (measurement-protocols.md 1.3). Keep it only with verdict "pass"; Annex P writes the candidate
+  only with values that passed.
 - **Way back:** without `--keep` the tool restores the saved set by its id. Otherwise run
   `g7250ctl calibration restore ADDR --secret-file F --from rx-backup.txt --backup FILE2`.
 

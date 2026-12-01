@@ -6,68 +6,10 @@
 
 mod common;
 
-use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
-use std::thread;
 
-use g7250_proto::discovery::{self, Identity, Status};
+use common::unit::fake;
 use g7250ctl::measure::psen1::{POWER_COLUMNS, SUPPLY_COLUMNS};
-use g7250ctl::p2::{packets, regs};
-
-fn record(tx_band_count: u32) -> Vec<u8> {
-    let len = 0x22u32;
-    let mut pairs = vec![(regs::CAP_REQUEST, 1)];
-    for a in 0..len {
-        let v = match a {
-            0 => 0x4737_3235,
-            1 => 0x0001_0001,
-            2 => len,
-            0x21 => tx_band_count,
-            _ => 0,
-        };
-        pairs.push((a as u16, v));
-    }
-    packets::registers(0, &pairs)
-}
-
-/// The fake: management, discovery and the record at one offset. Returns the offset.
-fn fake(serial: Option<&'static str>) -> u16 {
-    for i in 0..100u32 {
-        let offset = 21_000 + ((std::process::id().wrapping_mul(7919).wrapping_add(i * 331)) % 20_000) as u16;
-        let socks: Result<Vec<_>, _> = [7251u16, 1024, 7250].iter().map(|p| UdpSocket::bind(("127.0.0.1", p + offset))).collect();
-        let Ok(mut socks) = socks else { continue };
-        let (caps, disc, mgmt) = (socks.pop().unwrap(), socks.pop().unwrap(), socks.pop().unwrap());
-        thread::spawn(move || {
-            let mut buf = [0u8; 2048];
-            while let Ok((n, from)) = mgmt.recv_from(&mut buf) {
-                let d = &buf[..n];
-                let mut p = common::identify_payload(0xaa, 1000);
-                if let Some(s) = serial {
-                    p.extend([3, s.len() as u8]);
-                    p.extend(s.as_bytes());
-                }
-                let _ = mgmt.send_to(&common::reply(common::id_of(d), common::cmd_of(d), 0, &p), from);
-            }
-        });
-        thread::spawn(move || {
-            let mut buf = [0u8; 2048];
-            while let Ok((_, from)) = disc.recv_from(&mut buf) {
-                let id = Identity { mac: [0x02, 0, 0, 0, 0, 0xaa], fw_major: 0, fw_minor: 1, beta: true, num_ddc: 1 };
-                let _ = disc.send_to(&discovery::reply(&id, Status::Available), from);
-            }
-        });
-        thread::spawn(move || {
-            let mut buf = [0u8; 2048];
-            while let Ok((n, from)) = caps.recv_from(&mut buf) {
-                if packets::parse_registers(&buf[..n]).contains(&(regs::CAP_REQUEST, 1)) {
-                    let _ = caps.send_to(&record(1), from);
-                }
-            }
-        });
-        return offset;
-    }
-    panic!("no free port set");
-}
 
 const N: f64 = 4000.0;
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 ON8ST
 //! The measurement data file of spec analysis/measurement-protocols.md 0.5 (spec/draft
-//! cf08668; analysis, the encodings proposed in 0095 and 0106): one JSON file per protocol run
+//! e92b350; analysis, the encodings proposed in 0095 and 0106): one JSON file per protocol run
 //! and unit, named `<mac>-<parameter>-<YYYYMMDD>T<HHMMSS>Z.json`, never overwritten. The
 //! readings are the logging tools' CSV rows, one object per row keyed by the CSV column names,
 //! with `"used": true` on the rows the derivation uses.
@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use crate::render::Json;
 
 /// The spec commit of the protocols file these forms follow.
-pub const PROTOCOLS_COMMIT: &str = "cf08668";
+pub const PROTOCOLS_COMMIT: &str = "e92b350";
 pub const FORMAT: &str = "g7250-measurement/1";
 
 /// Where the raw words came from (0.5): `GET_SENSORS_RAW` (0098) or the High Priority status
@@ -303,7 +303,7 @@ mod tests {
         assert_eq!(f.name(), "0011223344aa-P-SEN-1-20261215T100000Z.json");
         let j = f.json();
         assert!(j.starts_with("{\n  \"format\": \"g7250-measurement/1\",\n  \"parameter\": \"P-SEN-1\",\n  \"kind\": \"unit\",\n"), "{j}");
-        assert!(j.contains("\"protocol\": \"measurement-protocols.md 2, spec/draft cf08668\""));
+        assert!(j.contains("\"protocol\": \"measurement-protocols.md 2, spec/draft e92b350\""));
         assert!(j.contains("\"date\": \"2026-12-15T10:00:00Z\""));
         assert!(j.contains("\"model\":\"\\\"M\\\"\""), "{j}");
         assert!(j.contains("\"conditions\": {\"supply_mV\":null,\"ambient_mC\":null}"));
