@@ -273,6 +273,13 @@ impl KeyPath {
         &self.duc
     }
 
+    /// The `tx_band` entry that holds the DUC0 frequency in force (region independent:
+    /// [`tx_state_of`]); `None` outside every entry. The sensor laws convert with its constant set
+    /// (proposed 0095 point 6; calset::sensor_cal_for).
+    pub fn tx_band(&self) -> Option<usize> {
+        self.tx_hz.and_then(tx_state_of)
+    }
+
     /// The DUC0 frequency in force lies inside a transmit range (A3.1a; Table A3-2).
     pub fn tx_in_range(&self) -> bool {
         self.tx_hz.and_then(|h| self.state_of(h)).is_some()

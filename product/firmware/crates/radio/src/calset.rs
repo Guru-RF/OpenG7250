@@ -27,14 +27,42 @@ pub fn record_cal_of_set(set: &[u8]) -> Option<RecordCal> {
     p_sen_1(h.entries).ok().flatten().map(|p| p.record_fields())
 }
 
-/// The sensor laws of a stored set (proposed 0095 point 6): from its valid P-SEN-1, set 0,
-/// whatever else the set holds; without one, no law ([`crate::telemetry::SensorCal::PENDING`]).
-pub fn sensor_cal_of_set(set: &[u8]) -> crate::telemetry::SensorCal {
-    let Ok(h) = payload::parse_set_calibration(set) else { return crate::telemetry::SensorCal::PENDING };
-    match p_sen_1(h.entries) {
-        Ok(Some(p)) => p.sensor_cal(0),
-        _ => crate::telemetry::SensorCal::PENDING,
+/// The valid P-SEN-1 of a stored set as `SET_CALIBRATION` gave it, whatever else the set holds;
+/// `None` if there is no set, it does not parse, or it holds no valid P-SEN-1.
+pub fn p_sen_1_of_set(set: &[u8]) -> Option<PSen1> {
+    let h = payload::parse_set_calibration(set).ok()?;
+    p_sen_1(h.entries).ok().flatten()
+}
+
+/// The sensor laws in force (proposed 0095 point 6, spec/draft e690e00) from a valid P-SEN-1, the
+/// band in use (`tx_band` entry of the DUC0 frequency in force, `keypath::tx_state_of`) and the
+/// reading they convert. One constant set: that set everywhere. One set per band (`cal_info`
+/// bit 0): the band's own set, so that the firmware, its safety core included, and a host
+/// converting with the record agree (fw review F2). With DUC0 outside every entry (unkeyed only,
+/// A3.1a): for each of the forward and reverse words the set that gives the highest power for
+/// that word, so that "RF while not keyed" reads conservatively. `SENSOR_VALID` bits 0 and 1 do
+/// not depend on the band (Table P-2 holds all n sets or none). Without P-SEN-1, no law
+/// ([`crate::telemetry::SensorCal::PENDING`]).
+pub fn sensor_cal_for(p: Option<&PSen1>, band: Option<usize>, raw: Option<&crate::telemetry::Raw>) -> crate::telemetry::SensorCal {
+    let Some(p) = p else { return crate::telemetry::SensorCal::PENDING };
+    if p.set_count == 1 {
+        return p.sensor_cal(0);
     }
+    if let Some(b) = band.filter(|&b| b < p.set_count) {
+        return p.sensor_cal(b);
+    }
+    let base = p.sensor_cal(0);
+    let Some(r) = raw else { return base };
+    // The highest power of word x over the sets, for the law `pick` of each set.
+    let highest = |pick: fn(&crate::telemetry::SensorCal) -> Option<crate::telemetry::PowerLaw>, x: u16| {
+        (0..p.set_count).filter_map(|i| pick(&p.sensor_cal(i))).max_by_key(|l| l.mw(x).unwrap_or(0))
+    };
+    crate::telemetry::SensorCal { fwd: highest(|c| c.fwd, r.fwd).or(base.fwd), rev: highest(|c| c.rev, r.rev).or(base.rev), ..base }
+}
+
+/// [`sensor_cal_for`] of a stored set.
+pub fn sensor_cal_of_set(set: &[u8], band: Option<usize>, raw: Option<&crate::telemetry::Raw>) -> crate::telemetry::SensorCal {
+    sensor_cal_for(p_sen_1_of_set(set).as_ref(), band, raw)
 }
 
 /// P-SEN-1 as proposed in 0095 (Annex P, Table P-2; not in force before ON8ST accepts it): the
@@ -126,7 +154,7 @@ impl PSen1 {
     /// option of 0097 the core's own laws replace this.
     ///
     /// The laws of the safety core and the telemetry (B9.3 formula, 0097): forward and reverse
-    /// power from set 0 (per band from the band's set once the caller passes it), the supply
+    /// power from constant set `set` (the band's set with one per band; [`sensor_cal_for`]), the supply
     /// V = x / N × c. PA temperature and current are not in P-SEN-1 (0106).
     pub fn sensor_cal(&self, set: usize) -> crate::telemetry::SensorCal {
         use crate::telemetry::{Linear, PowerLaw};
@@ -471,7 +499,7 @@ mod tests {
             set
         };
         let raw = Raw { fwd: 2000, rev: 100, pa_current: 500, pa_temp: 2000, supply: 3000 };
-        let regs = |set: &[u8]| Registers::from_reading(Some(&raw), Some(&sensor_cal_of_set(set)));
+        let regs = |set: &[u8]| Registers::from_reading(Some(&raw), Some(&sensor_cal_of_set(set, Some(4), Some(&raw))));
         assert_eq!(regs(&set_of(0b1011)).sensor_valid, valid::FWD_POWER | valid::REV_POWER | valid::SUPPLY_V);
         assert_eq!(regs(&set_of(0b0011)).sensor_valid, valid::FWD_POWER | valid::REV_POWER, "no supply constant: bit 3 invalid");
         // Table P-2 needs the forward and reverse constants: a P-SEN-1 without them is no valid
@@ -480,5 +508,46 @@ mod tests {
         assert_eq!(regs(&[]).sensor_valid, 0, "no set: nothing valid");
         let r = regs(&set_of(0b1011));
         assert_eq!(r.sensor_valid & (valid::PA_TEMP | valid::PA_CURRENT | valid::PA_TEMP_1_3), 0, "P-SEN-6 pending");
+    }
+
+    #[test]
+    fn per_band_sets_convert_each_band_with_its_own_constants_0095_point_6() {
+        // fw review F2: with one constant set per tx_band entry (cal_info bit 0), the band in use
+        // takes its own set, as a host converting with the record does; set 0 is 160 m only.
+        let bands = crate::record::TX_BANDS.len();
+        let mut v = p_sen_1_value();
+        v[9] = bands as u8;
+        for b in 1..bands {
+            // Band b's forward c1 differs from set 0's; the other constants as set 0.
+            let mut s: std::vec::Vec<u8> = v[10..34].to_vec();
+            s[0..4].copy_from_slice(&(10_000_000u32 + 1_000_000 * b as u32).to_be_bytes());
+            v.extend_from_slice(&s);
+        }
+        let p = PSen1::decode(&v).unwrap();
+        assert_eq!(p.set_count, bands);
+        let raw = crate::telemetry::Raw { fwd: 2000, rev: 100, pa_current: 0, pa_temp: 0, supply: 3000 };
+        let cal = |band| sensor_cal_for(Some(&p), band, Some(&raw));
+        let fwd_c1 = |band| cal(band).fwd.map(|l| l.c1_micro);
+        assert_eq!(fwd_c1(Some(0)), Some(10_000_000), "160 m: set 0");
+        assert_eq!(fwd_c1(Some(4)), Some(14_000_000), "20 m: its own set, not set 0");
+        assert_eq!(fwd_c1(Some(bands - 1)), Some(10_000_000 + 1_000_000 * (bands as u32 - 1)));
+        let mw = |band| cal(band).values(&raw).fwd_mw;
+        assert_ne!(mw(Some(0)), mw(Some(4)), "the two bands read the same word differently");
+        // Outside every entry (unkeyed): the set that gives the highest power for the word, here
+        // the last band's (the largest c1), so RF while not keyed reads conservatively.
+        let highest = (0..bands).map(|b| mw(Some(b))).max().unwrap();
+        assert_eq!(mw(None), highest);
+        assert_eq!(fwd_c1(None), fwd_c1(Some(bands - 1)));
+        // SENSOR_VALID bits 0 and 1 do not depend on the band (spec/draft e690e00).
+        let fr = crate::telemetry::valid::FWD_POWER | crate::telemetry::valid::REV_POWER;
+        for band in [None, Some(0), Some(4)] {
+            assert_eq!(crate::telemetry::Registers::from_reading(Some(&raw), Some(&cal(band))).sensor_valid & fr, fr, "{band:?}");
+        }
+        // One set: that set on every band and outside them.
+        let one = PSen1::decode(&p_sen_1_value()).unwrap();
+        for band in [None, Some(0), Some(4)] {
+            assert_eq!(sensor_cal_for(Some(&one), band, Some(&raw)), one.sensor_cal(0));
+        }
+        assert_eq!(sensor_cal_for(None, Some(4), Some(&raw)), crate::telemetry::SensorCal::PENDING);
     }
 }
