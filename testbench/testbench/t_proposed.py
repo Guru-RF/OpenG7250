@@ -870,3 +870,106 @@ def t_a1_105(ctx: Ctx):
         for pid, v in P4_EXAMPLES.items():
             ctx.eq(f"{pid} one byte too long: 48", cal_write(ctx, u, dict(P4_EXAMPLES, **{pid: v + b"\x00"})), 48)
         ctx.eq("and nothing changed (GET_CALIBRATION)", cal_read(u), held)
+
+
+# ---- batch 9: 0085, 0086 ------------------------------------------------------------------------------------------
+
+def pa_full_mw(ctx) -> float:
+    """The PA transfer the model simulates for P-PWR-1: P = pa_full_mw x (drive / 255)^2 (endpoint model.pa_full_mw)."""
+    v = (ctx.endpoint.get("model") or {}).get("pa_full_mw")
+    if not v:
+        raise Skip("fixture:pa_full_mw (the model's simulated P-PWR-1 is not in the endpoint)")
+    return float(v)
+
+
+def watch(ctx, o, secs: float, step: float = 0.025) -> list[dict]:
+    """pa.observe every `step` of radio time for `secs`."""
+    out = []
+    for _ in range(int(secs / step)):
+        o.idle(step)
+        out.append(ctx.fixture("pa.observe") or {})
+    return out
+
+
+@test("T-A3-64")
+def t_a3_64(ctx: Ctx):
+    """With L = 5 W (a C-3 limit) and drive 255 (reference model with a simulated P-PWR-1): from the first 100 ms
+    window after the key, no window shows forward power above 5 W plus the margin of P-PWR-3; the closed loop does
+    not act (A3.4 rule 4; 0085). The model has no P-PWR-3: the margin is 0, with the bench's 3 % tolerance."""
+    need_proposed(ctx, "0085")
+    for f in ("pa.detector", "pa.observe"):
+        ctx.need(f)
+    from .t_atu import F_TX
+    from .t_m3_caps import Load
+    from .t_m3_power import at_most
+    old = band_limit(ctx, BAND_14, 5)
+    if old is None:
+        raise Skip(f"a C-3 band limit needs the management secret ({ctx.__dict__.get('_no_secret')})")
+    ctx.fixture("pa.detector", kind="pep_env")
+    try:
+        with Host(ctx.net) as h:
+            o = Owner(ctx, h)
+            o.hp = dict(duc0_hz=F_TX, drive=255)
+            o.setup(CLASS_SSB)
+            try:
+                with Load(h, 1.0):
+                    o.set(ptt=True)
+                    obs = watch(ctx, o, 0.4)
+                    o.set(ptt=False)
+                    o.idle(0.06)
+            finally:
+                o.set(ptt=False)
+                o.idle(0.06)
+                h.stop()
+        peps = [x.get("pep_mw") for x in obs if x.get("pep_mw")]
+        ctx.check("windows observed while keyed", len(peps) >= 10, f"{len(peps)} windows")
+        at_most(ctx, "the highest window PEP from the key on: at most L = 5 W", max(peps, default=None), 5_000.0)
+        ctx.eq("the closed loop does not act (pa.observe reduce 1 in every window)",
+               sorted({x.get("reduce") for x in obs if x}), [1.0])
+    finally:
+        ctx.fixture("pa.detector", kind="mean")
+        band_limit(ctx, BAND_14, old)
+
+
+@test("T-B10-48")
+def t_b10_48(ctx: Ctx):
+    """With CWX at drive 128 and at drive 255 (reference model with a simulated P-PWR-1), the forward power is the
+    power P-PWR-1 maps each drive to; REDUCE lowers it on the same path (B10.8; 0086). The model's simulated P-PWR-1
+    maps 255 above L (100 W): there the power is bounded by L (A3.4)."""
+    need_proposed(ctx, "0086")
+    for f in ("sensor.set", "pa.detector", "pa.observe"):
+        ctx.need(f)
+    from .t_atu import F_TX
+    from .t_cw import BREAK_IN, CWX, DOT
+    from .t_m3_atu import CLASS_CW
+    from .t_m3_caps import P_SWR_MW, SWR_25, keyed_sensors
+    from .t_m3_power import L_MW, held
+    full = pa_full_mw(ctx)
+    ctx.fixture("pa.detector", kind="pep_env")
+    try:
+        for drive, sw, label in ((128, False, "drive 128"), (255, False, "drive 255"),
+                                 (255, True, "drive 255, SWR 2.5 (REDUCE to P_swr)")):
+            with Host(ctx.net) as h:
+                o = Owner(ctx, h)
+                o.hp = dict(duc0_hz=F_TX, drive=drive)
+                o.setup(CLASS_CW, cw_opts=BREAK_IN, hang=500)  # break-in: CWX keys by itself (B10.5b)
+                try:
+                    if sw:
+                        keyed_sensors(ctx, **SWR_25)
+                    o.set(cwx=CWX | DOT)
+                    o.idle(0.3)
+                    got = ctx.fixture("pa.observe") or {}
+                    o.set(cwx=0)
+                    o.idle(0.6)
+                finally:
+                    o.set(cwx=0)
+                    o.idle(0.06)
+                    h.stop()
+                    sensors(ctx, **NORMAL)
+            want = P_SWR_MW if sw else min(full * (drive / 255) ** 2, L_MW)
+            held(ctx, f"CWX {label}: the PEP", got.get("pep_mw"), want)
+            if sw:
+                ctx.check(f"CWX {label}: REDUCE acts on the CWX path", (got.get("reduce") or 1) < 1,
+                          f"reduce {got.get('reduce')}")
+    finally:
+        ctx.fixture("pa.detector", kind="mean")
