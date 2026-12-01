@@ -71,6 +71,46 @@ def mark_cpu_fault(d):
     return d
 
 
+# bench modules whose tests are not catalogue rows yet (tb aef2105: T-A3-E01 to -E09, T-B10-E01 to -E05), so the
+# bench's own list leaves them out though it runs them by id. mklist adds each test these modules register that the
+# list lacks, as a soft emulator test, with "listed_by" naming the module; one the catalogue has is not added twice
+EXTRA_MODULES = ("t_emu_a3", "t_emu_b10")
+EXTRA_CODE = r'''
+import json, sys
+import testbench.__main__  # noqa: F401  (every module registers its tests)
+from testbench import core
+out = []
+for tid, fn in sorted(core.REGISTRY.items()):
+    m = getattr(fn, "__module__", "").rsplit(".", 1)[-1]
+    if m in sys.argv[1].split(","):
+        out.append({"id": tid, "module": m, "title": ((fn.__doc__ or "").strip().split("\n")[0] or tid)[:200]})
+print(json.dumps(out))
+'''
+
+
+def add_extra(d, tbdir, modules=EXTRA_MODULES):
+    """The tests of `modules` the bench registers but its list lacks, added to d; a module the bench lacks adds nothing,
+    one it has that registers no test stops the list."""
+    r = subprocess.run(["python3", "-c", EXTRA_CODE, ",".join(modules)], cwd=tbdir, capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit("list stopped: the bench's registry could not be read for %s: %s" % (modules, r.stderr.strip()[-300:]))
+    found = json.loads(r.stdout)
+    for m in modules:
+        # a bench older than aef2105 has no such module: nothing to add. One that has it and registers no test stops
+        present = os.path.isfile(os.path.join(tbdir, "testbench", m + ".py"))
+        if present and not any(x["module"] == m for x in found):
+            sys.exit("list stopped: bench module %s registers no test (lane/mklist.py EXTRA_MODULES)" % m)
+    have = {t["id"] for t in d["tests"]}
+    added = []
+    for x in found:
+        if x["id"] in have:
+            continue
+        d["tests"].append({"id": x["id"], "reqs": [], "target": "emulator", "scope": "v1.0", "title": x["title"],
+                           "listed_by": "lane/mklist.py from bench module %s (not a catalogue row)" % x["module"]})
+        added.append(x["id"])
+    return added
+
+
 PART_MODE = {"quiet": "quiet host", "soft": "quiet soft"}
 TIMING = os.path.join(os.path.dirname(os.path.abspath(__file__)), "timing_tests.json")
 
@@ -177,6 +217,9 @@ def main():
     for v in P.values():
         assert os.path.isfile(os.path.join(F, v)), v
     d = json.load(open(raw))
+    added = add_extra(d, tbdir)
+    if added:
+        print("added %d tests the catalogue lacks (%s): %s" % (len(added), ", ".join(EXTRA_MODULES), " ".join(added)))
     if ids:
         d["tests"] = [t for t in d["tests"] if t["id"] in ids]
     mark_cpu_fault(d)

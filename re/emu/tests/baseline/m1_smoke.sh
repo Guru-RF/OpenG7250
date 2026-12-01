@@ -98,6 +98,8 @@ echo "[2ze] emulator.proposed: only with G7250_MODEL_PROPOSED (an uncounted tria
 python3 tests/baseline/model_proposed_check.py >/dev/null 2>&1 && ok model_proposed || bad model_proposed
 echo "[2zf] take_images: an image folder from its own SHA256SUMS only, test/ flattened byte for byte (no emulator)"
 python3 tests/baseline/take_images_check.py >/dev/null 2>&1 && ok take_images || bad take_images
+echo "[2zg] mklist adds the bench's registered tests that its catalogue lacks (t_emu_a3, t_emu_b10) (no emulator)"
+python3 tests/baseline/extra_tests_check.py >/dev/null 2>&1 && ok extra_tests || bad extra_tests
 echo "[2zf] lane/quiet_watch.py: a quiet part's T-A1-100, T-B4-19, T-B8-04 flagged more than 10 % over the host runs' maximum (no emulator)"
 python3 tests/baseline/quiet_watch_check.py >/dev/null 2>&1 && ok quiet_watch || bad quiet_watch
 
