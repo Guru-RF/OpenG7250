@@ -866,3 +866,20 @@ fn a_restarted_session_keeps_nothing_of_the_last_one() {
     assert!(s.registers.contains_key(&regs::TX_ARM_TOKEN), "the new session's token");
     s.stop().unwrap();
 }
+
+#[test]
+fn the_answer_to_our_own_arm_is_not_a_takeover() {
+    // fw/v2 answers a TX_ARM write with TX_ARM_STATE alone (the notice's shape). With last_drop at
+    // 4 from an earlier takeover, a reject with a new code changes the value; IDENTIFY here names
+    // another host, so only the skip keeps it from reading as a takeover.
+    let f = fake(ArmAnswer::Reject(12));
+    f.arm.store(4 << 16, Ordering::SeqCst);
+    f.owner.store(OWNER_OTHER, Ordering::SeqCst);
+    let mut s = Session::new(client(), f.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    let arm = s.arm(4, Duration::from_millis(500)).unwrap();
+    assert!(!arm.armed && arm.reject_reason() == 12, "{:?}", arm);
+    s.pump(Instant::now() + Duration::from_millis(300), &mut |_| {}).unwrap();
+    assert!(!s.taken_over());
+    s.stop().unwrap();
+}

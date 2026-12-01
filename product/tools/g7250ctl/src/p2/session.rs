@@ -235,6 +235,10 @@ pub struct Carrier {
 /// TX_ARM_STATE \[23:16\]: the last drop reason TAKEOVER (Table B8-3; fw/v2 tx.rs DropReason).
 pub const DROP_TAKEOVER: u8 = 4;
 
+/// How long after this session's TX_ARM write a lone TX_ARM_STATE counts as its answer, not a
+/// takeover notice.
+pub const ARM_ANSWER: Duration = Duration::from_secs(1);
+
 /// The error of a session another host took over.
 pub const TAKEN_OVER: &str = "the P2 session was taken over by another host (TX_ARM_STATE drop reason 4, TAKEOVER): this session stops and does not take it back";
 
@@ -274,6 +278,9 @@ pub struct Session {
     pub registers: BTreeMap<u16, u32>,
     /// A takeover candidate IDENTIFY showed was not one: its copies are not asked again until then.
     cleared_until: Option<Instant>,
+    /// When this session last wrote TX_ARM: fw/v2 answers it with TX_ARM_STATE alone, the
+    /// notice's shape, so a lone TX_ARM_STATE within ARM_ANSWER of it is the answer.
+    arm_asked_at: Option<Instant>,
     /// Another host took the session over: nothing more is sent.
     taken_over: bool,
     buf: Vec<u8>,
@@ -301,6 +308,7 @@ impl Session {
             last_ptt_at: None,
             registers: BTreeMap::new(),
             cleared_until: None,
+            arm_asked_at: None,
             taken_over: false,
             buf: vec![0u8; 2048],
         }
@@ -565,6 +573,7 @@ impl Session {
                         && self.running
                         && (v >> 16) as u8 == DROP_TAKEOVER
                         && self.cleared_until.is_none_or(|t| Instant::now() >= t)
+                        && self.arm_asked_at.is_none_or(|t| t.elapsed() >= ARM_ANSWER)
                     {
                         if self.owned_by_another() {
                             // Stop sending, or the keepalive would take the session back.
@@ -631,6 +640,7 @@ impl Session {
             return Err(io::Error::new(io::ErrorKind::TimedOut, format!("TX_MODE_CLASS {mode_class} not confirmed by the radio (B8.4)")));
         }
         let generation = self.registers.get(&regs::TX_ARM_STATE).map(|s| s >> 24);
+        self.arm_asked_at = Some(Instant::now());
         self.write_registers(&[(regs::TX_ARM, token ^ regs::ARM_MAGIC)])?;
         // The arm took effect when TX_ARM_STATE reads armed with a new generation (B10.2 item
         // 4). Any other TX_ARM_STATE may be a push that was already on its way (session start,
@@ -729,6 +739,7 @@ impl Session {
 
     /// Disarm (B10.2 item 2: 0 disarms).
     pub fn disarm(&mut self) -> io::Result<()> {
+        self.arm_asked_at = Some(Instant::now());
         self.write_registers(&[(regs::TX_ARM, 0)])
     }
 }

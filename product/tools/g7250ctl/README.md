@@ -364,7 +364,9 @@ register packet holding TX_ARM_STATE alone, with drop reason 4 (TAKEOVER), sent 
 Its value need not change (the generation moves only on an arm, and `last_drop` stays 4 after
 the first takeover since a reset), so the notice itself is the candidate. IDENTIFY confirms it:
 an owner that is not this session's socket, or no answer, is a takeover. A notice IDENTIFY does
-not confirm is not asked again for a second, which covers its copies.
+not confirm is not asked again for a second, which covers its copies. The answer to the
+session's own TX_ARM write has the same shape (TX_ARM_STATE alone), so for one second after that
+write a lone TX_ARM_STATE is taken as the answer, not as a notice.
 
 `capture --map FILE --test ID --scope N=FILE.csv... [--time-unit s|ms|us] [--into FILE]
 --out FILE` turns a scope's CSV exports into the testbench's readings file, for the radio
