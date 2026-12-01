@@ -80,9 +80,10 @@ spec change (0094 (b)).
 
 ### 0.5 The data file
 
-One file per protocol and unit: JSON, UTF-8, named `<mac>-<parameter>-<YYYYMMDD>.json` (the
-MAC as 12 lower-case hex digits, the parameter as in Table P-1, for example
-`0011223344aa-P-SEN-1-20261215.json`). Common fields:
+One file per protocol run and unit: JSON, UTF-8, named `<mac>-<parameter>-<YYYYMMDD>T<HHMMSS>Z.json`
+(the MAC as 12 lower-case hex digits, the parameter as in Table P-1, the UTC start time of the
+run, for example `0011223344aa-P-SEN-1-20261215T100000Z.json`); a file is never overwritten.
+Common fields:
 
 ```
 {
@@ -96,6 +97,7 @@ MAC as 12 lower-case hex digits, the parameter as in Table P-1, for example
   "operator": "ON8ST",
   "equipment": [ { "role": "wattmeter", "model": "...", "serial": "...", "cal_date": "2026-06-01" } ],
   "conditions": { "supply_mV": 13800, "ambient_mC": 21000 },
+  "source": "get_sensors_raw",            // where raw words came from: "get_sensors_raw" (0098) or "hp_status" (B9.3)
   "readings": [ ... ],                    // the protocol's rows, section by section below
   "value": { ... },                       // the fields of the parameter's encoding, by name
   "checks": [ { "id": "2.3-fit", "pass": true, "detail": "..." } ],
@@ -110,8 +112,13 @@ Rules:
   (10⁻⁶, mW, m°C, mV, µs, ms, ns). So the bytes follow from `value` alone, MSB first (B2.5),
   and ctl can check the result against the table's rules: a length or rule that fails gets 48
   on the radio (A1.12 item 1).
-- `readings` holds what was read, in the units of the instrument (named per column), so a value
-  can be derived again.
+- `readings` holds every logged row, used or not: one object per row, keyed by the logging
+  tool's CSV column names, in the CSV's units (counts, dBm, Hz, mW), with `"used": true` on the
+  rows the derivation uses. A row may carry its own `source`, overriding the envelope's. So a
+  value can be derived again from the file alone.
+- Until 0098 is in force, raw words come from the High Priority status (`source` "hp_status":
+  owner only, forward, reverse and exciter power and supply only, at the status rate of B9). The
+  temperature and current steps of protocols 3 and 5 then cannot run (O3).
 - For a unit value, ctl writes `encoded` as one entry of `SET_CALIBRATION` (Table M-5). For a
   board value, ctl prints the row of Table P-1 for the spec change, and nothing is written to
   the radio (0094 (b)).
@@ -391,6 +398,8 @@ Steps: with P-PWR-5 set, for each `tx_band` entry at its centre, key a CW carrie
 Before P-PWR-1 exists, the drive starts at 10 % of full scale (0105 item 4) and rises only after
 the wattmeter has been read. Repeat after the cap has been raised, until each band reaches its
 maximum.
+A drive read more than once in a set (a repeat, or another frequency within the set) enters
+`value` as the mean of its readings; `readings` keeps every step.
 Checks: 6.2-a power increases with drive; 6.2-b every point repeats within 5 % on a second run;
 6.2-c the sets of all bands within 5 % of their mean at every point gives *n* = 1; otherwise one
 set per band.
@@ -425,3 +434,9 @@ set per band.
   *c2* = 50.0 (2.1), the −43 dBc harmonic level at 50 MHz, the fit tolerances (5 %, 10 %), and
   the under-voltage sweep below the supply range (0.2). None is taken from a source; each is a
   bench choice.
+- **O6 — P-SEN-5's sets.** Table P-4 (0106) gives P-SEN-5 "per set" values, and "per set" there
+  means one set per `tx_band` entry, which does not fit a receive level. ctl proposes sets by
+  receive frequency range: `{sets: [{start_hz, stop_hz, level_fs_cdbm}]}`, one `measure rxlevel`
+  run per range, with the level at ADC full scale in 0.01 dBm. That would amend 0106 before
+  acceptance, for ON8ST. P-SEN-5 is level 2 (part C) and outside the freeze rule under 0096, so
+  it has no protocol in this file. ctl uses that form provisionally.
