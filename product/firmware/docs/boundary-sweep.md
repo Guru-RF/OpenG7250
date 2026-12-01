@@ -5,6 +5,7 @@
 - **safety** (f08d5cc): 74 mutants, 62 killed, 10 equivalent, 2 do not build; seven gaps pinned in that commit.
 - **radio, update, proto, store** (item 22, rgate job mx52pnl5 at ad95e92): 175 mutants, 85 killed, 88 survived, 2 do not build. One survivor was a fault (dhcp_client.rs:254, fixed in 451219e); the others are below.
 
+- **layout, ch394** (item 33, rgate job mx56z6wo at 85a2c31, in a git clone of its own under the job's temp directory): 29 mutants, 8 killed, 21 survived; 18 pinned, 3 equivalent (in the table below).
 Never run the script on a shared clone (`tools/README.md`).
 
 | Site | Mutant | Verdict |
@@ -99,3 +100,20 @@ Never run the script on a shared clone (`tools/README.md`).
 | crates/store/src/lib.rs:828 | > -> >= | not pinned (LOW): the start check's comparison of a stale sector's record of exactly 64 bytes; the flip calls it Other, which keeps the sector (the safe side) |
 | crates/store/src/lib.rs:848 | > -> >= | pinned: a_record_of_exactly_max_payload_is_kept_..._item_22 (write_limits) |
 | crates/store/src/lib.rs:865 | > -> >= | equivalent in effect: at an equal number the flip writes a redundant state record; the judgment at the next start is the same |
+| crates/layout/src/header.rs:67 | < -> <= (twice) | pinned: the_header_round_trips_its_revision_up_to_16_bytes_and_parses_from_exactly_its_length (layout tests/boundaries.rs) |
+| crates/layout/src/header.rs:95 | < -> <= | pinned: the_header_round_trips_its_revision_up_to_16_bytes_and_parses_from_exactly_its_length (layout tests/boundaries.rs) |
+| crates/layout/src/header.rs:168 | < -> <=, > -> >= (twice) | pinned: the_image_check_and_seal_at_their_length_and_vector_bounds (layout tests/boundaries.rs) |
+| crates/layout/src/header.rs:177 | > -> >=, <= -> < | pinned: the_image_check_and_seal_at_their_length_and_vector_bounds (layout tests/boundaries.rs) |
+| crates/layout/src/header.rs:186 | < -> <= | pinned: the_image_check_and_seal_at_their_length_and_vector_bounds (layout tests/boundaries.rs) |
+| crates/layout/src/header.rs:198 | < -> <= | pinned: the_header_round_trips_its_revision_up_to_16_bytes_and_parses_from_exactly_its_length (layout tests/boundaries.rs) (to_bytes) |
+| crates/layout/src/lib.rs:45 | <= -> < | pinned: a_range_is_empty_at_start_equals_end_and_a_span_touching_it_does_not_overlap (layout tests/boundaries.rs) |
+| crates/layout/src/lib.rs:61 | > -> >= | pinned: a_range_is_empty_at_start_equals_end_and_a_span_touching_it_does_not_overlap (layout tests/boundaries.rs) |
+| crates/layout/src/select.rs:103 | > -> >= | equivalent: boot records are numbered in turn, so two never share a sequence number |
+| crates/ch394/src/lib.rs:280 | > -> >= (twice) | pinned: the_buffer_and_length_gates_at_their_boundaries_item_33 (ch394 tests/model.rs) |
+| crates/ch394/src/lib.rs:327 | < -> <= | pinned: the_buffer_and_length_gates_at_their_boundaries_item_33 (ch394 tests/model.rs) (a header-only datagram) |
+| crates/ch394/src/lib.rs:340 | > -> >= | equivalent: a read of 0 bytes changes nothing |
+| crates/ch394/src/lib.rs:373 | < -> <= | pinned: the_buffer_and_length_gates_at_their_boundaries_item_33 (ch394 tests/model.rs) (an empty MACRAW frame) |
+| crates/ch394/src/lib.rs:383 | > -> >= | equivalent: a read of 0 bytes changes nothing |
+| crates/ch394/src/lib.rs:398 | > -> >= | pinned: the_buffer_and_length_gates_at_their_boundaries_item_33 (ch394 tests/model.rs) (MACRAW at exactly the free room) |
+| crates/ch394/src/lib.rs:447 | > -> >= | pinned: the_buffer_and_length_gates_at_their_boundaries_item_33 (ch394 tests/model.rs) (a datagram of exactly the buffer) |
+| crates/ch394/src/lib.rs:451 | > -> >= | pinned: the_buffer_and_length_gates_at_their_boundaries_item_33 (ch394 tests/model.rs) (and of exactly the free room) |

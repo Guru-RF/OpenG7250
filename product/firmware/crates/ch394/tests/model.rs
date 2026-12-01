@@ -280,3 +280,38 @@ fn rx_pending_reports_data_left_after_recv_cleared() {
     assert!(c.udp_recv(3, &mut b).unwrap().is_some());
     assert_eq!(c.rx_pending(0xFF).unwrap(), 0);
 }
+
+#[test]
+fn the_buffer_and_length_gates_at_their_boundaries_item_33() {
+    // [CH394] 7.2.12-13: 16 KiB in a direction, and 16 for one socket, are allowed; one more is not.
+    let mut c = chip();
+    c.set_buffers([16, 0, 0, 0, 0, 0, 0, 0], [8, 8, 0, 0, 0, 0, 0, 0]).unwrap();
+    assert!(matches!(c.set_buffers([16, 1, 0, 0, 0, 0, 0, 0], [2; 8]), Err(Error::TooLarge)), "17 KiB in total");
+    // A datagram of exactly the socket's buffer and its free room is sent; one byte more is not.
+    let mut c = chip();
+    c.udp_open(0, 1024).unwrap();
+    c.udp_send(0, [192, 168, 1, 5], 50000, &[7u8; 2048]).unwrap();
+    let mut c = chip();
+    c.udp_open(0, 1024).unwrap();
+    assert!(matches!(c.udp_send(0, [192, 168, 1, 5], 50000, &[7u8; 2049]), Err(Error::TooLarge)));
+    // An empty datagram: exactly its 8-byte header waits, and it is received (length 0).
+    let mut c = chip();
+    c.udp_open(0, 1024).unwrap();
+    let mut d = c.release().0;
+    d.deliver(0, [192, 168, 1, 5], 50000, &[]);
+    let mut c = Ch394::new(Dev(d));
+    let mut buf = [0u8; 16];
+    let g = c.udp_recv(0, &mut buf).unwrap().expect("a header-only datagram");
+    assert_eq!((g.src_port, g.len, g.truncated), (50000, 0, 0));
+    assert_eq!(c.udp_recv(0, &mut buf).unwrap(), None);
+    // MACRAW: exactly the 2-byte length of an empty frame waits, and it is received (0 bytes); a
+    // frame of exactly the free room goes out, one byte more does not.
+    let mut d = Chip::new();
+    d.sreg[0][0x26..0x28].copy_from_slice(&2u16.to_be_bytes());
+    let mut c = Ch394::new(Dev(d));
+    assert_eq!(c.macraw_recv(&mut buf).unwrap(), Some(0));
+    let mut c = chip();
+    c.macraw_send(&[1u8; 2048]).unwrap();
+    let mut c = chip();
+    assert!(matches!(c.macraw_send(&[1u8; 2049]), Err(Error::TooLarge)));
+}
