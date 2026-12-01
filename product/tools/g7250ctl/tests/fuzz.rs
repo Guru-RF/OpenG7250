@@ -397,7 +397,8 @@ fn noise_radio(seed: u64) -> g7250ctl::p2::session::Radio {
     use std::net::{IpAddr, Ipv4Addr, UdpSocket};
     let (offset, socks) = (0..200u32)
         .find_map(|i| {
-            let offset = 40_000 + ((std::process::id().wrapping_mul(7919).wrapping_add(i * 331)) % 20_000) as u16;
+            // The highest port, 7251, plus the offset stays below 65536: offsets 30000 to 54999.
+            let offset = 30_000 + ((std::process::id().wrapping_mul(7919).wrapping_add(i * 331)) % 25_000) as u16;
             let s: Result<Vec<_>, _> = NOISE_PORTS.iter().map(|p| UdpSocket::bind(("127.0.0.1", p + offset))).collect();
             s.ok().map(|s| (offset, s))
         })
