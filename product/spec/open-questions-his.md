@@ -12,6 +12,9 @@ Priority: **M1** = needed for milestone M1 (discovery, capability block, RX-IQ);
 
 ## Receiver and sampling
 
+The questions still open, sorted by what each blocks (r1.0, M4, later), and the fact or measurement
+that would close each: `analysis/his-open-questions-order.md` (2026-12-01).
+
 ### HIS-01 — ADC and sample clock (M1)
 
 - **HIS answer** ([HIS] `2a38b7f`): partly (HIS 80); see `analysis/his-2a38b7f-impact.md` §2.
