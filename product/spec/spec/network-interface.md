@@ -4877,7 +4877,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
   (`sources.md`; used for the DDC rate unit and host behaviour, B3.2, B6.5, 0020).
 - `analysis/ch394-network-budget.md`; `open-questions-his.md` (HIS-01 to HIS-20).
 - Decisions 0001, 0002, 0003, 0004, 0005, 0006, 0007, 0008, 0009, 0011, 0012, 0014, 0015,
-  0016, 0017, 0018, 0019, 0020 (proposed), 0021 (§2, §8, §10, §14, §16), 0022 (proposed);
+  0016, 0017, 0018, 0019, 0020, 0021 (§2, §8, §10, §14, §16), 0022;
   design note §6.
 - RFC 2119, RFC 8174 (BCP 14); RFC 1982 (serial-number arithmetic, B11.6a); RFC 1812 section
   5.3.5.1 (limited broadcast not forwarded by routers, B3.9).

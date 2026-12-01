@@ -205,6 +205,7 @@ Clarifications that change no decision, each with its commit on `spec/draft`:
   (`befde40`).
 - T-B6-28: the generator on one antenna port and a dummy load on the other, under the
   signal-generator rule of [HIS] HIS 90; it said a dummy load on both ports (2026-12-01).
+- Part B Sources: 0020 and 0022 are no longer marked "proposed"; both are accepted (2026-12-01).
 
 Tools: `tools/trace.py` lists a decision whose status is "proposed" as "proposed, not applied"
 instead of failing it as untraced (`75a35d4`); `tools/spec_lint.py` (L1, L3) and `tools/trace.py`
