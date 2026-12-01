@@ -1,6 +1,6 @@
 # M3 evidence (for 0092 (a))
 
-- Status: analysis, 2026-11-30. Changes nothing normative. It is the list ON8ST closes M3 on, if
+- Status: analysis, 2026-11-30, gap section 8 added 2026-12-01. Changes nothing normative. It is the list ON8ST closes M3 on, if
   0092 (a) is accepted; until then it is a status report. Test outcomes only; no RE content.
 - Inputs:
   - the catalogue in the tb tree (`testbench/catalogue/catalogue.json`, built from `spec/draft`
@@ -11,7 +11,10 @@
   - the counted emulator run fw-a10d45f-56a7-s4 (image a10d45f, bench 56a7e9c), Safety group
     and the B5 and T-B10 tests, relayed by the openg7250 session; the part texts of T-A3-02 and
     T-A3-18 at tb ddd6bcc from tb's report; tb's reference-model run of the B5 and T-B10 tests at
-    tb/v1.1 ae43b50.
+    tb/v1.1 ae43b50;
+  - tb's gap list `testbench/docs/model-coverage.md` (tb/v1.1 28980de, from two fresh runs of
+    every bench test at tb/v1.1 70476ff, TX unlocked and locked, parts taken from the runner's
+    own record): every part and skip on the model, grouped by the gap behind it (section 8).
 - Words: **pass**, the body ran and every check passed; **part**, every check that ran passed,
   but the claim has parts the model cannot run (the runner reports skip, never pass);
   **skip**, nothing of the test runs there; **no body**, no test code yet.
@@ -192,7 +195,48 @@ are out of v1.0's scope (0030).
 
 ## 7. Candidates for item 3 (not shown)
 
-The parts and skips of section 3 that the model cannot run (Alex word and step attenuator,
-which the G7250 ignores; the temperature filter; the DUC FIFO; the ATU's stored states; break-in
-clear inside PTT; relays that cannot be commanded twice; TCI and C-3 variants), and the skipped
-parts of T-A3-62. Each is either built later or accepted by ON8ST as not shown when M3 closes.
+The parts and skips of sections 3 and 4 that the model cannot run, grouped by gap in section 8.
+Each is either shown later where section 8 says, or accepted by ON8ST as not shown when M3
+closes. Section 8 also lists the parts that are no gap (group 14) and the ones tb's newer run
+no longer names.
+
+## 8. What is missing to show it, by gap
+
+From tb's `testbench/docs/model-coverage.md` (tb/v1.1 28980de; run at tb/v1.1 70476ff). The
+group numbers are tb's. Only the tests of sections 3 to 6 are listed; the column "Shown by" is
+where the missing piece can be shown. A test can sit in two groups (T-A3-01, T-A3-10).
+
+| Gap (tb group) | M3 tests and their part | Shown by |
+|---|---|---|
+| 1 The KEY input | none in sections 3 to 6: KEY is not in v1.0 (0030), the bodies run the CWX half | — (M4: T-B10-24, -34, -35, -36) |
+| 2 The receiver (DDC0 samples zero; no frequency in use) | T-A3-08: the retuned DUC0 frequency in use | the radio, or a fixture that reports the frequency in use; else not shown |
+| 3 P-SEN and P-PWR values | T-A3-12: a spike shorter than the PA temperature filter (P-SEN-4; the model has no filter) | a model filter on a simulated P-SEN-4, or the radio once P-SEN-4 is set |
+| 4 The PA's time course (linear, instant PA; no sample values) | T-A3-02: forward power over the bound 200 ms after `REDUCE` (the model's `REDUCE` always succeeds); T-A3-57: zero samples during an underflow shorter than the underrun time | a model PA with a time course, the emulator, or the radio after Annex P |
+| 5 The controller (`ctrl.set`) | T-A3-10: a controller ANT or ATU press | the emulator or the radio with the controller; else not shown |
+| 6 The RF-path relay register | T-A3-10: a register write that switches an RF-path relay; none exists until P-ANT-1, and the ATU network is not addressable | nothing to show before P-ANT-1 or P-ATU-1 exists |
+| 7 Level 2 (TCI, after G6) | T-A3-36: the same bounds on TCI (`G7250_LIMIT`) | after G6; not in M3's level 1 scope |
+| 9 Emulator-only fixtures | T-A3-59 (`supply.sim`, skip); T-A3-61 (`gpio.force`, skip on the model, pass on the emulator, section 4); T-A3-62 (`cpu.fault`, the unexpected stop itself) | the emulator (T-A3-61 done); T-A3-62 also by drill F3 (section 5) |
+| 11 A model with other options | T-A3-54 (`--relays settle`: relays that cannot be commanded again before they settle); T-A3-38 and T-A3-51 (`--tx unlocked` on a locked model) | a model started with that option: section 3's T-A3-54 part "not offered by the model" is offered now |
+| 12 Not modelled | T-A3-01: row 13 `FAULT`, a TX path found not blocked (A3.7), cannot be caused; T-A3-56: a PTT refused at the bound with RF held past it (not built yet) | T-A3-56: a model extension (`sensor.set` while a PTT waits); T-A3-01 row 13: the emulator, if a fixture can cause it; else not shown |
+| 13 Radio only | T-A3-60: the fault entry counter over `RESTART` and a watchdog reset (P-SYS-9) | the radio check of P-SYS-9 (section 5) |
+| 14 The test's own scope (no gap) | T-A3-01 row 9 `SESSION_CHANGED` (judged by T-A1-30 and T-B3-25); T-A3-30 the deferred TX-side fields (ignored on the G7250) | nothing: not candidates for item 3 |
+
+Groups 8 (a second host) and 10 (DHCP) block no test of sections 3 to 6.
+
+**The Alex words.** Under spec ef61499 the Alex 0/1 words are ignored and are no RF-path
+change. tb's run leaves no part for them: T-A3-10, T-A3-49 and T-A3-55 judge "no effect" on the
+model. The Alex parts in section 3 (T-A3-10, -49, -55; ddd6bcc) are no longer candidates for
+item 3.
+
+**To confirm with tb** (section 3 from ddd6bcc, tb's list from 70476ff; statuses stay as in
+section 3 until tb's results say otherwise):
+- T-A3-53: its part is stale. Since tb 66a6bfb the model forms CWX elements inside a PTT
+  transmission with break-in clear (B10.5b), so the part can become a check.
+- T-A3-18 and T-A3-37 (the ATU relays not in rf.log) and T-A3-25 (the ATU's stored states,
+  skip) are part or skip in section 3 but in no group of tb's list. Either the model now shows
+  them, or the list misses them.
+- T-A3-13, T-A3-26, T-B11-06, T-B10-01, T-B10-16 and T-B10-18 had no body. tb's list names only
+  parts and skips, not whether these have a body now.
+
+**Outside sections 3 to 6** (for an M4 evidence file): T-B10-06, -13, -21, -24, -30, -32, -34,
+-35 and -36, T-B11-04 and T-B5-23 also have parts in tb's list (groups 1, 4, 8, 9, 10, 12, 14).
