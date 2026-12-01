@@ -116,4 +116,5 @@
 | 0112 | 0112 — The bias in a measurement build | 3 | 0 |  | proposed, not applied |
 | 0113 | 0113 — The bench's I&Q feed while a test holds PTT on the radio | 2 | 0 |  | proposed, not applied |
 | 0114 | 0114 — Return to stock over the network in r1.0 | 2 | 0 |  | proposed, not applied |
+| 0115 | 0115 — Run-time TX calibration in r1.0 | 3 | 0 |  | proposed, not applied |
 
