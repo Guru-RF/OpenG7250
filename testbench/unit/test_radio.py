@@ -333,5 +333,30 @@ class DryRunCommand(unittest.TestCase):
         self.assertEqual(self.go("radio", "--allow-key")[0], 2)
 
 
+class ZeroIq(unittest.TestCase):
+    """The radio day's keyed stage only: zero I&Q while a test holds PTT itself (the coordinator, 1 Dec)."""
+
+    def test_only_with_keying_allowed(self):
+        self.assertFalse(radio.Policy(zero_iq=True).feeds_zero())
+        self.assertFalse(radio.Policy(zero_iq=True, allow_key=True).feeds_zero())
+        self.assertFalse(radio.Policy(allow_key=True, dummy_load=True).feeds_zero())
+        self.assertTrue(radio.Policy(zero_iq=True, allow_key=True, dummy_load=True).feeds_zero())
+
+    def test_install_sets_and_restores_the_feed(self):
+        from testbench import p2
+        before = (p2.Host.feed_iq, p2.Host.zero_iq)
+        ep = {"kind": "radio", "radio": {"ip": "192.0.2.1"}}
+        with radio.Guard(ep, radio.Policy()):
+            self.assertEqual((p2.Host.feed_iq, p2.Host.zero_iq), (False, False))
+        with radio.Guard(ep, radio.Policy(zero_iq=True, allow_key=True, dummy_load=True)):
+            self.assertEqual((p2.Host.feed_iq, p2.Host.zero_iq), (True, True))
+        self.assertEqual((p2.Host.feed_iq, p2.Host.zero_iq), before)
+
+    def test_every_sample_exactly_zero(self):
+        from testbench import p2
+        self.assertEqual(len(p2.ZERO_IQ), len(p2.QUIET_IQ))
+        self.assertEqual(set(p2.ZERO_IQ), {0})
+
+
 if __name__ == "__main__":
     unittest.main()

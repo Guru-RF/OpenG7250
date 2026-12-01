@@ -81,5 +81,21 @@ class T(unittest.TestCase):
         self.assertEqual(r["readings"][0]["value"], 3.0)
 
 
+    def test_power_test_all_parts_on_the_radio_is_a_skip(self):
+        from testbench import t_m3_power
+        readings.SOURCES = readings.Sources(file={})  # the radio target, nothing confirmed
+
+        @core.test("T-P")
+        @t_m3_power.radio_cases
+        def body(ctx):
+            ctx.part("a case not confirmed")
+        try:
+            r = core.run_one("T-P", Ctx({"radio": {"ip": "192.0.2.1"}}))
+        finally:
+            core.REGISTRY.pop("T-P", None)
+        self.assertEqual(r["status"], "skip")
+        self.assertIn("every case of this test is a part", r["reason"])
+
+
 if __name__ == "__main__":
     unittest.main()

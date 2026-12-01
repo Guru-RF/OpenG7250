@@ -141,7 +141,8 @@ def pending_of(tid: str) -> list:
 def cmd_radio(a) -> int:
     from . import radio
     endpoint = json.loads(Path(a.endpoint).read_text(encoding="utf-8"))
-    policy = radio.Policy(allow_key=a.allow_key, allow_arm=not a.no_arm, dummy_load=a.dummy_load)
+    policy = radio.Policy(allow_key=a.allow_key, allow_arm=not a.no_arm, dummy_load=a.dummy_load,
+                          zero_iq=getattr(a, "zero_iq", False))  # zero_iq: set only by the radio day's stage 3
     ids = list(a.test)
     if a.tests:
         ids += [t["id"] for t in json.loads(Path(a.tests).read_text(encoding="utf-8"))["tests"]]

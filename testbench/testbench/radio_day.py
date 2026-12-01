@@ -15,7 +15,10 @@ Stages (each runs only after the one before it ended without a failure):
    use and one on the other port, no antenna; an external wattmeter in line; the operator at the bench; the supply
    within 13.8 V +-15 % by the DMM (11.73 to 15.87 V), never above; the PA temperature read before the stage and
    after it; each keyed step at most 30 s of continuous TX (the bench's keyed tests stay far below it). A test the
-   TX guard stopped in stage 1 or 2 runs again here for its keyed half.
+   TX guard stopped in stage 1 or 2 runs again here for its keyed half. In this stage alone, while keying is
+   allowed, a test that holds PTT itself gets zero DUC I&Q (every sample exactly 0) so that the TX IQ underrun of
+   B10.5 does not unkey it; each such result says "zero I&Q feed while PTT held" (the coordinator, 1 Dec, pending
+   ON8ST).
 
 Stop rules: a set-up step not confirmed, a reading missing or outside its range, a drill stop, or a test with
 status fail or error ends the day at that stage; nothing after it runs. The confirmations and readings come from
@@ -98,7 +101,7 @@ def run_tests(a, ids: list[str], key: bool, out: Path) -> list[dict]:
     from .__main__ import cmd_radio
     ns = argparse.Namespace(endpoint=a.endpoint, test=ids, tests=None, json=False, param=list(a.param), o=str(out),
                             plan=False, dry_run=a.dry_run, allow_key=key and a.allow_key, dummy_load=a.dummy_load,
-                            no_arm=not key, readings=a.readings, operator=a.operator)
+                            no_arm=not key, readings=a.readings, operator=a.operator, zero_iq=key)
     cmd_radio(ns)
     return json.loads(out.read_text(encoding="utf-8"))["results"] if out.exists() else []
 

@@ -135,6 +135,20 @@ def at_most(ctx, name: str, got: float | None, bound: float) -> bool:
                      if got is not None else "no value")
 
 
+def radio_cases(fn):
+    """On the radio target a test whose every case became a part (the detector kind not confirmed, no wattmeter
+    reading) is a skip with that reason, not "no checks recorded"."""
+    import functools
+
+    @functools.wraps(fn)
+    def run(ctx):
+        fn(ctx)
+        if ctx.operator and not ctx.checks:
+            from .core import Skip
+            raise Skip("on the radio every case of this test is a part: " + "; ".join(ctx.parts[:3]))
+    return run
+
+
 def need(ctx):
     """The model's PA fixtures; on the radio target (Ctx.operator) the wattmeter instead (measure)."""
     if ctx.operator:  # the detector kind is confirmed per case (measure)
@@ -144,6 +158,7 @@ def need(ctx):
 
 
 @test("T-A3-32")
+@radio_cases
 def t_a3_32(ctx: Ctx):
     """Class AM at full drive (PEP detector with envelope samples): 100 % sine modulation and an unmodulated carrier
     each give a carrier estimate of at most 25 W (+ margin) and a PEP of at most 100 W; the modulated carrier is not
@@ -160,6 +175,7 @@ def t_a3_32(ctx: Ctx):
 
 
 @test("T-A3-33")
+@radio_cases
 def t_a3_33(ctx: Ctx):
     """Without envelope samples AM is held to a mean of 25 W; without PEP, SSB with a 6 dB crest factor to a mean of
     P_ssb_mean, CW and FM with a constant envelope to a mean of 100 W."""
@@ -174,6 +190,7 @@ def t_a3_33(ctx: Ctx):
 
 
 @test("T-A3-36", whole=True)  # the C-3 and TCI cases are parts: no pass without them
+@radio_cases
 def t_a3_36(ctx: Ctx):
     """Mean only, LIMIT_FWD_POWER = 10 000 mW: SSB 6 dB to a mean of 2.5 W (PEP 10 W), CW to 10 W, AM to 2.5 W."""
     need(ctx)
@@ -188,6 +205,7 @@ def t_a3_36(ctx: Ctx):
 
 
 @test("T-A3-39")
+@radio_cases
 def t_a3_39(ctx: Ctx):
     """Mean only, L = 100 W, class SSB: voice with a 12 dB crest factor at full drive is held to a PEP estimate of at
     most 100 W (mean about 6.3 W), not to the class bound of 25 W mean."""
@@ -198,6 +216,7 @@ def t_a3_39(ctx: Ctx):
 
 
 @test("T-A3-40")
+@radio_cases
 def t_a3_40(ctx: Ctx):
     """Mean only, class CW declared, SSB I&Q with a 6 dB crest factor at full drive: held to a PEP estimate of at
     most L (mean about L / 4), not to the CW bound of mean <= L."""
@@ -208,6 +227,7 @@ def t_a3_40(ctx: Ctx):
 
 
 @test("T-A3-41")
+@radio_cases
 def t_a3_41(ctx: Ctx):
     """Mean only, class AM: a carrier modulated to 150 % is held to a PEP estimate of at most L and a mean of at most
     25 W; at 100 % sine modulation the bounds of Table A3-3 give the same."""

@@ -130,6 +130,8 @@ def parse_regs(data: bytes) -> list[tuple[int, int]]:
 QUIET_IQ_LSB = 64
 QUIET_IQ = QUIET_IQ_LSB.to_bytes(3, "big") + b"\x00\x00\x00"
 QUIET_IQ *= 240
+# The radio target's feed (radio_day stage 3 only; the coordinator, 1 Dec): every sample exactly 0.
+ZERO_IQ = bytes(len(QUIET_IQ))
 IQ_PERIOD_S = 0.00125  # 240 samples at 192 ksps
 
 
@@ -145,6 +147,8 @@ class Host:
 
     feed_iq = True
     ask_iq = False
+    zero_iq = False  # class-wide: the feed sends ZERO_IQ (the radio target's keyed stage), not QUIET_IQ
+    feed_starts = 0  # class-wide count of feeds started (radio.run_one notes the zero feed per test)
     # radio_clock: a factory of a radio-time clock (seconds), set by core.run_one for each test (core.RadioClock:
     # hw.observe on an emulator, the wall clock on the model). The feed is paced on it, a packet every 1.25 ms of
     # radio time, so what reaches the radio per radio second does not follow the host's load. None: host time
@@ -196,6 +200,8 @@ class Host:
     def _start_feed(self):
         if self._feeder is not None:
             return
+        Host.feed_starts += 1
+        payload = ZERO_IQ if Host.zero_iq else QUIET_IQ
         import threading
         stop = threading.Event()
         dest = self.net.dest(PORT_DUCIQ, "unicast")
@@ -221,7 +227,7 @@ class Host:
                     n = due - 1
                 if n < due:
                     try:
-                        self.s.sendto(struct.pack(">I", n + 1) + QUIET_IQ, dest)
+                        self.s.sendto(struct.pack(">I", n + 1) + payload, dest)
                     except OSError:
                         return
                     n += 1

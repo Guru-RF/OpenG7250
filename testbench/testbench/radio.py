@@ -71,10 +71,17 @@ class Policy:
     allow_key: bool = False  # --allow-key: TX requests may leave the host (with dummy_load and the pending set)
     allow_arm: bool = True  # an arm alone gives no RF (B10.1: no request keys without it); --no-arm refuses it
     dummy_load: bool = False  # --dummy-load: the operator confirms the dummy load on both ports (HIS 90)
+    zero_iq: bool = False  # radio_day stage 3 only: zero I&Q while a test holds PTT itself (the coordinator, 1 Dec)
 
     def describe(self) -> dict:
         return {"key": "allowed" if self.allow_key and self.dummy_load else "refused",
-                "arm": "allowed" if self.allow_arm else "refused", "dummy_load": self.dummy_load}
+                "arm": "allowed" if self.allow_arm else "refused", "dummy_load": self.dummy_load,
+                "zero_iq": self.feeds_zero()}
+
+    def feeds_zero(self) -> bool:
+        """The zero I&Q feed only where keying is allowed (--allow-key with --dummy-load) and the keyed stage of the
+        radio day asked for it (its set-up confirmed: the measurement build at 5 W, the loads, the wattmeter)."""
+        return self.zero_iq and self.allow_key and self.dummy_load
 
 
 @dataclass
@@ -89,6 +96,7 @@ class Guard:
     sent_keys: list = field(default_factory=list)  # (test id, what) let through under --allow-key
     _orig = None  # {method: the original} while installed
     _feed_iq = None  # p2.Host.feed_iq before install
+    _zero_iq = False  # p2.Host.zero_iq before install
     _own = None
 
     def begin(self, tid: str, params: dict, pending: list):
@@ -137,9 +145,11 @@ class Guard:
         descriptor; unit/test_radio.py checks the sources)."""
         if Guard._orig is not None:
             raise RuntimeError("a TX guard is already installed")
-        # no automatic quiet DUC I&Q on the radio target (p2.Host.feed_iq): only what a test asks for (ask_iq)
+        # no automatic quiet DUC I&Q on the radio target (p2.Host.feed_iq): only what a test asks for (ask_iq); in the
+        # radio day's keyed stage alone (Policy.feeds_zero), zero I&Q while a test holds PTT itself
         from . import p2
-        Guard._feed_iq, p2.Host.feed_iq = p2.Host.feed_iq, False
+        Guard._feed_iq, p2.Host.feed_iq = p2.Host.feed_iq, self.policy.feeds_zero()
+        Guard._zero_iq, p2.Host.zero_iq = p2.Host.zero_iq, self.policy.feeds_zero()
         guard = self
         orig = {m: getattr(socket.socket, m) for m in self.SEND_METHODS}
         own = {m: m in vars(socket.socket) for m in self.SEND_METHODS}  # else inherited from _socket.socket
@@ -180,6 +190,7 @@ class Guard:
         if Guard._feed_iq is not None:
             from . import p2
             p2.Host.feed_iq, Guard._feed_iq = Guard._feed_iq, None
+            p2.Host.zero_iq, Guard._zero_iq = Guard._zero_iq, False
         if Guard._orig is not None:
             for m, f in Guard._orig.items():
                 if Guard._own[m]:
@@ -216,9 +227,13 @@ def preflight(ep: dict, policy: Policy, dry_run: bool) -> list[str]:
 
 def run_one(guard: Guard, tid: str, ctx: core.Ctx, pending: list) -> dict:
     """core.run_one under the guard: a test with a refusal never passes, and its result names each refusal."""
+    from . import p2
     guard.begin(tid, ctx.params, pending)
-    n0 = len(guard.refused)
+    n0, f0 = len(guard.refused), p2.Host.feed_starts
     r = core.run_one(tid, ctx)
+    if guard.policy.feeds_zero() and p2.Host.feed_starts > f0:  # logged, as the coordinator asked (1 Dec)
+        r["reason"] = "; ".join(filter(None, [r.get("reason", ""), "zero I&Q feed while PTT held"]))
+        r["zero_iq_feed"] = p2.Host.feed_starts - f0
     mine = [w for t, w in guard.refused[n0:]]
     if mine:
         seen = sorted(set(mine), key=mine.index)
