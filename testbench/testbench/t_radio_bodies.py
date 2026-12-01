@@ -1009,8 +1009,9 @@ def t_b6_17(ctx: Ctx):
 
 @test("T-B6-28", whole=True)
 def t_b6_28(ctx: Ctx):
-    """On the radio, before P-RX-2 counts as set, with a test build, the RF section in the A3.6 safe state, a dummy load
-    on both antenna ports and the generator under the signal-generator rule ([HIS] HIS 90): the P-RX-2 route of Annex P
+    """On the radio, before P-RX-2 counts as set, with a test build, the RF section in the A3.6 safe state, the
+    generator on one antenna port and a dummy load on the other, under the signal-generator rule ([HIS] HIS 90; spec
+    14b8c65): the P-RX-2 route of Annex P
     (0060). The body judges what a tone gives where the samples carry one (+delta within 10 Hz + 1 ppm, images 30 dB
     down, the same level within 1 dB at every rate); the frame write, the test build, the generator and the power
     cycle are the drill's (Annex P "P-RX-2 route"), parts here."""
@@ -1035,7 +1036,8 @@ def t_b6_28(ctx: Ctx):
         ctx.check("the same level within 1 dB at every rate", max(levels.values()) - min(levels.values()) <= 1,
                   f"{levels}")
     ctx.part("the frame write keying nothing, the 10 Hz + 1 ppm frequency check, f0 - delta, and the repeat after a "
-             "power cycle: the drill of Annex P's P-RX-2 route on the radio (test build, generator, dummy loads)")
+             "power cycle: the drill of Annex P's P-RX-2 route on the radio (test build, the generator on one antenna "
+             "port, a dummy load on the other)")
 
 
 @test("T-B9-03", whole=True)
