@@ -655,6 +655,31 @@ fn a_table_p4_value_that_does_not_decode_gets_48_and_a_good_one_is_stored_0106()
 }
 
 #[test]
+fn a_set_holding_only_p_pwr_5_is_stored_and_a_bad_length_gets_48_0112() {
+    // 0112 point 3: the operator sets the bias step by step with a set holding P-PWR-5 (an
+    // incomplete set, A1.12); its value per Table P-4 (proposed 0106), any other length 48.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let entry = |v: &[u8]| {
+        let mut e = vec![0, 0, 0, 1, 0, 7];
+        e.extend_from_slice(b"P-PWR-5");
+        e.extend_from_slice(&(v.len() as u16).to_be_bytes());
+        e.extend_from_slice(v);
+        e
+    };
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetCalibration, &entry(&[0, 1, 0, 2, 0]), 0).0, Status::InvalidConfig);
+    assert!(s.take_effects().is_empty(), "nothing stored");
+    let good = entry(&[0, 100, 0, 200, 1, 44]);
+    let (st, _) = authed(&mut w, &mut s, HOST, 20, Command::SetCalibration, &good, 10);
+    assert_eq!(st, Status::Ok);
+    match &s.take_effects()[0] {
+        Effect::SetCalibration(v) => assert_eq!(g7250_radio::calset::p_pwr_5_of_set(v), Some([100, 200, 300])),
+        e => panic!("{e:?}"),
+    }
+}
+
+#[test]
 fn p_rx_2_candidate_only_in_a_test_build() {
     // The T-B6-28 route (Annex P; 0060): a set with source "p-rx-2-candidate" holding P-RX-2
     // alone. A product build refuses it with 48; a test build takes it (the board keeps it in RAM).

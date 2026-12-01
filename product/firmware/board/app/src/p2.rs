@@ -358,6 +358,9 @@ impl P2 {
             pa_enabled: self.session.general.is_some_and(|g| g.pa_enable),
             mode_class_declared: self.regs.tx_mode_class != 0,
             keyed_by_other: false,
+            // Proposed 0112: P-PWR-5 of the stored set for a measurement build's key under the
+            // flag. Not wired (0105's board wiring waits on ON8ST; no key is made in this build).
+            set_bias: None,
         }
     }
 
