@@ -160,15 +160,19 @@ fn the_power_sweep_dry_run_keys_nothing() {
     let mut s = Session::new(sock(&l), l.radio);
     s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
     let steps = [Step { duc_hz: 7_100_000, drive: 0 }, Step { duc_hz: 7_100_000, drive: 64 }];
-    let plan = Plan { steps: &steps, key_for: Duration::from_millis(100), amplitude: 0.1, window: Duration::from_millis(500), rest: Duration::ZERO };
+    let bands = [pwr::Band { start_hz: 7_000_000, stop_hz: 7_300_000, max_mw: 100_000 }];
+    let plan = Plan { steps: &steps, key_for: Duration::from_millis(100), amplitude: 0.1, window: Duration::from_millis(500), rest: Duration::ZERO, section: "dry", load_ohm: 50, bands: &bands, power_limit_mw: None };
     let mut out = Vec::new();
-    assert_eq!(pwr::run(&mut s, &plan, None, &mut out, &mut |_| {}).unwrap(), 2);
+    let sum = pwr::run(&mut s, &plan, None, None, &mut out, &mut |_| {}).unwrap();
+    assert_eq!((sum.rows, sum.keyed_steps), (2, 0), "{sum:?}");
     s.stop().unwrap();
     let text = String::from_utf8(out).unwrap();
+    let header = pwr::csv_header();
+    let col = |name: &str| header.split(',').position(|h| h == name).unwrap();
     for row in text.lines() {
         let f: Vec<&str> = row.split(',').collect();
-        assert_eq!(f[3], "0", "keyed_ms: {row}");
-        let tx_state = u32::from_str_radix(f[f.len() - 3].trim_start_matches("0x"), 16).unwrap();
+        assert_eq!(f[col("keyed_ms")], "0", "keyed_ms: {row}");
+        let tx_state = u32::from_str_radix(f[col("tx_state")].trim_start_matches("0x"), 16).unwrap();
         assert_eq!(tx_state & 1, 0, "TX_STATE not keyed: {row}");
     }
 }

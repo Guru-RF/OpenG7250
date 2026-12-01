@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 ON8ST
+//! `measure pwr` refuses a keyed sweep that breaks the item 3 rules before it contacts a radio.
+
+fn pwr(extra: &[&str]) -> (Option<i32>, String) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl"))
+        .args(["measure", "pwr", "127.0.0.1", "--port-offset", "9", "--out", "never-written.csv", "--freq", "7100000", "--drive", "10"])
+        .args(extra)
+        .output()
+        .unwrap();
+    (out.status.code(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+}
+
+#[test]
+fn a_keyed_sweep_needs_the_meter_and_a_section() {
+    for (extra, why) in [
+        (&["--key", "--power-limit-mw", "5000", "--section", "2.3"][..], "--key needs --meter or --readings"),
+        (&["--key", "--power-limit-mw", "5000", "--meter"][..], "--key needs --section"),
+        (&["--key", "--power-limit-mw", "5000", "--meter", "--section", "2.4-two_tone"][..], "two-tone signal"),
+        (&["--section", "7.1"][..], "--section 7.1: one of 2.3, 2.4-cw, 2.5, 6.2"),
+        (&["--key", "--meter", "--section", "2.3"][..], "--key needs --power-limit-mw"),
+    ] {
+        let (code, text) = pwr(extra);
+        assert_eq!(code, Some(2), "{extra:?}: {text}");
+        assert!(text.contains(why), "{extra:?}: {text}");
+    }
+    assert!(!std::path::Path::new("never-written.csv").exists());
+}

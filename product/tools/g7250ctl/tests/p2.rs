@@ -32,6 +32,8 @@ struct Fake {
     radio: Radio,
     /// (radio port, datagram, time) of everything received.
     seen: Seen,
+    /// What SAFETY_STATE reads (0 normal, 1 fault); a test may set it.
+    safety: Arc<AtomicU32>,
 }
 
 fn bind_all() -> (u16, Vec<UdpSocket>) {
@@ -67,8 +69,10 @@ fn fake_with(arm: ArmAnswer, fill: u32) -> Fake {
     // One TX_ARM_STATE for the whole fake, as one radio has: every port's thread pushes the
     // same TX_ARM_STATE.
     let arm_state = Arc::new(AtomicU32::new(0));
+    let safety = Arc::new(AtomicU32::new(0));
     for (p, s) in by_port {
         let arm_state = arm_state.clone();
+        let safety = safety.clone();
         let seen = seen.clone();
         let (hp_status, regs_out, ddc_out) = (hp_status.try_clone().unwrap(), regs_out.try_clone().unwrap(), ddc_out.try_clone().unwrap());
         thread::spawn(move || {
@@ -111,6 +115,18 @@ fn fake_with(arm: ArmAnswer, fill: u32) -> Fake {
                                     }
                                 },
                                 regs::TX_MODE_CLASS => out.push((a, v)),
+                                // The state the power sweep's stop rules read: no fault, no limit,
+                                // not keyed with last unkey reason 1 (released), the arm as it is.
+                                regs::SAFETY_STATE | regs::FAULT_CODE | regs::LIMIT_STATUS | regs::TX_STATE | regs::TX_ARM_STATE => {
+                                    let v = match a {
+                                        regs::SAFETY_STATE => safety.load(Ordering::SeqCst),
+                                        regs::TX_STATE => 1 << 16,
+                                        regs::TX_ARM_STATE => arm_state.load(Ordering::SeqCst),
+                                        _ => 0,
+                                    };
+                                    out.push((a, v));
+                                    out.push((regs::WRITE_STATUS, (a as u32) << 16 | 2));
+                                }
                                 // Read-only: the value in force and READ_ONLY (B8.4).
                                 _ => {
                                     out.push((a, if a == 0x00B9 { fill } else { 0x100 + a as u32 }));
@@ -125,7 +141,7 @@ fn fake_with(arm: ArmAnswer, fill: u32) -> Fake {
             }
         });
     }
-    Fake { radio: Radio { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), offset }, seen }
+    Fake { radio: Radio { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), offset }, seen, safety }
 }
 
 fn client() -> UdpSocket {
@@ -373,29 +389,123 @@ fn a_key_is_capped() {
     assert!(keyed < session::MAX_KEY + Duration::from_millis(100), "{keyed:?}");
 }
 
+fn sweep_plan<'a>(steps: &'a [g7250ctl::measure::pwr::Step], bands: &'a [g7250ctl::measure::pwr::Band], section: &'a str) -> g7250ctl::measure::pwr::Plan<'a> {
+    g7250ctl::measure::pwr::Plan { steps, key_for: Duration::from_millis(150), amplitude: 0.5, window: Duration::from_millis(150), rest: Duration::from_millis(50), section, load_ohm: 50, bands, power_limit_mw: Some(50_000) }
+}
+
+/// The runs of High Priority packets with PTT set: (first, last) time of each.
+fn ptt_runs(f: &Fake) -> Vec<(Instant, Instant)> {
+    let mut runs: Vec<(Instant, Instant)> = Vec::new();
+    let mut on = false;
+    for (p, t) in by_port(f, port::HIGH_PRIORITY) {
+        match (p[4] & 2 != 0, on) {
+            (true, false) => runs.push((t, t)),
+            (true, true) => runs.last_mut().unwrap().1 = t,
+            _ => {}
+        }
+        on = p[4] & 2 != 0;
+    }
+    runs
+}
+
+/// The readings, typed 200 ms apart after each step's key, from another thread.
+fn typed(lines: &[&'static str]) -> std::sync::mpsc::Receiver<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let lines = lines.to_vec();
+    thread::spawn(move || {
+        for l in lines {
+            thread::sleep(Duration::from_millis(200));
+            if tx.send(l.to_string()).is_err() {
+                break;
+            }
+        }
+    });
+    rx
+}
+
 #[test]
 fn the_power_sweep_dry_run_never_keys_and_the_keyed_one_does() {
-    use g7250ctl::measure::pwr::{self, Plan, Step};
+    use g7250ctl::measure::pwr::{self, Band, Step};
     let f = fake(ArmAnswer::Accept);
     let mut s = Session::new(client(), f.radio);
     s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    let bands = [Band { start_hz: 7_000_000, stop_hz: 7_200_000, max_mw: 100_000 }];
     let steps = [Step { duc_hz: 7_100_000, drive: 10 }, Step { duc_hz: 7_100_000, drive: 20 }];
-    let plan = Plan { steps: &steps, key_for: Duration::from_millis(150), amplitude: 0.5, window: Duration::from_millis(150), rest: Duration::from_millis(50) };
     let mut out = Vec::new();
-    assert_eq!(pwr::run(&mut s, &plan, None, &mut out, &mut |_| {}).unwrap(), 2);
+    let dry = pwr::run(&mut s, &sweep_plan(&steps, &bands, "dry"), None, None, &mut out, &mut |_| {}).unwrap();
+    assert_eq!((dry.rows, dry.keyed_steps, dry.stopped), (2, 0, None));
     thread::sleep(Duration::from_millis(50));
-    assert!(by_port(&f, port::HIGH_PRIORITY).iter().all(|p| p.0[4] & 2 == 0), "dry run: no PTT");
+    assert!(ptt_runs(&f).is_empty(), "dry run: no PTT");
     assert!(by_port(&f, port::DUC_IQ).is_empty(), "dry run: no I&Q");
-    let dry = String::from_utf8(out).unwrap();
-    assert!(dry.lines().all(|l| l.split(',').nth(3) == Some("0")), "{dry}");
+    let col = |name: &str| pwr::csv_header().split(',').position(|h| h == name).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.lines().all(|l| l.split(',').nth(col("keyed_ms")) == Some("0") && l.split(',').nth(1) == Some("dry")), "{text}");
+
+    // Keyed: three drives on 7.1 MHz and one on 7.15 MHz. The second reading (60 W) is above the
+    // session limit of 50 W, so drive 30 on 7.1 MHz is skipped; 7.15 MHz still runs.
     let arm = s.arm(4, Duration::from_millis(500)).unwrap();
     let permit = KeyPermit::grant(true, true, &arm).unwrap();
-    let mut out = Vec::new();
-    assert_eq!(pwr::run(&mut s, &plan, Some(&permit), &mut out, &mut |_| {}).unwrap(), 2);
+    let steps = [Step { duc_hz: 7_100_000, drive: 10 }, Step { duc_hz: 7_100_000, drive: 20 }, Step { duc_hz: 7_100_000, drive: 30 }, Step { duc_hz: 7_150_000, drive: 10 }];
+    let lines = typed(&["fwd_mW=5000 rev_mW=20", "nonsense", "fwd_mW=60000", "fwd_mW=5000"]);
+    let (mut out, mut said) = (Vec::new(), String::new());
+    let sum = pwr::run(&mut s, &sweep_plan(&steps, &bands, "2.3"), Some(&permit), Some(&lines), &mut out, &mut |m| said.push_str(m)).unwrap();
+    assert_eq!((sum.rows, sum.keyed_steps, sum.skipped, sum.stopped.clone()), (3, 3, 1, None), "{said}");
+    assert!(said.contains("expected fwd_mW=VALUE") && said.contains("drive 30: skipped, the band limit"), "{said}");
     let keyed = String::from_utf8(out).unwrap();
-    assert!(keyed.lines().all(|l| l.split(',').nth(3).and_then(|v| v.parse::<u64>().ok()).is_some_and(|ms| ms >= 150)), "{keyed}");
+    let rows: Vec<Vec<&str>> = keyed.lines().map(|l| l.split(',').collect()).collect();
+    assert!(rows.iter().all(|r| r[col("keyed_ms")].parse::<u64>().is_ok_and(|ms| ms >= 150)), "{keyed}");
+    assert_eq!(rows.iter().map(|r| r[col("meter_fwd_mW")]).collect::<Vec<_>>(), ["5000", "60000", "5000"]);
+    assert_eq!((rows[0][col("meter_rev_mW")], rows[0][col("band_index")], rows[0][col("section")], rows[0][col("band_limit_mW")]), ("20", "0", "2.3", "50000"));
     // The keyed rows carry the status words seen while keyed (the fake sends 777 forward).
-    assert!(keyed.lines().all(|l| l.contains(",777.00,777,777,")), "{keyed}");
+    assert!(rows.iter().all(|r| r[col("raw_fwd_mean")] == "777.00"), "{keyed}");
+    assert!(rows[1][col("note")].starts_with("band limit reached"), "{keyed}");
+    // PTT only while a step lasts: one run per keyed step, none longer than the key, and PTT
+    // clear while the operator typed (200 ms after each step).
+    let runs = ptt_runs(&f);
+    assert_eq!(runs.len(), 3, "{runs:?}");
+    assert!(runs.iter().all(|(a, b)| *b - *a <= Duration::from_millis(250)), "{runs:?}");
+    assert!(runs.windows(2).all(|w| w[1].0 - w[0].1 >= Duration::from_millis(150)), "{runs:?}");
+    s.disarm().unwrap();
+    s.stop().unwrap();
+}
+
+#[test]
+fn the_power_sweep_stops_on_a_fault_and_on_swr() {
+    use g7250ctl::measure::pwr::{self, Band, Step};
+    let f = fake(ArmAnswer::Accept);
+    let mut s = Session::new(client(), f.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    let bands = [Band { start_hz: 7_000_000, stop_hz: 7_200_000, max_mw: 100_000 }];
+    let arm = s.arm(4, Duration::from_millis(500)).unwrap();
+    let permit = KeyPermit::grant(true, true, &arm).unwrap();
+    let steps = [Step { duc_hz: 7_100_000, drive: 10 }, Step { duc_hz: 7_100_000, drive: 20 }, Step { duc_hz: 7_100_000, drive: 30 }];
+    // SAFETY_STATE goes to 1 while the operator reads the first step: the second step's state
+    // shows it, and the sweep stops there; the third step is never keyed.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let safety = f.safety.clone();
+    let mut prompted = false;
+    let mut at_prompt = |m: &str| {
+        if m.starts_with("wattmeter:") && !prompted {
+            prompted = true;
+            safety.store(1, Ordering::SeqCst);
+            let _ = tx.send("fwd_mW=5000".to_string());
+        }
+    };
+    let mut out = Vec::new();
+    let sum = pwr::run(&mut s, &sweep_plan(&steps, &bands, "2.3"), Some(&permit), Some(&rx), &mut out, &mut at_prompt).unwrap();
+    assert_eq!((sum.rows, sum.keyed_steps), (2, 2));
+    assert!(sum.stopped.as_deref().is_some_and(|w| w.contains("SAFETY_STATE 1")), "{sum:?}");
+    assert!(String::from_utf8(out).unwrap().lines().nth(1).unwrap().contains("STOP: SAFETY_STATE 1"));
+    assert_eq!(ptt_runs(&f).len(), 2);
+    // SWR above 2 into 50 ohm on the wattmeter (reflected above a ninth of forward): stop.
+    f.safety.store(0, Ordering::SeqCst);
+    let lines = typed(&["fwd_mW=9000 rev_mW=1100"]);
+    let sum = pwr::run(&mut s, &sweep_plan(&steps, &bands, "2.3"), Some(&permit), Some(&lines), &mut Vec::new(), &mut |_| {}).unwrap();
+    assert_eq!((sum.rows, sum.stopped.as_deref()), (1, Some("SWR above 2 into 50 ohm on the wattmeter")));
+    // q at the meter prompt stops too.
+    let lines = typed(&["q"]);
+    let sum = pwr::run(&mut s, &sweep_plan(&steps, &bands, "2.3"), Some(&permit), Some(&lines), &mut Vec::new(), &mut |_| {}).unwrap();
+    assert_eq!((sum.rows, sum.stopped.as_deref()), (1, Some("the operator stopped the sweep")));
     s.disarm().unwrap();
     s.stop().unwrap();
 }

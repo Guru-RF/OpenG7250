@@ -159,8 +159,11 @@ pub enum MeasureCmd {
     /// and the sensors logged (one CSV row). Without --key this is the dry run: every step but
     /// the key (the session limits are written and the arm is tried and reported, nothing is
     /// keyed). --key keys a carrier for --key-ms per step, and is refused unless record tx
-    /// bit 4 is 1 and the arm is accepted. Keying only under the radio session rules (HIS 90),
-    /// into a dummy load, with ON8ST's go.
+    /// bit 4 is 1 and the arm is accepted. PTT is held only while a step lasts. With --meter the
+    /// wattmeter reading is asked after each step. The sweep stops on any fault, and on each
+    /// frequency at the band limit (the record's band maximum, or --power-limit-mw if lower).
+    /// A keyed sweep starts at drive 25 or below and rises on each frequency (0105 item 4).
+    /// Keying only under the radio session rules (HIS 90), into a dummy load, with ON8ST's go.
     Pwr {
         #[command(flatten)]
         target: Target,
@@ -194,15 +197,44 @@ pub enum MeasureCmd {
         /// Pause after each keyed step, in seconds (cooling).
         #[arg(long, default_value_t = 2.0, value_name = "S")]
         rest: f64,
+        /// Ask the wattmeter reading after each step (`fwd_mW=V [rev_mW=V]`, `q` stops). Needed
+        /// with --key: the drive rises only after the wattmeter has been read.
+        #[arg(long)]
+        meter: bool,
+        /// Read the wattmeter lines from this file instead of the keyboard (implies --meter).
+        #[arg(long, value_name = "FILE")]
+        readings: Option<PathBuf>,
+        /// The protocols file section the rows belong to: 2.3, 2.4-cw, 2.5 or 6.2. Needed with
+        /// --key; a dry run is "dry".
+        #[arg(long, value_name = "S")]
+        section: Option<String>,
+        /// The load on the antenna port in ohm (50; 25 or 100 for 2.5).
+        #[arg(long, default_value_t = 50, value_name = "OHM", value_parser = clap::value_parser!(u32).range(1..=1000))]
+        load_ohm: u32,
     },
 }
 
 pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
     match cmd {
-        MeasureCmd::Pwr { target, out, freqs, drives, key, key_ms, power_limit_mw, amplitude, mode_class, window, rest } => pwr_cmd(
+        MeasureCmd::Pwr { target, out, freqs, drives, key, key_ms, power_limit_mw, amplitude, mode_class, window, rest, meter, readings, section, load_ohm } => pwr_cmd(
             policy,
             target,
-            &PwrArgs { out, freqs, drives, key: *key, key_ms: *key_ms, power_limit_mw: *power_limit_mw, amplitude: *amplitude, mode_class: *mode_class, window: *window, rest: *rest },
+            &PwrArgs {
+                out,
+                freqs,
+                drives,
+                key: *key,
+                key_ms: *key_ms,
+                power_limit_mw: *power_limit_mw,
+                amplitude: *amplitude,
+                mode_class: *mode_class,
+                window: *window,
+                rest: *rest,
+                meter: *meter || readings.is_some(),
+                readings: readings.as_deref(),
+                section: section.as_deref(),
+                load_ohm: *load_ohm,
+            },
         ),
         MeasureCmd::Rx { target, secret, params, f0, delta, samples, backup, result, compare, keep } => {
             rx_cmd(policy, target, secret, &RxArgs { params, f0: *f0, delta: *delta, samples: *samples, backup, result: result.as_deref(), compare: compare.as_deref(), keep: *keep })
@@ -389,12 +421,26 @@ struct PwrArgs<'a> {
     mode_class: u32,
     window: f64,
     rest: f64,
+    meter: bool,
+    readings: Option<&'a std::path::Path>,
+    section: Option<&'a str>,
+    load_ohm: u32,
 }
 
 fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
     if a.key && a.power_limit_mw.is_none() {
         return Err((exit::USAGE, "--key needs --power-limit-mw (the session limit on forward power)".into()));
     }
+    if a.key && !a.meter {
+        return Err((exit::USAGE, "--key needs --meter or --readings: the drive rises only after the wattmeter has been read (6.2)".into()));
+    }
+    let section = match (a.section, a.key) {
+        (Some("2.4-two_tone"), _) => return Err((exit::USAGE, "--section 2.4-two_tone needs a two-tone signal, which g7250ctl does not send yet".into())),
+        (Some(s), _) if !pwr::SECTIONS.contains(&s) => return Err((exit::USAGE, format!("--section {s}: one of {}", pwr::SECTIONS.join(", ")))),
+        (Some(s), _) => s,
+        (None, true) => return Err((exit::USAGE, format!("--key needs --section ({})", pwr::SECTIONS.join(", ")))),
+        (None, false) => "dry",
+    };
     if !(0.0..=1.0).contains(&a.amplitude) {
         return Err((exit::USAGE, "--amplitude is a fraction of full scale, 0 to 1".into()));
     }
@@ -407,18 +453,23 @@ fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
     };
     let regs_rec = record.registers().to_vec();
     let (implemented, calibrated) = pwr::tx_bits(&regs_rec);
-    let steps = pwr::grid(a.freqs, a.drives, &pwr::bands(&regs_rec)).map_err(|e| (exit::USAGE, e))?;
+    let bands = pwr::bands(&regs_rec);
+    let steps = pwr::grid(a.freqs, a.drives, &bands).map_err(|e| (exit::USAGE, e))?;
+    if a.key {
+        pwr::keyed_rules(&steps, &bands).map_err(|e| (exit::USAGE, e))?;
+    }
     eprintln!("record: TX implemented {implemented}, TX calibrated {calibrated}; {} steps", steps.len());
     if a.key && !calibrated {
         return Err((exit::STATUS, "--key refused: record tx bit 4 is 0 (TX not calibrated, A1.12); run without --key for the dry run".into()));
     }
+    let lines = if a.meter { Some(point_lines(a.readings)?) } else { None };
     let mut file = OpenOptions::new().write(true).create_new(true).open(a.out).map_err(|e| (exit::USAGE, format!("{}: {e}", a.out.display())))?;
     writeln!(file, "{}", pwr::csv_header()).map_err(|e| (exit::ERROR, e.to_string()))?;
 
     let io = |e: std::io::Error| (exit::ERROR, e.to_string());
     let sock = transport::bind(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
     let mut s = target.session(sock)?;
-    s.tx_ranges = pwr::bands(&regs_rec).iter().map(|b| (b.start_hz, b.stop_hz)).collect();
+    s.tx_ranges = bands.iter().map(|b| (b.start_hz, b.stop_hz)).collect();
     s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).map_err(io)?;
     // Session limits before the arm (B8, Table B8-2): TX time just above one key, and the power.
     let mut limits = vec![(regs::LIMIT_TX_TIME, a.key_ms as u32 + 500)];
@@ -449,16 +500,36 @@ fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
         amplitude: a.amplitude,
         window: Duration::from_secs_f64(a.window.max(0.05)),
         rest: Duration::from_secs_f64(a.rest.max(0.0)),
+        section,
+        load_ohm: a.load_ohm,
+        bands: &bands,
+        power_limit_mw: a.power_limit_mw,
     };
-    let mut say = |m: &str| eprint!("{m}");
-    let r = pwr::run(&mut s, &plan, permit.as_ref(), &mut file, &mut say);
+    let mut say = |m: &str| {
+        eprint!("{m}");
+        let _ = std::io::stderr().flush();
+    };
+    let r = pwr::run(&mut s, &plan, permit.as_ref(), lines.as_ref(), &mut file, &mut say);
     let disarm = if arm.armed { s.disarm() } else { Ok(()) };
     let stop = s.stop();
-    let n = r.map_err(io)?;
+    let sum = r.map_err(io)?;
     disarm.map_err(io)?;
     stop.map_err(io)?;
-    println!("{n} steps written to {} ({})", a.out.display(), if permit.is_some() { "keyed" } else { "dry run, nothing keyed" });
-    Ok(exit::OK)
+    println!(
+        "{} steps written to {} ({}; {} keyed, {} skipped at the band limit)",
+        sum.rows,
+        a.out.display(),
+        if permit.is_some() { "keyed" } else { "dry run, nothing keyed" },
+        sum.keyed_steps,
+        sum.skipped
+    );
+    match sum.stopped {
+        Some(why) => {
+            println!("STOP: {why}");
+            Err((exit::STATUS, format!("the sweep stopped: {why}")))
+        }
+        None => Ok(exit::OK),
+    }
 }
 
 /// The point lines, from a file or the keyboard; the keyboard is read on its own thread, so

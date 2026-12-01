@@ -423,7 +423,8 @@ its own confirmation.
     - 2.1-N: N given, from HIS-11; 2.1-coupler: 1 or 2, from HIS-08;
     - 2.2-a: each point within 1 % or 50 mV; 2.2-b: 20 words and a spread of at most 4 counts;
       2.2-c: seven points;
-    - 2.3-a: forward within 5 % of the wattmeter; 2.3-b: one set or one set per band; 2.3-c: the
+    - 2.3-a: forward within 5 % of the wattmeter, at every point from 10 % to 100 % of the cap
+      in force (the sweep's drives are chosen for that range); 2.3-b: one set or one set per band; 2.3-c: the
       formula fits; 2.3-d: every `tx_band` entry with five drive points;
     - 2.4-a: the detector kind from the two-tone / CW ratio;
     - 2.5-a: reflected within 10 %, both loads; 2.5-b: below 1 % into 50 ohm;
@@ -461,8 +462,10 @@ its own confirmation.
   - `--iq DIR` makes a new folder and keeps each capture there as `LABEL-KSPSk.txt`, one
     `I Q` line per sample in 24-bit counts.
 - `measure pwr <host> --out FILE.csv --freq HZ... --drive N... [--key --power-limit-mw MW]
-  [--key-ms MS] [--amplitude F] [--mode-class C] [--window S] [--rest S]` is the P-PWR-2
-  sweep: every frequency with every drive level, one CSV row per step.
+  [--key-ms MS] [--amplitude F] [--mode-class C] [--window S] [--rest S] [--meter | --readings
+  FILE] [--section S] [--load-ohm OHM]` is the drive sweep (P-PWR-2, and the keyed steps 2.3,
+  2.4-cw, 2.5 and 6.2 of measurement-protocols.md): every frequency with every drive level
+  into a dummy load, one CSV row per step.
   - Preflight: the capability record gives the TX ranges (a frequency outside them is
     refused) and `tx` bits 1 and 4.
   - In the session the tool writes the session limits first: `LIMIT_TX_TIME` just above one
@@ -477,6 +480,32 @@ its own confirmation.
   - Key only under the radio session rules ([HIS] HIS 90), into a dummy load, with ON8ST's go.
   - On emu's instance (`tx` bit 4 = 0) the dry run goes to the end, and `--key` is refused at
     the preflight.
+  - PTT is held only while a step lasts. It is clear while the operator reads the wattmeter
+    and types the reading, and `key_carrier` clears it on every path, an error included.
+  - `--meter` asks the wattmeter reading after each step: `fwd_mW=VALUE [rev_mW=VALUE]`, or
+    `q` to stop. `--readings FILE` reads the lines from a file. `--key` needs one of them: the
+    drive rises only after the wattmeter has been read (6.2).
+  - `--key` also needs `--section` (2.3, 2.4-cw, 2.5 or 6.2), and on each frequency the drives
+    must rise, starting at 25 or below (10 % of full scale, 0105 item 4). A frequency whose
+    band maximum is 0 W in the record (50 MHz until P-PWR-2) is not keyed. `2.4-two_tone` is
+    refused: g7250ctl does not send a two-tone signal yet. A dry run's section is `dry`.
+  - The stop rules, read after every step (`TX_STATE`, `LIMIT_STATUS`, `TX_ARM_STATE`,
+    `SAFETY_STATE`, `FAULT_CODE`):
+    - The sweep stops, with exit 1 and "STOP: ..." in the output and on the row, on:
+      - `SAFETY_STATE` not 0, or a `FAULT_CODE`;
+      - a limit tripped (`LIMIT_STATUS` bits 16 and up);
+      - after a key, an unkey reason other than 0 or 1 (the radio ended the key: timeout,
+        underrun, limit, arm dropped ...) or the arm lost;
+      - into 50 ohm, a reflected reading above a ninth of the forward reading (SWR above 2);
+      - `q` at the wattmeter prompt.
+    - On a frequency, the higher drives are skipped once the forward reading reaches the band
+      limit (the record's `tx_band` maximum, or `--power-limit-mw` if lower), or once the
+      radio limits (`REDUCE`, or a limit limiting). The next frequency still runs.
+  - The CSV starts with the power columns `measure sen1-file` takes (see there), so the
+    rows of a keyed sweep are its `--power` file. Then come the reverse and exciter
+    minimum and maximum, the supply mean, the status packet count, the overloads, the
+    telemetry and state registers, `band_limit_mW` and `note`. 6.2 rows are the P-PWR-1 data;
+    their data file is a later command.
 
 ## Watching another P2 host (interop)
 

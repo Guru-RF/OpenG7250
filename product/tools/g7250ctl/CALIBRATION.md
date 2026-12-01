@@ -40,7 +40,7 @@ Every keyed step needs ON8ST's go.
 |---|---|---|
 | P-SEN-1, P-SEN-2, P-SEN-5 | `measure sen` | raw words and registers against reference values, one CSV row per point; the fit is offline |
 | P-SEN-1 (protocol 2) | `measure supply`, then `measure sen1-file` | the supply step 2.2 now; the data file of measurement-protocols.md 0.5 with the fits, the checks and the Table P-2 bytes once the keyed steps 2.3 to 2.5 are logged |
-| P-PWR-2, P-PWR-1, P-PWR-3 | `measure pwr` | the dry run now; keyed steps need `tx` bit 4 = 1 (see Open) |
+| P-PWR-2, P-PWR-1, P-PWR-3 | `measure pwr` | the dry run now. The keyed sweep (protocols 2.3, 2.4-cw, 2.5 and 6.2: P-PWR-1 with drives 0, 16, ... 240, 255 per band) takes the wattmeter reading per step and stops at the band limit and on any fault; it needs `tx` bit 4 = 1 or the measurement build (see Open) |
 | P-RX-2 | `measure rx` | confirms a candidate from the logic capture (T-B6-28); the capture itself is not a g7250ctl step |
 | P-RX-2 level per rate, P-SEN-5 | `measure rxlevel` | DDC0 data at known generator levels, one CSV row per point and rate, with the level at ADC full scale; the fit is offline |
 | P-RF-1 to P-RF-5, P-ATU-1, P-ANT-1, P-TX-1, P-TIM-1, P-TIM-2, P-SEN-3, P-SEN-4, P-PWR-4, P-PWR-5, P-SYS-9 | none yet | from the HIS answers and their radio checks (Annex P), written with `calibration add` once Table P-1 gives the encoding |

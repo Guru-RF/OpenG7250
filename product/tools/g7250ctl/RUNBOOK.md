@@ -164,13 +164,15 @@ printed, and decide with ON8ST before going on.
 
 - **Set-up:** as phase 1. Nothing is keyed.
 - **Command:** `g7250ctl measure pwr HOST --out pwr-dry.csv --freq HZ --drive N`, one `--freq`
-  per band to cover and the drive levels of the later keyed steps.
+  per band to cover and the drive levels of the later keyed steps. Add `--meter` to practise
+  the wattmeter prompt: in a dry run the reading should be 0.
 - **Pass:** one row per step with keyed_ms 0, TX_STATE not keyed, and the arm refused with
   NOT_CALIBRATED (shown at the start).
 - **STOP:**
   - "outside every TX range";
   - an arm that is not refused;
-  - TX_STATE keyed in any row.
+  - TX_STATE keyed in any row;
+  - a "STOP:" line (a fault read after a step).
 - **Save:** pwr-dry.csv and the output.
 - **Way back:** the session limits return to the persistent values at the session end (the
   note under Table B8-2). Nothing else changes.
@@ -187,9 +189,35 @@ no phase 6: every keyed value of Annex P waits. If ON8ST accepts it, the phase n
     use and one on the other, an external wattmeter in line, the operator at the bench for every
     keyed step, no antenna connected;
   - the power cap of 0105 item 4: at most 5 W PEP at the first setting.
-- **g7250ctl:** not ready yet. `measure pwr --key` is refused while record tx bit 4 is 0, which
-  0105 keeps. The measurement flag (0105 item 3) is a command g7250ctl does not have. Both
-  follow 0105's acceptance, as a commit of their own.
+- **Order and rules:** spec analysis/measurement-protocols.md 0.1 (steps 4 to 10) and 0.2.
+  - The order of the keyed steps:
+    1. P-PWR-5 bias first, under 0112;
+    2. P-SEN-3 leakage;
+    3. P-PWR-1 and the P-SEN-1 power steps up to 5 W;
+    4. the detector kind (2.4) and reverse power (2.5);
+    5. the cap raised step by step;
+    6. P-SEN-2;
+    7. P-PWR-2.
+  - The rules of 0.2:
+    - at most 30 s keyed per step;
+    - the PA temperature read between steps;
+    - the supply never above 15.87 V. Only the protocol 5 under-voltage sweep goes below the
+      range.
+- **Command** (each keyed sweep, once its step is due):
+  `g7250ctl measure pwr HOST --out STEP.csv --key --power-limit-mw MW --meter --section S
+  --freq HZ --drive N... [--load-ohm 25|100]`.
+  - PTT is held only while a step lasts (`--key-ms`, at most 2 s). The drive starts at 25 or
+    below and rises only after the wattmeter has been read.
+  - The rows are the `--power` file of `measure sen1-file` (2.3 to 2.5) and the P-PWR-1 data
+    (6.2).
+- **DUC I&Q under PTT.** A newer reference model (tb/v1.1 8394acd and later), and the
+  firmware, end a key that gets no DUC I&Q (the B10.5 underrun). `measure pwr --key` feeds the
+  I&Q for the whole key. A key that ends early shows as unkey reason 3 and stops the sweep.
+- **STOP:** any "STOP:" line (a fault, a limit tripped, the radio ended the key, the arm lost,
+  SWR above 2 into 50 ohm). The band limit only skips the higher drives of that frequency.
+- **g7250ctl:** `measure pwr --key` is refused while record tx bit 4 is 0, which 0105 keeps.
+  The measurement flag (0105 item 3) is a command g7250ctl does not have yet (prep/0105, waiting
+  on ON8ST). Both follow 0105's acceptance.
 - **Way back** (0105 item 3): the measurement flag is cleared at every reset, session end and
   fault entry. Restore the calibration set with `g7250ctl calibration restore ADDR --secret-file
   F --from start-set.txt --backup FILE2`.
