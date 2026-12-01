@@ -183,9 +183,10 @@ pub enum Cause {
     StaleSecret,
     /// A factory reset, begun or finished (A1.6a).
     FactoryReset,
-    /// Not in 0104's list (reported to spec): `CLEAR_CALIBRATION`'s compaction (A1.12).
+    /// `CLEAR_CALIBRATION`'s compaction (A1.12; 0104 item 4).
     CalibrationCleared,
-    /// Not in 0104's list (reported to spec): a forced compaction of a test build.
+    /// A forced compaction of a test build, by its own trigger (0104 item 4, spec/draft 996a51c):
+    /// a release build has no forcing path and never logs it.
     Forced,
 }
 
@@ -257,6 +258,11 @@ pub fn write_map(w: &mut impl core::fmt::Write) -> core::fmt::Result {
     writeln!(w, "commit_word = commit_address + {}  u32 (the generation number, its first place)", HEADER)?;
     writeln!(w, "appended = after the commit record: records written since, newest last; C-3 state records (kind 11) among them")?;
     writeln!(w, "live = the sector whose valid commit has the highest generation; none anywhere: sector1 as generation 0")?;
+    writeln!(w)?;
+    writeln!(w, "[forced]")?;
+    writeln!(w, "# The trigger of a forced compaction, \"store: compaction (forced)\" (0104 item 4).")?;
+    writeln!(w, "trigger = test build only: test/g7250-compact.elf (app feature test-compact-at-start) compacts once at every start")?;
+    writeln!(w, "release = no forcing path; a release build never logs (forced)")?;
     writeln!(w)?;
     writeln!(w, "[c3_payload]")?;
     writeln!(w, "# {} bytes; an item of all ones is \"not tightened\" (the built-in value).", LIMITS_LEN)?;
@@ -834,9 +840,21 @@ impl<F: FlashIo> Store<F> {
         g7250_layout::SECTOR_SIZE - FLASH_WORD - STATE_ROOM
     }
 
-    /// Force a compaction now (management or test).
+    /// Force a compaction now, logged "store: compaction (forced)". Only a test build has it
+    /// (feature `force-compaction`, which the app's `test-compact-at-start` turns on; the trigger
+    /// is named in the store map) and this crate's tests: a release build has no forcing path,
+    /// so it never logs "forced" (0104 item 4, spec/draft 996a51c; T-A1-92). A release caller
+    /// that compacts for room calls [`Self::compact_for_room`].
+    #[cfg(any(test, feature = "force-compaction"))]
     pub fn compact(&mut self) -> Result<(), Error<F::Error>> {
         self.compact_keep(|_| true, Cause::Forced)
+    }
+
+    /// Compact now because the caller has too little room for what it must append (the update
+    /// path's staging mark, 0067 addendum): logged "store: compaction (sector full)" (0104
+    /// point 2; fw review F3). The caller checks the room first, as for [`Self::reserve`].
+    pub fn compact_for_room(&mut self) -> Result<(), Error<F::Error>> {
+        self.compact_keep(|_| true, Cause::SectorFull)
     }
 
     /// How many compactions ran past the causes kept since the last call, for a log line
@@ -854,12 +872,22 @@ impl<F: FlashIo> Store<F> {
 
     /// Write a record by a compaction into the other sector, which never holds an older record
     /// of its kind then; the sector with the old one is no longer live (the secret: A1.10 "The
-    /// old secret in flash"; 0069).
+    /// old secret in flash"; 0069). Logged "stale secret" for the secret, its one release caller.
+    /// Any other kind: "forced" in a test build, `TooLarge` (refused, nothing written) in a release
+    /// build (0104 item 4; fw review F3).
     pub fn replace(&mut self, kind: Kind, version: u8, payload: &[u8]) -> Result<(), Error<F::Error>> {
         if payload.len() > MAX_PAYLOAD || !Kind::DATA.contains(&kind) {
             return Err(Error::TooLarge);
         }
-        let cause = if kind == Kind::Secret { Cause::StaleSecret } else { Cause::Forced };
+        // The secret is its one release caller (0069); any other kind would be a forcing path,
+        // which a release build has none of (0104 item 4).
+        let cause = if kind == Kind::Secret {
+            Cause::StaleSecret
+        } else if cfg!(any(test, feature = "force-compaction")) {
+            Cause::Forced
+        } else {
+            return Err(Error::TooLarge);
+        };
         self.compact_with(|_| true, Some((kind, version, payload)), cause)
     }
 
@@ -2853,7 +2881,7 @@ mod tests {
         // The text names those places.
         let mut m = std::string::String::new();
         write_map(&mut m).unwrap();
-        for l in ["number_second_place = sector start + 16", "commit_address = sector start + 20", "commit_word = commit_address + 16", "c3_record = commit_address - 64", "sector0 = 0x080C0000-0x080E0000"] {
+        for l in ["number_second_place = sector start + 16", "commit_address = sector start + 20", "commit_word = commit_address + 16", "c3_record = commit_address - 64", "sector0 = 0x080C0000-0x080E0000", "[forced]", "trigger = test build only: test/g7250-compact.elf (app feature test-compact-at-start)", "release = no forcing path"] {
             assert!(m.contains(l), "{l}");
         }
     }
