@@ -7,6 +7,7 @@ int main(void);
 void default_handler(void) { puts_("FAULT unexpected exception\r\n"); bench_done(); for(;;) {} }
 __attribute__((weak)) void hardfault_handler(void) { puts_("FAULT HardFault\r\n"); bench_done(); for(;;) {} }
 __attribute__((weak)) void usagefault_handler(void) { default_handler(); }
+__attribute__((weak)) void busfault_handler(void) { default_handler(); }
 
 #define WEAK __attribute__((weak, alias("default_handler")))
 void DMA1_Stream0_IRQHandler(void) WEAK;
@@ -44,6 +45,7 @@ void (*const vectors[16 + 163])(void) = {
     [1] = reset_handler,
     [2 ... 15] = default_handler,
     [3] = hardfault_handler,
+    [5] = busfault_handler,
     [6] = usagefault_handler,
     [16 ... 16 + 162] = default_handler,
     [16 + 11] = DMA1_Stream0_IRQHandler,

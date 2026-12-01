@@ -395,6 +395,16 @@
    "target": "emulator",
    "scope": "v1.0",
    "timeout_s": 400
+  },
+  {
+   "id": "T-EMU-44",
+   "title": "flash.ecc bus_fault: every CPU read of a double-marked word is a bus error (CFSR PRECISERR, no BFAR), HardFault by escalation with BUSFAULTENA clear, BusFault with it set, the stacked PC the reading instruction's; a double mark without it keeps the flags only; with type single refused (ST RM0468, public reference, not checked on this unit)",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "timeout_s": 240
   }
  ]
 }

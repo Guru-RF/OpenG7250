@@ -35,7 +35,9 @@ CH394_ARP_NOTE = ("not modelled: the CH394's own ARP in UDP mode (gate review 11
                   "with no ARP request on the link, Sn_DMAC not filled, no Sn_INT TIMEOUT; SEND_MAC is sent as SEND and FARP "
                   "has no effect (CH394DS1 V1.2 table 7-9, §7.2.3, §7.2.6, §7.1.1)")
 BUS_FAULT_NOTE = ("not modelled: the bus fault of a double ECC read, flash and retained RAM (flash: only the flags "
-                  "DBECCERR and FLASH_ECC_FA1R are set and the data reads as stored; retained RAM: an ECC error is not "
+                  "DBECCERR and FLASH_ECC_FA1R are set and the data reads as stored, unless the bench marks the word with "
+                  "flash.ecc bus_fault, which also gives CFSR PRECISERR and a BusFault or, with BUSFAULTENA clear, a "
+                  "HardFault, without BFAR; retained RAM: an ECC error is not "
                   "modelled at all, no fault status is set and the value is returned). A pass does not show that an image "
                   "survives the fault, and a run shows nothing about the branch for an unreadable retained word")
 BUS_FAULT_TESTS = {"T-A1-87", "T-A1-92"}

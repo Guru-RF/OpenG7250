@@ -104,6 +104,10 @@ FIXTURE_OPTIONS = {op: ["clear"] for op in CLEAR_OPS + ("sensor.raw", "fpga.rx",
 # endpoint's sensor_conv {name: [scale, offset]}). No sensor_conv is given: no run's calibration set has one yet (P-SEN-1
 # has no encoding until 0095), so the bench skips those tests rather than guess a scale
 FIXTURE_OPTIONS["sensor.set"] = ["clear", "raw"]
+# flash.ecc takes bus_fault (2026-12-01): a double mark whose every CPU read is also a bus error (CFSR PRECISERR, a
+# BusFault pended, HardFault by escalation while BUSFAULTENA is clear; stacked PC the reading instruction's). BFAR is
+# not delivered (BFARVALID clear). ST RM0468's flash ECC section, a public reference, not checked on this unit
+FIXTURE_OPTIONS["flash.ecc"] = ["bus_fault"]
 # sensor.raw: each signal's ADC1 input (RM0468's pin table; fw-m2's reader): PA1_C INP1, PF11 INP2, PA6 INP3, PC4 INP4,
 # PB1 INP5. A value set holds from the next conversion on, until set again, cleared or a power cycle (the ADC's reset)
 SENSOR_RAW_INPUTS = {"supply": 1, "forward": 2, "reverse": 3, "pa_current": 4, "pa_temp": 5}
@@ -1791,13 +1795,17 @@ class FixtureServer:
             a = args.get("address")
             a = int(a, 0) if isinstance(a, str) else a
             typ = args.get("type", "double")
+            bus = args.get("bus_fault", False)
             if not isinstance(a, int) or typ not in ("double", "single"):
                 return {"ok": False, "error": "address (integer) and type double|single needed"}
-            r = agent.ask("ft ecc 0x%08X %s" % (a, typ)) if agent else None
+            if not isinstance(bus, bool) or (bus and typ != "double"):
+                return {"ok": False, "error": "bus_fault is true or false, and true only with type double"}
+            r = agent.ask("ft ecc 0x%08X %s%s" % (a, typ, " busfault" if bus else "")) if agent else None
             if not r or not r.startswith("ok"):
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
             self.ecc[a & ~31] = typ
-            return {"ok": True, "value": {"address": "0x%08X" % (a & ~31), "type": typ, "in_force": not r.endswith("pending")}}
+            return {"ok": True, "value": {"address": "0x%08X" % (a & ~31), "type": typ, "in_force": not r.endswith("pending"),
+                                          **({"bus_fault": True} if bus else {})}}
         if op == "slot.corrupt":
             slot = args.get("slot")
             if slot not in self.SLOT_BASE:

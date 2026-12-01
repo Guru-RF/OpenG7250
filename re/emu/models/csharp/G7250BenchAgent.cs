@@ -1447,7 +1447,11 @@ namespace Antmicro.Renode.Peripherals.SPI
             if(w.Length >= 2 && w[1] == "ecclist") return "ok " + t.GetMethod("EccList").Invoke(ft, null);
             if(w.Length >= 4 && w[1] == "ecc")
             {
-                var e = (string)t.GetMethod("AddEcc").Invoke(ft, new object[] { Convert.ToInt64(w[2], 16), w[3] == "double" });
+                // "ft ecc <addr> double|single [busfault]": busfault (flash.ecc bus_fault, 2026-12-01) makes each CPU
+                // read of a double word a bus error as well
+                var e = w.Length >= 5 && w[4] == "busfault"
+                    ? (string)t.GetMethod("AddEccBus").Invoke(ft, new object[] { Convert.ToInt64(w[2], 16), w[3] == "double", true })
+                    : (string)t.GetMethod("AddEcc").Invoke(ft, new object[] { Convert.ToInt64(w[2], 16), w[3] == "double" });
                 if(e != null) return "err " + e;
                 // flash.ecc answers when the mark is in force: at the next clock step, not while PG is set
                 var wait = System.Diagnostics.Stopwatch.StartNew();

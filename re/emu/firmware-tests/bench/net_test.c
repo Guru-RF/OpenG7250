@@ -89,8 +89,9 @@ static void wr16(uint16_t a, uint8_t bsb, uint16_t v) { uint8_t b[2] = { (uint8_
  *             header, ethertype << 16 | ARP op, ARP sender IP
  *   FZ        IR (0x15), then its bit 7 (CONFLICT) cleared -> IR before, IR after
  *   FU        UsageFault enabled (SHCSR USGFAULTENA) -> SHCSR
+ *   FU b      BusFault enabled (SHCSR BUSFAULTENA) -> SHCSR
  *   FF        the kept record of the last fault (the handler keeps it, then resets by SYSRESETREQ)
- *             -> count, CFSR, HFSR, IPSR at entry, stacked PC, stacked IPSR, EXC_RETURN, the fault's mark
+ *             -> count, CFSR, HFSR, IPSR at entry, stacked PC, stacked IPSR, EXC_RETURN, the fault's mark, BFAR
  * Except FC the code runs from flash: an erase stalls it until the erase ends. */
 #define FLASHC 0x52002000u
 #define F_KEYR REG(FLASHC + 0x004)
@@ -162,11 +163,16 @@ void fault_keep(uint32_t *frame, uint32_t ipsr, uint32_t exc_return)
     KEEP(16) = KEEP(16) + 1;
     KEEP(17) = REG(0xE000ED28u); KEEP(18) = REG(0xE000ED2Cu); KEEP(19) = ipsr;
     KEEP(20) = frame[6]; KEEP(21) = frame[7] & 0x1FFu; KEEP(22) = exc_return; KEEP(23) = 0xFA0170FFu;
+    KEEP(24) = REG(0xE000ED38u);          // BFAR
     puts_("FAULT kept, reset\r\n");
     REG(0xE000ED0Cu) = 0x05FA0004u;       /* SYSRESETREQ */
     for(;;) {}
 }
 __attribute__((naked)) void hardfault_handler(void)
+{
+    __asm volatile ("tst lr, #4\n ite eq\n mrseq r0, msp\n mrsne r0, psp\n mrs r1, ipsr\n mov r2, lr\n b fault_keep\n");
+}
+__attribute__((naked)) void busfault_handler(void)
 {
     __asm volatile ("tst lr, #4\n ite eq\n mrseq r0, msp\n mrsne r0, psp\n mrs r1, ipsr\n mov r2, lr\n b fault_keep\n");
 }
@@ -372,7 +378,7 @@ static uint16_t command(uint8_t *d, uint16_t len)
         a = (rd8(0x0002, 1) >> 4) & 1u; wr8(0x0002, 1, 0x10); b = n;
     }
     else if(d[1] == 'Z') { a = rd8(0x0015, 0); wr8(0x0015, 0, 0x80); b = rd8(0x0015, 0); }
-    else if(d[1] == 'U') { REG(0xE000ED24u) |= 1u << 18; a = REG(0xE000ED24u); }
+    else if(d[1] == 'U') { REG(0xE000ED24u) |= (len >= 3 && d[2] == 'b') ? 1u << 17 : 1u << 18; a = REG(0xE000ED24u); }
     else if(d[1] == 'T' && len >= 4)
     {
         // PH6 pull changes from the image while the bench drives the pin (T-EMU-32): d[2] pairs of
@@ -387,8 +393,8 @@ static uint16_t command(uint8_t *d, uint16_t len)
     }
     else if(d[1] == 'F')
     {
-        for(uint32_t i = 0; i < 8; i++) put_be(&d[2 + 4 * i], KEEP(16 + i));
-        return 34;
+        for(uint32_t i = 0; i < 9; i++) put_be(&d[2 + 4 * i], KEEP(16 + i));
+        return 38;
     }
     put_be(&d[2], a); put_be(&d[6], b);
     return 10;

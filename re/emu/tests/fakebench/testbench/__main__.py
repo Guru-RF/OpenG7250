@@ -2101,6 +2101,81 @@ def run_test(tid, ep):
                 check("no read slips through at the reset: the first code of each start (a few instructions after it) reads marked word 9 and gets DBECCERR",
                       e9.get("ok") and len(fa) == 2 and bool(fa[1] & DBECC) and len(fb) == 2 and bool(fb[1] & DBECC),
                       "FS after the 1st reset %s, after the 2nd %s" % (fa, fb))]
+    if tid == "T-EMU-44":
+        # the bus error of a double ECC read (flash.ecc bus_fault, 2026-12-01; ST RM0468's flash ECC section, a
+        # public reference, not checked on this unit): every CPU read of a word marked double with bus_fault is
+        # a precise bus error (CFSR PRECISERR; BFAR is not delivered, so BFARVALID stays clear); with
+        # BUSFAULTENA clear it escalates to HardFault (HFSR FORCED), with it set it is a BusFault (IPSR 5),
+        # the stacked PC the reading instruction's. A double mark without bus_fault keeps the flags only; bus_fault
+        # with type single is refused. net_test's handler keeps the record (FF) and resets.
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 19))
+
+        def cmd(payload, wait=20.0, again=False):
+            sk.setblocking(False)
+            try:
+                while True:
+                    sk.recv(2048)
+            except OSError:
+                pass
+            sk.settimeout(1.0)
+            t0, sent = time.time(), False
+            while time.time() - t0 < wait:
+                if again or not sent:
+                    sk.sendto(payload, addr(c))
+                    sent = True
+                try:
+                    d = sk.recv(2048)
+                except socket.timeout:
+                    continue
+                if d[:2] == payload[:2]:
+                    return d
+            return None
+
+        def words(d):
+            return tuple(int.from_bytes(d[i:i + 4], "big") for i in range(2, len(d) - 3, 4)) if d else ()
+
+        DBECC, S7 = 1 << 26, 0x080E0000
+        PRECISERR, BFARVALID, FORCED, BUSFAULTENA = 1 << 9, 1 << 15, 1 << 30, 1 << 17
+        cmd(b"FR", again=True, wait=60.0)
+        cmd(b"FE", wait=60.0)
+        cmd(b"FP\x05")
+        cmd(b"FP\x06")
+        bad = ctl.op("flash.ecc", address=S7 + 32 * 6, type="single", bus_fault=True)
+        e6 = ctl.op("flash.ecc", address=S7 + 32 * 6, type="double")
+        d6 = words(cmd(b"FD\x06"))
+        f0 = words(cmd(b"FF"))
+        e5 = ctl.op("flash.ecc", address=S7 + 32 * 5, type="double", bus_fault=True)
+        r1 = cmd(b"FD\x05", wait=4.0)                   # the fault: no reply, the handler keeps it and resets
+        cmd(b"FR", again=True, wait=60.0)
+        f1 = words(cmd(b"FF"))
+        sh = words(cmd(b"FUb"))
+        r2 = cmd(b"FD\x05", wait=4.0)
+        cmd(b"FR", again=True, wait=60.0)
+        f2 = words(cmd(b"FF"))
+        d6b = words(cmd(b"FD\x06"))
+        f3 = words(cmd(b"FF"))
+        n = lambda f: f[0] if f else None
+        out = [check("bus_fault with type single is refused", bad.get("ok") is False, str(bad)),
+               check("a double mark without bus_fault: the read answers, DBECCERR set, no fault kept",
+                     e6.get("ok") and len(d6) == 2 and bool(d6[0] & DBECC), "%s %s" % (e6, d6)),
+               check("flash.ecc with bus_fault accepted and echoed", e5.get("ok") and (e5.get("value") or {}).get("bus_fault") is True,
+                     str(e5)),
+               check("BUSFAULTENA clear: a read of the bus_fault word gives no answer and one kept fault",
+                     r1 is None and len(f1) == 9 and len(f0) == 9 and n(f1) == n(f0) + 1, "reply %s, FF before %s after %s" % (r1, f0, f1)),
+               check("... escalated to HardFault (IPSR 3, HFSR FORCED) with CFSR PRECISERR",
+                     len(f1) == 9 and f1[3] == 3 and bool(f1[2] & FORCED) and bool(f1[1] & PRECISERR), str(f1)),
+               check("... BFAR not delivered: BFARVALID clear (a set BFARVALID would have to hold the read's address)",
+                     len(f1) == 9 and not f1[1] & BFARVALID, str(f1)),
+               check("BUSFAULTENA set (FU b): the read is a BusFault (IPSR 5), CFSR PRECISERR",
+                     len(sh) >= 1 and bool(sh[0] & BUSFAULTENA) and r2 is None and len(f2) == 9 and n(f2) == n(f1) + 1
+                     and f2[3] == 5 and bool(f2[1] & PRECISERR), "SHCSR %s, reply %s, FF %s" % (sh, r2, f2)),
+               check("the stacked PC is the reading instruction's, the same for both faults (flash.log's bus_fault entries give it)",
+                     len(f1) == 9 and len(f2) == 9 and 0x08000000 <= f2[4] < 0x08100000 and f1[4] == f2[4], "%s %s" % (f1, f2)),
+               check("after both faults the double mark without bus_fault still reads with DBECCERR and no fault",
+                     len(d6b) == 2 and bool(d6b[0] & DBECC) and n(f3) == n(f2), "%s %s" % (d6b, f3))]
+        return out
     if tid == "T-EMU-32":
         # one change gives one event: PH6 driven by hw.input (the agent's socket thread) while the
         # image changes its pull (net_test FT, seen by the 50 us sampler on the emulation thread).

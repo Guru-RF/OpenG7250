@@ -34,6 +34,8 @@ using Antmicro.Renode.Core;
 using Antmicro.Renode.Logging;
 using Antmicro.Renode.Peripherals;
 using Antmicro.Renode.Peripherals.Bus;
+using Antmicro.Renode.Peripherals.CPU;
+using Antmicro.Renode.Peripherals.IRQControllers;
 using Antmicro.Renode.Peripherals.Timers;
 using Antmicro.Renode.Time;
 
@@ -307,10 +309,28 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         }
 
         // the ECC error words: a read of one sets SNECCERR or DBECCERR and FLASH_ECC_FA1R and is
-        // a flash.log entry (once while the flag is set). Not modelled: the bus error a double
-        // error gives on the AXI read (the data reads as stored)
+        // a flash.log entry (once while the flag is set). The bus error a double error gives on the
+        // AXI read: only for a word marked with bus_fault (flash.ecc {bus_fault: true}, 2026-12-01),
+        // on every CPU read of it: CFSR PRECISERR and a BusFault pended through the NVIC from the
+        // read's watchpoint (escalated to HardFault by its rules while BUSFAULTENA is clear). The
+        // stacked PC is the reading instruction's own (T-EMU-44: the PC flash.log gives at the read).
+        // Not delivered: BFAR (Renode 1.17 takes no write to it; BFARVALID is set only where it would,
+        // so it stays clear) and the load's suppression (whether its register is written before the
+        // exception is not checked); the data still reads as stored.
+        // Source: ST RM0468, the embedded flash's ECC section (a double error on a read: a bus error to the
+        // reading master, DBECCERR and FLASH_ECC_FA1R set). Public reference, not checked on this unit; the
+        // cleared HIS has no entry on it (its only ECC line is the RAM's 64-bit word, his/10-reset-clock.md)
         private readonly Dictionary<ulong, bool> eccWords = new Dictionary<ulong, bool>();
+        private readonly HashSet<ulong> eccBus = new HashSet<ulong>();
         public string AddEcc(long address, bool dbl) { return AddEcc(address, dbl, false); }
+        public string AddEccBus(long address, bool dbl, bool bus)
+        {
+            if(bus && !dbl) return "bus_fault only with type double";
+            var e = AddEcc(address, dbl, false);
+            if(e == null && bus) lock(sync) eccBus.Add((ulong)address & ~31UL);
+            return e;
+        }
+        public int EccBusFaults { get; private set; }
         private string AddEcc(long address, bool dbl, bool atStart)
         {
             ulong w = (ulong)address & ~31UL;
@@ -365,7 +385,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 int step = width == SysbusAccessWidth.Byte ? 1 : width == SysbusAccessWidth.Word ? 2 : width == SysbusAccessWidth.DoubleWord ? 4 : 8;
                 for(int o = 0; o < 32; o += step)
                 {
-                    BusHookDelegate h = (cpu, a, wd, v) => EccRead(w);
+                    BusHookDelegate h = (cpu, a, wd, v) => EccRead(w, cpu, a);
                     bus.AddWatchpointHook(w + (ulong)o, width, Access.Read, h);
                     eccHooks.Add(Tuple.Create(w + (ulong)o, h));
                 }
@@ -409,7 +429,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             if(gone.Count == 0) return;
             bool lifted = eccLifted;
             LiftEcc();
-            foreach(var w in gone) eccWords.Remove(w);
+            foreach(var w in gone) { eccWords.Remove(w); eccBus.Remove(w); }
             if(eccWords.Count == 0) { eccLifted = false; spanOpen = false; }
             else if(!lifted) ScheduleEcc();
         }
@@ -451,7 +471,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 machine.SystemBus.WriteBytes(d, a);
                 Array.Copy(d, 0, shadow, (int)(a - FlashBase), d.Length);
                 bool gone = false;
-                for(ulong w = a; w < a + (ulong)len; w += 32) gone |= eccWords.Remove(w);
+                for(ulong w = a; w < a + (ulong)len; w += 32) { gone |= eccWords.Remove(w); eccBus.Remove(w); }
                 if(gone) { eccRefresh = true; ScheduleEcc(); }
             }
             return "ok";
@@ -589,7 +609,35 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             if(rlOut == null || (!rlLifted && !rlCr1Due)) return;
             Arm(rlTimer, 1);
         }
-        private void EccRead(ulong w)
+        private void EccRead(ulong w, object cpu, ulong a)
+        {
+            bool bus;
+            lock(sync) bus = eccBus.Contains(w) && eccWords.ContainsKey(w);
+            EccFlags(w);
+            if(bus) BusError(cpu, a);
+        }
+        // the bus error of a double ECC read (a word marked with bus_fault), on every read of it
+        private void BusError(object c, ulong a)
+        {
+            var cpu = c as CortexM;
+            NVIC nvic;
+            if(cpu == null || !machine.TryGetByName("sysbus.nvic", out nvic))
+            {
+                lock(sync) Add("{\"t_us\": " + NowUs() + ", \"op\": \"bus_fault\", \"address\": \"0x" + a.ToString("X8") + "\", \"result\": \"no Cortex-M core or NVIC\"}");
+                return;
+            }
+            machine.SystemBus.WriteDoubleWord(0xE000ED38UL, (uint)a, cpu);   // BFAR, where Renode takes the write
+            bool bfar = cpu.BusFaultAddress == (uint)a;
+            cpu.FaultStatus |= (1u << 9) | (bfar ? 1u << 15 : 0u);           // CFSR PRECISERR, BFARVALID
+            var r = nvic.SetPendingSynchronousFault(5);                       // BusFault
+            lock(sync)
+            {
+                EccBusFaults++;
+                Add("{\"t_us\": " + NowUs() + ", \"op\": \"bus_fault\", \"address\": \"0x" + a.ToString("X8") + "\", \"bfar\": " + (bfar ? "true" : "false")
+                    + ", \"result\": \"" + r + "\", \"pc\": \"0x" + ((ulong)cpu.PC).ToString("X8") + "\"}");
+            }
+        }
+        private void EccFlags(ulong w)
         {
             lock(sync)
             {
@@ -779,7 +827,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         private List<string> EccEntries()
         {
             var s = new List<string>();
-            foreach(var kv in eccWords) s.Add("0x" + kv.Key.ToString("X8") + "=" + (kv.Value ? "double" : "single"));
+            foreach(var kv in eccWords) s.Add("0x" + kv.Key.ToString("X8") + "=" + (kv.Value ? "double" : "single") + (eccBus.Contains(kv.Key) ? "+bus_fault" : ""));
             return s;
         }
 

@@ -198,8 +198,11 @@ runs it on net_test's sector 7 and checks that power-on 3 writes no file.
 PGSERR on a write without PG (Renode lets that write reach the array), the
 256-bit write-buffer rules beyond Renode's (all-ones writes, FW, INCERR as
 Renode does them), the flash-word programming duration, the bus error of a
-double ECC error (an experiment with Renode 1.17's precise bus fault call from a read watchpoint
-set CFSR and BFAR but took no exception, also with BUSFAULTENA set; nothing of it is used), ECC
+double ECC error by default (with `flash.ecc {bus_fault: true}` since 2026-12-01: CFSR PRECISERR and
+a BusFault pended through the NVIC from the read's watchpoint, HardFault by escalation while
+BUSFAULTENA is clear, the stacked PC the reading instruction's; BFAR is not delivered, Renode 1.17
+takes no write to it, so BFARVALID stays clear; source ST RM0468's flash ECC section, a public
+reference, not checked on this unit; self-test T-EMU-44), ECC
 errors of the retained RAM, option bytes programming (refused and logged), bank 2
 (absent on the H72x 1 MiB parts).
 

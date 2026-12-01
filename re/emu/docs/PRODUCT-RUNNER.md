@@ -394,7 +394,10 @@ test is listed as such. Checked without an emulator by tests/baseline/slow_calls
 ## Run-level notes
 
 Every result.json has `notes`, the gaps of the emulator that hold for the whole run: the bus fault of a double ECC
-read is not delivered, and (since 2026-11-29, gate review 11 F3) the CH394's own ARP in UDP mode is not modelled:
+read is not delivered (unless the bench marks the word with `flash.ecc {address, type: double, bus_fault: true}`,
+2026-12-01: then every CPU read of it gives CFSR PRECISERR and a BusFault, or a HardFault with BUSFAULTENA clear,
+the stacked PC the reading instruction's, no BFAR; listed as `bus_fault` in `fixture_options`; ST RM0468's flash
+ECC section, a public reference, not checked on this unit), and (since 2026-11-29, gate review 11 F3) the CH394's own ARP in UDP mode is not modelled:
 the model's SEND delivers at once, with no ARP request on the link, Sn_DMAC not filled and no Sn_INT TIMEOUT
 (docs/CH394-model.md, "Not modelled").
 
