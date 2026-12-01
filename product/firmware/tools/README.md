@@ -18,6 +18,9 @@ python3 tools/boundary_mut.py list safety            # the sites
 python3 tools/boundary_mut.py run safety radio --out boundary.txt
 ```
 
+- **Never run it on a shared clone** (an rgate host's clone that other jobs check out): it
+  changes source files while it runs, and another job's checkout of that clone fails on them.
+  Run it in a clone or work tree of your own.
 - It reads and writes only this tree. Each mutant is written into its source file and the file is
   put back before the next mutant, also when the run is stopped (SIGTERM, SIGINT, SIGHUP); the
   cargo and test processes of that mutant are killed with it. It refuses to run while `crates/`
