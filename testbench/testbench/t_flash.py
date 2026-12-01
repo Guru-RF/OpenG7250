@@ -1010,6 +1010,10 @@ def c3_writes(ctx, s: bytes, missing: list[str]):
         placed, why = cut_placed(entries, k, ref)
         if not placed:
             missing.append(f"{label} ({why})")
+            # no cut entry at all: the cut did not fire (the write programmed fewer than k words) and is still armed;
+            # left armed it would cut a later case's or a later test's own flash work
+            if not any(e.get("result") == "cut" for e in entries) and not drop_cut(ctx, label):
+                break
             continue
         if commit:
             want = (min(old[0], new[0]), old[1])  # a shorter TX time is the stricter value
@@ -1020,7 +1024,7 @@ def c3_writes(ctx, s: bytes, missing: list[str]):
     # cuts during the erase of a C-1 compaction: C-3 as it was, no 'C-3 lost' line
     def c1_write(u, v, window=None):
         return u.req("SET_CONFIG", config_tlv((TAG_GW, gws[v % 2])), window=window)
-    for frac in (0.1, 0.5, 0.9):
+    for frac in (() if still_armed(ctx, "the erase cuts of a C-1 compaction") else (0.1, 0.5, 0.9)):
         label = f"a C-1 compaction cut during its erase at {frac}"
         with mg(ctx, s) as u:
             n0 = log_end(u)

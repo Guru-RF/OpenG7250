@@ -93,7 +93,10 @@ class C3Radio:
         if tx is not None and self.broken != "c3-appends":  # a C-3 write always compacts
             if self.erase():
                 return None
-            torn = self.program(N)
+            # "fewer-words": a build whose cut writes program two words fewer than the reference write (another
+            # image's store layout), so a cut planned at the last two words does not fire
+            n = N - 2 if self.broken == "fewer-words" and self.cut and "after_flash_words" in self.cut else N
+            torn = self.program(n)
             if torn is None:
                 self.tx, self.gw = tx, gw if gw is not None else self.gw
                 return 0
@@ -189,6 +192,26 @@ class C3Writes(unittest.TestCase):
         bad, missing, ctx = run("c1-mute")
         self.assertEqual(bad, [])
         self.assertTrue(any("stays armed" in p for p in ctx.parts), ctx.parts)
+        self.assertFalse(any("start check's erase cut" in c["name"] for c in ctx.checks))
+
+    def test_unfired_word_cut_dropped(self):
+        """A word cut planned past the words a write programs does not fire: it is dropped (a power cycle) before the
+        next case, so it cannot cut a later case's or a later test's flash work (the trial of 1 Dec)."""
+        bad, missing, ctx = run("fewer-words", cycle=True)
+        word = [m for m in missing if m.startswith("a mixed SET_CONFIG")]
+        self.assertEqual(len(word), 3, missing)  # words N-1 and N tightening, N loosening
+        left = [m for m in missing if m.startswith("the start check's erase of what")]
+        self.assertEqual(ctx.radio.cycles, len(word) + len(left), "every unfired cut dropped by a power cycle")
+        self.assertIsNone(ctx.radio.cut, "no cut left armed")
+        self.assertEqual(sum("erase at" in c["name"] and "as before" in c["name"] for c in ctx.checks), 3,
+                         "the erase cuts of a C-1 compaction still run")
+
+    def test_unfired_word_cut_without_power_cycle(self):
+        """Without a way to drop it, the word cuts stop at the first unfired cut, and no later cut stage runs."""
+        bad, missing, ctx = run("fewer-words")
+        self.assertEqual(len([m for m in missing if m.startswith("a mixed SET_CONFIG")]), 1, missing)
+        self.assertTrue(any("stays armed" in p for p in ctx.parts), ctx.parts)
+        self.assertFalse(any("erase at" in c["name"] for c in ctx.checks))
         self.assertFalse(any("start check's erase cut" in c["name"] for c in ctx.checks))
 
     def test_broken_stores(self):
