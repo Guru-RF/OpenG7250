@@ -17,6 +17,7 @@ GPL-3.0-or-later, (c) 2026 ON8ST.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from dataclasses import dataclass, field
 
@@ -36,7 +37,8 @@ class Sources:
         if path:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
-        return cls(file=data, file_name=path or "", tty=tty)
+        # the file name only in the results: no home or other absolute path (ctl's report day refuses them)
+        return cls(file=data, file_name=os.path.basename(path) if path else "", tty=tty)
 
     def from_file(self, test_id: str, key: str):
         for k in (test_id, "*"):

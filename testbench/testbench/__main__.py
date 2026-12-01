@@ -169,7 +169,8 @@ def cmd_radio(a) -> int:
         with radio.Guard(endpoint, policy) as g:
             rc = cmd_run(a, lambda tid, ctx, pending: radio.run_one(g, tid, ctx, pending),
                          {"target": "dry-run" if a.dry_run else "radio", "tx_guard": policy.describe(),
-                          "operator_inputs": {"readings": a.readings or None, "terminal": bool(a.operator)}})
+                          "operator_inputs": {"readings": Path(a.readings).name if a.readings else None,
+                                              "terminal": bool(a.operator)}})
     finally:
         readings.SOURCES = None
     if g.refused:

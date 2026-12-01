@@ -10,9 +10,10 @@ coordinator's decisions, 1 Dec):
 1. No RF: the drill with keying refused (it ends before the arm, or at NOT_CALIBRATED), then every needs-radio test
    without a TX part. Set-up: a dummy load on both antenna ports, no antenna (HIS 90); this image flashed after F1
    passed (P-SYS-5).
-2. Receive: T-B6-28 first (protocol 1.2, the test build, the generator on one port and a dummy load on the other);
-   it must pass, and the P-RX-2 set is then written and kept (--keep), since DDC0 is not offered before it (B6.1);
-   then the other B6 tests, the generator with a known tone confirmed for T-B6-11 and -12. A TX request is refused.
+2. Receive: protocol 1.2 is ctl's (measure rx twice, rx1-file pass, then measure rx --keep writes and keeps the
+   P-RX-2 set; T-B6-28 writes nothing); the stage starts once that is confirmed ("rx kept"), runs T-B6-28 as a test on
+   the kept set, which must pass (DDC0 is not offered before P-RX-2, B6.1), then the other B6 tests, the generator
+   with a known tone confirmed for T-B6-11 and -12. A TX request is refused.
 3. Keyed at 5 W at most, on the measurement build of 0105 with its cap: the drill with keying (LIMIT_FWD_POWER 5 W),
    then the needs-radio tests with a TX part and those the TX guard stopped in stages 1 and 2, one at a time. Every
    result is marked "measurement build: not counted" (Annex P: a test build is not for a conformance test). Here
@@ -25,9 +26,11 @@ antenna; the wattmeter in line; the operator at the bench; the supply within 13.
 15.87 V), never above; 0093's gate, "first key: ON8ST's go" until 0093 is accepted. The PA temperature is read
 before the stage and after each keyed test (above 60 degC: a stop, to cool). Each keyed session gets
 LIMIT_TX_TIME = 30 s (0.2: at most 30 s of continuous TX), so the radio enforces it.
-Inside stage 3, after the drill and before the keyed tests, the operator confirms P-PWR-5 (the bias, 0112) in the
-stored set (protocol 6.1 done, 0.1's order: the bias, then P-SEN-3, then the power steps): keyed before the bias
-gives no output. Before P-PWR-1, 0105 item 4 caps the drive at 10 % of full scale.
+Stage 3 starts once ctl's supply step 2.2 is confirmed. Inside it, in ctl's order: the drill at 5 W; then the
+operator confirms P-PWR-5 (the bias, 0112; protocol 6.1) and P-SEN-1 and P-PWR-1 written (ctl's sweeps 6 and 7 at
+5 W and calibration add); then the keyed tests. At a raised cap ctl's sweeps come again first. Before P-PWR-1 the
+drive is capped by the measurement flag's drive cap (0105 item 4, spec a321d95): at most 25 at the first setting,
+raised only between sessions after the wattmeter is read at the cap in force.
 
 Stop rules: a set-up step not confirmed, a reading missing or outside its range, a drill stop, or a test with
 status fail or error ends the day at that stage; nothing after it runs. The confirmations and readings come from
@@ -81,10 +84,13 @@ STAGES = (
                               ("after F1", "this image was flashed after F1 passed (P-SYS-5)")),
           lambda t: not t.get("tx_part") and not is_rx(t)),
     Stage(2, "receive", False, (("rx set-up", "for T-B6-28: the generator on one antenna port and a dummy load on the "
-                                              "other, under the signal-generator rule (HIS 90), the test build"),),
-          lambda t: is_rx(t)),  # T-B6-28 first, then the others (main); a TX request among them is refused
+                                              "other, under the signal-generator rule (HIS 90), the test build"),
+                                ("rx kept", "protocol 1.2 done by ctl: measure rx twice and rx1-file with verdict pass, "
+                                            "then measure rx --keep: the P-RX-2 set written and kept")),
+          lambda t: is_rx(t)),  # T-B6-28 first, as a test on the kept set, then the others; TX requests refused
     Stage(3, "keyed at 5 W at most (0105 measurement build)", True,
-          (("measurement build", "the measurement build of 0105 runs, with its cap of 5 W (0105 item 4)"),) +
+          (("measurement build", "the measurement build of 0105 runs, with its cap of 5 W (0105 item 4)"),
+           ("supply step", "ctl's supply step 2.2 done (0.1 step 3; no RF)")) +
           KEYED_SETUP + (GO_0093,),
           lambda t: bool(t.get("tx_part")) and not is_rx(t), counted=False),
     Stage(4, "keyed conformance (release build, tx bit 4 = 1)", True,
@@ -221,12 +227,12 @@ def run_stage(a, ep, st: Stage, ids: list[str], outdir: Path, entry: dict) -> tu
         first = run_tests(a, [FIRST_RX], False, outdir / "stage2-T-B6-28.json")
         res += first
         if not first or first[0].get("status") != "pass":
-            return res, [f"stage 2: {FIRST_RX} did not pass: the other receive tests need DDC0 (B6.1, P-RX-2)"]
+            return res, [f"stage 2: {FIRST_RX} did not pass on the kept set: the other receive tests need DDC0 (B6.1, "
+                         "P-RX-2)"]
         ctx = operator_ctx(a, ep)
         try:
-            stop = [p for k, p in (("rx kept", "the P-RX-2 set written and kept after T-B6-28 (protocol 1.2, --keep)"),
-                                   ("tone", "for T-B6-11 and T-B6-12: the generator with the known tone on one port "
-                                            "and a dummy load on the other, under the signal-generator rule (HIS 90)"))
+            stop = [p for k, p in (("tone", "for T-B6-11 and T-B6-12: the generator with the known tone on one port "
+                                            "and a dummy load on the other, under the signal-generator rule (HIS 90)"),)
                     if not ctx.confirm(k, p)]
         finally:
             readings.SOURCES = None
@@ -239,12 +245,16 @@ def run_stage(a, ep, st: Stage, ids: list[str], outdir: Path, entry: dict) -> tu
     if st.n == 3:  # 0.1: the bias first (protocol 6.1), before any keyed test of this stage
         ctx = operator_ctx(a, ep)
         try:
-            ok = ctx.confirm("P-PWR-5", "P-PWR-5 (the bias, 0112) in the stored set: protocol 6.1 done")
+            miss = [p for k, p in (("P-PWR-5", "P-PWR-5 (the bias, 0112) in the stored set: protocol 6.1 done"),
+                                   ("P-SEN-1 P-PWR-1", "P-SEN-1 and P-PWR-1 written (protocols 2 and 6.2: ctl's sweeps "
+                                                       "6 and 7 at 5 W, sen1-file and pwr1-file checked, the entries by "
+                                                       "calibration add)"))
+                    if not ctx.confirm(k, p)]
         finally:
             readings.SOURCES = None
         entry["readings"] += ctx.__dict__.get("_readings", [])
-        if not ok:
-            return res, ["stage 3: not confirmed: P-PWR-5 in the stored set (protocol 6.1, before the keyed tests)"]
+        if miss:
+            return res, [f"stage 3: not confirmed (before the keyed tests): {m}" for m in miss]
     for tid in ids:
         r = run_tests(a, [tid], True, outdir / f"stage{st.n}-{tid}.json", zero_iq=not st.counted)
         for x in r:

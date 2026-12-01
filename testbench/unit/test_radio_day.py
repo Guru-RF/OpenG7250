@@ -12,7 +12,7 @@ from testbench import radio_day as D
 
 OK = {"loads both": True, "after F1": True, "rx set-up": True, "rx kept": True, "tone": True, "measurement build": True,
       "release build": True, "loads keyed": True, "wattmeter": True, "operator": True, "first key: ON8ST's go": True,
-      "P-PWR-5": True, "supply V": 13.8, "PA temp": 24.0}
+      "P-PWR-5": True, "P-SEN-1 P-PWR-1": True, "supply step": True, "supply V": 13.8, "PA temp": 24.0}
 CAT = [dict(id="T-B3-09", target="needs-radio", scope="v1.0", tx_part=False),
        dict(id="T-B11-02", target="needs-radio", scope="v1.0", tx_part=False),
        dict(id="T-B6-11", target="needs-radio", scope="v1.0", tx_part=False),
@@ -161,6 +161,31 @@ class T(unittest.TestCase):
             h.send(p2.PORT_HP, p2.high_priority(run=True))
         regs = [p2.parse_regs(d) for dest, d in sent if dest == p2.PORT_REG]
         self.assertEqual(regs, [[(p2.LIMIT_TX_TIME, 30_000)]])
+
+    # --- the coordinator's go on ctl's cross-check (1 Dec): changes 1, 2, 6, 7 ---
+    def test_change1_rx_kept_by_ctl_before_any_receive_test(self):
+        rc, ran, log = self.day(dict(OK, **{"rx kept": False}))
+        self.assertEqual(rc, 1)
+        self.assertEqual(log[-1]["stage"], 2)
+        self.assertFalse(any("T-B6-28" in r[1] for r in ran))  # T-B6-28 runs only on the kept set
+        self.assertIn("protocol 1.2 done by ctl", log[-1]["why"][0])
+
+    def test_change2_p_sen_1_and_p_pwr_1_before_the_keyed_tests(self):
+        rc, ran, log = self.day(dict(OK, **{"P-SEN-1 P-PWR-1": False}), stage=3)
+        self.assertEqual(rc, 1)
+        self.assertEqual(ran, [])  # the drill ran (faked), no keyed test
+        self.assertIn("P-SEN-1 and P-PWR-1", log[-1]["why"][0])
+
+    def test_change6_supply_step_before_stage_3(self):
+        rc, ran, log = self.day(dict(OK, **{"supply step": False}), stage=3)
+        self.assertEqual(rc, 1)
+        self.assertEqual(ran, [])  # the stage's gate stops it: no keyed test
+        self.assertIn("supply step 2.2", log[-1]["why"][0])
+
+    def test_change7_file_names_only(self):
+        rc, ran, log = self.day(OK, stage=1)
+        srcs = {r["source"] for r in log[0]["readings"]}
+        self.assertEqual(srcs, {"file:r.json"})
 
     def test_f1_confirmed_in_stage_1(self):
         rc, ran, log = self.day(dict(OK, **{"after F1": False}))
