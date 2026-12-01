@@ -512,3 +512,252 @@ def t_b10_32(ctx: Ctx):
             o.idle(0.06)
             h.stop()
     ctx.part("the DUC gets zero samples while the FIFO is empty: the model's duc.fifo counts samples, not their values")
+
+
+# ---- M4 bodies, batch 3: DUC refusals and sources (T-B10-10, -11, -12, -17, -21, -24, -38) -------------------------
+SR_RATE, SR_SIZE, SR_EER = 3, 4, 12  # STREAM_STATUS reasons (Table B8-3)
+
+
+def duc0_status(h: Host):
+    """(running, reason) of STREAM_STATUS's DUC0 byte."""
+    from .p2 import STREAM_STATUS
+    v = read(h, STREAM_STATUS)
+    return None if v is None else (v >> 15 & 1, v >> 8 & 0x7F)
+
+
+def refused_case(ctx, label: str, duc: bytes, reason: int):
+    from .t_atu import tx_state
+    with Host(ctx.net) as h:
+        o = armed_owner(ctx, h)
+        try:
+            h.send(PORT_DUC, duc)
+            o.idle(0.05)
+            ctx.eq(f"{label}: DUC0 not running, reason {reason}", duc0_status(h), (0, reason))
+            o.set(ptt=True)
+            o.idle(0.15)
+            ctx.eq(f"{label}: a PTT edge does not key (the PA off)", (tx_state(h) or 0) & 1, 0)
+            if "duc.fifo" in ctx.endpoint.get("fixtures", []):
+                f0 = ctx.fixture("duc.fifo", action="reset") or {}
+                from .t_m3_caps import Load
+                with Load(h, 0.5):
+                    o.idle(0.1)
+                f1 = ctx.fixture("duc.fifo") or {}
+                ctx.eq(f"{label}: the host's DUC I&Q not accepted (duc.fifo accepted)", f1.get("accepted"),
+                       f0.get("accepted", 0))
+        finally:
+            o.set(ptt=False)
+            o.idle(0.06)
+            h.stop()
+
+
+@test("T-B10-10")
+def t_b10_10(ctx: Ctx):
+    """A DUC rate other than 192 or bits other than 24 refuses TX IQ and keeps the PA off, with a reason."""
+    refused_case(ctx, "DUC0 rate 384", duc_raw(384, 24), SR_RATE)
+    refused_case(ctx, "DUC0 bits 16", duc_raw(192, 16), SR_SIZE)
+
+
+@test("T-B10-17")
+def t_b10_17(ctx: Ctx):
+    """DUC-specific byte 5 bit [0] (EER) set refuses TX IQ with reason 12."""
+    refused_case(ctx, "EER set", duc_specific(eer=True), SR_EER)
+
+
+@test("T-B10-12")
+def t_b10_12(ctx: Ctx):
+    """A TX request with DUC0 outside the transmit ranges does not key."""
+    from .t_atu import tx_state
+    with Host(ctx.net) as h:
+        o = armed_owner(ctx, h)
+        try:
+            o.set(duc0_hz=15_000_000)  # between 14.35 and 18.068 MHz: outside Table A3-0
+            o.idle(0.05)
+            o.set(ptt=True)
+            o.idle(0.15)
+            ts = tx_state(h)
+            ctx.eq("PTT with DUC0 at 15 MHz: not keyed, TX_STATE bit 3 (outside the TX ranges)",
+                   None if ts is None else (ts & 1, ts >> 3 & 1), (0, 1))
+        finally:
+            o.set(ptt=False)
+            o.idle(0.06)
+            h.stop()
+
+
+def underflow_unkey(ctx, label: str, mode_class: int, kt: int | None = None):
+    """PTT keyed with the host's own full I&Q, then the I&Q stops: the unkey (reason 3, arm kept) and, with rf.log,
+    its time after the underflow starts (duc.fifo: its time plus the samples still in the FIFO at 192 ksps)."""
+    from .t_atu import tx_state
+    from .t_m3_caps import Load
+    from .t_m3_rfpath import mark
+    timed = "rf.log" in ctx.endpoint.get("fixtures", [])
+    with Host(ctx.net) as h:
+        o = armed_owner(ctx, h, mode_class=mode_class)
+        h.mute()
+        try:
+            if kt is not None:
+                ctx.eq(f"{label}: KEYED_TIMEOUT {kt} written", value(h.write([(KEYED_TIMEOUT, kt)]), KEYED_TIMEOUT), kt)
+            with Load(h, 0.5):
+                o.set(ptt=True)
+                o.idle(0.2)
+                ctx.eq(f"{label}: keyed with the host's I&Q", (tx_state(h) or 0) & 1, 1)
+                if timed:
+                    ctx.fixture("rf.log", action="start")
+            t_stop = None
+            if timed:
+                # the underflow starts when the FIFO runs empty: the samples still in it after the last packet
+                f = ctx.fixture("duc.fifo") if "duc.fifo" in ctx.endpoint.get("fixtures", []) else None
+                t_stop = (f["t_us"] + f["fill"] * 1e6 / 192_000) if f else mark(ctx)
+            o.idle(0.25)
+            ctx.eq(f"{label}: the underflow unkeys, reason 3, the arm kept",
+                   ((unkey_word(tx_state(h)) or (None,))[:2], arm_state(h)), ((0, 3), 1))
+            if timed:
+                ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
+                off = next((e["t_us"] for e in ev if e["kind"] == "key" and e["value"] == 0), None)
+                return None if off is None else off - t_stop
+        finally:
+            o.set(ptt=False)
+            o.idle(0.06)
+            h.stop()
+    return None
+
+
+@test("T-B10-11")
+def t_b10_11(ctx: Ctx):
+    """With TX source PTT and CW select clear, a DUC underflow longer than the underrun time unkeys with TX_STATE
+    reason 3 and keeps the arm; with KEYED_TIMEOUT = 100 ms the unkey comes no later than 110 ms after the underflow
+    starts."""
+    d = underflow_unkey(ctx, "SSB", 1)
+    if d is not None:
+        ctx.check("the unkey at or after the underrun time from the underflow's start", d >= underrun_us(ctx) - 2_000,
+                  f"{d / 1000:.1f} ms")
+    d = underflow_unkey(ctx, "SSB, KEYED_TIMEOUT 100 ms", 1, kt=100)
+    if d is None:
+        ctx.part("'no later than 110 ms after the underflow starts': rf.log (reference model)")
+    else:
+        ctx.check("KEYED_TIMEOUT 100 ms: the unkey no later than 110 ms after the underflow starts", d <= 110_000,
+                  f"{d / 1000:.1f} ms")
+
+
+@test("T-B10-24", whole=True)  # source KEY is a part
+def t_b10_24(ctx: Ctx):
+    """With TX source PTT, CW select clear and TX_MODE_CLASS = 2 (CW), a DUC underflow unkeys after the underrun time,
+    as in every other class; with TX source CWX or KEY no underrun check applies."""
+    from .t_atu import tx_state
+    from .t_cw import BREAK_IN
+    d = underflow_unkey(ctx, "class CW, source PTT", 2)
+    if d is not None:
+        ctx.check("class CW: the unkey at or after the underrun time", d >= underrun_us(ctx) - 2_000, f"{d / 1000:.1f} ms")
+    with Host(ctx.net) as h:
+        from .t_m3_atu import Owner
+        from .t_atu import F_TX
+        o = Owner(ctx, h)
+        o.hp = dict(duc0_hz=F_TX)
+        o.setup(2, cw_opts=BREAK_IN, hang=500)
+        h.mute()  # no DUC I&Q at all
+        try:
+            o.set(cwx=CWX | DOT)
+            o.idle(0.3)  # longer than the underrun time, shorter than the 1 s key-down limit
+            ts = tx_state(h)
+            ctx.eq("source CWX with no DUC I&Q for 0.3 s: still keyed, source 2 (no underrun check)",
+                   None if ts is None else (ts & 1, ts >> 8 & 0xF), (1, 2))
+        finally:
+            o.set(cwx=0)
+            o.idle(0.6)
+            h.stop()
+    ctx.part("source KEY: the KEY line needs hw.input on the KEY pin (not in this body)")
+
+
+@test("T-B10-21", whole=True)  # another IP address is a part
+def t_b10_21(ctx: Ctx):
+    """DUC I&Q from a source other than the owner's IP address and port (including the owner's IP on another port) is
+    discarded, never fills the FIFO, has no effect on an armed owner's transmission, and is counted in GET_STATS."""
+    from .mgmt import Mgmt, stats
+    from .p2 import PORT_DUCIQ
+    from .t_atu import tx_state
+    from .t_m3_caps import Load
+    from .t_m3_power import packet
+    fifo = "duc.fifo" in ctx.endpoint.get("fixtures", [])
+    with Mgmt(ctx.net) as c:
+        n0 = (stats(c) or {}).get("duc_foreign", 0)
+    with Host(ctx.net) as h, Host(ctx.net) as other:  # the owner's IP, another port
+        o = armed_owner(ctx, h)
+        h.mute()
+        try:
+            f0 = ctx.fixture("duc.fifo", action="reset") if fifo else {}
+            for k in range(40):
+                other.s.sendto(packet(k + 1, lambda i: 1.0, 240 * k), other.net.dest(PORT_DUCIQ, "unicast"))
+            o.idle(0.05)
+            if fifo:
+                f1 = ctx.fixture("duc.fifo") or {}
+                ctx.eq("unkeyed: 40 packets from another port: the FIFO not filled (accepted, fill)",
+                       (f1.get("accepted"), f1.get("fill")), (f0.get("accepted", 0), 0))
+            with Load(h, 0.5):
+                o.set(ptt=True)
+                o.idle(0.15)
+                ts0 = tx_state(h)
+                for k in range(40):
+                    other.s.sendto(packet(k + 1, lambda i: 1.0, 240 * k), other.net.dest(PORT_DUCIQ, "unicast"))
+                o.idle(0.15)
+                ts1 = tx_state(h)
+                ctx.eq("keyed: the other source's packets change nothing (TX_STATE)", ts1, ts0)
+                ctx.eq("and the owner is still keyed", (ts1 or 0) & 1, 1)
+                o.set(ptt=False)
+                o.idle(0.06)
+        finally:
+            o.set(ptt=False)
+            o.idle(0.06)
+            h.stop()
+    with Mgmt(ctx.net) as c:
+        n1 = (stats(c) or {}).get("duc_foreign", 0)
+    ctx.eq("GET_STATS duc_foreign counts the 80 packets", n1 - n0, 80)
+    if not fifo:
+        ctx.part("'never fills the FIFO': duc.fifo (reference model)")
+    ctx.part("a source on another IP address: needs a second bench address (net.hosts)")
+
+
+@test("T-B10-38", whole=True)
+def t_b10_38(ctx: Ctx):
+    """With TX source PTT and CW select clear, a DUC-specific packet with EER set, then one with DUC0 rate 384,
+    arriving while keyed: the transmission continues and DUC I&Q is still transmitted; after the PTT release
+    STREAM_STATUS shows the refusal and a new PTT 0->1 edge does not key until a valid DUC-specific packet (B10.6,
+    refusal arriving while keyed; 0022 §87 item 8)."""
+    from .t_atu import tx_state
+    from .t_m3_caps import Load
+    fifo = "duc.fifo" in ctx.endpoint.get("fixtures", [])
+    with Host(ctx.net) as h:
+        o = armed_owner(ctx, h)
+        h.mute()
+        try:
+            with Load(h, 0.5):
+                o.set(ptt=True)
+                o.idle(0.15)
+                h.send(PORT_DUC, duc_specific(eer=True))
+                o.idle(0.05)
+                h.send(PORT_DUC, duc_raw(384, 24))
+                s0 = (ctx.fixture("duc.fifo") or {}).get("sent") if fifo else None
+                o.idle(0.15)
+                s1 = (ctx.fixture("duc.fifo") or {}).get("sent") if fifo else None
+                ctx.eq("the refusals arriving while keyed: the transmission continues", (tx_state(h) or 0) & 1, 1)
+                if fifo:
+                    ctx.check("and DUC I&Q is still transmitted (duc.fifo sent grows)", None not in (s0, s1) and s1 > s0,
+                              f"{s0} -> {s1}")
+                o.set(ptt=False)
+                o.idle(0.06)
+                ctx.eq("after the release STREAM_STATUS shows the refusal (DUC0 not running, reason 3: rate)",
+                       duc0_status(h), (0, SR_RATE))
+                o.set(ptt=True)
+                o.idle(0.15)
+                ctx.eq("a new PTT edge does not key", (tx_state(h) or 0) & 1, 0)
+                o.set(ptt=False)
+                o.idle(0.05)
+                h.send(PORT_DUC, duc_specific())
+                o.idle(0.05)
+                o.set(ptt=True)
+                o.idle(0.15)
+                ctx.eq("after a valid DUC-specific packet a new edge keys", (tx_state(h) or 0) & 1, 1)
+        finally:
+            o.set(ptt=False)
+            o.idle(0.06)
+            h.stop()
+    if not fifo:
+        ctx.part("'DUC I&Q is still transmitted': duc.fifo (reference model)")
