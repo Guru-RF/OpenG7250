@@ -5,6 +5,7 @@ pub mod cap;
 pub mod codes;
 pub mod crypto;
 pub mod duc;
+pub mod encodings;
 pub mod json;
 pub mod keyer;
 pub mod mgmt;

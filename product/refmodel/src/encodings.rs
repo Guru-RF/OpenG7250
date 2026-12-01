@@ -1,0 +1,122 @@
+//! Proposed encodings of Annex P values (spec dry run applied/all 1433d2e): P-SEN-1 (Table P-2) and P-PWR-2
+//! (Table P-3) of 0095, and the values of Table P-4 of 0106. Only with --proposed 0095 / 0106: a value whose length
+//! differs, or that breaks a rule of its table, makes SET_CALIBRATION answer 48 and change nothing (A1.12 item 1).
+//! Fields MSB first (B2.5).
+//!
+//! GPL-3.0-or-later, (c) 2026 ON8ST.
+
+use crate::cap::TX_BANDS;
+
+fn u16_at(v: &[u8], i: usize) -> u32 {
+    u16::from_be_bytes([v[i], v[i + 1]]) as u32
+}
+fn u32_at(v: &[u8], i: usize) -> u32 {
+    u32::from_be_bytes([v[i], v[i + 1], v[i + 2], v[i + 3]])
+}
+fn i32_at(v: &[u8], i: usize) -> i32 {
+    u32_at(v, i) as i32
+}
+
+/// P-SEN-1 decoded (Table P-2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sen1 {
+    pub detector: u8,
+    pub coupler: u8,
+    pub filled: u8,
+    pub n_div: u32,
+    pub supply_c: u32,
+    /// per set: forward c1, c2; reverse c1, c2; exciter c1, c2 (10^-6)
+    pub sets: Vec<[u32; 6]>,
+}
+
+impl Sen1 {
+    /// record `cal_info` (B4.8): bit 0 per band, bits 1-4 filled, [15:8] set count, [31:16] N
+    pub fn cal_info(&self) -> u32 {
+        (self.sets.len() > 1) as u32 | (self.filled as u32 & 0xF) << 1 | (self.sets.len() as u32) << 8 | self.n_div << 16
+    }
+}
+
+pub fn sen1(v: &[u8]) -> Option<Sen1> {
+    if v.len() < 10 {
+        return None;
+    }
+    let n = v[9] as usize;
+    if !(n == 1 || n == TX_BANDS.len()) || v.len() != 10 + 24 * n {
+        return None;
+    }
+    let (detector, coupler, filled) = (v[0], v[1], v[2]);
+    let n_div = u16_at(v, 3);
+    let supply_c = u32_at(v, 5);
+    if detector > 2 || !(1..=2).contains(&coupler) || filled & 0xF0 != 0 || filled & 0b11 != 0b11 || n_div == 0
+        || (filled & 0b1000 == 0 && supply_c != 0)
+    {
+        return None;
+    }
+    let mut sets = Vec::new();
+    for i in 0..n {
+        let b = 10 + 24 * i;
+        let c: [u32; 6] = std::array::from_fn(|k| u32_at(v, b + 4 * k));
+        for q in 0..3 {
+            let filled_q = filled >> q & 1 != 0;
+            let (c1, c2) = (c[2 * q], c[2 * q + 1]);
+            if (!filled_q && (c1 != 0 || c2 != 0)) || (filled_q && c2 == 0) {
+                return None;
+            }
+        }
+        sets.push(c);
+    }
+    Some(Sen1 { detector, coupler, filled, n_div, supply_c, sets })
+}
+
+/// P-PWR-2 (Table P-3): 60 bytes and its order rules.
+pub fn pwr2_ok(v: &[u8]) -> bool {
+    if v.len() != 60 {
+        return false;
+    }
+    let (s1, s2, p_min) = (u32_at(v, 0), u32_at(v, 4), u32_at(v, 8));
+    let (t1, t2, t3, t4) = (i32_at(v, 12), i32_at(v, 16), i32_at(v, 20), i32_at(v, 24));
+    let (hyst, unkey, reduce, over) = (u32_at(v, 28), u32_at(v, 32), u32_at(v, 36), u32_at(v, 40));
+    let p_swr = u32_at(v, 44);
+    s1 > 1000 && s2 > s1 && t2 > t1 && t3 > t2 && t4 > t3 && hyst != 0 && reduce > unkey && over > reduce && p_swr > p_min
+}
+
+/// A value of Table P-4 (0106): its length and rules. None: not a Table P-4 id.
+pub fn p4_ok(id: &str, v: &[u8]) -> Option<bool> {
+    let sets_ok = |n: u8| n == 1 || n as usize == TX_BANDS.len();
+    Some(match id {
+        "P-RF-2" => v.len() == 5 && v[4] <= 1,
+        "P-RF-3" => v.len() == 9 && match v[0] {
+            0 => u32_at(v, 5) == 0,
+            1 => u32_at(v, 1) == 0,
+            _ => false,
+        },
+        "P-PWR-1" => {
+            if v.is_empty() || !sets_ok(v[0]) {
+                return Some(false);
+            }
+            let mut i = 1;
+            for _ in 0..v[0] {
+                let Some(&k) = v.get(i) else { return Some(false) };
+                if !(2..=32).contains(&k) || v.len() < i + 1 + 5 * k as usize {
+                    return Some(false);
+                }
+                let drives: Vec<u8> = (0..k as usize).map(|p| v[i + 1 + 5 * p]).collect();
+                if drives.windows(2).any(|w| w[1] <= w[0]) {
+                    return Some(false);
+                }
+                i += 1 + 5 * k as usize;
+            }
+            i == v.len()
+        }
+        "P-PWR-3" => v.len() == 2,
+        "P-PWR-4" => (v.len() == 1 && v[0] == 0) || (v.len() == 5 && v[0] == 1),
+        "P-PWR-5" => v.len() == 6,
+        "P-SEN-2" => !v.is_empty() && v.len() == 1 + 10 * v[0] as usize,
+        "P-SEN-3" => v.len() == 12,
+        "P-SEN-4" => v.len() == 4,
+        "P-SEN-5" => !v.is_empty() && sets_ok(v[0]) && v.len() == 1 + 4 * v[0] as usize,
+        "P-TIM-1" => v.len() == 4,
+        "P-TIM-2" => v.len() == 8,
+        _ => return None,
+    })
+}

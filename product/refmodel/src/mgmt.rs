@@ -598,6 +598,15 @@ impl Mgmt {
                     r.logf("calibration refused: P-RX-2 not in the encoding of Table P-1");
                     (st::INVALID_CONFIG, vec![], None)
                 }
+                // 0095 (proposed): P-SEN-1 (Table P-2) and P-PWR-2 (Table P-3); 0106 (proposed): Table P-4
+                Some(c) if c.entries.iter().any(|(k, v)| {
+                    (r.cfg.proposed_0095 && k == "P-SEN-1" && crate::encodings::sen1(v).is_none())
+                        || (r.cfg.proposed_0095 && k == "P-PWR-2" && !crate::encodings::pwr2_ok(v))
+                        || (r.cfg.proposed_0106 && crate::encodings::p4_ok(k, v) == Some(false))
+                }) => {
+                    r.logf("calibration refused: a value not in its encoding (Annex P Tables P-2 to P-4)");
+                    (st::INVALID_CONFIG, vec![], None)
+                }
                 Some(c) => {
                     let complete = c.complete();
                     let id = c.id;

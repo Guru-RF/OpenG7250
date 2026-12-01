@@ -227,6 +227,9 @@ pub struct Config {
     pub proposed_0101: bool,
     /// 0098: GET_SENSORS_RAW; 0102: P-SEN-6 (the simulated set holds it): TLM_PA_TEMP valid, converted from the raw word
     pub proposed_0098: bool,
+    /// 0095: P-SEN-1 (Table P-2) and P-PWR-2 (Table P-3) decoded, the record filled from P-SEN-1; 0106: Table P-4
+    pub proposed_0095: bool,
+    pub proposed_0106: bool,
     pub proposed_0102: bool,
     /// The TX IQ underrun unkey of B10.5 (reason 3): on by default since the bench feeds DUC I&Q wherever it keys
     /// PTT (step 3 of the coordinator's plan, 30 Nov 2026); --underrun off turns it off.
@@ -274,6 +277,8 @@ impl Default for Config {
             proposed_0103: false,
             proposed_0101: false,
             proposed_0098: false,
+            proposed_0095: false,
+            proposed_0106: false,
             proposed_0102: false,
             underrun: true,
             relays_settle: false,
@@ -885,6 +890,21 @@ impl Radio {
     pub fn rebuild_record(&mut self) {
         let complete = self.cal.as_ref().map_or(false, |c| c.complete());
         self.record = cap::build(&self.cfg, complete, self.has_param("P-RX-2"));
+        // 0095: a P-SEN-1 of Table P-2 fills cal_info, cal_supply_c, cal_power and coupler (B4.8; B4.7)
+        if self.cfg.proposed_0095 {
+            let sen1 = self.cal.as_ref().and_then(|c| c.entries.iter().find(|(k, _)| k == "P-SEN-1"))
+                .and_then(|(_, v)| crate::encodings::sen1(v));
+            if let Some(s) = sen1 {
+                self.record[0x57] = s.cal_info();
+                self.record[0x58] = s.supply_c;
+                for (i, set) in s.sets.iter().enumerate() {
+                    for (k, c) in set.iter().enumerate() {
+                        self.record[0x59 + 6 * i + k] = *c;
+                    }
+                }
+                self.record[0xBB] = s.coupler as u32;
+            }
+        }
     }
     /// A counter: a name of Table M-6, or one of the model's own (at most 16 characters, Table M-1).
     pub fn count(&mut self, what: &str) {
