@@ -57,7 +57,7 @@ are measured (0036; Annex P, freeze rule).
   ON8ST.
 - After 1.0: 0067–0083, accepted by ON8ST between 2026-11-22 and 2026-11-27, listed under "After
   1.0" in `spec/CHANGELOG.md`. A spec version that holds them is ON8ST's to tag before r1.0.
-- **Proposed, not accepted:** 0084–0112 (`analysis/decision-sheet-0084-0111.md`, and 0112). r1.0
+- **Proposed, not accepted:** 0084–0112 (`analysis/decision-sheet-0084-0112.md`). r1.0
   holds a proposed decision only once ON8ST has accepted it. Those that shape r1.0 most:
   - on transmit, 0084–0091, 0107 and 0108;
   - on the evidence that closes M3 and M4, 0092, 0093 and 0109;
