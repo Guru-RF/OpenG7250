@@ -12,7 +12,7 @@ class Reader:
     def __init__(self, arm_state, tx_state, token):
         self.v = {TX_ARM_STATE: arm_state, TX_STATE: tx_state, TX_ARM_TOKEN: token}
 
-    def write(self, pairs, timeout=0.3):
+    def write(self, pairs, timeout=0.3, radio=False):
         return [(a, self.v[a]) for a, _ in pairs if a in self.v]
 
 

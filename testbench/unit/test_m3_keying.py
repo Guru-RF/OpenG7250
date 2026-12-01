@@ -80,7 +80,7 @@ class FakeHost:
     def keepalive(self, **kw):
         self.r.hp(**kw)
 
-    def write(self, pairs, timeout=0.3):
+    def write(self, pairs, timeout=0.3, radio=False):
         return self.r.write(pairs)
 
     def stop(self, *a, **k):

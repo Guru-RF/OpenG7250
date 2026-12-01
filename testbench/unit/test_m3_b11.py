@@ -128,7 +128,7 @@ class FakeHost:
         from testbench.p2 import high_priority
         self.send(PORT_HP, high_priority(run=True, **kw))
 
-    def write(self, pairs, timeout=0.3):
+    def write(self, pairs, timeout=0.3, radio=False):
         if self.running:
             self.keepalive(**self.hp_kw)
         return self.r.write(pairs)

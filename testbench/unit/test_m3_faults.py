@@ -71,7 +71,7 @@ class FakeHost:
     def keepalive(self, **k):
         self.r.ptt = bool(k.get("ptt"))
 
-    def write(self, pairs, timeout=0.3):
+    def write(self, pairs, timeout=0.3, radio=False):
         return self.r.write(pairs)
 
     def stop(self, *a, **k):

@@ -141,7 +141,7 @@ class Host:
         out, self.r.out = self.r.out, []
         return out
 
-    def write(self, pairs, timeout=0.3):
+    def write(self, pairs, timeout=0.3, radio=False):
         self.keepalive()
         self.send(PORT_REG, regs(pairs))
         got = []

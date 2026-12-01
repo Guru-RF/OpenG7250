@@ -63,8 +63,9 @@ class Owner:
             self.h.recv(min(HP_EVERY_S, max(0.0, end - time.monotonic())))
 
     def write(self, pairs, timeout: float = 0.05):
+        """The answers over `timeout` of radio time (Host.recv_radio)."""
         self.h.hp_kw = dict(self.hp)
-        return self.h.write(pairs, timeout)
+        return self.h.write(pairs, timeout, radio=True)
 
 
 def rejected(ans, reason: str) -> bool:

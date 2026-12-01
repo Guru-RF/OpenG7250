@@ -23,8 +23,9 @@ LIMIT_ATU_TIME = 8
 
 
 def read(h: Host, a: int):
-    """A read-only register read by a write (B8.4a); the answer comes within 5 ms (B8.4)."""
-    return value(h.write([(a, 0)], timeout=0.05), a)
+    """A read-only register read by a write (B8.4a); the answer comes within 5 ms (B8.4). The answers are collected
+    for 50 ms of radio time (Host.recv_radio), so a slow emulator does not lose a late answer."""
+    return value(h.write([(a, 0)], timeout=0.05, radio=True), a)
 
 
 def tx_state(h: Host):
@@ -57,7 +58,7 @@ def wait(h: Host, s: float):
 
 
 def start(ctx, h: Host, label: str) -> bool:
-    ans = h.write([(ATU_TUNE, 1)], timeout=0.05)
+    ans = h.write([(ATU_TUNE, 1)], timeout=0.05, radio=True)
     ok = ctx.eq(f"{label}: ATU_TUNE = 1 starts a cycle (no rejection)", write_status(ans), [])
     ts = tx_state(h)
     ctx.eq(f"{label}: keyed, TX source 4 ATU, ATU_STATE 2", (None if ts is None else (ts & 1, (ts >> 8) & 0xF), atu_state(h)),

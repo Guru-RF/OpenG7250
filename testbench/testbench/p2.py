@@ -314,19 +314,38 @@ class Host:
             got += self.recv(min(every, left), from_port)
         return got
 
-    def write(self, pairs, timeout: float = 0.3):
+    def write(self, pairs, timeout: float = 0.3, radio: bool = False):
         """Register write; returns all register pairs received within the timeout. While this
         host runs a session, a keepalive goes first (memory-mapped packets do not feed the
-        watchdog, B5.6)."""
+        watchdog, B5.6). `radio`: the timeout is radio time (recv_radio), so a slow emulator
+        does not lose a late answer."""
         if self.running:
             # the same High Priority state again: a write must not release a PTT the test holds
             # (P2 orders nothing between ports, B8.4, so a PTT 0 here could reach the radio first)
             self.keepalive(**getattr(self, "hp_kw", {}))
         self.send(PORT_REG, regs(pairs))
         out = []
-        for p, d, _ in self.recv(timeout, PORT_REG):
+        for p, d, _ in (self.recv_radio if radio else self.recv)(timeout, PORT_REG):
             out += parse_regs(d)
         return out
+
+    def recv_radio(self, radio_s: float, from_port: int | None = None) -> list:
+        """recv over radio_s of radio time (Host.radio_clock, set per test by core.run_one: hw.observe on an
+        emulator, the wall clock on the model); host time where no clock is set (the radio, the drill). The window
+        lasts at least radio_s of host time too, never shorter than a host-time window; the host wait gives up after
+        core.WALL_CAP (12 times radio_s + 60 s, as mgmt.send_retransmit)."""
+        if not Host.radio_clock:
+            return self.recv(radio_s, from_port)
+        from .core import WALL_CAP
+        clock = Host.radio_clock()
+        r0, w0, got = clock(), time.monotonic(), []
+        while True:
+            w = time.monotonic() - w0
+            if (w >= radio_s and clock() - r0 >= radio_s) or w > WALL_CAP[0] * radio_s + WALL_CAP[1]:
+                return got
+            # steps of 20 ms at most, the last host step cut to what is left: where the radio's clock keeps host time
+            # (the model) the window is radio_s exactly, as a host-time window; no later push gets into it
+            got += self.recv(min(0.02, radio_s - w) if w < radio_s else 0.02, from_port)
 
     def cap_request(self, timeout: float = 0.5, retry: bool = True):
         """CAP_REQUEST; without an answer, one retry after 1 s (B4.4 item 4: a non-owner is
