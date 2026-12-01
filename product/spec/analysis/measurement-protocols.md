@@ -491,8 +491,8 @@ set per band.
 - **O6 — P-SEN-5's sets.** Table P-4 (0106) gives P-SEN-5 "per set" values, and "per set" there
   means one set per `tx_band` entry, which does not fit a receive level. ctl proposes sets by
   receive frequency range: `{sets: [{start_hz, stop_hz, level_fs_cdbm}]}`, one `measure rxlevel`
-  run per range, with the level at ADC full scale in 0.01 dBm. That would amend 0106 before
-  acceptance, for ON8ST. P-SEN-5 is level 2 (part C) and outside the freeze rule under 0096, so
+  run per range, with the level at ADC full scale in 0.01 dBm. 0106 point 5 now proposes this form
+  (amended before acceptance, 2026-12-01), for ON8ST. P-SEN-5 is level 2 (part C) and outside the freeze rule under 0096, so
   it has no protocol in this file. ctl uses that form provisionally.
 - **O7 — Exciter power.** The exciter word measures before the PA, so no instrument of 0.3 is a
   reference for it, and P-SEN-1 leaves it unfilled (2.3). The HIS question: is there a point
