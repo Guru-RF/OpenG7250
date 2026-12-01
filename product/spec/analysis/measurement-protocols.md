@@ -114,7 +114,8 @@ Rules:
   on the radio (A1.12 item 1).
 - `readings` holds every logged row, used or not: one object per row, keyed by the logging
   tool's CSV column names, in the CSV's units (counts, dBm, Hz, mW), with `"used": true` on the
-  rows the derivation uses. A row may carry its own `source`, overriding the envelope's. So a
+  rows the derivation uses. A used row may hold columns the derivation ignores (for example the
+  exciter words of a 2.3 row, 2.3). A row may carry its own `source`, overriding the envelope's. So a
   value can be derived again from the file alone.
 - Until 0098 is in force, raw words come from the High Priority status (`source` "hp_status":
   owner only, forward, reverse and exciter power and supply only, at the status rate of B9). The
@@ -223,7 +224,7 @@ words, then unkey.
 Derivation per band: least squares through the origin of √W against x / N gives
 *c1* / √*c2*, hence *c1* with *c2* of 2.1, for forward power only. The exciter word measures
 before the PA, and the wattmeter reads after it, so the wattmeter is no reference for it: the
-exciter words are logged (`used` false), no exciter constants are fitted, "filled" bit 2 stays
+exciter words stay in their rows as logged, unused by the derivation; no exciter constants are fitted, "filled" bit 2 stays
 clear and the exciter constants are 0, until the HIS names a point where exciter power can be
 measured (O7).
 Checks:
