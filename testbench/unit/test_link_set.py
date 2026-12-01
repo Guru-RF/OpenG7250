@@ -9,6 +9,7 @@ from testbench import t_b5_more as B
 
 class FakeCtx:
     net = "net"
+    endpoint: dict = {}  # tb/proposed's T-B5-12 reads the switches (0110)
 
     def __init__(self):
         self.calls, self.notes = [], []

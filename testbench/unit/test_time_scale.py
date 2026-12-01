@@ -138,7 +138,7 @@ class Scaled(unittest.TestCase):
 
     def test_t_b5_12_is_a_named_skip_above_scale_1(self):
         from testbench import t_b5_more
-        ctx = mock.Mock()
+        ctx = mock.Mock(endpoint={})  # T-B5-12 reads the 0110 switch from the endpoint
         with mock.patch.object(p2.Host, "time_scale", 2.0):
             with self.assertRaises(core.Skip) as e:
                 t_b5_more.t_b5_12(ctx)

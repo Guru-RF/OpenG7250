@@ -300,10 +300,16 @@ def t_b5_09(ctx: Ctx):
         link(ctx, 100)
 
 
-@test("T-B5-12", whole=True)  # the reason value waits for decision 0110
+ALL_8 = 8 | 8 << 8 | 8 << 16 | 8 << 24  # 0110: every stream byte reads 8 (LINK)
+
+
+@test("T-B5-12", whole=True)  # without 0110 the reason value waits for the decision
 def t_b5_12(ctx: Ctx):
     """On a 10 Mbit/s link no High Priority status is sent; each run request and CAP_REQUEST is answered with
-    LINK_STATUS and STREAM_STATUS, at most once per 100 ms."""
+    LINK_STATUS and STREAM_STATUS, at most once per 100 ms. Under proposed decision 0110 (a model started with
+    --proposed 0110): every stream byte of STREAM_STATUS reads 8, also for a CAP_REQUEST before any run bit."""
+    from .t_proposed import proposed
+    p0110 = proposed(ctx, "0110")
     ctx.need("link.set")
     from . import p2
     if p2.scale() > 1:  # its burst and its answer count are host-timed by design (a quiet-part test)
@@ -314,6 +320,13 @@ def t_b5_12(ctx: Ctx):
     radio_pause(0.15)  # past link_up's last LINK_STATUS answer: the 100 ms spacing starts fresh
     try:
         with Host(ctx.net) as h:
+            if p0110:
+                h.send(PORT_REG, h_regs([(CAP_REQUEST, 1)]))  # before any run bit
+                first = [pr for _, pr in reg_answers(h.recv(0.3, PORT_REG))]
+                ss0 = next((find(pr, STREAM_STATUS) for pr in first if find(pr, STREAM_STATUS) is not None), None)
+                ctx.eq("0110: a CAP_REQUEST before any run bit: every STREAM_STATUS byte reads 8",
+                       None if ss0 is None else f"{ss0 & 0x7F7F7F7F:#010x}", f"{ALL_8:#010x}")
+                h.recv(0.15)
             got = []
             t0 = time.monotonic()
             while time.monotonic() - t0 < 1.0:  # a run request every 20 ms
@@ -329,10 +342,14 @@ def t_b5_12(ctx: Ctx):
                       6 <= len(ans) <= 11 and all(g >= 0.09 for g in gaps), f"{len(ans)} answers, gaps {[round(g, 3) for g in gaps]}")
             ss = find(ans[0][1], STREAM_STATUS) if ans else None
             # the reason value is proposed decision 0110 (spec abde78a): B5.8 says 8, Table B8-3's order (10, 9, 8)
-            # gives 9 with no session; spec/draft carries both texts until ON8ST answers. Reported here, judged on
-            # tb/proposed under 0110
-            ctx.part(f"STREAM_STATUS's reason on a slow link (8 by B5.8, 9 by Table B8-3's order): pending decision "
-                     f"0110; here DDC0 reads {None if ss is None else ss & 0x7F}")
+            # gives 9 with no session; spec/draft carries both texts until ON8ST answers. Judged under 0110, a part
+            # without it
+            if p0110:
+                vals = sorted({f"{find(pr, STREAM_STATUS) & 0x7F7F7F7F:#010x}" for _, pr in ans})
+                ctx.eq("0110: every run request's answer: every STREAM_STATUS byte reads 8", vals, [f"{ALL_8:#010x}"])
+            else:
+                ctx.part(f"STREAM_STATUS's reason on a slow link (8 by B5.8, 9 by Table B8-3's order): pending decision "
+                         f"0110; here DDC0 reads {None if ss is None else ss & 0x7F}")
             h.recv(0.15)
             h.send(PORT_REG, h_regs([(CAP_REQUEST, 1)]))
             got = h.recv(0.3, PORT_REG)
