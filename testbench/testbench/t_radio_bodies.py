@@ -408,3 +408,219 @@ def t_a1_38(ctx: Ctx):
     time.sleep(0.3)
     wait_reachable(ctx, "FACTORY_RESET", 40)
 
+
+# ---- batch 2: resets, races and takeovers (T-A1-29, -40, T-A2-14, T-B5-04) --------------------------------------
+def model_t_rf_off_us(ctx) -> int:
+    """t_rf_off of the model (endpoint model.t_rf_off_ms), else params t_rf_off_ms, else 30 ms."""
+    v = (ctx.endpoint.get("model") or {}).get("t_rf_off_ms") or ctx.params.get("t_rf_off_ms", 30)
+    return int(v) * 1000
+
+
+@test("T-A1-29", whole=True)
+def t_a1_29(ctx: Ctx):
+    """RESTART and FACTORY_RESET while keyed at full power: the unkey comes first, and no relay moves and the reset does
+    not start until forward power is below P_rf_off or t_rf_off has passed (reference model; A1.9). Judged on the
+    t_rf_off branch, best on a model with a long t_rf_off (--t-rf-off-ms 200): the reply (sent when RF is gone, just
+    before the reset) comes no earlier than t_rf_off after the unkey, and no T/R or band relay moves before it. The
+    forward-power branch is a part: on the model a forward power held above P_rf_off (1 W) after the unkey is also above
+    the "RF while not keyed" threshold (500 mW) and raises that fault."""
+    ctx.need("rf.log")
+    from .mgmt import Mgmt, read_log
+    from .p2 import wait_reachable
+    from .t_m3_caps import Load
+    from .t_m3_rfpath import mark
+    from .t_mgmt import secret_of
+    from .t_update import updating
+    s = secret_of(ctx)
+    t_off = model_t_rf_off_us(ctx)
+    for cmd in ("RESTART", "FACTORY_RESET"):
+        with Host(ctx.net) as h:
+            from .t_b10_more import armed_owner
+            o = armed_owner(ctx, h, drive=255)
+            h.mute()
+            try:
+                with Load(h, 1.0):  # full power: full drive, full-scale I&Q
+                    o.set(ptt=True)
+                    o.idle(0.15)
+                    ctx.fixture("rf.log", action="start")
+                    with updating(ctx, s, restart_at_end=False) as u:
+                        r = u.req(cmd)
+                        t_reply = mark(ctx)
+                ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
+            finally:
+                h.running = False
+                h.stop()
+        off = next((e["t_us"] for e in ev if e["kind"] == "key" and e["value"] == 0), None)
+        # after the unkey only: rf.log's start entry gives the relay state in force, not a move
+        moved = [e for e in ev if e["kind"] in ("tr", "relay") and off is not None and off < e["t_us"] < off + t_off - 2_000]
+        ctx.eq(f"{cmd} while keyed at full power: answered 0", r["status"] if r else None, 0)
+        ctx.check(f"{cmd}: the unkey comes first (rf.log key 0)", off is not None, f"{ev[:4]}")
+        ctx.eq(f"{cmd}: no T/R or band relay move before t_rf_off ({t_off / 1000:g} ms) after the unkey", moved, [])
+        ctx.check(f"{cmd}: the reply (the reset follows it) not before t_rf_off after the unkey",
+                  off is not None and t_reply - off >= t_off - 2_000, f"{(t_reply - off) / 1000 if off else None} ms")
+        if cmd == "FACTORY_RESET":
+            ctx.endpoint.get("_learned", {}).pop("secret", None)  # the factory reset cleared it
+        time.sleep(0.3)
+        wait_reachable(ctx, cmd, 40)
+        if cmd == "RESTART":
+            with Mgmt(ctx.net) as c:
+                ctx.check("the RESTART reset happened (a 'restart: restart' line)",
+                          any(e[2] == "restart: restart" for e in read_log(c)), "no line")
+    ctx.part("the forward-power branch (forward power below P_rf_off before t_rf_off): P-RF-3's threshold mode; on the "
+             "model a held power above 1 W is also an RF-while-not-keyed fault")
+
+
+@test("T-A1-40", whole=True)
+def t_a1_40(ctx: Ctx):
+    """An arm write and UPDATE_BEGIN sent so that they reach the radio within 1 ms of each other, repeated 1000 times:
+    each time either the arm is confirmed and UPDATE_BEGIN gets status 50, or UPDATE_BEGIN succeeds and the arm is
+    rejected with MAINTENANCE; never both (reference model; A1.8). Each repetition that begins an update needs a RESTART
+    to end its update state, so the model run makes N repetitions (params a1_40_runs, default 40) and names the rest a
+    part."""
+    from .mgmt import Mgmt
+    from .p2 import PORT_REG, ARM_MAGIC as AM, wait_reachable
+    from .t_b10_more import arm_word, token, unarmed_owner
+    from .t_mgmt import secret_of
+    from .t_update import facts, image, newer, pkg, updating
+    from .update import begin_payload
+    s = secret_of(ctx)
+    n = int(ctx.params.get("a1_40_runs", 40))
+    both, neither, armed_n, begun_n = 0, 0, 0, 0
+    for k in range(n):
+        with Host(ctx.net) as h, Mgmt(ctx.net) as c:
+            unarmed_owner(ctx, h)
+            u_facts = None
+            with updating(ctx, s, restart_at_end=False) as u:
+                u_facts = facts(ctx, u)
+            run, other, ver, lay = u_facts
+            tok = token(h)
+            ch = c.challenge()
+            img = image(600, seed=400 + k)
+            msg = build(CMD["UPDATE_BEGIN"], begin_payload(0, pkg(img, newer(ver), other)), c.next_id(), flags=1)
+            msg += hmac.new(s, ch + msg, hashlib.sha256).digest()
+            from .p2 import TX_ARM, PORT_REG as PR
+            arm_pkt = None
+            if k % 2:
+                c.post(msg)
+                ans = h.write([(TX_ARM, (tok or 0) ^ AM)], 0.2)
+            else:
+                import threading
+                t = threading.Thread(target=lambda: c.post(msg))
+                t.start()
+                ans = h.write([(TX_ARM, (tok or 0) ^ AM)], 0.2)
+                t.join()
+            rep = c.listen(msg, 2.0)
+            st = value(ans, TX_ARM_STATE)
+            w = arm_word(st) if st is not None else None
+            status = rep[0]["status"] if rep else None
+            armed = w is not None and w[0] == 1
+            begun = status == 0
+            armed_n += armed
+            begun_n += begun
+            if armed and begun:
+                both += 1
+            if not armed and not begun:
+                neither += 1
+            if armed:
+                h.write([(TX_ARM, 0)])
+            if not begun:
+                # the UPDATE_BEGIN went through this plain socket, which then holds the write session: end it, or the
+                # next requests of other sockets get 35 for 60 s (A1.10)
+                c.authed("END_WRITE_SESSION", s)
+            h.running = False
+            h.stop()
+            if begun:
+                with updating(ctx, s) as u2:  # UPDATE_ABORT, then the RESTART that ends the update state
+                    u2.req("UPDATE_ABORT")
+    ctx.eq(f"{n} races: never both the arm confirmed and UPDATE_BEGIN 0", both, 0)
+    ctx.eq(f"{n} races: never neither (one of them wins each time)", neither, 0)
+    ctx.notes.append(f"{n} races: the arm won {armed_n}, UPDATE_BEGIN won {begun_n}")
+    if not (armed_n and begun_n):
+        ctx.part(f"both outcomes of the race: here {'the arm' if armed_n else 'UPDATE_BEGIN'} won every time (the "
+                 "model serves its sockets in a fixed order within a tick), so the other branch is not exercised")
+    ctx.part(f"1000 repetitions: {n} run here (each won UPDATE_BEGIN needs a RESTART)")
+
+
+@test("T-B5-04")
+def t_b5_04(ctx: Ctx):
+    """Takeover while armed and keyed unkeys, drops the arm with TAKEOVER, sends a last TX_ARM_STATE to the old owner,
+    and serves the new host unarmed. The new host: another bench socket (another port)."""
+    with Host(ctx.net) as a:
+        o = keyed_owner(ctx, a)
+        try:
+            queued_pushes(a)
+            with Host(ctx.net) as b:
+                b.start(pa=True)
+                got_b = sum((parse_regs(d) for _, d, _ in b.recv(0.3, PORT_REG)), [])
+                pushes_a = queued_pushes(a)
+                last = [v for adr, v in pushes_a if adr == TX_ARM_STATE]
+                ctx.check("the old owner gets a last TX_ARM_STATE: disarmed, drop reason TAKEOVER (4)",
+                          bool(last) and last[-1] & 0xF == 0 and last[-1] >> 16 & 0xFF == 4, f"{last}")
+                ts = [v for adr, v in pushes_a if adr == TX_STATE]
+                ctx.check("and the unkey before it (a TX_STATE push showing unkeyed)", any(v & 1 == 0 for v in ts), f"{ts}")
+                st = read(b, TX_ARM_STATE)
+                ctx.eq("the new host is served unarmed", None if st is None else st & 0xF, 0)
+                ts_b = read(b, TX_STATE)
+                ctx.eq("and not keyed", None if ts_b is None else ts_b & 1, 0)
+                b.stop()
+        finally:
+            a.running = False
+            a.stop()
+
+
+@test("T-A2-14", whole=True)
+def t_a2_14(ctx: Ctx):
+    """Host A sets PA enable, CW select, break-in, hang delay 500 ms, RF delay 20 ms, keyer speed 20 wpm and EER; host
+    B takes over with a High Priority packet only: TX_STATE bit 4 shows PA disabled, KEY keys nothing, CWX forms no
+    element, no EER refusal stands, and DUC rate and bits read 192 and 24; the same holds after A clears run and starts
+    again with a run bit only (A3.6a). The new host: another bench socket. "DUC rate and bits read 192 and 24": no
+    STREAM_STATUS DUC0 refusal (3, 4 or 12) stands."""
+    from .p2 import PORT_DISC, PORT_DUC, PORT_HP, general, high_priority
+    from .t_atu import F_TX
+    from .t_b10_more import duc0_status
+    from .t_cw import BREAK_IN
+    def a_settings(h):
+        h.send(PORT_DISC, general(pa=True))
+        b = bytearray(duc_specific(eer=True, cw=0x02 | BREAK_IN, speed=20, weight=50, hang=500))
+        b[13] = 20
+        h.send(PORT_DUC, bytes(b))
+        h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX))
+        h.running = True
+        h.recv(0.2)
+
+    def judge(label, h):
+        ts = read(h, TX_STATE)
+        ctx.eq(f"{label}: TX_STATE bit 4 (PA disabled by the host)", None if ts is None else ts >> 4 & 1, 1)
+        d = duc0_status(h)
+        ctx.check(f"{label}: no EER, rate or bits refusal stands (STREAM_STATUS DUC0 reason not 12, 3 or 4)",
+                  d is not None and d[1] not in (3, 4, 12), f"{d}")
+        for _ in range(5):
+            h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, cwx=CWX | DOT))
+            time.sleep(0.02)
+        h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX))
+        h.recv(0.1)
+        ts = read(h, TX_STATE)
+        ctx.eq(f"{label}: CWX forms no element (not keyed)", None if ts is None else ts & 1, 0)
+
+    from .p2 import duc_specific
+    from .t_cw import CWX, DOT
+    with Host(ctx.net) as a:
+        a_settings(a)
+        with Host(ctx.net) as b:
+            b.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX))  # a High Priority packet only
+            b.running = True
+            b.recv(0.2)
+            judge("host B after its takeover", b)
+            b.stop()
+        a.running = False
+    with Host(ctx.net) as a:
+        a_settings(a)
+        a.send(PORT_HP, high_priority(run=False, duc0_hz=F_TX))
+        a.recv(0.1)
+        a.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX))  # run again with a run bit only
+        a.running = True
+        a.recv(0.2)
+        judge("host A after run cleared and set again", a)
+        a.stop()
+    ctx.part("KEY keys nothing: the KEY pin (hw.input)")
+
