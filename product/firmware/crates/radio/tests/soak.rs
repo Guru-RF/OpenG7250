@@ -16,6 +16,8 @@
 //! - every counter only rises: the management statistics, TRIP_COUNT, the B11.6a counters.
 //! Bounded (the step count is fixed), so it stays in the suite.
 
+mod common;
+
 use g7250_proto::mgmt::{self, payload::Identify, Command};
 use g7250_radio::mgmt::{Ctx, NoUpdate, Server};
 use g7250_radio::record::{build, Params};
@@ -186,19 +188,10 @@ impl Radio {
         };
         let mut up = NoUpdate;
         let mut ctx = Ctx {
-            now_ms: now,
-            own_ip: [192, 168, 1, 20],
-            own_mask: [255, 255, 255, 0],
-            identify: &id,
-            config: &[1, 1, 0],
-            calibration: &[0u8; 37],
-            rng: &mut rng,
             secret: Some(&SECRET),
             p2_session: self.session.running(),
             armed: self.tx.state() != ArmState::Disarmed,
-            c3_lost: false,
-            update: &mut up,
-            prx2_candidates: false,
+            ..common::ctx(now, &id, &mut rng, &mut up)
         };
         let mut out = [0u8; mgmt::MAX_REPLY];
         let r = self.server.handle(from, d, &mut ctx, &mut out).map(|len| out[..len].to_vec());

@@ -13,6 +13,8 @@
 //! 7251 (mgmt::check, the whole management server, every payload decoder behind it), DHCP
 //! replies and ARP frames.
 
+mod common;
+
 use g7250_proto::mgmt::{self, payload, tlv, Command};
 use g7250_proto::{dhcp, discovery, ipv4ll};
 use g7250_radio::duc_fifo::DucFifo;
@@ -225,19 +227,10 @@ fn fuzz_port_7251_management_requests() {
         };
         let mut up = NoUpdate;
         let mut ctx = Ctx {
-            now_ms: i as u64,
-            own_ip: [192, 168, 1, 20],
-            own_mask: [255, 255, 255, 0],
-            identify: &id,
-            config: &[1, 1, 0],
-            calibration: &[0u8; 37],
-            rng: &mut rng,
             secret: (r.below(2) == 0).then_some(&secret),
             p2_session: r.below(2) == 0,
-            armed: false,
             c3_lost: r.below(10) == 0,
-            update: &mut up,
-            prx2_candidates: false,
+            ..common::ctx(i as u64, &id, &mut rng, &mut up)
         };
         let mut out = [0u8; mgmt::MAX_REPLY];
         if let Some(n) = s.handle(HOSTS[r.below(3) as usize], &d, &mut ctx, &mut out) {
@@ -392,21 +385,7 @@ fn port_7251_dropped_frames_get_no_reply_answers_echo_the_id_and_identify_still_
             true
         };
         let mut up = NoUpdate;
-        let mut ctx = Ctx {
-            now_ms: now,
-            own_ip: [192, 168, 1, 20],
-            own_mask: [255, 255, 255, 0],
-            identify: &id,
-            config: &[1, 1, 0],
-            calibration: &[0u8; 37],
-            rng: &mut rng,
-            secret: secret_set.then_some(&secret),
-            p2_session: false,
-            armed: false,
-            c3_lost: false,
-            update: &mut up,
-            prx2_candidates: false,
-        };
+        let mut ctx = Ctx { secret: secret_set.then_some(&secret), ..common::ctx(now, &id, &mut rng, &mut up) };
         let mut out = [0u8; mgmt::MAX_REPLY];
         s.handle(src, d, &mut ctx, &mut out).map(|n| out[..n].to_vec())
     };

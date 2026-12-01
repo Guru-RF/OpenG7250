@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Radio end of the management channel, step 2 (A1.4, A1.10, Annex M).
+mod common;
+
 use g7250_proto::mgmt::{self, payload::Identify, Command, Status};
 use g7250_proto::mgmt::payload::Package;
 use g7250_radio::mgmt::{Ctx, Effect, Reason, Server, Updater, FIRST_SECRET_WINDOW_MS};
@@ -132,19 +134,15 @@ impl World {
             !fails
         };
         let mut ctx = Ctx {
-            now_ms: now,
             own_ip: self.own,
             own_mask: MASK,
-            identify: &self.id,
             config: &self.config,
-            calibration: &[0u8; 37],
-            rng: &mut rng,
             secret: self.secret.as_ref(),
             p2_session: self.p2,
             armed: self.armed,
             c3_lost: self.c3_lost,
-            update: &mut self.up,
             prx2_candidates: self.prx2_candidates,
+            ..common::ctx(now, &self.id, &mut rng, &mut self.up)
         };
         let mut out = [0u8; mgmt::MAX_REPLY];
         let mut flags = 0;
