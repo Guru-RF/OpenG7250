@@ -7,6 +7,7 @@
 #   out/g7250.elf           boot stage + slot A in one file, for a single-file loader (0034)
 #   out/*.bin               flat sealed images; out/SHA256SUMS
 #   out/size.txt            flash and RAM per image against the budget (board/check-size.py)
+#   out/BUILD.txt           how this image was built and how to rebuild it bit for bit
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here"
@@ -30,7 +31,7 @@ if [ "${1:-}" = "--repro" ]; then
   (cd "$top" && git archive --format=tar HEAD) | tar -x -f - -C "$dir"
   echo "== --repro: building $rev in $dir"
   # The copy has no .git: the revision comes from here.
-  G7250_REV="$rev" sh "$dir/${prefix}build.sh"
+  G7250_REV="$rev" G7250_REPRO=1 sh "$dir/${prefix}build.sh"
   rm -rf "$here/out"
   cp -R "$dir/${prefix}out" "$here/out"
   echo "== --repro: out/ copied back to $here/out"
@@ -147,7 +148,20 @@ for slot in a b; do
   done
 done
 
-(cd "$out" && shasum -a 256 size.txt g7250.elf g7250-boot.elf g7250-app-a.elf g7250-app-b.elf ./*.bin ./*.g7pk test/g7250-app-a-compact.elf test/g7250-app-a-fill.elf test/g7250-compact.elf test/g7250-fill.elf test/*.pkg > SHA256SUMS)
+# The image's own README: its commit, where and with what it was built, and how to rebuild it bit
+# for bit (README "Build"). A --repro build names the fixed path every builder uses.
+{
+  echo "G7250 main firmware image"
+  echo "revision:  $G7250_REV"
+  echo "built in:  $here"
+  echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro: the fixed path above)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"
+  echo "toolchain: $(rustc -V 2>/dev/null) / $(cargo -V 2>/dev/null)"
+  echo
+  echo "To rebuild and compare: check out $G7250_REV, run product/firmware/build.sh --repro on a clean"
+  echo "tree, and compare out/SHA256SUMS with this folder's. A --repro build of the same commit"
+  echo "gives the same sums on any builder (README \"Build\")."
+} > "$out/BUILD.txt"
+(cd "$out" && shasum -a 256 BUILD.txt size.txt g7250.elf g7250-boot.elf g7250-app-a.elf g7250-app-b.elf ./*.bin ./*.g7pk test/g7250-app-a-compact.elf test/g7250-app-a-fill.elf test/g7250-compact.elf test/g7250-fill.elf test/*.pkg > SHA256SUMS)
 echo "== out/ holds exactly what SHA256SUMS lists"
 listed=$(cd "$out" && awk '{print $2}' SHA256SUMS | sed 's#^\./##' | sort)
 present=$(cd "$out" && find . -type f ! -name SHA256SUMS | sed 's#^\./##' | sort)
