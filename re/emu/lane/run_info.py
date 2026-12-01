@@ -95,6 +95,8 @@ def main(a):
         "model_proposed": [x.strip() for x in os.environ.get("G7250_MODEL_PROPOSED", "").split(",") if x.strip()] or None,
         # G7250_BUILD_PWR2 (2026-12-01): the endpoint's emulator.build_pwr2 as the run was told (None: not stated)
         "build_pwr2": {"1": True, "0": False}.get(os.environ.get("G7250_BUILD_PWR2", "")),
+        # G7250_RENODE_EXTRA (2026-12-01, the speed study): Renode settings beside the defaults; never a counted run
+        "renode_extra": [c.strip() for c in os.environ.get("G7250_RENODE_EXTRA", "").split(";") if c.strip()] or None,
         "lane": {"gate": os.environ.get("G7250_LANE_GATE"), "port_base": os.environ.get("G7250_LANE_PORT_BASE") or "search",
                  "multi_lane": os.environ.get("G7250_MULTI_LANE"), "no_fixed_ports": os.environ.get("G7250_NO_FIXED_PORTS") == "1"},
         "host": socket.gethostname().split(".")[0],
@@ -119,7 +121,8 @@ def line(i):
         "gate %s port_base %s" % (i["lane"]["gate"], i["lane"]["port_base"]),
         ", part %s (rgate --%s)" % (rp.get("part"), rp.get("mode")) if rp else "") + (
         ", MODEL.PROPOSED %d decisions: an uncounted trial" % len(i["model_proposed"]) if i.get("model_proposed") else "") + (
-        ", build_pwr2 %s" % ("true" if i["build_pwr2"] else "false") if i.get("build_pwr2") is not None else "")
+        ", build_pwr2 %s" % ("true" if i["build_pwr2"] else "false") if i.get("build_pwr2") is not None else "") + (
+        ", RENODE EXTRA %s: a speed study, not a counted run" % "; ".join(i["renode_extra"]) if i.get("renode_extra") else "")
 
 
 if __name__ == "__main__":

@@ -37,7 +37,7 @@ flash.dump, flash.fill, reset.flags, cpu.fault, sensor.raw, fpga.frame, fpga.rx,
 store.map. `docs/PRODUCT-RUNNER.md` gives each call's arguments, answer and limits. For an uncounted trial of
 proposed decisions the endpoint also gives `emulator.proposed` and, when the run is told, `emulator.build_pwr2`.
 
-Self-checks: `tests/baseline/m1_smoke.sh` runs 50 steps, the checks without an emulator and the fakebench
+Self-checks: `tests/baseline/m1_smoke.sh` runs 51 steps, the checks without an emulator and the fakebench
 self-tests (44 T-EMU tests, `tests/fakebench`) on our own test firmware.
 
 ## Not modelled (the run notes and each model's "Not modelled" section)

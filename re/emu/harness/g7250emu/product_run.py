@@ -320,6 +320,23 @@ def erased_flash(out):
     return p
 
 
+def renode_extra():
+    """G7250_RENODE_EXTRA (2026-12-01, the speed study, backlog item 6): monitor commands, ';'-separated, added to a
+    product boot before 'start' (e.g. "emulation SetGlobalQuantum \"0.0001\"; logLevel 3"). Off by default; a run
+    with it is never a counted run (run-info.json records it as renode_extra and its line says so). Only these
+    command heads are taken, so a typo cannot load or run anything else."""
+    v = os.environ.get("G7250_RENODE_EXTRA", "").strip()
+    if not v:
+        return []
+    cmds = [c.strip() for c in v.split(";") if c.strip()]
+    allowed = ("emulation SetGlobalQuantum ", "emulation SetGlobalSerialExecution ", "logLevel ",
+               "cpu PerformanceInMips ", "machine SetSyncUnit ", "emulation SetQuantum ")
+    bad = [c for c in cmds if not c.startswith(allowed)]
+    if bad:
+        raise ValueError("G7250_RENODE_EXTRA: not an allowed command: %s (allowed: %s)" % (bad, ", ".join(a.strip() for a in allowed)))
+    return cmds
+
+
 def build_product_resc(elf, out, console, log, ch_port, agent_port, boot="standin", flash_image=None, pwr_cr3=None,
                        flash_erase_us=0, flash_preload=(), boot_forces=(), boot_lines=(), fault_stub=False):
     """A product boot for a g7250-testlist run: the generic models, the CH394
@@ -388,7 +405,7 @@ def build_product_resc(elf, out, console, log, ch_port, agent_port, boot="standi
         if readlog_on(boot_no) else []) + [
         'sysbus.watchdog PowerOnBoot',
         'sysbus.spi1.agent ArmBootHook',
-    ] + (['sysbus LogPeripheralAccess sysbus.flashController true', 'logLevel 0 sysbus.flashController']
+    ] + renode_extra() + (['sysbus LogPeripheralAccess sysbus.flashController true', 'logLevel 0 sysbus.flashController']
          if os.environ.get("G7250_LOG_FLASHCTRL") == "1" else []) + (['sysbus LogAllPeripheralsAccess true', 'logLevel 0'] if os.environ.get("G7250_LOG_ALL") == "1" else []) + (['emulation SetGlobalAdvanceImmediately true'] if os.environ.get("G7250_ADVANCE_IMMEDIATELY") == "1" else []) + [
         'start',
     ]
