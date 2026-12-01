@@ -570,7 +570,11 @@ typed at the terminal). The probe points are named from the cleared HIS (HIS 85)
 0-6 latched by PA11 (the TX low-pass bank); `tr` the T/R lines PF4, PF6, PC7, PH11; `send` chain A bit 7 latched by
 PA11 with OE PA10 low; `rf` the RF detector or sampler at the dummy load; `key` the T/R lines leaving their RX
 levels; `atu_recall` the ATU latch strobes PD13, PG2, PG5. A trigger without a capture stops the test as a part,
-with no pass.
+with no pass. The other RF tests (t_m3_caps, t_b10_more, t_cw) call rf.log itself: with operator inputs the radio
+target lists rf.log as offered and `Ctx.fixture("rf.log", ...)` answers from the same captures (start opens a window
+at the next trigger, read and stop give its events), with three more kinds: `reduce` and `tune_power`, the PA drive
+DAC word on SPI2 latched by PB12 (HIS 85), and `atu_relay`, the ATU latch strobes. `keyed_timeout` and `standby`
+have no probe point: where a check needs them it is a part on the radio.
 
 **The radio day** (2026-12-01, PLAN 35 item 2; spec's cross-check and the coordinator's decisions the same day):
 `python3 -m testbench radio-day --endpoint ep.json [--stage N] [--dry-run] [--allow-key --dummy-load] [--readings

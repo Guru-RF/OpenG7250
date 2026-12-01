@@ -39,6 +39,38 @@ PROBES = {
     "atu_recall": "the ATU latch strobes PD13, PG2, PG5 (HIS 85); value 1",
 }
 TRIGGER_US = 10 ** 9  # each scope trigger's events sit on a time base of their own: trigger n at n * 10^9 us
+# the further rf.log kinds the other RF tests read (t_m3_caps, t_b10_more, t_cw), with probe points from HIS 85 only;
+# keyed_timeout (the age of the bench's last High Priority packet) and standby (a firmware state) have none
+RFLOG_KINDS = dict(PROBES,
+                   reduce="the PA drive DAC word (SPI2, latched by PB12; HIS 85) lowered; value 1",
+                   tune_power="the PA drive DAC word (SPI2, latched by PB12; HIS 85) set to the tune power; value 1",
+                   atu_relay="the ATU latch strobes PD13, PG2, PG5 (HIS 85); value: the step")
+
+
+def scope_rflog(ctx, action: str | None) -> dict:
+    """rf.log on the radio target (Ctx.operator): start begins a capture window at the next scope trigger; read and
+    stop give the events of that window's triggers, each trigger's capture asked once (key "scope T<n>", as Path),
+    on its own time base. A trigger without a capture stops the test as a part, with no pass."""
+    d = ctx.__dict__
+    d.setdefault("_scope_n", 0)
+    cap = d.setdefault("_scope_captured", {})
+    if action == "start":
+        d["_scope_n"] += 1
+        d["_scope_from"] = d["_scope_n"]
+        return {"t_us": d["_scope_n"] * TRIGGER_US}
+    first = d.get("_scope_from", 0)
+    for n in range(first, d["_scope_n"] + 1):
+        if n not in cap:
+            evs = ctx.capture(f"scope T{n}", f"scope capture of trigger {n} (" + (
+                "from the start of the test" if n == 0 else f"the bench's request after mark {n}") + ")", RFLOG_KINDS)
+            if evs is None:
+                from .core import PartSkip
+                ctx.no_pass = True
+                raise PartSkip(f"the RF-path events from trigger {n} on: no scope capture (radio target)")
+            cap[n] = [dict(kind=e["kind"], value=int(e["value"]), t_us=n * TRIGGER_US + int(round(e["t_ms"] * 1000)))
+                      for e in evs]
+    events = sorted((e for n in range(first, d["_scope_n"] + 1) for e in cap.get(n, [])), key=lambda e: e["t_us"])
+    return {"events": events, "t_us": d["_scope_n"] * TRIGGER_US + TRIGGER_US - 1}
 
 
 class Path:

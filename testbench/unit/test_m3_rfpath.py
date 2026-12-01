@@ -80,5 +80,54 @@ class RadioCaptures(unittest.TestCase):
         self.assertIn("PF4", R.PROBES["tr"])
 
 
+
+class ScopeRfLog(unittest.TestCase):
+    """rf.log on the radio target from scope captures (core.Ctx.fixture -> scope_rflog), for the RF tests outside
+    t_m3_rfpath: start opens a window at the next trigger; read and stop give that window's events."""
+
+    def setUp(self):
+        from testbench import readings
+        self.readings = readings
+
+    def tearDown(self):
+        self.readings.SOURCES = None
+
+    def ctx(self, captures):
+        self.readings.SOURCES = self.readings.Sources(file={"T-S": captures})
+        c = core.Ctx({"radio": {"ip": "192.0.2.1"}, "fixtures": ["rf.log"]})
+        c.__dict__["_test_id"] = "T-S"
+        return c
+
+    def test_windows_and_marks(self):
+        c = self.ctx({"scope T1": [{"kind": "reduce", "value": 1, "t_ms": 3}],
+                      "scope T2": [{"kind": "send", "value": 1, "t_ms": 1}],
+                      "scope T3": [{"kind": "atu_relay", "value": 2, "t_ms": 4}]})
+        self.assertEqual(c.fixture("rf.log", action="start"), {"t_us": R.TRIGGER_US})
+        t0 = R.mark(c)
+        ev = c.fixture("rf.log", action="read")["events"]
+        self.assertEqual([(e["kind"], e["t_us"]) for e in ev], [("reduce", R.TRIGGER_US + 3000), ("send", t0 + 1000)])
+        c.fixture("rf.log", action="stop")
+        c.fixture("rf.log", action="start")  # a new window: only its own trigger
+        self.assertEqual([e["kind"] for e in c.fixture("rf.log", action="stop")["events"]], ["atu_relay"])
+
+    def test_missing_capture(self):
+        c = self.ctx({})
+        c.fixture("rf.log", action="start")
+        with self.assertRaises(core.PartSkip):
+            c.fixture("rf.log", action="read")
+        self.assertTrue(c.no_pass)
+
+    def test_kinds_named_from_his_85(self):
+        self.assertIn("PB12", R.RFLOG_KINDS["reduce"])
+        self.assertIn("PD13", R.RFLOG_KINDS["atu_relay"])
+        self.assertNotIn("keyed_timeout", R.RFLOG_KINDS)
+        self.assertNotIn("standby", R.RFLOG_KINDS)
+
+    def test_model_runs_untouched(self):
+        c = core.Ctx({"radio": {"ip": "192.0.2.1"}, "fixtures": []})  # no operator inputs: the real fixture path
+        with self.assertRaises(core.Skip):
+            c.fixture("rf.log", action="start")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -93,10 +93,14 @@ def t_b10_16(ctx: Ctx):
             o.set(ptt=True)
             o.idle(0.1)
             radio_wait(ctx, 0.4)  # no High Priority packet
-            ev = (ctx.fixture("rf.log", action="read") or {}).get("events") or []
-            ages = [e["value"] for e in ev if e["kind"] == "keyed_timeout"]
-            ctx.check("KEYED_TIMEOUT 200: unkeyed between 200 and 210 ms after the last High Priority packet",
-                      bool(ages) and 200_000 <= ages[0] <= 210_000, f"age {ages[0] / 1000 if ages else None} ms")
+            if ctx.operator:  # keyed_timeout is the model's own event: no probe shows the last packet's age
+                ctx.part("KEYED_TIMEOUT 200: the unkey 200 to 210 ms after the last High Priority packet: not shown by "
+                         "a probe on the radio (rf.log's keyed_timeout is the model's)")
+            else:
+                ev = (ctx.fixture("rf.log", action="read") or {}).get("events") or []
+                ages = [e["value"] for e in ev if e["kind"] == "keyed_timeout"]
+                ctx.check("KEYED_TIMEOUT 200: unkeyed between 200 and 210 ms after the last High Priority packet",
+                          bool(ages) and 200_000 <= ages[0] <= 210_000, f"age {ages[0] / 1000 if ages else None} ms")
         finally:
             ctx.fixture("rf.log", action="stop")
             o.hp = dict(o.hp, ptt=False)

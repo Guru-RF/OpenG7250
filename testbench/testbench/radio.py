@@ -248,7 +248,10 @@ def preflight(ep: dict, policy: Policy, dry_run: bool) -> list[str]:
 
 def run_one(guard: Guard, tid: str, ctx: core.Ctx, pending: list) -> dict:
     """core.run_one under the guard: a test with a refusal never passes, and its result names each refusal."""
-    from . import p2
+    from . import p2, readings
+    if readings.SOURCES is not None and "rf.log" not in ctx.endpoint.get("fixtures", []):
+        # with operator inputs, scope captures stand in for rf.log (core.Ctx.fixture, t_m3_rfpath.scope_rflog)
+        ctx.endpoint.setdefault("fixtures", []).append("rf.log")
     guard.begin(tid, ctx.params, pending)
     n0, f0 = len(guard.refused), p2.Host.feed_starts
     # the feed for this test: its declaration (core.test iq) where the policy allows it; an undeclared test gets the

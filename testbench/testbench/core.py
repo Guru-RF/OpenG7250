@@ -220,6 +220,9 @@ class Ctx:
     def fixture(self, op: str, /, _timeout: float = 30.0, **args):  # "op" may be an argument too (flash.fault)
         """Call a fixture on the control socket (section 4). `_timeout`: the wall time the answer
         may take (30 s; a blocking fixture such as time.advance passes more)."""
+        if op == "rf.log" and self.operator:  # the radio target: scope captures stand in (t_m3_rfpath.scope_rflog)
+            from .t_m3_rfpath import scope_rflog
+            return scope_rflog(self, args.get("action"))
         if op == "sensor.set" and "value" in args:
             args = self.sensor_raw_args(args)
         self.need(op)
