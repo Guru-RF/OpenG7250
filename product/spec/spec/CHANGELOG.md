@@ -206,10 +206,16 @@ Clarifications that change no decision, each with its commit on `spec/draft`:
 - T-B6-28: the generator on one antenna port and a dummy load on the other, under the
   signal-generator rule of [HIS] HIS 90; it said a dummy load on both ports (2026-12-01).
 - Part B Sources: 0020 and 0022 are no longer marked "proposed"; both are accepted (2026-12-01).
+- Test rows cite a section: the 180 rows (108 in parts A and B, 72 in part C) that still named
+  none now cite their chapter, the one the test id names (for example T-B3-18 "(B3)"); no test
+  changes what it judges (2026-12-01).
 
 Tools: `tools/trace.py` lists a decision whose status is "proposed" as "proposed, not applied"
 instead of failing it as untraced (`75a35d4`); `tools/spec_lint.py` (L1, L3) and `tools/trace.py`
-check every four-digit decision number, not only those below 0100 (`bb0160b`).
+check every four-digit decision number, not only those below 0100 (`bb0160b`). `tools/spec_lint.py` L11: every test row cites at least one section, table or
+annex; L12: every address of `spec/register-map.yaml` appears in B8's text, and every 4-digit
+address B8 names outside Table B8-1 falls in a register of the YAML (0xFFFF, padding, excepted)
+(2026-12-01).
 
 Not changes in force: the proposed decisions 0084–0112 and the draft encodings of Annex P
 (Tables P-2, P-3 and P-4, marked "proposed, not in force") wait for ON8ST; they are listed in

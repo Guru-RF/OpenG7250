@@ -4437,39 +4437,39 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 
 | Id | Description |
 |----|-------------|
-| T-A1-01 | The management port answers identification at both levels, also to a broadcast request. |
+| T-A1-01 | The management port answers identification at both levels, also to a broadcast request (A1). |
 | T-A1-02 | No management request keys the radio, arms it, loosens a limit or switches an RF-path relay; `RESTART`, `FACTORY_RESET`, `SWITCH_LEVEL` and a C-3 change while armed and keyed unkey and disarm in the order of A3.2 before acting; every other request leaves `TX_STATE` and `TX_ARM_STATE` unchanged. |
-| T-A1-03 | A write without a valid HMAC response is refused and logged; a replayed exchange is refused. |
-| T-A1-04 | The first-secret window opens only in factory state, closes after its time and after a secret is set. |
-| T-A1-05 | An update is refused while armed or transmitting. |
-| T-A1-06 | An older image is refused without the downgrade flag and accepted, logged, with it. |
-| T-A1-07 | A block with a bad CRC-32 is rejected and requested again; an image for other hardware is refused before writing. |
+| T-A1-03 | A write without a valid HMAC response is refused and logged; a replayed exchange is refused (A1). |
+| T-A1-04 | The first-secret window opens only in factory state, closes after its time and after a secret is set (A1). |
+| T-A1-05 | An update is refused while armed or transmitting (A1). |
+| T-A1-06 | An older image is refused without the downgrade flag and accepted, logged, with it (A1). |
+| T-A1-07 | A block with a bad CRC-32 is rejected and requested again; an image for other hardware is refused before writing (A1). |
 | T-A1-08 | Power loss at each step of an update to an image of this firmware leaves a bootable image (reference model). The foreign image of A1.8a item 3 is excluded; it has its own test. |
-| T-A1-09 | A trial boot without confirmation rolls back and logs it. |
-| T-A1-10 | A bad network configuration or an address conflict falls back to the previous one. |
+| T-A1-09 | A trial boot without confirmation rolls back and logs it (A1). |
+| T-A1-10 | A bad network configuration or an address conflict falls back to the previous one (A1). |
 | T-A1-11 | A General packet that moves a P2 port onto the management port leaves the management socket in place and logs the conflict (A1.3). |
-| T-A1-12 | Requests from outside the subnet are not answered, except identification. |
-| T-A1-13 | Wrong magic is dropped; a short or length-mismatched request gets status 17; an unknown major version gets status 18; an unknown command gets status 16. |
+| T-A1-12 | Requests from outside the subnet are not answered, except identification (A1). |
+| T-A1-13 | Wrong magic is dropped; a short or length-mismatched request gets status 17; an unknown major version gets status 18; an unknown command gets status 16 (A1). |
 | T-A1-14 | A repeated request (same request id, command and payload) gets the stored reply and is not executed twice; a request with the same id but another command or payload is executed and gets its own reply (A1.4). |
 | T-A1-15 | A second host gets status 35 for writes while a write session is held; the session ends after 60 s idle; `GET_STATS`, `IDENTIFY`, `GET_CHALLENGE`, other unauthenticated requests and a request with a wrong HMAC from the holder every 30 s do not keep it open, an authenticated, verified request from the holder does (A1.10). Host A's authenticated `SET_CONFIG` with an invalid configuration gets 48; a write from host B within 60 s gets 35; after A's `END_WRITE_SESSION`, B's write is accepted. `END_WRITE_SESSION` with no session held gets 0 and a write from another host straight after it is accepted; from a non-holder it gets 35 and the holder's session stays (0074). With a `SET_CONFIG` whose compaction has its erase at `t_erase_max` and its programs at their maximum, sent by the holder 57 s after its last request, the session does not lapse before the reply, and a write from host B straight after the reply gets 35; the same with an erase that ends without an error flag 100 ms after the firmware has given up at 2 × `t_erase_max` (55), sent 55 s after the last request (emulator; 0077, 0078, 0081). |
 | T-A1-16 | The first-secret window closes 300 s after network up; a restart inside the window reopens it for 300 s. With the erase of host A's `SET_FIRST_SECRET`, received 2 s before the window ends, ending without an error flag 100 ms after the firmware has given up at 2 × `t_erase_max` (55): a `SET_FIRST_SECRET` from host B received during that work, and A's retry after the 55, both get 36 (emulator, every erase stretched to `t_erase_max`; B2.3 "time over flash work"; 0073, 0081). |
 | T-A1-17 | A region change (C-6) is refused with status 57 while a P2 session runs; the factory default is region 0, the ranges of Table A3-0 (0039). |
-| T-A1-18 | With a non-empty TCI allow-list, a TCI connection from an address outside it is refused and logged; the management port stays reachable. |
-| T-A1-19 | A request with the right magic and 12–17 bytes gets status 17; one below 12 bytes gets no reply. |
-| T-A1-20 | Two hosts (same IP, different ports) each get their own challenge; a request authenticated with the other host's challenge fails with status 33; a challenge works once. |
-| T-A1-21 | A repeated request id within 5 s gets the cached reply; after 5 s a replayed authenticated request fails with status 33. |
-| T-A1-22 | `CHANGE_SECRET` carries the masked new secret; the captured datagram does not contain the new secret; the new secret works afterwards. |
+| T-A1-18 | With a non-empty TCI allow-list, a TCI connection from an address outside it is refused and logged; the management port stays reachable (A1). |
+| T-A1-19 | A request with the right magic and 12–17 bytes gets status 17; one below 12 bytes gets no reply (A1). |
+| T-A1-20 | Two hosts (same IP, different ports) each get their own challenge; a request authenticated with the other host's challenge fails with status 33; a challenge works once (A1). |
+| T-A1-21 | A repeated request id within 5 s gets the cached reply; after 5 s a replayed authenticated request fails with status 33 (A1). |
+| T-A1-22 | `CHANGE_SECRET` carries the masked new secret; the captured datagram does not contain the new secret; the new secret works afterwards (A1). |
 | T-A1-23 | After `UPDATE_BEGIN` the session ends and RX stops; a run request gets `STREAM_STATUS` reason 10 at most every 100 ms; register writes get `BUSY`; after `UPDATE_ABORT` the state lasts until `RESTART` or the restart of the 10-minute rule (A1.8 "After `UPDATE_ABORT`"; 0063). `CAP_REQUEST` is still answered; a `TX_ARM` write after `UPDATE_BEGIN` gets `BUSY` in `WRITE_STATUS` and `TX_ARM_STATE` stays disarmed, because `BUSY` takes precedence (B8.4); `MAINTENANCE` belongs to the arm-update race (A1.8 "Arm and update serialise") and to level 2 (A1.8; 0022 §10, §13). |
-| T-A1-24 | During an unconfirmed trial boot RX works and an arm is rejected with `MAINTENANCE`; after confirmation it is accepted. |
-| T-A1-25 | A region change is refused with status 50 while armed or keyed on either level and with status 57 while a P2 session runs. |
+| T-A1-24 | During an unconfirmed trial boot RX works and an arm is rejected with `MAINTENANCE`; after confirmation it is accepted (A1). |
+| T-A1-25 | A region change is refused with status 50 while armed or keyed on either level and with status 57 while a P2 session runs (A1). |
 | T-A1-26 | More than 20 management requests per second from one source are answered at most 20 times per second; the excess is counted in `GET_STATS` (B11.14). |
-| T-A1-27 | `ROLLBACK` while armed, and while keyed, is refused with status 50 and leaves `TX_STATE` and `TX_ARM_STATE` unchanged; unarmed it is accepted. |
+| T-A1-27 | `ROLLBACK` while armed, and while keyed, is refused with status 50 and leaves `TX_STATE` and `TX_ARM_STATE` unchanged; unarmed it is accepted (A1). |
 | T-A1-28 | A C-3 write that loosens a tightened persistent limit back toward the built-in value is accepted with status 0 and logged with old value, new value and source; a value looser than the built-in value gets status 49; no command changes a built-in value; `FACTORY_RESET` leaves the persistent limits unchanged. While P-PWR-2 is pending, the 50 MHz entry of the record and `GET_CONFIG` tag 8 carry 0; a band limit of 50 W there gets 49 and one of 0 gets 0; on every other band a limit up to 100 W is accepted (A1.6 C-3, B4.8; 0079). |
 | T-A1-29 | `RESTART` and `FACTORY_RESET` while keyed at full power: the unkey comes first, and no relay moves and the reset does not start until forward power is below `P_rf_off` or `t_rf_off` has passed (reference model; A1.9). |
 | T-A1-30 | A `SET_CONFIG` that changes the radio's address while armed and keyed unkeys and drops the arm with `SESSION_CHANGED` before the reply, and applies the address only after RF is gone; the session ends; a C-3 change while armed and keyed unkeys and drops the arm with `MAINTENANCE`, applies the limit and then replies (A1.6, A1.9; 0022 §73 item 1). |
-| T-A1-31 | `SWITCH_LEVEL` during a firmware update gets status 58. |
-| T-A1-32 | A region change while a P2 session runs and TX is armed gets status 57; on level 2 while armed it gets status 50 (after G6). |
-| T-A1-33 | `UPDATE_STATUS` while armed and keyed is answered with status 0 and changes nothing; every other update command gets status 50. |
+| T-A1-31 | `SWITCH_LEVEL` during a firmware update gets status 58 (A1). |
+| T-A1-32 | A region change while a P2 session runs and TX is armed gets status 57; on level 2 while armed it gets status 50 (after G6) (A1). |
+| T-A1-33 | `UPDATE_STATUS` while armed and keyed is answered with status 0 and changes nothing; every other update command gets status 50 (A1). |
 | T-A1-34 | After `UPDATE_BEGIN` and 10 min without an update command, the update is aborted and the radio restarts into the running image. After the restart `READ_LOG` returns, in sequence with no gap, `restart: update-abandoned` with an uptime of the previous run within 5 s of `UPDATE_BEGIN` plus 10 min, then `start after software: log kept`, then the new run's entries; `UPDATE_STATUS` reports idle, `IDENTIFY` tag 10 reports 0, and RX works (reference model or emulator; on the radio once P-SYS-9 is set, before that only the start entry, `log kept` or `log lost`; A1.7, A1.8; 0068). |
 | T-A1-35 | While armed and keyed, a DHCP renewal with another address, a lease expiry, a DHCPNAK and an address conflict each unkey, drop the arm with `SESSION_CHANGED` and end the session, and the radio uses the new address (or stops using the old one) only after forward power is below `P_rf_off` or `t_rf_off` has passed; a renewal with the same address and netmask changes nothing (reference model; A1.11a). |
 | T-A1-36 | With the reference model holding forward power above `P_rf_off` after the unkey, `RESTART` while keyed unkeys and disarms, does not reset, logs the event, enters the fault state with `RF_NOT_KEYED` and replies with status 59 after `t_reset_wait` (2 s); `UPDATE_ACTIVATE` and `ROLLBACK` in the same state get 59 as well (A1.9). |
@@ -4528,8 +4528,8 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A1-92 | On the emulator, after the reply to `CHANGE_SECRET` the flash dump shows the new secret only in the live store sector and the old secret only in the other, stale sector; after a `RESTART`, and after a power cycle, neither sector holds the old secret, and flash.log shows the stale sector erased before the management socket opens, with `store: stale secret erased` in the log; a non-live sector that holds only the live secret is not erased at start; after a `FACTORY_RESET` whose second erase was made to fail, the next start erases the sector with the old secret; a `SET_CONFIG` that needs a compaction before any restart erases the stale sector then; each reply within 15 s with one erase per request; with the new generation's commit word made unreadable before the restart, the store falls back, keeps the stale sector and logs it; the sector with the failed newer generation is erased at that start, `store: stale secret erased` is logged, the old secret authenticates and the new one gets 33; a stale-sector erase cut by a power loss so that part of a record is left is completed at the next start, logged `store: non-live sector erased (unrecognised data)`, and no byte of the old secret remains; with neither sector holding a complete generation of this firmware's store (sectors filled with foreign data), the start check erases nothing and the first store write works; with the only committed generation in sector 6, its commit word made unreadable and sector 7 erased, the start check erases nothing and the flash dump shows sector 6 unchanged, although that start writes its boot counter into sector 7, and the same holds at a second start (sector 7 then holding boot counters, and at most a C-3 state record), and after a `SET_CONFIG` with no C-3 item the next start erases sector 6; after a fall-back to a first generation that holds only configuration, the failed newer generation with its secret is erased (A1.10 "The old secret in flash"; B2.3 "Flash work"; 0069). A fall-back whose failed generation holds a C-3 record stricter than the live one, with a power loss at each of these points: while the C-3 state record is programmed; after it, before the start check's erase ends (the rest with its number readable and its C-3 record not); after the erase, before the next compaction; during that compaction before its commit word; after it. Every following start has the stricter values (the C-3 state record, then the committed generation's C-3 record), and none has the looser ones. The same with the failed generation's C-3 record unreadable: TX stays closed at every point. After a fall-back, L holds a state record; a tightening `SET_CONFIG` commits N in the other sector (answered 0); N's commit word is given a double ECC error. The next start takes N's stricter values, not L's state record, writes a new state record into L before N's sector is erased, and a power loss at each point of that keeps the stricter values. With G live and committed and the older generation G-1 in the other sector, G-1's commit word given a double ECC error: C-3 is G's, TX is not closed, and the start check erases G-1's sector as unrecognised data. The same with G-1's number unreadable in both places. With foreign data in both sectors C-3 takes the built-in values and no `config: C-3 lost` line appears (emulator; A1.6 "C-3 at a start", "Keeping the judgment"; 0072). |
 | T-A1-93 | `g7250ctl` against the reference model: every command of Table A1-2 is sent; a lost reply is retransmitted with the same request id and payload every 500 ms, 5 times, and for a request that may do flash work for at least 16 s, while every new request gets a new id; each authenticated request uses one fresh challenge and `CHANGE_SECRET` sends the masked secret; an update picks the package for the slot not running (tag 23), after a failed verify sends every block again in order with new ids, and confirms the result with `IDENTIFY` after the reset; package files with a wrong length, magic, header version, signature length or hash are refused before `UPDATE_BEGIN` (reference model; A1.1a; Annex M "Package file"; 0070, 0071). With the reply to `RESTART` and to `UPDATE_ACTIVATE` dropped, `g7250ctl` reports the reset as done from `IDENTIFY` (for `UPDATE_ACTIVATE` from tag 23, with the same version in both slots) and the log, sends no new request, and gets no 34 (A1.4 "Requests that end in a reset"; 0074). |
 | T-A1-94 | With every erase stretched to `t_erase_max` (emulator): in a trial kept unconfirmed by a class 2 fault injected at start, a `SET_CONFIG` with a stretched compaction (erase at `t_erase_max`, programs at their maximum) received 2 s before the 60 s, so that the limit falls due during its flash work, is answered, the trial's commanded reset follows within 100 ms after the reply, and the next start rolls back. During a transfer, an `UPDATE_BLOCK` whose erase ends without an error flag 100 ms after the firmware has given up at 2 × `t_erase_max`, received 9 min 55 s after the last update command, gets 55, and the abandonment restart follows within 100 ms after the reply (B2.3 "time over flash work"; A1.8; 0073, 0078, 0081). |
-| T-A1-95 | `GET_STATS` right after a power cycle lists every name of Table M-6, each at 0 where nothing has been counted, in one reply of at most 1400 bytes; the names of Table M-6 come first, in table order, and any further names follow them; after one High Priority packet `hp_rx` = 1; after 25 management requests in one second from one source `mg_rate_drop` rises by the excess; one DUC I&Q packet from another source raises `duc_foreign` and `drop_1029` by 1 each (reference model or emulator; Table M-1, Table M-6; 0074, 0078). |
-| T-A1-96 | With no calibration set, `GET_CONFIG` holds no tag 9 or 10 and `GET_CALIBRATION` returns 37 bytes (id zeros, date 0, source length 0, no entries); with a set holding S2 and T3, both tags are there (Table M-1, Table M-3; 0074). The reply to a `SET_CONFIG` with no set holds no tag 9 or 10 either (Table M-1; 0079). |
+| T-A1-95 | `GET_STATS` right after a power cycle lists every name of Table M-6, each at 0 where nothing has been counted, in one reply of at most 1400 bytes; the names of Table M-6 come first, in table order, and any further names follow them; after one High Priority packet `hp_rx` = 1; after 25 management requests in one second from one source `mg_rate_drop` rises by the excess; one DUC I&Q packet from another source raises `duc_foreign` and `drop_1029` by 1 each (reference model or emulator; Table M-1, Table M-6; 0074, 0078; A1). |
+| T-A1-96 | With no calibration set, `GET_CONFIG` holds no tag 9 or 10 and `GET_CALIBRATION` returns 37 bytes (id zeros, date 0, source length 0, no entries); with a set holding S2 and T3, both tags are there (Table M-1, Table M-3; 0074). The reply to a `SET_CONFIG` with no set holds no tag 9 or 10 either (Table M-1; 0079; A1). |
 | T-A1-97 | A log longer than one page: `READ_LOG` sets flag bit 1 on every page but the last and clears it on the last; an empty page has it clear; after a new entry, asking from the last sequence number + 1 returns it; every other reply has bit 1 clear (A1.7; 0074). |
 | T-A1-98 | After a `SET_CONFIG` that changes the address (answered first), a write from the former holder to the new address with the old challenge gets 33, one with a new challenge is accepted and opens a new session, and a write from another host is not refused with 35; a DHCP renewal with the same address leaves the write session, challenges and stored replies as they were (A1.10; 0074). |
 | T-A1-99 | With no secret set (factory state, and after a `FACTORY_RESET`), every command marked "yes" in the Auth column gets 32 with and without an HMAC trailer and is not executed; ten such requests within 10 s get 32 each, never 34, and a `SET_FIRST_SECRET` in the window after them gets 0; the retransmission of a `FACTORY_RESET` that arrives after its reset gets 32; `mg_auth_required` counts each 32. With a secret set, a write without an HMAC trailer gets 32 and one with a wrong HMAC 33; a 32 leaves the host's challenge usable. In the installer after the first sector erase (tag 11 = 0), an `UPDATE_BLOCK` with a wrong HMAC gets 33 and one with the secret kept in RAM 0 (reference model; A1.4, A1.9, A1.10, Table M-6; 0080). |
@@ -4539,17 +4539,17 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A1-89 | `IDENTIFY` tag 9 for the other slot: 1 after a good verify; 0 from the first erase of `UPDATE_BEGIN`, after `UPDATE_ABORT` and after a failed verify, also after a restart; 2 when one byte of a confirmed other image is changed and the radio restarts; `ROLLBACK` with the other slot at 0 or 2 gets 55 and changes nothing; after a trial that failed to confirm itself, tag 9 for that slot stays 1 and `ROLLBACK` to it is accepted and starts it as a trial (reference model or emulator; A1.8 "Integrity in `IDENTIFY`"; 0067). |
 | T-A1-90 | One byte of the staged image changed after a good verify and `UPDATE_ACTIVATE`: the boot stage does not start the trial slot, starts the previous image, logs `boot: slot B refused: integrity` (slot named by its letter) and the rollback, and tag 10 reports 2; one byte of the confirmed active image changed with a good other slot: the other slot starts without a trial and the log shows `boot: slot A refused: integrity` then `boot: fallback to slot B (active slot refused, no trial)` (0068 addendum); both slots changed: the boot stage holds the safe state and the radio does not answer (emulator; A1.8 "Boot-stage refusals"; 0067). |
 | T-A2-01 | Identification and record `level` report the active level and the owner (IP and port) (A2.5). |
-| T-A2-02 | A level change drops the arm with `LEVEL_CHANGE` (after G6). |
-| T-A2-03 | While level 2 is active, P2 C&C starts no session and no takeover (after G6). |
+| T-A2-02 | A level change drops the arm with `LEVEL_CHANGE` (after G6) (A2). |
+| T-A2-03 | While level 2 is active, P2 C&C starts no session and no takeover (after G6) (A2). |
 | T-A2-04 | `SWITCH_LEVEL` while armed and keyed follows A2.5a in order: unkey, `TX_ARM_STATE` with `LEVEL_CHANGE` from port 7250 before it closes, reply status 1, streams stop, change logged, P2 sockets closed, ports 1024 and 7251 open (after G6). |
 | T-A2-05 | `SWITCH_LEVEL` to the active level returns status 0 and changes nothing; to level 2 before G6, status 56 (A2.5). |
-| T-A2-06 | While level 2 is active, discovery answers 0x03, port 7250 is closed, and management identification gives level 2 (after G6). |
+| T-A2-06 | While level 2 is active, discovery answers 0x03, port 7250 is closed, and management identification gives level 2 (after G6) (A2). |
 | T-A2-07 | Takeover by a General packet while host A runs: host B becomes owner at once, DDC0 continues to B from the next packet with sequence 0, no stream packet or register push goes to A after its last `TX_ARM_STATE`, B's watchdog runs, and the record is sent once to B (A2.2, B2.4). |
-| T-A2-08 | After a takeover `TX_MODE_CLASS` is 0, `KEYED_TIMEOUT` 500 ms, session limits are the persistent values, and the RX settings of A are kept until B writes its own. |
-| T-A2-09 | Two hosts alternating C&C every 50 ms: neither can stay armed, every takeover is counted, and the log has at most one takeover entry per second for the pair. |
-| T-A2-10 | At a takeover the old owner receives the final `TX_ARM_STATE` (`TAKEOVER`) exactly three times, about 10 ms apart, with identical register pairs and consecutive sequence numbers, and no stream packet or register push afterwards; a discovery from it is still answered. |
+| T-A2-08 | After a takeover `TX_MODE_CLASS` is 0, `KEYED_TIMEOUT` 500 ms, session limits are the persistent values, and the RX settings of A are kept until B writes its own (A2). |
+| T-A2-09 | Two hosts alternating C&C every 50 ms: neither can stay armed, every takeover is counted, and the log has at most one takeover entry per second for the pair (A2). |
+| T-A2-10 | At a takeover the old owner receives the final `TX_ARM_STATE` (`TAKEOVER`) exactly three times, about 10 ms apart, with identical register pairs and consecutive sequence numbers, and no stream packet or register push afterwards; a discovery from it is still answered (A2). |
 | T-A2-11 | After B takes over from A, each DUC I&Q or register packet from A within 5 s is answered with one copy of the `TAKEOVER` notice, at most once per 100 ms; a C&C packet from A takes the radio back, B receives three notices, and the streams to A restart at sequence 0. On port 7250 the notices to B continue B's session counter (the packet after B's last register packet), and answers sent to A while B was owner do not advance it (B2.7; 0051). |
-| T-A2-12 | While level 2 is active, a General packet on port 1024 has no effect, is counted, and does not count for a later level-1 session (after G6). |
+| T-A2-12 | While level 2 is active, a General packet on port 1024 has no effect, is counted, and does not count for a later level-1 session (after G6) (A2). |
 | T-A2-13 | Host A with General bytes 31–32 = 50000 is taken over by host B: the three copies and every repeated notice arrive at A's address on port 50000 from local port 7250 (with bytes 31–32 = 0: at A's source port); a register write from A within the 5 s gets its `NOT_OWNER` answer at its source port and a notice, at most one notice per 100 ms, and neither limit consumes the other (A2.4). |
 | T-A2-14 | Host A sets PA enable, CW select, break-in, hang delay 500 ms, RF delay 20 ms, keyer speed 20 wpm and EER; host B takes over with a High Priority packet only: `TX_STATE` bit 4 shows PA disabled, KEY keys nothing, CWX forms no element, no EER refusal stands, and DUC rate and bits read 192 and 24; the same holds after A clears run and starts again with a run bit only (A3.6a). |
 | T-A2-15 | At a takeover the new owner's first stream packet and the effects of the takeover packet do not wait for the second and third `TX_ARM_STATE` copy to the old owner (A2.4 step 1). |
@@ -4558,28 +4558,28 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A3-01 | Each drop event of Table A3-1 unkeys, disarms, issues a new token and reports its reason (one test per row). |
 | T-A3-02 | Each limit row of Table A3-2 gives its action and recovery, and the action takes effect within the maximum time from threshold to action of its row, measured from the injected sensor or detector sample beyond the threshold, also under full packet load (one test per row, reference model; A3.10). |
 | T-A3-03 | A `LIMIT_<name>` write looser than the persistent value (C-3) is rejected with `LOOSER_LIMIT`, a stricter one accepted; writing 0 and the session end return to the persistent value; the answer carries the limit in force. For `LIMIT_SWR` and `LIMIT_PA_TEMP` this holds once the calibration set holds S2 and T3; before, both read 0 and every write to them gets `NOT_CALIBRATED`, while `LIMIT_TX_TIME` and `LIMIT_FWD_POWER` behave as above (Table B8-2; A1.12 item 4; 0074). |
-| T-A3-04 | A class 1 fault clears only with the current code and only when the condition is gone; a clear does not re-arm. |
-| T-A3-05 | A class 2 fault clears only by reset and is detected again at start-up if the cause persists. |
+| T-A3-04 | A class 1 fault clears only with the current code and only when the condition is gone; a clear does not re-arm (A3). |
+| T-A3-05 | A class 2 fault clears only by reset and is detected again at start-up if the cause persists (A3). |
 | T-A3-06 | After power-on and after every session end the state of A3.6 holds. After power-on the check starts 20 µs after the boot stage's first instruction at 0x08020000; from then on every RF control pin of HIS 85 is at its safe-state level and stays there (emulator or reference model; A3.6, "From when"; 0045). |
-| T-A3-07 | Not in v1.0 (0030). Controller PTT and KEY inputs are reported and never key the radio without arm, with and without a P2 session while level 1 is active. |
-| T-A3-08 | While keyed, a DUC0 retune inside the same transmit range and RF-path state is followed without unkey. |
-| T-A3-09 | While keyed, a DUC0 change to another `tx_band` entry, or out of all ranges, unkeys before the frequency applies (`TX_STATE` reason 6, or 4 with `LIMIT_TX_FREQ`), keeps the arm, and switches relays only after the unkey; keying again needs a new 0→1 edge. |
+| T-A3-07 | Not in v1.0 (0030). Controller PTT and KEY inputs are reported and never key the radio without arm, with and without a P2 session while level 1 is active (A3). |
+| T-A3-08 | While keyed, a DUC0 retune inside the same transmit range and RF-path state is followed without unkey (A3). |
+| T-A3-09 | While keyed, a DUC0 change to another `tx_band` entry, or out of all ranges, unkeys before the frequency applies (`TX_STATE` reason 6, or 4 with `LIMIT_TX_FREQ`), keeps the arm, and switches relays only after the unkey; keying again needs a new 0→1 edge (A3). |
 | T-A3-10 | While keyed, an Alex word or step-attenuator change in the High Priority packet has no effect and is not applied after the unkey either (ignored, Table B7-2); with P-RF-4 simulated (reference model), a change of DUC-specific byte 59 while keyed is applied only after the unkey; a register write that would switch an RF-path relay is rejected with `KEYED`; a controller ANT or ATU press is ignored and logged. |
 | T-A3-11 | SWR above S1 caps forward power at `P_swr` to the end of the continuous transmission even if SWR falls back; with CW break-in the cap holds across element gaps shorter than the hang delay and lifts only after the hang delay has run out; the next continuous transmission starts uncapped (reference model; A3.4a). |
-| T-A3-12 | PA temperature at or above T2 caps power at `P_temp`; the cap lifts below T2 minus the hysteresis; a short temperature spike below the filter time constant does not cap (reference model). |
-| T-A3-13 | Under a received flood at line rate to every open port, the watchdog, keyed timeout and limit actions keep their timing (the unkey may come earlier, never later). |
-| T-A3-14 | With a class 1 and a class 2 code flagged, `FAULT_CLASS` is 2 and `FAULT_CLEAR` is rejected with `NOT_CLEARABLE`, clearing nothing; with only class 1 codes whose conditions are gone, all flags clear. |
-| T-A3-15 | A processor watchdog reset seen at start-up gives `WDT_RESET_AT_START`, class 1, clearable by `FAULT_CLEAR` without another reset; the radio never resets itself to clear a fault. |
+| T-A3-12 | PA temperature at or above T2 caps power at `P_temp`; the cap lifts below T2 minus the hysteresis; a short temperature spike below the filter time constant does not cap (reference model; A3). |
+| T-A3-13 | Under a received flood at line rate to every open port, the watchdog, keyed timeout and limit actions keep their timing (the unkey may come earlier, never later) (A3). |
+| T-A3-14 | With a class 1 and a class 2 code flagged, `FAULT_CLASS` is 2 and `FAULT_CLEAR` is rejected with `NOT_CLEARABLE`, clearing nothing; with only class 1 codes whose conditions are gone, all flags clear (A3). |
+| T-A3-15 | A processor watchdog reset seen at start-up gives `WDT_RESET_AT_START`, class 1, clearable by `FAULT_CLEAR` without another reset; the radio never resets itself to clear a fault (A3). |
 | T-A3-16 | A PTT bit held at 1 while PA enable is 0, while EER or a DUC rate refusal stands, with DUC0 outside the ranges, while unarmed and while inhibited does not key when the condition clears; a new 0→1 edge then keys (A3.1a). |
 | T-A3-17 | `ATU_TUNE` = 1 while the owner is keyed with PTT, CWX or KEY is rejected with `KEYED`, does not start after the unkey, and does not end the transmission (A3.9b). |
-| T-A3-18 | In a tune cycle the drive is at the tune power before RF starts and before the first ATU relay moves; the cycle ends unkeyed in each end case (tuned, failed, abort, time limit, keyed timeout), and a PTT held at 1 through the cycle does not key after it (reference model). |
+| T-A3-18 | In a tune cycle the drive is at the tune power before RF starts and before the first ATU relay moves; the cycle ends unkeyed in each end case (tuned, failed, abort, time limit, keyed timeout), and a PTT held at 1 through the cycle does not key after it (reference model; A3). |
 | T-A3-19 | After an unkey no RF-path relay moves until forward power is below `P_rf_off` or `t_rf_off` has passed; no key comes earlier than `t_settle` after the last relay change (reference model; A3.9a). |
-| T-A3-20 | A High Priority packet with a DUC0 frequency in another `tx_band` entry and PTT 0→1, sent while unkeyed, switches the relays, waits `t_settle` and then keys; if PTT is 0 again before the end of the settle time, nothing keys. |
+| T-A3-20 | A High Priority packet with a DUC0 frequency in another `tx_band` entry and PTT 0→1, sent while unkeyed, switches the relays, waits `t_settle` and then keys; if PTT is 0 again before the end of the settle time, nothing keys (A3). |
 | T-A3-21 | At a key the T/R relay and the RX attenuator during TX reach their TX position before SEND and RF; at an unkey they return only after RF is gone; at a session end, takeover or fault entry while keyed the A3.6 relay set is applied only after RF is gone: its TX-side part at a stop, standby, link loss or takeover, the RX-side relay state staying for a restart by the same host (A3.6; B5.4). |
-| T-A3-22 | Decaying RF within `t_blank` after a normal unkey gives no `RF_NOT_KEYED` fault; RF above the threshold after `t_blank` while not keyed does (reference model). |
-| T-A3-23 | `FAULT_CLEAR` less than 10 s after the latest fault entry is rejected with `NOT_CLEARABLE` even when the condition is gone; after 10 s it clears. |
-| T-A3-24 | The third `SWR_REPEATED` entry since power-on gives `FAULT_CLASS` 2 and cannot be cleared by `FAULT_CLEAR`; after `RESTART` the counters are kept and a further entry is class 2 again; after a power cycle the count starts at 0. |
-| T-A3-25 | While keyed, a retune inside one `tx_band` entry that would make the ATU recall another stored state unkeys with `TX_STATE` reason 6 before the recall; no ATU state changes while keyed (HIS-08; reference model). |
+| T-A3-22 | Decaying RF within `t_blank` after a normal unkey gives no `RF_NOT_KEYED` fault; RF above the threshold after `t_blank` while not keyed does (reference model; A3). |
+| T-A3-23 | `FAULT_CLEAR` less than 10 s after the latest fault entry is rejected with `NOT_CLEARABLE` even when the condition is gone; after 10 s it clears (A3). |
+| T-A3-24 | The third `SWR_REPEATED` entry since power-on gives `FAULT_CLASS` 2 and cannot be cleared by `FAULT_CLEAR`; after `RESTART` the counters are kept and a further entry is class 2 again; after a power cycle the count starts at 0 (A3). |
+| T-A3-25 | While keyed, a retune inside one `tx_band` entry that would make the ATU recall another stored state unkeys with `TX_STATE` reason 6 before the recall; no ATU state changes while keyed (HIS-08; reference model; A3). |
 | T-A3-26 | After an unkey, a session end and a takeover, the DUC FIFO is empty: the first I&Q sent at the next key is from packets received after it. A host that streams DUC I&Q without pause for 10 s unkeyed and then keys: the FIFO never holds more than 4800 samples while unkeyed, and the first sample transmitted was received at most 25 ms before the key (B10.7). |
 | T-A3-27 | With DDC0 at 7.1 MHz and DUC0 at 14.2 MHz, unkeyed, the RF path is in the 7 MHz state; a PTT 0→1 edge switches it to the 14 MHz state unkeyed, waits `t_settle` and then keys through the 14 MHz TX filter; after the unkey and RF gone it returns to the 7 MHz state (reference model; A3.1b). |
 | T-A3-28 | Unkeyed, a DUC0 change into another `tx_band` entry moves no relay, apart from the TX low-pass filter where HIS-07 lets it follow the TX frequency; the switch comes at the next key (A3.1b). |
@@ -4658,18 +4658,18 @@ accepts them.
 | T-B3-15 | Byte 21 is 1; `dsp_clock_hz` is 122 880 000; a phase word 2^32 × 7 100 000 / 122 880 000 in High Priority bytes 9–12 tunes DDC0 to 7.1 MHz within the resolution of the hardware clock (B3.8). |
 | T-B3-16 | Byte 22 is 0x00 (B3.7). |
 | T-B3-17 | Discovery is answered in Big-Endian format after any General packet (B3.7). |
-| T-B3-18 | Discovery with non-zero bytes 5–59 is still answered. |
-| T-B3-19 | Discovery from a non-owner is answered while streaming, without interrupting the stream. |
+| T-B3-18 | Discovery with non-zero bytes 5–59 is still answered (B3). |
+| T-B3-19 | Discovery from a non-owner is answered while streaming, without interrupting the stream (B3). |
 | T-B3-20 | Erase and Program packets get no reply and change neither firmware nor stored state (B11.4). |
 | T-B3-21 | No UDP port outside Table B2-1 answers or is open; port 1028 is closed. |
 | T-B3-22 | Byte 4 is 0x03 when running for host A and discovery comes from host A's IP on another port (B3.4). |
-| T-B3-23 | Byte 4 is 0x03 while level 2 is active (after G6). |
+| T-B3-23 | Byte 4 is 0x03 while level 2 is active (after G6) (B3). |
 | T-B3-24 | Byte 4 is never 0xFE or 0xFF, and byte 11 never 254 or 255 (B3.4). |
-| T-B3-25 | Set IP with the unit's MAC sets and stores the address (0.0.0.0 selects DHCP), is answered with a Discovery reply, works while running and while armed, and is logged with its source. |
-| T-B3-26 | Set IP with another MAC changes nothing. |
-| T-B3-27 | A discovery from the owner while armed drops the arm with `REDISCOVERY`. |
-| T-B3-28 | A discovery from the owner's IP on another port while armed is answered with 0x03 and does not drop the arm or move the streams. |
-| T-B3-29 | Set IP with the unit's MAC sent to the unicast or directed broadcast address is accepted with the same effects as a broadcast Set IP. |
+| T-B3-25 | Set IP with the unit's MAC sets and stores the address (0.0.0.0 selects DHCP), is answered with a Discovery reply, works while running and while armed, and is logged with its source (B3). |
+| T-B3-26 | Set IP with another MAC changes nothing (B3). |
+| T-B3-27 | A discovery from the owner while armed drops the arm with `REDISCOVERY` (B3). |
+| T-B3-28 | A discovery from the owner's IP on another port while armed is answered with 0x03 and does not drop the arm or move the streams (B3). |
+| T-B3-29 | Set IP with the unit's MAC sent to the unicast or directed broadcast address is accepted with the same effects as a broadcast Set IP (B3). |
 | T-B3-30 | Byte 13 equals major × 10 + minor of `fw_version`, capped at 255; byte 23 is non-zero only on a beta build (B3.5). |
 | T-B3-31 | 100 discoveries per second from one source get at most 10 replies per second; the excess is counted in `GET_STATS` (B11.14). |
 | T-B3-32 | Set IP with the unit's MAC to the unicast or directed broadcast address from a source outside the radio's subnet is ignored and counted. To 255.255.255.255 from the same source it is accepted where the controller reports the destination; where it does not (P-NET-3), it is ignored and counted too, except while the radio uses a link-local address, when it is accepted (B3.9, B11.15; 0039). |
@@ -4680,21 +4680,21 @@ accepts them.
 
 | Id | Description |
 |----|-------------|
-| T-B4-01 | A `CAP_REQUEST` write is answered with one memory-mapped packet holding the echo and the whole record. |
-| T-B4-02 | `cap_magic` is 0x47373235 and `cap_length` equals the number of record registers sent (their values are checked with the version 1.1 fields, below). |
-| T-B4-03 | `product_name` reads "G7250-P2". |
+| T-B4-01 | A `CAP_REQUEST` write is answered with one memory-mapped packet holding the echo and the whole record (B4). |
+| T-B4-02 | `cap_magic` is 0x47373235 and `cap_length` equals the number of record registers sent (their values are checked with the version 1.1 fields, below) (B4). |
+| T-B4-03 | `product_name` reads "G7250-P2" (B4). |
 | T-B4-04 | A `CAP_REQUEST`-only packet from a host without a session starts no session, takes nothing over, does not feed the watchdog, and is answered to its source IP and port (B4.5). |
-| T-B4-05 | A `CAP_REQUEST` from host B while host A runs does not disturb A's session or arm. |
+| T-B4-05 | A `CAP_REQUEST` from host B while host A runs does not disturb A's session or arm (B4). |
 | T-B4-06 | Writes to the record range are ignored and answered with the current values (B4.6). |
 | T-B4-07 | The record is sent once, unasked, per session: at the session start when the owner's set-up phase holds a General packet, otherwise after the first General packet of the session; also when the host's `CAP_REQUEST` was answered less than 1 s before the session start (B4.4 item 2). |
-| T-B4-08 | The record does not change during a session. |
+| T-B4-08 | The record does not change during a session (B4). |
 | T-B4-09 | `ddc_rates`, `num_ddc`, `streams`, `duc_format`, `wb_format`, `wb_frame`, `link` and `tx` match the behaviour tested in B5, B6 and B10. |
-| T-B4-10 | Unused bits and unused range, band and calibration entries are zero. |
-| T-B4-11 | `CAP_REQUEST` with a value other than 1 is rejected with `BAD_VALUE` and sends no record. |
+| T-B4-10 | Unused bits and unused range, band and calibration entries are zero (B4). |
+| T-B4-11 | `CAP_REQUEST` with a value other than 1 is rejected with `BAD_VALUE` and sends no record (B4). |
 | T-B4-12 | `cap_version` is 1.1, `cap_length` is 207, `mgmt` is 0x1C530001, `regmap_version` is 1.0, and the version 1.1 fields match the behaviour tested in B9. |
 | T-B4-13 | A `CAP_REQUEST` from the future session socket before the first General packet is answered to that socket and does not make it the owner (B4.5). |
 | T-B4-14 | `CAP_REQUEST`s from a non-owner source at 10 per second are answered at most once per second; from 20 sources, at most 10 answers per second in total (B11.14). |
-| T-B4-15 | General packets from a source without a session get no record; under a takeover ping-pong between two hosts the unasked record reaches each destination at most once per second. |
+| T-B4-15 | General packets from a source without a session get no record; under a takeover ping-pong between two hosts the unasked record reaches each destination at most once per second (B4). |
 | T-B4-16 | On a 10 Mbit/s link a `CAP_REQUEST` is answered with the record and with `LINK_STATUS` and `STREAM_STATUS`; the status answers are at most one per 100 ms per source and 10 per second in total (B5.8). |
 | T-B4-17 | A `CAP_REQUEST` from a non-owner repeated 1 s after an answered one is answered again; one repeated after 200 ms is dropped by the rate limit and counted (B4.4 items 3, 4). |
 | T-B4-18 | An r1.0 firmware reports record `tx` bits 0–3 = 1 and bit 4 = 0 without a complete calibration set; an arm that meets every other condition gets `NOT_CALIBRATED` (12), not `TX_NOT_IMPLEMENTED` (11). A build with bit 1 = 0 reports bit 4 = 0 and rejects the arm with 11, which precedes 12 (B4.8, B10, B10.2 item 3; 0036, 0039). |
@@ -4707,15 +4707,15 @@ accepts them.
 | T-B5-01 | Without C&C from the owner for more than one second in RUN, the unit goes to standby, stops streaming and drops the arm (B5.6). |
 | T-B5-02 | Memory-mapped packets alone do not keep the session alive past one second (B5.6). |
 | T-B5-03 | C&C packets from a non-owner do not feed the owner's watchdog; the first one is a takeover (B5.5). |
-| T-B5-04 | Takeover while armed and keyed unkeys, drops the arm with `TAKEOVER`, sends a last `TX_ARM_STATE` to the old owner, and serves the new host unarmed. |
+| T-B5-04 | Takeover while armed and keyed unkeys, drops the arm with `TAKEOVER`, sends a last `TX_ARM_STATE` to the old owner, and serves the new host unarmed (B5). |
 | T-B5-05 | A C&C packet from the owner's IP on a new source port is a takeover (A2.2, B5.5). |
 | T-B5-06 | General byte 38 bit [0] clear disables the watchdog while not armed; it is ignored while armed; `WATCHDOG_STATE` reports both values (B5.6). |
 | T-B5-07 | An arm with General byte 38 bit [0] clear is rejected with `WATCHDOG_DISABLED` (B5.6). |
 | T-B5-08 | Clearing the run bit stops all streams, resets sequence counters and drops the arm with `RUN_CLEARED` (B5.3). |
-| T-B5-09 | On a 10 Mbit/s link discovery is answered, no stream starts, and `LINK_STATUS` gives the reason. |
+| T-B5-09 | On a 10 Mbit/s link discovery is answered, no stream starts, and `LINK_STATUS` gives the reason (B5). |
 | T-B5-10 | With C&C every 900 ms the session stays; after the last C&C the unit is in standby within 1100 ms (B5.6). |
 | T-B5-11 | A run bit without a preceding discovery, after a DDC-specific packet that enables DDC0, starts the streams to the sender's source port (B5.3). |
-| T-B5-12 | On a 10 Mbit/s link no High Priority status is sent; each run request and `CAP_REQUEST` is answered with `LINK_STATUS` and `STREAM_STATUS`, at most once per 100 ms. |
+| T-B5-12 | On a 10 Mbit/s link no High Priority status is sent; each run request and `CAP_REQUEST` is answered with `LINK_STATUS` and `STREAM_STATUS`, at most once per 100 ms (B5). |
 | T-B5-13 | A link renegotiation from 100 to 10 Mbit/s while armed and keyed unkeys, disarms with `LINK_DOWN`, stops the streams and sets `LINK_STATUS` refusal reason 1; back at 100 Mbit/s nothing restarts until a High Priority packet with run = 1, which from the last owner restarts with its RX settings (B5.4). |
 | T-B5-14 | An arm before any General packet of the session or its set-up phase is rejected with `WATCHDOG_DISABLED`; after the B5.1 order (General with byte 38 bit [0] set, DDC-specific, DUC-specific, then run) it is accepted without a further General packet, also with a refused byte 39; a General packet with bit [0] set from another source before the run does not count. |
 | T-B5-15 | Host A sends General (byte 58 bit [0] = 1) and DUC-specific packets, then run: PA enable and the DUC set-up are in force without resending; set-up kept from host B is discarded at A's session start; after A's session ends, a run bit alone from A needs a new General packet before an arm is accepted (B5.1a). |
@@ -4736,16 +4736,16 @@ accepts them.
 | T-B6-02 | After General, DDC-specific and run, DDC0 packets arrive from port 1035 to the owner's source IP address and port, also when the host's discovery came from another port (B2.4). |
 | T-B6-03 | Every DDC0 payload is 1444 bytes with 24-bit samples (B6.3). |
 | T-B6-04 | Bytes 12–13 are 24 and bytes 14–15 are 238 (B6.4). |
-| T-B6-05 | Sequence numbers start at 0 and increase by one per packet, without gaps on a clean link. |
-| T-B6-06 | Sequence counter restarts at 0 after stop and run. |
-| T-B6-07 | Sequence number rolls over from 0xFFFFFFFF to 0 (reference model; forced counter). |
+| T-B6-05 | Sequence numbers start at 0 and increase by one per packet, without gaps on a clean link (B6). |
+| T-B6-06 | Sequence counter restarts at 0 after stop and run (B6). |
+| T-B6-07 | Sequence number rolls over from 0xFFFFFFFF to 0 (reference model; forced counter; B6). |
 | T-B6-08 | Packet rate matches the selected sample rate (rate / 238 per second) within tolerance, per offered rate (B6.7). |
 | T-B6-09 | Each offered rate (48, 96, 192, and 384 if offered) streams without loss for a set duration, with and without TX IQ (B6.7). |
 | T-B6-10 | A DDC0 rate outside `ddc_rates` (including 768 and 1536) stops DDC0, is not clamped, and is reported in `STREAM_STATUS`; a valid rate resumes it. With P-RX-2 set (reference model); before it, reason 2 (Table B8-3 order; 0042; B6.7, B11.2). |
 | T-B6-11 | A known test tone at a set offset from the DDC0 frequency appears at the right frequency and sign (I before Q) (B6.8). |
 | T-B6-12 | Samples are signed two's complement, MSB first (full-scale positive and negative test signals) (B6.3). |
 | T-B6-13 | Clearing DDC-specific byte 7 bit [0] stops DDC0 data; setting it resumes (B6.5). |
-| T-B6-14 | Clearing the run bit stops all streams within a defined time. |
+| T-B6-14 | Clearing the run bit stops all streams within a defined time (B6). |
 | T-B6-15 | Changing between offered rates while running takes effect without a stop (B6.5, B6.7). |
 | T-B6-16 | Fields listed as ignored in Table B6-2 have no effect on the stream (B1.7, B6.5). |
 | T-B6-17 | A host that does not know board type 200 and never writes the register map still receives DDC0 data (0015), tuned to the frequency it set as a phase word for a 122.88 MHz clock (B3.8, B4.11). |
@@ -4755,7 +4755,7 @@ accepts them.
 | T-B6-21 | Before M2, a wideband enable sends nothing; from M2, ADC0 wideband gives 8 packets of 1028 bytes every 50 ms, with sequence numbers 0–7 in every frame (B6.10, B11.2). |
 | T-B6-22 | From M2, wideband parameters other than 0 or the fixed values stop wideband with a reason (B6.10, B11.2). |
 | T-B6-23 | No microphone packets are sent unless `streams` bit 3 is set (B6.11). |
-| T-B6-24 | The DDC0 sequence counter does not restart on a rate change, nor on a resume after a refusal or after DDC-specific byte 7 bit [0] was cleared. |
+| T-B6-24 | The DDC0 sequence counter does not restart on a rate change, nor on a resume after a refusal or after DDC-specific byte 7 bit [0] was cleared (B6). |
 | T-B6-25 | Each stream comes from its local port of B2.4a. |
 | T-B6-26 | A run bit with no DDC-specific packet from that host sends High Priority status but no DDC0 I&Q, `STREAM_STATUS` DDC0 reason 1; a DDC-specific packet with byte 7 bit [0] set then starts DDC0 (B5.2). |
 | T-B6-27 | Before P-RX-2 is set: record `streams` bit 0 = 0; a session that enables DDC0 gets `STREAM_STATUS` DDC0 not running with reason 2 and no DDC0 packets; discovery, `CAP_REQUEST` and the management channel answer as usual; with P-RX-2 set (reference model) DDC0 runs (B6.1; 0042). |
@@ -4766,25 +4766,25 @@ accepts them.
 | Id | Description |
 |----|-------------|
 | T-B7-01 | Every field marked "ignored" in Tables B7-1, B7-2 and B10-1 has no effect. |
-| T-B7-02 | High Priority byte 4 bits [2]–[7], the TUNE bit and byte 1401 never key or switch anything. |
-| T-B7-03 | A non-default radio-side port in General bytes 5–22 or 29–30 is not honoured: the default stays, `LINK_STATUS` bit 17 is set and the request is logged; non-zero bytes 31–32 redirect register packets. |
+| T-B7-02 | High Priority byte 4 bits [2]–[7], the TUNE bit and byte 1401 never key or switch anything (B7). |
+| T-B7-03 | A non-default radio-side port in General bytes 5–22 or 29–30 is not honoured: the default stays, `LINK_STATUS` bit 17 is set and the request is logged; non-zero bytes 31–32 redirect register packets (B7). |
 | T-B7-04 | General byte 37 bit [2] set stops DDC0 with reason 11. Also before P-RX-2 (Table B8-3 order; 0042). |
-| T-B7-05 | General byte 58 bit [0] = 0 keeps a TX request from keying and sets `TX_STATE` bit 4. |
+| T-B7-05 | General byte 58 bit [0] = 0 keeps a TX request from keying and sets `TX_STATE` bit 4 (B7). |
 | T-B7-06 | A General packet whose byte 37 bit [3] differs from discovery byte 21 stops DDC0 with `STREAM_STATUS` reason 13, keeps PTT from keying and is logged; a General packet with the matching bit ends it (B3.8). |
 | T-B8-01 | All registers of Table B8-2 marked "on change" or "event" are pushed within 5 ms of a change (B8.2). |
-| T-B8-02 | `TX_ARM` from a non-owner is rejected; `CAP_REQUEST` from any host is answered. |
-| T-B8-03 | `TX_ARM_TOKEN` is never 0, 0xFFFFFFFF or `ARM_MAGIC` and changes on every drop and every new session. |
+| T-B8-02 | `TX_ARM` from a non-owner is rejected; `CAP_REQUEST` from any host is answered (B8). |
+| T-B8-03 | `TX_ARM_TOKEN` is never 0, 0xFFFFFFFF or `ARM_MAGIC` and changes on every drop and every new session (B8). |
 | T-B8-04 | Every written pair is answered with the value in force within 5 ms, in write order (B8.2). |
 | T-B8-05 | Writes to an unknown address, a read-only register, with a bad value or a looser limit are answered with the value in force and `WRITE_STATUS` with the reason of B8.4. |
 | T-B8-06 | Writes from a non-owner, other than `CAP_REQUEST`, are rejected with `NOT_OWNER`, answered to the source, and cause no takeover or watchdog feed (B5.5). |
 | T-B8-07 | Padding pairs (0xFFFF, and 0x0000 with data 0) and a trailing incomplete pair are ignored and not answered (B8.1). |
 | T-B8-08 | Register packets come from port 7250 and go to the owner's source port, or to General bytes 31–32 when non-zero (B2.4, B8.1). |
-| T-B8-09 | A non-owner's `TX_ARM` write gets `WRITE_STATUS` `NOT_OWNER` to the writer and leaves the owner's `TX_ARM_STATE` (last reject reason included) unchanged; an owner's failed arm precondition is reported in `TX_ARM_STATE` only. |
-| T-B8-10 | During a firmware update a non-owner's write gets `BUSY`, not `NOT_OWNER`. |
+| T-B8-09 | A non-owner's `TX_ARM` write gets `WRITE_STATUS` `NOT_OWNER` to the writer and leaves the owner's `TX_ARM_STATE` (last reject reason included) unchanged; an owner's failed arm precondition is reported in `TX_ARM_STATE` only (B8). |
+| T-B8-10 | During a firmware update a non-owner's write gets `BUSY`, not `NOT_OWNER` (B8). |
 | T-B8-11 | `NOT_OWNER` answers to one source are at most one per 100 ms (B11.14). |
-| T-B8-12 | With an inhibit active while armed, `TX_ARM_STATE` shows state 2 without a new generation and returns to 1 when it lifts; while disarmed an arm is rejected with `INHIBITED`. |
-| T-B8-13 | `LIMIT_INHIBIT` bit 3 is set while the PA temperature is at or above T3 and bit 5 during supply over-voltage, each cleared when its inhibit lifts; `TX_STATE` bit 5 equals the OR of the bits. |
-| T-B8-14 | An under-voltage `UNKEY` sets `LIMIT_INHIBIT` bit 5; a TX request does not key until the supply has been inside the range for 2 s; an under-voltage `REDUCE` sets no inhibit (reference model). |
+| T-B8-12 | With an inhibit active while armed, `TX_ARM_STATE` shows state 2 without a new generation and returns to 1 when it lifts; while disarmed an arm is rejected with `INHIBITED` (B8). |
+| T-B8-13 | `LIMIT_INHIBIT` bit 3 is set while the PA temperature is at or above T3 and bit 5 during supply over-voltage, each cleared when its inhibit lifts; `TX_STATE` bit 5 equals the OR of the bits (B8). |
+| T-B8-14 | An under-voltage `UNKEY` sets `LIMIT_INHIBIT` bit 5; a TX request does not key until the supply has been inside the range for 2 s; an under-voltage `REDUCE` sets no inhibit (reference model; B8). |
 | T-B8-15 | A non-owner's write to `TX_ARM_TOKEN` is answered with the current token and `NOT_OWNER`; the owner's write with the token and `READ_ONLY`; neither changes it (B8.4a). |
 | T-B8-16 | `ATU_TUNE` = 1 while armed and unkeyed but inhibited or with DUC0 outside the ranges is rejected with `NOT_KEYABLE` and does not start later; in fault (the arm dropped at the fault entry, A3.5) it is rejected with `NOT_ARMED` and does not start later. |
 | T-B8-17 | The last `TX_ARM_TOKEN` before a `RESTART`, a processor watchdog reset and a power cycle differs from the first token after each (reference model with forced token values; B10.2 item 5). |
@@ -4797,9 +4797,9 @@ accepts them.
 
 | Id | Description |
 |----|-------------|
-| T-B9-01 | High Priority status arrives every 50 ms, every 1 ms while transmitting, and immediately (at most one per ms) on an input change. |
+| T-B9-01 | High Priority status arrives every 50 ms, every 1 ms while transmitting, and immediately (at most one per ms) on an input change (B9). |
 | T-B9-02 | Bytes listed as 0 in Table B9-1 are zero; bytes 39–40 never exceed 32767. |
-| T-B9-03 | Known supply and power inputs, converted with the record constants and the Appendix A formulas, match within the stated accuracy. |
+| T-B9-03 | Known supply and power inputs, converted with the record constants and the Appendix A formulas, match within the stated accuracy (B9). |
 | T-B9-04 | Event registers arrive before or with the next status packet after a change (B9.5). |
 | T-B9-05 | Fast registers arrive every 10 ms during TX; a snapshot of all telemetry registers arrives every 1 s (B9.5). |
 | T-B9-06 | An absent sensor is flagged absent in the record and has no register (B9.5). |
@@ -4808,37 +4808,37 @@ accepts them.
 
 | Id | Description |
 |----|-------------|
-| T-B10-01 | With `tx` bit 1 = 0, no arm is accepted and nothing keys. |
-| T-B10-02 | An arm with the correct `token XOR ARM_MAGIC` is confirmed by `TX_ARM_STATE` with a new generation; any other value is rejected. |
+| T-B10-01 | With `tx` bit 1 = 0, no arm is accepted and nothing keys (B10). |
+| T-B10-02 | An arm with the correct `token XOR ARM_MAGIC` is confirmed by `TX_ARM_STATE` with a new generation; any other value is rejected (B10). |
 | T-B10-03 | Each arm precondition of B10.2 item 3, when violated, rejects the arm with its reason. |
-| T-B10-04 | A PTT bit already 1 at confirmation does not key; a later 0→1 edge does. |
-| T-B10-05 | A stale token from an earlier arm or session does not arm. |
+| T-B10-04 | A PTT bit already 1 at confirmation does not key; a later 0→1 edge does (B10). |
+| T-B10-05 | A stale token from an earlier arm or session does not arm (B10). |
 | T-B10-06 | An arm without `TX_MODE_CLASS` is rejected with `NO_MODE_CLASS`; with class AM at full drive and 100 % sine modulation, the carrier estimate settles at or below 25 W plus the margin and the PEP at or below 100 W within 200 ms, or the radio unkeys; the 100 ms mean is then about 37.5 W and is not reduced to 25 W (A3.4c). |
-| T-B10-07 | While keyed, no High Priority packet for 500 ms (or the written shorter value) unkeys and keeps the arm. |
-| T-B10-08 | `KEYED_TIMEOUT` values above 500 ms or below 100 ms are not accepted. |
-| T-B10-09 | Continuous TX for 5 min (or the stricter value) unkeys and keeps the arm. |
+| T-B10-07 | While keyed, no High Priority packet for 500 ms (or the written shorter value) unkeys and keeps the arm (B10). |
+| T-B10-08 | `KEYED_TIMEOUT` values above 500 ms or below 100 ms are not accepted (B10). |
+| T-B10-09 | Continuous TX for 5 min (or the stricter value) unkeys and keeps the arm (B10). |
 | T-B10-10 | A DUC rate other than 192 or bits other than 24 refuses TX IQ and keeps the PA off, `STREAM_STATUS` DUC0 reason 3 (rate) or 4 (bits); where several reasons apply, the DUC byte carries the first in the order of Table B8-3 (so 12 for EER before 3, and 2 or 14 before 3 and 4) (B10.6; Table B8-3). |
-| T-B10-11 | With TX source PTT and CW select clear (DUC-specific byte 5 bit [1] = 0), a DUC underflow longer than the underrun time unkeys with `TX_STATE` reason 3 and keeps the arm; with `KEYED_TIMEOUT` = 100 ms the unkey comes no later than 110 ms after the underflow starts. |
-| T-B10-12 | A TX request with DUC0 outside the transmit ranges does not key. |
-| T-B10-13 | SEND is asserted only while armed and keyed, before RF, and released on every drop event, standby and fault. |
-| T-B10-14 | `ATU_TUNE` without arm does not tune; with arm it tunes within its time limit. |
-| T-B10-15 | Not in v1.0 (0030). KEY keys hardware CW only when armed and CW is selected. |
-| T-B10-16 | A `KEYED_TIMEOUT` write outside 100–500 is rejected with `BAD_VALUE`; the value returns to 500 at session end; unkey happens between T and T + 10 ms. |
-| T-B10-17 | DUC-specific byte 5 bit [0] (EER) set refuses TX IQ with reason 12. |
-| T-B10-18 | DUC-specific bytes 14–15 = 0 and byte 16 = 0 are read as 192 ksps and 24 bits. |
-| T-B10-19 | `TX_MODE_CLASS` values 0 and above 4 are rejected; the class returns to 0 at session end. |
-| T-B10-20 | A repeated correct arm write while armed is answered and does not raise the generation. |
-| T-B10-21 | DUC I&Q from a source other than the owner's IP address and port (including the owner's IP on another port) is discarded, never fills the FIFO, has no effect on an armed owner's transmission, and is counted in `GET_STATS`. |
-| T-B10-22 | `ATU_TUNE` = 1 while not armed is rejected with `NOT_ARMED` and does not start after a later arm. |
-| T-B10-23 | During ATU tuning a PTT edge neither keys nor ends the tune; no High Priority packet for `KEYED_TIMEOUT` ends the tune with `ATU_STATE` = 4. |
-| T-B10-24 | With TX source PTT, CW select clear and `TX_MODE_CLASS` = 2 (CW), a DUC underflow unkeys after the underrun time, as in every other class; with TX source CWX or KEY no underrun check applies. |
-| T-B10-25 | General byte 58 bit [0] cleared while keyed unkeys with `TX_STATE` reason 7, arm kept; setting it again does not key without a new 0→1 edge. |
-| T-B10-26 | With byte 5 bit [0] set, a dash bit held at 1 for 720 ms is not cut; held for more than 1 s it unkeys between 1000 and 1010 ms with `TX_STATE` reason 9, arm kept, also while the keyer forms elements; it keys again only after both bits are 0 and a new 0→1 edge. |
-| T-B10-27 | A `TX_MODE_CLASS` write with another value while keyed unkeys first with `TX_STATE` reason 10, arm kept, and then applies; a write of the value in force while keyed changes nothing. |
-| T-B10-28 | `ATU_TUNE` = 1 while a tune cycle runs is a no-op and the cycle continues; `ATU_TUNE` = 0 aborts it and the cycle ends unkeyed. |
-| T-B10-29 | With byte 5 bit [0] clear, bits [1] and [2] never key; with bit [0] set, a dot or dash 0→1 keys the keyer, whose elements follow the keyer speed of DUC-specific byte 9; bit [0] alone never keys. |
+| T-B10-11 | With TX source PTT and CW select clear (DUC-specific byte 5 bit [1] = 0), a DUC underflow longer than the underrun time unkeys with `TX_STATE` reason 3 and keeps the arm; with `KEYED_TIMEOUT` = 100 ms the unkey comes no later than 110 ms after the underflow starts (B10). |
+| T-B10-12 | A TX request with DUC0 outside the transmit ranges does not key (B10). |
+| T-B10-13 | SEND is asserted only while armed and keyed, before RF, and released on every drop event, standby and fault (B10). |
+| T-B10-14 | `ATU_TUNE` without arm does not tune; with arm it tunes within its time limit (B10). |
+| T-B10-15 | Not in v1.0 (0030). KEY keys hardware CW only when armed and CW is selected (B10). |
+| T-B10-16 | A `KEYED_TIMEOUT` write outside 100–500 is rejected with `BAD_VALUE`; the value returns to 500 at session end; unkey happens between T and T + 10 ms (B10). |
+| T-B10-17 | DUC-specific byte 5 bit [0] (EER) set refuses TX IQ with reason 12 (B10). |
+| T-B10-18 | DUC-specific bytes 14–15 = 0 and byte 16 = 0 are read as 192 ksps and 24 bits (B10). |
+| T-B10-19 | `TX_MODE_CLASS` values 0 and above 4 are rejected; the class returns to 0 at session end (B10). |
+| T-B10-20 | A repeated correct arm write while armed is answered and does not raise the generation (B10). |
+| T-B10-21 | DUC I&Q from a source other than the owner's IP address and port (including the owner's IP on another port) is discarded, never fills the FIFO, has no effect on an armed owner's transmission, and is counted in `GET_STATS` (B10). |
+| T-B10-22 | `ATU_TUNE` = 1 while not armed is rejected with `NOT_ARMED` and does not start after a later arm (B10). |
+| T-B10-23 | During ATU tuning a PTT edge neither keys nor ends the tune; no High Priority packet for `KEYED_TIMEOUT` ends the tune with `ATU_STATE` = 4 (B10). |
+| T-B10-24 | With TX source PTT, CW select clear and `TX_MODE_CLASS` = 2 (CW), a DUC underflow unkeys after the underrun time, as in every other class; with TX source CWX or KEY no underrun check applies (B10). |
+| T-B10-25 | General byte 58 bit [0] cleared while keyed unkeys with `TX_STATE` reason 7, arm kept; setting it again does not key without a new 0→1 edge (B10). |
+| T-B10-26 | With byte 5 bit [0] set, a dash bit held at 1 for 720 ms is not cut; held for more than 1 s it unkeys between 1000 and 1010 ms with `TX_STATE` reason 9, arm kept, also while the keyer forms elements; it keys again only after both bits are 0 and a new 0→1 edge (B10). |
+| T-B10-27 | A `TX_MODE_CLASS` write with another value while keyed unkeys first with `TX_STATE` reason 10, arm kept, and then applies; a write of the value in force while keyed changes nothing (B10). |
+| T-B10-28 | `ATU_TUNE` = 1 while a tune cycle runs is a no-op and the cycle continues; `ATU_TUNE` = 0 aborts it and the cycle ends unkeyed (B10). |
+| T-B10-29 | With byte 5 bit [0] clear, bits [1] and [2] never key; with bit [0] set, a dot or dash 0→1 keys the keyer, whose elements follow the keyer speed of DUC-specific byte 9; bit [0] alone never keys (B10). |
 | T-B10-30 | After a tune cycle that fails, is aborted or ends by a takeover, the RF path returns after RF gone to the state for the receive frequency, the ATU to its stored state for that frequency or to bypass, and nothing is stored for the TX frequency; `ATU_STATE` stays 4 until the next tune, and a TX request still keys (reference model; A3.9b item 7). |
-| T-B10-31 | `ATU_TUNE` = 1 repeated 100 ms after a cycle ended is a no-op answered with `ATU_STATE`; 2 s after the end a new cycle starts. |
+| T-B10-31 | `ATU_TUNE` = 1 repeated 100 ms after a cycle ended is a no-op answered with `ATU_STATE`; 2 s after the end a new cycle starts (B10). |
 | T-B10-32 | With TX source PTT, CW select clear and no DUC I&Q at the key, the radio unkeys with `TX_STATE` reason 3 between the underrun time and the underrun time + 10 ms after the key; a host that sends its first DUC I&Q packet 1.25 ms after the PTT edge is not cut; while the FIFO is empty the DUC gets zero samples (reference model); the underrun time is at least `t_rf_off` + `t_settle` + 1.25 ms and at most `KEYED_TIMEOUT` (B10.5). |
 | T-B10-33 | With CWX selected and keyer speed 20 wpm: with iambic set, both bits held give alternating dots and dashes, mode B adds the opposite element after a squeeze release, and reverse keys set changes nothing; with iambic clear, a dot bit held for 300 ms gives one key-down of 300 ms without element timing, and held for more than 1 s unkeys with reason 9; with keyer speed 0 CWX does not key in either mode (B10.5a). |
 | T-B10-34 | Break-in clear, CW selected, armed: a PTT 0→1 edge keys (T/R relay, SEND, `TX_STATE` TX source 1) with no RF until a KEY closure or CWX paddle edge; the elements form RF, SEND and the T/R relay stay in TX between them; no DUC I&Q for 1 s gives no underrun unkey and DUC I&Q sent meanwhile is not transmitted and is counted; a KEY closure already held at the PTT edge forms no RF until it is closed again; with an RF delay of 20 ms (byte 13), a KEY closure or CWX paddle edge after the PTT edge but before the T/R relay has settled and the RF delay has elapsed forms no RF before the PTT key nor after it until a new closure or edge (0022 §87 item 1); at the PTT release the element ends with its trailing ramp, then SEND is released after RF gone and the T/R relay returns (B10.5b). |
