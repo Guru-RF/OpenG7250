@@ -224,3 +224,126 @@ def t_b11_01(ctx: Ctx):
                status_count(a, 0.3), 0)
         a.running = False
         a.stop()
+
+
+# ---- batch 2: the link speed (T-B5-09, -12, -13; link.set) ---------------------------------------------------------
+LINK_STATUS, STREAM_STATUS, CAP_REQUEST = 0x0102, 0x0101, 0x0100
+LINK_DOWN = 8  # TX_ARM_STATE drop reason
+
+
+def link(ctx, mbit: int):
+    ctx.fixture("link.set", speed=mbit)
+
+
+def reg_answers(got) -> list[tuple[float, list]]:
+    """The register packets among recv() tuples: (time, pairs)."""
+    return [(t, parse_regs(d)) for p, d, t in got if p == PORT_REG]
+
+
+def find(pairs, addr):
+    return next((v for a, v in pairs if a == addr), None)
+
+
+@test("T-B5-09")
+def t_b5_09(ctx: Ctx):
+    """On a 10 Mbit/s link discovery is answered, no stream starts, and LINK_STATUS gives the reason."""
+    ctx.need("link.set")
+    link(ctx, 10)
+    try:
+        with Host(ctx.net) as h:
+            ctx.check("10 Mbit/s: discovery answered", bool(h.discover()), "no reply")
+            h.start()
+            got = h.recv(0.4)
+            ctx.eq("no stream starts (no DDC0, no status packet)", [p for p, _, _ in got if p in (PORT_DDC0, PORT_DDC)], [])
+            ls = next((find(pr, LINK_STATUS) for _, pr in reg_answers(got) if find(pr, LINK_STATUS) is not None), None)
+            ctx.eq("LINK_STATUS: speed 10, refusal reason 1 (link below 100 Mbit/s)",
+                   None if ls is None else (ls & 0xFFFF, ls >> 24 & 0xFF), (10, 1))
+            h.stop()
+    finally:
+        link(ctx, 100)
+
+
+@test("T-B5-12", whole=True)  # the reason value waits for decision 0110
+def t_b5_12(ctx: Ctx):
+    """On a 10 Mbit/s link no High Priority status is sent; each run request and CAP_REQUEST is answered with
+    LINK_STATUS and STREAM_STATUS, at most once per 100 ms."""
+    ctx.need("link.set")
+    link(ctx, 10)
+    try:
+        with Host(ctx.net) as h:
+            got = []
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 1.0:  # a run request every 20 ms
+                h.send(PORT_HP, high_priority(run=True))
+                got += h.recv(0.02)
+            h.running = True
+            ctx.eq("no High Priority status packet (port 1025)", sum(1 for p, _, _ in got if p == PORT_DDC), 0)
+            ans = [(t, pr) for t, pr in reg_answers(got) if find(pr, LINK_STATUS) is not None]
+            both = all(find(pr, STREAM_STATUS) is not None for _, pr in ans)
+            ctx.check("run requests answered with LINK_STATUS and STREAM_STATUS", bool(ans) and both, f"{len(ans)} answers")
+            gaps = [b[0] - a[0] for a, b in zip(ans, ans[1:])]
+            ctx.check("at most once per 100 ms (50 run requests in 1 s: 6 to 11 answers, none closer than 90 ms)",
+                      6 <= len(ans) <= 11 and all(g >= 0.09 for g in gaps), f"{len(ans)} answers, gaps {[round(g, 3) for g in gaps]}")
+            ss = find(ans[0][1], STREAM_STATUS) if ans else None
+            # the reason value is proposed decision 0110 (spec abde78a): B5.8 says 8, Table B8-3's order (10, 9, 8)
+            # gives 9 with no session; spec/draft carries both texts until ON8ST answers. Reported here, judged on
+            # tb/proposed under 0110
+            ctx.part(f"STREAM_STATUS's reason on a slow link (8 by B5.8, 9 by Table B8-3's order): pending decision "
+                     f"0110; here DDC0 reads {None if ss is None else ss & 0x7F}")
+            h.recv(0.15)
+            h.send(PORT_REG, h_regs([(CAP_REQUEST, 1)]))
+            got = h.recv(0.3, PORT_REG)
+            prs = [pr for _, pr in reg_answers(got)]
+            ctx.check("CAP_REQUEST answered with LINK_STATUS and STREAM_STATUS (and the record)",
+                      any(find(pr, LINK_STATUS) is not None and find(pr, STREAM_STATUS) is not None for pr in prs)
+                      and any(pr and pr[0] == (CAP_REQUEST, 1) for pr in prs), f"{len(prs)} register packets")
+            h.stop()
+    finally:
+        link(ctx, 100)
+
+
+def h_regs(pairs):
+    from .p2 import regs
+    return regs(pairs)
+
+
+@test("T-B5-13")
+def t_b5_13(ctx: Ctx):
+    """A link renegotiation from 100 to 10 Mbit/s while armed and keyed unkeys, disarms with LINK_DOWN, stops the
+    streams and sets LINK_STATUS refusal reason 1; back at 100 Mbit/s nothing restarts until a High Priority packet with
+    run = 1, which from the last owner restarts with its RX settings (B5.4)."""
+    ctx.need("link.set")
+    from .t_radio_bodies import keyed_owner
+    with Host(ctx.net) as h:
+        if not tx_unlocked(ctx, h):
+            raise Skip("needs an arm and a key (TX unlocked)")
+    try:
+        with Host(ctx.net) as h:
+            o = keyed_owner(ctx, h)
+            h.send(PORT_DDC, ddc_specific(96))  # an RX setting to come back: DDC0 at 96 ksps
+            o.idle(0.1)
+            h.drain(0.02)
+            link(ctx, 10)
+            got = h.recv(0.3)
+            pr = sum((pairs for _, pairs in reg_answers(got)), [])
+            ts = [v for a, v in pr if a == 0x0203]
+            st = [v for a, v in pr if a == TX_ARM_STATE]
+            ls = [v for a, v in pr if a == LINK_STATUS]
+            ctx.check("unkeyed (a TX_STATE push with bit 0 clear)", any(v & 1 == 0 for v in ts), f"{ts}")
+            ctx.check("disarmed with LINK_DOWN", bool(st) and st[-1] & 0xF == 0 and st[-1] >> 16 & 0xFF == LINK_DOWN, f"{st}")
+            ctx.check("LINK_STATUS refusal reason 1", bool(ls) and ls[-1] >> 24 & 0xFF == 1, f"{ls}")
+            h.drain(0.05)
+            ctx.eq("the streams stop", sum(1 for p, _, _ in h.recv(0.3) if p in (PORT_DDC0, PORT_DDC)), 0)
+            link(ctx, 100)
+            h.drain(0.05)
+            ctx.eq("back at 100 Mbit/s nothing restarts by itself", sum(1 for p, _, _ in h.recv(0.4) if p in (PORT_DDC0, PORT_DDC)), 0)
+            h.send(PORT_HP, high_priority(run=True))
+            got = h.recv(1.0, PORT_DDC0)
+            rate = len(got)
+            ctx.check("a run = 1 from the last owner restarts with its RX settings (DDC0 at 96 ksps: about 403 packets/s)",
+                      300 <= rate <= 500, f"{rate} DDC0 packets in 1 s")
+            h.running = False
+            h.stop()
+    finally:
+        link(ctx, 100)
+
