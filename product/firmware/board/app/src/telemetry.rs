@@ -215,11 +215,13 @@ pub fn latest() -> Option<Raw> {
 // 0095 point 6: from the stored set's valid P-SEN-1 (P2::calibration_changed), set at start and
 // after every calibration write; a set changes only between sessions (57 during one), so the
 // laws are in force from the session whose record carries their constants.
-static CAL: Mutex<Cell<g7250_radio::telemetry::SensorCal>> = Mutex::new(Cell::new(g7250_radio::telemetry::SensorCal::PENDING));
+// The laws follow the band of the DUC0 frequency in force with one constant set per band (fw
+// review F2), so the stored P-SEN-1 is kept and each reading converted with its band's set.
+static CAL: Mutex<core::cell::RefCell<Option<g7250_radio::calset::PSen1>>> = Mutex::new(core::cell::RefCell::new(None));
 
-/// The sensor laws of the stored set (0095 point 6; calset::sensor_cal_of_set).
-pub fn set_sensor_cal(cal: g7250_radio::telemetry::SensorCal) {
-    free(|cs| CAL.borrow(cs).set(cal));
+/// The valid P-SEN-1 of the stored set (0095 point 6; calset::p_sen_1_of_set).
+pub fn set_p_sen_1(p: Option<g7250_radio::calset::PSen1>) {
+    free(|cs| *CAL.borrow(cs).borrow_mut() = p);
 }
 // The PA temperature and current laws come from P-SEN-6 (0102; pending: invalid).
 
@@ -234,7 +236,8 @@ pub fn set_sensor_cal(cal: g7250_radio::telemetry::SensorCal) {
 /// once it is longer than `t_blank` (A3.9a item 6; P-SEN-3).
 pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safety::tx::TxCore, now: u64, iq_silent: bool, rf: &mut impl g7250_safety::keypath::Keyer) -> (bool, g7250_radio::telemetry::Registers) {
     let raw = latest();
-    let cal = free(|cs| CAL.borrow(cs).get()).with_p_sen_6(g7250_radio::telemetry::P_SEN_6.as_ref());
+    let band = key.tx_band();
+    let cal = free(|cs| g7250_radio::calset::sensor_cal_for(CAL.borrow(cs).borrow().as_ref(), band, raw.as_ref())).with_p_sen_6(g7250_radio::telemetry::P_SEN_6.as_ref());
     let v = raw.map(|r| cal.values(&r)).unwrap_or_default();
     let regs = g7250_radio::telemetry::Registers::from_reading(raw.as_ref(), Some(&cal));
     let s = g7250_safety::limits::Sample { now_ms: now, fwd_mw: v.fwd_mw, rev_mw: v.rev_mw, pa_temp_mc: v.pa_temp_mc, supply_mv: v.supply_mv, current_ma: v.pa_current_ma, ..Default::default() };

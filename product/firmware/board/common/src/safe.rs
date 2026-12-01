@@ -352,6 +352,27 @@ pub fn tx_path_mismatch() -> Option<g7250_safety::txpath::Mismatch> {
 /// so they stay 0; a DAC driver stores every value it writes here.
 pub static DAC_BIAS_LAST: [core::sync::atomic::AtomicU16; 3] = [const { core::sync::atomic::AtomicU16::new(0) }; 3];
 
+/// The watchdog task's hold check (fw review F5): the safety pins of
+/// g7250_safety::safe_state::watchdog_checks, with the key sequence's own pins left out while
+/// `paused` ([`tx_check_paused`]).
+pub fn holds_for_watchdog(paused: bool) -> bool {
+    SAFE_STATE.iter().filter(|r| g7250_safety::safe_state::watchdog_checks(r, paused)).all(rule_holds)
+}
+
+/// Put back the pins of [`holds_for_watchdog`] while `paused`: the key sequence's pins and the
+/// TX-side ones are not touched, and PINS_OUT stays as it is. Unpaused, the caller uses
+/// [`reassert`].
+pub fn reassert_for_watchdog_paused() {
+    for r in SAFE_STATE.iter().filter(|r| g7250_safety::safe_state::watchdog_checks(r, true)) {
+        match r.action {
+            Action::DriveHigh => drive(r.port, r.pin, true),
+            Action::DriveLow => drive(r.port, r.pin, false),
+            Action::InputPullUp => input_pull_up(r.port, r.pin),
+            Action::LeaveUntouched => {}
+        }
+    }
+}
+
 /// The safety pins other than the TX-side ones of the TX path check (A3.6b has its own time
 /// filter for those): output at the safe level, or input with pull-up.
 pub fn holds_except_tx_path() -> bool {

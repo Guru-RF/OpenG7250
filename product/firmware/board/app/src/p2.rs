@@ -269,7 +269,7 @@ impl P2 {
         self.set_rx_cal(g7250_radio::calset::rx_cal_of_set(set));
         g7250_radio::record::apply_sen(&mut self.regs.record, g7250_radio::calset::record_cal_of_set(set).as_ref());
         // 0095 point 6: SENSOR_VALID's power and supply bits follow the record's constants.
-        crate::telemetry::set_sensor_cal(g7250_radio::calset::sensor_cal_of_set(set));
+        crate::telemetry::set_p_sen_1(g7250_radio::calset::p_sen_1_of_set(set));
     }
 
     pub fn set_rx_cal(&mut self, cal: Option<g7250_safety::rx_frame::RxCal>) {
