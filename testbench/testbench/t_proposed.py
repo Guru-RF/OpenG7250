@@ -810,8 +810,9 @@ def cal_read(u) -> bytes | None:
 def t_a1_102(ctx: Ctx):
     """A SET_CALIBRATION with a P-SEN-1 value of the wrong length, or one that breaks a rule of Table P-2, gets 48 and
     changes nothing; a valid one fills cal_info, cal_supply_c, cal_power and coupler in the record of the next
-    session (A1.12 item 1; Annex P Table P-2; 0095). It replaces the instance's calibration set: run it on an
-    instance of its own."""
+    session, and in that session SENSOR_VALID has bits 0, 1 and 3 set and bits 2, 5 and 7 clear; with "filled" bit 3
+    clear, bit 3 stays clear and cal_supply_c is 0 (A1.12 item 1; Annex P Table P-2; B4.7; 0095; row of applied/all
+    b4dbdc0, 0095 point 6). It replaces the instance's calibration set: run it on an instance of its own."""
     need_proposed(ctx, "0095")
     from .t_update import secret, updating
     s = secret(ctx)
@@ -824,13 +825,43 @@ def t_a1_102(ctx: Ctx):
         ctx.eq("P-SEN-1 with coupler 3 (a rule of Table P-2 broken): 48", cal_write(ctx, u, {"P-SEN-1": bytes(bad_rule)}), 48)
         ctx.eq("and nothing changed (GET_CALIBRATION)", cal_read(u), before)
         ctx.eq("a valid P-SEN-1: 0", cal_write(ctx, u, {"P-SEN-1": good}), 0)
+    want = {0x57: 1 << 1 | 1 << 2 | 1 << 4 | 1 << 8 | 4095 << 16, 0x58: 3_300_000,
+            0x59: 1_200_000, 0x5A: 50_000_000, 0x5B: 1_100_000, 0x5C: 50_000_000, 0xBB: 1}
+    rec, sv = next_session(ctx)
+    ctx.eq("the record of the next session: cal_info, cal_supply_c, cal_power[0] (forward, reverse) and coupler",
+           {a: rec.get(a) for a in want}, want)
+    judge_valid(ctx, "filled bits 0, 1, 3", sv, supply=True)
+    # "filled" bit 3 clear: no supply constant (supply c 0, a rule of Table P-2)
+    no_supply = bytearray(good)
+    no_supply[2] = 0b0011
+    no_supply[5:9] = bytes(4)
+    with updating(ctx, s, restart_at_end=False) as u:
+        ctx.eq("a valid P-SEN-1 with filled bit 3 clear (supply c 0): 0", cal_write(ctx, u, {"P-SEN-1": bytes(no_supply)}), 0)
+    rec, sv = next_session(ctx)
+    ctx.eq("filled bit 3 clear: cal_supply_c 0 in the record of the next session", rec.get(0x58), 0)
+    judge_valid(ctx, "filled bits 0, 1", sv, supply=False)
+
+
+SENSOR_VALID = 0x0307  # Table B8-2
+
+
+def next_session(ctx):
+    """The record (CAP_REQUEST) and SENSOR_VALID of a new session."""
     with Host(ctx.net) as h:
         pr = h.cap_request()
         rec = {a: v for a, v in (pr or [])[1:]}
-    want = {0x57: 1 << 1 | 1 << 2 | 1 << 4 | 1 << 8 | 4095 << 16, 0x58: 3_300_000,
-            0x59: 1_200_000, 0x5A: 50_000_000, 0x5B: 1_100_000, 0x5C: 50_000_000, 0xBB: 1}
-    ctx.eq("the record of the next session: cal_info, cal_supply_c, cal_power[0] (forward, reverse) and coupler",
-           {a: rec.get(a) for a in want}, want)
+        h.start()
+        h.recv(0.2)
+        sv = read(h, SENSOR_VALID)
+        h.stop()
+    return rec, sv
+
+
+def judge_valid(ctx, label: str, sv, supply: bool):
+    """0095 point 6: bits 0 and 1 set, bit 3 set with a supply constant, bits 2, 5 and 7 clear."""
+    want = (1, 1, int(supply), 0, 0, 0)
+    got = None if sv is None else tuple(sv >> b & 1 for b in (0, 1, 3, 2, 5, 7))
+    ctx.eq(f"{label}: SENSOR_VALID in that session, bits (0, 1, 3, 2, 5, 7)", got, want)
 
 
 @test("T-A1-105")
