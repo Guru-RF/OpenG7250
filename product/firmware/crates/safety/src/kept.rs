@@ -53,6 +53,24 @@ pub fn is_reason_line(text: &[u8]) -> bool {
     WHOLE.contains(&text) || PREFIX.iter().any(|p| text.len() > p.len() && text.starts_with(p))
 }
 
+/// The kind in the line `restart: processor fault <kind>` (0075 point 2): the vector (3 HardFault,
+/// 4 MemManage, 5 BusFault, 6 UsageFault), or for a HardFault escalated from another fault (HFSR
+/// FORCED, bit 30) the fault status that is set (CFSR: MMFSR [7:0], BFSR [15:8], UFSR [31:16];
+/// ARMv7-M), in that order; a HardFault of its own (FORCED or VECTTBL, bit 1) is "hard".
+pub const fn fault_kind(vector: u32, hfsr: u32, cfsr: u32) -> &'static str {
+    let forced = hfsr & 1 << 30 != 0;
+    match vector {
+        4 => "memmanage",
+        5 => "bus",
+        6 => "usage",
+        3 if forced && cfsr & 0xFF != 0 => "memmanage",
+        3 if forced && cfsr & 0xFF00 != 0 => "bus",
+        3 if forced && cfsr & 0xFFFF_0000 != 0 => "usage",
+        3 if hfsr & (1 << 30 | 1 << 1) != 0 => "hard",
+        _ => "other",
+    }
+}
+
 /// The evidence at a start (A3.6 "Evidence at the next start"; 0075 point 4, 0078 point 1):
 /// a start whose flags name a software reset is a commanded reset only if the word read was
 /// valid, names the last entry kept, and that entry is a reason line; else an unexpected stop.
@@ -415,6 +433,31 @@ mod tests {
         n.set(&mut m, &c);
         assert_eq!((newest(&m), n.counters()), (Some((0, 1, c)), c));
         assert_eq!(start(&mut m, false), (c, true), "the next start reads what the cache wrote");
+    }
+
+    #[test]
+    fn the_kind_of_a_processor_fault_line_0075() {
+        // 0075 point 2: the vector names the kind; an escalated HardFault (FORCED) names the fault
+        // status set, MMFSR before BFSR before UFSR; VECTTBL or FORCED alone is "hard".
+        const FORCED: u32 = 1 << 30;
+        const VECTTBL: u32 = 1 << 1;
+        for (hfsr, cfsr) in [(0, 0), (FORCED, 0xFFFF_FFFF), (VECTTBL, 0x100)] {
+            assert_eq!([4, 5, 6].map(|v| fault_kind(v, hfsr, cfsr)), ["memmanage", "bus", "usage"], "the vector alone, {hfsr:#x} {cfsr:#x}");
+        }
+        let hard = |h, c| fault_kind(3, h, c);
+        assert_eq!([hard(FORCED, 0x82), hard(FORCED, 0x8200), hard(FORCED, 0x0001_0000), hard(FORCED, 0x0200_0000)], ["memmanage", "bus", "usage", "usage"]);
+        assert_eq!([hard(FORCED, 0x0101_0101), hard(FORCED, 0x0101_0100)], ["memmanage", "bus"], "MMFSR, then BFSR, then UFSR");
+        assert_eq!([hard(FORCED, 0), hard(VECTTBL, 0), hard(VECTTBL, 0x8200), hard(FORCED | VECTTBL, 0)], ["hard"; 4]);
+        assert_eq!([hard(0, 0), hard(0, 0x8200), hard(1 << 31, 0)], ["other"; 3], "no HardFault cause bit");
+        assert_eq!([0, 1, 2, 7, 11, 15, 16].map(|v| fault_kind(v, FORCED, 0xFF)), ["other"; 7], "not a fault vector");
+        // Every line of the path is an unexpected stop at the next start, never a reason line.
+        for k in ["memmanage", "bus", "usage", "hard", "other"] {
+            let line = std::format!("restart: processor fault {k}");
+            assert!(line.len() <= "restart: processor fault memmanage".len());
+            assert!(!is_reason_line(line.as_bytes()), "{line}");
+            let sw = Flags { software: true, pin: true, ..Flags::default() };
+            assert!(unexpected_stop(sw, Some(7), Some((7, line.as_bytes()))), "{line}");
+        }
     }
 
     #[test]

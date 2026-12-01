@@ -80,21 +80,12 @@ pub extern "C" fn g7250_fault_pins() {
     crate::safe::apply_at_reset();
 }
 
-/// The kind of the log line (0075 point 2): the vector, or for a HardFault escalated from another
-/// fault (HFSR FORCED) the fault status that is set (CFSR: MMFSR, BFSR, UFSR; ARMv7-M).
+/// The kind of the log line (0075 point 2), from the vector and the SCB fault status registers
+/// (g7250_safety::kept::fault_kind).
 fn kind(vector: u32) -> &'static str {
     // SAFETY: reads of the SCB fault status registers.
     let (hfsr, cfsr) = unsafe { (core::ptr::read_volatile(0xE000_ED2C as *const u32), core::ptr::read_volatile(0xE000_ED28 as *const u32)) };
-    match vector {
-        4 => "memmanage",
-        5 => "bus",
-        6 => "usage",
-        3 if hfsr & 1 << 30 != 0 && cfsr & 0xFF != 0 => "memmanage",
-        3 if hfsr & 1 << 30 != 0 && cfsr & 0xFF00 != 0 => "bus",
-        3 if hfsr & 1 << 30 != 0 && cfsr & 0xFFFF_0000 != 0 => "usage",
-        3 if hfsr & (1 << 30 | 1 << 1) != 0 => "hard",
-        _ => "other",
-    }
+    g7250_safety::kept::fault_kind(vector, hfsr, cfsr)
 }
 
 /// The path entered once per run (g7250_safety::kept::StopGuard): a second entry, a fault or a
