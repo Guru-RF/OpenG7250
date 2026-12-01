@@ -24,6 +24,19 @@ pub struct Prx2 {
     pub rates: Vec<Rate>,
 }
 
+/// A simulated P-RX-2 in this encoding, the same value as the bench's simulated_prx2(): flags 0, tuning-word offset 1,
+/// the other tuning word and the word at offset 19 zero, then rate indexes 0-2 with byte 0 and bytes 9-18 zero. Not a
+/// unit's factory values: it only decodes (A1.12 item 1).
+pub fn simulated() -> Vec<u8> {
+    let mut v = vec![0, 1];
+    v.extend_from_slice(&[0; 8]);
+    for r in 0..3u8 {
+        v.extend_from_slice(&[r, 0]);
+        v.extend_from_slice(&[0; 10]);
+    }
+    v
+}
+
 /// Decode a P-RX-2 value; None if it does not have the structure above.
 pub fn decode(v: &[u8]) -> Option<Prx2> {
     if v.len() < 10 || (v.len() - 10) % 12 != 0 {

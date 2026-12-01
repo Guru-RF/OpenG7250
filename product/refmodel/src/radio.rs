@@ -594,14 +594,17 @@ impl Calibration {
     }
     /// A simulated complete set, for `--tx unlocked` (Annex P "Tests": simulated values).
     pub fn simulated() -> Self {
-        let mut entries: Vec<(String, Vec<u8>)> = FREEZE_SET.iter().map(|p| (p.to_string(), vec![1])).collect();
-        entries.extend(FREEZE_EXTRA.iter().map(|p| (p.to_string(), vec![1])));
+        // P-RX-2 in the encoding of Table P-1 (0060), so that a SET_CALIBRATION of this set (a test's put-back) decodes;
+        // the others have no encoding in force yet: one byte each
+        let v = |p: &str| if p == "P-RX-2" { crate::prx2::simulated() } else { vec![1] };
+        let mut entries: Vec<(String, Vec<u8>)> = FREEZE_SET.iter().map(|p| (p.to_string(), v(p))).collect();
+        entries.extend(FREEZE_EXTRA.iter().map(|p| (p.to_string(), v(p))));
         Calibration { id: [0x5A; 32], date: 0, source: "refmodel simulated".into(), entries }
     }
     /// A simulated set that holds only P-RX-2: DDC0 offered, TX still frozen.
     pub fn simulated_rx() -> Self {
         Calibration { id: [0x52; 32], date: 0, source: "refmodel simulated (P-RX-2 only)".into(),
-                      entries: vec![("P-RX-2".into(), vec![1])] }
+                      entries: vec![("P-RX-2".into(), crate::prx2::simulated())] }
     }
 }
 

@@ -614,3 +614,15 @@ fn a_p_rx_2_that_does_not_decode_gets_48_a1_12() {
     }
     assert_eq!(b.req(A, SET_CALIBRATION, &cal(&[("P-RX-2", v)])).status, st::OK);
 }
+
+
+#[test]
+fn the_model_s_own_simulated_sets_hold_a_p_rx_2_that_decodes_a1_12() {
+    // a test that reads the start set with GET_CALIBRATION and writes it back must get 0, not 48 (T-A1-96's put-back)
+    use g7250_refmodel::radio::Calibration;
+    for (name, c) in [("simulated", Calibration::simulated()), ("simulated_rx", Calibration::simulated_rx())] {
+        let v = &c.entries.iter().find(|(k, _)| k == "P-RX-2").expect(name).1;
+        assert!(g7250_refmodel::prx2::decode(v).is_some(), "{name}: P-RX-2 does not decode");
+    }
+    assert_eq!(g7250_refmodel::prx2::simulated().len(), 10 + 3 * 12);
+}
