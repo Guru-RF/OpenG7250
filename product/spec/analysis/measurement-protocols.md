@@ -250,7 +250,7 @@ reflected = forward / 9): read the wattmeter forward and reflected power and 20 
 Derivation and checks as 2.3 on the wattmeter's reflected reading (2.5-a within 10 %, as the
 reflected power is a ninth of the forward power). Also 2.5-b: into the 50 Ω load, the reverse
 reading is below 1 % of the forward reading.
-Coupler check (once P-ATU-1 is set): into the 100 Ω load with the ATU tuned, coupler 1 (between
+Check 2.5-c, the coupler (once P-ATU-1 is set): into the 100 Ω load with the ATU tuned, coupler 1 (between
 PA and ATU) reads SWR near 1.0, and coupler 2 (antenna side) reads near 2.0.
 
 ### 2.6 Data file `value` (Table P-2)
