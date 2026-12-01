@@ -227,6 +227,15 @@ pub struct KeyPath {
     drive_cap: u8,
     /// The ATU profile's tune drive (A3.9b item 3; P-ATU-1 pending: 0).
     pub tune_drive: u8,
+    /// `REDUCE` on the drive path (0086 point 4, spec/draft e690e00; fw review F1): the fixed
+    /// forward-power cap of the SWR and PA temperature rows, as the latest sample gives it, mW.
+    reduce_cap_mw: Option<u32>,
+    /// The drive lowered by the closed loop of the forward-power and supply rows: a step per
+    /// sample while a row asks for it. It holds over a change of source within one
+    /// transmission; the supply's lifts once the row stops asking, the forward power's at the
+    /// next TX request (Table A3-2).
+    reduce_lowered: Option<u8>,
+    reduce_by_fwd: bool,
     /// The sensor limits of Table A3-2 (limits.rs); radio state, kept over a session end.
     pub limits: crate::limits::Limits,
     /// Hang delays above 2000 ms and keyer speeds above 60 wpm clamped (Table B10-1, B10.5a
@@ -285,6 +294,9 @@ impl KeyPath {
             host_drive: 0,
             drive_cap: 0,
             tune_drive: 0,
+            reduce_cap_mw: None,
+            reduce_lowered: None,
+            reduce_by_fwd: false,
             limits: crate::limits::Limits::new(crate::limits::Thresholds::PENDING),
         }
     }
@@ -293,16 +305,42 @@ impl KeyPath {
     /// key (0085 (a)). PTT with DUC I&Q, CWX and KEY all transmit at the host's drive level (High
     /// Priority byte 345, B10.8) through the mapping of P-PWR-1; the ATU tune cycle alone uses the
     /// tune power (A3.9b item 3). Either is capped at the drive that P-PWR-1 maps to *L* for the
-    /// band, set at each key before RF; `REDUCE` lowers that same path, and the closed loop of
-    /// Table A3-2 stays as the backstop. 0 while unkeyed. Whether the board applies it by DAC
-    /// channel 1, by scaling the DUC samples, or both, is its choice within P-PWR-1.
+    /// band, set at each key before RF. `REDUCE` lowers that same path (0086 point 4): the drive in
+    /// force is the lowest of that, the drive P-PWR-1 maps to the SWR or PA temperature cap, and
+    /// the drive lowered by the forward-power or supply loop; the host's byte 345 itself is never
+    /// changed (0007 rule 4). 0 while unkeyed. Whether the board applies it by DAC channel 1, by
+    /// scaling the DUC samples, or both, is its choice within P-PWR-1.
     pub fn drive_in_force(&self) -> u8 {
         let d = match self.source {
             None => return 0,
             Some(Source::Atu) => self.tune_drive,
             Some(Source::Ptt) | Some(Source::Cwx) | Some(Source::Key) => self.host_drive,
         };
-        d.min(self.drive_cap)
+        let d = d.min(self.drive_cap);
+        let d = self.reduce_cap_mw.map_or(d, |mw| d.min(self.drive_for_cap(mw)));
+        self.reduce_lowered.map_or(d, |l| d.min(l))
+    }
+
+    /// The highest drive whose power stays at or below `mw` (P-PWR-1, the band's drive map; 0085).
+    /// Without a map no drive is known to stay below a cap: 0 (fail closed).
+    fn drive_for_cap(&self, mw: u32) -> u8 {
+        self.drive_map.as_ref().map_or(0, |m| m.max_drive_for(mw))
+    }
+
+    /// Fold one sample's `REDUCE` into the drive path (0086 point 4; fw review F1).
+    fn fold_reduce(&mut self, cap_mw: Option<u32>, lower_drive: u16) {
+        self.reduce_cap_mw = cap_mw;
+        if self.source.is_none() {
+            return;
+        }
+        if lower_drive != 0 {
+            // A step of an eighth of the drive in force, at least 1, per sample while asked.
+            let d = self.drive_in_force();
+            self.reduce_lowered = Some(d - (d / 8).max(1).min(d));
+            self.reduce_by_fwd |= lower_drive & (1 << crate::limits::id::FWD_POWER) != 0;
+        } else if !self.reduce_by_fwd {
+            self.reduce_lowered = None;
+        }
     }
 
     /// The TX path may be open (A3.6b; 0088 (a)): only while a transmission is keyed in the
@@ -566,6 +604,7 @@ impl KeyPath {
                 self.limit_id = id;
             }
         }
+        self.fold_reduce(o.cap_mw, o.lower_drive);
         SampleResult { changed: (self.tx_state(), self.limit_status()) != before, fault: o.fault, cap_mw: o.cap_mw, lower_drive: o.lower_drive }
     }
 
@@ -634,6 +673,12 @@ impl KeyPath {
             // A new TX request: the trips of LIMIT_STATUS count from here (Table B8-2).
             self.tripped = 0;
             self.limits.new_request();
+            // The forward-power reduction recovers at the next TX request (Table A3-2), not at a
+            // change of source within one transmission (0086 point 4).
+            if self.source.is_none() {
+                self.reduce_lowered = None;
+                self.reduce_by_fwd = false;
+            }
         }
         match self.source {
             None if ptt_edge => {
@@ -1812,6 +1857,56 @@ mod tests {
         k.tune_drive = 255;
         k.atu_tune(1, 10, &mut tx, &c, &mut rf).unwrap();
         assert_eq!(k.drive_in_force(), 255, "the tune cycle at L");
+    }
+
+    #[test]
+    fn reduce_lowers_the_drive_in_force_for_every_source_0086_point_4() {
+        // fw review F1; 0086 point 4 (spec/draft e690e00): REDUCE lowers the drive in force, the
+        // lower of the host's byte 345 (capped at the key, 0085) and the reduced drive. A map and
+        // an L (100 W, class CW/FM) whose cap at the key does not act here.
+        let map = crate::drive::DriveMap::new(&[(0, 0), (255, 100_000)]).unwrap();
+        let mut c = ctx();
+        c.limit_mw = 100_000;
+        c.class = Some(crate::limits::ModeClass::CwFm);
+        let ctx = || c;
+        let swr = SwrLimits { s1_x1000: 2000, s2_x1000: 3000, p_min_mw: 1_000, p_swr_mw: 20_000 };
+        let (mut tx, mut k, mut rf) = with_limits(Thresholds { swr: Some(swr), ..Thresholds::PENDING });
+        k.drive_map = Some(map);
+        let at = |r: Requests| Requests { duc0: Some(word(7_030_000)), ..r };
+        k.on_high_priority(at(Requests { drive: Some(255), ..ptt(true) }), 0, &mut tx, &ctx(), &mut rf);
+        let full = k.drive_in_force();
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        assert!(full > map.max_drive_for(20_000), "{full}");
+        // SWR 2.19, between S1 and S2: capped at the drive P-PWR-1 maps to P_swr.
+        let r = k.on_sample(Sample { now_ms: 1, fwd_mw: Some(50_000), rev_mw: Some(7_000), ..Default::default() }, false, &mut tx, &mut rf);
+        assert_eq!((r.cap_mw, k.keyed(), k.drive_in_force()), (Some(20_000), Some(Source::Ptt), map.max_drive_for(20_000)));
+        assert!(map.power_mw(k.drive_in_force()) <= 20_000);
+        assert_eq!(k.host_drive, 255, "byte 345 itself is not changed (0007 rule 4)");
+        // Without a map no drive is known to stay below the cap: 0.
+        k.drive_map = None;
+        assert_eq!(k.drive_in_force(), 0);
+        k.drive_map = Some(map);
+
+        // The closed loop (forward power, supply): a step down per sample while a row asks.
+        let (mut tx, mut k, mut rf) = path();
+        k.drive_map = Some(map);
+        k.on_high_priority(at(Requests { drive: Some(200), ..ptt(true) }), 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.drive_in_force(), 200);
+        let supply = 1 << crate::limits::id::SUPPLY_VOLTAGE;
+        let fwd = 1 << crate::limits::id::FWD_POWER;
+        k.fold_reduce(None, supply);
+        assert_eq!(k.drive_in_force(), 175);
+        k.on_high_priority(at(Requests { drive: Some(255), ..ptt(true) }), 5, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.drive_in_force(), 175, "a higher byte 345 does not lift the reduction");
+        k.fold_reduce(None, 0);
+        assert!(k.drive_in_force() > 175, "the supply row stopped asking: lifted");
+        let lifted = k.drive_in_force();
+        k.fold_reduce(None, fwd);
+        k.fold_reduce(None, 0);
+        assert_eq!(k.drive_in_force(), lifted - lifted / 8, "forward power: held while the row is quiet");
+        k.on_high_priority(at(Requests { drive: Some(255), ..ptt(false) }), 30, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(at(Requests { drive: Some(255), ..ptt(true) }), 60, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.drive_in_force(), lifted, "recovered at the next TX request");
     }
 
     #[test]
