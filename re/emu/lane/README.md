@@ -73,6 +73,11 @@ the emulator died) or emulator crash reports, or when its verdict moved against 
 `G7250_SPOIL_REF` and its window had load over 30; the other loaded tests are printed as LOADED, information only.
 The lane gate at start holds for both parts. `tests/baseline/spoil_rule_check.py` (m1_smoke [2za]).
 
+Every quiet part is printed beside the trial's --quiet host runs (2026-12-01): `quiet_watch.py <quiet run> --host
+trial-host-1 trial-host-2 trial-host-3` gives T-A1-100's, T-B4-19's and T-B8-04's measured times next to the host runs'
+median and maximum, and a FLAG (exit 1) for a value more than 10 % above the maximum: small jobs beside a --quiet
+host run must not slow those tests. `tests/baseline/quiet_watch_check.py` (m1_smoke [2zf]).
+
 ## One emulated G7250 for a client (`serve.sh`, PLAN item 17)
 
 `lane/serve.sh start <image folder> <name> [hours]` holds one boot of `<image folder>/g7250.elf` for a client

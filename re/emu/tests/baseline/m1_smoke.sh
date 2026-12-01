@@ -96,6 +96,8 @@ echo "[2zd] store.map: the build's store map from the image folder, checked agai
 python3 tests/baseline/store_map_check.py >/dev/null 2>&1 && ok store_map || bad store_map
 echo "[2ze] model.proposed: only with G7250_MODEL_PROPOSED (an uncounted trial), recorded by run_info (no emulator)"
 python3 tests/baseline/model_proposed_check.py >/dev/null 2>&1 && ok model_proposed || bad model_proposed
+echo "[2zf] lane/quiet_watch.py: a quiet part's T-A1-100, T-B4-19, T-B8-04 flagged more than 10 % over the host runs' maximum (no emulator)"
+python3 tests/baseline/quiet_watch_check.py >/dev/null 2>&1 && ok quiet_watch || bad quiet_watch
 
 if [ ! -x "$RN" ] && [ ! -f "$RN" ]; then
   echo "[3-4] SKIP (pinned Renode not found at tools/renode-1.17.0)"
