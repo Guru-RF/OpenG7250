@@ -99,6 +99,9 @@ GET_CONFIG.
 - **This host:** the source address its system picks toward the radio, and the interface
   that holds it (getifaddrs on Unix; not listed on Windows, where a DHCP radio's subnet then
   cannot be told).
+  - The listing has run on macOS only. On Linux it is compiled (clippy) but has never run:
+    og7250's rgate hosts have no Linux lane. Until it has, check a Linux result with `ip -4
+    addr` on that host.
 - **Notes:** masks that differ between radio and host, a static address the radio does not
   answer from, a link-local address taken without a complete probe (IDENTIFY tag 24), and
   the owner of a session in use (tag 14).
