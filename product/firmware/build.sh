@@ -10,6 +10,32 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here"
+
+# --repro: the same images bit for bit on any builder (README "Build"). The committed tree is
+# copied (git archive) to one fixed path, /tmp/g7250-build-<commit>, built there with this build,
+# its out/ brought back here, and the copy removed, also on failure. Only a clean tree: the copy is
+# of the commit, so uncommitted changes would not be in it.
+if [ "${1:-}" = "--repro" ]; then
+  if [ -n "$(git status --porcelain -- . 2>/dev/null)" ]; then
+    echo "build.sh --repro builds the committed tree: commit or stash the changes in $here first" >&2
+    exit 1
+  fi
+  rev=$(git rev-parse --short=10 HEAD)
+  top=$(git rev-parse --show-toplevel)
+  prefix=$(git rev-parse --show-prefix)
+  dir="/tmp/g7250-build-$rev"
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  trap 'rm -rf "$dir"' EXIT
+  (cd "$top" && git archive --format=tar HEAD) | tar -x -f - -C "$dir"
+  echo "== --repro: building $rev in $dir"
+  # The copy has no .git: the revision comes from here.
+  G7250_REV="$rev" sh "$dir/${prefix}build.sh"
+  rm -rf "$here/out"
+  cp -R "$dir/${prefix}out" "$here/out"
+  echo "== --repro: out/ copied back to $here/out"
+  exit 0
+fi
 out="$here/out"
 # A fresh out/ each build: the folder holds only this build's files, which SHA256SUMS lists
 # (no leftover of an earlier build, such as an old g7250-store-map.txt).
