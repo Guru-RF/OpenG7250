@@ -31,7 +31,11 @@ the drive also sets the power of CWX (B10.5a) and KEY (B10.9) is not said.
    the lower of the host's drive level (byte 345, never changed by the radio, 0007 rule 4) and
    the reduced drive. A reduction holds over a change of source within one transmission, and it
    lifts as Table A3-2 says for its row. A keyer that has its own amplitude control does not
-   bypass it.
+   bypass it. How far each step of the loop lowers the drive is the firmware's choice; the
+   reaction times of Table A3-2 bound the result, not the step. The ATU tune carrier is under the
+   same caps and loop: its drive is the lower of the tune power and the reduced drive, and a
+   limit unkey ends the cycle (A3.9b item 6). (Sharpened later on 2026-12-01, before
+   acceptance, on fw-m2's build: the step size and the tune carrier were left open.)
 
 ## Alternatives considered
 

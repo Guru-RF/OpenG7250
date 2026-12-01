@@ -49,7 +49,8 @@ value that does not decode", which needs an encoding to check against.
      (`cal_info` bit 0 set), the firmware converts the forward, reverse and exciter words with set
      *i* of the `tx_band` entry that holds the DUC0 frequency in force, as B9.3 has the host do.
      For the safety core this holds as well (0097). While DUC0 lies outside every entry (only
-     unkeyed, A3.1a), it converts with the set that gives the highest power for the word, so the
+     unkeyed, A3.1a), it converts each word on its own with the set that gives the highest power
+     for that word (forward and reverse may take different sets), so the
      "RF while not keyed" check (P-SEN-3) keeps a conservative reading. Validity does not depend
      on the band: Table P-2 holds all *n* sets or none, so bits 0 and 1 are valid on every band
      at once.
