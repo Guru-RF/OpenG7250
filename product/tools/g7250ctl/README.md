@@ -484,8 +484,10 @@ its own confirmation.
      is the only cause left.
   2. The candidate goes in fw/v2's candidate form: a `SET_CALIBRATION` with the source exactly
      `p-rx-2-candidate` and P-RX-2 (Table P-1 encoding) as its only entry.
-     - A prx2-candidate test build takes it into RAM, never the store. Its reply id is the
-       SHA-256 of the payload sent, which the tool checks, and the stored set's id stays.
+     - A prx2-candidate test build takes it into RAM, never the store. The reply's id is the
+       payload's SHA-256 for every set, so it cannot tell a candidate from a stored set. The
+       tool reads the stored set back instead: its id must still be the old one. Otherwise the
+       radio stored the candidate, and the run stops and names the backup to put back.
      - A product build answers 48, and nothing is written.
      - The candidate ends at the next reset or calibration write, not at a session end.
      - If the record still shows `streams` bit 0 = 0 with the candidate taken, the bus gate is

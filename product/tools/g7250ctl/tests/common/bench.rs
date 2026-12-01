@@ -70,12 +70,15 @@ pub struct Bench {
     /// How long after a stop (run clear) the radio still counts the session as running: a
     /// calibration write in that time gets 57.
     pub session_end_ms: u64,
+    /// A build that stores a candidate as an ordinary set (a build without the candidate route
+    /// that still takes the source): the stored id changes.
+    pub stores_candidate: bool,
 }
 
 impl Bench {
     /// A test build on an open bus gate, at 13.8 V, nothing on the antenna port but 50 ohm.
     pub fn test_build() -> Bench {
-        Bench { supply_mv: 13_800, generator: None, load_ohm: 50, product_build: false, gate_open: true, fwd_limit_max_mw: 100_000, other_owner: false, session_end_ms: 0 }
+        Bench { supply_mv: 13_800, generator: None, load_ohm: 50, product_build: false, gate_open: true, fwd_limit_max_mw: 100_000, other_owner: false, session_end_ms: 0, stores_candidate: false }
     }
 }
 
@@ -298,6 +301,10 @@ pub fn bench_fake(start: Bench) -> BenchFake {
                             Command::SetCalibration if r.running || r.ends_at.is_some_and(|t| std::time::Instant::now() < t) => (Status::P2SessionRuns, vec![]),
                             Command::SetCalibration => match set_of(q.payload) {
                                 // A candidate: P-RX-2 alone, into RAM; a product build refuses it.
+                                Some((src, _)) if src == CANDIDATE && bench.lock().unwrap().stores_candidate => {
+                                    r.calibration = Some(q.payload.to_vec());
+                                    (Status::Ok, [auth::sha256(q.payload).to_vec(), vec![0]].concat())
+                                }
                                 Some((src, ids)) if src == CANDIDATE => {
                                     if bench.lock().unwrap().product_build || ids != ["P-RX-2"] {
                                         (Status::InvalidConfig, vec![])

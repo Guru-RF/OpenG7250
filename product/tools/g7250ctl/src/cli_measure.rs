@@ -434,10 +434,15 @@ fn rx_cmd(policy: Policy, target: &Target, secret: &SecretArg, a: &RxArgs) -> Ou
     eprintln!("stored calibration set saved to {}", a.backup.display());
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as u32).unwrap_or(0);
     match writes::set_candidate(&mut c, mgmt, &secret, now, &rx::encode(&params)) {
-        // A candidate taken into RAM is answered with the SHA-256 of its own payload as the id;
-        // the stored set's id stays (fw/v2). Any other id: not taken as a candidate.
-        Ok((id, sent)) if id == sent => eprintln!("candidate {} taken ({} bytes, source \"{}\"): in RAM, the stored set unchanged", rx::ENTRY_ID, rx::encode(&params).len(), writes::CANDIDATE_SOURCE),
-        Ok(_) => return Err((exit::STATUS, format!("the reply's id is not the candidate's: the radio did not take it as a candidate. Check the stored set against {}", a.backup.display()))),
+        // fw/v2 answers every set with the SHA-256 of its payload as the id, so the reply cannot
+        // tell a candidate from a stored set: the stored set's id, read back, can (it stays).
+        Ok(_) => {
+            let now_stored = reads::get_calibration(&mut c, mgmt).map_err(fail)?;
+            if now_stored.id != old.id {
+                return Err((exit::STATUS, format!("the radio stored the candidate as its calibration set instead of taking it into RAM (the stored id changed). Put the set back from {}: g7250ctl calibration restore ADDR --secret-file F --from {} --backup FILE2", a.backup.display(), a.backup.display())));
+            }
+            eprintln!("candidate {} taken ({} bytes, source \"{}\"): in RAM, the stored set unchanged", rx::ENTRY_ID, rx::encode(&params).len(), writes::CANDIDATE_SOURCE)
+        }
         Err(g7250ctl::reads::Failure::Status(ans, _)) if ans.status_code == 48 => {
             return Err((exit::STATUS, "status 48: this build takes no P-RX-2 candidate (a product build; T-B6-28 needs the prx2-candidate test build). Nothing was written.".into()));
         }

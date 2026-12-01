@@ -375,6 +375,14 @@ fn measure_rx_uses_the_candidate_route_and_keeps_only_a_pass() {
     assert!(cal_status(&day).contains("no calibration set"), "the stored set untouched");
     std::fs::remove_dir_all(&day.dir).unwrap();
 
+    // A build that stores the candidate instead: the stored id changed, so the run stops and
+    // names the backup (the reply's id, the payload's SHA-256 either way, cannot tell).
+    let day = rx_day("stores", Bench { stores_candidate: true, ..Bench::test_build() });
+    let (code, text) = rx_run(&day, &["--backup", "b1.txt"]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("the radio stored the candidate as its calibration set instead of taking it into RAM") && text.contains("calibration restore"), "{text}");
+    std::fs::remove_dir_all(&day.dir).unwrap();
+
     // The bus gate closed: the candidate is taken, DDC0 still not offered: stop before measuring.
     let day = rx_day("gate", Bench { gate_open: false, ..Bench::test_build() });
     let (code, text) = rx_run(&day, &["--backup", "b1.txt"]);
