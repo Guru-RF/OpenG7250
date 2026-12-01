@@ -10,6 +10,9 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here"
 out="$here/out"
+# A fresh out/ each build: the folder holds only this build's files, which SHA256SUMS lists
+# (no leftover of an earlier build, such as an old g7250-store-map.txt).
+rm -rf "$out"
 mkdir -p "$out"
 
 echo "== host tests"
@@ -68,10 +71,7 @@ $tool check app-a "$out/g7250-app-a.elf"
 $tool check app-b "$out/g7250-app-b.elf"
 $tool merge "$out/g7250.elf" "$out/g7250-boot.elf" "$out/g7250-app-a.elf"
 # Update packages, one per slot (A1.8; 0043): Table M-4 header, then the sealed image.
-# Named g7250-<version>-slot-<a|b>.g7pk (0071); those of an earlier build, or name, go first.
-for old in "$out"/*.g7pk "$out"/g7250-update-a.pkg "$out"/g7250-update-b.pkg; do
-  if [ -e "$old" ]; then rm "$old"; fi
-done
+# Named g7250-<version>-slot-<a|b>.g7pk (0071); out/ starts empty, so no earlier one is left.
 $tool package app-a "$out/g7250-app-a.bin" "$out"
 $tool package app-b "$out/g7250-app-b.bin" "$out"
 
@@ -113,6 +113,16 @@ for slot in a b; do
   done
 done
 
-(cd "$out" && shasum -a 256 g7250.elf g7250-boot.elf g7250-app-a.elf g7250-app-b.elf ./*.bin ./*.g7pk test/g7250-compact.elf test/g7250-fill.elf test/*.pkg > SHA256SUMS)
+(cd "$out" && shasum -a 256 g7250.elf g7250-boot.elf g7250-app-a.elf g7250-app-b.elf ./*.bin ./*.g7pk test/g7250-app-a-compact.elf test/g7250-app-a-fill.elf test/g7250-compact.elf test/g7250-fill.elf test/*.pkg > SHA256SUMS)
+echo "== out/ holds exactly what SHA256SUMS lists"
+listed=$(cd "$out" && awk '{print $2}' SHA256SUMS | sed 's#^\./##' | sort)
+present=$(cd "$out" && find . -type f ! -name SHA256SUMS | sed 's#^\./##' | sort)
+if [ "$listed" != "$present" ]; then
+  echo "out/ and SHA256SUMS differ (listed, then present):" >&2
+  echo "$listed" >&2
+  echo "--" >&2
+  echo "$present" >&2
+  exit 1
+fi
 echo "== done"
 cat "$out/SHA256SUMS"
