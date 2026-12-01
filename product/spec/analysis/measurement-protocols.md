@@ -440,8 +440,11 @@ Kind: unit. Encoding of Table P-4: *n* sets; per set *k* points (2–32) of driv
 and forward power (u32, mW, PEP).
 Steps: with P-PWR-5 set, for each `tx_band` entry at its centre, key a CW carrier at drives
 0, 16, 32, …, 240 and 255 (17 points), read the wattmeter during the settled key (0.5). A point the cap stops is left out.
-Before P-PWR-1 exists, the drive starts at 10 % of full scale (0105 item 4) and rises only after
-the wattmeter has been read. Repeat after the cap has been raised, until each band reaches its
+Before P-PWR-1 exists, the flag's drive cap bounds the drive (0105 item 4): at most 25 (10 % of
+full scale) at the first setting after a reset. The operator raises it only by a new flag setting
+between sessions, after reading the wattmeter at the cap in force, for example 25, then 64, 128
+and 255. Each sweep covers the drives up to the drive cap in force, so the 17 points are reached
+over several sessions. Repeat after the cap has been raised, until each band reaches its
 maximum.
 A drive read more than once in a set (a repeat, or another frequency within the set) enters
 `value` as the mean of its readings; `readings` keeps every step.
