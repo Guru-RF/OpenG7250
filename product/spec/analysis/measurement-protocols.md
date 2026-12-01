@@ -372,7 +372,8 @@ Kind: unit. Encoding of Table P-4: DAC codes for channels 2, 7 and 8 (3 × u16).
 Steps: measurement build, cap 5 W, keyed with all-zero DUC samples on one band. Raise each bias
 code from 0 in steps of 1 % of the DAC range, one channel at a time, and read the supply current.
 Stop at the quiescent current the PA's rating gives (HIS-12), never above it. Between steps, the
-radio is unkeyed and the new codes are written as described in open point O1 (section 7).
+radio is unkeyed and the new codes are written as a calibration set holding P-PWR-5 (O1; 0112,
+proposed).
 Checks: 6.1-a the quiescent current is within 10 % of the target; 6.1-b with the codes found,
 the leakage of protocol 4 step 1 still holds; 6.1-c the current repeats within 10 % after a
 power cycle.
@@ -405,7 +406,8 @@ set per band.
   placeholder) the PA gives no output. Proposed route: write a partial calibration set holding
   only P-PWR-5 with `SET_CALIBRATION` between keyed steps (A1.12: allowed outside a session,
   unarmed; bit 4 stays 0), and have the measurement build apply P-PWR-5 from an incomplete set.
-  This needs a sentence in 0105, or its own decision, from ON8ST.
+  This needs a sentence in 0105, or its own decision, from ON8ST: drafted as 0112 (proposed,
+  option (a)).
 - **O2 — HIS facts the protocols wait for.** *N* (HIS-11), the coupler position (HIS-08), the
   ADC input point of each detector (HIS-11), the PA ratings for S1, S2, T1–T4, `P_swr`,
   `P_temp` and the quiescent current (HIS-12), and whether envelope samples reach the firmware

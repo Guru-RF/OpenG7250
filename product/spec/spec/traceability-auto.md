@@ -113,4 +113,5 @@
 | 0109 | 0109 — Closing M4 | 2 | 0 |  | proposed, not applied |
 | 0110 | 0110 — The stream reason on a slow link | 1 | 0 |  | proposed, not applied |
 | 0111 | 0111 — The radio's own subnet while link-local | 1 | 0 |  | proposed, not applied |
+| 0112 | 0112 — The bias in a measurement build | 3 | 0 |  | proposed, not applied |
 
