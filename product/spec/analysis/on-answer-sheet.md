@@ -83,7 +83,7 @@ value. Details: `analysis/measurement-protocols.md`.
 
 | # | Question | Options | Rec. | Why |
 |---|----------|---------|------|-----|
-| 49 | The bench's I&Q feed while a test holds PTT on the radio (protocols 0.2; openg7250's provisional rule is zero) | (a) zero I&Q in the keyed stage for every test that sends none of its own; (b) a quiet non-zero feed, as the reference model's I = +64; (c) each test declares its feed: zero, quiet or its own | **c**, with zero as the default | zero leaves "RF not commanded", so the "RF while not keyed" check runs inside the key; quiet commands RF; only the test knows which it judges |
+| 49 | The bench's I&Q feed while a test holds PTT on the radio (protocols 0.2). Nothing is in force: openg7250's provisional "zero for every test" is withdrawn, because zero broke T-A3-02, -14 and -24. The proposal is tb's declared feed: quiet for the SWR and fault tests, zero where a test judges "RF not commanded" | (a) zero for every test that sends none of its own; (b) a quiet non-zero feed for every such test, as the reference model's I = +64; (c) each test declares its feed: zero, quiet or its own | **c**, as tb declares it | zero leaves "RF not commanded", so the "RF while not keyed" check runs inside the key; quiet commands RF, which the SWR and fault tests need; only the test knows which it judges |
 | 50 | The first flash | drill F1 (P-SYS-5) first, with its own go | give the go when the bench is ready | no flash without a proven way back |
 | 51 | The first key | P-SYS-1 shown or a mitigation decided (0093), then your go | go only after 10 | the pin states before the boot stage are not known |
 
