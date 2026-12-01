@@ -281,7 +281,90 @@ fn read_meter(s: &mut Session, lines: &Receiver<String>, say: &mut dyn FnMut(&st
 /// Run the steps; with `permit` None nothing is keyed. With `meter` the operator's wattmeter
 /// reading is asked after each step (needed for a keyed sweep: the drive rises only after the
 /// wattmeter has been read, 6.2). Returns how the sweep ended; a stop is not an error.
-pub fn run(s: &mut Session, plan: &Plan, permit: Option<&KeyPermit>, meter: Option<&Receiver<String>>, out: &mut dyn Write, say: &mut dyn FnMut(&str)) -> io::Result<Summary> {
+/// The columns of the words file beside a sweep CSV (`<out>.words.csv`): per status packet of
+/// each keyed step, the step's row in the CSV (1 = the first data row), its time from the PTT
+/// edge in ms (negative before it) and the raw words. A later re-derivation with another settle
+/// time (`resettle`) needs no new keying.
+pub const WORD_COLUMNS: [&str; 7] = ["step", "t_ms", "forward", "reverse", "exciter", "supply", "adc0_max"];
+
+/// The words file of a sweep CSV: `X.csv` gives `X.words.csv`.
+pub fn words_path(csv: &std::path::Path) -> std::path::PathBuf {
+    let s = csv.to_string_lossy();
+    std::path::PathBuf::from(format!("{}.words.csv", s.strip_suffix(".csv").unwrap_or(&s)))
+}
+
+/// Re-derive a sweep CSV's raw columns from its words file with another settle time: for every
+/// keyed step, the forward, reverse and exciter mean, minimum and maximum, the supply mean and
+/// `words`, from the packets at `settle_ms` or later after the PTT edge. A `settle_ms` column
+/// is added (empty on rows without words). Returns the steps re-derived; a step whose packets
+/// all fall before the settle time is refused.
+pub fn resettle(csv: &mut super::datafile::Csv, words: &super::datafile::Csv, settle_ms: f64) -> Result<usize, String> {
+    if let Some(m) = WORD_COLUMNS.iter().find(|k| words.col(k).is_none()) {
+        return Err(format!("the words file has no column {m}"));
+    }
+    let mut by_step: std::collections::BTreeMap<usize, [Stats; 4]> = std::collections::BTreeMap::new();
+    for r in 0..words.rows.len() {
+        let (Some(step), Some(t)) = (words.num(r, "step"), words.num(r, "t_ms")) else { return Err(format!("words row {}: no step or t_ms", r + 1)) };
+        let e = by_step.entry(step as usize).or_default();
+        if t >= settle_ms {
+            for (i, k) in ["forward", "reverse", "exciter", "supply"].iter().enumerate() {
+                e[i].add(words.num(r, k).unwrap_or(0.0) as u16);
+            }
+        }
+    }
+    let col = |n: &str| csv.col(n).ok_or(format!("the sweep CSV has no column {n}"));
+    let cols = [
+        ("raw_fwd_mean", 0, 'm'),
+        ("raw_fwd_min", 0, 'l'),
+        ("raw_fwd_max", 0, 'h'),
+        ("raw_rev_mean", 1, 'm'),
+        ("raw_rev_min", 1, 'l'),
+        ("raw_rev_max", 1, 'h'),
+        ("raw_exc_mean", 2, 'm'),
+        ("raw_exc_min", 2, 'l'),
+        ("raw_exc_max", 2, 'h'),
+        ("raw_supply_mean", 3, 'm'),
+    ];
+    let idx: Vec<(usize, usize, char)> = cols.iter().map(|(n, w, k)| col(n).map(|c| (c, *w, *k))).collect::<Result<_, _>>()?;
+    let wc = col("words")?;
+    let sc = match csv.col("settle_ms") {
+        Some(c) => c,
+        None => {
+            csv.header.push("settle_ms".into());
+            csv.rows.iter_mut().for_each(|r| r.push(String::new()));
+            csv.header.len() - 1
+        }
+    };
+    for (step, st) in &by_step {
+        let row = csv.rows.get_mut(step.wrapping_sub(1)).ok_or(format!("words for step {step}, which the sweep CSV does not have"))?;
+        if st[0].n == 0 {
+            return Err(format!("step {step}: no status packet {settle_ms} ms or more after the PTT edge (a longer key is needed)"));
+        }
+        for (c, w, k) in &idx {
+            row[*c] = match k {
+                'm' => st[*w].mean().map(|m| format!("{m:.2}")).unwrap_or_default(),
+                'l' => st[*w].min.to_string(),
+                _ => st[*w].max.to_string(),
+            };
+        }
+        row[wc] = st[0].n.to_string();
+        row[sc] = format!("{settle_ms}");
+    }
+    Ok(by_step.len())
+}
+
+/// Run the steps; with `permit` None nothing is keyed. `words`, if given, gets the rows of
+/// `WORD_COLUMNS` for every keyed step (no header).
+#[allow(clippy::too_many_arguments)]
+pub fn run(
+    s: &mut Session,
+    plan: &Plan,
+    permit: Option<&KeyPermit>,
+    meter: Option<&Receiver<String>>,
+    out: &mut dyn Write,
+    mut words_out: Option<&mut dyn Write>,
+    say: &mut dyn FnMut(&str),
+) -> io::Result<Summary> {
     let mut sum = Summary::default();
     let mut done_on: Option<u64> = None;
     for step in plan.steps {
@@ -293,6 +376,8 @@ pub fn run(s: &mut Session, plan: &Plan, permit: Option<&KeyPermit>, meter: Opti
         let band = band_index(plan.bands, step.duc_hz);
         let limit = band.map(|b| plan.bands[b].max_mw).map(|m| plan.power_limit_mw.map_or(m, |p| p.min(m)));
         s.set_tx(step.duc_hz, step.drive)?;
+        // This step's status packets with their time from the PTT edge, in ms.
+        let mut key_words: Vec<(f64, crate::p2::packets::HpStatus)> = Vec::new();
         let (keyed, mut c) = match permit {
             None => {
                 say(&format!("{} Hz drive {}: dry run, no key\n", step.duc_hz, step.drive));
@@ -310,7 +395,11 @@ pub fn run(s: &mut Session, plan: &Plan, permit: Option<&KeyPermit>, meter: Opti
                 })?;
                 // The words of the key once settled: from SETTLE after the PTT edge (the end of
                 // the key less how long PTT was set) to the end; the rise is left out.
-                let from = Instant::now().checked_sub(keyed).map(|edge| edge + SETTLE);
+                let edge = Instant::now().checked_sub(keyed);
+                if let Some(e) = edge {
+                    key_words = seen.iter().map(|(t, h)| (if *t >= e { (*t - e).as_secs_f64() } else { -(e - *t).as_secs_f64() } * 1e3, *h)).collect();
+                }
+                let from = edge.map(|edge| edge + SETTLE);
                 let mut words = [Stats::default(); 5];
                 let mut overloads = 0;
                 for (_, h) in seen.iter().filter(|(t, _)| from.is_none_or(|f| *t >= f)) {
@@ -353,6 +442,12 @@ pub fn run(s: &mut Session, plan: &Plan, permit: Option<&KeyPermit>, meter: Opti
         writeln!(out, "{}", csv_row(&row))?;
         out.flush()?;
         sum.rows += 1;
+        if let Some(w) = words_out.as_mut() {
+            for (t, h) in &key_words {
+                writeln!(w, "{},{t:.1},{},{},{},{},{}", sum.rows, h.forward_power, h.reverse_power, h.exciter_power, h.supply, h.adc0_max)?;
+            }
+            w.flush()?;
+        }
         if !note.is_empty() {
             say(&format!("{note}\n"));
         }
@@ -448,6 +543,29 @@ mod tests {
         assert_eq!(fault(&with(regs::TX_STATE, 3 << 16), false), None, "the last unkey reason counts only after a key");
         assert!(fault(&with(regs::TX_ARM_STATE, 0), true).unwrap().contains("arm was lost"));
         assert!(!limiting(&ok) && limiting(&with(regs::LIMIT_STATUS, 2)) && limiting(&with(regs::TX_STATE, 4)));
+    }
+
+    #[test]
+    fn a_longer_settle_from_the_words_file() {
+        use crate::measure::datafile::parse_csv;
+        let h = csv_header();
+        let cols: Vec<&str> = h.split(',').collect();
+        let blank = vec![String::new(); cols.len()];
+        let mut csv = parse_csv(&format!("{h}\n{}\n{}\n", blank.join(","), blank.join(","))).unwrap();
+        // Step 1: forward 0 before the edge, 500 while rising (20 ms), 1000 settled.
+        let words = parse_csv(&format!("{}\n1,-10,0,0,0,2760,0\n1,20,500,5,50,2760,0\n1,60,1000,10,100,2761,0\n1,110,1000,10,100,2760,0\n", WORD_COLUMNS.join(","))).unwrap();
+        assert_eq!(resettle(&mut csv, &words, 50.0), Ok(1));
+        let get = |c: &super::super::datafile::Csv, r: usize, n: &str| c.rows[r][c.col(n).unwrap()].clone();
+        assert_eq!((get(&csv, 0, "raw_fwd_mean"), get(&csv, 0, "raw_fwd_min"), get(&csv, 0, "words"), get(&csv, 0, "settle_ms")), ("1000.00".into(), "1000".into(), "2".into(), "50".into()));
+        assert_eq!(get(&csv, 0, "raw_supply_mean"), "2760.50");
+        assert_eq!(get(&csv, 1, "settle_ms"), "", "a row without words");
+        // A settle of 15 ms takes the rise too; one of 200 ms leaves nothing.
+        assert_eq!(resettle(&mut csv, &words, 15.0), Ok(1));
+        assert_eq!((get(&csv, 0, "raw_fwd_mean"), get(&csv, 0, "settle_ms")), ("833.33".into(), "15".into()));
+        assert!(resettle(&mut csv, &words, 200.0).unwrap_err().contains("a longer key is needed"));
+        let far = parse_csv(&format!("{}\n9,60,1,1,1,1,0\n", WORD_COLUMNS.join(","))).unwrap();
+        assert!(resettle(&mut csv, &far, 50.0).unwrap_err().contains("step 9"));
+        assert_eq!(words_path(std::path::Path::new("d/pwr-2.3.csv")), std::path::PathBuf::from("d/pwr-2.3.words.csv"));
     }
 
     #[test]

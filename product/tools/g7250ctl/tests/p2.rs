@@ -459,7 +459,7 @@ fn the_power_sweep_dry_run_never_keys_and_the_keyed_one_does() {
     let bands = [Band { start_hz: 7_000_000, stop_hz: 7_200_000, max_mw: 100_000 }];
     let steps = [Step { duc_hz: 7_100_000, drive: 10 }, Step { duc_hz: 7_100_000, drive: 20 }];
     let mut out = Vec::new();
-    let dry = pwr::run(&mut s, &sweep_plan(&steps, &bands, "dry"), None, None, &mut out, &mut |_| {}).unwrap();
+    let dry = pwr::run(&mut s, &sweep_plan(&steps, &bands, "dry"), None, None, &mut out, None, &mut |_| {}).unwrap();
     assert_eq!((dry.rows, dry.keyed_steps, dry.stopped), (2, 0, None));
     thread::sleep(Duration::from_millis(50));
     assert!(ptt_runs(&f).is_empty(), "dry run: no PTT");
@@ -474,8 +474,14 @@ fn the_power_sweep_dry_run_never_keys_and_the_keyed_one_does() {
     let permit = KeyPermit::grant(true, true, &arm).unwrap();
     let steps = [Step { duc_hz: 7_100_000, drive: 10 }, Step { duc_hz: 7_100_000, drive: 20 }, Step { duc_hz: 7_100_000, drive: 30 }, Step { duc_hz: 7_150_000, drive: 10 }];
     let lines = typed(&["fwd_mW=5000 rev_mW=20", "nonsense", "fwd_mW=60000", "fwd_mW=5000"]);
-    let (mut out, mut said) = (Vec::new(), String::new());
-    let sum = pwr::run(&mut s, &sweep_plan(&steps, &bands, "2.3"), Some(&permit), Some(&lines), &mut out, &mut |m| said.push_str(m)).unwrap();
+    let (mut out, mut said, mut words) = (Vec::new(), String::new(), Vec::new());
+    let sum = pwr::run(&mut s, &sweep_plan(&steps, &bands, "2.3"), Some(&permit), Some(&lines), &mut out, Some(&mut words), &mut |m| said.push_str(m)).unwrap();
+    // The words file: every status packet of each keyed step, by its row and time from the edge.
+    let words = String::from_utf8(words).unwrap();
+    let steps_seen: std::collections::BTreeSet<&str> = words.lines().map(|l| l.split(',').next().unwrap()).collect();
+    assert_eq!(steps_seen.into_iter().collect::<Vec<_>>(), ["1", "2", "3"], "{words}");
+    assert!(words.lines().all(|l| l.split(',').count() == pwr::WORD_COLUMNS.len() && l.split(',').nth(2) == Some("777")), "{words}");
+    assert!(words.lines().any(|l| l.split(',').nth(1).and_then(|t| t.parse::<f64>().ok()).is_some_and(|t| t > 50.0)), "{words}");
     assert_eq!((sum.rows, sum.keyed_steps, sum.skipped, sum.stopped.clone()), (3, 3, 1, None), "{said}");
     assert!(said.contains("expected fwd_mW=VALUE") && said.contains("drive 30: skipped, the band limit"), "{said}");
     let keyed = String::from_utf8(out).unwrap();
@@ -519,7 +525,7 @@ fn the_power_sweep_stops_on_a_fault_and_on_swr() {
         }
     };
     let mut out = Vec::new();
-    let sum = pwr::run(&mut s, &sweep_plan(&steps, &bands, "2.3"), Some(&permit), Some(&rx), &mut out, &mut at_prompt).unwrap();
+    let sum = pwr::run(&mut s, &sweep_plan(&steps, &bands, "2.3"), Some(&permit), Some(&rx), &mut out, None, &mut at_prompt).unwrap();
     assert_eq!((sum.rows, sum.keyed_steps), (2, 2));
     assert!(sum.stopped.as_deref().is_some_and(|w| w.contains("SAFETY_STATE 1")), "{sum:?}");
     assert!(String::from_utf8(out).unwrap().lines().nth(1).unwrap().contains("STOP: SAFETY_STATE 1"));
@@ -527,11 +533,11 @@ fn the_power_sweep_stops_on_a_fault_and_on_swr() {
     // SWR above 2 into 50 ohm on the wattmeter (reflected above a ninth of forward): stop.
     f.safety.store(0, Ordering::SeqCst);
     let lines = typed(&["fwd_mW=9000 rev_mW=1100"]);
-    let sum = pwr::run(&mut s, &sweep_plan(&steps, &bands, "2.3"), Some(&permit), Some(&lines), &mut Vec::new(), &mut |_| {}).unwrap();
+    let sum = pwr::run(&mut s, &sweep_plan(&steps, &bands, "2.3"), Some(&permit), Some(&lines), &mut Vec::new(), None, &mut |_| {}).unwrap();
     assert_eq!((sum.rows, sum.stopped.as_deref()), (1, Some("SWR above 2 into 50 ohm on the wattmeter")));
     // q at the meter prompt stops too.
     let lines = typed(&["q"]);
-    let sum = pwr::run(&mut s, &sweep_plan(&steps, &bands, "2.3"), Some(&permit), Some(&lines), &mut Vec::new(), &mut |_| {}).unwrap();
+    let sum = pwr::run(&mut s, &sweep_plan(&steps, &bands, "2.3"), Some(&permit), Some(&lines), &mut Vec::new(), None, &mut |_| {}).unwrap();
     assert_eq!((sum.rows, sum.stopped.as_deref()), (1, Some("the operator stopped the sweep")));
     s.disarm().unwrap();
     s.stop().unwrap();

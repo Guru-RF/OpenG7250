@@ -224,6 +224,9 @@ no phase 6: every keyed value of Annex P waits. If ON8ST accepts it, the phase n
   --freq HZ --drive N... [--load-ohm 25|100]`.
   - PTT is held only while a step lasts (`--key-ms`, at most 2 s). The drive starts at 25 or
     below and rises only after the wattmeter has been read.
+  - Each keyed sweep also writes `STEP.words.csv` (every status packet with its time from the
+    PTT edge). Keep it with the CSV. If protocol 3 later gives a detector response above 50 ms,
+    rerun `sen1-file` or `pwr1-file` with `--settle-ms MS`; no new keying is needed.
   - The rows are the `--power` file of `measure sen1-file` (2.3 to 2.5) and the P-PWR-1 data
     (6.2). For P-PWR-1, run the 6.2 sweep twice per cap setting (6.2-b needs the repeat), then
     `g7250ctl measure pwr1-file HOST --meta meta.txt --sweep a.csv --sweep b.csv --out-dir .`.

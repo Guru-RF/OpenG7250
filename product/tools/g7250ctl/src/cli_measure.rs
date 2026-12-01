@@ -88,6 +88,11 @@ pub enum MeasureCmd {
         /// The HIS shows envelope samples reach the firmware (HIS-11): a peak detector is kind 2.
         #[arg(long)]
         envelope_samples: bool,
+        /// Re-derive each power file's raw columns from its words file (<FILE>.words.csv) with
+        /// this settle time after the PTT edge, in ms (protocol 3's response time, if longer
+        /// than the sweep's 50 ms).
+        #[arg(long, value_name = "MS")]
+        settle_ms: Option<f64>,
         /// Folder for the data file; the file must not exist.
         #[arg(long, value_name = "DIR")]
         out_dir: PathBuf,
@@ -135,6 +140,10 @@ pub enum MeasureCmd {
         /// A sweep CSV of `measure pwr`. Repeatable: every run of 6.2 for this unit.
         #[arg(long = "sweep", value_name = "FILE", required = true)]
         sweeps: Vec<PathBuf>,
+        /// Re-derive the raw columns from each sweep's words file with this settle time, in ms.
+        /// The P-PWR-1 value is the wattmeter's, so only the readings' raw columns change.
+        #[arg(long, value_name = "MS")]
+        settle_ms: Option<f64>,
         /// Folder for the data file; the file must not exist.
         #[arg(long, value_name = "DIR")]
         out_dir: PathBuf,
@@ -307,12 +316,12 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
             &RxArgs { params, f0: *f0, delta: *delta, samples: *samples, backup, result: result.as_deref(), compare: compare.as_deref(), keep: *keep, meter: rf_off_mw.filter(|_| *meter) },
         ),
         MeasureCmd::Rx1File { target, meta, params, capture, run1, run2, out_dir } => rx1_file_cmd(policy, target, &[meta, params, capture, run1, run2], out_dir),
-        MeasureCmd::Pwr1File { target, meta, sweeps, out_dir } => pwr1_file_cmd(policy, target, meta, sweeps, out_dir),
+        MeasureCmd::Pwr1File { target, meta, sweeps, settle_ms, out_dir } => pwr1_file_cmd(policy, target, meta, sweeps, *settle_ms, out_dir),
         MeasureCmd::Supply { target, out, points } => supply_cmd(policy, target, out, points.as_deref()),
-        MeasureCmd::Sen1File { target, meta, supply, power, n_divisor, coupler, envelope_samples, out_dir } => sen1_file_cmd(
+        MeasureCmd::Sen1File { target, meta, supply, power, n_divisor, coupler, envelope_samples, settle_ms, out_dir } => sen1_file_cmd(
             policy,
             target,
-            &Sen1Args { meta, supply: supply.as_deref(), power, n_divisor: *n_divisor, coupler: *coupler, envelope_samples: *envelope_samples, out_dir },
+            &Sen1Args { meta, supply: supply.as_deref(), power, n_divisor: *n_divisor, coupler: *coupler, envelope_samples: *envelope_samples, settle_ms: *settle_ms, out_dir },
         ),
         MeasureCmd::Rxlevel { target, out, f0, rates, samples, points, iq } => rxlevel_cmd(policy, target, out, *f0, rates, *samples as usize, points.as_deref(), iq.as_deref()),
         MeasureCmd::Sen { target, out, refs, window, points } => {
@@ -626,7 +635,15 @@ fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
         eprint!("{m}");
         let _ = std::io::stderr().flush();
     };
-    let r = pwr::run(&mut s, &plan, permit.as_ref(), lines.as_ref(), &mut file, &mut say);
+    let mut words = if permit.is_some() {
+        let wp = pwr::words_path(a.out);
+        let mut w = OpenOptions::new().write(true).create_new(true).open(&wp).map_err(|e| (exit::USAGE, format!("{}: {e}", wp.display())))?;
+        writeln!(w, "{}", pwr::WORD_COLUMNS.join(",")).map_err(|e| (exit::ERROR, e.to_string()))?;
+        Some(w)
+    } else {
+        None
+    };
+    let r = pwr::run(&mut s, &plan, permit.as_ref(), lines.as_ref(), &mut file, words.as_mut().map(|w| w as &mut dyn Write), &mut say);
     let disarm = if arm.armed { s.disarm() } else { Ok(()) };
     let stop = s.stop();
     let sum = r.map_err(io)?;
@@ -753,6 +770,7 @@ struct Sen1Args<'a> {
     n_divisor: Option<u16>,
     coupler: Option<u8>,
     envelope_samples: bool,
+    settle_ms: Option<f64>,
     out_dir: &'a std::path::Path,
 }
 
@@ -805,7 +823,8 @@ fn sen1_file_cmd(policy: Policy, target: &Target, a: &Sen1Args) -> Outcome {
     let supply = csv(a.supply)?;
     let mut power: Option<datafile::Csv> = None;
     for p in a.power {
-        let c = csv(Some(p))?.expect("given");
+        let mut c = csv(Some(p))?.expect("given");
+        resettled(&mut c, p, a.settle_ms)?;
         match &mut power {
             None => power = Some(c),
             Some(all) if all.header == c.header => all.rows.extend(c.rows),
@@ -895,17 +914,33 @@ fn rx1_file_cmd(policy: Policy, target: &Target, files: &[&PathBuf; 5], out_dir:
     }
 }
 
-fn pwr1_file_cmd(policy: Policy, target: &Target, meta_p: &std::path::Path, sweeps: &[PathBuf], out_dir: &std::path::Path) -> Outcome {
+/// With a settle time, re-derive a sweep CSV's raw columns from its words file.
+fn resettled(c: &mut g7250ctl::measure::datafile::Csv, p: &std::path::Path, settle_ms: Option<f64>) -> Result<(), (u8, String)> {
+    let Some(ms) = settle_ms else { return Ok(()) };
+    if !(0.0..=2000.0).contains(&ms) {
+        return Err((exit::USAGE, format!("--settle-ms {ms}: 0 to 2000")));
+    }
+    let wp = pwr::words_path(p);
+    let text = std::fs::read_to_string(&wp).map_err(|e| (exit::USAGE, format!("{}: {e} (--settle-ms needs the words file the keyed sweep wrote)", wp.display())))?;
+    let words = g7250ctl::measure::datafile::parse_csv(&text).map_err(at(&wp))?;
+    let n = pwr::resettle(c, &words, ms).map_err(at(&wp))?;
+    eprintln!("{}: {n} steps re-derived with a settle of {ms} ms", p.display());
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pwr1_file_cmd(policy: Policy, target: &Target, meta_p: &std::path::Path, sweeps: &[PathBuf], settle_ms: Option<f64>, out_dir: &std::path::Path) -> Outcome {
     use g7250ctl::measure::datafile::{self, File};
     use g7250ctl::measure::pwr1;
     let read = |p: &std::path::Path| std::fs::read_to_string(p).map_err(|e| (exit::USAGE, format!("{}: {e}", p.display())));
     let meta = datafile::parse_meta(&read(meta_p)?).map_err(at(meta_p))?;
     let mut files = Vec::new();
     for p in sweeps {
-        let c = datafile::parse_csv(&read(p)?).map_err(at(p))?;
+        let mut c = datafile::parse_csv(&read(p)?).map_err(at(p))?;
         if let Some(m) = pwr::csv_header().split(',').find(|k| c.col(k).is_none()) {
             return Err((exit::USAGE, format!("{}: no column {m} (a sweep file of measure pwr c962fa8 or later is needed)", p.display())));
         }
+        resettled(&mut c, p, settle_ms)?;
         files.push(c);
     }
     let unit = read_unit(policy, target, &meta)?;

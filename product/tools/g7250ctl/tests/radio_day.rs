@@ -247,6 +247,20 @@ fn a_radio_day_in_the_protocols_order_gives_every_data_file() {
     assert!(out.contains("verdict pass"), "{out}");
     let out = day.run("measure pwr1-file", &["--meta", "meta.txt", "--sweep", "pwr-6.2-a.csv", "--sweep", "pwr-6.2-b.csv", "--out-dir", "."]).done();
     assert!(out.contains("verdict pass"), "{out}");
+    // Each keyed sweep left its words file; both data files again with a longer settle (as
+    // protocol 3 may ask), from those files, with no new keying.
+    for f in ["pwr-2.3", "pwr-2.4-cw", "pwr-2.4-two_tone", "pwr-2.5-25", "pwr-2.5-100", "pwr-6.2-a", "pwr-6.2-b"] {
+        assert!(dir.join(format!("{f}.words.csv")).exists(), "{f}");
+    }
+    std::fs::create_dir(dir.join("settle-100")).unwrap();
+    a.retain(|x| *x != "." && *x != "--out-dir");
+    a.extend(["--out-dir", "settle-100", "--settle-ms", "100"]);
+    let out = day.run("measure sen1-file", &a).done();
+    assert!(out.contains("verdict pass"), "{out}");
+    let out = day.run("measure pwr1-file", &["--meta", "meta.txt", "--sweep", "pwr-6.2-a.csv", "--sweep", "pwr-6.2-b.csv", "--out-dir", "settle-100", "--settle-ms", "100"]).done();
+    assert!(out.contains("verdict pass"), "{out}");
+    let resettled = data_file(&dir.join("settle-100"), "P-SEN-1");
+    assert!(resettled.contains("\"settle_ms\":100,"), "the readings name the settle");
 
     for p in ["P-RX-2", "P-SEN-1", "P-PWR-1"] {
         let j = data_file(&dir, p);

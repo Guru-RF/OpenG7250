@@ -445,7 +445,7 @@ its own confirmation.
     - 1.3-b: the value holds exactly the rates both runs measured.
   - The value is the 1.3 form. Only with every check passed is the verdict "pass" and the
     Table P-1 bytes are in `encoded`.
-- `measure pwr1-file <host> --meta FILE --sweep FILE.csv... --out-dir DIR` writes the P-PWR-1
+- `measure pwr1-file <host> --meta FILE --sweep FILE.csv... [--settle-ms MS] --out-dir DIR` writes the P-PWR-1
   data file of measurement-protocols.md 0.5 and 6.2. Nothing is written to the radio.
   - It reads the unit as `sen1-file` does, and the TX ranges from the record.
   - `--sweep` names each `measure pwr --section 6.2` CSV of this unit; the second run gives
@@ -464,6 +464,8 @@ its own confirmation.
       `tx_band_count` sets).
   - The value is the 6.2 form; `encoded` holds the Table P-4 bytes only when every check
     passes.
+  - `--settle-ms MS` re-derives the raw columns from the sweeps' words files, as for
+    `sen1-file`. The value is the wattmeter's, so only the readings' raw columns change.
 - `measure supply <host> --out FILE.csv [--points FILE]` is step 2.2 of the P-SEN-1 protocol
   (spec analysis/measurement-protocols.md 2.2, spec/draft cf08668): the supply constant, no RF.
   It runs a receive-only session and never arms or keys.
@@ -474,7 +476,7 @@ its own confirmation.
     `GET_SENSORS_RAW` (0098) is not in force: source `hp_status`.
   - Columns: `unix_time`, `label`, `supply_set_mV`, `dmm_mV`, `words`, `raw_mean`, `raw_min`,
     `raw_max`.
-- `measure sen1-file <host> --meta FILE [--supply FILE.csv] [--power FILE.csv...] [--n-divisor N]
+- `measure sen1-file <host> --meta FILE [--supply FILE.csv] [--power FILE.csv...] [--settle-ms MS] [--n-divisor N]
   [--coupler 1|2] [--envelope-samples] --out-dir DIR` writes the P-SEN-1 data file of
   measurement-protocols.md 0.5. Nothing is written to the radio.
   - It reads the unit's MAC, serial and build from the radio (IDENTIFY, P2 discovery) and
@@ -503,6 +505,9 @@ its own confirmation.
   - Only when every check passes does the verdict read "pass" and the file hold `encoded` (the
     Table P-2 bytes). The tool then prints the `calibration add` line that stores it. Otherwise
     it exits 1.
+  - `--settle-ms MS` re-derives each power file's raw columns from its `.words.csv` with that
+    settle time (the packets at MS or later after the PTT edge). Such rows carry a `settle_ms`
+    column. A step with no packet that late is refused: a longer key is needed.
   - The power CSVs come from the keyed steps (2.3 to 2.5, under 0105). `--power` is
     repeatable, one file per sweep; the files must have the same columns. Their columns:
     `unix_time`, `section` (`2.3`, `2.4-cw`, `2.4-two_tone` or `2.5`), `band_index`, `freq_Hz`,
@@ -572,6 +577,12 @@ its own confirmation.
   - The status words of a key are taken from 50 ms after the PTT edge to the end of the key
     (`SETTLE`): the detector's rise is left out. Its response time is P-SEN-2, pending; the
     50 ms is ctl's choice. Keep `--key-ms` well above it (the default is 300).
+  - A keyed sweep also writes `<out>.words.csv` beside its CSV: every status packet of every
+    keyed step, with the step's row in the CSV (`step`, 1 = the first data row), its time from
+    the PTT edge in ms (`t_ms`, negative before it) and the raw words (`forward`, `reverse`,
+    `exciter`, `supply`, `adc0_max`). If protocol 3 (P-SEN-2) gives a detector response above
+    50 ms, `sen1-file` and `pwr1-file` re-derive from these files with `--settle-ms MS`, with
+    no new keying.
   - The stop rules, read after every step (`TX_STATE`, `LIMIT_STATUS`, `TX_ARM_STATE`,
     `SAFETY_STATE`, `FAULT_CODE`):
     - The sweep stops, with exit 1 and "STOP: ..." in the output and on the row, on:

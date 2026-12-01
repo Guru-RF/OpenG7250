@@ -164,7 +164,7 @@ fn the_power_sweep_dry_run_keys_nothing() {
     let bands = [pwr::Band { start_hz: 7_000_000, stop_hz: 7_300_000, max_mw: 100_000 }];
     let plan = Plan { steps: &steps, key_for: Duration::from_millis(100), amplitude: 0.1, window: Duration::from_millis(500), rest: Duration::ZERO, section: "dry", load_ohm: 50, bands: &bands, power_limit_mw: None, signal: Signal::Cw };
     let mut out = Vec::new();
-    let sum = pwr::run(&mut s, &plan, None, None, &mut out, &mut |_| {}).unwrap();
+    let sum = pwr::run(&mut s, &plan, None, None, &mut out, None, &mut |_| {}).unwrap();
     assert_eq!((sum.rows, sum.keyed_steps), (2, 0), "{sum:?}");
     s.stop().unwrap();
     let text = String::from_utf8(out).unwrap();
