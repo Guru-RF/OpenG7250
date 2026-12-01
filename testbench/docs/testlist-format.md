@@ -551,6 +551,17 @@ has `operator_inputs` (`readings`, `terminal`). First user: the power tests of A
 -41) take the wattmeter's forward average and PEP after each transmission, with the detector kind each case assumes
 confirmed per case (a case not confirmed does not key).
 
+**The radio day** (2026-12-01, PLAN 35 item 2): `python3 -m testbench radio-day --endpoint ep.json [--stage N]
+[--dry-run] [--allow-key --dummy-load] [--readings FILE | --operator] [-o DIR]` runs, in the order of spec
+analysis/measurement-protocols.md 0.1, (1) no RF: the drill with keying refused, then the needs-radio tests
+without a TX part; (2) receive: the needs-radio tests of B6, T-B6-28 included; (3) keyed at 5 W at most on the
+measurement build of 0105: the drill with keying (LIMIT_FWD_POWER 5 W), then the needs-radio tests with a TX
+part and those the TX guard stopped in stages 1 and 2. Each stage starts with its set-up, as confirmations and
+readings under the id `radio-day` (0.2: the loads, no antenna; for stage 3 the measurement build, the wattmeter
+in line, the operator at the bench, the supply 11.73 to 15.87 V by the DMM, the PA temperature). A set-up step
+not confirmed, a reading missing or out of range, a drill stop, or a fail or error in a stage stops the day;
+nothing after it runs. Each stage writes its own result file, and `radio-day.json` the log (exit 1 on a stop).
+
 ## 7. Open points for the emulator side (v1.5)
 
 1. Settled: the address mapping (section 3, v1.2), the `hw.trace` schema and `hw.input`

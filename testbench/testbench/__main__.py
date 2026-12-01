@@ -218,7 +218,20 @@ def main() -> int:
     dr.add_argument("--dummy-load", action="store_true", help="the operator confirms the dummy load on both ports")
     dr.add_argument("--param", action="append", default=[])
     dr.add_argument("-o")
+    rday = sub.add_parser("radio-day", help="the radio day in its order, with stop rules (testbench/radio_day.py)")
+    rday.add_argument("--endpoint", required=True)
+    rday.add_argument("--stage", type=int, choices=[1, 2, 3], help="only this stage")
+    rday.add_argument("--dry-run", action="store_true", help="the reference model or an emulator stands in for the radio")
+    rday.add_argument("--allow-key", action="store_true", help="stage 3 may key (with --dummy-load)")
+    rday.add_argument("--dummy-load", action="store_true", help="the operator confirms the dummy loads (HIS 90)")
+    rday.add_argument("--readings", help="the set-up confirmations and readings as a JSON file (readings.py)")
+    rday.add_argument("--operator", action="store_true", help="ask the operator at the terminal")
+    rday.add_argument("--param", action="append", default=[])
+    rday.add_argument("-o", help="the folder for the stage results and radio-day.json")
     a = p.parse_args()
+    if a.cmd == "radio-day":
+        from . import radio_day
+        return radio_day.main(a)
     if a.cmd == "drill":
         from . import drill
         return drill.main(a)
