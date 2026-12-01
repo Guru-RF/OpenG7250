@@ -851,7 +851,10 @@ def in_mode(rec: dict, mode: str) -> bool | None:
 
 def fault_case(ctx, s: bytes, mode: str, judge):
     """T-A3-62, unarmed with a P2 session and RX running: an undefined-instruction fault (cpu.fault) in
-    thread mode or inside an interrupt handler, and points (1) to (4)."""
+    thread mode or inside an interrupt handler, and points (1) to (4). The row (spec ae417cd) places the fault outside
+    the firmware's short FAULTMASK windows, where it would be a lockup left to the processor watchdog (A3.6): the
+    fixture places it (cpu.fault waits until FAULTMASK is 0, within within_us); a record that still shows FAULTMASK
+    set at the fault is a lockup case, not judged."""
     from .p2 import value
     from .t_a3 import boot_t_us
     from .t_log import entries, last_start
@@ -870,6 +873,11 @@ def fault_case(ctx, s: bytes, mode: str, judge):
     rec = ctx.fixture("cpu.fault", read=True) or {}
     if rec.get("missed") or rec.get("dropped"):
         ctx.part(f"{label}: not judged, the fault was {'missed' if rec.get('missed') else 'dropped by a reset first'} (cpu.fault read)")
+        return
+    fm = rec_get(rec, "faultmask")
+    if fm not in (None, 0, False, "0"):
+        ctx.part(f"{label}: not judged, the fault was raised with FAULTMASK set (a lockup, left to the processor "
+                 f"watchdog by A3.6; the row places its fault outside those windows): {rec}")
         return
     m = in_mode(rec, mode)
     ctx.check(f"{label}: the fault came in {mode} mode (cpu.fault IPSR)", m is not False, f"{rec}")
