@@ -306,3 +306,45 @@ class StatsRetransmit(unittest.TestCase):
         c = C()
         self.assertEqual(mgmt.stats(c), {"hp_rx": 3})
         self.assertEqual(c.sends, 2)
+
+
+class StalledClock(unittest.TestCase):
+    """send_retransmit: where the radio's clock stands still, the wall cap ends the wait and the reason says so,
+    not "no reply" (T-A1-94 in the third trial: 0.0 s of radio time in 96 s wall)."""
+
+    def run_it(self, step_radio):
+        from unittest import mock
+        wall = [0.0]
+        radio = [0.0]
+
+        class Clock:
+            emu = True
+
+            def now(self):
+                return radio[0]
+
+        class C:
+            clock, stale = Clock(), 0
+
+            def raw(self, data, timeout):
+                wall[0] += timeout
+                radio[0] += step_radio * timeout
+                return []
+
+            def listen(self, data, timeout):
+                wall[0] += timeout
+                radio[0] += step_radio * timeout
+                return None
+        c = C()
+        with mock.patch.object(mgmt.time, "monotonic", lambda: wall[0]):
+            self.assertIsNone(mgmt.send_retransmit(c, b"x", window=16.0, what="GET_CHALLENGE"))
+        return c.why
+
+    def test_stalled_clock_names_the_wall_cap(self):
+        why = self.run_it(0.0)
+        self.assertIn("the radio's clock advanced only 0.0 s", why)
+        self.assertIn("wall cap", why)
+        self.assertNotIn("no reply to", why)
+
+    def test_a_running_clock_is_no_reply(self):
+        self.assertTrue(self.run_it(1.0).startswith("no reply to GET_CHALLENGE"))

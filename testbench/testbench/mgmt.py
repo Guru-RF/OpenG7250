@@ -228,9 +228,17 @@ def send_retransmit(c: "Mgmt", data: bytes, window: float | None = None, what: s
             spent = t_send_next - t0
         else:
             spent = time.monotonic() - w0
-        if (spent >= limit if window is not None else sends > RETRANSMITS) or time.monotonic() - w0 >= cap:
-            c.why = (f"no reply to {what} in {sends} sends over {spent:.1f} s of radio time, {time.monotonic() - w0:.1f} s wall"
-                     f" ({getattr(c, 'stale', 0)} replies to earlier ids set aside so far)")
+        done = spent >= limit if window is not None else sends > RETRANSMITS
+        wall = time.monotonic() - w0
+        if done or wall >= cap:
+            if not done and clock is not None:  # the radio's clock stood still: the bench gave up, not the radio
+                c.why = (f"{what} not answered: the radio's clock advanced only {spent:.1f} s in {wall:.1f} s wall, so the "
+                         f"bench's wall cap ({cap:.0f} s) ended the wait after {sends} sends; the radio did not have the "
+                         f"{limit:g} s of radio time to answer (an emulator that stood still; "
+                         f"{getattr(c, 'stale', 0)} replies to earlier ids set aside so far)")
+            else:
+                c.why = (f"no reply to {what} in {sends} sends over {spent:.1f} s of radio time, {wall:.1f} s wall"
+                         f" ({getattr(c, 'stale', 0)} replies to earlier ids set aside so far)")
             return None
 
 
