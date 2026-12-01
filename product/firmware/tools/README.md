@@ -1,0 +1,36 @@
+# Tools
+
+| Tool | What |
+|---|---|
+| `imgtool/` | seal, check, merge and package images (`g7250-imgtool`; run by `build.sh`) |
+| `boundary_mut.py` | boundary mutation of a crate's thresholds, the stand-in for cargo-mutants |
+
+## boundary_mut.py
+
+Every `<`, `<=`, `>`, `>=` in a crate's non-test code is flipped at its boundary (`<` to `<=`, `<=`
+to `<`, `>` to `>=`, `>=` to `>`). Every inclusive range `(a..=b)` gets two mutants: its upper bound
+dropped, and its lower bound raised by 1. Each mutant is built and the crate's host tests are run,
+one at a time. A mutant whose tests all pass **survives**: either no test sits at that boundary,
+or the boundary changes nothing there (equivalent).
+
+```sh
+python3 tools/boundary_mut.py list safety            # the sites
+python3 tools/boundary_mut.py run safety radio --out boundary.txt
+```
+
+- It reads and writes only this tree. Each mutant is written into its source file and the file is
+  put back before the next mutant, also when the run is stopped (SIGTERM, SIGINT, SIGHUP); the
+  cargo and test processes of that mutant are killed with it. It refuses to run while `crates/`
+  has uncommitted changes, so whatever a hard kill (SIGKILL) left is undone with
+  `git checkout -- crates`.
+- A mutant that makes a test hang counts as killed: each crate's unmutated run sets the limit, ten
+  times its time and at least 60 s.
+- Test code is left alone: everything after a file's `#[cfg(test)]`, and `tests.rs` and `sim.rs`.
+- Run it before a release on the safety, radio, store, update and proto crates. Every survivor
+  should then either have a test at the value, one below and one above, or a stated reason why
+  the boundary is equivalent. The state at r1.0 is in the commits that pinned them (f08d5cc for
+  safety).
+- Time: from a second (proto) to about 40 s (store, its power-cut tests) per mutant. A full run of
+  the five crates takes about an hour: it is heavy work, so run it as one rgate job, for example
+  `rgate job og7250 <repo> <commit> --cu 6 --ram 8G --time 70m -- sh -c 'cd product/firmware &&
+  python3 tools/boundary_mut.py run radio store --out boundary.txt; cat boundary.txt'`.
