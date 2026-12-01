@@ -11,6 +11,13 @@ details, and the spec (product/spec) is the contract.
   line.
 - Find the radio: `g7250ctl discover` (management port 7251). For a P2 view use
   `g7250ctl discover --p2`.
+- Check the path to it: `g7250ctl net-check ADDR` (read only). The radio takes a P2 session
+  only from its own subnet (B11.15). From behind a router you can find and identify it, but
+  not open a session: put this host on the radio's link (a bridged link, not a routed one).
+  net-check names the interface this host would use, the radio's netmask and where it came
+  from, and whether the radio is on a link-local address (169.254.x.x). For a link-local
+  radio, give that interface a 169.254.x.x address too. Exit 0 means a session can be
+  opened, 1 that it cannot, or that this cannot be told.
 - Behind a firewall or on an emulator that passes only known ports, add
   `--local-port PORT` to every command.
 
@@ -19,6 +26,7 @@ details, and the spec (product/spec) is the contract.
 | What | Command |
 |---|---|
 | First power-up of the open firmware: read-only pass/STOP list (never arms) | `g7250ctl check HOST` |
+| Can this host open a P2 session with it (own subnet or behind a router; read-only) | `g7250ctl net-check ADDR` |
 | Who is it, what runs, is a secret set | `g7250ctl info ADDR` |
 | Bundle for a fault report: info, stats, config, calibration, caps, the whole log and check, with the time and version; read-only, no secret | `g7250ctl report HOST --tar` |
 | Counters | `g7250ctl stats ADDR` |

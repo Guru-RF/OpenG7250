@@ -15,6 +15,7 @@ pub mod discover;
 pub mod hostload;
 pub mod json;
 pub mod measure;
+pub mod netcheck;
 pub mod p2;
 pub mod preflight;
 pub mod reads;

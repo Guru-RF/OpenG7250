@@ -81,6 +81,23 @@ enum Cmd {
         #[arg(long)]
         raw: bool,
     },
+    /// Check the network path to a radio, read only (B11.15). From P2 discovery, IDENTIFY and
+    /// GET_CONFIG: the radio's address and netmask against this host's, whether this host is in
+    /// the radio's own subnet (a P2 session can be opened) or outside it, behind a router
+    /// (discovery and identification only: it needs a bridged link), whether the radio is
+    /// link-local, and the interface this host would use. Exit 0: a P2 session can be opened;
+    /// 1: it cannot, or it cannot be told; 3: no answer.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl net-check ADDR")]
+    NetCheck {
+        /// Radio address, `host` or `host:port` (management port 7251 by default).
+        addr: String,
+        /// P2 discovery port (B3.1: 1024).
+        #[arg(long, default_value_t = discovery::PORT, value_name = "PORT")]
+        p2_port: u16,
+        /// Seconds to wait for the discovery reply.
+        #[arg(long, default_value_t = 1.0, value_name = "S")]
+        wait: f64,
+    },
     /// Show identification: model, MAC, firmware versions, update state, owner (A1.5).
     #[command(after_help = "Example (RUNBOOK):\n  g7250ctl info ADDR")]
     Info {
@@ -266,6 +283,7 @@ fn run(cli: &Cli, policy: Policy) -> Outcome {
     match &cli.cmd {
         Cmd::Discover { wait, broadcast, port, p2, p2_port } => discover_cmd(cli.json, policy, *wait, broadcast, *port, *p2, *p2_port),
         Cmd::Caps { addr, raw } => caps_cmd(cli.json, policy, addr, *raw),
+        Cmd::NetCheck { addr, p2_port, wait } => net_check(cli.json, policy, addr, *p2_port, *wait),
         Cmd::Info { addr } => {
             let (mut c, to) = open(policy, addr)?;
             let a = reads::identify(&mut c, to).map_err(fail)?;
@@ -330,6 +348,52 @@ fn run(cli: &Cli, policy: Policy) -> Outcome {
             Ok(exit::OK)
         }
     }
+}
+
+fn net_check(json: bool, policy: Policy, addr: &str, p2_port: u16, wait: f64) -> Outcome {
+    use g7250ctl::netcheck::{self, RadioSide};
+    let (mut c, to) = open(policy, addr)?;
+    let std::net::IpAddr::V4(radio) = to.ip() else {
+        return Err((exit::USAGE, format!("{addr}: an IPv4 address is needed (the radio has no IPv6)")));
+    };
+    let mut r = RadioSide { addr: Some(radio), ..Default::default() };
+    let p2_to = SocketAddr::new(radio.into(), p2_port);
+    let found = discover::p2_all_on(policy.local_port, &[p2_to], p2_port, Duration::from_secs_f64(wait.max(0.1)), policy.interval, policy.retransmits).map_err(|e| (exit::ERROR, e.to_string()))?;
+    if let Some(f) = found.iter().find(|f| f.from.ip() == to.ip()) {
+        r.discovered = true;
+        r.in_use = f.reply.status == g7250_proto::discovery_host::STATUS_IN_USE;
+    }
+    if let Ok(a) = reads::identify(&mut c, to)
+        && let Ok(i) = Identify::decode(&a.payload)
+    {
+        r.identified = true;
+        r.ll_unprobed = i.ll_unprobed;
+        r.owner = Some(i.owner);
+    }
+    if !r.discovered && !r.identified {
+        return Err((exit::NO_REPLY, format!("{radio}: no answer to P2 discovery (port {p2_port}) or IDENTIFY (port {}): no radio there, or a firewall between", to.port())));
+    }
+    if let Ok(cfg) = reads::get_config(&mut c, to) {
+        r.mode = cfg.address_mode;
+        r.static_addr = cfg.address.map(Ipv4Addr::from);
+        r.static_mask = cfg.netmask.map(Ipv4Addr::from);
+    }
+    // The source address this host's system picks toward the radio, and the interface with it.
+    let host = std::net::UdpSocket::bind(("0.0.0.0", 0))
+        .and_then(|s| s.connect(p2_to).and_then(|_| s.local_addr()))
+        .map_err(|e| (exit::ERROR, format!("no route to {radio}: {e}")))?;
+    let std::net::IpAddr::V4(host) = host.ip() else { return Err((exit::ERROR, "no IPv4 source address toward the radio".into())) };
+    let iface = netcheck::interfaces().into_iter().find(|i| i.addr == host);
+    let v = netcheck::judge(&r, radio, host, iface);
+    if !r.discovered {
+        eprintln!("note: no reply to P2 discovery on port {p2_port}; IDENTIFY answered");
+    }
+    if json {
+        println!("{}", v.json());
+    } else {
+        print!("{}", v.human());
+    }
+    Ok(if v.in_subnet == Some(true) { exit::OK } else { exit::STATUS })
 }
 
 fn caps_cmd(json: bool, policy: Policy, addr: &str, raw: bool) -> Outcome {

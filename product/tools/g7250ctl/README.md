@@ -80,6 +80,31 @@ installed. The musl targets of the static builds are not installed yet.
   `caps` (B8.5) and port 1024 for `discover --p2` (B3.2). A port in use is an error that
   names it.
 
+## Network path (B11.15)
+
+`g7250ctl net-check ADDR` is read only. It uses P2 discovery (`--p2-port`, 1024), IDENTIFY and
+GET_CONFIG.
+- **The rule:** the radio takes C&C, DUC I&Q and register packets only from its own subnet,
+  the address and netmask in use (fw/v2 since 2626c4f). Discovery and identification are
+  answered from anywhere. A host behind a router finds the radio but cannot open a P2
+  session; it needs a bridged link.
+- **The radio's address:** the one it answers from.
+- **The radio's netmask:**
+  - static mode: GET_CONFIG C-1, when that is the address the radio answers from;
+  - a link-local radio (169.254/16): 255.255.0.0, as fw/v2 judges P2 sources then (decision
+    0111, which would take any source on the link, is proposed, not accepted);
+  - DHCP: the radio does not report its lease's mask (Table M-3 has the static items only),
+    so this host's interface mask stands in, and the output says so.
+  - An unusable mask (a /31, a /32, non-contiguous) holds no source, as on the radio.
+- **This host:** the source address its system picks toward the radio, and the interface
+  that holds it (getifaddrs on Unix; not listed on Windows, where a DHCP radio's subnet then
+  cannot be told).
+- **Notes:** masks that differ between radio and host, a static address the radio does not
+  answer from, a link-local address taken without a complete probe (IDENTIFY tag 24), and
+  the owner of a session in use (tag 14).
+- **Exit codes:** 0 a P2 session can be opened; 1 it cannot, or it cannot be told; 3 no answer
+  to either discovery or IDENTIFY.
+
 ## Secrets and authenticated commands (A1.10)
 
 SECURITY.md has the short form: where the secret is read, the file modes, what is never shown,

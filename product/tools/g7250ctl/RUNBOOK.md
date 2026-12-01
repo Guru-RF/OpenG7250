@@ -19,6 +19,9 @@ printed, and decide with ON8ST before going on.
   selected, and the ATU latches after a reset, are not known ([HIS] HIS 90, "Safe order").
 - No PTT, keys or CAT transmit command outside phase 6.
 - Keep every output: make one folder for the session and run each command with `| tee FILE`.
+- Before phase 1, `g7250ctl net-check ADDR` (read only) must say "it can open a P2 session".
+  If it says this host is outside the radio's subnet, the run cannot start from here: move
+  this host onto the radio's link (B11.15).
 - Before phase 1, `g7250ctl preflight HOST` (read only) shows the radio's identity and build,
   the record's tx bits, DDC0 rates, status words and TX ranges, the calibration set, the
   session and safety state, and which protocols can start now and why not. A "note:" line is
