@@ -11,7 +11,7 @@ from .core import Ctx, Skip, radio_wait, test
 from .p2 import (ARM_MAGIC, ATU_TUNE, PORT_DUC, TX_ARM, TX_ARM_STATE, TX_MODE_CLASS, TX_STATE, Host, duc_specific,
                  need_token, value, write_status)
 from .t_atu import read
-from .t_cw import CWX, DOT
+from .t_cw import CWX, DASH, DOT
 from .t_tx_locked import session
 
 KEYED_TIMEOUT = 0x0205  # Table B8-2, ms
@@ -965,6 +965,17 @@ def t_b10_30(ctx: Ctx):
             try:
                 ctx.fixture("atu.sim", result="failed" if how == "failed" else "none",
                             after_ms=300 if how == "failed" else None, tune_time_ms=11000)
+                # what the ATU holds before this cycle (an earlier test may have stored states): the recall at 7 MHz
+                # (the RX state) and at a key on 14.2 MHz
+                rx_before = ([e["value"] for e in p.events() if e["kind"] == "atu_recall"] or [0])[-1]
+                tk = p.now()
+                p.o.set(ptt=True)
+                p.o.idle(0.2)
+                tx_before = ([e["value"] for e in p.events() if e["kind"] == "atu_recall" and e["t_us"] >= tk] or [0])[0]
+                p.o.set(ptt=False)
+                p.o.idle(0.2)
+                rx_before = ([e["value"] for e in p.events() if e["kind"] == "atu_recall"] or [rx_before])[-1]
+                p.o.idle(2.2)  # a key just ended: an ATU_TUNE within 2 s would be a no-op
                 t0 = p.now()
                 ws = write_status(h.write([(ATU_TUNE, 1)]))
                 if not ctx.eq(f"{how}: ATU_TUNE = 1 starts a cycle", ws, []):
@@ -980,8 +991,8 @@ def t_b10_30(ctx: Ctx):
                 ctx.check(f"{how}: and only after RF gone", rf_off is not None and bool(rel) and rel[-1][0] >= rf_off,
                           f"rf 0 at {rf_off}, the last relay change {rel[-1] if rel else None}")
                 rec = [e["value"] for e in ev if e["kind"] == "atu_recall"]
-                ctx.eq(f"{how}: the ATU to the stored state for 7 MHz or bypass (nothing stored there: bypass)",
-                       rec[-1] if rec else 0, 0)
+                ctx.eq(f"{how}: the ATU to the stored state for 7 MHz, or bypass (as before the cycle)",
+                       rec[-1] if rec else rx_before, rx_before)
                 ctx.eq(f"{how}: ATU_STATE 4", atu_state(h), 4)
                 p.o.idle(0.5)
                 ctx.eq(f"{how}: ATU_STATE still 4 later", atu_state(h), 4)
@@ -990,8 +1001,8 @@ def t_b10_30(ctx: Ctx):
                 p.o.idle(0.2)
                 ctx.eq(f"{how}: a TX request still keys", (tx_state(h) or 0) & 1, 1)
                 rec = [e["value"] for e in p.events() if e["kind"] == "atu_recall" and e["t_us"] >= t1]
-                ctx.eq(f"{how}: nothing stored for the TX frequency (the key recalls bypass at 14.2 MHz)",
-                       rec[0] if rec else 0, 0)
+                ctx.eq(f"{how}: nothing stored for the TX frequency (the key at 14.2 MHz recalls what it did before)",
+                       rec[0] if rec else 0, tx_before)
                 p.o.set(ptt=False)
                 p.o.idle(0.1)
             finally:
@@ -1147,3 +1158,325 @@ def t_b10_36(ctx: Ctx):
             h.stop()
     ctx.part("a KEY closure: the KEY pin (hw.input); the change of bit [7] or [1] judged while still keyed (its "
              "deferral) beyond the state after the unkey")
+
+
+# ---- M4 bodies, batch 5b: PTT with CW, and SEND (T-B10-13, -34, -35, -39, -40) ------------------------------------
+CW_SELECT = 0x02  # DUC-specific byte 5 bit [1]: hardware CW selected (Table B10-1)
+
+
+def cw_ptt_owner(ctx, h, cw_select: bool = True, rf_delay_ms: int = 0):
+    """Break-in clear, class CW, armed; CW selected or not; rf.log from the start (model)."""
+    from .t_atu import F_TX
+    from .t_m3_atu import Owner
+    ctx.need("rf.log")
+    o = Owner(ctx, h)
+    o.hp = dict(duc0_hz=F_TX)
+    o.setup(2, cw_opts=CW_SELECT if cw_select else 0)
+    if rf_delay_ms:
+        b = bytearray(duc_specific(cw=CW_SELECT if cw_select else 0, speed=20, weight=50))
+        b[13] = rf_delay_ms
+        h.send(PORT_DUC, bytes(b))
+        o.idle(0.05)
+    ctx.fixture("rf.log", action="start")
+    return o
+
+
+def rf_events(ctx, kind: str, after: float = 0):
+    ev = (ctx.fixture("rf.log", action="read") or {}).get("events") or []
+    return [(e["t_us"], e["value"]) for e in ev if e["kind"] == kind and e["t_us"] >= after]
+
+
+@test("T-B10-34", whole=True)
+def t_b10_34(ctx: Ctx):
+    """Break-in clear, CW selected, armed: a PTT 0->1 edge keys (T/R relay, SEND, TX_STATE TX source 1) with no RF
+    until a KEY closure or CWX paddle edge; the elements form RF, SEND and the T/R relay stay in TX between them; no DUC
+    I&Q for 1 s gives no underrun unkey and DUC I&Q sent meanwhile is not transmitted and is counted; [KEY]; with an
+    RF delay of 20 ms (byte 13), a CWX paddle edge after the PTT edge but before the T/R relay has settled and the RF
+    delay has elapsed forms no RF before the PTT key nor after it until a new edge; at the PTT release the element
+    ends with its trailing ramp, then SEND is released after RF gone and the T/R relay returns (B10.5b)."""
+    from .mgmt import Mgmt, stats
+    from .t_atu import tx_state
+    from .t_m3_caps import Load
+    from .t_m3_rfpath import mark
+    with Host(ctx.net) as h:
+        o = cw_ptt_owner(ctx, h)
+        h.mute()
+        try:
+            t0 = mark(ctx)
+            o.set(ptt=True)
+            o.idle(0.2)
+            ts = tx_state(h)
+            ctx.eq("a PTT edge keys: TX_STATE keyed, source 1", None if ts is None else (ts & 1, ts >> 8 & 0xF), (1, 1))
+            ctx.check("T/R and SEND to TX", bool(rf_events(ctx, "tr", t0)) and (1 in [v for _, v in rf_events(ctx, "send", t0)]),
+                      f"tr {rf_events(ctx, 'tr', t0)}, send {rf_events(ctx, 'send', t0)}")
+            ctx.eq("no RF before an element", [v for _, v in rf_events(ctx, "rf", t0)], [])
+            t1 = mark(ctx)
+            for _ in range(3):  # three CWX dots inside the PTT transmission
+                o.set(cwx=CWX | DOT)
+                o.idle(0.04)
+                o.set(cwx=0)
+                o.idle(0.15)
+            rf = rf_events(ctx, "rf", t1)
+            ctx.check("the elements form RF (rf 1 and 0 for each)", sum(v for _, v in rf) >= 3, f"{rf}")
+            ctx.eq("SEND and T/R stay in TX between them (no SEND 0, no T/R return)",
+                   ([v for _, v in rf_events(ctx, "send", t1) if v == 0], [v for _, v in rf_events(ctx, "tr", t1) if v == 0]),
+                   ([], []))
+            with Mgmt(ctx.net) as c:
+                n0 = (stats(c) or {}).get("duc_cw_drop", 0)
+            o.idle(1.0)  # no DUC I&Q for 1 s
+            ctx.eq("no DUC I&Q for 1 s: still keyed (no underrun unkey)", (tx_state(h) or 0) & 1, 1)
+            f0 = ctx.fixture("duc.fifo", action="reset") if "duc.fifo" in ctx.endpoint.get("fixtures", []) else None
+            with Load(h, 0.5):
+                o.idle(0.1)
+            f1 = ctx.fixture("duc.fifo") if f0 is not None else None
+            with Mgmt(ctx.net) as c:
+                n1 = (stats(c) or {}).get("duc_cw_drop", 0)
+            if f1 is not None:
+                ctx.eq("DUC I&Q sent meanwhile is not transmitted (duc.fifo sent)", f1.get("sent"), f0.get("sent"))
+            ctx.check("and it is counted (GET_STATS duc_cw_drop)", n1 > n0, f"{n0} -> {n1}")
+            # the release: the element ends, then SEND after RF gone, then T/R back
+            o.set(cwx=CWX | DASH)
+            o.idle(0.05)
+            t2 = mark(ctx)
+            o.set(ptt=False, cwx=0)
+            o.idle(0.2)
+            off = [t for t, v in rf_events(ctx, "rf", t2) if v == 0]
+            send0 = [t for t, v in rf_events(ctx, "send", t2) if v == 0]
+            tr0 = [t for t, v in rf_events(ctx, "tr", t2) if v == 0]
+            ctx.check("at the PTT release: RF off, then SEND released, then the T/R relay back",
+                      bool(off and send0 and tr0) and off[0] <= send0[0] <= tr0[0], f"rf 0 {off}, send 0 {send0}, tr 0 {tr0}")
+        finally:
+            o.set(ptt=False, cwx=0)
+            o.idle(0.1)
+            ctx.fixture("rf.log", action="stop")
+            h.stop()
+    # an RF delay of 20 ms: a CWX edge right after the PTT edge forms no RF until a new edge
+    with Host(ctx.net) as h:
+        o = cw_ptt_owner(ctx, h, rf_delay_ms=20)
+        h.mute()
+        try:
+            t0 = mark(ctx)
+            o.h.keepalive(**dict(o.hp, ptt=True))
+            o.set(ptt=True, cwx=CWX | DOT)  # the paddle edge right behind the PTT edge: inside settle + RF delay
+            o.idle(0.25)
+            ctx.eq("RF delay 20 ms: a paddle edge before settle and delay forms no RF while held",
+                   [v for _, v in rf_events(ctx, "rf", t0)], [])
+            o.set(cwx=0)
+            o.idle(0.1)
+            t1 = mark(ctx)
+            o.set(cwx=CWX | DOT)
+            o.idle(0.1)
+            ctx.check("a new edge forms RF", 1 in [v for _, v in rf_events(ctx, "rf", t1)], f"{rf_events(ctx, 'rf', t1)}")
+        finally:
+            o.set(ptt=False, cwx=0)
+            o.idle(0.1)
+            ctx.fixture("rf.log", action="stop")
+            h.stop()
+    ctx.part("KEY closures (formed RF, a closure held at the PTT edge): the KEY pin (hw.input); the trailing ramp: not "
+             "in rf.log")
+
+
+@test("T-B10-35", whole=True)
+def t_b10_35(ctx: Ctx):
+    """Break-in clear, armed, no PTT: KEY closures and CWX paddle edges form no RF, key nothing and are reported in
+    status byte 4; a PTT 0->1 edge after them sends no element; with CW not selected, a CWX paddle edge inside a PTT
+    transmission forms no RF, is not latched, and the DUC I&Q is transmitted (B10.5b)."""
+    from .t_atu import tx_state
+    from .t_m3_caps import Load
+    from .t_m3_rfpath import mark
+    with Host(ctx.net) as h:
+        o = cw_ptt_owner(ctx, h)
+        try:
+            t0 = mark(ctx)
+            for _ in range(3):
+                o.set(cwx=CWX | DOT)
+                o.idle(0.05)
+                o.set(cwx=0)
+                o.idle(0.05)
+            ctx.eq("no PTT: CWX edges key nothing", (tx_state(h) or 0) & 1, 0)
+            ctx.eq("and form no RF", [v for _, v in rf_events(ctx, "rf", t0)], [])
+            o.set(ptt=True)
+            o.idle(0.2)
+            ctx.eq("a PTT edge after them keys (source 1)", ((tx_state(h) or 0) & 1), 1)
+            ctx.eq("and sends no element (no RF)", [v for _, v in rf_events(ctx, "rf", t0)], [])
+        finally:
+            o.set(ptt=False, cwx=0)
+            o.idle(0.1)
+            ctx.fixture("rf.log", action="stop")
+            h.stop()
+    fifo = "duc.fifo" in ctx.endpoint.get("fixtures", [])
+    with Host(ctx.net) as h:
+        o = cw_ptt_owner(ctx, h, cw_select=False)
+        h.mute()
+        try:
+            with Load(h, 0.5):
+                o.set(ptt=True)
+                o.idle(0.2)
+                s0 = (ctx.fixture("duc.fifo") or {}).get("sent") if fifo else None
+                t0 = mark(ctx)
+                o.set(cwx=CWX | DOT)
+                o.idle(0.1)
+                o.set(cwx=0)
+                o.idle(0.1)
+                s1 = (ctx.fixture("duc.fifo") or {}).get("sent") if fifo else None
+                rf = rf_events(ctx, "rf", t0)
+                ctx.check("CW not selected: a CWX edge inside the PTT transmission forms no RF of its own (RF stays on)",
+                          not [v for _, v in rf if v == 0], f"{rf}")
+                ctx.eq("the transmission stays source 1", (tx_state(h) or 0) >> 8 & 0xF, 1)
+                if fifo:
+                    ctx.check("and the DUC I&Q is transmitted (duc.fifo sent grows)", None not in (s0, s1) and s1 > s0,
+                              f"{s0} -> {s1}")
+                o.set(ptt=False)
+                o.idle(0.1)
+                t1 = mark(ctx)
+                o.set(ptt=True)
+                o.idle(0.15)
+                ctx.eq("not latched: a later key sends no element of it (source 1)", (tx_state(h) or 0) >> 8 & 0xF, 1)
+        finally:
+            o.set(ptt=False, cwx=0)
+            o.idle(0.1)
+            ctx.fixture("rf.log", action="stop")
+            h.stop()
+    ctx.part("KEY closures and their report in status byte 4 (HIS-17): the KEY pin (hw.input)")
+
+
+@test("T-B10-39")
+def t_b10_39(ctx: Ctx):
+    """With break-in clear, CW selected and t_settle 20 ms (reference model): a CWX paddle bit raised during the settle
+    and held, then the other paddle bit raised while the first is still held, forms no RF; after both bits at 0 and a
+    new rise it forms RF; with CW not selected, a CWX paddle edge in the PTT transmission forms no RF and is not latched
+    (B10.5b items 2.2, 2.3; 0022 §88 item 3)."""
+    from .t_m3_rfpath import mark
+    with Host(ctx.net) as h:
+        o = cw_ptt_owner(ctx, h)
+        h.mute()
+        try:
+            t0 = mark(ctx)
+            o.set(ptt=True, cwx=CWX | DOT)  # the dot bit raised with the PTT edge: inside the 20 ms settle
+            o.idle(0.1)
+            o.set(cwx=CWX | DOT | DASH)  # the other bit while the first is still held
+            o.idle(0.15)
+            ctx.eq("a bit raised in the settle and held, then the other: no RF", [v for _, v in rf_events(ctx, "rf", t0)], [])
+            o.set(cwx=0)
+            o.idle(0.1)
+            t1 = mark(ctx)
+            o.set(cwx=CWX | DOT)
+            o.idle(0.1)
+            ctx.check("both bits at 0, then a new rise: RF", 1 in [v for _, v in rf_events(ctx, "rf", t1)],
+                      f"{rf_events(ctx, 'rf', t1)}")
+        finally:
+            o.set(ptt=False, cwx=0)
+            o.idle(0.1)
+            ctx.fixture("rf.log", action="stop")
+            h.stop()
+    from .t_atu import tx_state
+    from .t_m3_caps import Load
+    with Host(ctx.net) as h:
+        o = cw_ptt_owner(ctx, h, cw_select=False)
+        h.mute()
+        try:
+            with Load(h, 0.5):
+                o.set(ptt=True)
+                o.idle(0.2)
+                t0 = mark(ctx)
+                o.set(cwx=CWX | DOT)
+                o.idle(0.1)
+                o.set(cwx=0)
+                o.idle(0.1)
+                ctx.eq("CW not selected: a CWX edge in the PTT transmission forms no RF of its own (no rf 0/1 change)",
+                       rf_events(ctx, "rf", t0), [])
+                ctx.eq("and the transmission stays source 1 (not latched into a keyer)", (tx_state(h) or 0) >> 8 & 0xF, 1)
+        finally:
+            o.set(ptt=False, cwx=0)
+            o.idle(0.1)
+            ctx.fixture("rf.log", action="stop")
+            h.stop()
+
+
+@test("T-B10-40")
+def t_b10_40(ctx: Ctx):
+    """With break-in clear, CW selected and no element, a PTT bit held by High Priority packets every 50 ms with no DUC
+    I&Q is not unkeyed by the underrun check and is unkeyed by the maximum continuous TX time (set stricter, 10 s),
+    counted from the key of A3.1a, not from the end of the RF delay (B10.5, A3.4d; 0022 §88 items 2, 4)."""
+    import time as _t
+    from .p2 import LIMIT_TX_TIME
+    from .t_atu import tx_state
+    with Host(ctx.net) as h:
+        o = cw_ptt_owner(ctx, h, rf_delay_ms=20)
+        h.mute()
+        try:
+            ctx.eq("LIMIT_TX_TIME 10 s", value(h.write([(LIMIT_TX_TIME, 10_000)]), LIMIT_TX_TIME), 10_000)
+            hp = dict(o.hp, ptt=True)
+            end = _t.monotonic() + 10.6
+            mid = None
+            while _t.monotonic() < end:
+                h.keepalive(**hp)  # every 50 ms
+                h.recv(0.05)
+                if mid is None and _t.monotonic() > end - 9.6:
+                    mid = tx_state(h)
+            ctx.eq("1 s in, no DUC I&Q: still keyed (no underrun unkey)", (mid or 0) & 1, 1)
+            ctx.eq("10.6 s: unkeyed, reason 4, limit id 7 (TX time)", unkey_word(tx_state(h)), (0, 4, TX_TIME_ID))
+            ev = rf_events(ctx, "key")
+            on = next((t for t, v in ev if v == 1), None)
+            off = next((t for t, v in ev if v == 0 and on is not None and t > on), None)
+            d = None if None in (on, off) else off - on
+            ctx.check("counted from the key (rf.log key 1 to key 0: 10 s, not 10 s + settle + RF delay)",
+                      d is not None and 10_000_000 - 2_000 <= d <= 10_000_000 + 2_000, f"{d / 1000 if d else None} ms")
+        finally:
+            o.set(ptt=False)
+            o.idle(0.1)
+            ctx.fixture("rf.log", action="stop")
+            h.stop()
+
+
+@test("T-B10-13", whole=True)
+def t_b10_13(ctx: Ctx):
+    """SEND is asserted only while armed and keyed, before RF, and released on every drop event, standby and fault;
+    the bias and chain A outputs of Table A3-6b leave their safe levels only while keyed (0088, proposed). On the model
+    from rf.log: not armed no SEND; at the key SEND before RF; released at a disarm, a session end and a standby."""
+    from .t_m3_rfpath import mark
+    from .t_tx_locked import watchdog_out
+    with Host(ctx.net) as h:
+        o = unarmed_owner(ctx, h)
+        ctx.need("rf.log")
+        ctx.fixture("rf.log", action="start")
+        try:
+            t0 = mark(ctx)
+            o.set(ptt=True)
+            o.idle(0.15)
+            ctx.eq("not armed, PTT: no SEND", [v for _, v in rf_events(ctx, "send", t0)], [])
+            o.set(ptt=False)
+            o.idle(0.05)
+        finally:
+            ctx.fixture("rf.log", action="stop")
+            h.stop()
+    for how in ("disarm", "session end", "standby"):
+        with Host(ctx.net) as h:
+            o = armed_owner(ctx, h)
+            ctx.fixture("rf.log", action="start")
+            try:
+                t0 = mark(ctx)
+                o.set(ptt=True)
+                o.idle(0.15)
+                s1 = [t for t, v in rf_events(ctx, "send", t0) if v == 1]
+                r1 = [t for t, v in rf_events(ctx, "rf", t0) if v == 1]
+                ctx.check(f"{how}: SEND asserted at the key, before RF", bool(s1 and r1) and s1[0] <= r1[0],
+                          f"send 1 {s1}, rf 1 {r1}")
+                t1 = mark(ctx)
+                if how == "disarm":
+                    arm(h, 0)
+                    o.idle(0.15)
+                elif how == "session end":
+                    h.stop(settle=0)
+                    radio_wait(ctx, 0.15)
+                else:
+                    h.mute()
+                    watchdog_out(ctx)  # no packet for the P2 watchdog's 1 s: standby
+                ctx.check(f"{how}: SEND released", 0 in [v for _, v in rf_events(ctx, "send", t1)],
+                          f"{rf_events(ctx, 'send', t1)}")
+            finally:
+                ctx.fixture("rf.log", action="stop")
+                h.stop()
+    ctx.part("SEND released at a fault entry: judged with the faults of A3.5 (T-A3-21 and the M3 fault tests)")
+    ctx.part("the bias and chain A outputs only while keyed (0088, proposed): hw.trace pa_dac on the emulator "
+             "(tb/proposed)")
