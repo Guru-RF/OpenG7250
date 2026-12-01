@@ -632,6 +632,8 @@ impl P2 {
             eer: self.key.duc().eer,
             tx_implemented: g7250_safety::tx::TX_IMPLEMENTED,
             tx_calibrated: self.tx.calibrated(),
+            rate_ok: self.key.duc().rate_ok,
+            bits_ok: self.key.duc().bits_ok,
         });
         let wb = stream::WbInputs { link_ok: self.link_ok, running: self.session.running(), update: self.update_in_progress, general: self.session.general, offered: WB_OFFERED };
         let mic = stream::microphone(self.update_in_progress, self.session.running(), self.link_ok);

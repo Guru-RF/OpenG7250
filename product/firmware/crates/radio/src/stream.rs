@@ -109,6 +109,10 @@ pub struct DucInputs {
     pub tx_implemented: bool,
     /// Record `tx` bit 4 (14: TX not calibrated; A1.12, 0039).
     pub tx_calibrated: bool,
+    /// DUC-specific bytes 14-15 honoured, rate 192 (3: sample rate not offered; B10.6).
+    pub rate_ok: bool,
+    /// DUC-specific byte 16 honoured, 24 bits (4: sample size not offered; B10.6).
+    pub bits_ok: bool,
 }
 
 /// DUC0 byte of `STREAM_STATUS`, in the order of Table B8-3: 10, 9, 8 (radio-wide); 13
@@ -128,7 +132,18 @@ pub fn duc0(i: &DucInputs) -> u8 {
     if !i.tx_implemented {
         return 2;
     }
-    if i.tx_calibrated { 0 } else { 14 }
+    if !i.tx_calibrated {
+        return 14;
+    }
+    // The stream parameters last (Table B8-3, the same order for every stream byte; spec
+    // 1e52198): rate, then size.
+    if !i.rate_ok {
+        return 3;
+    }
+    if !i.bits_ok {
+        return 4;
+    }
+    0
 }
 
 /// Whether General bytes 24-28 ask for the fixed wideband parameters (B6.10; Annex X1 D14):
@@ -263,6 +278,8 @@ mod tests {
             eer: false,
             tx_implemented: true,
             tx_calibrated: true,
+            rate_ok: true,
+            bits_ok: true,
         };
         assert_eq!(duc0(&ok), 0);
         assert_eq!(duc0(&DucInputs { tx_calibrated: false, ..ok }), 14);
@@ -276,7 +293,14 @@ mod tests {
         let ddc_only = Some(General { phase_word: true, timestamp: true, vna: true, format: 0x02, ..Default::default() });
         assert_eq!(duc0(&DucInputs { general: ddc_only, ..ok }), 0);
         // The radio-wide reasons come first: 8, then 9, then 10.
-        let all = DucInputs { general: mismatch, eer: true, tx_implemented: false, tx_calibrated: false, ..ok };
+        // 3 (rate) and 4 (bits) after 2 and 14, rate before bits (spec 1e52198; T-B10-10).
+        assert_eq!(duc0(&DucInputs { rate_ok: false, ..ok }), 3);
+        assert_eq!(duc0(&DucInputs { bits_ok: false, ..ok }), 4);
+        assert_eq!(duc0(&DucInputs { rate_ok: false, bits_ok: false, ..ok }), 3, "3 before 4");
+        assert_eq!(duc0(&DucInputs { tx_calibrated: false, rate_ok: false, bits_ok: false, ..ok }), 14, "14 before 3 and 4");
+        assert_eq!(duc0(&DucInputs { tx_implemented: false, tx_calibrated: false, rate_ok: false, ..ok }), 2, "2 before 3");
+        assert_eq!(duc0(&DucInputs { eer: true, rate_ok: false, bits_ok: false, ..ok }), 12, "12 before 3 and 4");
+        let all = DucInputs { general: mismatch, eer: true, tx_implemented: false, tx_calibrated: false, rate_ok: false, bits_ok: false, ..ok };
         assert_eq!(duc0(&DucInputs { link_ok: false, ..all }), 8);
         assert_eq!(duc0(&DucInputs { running: false, link_ok: false, ..all }), 9);
         assert_eq!(duc0(&DucInputs { update: true, running: false, link_ok: false, ..all }), 10);
