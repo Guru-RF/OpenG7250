@@ -631,6 +631,24 @@ fn p_rx_2_that_does_not_decode_gets_48() {
 }
 
 #[test]
+fn a_board_value_in_a_set_gets_48_and_a_unit_value_is_stored_0094_b() {
+    // Proposed 0094 (b) item 3: board values are built in, never written over the network.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let entry = |id: &str, v: &[u8]| {
+        let mut e = vec![0, 0, 0, 1, 0, id.len() as u8];
+        e.extend_from_slice(id.as_bytes());
+        e.extend_from_slice(&(v.len() as u16).to_be_bytes());
+        e.extend_from_slice(v);
+        e
+    };
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetCalibration, &entry("P-PWR-2", &[0; 60]), 0).0, Status::InvalidConfig);
+    assert!(s.take_effects().is_empty(), "nothing stored");
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::SetCalibration, &entry("P-PWR-1", &[1]), 10).0, Status::Ok, "a unit value");
+}
+
+#[test]
 fn p_rx_2_candidate_only_in_a_test_build() {
     // The T-B6-28 route (Annex P; 0060): a set with source "p-rx-2-candidate" holding P-RX-2
     // alone. A product build refuses it with 48; a test build takes it (the board keeps it in RAM).

@@ -44,6 +44,61 @@ pub fn candidate(set: &[u8]) -> Option<RxCal> {
     RxCal::decode(v).ok()
 }
 
+/// Proposed 0094 (b; not in force before ON8ST decides, and (a) would not need it): where each
+/// Annex P value lives. A **unit** value is measured per unit and goes into the calibration set
+/// (A1.12); a **board** value is fixed in Table P-1 by a spec change and built into the firmware,
+/// never written over the network.
+pub mod values {
+    /// Where a value of Annex P lives under 0094 (b).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Kind {
+        /// In the calibration set (0094 item 2).
+        Unit,
+        /// In the build only (0094 item 3; Table P-4's kind column for P-RF-3).
+        Board,
+    }
+
+    /// 0094 item 2: P-RX-2, P-SEN-1, P-SEN-5, P-PWR-1, P-PWR-5, P-ATU-1, and P-SEN-3 and P-RF-2
+    /// where they differ per unit (so a set may hold them).
+    pub const UNIT: [&str; 8] = ["P-RX-2", "P-SEN-1", "P-SEN-3", "P-SEN-5", "P-PWR-1", "P-PWR-5", "P-ATU-1", "P-RF-2"];
+    /// 0094 item 3: P-SEN-2, P-SEN-4, P-PWR-2, P-PWR-3, P-PWR-4, P-TIM; and P-RF-3, board in
+    /// Table P-4 (0106).
+    pub const BOARD: [&str; 8] = ["P-SEN-2", "P-SEN-4", "P-PWR-2", "P-PWR-3", "P-PWR-4", "P-TIM-1", "P-TIM-2", "P-RF-3"];
+
+    /// The kind of an Annex P id; `None` for an id 0094 does not place (facts, drill results,
+    /// values waiting for the HIS: P-RF-1, P-RF-4, P-RF-5, P-ANT-1, P-TX-1, P-SYS-*, ...).
+    pub fn kind(id: &[u8]) -> Option<Kind> {
+        if UNIT.iter().any(|u| u.as_bytes() == id) {
+            Some(Kind::Unit)
+        } else if BOARD.iter().any(|b| b.as_bytes() == id) {
+            Some(Kind::Board)
+        } else {
+            None
+        }
+    }
+
+    /// The unit values the freeze rule needs in the stored set (Annex P "Freeze rule", 0035:
+    /// groups P-RF, P-PWR, P-SEN and P-TIM, and P-RX-2, P-TX-1, P-ATU-1, P-ANT-1, P-SYS-9).
+    pub const FREEZE_UNIT: [&str; 8] = UNIT;
+
+    /// Record `tx` bit 4 under 0094 (b), item 4: the stored set holds every unit value of the
+    /// freeze rule, and the build holds every board value (and the freeze rule's values 0094 does
+    /// not place: P-RF-1, P-RF-4, P-RF-5, P-ANT-1, P-TX-1, P-SYS-9, facts of the build or the HIS).
+    /// `build_complete` is the build's side; this build holds none (Annex P pending).
+    pub fn tx_bit_4(set_entries: &[u8], build_complete: bool) -> bool {
+        build_complete && FREEZE_UNIT.iter().all(|id| g7250_proto::mgmt::payload::calibration_value(set_entries, id).is_some())
+    }
+
+    /// The board values of this build: none yet (Annex P pending; the first build with P-PWR-2
+    /// follows the measurements, 0094 Cost).
+    pub const BUILD_COMPLETE: bool = false;
+}
+
+/// A set entry that is a board value under 0094 (b): never writable over the network (48).
+pub fn holds_board_value(entries: &[u8]) -> bool {
+    payload::calibration_entries(entries).flatten().any(|(id, _)| values::kind(id) == Some(values::Kind::Board))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +152,32 @@ mod tests {
         assert_eq!(candidate(&with_source(CANDIDATE_SOURCE, &[("P-RX-2", &[0, 3])])), None);
         assert_eq!(candidate(&with_source(CANDIDATE_SOURCE, &[])), None);
         assert!(!is_candidate(&[0, 0]));
+    }
+
+    #[test]
+    fn unit_values_go_into_the_set_board_values_never_and_tx_bit_4_needs_both_0094_b() {
+        use super::values::*;
+        assert_eq!(kind(b"P-PWR-1"), Some(Kind::Unit));
+        assert_eq!(kind(b"P-PWR-2"), Some(Kind::Board));
+        assert_eq!(kind(b"P-RF-3"), Some(Kind::Board), "Table P-4 kind column");
+        assert_eq!(kind(b"P-SYS-9"), None);
+        // No id is both, and every placed id is an Annex P id.
+        for u in UNIT {
+            assert!(!BOARD.contains(&u), "{u}");
+            assert!(g7250_proto::mgmt::payload::PARAMETER_IDS.contains(&u));
+        }
+        for b in BOARD {
+            assert!(g7250_proto::mgmt::payload::PARAMETER_IDS.contains(&b));
+        }
+        // A set with a board value: refused (48 in SET_CALIBRATION).
+        assert!(holds_board_value(&set(&[("P-PWR-1", &[1]), ("P-TIM-2", &[0; 8])])[8..]));
+        assert!(!holds_board_value(&set(&[("P-PWR-1", &[1]), ("P-RF-2", &[0; 5])])[8..]));
+        // tx bit 4: every unit value of the freeze rule in the set and the build's board values.
+        let all: std::vec::Vec<(&str, &[u8])> = FREEZE_UNIT.iter().map(|id| (*id, &[0u8][..])).collect();
+        let full = set(&all);
+        assert!(tx_bit_4(&full[8..], true));
+        assert!(!tx_bit_4(&full[8..], false), "the build lacks its board values");
+        assert!(!tx_bit_4(&set(&all[1..])[8..], true), "one unit value missing");
+        assert!(!BUILD_COMPLETE, "this build holds no board value yet");
     }
 }
