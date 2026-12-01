@@ -934,8 +934,8 @@ def t_a3_64(ctx: Ctx):
 @test("T-B10-48")
 def t_b10_48(ctx: Ctx):
     """With CWX at drive 128 and at drive 255 (reference model with a simulated P-PWR-1), the forward power is the
-    power P-PWR-1 maps each drive to; REDUCE lowers it on the same path (B10.8; 0086). The model's simulated P-PWR-1
-    maps 255 above L (100 W): there the power is bounded by L (A3.4)."""
+    power P-PWR-1 maps each drive to, bounded by L (A3.4); REDUCE lowers it on the same path (B10.8; 0086). Row text
+    of applied/all 514924e (spec/draft 613c619): the model's simulated P-PWR-1 maps 255 to 150 W, above L."""
     need_proposed(ctx, "0086")
     for f in ("sensor.set", "pa.detector", "pa.observe"):
         ctx.need(f)
