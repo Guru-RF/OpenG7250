@@ -76,6 +76,29 @@ pub fn band_limits_mw(config: &[u8]) -> [u32; TX_BANDS.len()] {
     })
 }
 
+/// The record fields of P-SEN-1 (B4.8; proposed 0095): from the stored set's valid P-SEN-1, or
+/// the built-in values without one (N 4095, one constant set, no constants; coupler not
+/// reported). Written when the set changes; the record of the next session carries them
+/// (A1.12 item 3).
+pub fn apply_sen(r: &mut [u32; LEN], cal: Option<&crate::calset::RecordCal>) {
+    match cal {
+        Some(c) => {
+            r[0x57] = c.cal_info;
+            r[0x58] = c.cal_supply_c;
+            for (i, set) in c.cal_power.iter().enumerate() {
+                r[0x59 + 6 * i..0x59 + 6 * i + 6].copy_from_slice(set);
+            }
+            r[0xBB] = c.coupler;
+        }
+        None => {
+            r[0x57] = (4095 << 16) | (1 << 8);
+            r[0x58] = 0;
+            r[0x59..0x59 + 96].fill(0);
+            r[0xBB] = 0;
+        }
+    }
+}
+
 pub fn build(p: &Params) -> [u32; LEN] {
     let mut r = [0u32; LEN];
     r[0x00] = ascii4(b"G725"); // cap_magic
