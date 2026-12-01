@@ -34,6 +34,7 @@ import ipaddress
 import json
 import os
 import queue
+import re
 import select
 import socket
 import struct
@@ -912,7 +913,9 @@ class FixtureServer:
                # format v1.12 (agreed with tb): the boot stage's supply check, from the next power-on
                "supply.sim",
                # format v1.11's sensor.set in raw form (2026-12-01, agreed with tb): SENSOR_SET_NAMES
-               "sensor.set"] + (
+               "sensor.set",
+               # 0104 (2026-12-01, agreed with tb): the build's store map from the image folder, verbatim
+               "store.map"] + (
                # log.corrupt: only where the runner knows the ring (G7250_LOG_RING, not in the endpoint)
                ["log.corrupt"] if os.environ.get("G7250_LOG_RING") else [])
 
@@ -967,6 +970,7 @@ class FixtureServer:
         self.corrupt = {}                     # slot -> (address, xor)
         self.silent_left = 0                  # ch394.silent boots still to come at a power cycle
         self.macraw_fail = False              # macraw.fail on: kept across power cycles, gone with the test's emulator
+        self.image_dir = None                 # store.map: the image folder (the runner sets it from the ELF's path)
         self.supply_sim = None                # supply.sim: "mismatch" or "timeout" from the next power-on, until null
         self.supply_boots = []                # (t_wall, boot, result) of each power-on that started with it
         self.ctrl_state = "absent"
@@ -1465,6 +1469,31 @@ class FixtureServer:
             if not r or not r.startswith("ok "):
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
             return {"ok": True, "value": {}}
+        if op == "store.map":
+            # {} -> {file, sha256, text}: the store map fw lists in the image folder's SHA256SUMS (a file named
+            # *store-map*.txt), checked against its sum, as fw wrote it; the emulator does not interpret it
+            if args:
+                return {"ok": False, "error": "store.map takes no arguments"}
+            d = self.image_dir
+            sums = os.path.join(d, "SHA256SUMS") if d else None
+            ent = []
+            if sums and os.path.isfile(sums):
+                for line in open(sums):
+                    f = line.split()
+                    if len(f) == 2 and re.search(r"store-map[^/]*\.txt$", os.path.basename(f[1])):
+                        ent.append((f[0], os.path.basename(f[1])))
+            if not ent:
+                return {"ok": False, "error": "no store map in the image folder", "carried_out": False}
+            want, name = ent[0]
+            fp = os.path.join(d, name)
+            if not os.path.isfile(fp):
+                return {"ok": False, "error": "the store map %s listed in SHA256SUMS is missing" % name, "carried_out": False}
+            import hashlib
+            raw = open(fp, "rb").read()
+            got = hashlib.sha256(raw).hexdigest()
+            if got != want.lower():
+                return {"ok": False, "error": "the store map %s does not match its SHA256SUMS entry" % name, "carried_out": False}
+            return {"ok": True, "value": {"file": name, "sha256": got, "text": raw.decode("utf-8", errors="replace")}}
         if op == "supply.sim":
             res = args.get("result", "missing")
             if set(args) != {"result"} or res not in ("mismatch", "timeout", None):

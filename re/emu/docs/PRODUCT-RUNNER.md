@@ -308,6 +308,10 @@ or `power.cut` starts a new emulator):
   input voltages and the bias-trim plant until set again, `{clear: true}` (every signal back to its voltage), or
   a power cycle. An unknown signal, a value that is not an integer >= 0, or another argument: ok false. Trace
   event `adc_raw`. Offered with the clear option in `fixture_options`.
+- `store.map {}` -> `{file, sha256, text}` (2026-12-01, agreed with tb for 0104): the store map of the build, as fw
+  wrote it, from the image folder: the file named `*store-map*.txt` that the folder's SHA256SUMS lists, checked
+  against its sum. The emulator does not interpret it; the bench parses fw's text. No such file: ok false "no store
+  map in the image folder"; a file that does not match its sum, or listed but missing: ok false naming it.
 - `sensor.set {name, raw, while_keyed?}` -> `{}` (format v1.11, in raw form as agreed with tb on 2026-12-01): `name`
   supply_mv, fwd_power_mw, rev_power_mw, current_ma or pa_temp_mc, the ADC1 inputs of sensor.raw (INP1, 2, 3, 4,
   5). The HIS gives no conversion constants for them (calibration on the radio), so a value in engineering units

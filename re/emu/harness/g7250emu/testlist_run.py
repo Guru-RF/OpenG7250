@@ -161,6 +161,7 @@ class Boot:
         self.bridge = benchnet.Bridge(os.path.join(out, "network.pcapng"))
         self.agent = benchnet.Agent(out)
         self.fixtures = benchnet.FixtureServer(lambda: self.agent, self.power_cycle, lambda: self.bridge)
+        self.fixtures.image_dir = os.path.dirname(os.path.abspath(elf))     # store.map (0104): the image folder
         self.fixtures.flash_preloaded = bool(self.flash_preload)      # flash.dump is refused then
         self.bridge.now_us = self.agent.now_us
         self.proc = None
