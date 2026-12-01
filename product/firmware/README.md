@@ -28,7 +28,8 @@ G7250-P2 (level 1) and later TCI with on-board DSP (level 2), as specified in `p
 
 ## Build
 
-Needs Rust stable with the `thumbv7em-none-eabihf` target (`rust-toolchain.toml`) and
+Needs Rust 1.100.1 exactly, with the `thumbv7em-none-eabihf` target (`rust-toolchain.toml`;
+rustup installs it on first use) and
 `shasum`. `./build.sh` runs the host tests (`cargo test`), builds the boot stage and both
 application builds, seals and checks them (`g7250-imgtool`: every loadable byte inside its own
 region, never in sector 0) and writes `out/` (`docs/memory-layout.md`, "Outputs").
