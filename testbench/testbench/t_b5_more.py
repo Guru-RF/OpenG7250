@@ -347,3 +347,264 @@ def t_b5_13(ctx: Ctx):
     finally:
         link(ctx, 100)
 
+
+# ---- batch 3: session restarts and set-up carry-over (T-B5-15, -16, -17, -18, -19) ---------------------------------
+TX_STATE = 0x0203
+DDC0_NOT_ENABLED = 1  # STREAM_STATUS reason
+
+
+def ddc0_reason(h: Host):
+    v = read(h, STREAM_STATUS)
+    return None if v is None else v & 0x7F
+
+
+def pa_disabled(h: Host):
+    ts = read(h, TX_STATE)
+    return None if ts is None else ts >> 4 & 1
+
+
+def seqs(got) -> list[int]:
+    return [int.from_bytes(d[:4], "big") for p, d, _ in got if p == PORT_DDC0]
+
+
+@test("T-B5-15")
+def t_b5_15(ctx: Ctx):
+    """Host A sends General (byte 58 bit [0] = 1) and DUC-specific packets, then run: PA enable and the DUC set-up are
+    in force without resending; set-up kept from host B is discarded at A's session start; after A's session ends, a
+    run bit alone from A needs a new General packet before an arm is accepted (B5.1a). B's set-up: a DUC-specific
+    packet with EER (a refusal, STREAM_STATUS 12) and a General packet with PA enable 0."""
+    with Host(ctx.net) as h:
+        if not tx_unlocked(ctx, h):
+            raise Skip("needs an arm (TX unlocked)")
+    with Host(ctx.net) as a, Host(ctx.net) as b:
+        b.send(PORT_DISC, general(pa=False))
+        b.send(PORT_DUC, duc_specific(eer=True))  # B's set-up, no run
+        b.recv(0.1)
+        a.send(PORT_DISC, general(pa=True))
+        a.send(PORT_DUC, duc_specific())
+        a.send(PORT_HP, high_priority(run=True))
+        a.running = True
+        a.recv(0.15)
+        ctx.eq("A's PA enable in force without resending (TX_STATE bit 4 clear)", pa_disabled(a), 0)
+        d = read(a, STREAM_STATUS)
+        ctx.check("B's set-up discarded at A's session start: no EER refusal (DUC0 reason not 12)",
+                  d is not None and d >> 8 & 0x7F != 12, f"STREAM_STATUS {d}")
+        a.write([(0x0204, 1)])
+        ctx.eq("A arms with its set-up", (arm_try(ctx, a) or (None,))[0], 1)
+        a.write([(TX_ARM, 0)])
+        a.send(PORT_HP, high_priority(run=False))
+        a.recv(0.1)
+        a.send(PORT_HP, high_priority(run=True))  # a run bit alone
+        a.recv(0.15)
+        a.write([(0x0204, 1)])
+        ctx.eq("after A's session ended, a run bit alone: the arm needs a new General (WATCHDOG_DISABLED)",
+               arm_try(ctx, a), (0, WATCHDOG_DISABLED))
+        a.send(PORT_DISC, general(pa=True))
+        a.recv(0.1)
+        ctx.eq("with a new General packet the arm is accepted", (arm_try(ctx, a) or (None,))[0], 1)
+        a.write([(TX_ARM, 0)])
+        a.stop()
+
+
+def restarted_bare(ctx, label: str, end):
+    """A full session, its end by `end`, then a run bit alone from the same host: DDC0 reason 1, PA disabled, the DUC
+    settings of Table A3-4 (no refusal); after General, DDC- and DUC-specific packets DDC0 streams and an arm is
+    accepted (B5.4 item 3)."""
+    from .p2 import wait_reachable
+    with Host(ctx.net) as h:
+        h.start(pa=True)
+        h.recv(0.1)
+        end(h)
+    with Host(ctx.net) as h:
+        h.send(PORT_HP, high_priority(run=True))  # a run bit alone
+        h.running = True
+        h.recv(0.15)
+        ctx.eq(f"{label}: a run bit alone: DDC0 reason 1 (not enabled)", ddc0_reason(h), DDC0_NOT_ENABLED)
+        ctx.eq(f"{label}: PA disabled (TX_STATE bit 4)", pa_disabled(h), 1)
+        d = read(h, STREAM_STATUS)
+        ctx.check(f"{label}: the DUC settings of Table A3-4 (no DUC-specific refusal: DUC0 reason not 3, 4 or 12)",
+                  d is not None and d >> 8 & 0x7F not in (3, 4, 12), f"STREAM_STATUS {d}")
+        h.send(PORT_DISC, general(pa=True))
+        h.send(PORT_DDC, ddc_specific())
+        h.send(PORT_DUC, duc_specific())
+        h.recv(0.1)
+        ctx.check(f"{label}: after General, DDC- and DUC-specific packets DDC0 streams",
+                  len(h.recv_alive(0.3, PORT_DDC0)) > 10, "few DDC0 packets")
+        h.write([(0x0204, 1)])
+        ctx.eq(f"{label}: and an arm is accepted", (arm_try(ctx, h) or (None,))[0], 1)
+        h.write([(TX_ARM, 0)])
+        h.stop()
+
+
+@test("T-B5-16", whole=True)
+def t_b5_16(ctx: Ctx):
+    """After a session end by an address change, a level change and a reset, a run bit alone from the same host gives
+    STREAM_STATUS reason 1 for DDC0, PA disabled and the DUC settings of Table A3-4; after it resends the General,
+    DDC-specific and DUC-specific packets, DDC0 streams and an arm is accepted (B5.4 item 3). The level change is a
+    part (level 2 is not in this firmware before G6: SWITCH_LEVEL 2 gets 56)."""
+    from .p2 import wait_reachable
+    from .t_details import Clock, net_back, other_address
+    from .t_mgmt import secret_of
+    from .t_store import get_config
+    from .t_update import updating
+    with Host(ctx.net) as h:
+        if not tx_unlocked(ctx, h):
+            raise Skip("needs an arm (TX unlocked)")
+    s = secret_of(ctx)
+
+    def reset(h):
+        with updating(ctx, s, restart_at_end=False) as u:
+            u.req("RESTART")
+        h.running = False
+        time.sleep(0.3)
+        wait_reachable(ctx, "RESTART", 40)
+    restarted_bare(ctx, "after a reset (RESTART)", reset)
+    if ctx.kind in ("refmodel", "emulator"):
+        ip, mask = ctx.endpoint["radio"]["ip"], ctx.endpoint["radio"].get("netmask", "255.255.0.0")
+        b4 = lambda a: bytes(int(x) for x in a.split("."))
+        new = other_address(ctx.endpoint, ip, mask)
+        old = []
+
+        def addr(h):
+            with updating(ctx, s, restart_at_end=False) as u:
+                conf = get_config(u.c)
+                old[:] = [(t, conf[t]) for t in (1, 2, 3, 4) if t in conf]
+                u.req("SET_CONFIG", config_tlv((1, b"\x01"), (2, new), (3, b4(mask)), (4, b4(ip))))
+            h.running = False
+        try:
+            restarted_bare(ctx, "after an address change", addr)
+        finally:
+            if old:
+                net_back(ctx, s, old, Clock(ctx))
+    else:
+        ctx.part("the address change: only on the reference model or an emulator")
+    ctx.part("after a level change: level 2 is not in this firmware before G6 (SWITCH_LEVEL 2 gets 56)")
+
+
+def config_tlv(*items):
+    from .mgmt import config_tlv as c
+    return c(*items)
+
+
+@test("T-B5-17", whole=True)
+def t_b5_17(ctx: Ctx):
+    """Host A streams DDC0 at 192 ksps on 7.1 MHz with PA enable and CW select set; its C&C is cut for 1.5 s (watchdog
+    standby), after which it continues its High Priority keepalive with run = 1 unchanged: the first packet restarts the
+    session without a run 0->1 edge, DDC0 resumes at 192 ksps on 7.1 MHz with sequence numbers continuing from before
+    the standby, PA enable and CW select read cleared (Table A3-4), and an arm is rejected with WATCHDOG_DISABLED until
+    A sends a General packet with byte 38 bit [0] set, then accepted (A2.3, B5.4, B2.7). The same after a link loss and
+    return to 100 Mbit/s; after a stop and run the counters start at 0. The tuning to 7.1 MHz: the RX band relays
+    (rf.log); CW select read cleared: no read-back register, a part."""
+    with Host(ctx.net) as h:
+        if not tx_unlocked(ctx, h):
+            raise Skip("needs an arm (TX unlocked)")
+    from .t_m3_rfpath import S7
+
+    def case(label, cut):
+        rf = "rf.log" in ctx.endpoint.get("fixtures", [])
+        with Host(ctx.net) as a:
+            a.send(PORT_DISC, general(pa=True))
+            a.send(PORT_DDC, ddc_specific(192))
+            a.send(PORT_DUC, duc_specific(cw=0x02))
+            a.send(PORT_HP, high_priority(run=True, ddc0_hz=7.1e6))
+            a.running = True
+            a.hp_kw = dict(ddc0_hz=7.1e6)
+            before = seqs(a.recv_alive(0.3, PORT_DDC0))
+            cut(a)
+            a.drain(0.05)  # the packets queued during the cut (before the standby) are not the restart's
+            if rf:
+                ctx.fixture("rf.log", action="start")
+            a.keepalive(ddc0_hz=7.1e6)  # run = 1 unchanged: no 0->1 edge
+            after = seqs(a.recv_alive(1.0, PORT_DDC0))
+            ctx.check(f"{label}: the first keepalive restarts the session: DDC0 at 192 ksps (about 807 packets/s)",
+                      700 <= len(after) <= 900, f"{len(after)} packets in 1 s")
+            ctx.check(f"{label}: the sequence numbers continue from before", bool(before) and bool(after) and
+                      after[0] > before[-1], f"before up to {before[-1:]}, after from {after[:1]}")
+            if rf:
+                ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
+                rel = [e["value"] for e in ev if e["kind"] == "relay"]
+                ctx.eq(f"{label}: on 7.1 MHz (the RX band relays, rf.log)", rel[-1] if rel else None, S7)
+            ctx.eq(f"{label}: PA enable read cleared (TX_STATE bit 4)", pa_disabled(a), 1)
+            a.write([(0x0204, 1)])
+            ctx.eq(f"{label}: an arm rejected with WATCHDOG_DISABLED", arm_try(ctx, a), (0, WATCHDOG_DISABLED))
+            a.send(PORT_DISC, general(wd=True, pa=True))
+            a.recv(0.1)
+            ctx.eq(f"{label}: after a General with byte 38 bit [0] set the arm is accepted",
+                   (arm_try(ctx, a) or (None,))[0], 1)
+            a.write([(TX_ARM, 0)])
+            a.send(PORT_HP, high_priority(run=False))
+            a.recv(0.1)
+            a.send(PORT_HP, high_priority(run=True, ddc0_hz=7.1e6))
+            a.hp_kw = dict(ddc0_hz=7.1e6)
+            restart = seqs(a.recv_alive(0.2, PORT_DDC0))
+            ctx.check(f"{label}: after a stop and run the counters start at 0", bool(restart) and restart[0] <= 1,
+                      f"from {restart[:1]}")
+            a.stop()
+
+    case("after a watchdog standby", lambda a: radio_wait(ctx, 1.5))
+    if "link.set" in ctx.endpoint.get("fixtures", []):
+        def link_loss(a):
+            link(ctx, 0)
+            radio_wait(ctx, 0.3)
+            link(ctx, 100)
+        try:
+            case("after a link loss and return", link_loss)
+        finally:
+            link(ctx, 100)
+    else:
+        ctx.part("after a link loss: needs link.set")
+    ctx.part("CW select read cleared: no register reads it back (DUC-specific byte 5 bit [1])")
+
+
+@test("T-B5-18")
+def t_b5_18(ctx: Ctx):
+    """After host A's session ends by a watchdog standby, a run bit alone from host B gives DDC0 STREAM_STATUS reason 1
+    and counters starting at 0; A's RX settings are not used for B (B5.4 item 3, B2.7)."""
+    with Host(ctx.net) as a:
+        a.start()
+        a.recv_alive(0.2, PORT_DDC0)
+        radio_wait(ctx, 1.5)  # A's watchdog standby
+        a.running = False
+    with Host(ctx.net) as b:
+        b.send(PORT_HP, high_priority(run=True))
+        b.running = True
+        b.recv(0.15)
+        ctx.eq("B's run bit alone: DDC0 reason 1 (A's RX settings not used)", ddc0_reason(b), DDC0_NOT_ENABLED)
+        b.send(PORT_DDC, ddc_specific())
+        got = seqs(b.recv_alive(0.2, PORT_DDC0))
+        ctx.check("B's counters start at 0", bool(got) and got[0] <= 1, f"from {got[:1]}")
+        b.stop()
+
+
+@test("T-B5-19")
+def t_b5_19(ctx: Ctx):
+    """Host A with General bytes 31-32 = 50000 stops (run = 0) and restarts with a High Priority packet with run = 1
+    only: the unasked capability record arrives at port 50000 at the session start, unless an unasked record went there
+    less than 1 s before (B4.4 item 2, B5.4). Port 50000 stands for a non-default port; the bench uses one of the
+    endpoint's host ports (a port it can bind)."""
+    lo, hi = (ctx.endpoint.get("hosts") or [{}])[0].get("ports", [0, 0])
+    if not lo:
+        raise Skip("the endpoint gives no host port range to bind the register destination")
+    dest = lo + 50
+    with Host(ctx.net, port=dest) as r, Host(ctx.net) as a:
+        a.send(PORT_DISC, general(reg_dest=dest))
+        a.send(PORT_DDC, ddc_specific())
+        a.send(PORT_DUC, duc_specific())
+        a.send(PORT_HP, high_priority(run=True))
+        a.running = True
+        first = [parse_regs(d) for _, d, _ in r.recv(0.3, PORT_REG)]
+        ctx.check(f"the session start: the unasked record at port {dest}", any(pr and pr[0][0] == 0 for pr in first),
+                  f"{len(first)} register packets")
+        a.send(PORT_HP, high_priority(run=False))
+        a.recv(0.05)
+        a.send(PORT_HP, high_priority(run=True))  # within 1 s of the last unasked record
+        soon = [parse_regs(d) for _, d, _ in r.recv(0.3, PORT_REG)]
+        ctx.check("a restart less than 1 s after it: no unasked record", not any(pr and pr[0][0] == 0 for pr in soon),
+                  f"{len(soon)} register packets")
+        a.send(PORT_HP, high_priority(run=False))
+        radio_wait(ctx, 1.1)
+        a.send(PORT_HP, high_priority(run=True))  # run = 1 only, more than 1 s later
+        later = [parse_regs(d) for _, d, _ in r.recv(0.3, PORT_REG)]
+        ctx.check(f"stop and restart with run = 1 only, 1 s later: the unasked record at port {dest}",
+                  any(pr and pr[0][0] == 0 for pr in later), f"{len(later)} register packets")
+        a.stop()
