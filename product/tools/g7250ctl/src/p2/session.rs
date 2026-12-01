@@ -395,6 +395,9 @@ impl Session {
         // A new session numbers its High Priority packets from 1 again (B11.6a).
         self.hp_next = 1;
         self.arm_seen = None;
+        // The registers of an earlier session are not this one's: its TX_ARM_TOKEN is void (the
+        // radio issues a new one at every session end; an arm with the old one gets BAD_TOKEN).
+        self.registers.clear();
         self.send(port::GENERAL, |s| packets::general(s, setup.hw_timer, false))?;
         self.send(port::DDC_SPECIFIC, |s| packets::ddc_specific(s, setup.ddc0_rate.is_some(), setup.ddc0_rate.unwrap_or(48)))?;
         self.send(port::DUC_SPECIFIC, packets::duc_specific)?;
