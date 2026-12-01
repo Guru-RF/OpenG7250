@@ -48,12 +48,16 @@ pub(super) fn config_reply(stored: &[u8], p: &mut [u8]) -> Option<usize> {
 /// The bands closed at 0 W (0084 (a)): bit *i* for `tx_band` entry *i* whose forward-power limit
 /// in force is 0 W, from the built-in value (50 MHz until P-PWR-2, 0079) and the C-3 limit of the
 /// configuration as the radio sees it (A1.6; C-3 lost gives 0 W on every band). A session write
-/// of 0 returns to the persistent value (B8.6), so the session tier never closes a band.
+/// of 0 returns to the persistent value (B8.6), so the session tier never closes a band. A
+/// configuration that does not decode closes every band (u16::MAX, as `KeyPath::new` starts), the
+/// same failure as `record::band_limits_mw`'s 0 W (fail closed; fw review F4, N4).
 pub fn closed_bands(config: &[u8]) -> u16 {
-    let c = Config::decode(config).ok();
+    let Ok(c) = Config::decode(config) else {
+        return u16::MAX;
+    };
     let mut m = 0;
     for (i, band) in crate::record::TX_BANDS.iter().enumerate() {
-        let stored = c.as_ref().and_then(|c| c.band_limit[i]);
+        let stored = c.band_limit[i];
         if band.2 == 0 || stored == Some(0) {
             m |= 1 << i;
         }
@@ -631,6 +635,9 @@ mod tests {
             *l = Some(0);
         }
         assert_eq!(closed_bands(&enc(&lost)), (1 << crate::record::TX_BANDS.len()) - 1);
-        assert_eq!(closed_bands(&[0xFF; 3]), fifty, "a configuration that does not decode: the built-in values");
+        // A configuration that does not decode: every band closed, as band_limits_mw gives 0 W
+        // on every band for it (fw review F4).
+        assert_eq!(closed_bands(&[0xFF; 3]), u16::MAX, "fail closed");
+        assert_ne!(closed_bands(&enc(&Config::factory())), u16::MAX, "a good configuration is not read as one that fails");
     }
 }
