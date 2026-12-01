@@ -834,11 +834,15 @@ def duc59(att: int, hang: int, cw: bool = True) -> bytes:
 
 def alex(p, word: int = 0x5A):
     """A High Priority packet of the state in force with the Alex 0/1 words (bytes 1428-1435) and the step attenuator
-    ADC0 (byte 1443) changed: ignored fields (Table B7-2; spec ef61499), with no effect at all."""
+    ADC0 (byte 1443) changed: ignored fields (Table B7-2; spec ef61499), with no effect at all. Under 0101 (proposed)
+    byte 1443 is honoured once P-RF-4 is set (an RF-path change of A3.9; t_proposed judges it), so only the Alex words
+    change and byte 1443 stays as in force."""
     from .p2 import high_priority
+    from .t_flash import proposed_on
     b = bytearray(high_priority(run=True, **p.o.hp))
     b[1428:1436] = bytes([word]) * 8
-    b[1443] = word & 0x1F
+    if not proposed_on(p.ctx, "0101"):
+        b[1443] = word & 0x1F
     p.h.send(PORT_HP, bytes(b))
 
 
@@ -890,7 +894,9 @@ def t_a3_49(ctx: Ctx):
     case("DDC0 change alone", lambda p: p.o.set(ddc0_hz=F7), None, relay_after=S7)
     case("byte 59 (RX attenuator during TX) change", lambda p: p.h.send(PORT_DUC, duc59(9, 200)), 6, relay_after=9,
          kind="rx_att")
-    case("Alex word and step attenuator change (ignored)", alex, None)
+    from .t_flash import proposed_on
+    case("Alex word change (ignored; byte 1443 honoured under 0101, not changed)" if proposed_on(ctx, "0101") else
+         "Alex word and step attenuator change (ignored)", alex, None)
 
 
 @test("T-A3-55", whole=True)
