@@ -287,9 +287,13 @@ def compaction(ctx, st: State):
     with mg(ctx, st.cur) as u:
         lo, hi = store_range(u)
         flog_start(ctx)
+        from .t_flash import compaction_cause, log_end, proposed_on
+        n0 = log_end(u) if proposed_on(ctx, "0104") else -1
         res = compaction_writes(ctx, u, 230_000, lo, hi)
         if not ctx.check("compaction: a SET_CONFIG needed one", res is not None, ctx.__dict__.get("_compaction", "")):
             return None
+        # 0104: sector full and stale secret both apply; the first of the list is logged
+        compaction_cause(ctx, u, n0, "compaction (a stale secret in the other sector)", "sector full")
         worst = ctx.__dict__.get("_reply", (99.0, 9))
         ctx.check("compaction: each reply within 15 s, one erase per request", worst[0] <= REPLY_S and worst[1] <= 1, f"{worst}")
         ctx.eq("compaction: it erased the stale sector", which(st.secs, store_erases(flog(ctx), st.secs))[:1], [st.other(live)])

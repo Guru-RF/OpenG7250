@@ -981,12 +981,28 @@ def still_armed(ctx, what: str) -> bool:
     return bool(label)
 
 
+COMPACTION = "store: compaction ({})"  # 0104 (proposed): every compaction is logged with its cause (A1.6, A1.7)
+
+
+def compaction_cause(ctx, u, n0: int, label: str, cause: str):
+    """0104 (proposed; tb/proposed): the compaction a write made is logged with its cause, the first that applies:
+    C-3, sector full, stale secret, factory reset, calibration cleared. Judged only where the endpoint lists 0104."""
+    if not proposed_on(ctx, "0104"):
+        return
+    from .mgmt import read_log
+    lines = [t for _, _, t in read_log(u.c, n0 + 1, complete=True) if t.startswith("store: compaction")]
+    ctx.eq(f"{label}: one compaction logged, with its cause (0104)", lines, [COMPACTION.format(cause)])
+
+
 def c3_writes(ctx, s: bytes, missing: list[str]):
     """T-A1-86, A1.6 "C-3 at a start" (0072): a C-3 write is one compaction (one store erase); a power
     loss at each word of a SET_CONFIG with C-3 and C-1 items: before its commit word both old, with
     the commit word cut C-1 old and each C-3 item the stricter of old and new, after it both new;
     and cuts during the erase of a C-1 compaction leave C-3 as it was, with no 'C-3 lost' line. The
     commit word is taken as the last word the write programs (its place is the firmware's choice)."""
+    if proposed_on(ctx, "0104") and "store.map" not in ctx.endpoint.get("fixtures", []):
+        ctx.part("the places from the build's store map (0104): needs fixture store.map; the commit word is taken as "
+                 "the last word programmed")
     with mg(ctx, s) as u:
         lo, hi = store_range(u)
         tx0, gw0 = c3_c1(u)
@@ -1000,6 +1016,7 @@ def c3_writes(ctx, s: bytes, missing: list[str]):
     for label, its in (("a C-3 write", None), ("a SET_CONFIG with C-3 and C-1 items", gws[1])):
         with mg(ctx, s) as u:
             flog_start(ctx)
+            n0 = log_end(u) if proposed_on(ctx, "0104") else -1  # 0104: the compaction's log line
             tx -= 1
             r = set_c3_c1(u, tx, its)
             gw = its if its is not None else gw
@@ -1008,6 +1025,7 @@ def c3_writes(ctx, s: bytes, missing: list[str]):
                 return
             er = [e for e in entries if is_erase(e) and in_range(e, lo, hi)]
             ctx.eq(f"{label}: one store erase, a new generation (flash.log)", len(er), 1)
+            compaction_cause(ctx, u, n0, label, "C-3")
             n_words = sum(words(e) for e in entries if e.get("op") == "program" and in_range(e, lo, hi))
             ref = word_addresses(entries, lo, hi)
             back = c3_c1(u)

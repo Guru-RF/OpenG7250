@@ -85,6 +85,48 @@ def fault16(code, flags) -> bool:
     return code == TX_PATH_NOT_BLOCKED and flags is not None and flags >> TX_PATH_NOT_BLOCKED & 1 == 1
 
 
+def armed_cases_0088(ctx, clean):
+    """T-A3-61 under 0088 (proposed; tb/proposed): armed and unkeyed, a pin of Table A3-6b forced to its other level
+    gives FAULT_CODE 16 as when not armed; keyed, the CW hang delay included, no fault."""
+    from .core import Blocked
+    from .t_atu import F_TX
+    from .t_cw import BREAK_IN, CWX, DOT
+    from .t_m3_atu import CLASS_CW, Owner
+    pin, other = "PF4", 1 - TX_PINS["PF4"]
+    try:
+        with Host(ctx.net) as h:
+            o = Owner(ctx, h)
+            o.hp = dict(duc0_hz=F_TX, drive=0)
+            o.setup(CLASS_CW, cw_opts=BREAK_IN, hang=500)
+            try:
+                # keyed: an element, then its hang delay; the pin forced while keyed and kept through the hang delay
+                o.set(cwx=CWX | DOT)
+                o.idle(0.03)
+                ctx.fixture("gpio.force", pin=pin, level=other, target="idr")
+                o.idle(0.03)
+                o.set(cwx=0)
+                o.idle(0.2)  # inside the 500 ms hang delay: still one transmission
+                code, flags = faults(ctx)
+                ctx.check(f"keyed, {pin} forced through the element and the hang delay: no fault (0088)",
+                          not fault16(code, flags), f"FAULT_CODE {code}, FAULT_FLAGS {flags}")
+                ctx.fixture("gpio.force", pin=pin, level=None, target="idr")
+                o.idle(0.5)  # the hang delay runs out: unkeyed, still armed
+                # armed and unkeyed: as when not armed
+                ctx.fixture("gpio.force", pin=pin, level=other, target="idr")
+                wait_radio(ctx, 20)
+                code, flags = faults(ctx)
+                ctx.check(f"armed and unkeyed, {pin} held at {other}: FAULT_CODE 16 within 20 ms (0088)",
+                          fault16(code, flags), f"FAULT_CODE {code}, FAULT_FLAGS {flags}")
+            finally:
+                ctx.fixture("gpio.force", pin=pin, level=None, target="idr")
+                o.set(cwx=0)
+                h.stop()
+    except Blocked as e:
+        ctx.part(f"the armed cases of 0088: no arm here ({e})")
+        return
+    clean("after the armed cases (0088)")
+
+
 @test("T-A3-61")
 def t_a3_61(ctx: Ctx):
     ctx.need("gpio.force")
@@ -168,7 +210,13 @@ def t_a3_61(ctx: Ctx):
         finally:
             ctx.fixture("gpio.force", pin="PF4", level=None, target="idr")
         clean("after the power-on case")
-    ctx.notes.append("'armed with the TX path open, no fault' not run: needs TX unlocked (an arm)")
+    from .t_flash import proposed_on
+    if proposed_on(ctx, "0088"):
+        armed_cases_0088(ctx, clean)
+    else:
+        ctx.notes.append("'armed with the TX path open, no fault' not run: needs TX unlocked (an arm)")
+        ctx.part("armed and unkeyed a forced pin gives the fault; keyed, the hang delay included, none (0088): needs "
+                 "a target that follows 0088 (endpoint model.proposed)")
     # the bias channels 2, 7, 8: a non-zero value written by a simulated firmware fault
     # (dac.force, v1.8), checked by the value last written (A3.6b; Table A3-6)
     # The bias channels are checked by the value the firmware last wrote (Table A3-6): a write
