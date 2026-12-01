@@ -98,6 +98,16 @@ class T(unittest.TestCase):
         readings.SOURCES = readings.Sources(tty=True, stdin=io.StringIO("none\n"), stderr=io.StringIO())
         self.assertEqual(ctx_for().capture("c", "scope", kinds), [])
 
+    def test_caps_on_the_radio_read_the_wattmeter_and_note_the_cap(self):
+        from testbench import t_m3_caps
+        readings.SOURCES = readings.Sources(file={"T-X": {"case: forward average W": 4.0, "case: forward PEP W": 5.0}})
+        c = ctx_for()
+        got = t_m3_caps.cap_is(c, "case", 5_000.0)
+        self.assertEqual(got, {"mean_mw": 4000.0, "pep_mw": 5000.0})
+        self.assertEqual(c.checks, [])  # no check on the cap itself: it is the firmware's own value
+        self.assertTrue(any("cap in force itself" in n for n in c.notes))
+        self.assertEqual(c.parts, [])
+
     def test_power_test_all_parts_on_the_radio_is_a_skip(self):
         from testbench import t_m3_power
         readings.SOURCES = readings.Sources(file={})  # the radio target, nothing confirmed

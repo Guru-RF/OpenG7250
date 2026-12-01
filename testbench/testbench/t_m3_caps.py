@@ -37,12 +37,23 @@ def keyed_sensors(ctx, **kv):
         ctx.fixture("sensor.set", name=k, value=v, while_keyed=True)
 
 
-def observe(ctx) -> dict:
+def observe(ctx, label: str = "the transmission") -> dict:
+    """pa.observe on the model; on the radio target (Ctx.operator) the wattmeter's forward average and PEP of the
+    transmission just ended, as t_m3_power.wattmeter (measurement-protocols.md 0.2, 0.3)."""
+    if ctx.operator:
+        from .t_m3_power import wattmeter
+        return wattmeter(ctx, label)
     return ctx.fixture("pa.observe") or {}
 
 
 def cap_is(ctx, label: str, want: float):
-    got = observe(ctx)
+    """The cap in force: pa.observe cap_mw on the model; on the radio the cap is the firmware's own value, which no
+    instrument shows: a note, and the wattmeter's readings judge what the cap does (the PEP held)."""
+    got = observe(ctx, label)
+    if ctx.operator:
+        ctx.notes.append(f"{label}: the cap in force itself is the firmware's own value, which no instrument shows; "
+                         "the wattmeter's readings judge what it does")
+        return got
     ctx.eq(f"{label}: the cap in force (pa.observe cap_mw)", got.get("cap_mw"), want)
     return got
 
@@ -381,13 +392,22 @@ def t_a3_37(ctx: Ctx):
     """With a session power limit below the ATU profile's tune power the tune carrier stays at the limit; with no
     stricter limit it is at the profile's tune power (A3.4 rule 5, A3.9b item 3), set before RF and before the first
     ATU relay moves (rf.log: tune_power, rf, atu_relay; without rf.log that order is a part)."""
-    for f in ("atu.sim", "pa.detector", "pa.observe"):
-        ctx.need(f)
-    ctx.fixture("pa.detector", kind="pep_env")
-    ctx.fixture("atu.sim", result="none")  # the cycle runs until stopped
+    radio = ctx.operator  # the radio target: the wattmeter, the radio's own ATU and detector, P-ATU-1's tune power
+    tune_mw = float(ctx.params["tune_power_mw"]) if ctx.params.get("tune_power_mw") else (None if radio else TUNE_MW)
+    if radio:
+        if tune_mw is None:
+            raise Skip("the ATU profile's tune power (P-ATU-1) is not given: --param tune_power_mw=<mW>")
+        if not ctx.confirm("detector pep_env", "the radio's forward detector is 'pep_env' (P-SEN-1 detector kind), "
+                                               "as this test assumes"):
+            raise Skip("the radio's detector kind is not confirmed as 'pep_env'")
+    else:
+        for f in ("atu.sim", "pa.detector", "pa.observe"):
+            ctx.need(f)
+        ctx.fixture("pa.detector", kind="pep_env")
+        ctx.fixture("atu.sim", result="none")  # the cycle runs until stopped
     try:
-        for limit, want, label in ((5_000, 5_000.0, "limit 5 W, below the tune power"),
-                                   (None, TUNE_MW, "no stricter limit")):
+        for limit, want, label in ((5_000, min(5_000.0, tune_mw), "limit 5 W, below the tune power"),
+                                   (None, tune_mw, "no stricter limit")):
             with Host(ctx.net) as h:
                 o = Owner(ctx, h)
                 o.hp = dict(duc0_hz=F_TX, drive=255)
@@ -412,8 +432,9 @@ def t_a3_37(ctx: Ctx):
                     o.idle(0.3)  # RF gone and the relays back before the next session
                     h.stop()
     finally:
-        ctx.fixture("atu.sim", result="tuned")
-        ctx.fixture("pa.detector", kind="mean")
+        if not radio:
+            ctx.fixture("atu.sim", result="tuned")
+            ctx.fixture("pa.detector", kind="mean")
     if "rf.log" not in ctx.endpoint.get("fixtures", []):
         ctx.part("the tune power set before RF and before the first ATU relay moves: needs rf.log")
 
@@ -426,7 +447,10 @@ def tune_order(ctx, label: str, ev: list, want_mw: float | None = None):
     ctx.check(f"{label}: the tune power set before RF, RF before the first ATU relay moves",
               None not in (tp, rf, rl) and tp < rf < rl and ev[rl]["t_us"] >= ev[rf]["t_us"],
               f"tune_power #{tp}, rf #{rf}, atu_relay #{rl}")
-    if want_mw is not None and tp is not None:
+    if want_mw is not None and tp is not None and ctx.operator:  # a scope shows the DAC latch (value 1), not the power
+        ctx.notes.append(f"{label}: the tune power's value at its latch is not shown by a probe; the wattmeter's PEP "
+                         "judges it")
+    elif want_mw is not None and tp is not None:
         ctx.check(f"{label}: the tune power logged {want_mw:.0f} mW", abs(ev[tp]["value"] - want_mw) <= 1,
                   f"{ev[tp]['value']} mW")
 

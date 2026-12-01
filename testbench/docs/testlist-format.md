@@ -550,6 +550,11 @@ firmware knows (an internal estimate) is a part on the radio, never a failed che
 has `operator_inputs` (`readings`, `terminal`). First user: the power tests of A3.4c (T-A3-32, -33, -36, -39, -40,
 -41) take the wattmeter's forward average and PEP after each transmission, with the detector kind each case assumes
 confirmed per case (a case not confirmed does not key).
+The caps (t_m3_caps) read the wattmeter the same way on the radio target: `observe()` gives its forward average
+and PEP, and the cap in force itself (pa.observe `cap_mw`, the firmware's own value) is a note, not a check, since
+the held PEP judges what it does. A test whose stimulus is sensor.set or an atu.sim outcome still has no radio
+counterpart and skips there; T-A3-37 runs on the radio's own ATU with the tune power from `--param
+tune_power_mw` (P-ATU-1) and the detector kind confirmed.
 
 **A declared I&Q feed per test** (2026-12-01, the coordinator; the proposal for the radio day's stages 3 and 4,
 pending ON8ST). A test that holds PTT declares the DUC I&Q it needs: `@test(..., iq="quiet")` (the model's quiet
