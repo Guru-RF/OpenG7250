@@ -8,7 +8,8 @@
 - Builds on: 0006 (calibration constants in the record), 0035 (Annex P), 0039 (calibration set),
   0060 (the P-RX-2 encoding), 0094 (unit and board values, proposed).
 - Question for ON8ST: are the encodings of Annex P "Proposed encodings (0095)" fixed now, before
-  the values arrive (yes = (a))? Point 6 was added on 2026-12-01, after 0095 went on the list.
+  the values arrive (yes = (a))? Point 6 was added on 2026-12-01, and its "per band" bullet
+  later that day, after 0095 went on the list.
 
 ## Context
 
@@ -43,7 +44,15 @@ value that does not decode", which needs an encoding to check against.
      no Annex P entry defines yet, so they stay invalid (0102 proposes P-SEN-6);
    - P-SEN-2 (read rates, response and detection times) is no calibration of a value: it
      bounds the limits' reaction times (Table A3-2), not validity. The record row `telemetry`
-     named it beside P-SEN-1; that citation goes.
+     named it beside P-SEN-1; that citation goes;
+   - **per band** (added 2026-12-01, before acceptance, on fw's review of prep/all2): with *n* > 1
+     (`cal_info` bit 0 set), the firmware converts the forward, reverse and exciter words with set
+     *i* of the `tx_band` entry that holds the DUC0 frequency in force, as B9.3 has the host do.
+     For the safety core this holds as well (0097). While DUC0 lies outside every entry (only
+     unkeyed, A3.1a), it converts with the set that gives the highest power for the word, so the
+     "RF while not keyed" check (P-SEN-3) keeps a conservative reading. Validity does not depend
+     on the band: Table P-2 holds all *n* sets or none, so bits 0 and 1 are valid on every band
+     at once.
 
 ## Alternatives considered
 

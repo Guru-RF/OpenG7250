@@ -7,7 +7,8 @@
   start); A1.6 "Store writes" ("encoding and places the firmware's choice").
 - Question for ON8ST: does every firmware build ship a store map, and does the firmware log each
   compaction with its cause, as below (yes = (a))? Two causes were added to item 2 on
-  2026-11-30, after 0104 went on the list.
+  2026-11-30, and item 4 (which builds log which causes) on 2026-12-01, after 0104 went on the
+  list.
 
 ## Context
 
@@ -34,6 +35,13 @@ skipped in every run.
    (Amended 2026-11-30, before acceptance, from fw-m2's prepared branch: the first text had only
    the first four causes, and `CLEAR_CALIBRATION` and a test build's forced compaction fit none.)
 3. The layout stays the firmware's choice (A1.6). The map only describes it.
+4. **Builds** (added 2026-12-01, before acceptance, on fw's review of prep/all2). Every build,
+   release included, logs the first five causes of item 2 whenever they occur. Only a test build
+   can force a compaction. Its trigger is the build's own (a fixture hook or a test-build
+   command), outside the network interface, and fw names it beside the store map. A release
+   build has no such trigger, no command, fixture hook or other path that forces a compaction,
+   so `store: compaction (forced)` never appears in its log, and a release that logged it would
+   fail T-A1-92.
 
 ## Alternatives considered
 
