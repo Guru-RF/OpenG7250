@@ -139,8 +139,10 @@ unit. No RF from the radio.
 
 ### 1.1 Capture
 
-1. Factory firmware, receive only, a dummy load on both ports, the generator connected under the
-   signal-generator rule ([HIS] HIS 90).
+1. Factory firmware, receive only, under the signal-generator rule ([HIS] HIS 90): the generator
+   on the antenna port in use, only through an attenuator rated for the radio's full transmit
+   power (or a reverse-power-protected generator), a dummy load on the other port, and no PTT,
+   key or CAT transmit command.
 2. Logic analyser on PE0–PE10 with passive probes (Annex P "P-RX-2 route").
 3. For every rate this firmware offers (48, 96, 192, 384 ksps; 384 only once P-NET-1 allows it,
    B6) and for at least two receive frequencies (the lowest and the highest band in use, for
@@ -160,8 +162,9 @@ offered.
 
 ### 1.2 Confirmation (T-B6-28)
 
-Test build, RF section in the A3.6 safe state, a dummy load on both ports, the generator under the
-signal-generator rule. The frame written from the values of 1.1. Steps and pass criteria are
+Test build, RF section in the A3.6 safe state, the generator and the dummy load as in 1.1 (the
+signal-generator rule), and a power meter or the forward-power word logged while the frame is
+written (1.2-a). The frame written from the values of 1.1. Steps and pass criteria are
 those of T-B6-28:
 - 1.2-a writing the frame keys nothing (no forward power above `P_rf_off` on the wattmeter,
   SEND released);
