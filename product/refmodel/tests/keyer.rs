@@ -124,3 +124,32 @@ fn straight_key_and_cap_t_b10_33() {
     k.input(1800 * MS, true, false, &mut more);
     assert_eq!(more.first(), Some(&Out::On(1800 * MS)));
 }
+
+#[test]
+fn the_1_s_cap_ends_the_transmission_in_a_mark_or_a_space_t_b10_26() {
+    // B10.5a, T-B10-26: a paddle bit held over 1 s unkeys between 1000 and 1010 ms, "also while the keyer forms
+    // elements": at every speed, for dot and dash, wherever the 1 s falls (a mark or a space), one cap Off at 1000 ms
+    let mut in_space = 0;
+    for speed in 10..=60u8 {
+        for dash in [false, true] {
+            let mut k = Keyer::new(set(speed, 50));
+            let mut out = Vec::new();
+            k.input(0, !dash, dash, &mut out);
+            k.advance(1500 * MS, &mut out);
+            let caps: Vec<u64> = out.iter().filter_map(|o| match *o { Out::Off(t, Off::Cap) => Some(t), _ => None }).collect();
+            assert_eq!(caps, vec![1000 * MS], "S {speed} dash {dash}: {out:?}");
+            let mut on = false;
+            for o in &out {
+                match *o {
+                    Out::On(_) => on = true,
+                    Out::Off(t, Off::Element) if t <= 1000 * MS => on = false,
+                    _ => {}
+                }
+            }
+            if !on {
+                in_space += 1;
+            }
+        }
+    }
+    assert!(in_space > 0, "no speed put the cap in a space: the case is not covered");
+}

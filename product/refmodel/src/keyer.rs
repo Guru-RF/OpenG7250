@@ -167,7 +167,9 @@ impl Keyer {
 
     fn step(&mut self, t: u64, out: &mut Vec<Out>) {
         if self.cap_at() == Some(t) {
-            if self.keyed() {
+            // B10.5a, T-B10-26: a paddle bit held over 1 s unkeys "also while the keyer forms elements": in a mark,
+            // in a space and in the wait before the first element alike (the transmission ends, reason 9)
+            if self.active() {
                 out.push(Out::Off(t, Off::Cap));
             }
             self.st = State::Stopped;
