@@ -181,41 +181,47 @@ class T(unittest.TestCase):
         return [p2.parse_regs(d) for dest, d in sent if dest == p2.PORT_REG and (p2.LIMIT_TX_TIME, 30_000) in
                 p2.parse_regs(d)]
 
-    def test_fw1_the_limit_at_every_session_start_and_its_answer_required(self):
-        """fw's cross-check point 1 (2 Dec): fw resets the session limit at every session end, so the bench writes it
-        at every session start (a run clear or a watchdog gap ends one) and keys only once it is confirmed."""
+    def test_fw1_the_limit_in_every_session_before_its_first_ptt(self):
+        """fw's cross-check point 1 (2 Dec): fw resets the session limit at every session end, so the bench confirms it
+        in each session (a run clear or a watchdog gap ends one) before that session's first PTT."""
         from testbench import p2, radio
+        run, ptt = p2.high_priority(run=True), p2.high_priority(run=True, ptt=True)
         with mock.patch.object(p2.Host, "session_tx_limit_ms", 30_000), mock.patch.object(p2.Host, "feed_iq", False):
             h, sent = self.host_with_radio()
-            h.send(p2.PORT_HP, p2.high_priority(run=True))
-            h.send(p2.PORT_HP, p2.high_priority(run=True, ptt=True))  # confirmed: PTT goes
+            h.send(p2.PORT_HP, run)
+            self.assertEqual(len(self.limit_writes(sent)), 0, "a session that never keys is not delayed")
+            h.send(p2.PORT_HP, ptt)  # confirmed first, then PTT goes
+            h.send(p2.PORT_HP, ptt)
             self.assertEqual(len(self.limit_writes(sent)), 1)
+            self.assertTrue(sent[-1][0] == p2.PORT_HP and sent[-1][1][4] & 0b10)
             h.send(p2.PORT_HP, p2.high_priority(run=False))  # a stop ends the session
-            h.send(p2.PORT_HP, p2.high_priority(run=True))
-            self.assertEqual(len(self.limit_writes(sent)), 2, "written again at the new session")
+            h.send(p2.PORT_HP, run)
+            h.send(p2.PORT_HP, ptt)
+            self.assertEqual(len(self.limit_writes(sent)), 2, "confirmed again in the new session")
             h._last_run_hp -= 1.0  # a gap the watchdog would end
-            h.send(p2.PORT_HP, p2.high_priority(run=True))
-            self.assertEqual(len(self.limit_writes(sent)), 3, "written again after a watchdog gap")
+            h.send(p2.PORT_HP, run)
+            h.send(p2.PORT_HP, ptt)
+            self.assertEqual(len(self.limit_writes(sent)), 3, "confirmed again after a watchdog gap")
             h2, _ = self.host_with_radio(answer=False)
-            h2.send(p2.PORT_HP, p2.high_priority(run=True))
+            h2.send(p2.PORT_HP, run)
             with self.assertRaises(radio.TxRefused):
-                h2.send(p2.PORT_HP, p2.high_priority(run=True, ptt=True))  # no answer: no PTT
+                h2.send(p2.PORT_HP, ptt)  # no answer: no PTT
             h3, _ = self.host_with_radio(status=True)
-            h3.send(p2.PORT_HP, p2.high_priority(run=True))
+            h3.send(p2.PORT_HP, run)
             with self.assertRaises(radio.TxRefused):
-                h3.send(p2.PORT_HP, p2.high_priority(run=True, ptt=True))  # a WRITE_STATUS: not confirmed
+                h3.send(p2.PORT_HP, ptt)  # a WRITE_STATUS: not confirmed
             h4, _ = self.host_with_radio()
             with self.assertRaises(radio.TxRefused):
-                h4.send(p2.PORT_HP, p2.high_priority(run=True, ptt=True))  # PTT in the session's first packet
+                h4.send(p2.PORT_HP, ptt)  # PTT in the session's first packet
 
     def test_fw1_what_arrives_while_confirming_is_kept_for_the_test(self):
         from testbench import p2
         with mock.patch.object(p2.Host, "session_tx_limit_ms", 30_000), mock.patch.object(p2.Host, "feed_iq", False):
             h, sent = self.host_with_radio()
             h.send(p2.PORT_HP, p2.high_priority(run=True))
+            h.send(p2.PORT_HP, p2.high_priority(run=True, ptt=True))
             self.assertTrue(h.__dict__.get("_limit_ok"))
             self.assertTrue(h.__dict__.get("_pending"), "the answer kept for the test's own reads")
-
 
     def test_fw1_pending_datagrams_come_first_in_recv(self):
         from testbench import p2
@@ -316,6 +322,7 @@ class T(unittest.TestCase):
                 mock.patch.object(p2.Host, "drive_capped", 0):
             h, sent = self.host_with_radio()
             h.send(p2.PORT_HP, p2.high_priority(run=True, drive=255))
+            h.send(p2.PORT_HP, p2.high_priority(run=True, ptt=True, drive=25))
             hp = [d for dest, d in sent if dest == p2.PORT_HP]
             self.assertEqual(hp[0][345], 25)
             self.assertEqual(p2.Host.drive_capped, 1)
