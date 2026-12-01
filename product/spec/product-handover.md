@@ -149,8 +149,9 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0110 | Stream reason order 10, 8, 9: on a link below 100 Mbit/s every `STREAM_STATUS` byte reads 8 (B5.8), whatever the run bit | proposed (2026-12-01) |
 | 0111 | While the radio is link-local, every source counts as inside its own subnet for B11.15 (and A1.10, A1.6 C-7); with a leased or static address nothing changes | proposed (2026-12-01) |
 | 0112 | A measurement build takes its bias while keyed from P-PWR-5 in the stored calibration set, also when the set is incomplete; 0 with none | proposed (2026-12-01) |
+| 0113 | The bench's I&Q feed while a test holds PTT on the radio: each test declares quiet, zero or its own, in the keyed stage only | proposed (2026-12-01) |
 
-All numbers 0001–0112 are now in use; 0084–0112 are proposed, not accepted.
+All numbers 0001–0113 are now in use; 0084–0113 are proposed, not accepted.
 
 ## Open questions for ON8ST
 
