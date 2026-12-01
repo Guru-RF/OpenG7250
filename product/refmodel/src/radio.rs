@@ -1029,8 +1029,8 @@ impl Radio {
         }
     }
 
-    /// DUC0 byte of STREAM_STATUS, same order: radio-wide, then the DUC-specific refusals (EER 12, rate 3, bits 4),
-    /// then 14.
+    /// DUC0 byte of STREAM_STATUS: radio-wide, then EER (12), then 14, then rate (3) and bits (4) (Table B8-3's order,
+    /// B10.6; T-B10-10).
     pub fn duc0_reason(&self) -> u8 {
         if self.update_in_progress {
             return sr::UPDATE;
@@ -1041,14 +1041,15 @@ impl Radio {
         if self.link_mbit < 100 {
             return sr::LINK;
         }
+        // T-B10-10 (spec 1e52198): the first in Table B8-3's order, so 12 (EER) before 3, and 2 or 14 before 3 and 4
         let r = self.duc_refusal();
-        if r != 0 {
+        if r == sr::EER {
             return r;
         }
         if !self.tx_calibrated() {
             return sr::TX_NOT_CALIBRATED;
         }
-        0
+        r
     }
     fn rate_offered(&self, ksps: u16) -> bool {
         let bit = match ksps {
