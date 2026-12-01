@@ -1012,17 +1012,38 @@ impl Radio {
         0
     }
 
-    /// DUC0 byte of STREAM_STATUS, same order: radio-wide, then EER (12), then 14.
+    /// B10.6 Table B10-1: the DUC-specific packet in force refuses DUC I&Q and the key: byte 5 bit 0 (EER, 12), a
+    /// rate other than 192 ksps (bytes 14-15, 3) or bits other than 24 (byte 16, 4; 0 read as 192 and 24). 0: none.
+    pub fn duc_refusal(&self) -> u8 {
+        let Some(d) = self.session.as_ref().and_then(|s| s.s.duc.as_ref()) else { return 0 };
+        let rate = if d.len() > 15 { be16(d, 14) } else { 0 };
+        let bits = if d.len() > 16 { d[16] } else { 0 };
+        if d[5] & 1 != 0 {
+            sr::EER
+        } else if !(rate == 0 || rate == 192) {
+            sr::RATE
+        } else if !(bits == 0 || bits == 24) {
+            sr::SIZE
+        } else {
+            0
+        }
+    }
+
+    /// DUC0 byte of STREAM_STATUS, same order: radio-wide, then the DUC-specific refusals (EER 12, rate 3, bits 4),
+    /// then 14.
     pub fn duc0_reason(&self) -> u8 {
         if self.update_in_progress {
             return sr::UPDATE;
         }
-        let Some(s) = self.session.as_ref() else { return sr::RUN_CLEAR };
+        if self.session.is_none() {
+            return sr::RUN_CLEAR;
+        }
         if self.link_mbit < 100 {
             return sr::LINK;
         }
-        if s.s.duc.as_ref().map_or(false, |d| d[5] & 1 != 0) {
-            return sr::EER;
+        let r = self.duc_refusal();
+        if r != 0 {
+            return r;
         }
         if !self.tx_calibrated() {
             return sr::TX_NOT_CALIBRATED;
@@ -2270,16 +2291,11 @@ impl Radio {
         self.tx.outside = !inside;
         let pa = s.s.general.as_ref().map_or(false, |g| g.pa_enable());
         let enc_ok = s.s.general.as_ref().map_or(true, |g| g.b(37) & 0b1000 != 0);
-        let eer = s.s.duc.as_ref().map_or(false, |d| d[5] & 1 != 0);
-        // B10.6 Table B10-1 bytes 14-16: a DUC0 rate other than 192 ksps or bits other than 24 (0 read as
-        // 192 and 24) stands as a refusal: the PTT does not key (A3.1a: PTT with DUC I&Q)
-        let duc_refused = s.s.duc.as_ref().map_or(false, |d| {
-            let rate = if d.len() > 15 { be16(d, 14) } else { 0 };
-            let bits = if d.len() > 16 { d[16] } else { 0 };
-            !(rate == 0 || rate == 192) || !(bits == 0 || bits == 24)
-        });
+        // B10.6 Table B10-1: EER, a DUC0 rate other than 192 ksps or bits other than 24 stand as a refusal: the PTT does
+        // not key (A3.1a: PTT with DUC I&Q)
+        let duc_refused = self.duc_refusal() != 0;
         let ok = self.tx_calibrated() && self.arm.state == 1 && s.arm_confirmed_at.is_some()
-            && inside && pa && enc_ok && !eer && !duc_refused && self.mode_class != 0 && !self.tx.keyed
+            && inside && pa && enc_ok && !duc_refused && self.mode_class != 0 && !self.tx.keyed
             && self.rf.pending.is_none() && !self.update_in_progress;
         if ok {
             // A3.9a items 3, 4: the key waits for the RF path (TX state, T/R relay, settle, SEND, RF delay)
@@ -2318,6 +2334,10 @@ impl Radio {
             // B10.7: while TX is not calibrated the owner's DUC I&Q is discarded and counted.
             self.count("duc_not_tx");
             self.discard(port::DUC_IQ, "tx-not-calibrated");
+        } else if !self.tx.keyed && self.duc_refusal() != 0 {
+            // B10.6: a refused DUC-specific packet: DUC I&Q not accepted until a valid one (a refusal that arrives
+            // while keyed lets the transmission go on, B10.6, 0022 §87 item 8)
+            self.discard(port::DUC_IQ, "duc-refused");
         } else {
             // the DUC FIFO (B10.7, B11.7): unkeyed the latest 25 ms, keyed whole packets up to its capacity
             let now = self.now;
