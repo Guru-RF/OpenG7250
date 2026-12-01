@@ -113,10 +113,17 @@ Rules:
   and ctl can check the result against the table's rules: a length or rule that fails gets 48
   on the radio (A1.12 item 1).
 - `readings` holds every logged row, used or not: one object per row, keyed by the logging
-  tool's CSV column names, in the CSV's units (counts, dBm, Hz, mW), with `"used": true` on the
+  tool's CSV column names, in the CSV's units (counts, dBm, Hz, mW); text columns (section,
+  label, settings, frame bytes, note) are JSON strings, never numbers; with `"used": true` on the
   rows the derivation uses. A used row may hold columns the derivation ignores (for example the
   exciter words of a 2.3 row, 2.3). A row may carry its own `source`, overriding the envelope's. So a
   value can be derived again from the file alone.
+- **The settled key.** Words read while keyed count only from 50 ms after the PTT edge to the end of
+  the key (a bench choice, O5): earlier words come from before the radio keys or from the detector's
+  rise, and averaging them put a rehearsal's 2.3 fit about 13 % off (ctl). Protocol 3 runs after
+  the power steps; if it gives a detector response time above 50 ms, the derivations of 2.3, 2.5
+  and 6.2 are run again with a settle time of at least that response, from logged words where they
+  are kept, or with the steps measured again.
 - Until 0098 is in force, raw words come from the High Priority status (`source` "hp_status":
   owner only, forward, reverse and exciter power and supply only, at the status rate of B9). The
   temperature and current steps of protocols 3 and 5 then cannot run (O3).
@@ -228,6 +235,7 @@ Measurement build, flag set with the cap in force (0105), a CW carrier (constant
 average = PEP on the wattmeter). For each `tx_band` entry, at its centre frequency, at drive
 levels that give about 10, 25, 50, 75 and 100 % of the cap in force (up to the band maximum in
 step 8): key for at most 10 s, read the wattmeter forward power and 20 forward and exciter raw
+(words of the settled key, 0.5)
 words, then unkey.
 
 Derivation per band: least squares through the origin of √W against x / N gives
@@ -266,7 +274,8 @@ mean detector.
 ### 2.5 Reverse power
 
 On each band at 25 % of the cap, keyed into the 25 Ω and the 100 Ω load in turn (SWR 2.0, so
-reflected = forward / 9): read the wattmeter forward and reflected power and 20 reverse words.
+reflected = forward / 9): read the wattmeter forward and reflected power and 20 reverse words
+(of the settled key, 0.5).
 Derivation and checks as 2.3 on the wattmeter's reflected reading (2.5-a within 10 %, as the
 reflected power is a ninth of the forward power). Also 2.5-b: into the 50 Ω load, the reverse
 reading is below 1 % of the forward reading.
@@ -416,7 +425,7 @@ power cycle.
 Kind: unit. Encoding of Table P-4: *n* sets; per set *k* points (2–32) of drive (u8, increasing)
 and forward power (u32, mW, PEP).
 Steps: with P-PWR-5 set, for each `tx_band` entry at its centre, key a CW carrier at drives
-0, 16, 32, …, 240 and 255 (17 points), read the wattmeter. A point the cap stops is left out.
+0, 16, 32, …, 240 and 255 (17 points), read the wattmeter during the settled key (0.5). A point the cap stops is left out.
 Before P-PWR-1 exists, the drive starts at 10 % of full scale (0105 item 4) and rises only after
 the wattmeter has been read. Repeat after the cap has been raised, until each band reaches its
 maximum.
@@ -458,7 +467,8 @@ set per band.
   0105 item 5.
 - **O5 — Choices of this protocol for ON8ST to confirm.** The margins (0.3 V, 5 °C, 10 %, 6 dB),
   *c2* = 50.0 (2.1), the −43 dBc harmonic level at 50 MHz, the fit tolerances (5 %, 10 %), the
-  4-count idle limit of 1.2-a, and the under-voltage sweep below the supply range (0.2). None is taken from a source; each is a
+  4-count idle limit of 1.2-a, the 50 ms settle time of a key (0.5), and the under-voltage sweep
+  below the supply range (0.2). None is taken from a source; each is a
   bench choice.
 - **O6 — P-SEN-5's sets.** Table P-4 (0106) gives P-SEN-5 "per set" values, and "per set" there
   means one set per `tx_band` entry, which does not fit a receive level. ctl proposes sets by
