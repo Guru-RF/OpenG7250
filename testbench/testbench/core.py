@@ -117,6 +117,11 @@ class Ctx:
         from .readings import reading
         return reading(self, key, prompt, unit, lo, hi)
 
+    def capture(self, key: str, prompt: str, kinds: dict) -> list | None:
+        """An operator's (or a capture tool's) scope capture on the radio target (readings.py); None and a part."""
+        from .readings import capture
+        return capture(self, key, prompt, kinds)
+
     def confirm(self, key: str, prompt: str) -> bool:
         """An operator's yes to a set-up step on the radio target (readings.py); False and a part otherwise."""
         from .readings import confirm

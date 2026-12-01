@@ -35,5 +35,50 @@ class Helpers(unittest.TestCase):
         self.assertEqual((r["status"], r["reason"][:15]), ("skip", "fixture:rf.log"))
 
 
+
+class RadioCaptures(unittest.TestCase):
+    """On the radio target scope captures per trigger stand in for rf.log (the coordinator, 1 Dec): each mark()
+    starts a trigger with a time base of its own; a missing capture stops the test as a part, with no pass."""
+
+    def setUp(self):
+        from testbench import readings
+        self.readings = readings
+
+    def tearDown(self):
+        self.readings.SOURCES = None
+
+    def radio_path(self, captures):
+        self.readings.SOURCES = self.readings.Sources(file={"T-R": captures})
+        ctx = core.Ctx({"radio": {"ip": "192.0.2.1"}})
+        ctx.__dict__["_test_id"] = "T-R"
+        p = R.Path.__new__(R.Path)
+        p.ctx, p.radio, p.captured = ctx, True, {}
+        ctx.__dict__["_scope_n"] = 0
+        return ctx, p
+
+    def test_triggers_on_their_own_time_bases(self):
+        ctx, p = self.radio_path({"scope T0": [{"kind": "relay", "value": 3, "t_ms": 0.5}],
+                                  "scope T1": [{"kind": "relay", "value": 5, "t_ms": 1.0},
+                                               {"kind": "key", "value": 1, "t_ms": 21.5}]})
+        self.assertEqual(p.state(), 3)
+        t0 = R.mark(ctx)
+        self.assertEqual(t0, R.TRIGGER_US)
+        self.assertEqual(p.at("relay", 5, t0) - t0, 1_000)
+        self.assertEqual(p.at("key", 1, t0) - p.at("relay", 5, t0), 20_500)
+        self.assertIsNone(p.at("relay", 3, t0))  # trigger 0's events lie before trigger 1
+        self.assertEqual([r["key"] for r in ctx.__dict__["_readings"]], ["scope T0", "scope T1"])  # each asked once
+
+    def test_missing_capture_is_a_part_and_no_pass(self):
+        ctx, p = self.radio_path({})
+        with self.assertRaises(core.PartSkip):
+            p.events()
+        self.assertTrue(ctx.no_pass)
+
+    def test_probe_points_named_for_every_kind(self):
+        self.assertEqual(set(R.PROBES), {"relay", "tr", "send", "rf", "key", "atu_recall"})
+        self.assertIn("PA11", R.PROBES["relay"])
+        self.assertIn("PF4", R.PROBES["tr"])
+
+
 if __name__ == "__main__":
     unittest.main()

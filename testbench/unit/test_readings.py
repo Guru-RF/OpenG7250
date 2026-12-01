@@ -81,6 +81,23 @@ class T(unittest.TestCase):
         self.assertEqual(r["readings"][0]["value"], 3.0)
 
 
+    def test_capture_from_file_terminal_and_invalid(self):
+        kinds = {"relay": "PA11", "send": "chain A bit 7"}
+        readings.SOURCES = readings.Sources(file={"T-X": {"c": [{"kind": "relay", "value": 5, "t_ms": 1.5}],
+                                                         "bad": [{"kind": "nope", "value": 1, "t_ms": 1}]}},
+                                            file_name="r.json")
+        c = ctx_for()
+        self.assertEqual(c.capture("c", "scope", kinds), [{"kind": "relay", "value": 5, "t_ms": 1.5}])
+        self.assertIsNone(c.capture("bad", "scope", kinds))
+        self.assertTrue(any("not a list of" in n for n in c.notes))
+        readings.SOURCES = readings.Sources(tty=True, stdin=io.StringIO("relay 5 1,5\nxx 1 2\nsend 1 21\n\n"),
+                                            stderr=io.StringIO())
+        c = ctx_for()
+        self.assertEqual(c.capture("c", "scope", kinds), [{"kind": "relay", "value": 5.0, "t_ms": 1.5},
+                                                          {"kind": "send", "value": 1.0, "t_ms": 21.0}])
+        readings.SOURCES = readings.Sources(tty=True, stdin=io.StringIO("none\n"), stderr=io.StringIO())
+        self.assertEqual(ctx_for().capture("c", "scope", kinds), [])
+
     def test_power_test_all_parts_on_the_radio_is_a_skip(self):
         from testbench import t_m3_power
         readings.SOURCES = readings.Sources(file={})  # the radio target, nothing confirmed

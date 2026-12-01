@@ -25,20 +25,53 @@ def t_settle_us(ctx) -> int:
     return int(ctx.params.get("t_settle_ms", 20)) * 1000
 
 
+# On the radio target (Ctx.operator) a scope capture stands in for rf.log: per trigger (each mark() starts one, the
+# Path's start is trigger 0), the events on these probe points, with the rf.log kinds and values, timed in ms from
+# the trigger (the bench's next request). The probe points are named from the cleared HIS (HIS 85) only; a ctl capture
+# tool can fill the same keys ("scope T<n>") from a file.
+PROBES = {
+    "relay": "SPI1 chain A bits 0-6 latched by PA11, the TX low-pass bank (HIS 85); value: the 1-based tx_band entry, "
+             "0 none",
+    "tr": "the T/R lines PF4, PF6, PC7, PH11 (HIS 85; RX levels PF4 high, the others low); value 1 TX, 0 RX",
+    "send": "SPI1 chain A bit 7 latched by PA11 with OE PA10 low (HIS 85: a T/R relay or PA-enable line); value 1, 0",
+    "rf": "the RF detector or sampler at the dummy load (measurement-protocols.md 0.3); value 1 RF, 0 none",
+    "key": "the start of the key sequence: the T/R lines leaving their RX levels (HIS 85); value 1 key, 0 the unkey",
+    "atu_recall": "the ATU latch strobes PD13, PG2, PG5 (HIS 85); value 1",
+}
+TRIGGER_US = 10 ** 9  # each scope trigger's events sit on a time base of their own: trigger n at n * 10^9 us
+
+
 class Path:
-    """An owner with DDC0 and DUC0 set, and rf.log from start."""
+    """An owner with DDC0 and DUC0 set, and rf.log from start; on the radio target scope captures instead."""
 
     def __init__(self, ctx: Ctx, h: Host, ddc=F7, duc=F14, cls=CLASS_SSB, cw_opts=0, arm=True):
-        ctx.need("rf.log")
         self.ctx, self.h = ctx, h
-        ctx.fixture("rf.log", action="start")
+        self.radio = ctx.operator
+        if self.radio:
+            ctx.__dict__["_scope_n"] = 0
+            self.captured: dict[int, list] = {}
+        else:
+            ctx.need("rf.log")
+            ctx.fixture("rf.log", action="start")
         self.o = Owner(ctx, h)
         self.o.hp = dict(ddc0_hz=ddc, duc0_hz=duc)
         self.o.setup(cls, cw_opts=cw_opts, arm=arm)
         self.o.idle(0.1)
 
     def events(self) -> list:
-        return (self.ctx.fixture("rf.log", action="read") or {}).get("events") or []
+        if not getattr(self, "radio", False):
+            return (self.ctx.fixture("rf.log", action="read") or {}).get("events") or []
+        for n in range(self.ctx.__dict__.get("_scope_n", 0) + 1):  # each trigger's capture, asked once
+            if n not in self.captured:
+                evs = self.ctx.capture(f"scope T{n}", f"scope capture of trigger {n} (" + (
+                    "from the start of the test" if n == 0 else f"the bench's request after mark {n}") + ")", PROBES)
+                if evs is None:  # nothing after this point can be judged: the rest is a part, and no pass
+                    from .core import PartSkip
+                    self.ctx.no_pass = True
+                    raise PartSkip(f"the RF-path order from trigger {n} on: no scope capture (radio target)")
+                self.captured[n] = [dict(kind=e["kind"], value=int(e["value"]), t_us=n * TRIGGER_US +
+                                         int(round(e["t_ms"] * 1000))) for e in (evs or [])]
+        return sorted((e for n in sorted(self.captured) for e in self.captured[n]), key=lambda e: e["t_us"])
 
     def at(self, kind: str, v: int, after: int = 0) -> int | None:
         t = [e["t_us"] for e in self.events() if e["kind"] == kind and e["value"] == v and e["t_us"] >= after]
@@ -49,15 +82,21 @@ class Path:
         return rel[-1] if rel else None
 
     def now(self) -> int:
+        if getattr(self, "radio", False):  # the end of the current trigger's window
+            return self.ctx.__dict__.get("_scope_n", 0) * TRIGGER_US + TRIGGER_US - 1
         return (self.ctx.fixture("rf.log", action="read") or {}).get("t_us") or max(
             [e["t_us"] for e in self.events()], default=0)
 
     def stop(self):
-        self.ctx.fixture("rf.log", action="stop")
+        if not getattr(self, "radio", False):
+            self.ctx.fixture("rf.log", action="stop")
 
 
 def mark(ctx) -> int:
-    """The model's clock now (hw.observe t_us)."""
+    """The model's clock now (hw.observe t_us); on the radio target the start of the next scope trigger's window."""
+    if ctx.operator:
+        n = ctx.__dict__["_scope_n"] = ctx.__dict__.get("_scope_n", 0) + 1
+        return n * TRIGGER_US
     return int((ctx.fixture("hw.observe") or {}).get("t_us", 0))
 
 

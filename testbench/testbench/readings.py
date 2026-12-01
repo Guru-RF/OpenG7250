@@ -90,6 +90,52 @@ def reading(ctx, key: str, prompt: str, unit: str, lo: float | None = None, hi: 
     return None
 
 
+def capture(ctx, key: str, prompt: str, kinds: dict) -> list | None:
+    """A scope capture as events [{"kind", "value", "t_ms"}] (t_ms from the scope's trigger), kinds as given
+    (kind -> its probe point). From a readings file (the key's value: such a list; a ctl capture tool can write it)
+    or the terminal (one event per line, "kind value t_ms", an empty line ends; "none" alone: a capture with no
+    event). None where no source gives one (a part)."""
+    tid = ctx.__dict__.get("_test_id", "")
+    src = SOURCES
+
+    def valid(evs):
+        return isinstance(evs, list) and all(isinstance(e, dict) and e.get("kind") in kinds
+                                             and isinstance(e.get("value"), (int, float))
+                                             and isinstance(e.get("t_ms"), (int, float)) for e in evs)
+    if src is not None:
+        v = src.from_file(tid, key)
+        if v is not None:
+            if valid(v):
+                _record(ctx, dict(key=key, prompt=prompt, unit="events", value=v, source=f"file:{src.file_name}"))
+                return v
+            ctx.notes.append(f"{key}: the readings file's capture is not a list of {{kind, value, t_ms}} events of "
+                             f"{sorted(kinds)}: not used")
+        if src.tty:
+            out, evs = src.stderr or sys.stderr, []
+            print(f"[{tid}] {prompt}. One event per line 'kind value t_ms' (kinds: " +
+                  "; ".join(f"{k} at {p}" for k, p in kinds.items()) + "); an empty line ends; 'none': no event.",
+                  file=out, flush=True)
+            while True:
+                a = src.ask(">")
+                if a is None or a == "":
+                    break
+                if a.lower() == "none":
+                    evs = []
+                    break
+                parts = a.split()
+                try:
+                    e = dict(kind=parts[0], value=float(parts[1]), t_ms=float(parts[2].replace(",", ".")))
+                except (IndexError, ValueError):
+                    continue
+                if e["kind"] in kinds:
+                    evs.append(e)
+            if a is not None:
+                _record(ctx, dict(key=key, prompt=prompt, unit="events", value=evs, source="operator"))
+                return evs
+    ctx.part(f"{prompt}: no scope capture")
+    return None
+
+
 def confirm(ctx, key: str, prompt: str) -> bool:
     """An operator's yes to a set-up step (a load connected, an instrument set); False where no source says yes."""
     tid = ctx.__dict__.get("_test_id", "")

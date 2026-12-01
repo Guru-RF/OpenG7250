@@ -551,6 +551,17 @@ has `operator_inputs` (`readings`, `terminal`). First user: the power tests of A
 -41) take the wattmeter's forward average and PEP after each transmission, with the detector kind each case assumes
 confirmed per case (a case not confirmed does not key).
 
+**Scope captures on the radio target** (2026-12-01, PLAN 35 item 1). The RF-path tests of t_m3_rfpath judge the
+order of rf.log's events (relay, tr, send, rf, key, atu_recall) in µs. On the radio target a scope capture stands
+in: each bench mark starts a trigger (the bench's next request; the test's start is trigger 0), and per trigger the
+capture is a list of events `{kind, value, t_ms}` with the rf.log kinds and values, timed from the trigger, under
+the reading key `scope T<n>` (`Ctx.capture`; from `--readings`, where a ctl capture tool can write the same keys, or
+typed at the terminal). The probe points are named from the cleared HIS (HIS 85) only: `relay` SPI1 chain A bits
+0-6 latched by PA11 (the TX low-pass bank); `tr` the T/R lines PF4, PF6, PC7, PH11; `send` chain A bit 7 latched by
+PA11 with OE PA10 low; `rf` the RF detector or sampler at the dummy load; `key` the T/R lines leaving their RX
+levels; `atu_recall` the ATU latch strobes PD13, PG2, PG5. A trigger without a capture stops the test as a part,
+with no pass.
+
 **The radio day** (2026-12-01, PLAN 35 item 2; spec's cross-check and the coordinator's decisions the same day):
 `python3 -m testbench radio-day --endpoint ep.json [--stage N] [--dry-run] [--allow-key --dummy-load] [--readings
 FILE | --operator] [-o DIR]` runs, in the order of spec analysis/measurement-protocols.md 0.1, (1) no RF: the drill
