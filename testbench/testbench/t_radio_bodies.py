@@ -624,3 +624,194 @@ def t_a2_14(ctx: Ctx):
         a.stop()
     ctx.part("KEY keys nothing: the KEY pin (hw.input)")
 
+
+# ---- batch 3: discovery, PA enable, inhibit and limits (T-B3-09, -27, -28, T-B7-05, T-B8-12, -16, -20) -----------
+T3_MC, T3_LIFT_MC, T4_MC = 72_000, 60_000, 85_000  # around the model's simulated T3 70 degC (5 degC hysteresis), T4 80
+
+
+@test("T-B3-09", whole=True)
+def t_b3_09(ctx: Ctx):
+    """Bytes 5-10 equal the unit's link MAC address and are stable across power cycles. The unit's MAC (P-NET-2) is the
+    endpoint's radio.mac where given; else that comparison is a part."""
+    from .p2 import wait_reachable
+    ctx.need("power.cycle")
+    with Host(ctx.net) as h:
+        r = h.discover()
+    if not ctx.check("a discovery reply", bool(r), "none"):
+        return
+    mac0 = r[0][5:11]
+    ctx.fixture("power.cycle")
+    wait_reachable(ctx, "a power cycle", 40)
+    with Host(ctx.net) as h:
+        r = h.discover()
+    mac1 = r[0][5:11] if r else None
+    ctx.eq("bytes 5-10 the same after a power cycle", mac1.hex() if mac1 else None, mac0.hex())
+    want = (ctx.endpoint.get("radio") or {}).get("mac")
+    if want:
+        ctx.eq("bytes 5-10 the unit's link MAC address", mac0.hex(":"), want.lower())
+    else:
+        ctx.part("the unit's link MAC address (P-NET-2): the endpoint gives no radio.mac")
+
+
+@test("T-B3-27")
+def t_b3_27(ctx: Ctx):
+    """A discovery from the owner while armed drops the arm with REDISCOVERY."""
+    from .t_b10_more import armed_owner
+    with Host(ctx.net) as h:
+        armed_owner(ctx, h)
+        try:
+            queued_pushes(h)
+            r = h.discover(0.3)
+            st = read(h, TX_ARM_STATE)
+            ctx.check("the owner's discovery answered", bool(r), "no reply")
+            ctx.eq("the arm dropped with REDISCOVERY (12)", None if st is None else (st & 0xF, st >> 16 & 0xFF), (0, 12))
+        finally:
+            h.running = False
+            h.stop()
+
+
+@test("T-B3-28")
+def t_b3_28(ctx: Ctx):
+    """A discovery from the owner's IP on another port while armed is answered with 0x03 and does not drop the arm or
+    move the streams."""
+    from .p2 import PORT_DDC
+    from .t_b10_more import armed_owner
+    with Host(ctx.net) as h:
+        armed_owner(ctx, h)
+        try:
+            st0 = read(h, TX_ARM_STATE)
+            n0 = len(h.recv(0.2, PORT_DDC))
+            with Host(ctx.net) as other:
+                r = other.discover(0.3)
+            ctx.eq("a discovery from another port: answered with 0x03 (busy)", r[0][4] if r else None, 0x03)
+            ctx.eq("the arm kept (TX_ARM_STATE unchanged)", read(h, TX_ARM_STATE), st0)
+            n1 = len(h.recv(0.2, PORT_DDC))
+            ctx.check("the streams go on to the owner (DDC0 packets before and after)", n0 > 0 and n1 > 0,
+                      f"{n0} and {n1} packets in 0.2 s")
+        finally:
+            h.running = False
+            h.stop()
+
+
+@test("T-B7-05")
+def t_b7_05(ctx: Ctx):
+    """General byte 58 bit [0] = 0 keeps a TX request from keying and sets TX_STATE bit 4."""
+    from .p2 import PORT_DISC, general
+    from .t_b10_more import armed_owner
+    with Host(ctx.net) as h:
+        o = armed_owner(ctx, h)
+        try:
+            h.send(PORT_DISC, general(pa=False))
+            o.idle(0.05)
+            o.set(ptt=True)
+            o.idle(0.15)
+            ts = read(h, TX_STATE)
+            ctx.eq("PA enable 0: a PTT request does not key, TX_STATE bit 4", None if ts is None else (ts & 1, ts >> 4 & 1),
+                   (0, 1))
+        finally:
+            o.set(ptt=False)
+            o.idle(0.06)
+            h.stop()
+
+
+@test("T-B8-12", own_boot=True)
+def t_b8_12(ctx: Ctx):
+    """With an inhibit active while armed, TX_ARM_STATE shows state 2 without a new generation and returns to 1 when it
+    lifts; while disarmed an arm is rejected with INHIBITED. The inhibit: the PA temperature above T3 (the model's
+    simulated 70 degC), lifted below T3 minus its hysteresis."""
+    ctx.need("sensor.set")
+    from .t_b10_more import arm, arm_word, armed_owner, token
+    from .t_m3_faults import leave, sensors, wait_radio
+    try:
+        with Host(ctx.net) as h:
+            o = armed_owner(ctx, h)
+            try:
+                g0 = arm_word(read(h, TX_ARM_STATE))
+                sensors(ctx, pa_temp_mc=T3_MC)
+                o.idle(0.3)
+                g1 = arm_word(read(h, TX_ARM_STATE))
+                ctx.eq("an inhibit while armed: state 2, the same generation", None if g1 is None else (g1[0], g1[2]),
+                       (2, g0[2] if g0 else None))
+                sensors(ctx, pa_temp_mc=T3_LIFT_MC)
+                o.idle(0.3)
+                g2 = arm_word(read(h, TX_ARM_STATE))
+                ctx.eq("it lifts: back to state 1, the same generation", None if g2 is None else (g2[0], g2[2]),
+                       (1, g0[2] if g0 else None))
+                arm(h, 0)
+                sensors(ctx, pa_temp_mc=T3_MC)
+                o.idle(0.3)
+                w = arm_word(arm(h, (token(h) or 0) ^ ARM_MAGIC))
+                ctx.eq("disarmed, the inhibit active: an arm rejected with INHIBITED (5)", None if w is None else w[:2],
+                       (0, 5))
+            finally:
+                h.stop()
+    finally:
+        leave(ctx)
+
+
+@test("T-B8-16", own_boot=True)
+def t_b8_16(ctx: Ctx):
+    """ATU_TUNE = 1 while armed and unkeyed but inhibited or with DUC0 outside the ranges is rejected with NOT_KEYABLE
+    and does not start later; in fault (the arm dropped at the fault entry, A3.5) it is rejected with NOT_ARMED and does
+    not start later (row text of spec/draft ecca1e4)."""
+    ctx.need("sensor.set")
+    from .p2 import write_status
+    from .t_atu import ATU_TUNE, atu_state, setup, wait
+    from .t_m3_faults import leave, sensors
+    def hold(h, secs, hz):
+        end = time.monotonic() + secs
+        while time.monotonic() < end:
+            h.keepalive(duc0_hz=hz)
+            h.recv(0.05)
+
+    def case(label, prepare, undo, hz=None, want="NOT_KEYABLE"):
+        from .t_atu import F_TX as F
+        radio_wait(ctx, 2.2)  # an earlier cycle's 2 s
+        with Host(ctx.net) as h:
+            setup(ctx, h)
+            try:
+                prepare(h)
+                hold(h, 0.3, hz or F)  # t_atu.wait would put DUC0 back at 14.05 MHz
+                ws = write_status(h.write([(ATU_TUNE, 1)]))
+                ok = any(r == want for _, _, r in ws) if want else bool(ws)
+                ctx.check(f"{label}: ATU_TUNE = 1 rejected with {want or 'a reason'}", ok, str(ws))
+                undo(h)
+                hold(h, 0.4, F)
+                ts = read(h, TX_STATE)
+                ctx.check(f"{label}: and it does not start later (not keyed, ATU_STATE not 2)",
+                          (ts or 0) & 1 == 0 and atu_state(h) != 2, f"TX_STATE {ts}, ATU_STATE {atu_state(h)}")
+            finally:
+                h.stop()
+    from .t_atu import F_TX
+    try:
+        case("inhibited", lambda h: sensors(ctx, pa_temp_mc=T3_MC), lambda h: sensors(ctx, pa_temp_mc=T3_LIFT_MC))
+        case("DUC0 outside the ranges", lambda h: None, lambda h: None, hz=15_000_000)
+        leave(ctx)
+        # a fault entry drops the arm (A3.5; Table A3-1), so ATU_TUNE gets NOT_ARMED (A3.9b item 1; spec ecca1e4)
+        case("in fault (the arm dropped at the fault entry)", lambda h: sensors(ctx, pa_temp_mc=T4_MC),
+             lambda h: sensors(ctx, pa_temp_mc=T3_LIFT_MC), want="NOT_ARMED")
+    finally:
+        leave(ctx)
+
+
+@test("T-B8-20")
+def t_b8_20(ctx: Ctx):
+    """Writing 0 to LIMIT_FWD_POWER after 10 000 mW returns the answer with the limit in force at the persistent value,
+    and RF is not stopped (B8.6)."""
+    from .p2 import LIMIT_FWD_POWER
+    with Host(ctx.net) as h:
+        o = keyed_owner(ctx, h)
+        try:
+            ctx.eq("LIMIT_FWD_POWER 10 000 mW: the answer", value(h.write([(LIMIT_FWD_POWER, 10_000)]), LIMIT_FWD_POWER),
+                   10_000)
+            o.idle(0.1)
+            ans = value(h.write([(LIMIT_FWD_POWER, 0)]), LIMIT_FWD_POWER)
+            ctx.eq("0 written: the answer is the limit in force, the persistent value (100 W built in)", ans, 100_000)
+            o.idle(0.1)
+            ts = read(h, TX_STATE)
+            ctx.eq("RF not stopped: still keyed", None if ts is None else ts & 1, 1)
+        finally:
+            o.set(ptt=False)
+            o.idle(0.06)
+            h.stop()
+
