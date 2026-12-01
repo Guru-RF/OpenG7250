@@ -14,13 +14,15 @@ fn pwr(extra: &[&str]) -> (Option<i32>, String) {
 #[test]
 fn a_keyed_sweep_needs_the_meter_and_a_section() {
     for (extra, why) in [
-        (&["--key", "--power-limit-mw", "5000", "--section", "2.3"][..], "--key needs --meter or --readings"),
-        (&["--key", "--power-limit-mw", "5000", "--meter"][..], "--key needs --section"),
-        (&["--key", "--power-limit-mw", "5000", "--meter", "--section", "2.4-two_tone"][..], "--section 2.4-two_tone needs --signal two-tone"),
-        (&["--key", "--power-limit-mw", "5000", "--meter", "--section", "2.3", "--signal", "two-tone"][..], "--signal two-tone is for --section 2.4-two_tone only"),
-        (&["--key", "--power-limit-mw", "5000", "--meter", "--section", "2.4-two_tone", "--signal", "two-tone", "--tone-spacing-hz", "9000"][..], "10 to 5000 Hz"),
+        (&["--key", "--drive-cap", "25", "--power-limit-mw", "5000", "--section", "2.3"][..], "--key needs --meter or --readings"),
+        (&["--key", "--drive-cap", "25", "--power-limit-mw", "5000", "--meter"][..], "--key needs --section"),
+        (&["--key", "--drive-cap", "25", "--power-limit-mw", "5000", "--meter", "--section", "2.4-two_tone"][..], "--section 2.4-two_tone needs --signal two-tone"),
+        (&["--key", "--drive-cap", "25", "--power-limit-mw", "5000", "--meter", "--section", "2.3", "--signal", "two-tone"][..], "--signal two-tone is for --section 2.4-two_tone only"),
+        (&["--key", "--drive-cap", "25", "--power-limit-mw", "5000", "--meter", "--section", "2.4-two_tone", "--signal", "two-tone", "--tone-spacing-hz", "9000"][..], "10 to 5000 Hz"),
         (&["--section", "7.1"][..], "--section 7.1: one of 2.3, 2.4-cw, 2.4-two_tone, 2.5, 6.2"),
-        (&["--key", "--meter", "--section", "2.3"][..], "--key needs --power-limit-mw"),
+        (&["--key", "--drive-cap", "25", "--meter", "--section", "2.3"][..], "--key needs --power-limit-mw"),
+        (&["--key", "--power-limit-mw", "5000", "--meter", "--section", "2.3"][..], "--key needs --drive-cap N"),
+        (&["--key", "--drive-cap", "5", "--power-limit-mw", "5000", "--meter", "--section", "2.3"][..], "--drive 10 is above the drive cap in force (5)"),
     ] {
         let (code, text) = pwr(extra);
         assert_eq!(code, Some(2), "{extra:?}: {text}");

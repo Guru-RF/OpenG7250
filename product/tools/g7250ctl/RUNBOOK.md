@@ -58,9 +58,9 @@ passed; the cap of 0105 item 4 is raised only after the step before it passed (0
 | 3a | Dry run of the keyed steps | none | measurement | `measure pwr` without `--key` | phase 5 |
 | 4 | P-PWR-5 bias (6.1) | keyed, zero I&Q | measurement, cap 5 W | `calibration add --entry P-PWR-5=...` between keyed steps (0112); no logging command yet | phase 6 |
 | 5 | P-SEN-3 leakage (4) | keyed, zero I&Q | measurement, cap 5 W | no command yet (0098) | phase 6 |
-| 6 | P-PWR-1 and P-SEN-1 power to 5 W (6.2, 2.3) | keyed | measurement, cap 5 W | `measure pwr --key --power-limit-mw 5000 --meter --section 6.2` twice, and `--section 2.3` | phase 6 |
+| 6 | P-PWR-1 and P-SEN-1 power to 5 W (6.2, 2.3) | keyed | measurement, cap 5 W | `measure pwr --key --power-limit-mw 5000 --drive-cap 25 --meter --section 6.2` twice, and `--section 2.3` | phase 6 |
 | 7 | Detector kind, reverse power (2.4, 2.5) | keyed | measurement | `measure pwr --key --section 2.4-cw`, `--section 2.4-two_tone --signal two-tone`, `--section 2.5 --load-ohm 25`, `--load-ohm 100` | phase 6 |
-| 8 | P-PWR-1 and P-SEN-1 to the band maximum (6.2, 2.3) | keyed | measurement, cap raised step by step | step 6 again at each cap, `--power-limit-mw` the cap in force | phase 6 |
+| 8 | P-PWR-1 and P-SEN-1 to the band maximum (6.2, 2.3) | keyed | measurement, cap raised step by step | step 6 again at each cap, `--power-limit-mw` and `--drive-cap` the caps in force | phase 6 |
 | 9 | P-SEN-2 (3) | keyed | measurement | no command yet (0098) | - |
 | 10 | P-PWR-2 (5) | keyed | measurement | no command yet (a board value, 0094) | - |
 | 11 | The data files | none | - | `measure sen1-file --supply ... --power ...` (all 2.3 to 2.5 files), `measure pwr1-file --sweep ...` (all 6.2 files) | phases 3a, 6 |
@@ -129,8 +129,9 @@ sharpened).
 - The radio keys at the lower of the drive asked and the drive cap. So each 6.2 sweep covers
   the drives up to the cap in force only, and the upper points of P-PWR-1 come over several
   sessions.
-- Give `measure pwr` only drives up to the cap in force. A drive above it is keyed at the cap,
-  and its reading would belong to another drive.
+- `measure pwr --key` needs `--drive-cap N`, the cap in force, and refuses any `--drive` above
+  it. A drive above the cap would be keyed at the cap, and its reading would belong to another
+  drive.
 
 **Not covered by g7250ctl yet** (named, not hidden): the logging of steps 4, 5, 9 and 10. They
 wait on 0112, 0098 and 0094; `--section` does not accept 6.1, 4, 3 or 5 today.

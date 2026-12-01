@@ -130,7 +130,7 @@ impl Day {
     fn sweep(&self, out: &str, section: &str, load: u32, drives: &[u8], two_tone: bool) {
         self.bench(|b| b.load_ohm = load);
         let drives: Vec<String> = drives.iter().map(|d| d.to_string()).collect();
-        let mut extra = vec!["--out", out, "--key", "--power-limit-mw", "100000", "--meter", "--key-ms", "200", "--rest", "0", "--freq", "7100000", "--section", section];
+        let mut extra = vec!["--out", out, "--key", "--power-limit-mw", "100000", "--meter", "--key-ms", "200", "--rest", "0", "--freq", "7100000", "--section", section, "--drive-cap", "255"];
         let load_s = load.to_string();
         extra.extend(["--load-ohm", &load_s]);
         if two_tone {

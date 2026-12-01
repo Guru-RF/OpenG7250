@@ -282,6 +282,11 @@ pub enum MeasureCmd {
         /// --key; a dry run is "dry".
         #[arg(long, value_name = "S")]
         section: Option<String>,
+        /// The drive cap in force (0105 item 4: at most 25 at the first setting after a reset,
+        /// raised between sessions; 255 once the set holds P-PWR-1). Needed with --key: a drive
+        /// above it is refused, since the radio would key it at the cap.
+        #[arg(long, value_name = "N")]
+        drive_cap: Option<u8>,
         /// The load on the antenna port in ohm (50; 25 or 100 for 2.5).
         #[arg(long, default_value_t = 50, value_name = "OHM", value_parser = clap::value_parser!(u32).range(1..=1000))]
         load_ohm: u32,
@@ -297,7 +302,7 @@ pub enum MeasureCmd {
 
 pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
     match cmd {
-        MeasureCmd::Pwr { target, out, freqs, drives, key, key_ms, power_limit_mw, amplitude, mode_class, window, rest, meter, readings, section, load_ohm, signal, tone_spacing_hz } => pwr_cmd(
+        MeasureCmd::Pwr { target, out, freqs, drives, key, key_ms, power_limit_mw, amplitude, mode_class, window, rest, meter, readings, section, load_ohm, signal, tone_spacing_hz, drive_cap } => pwr_cmd(
             policy,
             target,
             &PwrArgs {
@@ -316,6 +321,7 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
                 section: section.as_deref(),
                 load_ohm: *load_ohm,
                 two_tone: (signal == "two-tone").then_some(*tone_spacing_hz),
+                drive_cap: *drive_cap,
             },
         ),
         MeasureCmd::Rx { target, secret, params, f0, delta, samples, backup, result, compare, keep, meter, rf_off_mw } => rx_cmd(
@@ -569,11 +575,17 @@ struct PwrArgs<'a> {
     load_ohm: u32,
     /// --signal two-tone with its spacing.
     two_tone: Option<f64>,
+    drive_cap: Option<u8>,
 }
 
 fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
     if a.key && a.power_limit_mw.is_none() {
         return Err((exit::USAGE, "--key needs --power-limit-mw (the session limit on forward power)".into()));
+    }
+    match (a.key, a.drive_cap) {
+        (true, None) => return Err((exit::USAGE, "--key needs --drive-cap N, the drive cap in force (0105 item 4: at most 25 at first; 255 once the set holds P-PWR-1)".into())),
+        (_, Some(cap)) => pwr::drive_cap_rule(a.drives, cap).map_err(|e| (exit::USAGE, e))?,
+        _ => {}
     }
     if a.key && !a.meter {
         return Err((exit::USAGE, "--key needs --meter or --readings: the drive rises only after the wattmeter has been read (6.2)".into()));

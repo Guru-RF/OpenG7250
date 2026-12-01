@@ -55,6 +55,16 @@ pub const FIRST_DRIVE_MAX: u8 = 25;
 /// signal, every other one CW.
 pub const SECTIONS: [&str; 5] = ["2.3", "2.4-cw", "2.4-two_tone", "2.5", "6.2"];
 
+/// The drive cap (0105 item 4, spec a321d95): before P-PWR-1 the radio keys at the lower of
+/// the drive asked and the drive cap in force, so a drive above the cap would be keyed at the cap
+/// and its reading would belong to another drive. Every drive must be at or below the cap.
+pub fn drive_cap_rule(drives: &[u8], cap: u8) -> Result<(), String> {
+    match drives.iter().find(|d| **d > cap) {
+        Some(d) => Err(format!("--drive {d} is above the drive cap in force ({cap}): the radio would key it at {cap} (0105 item 4); sweep up to the cap, and raise it between sessions")),
+        None => Ok(()),
+    }
+}
+
 /// The keyed grid rules: on each frequency the drives rise, and the first is at most 10 % of full
 /// scale (0105 item 4); a frequency whose band maximum is 0 W (50 MHz until P-PWR-2) is not keyed.
 pub fn keyed_rules(steps: &[Step], bands: &[Band]) -> Result<(), String> {
@@ -574,6 +584,13 @@ mod tests {
         assert!(keyed_rules(&[st(7_100_000, 26)], &b).unwrap_err().contains("starts at 25 or below"));
         assert!(keyed_rules(&[st(7_100_000, 20), st(7_100_000, 20)], &b).unwrap_err().contains("must rise"));
         assert!(keyed_rules(&[st(51_000_000, 10)], &b).unwrap_err().contains("0 W"));
+    }
+
+    #[test]
+    fn the_drive_cap() {
+        assert!(drive_cap_rule(&[0, 16, 25], 25).is_ok());
+        assert!(drive_cap_rule(&[0, 16, 32], 25).unwrap_err().contains("--drive 32 is above the drive cap in force (25)"));
+        assert!(drive_cap_rule(&[255], 255).is_ok());
     }
 
     #[test]

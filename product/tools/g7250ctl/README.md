@@ -593,6 +593,10 @@ its own confirmation.
     frequency the drives must rise, starting at 25 or below (10 % of full scale, 0105 item 4). A
     frequency whose band maximum is 0 W in the record (50 MHz until P-PWR-2) is not keyed. A
     dry run's section is `dry`.
+  - `--key` also needs `--drive-cap N`, the drive cap in force (0105 item 4, spec a321d95).
+    It is at most 25 at the first setting after a reset and is raised between sessions; it is
+    255 once the set holds P-PWR-1. A `--drive` above it is refused: the radio would key it at
+    the cap, and its row would carry another drive's power.
   - `--signal two-tone [--tone-spacing-hz HZ]` (default 1000, 10 to 5000) makes each key send
     two equal tones as DUC I&Q, generated host-side: I = A cos(2π (spacing / 2) t), Q = 0. The
     tones sit at DUC0 ± spacing / 2, each at half of `--amplitude`, so the peak envelope (PEP)
