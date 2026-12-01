@@ -158,6 +158,9 @@ pub fn add_cmd(json: bool, policy: Policy, a: &AddArgs) -> Outcome {
         println!("{}", Json::obj().s("id", &hex(&id)).raw("tx_calibrated", tx).raw("freeze_rule_set", have.len()).raw("freeze_rule_missing", missing.len()).end());
     } else {
         println!("calibration set {} stored with {}; TX calibrated: {}", hex(&id), a.entry.0, if tx { "yes" } else { "no" });
+        if let Some(n) = calset::effect_note(&a.entry.0) {
+            println!("{n}");
+        }
         println!("freeze rule {} of {} set; the way back: g7250ctl calibration restore {} --from {} ...", have.len(), have.len() + missing.len(), a.addr, a.backup.display());
     }
     Ok(exit::OK)

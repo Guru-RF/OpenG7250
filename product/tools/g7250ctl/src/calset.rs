@@ -87,6 +87,13 @@ pub fn merge(entries: &[(String, Vec<u8>)], id: &str, value: &[u8]) -> Vec<(Stri
 }
 
 /// Freeze-rule parameters the set holds, and those it lacks, in the order of Annex P.
+/// What storing an entry does on fw/v2: only P-RX-2 is decoded there. Any other entry is stored
+/// but has no effect yet, and a malformed value is not refused, since its encoding is proposed
+/// (0095, 0106), not in force. `None` for P-RX-2.
+pub fn effect_note(id: &str) -> Option<String> {
+    (id != "P-RX-2").then(|| format!("note: on fw/v2 only P-RX-2 is decoded: {id} is stored but has no effect yet, and a malformed value is not refused (its encoding is proposed, 0095/0106); check its data file with measure check first"))
+}
+
 pub fn freeze_status(entries: &[(String, Vec<u8>)]) -> (Vec<&'static str>, Vec<&'static str>) {
     FREEZE_RULE.iter().copied().chain([FREEZE_RULE_SYS]).partition(|p| entries.iter().any(|e| e.0 == *p))
 }
@@ -97,6 +104,13 @@ mod tests {
 
     fn set() -> Calibration {
         Calibration { id: [7; 32], date: 1_700_000_000, source: "the bench's set".into(), entries: vec![("P-RF-2".into(), vec![0, 10]), ("P-RX-2".into(), vec![1, 2, 3])] }
+    }
+
+    #[test]
+    fn what_an_entry_does_on_fw_v2() {
+        assert_eq!(effect_note("P-RX-2"), None);
+        assert!(effect_note("P-SEN-1").unwrap().contains("P-SEN-1 is stored but has no effect yet"));
+        assert!(effect_note("P-PWR-1").unwrap().contains("a malformed value is not refused"));
     }
 
     #[test]

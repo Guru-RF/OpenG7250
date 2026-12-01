@@ -35,6 +35,10 @@ Every keyed step needs ON8ST's go.
      `calibration add`. They go into Table P-1 by a spec change, and their data file says kind
      "board" (measurement-protocols.md 0.5). This covers P-PWR-2, P-SEN-2, P-SEN-4, P-PWR-3,
      P-PWR-4 and P-TIM. Until 0094 is decided, they wait.
+   - On fw/v2 only P-RX-2 is decoded. A stored P-SEN-1, P-PWR-1 or other entry has no effect
+     yet, and a malformed value is not refused (the encodings are proposed, 0095 and 0106). So
+     check each data file with `measure check` before its entry is written. `calibration add`,
+     `sen1-file` and `pwr1-file` say so with the entry.
 4. Check: `g7250ctl calibration status ADDR` shows what is set and what is missing.
 5. When every parameter is set: `g7250ctl info ADDR` shows "TX calibrated: yes" from the next
    session on (A1.12 item 3). The first arm and key after that are a radio session step of

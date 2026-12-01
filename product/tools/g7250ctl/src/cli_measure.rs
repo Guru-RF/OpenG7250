@@ -946,6 +946,9 @@ fn sen1_file_cmd(policy: Policy, target: &Target, a: &Sen1Args) -> Outcome {
     if f.verdict() {
         let hex: String = encoded.iter().map(|b| format!("{b:02x}")).collect();
         println!("to store it (a radio session step, with ON8ST's go): g7250ctl calibration add ADDR --secret-file F --entry {}={hex} --source \"{}\" --backup FILE", psen1::PARAMETER, f.name());
+        if let Some(n) = g7250ctl::calset::effect_note(psen1::PARAMETER) {
+            println!("{n}");
+        }
         Ok(exit::OK)
     } else {
         Err((exit::STATUS, "P-SEN-1: a check failed; the file holds no encoded value".into()))
@@ -1042,6 +1045,9 @@ fn pwr1_file_cmd(policy: Policy, target: &Target, meta_p: &std::path::Path, swee
     if f.verdict() {
         let hex: String = encoded.iter().map(|b| format!("{b:02x}")).collect();
         println!("to store it (a radio session step, with ON8ST's go): g7250ctl calibration add ADDR --secret-file F --entry {}={hex} --source \"{}\" --backup FILE", pwr1::PARAMETER, f.name());
+        if let Some(n) = g7250ctl::calset::effect_note(pwr1::PARAMETER) {
+            println!("{n}");
+        }
         Ok(exit::OK)
     } else {
         Err((exit::STATUS, "P-PWR-1: a check failed; the file holds no encoded value".into()))

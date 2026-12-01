@@ -80,6 +80,7 @@ fn a_run_that_passes_writes_the_file_with_the_encoded_value() {
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains(&format!("{NAME} written: verdict pass")), "{text}");
     assert!(text.contains("--entry P-SEN-1=01010b0fa001312d0001"), "the Table P-2 bytes: {text}");
+    assert!(text.contains("P-SEN-1 is stored but has no effect yet"), "what storing it does on fw/v2: {text}");
     let j = std::fs::read_to_string(d.join(NAME)).unwrap();
     for want in [
         "\"unit\": {\"mac\":\"0200000000aa\",\"serial\":\"7250-0042\"}",
