@@ -8,7 +8,8 @@ FORBID holds text that only a test or measurement path may log, even where the c
 it is shared (0104: a release build never logs a forced compaction).
 
 usage: check-no-test-text.py <product.elf>... [--expect <test.elf>...] [--sources <dir>...]
-The --expect images must hold the marker, which shows that this check finds it. --sources: in
+The two options come in any order; each takes the arguments up to the next option. A product or
+--expect argument must be a file and a --sources argument a directory. The --expect images must hold the marker, which shows that this check finds it. --sources: in
 every .rs file under the dirs (test files aside), each item behind a test feature that prints or
 logs text marks it with "TEST ", so that the image check above can see it; an unmarked line there
 fails. Behind a test feature: an item after a #[cfg(...)] attribute, or the block of an
@@ -123,17 +124,24 @@ def unmarked(dirs):
 
 
 def main(argv):
-    sources = []
-    if "--sources" in argv:
-        k = argv.index("--sources")
-        argv, sources = argv[:k], argv[k + 1:]
-    if "--expect" in argv:
-        k = argv.index("--expect")
-        product, expect = argv[:k], argv[k + 1:]
-    else:
-        product, expect = argv, []
+    lists = {"": [], "--expect": [], "--sources": []}
+    mode = ""
+    for a in argv:
+        if a in lists:
+            mode = a
+        elif a.startswith("--"):
+            raise SystemExit(f"unknown option {a}\n{__doc__}")
+        else:
+            lists[mode].append(a)
+    product, expect, sources = lists[""], lists["--expect"], lists["--sources"]
     if not product:
         raise SystemExit(__doc__)
+    for a in product + expect:
+        if not os.path.isfile(a):
+            raise SystemExit(f"{a}: not a file (an ELF is expected here)\n{__doc__}")
+    for a in sources:
+        if not os.path.isdir(a):
+            raise SystemExit(f"{a}: not a directory (--sources takes source directories)\n{__doc__}")
     bad = False
     for path, line, text in unmarked(sources):
         print(f"{path}:{line}: FAIL text behind a test feature without the TEST marker: {text!r}")
