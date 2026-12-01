@@ -121,3 +121,46 @@ pub fn p4_ok(id: &str, v: &[u8]) -> Option<bool> {
         _ => return None,
     })
 }
+
+fn be32(x: u32) -> [u8; 4] {
+    x.to_be_bytes()
+}
+
+/// Simulated values of Tables P-2, P-3 and P-4 that decode (0095, 0106): the model's own simulated set and the bench's
+/// simulated_set() use the same ones. Not a unit's values: they only decode, and stay inside every rule a decoder of
+/// the tables applies (orders, bounds of B10.5 and A3.9a). None: an id with no proposed encoding (P-RF-1, P-RF-4,
+/// P-RF-5, P-ANT-1, P-ATU-1, P-TX-1, P-SYS-9; P-RX-2 is prx2::simulated()).
+pub fn simulated(id: &str) -> Option<Vec<u8>> {
+    let cat = |parts: &[&[u8]]| parts.concat();
+    Some(match id {
+        // Table P-2: PEP without envelope, coupler PA side, forward + reverse + supply, N 4095, supply c 3.3, one set
+        "P-SEN-1" => {
+            let mut v = vec![1u8, 1, 0b1011];
+            v.extend_from_slice(&4095u16.to_be_bytes());
+            v.extend_from_slice(&be32(3_300_000));
+            v.push(1);
+            for c in [1_200_000u32, 50_000_000, 1_100_000, 50_000_000, 0, 0] {
+                v.extend_from_slice(&be32(c));
+            }
+            v
+        }
+        // Table P-3: S1 2.0, S2 3.0, P_min 1 W; T1-T4 50, 60, 70, 80 degC, hysteresis 5 degC (below T2 - T1); supply
+        // UNKEY 10.5 V, REDUCE 11.73 V, over-voltage 15.87 V; P_swr = P_temp 50 W; P_ssb_mean 25 W; 50 MHz 90 W
+        "P-PWR-2" => [2000u32, 3000, 1000, 50_000, 60_000, 70_000, 80_000, 5_000, 10_500, 11_730, 15_870, 50_000,
+                      50_000, 25_000, 90_000].iter().flat_map(|x| be32(*x)).collect(),
+        // Table P-4
+        "P-RF-2" => cat(&[&be32(20_000), &[1]]),                   // t_settle 20 ms; re-command allowed
+        "P-RF-3" => cat(&[&[1], &be32(0), &be32(30_000)]),         // guard time t_rf_off 30 ms
+        "P-PWR-1" => cat(&[&[1, 2, 0], &be32(0), &[255], &be32(150_000)]), // one set: drive 0 -> 0, 255 -> 150 W
+        "P-PWR-3" => vec![0, 50],                                  // 5 % margin
+        "P-PWR-4" => vec![0],                                      // the reaction times of Table A3-2 suffice
+        "P-PWR-5" => vec![0, 1, 0, 2, 0, 3],                       // bias codes
+        "P-SEN-2" => cat(&[&[1, 2, 0], &be32(1_000), &be32(2_000), &be32(5)]), // one sensor (PA temp 0)
+        "P-SEN-3" => cat(&[&be32(500), &be32(10_000), &be32(5_000)]), // 500 mW, t_blank 10 ms, gap 5 ms
+        "P-SEN-4" => be32(5_000).to_vec(),                         // 5 s
+        "P-SEN-5" => cat(&[&[1], &(-1000i32).to_be_bytes()]),      // full scale -10 dBm
+        "P-TIM-1" => be32(10).to_vec(),                            // 10 ns
+        "P-TIM-2" => cat(&[&be32(9_600), &be32(75_000)]),          // FIFO 9600 samples; underrun 75 ms
+        _ => return None,
+    })
+}

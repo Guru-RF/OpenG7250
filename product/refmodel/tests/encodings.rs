@@ -71,3 +71,23 @@ fn every_table_p_4_value_decodes_and_a_wrong_length_does_not() {
     }
     assert_eq!(p4_ok("P-RX-2", &[1]), None, "not a Table P-4 id");
 }
+
+
+#[test]
+fn the_simulated_values_decode_and_the_model_s_set_carries_them() {
+    // 0095, 0106: one set of simulated values for the model's own set and the bench's simulated_set()
+    let s = simulated("P-SEN-1").unwrap();
+    assert!(sen1(&s).is_some());
+    assert!(pwr2_ok(&simulated("P-PWR-2").unwrap()));
+    for id in ["P-RF-2", "P-RF-3", "P-PWR-1", "P-PWR-3", "P-PWR-4", "P-PWR-5", "P-SEN-2", "P-SEN-3", "P-SEN-4",
+               "P-SEN-5", "P-TIM-1", "P-TIM-2"] {
+        assert_eq!(p4_ok(id, &simulated(id).unwrap()), Some(true), "{id}");
+    }
+    assert_eq!(simulated("P-RF-1"), None);
+    let c = g7250_refmodel::radio::Calibration::simulated();
+    for (k, v) in &c.entries {
+        if let Some(want) = simulated(k) {
+            assert_eq!(v, &want, "{k} in the model's simulated set");
+        }
+    }
+}
