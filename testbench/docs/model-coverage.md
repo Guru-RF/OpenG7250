@@ -41,6 +41,7 @@ The model has no receiver. Its DDC0 samples are zero, and no fixture shows the f
 | T-B6-28 (U, L) | the P-RX-2 route at every rate: part skip; the drill's steps are parts |
 | T-B3-15 (U, L) | DDC0 tuned within the hardware clock's resolution |
 | T-A3-08 | the retuned DUC0 frequency in use |
+| T-B11-05 (named skip) | a forced RX overrun: no fixture forces one. An overrun needs DDC0 to stream, which waits on P-RX-2 on every target; the rx.overrun fixture comes up again when DDC0 is offered (the body is ready for `rx.overrun {ms}`) |
 
 The tone, sign and format logic of T-B6-11, -12 and -28 is unit-tested (unit/test_radio_bodies.py). It judges on
 the radio with a generator (params tone_offset_hz).
@@ -93,6 +94,7 @@ T-A3-49, T-A3-55 and T-A3-10 judge "no effect" on the model.
 | T-A1-25 | 50 while armed or keyed on level 2 with no P2 session |
 | T-A1-38 | SWITCH_LEVEL to an existing level while keyed (level 2 gives 56 before G6) |
 | T-A3-36 | the same bounds on TCI (G7250_LIMIT) |
+| T-B5-16 | the session end by a level change (SWITCH_LEVEL 2 gets 56 before G6) |
 
 ## 8. A second bench host or address (net.hosts)
 
@@ -101,6 +103,7 @@ T-A3-49, T-A3-55 and T-A3-10 judge "no effect" on the model.
 | T-B10-21 | DUC I&Q from another IP address (another port is judged) |
 | T-B10-30 | a tune cycle ended by a takeover |
 | T-B3-32 (U, L) | skip: a host outside the subnet |
+| T-B11-12 | skip: a host outside the subnet (net.outside; judged on the emulator) |
 
 ## 9. Emulator-only fixtures (flash, power, pins, Ethernet, broadcast)
 
@@ -155,8 +158,7 @@ These are judged on a model of their own, not on the default instances.
 | T-A1-40 | both outcomes of the arm/UPDATE_BEGIN race in 1000 repetitions: 40 run; the model's fixed socket order makes the arm win almost always |
 | T-A1-90 (U, L) | both slots changed: the safe state without network is not modelled |
 | T-A3-01 | row 13 FAULT (a TX path found not blocked, A3.7): no way to cause it on the model |
-| T-B5-23 (U, L) | hp_gap_max_us: not listed by the model's GET_STATS |
-| T-B11-04 | DUC I&Q numbers repeated, wrapped or out of order: drop_1029 never rises, so no gap is judged |
+| T-B5-17 | CW select read cleared after the restart: no register reads DUC-specific byte 5 bit [1] back |
 
 ## 13. Radio only (hardware values and drills)
 
@@ -164,6 +166,8 @@ These are judged on a model of their own, not on the default instances.
 |---|---|
 | T-A3-60 (L) | the fault entry counter over RESTART and a processor watchdog reset: needs P-SYS-9 |
 | T-B6-28 | the drill of Annex P's P-RX-2 route (test build, generator, dummy loads) |
+| T-B11-09 | an ICMP port unreachable logged and not ending the session: no fixture makes or observes ICMP |
+| T-B11-13 | the radio's 8 ms and 12 ms cases of the B11.6a vector (the model's are judged on rf.log's ptt_edge) |
 
 ## 14. Parts of a test's own scope
 
@@ -176,14 +180,14 @@ These are not model gaps: the part is judged in another test, or the case cannot
 | T-B10-13 | SEND released at a fault entry: judged with the faults of A3.5 |
 | T-B10-36 | the change of byte 5 bit [7] or [1] judged while still keyed |
 | T-A3-30 | the deferred TX-side fields are ignored on the G7250 |
+| T-B5-12 | the STREAM_STATUS reason on a slow link: pending proposed decision 0110 (8 under it, judged on tb/proposed with --proposed 0110; 9 by today's order) |
 | T-A1-03 (U, L) | skip: the first-secret window is not open in a run where an earlier test set the secret |
 
 ## Follow-ups
 
-- **stale** T-A3-53: its part says "the model keys CWX elements only with break-in". Since 66a6bfb the model forms
-  CWX elements inside a PTT transmission with break-in clear (B10.5b). The part can become a check.
-- **to check** T-B11-04: the row has gaps on ports 1027 and 1029 counted in GET_STATS (10, 11, 14, 13, 15 give one
-  gap; 0xFFFFFFFF then 0 none). On the model the test's packets to 1029 never raise drop_1029, so it judges no gap
-  there. Either the model takes those packets without counting them, which is a model gap, or the test reads the
-  wrong counter. To be found out.
-- **model gap** T-B5-23: GET_STATS has no hp_gap_max_us.
+- **closed** T-A3-53: the part is a check since the follow-up commits (the model forms CWX elements with break-in clear,
+  66a6bfb).
+- **closed** T-B11-04: the test counts the 1029 arrivals from drop_1029 and duc.fifo (follow-up commits).
+- **closed** T-B5-23: GET_STATS has hp_gap_max_us since ebe0081 (the longest stretch between two reads of port 1027).
+- **added** the parts and skips of the 19 emulator and host bodies (4d69a21 to dfc96d7): T-B5-12, -16, -17, T-B11-05,
+  -09, -12 and -13 above.
