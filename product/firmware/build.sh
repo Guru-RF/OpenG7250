@@ -60,7 +60,7 @@ echo "== safe state within 20 us of the boot stage's first instruction and of a 
 python3 board/check-safe-margin.py --reset "$out/g7250-boot.elf" --fault "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
 
 echo "== no test text in the product images (test builds mark theirs with \"TEST \")"
-python3 board/check-no-test-text.py "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
+python3 board/check-no-test-text.py "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf" --sources board/app/src board/common/src board/boot/src crates
 
 echo "== seal and check"
 tool="cargo run --quiet -p g7250-imgtool --"
