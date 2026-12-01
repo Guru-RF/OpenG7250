@@ -188,7 +188,8 @@ def add_run_args(r):
     r.add_argument("-o")
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
+    """The command line's parser (main; unit/test_readme.py parses the README's command lines with it)."""
     p = argparse.ArgumentParser(prog="testbench")
     sub = p.add_subparsers(dest="cmd", required=True)
     l = sub.add_parser("list")
@@ -236,7 +237,11 @@ def main() -> int:
                                                                    "(core.test iq; until ON8ST answers)")
     rday.add_argument("--param", action="append", default=[])
     rday.add_argument("-o", help="the folder for the stage results and radio-day.json")
-    a = p.parse_args()
+    return p
+
+
+def main() -> int:
+    a = build_parser().parse_args()
     if a.cmd == "radio-day":
         from . import radio_day
         return radio_day.main(a)
