@@ -229,6 +229,10 @@ pub struct Config {
     pub proposed_0098: bool,
     /// 0095: P-SEN-1 (Table P-2) and P-PWR-2 (Table P-3) decoded, the record filled from P-SEN-1; 0106: Table P-4
     pub proposed_0095: bool,
+    /// 0085: the drive capped at every key, before RF, at the drive P-PWR-1 maps to L; 0086: one drive path (the
+    /// model already has it: PTT and CWX through the same mapping; a name for the bench)
+    pub proposed_0085: bool,
+    pub proposed_0086: bool,
     pub proposed_0106: bool,
     pub proposed_0102: bool,
     /// The TX IQ underrun unkey of B10.5 (reason 3): on by default since the bench feeds DUC I&Q wherever it keys
@@ -278,6 +282,8 @@ impl Default for Config {
             proposed_0101: false,
             proposed_0098: false,
             proposed_0095: false,
+            proposed_0085: false,
+            proposed_0086: false,
             proposed_0106: false,
             proposed_0102: false,
             underrun: true,
@@ -610,6 +616,8 @@ pub struct Radio {
     pub fe_att: u8,
     pub fe_att_pending: Option<u8>,
     pub preamp: u8,
+    /// 0085: the drive cap set at the key (None: no cap)
+    pub drive_cap: Option<u8>,
     /// the High Priority packet being applied resynchronises the numbering: its 0->1 edge is ignored (B11.6a)
     pub hp_no_edge: bool,
 }
@@ -772,6 +780,7 @@ impl Radio {
             fe_att: 0,
             fe_att_pending: None,
             preamp: 0,
+            drive_cap: None,
             hp_no_edge: false,
             atu: Atu::default(),
             fw: Firmware { running: 1, slots: [None, None], trial: None, rolled_back: false, sim_net_down: false,
@@ -1433,6 +1442,14 @@ impl Radio {
                 self.rf.note(now, "tune_power", tune as u32);
                 self.atu.next_relay = Some((now + ATU_STEP_US, 1));
             }
+            // 0085: at every key, before RF, the drive capped at the drive P-PWR-1 (the model's PA transfer) maps to L
+            // for the band in use (the tune carrier has its own tune power, A3.9b item 3)
+            self.drive_cap = if self.cfg.proposed_0085 && p.source != SRC_ATU {
+                let l = self.l_band_mw();
+                Some((255.0 * (l / crate::pa::P_FULL_MW).sqrt()).floor().min(255.0) as u8)
+            } else {
+                None
+            };
             self.rf.note(now, "rf", 1);
             self.duc_fifo.rf_on(now); // the DUC takes its first sample from the FIFO's head (B10.7)
             self.last_nonzero_duc = None; // a new transmission: none of its DUC I&Q yet
@@ -1558,6 +1575,15 @@ impl Radio {
             return None;
         }
         Some(wr::KEYED)
+    }
+
+    /// L for the band in use (A3.4c): the forward-power limit in force and the band's C-3 limit, the lower.
+    fn l_band_mw(&self) -> f64 {
+        let l = self.limit_in_force(1) as f64;
+        let band = crate::rfpath::state_of(self.duc_hz(), &cap::TX_BANDS) as usize;
+        let c3 = (band >= 1).then(|| self.mgmt.as_ref().and_then(|m| m.conf.band_limits.get(band - 1).copied()))
+            .flatten().map(|w| w as f64 * 1000.0);
+        c3.map_or(l, |c| l.min(c))
     }
 
     fn duc_hz(&self) -> u32 {
@@ -1784,6 +1810,7 @@ impl Radio {
         if self.tx.keyed {
             let drive = self.session.as_ref().map_or(0, |s| s.s.hp.drive);
             if self.hw.tx_levels && (self.tx.source == SRC_CWX || self.tx.source == SRC_ATU || (self.tx.source == 1 && self.ptt_cw)) {
+                let drive = self.drive_cap.map_or(drive, |c| drive.min(c)); // 0085
                 self.pa.push(now, 1.0, drive);
             }
             let l = self.limit_in_force(1) as f64;
@@ -2650,6 +2677,7 @@ impl Radio {
             // keyed by PTT with RF enabled: the samples fed to the DUC (A3.4c; the model's PA, pa.rs)
             let drive = self.session.as_ref().map_or(0, |s| s.s.hp.drive);
             let now = self.now;
+            let drive = self.drive_cap.map_or(drive, |c| drive.min(c)); // 0085
             self.pa.push_packet(now, rx.data, drive);
             if rx.data[4..].iter().any(|b| *b != 0) {
                 self.last_nonzero_duc = Some(now);
