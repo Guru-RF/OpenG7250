@@ -260,6 +260,16 @@ impl P2 {
     /// P-RX-2 of a new calibration set (or none). Calibration writes are refused while a
     /// session runs (A1.12 item 1), so the record changes only between sessions: `streams`
     /// bit 0 and `ddc_rates` (0060 point 2.4).
+    /// The stored calibration set `set` (as `SET_CALIBRATION` gave it) is in force: at start and
+    /// after every calibration write. Everything the set feeds goes here, so that no use of it can
+    /// be left out at one of the two places (fw review F2): P-RX-2 (DDC0, the record's rates) and
+    /// P-SEN-1's record fields (proposed 0095). The record of the next session carries them
+    /// (A1.12 item 3).
+    pub fn calibration_changed(&mut self, set: &[u8]) {
+        self.set_rx_cal(g7250_radio::calset::rx_cal_of_set(set));
+        g7250_radio::record::apply_sen(&mut self.regs.record, g7250_radio::calset::record_cal_of_set(set).as_ref());
+    }
+
     pub fn set_rx_cal(&mut self, cal: Option<g7250_safety::rx_frame::RxCal>) {
         self.rx_cal = cal;
         let rates = self.ddc0_offered().then(|| cal.map_or(0, |c| c.rate_mask()));

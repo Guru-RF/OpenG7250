@@ -732,8 +732,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     // Made in place: P2 is 5.5 KB (P2::init_at; board/check-stack.py).
     // SAFETY: init_at writes every field of P2.
     let p2 = unsafe { P2.init_in_place(|p| crate::p2::P2::init_at(p, tx, g7250_radio::regmap::RegMap::new(rec))) };
-    p2.set_rx_cal(g7250_radio::calset::rx_cal_of_set(mgmt.calibration.get(32..).unwrap_or(&[])));
-    g7250_radio::record::apply_sen(&mut p2.regs.record, g7250_radio::calset::record_cal_of_set(mgmt.calibration.get(32..).unwrap_or(&[])).as_ref()); // 0095: P-SEN-1 into the record
+    p2.calibration_changed(mgmt.calibration.get(32..).unwrap_or(&[]));
     p2.set_link(link);
     // TRIP_COUNT kept over a reset without power loss (A3.5; persist.rs).
     p2.key.trips = g7250_board::persist::trip_count();
@@ -1214,8 +1213,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         let r = crate::mgmt_init::apply_stored(mgmt, e);
                         if cal_write {
                             // From the next session on (A1.12 item 3): P-RX-2 of the stored set.
-                            p2.set_rx_cal(g7250_radio::calset::rx_cal_of_set(mgmt.calibration.get(32..).unwrap_or(&[])));
-                            g7250_radio::record::apply_sen(&mut p2.regs.record, g7250_radio::calset::record_cal_of_set(mgmt.calibration.get(32..).unwrap_or(&[])).as_ref()); // 0095
+                            p2.calibration_changed(mgmt.calibration.get(32..).unwrap_or(&[]));
                         }
                         match r {
                             Ok(None) => {}
