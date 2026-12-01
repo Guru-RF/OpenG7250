@@ -131,7 +131,7 @@ fn a_run_that_passes_writes_the_file_with_the_encoded_value() {
     let (code, text) = run(fake(Some("7250-0042")), &d, &["--n-divisor", "4000"]);
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains(&format!("{NAME} written: verdict pass")), "{text}");
-    assert!(text.contains("--entry P-SEN-1=01010f0fa001312d0001"), "the Table P-2 bytes: {text}");
+    assert!(text.contains("--entry P-SEN-1=01010b0fa001312d0001"), "the Table P-2 bytes: {text}");
     let j = std::fs::read_to_string(d.join(NAME)).unwrap();
     for want in [
         "\"unit\": {\"mac\":\"0200000000aa\",\"serial\":\"7250-0042\"}",
@@ -143,7 +143,7 @@ fn a_run_that_passes_writes_the_file_with_the_encoded_value() {
         "\"section\":\"2.4-two_tone\",",
         "\"supply_c\":20000000",
         "\"verdict\": \"pass\"",
-        "\"encoded\": \"01010f0fa001312d0001",
+        "\"encoded\": \"01010b0fa001312d0001",
     ] {
         assert!(j.contains(want), "{want}\n{j}");
     }

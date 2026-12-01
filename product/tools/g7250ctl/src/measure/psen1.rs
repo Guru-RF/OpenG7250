@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 ON8ST
 //! P-SEN-1, detector laws and calibration (spec analysis/measurement-protocols.md 2, spec/draft
-//! c236877; the encoding of Table P-2, proposed 0095): the supply logger of 2.2, and the data
+//! cf08668; the encoding of Table P-2, proposed 0095): the supply logger of 2.2, and the data
 //! file built from its CSV and the power CSV of the keyed steps (2.3 to 2.5).
 //!
 //! The formulas are those of B9.3: supply `V = x / N × c`; power `W = (x / N × c1)² / c2`, with
-//! *c2* = 50 for every power quantity (2.1). Both fits are least squares through the origin:
+//! *c2* = 50 for every filled power quantity (2.1); the exciter is not filled (O7). Both fits are least squares through the origin:
 //! V against x / N gives *c*; √W against x / N gives *c1* / √*c2*.
 //!
 //! Until 0098 is in force the raw words come from the High Priority status (source
@@ -335,10 +335,13 @@ pub fn derive(supply: Option<&Csv>, power: Option<&Csv>, fx: &Fixed) -> Derived 
     bands.sort_unstable();
     bands.dedup();
 
-    // 2.3: forward and exciter, per band.
+    // 2.3: forward, per band. The exciter is not fitted: its word measures before the PA and
+    // the wattmeter after it, so the wattmeter is no reference for it (cf08668, O7). Its words
+    // are logged; filled bit 2 stays clear and its constants are 0.
     let mut fit_ok = true;
     let mut details = Vec::new();
-    let mut per_band: Vec<(usize, f64, Option<f64>, Option<f64>)> = Vec::new();
+    // (band, forward k, reverse k from 2.5)
+    let mut per_band: Vec<(usize, f64, Option<f64>)> = Vec::new();
     let mut short = Vec::new();
     for &b in &bands {
         let rows: Vec<usize> = rows_of("2.3").into_iter().filter(|&r| band_of(r) == Some(b) && p.num(r, "meter_fwd_mW").is_some() && p.num(r, "raw_fwd_mean").is_some()).collect();
@@ -347,7 +350,6 @@ pub fn derive(supply: Option<&Csv>, power: Option<&Csv>, fx: &Fixed) -> Derived 
         }
         rows.iter().for_each(|&r| d.used_power[r] = true);
         let kf = power_k(p, &rows, nf, "raw_fwd_mean", "meter_fwd_mW").unwrap_or(0.0);
-        let ke = power_k(p, &rows, nf, "raw_exc_mean", "meter_fwd_mW");
         let mut band_ok = kf > 0.0;
         for &r in &rows {
             let meter = p.num(r, "meter_fwd_mW").unwrap();
@@ -358,7 +360,7 @@ pub fn derive(supply: Option<&Csv>, power: Option<&Csv>, fx: &Fixed) -> Derived 
             }
         }
         fit_ok &= band_ok;
-        per_band.push((b, kf, ke, None));
+        per_band.push((b, kf, None));
     }
     d.checks.push(Check::new("2.3-a", !bands.is_empty() && fit_ok && n.is_some(), if bands.is_empty() { "no 2.3 rows".to_string() } else if details.is_empty() { format!("every point of {} band(s) within 5 % of the wattmeter", bands.len()) } else { details.join("; ") }));
     d.checks.push(Check::new("2.3-c", fit_ok, if fit_ok { "the formula fits on every band measured".to_string() } else { "the formula does not fit on a band: the protocol stops, and the readings go to ON8ST (0097)".to_string() }));
@@ -393,14 +395,14 @@ pub fn derive(supply: Option<&Csv>, power: Option<&Csv>, fx: &Fixed) -> Derived 
             }
         }
         rev_ok &= kr.is_some_and(|k| k > 0.0);
-        pb.3 = kr;
+        pb.2 = kr;
     }
     d.checks.push(Check::new("2.5-a", !per_band.is_empty() && rev_ok && loads_short.is_empty(), if !loads_short.is_empty() { format!("the 25 and 100 ohm loads are both needed (2.5) on {}", loads_short.join(", ")) } else if rev_detail.is_empty() { "every reflected point within 10 % of the wattmeter".to_string() } else { rev_detail.join("; ") }));
     // 2.5-b: into 50 ohm, the reverse reading below 1 % of the forward reading.
     let fifty: Vec<usize> = (0..p.rows.len()).filter(|&r| matches!(p.text(r, "section"), Some("2.3") | Some("2.5")) && p.num(r, "load_ohm") == Some(50.0) && p.num(r, "raw_rev_mean").is_some() && p.num(r, "meter_fwd_mW").is_some()).collect();
     let mut b_bad = Vec::new();
     for &r in &fifty {
-        let kr = band_of(r).and_then(|b| per_band.iter().find(|x| x.0 == b)).and_then(|x| x.3).unwrap_or(0.0);
+        let kr = band_of(r).and_then(|b| per_band.iter().find(|x| x.0 == b)).and_then(|x| x.2).unwrap_or(0.0);
         let rev = watts_mw(p.num(r, "raw_rev_mean").unwrap(), nf, kr);
         let fwd = p.num(r, "meter_fwd_mW").unwrap();
         if rev >= 0.01 * fwd {
@@ -439,22 +441,16 @@ pub fn derive(supply: Option<&Csv>, power: Option<&Csv>, fx: &Fixed) -> Derived 
     // 2.3-b: one set if every constant of every band is within 2 % of its mean.
     if !per_band.is_empty() && per_band.iter().all(|x| x.1 > 0.0) {
         d.value.filled |= 1;
-        if per_band.iter().all(|x| x.3.is_some_and(|k| k > 0.0)) {
+        if per_band.iter().all(|x| x.2.is_some_and(|k| k > 0.0)) {
             d.value.filled |= 2;
         }
-        if per_band.iter().all(|x| x.2.is_some_and(|k| k > 0.0)) {
-            d.value.filled |= 4;
-        }
-        let set_of = |x: &(usize, f64, Option<f64>, Option<f64>), filled: u8| Set {
-            fwd_c1: c1_of(x.1),
-            rev_c1: if filled & 2 != 0 { c1_of(x.3.unwrap_or(0.0)) } else { 0 },
-            exc_c1: if filled & 4 != 0 { c1_of(x.2.unwrap_or(0.0)) } else { 0 },
-        };
+        let set_of = |x: &(usize, f64, Option<f64>), filled: u8| Set { fwd_c1: c1_of(x.1), rev_c1: if filled & 2 != 0 { c1_of(x.2.unwrap_or(0.0)) } else { 0 }, exc_c1: 0 };
         let sets: Vec<Set> = per_band.iter().map(|x| set_of(x, d.value.filled)).collect();
         let mean = |f: fn(&Set) -> u32| sets.iter().map(|s| f(s) as f64).sum::<f64>() / sets.len() as f64;
-        let means = [mean(|s| s.fwd_c1), mean(|s| s.rev_c1), mean(|s| s.exc_c1)];
-        let close = sets.iter().all(|s| [s.fwd_c1, s.rev_c1, s.exc_c1].iter().zip(&means).all(|(c, m)| *m == 0.0 || pct(*c as f64, *m) <= 2.0));
-        d.value.sets = if close { vec![Set { fwd_c1: means[0].round() as u32, rev_c1: means[1].round() as u32, exc_c1: means[2].round() as u32 }] } else { sets };
+        // 2.3-b over the c1 of every filled quantity: forward, and reverse from 2.5.
+        let means = [mean(|s| s.fwd_c1), mean(|s| s.rev_c1)];
+        let close = sets.iter().all(|s| [s.fwd_c1, s.rev_c1].iter().zip(&means).all(|(c, m)| *m == 0.0 || pct(*c as f64, *m) <= 2.0));
+        d.value.sets = if close { vec![Set { fwd_c1: means[0].round() as u32, rev_c1: means[1].round() as u32, exc_c1: 0 }] } else { sets };
         d.checks.push(Check::new("2.3-b", true, if close { format!("the constants of {} band(s) within 2 % of their mean: n = 1, the mean", per_band.len()) } else { format!("the constants differ by more than 2 %: n = {}, one set per band", per_band.len()) }));
     }
 
@@ -533,7 +529,8 @@ mod tests {
         let d = derive(Some(&s), Some(&p), &fixed());
         assert!(d.checks.iter().all(|c| c.pass), "{:#?}", d.checks);
         assert_eq!(d.value.supply_c, 20_000_000, "c = 20");
-        assert_eq!((d.value.filled, d.value.detector_kind, d.value.coupler, d.value.n_divisor), (15, 1, 1, N));
+        assert_eq!((d.value.filled, d.value.detector_kind, d.value.coupler, d.value.n_divisor), (11, 1, 1, N), "the exciter not filled");
+        assert_eq!(d.value.sets[0].exc_c1, 0);
         assert_eq!(d.value.sets.len(), 1, "1 % apart: one set");
         // c1 = k × √50, the mean of 0.5 and 0.505.
         let c1 = d.value.sets[0].fwd_c1 as f64 / 1e6;
@@ -541,10 +538,11 @@ mod tests {
         assert!((d.value.sets[0].rev_c1 as f64 / 1e6 - 0.4 * 50f64.sqrt()).abs() < 1e-3);
         let e = d.value.encode();
         assert_eq!(e.len(), 10 + 24);
-        assert_eq!(&e[..10], &[1, 1, 15, (N >> 8) as u8, N as u8, 0x01, 0x31, 0x2d, 0x00, 1]);
+        assert_eq!(&e[..10], &[1, 1, 11, (N >> 8) as u8, N as u8, 0x01, 0x31, 0x2d, 0x00, 1]);
+        assert_eq!(&e[26..34], &[0; 8], "exciter c1 and c2 are 0");
         assert_eq!(&e[14..18], &C2.to_be_bytes());
         assert!(d.used_supply.iter().all(|u| *u) && d.used_power.iter().all(|u| *u));
-        assert!(d.value.json().starts_with("{\"detector_kind\":1,\"coupler\":1,\"filled\":15,\"n_divisor\":4000,\"supply_c\":20000000,\"sets\":[{\"fwd_c1\":"));
+        assert!(d.value.json().starts_with("{\"detector_kind\":1,\"coupler\":1,\"filled\":11,\"n_divisor\":4000,\"supply_c\":20000000,\"sets\":[{\"fwd_c1\":"));
     }
 
     #[test]

@@ -397,7 +397,7 @@ its own confirmation.
   - On emu's instance (no test build) it stops at "DDC0 does not run: not offered by this
     firmware" and restores the set with the same id.
 - `measure supply <host> --out FILE.csv [--points FILE]` is step 2.2 of the P-SEN-1 protocol
-  (spec analysis/measurement-protocols.md 2.2, spec/draft c236877): the supply constant, no RF.
+  (spec analysis/measurement-protocols.md 2.2, spec/draft cf08668): the supply constant, no RF.
   It runs a receive-only session and never arms or keys.
   - At each supply setting, type `LABEL supply_set_mV=VALUE dmm_mV=VALUE` (the protocol's
     settings are 11.8, 12.5, 13.2, 13.8, 14.5, 15.2 and 15.8 V). An empty line or `q` ends the
@@ -416,11 +416,14 @@ its own confirmation.
     one `equipment = ROLE, MODEL, SERIAL, CAL_DATE` per instrument.
   - The fits are those of B9.3, least squares through the origin: V against x / N gives `c`;
     √W against x / N gives c1 / √c2, with c2 = 50 (2.1).
+  - The exciter is not fitted. Its word measures before the PA and the wattmeter reads after it
+    (open point O7). Its words stay in the readings; `filled` bit 2 stays clear, and its c1
+    and c2 are 0.
   - Checks, by the protocol's ids:
     - 2.1-N: N given, from HIS-11; 2.1-coupler: 1 or 2, from HIS-08;
     - 2.2-a: each point within 1 % or 50 mV; 2.2-b: 20 words and a spread of at most 4 counts;
       2.2-c: seven points;
-    - 2.3-a: within 5 % of the wattmeter; 2.3-b: one set or one set per band; 2.3-c: the
+    - 2.3-a: forward within 5 % of the wattmeter; 2.3-b: one set or one set per band; 2.3-c: the
       formula fits; 2.3-d: every `tx_band` entry with five drive points;
     - 2.4-a: the detector kind from the two-tone / CW ratio;
     - 2.5-a: reflected within 10 %, both loads; 2.5-b: below 1 % into 50 ohm;
