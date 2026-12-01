@@ -700,8 +700,9 @@ KINDS = {0: "forward", 1: "reverse", 2: "PA temperature", 3: "supply voltage", 4
 SENSOR_OF_KIND = {0: "fwd_power_mw", 1: "rev_power_mw", 2: "pa_temp_mc", 3: "supply_mv", 5: "current_ma"}
 
 
-def sensors_raw(ctx) -> dict | None:
-    """GET_SENSORS_RAW from a socket that holds no session and sends no authentication: {kind: raw}."""
+def sensors_raw(ctx, entries: list | None = None) -> dict | None:
+    """GET_SENSORS_RAW from a socket that holds no session and sends no authentication: {kind: raw}; `entries` gets
+    every (kind, index) in reply order."""
     import struct
     from .mgmt import Mgmt
     with Mgmt(ctx.net) as c:
@@ -715,6 +716,8 @@ def sensors_raw(ctx) -> dict | None:
     for i in range(n):
         kind, idx, raw, _t = struct.unpack_from(">BBHI", pl, 5 + 8 * i)
         out[kind] = raw
+        if entries is not None:
+            entries.append((kind, idx))
     return out
 
 
@@ -727,23 +730,31 @@ def raw_of(ctx, name: str, eng: int) -> int:
 
 @test("T-A1-103")
 def t_a1_103(ctx: Ctx):
-    """With no calibration set, GET_SENSORS_RAW from a host without a session and without authentication lists forward
-    and reverse power, PA temperature, supply voltage and PA current, with raw words that follow the simulated inputs,
-    and the radio's state does not change (B9.5; 0098)."""
+    """With no calibration set, GET_SENSORS_RAW from a host without a session and without authentication lists one
+    entry per sensor the record's `telemetry` field reports: forward and reverse power, PA temperature index 0 only,
+    supply voltage and PA current, with raw words that follow the simulated inputs; no entry for PA temperature 1-3
+    or for a separate supply current (bit 4 = 0); the radio's state does not change (B9.5; 0098, item 2 and the
+    test as amended 2026-12-01)."""
     need_proposed(ctx, "0098")
     from .t_mgmt import tx_bit4
     ctx.need("sensor.set")
+    from .p2 import need_record
     with Host(ctx.net) as h:
         if tx_bit4(h) == 1:
             raise Skip("the claim is about a radio with no calibration set: run on a locked model")
         state0 = h.discover()
+        tel = need_record(ctx, h).get(0x1F, 0)  # record `telemetry` (B4.8): bit k = sensor kind k
     vals = dict(fwd_power_mw=0, rev_power_mw=0, pa_temp_mc=31_000, supply_mv=13_700, current_ma=1_200)
     try:
         for k, v in vals.items():
             ctx.fixture("sensor.set", name=k, value=v)
-        got = sensors_raw(ctx)
+        entries: list = []
+        got = sensors_raw(ctx, entries)
         if got is None:
             return
+        ctx.eq("one entry per sensor of the record's telemetry field, each at index 0 (PA temperature index 0 only, "
+               "none for 1-3; no supply current with bit 4 = 0)",
+               sorted(entries), [(k, 0) for k in range(6) if tel >> k & 1])
         ctx.eq("the kinds listed: forward, reverse, PA temperature, supply voltage, PA current",
                sorted(got), [0, 1, 2, 3, 5])
         want = {k: raw_of(ctx, SENSOR_OF_KIND[k], vals[SENSOR_OF_KIND[k]]) for k in (0, 1, 2, 3, 5)}
