@@ -526,6 +526,12 @@ pub struct Radio {
     pub rf: crate::rfpath::RfPath,
     /// CW break-in: the first element held until RF (its On time), and the end of the hang delay (A3.4d)
     pub cw_hold: Option<u64>,
+    /// B10.5b, break-in clear: a PTT transmission keyed with CW selected (DUC-specific byte 5 bit 1) forms no RF of its
+    /// own; CWX elements form RF inside it, from when the RF path is ready (settle and RF delay); DUC I&Q is dropped.
+    /// ptt_cw_block: a paddle bit raised before that and still held forms no RF until both bits are 0 (items 2.2, 2.3)
+    pub ptt_cw: bool,
+    pub ptt_cw_ready: bool,
+    pub ptt_cw_block: bool,
     pub hang_until: Option<u64>,
     /// the unkey ends a CW transmission at an element's end or the hang delay's end: the keyer goes on
     pub keyer_ends: bool,
@@ -684,6 +690,9 @@ impl Radio {
             rf: crate::rfpath::RfPath { t_rf_off_us: rf_off_us, settle_first,
                                         ..Default::default() },
             cw_hold: None,
+            ptt_cw: false,
+            ptt_cw_ready: false,
+            ptt_cw_block: false,
             hang_until: None,
             keyer_ends: false,
             straight_delta: None,
@@ -1089,6 +1098,13 @@ impl Radio {
                 self.keyer.stop(now, &mut Vec::new());
             }
         }
+        if self.ptt_cw {
+            let now = self.now;
+            self.keyer.stop(now, &mut Vec::new()); // the element ends with the transmission (B10.5b)
+            self.ptt_cw = false;
+            self.ptt_cw_ready = false;
+            self.ptt_cw_block = false;
+        }
         if self.tx.keyed && self.tx.source == SRC_ATU {
             // A3.9b items 6, 7 (0047): every end but a tuned one leaves ATU_STATE 4
             let tuned = reason == unkey::ATU_ENDED && self.atu.cycle.map_or(false, |c| c.2);
@@ -1237,6 +1253,12 @@ impl Radio {
             self.count_n("duc_fifo_drop", d);
             self.tx.keyed = true;
             self.tx.source = p.source;
+            // B10.5b: a PTT key with CW selected and break-in clear (byte 5 as at the key; a change applies after the
+            // unkey)
+            let b5 = self.session.as_ref().and_then(|s| s.s.duc.as_ref()).map_or(0, |d| d.get(5).copied().unwrap_or(0));
+            self.ptt_cw = p.source == 1 && b5 & 0x02 != 0 && b5 & 0x80 == 0;
+            self.ptt_cw_ready = false;
+            self.ptt_cw_block = false;
             if let Some(s) = self.session.as_mut() {
                 s.keyed_at = Some(now);
             }
@@ -1258,6 +1280,13 @@ impl Radio {
                 if self.keyer.straight() {
                     self.straight_delta = Some(delta);
                 }
+            }
+            if p.source == 1 && self.ptt_cw {
+                // B10.5b: no RF of the PTT transmission itself; elements form it from now on. A paddle bit already
+                // raised (in the settle or the RF delay) and still held forms none until both bits are 0
+                self.ptt_cw_ready = true;
+                self.ptt_cw_block = self.session.as_ref().map_or(false, |s| s.s.hp.cwx_req);
+                return;
             }
             if p.source == SRC_ATU {
                 // the drive at the tune power before RF starts (A3.9b item 3): the lower of the profile's and L;
@@ -1545,7 +1574,7 @@ impl Radio {
         // forward power (A3.4c, Table A3-3): the keyer and the tune carrier have a constant envelope
         if self.tx.keyed {
             let drive = self.session.as_ref().map_or(0, |s| s.s.hp.drive);
-            if self.hw.tx_levels && (self.tx.source == SRC_CWX || self.tx.source == SRC_ATU) {
+            if self.hw.tx_levels && (self.tx.source == SRC_CWX || self.tx.source == SRC_ATU || (self.tx.source == 1 && self.ptt_cw)) {
                 self.pa.push(now, 1.0, drive);
             }
             let l = self.limit_in_force(1) as f64;
@@ -2171,6 +2200,26 @@ impl Radio {
                 dash = false;
             }
         }
+        if self.tx.keyed && self.tx.source == 1 && self.ptt_cw {
+            // B10.5b, break-in clear, CW selected: the keyer inside the PTT transmission, once the RF path is ready
+            let any = dot || dash;
+            if !self.ptt_cw_ready {
+                if any {
+                    self.ptt_cw_block = true;
+                }
+                return;
+            }
+            if self.ptt_cw_block {
+                if any {
+                    return;
+                }
+                self.ptt_cw_block = false;
+            }
+            let mut ko = Vec::new();
+            self.keyer.input(now, dot, dash, &mut ko);
+            self.apply_keyer(ko, out);
+            return;
+        }
         let mut ko = Vec::new();
         // while the first element is held until RF the keyer's time stands still (B10.5a item 4): the paddles are
         // recorded at the hold time and nothing advances
@@ -2216,6 +2265,19 @@ impl Radio {
     fn apply_keyer(&mut self, ko: Vec<keyer::Out>, out: &mut Vec<Tx>) {
         for o in ko {
             match o {
+                keyer::Out::On(t) if self.tx.keyed && self.tx.source == 1 && self.ptt_cw => {
+                    // an element inside the PTT transmission (B10.5b): RF on, SEND and T/R already in TX
+                    self.hw.tx_levels = true;
+                    self.log_key(t, true);
+                    self.rf.note(t, "rf", 1);
+                }
+                keyer::Out::Off(t, _) if self.tx.keyed && self.tx.source == 1 && self.ptt_cw => {
+                    if self.hw.tx_levels {
+                        self.hw.tx_levels = false;
+                        self.log_key(t, false);
+                        self.rf.note(t, "rf", 0);
+                    }
+                }
                 keyer::Out::On(t) => {
                     if !self.cwx_may_key() {
                         self.keyer.stop(t, &mut Vec::new());
@@ -2335,6 +2397,10 @@ impl Radio {
             // B10.7: while TX is not calibrated the owner's DUC I&Q is discarded and counted.
             self.count("duc_not_tx");
             self.discard(port::DUC_IQ, "tx-not-calibrated");
+        } else if self.tx.keyed && self.tx.source == 1 && self.ptt_cw {
+            // B10.5b: CW selected, break-in clear: DUC I&Q sent inside the PTT transmission is not transmitted, counted
+            self.count("duc_cw_drop");
+            self.discard(port::DUC_IQ, "cw-selected");
         } else if !self.tx.keyed && self.duc_refusal() != 0 {
             // B10.6: a refused DUC-specific packet: DUC I&Q not accepted until a valid one (a refusal that arrives
             // while keyed lets the transmission go on, B10.6, 0022 §87 item 8)
