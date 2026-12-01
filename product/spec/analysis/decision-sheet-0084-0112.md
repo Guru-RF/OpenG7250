@@ -98,7 +98,7 @@ whole run: pass 146, fail 3, skip 58, blocked 18, error 0, of 225.
 | 0089 | T-A3-65 skip |
 | 0090 | T-A3-66 skip |
 | 0091 | T-B8-14 not run |
-| 0094 | T-A1-87 pass; T-A3-03 pass; T-A1-64 skip; T-A1-96 **fail** |
+| 0094 | T-A1-87 pass; T-A3-03 pass; T-A1-64 skip; T-A1-96 **fail** (an endpoint set-up error, below) |
 | 0095 | T-A1-102 pass |
 | 0098, 0099, 0100, 0101, 0102, 0103, 0106 | T-A1-103, T-B8-22, T-B8-23, T-B8-24, T-B9-07, T-A3-67, T-A1-105: each skip |
 | 0104 | T-A1-86 skip; T-A1-92 skip |
@@ -110,9 +110,10 @@ whole run: pass 146, fail 3, skip 58, blocked 18, error 0, of 225.
 | 0112 | T-A1-106 not run (not in the image) |
 | 0087, 0092, 0093, 0096, 0097, 0109 | no test (process decisions, or checked through other tests) |
 
-The three fails, as emu reports them:
-- **T-A1-96** is a bench item with tb, under 0094 (T-A1-94, a skip, is with tb too). It is the same
-  fail as the second trial's.
+The three fails, as emu reports them, with T-A1-96 corrected by openg7250:
+- **T-A1-96**: an endpoint set-up error (build_pwr2 stated true for an image without 0094); not a
+  decision-text or image finding. Under 0094 (b) the bench then rightly expected tags 9 and 10. It
+  will be rerun with build_pwr2 false.
 - **T-B11-12** is fixed in fw/v2 2626c4f, which this image does not hold. Its link-local case is
   0111's, and 0111 was not in the image.
 - **T-B5-12** is a timing test, judged only in a counted run's quiet part. Its reason value is 0110's,
