@@ -13,8 +13,10 @@ OPERATOR.md and CALIBRATION.md apply throughout. On any STOP, stop the phase, sa
 printed, and decide with ON8ST before going on.
 
 **For the whole session.**
-- Every phase runs in RX, with a dummy load on **both** ANT1 and ANT2. Which port is selected,
-  and the ATU latches after a reset, are not known ([HIS] HIS 90, "Safe order").
+- Every phase runs in RX, with a dummy load on **both** ANT1 and ANT2, except where a phase puts
+  the signal generator on one port through its attenuator (phases 4 and 4a, the
+  signal-generator rule of [HIS] HIS 90); the other port keeps its dummy load. Which port is
+  selected, and the ATU latches after a reset, are not known ([HIS] HIS 90, "Safe order").
 - No PTT, keys or CAT transmit command outside phase 6.
 - Keep every output: make one folder for the session and run each command with `| tee FILE`.
 - Before phase 1, `g7250ctl preflight HOST` (read only) shows the radio's identity and build,
@@ -35,6 +37,61 @@ printed, and decide with ON8ST before going on.
   the prompts, and checks that the P-RX-2, P-SEN-1 and P-PWR-1 data files come out with verdict
   "pass". `G7250_RADIO_DAY_DIR=DIR` keeps the day's files in DIR (a new folder). It shows the
   commands, prompts and files work together; it says nothing about the radio.
+
+---
+
+## The radio day, end to end (measurement-protocols.md 0.1 and 0.2)
+
+One folder per day (DAYDIR); every command runs in it with `| tee FILE`. HOST is the radio,
+ADDR its management address, F the secret file (kept outside DAYDIR: `report day` leaves a
+secret out, but it never belongs in the folder). Each step starts only after the one before it
+passed; the cap of 0105 item 4 is raised only after the step before it passed (0.1).
+
+| # | Step (protocol) | RF | Build | g7250ctl | RUNBOOK |
+|---|---|---|---|---|---|
+| 0 | Preflight | none | the day's | `preflight HOST`, then `info`, `logs`, `calibration save ADDR --out start-set.txt` | above |
+| 0a | First power-up check | none | the day's | `check HOST` | phase 1 |
+| 1 | P-RX-2 capture (1.1) | none from the radio | factory firmware | none: the logic analyser; the capture CSV for step 2 | out of scope |
+| 2 | P-RX-2 confirmation, T-B6-28 (1.2, 1.3) | receive only | test build | `measure rx` twice (the second after a power cycle, `--compare`), then `measure rx1-file` | phase 4 |
+| 2a | DDC0 rate and receive levels | receive only | with P-RX-2 | `p2 rate HOST`, `measure rxlevel` | phases 2, 4a |
+| 3 | P-SEN-1 supply constant (2.2) | none | measurement or release | `measure supply`, then `measure sen1-file --supply` (fails until step 7: no power readings) | phase 3a |
+| 3a | Dry run of the keyed steps | none | measurement | `measure pwr` without `--key` | phase 5 |
+| 4 | P-PWR-5 bias (6.1) | keyed, zero I&Q | measurement, cap 5 W | `calibration add --entry P-PWR-5=...` between keyed steps (0112); no logging command yet | phase 6 |
+| 5 | P-SEN-3 leakage (4) | keyed, zero I&Q | measurement, cap 5 W | no command yet (0098) | phase 6 |
+| 6 | P-PWR-1 and P-SEN-1 power to 5 W (6.2, 2.3) | keyed | measurement, cap 5 W | `measure pwr --key --power-limit-mw 5000 --meter --section 6.2` twice, and `--section 2.3` | phase 6 |
+| 7 | Detector kind, reverse power (2.4, 2.5) | keyed | measurement | `measure pwr --key --section 2.4-cw`, `--section 2.4-two_tone --signal two-tone`, `--section 2.5 --load-ohm 25`, `--load-ohm 100` | phase 6 |
+| 8 | P-PWR-1 and P-SEN-1 to the band maximum (6.2, 2.3) | keyed | measurement, cap raised step by step | step 6 again at each cap, `--power-limit-mw` the cap in force | phase 6 |
+| 9 | P-SEN-2 (3) | keyed | measurement | no command yet (0098) | - |
+| 10 | P-PWR-2 (5) | keyed | measurement | no command yet (a board value, 0094) | - |
+| 11 | The data files | none | - | `measure sen1-file --supply ... --power ...` (all 2.3 to 2.5 files), `measure pwr1-file --sweep ...` (all 6.2 files) | phases 3a, 6 |
+| 12 | Check and pack | none | - | `measure check DAYDIR/*.json` (each "ok"), then `report day DAYDIR` | end of the session |
+
+**Stop rules for every keyed step (0.2, 0105 item 6, 0109).** Stop the step, and decide with
+ON8ST before going on, unless every one of these holds:
+- a dummy load rated for the cap in force on the antenna port in use, a dummy load on the
+  other, no antenna;
+- the wattmeter in line, read for every keyed step (`--meter`: the drive rises only after the
+  reading), and the operator at the bench;
+- the measurement build's provisional limits in force. No step raises a limit to make a
+  reading. `--power-limit-mw` is at most the cap in force.
+- the supply within 13.8 V ± 15 %, never above 15.87 V (the 2.2 settings end at 15.8 V);
+- at most 30 s of continuous TX per step. `measure pwr` keys at most 2 s a step (`--key-ms`)
+  and reads the PA temperature registers after each step (the telemetry columns).
+- zero I&Q while a test holds PTT without samples of its own (0.2, provisional): only in the
+  keyed stage, as the bench feeds it. g7250ctl always sends its own samples (CW, two-tone, or
+  `--amplitude 0` for exactly zero).
+
+`measure pwr` stops by itself (exit 1, "STOP:" on the row) on:
+- a fault or a limit trip;
+- a key the radio ended itself;
+- the arm lost;
+- SWR above 2 into 50 ohm on the wattmeter;
+- `q` at the prompt.
+At the band limit it skips the higher drives of that frequency. Any of these is a stop of the
+step.
+
+**Not covered by g7250ctl yet** (named, not hidden): the logging of steps 4, 5, 9 and 10. They
+wait on 0112, 0098 and 0094; `--section` does not accept 6.1, 4, 3 or 5 today.
 
 ---
 
