@@ -77,10 +77,16 @@ pub fn strongest_tone(samples: &[(i32, i32)], rate_hz: f64, dc_guard_hz: f64) ->
     let hz = |bin: f64| if bin > nb as f64 / 2.0 { bin - nb as f64 } else { bin } * rate_hz / n;
     let guard = (dc_guard_hz * n / rate_hz).ceil() as usize;
     let peak = (0..nb).filter(|&b| b > guard && b < nb - guard).max_by(|a, b| p[*a].total_cmp(&p[*b]))?;
+    // An empty spectrum (all samples 0, or only DC) has no tone.
+    if p[peak] <= 0.0 {
+        return None;
+    }
     // Parabolic interpolation on the log magnitude.
     let l = |b: usize| p[b % nb].max(1e-30).ln();
     let (a, b, c) = (l(peak + nb - 1), l(peak), l(peak + 1));
-    let d = 0.5 * (a - c) / (a - 2.0 * b + c);
+    // A flat top (a - 2b + c = 0) gives no correction; it never moves more than half a bin.
+    let d = (0.5 * (a - c) / (a - 2.0 * b + c)).clamp(-0.5, 0.5);
+    let d = if d.is_finite() { d } else { 0.0 };
     // A Hann window spreads a tone over 3 bins: sum them for the level.
     let level: f64 = (0..3).map(|k| p[(peak + nb - 1 + k) % nb]).sum::<f64>() / 1.5;
     let image_bin = (nb - peak) % nb;
@@ -100,6 +106,10 @@ pub fn noise_dbfs_hz(samples: &[(i32, i32)], rate_hz: f64) -> Option<f64> {
     let (mut p, n) = power(samples);
     let mid = p.len() / 2;
     let median = *p.select_nth_unstable_by(mid, f64::total_cmp).1;
+    // No noise to measure: at least half the bins are empty (all samples 0, or a pure tone).
+    if median <= 0.0 {
+        return None;
+    }
     let density = median / std::f64::consts::LN_2 / (1.5 * rate_hz / n);
     Some(10.0 * density.max(1e-30).log10())
 }
@@ -174,6 +184,10 @@ mod tests {
         let d = noise_dbfs_hz(&noisy, rate).unwrap();
         assert!((d + 106.8).abs() < 0.5, "{d}");
         assert!(noise_dbfs_hz(&noisy[..1000], rate).is_none());
+        // All samples 0 (a stream without signal, as the reference model sends): no tone, no
+        // noise value, rather than NaN and -300.
+        let zero = vec![(0, 0); 4096];
+        assert_eq!((strongest_tone(&zero, rate, 50.0), noise_dbfs_hz(&zero, rate)), (None, None));
     }
 
     #[test]

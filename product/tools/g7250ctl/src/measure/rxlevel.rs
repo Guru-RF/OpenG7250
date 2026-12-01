@@ -178,6 +178,7 @@ pub fn csv_row(r: &Row) -> String {
     let g = r.point.generator;
     let t = r.a.tone;
     let note = match (g, r.offset_ok(), r.fs_dbm()) {
+        _ if r.n > 0 && r.a.peak == 0 => "all samples 0",
         (None, _, _) => "generator off",
         (Some(_), Some(false), _) => "tone not at the generator's offset",
         (Some(_), _, None) => "clipped or overloaded: not used for fs_dbm",
@@ -420,7 +421,9 @@ mod tests {
         // The generator off: noise only.
         let off = row("off", None, &synth(16_384, 48_000.0, 0.0, 0.0, 0.0), 0);
         assert_eq!((off.offset_ok(), off.fs_dbm(), off.expected_offset_hz()), (None, None, None));
-        assert!(csv_row(&off).ends_with("generator off"));
+        assert!(csv_row(&off).ends_with(",,,,,,all samples 0"), "no tone, no noise value: {}", csv_row(&off));
+        let quiet = row("off", None, &synth(16_384, 48_000.0, 3_000.0, 0.001, 0.0), 0);
+        assert!(csv_row(&quiet).ends_with("generator off"));
     }
 
     #[test]
