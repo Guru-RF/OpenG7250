@@ -1697,9 +1697,15 @@ fn set_measurement_flag_in_a_measurement_build_follows_0105() {
     let (st, p) = send(&mut w, &mut s, &cap(0));
     assert_eq!((st, p.as_slice()), (Status::Ok, &cap(0)[..]));
     assert_eq!(s.measurement_cap(), 0);
+    // The log lines are in a measurement build's image only (radio feature measurement).
     let log: Vec<String> = log_texts(&mut w, &mut s, 9_000);
-    assert!(log.iter().any(|l| l == "measurement flag set: cap 5000 mW by 192.168.1.5:50000"));
-    assert!(log.iter().any(|l| l == "measurement flag cleared by 192.168.1.5:50000"));
+    #[cfg(feature = "measurement")]
+    {
+        assert!(log.iter().any(|l| l == "measurement flag set: cap 5000 mW by 192.168.1.5:50000"));
+        assert!(log.iter().any(|l| l == "measurement flag cleared by 192.168.1.5:50000"));
+    }
+    #[cfg(not(feature = "measurement"))]
+    assert!(!log.iter().any(|l| l.contains("measurement flag")), "no measurement text without the feature");
     // A session end or fault: the board clears the server's copy.
     assert_eq!(send(&mut w, &mut s, &cap(5_000)).0, Status::Ok);
     s.clear_measurement();

@@ -10,6 +10,9 @@ publish.workspace = true
 [features]
 # Test build only (app feature prx2-candidate): the log text of a taken P-RX-2 candidate.
 prx2-candidate = []
+# Measurement build only (app feature measurement; proposed 0105): the log text of the measurement
+# flag. A release image holds none of it.
+measurement = []
 
 [dependencies]
 g7250-proto = { path = "../proto" }

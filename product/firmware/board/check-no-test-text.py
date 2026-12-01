@@ -21,7 +21,7 @@ import struct
 import sys
 
 MARK = b"TEST "
-FORBID = [b"compaction (forced)"]
+FORBID = [b"compaction (forced)", b"measurement flag"]
 TEST_FEATURES = ("test-compact-at-start", "test-fill-store", "prx2-candidate")
 CFG = re.compile(r'#\[cfg\(|\bcfg!\(')
 FEATURE = re.compile(r'feature\s*=\s*"([a-z0-9-]+)"')

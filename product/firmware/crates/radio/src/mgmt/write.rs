@@ -214,11 +214,18 @@ impl<W: Words> Server<W> {
         if cap > highest_band_max_mw() || (!self.measurement_set_once && cap > MEASUREMENT_FIRST_CAP_MW) {
             return (Status::InvalidConfig, 0);
         }
+        // The log text is in a measurement build's image only (feature `measurement`, which the
+        // app's turns on): a release image holds none of it (board check-no-test-text.py FORBID).
+        #[cfg(feature = "measurement")]
         if cap == 0 {
             self.log.push(now, format_args!("measurement flag cleared by {a}.{b}.{c}.{d}:{}", src.1));
         } else {
-            self.measurement_set_once = true;
             self.log.push(now, format_args!("measurement flag set: cap {cap} mW by {a}.{b}.{c}.{d}:{}", src.1));
+        }
+        #[cfg(not(feature = "measurement"))]
+        let _ = (now, a, b, c, d);
+        if cap != 0 {
+            self.measurement_set_once = true;
         }
         self.measurement_cap = cap;
         let _ = self.effects.push(Effect::MeasurementFlag(cap));
