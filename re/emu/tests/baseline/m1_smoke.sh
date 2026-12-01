@@ -90,6 +90,8 @@ echo "[2za] spoiled tests: load spoils in the quiet part; in the soft part only 
 python3 tests/baseline/spoil_rule_check.py >/dev/null 2>&1 && ok spoil_rule || bad spoil_rule
 echo "[2zb] sensor.set in raw form: the five names, while_keyed, not in HIS for engineering units (fake agent; the ADC model in Renode)"
 python3 tests/baseline/sensor_set_check.py >/dev/null 2>&1 && ok sensor_set || bad sensor_set
+echo "[2zc] hw.trace pa_dac: every latched PA DAC word and the DAC reset as trace events (the PA plant in Renode, a stub agent)"
+python3 tests/baseline/pa_dac_trace_check.py >/dev/null 2>&1 && ok pa_dac_trace || bad pa_dac_trace
 
 if [ ! -x "$RN" ] && [ ! -f "$RN" ]; then
   echo "[3-4] SKIP (pinned Renode not found at tools/renode-1.17.0)"

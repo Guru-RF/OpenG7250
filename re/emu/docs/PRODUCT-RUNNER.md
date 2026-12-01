@@ -167,6 +167,10 @@ runner over a local TCP link (`harness/g7250emu/benchnet.py`, `Bridge`):
   as before: the handler at every GPIO write slows emulation about tenfold.
 - `hw.trace start` returns `{"file", "t_us"}`: `t_us` is the emulated time of the
   start; replayed boot events lie before it.
+- (2026-12-01, tb's 0088) every latched PA DAC word is a trace event `{"kind": "pa_dac", "channel", "value",
+  "t_us"}` at the exact emulated time of its LD edge (the bias channels are 2, 7 and 8), and the DAC's reset line
+  going low is `{"kind": "pa_dac_reset", "t_us"}`; with chain A's frames and latches and the T/R and enable pins in
+  the same trace, the bias leaving its safe level can be placed against the key frame and the T/R moves.
 - `reset.wdt` returns once the reset has happened.
 - Within 10 ms (emulated) of a boot event a gpio event also carries
   `since_boot_us`: executed instructions since the boot event / core MHz. In that

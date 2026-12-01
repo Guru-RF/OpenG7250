@@ -102,7 +102,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     byte hi = word[(nbytes - 2) & 1], lo = word[(nbytes - 1) & 1];
                     int ch = Reverse4((hi >> 2) & 0xF);
                     int val = ((hi & 3) << 8) | lo;
-                    if(ch >= 1 && ch <= 8) { dac[ch] = val; written[ch] = true; imageDac[ch] = val; imageWritten[ch] = true; }
+                    if(ch >= 1 && ch <= 8) { dac[ch] = val; written[ch] = true; imageDac[ch] = val; imageWritten[ch] = true; TraceEvent("\"kind\": \"pa_dac\", \"channel\": " + ch + ", \"value\": " + val); }
                     this.Log(LogLevel.Debug, "DAC ch {0} = {1}, Idd {2:F3} A", ch, val, ComputeIdd());
                     nbytes = 0;
                     Publish();
@@ -111,9 +111,21 @@ namespace Antmicro.Renode.Peripherals.SPI
             }
             else if(number == 1)
             {
-                if(!value && rstPrev) { for(int i = 0; i < dac.Length; i++) dac[i] = 0; Publish(); }
+                if(!value && rstPrev) { for(int i = 0; i < dac.Length; i++) dac[i] = 0; Publish(); TraceEvent("\"kind\": \"pa_dac_reset\""); }
                 rstPrev = value;
             }
+        }
+
+        // hw.trace (2026-12-01, tb's 0088): every latched DAC word as {kind: "pa_dac", channel, value} and the DAC reset
+        // as {kind: "pa_dac_reset"}, through the bench agent, which adds the emulated time (the latch edge's, exact)
+        private void TraceEvent(string body)
+        {
+            IPeripheral ag;
+            if(machine == null || !machine.TryGetByName("sysbus.spi1.agent", out ag)) return;
+            var m = ag.GetType().GetMethod("ExternalEvent");
+            if(m == null) return;
+            try { m.Invoke(ag, new object[] { body, false }); }
+            catch(Exception) { }
         }
 
         private double ComputeIdd()
