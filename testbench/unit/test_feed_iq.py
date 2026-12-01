@@ -147,5 +147,41 @@ class Paced(unittest.TestCase):
         self.assertIsNone(p2.Host.radio_clock)
 
 
+class RecvAlive(unittest.TestCase):
+    """Host.recv_alive keeps the host's own High Priority state (the coordinator, 1 Dec): no default packet."""
+
+    def hp(self, h):
+        return [d for p, d in h.s.sent if p == p2.PORT_HP]
+
+    def test_the_keepalives_carry_the_state_last_sent(self):
+        h = host()
+        h.recv = lambda timeout, port=None: (time.sleep(min(timeout, 0.01)), [])[1]
+        h.keepalive(ddc0_hz=21.2e6, duc0_hz=21.25e6, drive=40)
+        n = len(self.hp(h))
+        h.recv_alive(0.05)
+        sent = self.hp(h)[n:]
+        want = p2.high_priority(run=True, ddc0_hz=21.2e6, duc0_hz=21.25e6, drive=40)
+        self.assertTrue(sent, "no keepalive")
+        self.assertTrue(all(d == want for d in sent), "a keepalive other than the state last sent")
+        h.close()
+
+    def test_a_held_ptt_stays_held(self):
+        h = host()
+        h.recv = lambda timeout, port=None: (time.sleep(min(timeout, 0.01)), [])[1]
+        h.keepalive(ptt=True)
+        n = len(self.hp(h))
+        h.recv_alive(0.03)
+        self.assertTrue(all(d[4] & 0b10 for d in self.hp(h)[n:]), "PTT released by a keepalive")
+        h.keepalive(ptt=False)
+        h.close()
+
+    def test_a_fresh_host_sends_the_defaults(self):
+        h = host()
+        h.recv = lambda timeout, port=None: (time.sleep(min(timeout, 0.01)), [])[1]
+        h.recv_alive(0.02)
+        self.assertTrue(all(d == p2.high_priority(run=True) for d in self.hp(h)))
+        h.close()
+
+
 if __name__ == "__main__":
     unittest.main()

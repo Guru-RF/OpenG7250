@@ -304,10 +304,13 @@ class Host:
 
     def recv_alive(self, timeout: float, from_port: int | None = None, every: float = 0.1):
         """recv() while sending a High Priority keepalive every 100 ms (B5.6: the host SHOULD
-        send C&C every 100 ms), so that the watchdog does not end the session."""
+        send C&C every 100 ms), so that the watchdog does not end the session. The keepalive carries the
+        High Priority state this host last sent (hp_kw: frequencies, PTT, CWX, drive), not the packet
+        builder's defaults: a default packet would retune DDC0 and DUC0 to 7.1 and 14.2 MHz and release a
+        PTT the test holds (it bit T-B5-23 and T-B6-17)."""
         got, end = [], time.monotonic() + timeout
         while (left := end - time.monotonic()) > 0:
-            self.keepalive()
+            self.keepalive(**getattr(self, "hp_kw", {}))
             got += self.recv(min(every, left), from_port)
         return got
 
