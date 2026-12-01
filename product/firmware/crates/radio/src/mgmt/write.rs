@@ -309,8 +309,9 @@ impl<W: Words> Server<W> {
                 }
                 // A value that does not decode: 48 (A1.12 item 1). P-RX-2 has its encoding in
                 // Table P-1 (0060).
-                // P-SEN-1 and P-PWR-2 as 0095 proposes them (Annex P, Tables P-2 and P-3).
-                let bad = |h: payload::CalibrationHead<'_>| crate::calset::rx_cal(h.entries).is_err() || crate::calset::p_sen_1(h.entries).is_err() || crate::calset::p_pwr_2(h.entries).is_err();
+                // P-SEN-1 and P-PWR-2 as 0095 proposes them (Annex P, Tables P-2 and P-3); the values
+                // of Table P-4 by their encodings there (proposed 0106).
+                let bad = |h: payload::CalibrationHead<'_>| crate::calset::rx_cal(h.entries).is_err() || crate::calset::p_sen_1(h.entries).is_err() || crate::calset::p_pwr_2(h.entries).is_err() || crate::calset::check_table_p4(h.entries).is_err();
                 if payload::parse_set_calibration(req.payload).is_ok_and(bad) {
                     return (Status::InvalidConfig, 0);
                 }
