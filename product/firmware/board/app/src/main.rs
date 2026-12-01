@@ -87,14 +87,20 @@ async fn watchdog(mut wd: IndependentWatchdog<'static, embassy_stm32::peripheral
         let t0 = Instant::now();
         // Not transmitting: the safe state must hold. If it does not, put it back; the fault path
         // comes with the safety core (F3). The TX-side pins are the TX path check's (tx_path
-        // task, A3.6b); the other safety pins here. Paused as the TX path check is, while keyed or
-        // while the key or unkey sequence has pins out (safe::tx_check_paused; fw review N2): a
-        // key that moves PH10 or the ATU strobes must not be reasserted under it, and a reassert
-        // would also clear PINS_OUT.
-        if !safe::tx_check_paused() && !safe::holds_except_tx_path() {
+        // task, A3.6b); the other safety pins here. While the TX path check is paused (keyed, or
+        // the key or unkey sequence has pins out; safe::tx_check_paused; fw review N2), only the
+        // pins the key sequence moves (PH10, the ATU strobes: safe_state::KEY_SEQUENCE_PINS) are
+        // left out; every other safety pin is still checked and put back (fw review F5). A full
+        // reassert there would move the key's pins and clear PINS_OUT.
+        let paused = safe::tx_check_paused();
+        if !safe::holds_for_watchdog(paused) {
             // A3.5: a TX path not blocked (drop event 13), class 2, latched until a reset; the
             // safe state is put back at once (HIS 85).
-            safe::reassert();
+            if paused {
+                safe::reassert_for_watchdog_paused();
+            } else {
+                safe::reassert();
+            }
             fault::raise(g7250_safety::fault::code::TX_PATH_NOT_BLOCKED);
             println!("app: FAULT safe state found not held; re-applied");
         }
