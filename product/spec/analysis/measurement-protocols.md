@@ -166,8 +166,9 @@ Test build, RF section in the A3.6 safe state, the generator and the dummy load 
 signal-generator rule), and a power meter or the forward-power word logged while the frame is
 written (1.2-a). The frame written from the values of 1.1. Steps and pass criteria are
 those of T-B6-28:
-- 1.2-a writing the frame keys nothing (no forward power above `P_rf_off` on the wattmeter,
-  SEND released);
+- 1.2-a writing the frame keys nothing: the forward-power word stays at its idle value (at most 4
+  counts above its idle maximum, as the 2.2-b spread; a bench choice, O5), a wattmeter reading
+  where one is in line stays below `P_rf_off`, and SEND stays released (a bench check);
 - 1.2-b a tone at f₀ + Δ with DDC0 at f₀ appears at +Δ within 10 Hz + 1 ppm;
 - 1.2-c with the flags applied, f₀ + Δ appears above the centre and f₀ − Δ below it, each image
   at least 30 dB down;
@@ -190,6 +191,11 @@ Readings: per rate: f₀, Δ, the frequency and level of the tone and of its ima
 
 `rate_index` is byte 23 of the captured frame, as captured (0060); `bytes_9_18` is 10 bytes in
 frame order. Only rates that passed 1.1 and 1.2 appear. Kind: unit.
+Checks: 1.3-a the value agrees with the capture (byte 0, bytes 9–18, the rate index as frame
+byte 23, and the two u32 words from the capture at its lowest frequency); 1.3-b the value holds
+exactly the rates that both runs of 1.2 measured. For 1.1-c the bytes compared are 0, 9–18,
+19–22 and 23, between a frame with one other setting changed and the default frame at the same
+rate and frequency.
 
 ## 2. P-SEN-1: detector laws and calibration
 
@@ -416,7 +422,11 @@ the wattmeter has been read. Repeat after the cap has been raised, until each ba
 maximum.
 A drive read more than once in a set (a repeat, or another frequency within the set) enters
 `value` as the mean of its readings; `readings` keeps every step.
-Checks: 6.2-a power increases with drive; 6.2-b every point repeats within 5 % on a second run;
+Checks: 6.2-a power increases with drive; 6.2-b each point (band, drive) is read on at least two
+runs, and every reading is within 5 % of that point's mean (so two readings differ by at most
+about 10.5 %); 6.2-d every `tx_band` entry with a maximum above 0 W has points, and a 0 W entry
+(50 MHz until P-PWR-2) is named, not missing; 6.2-e the rules of Table P-4 (2 to 32 points per
+set, drives increasing, 1 or `tx_band_count` sets);
 6.2-c the sets of all bands within 5 % of their mean at every point gives *n* = 1; otherwise one
 set per band.
 
@@ -447,8 +457,8 @@ set per band.
   proposed). Without it, the thresholds are given in raw words, through the conservative law of
   0105 item 5.
 - **O5 — Choices of this protocol for ON8ST to confirm.** The margins (0.3 V, 5 °C, 10 %, 6 dB),
-  *c2* = 50.0 (2.1), the −43 dBc harmonic level at 50 MHz, the fit tolerances (5 %, 10 %), and
-  the under-voltage sweep below the supply range (0.2). None is taken from a source; each is a
+  *c2* = 50.0 (2.1), the −43 dBc harmonic level at 50 MHz, the fit tolerances (5 %, 10 %), the
+  4-count idle limit of 1.2-a, and the under-voltage sweep below the supply range (0.2). None is taken from a source; each is a
   bench choice.
 - **O6 — P-SEN-5's sets.** Table P-4 (0106) gives P-SEN-5 "per set" values, and "per set" there
   means one set per `tx_band` entry, which does not fit a receive level. ctl proposes sets by
