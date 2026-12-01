@@ -94,9 +94,13 @@ pub fn valid_bits(addr: u16) -> u32 {
 }
 
 /// A telemetry register's value as a CSV cell may show it: absent when not read, and when
-/// SENSOR_VALID (if read) does not hold its bits: an invalid value is not a 0.
+/// SENSOR_VALID (if read) does not hold its bits: an invalid value is not a 0. TLM_SWR 0 is "not
+/// valid" too (fw/v2: the SWR needs forward power above P_min).
 pub fn telemetry_value(registers: &std::collections::BTreeMap<u16, u32>, addr: u16) -> Option<u32> {
     let v = *registers.get(&addr)?;
+    if addr == TLM_SWR && v == 0 {
+        return None;
+    }
     match registers.get(&SENSOR_VALID) {
         Some(valid) if addr != SENSOR_VALID && valid & valid_bits(addr) != valid_bits(addr) => None,
         _ => Some(v),
@@ -290,6 +294,9 @@ mod tests {
         assert_eq!((telemetry_value(&r, 0x0300), telemetry_value(&r, TLM_SWR), telemetry_value(&r, SENSOR_VALID)), (Some(31_500), None, Some(0b100)));
         r.insert(SENSOR_VALID, 0b11);
         assert_eq!((telemetry_value(&r, 0x0300), telemetry_value(&r, TLM_SWR)), (None, Some(1500)));
+        // TLM_SWR 0: not valid, whatever SENSOR_VALID says.
+        r.insert(TLM_SWR, 0);
+        assert_eq!(telemetry_value(&r, TLM_SWR), None);
         assert_eq!(describe(ATU_STATE, 5), "unknown (latches not written until P-ATU-1)");
         assert_eq!(describe(ANT_STATE, 0), "unknown (0 until P-ANT-1)");
         assert_eq!(describe(ANT_STATE, 2), "connector 2");
