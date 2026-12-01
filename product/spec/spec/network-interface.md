@@ -2061,8 +2061,10 @@ C5.7) and is not latched (0032). Once they are set, `ATU_TUNE` (B10.9) and
    after the end of the previous cycle, is a no-op: it is answered with the value in force and
    `ATU_STATE`, and no cycle starts, so a retried command never gives a second tune carrier
    (B8.4; 0022 §39). A start while armed and unkeyed but with another condition of A3.1a
-   failing (fault, inhibit, outside the TX ranges, PA disabled, no mode class, on TCI the TX
-   policy) is rejected with `NOT_KEYABLE` and is not latched (0022 §51). Where several apply,
+   failing (inhibit, outside the TX ranges, PA disabled, no mode class, on TCI the TX policy)
+   is rejected with `NOT_KEYABLE` and is not latched (0022 §51). A fault never stands while
+   armed: its entry drops the arm and an arm is refused while it stands (A3.5, Table A3-1), so
+   a start in fault gets `NOT_ARMED` by the order below. Where several apply,
    the answer carries the first of: `BUSY`, `NOT_OWNER`, `BAD_VALUE`, `NOT_CALIBRATED`,
    `NOT_ARMED`, the no-op (cycle running or within 2 s of the end of the previous one),
    `KEYED`, `NOT_KEYABLE` (0022 §73 item 6; 0032). `ATU_TUNE` = 0 from the owner MUST always be accepted, also while the
@@ -4762,7 +4764,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B8-13 | `LIMIT_INHIBIT` bit 3 is set while the PA temperature is at or above T3 and bit 5 during supply over-voltage, each cleared when its inhibit lifts; `TX_STATE` bit 5 equals the OR of the bits. |
 | T-B8-14 | An under-voltage `UNKEY` sets `LIMIT_INHIBIT` bit 5; a TX request does not key until the supply has been inside the range for 2 s; an under-voltage `REDUCE` sets no inhibit (reference model). |
 | T-B8-15 | A non-owner's write to `TX_ARM_TOKEN` is answered with the current token and `NOT_OWNER`; the owner's write with the token and `READ_ONLY`; neither changes it (B8.4a). |
-| T-B8-16 | `ATU_TUNE` = 1 while armed and unkeyed but inhibited, in fault or with DUC0 outside the ranges is rejected with `NOT_KEYABLE` and does not start later. |
+| T-B8-16 | `ATU_TUNE` = 1 while armed and unkeyed but inhibited or with DUC0 outside the ranges is rejected with `NOT_KEYABLE` and does not start later; in fault (the arm dropped at the fault entry, A3.5) it is rejected with `NOT_ARMED` and does not start later. |
 | T-B8-17 | The last `TX_ARM_TOKEN` before a `RESTART`, a processor watchdog reset and a power cycle differs from the first token after each (reference model with forced token values; B10.2 item 5). |
 | T-B8-18 | A `LIMIT_SWR` write looser than the persistent S2 is rejected with `LOOSER_LIMIT`; one between S1 and S2 replaces S2 and leaves S1; one below S1 lowers both; an `ATU_TUNE` = 1 that is both unarmed and from a non-owner gets `NOT_OWNER`, unarmed and with DUC0 outside the ranges gets `NOT_ARMED`, not `NOT_KEYABLE` (A3.9b item 1). |
 | T-B8-19 | A register write from a non-owner whose source port is 7250 gets no answer and is counted; from another port it gets `NOT_OWNER` (B8.5). |
