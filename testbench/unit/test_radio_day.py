@@ -32,7 +32,8 @@ class T(unittest.TestCase):
         def tests(a, ids, key, out, zero_iq=False):
             ran.append((key, list(ids), zero_iq))
             return [dict(id=i, status=results.get(i, "pass"),
-                         reason="part not run: TX guard refused PTT" if i == "T-B11-02" and not key else "")
+                         reason="part not run: TX guard refused PTT" if i == "T-B11-02" and not key else "",
+                         checks=[dict(name="a check", ok=results.get(i, "pass") == "pass")])
                     for i in ids]
         a = argparse.Namespace(endpoint=str(tmp / "ep.json"), stage=stage, dry_run=True, allow_key=allow_key,
                                dummy_load=allow_key, readings=str(tmp / "r.json"), operator=False, param=[], o=str(tmp))
@@ -249,6 +250,22 @@ class T(unittest.TestCase):
         rc, ran, log = self.day(OK, stage=1)
         srcs = {r["source"] for r in log[0]["readings"]}
         self.assertEqual(srcs, {"file:r.json"})
+
+    # --- fw's cross-check point 2 (2 Dec): stage 2's gate on T-B6-28 ---
+    def test_fw2_t_b6_28_skip_on_its_standing_part_goes_on(self):
+        from testbench.t_radio_bodies import B6_28_STANDING
+        ok = dict(id="T-B6-28", status="skip", reason=B6_28_STANDING, parts=[B6_28_STANDING],
+                  checks=[dict(name="tone", ok=True)])
+        self.assertIsNone(D.first_rx_stop(ok))
+        self.assertIsNotNone(D.first_rx_stop(dict(ok, parts=[B6_28_STANDING, "other part"])))
+        self.assertIsNotNone(D.first_rx_stop(dict(ok, checks=[dict(name="tone", ok=False)])))
+        self.assertIn("no check ran", D.first_rx_stop(dict(ok, checks=[])))
+
+    def test_fw2_ddc0_not_offered_names_the_bus_gate(self):
+        from testbench.p2 import PENDING_RX
+        why = D.first_rx_stop(dict(id="T-B6-28", status="skip", reason=PENDING_RX, checks=[]))
+        self.assertIn("FPGA bus gate", why)
+        self.assertIn("streams bit 0 = 0", why)
 
     def test_f1_confirmed_in_stage_1(self):
         rc, ran, log = self.day(dict(OK, **{"after F1": False}))

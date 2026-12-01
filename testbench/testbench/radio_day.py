@@ -144,6 +144,30 @@ def run_tests(a, ids: list[str], key: bool, out: Path, zero_iq: bool = False) ->
     return json.loads(out.read_text(encoding="utf-8"))["results"] if out.exists() else []
 
 
+def first_rx_stop(r: dict | None) -> str | None:
+    """Stage 2's gate on T-B6-28 (fw's cross-check point 2, 2 Dec): T-B6-28 is whole and always names its standing
+    part (the drill's half of the P-RX-2 route), so it is a skip at best. It counts when it ran checks, none failed
+    or errored, and its only part is that standing one. None: go on; else the stop reason. DDC0 not offered after
+    "rx kept" (record streams bit 0 = 0) is named as such: P-RX-2 not set, or the FPGA bus gate closed (on fw/v2
+    STREAM_STATUS DDC0 reason 2)."""
+    from .t_radio_bodies import B6_28_STANDING
+    if r is None:
+        return f"stage 2: {FIRST_RX} gave no result"
+    if "streams bit 0 = 0" in (r.get("reason") or ""):
+        return (f"stage 2: DDC0 not offered after 'rx kept' (record streams bit 0 = 0): P-RX-2 not in force, or the "
+                f"FPGA bus gate closed (STREAM_STATUS DDC0 reason 2; B6.1, 0042)")
+    checks = r.get("checks") or []
+    ok = (r.get("status") in ("pass", "skip") and checks and all(c.get("ok") for c in checks)
+          and all(p == B6_28_STANDING for p in r.get("parts") or []))
+    if ok:
+        return None
+    bad = [c["name"] for c in checks if not c.get("ok")]
+    return (f"stage 2: {FIRST_RX} on the kept set: {r.get('status')}"
+            + (f", failed: {'; '.join(bad[:3])}" if bad else "")
+            + ("" if checks else ", no check ran")
+            + "; the other receive tests need DDC0 (B6.1, P-RX-2)")
+
+
 def tx_unlocked(ep: dict) -> bool | None:
     """Record tx bit 4 (B4.8): TX unlocked, the calibration set complete; None: no record."""
     from .p2 import Host, need_record
@@ -227,9 +251,9 @@ def run_stage(a, ep, st: Stage, ids: list[str], outdir: Path, entry: dict) -> tu
     if st.n == 2 and FIRST_RX in ids:
         first = run_tests(a, [FIRST_RX], False, outdir / "stage2-T-B6-28.json")
         res += first
-        if not first or first[0].get("status") != "pass":
-            return res, [f"stage 2: {FIRST_RX} did not pass on the kept set: the other receive tests need DDC0 (B6.1, "
-                         "P-RX-2)"]
+        why = first_rx_stop(first[0] if first else None)
+        if why:
+            return res, [why]
         ctx = operator_ctx(a, ep)
         try:
             stop = [p for k, p in (("tone", "for T-B6-11 and T-B6-12: the generator with the known tone on one port "

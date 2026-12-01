@@ -1009,6 +1009,11 @@ def t_b6_17(ctx: Ctx):
         ctx.part("the tuning to the phase word's frequency: needs rf.log (model) or a tone (radio)")
 
 
+B6_28_STANDING = ("the frame write keying nothing, the 10 Hz + 1 ppm frequency check, f0 - delta, and the repeat after a "
+                  "power cycle: the drill of Annex P's P-RX-2 route on the radio (test build, the generator on one "
+                  "antenna port, a dummy load on the other)")  # T-B6-28's standing part (the radio day's gate)
+
+
 @test("T-B6-28", whole=True)
 def t_b6_28(ctx: Ctx):
     """On the radio, before P-RX-2 counts as set, with a test build, the RF section in the A3.6 safe state, the
@@ -1037,9 +1042,7 @@ def t_b6_28(ctx: Ctx):
     if len(levels) > 1:
         ctx.check("the same level within 1 dB at every rate", max(levels.values()) - min(levels.values()) <= 1,
                   f"{levels}")
-    ctx.part("the frame write keying nothing, the 10 Hz + 1 ppm frequency check, f0 - delta, and the repeat after a "
-             "power cycle: the drill of Annex P's P-RX-2 route on the radio (test build, the generator on one antenna "
-             "port, a dummy load on the other)")
+    ctx.part(B6_28_STANDING)
 
 
 @test("T-B9-03", whole=True)

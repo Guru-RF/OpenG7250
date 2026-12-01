@@ -541,7 +541,8 @@ def need_discovery(ctx, h: "Host", timeout: float = 0.5) -> bytes:
     return r[0]
 
 
-PENDING_RX = "pending:P-RX-2 (record streams bit 0 = 0: DDC0 not offered until the FPGA frame is set, B6.1; 0042)"
+PENDING_RX = ("pending:P-RX-2 (record streams bit 0 = 0: DDC0 not offered until P-RX-2 is set and the FPGA bus gate "
+              "is open, B6.1; 0042)")
 
 
 def ddc0_offered(ctx, h: "Host") -> bool:

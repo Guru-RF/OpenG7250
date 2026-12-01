@@ -529,6 +529,8 @@ def run_one(tid: str, ctx: Ctx) -> dict:
     res["duration_s"] = round(time.monotonic() - t0, 3)
     res["wall_s"] = res["duration_s"]  # the bench measures wall time; a runner may replace duration_s
     res["checks"] = ctx.checks
+    if ctx.parts:
+        res["parts"] = list(ctx.parts)  # the parts of the claim not run (the radio day's gates read them)
     if ctx.__dict__.get("_readings"):
         res["readings"] = ctx.__dict__["_readings"]  # the operator inputs the verdict used (readings.py)
     return res
