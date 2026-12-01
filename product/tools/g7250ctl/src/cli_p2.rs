@@ -142,10 +142,19 @@ pub fn run(json: bool, policy: Policy, cmd: &P2Cmd) -> Outcome {
                 }
                 addrs.push(a);
             }
-            let got = session::read_registers(&sock, radio, &addrs, Duration::from_secs_f64(wait.max(0.1))).map_err(|e| (exit::ERROR, e.to_string()))?;
+            let (got, absent) = session::read_registers_known(&sock, radio, &addrs, Duration::from_secs_f64(wait.max(0.1))).map_err(|e| (exit::ERROR, e.to_string()))?;
             print_registers(json, &got);
-            if got.len() < addrs.len() {
-                let missing: Vec<String> = addrs.iter().filter(|a| !got.contains_key(a)).map(|a| format!("0x{a:04x}")).collect();
+            for a in &absent {
+                // A record field beyond cap_length, or an address answered UNKNOWN_ADDRESS: the
+                // radio does not have it (B4.8 rule 2), so no value is shown.
+                if json {
+                    println!("{{\"address\":\"0x{a:04x}\",\"absent\":true}}");
+                } else {
+                    println!("0x{a:04x} {:<18} absent (not in this radio's record or register map)", regs::name(*a).unwrap_or("-"));
+                }
+            }
+            if got.len() + absent.len() < addrs.len() {
+                let missing: Vec<String> = addrs.iter().filter(|a| !got.contains_key(a) && !absent.contains(a)).map(|a| format!("0x{a:04x}")).collect();
                 return Err((exit::NO_REPLY, format!("no answer for {}", missing.join(", "))));
             }
             Ok(exit::OK)

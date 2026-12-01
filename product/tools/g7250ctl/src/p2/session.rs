@@ -92,9 +92,38 @@ fn recv_from_radio(sock: &UdpSocket, radio: Radio, until: Instant, buf: &mut [u8
 /// answer is asked again after 150 ms, since `NOT_OWNER` answers are limited to one per
 /// 100 ms (B8.5).
 pub fn read_registers(sock: &UdpSocket, radio: Radio, addrs: &[u16], wait: Duration) -> io::Result<BTreeMap<u16, u32>> {
+    read_registers_known(sock, radio, addrs, wait).map(|(got, _)| got)
+}
+
+/// As `read_registers`, and the addresses the radio does not have:
+/// - record fields at or beyond its `cap_length` (B4.8 rule 2), not asked; the length is read
+///   first when a record address is asked;
+/// - addresses it answers with WRITE_STATUS UNKNOWN_ADDRESS. Its (address, 0) pair is no value.
+pub fn read_registers_known(sock: &UdpSocket, radio: Radio, addrs: &[u16], wait: Duration) -> io::Result<(BTreeMap<u16, u32>, Vec<u16>)> {
     if let Some(a) = addrs.iter().find(|a| !regs::is_read_only(**a)) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("0x{a:04x} is not a read-only register; reading it would write it")));
     }
+    let mut absent: Vec<u16> = Vec::new();
+    let mut addrs: Vec<u16> = addrs.to_vec();
+    if addrs.iter().any(|a| *a <= 0x00EE && *a != regs::CAP_LENGTH) {
+        let len = read_plain(sock, radio, &[regs::CAP_LENGTH], wait)?.0.get(&regs::CAP_LENGTH).copied();
+        absent.extend(addrs.iter().copied().filter(|a| regs::beyond_record(*a, len)));
+        addrs.retain(|a| !regs::beyond_record(*a, len));
+    }
+    let (mut got, unknown) = read_plain(sock, radio, &addrs, wait)?;
+    for a in unknown {
+        got.remove(&a);
+        absent.push(a);
+    }
+    absent.sort_unstable();
+    absent.dedup();
+    Ok((got, absent))
+}
+
+/// One read of `addrs`; the answers, and the addresses answered UNKNOWN_ADDRESS (WRITE_STATUS
+/// reason 1).
+fn read_plain(sock: &UdpSocket, radio: Radio, addrs: &[u16], wait: Duration) -> io::Result<(BTreeMap<u16, u32>, Vec<u16>)> {
+    let mut unknown: Vec<u16> = Vec::new();
     let mut got = BTreeMap::new();
     let end = Instant::now() + wait;
     let mut buf = [0u8; 2048];
@@ -110,6 +139,9 @@ pub fn read_registers(sock: &UdpSocket, radio: Radio, addrs: &[u16], wait: Durat
         while let Some(i) = recv_from_radio(sock, radio, round, &mut buf)? {
             if let Incoming::Registers(pairs) = i {
                 for (a, v) in pairs {
+                    if a == regs::WRITE_STATUS && v & 0xFF == 1 && addrs.contains(&((v >> 16) as u16)) {
+                        unknown.push((v >> 16) as u16);
+                    }
                     if addrs.contains(&a) {
                         got.insert(a, v);
                     }
@@ -117,7 +149,7 @@ pub fn read_registers(sock: &UdpSocket, radio: Radio, addrs: &[u16], wait: Durat
             }
         }
     }
-    Ok(got)
+    Ok((got, unknown))
 }
 
 /// What the radio answered to an owner's write of one register (B8.4).

@@ -62,3 +62,17 @@ fn preflight_names_the_closed_bus_gate() {
     assert!(line("1.2").ends_with("not now") && text.contains("although the stored set holds a P-RX-2: the FPGA bus gate is closed"), "{text}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn p2_regs_shows_what_the_radio_does_not_have_as_absent() {
+    // The bench's record ends at 0x00CE (cap_length 0xCF), and 0x0301 is a register fw/v2 does
+    // not have (UNKNOWN_ADDRESS).
+    let f = bench_fake(Bench::test_build());
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl")).args(["p2", "regs", "127.0.0.1", "--port-offset", &f.radio.offset.to_string(), "0x00D0", "0x0301", "0x0300", "0x00BE"]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(text.lines().any(|l| l.starts_with("0x00d0") && l.contains("absent")), "{text}");
+    assert!(text.lines().any(|l| l.starts_with("0x0301") && l.contains("absent")), "{text}");
+    assert!(text.lines().any(|l| l.starts_with("0x0300") && !l.contains("absent")), "{text}");
+    assert!(text.lines().any(|l| l.starts_with("0x00be") && l.contains("0x00000003")), "tlm_count: {text}");
+}
