@@ -536,6 +536,8 @@ pub struct Radio {
     /// fast ones (every 10 ms while transmitting)
     pub tlm_next: Option<u64>,
     pub tlm_fast_next: Option<u64>,
+    /// the owner's last High Priority packet of the session (hp_gap_max_us)
+    pub last_hp_at: Option<u64>,
     pub hang_until: Option<u64>,
     /// the unkey ends a CW transmission at an element's end or the hang delay's end: the keyer goes on
     pub keyer_ends: bool,
@@ -699,6 +701,7 @@ impl Radio {
             ptt_cw_block: false,
             tlm_next: None,
             tlm_fast_next: None,
+            last_hp_at: None,
             hang_until: None,
             keyer_ends: false,
             straight_delta: None,
@@ -1698,6 +1701,7 @@ impl Radio {
     }
 
     fn end_session(&mut self, reason: u8, keep_counters: bool, out: &mut Vec<Tx>) {
+        self.last_hp_at = None; // hp_gap_max_us: the next session's first packet starts afresh
         let was_armed = self.armed();
         self.drop_arm(reason, out);
         if !was_armed {
@@ -1756,6 +1760,19 @@ impl Radio {
                     // 0058: every High Priority packet read from port 1027, from any source,
                     // before the subnet and owner checks
                     self.count("hp_rx");
+                    // a firmware extra after Table M-6, as fw's (5223767): the largest interval between two High
+                    // Priority packets of the owner within a session, in us of radio time, since power-on
+                    let owner = self.session.as_ref().map(|s| s.owner);
+                    if owner == Some(rx.src) {
+                        if let Some(t) = self.last_hp_at {
+                            let gap = self.now.saturating_sub(t);
+                            let m = self.stats.entry("hp_gap_max_us".to_string()).or_insert(0);
+                            *m = (*m).max(gap);
+                        }
+                        self.last_hp_at = Some(self.now);
+                    } else if owner.is_none() {
+                        self.last_hp_at = None;
+                    }
                 }
                 if !self.own_subnet(ip) {
                     self.discard(rx.local_port, "outside-subnet");
