@@ -178,6 +178,41 @@ pub fn get(m: &impl Words) -> Counters {
     newest(m).map_or(Counters::default(), |n| n.2)
 }
 
+/// The newest counter slot as this run last read or wrote it (A3.5 "Counters"), so that after the
+/// start the block is not read again. The board reads kept RAM with tolerant reads under
+/// FAULTMASK, where a processor fault cannot be taken: the core locks up until the watchdog
+/// (0075 point 5; T-A3-62 on 5223767). After [`Newest::start`] every word of the counter slots
+/// was written in this power cycle by this firmware, which knows what it wrote, so a read would
+/// learn nothing. [`Newest::set`] writes the same words as [`set`] would, without its reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Newest(Option<(usize, u32, Counters)>);
+
+impl Newest {
+    /// At start, before any other use, as [`start`]: the only reads of the counter slots. Returns
+    /// the cache and whether counters were found.
+    pub fn start(m: &mut impl Words, power_lost: bool) -> (Self, bool) {
+        let (_, found) = start(m, power_lost);
+        (Newest(newest(m)), found)
+    }
+
+    /// The counters kept, as [`get`] would read them.
+    pub fn counters(&self) -> Counters {
+        self.0.map_or(Counters::default(), |n| n.2)
+    }
+
+    /// Keep new counters, as [`set`]: the slot that is not the newest, the next sequence number;
+    /// nothing written if unchanged. No read.
+    pub fn set(&mut self, m: &mut impl Words, c: &Counters) {
+        let (i, seq) = match self.0 {
+            Some((_, _, old)) if old == *c => return,
+            Some((i, s, _)) => (1 - i, s.wrapping_add(1)),
+            None => (0, 1),
+        };
+        write(m, i, &c.encode(seq));
+        self.0 = Some((i, seq, *c));
+    }
+}
+
 /// Keep new counters, in the slot that is not the newest valid one.
 pub fn set(m: &mut impl Words, c: &Counters) {
     let (i, seq) = match newest(m) {
@@ -230,6 +265,32 @@ mod tests {
 
     fn handover() -> Handover {
         Handover { first_check_us: 17, fault: Some(0x83), open: Some((2, 41)), reset: Flags { software: true, pin: true, ..Flags::default() }, unexpected_stop: true }
+    }
+
+    #[test]
+    fn the_cached_counters_read_nothing_after_start_and_write_what_set_writes() {
+        // T-A3-62 on 5223767: a fault raised inside a tolerant read (FAULTMASK) locks the core
+        // up. After the start, Newest reads no kept word, and writes word for word what kept::set
+        // writes, so the next start (kept::get reading the block) sees the same counters.
+        let steps = [NEW, Counters { trip_count: 6, ..NEW }, Counters { trip_count: 6, ..NEW }, Counters { entries: [2, 2, 0], ..NEW }, OLD];
+        for power_lost in [false, true] {
+            for newer in [0, 1] {
+                let (mut a, mut b) = (ram(newer), ram(newer));
+                let (_, fa) = start(&mut a, power_lost);
+                let (mut n, fb) = Newest::start(&mut b, power_lost);
+                assert_eq!(fa, fb);
+                assert_eq!(n.counters(), get(&a));
+                let reads = b.reads.get();
+                for c in &steps {
+                    set(&mut a, c);
+                    n.set(&mut b, c);
+                    assert_eq!(n.counters(), *c);
+                    assert_eq!(a.w, b.w, "the same words, power lost {power_lost}, newer {newer}, {c:?}");
+                }
+                assert_eq!(b.reads.get(), reads, "no read after the start");
+                assert_eq!(get(&b), OLD, "the next start reads what the cache kept");
+            }
+        }
     }
 
     #[test]

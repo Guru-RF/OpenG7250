@@ -65,21 +65,44 @@ pub fn take_handover() -> Option<Handover> {
     kept::take_handover(&mut Mem)
 }
 
+/// The counter slots as last read at the start or written since (kept::Newest): after [`start`]
+/// the counters are never read from kept RAM again. Every kept read is a tolerant read under
+/// FAULTMASK, and a processor fault raised there cannot be taken: the core locks up until the
+/// watchdog, with no `restart: processor fault` line (0075 point 5; T-A3-62 on 5223767, where
+/// the net loop's every idle pass read the 12 counter words for GET_STATS).
+static NEWEST: cortex_m::interrupt::Mutex<core::cell::Cell<Option<kept::Newest>>> = cortex_m::interrupt::Mutex::new(core::cell::Cell::new(None));
+
 /// At start, before any other use: `power_lost` from the reset flags (power-on or brown-out).
 /// Returns the counters kept over the reset, and whether they were found (false after a power
-/// loss, or when a previous stage overwrote the block: then they start again at 0).
+/// loss, or when a previous stage overwrote the block: then they start again at 0). The only
+/// read of the counter slots in a run.
 pub fn start(power_lost: bool) -> (Counters, bool) {
-    kept::start(&mut Mem, power_lost)
+    let (n, found) = kept::Newest::start(&mut Mem, power_lost);
+    cortex_m::interrupt::free(|cs| NEWEST.borrow(cs).set(Some(n)));
+    (n.counters(), found)
 }
 
-/// The counters kept (zero if none; after [`start`] there always are some).
+/// The counters kept (zero if none; after [`start`] there always are some). From RAM after the
+/// start; read from the block only before it.
 pub fn get() -> Counters {
-    kept::get(&Mem)
+    match cortex_m::interrupt::free(|cs| NEWEST.borrow(cs).get()) {
+        Some(n) => n.counters(),
+        None => kept::get(&Mem),
+    }
 }
 
-/// Keep new counters (call on every change).
+/// Keep new counters (call on every change). After the start no kept word is read for it.
 pub fn set(c: &Counters) {
-    kept::set(&mut Mem, c)
+    cortex_m::interrupt::free(|cs| {
+        let cell = NEWEST.borrow(cs);
+        match cell.get() {
+            Some(mut n) => {
+                n.set(&mut Mem, c);
+                cell.set(Some(n));
+            }
+            None => kept::set(&mut Mem, c),
+        }
+    })
 }
 
 /// The commanded-reset word (A1.7; 0078): set as the last write before a commanded reset, after
