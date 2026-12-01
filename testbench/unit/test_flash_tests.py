@@ -318,3 +318,25 @@ class UnfiredEraseCut(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CompactionCauses(unittest.TestCase):
+    """0104 items 2 and 4: the causes are fixed words; "(forced)" never where the bench forced none (a release build
+    never logs it)."""
+
+    def judge(self, lines, forced_asked=False):
+        ctx = Ctx({"radio": {"ip": "127.0.0.1"}})
+        t_flash.compaction_causes(ctx, lines, "x", forced_asked)
+        return [c["name"] for c in ctx.checks if not c["ok"]]
+
+    def test_the_five_causes_pass(self):
+        lines = [t_flash.COMPACTION.format(c) for c in t_flash.CAUSES] + ["config: something else"]
+        self.assertEqual(self.judge(lines), [])
+
+    def test_forced_fails_unless_asked(self):
+        lines = [t_flash.COMPACTION.format("forced")]
+        self.assertTrue(any("forced" in n for n in self.judge(lines)))
+        self.assertEqual(self.judge(lines, forced_asked=True), [])
+
+    def test_an_unknown_cause_fails(self):
+        self.assertTrue(any("one of 0104's causes" in n for n in self.judge(["store: compaction (whatever)"])))

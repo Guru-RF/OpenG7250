@@ -994,6 +994,23 @@ def compaction_cause(ctx, u, n0: int, label: str, cause: str):
     ctx.eq(f"{label}: one compaction logged, with its cause (0104)", lines, [COMPACTION.format(cause)])
 
 
+CAUSES = ("C-3", "sector full", "stale secret", "factory reset", "calibration cleared")  # 0104 item 2, every build
+FORCED = "forced"  # 0104 item 2: a test build only, a compaction the bench asks for
+
+
+def compaction_causes(ctx, lines: list[str], label: str, forced_asked: bool = False):
+    """0104 items 2 and 4 over a test's log: every compaction line names one of the fixed causes; "(forced)" only
+    where the bench asked for one (a test build's own trigger). The bench never asks, so "(forced)" in its log fails
+    the test on any build, and a release build never logs it (item 4: it would fail T-A1-92)."""
+    comp = [t for t in lines if t.startswith("store: compaction")]
+    odd = [t for t in comp if t not in {COMPACTION.format(c) for c in CAUSES + (FORCED,)}]
+    ctx.check(f"{label}: every compaction line names one of 0104's causes", not odd, f"{odd[:3]}")
+    forced = [t for t in comp if t == COMPACTION.format(FORCED)]
+    if not forced_asked:
+        ctx.check(f"{label}: no 'store: compaction (forced)': the bench forced none, and a release build never logs it "
+                  "(0104 item 4)", not forced, f"{len(forced)} forced in {len(comp)} compactions")
+
+
 def map_commit_k(ctx, smap, erase: dict, ref: list[int], label: str) -> int | None:
     """0104: the commit word of the generation this write made, by the build's store map: the begin record at the
     start of the erased sector names commit_address, whose flash word holds the commit word. Its place (1-based) in

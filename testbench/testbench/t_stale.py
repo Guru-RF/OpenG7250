@@ -225,6 +225,11 @@ def t_a1_92(ctx: Ctx):
     slot = ident(ctx).get(23, b"")[:1]
     if has(ctx, "sock.log"):
         ctx.fixture("sock.log", action="start")
+    from .t_flash import compaction_causes, log_end, proposed_on
+    log0 = None
+    if proposed_on(ctx, "0104"):  # 0104 items 2 and 4: the compaction lines of this test, judged after the put-back
+        with mg(ctx, original) as u:
+            log0 = log_end(u)
     cases = [stale_at_start, compaction, unrecognised_word, cut_erase, cut_compaction, fall_back, older_generation, stricter_record,
              newer_than_record, lost_sector, foreign, config_only]
     broken = ""
@@ -252,6 +257,11 @@ def t_a1_92(ctx: Ctx):
                         broken = case.__name__
     finally:
         put_back(ctx, st, original, snapshot)
+    if log0 is not None:
+        from .mgmt import read_log
+        with mg(ctx, original) as u:
+            lines = [t for _, _, t in read_log(u.c, log0 + 1, complete=True)]
+        compaction_causes(ctx, lines, "the store's compactions in this test (0104)")
     ctx.notes.append("the FACTORY_RESET whose second erase fails is judged in T-A1-39; 'other store writes at a start compact when the "
                      "live sector is full' is not judged (only the firmware knows its store's fill level)")
     planned_cuts_seen(ctx, st.missing)
