@@ -94,6 +94,44 @@ ON8ST before going on, unless every one of these holds:
 At the band limit it skips the higher drives of that frequency. Any of these is a stop of the
 step.
 
+**With the testbench's radio-day: one sequence.** As agreed with tb on 2026-12-01 (cross-check
+of tb/v1.1 71b487f against ctl/main 0161088; tb's stage changes follow openg7250's go). One
+command at a time, never two processes against the radio; each tool ends its own P2 session.
+Both write into DAYDIR (tb with `-o DAYDIR/tb`), so `report day DAYDIR` holds the whole day.
+1. ctl: `preflight HOST`, the start state, `check HOST`.
+2. tb stage 1 (no RF): the drill with keying refused, then the needs-radio tests without a TX
+   part.
+3. ctl: protocol 1.2 is ctl's alone, and tb's T-B6-28 writes nothing.
+   1. `measure rx` twice (the second after a power cycle, `--compare`);
+   2. `measure rx1-file`, verdict pass;
+   3. a third `measure rx --keep`, which writes and keeps the P-RX-2 set.
+4. tb stage 2: the "rx kept" confirmation, then T-B6-28 as a test on the kept set, then the
+   other B6 tests (the generator with its known tone for T-B6-11 and -12).
+5. ctl: `p2 rate`, `measure rxlevel`, and the supply step 2.2 (`measure supply`); tb confirms
+   "ctl's supply step 2.2 done" at the start of stage 3.
+6. tb stage 3 (measurement build, 5 W cap):
+   1. the drill at 5 W;
+   2. the bias (P-PWR-5, `calibration add`; tb confirms it);
+   3. ctl's keyed sweeps 6 and 7 at 5 W, then `sen1-file`, `pwr1-file` and `measure check`, and
+      the entries written with `calibration add`; tb confirms "P-SEN-1 and P-PWR-1 written";
+   4. then tb's keyed tests, one at a time, with the PA temperature after each.
+7. The cap raised, between sessions (step 8): ctl's sweeps again first at the new cap, then
+   tb's keyed tests at it.
+8. tb stage 4 (keyed conformance, counted) only on a release build with record tx bit 4 = 1.
+9. ctl: `measure check DAYDIR/*.json`, then `report day DAYDIR`.
+
+**The drive before P-PWR-1** (spec a321d95, under review: 0105 item 4 and protocol 6.2
+sharpened).
+- It is a cap, set with the measurement flag together with the power cap: at most 25 (10 % of
+  full scale) at the first setting after a reset.
+- It may be raised only between sessions, after the wattmeter has been read at the cap in
+  force (for example 25, 64, 128, 255).
+- The radio keys at the lower of the drive asked and the drive cap. So each 6.2 sweep covers
+  the drives up to the cap in force only, and the upper points of P-PWR-1 come over several
+  sessions.
+- Give `measure pwr` only drives up to the cap in force. A drive above it is keyed at the cap,
+  and its reading would belong to another drive.
+
 **Not covered by g7250ctl yet** (named, not hidden): the logging of steps 4, 5, 9 and 10. They
 wait on 0112, 0098 and 0094; `--section` does not accept 6.1, 4, 3 or 5 today.
 
