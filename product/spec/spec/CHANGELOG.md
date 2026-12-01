@@ -217,7 +217,7 @@ annex; L12: every address of `spec/register-map.yaml` appears in B8's text, and 
 address B8 names outside Table B8-1 falls in a register of the YAML (0xFFFF, padding, excepted)
 (2026-12-01).
 
-Not changes in force: the proposed decisions 0084–0112 and the draft encodings of Annex P
+Not changes in force: the proposed decisions 0084–0115 and the draft encodings of Annex P
 (Tables P-2, P-3 and P-4, marked "proposed, not in force") wait for ON8ST; they are listed in
 `product-handover.md`.
 

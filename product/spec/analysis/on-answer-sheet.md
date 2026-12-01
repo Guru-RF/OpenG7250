@@ -1,6 +1,7 @@
 # Answer sheet for ON8ST
 
-- Status: analysis, 2026-12-01. Changes nothing. Every open choice that is ON8ST's, numbered, so
+- Status: analysis, 2026-12-01. Changes nothing. Items 49, 52 and 53 are now decisions 0113, 0114
+  and 0115 (proposed). Every open choice that is ON8ST's, numbered, so
   that they can be answered in one go: per number "a", "b", "c" or a change. "Rec." is the
   recommended option. Background per decision: `analysis/decision-sheet-0084-0112.md` and the
   decision files. Acceptance is then one build and one push (`analysis/acceptance-plan-0084-0112.md`).
@@ -83,7 +84,7 @@ value. Details: `analysis/measurement-protocols.md`.
 
 | # | Question | Options | Rec. | Why |
 |---|----------|---------|------|-----|
-| 49 | The bench's I&Q feed while a test holds PTT on the radio (protocols 0.2). Nothing is in force: openg7250's provisional "zero for every test" is withdrawn, because zero broke T-A3-02, -14 and -24. The proposal is tb's declared feed: quiet for the SWR and fault tests, zero where a test judges "RF not commanded" | (a) zero for every test that sends none of its own; (b) a quiet non-zero feed for every such test, as the reference model's I = +64; (c) each test declares its feed: zero, quiet or its own | **c**, as tb declares it | zero leaves "RF not commanded", so the "RF while not keyed" check runs inside the key; quiet commands RF, which the SWR and fault tests need; only the test knows which it judges |
+| 49 | The bench's I&Q feed while a test holds PTT on the radio (protocols 0.2). Nothing is in force: openg7250's provisional "zero for every test" is withdrawn, because zero broke T-A3-02, -14 and -24. The proposal is tb's declared feed: quiet for the SWR and fault tests, zero where a test judges "RF not commanded" **Now decision 0113 (proposed): answer it there, as for A.** | (a) zero for every test that sends none of its own; (b) a quiet non-zero feed for every such test, as the reference model's I = +64; (c) each test declares its feed: zero, quiet or its own | **c**, as tb declares it | zero leaves "RF not commanded", so the "RF while not keyed" check runs inside the key; quiet commands RF, which the SWR and fault tests need; only the test knows which it judges |
 | 50 | The first flash | drill F1 (P-SYS-5) first, with its own go | give the go when the bench is ready | no flash without a proven way back |
 | 51 | The first key | P-SYS-1 shown or a mitigation decided (0093), then your go | go only after 10 | the pin states before the boot stage are not known |
 
@@ -91,8 +92,8 @@ value. Details: `analysis/measurement-protocols.md`.
 
 | # | Question | Options | Rec. | Why |
 |---|----------|---------|------|-----|
-| 52 | S1: no streaming installer, so no return to stock over the network, though A1.8a item 3 asks for it once F1 has passed | (a) build it before r1.0; (b) name the deviation in the spec and release notes: return to stock through the controller only in r1.0 | b for r1.0, a later | the controller path is the recovery path and stays intact; the installer is large work |
-| 53 | S2: `tx` bit 4 is never set at run time, and TX calibration is fixed at build time, though A1.12 item 3 asks for bit 4 from the stored set | (a) build the run-time TX path (fw PLAN 33) before r1.0; (b) name the deviation: r1.0 ships with transmit locked | a if r1.0 is to include M4 (design note §6; 0036); otherwise b, with a decision that r1.0 ships before M4 | r1.0 is M1–M5 with transmit (0036); without the path, no unit can ever transmit |
+| 52 | S1: no streaming installer, so no return to stock over the network, though A1.8a item 3 asks for it once F1 has passed **Now decision 0114 (proposed): answer it there, as for A.** | (a) build it before r1.0; (b) name the deviation in the spec and release notes: return to stock through the controller only in r1.0 | b for r1.0, a later | the controller path is the recovery path and stays intact; the installer is large work |
+| 53 | S2: `tx` bit 4 is never set at run time, and TX calibration is fixed at build time, though A1.12 item 3 asks for bit 4 from the stored set **Now decision 0115 (proposed): answer it there, as for A.** | (a) build the run-time TX path (fw PLAN 33) before r1.0; (b) name the deviation: r1.0 ships with transmit locked | a if r1.0 is to include M4 (design note §6; 0036); otherwise b, with a decision that r1.0 ships before M4 | r1.0 is M1–M5 with transmit (0036); without the path, no unit can ever transmit |
 
 ## F. Pending with P-PWR-2
 
