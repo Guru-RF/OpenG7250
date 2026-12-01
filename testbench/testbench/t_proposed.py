@@ -973,3 +973,111 @@ def t_b10_48(ctx: Ctx):
                           f"reduce {got.get('reduce')}")
     finally:
         ctx.fixture("pa.detector", kind="mean")
+
+
+# ---- batch 10: 0105 -----------------------------------------------------------------------------------------------
+
+NOT_CALIBRATED_ARM = 12  # TX_ARM_STATE [15:8] (Table B8-3)
+
+
+def meas_flag(u, cap_mw: int | None, raw: bytes | None = None):
+    """SET_MEASUREMENT_FLAG (0x0070; 0105): (status, cap in force) of the reply."""
+    r = u.req("SET_MEASUREMENT_FLAG", raw if raw is not None else cap_mw.to_bytes(4, "big"))
+    if not r:
+        return None, None
+    p = r.get("payload") or b""
+    return r["status"], (int.from_bytes(p[:4], "big") if len(p) >= 4 else None)
+
+
+def bare_owner(ctx, h, arm: bool):
+    """An owner session set up as Owner.setup does, without its check of record tx bit 4 (a measurement build arms
+    with bit 4 at 0). Returns (Owner, TX_ARM_STATE after the arm, the record)."""
+    from .p2 import PORT_DDC, PORT_DISC, PORT_DUC, PORT_HP, PORT_REG, TX_MODE_CLASS, ddc_specific, duc_specific, \
+        general, high_priority, need_record, parse_regs
+    from .t_atu import F_TX
+    o = Owner(ctx, h)
+    o.hp = dict(duc0_hz=F_TX, drive=255)
+    rec = need_record(ctx, h)
+    h.send(PORT_DISC, general(pa=True))
+    h.send(PORT_DDC, ddc_specific(192, True))
+    h.send(PORT_DUC, duc_specific(cw=0, speed=20, weight=50, hang=0))
+    h.send(PORT_HP, high_priority(run=True, **o.hp))
+    h.running, h.hp_kw = True, dict(o.hp)
+    pairs = sum((parse_regs(d) for _, d, _ in h.recv(0.3, PORT_REG)), [])
+    h.write([(TX_MODE_CLASS, CLASS_SSB)])
+    st = None
+    if arm:
+        tok = need_token(ctx, h, pairs)
+        st = value(h.write([(TX_ARM, tok ^ ARM_MAGIC)]), TX_ARM_STATE)
+        o.idle(0.05)
+    return o, st, rec
+
+
+@test("T-A1-104", own_boot=True, whole=True)
+def t_a1_104(ctx: Ctx):
+    """A release build answers SET_MEASUREMENT_FLAG with 16; a measurement build (reference model, no calibration
+    set) accepts an arm while the flag is set and rejects it with NOT_CALIBRATED without it; tx bit 4 stays 0; the
+    flag is refused with 57 during a P2 session and is gone after a RESTART; a first cap above 5 W gets 48; keyed,
+    forward power stays within the cap (Annex P, "Measurement build"; A1.12 item 3; B10.2 item 3; 0105).
+    The release half runs on a model without --proposed 0105, the measurement half on one with it (and --tx
+    locked); each names the other a part."""
+    from .t_stored import restart_cmd
+    from .t_update import secret, updating
+    s = secret(ctx)
+    if not proposed(ctx, "0105"):
+        with updating(ctx, s, restart_at_end=False) as u:
+            ctx.eq("a release build: SET_MEASUREMENT_FLAG answered 16", meas_flag(u, 5_000)[0], 16)
+        ctx.part("the measurement build's half: judged on a reference model started with --proposed 0105")
+        return
+    for f in ("pa.detector", "pa.observe"):
+        ctx.need(f)
+    from .p2 import wait_reachable
+    from .t_m3_caps import Load
+    from .t_m3_power import at_most
+    with Host(ctx.net) as h:
+        o, st, rec = bare_owner(ctx, h, arm=True)
+        if rec[0x20] >> 4 & 1:
+            raise Skip("TX calibrated here (record tx bit 4 = 1): the measurement build needs a model without a "
+                       "calibration set (--tx locked)")
+        ctx.eq("no flag: the arm rejected with NOT_CALIBRATED", None if st is None else (st & 0xF, st >> 8 & 0xFF),
+               (0, NOT_CALIBRATED_ARM))
+        h.stop()
+    with updating(ctx, s, restart_at_end=False) as u:
+        ctx.eq("a payload of 3 bytes: 17", meas_flag(u, None, raw=b"\x00\x13\x88")[0], 17)
+        ctx.eq("a first cap above 5 W (6000 mW): 48", meas_flag(u, 6_000)[0], 48)
+        ctx.eq("a first cap of 5 W: 0, cap in force 5000 mW", meas_flag(u, 5_000), (0, 5_000))
+    ctx.fixture("pa.detector", kind="pep_env")
+    try:
+        with Host(ctx.net) as h:
+            o, st, rec = bare_owner(ctx, h, arm=True)
+            ctx.eq("the flag set: the arm accepted", None if st is None else st & 0xF, 1)
+            ctx.eq("tx bit 4 stays 0 (the record of this session)", rec[0x20] >> 4 & 1, 0)
+            with updating(ctx, s, restart_at_end=False) as u:
+                ctx.eq("the flag during a P2 session: 57", meas_flag(u, 5_000)[0], 57)
+            try:
+                with Load(h, 1.0):
+                    o.set(ptt=True)
+                    obs = watch(ctx, o, 0.3)
+                    o.set(ptt=False)
+                    o.idle(0.06)
+            finally:
+                o.set(ptt=False)
+                o.idle(0.06)
+                h.stop()
+        peps = [x.get("pep_mw") for x in obs if x.get("pep_mw")]
+        ctx.check("keyed under the flag: windows with forward power", len(peps) >= 5, f"{len(peps)} windows")
+        at_most(ctx, "keyed: the highest window PEP within the cap (5 W)", max(peps, default=None), 5_000.0)
+    finally:
+        ctx.fixture("pa.detector", kind="mean")
+    # the session end cleared the flag (0105); set it again, then RESTART
+    with updating(ctx, s, restart_at_end=False) as u:
+        ctx.eq("set again between sessions (5 W): 0", meas_flag(u, 5_000)[0], 0)
+    if not restart_cmd(ctx, s):
+        return
+    wait_reachable(ctx, "RESTART", 40)
+    with Host(ctx.net) as h:
+        o, st, rec = bare_owner(ctx, h, arm=True)
+        ctx.eq("after the RESTART the flag is gone: the arm rejected with NOT_CALIBRATED",
+               None if st is None else (st & 0xF, st >> 8 & 0xFF), (0, NOT_CALIBRATED_ARM))
+        h.stop()
+    ctx.part("a release build answers 16: judged on a reference model without --proposed 0105")
