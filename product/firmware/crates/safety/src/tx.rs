@@ -598,6 +598,16 @@ mod tests {
     }
 
     #[test]
+    fn the_underrun_time_of_the_set_is_judged_at_its_bounds_p_tim_2() {
+        // P-TIM-2: 2-500 ms. One below each bound leaves the set incomplete for TX.
+        for (ms, ok) in [(0, false), (1, false), (2, true), (500, true), (501, false)] {
+            let m = Measured { underrun_ms: Some(ms), ..test_measured(false) };
+            assert_eq!(m.complete_for_tx(), ok, "{ms} ms");
+        }
+        assert!(!Measured { underrun_ms: None, ..test_measured(false) }.complete_for_tx());
+    }
+
+    #[test]
     fn this_build_is_not_calibrated() {
         assert!(!MEASURED.complete_for_tx());
         assert!(Calibration::from_measured(&MEASURED).is_none());

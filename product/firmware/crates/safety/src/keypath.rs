@@ -925,6 +925,27 @@ mod tests {
     }
 
     #[test]
+    fn the_hang_delay_ends_the_cw_transmission_exactly_at_its_end_b10_5b() {
+        // B10.5b: keyed until the last element's end plus the hang delay, unkeyed at that ms.
+        let (mut tx, mut k, mut rf) = path();
+        k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
+        k.on_high_priority(cwx(true, false), 0, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(cwx(false, false), 10, &mut tx, &ctx(), &mut rf);
+        let mut t = 10;
+        while !(k.cw.idle() && k.cw.last_end().is_some()) {
+            t += 1;
+            k.tick(t, 500, 300_000, &mut tx, &mut rf);
+            assert!(t < 1000, "the element ends");
+        }
+        let e = k.cw.last_end().unwrap();
+        k.tick(e + 199, 500, 300_000, &mut tx, &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Cwx), "one ms before the hang delay's end: keyed");
+        k.on_high_priority(cwx(false, false), e + 199, &mut tx, &ctx(), &mut rf);
+        assert!(k.tick(e + 200, 500, 300_000, &mut tx, &mut rf), "at its end: unkeyed");
+        assert_eq!(k.tx_state() >> 16 & 0xFF, UnkeyReason::Released as u32);
+    }
+
+    #[test]
     fn break_in_ptt_and_cw_never_share_a_transmission() {
         let (mut tx, mut k, mut rf) = path();
         k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 300));

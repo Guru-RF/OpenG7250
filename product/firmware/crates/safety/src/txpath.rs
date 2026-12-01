@@ -176,6 +176,21 @@ mod tests {
     }
 
     #[test]
+    fn a_mismatch_held_exactly_hold_ms_is_the_fault_one_ms_less_is_not_a3_6b() {
+        // The boundary of A3.6b's hold: seen over HOLD_MS - 1 no fault, at HOLD_MS the fault.
+        let mut c = Check::new();
+        assert_eq!(c.observe(100, false, Some(M)), None, "the first sight");
+        assert_eq!(c.observe(100 + HOLD_MS - 1, false, Some(M)), None, "HOLD_MS - 1");
+        assert_eq!(c.observe(100 + HOLD_MS, false, Some(M)), Some(M), "exactly HOLD_MS");
+        // A clean check in between starts the run again.
+        let mut c = Check::new();
+        c.observe(0, false, Some(M));
+        c.observe(5, false, None);
+        assert_eq!(c.observe(HOLD_MS, false, Some(M)), None, "a new run from HOLD_MS");
+        assert_eq!(c.observe(2 * HOLD_MS, false, Some(M)), Some(M));
+    }
+
+    #[test]
     fn samples_during_flash_work_t_b5_22() {
         const HOLD: u32 = 10 * 64_000; // 10 ms at 64 MHz
         // Forced and released within the erase, seen for under 10 ms: no fault.

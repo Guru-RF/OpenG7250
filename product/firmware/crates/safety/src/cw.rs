@@ -470,6 +470,28 @@ mod tests {
     }
 
     #[test]
+    fn the_clamps_and_the_ramp_time_are_judged_at_their_bounds_b10_6() {
+        // Bytes 11-12 hang delay up to HANG_MAX_MS, byte 9 speed up to SPEED_MAX_WPM: at the
+        // bound used and not reported; one above used as the bound and reported clamped. Byte 17
+        // ramp time 5-10 ms, anything else 8.
+        let parse = |hang: u16, wpm: u8, ramp: u8| {
+            let mut p = [0u8; 60];
+            p[9] = wpm;
+            p[11..13].copy_from_slice(&hang.to_be_bytes());
+            p[17] = ramp;
+            DucSettings::parse(&p)
+        };
+        let (d, c) = parse(HANG_MAX_MS, SPEED_MAX_WPM, 8);
+        assert_eq!((d.hang_ms, d.speed_wpm, c), (HANG_MAX_MS, SPEED_MAX_WPM, Clamped { hang: None, speed: None }), "at the bounds");
+        let (d, c) = parse(HANG_MAX_MS + 1, SPEED_MAX_WPM + 1, 8);
+        assert_eq!((d.hang_ms, d.speed_wpm), (HANG_MAX_MS, SPEED_MAX_WPM));
+        assert_eq!(c, Clamped { hang: Some(HANG_MAX_MS + 1), speed: Some(SPEED_MAX_WPM + 1) }, "one above: clamped and reported");
+        for (ramp, used) in [(4, 8), (5, 5), (10, 10), (11, 8), (0, 8)] {
+            assert_eq!(parse(0, 20, ramp).0.ramp_ms, used, "ramp {ramp}");
+        }
+    }
+
+    #[test]
     fn parse_and_session_start() {
         let mut p = [0u8; 60];
         p[5] = 0x80 | 0x40 | 0x20 | 0x08 | 0x02;
