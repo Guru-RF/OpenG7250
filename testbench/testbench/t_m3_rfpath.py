@@ -1076,6 +1076,13 @@ def t_a3_25(ctx: Ctx):
                        None if ts is None else ts & 1, 1)
                 rec = [e for e in p.events() if e["kind"] == "atu_recall" and e["t_us"] >= rt]
                 ctx.check("no recall at the retune (0103: the same state)", not rec, f"recalls {rec[:2]}")
+                # spec (2 Dec, 0103 point 5): a change of entry while keyed unkeys by the TX-frequency rule, reason 6
+                # (each entry its own RF-path state until P-RF-1), not 4 (that is only out of the ranges)
+                o.set(duc0_hz=F21)
+                o.idle(0.15)
+                ts = tx_state(h)
+                ctx.eq("a retune to another tx_band entry while keyed: unkeyed, reason 6 (the TX-frequency rule; 0103)",
+                       None if ts is None else (ts & 1, ts >> 16 & 0xFF), (0, 6))
                 ctx.part("a retune that would recall another ATU state unkeys with reason 6: no such retune inside a "
                          "tx_band entry under 0103 (one state per entry and antenna)")
                 return
