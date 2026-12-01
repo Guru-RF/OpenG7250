@@ -351,6 +351,19 @@ clear and PA enable clear on every path. Dropping a session unkeys it and sends 
 
 ## Measurement tools (Annex P)
 
+`preflight <host>` is the read-only look before a radio day. It shows:
+- IDENTIFY and P2 discovery;
+- the record's `tx` bits 1 and 4, DDC0 and its rates, `status_fill` (forward, reverse, supply)
+  and the TX ranges with their maximum;
+- the calibration set against the freeze rule, and the filled bits of a P-SEN-1 entry;
+- the session owner, the update state, the secret, `SAFETY_STATE` and `FAULT_CODE`.
+
+Then, for each protocol of measurement-protocols.md in the order of 0.1, it says "can start" or
+"not now" with the reasons: another session, a fault, no secret, DDC0 not offered, a word not
+filled, TX not calibrated, no band above 0 W, or a proposal not in force (0098, 0105, 0112,
+0094). What the radio cannot show is a "note", never a guess. Exit 3 if a part could not be
+read; it asks for no secret and writes nothing.
+
 `measure check FILE...` checks data files against measurement-protocols.md 0.5 and the value
 forms ctl knows (1.3 P-RX-2, 2.6 P-SEN-1, 6.2 P-PWR-1). It lists every deviation:
 - a missing or unknown field, a wrong type, an integer written with a fraction or outside its

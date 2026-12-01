@@ -103,8 +103,22 @@ fn record() -> Vec<(u16, u32)> {
     v
 }
 
+/// IDENTIFY of an idle radio with its secret set: as `identify_payload`, with a serial, tag 11
+/// (secret set) 1 and tag 14 (the owner) zeros.
 fn identify() -> Vec<u8> {
-    let mut p = super::identify_payload(0xaa, 1000);
+    let base = super::identify_payload(0xaa, 1000);
+    let mut p = Vec::new();
+    let mut i = 0;
+    while i + 2 <= base.len() {
+        let (t, n) = (base[i], base[i + 1] as usize);
+        let v = &base[i + 2..i + 2 + n];
+        match t {
+            14 => p.extend([14, 6, 0, 0, 0, 0, 0, 0]),
+            _ => p.extend([&[t, n as u8][..], v].concat()),
+        }
+        i += 2 + n;
+    }
+    p.extend([11, 1, 1]);
     p.extend([3, 9]);
     p.extend(b"7250-0042");
     p

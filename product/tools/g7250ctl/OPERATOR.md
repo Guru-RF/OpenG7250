@@ -45,6 +45,7 @@ Add `--json` for machine-readable output. Errors go to stderr.
 | Supply words against the DMM (P-SEN-1 step 2.2) | `g7250ctl measure supply HOST --out FILE.csv` |
 | The P-SEN-1 data file from the logged CSVs | `g7250ctl measure sen1-file HOST --meta FILE --supply FILE.csv --out-dir DIR` |
 | Receive levels at known generator levels | `g7250ctl measure rxlevel HOST --out FILE.csv --f0 HZ` |
+| Before a radio day: what the radio says and which protocols can start | `g7250ctl preflight HOST` |
 | Check data files against the protocols' form (0.5) | `g7250ctl measure check FILE` |
 | Pack a radio day's folder for spec (SHA256SUMS, summary) | `g7250ctl report day DIR` |
 | The P-PWR-1 data file from the 6.2 sweeps | `g7250ctl measure pwr1-file HOST --meta FILE --sweep FILE.csv --out-dir DIR` |

@@ -17,6 +17,11 @@ printed, and decide with ON8ST before going on.
   and the ATU latches after a reset, are not known ([HIS] HIS 90, "Safe order").
 - No PTT, keys or CAT transmit command outside phase 6.
 - Keep every output: make one folder for the session and run each command with `| tee FILE`.
+- Before phase 1, `g7250ctl preflight HOST` (read only) shows the radio's identity and build,
+  the record's tx bits, DDC0 rates, status words and TX ranges, the calibration set, the
+  session and safety state, and which protocols can start now and why not. A "note:" line is
+  something the radio cannot show (a test build, a proposal not in force): check it on the
+  bench.
 - Before phase 1, keep the radio's state:
   - `g7250ctl info ADDR`;
   - `g7250ctl logs ADDR`;

@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 ON8ST
+//! `g7250ctl preflight HOST`: before a radio day, what the radio says about itself (read only),
+//! and from it which protocols of measurement-protocols.md can start now, in the order of 0.1,
+//! and why not otherwise. A reason the radio cannot show (a test build, a proposal not in force)
+//! is named as such, never guessed.
+
+use std::fmt::Write as _;
+
+use crate::measure::pwr::Band;
+
+/// What the radio said. `None` where it was not read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Facts {
+    /// The P2 session owner (IDENTIFY tag 14), if a session runs.
+    pub owner: Option<String>,
+    /// IDENTIFY tag 10: 0 normal.
+    pub update_state: u8,
+    pub secret_set: bool,
+    /// Record `tx` (0x20) bits 1 and 4.
+    pub tx_implemented: bool,
+    pub tx_calibrated: bool,
+    /// Record `streams` bit 0 and `ddc_rates`.
+    pub ddc0_offered: bool,
+    pub ddc_rates: Vec<u16>,
+    /// Record `status_fill` (0x00B9).
+    pub status_fill: Option<u32>,
+    pub bands: Vec<Band>,
+    /// The calibration set's entry ids.
+    pub entries: Vec<String>,
+    /// The P-SEN-1 entry's `filled` byte (Table P-2 offset 2), if the set holds one.
+    pub sen1_filled: Option<u8>,
+    pub safety_state: Option<u32>,
+    pub fault_code: Option<u32>,
+}
+
+impl Facts {
+    fn filled(&self, bit: u32) -> bool {
+        self.status_fill.is_none_or(|f| f >> bit & 1 == 1)
+    }
+}
+
+/// One protocol: its section, what it gives, the command, and why it cannot start (empty: it
+/// can). `notes` are what the radio cannot show.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Protocol {
+    pub section: &'static str,
+    pub what: &'static str,
+    pub command: &'static str,
+    pub blocked: Vec<String>,
+    pub notes: Vec<&'static str>,
+}
+
+/// The common blockers of a P2 session: another owner, an update in progress, a fault.
+fn session(f: &Facts) -> Vec<String> {
+    let mut b = Vec::new();
+    if let Some(o) = &f.owner {
+        b.push(format!("a P2 session runs (owner {o}); end it first"));
+    }
+    if f.update_state != 0 {
+        b.push(format!("update state {} (not normal): finish or roll back the update first", f.update_state));
+    }
+    if f.safety_state.is_some_and(|s| s != 0) || f.fault_code.is_some_and(|c| c != 0) {
+        b.push(format!("a fault (SAFETY_STATE {}, FAULT_CODE {})", f.safety_state.unwrap_or(0), f.fault_code.unwrap_or(0)));
+    }
+    b
+}
+
+fn keyed(f: &Facts) -> Vec<String> {
+    let mut b = session(f);
+    if !f.tx_implemented {
+        b.push("record tx bit 1 is 0: TX not implemented in this build".into());
+    }
+    if !f.tx_calibrated {
+        b.push("record tx bit 4 is 0: TX not calibrated, every key is refused (the measurement build of 0105 is proposed, not in force)".into());
+    }
+    if !f.bands.iter().any(|b| b.max_mw > 0) {
+        b.push("no tx_band entry with a maximum above 0 W".into());
+    }
+    if !f.filled(5) || !f.filled(6) {
+        b.push("status_fill: the forward or reverse word is not filled".into());
+    }
+    b
+}
+
+pub fn protocols(f: &Facts) -> Vec<Protocol> {
+    let p = |section, what, command, blocked, notes| Protocol { section, what, command, blocked, notes };
+    let mut rx = session(f);
+    if !f.secret_set {
+        rx.push("no secret set: measure rx writes the calibration set (authenticated)".into());
+    }
+    let mut level = session(f);
+    if !f.ddc0_offered {
+        level.push("DDC0 not offered (record streams bit 0 = 0; P-RX-2 not set, B6.1)".into());
+    }
+    let mut supply = session(f);
+    if !f.filled(10) {
+        supply.push("status_fill: the supply word (bytes 49-50) is not filled".into());
+    }
+    let waits = |what: &str| vec![what.to_string()];
+    vec![
+        p("1.2", "P-RX-2 confirmation (T-B6-28)", "measure rx, then measure rx1-file", rx, vec!["needs a build that takes a candidate P-RX-2 entry (the T-B6-28 test build); the radio does not say whether this one does", "the capture of 1.1 comes first, on the factory firmware"]),
+        p("4a", "receive levels per rate (P-SEN-5, provisional)", "measure rxlevel", level, vec![]),
+        p("2.2", "P-SEN-1 supply constant (no RF)", "measure supply", supply, vec!["N comes from the HIS (HIS-11), not from the radio"]),
+        p("6.1", "P-PWR-5 bias", "calibration add, between keyed steps", [keyed(f), waits("0112 (bias during 6.1) is proposed, not in force")].concat(), vec![]),
+        p("2.3-2.5", "P-SEN-1 forward and reverse power, detector kind", "measure pwr --key (2.3, 2.4-cw, 2.4-two_tone, 2.5), then measure sen1-file", keyed(f), vec!["the coupler comes from the HIS (HIS-08)"]),
+        p("6.2", "P-PWR-1 drive to power", "measure pwr --key --section 6.2 (twice), then measure pwr1-file", keyed(f), vec![]),
+        p("3", "P-SEN-2 read rates and response", "(no command yet)", [keyed(f), waits("GET_SENSORS_RAW (0098) is proposed, not in force")].concat(), vec![]),
+        p("4", "P-SEN-3 RF while not keyed", "(no command yet)", [keyed(f), waits("GET_SENSORS_RAW (0098) is proposed, not in force")].concat(), vec![]),
+        p("5", "P-PWR-2 limit values (board)", "(no command yet)", [keyed(f), waits("a board value under 0094 (b), proposed: it goes into Table P-1 by a spec change")].concat(), vec![]),
+    ]
+}
+
+/// The facts and the protocols, for a person.
+pub fn text(f: &Facts) -> String {
+    let mut s = String::new();
+    let yes = |b: bool| if b { "yes" } else { "no" };
+    let _ = writeln!(s, "session        {}", f.owner.as_deref().map(|o| format!("running, owner {o}")).unwrap_or("none".into()));
+    let _ = writeln!(s, "update state   {}", if f.update_state == 0 { "normal".to_string() } else { f.update_state.to_string() });
+    let _ = writeln!(s, "secret set     {}", yes(f.secret_set));
+    let _ = writeln!(s, "safety         SAFETY_STATE {}, FAULT_CODE {}", f.safety_state.map(|v| v.to_string()).unwrap_or("-".into()), f.fault_code.map(|v| v.to_string()).unwrap_or("-".into()));
+    let _ = writeln!(s, "record tx      implemented {}, calibrated {}", yes(f.tx_implemented), yes(f.tx_calibrated));
+    let _ = writeln!(s, "DDC0           {}", if f.ddc0_offered { format!("offered at {:?} ksps", f.ddc_rates) } else { "not offered".into() });
+    let fill = |bit: u32| if f.status_fill.is_none() { "unknown" } else if f.filled(bit) { "filled" } else { "not filled" };
+    let _ = writeln!(s, "status words   forward {}, reverse {}, supply {}", fill(5), fill(6), fill(10));
+    for (i, b) in f.bands.iter().enumerate() {
+        let _ = writeln!(s, "tx_band[{i}]     {}-{} Hz, maximum {} W", b.start_hz, b.stop_hz, b.max_mw as f64 / 1000.0);
+    }
+    let (have, missing) = crate::calset::freeze_status(&f.entries.iter().map(|e| (e.clone(), Vec::new())).collect::<Vec<_>>());
+    let _ = writeln!(s, "calibration    {} entries; freeze rule set: {}; missing: {}", f.entries.len(), if have.is_empty() { "none".into() } else { have.join(" ") }, if missing.is_empty() { "none".into() } else { missing.join(" ") });
+    if let Some(b) = f.sen1_filled {
+        let _ = writeln!(s, "P-SEN-1 filled forward {}, reverse {}, exciter {}, supply {}", yes(b & 1 != 0), yes(b & 2 != 0), yes(b & 4 != 0), yes(b & 8 != 0));
+    }
+    let _ = writeln!(s, "\nprotocols (measurement-protocols.md 0.1):");
+    for p in protocols(f) {
+        let _ = writeln!(s, "  {:<8} {:<52} {}", p.section, p.what, if p.blocked.is_empty() { "can start" } else { "not now" });
+        let _ = writeln!(s, "           {}", p.command);
+        for b in &p.blocked {
+            let _ = writeln!(s, "           - {b}");
+        }
+        for n in &p.notes {
+            let _ = writeln!(s, "           note: {n}");
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ready() -> Facts {
+        Facts {
+            secret_set: true,
+            tx_implemented: true,
+            tx_calibrated: true,
+            ddc0_offered: true,
+            ddc_rates: vec![48, 96],
+            status_fill: Some(0x7FF),
+            bands: vec![Band { start_hz: 7_000_000, stop_hz: 7_200_000, max_mw: 100_000 }],
+            safety_state: Some(0),
+            fault_code: Some(0),
+            ..Default::default()
+        }
+    }
+
+    fn by(f: &Facts, section: &str) -> Protocol {
+        protocols(f).into_iter().find(|p| p.section == section).unwrap()
+    }
+
+    #[test]
+    fn a_ready_radio() {
+        let f = ready();
+        for s in ["1.2", "4a", "2.2", "2.3-2.5", "6.2"] {
+            assert!(by(&f, s).blocked.is_empty(), "{s}: {:?}", by(&f, s).blocked);
+        }
+        // What no radio can unblock today.
+        assert!(by(&f, "3").blocked.iter().any(|b| b.contains("0098")));
+        assert!(by(&f, "6.1").blocked.iter().any(|b| b.contains("0112")));
+        assert!(by(&f, "5").blocked.iter().any(|b| b.contains("0094")));
+        assert!(by(&f, "1.2").notes[0].contains("does not say"));
+    }
+
+    #[test]
+    fn a_radio_before_calibration() {
+        let f = Facts { tx_calibrated: false, ddc0_offered: false, ..ready() };
+        assert!(by(&f, "2.2").blocked.is_empty(), "the supply step needs no TX");
+        assert!(by(&f, "4a").blocked[0].contains("DDC0 not offered"));
+        assert!(by(&f, "2.3-2.5").blocked.iter().any(|b| b.contains("tx bit 4 is 0")));
+        assert!(by(&f, "1.2").blocked.is_empty(), "the candidate makes DDC0: not a blocker");
+    }
+
+    #[test]
+    fn session_blockers() {
+        let f = Facts { owner: Some("192.168.1.10:50000".into()), safety_state: Some(1), secret_set: false, status_fill: Some(0), ..ready() };
+        let rx = by(&f, "1.2").blocked;
+        assert!(rx.iter().any(|b| b.contains("a P2 session runs")) && rx.iter().any(|b| b.contains("a fault")) && rx.iter().any(|b| b.contains("no secret")), "{rx:?}");
+        assert!(by(&f, "2.2").blocked.iter().any(|b| b.contains("supply word")));
+        let t = text(&f);
+        assert!(t.contains("session        running, owner 192.168.1.10:50000") && t.contains("status words   forward not filled"), "{t}");
+        assert!(t.contains("  2.2      P-SEN-1 supply constant (no RF)") && t.contains("not now"), "{t}");
+    }
+}

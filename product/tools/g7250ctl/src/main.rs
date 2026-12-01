@@ -6,6 +6,7 @@ mod cli_cal;
 mod cli_check;
 mod cli_measure;
 mod cli_p2;
+mod cli_preflight;
 mod cli_report;
 mod cli_stock;
 mod cli_update;
@@ -124,6 +125,14 @@ enum Cmd {
     P2 {
         #[command(subcommand)]
         op: cli_p2::P2Cmd,
+    },
+    /// Before a radio day, read only: the radio's identity and build, the record's tx bits,
+    /// DDC0 rates, status words and TX ranges, the calibration set, the session and safety
+    /// state, and which protocols of measurement-protocols.md can start now and why not
+    /// otherwise. Asks for no secret and writes nothing.
+    Preflight {
+        #[command(flatten)]
+        target: cli_p2::Target,
     },
     /// Read-only first-power-up check of a radio (or emulator): management, P2 discovery, the
     /// capability record, registers, a receive session, WATCHDOG_STATE and the arm refusal; one
@@ -269,6 +278,7 @@ fn run(cli: &Cli, policy: Policy) -> Outcome {
         Cmd::P2 { op } => cli_p2::run(cli.json, policy, op),
         Cmd::Measure { op } => cli_measure::run(cli.json, policy, op),
         Cmd::Check { target } => cli_check::run(policy, target),
+        Cmd::Preflight { target } => cli_preflight::run(policy, target),
         Cmd::Report(a) => cli_report::run(cli.json, policy, a),
         Cmd::Calibration { op: CalibrationOp::Get { addr } } => {
             let (mut c, to) = open(policy, addr)?;

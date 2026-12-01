@@ -16,6 +16,7 @@ pub mod hostload;
 pub mod json;
 pub mod measure;
 pub mod p2;
+pub mod preflight;
 pub mod reads;
 pub mod render;
 pub mod secret;
