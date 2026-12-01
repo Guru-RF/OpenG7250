@@ -414,6 +414,64 @@ mod tests {
     }
 
     #[test]
+    fn the_counters_over_the_starts_of_an_update_activation_trial_hang_crash_and_power_cut_a1_8() {
+        // Item 6 (the update path under power loss), the kept block's half; the store's half is
+        // in g7250-update's tests. An activation restarts commanded: no unexpected stop, the
+        // counters kept. A trial that hangs (watchdog) or crashes (fault line, the word cleared)
+        // enters WDT_RESET_AT_START, counted. A power cut in the trial starts the counts again
+        // and is no unexpected stop.
+        use crate::fault::code::WDT_RESET_AT_START;
+        let sw = Flags { software: true, pin: true, ..Flags::default() };
+        let wdt = Flags { independent_watchdog: true, pin: true, ..Flags::default() };
+        let power_on = Flags { power_on: true, brown_out: true, pin: true, ..Flags::default() };
+        let mut m = Ram { w: [0; WORDS], bad: [true; WORDS], reads: Cell::new(0), writes: vec![] };
+        // The start as the boot stage judges it (the word, the last entry kept), then the
+        // application's start; the boot stage clears the word at every start.
+        let start = |m: &mut Ram, flags: Flags, last: Option<(u32, &[u8])>| {
+            let stop = unexpected_stop(flags, read_commanded(m), last);
+            clear_commanded(m);
+            (stop, one_start(m, flags, stop))
+        };
+        let (_, (n, _, _)) = start(&mut m, power_on, None);
+        let mut c = n.counters();
+        c.trip_count = 3;
+        let mut n = n;
+        n.set(&mut m, &c);
+
+        // The activation: its reason line, then the word, then a software reset.
+        let line: &[u8] = b"restart: update-activated slot B";
+        assert!(is_reason_line(line));
+        set_commanded(&mut m, 40);
+        let (stop, (n, kept, f)) = start(&mut m, sw, Some((40, line)));
+        assert!(!stop && kept && f.class() == 0, "a commanded restart: no unexpected stop, nothing entered");
+        assert_eq!((n.counters().trip_count, n.counters().resets[1], n.counters().entries[2]), (3, 1, 0), "the counters kept, the reset counted");
+
+        // The trial hangs: the watchdog resets it.
+        let (_, (n, kept, f)) = start(&mut m, wdt, Some((41, b"start after software: log kept")));
+        assert!(kept && f.first_code() == WDT_RESET_AT_START as u32);
+        assert_eq!((n.counters().trip_count, n.counters().entries[2]), (3, 1));
+
+        // The trial crashes: the fault path clears the word, logs, resets by software.
+        set_commanded(&mut m, 42);
+        clear_commanded(&mut m);
+        let (stop, (n, _, f)) = start(&mut m, sw, Some((43, b"restart: processor fault bus")));
+        assert!(stop && f.first_code() == WDT_RESET_AT_START as u32, "the crash is an unexpected stop");
+        assert_eq!((n.counters().trip_count, n.counters().entries[2]), (3, 2));
+        // A word left from an older reason line does not hide it either.
+        set_commanded(&mut m, 40);
+        let (stop, (n, _, _)) = start(&mut m, sw, Some((44, b"restart: processor fault hard")));
+        assert!(stop);
+        assert_eq!(n.counters().entries[2], 3, "the third since power-on");
+
+        // A power cut in the trial: the counts start again; no unexpected stop is judged.
+        set_commanded(&mut m, 45);
+        let (stop, (n, kept, f)) = start(&mut m, power_on, Some((45, line)));
+        assert!(!stop && !kept && f.class() == 0);
+        assert_eq!(n.counters(), Counters::default());
+        assert_eq!(read_commanded(&m), None, "the boot stage cleared the word");
+    }
+
+    #[test]
     fn the_cache_writes_a_slot_without_any_readable_one_and_across_the_sequence_wrap() {
         // No readable slot after the start (both unreadable, the start's own writes cut): the
         // cache writes slot 0 with sequence 1, as kept::set does, and the next start finds it.
