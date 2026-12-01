@@ -266,8 +266,8 @@ answers "fixture not offered: <name>".
 
 ## `gpio.force`
 
-- Arguments: `pin` (a pin name as the cleared HIS names it); `target` "idr" (held input level, default), "odr"
-  (output bit written once) or "moder" (pin mode written once); `level` 0, 1 or null (release) for idr and odr, or
+- Arguments: `pin` (a pin name as the cleared HIS names it); `target` "idr" (the default; the level
+  is held), "odr" (written once) or "moder" (written once, with `mode`); `level` 0, 1 or null (release) for idr and odr, or
   `mode` input, output, af, analog or null for moder; `from_us`, `duration_us` (integers, emulated time);
   `at_power_on: true` (idr only) to hold the level from the next emulator's start.
 - Answer: `{pin, target, level|mode, t_us}`; at_power_on `{pin, target, level, at_power_on: true}`.
