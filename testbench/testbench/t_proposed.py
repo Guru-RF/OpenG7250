@@ -886,12 +886,20 @@ def t_a1_105(ctx: Ctx):
     instance's calibration set: run it on an instance of its own."""
     need_proposed(ctx, "0106")
     from .t_update import secret, updating
+    from .t_flash import proposed_on
+    from .t_mgmt import UNIT_IDS
+    # 0094 (b) point 6: a set holds unit ids only; Table P-4's board values are built in, their encoding serving the
+    # build and the model (0106 item 4), so under 0094 only the unit values are written and the board ones are a part
+    ex = {k: v for k, v in P4_EXAMPLES.items() if not proposed_on(ctx, "0094") or k in UNIT_IDS}
+    if len(ex) < len(P4_EXAMPLES):
+        ctx.part("Table P-4's board values (" + ", ".join(k for k in P4_EXAMPLES if k not in ex) + ") in a set: under "
+                 "0094 (b) built in, not data of a set (0094 point 6; 0106 item 4)")
     s = secret(ctx)
     with updating(ctx, s, restart_at_end=False) as u:
-        ctx.eq("all 12 values of Table P-4 in their encodings: 0", cal_write(ctx, u, dict(P4_EXAMPLES)), 0)
+        ctx.eq(f"all {len(ex)} values of Table P-4 a set may hold, in their encodings: 0", cal_write(ctx, u, dict(ex)), 0)
         held = cal_read(u)
-        for pid, v in P4_EXAMPLES.items():
-            ctx.eq(f"{pid} one byte too long: 48", cal_write(ctx, u, dict(P4_EXAMPLES, **{pid: v + b"\x00"})), 48)
+        for pid, v in ex.items():
+            ctx.eq(f"{pid} one byte too long: 48", cal_write(ctx, u, dict(ex, **{pid: v + b"\x00"})), 48)
         from .encodings import u32
         sen2 = lambda *sensors: bytes([len(sensors)]) + b"".join(bytes([k, i]) + u32(a) + u32(b) + u32(c)
                                                                     for k, i, a, b, c in sensors)
@@ -914,10 +922,11 @@ def t_a1_105(ctx: Ctx):
                 ("P-SEN-2 a kind and index pair given twice", "P-SEN-2", sen2((2, 0, 1_000, 2_000, 5),
                                                                               (2, 0, 1_000, 2_000, 5))),
                 ("P-TIM-2 a FIFO capacity of 0", "P-TIM-2", u32(0) + u32(75_000))):
-            ctx.eq(f"0106 point 5: {label}: 48", cal_write(ctx, u, dict(P4_EXAMPLES, **{pid: v})), 48)
+            if pid in ex:  # under 0094 a board id gets 48 for being one: its encoding rule is not what is shown
+                ctx.eq(f"0106 point 5: {label}: 48", cal_write(ctx, u, dict(ex, **{pid: v})), 48)
         ctx.eq("and nothing changed by the refused ones (GET_CALIBRATION as after the first write)", cal_read(u), held)
         ctx.eq("a P-SEN-5 of two receive ranges in rising order: accepted with the rest, 0",
-               cal_write(ctx, u, dict(P4_EXAMPLES, **{"P-SEN-5": rng((500_000, 30_000_000, -1000),
+               cal_write(ctx, u, dict(ex, **{"P-SEN-5": rng((500_000, 30_000_000, -1000),
                                                                      (50_000_000, 54_000_000, -1200))})), 0)
 
 
