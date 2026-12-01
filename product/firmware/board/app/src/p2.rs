@@ -437,6 +437,8 @@ impl P2 {
         self.regs.atu_tune = self.key.atu_tune_in_force();
         // ATU_MODE follows the key path (0100: a tuned cycle puts the ATU in line).
         self.regs.atu_mode = self.key.atu_mode(&self.tx);
+        // The tuned states are kept per antenna (0103): the one ANT_SELECT holds (0099).
+        self.key.set_antenna(self.regs.ant_select as u8);
         let a = self.key.atu_state(&self.tx);
         if a != self.regs.atu_state {
             self.regs.atu_state = a;
