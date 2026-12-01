@@ -199,6 +199,9 @@ until the image keys on the emulator and the bench writes it; a test made only o
 | T-A3-E06 | the new owner's PTT edge keys once PA enable is set again |
 | T-A3-E07, -E08 (U, L) | skip: SEND before the relays on a keyed retune; the relay sequence over 1000 retunes |
 | T-A3-E09 | keyed: another TX_MODE_CLASS releases SEND with reason 10 |
+| T-B10-E02, -E03 (U, L) | skip: SEND released at KEYED_TIMEOUT and after the underrun; T/R and SEND following key.log |
+| T-B10-E04 (L) | the rate and bits reasons 3 and 4 themselves: TX locked gives 14 first (as T-B10-10) |
+| T-B10-E05 (U, L) | skip: PA enable cleared while keyed releases SEND (reason 7) |
 
 ## Follow-ups
 
