@@ -33,12 +33,13 @@ P4 = {
     "P-RF-3": b"\x01" + u32(0) + u32(30_000),                         # guard time t_rf_off 30 ms
     "P-PWR-1": bytes([1, 2, 0]) + u32(0) + bytes([255]) + u32(150_000),  # drive 0 -> 0, 255 -> 150 W
     "P-PWR-3": b"\x00\x32",                                           # 5 % margin
-    "P-PWR-4": b"\x00",                                               # Table A3-2's reaction times suffice
+    "P-PWR-4": b"\x00" + u32(0),                                      # flag 0, time 0: always 5 bytes (0106 point 5)
     "P-PWR-5": bytes([0, 1, 0, 2, 0, 3]),                             # bias codes
     "P-SEN-2": bytes([1, 2, 0]) + u32(1_000) + u32(2_000) + u32(5),   # one sensor: 14 bytes per sensor
     "P-SEN-3": u32(500) + u32(10_000) + u32(5_000),                   # 500 mW, t_blank 10 ms, gap 5 ms
     "P-SEN-4": u32(5_000),                                            # 5 s
-    "P-SEN-5": bytes([1]) + u32(-1000),                               # full scale -10 dBm
+    "P-SEN-5": bytes([2]) + u32(500_000) + u32(30_000_000) + u32(-1000)  # receive ranges 0.5-30, 50-54 MHz,
+               + u32(50_000_000) + u32(54_000_000) + u32(-1000),              # full scale -10 dBm (0106 point 5)
     "P-TIM-1": u32(10),                                               # 10 ns
     "P-TIM-2": u32(9_600) + u32(75_000),                              # FIFO 9600 samples; underrun 75 ms
 }

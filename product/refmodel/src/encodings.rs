@@ -109,15 +109,50 @@ pub fn p4_ok(id: &str, v: &[u8]) -> Option<bool> {
             i == v.len()
         }
         "P-PWR-3" => v.len() == 2,
-        "P-PWR-4" => (v.len() == 1 && v[0] == 0) || (v.len() == 5 && v[0] == 1),
+        // 0106 point 5: always 5 bytes, flag then reaction time: flag 0 with time 0, flag 1 with a time above 0
+        "P-PWR-4" => v.len() == 5 && match v[0] {
+            0 => u32_at(v, 1) == 0,
+            1 => u32_at(v, 1) > 0,
+            _ => false,
+        },
         "P-PWR-5" => v.len() == 6,
-        // count, then per sensor kind and index (u8, u8), read period, response time, detection time (3 x u32): 14
-        "P-SEN-2" => !v.is_empty() && v.len() == 1 + 14 * v[0] as usize,
+        // count, then per sensor kind and index (u8, u8), read period, response time, detection time (3 x u32): 14;
+        // 0106 point 5: a count of 0, a time of 0 or a kind and index pair given twice gets 48
+        "P-SEN-2" => {
+            if v.is_empty() || v[0] == 0 || v.len() != 1 + 14 * v[0] as usize {
+                return Some(false);
+            }
+            let mut seen = Vec::new();
+            for s in 0..v[0] as usize {
+                let o = 1 + 14 * s;
+                let pair = (v[o], v[o + 1]);
+                if seen.contains(&pair) || (0..3).any(|k| u32_at(v, o + 2 + 4 * k) == 0) {
+                    return Some(false);
+                }
+                seen.push(pair);
+            }
+            true
+        }
         "P-SEN-3" => v.len() == 12,
         "P-SEN-4" => v.len() == 4,
-        "P-SEN-5" => !v.is_empty() && sets_ok(v[0]) && v.len() == 1 + 4 * v[0] as usize,
+        // 0106 point 5: receive frequency ranges, n 1-16, per set start and stop (u32, Hz) and the level at ADC full
+        // scale (i32, 0.01 dBm), each start below its stop, in rising order and not overlapping
+        "P-SEN-5" => {
+            if v.is_empty() || !(1..=16).contains(&v[0]) || v.len() != 1 + 12 * v[0] as usize {
+                return Some(false);
+            }
+            let mut last_stop: Option<u32> = None;
+            for s in 0..v[0] as usize {
+                let (start, stop) = (u32_at(v, 1 + 12 * s), u32_at(v, 5 + 12 * s));
+                if start >= stop || last_stop.map_or(false, |l| start <= l) {
+                    return Some(false);
+                }
+                last_stop = Some(stop);
+            }
+            true
+        }
         "P-TIM-1" => v.len() == 4,
-        "P-TIM-2" => v.len() == 8,
+        "P-TIM-2" => v.len() == 8 && u32_at(v, 0) > 0, // 0106 point 5: a FIFO capacity of 0 gets 48
         _ => return None,
     })
 }
@@ -153,12 +188,14 @@ pub fn simulated(id: &str) -> Option<Vec<u8>> {
         "P-RF-3" => cat(&[&[1], &be32(0), &be32(30_000)]),         // guard time t_rf_off 30 ms
         "P-PWR-1" => cat(&[&[1, 2, 0], &be32(0), &[255], &be32(150_000)]), // one set: drive 0 -> 0, 255 -> 150 W
         "P-PWR-3" => vec![0, 50],                                  // 5 % margin
-        "P-PWR-4" => vec![0],                                      // the reaction times of Table A3-2 suffice
+        "P-PWR-4" => cat(&[&[0], &be32(0)]),                       // flag 0 (Table A3-2's times suffice), time 0
         "P-PWR-5" => vec![0, 1, 0, 2, 0, 3],                       // bias codes
         "P-SEN-2" => cat(&[&[1, 2, 0], &be32(1_000), &be32(2_000), &be32(5)]), // one sensor (PA temp 0)
         "P-SEN-3" => cat(&[&be32(500), &be32(10_000), &be32(5_000)]), // 500 mW, t_blank 10 ms, gap 5 ms
         "P-SEN-4" => be32(5_000).to_vec(),                         // 5 s
-        "P-SEN-5" => cat(&[&[1], &(-1000i32).to_be_bytes()]),      // full scale -10 dBm
+        // two receive ranges (0.5-30 MHz, 50-54 MHz), full scale -10 dBm in each (0106 point 5)
+        "P-SEN-5" => cat(&[&[2], &be32(500_000), &be32(30_000_000), &(-1000i32).to_be_bytes(),
+                           &be32(50_000_000), &be32(54_000_000), &(-1000i32).to_be_bytes()]),
         "P-TIM-1" => be32(10).to_vec(),                            // 10 ns
         "P-TIM-2" => cat(&[&be32(9_600), &be32(75_000)]),          // FIFO 9600 samples; underrun 75 ms
         _ => return None,

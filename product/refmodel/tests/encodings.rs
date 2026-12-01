@@ -49,15 +49,16 @@ pub fn p4_examples() -> Vec<(&'static str, Vec<u8>)> {
         ("P-RF-3", [vec![1], 0u32.to_be_bytes().to_vec(), 30_000u32.to_be_bytes().to_vec()].concat()),
         ("P-PWR-1", [vec![1, 2], vec![0], 0u32.to_be_bytes().to_vec(), vec![255], 150_000u32.to_be_bytes().to_vec()].concat()),
         ("P-PWR-3", vec![0, 50]),
-        ("P-PWR-4", vec![0]),
+        ("P-PWR-4", vec![0, 0, 0, 0, 0]), // 0106 point 5: always 5 bytes
         ("P-PWR-5", vec![0, 1, 0, 2, 0, 3]),
         ("P-SEN-2", [vec![1, 2, 0], 1_000u32.to_be_bytes().to_vec(), 2_000u32.to_be_bytes().to_vec(),
                      5u32.to_be_bytes().to_vec()].concat()),
         ("P-SEN-3", vec![0; 12]),
         ("P-SEN-4", vec![0, 0, 0x13, 0x88]),
-        ("P-SEN-5", [vec![1], (-1000i32).to_be_bytes().to_vec()].concat()),
+        ("P-SEN-5", [vec![1], 500_000u32.to_be_bytes().to_vec(), 30_000_000u32.to_be_bytes().to_vec(),
+                     (-1000i32).to_be_bytes().to_vec()].concat()), // 0106 point 5: receive ranges
         ("P-TIM-1", vec![0, 0, 0, 10]),
-        ("P-TIM-2", vec![0; 8]),
+        ("P-TIM-2", [9_600u32.to_be_bytes(), 0u32.to_be_bytes()].concat()), // a FIFO capacity above 0
     ]
 }
 
@@ -70,6 +71,46 @@ fn every_table_p_4_value_decodes_and_a_wrong_length_does_not() {
         assert_eq!(p4_ok(id, &w), Some(false), "{id}: one byte too many");
     }
     assert_eq!(p4_ok("P-RX-2", &[1]), None, "not a Table P-4 id");
+}
+
+#[test]
+fn table_p_4_point_5_zero_duplicate_flag_and_range_rules() {
+    // 0106 point 5 (2026-12-01, before acceptance): each of these gets 48
+    let b = |x: u32| x.to_be_bytes().to_vec();
+    let lv = (-1000i32).to_be_bytes().to_vec();
+    let sen2 = |s: &[(u8, u8, u32, u32, u32)]| {
+        let mut v = vec![s.len() as u8];
+        for (k, i, a, r, d) in s {
+            v.extend([*k, *i]);
+            v.extend([b(*a), b(*r), b(*d)].concat());
+        }
+        v
+    };
+    let rng = |s: &[(u32, u32)]| {
+        let mut v = vec![s.len() as u8];
+        for (a, z) in s {
+            v.extend([b(*a), b(*z), lv.clone()].concat());
+        }
+        v
+    };
+    for (what, id, v) in [
+        ("P-PWR-4 one byte", "P-PWR-4", vec![0]),
+        ("P-PWR-4 flag 1, time 0", "P-PWR-4", [vec![1], b(0)].concat()),
+        ("P-PWR-4 flag 0, time not 0", "P-PWR-4", [vec![0], b(5)].concat()),
+        ("P-PWR-4 flag 2", "P-PWR-4", [vec![2], b(5)].concat()),
+        ("P-SEN-5 no range", "P-SEN-5", rng(&[])),
+        ("P-SEN-5 overlapping", "P-SEN-5", rng(&[(500_000, 30_000_000), (20_000_000, 54_000_000)])),
+        ("P-SEN-5 stop below start", "P-SEN-5", rng(&[(30_000_000, 500_000)])),
+        ("P-SEN-2 count 0", "P-SEN-2", vec![0]),
+        ("P-SEN-2 a time of 0", "P-SEN-2", sen2(&[(2, 0, 1_000, 0, 5)])),
+        ("P-SEN-2 a pair twice", "P-SEN-2", sen2(&[(2, 0, 1_000, 2_000, 5), (2, 0, 1_000, 2_000, 5)])),
+        ("P-TIM-2 capacity 0", "P-TIM-2", [b(0), b(75_000)].concat()),
+    ] {
+        assert_eq!(p4_ok(id, &v), Some(false), "{what}");
+    }
+    assert_eq!(p4_ok("P-PWR-4", &[vec![1], b(5_000)].concat()), Some(true), "flag 1 with a time");
+    assert_eq!(p4_ok("P-SEN-5", &rng(&[(500_000, 30_000_000), (50_000_000, 54_000_000)])), Some(true), "two ranges");
+    assert_eq!(p4_ok("P-SEN-2", &sen2(&[(2, 0, 1_000, 2_000, 5), (2, 1, 1_000, 2_000, 5)])), Some(true), "two pairs");
 }
 
 
