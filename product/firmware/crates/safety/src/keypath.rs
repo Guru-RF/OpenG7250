@@ -1867,6 +1867,51 @@ mod tests {
     }
 
     #[test]
+    fn the_drive_in_force_is_the_lowest_of_all_four_bounds_at_once_f1_a() {
+        // fw review F1-a: the host's drive (or the tune drive), 0085's cap set at the key, the
+        // drive P-PWR-1 maps to the SWR or temperature cap, and the loop's reduction, held all at
+        // once over a grid; the result is always the lowest, for every source, and 0 unkeyed.
+        let maps = [crate::drive::DriveMap::new(&[(0, 0), (255, 100_000)]).unwrap(), crate::drive::DriveMap::new(&[(0, 0), (64, 5_000), (128, 40_000), (255, 100_000)]).unwrap()];
+        let drives = [0u8, 1, 7, 63, 64, 127, 128, 200, 254, 255];
+        let caps_mw = [None, Some(0), Some(1), Some(4_999), Some(5_000), Some(20_000), Some(99_999), Some(100_000), Some(u32::MAX)];
+        let lowered = [None, Some(0), Some(1), Some(50), Some(128), Some(255)];
+        let mut n = 0u32;
+        for map in maps {
+            for source in [Source::Ptt, Source::Cwx, Source::Key, Source::Atu] {
+                for &own in &drives {
+                    for &key_cap in &drives {
+                        for &cap in &caps_mw {
+                            for &low in &lowered {
+                                let mut k = KeyPath::new();
+                                k.drive_map = Some(map);
+                                k.source = Some(source);
+                                if source == Source::Atu {
+                                    k.tune_drive = own;
+                                } else {
+                                    k.host_drive = own;
+                                }
+                                k.drive_cap = key_cap;
+                                k.reduce_cap_mw = cap;
+                                k.reduce_lowered = low;
+                                let want = [Some(own), Some(key_cap), cap.map(|mw| map.max_drive_for(mw)), low].into_iter().flatten().min().unwrap();
+                                assert_eq!(k.drive_in_force(), want, "{source:?} own {own} key cap {key_cap} cap {cap:?} lowered {low:?}");
+                                // Never above any bound, and the cap's drive stays within its power.
+                                if let Some(mw) = cap {
+                                    assert!(map.power_mw(k.drive_in_force()) <= mw.max(map.power_mw(0)));
+                                }
+                                k.source = None;
+                                assert_eq!(k.drive_in_force(), 0, "unkeyed");
+                                n += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(n, 2 * 4 * 10 * 10 * 9 * 6);
+    }
+
+    #[test]
     fn reduce_lowers_the_drive_in_force_for_every_source_0086_point_4() {
         // fw review F1; 0086 point 4 (spec/draft e690e00): REDUCE lowers the drive in force, the
         // lower of the host's byte 345 (capped at the key, 0085) and the reduced drive. A map and
