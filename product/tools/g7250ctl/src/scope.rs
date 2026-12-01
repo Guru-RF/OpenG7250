@@ -26,7 +26,8 @@
 //!
 //! The testbench's rules (tb, 2026-12-01):
 //! - trigger 0, the test's start, also gives each level and bus kind's state at t_ms 0;
-//! - later triggers give changes only, none at 0;
+//! - later triggers give changes only, none at 0; a bus too: a latch whose decoded value equals
+//!   the last one written is no event;
 //! - events before the trigger are dropped (they belong to the previous trigger's capture);
 //! - a trigger whose bus cannot be decoded is left out whole, never written without that kind;
 //! - an empty capture is written as [] ("captured, nothing happened").
@@ -250,10 +251,16 @@ pub struct Event {
 }
 
 /// The events of one capture, sorted by time, from t_ms 0 (the trigger) on. Level kinds give
-/// an event at each change, pulse and bus kinds at each active edge. With `start` (trigger 0, the
-/// test's start) each level and bus kind also gives its state at t_ms 0.
-pub fn events(s: &Scope, rules: &[Rule], start: bool) -> Result<Vec<Event>, String> {
+/// an event at each change, pulse kinds at each active edge. With `start` (trigger 0, the test's
+/// start) each level and bus kind also gives its state at t_ms 0.
+///
+/// A bus gives an event at a latch edge only when the decoded value differs from the last one
+/// written (`last`: this capture's earlier event, else the previous capture's last), so it is
+/// "changes only" too: the bench reads every relay event as "a relay moved" (tb, 2026-12-01).
+/// `last` is advanced only when the whole capture decodes.
+pub fn events(s: &Scope, rules: &[Rule], start: bool, last: &mut std::collections::BTreeMap<String, i64>) -> Result<Vec<Event>, String> {
     let mut out = Vec::new();
+    let mut next_last = last.clone();
     // The first sample at or after the trigger.
     let zero = s.t_s.iter().position(|t| *t >= 0.0).ok_or("no sample at or after the trigger (t 0)")?;
     for r in rules {
@@ -288,17 +295,24 @@ pub fn events(s: &Scope, rules: &[Rule], start: bool) -> Result<Vec<Event>, Stri
                 let latch = digital(s, r.latch.as_ref().unwrap(), r.threshold, r.hysteresis)?;
                 if start {
                     // The state at the test's start: the bits as they stand at t 0.
-                    out.push(Event { kind: r.kind.clone(), value: decode(bits_at(zero), 0.0)?, t_ms: 0.0 });
+                    let v = decode(bits_at(zero), 0.0)?;
+                    out.push(Event { kind: r.kind.clone(), value: v, t_ms: 0.0 });
+                    next_last.insert(r.kind.clone(), v);
                 }
                 for i in from..s.t_s.len() {
                     if latch[i] && !latch[i - 1] {
-                        out.push(Event { kind: r.kind.clone(), value: decode(bits_at(i), at(i))?, t_ms: at(i) });
+                        let v = decode(bits_at(i), at(i))?;
+                        if next_last.get(&r.kind) != Some(&v) {
+                            out.push(Event { kind: r.kind.clone(), value: v, t_ms: at(i) });
+                            next_last.insert(r.kind.clone(), v);
+                        }
                     }
                 }
             }
         }
     }
     out.sort_by(|a, b| a.t_ms.total_cmp(&b.t_ms));
+    *last = next_last;
     Ok(out)
 }
 
@@ -404,14 +418,14 @@ mod tests {
         assert_eq!(s.channels.len(), 9);
         let rules = parse_map(MAP).unwrap();
         // Trigger 0: the state at t 0, then the changes; the latch before t 0 is dropped.
-        let ev = events(&s, &rules, true).unwrap();
+        let ev = events(&s, &rules, true, &mut Default::default()).unwrap();
         assert_eq!(of(&ev, "rf"), vec![(0, 0.0), (1, 2.0)], "the noise does not chatter");
         assert_eq!(of(&ev, "key"), vec![(0, 0.0), (1, 1.0)], "key at the first line leaving its RX level");
         assert_eq!(of(&ev, "tr"), vec![(0, 0.0), (1, 2.5)], "tr when every line has left it");
-        assert_eq!(of(&ev, "relay"), vec![(3, 0.0), (3, 3.0)], "the bits at t 0, then at the latch, through the table");
+        assert_eq!(of(&ev, "relay"), vec![(3, 0.0)], "the bits at t 0; the latch at 3 ms changes nothing, so no event");
         assert!(ev.windows(2).all(|w| w[0].t_ms <= w[1].t_ms) && ev.iter().all(|e| e.t_ms >= 0.0));
-        // A later trigger: changes only.
-        let ev = events(&s, &rules, false).unwrap();
+        // A later trigger: changes only. With no value written before, the latch is one.
+        let ev = events(&s, &rules, false, &mut Default::default()).unwrap();
         assert_eq!((of(&ev, "rf"), of(&ev, "key"), of(&ev, "tr"), of(&ev, "relay")), (vec![(1, 2.0)], vec![(1, 1.0)], vec![(1, 2.5)], vec![(3, 3.0)]));
         let j = readings_json("T-A3-20", &map_json(&rules), &[(0, vec![]), (1, ev)]);
         assert!(j.starts_with("{\n  \"T-A3-20\": {\n    \"scope map\": {\"rf\":{\"lines\":[{\"channel\":\"RF\",\"probe\":\"detector\",\"rx_level\":\"low\"}]}"), "{j}");
@@ -419,6 +433,14 @@ mod tests {
         assert!(j.contains("\"decode\":[{\"bits\":\"0b101\",\"value\":3,\"source\":\"the bench's observation, 2026-12-15\"}]"), "{j}");
         assert!(j.contains("\n    \"scope T0\": [],\n    \"scope T1\": [{\"kind\":\"key\",\"value\":1,\"t_ms\":1}"), "an empty capture is []: {j}");
         assert!(crate::json::parse(&j).is_ok(), "{j}");
+        // After trigger 0 wrote relay 3, a later latch of 3 is no move: not written.
+        let mut last = Default::default();
+        events(&s, &rules, true, &mut last).unwrap();
+        assert_eq!(of(&events(&s, &rules, false, &mut last).unwrap(), "relay"), vec![], "the same value as the last written");
+        // A capture that does not decode leaves the last values as they were.
+        let mut keep: std::collections::BTreeMap<String, i64> = [("relay".to_string(), 7)].into();
+        assert!(events(&s, &parse_map(&MAP.replace("0b101", "0b100")).unwrap(), false, &mut keep).is_err());
+        assert_eq!(keep.get("relay"), Some(&7));
     }
 
     #[test]
@@ -435,7 +457,7 @@ mod tests {
     #[test]
     fn an_unknown_pattern_is_not_guessed() {
         let s = parse_scope(&capture(), 1.0).unwrap();
-        let e = events(&s, &parse_map(&MAP.replace("0b101", "0b100")).unwrap(), false).unwrap_err();
+        let e = events(&s, &parse_map(&MAP.replace("0b101", "0b100")).unwrap(), false, &mut Default::default()).unwrap_err();
         assert!(e.contains("bits 0b101, not in the decode table"), "{e}");
     }
 
@@ -460,12 +482,12 @@ mod tests {
         assert!(parse_scope("TIME,A\n0,1\n0,1,2\n", 1.0).unwrap_err().contains("3 fields"));
         assert!(parse_scope("TIME,A\n1,1\n0,1\n", 1.0).unwrap_err().contains("goes back"));
         let s = parse_scope("TIME,A\n0,1\n", 1.0).unwrap();
-        assert!(events(&s, &parse_map("rf = B@detector\n").unwrap(), true).unwrap_err().contains("no such scope channel"));
-        assert!(events(&parse_scope("TIME,A\n-1,1\n", 1.0).unwrap(), &parse_map("rf = A@detector\n").unwrap(), true).unwrap_err().contains("no sample at or after the trigger"));
+        assert!(events(&s, &parse_map("rf = B@detector\n").unwrap(), true, &mut Default::default()).unwrap_err().contains("no such scope channel"));
+        assert!(events(&parse_scope("TIME,A\n-1,1\n", 1.0).unwrap(), &parse_map("rf = A@detector\n").unwrap(), true, &mut Default::default()).unwrap_err().contains("no sample at or after the trigger"));
         // A flat line without a threshold cannot be read.
         let flat = parse_scope("TIME,A\n0,3.3\n1,3.3\n", 1.0).unwrap();
-        assert!(events(&flat, &parse_map("rf = A@detector\n").unwrap(), true).unwrap_err().contains("no swing"));
-        assert_eq!(events(&flat, &parse_map("rf = A@detector threshold=1.65\n").unwrap(), true).unwrap(), vec![Event { kind: "rf".into(), value: 1, t_ms: 0.0 }]);
+        assert!(events(&flat, &parse_map("rf = A@detector\n").unwrap(), true, &mut Default::default()).unwrap_err().contains("no swing"));
+        assert_eq!(events(&flat, &parse_map("rf = A@detector threshold=1.65\n").unwrap(), true, &mut Default::default()).unwrap(), vec![Event { kind: "rf".into(), value: 1, t_ms: 0.0 }]);
         // A time column in ms.
         assert_eq!(parse_scope("TIME (ms),A\n2,1\n", 1e-3).unwrap().t_s, vec![0.002]);
     }

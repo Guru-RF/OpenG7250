@@ -456,9 +456,11 @@ fn capture(map: &std::path::Path, test: &str, scopes: &[String], unit: &str, int
     triggers.sort();
     let mut captures = Vec::new();
     let mut left_out = Vec::new();
+    // The last bus values written, from trigger to trigger (changes only, buses too).
+    let mut last = std::collections::BTreeMap::new();
     for (n, f) in &triggers {
         let sc = scope::parse_scope(&read(f)?, scale).map_err(|e| (exit::USAGE, format!("{}: {e}", f.display())))?;
-        match scope::events(&sc, &rules, *n == 0) {
+        match scope::events(&sc, &rules, *n == 0, &mut last) {
             Ok(ev) => {
                 println!("scope T{n}: {} events from {}", ev.len(), f.display());
                 captures.push((*n, ev));

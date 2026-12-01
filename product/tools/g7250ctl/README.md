@@ -391,6 +391,9 @@ harness's RF-path tests (tb/v1.1 readings.py `capture`). It reads only files.
 - The testbench's rules:
   - trigger 0 also gives each level and bus kind's state at t_ms 0; later triggers give
     changes only;
+  - a bus (relay, atu_relay) gives a latch event only when the decoded value differs from the
+    last one written (that trigger's earlier event, or the previous trigger's last), since the
+    bench reads every relay event as "a relay moved";
   - events before a trigger are dropped;
   - an empty capture is written as `[]`;
   - a bus pattern not in the table is never guessed: that trigger is left out whole (exit 1),

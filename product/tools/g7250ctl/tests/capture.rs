@@ -65,12 +65,12 @@ fn the_triggers_of_a_test_into_the_readings_file() {
     assert_eq!(v.get("T-A3-20").unwrap().get("wattmeter"), Some(&Value::Bool(true)));
     // Trigger 0: the state at t 0 (unkeyed, the 7 MHz state 3), then the latch at 2 ms.
     let t0 = events(&v, "T-A3-20", 0).unwrap();
-    assert_eq!(t0.iter().map(|e| (e.0.as_str(), e.1)).collect::<Vec<_>>(), [("key", 0), ("tr", 0), ("relay", 3), ("relay", 3)], "the state at 0 in map order, then the latch: {t0:?}");
+    assert_eq!(t0.iter().map(|e| (e.0.as_str(), e.1)).collect::<Vec<_>>(), [("key", 0), ("tr", 0), ("relay", 3)], "the state at 0 in map order; the latch of the same 3 is no move: {t0:?}");
     // Trigger 1: changes only; the key at 1 ms, the relay to 5 at 2 ms.
     let t1 = events(&v, "T-A3-20", 1).unwrap();
     assert_eq!(t1.iter().map(|e| (e.0.as_str(), e.1, (e.2 * 10.0).round() / 10.0)).collect::<Vec<_>>(), [("key", 1, 1.0), ("tr", 1, 1.0), ("relay", 5, 2.0)], "{t1:?}");
-    // Trigger 2: captured, and the only event is the latch.
-    assert_eq!(events(&v, "T-A3-20", 2).unwrap().len(), 1);
+    // Trigger 2: captured, and its latch holds trigger 1's 5: no move, so [].
+    assert_eq!(events(&v, "T-A3-20", 2).unwrap(), vec![], "captured, nothing moved");
     // The map with the probes, the RX levels and the decode sources.
     let map = v.get("T-A3-20").unwrap().get("scope map").unwrap().write();
     assert!(map.contains("{\"channel\":\"PF4\",\"probe\":\"PF4\",\"rx_level\":\"high\"}") && map.contains("\"source\":\"the bench's observation\""), "{map}");
