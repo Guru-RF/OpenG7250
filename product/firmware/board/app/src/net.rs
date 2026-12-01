@@ -794,7 +794,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     let mut dropped_1024: u32 = 0;
     // B11.1: the reason of a discard logged at most once per second per port and reason: short
     // packets on 1024-1027 (slots 0-3, B11.3) and stale High Priority packets (slot 4, B11.6a).
-    let mut drop_reasons = g7250_radio::mgmt::DropReasons::<5>::new();
+    // Slots: 0-3 short packets on 1024-1027, 4 stale on 1027, 5-10 outside the subnet (B11.15).
+    let mut drop_reasons = g7250_radio::mgmt::DropReasons::<11>::new();
     let mut answered: u32 = 0;
     let mut last_link = link;
     // The longest pass that handled a P2 packet, µs (GET_STATS `busy_pass_max_us`): the
@@ -813,6 +814,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         let pass_start = Instant::now();
         // Console bytes into the USART FIFO (never waits): the loop may not yield for a while.
         g7250_board::console::pump();
+        // B11.15: the subnet is the address and netmask in force this pass.
+        p2.subnet.set(cfg.ip, cfg.mask);
         read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
         // Session watchdog and status first, on every pass, so that no branch below can delay
         // the standby beyond B5.6's 1100 ms (T-B5-10).
@@ -1100,6 +1103,14 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 }
                 server.stats.drop_port[4] = p2.duc_iq_ignored + cw;
                 server.stats.drop_port[5] = p2.dropped_reg_from_7250 + p2.dropped_not_owner + p2.dropped_record + p2.dropped_reg_short;
+                // B11.15: packets from outside the subnet, each a discard of its port (B11.1).
+                let outside = p2.subnet.outside;
+                server.stats.set_subnet_drops(outside, [true, false, false, false, true, true]);
+                for (i, port) in g7250_radio::session::SUBNET_PORTS.iter().enumerate() {
+                    if let Some(n) = drop_reasons.step(5 + i, outside[i], now_ms) {
+                        server.log.push(now_ms, format_args!("p2: {n} packet(s) on {port} from outside the subnet discarded (B11.15)"));
+                    }
+                }
                 // Management channel, socket 7 (not while lent to DHCP). While the unasked record
                 // goes out in parts, a request waits in its socket (two or three passes), so that
                 // no flash write delays a part beyond 50 ms (0059).

@@ -102,6 +102,9 @@ pub struct P2 {
     /// the owner while record `tx` bit 1 or 4 is 0 (duc_not_tx; Table M-6).
     pub duc_iq_ignored: u64,
     pub duc_foreign: u64,
+    /// B11.15: the subnet in force (set by the net loop every pass) and the packets discarded
+    /// from outside it, per port.
+    pub subnet: g7250_radio::session::OwnSubnet,
     pub duc_not_tx: u64,
     /// Sequence-number gaps of the owner's packets on 1027 and 1029 in this or the last session
     /// (B11.6; gap_1027, gap_1029).
@@ -211,6 +214,7 @@ impl P2 {
             addr_of_mut!((*p).dropped_not_owner).write(0);
             addr_of_mut!((*p).duc_iq_ignored).write(0);
             addr_of_mut!((*p).duc_foreign).write(0);
+            addr_of_mut!((*p).subnet).write(g7250_radio::session::OwnSubnet::new());
             addr_of_mut!((*p).duc_not_tx).write(0);
             addr_of_mut!((*p).gaps_1027).write(g7250_radio::gaps::Gaps::new(true));
             addr_of_mut!((*p).gaps_1029).write(g7250_radio::gaps::Gaps::new(false));
@@ -235,7 +239,7 @@ impl P2 {
     /// names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, rx_overrun: _, seq_status: _, seq7250: _, last_unasked: _, unasked_sent: _, record_last: _, record_total: _, not_owner_last: _, refused_last: _, refused_total: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notice: _, record_due: _, record_next: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _ } = s;
+        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, rx_overrun: _, seq_status: _, seq7250: _, last_unasked: _, unasked_sent: _, record_last: _, record_total: _, not_owner_last: _, refused_last: _, refused_total: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notice: _, record_due: _, record_next: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _ } = s;
     }
 
     /// Open the P2 sockets (Table B2-1). Port 1028 is never opened (0017).
@@ -674,7 +678,12 @@ impl P2 {
     }
 
     /// A C&C packet on 1024 (General), 1025, 1026 or 1027.
+    /// B11.15: from outside the radio's own subnet it is discarded first, counted, before anything
+    /// sees it (the update answer, the session, the key path).
     pub fn cnc(&mut self, chip: &mut Chip, from: Addr, kind: CnC, p: &[u8], now: u64) {
+        if !self.subnet.admit(kind as usize, from) {
+            return;
+        }
         if self.update_in_progress {
             // No session during an update; a run request is answered with STREAM_STATUS
             // reason 10, at most once per 100 ms (A1.8; T-A1-23).
@@ -751,6 +760,10 @@ impl P2 {
 
     /// A datagram on 7250 (B8).
     pub fn register_packet(&mut self, chip: &mut Chip, from: Addr, p: &[u8], now: u64) {
+        // B11.15: no register answer to a source outside the subnet.
+        if !self.subnet.admit(g7250_radio::session::SUBNET_7250, from) {
+            return;
+        }
         let owner = self.session.owner() == Some(from);
         if p.len() < 10 {
             self.dropped_reg_short += 1;
@@ -977,6 +990,10 @@ impl P2 {
     /// session, with record `tx` bits 1 and 4 set and no DUC-specific refusal standing; anything
     /// else is discarded whole and counted, with no other effect.
     pub fn duc_iq(&mut self, chip: &mut Chip, from: Addr, p: &[u8], now: u64) {
+        // B11.15: discarded before the old-owner notice and the gap counter.
+        if !self.subnet.admit(g7250_radio::session::SUBNET_1029, from) {
+            return;
+        }
         if self.session.owner() != Some(from) {
             self.old_owner_packet(chip, from, now);
         } else if let [a, b, c, d, ..] = *p {

@@ -103,6 +103,9 @@ pub struct Stats {
     pub hp_release: u64,
     /// The short C&C packets already in `drop_port[1..4]` (B11.3; `set_short_drops`).
     pub short_seen: [u64; 4],
+    /// The packets from outside the subnet already in `drop_port[0..6]` (B11.15;
+    /// `set_subnet_drops`).
+    pub subnet_seen: [u64; 6],
     pub gap_1027: u64,
     pub gap_1029: u64,
     /// DUC I&Q discarded (B10.7): from another source or with no session; from the owner while
@@ -208,6 +211,18 @@ impl Stats {
             self.drop_port[i] = self.drop_port[i] - self.short_seen[i] + short[i];
         }
         self.short_seen = short;
+    }
+
+    /// Packets from outside the subnet per port (B11.15; `session::OwnSubnet::outside`, in the
+    /// order 1024, 1025, 1026, 1027, 1029, 7250): each is a discard on its port, so `drop_<port>`
+    /// holds it as well (B11.1). A delta, as `set_short_drops`: call after the board has set the
+    /// ports it sets whole (`drop_1024`, `drop_1029`, `drop_7250`) and after `set_short_drops`.
+    pub fn set_subnet_drops(&mut self, outside: [u64; 6], whole: [bool; 6]) {
+        for i in 0..6 {
+            let seen = if whole[i] { 0 } else { self.subnet_seen[i] };
+            self.drop_port[i] = self.drop_port[i] - seen + outside[i];
+        }
+        self.subnet_seen = outside;
     }
 
     /// The names and values of Table M-6, in its order (0074; 46 names, 0080).
@@ -480,6 +495,7 @@ impl<W: logring::Words> Server<W> {
                     hp_resync: 0,
                     hp_release: 0,
                     short_seen: [0; 4],
+                    subnet_seen: [0; 6],
                     gap_1027: 0,
                     gap_1029: 0,
                     duc_foreign: 0,
@@ -675,7 +691,7 @@ impl<W: logring::Words> Server<W> {
 
     fn source_ok(&mut self, src: Addr, identify: bool, ctx: &Ctx<'_>) -> bool {
         let ok = !is_broadcast_source(src.0, ctx.own_ip, ctx.own_mask)
-            && (identify || (netcfg::valid_mask(ctx.own_mask) && netcfg::in_subnet(ctx.own_ip, ctx.own_mask, src.0)));
+            && (identify || netcfg::own_subnet(ctx.own_ip, ctx.own_mask, src.0));
         if !ok {
             self.stats.mgmt_dropped_source += 1;
             self.stats.drop_port[6] += 1;
@@ -695,7 +711,7 @@ impl<W: logring::Words> Server<W> {
         let mut ok = true;
         if identify {
             ok = self.identify_all.allow([0; 4], 0, now);
-            let inside = netcfg::valid_mask(ctx.own_mask) && netcfg::in_subnet(ctx.own_ip, ctx.own_mask, src.0);
+            let inside = netcfg::own_subnet(ctx.own_ip, ctx.own_mask, src.0);
             if ok && !inside {
                 ok = self.identify_off_subnet.allow([0; 4], 0, now);
             }
@@ -822,6 +838,26 @@ mod drop_tests {
         s.set_short_drops([1, 4, 7, 6]);
         assert_eq!(&s.drop_port[1..4], &[4, 7, 2 + 4 + 6]);
         assert_eq!(s.short_seen, [1, 4, 7, 6]);
+    }
+
+    #[test]
+    fn packets_from_outside_the_subnet_count_in_their_port_b11_15() {
+        // B11.1, B11.15: each is a discard of its port. Ports the board sets whole every pass
+        // (1024, 1029, 7250) get the count added on top; the others (1025-1027) take the delta,
+        // so the short and stale packets already there stay.
+        let mut s = Server::new().stats;
+        s.drop_port[2] = 3; // short packets of 1026, already counted
+        let whole = [true, false, false, false, true, true];
+        for pass in 0..3 {
+            // The board's whole ports, set again every pass.
+            (s.drop_port[0], s.drop_port[4], s.drop_port[5]) = (10, 20, 30);
+            s.set_subnet_drops([1, 0, 2, 4, 5, 6], whole);
+            assert_eq!(s.drop_port[..6], [11, 0, 3 + 2, 4, 25, 36], "pass {pass}");
+        }
+        (s.drop_port[0], s.drop_port[4], s.drop_port[5]) = (10, 20, 30);
+        s.set_subnet_drops([2, 1, 2, 4, 5, 9], whole);
+        assert_eq!(s.drop_port[..6], [12, 1, 5, 4, 25, 39], "only what is new adds on the delta ports");
+        assert_eq!(s.drop_port[6], 0, "7251 is the management server's own (A1.10)");
     }
 
     #[test]

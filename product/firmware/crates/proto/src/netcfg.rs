@@ -57,6 +57,13 @@ pub fn in_subnet(ip: Ip, mask: Ip, other: Ip) -> bool {
     u32_of(ip) & m == u32_of(other) & m
 }
 
+/// `src` is inside the radio's own subnet, the address and netmask in use (B11.15; A1.10 S4):
+/// the one test of C&C, DUC I&Q and register packets and of management requests. An unusable
+/// mask holds no source (fail closed).
+pub fn own_subnet(ip: Ip, mask: Ip, src: Ip) -> bool {
+    valid_mask(mask) && in_subnet(ip, mask, src)
+}
+
 /// A usable host netmask: contiguous ones from the top, not /0, /31 or /32.
 pub fn valid_mask(mask: Ip) -> bool {
     let m = u32_of(mask);
@@ -203,6 +210,22 @@ pub fn on_conflict(leased: bool, in_use: &NetConfig, configured: &NetConfig, pre
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_subnet_is_the_address_and_mask_in_use_b11_15() {
+        let (ip, mask) = ([192, 168, 1, 20], [255, 255, 255, 0]);
+        assert!(own_subnet(ip, mask, [192, 168, 1, 7]));
+        assert!(own_subnet(ip, mask, [192, 168, 1, 0]) && own_subnet(ip, mask, [192, 168, 1, 255]), "the subnet's edges are inside it");
+        assert!(!own_subnet(ip, mask, [192, 168, 0, 255]) && !own_subnet(ip, mask, [192, 168, 2, 0]), "one past each edge: outside");
+        assert!(!own_subnet(ip, mask, [10, 99, 0, 20]), "T-B11-12's source");
+        // A /30 and a /8: the mask in use, not a fixed /24.
+        assert!(own_subnet([10, 0, 0, 1], [255, 255, 255, 252], [10, 0, 0, 3]) && !own_subnet([10, 0, 0, 1], [255, 255, 255, 252], [10, 0, 0, 4]));
+        assert!(own_subnet([10, 1, 2, 3], [255, 0, 0, 0], [10, 200, 0, 1]) && !own_subnet([10, 1, 2, 3], [255, 0, 0, 0], [11, 0, 0, 1]));
+        // An unusable mask holds no source: nothing is taken (fail closed).
+        for bad in [[0, 0, 0, 0], [255, 255, 255, 255], [255, 255, 255, 254], [255, 0, 255, 0]] {
+            assert!(!own_subnet(ip, bad, [192, 168, 1, 7]), "{bad:?}");
+        }
+    }
 
     #[test]
     fn a_c1_change_closes_the_sockets_only_for_another_address_t_a1_86() {

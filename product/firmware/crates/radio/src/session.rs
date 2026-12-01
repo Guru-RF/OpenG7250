@@ -25,6 +25,48 @@ pub enum CnC {
 /// kind's `drop_<port>` in Table M-6 (`Stats::drop_port`).
 pub const CNC_PORTS: [u16; 4] = [1024, 1025, 1026, 1027];
 
+/// The ports B11.15 confines to the radio's own subnet, in the order of their `drop_<port>`
+/// (Table M-6): the C&C ports, then DUC I&Q on 1029 and the register packets on 7250. Discovery and
+/// Set IP on 1024 are not C&C packets and keep their own rules (B3.2, B3.9).
+pub const SUBNET_PORTS: [u16; 6] = [1024, 1025, 1026, 1027, 1029, 7250];
+/// `OwnSubnet` index of DUC I&Q (1029) and of the register packets (7250).
+pub const SUBNET_1029: usize = 4;
+pub const SUBNET_7250: usize = 5;
+
+/// B11.15: a C&C, DUC I&Q or register packet whose source is outside the radio's own subnet
+/// (the address and netmask in force: A1.6 C-1 static, or the DHCP lease or the link-local
+/// address in use) is discarded whole (B11.1) before anything sees it: no session, no takeover,
+/// no set-up kept, no register answer. The board sets the subnet at the start of every pass and
+/// asks `admit` first at each of P2's entry points. Until it is set the mask is unusable and
+/// nothing is taken (fail closed).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OwnSubnet {
+    ip: [u8; 4],
+    mask: [u8; 4],
+    /// Discarded per port, in the order of [`SUBNET_PORTS`].
+    pub outside: [u64; 6],
+}
+
+impl OwnSubnet {
+    pub const fn new() -> Self {
+        OwnSubnet { ip: [0; 4], mask: [0; 4], outside: [0; 6] }
+    }
+
+    /// The address and netmask in force.
+    pub fn set(&mut self, ip: [u8; 4], mask: [u8; 4]) {
+        (self.ip, self.mask) = (ip, mask);
+    }
+
+    /// A packet from `from` on port `SUBNET_PORTS[i]`: true to go on; false to discard it, counted.
+    pub fn admit(&mut self, i: usize, from: Addr) -> bool {
+        let ok = g7250_proto::netcfg::own_subnet(self.ip, self.mask, from.0);
+        if !ok {
+            self.outside[i] += 1;
+        }
+        ok
+    }
+}
+
 impl CnC {
     /// Minimum payload length (Table B11-1); shorter packets are discarded whole (B11.3).
     pub const fn min_len(self) -> usize {
@@ -551,6 +593,72 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_source_outside_the_subnet_is_discarded_on_every_p2_port_and_counted_there_b11_15() {
+        // T-B11-12: the image took 10.99.0.20 on a static 192.168.1.20/24. Per port of B11.15:
+        // a source inside is taken, one outside is discarded and counted on that port only.
+        let inside = ([192, 168, 1, 7], 50000);
+        let outside = ([10, 99, 0, 20], 50000);
+        for i in 0..SUBNET_PORTS.len() {
+            let mut f = OwnSubnet::new();
+            assert!(!f.admit(i, inside), "port {}: nothing is taken before the subnet is set", SUBNET_PORTS[i]);
+            f = OwnSubnet::new();
+            f.set([192, 168, 1, 20], [255, 255, 255, 0]);
+            assert!(f.admit(i, inside), "port {}", SUBNET_PORTS[i]);
+            assert!(!f.admit(i, outside), "port {}", SUBNET_PORTS[i]);
+            assert!(!f.admit(i, ([192, 168, 2, 7], 1024)), "port {}: behind a router", SUBNET_PORTS[i]);
+            let mut want = [0u64; 6];
+            want[i] = 2;
+            assert_eq!(f.outside, want, "counted on port {} only", SUBNET_PORTS[i]);
+        }
+        assert_eq!((&SUBNET_PORTS[..4], SUBNET_PORTS[SUBNET_1029], SUBNET_PORTS[SUBNET_7250]), (&CNC_PORTS[..], 1029, 7250));
+        assert_eq!(CnC::General as usize, 0);
+        assert_eq!(CnC::HighPriority as usize, 3, "a CnC kind is its SUBNET_PORTS index");
+    }
+
+    #[test]
+    fn the_subnet_in_force_follows_an_address_change_at_once_b11_15() {
+        // A DHCP lease, a SET_CONFIG or a link-local fall-back changes the address: the next pass
+        // sets it, and from then on the old subnet is outside.
+        let mut f = OwnSubnet::new();
+        f.set([192, 168, 1, 20], [255, 255, 255, 0]);
+        assert!(f.admit(3, ([192, 168, 1, 7], 1)));
+        f.set([169, 254, 7, 9], [255, 255, 0, 0]);
+        assert!(!f.admit(3, ([192, 168, 1, 7], 1)), "the old subnet");
+        assert!(f.admit(3, ([169, 254, 200, 1], 1)), "the link-local /16");
+        f.set([192, 168, 1, 20], [0, 0, 0, 0]);
+        assert!(!f.admit(3, ([192, 168, 1, 7], 1)), "an unusable mask takes nothing");
+    }
+
+    #[test]
+    fn an_outside_host_neither_starts_a_session_nor_takes_one_over_when_admit_comes_first_b11_15() {
+        // The board's order (p2.rs): admit, then the session. An outside host's run bit starts
+        // nothing, and against a running owner takes nothing over; its General packet is kept
+        // nowhere for a later start (B5.1a).
+        let mut f = OwnSubnet::new();
+        f.set([192, 168, 1, 20], [255, 255, 255, 0]);
+        let mut s = Session::new();
+        let mut hp = [0u8; 1444];
+        hp[4] = 0x01;
+        let general = [0u8; 60];
+        let outside = ([10, 99, 0, 20], 50000);
+        let feed = |s: &mut Session, f: &mut OwnSubnet, from: Addr, kind: CnC, p: &[u8], now: u64| {
+            if f.admit(kind as usize, from) {
+                s.on_cnc(from, kind, p, now, true)
+            } else {
+                heapless::Vec::new()
+            }
+        };
+        assert!(feed(&mut s, &mut f, outside, CnC::General, &general, 0).is_empty());
+        assert!(feed(&mut s, &mut f, outside, CnC::HighPriority, &hp, 1).is_empty());
+        assert_eq!(s.owner(), None, "no session from outside");
+        let owner = ([192, 168, 1, 7], 50000);
+        assert!(!feed(&mut s, &mut f, owner, CnC::HighPriority, &hp, 2).is_empty());
+        assert!(feed(&mut s, &mut f, outside, CnC::HighPriority, &hp, 3).is_empty());
+        assert_eq!(s.owner(), Some(owner), "no takeover from outside");
+        assert_eq!(f.outside, [1, 0, 0, 2, 0, 0]);
+    }
 
     const A: Addr = ([192, 168, 1, 5], 50000);
     const B: Addr = ([192, 168, 1, 6], 50001);
