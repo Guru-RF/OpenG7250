@@ -631,6 +631,27 @@ fn p_rx_2_that_does_not_decode_gets_48() {
 }
 
 #[test]
+fn a_table_p4_value_that_does_not_decode_gets_48_and_a_good_one_is_stored_0106() {
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let entry = |id: &str, v: &[u8]| {
+        let mut e = vec![0, 0, 0, 1, 0, id.len() as u8];
+        e.extend_from_slice(id.as_bytes());
+        e.extend_from_slice(&(v.len() as u16).to_be_bytes());
+        e.extend_from_slice(v);
+        e
+    };
+    // P-TIM-2 with an underrun time above 500 ms (B10.5): 48, nothing stored.
+    let bad = entry("P-TIM-2", &[0, 0, 16, 0, 0, 7, 161, 33]);
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetCalibration, &bad, 0).0, Status::InvalidConfig);
+    assert!(s.take_effects().is_empty());
+    let good = entry("P-TIM-2", &[0, 0, 16, 0, 0, 7, 161, 32]);
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::SetCalibration, &good, 10).0, Status::Ok);
+    assert!(matches!(s.take_effects()[0], Effect::SetCalibration(_)));
+}
+
+#[test]
 fn p_rx_2_candidate_only_in_a_test_build() {
     // The T-B6-28 route (Annex P; 0060): a set with source "p-rx-2-candidate" holding P-RX-2
     // alone. A product build refuses it with 48; a test build takes it (the board keeps it in RAM).
@@ -1056,13 +1077,16 @@ fn t_a1_75_malformed_payload_is_17_before_every_state_check_values_after() {
     assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::SetCalibration, &unknown, 300).0, Status::Armed);
     w.armed = false;
     assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::SetCalibration, &unknown, 400).0, Status::InvalidConfig);
-    // A known id is accepted (its value encoding is not fixed yet, Table P-1).
-    assert_eq!(authed(&mut w, &mut s, HOST, 50, Command::SetCalibration, &cal(b"P-RF-2", 1, &[1]), 500).0, Status::Ok);
+    // A known id whose encoding is not fixed yet is accepted (P-RF-1 waits for HIS-07; 0106
+    // item 2); one of Table P-4 must decode (proposed 0106): P-RF-2 of 1 byte is 48.
+    assert_eq!(authed(&mut w, &mut s, HOST, 50, Command::SetCalibration, &cal(b"P-RF-1", 1, &[1]), 500).0, Status::Ok);
     // Values that decode but are not allowed: SWITCH_LEVEL 3 is 48, UPDATE_ACTIVATE with the
     // foreign flag 56; a wrong size of either is 17.
     assert_eq!(authed(&mut w, &mut s, HOST, 60, Command::SwitchLevel, &[3], 600).0, Status::InvalidConfig);
     assert_eq!(authed(&mut w, &mut s, HOST, 70, Command::SwitchLevel, &[1, 1], 700).0, Status::Malformed);
     assert_eq!(authed(&mut w, &mut s, HOST, 80, Command::UpdateActivate, &[], 800).0, Status::Malformed);
+    // (After the others, a second later: 20 replies per second per source, Table M-6.)
+    assert_eq!(authed(&mut w, &mut s, HOST, 90, Command::SetCalibration, &cal(b"P-RF-2", 1, &[1]), 2_000).0, Status::InvalidConfig);
 }
 
 #[test]
