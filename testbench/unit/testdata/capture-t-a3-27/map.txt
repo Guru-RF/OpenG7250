@@ -1,0 +1,7 @@
+# synthetic map for T-A3-27 (tb integration test; the decode rows are synthetic, not P-RF-1)
+key = PF4!@PF4 threshold=1.65
+tr = PF4!@PF4 threshold=1.65
+send = A7@A7 threshold=1.65
+relay = bits B0@A0 B1@A1 latch LATCH@PA11 threshold=1.65
+relay.decode 0b01 = 3 source=synthetic (tb integration test)
+relay.decode 0b10 = 5 source=synthetic (tb integration test)

@@ -1,0 +1,8 @@
+{
+  "T-A3-27": {
+    "scope map": {"key":{"lines":[{"channel":"PF4","probe":"PF4","rx_level":"high"}]},"tr":{"lines":[{"channel":"PF4","probe":"PF4","rx_level":"high"}]},"send":{"lines":[{"channel":"A7","probe":"A7","rx_level":"low"}]},"relay":{"lines":[{"channel":"B0","probe":"A0","rx_level":"low"},{"channel":"B1","probe":"A1","rx_level":"low"}],"latch":{"channel":"LATCH","probe":"PA11","rx_level":"low"},"decode":[{"bits":"0b01","value":3,"source":"synthetic (tb integration test)"},{"bits":"0b10","value":5,"source":"synthetic (tb integration test)"}]}},
+    "scope T0": [{"kind":"key","value":0,"t_ms":0}, {"kind":"tr","value":0,"t_ms":0}, {"kind":"send","value":0,"t_ms":0}, {"kind":"relay","value":3,"t_ms":0}],
+    "scope T1": [{"kind":"relay","value":5,"t_ms":1}, {"kind":"key","value":1,"t_ms":21.5}, {"kind":"tr","value":1,"t_ms":21.5}, {"kind":"send","value":1,"t_ms":21.6}],
+    "scope T2": [{"kind":"send","value":0,"t_ms":31}, {"kind":"relay","value":3,"t_ms":32}, {"kind":"key","value":0,"t_ms":32.5}, {"kind":"tr","value":0,"t_ms":32.5}]
+  }
+}
