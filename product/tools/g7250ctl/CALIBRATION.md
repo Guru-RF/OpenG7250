@@ -27,10 +27,14 @@ Every keyed step needs ON8ST's go.
 1. Measure each parameter with its tool (table below). Fit and decide the values offline.
 2. Confirm the value as Annex P asks for that parameter (for P-RX-2: T-B6-28 with
    `measure rx`).
-3. Write it: `g7250ctl calibration add ADDR --secret-file F --entry ID=HEX --source "..."
-   --backup FILE`. The encoding of a value is fixed in Table P-1 when it is set (A1.12
-   item 5). A parameter whose encoding Table P-1 does not give yet cannot be written; that
-   is a spec change first.
+3. Write it, for a **unit** value only: `g7250ctl calibration add ADDR --secret-file F --entry
+   ID=HEX --source "..." --backup FILE`. The encoding of a value is fixed in Table P-1 when it
+   is set (A1.12 item 5). A parameter whose encoding Table P-1 does not give yet cannot be
+   written; that is a spec change first.
+   - Under 0094 (b), proposed and not accepted, the **board** values are never written with
+     `calibration add`. They go into Table P-1 by a spec change, and their data file says kind
+     "board" (measurement-protocols.md 0.5). This covers P-PWR-2, P-SEN-2, P-SEN-4, P-PWR-3,
+     P-PWR-4 and P-TIM. Until 0094 is decided, they wait.
 4. Check: `g7250ctl calibration status ADDR` shows what is set and what is missing.
 5. When every parameter is set: `g7250ctl info ADDR` shows "TX calibrated: yes" from the next
    session on (A1.12 item 3). The first arm and key after that are a radio session step of
@@ -38,12 +42,15 @@ Every keyed step needs ON8ST's go.
 
 | Parameter (Table P-1) | g7250ctl | What it gives |
 |---|---|---|
-| P-SEN-1, P-SEN-2, P-SEN-5 | `measure sen` | raw words and registers against reference values, one CSV row per point; the fit is offline |
+| P-SEN-1, P-SEN-5 | `measure sen` | raw words and registers against reference values, one CSV row per point; the fit is offline |
+| P-SEN-2 (protocol 3) | `measure sen` for the words; the scope times typed in | read rates and response times need a scope; its temperature and current steps need `GET_SENSORS_RAW` (0098, O3). No command of its own yet |
 | P-SEN-1 (protocol 2) | `measure supply`, then `measure sen1-file` | the supply step 2.2 now; the data file of measurement-protocols.md 0.5 with the fits, the checks and the Table P-2 bytes once the keyed steps 2.3 to 2.5 are logged |
 | P-PWR-2, P-PWR-1, P-PWR-3 | `measure pwr` | the dry run now. The keyed sweep (protocols 2.3, 2.4-cw, 2.5 and 6.2: P-PWR-1 with drives 0, 16, ... 240, 255 per band) takes the wattmeter reading per step and stops at the band limit and on any fault; it needs `tx` bit 4 = 1 or the measurement build (see Open) |
 | P-RX-2 | `measure rx` | confirms a candidate from the logic capture (T-B6-28); the capture itself is not a g7250ctl step |
 | P-RX-2 level per rate, P-SEN-5 | `measure rxlevel` | DDC0 data at known generator levels, one CSV row per point and rate, with the level at ADC full scale; the fit is offline |
-| P-RF-1 to P-RF-5, P-ATU-1, P-ANT-1, P-TX-1, P-TIM-1, P-TIM-2, P-SEN-3, P-SEN-4, P-PWR-4, P-PWR-5, P-SYS-9 | none yet | from the HIS answers and their radio checks (Annex P), written with `calibration add` once Table P-1 gives the encoding |
+| P-PWR-5 (protocol 6.1) | `calibration add`, between keyed steps | the bias steps, each written with `calibration add` keeping the other entries (0112, proposed) |
+| P-SEN-3 (protocol 4) | `measure pwr` for the forward words; the analyser reading typed in | the leakage from an analyser reading with the forward words. No command of its own yet; keyed (0105) |
+| P-RF-1 to P-RF-5, P-ATU-1, P-ANT-1, P-TX-1, P-TIM-1, P-TIM-2, P-SEN-4, P-PWR-4, P-SYS-9 | none yet | from the HIS answers and their radio checks (Annex P), written with `calibration add` once Table P-1 gives the encoding |
 
 ## Stop
 
@@ -57,7 +64,8 @@ Every keyed step needs ON8ST's go.
 
 ## Open
 
-- Keyed P-PWR-2 measurements need TX, and TX needs the whole set (freeze rule), P-PWR-2
-  included. How keyed steps run before that (a test build, as for P-RX-2, or provisional
-  values) is a question to spec and fw.
-- The encodings of every parameter but P-RX-2 are still to be fixed in Table P-1.
+- Keyed measurements need TX, and TX needs the whole set (freeze rule). How keyed steps run
+  before that is 0105 (the measurement build) and 0112 (its bias), both proposed, not
+  accepted.
+- The encodings of every parameter but P-RX-2 are proposed in Tables P-2, P-3 and P-4 (0095,
+  0106), not in force. The P-SEN-1 data file of `measure sen1-file` follows Table P-2.

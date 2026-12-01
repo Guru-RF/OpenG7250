@@ -87,7 +87,9 @@ printed, and decide with ON8ST before going on.
 - **Command:** `g7250ctl measure supply HOST --out supply.csv`. At each of 11.8, 12.5, 13.2,
   13.8, 14.5, 15.2 and 15.8 V, set the supply, let it settle, then type for example `s1
   supply_set_mV=11800 dmm_mV=11795`.
-- **Pass:** seven rows with words 20, and raw_max - raw_min at most 4 at each.
+- **Pass:** seven rows with words 20, and raw_max - raw_min at most 4 at each (2.2-b). The
+  data file below then shows 2.2-a (each point within 1 % or 50 mV of the DMM) and 2.2-c
+  (seven points).
 - **STOP:**
   - fewer than 20 words at a point (no status packets);
   - a raw word that does not follow the supply.
