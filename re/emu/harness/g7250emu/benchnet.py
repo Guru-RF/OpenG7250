@@ -99,6 +99,10 @@ NO_FIXED = os.environ.get("G7250_NO_FIXED_PORTS") == "1"
 # v1.11 to come), and named in the endpoint's fixture_options
 CLEAR_OPS = ("power.cut", "flash.fault", "cpu.fault")
 FIXTURE_OPTIONS = {op: ["clear"] for op in CLEAR_OPS + ("sensor.raw", "fpga.rx", "sensor.set")}
+# sensor.set takes raw (tb ee60839: the bench sends {name, raw} where fixture_options lists "raw", converting with the
+# endpoint's sensor_conv {name: [scale, offset]}). No sensor_conv is given: no run's calibration set has one yet (P-SEN-1
+# has no encoding until 0095), so the bench skips those tests rather than guess a scale
+FIXTURE_OPTIONS["sensor.set"] = ["clear", "raw"]
 # sensor.raw: each signal's ADC1 input (RM0468's pin table; fw-m2's reader): PA1_C INP1, PF11 INP2, PA6 INP3, PC4 INP4,
 # PB1 INP5. A value set holds from the next conversion on, until set again, cleared or a power cycle (the ADC's reset)
 SENSOR_RAW_INPUTS = {"supply": 1, "forward": 2, "reverse": 3, "pa_current": 4, "pa_temp": 5}

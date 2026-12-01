@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """sensor.set in raw form (format v1.11, agreed with tb 2026-12-01). No product image. Holds when:
-- the fixture server offers sensor.set with the clear option, and maps supply_mv, fwd_power_mw, rev_power_mw,
+- the fixture server offers sensor.set with the options clear and raw (tb ee60839), the endpoint names them and gives
+  no sensor_conv (no run's calibration set has one yet), and maps supply_mv, fwd_power_mw, rev_power_mw,
   current_ma and pa_temp_mc to ADC1 INP1, 2, 3, 4 and 5 (sensor.raw's inputs);
 - with a fake agent: {name, raw} sends "adcraw <input> <raw>"; with while_keyed true "adcraw <input> <raw> keyed";
   {name, clear: true} sends "adcraw <input> -1"; a value in engineering units (no raw) answers ok false
@@ -41,8 +42,15 @@ class FakeAgent:
         return "ok 1"
 
 
-check("sensor.set offered, with the clear option", "sensor.set" in benchnet.FixtureServer.OFFERED
-      and benchnet.FIXTURE_OPTIONS.get("sensor.set") == ["clear"])
+check("sensor.set offered, with the options clear and raw", "sensor.set" in benchnet.FixtureServer.OFFERED
+      and benchnet.FIXTURE_OPTIONS.get("sensor.set") == ["clear", "raw"])
+_br = type("B", (), {})()
+for _k, _v in (("radio_ip", "169.254.109.173"), ("netmask", "255.255.0.0"), ("mac", ""), ("hosts", []), ("directed", "x"),
+               ("base", 10000), ("former_ip", None)):
+    setattr(_br, _k, _v)
+_ep = benchnet.Bridge.endpoint(_br, 1, list(benchnet.FixtureServer.OFFERED))
+check("the endpoint: fixture_options lists raw for sensor.set, and no sensor_conv (no calibration set gives one)",
+      _ep["fixture_options"].get("sensor.set") == ["clear", "raw"] and "sensor_conv" not in _ep, _ep.get("fixture_options"))
 check("the five names on INP1 to INP5", benchnet.SENSOR_SET_NAMES ==
       {"supply_mv": 1, "fwd_power_mw": 2, "rev_power_mw": 3, "current_ma": 4, "pa_temp_mc": 5})
 fa = FakeAgent()

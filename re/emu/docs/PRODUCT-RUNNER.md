@@ -312,6 +312,9 @@ or `power.cut` starts a new emulator):
   key.log reports as key 1 with the bias on: chain A's key output active with its enable, a bias output above 0),
   judged at every conversion, and 0 otherwise (CW gaps, the hang delay). `{name, clear: true}` clears it; it lasts
   like sensor.raw (until set again, cleared, or a power cycle). Setting one form clears the other.
+  `fixture_options` lists `raw` for sensor.set (tb ee60839: the bench then sends raw, converting with the endpoint's
+  `sensor_conv {name: [scale, offset]}`). The endpoint gives no `sensor_conv` yet: no run's calibration set has one
+  (P-SEN-1 has no encoding until 0095), so the bench skips those tests.
 - `fpga.frame {}` -> `{frame, writes}` (2026-11-30, name and shape proposed to tb): the last configuration frame
   the image wrote with command 0x01, as lower-case hex (`null` before any), and how many 0x01 commands it sent
   since the boot. A power cycle clears both.
