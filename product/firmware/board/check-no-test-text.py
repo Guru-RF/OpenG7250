@@ -9,9 +9,11 @@ it is shared (0104: a release build never logs a forced compaction).
 
 usage: check-no-test-text.py <product.elf>... [--expect <test.elf>...] [--sources <dir>...]
 The --expect images must hold the marker, which shows that this check finds it. --sources: in
-every .rs file under the dirs (test files aside), each item behind a test feature
-(#[cfg(feature = "<one of TEST_FEATURES>")]) that prints or logs text marks it with "TEST ", so
-that the image check above can see it; an unmarked line there fails."""
+every .rs file under the dirs (test files aside), each item behind a test feature that prints or
+logs text marks it with "TEST ", so that the image check above can see it; an unmarked line there
+fails. Behind a test feature: an item after a #[cfg(...)] attribute, or the block of an
+`if cfg!(...)`, whose condition names one of TEST_FEATURES (also inside any(...) or all(...))
+and holds no not(...)."""
 import os
 import re
 import struct
@@ -20,8 +22,24 @@ import sys
 MARK = b"TEST "
 FORBID = [b"compaction (forced)"]
 TEST_FEATURES = ("test-compact-at-start", "test-fill-store", "prx2-candidate")
-CFG = re.compile(r'#\[cfg\(feature\s*=\s*"([a-z0-9-]+)"\)\]')
-TEXT = re.compile(r'(?:println|print|format_args|panic)!\(\s*"((?:[^"\\]|\\.)*)"')
+CFG = re.compile(r'#\[cfg\(|\bcfg!\(')
+FEATURE = re.compile(r'feature\s*=\s*"([a-z0-9-]+)"')
+STR = r'"((?:[^"\\]|\\.)*)"'
+TEXT = re.compile(r'(?:println|print|format_args|panic)!\(\s*' + STR + r'|(?:write|writeln)!\([^,;]*,\s*' + STR)
+
+
+def paren_end(src, i):
+    """The index after the `)` that closes the `(` at src[i - 1]."""
+    depth = 1
+    while i < len(src) and depth:
+        depth += {"(": 1, ")": -1}.get(src[i], 0)
+        i += 1
+    return i
+
+
+def test_gated(cond):
+    """The condition is true only with a test feature on: it names one, and no not(...)."""
+    return any(f in TEST_FEATURES for f in FEATURE.findall(cond)) and "not(" not in cond
 
 
 def loaded(path):
@@ -66,6 +84,8 @@ def item_after(src, at):
             depth -= 1
             if depth == 0:
                 return src[at:i + 1]
+            if depth < 0:
+                return src[at:i]
         elif c == ";" and depth == 0:
             return src[at:i + 1]
         i += 1
@@ -85,11 +105,20 @@ def unmarked(dirs):
                 path = os.path.join(root, f)
                 src = open(path, encoding="utf-8").read()
                 for m in CFG.finditer(src):
-                    if m.group(1) not in TEST_FEATURES:
+                    end = paren_end(src, m.end())
+                    if not test_gated(src[m.end():end - 1]):
                         continue
-                    for t in TEXT.finditer(item_after(src, m.end())):
-                        if "TEST " not in t.group(1):
-                            out.append((path, src.count("\n", 0, m.start()) + 1, t.group(1)))
+                    if m.group(0).startswith("#"):
+                        scope = item_after(src, end + 1)  # after the attribute's "]"
+                    elif src[max(0, m.start() - 4):m.start()].strip().endswith("if"):
+                        b = src.find("{", end)
+                        scope = item_after(src, b) if b >= 0 else ""
+                    else:
+                        continue  # cfg!(...) as a value: no text of its own
+                    for t in TEXT.finditer(scope):
+                        text = t.group(1) if t.group(1) is not None else t.group(2)
+                        if "TEST " not in text:
+                            out.append((path, src.count("\n", 0, m.start()) + 1, text))
     return out
 
 
