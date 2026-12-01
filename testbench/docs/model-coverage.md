@@ -189,6 +189,9 @@ The emulator counterparts of radio-only tests (spec analysis/coverage-audit-m1-m
 the halves where nothing keys: a refused edge, arm or setting, and the TX settings a new session gets. Each half
 that asserts SEND or moves a relay or pa_dac is the part "needs the TX path (M4)" on every target, the model too,
 until the image keys on the emulator and the bench writes it; a test made only of such halves is a skip.
+Every test with a no-SEND half (E01, E03, E06, B10-E01, B10-E04) also has the part "the positive control" (M4):
+the same sequence with the refused condition removed must key, so a refusal is told from a radio that never keys.
+While TX is locked the no-SEND results are labelled lock evidence ("no SEND: TX locked"), not the rule (fw review).
 
 | Test | Part |
 |---|---|
@@ -199,6 +202,7 @@ until the image keys on the emulator and the bench writes it; a test made only o
 | T-A3-E06 | the new owner's PTT edge keys once PA enable is set again |
 | T-A3-E07, -E08 (U, L) | skip: SEND before the relays on a keyed retune; the relay sequence over 1000 retunes |
 | T-A3-E09 | keyed: another TX_MODE_CLASS releases SEND with reason 10 |
+| T-B10-E01 | the positive control (the sequence without the refused condition keys) |
 | T-B10-E02, -E03 (U, L) | skip: SEND released at KEYED_TIMEOUT and after the underrun; T/R and SEND following key.log |
 | T-B10-E04 (L) | the rate and bits reasons 3 and 4 themselves: TX locked gives 14 first (as T-B10-10) |
 | T-B10-E05 (U, L) | skip: PA enable cleared while keyed releases SEND (reason 7) |

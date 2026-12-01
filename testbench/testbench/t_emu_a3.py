@@ -10,7 +10,10 @@ when the image keys; then they light up. fw's host tests cover the rules of E01,
 
 "No SEND" is judged three ways (testlist-format, hw.observe and key.log): TX_STATE bit 0 clear; the T/R lines at
 their RX levels (PF4 1, PF6, PC7, PH11 0) and the PA DAC bias channels 2, 7 and 8 zero or never written (hw.observe);
-and where key.log is offered, no key-on (chain A bit 7, the emulator's key signal).
+and where key.log is offered, no key-on (chain A bit 7, the emulator's key signal). While TX is locked (record tx
+bit 4 = 0) those results are lock evidence only ("no SEND: TX locked"); the register answers (E06's settings, E09,
+B10-E01's reason 9, B10-E04's reason 14) are the judged part. Each no-SEND half gets its positive control with M4
+(CONTROL): the same sequence with the refused condition removed must key (fw review of 5091f73, aef2105).
 
 GPL-3.0-or-later, (c) 2026 ON8ST.
 """
@@ -69,9 +72,17 @@ def tr_levels(o: dict) -> dict:
     return {p: (pins[p].get("level") if p in pins else tr.get(p)) for p in RX_TR}
 
 
+CONTROL = ("the positive control: the same sequence with the refused condition removed keys, so that the refusal is "
+           "told from a radio that never keys (fw review of 5091f73, aef2105): " + M4)
+
+
 def no_send(ctx, h: Host, label: str, log: bool):
-    """Not keyed, T/R at RX, no bias (hw.observe), and no key-on in key.log since its start (where offered)."""
+    """Not keyed, T/R at RX, no bias (hw.observe), and no key-on in key.log since its start (where offered). While
+    record tx bit 4 is 0 every such result is lock evidence ("no SEND: TX locked"), not evidence for the rule in the
+    label: a TX-locked image keys nothing whatever the rule (fw review: on fw/v2 BoardRf::key never keys)."""
     from .t_cw import read_all
+    if not tx_path(ctx, h):
+        label = f"no SEND: TX locked (lock evidence, not the rule of '{label}')"
     ts = read(h, TX_STATE)
     ctx.eq(f"{label}: not keyed (TX_STATE bit 0)", None if ts is None else ts & 1, 0)
     if "hw.observe" in ctx.endpoint.get("fixtures", []):
@@ -121,6 +132,7 @@ def t_a3_e01(ctx: Ctx):
         h.stop()
     ctx.part("under a valid arm: no SEND before the confirmation or with DUC0 outside the ranges in force, and SEND "
              "and the T/R relay on the allowed request: " + M4)
+    ctx.part(CONTROL)
 
 
 @test("T-A3-E02")
@@ -142,6 +154,7 @@ def t_a3_e03(ctx: Ctx):
         no_send(ctx, h, "unkeyed, in a session with PA enable", False)
         h.stop()
     ctx.part("the drive DAC code at each key within the limit in force, and lower after a lower LIMIT_FWD_POWER: " + M4)
+    ctx.part(CONTROL)
 
 
 @test("T-A3-E04")
@@ -192,6 +205,7 @@ def t_a3_e06(ctx: Ctx):
                 b.stop()
             a.running = False
     ctx.part("the new owner's PTT edge keys once it sets PA enable again: " + M4)
+    ctx.part(CONTROL)
 
 
 @test("T-A3-E07")
@@ -226,5 +240,6 @@ def t_a3_e09(ctx: Ctx):
         h.write([(TX_MODE_CLASS, 2)])
         ctx.eq("unkeyed: TX_MODE_CLASS 2 written reads 2", read(h, TX_MODE_CLASS), 2)
         h.stop()
-    ctx.part("keyed: another TX_MODE_CLASS releases SEND with TX_STATE reason 10 before the class reads back "
-             "changed: " + M4)
+    ctx.part("keyed first (TX_STATE bit 0 = 1 before the write: on fw/v2 a TX_MODE_CLASS change while unkeyed also "
+             "sets the last unkey reason to 10, so reason 10 alone would pass on an unkeyed write), then another "
+             "TX_MODE_CLASS releases SEND with TX_STATE reason 10 before the class reads back changed: " + M4)
