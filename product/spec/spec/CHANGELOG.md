@@ -215,6 +215,10 @@ Not changes in force: the proposed decisions 0084–0112 and the draft encodings
 (Tables P-2, P-3 and P-4, marked "proposed, not in force") wait for ON8ST; they are listed in
 `product-handover.md`.
 
+Also not in force: the proposed emulator tests T-A3-E01 to -E09 and T-B10-E01 to -E05 in Annex X3
+(after the A3 and the B10 test tables), from `analysis/coverage-audit-m1-m5.md` section 3; they
+count as tests once ON8ST accepts them.
+
 ## 1.0 — version 1.0, 2026-11-21 (tag `spec-v1.0`)
 
 - Accepted by ON8ST on 2026-11-21. Contains every change listed under "After rc7" below;

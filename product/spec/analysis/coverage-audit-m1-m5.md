@@ -1,7 +1,8 @@
 # Coverage audit, M1 to M5
 
 - Status: analysis, 2026-12-01. Changes nothing normative. The test ids proposed in section 3
-  are proposals; none is in the spec.
+  are proposals. The bench has them (tb/v1.1 5091f73, aef2105), and the spec lists them in Annex X3
+  as proposed, not in force.
 - Inputs:
   - the spec at spec/draft 4c755ff: every numbered section of parts A and B with a MUST, SHOULD or
     SHALL outside a table (89 sections: M1 26, M2 13, M3 28, M4 8, M5 14), and the 555 test
