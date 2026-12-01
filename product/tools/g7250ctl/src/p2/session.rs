@@ -267,6 +267,11 @@ pub struct Carrier {
 /// TX_ARM_STATE \[23:16\]: the last drop reason TAKEOVER (Table B8-3; fw/v2 tx.rs DropReason).
 pub const DROP_TAKEOVER: u8 = 4;
 
+/// At most this many datagrams, or for this long, are taken from the socket before a due
+/// keepalive goes out (recv).
+pub const DRAIN_MAX: usize = 32;
+pub const DRAIN_TIME: Duration = Duration::from_millis(2);
+
 /// How long after this session's TX_ARM write a lone TX_ARM_STATE counts as its answer, not a
 /// takeover notice.
 pub const ARM_ANSWER: Duration = Duration::from_secs(1);
@@ -316,6 +321,8 @@ pub struct Session {
     /// Another host took the session over: nothing more is sent.
     taken_over: bool,
     buf: Vec<u8>,
+    /// Datagrams taken before a due keepalive, handed on in order by recv.
+    drained: std::collections::VecDeque<Incoming>,
 }
 
 impl Session {
@@ -343,6 +350,7 @@ impl Session {
             arm_asked_at: None,
             taken_over: false,
             buf: vec![0u8; 2048],
+            drained: std::collections::VecDeque::new(),
         }
     }
 
@@ -356,9 +364,13 @@ impl Session {
 
     /// Whether IDENTIFY (tag 14) names another owner than this session's socket: the confirmation
     /// of a takeover notice. No answer counts as another owner: sending on could take the session
-    /// back.
+    /// back. It is asked on a socket of its own, so the session's datagrams that arrive meanwhile
+    /// stay in its socket for recv. No keepalive goes out while it is asked (up to about 450 ms):
+    /// if the session was taken over, a keepalive could take it back; the radio's watchdog (1 s)
+    /// is not reached, and while keyed the radio unkeys after 500 ms, the safe side.
     fn owned_by_another(&mut self) -> bool {
-        let Ok(sock) = self.sock.try_clone() else { return true };
+        let Ok(local) = self.sock.local_addr() else { return true };
+        let Ok(sock) = UdpSocket::bind((local.ip(), 0)) else { return true };
         let Ok(mut c) = crate::transport::Client::with_socket(sock) else { return true };
         c.policy.interval = Duration::from_millis(150);
         c.policy.retransmits = 2;
@@ -450,6 +462,7 @@ impl Session {
         // A new session numbers its High Priority packets from 1 again (B11.6a).
         self.hp_next = 1;
         self.cleared_until = None;
+        self.drained.clear();
         // The registers of an earlier session are not this one's: its TX_ARM_TOKEN is void (the
         // radio issues a new one at every session end; an arm with the old one gets BAD_TOKEN).
         self.registers.clear();
@@ -581,17 +594,28 @@ impl Session {
     }
 
     /// Next datagram from the radio until `until`, sending the keepalive while running.
-    /// Register values are also kept in `registers`. When the keepalive falls due, a datagram
-    /// already waiting is taken first: a takeover notice among them must be seen before ctl sends
-    /// again, or the keepalive would take the session back once.
+    /// Register values are also kept in `registers`. When the keepalive falls due, what is already
+    /// waiting is taken first, bounded (`DRAIN_MAX` datagrams or `DRAIN_TIME`): a takeover notice
+    /// among them is seen before ctl sends again, or the keepalive would take the session back
+    /// once. Then the keepalive goes out in any case: with DDC0 streaming the socket is never
+    /// empty, and waiting for that would let the radio's 1 s watchdog end the session (B5.6).
     pub fn recv(&mut self, until: Instant) -> io::Result<Option<Incoming>> {
         loop {
             let now = Instant::now();
             if self.running && now >= self.last_cc + self.keepalive {
-                if let Some(i) = self.waiting()? {
-                    return self.take(i).map(Some);
+                let end = now + DRAIN_TIME;
+                for _ in 0..DRAIN_MAX {
+                    let Some(i) = self.waiting()? else { break };
+                    let i = self.take(i)?;
+                    self.drained.push_back(i);
+                    if Instant::now() >= end {
+                        break;
+                    }
                 }
                 self.send_hp()?;
+            }
+            if let Some(i) = self.drained.pop_front() {
+                return Ok(Some(i));
             }
             if now >= until {
                 return Ok(None);

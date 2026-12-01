@@ -42,9 +42,13 @@ struct Fake {
     /// Set: with the next High Priority packet the fake sends fw/v2's takeover notice, TX_ARM_STATE
     /// alone in three copies.
     notice: Arc<AtomicBool>,
-    /// IDENTIFY's owner (tag 14): OWNER_NONE (no session), OWNER_CALLER (the asker) or
+    /// IDENTIFY's owner (tag 14): OWNER_NONE (no session), OWNER_CALLER (the session's host, the
+    /// sender of the last High Priority packet, as a radio names it) or
     /// OWNER_OTHER (another host).
     owner: Arc<AtomicU32>,
+    /// Set: DDC0 packets of 238 samples are sent to the session back to back, so its socket is
+    /// never empty (DDC0 at a high rate).
+    flood: Arc<AtomicBool>,
 }
 
 fn bind_all() -> (u16, Vec<UdpSocket>) {
@@ -82,7 +86,29 @@ fn fake_with(arm: ArmAnswer, fill: u32) -> Fake {
     let arm_state = Arc::new(AtomicU32::new(0));
     let safety = Arc::new(AtomicU32::new(0));
     let (notice, owner) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(OWNER_NONE)));
+    let session: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
+    let flood = Arc::new(AtomicBool::new(false));
+    {
+        let (flood, session, out) = (flood.clone(), session.clone(), ddc_out.try_clone().unwrap());
+        thread::spawn(move || {
+            let mut dd = vec![0u8; 16 + 238 * 6];
+            dd[12..14].copy_from_slice(&24u16.to_be_bytes());
+            dd[14..16].copy_from_slice(&238u16.to_be_bytes());
+            loop {
+                let to = *session.lock().unwrap();
+                match to {
+                    Some(to) if flood.load(Ordering::SeqCst) => {
+                        for _ in 0..50 {
+                            let _ = out.send_to(&dd, to);
+                        }
+                    }
+                    _ => thread::sleep(Duration::from_millis(1)),
+                }
+            }
+        });
+    }
     for (p, s) in by_port {
+        let session = session.clone();
         let arm_state = arm_state.clone();
         let safety = safety.clone();
         let (notice, owner) = (notice.clone(), owner.clone());
@@ -95,6 +121,7 @@ fn fake_with(arm: ArmAnswer, fill: u32) -> Fake {
                 seen.lock().unwrap().push((p, d.clone(), Instant::now()));
                 match p {
                     port::HIGH_PRIORITY if d[4] & 1 == 1 => {
+                        *session.lock().unwrap() = Some(from);
                         // Status, a token push and one DDC0 packet of two samples.
                         let mut st = vec![0u8; 60];
                         st[14..16].copy_from_slice(&777u16.to_be_bytes());
@@ -116,8 +143,9 @@ fn fake_with(arm: ArmAnswer, fill: u32) -> Fake {
                         if let M::Request(q) = mgmt::check(&d) {
                             let owner = match owner.load(Ordering::SeqCst) {
                                 OWNER_CALLER => {
-                                    let IpAddr::V4(ip) = from.ip() else { continue };
-                                    (ip.octets(), from.port())
+                                    let at = session.lock().unwrap().unwrap_or(from);
+                                    let IpAddr::V4(ip) = at.ip() else { continue };
+                                    (ip.octets(), at.port())
                                 }
                                 OWNER_OTHER => ([192, 168, 1, 10], 50000),
                                 _ => ([0; 4], 0),
@@ -179,7 +207,7 @@ fn fake_with(arm: ArmAnswer, fill: u32) -> Fake {
             }
         });
     }
-    Fake { radio: Radio { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), offset }, seen, safety, arm: arm_state, notice, owner }
+    Fake { radio: Radio { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), offset }, seen, safety, arm: arm_state, notice, owner, flood }
 }
 
 fn client() -> UdpSocket {
@@ -903,4 +931,28 @@ fn a_notice_waiting_when_the_keepalive_falls_due_is_seen_first() {
     thread::sleep(Duration::from_millis(50));
     let after: Vec<Instant> = by_port(&f, port::HIGH_PRIORITY).iter().map(|(_, t)| *t).filter(|t| *t > sent + Duration::from_millis(5)).collect();
     assert!(after.is_empty(), "no keepalive went out before the notice was seen: {} sent", after.len());
+}
+
+#[test]
+fn the_keepalive_goes_out_while_ddc0_streams() {
+    // DDC0 back to back: the socket is never empty. The keepalive must still go out every
+    // 100 ms, or the radio's watchdog ends the session after 1 s.
+    let f = fake(ArmAnswer::Accept);
+    let mut s = Session::new(client(), f.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    f.flood.store(true, Ordering::SeqCst);
+    let from = Instant::now();
+    let mut ddc = 0u32;
+    s.pump(from + Duration::from_millis(1500), &mut |i| {
+        if matches!(i, Incoming::Ddc(_)) {
+            ddc += 1;
+        }
+    })
+    .unwrap();
+    f.flood.store(false, Ordering::SeqCst);
+    s.stop().unwrap();
+    let hp: Vec<Instant> = by_port(&f, port::HIGH_PRIORITY).iter().map(|(_, t)| *t).filter(|t| *t > from && *t < from + Duration::from_millis(1500)).collect();
+    let gap = hp.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(Duration::MAX);
+    assert!(ddc > 1000, "the flood reached the session: {ddc} DDC0 packets");
+    assert!(hp.len() >= 10 && gap < Duration::from_millis(250), "{} keepalives, the longest gap {gap:?}", hp.len());
 }
