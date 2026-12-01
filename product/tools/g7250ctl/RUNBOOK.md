@@ -247,6 +247,10 @@ no phase 6: every keyed value of Annex P waits. If ON8ST accepts it, the phase n
 
 ## End of the session
 
+- Pack the day for spec: `g7250ctl report day DAYDIR` (the session folder). Check the summary:
+  every data file and its verdict, and that only the secret file is left out. Send the archive
+  and its SHA-256 as printed.
+
 - Save `g7250ctl info ADDR`, `g7250ctl logs ADDR` and `g7250ctl calibration status ADDR`.
 - Any test or candidate build that ran: replace it with a release build before the radio leaves
   the bench (0105 item 1; T-B6-28 test build). `g7250ctl install ADDR a.g7pk b.g7pk --secret-file

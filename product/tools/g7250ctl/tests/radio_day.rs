@@ -7,8 +7,10 @@
 //! twice), then the P-SEN-1 and P-PWR-1 data files. Every data file must come out with verdict
 //! "pass".
 //!
+//! At the end, `report day` packs the folder (the data files in, the secret file out).
+//!
 //! `G7250_RADIO_DAY_DIR=DIR cargo test --test radio_day` keeps the day's files in DIR (a new
-//! folder), for `report day`; without it they go to a temporary folder that is removed.
+//! folder) and its archive beside it; without it they go to a temporary folder that is removed.
 
 mod common;
 
@@ -258,7 +260,18 @@ fn a_radio_day_in_the_protocols_order_gives_every_data_file() {
     for (k, want) in [("supply_c", 20.0), ("fwd_c1", 2.0 * 50f64.sqrt()), ("rev_c1", 1.6 * 50f64.sqrt())] {
         assert!((num(k) / 1e6 - want).abs() < 1e-3 * want, "{k} {} against {want}", num(k));
     }
+
+    // The day as one archive for spec (report day): the data files in, the secret out.
+    let out = Command::new(env!("CARGO_BIN_EXE_g7250ctl")).args(["report", "day"]).arg(&dir).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    for p in ["P-RX-2    pass", "P-SEN-1   pass", "P-PWR-1   pass", "secret.txt: a secret or key file"] {
+        assert!(text.contains(p), "{p}: {text}");
+    }
+    let tar = dir.with_file_name(format!("{}-day.tar", dir.file_name().unwrap().to_string_lossy()));
+    assert!(!String::from_utf8_lossy(&std::fs::read(&tar).unwrap()).contains(&SECRET.iter().map(|b| format!("{b:02x}")).collect::<String>()), "no secret in the archive");
     if !keep {
         std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_file(&tar).unwrap();
     }
 }

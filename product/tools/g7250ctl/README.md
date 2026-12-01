@@ -351,6 +351,17 @@ clear and PA enable clear on every path. Dropping a session unkeys it and sends 
 
 ## Measurement tools (Annex P)
 
+`report day DIR [--out FILE.tar]` packs a radio day's folder as one archive for spec to take as
+data: every file under DIR (data files, CSVs, result files, logs, sub-folders), with
+`SHA256SUMS` (sha256sum format), `summary.txt` and `summary.json` (each data file's parameter,
+verdict, date and failed checks; what was left out). The default archive is `<DIR>-day.tar`
+beside the folder, never overwritten.
+- Left out and named: a secret or key file (by its name, or a file that is 64 hex digits) and
+  earlier archives.
+- A file that holds the local home folder's path stops the archive (exit 1, nothing written):
+  take the path out first.
+- It reads only the folder; no radio is asked.
+
 The radio-day rehearsal, `tests/radio_day.rs`, runs the measure commands in the order of
 measurement-protocols.md 0.1 through the binary: supply, `measure rx` twice, `rx1-file`, the
 keyed sweeps (2.3, 2.4-cw, 2.4-two_tone, 2.5 at 25 and 100 ohm, 6.2 twice), `sen1-file`,

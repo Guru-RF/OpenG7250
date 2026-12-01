@@ -22,9 +22,12 @@ use crate::cli_p2::Target;
 use crate::Outcome;
 
 #[derive(clap::Args)]
+#[command(args_conflicts_with_subcommands = true)]
 pub struct ReportArgs {
+    #[command(subcommand)]
+    pub sub: Option<ReportSub>,
     #[command(flatten)]
-    pub target: Target,
+    pub target: Option<Target>,
     /// Folder to write the bundle to; it must not exist yet. Default: g7250-report-<UTC time>
     /// in the current folder.
     #[arg(long, value_name = "DIR")]
@@ -32,6 +35,21 @@ pub struct ReportArgs {
     /// Also write <DIR>.tar, the folder as one file to attach to the report.
     #[arg(long)]
     pub tar: bool,
+}
+
+#[derive(clap::Subcommand)]
+pub enum ReportSub {
+    /// A radio day's folder as one archive for spec to take as data: the data files
+    /// (measurement-protocols.md 0.5), CSVs, result files and logs, with SHA256SUMS and
+    /// summary.txt / summary.json. A secret or key file is left out and named; a file that
+    /// holds the local home folder's path stops the archive. Reads only the folder.
+    Day {
+        /// The day's folder.
+        dir: PathBuf,
+        /// The archive to write; it must not exist. Default: <DIR>-day.tar beside the folder.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
 }
 
 /// The folder being written and what went into it.
@@ -74,6 +92,11 @@ fn stamp(secs: u32) -> String {
 }
 
 pub fn run(json: bool, policy: Policy, a: &ReportArgs) -> Outcome {
+    if let Some(ReportSub::Day { dir, out }) = &a.sub {
+        return day(dir, out.as_deref());
+    }
+    let target = a.target.as_ref().ok_or((exit::USAGE, "report HOST, or report day DIR".to_string()))?;
+    let a = &Fresh { target, out: a.out.clone(), tar: a.tar };
     let radio = a.target.radio()?;
     let started = now();
     let dir = a.out.clone().unwrap_or_else(|| PathBuf::from(format!("g7250-report-{}", stamp(started))));
@@ -119,7 +142,7 @@ pub fn run(json: bool, policy: Policy, a: &ReportArgs) -> Outcome {
     // The check: the only step that starts anything (its receive session, skipped while another
     // host owns one).
     let mut lines = String::new();
-    match crate::cli_check::collect(policy, &a.target, &mut |l| {
+    match crate::cli_check::collect(policy, a.target, &mut |l| {
         lines.push_str(l);
         lines.push('\n');
     }) {
@@ -141,8 +164,8 @@ pub fn run(json: bool, policy: Policy, a: &ReportArgs) -> Outcome {
     b.section("caps", record.map(|r| (caps::human(&r, true), caps::json(&r)))).map_err(local)?;
 
     let finished = now();
-    let summary = summary_text(&a.target, started, finished, &b);
-    let summary_json = summary_json(&a.target, started, finished, &b);
+    let summary = summary_text(a.target, started, finished, &b);
+    let summary_json = summary_json(a.target, started, finished, &b);
     b.put("report.txt", &summary).map_err(local)?;
     b.put("report.json", &format!("{summary_json}\n")).map_err(local)?;
     let tar = if a.tar {
@@ -162,6 +185,62 @@ pub fn run(json: bool, policy: Policy, a: &ReportArgs) -> Outcome {
         }
     }
     if answered { Ok(exit::OK) } else { Err((exit::NO_REPLY, format!("bundle written to {}, but the management port did not answer", dir.display()))) }
+}
+
+/// The radio report's arguments once the target is known.
+struct Fresh<'a> {
+    target: &'a Target,
+    out: Option<PathBuf>,
+    tar: bool,
+}
+
+/// `report day DIR`.
+fn day(dir: &Path, out: Option<&Path>) -> Outcome {
+    use g7250ctl::reportday::{self, Summary};
+    let io = |e: io::Error| (exit::USAGE, format!("{}: {e}", dir.display()));
+    let all = reportday::read_folder(dir).map_err(io)?;
+    let mut files = Vec::new();
+    let mut left = Vec::new();
+    for f in all {
+        match reportday::left_out(&f.name, &f.data) {
+            Some(why) => left.push((f.name, why)),
+            None => files.push(f),
+        }
+    }
+    if files.is_empty() {
+        return Err((exit::USAGE, format!("{}: no file to pack", dir.display())));
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let local = reportday::local_paths(&files, home.trim_end_matches('/'));
+    if !local.is_empty() {
+        return Err((exit::STATUS, format!("the local home folder's path is in {}: nothing written; take it out first (the archive goes to spec)", local.join(", "))));
+    }
+    let data: Vec<_> = files.iter().filter_map(|f| reportday::data_file(&f.name, &f.data)).collect();
+    let folder = dir.canonicalize().unwrap_or(dir.to_path_buf()).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "day".into());
+    let made = now();
+    let made_s = g7250ctl::measure::datafile::utc_stamp(made as u64).1;
+    let s = Summary { folder: &folder, version: crate::VERSION, made: &made_s, files: &files, data: &data, left_out: &left };
+    let mut entries: Vec<(String, Vec<u8>)> = files.iter().map(|f| (f.name.clone(), f.data.clone())).collect();
+    for name in ["SHA256SUMS", "summary.txt", "summary.json"] {
+        if entries.iter().any(|e| e.0 == name) {
+            return Err((exit::USAGE, format!("{}: the folder holds a {name} of its own", dir.display())));
+        }
+    }
+    let (text, json) = (s.text(), s.json());
+    entries.push(("summary.txt".into(), text.clone().into_bytes()));
+    entries.push(("summary.json".into(), json.into_bytes()));
+    let sums = reportday::sums(&entries.iter().map(|(n, d)| reportday::DayFile { name: n.clone(), data: d.clone() }).collect::<Vec<_>>());
+    entries.push(("SHA256SUMS".into(), sums.into_bytes()));
+    let base = format!("{folder}-day");
+    let tar = g7250ctl::tar::ustar(&base, &entries, made as u64).map_err(|e| (exit::USAGE, e.to_string()))?;
+    let path = out.map(Path::to_path_buf).unwrap_or_else(|| dir.with_file_name(format!("{base}.tar")));
+    let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| (exit::USAGE, format!("{}: {e} (an archive is never overwritten)", path.display())))?;
+    use std::io::Write as _;
+    f.write_all(&tar).and_then(|_| f.sync_all()).map_err(|e| (exit::ERROR, format!("{}: {e}", path.display())))?;
+    print!("{text}");
+    let digest: String = g7250_proto::mgmt::auth::sha256(&tar).iter().map(|b| format!("{b:02x}")).collect();
+    println!("\n{} written ({} files, SHA-256 {digest})", path.display(), entries.len());
+    Ok(exit::OK)
 }
 
 fn caps_port() -> u16 {
@@ -202,35 +281,11 @@ fn summary_json(t: &Target, started: u32, finished: u32, b: &Bundle) -> String {
         .end()
 }
 
-/// A ustar archive of `files` in `dir`, under the folder's own name: owner 0, modes 0755 and
-/// 0644, every mtime `mtime`.
+/// A ustar archive of `files` in `dir`, under the folder's own name.
 fn write_tar(dir: &Path, files: &[String], out: &Path, mtime: u64) -> io::Result<()> {
     let base = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "g7250-report".into());
-    let mut v = Vec::new();
-    header(&mut v, &format!("{base}/"), 0, b'5', 0o755, mtime)?;
-    for f in files {
-        let data = fs::read(dir.join(f))?;
-        header(&mut v, &format!("{base}/{f}"), data.len() as u64, b'0', 0o644, mtime)?;
-        v.extend_from_slice(&data);
-        v.resize(v.len().div_ceil(512) * 512, 0);
-    }
-    v.resize(v.len() + 1024, 0);
-    fs::write(out, v)
-}
-
-fn header(v: &mut Vec<u8>, name: &str, size: u64, kind: u8, mode: u32, mtime: u64) -> io::Result<()> {
-    if name.len() > 99 {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("name too long for the tar: {name}")));
-    }
-    let mut h = [0u8; 512];
-    for (at, s) in [(0, name.to_string()), (100, format!("{mode:07o}")), (108, "0000000".into()), (116, "0000000".into()), (124, format!("{size:011o}")), (136, format!("{mtime:011o}")), (148, " ".repeat(8)), (257, "ustar".into()), (263, "00".into())] {
-        h[at..at + s.len()].copy_from_slice(s.as_bytes());
-    }
-    h[156] = kind;
-    let sum: u32 = h.iter().map(|b| *b as u32).sum();
-    h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
-    v.extend_from_slice(&h);
-    Ok(())
+    let entries = files.iter().map(|f| Ok((f.clone(), fs::read(dir.join(f))?))).collect::<io::Result<Vec<_>>>()?;
+    fs::write(out, g7250ctl::tar::ustar(&base, &entries, mtime)?)
 }
 
 #[cfg(test)]
@@ -241,16 +296,5 @@ mod tests {
     fn stamp_from_utc() {
         assert_eq!(stamp(0), "19700101T000000Z");
         assert_eq!(stamp(1_795_000_000), "20261118T110640Z");
-    }
-
-    #[test]
-    fn tar_header_checksum() {
-        let mut v = Vec::new();
-        header(&mut v, "r/info.txt", 5, b'0', 0o644, 0).unwrap();
-        assert_eq!(v.len(), 512);
-        let stored = u32::from_str_radix(std::str::from_utf8(&v[148..154]).unwrap(), 8).unwrap();
-        let sum: u32 = v.iter().enumerate().map(|(i, b)| if (148..156).contains(&i) { 32 } else { *b as u32 }).sum();
-        assert_eq!(stored, sum);
-        assert!(header(&mut v, &"x".repeat(100), 0, b'0', 0o644, 0).is_err());
     }
 }
