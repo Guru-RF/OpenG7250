@@ -22,7 +22,7 @@ CAT = [dict(id="T-B3-09", target="needs-radio", scope="v1.0", tx_part=False),
 
 
 class T(unittest.TestCase):
-    def day(self, inputs, results=None, drill_rc=0, allow_key=True, stage=None, unlocked=True, drill_out="completed", tests_fn=None):
+    def day(self, inputs, results=None, drill_rc=0, allow_key=True, stage=None, unlocked=True, drill_out="completed", tests_fn=None, safety=None):
         tmp = Path(tempfile.mkdtemp())
         (tmp / "r.json").write_text(json.dumps({"radio-day": inputs}))
         (tmp / "ep.json").write_text(json.dumps({"kind": "refmodel", "radio": {"ip": "192.0.2.1"}}))
@@ -41,7 +41,9 @@ class T(unittest.TestCase):
             if out is not None:
                 out.write_text(json.dumps({"outcome": drill_out}))
             return drill_rc
+        same = dict(SAFETY_STATE=0, FAULT_CODE=0, TRIP_COUNT=0, LIMIT_INHIBIT=0)
         with mock.patch.object(D, "run_tests", tests_fn or tests), mock.patch.object(D, "run_drill", drill), \
+                mock.patch.object(D, "safety_read", safety or (lambda ep: dict(same))), \
                 mock.patch.object(D, "tx_unlocked", lambda ep: unlocked), \
                 mock.patch("testbench.__main__.load_catalogue", lambda: {"tests": CAT}):
             rc = D.main(a)
@@ -375,6 +377,29 @@ class T(unittest.TestCase):
         rc, ran, log = self.day(OK, stage=3, tests_fn=took)
         self.assertEqual(rc, 1)
         self.assertIn("the day ends", " ".join(log[-1]["why"]))
+
+    # --- fw's cross-check point 6 (2 Dec): the radio's safety view after each keyed test ---
+    def test_fw6_a_change_after_a_keyed_test_stops_the_day(self):
+        n = []
+
+        def reads(ep):
+            n.append(1)
+            return dict(SAFETY_STATE=0, FAULT_CODE=0, TRIP_COUNT=1 if len(n) > 1 else 0, LIMIT_INHIBIT=0)
+        rc, ran, log = self.day(OK, stage=3, safety=reads)
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(ran), 1, "stopped after the first keyed test")
+        self.assertIn("TRIP_COUNT 0x0 -> 0x1", log[-1]["why"][0])
+
+    def test_fw6_not_read_stops(self):
+        rc, ran, log = self.day(OK, stage=3, safety=lambda ep: None)
+        self.assertEqual(rc, 1)
+        self.assertEqual(ran, [])
+        self.assertIn("safety state not read", log[-1]["why"][0])
+
+    def test_fw6_unchanged_goes_on(self):
+        rc, ran, log = self.day(OK, stage=3)
+        self.assertEqual(rc, 0)
+        self.assertGreater(len(log[-1]["safety"]), 1)
 
     def test_f1_confirmed_in_stage_1(self):
         rc, ran, log = self.day(dict(OK, **{"after F1": False}))

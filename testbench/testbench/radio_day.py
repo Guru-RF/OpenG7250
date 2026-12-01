@@ -148,6 +148,30 @@ def run_tests(a, ids: list[str], key: bool, out: Path, zero_iq: bool = False) ->
     return json.loads(out.read_text(encoding="utf-8"))["results"] if out.exists() else []
 
 
+SAFETY_REGS = {"SAFETY_STATE": 0x0210, "FAULT_CODE": 0x0211, "TRIP_COUNT": 0x0214, "LIMIT_INHIBIT": 0x0221}
+
+
+def safety_read(ep: dict) -> dict | None:
+    """The four read-only registers of the radio's safety view (register map: SAFETY_STATE, FAULT_CODE, TRIP_COUNT,
+    LIMIT_INHIBIT), read by one register packet from a host outside any session: fw answers a non-owner with the
+    values in force and changes nothing (B8.4a; fw's cross-check, 2 Dec), at most once per 100 ms per source. None
+    where the answer lacks one of them."""
+    from . import core
+    from .p2 import Host, PORT_REG, parse_regs, regs
+    with Host(core.Ctx(ep).net) as h:
+        h.send(PORT_REG, regs([(a, 0) for a in SAFETY_REGS.values()]))
+        got = h.recv(0.3, PORT_REG, lambda g: all(any(x == a for d in g for x, _ in parse_regs(d[1]))
+                                                  for a in SAFETY_REGS.values()))
+    pairs = [x for _, d, _ in got for x in parse_regs(d)]
+    out = {}
+    for name, addr in SAFETY_REGS.items():
+        vals = [v for x, v in pairs if x == addr]
+        if not vals:
+            return None
+        out[name] = vals[-1]
+    return out
+
+
 def drill_outcome(path: Path) -> str | None:
     """The drill's outcome ("completed", "ended", "stopped") from its result file; None where there is none."""
     try:
@@ -304,6 +328,11 @@ def run_stage(a, ep, st: Stage, ids: list[str], outdir: Path, entry: dict) -> tu
         entry["readings"] += ctx.__dict__.get("_readings", [])
         if miss:
             return res, [f"stage 3: not confirmed (before the keyed tests): {m}" for m in miss]
+    s0 = safety_read(ep)  # fw point 6: the radio's own view, before the first keyed test and after each
+    entry["safety"] = [dict(before=None, **(s0 or {}))]
+    if s0 is None:
+        return res, [f"stage {st.n}: the radio's safety state not read before the keyed tests (SAFETY_STATE, "
+                     "FAULT_CODE, LIMIT_INHIBIT, TRIP_COUNT)"]
     for tid in ids:
         r = run_tests(a, [tid], True, outdir / f"stage{st.n}-{tid}.json", zero_iq=not st.counted)
         for x in r:
@@ -317,6 +346,13 @@ def run_stage(a, ep, st: Stage, ids: list[str], outdir: Path, entry: dict) -> tu
         finally:
             readings.SOURCES = None
         entry["readings"] += ctx.__dict__.get("_readings", [])
+        s1 = safety_read(ep)
+        entry["safety"].append(dict(after=tid, **(s1 or {})))
+        if s1 != s0:
+            moved = ("not read" if s1 is None else
+                     ", ".join(f"{k} {s0[k]:#x} -> {s1[k]:#x}" for k in s0 if s1.get(k) != s0[k]))
+            return res, [f"stage {st.n}: the radio's safety state after {tid}: {moved} (fw point 6): find the cause, "
+                         "then go on with --stage"]
         if any(x.get("status") in ("fail", "error") for x in r):
             break
         if t is None:
