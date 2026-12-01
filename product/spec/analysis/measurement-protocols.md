@@ -198,8 +198,8 @@ supply `V = x / N × c`; power `W = (x / N × c1)² / c2`. Raw words are read wi
 - *N*, the ADC full-scale divisor: from the HIS (HIS-11), not fitted. Without it the protocol
   does not start.
 - `coupler`: 1 or 2, from the HIS (HIS-08) or, once P-ATU-1 is set, from the check in 2.5.
-- *c2* = 50.0 (50 000 000 in 10⁻⁶) for every power quantity, so that `x / N × c1` reads as the
-  RF voltage across 50 Ω. Only the ratio *c1* / √*c2* is fixed by the readings, so *c2* is a
+- *c2* = 50.0 (50 000 000 in 10⁻⁶) for every power quantity that is filled, so that `x / N × c1`
+  reads as the RF voltage across 50 Ω. A quantity not filled has *c1* = *c2* = 0 (Table P-2). Only the ratio *c1* / √*c2* is fixed by the readings, so *c2* is a
   convention of this protocol.
 
 ### 2.2 Supply constant *c*
@@ -209,7 +209,7 @@ and 20 `GET_SENSORS_RAW` supply words (kind 3), and use the mean.
 
 Derivation: least squares through the origin of V against x / N gives *c*.
 Checks: 2.2-a every point within 1 % or 50 mV of the DMM, whichever is larger; 2.2-b the
-spread of the 20 words at one point is ≤ 4 counts.
+spread of the 20 words at one point is ≤ 4 counts; 2.2-c all seven points are measured.
 Readings: `supply_set_mV`, `dmm_mV`, `raw_mean`, `raw_min`, `raw_max`.
 
 ### 2.3 Forward and exciter power
@@ -221,11 +221,17 @@ step 8): key for at most 10 s, read the wattmeter forward power and 20 forward a
 words, then unkey.
 
 Derivation per band: least squares through the origin of √W against x / N gives
-*c1* / √*c2*, hence *c1* with *c2* of 2.1.
+*c1* / √*c2*, hence *c1* with *c2* of 2.1, for forward power only. The exciter word measures
+before the PA, and the wattmeter reads after it, so the wattmeter is no reference for it: the
+exciter words are logged (`used` false), no exciter constants are fitted, "filled" bit 2 stays
+clear and the exciter constants are 0, until the HIS names a point where exciter power can be
+measured (O7).
 Checks:
 - 2.3-a every point from 10 % to 100 % within 5 % of the wattmeter reading;
-- 2.3-b the constants of all bands within 2 % of their mean gives *n* = 1 (one set, the mean);
+- 2.3-b the *c1* of every filled quantity (forward, and reverse from 2.5) within 2 % of its mean
+  over all bands gives *n* = 1 (one set, the mean);
   otherwise *n* = `tx_band_count`, one set per band;
+- 2.3-d every `tx_band` entry is measured, with five drive points each;
 - 2.3-c if 2.3-a fails on a band, the formula does not fit there. The protocol stops, and the
   readings go to ON8ST (0097: a table of points for the safety core is then decided with the
   data).
@@ -238,8 +244,8 @@ Readings: `band_index`, `freq_Hz`, `drive`, `meter_fwd_mW`, `raw_fwd_mean`, `raw
 On one band at 50 % of the cap: key a CW carrier at PEP *P*, then a two-tone signal (two equal
 tones 1 kHz apart) at the same PEP *P* on the wattmeter. A peak detector reads the same word for
 both; a mean detector reads the two-tone at half the power (mean = PEP / 2).
-Check: 2.4-a the two-tone reading over the CW reading is above 0.9 (peak), or between 0.4 and 0.6
-(mean); anything else stops and goes to ON8ST. Kind 2 (PEP with envelope samples) holds only if
+Check: 2.4-a the two-tone reading over the CW reading, in power, that is (raw two-tone / raw CW)²
+as power goes with the word squared (B9.3), is above 0.9 (peak), or between 0.4 and 0.6 (mean); anything else stops and goes to ON8ST. Kind 2 (PEP with envelope samples) holds only if
 the HIS shows envelope samples reach the firmware (HIS-11); else 1 for a peak detector, 0 for a
 mean detector.
 
@@ -259,15 +265,17 @@ PA and ATU) reads SWR near 1.0, and coupler 2 (antenna side) reads near 2.0.
 "value": {
   "detector_kind": 1,            // u8: 0, 1 or 2 (2.4)
   "coupler": 1,                  // u8: 1 or 2 (2.1, 2.5)
-  "filled": 15,                  // u8: bit 0 forward, 1 reverse, 2 exciter, 3 supply
+  "filled": 11,                  // u8: bit 0 forward, 1 reverse, 2 exciter (clear, 2.3), 3 supply
   "n_divisor": 4095,             // u16, N (2.1); from the HIS
   "supply_c": 0,                 // u32, 10^-6 (2.2); 0 if bit 3 of filled is clear
   "sets": [ { "fwd_c1": 0, "fwd_c2": 50000000, "rev_c1": 0, "rev_c2": 50000000,
-              "exc_c1": 0, "exc_c2": 50000000 } ]   // 1 or tx_band_count sets (2.3-b)
+              "exc_c1": 0, "exc_c2": 0 } ]   // 1 or tx_band_count sets (2.3-b)
 }
 ```
 
 Kind: unit. Length 10 + 24 × *n* bytes (Table P-2).
+Checks: 2.1-N and 2.1-coupler, the fixed values of 2.1 are given; 2.6-a the value meets the rules
+of Table P-2 (length, values, the "filled" bits against the constants).
 
 ## 3. P-SEN-2: read rates, response and detection times
 
@@ -440,3 +448,6 @@ set per band.
   run per range, with the level at ADC full scale in 0.01 dBm. That would amend 0106 before
   acceptance, for ON8ST. P-SEN-5 is level 2 (part C) and outside the freeze rule under 0096, so
   it has no protocol in this file. ctl uses that form provisionally.
+- **O7 — Exciter power.** The exciter word measures before the PA, so no instrument of 0.3 is a
+  reference for it, and P-SEN-1 leaves it unfilled (2.3). The HIS question: is there a point
+  where exciter power can be measured (HIS-11)?
