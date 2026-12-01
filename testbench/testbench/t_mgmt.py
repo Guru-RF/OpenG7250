@@ -389,11 +389,19 @@ def _t_a1_65(ctx, s, c):
         r = c.authed("SET_CALIBRATION", s, simulated_set(ctx))
         if not ctx.eq("simulated calibration set accepted", r["status"] if r else None, 0):
             return
+        # 0084 (proposed): a band whose limit in force is 0 W is not a transmit range in force; GET_CONFIG tag 8 gives
+        # the C-3 limit per band (0079: 50 MHz at 0 W)
+        from .t_flash import proposed_on
+        closed = set()
+        if proposed_on(ctx, "0084"):
+            from .t_store import get_config
+            closed = {i for i, w in get_config(c)[8].items() if w == 0}
         st = arm_once(ctx, h)
         if not ctx.eq("armed", None if st is None else st & 0xF, 1):
             return
-        for lo, hi in ranges:
-            for f, inside in ((lo * 1e6, True), (hi * 1e6, True), (lo * 1e6 - 1, False), (hi * 1e6 + 1, False)):
+        for i, (lo, hi) in enumerate(ranges):
+            shut = i in closed
+            for f, inside in ((lo * 1e6, not shut), (hi * 1e6, not shut), (lo * 1e6 - 1, False), (hi * 1e6 + 1, False)):
                 h.keepalive(ptt=True, duc0_hz=f)
                 ts = None
                 for _, d, _ in h.recv(0.04, PORT_REG):
@@ -401,7 +409,8 @@ def _t_a1_65(ctx, s, c):
                 h.keepalive(ptt=False, duc0_hz=f)
                 h.recv(0.03)
                 keyed = ts is not None and ts & 1 == 1
-                ctx.eq(f"{f:.0f} Hz {'inside' if inside else 'outside'}", keyed, inside)
+                ctx.eq(f"{f:.0f} Hz {'inside' if inside else 'outside'}"
+                       + (" (its band at 0 W is closed, 0084)" if shut and f in (lo * 1e6, hi * 1e6) else ""), keyed, inside)
         h.stop()
 
 
