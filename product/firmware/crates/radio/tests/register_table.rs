@@ -32,6 +32,12 @@ fn spec_registers() -> Vec<(u16, u16, String)> {
     out
 }
 
+/// Registers that proposed decisions add before the spec's table holds them (prep branches only):
+/// each must answer, and is not "undefined". Removed when the decision is accepted into the table.
+const PROPOSED: &[(u16, &str)] = &[
+    (0x0402, "ATU_MODE (proposed 0100)"),
+];
+
 fn map() -> RegMap {
     RegMap::new(build(&Params { fw_version: 0x0001_0001, tx_implemented: true, tx_calibrated: false, rate_384: false, rx_rates: None }))
 }
@@ -67,7 +73,11 @@ fn every_register_of_the_spec_table_answers_with_its_class_b8() {
     // This build's absent sensors (HIS-11): PA temperature sensors 1-3, a separate supply current.
     assert_eq!(absent, [0x0301, 0x0302, 0x0303, 0x0305]);
     // Every address the table does not define, over the whole map: UNKNOWN_ADDRESS (no value).
-    let defined = |a: u16| regs.iter().any(|(f, l, _)| (*f..=*l).contains(&a));
+    let defined = |a: u16| regs.iter().any(|(f, l, _)| (*f..=*l).contains(&a)) || PROPOSED.iter().any(|(p, _)| *p == a);
+    for (a, name) in PROPOSED {
+        assert!(!regs.iter().any(|(f, l, _)| (*f..=*l).contains(a)), "{name} {a:#06x} is in the spec's table now: drop it from PROPOSED");
+        assert!(m.read(*a, &tx).is_some(), "{name} {a:#06x}: proposed, but no answer");
+    }
     for a in 0x0000..=0x0FFFu16 {
         if !defined(a) {
             assert_eq!(m.read(a, &tx), None, "{a:#06x}: not in the spec's table, but answered");
