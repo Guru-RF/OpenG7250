@@ -110,4 +110,5 @@
 | 0106 | 0106 — Encodings of the other Annex P values | 2 | 1 | network-interface: Annex P — Pending hardware parameters | proposed, not applied |
 | 0107 | 0107 — WARN hysteresis, inhibits at a reset, and what counts as a trip | 2 | 0 |  | proposed, not applied |
 | 0108 | 0108 — The fields of a stop packet | 2 | 0 |  | proposed, not applied |
+| 0109 | 0109 — Closing M4 | 2 | 0 |  | proposed, not applied |
 
