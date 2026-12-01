@@ -46,6 +46,22 @@ pub struct Mgmt {
     pub inst: Option<Inst>,
     /// the reply being sent sets flag bit 1, "more blocks follow" (READ_LOG, 0074)
     more: bool,
+    /// A1.9: a commanded reset accepted while RF was still present: its reply and the reset wait for RF gone (step 2,
+    /// at most t_reset_wait = 2 s from the unkey); a repeat meanwhile gets 1, another commanded reset 1 or 35
+    pending_reset: Option<PendingReset>,
+    /// A1.6, A1.9: an address change made while RF was present: applied once RF is gone
+    pending_address: Option<(Ipv4Addr, Ipv4Addr)>,
+}
+
+#[derive(Debug, Clone)]
+struct PendingReset {
+    src: Host,
+    local_port: u16,
+    to_ip: Option<Ipv4Addr>,
+    data: Vec<u8>,
+    cmd: u16,
+    after: &'static str,
+    since: u64,
 }
 
 /// The streaming installer of A1.8a item 3 (model option --f1 open): in RAM, so a power loss ends it.
@@ -182,6 +198,8 @@ impl Mgmt {
             upd: None,
             last_update: None,
             inst: None,
+            pending_reset: None,
+            pending_address: None,
             more: false,
         }
     }
@@ -231,9 +249,33 @@ impl Mgmt {
         self.rng
     }
 
-    pub fn tick(&mut self, r: &mut Radio, _out: &mut [Tx]) {
+    pub fn tick(&mut self, r: &mut Radio, out: &mut Vec<Tx>) {
         // write-session idle timeout is checked lazily at the next request
         let now = r.now;
+        // A1.9 steps 2-5: the commanded reset waits for RF gone, then replies (status 0, stored) and resets; RF not gone
+        // within t_reset_wait = 2 s of the unkey refuses it with 59 (the radio's own check; A3.9a item 1a)
+        if let Some(a) = self.pending_address {
+            if r.rf.unkey_at.is_none() && !r.tx.keyed {
+                self.pending_address = None;
+                self.set_address(r, a); // RF gone: the new address (A1.9)
+            }
+        }
+        if let Some(p) = self.pending_reset.clone() {
+            let gone = r.rf.unkey_at.is_none() && !r.tx.keyed;
+            let late = now >= p.since + crate::rfpath::T_RESET_WAIT_US;
+            if gone || late {
+                self.pending_reset = None;
+                let rx = Rx { src: p.src, local_port: p.local_port, to_ip: p.to_ip, data: &p.data };
+                if gone {
+                    self.send(r, &rx, st::OK, &[], true, p.cmd, out);
+                    self.reset_now(r, p.after);
+                } else {
+                    r.logf("commanded reset refused: RF not gone within t_reset_wait (A1.9)");
+                    self.send(r, &rx, st::RF_NOT_GONE, &[], true, p.cmd, out);
+                }
+                return;
+            }
+        }
         // A1.8: 10 min without an update command other than UPDATE_STATUS: abort as
         // UPDATE_ABORT does, log it, restart into the running image (a commanded reset; RF is
         // never present in the model)
@@ -334,6 +376,16 @@ impl Mgmt {
         }
         let hash = sha256(payload);
         let id = be32(d, 8);
+        // A1.9 step 3: a repeat of the accepted commanded reset during steps 1-2 (the wait for RF gone) gets 1, not
+        // stored; its challenge is spent, so this comes before authentication
+        if let Some(p) = &self.pending_reset {
+            let n = be16(d, 16) as usize;
+            if p.src == rx.src && p.cmd == cmd && p.data.len() >= 18 + n && be32(&p.data, 8) == id
+                && p.data[18..18 + n] == d[18..18 + n]
+            {
+                return self.send(r, rx, st::IN_PROGRESS, &[], false, cmd, out);
+            }
+        }
         // repeated request (A1.4): stored reply, not executed again
         if let Some(s) = self.stored.peek(&rx.src).cloned() {
             if now.saturating_sub(s.at) < 5 * S && s.id == id && s.cmd == cmd && s.hash == hash {
@@ -377,6 +429,14 @@ impl Mgmt {
             }
             verified = true;
         }
+        // "One commanded reset at a time" (0022 §86 item 5): while one waits, a RESTART gets 1, a FACTORY_RESET,
+        // UPDATE_ACTIVATE or ROLLBACK 35; neither is stored
+        if self.pending_reset.is_some() && cmd == RESTART {
+            return self.send(r, rx, st::IN_PROGRESS, &[], false, cmd, out);
+        }
+        if self.pending_reset.is_some() && matches!(cmd, FACTORY_RESET | UPDATE_ACTIVATE | ROLLBACK) {
+            return self.send(r, rx, st::BUSY, &[], false, cmd, out);
+        }
         if cmd == SET_FIRST_SECRET && self.window_open(now).is_none() {
             return self.send(r, rx, st::WINDOW_CLOSED, &[], true, cmd, out);
         }
@@ -407,6 +467,10 @@ impl Mgmt {
             return self.send(r, rx, st::UPDATE_IN_PROGRESS, &[], true, cmd, out);
         }
         if is_cal_write(cmd) && r.session.is_some() {
+            return self.send(r, rx, st::SESSION_RUNS, &[], true, cmd, out);
+        }
+        // A1.6 C-6: a region change while a P2 session runs gets 57, before 50 and 48 (Table A1-3)
+        if cmd == SET_CONFIG && r.session.is_some() && region_change(payload, self.conf.region) {
             return self.send(r, rx, st::SESSION_RUNS, &[], true, cmd, out);
         }
         // 0055: SET_FIRST_SECRET and CHANGE_SECRET write flash too: refused while armed or keyed
@@ -546,6 +610,9 @@ impl Mgmt {
                 let net = |c: &Conf| (c.addr_mode, c.addr, c.mask);
                 let before = net(&self.conf);
                 let s = self.set_config(r, payload, rx.src, &mut tmp);
+                if s == st::OK && net(&self.conf) != before {
+                    r.end_session_address_change(&mut tmp); // unkey and SESSION_CHANGED, before the reply
+                }
                 out.extend(tmp);
                 let p = if s == st::OK { self.conf_payload(r) } else { vec![] };
                 (s, p, if net(&self.conf) != before { Some("ADDRESS") } else { None })
@@ -677,6 +744,13 @@ impl Mgmt {
         if is_update(cmd) && (status == st::OK || status == st::IN_PROGRESS || status == st::ROOM_MADE) && !(cmd == UPDATE_ABORT && !had_upd) {
             self.last_update = Some(now);
         }
+        // A1.9 step 2: a commanded reset with RF still present (it unkeyed above) waits for RF gone before its reply
+        if status == st::OK && matches!(after, Some("RESTART") | Some("FACTORY_RESET")) && (r.rf.unkey_at.is_some() || r.tx.keyed) {
+            self.pending_reset = Some(PendingReset { src: rx.src, local_port: rx.local_port, to_ip: rx.to_ip, data: d.to_vec(),
+                                                     cmd, after: if after == Some("RESTART") { "RESTART" } else { "FACTORY_RESET" },
+                                                     since: now });
+            return;
+        }
         self.send(r, rx, status, &reply_payload, true, cmd, out);
         // the holder's verified request refreshes the 60 s, which do not run until its reply is sent (A1.10, 0077)
         if verified && cmd != RESTART {
@@ -688,15 +762,17 @@ impl Mgmt {
         }
         match after {
             Some("ADDRESS") => {
-                // the model's sockets stay; DHCP is the address the model was started with
+                // the model's sockets stay; DHCP is the address the model was started with; with RF still present the
+                // address applies once it is gone (A1.9; the tick)
                 let c = &self.conf;
                 let new = if c.addr_mode == 1 { (c.addr.into(), c.mask.into()) } else { (r.cfg.ip, r.cfg.netmask) };
-                self.set_address(r, new);
+                if r.rf.unkey_at.is_some() || r.tx.keyed {
+                    self.pending_address = Some(new);
+                } else {
+                    self.set_address(r, new);
+                }
             }
-            Some("RESTART") => {
-                r.reset("software", Some("restart: restart"));
-                self.on_reset(r.now);
-            }
+            Some("RESTART") => self.reset_now(r, "RESTART"),
             Some("INSTALLER_ABORT") => {
                 // before the first erase: back into this firmware, secret and configuration unchanged
                 r.reset("software", Some("restart: installer-abandoned"));
@@ -740,20 +816,27 @@ impl Mgmt {
                 r.start_trial();
                 self.on_reset(r.now);
             }
-            Some("FACTORY_RESET") => {
-                self.secret = None;
-                self.window_used = false;
-                self.window_start = Some(r.now);
-                // Table A1-4: the network, default level, region and allow-list return to their
-                // factory values; the C-3 limits (persistent_limits, band_limits) are kept
-                self.conf = Conf { band_limits: self.conf.band_limits, ..Conf::factory() };
-                r.addr = (r.cfg.ip, r.cfg.netmask);
-                self.upd = None;
-                r.reset("software", Some("restart: factory-reset"));
-                self.on_reset(r.now);
-            }
+            Some("FACTORY_RESET") => self.reset_now(r, "FACTORY_RESET"),
             _ => {}
         }
+    }
+
+    /// A1.9 step 5 for RESTART and FACTORY_RESET, after the reply.
+    fn reset_now(&mut self, r: &mut Radio, which: &str) {
+        if which == "FACTORY_RESET" {
+            self.secret = None;
+            self.window_used = false;
+            self.window_start = Some(r.now);
+            // Table A1-4: the network, default level, region and allow-list return to their
+            // factory values; the C-3 limits (persistent_limits, band_limits) are kept
+            self.conf = Conf { band_limits: self.conf.band_limits, ..Conf::factory() };
+            r.addr = (r.cfg.ip, r.cfg.netmask);
+            self.upd = None;
+            r.reset("software", Some("restart: factory-reset"));
+        } else {
+            r.reset("software", Some("restart: restart"));
+        }
+        self.on_reset(r.now);
     }
 
     fn limits(&mut self, r: &mut Radio, rx: &Rx, cmd: u16, inside: bool) -> bool {
@@ -1174,6 +1257,22 @@ impl Mgmt {
         r.logf(&format!("configuration changed by {src}"));
         st::OK
     }
+}
+
+/// A SET_CONFIG payload that holds a region (tag 6) other than the one in force.
+fn region_change(p: &[u8], cur: u8) -> bool {
+    let mut i = 0;
+    while i + 2 <= p.len() {
+        let (t, n) = (p[i], p[i + 1] as usize);
+        if i + 2 + n > p.len() {
+            return false;
+        }
+        if t == 6 && n == 1 && p[i + 2] != cur {
+            return true;
+        }
+        i += 2 + n;
+    }
+    false
 }
 
 fn cal_payload(r: &Radio) -> Vec<u8> {

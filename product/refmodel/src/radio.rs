@@ -532,6 +532,10 @@ pub struct Radio {
     pub ptt_cw: bool,
     pub ptt_cw_ready: bool,
     pub ptt_cw_block: bool,
+    /// B9.4: the next periodic snapshot of the telemetry registers (every 1 s in a session) and the next push of the
+    /// fast ones (every 10 ms while transmitting)
+    pub tlm_next: Option<u64>,
+    pub tlm_fast_next: Option<u64>,
     pub hang_until: Option<u64>,
     /// the unkey ends a CW transmission at an element's end or the hang delay's end: the keyer goes on
     pub keyer_ends: bool,
@@ -693,6 +697,8 @@ impl Radio {
             ptt_cw: false,
             ptt_cw_ready: false,
             ptt_cw_block: false,
+            tlm_next: None,
+            tlm_fast_next: None,
             hang_until: None,
             keyer_ends: false,
             straight_delta: None,
@@ -942,6 +948,38 @@ impl Radio {
         v
     }
     /// Register push to the owner's register destination (B8.1, B8.2).
+    /// B9.4 rates (record tlm_rates 1000, 10, 1): a snapshot of every telemetry register of Table B8-2 (slow, fast and
+    /// event: 0x0300-0x0307, as present) every 1 s in one memory-mapped packet; the fast ones (0x0304-0x0306) every
+    /// 10 ms while transmitting. Only in a session (the register destination).
+    fn telemetry_tick(&mut self, now: u64, out: &mut Vec<Tx>) {
+        if self.session.is_none() {
+            self.tlm_next = None;
+            self.tlm_fast_next = None;
+            return;
+        }
+        let present = |r: &Self, a: u16| r.group_present(a) && r.read(a).is_some();
+        if self.tlm_next.map_or(true, |t| now >= t) {
+            let pairs: Vec<(u16, u32)> = (0x0300..=0x0307u16).filter(|a| present(self, *a))
+                .map(|a| (a, self.read(a).unwrap_or(0))).collect();
+            if self.tlm_next.is_some() && !pairs.is_empty() {
+                self.push(&pairs, out);
+            }
+            self.tlm_next = Some(self.tlm_next.map_or(now + S, |t| t + S).max(now));
+        }
+        if self.tx.keyed {
+            if self.tlm_fast_next.map_or(true, |t| now >= t) {
+                let pairs: Vec<(u16, u32)> = (0x0304..=0x0306u16).filter(|a| present(self, *a))
+                    .map(|a| (a, self.read(a).unwrap_or(0))).collect();
+                if !pairs.is_empty() {
+                    self.push(&pairs, out);
+                }
+                self.tlm_fast_next = Some(self.tlm_fast_next.map_or(now, |t| t).max(now.saturating_sub(10 * MS)) + 10 * MS);
+            }
+        } else {
+            self.tlm_fast_next = None;
+        }
+    }
+
     pub fn push(&mut self, pairs: &[(u16, u32)], out: &mut Vec<Tx>) {
         if let Some(dst) = self.reg_dest() {
             let data = self.reg_packet(pairs);
@@ -1651,6 +1689,14 @@ impl Radio {
         }
     }
     /// End of a session by stop, watchdog or link loss (RX settings carried for the same host).
+    /// A1.6, A1.9 (0022 §73 item 1): an address change ends the P2 session: unkey, the arm dropped with
+    /// SESSION_CHANGED, before the SET_CONFIG reply.
+    pub fn end_session_address_change(&mut self, out: &mut Vec<Tx>) {
+        if self.session.is_some() {
+            self.end_session(drop::SESSION_CHANGED, false, out);
+        }
+    }
+
     fn end_session(&mut self, reason: u8, keep_counters: bool, out: &mut Vec<Tx>) {
         let was_armed = self.armed();
         self.drop_arm(reason, out);
@@ -2769,6 +2815,7 @@ impl Radio {
             }
         }
         self.rf_tick(&mut out);
+        self.telemetry_tick(now, &mut out);
         if self.tx.keyed {
             self.duc_fifo.drain(now);
             // B10.5 (with --underrun on): a PTT transmission whose DUC FIFO is empty from the key on, or runs empty

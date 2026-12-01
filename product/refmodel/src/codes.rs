@@ -200,6 +200,8 @@ pub mod mgmt {
         pub const AUTH_FAILED: u16 = 33;
         pub const RATE_LIMITED: u16 = 34;
         pub const BUSY: u16 = 35;
+        /// A1.9 step 2: RF not gone within t_reset_wait (2 s) of the unkey: the commanded reset refused
+        pub const RF_NOT_GONE: u16 = 59;
         pub const WINDOW_CLOSED: u16 = 36;
         pub const INVALID_CONFIG: u16 = 48;
         pub const NOT_ALLOWED: u16 = 49;
