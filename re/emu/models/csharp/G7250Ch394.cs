@@ -283,11 +283,54 @@ namespace Antmicro.Renode.Peripherals.SPI
 
         // test-bench fixture link.set: 0 = link down, 10 or 100 Mbit/s full duplex
         public void SetLink(bool up) { lock(sync) { linkUp = up; SetPhy(); } LinkEvent(); }
+        // A change between two link speeds goes through auto-negotiation, as a real PHY's does: the link goes down
+        // at once and comes up at the new speed RenegotiationUs of emulated time later (2026-12-01; before, the speed
+        // changed in one step with the link up, so a packet sent in the image's detection window still went out:
+        // T-B5-12). Stand-in 1.5 s: IEEE 802.3 clause 28 auto-negotiation, break_link_timer 1200 to 1500 ms (public
+        // standard, not measured on this unit); the CH394 material gives no figure. Settable (G7250_LINK_RENEG_US);
+        // 0 gives the one-step change. Down (0) and up from down change at once, as before.
+        public ulong RenegotiationUs { get; set; } = 1500000;
+        private Antmicro.Renode.Peripherals.Timers.LimitTimer renegTimer;
+        private int renegTarget;
         public void SetLinkSpeed(int mbps)
         {
-            lock(sync) { linkUp = mbps > 0; speed100 = mbps != 10; SetPhy(); }
+            bool reneg;
+            lock(sync) reneg = linkUp && mbps > 0 && (mbps == 100) != speed100 && RenegotiationUs > 0;
+            if(!reneg)
+            {
+                lock(sync) { if(renegTimer != null) renegTimer.Enabled = false; linkUp = mbps > 0; speed100 = mbps != 10; SetPhy(); }
+                LinkEvent();
+                this.Log(LogLevel.Info, "CH394: link {0}", mbps > 0 ? mbps + " Mbit/s" : "down");
+                return;
+            }
+            var done = new System.Threading.ManualResetEventSlim(false);
+            machine.LocalTimeSource.ExecuteInNearestSyncedState(ts =>
+            {
+                lock(sync)
+                {
+                    linkUp = false; SetPhy(); renegTarget = mbps;
+                    if(renegTimer == null)
+                    {
+                        renegTimer = new Antmicro.Renode.Peripherals.Timers.LimitTimer(machine.ClockSource, 1000000, this, "ch394reneg", 1UL << 40,
+                            direction: Antmicro.Renode.Time.Direction.Ascending, enabled: false,
+                            workMode: Antmicro.Renode.Time.WorkMode.OneShot, eventEnabled: true);
+                        renegTimer.LimitReached += OnRenegotiated;
+                    }
+                    renegTimer.Enabled = false;
+                    renegTimer.Value = (1UL << 40) - RenegotiationUs;
+                    renegTimer.Enabled = true;
+                }
+                LinkEvent();
+                done.Set();
+            });
+            done.Wait(30000);
+            this.Log(LogLevel.Info, "CH394: link down for renegotiation, up at {0} Mbit/s in {1} us", mbps, RenegotiationUs);
+        }
+        private void OnRenegotiated()
+        {
+            lock(sync) { linkUp = true; speed100 = renegTarget != 10; SetPhy(); }
             LinkEvent();
-            this.Log(LogLevel.Info, "CH394: link {0}", mbps > 0 ? mbps + " Mbit/s" : "down");
+            this.Log(LogLevel.Info, "CH394: link {0} Mbit/s after renegotiation", renegTarget);
         }
         public int LinkSpeed { get { return linkUp ? (speed100 ? 100 : 10) : 0; } }
 

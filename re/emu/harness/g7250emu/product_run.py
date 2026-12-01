@@ -405,7 +405,8 @@ def build_product_resc(elf, out, console, log, ch_port, agent_port, boot="standi
         if readlog_on(boot_no) else []) + [
         'sysbus.watchdog PowerOnBoot',
         'sysbus.spi1.agent ArmBootHook',
-    ] + renode_extra() + (['sysbus LogPeripheralAccess sysbus.flashController true', 'logLevel 0 sysbus.flashController']
+    ] + (['sysbus.spi6.ch394 RenegotiationUs %d' % int(os.environ["G7250_LINK_RENEG_US"])]
+         if os.environ.get("G7250_LINK_RENEG_US") else []) + renode_extra() + (['sysbus LogPeripheralAccess sysbus.flashController true', 'logLevel 0 sysbus.flashController']
          if os.environ.get("G7250_LOG_FLASHCTRL") == "1" else []) + (['sysbus LogAllPeripheralsAccess true', 'logLevel 0'] if os.environ.get("G7250_LOG_ALL") == "1" else []) + (['emulation SetGlobalAdvanceImmediately true'] if os.environ.get("G7250_ADVANCE_IMMEDIATELY") == "1" else []) + [
         'start',
     ]

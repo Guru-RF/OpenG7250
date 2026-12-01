@@ -438,6 +438,16 @@
    "target": "emulator",
    "scope": "v1.0",
    "timeout_s": 600
+  },
+  {
+   "id": "T-EMU-48",
+   "title": "link.set between two speeds: the link down at once, up at the new speed 1.5 s of radio time later (IEEE 802.3 clause 28 stand-in); down and up from down at once",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "timeout_s": 600
   }
  ]
 }

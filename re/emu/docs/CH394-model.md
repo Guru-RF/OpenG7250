@@ -101,6 +101,14 @@ where it helps.
   is not stated in CH394DS1 V1.2. The sum per direction is not checked against
   16 KiB.
 
+## Link speed changes (2026-12-01)
+
+`link.set` between 10 and 100 Mbit/s takes the link down at once and brings it up at the new speed
+`RenegotiationUs` of emulated time later: a stand-in of 1.5 s from IEEE 802.3 clause 28 auto-negotiation
+(break_link_timer 1200 to 1500 ms), a public standard, not measured on this unit; the CH394 material gives no figure.
+The runner's `G7250_LINK_RENEG_US` sets it, 0 gives the one-step change. Down, and up from down, change at once.
+Before, the speed changed in one step with the link up (T-B5-12 on fw/v2 2626c4f). Self-test T-EMU-48.
+
 ## Not modelled
 
 - **The chip's own ARP in UDP mode** (gate review 11 F3). CH394DS1 V1.2: SEND

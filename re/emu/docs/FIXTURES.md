@@ -136,7 +136,10 @@ answers "fixture not offered: <name>".
 - Arguments: `speed` 0, 10 or 100 (0: link down).
 - Answer: `ok` true, no value.
 - Refusals: "speed must be 0, 10 or 100"; "emulator not ready".
-- Limits: Not delivered: link renegotiation time; while down, datagrams both ways are lost.
+- Limits: Limit: a change between two speeds goes through auto-negotiation: the link is down at once and up at the
+  new speed 1.5 s of radio time later (IEEE 802.3 clause 28, break_link_timer 1200 to 1500 ms; public standard, not
+  measured on this unit; the runner's G7250_LINK_RENEG_US sets it, 0 gives the one-step change). Down (0), and up from
+  down, at once. While down, datagrams both ways are lost.
 
 ## `dhcp.server`
 

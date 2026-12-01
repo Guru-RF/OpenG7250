@@ -2258,6 +2258,68 @@ def run_test(tid, ep):
                 check("... flash.log: a double ECC entry and the bus fault ignored under FAULTMASK",
                       any(e.get("type") == "double" for e in ecc) and any(str(e.get("result", "")).startswith("ignored") for e in bf),
                       "%s %s" % (ecc[-2:], bf[-2:]))]
+    if tid == "T-EMU-48":
+        # link.set between two speeds goes through auto-negotiation (2026-12-01): the link is down at once and up at
+        # the new speed 1.5 s of radio time later (IEEE 802.3 clause 28, break_link_timer 1200 to 1500 ms; public
+        # standard, not measured on this unit); before, the speed changed in one step with the link up (T-B5-12).
+        # link.set 0 takes the link down at once, and 100 from down brings it up at once, as before.
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 23))
+
+        def cmd(payload, wait=20.0, again=False):
+            sk.setblocking(False)
+            try:
+                while True:
+                    sk.recv(2048)
+            except OSError:
+                pass
+            sk.settimeout(1.0)
+            t0, sent = time.time(), False
+            while time.time() - t0 < wait:
+                if again or not sent:
+                    sk.sendto(payload, addr(c))
+                    sent = True
+                try:
+                    d = sk.recv(2048)
+                except socket.timeout:
+                    continue
+                if d[:2] == payload[:2]:
+                    return d
+            return None
+
+        def words(d):
+            return tuple(int.from_bytes(d[i:i + 4], "big") for i in range(2, len(d) - 3, 4)) if d else ()
+
+        def now():
+            return (ctl.op("hw.observe").get("value") or {}).get("t_us")
+
+        def until_answer(limit_s):
+            t0 = time.time()
+            while time.time() - t0 < limit_s:
+                if cmd(b"FR", wait=1.0):
+                    return now()
+            return None
+
+        cmd(b"FR", again=True, wait=60.0)
+        t0 = now()
+        a = ctl.op("link.set", speed=10)
+        early = cmd(b"FR", wait=1.0)               # at once after the change: the link is down
+        t1 = until_answer(120.0)
+        d = ctl.op("link.set", speed=0)
+        down = cmd(b"FR", wait=2.0)
+        u = ctl.op("link.set", speed=100)
+        t2 = now()
+        t3 = until_answer(30.0)
+        return [check("link.set 10 from 100 accepted", a.get("ok"), str(a)),
+                check("right after it the link is down: a request gets no answer", early is None, str(early)),
+                check("answered again once the link is up at 10 Mbit/s, at least 1.5 s of radio time after the change",
+                      t0 is not None and t1 is not None and t1 - t0 >= 1_500_000, "change at about %s us, answer at %s us" % (t0, t1)),
+                check("... and not much later (within 3 s of radio time)", t0 is not None and t1 is not None and t1 - t0 < 3_000_000,
+                      "%s %s" % (t0, t1)),
+                check("link.set 0: down at once, no answer", d.get("ok") and down is None, "%s %s" % (d, down)),
+                check("link.set 100 from down: up at once (no renegotiation wait), answered within 1 s of radio time",
+                      u.get("ok") and t2 is not None and t3 is not None and t3 - t2 < 1_000_000, "%s %s %s" % (u, t2, t3))]
     if tid == "T-EMU-44":
         # the bus error of a double ECC read (flash.ecc bus_fault, 2026-12-01; ST RM0468's flash ECC section, a
         # public reference, not checked on this unit): every CPU read of a word marked double with bus_fault is
