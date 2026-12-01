@@ -192,45 +192,53 @@ def last_before(events, kind: str, t: int):
     return v[-1] if v else None
 
 
-@test("T-A3-53", own_boot=True, whole=True)
+@test("T-A3-53", own_boot=True)
 def t_a3_53(ctx: Ctx):
     """Break-in, hang delay 500 ms: RF above the threshold injected in a gap after t_blank from the element's end
     enters the fault state with RF_NOT_KEYED although SEND and T/R are in their TX position; RF that decays within
-    t_blank after each element gives no fault (Table A3-2, A3.9a item 6). With break-in clear inside a PTT
-    transmission: a part (the model keys CWX elements only with break-in)."""
-    fresh(ctx)
-    try:
-        with Host(ctx.net) as h:
-            p = Path(ctx, h, ddc=F14, cls=CLASS_CW, cw_opts=BREAK_IN)
-            try:
-                h.send(PORT_DUC, duc_specific(cw=BREAK_IN, speed=20, weight=50, hang=500))
-                for i in range(2):  # RF that decays within t_blank after each element
+    t_blank after each element gives no fault (Table A3-2, A3.9a item 6). The same with break-in clear inside a PTT
+    transmission (CW selected, B10.5b): the elements form RF inside it, SEND and T/R stay in TX between them."""
+    def case(label: str, cw_opts: int, ptt: bool):
+        fresh(ctx)
+        try:
+            with Host(ctx.net) as h:
+                p = Path(ctx, h, ddc=F14, cls=CLASS_CW, cw_opts=cw_opts)
+                if ptt:
+                    h.mute()  # CW selected: no DUC I&Q (B10.5b)
+                try:
+                    h.send(PORT_DUC, duc_specific(cw=cw_opts, speed=20, weight=50, hang=500))
+                    if ptt:
+                        p.o.set(ptt=True)
+                        p.o.idle(0.15)  # the PTT key, its settle and SEND; no RF until an element
+                    for i in range(2):  # RF that decays within t_blank after each element
+                        p.o.set(cwx=CWX | DOT)
+                        p.o.idle(0.08)
+                        sensors(ctx, fwd_power_mw=INJECT_MW)
+                        p.o.set(cwx=0)
+                        radio_wait(ctx, T_BLANK_S * 0.4, every=0.0005)
+                        sensors(ctx, fwd_power_mw=0)
+                        p.o.idle(0.1)
+                    ctx.eq(f"{label}: RF that decays within t_blank after each element: no fault", code(h), 0)
                     p.o.set(cwx=CWX | DOT)
-                    p.o.idle(0.08)
-                    sensors(ctx, fwd_power_mw=INJECT_MW)
+                    p.o.idle(0.04)
                     p.o.set(cwx=0)
-                    radio_wait(ctx, T_BLANK_S * 0.4, every=0.0005)
+                    p.o.idle(0.05)  # in the gap, past t_blank (inside the hang delay, or the PTT transmission)
+                    t0 = mark(ctx)
+                    sensors(ctx, fwd_power_mw=INJECT_MW)
+                    p.o.idle(0.03)
+                    ctx.eq(f"{label}: RF injected in the gap after t_blank: FAULT_CODE RF_NOT_KEYED", code(h), RF_NOT_KEYED)
+                    ev = p.events()
+                    ctx.eq(f"{label}: at the injection SEND and the T/R relay in their TX position, RF off",
+                           (last_before(ev, "send", t0), last_before(ev, "tr", t0), last_before(ev, "rf", t0)), (1, 1, 0))
                     sensors(ctx, fwd_power_mw=0)
-                    p.o.idle(0.1)
-                ctx.eq("RF that decays within t_blank after each element: no fault", code(h), 0)
-                p.o.set(cwx=CWX | DOT)
-                p.o.idle(0.04)
-                p.o.set(cwx=0)
-                p.o.idle(0.05)  # in the gap, past t_blank, inside the hang delay
-                t0 = mark(ctx)
-                sensors(ctx, fwd_power_mw=INJECT_MW)
-                p.o.idle(0.03)
-                ctx.eq("RF injected in the gap after t_blank: FAULT_CODE RF_NOT_KEYED", code(h), RF_NOT_KEYED)
-                ev = p.events()
-                ctx.eq("at the injection SEND and the T/R relay in their TX position, RF off",
-                       (last_before(ev, "send", t0), last_before(ev, "tr", t0), last_before(ev, "rf", t0)), (1, 1, 0))
-                sensors(ctx, fwd_power_mw=0)
-            finally:
-                p.stop()
-                h.stop()
-    finally:
-        leave(ctx)
-    ctx.part("break-in clear inside a PTT transmission: the model keys CWX elements only with break-in")
+                finally:
+                    p.o.set(ptt=False, cwx=0)
+                    p.stop()
+                    h.stop()
+        finally:
+            leave(ctx)
+    case("break-in, hang delay 500 ms", BREAK_IN, ptt=False)
+    case("break-in clear, CW selected, inside a PTT transmission", 0x02, ptt=True)
 
 
 def aside(started: list, fn, *a, **kw):
