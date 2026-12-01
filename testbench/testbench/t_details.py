@@ -1104,6 +1104,10 @@ def t_b11_04(ctx: Ctx):
                 n = status_after(c, h, 2, PORT_DUC, duc_specific(), (5, 5, 4))
                 ctx.check(f"run cleared by a packet with the number {stop} after 900 ends it", n == 0, f"{n} status packets")
                 h.stop()
+        # the arrival of the packets sent: hp_rx on 1027. On 1029 no counter names them: with TX locked the radio
+        # drops them (drop_1029); with TX unlocked the owner's unkeyed DUC I&Q goes into the FIFO, which the model's
+        # duc.fifo counts (accepted packets)
+        fifo = "duc.fifo" in ctx.endpoint.get("fixtures", [])
         with Host(ctx.net) as h:
             for port, seqs, want in GAP_CASES:
                 name, arrived = (("gap_1027", "hp_rx") if port == PORT_HP else ("gap_1029", "drop_1029"))
@@ -1112,14 +1116,23 @@ def t_b11_04(ctx: Ctx):
                     h.start()
                     h.recv(0.1)
                     before = ctx.got(stats(c), "GET_STATS")
+                    f0 = (ctx.fixture("duc.fifo") or {}).get("accepted", 0) if fifo and port != PORT_HP else 0
                     for s in seqs:
                         h.send(port, numbered(high_priority() if port == PORT_HP else bytes(1444), s))
                         h.recv(0.02)
-                    need = before.get(arrived, 0) + len(seqs)
+                    if port != PORT_HP:
+                        h.mute()  # no quiet I&Q of the bench's own into the count
+                    f1 = (ctx.fixture("duc.fifo") or {}).get("accepted", 0) if fifo and port != PORT_HP else 0
+                    in_fifo = f1 - f0  # duc.fifo counts accepted packets
+                    need = before.get(arrived, 0) + len(seqs) - in_fifo
                     after = counted(c, lambda g: g.get(arrived, 0) >= need, 2)
                     h.stop()
                     if after.get(arrived) == need:
+                        if in_fifo:
+                            ctx.notes.append(f"{label}: {in_fifo} of the packets went into the DUC FIFO (duc.fifo), "
+                                             f"{len(seqs) - in_fifo} were dropped (drop_1029)")
                         ctx.eq(f"{label}: {name} of the session", after.get(name), want)
                         break
                 else:
-                    ctx.part(f"{label}: not judged, {arrived} never rose by the {len(seqs)} packets sent")
+                    ctx.part(f"{label}: not judged, the {len(seqs)} packets sent were neither all counted by {arrived} "
+                             "nor taken by the DUC FIFO (duc.fifo)")
