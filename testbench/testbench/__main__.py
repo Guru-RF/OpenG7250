@@ -146,7 +146,8 @@ def cmd_radio(a) -> int:
                           tx_limit_ms=getattr(a, "tx_limit_ms", None),  # the radio day's keyed stages (0.2)
                           feed_approved=getattr(a, "feed_approved", False), dry_run=bool(a.dry_run),
                           power_limit_mw=getattr(a, "power_limit_mw", None), drive_cap=getattr(a, "drive_cap", None),
-                          quiet_iq_only=getattr(a, "quiet_iq_only", False))  # the radio day's stage 3 (fw point 4)
+                          quiet_iq_only=getattr(a, "quiet_iq_only", False),
+                          watch_takeover=getattr(a, "watch_takeover", False))  # the radio day's stage 3 (fw point 4)
     ids = list(a.test)
     if a.tests:
         ids += [t["id"] for t in json.loads(Path(a.tests).read_text(encoding="utf-8"))["tests"]]

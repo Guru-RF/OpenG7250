@@ -142,7 +142,7 @@ def run_tests(a, ids: list[str], key: bool, out: Path, zero_iq: bool = False) ->
                             tx_limit_ms=TX_LIMIT_MS if key else None,
                             # stage 3 (fw point 4): 5 W in each session, the drive cap of 0105, quiet I&Q only
                             power_limit_mw=DRILL_POWER_MW if zero_iq else None, drive_cap=STAGE3_DRIVE_CAP if zero_iq else None,
-                            quiet_iq_only=zero_iq,
+                            quiet_iq_only=zero_iq, watch_takeover=key,  # fw point 5
                             feed_approved=getattr(a, "feed_approved", False))
     cmd_radio(ns)
     return json.loads(out.read_text(encoding="utf-8"))["results"] if out.exists() else []
@@ -248,7 +248,10 @@ def main(a) -> int:
             ids += [i for i in refused if i not in ids]
         res, why = run_stage(a, ep, st, ids, outdir, entry)
         failed = [r["id"] for r in res if r.get("status") in ("fail", "error")]
-        if st.key and res and all(r.get("status") == "blocked" for r in res):  # fw point 3: nothing keyed
+        took = next((r["takeover"] for r in res if r.get("takeover")), None)
+        if took:  # fw point 5: the day ends; the bench never takes the radio back
+            why.append(f"stage {st.n}: {took}; the day ends")
+        elif st.key and res and all(r.get("status") == "blocked" for r in res):  # fw point 3: nothing keyed
             why.append(f"stage {st.n}: every keyed test blocked ({len(res)}): nothing keyed, the stage is not done")
         if not st.key:
             refused += [r["id"] for r in res if "TX guard" in (r.get("reason") or "")]

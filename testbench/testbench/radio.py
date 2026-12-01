@@ -78,6 +78,7 @@ class Policy:
     power_limit_mw: int | None = None
     drive_cap: int | None = None
     quiet_iq_only: bool = False
+    watch_takeover: bool = False  # the radio day's keyed stages (fw point 5)
     feed_approved: bool = False  # --feed-approved: a declared quiet or zero feed may run on the radio (until ON8ST)
     dry_run: bool = False  # the model or an emulator stands in: a declared feed needs no approval
 
@@ -200,6 +201,7 @@ class Guard:
         Guard._zero_iq, p2.Host.zero_iq = p2.Host.zero_iq, self.policy.feeds_zero()
         Guard._tx_limit, p2.Host.session_tx_limit_ms = p2.Host.session_tx_limit_ms, self.policy.tx_limit_ms
         Guard._stage3 = (p2.Host.session_fwd_power_mw, p2.Host.drive_cap)
+        p2.Host.watch_takeover, p2.Host.takeover = self.policy.watch_takeover, None
         p2.Host.session_fwd_power_mw, p2.Host.drive_cap = self.policy.power_limit_mw, self.policy.drive_cap
         guard = self
         orig = {m: getattr(socket.socket, m) for m in self.SEND_METHODS}
@@ -244,6 +246,7 @@ class Guard:
             p2.Host.zero_iq, Guard._zero_iq = Guard._zero_iq, False
             p2.Host.session_tx_limit_ms, Guard._tx_limit = Guard._tx_limit, None
             p2.Host.session_fwd_power_mw, p2.Host.drive_cap = Guard._stage3
+            p2.Host.watch_takeover = False
         if Guard._orig is not None:
             for m, f in Guard._orig.items():
                 if Guard._own[m]:
@@ -284,6 +287,9 @@ def run_one(guard: Guard, tid: str, ctx: core.Ctx, pending: list) -> dict:
     if readings.SOURCES is not None and "rf.log" not in ctx.endpoint.get("fixtures", []):
         # with operator inputs, scope captures stand in for rf.log (core.Ctx.fixture, t_m3_rfpath.scope_rflog)
         ctx.endpoint.setdefault("fixtures", []).append("rf.log")
+    if p2.Host.takeover:  # fw point 5: nothing more runs after a takeover
+        return {"id": tid, "status": "blocked", "reason": f"not run: {p2.Host.takeover}", "checks": [],
+                "takeover": p2.Host.takeover}
     guard.begin(tid, ctx.params, pending)
     n0, f0, d0 = len(guard.refused), p2.Host.feed_starts, p2.Host.drive_capped
     # the feed for this test: its declaration (core.test iq) where the policy allows it; an undeclared test gets the
@@ -304,6 +310,9 @@ def run_one(guard: Guard, tid: str, ctx: core.Ctx, pending: list) -> dict:
     if p2.Host.drive_capped > d0:
         r["reason"] = "; ".join(filter(None, [r.get("reason", ""), f"drive capped at {guard.policy.drive_cap} "
                                               f"(byte 345, {p2.Host.drive_capped - d0} packets; stage 3)"]))
+    if p2.Host.takeover:
+        r["status"], r["takeover"] = "error", p2.Host.takeover
+        r["reason"] = "; ".join(filter(None, [p2.Host.takeover, r.get("reason", "")]))
     why = guard.policy.why_no_feed(declared)
     if why:
         r["reason"] = "; ".join(filter(None, [r.get("reason", ""), why]))

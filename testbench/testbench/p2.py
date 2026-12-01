@@ -154,6 +154,11 @@ class Host:
     session_tx_limit_ms = None
     # the radio day's stage 3 (fw point 4): LIMIT_FWD_POWER in each session with the time limit, and the drive (High
     # Priority byte 345) capped as the bench sends it; drive_capped counts the packets it lowered
+    # the radio day's keyed stages (fw point 5): a takeover by another host ends the test and the day; open_hosts
+    # counts the bench's own Hosts (a takeover by one of them is a test's own, e.g. T-A2's)
+    watch_takeover = False
+    takeover = None
+    open_hosts = 0
     session_fwd_power_mw = None
     drive_cap = None
     drive_capped = 0
@@ -177,10 +182,33 @@ class Host:
         except BaseException:
             self.s.close()
             raise
+        Host.open_hosts += 1
+        self._counted = True
 
     def close(self):
         self._stop_feed()
         self.s.close()
+        if self.__dict__.pop("_counted", False):
+            Host.open_hosts -= 1
+
+    def _watch(self, data: bytes):
+        """fw point 5: while this host holds a confirmed session, a register packet holding only TX_ARM_STATE with drop
+        reason 4 (TAKEOVER; Table B8-3 [23:16]) or a NOT_OWNER answer, with no other bench Host open: another
+        host has the radio. The test ends (Takeover) and the bench never takes the radio back."""
+        if not self.__dict__.get("_limit_ok"):
+            # only a host that owns a confirmed session can lose it: a late notice of an earlier test's own takeover
+            # reaches the next test's host at the same port; before the confirmation nothing has keyed, and a lost
+            # session makes the confirmation fail, so PTT is refused anyway
+            return
+        pairs = parse_regs(data)
+        why = None
+        if pairs and all(a == TX_ARM_STATE for a, _ in pairs) and any((v >> 16) & 0xFF == 4 for _, v in pairs):
+            why = "a TX_ARM_STATE notice with drop reason 4 (TAKEOVER)"
+        elif any(r == "NOT_OWNER" for _, _, r in write_status(pairs)):
+            why = "a WRITE_STATUS NOT_OWNER in this host's session"
+        if why and Host.open_hosts <= 1:
+            Host.takeover = f"takeover: {why}, with no other bench host open: another host has the radio"
+            raise Takeover(Host.takeover)
 
     def __enter__(self):
         return self
@@ -345,6 +373,8 @@ class Host:
                 break
             data, src = self.s.recvfrom(4096)
             p = self.net.radio_port(src)
+            if Host.watch_takeover and p == PORT_REG:
+                self._watch(data)
             if from_port is None or p == from_port:
                 got.append((p, data, time.monotonic()))
                 if until and until(got):
@@ -572,6 +602,10 @@ def need_token(ctx, h: "Host", pairs=None) -> int:
 def value(pairs, addr):
     vals = [v for a, v in pairs if a == addr]
     return vals[-1] if vals else None
+
+
+class Takeover(Exception):
+    """Another host took the radio during a keyed stage (fw point 5)."""
 
 
 def write_status(pairs):

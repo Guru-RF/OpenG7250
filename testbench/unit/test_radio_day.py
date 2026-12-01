@@ -22,7 +22,7 @@ CAT = [dict(id="T-B3-09", target="needs-radio", scope="v1.0", tx_part=False),
 
 
 class T(unittest.TestCase):
-    def day(self, inputs, results=None, drill_rc=0, allow_key=True, stage=None, unlocked=True, drill_out="completed"):
+    def day(self, inputs, results=None, drill_rc=0, allow_key=True, stage=None, unlocked=True, drill_out="completed", tests_fn=None):
         tmp = Path(tempfile.mkdtemp())
         (tmp / "r.json").write_text(json.dumps({"radio-day": inputs}))
         (tmp / "ep.json").write_text(json.dumps({"kind": "refmodel", "radio": {"ip": "192.0.2.1"}}))
@@ -41,7 +41,7 @@ class T(unittest.TestCase):
             if out is not None:
                 out.write_text(json.dumps({"outcome": drill_out}))
             return drill_rc
-        with mock.patch.object(D, "run_tests", tests), mock.patch.object(D, "run_drill", drill), \
+        with mock.patch.object(D, "run_tests", tests_fn or tests), mock.patch.object(D, "run_drill", drill), \
                 mock.patch.object(D, "tx_unlocked", lambda ep: unlocked), \
                 mock.patch("testbench.__main__.load_catalogue", lambda: {"tests": CAT}):
             rc = D.main(a)
@@ -334,6 +334,47 @@ class T(unittest.TestCase):
         from testbench import radio
         self.assertIsNone(radio.Policy().power_limit_mw)
         self.assertEqual(D.STAGE3_DRIVE_CAP, 25)
+
+    # --- fw's cross-check point 5 (2 Dec): a takeover ends the test and the day ---
+    def test_fw5_takeover_notice_or_not_owner_ends_the_test(self):
+        from testbench import p2
+        h = p2.Host.__new__(p2.Host)
+        with mock.patch.object(p2.Host, "open_hosts", 1), mock.patch.object(p2.Host, "takeover", None):
+            h._watch(p2.regs([(p2.TX_ARM_STATE, 4 << 16)]))  # no confirmed session: a late notice, not ours
+            h._watch(p2.regs([(p2.WRITE_STATUS, 0x0230 << 16 | 3)]))
+            self.assertIsNone(p2.Host.takeover)
+            h._limit_ok = True
+            with self.assertRaises(p2.Takeover):
+                h._watch(p2.regs([(p2.TX_ARM_STATE, 4 << 16)]))
+            self.assertIn("TAKEOVER", p2.Host.takeover)
+            p2.Host.takeover = None
+            h._watch(p2.regs([(p2.TX_ARM_STATE, 4 << 16), (p2.TX_ARM_TOKEN, 7)]))  # not a notice alone: a read
+            h._watch(p2.regs([(p2.TX_ARM_STATE, 1)]))  # no drop
+            with self.assertRaises(p2.Takeover):
+                h._watch(p2.regs([(p2.WRITE_STATUS, 0x0230 << 16 | 3)]))
+
+    def test_fw5_a_takeover_by_the_benchs_own_second_host_is_the_tests(self):
+        from testbench import p2
+        h = p2.Host.__new__(p2.Host)
+        h._limit_ok = True
+        with mock.patch.object(p2.Host, "open_hosts", 2), mock.patch.object(p2.Host, "takeover", None):
+            h._watch(p2.regs([(p2.TX_ARM_STATE, 4 << 16)]))
+            self.assertIsNone(p2.Host.takeover)
+
+    def test_fw5_after_a_takeover_nothing_more_runs(self):
+        from testbench import p2, radio
+        g = self.stage3_guard()
+        with mock.patch.object(p2.Host, "takeover", "takeover: x"):
+            r = radio.run_one(g, "T-A3-16", mock.Mock(), [])
+        self.assertEqual(r["status"], "blocked")
+        self.assertEqual(r["takeover"], "takeover: x")
+
+    def test_fw5_the_day_ends_on_a_takeover(self):
+        def took(a, ids, key, out, zero_iq=False):
+            return [dict(id=i, status="error", reason="takeover", takeover="takeover: x", checks=[]) for i in ids]
+        rc, ran, log = self.day(OK, stage=3, tests_fn=took)
+        self.assertEqual(rc, 1)
+        self.assertIn("the day ends", " ".join(log[-1]["why"]))
 
     def test_f1_confirmed_in_stage_1(self):
         rc, ran, log = self.day(dict(OK, **{"after F1": False}))
