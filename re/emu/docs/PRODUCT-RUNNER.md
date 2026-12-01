@@ -308,6 +308,9 @@ or `power.cut` starts a new emulator):
   input voltages and the bias-trim plant until set again, `{clear: true}` (every signal back to its voltage), or
   a power cycle. An unknown signal, a value that is not an integer >= 0, or another argument: ok false. Trace
   event `adc_raw`. Offered with the clear option in `fixture_options`.
+- The endpoint's `model.proposed` (2026-12-01): `G7250_MODEL_PROPOSED="0084,0085,..."` names the proposed decisions the
+  image follows, as the reference model's `--proposed` does, so the bench's proposed rows (branch tb/proposed) run. For
+  an uncounted trial only: run-info.json records it as `model_proposed`, and its line says "an uncounted trial".
 - `store.map {}` -> `{file, sha256, text}` (2026-12-01, agreed with tb for 0104): the store map of the build, as fw
   wrote it, from the image folder: the file named `*store-map*.txt` that the folder's SHA256SUMS lists, checked
   against its sum. The emulator does not interpret it; the bench parses fw's text. No such file: ok false "no store

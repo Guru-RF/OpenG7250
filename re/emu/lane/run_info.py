@@ -91,6 +91,8 @@ def main(a):
         "image": {"folder": img, "g7250_elf_sha256": sha(os.path.join(cfg.IMAGES, img, "g7250.elf"))},
         "list": {"path": lst, "sha256": sha(lst)},
         "run_part": run_part(lst),
+        # G7250_MODEL_PROPOSED (2026-12-01): an uncounted trial of proposed decisions; never in a counted run
+        "model_proposed": [x.strip() for x in os.environ.get("G7250_MODEL_PROPOSED", "").split(",") if x.strip()] or None,
         "lane": {"gate": os.environ.get("G7250_LANE_GATE"), "port_base": os.environ.get("G7250_LANE_PORT_BASE") or "search",
                  "multi_lane": os.environ.get("G7250_MULTI_LANE"), "no_fixed_ports": os.environ.get("G7250_NO_FIXED_PORTS") == "1"},
         "host": socket.gethostname().split(".")[0],
@@ -113,7 +115,8 @@ def line(i):
             b.get("files_extract", 0), b.get("files_git", 0), b.get("differ"), b.get("missing", [])[:3], b.get("extra", [])[:3]),
         (e.get("commit") or "?")[:7], " DIRTY %d" % e["dirty"] if e.get("dirty") else "", i["image"]["folder"], i["host"],
         "gate %s port_base %s" % (i["lane"]["gate"], i["lane"]["port_base"]),
-        ", part %s (rgate --%s)" % (rp.get("part"), rp.get("mode")) if rp else "")
+        ", part %s (rgate --%s)" % (rp.get("part"), rp.get("mode")) if rp else "") + (
+        ", MODEL.PROPOSED %d decisions: an uncounted trial" % len(i["model_proposed"]) if i.get("model_proposed") else "")
 
 
 if __name__ == "__main__":

@@ -350,6 +350,12 @@ class Bridge:
             "time_scale": 1.0,
             "runner": {"port_base": self.base},
         }
+        # an uncounted trial of proposed decisions (2026-12-01): G7250_MODEL_PROPOSED="0084,0085,..." names the
+        # decisions the image follows, as the reference model's --proposed does; the bench's proposed rows run only then.
+        # Never set in a counted run
+        prop = [x.strip() for x in os.environ.get("G7250_MODEL_PROPOSED", "").split(",") if x.strip()]
+        if prop:
+            ep["model"] = {"proposed": prop}
         if self.former_ip is not None:
             ep["radio"]["former"] = {"ip": self.former_ip,
                                      "connect": {str(p): "127.0.0.1:%d" % (self.base + FORMER_OFF + p) for p in SPEC_PORTS}}
