@@ -27,6 +27,16 @@ pub fn record_cal_of_set(set: &[u8]) -> Option<RecordCal> {
     p_sen_1(h.entries).ok().flatten().map(|p| p.record_fields())
 }
 
+/// The sensor laws of a stored set (proposed 0095 point 6): from its valid P-SEN-1, set 0,
+/// whatever else the set holds; without one, no law ([`crate::telemetry::SensorCal::PENDING`]).
+pub fn sensor_cal_of_set(set: &[u8]) -> crate::telemetry::SensorCal {
+    let Ok(h) = payload::parse_set_calibration(set) else { return crate::telemetry::SensorCal::PENDING };
+    match p_sen_1(h.entries) {
+        Ok(Some(p)) => p.sensor_cal(0),
+        _ => crate::telemetry::SensorCal::PENDING,
+    }
+}
+
 /// P-SEN-1 as proposed in 0095 (Annex P, Table P-2; not in force before ON8ST accepts it): the
 /// detector kind, the coupler and the constants of the record fields of B4.8, which it copies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,9 +133,12 @@ impl PSen1 {
         // decode guarantees set_count >= 1.
         let s = self.sets[set.min(self.set_count - 1)];
         let law = |c1, c2| PowerLaw { c1_micro: c1, c2_micro: c2, n: self.n };
+        // 0095 point 6 (spec/draft 710bc13): each law only where the record carries its constants
+        // ('filled' bits 0, 1, 3: cal_info bits 1, 2, 4), so SENSOR_VALID bits 0, 1 and 3 follow
+        // the record. PA temperature and current stay without a law until P-SEN-6 (0102).
         crate::telemetry::SensorCal {
-            fwd: Some(law(s[0], s[1])),
-            rev: Some(law(s[2], s[3])),
+            fwd: (self.filled & 0b0001 != 0).then(|| law(s[0], s[1])),
+            rev: (self.filled & 0b0010 != 0).then(|| law(s[2], s[3])),
             supply_mv: (self.filled & 0b1000 != 0).then(|| Linear { num: (self.supply_c / 1000) as i32, den: self.n as i32, offset: 0 }),
             ..crate::telemetry::SensorCal::PENDING
         }
@@ -432,5 +445,40 @@ mod tests {
         // No set, or none with P-SEN-1: the built-in values again (N, one set, no constants).
         crate::record::apply_sen(&mut rec, record_cal_of_set(&[]).as_ref());
         assert_eq!((rec[87], rec[88], rec[89], rec[187]), (4095 << 16 | 1 << 8, 0, 0, 0));
+    }
+
+    #[test]
+    fn sensor_valid_follows_the_record_on_p_sen_1_alone_0095_point_6() {
+        // 0095 point 6 (spec/draft 710bc13): SENSOR_VALID bits 0 and 1 (forward, reverse), and
+        // bit 3 (supply) when 'filled' bit 3 is set, are valid on a valid P-SEN-1 alone, as the
+        // record carries their constants; bits 2, 5, 7 (PA temperature, PA current) stay invalid
+        // until P-SEN-6.
+        use crate::telemetry::{Raw, Registers, valid};
+        let set_of = |filled: u8| {
+            let mut v = std::vec![0u8, 1, filled];
+            v.extend_from_slice(&4095u16.to_be_bytes());
+            // The constants of a bit that is not filled are 0 (Table P-2).
+            let on = |bit: u8, k: u32| if filled & bit != 0 { k } else { 0 };
+            v.extend_from_slice(&on(0b1000, 3_300_000).to_be_bytes());
+            v.push(1);
+            for k in [on(1, 1_200_000), on(1, 50_000_000), on(2, 1_100_000), on(2, 50_000_000), 0, 0] {
+                v.extend_from_slice(&k.to_be_bytes());
+            }
+            let mut set = std::vec![0u8, 0, 0, 1, 0, 7];
+            set.extend_from_slice(b"P-SEN-1");
+            set.extend_from_slice(&(v.len() as u16).to_be_bytes());
+            set.extend_from_slice(&v);
+            set
+        };
+        let raw = Raw { fwd: 2000, rev: 100, pa_current: 500, pa_temp: 2000, supply: 3000 };
+        let regs = |set: &[u8]| Registers::from_reading(Some(&raw), Some(&sensor_cal_of_set(set)));
+        assert_eq!(regs(&set_of(0b1011)).sensor_valid, valid::FWD_POWER | valid::REV_POWER | valid::SUPPLY_V);
+        assert_eq!(regs(&set_of(0b0011)).sensor_valid, valid::FWD_POWER | valid::REV_POWER, "no supply constant: bit 3 invalid");
+        // Table P-2 needs the forward and reverse constants: a P-SEN-1 without them is no valid
+        // P-SEN-1, so nothing is valid.
+        assert_eq!(regs(&set_of(0b1001)).sensor_valid, 0, "no reverse constants: not a valid P-SEN-1");
+        assert_eq!(regs(&[]).sensor_valid, 0, "no set: nothing valid");
+        let r = regs(&set_of(0b1011));
+        assert_eq!(r.sensor_valid & (valid::PA_TEMP | valid::PA_CURRENT | valid::PA_TEMP_1_3), 0, "P-SEN-6 pending");
     }
 }

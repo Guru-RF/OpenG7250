@@ -212,8 +212,16 @@ pub fn latest() -> Option<Raw> {
 
 /// The sensor calibration in force: P-SEN-1 has no encoding yet (proposed 0095), so no law is
 /// set and every engineering value is invalid.
+// 0095 point 6: from the stored set's valid P-SEN-1 (P2::calibration_changed), set at start and
+// after every calibration write; a set changes only between sessions (57 during one), so the
+// laws are in force from the session whose record carries their constants.
+static CAL: Mutex<Cell<g7250_radio::telemetry::SensorCal>> = Mutex::new(Cell::new(g7250_radio::telemetry::SensorCal::PENDING));
+
+/// The sensor laws of the stored set (0095 point 6; calset::sensor_cal_of_set).
+pub fn set_sensor_cal(cal: g7250_radio::telemetry::SensorCal) {
+    free(|cs| CAL.borrow(cs).set(cal));
+}
 // The PA temperature and current laws come from P-SEN-6 (0102; pending: invalid).
-const CAL: g7250_radio::telemetry::SensorCal = g7250_radio::telemetry::SensorCal::PENDING;
 
 /// One step of the sensors: the latest ADC1 reading through the P-SEN-1 laws ([`CAL`]) into the
 /// telemetry registers (`TLM_*`, `SENSOR_VALID`) and into the limits of Table A3-2 through the
@@ -226,7 +234,7 @@ const CAL: g7250_radio::telemetry::SensorCal = g7250_radio::telemetry::SensorCal
 /// once it is longer than `t_blank` (A3.9a item 6; P-SEN-3).
 pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safety::tx::TxCore, now: u64, iq_silent: bool, rf: &mut impl g7250_safety::keypath::Keyer) -> (bool, g7250_radio::telemetry::Registers) {
     let raw = latest();
-    let cal = CAL.with_p_sen_6(g7250_radio::telemetry::P_SEN_6.as_ref());
+    let cal = free(|cs| CAL.borrow(cs).get()).with_p_sen_6(g7250_radio::telemetry::P_SEN_6.as_ref());
     let v = raw.map(|r| cal.values(&r)).unwrap_or_default();
     let regs = g7250_radio::telemetry::Registers::from_reading(raw.as_ref(), Some(&cal));
     let s = g7250_safety::limits::Sample { now_ms: now, fwd_mw: v.fwd_mw, rev_mw: v.rev_mw, pa_temp_mc: v.pa_temp_mc, supply_mv: v.supply_mv, current_ma: v.pa_current_ma, ..Default::default() };
