@@ -9,7 +9,7 @@ from __future__ import annotations
 import time
 
 from .core import Ctx, Skip, radio_wait, test
-from .p2 import (ARM_MAGIC, PORT_DDC, PORT_DDC0, PORT_DISC, PORT_DUC, PORT_HP, PORT_REG, TX_ARM, TX_ARM_STATE,
+from .p2 import (ARM_MAGIC, collect_for, none_for, PORT_DDC, PORT_DDC0, PORT_DISC, PORT_DUC, PORT_HP, PORT_REG, TX_ARM, TX_ARM_STATE,
                  WATCHDOG_STATE, Host, ddc_specific, duc_specific, general, high_priority, need_token, parse_regs,
                  value)
 from .t_atu import read
@@ -55,8 +55,8 @@ def t_b5_03(ctx: Ctx):
         b.send(PORT_DDC, ddc_specific())  # a C&C packet from a non-owner, no run bit
         b.recv(0.1)
         a.drain(0.05)
-        ctx.eq("after one C&C packet of B, A gets no more status packets (the session went over)", status_count(a, 0.3),
-               0)
+        none_for(ctx, a, "after one C&C packet of B, A gets no more status packets (the session went over; 0.3 s of "
+                 "radio time)", 0.3, PORT_DDC)
         d = a.discover()
         ctx.eq("A's discovery: 0x03 (another host owns the radio)", d[0][4] if d else None, 0x03)
         b.stop()
@@ -100,7 +100,8 @@ def t_b5_06(ctx: Ctx):
                None if w is None else (w & 1, w >> 1 & 1, w >> 2 & 1), (0, 1, 0))
         radio_wait(ctx, 1.5)
         h.drain(0.05)
-        ctx.eq("armed: the watchdog acts anyway (no status packet after 1.5 s without C&C)", status_count(h, 0.3), 0)
+        none_for(ctx, h, "armed: the watchdog acts anyway (no status packet after 1.5 s without C&C; 0.3 s of radio "
+                 "time)", 0.3, PORT_DDC)
         h.running = False
         h.stop()
 
@@ -135,7 +136,7 @@ def t_b5_08(ctx: Ctx):
         h.send(PORT_HP, high_priority(run=False))
         pushes = sum((parse_regs(d) for _, d, _ in h.recv(0.2, PORT_REG)), [])
         h.drain(0.05)
-        ctx.eq("run cleared: no stream packet afterwards (DDC0, status)", len(h.recv(0.3)), 0)
+        none_for(ctx, h, "run cleared: no stream packet afterwards (DDC0, status; 0.3 s of radio time)", 0.3)
         if armed:
             st = [v for a, v in pushes if a == TX_ARM_STATE]
             ctx.check("the arm dropped with RUN_CLEARED", bool(st) and st[-1] & 0xF == 0 and st[-1] >> 16 & 0xFF ==
@@ -220,8 +221,8 @@ def t_b11_01(ctx: Ctx):
                 a.send(port, data)
             radio_wait(ctx, 0.1)
         a.drain(0.05)
-        ctx.eq("the owner's short C&C packets do not feed the watchdog: the session ended (no status packet)",
-               status_count(a, 0.3), 0)
+        none_for(ctx, a, "the owner's short C&C packets do not feed the watchdog: the session ended (no status packet; "
+                 "0.3 s of radio time)", 0.3, PORT_DDC)
         a.running = False
         a.stop()
 
@@ -253,8 +254,8 @@ def t_b5_09(ctx: Ctx):
         with Host(ctx.net) as h:
             ctx.check("10 Mbit/s: discovery answered", bool(h.discover()), "no reply")
             h.start()
-            got = h.recv(0.4)
-            ctx.eq("no stream starts (no DDC0, no status packet)", [p for p, _, _ in got if p in (PORT_DDC0, PORT_DDC)], [])
+            got = collect_for(ctx, h, 0.4, what="the 10 Mbit/s window")  # 0.4 s of radio time
+            ctx.eq("no stream starts (no DDC0, no status packet; 0.4 s of radio time)", [p for p, _, _ in got if p in (PORT_DDC0, PORT_DDC)], [])
             ls = next((find(pr, LINK_STATUS) for _, pr in reg_answers(got) if find(pr, LINK_STATUS) is not None), None)
             ctx.eq("LINK_STATUS: speed 10, refusal reason 1 (link below 100 Mbit/s)",
                    None if ls is None else (ls & 0xFFFF, ls >> 24 & 0xFF), (10, 1))
@@ -333,10 +334,11 @@ def t_b5_13(ctx: Ctx):
             ctx.check("disarmed with LINK_DOWN", bool(st) and st[-1] & 0xF == 0 and st[-1] >> 16 & 0xFF == LINK_DOWN, f"{st}")
             ctx.check("LINK_STATUS refusal reason 1", bool(ls) and ls[-1] >> 24 & 0xFF == 1, f"{ls}")
             h.drain(0.05)
-            ctx.eq("the streams stop", sum(1 for p, _, _ in h.recv(0.3) if p in (PORT_DDC0, PORT_DDC)), 0)
+            stream = lambda g: g[0] in (PORT_DDC0, PORT_DDC)
+            none_for(ctx, h, "the streams stop (no DDC0, no status; 0.3 s of radio time)", 0.3, keep=stream)
             link(ctx, 100)
             h.drain(0.05)
-            ctx.eq("back at 100 Mbit/s nothing restarts by itself", sum(1 for p, _, _ in h.recv(0.4) if p in (PORT_DDC0, PORT_DDC)), 0)
+            none_for(ctx, h, "back at 100 Mbit/s nothing restarts by itself (0.4 s of radio time)", 0.4, keep=stream)
             h.send(PORT_HP, high_priority(run=True))
             got = h.recv(1.0, PORT_DDC0)
             rate = len(got)
@@ -598,7 +600,7 @@ def t_b5_19(ctx: Ctx):
         a.send(PORT_HP, high_priority(run=False))
         a.recv(0.05)
         a.send(PORT_HP, high_priority(run=True))  # within 1 s of the last unasked record
-        soon = [parse_regs(d) for _, d, _ in r.recv(0.3, PORT_REG)]
+        soon = [parse_regs(d) for _, d, _ in collect_for(ctx, r, 0.3, PORT_REG, "the restart within 1 s")]
         ctx.check("a restart less than 1 s after it: no unasked record", not any(pr and pr[0][0] == 0 for pr in soon),
                   f"{len(soon)} register packets")
         a.send(PORT_HP, high_priority(run=False))
@@ -704,8 +706,8 @@ def t_b11_12(ctx: Ctx):
         out.send(PORT_HP, high_priority(run=True))
         out.send(PORT_DUCIQ, bytes(1444))
         out.send(PORT_REG, regs([(CAP_REQUEST, 1)]))
-        got = out.recv(0.4)
-        ctx.eq("no answer to the outside host's C&C, DUC I&Q and register packets", [p for p, _, _ in got], [])
+        none_for(ctx, out, "no answer to the outside host's C&C, DUC I&Q and register packets (0.4 s of radio time)",
+                 0.4)
         owner.keepalive()
         ctx.check("the owner's session goes on (nothing taken over)", status_count(owner, 0.2) > 0, "no status packet")
         ctx.eq("GET_STATS takeovers unchanged", stats_now(ctx).get("takeovers", 0) - n0, 0)
