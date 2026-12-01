@@ -148,6 +148,15 @@ pub enum MeasureCmd {
         #[arg(long, value_name = "DIR")]
         out_dir: PathBuf,
     },
+    /// Check data files against measurement-protocols.md 0.5 and the value forms ctl knows
+    /// (P-RX-2, P-SEN-1, P-PWR-1): fields and types, integer units, the readings' `used`, the
+    /// verdict and `encoded` rules and the file name. Every deviation is listed; exit 1 if any
+    /// file has one. Reads only the files, from any tool.
+    Check {
+        /// The data files.
+        #[arg(required = true, value_name = "FILE")]
+        files: Vec<PathBuf>,
+    },
     /// Receive level log (P-RX-2 level per rate, P-SEN-5): at each point, type the signal
     /// generator's level and frequency (`LABEL dbm=-73 hz=14001000`) or `LABEL off`. At every
     /// rate DDC0 is tuned to --f0 and captured; one CSV row per point and rate holds the raw
@@ -317,6 +326,21 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
         ),
         MeasureCmd::Rx1File { target, meta, params, capture, run1, run2, out_dir } => rx1_file_cmd(policy, target, &[meta, params, capture, run1, run2], out_dir),
         MeasureCmd::Pwr1File { target, meta, sweeps, settle_ms, out_dir } => pwr1_file_cmd(policy, target, meta, sweeps, *settle_ms, out_dir),
+        MeasureCmd::Check { files } => {
+            let mut bad = 0;
+            for f in files {
+                let text = std::fs::read_to_string(f).map_err(|e| (exit::USAGE, format!("{}: {e}", f.display())))?;
+                let d = g7250ctl::measure::check::check(&f.to_string_lossy(), &text);
+                if d.is_empty() {
+                    println!("{}: ok", f.display());
+                } else {
+                    bad += 1;
+                    println!("{}: {} deviation(s)", f.display(), d.len());
+                    d.iter().for_each(|x| println!("  {x}"));
+                }
+            }
+            if bad == 0 { Ok(exit::OK) } else { Err((exit::STATUS, format!("{bad} of {} files deviate from measurement-protocols.md 0.5", files.len()))) }
+        }
         MeasureCmd::Supply { target, out, points } => supply_cmd(policy, target, out, points.as_deref()),
         MeasureCmd::Sen1File { target, meta, supply, power, n_divisor, coupler, envelope_samples, settle_ms, out_dir } => sen1_file_cmd(
             policy,

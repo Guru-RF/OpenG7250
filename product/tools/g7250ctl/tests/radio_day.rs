@@ -275,6 +275,34 @@ fn a_radio_day_in_the_protocols_order_gives_every_data_file() {
         assert!((num(k) / 1e6 - want).abs() < 1e-3 * want, "{k} {} against {want}", num(k));
     }
 
+    // Every data file of the day passes measure check (0.5 and the value forms); a changed
+    // value does not.
+    let mut files: Vec<String> = Vec::new();
+    for d in [dir.clone(), dir.join("settle-100")] {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.extension().is_some_and(|x| x == "json") {
+                files.push(p.to_string_lossy().into_owned());
+            }
+        }
+    }
+    assert_eq!(files.len(), 5, "{files:?}");
+    let check = |files: &[String]| Command::new(env!("CARGO_BIN_EXE_g7250ctl")).arg("measure").arg("check").args(files).output().unwrap();
+    let out = check(&files);
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!((out.status.code(), text.matches(": ok\n").count()), (Some(0), 5), "{text}{}", String::from_utf8_lossy(&out.stderr));
+    let bad_dir = std::env::temp_dir().join(format!("g7250ctl-radio-day-bad-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&bad_dir);
+    std::fs::create_dir(&bad_dir).unwrap();
+    let sen1_path = files.iter().find(|f| f.contains("-P-SEN-1-") && !f.contains("settle-100")).unwrap();
+    let bad = bad_dir.join(Path::new(sen1_path).file_name().unwrap());
+    std::fs::write(&bad, std::fs::read_to_string(sen1_path).unwrap().replace("\"coupler\":1", "\"coupler\":2")).unwrap();
+    let out = check(&[bad.to_string_lossy().into_owned()]);
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("encoded: does not follow from value"), "{text}");
+    std::fs::remove_dir_all(&bad_dir).unwrap();
+
     // The day as one archive for spec (report day): the data files in, the secret out.
     let out = Command::new(env!("CARGO_BIN_EXE_g7250ctl")).args(["report", "day"]).arg(&dir).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);

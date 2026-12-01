@@ -351,6 +351,19 @@ clear and PA enable clear on every path. Dropping a session unkeys it and sends 
 
 ## Measurement tools (Annex P)
 
+`measure check FILE...` checks data files against measurement-protocols.md 0.5 and the value
+forms ctl knows (1.3 P-RX-2, 2.6 P-SEN-1, 6.2 P-PWR-1). It lists every deviation:
+- a missing or unknown field, a wrong type, an integer written with a fraction or outside its
+  type;
+- the MAC, date and source forms;
+- a reading that is not a flat object or has no `used`;
+- a verdict that does not follow from the checks, or a pass with no used row;
+- `encoded` without a pass, on a board value, or not equal to the bytes from `value`;
+- the Table P-1, P-2 and P-4 rules;
+- a file name that does not follow from the MAC, parameter and date.
+A file passes only with none; exit 1 if any file deviates. It reads files from any tool, with
+its own JSON parser. A parameter whose form ctl does not know is itself a deviation.
+
 `report day DIR [--out FILE.tar]` packs a radio day's folder as one archive for spec to take as
 data: every file under DIR (data files, CSVs, result files, logs, sub-folders), with
 `SHA256SUMS` (sha256sum format), `summary.txt` and `summary.json` (each data file's parameter,

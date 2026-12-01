@@ -13,6 +13,7 @@ pub mod calset;
 pub mod caps;
 pub mod discover;
 pub mod hostload;
+pub mod json;
 pub mod measure;
 pub mod p2;
 pub mod reads;

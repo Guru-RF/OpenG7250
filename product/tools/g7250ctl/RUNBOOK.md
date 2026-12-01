@@ -250,6 +250,8 @@ no phase 6: every keyed value of Annex P waits. If ON8ST accepts it, the phase n
 
 ## End of the session
 
+- Check every data file: `g7250ctl measure check DAYDIR/*.json`. Each must read "ok"; a
+  deviation is fixed (or the file made again) before it goes out.
 - Pack the day for spec: `g7250ctl report day DAYDIR` (the session folder). Check the summary:
   every data file and its verdict, and that only the secret file is left out. Send the archive
   and its SHA-256 as printed.
