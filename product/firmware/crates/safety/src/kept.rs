@@ -178,6 +178,35 @@ pub fn get(m: &impl Words) -> Counters {
     newest(m).map_or(Counters::default(), |n| n.2)
 }
 
+/// The unexpected-stop path (A3.6; 0075, 0078) entered once per run: a second entry (a fault or a
+/// panic inside the first one's log write) resets at once, with no log line, instead of logging
+/// again. Without it the path can recurse (finish, the log write, a panic, stop, finish ...)
+/// until the stack leaves RAM and the core locks up, which ends only by the watchdog.
+pub struct StopGuard(core::sync::atomic::AtomicBool);
+
+impl Default for StopGuard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StopGuard {
+    pub const fn new() -> Self {
+        StopGuard(core::sync::atomic::AtomicBool::new(false))
+    }
+
+    /// The path is entered: true the first time in this run (log, then reset), false after that
+    /// (reset now). Only stores, so it is safe at any priority.
+    pub fn first(&self) -> bool {
+        use core::sync::atomic::Ordering::SeqCst;
+        if self.0.load(SeqCst) {
+            return false;
+        }
+        self.0.store(true, SeqCst);
+        true
+    }
+}
+
 /// The newest counter slot as this run last read or wrote it (A3.5 "Counters"), so that after the
 /// start the block is not read again. The board reads kept RAM with tolerant reads under
 /// FAULTMASK, where a processor fault cannot be taken: the core locks up until the watchdog
@@ -265,6 +294,19 @@ mod tests {
 
     fn handover() -> Handover {
         Handover { first_check_us: 17, fault: Some(0x83), open: Some((2, 41)), reset: Flags { software: true, pin: true, ..Flags::default() }, unexpected_stop: true }
+    }
+
+    #[test]
+    fn the_stop_path_logs_on_its_first_entry_only() {
+        // A fault or a panic inside the path's own log write enters it again: that entry resets
+        // at once, so the path cannot recurse until the stack leaves RAM (a lockup).
+        let g = StopGuard::new();
+        assert!(g.first(), "the first entry logs, then resets");
+        for _ in 0..3 {
+            assert!(!g.first(), "every later entry resets at once");
+        }
+        static G: StopGuard = StopGuard::new();
+        assert!(G.first() && !G.first(), "usable as a static, from any context");
     }
 
     #[test]

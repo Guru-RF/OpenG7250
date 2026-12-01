@@ -10,7 +10,10 @@
 //! checks in each ELF that every fault vector points here.
 //!
 //! Residuals (0075 point 5, 0078): a fault inside this path before the clear is a lockup, ended
-//! by the processor watchdog; a fault while the log line is written likewise, after the pins.
+//! by the processor watchdog. A fault or a panic while the log line is written enters the path a
+//! second time: that entry resets at once, without the line (`ENTERED`), so the path never
+//! recurses. A fault raised while FAULTMASK is set (a tolerant read of kept RAM or flash) cannot
+//! be taken at all: a lockup; persist.rs keeps such reads out of steady running.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -94,9 +97,16 @@ fn kind(vector: u32) -> &'static str {
     }
 }
 
+/// The path entered once per run (g7250_safety::kept::StopGuard): a second entry, a fault or a
+/// panic inside the first one's log write, resets at once with no log line.
+static ENTERED: g7250_safety::kept::StopGuard = g7250_safety::kept::StopGuard::new();
+
 /// After the pins ([`g7250_fault_pins`], called by the vector's entry).
 extern "C" fn fault_entry(vector: u32) -> ! {
     crate::persist::clear_commanded();
+    if !ENTERED.first() {
+        reset_now();
+    }
     finish(format_args!("restart: processor fault {}", kind(vector)))
 }
 
@@ -106,7 +116,16 @@ pub fn stop(code: &'static str) -> ! {
     crate::safe::apply_at_reset();
     cortex_m::interrupt::disable();
     crate::persist::clear_commanded();
+    if !ENTERED.first() {
+        reset_now();
+    }
     finish(format_args!("restart: stop {}", code))
+}
+
+/// A second entry of the path: the pins are already safe; reset without the log line.
+fn reset_now() -> ! {
+    cortex_m::asm::dsb();
+    cortex_m::peripheral::SCB::sys_reset()
 }
 
 fn finish(line: core::fmt::Arguments<'_>) -> ! {
