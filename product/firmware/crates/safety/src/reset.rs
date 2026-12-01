@@ -71,6 +71,14 @@ impl Flags {
         self.power_on || self.brown_out || self.bits() == 0
     }
 
+    /// `WDT_RESET_AT_START` is entered at this start (A3.5 "Entry"; 0075 point 4; 0078): a
+    /// processor watchdog reset, either watchdog, whatever other flag is set (a power-on flag
+    /// too), or a start the boot stage judged an unexpected stop (`unexpected_stop`, from its
+    /// handover; false without one).
+    pub const fn wdt_reset_at_start(&self, unexpected_stop: bool) -> bool {
+        self.watchdog() || unexpected_stop
+    }
+
     /// The reset counter of A3.5 that this start adds to.
     pub const fn counted(&self) -> Option<ResetCause> {
         match self.cause() {
@@ -146,5 +154,22 @@ mod tests {
         assert_eq!(Flags::from_bits(0b100_0000).counted(), Some(ResetCause::LowPower));
         assert_eq!(Flags::from_bits(0b000_0111).counted(), None);
         assert_eq!(Flags::default().counted(), None);
+    }
+
+    #[test]
+    fn wdt_reset_at_start_on_either_watchdog_or_an_unexpected_stop_t_a3_15() {
+        // T-A3-15: a processor watchdog reset seen at start-up enters WDT_RESET_AT_START, with any
+        // other flag beside it; so does a start the boot stage judged an unexpected stop (0078),
+        // whatever the flags. No other start does.
+        for b in 0..128u8 {
+            let f = Flags::from_bits(b);
+            let wdt = b & 0b011_0000 != 0;
+            assert_eq!(f.wdt_reset_at_start(false), wdt, "{b:#b}");
+            assert!(f.wdt_reset_at_start(true), "{b:#b}: an unexpected stop");
+            assert_eq!(wdt, f.cause() == Cause::Watchdog, "{b:#b}: the cause named is watchdog");
+        }
+        assert!(!Flags::default().wdt_reset_at_start(false), "no flag (no handover): not entered");
+        assert!(Flags::from_bits(0b001_0111).wdt_reset_at_start(false), "with power-on flags too");
+        assert_eq!([Cause::Unknown, Cause::Watchdog, Cause::BrownOut, Cause::Pin].map(Cause::name), ["unknown", "watchdog", "brown-out", "pin"]);
     }
 }

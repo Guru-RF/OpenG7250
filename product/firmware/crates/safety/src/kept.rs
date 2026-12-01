@@ -335,6 +335,88 @@ mod tests {
         }
     }
 
+    /// One start as the application does it (main.rs, fault.rs): the counters from the kept block,
+    /// this reset counted, then `WDT_RESET_AT_START` entered and counted if the start calls for
+    /// it. Returns the cache, whether counters were kept, and the fault latch of the run.
+    fn one_start(m: &mut Ram, flags: Flags, unexpected_stop: bool) -> (Newest, bool, crate::fault::Faults) {
+        use crate::fault::code::WDT_RESET_AT_START;
+        let (mut n, kept) = Newest::start(m, flags.power_lost());
+        if let Some(rc) = flags.counted() {
+            let mut c = n.counters();
+            c.count_reset(rc);
+            n.set(m, &c);
+        }
+        let mut f = crate::fault::Faults::new();
+        if flags.wdt_reset_at_start(unexpected_stop) {
+            let mut c = n.counters();
+            let k = c.count_entry(WDT_RESET_AT_START).unwrap();
+            n.set(m, &c);
+            f.raise_counted(WDT_RESET_AT_START, 0, k);
+        }
+        (n, kept, f)
+    }
+
+    #[test]
+    fn watchdog_starts_are_counted_over_resets_and_the_third_is_class_2_t_a3_15_t_a3_38() {
+        // T-A3-15, T-A3-38, T-A3-60 (P-SYS-9 aside): the counters over a run of starts through one
+        // kept block, as the board does them. RAM at power-on cannot be read (its ECC was never
+        // written): the start writes it without a read.
+        use crate::counters::ResetCause::{IndependentWatchdog, Software, WindowWatchdog};
+        let wdt = Flags { independent_watchdog: true, pin: true, ..Flags::default() };
+        let wwdg = Flags { window_watchdog: true, pin: true, ..Flags::default() };
+        let restart = Flags { software: true, pin: true, ..Flags::default() };
+        let power_on = Flags { power_on: true, brown_out: true, pin: true, ..Flags::default() };
+        let mut m = Ram { w: [0x5A5A_5A5A_5A5A_5A5A; WORDS], bad: [true; WORDS], reads: Cell::new(0), writes: vec![] };
+        let entries = |n: &Newest| n.counters().entries[2];
+        let resets = |n: &Newest, c: crate::counters::ResetCause| n.counters().resets[c as usize];
+
+        let (n, kept, f) = one_start(&mut m, power_on, false);
+        assert_eq!((kept, n.counters(), f.class()), (false, Counters::default(), 0), "power-on: from 0, no fault");
+        // Both slots written before the cache reads them back: no unreadable word is read.
+        assert_eq!((m.reads.get(), &m.writes[..2 * SLOT_WORDS]), (2 * SLOT_WORDS as u32, &[5, 4, 3, 2, 1, 0, 11, 10, 9, 8, 7, 6][..]), "unreadable RAM at power-on is written, then read");
+
+        let (n, kept, f) = one_start(&mut m, wdt, false);
+        assert_eq!((kept, entries(&n), resets(&n, IndependentWatchdog), f.class(), f.first_code()), (true, 1, 1, 1, 17));
+        let (n, _, f) = one_start(&mut m, restart, false);
+        assert_eq!((entries(&n), resets(&n, Software), f.class()), (1, 1, 0), "a RESTART keeps the counts and enters nothing");
+        let (n, _, f) = one_start(&mut m, wwdg, false);
+        assert_eq!((entries(&n), resets(&n, WindowWatchdog), f.class(), f.is_escalated(17)), (2, 1, 1, false), "the second: class 1");
+        // The third since power-on: a software start the boot stage judged an unexpected stop.
+        let (n, _, f) = one_start(&mut m, restart, true);
+        assert_eq!((entries(&n), resets(&n, Software), f.class(), f.is_escalated(17)), (3, 2, 2, true), "the third: class 2 (A3.5 \"Escalation\")");
+        let (n, _, f) = one_start(&mut m, wdt, false);
+        assert_eq!((entries(&n), resets(&n, IndependentWatchdog), f.class()), (4, 2, 2), "and every later one");
+
+        // A power loss starts the counts again, even with a watchdog flag beside it.
+        let (n, kept, f) = one_start(&mut m, Flags { brown_out: true, ..wdt }, false);
+        assert_eq!((kept, entries(&n), f.class()), (false, 1, 1));
+        assert_eq!(n.counters().resets, [0, 0, 1, 0, 0], "from 0, then this start counted under the cause named");
+        let (n, kept, f) = one_start(&mut m, wdt, false);
+        assert_eq!((kept, entries(&n), resets(&n, IndependentWatchdog), f.class()), (true, 2, 2, 1), "counted again from there");
+    }
+
+    #[test]
+    fn the_cache_writes_a_slot_without_any_readable_one_and_across_the_sequence_wrap() {
+        // No readable slot after the start (both unreadable, the start's own writes cut): the
+        // cache writes slot 0 with sequence 1, as kept::set does, and the next start finds it.
+        let mut m = Ram { w: [0; WORDS], bad: [true; WORDS], reads: Cell::new(0), writes: vec![] };
+        let mut n = Newest(None);
+        n.set(&mut m, &NEW);
+        assert_eq!(newest(&m), Some((0, 1, NEW)));
+        // The sequence number wraps: the slot written after u32::MAX is still the newest.
+        let mut m = ram(0);
+        write(&mut m, 0, &OLD.encode(u32::MAX));
+        write(&mut m, 1, &OLD.encode(u32::MAX - 1));
+        let (mut n, found) = Newest::start(&mut m, false);
+        assert!(found);
+        n.set(&mut m, &NEW);
+        assert_eq!(newest(&m), Some((1, 0, NEW)), "sequence 0 after u32::MAX is newer");
+        let c = Counters { trip_count: 9, ..NEW };
+        n.set(&mut m, &c);
+        assert_eq!((newest(&m), n.counters()), (Some((0, 1, c)), c));
+        assert_eq!(start(&mut m, false), (c, true), "the next start reads what the cache wrote");
+    }
+
     #[test]
     fn the_commanded_reset_word_0078() {
         let mut m = ram(0);

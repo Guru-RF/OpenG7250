@@ -180,7 +180,7 @@ async fn main(spawner: Spawner) {
     // A processor watchdog reset seen at start-up, or a start the boot stage judged an unexpected
     // stop (0075 point 4; 0078): WDT_RESET_AT_START, class 1 (A3.5 "Entry"; HIS-13); its third
     // since power-on is escalated (counted over resets in persist.rs).
-    if flags.watchdog() || handover.is_some_and(|h| h.unexpected_stop) {
+    if flags.wdt_reset_at_start(handover.is_some_and(|h| h.unexpected_stop)) {
         fault::raise(g7250_safety::fault::code::WDT_RESET_AT_START);
     }
 
