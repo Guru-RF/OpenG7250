@@ -351,6 +351,14 @@ clear and PA enable clear on every path. Dropping a session unkeys it and sends 
 
 ## Measurement tools (Annex P)
 
+The radio-day rehearsal, `tests/radio_day.rs`, runs the measure commands in the order of
+measurement-protocols.md 0.1 through the binary: supply, `measure rx` twice, `rx1-file`, the
+keyed sweeps (2.3, 2.4-cw, 2.4-two_tone, 2.5 at 25 and 100 ohm, 6.2 twice), `sen1-file`,
+`pwr1-file`. It runs against `tests/common/bench.rs`, a fake radio on a fake bench whose words
+follow the bench state (supply, generator, load) the test sets, and types the operator's
+readings at each prompt. Every data file must come out with verdict "pass".
+`G7250_RADIO_DAY_DIR=DIR` keeps the files. The fake is not a model of the G7250.
+
 The measurement tools are built on the P2 client. Each writes what it measured. Fitting and
 deciding values happen offline, and a value goes into the calibration set (A1.12) only after
 its own confirmation.
@@ -550,6 +558,9 @@ its own confirmation.
     - For 2.4, run the CW step (`--section 2.4-cw`) and the two-tone step with the same
       `--freq`, `--drive` and `--amplitude`, and check on the wattmeter that the PEP is the
       same.
+  - The status words of a key are taken from 50 ms after the PTT edge to the end of the key
+    (`SETTLE`): the detector's rise is left out. Its response time is P-SEN-2, pending; the
+    50 ms is ctl's choice. Keep `--key-ms` well above it (the default is 300).
   - The stop rules, read after every step (`TX_STATE`, `LIMIT_STATUS`, `TX_ARM_STATE`,
     `SAFETY_STATE`, `FAULT_CODE`):
     - The sweep stops, with exit 1 and "STOP: ..." in the output and on the row, on:

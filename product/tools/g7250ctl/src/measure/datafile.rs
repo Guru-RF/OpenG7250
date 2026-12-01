@@ -161,9 +161,15 @@ pub fn readings(csv: &Csv, used: &[bool]) -> Vec<Reading> {
     csv.rows.iter().zip(used).map(|(r, u)| Reading { fields: csv.header.iter().cloned().zip(r.iter().cloned()).collect(), used: *u }).collect()
 }
 
-fn cell(v: &str) -> String {
+/// Columns written as text even when they read as a number: the section ids ("2.3" is not
+/// 2.3), labels, settings, hex frames and notes.
+pub const TEXT_COLUMNS: [&str; 5] = ["section", "label", "settings", "frame_hex", "note"];
+
+fn cell(k: &str, v: &str) -> String {
     if v.is_empty() {
         "null".into()
+    } else if TEXT_COLUMNS.contains(&k) {
+        Json::str(v)
     } else if v.parse::<f64>().is_ok_and(f64::is_finite) && !v.starts_with('+') && !v.starts_with('.') && !v.ends_with('.') {
         v.to_string()
     } else {
@@ -236,7 +242,7 @@ impl File<'_> {
             .map(|r| {
                 let mut o = String::from("{");
                 for (k, v) in &r.fields {
-                    let _ = write!(o, "{}:{},", Json::str(k), cell(v));
+                    let _ = write!(o, "{}:{},", Json::str(k), cell(k, v));
                 }
                 let _ = write!(o, "\"used\":{}}}", r.used);
                 o
@@ -296,7 +302,7 @@ mod tests {
     fn the_envelope() {
         let unit = Unit { mac: "0011223344aa".into(), serial: "7250-0042".into(), fw_version: 10, beta: 1, version_string: "0.1.0".into() };
         let meta = parse_meta("operator = ON8ST\nequipment = dmm, \"M\", 1, 2026-06-01\n").unwrap();
-        let csv = parse_csv("label,dmm_mV,note\np1,13800,\np2,,x\n").unwrap();
+        let csv = parse_csv("label,dmm_mV,note,section\np1,13800,,2.3\n2,,x,2.4-cw\n").unwrap();
         let r = readings(&csv, &[true, false]);
         let checks = [Check::new("2.2-a", true, "ok")];
         let f = file(&unit, &meta, &r, &checks);
@@ -308,8 +314,8 @@ mod tests {
         assert!(j.contains("\"model\":\"\\\"M\\\"\""), "{j}");
         assert!(j.contains("\"conditions\": {\"supply_mV\":null,\"ambient_mC\":null}"));
         assert!(j.contains("\"source\": \"hp_status\""));
-        assert!(j.contains("{\"label\":\"p1\",\"dmm_mV\":13800,\"note\":null,\"used\":true}"), "{j}");
-        assert!(j.contains("{\"label\":\"p2\",\"dmm_mV\":null,\"note\":\"x\",\"used\":false}"), "{j}");
+        assert!(j.contains("{\"label\":\"p1\",\"dmm_mV\":13800,\"note\":null,\"section\":\"2.3\",\"used\":true}"), "{j}");
+        assert!(j.contains("{\"label\":\"2\",\"dmm_mV\":null,\"note\":\"x\",\"section\":\"2.4-cw\",\"used\":false}"), "text columns stay text: {j}");
         assert!(j.ends_with("  \"verdict\": \"pass\",\n  \"encoded\": \"ab01\"\n}\n"), "{j}");
         // A failed check: verdict fail, and no encoded value.
         let failed = [Check::new("2.2-a", true, ""), Check::new("2.1-N", false, "N not given")];

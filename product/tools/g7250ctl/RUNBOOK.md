@@ -25,6 +25,12 @@ printed, and decide with ON8ST before going on.
   and the P-RX-2 capture on the factory firmware (Annex P "P-RX-2 route") come before this
   runbook.
 
+- **Rehearsal before the day:** `cargo test --test radio_day` runs the measure commands in the
+  protocols' order against a fake radio on a fake bench, with the operator's inputs typed at
+  the prompts, and checks that the P-RX-2, P-SEN-1 and P-PWR-1 data files come out with verdict
+  "pass". `G7250_RADIO_DAY_DIR=DIR` keeps the day's files in DIR (a new folder). It shows the
+  commands, prompts and files work together; it says nothing about the radio.
+
 ---
 
 ## Phase 1: check (first power-up)

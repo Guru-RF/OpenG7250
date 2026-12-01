@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 ON8ST
+//! The radio-day rehearsal: the measure commands in the order of measurement-protocols.md 0.1,
+//! through the binary, against the bench fake (tests/common/bench.rs), with the operator's
+//! inputs typed at the prompts: the supply step (2.2), the P-RX-2 confirmation twice (1.2) and
+//! its data file (1.3), the keyed sweeps (2.3, 2.4-cw, 2.4-two_tone, 2.5 at 25 and 100 ohm, 6.2
+//! twice), then the P-SEN-1 and P-PWR-1 data files. Every data file must come out with verdict
+//! "pass".
+//!
+//! `G7250_RADIO_DAY_DIR=DIR cargo test --test radio_day` keeps the day's files in DIR (a new
+//! folder), for `report day`; without it they go to a temporary folder that is removed.
+
+mod common;
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use common::bench::{bench_fake, power_mw, reflected_mw, Bench, BenchFake, SECRET};
+
+/// One command, run as the operator runs it: stdin typed at the prompts, stderr watched.
+struct Operator {
+    child: Child,
+    err: Arc<Mutex<String>>,
+    out: Arc<Mutex<String>>,
+    seen: usize,
+    what: String,
+}
+
+fn pump(mut r: impl Read + Send + 'static, into: Arc<Mutex<String>>) {
+    thread::spawn(move || {
+        let mut b = [0u8; 4096];
+        while let Ok(n) = r.read(&mut b) {
+            if n == 0 {
+                break;
+            }
+            into.lock().unwrap().push_str(&String::from_utf8_lossy(&b[..n]));
+        }
+    });
+}
+
+impl Operator {
+    fn start(dir: &Path, args: &[String]) -> Operator {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_g7250ctl")).current_dir(dir).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let (err, out) = (Arc::new(Mutex::new(String::new())), Arc::new(Mutex::new(String::new())));
+        pump(child.stderr.take().unwrap(), err.clone());
+        pump(child.stdout.take().unwrap(), out.clone());
+        Operator { child, err, out, seen: 0, what: args[..2].join(" ") }
+    }
+
+    /// Wait for the next of `prompts` on stderr; the text since the last one, or None once
+    /// the command has ended without another prompt.
+    fn next(&mut self, prompts: &[&str]) -> Option<String> {
+        let end = Instant::now() + Duration::from_secs(30);
+        loop {
+            {
+                let e = self.err.lock().unwrap();
+                let rest = &e[self.seen..];
+                if let Some(at) = prompts.iter().filter_map(|p| rest.find(p).map(|i| i + p.len())).min() {
+                    let t = rest[..at].to_string();
+                    self.seen += at;
+                    return Some(t);
+                }
+            }
+            if self.child.try_wait().unwrap().is_some() {
+                thread::sleep(Duration::from_millis(50));
+                let e = self.err.lock().unwrap();
+                if !prompts.iter().any(|p| e[self.seen..].contains(p)) {
+                    return None;
+                }
+                continue;
+            }
+            assert!(Instant::now() < end, "{}: no prompt {prompts:?} within 30 s:\n{}", self.what, self.err.lock().unwrap());
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn prompt(&mut self, p: &str) -> String {
+        let what = self.what.clone();
+        self.next(&[p]).unwrap_or_else(|| panic!("{what}: ended before \"{p}\":\n{}", self.err.lock().unwrap()))
+    }
+
+    fn typed(&mut self, line: &str) {
+        let s = self.child.stdin.as_mut().unwrap();
+        writeln!(s, "{line}").unwrap();
+        s.flush().unwrap();
+    }
+
+    /// Close stdin, wait for the end; the exit code and stdout. A code other than 0 fails the
+    /// rehearsal with everything the command printed.
+    fn done(mut self) -> String {
+        drop(self.child.stdin.take());
+        let code = self.child.wait().unwrap().code();
+        thread::sleep(Duration::from_millis(100));
+        let (out, err) = (self.out.lock().unwrap().clone(), self.err.lock().unwrap().clone());
+        assert_eq!(code, Some(0), "{}:\n{out}\n{err}", self.what);
+        out
+    }
+}
+
+struct Day {
+    dir: PathBuf,
+    fake: BenchFake,
+}
+
+impl Day {
+    fn args(&self, cmd: &str, extra: &[&str]) -> Vec<String> {
+        let mut a: Vec<String> = cmd.split(' ').map(String::from).collect();
+        a.extend(["127.0.0.1".to_string(), "--port-offset".into(), self.fake.radio.offset.to_string()]);
+        a.extend(extra.iter().map(|s| s.to_string()));
+        a
+    }
+
+    fn run(&self, cmd: &str, extra: &[&str]) -> Operator {
+        Operator::start(&self.dir, &self.args(cmd, extra))
+    }
+
+    fn bench(&self, f: impl FnOnce(&mut Bench)) {
+        f(&mut self.fake.bench.lock().unwrap());
+        // Let the next status packets show it.
+        thread::sleep(Duration::from_millis(60));
+    }
+
+    /// One keyed sweep: at each wattmeter prompt, the reading of the step just keyed.
+    fn sweep(&self, out: &str, section: &str, load: u32, drives: &[u8], two_tone: bool) {
+        self.bench(|b| b.load_ohm = load);
+        let drives: Vec<String> = drives.iter().map(|d| d.to_string()).collect();
+        let mut extra = vec!["--out", out, "--key", "--power-limit-mw", "100000", "--meter", "--key-ms", "200", "--rest", "0", "--freq", "7100000", "--section", section];
+        let load_s = load.to_string();
+        extra.extend(["--load-ohm", &load_s]);
+        if two_tone {
+            extra.extend(["--signal", "two-tone"]);
+        }
+        for d in &drives {
+            extra.extend(["--drive", d]);
+        }
+        let mut op = self.run("measure pwr", &extra);
+        while let Some(text) = op.next(&["wattmeter: fwd_mW=VALUE [rev_mW=VALUE], or q to stop> "]) {
+            let drive: u8 = text.rsplit(" drive ").next().and_then(|t| t.split(':').next()).and_then(|t| t.parse().ok()).unwrap_or_else(|| panic!("no step before the prompt: {text}"));
+            let fwd = power_mw(drive);
+            op.typed(&format!("fwd_mW={fwd:.0} rev_mW={:.1}", reflected_mw(fwd, load)));
+        }
+        let out = op.done();
+        assert!(out.contains(&format!("{} steps written", drives.len())) && !out.contains("STOP"), "{out}");
+    }
+}
+
+fn frame(ddc0: u32, b9: u8, idx: u8) -> String {
+    let mut b = vec![0x11];
+    b.extend(ddc0.to_be_bytes());
+    b.extend(0x0300_0000u32.to_be_bytes());
+    b.extend([b9; 10]);
+    b.extend(7u32.to_be_bytes());
+    b.push(idx);
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn data_file(dir: &Path, parameter: &str) -> String {
+    let names: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.file_name().unwrap().to_string_lossy().contains(&format!("-{parameter}-"))).collect();
+    assert_eq!(names.len(), 1, "one {parameter} data file: {names:?}");
+    std::fs::read_to_string(&names[0]).unwrap()
+}
+
+#[test]
+fn a_radio_day_in_the_protocols_order_gives_every_data_file() {
+    let (dir, keep) = match std::env::var_os("G7250_RADIO_DAY_DIR") {
+        Some(d) => (PathBuf::from(d), true),
+        None => (std::env::temp_dir().join(format!("g7250ctl-radio-day-{}", std::process::id())), false),
+    };
+    if !keep {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    std::fs::create_dir(&dir).unwrap_or_else(|e| panic!("{}: {e} (a new folder)", dir.display()));
+    let day = Day { dir: dir.clone(), fake: bench_fake(Bench { supply_mv: 13_800, generator: None, load_ohm: 50 }) };
+    std::fs::write(dir.join("secret.txt"), SECRET.iter().map(|b| format!("{b:02x}")).collect::<String>() + "\n").unwrap();
+    std::fs::write(dir.join("meta.txt"), "operator = rehearsal\nsupply_mV = 13800\nambient_mC = 21000\nequipment = dmm, fake, 1, -\nequipment = wattmeter, fake, 2, -\nequipment = generator, fake, 3, -\n").unwrap();
+
+    // 2.2: the supply, no RF.
+    let mut op = day.run("measure supply", &["--out", "supply.csv"]);
+    for (i, mv) in [11_800u32, 12_500, 13_200, 13_800, 14_500, 15_200, 15_800].iter().enumerate() {
+        op.prompt("point (LABEL supply_set_mV=V dmm_mV=V, empty to end)> ");
+        day.bench(|b| b.supply_mv = *mv);
+        op.typed(&format!("s{i} supply_set_mV={mv} dmm_mV={mv}"));
+    }
+    op.prompt("empty to end)> ");
+    op.typed("");
+    assert!(op.done().contains("7 supply points written"));
+    day.bench(|b| b.supply_mv = 13_800);
+
+    // 1.2: the candidate confirmed twice, the second run "after a power cycle".
+    std::fs::write(
+        dir.join("cand.txt"),
+        "flags = 0\ntuning_offset = 1\nother_word = 0x03000000\nword19 = 7\nrate = 48 byte0=0x11 bytes9_18=a0a0a0a0a0a0a0a0a0a0\nrate = 96 byte0=0x11 bytes9_18=b0b0b0b0b0b0b0b0b0b0\n",
+    )
+    .unwrap();
+    for (run, extra) in [(1, vec![]), (2, vec!["--compare", "rx-1.txt"])] {
+        let (backup, result) = (format!("rx-backup-{run}.txt"), format!("rx-{run}.txt"));
+        let mut args = vec!["--secret-file", "secret.txt", "--params", "cand.txt", "--f0", "14000000", "--samples", "4096", "--backup", &backup, "--result", &result, "--meter", "--rf-off-mw", "1"];
+        args.extend(extra);
+        let mut op = day.run("measure rx", &args);
+        for _ in 0..4 {
+            let t = op.prompt(" Hz, then press Enter> ");
+            let hz: u64 = t.trim_end_matches(" Hz, then press Enter> ").rsplit("= ").next().and_then(|v| v.parse().ok()).unwrap_or_else(|| panic!("{t}"));
+            day.bench(|b| b.generator = Some((hz, -73.0)));
+            op.typed("");
+        }
+        op.prompt("fwd_mW=VALUE> ");
+        day.bench(|b| b.generator = None);
+        op.typed("fwd_mW=0");
+        let out = op.done();
+        assert!(out.contains("T-B6-28 on this run: PASS") && out.contains("saved calibration set restored"), "{out}");
+    }
+
+    // 1.1: the logic capture (not a g7250ctl step), then the P-RX-2 data file.
+    let mut cap = "capture_time,rate_ksps,freq_Hz,settings,frame_hex\n".to_string();
+    for (k, idx, b9) in [(48u16, 3u8, 0xa0u8), (96, 2, 0xb0)] {
+        for (hz, w) in [(1_850_000u64, 0x0100_0000u32), (50_100_000, 0x2000_0000)] {
+            cap += &format!("1797328800,{k},{hz},default,{}\n", frame(w, b9, idx));
+        }
+    }
+    cap += &format!("1797328900,48,1850000,attenuator 10 dB,{}\n", frame(0x0100_0000, 0xa0, 3));
+    std::fs::write(dir.join("capture.csv"), cap).unwrap();
+    let out = day.run("measure rx1-file", &["--meta", "meta.txt", "--params", "cand.txt", "--capture", "capture.csv", "--run1", "rx-1.txt", "--run2", "rx-2.txt", "--out-dir", "."]).done();
+    assert!(out.contains("verdict pass"), "{out}");
+
+    // The keyed sweeps (2.3, 2.4, 2.5, 6.2).
+    day.sweep("pwr-2.3.csv", "2.3", 50, &[20, 40, 60, 80, 100], false);
+    day.sweep("pwr-2.4-cw.csv", "2.4-cw", 50, &[20, 50], false);
+    day.sweep("pwr-2.4-two_tone.csv", "2.4-two_tone", 50, &[20, 50], true);
+    day.sweep("pwr-2.5-25.csv", "2.5", 25, &[20, 40], false);
+    day.sweep("pwr-2.5-100.csv", "2.5", 100, &[20, 40], false);
+    let drives: Vec<u8> = (0..=240).step_by(16).chain([255]).collect();
+    day.sweep("pwr-6.2-a.csv", "6.2", 50, &drives, false);
+    day.sweep("pwr-6.2-b.csv", "6.2", 50, &drives, false);
+
+    // The data files of P-SEN-1 and P-PWR-1.
+    let mut a = vec!["--meta", "meta.txt", "--supply", "supply.csv", "--n-divisor", "4000", "--coupler", "1", "--out-dir", "."];
+    for f in ["pwr-2.3.csv", "pwr-2.4-cw.csv", "pwr-2.4-two_tone.csv", "pwr-2.5-25.csv", "pwr-2.5-100.csv"] {
+        a.extend(["--power", f]);
+    }
+    let out = day.run("measure sen1-file", &a).done();
+    assert!(out.contains("verdict pass"), "{out}");
+    let out = day.run("measure pwr1-file", &["--meta", "meta.txt", "--sweep", "pwr-6.2-a.csv", "--sweep", "pwr-6.2-b.csv", "--out-dir", "."]).done();
+    assert!(out.contains("verdict pass"), "{out}");
+
+    for p in ["P-RX-2", "P-SEN-1", "P-PWR-1"] {
+        let j = data_file(&dir, p);
+        assert!(j.contains("\"verdict\": \"pass\"") && j.contains("\"encoded\":"), "{p}: {j}");
+        assert!(j.contains("\"unit\": {\"mac\":\"0200000000aa\",\"serial\":\"7250-0042\"}"), "{p}");
+    }
+    let sen1 = data_file(&dir, "P-SEN-1");
+    assert!(sen1.contains("\"detector_kind\":1,\"coupler\":1,\"filled\":11,\"n_divisor\":4000,\"supply_c\":"), "a peak detector: {sen1}");
+    // The fitted constants are the bench's: c = 20, forward c1 = 2 √50, reverse c1 = 1.6 √50.
+    let num = |k: &str| -> f64 { sen1.split(&format!("\"{k}\":")).nth(1).and_then(|t| t.split([',', '}']).next()).and_then(|t| t.parse().ok()).unwrap() };
+    for (k, want) in [("supply_c", 20.0), ("fwd_c1", 2.0 * 50f64.sqrt()), ("rev_c1", 1.6 * 50f64.sqrt())] {
+        assert!((num(k) / 1e6 - want).abs() < 1e-3 * want, "{k} {} against {want}", num(k));
+    }
+    if !keep {
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

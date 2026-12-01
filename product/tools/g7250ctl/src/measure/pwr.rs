@@ -98,6 +98,10 @@ pub fn grid(freqs: &[u64], drives: &[u8], bands: &[Band]) -> Result<Vec<Step>, S
     Ok(freqs.iter().flat_map(|&f| drives.iter().map(move |&d| Step { duc_hz: f, drive: d })).collect())
 }
 
+/// The status words of a key are taken from this long after the PTT edge to the end of the key:
+/// the detector's rise is left out (its response time is P-SEN-2, pending; ctl's choice).
+pub const SETTLE: Duration = Duration::from_millis(50);
+
 /// Registers read after each step besides the telemetry group: the state the stop rules use.
 pub const STATE: [u16; 5] = [regs::TX_STATE, regs::LIMIT_STATUS, regs::TX_ARM_STATE, regs::SAFETY_STATE, regs::FAULT_CODE];
 
@@ -296,18 +300,25 @@ pub fn run(s: &mut Session, plan: &Plan, permit: Option<&KeyPermit>, meter: Opti
             }
             Some(p) => {
                 let mut c = Capture { fill: capture::status_fill(s)?, ..Default::default() };
-                let mut words = [Stats::default(); 5];
-                let mut overloads = 0;
+                let mut seen: Vec<(Instant, crate::p2::packets::HpStatus)> = Vec::new();
                 let car = Carrier { duc_hz: step.duc_hz, drive: step.drive, amplitude: plan.amplitude, duration: plan.key_for, signal: plan.signal };
                 // PTT is set inside key_carrier only, and cleared before it returns, error or not.
                 let keyed = s.key_carrier(p, &car, &mut |i| {
                     if let Incoming::HpStatus(h) = i {
-                        for (k, v) in [h.forward_power, h.reverse_power, h.exciter_power, h.supply, h.adc0_max].into_iter().enumerate() {
-                            words[k].add(v);
-                        }
-                        overloads += h.adc0_overload as u32;
+                        seen.push((Instant::now(), *h));
                     }
                 })?;
+                // The words of the key once settled: from SETTLE after the PTT edge (the end of
+                // the key less how long PTT was set) to the end; the rise is left out.
+                let from = Instant::now().checked_sub(keyed).map(|edge| edge + SETTLE);
+                let mut words = [Stats::default(); 5];
+                let mut overloads = 0;
+                for (_, h) in seen.iter().filter(|(t, _)| from.is_none_or(|f| *t >= f)) {
+                    for (k, v) in [h.forward_power, h.reverse_power, h.exciter_power, h.supply, h.adc0_max].into_iter().enumerate() {
+                        words[k].add(v);
+                    }
+                    overloads += h.adc0_overload as u32;
+                }
                 sum.keyed_steps += 1;
                 c.words = words;
                 c.overloads = overloads;
