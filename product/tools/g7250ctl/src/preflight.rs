@@ -83,15 +83,27 @@ fn keyed(f: &Facts) -> Vec<String> {
     b
 }
 
+/// fw/v2 offers DDC0 only with a P-RX-2 (stored or candidate) and the FPGA bus permit together;
+/// no register shows the gate. With a P-RX-2 stored and DDC0 not offered, the closed gate is the
+/// only cause left.
+fn gate_closed(f: &Facts) -> bool {
+    !f.ddc0_offered && f.entries.iter().any(|e| e == "P-RX-2")
+}
+
 pub fn protocols(f: &Facts) -> Vec<Protocol> {
     let p = |section, what, command, blocked, notes| Protocol { section, what, command, blocked, notes };
     let mut rx = session(f);
     if !f.secret_set {
-        rx.push("no secret set: measure rx writes the calibration set (authenticated)".into());
+        rx.push("no secret set: measure rx writes the candidate (authenticated)".into());
+    }
+    if gate_closed(f) {
+        rx.push("DDC0 not offered although the stored set holds a P-RX-2: the FPGA bus gate is closed (DDC0 needs P-RX-2 and the FPGA bus permit)".into());
     }
     let mut level = session(f);
-    if !f.ddc0_offered {
-        level.push("DDC0 not offered (record streams bit 0 = 0; P-RX-2 not set, B6.1)".into());
+    if gate_closed(f) {
+        level.push("DDC0 not offered although the stored set holds a P-RX-2: the FPGA bus gate is closed".into());
+    } else if !f.ddc0_offered {
+        level.push("DDC0 not offered (record streams bit 0 = 0): no P-RX-2 yet, or the FPGA bus gate closed (B6.1)".into());
     }
     let mut supply = session(f);
     if !f.filled(10) {
@@ -99,7 +111,17 @@ pub fn protocols(f: &Facts) -> Vec<Protocol> {
     }
     let waits = |what: &str| vec![what.to_string()];
     vec![
-        p("1.2", "P-RX-2 confirmation (T-B6-28)", "measure rx, then measure rx1-file", rx, vec!["needs a build that takes a candidate P-RX-2 entry (the T-B6-28 test build); the radio does not say whether this one does", "the capture of 1.1 comes first, on the factory firmware"]),
+        p(
+            "1.2",
+            "P-RX-2 confirmation (T-B6-28)",
+            "measure rx, then measure rx1-file",
+            rx,
+            vec![
+                "needs the prx2-candidate test build (a product build answers the candidate with 48); the radio does not say which build this is",
+                "DDC0 also needs the FPGA bus permit, which no register shows: measure rx stops at once if the candidate does not bring DDC0",
+                "the capture of 1.1 comes first, on the factory firmware",
+            ],
+        ),
         p("4a", "receive levels per rate (P-SEN-5, provisional)", "measure rxlevel", level, vec![]),
         p("2.2", "P-SEN-1 supply constant (no RF)", "measure supply", supply, vec!["N comes from the HIS (HIS-11), not from the radio"]),
         p("6.1", "P-PWR-5 bias", "calibration add, between keyed steps", [keyed(f), waits("0112 (bias during 6.1) is proposed, not in force")].concat(), vec![]),
@@ -178,16 +200,26 @@ mod tests {
         assert!(by(&f, "3").blocked.iter().any(|b| b.contains("0098")));
         assert!(by(&f, "6.1").blocked.iter().any(|b| b.contains("0112")));
         assert!(by(&f, "5").blocked.iter().any(|b| b.contains("0094")));
-        assert!(by(&f, "1.2").notes[0].contains("does not say"));
+        assert!(by(&f, "1.2").notes[0].contains("does not say") && by(&f, "1.2").notes[1].contains("FPGA bus permit"));
     }
 
     #[test]
     fn a_radio_before_calibration() {
         let f = Facts { tx_calibrated: false, ddc0_offered: false, ..ready() };
         assert!(by(&f, "2.2").blocked.is_empty(), "the supply step needs no TX");
-        assert!(by(&f, "4a").blocked[0].contains("DDC0 not offered"));
+        assert!(by(&f, "4a").blocked[0].contains("no P-RX-2 yet, or the FPGA bus gate closed"));
         assert!(by(&f, "2.3-2.5").blocked.iter().any(|b| b.contains("tx bit 4 is 0")));
         assert!(by(&f, "1.2").blocked.is_empty(), "the candidate makes DDC0: not a blocker");
+    }
+
+    #[test]
+    fn the_closed_bus_gate() {
+        // A P-RX-2 stored and DDC0 still not offered: the gate is the only cause (fw/v2).
+        let f = Facts { ddc0_offered: false, entries: vec!["P-RX-2".into()], ..ready() };
+        assert!(by(&f, "1.2").blocked.iter().any(|b| b.contains("the FPGA bus gate is closed")), "{:?}", by(&f, "1.2").blocked);
+        assert!(by(&f, "4a").blocked.iter().any(|b| b.contains("the FPGA bus gate is closed")));
+        // With DDC0 offered, the stored P-RX-2 is no blocker.
+        assert!(by(&Facts { entries: vec!["P-RX-2".into()], ..ready() }, "1.2").blocked.is_empty());
     }
 
     #[test]

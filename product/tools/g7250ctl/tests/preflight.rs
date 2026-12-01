@@ -39,3 +39,26 @@ fn preflight_shows_the_radio_and_what_can_start() {
     }
     assert!(text.contains("- GET_SENSORS_RAW (0098) is proposed, not in force"), "{text}");
 }
+
+#[test]
+fn preflight_names_the_closed_bus_gate() {
+    // A P-RX-2 stored (written with calibration add), the FPGA bus gate closed (fw/v2).
+    let f = bench_fake(Bench { gate_open: false, ..Bench::test_build() });
+    let dir = std::env::temp_dir().join(format!("g7250ctl-preflight-gate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("secret.txt"), common::bench::SECRET.iter().map(|b| format!("{b:02x}")).collect::<String>()).unwrap();
+    let addr = format!("127.0.0.1:{}", 7251 + f.radio.offset);
+    let add = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl"))
+        .current_dir(&dir)
+        .args(["calibration", "add", &addr, "--secret-file", "secret.txt", "--entry", "P-RX-2=0001030000000000000703", "--source", "the-bench", "--backup", "b.txt"])
+        .output()
+        .unwrap();
+    assert!(add.status.success(), "{}", String::from_utf8_lossy(&add.stderr));
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl")).args(["preflight", "127.0.0.1", "--port-offset", &f.radio.offset.to_string()]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    let line = |s: &str| text.lines().find(|x| x.starts_with(&format!("  {s} "))).unwrap().to_string();
+    assert!(line("1.2").ends_with("not now") && text.contains("although the stored set holds a P-RX-2: the FPGA bus gate is closed"), "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

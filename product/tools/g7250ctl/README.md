@@ -397,8 +397,8 @@ harness's RF-path tests (tb/v1.1 readings.py `capture`). It reads only files.
 - the session owner, the update state, the secret, `SAFETY_STATE` and `FAULT_CODE`.
 
 Then, for each protocol of measurement-protocols.md in the order of 0.1, it says "can start" or
-"not now" with the reasons: another session, a fault, no secret, DDC0 not offered, a word not
-filled, TX not calibrated, no band above 0 W, or a proposal not in force (0098, 0105, 0112,
+"not now" with the reasons: another session, a fault, no secret, DDC0 not offered (with a
+P-RX-2 already stored: the FPGA bus gate closed, since fw/v2 needs both), a word not filled, TX not calibrated, no band above 0 W, or a proposal not in force (0098, 0105, 0112,
 0094). What the radio cannot show is a "note", never a guess. Exit 3 if a part could not be
 read; it asks for no secret and writes nothing.
 
