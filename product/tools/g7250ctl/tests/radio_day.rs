@@ -390,3 +390,28 @@ fn measure_rx_uses_the_candidate_route_and_keeps_only_a_pass() {
     assert!(text.contains("although the stored set holds a P-RX-2: the FPGA bus gate is closed") && !day.dir.join("b3.txt").exists(), "refused before anything: {text}");
     std::fs::remove_dir_all(&day.dir).unwrap();
 }
+
+#[test]
+fn measure_pwr_keys_only_with_its_limits_in_force() {
+    // The radio takes LIMIT_FWD_POWER up to 4 W: a keyed sweep asking 5 W is refused before the
+    // arm, with the reject and the value in force; a dry run shows it and goes on.
+    let day = rx_day("limits", Bench { fwd_limit_max_mw: 4_000, ..Bench::test_build() });
+    let base = ["--freq", "7100000", "--drive", "10", "--power-limit-mw", "5000"];
+    let mut keyed: Vec<&str> = vec!["--out", "k.csv", "--key", "--drive-cap", "25", "--meter", "--section", "2.3"];
+    keyed.extend(base);
+    let mut op = day.run("measure pwr", &keyed);
+    assert!(op.next(&["thermometer:"]).is_none(), "nothing asked: refused before any key");
+    drop(op.child.stdin.take());
+    let code = op.child.wait().unwrap().code();
+    thread::sleep(Duration::from_millis(100));
+    let err = op.err.lock().unwrap().clone();
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("--key refused: LIMIT_FWD_POWER 5000 refused, LOOSER_LIMIT (in force: 4000"), "{err}");
+    let mut dry: Vec<&str> = vec!["--out", "d.csv"];
+    dry.extend(base);
+    let out = day.run("measure pwr", &dry);
+    let err = out.err.clone();
+    let text = out.done();
+    assert!(text.contains("1 steps written") && err.lock().unwrap().contains("a dry run: going on"), "{text}");
+    std::fs::remove_dir_all(&day.dir).unwrap();
+}

@@ -265,8 +265,9 @@ pub enum MeasureCmd {
         /// Key time per step in ms (100 to 2000).
         #[arg(long, default_value_t = 300, value_name = "MS", value_parser = clap::value_parser!(u64).range(100..=2000))]
         key_ms: u64,
-        /// Session limit on forward power, PEP, in mW (LIMIT_FWD_POWER, B8). Needed with --key.
-        #[arg(long, value_name = "MW", value_parser = clap::value_parser!(u32).range(1..))]
+        /// Session limit on forward power, PEP, in mW (LIMIT_FWD_POWER, B8; at most 100000, the
+        /// highest the radio takes). Needed with --key.
+        #[arg(long, value_name = "MW", value_parser = clap::value_parser!(u32).range(1..=100_000))]
         power_limit_mw: Option<u32>,
         /// I&Q amplitude of the carrier as a fraction of full scale.
         #[arg(long, default_value_t = 0.5, value_name = "F")]
@@ -669,12 +670,18 @@ fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
     if let Some(p) = a.power_limit_mw {
         limits.push((regs::LIMIT_FWD_POWER, p));
     }
-    s.write_registers(&limits).map_err(io)?;
-    s.pump(std::time::Instant::now() + Duration::from_millis(300), &mut |_| {}).map_err(io)?;
-    for (r, _) in &limits {
-        match s.registers.get(r) {
-            Some(v) => eprintln!("{} in force: {v}", regs::name(*r).unwrap_or("-")),
-            None => eprintln!("{}: no answer", regs::name(*r).unwrap_or("-")),
+    // Each limit is written as the owner and its answer read (B8.4): the value in force, and a
+    // WRITE_STATUS reject such as LOOSER_LIMIT. A keyed sweep arms only with every limit in force
+    // as asked; a dry run shows the outcome and goes on.
+    for (r, v) in &limits {
+        let ans = s.write_answered(*r, *v, Duration::from_secs(1)).map_err(io)?;
+        match regs::write_outcome(*r, *v, &ans, &|_| None) {
+            Ok(line) => eprintln!("{line}"),
+            Err((code, why)) if a.key => {
+                let _ = s.stop();
+                return Err((code, format!("--key refused: {why}; the arm follows only a limit in force as asked")));
+            }
+            Err((_, why)) => eprintln!("{why} (a dry run: going on, nothing is keyed)"),
         }
     }
     let arm = s.arm(a.mode_class, Duration::from_secs(1)).map_err(io)?;

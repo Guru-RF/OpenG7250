@@ -199,6 +199,8 @@ pub fn describe(addr: u16, v: u32) -> String {
         WATCHDOG_STATE => format!("written {}, effective {}{}", v & 1, (v >> 1) & 1, if v & 4 != 0 { ", no General packet yet" } else { "" }),
         0x0300..=0x0303 => format!("{} m°C", v as i32),
         TLM_PA_CURRENT | TLM_SUPPLY_CURRENT => format!("{} mA", v as i32),
+        LIMIT_TX_TIME => format!("{v} ms"),
+        LIMIT_FWD_POWER => format!("{v} mW"),
         TLM_SWR => if v == 0 { "not valid".into() } else { format!("SWR {:.3}", v as f64 / 1000.0) },
         SENSOR_VALID => format!("0b{:08b}", v),
         ATU_STATE => match v {

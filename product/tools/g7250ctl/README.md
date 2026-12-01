@@ -617,7 +617,11 @@ its own confirmation.
   - Preflight: the capability record gives the TX ranges (a frequency outside them is
     refused) and `tx` bits 1 and 4.
   - In the session the tool writes the session limits first: `LIMIT_TX_TIME` just above one
-    key, and `LIMIT_FWD_POWER` when given. Then it tries the arm and shows the result.
+    key, and `LIMIT_FWD_POWER` when given (at most 100000 mW, the highest the radio takes).
+    Each is written as the owner and its answer read: the value in force, and any reject such
+    as LOOSER_LIMIT. With `--key` the sweep arms only when every limit is in force as asked;
+    otherwise it stops before the arm and names the reject and the value in force. A dry run
+    shows the outcome and goes on. Then it tries the arm and shows the result.
   - Without `--key` (the dry run) nothing is keyed. At each step DUC0 and the drive are set,
     and the sensors are logged over the window.
   - `--key` needs `--power-limit-mw`, record `tx` bit 4 = 1 and an accepted arm. Otherwise it

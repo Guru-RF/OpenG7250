@@ -62,12 +62,15 @@ pub struct Bench {
     pub product_build: bool,
     /// The FPGA bus permit: DDC0 is offered only with it and a P-RX-2 (stored or candidate).
     pub gate_open: bool,
+    /// The highest LIMIT_FWD_POWER the radio takes; above it the write gets LOOSER_LIMIT and the
+    /// value in force stays.
+    pub fwd_limit_max_mw: u32,
 }
 
 impl Bench {
     /// A test build on an open bus gate, at 13.8 V, nothing on the antenna port but 50 ohm.
     pub fn test_build() -> Bench {
-        Bench { supply_mv: 13_800, generator: None, load_ohm: 50, product_build: false, gate_open: true }
+        Bench { supply_mv: 13_800, generator: None, load_ohm: 50, product_build: false, gate_open: true, fwd_limit_max_mw: 100_000 }
     }
 }
 
@@ -217,6 +220,10 @@ pub fn bench_fake(start: Bench) -> BenchFake {
                                 regs::TX_ARM => {
                                     r.arm &= 0xFF00_0000;
                                     out.push((regs::TX_ARM_STATE, r.arm));
+                                }
+                                regs::LIMIT_FWD_POWER if v > b.fwd_limit_max_mw => {
+                                    out.push((a, b.fwd_limit_max_mw));
+                                    out.push((regs::WRITE_STATUS, (a as u32) << 16 | 5));
                                 }
                                 regs::TX_MODE_CLASS | regs::LIMIT_TX_TIME | regs::LIMIT_FWD_POWER => out.push((a, v)),
                                 _ if regs::is_read_only(a) => {
