@@ -403,6 +403,10 @@ impl KeyPath {
         if self.limits.inhibit() != 0 || !self.limits.may_key(true) {
             return false;
         }
+        // PA enable (General byte 58 bit 0; B10.10): the key needs both the caller's word and
+        // this path's own (`TX_STATE` bit 4, cleared by `pa_enable(false)` and every session end
+        // or takeover), so the two can never disagree in the direction of a key.
+        let ctx = &KeyContext { pa_enabled: ctx.pa_enabled && !self.pa_disabled, ..*ctx };
         let keyed = {
             // Bit 3 reports a request refused for its frequency; a request refused earlier
             // (not calibrated, not armed) says nothing about the frequency.
@@ -1073,6 +1077,38 @@ mod tests {
             k.on_high_priority(ptt(false), 130, &mut tx, &ctx(), &mut rf);
             assert!(k.on_high_priority(ptt(true), 140, &mut tx, &ctx(), &mut rf), "a new edge keys");
         }
+    }
+
+    #[test]
+    fn the_path_refuses_a_key_while_its_own_pa_enable_is_clear_whatever_the_caller_says_b10_10() {
+        // One source in the direction of a key: the caller's KeyContext.pa_enabled (the board's
+        // General packet) and this path's TX_STATE bit 4 must both say enabled. With the path's
+        // bit clear (power-on, pa_enable(false), a session end) PTT and CWX key nothing even
+        // with a context that says enabled; nothing reaches the keyer.
+        let mut tx = armed();
+        let mut k = KeyPath::new();
+        let mut rf = Rf::default();
+        k.on_duc_specific(&duc(BREAK_IN | CW, 20, 200));
+        assert_eq!(k.tx_state() & 0x10, 0x10, "clear at power-on");
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(ptt(false), 10, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(cwx(true, false), 20, &mut tx, &ctx(), &mut rf);
+        assert!(k.keyed().is_none() && rf.log.is_empty(), "no key with the path's bit clear: {:?}", rf.log);
+        k.on_high_priority(cwx(false, false), 30, &mut tx, &ctx(), &mut rf);
+        // Set, then cleared again: the same.
+        k.pa_enable(true, &mut tx, &mut rf);
+        k.pa_enable(false, &mut tx, &mut rf);
+        k.on_high_priority(ptt(true), 40, &mut tx, &ctx(), &mut rf);
+        assert!(k.keyed().is_none());
+        k.on_high_priority(ptt(false), 50, &mut tx, &ctx(), &mut rf);
+        // Both enabled: a new edge keys.
+        k.pa_enable(true, &mut tx, &mut rf);
+        assert!(k.on_high_priority(ptt(true), 60, &mut tx, &ctx(), &mut rf));
+        // And the caller's word alone still refuses (the other direction).
+        k.on_high_priority(ptt(false), 70, &mut tx, &ctx(), &mut rf);
+        let no_pa = KeyContext { pa_enabled: false, ..ctx() };
+        k.on_high_priority(ptt(true), 80, &mut tx, &no_pa, &mut rf);
+        assert!(k.keyed().is_none());
     }
 
     #[test]
