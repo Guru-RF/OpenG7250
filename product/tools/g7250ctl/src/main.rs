@@ -129,6 +129,34 @@ enum Cmd {
         #[command(subcommand)]
         op: cli_p2::P2Cmd,
     },
+    /// A scope's CSV export into the testbench's readings file (tb's radio harness, the RF-path
+    /// tests): per trigger, the events of each mapped kind ({kind, value, t_ms}, t_ms from the
+    /// trigger) under "scope T<n>" of the test. The map file names each kind's scope channels and
+    /// probe points (the testbench's names, HIS 85), thresholds and, for a bus, its decode table
+    /// with each row's source. A trigger that cannot be decoded is left out whole (exit 1); the
+    /// file is never overwritten. Reads only files.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl capture --map scope-map.txt --test T-A3-20 --scope 0=t0.csv --scope 1=t1.csv --into readings.json --out readings-T-A3-20.json")]
+    Capture {
+        /// The map file (see README "capture").
+        #[arg(long, value_name = "FILE")]
+        map: std::path::PathBuf,
+        /// The testbench test id the captures belong to.
+        #[arg(long, value_name = "ID")]
+        test: String,
+        /// One trigger's capture: N=FILE.csv, N the trigger (0 the test's start). Repeatable.
+        #[arg(long = "scope", value_name = "N=FILE", required = true)]
+        scopes: Vec<String>,
+        /// The unit of the CSV's time column.
+        #[arg(long, default_value = "s", value_parser = ["s", "ms", "us"])]
+        time_unit: String,
+        /// A readings file to merge into: its other entries are kept, this test's scope keys
+        /// replaced.
+        #[arg(long, value_name = "FILE")]
+        into: Option<std::path::PathBuf>,
+        /// The readings file to write; it must not exist.
+        #[arg(long, value_name = "FILE")]
+        out: std::path::PathBuf,
+    },
     /// Before a radio day, read only: the radio's identity and build, the record's tx bits,
     /// DDC0 rates, status words and TX ranges, the calibration set, the session and safety
     /// state, and which protocols of measurement-protocols.md can start now and why not
@@ -289,6 +317,7 @@ fn run(cli: &Cli, policy: Policy) -> Outcome {
         Cmd::Measure { op } => cli_measure::run(cli.json, policy, op),
         Cmd::Check { target } => cli_check::run(policy, target),
         Cmd::Preflight { target } => cli_preflight::run(policy, target),
+        Cmd::Capture { map, test, scopes, time_unit, into, out } => capture(map, test, scopes, time_unit, into.as_deref(), out),
         Cmd::Report(a) => cli_report::run(cli.json, policy, a),
         Cmd::Calibration { op: CalibrationOp::Get { addr } } => {
             let (mut c, to) = open(policy, addr)?;
@@ -403,6 +432,54 @@ fn discover_cmd(json: bool, policy: Policy, wait: f64, broadcast: &[Ipv4Addr], p
         }
     }
     if found.is_empty() { Err((exit::NO_REPLY, "no G7250 answered".into())) } else { Ok(exit::OK) }
+}
+
+/// `g7250ctl capture`: the scope CSVs of one test into the testbench's readings file.
+fn capture(map: &std::path::Path, test: &str, scopes: &[String], unit: &str, into: Option<&std::path::Path>, out: &std::path::Path) -> Outcome {
+    use g7250ctl::scope;
+    let read = |p: &std::path::Path| std::fs::read_to_string(p).map_err(|e| (exit::USAGE, format!("{}: {e}", p.display())));
+    let rules = scope::parse_map(&read(map)?).map_err(|e| (exit::USAGE, format!("{}: {e}", map.display())))?;
+    let scale = match unit {
+        "ms" => 1e-3,
+        "us" => 1e-6,
+        _ => 1.0,
+    };
+    let mut triggers: Vec<(u32, std::path::PathBuf)> = Vec::new();
+    for s in scopes {
+        let (n, f) = s.split_once('=').ok_or((exit::USAGE, format!("--scope {s}: N=FILE")))?;
+        let n: u32 = n.parse().map_err(|_| (exit::USAGE, format!("--scope {s}: N is the trigger number")))?;
+        if triggers.iter().any(|t| t.0 == n) {
+            return Err((exit::USAGE, format!("--scope: trigger {n} twice")));
+        }
+        triggers.push((n, std::path::PathBuf::from(f)));
+    }
+    triggers.sort();
+    let mut captures = Vec::new();
+    let mut left_out = Vec::new();
+    for (n, f) in &triggers {
+        let sc = scope::parse_scope(&read(f)?, scale).map_err(|e| (exit::USAGE, format!("{}: {e}", f.display())))?;
+        match scope::events(&sc, &rules, *n == 0) {
+            Ok(ev) => {
+                println!("scope T{n}: {} events from {}", ev.len(), f.display());
+                captures.push((*n, ev));
+            }
+            // tb: a trigger that cannot be decoded is left out whole, never written without a kind.
+            Err(e) => {
+                println!("scope T{n}: LEFT OUT ({e}); the bench names the rest of the test a part");
+                left_out.push(*n);
+            }
+        }
+    }
+    let new = scope::readings_json(test, &scope::map_json(&rules), &captures);
+    let text = match into {
+        Some(p) => scope::merge(&read(p)?, &new).map_err(|e| (exit::USAGE, format!("{}: {e}", p.display())))?,
+        None => new,
+    };
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(out).map_err(|e| (exit::USAGE, format!("{}: {e} (never overwritten)", out.display())))?;
+    use std::io::Write as _;
+    f.write_all(text.as_bytes()).map_err(|e| (exit::ERROR, format!("{}: {e}", out.display())))?;
+    println!("{} written: {} trigger(s) of {test}", out.display(), captures.len());
+    if left_out.is_empty() { Ok(exit::OK) } else { Err((exit::STATUS, format!("trigger(s) {left_out:?} left out: they could not be decoded"))) }
 }
 
 #[cfg(test)]

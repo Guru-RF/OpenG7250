@@ -21,6 +21,7 @@ pub mod reads;
 pub mod render;
 pub mod secret;
 pub mod reportday;
+pub mod scope;
 pub mod stock;
 pub mod tar;
 pub mod transport;

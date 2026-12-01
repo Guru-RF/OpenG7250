@@ -115,6 +115,12 @@ Both write into DAYDIR (tb with `-o DAYDIR/tb`), so `report day DAYDIR` holds th
    3. ctl's keyed sweeps 6 and 7 at 5 W, then `sen1-file`, `pwr1-file` and `measure check`, and
       the entries written with `calibration add`; tb confirms "P-SEN-1 and P-PWR-1 written";
    4. then tb's keyed tests, one at a time, with the PA temperature after each.
+   - For tb's RF-path tests on the radio (the scope stands in for the model's rf.log), the
+     operator exports each trigger's capture as CSV, then `g7250ctl capture --map scope-map.txt
+     --test ID --scope 0=t0.csv --scope 1=t1.csv --into readings.json --out readings-ID.json`.
+     That file is tb's `--readings` for the test. A trigger left out (exit 1) makes the bench
+     name the rest of the test a part: fix the map's decode table from what the scope shows,
+     with its source, then run it again.
 7. The cap raised, between sessions (step 8): ctl's sweeps again first at the new cap, then
    tb's keyed tests at it.
 8. tb stage 4 (keyed conformance, counted) only on a release build with record tx bit 4 = 1.

@@ -355,6 +355,40 @@ clear and PA enable clear on every path. Dropping a session unkeys it and sends 
 
 ## Measurement tools (Annex P)
 
+`capture --map FILE --test ID --scope N=FILE.csv... [--time-unit s|ms|us] [--into FILE]
+--out FILE` turns a scope's CSV exports into the testbench's readings file, for the radio
+harness's RF-path tests (tb/v1.1 readings.py `capture`). It reads only files.
+- One CSV per trigger (`--scope 0=t0.csv --scope 1=t1.csv`; trigger 0 is the test's start). A
+  CSV has the time first, then one column per channel; scope settings above the header are
+  skipped.
+- Each trigger's capture becomes `"scope T<n>": [{"kind", "value", "t_ms"}, ...]` under the
+  test's id, `t_ms` from that trigger.
+- The kinds are the testbench's: relay, tr, send, rf, key, atu_recall, reduce, tune_power,
+  atu_relay.
+- The map file says, per kind, which scope channel is which line, as `CHANNEL[!]@PROBE`:
+  - `!` marks a line active low;
+  - the probe point uses the testbench's names from HIS 85 (`PF4`, `PF6`, `PC7`, `PH11`,
+    `A0`-`A7` for the chain A bits, `PA11`, `PA10`, `PD13`, `PG2`, `PG5`, `PB12`, `detector`);
+  - `threshold=` is in the channel's unit (else mid-swing; a line that does not move needs
+    one), and `hysteresis=` is a fraction of the swing (0.1).
+  The kinds work like this:
+  - level kinds give an event at each change (tr: every line active; key: from the first line
+    active to the last back);
+  - pulse kinds give value 1 at each active edge;
+  - a bus (relay, atu_relay) is `bits CH@A0 ... latch CH@PA11`, read at the latch edge through
+    the operator's `KIND.decode BITS = VALUE source=WHERE` rows.
+- The testbench's rules:
+  - trigger 0 also gives each level and bus kind's state at t_ms 0; later triggers give
+    changes only;
+  - events before a trigger are dropped;
+  - an empty capture is written as `[]`;
+  - a bus pattern not in the table is never guessed: that trigger is left out whole (exit 1),
+    since a capture without the kind would read as "no such event".
+- The map (probes, RX levels, decode rows and their sources) goes into the file as `"scope
+  map"`.
+- `--into` merges into the operator's readings file: other entries are kept, and this test's
+  scope keys are replaced. `--out` is never overwritten.
+
 `preflight <host>` is the read-only look before a radio day. It shows:
 - IDENTIFY and P2 discovery;
 - the record's `tx` bits 1 and 4, DDC0 and its rates, `status_fill` (forward, reverse, supply)

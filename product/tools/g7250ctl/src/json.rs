@@ -38,6 +38,18 @@ impl Value {
         }
     }
 
+    /// The value as JSON text (keys in their order, numbers as written).
+    pub fn write(&self) -> String {
+        match self {
+            Value::Null => "null".into(),
+            Value::Bool(b) => b.to_string(),
+            Value::Num(n) => n.clone(),
+            Value::Str(s) => crate::render::Json::str(s),
+            Value::Arr(a) => format!("[{}]", a.iter().map(Value::write).collect::<Vec<_>>().join(",")),
+            Value::Obj(m) => format!("{{{}}}", m.iter().map(|(k, v)| format!("{}:{}", crate::render::Json::str(k), v.write())).collect::<Vec<_>>().join(",")),
+        }
+    }
+
     pub fn kind(&self) -> &'static str {
         match self {
             Value::Null => "null",
@@ -232,6 +244,8 @@ mod tests {
         assert_eq!((items[3].clone(), items[4].clone()), (Value::Bool(true), Value::Null));
         assert_eq!(v.get("b"), Some(&Value::Obj(vec![])));
         assert_eq!(parse("1e3").unwrap().int(), None);
+        let t = "{\"a\":[1,-2.5,\"x\\n\",true,null],\"b\":{}}";
+        assert_eq!(parse(t).unwrap().write(), t, "written back as read");
     }
 
     #[test]
