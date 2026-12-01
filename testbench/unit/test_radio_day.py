@@ -146,21 +146,84 @@ class T(unittest.TestCase):
             D.run_tests(a, ["T-X"], False, tmp / "n.json")
         self.assertEqual(seen, [30_000, None])
 
-    def test_point6_host_writes_the_limit_once(self):
+    def host_with_radio(self, answer=True, status=False):
+        """A Host on a fake socket whose radio answers a LIMIT_TX_TIME write (as fw does: the value in force), or not,
+        or with a WRITE_STATUS."""
         from testbench import p2
-        sent = []
+        h = p2.Host.__new__(p2.Host)
+        sent, inbox = [], []
 
         class S:
             def sendto(self, data, dest):
                 sent.append((dest, data))
-        h = p2.Host.__new__(p2.Host)
+                if dest == p2.PORT_REG and answer:
+                    pairs = p2.parse_regs(data)
+                    if status:
+                        pairs = pairs + [(0x0103, 3)]  # a WRITE_STATUS pair (NOT_OWNER)
+                    inbox.append(p2.regs(pairs))
         h.s, h._feeder, h._own_iq = S(), None, False
-        h.net = mock.Mock(dest=lambda port, kind="unicast": port)
+        h.net = mock.Mock(dest=lambda port, kind="unicast": port, radio_port=lambda src: p2.PORT_REG)
+
+        def recv_host(timeout, from_port=None, until=None):
+            got = [(p2.PORT_REG, d, 0.0) for d in inbox]
+            inbox.clear()
+            return got
+        h._recv_host = recv_host
+        return h, sent
+
+    def limit_writes(self, sent):
+        from testbench import p2
+        return [p2.parse_regs(d) for dest, d in sent if dest == p2.PORT_REG and (p2.LIMIT_TX_TIME, 30_000) in
+                p2.parse_regs(d)]
+
+    def test_fw1_the_limit_at_every_session_start_and_its_answer_required(self):
+        """fw's cross-check point 1 (2 Dec): fw resets the session limit at every session end, so the bench writes it
+        at every session start (a run clear or a watchdog gap ends one) and keys only once it is confirmed."""
+        from testbench import p2, radio
         with mock.patch.object(p2.Host, "session_tx_limit_ms", 30_000), mock.patch.object(p2.Host, "feed_iq", False):
+            h, sent = self.host_with_radio()
             h.send(p2.PORT_HP, p2.high_priority(run=True))
+            h.send(p2.PORT_HP, p2.high_priority(run=True, ptt=True))  # confirmed: PTT goes
+            self.assertEqual(len(self.limit_writes(sent)), 1)
+            h.send(p2.PORT_HP, p2.high_priority(run=False))  # a stop ends the session
             h.send(p2.PORT_HP, p2.high_priority(run=True))
-        regs = [p2.parse_regs(d) for dest, d in sent if dest == p2.PORT_REG]
-        self.assertEqual(regs, [[(p2.LIMIT_TX_TIME, 30_000)]])
+            self.assertEqual(len(self.limit_writes(sent)), 2, "written again at the new session")
+            h._last_run_hp -= 1.0  # a gap the watchdog would end
+            h.send(p2.PORT_HP, p2.high_priority(run=True))
+            self.assertEqual(len(self.limit_writes(sent)), 3, "written again after a watchdog gap")
+            h2, _ = self.host_with_radio(answer=False)
+            h2.send(p2.PORT_HP, p2.high_priority(run=True))
+            with self.assertRaises(radio.TxRefused):
+                h2.send(p2.PORT_HP, p2.high_priority(run=True, ptt=True))  # no answer: no PTT
+            h3, _ = self.host_with_radio(status=True)
+            h3.send(p2.PORT_HP, p2.high_priority(run=True))
+            with self.assertRaises(radio.TxRefused):
+                h3.send(p2.PORT_HP, p2.high_priority(run=True, ptt=True))  # a WRITE_STATUS: not confirmed
+            h4, _ = self.host_with_radio()
+            with self.assertRaises(radio.TxRefused):
+                h4.send(p2.PORT_HP, p2.high_priority(run=True, ptt=True))  # PTT in the session's first packet
+
+    def test_fw1_what_arrives_while_confirming_is_kept_for_the_test(self):
+        from testbench import p2
+        with mock.patch.object(p2.Host, "session_tx_limit_ms", 30_000), mock.patch.object(p2.Host, "feed_iq", False):
+            h, sent = self.host_with_radio()
+            h.send(p2.PORT_HP, p2.high_priority(run=True))
+            self.assertTrue(h.__dict__.get("_limit_ok"))
+            self.assertTrue(h.__dict__.get("_pending"), "the answer kept for the test's own reads")
+
+
+    def test_fw1_pending_datagrams_come_first_in_recv(self):
+        from testbench import p2
+        h = p2.Host.__new__(p2.Host)
+        h._pending = [(p2.PORT_REG, b"kept", 0.0), (p2.PORT_HP, b"other", 0.0)]
+
+        class S:
+            pass
+        h.s = S()
+        with mock.patch.object(p2.select, "select", lambda r, w, x, t: ([], [], [])):
+            got = h._recv_host(0.01, p2.PORT_REG)
+        self.assertEqual([d for _, d, _ in got], [b"kept"])
+        self.assertNotIn("_pending", h.__dict__)
 
     # --- the coordinator's go on ctl's cross-check (1 Dec): changes 1, 2, 6, 7 ---
     def test_change1_rx_kept_by_ctl_before_any_receive_test(self):

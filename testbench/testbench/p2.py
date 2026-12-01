@@ -193,11 +193,63 @@ class Host:
                 self._start_feed()
             elif data[4] & 0b10 == 0 or data[4] & 1 == 0:
                 self._stop_feed()
+        start = (self._session_limit_due(data) if port == PORT_HP and len(data) > 4 and Host.session_tx_limit_ms
+                 else False)
+        if start is None:
+            from .radio import TxRefused
+            raise TxRefused("TX guard: PTT in a session's first High Priority packet, before LIMIT_TX_TIME is "
+                            f"confirmed ({Host.session_tx_limit_ms} ms, 0.2)")
+        if port == PORT_HP and len(data) > 4 and data[4] & 0b10 and Host.session_tx_limit_ms \
+                and not self.__dict__.get("_limit_ok"):
+            from .radio import TxRefused
+            raise TxRefused(f"TX guard: PTT refused: LIMIT_TX_TIME {Host.session_tx_limit_ms} ms not confirmed in this "
+                            "session (no answer, or a WRITE_STATUS)")
         self.s.sendto(data, self.net.dest(port, kind))
-        if (port == PORT_HP and len(data) > 4 and data[4] & 1 and Host.session_tx_limit_ms
-                and not self.__dict__.get("_tx_limit_sent")):
-            self._tx_limit_sent = True
-            self.s.sendto(regs([(LIMIT_TX_TIME, int(Host.session_tx_limit_ms))]), self.net.dest(PORT_REG, "unicast"))
+        if start:
+            self._confirm_session_limit()
+
+    def _session_limit_due(self, data: bytes):
+        """The radio day's keyed stages (Host.session_tx_limit_ms): True where this High Priority packet starts a
+        session, so LIMIT_TX_TIME goes after it (fw resets the session limit at every session end: a stop, the
+        watchdog, a takeover); None where such a packet also carries PTT (refused: the limit is not in force yet);
+        False otherwise. A run clear or a gap the watchdog would end (0.9 s since this host's last run packet) ends
+        the session as the bench sees it."""
+        now = time.monotonic()
+        run = data[4] & 1
+        if not run:
+            self._limit_ok = self._in_session = False
+            return False
+        if now - self.__dict__.get("_last_run_hp", -1e9) > 0.9:
+            self._limit_ok = self._in_session = False
+        self._last_run_hp = now
+        if self.__dict__.get("_in_session"):
+            return False
+        if data[4] & 0b10:
+            return None
+        self._in_session = True
+        return True
+
+    def _confirm_session_limit(self):
+        """LIMIT_TX_TIME written right after the session's first run packet, and its answer required: (LIMIT_TX_TIME,
+        the value) with no WRITE_STATUS (fw's cross-check, 2 Dec). What else arrives meanwhile is kept for the test's
+        own reads (_pending)."""
+        want = int(Host.session_tx_limit_ms)
+        # the session first: a write before it is a non-owner's (NOT_OWNER); its start shows as the session-start push
+        # (TX_ARM_TOKEN) or a status packet
+        started = lambda g: any(p == PORT_DDC or (p == PORT_REG and any(a == TX_ARM_TOKEN for a, _ in parse_regs(d)))
+                                for p, d, _ in g)
+        got = self._recv_host(0.5, None, started)
+        self._limit_ok = False
+        for _ in range(2):  # once more where the first write still met a non-owner
+            self.s.sendto(regs([(LIMIT_TX_TIME, want)]), self.net.dest(PORT_REG, "unicast"))
+            seen = lambda g: any(p == PORT_REG and any(a == LIMIT_TX_TIME for a, _ in parse_regs(d)) for p, d, _ in g)
+            ans = self._recv_host(0.5, None, seen)
+            got += ans
+            pairs = [x for p, d, _ in ans if p == PORT_REG for x in parse_regs(d)]
+            if (LIMIT_TX_TIME, want) in pairs and not write_status(pairs):
+                self._limit_ok = True
+                break
+        self.__dict__.setdefault("_pending", []).extend(got)
 
     def mute(self):
         """The host falls silent: no automatic I&Q any more (a test of a host that stops, e.g. the watchdog)."""
@@ -274,8 +326,11 @@ class Host:
                 return got
 
     def _recv_host(self, timeout: float, from_port: int | None = None, until=None):
-        """recv on the host's clock alone."""
-        got = []
+        """recv on the host's clock alone; datagrams kept while the session limit was confirmed come first."""
+        pend = self.__dict__.pop("_pending", None)
+        got = [g for g in (pend or []) if from_port is None or g[0] == from_port]
+        if got and until and until(got):
+            return got
         end = time.monotonic() + timeout
         while True:
             left = end - time.monotonic()
