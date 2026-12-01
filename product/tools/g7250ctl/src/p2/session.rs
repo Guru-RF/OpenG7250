@@ -272,9 +272,8 @@ pub struct Session {
     last_ptt_at: Option<Instant>,
     /// Every register value the radio pushed or answered, latest first wins.
     pub registers: BTreeMap<u16, u32>,
-    /// The first TX_ARM_STATE of this session: its last drop reason may be an old one, so only a
-    /// later push that changes it can tell of a takeover.
-    arm_seen: Option<u32>,
+    /// A takeover candidate IDENTIFY showed was not one: its copies are not asked again until then.
+    cleared_until: Option<Instant>,
     /// Another host took the session over: nothing more is sent.
     taken_over: bool,
     buf: Vec<u8>,
@@ -301,7 +300,7 @@ impl Session {
             arm_at: None,
             last_ptt_at: None,
             registers: BTreeMap::new(),
-            arm_seen: None,
+            cleared_until: None,
             taken_over: false,
             buf: vec![0u8; 2048],
         }
@@ -313,6 +312,22 @@ impl Session {
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.sock.local_addr()
+    }
+
+    /// Whether IDENTIFY (tag 14) names another owner than this session's socket: the confirmation
+    /// of a takeover notice. No answer counts as another owner: sending on could take the session
+    /// back.
+    fn owned_by_another(&mut self) -> bool {
+        let Ok(sock) = self.sock.try_clone() else { return true };
+        let Ok(mut c) = crate::transport::Client::with_socket(sock) else { return true };
+        c.policy.interval = Duration::from_millis(150);
+        c.policy.retransmits = 2;
+        let Ok(a) = crate::reads::identify(&mut c, self.radio.addr(7251)) else { return true };
+        let Ok(i) = g7250_proto::mgmt::payload::Identify::decode(&a.payload) else { return true };
+        let local = self.sock.local_addr().ok();
+        let (ip, port) = (std::net::Ipv4Addr::from(i.owner.0), i.owner.1);
+        let us = local.is_some_and(|l| l.port() == port && (l.ip().is_unspecified() || l.ip() == std::net::IpAddr::V4(ip)));
+        !us
     }
 
     /// Another host took this session over (TX_ARM_STATE drop reason 4).
@@ -394,7 +409,7 @@ impl Session {
         self.hw_timer = setup.hw_timer;
         // A new session numbers its High Priority packets from 1 again (B11.6a).
         self.hp_next = 1;
-        self.arm_seen = None;
+        self.cleared_until = None;
         // The registers of an earlier session are not this one's: its TX_ARM_TOKEN is void (the
         // radio issues a new one at every session end; an arm with the old one gets BAD_TOKEN).
         self.registers.clear();
@@ -543,16 +558,23 @@ impl Session {
             if let Some(i) = r? {
                 if let Incoming::Registers(pairs) = &i {
                     self.registers.extend(pairs.iter().copied());
-                    if let Some(v) = pairs.iter().rev().find(|(a, _)| *a == regs::TX_ARM_STATE).map(|(_, v)| *v) {
-                        if self.running && self.arm_seen.is_some_and(|seen| seen != v) && (v >> 16) as u8 == DROP_TAKEOVER {
-                            // Another host took the session (fw/v2: any C&C from another
-                            // IP:port). Stop sending, or the keepalive would take it back.
+                    // fw/v2's notice to the old owner: TX_ARM_STATE alone, drop reason 4. Its
+                    // value need not change (the generation changes only on an arm), so the notice
+                    // itself is the candidate; IDENTIFY confirms it.
+                    if let [(regs::TX_ARM_STATE, v)] = pairs[..]
+                        && self.running
+                        && (v >> 16) as u8 == DROP_TAKEOVER
+                        && self.cleared_until.is_none_or(|t| Instant::now() >= t)
+                    {
+                        if self.owned_by_another() {
+                            // Stop sending, or the keepalive would take the session back.
                             self.running = false;
                             self.keying = false;
                             self.taken_over = true;
                             return Err(io::Error::new(io::ErrorKind::ConnectionAborted, TAKEN_OVER));
                         }
-                        self.arm_seen.get_or_insert(v);
+                        // Still ours: the copies of the same notice are not asked again.
+                        self.cleared_until = Some(Instant::now() + Duration::from_secs(1));
                     }
                 }
                 return Ok(Some(i));

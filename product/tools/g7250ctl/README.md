@@ -358,9 +358,13 @@ clear and PA enable clear on every path. Dropping a session unkeys it and sends 
 Every command that runs a P2 session first reads IDENTIFY (tag 14, the owner) over its own
 socket. It refuses to start while another host's session runs, since on fw/v2 any C&C packet
 from another IP:port takes the session over. A target with no management answer gets a note.
-If the session is taken over anyway (TX_ARM_STATE with drop reason 4, TAKEOVER, in a push that
-changes it), the command stops with that error and sends nothing more, not even its stop: any
-packet would take the session back.
+If the session is taken over anyway, the command stops with that error and sends nothing more,
+not even its stop: any packet would take the session back. fw/v2's notice to the old owner is a
+register packet holding TX_ARM_STATE alone, with drop reason 4 (TAKEOVER), sent in three copies.
+Its value need not change (the generation moves only on an arm, and `last_drop` stays 4 after
+the first takeover since a reset), so the notice itself is the candidate. IDENTIFY confirms it:
+an owner that is not this session's socket, or no answer, is a takeover. A notice IDENTIFY does
+not confirm is not asked again for a second, which covers its copies.
 
 `capture --map FILE --test ID --scope N=FILE.csv... [--time-unit s|ms|us] [--into FILE]
 --out FILE` turns a scope's CSV exports into the testbench's readings file, for the radio

@@ -5,7 +5,7 @@
 //! without a session, demultiplexing by source port, the arm handshake.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -14,8 +14,11 @@ use g7250ctl::p2::packets::{self, port, Signal};
 use g7250ctl::p2::regs;
 use g7250ctl::p2::session::{self, ArmResult, Carrier, Incoming, KeyPermit, Radio, Session, Setup};
 
-const PORTS: [u16; 7] = [1024, 1025, 1026, 1027, 1029, 1035, 7250];
+const PORTS: [u16; 8] = [1024, 1025, 1026, 1027, 1029, 1035, 7250, 7251];
 const TOKEN: u32 = 0x1234_0001;
+const OWNER_NONE: u32 = 0;
+const OWNER_CALLER: u32 = 1;
+const OWNER_OTHER: u32 = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ArmAnswer {
@@ -36,6 +39,12 @@ struct Fake {
     safety: Arc<AtomicU32>,
     /// The fake's TX_ARM_STATE, pushed with every status packet; a test may set it.
     arm: Arc<AtomicU32>,
+    /// Set: with the next High Priority packet the fake sends fw/v2's takeover notice, TX_ARM_STATE
+    /// alone in three copies.
+    notice: Arc<AtomicBool>,
+    /// IDENTIFY's owner (tag 14): OWNER_NONE (no session), OWNER_CALLER (the asker) or
+    /// OWNER_OTHER (another host).
+    owner: Arc<AtomicU32>,
 }
 
 fn bind_all() -> (u16, Vec<UdpSocket>) {
@@ -72,9 +81,11 @@ fn fake_with(arm: ArmAnswer, fill: u32) -> Fake {
     // same TX_ARM_STATE.
     let arm_state = Arc::new(AtomicU32::new(0));
     let safety = Arc::new(AtomicU32::new(0));
+    let (notice, owner) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(OWNER_NONE)));
     for (p, s) in by_port {
         let arm_state = arm_state.clone();
         let safety = safety.clone();
+        let (notice, owner) = (notice.clone(), owner.clone());
         let seen = seen.clone();
         let (hp_status, regs_out, ddc_out) = (hp_status.try_clone().unwrap(), regs_out.try_clone().unwrap(), ddc_out.try_clone().unwrap());
         thread::spawn(move || {
@@ -94,6 +105,31 @@ fn fake_with(arm: ArmAnswer, fill: u32) -> Fake {
                         dd[14..16].copy_from_slice(&2u16.to_be_bytes());
                         dd.extend([0, 0, 1, 0xFF, 0xFF, 0xFF, 0, 0, 2, 0, 0, 3]);
                         let _ = ddc_out.send_to(&dd, from);
+                        if notice.swap(false, Ordering::SeqCst) {
+                            for _ in 0..3 {
+                                let _ = regs_out.send_to(&packets::registers(0, &[(regs::TX_ARM_STATE, arm_state.load(Ordering::SeqCst))]), from);
+                            }
+                        }
+                    }
+                    7251 => {
+                        use g7250_proto::mgmt::{self, payload::Identify, Incoming as M, Status};
+                        if let M::Request(q) = mgmt::check(&d) {
+                            let owner = match owner.load(Ordering::SeqCst) {
+                                OWNER_CALLER => {
+                                    let IpAddr::V4(ip) = from.ip() else { continue };
+                                    (ip.octets(), from.port())
+                                }
+                                OWNER_OTHER => ([192, 168, 1, 10], 50000),
+                                _ => ([0; 4], 0),
+                            };
+                            let i = Identify { model: b"G7250", owner, ..Default::default() };
+                            let mut p = [0u8; 600];
+                            let n = i.encode(&mut p).unwrap();
+                            let mut out = [0u8; 1500];
+                            if let Ok(m) = mgmt::build_reply(&mut out, q.header.request_id, q.header.command, Status::Ok, &p[..n]) {
+                                let _ = s.send_to(&out[..m], from);
+                            }
+                        }
                     }
                     port::REGISTERS => {
                         let mut out = Vec::new();
@@ -143,7 +179,7 @@ fn fake_with(arm: ArmAnswer, fill: u32) -> Fake {
             }
         });
     }
-    Fake { radio: Radio { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), offset }, seen, safety, arm: arm_state }
+    Fake { radio: Radio { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), offset }, seen, safety, arm: arm_state, notice, owner }
 }
 
 fn client() -> UdpSocket {
@@ -761,9 +797,12 @@ fn a_takeover_ends_the_session_and_nothing_more_is_sent() {
     let mut s = Session::new(client(), f.radio);
     s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
     s.pump(Instant::now() + Duration::from_millis(250), &mut |_| {}).unwrap();
-    // Another host takes the session: the radio pushes TX_ARM_STATE with drop reason 4 and a new
-    // generation (fw/v2 TxCore::takeover).
-    f.arm.store(2 << 24 | 4 << 16, Ordering::SeqCst);
+    // Another host takes the session: fw/v2 sends the old owner TX_ARM_STATE alone, three copies,
+    // with drop reason 4 and the generation unchanged (TX never armed). IDENTIFY names the other
+    // host.
+    f.arm.store(4 << 16, Ordering::SeqCst);
+    f.owner.store(OWNER_OTHER, Ordering::SeqCst);
+    f.notice.store(true, Ordering::SeqCst);
     let e = s.pump(Instant::now() + Duration::from_millis(500), &mut |_| {}).unwrap_err();
     assert!(e.to_string().contains("taken over by another host") && s.taken_over(), "{e}");
     thread::sleep(Duration::from_millis(50));
@@ -776,14 +815,26 @@ fn a_takeover_ends_the_session_and_nothing_more_is_sent() {
 }
 
 #[test]
-fn an_old_takeover_in_the_first_push_is_not_one() {
-    // The last drop reason of an earlier session (4) stands in the first push of this one.
+fn an_old_drop_reason_is_not_a_takeover_and_a_second_takeover_is_seen() {
+    // fw/v2: after a first takeover since a reset, last_drop stays 4 in every push of every later
+    // session. Pushes are not the notice: no takeover.
     let f = fake(ArmAnswer::Accept);
-    f.arm.store(1 << 24 | 4 << 16, Ordering::SeqCst);
+    f.arm.store(4 << 16, Ordering::SeqCst);
     let mut s = Session::new(client(), f.radio);
     s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
     s.pump(Instant::now() + Duration::from_millis(400), &mut |_| {}).unwrap();
     assert!(!s.taken_over());
+    // A notice IDENTIFY does not confirm (the owner is still this session): no takeover.
+    f.owner.store(OWNER_CALLER, Ordering::SeqCst);
+    f.notice.store(true, Ordering::SeqCst);
+    s.pump(Instant::now() + Duration::from_millis(400), &mut |_| {}).unwrap();
+    assert!(!s.taken_over(), "IDENTIFY names this session as the owner");
+    // The second takeover since the reset: the notice equals every push before it, and is seen.
+    f.owner.store(OWNER_OTHER, Ordering::SeqCst);
+    thread::sleep(Duration::from_millis(1_100));
+    f.notice.store(true, Ordering::SeqCst);
+    let e = s.pump(Instant::now() + Duration::from_millis(800), &mut |_| {}).unwrap_err();
+    assert!(e.to_string().contains("taken over"), "{e}");
     s.stop().unwrap();
 }
 

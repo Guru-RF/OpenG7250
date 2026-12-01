@@ -149,9 +149,9 @@ fn record(ddc0: bool) -> Vec<(u16, u32)> {
     v
 }
 
-/// IDENTIFY of an idle radio with its secret set: as `identify_payload`, with a serial, tag 11
-/// (secret set) 1 and tag 14 (the owner) zeros.
-fn identify(other_owner: bool) -> Vec<u8> {
+/// IDENTIFY of the radio with its secret set: as `identify_payload`, with a serial, tag 11 (secret
+/// set) 1 and tag 14 the owner: another host, the session's client while one runs, else zeros.
+fn identify(other_owner: bool, client: Option<SocketAddr>) -> Vec<u8> {
     let base = super::identify_payload(0xaa, 1000);
     let mut p = Vec::new();
     let mut i = 0;
@@ -160,6 +160,13 @@ fn identify(other_owner: bool) -> Vec<u8> {
         let v = &base[i + 2..i + 2 + n];
         match t {
             14 if other_owner => p.extend([14, 6, 192, 168, 1, 10, 0xC3, 0x50]),
+            14 if client.is_some() => {
+                let c = client.unwrap();
+                let IpAddr::V4(ip) = c.ip() else { unreachable!() };
+                p.extend([14, 6]);
+                p.extend(ip.octets());
+                p.extend(c.port().to_be_bytes());
+            }
             14 => p.extend([14, 6, 0, 0, 0, 0, 0, 0]),
             _ => p.extend([&[t, n as u8][..], v].concat()),
         }
@@ -277,7 +284,7 @@ pub fn bench_fake(start: Bench) -> BenchFake {
                         let id = q.header.request_id;
                         let authed_ok = q.trailer.is_some_and(|t| auth::verify(&SECRET, &r.challenge, q.signed, t));
                         let (status, payload): (Status, Vec<u8>) = match cmd {
-                            Command::Identify => (Status::Ok, identify(bench.lock().unwrap().other_owner)),
+                            Command::Identify => (Status::Ok, identify(bench.lock().unwrap().other_owner, r.client.filter(|_| r.running))),
                             Command::GetChallenge => {
                                 let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
                                 r.challenge = auth::sha256(&t.to_be_bytes())[..16].try_into().unwrap();
