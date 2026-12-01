@@ -20,7 +20,7 @@ from the computer, without the controller and without AetherSDR.
   that runs them.
 - Operators: OPERATOR.md is the one-page guide (how to run it, and which output means stop).
   RUNBOOK.md is the order of work for the first radio session, one page per phase (check, p2
-  rate, measure sen, measure rx, the power dry run, and keyed steps only under 0105).
+  rate, measure sen, measure rx, measure rxlevel, the power dry run, and keyed steps only under 0105).
   CALIBRATION.md is the TX calibration procedure: the order of work, the tool per parameter,
   the stored result and the way back (`calibration status`, `save`, `add`, `restore`).
   `tests/operator_guide.rs` checks that every command and option the three pages name exists.
@@ -396,6 +396,28 @@ its own confirmation.
     P-1, spec 8da4764).
   - On emu's instance (no test build) it stops at "DDC0 does not run: not offered by this
     firmware" and restores the set with the same id.
+- `measure rxlevel <host> --out FILE.csv --f0 HZ [--rate KSPS...] [--samples N] [--points FILE]
+  [--iq DIR]` is the receive level log: the DDC0 data at known input levels (P-RX-2 level per
+  rate, P-SEN-5). It runs a receive-only session and never arms or keys.
+  - It reads the record first: with `streams` bit 0 = 0 (DDC0 not offered, B6.1) it stops at
+    once with exit 1. Without `--rate` it logs every rate of `ddc_rates`.
+  - At each point, type `LABEL dbm=VALUE hz=VALUE` with the generator's level at the antenna
+    port and its frequency, or `LABEL off` with the generator off. An empty line or `q` ends
+    the run. Labels are letters, digits, `_`, `-` and `.`, each used once.
+  - At every rate it tunes DDC0 to `--f0`, checks `STREAM_STATUS` (a DDC0 that does not run
+    ends the run with its reason, exit 1) and captures `--samples` I&Q (default 16384).
+  - One CSV row per point and rate. The raw values: samples, lost packets (sequence gaps), mean
+    I and Q, the largest sample, the ADC0 maximum and overloads of the status packets (empty
+    where `status_fill` says not filled). The analysis: the tone's offset, level and image
+    (the FFT of `measure rx`), whether the offset is the generator's within 10 Hz + 1 ppm, and
+    the noise density in dBFS/Hz (median bin).
+  - `fs_dbm` is the generator level minus the tone level: the level at ADC full scale, the
+    value P-SEN-5 asks for (Table P-4, proposed 0106). It is left empty on a row with an
+    overload, a sample at 90 % of full scale or more, or a tone away from the generator's
+    offset; the `note` column says which. The summary per rate shows the mean and spread; the
+    fit is offline.
+  - `--iq DIR` makes a new folder and keeps each capture there as `LABEL-KSPSk.txt`, one
+    `I Q` line per sample in 24-bit counts.
 - `measure pwr <host> --out FILE.csv --freq HZ... --drive N... [--key --power-limit-mw MW]
   [--key-ms MS] [--amplitude F] [--mode-class C] [--window S] [--rest S]` is the P-PWR-2
   sweep: every frequency with every drive level, one CSV row per step.

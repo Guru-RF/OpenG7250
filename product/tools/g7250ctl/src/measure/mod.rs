@@ -8,5 +8,6 @@ pub mod capture;
 pub mod pwr;
 pub mod rate;
 pub mod rx;
+pub mod rxlevel;
 pub mod sen;
 pub mod spectrum;

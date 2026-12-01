@@ -41,6 +41,7 @@ Every keyed step needs ON8ST's go.
 | P-SEN-1, P-SEN-2, P-SEN-5 | `measure sen` | raw words and registers against reference values, one CSV row per point; the fit is offline |
 | P-PWR-2, P-PWR-1, P-PWR-3 | `measure pwr` | the dry run now; keyed steps need `tx` bit 4 = 1 (see Open) |
 | P-RX-2 | `measure rx` | confirms a candidate from the logic capture (T-B6-28); the capture itself is not a g7250ctl step |
+| P-RX-2 level per rate, P-SEN-5 | `measure rxlevel` | DDC0 data at known generator levels, one CSV row per point and rate, with the level at ADC full scale; the fit is offline |
 | P-RF-1 to P-RF-5, P-ATU-1, P-ANT-1, P-TX-1, P-TIM-1, P-TIM-2, P-SEN-3, P-SEN-4, P-PWR-4, P-PWR-5, P-SYS-9 | none yet | from the HIS answers and their radio checks (Annex P), written with `calibration add` once Table P-1 gives the encoding |
 
 ## Stop

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 ON8ST
-//! `p2 rate` (T-B6-08) through the binary against a fake radio that streams DDC0 at the rate the
+//! `p2 rate` (T-B6-08) and `measure rxlevel` through the binary against a fake radio that streams DDC0 at the rate the
 //! host asks for (rate / 238 packets per second, deadline-paced), optionally losing packets.
 
 use std::net::{SocketAddr, UdpSocket};
@@ -160,4 +160,53 @@ fn a_rate_the_record_does_not_offer_is_refused() {
     let (code, text) = rate(streaming_fake(1, 0), &["--rate", "192"]);
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("192 ksps is not offered"), "{text}");
+}
+
+fn rxlevel(offset: u16, dir: &std::path::Path, points: &str, extra: &[&str]) -> (Option<i32>, String) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("points.txt"), points).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl"))
+        .args(["measure", "rxlevel", "127.0.0.1", "--port-offset", &offset.to_string(), "--f0", "14000000", "--samples", "2048"])
+        .arg("--out")
+        .arg(dir.join("rx.csv"))
+        .arg("--points")
+        .arg(dir.join("points.txt"))
+        .args(extra)
+        .output()
+        .unwrap();
+    (out.status.code(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+}
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("g7250ctl-rate-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+#[test]
+fn rxlevel_logs_every_offered_rate_from_a_points_file() {
+    let d = scratch("rxlevel");
+    let (code, text) = rxlevel(streaming_fake(1, 0), &d, "p1 dbm=-73 hz=14001000\nquiet off\n", &[]);
+    assert_eq!(code, Some(0), "{text}");
+    let csv = std::fs::read_to_string(d.join("rx.csv")).unwrap();
+    let lines: Vec<&str> = csv.lines().collect();
+    assert_eq!(lines.len(), 1 + 4, "header and two points at 48 and 96: {csv}");
+    assert!(lines[0].starts_with("unix_time,label,gen_dbm,") && lines[0].ends_with(",fs_dbm,note"));
+    assert!(lines[1].contains(",p1,-73.00,14001000,14000000,48,2048,0,") && lines[2].contains(",96,2048,0,"), "{csv}");
+    // The fake sends zeros: no tone, so no level at full scale.
+    assert!(text.contains("  48 ksps: no point gives the level at full scale") && text.contains("4 rows written"), "{text}");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn rxlevel_stops_before_the_csv_when_ddc0_is_not_offered() {
+    let d = scratch("rxlevel-off");
+    let (code, text) = rxlevel(streaming_fake(0, 0), &d, "p1 off\n", &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("DDC0 is not offered"), "{text}");
+    assert!(!d.join("rx.csv").exists(), "no CSV made");
+    let (code, text) = rxlevel(streaming_fake(1, 0), &d, "p1 off\n", &["--rate", "192"]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("192 ksps is not offered"), "{text}");
+    std::fs::remove_dir_all(&d).unwrap();
 }

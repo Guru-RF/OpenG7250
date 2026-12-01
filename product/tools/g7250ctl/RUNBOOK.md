@@ -105,6 +105,36 @@ printed, and decide with ON8ST before going on.
 
 ---
 
+## Phase 4a: receive levels at known input levels (P-RX-2 level per rate, P-SEN-5)
+
+- **Set-up:**
+  - DDC0 offered: after phase 4 passed (the candidate kept), or on a build with P-RX-2 set.
+  - The signal generator under the signal-generator rule of [HIS] HIS 90, as in phase 4, with
+    its level at the antenna port known (the attenuator's value taken off); a dummy load on the
+    other port; no PTT, keys or CAT transmit.
+  - A points file, or type the points: `LABEL dbm=VALUE hz=VALUE` for each level, from about
+    -120 dBm up in 10 dB steps, and one `LABEL off` with the generator off.
+- **Command:** `g7250ctl measure rxlevel HOST --out rxlevel.csv --f0 HZ --iq rxlevel-iq`, with
+  the generator at F0 + 1 kHz or so (outside the 50 Hz around the centre).
+- **Dry run first, on an emulator:** the same command with `--port-offset N` and `--points
+  FILE` against emu's instance, asked for through the coordinator. Without P-RX-2 it stops at
+  "DDC0 is not offered" (exit 1) before the CSV is made; with a model that offers DDC0 it
+  writes one row per point and rate.
+- **Pass:** one row per point and rate, packets_lost 0, `offset_ok` 1 on every row with the
+  generator on, and in the summary per rate a level at ADC full scale whose spread is small
+  over the levels below the overload.
+- **STOP:**
+  - "DDC0 does not run at N ksps" with a reason;
+  - packets lost, or fewer samples than asked;
+  - a row with the generator on whose tone is not at the generator's offset (`offset_ok` 0:
+    spectrum inverted or the wrong tuning word; go back to phase 4);
+  - TX_STATE keyed (not expected: the tool never arms).
+- **Save:** rxlevel.csv, the rxlevel-iq folder, the output, the points file, and the generator
+  and attenuator types and serials with the attenuator's measured value.
+- **Way back:** nothing changes. The tool runs a receive session and writes nothing to the radio.
+
+---
+
 ## Phase 5: power sweep, dry run (P-PWR-2)
 
 - **Set-up:** as phase 1. Nothing is keyed.

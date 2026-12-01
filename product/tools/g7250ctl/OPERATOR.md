@@ -42,6 +42,7 @@ Add `--json` for machine-readable output. Errors go to stderr.
 | Set one parameter, keep the others | `g7250ctl calibration add ADDR --secret-file F --entry ID=HEX --source TEXT --backup FILE` |
 | Put a saved set back | `g7250ctl calibration restore ADDR --secret-file F --from FILE --backup FILE2` |
 | Sensor readings against your instruments | `g7250ctl measure sen HOST --out FILE.csv --ref NAME` |
+| Receive levels at known generator levels | `g7250ctl measure rxlevel HOST --out FILE.csv --f0 HZ` |
 | Receive check of a P-RX-2 candidate | `g7250ctl measure rx HOST --secret-file F --params FILE --f0 HZ --backup FILE` |
 | Power sweep, dry run (keys nothing) | `g7250ctl measure pwr HOST --out FILE.csv --freq HZ --drive N` |
 

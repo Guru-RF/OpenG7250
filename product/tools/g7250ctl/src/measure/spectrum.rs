@@ -89,6 +89,21 @@ pub fn strongest_tone(samples: &[(i32, i32)], rate_hz: f64, dc_guard_hz: f64) ->
     Some(Tone { offset_hz: hz(peak as f64 + d), level_dbfs: 10.0 * level.max(1e-30).log10(), image_db: peak_db - 10.0 * image.max(1e-30).log10() })
 }
 
+/// The noise density of a capture in dB against full scale per Hz: the median bin power (a
+/// tone and the DC offset fill a few bins only, so the median is the noise), scaled from the
+/// median to the mean of the exponential distribution of a noise bin (1 / ln 2), and from the
+/// bin to 1 Hz with the Hann window's noise bandwidth (1.5 bins). Needs at least 1024 samples.
+pub fn noise_dbfs_hz(samples: &[(i32, i32)], rate_hz: f64) -> Option<f64> {
+    if samples.len() < 1024 {
+        return None;
+    }
+    let (mut p, n) = power(samples);
+    let mid = p.len() / 2;
+    let median = *p.select_nth_unstable_by(mid, f64::total_cmp).1;
+    let density = median / std::f64::consts::LN_2 / (1.5 * rate_hz / n);
+    Some(10.0 * density.max(1e-30).log10())
+}
+
 /// T-B6-28: a tone at f0 + delta appears at +delta within 10 Hz + 1 ppm of the tone frequency.
 pub fn offset_ok(measured_hz: f64, expected_hz: f64, tone_hz: f64) -> bool {
     (measured_hz - expected_hz).abs() <= 10.0 + 1e-6 * tone_hz
@@ -134,6 +149,31 @@ mod tests {
             assert!((t.level_dbfs + 20.0).abs() < 0.5, "{f}: {t:?}");
             assert!((t.image_db - 40.0).abs() < 1.5, "{f}: {t:?}");
         }
+    }
+
+    #[test]
+    fn noise_density_of_white_noise() {
+        // Complex white noise of total power 1e-6 of full scale (-60 dBFS) at 48 kS/s:
+        // -60 - 10 log10(48000) = -106.8 dBFS/Hz. A tone does not move the median.
+        let rate = 48_000.0;
+        let mut x: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut gauss = || {
+            // Box-Muller from a xorshift generator.
+            let mut u = || {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 11) as f64 / (1u64 << 53) as f64
+            };
+            let (a, b) = (u().max(1e-12), u());
+            (-2.0 * a.ln()).sqrt() * (2.0 * PI * b).cos()
+        };
+        let sigma = (1e-6f64 / 2.0).sqrt() * FULL_SCALE;
+        let tone = synth(16_384, rate, 3_000.0, 0.1, 0.0);
+        let noisy: Vec<(i32, i32)> = tone.iter().map(|t| (t.0 + (gauss() * sigma) as i32, t.1 + (gauss() * sigma) as i32)).collect();
+        let d = noise_dbfs_hz(&noisy, rate).unwrap();
+        assert!((d + 106.8).abs() < 0.5, "{d}");
+        assert!(noise_dbfs_hz(&noisy[..1000], rate).is_none());
     }
 
     #[test]

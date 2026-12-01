@@ -45,6 +45,33 @@ pub enum MeasureCmd {
         #[arg(long, value_name = "FILE")]
         points: Option<PathBuf>,
     },
+    /// Receive level log (P-RX-2 level per rate, P-SEN-5): at each point, type the signal
+    /// generator's level and frequency (`LABEL dbm=-73 hz=14001000`) or `LABEL off`. At every
+    /// rate DDC0 is tuned to --f0 and captured; one CSV row per point and rate holds the raw
+    /// values and the tone's level, so that the level at ADC full scale can be fitted offline.
+    /// Runs a receive-only session; never arms or keys; writes nothing to the radio.
+    Rxlevel {
+        #[command(flatten)]
+        target: Target,
+        /// CSV file to write; it must not exist.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+        /// DDC0 centre frequency in Hz.
+        #[arg(long, value_name = "HZ")]
+        f0: u64,
+        /// DDC0 rate in ksps, offered by the record. Repeatable; without it, every offered rate.
+        #[arg(long = "rate", value_name = "KSPS")]
+        rates: Vec<u16>,
+        /// Samples per capture (at least 1024).
+        #[arg(long, default_value_t = 16384, value_name = "N", value_parser = clap::value_parser!(u32).range(1024..=1_048_576))]
+        samples: u32,
+        /// Read the point lines from this file instead of the keyboard.
+        #[arg(long, value_name = "FILE")]
+        points: Option<PathBuf>,
+        /// Keep every capture as text (`I Q` per line) in this new folder.
+        #[arg(long, value_name = "DIR")]
+        iq: Option<PathBuf>,
+    },
     /// T-B6-28 confirmation of a candidate P-RX-2 (Annex P "P-RX-2 route"). The current
     /// calibration set is saved to --backup first. The set is then written with the candidate
     /// entry, every other entry kept. At every rate in the file the tool tunes DDC0 to F0, asks
@@ -134,6 +161,7 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
         MeasureCmd::Rx { target, secret, params, f0, delta, samples, backup, result, compare, keep } => {
             rx_cmd(policy, target, secret, &RxArgs { params, f0: *f0, delta: *delta, samples: *samples, backup, result: result.as_deref(), compare: compare.as_deref(), keep: *keep })
         }
+        MeasureCmd::Rxlevel { target, out, f0, rates, samples, points, iq } => rxlevel_cmd(policy, target, out, *f0, rates, *samples as usize, points.as_deref(), iq.as_deref()),
         MeasureCmd::Sen { target, out, refs, window, points } => {
             if let Some(r) = refs.iter().find(|r| r.is_empty() || !r.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
                 return Err((exit::USAGE, format!("--ref {r:?}: letters, digits and _ only")));
@@ -142,27 +170,7 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
             target.radio()?;
             let mut file = OpenOptions::new().write(true).create_new(true).open(out).map_err(|e| (exit::USAGE, format!("{}: {e}", out.display())))?;
             writeln!(file, "{}", sen::csv_header(refs)).map_err(|e| (exit::ERROR, e.to_string()))?;
-            let (tx, rx) = mpsc::channel();
-            match points {
-                Some(p) => {
-                    let f = std::fs::File::open(p).map_err(|e| (exit::USAGE, format!("{}: {e}", p.display())))?;
-                    for l in std::io::BufReader::new(f).lines() {
-                        let _ = tx.send(l.map_err(|e| (exit::ERROR, e.to_string()))?);
-                    }
-                    drop(tx);
-                }
-                None => {
-                    // The keyboard is read on its own thread, so the session keeps its keepalive.
-                    std::thread::spawn(move || {
-                        for l in std::io::stdin().lock().lines() {
-                            let Ok(l) = l else { break };
-                            if tx.send(l).is_err() {
-                                break;
-                            }
-                        }
-                    });
-                }
-            }
+            let rx = point_lines(points.as_deref())?;
             let sock = transport::bind(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
             let mut s = target.session(sock)?;
             s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).map_err(|e| (exit::ERROR, e.to_string()))?;
@@ -398,5 +406,81 @@ fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
     disarm.map_err(io)?;
     stop.map_err(io)?;
     println!("{n} steps written to {} ({})", a.out.display(), if permit.is_some() { "keyed" } else { "dry run, nothing keyed" });
+    Ok(exit::OK)
+}
+
+/// The point lines, from a file or the keyboard; the keyboard is read on its own thread, so
+/// the session keeps its keepalive while the operator types.
+fn point_lines(points: Option<&std::path::Path>) -> Result<mpsc::Receiver<String>, (u8, String)> {
+    let (tx, rx) = mpsc::channel();
+    match points {
+        Some(p) => {
+            let f = std::fs::File::open(p).map_err(|e| (exit::USAGE, format!("{}: {e}", p.display())))?;
+            for l in std::io::BufReader::new(f).lines() {
+                let _ = tx.send(l.map_err(|e| (exit::ERROR, e.to_string()))?);
+            }
+        }
+        None => {
+            std::thread::spawn(move || {
+                for l in std::io::stdin().lock().lines() {
+                    let Ok(l) = l else { break };
+                    if tx.send(l).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    }
+    Ok(rx)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rxlevel_cmd(policy: Policy, target: &Target, out: &std::path::Path, f0: u64, asked: &[u16], samples: usize, points: Option<&std::path::Path>, iq: Option<&std::path::Path>) -> Outcome {
+    use g7250ctl::measure::{rate, rxlevel};
+    let radio = target.radio()?;
+    // The record says whether DDC0 is offered (streams bit 0) and at which rates (ddc_rates).
+    let record = {
+        let sock = g7250ctl::caps::socket_on(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+        let mut skipped = g7250ctl::caps::Skipped::default();
+        g7250ctl::caps::request(&sock, radio.addr(7250), g7250ctl::caps::INTERVAL, g7250ctl::caps::TRIES, &mut skipped).map_err(|e| (exit::NO_REPLY, e.to_string()))?
+    };
+    if record.get(0x0C).unwrap_or(0) & 1 == 0 {
+        return Err((exit::STATUS, "DDC0 is not offered by this firmware (record streams bit 0 = 0; B6.1, P-RX-2): nothing to log".into()));
+    }
+    let offered = rate::offered(record.get(0x10).unwrap_or(0));
+    if let Some(r) = asked.iter().find(|r| !offered.contains(r)) {
+        return Err((exit::USAGE, format!("{r} ksps is not offered (ddc_rates: {offered:?})")));
+    }
+    let rates = if asked.is_empty() { offered } else { asked.to_vec() };
+    if rates.is_empty() {
+        return Err((exit::STATUS, "the record offers no DDC0 rate (ddc_rates = 0)".into()));
+    }
+    let lines = point_lines(points)?;
+    let mut file = OpenOptions::new().write(true).create_new(true).open(out).map_err(|e| (exit::USAGE, format!("{}: {e}", out.display())))?;
+    writeln!(file, "{}", rxlevel::csv_header()).map_err(|e| (exit::ERROR, e.to_string()))?;
+    if let Some(d) = iq {
+        std::fs::create_dir(d).map_err(|e| (exit::USAGE, format!("{}: {e} (--iq makes a new folder)", d.display())))?;
+    }
+    let io = |e: std::io::Error| (exit::ERROR, e.to_string());
+    let sock = transport::bind(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+    let mut s = target.session(sock)?;
+    s.start(Setup { hw_timer: true, ddc0_rate: rates.first().copied(), ddc0_hz: f0 }).map_err(io)?;
+    let mut say = |m: &str| {
+        eprint!("{m}");
+        let _ = std::io::stderr().flush();
+    };
+    let plan = rxlevel::Plan { ddc0_hz: f0, rates: &rates, samples, iq_dir: iq };
+    let r = rxlevel::log_points(&mut s, &lines, &plan, &mut file, &mut say);
+    let stop = s.stop();
+    let rows = r.map_err(|e| match e.kind() {
+        std::io::ErrorKind::InvalidData => (exit::STATUS, e.to_string()),
+        std::io::ErrorKind::TimedOut => (exit::NO_REPLY, e.to_string()),
+        _ => (exit::ERROR, e.to_string()),
+    })?;
+    stop.map_err(|e| (exit::ERROR, format!("stop not sent: {e}")))?;
+    for l in rxlevel::summary(&rows) {
+        println!("{l}");
+    }
+    println!("{} rows written to {}", rows.len(), out.display());
     Ok(exit::OK)
 }

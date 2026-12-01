@@ -6,9 +6,11 @@
 //! nothing: the value 0 and `READ_ONLY`, as B8.4a). Everything received is kept in `seen`, by radio port.
 
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use g7250ctl::p2::packets::{self, port};
 use g7250ctl::p2::regs;
@@ -51,14 +53,29 @@ fn bind_all() -> (u16, Vec<UdpSocket>) {
     panic!("no free port set");
 }
 
+/// The DDC0 samples a streaming fake sends: sample number to (I, Q).
+pub type DdcSource = Arc<dyn Fn(u64) -> (i32, i32) + Send + Sync>;
+
+/// Samples per DDC0 packet at 24 bits (B6.4).
+pub const DDC_PER_PACKET: usize = 238;
+
 pub fn p2_fake(answer: Answer) -> P2Fake {
+    p2_fake_streaming(answer, None)
+}
+
+/// As `p2_fake`, and while a session runs (High Priority byte 4 bit 0) it streams DDC0 from
+/// `ddc`, one packet of 238 samples every millisecond, numbered from 0.
+pub fn p2_fake_streaming(answer: Answer, ddc: Option<DdcSource>) -> P2Fake {
     let (offset, socks) = bind_all();
+    let streaming = Arc::new(AtomicBool::new(false));
     let seen: Seen = Arc::new(Mutex::new(Vec::new()));
     let answer = Arc::new(Mutex::new(answer));
     let by_port: Vec<(u16, UdpSocket)> = PORTS.iter().copied().zip(socks).collect();
     let regs_out = by_port.iter().find(|s| s.0 == port::REGISTERS).unwrap().1.try_clone().unwrap();
+    let ddc_out = by_port.iter().find(|s| s.0 == port::DDC0_IQ).unwrap().1.try_clone().unwrap();
     for (p, s) in by_port {
         let (seen, answer, regs_out) = (seen.clone(), answer.clone(), regs_out.try_clone().unwrap());
+        let (ddc, streaming, ddc_out) = (ddc.clone(), streaming.clone(), ddc_out.try_clone().unwrap());
         thread::spawn(move || {
             let mut buf = [0u8; 2048];
             while let Ok((n, from)) = s.recv_from(&mut buf) {
@@ -67,7 +84,14 @@ pub fn p2_fake(answer: Answer) -> P2Fake {
                 match p {
                     port::HIGH_PRIORITY if d[4] & 1 == 1 => {
                         let _ = regs_out.send_to(&packets::registers(0, &[(regs::TX_ARM_TOKEN, TOKEN)]), from);
+                        if let Some(src) = ddc.clone()
+                            && !streaming.swap(true, Ordering::SeqCst)
+                        {
+                            let (streaming, out) = (streaming.clone(), ddc_out.try_clone().unwrap());
+                            thread::spawn(move || stream(&out, from, &src, &streaming));
+                        }
                     }
+                    port::HIGH_PRIORITY => streaming.store(false, Ordering::SeqCst),
                     port::REGISTERS => {
                         let mut out = Vec::new();
                         for (a, v) in packets::parse_registers(&d) {
@@ -88,4 +112,24 @@ pub fn p2_fake(answer: Answer) -> P2Fake {
         });
     }
     P2Fake { radio: Radio { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), offset }, seen }
+}
+
+fn stream(out: &UdpSocket, to: SocketAddr, src: &DdcSource, on: &AtomicBool) {
+    let mut n: u64 = 0;
+    let mut seq: u32 = 0;
+    while on.load(Ordering::SeqCst) {
+        let mut d = vec![0u8; 16];
+        d[0..4].copy_from_slice(&seq.to_be_bytes());
+        d[12..14].copy_from_slice(&24u16.to_be_bytes());
+        d[14..16].copy_from_slice(&(DDC_PER_PACKET as u16).to_be_bytes());
+        for _ in 0..DDC_PER_PACKET {
+            let (i, q) = src(n);
+            d.extend(&i.to_be_bytes()[1..]);
+            d.extend(&q.to_be_bytes()[1..]);
+            n += 1;
+        }
+        let _ = out.send_to(&d, to);
+        seq = seq.wrapping_add(1);
+        thread::sleep(Duration::from_millis(1));
+    }
 }
