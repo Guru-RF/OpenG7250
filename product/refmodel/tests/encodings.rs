@@ -51,8 +51,8 @@ pub fn p4_examples() -> Vec<(&'static str, Vec<u8>)> {
         ("P-PWR-3", vec![0, 50]),
         ("P-PWR-4", vec![0]),
         ("P-PWR-5", vec![0, 1, 0, 2, 0, 3]),
-        ("P-SEN-2", [vec![1, 2, 0], 1_000u32.to_be_bytes().to_vec(), 2_000u32.to_be_bytes().to_vec()].concat()
-            .into_iter().chain(5u32.to_be_bytes()).take(11).collect()),
+        ("P-SEN-2", [vec![1, 2, 0], 1_000u32.to_be_bytes().to_vec(), 2_000u32.to_be_bytes().to_vec(),
+                     5u32.to_be_bytes().to_vec()].concat()),
         ("P-SEN-3", vec![0; 12]),
         ("P-SEN-4", vec![0, 0, 0x13, 0x88]),
         ("P-SEN-5", [vec![1], (-1000i32).to_be_bytes().to_vec()].concat()),

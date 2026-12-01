@@ -111,7 +111,8 @@ pub fn p4_ok(id: &str, v: &[u8]) -> Option<bool> {
         "P-PWR-3" => v.len() == 2,
         "P-PWR-4" => (v.len() == 1 && v[0] == 0) || (v.len() == 5 && v[0] == 1),
         "P-PWR-5" => v.len() == 6,
-        "P-SEN-2" => !v.is_empty() && v.len() == 1 + 10 * v[0] as usize,
+        // count, then per sensor kind and index (u8, u8), read period, response time, detection time (3 x u32): 14
+        "P-SEN-2" => !v.is_empty() && v.len() == 1 + 14 * v[0] as usize,
         "P-SEN-3" => v.len() == 12,
         "P-SEN-4" => v.len() == 4,
         "P-SEN-5" => !v.is_empty() && sets_ok(v[0]) && v.len() == 1 + 4 * v[0] as usize,
