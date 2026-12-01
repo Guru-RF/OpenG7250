@@ -15,7 +15,7 @@ lane's gate and port base ("| gate 8 port_base search"), so a run shows what it 
 
 | Script | Use |
 |---|---|
-| `take_images.py <fw image folder> <name>` | copy fw's images flat into the product-image folder, every SHA256SUMS entry checked |
+| `take_images.py <fw image folder> <name>` | import an image folder from its own SHA256SUMS only: a listed file missing or with another sum fails, unlisted files are not copied, test/ files are also copied to the top byte for byte (where mklist and the bench open them), an existing other import is not overwritten |
 | `tb_extract.sh <tb commit>` | the bench at that commit into `.private/tb-<commit>` (from git, archived from the repo root); fails (exit 3, extract removed) unless the package `testbench/testbench` is there and the file count is git's |
 | `mklist.py <tb commit> <image folder> <out json> [ids...] [--lanes N --times <result.json> [--fixed-lane K]] [--part quiet\|soft [--timing <file>]]` | the bench's emulator list with the image's package params; with --lanes, N part lists and a manifest (below); with --part, only the quiet or the soft part of a counted run (below) |
 | `prun.sh <image folder> <tb commit> <list> <run id>` | one product run, load sampled (no gate); then its `run-info.json` |
