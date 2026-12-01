@@ -650,6 +650,9 @@ fn p_rx_2_that_does_not_decode_gets_48() {
 
 #[test]
 fn a_table_p4_value_that_does_not_decode_gets_48_and_a_good_one_is_stored_0106() {
+    // Under 0094 (b) a set holds unit values only, so the Table P-4 values a set can carry are the
+    // unit ones (P-RF-2, P-SEN-3, P-SEN-5, P-PWR-1, P-PWR-5); a board one (P-TIM-2) is 48 whatever
+    // its contents, and its encoding serves the build (0106 item 4).
     let mut s = Server::new();
     let mut w = World::new();
     w.secret = Some([7; 32]);
@@ -660,13 +663,33 @@ fn a_table_p4_value_that_does_not_decode_gets_48_and_a_good_one_is_stored_0106()
         e.extend_from_slice(v);
         e
     };
-    // P-TIM-2 with an underrun time above 500 ms (B10.5): 48, nothing stored.
-    let bad = entry("P-TIM-2", &[0, 0, 16, 0, 0, 7, 161, 33]);
-    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetCalibration, &bad, 0).0, Status::InvalidConfig);
+    // P-RF-2 (unit) of 4 bytes: 48, nothing stored; of 5: stored.
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetCalibration, &entry("P-RF-2", &[0, 0, 5, 220]), 0).0, Status::InvalidConfig);
     assert!(s.take_effects().is_empty());
-    let good = entry("P-TIM-2", &[0, 0, 16, 0, 0, 7, 161, 32]);
-    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::SetCalibration, &good, 10).0, Status::Ok);
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::SetCalibration, &entry("P-RF-2", &[0, 0, 5, 220, 1]), 10).0, Status::Ok);
     assert!(matches!(s.take_effects()[0], Effect::SetCalibration(_)));
+    // P-TIM-2 (board): a good value is 48 too.
+    assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::SetCalibration, &entry("P-TIM-2", &[0, 0, 16, 0, 0, 7, 161, 32]), 20).0, Status::InvalidConfig);
+}
+
+#[test]
+fn a_board_value_in_a_set_gets_48_and_a_unit_value_is_stored_0094_b() {
+    // Proposed 0094 (b) item 3: board values are built in, never written over the network.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let entry = |id: &str, v: &[u8]| {
+        let mut e = vec![0, 0, 0, 1, 0, id.len() as u8];
+        e.extend_from_slice(id.as_bytes());
+        e.extend_from_slice(&(v.len() as u16).to_be_bytes());
+        e.extend_from_slice(v);
+        e
+    };
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetCalibration, &entry("P-PWR-2", &[0; 60]), 0).0, Status::InvalidConfig);
+    assert!(s.take_effects().is_empty(), "nothing stored");
+    // P-PWR-1's own encoding (0106): n 1, k 2 points.
+    let p_pwr_1 = [1u8, 2, 0, 0, 0, 0, 0, 255, 0, 1, 134, 160];
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::SetCalibration, &entry("P-PWR-1", &p_pwr_1), 10).0, Status::Ok, "a unit value");
 }
 
 #[test]
@@ -1095,9 +1118,10 @@ fn t_a1_75_malformed_payload_is_17_before_every_state_check_values_after() {
     assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::SetCalibration, &unknown, 300).0, Status::Armed);
     w.armed = false;
     assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::SetCalibration, &unknown, 400).0, Status::InvalidConfig);
-    // A known id whose encoding is not fixed yet is accepted (P-RF-1 waits for HIS-07; 0106
-    // item 2); one of Table P-4 must decode (proposed 0106): P-RF-2 of 1 byte is 48.
-    assert_eq!(authed(&mut w, &mut s, HOST, 50, Command::SetCalibration, &cal(b"P-RF-1", 1, &[1]), 500).0, Status::Ok);
+    // A known unit id whose encoding is not fixed yet is accepted (P-ATU-1 waits for HIS-08; 0106
+    // item 2; under 0094 (b) a set holds unit ids only, so not P-RF-1, a board id); one of Table
+    // P-4 must decode (proposed 0106): P-RF-2 of 1 byte is 48.
+    assert_eq!(authed(&mut w, &mut s, HOST, 50, Command::SetCalibration, &cal(b"P-ATU-1", 1, &[1]), 500).0, Status::Ok);
     // Values that decode but are not allowed: SWITCH_LEVEL 3 is 48, UPDATE_ACTIVATE with the
     // foreign flag 56; a wrong size of either is 17.
     assert_eq!(authed(&mut w, &mut s, HOST, 60, Command::SwitchLevel, &[3], 600).0, Status::InvalidConfig);
@@ -1698,6 +1722,12 @@ fn set_calibration_checks_the_0095_encodings_of_p_sen_1_and_p_pwr_2() {
     assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetCalibration, &cal(b"P-SEN-1", &[1]), 100).0, Status::InvalidConfig);
     assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::SetCalibration, &cal(b"P-PWR-2", &[0; 59]), 200).0, Status::InvalidConfig);
     assert!(s.take_effects().is_empty(), "nothing stored");
+    // Under 0094 (b) P-PWR-2 is a board value, built in (calset::values::BUILD_P_PWR_2): a good one
+    // in a set gets 48 too.
+    let good: Vec<u8> = [2000u32, 3000, 1_000, 60_000, 70_000, 80_000, 90_000, 5_000, 10_500, 11_730, 15_870, 20_000, 30_000, 25_000, 0].iter().flat_map(|x| x.to_be_bytes()).collect();
+    assert!(g7250_radio::calset::PPwr2::decode(&good).is_ok(), "the value itself decodes");
+    assert_eq!(authed(&mut w, &mut s, HOST, 25, Command::SetCalibration, &cal(b"P-PWR-2", &good), 250).0, Status::InvalidConfig);
+    assert!(s.take_effects().is_empty());
     let mut v = vec![0u8, 1, 0b0011, 0x0F, 0xFF, 0, 0, 0, 0, 1];
     for c in [1u32, 1, 1, 1, 0, 0] {
         v.extend_from_slice(&c.to_be_bytes());

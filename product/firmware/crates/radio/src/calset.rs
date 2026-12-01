@@ -489,6 +489,72 @@ pub fn p_pwr_5_of_set(set: &[u8]) -> Option<[u16; 3]> {
     p_pwr_5(h.entries).ok().flatten()
 }
 
+/// Proposed 0094 (b; not in force before ON8ST decides, and (a) would not need it): where each
+/// Annex P value lives. A **unit** value is measured per unit and goes into the calibration set
+/// (A1.12); a **board** value is fixed in Table P-1 by a spec change and built into the firmware,
+/// never written over the network.
+pub mod values {
+    /// Where a value of Annex P lives under 0094 (b).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Kind {
+        /// In the calibration set (0094 item 2).
+        Unit,
+        /// In the build only (0094 item 3; Table P-4's kind column for P-RF-3; point 6).
+        Board,
+        /// Neither ("—", 0094 point 6): a fact, drill result or build value, settled by a spec
+        /// change and built where the firmware uses it; never data of a set.
+        Neither,
+    }
+
+    /// 0094 item 2: P-RX-2, P-SEN-1, P-SEN-5, P-PWR-1, P-PWR-5, P-ATU-1, and P-SEN-3 and P-RF-2
+    /// where they differ per unit (so a set may hold them).
+    pub const UNIT: [&str; 8] = ["P-RX-2", "P-SEN-1", "P-SEN-3", "P-SEN-5", "P-PWR-1", "P-PWR-5", "P-ATU-1", "P-RF-2"];
+    /// 0094 item 3: P-SEN-2, P-SEN-4, P-PWR-2, P-PWR-3, P-PWR-4, P-TIM; P-RF-3 (Table P-4, 0106);
+    /// and the board's design facts of point 6 (spec 0aa7b4a): P-RF-1, P-RF-4, P-RF-5, P-ANT-1.
+    pub const BOARD: [&str; 12] = ["P-SEN-2", "P-SEN-4", "P-PWR-2", "P-PWR-3", "P-PWR-4", "P-TIM-1", "P-TIM-2", "P-RF-1", "P-RF-3", "P-RF-4", "P-RF-5", "P-ANT-1"];
+
+    /// The kind of an Annex P id (0094 point 6): every other Annex P id is "—" (P-RX-1, P-TX-1,
+    /// P-NET-*, P-SYS-*, P-L2-*); `None` for an id outside Annex P.
+    pub fn kind(id: &[u8]) -> Option<Kind> {
+        if UNIT.iter().any(|u| u.as_bytes() == id) {
+            Some(Kind::Unit)
+        } else if BOARD.iter().any(|b| b.as_bytes() == id) {
+            Some(Kind::Board)
+        } else if g7250_proto::mgmt::payload::PARAMETER_IDS.iter().any(|k| k.as_bytes() == id) {
+            Some(Kind::Neither)
+        } else {
+            None
+        }
+    }
+
+    /// The unit values the freeze rule needs in the stored set (Annex P "Freeze rule", 0035:
+    /// groups P-RF, P-PWR, P-SEN and P-TIM, and P-RX-2, P-TX-1, P-ATU-1, P-ANT-1, P-SYS-9).
+    pub const FREEZE_UNIT: [&str; 8] = UNIT;
+
+    /// Record `tx` bit 4 under 0094 (b), item 4: the stored set holds every unit value of the
+    /// freeze rule, and the build holds every board value and the freeze rule's facts and drill
+    /// results, P-TX-1 and P-SYS-9 (point 6).
+    /// `build_complete` is the build's side; this build holds none (Annex P pending).
+    pub fn tx_bit_4(set_entries: &[u8], build_complete: bool) -> bool {
+        build_complete && FREEZE_UNIT.iter().all(|id| g7250_proto::mgmt::payload::calibration_value(set_entries, id).is_some())
+    }
+
+    /// The board values of this build: none yet (Annex P pending; the first build with P-PWR-2
+    /// follows the measurements, 0094 Cost).
+    pub const BUILD_COMPLETE: bool = false;
+
+    /// P-PWR-2 of this build (0094 (b) item 3, 0095's encoding of Table P-3): the bytes Table P-1
+    /// fixes by a spec change, decoded with [`super::PPwr2::decode`] as the reference model does;
+    /// `None` until the measurements (LIMIT_SWR and LIMIT_PA_TEMP read 0 until then, item 5).
+    pub const BUILD_P_PWR_2: Option<&[u8]> = None;
+}
+
+/// A set entry that is not a unit value under 0094 (b) point 6: a board id or a "—" id, never data
+/// of a set (48, as an unknown id).
+pub fn holds_board_value(entries: &[u8]) -> bool {
+    payload::calibration_entries(entries).flatten().any(|(id, _)| matches!(values::kind(id), Some(values::Kind::Board | values::Kind::Neither)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -835,5 +901,40 @@ mod tests {
 
     fn set_of(entries: &[(&str, &[u8])]) -> std::vec::Vec<u8> {
         set(entries)
+    }
+
+    #[test]
+    fn unit_values_go_into_the_set_board_values_never_and_tx_bit_4_needs_both_0094_b() {
+        use super::values::*;
+        assert_eq!(kind(b"P-PWR-1"), Some(Kind::Unit));
+        assert_eq!(kind(b"P-PWR-2"), Some(Kind::Board));
+        assert_eq!(kind(b"P-RF-3"), Some(Kind::Board), "Table P-4 kind column");
+        assert_eq!(kind(b"P-SYS-9"), Some(Kind::Neither), "a drill result (point 6)");
+        assert_eq!(kind(b"P-ANT-1"), Some(Kind::Board), "a design fact of the board (point 6)");
+        assert_eq!(kind(b"P-XX-9"), None, "not an Annex P id");
+        // Every Annex P id has a kind (point 6).
+        for id in g7250_proto::mgmt::payload::PARAMETER_IDS {
+            assert!(kind(id.as_bytes()).is_some(), "{id}");
+        }
+        // No id is both, and every placed id is an Annex P id.
+        for u in UNIT {
+            assert!(!BOARD.contains(&u), "{u}");
+            assert!(g7250_proto::mgmt::payload::PARAMETER_IDS.contains(&u));
+        }
+        for b in BOARD {
+            assert!(g7250_proto::mgmt::payload::PARAMETER_IDS.contains(&b));
+        }
+        // A set with a board value: refused (48 in SET_CALIBRATION).
+        assert!(holds_board_value(&set(&[("P-PWR-1", &[1]), ("P-TIM-2", &[0; 8])])[8..]));
+        assert!(!holds_board_value(&set(&[("P-PWR-1", &[1]), ("P-RF-2", &[0; 5])])[8..]));
+        assert!(holds_board_value(&set(&[("P-PWR-1", &[1]), ("P-TX-1", &[1])])[8..]), "a \"—\" id: never in a set");
+        assert!(holds_board_value(&set(&[("P-RF-1", &[1])])[8..]), "a board design fact");
+        // tx bit 4: every unit value of the freeze rule in the set and the build's board values.
+        let all: std::vec::Vec<(&str, &[u8])> = FREEZE_UNIT.iter().map(|id| (*id, &[0u8][..])).collect();
+        let full = set(&all);
+        assert!(tx_bit_4(&full[8..], true));
+        assert!(!tx_bit_4(&full[8..], false), "the build lacks its board values");
+        assert!(!tx_bit_4(&set(&all[1..])[8..], true), "one unit value missing");
+        assert!(!BUILD_COMPLETE, "this build holds no board value yet");
     }
 }

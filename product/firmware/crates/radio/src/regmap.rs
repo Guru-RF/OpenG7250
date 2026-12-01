@@ -286,7 +286,8 @@ impl RegMap {
             FAULT_CLEAR => 0,
             LIMIT_TX_TIME => self.tx_time_in_force(),
             LIMIT_FWD_POWER => self.fwd_power_in_force(),
-            // S2 and T3 need the calibration set (P-PWR-2): no value in force yet.
+            // S2 and T3 (P-PWR-2): under proposed 0094 (b) "once the build holds S2 and T3"
+            // (0074 reworded), a board value; no build holds them yet.
             LIMIT_SWR | LIMIT_PA_TEMP => 0,
             // Only the registers of present sensors exist (telemetry::PRESENT; T-B9-06).
             TLM_PA_TEMP0 => self.tlm.pa_temp as u32,
