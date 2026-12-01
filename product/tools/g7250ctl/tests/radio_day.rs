@@ -415,3 +415,17 @@ fn measure_pwr_keys_only_with_its_limits_in_force() {
     assert!(text.contains("1 steps written") && err.lock().unwrap().contains("a dry run: going on"), "{text}");
     std::fs::remove_dir_all(&day.dir).unwrap();
 }
+
+#[test]
+fn a_command_does_not_take_another_hosts_session() {
+    let day = rx_day("owner", Bench { other_owner: true, ..Bench::test_build() });
+    std::fs::write(day.dir.join("points.txt"), "s0 supply_set_mV=13800 dmm_mV=13800\n").unwrap();
+    let op = day.run("measure supply", &["--out", "s.csv", "--points", "points.txt"]);
+    let (err, mut child) = (op.err.clone(), op.child);
+    let code = child.wait().unwrap().code();
+    thread::sleep(Duration::from_millis(100));
+    let err = err.lock().unwrap().clone();
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("a P2 session runs (owner 192.168.1.10:50000): end it first; starting one would take it over"), "{err}");
+    std::fs::remove_dir_all(&day.dir).unwrap();
+}

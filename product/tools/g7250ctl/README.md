@@ -355,6 +355,13 @@ clear and PA enable clear on every path. Dropping a session unkeys it and sends 
 
 ## Measurement tools (Annex P)
 
+Every command that runs a P2 session first reads IDENTIFY (tag 14, the owner) over its own
+socket. It refuses to start while another host's session runs, since on fw/v2 any C&C packet
+from another IP:port takes the session over. A target with no management answer gets a note.
+If the session is taken over anyway (TX_ARM_STATE with drop reason 4, TAKEOVER, in a push that
+changes it), the command stops with that error and sends nothing more, not even its stop: any
+packet would take the session back.
+
 `capture --map FILE --test ID --scope N=FILE.csv... [--time-unit s|ms|us] [--into FILE]
 --out FILE` turns a scope's CSV exports into the testbench's readings file, for the radio
 harness's RF-path tests (tb/v1.1 readings.py `capture`). It reads only files.

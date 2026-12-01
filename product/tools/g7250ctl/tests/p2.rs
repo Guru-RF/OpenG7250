@@ -34,6 +34,8 @@ struct Fake {
     seen: Seen,
     /// What SAFETY_STATE reads (0 normal, 1 fault); a test may set it.
     safety: Arc<AtomicU32>,
+    /// The fake's TX_ARM_STATE, pushed with every status packet; a test may set it.
+    arm: Arc<AtomicU32>,
 }
 
 fn bind_all() -> (u16, Vec<UdpSocket>) {
@@ -141,7 +143,7 @@ fn fake_with(arm: ArmAnswer, fill: u32) -> Fake {
             }
         });
     }
-    Fake { radio: Radio { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), offset }, seen, safety }
+    Fake { radio: Radio { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), offset }, seen, safety, arm: arm_state }
 }
 
 fn client() -> UdpSocket {
@@ -751,4 +753,36 @@ fn p2_session_shows_unfilled_words_as_not_filled() {
         assert_eq!(out.status.code(), Some(0), "{text}");
         assert!(text.contains(want) && !text.contains(not), "status_fill {fill:#x}: {text}");
     }
+}
+
+#[test]
+fn a_takeover_ends_the_session_and_nothing_more_is_sent() {
+    let f = fake(ArmAnswer::Accept);
+    let mut s = Session::new(client(), f.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    s.pump(Instant::now() + Duration::from_millis(250), &mut |_| {}).unwrap();
+    // Another host takes the session: the radio pushes TX_ARM_STATE with drop reason 4 and a new
+    // generation (fw/v2 TxCore::takeover).
+    f.arm.store(2 << 24 | 4 << 16, Ordering::SeqCst);
+    let e = s.pump(Instant::now() + Duration::from_millis(500), &mut |_| {}).unwrap_err();
+    assert!(e.to_string().contains("taken over by another host") && s.taken_over(), "{e}");
+    thread::sleep(Duration::from_millis(50));
+    let before = hp_packets(&f).len();
+    s.stop().unwrap();
+    assert!(s.set_ddc0_hz(7_000_000).is_err(), "nothing is sent after a takeover");
+    drop(s);
+    thread::sleep(Duration::from_millis(250));
+    assert_eq!(hp_packets(&f).len(), before, "no keepalive, no stop packet: the session is the other host's");
+}
+
+#[test]
+fn an_old_takeover_in_the_first_push_is_not_one() {
+    // The last drop reason of an earlier session (4) stands in the first push of this one.
+    let f = fake(ArmAnswer::Accept);
+    f.arm.store(1 << 24 | 4 << 16, Ordering::SeqCst);
+    let mut s = Session::new(client(), f.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    s.pump(Instant::now() + Duration::from_millis(400), &mut |_| {}).unwrap();
+    assert!(!s.taken_over());
+    s.stop().unwrap();
 }

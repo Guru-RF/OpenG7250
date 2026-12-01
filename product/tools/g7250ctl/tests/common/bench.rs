@@ -65,12 +65,14 @@ pub struct Bench {
     /// The highest LIMIT_FWD_POWER the radio takes; above it the write gets LOOSER_LIMIT and the
     /// value in force stays.
     pub fwd_limit_max_mw: u32,
+    /// Another host's P2 session runs (IDENTIFY tag 14 names its owner).
+    pub other_owner: bool,
 }
 
 impl Bench {
     /// A test build on an open bus gate, at 13.8 V, nothing on the antenna port but 50 ohm.
     pub fn test_build() -> Bench {
-        Bench { supply_mv: 13_800, generator: None, load_ohm: 50, product_build: false, gate_open: true, fwd_limit_max_mw: 100_000 }
+        Bench { supply_mv: 13_800, generator: None, load_ohm: 50, product_build: false, gate_open: true, fwd_limit_max_mw: 100_000, other_owner: false }
     }
 }
 
@@ -138,7 +140,7 @@ fn record(ddc0: bool) -> Vec<(u16, u32)> {
 
 /// IDENTIFY of an idle radio with its secret set: as `identify_payload`, with a serial, tag 11
 /// (secret set) 1 and tag 14 (the owner) zeros.
-fn identify() -> Vec<u8> {
+fn identify(other_owner: bool) -> Vec<u8> {
     let base = super::identify_payload(0xaa, 1000);
     let mut p = Vec::new();
     let mut i = 0;
@@ -146,6 +148,7 @@ fn identify() -> Vec<u8> {
         let (t, n) = (base[i], base[i + 1] as usize);
         let v = &base[i + 2..i + 2 + n];
         match t {
+            14 if other_owner => p.extend([14, 6, 192, 168, 1, 10, 0xC3, 0x50]),
             14 => p.extend([14, 6, 0, 0, 0, 0, 0, 0]),
             _ => p.extend([&[t, n as u8][..], v].concat()),
         }
@@ -255,7 +258,7 @@ pub fn bench_fake(start: Bench) -> BenchFake {
                         let id = q.header.request_id;
                         let authed_ok = q.trailer.is_some_and(|t| auth::verify(&SECRET, &r.challenge, q.signed, t));
                         let (status, payload): (Status, Vec<u8>) = match cmd {
-                            Command::Identify => (Status::Ok, identify()),
+                            Command::Identify => (Status::Ok, identify(bench.lock().unwrap().other_owner)),
                             Command::GetChallenge => {
                                 let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
                                 r.challenge = auth::sha256(&t.to_be_bytes())[..16].try_into().unwrap();

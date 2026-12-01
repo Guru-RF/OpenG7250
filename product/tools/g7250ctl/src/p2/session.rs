@@ -232,6 +232,12 @@ pub struct Carrier {
     pub signal: Signal,
 }
 
+/// TX_ARM_STATE \[23:16\]: the last drop reason TAKEOVER (Table B8-3; fw/v2 tx.rs DropReason).
+pub const DROP_TAKEOVER: u8 = 4;
+
+/// The error of a session another host took over.
+pub const TAKEN_OVER: &str = "the P2 session was taken over by another host (TX_ARM_STATE drop reason 4, TAKEOVER): this session stops and does not take it back";
+
 pub struct Session {
     sock: UdpSocket,
     radio: Radio,
@@ -266,6 +272,11 @@ pub struct Session {
     last_ptt_at: Option<Instant>,
     /// Every register value the radio pushed or answered, latest first wins.
     pub registers: BTreeMap<u16, u32>,
+    /// The first TX_ARM_STATE of this session: its last drop reason may be an old one, so only a
+    /// later push that changes it can tell of a takeover.
+    arm_seen: Option<u32>,
+    /// Another host took the session over: nothing more is sent.
+    taken_over: bool,
     buf: Vec<u8>,
 }
 
@@ -290,6 +301,8 @@ impl Session {
             arm_at: None,
             last_ptt_at: None,
             registers: BTreeMap::new(),
+            arm_seen: None,
+            taken_over: false,
             buf: vec![0u8; 2048],
         }
     }
@@ -300,6 +313,11 @@ impl Session {
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.sock.local_addr()
+    }
+
+    /// Another host took this session over (TX_ARM_STATE drop reason 4).
+    pub fn taken_over(&self) -> bool {
+        self.taken_over
     }
 
     pub fn running(&self) -> bool {
@@ -320,6 +338,10 @@ impl Session {
     }
 
     fn send(&mut self, radio_port: u16, build: impl FnOnce(u32) -> Vec<u8>) -> io::Result<()> {
+        // A session another host took over sends nothing more: any packet would take it back.
+        if self.taken_over {
+            return Err(io::Error::new(io::ErrorKind::ConnectionAborted, TAKEN_OVER));
+        }
         let seq = self.next_seq(radio_port);
         let p = build(seq);
         self.sock.send_to(&p, self.radio.addr(radio_port))?;
@@ -332,6 +354,9 @@ impl Session {
     }
 
     fn send_hp_numbered(&mut self, n: u32) -> io::Result<()> {
+        if self.taken_over {
+            return Err(io::Error::new(io::ErrorKind::ConnectionAborted, TAKEN_OVER));
+        }
         let hp = self.hp;
         debug_assert!(!hp.ptt || self.keying, "PTT only inside key_carrier");
         // Every High Priority packet (keepalive, key edge, set_tx, stop, a test's copy) goes out
@@ -369,6 +394,7 @@ impl Session {
         self.hw_timer = setup.hw_timer;
         // A new session numbers its High Priority packets from 1 again (B11.6a).
         self.hp_next = 1;
+        self.arm_seen = None;
         self.send(port::GENERAL, |s| packets::general(s, setup.hw_timer, false))?;
         self.send(port::DDC_SPECIFIC, |s| packets::ddc_specific(s, setup.ddc0_rate.is_some(), setup.ddc0_rate.unwrap_or(48)))?;
         self.send(port::DUC_SPECIFIC, packets::duc_specific)?;
@@ -393,6 +419,10 @@ impl Session {
 
     /// Stop the session (B5.4): run clear.
     pub fn stop(&mut self) -> io::Result<()> {
+        // Taken over: the session is the other host's now, and a run-clear packet would take it.
+        if self.taken_over {
+            return Ok(());
+        }
         self.hp.run = false;
         self.hp.ptt = false;
         self.keying = false;
@@ -510,6 +540,17 @@ impl Session {
             if let Some(i) = r? {
                 if let Incoming::Registers(pairs) = &i {
                     self.registers.extend(pairs.iter().copied());
+                    if let Some(v) = pairs.iter().rev().find(|(a, _)| *a == regs::TX_ARM_STATE).map(|(_, v)| *v) {
+                        if self.running && self.arm_seen.is_some_and(|seen| seen != v) && (v >> 16) as u8 == DROP_TAKEOVER {
+                            // Another host took the session (fw/v2: any C&C from another
+                            // IP:port). Stop sending, or the keepalive would take it back.
+                            self.running = false;
+                            self.keying = false;
+                            self.taken_over = true;
+                            return Err(io::Error::new(io::ErrorKind::ConnectionAborted, TAKEN_OVER));
+                        }
+                        self.arm_seen.get_or_insert(v);
+                    }
                 }
                 return Ok(Some(i));
             }

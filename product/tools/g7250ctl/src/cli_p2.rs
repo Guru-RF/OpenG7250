@@ -38,9 +38,27 @@ impl Target {
         Ok(Radio { ip, offset: self.port_offset })
     }
 
-    /// A session on `sock` to this target, numbered or not as asked.
+    /// A session on `sock` to this target, numbered or not as asked. Another host's running
+    /// session is not taken over: on fw/v2 any C&C packet from another IP:port takes the session,
+    /// so the IDENTIFY owner (tag 14) is read first, over the same socket, and a session that
+    /// runs refuses the start. A target with no management answer gets a note.
     pub fn session(&self, sock: std::net::UdpSocket) -> Result<Session, (u8, String)> {
-        let mut s = Session::new(sock, self.radio()?);
+        let radio = self.radio()?;
+        let mut c = g7250ctl::transport::Client::with_socket(sock.try_clone().map_err(|e| (exit::ERROR, e.to_string()))?).map_err(|e| (exit::ERROR, e.to_string()))?;
+        c.policy.interval = std::time::Duration::from_millis(150);
+        c.policy.retransmits = 2;
+        match g7250ctl::reads::identify(&mut c, radio.addr(7251)) {
+            Ok(a) => {
+                let i = g7250_proto::mgmt::payload::Identify::decode(&a.payload).expect("checked by reads::identify");
+                if i.owner != ([0; 4], 0) {
+                    let o = i.owner.0;
+                    return Err((exit::STATUS, format!("a P2 session runs (owner {}.{}.{}.{}:{}): end it first; starting one would take it over", o[0], o[1], o[2], o[3], i.owner.1)));
+                }
+            }
+            Err(e) => eprintln!("note: the session owner not checked (no IDENTIFY answer: {e})"),
+        }
+        drop(c);
+        let mut s = Session::new(sock, radio);
         s.hp_numbered = !self.hp_unnumbered;
         Ok(s)
     }
