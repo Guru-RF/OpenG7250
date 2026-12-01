@@ -100,6 +100,8 @@ echo "[2zf] take_images: an image folder from its own SHA256SUMS only, test/ fla
 python3 tests/baseline/take_images_check.py >/dev/null 2>&1 && ok take_images || bad take_images
 echo "[2zg] mklist adds the bench's registered tests that its catalogue lacks (t_emu_a3, t_emu_b10) (no emulator)"
 python3 tests/baseline/extra_tests_check.py >/dev/null 2>&1 && ok extra_tests || bad extra_tests
+echo "[2zh] docs/EMU-JOB-STATUS.md names every model and fixture, the format minor, the T-EMU count and the timing list (no emulator)"
+python3 tests/baseline/status_doc_check.py >/dev/null 2>&1 && ok status_doc || bad status_doc
 echo "[2zf] lane/quiet_watch.py: a quiet part's T-A1-100, T-B4-19, T-B8-04 flagged more than 10 % over the host runs' maximum (no emulator)"
 python3 tests/baseline/quiet_watch_check.py >/dev/null 2>&1 && ok quiet_watch || bad quiet_watch
 
