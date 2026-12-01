@@ -761,3 +761,223 @@ def t_b10_38(ctx: Ctx):
             h.stop()
     if not fifo:
         ctx.part("'DUC I&Q is still transmitted': duc.fifo (reference model)")
+
+
+# ---- M4 bodies, batch 4: the ATU tune cycle (T-B10-14, -22, -23, -28, -30, -31) -------------------------------------
+NOT_ARMED_W = "NOT_ARMED"
+
+
+def atu_owner(ctx, h, arm: bool = True):
+    """t_atu.setup's owner (class CW, PA enabled, DUC0 at 14.05 MHz), armed or not."""
+    from .p2 import PORT_REG, parse_regs
+    from .t_atu import F_TX, NOOP_S, setup
+    radio_wait(ctx, NOOP_S + 0.2)  # a cycle of an earlier test may have ended < 2 s ago: a start would be a no-op
+    if arm:
+        setup(ctx, h)
+        return
+    from .p2 import need_record
+    rec = need_record(ctx, h)
+    if not (rec[0x20] >> 4) & 1:
+        from .core import Blocked
+        from .t_cw import pending_reason
+        raise Blocked(pending_reason(ctx))
+    h.start(pa=True)
+    h.keepalive(duc0_hz=F_TX)
+    h.recv(0.3, PORT_REG)
+    h.write([(TX_MODE_CLASS, 2)])
+
+
+def need_sim(ctx) -> bool:
+    return "atu.sim" in ctx.endpoint.get("fixtures", [])
+
+
+@test("T-B10-14", whole=True)
+def t_b10_14(ctx: Ctx):
+    """ATU_TUNE without arm does not tune; with arm it tunes within its time limit."""
+    from .t_atu import ATU_STATE, ATU_TUNE, atu_state, ended, start, tx_state, wait
+    with Host(ctx.net) as h:
+        atu_owner(ctx, h, arm=False)
+        try:
+            ws = write_status(h.write([(ATU_TUNE, 1)]))
+            ctx.check("not armed: ATU_TUNE = 1 rejected with NOT_ARMED", any(r == NOT_ARMED_W for _, _, r in ws), str(ws))
+            wait(h, 0.3)
+            ts = tx_state(h)
+            ctx.check("and no tune: not keyed, ATU_STATE not 2", (ts or 0) & 1 == 0 and atu_state(h) != 2,
+                      f"TX_STATE {ts}, ATU_STATE {atu_state(h)}")
+        finally:
+            h.stop()
+    if not need_sim(ctx):
+        ctx.part("with arm, a tune that ends within its time limit: needs a way to end it tuned (atu.sim, model)")
+        return
+    with Host(ctx.net) as h:
+        atu_owner(ctx, h)
+        try:
+            ctx.fixture("atu.sim", result="tuned", after_ms=800)
+            if start(ctx, h, "armed"):
+                wait(h, 1.0)
+                ended(ctx, h, "armed: the tune ends tuned within its time limit", 11, 3)
+        finally:
+            ctx.fixture("atu.sim", result="tuned", tune_time_ms=11000)
+            h.stop()
+
+
+@test("T-B10-22")
+def t_b10_22(ctx: Ctx):
+    """ATU_TUNE = 1 while not armed is rejected with NOT_ARMED and does not start after a later arm."""
+    from .t_atu import ATU_TUNE, atu_state, tx_state, wait
+    with Host(ctx.net) as h:
+        from .p2 import PORT_REG, parse_regs
+        atu_owner(ctx, h, arm=False)
+        try:
+            ws = write_status(h.write([(ATU_TUNE, 1)]))
+            ctx.check("not armed: ATU_TUNE = 1 rejected with NOT_ARMED", any(r == NOT_ARMED_W for _, _, r in ws), str(ws))
+            w = arm_word(arm(h, (token(h) or 0) ^ ARM_MAGIC))
+            ctx.eq("then armed", None if w is None else w[0], 1)
+            wait(h, 0.4)
+            ts = tx_state(h)
+            ctx.check("the rejected ATU_TUNE does not start after the arm (not keyed, ATU_STATE not 2)",
+                      (ts or 0) & 1 == 0 and atu_state(h) != 2, f"TX_STATE {ts}, ATU_STATE {atu_state(h)}")
+        finally:
+            arm(h, 0)
+            h.stop()
+
+
+@test("T-B10-23")
+def t_b10_23(ctx: Ctx):
+    """During ATU tuning a PTT edge neither keys nor ends the tune; no High Priority packet for KEYED_TIMEOUT ends the
+    tune with ATU_STATE = 4."""
+    from .t_atu import F_TX, atu_state, start, tx_state, wait
+    with Host(ctx.net) as h:
+        atu_owner(ctx, h)
+        try:
+            if need_sim(ctx):
+                ctx.fixture("atu.sim", result="none", tune_time_ms=11000)  # the cycle runs until something ends it
+            if not start(ctx, h, "tuning"):
+                return
+            for _ in range(5):
+                h.keepalive(duc0_hz=F_TX, ptt=True)  # a PTT edge during the tune
+                h.recv(0.02)
+            ts = tx_state(h)
+            ctx.eq("a PTT edge during the tune: still the tune (keyed, source 4 ATU, ATU_STATE 2)",
+                   (None if ts is None else (ts & 1, ts >> 8 & 0xF), atu_state(h)), ((1, 4), 2))
+            h.keepalive(duc0_hz=F_TX)  # the last High Priority packet (PTT 0)
+            radio_wait(ctx, 0.7)  # none for longer than KEYED_TIMEOUT (500 ms)
+            ts = tx_state(h)
+            ctx.eq("no High Priority packet for KEYED_TIMEOUT: the tune ends, unkeyed, reason 2, ATU_STATE 4",
+                   ((unkey_word(ts) or (None,))[:2], atu_state(h)), ((0, 2), 4))
+        finally:
+            if need_sim(ctx):
+                ctx.fixture("atu.sim", result="tuned", tune_time_ms=11000)
+            h.stop()
+
+
+@test("T-B10-28")
+def t_b10_28(ctx: Ctx):
+    """ATU_TUNE = 1 while a tune cycle runs is a no-op and the cycle continues; ATU_TUNE = 0 aborts it and the cycle
+    ends unkeyed."""
+    from .t_atu import ATU_TUNE, atu_state, ended, start, tx_state, wait
+    with Host(ctx.net) as h:
+        atu_owner(ctx, h)
+        try:
+            if need_sim(ctx):
+                ctx.fixture("atu.sim", result="none", tune_time_ms=11000)
+            if not start(ctx, h, "tuning"):
+                return
+            wait(h, 0.2)
+            ws = write_status(h.write([(ATU_TUNE, 1)]))
+            ctx.eq("ATU_TUNE = 1 while the cycle runs: answered without rejection (a no-op)", ws, [])
+            wait(h, 0.2)
+            ts = tx_state(h)
+            ctx.eq("the cycle continues (keyed, source 4, ATU_STATE 2)",
+                   (None if ts is None else (ts & 1, ts >> 8 & 0xF), atu_state(h)), ((1, 4), 2))
+            ws = write_status(h.write([(ATU_TUNE, 0)]))
+            ctx.eq("ATU_TUNE = 0: accepted", ws, [])
+            wait(h, 0.1)
+            ended(ctx, h, "aborted by ATU_TUNE = 0", 1, 4)
+        finally:
+            if need_sim(ctx):
+                ctx.fixture("atu.sim", result="tuned", tune_time_ms=11000)
+            h.stop()
+
+
+@test("T-B10-31")
+def t_b10_31(ctx: Ctx):
+    """ATU_TUNE = 1 repeated 100 ms after a cycle ended is a no-op answered with ATU_STATE; 2 s after the end a new
+    cycle starts."""
+    from .t_atu import ATU_STATE, ATU_TUNE, atu_state, start, tx_state, wait
+    with Host(ctx.net) as h:
+        atu_owner(ctx, h)
+        try:
+            if need_sim(ctx):
+                ctx.fixture("atu.sim", result="none", tune_time_ms=11000)
+            if not start(ctx, h, "first cycle"):
+                return
+            wait(h, 0.2)
+            h.write([(ATU_TUNE, 0)])  # the end of the cycle
+            wait(h, 0.1)
+            ans = h.write([(ATU_TUNE, 1)])
+            ctx.eq("ATU_TUNE = 1 100 ms after the end: no rejection", write_status(ans), [])
+            ctx.check("and answered with ATU_STATE", value(ans, ATU_STATE) is not None, f"{ans}")
+            wait(h, 0.2)
+            ctx.eq("a no-op: not keyed, no new cycle", ((tx_state(h) or 0) & 1, atu_state(h)), (0, 4))
+            wait(h, 2.0)
+            start(ctx, h, "2 s after the end: a new cycle")
+            h.write([(ATU_TUNE, 0)])
+            wait(h, 0.1)
+        finally:
+            if need_sim(ctx):
+                ctx.fixture("atu.sim", result="tuned", tune_time_ms=11000)
+            h.stop()
+
+
+@test("T-B10-30", whole=True)
+def t_b10_30(ctx: Ctx):
+    """After a tune cycle that fails, is aborted or ends by a takeover, the RF path returns after RF gone to the state
+    for the receive frequency, the ATU to its stored state for that frequency or to bypass, and nothing is stored for
+    the TX frequency; ATU_STATE stays 4 until the next tune, and a TX request still keys (reference model; A3.9b item
+    7)."""
+    ctx.need("atu.sim")
+    from .t_atu import ATU_TUNE, atu_state, tx_state
+    from .t_m3_atu import CLASS_CW
+    from .t_m3_rfpath import F7, F14, S7, Path
+    for how in ("failed", "aborted"):
+        with Host(ctx.net) as h:
+            p = Path(ctx, h, ddc=F7, duc=F14, cls=CLASS_CW)
+            try:
+                ctx.fixture("atu.sim", result="failed" if how == "failed" else "none",
+                            after_ms=300 if how == "failed" else None, tune_time_ms=11000)
+                t0 = p.now()
+                ws = write_status(h.write([(ATU_TUNE, 1)]))
+                if not ctx.eq(f"{how}: ATU_TUNE = 1 starts a cycle", ws, []):
+                    continue
+                p.o.idle(0.15)
+                if how == "aborted":
+                    h.write([(ATU_TUNE, 0)])
+                p.o.idle(0.4)
+                ev = [e for e in p.events() if e["t_us"] >= t0]
+                rf_off = max((e["t_us"] for e in ev if e["kind"] == "rf" and e["value"] == 0), default=None)
+                rel = [(e["t_us"], e["value"]) for e in ev if e["kind"] == "relay"]
+                ctx.eq(f"{how}: the RF path back at the receive frequency's state (7 MHz)", rel[-1][1] if rel else None, S7)
+                ctx.check(f"{how}: and only after RF gone", rf_off is not None and bool(rel) and rel[-1][0] >= rf_off,
+                          f"rf 0 at {rf_off}, the last relay change {rel[-1] if rel else None}")
+                rec = [e["value"] for e in ev if e["kind"] == "atu_recall"]
+                ctx.eq(f"{how}: the ATU to the stored state for 7 MHz or bypass (nothing stored there: bypass)",
+                       rec[-1] if rec else 0, 0)
+                ctx.eq(f"{how}: ATU_STATE 4", atu_state(h), 4)
+                p.o.idle(0.5)
+                ctx.eq(f"{how}: ATU_STATE still 4 later", atu_state(h), 4)
+                t1 = p.now()
+                p.o.set(ptt=True)
+                p.o.idle(0.2)
+                ctx.eq(f"{how}: a TX request still keys", (tx_state(h) or 0) & 1, 1)
+                rec = [e["value"] for e in p.events() if e["kind"] == "atu_recall" and e["t_us"] >= t1]
+                ctx.eq(f"{how}: nothing stored for the TX frequency (the key recalls bypass at 14.2 MHz)",
+                       rec[0] if rec else 0, 0)
+                p.o.set(ptt=False)
+                p.o.idle(0.1)
+            finally:
+                ctx.fixture("atu.sim", result="tuned", tune_time_ms=11000)
+                p.o.set(ptt=False)
+                p.stop()
+                h.stop()
+    ctx.part("a cycle that ends by a takeover: needs a second bench host taking the session (net.hosts)")
