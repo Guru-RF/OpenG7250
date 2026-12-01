@@ -195,6 +195,9 @@ fn main() {
         loop {
             let mut pass: Vec<(u16, SocketAddrV4, Vec<u8>)> = Vec::new();
             for (p, s) in &socks {
+                if *p == g7250_refmodel::codes::port::HIGH_PRIORITY {
+                    radio.on_1027_read(now()); // hp_gap_max_us: a pass that reads port 1027
+                }
                 if let Ok((n, from)) = s.recv_from(&mut buf) {
                     let SocketAddr::V4(src) = from else { continue };
                     pass.push((*p, src, buf[..n].to_vec()));
