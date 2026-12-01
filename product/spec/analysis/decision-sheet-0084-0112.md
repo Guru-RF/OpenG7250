@@ -80,7 +80,11 @@ Also for your answer, from `analysis/measurement-protocols.md` (analysis, not de
 ## Third trial (uncounted), per decision
 
 The verdicts emu sent on 2026-12-01: an **uncounted** trial of the proposed decisions. Image fw-m2
-prep/all2 26a19e0, which holds 0084–0108 without 0105, so 0105 and 0110–0112 were not in it. Bench
+prep/all2 26a19e0. From fw-m2's branch list, as openg7250 gives it (the first report's "0084–0108
+without 0105" was too broad), it held 0084, 0085, 0086, 0088, 0089, 0091, 0095, 0098, 0099, 0100,
+0101, 0102, 0103, 0104, 0107 and 0108. It had no prep branch for 0087, 0090, 0092, 0093, 0094, 0096,
+0097, 0106, 0109, 0110 or 0111 (several of those are spec-only); 0105 and 0112 are kept apart. A
+decision not in the image has no evidence from this trial, whatever its tests show. Bench
 tb/proposed 09476f4, emulator bb33b50 with `emulator.proposed`, run 18:36–20:03. Totals over the
 whole run as reported: pass 146, fail 3, skip 58, blocked 18, error 0, of 225. One of the three
 fails, T-A1-96, is since corrected to "not judged" (below).
@@ -97,18 +101,19 @@ fails, T-A1-96, is since corrected to "not judged" (below).
 | 0086 | T-B10-48 skip |
 | 0088 | T-A3-61 pass; T-A3-21, T-B10-13 not run |
 | 0089 | T-A3-65 skip |
-| 0090 | T-A3-66 skip |
+| 0090 | T-A3-66 skip (0090 not in the image: not evidence) |
 | 0091 | T-B8-14 not run |
-| 0094 | T-A1-87 pass; T-A3-03 pass; T-A1-64 skip; T-A1-96 not judged (below) |
+| 0094 | not evidence for 0094: the image had no 0094 code. T-A1-87 pass (it counts for 0084), T-A3-03 pass, T-A1-64 skip, T-A1-96 not judged (below) |
 | 0095 | T-A1-102 pass |
-| 0098, 0099, 0100, 0101, 0102, 0103, 0106 | T-A1-103, T-B8-22, T-B8-23, T-B8-24, T-B9-07, T-A3-67, T-A1-105: each skip |
+| 0098, 0099, 0100, 0101, 0102, 0103 | T-A1-103, T-B8-22, T-B8-23, T-B8-24, T-B9-07, T-A3-67: each skip |
+| 0106 | T-A1-105 skip (0106 not in the image: not evidence) |
 | 0104 | T-A1-86 skip; T-A1-92 skip |
-| 0105 | T-A1-104 skip (0105 not in the image) |
+| 0105 | T-A1-104 skip (0105 kept apart, not in the image: not evidence) |
 | 0107 | T-A3-68 skip; T-B8-13 not run |
 | 0108 | T-B5-24 skip |
-| 0110 | T-B5-12 **fail** (0110 not in the image) |
-| 0111 | T-B11-12 **fail**; T-A1-12 not run (0111 not in the image) |
-| 0112 | T-A1-106 not run (not in the image) |
+| 0110 | T-B5-12 **fail** (0110 not in the image: not evidence) |
+| 0111 | T-B11-12 **fail**; T-A1-12 not run (0111 not in the image: not evidence) |
+| 0112 | T-A1-106 not run (0112 kept apart, not in the image) |
 | 0087, 0092, 0093, 0096, 0097, 0109 | no test (process decisions, or checked through other tests) |
 
 The fails, as emu reports them. emu's totals count T-A1-96 among them; emu and openg7250 have
@@ -122,5 +127,5 @@ since corrected it:
 
 So no fail points at a proposed decision's text. The many skips say that most of the decisions' own
 tests cannot yet be judged on the emulator: they need the TX path (M4) or a fixture
-(`analysis/coverage-audit-m1-m5.md` O1). Where they ran, they pass: T-A1-87, T-A1-102, T-A3-03 and
-T-A3-61. This trial counts for nothing; the counted run of item 3 is still to come.
+(`analysis/coverage-audit-m1-m5.md` O1). Where a decision in the image had a test that ran, it passed: T-A1-87 (0084), T-A1-102 (0095) and
+T-A3-61 (0088). T-A3-03 passed too, but under 0094, which the image did not hold. This trial counts for nothing; the counted run of item 3 is still to come.
