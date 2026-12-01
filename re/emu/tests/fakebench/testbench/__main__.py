@@ -1935,8 +1935,11 @@ def run_test(tid, ep):
                       a1.get("ok") and (ac.get("value") or {}).get("cleared") is True and (ac.get("value") or {}).get("state_before") == "armed" and cf1 == "none",
                       "%s %s" % (ac, cf1)),
                 check("refused: clear false, clear with other arguments", all(b.get("ok") is False for b in bad), str(bad)),
+                # the three clears named (other fixtures' options may stand beside them: sensor.raw, fpga.rx and
+                # sensor.set since 2026-11-30, flash.ecc's bus_fault since 2026-12-01; until 2026-12-01 this
+                # asked for the three alone and failed since 2026-11-30)
                 check("the endpoint names the clears: fixture_options {power.cut, flash.fault, cpu.fault: [clear]}",
-                      opts == {"power.cut": ["clear"], "flash.fault": ["clear"], "cpu.fault": ["clear"]}, str(opts)),
+                      all("clear" in (opts or {}).get(k, []) for k in ("power.cut", "flash.fault", "cpu.fault")), str(opts)),
                 check("with nothing armed: power.cut {cleared: []}, flash.fault {cleared: false}, cpu.fault {cleared: false, state_before: none}, all ok",
                       all(x.get("ok") for x in z) and zv[0] == {"cleared": []} and zv[1] == {"cleared": False}
                       and zv[2] == {"cleared": False, "state_before": "none"}, str(z)),

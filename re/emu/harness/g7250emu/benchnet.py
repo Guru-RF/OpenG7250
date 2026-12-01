@@ -1374,7 +1374,8 @@ class FixtureServer:
                                           "lease_s": d.lease_s, "nak_next": d.nak_next, "binding": d.binding}}
         if op == "net.endpoint":
             br = self.bridge_getter() if self.bridge_getter else None
-            return {"ok": True, "value": dict(br.endpoint(self.port, self.OFFERED), **self.endpoint_extra)} if br else {"ok": False, "error": "no bridge"}
+            offered = [f for f in self.OFFERED if f != "cpu.fault" or getattr(self, "fault_stub", True)]
+            return {"ok": True, "value": dict(br.endpoint(self.port, offered), **self.endpoint_extra)} if br else {"ok": False, "error": "no bridge"}
         if op == "link.set":
             sp = args.get("speed")
             if sp not in (0, 10, 100):
@@ -1903,6 +1904,12 @@ class FixtureServer:
                     return {"ok": False, "error": "no thread-mode moment with FAULTMASK 0 within within_us (%d samples held by "
                                                   "FAULTMASK 1)" % rec["held_by_faultmask_set"], "carried_out": False, "value": rec}
                 return {"ok": True, "value": rec}
+            if not getattr(self, "fault_stub", True):
+                # the stub memory is mapped only for a test that needs cpu.fault (2026-12-01): a read or a clear is
+                # answered as before, an arming call is not carried out
+                return {"ok": False, "error": "cpu.fault not offered in this test: its stub memory is mapped only for a test "
+                                              "that needs cpu.fault (the list's needs; lane/mklist.py CPU_FAULT_TESTS until "
+                                              "the bench declares it)", "carried_out": False}
             mode, exc, within = args.get("mode", "any"), args.get("exception"), args.get("within_us", 1000000)
             if mode not in ("any", "thread", "handler"):
                 return {"ok": False, "error": "mode must be any, thread or handler"}

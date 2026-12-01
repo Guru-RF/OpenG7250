@@ -105,7 +105,8 @@ GENERIC = [
     ("repl", P("platforms", "g7250_main_iwdg.repl")),
     # GPIOE with the RF FPGA on its pins (his/80), DRDY at the his/80 rate
     # cpu.fault (0075, way (a)): the emulator's own stub memory with the undefined instruction, in a
-    # range the chip leaves reserved (a fetch there would fault on the chip; nothing of the image is there)
+    # range the chip leaves reserved (a fetch there would fault on the chip; nothing of the image is there).
+    # Since 2026-12-01 mapped only in a boot whose test needs cpu.fault (build_product_resc fault_stub)
     ("str", 'faultstub: Memory.MappedMemory @ sysbus 0x0FFF0000 { size: 0x1000 }'),
     ("cs", P("models", "csharp", "G7250Gpioe.cs")),
     ("cmd", "sysbus Unregister sysbus.gpioPortE"),
@@ -320,13 +321,15 @@ def erased_flash(out):
 
 
 def build_product_resc(elf, out, console, log, ch_port, agent_port, boot="standin", flash_image=None, pwr_cr3=None,
-                       flash_erase_us=0, flash_preload=(), boot_forces=(), boot_lines=()):
+                       flash_erase_us=0, flash_preload=(), boot_forces=(), boot_lines=(), fault_stub=False):
     """A product boot for a g7250-testlist run: the generic models, the CH394
     with the runner's network bridge and the bench agent; runs until the
     runner quits it. Power-on and every reset boot per BOOT_MODES[boot]."""
     lines = ['mach create "product"',
              'machine LoadPlatformDescription @%s' % P("platforms", "g7250_main.repl")]
     for kind, val in GENERIC:
+        if kind == "str" and val.startswith("faultstub:") and not fault_stub:
+            continue                           # the cpu.fault stub memory: only for a test that needs cpu.fault
         if kind == "repl" and val == IWDG_REPL:
             lines.append("machine LoadPlatformDescription @%s" % iwdg_repl(out, BOOT_MODES[boot][0]))
             continue

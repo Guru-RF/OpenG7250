@@ -155,7 +155,7 @@ class Boot:
     """One emulator process with its bridge, agent and fixture server."""
 
     def __init__(self, pr, elf, out, boot="standin", pwr_cr3=None, no_address=False, flash_erase_us=0, flash_preload=(),
-                 dhcp_on=False):
+                 dhcp_on=False, fault_stub=False):
         self.pr, self.elf, self.out, self.boot = pr, elf, out, boot
         self.pwr_cr3, self.no_address = pwr_cr3, no_address
         self.flash_erase_us, self.flash_preload = flash_erase_us, list(flash_preload)
@@ -165,6 +165,9 @@ class Boot:
         self.fixtures = benchnet.FixtureServer(lambda: self.agent, self.power_cycle, lambda: self.bridge)
         self.fixtures.image_dir = os.path.dirname(os.path.abspath(elf))     # store.map (0104): the image folder
         self.fixtures.flash_preloaded = bool(self.flash_preload)      # flash.dump is refused then
+        # the cpu.fault stub memory (0x0FFF0000) only for a test that needs cpu.fault (2026-12-01); without it cpu.fault
+        # is not in the endpoint's fixtures and an arming call answers ok false
+        self.fault_stub = self.fixtures.fault_stub = bool(fault_stub)
         self.bridge.now_us = self.agent.now_us
         self.proc = None
         self.dead_pids = set()
@@ -190,7 +193,8 @@ class Boot:
                                                          flash_erase_us=self.flash_erase_us,
                                                          flash_preload=self.flash_preload,
                                                          boot_forces=list(getattr(getattr(self, "fixtures", None), "boot_forces", [])),
-                                                         boot_lines=(self.fixtures.boot_lines() if getattr(self, "fixtures", None) else [])))
+                                                         boot_lines=(self.fixtures.boot_lines() if getattr(self, "fixtures", None) else []),
+                                                         fault_stub=getattr(self, "fault_stub", False)))
         env = dict(os.environ)
         # CH394 socket log of this boot (OPEN/CLOSE with port and emulated time)
         env["G7250_SOCKLOG"] = os.path.join(self.out, "sockets.jsonl" if self.boots == 1 else "sockets-boot%d.jsonl" % self.boots)
@@ -495,8 +499,10 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
         test_t0 = time.time()
         tdir = os.path.join(root, t["id"]) if not per_list else os.path.join(root, "list")
         try:
+            stub = (any("cpu.fault" in (dict(defaults, **x).get("needs") or []) for x in spec.get("tests", [])) if per_list
+                    else "cpu.fault" in (t.get("needs") or []))
             bt = shared if per_list and shared else Boot(pr, elf, tdir, boot, pwr_cr3, no_address, flash_erase_us, flash_preload,
-                                                         dhcp_on)
+                                                         dhcp_on, fault_stub=stub)
         except Exception as ex:  # noqa: BLE001
             results.append({"id": t["id"], "status": "error", "reason": "runner: %s" % ex})
             continue
@@ -509,7 +515,7 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
                 bt.close()
             continue
         try:
-            ep = bt.bridge.endpoint(bt.fixtures.port, offered)
+            ep = bt.bridge.endpoint(bt.fixtures.port, [f for f in offered if f != "cpu.fault" or bt.fault_stub])
         except Exception as ex:  # noqa: BLE001
             results.append({"id": t["id"], "status": "error", "reason": "runner: %s" % ex})
             if not per_list:

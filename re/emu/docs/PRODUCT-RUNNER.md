@@ -453,7 +453,11 @@ and does not call it yet.
   `waited_for_faultmask_us`; a window with no such moment ends "missed" and the read answers ok false naming
   FAULTMASK; handler: IPSR not 0, or the one `exception` number given, 2 to 178; any), the PC is set to
   an undefined instruction (UDF) in the emulator's own stub memory at 0x0FFF0000 (a range the chip
-  leaves reserved; a fetch there on the chip would itself fault). The whole stub (4 KiB) is UDF, with a
+  leaves reserved; a fetch there on the chip would itself fault). Since 2026-12-01 the stub memory is mapped only
+  in a boot whose test needs `cpu.fault` (the list's `needs`; lane/mklist.py adds it to CPU_FAULT_TESTS, T-A3-62,
+  until the bench declares it; a per-list boot maps it when any of its tests needs it). Without the need, cpu.fault
+  is not in the endpoint's `fixtures`, a read or a clear answers as before, and an arming call answers ok false
+  "cpu.fault not offered in this test", not carried out (tests/baseline/fault_stub_check.py). The whole stub (4 KiB) is UDF, with a
   branch-to-self (B .) right after the first: a UDF that does not trap stays in the stub, it does not run
   off its end (until 2026-11-25 the rest was zero words: T-A3-62 ran on to 0x0FFF1000 and Renode aborted
   the machine). The core takes the fault as for an
@@ -546,7 +550,7 @@ What each does in the model: docs/FLASH-model.md "Format v1.8".
     `never_end` fault has already taken is not ended by a clear; a reset ends it, as before.
   - `cpu.fault`: answer `{cleared, state_before}`, `cleared` true when it was armed and had not fired. **Limit:** a clear after the injection does not undo the
     fault (the image is in its handler or locked up); it only stops a later sample. The stub memory
-    at 0x0FFF0000 stays mapped.
+    at 0x0FFF0000 stays mapped for the rest of that test's boots (only a test that needs cpu.fault has it).
   - The clear calls are in fixture-log.jsonl as `{"op": "clear", "of": <fixture>}`, never as a
     `power.cut` entry.
   - The stand-in bench (tests/fakebench) registers the clear as the undo of every arm; the undos of a

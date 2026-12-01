@@ -36,7 +36,10 @@
    ],
    "target": "emulator",
    "scope": "v1.0",
-   "timeout_s": 180
+   "timeout_s": 180,
+   "needs": [
+    "cpu.fault"
+   ]
   }
  ]
 }

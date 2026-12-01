@@ -51,6 +51,26 @@ def fixed_port_users(tbdir):
     return found
 
 
+# the tests that call cpu.fault (bench b1ed63c: T-A3-62, from a helper above its @test, so a code scan as for the
+# fixed ports cannot name it). The runner maps the cpu.fault stub memory only for a test with the need cpu.fault
+# (2026-12-01); until the bench declares it, mklist adds it to these. Another test that arms cpu.fault gets ok false
+# ("not offered in this test"), so a missing id shows as a fail, never as a quiet pass
+CPU_FAULT_TESTS = ("T-A3-62",)
+
+
+def mark_cpu_fault(d):
+    """d's tests in CPU_FAULT_TESTS get the need cpu.fault; stops when the bench declares it for another set."""
+    declared = {t["id"] for t in d["tests"] if "cpu.fault" in (t.get("needs") or [])}
+    ours = {t["id"] for t in d["tests"] if t["id"] in CPU_FAULT_TESTS}
+    if declared - ours:
+        sys.exit("list stopped: the bench declares the need cpu.fault for %s, not in lane/mklist.py CPU_FAULT_TESTS"
+                 % sorted(declared - ours))
+    for t in d["tests"]:
+        if t["id"] in CPU_FAULT_TESTS and "cpu.fault" not in (t.get("needs") or []):
+            t["needs"] = list(t.get("needs") or []) + ["cpu.fault"]
+    return d
+
+
 PART_MODE = {"quiet": "quiet host", "soft": "quiet soft"}
 TIMING = os.path.join(os.path.dirname(os.path.abspath(__file__)), "timing_tests.json")
 
@@ -159,6 +179,7 @@ def main():
     d = json.load(open(raw))
     if ids:
         d["tests"] = [t for t in d["tests"] if t["id"] in ids]
+    mark_cpu_fault(d)
     for t in d["tests"]:
         p = t.setdefault("params", {})
         for k, v in P.items():

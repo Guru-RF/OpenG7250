@@ -296,6 +296,9 @@ else
   echo "  skip (no arm-none-eabi-gcc or Renode)"
 fi
 
+echo "[11b] the cpu.fault stub memory only for a test that needs cpu.fault (no emulator)"
+python3 tests/baseline/fault_stub_check.py >/dev/null 2>&1 && ok fault_stub || bad fault_stub
+
 echo "[12] cpu.fault: an undefined instruction at a chosen emulated time, thread mode, a handler, UsageFault (T-EMU-29); a handler with FAULTMASK set, lockup (T-EMU-35)"
 if command -v arm-none-eabi-gcc >/dev/null 2>&1 && [ -x "$RN" ]; then
   if G7250_NO_FIXED_PORTS=1 G7250_TESTBENCH="$REPO/tests/fakebench" python3 harness/g7250emu/product_run.py .private/bench/net_test.elf \

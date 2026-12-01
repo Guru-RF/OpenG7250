@@ -15,7 +15,10 @@
    ],
    "target": "emulator",
    "scope": "v1.0",
-   "timeout_s": 400
+   "timeout_s": 400,
+   "needs": [
+    "cpu.fault"
+   ]
   },
   {
    "id": "T-EMU-35",
@@ -25,7 +28,10 @@
    ],
    "target": "emulator",
    "scope": "v1.0",
-   "timeout_s": 240
+   "timeout_s": 240,
+   "needs": [
+    "cpu.fault"
+   ]
   }
  ],
  "note": "The image is firmware-tests/bench/net_test.c: its HardFault and UsageFault handlers keep the frame and reset by SYSRESETREQ (FF reads it). The stacked PC names the emulator's stub, not the image's code."
