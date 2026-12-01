@@ -49,6 +49,10 @@ through the calibration set, within a rating ceiling the text does not define.
      change and built where the firmware uses them, and never data of a set;
    - P-SEN-3 and P-RF-2 ("unit or board") are unit values, accepted in the set, until a spec
      change marks them board after the measurements show they do not differ per unit.
+   - P-SEN-6 (0102, proposed) is "unit or board" in the same way: unit until a spec change marks
+     it board after the measurements. 0102 gives it as a conversion with "a per-unit offset only
+     if the measurements show one", so both readings stay open until the data decide (added later
+     on 2026-12-01, before acceptance; this session's proposal, for ON8ST).
    - **What a set may hold:** only unit ids. A `SET_CALIBRATION` holding a board id or an id
      marked "—" gets 48 and changes nothing (A1.12 item 1: a value the firmware does not take from
      a set), as an unknown id does.

@@ -40,7 +40,7 @@
 | P-SEN-2 ❄ | sensor read rates, response, detection times | board | Table P-4 (0106) | 3 | `measure sen`, scope times typed in | T-A3-66 (0090) | HIS-11 (ADC input points); keyed steps | TX |
 | P-SEN-3 ❄ | "RF while not keyed": threshold, `t_blank`, shortest CW gap | unit (or board) | Table P-4 | 4 | per CALIBRATION.md (analyser reading typed, forward words) | T-A3-22, -44 | the leakage step (0105) | TX |
 | P-SEN-4 ❄ | PA temperature filter time constant | board | Table P-4 | 3 (step 3) | `measure sen` | T-A3-12 | keyed steps | TX |
-| P-SEN-6 ❄ | PA temperature and current conversion (0102, proposed) | not named in 0094 (open; likely unit, as P-SEN-1) | 0102 | — | — | T-B9-07 (0102) | HIS-11; 0102 | TX, if 0102 is accepted |
+| P-SEN-6 ❄ | PA temperature and current conversion (0102, proposed) | unit or board (0094 point 6) | 0102 | — | — | T-B9-07 (0102) | HIS-11; 0102 | TX, if 0102 is accepted |
 | P-PWR-1 ❄ | drive to forward power, per band | unit | Table P-4 | 6.2 | `measure pwr` (6.2), `pwr1-file` | T-A3-64 (0085), T-B10-48 (0086), T-A3-E03 | P-PWR-5 first; the drive cap (0105 item 4) | TX |
 | P-PWR-2 ❄ | limit values (S1, S2, `P_min`, T1–T4, supply, `P_swr`, `P_temp`, `P_ssb_mean`, 50 MHz) | board | Table P-3 (0095) | 5 | `measure pwr` (dry run now) | T-A1-28, -64, -96 | HIS-12 (PA ratings); keyed steps | TX |
 | P-PWR-3 ❄ | margin on the PEP estimate | board | Table P-4 | — (from the P-SEN-1 and 5 data) | — | T-A3-36 | keyed steps | TX |
