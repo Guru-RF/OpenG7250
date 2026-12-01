@@ -202,7 +202,8 @@ double ECC error by default (with `flash.ecc {bus_fault: true}` since 2026-12-01
 a BusFault pended through the NVIC from the read's watchpoint, HardFault by escalation while
 BUSFAULTENA is clear, the stacked PC the reading instruction's; BFAR is not delivered, Renode 1.17
 takes no write to it, so BFARVALID stays clear; source ST RM0468's flash ECC section, a public
-reference, not checked on this unit; self-test T-EMU-44), ECC
+reference, not checked on this unit; self-test T-EMU-44; a read under FAULTMASK with CCR BFHFNMIGN set is
+ignored as the core does, the status set and nothing pended, T-EMU-45), ECC
 errors of the retained RAM, option bytes programming (refused and logged), bank 2
 (absent on the H72x 1 MiB parts).
 

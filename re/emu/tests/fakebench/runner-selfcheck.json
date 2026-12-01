@@ -408,6 +408,16 @@
    "target": "emulator",
    "scope": "v1.0",
    "timeout_s": 240
+  },
+  {
+   "id": "T-EMU-45",
+   "title": "the store's protected read under BFHFNMIGN and FAULTMASK: DBECCERR, and with bus_fault CFSR PRECISERR, set with no handler run",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "timeout_s": 600
   }
  ]
 }

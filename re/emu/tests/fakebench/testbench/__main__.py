@@ -2104,6 +2104,58 @@ def run_test(tid, ep):
                 check("no read slips through at the reset: the first code of each start (a few instructions after it) reads marked word 9 and gets DBECCERR",
                       e9.get("ok") and len(fa) == 2 and bool(fa[1] & DBECC) and len(fb) == 2 and bool(fb[1] & DBECC),
                       "FS after the 1st reset %s, after the 2nd %s" % (fa, fb))]
+    if tid == "T-EMU-45":
+        # the store's protected read (fw/v2 57aaf42, 2026-12-01): with CCR BFHFNMIGN and FAULTMASK set, a read of a
+        # double-marked word sets SR1 DBECCERR, and with flash.ecc bus_fault also CFSR PRECISERR, while no handler
+        # runs (ARMv7-M: a fault ignored under BFHFNMIGN still sets the status). Both read set while FAULTMASK holds.
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 20))
+
+        def cmd(payload, wait=20.0, again=False):
+            sk.setblocking(False)
+            try:
+                while True:
+                    sk.recv(2048)
+            except OSError:
+                pass
+            sk.settimeout(1.0)
+            t0, sent = time.time(), False
+            while time.time() - t0 < wait:
+                if again or not sent:
+                    sk.sendto(payload, addr(c))
+                    sent = True
+                try:
+                    d = sk.recv(2048)
+                except socket.timeout:
+                    continue
+                if d[:2] == payload[:2]:
+                    return d
+            return None
+
+        def words(d):
+            return tuple(int.from_bytes(d[i:i + 4], "big") for i in range(2, len(d) - 3, 4)) if d else ()
+
+        DBECC, S7, PRECISERR = 1 << 26, 0x080E0000, 1 << 9
+        cmd(b"FR", again=True, wait=60.0)
+        cmd(b"FE", wait=60.0)
+        cmd(b"FP\x05")
+        cmd(b"FP\x06")
+        ctl.op("flash.log", action="start")
+        ctl.op("flash.ecc", address=S7 + 32 * 5, type="double")
+        ctl.op("flash.ecc", address=S7 + 32 * 6, type="double", bus_fault=True)
+        a = words(cmd(b"FUr\x05"))
+        b = words(cmd(b"FUr\x06", wait=6.0))
+        f = words(cmd(b"FF", again=True, wait=60.0))
+        bf = [e for e in ((ctl.op("flash.log", action="read").get("value") or {}).get("entries") or []) if e.get("op") == "bus_fault"]
+        return [check("flags only, protected read: SR1 DBECCERR set, the read answered", len(a) == 4 and bool(a[0] & DBECC), str(a)),
+                check("bus_fault, protected read: answered (no handler ran, no reset)", len(b) == 4, str(b)),
+                check("... SR1 DBECCERR set", len(b) == 4 and bool(b[0] & DBECC), str(b)),
+                check("... CFSR PRECISERR set while FAULTMASK holds", len(b) == 4 and bool(b[1] & PRECISERR), str(b)),
+                check("... no fault kept by a handler (the count before and after the reads)", len(b) == 4 and len(f) >= 1 and f[0] == b[3],
+                      "%s %s" % (b, f)),
+                check("... flash.log: the bus fault ignored under FAULTMASK and BFHFNMIGN, nothing pended",
+                      len(bf) >= 1 and all(str(e.get("result", "")).startswith("ignored") for e in bf), str(bf[-2:]))]
     if tid == "T-EMU-44":
         # the bus error of a double ECC read (flash.ecc bus_fault, 2026-12-01; ST RM0468's flash ECC section, a
         # public reference, not checked on this unit): every CPU read of a word marked double with bus_fault is

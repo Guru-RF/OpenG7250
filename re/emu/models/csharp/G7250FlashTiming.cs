@@ -314,6 +314,8 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         // on every CPU read of it: CFSR PRECISERR and a BusFault pended through the NVIC from the
         // read's watchpoint (escalated to HardFault by its rules while BUSFAULTENA is clear). The
         // stacked PC is the reading instruction's own (T-EMU-44: the PC flash.log gives at the read).
+        // With FAULTMASK set and CCR BFHFNMIGN set, the fault is ignored as the core does: the status is set,
+        // nothing is pended (T-EMU-45). A load in a HardFault or NMI handler under BFHFNMIGN is still pended.
         // Not delivered: BFAR (Renode 1.17 takes no write to it; BFARVALID is set only where it would,
         // so it stays clear) and the load's suppression (whether its register is written before the
         // exception is not checked); the data still reads as stored.
@@ -629,7 +631,16 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             machine.SystemBus.WriteDoubleWord(0xE000ED38UL, (uint)a, cpu);   // BFAR, where Renode takes the write
             bool bfar = cpu.BusFaultAddress == (uint)a;
             cpu.FaultStatus |= (1u << 9) | (bfar ? 1u << 15 : 0u);           // CFSR PRECISERR, BFARVALID
-            var r = nvic.SetPendingSynchronousFault(5);                       // BusFault
+            // ARMv7-M (CCR BFHFNMIGN): at a priority of -1 or -2 (FAULTMASK set, or in HardFault or NMI), with BFHFNMIGN
+            // set, a precise bus fault from a load is ignored: the status is set and no exception is taken. Renode 1.17
+            // does not model BFHFNMIGN; pending the fault there put the core in its lockup path ("Lockup", T-EMU-45)
+            // and then stalled the clock (T-EMU-46, 2026-12-01). The store of fw/v2 57aaf42 reads that way.
+            // Only FAULTMASK is judged here; a load inside a HardFault or NMI handler with BFHFNMIGN set is not
+            // covered (it is pended as before)
+            uint ccr = machine.SystemBus.ReadDoubleWord(0xE000ED14UL, cpu);   // CCR
+            string r;
+            if(cpu.GetFaultmask(false) != 0 && (ccr & (1u << 8)) != 0) r = "ignored (BFHFNMIGN under FAULTMASK)";
+            else r = nvic.SetPendingSynchronousFault(5).ToString();          // BusFault
             lock(sync)
             {
                 EccBusFaults++;

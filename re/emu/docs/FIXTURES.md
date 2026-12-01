@@ -339,7 +339,8 @@ answers "fixture not offered: <name>".
 - Options: `bus_fault`: every read of a double-marked word is also a bus fault the image must handle (a BusFault, or a
   HardFault while bus faults are not enabled); the return address is the reading instruction; the data still reads
   as stored. Public reference ST RM0468, not checked on this unit.
-- Limits: Not delivered: with bus_fault, the fault address. Not delivered: without bus_fault, any bus fault (only the
+- Limits: Limit: a read made with faults masked and bus faults set to be ignored (as a store reads) takes no
+  exception; its status is set, as on the chip. Not delivered: with bus_fault, the fault address. Not delivered: without bus_fault, any bus fault (only the
   flash's error flags show it). Limit: reads while the image programs, or in the microsecond after, show no error.
 
 ## `slot.corrupt`

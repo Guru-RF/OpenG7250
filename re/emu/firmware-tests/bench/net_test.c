@@ -90,6 +90,9 @@ static void wr16(uint16_t a, uint8_t bsb, uint16_t v) { uint8_t b[2] = { (uint8_
  *   FZ        IR (0x15), then its bit 7 (CONFLICT) cleared -> IR before, IR after
  *   FU        UsageFault enabled (SHCSR USGFAULTENA) -> SHCSR
  *   FU b      BusFault enabled (SHCSR BUSFAULTENA) -> SHCSR
+ *   FU r n    the store's protected read (fw 57aaf42): CCR BFHFNMIGN set, FAULTMASK set, SR1's errors and CFSR
+ *             cleared, the n-th word read, then SR1 and CFSR read while FAULTMASK still holds; FAULTMASK cleared
+ *             -> SR1, CFSR, the word, the kept-fault count
  *   FF        the kept record of the last fault (the handler keeps it, then resets by SYSRESETREQ)
  *             -> count, CFSR, HFSR, IPSR at entry, stacked PC, stacked IPSR, EXC_RETURN, the fault's mark, BFAR
  * Except FC the code runs from flash: an erase stalls it until the erase ends. */
@@ -261,6 +264,19 @@ static uint16_t command(uint8_t *d, uint16_t len)
         x = W32(S7 + 32u * d[2]);
         (void)x;
         b = F_SR;
+    }
+    if(d[1] == 'U' && len >= 4 && d[2] == 'r')
+    {
+        uint32_t sr, cfsr, w;
+        REG(0xE000ED14u) |= 1u << 8;          // CCR BFHFNMIGN
+        __asm volatile ("cpsid f" ::: "memory");
+        F_CCR = F_ERRS | (3u << 25);
+        REG(0xE000ED28u) = 0xFFFFFFFFu;       // CFSR, write 1 to clear
+        w = W32(S7 + 32u * d[3]);
+        sr = F_SR; cfsr = REG(0xE000ED28u);
+        __asm volatile ("cpsie f" ::: "memory");
+        put_be(&d[2], sr); put_be(&d[6], cfsr); put_be(&d[10], w); put_be(&d[14], KEEP(16));
+        return 18;
     }
     if(d[1] == 'D' && len >= 3)
     {
