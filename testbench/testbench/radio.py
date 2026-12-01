@@ -73,6 +73,11 @@ class Policy:
     dummy_load: bool = False  # --dummy-load: the operator confirms the dummy load on both ports (HIS 90)
     zero_iq: bool = False  # radio_day stage 3 only: zero I&Q while a test holds PTT itself (the coordinator, 1 Dec)
     tx_limit_ms: int | None = None  # radio_day's keyed stages: LIMIT_TX_TIME in each session (0.2: 30 s at most)
+    # radio_day's stage 3 (fw point 4): LIMIT_FWD_POWER in each session, no write loosening it or the time limit, the
+    # drive capped (byte 345), no test I&Q above the quiet feed's level
+    power_limit_mw: int | None = None
+    drive_cap: int | None = None
+    quiet_iq_only: bool = False
     feed_approved: bool = False  # --feed-approved: a declared quiet or zero feed may run on the radio (until ON8ST)
     dry_run: bool = False  # the model or an emulator stands in: a declared feed needs no approval
 
@@ -116,6 +121,7 @@ class Guard:
     _feed_iq = None  # p2.Host.feed_iq before install
     _zero_iq = False  # p2.Host.zero_iq before install
     _tx_limit = None  # p2.Host.session_tx_limit_ms before install
+    _stage3 = (None, None)  # p2.Host.session_fwd_power_mw, drive_cap before install
     _own = None
 
     def begin(self, tid: str, params: dict, pending: list):
@@ -149,10 +155,33 @@ class Guard:
                 self.refused.append((self.test_id, what))
                 raise TxRefused(f"TX guard: {what} not sent: {why}")
             self.sent_keys.append((self.test_id, what))
+        loose = self.stage_breach(port, data)
+        if loose:
+            self.refused.append((self.test_id, loose))
+            raise TxRefused(f"TX guard: {loose}")
         arm = arm_request(port, data)
         if arm and not self.policy.allow_arm:
             self.refused.append((self.test_id, arm))
             raise TxRefused(f"TX guard: {arm} not sent: arming is off (--no-arm)")
+
+    def stage_breach(self, port: int, data: bytes) -> str | None:
+        """Stage 3's caps (fw point 4): a limit write that loosens the stage's LIMIT_FWD_POWER or LIMIT_TX_TIME (0 puts
+        the built-in limit back), a drive above the cap, test I&Q above the quiet feed's level. None: within them."""
+        from .p2 import LIMIT_FWD_POWER, LIMIT_TX_TIME, PORT_DUCIQ, QUIET_IQ_LSB
+        pol = self.policy
+        if port == PORT_REG and len(data) >= 10 and (pol.power_limit_mw or pol.tx_limit_ms):
+            for a, v in parse_regs(data):
+                for addr, cap, name in ((LIMIT_FWD_POWER, pol.power_limit_mw, "mW"), (LIMIT_TX_TIME, pol.tx_limit_ms, "ms")):
+                    if cap and a == addr and (v == 0 or v > cap):
+                        return f"a write of {a:#06x} = {v} not sent: it loosens the stage's {cap} {name}"
+        if port == PORT_HP and pol.drive_cap is not None and len(data) > 345 and data[345] > pol.drive_cap:
+            return f"a drive of {data[345]} (byte 345) not sent: above the stage's cap of {pol.drive_cap}"
+        if port == PORT_DUCIQ and pol.quiet_iq_only and len(data) > 4:
+            s = data[4:]
+            peak = max((abs(int.from_bytes(s[i:i + 3], "big", signed=True)) for i in range(0, len(s) - 2, 3)), default=0)
+            if peak > QUIET_IQ_LSB:
+                return f"DUC I&Q with a peak of {peak} LSB not sent: above the quiet feed's {QUIET_IQ_LSB} LSB (stage 3)"
+        return None
 
     SEND_METHODS = ("sendto", "send", "sendall", "sendmsg")
 
@@ -170,6 +199,8 @@ class Guard:
         Guard._feed_iq, p2.Host.feed_iq = p2.Host.feed_iq, self.policy.feeds_zero()
         Guard._zero_iq, p2.Host.zero_iq = p2.Host.zero_iq, self.policy.feeds_zero()
         Guard._tx_limit, p2.Host.session_tx_limit_ms = p2.Host.session_tx_limit_ms, self.policy.tx_limit_ms
+        Guard._stage3 = (p2.Host.session_fwd_power_mw, p2.Host.drive_cap)
+        p2.Host.session_fwd_power_mw, p2.Host.drive_cap = self.policy.power_limit_mw, self.policy.drive_cap
         guard = self
         orig = {m: getattr(socket.socket, m) for m in self.SEND_METHODS}
         own = {m: m in vars(socket.socket) for m in self.SEND_METHODS}  # else inherited from _socket.socket
@@ -212,6 +243,7 @@ class Guard:
             p2.Host.feed_iq, Guard._feed_iq = Guard._feed_iq, None
             p2.Host.zero_iq, Guard._zero_iq = Guard._zero_iq, False
             p2.Host.session_tx_limit_ms, Guard._tx_limit = Guard._tx_limit, None
+            p2.Host.session_fwd_power_mw, p2.Host.drive_cap = Guard._stage3
         if Guard._orig is not None:
             for m, f in Guard._orig.items():
                 if Guard._own[m]:
@@ -253,7 +285,7 @@ def run_one(guard: Guard, tid: str, ctx: core.Ctx, pending: list) -> dict:
         # with operator inputs, scope captures stand in for rf.log (core.Ctx.fixture, t_m3_rfpath.scope_rflog)
         ctx.endpoint.setdefault("fixtures", []).append("rf.log")
     guard.begin(tid, ctx.params, pending)
-    n0, f0 = len(guard.refused), p2.Host.feed_starts
+    n0, f0, d0 = len(guard.refused), p2.Host.feed_starts, p2.Host.drive_capped
     # the feed for this test: its declaration (core.test iq) where the policy allows it; an undeclared test gets the
     # stage-3 zero rule (feeds_zero, 5e80dee) or no feed; "own" gets none
     declared = getattr(core.REGISTRY.get(tid), "iq", None)
@@ -269,6 +301,9 @@ def run_one(guard: Guard, tid: str, ctx: core.Ctx, pending: list) -> dict:
         r["iq_feed"] = kind
         if kind == "zero":
             r["zero_iq_feed"] = p2.Host.feed_starts - f0
+    if p2.Host.drive_capped > d0:
+        r["reason"] = "; ".join(filter(None, [r.get("reason", ""), f"drive capped at {guard.policy.drive_cap} "
+                                              f"(byte 345, {p2.Host.drive_capped - d0} packets; stage 3)"]))
     why = guard.policy.why_no_feed(declared)
     if why:
         r["reason"] = "; ".join(filter(None, [r.get("reason", ""), why]))

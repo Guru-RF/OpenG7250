@@ -144,7 +144,9 @@ def cmd_radio(a) -> int:
     policy = radio.Policy(allow_key=a.allow_key, allow_arm=not a.no_arm, dummy_load=a.dummy_load,
                           zero_iq=getattr(a, "zero_iq", False),  # zero_iq: set only by the radio day's stage 3
                           tx_limit_ms=getattr(a, "tx_limit_ms", None),  # the radio day's keyed stages (0.2)
-                          feed_approved=getattr(a, "feed_approved", False), dry_run=bool(a.dry_run))
+                          feed_approved=getattr(a, "feed_approved", False), dry_run=bool(a.dry_run),
+                          power_limit_mw=getattr(a, "power_limit_mw", None), drive_cap=getattr(a, "drive_cap", None),
+                          quiet_iq_only=getattr(a, "quiet_iq_only", False))  # the radio day's stage 3 (fw point 4)
     ids = list(a.test)
     if a.tests:
         ids += [t["id"] for t in json.loads(Path(a.tests).read_text(encoding="utf-8"))["tests"]]

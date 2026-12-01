@@ -283,6 +283,51 @@ class T(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("every keyed test blocked", log[-1]["why"][0])
 
+    # --- fw's cross-check point 4 (2 Dec): 5 W in every keyed session of stage 3 ---
+    def stage3_guard(self):
+        from testbench import radio
+        pol = radio.Policy(allow_key=True, dummy_load=True, tx_limit_ms=30_000, power_limit_mw=5000, drive_cap=25,
+                           quiet_iq_only=True)
+        return radio.Guard({"radio": {"ip": "192.0.2.1"}}, pol)
+
+    def test_fw4_writes_that_loosen_the_stage_are_refused(self):
+        from testbench import p2, radio
+        g = self.stage3_guard()
+        for pairs in ([(p2.LIMIT_FWD_POWER, 0)], [(p2.LIMIT_FWD_POWER, 100_000)], [(p2.LIMIT_TX_TIME, 0)],
+                      [(p2.LIMIT_TX_TIME, 300_000)]):
+            with self.subTest(pairs), self.assertRaises(radio.TxRefused):
+                g._check(p2.PORT_REG, p2.regs(pairs))
+        g._check(p2.PORT_REG, p2.regs([(p2.LIMIT_FWD_POWER, 3000), (p2.LIMIT_TX_TIME, 10_000)]))  # tighter: sent
+
+    def test_fw4_drive_and_iq_above_the_caps_are_refused(self):
+        from testbench import p2, radio
+        g = self.stage3_guard()
+        with self.assertRaises(radio.TxRefused):
+            g._check(p2.PORT_HP, p2.high_priority(run=True, drive=255))
+        g._check(p2.PORT_HP, p2.high_priority(run=True, drive=25))
+        with self.assertRaises(radio.TxRefused):
+            g._check(p2.PORT_DUCIQ, bytes(4) + (0x7FFFFF).to_bytes(3, "big") + bytes(3))
+        g._check(p2.PORT_DUCIQ, bytes(4) + p2.QUIET_IQ)  # the quiet feed itself passes
+
+    def test_fw4_host_caps_the_drive_and_writes_the_power_limit(self):
+        from testbench import p2
+        with mock.patch.object(p2.Host, "session_tx_limit_ms", 30_000), mock.patch.object(p2.Host, "feed_iq", False), \
+                mock.patch.object(p2.Host, "session_fwd_power_mw", 5000), mock.patch.object(p2.Host, "drive_cap", 25), \
+                mock.patch.object(p2.Host, "drive_capped", 0):
+            h, sent = self.host_with_radio()
+            h.send(p2.PORT_HP, p2.high_priority(run=True, drive=255))
+            hp = [d for dest, d in sent if dest == p2.PORT_HP]
+            self.assertEqual(hp[0][345], 25)
+            self.assertEqual(p2.Host.drive_capped, 1)
+            w = [p2.parse_regs(d) for dest, d in sent if dest == p2.PORT_REG][0]
+            self.assertIn((p2.LIMIT_FWD_POWER, 5000), w)
+            self.assertTrue(h._limit_ok)
+
+    def test_fw4_only_stage_3_sets_the_caps(self):
+        from testbench import radio
+        self.assertIsNone(radio.Policy().power_limit_mw)
+        self.assertEqual(D.STAGE3_DRIVE_CAP, 25)
+
     def test_f1_confirmed_in_stage_1(self):
         rc, ran, log = self.day(dict(OK, **{"after F1": False}))
         self.assertEqual(rc, 1)

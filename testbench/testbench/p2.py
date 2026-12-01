@@ -152,6 +152,11 @@ class Host:
     # class-wide: the radio day's keyed stages (0.2: at most 30 s of continuous TX): each host writes LIMIT_TX_TIME
     # with this value once, right after its first High Priority packet with run set, so the radio enforces it
     session_tx_limit_ms = None
+    # the radio day's stage 3 (fw point 4): LIMIT_FWD_POWER in each session with the time limit, and the drive (High
+    # Priority byte 345) capped as the bench sends it; drive_capped counts the packets it lowered
+    session_fwd_power_mw = None
+    drive_cap = None
+    drive_capped = 0
     # radio_clock: a factory of a radio-time clock (seconds), set by core.run_one for each test (core.RadioClock:
     # hw.observe on an emulator, the wall clock on the model). The feed is paced on it, a packet every 1.25 ms of
     # radio time, so what reaches the radio per radio second does not follow the host's load. None: host time
@@ -193,6 +198,9 @@ class Host:
                 self._start_feed()
             elif data[4] & 0b10 == 0 or data[4] & 1 == 0:
                 self._stop_feed()
+        if port == PORT_HP and Host.drive_cap is not None and len(data) > 345 and data[345] > Host.drive_cap:
+            data = data[:345] + bytes([Host.drive_cap]) + data[346:]  # fw point 4: the stage's drive cap
+            Host.drive_capped += 1
         start = (self._session_limit_due(data) if port == PORT_HP and len(data) > 4 and Host.session_tx_limit_ms
                  else False)
         if start is None:
@@ -202,8 +210,9 @@ class Host:
         if port == PORT_HP and len(data) > 4 and data[4] & 0b10 and Host.session_tx_limit_ms \
                 and not self.__dict__.get("_limit_ok"):
             from .radio import TxRefused
-            raise TxRefused(f"TX guard: PTT refused: LIMIT_TX_TIME {Host.session_tx_limit_ms} ms not confirmed in this "
-                            "session (no answer, or a WRITE_STATUS)")
+            raise TxRefused(f"TX guard: PTT refused: LIMIT_TX_TIME {Host.session_tx_limit_ms} ms"
+                            + (f" and LIMIT_FWD_POWER {Host.session_fwd_power_mw} mW" if Host.session_fwd_power_mw else "")
+                            + " not confirmed in this session (no answer, or a WRITE_STATUS)")
         self.s.sendto(data, self.net.dest(port, kind))
         if start:
             self._confirm_session_limit()
@@ -234,6 +243,8 @@ class Host:
         the value) with no WRITE_STATUS (fw's cross-check, 2 Dec). What else arrives meanwhile is kept for the test's
         own reads (_pending)."""
         want = int(Host.session_tx_limit_ms)
+        limits = [(LIMIT_TX_TIME, want)] + ([(LIMIT_FWD_POWER, int(Host.session_fwd_power_mw))]
+                                            if Host.session_fwd_power_mw else [])
         # the session first: a write before it is a non-owner's (NOT_OWNER); its start shows as the session-start push
         # (TX_ARM_TOKEN) or a status packet
         started = lambda g: any(p == PORT_DDC or (p == PORT_REG and any(a == TX_ARM_TOKEN for a, _ in parse_regs(d)))
@@ -241,12 +252,12 @@ class Host:
         got = self._recv_host(0.5, None, started)
         self._limit_ok = False
         for _ in range(2):  # once more where the first write still met a non-owner
-            self.s.sendto(regs([(LIMIT_TX_TIME, want)]), self.net.dest(PORT_REG, "unicast"))
+            self.s.sendto(regs(limits), self.net.dest(PORT_REG, "unicast"))
             seen = lambda g: any(p == PORT_REG and any(a == LIMIT_TX_TIME for a, _ in parse_regs(d)) for p, d, _ in g)
             ans = self._recv_host(0.5, None, seen)
             got += ans
             pairs = [x for p, d, _ in ans if p == PORT_REG for x in parse_regs(d)]
-            if (LIMIT_TX_TIME, want) in pairs and not write_status(pairs):
+            if all(x in pairs for x in limits) and not write_status(pairs):
                 self._limit_ok = True
                 break
         self.__dict__.setdefault("_pending", []).extend(got)

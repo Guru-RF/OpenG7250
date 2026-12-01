@@ -52,6 +52,7 @@ from . import core, readings
 SUPPLY_V = (13.8 * 0.85, 13.8 * 1.15)  # 0.2: 13.8 V +-15 % ([G7250-MAN]), never above
 PA_TEMP_C = (-10.0, 60.0)  # a heat-spreader reading at which a keyed step may start; above it: stop, let it cool
 DRILL_POWER_MW = 5000  # 0.1 steps 4 to 6: the cap of 0105 item 4
+STAGE3_DRIVE_CAP = 25  # 0105 item 4 (a321d95): at most 25 at the first setting, before P-PWR-1
 TX_LIMIT_MS = 30_000  # 0.2: each keyed step at most 30 s of continuous TX: LIMIT_TX_TIME in each keyed session
 NOT_COUNTED = "measurement build: not counted"  # stage 3 (the coordinator, 1 Dec; Annex P, 0105)
 GO_0093 = ("first key: ON8ST's go", "first key: ON8ST's go (0093: P-SYS-1 shown or a mitigation decided; until 0093 "
@@ -139,6 +140,9 @@ def run_tests(a, ids: list[str], key: bool, out: Path, zero_iq: bool = False) ->
                             plan=False, dry_run=a.dry_run, allow_key=key and a.allow_key, dummy_load=a.dummy_load,
                             no_arm=not key, readings=a.readings, operator=a.operator, zero_iq=zero_iq,
                             tx_limit_ms=TX_LIMIT_MS if key else None,
+                            # stage 3 (fw point 4): 5 W in each session, the drive cap of 0105, quiet I&Q only
+                            power_limit_mw=DRILL_POWER_MW if zero_iq else None, drive_cap=STAGE3_DRIVE_CAP if zero_iq else None,
+                            quiet_iq_only=zero_iq,
                             feed_approved=getattr(a, "feed_approved", False))
     cmd_radio(ns)
     return json.loads(out.read_text(encoding="utf-8"))["results"] if out.exists() else []
