@@ -384,7 +384,9 @@ fn measure_rx_uses_the_candidate_route_and_keeps_only_a_pass() {
 
     // A pass without --keep leaves the store as it was; with --keep the stored set holds P-RX-2,
     // and then a closed gate is refused up front.
-    let day = rx_day("keep", Bench::test_build());
+    // The radio counts the session as running 400 ms after its stop: --keep's write gets 57
+    // first and is tried again.
+    let day = rx_day("keep", Bench { session_end_ms: 400, ..Bench::test_build() });
     let (code, text) = rx_run(&day, &["--backup", "b1.txt"]);
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("the stored calibration set is unchanged; the candidate stays in RAM"), "{text}");
@@ -394,6 +396,12 @@ fn measure_rx_uses_the_candidate_route_and_keeps_only_a_pass() {
     assert!(text.contains("candidate written into the stored calibration set (PASS, --keep)"), "{text}");
     let status = cal_status(&day);
     assert!(status.contains("P-RX-2"), "{status}");
+    // A session end that takes longer than the retries: the pass is reported, the write failed.
+    day.bench(|b| b.session_end_ms = 3_000);
+    let (code, text) = rx_run(&day, &["--backup", "b2b.txt", "--keep"]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("the run passed, but writing the stored set with the candidate failed") && text.contains("57"), "{text}");
+    thread::sleep(Duration::from_millis(3_000));
     day.bench(|b| b.gate_open = false);
     let (code, text) = rx_run(&day, &["--backup", "b3.txt"]);
     assert_eq!(code, Some(1), "{text}");

@@ -496,7 +496,11 @@ its own confirmation.
        - `--meter` asks the wattmeter's highest forward reading at the end, against
          `--rf-off-mw` (`P_rf_off` is pending P-RF-3, so the bench sets it). If the record
          says the forward word is not filled, `--meter` is the only way to pass 1.2-a.
-  4. Nothing in the store changed, so nothing is restored. With `--keep` and a pass, the stored
+  4. The radio refuses a calibration write with 57 while a session runs, and a stop takes
+     effect only once it has handled it. So the candidate's write (it may follow another
+     command's session at once) and the `--keep` write (right after this run's stop) try a 57
+     again every 250 ms for up to one second.
+  5. Nothing in the store changed, so nothing is restored. With `--keep` and a pass, the stored
      set is written with the candidate (every other entry kept, checked by reading it back). A
      candidate left in RAM after a run without `--keep` is ended by `g7250ctl restart ADDR --secret-file F`, or by
      the next calibration write.

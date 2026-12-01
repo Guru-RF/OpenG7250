@@ -462,7 +462,8 @@ fn rx_cmd(policy: Policy, target: &Target, secret: &SecretArg, a: &RxArgs) -> Ou
         c.policy = policy;
         let mut entries: Vec<(String, Vec<u8>)> = old.entries.iter().filter(|e| e.0 != rx::ENTRY_ID).cloned().collect();
         entries.push((rx::ENTRY_ID.to_string(), rx::encode(&params)));
-        Some(writes::set_calibration(&mut c, mgmt, &secret, now, "g7250ctl measure rx: T-B6-28 passed", &entries).map(|_| ()).map_err(fail))
+        // Right after the session's stop: a 57 (a session runs) is tried again (fw/v2).
+        Some(writes::set_calibration_after_session(&mut c, mgmt, &secret, now, "g7250ctl measure rx: T-B6-28 passed", &entries).map(|_| ()).map_err(fail))
     } else {
         None
     };

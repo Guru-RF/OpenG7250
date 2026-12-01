@@ -250,6 +250,32 @@ pub fn set_calibration(
     Ok((id, tx))
 }
 
+/// A calibration write near a P2 session's stop (this command's, or the one before it): the
+/// radio refuses it with 57 while a session runs, and a stop takes effect only once the radio has
+/// handled it. A 57 is tried again every 250 ms for up to one second; every other answer counts
+/// as it comes.
+pub fn after_session<T>(mut write: impl FnMut() -> Result<T, Failure>) -> Result<T, Failure> {
+    let end = Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        match write() {
+            Err(Failure::Status(a, _)) if a.status_code == 57 && Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(250)),
+            r => return r,
+        }
+    }
+}
+
+/// `set_calibration` with `after_session`'s retry on 57.
+pub fn set_calibration_after_session(
+    client: &mut Client,
+    to: SocketAddr,
+    secret: &Secret,
+    date: u32,
+    source: &str,
+    entries: &[(String, Vec<u8>)],
+) -> Result<([u8; 32], bool), Failure> {
+    after_session(|| set_calibration(client, to, secret, date, source, entries))
+}
+
 /// The source of a P-RX-2 candidate (fw/v2 calset.rs, the T-B6-28 route): a `SET_CALIBRATION`
 /// with exactly this source and P-RX-2 as its only entry. Only a prx2-candidate test build takes
 /// it, into RAM, never the store; a product build answers 48.
@@ -263,7 +289,8 @@ pub fn set_candidate(client: &mut Client, to: SocketAddr, secret: &Secret, date:
     let mut p = [0u8; MAX_REQUEST];
     let n = mgmt_host::set_calibration_request(date, CANDIDATE_SOURCE.as_bytes(), [(crate::measure::rx::ENTRY_ID.as_bytes(), value)], &mut p)
         .ok_or(Failure::Transport(crate::transport::Error::TooLarge))?;
-    let a = write_once(client, to, secret, Command::SetCalibration, &p[..n])?;
+    // The candidate may follow another command's session at once: a 57 is tried again.
+    let a = after_session(|| write_once(client, to, secret, Command::SetCalibration, &p[..n]))?;
     let (id, _) = mgmt_host::parse_set_calibration_reply(&a.payload).ok_or_else(|| decode(&a, "SET_CALIBRATION reply is not 33 bytes (Table M-1)"))?;
     Ok((id, auth::sha256(&p[..n])))
 }

@@ -67,12 +67,15 @@ pub struct Bench {
     pub fwd_limit_max_mw: u32,
     /// Another host's P2 session runs (IDENTIFY tag 14 names its owner).
     pub other_owner: bool,
+    /// How long after a stop (run clear) the radio still counts the session as running: a
+    /// calibration write in that time gets 57.
+    pub session_end_ms: u64,
 }
 
 impl Bench {
     /// A test build on an open bus gate, at 13.8 V, nothing on the antenna port but 50 ohm.
     pub fn test_build() -> Bench {
-        Bench { supply_mv: 13_800, generator: None, load_ohm: 50, product_build: false, gate_open: true, fwd_limit_max_mw: 100_000, other_owner: false }
+        Bench { supply_mv: 13_800, generator: None, load_ohm: 50, product_build: false, gate_open: true, fwd_limit_max_mw: 100_000, other_owner: false, session_end_ms: 0 }
     }
 }
 
@@ -103,6 +106,8 @@ struct RadioState {
     ddc_ksps: u16,
     arm: u32,
     calibration: Option<Vec<u8>>,
+    /// Until when a stopped session still counts as running (57 to a calibration write).
+    ends_at: Option<std::time::Instant>,
     /// A P-RX-2 candidate in RAM: until the next calibration write (fw/v2).
     candidate: Option<Vec<u8>>,
     challenge: [u8; 16],
@@ -204,6 +209,9 @@ pub fn bench_fake(start: Bench) -> BenchFake {
                     port::HIGH_PRIORITY if n >= 346 => {
                         let was = r.running;
                         r.client = Some(from);
+                        if was && d[4] & 1 == 0 {
+                            r.ends_at = Some(std::time::Instant::now() + Duration::from_millis(bench.lock().unwrap().session_end_ms));
+                        }
                         r.running = d[4] & 1 == 1;
                         r.ptt = d[4] & 2 != 0 && r.arm & 0xF == 1;
                         r.drive = d[345];
@@ -280,6 +288,7 @@ pub fn bench_fake(start: Bench) -> BenchFake {
                                 Some(p) => [auth::sha256(p).to_vec(), p.clone()].concat(),
                             }),
                             Command::SetCalibration | Command::ClearCalibration | Command::EndWriteSession if !authed_ok => (Status::from_u16(32).unwrap_or(Status::Malformed), vec![]),
+                            Command::SetCalibration if r.running || r.ends_at.is_some_and(|t| std::time::Instant::now() < t) => (Status::P2SessionRuns, vec![]),
                             Command::SetCalibration => match set_of(q.payload) {
                                 // A candidate: P-RX-2 alone, into RAM; a product build refuses it.
                                 Some((src, ids)) if src == CANDIDATE => {
