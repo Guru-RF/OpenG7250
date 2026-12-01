@@ -10,8 +10,8 @@ import time
 
 from .core import Ctx, Skip, radio_wait, test
 from .p2 import (ARM_MAGIC, collect_for, none_for, PORT_DDC, PORT_DDC0, PORT_DISC, PORT_DUC, PORT_HP, PORT_REG, TX_ARM, TX_ARM_STATE,
-                 WATCHDOG_STATE, Host, ddc_specific, duc_specific, general, high_priority, need_token, parse_regs,
-                 value)
+                 WATCHDOG_STATE, Host, ddc0_offered, ddc_specific, duc_specific, general, high_priority, need_token,
+                 parse_regs, value)
 from .t_atu import read
 
 WATCHDOG_DISABLED, RUN_CLEARED, TAKEOVER = 3, 2, 4  # TX_ARM_STATE reject [15:8] / drop [23:16] (Table B8-3)
@@ -35,6 +35,9 @@ def arm_try(ctx, h: Host, pairs=None):
     tok = need_token(ctx, h, pairs)
     st = value(h.write([(TX_ARM, tok ^ ARM_MAGIC)], 0.2), TX_ARM_STATE)
     return None if st is None else (st & 0xF, st >> 8 & 0xFF)
+
+
+NO_DDC0 = "needs DDC0 (record streams bit 0 = 0: not offered until P-RX-2 is set, B6.1; 0042)"
 
 
 def tx_unlocked(ctx, h: Host) -> bool:
@@ -123,6 +126,7 @@ def t_b5_08(ctx: Ctx):
     """Clearing the run bit stops all streams, resets sequence counters and drops the arm with RUN_CLEARED."""
     with Host(ctx.net) as h:
         armed = tx_unlocked(ctx, h)
+        rx = ddc0_offered(ctx, h)
         h.start(pa=True)
         h.recv(0.1)  # the session first: a register write before it does not apply
         if armed:
@@ -130,8 +134,12 @@ def t_b5_08(ctx: Ctx):
             ctx.eq("armed", (arm_try(ctx, h) or (None,))[0], 1)
         got = h.recv(0.3)
         seq0 = [int.from_bytes(d[:4], "big") for p, d, _ in got if p == PORT_DDC0]
-        ctx.check("streaming before (DDC0 and status packets)", bool(seq0) and any(p == PORT_DDC for p, _, _ in got),
-                  f"{len(seq0)} DDC0 packets")
+        if rx:
+            ctx.check("streaming before (DDC0 and status packets)", bool(seq0) and any(p == PORT_DDC for p, _, _ in got),
+                      f"{len(seq0)} DDC0 packets")
+        else:
+            ctx.check("streaming before (status packets)", any(p == PORT_DDC for p, _, _ in got), "no status packet")
+            ctx.part(f"DDC0 streaming before and its sequence numbers starting afresh after run again: {NO_DDC0}")
         h.drain(0.02)
         h.send(PORT_HP, high_priority(run=False))
         pushes = sum((parse_regs(d) for _, d, _ in h.recv(0.2, PORT_REG)), [])
@@ -145,6 +153,9 @@ def t_b5_08(ctx: Ctx):
             ctx.part("the arm dropped with RUN_CLEARED: needs an arm (TX unlocked)")
         h.send(PORT_HP, high_priority(run=True))
         h.running = True
+        if not rx:
+            h.stop()
+            return
         got = h.recv_alive(0.3, PORT_DDC0)
         seq1 = [int.from_bytes(d[:4], "big") for _, d, _ in got]
         ctx.check("run again: the sequence numbers start afresh (the first DDC0 number below the last before)",
@@ -561,8 +572,11 @@ def t_b5_17(ctx: Ctx):
 @test("T-B5-18")
 def t_b5_18(ctx: Ctx):
     """After host A's session ends by a watchdog standby, a run bit alone from host B gives DDC0 STREAM_STATUS reason 1
-    and counters starting at 0; A's RX settings are not used for B (B5.4 item 3, B2.7)."""
+    and counters starting at 0; A's RX settings are not used for B (B5.4 item 3, B2.7). Every check is on DDC0: a
+    target that does not offer DDC0 (P-RX-2 not set) skips it."""
     with Host(ctx.net) as a:
+        if not ddc0_offered(ctx, a):
+            raise Skip(NO_DDC0)
         a.start()
         a.recv_alive(0.2, PORT_DDC0)
         radio_wait(ctx, 1.5)  # A's watchdog standby
@@ -640,13 +654,17 @@ def t_b11_05(ctx: Ctx):
 @test("T-B11-07")
 def t_b11_07(ctx: Ctx):
     """A DDC0 frequency outside rx_range is tuned without refusal (B4.8 rx_range; the row of B5.x on tuning). 40 MHz
-    lies outside both ranges (0.5-30 and 50-54 MHz): DDC0 runs (no STREAM_STATUS reason) and streams."""
+    lies outside both ranges (0.5-30 and 50-54 MHz): DDC0 runs (no STREAM_STATUS reason) and streams. On a target that
+    does not offer DDC0 (P-RX-2 not set) the DDC0 checks are a part."""
     from .p2 import need_record
     with Host(ctx.net) as h:
         rec = need_record(ctx, h)
         rng = [(rec.get(0x14 + 2 * i, 0), rec.get(0x15 + 2 * i, 0)) for i in range(rec.get(0x13, 0))]
         f = 40e6
         ctx.check("40 MHz lies outside every rx_range of the record", not any(lo <= f <= hi for lo, hi in rng), f"{rng}")
+        if not ddc0_offered(ctx, h):
+            ctx.part(f"DDC0 at 40 MHz running without refusal and streaming: {NO_DDC0}")
+            return
         h.send(PORT_DISC, general())
         h.send(PORT_DDC, ddc_specific())
         h.send(PORT_DUC, duc_specific())
@@ -689,8 +707,37 @@ def t_b11_09(ctx: Ctx):
 def t_b11_12(ctx: Ctx):
     """C&C, DUC I&Q and register packets from outside the radio's subnet start no session, take nothing over and get no
     answer; discovery from there is still answered (B11.15). The outside host: an endpoint host entry with in_subnet
-    false (net.outside, format v1.11)."""
+    false (net.outside, format v1.11). B11.15's subnet is the address and netmask of C-1 (A1.6), so it is judged on a
+    static address: a radio on a link-local address is first given the static 192.168.73.60/24 by SET_CONFIG (the
+    radio followed by net.endpoint, as T-B3-32 does) and is put back into DHCP mode after (a power cycle). The
+    link-local case is a part: whether B11.15 holds there is open (B11.15 names no exception; P-NET-3's placeholder
+    takes Set IP from any source while link-local, B3.9)."""
     ctx.need("net.outside")
+    from .t_linklocal import current_ip, is_link_local
+    s = None
+    if is_link_local(current_ip(ctx)):
+        ctx.need("power.cycle")
+        ctx.need("net.endpoint")
+        from .t_mgmt import secret_of
+        s = secret_of(ctx)
+    try:
+        if s is not None:
+            from .t_setip import base
+            if not base(ctx, s):
+                return
+        outside_case(ctx)
+    finally:
+        if s is not None:
+            from .t_stored import dhcp_back
+            dhcp_back(ctx, s)
+        ctx.part(LINK_LOCAL_OPEN)
+
+
+LINK_LOCAL_OPEN = ("the same on a link-local address: open whether B11.15's subnet rule holds while link-local (P-NET-3's "
+                   "placeholder: Set IP from any source there, B3.9); judged on a static address only")
+
+
+def outside_case(ctx):
     hosts = ctx.endpoint.get("hosts") or []
     idx = next((i for i, x in enumerate(hosts) if x.get("in_subnet") is False), None)
     if idx is None:
