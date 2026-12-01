@@ -3,9 +3,10 @@
 - Status: analysis, 2026-12-01. Changes nothing normative and no decision's status. It says how
   the acceptance of 0084–0112 is applied once ON8ST answers, so that it is one review and one
   push.
-- The dry run: local branch `accept/all` 42b9403 on spec/draft 14b8c65. It holds 29 commits, one
-  per decision, each with the note "DRY RUN, not accepted" and the date 2026-12-01. Every commit
-  gives 0 lint findings and trace OK, and the last one has 572 test ids. The branch is never
+- The dry run: local branch `accept/all` 4b6ba6b on spec/draft c6ddd26, built with `--etests`. It
+  holds 30 commits, one per decision and one for the 14 emulator tests (section 6), each with the note "DRY RUN, not accepted" and the date 2026-12-01. Every commit
+  gives 0 lint findings and trace OK, the last decision gives 572 test ids, and the emulator tests
+  bring them to 586. The branch is never
   pushed as it stands: on ON8ST's answer it is built again with the real note and date.
 - Tools (in `.work/scripts`, which is not committed):
   - `build_accept.py`, the builder;
@@ -137,3 +138,28 @@ In all: 17 new tests (555 to 572) and 18 rewritten (T-A1-87 by both 0084 and 009
    - `applied/all` falls away (nothing is left proposed), or is rebuilt for whatever stays
      proposed;
    - the spec 1.1 tag is ON8ST's, from `analysis/spec-1.1-changelog-draft.md`.
+
+## 6. The 14 proposed emulator tests
+
+The rows T-A3-E01 to -E09 and T-B10-E01 to -E05 sit in Annex X3 in two blocks marked "Proposed, not
+in force" (d5e64c7). Lint does not count ids of that form (it needs digits last). At their
+acceptance they take numbered ids, so that lint counts them.
+
+- **Script:** `.work/scripts/apply_etests.py`, the last step of the builder with `--etests`. It
+  moves each row to the end of its test table under the next free number, adding "(was T-…-E…,
+  proposed; coverage audit)"; it removes both proposed blocks and CHANGELOG's "Also not in force"
+  paragraph, and adds an acceptance line to the CHANGELOG. It prints the mapping, and the commit
+  message carries it.
+- **The mapping** when all of 0084–0112 are accepted first (the highest numbers are then T-A3-68 and
+  T-B10-48):
+
+| Proposed | Numbered |
+|----------|----------|
+| T-A3-E01 to T-A3-E09 | T-A3-69 to T-A3-77 |
+| T-B10-E01 to T-B10-E05 | T-B10-49 to T-B10-53 |
+
+- With a partial acceptance the numbers start lower: after the highest T-A3 and T-B10 ids then in
+  the spec. tb renames its tests from the printed mapping of the build that is pushed, not from
+  this table.
+- These tests are ON8ST's to accept with the round or later. Without `--etests` they stay
+  proposed, and the builder leaves their blocks and the CHANGELOG paragraph as they are.
