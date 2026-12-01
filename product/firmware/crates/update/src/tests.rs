@@ -996,6 +996,39 @@ fn one_erase_per_update_request_0069() {
 }
 
 #[test]
+fn the_update_path_logs_its_room_compactions_as_sector_full_never_forced_0104() {
+    // fw review F3: a release build never logs "store: compaction (forced)" (0104 point 2); the
+    // compaction of UPDATE_BLOCK or UPDATE_VERIFY for the staging mark ran because the sector
+    // was full (T-A1-92 judges that line).
+    use g7250_store::Cause;
+    let (s, _) = installed(true);
+    let img = image(Slot::B, V2, 2000, 7);
+    let run = running(Slot::A, V1);
+    let s = core::cell::RefCell::new(s);
+    let mut io = Shared(&s);
+    let mut st = Store::open(Shared(&s), Writer::Application { running: Slot::A }).unwrap();
+    let fill = |st: &mut Store<Shared>, left: u32| {
+        while st.free() >= left {
+            st.put(Kind::Config, 1, &[7u8; 8]).unwrap();
+        }
+    };
+    while st.take_compaction().is_some() {}
+    fill(&mut st, 64);
+    let mut g = Stager::new();
+    let n = g.begin(&offer(&img, V2), &run, 0).unwrap();
+    assert_eq!(g.block_marked(Some(&mut st), &mut io, &run, 0, true, block_of(&img, 0), 1), Err(Refusal::RoomMade));
+    assert_eq!((st.take_compaction(), st.take_compaction()), (Some(Cause::SectorFull), None), "UPDATE_BLOCK's room");
+    for k in 0..n {
+        g.block_marked(Some(&mut st), &mut io, &run, k, true, block_of(&img, k), 2).unwrap();
+    }
+    fill(&mut st, 32);
+    while st.take_compaction().is_some() {}
+    assert!(g.verify_marked(Some(&mut st), &mut io, &run, 3).is_ok());
+    assert_eq!((st.take_compaction(), st.take_compaction()), (Some(Cause::SectorFull), None), "UPDATE_VERIFY's room");
+    assert_eq!(st.take_lost_compactions(), 0);
+}
+
+#[test]
 fn store_full_during_a_transfer_64_and_a_verify_that_makes_room_t_a1_88() {
     let (s, _) = installed(true); // the store full but for less than 64 bytes
     let img = image(Slot::B, V2, 2000, 7);

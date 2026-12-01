@@ -834,9 +834,18 @@ impl<F: FlashIo> Store<F> {
         g7250_layout::SECTOR_SIZE - FLASH_WORD - STATE_ROOM
     }
 
-    /// Force a compaction now (management or test).
+    /// Force a compaction now: test builds only (`test-compact-at-start`) and tests. It is logged
+    /// "store: compaction (forced)", which a release build never logs (0104 point 2); a release
+    /// caller that compacts for room calls [`Self::compact_for_room`].
     pub fn compact(&mut self) -> Result<(), Error<F::Error>> {
         self.compact_keep(|_| true, Cause::Forced)
+    }
+
+    /// Compact now because the caller has too little room for what it must append (the update
+    /// path's staging mark, 0067 addendum): logged "store: compaction (sector full)" (0104
+    /// point 2; fw review F3). The caller checks the room first, as for [`Self::reserve`].
+    pub fn compact_for_room(&mut self) -> Result<(), Error<F::Error>> {
+        self.compact_keep(|_| true, Cause::SectorFull)
     }
 
     /// How many compactions ran past the causes kept since the last call, for a log line
@@ -854,7 +863,8 @@ impl<F: FlashIo> Store<F> {
 
     /// Write a record by a compaction into the other sector, which never holds an older record
     /// of its kind then; the sector with the old one is no longer live (the secret: A1.10 "The
-    /// old secret in flash"; 0069).
+    /// old secret in flash"; 0069). Logged "stale secret" for the secret, its one release caller;
+    /// any other kind is logged "forced" (tests only; fw review F3).
     pub fn replace(&mut self, kind: Kind, version: u8, payload: &[u8]) -> Result<(), Error<F::Error>> {
         if payload.len() > MAX_PAYLOAD || !Kind::DATA.contains(&kind) {
             return Err(Error::TooLarge);
