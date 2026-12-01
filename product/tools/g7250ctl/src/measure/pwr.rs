@@ -111,7 +111,7 @@ const EXTRA: [&str; 7] = ["raw_rev_min", "raw_rev_max", "raw_exc_min", "raw_exc_
 pub fn csv_header() -> String {
     let mut h: Vec<String> = POWER_COLUMNS.iter().chain(&EXTRA).map(|s| s.to_string()).collect();
     h.extend(regs::TELEMETRY.iter().chain(&STATE).map(|a| regs::name(*a).unwrap_or("-").to_lowercase()));
-    h.extend(["band_limit_mW".to_string(), "note".into()]);
+    h.extend(["band_limit_mW".to_string(), "pa_temp_C".into(), "note".into()]);
     h.join(",")
 }
 
@@ -120,25 +120,49 @@ pub fn csv_header() -> String {
 pub struct Meter {
     pub fwd_mw: f64,
     pub rev_mw: Option<f64>,
+    /// The PA heat spreader's thermometer, °C (0.2: read between keyed steps).
+    pub pa_c: Option<f64>,
 }
 
-/// `fwd_mW=VALUE [rev_mW=VALUE]`; `q` stops the sweep (`Ok(None)`).
+/// 0.2: the PA temperature at which a keyed step may start, °C; outside it the sweep stops (the
+/// testbench's radio-day uses the same limits). A bench choice until P-SEN-4 and P-PWR-2.
+pub const PA_TEMP_C: (f64, f64) = (-10.0, 60.0);
+
+/// `fwd_mW=VALUE [rev_mW=VALUE] [pa_C=VALUE]`; `q` stops the sweep (`Ok(None)`).
 pub fn parse_meter(line: &str) -> Result<Option<Meter>, String> {
     let line = line.trim();
     if line == "q" {
         return Ok(None);
     }
-    let (mut fwd, mut rev) = (None, None);
+    let (mut fwd, mut rev, mut pa) = (None, None, None);
     for w in line.split_whitespace() {
-        let (k, v) = w.split_once('=').ok_or(format!("{w}: expected fwd_mW=VALUE [rev_mW=VALUE], or q"))?;
+        let (k, v) = w.split_once('=').ok_or(format!("{w}: expected fwd_mW=VALUE [rev_mW=VALUE] [pa_C=VALUE], or q"))?;
+        if k == "pa_C" {
+            pa = Some(v.parse::<f64>().ok().filter(|x| x.is_finite()).ok_or(format!("pa_C={v}: degrees C"))?);
+            continue;
+        }
         let x = v.parse::<f64>().ok().filter(|x| x.is_finite() && *x >= 0.0).ok_or(format!("{k}={v}: mW, 0 or more"))?;
         match k {
             "fwd_mW" => fwd = Some(x),
             "rev_mW" => rev = Some(x),
-            _ => return Err(format!("{k}: fwd_mW or rev_mW")),
+            _ => return Err(format!("{k}: fwd_mW, rev_mW or pa_C")),
         }
     }
-    Ok(Some(Meter { fwd_mw: fwd.ok_or("fwd_mW= is needed")?, rev_mw: rev }))
+    Ok(Some(Meter { fwd_mw: fwd.ok_or("fwd_mW= is needed")?, rev_mw: rev, pa_c: pa }))
+}
+
+/// `pa_C=VALUE`, the thermometer before the first key; `q` stops (`Ok(None)`).
+pub fn parse_pa(line: &str) -> Result<Option<f64>, String> {
+    let line = line.trim();
+    if line == "q" {
+        return Ok(None);
+    }
+    line.strip_prefix("pa_C=").and_then(|v| v.parse::<f64>().ok()).filter(|x| x.is_finite()).map(Some).ok_or(format!("{line}: expected pa_C=VALUE (degrees C), or q"))
+}
+
+/// Why a PA temperature stops the sweep, if it does.
+pub fn pa_stop(t: f64, when: &str) -> Option<String> {
+    (!(PA_TEMP_C.0..=PA_TEMP_C.1).contains(&t)).then(|| format!("the PA at {t} degC {when}, outside {} to {} degC (0.2): let it cool, then go on", PA_TEMP_C.0, PA_TEMP_C.1))
 }
 
 /// Why the sweep must stop after a step, from the state read after it.
@@ -224,6 +248,7 @@ pub fn csv_row(r: &Row) -> String {
         Some(v) => format!("0x{v:08x}"),
     }));
     f.push(r.limit_mw.map(|l| l.to_string()).unwrap_or_default());
+    f.push(r.meter.and_then(|m| m.pa_c).map(|t| format!("{t}")).unwrap_or_default());
     f.push(if r.note.contains([',', '"']) { format!("\"{}\"", r.note.replace('"', "\"\"")) } else { r.note.to_string() });
     f.join(",")
 }
@@ -259,19 +284,24 @@ pub struct Summary {
     pub stopped: Option<String>,
 }
 
-fn read_meter(s: &mut Session, lines: &Receiver<String>, say: &mut dyn FnMut(&str)) -> io::Result<Option<Meter>> {
+/// The next typed line; the session keeps its keepalive meanwhile (PTT is clear here).
+fn next_line(s: &mut Session, lines: &Receiver<String>) -> io::Result<Option<String>> {
     loop {
-        say("wattmeter: fwd_mW=VALUE [rev_mW=VALUE], or q to stop> ");
-        let line = loop {
-            match lines.try_recv() {
-                Ok(l) => break Some(l),
-                // PTT is clear here: the session only keeps its keepalive.
-                Err(TryRecvError::Empty) => s.pump(Instant::now() + Duration::from_millis(50), &mut |_| {})?,
-                Err(TryRecvError::Disconnected) => break None,
-            }
-        };
-        let Some(line) = line else { return Ok(None) };
+        match lines.try_recv() {
+            Ok(l) => return Ok(Some(l)),
+            Err(TryRecvError::Empty) => s.pump(Instant::now() + Duration::from_millis(50), &mut |_| {})?,
+            Err(TryRecvError::Disconnected) => return Ok(None),
+        }
+    }
+}
+
+/// The wattmeter after a step; after a keyed step the PA thermometer too (0.2).
+fn read_meter(s: &mut Session, lines: &Receiver<String>, keyed: bool, say: &mut dyn FnMut(&str)) -> io::Result<Option<Meter>> {
+    loop {
+        say(if keyed { "wattmeter: fwd_mW=VALUE [rev_mW=VALUE] pa_C=VALUE, or q to stop> " } else { "wattmeter: fwd_mW=VALUE [rev_mW=VALUE], or q to stop> " });
+        let Some(line) = next_line(s, lines)? else { return Ok(None) };
         match parse_meter(&line) {
+            Ok(Some(m)) if keyed && m.pa_c.is_none() => say("pa_C= is needed after a keyed step (0.2: the PA temperature between keyed steps)\n"),
             Ok(m) => return Ok(m),
             Err(e) => say(&format!("{e}\n")),
         }
@@ -367,6 +397,30 @@ pub fn run(
 ) -> io::Result<Summary> {
     let mut sum = Summary::default();
     let mut done_on: Option<u64> = None;
+    // 0.2: the PA temperature before the first key.
+    if let (Some(_), Some(lines)) = (permit, meter) {
+        let t = loop {
+            say("thermometer: the PA heat spreader before the first key, pa_C=VALUE, or q to stop> ");
+            let Some(line) = next_line(s, lines)? else { break None };
+            match parse_pa(&line) {
+                Ok(t) => break t,
+                Err(e) => say(&format!("{e}\n")),
+            }
+        };
+        match t {
+            None => {
+                sum.stopped = Some("the operator stopped the sweep".into());
+                return Ok(sum);
+            }
+            Some(t) => {
+                if let Some(w) = pa_stop(t, "before the first key") {
+                    say(&format!("STOP: {w}\n"));
+                    sum.stopped = Some(w);
+                    return Ok(sum);
+                }
+            }
+        }
+    }
     for step in plan.steps {
         if done_on == Some(step.duc_hz) {
             say(&format!("{} Hz drive {}: skipped, the band limit was reached on this frequency\n", step.duc_hz, step.drive));
@@ -420,7 +474,7 @@ pub fn run(
         c.registers.extend(s.read_ro(&STATE, Duration::from_millis(600))?);
         let why = fault(&c.registers, keyed.is_some());
         let m = match (&why, meter) {
-            (None, Some(lines)) => match read_meter(s, lines, say)? {
+            (None, Some(lines)) => match read_meter(s, lines, keyed.is_some(), say)? {
                 Some(m) => Some(m),
                 None => {
                     sum.stopped = Some("the operator stopped the sweep".into());
@@ -431,10 +485,12 @@ pub fn run(
         };
         let swr = keyed.is_some() && plan.load_ohm == 50 && m.is_some_and(|m| m.rev_mw.is_some_and(|r| m.fwd_mw > 0.0 && r * 9.0 > m.fwd_mw));
         let at_limit = keyed.is_some() && (m.zip(limit).is_some_and(|(m, l)| m.fwd_mw >= l as f64) || limiting(&c.registers));
-        let note = match (&why, swr, at_limit) {
-            (Some(w), _, _) => format!("STOP: {w}"),
-            (None, true, _) => "STOP: SWR above 2 into 50 ohm on the wattmeter".to_string(),
-            (None, false, true) => "band limit reached: the higher drives of this frequency are skipped".to_string(),
+        let hot = m.and_then(|m| m.pa_c).filter(|_| keyed.is_some()).and_then(|t| pa_stop(t, "after this step"));
+        let note = match (&why, swr, &hot, at_limit) {
+            (Some(w), _, _, _) => format!("STOP: {w}"),
+            (None, true, _, _) => "STOP: SWR above 2 into 50 ohm on the wattmeter".to_string(),
+            (None, false, Some(h), _) => format!("STOP: {h}"),
+            (None, false, None, true) => "band limit reached: the higher drives of this frequency are skipped".to_string(),
             _ => sum.stopped.clone().map(|s| format!("STOP: {s}")).unwrap_or_default(),
         };
         let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
@@ -457,6 +513,10 @@ pub fn run(
         }
         if swr {
             sum.stopped = Some("SWR above 2 into 50 ohm on the wattmeter".into());
+            return Ok(sum);
+        }
+        if let Some(h) = hot {
+            sum.stopped = Some(h);
             return Ok(sum);
         }
         if sum.stopped.is_some() {
@@ -518,8 +578,13 @@ mod tests {
 
     #[test]
     fn meter_lines() {
-        assert_eq!(parse_meter("fwd_mW=12500 rev_mW=10").unwrap(), Some(Meter { fwd_mw: 12500.0, rev_mw: Some(10.0) }));
-        assert_eq!(parse_meter("fwd_mW=0").unwrap(), Some(Meter { fwd_mw: 0.0, rev_mw: None }));
+        assert_eq!(parse_meter("fwd_mW=12500 rev_mW=10 pa_C=-2.5").unwrap(), Some(Meter { fwd_mw: 12500.0, rev_mw: Some(10.0), pa_c: Some(-2.5) }));
+        assert_eq!(parse_meter("fwd_mW=0").unwrap(), Some(Meter { fwd_mw: 0.0, rev_mw: None, pa_c: None }));
+        assert_eq!((parse_pa("pa_C=31.5"), parse_pa("q")), (Ok(Some(31.5)), Ok(None)));
+        assert!(parse_pa("31.5").is_err());
+        assert_eq!(pa_stop(60.0, "x"), None);
+        assert!(pa_stop(60.1, "after this step").unwrap().contains("outside -10 to 60 degC (0.2)"));
+        assert!(pa_stop(-11.0, "x").is_some());
         assert_eq!(parse_meter(" q ").unwrap(), None);
         assert!(parse_meter("rev_mW=3").unwrap_err().contains("fwd_mW= is needed"));
         assert!(parse_meter("fwd_mW=-1").unwrap_err().contains("0 or more"));
@@ -571,12 +636,12 @@ mod tests {
     #[test]
     fn csv_columns_match() {
         let c = Capture::default();
-        let r = Row { unix_time: 1.0, section: "2.3", band: Some(0), step: Step { duc_hz: 7_100_000, drive: 9 }, load_ohm: 50, keyed: Some(Duration::from_millis(500)), meter: Some(Meter { fwd_mw: 5000.0, rev_mw: None }), capture: &c, supply: Stats::default(), limit_mw: Some(100_000), note: "a, b" };
+        let r = Row { unix_time: 1.0, section: "2.3", band: Some(0), step: Step { duc_hz: 7_100_000, drive: 9 }, load_ohm: 50, keyed: Some(Duration::from_millis(500)), meter: Some(Meter { fwd_mw: 5000.0, rev_mw: None, pa_c: Some(31.5) }), capture: &c, supply: Stats::default(), limit_mw: Some(100_000), note: "a, b" };
         let row = csv_row(&r);
         let h = csv_header();
-        assert!(h.starts_with(&POWER_COLUMNS.join(",")) && h.ends_with(",band_limit_mW,note"), "{h}");
+        assert!(h.starts_with(&POWER_COLUMNS.join(",")) && h.ends_with(",band_limit_mW,pa_temp_C,note"), "{h}");
         assert_eq!(row.matches(',').count() - 1, h.matches(',').count(), "the quoted note holds one comma: {row}");
         assert!(row.starts_with("1.000,2.3,0,7100000,9,50,500,0,5000,,"), "{row}");
-        assert!(row.ends_with(",100000,\"a, b\""), "{row}");
+        assert!(row.ends_with(",100000,31.5,\"a, b\""), "{row}");
     }
 }

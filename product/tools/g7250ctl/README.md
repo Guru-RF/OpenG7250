@@ -583,7 +583,11 @@ its own confirmation.
   - PTT is held only while a step lasts. It is clear while the operator reads the wattmeter
     and types the reading, and `key_carrier` clears it on every path, an error included.
   - `--meter` asks the wattmeter reading after each step: `fwd_mW=VALUE [rev_mW=VALUE]`, or
-    `q` to stop. `--readings FILE` reads the lines from a file. `--key` needs one of them: the
+    `q` to stop. On a keyed sweep it also asks the PA heat spreader's thermometer (0.2: the
+    PA temperature read between keyed steps). It asks once before the first key (`pa_C=VALUE`)
+    and then with every reading (`... pa_C=VALUE`). Outside -10 to 60 °C the sweep stops (the
+    limits of the testbench's radio-day, a bench choice), before the first key or after the
+    step; let the PA cool, then go on. The reading is in the `pa_temp_C` column. `--readings FILE` reads the lines from a file. `--key` needs one of them: the
     drive rises only after the wattmeter has been read (6.2).
   - `--key` also needs `--section` (2.3, 2.4-cw, 2.4-two_tone, 2.5 or 6.2), and on each
     frequency the drives must rise, starting at 25 or below (10 % of full scale, 0105 item 4). A

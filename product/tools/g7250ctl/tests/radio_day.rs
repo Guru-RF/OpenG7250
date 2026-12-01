@@ -140,10 +140,15 @@ impl Day {
             extra.extend(["--drive", d]);
         }
         let mut op = self.run("measure pwr", &extra);
-        while let Some(text) = op.next(&["wattmeter: fwd_mW=VALUE [rev_mW=VALUE], or q to stop> "]) {
+        let (thermometer, wattmeter) = ("thermometer: the PA heat spreader before the first key, pa_C=VALUE, or q to stop> ", "wattmeter: fwd_mW=VALUE [rev_mW=VALUE] pa_C=VALUE, or q to stop> ");
+        while let Some(text) = op.next(&[thermometer, wattmeter]) {
+            if text.ends_with(thermometer) {
+                op.typed("pa_C=24");
+                continue;
+            }
             let drive: u8 = text.rsplit(" drive ").next().and_then(|t| t.split(':').next()).and_then(|t| t.parse().ok()).unwrap_or_else(|| panic!("no step before the prompt: {text}"));
             let fwd = power_mw(drive);
-            op.typed(&format!("fwd_mW={fwd:.0} rev_mW={:.1}", reflected_mw(fwd, load)));
+            op.typed(&format!("fwd_mW={fwd:.0} rev_mW={:.1} pa_C=31", reflected_mw(fwd, load)));
         }
         let out = op.done();
         assert!(out.contains(&format!("{} steps written", drives.len())) && !out.contains("STOP"), "{out}");

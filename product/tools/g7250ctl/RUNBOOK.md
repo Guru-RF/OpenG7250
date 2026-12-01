@@ -75,14 +75,18 @@ ON8ST before going on, unless every one of these holds:
 - the measurement build's provisional limits in force. No step raises a limit to make a
   reading. `--power-limit-mw` is at most the cap in force.
 - the supply within 13.8 V ± 15 %, never above 15.87 V (the 2.2 settings end at 15.8 V);
-- at most 30 s of continuous TX per step. `measure pwr` keys at most 2 s a step (`--key-ms`)
-  and reads the PA temperature registers after each step (the telemetry columns).
+- at most 30 s of continuous TX per step. `measure pwr` keys at most 2 s a step (`--key-ms`).
+- the PA temperature between keyed steps: `measure pwr --key` asks the heat spreader's
+  thermometer before the first key and with every wattmeter reading (`pa_C=`), and stops
+  outside -10 to 60 °C (the testbench's limits). It also logs the uncalibrated PA temperature
+  registers (the telemetry columns).
 - zero I&Q while a test holds PTT without samples of its own (0.2, provisional): only in the
   keyed stage, as the bench feeds it. g7250ctl always sends its own samples (CW, two-tone, or
   `--amplitude 0` for exactly zero).
 
 `measure pwr` stops by itself (exit 1, "STOP:" on the row) on:
 - a fault or a limit trip;
+- the PA thermometer above 60 °C;
 - a key the radio ended itself;
 - the arm lost;
 - SWR above 2 into 50 ohm on the wattmeter;

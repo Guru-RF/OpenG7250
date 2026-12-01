@@ -473,7 +473,7 @@ fn the_power_sweep_dry_run_never_keys_and_the_keyed_one_does() {
     let arm = s.arm(4, Duration::from_millis(500)).unwrap();
     let permit = KeyPermit::grant(true, true, &arm).unwrap();
     let steps = [Step { duc_hz: 7_100_000, drive: 10 }, Step { duc_hz: 7_100_000, drive: 20 }, Step { duc_hz: 7_100_000, drive: 30 }, Step { duc_hz: 7_150_000, drive: 10 }];
-    let lines = typed(&["fwd_mW=5000 rev_mW=20", "nonsense", "fwd_mW=60000", "fwd_mW=5000"]);
+    let lines = typed(&["pa_C=25", "fwd_mW=5000 rev_mW=20 pa_C=30", "nonsense", "fwd_mW=60000", "fwd_mW=60000 pa_C=31", "fwd_mW=5000 pa_C=31"]);
     let (mut out, mut said, mut words) = (Vec::new(), String::new(), Vec::new());
     let sum = pwr::run(&mut s, &sweep_plan(&steps, &bands, "2.3"), Some(&permit), Some(&lines), &mut out, Some(&mut words), &mut |m| said.push_str(m)).unwrap();
     // The words file: every status packet of each keyed step, by its row and time from the edge.
@@ -483,11 +483,12 @@ fn the_power_sweep_dry_run_never_keys_and_the_keyed_one_does() {
     assert!(words.lines().all(|l| l.split(',').count() == pwr::WORD_COLUMNS.len() && l.split(',').nth(2) == Some("777")), "{words}");
     assert!(words.lines().any(|l| l.split(',').nth(1).and_then(|t| t.parse::<f64>().ok()).is_some_and(|t| t > 50.0)), "{words}");
     assert_eq!((sum.rows, sum.keyed_steps, sum.skipped, sum.stopped.clone()), (3, 3, 1, None), "{said}");
-    assert!(said.contains("expected fwd_mW=VALUE") && said.contains("drive 30: skipped, the band limit"), "{said}");
+    assert!(said.contains("expected fwd_mW=VALUE") && said.contains("pa_C= is needed after a keyed step") && said.contains("drive 30: skipped, the band limit"), "{said}");
     let keyed = String::from_utf8(out).unwrap();
     let rows: Vec<Vec<&str>> = keyed.lines().map(|l| l.split(',').collect()).collect();
     assert!(rows.iter().all(|r| r[col("keyed_ms")].parse::<u64>().is_ok_and(|ms| ms >= 150)), "{keyed}");
     assert_eq!(rows.iter().map(|r| r[col("meter_fwd_mW")]).collect::<Vec<_>>(), ["5000", "60000", "5000"]);
+    assert_eq!(rows.iter().map(|r| r[col("pa_temp_C")]).collect::<Vec<_>>(), ["30", "31", "31"]);
     assert_eq!((rows[0][col("meter_rev_mW")], rows[0][col("band_index")], rows[0][col("section")], rows[0][col("band_limit_mW")]), ("20", "0", "2.3", "50000"));
     // The keyed rows carry the status words seen while keyed (the fake sends 777 forward).
     assert!(rows.iter().all(|r| r[col("raw_fwd_mean")] == "777.00"), "{keyed}");
@@ -518,10 +519,13 @@ fn the_power_sweep_stops_on_a_fault_and_on_swr() {
     let safety = f.safety.clone();
     let mut prompted = false;
     let mut at_prompt = |m: &str| {
+        if m.starts_with("thermometer:") {
+            let _ = tx.send("pa_C=25".to_string());
+        }
         if m.starts_with("wattmeter:") && !prompted {
             prompted = true;
             safety.store(1, Ordering::SeqCst);
-            let _ = tx.send("fwd_mW=5000".to_string());
+            let _ = tx.send("fwd_mW=5000 pa_C=30".to_string());
         }
     };
     let mut out = Vec::new();
@@ -532,13 +536,22 @@ fn the_power_sweep_stops_on_a_fault_and_on_swr() {
     assert_eq!(ptt_runs(&f).len(), 2);
     // SWR above 2 into 50 ohm on the wattmeter (reflected above a ninth of forward): stop.
     f.safety.store(0, Ordering::SeqCst);
-    let lines = typed(&["fwd_mW=9000 rev_mW=1100"]);
+    let lines = typed(&["pa_C=25", "fwd_mW=9000 rev_mW=1100 pa_C=30"]);
     let sum = pwr::run(&mut s, &sweep_plan(&steps, &bands, "2.3"), Some(&permit), Some(&lines), &mut Vec::new(), None, &mut |_| {}).unwrap();
     assert_eq!((sum.rows, sum.stopped.as_deref()), (1, Some("SWR above 2 into 50 ohm on the wattmeter")));
     // q at the meter prompt stops too.
-    let lines = typed(&["q"]);
+    let lines = typed(&["pa_C=25", "q"]);
     let sum = pwr::run(&mut s, &sweep_plan(&steps, &bands, "2.3"), Some(&permit), Some(&lines), &mut Vec::new(), None, &mut |_| {}).unwrap();
     assert_eq!((sum.rows, sum.stopped.as_deref()), (1, Some("the operator stopped the sweep")));
+    // The PA above 60 degC (0.2): after a step, the sweep stops there; before the first key,
+    // nothing is keyed.
+    let lines = typed(&["pa_C=25", "fwd_mW=5000 pa_C=61"]);
+    let sum = pwr::run(&mut s, &sweep_plan(&steps, &bands, "2.3"), Some(&permit), Some(&lines), &mut Vec::new(), None, &mut |_| {}).unwrap();
+    assert!(sum.rows == 1 && sum.stopped.as_deref().is_some_and(|w| w.contains("the PA at 61 degC after this step")), "{sum:?}");
+    let keyed_before = sum.keyed_steps;
+    let lines = typed(&["pa_C=65"]);
+    let sum = pwr::run(&mut s, &sweep_plan(&steps, &bands, "2.3"), Some(&permit), Some(&lines), &mut Vec::new(), None, &mut |_| {}).unwrap();
+    assert!(sum.rows == 0 && sum.keyed_steps == 0 && sum.stopped.as_deref().is_some_and(|w| w.contains("before the first key")), "{sum:?} {keyed_before}");
     s.disarm().unwrap();
     s.stop().unwrap();
 }
