@@ -126,6 +126,23 @@ fn silent_server_short_lease_renewing_rebinding_then_lease_end_dh_03() {
 }
 
 #[test]
+fn a_renewal_timed_out_at_or_after_t2_rebinds_at_once_rfc_2131_4_4_5() {
+    // Lease 120 s: T1 60 s, T2 105 s. The renewal starts at T1; the next poll comes only at T2,
+    // or later (a long flash operation in between): the renewal has timed out there, and the
+    // broadcast REQUEST must go at once, not after a pause toward the lease end (A1.11; RFC 2131
+    // section 4.4.5: at T2 the client enters REBINDING).
+    for late in [0u64, 10, 1_000] {
+        let mut c = bound(120);
+        assert!(matches!(c.poll(60_000), Action::Send { to: SERVER, .. }));
+        let t = 105_000 + late;
+        let first = c.poll(t);
+        let next = c.poll(t + 10);
+        let rebind = |a: &Action| matches!(a, Action::Send { to: [255, 255, 255, 255], .. });
+        assert!(rebind(&first) || rebind(&next), "late {late}: no broadcast at T2 ({first:?}, then {next:?})");
+    }
+}
+
+#[test]
 fn renewal_that_keeps_the_address_and_one_that_moves_it() {
     let mut c = bound(1000);
     c.poll(500_000);
