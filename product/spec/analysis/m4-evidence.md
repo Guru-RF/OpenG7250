@@ -116,8 +116,8 @@ run needs beyond the gates of section 1, from the catalogue.
 | 14 The test's own scope | T-B10-13 (SEND at a fault entry, judged with A3.5), T-B10-36 (byte 5 judged while keyed) | nothing: no gap |
 
 Other tests on the transmit path with parts in tb's list: T-B11-04 (group 12, sequence gaps on
-port 1029; judged since tb 2b0db62, pass 11/11, pending review) and T-B5-23 (groups 10 and 12, a
-DHCP renewal and `hp_gap_max_us`; GET_STATS lists it since tb 1291db3, pending review, still
+port 1029; judged since tb 2b0db62, pass 11/11) and T-B5-23 (groups 10 and 12, a
+DHCP renewal and `hp_gap_max_us`; GET_STATS lists it since tb 1291db3, still
 reported only).
 
 ## 5. Open

@@ -17,7 +17,7 @@
     own record): every part and skip on the model, grouped by the gap behind it (section 8);
   - tb's per-test results of those two runs (153 A3, B11, B5 and B10 ids; bench tb/v1.1 70476ff,
     model 52eb4aa; 1 Dec 2026, sent by tb directly): sections 2, 3 and 6 use them in place of
-    ddd6bcc and ae43b50. Three later tb commits, pending review, are noted where they apply.
+    ddd6bcc and ae43b50. Three later tb commits (pushed on tb/v1.1) are noted where they apply.
 - Words: **pass**, the body ran and every check passed; **part**, every check that ran passed,
   but the claim has parts the model cannot run (the runner reports skip, never pass);
   **skip**, nothing of the test runs there; **no body**, no test code yet.
@@ -100,7 +100,7 @@ body needs one. The last column is what its later radio run needs, from the cata
 | T-A3-50 | `ATU_TUNE` = 0 from the owner is accepted while the tune cycle keys … | pass | nothing | keying (calibrated radio, after Annex P) |
 | T-A3-51 | With break-in and a hang delay of 5000 ms written, the hang delay in … | pass | nothing | keying (calibrated radio, after Annex P); fixtures hw.observe |
 | T-A3-52 | With DDC0 at 7.1 MHz and DUC0 at 14.2 MHz, a PTT 0→1 edge arriving … | pass | nothing | keying (calibrated radio, after Annex P); values P-RF-3, P-RF-2 |
-| T-A3-53 | With `t_blank` below the gap between elements (reference model): with … | part; pass 8/8 since tb 7b63690 with cfc5906 (pending review) | nothing once 7b63690 is reviewed | keying (calibrated radio, after Annex P); values P-SEN-3; fixtures hw.observe |
+| T-A3-53 | With `t_blank` below the gap between elements (reference model): with … | part at 70476ff; pass 8/8 since tb 7b63690 with cfc5906 | nothing | keying (calibrated radio, after Annex P); values P-SEN-3; fixtures hw.observe |
 | T-A3-54 | With DDC0 changed while keyed (receive frequency only) and a PTT 0→1 … | part | each part: shown where section 8 says, or listed as not shown (0092 item 3): a reference model whose relays cannot be commanded again before they settle (P-RF-2's second half): needs a model started with --relays settle | keying (calibrated radio, after Annex P); fixtures hw.observe |
 | T-A3-55 | With break-in and a hang delay of 500 ms: High Priority packets in a … | pass | nothing | keying (calibrated radio, after Annex P) |
 | T-A3-56 | With a DUC0 change that needs another RF-path state sent with a PTT … | part | each part: shown where section 8 says, or listed as not shown (0092 item 3): the PTT refused at the bound instead, with the CWX bit still held: needs RF held past the bound (sensor.set) while a PTT waits; not built yet | keying (calibrated radio, after Annex P); values P-RF-2 |
@@ -250,7 +250,7 @@ model. The Alex parts in section 3 (T-A3-10, -49, -55; ddd6bcc) are no longer ca
 item 3.
 
 **Settled by tb's 70476ff results** (1 Dec 2026):
-- T-A3-53: its break-in-clear part is judged since tb 7b63690 (with cfc5906, pending review):
+- T-A3-53: its break-in-clear part is judged since tb 7b63690 (with cfc5906):
   pass 8/8. At 70476ff it is still a part (section 3).
 - T-A3-18, T-A3-25 and T-A3-37 are whole passes on the unlocked model (15, 6 and 10 checks), so
   tb's list names them in no group; section 3 shows them as pass.
@@ -259,4 +259,4 @@ item 3.
 
 **Outside sections 3 to 6** (see `analysis/m4-evidence.md`): T-B10-06, -13, -21, -24, -30, -32, -34,
 -35 and -36, T-B11-04 and T-B5-23 also have parts in tb's list (groups 1, 4, 8, 9, 10, 12, 14). T-B11-04's
-port-1029 parts are judged since tb 2b0db62 (pass 11/11, pending review).
+port-1029 parts are judged since tb 2b0db62 (pass 11/11).
