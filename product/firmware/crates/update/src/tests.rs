@@ -1087,3 +1087,20 @@ fn after_a_write_failure_a_new_begin_is_accepted_t_a1_85() {
     assert!(g.block_marked(none, &mut io, &run, 0, true, block_of(&img, 0), 1).is_err());
     assert!(g.begin(&offer(&img, V2), &run, 2).is_ok());
 }
+
+#[test]
+fn the_staging_mark_names_either_slot_and_a_bad_byte_names_none_0067() {
+    // IDENTIFY tag 9 (0067 point 4): the mark kept across a reset names slot A or B; cleared,
+    // or a byte of no slot, it names none. The state of tag 10 is Normal without a record, for a
+    // confirmed trial, and for a slot that is not the trial.
+    let mut s = Sim::new();
+    let mut st = Store::open(&mut s, Writer::Application { running: Slot::B }).unwrap();
+    assert_eq!(boot::staging_open(&mut st).unwrap(), None);
+    for open in [Some(Slot::A), Some(Slot::B), None] {
+        boot::set_staging(&mut st, open).unwrap();
+        assert_eq!(boot::staging_open(&mut st).unwrap(), open);
+    }
+    st.put(Kind::Staging, 1, &[7]).unwrap();
+    assert_eq!(boot::staging_open(&mut st).unwrap(), None, "a byte of no slot");
+    assert_eq!(boot::state(None, Slot::A), UpdateState::Normal);
+}

@@ -653,6 +653,9 @@ mod tests {
         assert!(swr_above(4_000, 1_001, 3000));
         assert!(swr_above(1_000, 1_000, 3000), "all reflected");
         assert!(!swr_above(1_000, 0, 1500), "no reflection: SWR 1");
+        // A threshold of 1.000 or below: any reflected power is above it (the safe side).
+        assert!(swr_above(1_000, 1, 1000) && swr_above(1_000, 1, 0));
+        assert!(!swr_above(1_000, 0, 1000));
     }
 
     #[test]

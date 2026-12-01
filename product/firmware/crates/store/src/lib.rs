@@ -974,6 +974,8 @@ mod tests {
         /// Erases begun, by sector (6, 7).
         erased: [usize; 2],
         programs: usize,
+        /// Every read fails with an error that is not an ECC error (a driver or bus fault).
+        read_fails: bool,
     }
 
     #[derive(Debug, PartialEq)]
@@ -986,7 +988,7 @@ mod tests {
     impl Sim {
         fn new() -> Self {
             let n = STORE.len() as usize;
-            Sim { mem: vec![0xFF; n], written: vec![false; n / 32], bad: vec![false; n / 32], ecc_on_cut: false, budget: None, erase_cut: false, erase_at: None, erases: 0, erased: [0; 2], programs: 0 }
+            Sim { mem: vec![0xFF; n], written: vec![false; n / 32], bad: vec![false; n / 32], ecc_on_cut: false, budget: None, erase_cut: false, erase_at: None, erases: 0, erased: [0; 2], programs: 0, read_fails: false }
         }
         /// Power comes back: no more failures.
         fn power_on(mut self) -> Self {
@@ -1000,6 +1002,9 @@ mod tests {
     impl FlashIo for Sim {
         type Error = SimErr;
         fn read(&mut self, addr: u32, buf: &mut [u8]) -> Result<(), SimErr> {
+            if self.read_fails {
+                return Err(SimErr::Rule("read"));
+            }
             let o = (addr - STORE.start) as usize;
             if !buf.is_empty() && self.bad[o / 32..=(o + buf.len() - 1) / 32].iter().any(|&b| b) {
                 return Err(SimErr::Ecc);
@@ -1093,6 +1098,32 @@ mod tests {
         let mut s = Store::open(s.release(), APP).unwrap();
         assert_eq!(get(&mut s, Kind::Config).unwrap(), b"second config");
         assert_eq!(get(&mut s, Kind::Calibration).unwrap(), vec![7u8; 300]);
+    }
+
+    #[test]
+    fn a_read_error_that_is_not_ecc_is_an_error_and_a_short_buffer_is_refused() {
+        // Only a double ECC error makes a record lost (R0); any other read error is the caller's
+        // to see, never "no record" (which would start the radio on defaults, a secret or a
+        // calibration set silently forgotten). A buffer shorter than the record is refused
+        // whole, nothing read into it.
+        let mut s = Store::open(Sim::new(), APP).unwrap();
+        s.put(Kind::Calibration, 1, &[7u8; 300]).unwrap();
+        s.put(Kind::Secret, 1, &[5u8; 32]).unwrap();
+        let mut small = [0xAAu8; 299];
+        assert_eq!(s.get(Kind::Calibration, &mut small), Err(Error::TooLarge));
+        assert_eq!(small, [0xAA; 299], "nothing read into a short buffer");
+        let mut io = s.release();
+        io.read_fails = true;
+        assert!(matches!(Store::open(io.clone(), APP), Err(Error::Io(SimErr::Rule("read")))), "open: the error, not an empty store");
+        io.read_fails = false;
+        let mut s = Store::open(io, APP).unwrap();
+        s.io.read_fails = true;
+        let mut b = [0u8; 300];
+        assert!(matches!(s.get(Kind::Calibration, &mut b), Err(Error::Io(_))), "get: the error, not None");
+        assert!(matches!(s.get(Kind::Secret, &mut b), Err(Error::Io(_))));
+        s.io.read_fails = false;
+        assert_eq!(s.get(Kind::Secret, &mut b).unwrap(), Some((1, 32)), "the records are still there");
+        assert_eq!(&b[..32], &[5u8; 32]);
     }
 
     #[test]
