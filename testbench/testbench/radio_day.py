@@ -138,7 +138,8 @@ def run_tests(a, ids: list[str], key: bool, out: Path, zero_iq: bool = False) ->
     ns = argparse.Namespace(endpoint=a.endpoint, test=ids, tests=None, json=False, param=list(a.param), o=str(out),
                             plan=False, dry_run=a.dry_run, allow_key=key and a.allow_key, dummy_load=a.dummy_load,
                             no_arm=not key, readings=a.readings, operator=a.operator, zero_iq=zero_iq,
-                            tx_limit_ms=TX_LIMIT_MS if key else None)
+                            tx_limit_ms=TX_LIMIT_MS if key else None,
+                            feed_approved=getattr(a, "feed_approved", False))
     cmd_radio(ns)
     return json.loads(out.read_text(encoding="utf-8"))["results"] if out.exists() else []
 

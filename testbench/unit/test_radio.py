@@ -358,5 +358,56 @@ class ZeroIq(unittest.TestCase):
         self.assertEqual(set(p2.ZERO_IQ), {0})
 
 
+
+class DeclaredFeed(unittest.TestCase):
+    """A test's declared I&Q feed while it holds PTT (core.test iq; the coordinator, 1 Dec): the radio target feeds
+    only what is declared; quiet or zero on the radio needs --feed-approved, a dry run none."""
+    KEY = dict(allow_key=True, dummy_load=True)
+
+    def test_policy(self):
+        P = radio.Policy
+        self.assertIsNone(P(**self.KEY).declared_feed("quiet"))  # the radio, not approved
+        self.assertEqual(P(feed_approved=True, **self.KEY).declared_feed("quiet"), "quiet")
+        self.assertEqual(P(dry_run=True, **self.KEY).declared_feed("zero"), "zero")  # a dry run needs no approval
+        self.assertIsNone(P(dry_run=True, feed_approved=True).declared_feed("quiet"))  # keying not allowed
+        self.assertIsNone(P(feed_approved=True, **self.KEY).declared_feed("own"))
+        self.assertIn("--feed-approved", P(**self.KEY).why_no_feed("quiet"))
+        self.assertIsNone(P(**self.KEY).why_no_feed(None))
+
+    def run_with(self, policy, iq):
+        from testbench import p2
+        seen = {}
+
+        @core.test("T-F", iq=iq)
+        def body(ctx):
+            seen.update(feed=p2.Host.feed_iq, zero=p2.Host.zero_iq)
+            ctx.check("ran", True, "")
+        g = radio.Guard({"kind": "refmodel", "radio": {"ip": "192.0.2.1"}}, policy)
+        try:
+            r = radio.run_one(g, "T-F", core.Ctx({"radio": {"ip": "192.0.2.1"}}), [])
+        finally:
+            core.REGISTRY.pop("T-F", None)
+        return seen, r
+
+    def test_feed_per_declaration(self):
+        dry = radio.Policy(dry_run=True, **self.KEY)
+        self.assertEqual(self.run_with(dry, "quiet")[0], dict(feed=True, zero=False))
+        self.assertEqual(self.run_with(dry, "zero")[0], dict(feed=True, zero=True))
+        self.assertEqual(self.run_with(dry, "own")[0], dict(feed=False, zero=False))
+        self.assertEqual(self.run_with(dry, None)[0], dict(feed=False, zero=False))  # undeclared: no feed
+        stage3 = radio.Policy(dry_run=True, zero_iq=True, **self.KEY)
+        self.assertEqual(self.run_with(stage3, None)[0], dict(feed=True, zero=True))  # 5e80dee's rule stays
+        self.assertEqual(self.run_with(stage3, "quiet")[0], dict(feed=True, zero=False))  # a declaration wins
+
+    def test_not_approved_on_the_radio_is_named(self):
+        seen, r = self.run_with(radio.Policy(**self.KEY), "quiet")
+        self.assertEqual(seen, dict(feed=False, zero=False))
+        self.assertIn("needs --feed-approved", r["reason"])
+
+    def test_bad_declaration(self):
+        with self.assertRaises(ValueError):
+            core.test("T-G", iq="loud")
+
+
 if __name__ == "__main__":
     unittest.main()

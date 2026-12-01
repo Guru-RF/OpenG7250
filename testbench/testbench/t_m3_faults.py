@@ -187,7 +187,7 @@ def t_a3_05(ctx: Ctx):
         leave(ctx)
 
 
-@test("T-A3-14", own_boot=True)
+@test("T-A3-14", own_boot=True, iq="quiet")  # the second SWR trip needs RF commanded
 def t_a3_14(ctx: Ctx):
     """A class 1 and a class 2 code flagged: FAULT_CLASS 2, FAULT_CLEAR NOT_CLEARABLE, nothing cleared; only class 1
     codes whose conditions are gone: all flags clear."""
@@ -229,7 +229,7 @@ def t_a3_14(ctx: Ctx):
         leave(ctx)
 
 
-@test("T-A3-24", own_boot=True)
+@test("T-A3-24", own_boot=True, iq="quiet")  # as T-A3-14
 def t_a3_24(ctx: Ctx):
     """The third SWR_REPEATED entry since power-on: FAULT_CLASS 2, not clearable; after RESTART the counters are kept
     and a further entry is class 2 again; after a power cycle the count starts at 0."""

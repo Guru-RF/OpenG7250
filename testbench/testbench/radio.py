@@ -73,11 +73,28 @@ class Policy:
     dummy_load: bool = False  # --dummy-load: the operator confirms the dummy load on both ports (HIS 90)
     zero_iq: bool = False  # radio_day stage 3 only: zero I&Q while a test holds PTT itself (the coordinator, 1 Dec)
     tx_limit_ms: int | None = None  # radio_day's keyed stages: LIMIT_TX_TIME in each session (0.2: 30 s at most)
+    feed_approved: bool = False  # --feed-approved: a declared quiet or zero feed may run on the radio (until ON8ST)
+    dry_run: bool = False  # the model or an emulator stands in: a declared feed needs no approval
 
     def describe(self) -> dict:
         return {"key": "allowed" if self.allow_key and self.dummy_load else "refused",
                 "arm": "allowed" if self.allow_arm else "refused", "dummy_load": self.dummy_load,
                 "zero_iq": self.feeds_zero(), "tx_limit_ms": self.tx_limit_ms}
+
+    def declared_feed(self, kind: str | None) -> str | None:
+        """The feed a test's declaration (core.test iq) gets: "quiet" or "zero" only where keying is allowed and, on
+        the radio, with --feed-approved (a dry run needs none); None: no automatic feed ("own", none declared, or not
+        allowed). The reason a declared feed is not used: why_no_feed()."""
+        if kind in ("quiet", "zero") and self.allow_key and self.dummy_load and (self.dry_run or self.feed_approved):
+            return kind
+        return None
+
+    def why_no_feed(self, kind: str | None) -> str | None:
+        if kind not in ("quiet", "zero") or self.declared_feed(kind):
+            return None
+        if not (self.allow_key and self.dummy_load):
+            return f"the declared {kind} I&Q feed not used: keying is not allowed"
+        return f"the declared {kind} I&Q feed not used: it needs --feed-approved on the radio (until ON8ST answers)"
 
     def feeds_zero(self) -> bool:
         """The zero I&Q feed only where keying is allowed (--allow-key with --dummy-load) and the keyed stage of the
@@ -234,10 +251,24 @@ def run_one(guard: Guard, tid: str, ctx: core.Ctx, pending: list) -> dict:
     from . import p2
     guard.begin(tid, ctx.params, pending)
     n0, f0 = len(guard.refused), p2.Host.feed_starts
-    r = core.run_one(tid, ctx)
-    if guard.policy.feeds_zero() and p2.Host.feed_starts > f0:  # logged, as the coordinator asked (1 Dec)
-        r["reason"] = "; ".join(filter(None, [r.get("reason", ""), "zero I&Q feed while PTT held"]))
-        r["zero_iq_feed"] = p2.Host.feed_starts - f0
+    # the feed for this test: its declaration (core.test iq) where the policy allows it; an undeclared test gets the
+    # stage-3 zero rule (feeds_zero, 5e80dee) or no feed; "own" gets none
+    declared = getattr(core.REGISTRY.get(tid), "iq", None)
+    kind = guard.policy.declared_feed(declared) if declared else ("zero" if guard.policy.feeds_zero() else None)
+    saved = (p2.Host.feed_iq, p2.Host.zero_iq)
+    p2.Host.feed_iq, p2.Host.zero_iq = kind is not None, kind == "zero"
+    try:
+        r = core.run_one(tid, ctx)
+    finally:
+        p2.Host.feed_iq, p2.Host.zero_iq = saved
+    if kind and p2.Host.feed_starts > f0:  # logged with the result (the coordinator, 1 Dec)
+        r["reason"] = "; ".join(filter(None, [r.get("reason", ""), f"{kind} I&Q feed while PTT held"]))
+        r["iq_feed"] = kind
+        if kind == "zero":
+            r["zero_iq_feed"] = p2.Host.feed_starts - f0
+    why = guard.policy.why_no_feed(declared)
+    if why:
+        r["reason"] = "; ".join(filter(None, [r.get("reason", ""), why]))
     mine = [w for t, w in guard.refused[n0:]]
     if mine:
         seen = sorted(set(mine), key=mine.index)

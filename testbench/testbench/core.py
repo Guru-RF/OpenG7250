@@ -13,16 +13,27 @@ from typing import Callable
 REGISTRY: dict[str, Callable] = {}
 
 
-def test(*ids: str, trace_pins: list | None = None, trace_since: str = "start", whole=False, own_boot=False):
+IQ_FEEDS = ("quiet", "zero", "own")  # a test's declared DUC I&Q while it holds PTT (the radio target; radio.py)
+
+
+def test(*ids: str, trace_pins: list | None = None, trace_since: str = "start", whole=False, own_boot=False,
+         iq: str | None = None):
     """Register a test function for one or more catalogue ids. `trace_pins`: extra pins the
     hw.trace of this test watches; `trace_since`: "start" (judge pins from the trace start
     snapshot on) or "boot" (from the boot event + 20 us on, A3.6; 0045). `whole`: the claim needs
     every part, so a part that cannot run (PartSkip, Ctx.part) leaves no pass; a tuple: only where
     the endpoint offers all these fixtures and the run gives these parameters. `own_boot`: the test
-    cannot put back what it changes; not in lists for --boot per-list."""
+    cannot put back what it changes; not in lists for --boot per-list. `iq`: the DUC I&Q the test needs while it
+    holds PTT on the radio target, which feeds only what a test declares (radio.py): "quiet" (the model's quiet
+    samples, I = +64 LSB, about -100 dBFS: RF commanded, no measurable power), "zero" (every sample 0: RF not
+    commanded, A3.9a item 6) or "own" (the test sends its own samples)."""
+    if iq is not None and iq not in IQ_FEEDS:
+        raise ValueError(f"iq must be one of {IQ_FEEDS}, not {iq!r}")
+
     def deco(fn):
         fn.whole = whole
         fn.own_boot = own_boot
+        fn.iq = iq
         fn.trace_pins = trace_pins
         fn.trace_since = trace_since
         for i in ids:

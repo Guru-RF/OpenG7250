@@ -495,7 +495,7 @@ ROWS = [
 ]
 
 
-@test("T-A3-02", own_boot=True, whole=True)
+@test("T-A3-02", own_boot=True, whole=True, iq="quiet")  # RF commanded before the injection
 def t_a3_02(ctx: Ctx):
     """Each limit row of Table A3-2 gives its action within the maximum time from threshold to action, measured from
     the injected sample beyond the threshold, also under full packet load (A3.10). Times from rf.log (model only):

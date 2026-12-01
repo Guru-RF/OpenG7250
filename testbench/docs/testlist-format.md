@@ -551,6 +551,16 @@ has `operator_inputs` (`readings`, `terminal`). First user: the power tests of A
 -41) take the wattmeter's forward average and PEP after each transmission, with the detector kind each case assumes
 confirmed per case (a case not confirmed does not key).
 
+**A declared I&Q feed per test** (2026-12-01, the coordinator; the proposal for the radio day's stages 3 and 4,
+pending ON8ST). A test that holds PTT declares the DUC I&Q it needs: `@test(..., iq="quiet")` (the model's quiet
+samples, I = +64 LSB, about -100 dBFS: RF commanded, no measurable power), `iq="zero"` (every sample 0: RF not
+commanded, A3.9a item 6) or `iq="own"` (it sends its own). The radio target feeds only what a test declares, and
+only while keying is allowed; on the radio a quiet or zero feed also needs `--feed-approved` (on `radio` and
+`radio-day`), a dry run needs none. A declared feed not used is named in the result; a used one is logged as
+"<kind> I&Q feed while PTT held" with `iq_feed`. An undeclared test keeps the stage-3 zero rule of 0.2 (ec1ef99), or
+no feed. Declared now: quiet for T-A3-02, T-A3-14 and T-A3-24 (under zero samples their SWR and fault cases lose
+RF or the arm; with quiet samples they pass on the model).
+
 **Scope captures on the radio target** (2026-12-01, PLAN 35 item 1). The RF-path tests of t_m3_rfpath judge the
 order of rf.log's events (relay, tr, send, rf, key, atu_recall) in µs. On the radio target a scope capture stands
 in: each bench mark starts a trigger (the bench's next request; the test's start is trigger 0), and per trigger the
