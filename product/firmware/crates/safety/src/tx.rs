@@ -522,6 +522,81 @@ mod tests {
         }
     }
 
+    /// A calibrated core, armed; `atu`: with the ATU parameters.
+    fn armed_core(atu: bool) -> TxCore {
+        let mut c = TxCore::new(1, &test_measured(atu));
+        let v = c.token() ^ ARM_MAGIC;
+        assert_eq!(c.write_tx_arm(v, &ok_ctx(), &mut Rf::default()), ArmOutcome::Armed);
+        c
+    }
+
+    #[test]
+    fn the_key_edge_is_refused_in_order_and_never_latched_a3_1a() {
+        // A3.1a at the edge: not armed, then in fault, then the inhibits (frequency, RF path,
+        // PA enable, keyed by another, encoding), then no mode class; the ATU source without
+        // its parameters NOT_CALIBRATED. A refused edge keys nothing and leaves no key behind.
+        let mut c = TxCore::new(1, &test_measured(false));
+        assert_eq!(c.tx_request(Source::Ptt, &key_ctx()).map(|_| ()), Err(Refusal::Arm(ArmReject::NotRunning)), "not armed");
+        let mut c2 = TxCore::new(1, &MEASURED);
+        assert_eq!(c2.tx_request(Source::Ptt, &key_ctx()).map(|_| ()), Err(Refusal::NotCalibrated), "this build: first of all");
+        let v = c.token() ^ ARM_MAGIC;
+        c.write_tx_arm(v, &ok_ctx(), &mut Rf::default());
+        let inhibits: [fn(&mut KeyContext); 5] = [
+            |k| k.freq_in_range = false,
+            |k| k.rf_path_ready = false,
+            |k| k.pa_enabled = false,
+            |k| k.keyed_by_other = true,
+            |k| k.encoding_mismatch = true,
+        ];
+        for (i, f) in inhibits.iter().enumerate() {
+            let mut k = key_ctx();
+            f(&mut k);
+            assert_eq!(c.tx_request(Source::Ptt, &k).map(|_| ()), Err(Refusal::Arm(ArmReject::Inhibited)), "inhibit {i}");
+            k.mode_class_declared = false;
+            assert_eq!(c.tx_request(Source::Cwx, &k).map(|_| ()), Err(Refusal::Arm(ArmReject::Inhibited)), "inhibit {i} before no mode class");
+            k.in_fault = true;
+            assert_eq!(c.tx_request(Source::Ptt, &k).map(|_| ()), Err(Refusal::Arm(ArmReject::InFault)), "in fault before inhibit {i}");
+            assert_eq!(c.keyed(), None, "not latched");
+        }
+        let no_class = KeyContext { mode_class_declared: false, ..key_ctx() };
+        assert_eq!(c.tx_request(Source::Ptt, &no_class).map(|_| ()), Err(Refusal::Arm(ArmReject::NoModeClass)));
+        assert_eq!(c.tx_request(Source::Atu, &key_ctx()).map(|_| ()), Err(Refusal::NotCalibrated), "ATU without P-ATU-1");
+        assert_eq!(c.keyed(), None);
+        assert_eq!(c.tx_request(Source::Ptt, &key_ctx()).map(|p| p.source), Ok(Source::Ptt));
+        let mut a = armed_core(true);
+        assert_eq!(a.tx_request(Source::Atu, &key_ctx()).map(|p| p.source), Ok(Source::Atu), "with P-ATU-1");
+    }
+
+    #[test]
+    fn a_host_disarm_and_a_session_end_while_armed_unkey_drop_and_issue_a_new_token_a3_2() {
+        // TX_ARM = 0 while armed: drop HOST_DISARM (unkey, disarmed, new token); while not
+        // armed: nothing. A session end while armed and keyed: unkey, drop RUN_CLEARED, new
+        // token; while not armed: a new token only, no unkey (T-A3-47).
+        let mut c = armed_core(false);
+        c.tx_request(Source::Ptt, &key_ctx()).unwrap();
+        let (t0, mut rf) = (c.token(), Rf::default());
+        assert_eq!(c.write_tx_arm(0, &ok_ctx(), &mut rf), ArmOutcome::Disarmed);
+        assert_eq!((c.state(), c.keyed(), rf.log.as_slice()), (ArmState::Disarmed, None, &["unkey"][..]));
+        assert_eq!((c.arm_state_reg() >> 16) & 0xFF, DropReason::HostDisarm as u32);
+        assert_ne!(c.token(), t0);
+        let t1 = c.token();
+        assert_eq!(c.write_tx_arm(0, &ok_ctx(), &mut rf), ArmOutcome::Disarmed);
+        assert_eq!((c.token(), rf.log.len()), (t1, 1), "not armed: nothing");
+
+        let mut c = armed_core(false);
+        c.tx_request(Source::Cwx, &key_ctx()).unwrap();
+        let (t0, mut rf) = (c.token(), Rf::default());
+        c.session_end(&mut rf);
+        assert_eq!((c.state(), c.keyed(), rf.log.as_slice()), (ArmState::Disarmed, None, &["unkey"][..]));
+        assert_eq!((c.arm_state_reg() >> 16) & 0xFF, DropReason::RunCleared as u32);
+        assert_ne!(c.token(), t0);
+        let t1 = c.token();
+        c.session_end(&mut rf);
+        assert_ne!(c.token(), t1, "not armed: a new token");
+        assert_eq!(rf.log.len(), 1, "and no unkey");
+        assert_eq!(c.tx_request(Source::Ptt, &key_ctx()).map(|_| ()), Err(Refusal::Arm(ArmReject::NotRunning)), "the next edge needs a new arm");
+    }
+
     #[test]
     fn this_build_is_not_calibrated() {
         assert!(!MEASURED.complete_for_tx());
