@@ -117,13 +117,16 @@ printed, and decide with ON8ST before going on.
     load on the other port; no PTT, keys or CAT transmit.
   - The secret file.
 - **Command:** `g7250ctl measure rx HOST --secret-file F --params cand.txt --f0 HZ --backup
-  rx-backup.txt --result rx-1.txt`. Then, after a power cycle, the same command with `--compare
+  rx-backup.txt --result rx-1.txt --meter --rf-off-mw MW`, with a power meter on the
+  dummy-load port. `--rf-off-mw` is the bench's limit until `P_rf_off` is set (P-RF-3). Then, after a power cycle, the same command with `--compare
   rx-1.txt` and a new `--backup` and `--result`.
 - **Pass:** "T-B6-28 on this run: PASS", and after the power cycle the repeat lines ok. Only then
   run again with `--keep` to keep the candidate (Annex P: written only with values that passed).
 - **STOP:**
   - an offset, image or level line that FAILs;
-  - TX_STATE keyed during the run;
+  - "1.2-a ... FAIL": the forward word rose more than 4 counts above idle, the wattmeter
+    read above the limit, or TX_STATE showed keyed. Writing the frame must key nothing
+    (protocol 1.2-a). SEND released is checked on the bench (HIS 90), not by the tool;
   - "restoring the saved set failed" (restore by hand from the backup file before anything
     else).
 - **Save:** the backup, result and output files, and the parameter file.

@@ -371,7 +371,7 @@ its own confirmation.
     (Table B9-1). `p2 session` shows such a field as "not filled", and `measure pwr` leaves its
     cells empty too.
 - `measure rx <host> --secret-file F --params FILE --f0 HZ [--delta HZ] --backup FILE
-  [--result FILE] [--compare FILE] [--keep]` is the T-B6-28 confirmation of a candidate P-RX-2
+  [--result FILE] [--compare FILE] [--keep] [--meter --rf-off-mw MW]` is the T-B6-28 confirmation of a candidate P-RX-2
   (Annex P "P-RX-2 route", 0060). It never arms or keys. The candidate values come from the
   logic capture on the radio, not from this tool.
   1. The current calibration set is saved to `--backup`. The file must not exist, and it holds
@@ -383,11 +383,20 @@ its own confirmation.
      tone with a Hann-windowed FFT and checks:
      - the offset is within 10 Hz + 1 ppm;
      - each image is at least 30 dB down;
-     - the level spread over the rates is within 1 dB;
-     - `TX_STATE` never shows keyed.
+     - the level spread over the rates is within 1 dB (1.2-d);
+     - writing the frame keys nothing (1.2-a, measurement-protocols.md 1.2).
+       - The session starts with DDC0 off and takes 0.5 s of forward-power words (High
+         Priority status bytes 14-15) as the idle value.
+       - It then watches the word through every frame write (each rate) and capture. 1.2-a
+         passes only if the word stays within 4 counts of its idle maximum and `TX_STATE`
+         never shows keyed.
+       - `--meter` asks the wattmeter's highest forward reading at the end, against
+         `--rf-off-mw` (`P_rf_off` is pending P-RF-3, so the bench sets it). If the record
+         says the forward word is not filled, `--meter` is the only way to pass 1.2-a.
   4. The saved set is restored, unless the run passed and `--keep` is given. The restore is
      checked by the set id.
-  - `--result` writes one line per rate. `--compare` checks a run after a power cycle against
+  - `--result` writes one line per rate, then the verdict lines as `#` comments (for the
+    P-RX-2 data file). `--compare` checks a run after a power cycle against
     an earlier result (levels within 1 dB, offsets within 10 Hz).
   - Parameter file: `flags`, `tuning_offset`, `other_word`, `word19`, and one line per rate:
     `rate = KSPS byte0=0xNN bytes9_18=<20 hex digits>`. The u32 words are MSB first, in frame

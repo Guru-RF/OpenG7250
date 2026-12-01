@@ -20,6 +20,7 @@
 
 use std::fmt::Write as _;
 
+use super::capture::Stats;
 use super::spectrum::{self, Tone};
 
 /// The calibration entry id (Table P-1).
@@ -170,9 +171,62 @@ pub struct Verdict {
     pub lines: Vec<String>,
 }
 
+/// How far the forward-power word may rise above its idle maximum while the frame is written
+/// before 1.2-a fails, in counts (ctl's choice: the 4-count spread of 2.2-b).
+pub const RF_IDLE_COUNTS: u16 = 4;
+
+/// Protocol 1.2-a, "writing the frame keys nothing": the forward-power word of the High
+/// Priority status before DDC0 runs (idle) and while the frames are written at every rate, the
+/// `TX_STATE` pushes, and the operator's wattmeter if one is logged (its highest reading during
+/// the run, against the limit given for `P_rf_off`, pending P-RF-3).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RfWatch {
+    /// The forward word is filled (record `status_fill` bit 5, B4.8).
+    pub filled: bool,
+    pub idle: Stats,
+    pub run: Stats,
+    pub keyed_seen: bool,
+    /// (highest forward reading, limit), in mW.
+    pub meter: Option<(f64, f64)>,
+}
+
+/// 1.2-a: pass, and the line that says why.
+pub fn check_rf(rf: &RfWatch) -> (bool, String) {
+    let mut why = Vec::new();
+    let mut pass = !rf.keyed_seen;
+    if rf.keyed_seen {
+        why.push("TX_STATE showed keyed".to_string());
+    }
+    let words = match (rf.filled, rf.idle.n, rf.run.n) {
+        (false, _, _) => None,
+        (true, 0, _) | (true, _, 0) => Some((false, format!("forward word: {} idle and {} run status packets, too few to judge", rf.idle.n, rf.run.n))),
+        (true, _, _) => {
+            let ok = rf.run.max <= rf.idle.max.saturating_add(RF_IDLE_COUNTS);
+            Some((ok, format!("forward word idle {}..{}, while the frames were written {}..{} (at most {} above idle)", rf.idle.min, rf.idle.max, rf.run.min, rf.run.max, RF_IDLE_COUNTS)))
+        }
+    };
+    match (&words, rf.meter) {
+        (None, None) => {
+            pass = false;
+            why.push("the forward word is not filled (status_fill) and no wattmeter was logged: give --meter".into());
+        }
+        _ => {
+            if let Some((ok, w)) = &words {
+                pass &= ok;
+                why.push(w.clone());
+            }
+            if let Some((m, lim)) = rf.meter {
+                pass &= m <= lim;
+                why.push(format!("wattmeter at most {m} mW (limit {lim} mW)"));
+            }
+        }
+    }
+    (pass, format!("1.2-a writing the frame keys nothing: {} {}", why.join("; "), if pass { "ok" } else { "FAIL" }))
+}
+
 /// T-B6-28 against the results: offsets, images, the level spread over the rates, and that
-/// nothing was keyed.
-pub fn evaluate(results: &[RateResult], f0_hz: u64, delta_hz: f64, keyed_seen: bool) -> Verdict {
+/// writing the frame keyed nothing (1.2-a).
+pub fn evaluate(results: &[RateResult], f0_hz: u64, delta_hz: f64, rf: &RfWatch) -> Verdict {
     let mut lines = Vec::new();
     let mut pass = !results.is_empty();
     let up_hz = f0_hz as f64 + delta_hz;
@@ -201,19 +255,22 @@ pub fn evaluate(results: &[RateResult], f0_hz: u64, delta_hz: f64, keyed_seen: b
     ) {
         let ok = hi - lo <= spectrum::LEVEL_SPREAD_DB;
         pass &= ok;
-        lines.push(format!("level spread over the rates {:.2} dB {}", hi - lo, if ok { "ok" } else { "FAIL (more than 1 dB)" }));
+        lines.push(format!("1.2-d level spread over the rates {:.2} dB {}", hi - lo, if ok { "ok" } else { "FAIL (more than 1 dB)" }));
     }
-    if keyed_seen {
-        pass = false;
-        lines.push("TX_STATE showed keyed during the run: FAIL (writing the frame must key nothing)".into());
-    }
+    let (rf_ok, rf_line) = check_rf(rf);
+    pass &= rf_ok;
+    lines.push(rf_line);
     lines.push(if pass { "T-B6-28 on this run: PASS".into() } else { "T-B6-28 on this run: FAIL".into() });
     Verdict { pass, lines }
 }
 
-/// One line per rate, for the result file and the repeat after a power cycle.
-pub fn result_text(results: &[RateResult]) -> String {
+/// One line per rate, for the result file and the repeat after a power cycle. The verdict lines
+/// follow as comments (`# 1.2-a ...`), for the P-RX-2 data file.
+pub fn result_text(results: &[RateResult], verdict: &[String]) -> String {
     let mut s = String::from("# ksps upper_offset_hz upper_level_dbfs lower_offset_hz lower_level_dbfs\n");
+    for l in verdict {
+        let _ = writeln!(s, "# {l}");
+    }
     for r in results {
         let _ = writeln!(s, "{} {:.3} {:.3} {:.3} {:.3}", r.ksps, r.upper.offset_hz, r.upper.level_dbfs, r.lower.offset_hz, r.lower.level_dbfs);
     }
@@ -288,6 +345,33 @@ mod tests {
         }
     }
 
+    fn words(v: &[u16]) -> Stats {
+        let mut s = Stats::default();
+        v.iter().for_each(|x| s.add(*x));
+        s
+    }
+
+    /// Forward word idle at 10..12, and so while the frames are written.
+    fn quiet() -> RfWatch {
+        RfWatch { filled: true, idle: words(&[10, 12, 11]), run: words(&[11, 12, 10]), keyed_seen: false, meter: None }
+    }
+
+    #[test]
+    fn writing_the_frame_keys_nothing() {
+        let (ok, line) = check_rf(&quiet());
+        assert!(ok && line.starts_with("1.2-a ") && line.ends_with(" ok"), "{line}");
+        assert!(check_rf(&RfWatch { run: words(&[11, 16]), ..quiet() }).0, "4 above idle is still idle");
+        let (ok, line) = check_rf(&RfWatch { run: words(&[11, 17]), ..quiet() });
+        assert!(!ok && line.contains("while the frames were written 11..17"), "{line}");
+        assert!(!check_rf(&RfWatch { run: Stats::default(), ..quiet() }).0, "no status packets");
+        // Not filled: only the wattmeter can judge.
+        let (ok, line) = check_rf(&RfWatch { filled: false, ..quiet() });
+        assert!(!ok && line.contains("give --meter"), "{line}");
+        assert!(check_rf(&RfWatch { filled: false, meter: Some((0.5, 1.0)), ..quiet() }).0);
+        assert!(!check_rf(&RfWatch { filled: false, meter: Some((2.0, 1.0)), ..quiet() }).0);
+        assert!(!check_rf(&RfWatch { meter: Some((2.0, 1.0)), ..quiet() }).0, "both judged when both logged");
+    }
+
     fn tone(off: f64, lvl: f64, img: f64) -> Tone {
         Tone { offset_hz: off, level_dbfs: lvl, image_db: img }
     }
@@ -298,20 +382,21 @@ mod tests {
             RateResult { ksps: 48, upper: tone(1000.5, -20.0, 45.0), lower: tone(-999.0, -20.1, 44.0) },
             RateResult { ksps: 96, upper: tone(1001.0, -20.6, 41.0), lower: tone(-1000.2, -20.5, 40.0) },
         ];
-        assert!(evaluate(&good, 14_000_000, 1000.0, false).pass);
-        assert!(!evaluate(&good, 14_000_000, 1000.0, true).pass, "keyed");
+        assert!(evaluate(&good, 14_000_000, 1000.0, &quiet()).pass);
+        assert!(!evaluate(&good, 14_000_000, 1000.0, &RfWatch { keyed_seen: true, ..quiet() }).pass, "keyed");
         let mut img = good;
         img[1].lower.image_db = 29.0;
-        assert!(!evaluate(&img, 14_000_000, 1000.0, false).pass);
+        assert!(!evaluate(&img, 14_000_000, 1000.0, &quiet()).pass);
         let mut inv = good;
         inv[0].upper.offset_hz = -1000.0;
-        assert!(!evaluate(&inv, 14_000_000, 1000.0, false).pass, "spectrum inverted");
+        assert!(!evaluate(&inv, 14_000_000, 1000.0, &quiet()).pass, "spectrum inverted");
         let mut lvl = good;
         lvl[1].upper.level_dbfs = -21.2;
-        assert!(!evaluate(&lvl, 14_000_000, 1000.0, false).pass, "1.2 dB spread");
-        assert!(!evaluate(&[], 14_000_000, 1000.0, false).pass);
+        assert!(!evaluate(&lvl, 14_000_000, 1000.0, &quiet()).pass, "1.2 dB spread");
+        assert!(!evaluate(&[], 14_000_000, 1000.0, &quiet()).pass);
         // The repeat after a power cycle.
-        let text = result_text(&good);
+        let text = result_text(&good, &["1.2-a ok".to_string()]);
+        assert!(text.contains("\n# 1.2-a ok\n"), "{text}");
         assert!(compare(&text, &good).is_ok());
         assert!(compare(&text, &lvl).is_ok(), "0.6 dB from the earlier run");
         let mut moved = good;

@@ -154,6 +154,14 @@ pub enum MeasureCmd {
         /// Keep the candidate in the calibration set if this run passes.
         #[arg(long)]
         keep: bool,
+        /// At the end, ask the wattmeter's highest forward reading during the run (1.2-a), in
+        /// mW; needs --rf-off-mw.
+        #[arg(long, requires = "rf_off_mw")]
+        meter: bool,
+        /// The limit for the wattmeter reading, in mW (P_rf_off, pending P-RF-3: the bench's
+        /// choice until it is set).
+        #[arg(long, value_name = "MW")]
+        rf_off_mw: Option<f64>,
     },
     /// P-PWR-2 sweep: every --freq with every --drive. At each step DUC0 and the drive are set
     /// and the sensors logged (one CSV row). Without --key this is the dry run: every step but
@@ -236,9 +244,12 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
                 load_ohm: *load_ohm,
             },
         ),
-        MeasureCmd::Rx { target, secret, params, f0, delta, samples, backup, result, compare, keep } => {
-            rx_cmd(policy, target, secret, &RxArgs { params, f0: *f0, delta: *delta, samples: *samples, backup, result: result.as_deref(), compare: compare.as_deref(), keep: *keep })
-        }
+        MeasureCmd::Rx { target, secret, params, f0, delta, samples, backup, result, compare, keep, meter, rf_off_mw } => rx_cmd(
+            policy,
+            target,
+            secret,
+            &RxArgs { params, f0: *f0, delta: *delta, samples: *samples, backup, result: result.as_deref(), compare: compare.as_deref(), keep: *keep, meter: rf_off_mw.filter(|_| *meter) },
+        ),
         MeasureCmd::Supply { target, out, points } => supply_cmd(policy, target, out, points.as_deref()),
         MeasureCmd::Sen1File { target, meta, supply, power, n_divisor, coupler, envelope_samples, out_dir } => sen1_file_cmd(
             policy,
@@ -281,6 +292,8 @@ struct RxArgs<'a> {
     result: Option<&'a std::path::Path>,
     compare: Option<&'a std::path::Path>,
     keep: bool,
+    /// --meter with its limit (mW).
+    meter: Option<f64>,
 }
 
 fn rx_cmd(policy: Policy, target: &Target, secret: &SecretArg, a: &RxArgs) -> Outcome {
@@ -310,7 +323,7 @@ fn rx_cmd(policy: Policy, target: &Target, secret: &SecretArg, a: &RxArgs) -> Ou
     // 2. Measure; whatever happens, the set is restored below unless the run passed with --keep.
     let measured = rx_measure(policy, target, &params, a);
     let verdict = match &measured {
-        Ok((results, keyed)) => Some(rx::evaluate(results, a.f0, a.delta, *keyed)),
+        Ok((results, rf)) => Some(rx::evaluate(results, a.f0, a.delta, rf)),
         Err(_) => None,
     };
     let keep = a.keep && verdict.as_ref().is_some_and(|v| v.pass);
@@ -330,7 +343,7 @@ fn rx_cmd(policy: Policy, target: &Target, secret: &SecretArg, a: &RxArgs) -> Ou
         println!("{l}");
     }
     if let Some(f) = result_file.as_mut() {
-        f.write_all(rx::result_text(&results).as_bytes()).map_err(|e| (exit::ERROR, e.to_string()))?;
+        f.write_all(rx::result_text(&results, &verdict.lines).as_bytes()).map_err(|e| (exit::ERROR, e.to_string()))?;
     }
     let mut pass = verdict.pass;
     if let Some(p) = previous {
@@ -350,13 +363,23 @@ fn rx_cmd(policy: Policy, target: &Target, secret: &SecretArg, a: &RxArgs) -> Ou
     if pass { Ok(exit::OK) } else { Err((exit::STATUS, "T-B6-28 not met on this run".into())) }
 }
 
-/// The session part: per rate, tune, check DDC0 runs, and capture the tone above and below.
-fn rx_measure(policy: Policy, target: &Target, params: &rx::Params, a: &RxArgs) -> Result<(Vec<RateResult>, bool), (u8, String)> {
+/// The session part: the forward word idle with DDC0 off, then per rate: tune (the frame is
+/// written), check DDC0 runs, and capture the tone above and below, watching the forward word
+/// and TX_STATE throughout (1.2-a).
+fn rx_measure(policy: Policy, target: &Target, params: &rx::Params, a: &RxArgs) -> Result<(Vec<RateResult>, rx::RfWatch), (u8, String)> {
     let io = |e: std::io::Error| (exit::ERROR, e.to_string());
     let sock = transport::bind(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
     let mut s = target.session(sock)?;
-    let first = params.rates[0].ksps;
-    s.start(Setup { hw_timer: true, ddc0_rate: Some(first), ddc0_hz: a.f0 }).map_err(io)?;
+    let mut rf = rx::RfWatch::default();
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: a.f0 }).map_err(io)?;
+    rf.filled = g7250ctl::measure::capture::status_fill(&mut s).map_err(io)?.is_none_or(|f| f >> 5 & 1 == 1);
+    // Idle: 0.5 s of status packets before any frame is written.
+    s.pump(std::time::Instant::now() + Duration::from_millis(500), &mut |i| match i {
+        Incoming::HpStatus(h) => rf.idle.add(h.forward_power),
+        Incoming::Registers(p) => rf.keyed_seen |= p.iter().any(|(ad, v)| *ad == regs::TX_STATE && v & 1 != 0),
+        _ => {}
+    })
+    .map_err(io)?;
     let (tx, lines) = mpsc::channel();
     std::thread::spawn(move || {
         for l in std::io::stdin().lock().lines() {
@@ -366,12 +389,16 @@ fn rx_measure(policy: Policy, target: &Target, params: &rx::Params, a: &RxArgs) 
             }
         }
     });
-    let mut keyed = false;
     let mut results = Vec::new();
+    let watch = |rf: &mut rx::RfWatch, i: &Incoming| match i {
+        Incoming::HpStatus(h) => rf.run.add(h.forward_power),
+        Incoming::Registers(p) => rf.keyed_seen |= p.iter().any(|(ad, v)| *ad == regs::TX_STATE && v & 1 != 0),
+        _ => {}
+    };
     for r in &params.rates {
         s.set_ddc0_rate(Some(r.ksps)).map_err(io)?;
         s.set_ddc0_hz(a.f0).map_err(io)?;
-        s.pump(std::time::Instant::now() + Duration::from_millis(300), &mut |_| {}).map_err(io)?;
+        s.pump(std::time::Instant::now() + Duration::from_millis(300), &mut |i| watch(&mut rf, i)).map_err(io)?;
         let st = s.read_ro(&[regs::STREAM_STATUS], Duration::from_millis(600)).map_err(io)?;
         let ddc = st.get(&regs::STREAM_STATUS).map(|v| *v as u8);
         if ddc.is_none_or(|b| b & 0x80 == 0) {
@@ -385,7 +412,7 @@ fn rx_measure(policy: Policy, target: &Target, params: &rx::Params, a: &RxArgs) 
             loop {
                 match lines.try_recv() {
                     Ok(_) => break,
-                    Err(mpsc::TryRecvError::Empty) => s.pump(std::time::Instant::now() + Duration::from_millis(50), &mut |_| {}).map_err(io)?,
+                    Err(mpsc::TryRecvError::Empty) => s.pump(std::time::Instant::now() + Duration::from_millis(50), &mut |i| watch(&mut rf, i)).map_err(io)?,
                     Err(mpsc::TryRecvError::Disconnected) => return Err((exit::USAGE, "input ended before the run".into())),
                 }
             }
@@ -394,8 +421,7 @@ fn rx_measure(policy: Policy, target: &Target, params: &rx::Params, a: &RxArgs) 
             while buf.len() < a.samples && std::time::Instant::now() < end {
                 s.pump((std::time::Instant::now() + Duration::from_millis(100)).min(end), &mut |i| match i {
                     Incoming::Ddc(d) => buf.extend(&d.samples),
-                    Incoming::Registers(p) => keyed |= p.iter().any(|(ad, v)| *ad == regs::TX_STATE && v & 1 != 0),
-                    _ => {}
+                    other => watch(&mut rf, other),
                 })
                 .map_err(io)?;
             }
@@ -406,8 +432,29 @@ fn rx_measure(policy: Policy, target: &Target, params: &rx::Params, a: &RxArgs) 
         }
         results.push(RateResult { ksps: r.ksps, upper: tones[0], lower: tones[1] });
     }
+    if let Some(limit) = a.meter {
+        loop {
+            eprint!("wattmeter: the highest forward reading during the run, fwd_mW=VALUE> ");
+            let line = loop {
+                match lines.try_recv() {
+                    Ok(l) => break l,
+                    Err(mpsc::TryRecvError::Empty) => s.pump(std::time::Instant::now() + Duration::from_millis(50), &mut |i| watch(&mut rf, i)).map_err(io)?,
+                    Err(mpsc::TryRecvError::Disconnected) => return Err((exit::USAGE, "input ended before the wattmeter reading".into())),
+                }
+            };
+            match pwr::parse_meter(&line) {
+                Ok(Some(m)) => {
+                    rf.meter = Some((m.fwd_mw, limit));
+                    break;
+                }
+                Ok(None) => return Err((exit::USAGE, "stopped at the wattmeter prompt".into())),
+                Err(e) => eprintln!("{e}"),
+            }
+        }
+    }
     s.stop().map_err(io)?;
-    Ok((results, keyed))
+    eprintln!("forward word: idle {}..{}, during the run {}..{}", rf.idle.min, rf.idle.max, rf.run.min, rf.run.max);
+    Ok((results, rf))
 }
 
 struct PwrArgs<'a> {
