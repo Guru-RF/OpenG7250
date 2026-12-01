@@ -457,10 +457,18 @@ its own confirmation.
   [--result FILE] [--compare FILE] [--keep] [--meter --rf-off-mw MW]` is the T-B6-28 confirmation of a candidate P-RX-2
   (Annex P "P-RX-2 route", 0060). It never arms or keys. The candidate values come from the
   logic capture on the radio, not from this tool.
-  1. The current calibration set is saved to `--backup`. The file must not exist, and it holds
-     the command to restore the set by hand.
-  2. The set is written with the candidate `P-RX-2` entry (Table P-1 encoding), every other
-     entry kept.
+  1. The stored calibration set is read and saved to `--backup` (the file must not exist). With
+     record `streams` bit 0 = 0 while the stored set already holds a P-RX-2, the run is refused
+     here: on fw/v2 DDC0 needs P-RX-2 and the FPGA bus permit together, so the closed bus gate
+     is the only cause left.
+  2. The candidate goes in fw/v2's candidate form: a `SET_CALIBRATION` with the source exactly
+     `p-rx-2-candidate` and P-RX-2 (Table P-1 encoding) as its only entry.
+     - A prx2-candidate test build takes it into RAM, never the store. Its reply id is the
+       SHA-256 of the payload sent, which the tool checks, and the stored set's id stays.
+     - A product build answers 48, and nothing is written.
+     - The candidate ends at the next reset or calibration write, not at a session end.
+     - If the record still shows `streams` bit 0 = 0 with the candidate taken, the bus gate is
+       closed, and the run stops before measuring.
   3. At every rate in the parameter file, the tool tunes DDC0 to F0 and checks that DDC0 runs.
      It asks for the generator at F0 + DELTA, then F0 - DELTA, and captures I&Q. It finds the
      tone with a Hann-windowed FFT and checks:
@@ -476,8 +484,10 @@ its own confirmation.
        - `--meter` asks the wattmeter's highest forward reading at the end, against
          `--rf-off-mw` (`P_rf_off` is pending P-RF-3, so the bench sets it). If the record
          says the forward word is not filled, `--meter` is the only way to pass 1.2-a.
-  4. The saved set is restored, unless the run passed and `--keep` is given. The restore is
-     checked by the set id.
+  4. Nothing in the store changed, so nothing is restored. With `--keep` and a pass, the stored
+     set is written with the candidate (every other entry kept, checked by reading it back). A
+     candidate left in RAM after a run without `--keep` is ended by `g7250ctl restart ADDR --secret-file F`, or by
+     the next calibration write.
   - `--result` writes one line per rate, then the verdict lines as `#` comments (for the
     P-RX-2 data file). `--compare` checks a run after a power cycle against
     an earlier result (levels within 1 dB, offsets within 10 Hz).

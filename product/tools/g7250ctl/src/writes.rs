@@ -250,6 +250,24 @@ pub fn set_calibration(
     Ok((id, tx))
 }
 
+/// The source of a P-RX-2 candidate (fw/v2 calset.rs, the T-B6-28 route): a `SET_CALIBRATION`
+/// with exactly this source and P-RX-2 as its only entry. Only a prx2-candidate test build takes
+/// it, into RAM, never the store; a product build answers 48.
+pub const CANDIDATE_SOURCE: &str = "p-rx-2-candidate";
+
+/// Write a P-RX-2 candidate (see `CANDIDATE_SOURCE`). The stored set is not read back: a
+/// candidate does not reach it. Returns the id the reply gives and the SHA-256 of the payload
+/// sent: fw/v2 answers a candidate it took with the latter (the stored id does not change). The
+/// candidate ends at the next reset or calibration write, not at a session end.
+pub fn set_candidate(client: &mut Client, to: SocketAddr, secret: &Secret, date: u32, value: &[u8]) -> Result<([u8; 32], [u8; 32]), Failure> {
+    let mut p = [0u8; MAX_REQUEST];
+    let n = mgmt_host::set_calibration_request(date, CANDIDATE_SOURCE.as_bytes(), [(crate::measure::rx::ENTRY_ID.as_bytes(), value)], &mut p)
+        .ok_or(Failure::Transport(crate::transport::Error::TooLarge))?;
+    let a = write_once(client, to, secret, Command::SetCalibration, &p[..n])?;
+    let (id, _) = mgmt_host::parse_set_calibration_reply(&a.payload).ok_or_else(|| decode(&a, "SET_CALIBRATION reply is not 33 bytes (Table M-1)"))?;
+    Ok((id, auth::sha256(&p[..n])))
+}
+
 pub fn clear_calibration(client: &mut Client, to: SocketAddr, secret: &Secret) -> Result<(), Failure> {
     let a = write_once(client, to, secret, Command::ClearCalibration, &[])?;
     let back = reads::get_calibration(client, to)?;

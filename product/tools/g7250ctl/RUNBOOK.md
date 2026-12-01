@@ -244,15 +244,15 @@ wait on 0112, 0098 and 0094; `--section` does not accept 6.1, 4, 3 or 5 today.
   - "1.2-a ... FAIL": the forward word rose more than 4 counts above idle, the wattmeter
     read above the limit, or TX_STATE showed keyed. Writing the frame must key nothing
     (protocol 1.2-a). SEND released is checked on the bench (HIS 90), not by the tool;
-  - "restoring the saved set failed" (restore by hand from the backup file before anything
-    else).
+  - status 48 (a product build: no candidate route), or "the FPGA bus gate is closed" (DDC0
+    needs P-RX-2 and the FPGA bus permit on fw/v2).
 - **Save:** the backup, result and output files, the parameter file, and the capture CSV of the
   P-RX-2 route.
 - **Data file:** after both runs, `g7250ctl measure rx1-file HOST --meta meta.txt --params
   cand.txt --capture capture.csv --run1 rx-1.txt --run2 rx-2.txt --out-dir .`
   (measurement-protocols.md 1.3). Keep it only with verdict "pass"; Annex P writes the candidate
   only with values that passed.
-- **Way back:** without `--keep` the tool restores the saved set by its id. Otherwise run
+- **Way back:** the candidate is in RAM only, and the stored set is never written without `--keep`. `g7250ctl restart ADDR --secret-file F` ends a candidate. After a `--keep`, run
   `g7250ctl calibration restore ADDR --secret-file F --from rx-backup.txt --backup FILE2`.
 
 ---

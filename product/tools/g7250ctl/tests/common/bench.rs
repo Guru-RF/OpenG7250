@@ -57,6 +57,34 @@ pub struct Bench {
     /// Generator frequency and level at the antenna port, if on.
     pub generator: Option<(u64, f64)>,
     pub load_ohm: u32,
+    /// The build: a product build refuses a P-RX-2 candidate with 48; a prx2-candidate test
+    /// build takes it into RAM (fw/v2 calset.rs).
+    pub product_build: bool,
+    /// The FPGA bus permit: DDC0 is offered only with it and a P-RX-2 (stored or candidate).
+    pub gate_open: bool,
+}
+
+impl Bench {
+    /// A test build on an open bus gate, at 13.8 V, nothing on the antenna port but 50 ohm.
+    pub fn test_build() -> Bench {
+        Bench { supply_mv: 13_800, generator: None, load_ohm: 50, product_build: false, gate_open: true }
+    }
+}
+
+/// The source of a P-RX-2 candidate (fw/v2).
+const CANDIDATE: &[u8] = b"p-rx-2-candidate";
+
+/// A SET_CALIBRATION payload's source and entry ids.
+fn set_of(p: &[u8]) -> Option<(Vec<u8>, Vec<String>)> {
+    use g7250_proto::mgmt::payload;
+    let head = payload::parse_set_calibration(p).ok()?;
+    let ids = payload::calibration_entries(head.entries).map(|e| e.map(|(k, _)| String::from_utf8_lossy(k).into_owned())).collect::<Result<Vec<_>, _>>().ok()?;
+    Some((head.source.to_vec(), ids))
+}
+
+/// DDC0 is offered: the bus permit and a P-RX-2, stored or candidate (fw/v2 p2.rs).
+fn offered(r: &RadioState, b: &Bench) -> bool {
+    b.gate_open && (r.candidate.is_some() || r.calibration.as_deref().and_then(set_of).is_some_and(|(_, ids)| ids.iter().any(|i| i == "P-RX-2")))
 }
 
 #[derive(Default)]
@@ -70,6 +98,8 @@ struct RadioState {
     ddc_ksps: u16,
     arm: u32,
     calibration: Option<Vec<u8>>,
+    /// A P-RX-2 candidate in RAM: until the next calibration write (fw/v2).
+    candidate: Option<Vec<u8>>,
     challenge: [u8; 16],
 }
 
@@ -78,7 +108,7 @@ pub struct BenchFake {
     pub bench: Arc<Mutex<Bench>>,
 }
 
-fn record() -> Vec<(u16, u32)> {
+fn record(ddc0: bool) -> Vec<(u16, u32)> {
     let len = 0xC0u32;
     let mut v: Vec<(u16, u32)> = (0..len)
         .map(|a| {
@@ -86,7 +116,7 @@ fn record() -> Vec<(u16, u32)> {
                 0 => 0x4737_3235,
                 1 => 0x0001_0001,
                 2 => len,
-                0x0C => 0b11,
+                0x0C => 0b10 | ddc0 as u32,
                 0x10 => 0b11,
                 0x20 => 0b1_0010,
                 0x21 => 1,
@@ -144,7 +174,7 @@ pub fn bench_fake(start: Bench) -> BenchFake {
     let alive = Arc::new(AtomicBool::new(true));
 
     for (p, s) in PORTS.iter().copied().zip(socks.iter().map(|s| s.try_clone().unwrap())) {
-        let (st, regs_out) = (st.clone(), regs_out.try_clone().unwrap());
+        let (st, regs_out, bench) = (st.clone(), regs_out.try_clone().unwrap(), bench.clone());
         thread::spawn(move || {
             let mut buf = [0u8; 2048];
             while let Ok((n, from)) = s.recv_from(&mut buf) {
@@ -171,7 +201,9 @@ pub fn bench_fake(start: Bench) -> BenchFake {
                         }
                     }
                     port::REGISTERS => {
-                        let rec = record();
+                        let b = *bench.lock().unwrap();
+                        let ddc0 = offered(&r, &b);
+                        let rec = record(ddc0);
                         let mut out = Vec::new();
                         for (a, v) in packets::parse_registers(&d) {
                             match a {
@@ -189,7 +221,11 @@ pub fn bench_fake(start: Bench) -> BenchFake {
                                 regs::TX_MODE_CLASS | regs::LIMIT_TX_TIME | regs::LIMIT_FWD_POWER => out.push((a, v)),
                                 _ if regs::is_read_only(a) => {
                                     let v = match a {
-                                        regs::STREAM_STATUS => if r.ddc_enabled { 0x80 } else { 1 },
+                                        regs::STREAM_STATUS => match (r.ddc_enabled, ddc0) {
+                                            (true, true) => 0x80,
+                                            (true, false) => 2,
+                                            _ => 1,
+                                        },
                                         regs::TX_STATE => (r.ptt as u32) | 1 << 16,
                                         regs::TX_ARM_STATE => r.arm,
                                         regs::SAFETY_STATE | regs::FAULT_CODE | regs::LIMIT_STATUS => 0,
@@ -223,12 +259,26 @@ pub fn bench_fake(start: Bench) -> BenchFake {
                                 Some(p) => [auth::sha256(p).to_vec(), p.clone()].concat(),
                             }),
                             Command::SetCalibration | Command::ClearCalibration | Command::EndWriteSession if !authed_ok => (Status::from_u16(32).unwrap_or(Status::Malformed), vec![]),
-                            Command::SetCalibration => {
-                                r.calibration = Some(q.payload.to_vec());
-                                (Status::Ok, [auth::sha256(q.payload).to_vec(), vec![0]].concat())
-                            }
+                            Command::SetCalibration => match set_of(q.payload) {
+                                // A candidate: P-RX-2 alone, into RAM; a product build refuses it.
+                                Some((src, ids)) if src == CANDIDATE => {
+                                    if bench.lock().unwrap().product_build || ids != ["P-RX-2"] {
+                                        (Status::InvalidConfig, vec![])
+                                    } else {
+                                        r.candidate = Some(q.payload.to_vec());
+                                        (Status::Ok, [auth::sha256(q.payload).to_vec(), vec![0]].concat())
+                                    }
+                                }
+                                Some(_) => {
+                                    r.calibration = Some(q.payload.to_vec());
+                                    r.candidate = None;
+                                    (Status::Ok, [auth::sha256(q.payload).to_vec(), vec![0]].concat())
+                                }
+                                None => (Status::InvalidConfig, vec![]),
+                            },
                             Command::ClearCalibration => {
                                 r.calibration = None;
+                                r.candidate = None;
                                 (Status::Ok, vec![])
                             }
                             Command::EndWriteSession => (Status::Ok, vec![]),
@@ -287,7 +337,8 @@ pub fn bench_fake(start: Bench) -> BenchFake {
                 thread::sleep(Duration::from_millis(1));
                 let (to, ksps, ddc0) = {
                     let r = st.lock().unwrap();
-                    match (r.running && r.ddc_enabled, r.client) {
+                    let on = offered(&r, &bench.lock().unwrap());
+                    match (r.running && r.ddc_enabled && on, r.client) {
                         (true, Some(c)) => (c, r.ddc_ksps.max(48), r.ddc0_hz),
                         _ => continue,
                     }

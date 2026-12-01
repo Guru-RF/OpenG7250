@@ -181,7 +181,7 @@ fn a_radio_day_in_the_protocols_order_gives_every_data_file() {
         let _ = std::fs::remove_dir_all(&dir);
     }
     std::fs::create_dir(&dir).unwrap_or_else(|e| panic!("{}: {e} (a new folder)", dir.display()));
-    let day = Day { dir: dir.clone(), fake: bench_fake(Bench { supply_mv: 13_800, generator: None, load_ohm: 50 }) };
+    let day = Day { dir: dir.clone(), fake: bench_fake(Bench::test_build()) };
     std::fs::write(dir.join("secret.txt"), SECRET.iter().map(|b| format!("{b:02x}")).collect::<String>() + "\n").unwrap();
     std::fs::write(dir.join("meta.txt"), "operator = rehearsal\nsupply_mV = 13800\nambient_mC = 21000\nequipment = dmm, fake, 1, -\nequipment = wattmeter, fake, 2, -\nequipment = generator, fake, 3, -\n").unwrap();
 
@@ -218,7 +218,7 @@ fn a_radio_day_in_the_protocols_order_gives_every_data_file() {
         day.bench(|b| b.generator = None);
         op.typed("fwd_mW=0");
         let out = op.done();
-        assert!(out.contains("T-B6-28 on this run: PASS") && out.contains("saved calibration set restored"), "{out}");
+        assert!(out.contains("T-B6-28 on this run: PASS") && out.contains("the stored calibration set is unchanged"), "{out}");
     }
 
     // 1.1: the logic capture (not a g7250ctl step), then the P-RX-2 data file.
@@ -321,4 +321,72 @@ fn a_radio_day_in_the_protocols_order_gives_every_data_file() {
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_file(&tar).unwrap();
     }
+}
+
+/// measure rx on the bench: the generator prompts answered, the candidate route of fw/v2.
+fn rx_run(day: &Day, extra: &[&str]) -> (Option<i32>, String) {
+    let mut args = vec!["--secret-file", "secret.txt", "--params", "cand.txt", "--f0", "14000000", "--samples", "4096"];
+    args.extend(extra);
+    let mut op = day.run("measure rx", &args);
+    while let Some(t) = op.next(&[" Hz, then press Enter> "]) {
+        let hz: u64 = t.trim_end_matches(" Hz, then press Enter> ").rsplit("= ").next().and_then(|v| v.parse().ok()).unwrap();
+        day.bench(|b| b.generator = Some((hz, -73.0)));
+        op.typed("");
+    }
+    drop(op.child.stdin.take());
+    let code = op.child.wait().unwrap().code();
+    thread::sleep(Duration::from_millis(100));
+    let text = op.out.lock().unwrap().clone() + &op.err.lock().unwrap();
+    (code, text)
+}
+
+/// `calibration status` on the bench's management port.
+fn cal_status(day: &Day) -> String {
+    let addr = format!("127.0.0.1:{}", 7251 + day.fake.radio.offset);
+    Operator::start(&day.dir, &["calibration".to_string(), "status".into(), addr]).done()
+}
+
+fn rx_day(name: &str, bench: Bench) -> Day {
+    let dir = std::env::temp_dir().join(format!("g7250ctl-rx-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("secret.txt"), SECRET.iter().map(|b| format!("{b:02x}")).collect::<String>() + "\n").unwrap();
+    std::fs::write(dir.join("cand.txt"), "flags = 0\ntuning_offset = 1\nother_word = 0x03000000\nword19 = 7\nrate = 48 byte0=0x11 bytes9_18=a0a0a0a0a0a0a0a0a0a0\n").unwrap();
+    Day { dir, fake: bench_fake(bench) }
+}
+
+#[test]
+fn measure_rx_uses_the_candidate_route_and_keeps_only_a_pass() {
+    // A product build answers the candidate with 48: nothing is written.
+    let day = rx_day("product", Bench { product_build: true, ..Bench::test_build() });
+    let (code, text) = rx_run(&day, &["--backup", "b1.txt"]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("status 48: this build takes no P-RX-2 candidate") && text.contains("Nothing was written"), "{text}");
+    assert!(cal_status(&day).contains("no calibration set"), "the stored set untouched");
+    std::fs::remove_dir_all(&day.dir).unwrap();
+
+    // The bus gate closed: the candidate is taken, DDC0 still not offered: stop before measuring.
+    let day = rx_day("gate", Bench { gate_open: false, ..Bench::test_build() });
+    let (code, text) = rx_run(&day, &["--backup", "b1.txt"]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("candidate P-RX-2 taken") && text.contains("still not offered with the candidate taken: the FPGA bus gate is closed"), "{text}");
+    std::fs::remove_dir_all(&day.dir).unwrap();
+
+    // A pass without --keep leaves the store as it was; with --keep the stored set holds P-RX-2,
+    // and then a closed gate is refused up front.
+    let day = rx_day("keep", Bench::test_build());
+    let (code, text) = rx_run(&day, &["--backup", "b1.txt"]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("the stored calibration set is unchanged; the candidate stays in RAM"), "{text}");
+    assert!(cal_status(&day).contains("no calibration set"));
+    let (code, text) = rx_run(&day, &["--backup", "b2.txt", "--keep"]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("candidate written into the stored calibration set (PASS, --keep)"), "{text}");
+    let status = cal_status(&day);
+    assert!(status.contains("P-RX-2"), "{status}");
+    day.bench(|b| b.gate_open = false);
+    let (code, text) = rx_run(&day, &["--backup", "b3.txt"]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("although the stored set holds a P-RX-2: the FPGA bus gate is closed") && !day.dir.join("b3.txt").exists(), "refused before anything: {text}");
+    std::fs::remove_dir_all(&day.dir).unwrap();
 }

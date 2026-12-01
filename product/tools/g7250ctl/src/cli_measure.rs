@@ -18,7 +18,6 @@ use g7250ctl::reads;
 use g7250ctl::transport::{self, Client, Policy};
 use g7250ctl::{exit, writes};
 
-use crate::cli_cal::restore;
 use crate::cli_p2::Target;
 use crate::cli_write::SecretArg;
 use crate::{fail, Outcome};
@@ -191,13 +190,14 @@ pub enum MeasureCmd {
         #[arg(long, value_name = "DIR")]
         iq: Option<PathBuf>,
     },
-    /// T-B6-28 confirmation of a candidate P-RX-2 (Annex P "P-RX-2 route"). The current
-    /// calibration set is saved to --backup first. The set is then written with the candidate
-    /// entry, every other entry kept. At every rate in the file the tool tunes DDC0 to F0, asks
-    /// for the generator at F0 + DELTA and then F0 - DELTA, and measures the offset, the image
-    /// and the level. Afterwards the saved set is restored, unless the run passed and --keep
-    /// is given. Never arms or keys. Needs a firmware that takes a candidate entry (the test
-    /// build) and the radio session set-up of HIS 90.
+    /// T-B6-28 confirmation of a candidate P-RX-2 (Annex P "P-RX-2 route"). The stored set is saved
+    /// to --backup first. The candidate then goes in fw/v2's candidate form (source
+    /// "p-rx-2-candidate", P-RX-2 alone): a test build takes it into RAM, a product build answers
+    /// 48. At every rate in the file the tool tunes DDC0 to F0, asks for the generator at F0 +
+    /// DELTA and then F0 - DELTA, and measures the offset, the image and the level. The store is
+    /// written only with --keep after a pass; the candidate ends at the next reset or calibration
+    /// write. Never arms or keys. Needs the prx2-candidate test build, the FPGA bus permit, and
+    /// the radio session set-up of HIS 90.
     #[command(after_help = "Example (RUNBOOK):\n  g7250ctl measure rx HOST --secret-file F --params cand.txt --f0 HZ --backup rx-backup.txt --result rx-1.txt --meter --rf-off-mw MW\n  g7250ctl measure rx HOST --secret-file F --params cand.txt --f0 HZ --backup rx-backup-2.txt --result rx-2.txt --compare rx-1.txt")]
     Rx {
         #[command(flatten)]
@@ -412,38 +412,61 @@ fn rx_cmd(policy: Policy, target: &Target, secret: &SecretArg, a: &RxArgs) -> Ou
     let mgmt = radio.addr(7251);
     let addr_text = mgmt.to_string();
 
-    // 1. Save the set, then write it with the candidate.
+    // 1. Keep the stored set (a read), then write the candidate: the T-B6-28 route of fw/v2 takes
+    //    it into RAM only, never the store (CANDIDATE_SOURCE).
     let mut c = Client::on_port(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
     c.policy = policy;
     let old = reads::get_calibration(&mut c, mgmt).map_err(fail)?;
+    // fw/v2 offers DDC0 only with a P-RX-2 and the FPGA bus permit together (record streams bit
+    // 0). With a P-RX-2 already stored and bit 0 still 0, the closed bus gate is the only cause
+    // left: no candidate can help.
+    let streams = |radio: g7250ctl::p2::session::Radio| -> Result<u32, (u8, String)> {
+        let sock = g7250ctl::caps::socket_on(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+        let r = g7250ctl::caps::request(&sock, radio.addr(7250), g7250ctl::caps::INTERVAL, g7250ctl::caps::TRIES, &mut g7250ctl::caps::Skipped::default()).map_err(|e| (exit::NO_REPLY, e.to_string()))?;
+        Ok(r.get(0x0C).unwrap_or(0))
+    };
+    if streams(radio)? & 1 == 0 && old.entries.iter().any(|e| e.0 == rx::ENTRY_ID) {
+        return Err((exit::STATUS, "DDC0 is not offered although the stored set holds a P-RX-2: the FPGA bus gate is closed (DDC0 needs P-RX-2 and the FPGA bus permit). Nothing was written.".into()));
+    }
     let mut f = OpenOptions::new().write(true).create_new(true).open(a.backup).map_err(|e| (exit::USAGE, format!("{}: {e}", a.backup.display())))?;
     f.write_all(backup_text(&addr_text, &old).as_bytes()).and_then(|_| f.sync_all()).map_err(|e| (exit::ERROR, format!("{}: {e}", a.backup.display())))?;
-    eprintln!("calibration set saved to {}", a.backup.display());
-    let mut entries: Vec<(String, Vec<u8>)> = old.entries.iter().filter(|e| e.0 != rx::ENTRY_ID).cloned().collect();
-    entries.push((rx::ENTRY_ID.to_string(), rx::encode(&params)));
+    eprintln!("stored calibration set saved to {}", a.backup.display());
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as u32).unwrap_or(0);
-    writes::set_calibration(&mut c, mgmt, &secret, now, "g7250ctl measure rx: T-B6-28 candidate", &entries).map_err(fail)?;
-    eprintln!("candidate {} written ({} bytes)", rx::ENTRY_ID, rx::encode(&params).len());
+    match writes::set_candidate(&mut c, mgmt, &secret, now, &rx::encode(&params)) {
+        // A candidate taken into RAM is answered with the SHA-256 of its own payload as the id;
+        // the stored set's id stays (fw/v2). Any other id: not taken as a candidate.
+        Ok((id, sent)) if id == sent => eprintln!("candidate {} taken ({} bytes, source \"{}\"): in RAM, the stored set unchanged", rx::ENTRY_ID, rx::encode(&params).len(), writes::CANDIDATE_SOURCE),
+        Ok(_) => return Err((exit::STATUS, format!("the reply's id is not the candidate's: the radio did not take it as a candidate. Check the stored set against {}", a.backup.display()))),
+        Err(g7250ctl::reads::Failure::Status(ans, _)) if ans.status_code == 48 => {
+            return Err((exit::STATUS, "status 48: this build takes no P-RX-2 candidate (a product build; T-B6-28 needs the prx2-candidate test build). Nothing was written.".into()));
+        }
+        Err(e) => return Err(fail(e)),
+    }
     drop(c);
+    // DDC0 needs the candidate and the FPGA bus permit: still not offered means the gate is closed.
+    if streams(radio)? & 1 == 0 {
+        return Err((exit::STATUS, "DDC0 is still not offered with the candidate taken: the FPGA bus gate is closed (DDC0 needs P-RX-2 and the FPGA bus permit). The candidate stays in RAM until the next reset or calibration write; the stored set is unchanged.".into()));
+    }
 
-    // 2. Measure; whatever happens, the set is restored below unless the run passed with --keep.
+    // 2. Measure. The stored set was never written, so there is nothing to restore; with --keep
+    //    and a pass, the stored set is written with the candidate (every other entry kept).
     let measured = rx_measure(policy, target, &params, a);
     let verdict = match &measured {
         Ok((results, rf)) => Some(rx::evaluate(results, a.f0, a.delta, rf)),
         Err(_) => None,
     };
     let keep = a.keep && verdict.as_ref().is_some_and(|v| v.pass);
-    let mut c = Client::on_port(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
-    c.policy = policy;
-    let restored = if keep { Ok(()) } else { restore(&mut c, mgmt, &secret, &old) };
+    let kept = if keep {
+        let mut c = Client::on_port(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+        c.policy = policy;
+        let mut entries: Vec<(String, Vec<u8>)> = old.entries.iter().filter(|e| e.0 != rx::ENTRY_ID).cloned().collect();
+        entries.push((rx::ENTRY_ID.to_string(), rx::encode(&params)));
+        Some(writes::set_calibration(&mut c, mgmt, &secret, now, "g7250ctl measure rx: T-B6-28 passed", &entries).map(|_| ()).map_err(fail))
+    } else {
+        None
+    };
 
-    let (results, _) = measured.map_err(|e| {
-        let r = match &restored {
-            Ok(()) => "the saved calibration set is restored".to_string(),
-            Err(x) => format!("restoring the saved set failed ({}): restore it by hand, see {}", x.1, a.backup.display()),
-        };
-        (e.0, format!("{}; {r}", e.1))
-    })?;
+    let (results, _) = measured.map_err(|e| (e.0, format!("{}; the stored calibration set is unchanged; the candidate stays in RAM until the next reset or calibration write (`g7250ctl restart ADDR --secret-file F` ends it)", e.1)))?;
     let verdict = verdict.expect("measured");
     for l in &verdict.lines {
         println!("{l}");
@@ -465,10 +488,10 @@ fn rx_cmd(policy: Policy, target: &Target, secret: &SecretArg, a: &RxArgs) -> Ou
     if let Some(f) = result_file.as_mut() {
         f.write_all(rx::result_text(&results, a.f0, a.delta, &lines).as_bytes()).map_err(|e| (exit::ERROR, e.to_string()))?;
     }
-    match (&restored, keep) {
-        (_, true) => println!("candidate kept in the calibration set (PASS, --keep)"),
-        (Ok(()), false) => println!("saved calibration set restored"),
-        (Err(x), false) => return Err((x.0, format!("restoring the saved set failed ({}): restore it by hand, see {}", x.1, a.backup.display()))),
+    match kept {
+        Some(Ok(())) => println!("candidate written into the stored calibration set (PASS, --keep); the set before is in {}", a.backup.display()),
+        Some(Err(x)) => return Err((x.0, format!("the run passed, but writing the stored set with the candidate failed ({}); the stored set is as in {}", x.1, a.backup.display()))),
+        None => println!("the stored calibration set is unchanged; the candidate stays in RAM until the next reset or calibration write (`g7250ctl restart ADDR --secret-file F` ends it)"),
     }
     if pass { Ok(exit::OK) } else { Err((exit::STATUS, "T-B6-28 not met on this run".into())) }
 }
@@ -513,7 +536,7 @@ fn rx_measure(policy: Policy, target: &Target, params: &rx::Params, a: &RxArgs) 
         let ddc = st.get(&regs::STREAM_STATUS).map(|v| *v as u8);
         if ddc.is_none_or(|b| b & 0x80 == 0) {
             let why = ddc.map(|b| regs::stream_reason(b & 0x7F)).unwrap_or("no STREAM_STATUS answer");
-            return Err((exit::STATUS, format!("DDC0 does not run at {} ksps: {why} (a firmware that takes the candidate is needed: the test build)", r.ksps)));
+            return Err((exit::STATUS, format!("DDC0 does not run at {} ksps: {why} (reason 2: no P-RX-2 taken, or the FPGA bus gate closed)", r.ksps)));
         }
         let mut tones = Vec::new();
         for (sign, what) in [(1.0, "F0 + DELTA"), (-1.0, "F0 - DELTA")] {

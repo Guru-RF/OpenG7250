@@ -68,6 +68,7 @@ pub enum WriteCmd {
         secret: SecretArg,
     },
     /// Restart the radio (A1.9): unkey and disarm, wait until RF is gone, reply, reset.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl restart ADDR --secret-file F --wait")]
     Restart {
         /// Radio address, `host` or `host:port` (port 7251 by default).
         addr: String,

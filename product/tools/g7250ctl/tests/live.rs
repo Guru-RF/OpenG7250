@@ -180,7 +180,7 @@ fn the_power_sweep_dry_run_keys_nothing() {
 
 #[test]
 #[ignore]
-fn measure_rx_restores_the_calibration_set() {
+fn measure_rx_leaves_the_stored_set_unchanged() {
     let l = need_live!();
     let Ok(secret) = std::env::var("G7250_LIVE_SECRET_FILE") else {
         eprintln!("G7250_LIVE_SECRET_FILE not set: skipped");
@@ -202,8 +202,10 @@ fn measure_rx_restores_the_calibration_set() {
     );
     let after = ctl(&l, &["calibration", "get", &mgmt]);
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(text.contains("restored"), "{code}: {text}");
-    assert_eq!(before, after, "the set is the same before and after");
+    // A product build refuses the candidate (48); a test build takes it into RAM, and on fw/v2's
+    // closed bus gate the run stops there. Either way the stored set is the same as before.
+    assert!(text.contains("this build takes no P-RX-2 candidate") || text.contains("the FPGA bus gate is closed") || text.contains("the stored calibration set is unchanged"), "{code}: {text}");
+    assert_eq!(before, after, "the stored set is the same before and after");
 }
 
 /// GET_STATS counters by name, from the management port (a second local port: the session
