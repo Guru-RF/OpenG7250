@@ -481,7 +481,10 @@ impl KeyPath {
                     return false;
                 }
             };
-            // 0085 (a): the drive cap from P-PWR-1 is set at the key, before RF.
+            // 0085 (a): the drive cap from P-PWR-1 is set at the key, before RF. Known and within
+            // 0085 ("at every key"; fw review F6): a session LIMIT_FWD_POWER that lowers L during a
+            // transmission lowers this cap only at the next key; until then the forward-power
+            // row's closed loop (REDUCE, then UNKEY) is the only bound at the new L.
             // L for the band: the session or built-in limit, and the band's own (built-in band
             // maximum and C-3, fw review M1); a band the key path has no limit for gives 0.
             let band = self.tx_hz.and_then(|h| self.state_of(h)).map_or(0, |b| self.band_limit_mw[b]);
