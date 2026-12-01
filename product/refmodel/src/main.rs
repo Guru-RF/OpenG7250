@@ -84,7 +84,8 @@ fn main() {
                 "0106" => cfg.proposed_0106 = true,
                 "0085" => cfg.proposed_0085 = true,
                 "0086" => cfg.proposed_0086 = true,
-                o => panic!("--proposed 0084|0085|0086|0089|0090|0091a|0095|0098|0099|0100|0101|0102|0103|0106|0107a|0108, not {o}"),
+                "0105" => cfg.proposed_0105 = true,
+                o => panic!("--proposed 0084|0085|0086|0105|0089|0090|0091a|0095|0098|0099|0100|0101|0102|0103|0106|0107a|0108, not {o}"),
             },
             "--underrun" => cfg.underrun = match v.as_str() {
                 "on" => true,
@@ -191,7 +192,7 @@ fn main() {
                               ("pa_full_mw", J::Num(g7250_refmodel::pa::P_FULL_MW)),
                               ("sensor_conv", J::obj(g7250_refmodel::safety::SIM_CONV.iter().map(|(n, _, sc, off)|
                                   (*n, J::Arr(vec![J::Num(*sc as f64), J::Num(*off as f64)]))).collect())),
-                              ("proposed", J::Arr([("0091a", cfg.proposed_0091a), ("0107a", cfg.proposed_0107a), ("0108", cfg.proposed_0108), ("0084", cfg.proposed_0084), ("0089", cfg.proposed_0089), ("0090", cfg.proposed_0090), ("0099", cfg.proposed_0099), ("0100", cfg.proposed_0100), ("0103", cfg.proposed_0103), ("0101", cfg.proposed_0101), ("0098", cfg.proposed_0098), ("0102", cfg.proposed_0102), ("0095", cfg.proposed_0095), ("0106", cfg.proposed_0106), ("0085", cfg.proposed_0085), ("0086", cfg.proposed_0086)]
+                              ("proposed", J::Arr([("0091a", cfg.proposed_0091a), ("0107a", cfg.proposed_0107a), ("0108", cfg.proposed_0108), ("0084", cfg.proposed_0084), ("0089", cfg.proposed_0089), ("0090", cfg.proposed_0090), ("0099", cfg.proposed_0099), ("0100", cfg.proposed_0100), ("0103", cfg.proposed_0103), ("0101", cfg.proposed_0101), ("0098", cfg.proposed_0098), ("0102", cfg.proposed_0102), ("0095", cfg.proposed_0095), ("0106", cfg.proposed_0106), ("0085", cfg.proposed_0085), ("0086", cfg.proposed_0086), ("0105", cfg.proposed_0105)]
                                   .iter().filter(|x| x.1).map(|x| J::Str(x.0.into())).collect()))])),
     ]);
     if let Some(p) = &endpoint_file {

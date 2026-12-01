@@ -137,7 +137,7 @@ fn header(req: &[u8], status: u16, payload: &[u8]) -> Vec<u8> {
 fn needs_auth(cmd: u16) -> bool {
     matches!(cmd, CHANGE_SECRET | END_WRITE_SESSION | SET_CONFIG | FACTORY_RESET | SWITCH_LEVEL
         | RESTART | CLEAR_LOG | 0x0040..=0x0044 | ROLLBACK | RETURN_TO_STOCK | ENTER_VENDOR_RECOVERY
-        | SET_CALIBRATION | CLEAR_CALIBRATION)
+        | SET_CALIBRATION | CLEAR_CALIBRATION | SET_MEASUREMENT_FLAG)
 }
 fn known(cmd: u16) -> bool {
     matches!(cmd, IDENTIFY | GET_STATS | GET_CHALLENGE | SET_FIRST_SECRET | CHANGE_SECRET
@@ -354,7 +354,8 @@ impl Mgmt {
                 Some(st::MALFORMED)
             } else if d[4] != VERSION.0 {
                 Some(st::VERSION)
-            } else if !(known(cmd) || (cmd == GET_SENSORS_RAW && r.cfg.proposed_0098)) {
+            } else if !(known(cmd) || (cmd == GET_SENSORS_RAW && r.cfg.proposed_0098)
+                || (cmd == SET_MEASUREMENT_FLAG && r.cfg.proposed_0105)) {
                 Some(st::UNKNOWN_COMMAND)
             } else {
                 None
@@ -466,12 +467,16 @@ impl Mgmt {
         if is_cal_write(cmd) && r.update_in_progress {
             return self.send(r, rx, st::UPDATE_IN_PROGRESS, &[], true, cmd, out);
         }
-        if is_cal_write(cmd) && r.session.is_some() {
+        if (is_cal_write(cmd) || cmd == SET_MEASUREMENT_FLAG) && r.session.is_some() {
             return self.send(r, rx, st::SESSION_RUNS, &[], true, cmd, out);
         }
         // A1.6 C-6: a region change while a P2 session runs gets 57, before 50 and 48 (Table A1-3)
         if cmd == SET_CONFIG && r.session.is_some() && region_change(payload, self.conf.region) {
             return self.send(r, rx, st::SESSION_RUNS, &[], true, cmd, out);
+        }
+        // 0105: the measurement flag is refused while armed or keyed
+        if cmd == SET_MEASUREMENT_FLAG && armed_or_keyed {
+            return self.send(r, rx, st::ARMED, &[], true, cmd, out);
         }
         // 0055: SET_FIRST_SECRET and CHANGE_SECRET write flash too: refused while armed or keyed
         if (is_update(cmd) || cmd == RETURN_TO_STOCK || cmd == ENTER_VENDOR_RECOVERY || is_cal_write(cmd)
@@ -574,6 +579,24 @@ impl Mgmt {
             GET_CALIBRATION => (st::OK, cal_payload(r), None),
             // 0098: uptime (u32 ms), count (u8), per sensor kind, index, raw word (u16), read time (u32 ms); a missing
             // sensor is left out; reading changes nothing
+            // 0105 (proposed, a measurement build): cap (u32, mW PEP), 0 clears; at most 5 W at the first setting
+            // after a reset, never above the highest tx_band maximum (else 48); held in RAM, logged with source and cap
+            SET_MEASUREMENT_FLAG => {
+                let cap = be32(payload, 0);
+                let highest = (0..crate::cap::TX_BANDS.len()).map(|i| r.band_max_mw(i)).max().unwrap_or(0);
+                if cap == 0 {
+                    r.meas_clear(&format!("by {}", rx.src));
+                    (st::OK, 0u32.to_be_bytes().to_vec(), None)
+                } else if (!r.meas_set_since_reset && cap > 5_000) || cap > highest {
+                    r.logf(&format!("measurement flag refused: cap {cap} mW by {}", rx.src));
+                    (st::INVALID_CONFIG, vec![], None)
+                } else {
+                    r.meas_cap_mw = cap;
+                    r.meas_set_since_reset = true;
+                    r.logf(&format!("measurement flag set by {}: cap {cap} mW", rx.src));
+                    (st::OK, cap.to_be_bytes().to_vec(), None)
+                }
+            }
             GET_SENSORS_RAW => {
                 let up = (r.now.saturating_sub(r.booted_at) / MS) as u32;
                 let s = r.sensors.seen(r.hw.tx_levels);
@@ -1340,6 +1363,7 @@ fn payload_malformed(cmd: u16, p: &[u8]) -> bool {
     match cmd {
         SET_FIRST_SECRET | CHANGE_SECRET => p.len() != 32,
         SWITCH_LEVEL => p.len() != 1,
+        SET_MEASUREMENT_FLAG => p.len() != 4, // 0105
         // 0063: a header that cannot be read (wrong magic, header version not 1) is 17 as well
         UPDATE_BEGIN => p.len() != 1 + 53 || be32(p, 1) != PK_MAGIC || p[5] != 1,
         UPDATE_BLOCK => p.len() < 8 || p.len() > 8 + BLOCK,

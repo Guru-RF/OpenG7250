@@ -197,6 +197,8 @@ pub mod mgmt {
     pub const CLEAR_CALIBRATION: u16 = 0x0062;
     /// 0098 (proposed): the raw sensor words, without authentication, with or without a P2 session
     pub const GET_SENSORS_RAW: u16 = 0x0063;
+    /// 0105 (proposed): measurement builds only
+    pub const SET_MEASUREMENT_FLAG: u16 = 0x0070;
 
     pub mod st {
         pub const OK: u16 = 0;

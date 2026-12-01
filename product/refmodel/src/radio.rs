@@ -232,6 +232,8 @@ pub struct Config {
     /// 0085: the drive capped at every key, before RF, at the drive P-PWR-1 maps to L; 0086: one drive path (the
     /// model already has it: PTT and CWX through the same mapping; a name for the bench)
     pub proposed_0085: bool,
+    /// 0105: a measurement build (SET_MEASUREMENT_FLAG; an arm without a complete calibration set under the flag)
+    pub proposed_0105: bool,
     pub proposed_0086: bool,
     pub proposed_0106: bool,
     pub proposed_0102: bool,
@@ -283,6 +285,7 @@ impl Default for Config {
             proposed_0098: false,
             proposed_0095: false,
             proposed_0085: false,
+            proposed_0105: false,
             proposed_0086: false,
             proposed_0106: false,
             proposed_0102: false,
@@ -618,6 +621,9 @@ pub struct Radio {
     pub preamp: u8,
     /// 0085: the drive cap set at the key (None: no cap)
     pub drive_cap: Option<u8>,
+    /// 0105: the measurement flag's cap (mW PEP; 0: no flag), and whether it was set since the last reset
+    pub meas_cap_mw: u32,
+    pub meas_set_since_reset: bool,
     /// the High Priority packet being applied resynchronises the numbering: its 0->1 edge is ignored (B11.6a)
     pub hp_no_edge: bool,
 }
@@ -781,6 +787,8 @@ impl Radio {
             fe_att_pending: None,
             preamp: 0,
             drive_cap: None,
+            meas_cap_mw: 0,
+            meas_set_since_reset: false,
             hp_no_edge: false,
             atu: Atu::default(),
             fw: Firmware { running: 1, slots: [None, None], trial: None, rolled_back: false, sim_net_down: false,
@@ -890,6 +898,37 @@ impl Radio {
     /// Record `tx` bit 4 as published in the record (constant within a session, B4.7).
     pub fn tx_calibrated(&self) -> bool {
         self.record[0x20] & (1 << 4) != 0
+    }
+    /// TX may arm and key: calibrated (`tx` bit 4), or a measurement build with its flag set (0105; bit 4 stays 0).
+    pub fn tx_may_key(&self) -> bool {
+        self.tx_calibrated() || self.meas_flag()
+    }
+    pub fn meas_flag(&self) -> bool {
+        self.cfg.proposed_0105 && self.meas_cap_mw > 0
+    }
+    /// 0105: the flag is cleared at every reset, session end and fault entry, and the clear is logged.
+    pub fn meas_clear(&mut self, why: &str) {
+        if self.meas_cap_mw > 0 {
+            self.meas_cap_mw = 0;
+            self.logf(&format!("measurement flag cleared ({why})"));
+        }
+    }
+    /// 0105: the maximum of tx_band entry `i` (mW PEP, the record's field), 0 for a band without one.
+    pub fn band_max_mw(&self, i: usize) -> u32 {
+        (self.record[0x22 + 3 * i + 2] >> 16) * 100
+    }
+    /// 0105: the cap in force on the band in use: the lower of the flag's cap and that band's maximum.
+    fn meas_cap_band_mw(&self) -> Option<f64> {
+        if !self.meas_flag() {
+            return None;
+        }
+        let band = crate::rfpath::state_of(self.duc_hz(), &cap::TX_BANDS) as usize;
+        let bm = if band >= 1 { self.band_max_mw(band - 1) } else { 0 };
+        Some(self.meas_cap_mw.min(bm) as f64)
+    }
+    /// 0105: until P-PWR-1 is measured the drive is capped at 10 % of full scale while the flag is set.
+    fn meas_drive(&self, d: u8) -> u8 {
+        if self.meas_flag() && !self.has_param("P-PWR-1") { d.min(25) } else { d }
     }
     /// Values that need the calibration set (A1.12 item 4): S2 and T3 are part of P-PWR-2.
     pub fn has_param(&self, id: &str) -> bool {
@@ -1192,7 +1231,7 @@ impl Radio {
         if r == sr::EER {
             return r;
         }
-        if !self.tx_calibrated() {
+        if !self.tx_may_key() {
             return sr::TX_NOT_CALIBRATED;
         }
         r
@@ -1583,7 +1622,8 @@ impl Radio {
         let band = crate::rfpath::state_of(self.duc_hz(), &cap::TX_BANDS) as usize;
         let c3 = (band >= 1).then(|| self.mgmt.as_ref().and_then(|m| m.conf.band_limits.get(band - 1).copied()))
             .flatten().map(|w| w as f64 * 1000.0);
-        c3.map_or(l, |c| l.min(c))
+        let l = c3.map_or(l, |c| l.min(c));
+        self.meas_cap_band_mw().map_or(l, |c| l.min(c)) // 0105
     }
 
     fn duc_hz(&self) -> u32 {
@@ -1646,7 +1686,7 @@ impl Radio {
         let freq = phase_to_hz(s.s.hp.duc0_phase).round() as u32;
         let inside = self.in_range(freq);
         let pa = s.s.general.as_ref().map_or(false, |g| g.pa_enable());
-        self.tx_calibrated() && self.arm.state == 1 && inside && pa && self.mode_class != 0 && !self.update_in_progress
+        self.tx_may_key() && self.arm.state == 1 && inside && pa && self.mode_class != 0 && !self.update_in_progress
     }
 
     fn reducing(&self) -> bool {
@@ -1667,6 +1707,7 @@ impl Radio {
         if !self.faults.enter(c, now) {
             return;
         }
+        self.meas_clear("fault entry"); // 0105
         self.count(&format!("fault_{c}"));
         self.rf.note(now, "fault", c as u32);
         if let Some(id) = crate::safety::limit_of(c) {
@@ -1701,7 +1742,7 @@ impl Radio {
     /// placeholder). Values: safety::sim (simulated, placeholders).
     fn safety_tick(&mut self, out: &mut Vec<Tx>) {
         use crate::safety::{code, sim};
-        if !self.tx_calibrated() {
+        if !self.tx_may_key() {
             return;
         }
         let now = self.now;
@@ -1810,7 +1851,7 @@ impl Radio {
         if self.tx.keyed {
             let drive = self.session.as_ref().map_or(0, |s| s.s.hp.drive);
             if self.hw.tx_levels && (self.tx.source == SRC_CWX || self.tx.source == SRC_ATU || (self.tx.source == 1 && self.ptt_cw)) {
-                let drive = self.drive_cap.map_or(drive, |c| drive.min(c)); // 0085
+                let drive = self.meas_drive(self.drive_cap.map_or(drive, |c| drive.min(c))); // 0085, 0105
                 self.pa.push(now, 1.0, drive);
             }
             let l = self.limit_in_force(1) as f64;
@@ -1825,6 +1866,10 @@ impl Radio {
             }
             if self.tx.source == SRC_ATU {
                 lower(crate::pa::ATU_TUNE_MW.min(l));
+            }
+            // 0105: the measurement cap acts as a C-3 power limit (A3.4c)
+            if let Some(c) = self.meas_cap_band_mw() {
+                lower(c);
             }
             // every 5 ms: within the 10 ms of Table A3-2 for REDUCE, and a window scan of ~19 200 samples stays cheap
             if self.pa.due(now, 5 * MS) && self.pa.evaluate(now, l, self.mode_class, cap) {
@@ -1896,6 +1941,7 @@ impl Radio {
     }
 
     fn end_session(&mut self, reason: u8, keep_counters: bool, out: &mut Vec<Tx>) {
+        self.meas_clear("session end"); // 0105
         let was_armed = self.armed();
         self.drop_arm(reason, out);
         if !was_armed {
@@ -2499,7 +2545,7 @@ impl Radio {
         let freq = phase_to_hz(s.s.hp.duc0_phase).round() as u32;
         let inside = self.in_range(freq);
         let pa = s.s.general.as_ref().map_or(false, |g| g.pa_enable());
-        inside && pa && self.mode_class != 0 && self.tx_calibrated() && !self.update_in_progress
+        inside && pa && self.mode_class != 0 && self.tx_may_key() && !self.update_in_progress
             && !self.faults.in_fault() && self.faults.inhibit == 0
     }
 
@@ -2513,7 +2559,7 @@ impl Radio {
         let enc_ok = s.s.general.as_ref().map_or(true, |g| g.b(37) & 0b1000 != 0);
         let eer = s.s.duc.as_ref().map_or(false, |d| d[5] & 1 != 0);
         let (_, break_in) = self.keyer_settings();
-        self.tx_calibrated() && self.arm.state == 1 && s.arm_confirmed_at.is_some() && inside && pa
+        self.tx_may_key() && self.arm.state == 1 && s.arm_confirmed_at.is_some() && inside && pa
             && enc_ok && !eer && self.mode_class != 0 && !self.update_in_progress && break_in
             && !(self.tx.keyed && self.tx.source != SRC_CWX)
     }
@@ -2614,7 +2660,7 @@ impl Radio {
         // B10.6 Table B10-1: EER, a DUC0 rate other than 192 ksps or bits other than 24 stand as a refusal: the PTT does
         // not key (A3.1a: PTT with DUC I&Q)
         let duc_refused = self.duc_refusal() != 0;
-        let ok = self.tx_calibrated() && self.arm.state == 1 && s.arm_confirmed_at.is_some()
+        let ok = self.tx_may_key() && self.arm.state == 1 && s.arm_confirmed_at.is_some()
             && inside && pa && enc_ok && !duc_refused && self.mode_class != 0 && !self.tx.keyed
             && self.rf.pending.is_none() && !self.update_in_progress;
         if ok {
@@ -2650,7 +2696,7 @@ impl Radio {
             return;
         }
         self.gap(port::DUC_IQ, be32(rx.data, 0));
-        if !self.tx_calibrated() {
+        if !self.tx_may_key() {
             // B10.7: while TX is not calibrated the owner's DUC I&Q is discarded and counted.
             self.count("duc_not_tx");
             self.discard(port::DUC_IQ, "tx-not-calibrated");
@@ -2677,7 +2723,7 @@ impl Radio {
             // keyed by PTT with RF enabled: the samples fed to the DUC (A3.4c; the model's PA, pa.rs)
             let drive = self.session.as_ref().map_or(0, |s| s.s.hp.drive);
             let now = self.now;
-            let drive = self.drive_cap.map_or(drive, |c| drive.min(c)); // 0085
+            let drive = self.meas_drive(self.drive_cap.map_or(drive, |c| drive.min(c))); // 0085, 0105
             self.pa.push_packet(now, rx.data, drive);
             if rx.data[4..].iter().any(|b| *b != 0) {
                 self.last_nonzero_duc = Some(now);
@@ -3057,7 +3103,7 @@ impl Radio {
             arm::MAINTENANCE
         } else if self.mode_class == 0 {
             arm::NO_MODE_CLASS
-        } else if !self.tx_calibrated() {
+        } else if !self.tx_may_key() {
             arm::NOT_CALIBRATED
         } else {
             arm::NONE
@@ -3282,6 +3328,8 @@ impl Radio {
     /// (0068, 0078; None: not commanded), `cause` what the reset flags say (power-on, software, watchdog).
     pub fn reset(&mut self, cause: &str, reason: Option<&str>) {
         let mut out = Vec::new();
+        self.meas_clear("reset"); // 0105: held in RAM only
+        self.meas_set_since_reset = false;
         self.drop_arm(drop::MAINTENANCE, &mut out);
         if let Some(l) = reason {
             self.logf(l);
