@@ -26,6 +26,9 @@ if [ -z "${G7250_REV:-}" ]; then
 fi
 export G7250_REV
 echo "== revision $G7250_REV"
+# The images are the same bit for bit only from the same absolute path (Cargo derives the crates'
+# symbol hashes from it; README "Build"): the path goes into the report.
+echo "== built in $here"
 
 echo "== target build"
 (cd board && cargo build --release -p g7250-boot -p g7250-app)

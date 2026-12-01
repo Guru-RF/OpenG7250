@@ -37,6 +37,13 @@ rustup installs it on first use) and
 application builds, seals and checks them (`g7250-imgtool`: every loadable byte inside its own
 region, never in sector 0) and writes `out/` (`docs/memory-layout.md`, "Outputs").
 
+The images are the same bit for bit for the same commit only when it is built with rustc 1.100.1
+**and from the same absolute path**. Cargo derives the symbol hashes of this workspace's crates
+from their path, and the link order follows the symbol names. So two checkouts at different paths
+give images that behave the same but differ in layout: no path string is in the image, but the
+SHA256SUMS differ. `build.sh` prints its own path and commit in its report (`== built in`,
+`== revision`).
+
 ## Language and toolchain (decision 0033, proposed)
 
 Rust, `no_std`, on Embassy (`embassy-stm32`). Hardware drivers are written against
