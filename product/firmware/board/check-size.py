@@ -6,8 +6,9 @@
 Flash: the bytes loaded into flash (the PT_LOAD segments' file bytes at a flash address),
 against the image's region (boot stage: sector 1, 128 KiB; an application: its slot, 256 KiB;
 docs/memory-layout.md). RAM: the static bytes (data, bss, uninit and the NOLOAD sections: every
-allocated section at a RAM address) per RAM region, against the region's length from the linker
-scripts (board/boot/memory.x, board/app/memory-slot-*.x). The stack is what the AXI RAM has left
+allocated section at a RAM address) per RAM region, against the region's length read from the
+image's own linker script (board/boot/memory.x; board/app/memory-slot-a.x or -b.x by the slot the
+ELF is linked for), so a change there needs no edit here. The stack is what the AXI RAM has left
 above the statics; board/check-stack.py checks it against the deepest call path.
 
 Each line: used, budget, percent, and the room left. The check fails when an image is over a
@@ -15,23 +16,40 @@ budget, and warns (no failure) above WARN_PERCENT, so that growth is seen before
 build.
 
 usage: check-size.py boot <boot.elf> app <app.elf>..."""
+import os
+import re
 import struct
 import sys
 
+BOARD = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = {"boot": "boot/memory.x", "app-a": "app/memory-slot-a.x", "app-b": "app/memory-slot-b.x"}
+REGION = re.compile(r"^\s*([A-Z0-9_]+)\s*:\s*ORIGIN\s*=\s*(0x[0-9A-Fa-f]+)\s*,\s*LENGTH\s*=\s*([0-9KM +*-]+?)\s*$", re.M)
+
 KIB = 1024
 FLASH = {"boot": (0x0802_0000, 128 * KIB), "app-a": (0x0804_0000, 256 * KIB), "app-b": (0x0808_0000, 256 * KIB)}
-# (name, start, length): as the linker scripts give them. AXI RAM below the kept top (LOGRING and
-# PERSIST, 6400 bytes); those two, DTCM and SRAM4 are reported as regions of their own.
-RAM = [
-    ("axi", 0x2400_0000, 128 * KIB - 6400),
-    ("logring", 0x2401_E700, 6272),
-    ("persist", 0x2401_FF80, 128),
-    ("dtcm", 0x2000_0000, 128 * KIB),
-    ("sram4", 0x3800_0000, 16 * KIB),
-]
-# The share of the AXI RAM the statics may take: the rest is the stack (check-stack.py asks for
-# the deepest path plus an 8 KiB reserve, which the application needs about 19 KiB of).
-AXI_STATIC_BUDGET = {"boot": 128 * KIB - 6400 - 16 * KIB, "app": 128 * KIB - 6400 - 40 * KIB}
+# The stack the AXI statics must leave (check-stack.py asks for the deepest path plus an 8 KiB
+# reserve, which the application needs about 19 KiB of).
+STACK_KEPT = {"boot": 16 * KIB, "app": 40 * KIB}
+# Linker names to report names: RAM is the AXI RAM below the kept top (LOGRING, PERSIST).
+NAMES = {"RAM": "axi", "LOGRING": "logring", "PERSIST": "persist", "DTCM": "dtcm", "SRAM4": "sram4"}
+
+
+def length(expr):
+    """A linker LENGTH: decimal numbers with K or M, joined by + - * (as in 128K - 6400)."""
+    toks = re.findall(r"\d+[KM]?|[+*-]", expr.replace(" ", ""))
+    if "".join(toks) != expr.replace(" ", ""):
+        raise SystemExit(f"LENGTH {expr!r}: not understood")
+    py = "".join(str(int(t[:-1]) * (KIB if t[-1] == "K" else KIB * KIB)) if t[-1] in "KM" else t for t in toks)
+    return eval(py, {"__builtins__": {}})  # digits and + - * only, checked above
+
+
+def ram_regions(region):
+    """(name, start, length) of every RAM region in the image's linker script, FLASH aside."""
+    path = os.path.join(BOARD, SCRIPTS[region])
+    out = [(NAMES.get(n, n.lower()), int(o, 16), length(l)) for n, o, l in REGION.findall(open(path).read()) if n != "FLASH"]
+    if not any(n == "axi" for n, _, _ in out):
+        raise SystemExit(f"{path}: no RAM region found")
+    return out
 WARN_PERCENT = 90
 
 
@@ -74,11 +92,11 @@ def main(argv):
             bad = True
         bad |= line(path, "flash", sum(n for _, n in loads), length)
         # RAM: allocated sections (SHF_ALLOC = 2) per region, by address.
-        for name, rstart, rlen in RAM:
+        for name, rstart, rlen in ram_regions(region):
             used = sum(s[5] for s in secs if s[2] & 2 and rstart <= s[3] < rstart + rlen)
             if used == 0 and name in ("dtcm", "sram4"):
                 continue
-            budget = AXI_STATIC_BUDGET[kind] if name == "axi" else rlen
+            budget = rlen - STACK_KEPT[kind] if name == "axi" else rlen
             # The log ring and the persist block are laid out to their regions on purpose.
             bad |= line(path, name, used, budget, fixed=name in ("logring", "persist"))
     return 1 if bad else 0
