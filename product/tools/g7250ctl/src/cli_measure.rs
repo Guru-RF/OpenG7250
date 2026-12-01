@@ -45,6 +45,52 @@ pub enum MeasureCmd {
         #[arg(long, value_name = "FILE")]
         points: Option<PathBuf>,
     },
+    /// P-SEN-1 step 2.2, supply constant (measurement-protocols.md 2.2): no RF. At each supply
+    /// setting, type it and what the DMM shows (`LABEL supply_set_mV=13800 dmm_mV=13795`); the
+    /// tool takes 20 supply words from the High Priority status and writes one CSV row. Runs a
+    /// receive-only session; never arms or keys; writes nothing to the radio.
+    Supply {
+        #[command(flatten)]
+        target: Target,
+        /// CSV file to write; it must not exist.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+        /// Read the point lines from this file instead of the keyboard.
+        #[arg(long, value_name = "FILE")]
+        points: Option<PathBuf>,
+    },
+    /// The P-SEN-1 data file (measurement-protocols.md 0.5, 2): from the supply CSV (2.2) and
+    /// the power CSV of the keyed steps (2.3 to 2.5), the fits of B9.3, the checks of protocol
+    /// 2 and the Table P-2 encoding, written as <mac>-P-SEN-1-<UTC>Z.json in --out-dir. The
+    /// unit, its build and tx_band_count are read from the radio (IDENTIFY, P2 discovery, the
+    /// record); nothing is written to it. A failed check gives verdict "fail", no encoded
+    /// value, and exit 1.
+    Sen1File {
+        #[command(flatten)]
+        target: Target,
+        /// The operator's meta file: operator, serial, supply_mV, ambient_mC, equipment lines.
+        #[arg(long, value_name = "FILE")]
+        meta: PathBuf,
+        /// The CSV of `measure supply`.
+        #[arg(long, value_name = "FILE")]
+        supply: Option<PathBuf>,
+        /// The power CSV of the keyed steps (columns of README "P-SEN-1 data file").
+        #[arg(long, value_name = "FILE")]
+        power: Option<PathBuf>,
+        /// N, the ADC full-scale divisor, from the HIS (HIS-11). Without it the file is written
+        /// with check 2.1-N failed.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..))]
+        n_divisor: Option<u16>,
+        /// Coupler position from the HIS (HIS-08): 1 between PA and ATU, 2 antenna side.
+        #[arg(long, value_name = "C", value_parser = clap::value_parser!(u8).range(1..=2))]
+        coupler: Option<u8>,
+        /// The HIS shows envelope samples reach the firmware (HIS-11): a peak detector is kind 2.
+        #[arg(long)]
+        envelope_samples: bool,
+        /// Folder for the data file; the file must not exist.
+        #[arg(long, value_name = "DIR")]
+        out_dir: PathBuf,
+    },
     /// Receive level log (P-RX-2 level per rate, P-SEN-5): at each point, type the signal
     /// generator's level and frequency (`LABEL dbm=-73 hz=14001000`) or `LABEL off`. At every
     /// rate DDC0 is tuned to --f0 and captured; one CSV row per point and rate holds the raw
@@ -161,6 +207,12 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
         MeasureCmd::Rx { target, secret, params, f0, delta, samples, backup, result, compare, keep } => {
             rx_cmd(policy, target, secret, &RxArgs { params, f0: *f0, delta: *delta, samples: *samples, backup, result: result.as_deref(), compare: compare.as_deref(), keep: *keep })
         }
+        MeasureCmd::Supply { target, out, points } => supply_cmd(policy, target, out, points.as_deref()),
+        MeasureCmd::Sen1File { target, meta, supply, power, n_divisor, coupler, envelope_samples, out_dir } => sen1_file_cmd(
+            policy,
+            target,
+            &Sen1Args { meta, supply: supply.as_deref(), power: power.as_deref(), n_divisor: *n_divisor, coupler: *coupler, envelope_samples: *envelope_samples, out_dir },
+        ),
         MeasureCmd::Rxlevel { target, out, f0, rates, samples, points, iq } => rxlevel_cmd(policy, target, out, *f0, rates, *samples as usize, points.as_deref(), iq.as_deref()),
         MeasureCmd::Sen { target, out, refs, window, points } => {
             if let Some(r) = refs.iter().find(|r| r.is_empty() || !r.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
@@ -483,4 +535,113 @@ fn rxlevel_cmd(policy: Policy, target: &Target, out: &std::path::Path, f0: u64, 
     }
     println!("{} rows written to {}", rows.len(), out.display());
     Ok(exit::OK)
+}
+
+fn supply_cmd(policy: Policy, target: &Target, out: &std::path::Path, points: Option<&std::path::Path>) -> Outcome {
+    use g7250ctl::measure::psen1;
+    target.radio()?;
+    let lines = point_lines(points)?;
+    let mut file = OpenOptions::new().write(true).create_new(true).open(out).map_err(|e| (exit::USAGE, format!("{}: {e}", out.display())))?;
+    writeln!(file, "{}", psen1::SUPPLY_COLUMNS.join(",")).map_err(|e| (exit::ERROR, e.to_string()))?;
+    let sock = transport::bind(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+    let mut s = target.session(sock)?;
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).map_err(|e| (exit::ERROR, e.to_string()))?;
+    let mut say = |m: &str| {
+        eprint!("{m}");
+        let _ = std::io::stderr().flush();
+    };
+    let r = psen1::log_supply(&mut s, &lines, &mut file, &mut say);
+    let stop = s.stop();
+    let n = r.map_err(|e| (exit::ERROR, e.to_string()))?;
+    stop.map_err(|e| (exit::ERROR, format!("stop not sent: {e}")))?;
+    println!("{n} supply points written to {} (source hp_status)", out.display());
+    Ok(exit::OK)
+}
+
+struct Sen1Args<'a> {
+    meta: &'a std::path::Path,
+    supply: Option<&'a std::path::Path>,
+    power: Option<&'a std::path::Path>,
+    n_divisor: Option<u16>,
+    coupler: Option<u8>,
+    envelope_samples: bool,
+    out_dir: &'a std::path::Path,
+}
+
+fn sen1_file_cmd(policy: Policy, target: &Target, a: &Sen1Args) -> Outcome {
+    use g7250_proto::mgmt::payload::Identify;
+    use g7250ctl::measure::datafile::{self, File, Unit};
+    use g7250ctl::measure::psen1::{self, Fixed};
+    let read = |p: &std::path::Path| std::fs::read_to_string(p).map_err(|e| (exit::USAGE, format!("{}: {e}", p.display())));
+    let meta = datafile::parse_meta(&read(a.meta)?).map_err(|e| (exit::USAGE, format!("{}: {e}", a.meta.display())))?;
+    let csv = |p: Option<&std::path::Path>| -> Result<Option<datafile::Csv>, (u8, String)> {
+        p.map(|p| datafile::parse_csv(&read(p)?).map_err(|e| (exit::USAGE, format!("{}: {e}", p.display())))).transpose()
+    };
+    let (supply, power) = (csv(a.supply)?, csv(a.power)?);
+    if supply.is_none() && power.is_none() {
+        return Err((exit::USAGE, "give --supply, --power or both".into()));
+    }
+    for (c, cols, what) in [(&supply, &psen1::SUPPLY_COLUMNS[..], "--supply"), (&power, &psen1::POWER_COLUMNS[..], "--power")] {
+        if let Some(c) = c
+            && let Some(m) = cols.iter().find(|k| c.col(k).is_none())
+        {
+            return Err((exit::USAGE, format!("{what}: no column {m}")));
+        }
+    }
+
+    // The unit, its build and tx_band_count, read from the radio; nothing is written.
+    let radio = target.radio()?;
+    let mut c = Client::on_port(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+    c.policy = policy;
+    let id = reads::identify(&mut c, radio.addr(7251)).map_err(fail)?;
+    let i = Identify::decode(&id.payload).expect("checked by reads::identify");
+    let radio_serial = i.serial.map(|s| String::from_utf8_lossy(s).trim_end_matches('\0').trim().to_string()).filter(|s| !s.is_empty());
+    let serial = match (&meta.serial, &radio_serial) {
+        (Some(m), Some(r)) if m != r => return Err((exit::USAGE, format!("serial: the meta file says {m}, the radio {r}"))),
+        (Some(s), _) | (None, Some(s)) => s.clone(),
+        (None, None) => return Err((exit::USAGE, "serial: the radio reports none; give serial = LABEL in the meta file".into())),
+    };
+    let version_string = format!("{}.{}.{}", i.running.major, i.running.minor, i.running.build);
+    let mac = i.mac.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    drop(c);
+    let disc = radio.addr(1024);
+    let found = g7250ctl::discover::p2_all_on(policy.local_port, &[disc], disc.port(), Duration::from_secs(1), policy.interval, policy.retransmits).map_err(|e| (exit::ERROR, e.to_string()))?;
+    let reply = found.first().ok_or((exit::NO_REPLY, "no P2 discovery reply (fw_version and beta of the build)".into()))?.reply;
+    let record = {
+        let sock = g7250ctl::caps::socket_on(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+        g7250ctl::caps::request(&sock, radio.addr(7250), g7250ctl::caps::INTERVAL, g7250ctl::caps::TRIES, &mut g7250ctl::caps::Skipped::default()).map_err(|e| (exit::NO_REPLY, e.to_string()))?
+    };
+    let unit = Unit { mac, serial, fw_version: reply.fw_code, beta: reply.beta, version_string };
+    let fx = Fixed { n_divisor: a.n_divisor, coupler: a.coupler, envelope_samples: a.envelope_samples, tx_band_count: record.get(0x21).unwrap_or(0) as usize };
+
+    let d = psen1::derive(supply.as_ref(), power.as_ref(), &fx);
+    let mut readings = Vec::new();
+    if let Some(s) = &supply {
+        readings.extend(datafile::readings(s, &d.used_supply));
+    }
+    if let Some(p) = &power {
+        readings.extend(datafile::readings(p, &d.used_power));
+    }
+    let start = [&supply, &power]
+        .into_iter()
+        .flatten()
+        .flat_map(|c| (0..c.rows.len()).filter_map(|r| c.num(r, "unix_time")))
+        .reduce(f64::min)
+        .ok_or((exit::USAGE, "no row with a unix_time".to_string()))? as u64;
+    let encoded = d.value.encode();
+    let f = File { parameter: psen1::PARAMETER, kind: "unit", section: "2", unit: &unit, start, meta: &meta, readings: &readings, value: d.value.json(), checks: &d.checks, encoded: Some(&encoded) };
+    let path = a.out_dir.join(f.name());
+    let mut out = OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| (exit::USAGE, format!("{}: {e} (a data file is never overwritten)", path.display())))?;
+    out.write_all(f.json().as_bytes()).and_then(|_| out.sync_all()).map_err(|e| (exit::ERROR, format!("{}: {e}", path.display())))?;
+    for ch in &d.checks {
+        println!("{:<12} {:<4} {}", ch.id, if ch.pass { "pass" } else { "FAIL" }, ch.detail);
+    }
+    println!("{} written: verdict {}", path.display(), if f.verdict() { "pass" } else { "fail" });
+    if f.verdict() {
+        let hex: String = encoded.iter().map(|b| format!("{b:02x}")).collect();
+        println!("to store it (a radio session step, with ON8ST's go): g7250ctl calibration add ADDR --secret-file F --entry {}={hex} --source \"{}\" --backup FILE", psen1::PARAMETER, f.name());
+        Ok(exit::OK)
+    } else {
+        Err((exit::STATUS, "P-SEN-1: a check failed; the file holds no encoded value".into()))
+    }
 }

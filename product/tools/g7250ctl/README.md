@@ -20,7 +20,7 @@ from the computer, without the controller and without AetherSDR.
   that runs them.
 - Operators: OPERATOR.md is the one-page guide (how to run it, and which output means stop).
   RUNBOOK.md is the order of work for the first radio session, one page per phase (check, p2
-  rate, measure sen, measure rx, measure rxlevel, the power dry run, and keyed steps only under 0105).
+  rate, measure sen, measure supply and sen1-file, measure rx, measure rxlevel, the power dry run, and keyed steps only under 0105).
   CALIBRATION.md is the TX calibration procedure: the order of work, the tool per parameter,
   the stored result and the way back (`calibration status`, `save`, `add`, `restore`).
   `tests/operator_guide.rs` checks that every command and option the three pages name exists.
@@ -396,6 +396,45 @@ its own confirmation.
     P-1, spec 8da4764).
   - On emu's instance (no test build) it stops at "DDC0 does not run: not offered by this
     firmware" and restores the set with the same id.
+- `measure supply <host> --out FILE.csv [--points FILE]` is step 2.2 of the P-SEN-1 protocol
+  (spec analysis/measurement-protocols.md 2.2, spec/draft c236877): the supply constant, no RF.
+  It runs a receive-only session and never arms or keys.
+  - At each supply setting, type `LABEL supply_set_mV=VALUE dmm_mV=VALUE` (the protocol's
+    settings are 11.8, 12.5, 13.2, 13.8, 14.5, 15.2 and 15.8 V). An empty line or `q` ends the
+    run.
+  - The tool takes 20 supply words (bytes 49-50) from the High Priority status, since
+    `GET_SENSORS_RAW` (0098) is not in force: source `hp_status`.
+  - Columns: `unix_time`, `label`, `supply_set_mV`, `dmm_mV`, `words`, `raw_mean`, `raw_min`,
+    `raw_max`.
+- `measure sen1-file <host> --meta FILE [--supply FILE.csv] [--power FILE.csv] [--n-divisor N]
+  [--coupler 1|2] [--envelope-samples] --out-dir DIR` writes the P-SEN-1 data file of
+  measurement-protocols.md 0.5. Nothing is written to the radio.
+  - It reads the unit's MAC, serial and build from the radio (IDENTIFY, P2 discovery) and
+    `tx_band_count` from the record. A serial in the meta file must match the radio's; if the
+    radio reports none, the meta file must give one.
+  - The meta file holds `KEY = VALUE` lines: `operator`, `serial`, `supply_mV`, `ambient_mC`, and
+    one `equipment = ROLE, MODEL, SERIAL, CAL_DATE` per instrument.
+  - The fits are those of B9.3, least squares through the origin: V against x / N gives `c`;
+    √W against x / N gives c1 / √c2, with c2 = 50 (2.1).
+  - Checks, by the protocol's ids:
+    - 2.1-N: N given, from HIS-11; 2.1-coupler: 1 or 2, from HIS-08;
+    - 2.2-a: each point within 1 % or 50 mV; 2.2-b: 20 words and a spread of at most 4 counts;
+      2.2-c: seven points;
+    - 2.3-a: within 5 % of the wattmeter; 2.3-b: one set or one set per band; 2.3-c: the
+      formula fits; 2.3-d: every `tx_band` entry with five drive points;
+    - 2.4-a: the detector kind from the two-tone / CW ratio;
+    - 2.5-a: reflected within 10 %, both loads; 2.5-b: below 1 % into 50 ohm;
+    - 2.6-a: the rules of Table P-2.
+  - The file is named `<mac>-P-SEN-1-<YYYYMMDD>T<HHMMSS>Z.json` after the first reading's UTC
+    time, and is never overwritten. Every CSV row is a reading, with `"used"` on the rows the
+    fits take.
+  - Only when every check passes does the verdict read "pass" and the file hold `encoded` (the
+    Table P-2 bytes). The tool then prints the `calibration add` line that stores it. Otherwise
+    it exits 1.
+  - The power CSV comes from the keyed steps (2.3 to 2.5, under 0105). Its columns:
+    `unix_time`, `section` (`2.3`, `2.4-cw`, `2.4-two_tone` or `2.5`), `band_index`, `freq_Hz`,
+    `drive`, `load_ohm`, `keyed_ms`, `words`, `meter_fwd_mW`, `meter_rev_mW`, `raw_fwd_mean`,
+    `raw_fwd_min`, `raw_fwd_max`, `raw_rev_mean`, `raw_exc_mean`.
 - `measure rxlevel <host> --out FILE.csv --f0 HZ [--rate KSPS...] [--samples N] [--points FILE]
   [--iq DIR]` is the receive level log: the DDC0 data at known input levels (P-RX-2 level per
   rate, P-SEN-5). It runs a receive-only session and never arms or keys.

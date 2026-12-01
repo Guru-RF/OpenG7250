@@ -5,6 +5,8 @@
 //! the calibration set (A1.12) only after its own confirmation.
 
 pub mod capture;
+pub mod datafile;
+pub mod psen1;
 pub mod pwr;
 pub mod rate;
 pub mod rx;

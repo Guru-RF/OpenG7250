@@ -80,6 +80,31 @@ printed, and decide with ON8ST before going on.
 
 ---
 
+## Phase 3a: supply constant (P-SEN-1 step 2.2)
+
+- **Set-up:** as phase 1, with no RF. The bench supply must be adjustable from 11.8 to 15.8 V,
+  with a DMM at the power input (measurement-protocols.md 2.2).
+- **Command:** `g7250ctl measure supply HOST --out supply.csv`. At each of 11.8, 12.5, 13.2,
+  13.8, 14.5, 15.2 and 15.8 V, set the supply, let it settle, then type for example `s1
+  supply_set_mV=11800 dmm_mV=11795`.
+- **Pass:** seven rows with words 20, and raw_max - raw_min at most 4 at each.
+- **STOP:**
+  - fewer than 20 words at a point (no status packets);
+  - a raw word that does not follow the supply.
+  Stop and decide with ON8ST before going on.
+- **Save:** supply.csv, the output, and the DMM type, serial and calibration date. Also write
+  the meta file for the data file now (operator, serial, the DMM as `equipment`).
+- **Data file:** `g7250ctl measure sen1-file HOST --meta meta.txt --supply supply.csv
+  --n-divisor N --coupler C --out-dir .`, with N and C from the HIS (HIS-11, HIS-08). Before
+  the keyed steps 2.3 to 2.5 (0105) the verdict is "fail" (2.3-a: no power readings); the
+  checks 2.2-a to 2.2-c show whether the supply part holds. Without N from the HIS, 2.1-N fails
+  as well. Run it again with `--power` once the keyed steps are logged; each run writes a new
+  file.
+- **Way back:** nothing changes. The logger writes nothing to the radio; the data file is
+  written only to the folder.
+
+---
+
 ## Phase 4: receive check of the P-RX-2 candidate (T-B6-28)
 
 - **Set-up:**

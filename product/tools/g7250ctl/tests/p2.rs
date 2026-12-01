@@ -291,6 +291,28 @@ fn the_sensor_logger_writes_one_row_per_point_and_keeps_the_session_alive() {
     assert!(hp.iter().all(|p| p[4] & 0xFE == 0), "never PTT");
 }
 
+#[test]
+fn the_supply_logger_takes_20_words_per_point() {
+    use g7250ctl::measure::psen1;
+    let f = fake(ArmAnswer::Accept);
+    let mut s = Session::new(client(), f.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send("s1 supply_set_mV=13800 dmm_mV=13795".to_string()).unwrap();
+    tx.send("s2 dmm_mV=1".to_string()).unwrap();
+    drop(tx);
+    let mut out = Vec::new();
+    let mut said = String::new();
+    let n = psen1::log_supply(&mut s, &rx, &mut out, &mut |m| said.push_str(m)).unwrap();
+    s.stop().unwrap();
+    assert_eq!(n, 1);
+    assert!(said.contains("give supply_set_mV= and dmm_mV="), "{said}");
+    let text = String::from_utf8(out).unwrap();
+    // The fake's status packet carries supply word 0 (bytes 49-50).
+    assert!(text.trim_end().ends_with(",s1,13800,13795,20,0.00,0,0"), "{text}");
+    assert!(hp_packets(&f).iter().all(|p| p[4] & 0xFE == 0), "never PTT");
+}
+
 fn armed() -> ArmResult {
     ArmResult { armed: true, state: 1 << 24 | 1 }
 }
