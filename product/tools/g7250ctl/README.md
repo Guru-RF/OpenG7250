@@ -219,6 +219,10 @@ The offset is where port p sits (p + offset; tb's model on base 14000; emu's ins
   (B5.1a);
 - the arm rejected on an uncalibrated target (NOT_CALIBRATED or IN_FAULT);
 - the power sweep dry run, with nothing keyed;
+- `measure supply` from a points file: two rows of 20 status words each, in the protocol's
+  columns;
+- `preflight`: every part read, and the protocol list consistent with the record (keyed steps
+  "not now" while tx bit 4 is 0, the supply step "can start" when its word is filled);
 - B11.6a: stale copies of a High Priority packet are dropped (`hp_stale`), and the fifth in a
   row resynchronises (`hp_resync`);
 - with `G7250_LIVE_SECRET_FILE` also: `measure rx`, which restores the calibration set.

@@ -355,3 +355,46 @@ fn the_check_command_passes() {
     assert_eq!(code, 0, "{text}");
     assert!(text.contains("check passed: no STOP") && text.contains("arm refused: NOT_CALIBRATED"), "{text}");
 }
+
+#[test]
+#[ignore]
+fn the_supply_logger_takes_20_words_per_point() {
+    let l = need_live!();
+    let dir = std::env::temp_dir().join(format!("g7250ctl-live-supply-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("points.txt"), "s0 supply_set_mV=13800 dmm_mV=13790\ns1 supply_set_mV=13800 dmm_mV=13795\n").unwrap();
+    let (out, points) = (dir.join("supply.csv"), dir.join("points.txt"));
+    let (code, text) = ctl(&l, &["measure", "supply", &l.radio.ip.to_string(), "--port-offset", &l.radio.offset.to_string(), "--out", out.to_str().unwrap(), "--points", points.to_str().unwrap()]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("2 supply points written") && text.contains("source hp_status"), "{text}");
+    let csv = std::fs::read_to_string(&out).unwrap();
+    let rows: Vec<Vec<&str>> = csv.lines().skip(1).map(|r| r.split(',').collect()).collect();
+    assert_eq!(rows.len(), 2, "{csv}");
+    assert_eq!(csv.lines().next().unwrap(), g7250ctl::measure::psen1::SUPPLY_COLUMNS.join(","));
+    // 20 status words per point (2.2-b), within the 5 s the logger waits for them.
+    assert!(rows.iter().all(|r| r[4] == "20"), "{csv}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+#[ignore]
+fn preflight_reads_the_target_and_lists_the_protocols() {
+    let l = need_live!();
+    let (code, text) = ctl(&l, &["preflight", &l.radio.ip.to_string(), "--port-offset", &l.radio.offset.to_string()]);
+    assert_eq!(code, 0, "every part read: {text}");
+    for want in ["P2 discovery", "session        none", "record tx      implemented", "DDC0", "calibration", "protocols (measurement-protocols.md 0.1):"] {
+        assert!(text.contains(want), "{want}\n{text}");
+    }
+    let line = |s: &str| text.lines().find(|x| x.starts_with(&format!("  {s} "))).unwrap_or_else(|| panic!("{s}\n{text}")).to_string();
+    // What follows from the record: keyed steps wait while TX is not calibrated.
+    if text.contains("calibrated no") {
+        assert!(line("2.3-2.5").ends_with("not now") && text.contains("tx bit 4 is 0"), "{text}");
+    }
+    // The supply step needs no TX: it can start unless a word is not filled.
+    if text.contains("supply filled") {
+        assert!(line("2.2").ends_with("can start"), "{text}");
+    }
+    // What no target can unblock today.
+    assert!(line("3").ends_with("not now") && line("5").ends_with("not now"), "{text}");
+}
