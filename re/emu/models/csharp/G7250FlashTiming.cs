@@ -487,6 +487,12 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             }
         }
         public void AddEccText(string address, bool dbl) { AddEcc(Convert.ToInt64(address, 16), dbl, true); }
+        // a mark carried over a power cycle with its bus_fault (the runner's boot lines, 2026-12-01)
+        public void AddEccText(string address, bool dbl, bool bus)
+        {
+            AddEcc(Convert.ToInt64(address, 16), dbl, true);
+            if(bus && dbl) lock(sync) eccBus.Add((ulong)Convert.ToInt64(address, 16) & ~31UL);
+        }
 
         // ---- diagnostic flash read log (off by default; the runner's G7250_FLASH_READLOG=lo-hi) ----
         // Every read by the core of a word in [lo, hi] (byte to doubleword, aligned), every

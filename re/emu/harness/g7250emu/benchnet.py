@@ -986,7 +986,8 @@ class FixtureServer:
         self.freeze_us = []                   # host us of the copy at each cut or power cycle
         self.ecc_spans = {"spans": 0, "instructions": 0, "max_instructions": 0}
         self.endpoint_extra = {}              # the runner's own endpoint keys, also in net.endpoint
-        self.ecc = {}                         # word address -> "double"|"single", kept like the flash
+        # word address -> "double", "double+bus_fault" or "single" (the emulator's ecclist), kept like the flash
+        self.ecc = {}
         self.corrupt = {}                     # slot -> (address, xor)
         self.silent_left = 0                  # ch394.silent boots still to come at a power cycle
         self.macraw_fail = False              # macraw.fail on: kept across power cycles, gone with the test's emulator
@@ -1260,7 +1261,10 @@ class FixtureServer:
         if self.erase_us is not None:
             out.append("sysbus.flashtiming SetEraseUs %d" % self.erase_us)
         for a, t in sorted(self.ecc.items()):
-            out.append('sysbus.flashtiming AddEccText "0x%08X" %s' % (a, "true" if t == "double" else "false"))
+            # a double mark keeps its bus_fault over a power cycle (2026-12-01: "double+bus_fault" was taken for
+            # single here, so a bus_fault mark came back as a single error without its bus fault)
+            dbl, bus = t.split("+")[0] == "double", "+bus_fault" in t
+            out.append('sysbus.flashtiming AddEccText "0x%08X" %s %s' % (a, "true" if dbl else "false", "true" if bus else "false"))
         rec, self.cut_next_rec = self.cut_next_rec, None
         if rec is not None:                       # power.cut at_power_on: armed from this power-on, used once
             a = rec["args"]
@@ -1812,7 +1816,7 @@ class FixtureServer:
             r = agent.ask("ft ecc 0x%08X %s%s" % (a, typ, " busfault" if bus else "")) if agent else None
             if not r or not r.startswith("ok"):
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
-            self.ecc[a & ~31] = typ
+            self.ecc[a & ~31] = typ + ("+bus_fault" if bus else "")
             return {"ok": True, "value": {"address": "0x%08X" % (a & ~31), "type": typ, "in_force": not r.endswith("pending"),
                                           **({"bus_fault": True} if bus else {})}}
         if op == "slot.corrupt":

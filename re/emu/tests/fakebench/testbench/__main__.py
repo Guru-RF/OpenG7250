@@ -2205,6 +2205,59 @@ def run_test(tid, ep):
                 check("after it every request is answered (20 of 20)", ans == 20, "%d of 20" % ans),
                 check("the radio clock moves on after it (every step forward)", len(moved) == 19 and all(m > 0 for m in moved),
                       "after the advance %s, then %s" % (o1, ts[:6]))]
+    if tid == "T-EMU-47":
+        # a double mark with bus_fault kept over a power cycle (2026-12-01): the runner carried marks across power
+        # cycles as "double" or "single" only, so "double+bus_fault" came back as a SINGLE error without its bus
+        # fault (fw/v2 57aaf42 and 2626c4f: T-A1-87 and T-A1-92 then read a correctable error and kept the newest
+        # record). After a power cycle the protected read must see DBECCERR, CFSR PRECISERR, and flash.log a double
+        # ECC entry and the bus fault ignored.
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 22))
+
+        def cmd(payload, wait=20.0, again=False):
+            sk.setblocking(False)
+            try:
+                while True:
+                    sk.recv(2048)
+            except OSError:
+                pass
+            sk.settimeout(1.0)
+            t0, sent = time.time(), False
+            while time.time() - t0 < wait:
+                if again or not sent:
+                    sk.sendto(payload, addr(c))
+                    sent = True
+                try:
+                    d = sk.recv(2048)
+                except socket.timeout:
+                    continue
+                if d[:2] == payload[:2]:
+                    return d
+            return None
+
+        def words(d):
+            return tuple(int.from_bytes(d[i:i + 4], "big") for i in range(2, len(d) - 3, 4)) if d else ()
+
+        DBECC, SNECC, S7, PRECISERR = 1 << 26, 1 << 25, 0x080E0000, 1 << 9
+        cmd(b"FR", again=True, wait=60.0)
+        cmd(b"FE", wait=60.0)
+        cmd(b"FP\x07")
+        m = ctl.op("flash.ecc", address=S7 + 32 * 7, type="double", bus_fault=True)
+        pc = ctl.op("power.cycle")
+        cmd(b"FR", again=True, wait=60.0)
+        ctl.op("flash.log", action="start")
+        r = words(cmd(b"FUr\x07", wait=6.0))
+        fl = [e for e in ((ctl.op("flash.log", action="read").get("value") or {}).get("entries") or [])]
+        ecc = [e for e in fl if e.get("op") == "ecc"]
+        bf = [e for e in fl if e.get("op") == "bus_fault"]
+        return [check("the double mark with bus_fault accepted, then a power cycle", m.get("ok") and pc.get("ok"), "%s %s" % (m, pc)),
+                check("after the power cycle the protected read answers", len(r) == 4, str(r)),
+                check("... SR1 shows the double error (DBECCERR), not a single one", len(r) == 4 and bool(r[0] & DBECC) and not r[0] & SNECC, str(r)),
+                check("... CFSR PRECISERR set: the bus fault kept its mark over the power cycle", len(r) == 4 and bool(r[1] & PRECISERR), str(r)),
+                check("... flash.log: a double ECC entry and the bus fault ignored under FAULTMASK",
+                      any(e.get("type") == "double" for e in ecc) and any(str(e.get("result", "")).startswith("ignored") for e in bf),
+                      "%s %s" % (ecc[-2:], bf[-2:]))]
     if tid == "T-EMU-44":
         # the bus error of a double ECC read (flash.ecc bus_fault, 2026-12-01; ST RM0468's flash ECC section, a
         # public reference, not checked on this unit): every CPU read of a word marked double with bus_fault is
