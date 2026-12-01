@@ -994,15 +994,37 @@ def compaction_cause(ctx, u, n0: int, label: str, cause: str):
     ctx.eq(f"{label}: one compaction logged, with its cause (0104)", lines, [COMPACTION.format(cause)])
 
 
+def map_commit_k(ctx, smap, erase: dict, ref: list[int], label: str) -> int | None:
+    """0104: the commit word of the generation this write made, by the build's store map: the begin record at the
+    start of the erased sector names commit_address, whose flash word holds the commit word. Its place (1-based) in
+    the words the write programmed; None (and a failed check) when the map's places do not match flash."""
+    a = erase.get("address")
+    start = int(a, 0) if isinstance(a, str) else a
+    head = bytes.fromhex(ctx.fixture("flash.dump", address=start, len=smap.flash_word)["hex"])
+    b = smap.begin(start, head)
+    if not ctx.check(f"{label}: the begin record at the erased sector's start checks (store map, 0104)", b is not None,
+                     head.hex()):
+        return None
+    w = b["words"]["commit_word"]
+    ctx.check(f"{label}: the commit word's flash word was programmed by the write (store map, 0104)", w in ref,
+              f"{w:#x}, programmed {[hex(x) for x in ref]}")
+    return ref.index(w) + 1 if w in ref else None
+
+
 def c3_writes(ctx, s: bytes, missing: list[str]):
     """T-A1-86, A1.6 "C-3 at a start" (0072): a C-3 write is one compaction (one store erase); a power
     loss at each word of a SET_CONFIG with C-3 and C-1 items: before its commit word both old, with
     the commit word cut C-1 old and each C-3 item the stricter of old and new, after it both new;
     and cuts during the erase of a C-1 compaction leave C-3 as it was, with no 'C-3 lost' line. The
     commit word is taken as the last word the write programs (its place is the firmware's choice)."""
-    if proposed_on(ctx, "0104") and "store.map" not in ctx.endpoint.get("fixtures", []):
-        ctx.part("the places from the build's store map (0104): needs fixture store.map; the commit word is taken as "
-                 "the last word programmed")
+    smap = None
+    if proposed_on(ctx, "0104"):
+        from .storemap import from_fixture
+        smap = from_fixture(ctx)
+        if smap is None and "store.map" not in ctx.endpoint.get("fixtures", []):
+            ctx.part("the places from the build's store map (0104): needs fixture store.map; the commit word is taken "
+                     "as the last word programmed")
+    commit_k = None  # 0104: the commit word's place in the write's programs, from the map
     with mg(ctx, s) as u:
         lo, hi = store_range(u)
         tx0, gw0 = c3_c1(u)
@@ -1028,6 +1050,8 @@ def c3_writes(ctx, s: bytes, missing: list[str]):
             compaction_cause(ctx, u, n0, label, "C-3")
             n_words = sum(words(e) for e in entries if e.get("op") == "program" and in_range(e, lo, hi))
             ref = word_addresses(entries, lo, hi)
+            if smap is not None and er:
+                commit_k = map_commit_k(ctx, smap, er[0], ref, label)
             back = c3_c1(u)
             if back == (None, None):  # GET_CONFIG unanswered after A1.4's retransmissions
                 ctx.check(f"{label}: the read-back GET_CONFIG answered (A1.4: 5 retransmissions 500 ms apart; A1.11: a "
@@ -1037,12 +1061,17 @@ def c3_writes(ctx, s: bytes, missing: list[str]):
     if not n_words:
         ctx.part("the cuts of a C-3 write: not run, flash.log shows no program of it")
         return
-    ctx.notes.append(f"a SET_CONFIG with C-3 and C-1 items programs {n_words} words; the last is taken as its commit word")
-    cases = [(k, -1) for k in range(1, n_words + 1)] + [(n_words, +1)]  # tightened at each word; loosened at the commit word
+    if commit_k is None:
+        commit_k = n_words
+        ctx.notes.append(f"a SET_CONFIG with C-3 and C-1 items programs {n_words} words; the last is taken as its commit word")
+    else:
+        ctx.notes.append(f"a SET_CONFIG with C-3 and C-1 items programs {n_words} words; its commit word is word {commit_k} "
+                         "(the build's store map, 0104)")
+    cases = [(k, -1) for k in range(1, n_words + 1)] + [(commit_k, +1)]  # tightened at each word; loosened at the commit word
     for k, way in cases:
         old = (tx, gw)
         new = (tx + 10 * way, gws[0] if gw == gws[1] else gws[1])
-        commit = k == n_words
+        commit = k == commit_k
         label = f"a mixed SET_CONFIG ({'loosening' if way > 0 else 'tightening'} C-3) cut at word {k} of {n_words}" +                 (" (its commit word)" if commit else "")
         with mg(ctx, s) as u:
             flog_start(ctx)
@@ -1063,6 +1092,8 @@ def c3_writes(ctx, s: bytes, missing: list[str]):
         if commit:
             want = (min(old[0], new[0]), old[1])  # a shorter TX time is the stricter value
             ctx.eq(f"{label}: C-1 old, the C-3 item the stricter of old and new", got, want)
+        elif k > commit_k:  # 0104: words after the commit word (appended records): the generation is committed
+            ctx.eq(f"{label}: after the commit word, both items new", got, new)
         else:
             ctx.eq(f"{label}: both items old", got, old)
         tx, gw = got if None not in got else old

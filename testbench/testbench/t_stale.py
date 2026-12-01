@@ -117,6 +117,28 @@ class State:
         self.dump = has(ctx, "flash.dump")
         self.known = self.dump and len(where(ctx, self.secs, original)) >= 1
         self.words = 0  # words of the last compaction
+        # 0104 (proposed): the commit word from the build's store map, where the fixture store.map serves it
+        from .t_flash import proposed_on
+        self.smap = None
+        if proposed_on(ctx, "0104"):
+            from .storemap import from_fixture
+            self.smap = from_fixture(ctx)
+
+    def commit(self, entries: list[dict]) -> int | None:
+        """The commit word (its flash word) of the compaction in these entries: by the store map (0104), read from the
+        begin record at the start of the erased sector; else the last word that compaction programmed."""
+        last = commit_word(entries, self.secs)
+        er = store_erases(entries, self.secs)
+        if self.smap is None or not er:
+            return last
+        a = er[-1].get("address")
+        start = int(a, 0) if isinstance(a, str) else a
+        head = bytes.fromhex(self.ctx.fixture("flash.dump", address=start, len=self.smap.flash_word)["hex"])
+        b = self.smap.begin(start, head)
+        if not self.ctx.check("the begin record at the erased sector's start checks (store map, 0104)", b is not None,
+                              head.hex()):
+            return last
+        return b["words"]["commit_word"]
 
     def other(self, x: int) -> int:
         return next(y for y in self.secs if y != x)
@@ -441,7 +463,7 @@ def fall_back(ctx, st: State):
     if got is None:
         return False
     old, new, live, entries = got
-    word = commit_word(entries, st.secs)
+    word = st.commit(entries)
     if not ctx.check("fall-back: the write of the new generation seen in flash.log", word is not None, "no program entry"):
         return None
     double_ecc(ctx, word)
@@ -474,7 +496,7 @@ def lost_sector(ctx, st: State):
             break
     if not ctx.eq(f"{label}: a generation committed in sector 6", got[2], six):
         return False
-    word = commit_word(got[3], st.secs)
+    word = st.commit(got[3])
     er = store_erases(st.restart("RESTART"), st.secs)  # erases the stale sector 7
     if not ctx.eq(f"{label}: sector 7 erased at the start before", which(st.secs, er), [seven]) or word is None:
         return False
@@ -578,7 +600,7 @@ def older_generation(ctx, st: State):
             entries = flog(ctx)
             if not ctx.eq(f"{label}: the C-3 write of {ms}: 0", r["status"] if r else None, 0):
                 return False
-            made.append((commit_word(entries, st.secs), which(st.secs, store_erases(entries, st.secs))))
+            made.append((st.commit(entries), which(st.secs, store_erases(entries, st.secs))))
     (w1, er1), (w2, er2) = made
     if w1 is None or w2 is None or len(er1) != 1 or len(er2) != 1 or er1 == er2:
         ctx.part(f"{label}: not run, the two C-3 writes are not two compactions into the two sectors "
@@ -608,7 +630,7 @@ def strict_setup(ctx, st: State, label: str, delta: int = 100):
         entries = flog(ctx)
     if not ctx.eq(f"{label}: the tightening C-3 write: 0", r["status"] if r else None, 0):
         return None
-    w, er = commit_word(entries, st.secs), which(st.secs, store_erases(entries, st.secs))
+    w, er = st.commit(entries), which(st.secs, store_erases(entries, st.secs))
     if w is None or len(er) != 1:
         ctx.part(f"{label}: not run, the C-3 write is not one compaction (erases {[hex(x) for x in er]})")
         return None
@@ -753,7 +775,7 @@ def config_only(ctx, st: State):
     if got is None:
         return False
     old, new, live, entries = got
-    word, kept = commit_word(entries, st.secs), st.other(live)
+    word, kept = st.commit(entries), st.other(live)
     if word is None or kept not in home:
         ctx.part(f"{label}: not run, the compaction did not leave the first generation in the other sector")
         return None
