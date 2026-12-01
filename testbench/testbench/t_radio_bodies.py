@@ -815,3 +815,280 @@ def t_b8_20(ctx: Ctx):
             o.idle(0.06)
             h.stop()
 
+
+# ---- batch 4: DDC0 and telemetry (T-B6-09, -11, -12, -17, -28, T-B9-03, -05) -------------------------------------
+RATE_BITS = {48: 0, 96: 1, 192: 2, 384: 3}  # record 0x10: the DDC0 rates offered
+
+
+def s24(b: bytes, o: int) -> int:
+    v = b[o] << 16 | b[o + 1] << 8 | b[o + 2]
+    return v - (1 << 24) if v & 0x800000 else v
+
+
+def ddc_iq(packets: list[bytes]) -> list[tuple[int, int]]:
+    """The samples of DDC0 packets (Table B6-1): 238 x (I, Q), 24-bit two's complement, MSB first, from byte 16."""
+    out = []
+    for d in packets:
+        n = int.from_bytes(d[14:16], "big") if len(d) >= 16 else 0
+        for k in range(min(n, (len(d) - 16) // 6)):
+            o = 16 + 6 * k
+            out.append((s24(d, o), s24(d, o + 3)))
+    return out
+
+
+def dft_db(iq, rate_hz: float, f_hz: float) -> float:
+    """The level (dB, arbitrary reference) of the complex signal I + jQ at f_hz (a single DFT bin, Goertzel-like)."""
+    import cmath
+    import math
+    w = -2j * math.pi * f_hz / rate_hz
+    acc = sum(complex(i, q) * cmath.exp(w * n) for n, (i, q) in enumerate(iq))
+    return 20 * math.log10(abs(acc) / max(len(iq), 1) + 1e-12)
+
+
+def ddc_session(ctx, h, rate: int, hz: float = 7.1e6):
+    from .p2 import PORT_DDC, PORT_DISC, PORT_DUC, PORT_HP, ddc_specific, duc_specific, general, high_priority
+    h.send(PORT_DISC, general())
+    h.send(PORT_DDC, ddc_specific(rate, True))
+    h.send(PORT_DUC, duc_specific())
+    h.send(PORT_HP, high_priority(run=True, ddc0_hz=hz))
+    h.running = True
+    h.hp_kw = dict(ddc0_hz=hz)
+
+
+def alive(h, secs: float, port: int | None = None):
+    """recv() with a keepalive every 100 ms in the host's own High Priority state (Host.recv_alive sends the default
+    state, DDC0 at 7.1 MHz, which would retune DDC0)."""
+    got, end = [], time.monotonic() + secs
+    while (left := end - time.monotonic()) > 0:
+        h.keepalive(**getattr(h, "hp_kw", {}))
+        got += h.recv(min(0.1, left), port)
+    return got
+
+
+def offered_rates(ctx, h) -> list[int]:
+    from .p2 import need_record
+    rec = need_record(ctx, h)
+    if not rec[0x0C] & 1:
+        from .p2 import PENDING_RX
+        raise Skip(PENDING_RX)
+    return [r for r, b in RATE_BITS.items() if rec.get(0x10, 0) >> b & 1]
+
+
+def seq_gaps(packets: list[bytes]) -> list[tuple[int, int]]:
+    seqs = [int.from_bytes(d[:4], "big") for d in packets]
+    return [(a, b) for a, b in zip(seqs, seqs[1:]) if (b - a) & 0xFFFFFFFF != 1]
+
+
+@test("T-B6-09")
+def t_b6_09(ctx: Ctx):
+    """Each offered rate (48, 96, 192, and 384 if offered) streams without loss for a set duration, with and without TX
+    IQ. Loss: a gap in the DDC0 sequence numbers; duration params b6_09_s (default 2 s)."""
+    from .p2 import PORT_DDC, PORT_DDC0, ddc_specific
+    secs = float(ctx.params.get("b6_09_s", 2))
+    with Host(ctx.net) as h:
+        rates = offered_rates(ctx, h)
+    ctx.check("rates offered (record 0x10)", bool(rates), f"{rates}")
+    for rate in rates:
+        with Host(ctx.net) as h:
+            ddc_session(ctx, h, rate)
+            alive(h, 0.2, PORT_DDC0)
+            got = [d for _, d, _ in alive(h, secs, PORT_DDC0)]
+            want = rate * 1000 / 238 * secs
+            ctx.check(f"{rate} ksps, no TX IQ: {secs:g} s without loss (no sequence gap; about {want:.0f} packets)",
+                      not seq_gaps(got) and len(got) >= 0.9 * want, f"{len(got)} packets, gaps {seq_gaps(got)[:3]}")
+            h.stop()
+    from .t_b10_more import armed_owner
+    from .t_m3_caps import Load
+    for rate in rates:
+        with Host(ctx.net) as h:
+            o = armed_owner(ctx, h)
+            h.send(PORT_DDC, ddc_specific(rate, True))
+            h.mute()
+            try:
+                with Load(h, 0.5):  # TX IQ at 192 ksps, keyed
+                    o.set(ptt=True)
+                    o.idle(0.2)
+                    h.recv(0.05, PORT_DDC0)
+                    got = []
+                    end = time.monotonic() + secs
+                    while time.monotonic() < end:
+                        h.keepalive(**dict(o.hp, ptt=True))
+                        got += [d for _, d, _ in h.recv(0.02, PORT_DDC0)]
+                    o.set(ptt=False)
+                want = rate * 1000 / 238 * secs
+                ctx.check(f"{rate} ksps with TX IQ (keyed): {secs:g} s without loss", not seq_gaps(got) and
+                          len(got) >= 0.9 * want, f"{len(got)} packets, gaps {seq_gaps(got)[:3]}")
+            finally:
+                o.set(ptt=False)
+                o.idle(0.06)
+                h.stop()
+
+
+def tone_or_part(ctx, iq, label: str) -> bool:
+    """False when the samples carry no signal (the reference model has no receiver: all zero): a part, and with no
+    other check made, a part skip (a test with no check is no result)."""
+    if not iq or not any(i or q for i, q in iq):
+        why = (f"{label}: the DDC0 samples carry no signal here (the reference model has no receiver); needs the radio "
+               "with a signal generator (params tone_offset_hz)")
+        if not ctx.checks:
+            from .core import PartSkip
+            raise PartSkip(why)
+        ctx.part(why)
+        return False
+    return True
+
+
+@test("T-B6-11", whole=True)
+def t_b6_11(ctx: Ctx):
+    """A known test tone at a set offset from the DDC0 frequency appears at the right frequency and sign (I before Q).
+    The generator is the operator's: params tone_offset_hz (default 1000 Hz above DDC0), rate 48 ksps. The tone's bin
+    at +offset at least 30 dB above the one at -offset."""
+    from .p2 import PORT_DDC0
+    off = float(ctx.params.get("tone_offset_hz", 1000))
+    with Host(ctx.net) as h:
+        offered_rates(ctx, h)
+        ddc_session(ctx, h, 48)
+        alive(h, 0.2, PORT_DDC0)
+        iq = ddc_iq([d for _, d, _ in alive(h, 0.5, PORT_DDC0)])[:9600]
+        h.stop()
+    if not tone_or_part(ctx, iq, "the tone"):
+        return
+    up, down = dft_db(iq, 48_000, off), dft_db(iq, 48_000, -off)
+    ctx.check(f"the tone at +{off:g} Hz (I before Q), at least 30 dB above -{off:g} Hz", up - down >= 30,
+              f"+{off:g} Hz {up:.1f} dB, -{off:g} Hz {down:.1f} dB")
+
+
+@test("T-B6-12", whole=True)
+def t_b6_12(ctx: Ctx):
+    """Samples are signed two's complement, MSB first (full-scale positive and negative test signals). With a signal:
+    the samples reach both signs near full scale (|x| > 2^22) and decode as two's complement without wrap (no jump
+    between neighbours of more than 2^23)."""
+    from .p2 import PORT_DDC0
+    with Host(ctx.net) as h:
+        offered_rates(ctx, h)
+        ddc_session(ctx, h, 48)
+        alive(h, 0.2, PORT_DDC0)
+        iq = ddc_iq([d for _, d, _ in alive(h, 0.5, PORT_DDC0)])
+        h.stop()
+    if not tone_or_part(ctx, iq, "full-scale test signals"):
+        return
+    xs = [v for p in iq for v in p]
+    ctx.check("both signs near full scale (|x| > 2^22)", max(xs) > 1 << 22 and min(xs) < -(1 << 22),
+              f"max {max(xs)}, min {min(xs)}")
+    jumps = [abs(b - a) for a, b in zip(xs[::2], xs[2::2])]
+    ctx.check("no wrap between neighbouring I samples (two's complement, MSB first)", max(jumps, default=0) < 1 << 23,
+              f"largest step {max(jumps, default=0)}")
+
+
+@test("T-B6-17")
+def t_b6_17(ctx: Ctx):
+    """A host that does not know board type 200 and never writes the register map still receives DDC0 data (0015),
+    tuned to the frequency it set as a phase word for a 122.88 MHz clock (B3.8, B4.11). The tuning, on the model: the
+    RX band relays follow the frequency of the phase word (rf.log), at 7.1 and at 21.2 MHz."""
+    from .p2 import PORT_DDC0, PORT_HP, high_priority
+    with Host(ctx.net) as h:
+        offered_rates(ctx, h)
+    rf = "rf.log" in ctx.endpoint.get("fixtures", [])
+    from .t_m3_rfpath import S7, S21
+    for hz, state in ((7.1e6, S7), (21.2e6, S21)):
+        with Host(ctx.net) as h:
+            if rf:
+                ctx.fixture("rf.log", action="start")
+            ddc_session(ctx, h, 192, hz)  # General, DDC- and DUC-specific, High Priority; no register write
+            got = alive(h, 0.4, PORT_DDC0)
+            ctx.check(f"DDC0 at {hz / 1e6:g} MHz: data without a register-map write", len(got) > 10, f"{len(got)} packets")
+            if rf:
+                ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
+                rel = [e["value"] for e in ev if e["kind"] == "relay"]
+                ctx.eq(f"tuned to {hz / 1e6:g} MHz by its phase word (122.88 MHz clock): the RX band relays (rf.log)",
+                       rel[-1] if rel else None, state)
+            h.stop()
+    if not rf:
+        ctx.part("the tuning to the phase word's frequency: needs rf.log (model) or a tone (radio)")
+
+
+@test("T-B6-28", whole=True)
+def t_b6_28(ctx: Ctx):
+    """On the radio, before P-RX-2 counts as set, with a test build, the RF section in the A3.6 safe state, a dummy load
+    on both antenna ports and the generator under the signal-generator rule ([HIS] HIS 90): the P-RX-2 route of Annex P
+    (0060). The body judges what a tone gives where the samples carry one (+delta within 10 Hz + 1 ppm, images 30 dB
+    down, the same level within 1 dB at every rate); the frame write, the test build, the generator and the power
+    cycle are the drill's (Annex P "P-RX-2 route"), parts here."""
+    from .p2 import PORT_DDC0
+    off = float(ctx.params.get("tone_offset_hz", 1000))
+    levels = {}
+    with Host(ctx.net) as h:
+        rates = offered_rates(ctx, h)
+    for rate in rates:
+        with Host(ctx.net) as h:
+            ddc_session(ctx, h, rate)
+            alive(h, 0.2, PORT_DDC0)
+            iq = ddc_iq([d for _, d, _ in alive(h, 0.5, PORT_DDC0)])[:9600]
+            h.stop()
+        if not tone_or_part(ctx, iq, f"{rate} ksps: the tone at +delta"):
+            break
+        up, down = dft_db(iq, rate * 1000, off), dft_db(iq, rate * 1000, -off)
+        ctx.check(f"{rate} ksps: +{off:g} Hz above the centre, its image at least 30 dB down", up - down >= 30,
+                  f"{up:.1f} / {down:.1f} dB")
+        levels[rate] = up
+    if len(levels) > 1:
+        ctx.check("the same level within 1 dB at every rate", max(levels.values()) - min(levels.values()) <= 1,
+                  f"{levels}")
+    ctx.part("the frame write keying nothing, the 10 Hz + 1 ppm frequency check, f0 - delta, and the repeat after a "
+             "power cycle: the drill of Annex P's P-RX-2 route on the radio (test build, generator, dummy loads)")
+
+
+@test("T-B9-03", whole=True)
+def t_b9_03(ctx: Ctx):
+    """Known supply and power inputs, converted with the record constants and the Appendix A formulas, match within the
+    stated accuracy. Needs P-SEN-1 (the record's cal_info, cal_supply_c, cal_power): before it, the record holds no
+    constants (cal_info N only), so nothing can be converted: a part."""
+    from .p2 import need_record
+    with Host(ctx.net) as h:
+        rec = need_record(ctx, h)
+    filled = rec.get(0x57, 0) >> 1 & 0xF
+    from .core import PartSkip
+    if not filled or not rec.get(0x58):
+        raise PartSkip(f"the conversion with the record constants: P-SEN-1 not set (cal_info {rec.get(0x57, 0):#x}, "
+                       f"cal_supply_c {rec.get(0x58, 0)}): no constants to convert with")
+    raise PartSkip("the conversion with set constants: judged once P-SEN-1 is set (the radio)")
+
+
+@test("T-B9-05")
+def t_b9_05(ctx: Ctx):
+    """Fast registers arrive every 10 ms during TX; a snapshot of all telemetry registers arrives every 1 s (B9.4;
+    record tlm_rates 1000, 10, 1). The fast registers: TLM_PA_CURRENT, TLM_SUPPLY_CURRENT, TLM_SWR (0x0304-0x0306);
+    the snapshot: 0x0300-0x0307 in one packet."""
+    from .p2 import need_record
+    with Host(ctx.net) as h:
+        rec = need_record(ctx, h)
+    rates = rec.get(0xBC, 0)
+    snap_ms, fast_ms = rates >> 16, rates >> 8 & 0xFF
+    ctx.eq("record tlm_rates: snapshot 1000 ms, fast 10 ms", (snap_ms, fast_ms), (1000, 10))
+    with Host(ctx.net) as h:
+        from .t_b10_more import armed_owner
+        o = armed_owner(ctx, h)
+        try:
+            got = []
+            end = time.monotonic() + 3.2
+            while time.monotonic() < end:
+                h.keepalive(**o.hp)
+                got += [(time.monotonic(), parse_regs(d)) for _, d, _ in h.recv(0.02, PORT_REG)]
+            snaps = [t for t, pairs in got if {0x0300, 0x0304, 0x0306} <= {a for a, _ in pairs}]
+            gaps = [b - a for a, b in zip(snaps, snaps[1:])]
+            ctx.check("unkeyed: a snapshot of the telemetry registers about every 1 s",
+                      len(snaps) >= 2 and all(0.8 <= g <= 1.2 for g in gaps), f"{len(snaps)} snapshots, gaps {gaps}")
+            o.set(ptt=True)
+            o.idle(0.1)
+            got = []
+            end = time.monotonic() + 1.0
+            while time.monotonic() < end:
+                h.keepalive(**dict(o.hp, ptt=True))
+                got += [(time.monotonic(), parse_regs(d)) for _, d, _ in h.recv(0.005, PORT_REG)]
+            fast = [t for t, pairs in got if 0x0304 in {a for a, _ in pairs}]
+            ctx.check("during TX: the fast registers about every 10 ms (80 to 120 in 1 s)", 80 <= len(fast) <= 120,
+                      f"{len(fast)} in 1 s")
+        finally:
+            o.set(ptt=False)
+            o.idle(0.06)
+            h.stop()
