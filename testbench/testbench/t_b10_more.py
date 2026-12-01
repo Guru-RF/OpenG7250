@@ -1,4 +1,5 @@
-"""B10 tests that spec's M3 evidence (0092 item 1) lists without a body: T-B10-01, T-B10-16, T-B10-18.
+"""B10 tests that spec's M3 evidence (0092 item 1) lists without a body: T-B10-01, T-B10-16, T-B10-18; and the M4
+(transmit) bodies of the T-B10 rows whose target is the radio, on the model first (TX unlocked), in batches.
 
 GPL-3.0-or-later, (c) 2026 ON8ST.
 """
@@ -130,3 +131,177 @@ def t_b10_18(ctx: Ctx):
             o.set(ptt=False)
             o.idle(0.06)
             h.stop()
+
+
+# ---- M4 bodies, batch 1: the arm (T-B10-02, -04, -05, -06, -20) ---------------------------------------------------
+# On the model first (TX unlocked); parts named where it cannot judge. TX_ARM_STATE (Table B8-2): [3:0] state, [15:8]
+# the last reject reason, [23:16] the last drop reason, [31:24] the arm generation.
+BAD_TOKEN, NO_MODE_CLASS = 10, 9  # TX_ARM_STATE [15:8] (Table B8-3)
+TX_ARM_TOKEN = 0x0200
+
+
+def arm_word(st):
+    """(state, reject reason, generation) of a TX_ARM_STATE value."""
+    return None if st is None else (st & 0xF, st >> 8 & 0xFF, st >> 24 & 0xFF)
+
+
+def unarmed_owner(ctx, h, mode_class: int = 1):
+    """An owner session (PA enable, DDC0, High Priority running at 14.05 MHz), mode class declared, not armed; needs TX
+    unlocked (Owner.setup blocks before the calibration set)."""
+    from .t_m3_atu import Owner
+    from .t_atu import F_TX
+    o = Owner(ctx, h)
+    o.hp = dict(duc0_hz=F_TX)
+    o.setup(mode_class, arm=False)
+    return o
+
+
+def token(h: Host) -> int | None:
+    return value(h.write([(TX_ARM_TOKEN, 0)]), TX_ARM_TOKEN)
+
+
+def arm(h: Host, v: int):
+    return value(h.write([(TX_ARM, v)], 0.2), TX_ARM_STATE)
+
+
+@test("T-B10-02")
+def t_b10_02(ctx: Ctx):
+    """An arm with the correct token XOR ARM_MAGIC is confirmed by TX_ARM_STATE with a new generation; any other
+    value is rejected."""
+    with Host(ctx.net) as h:
+        unarmed_owner(ctx, h)
+        try:
+            tok = token(h)
+            if not ctx.check("TX_ARM_TOKEN read", tok is not None, "no answer"):
+                return
+            g0 = arm_word(read(h, TX_ARM_STATE))
+            for label, v in (("token XOR ARM_MAGIC with one bit flipped", tok ^ ARM_MAGIC ^ 1), ("the token itself", tok),
+                             ("ARM_MAGIC", ARM_MAGIC)):
+                w = arm_word(arm(h, v))
+                ctx.eq(f"{label}: rejected, BAD_TOKEN, not armed", None if w is None else w[:2], (0, BAD_TOKEN))
+            w1 = arm_word(arm(h, tok ^ ARM_MAGIC))
+            ctx.eq("the correct value: armed", None if w1 is None else w1[0], 1)
+            ctx.eq("with a new generation (+1)", None if None in (w1, g0) else (w1[2] - g0[2]) % 256, 1)
+            arm(h, 0)  # disarm
+            tok2 = token(h)
+            w2 = arm_word(arm(h, (tok2 or 0) ^ ARM_MAGIC))
+            ctx.eq("disarmed and armed again with the new token: armed, generation +1 again",
+                   None if None in (w1, w2) else (w2[0], (w2[2] - w1[2]) % 256), (1, 1))
+        finally:
+            arm(h, 0)
+            h.stop()
+
+
+@test("T-B10-20")
+def t_b10_20(ctx: Ctx):
+    """A repeated correct arm write while armed is answered and does not raise the generation."""
+    with Host(ctx.net) as h:
+        unarmed_owner(ctx, h)
+        try:
+            tok = token(h)
+            w1 = arm_word(arm(h, (tok or 0) ^ ARM_MAGIC))
+            if not ctx.eq("armed", None if w1 is None else w1[0], 1):
+                return
+            w2 = arm_word(arm(h, tok ^ ARM_MAGIC))
+            ctx.check("the repeated arm write answered (TX_ARM_STATE)", w2 is not None, "no answer")
+            ctx.eq("still armed, the generation unchanged", None if w2 is None else (w2[0], w2[2]), (1, w1[2]))
+        finally:
+            arm(h, 0)
+            h.stop()
+
+
+@test("T-B10-05")
+def t_b10_05(ctx: Ctx):
+    """A stale token from an earlier arm or session does not arm."""
+    with Host(ctx.net) as h:
+        unarmed_owner(ctx, h)
+        old = token(h)
+        try:
+            ctx.eq("armed with the session's token", (arm_word(arm(h, (old or 0) ^ ARM_MAGIC)) or (None,))[0], 1)
+            arm(h, 0)
+            new = token(h)
+            ctx.check("after the disarm the token changed", None not in (old, new) and new != old, f"{old} -> {new}")
+            w = arm_word(arm(h, old ^ ARM_MAGIC))
+            ctx.eq("the earlier arm's token: rejected, BAD_TOKEN", None if w is None else w[:2], (0, BAD_TOKEN))
+        finally:
+            arm(h, 0)
+            h.stop()
+    with Host(ctx.net) as h:
+        unarmed_owner(ctx, h)
+        try:
+            cur = token(h)
+            ctx.check("a new session: a new token", None not in (old, cur) and cur != old, f"{old} -> {cur}")
+            w = arm_word(arm(h, old ^ ARM_MAGIC))
+            ctx.eq("the earlier session's token: rejected, BAD_TOKEN", None if w is None else w[:2], (0, BAD_TOKEN))
+        finally:
+            arm(h, 0)
+            h.stop()
+
+
+@test("T-B10-04", whole=True)  # a part the model cannot judge: no pass without it
+def t_b10_04(ctx: Ctx):
+    """A PTT bit already 1 at confirmation does not key; a later 0->1 edge does (B10.2 item 4). On the model the High
+    Priority packet and the arm write are handled in order: a PTT bit held at the arm write gets PTT_ACTIVE (B10.2
+    item 3), and nothing keys while it stays 1; the race in which the PTT packet crosses the confirmation (P2 does not
+    order the two) is named a part."""
+    from .t_atu import tx_state
+    with Host(ctx.net) as h:
+        o = unarmed_owner(ctx, h)
+        try:
+            o.set(ptt=True)  # the PTT bit at 1 before and at the arm
+            o.idle(0.05)
+            w = arm_word(arm(h, (token(h) or 0) ^ ARM_MAGIC))
+            o.idle(0.1)
+            ctx.eq("PTT held at 1 through the arm: not keyed", (tx_state(h) or 0) & 1, 0)
+            if w is not None and w[0] != 1:
+                ctx.eq("the arm with PTT 1 rejected with PTT_ACTIVE (B10.2 item 3)", w[:2], (0, 6))
+                o.set(ptt=False)
+                o.idle(0.05)
+                w = arm_word(arm(h, (token(h) or 0) ^ ARM_MAGIC))
+                ctx.eq("PTT 0: the arm confirmed", None if w is None else w[0], 1)
+            else:
+                o.set(ptt=False)
+                o.idle(0.05)
+            o.set(ptt=True)
+            o.idle(0.1)
+            ctx.eq("a later 0->1 edge: keyed", (tx_state(h) or 0) & 1, 1)
+        finally:
+            o.set(ptt=False)
+            o.idle(0.06)
+            arm(h, 0)
+            h.stop()
+    ctx.part("a PTT bit that crosses the arm confirmation (P2 does not order memory-mapped and High Priority packets): "
+             "the model handles them in order, so that race needs the radio")
+
+
+@test("T-B10-06", whole=True)  # a part the model cannot judge: no pass without it
+def t_b10_06(ctx: Ctx):
+    """An arm without TX_MODE_CLASS is rejected with NO_MODE_CLASS; with class AM at full drive and 100 % sine
+    modulation, the carrier estimate settles at or below 25 W plus the margin and the PEP at or below 100 W within
+    200 ms, or the radio unkeys; the 100 ms mean is then about 37.5 W and is not reduced to 25 W (A3.4c)."""
+    from .p2 import PORT_DDC, PORT_DISC, PORT_DUC, PORT_HP, PORT_REG, ddc_specific, general, high_priority, parse_regs
+    from .t_atu import F_TX
+    with Host(ctx.net) as h:
+        h.send(PORT_DISC, general(pa=True))
+        h.send(PORT_DDC, ddc_specific(192, True))
+        h.send(PORT_DUC, duc_specific())
+        h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX))
+        h.running = True
+        pairs = sum((parse_regs(d) for _, d, _ in h.recv(0.3, PORT_REG)), [])
+        tok = need_token(ctx, h, pairs)
+        w = arm_word(arm(h, tok ^ ARM_MAGIC))
+        ctx.eq("no TX_MODE_CLASS: the arm rejected with NO_MODE_CLASS", None if w is None else w[:2], (0, NO_MODE_CLASS))
+        h.stop()
+    if not {"pa.detector", "pa.observe"} <= set(ctx.endpoint.get("fixtures", [])):
+        ctx.part("class AM at full drive, 100 % sine: needs pa.detector and pa.observe (reference model)")
+        return
+    from .t_m3_power import AM, AM_MW, L_MW, am, at_most, held, measure
+    try:
+        g = measure(ctx, "AM 100 % sine", AM, am(1.0), "pep_env")
+    finally:
+        ctx.fixture("pa.detector", kind="mean")
+    at_most(ctx, "AM 100 % sine: the carrier estimate at or below 25 W", g.get("carrier_mw"), AM_MW)
+    at_most(ctx, "AM 100 % sine: the PEP at or below 100 W", g.get("pep_mw"), L_MW)
+    held(ctx, "the 100 ms mean about 37.5 W (25 W carrier, 100 % sine), not reduced to 25 W", g.get("mean_mw"),
+         AM_MW * 1.5)
+    ctx.part("'within 200 ms': the model's pa.observe gives the settled window, not its time course")
