@@ -132,3 +132,24 @@ fn the_simulated_values_decode_and_the_model_s_set_carries_them() {
         }
     }
 }
+
+
+#[test]
+fn p_sen_1_point_6_the_set_of_the_band_and_outside_every_entry_each_word_its_highest() {
+    // 0095 point 6 (per band, 2026-12-01): set i of the tx_band entry holding DUC0; outside every entry each word with
+    // its own highest-power set; one set: set 0 everywhere
+    use g7250_refmodel::encodings::Sen1;
+    let s = Sen1 { detector: 1, coupler: 1, filled: 0b0011, n_div: 4095, supply_c: 0,
+                   sets: vec![[1_000_000, 50_000_000, 2_000_000, 50_000_000, 0, 0],   // set 0: forward low, reverse high
+                              [2_000_000, 50_000_000, 1_000_000, 50_000_000, 0, 0]] }; // set 1: forward high, reverse low
+    let x = 4095; // full scale: x / N = 1
+    let p = |w: usize, b: Option<usize>| s.power_mw(w, x, b).unwrap();
+    assert!((p(0, Some(0)) - 20.0).abs() < 1e-9, "forward, band 0: (1 x 1.0)^2 / 50 W = 20 mW");
+    assert!((p(0, Some(1)) - 80.0).abs() < 1e-9, "forward, band 1: set 1");
+    assert_eq!(p(0, None), p(0, Some(1)), "outside: forward takes set 1, its highest");
+    assert_eq!(p(1, None), p(1, Some(0)), "outside: reverse takes set 0, its highest (a different set)");
+    assert_eq!(s.power_mw(2, x, Some(0)), None, "the exciter word has no constants here (not filled)");
+    assert_eq!(s.power_mw(0, x, Some(5)), None, "a band without a set");
+    let one = Sen1 { sets: vec![s.sets[0]], ..s.clone() };
+    assert_eq!(one.power_mw(0, x, Some(1)), one.power_mw(0, x, None), "one set: set 0 on every band");
+}

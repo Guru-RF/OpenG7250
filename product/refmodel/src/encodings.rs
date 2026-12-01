@@ -36,6 +36,29 @@ impl Sen1 {
     }
 }
 
+impl Sen1 {
+    /// A power word converted as 0095 point 6 has the firmware and the safety core do it (and B9.3 the host):
+    /// W = (x / N x c1)^2 / c2, c1 and c2 x 10^-6, in mW. `word` 0 forward, 1 reverse, 2 exciter. With one set, set 0;
+    /// with n > 1 (cal_info bit 0) set i of the tx_band entry `band` that holds DUC0; outside every entry (band None,
+    /// only unkeyed, A3.1a) each word on its own with the set that gives it the highest power (forward and reverse may
+    /// take different sets), so that "RF while not keyed" (P-SEN-3) reads conservatively. None: a word whose set has
+    /// no constants (not filled) or a band without a set.
+    pub fn power_mw(&self, word: usize, x: u16, band: Option<usize>) -> Option<f64> {
+        let of = |set: &[u32; 6]| -> Option<f64> {
+            let (c1, c2) = (set[2 * word] as f64 * 1e-6, set[2 * word + 1] as f64 * 1e-6);
+            if c2 == 0.0 || self.n_div == 0 {
+                return None;
+            }
+            Some((x as f64 / self.n_div as f64 * c1).powi(2) / c2 * 1000.0)
+        };
+        match (self.sets.len(), band) {
+            (1, _) => of(&self.sets[0]),
+            (_, Some(i)) => self.sets.get(i).and_then(|s| of(s)),
+            (_, None) => self.sets.iter().filter_map(|s| of(s)).fold(None, |m, p| Some(m.map_or(p, |q: f64| q.max(p)))),
+        }
+    }
+}
+
 pub fn sen1(v: &[u8]) -> Option<Sen1> {
     if v.len() < 10 {
         return None;
