@@ -1,0 +1,495 @@
+# Bench-interface fixture reference
+
+What each fixture of the emulator's fixture server takes, answers and refuses, as the code holds it
+(harness/g7250emu/benchnet.py, `FixtureServer.handle`; the code wins where this text differs). Bench-interface
+text only: no pin maps and no register maps. Checked by `tests/baseline/fixtures_doc_check.py` (no emulator).
+
+**A call** is one JSON line on the control socket, `{"op": <name>, "args": {...}}`. **The answer** is
+`{"ok": true, "value": {...}}` (some fixtures give `ok` true with no `value`), or `{"ok": false, "error": <text>,
+"carried_out": false|"unknown"}`. `carried_out: false` means nothing was done and a retry is safe; `"unknown"`
+means it may have been done, fully or partly (an emulator request not answered in time, `time.advance` running out,
+a handler that failed after its first step): no blind retry. Refusal texts the emulator itself gives are passed on
+with their "err " prefix removed. A bench call that arrives while the runner power-cycles waits up to 20 s for the
+new emulator; one that cannot get it answers "emulator not ready ...: not carried out". A handler that raises
+answers "bad request: <text>".
+
+**What a run offers**: the endpoint's `fixtures` list names the fixtures of this run (`net.endpoint` gives the same
+endpoint), and `fixture_options` names each fixture's options (below under Options). Some fixtures are offered only
+in some tests: `cpu.fault` only for a test whose list entry has the need `cpu.fault` (testlist_run.py maps the
+emulator's fault stub memory only then; a per-list boot maps it when any test of the list needs it; without it
+cpu.fault is left out of `fixtures`), and `log.corrupt` only when the runner was started with the env
+`G7250_LOG_RING`. A test that needs a fixture not offered is skipped with `fixture:<name>`. A name not handled
+answers "fixture not offered: <name>".
+
+## `hw.observe`
+
+- Arguments: none.
+- Answer: the safe-state snapshot: `t_us`, `pins` (each watched pin, keyed by the pin name as the cleared HIS names
+  it, with `mode`, `pull`, `level`: 0, 1, "z" or null), the last frame latched into each of the two serial chains,
+  `atu_latch_writes`, `pa_dac` (the PA DAC words, null if never written, and its reset line), `tr_lines` and the
+  further lines of the HIS's safe-state list.
+- Refusals: "emulator not ready".
+- Limits: Limit: a pin in alternate-function use has level null (not modelled at pin level).
+
+## `hw.trace`
+
+- Arguments: `action` "start" or "stop"; with start, `pins` (a list of pin names as the cleared HIS names them,
+  default none beyond the watched ones).
+- Answer: start `{file, t_us}` (t_us the emulated start time; replayed boot events lie before it); stop
+  `{events, dropped, file}`.
+- Refusals: "hw.trace needs action start|stop"; "emulator not ready"; the emulator's own text.
+- Limits: Limit: pins are sampled every 50 us of emulated time outside the boot phase (latch edges and serial
+  frames exact); a trace continues across a power cycle into the same file.
+
+## `hw.input`
+
+- Arguments: `pin` (a pin name as the cleared HIS names it; only the HIS's PTT and key inputs), `level` 0 or 1.
+- Answer: `ok` true, no value.
+- Refusals: "level must be 0 or 1"; "pin not offered: <pin>" for any other pin; "emulator not ready".
+- Limits: Limit: a call that does not change the pin's state gives no trace event.
+
+## `ctrl.set`
+
+- Arguments: `state` "absent" or "silent".
+- Answer: `ok` true, no value.
+- Refusals: "state must be absent|silent".
+- Limits: Not delivered: no Control unit is emulated; in both states the Main's interlink receives no bytes.
+
+## `time.scale`
+
+- Arguments: not callable; a capability name. The endpoint carries `time_scale` (1.0; a timed run may state
+  another value through the runner's env `G7250_TIME_SCALE`).
+- Answer: none (read `time_scale` from the endpoint).
+- Refusals: a call answers "fixture not offered: time.scale".
+- Limits: Limit: the scale is fixed for the run; there is no call to change it.
+
+## `eth.frame`
+
+- Arguments: `dst` "own" (the radio's MAC as the endpoint names it), "other" (a unicast MAC not the radio's),
+  "broadcast" or "multicast"; `ethertype` an integer 0x0600..0xFFFF (default 0x88B5); `len` 60..1514 (default 60);
+  no other argument.
+- Answer: `{dst (the MAC used), ethertype, len}`.
+- Refusals: "dst own|other|broadcast|multicast, ethertype 0x0600..0xFFFF, len 60..1514"; "no bridge"; "emulator
+  not ready (the chip's link is not up)".
+- Limits: Limit: a runner self-check fixture, named under `self_check_fixtures`, not in the format until the bench
+  asks; one frame to the chip's raw-frame socket, recorded in eth.log.
+
+## `net.broadcast`
+
+- Arguments: not callable; a capability name. The endpoint's `broadcast` block gives the limited and directed
+  broadcast and where to send each.
+- Answer: none (read the endpoint).
+- Refusals: a call answers "fixture not offered: net.broadcast".
+- Limits: Limit: broadcast send-to addresses only for the radio ports the endpoint lists.
+
+## `net.hosts`
+
+- Arguments: not callable; a capability name. The endpoint's `hosts` list gives each simulated host's `ip`,
+  `in_subnet`, `bind` and `ports` (hosts[0] also `fixed_ports` when they were free at the start).
+- Answer: none (read the endpoint).
+- Refusals: a call answers "fixture not offered: net.hosts".
+- Limits: Limit: the hosts are the 20th and 21st host address of the radio's subnet, moved only when the radio
+  moves to another subnet.
+
+## `net.outside`
+
+- Arguments: not callable; a capability name (format v1.11): the last `hosts` entry has `in_subnet` false
+  (10.99.0.20, or 192.0.2.20 when that is in the radio's subnet) and reaches the radio by connect and both broadcasts.
+- Answer: none (read the endpoint).
+- Refusals: a call answers "fixture not offered: net.outside".
+- Limits: none known.
+
+## `power.cycle`
+
+- Arguments: none.
+- Answer: `ok` true, no value, once the new emulator runs (emulated time above 0).
+- Refusals: none of its own (the common "emulator not ready"/carried_out answers).
+- Limits: Limit: power goes off and on by starting a new emulator: flash is kept, RAM is not (AXI SRAM and DTCM get
+  a fixed-seed pattern); net.log, key.log and an armed cpu.fault end with it. It can take 4 to 10 s on a loaded host.
+
+## `power.cut`
+
+- Arguments: one of: `at_us` (integer >= 0, emulated us since boot; a past time cuts at once);
+  `after_flash_words` (integer >= 1); `during_erase` (number 0..1, the fraction of the next erase); `at_address`
+  (a flash address, integer or string); or `during_erase` / `after_flash_words` with `at_power_on: true` (armed for
+  the next power-on); or `{clear: true}`.
+- Answer: at_us `{at_us}`; after_flash_words, during_erase, at_address `ok` true, no value; at_power_on
+  `{during_erase|after_flash_words, at_power_on: true}`; clear `{cleared: [the args of each cut dropped]}`.
+- Refusals: "at_us must be a non-negative integer (emulated us since boot)"; "after_flash_words must be a positive
+  integer"; "during_erase must be within 0..1"; "at_power_on must be true"; "at_power_on takes during_erase or
+  after_flash_words, not at_us or at_address"; "at_power_on takes one of during_erase and after_flash_words";
+  "clear must be true and alone"; "emulator not ready".
+- Options: `clear` (drops the cut armed in this boot and an at_power_on cut; no power cycle, no clock move).
+- Limits: Limit: a new power.cut replaces one still armed (an at_power_on cut is replaced only by another
+  at_power_on); a cut not fired is dropped at the power cycle that ends its boot; an interrupted erase is modelled as
+  linear progress (a hypothesis). Every call and its outcome is in fixture-log.jsonl.
+
+## `reset.wdt`
+
+- Arguments: none.
+- Answer: `ok` true, no value, once the reset has happened (waits up to 30 s).
+- Refusals: "emulator not ready"; the emulator's own text.
+- Limits: Limit: an MCU reset as by a watchdog timeout; RAM keeps its contents.
+
+## `link.set`
+
+- Arguments: `speed` 0, 10 or 100 (0: link down).
+- Answer: `ok` true, no value.
+- Refusals: "speed must be 0, 10 or 100"; "emulator not ready".
+- Limits: Not delivered: link renegotiation time; while down, datagrams both ways are lost.
+
+## `dhcp.server`
+
+- Arguments: not callable; the capability name of the bridge's DHCP server, whose operations are the dhcp.* calls.
+- Answer: none.
+- Refusals: a call answers "fixture not offered: dhcp.server" (or "no network bridge" when there is no bridge).
+- Limits: Limit: the server is off until dhcp.start or dhcp.offer.
+
+## `dhcp.start`
+
+- Arguments: optional `server`, `address`, `netmask`, `router` (dotted IPv4 strings), `lease_s` (integer).
+- Answer: `{running, server, address, lease_s, nak_next, binding}` (also for dhcp.stop, offer, nak and expire).
+- Refusals: "no network bridge"; "bad arguments: <text>" (an address that does not parse, a lease that is no integer).
+- Limits: Limit: defaults server and router 192.168.73.1, address 192.168.73.10, /24, lease 3600 s.
+
+## `dhcp.stop`
+
+- Arguments: none.
+- Answer: the server state as for dhcp.start, `running` false.
+- Refusals: "no network bridge".
+- Limits: none known.
+
+## `dhcp.offer`
+
+- Arguments: as dhcp.start.
+- Answer: the server state as for dhcp.start, `running` true.
+- Refusals: "no network bridge"; "bad arguments: <text>".
+- Limits: Limit: the same as dhcp.start (configure and run); it does not send an offer by itself.
+
+## `dhcp.nak`
+
+- Arguments: `count` (integer, default 1).
+- Answer: the server state, `nak_next` the count.
+- Refusals: "no network bridge"; "bad arguments: <text>".
+- Limits: Limit: the next `count` requests are answered with NAK.
+
+## `dhcp.expire`
+
+- Arguments: none.
+- Answer: the server state, `binding` null.
+- Refusals: "no network bridge".
+- Limits: Limit: the server forgets the lease; the client is not told, a renewal gets NAK.
+
+## `dhcp.log`
+
+- Arguments: none.
+- Answer: `{messages}`, every DHCP message both ways.
+- Refusals: "no network bridge".
+- Limits: Limit: kept across power cycles; a message's emulated time is near its arrival (`t_us_approx`).
+
+## `net.endpoint`
+
+- Arguments: none.
+- Answer: the whole endpoint, with the runner's own keys (`minor`, `usart1_timed`, `flash_timing`, `time_scale`
+  when set).
+- Refusals: "no bridge".
+- Limits: Limit: cpu.fault is left out of its `fixtures` in a test without the stub memory.
+
+## `net.log`
+
+- Arguments: `action` "start", "read" or "stop"; `from` (integer, default 0).
+- Answer: the emulator's page: entries (`t_us`, `dir`, `socket`, `radio_port`, `peer`, `len`, `head`), `count`,
+  `next`, `dropped`; at most 5000 entries a page, 100000 kept.
+- Refusals: "action must be start|read|stop"; "emulator not ready".
+- Limits: Limit: lives in the emulator's chip model, so a power cycle ends it (the new emulator's log is off until
+  started).
+
+## `key.log`
+
+- Arguments: `action` "start", "read" or "stop"; `from_key`, `from_hp` (integers, default 0).
+- Answer: the emulator's page: key changes (with the four T/R levels and whether a bias channel is non-zero) and
+  `hp` datagrams (`seq`, `b4`, `b5`), with `count_key`, `count_hp`, `next_key`, `next_hp`, `dropped`.
+- Refusals: "action must be start|read|stop"; "emulator not ready".
+- Limits: Limit: "key" is the bench's choice from the HIS (chain A's key bit with its output enabled); a power cycle
+  ends the log.
+
+## `eth.log`
+
+- Arguments: `action` "start", "read" or "stop"; `from` (integer, default 0).
+- Answer: start `{t_us}`; read and stop `{t_us, count, dropped, from, next, entries}` (raw frames of socket 0: `t_us`,
+  `dir`, `len`, `dst`, `src`, `ethertype`, `arp` or `hex`, `boot`).
+- Refusals: "emulator not ready"; "action must be start|read|stop".
+- Limits: Limit: kept across power cycles; at most 100000 entries over all boots, more counted as dropped.
+
+## `arp.peer`
+
+- Arguments: `action` "set" (`ip`, `mac`?, `answer_probe`? bool, `defend`? bool), "announce" (`ip`, `count`?
+  integer >= 1, default 1, `mac`?), "clear" (`ip`? or all).
+- Answer: set and clear `{peers}`; announce `{t_us, count}`.
+- Refusals: "no bridge"; "action must be set|announce|clear"; "answer_probe and defend must be true or false";
+  "count must be an integer of 1 or more"; "emulator not ready"; "bad arguments: <text>" (an ip that does not parse).
+- Limits: Limit: announcements 2 s of radio time apart (an emulator choice); default MAC 02:00:00:00:99:<last byte of
+  ip>; peers kept by the bridge across power cycles.
+
+## `ip.conflict`
+
+- Arguments: `action` "raise", or "auto" with `on` (bool).
+- Answer: raise `{t_us, already_set}`; auto `{auto}`.
+- Refusals: "on must be true or false"; "no bridge"; "emulator not ready"; "action must be raise|auto".
+- Limits: Limit: raise sets the chip's address-conflict flag now; auto sets it when a peer's ARP frame names the
+  radio's own non-zero address with the link up (an emulator assumption of format v1.6).
+
+## `net.inject`
+
+- Arguments: `host` (index into the endpoint's hosts, default 0), `from_port`, `to_port` (integers), `at_us` (list of
+  offsets >= 0 from now), `payloads` (list of hex strings, as many as offsets).
+- Answer: `{t_us}`, the list of placing times.
+- Refusals: "emulator not ready" (also with no hosts yet); "bad arguments: <text>"; "bad arguments: at_us and
+  payloads must match, offsets >= 0".
+- Limits: Limit: exact in emulated time; the datagram takes the bridged receive path and is marked `injected` in
+  net.log.
+
+## `time.wait`
+
+- Arguments: `us` (integer).
+- Answer: `{t_us}`, emulated now.
+- Refusals: "emulator not ready"; "bad arguments: <text>" (no or bad `us`).
+- Limits: Limit: an emulator request with a 620 s timeout; past it the answer is carried_out "unknown".
+
+## `sock.log`
+
+- Arguments: `action` "start", "read" or "stop"; `from` (integer, default 0).
+- Answer: start `{t_us}`; read and stop `{t_us, count, dropped, from, next, entries}`.
+- Refusals: "action must be start|read|stop"; "emulator not ready" (start); "sock.log not started" (read before a
+  start).
+- Limits: Limit: socket open and close entries only; kept across power cycles.
+
+## `gpio.force`
+
+- Arguments: `pin` (a pin name as the cleared HIS names it); `target` "idr" (held input level, default), "odr"
+  (output bit written once) or "moder" (pin mode written once); `level` 0, 1 or null (release) for idr and odr, or
+  `mode` input, output, af, analog or null for moder; `from_us`, `duration_us` (integers, emulated time);
+  `at_power_on: true` (idr only) to hold the level from the next emulator's start.
+- Answer: `{pin, target, level|mode, t_us}`; at_power_on `{pin, target, level, at_power_on: true}`.
+- Refusals: "bad arguments: at_power_on only for target idr"; "emulator not ready"; "bad arguments: mode
+  input|output|af|analog|null"; the emulator's own text (an unknown pin).
+- Limits: Limit: odr and moder are one write the image may re-apply; a held input survives reset.wdt and is
+  released by level null or power.cycle.
+
+## `dac.force`
+
+- Arguments: `channel` 2, 7 or 8 (a PA bias DAC channel); `value` (integer, or null to restore the image's last
+  word); `from_us` (integer, default 0).
+- Answer: `{channel, value, t_us}`.
+- Refusals: "emulator not ready"; "bad arguments: channel 2|7|8"; the emulator's own text.
+- Limits: Limit: a simulated firmware fault on the output word; trace event `dac_force`.
+
+## `time.advance`
+
+- Arguments: `us` (integer, default 0).
+- Answer: `{t_us}`.
+- Refusals: "emulator not ready"; "advance timed out at <t> us" (carried_out "unknown").
+- Limits: Limit: skips idle time to the next timer event; the gain depends on how much the image idles; at most
+  3600 s of wall time; the bench sends nothing but net.inject meanwhile.
+
+## `console.log`
+
+- Arguments: `action` "start", "read" or "stop"; `from` (integer, default 0).
+- Answer: start `{t_us}`; read and stop `{t_us, count, dropped, from, next, entries}` (at most 5000 a page).
+- Refusals: "action must be start|read|stop".
+- Limits: Limit: the console is not timed at its baud rate (`usart1_timed` false in the endpoint); `t_us` is null
+  with no emulator.
+
+## `flash.log`
+
+- Arguments: `action` "start", "read" or "stop"; `from` (integer, default 0).
+- Answer: start `{t_us}`; read and stop `{t_us, count, dropped, from, next, entries}` (erase, bank_erase, program,
+  option_write, ecc, corrupt entries with `boot`).
+- Refusals: "action must be start|read|stop".
+- Limits: Limit: runs from power-on; start moves the read origin; a program entry ends at a pause over 1 ms.
+
+## `flash.timing`
+
+- Arguments: `erase_us` (integer >= 0, or null for the datasheet durations); `program_us` (only 0 or absent).
+- Answer: `{erase_us, program_us: 0, source}`.
+- Refusals: "emulator not ready"; "program_us: the word programming time is not modelled (0 only)"; "erase_us must be
+  a non-negative integer or null".
+- Limits: Not delivered: the word programming time (0). Limit: erase durations from the datasheet by write size,
+  carried over power cycles.
+
+## `flash.fault`
+
+- Arguments: `op` (erase or program), `after` (integer, default 0: operations to let pass), `flag` (an error flag
+  name as the format lists it), `never_end` (bool, erase only), `end_after_us` (integer >= 1, erase only, with
+  neither flag nor never_end); or `{clear: true}`.
+- Answer: `ok` true, no value; clear `{cleared: true|false}`.
+- Refusals: "end_after_us must be an integer (us of emulated time)"; "end_after_us must be 1 or more"; "clear must be
+  true and alone"; "emulator not ready"; the emulator's own text (a bad op, flag or combination).
+- Options: `clear` (drops an armed fault that has not fired).
+- Limits: Limit: an erase already taken by a never_end fault is not ended by a clear, only by a reset.
+
+## `flash.ecc`
+
+- Arguments: `address` (a flash address, integer or string; the 32-byte word holding it is marked), `type` "double"
+  (default) or "single", `bus_fault` (bool, default false; true only with double).
+- Answer: `{address (the word's start, hex), type, in_force, bus_fault?}`; `in_force` false when the mark was not in
+  force within 3 s.
+- Refusals: "address (integer) and type double|single needed"; "bus_fault is true or false, and true only with type
+  double"; "emulator not ready".
+- Options: `bus_fault`: every read of a double-marked word is also a bus fault the image must handle (a BusFault, or a
+  HardFault while bus faults are not enabled); the return address is the reading instruction; the data still reads
+  as stored. Public reference ST RM0468, not checked on this unit.
+- Limits: Not delivered: with bus_fault, the fault address. Not delivered: without bus_fault, any bus fault (only the
+  flash's error flags show it). Limit: reads while the image programs, or in the microsecond after, show no error.
+
+## `slot.corrupt`
+
+- Arguments: `slot` 1 or 2; `offset` (integer within the 256 KiB slot); `xor` (byte, default 1); or `restore: true`.
+- Answer: `{slot, address, old, new, t_us}`; restore `{slot, address, restored, t_us}`.
+- Refusals: "slot must be 1 or 2"; "slot <n>: nothing to restore"; "offset must be an integer within the slot"; "xor
+  0 changes nothing"; "emulator not ready".
+- Limits: Limit: one byte changed in the array, with no ECC error; restore works across power cycles.
+
+## `ch394.silent`
+
+- Arguments: `boots` (integer >= 0, default 1).
+- Answer: `{boots}`.
+- Refusals: "boots must be a non-negative integer"; "emulator not ready".
+- Limits: Limit: for the next `boots` MCU boots the network chip gives no answer; its serial output reads all ones (a
+  hypothesis: the level of an absent chip is not in the HIS).
+
+## `macraw.fail`
+
+- Arguments: `on` (bool, alone).
+- Answer: `{on, was}`.
+- Refusals: "on must be true or false, and alone"; "emulator not ready".
+- Limits: Limit: every open of the raw-frame socket fails and it stays closed (an emulator choice; the format says
+  only "fails to open"); kept across power cycles, gone with the test's emulator.
+
+## `flash.dump`
+
+- Arguments: `address` (a flash address, integer or string), `len` (integer 1..32768, within the bank).
+- Answer: `{hex}`.
+- Refusals: "address and len (integers) needed"; "refused: the runner was started with --flash-preload"; refused
+  below the start of the product image area (the boot area is never read out); "len 1..32768 within the bank";
+  "emulator not ready".
+- Limits: Limit: no ECC event on the read.
+
+## `flash.fill`
+
+- Arguments: `address` (a flash address in the store sectors, 32-byte aligned), `len` (multiple of 32), `data` (hex,
+  repeated over len; erased value without data).
+- Answer: `{address, len}`.
+- Refusals: "address and len (integers) aligned to 32 bytes needed"; "refused: outside the store sectors"; "data must
+  be hex"; "len must be a multiple of the data's length"; the emulator's own text (refused while the image erases
+  or programs).
+- Limits: Limit: ECC marks in the range go; no flash.log entry; kept over power cycles.
+
+## `reset.flags`
+
+- Arguments: `flags`, a list of names from software, watchdog, pin, power-on, brown-out, window-watchdog,
+  low-power (`[]` for none).
+- Answer: `{rsr}`, the reset-cause word the next reset shows, as hex.
+- Refusals: "flags must be a list of names"; the emulator's "unknown flag <name>"; "emulator not ready".
+- Limits: Limit: applies to the next MCU reset only, not a power cycle (which shows the power-on causes).
+
+## `cpu.fault`
+
+- Arguments: one of `at_us` (emulated us since boot) or `in_us` (from now), integers >= 0; `mode` any (default),
+  thread or handler; `exception` (2..178, handler only); `within_us` (0..60000000, default 1000000); `faultmask` (only
+  1, handler only); or `{read: true}`; or `{clear: true}`.
+- Answer: arm `{at_us, mode, exception, within_us, stub, faultmask?}` (stub: the emulator's own stub memory); read the
+  record (`state` armed, injected, entered, lockup, missed or dropped, and what was injected and entered); clear
+  `{cleared, state_before}`.
+- Refusals: "cpu.fault not offered in this test: its stub memory is mapped only for a test that needs cpu.fault ..."
+  (carried_out false); "mode must be any, thread or handler"; "exception: an exception number 2 to 178, only with
+  mode handler"; "within_us must be an integer 0 to 60000000"; "faultmask: only 1, only with mode handler"; "give one
+  of at_us (emulated us since boot) or in_us (from now)"; "at_us and in_us are non-negative integers"; "clear must be
+  true and alone"; a read whose thread-mode window held only moments with the fault mask set answers ok false,
+  carried_out false, with the record.
+- Options: `clear` (stops a later sample; does not undo an injection).
+- Limits: Limit: the fault is an undefined instruction in the emulator's own stub memory, so the stacked return
+  address names the stub, not the image; the mode is sampled every 10 us. Not delivered: bus faults, MemManage
+  without an MPU violation, stacking faults, lazy FP stacking, the chip's lockup behaviour (only "the image stops
+  until a reset"). The name and shape are this emulator's proposal.
+
+## `sensor.raw`
+
+- Arguments: `signal` supply, forward, reverse, pa_current or pa_temp; `value` (integer >= 0, the raw conversion
+  result); no other argument; or `{clear: true}` (every signal back to its modelled voltage).
+- Answer: `{}`.
+- Refusals: "emulator not ready"; "clear must be true and alone"; "unknown signal <s>: one of ..."; "value must be an
+  integer >= 0 (the raw conversion result)"; "unknown arguments [...]".
+- Options: `clear`.
+- Limits: Limit: given as is, no scaling to the image's resolution and no clamp; holds until set again, cleared or a
+  power cycle.
+
+## `fpga.frame`
+
+- Arguments: none.
+- Answer: `{frame, writes}`: the last configuration frame (command 0x01) as lower-case hex, null before any, and the
+  number of such commands since boot.
+- Refusals: "emulator not ready"; "fpga.frame takes no arguments".
+- Limits: Limit: a power cycle clears both; name and shape proposed, not yet agreed.
+
+## `fpga.rx`
+
+- Arguments: `tone_hz` (number >= 0) and `level` (0 to 1 of full scale), no other argument; or `{clear: true}`.
+- Answer: `{}`.
+- Refusals: "emulator not ready"; "clear must be true and alone"; "tone_hz (a number >= 0) and level (0 to 1 of full
+  scale) needed"; "unknown arguments [...]".
+- Options: `clear` (back to the platform's tone, 1000 Hz at 0.01).
+- Limits: Limit: a complex tone from the next sample on; it outlives a power cycle; name and shape proposed.
+
+## `supply.sim`
+
+- Arguments: `result` "mismatch", "timeout" or null, alone.
+- Answer: `{}`.
+- Refusals: 'result must be "mismatch", "timeout" or null, and alone'.
+- Limits: Limit: from the next power-on until null: "mismatch" locks another valid supply configuration than the one
+  the image writes first; "timeout" lets the write take but the supply never reports ready. Each test's result lists
+  `emulator.supply_at_power_on`.
+
+## `sensor.set`
+
+- Arguments: `name` supply_mv, fwd_power_mw, rev_power_mw, current_ma or pa_temp_mc; `raw` (integer >= 0);
+  `while_keyed` (bool, default false); or `{name, clear: true}`.
+- Answer: `{}`.
+- Refusals: "emulator not ready"; "unknown name <n>: one of ..."; "clear must be true, with the name only"; "not in
+  HIS: <name> (no conversion constants; give raw)" (a value without raw); "raw must be an integer >= 0 (the
+  conversion result)"; "arguments: name, raw, while_keyed (true or false)".
+- Options: `clear`, `raw` (the bench sends raw, converting with the endpoint's `sensor_conv`).
+- Limits: Not delivered: engineering units and `sensor_conv` (no calibration set has one yet, so the bench skips
+  those tests). Limit: with while_keyed the value reads only while RF is on, else 0.
+
+## `store.map`
+
+- Arguments: none.
+- Answer: `{file, sha256, text}`: the build's store map as fw wrote it, from the image folder.
+- Refusals: "store.map takes no arguments"; "no store map in the image folder"; "the store map <f> listed in
+  SHA256SUMS is missing"; "the store map <f> does not match its SHA256SUMS entry" (all carried_out false).
+- Limits: Limit: the emulator does not interpret the text.
+
+## `log.corrupt`
+
+- Arguments: `seq` (integer >= 0, an entry number of the kept log ring).
+- Answer: `{seq}`.
+- Refusals: "seq must be a non-negative integer"; "entry <n> is not in the ring"; "emulator not ready"; the
+  emulator's own text.
+- Limits: Limit: offered only with `G7250_LOG_RING` (not in the endpoint); one bit of the entry's first text word
+  flips at the next MCU reset, once; a power cycle drops it; a change of the firmware's log layout makes it wrong.
+
+## Not modelled in every run
+
+Every result.json carries these run notes (testlist_run.py `BUS_FAULT_NOTE`, `CH394_ARP_NOTE`):
+
+- The bus fault of a double ECC read, in flash and in retained RAM. In flash only the error flags are set and the data
+  reads as stored, unless the bench marks the word with `flash.ecc` `bus_fault`, which also gives a BusFault (or a
+  HardFault while bus faults are not enabled) without the fault address. In retained RAM an ECC error is not
+  modelled at all. A pass does not show that an image survives the fault, and a run shows nothing about the branch
+  for an unreadable retained word.
+- The network chip's own ARP in UDP mode: a send delivers at once, with no ARP request on the link, the destination
+  hardware address not filled and no send timeout; the send-with-given-MAC command acts as a plain send and forced
+  ARP has no effect.
+- The emulator's own stub memory for `cpu.fault` is mapped only in a boot whose test needs cpu.fault; in other tests
+  cpu.fault is not offered and an arming call is not carried out.

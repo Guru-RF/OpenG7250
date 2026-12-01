@@ -581,9 +581,9 @@ What each does in the model: docs/FLASH-model.md "Format v1.8".
 Offered now: `hw.observe`, `hw.trace`, `hw.input`, `power.cycle`, `power.cut`,
 `reset.wdt`, `link.set`, `ctrl.set`, `time.scale` (fixed 1.0), `net.broadcast`,
 `net.hosts`, `net.outside` (format v1.11, tb 97b288f, since 2026-11-30: the last hosts entry,
-10.99.0.20 or 192.0.2.20, has `in_subnet: false` and reaches the radio by connect and both broadcasts). Not yet: `time.advance`, `dhcp.*`, `sensor.set` (needs the HIS
-scales). A test that needs
-one of these is skipped with `fixture:<name>`.
+10.99.0.20 or 192.0.2.20, has `in_subnet: false` and reaches the radio by connect and both broadcasts). `time.advance`, the `dhcp.*` calls and `sensor.set` (raw form) are offered since; the full list,
+with each fixture's arguments, answers, refusals and limits, is docs/FIXTURES.md. A test that needs a fixture the
+run does not offer is skipped with `fixture:<name>`.
 
 - `hw.observe`: snapshot with the keys of the format, from the HIS 85
   safe-state items: pin levels, the last frame latched into SPI1 chain A

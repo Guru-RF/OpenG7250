@@ -104,6 +104,8 @@ echo "[2zh] docs/EMU-JOB-STATUS.md names every model and fixture, the format min
 python3 tests/baseline/status_doc_check.py >/dev/null 2>&1 && ok status_doc || bad status_doc
 echo "[2zi] G7250_RENODE_EXTRA: allowed Renode settings before start, recorded, never a counted run (no emulator)"
 python3 tests/baseline/renode_extra_check.py >/dev/null 2>&1 && ok renode_extra || bad renode_extra
+echo "[2zj] docs/FIXTURES.md: one section per offered fixture, in order, its options, no pin or register names (no emulator)"
+python3 tests/baseline/fixtures_doc_check.py >/dev/null 2>&1 && ok fixtures_doc || bad fixtures_doc
 echo "[2zf] lane/quiet_watch.py: a quiet part's T-A1-100, T-B4-19, T-B8-04 flagged more than 10 % over the host runs' maximum (no emulator)"
 python3 tests/baseline/quiet_watch_check.py >/dev/null 2>&1 && ok quiet_watch || bad quiet_watch
 
