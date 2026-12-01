@@ -148,6 +148,12 @@ for slot in a b; do
   done
 done
 
+echo "== the built packages through the update path (A1.8; crates/update/tests/built_packages.rs)"
+# The .g7pk files that leave this build, staged and verified by the stager the radio runs: each
+# accepted with the other slot running, refused with its own, refused with a byte flipped; the
+# test packages refused at the verify.
+G7250_PKG_DIR="$out" cargo test --quiet -p g7250-update --test built_packages
+
 # The image's own README: its commit, where and with what it was built, and how to rebuild it bit
 # for bit (README "Build"). A --repro build names the fixed path every builder uses.
 {
