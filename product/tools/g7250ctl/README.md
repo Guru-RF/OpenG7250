@@ -57,6 +57,10 @@ Its own cargo workspace; the protocol crate is `../../firmware/crates/proto` (`g
 Static builds: `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`, Windows
 `x86_64-pc-windows-msvc` with `-C target-feature=+crt-static`; on macOS the binary is
 self-contained but links the system libraries (libSystem), as every macOS binary must.
+`scripts/check.sh` compiles the tool for `x86_64-apple-darwin`, `aarch64-apple-darwin`,
+`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` and `x86_64-pc-windows-msvc` (cargo
+clippy with warnings as errors; no link, and no test runs there). It skips a target that is not
+installed. The musl targets of the static builds are not installed yet.
 
 ## Transport (A1.4, 0069)
 
