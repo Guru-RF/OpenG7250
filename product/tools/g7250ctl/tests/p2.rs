@@ -883,3 +883,24 @@ fn the_answer_to_our_own_arm_is_not_a_takeover() {
     assert!(!s.taken_over());
     s.stop().unwrap();
 }
+
+#[test]
+fn a_notice_waiting_when_the_keepalive_falls_due_is_seen_first() {
+    let f = fake(ArmAnswer::Accept);
+    let mut s = Session::new(client(), f.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    s.pump(Instant::now() + Duration::from_millis(150), &mut |_| {}).unwrap();
+    // The notice arrives while ctl does not read (it answers the High Priority packet below), and
+    // stays in the socket until the keepalive is due.
+    f.arm.store(4 << 16, Ordering::SeqCst);
+    f.owner.store(OWNER_OTHER, Ordering::SeqCst);
+    f.notice.store(true, Ordering::SeqCst);
+    s.set_ddc0_hz(7_000_000).unwrap();
+    let sent = Instant::now();
+    thread::sleep(Duration::from_millis(200));
+    let e = s.pump(Instant::now() + Duration::from_millis(300), &mut |_| {}).unwrap_err();
+    assert!(e.to_string().contains("taken over"), "{e}");
+    thread::sleep(Duration::from_millis(50));
+    let after: Vec<Instant> = by_port(&f, port::HIGH_PRIORITY).iter().map(|(_, t)| *t).filter(|t| *t > sent + Duration::from_millis(5)).collect();
+    assert!(after.is_empty(), "no keepalive went out before the notice was seen: {} sent", after.len());
+}

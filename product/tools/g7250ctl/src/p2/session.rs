@@ -581,11 +581,16 @@ impl Session {
     }
 
     /// Next datagram from the radio until `until`, sending the keepalive while running.
-    /// Register values are also kept in `registers`.
+    /// Register values are also kept in `registers`. When the keepalive falls due, a datagram
+    /// already waiting is taken first: a takeover notice among them must be seen before ctl sends
+    /// again, or the keepalive would take the session back once.
     pub fn recv(&mut self, until: Instant) -> io::Result<Option<Incoming>> {
         loop {
             let now = Instant::now();
             if self.running && now >= self.last_cc + self.keepalive {
+                if let Some(i) = self.waiting()? {
+                    return self.take(i).map(Some);
+                }
                 self.send_hp()?;
             }
             if now >= until {
@@ -596,31 +601,56 @@ impl Session {
             let r = recv_from_radio(&self.sock, self.radio, step, &mut buf);
             self.buf = buf;
             if let Some(i) = r? {
-                if let Incoming::Registers(pairs) = &i {
-                    self.registers.extend(pairs.iter().copied());
-                    // fw/v2's notice to the old owner: TX_ARM_STATE alone, drop reason 4. Its
-                    // value need not change (the generation changes only on an arm), so the notice
-                    // itself is the candidate; IDENTIFY confirms it.
-                    if let [(regs::TX_ARM_STATE, v)] = pairs[..]
-                        && self.running
-                        && (v >> 16) as u8 == DROP_TAKEOVER
-                        && self.cleared_until.is_none_or(|t| Instant::now() >= t)
-                        && self.arm_asked_at.is_none_or(|t| t.elapsed() >= ARM_ANSWER)
-                    {
-                        if self.owned_by_another() {
-                            // Stop sending, or the keepalive would take the session back.
-                            self.running = false;
-                            self.keying = false;
-                            self.taken_over = true;
-                            return Err(io::Error::new(io::ErrorKind::ConnectionAborted, TAKEN_OVER));
-                        }
-                        // Still ours: the copies of the same notice are not asked again.
-                        self.cleared_until = Some(Instant::now() + Duration::from_secs(1));
-                    }
-                }
-                return Ok(Some(i));
+                return self.take(i).map(Some);
             }
         }
+    }
+
+    /// A datagram from the radio already in the socket, without waiting.
+    fn waiting(&mut self) -> io::Result<Option<Incoming>> {
+        self.sock.set_nonblocking(true)?;
+        let mut buf = std::mem::take(&mut self.buf);
+        let r = loop {
+            match self.sock.recv_from(&mut buf) {
+                Ok((n, from)) => match self.radio.port_of(from) {
+                    Some(p) => break Ok(Some(classify(p, &buf[..n]))),
+                    None => continue,
+                },
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break Ok(None),
+                Err(e) if e.kind() == io::ErrorKind::ConnectionReset => continue,
+                Err(e) => break Err(e),
+            }
+        };
+        self.buf = buf;
+        self.sock.set_nonblocking(false)?;
+        r
+    }
+
+    /// What every datagram goes through: register values kept, and the takeover check.
+    fn take(&mut self, i: Incoming) -> io::Result<Incoming> {
+        if let Incoming::Registers(pairs) = &i {
+            self.registers.extend(pairs.iter().copied());
+            // fw/v2's notice to the old owner: TX_ARM_STATE alone, drop reason 4. Its value need
+            // not change (the generation changes only on an arm), so the notice itself is the
+            // candidate; IDENTIFY confirms it.
+            if let [(regs::TX_ARM_STATE, v)] = pairs[..]
+                && self.running
+                && (v >> 16) as u8 == DROP_TAKEOVER
+                && self.cleared_until.is_none_or(|t| Instant::now() >= t)
+                && self.arm_asked_at.is_none_or(|t| t.elapsed() >= ARM_ANSWER)
+            {
+                if self.owned_by_another() {
+                    // Stop sending, or the keepalive would take the session back.
+                    self.running = false;
+                    self.keying = false;
+                    self.taken_over = true;
+                    return Err(io::Error::new(io::ErrorKind::ConnectionAborted, TAKEN_OVER));
+                }
+                // Still ours: the copies of the same notice are not asked again.
+                self.cleared_until = Some(Instant::now() + Duration::from_secs(1));
+            }
+        }
+        Ok(i)
     }
 
     /// Keep the session going until `until`, handing every datagram to `each`.
