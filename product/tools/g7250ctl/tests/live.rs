@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use g7250ctl::measure::pwr::{self, Plan, Step};
 use g7250ctl::p2::regs;
+use g7250ctl::p2::packets::Signal;
 use g7250ctl::p2::session::{self, Incoming, Radio, Session, Setup};
 
 struct Live {
@@ -161,7 +162,7 @@ fn the_power_sweep_dry_run_keys_nothing() {
     s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
     let steps = [Step { duc_hz: 7_100_000, drive: 0 }, Step { duc_hz: 7_100_000, drive: 64 }];
     let bands = [pwr::Band { start_hz: 7_000_000, stop_hz: 7_300_000, max_mw: 100_000 }];
-    let plan = Plan { steps: &steps, key_for: Duration::from_millis(100), amplitude: 0.1, window: Duration::from_millis(500), rest: Duration::ZERO, section: "dry", load_ohm: 50, bands: &bands, power_limit_mw: None };
+    let plan = Plan { steps: &steps, key_for: Duration::from_millis(100), amplitude: 0.1, window: Duration::from_millis(500), rest: Duration::ZERO, section: "dry", load_ohm: 50, bands: &bands, power_limit_mw: None, signal: Signal::Cw };
     let mut out = Vec::new();
     let sum = pwr::run(&mut s, &plan, None, None, &mut out, &mut |_| {}).unwrap();
     assert_eq!((sum.rows, sum.keyed_steps), (2, 0), "{sum:?}");
@@ -305,7 +306,7 @@ fn a_stale_keyed_copy_does_not_key_again() {
                 }
             }
         };
-        s.key_carrier(&permit, &Carrier { duc_hz: 7_100_000, drive: 1, amplitude: 0.05, duration: Duration::from_millis(200) }, &mut |i| {
+        s.key_carrier(&permit, &Carrier { duc_hz: 7_100_000, drive: 1, amplitude: 0.05, duration: Duration::from_millis(200), signal: Signal::Cw }, &mut |i| {
             note(i, &mut trace);
             if let Incoming::Registers(p) = i {
                 keyed_seen |= p.iter().any(|(a, v)| *a == regs::TX_STATE && v & 1 != 0);

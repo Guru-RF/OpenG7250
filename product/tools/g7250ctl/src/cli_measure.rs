@@ -74,9 +74,10 @@ pub enum MeasureCmd {
         /// The CSV of `measure supply`.
         #[arg(long, value_name = "FILE")]
         supply: Option<PathBuf>,
-        /// The power CSV of the keyed steps (columns of README "P-SEN-1 data file").
+        /// A power CSV of the keyed steps (`measure pwr`, 2.3 to 2.5). Repeatable: the files are
+        /// taken together and must have the same columns.
         #[arg(long, value_name = "FILE")]
-        power: Option<PathBuf>,
+        power: Vec<PathBuf>,
         /// N, the ADC full-scale divisor, from the HIS (HIS-11). Without it the file is written
         /// with check 2.1-N failed.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..))]
@@ -266,12 +267,19 @@ pub enum MeasureCmd {
         /// The load on the antenna port in ohm (50; 25 or 100 for 2.5).
         #[arg(long, default_value_t = 50, value_name = "OHM", value_parser = clap::value_parser!(u32).range(1..=1000))]
         load_ohm: u32,
+        /// What each key sends: cw, or two-tone (two equal tones, PEP as the CW carrier at
+        /// --amplitude; only with --section 2.4-two_tone, which needs it).
+        #[arg(long, default_value = "cw", value_name = "S", value_parser = ["cw", "two-tone"])]
+        signal: String,
+        /// The spacing of the two tones in Hz (2.4: 1 kHz).
+        #[arg(long, default_value_t = 1000.0, value_name = "HZ")]
+        tone_spacing_hz: f64,
     },
 }
 
 pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
     match cmd {
-        MeasureCmd::Pwr { target, out, freqs, drives, key, key_ms, power_limit_mw, amplitude, mode_class, window, rest, meter, readings, section, load_ohm } => pwr_cmd(
+        MeasureCmd::Pwr { target, out, freqs, drives, key, key_ms, power_limit_mw, amplitude, mode_class, window, rest, meter, readings, section, load_ohm, signal, tone_spacing_hz } => pwr_cmd(
             policy,
             target,
             &PwrArgs {
@@ -289,6 +297,7 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
                 readings: readings.as_deref(),
                 section: section.as_deref(),
                 load_ohm: *load_ohm,
+                two_tone: (signal == "two-tone").then_some(*tone_spacing_hz),
             },
         ),
         MeasureCmd::Rx { target, secret, params, f0, delta, samples, backup, result, compare, keep, meter, rf_off_mw } => rx_cmd(
@@ -303,7 +312,7 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
         MeasureCmd::Sen1File { target, meta, supply, power, n_divisor, coupler, envelope_samples, out_dir } => sen1_file_cmd(
             policy,
             target,
-            &Sen1Args { meta, supply: supply.as_deref(), power: power.as_deref(), n_divisor: *n_divisor, coupler: *coupler, envelope_samples: *envelope_samples, out_dir },
+            &Sen1Args { meta, supply: supply.as_deref(), power, n_divisor: *n_divisor, coupler: *coupler, envelope_samples: *envelope_samples, out_dir },
         ),
         MeasureCmd::Rxlevel { target, out, f0, rates, samples, points, iq } => rxlevel_cmd(policy, target, out, *f0, rates, *samples as usize, points.as_deref(), iq.as_deref()),
         MeasureCmd::Sen { target, out, refs, window, points } => {
@@ -525,6 +534,8 @@ struct PwrArgs<'a> {
     readings: Option<&'a std::path::Path>,
     section: Option<&'a str>,
     load_ohm: u32,
+    /// --signal two-tone with its spacing.
+    two_tone: Option<f64>,
 }
 
 fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
@@ -535,12 +546,17 @@ fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
         return Err((exit::USAGE, "--key needs --meter or --readings: the drive rises only after the wattmeter has been read (6.2)".into()));
     }
     let section = match (a.section, a.key) {
-        (Some("2.4-two_tone"), _) => return Err((exit::USAGE, "--section 2.4-two_tone needs a two-tone signal, which g7250ctl does not send yet".into())),
         (Some(s), _) if !pwr::SECTIONS.contains(&s) => return Err((exit::USAGE, format!("--section {s}: one of {}", pwr::SECTIONS.join(", ")))),
         (Some(s), _) => s,
         (None, true) => return Err((exit::USAGE, format!("--key needs --section ({})", pwr::SECTIONS.join(", ")))),
         (None, false) => "dry",
     };
+    match (section == "2.4-two_tone", a.two_tone) {
+        (true, None) => return Err((exit::USAGE, "--section 2.4-two_tone needs --signal two-tone".into())),
+        (false, Some(_)) => return Err((exit::USAGE, "--signal two-tone is for --section 2.4-two_tone only".into())),
+        (_, Some(s)) if !(10.0..=5000.0).contains(&s) => return Err((exit::USAGE, format!("--tone-spacing-hz {s}: 10 to 5000 Hz"))),
+        _ => {}
+    }
     if !(0.0..=1.0).contains(&a.amplitude) {
         return Err((exit::USAGE, "--amplitude is a fraction of full scale, 0 to 1".into()));
     }
@@ -604,6 +620,7 @@ fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
         load_ohm: a.load_ohm,
         bands: &bands,
         power_limit_mw: a.power_limit_mw,
+        signal: a.two_tone.map_or(g7250ctl::p2::packets::Signal::Cw, |spacing_hz| g7250ctl::p2::packets::Signal::TwoTone { spacing_hz }),
     };
     let mut say = |m: &str| {
         eprint!("{m}");
@@ -732,7 +749,7 @@ fn supply_cmd(policy: Policy, target: &Target, out: &std::path::Path, points: Op
 struct Sen1Args<'a> {
     meta: &'a std::path::Path,
     supply: Option<&'a std::path::Path>,
-    power: Option<&'a std::path::Path>,
+    power: &'a [PathBuf],
     n_divisor: Option<u16>,
     coupler: Option<u8>,
     envelope_samples: bool,
@@ -785,7 +802,16 @@ fn sen1_file_cmd(policy: Policy, target: &Target, a: &Sen1Args) -> Outcome {
     let csv = |p: Option<&std::path::Path>| -> Result<Option<datafile::Csv>, (u8, String)> {
         p.map(|p| datafile::parse_csv(&read(p)?).map_err(|e| (exit::USAGE, format!("{}: {e}", p.display())))).transpose()
     };
-    let (supply, power) = (csv(a.supply)?, csv(a.power)?);
+    let supply = csv(a.supply)?;
+    let mut power: Option<datafile::Csv> = None;
+    for p in a.power {
+        let c = csv(Some(p))?.expect("given");
+        match &mut power {
+            None => power = Some(c),
+            Some(all) if all.header == c.header => all.rows.extend(c.rows),
+            Some(_) => return Err((exit::USAGE, format!("{}: its columns differ from the first --power file", p.display()))),
+        }
+    }
     if supply.is_none() && power.is_none() {
         return Err((exit::USAGE, "give --supply, --power or both".into()));
     }

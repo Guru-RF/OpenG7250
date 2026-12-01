@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use g7250ctl::p2::packets::{self, port};
+use g7250ctl::p2::packets::{self, port, Signal};
 use g7250ctl::p2::regs;
 use g7250ctl::p2::session::{self, ArmResult, Carrier, Incoming, KeyPermit, Radio, Session, Setup};
 
@@ -354,7 +354,7 @@ fn a_key_starts_the_stream_before_ptt_and_ends_with_ptt_and_pa_enable_clear() {
     s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
     let arm = s.arm(4, Duration::from_millis(500)).unwrap();
     let permit = KeyPermit::grant(true, true, &arm).unwrap();
-    let car = Carrier { duc_hz: 7_100_000, drive: 40, amplitude: 0.5, duration: Duration::from_millis(200) };
+    let car = Carrier { duc_hz: 7_100_000, drive: 40, amplitude: 0.5, duration: Duration::from_millis(200), signal: Signal::Cw };
     let keyed = s.key_carrier(&permit, &car, &mut |_| {}).unwrap();
     assert!(keyed >= Duration::from_millis(200) && keyed < Duration::from_millis(400), "{keyed:?}");
     s.stop().unwrap();
@@ -378,19 +378,46 @@ fn a_key_starts_the_stream_before_ptt_and_ends_with_ptt_and_pa_enable_clear() {
 }
 
 #[test]
+fn a_two_tone_key_sends_two_equal_tones_continuous_over_the_packets() {
+    use g7250ctl::measure::spectrum::strongest_tone;
+    let f = fake(ArmAnswer::Accept);
+    let mut s = Session::new(client(), f.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    let arm = s.arm(4, Duration::from_millis(500)).unwrap();
+    let permit = KeyPermit::grant(true, true, &arm).unwrap();
+    let car = Carrier { duc_hz: 7_100_000, drive: 10, amplitude: 0.5, duration: Duration::from_millis(150), signal: Signal::TwoTone { spacing_hz: 1000.0 } };
+    s.key_carrier(&permit, &car, &mut |_| {}).unwrap();
+    s.disarm().unwrap();
+    s.stop().unwrap();
+    thread::sleep(Duration::from_millis(50));
+    // The I&Q of the key, in order: 24-bit (I, Q) after the 4-byte sequence number.
+    let i24 = |b: &[u8]| (u32::from_be_bytes([b[0], b[1], b[2], 0]) as i32) >> 8;
+    let iq: Vec<(i32, i32)> = by_port(&f, port::DUC_IQ).iter().flat_map(|(p, _)| p[4..].chunks(6).map(|c| (i24(&c[0..3]), i24(&c[3..6]))).collect::<Vec<_>>()).collect();
+    assert!(iq.len() >= 8 * packets::DUC_SAMPLES, "{} samples", iq.len());
+    let amp = (0.5 * 8_388_607.0) as i32;
+    assert_eq!(iq[0], (amp, 0), "the peak envelope is the amplitude, as CW");
+    assert!(iq.iter().all(|x| x.0.abs() <= amp && x.1 == 0));
+    // Two equal tones at +-500 Hz: the strongest at 500 Hz either side, its image as strong.
+    let t = strongest_tone(&iq[..4096], packets::DUC_RATE as f64, 50.0).unwrap();
+    assert!((t.offset_hz.abs() - 500.0).abs() < 2.0 && t.image_db.abs() < 0.5, "{t:?}");
+    // Continuous over the packet edges: the samples are the generator's, start to end.
+    assert_eq!(iq[..2400], packets::signal_samples(Signal::TwoTone { spacing_hz: 1000.0 }, amp, 0, 2400)[..]);
+}
+
+#[test]
 fn a_key_is_capped() {
     let f = fake(ArmAnswer::Accept);
     let mut s = Session::new(client(), f.radio);
     s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
     let arm = s.arm(4, Duration::from_millis(500)).unwrap();
     let permit = KeyPermit::grant(true, true, &arm).unwrap();
-    let car = Carrier { duc_hz: 7_100_000, drive: 1, amplitude: 0.1, duration: Duration::from_secs(30) };
+    let car = Carrier { duc_hz: 7_100_000, drive: 1, amplitude: 0.1, duration: Duration::from_secs(30), signal: Signal::Cw };
     let keyed = s.key_carrier(&permit, &car, &mut |_| {}).unwrap();
     assert!(keyed < session::MAX_KEY + Duration::from_millis(100), "{keyed:?}");
 }
 
 fn sweep_plan<'a>(steps: &'a [g7250ctl::measure::pwr::Step], bands: &'a [g7250ctl::measure::pwr::Band], section: &'a str) -> g7250ctl::measure::pwr::Plan<'a> {
-    g7250ctl::measure::pwr::Plan { steps, key_for: Duration::from_millis(150), amplitude: 0.5, window: Duration::from_millis(150), rest: Duration::from_millis(50), section, load_ohm: 50, bands, power_limit_mw: Some(50_000) }
+    g7250ctl::measure::pwr::Plan { steps, key_for: Duration::from_millis(150), amplitude: 0.5, window: Duration::from_millis(150), rest: Duration::from_millis(50), section, load_ohm: 50, bands, power_limit_mw: Some(50_000), signal: Signal::Cw }
 }
 
 /// The runs of High Priority packets with PTT set: (first, last) time of each.
@@ -538,7 +565,7 @@ fn high_priority_packets_are_numbered_from_1_per_session() {
     s.pump(Instant::now() + Duration::from_millis(350), &mut |_| {}).unwrap();
     let arm = s.arm(4, Duration::from_millis(500)).unwrap();
     let permit = KeyPermit::grant(true, true, &arm).unwrap();
-    s.key_carrier(&permit, &Carrier { duc_hz: 7_100_000, drive: 1, amplitude: 0.1, duration: Duration::from_millis(150) }, &mut |_| {}).unwrap();
+    s.key_carrier(&permit, &Carrier { duc_hz: 7_100_000, drive: 1, amplitude: 0.1, duration: Duration::from_millis(150), signal: Signal::Cw }, &mut |_| {}).unwrap();
     s.stop().unwrap();
     thread::sleep(Duration::from_millis(50));
     let first = hp_numbers(&f);
@@ -579,7 +606,7 @@ fn the_stale_keyed_copy_is_fenced() {
     assert!(s.send_stale_keyed_copy().unwrap_err().to_string().contains("no key"));
     let arm = s.arm(4, Duration::from_millis(500)).unwrap();
     let permit = KeyPermit::grant(true, true, &arm).unwrap();
-    s.key_carrier(&permit, &Carrier { duc_hz: 7_100_000, drive: 1, amplitude: 0.1, duration: Duration::from_millis(120) }, &mut |_| {}).unwrap();
+    s.key_carrier(&permit, &Carrier { duc_hz: 7_100_000, drive: 1, amplitude: 0.1, duration: Duration::from_millis(120), signal: Signal::Cw }, &mut |_| {}).unwrap();
     let last = s.hp_last_number();
     let n = s.send_stale_keyed_copy().unwrap();
     assert!(n < last, "{n} is older than {last}");
@@ -602,7 +629,7 @@ fn a_ptt_edge_comes_30_ms_after_the_arm_and_after_the_last_ptt() {
     s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
     let arm = s.arm(4, Duration::from_millis(500)).unwrap();
     let permit = KeyPermit::grant(true, true, &arm).unwrap();
-    let car = Carrier { duc_hz: 7_100_000, drive: 1, amplitude: 0.1, duration: Duration::from_millis(100) };
+    let car = Carrier { duc_hz: 7_100_000, drive: 1, amplitude: 0.1, duration: Duration::from_millis(100), signal: Signal::Cw };
     s.key_carrier(&permit, &car, &mut |_| {}).unwrap();
     s.key_carrier(&permit, &car, &mut |_| {}).unwrap();
     s.stop().unwrap();
@@ -628,7 +655,7 @@ fn general_ddc_and_duc_specific_carry_sequence_number_0() {
     s.set_ddc0_rate(Some(96)).unwrap();
     let arm = s.arm(4, Duration::from_millis(500)).unwrap();
     let permit = KeyPermit::grant(true, true, &arm).unwrap();
-    s.key_carrier(&permit, &Carrier { duc_hz: 7_100_000, drive: 1, amplitude: 0.1, duration: Duration::from_millis(100) }, &mut |_| {}).unwrap();
+    s.key_carrier(&permit, &Carrier { duc_hz: 7_100_000, drive: 1, amplitude: 0.1, duration: Duration::from_millis(100), signal: Signal::Cw }, &mut |_| {}).unwrap();
     s.stop().unwrap();
     thread::sleep(Duration::from_millis(50));
     let seq = |p: &Vec<u8>| u32::from_be_bytes([p[0], p[1], p[2], p[3]]);

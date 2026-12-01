@@ -50,6 +50,7 @@ fn run(offset: u16, dir: &Path, extra: &[&str]) -> (Option<i32>, String) {
         .arg(sp)
         .arg("--power")
         .arg(pp)
+        .args(if dir.join("power2.csv").exists() { vec![std::ffi::OsString::from("--power"), dir.join("power2.csv").into()] } else { vec![] })
         .arg("--out-dir")
         .arg(dir)
         .args(extra)
@@ -70,6 +71,11 @@ const NAME: &str = "0200000000aa-P-SEN-1-20261215T100000Z.json";
 fn a_run_that_passes_writes_the_file_with_the_encoded_value() {
     let d = scratch("pass");
     inputs(&d);
+    // The 2.4 steps in a second --power file, as two sweeps give them.
+    let all = std::fs::read_to_string(d.join("power.csv")).unwrap();
+    let (keep, two_four): (Vec<&str>, Vec<&str>) = all.lines().partition(|l| !l.contains(",2.4-"));
+    std::fs::write(d.join("power.csv"), keep.join("\n") + "\n").unwrap();
+    std::fs::write(d.join("power2.csv"), format!("{}\n{}\n", keep[0], two_four.join("\n"))).unwrap();
     let (code, text) = run(fake(Some("7250-0042")), &d, &["--n-divisor", "4000"]);
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains(&format!("{NAME} written: verdict pass")), "{text}");
@@ -90,6 +96,17 @@ fn a_run_that_passes_writes_the_file_with_the_encoded_value() {
         assert!(j.contains(want), "{want}\n{j}");
     }
     assert_eq!(j.matches("\"used\":true").count(), 7 + 5 + 2 + 2, "every row used");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn power_files_with_other_columns_are_refused() {
+    let d = scratch("cols");
+    inputs(&d);
+    std::fs::write(d.join("power2.csv"), "unix_time,section\n1,2.3\n").unwrap();
+    let (code, text) = run(fake(Some("7250-0042")), &d, &["--n-divisor", "4000"]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("its columns differ from the first --power file"), "{text}");
     std::fs::remove_dir_all(&d).unwrap();
 }
 

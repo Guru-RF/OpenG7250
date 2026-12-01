@@ -150,6 +150,40 @@ pub fn duc_iq(seq: u32, i: i32, q: i32) -> Vec<u8> {
     p
 }
 
+/// What a key sends as DUC0 I&Q (B10.7), at the I&Q amplitude of the key.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Signal {
+    /// A constant (I, Q): a carrier at the DUC0 frequency.
+    #[default]
+    Cw,
+    /// Two equal tones at DUC0 ± spacing / 2, each at half the amplitude, so that the peak
+    /// envelope (PEP) is the amplitude, as a CW carrier's (measurement-protocols.md 2.4). The
+    /// samples are I = A cos(2π (spacing / 2) t), Q = 0.
+    TwoTone { spacing_hz: f64 },
+}
+
+/// The samples `start .. start + n` of `signal` at amplitude `amp` (counts) and `DUC_RATE`.
+pub fn signal_samples(signal: Signal, amp: i32, start: u64, n: usize) -> Vec<(i32, i32)> {
+    match signal {
+        Signal::Cw => vec![(amp, 0); n],
+        Signal::TwoTone { spacing_hz } => {
+            let w = std::f64::consts::PI * spacing_hz / DUC_RATE as f64;
+            (0..n as u64).map(|k| ((amp as f64 * (w * (start + k) as f64).cos()).round() as i32, 0)).collect()
+        }
+    }
+}
+
+/// DUC0 I&Q packet (B10.7) of the samples given (240 of them), MSB first.
+pub fn duc_iq_samples(seq: u32, samples: &[(i32, i32)]) -> Vec<u8> {
+    let mut p = Vec::with_capacity(4 + 6 * samples.len());
+    p.extend(seq.to_be_bytes());
+    for (i, q) in samples {
+        p.extend(&i.to_be_bytes()[1..]);
+        p.extend(&q.to_be_bytes()[1..]);
+    }
+    p
+}
+
 /// Register packet (B8.1): sequence number, then (address u16, value u32) pairs; 4 + 6n bytes,
 /// 1 <= n <= 240.
 pub fn registers(seq: u32, pairs: &[(u16, u32)]) -> Vec<u8> {
@@ -248,6 +282,23 @@ pub fn parse_ddc(p: &[u8]) -> Option<DdcPacket> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_two_tone_signal() {
+        let amp = 4_000_000;
+        assert_eq!(signal_samples(Signal::Cw, amp, 7, 3), vec![(amp, 0); 3]);
+        assert_eq!(duc_iq_samples(1, &signal_samples(Signal::Cw, 0x123456, 0, DUC_SAMPLES)), duc_iq(1, 0x123456, 0), "CW: the same bytes as before");
+        // 1 kHz spacing: tones at +-500 Hz, the envelope's period 2 ms (384 samples).
+        let s = signal_samples(Signal::TwoTone { spacing_hz: 1000.0 }, amp, 0, 768);
+        assert_eq!(s[0], (amp, 0), "the peak is the amplitude: PEP as CW");
+        assert!(s.iter().all(|x| x.0.abs() <= amp && x.1 == 0));
+        assert_eq!(s[192].0, -amp, "half a period of 500 Hz later");
+        // Continuous across packets: samples 240.. are the same however they are cut.
+        assert_eq!(signal_samples(Signal::TwoTone { spacing_hz: 1000.0 }, amp, 240, 10), s[240..250].to_vec());
+        // The mean power is half the CW power (mean = PEP / 2, 2.4).
+        let p: f64 = s.iter().map(|x| (x.0 as f64 / amp as f64).powi(2)).sum::<f64>() / s.len() as f64;
+        assert!((p - 0.5).abs() < 1e-3, "{p}");
+    }
 
     #[test]
     fn phase_words() {

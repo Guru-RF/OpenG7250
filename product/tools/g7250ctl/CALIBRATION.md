@@ -44,7 +44,7 @@ Every keyed step needs ON8ST's go.
 |---|---|---|
 | P-SEN-1, P-SEN-5 | `measure sen` | raw words and registers against reference values, one CSV row per point; the fit is offline |
 | P-SEN-2 (protocol 3) | `measure sen` for the words; the scope times typed in | read rates and response times need a scope; its temperature and current steps need `GET_SENSORS_RAW` (0098, O3). No command of its own yet |
-| P-SEN-1 (protocol 2) | `measure supply`, then `measure sen1-file` | the supply step 2.2 now; the data file of measurement-protocols.md 0.5 with the fits, the checks and the Table P-2 bytes once the keyed steps 2.3 to 2.5 are logged |
+| P-SEN-1 (protocol 2) | `measure supply`, `measure pwr` (2.3, 2.4-cw and 2.4-two_tone with `--signal two-tone`, 2.5), then `measure sen1-file` | the supply step 2.2 now; the data file of measurement-protocols.md 0.5 with the fits, the checks and the Table P-2 bytes once the keyed steps 2.3 to 2.5 are logged |
 | P-PWR-1 (protocol 6.2) | `measure pwr --section 6.2`, then `measure pwr1-file` | the data file with the mean power per drive and band, checks 6.2-a to 6.2-e and the Table P-4 bytes, from two runs or more |
 | P-PWR-2, P-PWR-1, P-PWR-3 | `measure pwr` | the dry run now. The keyed sweep (protocols 2.3, 2.4-cw, 2.5 and 6.2: P-PWR-1 with drives 0, 16, ... 240, 255 per band) takes the wattmeter reading per step and stops at the band limit and on any fault; it needs `tx` bit 4 = 1 or the measurement build (see Open) |
 | P-RX-2 | `measure rx`, then `measure rx1-file` | confirms a candidate from the logic capture (T-B6-28); the data file of protocol 1.3 from the capture and both runs. The capture itself is not a g7250ctl step |

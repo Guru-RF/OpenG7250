@@ -15,7 +15,7 @@ use std::io;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
-use super::packets::{self, port, DdcPacket, HighPriority, HpStatus};
+use super::packets::{self, port, DdcPacket, HighPriority, HpStatus, Signal};
 use super::regs;
 
 /// Where the radio's ports are: port p of the radio is reached at (ip, p + offset). On a real
@@ -225,9 +225,11 @@ impl KeyPermit {
 pub struct Carrier {
     pub duc_hz: u64,
     pub drive: u8,
-    /// I&Q amplitude as a fraction of full scale.
+    /// I&Q amplitude as a fraction of full scale (for a two-tone signal, the peak envelope).
     pub amplitude: f64,
     pub duration: Duration,
+    /// What the I&Q carries: a CW carrier, or two equal tones.
+    pub signal: Signal,
 }
 
 pub struct Session {
@@ -426,14 +428,21 @@ impl Session {
         self.hp.duc0 = packets::duc_word(c.duc_hz, &self.tx_ranges);
         self.hp.drive = c.drive;
         self.keying = true;
-        let r = self.key_inner(duration, amp, each);
+        let r = self.key_inner(duration, amp, c.signal, each);
         let u = self.unkey();
         let keyed = r?;
         u?;
         Ok(keyed)
     }
 
-    fn key_inner(&mut self, duration: Duration, amp: i32, each: &mut dyn FnMut(&Incoming)) -> io::Result<Duration> {
+    fn key_inner(&mut self, duration: Duration, amp: i32, signal: Signal, each: &mut dyn FnMut(&Incoming)) -> io::Result<Duration> {
+        // The sample count of the key, so that a two-tone signal is continuous across packets.
+        let mut n: u64 = 0;
+        let block = |n: &mut u64| {
+            let v = packets::signal_samples(signal, amp, *n, packets::DUC_SAMPLES);
+            *n += packets::DUC_SAMPLES as u64;
+            v
+        };
         // B11.6a, unnumbered mode and before numbered mode engages: a 0->1 edge less than 10 ms
         // after the arm confirmation, or after the last packet with PTT 1, is ignored and not
         // latched, so the whole key would be lost. Keep the session alive until EDGE_GAP past
@@ -445,7 +454,8 @@ impl Session {
         self.send(port::GENERAL, |s| packets::general(s, hw, true))?;
         // Prime the FIFO with 10 ms of I&Q, then the edge (B10.5: start with or before PTT).
         for _ in 0..8 {
-            self.send(port::DUC_IQ, |s| packets::duc_iq(s, amp, 0))?;
+            let b = block(&mut n);
+            self.send(port::DUC_IQ, |s| packets::duc_iq_samples(s, &b))?;
         }
         self.hp.ptt = true;
         self.send_hp()?;
@@ -457,7 +467,8 @@ impl Session {
         let r = (|| {
             while t0.elapsed() < duration {
                 if Instant::now() >= next {
-                    self.send(port::DUC_IQ, |s| packets::duc_iq(s, amp, 0))?;
+                    let b = block(&mut n);
+                    self.send(port::DUC_IQ, |s| packets::duc_iq_samples(s, &b))?;
                     next += period;
                 }
                 if Instant::now() >= self.last_cc + self.keepalive {

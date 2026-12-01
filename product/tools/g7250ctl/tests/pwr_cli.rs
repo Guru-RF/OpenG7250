@@ -16,8 +16,10 @@ fn a_keyed_sweep_needs_the_meter_and_a_section() {
     for (extra, why) in [
         (&["--key", "--power-limit-mw", "5000", "--section", "2.3"][..], "--key needs --meter or --readings"),
         (&["--key", "--power-limit-mw", "5000", "--meter"][..], "--key needs --section"),
-        (&["--key", "--power-limit-mw", "5000", "--meter", "--section", "2.4-two_tone"][..], "two-tone signal"),
-        (&["--section", "7.1"][..], "--section 7.1: one of 2.3, 2.4-cw, 2.5, 6.2"),
+        (&["--key", "--power-limit-mw", "5000", "--meter", "--section", "2.4-two_tone"][..], "--section 2.4-two_tone needs --signal two-tone"),
+        (&["--key", "--power-limit-mw", "5000", "--meter", "--section", "2.3", "--signal", "two-tone"][..], "--signal two-tone is for --section 2.4-two_tone only"),
+        (&["--key", "--power-limit-mw", "5000", "--meter", "--section", "2.4-two_tone", "--signal", "two-tone", "--tone-spacing-hz", "9000"][..], "10 to 5000 Hz"),
+        (&["--section", "7.1"][..], "--section 7.1: one of 2.3, 2.4-cw, 2.4-two_tone, 2.5, 6.2"),
         (&["--key", "--meter", "--section", "2.3"][..], "--key needs --power-limit-mw"),
     ] {
         let (code, text) = pwr(extra);

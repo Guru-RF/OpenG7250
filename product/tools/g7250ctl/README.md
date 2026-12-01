@@ -455,7 +455,7 @@ its own confirmation.
     `GET_SENSORS_RAW` (0098) is not in force: source `hp_status`.
   - Columns: `unix_time`, `label`, `supply_set_mV`, `dmm_mV`, `words`, `raw_mean`, `raw_min`,
     `raw_max`.
-- `measure sen1-file <host> --meta FILE [--supply FILE.csv] [--power FILE.csv] [--n-divisor N]
+- `measure sen1-file <host> --meta FILE [--supply FILE.csv] [--power FILE.csv...] [--n-divisor N]
   [--coupler 1|2] [--envelope-samples] --out-dir DIR` writes the P-SEN-1 data file of
   measurement-protocols.md 0.5. Nothing is written to the radio.
   - It reads the unit's MAC, serial and build from the radio (IDENTIFY, P2 discovery) and
@@ -484,7 +484,8 @@ its own confirmation.
   - Only when every check passes does the verdict read "pass" and the file hold `encoded` (the
     Table P-2 bytes). The tool then prints the `calibration add` line that stores it. Otherwise
     it exits 1.
-  - The power CSV comes from the keyed steps (2.3 to 2.5, under 0105). Its columns:
+  - The power CSVs come from the keyed steps (2.3 to 2.5, under 0105). `--power` is
+    repeatable, one file per sweep; the files must have the same columns. Their columns:
     `unix_time`, `section` (`2.3`, `2.4-cw`, `2.4-two_tone` or `2.5`), `band_index`, `freq_Hz`,
     `drive`, `load_ohm`, `keyed_ms`, `words`, `meter_fwd_mW`, `meter_rev_mW`, `raw_fwd_mean`,
     `raw_fwd_min`, `raw_fwd_max`, `raw_rev_mean`, `raw_exc_mean`.
@@ -534,10 +535,21 @@ its own confirmation.
   - `--meter` asks the wattmeter reading after each step: `fwd_mW=VALUE [rev_mW=VALUE]`, or
     `q` to stop. `--readings FILE` reads the lines from a file. `--key` needs one of them: the
     drive rises only after the wattmeter has been read (6.2).
-  - `--key` also needs `--section` (2.3, 2.4-cw, 2.5 or 6.2), and on each frequency the drives
-    must rise, starting at 25 or below (10 % of full scale, 0105 item 4). A frequency whose
-    band maximum is 0 W in the record (50 MHz until P-PWR-2) is not keyed. `2.4-two_tone` is
-    refused: g7250ctl does not send a two-tone signal yet. A dry run's section is `dry`.
+  - `--key` also needs `--section` (2.3, 2.4-cw, 2.4-two_tone, 2.5 or 6.2), and on each
+    frequency the drives must rise, starting at 25 or below (10 % of full scale, 0105 item 4). A
+    frequency whose band maximum is 0 W in the record (50 MHz until P-PWR-2) is not keyed. A
+    dry run's section is `dry`.
+  - `--signal two-tone [--tone-spacing-hz HZ]` (default 1000, 10 to 5000) makes each key send
+    two equal tones as DUC I&Q, generated host-side: I = A cos(2π (spacing / 2) t), Q = 0. The
+    tones sit at DUC0 ± spacing / 2, each at half of `--amplitude`, so the peak envelope (PEP)
+    is that of a CW carrier at the same `--amplitude`, and the mean is half of it (2.4).
+    - The samples run on over the packet edges, and the I&Q stream feeds the whole key as for
+      CW.
+    - It keys nothing by itself; every `--key` rule above applies.
+    - It goes with `--section 2.4-two_tone` only, and that section needs it.
+    - For 2.4, run the CW step (`--section 2.4-cw`) and the two-tone step with the same
+      `--freq`, `--drive` and `--amplitude`, and check on the wattmeter that the PEP is the
+      same.
   - The stop rules, read after every step (`TX_STATE`, `LIMIT_STATUS`, `TX_ARM_STATE`,
     `SAFETY_STATE`, `FAULT_CODE`):
     - The sweep stops, with exit 1 and "STOP: ..." in the output and on the row, on:

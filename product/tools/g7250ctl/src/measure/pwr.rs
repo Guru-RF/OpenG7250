@@ -21,6 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::capture::{self, Capture, Stats};
 use super::psen1::POWER_COLUMNS;
 use crate::p2::regs;
+use crate::p2::packets::Signal;
 use crate::p2::session::{Carrier, Incoming, KeyPermit, Session};
 
 /// A TX range of the capability record (`tx_band`, B4.8): start and stop in Hz.
@@ -50,9 +51,9 @@ pub fn band_index(bands: &[Band], hz: u64) -> Option<usize> {
 /// 0105 item 4: before P-PWR-1 exists, a keyed sweep starts at 10 % of full scale.
 pub const FIRST_DRIVE_MAX: u8 = 25;
 
-/// The sections of the protocols file a keyed sweep can log (a two-tone signal is not one g7250ctl
-/// sends yet, so `2.4-two_tone` is not among them).
-pub const SECTIONS: [&str; 4] = ["2.3", "2.4-cw", "2.5", "6.2"];
+/// The sections of the protocols file a keyed sweep can log; `2.4-two_tone` keys the two-tone
+/// signal, every other one CW.
+pub const SECTIONS: [&str; 5] = ["2.3", "2.4-cw", "2.4-two_tone", "2.5", "6.2"];
 
 /// The keyed grid rules: on each frequency the drives rise, and the first is at most 10 % of full
 /// scale (0105 item 4); a frequency whose band maximum is 0 W (50 MHz until P-PWR-2) is not keyed.
@@ -240,6 +241,8 @@ pub struct Plan<'a> {
     pub bands: &'a [Band],
     /// The session limit on forward power, if one is set.
     pub power_limit_mw: Option<u32>,
+    /// What each key sends: CW, or two tones for 2.4.
+    pub signal: Signal,
 }
 
 /// How a sweep ended.
@@ -295,7 +298,7 @@ pub fn run(s: &mut Session, plan: &Plan, permit: Option<&KeyPermit>, meter: Opti
                 let mut c = Capture { fill: capture::status_fill(s)?, ..Default::default() };
                 let mut words = [Stats::default(); 5];
                 let mut overloads = 0;
-                let car = Carrier { duc_hz: step.duc_hz, drive: step.drive, amplitude: plan.amplitude, duration: plan.key_for };
+                let car = Carrier { duc_hz: step.duc_hz, drive: step.drive, amplitude: plan.amplitude, duration: plan.key_for, signal: plan.signal };
                 // PTT is set inside key_carrier only, and cleared before it returns, error or not.
                 let keyed = s.key_carrier(p, &car, &mut |i| {
                     if let Incoming::HpStatus(h) = i {
