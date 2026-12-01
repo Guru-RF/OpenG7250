@@ -12,16 +12,22 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SPEC = ROOT / "product/spec/spec"
-OUT = Path(__file__).resolve().parent
+# G7250_SPEC_DIR and G7250_CATALOGUE_OUT: a trial build against another spec text, written elsewhere (no product/spec
+# change); without them the build reads this tree's product/spec and writes the catalogue here
+SPEC = Path(os.environ.get("G7250_SPEC_DIR") or ROOT / "product/spec/spec")
+OUT = Path(os.environ.get("G7250_CATALOGUE_OUT") or Path(__file__).resolve().parent)
 
 ROW = re.compile(r"^\| (T-[A-C]\d{1,2}-\d{2,3}) \| (.*) \|\s*$")  # T-A1-100 on (0082)
+# Annex X3's proposed emulator tests (spec d5e64c7: "Proposed, not in force"; ids T-A3-E01 .., T-B10-E01 ..): their
+# own rows, kept apart from the tests in force; at acceptance they take the next free numbers (spec's plan)
+PROPOSED_ROW = re.compile(r"^\| (T-[A-C]\d{1,2}-E\d{2}) \| (.*) \|\s*$")
 
 # --- requirement references -------------------------------------------------------------
 SEC = re.compile(r"(?<![\w.])([ABC]\d{1,2}(?:\.\d{1,2}[a-z]?){0,2})(?![\w])")
@@ -447,6 +453,23 @@ def parse(path: Path, part: str) -> list[dict]:
     return tests
 
 
+def parse_proposed(path: Path) -> list[dict]:
+    """Annex X3's proposed emulator tests: the emulator target (their reason to exist), the fixtures their bodies
+    use (t_emu_a3, t_emu_b10), never pending: their keyed halves are named parts until the TX path (M4)."""
+    out = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        m = PROPOSED_ROW.match(line)
+        if m:
+            tid, desc = m.groups()
+            out.append({"id": tid, "origin": "spec-proposed", "part": "A-B", "title": desc,
+                        "reqs": reqs_of(tid, desc), "scope": "v1.0", "target": "emulator", "also": [],
+                        "needs": ["hw.observe"] if tid not in ("T-A3-E09",) else [], "pending": [],
+                        "tx_part": False,
+                        "notes": ["proposed, not in force (Annex X3): the id changes at acceptance; the halves that "
+                                  "need the TX path are named parts (M4)"]})
+    return out
+
+
 def git(*args: str) -> str:
     try:
         return subprocess.run(["git", "-C", str(ROOT), *args], check=True,
@@ -546,6 +569,12 @@ def main() -> int:
             c["timeout_s"] = TIMEOUTS[t["id"]]
         tests.append({"id": t["id"], "origin": "spec", "part": t["part"],
                       "title": t["desc"], "reqs": reqs_of(t["id"], t["desc"]), **c})
+    for t in parse_proposed(ni):
+        if t["id"] in seen:
+            print(f"duplicate test id {t['id']}", file=sys.stderr)
+            return 1
+        seen.add(t["id"])
+        tests.append(t)
     for tid, desc, reqs, needs in BENCH_TESTS:
         tests.append({"id": tid, "origin": "testbench", "part": "A-B", "title": desc,
                       "reqs": reqs, "needs": needs, "notes": ["TX frozen until the "
