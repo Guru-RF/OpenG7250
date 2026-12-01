@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "0349620",
-  "sha256_of_inputs": "a99ff864b409bf3d414bf51f8f94edaeaaeff1b64554bf4ba5a6e37dc783c293"
+  "commit": "2fc2667",
+  "sha256_of_inputs": "3bffe8f201a4307eee03484106a30d6f4b52eee2fb6f0dff998af6b16d502378"
  },
  "his": {
   "commit": "069ea0b"
@@ -6851,9 +6851,12 @@
    "id": "T-B10-10",
    "origin": "spec",
    "part": "A-B",
-   "title": "A DUC rate other than 192 or bits other than 24 refuses TX IQ and keeps the PA off, with a reason.",
+   "title": "A DUC rate other than 192 or bits other than 24 refuses TX IQ and keeps the PA off, `STREAM_STATUS` DUC0 reason 3 (rate) or 4 (bits); where several reasons apply, the DUC byte carries the first in the order of Table B8-3 (so 12 for EER before 3, and 2 or 14 before 3 and 4) (B10.6; Table B8-3).",
    "reqs": [
-    "B10"
+    "B10",
+    "B8",
+    "B10.6",
+    "Table B8-3"
    ],
    "scope": "v1.0",
    "target": "needs-radio",
