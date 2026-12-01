@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""model.proposed (2026-12-01): an uncounted trial of proposed decisions, no emulator. Holds when:
-- without G7250_MODEL_PROPOSED the endpoint has no "model" (every counted run);
-- with G7250_MODEL_PROPOSED="0084, 0085,0106" the endpoint's model.proposed is ["0084", "0085", "0106"] (the bench's
-  tb/proposed rows run only on a target that lists their decision);
+"""emulator.proposed (2026-12-01, was model.proposed): an uncounted trial of proposed decisions, no emulator. Holds when:
+- without G7250_MODEL_PROPOSED the endpoint has no "emulator" block and no "model" (every counted run);
+- with G7250_MODEL_PROPOSED="0084, 0085,0106" the endpoint's emulator.proposed is ["0084", "0085", "0106"] (the
+  bench's tb/proposed rows run only on a target that lists their decision);
+- with it or without it, the endpoint still reads as an emulator by the bench's own test (tb core.py:
+  "hw.observe" in fixtures and "model" not in endpoint): a "model" key made the bench count radio-time waits in
+  host time, and the trial of 2026-12-01 lost 21 tests to it;
 - lane/run_info.py records model_proposed and its line says "an uncounted trial".
 
   python3 tests/baseline/model_proposed_check.py
@@ -27,10 +30,13 @@ import sys, json; sys.path.insert(0, "harness/g7250emu"); import benchnet
 b = type("B", (), {})()
 for k, v in (("radio_ip", "169.254.109.173"), ("netmask", "255.255.0.0"), ("hosts", []), ("directed", "x"), ("base", 10000), ("former_ip", None)):
     setattr(b, k, v)
-print(json.dumps(benchnet.Bridge.endpoint(b, 1, []).get("model")))
+ep = benchnet.Bridge.endpoint(b, 1, ["hw.observe"])
+print(json.dumps([ep.get("emulator"), "model" in ep, "hw.observe" in ep.get("fixtures", []) and "model" not in ep]))
 '''
-for val, want, what in ((None, "null", "without G7250_MODEL_PROPOSED: no model in the endpoint"),
-                        ("0084, 0085,0106", '{"proposed": ["0084", "0085", "0106"]}', "with it: model.proposed lists the decisions")):
+for val, want, what in ((None, '[null, false, true]',
+                         "without G7250_MODEL_PROPOSED: no emulator block, no model, read as an emulator"),
+                        ("0084, 0085,0106", '[{"proposed": ["0084", "0085", "0106"]}, false, true]',
+                         "with it: emulator.proposed lists the decisions, no model, still read as an emulator")):
     env = dict(os.environ)
     env.pop("G7250_MODEL_PROPOSED", None)
     if val is not None:

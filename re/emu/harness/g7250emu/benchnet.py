@@ -352,10 +352,12 @@ class Bridge:
         }
         # an uncounted trial of proposed decisions (2026-12-01): G7250_MODEL_PROPOSED="0084,0085,..." names the
         # decisions the image follows, as the reference model's --proposed does; the bench's proposed rows run only then.
-        # Never set in a counted run
+        # Never set in a counted run. Under "emulator", never "model": the bench takes an endpoint with a "model" key for
+        # a reference model (tb core.py: emu = "hw.observe" in fixtures and "model" not in endpoint) and then counts its
+        # radio-time waits in host time (the trial of 2026-12-01 lost 21 tests to that)
         prop = [x.strip() for x in os.environ.get("G7250_MODEL_PROPOSED", "").split(",") if x.strip()]
         if prop:
-            ep["model"] = {"proposed": prop}
+            ep["emulator"] = {"proposed": prop}
         if self.former_ip is not None:
             ep["radio"]["former"] = {"ip": self.former_ip,
                                      "connect": {str(p): "127.0.0.1:%d" % (self.base + FORMER_OFF + p) for p in SPEC_PORTS}}
