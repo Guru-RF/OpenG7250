@@ -1061,6 +1061,18 @@ def t_a3_25(ctx: Ctx):
             o.set(duc0_hz=F14B)  # inside the same TX state, another stored ATU state
             o.idle(0.15)
             ts = tx_state(h)
+            from .t_flash import proposed_on
+            if proposed_on(ctx, "0103"):
+                # 0103 (proposed): one tuned state per (tx_band entry, antenna), so 14.2 MHz and the retune share one:
+                # there is no other state to recall, the key holds and nothing is recalled. A3.9's recall row
+                # (reason 6) then has no case inside an entry (sent to spec, 2 Dec).
+                ctx.eq("a retune inside the tx_band entry (one ATU state per entry and antenna, 0103): still keyed",
+                       None if ts is None else ts & 1, 1)
+                rec = [e for e in p.events() if e["kind"] == "atu_recall" and e["t_us"] >= rt]
+                ctx.check("no recall at the retune (0103: the same state)", not rec, f"recalls {rec[:2]}")
+                ctx.part("a retune that would recall another ATU state unkeys with reason 6: no such retune inside a "
+                         "tx_band entry under 0103 (one state per entry and antenna)")
+                return
             ctx.eq("a retune that would recall another ATU state: unkeyed, reason 6",
                    None if ts is None else (ts & 1, ts >> 16 & 0xFF), (0, 6))
             un = p.at("key", 0, rt)
