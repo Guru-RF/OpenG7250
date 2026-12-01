@@ -633,11 +633,19 @@ impl Session {
     }
 
     /// Read read-only registers inside the session (B8.4a): write them and take the answers,
-    /// keeping the session alive meanwhile. Writable registers are refused.
+    /// keeping the session alive meanwhile. Writable registers are refused. A record field at or
+    /// beyond the record's `cap_length` (register 2, once the session holds it) counts as absent
+    /// (B4.8): it is not asked, and not in the answer.
     pub fn read_ro(&mut self, addrs: &[u16], wait: Duration) -> io::Result<BTreeMap<u16, u32>> {
         if let Some(a) = addrs.iter().find(|a| !regs::is_read_only(**a)) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("0x{a:04x} is not a read-only register; reading it would write it")));
         }
+        let len = self.registers.get(&regs::CAP_LENGTH).copied();
+        let addrs: Vec<u16> = addrs.iter().copied().filter(|a| !regs::beyond_record(*a, len)).collect();
+        if addrs.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let addrs = &addrs[..];
         let end = Instant::now() + wait;
         let mut got = BTreeMap::new();
         while Instant::now() < end {

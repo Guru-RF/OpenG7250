@@ -103,6 +103,16 @@ pub fn telemetry_value(registers: &std::collections::BTreeMap<u16, u32>, addr: u
     }
 }
 
+/// The record's `cap_length` (B4.8): the number of registers in it, header included; 0xCF (207)
+/// for version 1.1.
+pub const CAP_LENGTH: u16 = 0x0002;
+
+/// A record address at or beyond `cap_length` (when known): absent (B4.8 rule 2). The record's
+/// group is 0x0000-0x00EE (B8-1), but a radio has only the registers its `cap_length` counts.
+pub fn beyond_record(addr: u16, cap_length: Option<u32>) -> bool {
+    addr <= 0x00EE && cap_length.is_some_and(|n| addr as u32 >= n)
+}
+
 /// Read-only registers of Table B8-2 and the capability record (0x0000-0x00EE, B4.6). Only
 /// these may be "read" by writing them (B8.4a); a write to any other address changes it.
 pub fn is_read_only(addr: u16) -> bool {
@@ -269,6 +279,10 @@ mod tests {
         assert_eq!(name(0x0301), Some("TLM_PA_TEMP1"));
         assert!(describe(TX_ARM_STATE, 12 << 8).contains("NOT_CALIBRATED"));
         assert_eq!(describe(STREAM_STATUS, 2), "DDC0 stopped (not offered by this firmware), DUC0 stopped");
+        // The record ends at cap_length; the rest of its group is absent.
+        assert!(!beyond_record(0x00CE, Some(0xCF)) && beyond_record(0x00CF, Some(0xCF)) && beyond_record(0x00B9, Some(0xB9)));
+        assert!(!beyond_record(0x00EE, None), "unknown length: as asked");
+        assert!(!beyond_record(0x0101, Some(0xCF)), "not a record register");
         // A telemetry value counts only with its SENSOR_VALID bits.
         let mut r: std::collections::BTreeMap<u16, u32> = [(0x0300, 31_500), (TLM_SWR, 1500)].into();
         assert_eq!((telemetry_value(&r, 0x0300), telemetry_value(&r, 0x0301)), (Some(31_500), None), "no SENSOR_VALID read: as read");

@@ -786,3 +786,17 @@ fn an_old_takeover_in_the_first_push_is_not_one() {
     assert!(!s.taken_over());
     s.stop().unwrap();
 }
+
+#[test]
+fn a_record_field_beyond_cap_length_is_not_asked() {
+    // A version 1.0 record (cap_length 0xB9, B4.8): status_fill (0x00B9) lies beyond it.
+    let f = fake(ArmAnswer::Accept);
+    let mut s = Session::new(client(), f.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    s.registers.insert(regs::CAP_LENGTH, 0xB9);
+    let got = s.read_ro(&[0x00B9, regs::STREAM_STATUS], Duration::from_millis(500)).unwrap();
+    s.stop().unwrap();
+    assert!(!got.contains_key(&0x00B9) && got.contains_key(&regs::STREAM_STATUS), "{got:?}");
+    let asked: Vec<u16> = by_port(&f, port::REGISTERS).iter().flat_map(|(p, _)| packets::parse_registers(p)).map(|(a, _)| a).collect();
+    assert!(!asked.contains(&0x00B9) && asked.contains(&regs::STREAM_STATUS), "{asked:?}");
+}
