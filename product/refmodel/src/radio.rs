@@ -234,6 +234,10 @@ pub struct Config {
     pub proposed_0085: bool,
     /// 0105: a measurement build (SET_MEASUREMENT_FLAG; an arm without a complete calibration set under the flag)
     pub proposed_0105: bool,
+    /// 0094 (b): S2 and T3 (P-PWR-2) are board values held by the build, not by the calibration set; build_pwr2:
+    /// whether this build holds them (--build-pwr2 on|off, default on)
+    pub proposed_0094: bool,
+    pub build_pwr2: bool,
     pub proposed_0086: bool,
     pub proposed_0106: bool,
     pub proposed_0102: bool,
@@ -286,6 +290,8 @@ impl Default for Config {
             proposed_0095: false,
             proposed_0085: false,
             proposed_0105: false,
+            proposed_0094: false,
+            build_pwr2: true,
             proposed_0086: false,
             proposed_0106: false,
             proposed_0102: false,
@@ -701,7 +707,7 @@ impl Radio {
         } else {
             None
         };
-        let record = cap::build(&cfg, cal.as_ref().map_or(false, |c| c.complete()), cal.as_ref().map_or(false, |c| c.has("P-RX-2")));
+        let record = cap::build(&cfg, cal.as_ref().map_or(false, |c| c.complete()) && (!cfg.proposed_0094 || cfg.build_pwr2), cal.as_ref().map_or(false, |c| c.has("P-RX-2")));
         let persistent = [cfg.builtin_tx_time_ms, cfg.builtin_fwd_power_mw, cfg.builtin_swr_s2,
                           cfg.builtin_pa_temp_t3_mc];
         let mut r = Radio {
@@ -930,13 +936,18 @@ impl Radio {
     fn meas_drive(&self, d: u8) -> u8 {
         if self.meas_flag() && !self.has_param("P-PWR-1") { d.min(25) } else { d }
     }
+    /// S2 and T3 known (P-PWR-2): held by the calibration set, or under 0094 (b) by the build alone.
+    pub fn holds_s2_t3(&self) -> bool {
+        if self.cfg.proposed_0094 { self.cfg.build_pwr2 } else { self.has_param("P-PWR-2") }
+    }
     /// Values that need the calibration set (A1.12 item 4): S2 and T3 are part of P-PWR-2.
     pub fn has_param(&self, id: &str) -> bool {
         self.cal.as_ref().map_or(false, |c| c.has(id))
     }
     /// Rebuild the record after a calibration change; only while no session runs (A1.12 item 1).
     pub fn rebuild_record(&mut self) {
-        let complete = self.cal.as_ref().map_or(false, |c| c.complete());
+        // 0094 (b): tx bit 4 needs the unit values in the set and the board values in the build
+        let complete = self.cal.as_ref().map_or(false, |c| c.complete()) && (!self.cfg.proposed_0094 || self.cfg.build_pwr2);
         self.record = cap::build(&self.cfg, complete, self.has_param("P-RX-2"));
         // 0095: a P-SEN-1 of Table P-2 fills cal_info, cal_supply_c, cal_power and coupler (B4.8; B4.7)
         if self.cfg.proposed_0095 {
@@ -2853,7 +2864,7 @@ impl Radio {
             reg::LIMIT_STATUS => self.faults.status,
             reg::LIMIT_INHIBIT => self.faults.inhibit,
             // S2 and T3 have no value until P-PWR-2 (0074; Table B8-2, spec d619a19): they read 0 until then
-            reg::LIMIT_SWR | reg::LIMIT_PA_TEMP if !self.has_param("P-PWR-2") => 0,
+            reg::LIMIT_SWR | reg::LIMIT_PA_TEMP if !self.holds_s2_t3() => 0,
             reg::LIMIT_TX_TIME..=reg::LIMIT_PA_TEMP => self.limit_in_force((a - reg::LIMIT_TX_TIME) as usize),
             // group 3: the HIS 85 sensors exist; values stay invalid (SENSOR_VALID 0) until the
             // calibration set holds P-SEN-1 (record telemetry, 0039). No separate supply current
@@ -2955,7 +2966,7 @@ impl Radio {
             reg::LIMIT_TX_TIME..=reg::LIMIT_PA_TEMP => {
                 let i = (a - reg::LIMIT_TX_TIME) as usize;
                 // A1.12 item 4: S2 and T3 (P-PWR-2) are refused until the set holds them.
-                if (a == reg::LIMIT_SWR || a == reg::LIMIT_PA_TEMP) && !self.has_param("P-PWR-2") {
+                if (a == reg::LIMIT_SWR || a == reg::LIMIT_PA_TEMP) && !self.holds_s2_t3() {
                     return W::Reject(cur, wr::NOT_CALIBRATED);
                 }
                 if v == 0 {

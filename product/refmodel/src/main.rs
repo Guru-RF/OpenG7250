@@ -52,6 +52,8 @@ fn main() {
             // locked: no calibration set (r1.0 before measurement); unlocked: a complete simulated
             // calibration set at start (Annex P "Tests")
             "--tx" => cfg.calibrated = v == "unlocked",
+            // 0094 (b): whether the build holds the board values S2 and T3 (P-PWR-2); only with --proposed 0094
+            "--build-pwr2" => cfg.build_pwr2 = match v.as_str() { "on" => true, "off" => false, o => panic!("--build-pwr2 on|off, not {o}") },
             // calibration set at start: none (DDC0 not offered, TX frozen), rx (P-RX-2 only: DDC0
             // offered, TX frozen; the default), full (complete simulated set, as --tx unlocked)
             "--cal" => match v.as_str() {
@@ -85,7 +87,8 @@ fn main() {
                 "0085" => cfg.proposed_0085 = true,
                 "0086" => cfg.proposed_0086 = true,
                 "0105" => cfg.proposed_0105 = true,
-                o => panic!("--proposed 0084|0085|0086|0105|0089|0090|0091a|0095|0098|0099|0100|0101|0102|0103|0106|0107a|0108, not {o}"),
+                "0094" => cfg.proposed_0094 = true,
+                o => panic!("--proposed 0084|0094|0085|0086|0105|0089|0090|0091a|0095|0098|0099|0100|0101|0102|0103|0106|0107a|0108, not {o}"),
             },
             "--underrun" => cfg.underrun = match v.as_str() {
                 "on" => true,
@@ -190,9 +193,10 @@ fn main() {
                               // the simulated sensor conversion: engineering = raw x scale + offset (safety::SIM_CONV)
                               // the PA transfer the model simulates (P-PWR-1's stand-in): P = pa_full_mw x (drive / 255)^2
                               ("pa_full_mw", J::Num(g7250_refmodel::pa::P_FULL_MW)),
+                              ("build_pwr2", J::Bool(cfg.build_pwr2)),
                               ("sensor_conv", J::obj(g7250_refmodel::safety::SIM_CONV.iter().map(|(n, _, sc, off)|
                                   (*n, J::Arr(vec![J::Num(*sc as f64), J::Num(*off as f64)]))).collect())),
-                              ("proposed", J::Arr([("0091a", cfg.proposed_0091a), ("0107a", cfg.proposed_0107a), ("0108", cfg.proposed_0108), ("0084", cfg.proposed_0084), ("0089", cfg.proposed_0089), ("0090", cfg.proposed_0090), ("0099", cfg.proposed_0099), ("0100", cfg.proposed_0100), ("0103", cfg.proposed_0103), ("0101", cfg.proposed_0101), ("0098", cfg.proposed_0098), ("0102", cfg.proposed_0102), ("0095", cfg.proposed_0095), ("0106", cfg.proposed_0106), ("0085", cfg.proposed_0085), ("0086", cfg.proposed_0086), ("0105", cfg.proposed_0105)]
+                              ("proposed", J::Arr([("0091a", cfg.proposed_0091a), ("0107a", cfg.proposed_0107a), ("0108", cfg.proposed_0108), ("0084", cfg.proposed_0084), ("0089", cfg.proposed_0089), ("0090", cfg.proposed_0090), ("0099", cfg.proposed_0099), ("0100", cfg.proposed_0100), ("0103", cfg.proposed_0103), ("0101", cfg.proposed_0101), ("0098", cfg.proposed_0098), ("0102", cfg.proposed_0102), ("0095", cfg.proposed_0095), ("0106", cfg.proposed_0106), ("0085", cfg.proposed_0085), ("0086", cfg.proposed_0086), ("0105", cfg.proposed_0105), ("0094", cfg.proposed_0094)]
                                   .iter().filter(|x| x.1).map(|x| J::Str(x.0.into())).collect()))])),
     ]);
     if let Some(p) = &endpoint_file {

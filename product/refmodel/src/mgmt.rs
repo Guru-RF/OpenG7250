@@ -1171,7 +1171,7 @@ impl Mgmt {
             tlv(8, &[i as u8, b[0], b[1]]);
         }
         // S2 (x100) and T3 (0.1 degC): left out while the calibration set does not hold P-PWR-2 (0074)
-        if r.has_param("P-PWR-2") {
+        if r.holds_s2_t3() {
             tlv(9, &((r.persistent_limits[2] / 10) as u16).to_be_bytes());
             tlv(10, &((r.persistent_limits[3] / 100) as u16).to_be_bytes());
         }
@@ -1237,7 +1237,7 @@ impl Mgmt {
                     }
                 }
                 (9, 2) | (10, 2) => {
-                    if !r.has_param("P-PWR-2") {
+                    if !r.holds_s2_t3() {
                         needs_cal = true;
                     } else {
                         let x = be16(val, 0) as u32;
