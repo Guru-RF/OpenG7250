@@ -106,5 +106,76 @@ class T(unittest.TestCase):
         self.assertEqual(len(got), 1)  # the reply 1.5 s of host time later, 0.15 s of radio time: inside 0.5 s
 
 
+class CostlyClock:
+    """An emulator's radio clock (core.RadioClock.now with emu set): each reading is a fixture round trip that costs
+    1.5 ms of host time (hw.observe), and the radio runs at `ratio` of host time."""
+
+    def __init__(self, fake, ratio=1.0):
+        self.fake, self.ratio, self.emu, self.calls = fake, ratio, True, []
+
+    def now(self):
+        self.calls.append(self.fake.w)
+        self.fake.w += 0.0015
+        return self.fake.w * self.ratio
+
+
+class FirstStamp(unittest.TestCase):
+    """emu (2 Dec): since the host-clock audit the radio clock was read before the first select, so a reply that
+    came during that round trip was stamped late (T-B8-04: 1.7 ms -> 3.0 and 3.5 ms)."""
+
+    def test_a_waiting_reply_is_stamped_before_any_clock_round_trip(self):
+        fake = Fake(1.0)
+        clock = CostlyClock(fake)
+        h = p2.Host.__new__(p2.Host)
+        entered = []
+
+        def recv_host(timeout, from_port=None, until=None):
+            entered.append(fake.w)
+            return [(p2.PORT_REG, b"x", fake.w)]  # the reply already waiting: stamped as it is read
+        h._recv_host = recv_host
+        with mock.patch.object(p2.Host, "radio_clock", lambda: clock.now), \
+                mock.patch.object(p2.time, "monotonic", fake.monotonic):
+            got = h.recv(0.3, until=lambda g: bool(g))
+        self.assertEqual(got[0][2], 0.0, "stamped at once, not after a clock round trip")
+        self.assertEqual(entered, [0.0])
+        self.assertEqual(clock.calls, [], "no clock reading before the first host step")
+
+    def test_the_radio_window_is_never_shorter(self):
+        fake = Fake(0.1)  # a slow emulator
+        clock = CostlyClock(fake, ratio=0.1)
+        h = p2.Host.__new__(p2.Host)
+
+        def recv_host(timeout, from_port=None, until=None):
+            fake.wait(timeout)
+            return []
+        h._recv_host = recv_host
+        with mock.patch.object(p2.Host, "radio_clock", lambda: clock.now), \
+                mock.patch.object(p2.time, "monotonic", fake.monotonic):
+            h.recv(0.3)
+        self.assertTrue(clock.calls and clock.calls[0] > 0, "the radio start read after the first step")
+        self.assertGreaterEqual(fake.w * 0.1 - (clock.calls[0] + 0.0015) * 0.1, 0.3 - 1e-9,
+                                "at least the timeout of radio time from that start")
+
+    def test_mgmt_listen_reads_the_reply_before_the_clock(self):
+        fake = Fake(1.0)
+        clock = CostlyClock(fake)
+        order = []
+
+        class S:
+            def recvfrom(self, n):
+                order.append(("reply", fake.w))
+                return mgmt.build(1, b"", 7), ("127.0.0.1", 7251)
+
+        c = mgmt.Mgmt.__new__(mgmt.Mgmt)
+        c.s, c.net = S(), mock.Mock(radio_port=lambda src: 7251, ep=None)
+        with mock.patch.object(mgmt.select, "select", lambda r, w, x, t: ([c.s], [], [])), \
+                mock.patch.object(mgmt.time, "monotonic", fake.monotonic), \
+                mock.patch.object(p2.Host, "radio_clock", lambda: clock.now):
+            got = c.listen(mgmt.build(1, b"", 7), 0.5)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(order, [("reply", 0.0)])
+        self.assertEqual(clock.calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()

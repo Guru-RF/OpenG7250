@@ -345,10 +345,18 @@ class Host:
             return self._recv_host(timeout, from_port, until)
         from .core import WALL_CAP
         clock = Host.radio_clock()
-        r0, w0, got = clock(), time.monotonic(), []
+        # a clock that costs a fixture round trip (hw.observe, about 1.5 ms; clock_round_trip) is not read before the
+        # first host step (emu, 2 Dec): a reply arriving meanwhile would be stamped that much late, so a "send, then
+        # recv" timing carried it. Its radio start is read after the first step: the radio window then starts later
+        # and lasts longer, never shorter, so a "nothing came" check is never looser. A clock in host time (the
+        # model's wall clock) costs nothing and is read at once: the window is the timeout exactly
+        w0, got = time.monotonic(), []
+        r0 = None if clock_round_trip(clock) else clock()
         while True:
             w = time.monotonic() - w0
-            if (w >= timeout and clock() - r0 >= timeout) or w > WALL_CAP[0] * timeout + WALL_CAP[1]:
+            if w > WALL_CAP[0] * timeout + WALL_CAP[1]:
+                return got
+            if w >= timeout and r0 is not None and clock() - r0 >= timeout:
                 return got
             # steps of 50 ms at most, the last host step cut to what is left (radio_s exactly where the clock keeps
             # host time)
@@ -356,6 +364,8 @@ class Host:
                                    (lambda g: until(got + g)) if until else None)
             if until and until(got):
                 return got
+            if r0 is None:
+                r0 = clock()
 
     def _recv_host(self, timeout: float, from_port: int | None = None, until=None):
         """recv on the host's clock alone; datagrams kept while the session limit was confirmed come first."""
@@ -473,6 +483,11 @@ class Host:
                 if pr and pr[0] == (CAP_REQUEST, 1):
                     return pr
         return None
+
+
+def clock_round_trip(clock) -> bool:
+    """True where reading `clock` costs a fixture round trip: core.RadioClock.now on an emulator (hw.observe)."""
+    return bool(getattr(getattr(clock, "__self__", None), "emu", False))
 
 
 class Elapsed:

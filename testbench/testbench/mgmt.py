@@ -143,15 +143,24 @@ class Mgmt:
         from .p2 import Host
         sent = parse(data)
         clock = Host.radio_clock() if Host.radio_clock else None
-        r0, w0, got = (clock() if clock else 0.0), time.monotonic(), []
+        # a clock that costs a fixture round trip is read after the first select's datagram is handled, not before it
+        # (as Host.recv, emu 2 Dec): a reply is not delayed by it; the radio window only gets longer
+        from .p2 import clock_round_trip
+        w0, got = time.monotonic(), []
+        r0 = (None if clock_round_trip(clock) else clock()) if clock else 0.0
+        first = [True]
 
         def left() -> float:
+            nonlocal r0
+            if clock and r0 is None and not first[0]:
+                r0 = clock()
+            first[0] = False
             w = time.monotonic() - w0
             if w > WALL_CAP[0] * timeout + WALL_CAP[1]:
                 return 0.0
             if w < timeout:
                 return min(0.05, timeout - w) if clock else timeout - w
-            return 0.05 if clock and clock() - r0 < timeout else 0.0
+            return 0.05 if clock and (r0 is None or clock() - r0 < timeout) else 0.0
         while (wait := left()) > 0:
             r, _, _ = select.select([self.s], [], [], wait)
             if not r:
