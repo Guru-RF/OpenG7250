@@ -578,6 +578,8 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
                 first_check = json.loads(fc[3:])
         except Exception:  # noqa: BLE001
             pass
+        # the agent's pace statistics, asked before the emulator closes (the pacer; uncounted studies only)
+        pace_r = bt.agent.ask("pace", timeout=10, internal=True) if benchnet.env_time_scale() > 1.0 else None
         if not per_list:
             bt.close()
         got = {e.get("id"): e for e in entries}
@@ -588,6 +590,14 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
         if emu is not None:
             e["duration_s"] = round(emu, 3)
         e["wall_s"] = round(wall, 3)
+        # the time-scale pacer (2026-12-02, uncounted studies only): the radio time over the bench's host time for a
+        # test without a power cycle, and the agent's pace statistics of the boot the test ended in
+        if benchnet.env_time_scale() > 1.0:
+            em = e.setdefault("emulator", {})
+            if emu is not None and wall > 0:
+                em["radio_per_host"] = round(emu / wall, 3)
+            if pace_r and pace_r.startswith("ok "):
+                em["pace"] = dict(kv.split("=", 1) for kv in pace_r.split()[2:] if "=" in kv)
         rel = os.path.relpath(tdir, root)
         arts = {"console": os.path.join(rel, "console.txt"), "console_timed": os.path.join(rel, "console-timed.txt"),
                 "network": os.path.join(rel, "network.pcapng")}

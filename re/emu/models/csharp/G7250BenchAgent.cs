@@ -556,7 +556,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                 SetAdvanceImmediately(true);
                 PaceRebase();
                 pacing = true;
-                this.Log(LogLevel.Info, "agent: time scale {0} (pacer on)", value);
+                this.Log(LogLevel.Warning, "agent: time scale {0} (pacer on; an uncounted study)", value);
             }
         }
 
