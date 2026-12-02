@@ -624,7 +624,7 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
         if slow:
             e.setdefault("emulator", {})["slow_fixture_calls"] = slow
             n_slow += len(slow)
-            txt = "fixture call over 10 s: " + ", ".join("%s %.1f s%s%s" % (
+            txt = "fixture call over its limit (10 s; time.advance: the advance plus 60 s, at least 120 s): " + ", ".join("%s %.1f s%s%s" % (
                 x["op"], x["wait_s"], " (not answered)" if x.get("not_answered") else "",
                 " (start of the emulator %.1f s, quit %.1f s)" % (x["parts"]["start_s"], x["parts"]["quit_s"]) if x.get("parts") else "") for x in slow)
             e["reason"] = txt + ("; " + e["reason"] if e.get("reason") else "")

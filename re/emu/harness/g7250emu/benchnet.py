@@ -870,6 +870,19 @@ class Agent:
 
 
 SLOW_CALL_S = 10.0      # a fixture call that took longer is written to the result (the stand-in waits 30 s)
+
+
+def slow_limit(op, args):
+    """The wall time over which a fixture call is noted as slow in the result (only a note, never a status). A
+    time.advance blocks by design for the advance asked: its limit is the bench's own wall timeout for it, the advance
+    plus 60 s and at least 120 s (tb, 2026-12-02), so a normal advance is not noted and a stalled one still is."""
+    if op == "time.advance":
+        try:
+            us = int((args or {}).get("us", 0))
+        except (TypeError, ValueError):
+            us = 0
+        return max(120.0, us / 1e6 + 60.0)
+    return SLOW_CALL_S
 SLOW_ASK_S = 1.0        # an agent request that took longer is named with it
 
 # carried_out (2026-11-28, docs/PRODUCT-RUNNER.md "Error answers"): every error answer of a fixture says whether
@@ -1044,7 +1057,7 @@ class FixtureServer:
             try:
                 req = json.loads(line)
                 key, t = object(), time.time()
-                self.calls_open[key] = (req.get("op"), t, self.boot_no)
+                self.calls_open[key] = (req.get("op"), t, self.boot_no, slow_limit(req.get("op"), req.get("args")))
                 agent = self.agent_getter()
                 n = len(agent.slow_asks) if agent else 0
                 self.local.parts = None
@@ -1063,7 +1076,7 @@ class FixtureServer:
                         mark_error(rep, why, agent is None)
                 finally:
                     self.calls_open.pop(key, None)
-                    if time.time() - t > SLOW_CALL_S:
+                    if time.time() - t > slow_limit(req.get("op"), req.get("args")):
                         v = {"op": req.get("op"), "boot": self.boot_no, "t_wall": t, "wait_s": round(time.time() - t, 3)}
                         if self.local.parts:
                             v["parts"] = self.local.parts
@@ -1096,10 +1109,11 @@ class FixtureServer:
             f.flush()
 
     def slow_since(self, t0):
-        """Fixture calls of a test that took over SLOW_CALL_S, also one not answered yet."""
+        """Fixture calls of a test that took over their slow_limit (SLOW_CALL_S; a time.advance its own), also one
+        not answered yet."""
         out = [x for x in list(self.slow_calls) if x["t_wall"] >= t0]
-        for op, t, boot in list(self.calls_open.values()):
-            if t >= t0 and time.time() - t > SLOW_CALL_S:
+        for op, t, boot, lim in list(self.calls_open.values()):
+            if t >= t0 and time.time() - t > lim:
                 out.append({"op": op, "boot": boot, "t_wall": t, "wait_s": round(time.time() - t, 3), "not_answered": True,
                             "load_1min": round(os.getloadavg()[0], 1)})
         return out

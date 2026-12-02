@@ -32,6 +32,9 @@ class Srv(benchnet.FixtureServer):
         if op == "held":
             hold.wait(10)
             return {"ok": True}
+        if op == "time.advance":               # a stand-in advance: blocks over SLOW_CALL_S, as a real one does
+            time.sleep(0.8)
+            return {"ok": True, "value": {"t_us": 0}}
         return super().handle(op, args)
 
 
@@ -44,10 +47,10 @@ while ag.conn is None and time.time() - t0 < 5:
 srv = Srv(lambda: ag, cycle)
 
 
-def call(op, wait=5):
+def call(op, wait=5, args=None):
     s = socket.create_connection(("127.0.0.1", srv.port), timeout=wait)
     f = s.makefile("rw")
-    f.write(json.dumps({"op": op, "args": {}}) + "\n")
+    f.write(json.dumps({"op": op, "args": args or {}}) + "\n")
     f.flush()
     return json.loads(f.readline())
 
@@ -79,4 +82,17 @@ time.sleep(0.3)
 w = srv.slow_since(t2)
 check("the same call once answered shows once, as answered", len(w) == 1 and not w[0].get("not_answered"), str(w))
 check("a call before the test is not in its list", all(x["t_wall"] >= t2 for x in srv.slow_since(t2)))
+# time.advance blocks by design (2026-12-02): its limit is the bench's wall timeout for it, the advance plus 60 s and
+# at least 120 s, so a normal advance is not noted (it made every T-A1-04 carry "fixture call over 10 s")
+check("slow_limit: time.advance 2 s gets 120 s, 100 s gets 160 s, other calls SLOW_CALL_S",
+      benchnet.slow_limit("time.advance", {"us": 2_000_000}) == 120.0 and benchnet.slow_limit("time.advance", {"us": 100_000_000}) == 160.0
+      and benchnet.slow_limit("power.cycle", {}) == benchnet.SLOW_CALL_S and benchnet.slow_limit("time.advance", {"us": "x"}) == 120.0)
+t3 = time.time()
+call("time.advance", args={"us": 2_000_000})
+check("a time.advance over SLOW_CALL_S but inside its own limit is not noted", srv.slow_since(t3) == [], str(srv.slow_since(t3)))
+t4 = time.time()
+threading.Thread(target=call, args=("time.advance", 5, {"us": 2_000_000}), daemon=True).start()
+time.sleep(0.5)
+check("nor while it is still running", srv.slow_since(t4) == [], str(srv.slow_since(t4)))
+time.sleep(0.6)
 sys.exit(1 if fails else 0)
