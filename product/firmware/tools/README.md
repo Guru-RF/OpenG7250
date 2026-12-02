@@ -3,6 +3,7 @@
 | Tool | What |
 |---|---|
 | `imgtool/` | seal, check, merge and package images (`g7250-imgtool`; run by `build.sh`) |
+| `test_repro_guard.sh` | test of `build.sh --repro`'s guard in a throwaway clone: untracked files taken, tracked changes refused |
 | `boundary_mut.py` | boundary mutation of a crate's thresholds, the stand-in for cargo-mutants |
 
 ## boundary_mut.py

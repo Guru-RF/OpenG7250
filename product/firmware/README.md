@@ -44,8 +44,9 @@ give images that behave the same but differ in layout: no path string is in the 
 SHA256SUMS differ. `build.sh` prints its own path and commit in its report (`== built in`,
 `== revision`).
 
-`./build.sh --repro` gives the same images on any builder: it copies the committed tree (a clean
-tree only) to one fixed path, `/tmp/g7250-build-<commit>`, builds there, copies `out/` back and
+`./build.sh --repro` gives the same images on any builder: it copies the committed tree (no
+changes to tracked files; untracked files, such as other jobs' logs in a shared clone, do not
+count, as they are not in the commit) to one fixed path, `/tmp/g7250-build-<commit>`, builds there, copies `out/` back and
 removes the copy. A plain `./build.sh` builds where the tree is, as before.
 
 ## Language and toolchain (decision 0033, proposed)

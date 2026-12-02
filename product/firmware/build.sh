@@ -14,12 +14,18 @@ cd "$here"
 
 # --repro: the same images bit for bit on any builder (README "Build"). The committed tree is
 # copied (git archive) to one fixed path, /tmp/g7250-build-<commit>, built there with this build,
-# its out/ brought back here, and the copy removed, also on failure. Only a clean tree: the copy is
-# of the commit, so uncommitted changes would not be in it.
+# its out/ brought back here, and the copy removed, also on failure. Only without tracked changes:
+# the copy is of the commit, so a changed tracked file would not be in it. Untracked files (other
+# jobs' logs in a shared clone) are not in the commit either, so they do not count.
+# G7250_REPRO_DRY=1 stops after this check (tools/test_repro_guard.sh).
 if [ "${1:-}" = "--repro" ]; then
-  if [ -n "$(git status --porcelain -- . 2>/dev/null)" ]; then
-    echo "build.sh --repro builds the committed tree: commit or stash the changes in $here first" >&2
+  if [ -n "$(git status --porcelain --untracked-files=no -- . 2>/dev/null)" ]; then
+    echo "build.sh --repro builds the committed tree: commit or stash the changes to tracked files in $here first" >&2
     exit 1
+  fi
+  if [ "${G7250_REPRO_DRY:-0}" = 1 ]; then
+    echo "== --repro: no tracked changes; would build $(git rev-parse --short=10 HEAD)"
+    exit 0
   fi
   rev=$(git rev-parse --short=10 HEAD)
   top=$(git rev-parse --show-toplevel)
