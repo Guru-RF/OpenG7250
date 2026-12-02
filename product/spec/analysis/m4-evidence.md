@@ -1,7 +1,7 @@
 # M4 evidence (status report)
 
 - Status: analysis, 2026-12-01, with the 70476ff results; the counted emulator run 85a2c31 added
-  2026-12-02 (section 6, by chapter; per test to follow). Changes nothing normative. No decision yet names what closes
+  2026-12-02 (section 6, per test). Changes nothing normative. No decision yet names what closes
   M4; this file lists the transmit tests the way `analysis/m3-evidence.md` lists M3's, so that
   such a list can be drawn up from it. Test outcomes only; no RE content.
 - Inputs:
@@ -139,5 +139,14 @@ tests that run on the emulator target. Their needs-radio tests run on the refere
 3). The 14 proposed emulator tests (Annex X3; T-B10-E01 to -E05 among them) skip: they need the TX
 path (M4). The run's one fail is outside B10 (T-B5-12, fixed in fw/v2 189be1f).
 
-Section 3's table stays on the reference model (70476ff). The per-test statuses of this run's
-B10 tests are asked of emu through the openg7250 session, and are added here when they arrive.
+Section 3's table stays on the reference model (70476ff). Per test (emu's list, 2 Dec):
+
+| Status | B10 tests |
+|---|---|
+| pass (10) | T-B10-03, -08, -19, -41, -42; T-B10-L01, -L07, -L09, -L11, -L13 |
+| skip (2) | T-B10-01 (not applicable, as on the reference model), T-B10-16 (passes on the reference model) |
+| blocked (7) | T-B10-18, -33, -43, -44, -45, -46, -47 (`tx` bit 4 = 0: they key, or need a key) |
+| skip, proposed (5) | T-B10-E01 to -E05 (need the TX path) |
+
+The catalogue's needs-radio T-B10 tests are not in an emulator run; they count on the reference
+model (section 3).

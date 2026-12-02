@@ -1,7 +1,7 @@
 # M3 evidence (for 0092 (a))
 
 - Status: analysis, 2026-11-30; gap section 8 and the 70476ff results added 2026-12-01; the counted
-  emulator run 85a2c31 added 2026-12-02 (section 9, by chapter; per test to follow). Changes nothing normative. It is the list ON8ST closes M3 on, if
+  emulator run 85a2c31 added 2026-12-02 (section 9; per test in sections 4 and 6). Changes nothing normative. It is the list ON8ST closes M3 on, if
   0092 (a) is accepted; until then it is a status report. Test outcomes only; no RE content.
 - Inputs:
   - the catalogue in the tb tree (`testbench/catalogue/catalogue.json`, built from `spec/draft`
@@ -40,9 +40,9 @@ radio run waits for `tx` bit 4, the freeze rule of Annex P, and for 0093.
 | Set | Pass | Part | Skip | No body | Not run |
 |---|---|---|---|---|---|
 | 58 radio-target M3 tests (50 T-A3, 8 T-B11) on the reference model (70476ff) | 47 | 11 | 0 | 0 | — |
-| B5 and T-B10 tests in the counted emulator run (section 6) | 16 | — | — | — | 8 blocked |
+| B5 and T-B10 tests in the counted emulator run 85a2c31 (section 6) | 16 | — | 2 (T-B10-01, -16) | — | 9 blocked |
 | 21 B5 and T-B10 tests on the reference model (section 6; 70476ff) | 20 | — | 1 (T-B10-01, not applicable) | — | — |
-| 12 emulator-target T-A3 tests on the emulator | 4 | — | 1 | — | 5 not in the run's list; 2 out of v1.0 scope (T-A3-07, -42; 0030) |
+| 12 emulator-target T-A3 tests on the emulator (85a2c31) | 7 | — | 3 | — | 2 out of v1.0 scope (T-A3-07, -42; 0030) |
 | Counted emulator run 85a2c31 (2 Dec), A2, A3, B5, B11 (section 9) | 33 | — | 13 | — | 2 blocked; 1 fail (T-B5-12, fixed in fw/v2 189be1f) |
 | Radio | — | — | — | — | all (not yet) |
 
@@ -118,32 +118,33 @@ body needs one. The last column is what its later radio run needs, from the cata
 
 ## 4. The 12 emulator-target T-A3 tests
 
-| Test | Subject (catalogue title, shortened) | Emulator (fw-a10d45f-56a7-s4) | Missing for M3 (0092 (a)) |
+| Test | Subject (catalogue title, shortened) | Emulator (85a2c31, 2 Dec) | Missing for M3 (0092 (a)) |
 |---|---|---|---|
-| T-A3-03 | A `LIMIT_<name>` write looser than the persistent value (C-3) is … | not in the run | a bench body and a counted run |
+| T-A3-03 | A `LIMIT_<name>` write looser than the persistent value (C-3) is … | pass | nothing |
 | T-A3-06 | After power-on and after every session end the state of A3.6 holds. … | pass | nothing |
 | T-A3-07 | Not in v1.0 (0030). Controller PTT and KEY inputs are reported and … | not in the run; out of v1.0 scope | nothing for M3: not in v1.0 (0030: local PTT and KEY not used) |
-| T-A3-15 | A processor watchdog reset seen at start-up gives … | not in the run | a bench body and a counted run (fixtures reset.wdt) |
-| T-A3-38 | After a power-on, a processor watchdog reset and a `RESTART` while … | not in the run | a bench body and a counted run (fixtures power.cycle, reset.wdt) |
+| T-A3-15 | A processor watchdog reset seen at start-up gives … | pass | nothing |
+| T-A3-38 | After a power-on, a processor watchdog reset and a `RESTART` while … | skip | the emulator skips it; the reference model passes it unlocked (below) |
 | T-A3-42 | Not in v1.0 (0030). With level 1 active and armed: KEY keys only … | not in the run; out of v1.0 scope | nothing for M3: not in v1.0 (0030: local PTT and KEY not used) |
 | T-A3-47 | A drop event while not armed that does not end the session (`TX_ARM` … | pass | nothing |
 | T-A3-58 | v1.0 (0030): with level 1 active, armed and unarmed, with and without … | pass | nothing |
-| T-A3-59 | With a simulated supply-configuration mismatch, and with a time-out, … | not in the run | a bench body and a counted run (fixtures sensor.set, hw.observe) |
-| T-A3-60 | Needs the radio (P-SYS-9): after two `SWR_REPEATED` entries, a … | not in the run | a bench body and a counted run (fixtures power.cycle, reset.wdt, sensor.set) (value P-SYS-9) |
+| T-A3-59 | With a simulated supply-configuration mismatch, and with a time-out, … | pass | nothing |
+| T-A3-60 | Needs the radio (P-SYS-9): after two `SWR_REPEATED` entries, a … | skip | the radio check of P-SYS-9 (section 5) |
 | T-A3-61 | Not armed: forcing the level at each pin of Table A3-6b (PF4, PF6, … | pass | nothing |
-| T-A3-62 | Unexpected stop (emulator, pending the fault fixture that raises an … | skip (fixture call over 10 s: time.advance 17.0 s; part not run: pending: a fault in the boot stage before and right after its clear of the word (the bench cannot pla …) | the skipped parts run, or listed as not shown |
+| T-A3-62 | Unexpected stop (emulator, pending the fault fixture that raises an … | skip | the `cpu.fault` fixture; drill F3 item 5 on the radio (section 5) |
 
 
 On the reference model (70476ff; unlocked, locked):
-- pass on both: T-A3-03, -06, -15, -47, -58. T-A3-03 and -15 are not in the emulator run but
-  pass on the model;
+- pass on both: T-A3-03, -06, -15, -47, -58. T-A3-03 and -15 pass on the emulator too
+  (85a2c31);
 - T-A3-38: pass unlocked; the locked part ("a `RESTART` while armed") needs TX, which the
   unlocked instance shows;
 - T-A3-60: blocked unlocked (armed), part locked; the part needs the radio (P-SYS-9);
 - T-A3-59, -61, -62: skip on both; they need emulator fixtures (`supply.sim`, `gpio.force`,
-  `cpu.fault`).
+  `cpu.fault`). On the emulator (85a2c31) T-A3-59 and -61 pass; T-A3-62 still skips there.
 
-The emulator column stays from the counted run.
+The emulator column is the counted run 85a2c31 (section 9). Against fw-a10d45f-56a7-s4, T-A3-03, -15
+and -59 now run and pass, and T-A3-38 now runs and skips.
 
 T-A3-07 and T-A3-42 are out of v1.0's scope (0030: the controller PTT and the KEY input are not
 used in v1.0), as are T-B10-15 and T-B10-37 for the same reason; they do not count as missing
@@ -160,7 +161,8 @@ for M3.
 
 ## 6. The safety tests of B5 and the T-B10 tests (item 1 of 0092 (a))
 
-Counted emulator run fw-a10d45f-56a7-s4 (relayed by the openg7250 session). "Blocked": the run
+Counted emulator run 85a2c31 (2 Dec 2026, relayed by emu; section 9). Its statuses for these tests
+are those of fw-a10d45f-56a7-s4; T-B10-01, -16 and -18 are added, which now run. "Blocked": the run
 stopped the test at a missing Annex P value before it started.
 
 | Test | Emulator | Missing for M3 (0092 (a)) |
@@ -173,8 +175,11 @@ stopped the test at a missing Annex P value before it started.
 | T-B5-20 | pass | nothing |
 | T-B5-21 | blocked: `tx` bit 4 = 0 (TX locked until the calibration set is complete, Annex P) | nothing on the reference model (pass, below); on the emulator it waits for the calibration set |
 | T-B5-22 | pass | nothing |
+| T-B10-01 | skip (not applicable, as on the reference model) | nothing for M3 if ON8ST agrees (answer sheet item 31) |
 | T-B10-03 | pass | nothing |
 | T-B10-08 | pass | nothing |
+| T-B10-16 | skip | nothing: it passes on the reference model (below) |
+| T-B10-18 | blocked: `tx` bit 4 = 0 | nothing: it passes on the reference model (below) |
 | T-B10-19 | pass | nothing |
 | T-B10-41 | pass | nothing |
 | T-B10-42 | pass | nothing |
@@ -288,6 +293,5 @@ As relayed by the openg7250 session: the soft recount plus the quiet part, 223 t
   189be1f, whose counted run's soft part has 0 moves against it; its quiet part is still to come.
 - The 14 proposed emulator tests (T-A3-E01 to -E09, T-B10-E01 to -E05) skip: each needs the TX
   path (M4) for the halves it can judge.
-- **Per test:** section 4's emulator column and section 6's counted column still show
-  fw-a10d45f-56a7-s4. They move to 85a2c31 once emu's per-test statuses arrive (asked through the
-  openg7250 session).
+- **Per test:** sections 4 and 6 now show 85a2c31's statuses (emu's list, 2 Dec). T-B5-12, the fail,
+  is outside section 6's safety set (it is B5.8's slow-link answer).
