@@ -2334,6 +2334,25 @@ def run_test(tid, ep):
                 check("link.set 0: down at once, no answer", d.get("ok") and down is None, "%s %s" % (d, down)),
                 check("link.set 100 from down: up at once (no renegotiation wait), answered within 1 s of radio time",
                       u.get("ok") and t2 is not None and t3 is not None and t3 - t2 < 1_000_000, "%s %s %s" % (u, t2, t3))]
+    if tid == "T-EMU-60":
+        # GPIOE's power-on reset (model.poweron, 2026-12-02; the in-process reset study): its data-ready timer pulses
+        # pin 10 and counts while net_test runs; the power-on reset puts the timer, the counters and the registers back
+        # as built and the pins low.
+        def state():
+            r = ctl.op("model.state", peripheral="sysbus.gpioPortE")
+            return (r.get("value") or {}).get("fields") if r.get("ok") else r
+
+        time.sleep(2.0)
+        s0 = state()
+        time.sleep(2.0)
+        s1 = state()
+        moved = sorted(x for x in s1 if isinstance(s0, dict) and s0.get(x) != s1.get(x)) if isinstance(s1, dict) else []
+        po = ctl.op("model.poweron", peripheral="sysbus.gpioPortE")
+        v = po.get("value") or {}
+        ctl.op("power.cycle")              # model.poweron leaves the core halted: the next test of a shared boot needs a start
+        return [check("the data-ready timer runs: GPIOE's state moves (drdyCount)", "G7250GpioeFpga.drdyCount" in moved, " ".join(moved[:10])),
+                check("model.poweron: GPIOE is the same as built (the timer, counters and registers, the pins low)",
+                      po.get("ok") and v.get("same"), str(po)[:600])]
     if tid == "T-EMU-58":
         # the ADC's power-on reset (model.poweron, 2026-12-02; the in-process reset study): sensor.set gives a raw
         # supply reading (a raw value the ADC keeps until its Reset); the power-on reset stops the conversion timer and

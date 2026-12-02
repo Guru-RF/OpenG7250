@@ -262,7 +262,9 @@ namespace Antmicro.Renode.Peripherals.SPI
             // lines). After the PA plant, so the ADC's inputs end as built
             "sysbus.adc12",
             // group 4: the 24C EEPROM on I2C1 (no timers, no bus hooks, no lines): every field back as built
-            "sysbus.i2c1.ee_func" };
+            "sysbus.i2c1.ee_func",
+            // GPIOE with the FPGA bus (its data-ready timer back to its constructor state; PowerOnDone: Reset, the pins low)
+            "sysbus.gpioPortE" };
 
         private static ICollection<string> KeepOf(object p)
         {

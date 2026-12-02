@@ -94,6 +94,15 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
         public double RxToneHz { get { return toneHz; } }
         public double RxLevel { get { return amplitude; } }
 
+        // The power-on reset (2026-12-02, the in-process reset study): G7250BenchAgent.PowerOn puts every field back as
+        // built, the data-ready timer included (enabled, at its constructor value); Reset then sets the registers as at
+        // power-on, and the 16 pins go low as built (their level is the GPIO's, not a field).
+        public void PowerOnDone()
+        {
+            Reset();
+            foreach(var p in pins) p.Unset();
+        }
+
         public void Reset()
         {
             lock(sync)

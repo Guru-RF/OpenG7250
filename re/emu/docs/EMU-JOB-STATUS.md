@@ -39,7 +39,7 @@ text; `docs/PRODUCT-RUNNER.md` has the runner's side. For an uncounted trial of
 proposed decisions the endpoint also gives `emulator.proposed` and, when the run is told, `emulator.build_pwr2`.
 
 Self-checks: `tests/baseline/m1_smoke.sh` runs 55 steps, the checks without an emulator and the fakebench
-self-tests (59 T-EMU tests, `tests/fakebench`) on our own test firmware.
+self-tests (60 T-EMU tests, `tests/fakebench`) on our own test firmware.
 
 ## Not modelled (the run notes and each model's "Not modelled" section)
 
