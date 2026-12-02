@@ -258,6 +258,24 @@ namespace Antmicro.Renode.Peripherals.SPI
             this.Log(LogLevel.Info, "ch394: MCU boot, silent {0}, silent boots left {1}", SilentNow, SilentBoots);
         }
 
+        // The power-on reset (2026-12-02, the in-process reset study; G7250BenchAgent.PowerOn puts every other field back
+        // to its value as built). The bridge connection stays: a real restart makes it again, and the runner's bridge
+        // keeps its end. The timers this chip started go first; after the fields are back, Reset sets the registers and
+        // the IRQ line from them as at power-on.
+        public string[] PowerOnKeep { get { return new[] { "link", "stream", "reader" }; } }
+
+        public void PowerOnCleanup()
+        {
+            lock(sync)
+            {
+                if(renegTimer != null) renegTimer.Enabled = false;
+                if(paceTimer != null) paceTimer.Enabled = false;
+                if(injTimer != null) injTimer.Enabled = false;
+            }
+        }
+
+        public void PowerOnDone() { Reset(); }
+
         public void Reset()
         {
             lock(sync)

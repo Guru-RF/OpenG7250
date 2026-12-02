@@ -86,13 +86,13 @@ answers "fixture not offered: <name>".
 
 ## `model.poweron`
 
-- Arguments: `peripheral` (a peripheral name; today only `sysbus.flashtiming` has a power-on copy).
+- Arguments: `peripheral` (a peripheral name; today `sysbus.flashtiming` and `sysbus.spi6.ch394` have a power-on copy).
 - Answer: `{same, differs}`: whether the model's model.state is, after its power-on reset, the same as before the
   machine first started, and the first fields that differ (as before the start).
 - Refusals: "peripheral must be a peripheral name such as sysbus.flashtiming"; "no pristine copy of <name>";
   "emulator not ready".
 - Limits: Limit: a runner self-check fixture (the in-process reset study), not in the format; it halts the core and
-  leaves the machine halted.
+  leaves the machine halted (a test that uses it ends with a power.cycle).
 
 ## `net.broadcast`
 

@@ -468,6 +468,16 @@
    "target": "emulator",
    "scope": "v1.0",
    "timeout_s": 600
+  },
+  {
+   "id": "T-EMU-52",
+   "title": "model.poweron: the CH394's power-on reset puts every field back to its value as built (after traffic and a link speed change), its bridge link kept",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "timeout_s": 600
   }
  ]
 }

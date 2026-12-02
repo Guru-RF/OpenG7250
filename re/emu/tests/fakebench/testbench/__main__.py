@@ -2320,6 +2320,43 @@ def run_test(tid, ep):
                 check("link.set 0: down at once, no answer", d.get("ok") and down is None, "%s %s" % (d, down)),
                 check("link.set 100 from down: up at once (no renegotiation wait), answered within 1 s of radio time",
                       u.get("ok") and t2 is not None and t3 is not None and t3 - t2 < 1_000_000, "%s %s %s" % (u, t2, t3))]
+    if tid == "T-EMU-52":
+        # the CH394's power-on reset (model.poweron, 2026-12-02; the in-process reset study): after traffic (sockets,
+        # counters, buffers), a link speed change (its renegotiation timer) and an ARP peer, the chip's state differs
+        # from the state as built; the power-on reset puts it back, field for field, with its bridge link kept.
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 26))
+        sk.settimeout(1.0)
+
+        def state():
+            r = ctl.op("model.state", peripheral="sysbus.spi6.ch394")
+            return (r.get("value") or {}).get("fields") if r.get("ok") else r
+
+        got = 0
+        t0 = time.time()
+        while time.time() - t0 < 60 and got < 5:
+            sk.sendto(b"FR", addr(c))
+            try:
+                if sk.recv(2048)[:2] == b"FR":
+                    got += 1
+            except socket.timeout:
+                pass
+        s0 = state()
+        ls = ctl.op("link.set", speed=10)
+        s1 = state()
+        moved = sorted(x for x in s1 if isinstance(s0, dict) and s0.get(x) != s1.get(x)) if isinstance(s1, dict) else []
+        po = ctl.op("model.poweron", peripheral="sysbus.spi6.ch394")
+        v = po.get("value") or {}
+        s2 = state()
+        ctl.op("power.cycle")              # model.poweron leaves the core halted: the next test of a shared boot needs a start
+        kept = isinstance(s2, dict) and isinstance(s1, dict) and all(s2.get(k) == s1.get(k) for k in ("G7250Ch394.link", "G7250Ch394.stream", "G7250Ch394.reader"))
+        return [check("net_test answered 5 requests through the chip", got >= 5, "%d" % got),
+                check("traffic and link.set 10 changed the chip's state (counters, registers, the renegotiation timer)",
+                      ls.get("ok") and isinstance(s0, dict) and any("sent" in x or "received" in x for x in sorted(s0)) and len(moved) >= 1,
+                      "%s moved %s" % (ls, " ".join(moved[:10]))),
+                check("model.poweron: the chip's state is the same as built (its bridge link kept)", po.get("ok") and v.get("same"), str(po)[:600]),
+                check("the bridge link, its stream and reader are kept", kept, "%s" % ({k: (s1.get(k), s2.get(k)) for k in ("G7250Ch394.link", "G7250Ch394.stream", "G7250Ch394.reader")} if kept is False and isinstance(s1, dict) and isinstance(s2, dict) else s2))]
     if tid == "T-EMU-51":
         # the flash timing model's power-on reset (model.poweron, 2026-12-02; the in-process reset study): after an
         # ECC mark with bus_fault, an erase time and a corrupted byte (bus hooks, a flash log, counters), its state
@@ -2337,7 +2374,8 @@ def run_test(tid, ep):
         moved = sorted(x for x in s0 if isinstance(s1, dict) and s1.get(x) != s0.get(x)) if isinstance(s0, dict) else []
         po = ctl.op("model.poweron", peripheral="sysbus.flashtiming")
         v = po.get("value") or {}
-        bad = ctl.op("model.poweron", peripheral="sysbus.spi6.ch394")
+        bad = ctl.op("model.poweron", peripheral="sysbus.usart1")
+        ctl.op("power.cycle")              # model.poweron leaves the core halted: the next test of a shared boot needs a start
         return [check("flash.ecc, flash.timing and slot.corrupt accepted", e.get("ok") and t.get("ok") and k.get("ok"), "%s %s %s" % (e, t, k)),
                 check("they changed the model's state (at least 3 fields)", len(moved) >= 3, " ".join(moved[:10])),
                 check("model.poweron: the state is the same as built", po.get("ok") and v.get("same"), str(po)[:600]),

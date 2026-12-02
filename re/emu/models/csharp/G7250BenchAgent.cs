@@ -197,12 +197,15 @@ namespace Antmicro.Renode.Peripherals.SPI
         // enums as text; arrays and collections as their count and a hash of their elements; LimitTimers as
         // enabled, limit and value; references to the machine, other peripherals, locks, delegates, threads and
         // streams by kind only (not state of this model).
-        public static string ModelState(object o)
+        public static string ModelState(object o) { return ModelState(o, null); }
+
+        public static string ModelState(object o, ICollection<string> skip)
         {
             var sb = new StringBuilder();
             for(var ty = o.GetType(); ty != null && ty != typeof(object); ty = ty.BaseType)
                 foreach(var fi in ty.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly))
                 {
+                    if(skip != null && skip.Contains(fi.Name)) continue;
                     object v = null;
                     try { v = fi.GetValue(o); } catch(Exception) { }
                     sb.Append(ty.Name).Append('.').Append(fi.Name).Append('=').Append(StateValue(v)).Append(';');
@@ -239,9 +242,40 @@ namespace Antmicro.Renode.Peripherals.SPI
         // model's fields as built: values, a copy of arrays and of collections' elements, and timers' enabled, limit
         // and value. PowerOn calls the model's PowerOnCleanup (what it installed on the bus or clock) and puts every
         // field back. model.state after it must equal a fresh Renode's (T-EMU-51).
-        private static readonly string[] PowerOnModels = { "sysbus.flashtiming" };
+        // A model may name fields its power-on reset keeps (PowerOnKeep: a live link that a real restart also makes again,
+        // such as the CH394's bridge connection) and a step after the fields are back (PowerOnDone: outputs such as an
+        // IRQ line set from the restored registers).
+        private static readonly string[] PowerOnModels = { "sysbus.flashtiming", "sysbus.spi6.ch394" };
+
+        private static ICollection<string> KeepOf(object p)
+        {
+            var pk = p.GetType().GetProperty("PowerOnKeep");
+            var v = pk == null ? null : pk.GetValue(p) as string[];
+            return v == null ? (ICollection<string>)new string[0] : new HashSet<string>(v);
+        }
         private readonly Dictionary<string, Tuple<object, List<Tuple<FieldInfo, object>>, string>> pristine =
             new Dictionary<string, Tuple<object, List<Tuple<FieldInfo, object>>, string>>();
+
+        private static Array DeepClone(Array a)
+        {
+            var c = (Array)a.Clone();
+            if(a.GetType().GetElementType().IsArray)
+                for(int i = 0; i < a.Length; i++) { var x = a.GetValue(i) as Array; c.SetValue(x == null ? null : DeepClone(x), i); }
+            return c;
+        }
+
+        private static void CopyInto(Array from, Array to)
+        {
+            if(from.GetType().GetElementType().IsArray)
+            {
+                for(int i = 0; i < from.Length; i++)
+                {
+                    var f = from.GetValue(i) as Array; var t = to.GetValue(i) as Array;
+                    if(f != null && t != null && f.Length == t.Length) CopyInto(f, t); else to.SetValue(f == null ? null : DeepClone(f), i);
+                }
+            }
+            else Array.Copy(from, to, from.Length);
+        }
 
         private void CapturePristine()
         {
@@ -250,11 +284,13 @@ namespace Antmicro.Renode.Peripherals.SPI
                 IPeripheral p;
                 if(pristine.ContainsKey(name) || !machine.TryGetByName(name, out p)) continue;
                 var keep = new List<Tuple<FieldInfo, object>>();
+                var skip = KeepOf(p);
                 for(var ty = p.GetType(); ty != null && ty != typeof(object); ty = ty.BaseType)
                     foreach(var fi in ty.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly))
                     {
+                        if(skip.Contains(fi.Name)) continue;
                         object v = fi.GetValue(p), c = v;
-                        if(v is Array arr) c = arr.Clone();
+                        if(v is Array arr) c = DeepClone(arr);
                         else if(v is LimitTimer lt) c = Tuple.Create(lt.Enabled, lt.Limit, lt.Value);
                         else if(v is System.Collections.IEnumerable en && !(v is string))
                         {
@@ -264,7 +300,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                         }
                         keep.Add(Tuple.Create(fi, c));
                     }
-                pristine[name] = Tuple.Create((object)p, keep, ModelState(p));
+                pristine[name] = Tuple.Create((object)p, keep, ModelState(p, skip));
             }
         }
 
@@ -290,14 +326,22 @@ namespace Antmicro.Renode.Peripherals.SPI
                         foreach(var x in items) { var xt = x.GetType(); d[xt.GetProperty("Key").GetValue(x)] = xt.GetProperty("Value").GetValue(x); }
                     else
                     {
-                        var add = ty.GetMethod("Add");
+                        var add = ty.GetMethod("Add") ?? ty.GetMethod("Enqueue") ?? ty.GetMethod("Push");
                         foreach(var x in items) add.Invoke(cur, new[] { x });
                     }
                 }
-                else if(c is Array arr) fi.SetValue(p, arr.Clone());
+                else if(c is Array arr)
+                {
+                    // in place where the model holds the same array (readonly buffers, arrays of arrays: a shallow
+                    // copy would leave the inner buffers as written, as T-EMU-52 found for the CH394's txbuf and rxbuf)
+                    if(cur is Array ca && ca.Length == arr.Length && ca.GetType() == arr.GetType()) CopyInto(arr, ca);
+                    else fi.SetValue(p, DeepClone(arr));
+                }
                 else fi.SetValue(p, c);
             }
-            var now = ModelState(p);
+            var done = p.GetType().GetMethod("PowerOnDone");
+            if(done != null) done.Invoke(p, null);
+            var now = ModelState(p, KeepOf(p));
             if(now == pr.Item3) return "ok same";
             var a = pr.Item3.Split(';'); var b = now.Split(';');
             var diff = new List<string>();
