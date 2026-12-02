@@ -7,7 +7,8 @@
   commanded" and the "RF while not keyed" check), `analysis/measurement-protocols.md` 0.2.
 - Question for ON8ST: in the keyed stage of a radio day, does each test that holds PTT without I&Q
   of its own declare the feed it gets (zero, quiet or its own), with the declared feed logged in
-  its result (yes = (c))?
+  its result (yes = (c))? T-A3-08 was added to the quiet tests on 2026-12-02, after 0113 went on
+  the list.
 
 ## Context
 
@@ -54,8 +55,10 @@ commanded".
 ## Consequences
 
 - No spec text. `analysis/measurement-protocols.md` 0.2 already states (c) as proposed.
-- Tests: the keyed stage's radio runs of T-A3-02, T-A3-14, T-A3-24 (quiet), and the tests judging
-  "RF while not keyed" inside a key, T-A3-22 and T-A3-57 (zero). The feed is a bench input, so no
+- Tests: the keyed stage's radio runs of T-A3-02, T-A3-14, T-A3-24 and T-A3-08 (quiet; T-A3-08 holds
+  PTT with no I&Q of its own and would otherwise underrun; added 2026-12-02, before acceptance, as
+  tb declares it), and the tests judging "RF while not keyed" inside a key, T-A3-22 and T-A3-57
+  (zero). The feed is a bench input, so no
   test row changes.
 
 ## Sources
