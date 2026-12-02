@@ -108,6 +108,8 @@ echo "[2zj] docs/FIXTURES.md: one section per offered fixture, in order, its opt
 python3 tests/baseline/fixtures_doc_check.py >/dev/null 2>&1 && ok fixtures_doc || bad fixtures_doc
 echo "[2zk] lane/serve.sh stop: not running for a stale pid, the stop file records who and why, the serve bench names it (no emulator)"
 python3 tests/baseline/serve_stop_check.py >/dev/null 2>&1 && ok serve_stop || bad serve_stop
+echo "[2zl] the fixture server keeps taking connections after a transient accept error, and logs it (no emulator)"
+python3 tests/baseline/accept_check.py >/dev/null 2>&1 && ok accept || bad accept
 echo "[2zf] lane/quiet_watch.py: a quiet part's T-A1-100, T-B4-19, T-B8-04 flagged more than 10 % over the host runs' maximum (no emulator)"
 python3 tests/baseline/quiet_watch_check.py >/dev/null 2>&1 && ok quiet_watch || bad quiet_watch
 

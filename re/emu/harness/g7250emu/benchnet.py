@@ -38,6 +38,7 @@ import re
 import select
 import socket
 import struct
+import sys
 import threading
 import time
 
@@ -126,6 +127,15 @@ def _listen_tcp():
     s.bind(("127.0.0.1", 0))
     s.listen(1)
     return s
+
+
+
+def accept_fatal(e, stopping):
+    """Whether an accept() error ends a server's accept loop: only when it is stopping or its socket is gone (EBADF,
+    EINVAL, ENOTSOCK). Anything else (ECONNABORTED, EMFILE for a moment, EINTR) is one connection's or a passing state:
+    the loop logs it and goes on (2026-12-02)."""
+    import errno as _errno
+    return bool(stopping) or getattr(e, "errno", None) in (_errno.EBADF, _errno.EINVAL, _errno.ENOTSOCK)
 
 
 class Pcap:
@@ -388,8 +398,12 @@ class Bridge:
                 c, _ = self.ch_srv.accept()
             except socket.timeout:
                 continue
-            except OSError:
-                return
+            except OSError as e:
+                if accept_fatal(e, self.stop):
+                    return
+                sys.stderr.write("benchnet: chip link accept: %s (going on)\n" % e)
+                time.sleep(0.02)
+                continue
             self.ch = c
             self.src_ip = "0.0.0.0"            # a new emulator: the CH394 starts with SIPR 0.0.0.0
             self._ch_reader(c)
@@ -728,8 +742,12 @@ class Agent:
                 if self.closed:
                     return
                 continue
-            except OSError:
-                return
+            except OSError as e:
+                if accept_fatal(e, self.closed):
+                    return
+                sys.stderr.write("benchnet: agent accept: %s (going on)\n" % e)
+                time.sleep(0.02)
+                continue
             self.conn = c
             try:
                 self._serve(c.makefile("r"))
@@ -1006,8 +1024,17 @@ class FixtureServer:
                 c, _ = self.srv.accept()
             except socket.timeout:
                 continue
-            except OSError:
-                return
+            except OSError as e:
+                # A transient error on one connection (ECONNABORTED: the bench gave up on a connect before it was
+                # taken, under load) must not end the server. Until 2026-12-02 any OSError ended this loop, the
+                # listener stayed open with nobody taking connections, and every later fixture call of the test was
+                # reset at once (the fourth trial's T-B10-L11: "ConnectionResetError ... after 0.0 s wall").
+                if accept_fatal(e, self.stop):
+                    return
+                self.fx_records.append({"op": "accept_error", "errno": e.errno, "error": str(e)[:200],
+                                        "boot": self.boot_no, "t_wall": time.time()})
+                time.sleep(0.02)
+                continue
             threading.Thread(target=self._serve, args=(c,), daemon=True).start()
 
     def _serve(self, c):
