@@ -1,7 +1,7 @@
 # Answer sheet for ON8ST
 
-- Status: analysis, 2026-12-01. Changes nothing. Items 49, 52 and 53 are now decisions 0113, 0114
-  and 0115 (proposed). Every open choice that is ON8ST's, numbered, so
+- Status: analysis, 2026-12-01, brought up to date on 2026-12-02 (0103 point 5, 0113–0115). Changes
+  nothing. Items 49, 52 and 53 are now decisions 0113, 0114 and 0115 (proposed). Every open choice that is ON8ST's, numbered, so
   that they can be answered in one go: per number "a", "b", "c" or a change. "Rec." is the
   recommended option. Background per decision: `analysis/decision-sheet-0084-0112.md` and the
   decision files. Acceptance is then one build and one push (`analysis/acceptance-plan-0084-0112.md`).
@@ -9,6 +9,8 @@
   other sessions.
 
 ## A. Decisions 0084–0112
+
+0113, 0114 and 0115 (proposed after the first sheet) are items 49, 52 and 53 below.
 
 Each is proposed. "(amended)" means it was sharpened before acceptance; section B lists the
 choices inside those amendments that this session made.
@@ -34,7 +36,7 @@ choices inside those amendments that this session made.
 | 17 | 0100 `ATU_MODE` 0x0402 | (a) add it; (b) not on level 1 | a | ATU in or out is a basic control |
 | 18 | 0101 RX attenuator and preamplifier on level 1 | (a) byte 1443 to the nearest step, `RX_PREAMP`; (b) not honoured | a | [P2] hosts set the attenuator in byte 1443 |
 | 19 | 0102 P-SEN-6, temperature and current conversion | (a) add it to Annex P and the freeze rule; (b) no | a | PA temperature and current limits need a conversion |
-| 20 | 0103 ATU tuned states | (a) RAM only, per `tx_band` entry and antenna; (b) stored | a | nothing to store until P-ATU-1 is known |
+| 20 | 0103 ATU tuned states (amended: point 5, A3.9's ATU memory recall has no case of its own in r1.0; T-A3-25 rewritten) | (a) RAM only, per `tx_band` entry and antenna; (b) stored | a | nothing to store until P-ATU-1 is known |
 | 21 | 0104 Store map and compaction log line (amended) | (a) yes; (b) leave these cases to fw's own tests | a | the bench can aim store faults and judge "sector full" |
 | 22 | 0105 Measurement build for keyed calibration (amended) | (a) a measurement build only, flag, caps, provisional limits; (b) provisional values in a release | a | `tx` bit 4 keeps meaning "calibrated" |
 | 23 | 0106 Encodings of the other Annex P values (amended) | (a) Table P-4 now, the rest after the HIS; (b) later | a | as 12 |
@@ -93,7 +95,7 @@ value. Details: `analysis/measurement-protocols.md`.
 | # | Question | Options | Rec. | Why |
 |---|----------|---------|------|-----|
 | 52 | S1: no streaming installer, so no return to stock over the network, though A1.8a item 3 asks for it once F1 has passed **Now decision 0114 (proposed): answer it there, as for A.** | (a) build it before r1.0; (b) name the deviation in the spec and release notes: return to stock through the controller only in r1.0 | b for r1.0, a later | the controller path is the recovery path and stays intact; the installer is large work |
-| 53 | S2: `tx` bit 4 is never set at run time, and TX calibration is fixed at build time, though A1.12 item 3 asks for bit 4 from the stored set **Now decision 0115 (proposed): answer it there, as for A.** | (a) build the run-time TX path (fw PLAN 33) before r1.0; (b) name the deviation: r1.0 ships with transmit locked | a if r1.0 is to include M4 (design note §6; 0036); otherwise b, with a decision that r1.0 ships before M4 | r1.0 is M1–M5 with transmit (0036); without the path, no unit can ever transmit |
+| 53 | S2: `tx` bit 4 is never set at run time, and TX calibration is fixed at build time, though A1.12 item 3 asks for bit 4 from the stored set **Now decision 0115 (proposed): answer it there, as for A.** | (a) build the run-time TX path (fw PLAN 33) before r1.0; (b) name the deviation: r1.0 ships with transmit locked | **a** (0115's default): r1.0 includes the run-time TX path and is released once M4 is closed; b only by a decision that r1.0 ships before M4, against 0036 | r1.0 is M1–M5 with transmit (0036); without the path, no unit can ever transmit |
 
 ## F. Pending with P-PWR-2
 
@@ -109,3 +111,9 @@ Not choices, but nobody else can take them:
 - **56** The spec tag that r1.0 implements (1.1): from `analysis/spec-1.1-changelog-draft.md`,
   after A.
 - **57** The go for the PR to `main` (`analysis/r1.0-readiness.md`), last.
+
+## H. Added after the first sheet
+
+| # | Where | The choice | Rec. | Why |
+|---|-------|------------|------|-----|
+| 58 | 0103 point 5 | the ATU memory recall bullet of A3.9 is marked "no case of its own in this version", kept for finer segments; unkey reason 6 is **not** reserved, because it stays the reason of every retune that needs an RF-path change | keep | with one state per entry and antenna no recall can occur inside an entry, but retunes to another entry still unkey with reason 6 (tb's check, c855b61) |
