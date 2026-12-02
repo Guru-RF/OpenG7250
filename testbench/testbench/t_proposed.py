@@ -824,10 +824,22 @@ def t_a1_102(ctx: Ctx):
     changes nothing; a valid one fills cal_info, cal_supply_c, cal_power and coupler in the record of the next
     session, and in that session SENSOR_VALID has bits 0, 1 and 3 set and bits 2, 5 and 7 clear; with "filled" bit 3
     clear, bit 3 stays clear and cal_supply_c is 0 (A1.12 item 1; Annex P Table P-2; B4.7; 0095; row of applied/all
-    b4dbdc0, 0095 point 6). It replaces the instance's calibration set: run it on an instance of its own."""
+    b4dbdc0, 0095 point 6). The instance's calibration set is read first and put back at the end, in a write
+    session of its own (the sessions judged in between need the test's own set in force)."""
     need_proposed(ctx, "0095")
     from .t_update import secret, updating
     s = secret(ctx)
+    with updating(ctx, s, restart_at_end=False) as u:
+        original = cal_read(u)
+    try:
+        _t_a1_102(ctx, s)
+    finally:
+        with updating(ctx, s, restart_at_end=False) as u:
+            put_back_calibration(ctx, u, original)
+
+
+def _t_a1_102(ctx, s):
+    from .t_update import updating
     good = sen1_valid()
     bad_rule = bytearray(good)
     bad_rule[1] = 3  # coupler 3: not 1 or 2
