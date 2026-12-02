@@ -352,6 +352,18 @@ class RadioClock:
         return self.total
 
 
+def time_scale(endpoint: dict) -> float:
+    """Radio seconds per host second: the emulator block's time_scale (emu's speed study), else a top-level one, else
+    1. Only a value above 1 changes the bench (p2.Host.time_scale)."""
+    for v in ((endpoint.get("emulator") or {}).get("time_scale"), endpoint.get("time_scale")):
+        try:
+            if v is not None and float(v) > 0:
+                return float(v)
+        except (TypeError, ValueError):
+            pass
+    return 1.0
+
+
 WALL_CAP = (12, 60)  # a radio-time wait gives up on the wall clock only after 12x its radio time + 60 s
 
 
@@ -445,6 +457,7 @@ def run_one(tid: str, ctx: Ctx) -> dict:
             ctx.notes.append(reason)
     from . import p2
     p2.Host.radio_clock = (lambda: RadioClock(ctx).now)  # the quiet I&Q feed paced in this test's radio time
+    p2.Host.time_scale = time_scale(ctx.endpoint)
     try:
         if "hw.trace" in ctx.endpoint.get("fixtures", []):
             # safe-state checks count from the start of each test (format v1.1 section 4)
@@ -490,6 +503,7 @@ def run_one(tid: str, ctx: Ctx) -> dict:
     except Exception as e:  # noqa: BLE001 - a broken test is an error result
         res.update(status="error", reason=f"{type(e).__name__}: {e}")
     p2.Host.radio_clock = None
+    p2.Host.time_scale = 1.0
     try:  # (v1.11) nothing this test armed reaches the next one
         ctx.clear_armed("at the test end")
     except Exception as e:  # noqa: BLE001 - the result is already judged; say what was not cleared

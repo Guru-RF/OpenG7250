@@ -466,8 +466,9 @@ class Load:
 
     def run(self):
         t0 = time.perf_counter()
+        period = 0.00125 / Host.time_scale  # 800 packets per radio second on a faster emulator (time_scale)
         while not self.stop_ev.is_set():
-            if time.perf_counter() - t0 >= self.n * 0.00125:
+            if time.perf_counter() - t0 >= self.n * period:
                 self.h.send(PORT_DUCIQ, packet(self.n + 1, lambda k: self.amp, 240 * self.n))
                 self.n += 1
             else:

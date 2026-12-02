@@ -150,6 +150,8 @@ class Mgmt:
         r0 = (None if clock_round_trip(clock) else clock()) if clock else 0.0
         first = [True]
 
+        k = Host.time_scale if clock else 1.0
+
         def left() -> float:
             nonlocal r0
             if clock and r0 is None and not first[0]:
@@ -158,6 +160,12 @@ class Mgmt:
             w = time.monotonic() - w0
             if w > WALL_CAP[0] * timeout + WALL_CAP[1]:
                 return 0.0
+            if k > 1:  # a radio faster than the host: radio time decides, with a host floor of timeout / scale
+                if r0 is None:
+                    return min(0.005, timeout)
+                if w >= timeout / k and clock() - r0 >= timeout:
+                    return 0.0
+                return max(min(0.05 / k, timeout / k - w), 0.002)
             if w < timeout:
                 return min(0.05, timeout - w) if clock else timeout - w
             return 0.05 if clock and (r0 is None or clock() - r0 < timeout) else 0.0

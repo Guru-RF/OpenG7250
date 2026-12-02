@@ -16,6 +16,7 @@ import select
 import struct
 import time
 
+from .p2 import radio_s  # host intervals in radio time (time_scale)
 from .p2 import radio_pause  # host and radio time pauses (the host-clock audit, 2 Dec)
 from .p2 import Elapsed  # host and radio time windows (the host-clock audit, 2 Dec)
 from .core import is_model, Ctx, test
@@ -178,7 +179,7 @@ def check_copies(ctx, label: str, got, last_seq: int | None, port: int | None = 
     ctx.check(f"{label}: consecutive sequence numbers of port 7250", all(seqs[i + 1] == seqs[i] + 1 for i in range(len(seqs) - 1)), str(seqs))
     if last_seq is not None:
         ctx.eq(f"{label}: the first copy continues the old session's port 7250 counter (B2.7)", seqs[0], last_seq + 1)
-    gaps = [round((n[i + 1][0] - n[i][0]) * 1000, 1) for i in range(len(n) - 1)]
+    gaps = [round(radio_s(n[i + 1][0] - n[i][0]) * 1000, 1) for i in range(len(n) - 1)]
     lo, hi = COPY_GAP_MS if same_clock(ctx) else COPY_GAP_LOOSE_MS
     where = "host clock = radio clock" if same_clock(ctx) else "host wall clock, loose: not the emulated clock"
     sent = netlog_copies(ctx, port) if port else None
@@ -253,7 +254,7 @@ def t_a2_11(ctx):
         got, last_b, last_clock, el = [], 0.0, 0.0, 0.0
         while el < NOTICE_WINDOW_S and time.monotonic() - wall0 < 12 * NOTICE_S + 60:
             a.send(PORT_DUCIQ, duc_iq())
-            if time.monotonic() - last_b > 0.2:
+            if radio_s(time.monotonic() - last_b) > 0.2:  # keepalives every 0.2 s of radio time
                 b.keepalive()
                 last_b = time.monotonic()
             got += a.recv(0.03)
@@ -267,7 +268,7 @@ def t_a2_11(ctx):
             ts = [x / 1e6 for x in notice_times(entries, a.port, start)] if start is not None else []
             basis = "net.log send times"
         else:
-            ts, basis = [t for t, _, _ in notices(got)], "host receive times"
+            ts, basis = [radio_s(t) for t, _, _ in notices(got)], "host receive times"
         gaps = [ts[i + 1] - ts[i] for i in range(len(ts) - 1)]
         ctx.check("DUC I&Q from A within 5 s: the TAKEOVER notice repeated", len(ts) >= 5,
                   f"{len(ts)} notices in {el:.2f} s of radio time ({basis})")
@@ -381,7 +382,7 @@ def t_a2_13(ctx):
         if log:  # on the radio's clock: an emulator faster than real time shortens host gaps
             gaps = [(nts[i + 1] - nts[i]) / 1e6 for i in range(len(nts) - 1)]
         else:
-            gaps = [nd[i + 1][0] - nd[i][0] for i in range(len(nd) - 1)]
+            gaps = [radio_s(nd[i + 1][0] - nd[i][0]) for i in range(len(nd) - 1)]
         ctx.check("at most one notice per 100 ms" + (" (net.log)" if log else ""), all(g >= NOTICE_MIN_S - 0.01 for g in gaps),
                   f"smallest gap {min(gaps) * 1000:.0f} ms" if gaps else "fewer than 2")
         ctx.eq("no notice at A's source port", len(notices(at_src)), 0)
@@ -477,12 +478,12 @@ def t_a2_17(ctx):
         t0, got, last_b = time.monotonic(), [], 0.0
         while time.monotonic() - t0 < 0.8:
             a.send(PORT_DUCIQ, duc_iq())
-            if time.monotonic() - last_b > 0.2:
+            if radio_s(time.monotonic() - last_b) > 0.2:  # keepalives every 0.2 s of radio time
                 b.keepalive()
                 last_b = time.monotonic()
             got += a.recv(0.03)
         n = notices(got)
-        gaps = [n[i + 1][0] - n[i][0] for i in range(len(n) - 1)]
+        gaps = [radio_s(n[i + 1][0] - n[i][0]) for i in range(len(n) - 1)]
         ctx.check("its DUC I&Q within 5 s: repeated notices, at most one per 100 ms",
                   len(n) >= 4 and all(g >= NOTICE_MIN_S - 0.01 for g in gaps), f"{len(n)} notices, gaps {[round(g * 1000) for g in gaps]} ms")
         b.keepalive()

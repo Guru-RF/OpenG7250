@@ -6,6 +6,7 @@ import socket
 import struct
 import time
 
+from .p2 import radio_s  # host intervals in radio time (time_scale)
 from .p2 import radio_pause  # host and radio time pauses (the host-clock audit, 2 Dec)
 from .p2 import Elapsed  # host and radio time windows (the host-clock audit, 2 Dec)
 from .core import Ctx, Skip, test
@@ -406,7 +407,8 @@ def judge_standby(ctx, h: Host, label: str, host_gap_s: float | None, netlog: bo
         return
     ts = ctx.endpoint.get("time_scale")
     ctx.check(f"{label}: within 1100 ms of the last C&C (host clock" + (f", emulated/wall {ts}" if ts else "") + ")",
-              host_gap_s is not None and host_gap_s <= 1.15, f"{host_gap_s} s")
+              host_gap_s is not None and radio_s(host_gap_s) <= 1.15, f"{host_gap_s} s"
+              + (f" host, {radio_s(host_gap_s):.3f} s at time_scale {Host.time_scale:g}" if Host.time_scale != 1 else ""))
 
 
 @test("T-B5-01")
@@ -712,7 +714,8 @@ def t_b8_04(ctx):
         pairs = sum((parse_regs(d) for _, d, _ in got), [])
         ctx.eq("answered in write order", [p for p in pairs if p[0] in (KEYED_TIMEOUT, TX_MODE_CLASS)],
                [(KEYED_TIMEOUT, 300), (TX_MODE_CLASS, 2), (KEYED_TIMEOUT, 200)])
-        ctx.check("within 5 ms (+ host jitter)", got and got[0][2] - t0 < 0.02, f"{(got[0][2] - t0) * 1000:.1f} ms" if got else "")
+        ctx.check("within 5 ms (+ host jitter)", got and radio_s(got[0][2] - t0) < 0.02,
+                  f"{radio_s(got[0][2] - t0) * 1000:.1f} ms" if got else "")
         idle(h)
 
 
@@ -947,7 +950,7 @@ def t_b5_20(ctx):
         last = None
         for pkt, off in zip(pkts, offsets_us):
             if last is not None and off > 0:
-                while time.monotonic() - last < W(off / 1e6 * 1.1):
+                while time.monotonic() - last < W(off / 1e6 * 1.1) / Host.time_scale:  # a faster emulator: x scale
                     pass  # busy wait: the planned spacing (plus 10 %) in the radio's time
             h.s.sendto(pkt, ctx.net.dest(PORT_HP))
             b.sent()

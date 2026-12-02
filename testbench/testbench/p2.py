@@ -167,6 +167,10 @@ class Host:
     # radio time, so what reaches the radio per radio second does not follow the host's load. None: host time
     # (the radio, the drill), where host time is radio time.
     radio_clock = None
+    # radio seconds per host second on this target (the emulator block's time_scale, set by core.run_one; 1 for the
+    # model and the radio). Above 1 the radio runs faster than the host: the waits then end on radio time, with a host
+    # floor of timeout / time_scale, and the stimuli the bench paces in host time are sped up by it
+    time_scale = 1.0
     _own_iq = False
     _feeder = None
 
@@ -352,6 +356,8 @@ class Host:
         # model's wall clock) costs nothing and is read at once: the window is the timeout exactly
         w0, got = time.monotonic(), []
         r0 = None if clock_round_trip(clock) else clock()
+        if Host.time_scale > 1:
+            return self._recv_fast(timeout, from_port, until, clock, w0, r0)
         while True:
             w = time.monotonic() - w0
             if w > WALL_CAP[0] * timeout + WALL_CAP[1]:
@@ -366,6 +372,29 @@ class Host:
                 return got
             if r0 is None:
                 r0 = clock()
+
+    def _recv_fast(self, timeout, from_port, until, clock, w0, r0):
+        """Host.recv on a radio faster than the host (Host.time_scale > 1): the window ends once timeout of radio time
+        has passed, and at least timeout / time_scale of host time (a floor against a clock that stood still). Host
+        steps of at most 50 ms of radio time; a clock that costs a round trip is first read after a step of at most
+        5 ms of host time (a late start lengthens the radio window by at most 5 ms x the scale)."""
+        from .core import WALL_CAP
+        k = Host.time_scale
+        floor, first = timeout / k, r0 is None
+        got = []
+        while True:
+            w = time.monotonic() - w0
+            if w > WALL_CAP[0] * timeout + WALL_CAP[1]:
+                return got
+            if r0 is not None and w >= floor and clock() - r0 >= timeout:
+                return got
+            step = min(0.005, timeout) if first else max(min(0.05 / k, floor - w), 0.002)
+            got += self._recv_host(step, from_port, (lambda g: until(got + g)) if until else None)
+            if until and until(got):
+                return got
+            if r0 is None:
+                r0 = clock()
+            first = False
 
     def _recv_host(self, timeout: float, from_port: int | None = None, until=None):
         """recv on the host's clock alone; datagrams kept while the session limit was confirmed come first."""
@@ -485,6 +514,12 @@ class Host:
         return None
 
 
+def radio_s(host_dt: float) -> float:
+    """A host-time interval in radio seconds: x Host.time_scale (a faster emulator, emu's speed study); unchanged at
+    1 (the model, the radio, an emulator in real time)."""
+    return host_dt * Host.time_scale
+
+
 def clock_round_trip(clock) -> bool:
     """True where reading `clock` costs a fixture round trip: core.RadioClock.now on an emulator (hw.observe)."""
     return bool(getattr(getattr(clock, "__self__", None), "emu", False))
@@ -498,6 +533,7 @@ class Elapsed:
     def __init__(self, s: float):
         from .core import WALL_CAP
         self.s, self.cap = s, WALL_CAP[0] * s + WALL_CAP[1]
+        self.k = Host.time_scale if Host.radio_clock else 1.0
         self.clock = Host.radio_clock() if Host.radio_clock else None
         self.r0, self.w0 = (self.clock() if self.clock else 0.0), time.monotonic()
 
@@ -505,9 +541,13 @@ class Elapsed:
         w = time.monotonic() - self.w0
         if w > self.cap:
             return False
+        if self.k > 1:  # a radio faster than the host: radio time decides, with a host floor of s / scale
+            return w < self.s / self.k or self.clock() - self.r0 < self.s
         return w < self.s or (self.clock is not None and self.clock() - self.r0 < self.s)
 
     def left(self) -> float:
+        if self.k > 1:
+            return max(self.s / self.k - (time.monotonic() - self.w0), 0.02 / self.k)
         return max(self.s - (time.monotonic() - self.w0), 0.02)
 
 
@@ -523,9 +563,17 @@ def radio_pause(s: float):
     from .core import WALL_CAP
     clock = Host.radio_clock()
     r0, w0 = clock(), time.monotonic()
+    k = Host.time_scale
     while True:
         w = time.monotonic() - w0
-        if (w >= s and clock() - r0 >= s) or w > WALL_CAP[0] * s + WALL_CAP[1]:
+        if w > WALL_CAP[0] * s + WALL_CAP[1]:
+            return
+        if k > 1:  # a radio faster than the host: radio time decides, with a host floor of s / scale
+            if w >= s / k and clock() - r0 >= s:
+                return
+            time.sleep(max(min(0.02 / k, s / k - w), 0.002))
+            continue
+        if w >= s and clock() - r0 >= s:
             return
         time.sleep(min(0.02, s - w) if w < s else 0.02)
 

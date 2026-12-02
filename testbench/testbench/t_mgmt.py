@@ -5,6 +5,7 @@ import os
 import struct
 import time
 
+from .p2 import radio_s  # host intervals in radio time (time_scale)
 from .p2 import radio_pause  # host and radio time pauses (the host-clock audit, 2 Dec)
 from .core import Ctx, RadioClock, RunnerFault, Skip, test
 from .mgmt import CMD, Mgmt, build, identify, req_retransmit, tlv
@@ -158,7 +159,7 @@ def burst(ctx, sent: int):
             if r:
                 c.s.recvfrom(4096)
                 total += 1
-                n += time.monotonic() - w0 < 0.8
+                n += radio_s(time.monotonic() - w0) < 0.8  # 0.8 s of radio time (time_scale)
             elif c.clock.now() - t0 > 2.0:
                 break
         ctx.check(f"{sent} requests at once: at most 20 replies per second per source", 1 <= n <= 20, f"{n} replies")
@@ -838,7 +839,7 @@ def t_b5_21(ctx):
         h.send(PORT_DISC, discovery())
         d = h.recv(0.05, PORT_DISC, until=lambda g: bool(g))
         ctx.check("right after the SET_CONFIG reply the radio answers discovery within 50 ms (its flash write "
-                  "ended before the reply)", bool(d), f"{(d[0][2] - t0) * 1000:.1f} ms" if d else "no reply within 50 ms")
+                  "ended before the reply)", bool(d), f"{radio_s(d[0][2] - t0) * 1000:.1f} ms" if d else "no reply within 50 ms")
         c.authed("END_WRITE_SESSION", s)  # leave the write session free for the next test
 
 

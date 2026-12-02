@@ -167,9 +167,10 @@ class Cw:
         unit = unit_us(self.speed) / 1000
         h = self.h
         t0 = time.monotonic()
-        while (time.monotonic() - t0) * 1000 < 10:
+        k = Host.time_scale  # the stimulus in radio time on a faster emulator (time_scale; 1 elsewhere)
+        while (time.monotonic() - t0) * k * 1000 < 10:
             h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, cwx=CWX | DOT))
-            time.sleep(0.005)
+            time.sleep(0.005 / k)
         self.idle((4 * unit + 60) / 1000)  # the key sequence, the dot's mark and space, a margin
 
     def play(self, sched: list[tuple[int, int]], end_ms: int) -> Log:
@@ -184,8 +185,9 @@ class Cw:
             ctx.fixture("rf.log", action="start")
         t0 = time.monotonic()
         bits, last_send, i = 0, -1e9, 0
+        k = Host.time_scale  # the schedule in radio ms on a faster emulator (time_scale; 1 elsewhere)
         while True:
-            now = (time.monotonic() - t0) * 1000
+            now = (time.monotonic() - t0) * k * 1000
             changed = False
             while i < len(sched) and sched[i][0] <= now:
                 bits = sched[i][1]
@@ -397,9 +399,10 @@ def hang_in_force(ctx):
             ctx.fixture("key.log", action="start")
             ctx.fixture("rf.log", action="start")
             t0 = time.monotonic()
-            while time.monotonic() - t0 < 0.02:
+            k = Host.time_scale  # 20 ms of radio time on a faster emulator
+            while (time.monotonic() - t0) * k < 0.02:
                 h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, cwx=CWX | DOT))
-                time.sleep(0.005)
+                time.sleep(0.005 / k)
             h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX))  # released; the last packet
             radio_pause(0.9)  # host and radio time (the host-clock audit, 2 Dec)
             rep = read_all(ctx)

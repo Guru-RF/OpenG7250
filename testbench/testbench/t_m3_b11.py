@@ -25,8 +25,9 @@ COUNTERS = ("hp_stale", "hp_resync", "hp_release")
 def play(o: Owner, plan: list[tuple[float, int, int]]):
     """Send (t_ms, ptt, seq) High Priority packets of the owner at t_ms after the start (busy wait)."""
     t0 = time.perf_counter()
+    k = Host.time_scale  # the plan in radio ms on a faster emulator (time_scale; 1 elsewhere)
     for t_ms, ptt, seq in plan:
-        while (time.perf_counter() - t0) * 1000 < t_ms:
+        while (time.perf_counter() - t0) * k * 1000 < t_ms:
             pass
         o.h.send(PORT_HP, high_priority(run=True, ptt=bool(ptt), duc0_hz=F_TX, seq=seq))
     o.hp = dict(o.hp, ptt=bool(plan[-1][1]))
