@@ -478,6 +478,16 @@
    "target": "emulator",
    "scope": "v1.0",
    "timeout_s": 600
+  },
+  {
+   "id": "T-EMU-53",
+   "title": "model.poweron: PWR's power-on reset puts the supply configuration and its lock back as built (after net_test's PWR_CR3 write)",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "timeout_s": 600
   }
  ]
 }

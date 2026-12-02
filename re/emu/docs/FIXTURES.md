@@ -86,7 +86,8 @@ answers "fixture not offered: <name>".
 
 ## `model.poweron`
 
-- Arguments: `peripheral` (a peripheral name; today `sysbus.flashtiming` and `sysbus.spi6.ch394` have a power-on copy).
+- Arguments: `peripheral` (a peripheral name; today `sysbus.flashtiming`, `sysbus.spi6.ch394` and `sysbus.pwr`
+  have a power-on copy).
 - Answer: `{same, differs}`: whether the model's model.state is, after its power-on reset, the same as before the
   machine first started, and the first fields that differ (as before the start).
 - Refusals: "peripheral must be a peripheral name such as sysbus.flashtiming"; "no pristine copy of <name>";

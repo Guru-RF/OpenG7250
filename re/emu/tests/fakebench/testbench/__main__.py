@@ -2320,6 +2320,44 @@ def run_test(tid, ep):
                 check("link.set 0: down at once, no answer", d.get("ok") and down is None, "%s %s" % (d, down)),
                 check("link.set 100 from down: up at once (no renegotiation wait), answered within 1 s of radio time",
                       u.get("ok") and t2 is not None and t3 is not None and t3 - t2 < 1_000_000, "%s %s %s" % (u, t2, t3))]
+    if tid == "T-EMU-53":
+        # PWR's power-on reset (model.poweron, 2026-12-02; the in-process reset study): net_test writes PWR_CR3 (Fp),
+        # which locks the supply configuration, a state an MCU reset keeps; the power-on reset puts PWR back as built.
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 27))
+        sk.settimeout(1.0)
+
+        def state():
+            r = ctl.op("model.state", peripheral="sysbus.pwr")
+            return (r.get("value") or {}).get("fields") if r.get("ok") else r
+
+        def cmd(payload, wait=60.0):
+            t0 = time.time()
+            while time.time() - t0 < wait:
+                sk.sendto(payload, addr(c))
+                try:
+                    d = sk.recv(2048)
+                    if d[:2] == payload[:2]:
+                        return d
+                except socket.timeout:
+                    pass
+            return None
+
+        s0 = state()
+        r = cmd(bytes([ord("F"), ord("p"), 0x06]))       # LDO and SMPS on, no bypass: a valid supply, now locked
+        s1 = state()
+        moved = sorted(x for x in s1 if isinstance(s0, dict) and s0.get(x) != s1.get(x)) if isinstance(s1, dict) else []
+        po = ctl.op("model.poweron", peripheral="sysbus.pwr")
+        v = po.get("value") or {}
+        s2 = state()
+        ctl.op("power.cycle")              # model.poweron leaves the core halted: the next test of a shared boot needs a start
+        lk = lambda st: st.get("G7250Pwr.supplyLocked") if isinstance(st, dict) else st
+        return [check("net_test wrote PWR_CR3 (Fp): CR3 after it 0x06", r is not None and len(r) >= 10 and r[6:10] == bytes([0, 0, 0, 6]), str(r)),
+                check("after the write the supply is locked (a state an MCU reset keeps)", lk(s1) == "True",
+                      "before %s, after %s; moved %s" % (lk(s0), lk(s1), " ".join(moved))),
+                check("model.poweron: PWR is the same as built", po.get("ok") and v.get("same"), str(po)[:600]),
+                check("... and the supply is unlocked again, as at a power-on", lk(s2) == "False", str(lk(s2)))]
     if tid == "T-EMU-52":
         # the CH394's power-on reset (model.poweron, 2026-12-02; the in-process reset study): after traffic (sockets,
         # counters, buffers), a link speed change (its renegotiation timer) and an ARP peer, the chip's state differs

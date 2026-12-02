@@ -61,6 +61,8 @@ static void wr16(uint16_t a, uint8_t bsb, uint16_t v) { uint8_t b[2] = { (uint8_
  *   FE        erase sector 7                        -> SR1, word at 0x080E0000
  *   FP n      program the n-th 32-byte word of it   -> SR1, first word read back
  *   FW        start the watchdog (0.5 s, not fed)   -> 0
+ *   Fp v      write PWR_CR3 = v (the first write locks the supply configuration) -> CR3 before, CR3 after
+            (lower case: every capital letter is taken)
  *   FR        RCC_RSR, then RMVF                    -> RSR
  *   FM        0x2401E700 and 0x2401FFFC, then a marker is written to both -> the two old words
  *   FX        software reset (no reply)
@@ -327,6 +329,7 @@ static uint16_t command(uint8_t *d, uint16_t len)
         REG(0x58004800u) = 0xCCCCu; REG(0x58004800u) = 0x5555u;
         REG(0x58004804u) = 0; REG(0x58004808u) = 4000u; REG(0x58004800u) = 0xAAAAu;
     }
+    else if(d[1] == 'p' && len >= 3) { a = REG(0x5802480Cu); REG(0x5802480Cu) = d[2]; b = REG(0x5802480Cu); }
     else if(d[1] == 'R') { a = REG(RCC_BASE + 0xD0); REG(RCC_BASE + 0xD0) = 1u << 16; b = REG(RCC_BASE + 0xD0); }
     else if(d[1] == 'M')
     {
@@ -465,7 +468,7 @@ int main(void)
         rd((uint16_t)(rxrd + 8), (uint8_t)(sb + 2), data, len);
         wr16(0x0028, sb, (uint16_t)(rxrd + 8 + len));
         wr8(0x0001, sb, 0x40);            // RECV
-        if(len >= 2 && data[0] == 'F' && data[1] >= 'A' && data[1] <= 'Z') len = command(data, len);
+        if(len >= 2 && data[0] == 'F' && ((data[1] >= 'A' && data[1] <= 'Z') || data[1] == 'p')) len = command(data, len);
         sb = (uint8_t)(1 + 4 * us);       // FO moves the command socket to 1
         wr(0x000C, sb, hdr, 4);           // DIPR = sender
         wr(0x0010, sb, &hdr[4], 2);       // DPORT = sender port

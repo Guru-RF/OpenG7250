@@ -68,6 +68,10 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
 
         private bool Ready { get { return supplyValid && supplySim != "timeout"; } }
 
+        // The power-on reset (2026-12-02, the in-process reset study): no cleanup; G7250BenchAgent.PowerOn puts every
+        // field back to its value as built (the supply configuration, its lock and validity, supply.sim), as a new
+        // emulator boot does. supply.sim of the next power-on comes again from the fixtures' boot lines.
+
         // a system reset (watchdog, software): the supply configuration and its
         // lock survive; only a power-on (a new emulator boot) clears them
         public void Reset()
