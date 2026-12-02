@@ -364,7 +364,8 @@ impl<W: Words> Server<W> {
                 }
                 // A value that does not decode: 48 (A1.12 item 1). P-RX-2 has its encoding in
                 // Table P-1 (0060).
-                if payload::parse_set_calibration(req.payload).is_ok_and(|h| crate::calset::rx_cal(h.entries).is_err()) {
+                // The values of Table P-4 by their encodings there (proposed 0106).
+                if payload::parse_set_calibration(req.payload).is_ok_and(|h| crate::calset::rx_cal(h.entries).is_err() || crate::calset::check_table_p4(h.entries).is_err()) {
                     return (Status::InvalidConfig, 0);
                 }
                 // A P-RX-2 candidate (T-B6-28 route; 0060): only a test build takes it, and only
