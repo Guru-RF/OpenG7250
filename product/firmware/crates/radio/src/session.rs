@@ -45,8 +45,9 @@ impl Default for SlowLinkAnswer {
 impl SlowLinkAnswer {
     pub const MIN_MS: u64 = 100;
     pub const PER_SECOND: u16 = 10;
-    /// `STREAM_STATUS` on a slow link: DDC0 reason 8, not running (Table B8-3).
-    pub const STREAM_STATUS: u32 = 0x08;
+    /// `STREAM_STATUS` on a slow link (proposed 0110: the radio-wide order 10, 8, 9): every stream
+    /// byte reads 8, not running, whatever the run bit (Table B8-3; B5.8).
+    pub const STREAM_STATUS: u32 = crate::stream::register(8, 8, 8, 8);
 
     pub const fn new() -> Self {
         SlowLinkAnswer { last: g7250_proto::ratelimit::Spaced::new(), total: g7250_proto::ratelimit::RateLimit::new(u16::MAX, Self::PER_SECOND) }
@@ -662,13 +663,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_slow_link_answer_reads_8_in_every_stream_byte_as_the_stream_rules_give_0110() {
+        // Proposed 0110: the answer's STREAM_STATUS is what the stream rules give on a slow link
+        // before any run bit, every byte 8 (DDC0, DUC0, microphone, wideband).
+        assert_eq!(SlowLinkAnswer::STREAM_STATUS, 0x0808_0808);
+        assert_eq!(crate::stream::microphone(false, false, false), 8);
+        assert_eq!(SlowLinkAnswer::STREAM_STATUS & 0xFF, 8, "DDC0");
+        assert_eq!(SlowLinkAnswer::STREAM_STATUS >> 16 & 0xFF, crate::stream::microphone(false, false, false) as u32, "microphone");
+    }
+
+    #[test]
     fn on_a_slow_link_run_requests_and_cap_requests_share_one_answer_limit_b5_8_t_b5_12() {
         // T-B5-12: each run request and each CAP_REQUEST gets LINK_STATUS and STREAM_STATUS (8),
         // at most once per 100 ms per source, 10 per second in total.
         let mut s = SlowLinkAnswer::new();
         let a = ([192, 168, 1, 5], 50000);
         let ls = 10 | 1 << 24; // 10 Mbit/s, refusal reason 1
-        let want = Some([(crate::regmap::addr::LINK_STATUS, ls), (crate::regmap::addr::STREAM_STATUS, 0x08)]);
+        let want = Some([(crate::regmap::addr::LINK_STATUS, ls), (crate::regmap::addr::STREAM_STATUS, SlowLinkAnswer::STREAM_STATUS)]);
         assert_eq!(s.answer(a, 0, ls), want, "a run request");
         assert_eq!(s.answer(a, 50, ls), None, "a CAP_REQUEST 50 ms later: the same source's limit");
         assert_eq!(s.answer(a, 100, ls), None, "exactly 100 ms is not more than 100 ms (ratelimit::apart)");
