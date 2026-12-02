@@ -139,7 +139,18 @@ pub trait Keyer: RfActuator {
     /// One step of a running ATU tune cycle (A3.9b; HIS-08): `None` still tuning, `Some(true)`
     /// tuned, `Some(false)` failed. Called only while a cycle holds the key.
     fn atu_step(&mut self, now_ms: u64) -> Option<bool>;
+    /// The tuned state a cycle that ended tuned leaves (0103 (a); its form, the latch words, is
+    /// HIS-08 / P-ATU-1). Read once, right after [`Keyer::atu_step`] gave `Some(true)`.
+    fn atu_result(&mut self) -> u32 {
+        0
+    }
+    /// At every key but a tune cycle's: set the ATU to the state stored for the band and antenna
+    /// in use, or bypass it (`None`) where none is stored (A3.9b item 7; 0103 point 1).
+    fn atu_recall(&mut self, _state: Option<u32>) {}
 }
+
+/// Antenna connectors whose tuned ATU states are kept (record `antennas` [7:0] = 2; 0103).
+pub const ATU_ANTENNAS: usize = 2;
 
 /// The TX request bits of one High Priority packet from the owner ([P2] bytes 4, 5; B10.1).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -208,6 +219,13 @@ pub struct KeyPath {
     atu_state: u8,
     /// `ATU_MODE` (0100): 0 bypass, 1 in line. An RX-side setting, kept over a session end.
     atu_mode: u8,
+    /// Tuned ATU states in RAM, one per (`tx_band` entry, antenna) (0103 (a)): lost at a reset,
+    /// kept over a session end. Nothing goes to flash (0055).
+    atu_states: [[Option<u32>; ATU_ANTENNAS]; TX_RANGES.len()],
+    /// The antenna in use (1 to [`ATU_ANTENNAS`]; 0 unknown, until P-ANT-1: counted as 1).
+    antenna: u8,
+    /// The state of the running cycle, once it reported tuned.
+    atu_word: Option<u32>,
     /// The running cycle ended tuned (set just before its unkey).
     atu_tuned: bool,
     atu_since: u64,
@@ -278,6 +296,9 @@ impl KeyPath {
             cw_speed_last: 0,
             atu_state: ATU_BYPASS,
             atu_mode: 0,
+            atu_states: [[None; ATU_ANTENNAS]; TX_RANGES.len()],
+            antenna: 0,
+            atu_word: None,
             atu_tuned: false,
             atu_since: 0,
             atu_last_end: None,
@@ -435,6 +456,12 @@ impl KeyPath {
             if self.atu_tuned {
                 self.atu_mode = 1;
             }
+            // 0103 point 2: a cycle that ends tuned replaces the state of the pair for the TX
+            // frequency and antenna in use; one that does not changes nothing.
+            if let (true, Some(w), Some(b)) = (self.atu_tuned, self.atu_word, self.tx_hz.and_then(tx_state_of)) {
+                self.atu_states[b][self.antenna_index()] = Some(w);
+            }
+            self.atu_word = None;
             self.atu_tuned = false;
             self.atu_last_end = Some(self.now_ms);
         }
@@ -479,6 +506,9 @@ impl KeyPath {
         // this path's own (`TX_STATE` bit 4, cleared by `pa_enable(false)` and every session end
         // or takeover), so the two can never disagree in the direction of a key.
         let ctx = &KeyContext { pa_enabled: ctx.pa_enabled && !self.pa_disabled, ..*ctx };
+        // The stored tuned state of the band and antenna, or bypass (0103), at every key but a
+        // tune cycle's, before RF. With ATU_MODE 0 (bypass, 0100) nothing is recalled.
+        let recall = (s != Source::Atu).then(|| if self.atu_mode == 1 { self.atu_stored() } else { None });
         let keyed = {
             // Bit 3 reports a request refused for its frequency; a request refused earlier
             // (not calibrated, not armed) says nothing about the frequency.
@@ -499,6 +529,9 @@ impl KeyPath {
             // takes the AM bound, the strictest (fw review L4).
             let class = ctx.class.unwrap_or(if s == Source::Atu { crate::limits::ModeClass::CwFm } else { crate::limits::ModeClass::Am });
             self.drive_cap = crate::drive::drive_cap(self.drive_map.as_ref(), ctx.limit_mw.min(band), class);
+            if let Some(r) = recall {
+                rf.atu_recall(r);
+            }
             rf.key(&permit)
         };
         self.outside = false;
@@ -693,6 +726,9 @@ impl KeyPath {
         } else if let (Source::Atu, Some(tuned)) = (s, if s == Source::Atu { rf.atu_step(now) } else { None }) {
             // The cycle ends unkeyed in every case (A3.9b item 6); ended by itself: reason 11.
             self.atu_tuned = tuned;
+            if tuned {
+                self.atu_word = Some(rf.atu_result());
+            }
             self.unkey(UnkeyReason::AtuEnded, tx, rf);
         } else if now.saturating_sub(self.keyed_at) > max_tx_ms as u64 {
             self.unkey_limit(LIMIT_TX_TIME_ID, tx, rf);
@@ -726,6 +762,21 @@ impl KeyPath {
             return true;
         }
         false
+    }
+
+    /// The antenna in use, for the tuned states (0103; `ANT_SELECT` of 0099 once P-ANT-1 is set).
+    pub fn set_antenna(&mut self, a: u8) {
+        self.antenna = a;
+    }
+
+    fn antenna_index(&self) -> usize {
+        (self.antenna.max(1) as usize - 1).min(ATU_ANTENNAS - 1)
+    }
+
+    /// The tuned state stored for the TX frequency and antenna in use (0103); `None`: bypass.
+    pub fn atu_stored(&self) -> Option<u32> {
+        let b = tx_state_of(self.tx_hz?)?;
+        self.atu_states[b][self.antenna_index()]
     }
 
     /// `ATU_STATE` (Table B8-2): 5 (unknown) until the ATU parameters are set (P-ATU-1; 0032).
@@ -859,6 +910,8 @@ impl KeyPath {
         let limits = (self.tripped, self.trips, self.region, self.closed);
         // The band limits and the drive map are the configuration's and the radio's: kept.
         let drive = (self.band_limit_mw, self.drive_map);
+        // The tuned states and the antenna are the radio's (0103): kept over a session end.
+        let tuned = (self.atu_states, self.antenna);
         let mut order = self.order;
         order.session_start();
         let lim = self.limits;
@@ -872,6 +925,7 @@ impl KeyPath {
         (self.last_unkey, self.limit_id, self.cw_hang_clamped, self.cw_speed_clamped, self.cw_hang_last, self.cw_speed_last) = keep;
         // ATU_STATE is the radio's: it stays until the next cycle or an in/out change (A3.9b).
         (self.atu_state, self.atu_last_end, self.now_ms, self.atu_mode) = atu;
+        (self.atu_states, self.antenna) = tuned;
     }
 }
 
@@ -885,6 +939,9 @@ mod tests {
         log: std::vec::Vec<&'static str>,
         /// The tuner's next answer (A3.9b).
         atu: Option<bool>,
+        /// The tuned state a cycle leaves, and the recalls at each key (0103).
+        atu_word: u32,
+        recalls: std::vec::Vec<Option<u32>>,
     }
     impl RfActuator for Rf {
         fn unkey(&mut self) {
@@ -901,6 +958,12 @@ mod tests {
         }
         fn atu_step(&mut self, _now: u64) -> Option<bool> {
             self.atu.take()
+        }
+        fn atu_result(&mut self) -> u32 {
+            self.atu_word
+        }
+        fn atu_recall(&mut self, state: Option<u32>) {
+            self.recalls.push(state);
         }
     }
 
@@ -2014,5 +2077,42 @@ mod tests {
         assert_eq!(k.rf_path_change(&mut tx, &mut rf), Err(WriteReject::Keyed));
         k.on_high_priority(ptt(false), 10, &mut tx, &ctx(), &mut rf);
         assert_eq!(k.rf_path_change(&mut tx, &mut rf), Ok(()));
+    }
+
+    #[test]
+    fn tuned_states_are_kept_in_ram_per_band_and_antenna_and_recalled_at_a_key_0103() {
+        let at = |hz: u64, on: bool| Requests { ptt: on, duc0: Some(word(hz)), ..Default::default() };
+        let (mut tx, mut k, mut rf) = atu_path();
+        k.set_antenna(1);
+        // A tune on 14 MHz, antenna 1, that ends tuned: stored.
+        k.on_high_priority(at(14_100_000, false), 0, &mut tx, &ctx(), &mut rf);
+        k.atu_tune(1, 10, &mut tx, &ctx(), &mut rf).unwrap();
+        rf.atu_word = 0xA5;
+        rf.atu = Some(true);
+        k.tick(20, 500, 300_000, &mut tx, &mut rf);
+        assert_eq!(k.atu_stored(), Some(0xA5));
+        // A key on 7 MHz: bypass (none stored); back on 14 MHz: the 14 MHz state.
+        k.on_high_priority(at(7_100_000, true), 3_000, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(at(7_100_000, false), 3_010, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(at(14_100_000, true), 3_020, &mut tx, &ctx(), &mut rf);
+        assert_eq!(rf.recalls, [None, Some(0xA5)]);
+        // Per antenna: antenna 2 on 14 MHz has none.
+        k.on_high_priority(at(14_100_000, false), 3_030, &mut tx, &ctx(), &mut rf);
+        k.set_antenna(2);
+        assert_eq!(k.atu_stored(), None);
+        k.set_antenna(1);
+        // A cycle that does not end tuned changes nothing.
+        k.atu_tune(1, 6_000, &mut tx, &ctx(), &mut rf).unwrap();
+        rf.atu_word = 0x5A;
+        rf.atu = Some(false);
+        k.tick(6_010, 500, 300_000, &mut tx, &mut rf);
+        assert_eq!(k.atu_stored(), Some(0xA5));
+        // Kept over a session end; lost at a reset (a new key path): bypass on 14 MHz.
+        k.session_end();
+        k.on_high_priority(at(14_100_000, false), 9_000, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.atu_stored(), Some(0xA5));
+        let mut k = KeyPath::new();
+        k.on_high_priority(at(14_100_000, false), 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.atu_stored(), None);
     }
 }
