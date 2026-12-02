@@ -2320,6 +2320,52 @@ def run_test(tid, ep):
                 check("link.set 0: down at once, no answer", d.get("ok") and down is None, "%s %s" % (d, down)),
                 check("link.set 100 from down: up at once (no renegotiation wait), answered within 1 s of radio time",
                       u.get("ok") and t2 is not None and t3 is not None and t3 - t2 < 1_000_000, "%s %s %s" % (u, t2, t3))]
+    if tid == "T-EMU-54":
+        # the IWDG's power-on reset (model.poweron, 2026-12-02; the in-process reset study): net_test starts the
+        # watchdog (FW, 0.5 s, not fed); it runs out and resets the MCU (the model then stops it, as a software-started
+        # IWDG after a system reset), the reset flags show it; the power-on reset puts flags, counters and state back.
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 28))
+        sk.settimeout(1.0)
+
+        def state():
+            r = ctl.op("model.state", peripheral="sysbus.watchdog")
+            return (r.get("value") or {}).get("fields") if r.get("ok") else r
+
+        def cmd(payload, wait=60.0):
+            t0 = time.time()
+            while time.time() - t0 < wait:
+                sk.sendto(payload, addr(c))
+                try:
+                    d = sk.recv(2048)
+                    if d[:2] == payload[:2]:
+                        return d
+                except socket.timeout:
+                    pass
+            return None
+
+        s0 = state()
+        w = cmd(b"FW")
+        t0 = time.time()
+        s1 = s0
+        while time.time() - t0 < 60:
+            time.sleep(2.0)
+            s1 = state()
+            if isinstance(s1, dict) and s1.get("G7250Iwdg.resets") not in (None, "0"):
+                break
+        g = lambda st, k: st.get("G7250Iwdg." + k) if isinstance(st, dict) else st
+        po = ctl.op("model.poweron", peripheral="sysbus.watchdog")
+        v = po.get("value") or {}
+        s2 = state()
+        ctl.op("power.cycle")              # model.poweron leaves the core halted: the next test of a shared boot needs a start
+        return [check("net_test started the watchdog (FW)", w is not None, str(w)),
+                check("it ran out and reset the MCU: resets above 0, the reset flags changed (the watchdog's)",
+                      g(s1, "resets") not in (None, "0") and g(s1, "rsr") != g(s0, "rsr"),
+                      "resets %s, running %s, rsr %s" % (g(s1, "resets"), g(s1, "running"), g(s1, "rsr"))),
+                check("model.poweron: the watchdog is the same as built", po.get("ok") and v.get("same"), str(po)[:600]),
+                check("... stopped and no resets counted, as at power-on", g(s2, "running") == "False" and g(s2, "resets") == "0",
+                      "running %s, resets %s, rsr %s (before the reset %s)" % (g(s2, "running"), g(s2, "resets"), g(s2, "rsr"), g(s1, "rsr")))]
     if tid == "T-EMU-53":
         # PWR's power-on reset (model.poweron, 2026-12-02; the in-process reset study): net_test writes PWR_CR3 (Fp),
         # which locks the supply configuration, a state an MCU reset keeps; the power-on reset puts PWR back as built.

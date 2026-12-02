@@ -161,6 +161,12 @@ namespace Antmicro.Renode.Peripherals.Timers
         // BOOT_ADD0, default 0x0800 -> 0x08000000): VTOR, SP and PC from its
         // vector table, as the hardware does
         // the runner calls this once after loading the image (power-on boot)
+        // The power-on reset (2026-12-02, the in-process reset study): the counter stops (a power cycle stops a running
+        // watchdog; an MCU reset does not); G7250BenchAgent.PowerOn then puts every field back as built: the reset flags
+        // (power-on, brown-out, pin), the counters, the running state, the armed reset.flags and log corruptions. The RCC
+        // hooks stay on the bus, as built (hooked as captured). The boot after it comes from PowerOnBoot, as at a start.
+        public void PowerOnCleanup() { lock(sync) counter.Enabled = false; }
+
         public void PowerOnBoot() { Boot(); }
 
         private void Boot()
