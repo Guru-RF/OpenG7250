@@ -257,7 +257,10 @@ namespace Antmicro.Renode.Peripherals.SPI
             "sysbus.bdma", "sysbus.dma1", "sysbus.dma2", "sysbus.mdma",
             // group 3: USART2 (Reset drops its lines; the CharReceived subscribers kept) and the PA plant (Reset publishes
             // its voltages to the ADC's inputs again). The LTDC stub is only in control_run and slip_run, not a product run
-            "sysbus.usart2", "sysbus.spi2.pa" };
+            "sysbus.usart2", "sysbus.spi2.pa",
+            // with timers, one commit each: the ADC (its conversion timer stopped; Reset after the restore drops its
+            // lines). After the PA plant, so the ADC's inputs end as built
+            "sysbus.adc12" };
 
         private static ICollection<string> KeepOf(object p)
         {

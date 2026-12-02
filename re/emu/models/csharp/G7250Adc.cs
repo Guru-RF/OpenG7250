@@ -118,6 +118,12 @@ namespace Antmicro.Renode.Peripherals.Analog
 
         public ulong Conversions { get { return conversions; } }
 
+        // The power-on reset (2026-12-02, the in-process reset study): the conversion timer stops; G7250BenchAgent.PowerOn
+        // puts every field back as built (the registers, the raw readings from sensor.set, the input voltages as the
+        // PA plant published them at the start); Reset then drops the interrupt and DMA lines.
+        public void PowerOnCleanup() { lock(sync) timer.Enabled = false; }
+        public void PowerOnDone() { Reset(); }
+
         public void Reset()
         {
             lock(sync)

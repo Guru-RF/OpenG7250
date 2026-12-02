@@ -45,6 +45,13 @@ class Ctl:
         self.s = socket.create_connection(addr(ep["control"]["address"]), timeout=30)
         self.f = self.s.makefile("rw")
 
+    def call(self, op, args):
+        """A fixture call with an argument dict, for fixtures that take an argument called name (sensor.set): op's own
+        first parameter would clash with it. No undo handling."""
+        self.f.write(json.dumps({"op": op, "args": args}) + "\n")
+        self.f.flush()
+        return json.loads(self.f.readline())
+
     def op(self, name, **args):
         self.f.write(json.dumps({"op": name, "args": args}) + "\n")
         self.f.flush()
@@ -2326,6 +2333,26 @@ def run_test(tid, ep):
                 check("link.set 0: down at once, no answer", d.get("ok") and down is None, "%s %s" % (d, down)),
                 check("link.set 100 from down: up at once (no renegotiation wait), answered within 1 s of radio time",
                       u.get("ok") and t2 is not None and t3 is not None and t3 - t2 < 1_000_000, "%s %s %s" % (u, t2, t3))]
+    if tid == "T-EMU-58":
+        # the ADC's power-on reset (model.poweron, 2026-12-02; the in-process reset study): sensor.set gives a raw
+        # supply reading (a raw value the ADC keeps until its Reset); the power-on reset stops the conversion timer and
+        # puts every field back as built, the lines low (Reset after the restore).
+        def state():
+            r = ctl.op("model.state", peripheral="sysbus.adc12")
+            return (r.get("value") or {}).get("fields") if r.get("ok") else r
+
+        time.sleep(3.0)
+        s0 = state()
+        ss = ctl.call("sensor.set", {"name": "supply_mv", "raw": 1234})
+        s1 = state()
+        moved = sorted(x for x in s1 if isinstance(s0, dict) and s0.get(x) != s1.get(x)) if isinstance(s1, dict) else []
+        po = ctl.op("model.poweron", peripheral="sysbus.adc12")
+        v = po.get("value") or {}
+        ctl.call("sensor.set", {"name": "supply_mv", "clear": True})
+        ctl.op("power.cycle")              # model.poweron leaves the core halted: the next test of a shared boot needs a start
+        return [check("sensor.set supply_mv raw 1234 accepted", ss.get("ok"), str(ss)),
+                check("it changed the ADC's state", len(moved) >= 1, " ".join(moved[:10])),
+                check("model.poweron: the ADC is the same as built", po.get("ok") and v.get("same"), str(po)[:600])]
     if tid in POWERON_GROUPS:
         # a group of models without timers or bus hooks (2026-12-02; the in-process reset study): after net_test ran
         # (its boot, and FC: the DWT cycle counter, TIM5 and TIM12 over an erase), model.poweron puts each back the
