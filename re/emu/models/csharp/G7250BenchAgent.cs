@@ -533,25 +533,15 @@ namespace Antmicro.Renode.Peripherals.SPI
         // against (its stopwatches), and in normal mode Renode would stall until the host
         // caught up. The stopwatches are moved forward by the time gained, so the emulation
         // goes on at real time from where the advance ended.
-        // the largest lead of the emulated time over a paced stopwatch left after the last advance (us), for the log
-        public double AdvanceLeadUs { get; private set; }
         private void CatchUpHostClock()
         {
             var mts = Antmicro.Renode.Core.EmulationManager.Instance.CurrentEmulation.MasterTimeSource;
             double virtUs = mts.ElapsedVirtualTime.TotalMicroseconds;
-            // the master and the machine's own time source both pace against host stopwatches (2026-12-01: moving
-            // only the master's left the machine's ahead of its host clock, so it waited for the host to catch up)
-            CatchUpStopwatches(mts, virtUs);
-            CatchUpStopwatches(machine.LocalTimeSource, virtUs);
-        }
-        private void CatchUpStopwatches(object ts, double virtUs)
-        {
-            if(ts == null) return;
-            for(var ty = ts.GetType(); ty != null && ty != typeof(object); ty = ty.BaseType)
+            for(var ty = mts.GetType(); ty != null && ty != typeof(object); ty = ty.BaseType)
                 foreach(var fi in ty.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public))
                 {
                     if(fi.FieldType != typeof(System.Diagnostics.Stopwatch)) continue;
-                    var sw = fi.GetValue(ts) as System.Diagnostics.Stopwatch;
+                    var sw = fi.GetValue(mts) as System.Diagnostics.Stopwatch;
                     if(sw == null) continue;
                     double aheadUs = virtUs - sw.Elapsed.TotalMilliseconds * 1000.0;
                     if(aheadUs <= 0) continue;
@@ -560,8 +550,6 @@ namespace Antmicro.Renode.Peripherals.SPI
                           ?? typeof(System.Diagnostics.Stopwatch).GetField("elapsed", BindingFlags.Instance | BindingFlags.NonPublic);
                     if(ef == null) { this.Log(LogLevel.Warning, "agent: cannot move the host stopwatch (no elapsed field)"); continue; }
                     ef.SetValue(sw, (long)ef.GetValue(sw) + add);
-                    double left = virtUs - sw.Elapsed.TotalMilliseconds * 1000.0;
-                    if(left > AdvanceLeadUs) AdvanceLeadUs = left;
                 }
         }
 
@@ -569,6 +557,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         {
             if(on) { samplerBeforeAdvance = sampler.Enabled; sampler.Enabled = false; }
             else if(samplerBeforeAdvance) { sampler.Enabled = true; Sample(); }
+            if(!on) CatchUpHostClock();
             var emu = Antmicro.Renode.Core.EmulationManager.Instance.CurrentEmulation;
             var setGlobal = emu.GetType().GetMethod("SetGlobalAdvanceImmediately");
             if(setGlobal != null) setGlobal.Invoke(emu, new object[] { on });
@@ -577,9 +566,6 @@ namespace Antmicro.Renode.Peripherals.SPI
             var lts = machine.LocalTimeSource;
             var pr = lts.GetType().GetProperty("AdvanceImmediately");
             if(pr != null && pr.CanWrite) pr.SetValue(lts, on);
-            // the host clock caught up only once advance-immediately is off, so no emulated time is gained after it
-            // (2026-12-01: before, the catch-up ran first and the time gained in between was owed to the host)
-            if(!on) { AdvanceLeadUs = 0; CatchUpHostClock(); this.Log(LogLevel.Warning, "agent: advance off, lead after catch-up {0:F0} us", AdvanceLeadUs); }
             return "ok " + NowUs() + " global=" + (setGlobal != null) + " master=" + emu.MasterTimeSource.AdvanceImmediately
                 + " local=" + (pr != null ? pr.GetValue(lts) : "n/a") + " localtype=" + lts.GetType().Name;
         }
