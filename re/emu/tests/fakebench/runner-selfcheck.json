@@ -558,6 +558,16 @@
    "target": "emulator",
    "scope": "v1.0",
    "timeout_s": 600
+  },
+  {
+   "id": "T-EMU-61",
+   "title": "model.poweron: SPI6's power-on reset stops its wake timer and puts every field back as built, its lines low (after net_test's traffic through it)",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "timeout_s": 600
   }
  ]
 }

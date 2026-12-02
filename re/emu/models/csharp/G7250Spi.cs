@@ -155,6 +155,13 @@ namespace Antmicro.Renode.Peripherals.SPI
         public GPIO TxDma { get; private set; }
         public long Size { get { return 0x400; } }
 
+        // The power-on reset (2026-12-02, the in-process reset study): the wake timer stops; G7250BenchAgent.PowerOn puts
+        // every field back as built (the free-running reference clock at its constructor value, the FIFOs, the pending
+        // completions); Reset then sets the registers as at power-on and drops the interrupt and DMA lines. The CH394
+        // behind it has its own power-on reset.
+        public void PowerOnCleanup() { lock(sync) wake.Enabled = false; }
+        public void PowerOnDone() { Reset(); }
+
         public override void Reset()
         {
             lock(sync)

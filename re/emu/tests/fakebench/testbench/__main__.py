@@ -2334,6 +2334,41 @@ def run_test(tid, ep):
                 check("link.set 0: down at once, no answer", d.get("ok") and down is None, "%s %s" % (d, down)),
                 check("link.set 100 from down: up at once (no renegotiation wait), answered within 1 s of radio time",
                       u.get("ok") and t2 is not None and t3 is not None and t3 - t2 < 1_000_000, "%s %s %s" % (u, t2, t3))]
+    if tid == "T-EMU-61":
+        # SPI6's power-on reset (model.poweron, 2026-12-02; the in-process reset study): net_test's requests go through
+        # SPI6 to the CH394 and move its state; the power-on reset stops its wake timer and puts every field back as
+        # built, its lines low.
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 30))
+        sk.settimeout(1.0)
+
+        def state():
+            r = ctl.op("model.state", peripheral="sysbus.spi6")
+            return (r.get("value") or {}).get("fields") if r.get("ok") else r
+
+        def answered(n, limit_s=60.0):
+            got, t0 = 0, time.time()
+            while time.time() - t0 < limit_s and got < n:
+                sk.sendto(b"FR", addr(c))
+                try:
+                    if sk.recv(2048)[:2] == b"FR":
+                        got += 1
+                except socket.timeout:
+                    pass
+            return got
+
+        answered(1)
+        s0 = state()
+        got = answered(5)
+        s1 = state()
+        moved = sorted(x for x in s1 if isinstance(s0, dict) and s0.get(x) != s1.get(x)) if isinstance(s1, dict) else []
+        po = ctl.op("model.poweron", peripheral="sysbus.spi6")
+        v = po.get("value") or {}
+        ctl.op("power.cycle")              # model.poweron leaves the core halted: the next test of a shared boot needs a start
+        return [check("net_test answered 5 requests through SPI6", got >= 5, "%d" % got),
+                check("they moved SPI6's state", len(moved) >= 1, " ".join(moved[:10])),
+                check("model.poweron: SPI6 is the same as built (its lines low)", po.get("ok") and v.get("same"), str(po)[:600])]
     if tid == "T-EMU-60":
         # GPIOE's power-on reset (model.poweron, 2026-12-02; the in-process reset study): its data-ready timer pulses
         # pin 10 and counts while net_test runs; the power-on reset puts the timer, the counters and the registers back

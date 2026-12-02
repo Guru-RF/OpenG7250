@@ -88,7 +88,7 @@ answers "fixture not offered: <name>".
 ## `model.poweron`
 
 - Arguments: `peripheral` (a peripheral name; the models with a power-on copy are listed in
-  G7250BenchAgent.PowerOnModels; T-EMU-51 to -60 check them).
+  G7250BenchAgent.PowerOnModels; T-EMU-51 to -61 check them).
 - Answer: `{same, differs}`: whether the model's model.state is, after its power-on reset, the same as before the
   machine first started, and the first fields that differ (as before the start).
 - Refusals: "peripheral must be a peripheral name such as sysbus.flashtiming"; "no pristine copy of <name>";

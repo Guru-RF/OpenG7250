@@ -264,7 +264,10 @@ namespace Antmicro.Renode.Peripherals.SPI
             // group 4: the 24C EEPROM on I2C1 (no timers, no bus hooks, no lines): every field back as built
             "sysbus.i2c1.ee_func",
             // GPIOE with the FPGA bus (its data-ready timer back to its constructor state; PowerOnDone: Reset, the pins low)
-            "sysbus.gpioPortE" };
+            "sysbus.gpioPortE",
+            // SPI6, the CH394's bus (its wake timer stopped, its free-running reference clock back as built; PowerOnDone:
+            // Reset, its interrupt and DMA lines low)
+            "sysbus.spi6" };
 
         private static ICollection<string> KeepOf(object p)
         {
