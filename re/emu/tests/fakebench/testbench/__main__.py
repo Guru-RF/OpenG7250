@@ -2334,6 +2334,46 @@ def run_test(tid, ep):
                 check("link.set 0: down at once, no answer", d.get("ok") and down is None, "%s %s" % (d, down)),
                 check("link.set 100 from down: up at once (no renegotiation wait), answered within 1 s of radio time",
                       u.get("ok") and t2 is not None and t3 is not None and t3 - t2 < 1_000_000, "%s %s %s" % (u, t2, t3))]
+    if tid == "T-EMU-62":
+        # the timers' power-on reset (model.poweron, 2026-12-02; the in-process reset study): net_test's FC runs TIM5
+        # and TIM12 over an erase and moves their state; the power-on reset of each of the seven timers stops its tick
+        # and puts every field back as built, its line low.
+        names = ["sysbus.timer2", "sysbus.timer3", "sysbus.timer4", "sysbus.timer5", "sysbus.timer12", "sysbus.timer13", "sysbus.timer14"]
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 31))
+        sk.settimeout(1.0)
+
+        def cmd(payload, wait=300.0):
+            t0 = time.time()
+            while time.time() - t0 < wait:
+                sk.sendto(payload, addr(c))
+                try:
+                    d = sk.recv(2048)
+                    if d[:2] == payload[:2]:
+                        return d
+                except socket.timeout:
+                    pass
+            return None
+
+        def state(n):
+            r = ctl.op("model.state", peripheral=n)
+            return (r.get("value") or {}).get("fields") if r.get("ok") else r
+
+        cmd(b"FR", wait=60.0)
+        before = {n: state(n) for n in ("sysbus.timer5", "sysbus.timer12")}
+        fc = cmd(b"FC")
+        after = {n: state(n) for n in ("sysbus.timer5", "sysbus.timer12")}
+        moved = {n: sorted(x for x in after[n] if isinstance(before[n], dict) and before[n].get(x) != after[n].get(x))
+                 if isinstance(after[n], dict) else [] for n in after}
+        res = {n: ctl.op("model.poweron", peripheral=n) for n in names}
+        ctl.op("power.cycle")              # model.poweron leaves the core halted: the next test of a shared boot needs a start
+        out = [check("net_test's FC answered", fc is not None, str(fc)),
+               check("FC moved TIM5's and TIM12's state", all(moved[n] for n in moved), str(moved)[:400])]
+        for n in names:
+            po = res[n]
+            out.append(check("model.poweron %s: the same as built" % n, po.get("ok") and (po.get("value") or {}).get("same"), str(po)[:400]))
+        return out
     if tid == "T-EMU-61":
         # SPI6's power-on reset (model.poweron, 2026-12-02; the in-process reset study): net_test's requests go through
         # SPI6 to the CH394 and move its state; the power-on reset stops its wake timer and puts every field back as

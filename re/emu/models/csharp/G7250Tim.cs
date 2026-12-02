@@ -58,6 +58,12 @@ namespace Antmicro.Renode.Peripherals.Timers
         public long Size { get { return 0x400; } }
         private uint Max { get { return wide ? 0xFFFFFFFFu : 0xFFFFu; } }
 
+        // The power-on reset (2026-12-02, the in-process reset study): the tick stops; G7250BenchAgent.PowerOn puts every
+        // field back as built (the registers, the counter's base, the diagnostics); Reset then sets the registers as at
+        // power-on and drops the interrupt line.
+        public void PowerOnCleanup() { lock(sync) tick.Enabled = false; }
+        public void PowerOnDone() { Reset(); }
+
         public void Reset()
         {
             lock(sync)

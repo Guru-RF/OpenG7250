@@ -568,6 +568,16 @@
    "target": "emulator",
    "scope": "v1.0",
    "timeout_s": 600
+  },
+  {
+   "id": "T-EMU-62",
+   "title": "model.poweron: each of the seven timers' power-on reset stops its tick and puts every field back as built, its line low (after net_test's FC ran TIM5 and TIM12)",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "timeout_s": 900
   }
  ]
 }

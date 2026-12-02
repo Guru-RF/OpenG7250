@@ -267,7 +267,10 @@ namespace Antmicro.Renode.Peripherals.SPI
             "sysbus.gpioPortE",
             // SPI6, the CH394's bus (its wake timer stopped, its free-running reference clock back as built; PowerOnDone:
             // Reset, its interrupt and DMA lines low)
-            "sysbus.spi6" };
+            "sysbus.spi6",
+            // the timers (G7250Tim; the tick stopped; PowerOnDone: Reset, the update line low)
+            "sysbus.timer2", "sysbus.timer3", "sysbus.timer4", "sysbus.timer5", "sysbus.timer12", "sysbus.timer13",
+            "sysbus.timer14" };
 
         private static ICollection<string> KeepOf(object p)
         {
