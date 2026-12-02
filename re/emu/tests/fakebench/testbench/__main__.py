@@ -2320,6 +2320,44 @@ def run_test(tid, ep):
                 check("link.set 0: down at once, no answer", d.get("ok") and down is None, "%s %s" % (d, down)),
                 check("link.set 100 from down: up at once (no renegotiation wait), answered within 1 s of radio time",
                       u.get("ok") and t2 is not None and t3 is not None and t3 - t2 < 1_000_000, "%s %s %s" % (u, t2, t3))]
+    if tid == "T-EMU-50":
+        # the model state dump (model.state, 2026-12-02; the in-process reset study): the flash timing model's whole
+        # internal state is the same after the first start and after a real power cycle (a fresh Renode), at the same
+        # point (net_test answering again, no flash work). That is the reference an in-process reset must match.
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 25))
+        sk.settimeout(1.0)
+
+        def answered(limit_s=60.0):
+            t0 = time.time()
+            while time.time() - t0 < limit_s:
+                sk.sendto(b"FR", addr(c))
+                try:
+                    if sk.recv(2048)[:2] == b"FR":
+                        return True
+                except socket.timeout:
+                    pass
+            return False
+
+        def state():
+            r = ctl.op("model.state", peripheral="sysbus.flashtiming")
+            return (r.get("value") or {}).get("fields") if r.get("ok") else r
+
+        up1 = answered()
+        s1 = state()
+        pc = ctl.op("power.cycle")
+        up2 = answered()
+        s2 = state()
+        bad = ctl.op("model.state", peripheral="sysbus.nosuch")
+        ok12 = isinstance(s1, dict) and isinstance(s2, dict)
+        diff = sorted(k for k in set(s1) | set(s2) if s1.get(k) != s2.get(k)) if ok12 else []
+        return [check("net_test answers at the start and after the power cycle", up1 and up2 and pc.get("ok"), str(pc)),
+                check("model.state sysbus.flashtiming answers its fields (at least 50)", ok12 and len(s1) >= 50,
+                      "%s fields" % (len(s1) if isinstance(s1, dict) else s1)),
+                check("the same state after a real power cycle", ok12 and not diff,
+                      "; ".join("%s: %s / %s" % (k, s1.get(k), s2.get(k)) for k in diff[:8])),
+                check("an unknown peripheral is refused", bad.get("ok") is False and "no peripheral" in bad.get("error", ""), str(bad))]
     if tid == "T-EMU-49":
         # the time-scale pacer (G7250_TIME_SCALE, 2026-12-02; uncounted studies only), on idle_test (WFI between
         # SysTick ticks, so the emulation can run ahead of real time; net_test busy-polls at about 0.3 and cannot).

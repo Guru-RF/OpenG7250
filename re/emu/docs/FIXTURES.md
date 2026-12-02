@@ -74,6 +74,16 @@ answers "fixture not offered: <name>".
 - Limits: Limit: a runner self-check fixture, named under `self_check_fixtures`, not in the format until the bench
   asks; one frame to the chip's raw-frame socket, recorded in eth.log.
 
+## `model.state`
+
+- Arguments: `peripheral` (a peripheral name, e.g. `sysbus.flashtiming`).
+- Answer: `{fields}`: every instance field of the model by reflection, as text (numbers, flags and strings as
+  values; arrays and collections as their count and a stable hash; timers as enabled, limit and value; links to the
+  machine, other peripherals, locks, threads and streams by kind only).
+- Refusals: "peripheral must be a peripheral name such as sysbus.flashtiming"; "no peripheral <name>"; "emulator not ready".
+- Limits: Limit: a runner self-check fixture (the in-process reset study), not in the format; the field names are the
+  emulator's own and change with its code.
+
 ## `net.broadcast`
 
 - Arguments: not callable; a capability name. The endpoint's `broadcast` block gives the limited and directed

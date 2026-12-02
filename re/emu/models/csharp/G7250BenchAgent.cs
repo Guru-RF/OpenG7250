@@ -192,6 +192,55 @@ namespace Antmicro.Renode.Peripherals.SPI
 
         private object Ch394() { IPeripheral c; return machine.TryGetByName("sysbus.spi6.ch394", out c) ? c : null; }
 
+        // The model state dump (2026-12-02, the in-process reset study): every instance field of a peripheral by
+        // reflection, so a power-on reset that misses a field shows in a compare. Values: numbers, bools, strings and
+        // enums as text; arrays and collections as their count and a hash of their elements; LimitTimers as
+        // enabled, limit and value; references to the machine, other peripherals, locks, delegates, threads and
+        // streams by kind only (not state of this model).
+        public static string ModelState(object o)
+        {
+            var sb = new StringBuilder();
+            for(var ty = o.GetType(); ty != null && ty != typeof(object); ty = ty.BaseType)
+                foreach(var fi in ty.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly))
+                {
+                    object v = null;
+                    try { v = fi.GetValue(o); } catch(Exception) { }
+                    sb.Append(ty.Name).Append('.').Append(fi.Name).Append('=').Append(StateValue(v)).Append(';');
+                }
+            return sb.ToString();
+        }
+
+        private static string StateValue(object v)
+        {
+            if(v == null) return "null";
+            var t = v.GetType();
+            if(t.IsPrimitive || t.IsEnum || v is string || v is decimal) return Convert.ToString(v, CultureInfo.InvariantCulture).Replace(";", ",");
+            if(v is LimitTimer lt) return string.Format(CultureInfo.InvariantCulture, "timer(en={0},lim={1},val={2})", lt.Enabled, lt.Limit, lt.Value);
+            if(v is Delegate || v is Thread || v is System.IO.Stream || v is System.IO.TextWriter || v is IMachine || v is IPeripheral
+               || t == typeof(object) || v is System.Diagnostics.Stopwatch || v is System.Net.Sockets.Socket || v is System.Net.Sockets.TcpListener)
+                return "<" + t.Name + ">";
+            if(v is System.Collections.IEnumerable en)
+            {
+                // FNV-1a over the elements' text: stable across processes (string.GetHashCode is not)
+                int n = 0; ulong h = 14695981039346656037UL;
+                foreach(var x in en)
+                {
+                    n++;
+                    foreach(var ch in (x == null ? "null" : StateValue(x)) + "|") { h ^= ch; h *= 1099511628211UL; }
+                }
+                return string.Format(CultureInfo.InvariantCulture, "n{0}h{1:x}", n, h);
+            }
+            if(t.IsValueType) return v.ToString().Replace(";", ",");
+            return "<" + t.Name + ">";
+        }
+
+        private string ModelStateOf(string name)
+        {
+            IPeripheral p;
+            if(!machine.TryGetByName(name, out p)) return "err no peripheral " + name;
+            return "ok " + ModelState(p);
+        }
+
         private string Call(object o, string method, params object[] args)
         {
             if(o == null) return null;
@@ -1707,6 +1756,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     case "advance_on": return Advance(true);
                     case "advance_off": return Advance(false);
                     case "pace": return "ok " + NowUs() + " " + PaceStats;
+                    case "modelstate": return w.Length > 1 ? ModelStateOf(w[1]) : "err modelstate <peripheral name>";
                     case "socklog":
                     {
                         var r = Call(Ch394(), "SockLogRead", w.Length > 1 ? int.Parse(w[1], CultureInfo.InvariantCulture) : 0);

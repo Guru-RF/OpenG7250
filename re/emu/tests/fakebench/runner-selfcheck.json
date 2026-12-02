@@ -448,6 +448,16 @@
    "target": "emulator",
    "scope": "v1.0",
    "timeout_s": 600
+  },
+  {
+   "id": "T-EMU-50",
+   "title": "model.state: the flash timing model's whole state is the same after the first start and after a real power cycle (the reference for an in-process reset)",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "timeout_s": 600
   }
  ]
 }

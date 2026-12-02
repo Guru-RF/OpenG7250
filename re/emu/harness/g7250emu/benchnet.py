@@ -360,7 +360,7 @@ class Bridge:
             # every error answer of a fixture has carried_out: false or "unknown" (2026-11-28; PRODUCT-RUNNER.md)
             "fixture_error_fields": {"carried_out": {"false": CARRIED_OUT["false"], "unknown": CARRIED_OUT["unknown"]}},
             # fixtures for the runner's own self-checks, offered always but not in the format until tb asks (2026-11-29)
-            "self_check_fixtures": [k for k in ("eth.frame",) if k in fixtures],
+            "self_check_fixtures": [k for k in ("eth.frame", "model.state") if k in fixtures],
             "time_scale": 1.0,
             "runner": {"port_base": self.base},
         }
@@ -953,7 +953,7 @@ def small_args(a):
 class FixtureServer:
     """JSON Lines control socket for the test bench (format section 4)."""
 
-    OFFERED = ["hw.observe", "hw.trace", "hw.input", "ctrl.set", "time.scale", "eth.frame",
+    OFFERED = ["hw.observe", "hw.trace", "hw.input", "ctrl.set", "time.scale", "eth.frame", "model.state",
                "net.broadcast", "net.hosts",
                # format v1.11 (tb 97b288f): hosts has an entry with in_subnet false (the last, 10.99.0.20, or
                # 192.0.2.20 when 10.99.0.20 is in the radio's subnet), reaching the radio by connect and both broadcasts
@@ -1417,6 +1417,17 @@ class FixtureServer:
                 return {"ok": False, "error": "level must be 0 or 1"}
             r = agent.ask("input %s %d" % (pin, level)) if agent else None
             return {"ok": True} if r == "ok" else {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+        if op == "model.state":
+            # the runner's own self-checks (the in-process reset study, 2026-12-02): a model's whole internal state by
+            # reflection (the agent's modelstate), to compare a power-on reset with a real restart
+            name = args.get("peripheral")
+            if not isinstance(name, str) or not re.fullmatch(r"sysbus(\.[A-Za-z0-9_]+)*", name):
+                return {"ok": False, "error": "peripheral must be a peripheral name such as sysbus.flashtiming"}
+            r = agent.ask("modelstate " + name, timeout=30) if agent else None
+            if not r or not r.startswith("ok "):
+                return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+            fields = dict(x.split("=", 1) for x in r[3:].split(";") if "=" in x)
+            return {"ok": True, "value": {"fields": fields}}
         if op == "ctrl.set":
             st = args.get("state")
             if st not in ("absent", "silent"):
