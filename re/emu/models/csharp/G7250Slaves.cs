@@ -21,21 +21,22 @@ namespace Antmicro.Renode.Peripherals.I2C
         private int addrBytesSeen;
         private bool addrPhase;
 
-        // The power-on reset (2026-12-02, the in-process reset study): G7250BenchAgent.PowerOn puts every field back as
-        // built (the memory as Reset fills it, the address pointer); no cleanup.
-        // Not changed here, noted: Reset runs at every MCU reset too and refills the memory, which a real EEPROM keeps
-        // over a reset.
+        // The memory is filled once, as built (a new emulator: the power-on); an MCU reset (Reset: the watchdog, a
+        // software reset) keeps it, as a real EEPROM does, and starts only a fresh bus transaction (2026-12-02; until then
+        // Reset refilled the memory, so what an image wrote was gone after its next reset).
+        // The power-on reset (the in-process reset study): G7250BenchAgent.PowerOn puts every field back as built, the
+        // memory as filled here included; no cleanup.
         public G7250Eeprom24C()
         {
             mem = new byte[0x4000]; // >= 24C128 (highest ref 0x24A8)
+            for(int i = 0; i < mem.Length; i++) mem[i] = 0xFF;
+            // settings block validity markers ('d' = 0x64)
+            mem[0x000] = 0x64; mem[0x1A3] = 0x64; mem[0x1A4] = 0x64;
             Reset();
         }
 
         public void Reset()
         {
-            for(int i = 0; i < mem.Length; i++) mem[i] = 0xFF;
-            // settings block validity markers ('d' = 0x64)
-            mem[0x000] = 0x64; mem[0x1A3] = 0x64; mem[0x1A4] = 0x64;
             pointer = 0; addrPhase = true; addrBytesSeen = 0;
         }
 
