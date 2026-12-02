@@ -25,6 +25,41 @@ pub enum CnC {
 /// kind's `drop_<port>` in Table M-6 (`Stats::drop_port`).
 pub const CNC_PORTS: [u16; 4] = [1024, 1025, 1026, 1027];
 
+/// B5.8: on a link below 100 Mbit/s every High Priority packet with the run bit set, and every
+/// `CAP_REQUEST`, is answered with one register packet holding `LINK_STATUS` (refusal reason 1)
+/// and `STREAM_STATUS` (reason 8), to the sender. The two kinds share the limits: at most once
+/// per 100 ms per source IP address and port, and 10 per second in total (0020 §20; 0022 §73
+/// item 7). A `CAP_REQUEST` is in addition answered with the record, under B4.4's own limits.
+/// (Which reason each stream byte carries on a slow link is proposed in 0110.)
+pub struct SlowLinkAnswer {
+    last: g7250_proto::ratelimit::Spaced<8>,
+    total: g7250_proto::ratelimit::RateLimit<1>,
+}
+
+impl Default for SlowLinkAnswer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SlowLinkAnswer {
+    pub const MIN_MS: u64 = 100;
+    pub const PER_SECOND: u16 = 10;
+    /// `STREAM_STATUS` on a slow link: DDC0 reason 8, not running (Table B8-3).
+    pub const STREAM_STATUS: u32 = 0x08;
+
+    pub const fn new() -> Self {
+        SlowLinkAnswer { last: g7250_proto::ratelimit::Spaced::new(), total: g7250_proto::ratelimit::RateLimit::new(u16::MAX, Self::PER_SECOND) }
+    }
+
+    /// A run request or a `CAP_REQUEST` from `from` at `now` on a slow link: the pairs to send to
+    /// it, or `None` when a limit holds them back.
+    pub fn answer(&mut self, from: Addr, now: u64, link_status: u32) -> Option<[(u16, u32); 2]> {
+        (self.last.allow(from.0, from.1, now, Self::MIN_MS) && self.total.allow([0; 4], 0, now))
+            .then_some([(crate::regmap::addr::LINK_STATUS, link_status), (crate::regmap::addr::STREAM_STATUS, Self::STREAM_STATUS)])
+    }
+}
+
 /// The ports B11.15 confines to the radio's own subnet, in the order of their `drop_<port>`
 /// (Table M-6): the C&C ports, then DUC I&Q on 1029 and the register packets on 7250. Discovery and
 /// Set IP on 1024 are not C&C packets and keep their own rules (B3.2, B3.9).
@@ -593,6 +628,24 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn on_a_slow_link_run_requests_and_cap_requests_share_one_answer_limit_b5_8_t_b5_12() {
+        // T-B5-12: each run request and each CAP_REQUEST gets LINK_STATUS and STREAM_STATUS (8),
+        // at most once per 100 ms per source, 10 per second in total.
+        let mut s = SlowLinkAnswer::new();
+        let a = ([192, 168, 1, 5], 50000);
+        let ls = 10 | 1 << 24; // 10 Mbit/s, refusal reason 1
+        let want = Some([(crate::regmap::addr::LINK_STATUS, ls), (crate::regmap::addr::STREAM_STATUS, 0x08)]);
+        assert_eq!(s.answer(a, 0, ls), want, "a run request");
+        assert_eq!(s.answer(a, 50, ls), None, "a CAP_REQUEST 50 ms later: the same source's limit");
+        assert_eq!(s.answer(a, 100, ls), None, "exactly 100 ms is not more than 100 ms (ratelimit::apart)");
+        assert_eq!(s.answer(a, 101, ls), want);
+        // Another source has its own 100 ms, under the total of 10 per second.
+        let mut s = SlowLinkAnswer::new();
+        let got = (0..12u16).filter(|&i| s.answer(([192, 168, 1, 10], 40000 + i), 5 * i as u64, ls).is_some()).count();
+        assert_eq!(got, 10, "10 per second in total");
+    }
 
     #[test]
     fn a_source_outside_the_subnet_is_discarded_on_every_p2_port_and_counted_there_b11_15() {
