@@ -219,6 +219,11 @@ namespace Antmicro.Renode.Peripherals.SPI
             var t = v.GetType();
             if(t.IsPrimitive || t.IsEnum || v is string || v is decimal) return Convert.ToString(v, CultureInfo.InvariantCulture).Replace(";", ",");
             if(v is LimitTimer lt) return string.Format(CultureInfo.InvariantCulture, "timer(en={0},lim={1},val={2})", lt.Enabled, lt.Limit, lt.Value);
+            // an output line by its level (2026-12-02: before, a GPIO was a reference only, so a line left high after a
+            // power-on reset would not show; the image would see it)
+            if(v is IGPIO g) return "gpio(" + g.IsSet + ")";
+            if(t.IsGenericType && t.GetGenericTypeDefinition() == typeof(KeyValuePair<,>))
+                return "[" + StateValue(t.GetProperty("Key").GetValue(v)) + "," + StateValue(t.GetProperty("Value").GetValue(v)) + "]";
             if(v is Delegate || v is Thread || v is System.IO.Stream || v is System.IO.TextWriter || v is IMachine || v is IPeripheral
                || t == typeof(object) || v is System.Diagnostics.Stopwatch || v is System.Net.Sockets.Socket || v is System.Net.Sockets.TcpListener)
                 return "<" + t.Name + ">";
@@ -247,7 +252,9 @@ namespace Antmicro.Renode.Peripherals.SPI
         // IRQ line set from the restored registers).
         private static readonly string[] PowerOnModels = { "sysbus.flashtiming", "sysbus.spi6.ch394", "sysbus.pwr", "sysbus.watchdog",
             // models without timers or bus hooks: no cleanup, every field back as built (group 1, 2026-12-02)
-            "sysbus.clocks", "sysbus.dbgmcu", "sysbus.dwt" };
+            "sysbus.clocks", "sysbus.dbgmcu", "sysbus.dwt",
+            // group 2, the DMA controllers: their PowerOnDone runs Reset, which drops their interrupt lines
+            "sysbus.bdma", "sysbus.dma1", "sysbus.dma2", "sysbus.mdma" };
 
         private static ICollection<string> KeepOf(object p)
         {

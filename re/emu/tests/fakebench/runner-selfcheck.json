@@ -508,6 +508,16 @@
    "target": "emulator",
    "scope": "v1.0",
    "timeout_s": 900
+  },
+  {
+   "id": "T-EMU-56",
+   "title": "model.poweron, group 2 (the DMA controllers, no timers, no bus hooks): bdma, dma1, dma2 and mdma each the same as built, their interrupt lines low, after net_test ran",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "timeout_s": 900
   }
  ]
 }

@@ -53,6 +53,11 @@ namespace Antmicro.Renode.Peripherals.DMA
         public long Size { get { return 0x400; } }
         public IReadOnlyDictionary<int, IGPIO> Connections { get; private set; }
 
+        // The power-on reset (2026-12-02, the in-process reset study): G7250BenchAgent.PowerOn puts every field back as
+        // built; Reset then sets the registers as at power-on and drops the interrupt lines (their level is the GPIO's,
+        // not a field).
+        public void PowerOnDone() { Reset(); }
+
         public void Reset()
         {
             lock(sync)

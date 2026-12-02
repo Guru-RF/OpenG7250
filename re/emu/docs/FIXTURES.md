@@ -78,7 +78,8 @@ answers "fixture not offered: <name>".
 
 - Arguments: `peripheral` (a peripheral name, e.g. `sysbus.flashtiming`).
 - Answer: `{fields}`: every instance field of the model by reflection, as text (numbers, flags and strings as
-  values; arrays and collections as their count and a stable hash; timers as enabled, limit and value; links to the
+  values; arrays and collections as their count and a stable hash; timers as enabled, limit and value; output lines
+  (GPIO) by their level; links to the
   machine, other peripherals, locks, threads and streams by kind only).
 - Refusals: "peripheral must be a peripheral name such as sysbus.flashtiming"; "no peripheral <name>"; "emulator not ready".
 - Limits: Limit: a runner self-check fixture (the in-process reset study), not in the format; the field names are the
@@ -87,7 +88,7 @@ answers "fixture not offered: <name>".
 ## `model.poweron`
 
 - Arguments: `peripheral` (a peripheral name; the models with a power-on copy are listed in
-  G7250BenchAgent.PowerOnModels; T-EMU-51 to -55 check them).
+  G7250BenchAgent.PowerOnModels; T-EMU-51 to -56 check them).
 - Answer: `{same, differs}`: whether the model's model.state is, after its power-on reset, the same as before the
   machine first started, and the first fields that differ (as before the start).
 - Refusals: "peripheral must be a peripheral name such as sysbus.flashtiming"; "no pristine copy of <name>";
