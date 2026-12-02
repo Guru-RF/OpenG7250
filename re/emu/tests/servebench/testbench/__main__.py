@@ -53,7 +53,12 @@ def serve(endpoint):
                 write(out, cur)
                 last = key
         if os.path.exists(stop):
-            why = "stopped by the stop file"
+            # the stop file's record of who asked and why (lane/serve.sh stop, 2026-12-02); empty from an older stop
+            try:
+                rec = "; ".join(l.strip() for l in open(stop) if l.strip())
+            except OSError:
+                rec = ""
+            why = "stopped by the stop file" + (" (%s)" % rec[:300] if rec else " (no record of who asked)")
             break
         if time.time() - t0 > hours * 3600:
             why = "held the limit of %g h" % hours
