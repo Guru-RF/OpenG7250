@@ -44,8 +44,9 @@ def tx_request(port: int, data: bytes) -> str | None:
 
 
 def arm_request(port: int, data: bytes) -> str | None:
-    """A register write of TX_ARM (B10.2) in a datagram to radio port `port`, or None."""
-    if port == PORT_REG and len(data) >= 10 and any(a == TX_ARM for a, _ in parse_regs(data)):
+    """A register write of TX_ARM (B10.2) in a datagram to radio port `port`, or None. A write of 0 is a disarm (fw
+    point 8): it passes --no-arm."""
+    if port == PORT_REG and len(data) >= 10 and any(a == TX_ARM and v != 0 for a, v in parse_regs(data)):
         return "TX_ARM (register write)"
     return None
 

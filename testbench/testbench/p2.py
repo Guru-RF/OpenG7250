@@ -29,9 +29,9 @@ WR = {1: "UNKNOWN_ADDRESS", 2: "READ_ONLY", 3: "NOT_OWNER", 4: "BAD_VALUE", 5: "
       6: "BUSY", 7: "NOT_CLEARABLE", 8: "KEYED", 9: "NOT_ARMED", 10: "NOT_KEYABLE",
       11: "NOT_CALIBRATED"}
 WR_CODE = {v: k for k, v in WR.items()}
-ARM_REJECT = {0: "none", 2: "NOT_RUNNING", 3: "WATCHDOG_DISABLED", 4: "IN_FAULT", 5: "INHIBITED",
+ARM_REJECT = {0: "none", 1: "NOT_OWNER", 2: "NOT_RUNNING", 3: "WATCHDOG_DISABLED", 4: "IN_FAULT", 5: "INHIBITED",
               6: "PTT_ACTIVE", 7: "LEVEL_NOT_ACTIVE", 8: "MAINTENANCE", 9: "NO_MODE_CLASS",
-              10: "BAD_TOKEN", 11: "TX_NOT_IMPLEMENTED"}
+              10: "BAD_TOKEN", 11: "TX_NOT_IMPLEMENTED", 12: "NOT_CALIBRATED"}  # register map (fw point 11)
 
 
 # Table A3-0, region 0 (0039): the transmit ranges in Hz, both edges inside

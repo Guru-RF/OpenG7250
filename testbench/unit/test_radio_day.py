@@ -401,6 +401,44 @@ class T(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertGreater(len(log[-1]["safety"]), 1)
 
+    # --- fw's cross-check points 7 to 11 (2 Dec) ---
+    def test_fw7_a_limit_is_read_from_a_second_host(self):
+        from testbench import p2, t_atu
+        used = []
+
+        class Other:
+            def __init__(self, net):
+                used.append(net)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def write(self, pairs, timeout=0.05, radio=False):
+                return [(pairs[0][0], 30_000), (p2.WRITE_STATUS, pairs[0][0] << 16 | 3)]
+        owner = mock.Mock(net="net")
+        with mock.patch.object(t_atu, "Host", Other):
+            self.assertEqual(t_atu.read(owner, p2.LIMIT_TX_TIME), 30_000)
+        owner.write.assert_not_called()  # the owner never writes 0 to a limit to read it
+        self.assertEqual(used, ["net"])
+
+    def test_fw8_a_disarm_passes_no_arm(self):
+        from testbench import p2, radio
+        self.assertIsNone(radio.arm_request(p2.PORT_REG, p2.regs([(p2.TX_ARM, 0)])))
+        self.assertIsNotNone(radio.arm_request(p2.PORT_REG, p2.regs([(p2.TX_ARM, 0x1234)])))
+
+    def test_fw10_unknown_address_reads_none(self):
+        from testbench import p2, t_atu
+        ans = [(0x0999, 0), (p2.WRITE_STATUS, 0x0999 << 16 | 1)]
+        self.assertIsNone(t_atu.known(ans, 0x0999))
+        self.assertEqual(t_atu.known([(0x0203, 5)], 0x0203), 5)
+
+    def test_fw11_arm_reject_names(self):
+        from testbench import p2
+        self.assertEqual((p2.ARM_REJECT[1], p2.ARM_REJECT[12]), ("NOT_OWNER", "NOT_CALIBRATED"))
+
     def test_f1_confirmed_in_stage_1(self):
         rc, ran, log = self.day(dict(OK, **{"after F1": False}))
         self.assertEqual(rc, 1)

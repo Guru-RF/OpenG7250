@@ -25,8 +25,29 @@ LIMIT_ATU_TIME = 8
 
 def read(h: Host, a: int):
     """A read-only register read by a write (B8.4a); the answer comes within 5 ms (B8.4). The answers are collected
-    for 50 ms of radio time (Host.recv_radio), so a slow emulator does not lose a late answer."""
-    return value(h.write([(a, 0)], timeout=0.05, radio=True), a)
+    for 50 ms of radio time (Host.recv_radio), so a slow emulator does not lose a late answer. A writable LIMIT_*
+    register is read from a second host (read_limit): the owner's write of 0 would put the persistent value back."""
+    from .p2 import LIMIT_FWD_POWER, LIMIT_PA_TEMP, LIMIT_SWR, LIMIT_TX_TIME
+    if a in (LIMIT_TX_TIME, LIMIT_FWD_POWER, LIMIT_SWR, LIMIT_PA_TEMP):
+        return read_limit(h, a)
+    return known(h.write([(a, 0)], timeout=0.05, radio=True), a)
+
+
+def known(ans, a: int):
+    """The value of `a` in a register answer; None where the answer says UNKNOWN_ADDRESS for it (fw point 10: the
+    value then carried is no reading)."""
+    from .p2 import write_status
+    if any(w[0] == a and w[2] == "UNKNOWN_ADDRESS" for w in write_status(ans)):
+        return None
+    return value(ans, a)
+
+
+def read_limit(h: Host, a: int):
+    """The limit in force, unchanged (fw's cross-check point 7, 2 Dec): a register packet from another source port, a
+    non-owner's, is answered with the value in force and WRITE_STATUS NOT_OWNER, and changes nothing (B8.4a). fw
+    answers a non-owner at most once per 100 ms per source; each read is a new source."""
+    with Host(h.net) as other:
+        return known(other.write([(a, 0)], timeout=0.05, radio=True), a)
 
 
 def tx_state(h: Host):

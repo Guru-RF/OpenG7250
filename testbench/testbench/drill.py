@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from .p2 import Elapsed  # host and radio time windows (the host-clock audit, 2 Dec)
 from . import core
 from .p2 import (ARM_MAGIC, LIMIT_FWD_POWER, LIMIT_TX_TIME, PORT_DDC, TX_ARM, TX_ARM_STATE, TX_MODE_CLASS, TX_STATE,
-                 Host, need_token, value)
+                 Host, need_token, value, write_status)
 
 SAFETY_STATE = 0x0210
 NOT_CALIBRATED_ARM = 12  # TX_ARM_STATE [15:8] (Table B8-3)
@@ -123,9 +123,15 @@ class Drill:
         self.must("a new session after the standby", len(got) > 0, f"{len(got)} status packets")
 
     def arm(self) -> int | None:
-        self.h.write([(TX_MODE_CLASS, CLASS_SSB)])
+        """TX_MODE_CLASS SSB, then the arm; both answers with no WRITE_STATUS (fw point 9: an answer with one did not
+        take effect), else a stop."""
+        ans = self.h.write([(TX_MODE_CLASS, CLASS_SSB)])
+        self.must("TX_MODE_CLASS SSB accepted (no WRITE_STATUS)", value(ans, TX_MODE_CLASS) == CLASS_SSB
+                  and not write_status(ans), f"{ans}")
         tok = need_token(self.ctx, self.h)
-        return value(self.h.write([(TX_ARM, tok ^ ARM_MAGIC)], 0.3), TX_ARM_STATE)
+        ans = self.h.write([(TX_ARM, tok ^ ARM_MAGIC)], 0.3)
+        self.must("the arm answered with no WRITE_STATUS", not write_status(ans), f"{write_status(ans)}")
+        return value(ans, TX_ARM_STATE)
 
     def locked(self):
         if self.record["tx"] >> 4 & 1:
