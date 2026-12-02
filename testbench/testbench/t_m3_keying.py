@@ -13,7 +13,10 @@ from .t_atu import ATU_TUNE, F_TX, tx_state
 from .t_cw import BREAK_IN, CWX, DOT
 from .t_m3_atu import CLASS_CW, CLASS_SSB, SRC_CWX, SRC_PTT, Owner, keyed_by, rejected
 
-F_RETUNE = 14.20e6  # the same tx_band entry as F_TX (Table A3-0: 14.000-14.350 MHz)
+# the same tx_band entry as F_TX (Table A3-0: 14.000-14.350 MHz) and the same RF-path state: 20 kHz, inside one ATU
+# memory slot (the model's 100 kHz placeholder; HIS-08 decides the slot). A retune to a frequency with another stored
+# ATU state is a recall and unkeys with reason 6 (A3.9): at 14.20 MHz that happened after any test that tuned there.
+F_RETUNE = 14.07e6
 F_OUT = 13.5e6  # outside every transmit range of Table A3-0
 HANG_MS = 200
 
@@ -22,9 +25,10 @@ def keyed(h: Host):
     return keyed_by(tx_state(h))
 
 
-@test("T-A3-08", whole=True)  # "followed" is a part where the frequency in use is not shown
+@test("T-A3-08", whole=True, iq="quiet")  # "followed" a part (the frequency in use not shown); I&Q holds the key
 def t_a3_08(ctx: Ctx):
-    """While keyed, a DUC0 retune inside the same transmit range and RF-path state is followed without unkey."""
+    """While keyed, a DUC0 retune inside the same transmit range and RF-path state is followed without unkey. The
+    retune stays inside one ATU memory slot (F_RETUNE), so no stored ATU state is recalled."""
     with Host(ctx.net) as h:
         o = Owner(ctx, h)
         o.setup(CLASS_SSB)
