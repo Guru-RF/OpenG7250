@@ -192,7 +192,7 @@ pub fn microphone(update: bool, running: bool, link_ok: bool) -> u8 {
 }
 
 /// The whole register: [7:0] DDC0, [15:8] DUC0, [23:16] microphone, [31:24] wideband.
-pub fn register(ddc0: u8, duc0: u8, mic: u8, wideband: u8) -> u32 {
+pub const fn register(ddc0: u8, duc0: u8, mic: u8, wideband: u8) -> u32 {
     ddc0 as u32 | ((duc0 as u32) << 8) | ((mic as u32) << 16) | ((wideband as u32) << 24)
 }
 
