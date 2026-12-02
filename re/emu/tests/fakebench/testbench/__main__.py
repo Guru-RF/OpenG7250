@@ -2320,6 +2320,35 @@ def run_test(tid, ep):
                 check("link.set 0: down at once, no answer", d.get("ok") and down is None, "%s %s" % (d, down)),
                 check("link.set 100 from down: up at once (no renegotiation wait), answered within 1 s of radio time",
                       u.get("ok") and t2 is not None and t3 is not None and t3 - t2 < 1_000_000, "%s %s %s" % (u, t2, t3))]
+    if tid == "T-EMU-49":
+        # the time-scale pacer (G7250_TIME_SCALE, 2026-12-02; uncounted studies only), on idle_test (WFI between
+        # SysTick ticks, so the emulation can run ahead of real time; net_test busy-polls at about 0.3 and cannot).
+        # The endpoint's time_scale s (1 unset): over 20 s of host time the radio time runs s times as fast, within
+        # 5 %; a time.advance of 2 s is answered; afterwards the scale holds again over 10 s. At s = 1 this is the
+        # proof that the default is unchanged (real time, the advance as before).
+        sc = float(ep.get("time_scale") or 1.0)
+
+        def now():
+            return (ctl.op("hw.observe").get("value") or {}).get("t_us")
+
+        def ratio(host_s):
+            r0, w0 = now(), time.monotonic()
+            time.sleep(host_s)
+            r1, w1 = now(), time.monotonic()
+            return None if r0 is None or r1 is None else (r1 - r0) / 1e6 / (w1 - w0)
+
+        time.sleep(5.0)                    # past the boot
+        q1 = ratio(20.0)
+        a0 = now()
+        adv = ctl.op("time.advance", us=2_000_000)
+        a1 = now()
+        q2 = ratio(10.0)
+        return [check("over 20 s of host time the radio time runs at the endpoint's time_scale (%.2f), within 5 %%" % sc,
+                      q1 is not None and abs(q1 / sc - 1) <= 0.05, "radio/host %s" % (None if q1 is None else round(q1, 3))),
+                check("time.advance 2 s answered, the radio time at least 2 s on", adv.get("ok") and a0 is not None and a1 is not None
+                      and a1 - a0 >= 2_000_000, "%s %s %s" % (adv, a0, a1)),
+                check("after the advance the scale holds again over 10 s, within 5 %",
+                      q2 is not None and abs(q2 / sc - 1) <= 0.05, "radio/host %s" % (None if q2 is None else round(q2, 3)))]
     if tid == "T-EMU-44":
         # the bus error of a double ECC read (flash.ecc bus_fault, 2026-12-01; ST RM0468's flash ECC section, a
         # public reference, not checked on this unit): every CPU read of a word marked double with bus_fault is

@@ -380,6 +380,13 @@ class Bridge:
             if bp not in ("0", "1"):
                 raise ValueError("G7250_BUILD_PWR2 must be 1 or 0, not %r" % bp)
             ep.setdefault("emulator", {})["build_pwr2"] = bp == "1"
+        # emulator.time_scale (2026-12-02, the pacer; uncounted studies only): radio seconds per host second, stated
+        # where G7250_TIME_SCALE runs the emulation faster than real time (tb 3f9f6f5 reads it there first). Unset or
+        # 1: not stated, the top-level 1.0 stands
+        ts = env_time_scale()
+        if ts > 1.0:
+            ep.setdefault("emulator", {})["time_scale"] = ts
+            ep["time_scale"] = ts
         if self.former_ip is not None:
             ep["radio"]["former"] = {"ip": self.former_ip,
                                      "connect": {str(p): "127.0.0.1:%d" % (self.base + FORMER_OFF + p) for p in SPEC_PORTS}}
@@ -870,6 +877,21 @@ class Agent:
 
 
 SLOW_CALL_S = 10.0      # a fixture call that took longer is written to the result (the stand-in waits 30 s)
+
+
+def env_time_scale():
+    """G7250_TIME_SCALE as a number (the pacer, 2026-12-02): unset or empty is 1.0; a value below 1 or not a number
+    stops the run (ValueError), as the boot script's TimeScale line and the endpoint must agree."""
+    v = os.environ.get("G7250_TIME_SCALE", "").strip()
+    if not v:
+        return 1.0
+    try:
+        f = float(v)
+    except ValueError:
+        raise ValueError("G7250_TIME_SCALE must be a number of 1 or more, not %r" % v)
+    if not f >= 1.0 or f > 16.0:
+        raise ValueError("G7250_TIME_SCALE must be from 1 to 16, not %r" % v)
+    return f
 
 
 def slow_limit(op, args):

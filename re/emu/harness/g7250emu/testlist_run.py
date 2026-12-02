@@ -524,8 +524,6 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
         extra = {"minor": FORMAT_MINOR,
                  "usart1_timed": False,            # console.log: USART1 not timed at the baud rate
                  "flash_timing": dict(bt.fixtures.FLASH_TIMING)}   # format v1.8: the erase durations in use and their source
-        if os.environ.get("G7250_TIME_SCALE"):
-            extra["time_scale"] = float(os.environ["G7250_TIME_SCALE"])   # emulated / wall, for timed runs (the bench stretches its waits)
         bt.fixtures.endpoint_extra = extra         # net.endpoint answers the whole endpoint
         ep.update(extra)
         ep_path = os.path.join(tdir, "endpoint.json")

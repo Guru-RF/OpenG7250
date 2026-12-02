@@ -38,8 +38,8 @@ store.map. `docs/FIXTURES.md` gives each call's arguments, answer, refusals and 
 text; `docs/PRODUCT-RUNNER.md` has the runner's side. For an uncounted trial of
 proposed decisions the endpoint also gives `emulator.proposed` and, when the run is told, `emulator.build_pwr2`.
 
-Self-checks: `tests/baseline/m1_smoke.sh` runs 54 steps, the checks without an emulator and the fakebench
-self-tests (48 T-EMU tests, `tests/fakebench`) on our own test firmware.
+Self-checks: `tests/baseline/m1_smoke.sh` runs 55 steps, the checks without an emulator and the fakebench
+self-tests (49 T-EMU tests, `tests/fakebench`) on our own test firmware.
 
 ## Not modelled (the run notes and each model's "Not modelled" section)
 

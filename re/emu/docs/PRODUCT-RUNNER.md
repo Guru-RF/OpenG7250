@@ -642,6 +642,27 @@ run does not offer is skipped with `fixture:<name>`.
 The agent inside the emulator is `models/csharp/G7250BenchAgent.cs` (SPI1
 observer with latch inputs, pin reads, input driving, emulated time).
 
+## Time scale (G7250_TIME_SCALE, uncounted studies only)
+
+Off by default. Unset, empty or 1, the boot script is unchanged (tests/baseline/time_scale_check.py) and the
+emulation is paced to real time as before. With `G7250_TIME_SCALE=s`, s > 1, the boot script sets
+`sysbus.spi1.agent TimeScale s`, the endpoint states it as `emulator.time_scale` s (and the top-level `time_scale`;
+tb 3f9f6f5 reads the emulator block first), and run-info.json records `time_scale` with "a speed study, not a counted
+run" in its line. A value below 1, above 16 or not a number stops the run:
+
+- Renode 1.17 has no time scale; the agent keeps AdvanceImmediately on and a timer on the machine's clock (every
+  5 ms of emulated time) sleeps the emulation while emulated time is ahead of s times the host time since its base.
+- Where the emulation lags by more than 50 ms the base moves up: it runs at s or slower, never in bursts.
+- A time.advance sets the pacer aside; at its end the base is taken afresh. The host stopwatches are not touched.
+- The agent's `pace` command answers its scale and how often it slept and rebased.
+- Self-test T-EMU-49 (its own list, `tests/fakebench/pacer-selfcheck.json`, on `idle_test.elf` with `--no-address`:
+  SysTick at 1 kHz and WFI, no network, so the emulation can run ahead of real time): the radio time runs at the endpoint's time_scale within 5 %,
+  before and after a time.advance; at 1 it is the proof that the default is unchanged. net_test busy-polls and runs
+  at about 0.3 of real time on m5 (2 Dec), so it cannot show a scale; fw/v2 189be1f runs at 1.0 paced and about 4.5
+  unpaced, idle or polled by the bench, which is the ceiling of any scale there.
+- Used only in uncounted studies, never in a counted run or the quiet part, until the coordinator says otherwise;
+  a scaled soft part also needs the bench to read time_scale (tb).
+
 ## Self-check
 
 `tests/fakebench/` is a stand-in bench with the same command line and output

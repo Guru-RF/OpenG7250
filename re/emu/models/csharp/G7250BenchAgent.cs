@@ -529,6 +529,66 @@ namespace Antmicro.Renode.Peripherals.SPI
         // skipped: it pauses during an advance and samples once at its end
         private bool samplerBeforeAdvance;
 
+        // The time-scale pacer (G7250_TIME_SCALE, 2026-12-02; uncounted studies only, off by default: with TimeScale
+        // never set none of this runs). Renode 1.17 has no time scale, only AdvanceImmediately (unpaced). With a scale
+        // s > 1 the run keeps AdvanceImmediately on, and a timer on the machine's clock every 5 ms of emulated time
+        // sleeps the emulation while emulated time is ahead of s times the host time since the pacer's base. Where the
+        // emulation lags by more than 50 ms the base moves up, so it runs at s or slower, never in bursts. During a
+        // time.advance the pacer stands aside; at its end the base is taken afresh.
+        private LimitTimer pacer;
+        private double paceScale;
+        private bool pacing, advancing;
+        private double paceBaseEmuUs;
+        private readonly System.Diagnostics.Stopwatch paceHost = new System.Diagnostics.Stopwatch();
+        private long paceSleeps, paceRebases;
+
+        public double TimeScale
+        {
+            get { return paceScale; }
+            set
+            {
+                if(pacer != null || value <= 1.0) return;     // set once per boot; 1 or less leaves real time alone
+                paceScale = value;
+                pacer = new LimitTimer(machine.ClockSource, 1000000, this, "pace", 5000,
+                                       direction: Direction.Descending, enabled: true,
+                                       workMode: WorkMode.Periodic, eventEnabled: true);
+                pacer.LimitReached += Pace;
+                SetAdvanceImmediately(true);
+                PaceRebase();
+                pacing = true;
+                this.Log(LogLevel.Info, "agent: time scale {0} (pacer on)", value);
+            }
+        }
+
+        public string PaceStats { get { return string.Format(CultureInfo.InvariantCulture, "scale={0} sleeps={1} rebases={2}", paceScale, paceSleeps, paceRebases); } }
+
+        private void PaceRebase()
+        {
+            paceBaseEmuUs = machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds;
+            paceHost.Restart();
+        }
+
+        private void Pace()
+        {
+            if(!pacing || advancing) return;
+            double emuUs = machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds - paceBaseEmuUs;
+            double hostUs = paceHost.Elapsed.TotalMilliseconds * 1000.0;
+            double aheadUs = emuUs / paceScale - hostUs;
+            if(aheadUs > 1000) { paceSleeps++; Thread.Sleep((int)(aheadUs / 1000)); }
+            else if(aheadUs < -50000) { paceRebases++; PaceRebase(); }
+        }
+
+        private void SetAdvanceImmediately(bool on)
+        {
+            var emu = Antmicro.Renode.Core.EmulationManager.Instance.CurrentEmulation;
+            var setGlobal = emu.GetType().GetMethod("SetGlobalAdvanceImmediately");
+            if(setGlobal != null) setGlobal.Invoke(emu, new object[] { on });
+            else emu.MasterTimeSource.AdvanceImmediately = on;
+            var lts = machine.LocalTimeSource;
+            var pr = lts.GetType().GetProperty("AdvanceImmediately");
+            if(pr != null && pr.CanWrite) pr.SetValue(lts, on);
+        }
+
         // After an advance the emulated time is ahead of the host time the time source paces
         // against (its stopwatches), and in normal mode Renode would stall until the host
         // caught up. The stopwatches are moved forward by the time gained, so the emulation
@@ -558,6 +618,13 @@ namespace Antmicro.Renode.Peripherals.SPI
             if(on) { samplerBeforeAdvance = sampler.Enabled; sampler.Enabled = false; }
             else if(samplerBeforeAdvance) { sampler.Enabled = true; Sample(); }
             if(!on) CatchUpHostClock();
+            if(pacing)
+            {
+                // the pacer keeps AdvanceImmediately on; an advance only sets it aside
+                advancing = on;
+                if(!on) PaceRebase();
+                return "ok " + NowUs() + " paced " + PaceStats;
+            }
             var emu = Antmicro.Renode.Core.EmulationManager.Instance.CurrentEmulation;
             var setGlobal = emu.GetType().GetMethod("SetGlobalAdvanceImmediately");
             if(setGlobal != null) setGlobal.Invoke(emu, new object[] { on });
@@ -1639,6 +1706,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     }
                     case "advance_on": return Advance(true);
                     case "advance_off": return Advance(false);
+                    case "pace": return "ok " + NowUs() + " " + PaceStats;
                     case "socklog":
                     {
                         var r = Call(Ch394(), "SockLogRead", w.Length > 1 ? int.Parse(w[1], CultureInfo.InvariantCulture) : 0);

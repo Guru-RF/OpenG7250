@@ -110,6 +110,8 @@ echo "[2zk] lane/serve.sh stop: not running for a stale pid, the stop file recor
 python3 tests/baseline/serve_stop_check.py >/dev/null 2>&1 && ok serve_stop || bad serve_stop
 echo "[2zl] the fixture server keeps taking connections after a transient accept error, and logs it (no emulator)"
 python3 tests/baseline/accept_check.py >/dev/null 2>&1 && ok accept || bad accept
+echo "[2zm] G7250_TIME_SCALE: no pacer line unset, empty or 1; the TimeScale line at 2 and 4 (no emulator)"
+python3 tests/baseline/time_scale_check.py >/dev/null 2>&1 && ok time_scale || bad time_scale
 echo "[2zf] lane/quiet_watch.py: a quiet part's T-A1-100, T-B4-19, T-B8-04 flagged more than 10 % over the host runs' maximum (no emulator)"
 python3 tests/baseline/quiet_watch_check.py >/dev/null 2>&1 && ok quiet_watch || bad quiet_watch
 
