@@ -108,7 +108,8 @@ def fault_point(tid, where):
 # the in-process reset study's groups of models without timers or bus hooks (model.poweron, one check per group)
 POWERON_GROUPS = {"T-EMU-55": ["sysbus.clocks", "sysbus.dbgmcu", "sysbus.dwt"],
                   "T-EMU-56": ["sysbus.bdma", "sysbus.dma1", "sysbus.dma2", "sysbus.mdma"],
-                  "T-EMU-57": ["sysbus.usart2", "sysbus.spi2.pa"]}
+                  "T-EMU-57": ["sysbus.usart2", "sysbus.spi2.pa"],
+                  "T-EMU-59": ["sysbus.i2c1.ee_func"]}
 
 
 def run_test(tid, ep):

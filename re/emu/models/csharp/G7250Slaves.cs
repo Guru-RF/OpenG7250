@@ -21,6 +21,10 @@ namespace Antmicro.Renode.Peripherals.I2C
         private int addrBytesSeen;
         private bool addrPhase;
 
+        // The power-on reset (2026-12-02, the in-process reset study): G7250BenchAgent.PowerOn puts every field back as
+        // built (the memory as Reset fills it, the address pointer); no cleanup.
+        // Not changed here, noted: Reset runs at every MCU reset too and refills the memory, which a real EEPROM keeps
+        // over a reset.
         public G7250Eeprom24C()
         {
             mem = new byte[0x4000]; // >= 24C128 (highest ref 0x24A8)

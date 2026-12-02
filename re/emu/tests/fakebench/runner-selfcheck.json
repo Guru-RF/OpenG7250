@@ -538,6 +538,16 @@
    "target": "emulator",
    "scope": "v1.0",
    "timeout_s": 600
+  },
+  {
+   "id": "T-EMU-59",
+   "title": "model.poweron, group 4: the 24C EEPROM on I2C1 the same as built after net_test ran (net_test has no I2C: it shows the reset, not a moved state)",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "timeout_s": 900
   }
  ]
 }

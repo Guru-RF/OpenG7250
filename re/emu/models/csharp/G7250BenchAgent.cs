@@ -260,7 +260,9 @@ namespace Antmicro.Renode.Peripherals.SPI
             "sysbus.usart2", "sysbus.spi2.pa",
             // with timers, one commit each: the ADC (its conversion timer stopped; Reset after the restore drops its
             // lines). After the PA plant, so the ADC's inputs end as built
-            "sysbus.adc12" };
+            "sysbus.adc12",
+            // group 4: the 24C EEPROM on I2C1 (no timers, no bus hooks, no lines): every field back as built
+            "sysbus.i2c1.ee_func" };
 
         private static ICollection<string> KeepOf(object p)
         {
