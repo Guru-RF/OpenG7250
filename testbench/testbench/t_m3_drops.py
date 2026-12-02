@@ -144,9 +144,10 @@ def t_a3_01(ctx: Ctx):
         ctx.part("row 5 RESET: no power.cycle here")
     if "link.set" in fx:
         def down(c, o):
+            from .t_b5_more import link
             c.fixture("link.set", speed=10)  # renegotiated below 100 Mbit/s (B5.8)
             radio_wait(c, 0.2)
-            c.fixture("link.set", speed=100)
+            link(c, 100)  # and up at 100 Mbit/s before the next session (a renegotiation, emulator a33fd61)
         session_ends(ctx, "LINK_DOWN", down)
     else:
         ctx.part("row 8 LINK_DOWN: no link.set here")

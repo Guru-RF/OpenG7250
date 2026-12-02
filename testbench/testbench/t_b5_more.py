@@ -243,8 +243,33 @@ LINK_STATUS, STREAM_STATUS, CAP_REQUEST = 0x0102, 0x0101, 0x0100
 LINK_DOWN = 8  # TX_ARM_STATE drop reason
 
 
+LINK_UP_S = 5.0  # the bench's bound on a renegotiation (emulator a33fd61: 1.5 s down, IEEE 802.3 auto-negotiation)
+
+
 def link(ctx, mbit: int):
+    """link.set, then (speed > 0) the link up again at that speed before anything is judged: a speed change
+    renegotiates, the link is down meanwhile (emulator a33fd61, as a real PHY). 0: the link down, no wait."""
     ctx.fixture("link.set", speed=mbit)
+    if mbit:
+        link_up(ctx, mbit)
+
+
+def link_up(ctx, mbit: int) -> bool:
+    """Polls LINK_STATUS (RO; [15:0] the speed in Mbit/s, 0 = down) every 100 ms until it reads `mbit`, within
+    LINK_UP_S of host and radio time (p2.Elapsed). A read of a read-only register changes nothing (B8.4a). False where
+    the link did not come up: noted, the test's own checks then judge."""
+    from .p2 import Elapsed, radio_pause
+    e = Elapsed(LINK_UP_S)
+    seen = None
+    while e.more():
+        with Host(ctx.net) as h:
+            ans = h.write([(LINK_STATUS, 0)], timeout=0.1)
+        seen = find(ans, LINK_STATUS)
+        if seen is not None and seen & 0xFFFF == mbit:
+            return True
+        radio_pause(0.1)
+    ctx.notes.append(f"link.set {mbit} Mbit/s: LINK_STATUS {seen} after {LINK_UP_S:g} s (not up at that speed)")
+    return False
 
 
 def reg_answers(got) -> list[tuple[float, list]]:
@@ -280,7 +305,9 @@ def t_b5_12(ctx: Ctx):
     """On a 10 Mbit/s link no High Priority status is sent; each run request and CAP_REQUEST is answered with
     LINK_STATUS and STREAM_STATUS, at most once per 100 ms."""
     ctx.need("link.set")
-    link(ctx, 10)
+    link(ctx, 10)  # waits for the link up at 10 Mbit/s (the renegotiation, emulator a33fd61), outside the window
+    from .p2 import radio_pause
+    radio_pause(0.15)  # past link_up's last LINK_STATUS answer: the 100 ms spacing starts fresh
     try:
         with Host(ctx.net) as h:
             got = []
