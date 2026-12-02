@@ -578,6 +578,16 @@
    "target": "emulator",
    "scope": "v1.0",
    "timeout_s": 900
+  },
+  {
+   "id": "T-EMU-63",
+   "title": "model.poweron: the agent's own power-on reset puts its state back as built (after a driven input and a trace), its bench link kept",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "timeout_s": 600
   }
  ]
 }

@@ -270,7 +270,31 @@ namespace Antmicro.Renode.Peripherals.SPI
             "sysbus.spi6",
             // the timers (G7250Tim; the tick stopped; PowerOnDone: Reset, the update line low)
             "sysbus.timer2", "sysbus.timer3", "sysbus.timer4", "sysbus.timer5", "sysbus.timer12", "sysbus.timer13",
-            "sysbus.timer14" };
+            "sysbus.timer14",
+            // the agent itself, last (its PowerOnKeep: the bench link, the copies themselves; its cleanup: its CPU hooks
+            // and timers)
+            "sysbus.spi1.agent" };
+
+        // The agent's own power-on reset (2026-12-02): a new emulator has a new agent, so everything it holds goes
+        // back as built (the driven inputs and IDR forces, the logs and traces, the armed fault, cut and schedule), but
+        // not what makes it the agent of this run: the machine, its port and bench link, the timed console path, and the
+        // pristine copies it restores from. Its CPU hooks (a fault injection's, an armed boot hook) and its timers go in
+        // the cleanup; the pacer is the run's setting, back as captured. The next boot's hook comes from ArmBootHook.
+        public string[] PowerOnKeep { get { return new[] { "machine", "sync", "agentPort", "link", "stream", "timedPath", "pristine" }; } }
+
+        public void PowerOnCleanup()
+        {
+            RemoveFaultHooks();
+            if(bootHookPc != 0)
+                foreach(var cpu in machine.SystemBus.GetCPUs())
+                {
+                    var remove = cpu.GetType().GetMethod("RemoveHooksAt");
+                    if(remove != null) remove.Invoke(cpu, new object[] { bootHookPc });
+                }
+            bootHookPc = 0;
+            foreach(var t in new[] { sampler, schedTimer, bootPhaseEnd, faultTimer, lockupTimer, cutTimer })
+                if(t != null) t.Enabled = false;
+        }
 
         private static ICollection<string> KeepOf(object p)
         {
@@ -280,6 +304,24 @@ namespace Antmicro.Renode.Peripherals.SPI
         }
         private readonly Dictionary<string, Tuple<object, List<Tuple<FieldInfo, object>>, string>> pristine =
             new Dictionary<string, Tuple<object, List<Tuple<FieldInfo, object>>, string>>();
+
+        // An element of a collection, copied so that the pristine copy is not the model's own: arrays deep, a dictionary
+        // entry with an array value (the agent's shadow: port -> registers) with its array copied (2026-12-02: T-EMU-63
+        // found the entries' arrays shared, so they kept what the run wrote)
+        private static object CopyItem(object x)
+        {
+            if(x is Array arr) return DeepClone(arr);
+            if(x != null)
+            {
+                var t = x.GetType();
+                if(t.IsGenericType && t.GetGenericTypeDefinition() == typeof(KeyValuePair<,>))
+                {
+                    var v = t.GetProperty("Value").GetValue(x);
+                    if(v is Array va) return Activator.CreateInstance(t, t.GetProperty("Key").GetValue(x), DeepClone(va));
+                }
+            }
+            return x;
+        }
 
         private static Array DeepClone(Array a)
         {
@@ -320,7 +362,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                         else if(v is System.Collections.IEnumerable en && !(v is string))
                         {
                             var items = new List<object>();
-                            foreach(var x in en) items.Add(x);
+                            foreach(var x in en) items.Add(CopyItem(x));
                             c = items;
                         }
                         keep.Add(Tuple.Create(fi, c));
@@ -348,11 +390,11 @@ namespace Antmicro.Renode.Peripherals.SPI
                     cur.GetType().GetMethod("Clear").Invoke(cur, null);
                     var ty = cur.GetType();
                     if(cur is System.Collections.IDictionary d)
-                        foreach(var x in items) { var xt = x.GetType(); d[xt.GetProperty("Key").GetValue(x)] = xt.GetProperty("Value").GetValue(x); }
+                        foreach(var x in items) { var xt = x.GetType(); d[xt.GetProperty("Key").GetValue(x)] = CopyItem(xt.GetProperty("Value").GetValue(x)); }
                     else
                     {
                         var add = ty.GetMethod("Add") ?? ty.GetMethod("Enqueue") ?? ty.GetMethod("Push");
-                        foreach(var x in items) add.Invoke(cur, new[] { x });
+                        foreach(var x in items) add.Invoke(cur, new[] { CopyItem(x) });
                     }
                 }
                 else if(c is Array arr)

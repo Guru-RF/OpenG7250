@@ -2334,6 +2334,29 @@ def run_test(tid, ep):
                 check("link.set 0: down at once, no answer", d.get("ok") and down is None, "%s %s" % (d, down)),
                 check("link.set 100 from down: up at once (no renegotiation wait), answered within 1 s of radio time",
                       u.get("ok") and t2 is not None and t3 is not None and t3 - t2 < 1_000_000, "%s %s %s" % (u, t2, t3))]
+    if tid == "T-EMU-63":
+        # the agent's own power-on reset (model.poweron, 2026-12-02; the in-process reset study): a driven input
+        # (hw.input PH6 1) and a trace move its state; the power-on reset puts it back as built, with its bench link
+        # kept: model.state answers after it, through the same agent.
+        def state():
+            r = ctl.op("model.state", peripheral="sysbus.spi1.agent")
+            return (r.get("value") or {}).get("fields") if r.get("ok") else r
+
+        time.sleep(3.0)
+        s0 = state()
+        i1 = ctl.op("hw.input", pin="PH6", level=1)
+        tr = ctl.op("hw.trace", action="start", pins=["PH6"])
+        s1 = state()
+        moved = sorted(x for x in s1 if isinstance(s0, dict) and s0.get(x) != s1.get(x)) if isinstance(s1, dict) else []
+        po = ctl.op("model.poweron", peripheral="sysbus.spi1.agent")
+        v = po.get("value") or {}
+        s2 = state()
+        ctl.op("power.cycle")              # model.poweron leaves the core halted: the next test of a shared boot needs a start
+        return [check("hw.input and hw.trace accepted", i1.get("ok") and tr.get("ok"), "%s %s" % (i1, tr)),
+                check("they moved the agent's state (the driven level, tracing)", len(moved) >= 2, " ".join(moved[:12])),
+                check("model.poweron: the agent is the same as built", po.get("ok") and v.get("same"), str(po)[:600]),
+                check("the agent still answers after it (model.state through its kept link)", isinstance(s2, dict) and len(s2) > 50,
+                      str(s2)[:200])]
     if tid == "T-EMU-62":
         # the timers' power-on reset (model.poweron, 2026-12-02; the in-process reset study): net_test's FC runs TIM5
         # and TIM12 over an erase and moves their state; the power-on reset of each of the seven timers stops its tick
