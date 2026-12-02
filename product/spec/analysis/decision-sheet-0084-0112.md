@@ -129,3 +129,49 @@ So no fail points at a proposed decision's text. The many skips say that most of
 tests cannot yet be judged on the emulator: they need the TX path (M4) or a fixture
 (`analysis/coverage-audit-m1-m5.md` O1). Where a decision in the image had a test that ran, it passed: T-A1-87 (0084), T-A1-102 (0095) and
 T-A3-61 (0088). T-A3-03 passed too, but under 0094, which the image did not hold. This trial counts for nothing; the counted run of item 3 is still to come.
+
+## Fourth trial (uncounted), per decision
+
+The verdicts emu sent on 2026-12-02: an **uncounted** trial of the proposed decisions.
+- Image fw-m2 prep/all2 8f7644b on fw/v2 189be1f. As openg7250 gives it, it held 0084–0086,
+  0088–0091, 0095, 0098–0104, 0106–0108, 0110 and 0111. Not 0087, 0092–0094, 0096, 0097, 0105,
+  0109 or 0112–0115.
+- Bench tb/proposed 77fd204; emulator 96a1f2b with `emulator.proposed` (26 ids: 0084–0093 without
+  0094, 0095–0104, 0106–0111) and build_pwr2 false (the set-up error of the third trial corrected).
+- Run 14:43–16:07.
+- Totals: pass 149, **fail 0**, skip 71, blocked 18, error 1 (T-B10-L11, an emulator runner
+  fault, "not a verdict on the image"), of 239.
+
+A decision not in the image has no evidence from this trial, whatever its tests show. The same
+words as in the third trial: skip, blocked, not run.
+
+| No. | Tests and their verdicts |
+|-----|--------------------------|
+| 0084 | T-A1-87 **pass**; T-A1-28 blocked; T-A3-63 skip; T-A3-16, T-B8-16, T-B10-12 not run |
+| 0085, 0086, 0089 | T-A3-64, T-B10-48, T-A3-65: each skip |
+| 0088 | T-A3-61 **pass**; T-A3-21, T-B10-13 not run |
+| 0090 | T-A3-66 skip |
+| 0091 | T-B8-14 not run |
+| 0094 | not in the image: not evidence. T-A1-64 pass and T-A3-03 pass run as today's text; T-A1-96 skip |
+| 0095 | T-A1-102 **pass** |
+| 0098, 0099, 0100, 0101, 0102 | T-A1-103, T-B8-22, T-B8-23, T-B8-24, T-B9-07: each skip |
+| 0103 | T-A3-67 skip; T-A3-25 not run |
+| 0104 | T-A1-86 skip; T-A1-92 skip |
+| 0105, 0112 | not in the image: T-A1-104 skip; T-A1-106 not run |
+| 0106 | T-A1-105 skip |
+| 0107 | T-A3-68 skip; T-B8-13 not run |
+| 0108 | T-B5-24 skip |
+| 0110 | T-B5-12 **pass** |
+| 0111 | T-B11-12 **pass**; T-A1-12 not run |
+| The 14 proposed emulator tests | T-A3-E01 to -E09 and T-B10-E01 to -E05: each skip (they need the TX path, M4) |
+
+What the fourth trial shows:
+- **No fail**, the first trial without one.
+- The decisions in the image with a test that ran passed it: 0084 (T-A1-87), 0088 (T-A3-61), 0095
+  (T-A1-102), 0110 (T-B5-12) and 0111 (T-B11-12). The third trial's two fails under 0110 and 0111
+  are passes now: the image holds both decisions, and fw/v2 has the B11.15 fix.
+- Most decisions' own tests still cannot be judged on the emulator: they need the TX path (M4) or
+  a fixture (`analysis/coverage-audit-m1-m5.md` O1). For them the trial shows only that nothing
+  else broke.
+- It counts for nothing; the counted run is 85a2c31's (`analysis/m3-evidence.md`,
+  `analysis/m4-evidence.md`).
