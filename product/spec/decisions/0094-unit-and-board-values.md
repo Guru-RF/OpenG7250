@@ -8,7 +8,9 @@
   set holds S2 and T3), 0079 (the 50 MHz rating is a firmware value), 0022 §31 (built-in limits
   never writable).
 - Question for ON8ST: does Table P-1 mark each value as unit or board, with board values fixed
-  in the spec and the build and never written over the network (yes = (b))?
+  in the spec and the build and never written over the network (yes = (b))? Point 6 (the kind
+  of every other id, and what a set may hold) was added on 2026-12-01, after 0094 went on the
+  list.
 
 ## Context
 
@@ -36,6 +38,27 @@ through the calibration set, within a rating ceiling the text does not define.
    and the build holds every board value.
 5. 0074's condition "once the calibration set holds S2 and T3" becomes "once the build holds
    S2 and T3".
+6. **The other ids** (added 2026-12-01, before acceptance, on fw-m2's prep/0094; items 2 and 3 name
+   only the ids with a measured value):
+   - **board**: P-RF-1, P-RF-3, P-RF-4, P-RF-5 and P-ANT-1. They are design facts of the board
+     (the filter plan, the RF-gone guard, the front-end steps and default state, the antenna
+     latch), fixed in Table P-1 from the HIS (HIS-06, HIS-07) and the radio checks, and built in.
+     This classification is this session's, for ON8ST to confirm;
+   - **"—"**, neither unit nor board: P-RX-1, P-TX-1, P-NET-1 to P-NET-3, P-SYS-1 to P-SYS-10
+     and P-L2-1 to P-L2-3. They are facts, drill results or build values, settled by a spec
+     change and built where the firmware uses them, and never data of a set;
+   - P-SEN-3 and P-RF-2 ("unit or board") are unit values, accepted in the set, until a spec
+     change marks them board after the measurements show they do not differ per unit.
+   - P-SEN-6 (0102, proposed) is "unit or board" in the same way: unit until a spec change marks
+     it board after the measurements. 0102 gives it as a conversion with "a per-unit offset only
+     if the measurements show one", so both readings stay open until the data decide (added later
+     on 2026-12-01, before acceptance; this session's proposal, for ON8ST).
+   - **What a set may hold:** only unit ids. A `SET_CALIBRATION` holding a board id or an id
+     marked "—" gets 48 and changes nothing (A1.12 item 1: a value the firmware does not take from
+     a set), as an unknown id does.
+   - **`tx` bit 4:** the freeze rule's ids that are not unit values count as held when the build
+     holds them, the board values (item 4) and the facts and drill results it names, P-TX-1 and
+     P-SYS-9, alike.
 
 ## Alternatives considered
 

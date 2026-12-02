@@ -16,6 +16,12 @@ Checks over spec/*.md:
       in Annex P, Table P-1, and every id defined there is used elsewhere; a value given only
       as "per HIS-nn" (without a P-id) is flagged
   L10 spec/traceability-auto.md is up to date (tools/trace.py --check)
+  L11 every test row (a table row whose first cell is a T-... id, proposed rows included) cites at
+      least one section, table or annex of the spec (An, Bn, Cn with or without .m, "Table X",
+      "Annex X"), so that the trace from a test to its requirement holds (befde40)
+  L12 every register address of spec/register-map.yaml appears in B8's text, and every 4-digit
+      address that B8 names outside Table B8-1 (the group ranges) falls in a register of the YAML;
+      0xFFFF, the padding address of B8.1, is the one exception
 
 Run from product/spec:  python3 tools/spec_lint.py    (exit 1 on any finding)
 """
@@ -124,6 +130,38 @@ def main():
     rc = subprocess.run([sys.executable, str(ROOT / "tools" / "trace.py"), "--check"], capture_output=True).returncode
     if rc:
         findings.append("L10 spec/traceability-auto.md is out of date or a decision is not traced: run python3 tools/trace.py")
+    # L11: every test row cites a section, table or annex
+    re_sec = re.compile(r"\b[ABC]\d{1,2}(\.\d+[a-z]?)?\b|\bTable [A-Z]\d|\bAnnex [A-Z]\b")
+    for path in SPEC:
+        for i, line in enumerate(path.read_text().splitlines(), 1):
+            m = re.match(r"^\| (T-[A-Z0-9]+-[A-Z0-9]+) \| (.*) \|$", line)
+            if m and path.name != "CHANGELOG.md" and not re_sec.search(m.group(2)):
+                findings.append(f"L11 {path.relative_to(ROOT)}:{i}: test {m.group(1)} cites no section, table or annex")
+    # L12: register-map.yaml addresses against B8's text
+    if REGMAP.exists():
+        y = REGMAP.read_text()
+        regs = []
+        for m in re.finditer(r"- name: (.*)\n    address: (0x[0-9A-Fa-f]+)\n(?:    address_end: (0x[0-9A-Fa-f]+)\n)?", y):
+            lo = int(m.group(2), 16)
+            regs.append((lo, int(m.group(3), 16) if m.group(3) else lo, m.group(1)))
+        lines = ni.splitlines()
+        s8 = next(i for i, l in enumerate(lines) if l.startswith("### B8 "))
+        e8 = next(i for i, l in enumerate(lines) if l.startswith("### B9 "))
+        b8 = lines[s8:e8]
+        t1 = next((i for i, l in enumerate(b8) if l.startswith("Table B8-1 —")), None)
+        text = "\n".join(b8)
+        for lo, hi, name in regs:
+            if not re.search(r"0x%04X\b" % lo, text, re.I):
+                findings.append(f"L12 register-map.yaml: {name} at 0x{lo:04X} does not appear in B8")
+        for i, l in enumerate(b8):
+            if t1 is not None and i > t1 and l.startswith("|"):
+                continue  # Table B8-1: group ranges, not register addresses
+            if t1 is not None and i > t1 and not l.startswith("|") and l.strip():
+                t1 = None
+            for t in re.findall(r"(?<![0-9A-Za-z])0x([0-9A-Fa-f]{4})(?![0-9A-Fa-f])", l):
+                v = int(t, 16)
+                if v != 0xFFFF and not any(lo <= v <= hi for lo, hi, _ in regs):
+                    findings.append(f"L12 network-interface.md:{s8 + i + 1}: address 0x{t.upper()} in B8 is in no register of register-map.yaml")
     for f in findings:
         print(f)
     print(f"\n{len(findings)} finding(s) in {len(SPEC)} file(s); {len(tests)} test id(s)")

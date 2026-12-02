@@ -1,7 +1,7 @@
 # Release notes r1.0 — first draft
 
 - Status: analysis, 2026-12-01; a first draft, not a release. Corrected the same day after fw's
-  check against the firmware as built (S1–S5). Changes nothing normative. r1.0 is
+  check against the firmware as built (S1–S7). Changes nothing normative. r1.0 is
   not built or tagged, and its version, date and contents are ON8ST's to fix. Where these notes
   depend on a decision that is still proposed (0084–0112), they say so.
 - Sources: the spec at spec/draft c236877 (header, part A, part B, Annex P, Annex X1);
@@ -27,7 +27,11 @@ from them: transmit stays locked on every unit (section 4.2).
 - **Control and telemetry (M2):** frequency, filters and the standard P2 fields; G7250 functions in
   the register map (0005); forward, reverse and exciter power and supply in the High Priority status
   as raw words with this unit's constants in the record (B9.3); G7250 telemetry registers (B9.5);
-  wideband data, 4096 samples at 20 frames/s (B6.10).
+  wideband data, 4096 samples at 20 frames/s (B6.10). Until the unit's calibration set holds
+  P-SEN-1, the record carries the firmware's built-in placeholder constants (on fw/v2: *N* 4095,
+  one set), not this unit's. Its constants appear in the record only from the session after the
+  set holds P-SEN-1, in the encoding of 0095 (proposed). Until then a host's power and supply
+  readings are not this unit's, and `SENSOR_VALID` keeps them invalid (fw's check, S7).
 - **Watchdog and safety (M3):** one owner per session, identified by IP address and port (A2.2);
   host loss, takeover, reset and every limit lead to the specified safe state (A3, B5.6); safety
   timing does not depend on network load (A3.10).
@@ -142,6 +146,11 @@ closes (0092 item 3, 0109 item 3, both proposed):
   values (B9.3).
 - On a link below 100 Mbit/s no stream starts. The radio answers with `LINK_STATUS` and
   `STREAM_STATUS` (B5.8). Which reason each stream byte then carries is proposed in 0110.
+- The radio takes P2 control (C&C, DUC I&Q and register packets) only from its own subnet (B11.15;
+  fw/v2 2626c4f enforces it). A host behind a router can find it and use the management channel's
+  identification, but cannot open a session or change its address. It needs a bridged link. While
+  the radio is on a link-local address, 0111 (proposed) counts every source on the link as inside
+  (fw's check, S6).
 - A host must send all C&C packets of a session from one UDP port. A new port is a new host and
   takes over (A2.2).
 - A persistent C-3 limit of 0 W written for 50 MHz before P-PWR-2 stays in force after a build that

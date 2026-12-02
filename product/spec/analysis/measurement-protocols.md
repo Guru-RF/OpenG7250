@@ -51,15 +51,20 @@ These are the bench conditions of 0105 item 6, and the rule of 0109 that no chec
   above it (O5);
 - each keyed step at most 30 s of continuous TX (0105 item 5), with the PA temperature read
   between steps.
-- **zero I&Q while a test holds PTT** (openg7250, 2026-12-01, provisional, for ON8ST to confirm):
-  on the radio the bench sends no I&Q that a test did not ask for, so a PTT key with no samples
-  ends in the TX IQ underrun of B10.5 (unkey reason 3). In the keyed stage only, that is with the
-  measurement build, its 5 W cap, the dummy loads and the wattmeter confirmed, the bench feeds
-  exactly zero I&Q samples (every I and Q 0) for as long as a test holds PTT without I&Q of its
-  own, and logs it with the result ("zero I&Q feed while PTT held"). A test that feeds its own
-  samples, such as the CW carrier of 2.3 and 6.2, is not changed. With zero samples no RF is
-  commanded, so the "RF while not keyed" check runs from `t_blank` on inside the transmission
-  (A3.9a item 6), and only the carrier leakage of P-SEN-3 reaches the load.
+- **the I&Q feed while a test holds PTT** (proposed, for ON8ST; the provisional "zero for every
+  test" rule of 2026-12-01 is withdrawn, because zero broke T-A3-02, -14 and -24): on the radio
+  the bench sends no I&Q that a test did not ask for, so a PTT key with no samples ends in the TX
+  IQ underrun of B10.5 (unkey reason 3). In the keyed stage only (the measurement build, its 5 W
+  cap, the dummy loads and the wattmeter confirmed), a test that holds PTT without I&Q of its own
+  declares the feed it gets, and the result logs it:
+  - **quiet** (a small constant non-zero sample, as the reference model's I = +64): RF is
+    commanded, so the SWR and fault tests see a transmission to judge;
+  - **zero** (every I and Q exactly 0): no RF is commanded, so the "RF while not keyed" check runs
+    from `t_blank` on inside the transmission (A3.9a item 6), and only the carrier leakage of
+    P-SEN-3 reaches the load; for the tests that judge "RF not commanded";
+  - **its own**, as the CW carrier of 2.3 and 6.2.
+  tb's declared feed is the proposal: quiet for the SWR and fault tests, zero where a test judges
+  "RF not commanded".
 
 ### 0.3 Equipment
 
@@ -484,8 +489,8 @@ set per band.
   0105 item 5.
 - **O5 — Choices of this protocol for ON8ST to confirm.** The margins (0.3 V, 5 °C, 10 %, 6 dB),
   *c2* = 50.0 (2.1), the −43 dBc harmonic level at 50 MHz, the fit tolerances (5 %, 10 %), the
-  4-count idle limit of 1.2-a, the 50 ms settle time of a key (0.5), the zero I&Q feed while a test holds PTT in the keyed
-  stage (0.2, openg7250's provisional rule), and the under-voltage sweep
+  4-count idle limit of 1.2-a, the 50 ms settle time of a key (0.5), the I&Q feed each test declares while it holds PTT in the
+  keyed stage (0.2), and the under-voltage sweep
   below the supply range (0.2). None is taken from a source; each is a
   bench choice.
 - **O6 — P-SEN-5's sets.** Table P-4 (0106) gives P-SEN-5 "per set" values, and "per set" there
