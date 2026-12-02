@@ -52,7 +52,8 @@ class PutBack(unittest.TestCase):
         from testbench import t_proposed as P
         before = self.payload({"P-RX-2": b"\x01", "P-SEN-1": b"\x02"})
         u, ctx = self.fake(), mock.Mock(notes=[])
-        with mock.patch.object(P, "cal_read", lambda u: before):
+        reread = b"\x22" * 32 + before[32:]  # another set id, the same content: no note
+        with mock.patch.object(P, "cal_read", lambda u: reread):
             P.put_back_calibration(ctx, u, before)
         cmd, body = u.req.call_args[0]
         self.assertEqual(cmd, "SET_CALIBRATION")
@@ -69,6 +70,25 @@ class PutBack(unittest.TestCase):
         u2, ctx2 = self.fake(status=48), mock.Mock(notes=[])
         P.put_back_calibration(ctx2, u2, self.payload({"P-RX-2": b"\x01"}))
         self.assertIn("not put back: 48", ctx2.notes[0])
+
+
+class CalWrite57(unittest.TestCase):
+    def test_57_is_retried(self):
+        from unittest import mock
+        from testbench import t_proposed as P
+        u = mock.Mock()
+        u.req.side_effect = [{"status": 57}, {"status": 57}, {"status": 0}]
+        with mock.patch("testbench.p2.radio_pause", lambda s: None):
+            self.assertEqual(P.cal_write(mock.Mock(), u, {"P-RX-2": b"\x01"}), 0)
+        self.assertEqual(u.req.call_count, 3)
+
+    def test_48_is_not_retried(self):
+        from unittest import mock
+        from testbench import t_proposed as P
+        u = mock.Mock()
+        u.req.return_value = {"status": 48}
+        self.assertEqual(P.cal_write(mock.Mock(), u, {"P-RX-2": b"\x01"}), 48)
+        self.assertEqual(u.req.call_count, 1)
 
 
 if __name__ == "__main__":

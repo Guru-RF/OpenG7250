@@ -807,8 +807,15 @@ from .encodings import u32 as _u32  # noqa: E402,F401
 
 
 def cal_write(ctx, u, entries: dict) -> int | None:
+    """SET_CALIBRATION of `entries`; its status. 57 (a P2 session still runs: the test before it may leave one, until
+    its watchdog ends it in a radio second) is retried, as SavedCalibration.restore does."""
     from .mgmt import calibration_payload
-    r = u.req("SET_CALIBRATION", calibration_payload(entries, date=1_764_547_200))
+    from .p2 import radio_pause
+    for _ in range(4):
+        r = u.req("SET_CALIBRATION", calibration_payload(entries, date=1_764_547_200))
+        if not r or r.get("status") != 57:
+            break
+        radio_pause(0.6)
     return r["status"] if r else None
 
 
@@ -930,8 +937,14 @@ def put_back_calibration(ctx, u, payload: bytes | None):
         r = u.req("SET_CALIBRATION", calibration_payload(entries, date, source))
     if not r or r.get("status") != 0:
         ctx.notes.append(f"calibration set not put back: {None if not r else r.get('status')}")
-    elif cal_read(u) != payload:
-        ctx.notes.append("calibration set put back, but GET_CALIBRATION differs from before the test")
+    else:
+        back = cal_read(u)
+        if set_id == bytes(32):
+            same = back is not None and back[:32] == bytes(32)
+        else:  # the content compared (date, source, entries): the set id is the radio's for each write
+            same = back is not None and len(back) > 37 and parse_calibration(back)[1:] == (date, source, entries)
+        if not same:
+            ctx.notes.append("calibration set put back, but GET_CALIBRATION's content differs from before the test")
 
 
 def _t_a1_105(ctx, u, ex: dict):
