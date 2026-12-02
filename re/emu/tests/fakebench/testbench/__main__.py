@@ -98,6 +98,10 @@ def fault_point(tid, where):
         raise RuntimeError("raised on purpose at %s, %s (G7250_FAKEBENCH_RAISE)" % (tid, where))
 
 
+# the in-process reset study's groups of models without timers or bus hooks (model.poweron, one check per group)
+POWERON_GROUPS = {"T-EMU-55": ["sysbus.clocks", "sysbus.dbgmcu", "sysbus.dwt"]}
+
+
 def run_test(tid, ep):
     c = ep["radio"]["connect"]["1024"]
     if tid == "T-EMU-01":
@@ -2320,6 +2324,46 @@ def run_test(tid, ep):
                 check("link.set 0: down at once, no answer", d.get("ok") and down is None, "%s %s" % (d, down)),
                 check("link.set 100 from down: up at once (no renegotiation wait), answered within 1 s of radio time",
                       u.get("ok") and t2 is not None and t3 is not None and t3 - t2 < 1_000_000, "%s %s %s" % (u, t2, t3))]
+    if tid in POWERON_GROUPS:
+        # a group of models without timers or bus hooks (2026-12-02; the in-process reset study): after net_test ran
+        # (its boot, and FC: the DWT cycle counter, TIM5 and TIM12 over an erase), model.poweron puts each back the
+        # same as built; the answer for each, and which of them the run had moved
+        names = POWERON_GROUPS[tid]
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 29))
+        sk.settimeout(1.0)
+
+        def cmd(payload, wait=120.0):
+            t0 = time.time()
+            while time.time() - t0 < wait:
+                sk.sendto(payload, addr(c))
+                try:
+                    d = sk.recv(2048)
+                    if d[:2] == payload[:2]:
+                        return d
+                except socket.timeout:
+                    pass
+            return None
+
+        def state(n):
+            r = ctl.op("model.state", peripheral=n)
+            return (r.get("value") or {}).get("fields") if r.get("ok") else r
+
+        up = cmd(b"FR")
+        fc = cmd(b"FC", wait=300.0)
+        out = [check("net_test answered FR and FC", up is not None and fc is not None, "%s %s" % (up, fc))]
+        res = {}
+        for n in names:
+            st = state(n)
+            po = ctl.op("model.poweron", peripheral=n)
+            res[n] = (isinstance(st, dict), po)
+        ctl.op("power.cycle")              # model.poweron leaves the core halted: the next test of a shared boot needs a start
+        for n in names:
+            known, po = res[n]
+            v = po.get("value") or {}
+            out.append(check("model.poweron %s: the same as built" % n, known and po.get("ok") and v.get("same"), str(po)[:400]))
+        return out
     if tid == "T-EMU-54":
         # the IWDG's power-on reset (model.poweron, 2026-12-02; the in-process reset study): net_test starts the
         # watchdog (FW, 0.5 s, not fed); it runs out and resets the MCU (the model then stops it, as a software-started
@@ -2488,6 +2532,9 @@ def run_test(tid, ep):
             r = ctl.op("model.state", peripheral="sysbus.flashtiming")
             return (r.get("value") or {}).get("fields") if r.get("ok") else r
 
+        # both states after a real power cycle: in a shared boot an earlier test may have left what an MCU reset keeps
+        # (an erase counted, the flash log), which only a power cycle clears
+        pc0 = ctl.op("power.cycle")
         up1 = answered()
         s1 = state()
         pc = ctl.op("power.cycle")
@@ -2496,7 +2543,7 @@ def run_test(tid, ep):
         bad = ctl.op("model.state", peripheral="sysbus.nosuch")
         ok12 = isinstance(s1, dict) and isinstance(s2, dict)
         diff = sorted(k for k in set(s1) | set(s2) if s1.get(k) != s2.get(k)) if ok12 else []
-        return [check("net_test answers at the start and after the power cycle", up1 and up2 and pc.get("ok"), str(pc)),
+        return [check("net_test answers after each of two power cycles", up1 and up2 and pc0.get("ok") and pc.get("ok"), "%s %s" % (pc0, pc)),
                 check("model.state sysbus.flashtiming answers its fields (at least 50)", ok12 and len(s1) >= 50,
                       "%s fields" % (len(s1) if isinstance(s1, dict) else s1)),
                 check("the same state after a real power cycle", ok12 and not diff,

@@ -451,7 +451,7 @@
   },
   {
    "id": "T-EMU-50",
-   "title": "model.state: the flash timing model's whole state is the same after the first start and after a real power cycle (the reference for an in-process reset)",
+   "title": "model.state: the flash timing model's whole state is the same after two real power cycles (the reference for an in-process reset)",
    "reqs": [
     "runner"
    ],
@@ -498,6 +498,16 @@
    "target": "emulator",
    "scope": "v1.0",
    "timeout_s": 600
+  },
+  {
+   "id": "T-EMU-55",
+   "title": "model.poweron, group 1 (no timers, no bus hooks): clocks, dbgmcu and dwt each the same as built after net_test ran",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "timeout_s": 900
   }
  ]
 }

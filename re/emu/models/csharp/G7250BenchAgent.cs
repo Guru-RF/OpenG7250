@@ -245,7 +245,9 @@ namespace Antmicro.Renode.Peripherals.SPI
         // A model may name fields its power-on reset keeps (PowerOnKeep: a live link that a real restart also makes again,
         // such as the CH394's bridge connection) and a step after the fields are back (PowerOnDone: outputs such as an
         // IRQ line set from the restored registers).
-        private static readonly string[] PowerOnModels = { "sysbus.flashtiming", "sysbus.spi6.ch394", "sysbus.pwr", "sysbus.watchdog" };
+        private static readonly string[] PowerOnModels = { "sysbus.flashtiming", "sysbus.spi6.ch394", "sysbus.pwr", "sysbus.watchdog",
+            // models without timers or bus hooks: no cleanup, every field back as built (group 1, 2026-12-02)
+            "sysbus.clocks", "sysbus.dbgmcu", "sysbus.dwt" };
 
         private static ICollection<string> KeepOf(object p)
         {
