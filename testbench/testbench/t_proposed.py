@@ -882,8 +882,9 @@ def t_a1_105(ctx: Ctx):
     changes nothing (A1.12 item 1; 0106). Point 5 (added 2026-12-01, before acceptance; decisions/0106 at spec/draft
     6fb7f87): P-PWR-4 is always 5 bytes (flag 0 with time 0, flag 1 with a time above 0); P-SEN-5's sets are receive
     ranges (n 1-16, start, stop, level), rising and not overlapping; a P-SEN-2 count or time of 0, a P-SEN-2 kind and
-    index pair given twice, a P-TIM-2 FIFO capacity of 0 and a flag outside its values each get 48. It replaces the
-    instance's calibration set: run it on an instance of its own."""
+    index pair given twice, a P-TIM-2 FIFO capacity of 0 and a flag outside its values each get 48. The instance's
+    calibration set is read first and put back at the end (in the same write session), so the tests after it run on
+    the set they would have had."""
     need_proposed(ctx, "0106")
     from .t_update import secret, updating
     from .t_flash import proposed_on
@@ -896,38 +897,64 @@ def t_a1_105(ctx: Ctx):
                  "0094 (b) built in, not data of a set (0094 point 6; 0106 item 4)")
     s = secret(ctx)
     with updating(ctx, s, restart_at_end=False) as u:
-        ctx.eq(f"all {len(ex)} values of Table P-4 a set may hold, in their encodings: 0", cal_write(ctx, u, dict(ex)), 0)
-        held = cal_read(u)
-        for pid, v in ex.items():
-            ctx.eq(f"{pid} one byte too long: 48", cal_write(ctx, u, dict(ex, **{pid: v + b"\x00"})), 48)
-        from .encodings import u32
-        sen2 = lambda *sensors: bytes([len(sensors)]) + b"".join(bytes([k, i]) + u32(a) + u32(b) + u32(c)
-                                                                    for k, i, a, b, c in sensors)
-        rng = lambda *sets: bytes([len(sets)]) + b"".join(u32(a) + u32(b) + u32(lv) for a, b, lv in sets)
-        for label, pid, v in (
-                ("P-PWR-4 in the old 1-byte form", "P-PWR-4", b"\x00"),
-                ("P-PWR-4 flag 1 with a reaction time of 0", "P-PWR-4", b"\x01" + u32(0)),
-                ("P-PWR-4 flag 0 with a reaction time (an unused field not 0)", "P-PWR-4", b"\x00" + u32(5)),
-                ("P-PWR-4 a flag of 2", "P-PWR-4", b"\x02" + u32(5)),
-                ("P-SEN-5 in the old per-tx_band form", "P-SEN-5", b"\x01" + u32(-1000)),
-                ("P-SEN-5 with 0 ranges", "P-SEN-5", rng()),
-                ("P-SEN-5 with 17 ranges", "P-SEN-5", rng(*[(1_000_000 * (2 * i + 1), 1_000_000 * (2 * i + 2), -1000)
-                                                             for i in range(17)])),
-                ("P-SEN-5 with overlapping ranges", "P-SEN-5", rng((500_000, 30_000_000, -1000),
-                                                                   (20_000_000, 54_000_000, -1000))),
-                ("P-SEN-5 a range whose stop is not above its start", "P-SEN-5", rng((30_000_000, 500_000, -1000))),
-                ("P-SEN-2 a count of 0", "P-SEN-2", b"\x00"),
-                ("P-SEN-2 a read period of 0", "P-SEN-2", sen2((2, 0, 0, 2_000, 5))),
-                ("P-SEN-2 a detection time of 0", "P-SEN-2", sen2((2, 0, 1_000, 2_000, 0))),
-                ("P-SEN-2 a kind and index pair given twice", "P-SEN-2", sen2((2, 0, 1_000, 2_000, 5),
-                                                                              (2, 0, 1_000, 2_000, 5))),
-                ("P-TIM-2 a FIFO capacity of 0", "P-TIM-2", u32(0) + u32(75_000))):
-            if pid in ex:  # under 0094 a board id gets 48 for being one: its encoding rule is not what is shown
-                ctx.eq(f"0106 point 5: {label}: 48", cal_write(ctx, u, dict(ex, **{pid: v})), 48)
-        ctx.eq("and nothing changed by the refused ones (GET_CALIBRATION as after the first write)", cal_read(u), held)
-        ctx.eq("a P-SEN-5 of two receive ranges in rising order: accepted with the rest, 0",
-               cal_write(ctx, u, dict(ex, **{"P-SEN-5": rng((500_000, 30_000_000, -1000),
-                                                                     (50_000_000, 54_000_000, -1200))})), 0)
+        before = cal_read(u)
+        try:
+            _t_a1_105(ctx, u, ex)
+        finally:
+            put_back_calibration(ctx, u, before)
+
+
+def put_back_calibration(ctx, u, payload: bytes | None):
+    """The set read before the test's writes, written back (its entries, date and source), or cleared where there was
+    none; a failure is a note (the tests after it would run on another set)."""
+    from .mgmt import calibration_payload, parse_calibration
+    if payload is None:
+        ctx.notes.append("calibration set not put back: it could not be read before the test")
+        return
+    set_id, date, source, entries = parse_calibration(payload)
+    if set_id == bytes(32):
+        r = u.req("CLEAR_CALIBRATION")
+    else:
+        r = u.req("SET_CALIBRATION", calibration_payload(entries, date, source))
+    if not r or r.get("status") != 0:
+        ctx.notes.append(f"calibration set not put back: {None if not r else r.get('status')}")
+    elif cal_read(u) != payload:
+        ctx.notes.append("calibration set put back, but GET_CALIBRATION differs from before the test")
+
+
+def _t_a1_105(ctx, u, ex: dict):
+    ctx.eq(f"all {len(ex)} values of Table P-4 a set may hold, in their encodings: 0", cal_write(ctx, u, dict(ex)), 0)
+    held = cal_read(u)
+    for pid, v in ex.items():
+        ctx.eq(f"{pid} one byte too long: 48", cal_write(ctx, u, dict(ex, **{pid: v + b"\x00"})), 48)
+    from .encodings import u32
+    sen2 = lambda *sensors: bytes([len(sensors)]) + b"".join(bytes([k, i]) + u32(a) + u32(b) + u32(c)
+                                                                for k, i, a, b, c in sensors)
+    rng = lambda *sets: bytes([len(sets)]) + b"".join(u32(a) + u32(b) + u32(lv) for a, b, lv in sets)
+    for label, pid, v in (
+            ("P-PWR-4 in the old 1-byte form", "P-PWR-4", b"\x00"),
+            ("P-PWR-4 flag 1 with a reaction time of 0", "P-PWR-4", b"\x01" + u32(0)),
+            ("P-PWR-4 flag 0 with a reaction time (an unused field not 0)", "P-PWR-4", b"\x00" + u32(5)),
+            ("P-PWR-4 a flag of 2", "P-PWR-4", b"\x02" + u32(5)),
+            ("P-SEN-5 in the old per-tx_band form", "P-SEN-5", b"\x01" + u32(-1000)),
+            ("P-SEN-5 with 0 ranges", "P-SEN-5", rng()),
+            ("P-SEN-5 with 17 ranges", "P-SEN-5", rng(*[(1_000_000 * (2 * i + 1), 1_000_000 * (2 * i + 2), -1000)
+                                                         for i in range(17)])),
+            ("P-SEN-5 with overlapping ranges", "P-SEN-5", rng((500_000, 30_000_000, -1000),
+                                                               (20_000_000, 54_000_000, -1000))),
+            ("P-SEN-5 a range whose stop is not above its start", "P-SEN-5", rng((30_000_000, 500_000, -1000))),
+            ("P-SEN-2 a count of 0", "P-SEN-2", b"\x00"),
+            ("P-SEN-2 a read period of 0", "P-SEN-2", sen2((2, 0, 0, 2_000, 5))),
+            ("P-SEN-2 a detection time of 0", "P-SEN-2", sen2((2, 0, 1_000, 2_000, 0))),
+            ("P-SEN-2 a kind and index pair given twice", "P-SEN-2", sen2((2, 0, 1_000, 2_000, 5),
+                                                                          (2, 0, 1_000, 2_000, 5))),
+            ("P-TIM-2 a FIFO capacity of 0", "P-TIM-2", u32(0) + u32(75_000))):
+        if pid in ex:  # under 0094 a board id gets 48 for being one: its encoding rule is not what is shown
+            ctx.eq(f"0106 point 5: {label}: 48", cal_write(ctx, u, dict(ex, **{pid: v})), 48)
+    ctx.eq("and nothing changed by the refused ones (GET_CALIBRATION as after the first write)", cal_read(u), held)
+    ctx.eq("a P-SEN-5 of two receive ranges in rising order: accepted with the rest, 0",
+           cal_write(ctx, u, dict(ex, **{"P-SEN-5": rng((500_000, 30_000_000, -1000),
+                                                                 (50_000_000, 54_000_000, -1200))})), 0)
 
 
 # ---- batch 9: 0085, 0086 ------------------------------------------------------------------------------------------

@@ -33,5 +33,43 @@ class SimulatedSet(unittest.TestCase):
         self.assertEqual(e["P-RX-2"], simulated_prx2())
 
 
+class PutBack(unittest.TestCase):
+    """T-A1-105 (tb/proposed) puts the instance's set back: the tests after it in one run (T-A3-01's power cycle,
+    DDC0's P-RX-2) ran on its last write before (the rebase's all-switches run, 2 Dec)."""
+
+    def fake(self, status=0, reread=None):
+        from unittest import mock
+        u = mock.Mock()
+        u.req.return_value = {"status": status}
+        return u
+
+    def payload(self, entries):
+        from testbench.mgmt import calibration_payload
+        return b"\x11" * 32 + calibration_payload(entries, 7, "src")
+
+    def test_the_set_read_before_is_written_back(self):
+        from unittest import mock
+        from testbench import t_proposed as P
+        before = self.payload({"P-RX-2": b"\x01", "P-SEN-1": b"\x02"})
+        u, ctx = self.fake(), mock.Mock(notes=[])
+        with mock.patch.object(P, "cal_read", lambda u: before):
+            P.put_back_calibration(ctx, u, before)
+        cmd, body = u.req.call_args[0]
+        self.assertEqual(cmd, "SET_CALIBRATION")
+        self.assertIn(b"P-RX-2", body)
+        self.assertEqual(ctx.notes, [])
+
+    def test_no_set_before_is_a_clear_and_a_refusal_a_note(self):
+        from unittest import mock
+        from testbench import t_proposed as P
+        u, ctx = self.fake(), mock.Mock(notes=[])
+        with mock.patch.object(P, "cal_read", lambda u: bytes(32)):
+            P.put_back_calibration(ctx, u, bytes(32) + b"\x00\x00\x00\x00\x00")
+        self.assertEqual(u.req.call_args[0][0], "CLEAR_CALIBRATION")
+        u2, ctx2 = self.fake(status=48), mock.Mock(notes=[])
+        P.put_back_calibration(ctx2, u2, self.payload({"P-RX-2": b"\x01"}))
+        self.assertIn("not put back: 48", ctx2.notes[0])
+
+
 if __name__ == "__main__":
     unittest.main()
