@@ -124,6 +124,18 @@ class Scaled(unittest.TestCase):
         # 200 polls at a quarter of 1.25 ms each: one packet per poll, 800 per radio second
         self.assertGreaterEqual(len(sent), 190)
 
+    def test_the_scale_is_read_on_p2_host_even_where_a_module_host_is_patched(self):
+        """319ba8c read Host.time_scale through each module's own Host name; unit fakes patch that name (test_m3_b11)
+        and the tests then errored. p2.scale() reads the class itself."""
+        from testbench import t_m3_b11
+        sent = []
+        o = mock.Mock()
+        o.h.send = lambda port, data: sent.append(port)
+        o.hp = {}
+        with mock.patch.object(t_m3_b11, "Host", lambda *a, **k: None), mock.patch.object(p2.Host, "time_scale", 2.0):
+            t_m3_b11.play(o, [(0.0, 1, 1), (0.5, 0, 2)])
+        self.assertEqual(len(sent), 2)
+
     def test_t_b5_12_is_a_named_skip_above_scale_1(self):
         from testbench import t_b5_more
         ctx = mock.Mock()

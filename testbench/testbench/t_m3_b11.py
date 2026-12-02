@@ -15,6 +15,7 @@ import time
 
 from .core import Ctx, test
 from .mgmt import Mgmt, stats
+from .p2 import scale  # time_scale, read on p2.Host itself
 from .p2 import PORT_HP, Host, high_priority
 from .t_atu import F_TX, tx_state
 from .t_m3_atu import CLASS_SSB, Owner
@@ -25,7 +26,7 @@ COUNTERS = ("hp_stale", "hp_resync", "hp_release")
 def play(o: Owner, plan: list[tuple[float, int, int]]):
     """Send (t_ms, ptt, seq) High Priority packets of the owner at t_ms after the start (busy wait)."""
     t0 = time.perf_counter()
-    k = Host.time_scale  # the plan in radio ms on a faster emulator (time_scale; 1 elsewhere)
+    k = scale()  # the plan in radio ms on a faster emulator (time_scale; 1 elsewhere)
     for t_ms, ptt, seq in plan:
         while (time.perf_counter() - t0) * k * 1000 < t_ms:
             pass

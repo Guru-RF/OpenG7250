@@ -13,6 +13,7 @@ from __future__ import annotations
 import threading
 import time
 
+from .p2 import scale  # time_scale, read on p2.Host itself
 from .p2 import radio_pause  # host and radio time pauses (the host-clock audit, 2 Dec)
 from .core import Ctx, Skip, radio_wait, test
 from .p2 import PORT_DUC, PORT_DUCIQ, PORT_HP, Host, duc_specific, high_priority
@@ -466,7 +467,7 @@ class Load:
 
     def run(self):
         t0 = time.perf_counter()
-        period = 0.00125 / Host.time_scale  # 800 packets per radio second on a faster emulator (time_scale)
+        period = 0.00125 / scale()  # 800 packets per radio second on a faster emulator (time_scale)
         while not self.stop_ev.is_set():
             if time.perf_counter() - t0 >= self.n * period:
                 self.h.send(PORT_DUCIQ, packet(self.n + 1, lambda k: self.amp, 240 * self.n))

@@ -514,6 +514,11 @@ class Host:
         return None
 
 
+def scale() -> float:
+    """Host.time_scale read on the class itself: test modules that import Host may have it patched by a unit fake."""
+    return Host.time_scale
+
+
 def radio_s(host_dt: float) -> float:
     """A host-time interval in radio seconds: x Host.time_scale (a faster emulator, emu's speed study); unchanged at
     1 (the model, the radio, an emulator in real time)."""

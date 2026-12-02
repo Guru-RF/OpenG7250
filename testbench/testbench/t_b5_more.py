@@ -306,9 +306,9 @@ def t_b5_12(ctx: Ctx):
     LINK_STATUS and STREAM_STATUS, at most once per 100 ms."""
     ctx.need("link.set")
     from . import p2
-    if p2.Host.time_scale > 1:  # its burst and its answer count are host-timed by design (a quiet-part test)
+    if p2.scale() > 1:  # its burst and its answer count are host-timed by design (a quiet-part test)
         raise Skip(f"a quiet timing test: its run-request burst and its answers are timed on the host clock, so it "
-                   f"needs time_scale 1 (here {p2.Host.time_scale:g})")
+                   f"needs time_scale 1 (here {p2.scale():g})")
     link(ctx, 10)  # waits for the link up at 10 Mbit/s (the renegotiation, emulator a33fd61), outside the window
     from .p2 import radio_pause
     radio_pause(0.15)  # past link_up's last LINK_STATUS answer: the 100 ms spacing starts fresh

@@ -20,6 +20,7 @@ from __future__ import annotations
 import time
 from contextlib import contextmanager
 
+from .p2 import scale  # time_scale, read on p2.Host itself
 from .p2 import radio_pause  # host and radio time pauses (the host-clock audit, 2 Dec)
 from .p2 import Elapsed  # host and radio time windows (the host-clock audit, 2 Dec)
 from .core import Blocked, Ctx, RunnerFault, Skip, test
@@ -167,7 +168,7 @@ class Cw:
         unit = unit_us(self.speed) / 1000
         h = self.h
         t0 = time.monotonic()
-        k = Host.time_scale  # the stimulus in radio time on a faster emulator (time_scale; 1 elsewhere)
+        k = scale()  # the stimulus in radio time on a faster emulator (time_scale; 1 elsewhere)
         while (time.monotonic() - t0) * k * 1000 < 10:
             h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, cwx=CWX | DOT))
             time.sleep(0.005 / k)
@@ -185,7 +186,7 @@ class Cw:
             ctx.fixture("rf.log", action="start")
         t0 = time.monotonic()
         bits, last_send, i = 0, -1e9, 0
-        k = Host.time_scale  # the schedule in radio ms on a faster emulator (time_scale; 1 elsewhere)
+        k = scale()  # the schedule in radio ms on a faster emulator (time_scale; 1 elsewhere)
         while True:
             now = (time.monotonic() - t0) * k * 1000
             changed = False
@@ -399,7 +400,7 @@ def hang_in_force(ctx):
             ctx.fixture("key.log", action="start")
             ctx.fixture("rf.log", action="start")
             t0 = time.monotonic()
-            k = Host.time_scale  # 20 ms of radio time on a faster emulator
+            k = scale()  # 20 ms of radio time on a faster emulator
             while (time.monotonic() - t0) * k < 0.02:
                 h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, cwx=CWX | DOT))
                 time.sleep(0.005 / k)
