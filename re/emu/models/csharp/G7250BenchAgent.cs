@@ -234,6 +234,78 @@ namespace Antmicro.Renode.Peripherals.SPI
             return "<" + t.Name + ">";
         }
 
+        // The power-on reset of a model (2026-12-02, the in-process reset study; used only under G7250_RESET_IN_PROCESS,
+        // which comes later). Before the machine first starts (ArmBootHook) the agent keeps a copy of each listed
+        // model's fields as built: values, a copy of arrays and of collections' elements, and timers' enabled, limit
+        // and value. PowerOn calls the model's PowerOnCleanup (what it installed on the bus or clock) and puts every
+        // field back. model.state after it must equal a fresh Renode's (T-EMU-51).
+        private static readonly string[] PowerOnModels = { "sysbus.flashtiming" };
+        private readonly Dictionary<string, Tuple<object, List<Tuple<FieldInfo, object>>, string>> pristine =
+            new Dictionary<string, Tuple<object, List<Tuple<FieldInfo, object>>, string>>();
+
+        private void CapturePristine()
+        {
+            foreach(var name in PowerOnModels)
+            {
+                IPeripheral p;
+                if(pristine.ContainsKey(name) || !machine.TryGetByName(name, out p)) continue;
+                var keep = new List<Tuple<FieldInfo, object>>();
+                for(var ty = p.GetType(); ty != null && ty != typeof(object); ty = ty.BaseType)
+                    foreach(var fi in ty.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly))
+                    {
+                        object v = fi.GetValue(p), c = v;
+                        if(v is Array arr) c = arr.Clone();
+                        else if(v is LimitTimer lt) c = Tuple.Create(lt.Enabled, lt.Limit, lt.Value);
+                        else if(v is System.Collections.IEnumerable en && !(v is string))
+                        {
+                            var items = new List<object>();
+                            foreach(var x in en) items.Add(x);
+                            c = items;
+                        }
+                        keep.Add(Tuple.Create(fi, c));
+                    }
+                pristine[name] = Tuple.Create((object)p, keep, ModelState(p));
+            }
+        }
+
+        private string PowerOn(string name)
+        {
+            Tuple<object, List<Tuple<FieldInfo, object>>, string> pr;
+            if(!pristine.TryGetValue(name, out pr)) return "err no pristine copy of " + name;
+            var p = pr.Item1;
+            var cl = p.GetType().GetMethod("PowerOnCleanup");
+            if(cl != null) cl.Invoke(p, null);
+            foreach(var t in pr.Item2)
+            {
+                var fi = t.Item1; var c = t.Item2; var cur = fi.GetValue(p);
+                if(cur is LimitTimer lt && c is Tuple<bool, ulong, ulong> tv)
+                {
+                    lt.Enabled = false; lt.Limit = tv.Item2; lt.Value = tv.Item3; lt.Enabled = tv.Item1;
+                }
+                else if(c is List<object> items && cur != null && !(cur is Array) && ReferenceEquals(cur, fi.GetValue(p)) && cur.GetType().GetMethod("Clear") != null)
+                {
+                    cur.GetType().GetMethod("Clear").Invoke(cur, null);
+                    var ty = cur.GetType();
+                    if(cur is System.Collections.IDictionary d)
+                        foreach(var x in items) { var xt = x.GetType(); d[xt.GetProperty("Key").GetValue(x)] = xt.GetProperty("Value").GetValue(x); }
+                    else
+                    {
+                        var add = ty.GetMethod("Add");
+                        foreach(var x in items) add.Invoke(cur, new[] { x });
+                    }
+                }
+                else if(c is Array arr) fi.SetValue(p, arr.Clone());
+                else fi.SetValue(p, c);
+            }
+            var now = ModelState(p);
+            if(now == pr.Item3) return "ok same";
+            var a = pr.Item3.Split(';'); var b = now.Split(';');
+            var diff = new List<string>();
+            var bs = new HashSet<string>(b);
+            foreach(var x in a) if(!bs.Contains(x)) diff.Add(x);
+            return "ok differs " + string.Join(" ", diff.Count > 8 ? diff.GetRange(0, 8) : diff);
+        }
+
         private string ModelStateOf(string name)
         {
             IPeripheral p;
@@ -1051,6 +1123,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         // the runner calls it after the image is loaded (sysbus.spi1.agent ArmBootHook)
         public void ArmBootHook()
         {
+            CapturePristine();   // before the machine first starts: the models as built (the power-on reset)
             uint vt = BootAddress();
             uint pc = machine.SystemBus.ReadDoubleWord(vt + 4) & ~1u;
             if(pc == 0 || pc == 0xFFFFFFFE) return;
@@ -1757,6 +1830,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     case "advance_off": return Advance(false);
                     case "pace": return "ok " + NowUs() + " " + PaceStats;
                     case "modelstate": return w.Length > 1 ? ModelStateOf(w[1]) : "err modelstate <peripheral name>";
+                    case "poweron": return w.Length > 1 ? PowerOn(w[1]) : "err poweron <peripheral name>";
                     case "socklog":
                     {
                         var r = Call(Ch394(), "SockLogRead", w.Length > 1 ? int.Parse(w[1], CultureInfo.InvariantCulture) : 0);

@@ -2320,6 +2320,28 @@ def run_test(tid, ep):
                 check("link.set 0: down at once, no answer", d.get("ok") and down is None, "%s %s" % (d, down)),
                 check("link.set 100 from down: up at once (no renegotiation wait), answered within 1 s of radio time",
                       u.get("ok") and t2 is not None and t3 is not None and t3 - t2 < 1_000_000, "%s %s %s" % (u, t2, t3))]
+    if tid == "T-EMU-51":
+        # the flash timing model's power-on reset (model.poweron, 2026-12-02; the in-process reset study): after an
+        # ECC mark with bus_fault, an erase time and a corrupted byte (bus hooks, a flash log, counters), its state
+        # differs from the state as built; the power-on reset puts it back, field for field.
+        def state():
+            r = ctl.op("model.state", peripheral="sysbus.flashtiming")
+            return (r.get("value") or {}).get("fields") if r.get("ok") else r
+
+        time.sleep(3.0)
+        s0 = state()
+        e = ctl.op("flash.ecc", address=0x080C0040, type="double", bus_fault=True)
+        t = ctl.op("flash.timing", erase_us=3000000)
+        k = ctl.op("slot.corrupt", slot=2, offset=0x1000)
+        s1 = state()
+        moved = sorted(x for x in s0 if isinstance(s1, dict) and s1.get(x) != s0.get(x)) if isinstance(s0, dict) else []
+        po = ctl.op("model.poweron", peripheral="sysbus.flashtiming")
+        v = po.get("value") or {}
+        bad = ctl.op("model.poweron", peripheral="sysbus.spi6.ch394")
+        return [check("flash.ecc, flash.timing and slot.corrupt accepted", e.get("ok") and t.get("ok") and k.get("ok"), "%s %s %s" % (e, t, k)),
+                check("they changed the model's state (at least 3 fields)", len(moved) >= 3, " ".join(moved[:10])),
+                check("model.poweron: the state is the same as built", po.get("ok") and v.get("same"), str(po)[:600]),
+                check("a model without a power-on copy is refused", bad.get("ok") is False and "no pristine copy" in bad.get("error", ""), str(bad))]
     if tid == "T-EMU-50":
         # the model state dump (model.state, 2026-12-02; the in-process reset study): the flash timing model's whole
         # internal state is the same after the first start and after a real power cycle (a fresh Renode), at the same

@@ -401,6 +401,24 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             eccLifted = true;
             OpenSpan();
         }
+        // The power-on reset's cleanup (2026-12-02, the in-process reset study): what this model installed on the bus
+        // or the clock after it was built goes, so the agent can then put every field back to its value as built
+        // (G7250BenchAgent.PowerOn). The MCU reset (Reset) keeps the ECC marks, the flash log and the counters on
+        // purpose; a power cycle does not, and the fixtures' boot lines carry what a power cycle keeps.
+        public void PowerOnCleanup()
+        {
+            lock(sync)
+            {
+                DropEccHooks();
+                foreach(var t in rlHooks) machine.SystemBus.RemoveWatchpointHook(t.Item1, t.Item3);
+                if(rlTimer != null) rlTimer.Enabled = false;
+                if(rlOut != null) { try { rlOut.Dispose(); } catch(Exception) { } }
+                if(fetchSampler != null) fetchSampler.Enabled = false;
+                SlowCore(false);
+                busy.Enabled = false; cut.Enabled = false; eccTimer.Enabled = false;
+            }
+        }
+
         private void DropEccHooks()
         {
             foreach(var t in eccHooks) machine.SystemBus.RemoveWatchpointHook(t.Item1, t.Item2);

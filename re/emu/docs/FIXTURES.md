@@ -84,6 +84,16 @@ answers "fixture not offered: <name>".
 - Limits: Limit: a runner self-check fixture (the in-process reset study), not in the format; the field names are the
   emulator's own and change with its code.
 
+## `model.poweron`
+
+- Arguments: `peripheral` (a peripheral name; today only `sysbus.flashtiming` has a power-on copy).
+- Answer: `{same, differs}`: whether the model's model.state is, after its power-on reset, the same as before the
+  machine first started, and the first fields that differ (as before the start).
+- Refusals: "peripheral must be a peripheral name such as sysbus.flashtiming"; "no pristine copy of <name>";
+  "emulator not ready".
+- Limits: Limit: a runner self-check fixture (the in-process reset study), not in the format; it halts the core and
+  leaves the machine halted.
+
 ## `net.broadcast`
 
 - Arguments: not callable; a capability name. The endpoint's `broadcast` block gives the limited and directed
