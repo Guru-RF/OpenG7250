@@ -119,7 +119,12 @@ namespace Antmicro.Renode.Peripherals.Timers
         private int diagEarly, diagOvf, diagPending, diagDumps, diagMerged, diagTaken, diagWrites, diagBack, diagParity, diagLines;
         private ulong diagEvUs, diagWorstUs;
         private bool diagBad;
-        private ulong NowUs() { return (ulong)machine.ElapsedVirtualTime.TimeElapsed.TotalMicroseconds; }
+        // The time base (2026-12-02, the in-process reset study): emulated time as this model reads it starts at 0 again
+        // after a power cycle in the process, as at a new emulator. 0 unless the agent sets it; never copied, restored or
+        // compared by the power-on reset (G7250BenchAgent.KeepOf).
+        private double timeBaseUs;
+        public double TimeBaseUs { get { return timeBaseUs; } set { timeBaseUs = value; } }
+        private ulong NowUs() { return (ulong)Math.Max(0.0, machine.ElapsedVirtualTime.TimeElapsed.TotalMicroseconds - timeBaseUs); }
         private void Ring(string what)
         {
             ICPU cpu; string pc = machine.SystemBus.TryGetCurrentCPU(out cpu) ? " pc 0x" + cpu.PC.RawValue.ToString("X8") : "";

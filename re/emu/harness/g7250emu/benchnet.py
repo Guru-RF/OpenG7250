@@ -360,7 +360,7 @@ class Bridge:
             # every error answer of a fixture has carried_out: false or "unknown" (2026-11-28; PRODUCT-RUNNER.md)
             "fixture_error_fields": {"carried_out": {"false": CARRIED_OUT["false"], "unknown": CARRIED_OUT["unknown"]}},
             # fixtures for the runner's own self-checks, offered always but not in the format until tb asks (2026-11-29)
-            "self_check_fixtures": [k for k in ("eth.frame", "model.state", "model.poweron") if k in fixtures],
+            "self_check_fixtures": [k for k in ("eth.frame", "model.state", "model.poweron", "model.timebase") if k in fixtures],
             "time_scale": 1.0,
             "runner": {"port_base": self.base},
         }
@@ -953,7 +953,7 @@ def small_args(a):
 class FixtureServer:
     """JSON Lines control socket for the test bench (format section 4)."""
 
-    OFFERED = ["hw.observe", "hw.trace", "hw.input", "ctrl.set", "time.scale", "eth.frame", "model.state", "model.poweron",
+    OFFERED = ["hw.observe", "hw.trace", "hw.input", "ctrl.set", "time.scale", "eth.frame", "model.state", "model.poweron", "model.timebase",
                "net.broadcast", "net.hosts",
                # format v1.11 (tb 97b288f): hosts has an entry with in_subnet false (the last, 10.99.0.20, or
                # 192.0.2.20 when 10.99.0.20 is in the radio's subnet), reaching the radio by connect and both broadcasts
@@ -1417,6 +1417,16 @@ class FixtureServer:
                 return {"ok": False, "error": "level must be 0 or 1"}
             r = agent.ask("input %s %d" % (pin, level)) if agent else None
             return {"ok": True} if r == "ok" else {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+        if op == "model.timebase":
+            # the runner's own self-checks (the in-process reset study, 2026-12-02): the time base of every model with a
+            # power-on copy and the agent ("now": their clocks read 0 from here; 0: back to the machine's time)
+            v = args.get("us")
+            if v != "now" and not (isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0):
+                return {"ok": False, "error": "us must be \"now\" or a number >= 0"}
+            r = agent.ask("timebase " + (v if v == "now" else repr(float(v))), timeout=30) if agent else None
+            if not r or not r.startswith("ok "):
+                return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+            return {"ok": True, "value": {"base_us": int(r.split()[1])}}
         if op == "model.poweron":
             # the runner's own self-checks (the in-process reset study, 2026-12-02): the core halted, then one model's
             # power-on reset (the agent's poweron: its cleanup, every field back to its value as built); the answer

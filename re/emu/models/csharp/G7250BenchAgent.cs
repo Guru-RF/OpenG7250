@@ -300,7 +300,9 @@ namespace Antmicro.Renode.Peripherals.SPI
         {
             var pk = p.GetType().GetProperty("PowerOnKeep");
             var v = pk == null ? null : pk.GetValue(p) as string[];
-            return v == null ? (ICollection<string>)new string[0] : new HashSet<string>(v);
+            var k = v == null ? new HashSet<string>() : new HashSet<string>(v);
+            k.Add("timeBaseUs");       // the time base is the cycle's to set, never the copy's
+            return k;
         }
         private readonly Dictionary<string, Tuple<object, List<Tuple<FieldInfo, object>>, string>> pristine =
             new Dictionary<string, Tuple<object, List<Tuple<FieldInfo, object>>, string>>();
@@ -972,9 +974,33 @@ namespace Antmicro.Renode.Peripherals.SPI
             return "ok";
         }
 
+        // The time base (2026-12-02, the in-process reset study): emulated time as this model reads it starts at 0 again
+        // after a power cycle in the process, as at a new emulator. 0 unless the agent sets it; never copied, restored or
+        // compared by the power-on reset (G7250BenchAgent.KeepOf).
+        private double timeBaseUs;
+        public double TimeBaseUs { get { return timeBaseUs; } set { timeBaseUs = value; } }
+
         private ulong NowUs()
         {
-            return (ulong)machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds;
+            return (ulong)Math.Max(0.0, machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds - timeBaseUs);
+        }
+
+        // "timebase now|<us>|0": the time base of every listed model and the agent; "now" takes the machine's emulated time
+        // as it is, so each model's clock reads 0 from here. Answers the base in us.
+        private string SetTimeBase(string arg)
+        {
+            double b;
+            if(arg == "now") b = machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds;
+            else if(!double.TryParse(arg, NumberStyles.Float, CultureInfo.InvariantCulture, out b) || b < 0) return "err timebase now|<us>";
+            foreach(var name in PowerOnModels)
+            {
+                IPeripheral p;
+                if(!machine.TryGetByName(name, out p)) continue;
+                var pr = p.GetType().GetProperty("TimeBaseUs");
+                if(pr != null && pr.CanWrite) pr.SetValue(p, b);
+            }
+            timeBaseUs = b;
+            return string.Format(CultureInfo.InvariantCulture, "ok {0:F0}", b);
         }
 
         private string Event(string body) { return "{\"seq\": " + (seq++) + ", \"t_us\": " + NowUs() + ", " + body + "}"; }
@@ -1942,6 +1968,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     case "pace": return "ok " + NowUs() + " " + PaceStats;
                     case "modelstate": return w.Length > 1 ? ModelStateOf(w[1]) : "err modelstate <peripheral name>";
                     case "poweron": return w.Length > 1 ? PowerOn(w[1]) : "err poweron <peripheral name>";
+                    case "timebase": return w.Length > 1 ? SetTimeBase(w[1]) : "err timebase now|<us>";
                     case "socklog":
                     {
                         var r = Call(Ch394(), "SockLogRead", w.Length > 1 ? int.Parse(w[1], CultureInfo.InvariantCulture) : 0);

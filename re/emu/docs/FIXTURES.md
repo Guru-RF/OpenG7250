@@ -96,6 +96,16 @@ answers "fixture not offered: <name>".
 - Limits: Limit: a runner self-check fixture (the in-process reset study), not in the format; it halts the core and
   leaves the machine halted (a test that uses it ends with a power.cycle).
 
+## `model.timebase`
+
+- Arguments: `us` ("now", or a number >= 0).
+- Answer: `{base_us}`: the time base set on the agent and every model with a power-on copy; "now" takes the
+  machine's emulated time as it is, so each model's clock (hw.observe, the logs' t_us) reads 0 from there; 0 puts
+  them back on the machine's time.
+- Refusals: "us must be \"now\" or a number >= 0"; "emulator not ready".
+- Limits: Limit: a runner self-check fixture (the in-process reset study), not in the format; Renode's built-in models
+  keep the machine's time (their clocks are relative), the CPU's registers are untouched.
+
 ## `net.broadcast`
 
 - Arguments: not callable; a capability name. The endpoint's `broadcast` block gives the limited and directed

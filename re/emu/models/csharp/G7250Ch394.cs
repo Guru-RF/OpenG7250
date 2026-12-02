@@ -145,7 +145,12 @@ namespace Antmicro.Renode.Peripherals.SPI
         private bool hpLogOn;
         private int hpLogDropped;
 
-        private ulong NowUs() { return machine == null ? 0 : (ulong)machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds; }
+        // The time base (2026-12-02, the in-process reset study): emulated time as this model reads it starts at 0 again
+        // after a power cycle in the process, as at a new emulator. 0 unless the agent sets it; never copied, restored or
+        // compared by the power-on reset (G7250BenchAgent.KeepOf).
+        private double timeBaseUs;
+        public double TimeBaseUs { get { return timeBaseUs; } set { timeBaseUs = value; } }
+        private ulong NowUs() { return machine == null ? 0 : (ulong)Math.Max(0.0, machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds - timeBaseUs); }
 
         private static string Ip(byte[] b, int o) { return b[o] + "." + b[o + 1] + "." + b[o + 2] + "." + b[o + 3]; }
 
@@ -211,7 +216,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             else sockList.Add("{\"t_us\": " + NowUs() + ", \"socket\": " + n + ", \"action\": \"" + op.ToUpperInvariant()
                 + "\", \"port\": " + U16(r, 0x04) + ", \"mode\": " + (r[0x00] & 0x0F) + ", \"mr\": " + r[0x00] + "}");
             if(string.IsNullOrEmpty(sockLog)) return;
-            ulong t = machine == null ? 0 : (ulong)machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds;
+            ulong t = NowUs();
             try
             {
                 System.IO.File.AppendAllText(sockLog, "{\"t_us\": " + t + ", \"op\": \"" + op + "\", \"socket\": " + n

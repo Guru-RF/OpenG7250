@@ -2334,6 +2334,40 @@ def run_test(tid, ep):
                 check("link.set 0: down at once, no answer", d.get("ok") and down is None, "%s %s" % (d, down)),
                 check("link.set 100 from down: up at once (no renegotiation wait), answered within 1 s of radio time",
                       u.get("ok") and t2 is not None and t3 is not None and t3 - t2 < 1_000_000, "%s %s %s" % (u, t2, t3))]
+    if tid == "T-EMU-64":
+        # the time base (model.timebase, 2026-12-02; the in-process reset study): with the base at now, the agent's
+        # clock (hw.observe) and the flash model's (flash.log t_us) read from 0 again and run on; with 0 they are back on
+        # the machine's time.
+        def now():
+            return (ctl.op("hw.observe").get("value") or {}).get("t_us")
+
+        def last_flash_t():
+            r = ctl.op("flash.log", action="read")
+            e = (r.get("value") or {}).get("entries") or []
+            return e[-1].get("t_us") if e else None
+
+        time.sleep(3.0)
+        t0 = now()
+        b = ctl.op("model.timebase", us="now")
+        t1 = now()
+        time.sleep(1.0)
+        t2 = now()
+        k = ctl.op("slot.corrupt", slot=2, offset=0x1000)      # a flash.log entry, stamped by the flash model's clock
+        f1 = last_flash_t()
+        z = ctl.op("model.timebase", us=0)
+        t3 = now()
+        bad = ctl.op("model.timebase", us=-1)
+        ctl.op("slot.corrupt", slot=2, restore=True)
+        ctl.op("power.cycle")
+        return [check("model.timebase now accepted, at the machine's time", b.get("ok") and t0 is not None
+                      and abs((b.get("value") or {}).get("base_us", 0) - t0) < 2_000_000, "%s at %s" % (b, t0)),
+                check("hw.observe reads from 0 after it (below 0.5 s), and runs on", t1 is not None and t1 < 500_000 and t2 is not None and t2 > t1,
+                      "%s then %s" % (t1, t2)),
+                check("the flash model's clock too: slot.corrupt's t_us and flash.log's new entry below 2 s",
+                      k.get("ok") and (k.get("value") or {}).get("t_us", 1e12) < 2_000_000 and f1 is not None and f1 < 2_000_000,
+                      "%s %s" % (k, f1)),
+                check("model.timebase 0: back on the machine's time", z.get("ok") and t3 is not None and t0 is not None and t3 > t0, "%s %s" % (z, t3)),
+                check("a negative base is refused", bad.get("ok") is False, str(bad))]
     if tid == "T-EMU-63":
         # the agent's own power-on reset (model.poweron, 2026-12-02; the in-process reset study): a driven input
         # (hw.input PH6 1) and a trace move its state; the power-on reset puts it back as built, with its bench link

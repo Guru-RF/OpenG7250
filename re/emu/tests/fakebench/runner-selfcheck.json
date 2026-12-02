@@ -588,6 +588,16 @@
    "target": "emulator",
    "scope": "v1.0",
    "timeout_s": 600
+  },
+  {
+   "id": "T-EMU-64",
+   "title": "model.timebase: with the base at now the agent's and the flash model's clocks read from 0 and run on; with 0 back on the machine's time",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "timeout_s": 600
   }
  ]
 }

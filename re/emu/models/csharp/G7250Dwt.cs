@@ -44,7 +44,12 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
 
         // the machine's virtual time (a timer of the clock source read from inside the core's
         // register access stalled the emulation at start-up)
-        private double NowUs() { return machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds; }
+        // The time base (2026-12-02, the in-process reset study): emulated time as this model reads it starts at 0 again
+        // after a power cycle in the process, as at a new emulator. 0 unless the agent sets it; never copied, restored or
+        // compared by the power-on reset (G7250BenchAgent.KeepOf).
+        private double timeBaseUs;
+        public double TimeBaseUs { get { return timeBaseUs; } set { timeBaseUs = value; } }
+        private double NowUs() { return machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds - timeBaseUs; }
 
         private double Cycles()
         {

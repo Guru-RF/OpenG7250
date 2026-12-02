@@ -790,7 +790,12 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             busy.Enabled = false; Unstall();
         }
 
-        private ulong NowUs() { return (ulong)machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds; }
+        // The time base (2026-12-02, the in-process reset study): emulated time as this model reads it starts at 0 again
+        // after a power cycle in the process, as at a new emulator. 0 unless the agent sets it; never copied, restored or
+        // compared by the power-on reset (G7250BenchAgent.KeepOf).
+        private double timeBaseUs;
+        public double TimeBaseUs { get { return timeBaseUs; } set { timeBaseUs = value; } }
+        private ulong NowUs() { return (ulong)Math.Max(0.0, machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds - timeBaseUs); }
 
         private void Hook()
         {
