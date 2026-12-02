@@ -49,6 +49,10 @@ namespace Antmicro.Renode.Peripherals.SPI
             Reset();
         }
 
+        // The power-on reset (2026-12-02, the in-process reset study): G7250BenchAgent.PowerOn puts every field back as
+        // built; Reset then publishes the plant's voltages to the ADC's inputs again, as at a start.
+        public void PowerOnDone() { Reset(); }
+
         public void Reset()
         {
             for(int i = 0; i < dac.Length; i++) { dac[i] = 0; written[i] = false; }

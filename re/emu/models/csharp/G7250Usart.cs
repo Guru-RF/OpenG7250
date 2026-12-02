@@ -55,6 +55,12 @@ namespace Antmicro.Renode.Peripherals.UART
         public Parity ParityBit { get { return Parity.None; } }
         public event Action<byte> CharReceived;
 
+        // The power-on reset (2026-12-02, the in-process reset study): G7250BenchAgent.PowerOn puts every field back as
+        // built; Reset then sets the registers as at power-on and drops the interrupt and DMA lines (their level is the GPIO's,
+        // not a field). The CharReceived subscribers (a backend attached by the boot script) are kept.
+        public string[] PowerOnKeep { get { return new[] { "CharReceived" }; } }
+        public void PowerOnDone() { Reset(); }
+
         public void Reset()
         {
             lock(sync)

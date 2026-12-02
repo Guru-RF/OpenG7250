@@ -518,6 +518,16 @@
    "target": "emulator",
    "scope": "v1.0",
    "timeout_s": 900
+  },
+  {
+   "id": "T-EMU-57",
+   "title": "model.poweron, group 3 (no timers, no bus hooks): usart2 and the PA plant each the same as built, their lines low, after net_test ran",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "timeout_s": 900
   }
  ]
 }

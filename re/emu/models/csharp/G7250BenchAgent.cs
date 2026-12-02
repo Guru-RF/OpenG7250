@@ -254,7 +254,10 @@ namespace Antmicro.Renode.Peripherals.SPI
             // models without timers or bus hooks: no cleanup, every field back as built (group 1, 2026-12-02)
             "sysbus.clocks", "sysbus.dbgmcu", "sysbus.dwt",
             // group 2, the DMA controllers: their PowerOnDone runs Reset, which drops their interrupt lines
-            "sysbus.bdma", "sysbus.dma1", "sysbus.dma2", "sysbus.mdma" };
+            "sysbus.bdma", "sysbus.dma1", "sysbus.dma2", "sysbus.mdma",
+            // group 3: USART2 (Reset drops its lines; the CharReceived subscribers kept) and the PA plant (Reset publishes
+            // its voltages to the ADC's inputs again). The LTDC stub is only in control_run and slip_run, not a product run
+            "sysbus.usart2", "sysbus.spi2.pa" };
 
         private static ICollection<string> KeepOf(object p)
         {
