@@ -1,6 +1,7 @@
 # M3 evidence (for 0092 (a))
 
-- Status: analysis, 2026-11-30; gap section 8 and the 70476ff results added 2026-12-01. Changes nothing normative. It is the list ON8ST closes M3 on, if
+- Status: analysis, 2026-11-30; gap section 8 and the 70476ff results added 2026-12-01; the counted
+  emulator run 85a2c31 added 2026-12-02 (section 9, by chapter; per test to follow). Changes nothing normative. It is the list ON8ST closes M3 on, if
   0092 (a) is accepted; until then it is a status report. Test outcomes only; no RE content.
 - Inputs:
   - the catalogue in the tb tree (`testbench/catalogue/catalogue.json`, built from `spec/draft`
@@ -42,6 +43,7 @@ radio run waits for `tx` bit 4, the freeze rule of Annex P, and for 0093.
 | B5 and T-B10 tests in the counted emulator run (section 6) | 16 | — | — | — | 8 blocked |
 | 21 B5 and T-B10 tests on the reference model (section 6; 70476ff) | 20 | — | 1 (T-B10-01, not applicable) | — | — |
 | 12 emulator-target T-A3 tests on the emulator | 4 | — | 1 | — | 5 not in the run's list; 2 out of v1.0 scope (T-A3-07, -42; 0030) |
+| Counted emulator run 85a2c31 (2 Dec), A2, A3, B5, B11 (section 9) | 33 | — | 13 | — | 2 blocked; 1 fail (T-B5-12, fixed in fw/v2 189be1f) |
 | Radio | — | — | — | — | all (not yet) |
 
 Also in the emulator's Safety group, outside these sets: T-B11-03, T-B11-04 and T-EMU-IDLE pass;
@@ -260,3 +262,32 @@ item 3.
 **Outside sections 3 to 6** (see `analysis/m4-evidence.md`): T-B10-06, -13, -21, -24, -30, -32, -34,
 -35 and -36, T-B11-04 and T-B5-23 also have parts in tb's list (groups 1, 4, 8, 9, 10, 12, 14). T-B11-04's
 port-1029 parts are judged since tb 2b0db62 (pass 11/11).
+
+## 9. The counted emulator run 85a2c31 (2 Dec 2026)
+
+As relayed by the openg7250 session: the soft recount plus the quiet part, 223 tests. 149 pass,
+1 fail, 56 skip, 17 blocked, 0 error. It is the first counted run since fw-a10d45f-56a7-s4
+(section 4's emulator column). Per chapter (M3's in bold):
+
+| Chapter | Pass | Fail | Skip | Blocked |
+|---|---|---|---|---|
+| A1 | 48 | — | 17 | — |
+| **A2** | 8 | — | — | — |
+| **A3** | 7 | — | 4 | — |
+| B3 | 27 | — | 3 | 1 |
+| B4 | 13 | — | — | — |
+| **B5** | 13 | 1 | 6 | 2 |
+| B6 | 6 | — | 7 | 7 |
+| B7 | 2 | — | — | — |
+| B8 | 9 | — | — | — |
+| B10 | 10 | — | 2 | 7 |
+| **B11** | 5 | — | 3 | — |
+| the 14 proposed emulator tests (Annex X3) | — | — | 14 | — |
+
+- **The one fail**, T-B5-12, is its `CAP_REQUEST` answer on a slow link. It is fixed in fw/v2
+  189be1f, whose counted run's soft part has 0 moves against it; its quiet part is still to come.
+- The 14 proposed emulator tests (T-A3-E01 to -E09, T-B10-E01 to -E05) skip: each needs the TX
+  path (M4) for the halves it can judge.
+- **Per test:** section 4's emulator column and section 6's counted column still show
+  fw-a10d45f-56a7-s4. They move to 85a2c31 once emu's per-test statuses arrive (asked through the
+  openg7250 session).

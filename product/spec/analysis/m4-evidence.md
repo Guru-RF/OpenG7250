@@ -1,6 +1,7 @@
 # M4 evidence (status report)
 
-- Status: analysis, 2026-12-01, with the 70476ff results. Changes nothing normative. No decision yet names what closes
+- Status: analysis, 2026-12-01, with the 70476ff results; the counted emulator run 85a2c31 added
+  2026-12-02 (section 6, by chapter; per test to follow). Changes nothing normative. No decision yet names what closes
   M4; this file lists the transmit tests the way `analysis/m3-evidence.md` lists M3's, so that
   such a list can be drawn up from it. Test outcomes only; no RE content.
 - Inputs:
@@ -39,6 +40,7 @@ The AetherSDR half of the M4 row is outside the bench and not covered here.
 | With a bench body at tb 28980de | 50 of 50 (15 of them "whole") |
 | With a part on the reference model (tb's gap list) | 13 |
 | On the reference model (70476ff) | 39 pass, 10 part, 1 skip (T-B10-01, not applicable) |
+| In the counted emulator run 85a2c31 (2 Dec), B10 | 10 pass, 2 skip, 7 blocked (section 6) |
 
 Every v1.0 T-B10 test has a body. Each part is a gap of section 4; no T-B10 test fails where it
 counts.
@@ -128,3 +130,14 @@ reported only).
   are proposed and not applied here; editorial changes up to 6c020c1) is not reflected in its
   targets and pending values.
 - A decision on what closes M4, if ON8ST wants one like 0092 for M3.
+
+## 6. The counted emulator run 85a2c31 (2 Dec 2026)
+
+As relayed by the openg7250 session: of the run's 223 tests (149 pass, 1 fail, 56 skip, 17 blocked),
+the B10 chapter gives **10 pass, 2 skip, 7 blocked**, with no fail and no error. Those are the
+tests that run on the emulator target. Their needs-radio tests run on the reference model (section
+3). The 14 proposed emulator tests (Annex X3; T-B10-E01 to -E05 among them) skip: they need the TX
+path (M4). The run's one fail is outside B10 (T-B5-12, fixed in fw/v2 189be1f).
+
+Section 3's table stays on the reference model (70476ff). The per-test statuses of this run's
+B10 tests are asked of emu through the openg7250 session, and are added here when they arrive.
