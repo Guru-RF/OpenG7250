@@ -216,6 +216,11 @@ class Store:
                 self.say("store: commit word unreadable, older generation used")
         bare = self.live() is None
         self.append([word(b"B", self.boots)])
+        if getattr(self, "full", False):  # PLAN 25: the live sector full, the start's own write compacts (0104)
+            self.full = False
+            self.compact()
+            if self.broken != "full-no-line":
+                self.say("store: compaction (sector full)")
         if self.live() is not None:
             self.keep_judgment(self.other(self.live()))
         self.check(bare)
@@ -358,6 +363,7 @@ def run(broken="", without=(), options=None, flags=0):
     new = dict(mg=mg, updating=updating, change_secret=change, compaction_writes=compaction, secret=lambda c: original,
                wait_reachable=lambda *a, **k: 0.0, sectors=lambda u: [A, B], store_range=lambda u: (A, B + SECTOR),
                first_secret=first, set_plain=config, plain=lambda u: st.get(b"T"),
+               near_compaction=lambda c, u, lo, hi, v, left=0: (setattr(st, "full", st.broken != "full-never"), v)[1],
                set_tx_time=lambda u, ms, window=None: safely(lambda: st.compact(c3=ms)), tx_time=lambda u: st.c3() or 300_000, accepts=lambda c, s: 0 if s == st.secret else 33,
                ident=lambda c: {11: b"\1" if st.secret else b"\0", 12: b"\0" if st.secret else b"\1\1\x2c", 23: b"\1"},
                Mgmt=mock.MagicMock(), run_texts=lambda c: [e[2] for e in st.log[t_log.last_start(st.log):]])
@@ -494,3 +500,27 @@ class OldSecret(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FullAtStart(unittest.TestCase):
+    """PLAN 25: T-A1-92's 'other store writes at a start compact when the live sector is full', judged by the
+    cause in 0104's log line (the start's own line, read through run_texts; the other log reads stubbed as in
+    OldSecret)."""
+
+    def setUp(self):
+        from testbench import mgmt, t_flash
+        for p in (mock.patch.object(t_flash, "compaction_cause", lambda *a, **k: None),
+                  mock.patch.object(mgmt, "read_log", lambda *a, **k: [])):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_judged_on_a_correct_store(self):
+        ctx = run()
+        names = [c["name"] for c in ctx.checks if "full live sector" in c["name"]]
+        self.assertTrue(names, [c["name"] for c in ctx.checks])
+        self.assertEqual([f for f in failed(ctx) if "full live sector" in f], [])
+
+    def test_no_line_or_no_compaction_fails(self):
+        for broken in ("full-no-line", "full-never"):
+            self.assertTrue([f for f in failed(run(broken)) if "full live sector" in f], broken)
+

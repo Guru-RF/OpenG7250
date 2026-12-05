@@ -23,7 +23,7 @@ from .mgmt import Mgmt, identify
 from .p2 import wait_reachable
 from .t_flash import (LOST_LINE, REPLY_S, SECTOR, compaction_writes, cut_at_word, cut_entry, double_ecc, flog, flog_start, in_range, is_erase,
                       no_fault_or_reset,
-                      mg, need, plain, planned_cuts_seen, set_plain, set_tx_time, store_range, tx_time, words)
+                      mg, near_compaction, need, plain, planned_cuts_seen, set_plain, set_tx_time, store_range, tx_time, words)
 from .t_store import BUILT_IN_TX_MS, address, change_secret, first_secret, has, keep_secret, sectors, where
 from .t_update import secret, updating
 from .update import Updater
@@ -234,7 +234,7 @@ def t_a1_92(ctx: Ctx):
     log0 = None
     with mg(ctx, original) as u:
         log0 = log_end(u)
-    cases = [stale_at_start, compaction, unrecognised_word, cut_erase, cut_compaction, fall_back, older_generation, stricter_record,
+    cases = [stale_at_start, compaction, full_at_start, unrecognised_word, cut_erase, cut_compaction, fall_back, older_generation, stricter_record,
              newer_than_record, lost_sector, foreign, config_only]
     broken = ""
     try:
@@ -266,8 +266,7 @@ def t_a1_92(ctx: Ctx):
         with mg(ctx, original) as u:
             lines = [t for _, _, t in read_log(u.c, log0 + 1, complete=True)]
         compaction_causes(ctx, lines, "the store's compactions in this test (0104)")
-    ctx.notes.append("the FACTORY_RESET whose second erase fails is judged in T-A1-39; 'other store writes at a start compact when the "
-                     "live sector is full' is not judged (only the firmware knows its store's fill level)")
+    ctx.notes.append("the FACTORY_RESET whose second erase fails is judged in T-A1-39")
     planned_cuts_seen(ctx, st.missing)
 
 
@@ -338,6 +337,39 @@ def compaction(ctx, st: State):
     er = store_erases(st.restart("RESTART"), st.secs)
     ctx.eq("a non-live sector holding only the live secret is not erased at start", len(er), 0)
     st.lines("a non-live sector holding only the live secret", ())
+
+
+FULL_START_TRIES = 12  # starts after the near-full writes: each appends its boot counter (T-A1-92: the start writes it)
+
+
+def full_at_start(ctx, st: State):
+    """A1.6 "Store writes" (0104): other store writes at a start compact when the live sector is full. The live
+    sector is written until it has no room for one more SET_CONFIG; then RESTARTs, each writing its boot counter,
+    until a start erases a store sector. That start logs 'store: compaction (sector full)' (the cause, 0104 item 2),
+    erases one sector, and the configuration and the secret are as before."""
+    label = "a start's own writes in a full live sector"
+    with mg(ctx, st.cur) as u:
+        lo, hi = store_range(u)
+        v = near_compaction(ctx, u, lo, hi, 240_000, left=0)
+        if v is None:
+            ctx.part(f"{label}: not run, the live sector not filled ({ctx.__dict__.get('_near', '')})")
+            return None
+        want = plain(u)
+    for k in range(1, FULL_START_TRIES + 1):
+        er = which(st.secs, store_erases(st.restart("RESTART"), st.secs))
+        if not er:
+            continue
+        texts = run_texts(ctx)
+        comp = [t for t in texts if t.startswith("store: compaction")]
+        ctx.eq(f"{label}: start {k} after the sector was filled compacts: one store erase", len(er), 1)
+        ctx.eq(f"{label}: that start logs the compaction with its cause (0104)", comp, ["store: compaction (sector full)"])
+        with mg(ctx, st.cur) as u:
+            ctx.eq(f"{label}: the configuration as before (the plain item)", plain(u), want)
+        ctx.eq(f"{label}: the secret as before", accepts(ctx, st.cur), 0)
+        return True
+    ctx.check(f"{label}: a start compacts within {FULL_START_TRIES} starts of a full live sector", False,
+              f"no store erase at any of them ({ctx.__dict__.get('_near', '')})")
+    return None
 
 
 def clean_start(ctx, st: State, label: str):
