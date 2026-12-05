@@ -331,7 +331,10 @@ Encoding of Table P-4 (0106), one entry per sensor: kind and index as 0098, read
 response time (µs), detection time (ms). Kind: board (0094 (b)).
 
 Steps, per sensor that `GET_SENSORS_RAW` lists:
-1. **Read period.** Unkeyed, poll `GET_SENSORS_RAW` at 10 per second for 60 s. Read period = the
+1. **Read period.** Unkeyed, with the radio reading its sensors on its own clock: during a P2
+   session (a run bit, nothing keyed) or with the measurement flag set. While `tx` bit 4 is 0
+   and neither holds, the firmware reads on demand only, so a poll would measure its own period
+   (fw-m2, fw/v2-m2 508e634). Poll `GET_SENSORS_RAW` at 10 per second for 60 s. Read period = the
    median interval between successive changes of the entry's read time.
 2. **Response, power sensors (forward, reverse, exciter).** Keyed CW at 50 % of the cap, with a
    step of the drive from 0 to its value. The scope shows the RF envelope at the dummy load
@@ -344,9 +347,15 @@ Steps, per sensor that `GET_SENSORS_RAW` lists:
    thermocouple (63 %), plus the read period.
 4. **Response, supply voltage and current.** Step the laboratory supply by 1 V unkeyed; response
    as in 2, with the DMM or scope on the supply terminals.
-5. **Detection time.** The firmware's design, not measured: the read period times the number of
-   readings the firmware needs to judge missing, stuck or out of range (Table A3-2 "Sensor
-   plausibility", 0090), stated by fw for the build. The protocol checks it against step 1.
+5. **Detection time.** Not measured: P-SEN-2's own detection time per sensor (board value, 0094).
+   The firmware judges by time, not by a count of readings:
+   - out of range: at the first reading outside the range, so within one read period;
+   - missing: no reading for the detection time;
+   - stuck: an unchanged word for the detection time, where a change is expected (0090).
+
+   It acts at the first read after the detection time, so at most one read period late. fw states
+   this for the build; the protocol checks that the detection time is at least the read period of
+   step 1.
 
 Checks: 3-a every response time is at most the reaction time of Table A3-2 for the limit that
 uses the sensor, less the firmware's processing time; 3-b every read period is stable within
