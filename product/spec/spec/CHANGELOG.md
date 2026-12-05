@@ -281,6 +281,8 @@ Clarifications that change no decision, each with its commit on `spec/draft`:
 - Table B8-3, stream reasons: the order ranks only the reasons that apply to a stream; each
   General-packet refusal applies to the streams its section names, so the wideband byte takes none
   (2026-12-05).
+- Table P-4, P-SEN-6: a linear law's scale is not 0; such a value gets 48 (fw review L5)
+  (2026-12-05).
 - Table P-4: the P-SEN-6 row, the encoding of 0102 point 4 (accepted 2026-12-05), which the
   acceptance build left out; the count, the point limits and the linear interpolation follow
   P-SEN-2 and P-PWR-1 (2026-12-05).
