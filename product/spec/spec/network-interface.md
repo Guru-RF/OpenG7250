@@ -2,7 +2,7 @@
 
 - Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
 - Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0091, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0091 on 2026-12-05),
+  (`product-handover.md`); after 1.0 also 0067–0092, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0092 on 2026-12-05),
   listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
   radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
   gate G6 (0011).
@@ -3408,7 +3408,8 @@ through the management channel, not the register map (0006, Consequences; A1).
 ### B10 Transmit (milestone M4)
 
 Transmit MUST NOT be enabled in a firmware before M3 is closed: record `tx` bit 1 = 0 (B4.8;
-design note §6; 0007, header). Release r1.0 implements transmit: an r1.0 firmware MUST report
+design note §6; 0007, header). M3 closes by a decision of ON8ST on the evidence 0092 lists
+(`analysis/m3-evidence.md`); from then on a build may report `tx` bit 1 = 1. Release r1.0 implements transmit: an r1.0 firmware MUST report
 `tx` bit 1 = 1 (0036), so an uncalibrated r1.0 radio rejects an arm with `NOT_CALIBRATED`, not
 `TX_NOT_IMPLEMENTED`; `TX_NOT_IMPLEMENTED` is reserved for a build before M4 without a key path.
 TX stays locked until the calibration set is complete (`tx` bit 4, A1.12): every arm is

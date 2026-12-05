@@ -25,8 +25,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 - 0089 accepted by ON8ST on 2026-12-05 (proposal (a), as amended).
 - 0090 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0091 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0092 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0073, 0074, 0075, 0076, 0077, 0078 accepted by ON8ST on 2026-11-22.
 
+- 0092 (accepted 2026-12-05): M3 closes by an ON8ST decision on a fixed list of evidence. B10 first paragraph, design note §6 M3 row; no test changes.
 - 0091 (accepted 2026-12-05): while unkeyed, a supply below the lower `UNKEY` value holds the inhibit. Table A3-2 supply row, Table B8-2 `LIMIT_INHIBIT`; T-B8-14 extended.
 - 0090 (accepted 2026-12-05): sensor plausibility judged once `tx` bit 4 = 1: missing and out of range at every read, stuck only where a change is expected. Table A3-2, Table P-1 P-SEN-2; T-A3-66 new.
 - 0089 (accepted 2026-12-05): no separate start-up self-test in this version; a cause found at start takes the code of the check that finds it; code 18 reserved; code 19 for flash work that fails and for a consistency check that does not stop. A3.5, Table B8-3; T-A3-65 new.

@@ -1,6 +1,6 @@
 # 0092 — Closing M3
 
-- Status: proposed (2026-11-30), not accepted. From `analysis/m4-transmit-m3-safety-open-points.md`
+- Status: accepted (ON8ST, 2026-12-05, "accept every proposed decision as the answer sheet recommends", relayed by the openg7250 session); proposed 2026-11-30. From `analysis/m4-transmit-m3-safety-open-points.md`
   point S5, on a backlog request relayed by the openg7250 session.
 - Date: 2026-11-30
 - Builds on: 0007 (header: no TX before M3), 0036 (r1.0 implements TX), 0045, 0068, 0075, 0078.
