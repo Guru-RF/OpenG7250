@@ -43,8 +43,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 - 0107 accepted by ON8ST on 2026-12-05 (proposal (a), as amended).
 - 0108 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0109 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0110 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0073, 0074, 0075, 0076, 0077, 0078 accepted by ON8ST on 2026-11-22.
 
+- 0110 (accepted 2026-12-05): the radio-wide stream reason order is 10, 8, 9, so on a link below 100 Mbit/s every `STREAM_STATUS` byte reads 8. Table B8-3, B5.8; T-B5-12 extended.
 - 0109 (accepted 2026-12-05): M4 closes by an ON8ST decision on a fixed list of evidence (model and emulator; radio checks with dummy loads after `tx` bit 4 and 0093; what was not shown). Design note §6 M4 row; no spec or test changes.
 - 0108 (accepted 2026-12-05): a stop packet stops the session and changes nothing else; a restart by the same host uses the receive state in force before it. B5.4, Table B7-2 note; T-B5-24 new.
 - 0107 (accepted 2026-12-05): `WARN` hysteresis; a reset clears no inhibit; a trip counts when its action takes effect; one sample over T3 and T4 is one trip. Table A3-2, Table B8-2 `TRIP_COUNT` and `LIMIT_STATUS`; T-B8-13 extended; T-A3-68 new.
