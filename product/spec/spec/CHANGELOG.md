@@ -50,8 +50,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 - 0114 accepted by ON8ST on 2026-12-05 (proposal (b)).
 - 0115 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - The 14 emulator tests of the coverage audit accepted by ON8ST on 2026-12-05, as T-A3-69 to T-A3-77 and T-B10-49 to T-B10-53 (ON8ST, 2026-12-05, "accept every proposed decision as the answer sheet recommends", relayed by the openg7250 session).
+- 0116 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0073, 0074, 0075, 0076, 0077, 0078 accepted by ON8ST on 2026-11-22.
 
+- 0116 (accepted 2026-12-05): in P-RF-3's threshold mode, `t_rf_off` is the measured bound on the RF decay to `P_rf_off`; it bounds the wait of A3.9a item 3 and enters the 98.75 ms check, while RF still counts as gone only below `P_rf_off`. Table P-1 (P-RF-3), A3.9a item 3; protocol 4 step 5.
 - 0115 (accepted 2026-12-05): r1.0 includes the run-time TX path, so record `tx` bit 4 comes from the stored calibration set (A1.12 item 3), and r1.0 is released only once M4 is closed (0036, 0109). No spec text.
 - 0114 (accepted 2026-12-05): r1.0 does not include the streaming installer; a foreign `UPDATE_BEGIN` gets 56 whatever F1 shows, and the return to stock goes through the controller. A1.8a item 3 ("Gate") names it; the installer stays specified for a later release.
 - 0113 (accepted 2026-12-05): on the radio day, in the keyed stage only, each test that holds PTT without its own I&Q declares its feed (quiet, zero or its own), logged in its result. A bench rule; no spec text.

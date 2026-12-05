@@ -1,6 +1,6 @@
 # 0116 — The RF-gone bound in P-RF-3's threshold mode
 
-- Status: proposed (2026-12-05), not accepted. From a firmware question (fw/v2-m1 c50f80c,
+- Status: accepted (ON8ST, 2026-12-05, "accept (a), a measured t_rf_off in the threshold mode too", relayed by the openg7250 session); proposed 2026-12-05. From a firmware question (fw/v2-m1 c50f80c,
   `safety::relays`), relayed by the openg7250 session.
 - Date: 2026-12-05
 - Builds on: 0022 §23, §33, §37, §57, §68 (the relay sequence, the bounded wait, the latency bound,

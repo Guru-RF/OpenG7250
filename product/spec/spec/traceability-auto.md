@@ -116,6 +116,6 @@
 | 0112 | 0112 — The bias in a measurement build | 3 | 2 | network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0113 | 0113 — The bench's I&Q feed while a test holds PTT on the radio | 2 | 0 |  | bench rule for the radio day (measurement protocols 0.2) |
 | 0114 | 0114 — Return to stock over the network in r1.0 | 2 | 1 | network-interface: A1 Management channel |  |
-| 0115 | 0115 — Run-time TX calibration in r1.0 | 3 | 1 | network-interface: (top) | release scope of r1.0 (the run-time TX path; A1.12 item 3 unchanged) |
-| 0116 | 0116 — The RF-gone bound in P-RF-3's threshold mode | 3 | 0 |  | proposed, not applied |
+| 0115 | 0115 — Run-time TX calibration in r1.0 | 3 | 0 |  | release scope of r1.0 (the run-time TX path; A1.12 item 3 unchanged) |
+| 0116 | 0116 — The RF-gone bound in P-RF-3's threshold mode | 3 | 3 | network-interface: (top); network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters |  |
 

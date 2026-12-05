@@ -2,7 +2,7 @@
 
 - Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
 - Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0115, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0115 on 2026-12-05),
+  (`product-handover.md`); after 1.0 also 0067–0116, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0116 on 2026-12-05),
   listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
   radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
   gate G6 (0011).
@@ -1995,7 +1995,8 @@ relay of A3.9.
    (item 4), in which case the deferred changes that concern the TX RF-path state are applied
    and then the TX state of A3.1b, while deferred changes of the receive frequency alone stay
    deferred to the next unkey (item 3a; 0022 §86 item 3).
-   The wait is bounded by `t_rf_off` + `t_settle` from the edge, pending hardware (P-RF-2, P-RF-3; HIS-07, HIS-12). A
+   The wait is bounded by `t_rf_off` + `t_settle` from the edge, pending hardware (P-RF-2, P-RF-3; HIS-07, HIS-12); in
+   P-RF-3's threshold mode `t_rf_off` is its measured bound on the decay to `P_rf_off` (0116). A
    further change of the TX RF-path state requested during the wait (a DUC0 frequency that
    needs another state, an RF-path field the G7250 honours (B7), an antenna or ATU change), or
    reaching the bound, refuses the request, which is not latched (A3.1a). A change of the
@@ -4296,7 +4297,7 @@ Table P-1 — Pending hardware parameters
 |----|------|-----------|---------|-----|----------------------------|
 | P-RF-1 | board | Filter plan: which TX frequencies share one TX low-pass filter and relay state; which RX band-pass segment and preamplifier setting each receive frequency needs (SPI1 chains A and B, [HIS] HIS 85) | A3.1b, A3.9, part C C7.6 | HIS-07 | each `tx_band` entry is its own RF-path state; RX filters chosen per band from the chain B segments only once mapped; until then RX uses the widest segment the mapping allows, or none if unknown |
 | P-RF-2 | unit or board | Relay settle time `t_settle`; whether a relay may be commanded again before it has settled | A3.9a items 2, 3a; B10.5; Annex X1 D27 | HIS-07 | not applicable while TX is disabled |
-| P-RF-3 | board | RF-gone guard: forward-power threshold `P_rf_off` or guard time `t_rf_off`, with `t_rf_off` + `t_settle` ≤ 98.75 ms | A1.9, A3.9a items 1, 1a, 3; B10.5 | HIS-07, HIS-12 | not applicable while TX is disabled; a commanded reset waits the full `t_reset_wait` = 2 s if RF could be present |
+| P-RF-3 | board | RF-gone guard: forward-power threshold `P_rf_off` or guard time `t_rf_off`, with `t_rf_off` + `t_settle` ≤ 98.75 ms; in the threshold mode `t_rf_off` is the longest measured time for forward power to fall below `P_rf_off` after an unkey at the band maximum, which bounds the wait of A3.9a item 3 and enters the 98.75 ms check, while RF still counts as gone only below `P_rf_off` (0116) | A1.9, A3.9a items 1, 1a, 3; B10.5 | HIS-07, HIS-12 | not applicable while TX is disabled; a commanded reset waits the full `t_reset_wait` = 2 s if RF could be present |
 | P-RF-4 | board | RX step attenuator and preamplifier steps (chain B bits), attenuation during TX | A3.6, B7, part C C5.9 | HIS-07 | preamplifier off, attenuator at its first known position or unwritten; `G7250_ATT` absent; High Priority byte 1443 ignored and register group 6 absent (0101) |
 | P-RF-5 | board | RX default state: filters for the default receive frequency, preamplifier, attenuation | A3.6, B5.5 | HIS-07 | chain B output disabled (OE high, [HIS] HIS 85) until a known frame exists; then the P-RF-4 placeholder |
 | P-ANT-1 | board | Antenna selection (most likely PD13 latch bits 4–5, [HIS] HIS 85) and the default antenna after reset | A3.6, B8 `ANT_STATE`, part C C5.8 | HIS-06 | latch unwritten, its strobe PD13 held inactive (high) and never pulsed ([HIS] HIS 85); `ANT_STATE` = 0 (unknown); `G7250_ANT` reports 0 and a set is answered with `READ_ONLY`, as `ANT_SELECT` (0099) |
@@ -4392,7 +4393,7 @@ Table P-4 — Encodings of the other values of Table P-1 (0106)
 | Id | Kind | Encoding |
 |---|---|---|
 | P-RF-2 | unit or board | `t_settle` (u32, µs); re-command before settled (u8: 0 no, 1 yes) |
-| P-RF-3 | board | mode (u8: 0 threshold `P_rf_off`, 1 guard time `t_rf_off`); `P_rf_off` (u32, mW); `t_rf_off` (u32, µs); the field the mode does not use is 0 |
+| P-RF-3 | board | mode (u8: 0 threshold `P_rf_off`, 1 guard time `t_rf_off`); `P_rf_off` (u32, mW); `t_rf_off` (u32, µs): in mode 1 the guard time, in mode 0 the measured decay bound to `P_rf_off` (0116); `P_rf_off` is 0 in mode 1 |
 | P-PWR-1 | unit | *n* (u8); per set: point count *k* (u8, 2–32), then *k* points of drive (u8, 0–255, increasing) and forward power (u32, mW, PEP); power between points is linear in drive; TCI `DRIVE` *d* uses drive *d* × 255 / 100 |
 | P-PWR-3 | board | margin on the PEP bound (u16, per mille) |
 | P-PWR-4 | board | PA needs faster protection than Table A3-2 (u8: 0 no, 1 yes); the reaction time it needs (u32, µs): above 0 with the flag 1, and 0 with the flag 0; always 5 bytes |

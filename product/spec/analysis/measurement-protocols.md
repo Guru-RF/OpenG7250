@@ -391,6 +391,10 @@ Steps:
    released to the detector output falling below the threshold of step 2. `t_blank` is that
    time plus two read periods (P-SEN-2), rounded up to 1 ms.
 4. **Shortest CW element gap.** `t_blank` plus two read periods.
+5. **RF-gone decay (P-RF-3, threshold mode; 0116).** From the same unkeys as step 3, at the band
+   maximum on each band: the time from the unkey to forward power below `P_rf_off`. P-RF-3's
+   `t_rf_off` in mode 0 is the longest of these plus 10 % (O5), and `t_rf_off` + `t_settle` must stay
+   at most 98.75 ms (B10.5).
 
 Checks:
 - 4-a the threshold is at most `P_rf_off` (P-RF-3); while P-RF-3 is not set, the threshold is
