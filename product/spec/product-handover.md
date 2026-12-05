@@ -154,9 +154,9 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0115 | Run-time TX calibration in r1.0: r1.0 includes the run-time TX path, tx bit 4 from the stored set (A1.12 item 3), and is released only once M4 is closed (0036) | accepted (2026-12-05) |
 | 0116 | P-RF-3's threshold mode also gives t_rf_off, the measured bound on the RF decay to P_rf_off, used in A3.9a item 3's bound and the 98.75 ms check | accepted (2026-12-05) |
 | 0117 | A MAC address when the CH394 gives none: a locally administered unicast address from the MCU's unique id, stable per unit, logged | accepted (2026-12-05) |
-| 0118 | LIMIT_FWD_POWER against the per-band persistent limit: looser only above the loosest band's C-3 value; the limit in force stays per band; the answer shows the band of DUC0 | proposed (2026-12-05) |
+| 0118 | LIMIT_FWD_POWER against the per-band persistent limit: looser only above the loosest band's C-3 value; the limit in force stays per band; the answer shows the band of DUC0 | accepted (2026-12-05) |
 
-All numbers 0001–0118 are now in use; 0084–0117 are accepted (2026-12-05); 0118 is proposed.
+All numbers 0001–0118 are now in use; 0084–0118 are accepted (2026-12-05).
 
 ## Open questions for ON8ST
 

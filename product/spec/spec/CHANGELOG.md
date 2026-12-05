@@ -52,8 +52,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 - The 14 emulator tests of the coverage audit accepted by ON8ST on 2026-12-05, as T-A3-69 to T-A3-77 and T-B10-49 to T-B10-53 (ON8ST, 2026-12-05, "accept every proposed decision as the answer sheet recommends", relayed by the openg7250 session).
 - 0116 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0117 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0118 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0073, 0074, 0075, 0076, 0077, 0078 accepted by ON8ST on 2026-11-22.
 
+- 0118 (accepted 2026-12-05): a `LIMIT_FWD_POWER` write is looser only above the loosest band's persistent value; the limit in force stays per band; the answer shows the band of DUC0's frequency. A3.4 rule 2, Table B8-2; T-A3-03, T-B8-20; T-A3-78.
 - 0117 (accepted 2026-12-05): when the CH394 gives no usable MAC address (all zeros, all ones, a group address), the radio uses a locally administered unicast address derived from the MCU's unique id, stable per unit and build, and logs it. B3.6, discovery reply bytes 5–10, A1.7, P-NET-2; T-B3-35.
 - 0116 (accepted 2026-12-05): in P-RF-3's threshold mode, `t_rf_off` is the measured bound on the RF decay to `P_rf_off`; it bounds the wait of A3.9a item 3 and enters the 98.75 ms check, while RF still counts as gone only below `P_rf_off`. Table P-1 (P-RF-3), A3.9a item 3; protocol 4 step 5.
 - 0115 (accepted 2026-12-05): r1.0 includes the run-time TX path, so record `tx` bit 4 comes from the stored calibration set (A1.12 item 3), and r1.0 is released only once M4 is closed (0036, 0109). No spec text.
