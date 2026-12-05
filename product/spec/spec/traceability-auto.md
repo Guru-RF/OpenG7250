@@ -102,7 +102,7 @@
 | 0098 | 0098 — Raw sensor words over the management channel (GET_SENSORS_RAW) | 2 | 5 | network-interface: A1 Management channel; network-interface: Annex M — Management payloads; network-interface: Annex P — Pending hardware parameters; network-interface: B9 Telemetry; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0099 | 0099 — Antenna selection on level 1 (ANT_SELECT) | 2 | 4 | network-interface: Annex P — Pending hardware parameters; network-interface: B4 Capability block; network-interface: B8 G7250 register map; network-interface: Field table and register map (B7, B8) |  |
 | 0100 | 0100 — ATU in or out on level 1 (ATU_MODE) | 2 | 4 | network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters; network-interface: B8 G7250 register map; network-interface: Field table and register map (B7, B8) |  |
-| 0101 | 0101 — RX attenuator and preamplifier on level 1 | 2 | 4 | network-interface: Annex P — Pending hardware parameters; network-interface: B7 P2 field table; network-interface: B8 G7250 register map; network-interface: Field table and register map (B7, B8) |  |
+| 0101 | 0101 — RX attenuator and preamplifier on level 1 | 2 | 5 | network-interface: Annex P — Pending hardware parameters; network-interface: B4 Capability block; network-interface: B7 P2 field table; network-interface: B8 G7250 register map; network-interface: Field table and register map (B7, B8) |  |
 | 0102 | 0102 — Temperature and current sensor conversion, a new Annex P entry | 2 | 3 | network-interface: Annex P — Pending hardware parameters; network-interface: B4 Capability block; network-interface: Telemetry (B9) |  |
 | 0103 | 0103 — ATU tuned states: kept in RAM, per band and antenna | 2 | 2 | network-interface: A3 Safety behaviour visible on the network; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0104 | 0104 — Store faults the bench can aim at: a store map and a compaction log line | 1 | 2 | network-interface: A1 Management channel; network-interface: Management channel, ownership, safety (A1–A3) |  |
@@ -118,4 +118,6 @@
 | 0114 | 0114 — Return to stock over the network in r1.0 | 2 | 1 | network-interface: A1 Management channel |  |
 | 0115 | 0115 — Run-time TX calibration in r1.0 | 3 | 0 |  | release scope of r1.0 (the run-time TX path; A1.12 item 3 unchanged) |
 | 0116 | 0116 — The RF-gone bound in P-RF-3's threshold mode | 3 | 3 | network-interface: (top); network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters |  |
+| 0117 | 0117 — A MAC address when the CH394 gives none | 2 | 0 |  | proposed, not applied |
+| 0118 | 0118 — `LIMIT_FWD_POWER` against a persistent limit per band | 2 | 0 |  | proposed, not applied |
 

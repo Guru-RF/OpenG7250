@@ -270,6 +270,19 @@ Clarifications that change no decision, each with its commit on `spec/draft`:
 - Test rows cite their sections: 76 rows that named no section now cite the 34 sections that
   `analysis/coverage-audit-m1-m5.md` section 2 assigns them to; no test changes what it judges
   (`befde40`).
+- B4.8 `regmap_groups` bit 6: 1 once P-RF-4 is set, as 0101 point 2 and Table B8-1 group 6 say;
+  the acceptance build left the record row at "0 in this version" (2026-12-05).
+- B3.9 Set IP: the discovery rate limit (B3.2, B11.14) limits only the Discovery reply to a Set IP;
+  the Set IP itself is applied whatever the load, as "no preconditions" says (2026-12-05).
+- Table B8-3, stream reasons: the order ranks only the reasons that apply to a stream; each
+  General-packet refusal applies to the streams its section names, so the wideband byte takes none
+  (2026-12-05).
+- Table P-4: the P-SEN-6 row, the encoding of 0102 point 4 (accepted 2026-12-05), which the
+  acceptance build left out; the count, the point limits and the linear interpolation follow
+  P-SEN-2 and P-PWR-1 (2026-12-05).
+- A1.12 item 1: a value of a parameter that Annex P does not yet encode does not decode, whatever
+  its bytes, and gets 48 with the whole set; it is never stored as opaque data (the reading of
+  `analysis/m5-skips-fw-de0c2e0.md`, made explicit) (2026-12-05).
 - Table P-1, P-SEN-3: the shortest CW element gap where the check runs is a consequence of
   `t_blank` and the read period, stated for hosts, and adds no condition; the check starts
   `t_blank` after each element in every gap (A3.9a item 6) (2026-12-05).
