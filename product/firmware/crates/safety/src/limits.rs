@@ -202,9 +202,10 @@ pub struct Plausibility {
 pub struct RfNotKeyed {
     pub threshold_mw: u32,
     pub t_blank_ms: u64,
-    /// The shortest CW element gap where the check runs, ms (P-SEN-3): a gap is checked only once it
-    /// has lasted this long, so the check waits the longer of this and `t_blank` from the end of
-    /// RF commanded. 0: every gap.
+    /// The shortest CW element gap where the check runs, ms (P-SEN-3): stated, not a further
+    /// condition (A3.9a item 6; spec e9cf198). It follows from `t_blank` and the sensor's read
+    /// period (the shortest gap with a reading after `t_blank`), and is kept for a host to know
+    /// which gaps are covered; the check never waits for it.
     pub min_gap_ms: u64,
 }
 
@@ -392,7 +393,9 @@ impl Limits {
         if self.rf_fault {
             return;
         }
-        let blanked = self.rf_commanded_until.is_some_and(|t| s.now_ms.saturating_sub(t) < l.t_blank_ms.max(l.min_gap_ms));
+        // One wait, t_blank from the end of each RF-commanded interval (A3.9a item 6); every
+        // reading in the gap after it is checked, whatever the gap's length.
+        let blanked = self.rf_commanded_until.is_some_and(|t| s.now_ms.saturating_sub(t) < l.t_blank_ms);
         if !blanked && s.fwd_mw.is_some_and(|f| f > l.threshold_mw) {
             self.rf_fault = true;
             o.unkey(id::RF_NOT_KEYED);
@@ -1209,15 +1212,16 @@ mod tests {
     }
 
     #[test]
-    fn rf_while_not_keyed_waits_the_longer_of_t_blank_and_the_shortest_cw_gap_p_sen_3() {
-        // P-SEN-3: a gap is checked only once it has lasted the shortest CW element gap where the
-        // check runs, and t_blank after the end of RF commanded.
+    fn rf_while_not_keyed_starts_t_blank_after_each_element_and_the_shortest_gap_is_only_stated_p_sen_3() {
+        // A3.9a item 6 (spec e9cf198): one wait, t_blank from the end of each element; P-SEN-3's
+        // shortest CW gap is stated, not a further condition, so it neither delays the check nor
+        // excludes a gap.
         let th = Thresholds { rf_not_keyed: Some(RfNotKeyed { threshold_mw: 100, t_blank_ms: 5, min_gap_ms: 20 }), ..Thresholds::PENDING };
         let mut l = Limits::new(th);
         l.step(&Sample { now_ms: 0, rf_commanded: true, keyed: true, fwd_mw: Some(5_000), ..Default::default() });
         let off = |t| Sample { now_ms: t, keyed: true, fwd_mw: Some(200), ..Default::default() };
-        assert_eq!(l.step(&off(19)).fault, None, "a gap shorter than 20 ms: not checked");
-        assert_eq!(l.step(&off(20)).fault, Some(crate::fault::code::RF_NOT_KEYED));
+        assert_eq!(l.step(&off(4)).fault, None, "inside t_blank");
+        assert_eq!(l.step(&off(5)).fault, Some(crate::fault::code::RF_NOT_KEYED), "at t_blank, before the stated 20 ms");
     }
 
     #[test]

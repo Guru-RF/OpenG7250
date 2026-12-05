@@ -529,6 +529,7 @@ pub fn detect_ms_of(timings: &[SensorTiming]) -> [Option<u64>; 5] {
 
 /// P-SEN-3 decoded (Table P-1, formerly P-4): the "RF while not keyed" row (Table A3-2, A3.9a
 /// item 6). The times in µs are taken up to whole ms: never a shorter blanking than P-SEN-3 gives.
+/// The shortest CW gap is stated, not a further condition (spec e9cf198): kept, not used to wait.
 /// That the threshold is at or below `P_rf_off` (P-RF-3) is checked where both are known.
 pub fn p_sen_3(v: &[u8]) -> Result<g7250_safety::limits::RfNotKeyed, Bad> {
     p4::p_sen_3(v)?;
