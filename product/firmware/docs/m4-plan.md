@@ -7,35 +7,31 @@ this tree: which modules each part touches, the order of work, the host and emul
 step needs, and the gates. Section numbers in brackets (§1 to §7) are that analysis's. The code map
 is `ARCHITECTURE.md`, the safety case `SAFETY.md`.
 
-## 0. Where fw/v2 stands
+## 0. Where fw/v2-m1 stands (2026-12-05)
 
-- **TX is locked at compile time.** `safety::tx::MEASURED` is `Measured::NONE`, so
-  `Measured::complete_for_tx()` is false. No `Calibration` and no `KeyPermit` can exist, and every
-  arm is answered `NOT_CALIBRATED` (record `tx` bit 4 = 0).
-- **The board keys nothing.** `BoardRf::key` in `board/app/src/main.rs` keys nothing. A
-  compile-time assertion there stops a build whose `MEASURED` is complete until the A3.9a key
-  sequence is written.
-- **The rules are mostly built and host-tested in `crates/safety`, but inert:**
-  - the arm (`tx`), the key path and keyer (`keypath`, `cw`), the stale-packet filter
-    (`hp_order`);
-  - the limits evaluator with pending thresholds (`limits`), the TX path check (`txpath`), faults
-    and counters.
-- **On fw/v2 since 3ec96ce (the accepted decisions):**
-  - the single drive value `KeyPath::drive_in_force` with the 0085 cap (`safety::drive`) and the
-    0086 reductions; the bands at 0 W outside the transmit ranges (0084);
-  - `safe_state::KEY_SEQUENCE_PINS`, the TX path check paused only while keyed or with a pin out
-    (`txpath::paused`, `safe::pins_out` and `pins_back`), and the paused hold check (0088);
-  - P-SEN-1 decoding into the record and `sensor_cal` per band (0095), the Table P-1 encodings
-    checked in `SET_CALIBRATION` (0106), unit values only in a set (0094 (b));
-  - the limits of 0090, 0091 and 0107;
-  - the measurement build (0105, 0112; `board/app/src/measurement.rs`): step 5 below is done
-    except its emulator half.
-  fw-m3 starts from fw/v2 at 3ec96ce or later.
-- **Hard-wired gaps on the board:**
-  - `p2.rs` key context `rf_path_ready: false`;
-  - the `SET_CALIBRATION` reply's byte 32 is always 0 (`radio::mgmt::write`);
-  - the FPGA bus gate is closed (`safety::fpga_gate`), so no DUC sample and no CW waveform reach the
-    FPGA.
+- **Step 1 done** (d3c9129..7dc0a5e): `Measured` and record `tx` bit 4 come from the stored set
+  and the build's part of the freeze rule (`radio::calset::measured_of_set`, `values::tx_bit_4`,
+  `safety::freeze`, one judgement for the write's 48 and bit 4); the `SET_CALIBRATION` reply's byte
+  32 and IDENTIFY tag 20 follow it. The build holds no part of the rule (`freeze::BUILD_HOLDS`
+  empty, every `BUILD_P_*` `None`), so bit 4 is 0 and every arm `NOT_CALIBRATED`, as before.
+- **Step 2, the rules done, the pins refused** (`safety::keyseq`): the A3.9a item 4 key and unkey
+  order as data, `run_key` refusing with nothing moved unless `PinFacts::complete()`, a failed step
+  unkeying all. `FACTS` holds HIS 85 "Keying" and HIS 80 (gate review 12, his 4f058e5, checked
+  again on 2026-12-05): the T/R TX levels (PF4 low; PF6, PC7, PH11 high, PROBABLE) and the FPGA
+  transmit enable in configuration byte 0. Still open, so still refused: SEND (which T/R line),
+  the chain B TX bits of the front end, the enable's bits in byte 0, and HIS question 3 (whether
+  PA10 drops all of chain A; `chain_a_oe_per_key`). `BoardRf::key` keys nothing.
+- **Step 3, host rules done** (`safety::relays`, wired into `KeyPath`): the RF-path state, the
+  bounded wait `t_rf_off` + `t_settle` in both modes (0116), refusals, RF gone by threshold or
+  guard, the 98.75 ms check; `calset::relay_timing_of_set` decodes P-RF-2 (set) and P-RF-3
+  (build). The board does not call `set_relays` yet: it needs P-RF-3 in the build and the
+  receive state of P-RF-1's filter plan. `p2.rs` key context still has `rf_path_ready: false`.
+- **Step 4**: the rules and host tests are in (`drive_in_force`, lowest of the four bounds at
+  once, one path for every source, REDUCE). The board's DAC channel 1 write waits on step 2.
+- **Step 5**: done (measurement build), except its emulator half.
+- **Asserts in `main.rs`, both kept**: `BoardRf::key` keys nothing until ON8ST's go for keying
+  on a radio (its removal its own reviewed commit); the build holds no part of the freeze rule
+  until board values are measured and built in. The FPGA bus gate is closed.
 
 ## 1. Modules each part touches
 
@@ -126,7 +122,8 @@ before the next. The order is the analysis's §7, mapped onto this tree.
 |---|---|---|
 | ON8ST's go for the TX enable path (PLAN 33) | starting any of the steps | given 2026-12-05 (with 0084-0115 accepted) |
 | The FPGA bus permit ([HIS] HIS 80; `fpga_gate`) | any DUC sample or CW waveform, so any RF, also on the emulator's DUC side | the HIS clearing the bus timing |
-| The compile-time assertion in `main.rs` | a build with a complete `MEASURED` before the key sequence exists | removed only in step 2, by review |
+| The compile-time assertions in `main.rs` | `BoardRf::key` keying anything; a build holding part of the freeze rule | the first on ON8ST's go for keying on a radio, its own reviewed commit; the second once board values are measured and built in |
+| The pin facts (`keyseq::FACTS`) | the key sequence's pin writes | HIS answers: SEND, the chain B TX bits, the FPGA enable's bits, question 3 |
 | The freeze rule (Annex P) | bit 4 = 1 and any arm on a real unit | the unit's measured values in its set (and the board values in the build under 0094 (b)) |
 | 0093, P-SYS-1 | the first key on the radio (not a firmware feature, analysis §6) | P-SYS-1 shown on the board, or a mitigation ON8ST decides |
 | Drill F1 (P-SYS-5) | installing on a radio at all | the drill on the radio |
