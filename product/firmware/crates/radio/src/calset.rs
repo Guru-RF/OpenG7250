@@ -596,12 +596,28 @@ pub mod values {
 
     /// [`tx_bit_4`] with the build's side given as a judgement per id (host tests).
     pub fn tx_bit_4_by(set_entries: &[u8], build_holds: impl Fn(&str) -> bool) -> bool {
-        super::accepted(set_entries) && g7250_safety::freeze::tx_calibrated_by(|id| g7250_proto::mgmt::payload::calibration_value(set_entries, id).is_some(), build_holds)
+        tx_bit_4_judged(set_entries, set_value_encoded, build_holds)
     }
 
-    /// [`tx_bit_4`] with the build's side as a list of ids held by name (host tests).
+    /// [`tx_bit_4`] with both judgements given: which unit values count as having an encoding,
+    /// and which board values the build holds (host tests).
+    pub fn tx_bit_4_judged(set_entries: &[u8], encoded: impl Fn(&str) -> bool, build_holds: impl Fn(&str) -> bool) -> bool {
+        super::accepted(set_entries) && g7250_safety::freeze::tx_calibrated_by(|id| encoded(id) && g7250_proto::mgmt::payload::calibration_value(set_entries, id).is_some(), build_holds)
+    }
+
+    /// Host tests of the mechanism: the build's side by name, and every unit value counted as
+    /// it will be once each has an encoding (P-ATU-1 has none yet, so [`tx_bit_4`] cannot be 1).
     pub fn tx_bit_4_with(set_entries: &[u8], build: &[&str]) -> bool {
-        tx_bit_4_by(set_entries, |id| build.contains(&id))
+        tx_bit_4_judged(set_entries, |_| true, |id| build.contains(&id))
+    }
+
+    /// Whether a unit value of the freeze rule has an encoding the firmware checks (A1.12 items 1
+    /// and 3: "held and accepted"; fw-m2's review of 9bb9003, point 2): P-SEN-1 and P-RX-2 by
+    /// their own decoders, the others by Table P-1's (`p4::checker`). A unit value with no
+    /// encoding fixed is taken into a set as any bytes (A1.12 item 5: fixed when it is set), but
+    /// never counts as held: today P-ATU-1 (HIS-08). Fail closed.
+    pub fn set_value_encoded(id: &str) -> bool {
+        matches!(id, "P-SEN-1" | "P-RX-2") || super::p4::checker(id.as_bytes()).is_some()
     }
 
     /// Whether this build's own value of a board id of the freeze rule is there and valid (0094
@@ -674,17 +690,22 @@ pub fn measured_of_set(set: &[u8]) -> g7250_safety::tx::Measured {
     measured_by(set, values::build_holds, values::BUILD_P_TIM_2)
 }
 
-/// [`measured_of_set`] with the build's part as a list of ids held by name and its P-TIM-2 given
-/// (host tests).
+/// Host tests of the mechanism: [`measured_of_set`] with the build's part by name, its P-TIM-2
+/// given, and every unit value counted as having an encoding ([`values::tx_bit_4_with`]).
 pub fn measured_with(set: &[u8], build: &[&str], p_tim_2: Option<&[u8]>) -> g7250_safety::tx::Measured {
-    measured_by(set, |id| build.contains(&id), p_tim_2)
+    measured_judged(set, |_| true, |id| build.contains(&id), p_tim_2)
 }
 
 /// [`measured_of_set`] with the build's side as a judgement per id (host tests).
 pub fn measured_by(set: &[u8], build_holds: impl Fn(&str) -> bool, p_tim_2: Option<&[u8]>) -> g7250_safety::tx::Measured {
+    measured_judged(set, values::set_value_encoded, build_holds, p_tim_2)
+}
+
+/// [`measured_of_set`] with both judgements of [`values::tx_bit_4_judged`] given (host tests).
+pub fn measured_judged(set: &[u8], encoded: impl Fn(&str) -> bool, build_holds: impl Fn(&str) -> bool, p_tim_2: Option<&[u8]>) -> g7250_safety::tx::Measured {
     use g7250_safety::tx::Measured;
     let Ok(h) = payload::parse_set_calibration(set) else { return Measured::NONE };
-    if !values::tx_bit_4_by(h.entries, build_holds) {
+    if !values::tx_bit_4_judged(h.entries, encoded, build_holds) {
         return Measured::NONE;
     }
     // The underrun time of P-TIM-2, µs, to whole ms upward (B10.5: at most 500 ms).
@@ -1245,12 +1266,37 @@ mod tests {
         // With every value valid both say yes, and the reply's byte (measured_of_set's
         // complete_for_tx, mgmt/write.rs) is the core's.
         let every = |id: &str| values::build_holds_by(all, |_| Some(true), id);
-        assert!(values::tx_bit_4_by(&full[8..], every));
-        let m = measured_by(&full, every, Some(&tim2));
+        // (P-ATU-1 has no encoding yet, so the mechanism is shown with every unit value counted.)
+        assert!(values::tx_bit_4_judged(&full[8..], |_| true, every));
+        let m = measured_judged(&full, |_| true, every, Some(&tim2));
         assert!(m.complete_for_tx());
         assert_eq!(m.underrun_ms, Some(20));
         // This build: the reply's source is NONE.
         assert!(!measured_of_set(&full).complete_for_tx());
+    }
+
+    #[test]
+    fn a_unit_value_with_no_encoding_fixed_never_counts_as_held_so_p_atu_1_keeps_bit_4_at_0_review_point_2() {
+        use g7250_safety::freeze::{FREEZE_RULE, Held};
+        let set_ids: std::vec::Vec<&str> = FREEZE_RULE.iter().filter(|e| e.1 == Held::Set).map(|e| e.0).collect();
+        let unencoded: std::vec::Vec<&str> = set_ids.iter().copied().filter(|id| !values::set_value_encoded(id)).collect();
+        assert_eq!(unencoded, ["P-ATU-1"], "the unit values of the rule with no encoding fixed");
+        let all_build: std::vec::Vec<&str> = FREEZE_RULE.iter().filter(|e| e.1 == Held::Build).map(|e| e.0).collect();
+        let every = |id: &str| values::build_holds_by(&all_build, |_| Some(true), id);
+        let full = set_owned(&freeze_unit_values());
+        let tim2 = [0u8, 0, 16, 0, 0, 0, 78, 32];
+        // A set holding every unit value, P-ATU-1 as opaque bytes, and a build holding its whole
+        // part: bit 4 stays 0 and the Measured is NONE, whatever bytes P-ATU-1 carries.
+        for atu in [&[1u8][..], &[0; 16], &[0xFF; 3]] {
+            let mut vals = freeze_unit_values();
+            vals.iter_mut().find(|e| e.0 == "P-ATU-1").unwrap().1 = atu.to_vec();
+            let s = set_owned(&vals);
+            assert!(accepted(&s[8..]), "taken into the set (A1.12 item 5)");
+            assert!(!values::tx_bit_4_by(&s[8..], every), "never held: {atu:?}");
+            assert_eq!(measured_by(&s, every, Some(&tim2)), g7250_safety::tx::Measured::NONE);
+        }
+        // Once P-ATU-1 has an encoding (counted here by the test), the same set gives bit 4.
+        assert!(values::tx_bit_4_judged(&full[8..], |id| id == "P-ATU-1" || values::set_value_encoded(id), every));
     }
 
     #[test]
