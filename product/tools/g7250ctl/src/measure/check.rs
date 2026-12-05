@@ -8,7 +8,7 @@
 
 use crate::json::{self, Value};
 use crate::measure::datafile::FORMAT;
-use crate::measure::{psen1, psen2, pwr1, rx};
+use crate::measure::{psen1, psen2, psen3, pwr1, rx};
 
 /// Check one data file's text, named `name` (its file name, for the name rule). Returns the
 /// deviations; empty means the file passes.
@@ -387,8 +387,17 @@ fn value_form(parameter: &str, v: &Value, d: &mut Vec<String>) -> Option<Vec<u8>
             d.extend(psen2::rule_errors(&e).into_iter().map(|x| format!("value: {x} (Table P-4)")));
             Some(psen2::encode(&e))
         }
+        "P-SEN-3" => {
+            fields(v, &["threshold_mw", "t_blank_us", "cw_gap_us"], "value.", d);
+            let x = psen3::Value3 {
+                threshold_mw: int(v, "threshold_mw", 0, U32, "value.", d).unwrap_or(0) as u32,
+                t_blank_us: int(v, "t_blank_us", 0, U32, "value.", d).unwrap_or(0) as u32,
+                cw_gap_us: int(v, "cw_gap_us", 0, U32, "value.", d).unwrap_or(0) as u32,
+            };
+            Some(x.encode())
+        }
         p => {
-            d.push(format!("value: ctl knows no value form for {p} (it checks P-RX-2, P-SEN-1, P-SEN-2 and P-PWR-1)"));
+            d.push(format!("value: ctl knows no value form for {p} (it checks P-RX-2, P-SEN-1, P-SEN-2, P-SEN-3 and P-PWR-1)"));
             None
         }
     };

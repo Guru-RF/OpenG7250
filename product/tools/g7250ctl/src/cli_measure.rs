@@ -341,6 +341,42 @@ pub enum MeasureCmd {
         #[arg(long, value_name = "DIR")]
         out_dir: PathBuf,
     },
+    /// The P-SEN-3 data file (protocol 4; Table P-4): the "RF while not keyed" threshold, t_blank
+    /// and the shortest CW element gap, from the logged forward words, the leakage and unkey
+    /// readings, and the P-SEN-1 and P-SEN-2 data files.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl measure sen3-file HOST --meta meta.txt --log p-sen-3.csv --leakage leakage.csv --unkeys unkeys.csv --psen1 P-SEN-1.json --psen2 P-SEN-2.json --kind unit --out-dir .")]
+    Sen3File {
+        #[command(flatten)]
+        target: Target,
+        /// The operator's meta file: operator, serial, supply_mV, ambient_mC, equipment lines.
+        #[arg(long, value_name = "FILE")]
+        meta: PathBuf,
+        /// The `measure sensors-log` CSV with steps 1 (label "4.1 B" per tx_band B), 2 (label
+        /// 4.2, unkeyed) and the 600 s of 4-c (label 4.3).
+        #[arg(long, value_name = "FILE")]
+        log: PathBuf,
+        /// The leakage per band (step 1): band_index, freq_Hz, leakage_dBm (at the load), note.
+        #[arg(long, value_name = "FILE")]
+        leakage: PathBuf,
+        /// The scope times per unkey (step 3): t_send_release_us, t_below_threshold_us, note.
+        #[arg(long, value_name = "FILE")]
+        unkeys: PathBuf,
+        /// The P-SEN-1 data file that passed: the forward law.
+        #[arg(long, value_name = "FILE")]
+        psen1: PathBuf,
+        /// The P-SEN-2 data file that passed: the forward read period.
+        #[arg(long, value_name = "FILE")]
+        psen2: PathBuf,
+        /// P_rf_off of P-RF-3, once set (check 4-a; without it 4-a stays open).
+        #[arg(long, value_name = "MW")]
+        p_rf_off_mw: Option<u32>,
+        /// unit or board (0094: per unit if the leakage differs per unit).
+        #[arg(long, value_name = "KIND", value_parser = ["unit", "board"])]
+        kind: String,
+        /// Folder for the data file; the file must not exist.
+        #[arg(long, value_name = "DIR")]
+        out_dir: PathBuf,
+    },
     /// Log the raw sensor words (GET_SENSORS_RAW, 0098) at a fixed rate, for protocols 3 and 4:
     /// one CSV row per sensor per reply. Read only, no secret, no P2 session, so it runs beside a
     /// keyed sweep of `measure pwr`.
@@ -388,6 +424,11 @@ pub enum MeasureCmd {
 
 pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
     match cmd {
+        MeasureCmd::Sen3File { target, meta, log, leakage, unkeys, psen1, psen2, p_rf_off_mw, kind, out_dir } => sen3_file_cmd(
+            policy,
+            target,
+            &Sen3Args { meta, log, leakage, unkeys, psen1, psen2, p_rf_off_mw: *p_rf_off_mw, kind, out_dir },
+        ),
         MeasureCmd::Sen2File { target, meta, log, sensors, out_dir } => sen2_file_cmd(policy, target, meta, log, sensors, out_dir),
         MeasureCmd::SensorsLog { target, out, label, rate, seconds } => sensors_log_cmd(policy, target, out, label, *rate, *seconds),
         MeasureCmd::Flag { target, secret, cap_mw, drive_cap, raise, clear } => {
@@ -1180,6 +1221,86 @@ fn sen2_file_cmd(policy: Policy, target: &Target, meta_p: &std::path::Path, log_
     } else {
         Err((exit::STATUS, "P-SEN-2: a check failed; see the file's checks".into()))
     }
+}
+
+struct Sen3Args<'a> {
+    meta: &'a std::path::Path,
+    log: &'a std::path::Path,
+    leakage: &'a std::path::Path,
+    unkeys: &'a std::path::Path,
+    psen1: &'a std::path::Path,
+    psen2: &'a std::path::Path,
+    p_rf_off_mw: Option<u32>,
+    kind: &'a str,
+    out_dir: &'a std::path::Path,
+}
+
+fn sen3_file_cmd(policy: Policy, target: &Target, a: &Sen3Args) -> Outcome {
+    use g7250ctl::measure::datafile::{self, File};
+    use g7250ctl::measure::{psen3, sensorlog};
+    let read = |p: &std::path::Path| std::fs::read_to_string(p).map_err(|e| (exit::USAGE, format!("{}: {e}", p.display())));
+    let meta = datafile::parse_meta(&read(a.meta)?).map_err(at(a.meta))?;
+    let csv = |p: &std::path::Path, cols: &[&str]| -> Result<datafile::Csv, (u8, String)> {
+        let c = datafile::parse_csv(&read(p)?).map_err(at(p))?;
+        match cols.iter().find(|k| c.col(k).is_none()) {
+            Some(m) => Err((exit::USAGE, format!("{}: no column {m} (columns: {})", p.display(), cols.join(",")))),
+            None => Ok(c),
+        }
+    };
+    let log = csv(a.log, &sensorlog::COLUMNS)?;
+    let leakage = csv(a.leakage, &psen3::LEAKAGE_COLUMNS)?;
+    let unkeys = csv(a.unkeys, &psen3::UNKEY_COLUMNS)?;
+    let json = |p: &std::path::Path| -> Result<g7250ctl::json::Value, (u8, String)> { g7250ctl::json::parse(&read(p)?).map_err(at(p)) };
+    let (p1, p2) = (json(a.psen1)?, json(a.psen2)?);
+    let unit = read_unit(policy, target, &meta)?;
+    let radio = target.radio()?;
+    let record = {
+        let sock = g7250ctl::caps::socket_on(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+        g7250ctl::caps::request(&sock, radio.addr(7250), g7250ctl::caps::INTERVAL, g7250ctl::caps::TRIES, &mut g7250ctl::caps::Skipped::default()).map_err(|e| (exit::NO_REPLY, e.to_string()))?
+    };
+    let d = psen3::derive(&psen3::Inputs {
+        log: &log,
+        leakage: &leakage,
+        unkeys: &unkeys,
+        law: psen3::Law::from_file(&p1),
+        read_period_us: psen3::read_period_us(&p2),
+        p_rf_off_mw: a.p_rf_off_mw,
+        tx_band_count: pwr::bands(record.registers()).len(),
+    });
+    let mut readings = datafile::readings(&d.leakage, &d.used_leakage);
+    readings.extend(datafile::readings(&unkeys, &d.used_unkeys));
+    readings.extend(datafile::readings(&log, &d.used_log));
+    let start = (0..log.rows.len())
+        .filter(|&r| d.used_log[r])
+        .filter_map(|r| log.num(r, "unix_time"))
+        .reduce(f64::min)
+        .ok_or((exit::STATUS, format!("no forward words (labels 4.1 B, 4.2, 4.3) in {}", a.log.display())))? as u64;
+    let encoded = d.value.encode();
+    let unit_kind = a.kind == "unit";
+    let f = File {
+        parameter: psen3::PARAMETER,
+        kind: a.kind,
+        section: "4",
+        unit: &unit,
+        start,
+        meta: &meta,
+        source: datafile::SOURCE_SENSORS_RAW,
+        readings: &readings,
+        value: d.value.json(),
+        checks: &d.checks,
+        encoded: unit_kind.then_some(&encoded[..]),
+    };
+    write_data_file(&f, a.out_dir)?;
+    if !f.verdict() {
+        return Err((exit::STATUS, "P-SEN-3: a check failed or is open; see the file's checks".into()));
+    }
+    let hex: String = encoded.iter().map(|b| format!("{b:02x}")).collect();
+    if unit_kind {
+        println!("to store it (a radio session step, with ON8ST's go): g7250ctl calibration add ADDR --secret-file F --entry {}={hex} --source \"{}\" --backup FILE", psen3::PARAMETER, f.name());
+    } else {
+        println!("P-SEN-3 as a board value (0094): nothing is written to the radio. Its Table P-1 bytes, for the spec change: {hex}");
+    }
+    Ok(exit::OK)
 }
 
 fn sensors_log_cmd(policy: Policy, target: &Target, out: &std::path::Path, label: &str, rate: f64, seconds: f64) -> Outcome {

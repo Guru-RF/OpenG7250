@@ -48,7 +48,7 @@ fn every_option_the_guide_names_exists() {
         .flat_map(|s| s.split_whitespace())
         .filter(|w| w.starts_with("--"))
         .collect();
-    let all: String = ["discover", "net-check", "info", "logs", "config set", "set-secret", "change-secret", "restart", "install", "caps", "calibration add", "calibration save", "calibration restore", "measure sen", "measure rx", "measure rxlevel", "measure supply", "measure sen1-file", "measure rx1-file", "measure pwr1-file", "measure check", "measure pwr", "measure flag", "measure sensors-log", "measure sen2-file", "p2 rate", "p2 session", "check", "preflight", "capture", "report", "report day", "stats", "calibration status"]
+    let all: String = ["discover", "net-check", "info", "logs", "config set", "set-secret", "change-secret", "restart", "install", "caps", "calibration add", "calibration save", "calibration restore", "measure sen", "measure rx", "measure rxlevel", "measure supply", "measure sen1-file", "measure rx1-file", "measure pwr1-file", "measure check", "measure pwr", "measure flag", "measure sensors-log", "measure sen2-file", "measure sen3-file", "p2 rate", "p2 session", "check", "preflight", "capture", "report", "report day", "stats", "calibration status"]
         .iter()
         .map(|c| help(&c.split(' ').collect::<Vec<_>>()).1)
         .collect();

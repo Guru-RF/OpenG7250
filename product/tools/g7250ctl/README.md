@@ -435,6 +435,37 @@ bytes for the spec change and writes nothing to the radio, and the file has no `
     poll periods; at 10 polls a second a read period at or below about 150 ms is not
     resolved), 3-rules (Table P-4).
 
+### P-SEN-3: RF while not keyed (protocol 4)
+
+`measure sen3-file HOST --meta meta.txt --log LOG.csv --leakage L.csv --unkeys U.csv --psen1
+P-SEN-1.json --psen2 P-SEN-2.json [--p-rf-off-mw MW] --kind unit|board --out-dir DIR` writes the
+P-SEN-3 data file.
+- **The log** (`measure sensors-log`), forward words (kind 0, index 0) under three labels:
+  - `4.1 B`: step 1 on `tx_band` B, keyed with all-zero DUC samples, at least 20 words;
+  - `4.2`: unkeyed, the noise of step 2;
+  - `4.3`: 600 s unkeyed, for check 4-c.
+- **The leakage file:** per band `band_index`, `freq_Hz`, `leakage_dBm` (at the load: the
+  attenuator added back), `note`. The data file adds `raw_fwd_mean` and `raw_fwd_sd` per band.
+- **The unkey file:** per unkey `t_send_release_us`, `t_below_threshold_us`, `note`.
+- **The P-SEN-1 and P-SEN-2 data files** must have passed. They give the forward law (N and each
+  set's c1, c2), which brings raw words to mW, and the forward read period.
+- **Threshold:** the larger of 4 x the highest leakage and the unkeyed noise (mean + 5 sd,
+  through the law; with several sets, the one that gives the most power). The file says which
+  governs, rounded up to whole mW.
+- **`t_blank`:** the longest fall below the threshold after SEND released, plus two read
+  periods, rounded up to 1 ms. **The shortest CW element gap** is `t_blank` plus two read
+  periods. It is stated for hosts, not a further condition (Table P-1; spec e9cf198), so no check
+  judges it.
+- **Checks:**
+  - 4-a: the threshold at or below `P_rf_off` (`--p-rf-off-mw`). Without it the check stays
+    open, which is not a pass, so no P-SEN-3 file passes before P-RF-3 is set;
+  - 4-b: `t_blank` below `t_reset_wait` (2 s);
+  - 4-c: no word of the 600 s above the threshold;
+  - ctl's own: 4-bands (a reading and 20 words on every `tx_band`), 4-psen1, 4-psen2,
+    4-threshold, 4-unkeys.
+- `--kind unit` writes `encoded` and prints the `calibration add` line. `--kind board` prints the
+  Table P-1 bytes for the spec change, and writes nothing to the radio.
+
 Every command that runs a P2 session first reads IDENTIFY (tag 14, the owner) over its own
 socket. It refuses to start while another host's session runs, since on fw/v2 any C&C packet
 from another IP:port takes the session over. A target with no management answer gets a note.
