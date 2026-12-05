@@ -98,6 +98,30 @@ before the next. The order is the analysis's §7, mapped onto this tree.
   bound at `t_reset_wait`, and the boundary of every wait (the boundary script, `tools/`).
 - Emulator: T-A3-70, -75, -76 (were -E02, -E07, -E08) on `rf.log` with simulated P-RF-2/3; T-A3-54 if the
   emulator models a settle per relay.
+- **Board wiring, still to do** (the rules are in `safety::relays` and `KeyPath`; the board calls
+  none of it):
+  1. At start and on every calibration change (`p2.rs` `calibration_changed`):
+     `key.set_relays(calset::relay_timing_of_set(set).map(|t| Relays::new(t, rx)))`, where `rx` is
+     the receive state of the DDC0 frequency in force. Needs P-RF-2 in the set and P-RF-3 in the
+     build (`BUILD_P_RF_3`); without them `None`, so no relays and no key (fail closed).
+  2. The receive state: a map from a receive frequency to `PathState::Rx(segment)`, the chain B
+     band-pass segment and preamp of the filter plan (P-RF-1; HIS-07, HIS 85 chain B bits MEDIUM to
+     HYPOTHESIS). KeyPath needs a receive-side entry that calls `Relays::rx_changed` on a DDC0
+     change (none yet: a host step, once P-RF-1 fixes the map). Until then each `tx_band` entry is
+     its own TX state (`KeyPath::state_of`) and there is no receive state to start from.
+  3. Every pass: `key.poll_relays(now, ...)` beside `key.tick`, with the forward power of the last
+     sample (`last_fwd_mw`, RF gone in threshold mode).
+  4. The actuator: when `Relays::state()` changes, write the state's relays: chain A bits 0-6 (the
+     TX low-pass filter of the band, HIS 85 HIGH) and chain B's segment bits (MEDIUM to
+     HYPOTHESIS), through `safe.rs` so the TX path check knows them; chain A bit 7 and PA10 stay
+     the key sequence's (step 2), never a relay command. ATU and antenna latches wait for P-ATU-1
+     and P-ANT-1 (board values, 0122).
+  5. `p2.rs` key context: `rf_path_ready` stays `false` without relays; with them
+     `KeyPath::key_through_relays` sets it once settled.
+- **What blocks it:** P-RF-1 (filter plan, HIS-07), P-RF-2 (set) and P-RF-3 (build), measured on
+  the radio (protocol 4); the chain B bit meanings (HIS 85); and step 2's pin facts for chain A
+  bit 7. Points 1, 3 and 5 can be built on the host now with simulated values; 2 and 4 need P-RF-1
+  and the chain B bits.
 
 **Step 4: drive (§5).**
 - DAC channel 1 from `drive_in_force` every pass, capped at the key (0085), with REDUCE and the
