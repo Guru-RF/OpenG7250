@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 ON8ST
+//! The P2 fields that Tables B7-1 and B7-2 mark "ignored" have no effect at all (B7: "accepted
+//! with no effect"; "A field these tables mark as ignored has no effect at all, so a change of it
+//! is no RF-path change"). Each is set to every-bits-one on a packet that is otherwise the same,
+//! and what the firmware takes from the packet must not change (PLAN 22: the no-effect rows that
+//! had no test).
+
+use g7250_radio::frontend::{FrontEnd, RfSteps};
+use g7250_radio::session::General;
+use g7250_safety::keypath::Requests;
+
+/// A General packet with every field this firmware acts on set to a value of its own.
+fn general() -> std::vec::Vec<u8> {
+    let mut p = std::vec![0u8; 60];
+    p[4] = 0x00; // command
+    p[23] = 0x01; // wideband enable
+    p[24..29].copy_from_slice(&[2, 0, 16, 10, 1]);
+    p[31..33].copy_from_slice(&5000u16.to_be_bytes()); // register port
+    p[37] = 0x08; // phase word
+    p[38] = 0x01; // hardware timer
+    p[58] = 0x01; // PA enable
+    p
+}
+
+#[test]
+fn ignored_general_packet_fields_change_nothing_table_b7_1() {
+    let base = General::parse(&general());
+    // (first byte, last byte, mask): bytes 13-14 DDC audio port, 33-36 envelope PWM, 40-55
+    // reserved, 56-57 Atlas bus and 10 MHz reference, 58 bits [1]-[3] (Apollo ATU, Mercury
+    // common frequency, clock source) and the rest of 58, 59 Alex enable.
+    for (first, last, mask) in [(13, 14, 0xFF), (33, 36, 0xFF), (40, 55, 0xFF), (56, 57, 0xFF), (58, 58, 0xFE), (59, 59, 0xFF)] {
+        let mut p = general();
+        for b in &mut p[first..=last] {
+            *b |= mask;
+        }
+        assert_eq!(General::parse(&p), base, "bytes {first}-{last} mask {mask:#04x}");
+    }
+    // Byte 58 bit [1], the Apollo ATU, alone: no effect (the internal ATU is ATU_TUNE's).
+    let mut p = general();
+    p[58] |= 0x02;
+    assert_eq!(General::parse(&p), base);
+}
+
+/// A High Priority packet of 1444 bytes with PTT, CWX dot, DUC0 and drive set.
+fn high_priority() -> std::vec::Vec<u8> {
+    let mut p = std::vec![0u8; 1444];
+    p[0..4].copy_from_slice(&7u32.to_be_bytes());
+    p[4] = 0x03; // run, PTT0
+    p[5] = 0x03; // CWX, dot
+    p[9..13].copy_from_slice(&0x0123_4567u32.to_be_bytes()); // DDC0
+    p[329..333].copy_from_slice(&0x0765_4321u32.to_be_bytes()); // DUC0
+    p[345] = 200; // drive
+    p[1443] = 10; // step attenuator ADC0
+    p
+}
+
+#[test]
+fn ignored_high_priority_fields_change_no_request_table_b7_2() {
+    let base = Requests::parse(&high_priority());
+    // Byte 4 bits [2]-[7] (PTT1-PTT3, reserved: never key), 6-8 CWX1-CWX3, 13-328 DDC1-DDC79,
+    // 333-344 DUC1-DUC3, 346-348 DUC1-DUC3 drive, 1396-1442 (client control word, CAT port,
+    // transverter, open collector, Metis, Mercury attenuator, Alex 2-7, Alex 0 and 1, step
+    // attenuators 2-7, ADC1).
+    for (first, last, mask) in [(4, 4, 0xFC), (6, 8, 0xFF), (13, 328, 0xFF), (333, 344, 0xFF), (346, 348, 0xFF), (1396, 1442, 0xFF)] {
+        let mut p = high_priority();
+        for b in &mut p[first..=last] {
+            *b |= mask;
+        }
+        assert_eq!(Requests::parse(&p), base, "bytes {first}-{last} mask {mask:#04x}");
+    }
+    // PTT1-PTT3 alone never make a TX request.
+    let mut p = std::vec![0u8; 1444];
+    p[4] = 0x01 | 0xFC;
+    assert!(!Requests::parse(&p).ptt);
+}
+
+#[test]
+fn ignored_high_priority_fields_are_no_rf_path_change_table_b7_2() {
+    // The step attenuators 2-7 and ADC1 and the Alex words are ignored, so a change of them
+    // while keyed neither defers nor ends a CW hang delay: with a simulated P-RF-4 the front
+    // end asks the key path nothing and changes nothing.
+    let mut f = FrontEnd::new(Some(RfSteps { steps_db: &[0, 10, 20] }));
+    let base = high_priority();
+    assert!(f.on_packet_rf(&base, false, || -> Result<(), ()> { Ok(()) }));
+    let state = f.state();
+    let mut p = base.clone();
+    for b in &mut p[1396..=1442] {
+        *b = 0xFF;
+    }
+    let mut asked = false;
+    assert!(!f.on_packet_rf(&p, true, || -> Result<(), ()> {
+        asked = true;
+        Ok(())
+    }));
+    assert!(!asked, "no RF-path change");
+    assert_eq!(f.state(), state);
+    assert!(!f.unkeyed(), "nothing deferred");
+}
