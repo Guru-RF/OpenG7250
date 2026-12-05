@@ -10,6 +10,9 @@ Editorial:
 - A3.9b item 6: a tune cycle that ends during the relay wait, before RF, keyed nothing, so
   `TX_STATE`'s last unkey reason stays as it was; `ATU_STATE` shows the end (fw-m2's question)
   (2026-12-06).
+- T-B10-41: its `ATU_TUNE` half (`NOT_CALIBRATED`) holds in a build that does not hold P-ATU-1;
+  under 0122 a build that holds it, with an incomplete set, answers as Table B8-2 says for the ATU
+  parameters set (tb's point) (2026-12-06).
 
 Decisions:
 - 0122 accepted by ON8ST on 2026-12-06 (proposal (b)).
