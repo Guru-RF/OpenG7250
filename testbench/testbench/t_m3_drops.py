@@ -84,9 +84,9 @@ def session_ends(ctx, row: str, event, after=None):
         if not o:
             return
         h.drain(0.05)
-        event(ctx, o)
+        got = event(ctx, o)  # an event may return the register pairs it read while it waited (WATCHDOG)
         if row != "RESET":  # a reset pushes nothing before it; after it the register reads RESET (Table A3-1 event 5)
-            pushed(ctx, row, h)
+            pushed(ctx, row, h, got if isinstance(got, list) else None)
         if after:
             after(ctx)
         with Host(ctx.net) as r:
@@ -125,7 +125,11 @@ def t_a3_01(ctx: Ctx):
         ctx.__dict__["_m3_why"] = str(e)
     in_session(ctx, "HOST_DISARM", lambda c, o: o.write([(TX_ARM, 0)], 0.2))  # its answer may carry the push
     session_ends(ctx, "RUN_CLEARED", lambda c, o: o.h.stop(settle=0))  # no read: the push stays for pushed()
-    session_ends(ctx, "WATCHDOG", lambda c, o: (o.h.mute(), radio_wait(c, WATCHDOG_S + 0.5)))  # the owner falls silent
+    # the owner falls silent; its socket is read meanwhile, keeping the register pairs: unread, a second of DDC0
+    # streaming can fill the UDP receive buffer, and the TX_ARM_STATE push at the watchdog's end is dropped (about one
+    # run in three on the model)
+    session_ends(ctx, "WATCHDOG", lambda c, o: (o.h.mute(), sum((parse_regs(d) for _, d, _ in
+                                                                o.h.recv(WATCHDOG_S + 0.5, PORT_REG)), []))[1])
 
     in_session(ctx, "MAINTENANCE", c3_change)  # before the power cycle below
     with Host(ctx.net) as h, Host(ctx.net) as b:  # 4: B's C&C takes the session over

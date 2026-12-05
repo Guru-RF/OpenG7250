@@ -62,6 +62,45 @@ class Pushed(unittest.TestCase):
         self.assertTrue(ctx.checks[0]["ok"])
 
 
+class WatchdogPushReadDuringTheWait(unittest.TestCase):
+    """T-A3-01's WATCHDOG row failed about one run in three: while the owner was silent the bench only slept, a second
+    of DDC0 streaming filled the UDP receive buffer, and the push at the watchdog's end was dropped. The event now reads
+    the socket while it waits and returns the register pairs; session_ends hands them to pushed()."""
+
+    def test_the_pairs_the_event_read_count(self):
+        from testbench.p2 import PORT_REG
+
+        class H:
+            def __init__(self, *a, **k):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def drain(self, t):
+                pass
+
+            def recv(self, timeout=0.5, from_port=None):
+                return []  # nothing left after the event: the push was read during the wait
+
+            def stop(self):
+                pass
+        o = mock.Mock(tok=7)
+        ctx = core.Ctx({"radio": {"ip": "192.0.2.1"}})
+        with mock.patch.object(D, "Host", H), mock.patch.object(D, "keyed_owner", lambda c, h: o), \
+                mock.patch.object(D, "new_session", lambda r: []), mock.patch.object(D, "judged", lambda *a: None):
+            D.session_ends(ctx, "WATCHDOG", lambda c, ow: [(TX_ARM_STATE, 3 << 16)])
+        self.assertEqual([c["ok"] for c in ctx.checks], [True])
+        ctx2 = core.Ctx({"radio": {"ip": "192.0.2.1"}})
+        with mock.patch.object(D, "Host", H), mock.patch.object(D, "keyed_owner", lambda c, h: o), \
+                mock.patch.object(D, "new_session", lambda r: []), mock.patch.object(D, "judged", lambda *a: None):
+            D.session_ends(ctx2, "WATCHDOG", lambda c, ow: None)  # an event that read nothing: as before
+        self.assertEqual([c["ok"] for c in ctx2.checks], [False])
+
+
 class Parts(unittest.TestCase):
     def test_without_the_fixtures_and_the_secret_the_rows_are_parts_and_no_pass(self):
         calls = []
