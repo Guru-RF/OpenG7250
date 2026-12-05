@@ -2,7 +2,7 @@
 
 - Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
 - Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0115, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0115 on 2026-12-05),
+  (`product-handover.md`); after 1.0 also 0067–0116, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0116 on 2026-12-05),
   listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
   radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
   gate G6 (0011).
@@ -1995,7 +1995,8 @@ relay of A3.9.
    (item 4), in which case the deferred changes that concern the TX RF-path state are applied
    and then the TX state of A3.1b, while deferred changes of the receive frequency alone stay
    deferred to the next unkey (item 3a; 0022 §86 item 3).
-   The wait is bounded by `t_rf_off` + `t_settle` from the edge, pending hardware (P-RF-2, P-RF-3; HIS-07, HIS-12). A
+   The wait is bounded by `t_rf_off` + `t_settle` from the edge, pending hardware (P-RF-2, P-RF-3; HIS-07, HIS-12); in
+   P-RF-3's threshold mode `t_rf_off` is its measured bound on the decay to `P_rf_off` (0116). A
    further change of the TX RF-path state requested during the wait (a DUC0 frequency that
    needs another state, an RF-path field the G7250 honours (B7), an antenna or ATU change), or
    reaching the bound, refuses the request, which is not latched (A3.1a). A change of the
@@ -4296,7 +4297,7 @@ Table P-1 — Pending hardware parameters
 |----|------|-----------|---------|-----|----------------------------|
 | P-RF-1 | board | Filter plan: which TX frequencies share one TX low-pass filter and relay state; which RX band-pass segment and preamplifier setting each receive frequency needs (SPI1 chains A and B, [HIS] HIS 85) | A3.1b, A3.9, part C C7.6 | HIS-07 | each `tx_band` entry is its own RF-path state; RX filters chosen per band from the chain B segments only once mapped; until then RX uses the widest segment the mapping allows, or none if unknown |
 | P-RF-2 | unit or board | Relay settle time `t_settle`; whether a relay may be commanded again before it has settled | A3.9a items 2, 3a; B10.5; Annex X1 D27 | HIS-07 | not applicable while TX is disabled |
-| P-RF-3 | board | RF-gone guard: forward-power threshold `P_rf_off` or guard time `t_rf_off`, with `t_rf_off` + `t_settle` ≤ 98.75 ms | A1.9, A3.9a items 1, 1a, 3; B10.5 | HIS-07, HIS-12 | not applicable while TX is disabled; a commanded reset waits the full `t_reset_wait` = 2 s if RF could be present |
+| P-RF-3 | board | RF-gone guard: forward-power threshold `P_rf_off` or guard time `t_rf_off`, with `t_rf_off` + `t_settle` ≤ 98.75 ms; in the threshold mode `t_rf_off` is the longest measured time for forward power to fall below `P_rf_off` after an unkey at the band maximum, which bounds the wait of A3.9a item 3 and enters the 98.75 ms check, while RF still counts as gone only below `P_rf_off` (0116) | A1.9, A3.9a items 1, 1a, 3; B10.5 | HIS-07, HIS-12 | not applicable while TX is disabled; a commanded reset waits the full `t_reset_wait` = 2 s if RF could be present |
 | P-RF-4 | board | RX step attenuator and preamplifier steps (chain B bits), attenuation during TX | A3.6, B7, part C C5.9 | HIS-07 | preamplifier off, attenuator at its first known position or unwritten; `G7250_ATT` absent; High Priority byte 1443 ignored and register group 6 absent (0101) |
 | P-RF-5 | board | RX default state: filters for the default receive frequency, preamplifier, attenuation | A3.6, B5.5 | HIS-07 | chain B output disabled (OE high, [HIS] HIS 85) until a known frame exists; then the P-RF-4 placeholder |
 | P-ANT-1 | board | Antenna selection (most likely PD13 latch bits 4–5, [HIS] HIS 85) and the default antenna after reset | A3.6, B8 `ANT_STATE`, part C C5.8 | HIS-06 | latch unwritten, its strobe PD13 held inactive (high) and never pulsed ([HIS] HIS 85); `ANT_STATE` = 0 (unknown); `G7250_ANT` reports 0 and a set is answered with `READ_ONLY`, as `ANT_SELECT` (0099) |
@@ -4308,7 +4309,7 @@ Table P-1 — Pending hardware parameters
 | P-PWR-5 | unit | Safe transmit bias per unit (DAC channels 2, 7, 8, [HIS] HIS 85) | A3.6 (firmware) | HIS-12 | bias channels at 0 (HIS 85) |
 | P-SEN-1 | unit | Detector laws and calibration of forward and reflected power, one calibration for the safety core and the host (0097); PEP or average detector; coupler position (record field `coupler`) | A3.4c, B4.9, B9 | HIS-08, HIS-11 | `coupler` = 0 (not reported); forward and reflected power reported as 0 with `SENSOR_VALID` clear |
 | P-SEN-2 | board | Sensor read rates and response times; detection time of a missing, stuck or out-of-range sensor | Table A3-2 | HIS-11 | sensors read, but not used for limits and not judged while TX is disabled (0090); the set value also gives the time after which a sensor counts as stuck |
-| P-SEN-3 | unit or board | "RF while not keyed": threshold (above the carrier leakage with all-zero DUC samples, at or below `P_rf_off`), blanking time `t_blank`, shortest CW element gap where the check runs | Table A3-2, A3.9a item 6, part C C8 | HIS-11, HIS-12 | the check runs with the forward-power sensor once P-SEN-1 is set; until then it is not available, which is one more reason TX stays disabled |
+| P-SEN-3 | unit or board | "RF while not keyed": threshold (above the carrier leakage with all-zero DUC samples, at or below `P_rf_off`), blanking time `t_blank`, shortest CW element gap where the check runs (a consequence of `t_blank` and the sensor's read period, stated for hosts: it adds no condition, the check starts `t_blank` after each element in every gap, A3.9a item 6) | Table A3-2, A3.9a item 6, part C C8 | HIS-11, HIS-12 | the check runs with the forward-power sensor once P-SEN-1 is set; until then it is not available, which is one more reason TX stays disabled |
 | P-SEN-4 | board | Time constant of the PA temperature filter | Table A3-2, A3.4a | HIS-11, HIS-12 | not applicable while TX is disabled |
 | P-SEN-5 | unit | Calibration of the receive signal level in dBm | part C C4 `RX_SENSORS` | HIS-11 | level reported uncalibrated, relative to full scale |
 | P-SEN-6 | unit or board | Conversion of each PA temperature sensor (0–3) and of the PA and supply current sensors from the raw word to m°C and mA; a per-unit offset only if the measurements show one (0102) | Table A3-2 (PA temperature, current), B8 `TLM_PA_TEMP`, `TLM_PA_CURRENT`, `TLM_SUPPLY_CURRENT` | HIS-11 | the registers invalid in `SENSOR_VALID`; the raw words readable (`GET_SENSORS_RAW`, 0098) |
@@ -4392,13 +4393,13 @@ Table P-4 — Encodings of the other values of Table P-1 (0106)
 | Id | Kind | Encoding |
 |---|---|---|
 | P-RF-2 | unit or board | `t_settle` (u32, µs); re-command before settled (u8: 0 no, 1 yes) |
-| P-RF-3 | board | mode (u8: 0 threshold `P_rf_off`, 1 guard time `t_rf_off`); `P_rf_off` (u32, mW); `t_rf_off` (u32, µs); the field the mode does not use is 0 |
+| P-RF-3 | board | mode (u8: 0 threshold `P_rf_off`, 1 guard time `t_rf_off`); `P_rf_off` (u32, mW); `t_rf_off` (u32, µs): in mode 1 the guard time, in mode 0 the measured decay bound to `P_rf_off` (0116); `P_rf_off` is 0 in mode 1 |
 | P-PWR-1 | unit | *n* (u8); per set: point count *k* (u8, 2–32), then *k* points of drive (u8, 0–255, increasing) and forward power (u32, mW, PEP); power between points is linear in drive; TCI `DRIVE` *d* uses drive *d* × 255 / 100 |
 | P-PWR-3 | board | margin on the PEP bound (u16, per mille) |
 | P-PWR-4 | board | PA needs faster protection than Table A3-2 (u8: 0 no, 1 yes); the reaction time it needs (u32, µs): above 0 with the flag 1, and 0 with the flag 0; always 5 bytes |
 | P-PWR-5 | unit | transmit bias, DAC codes for channels 2, 7 and 8 (3 × u16, the DAC's own code) |
 | P-SEN-2 | board | count (u8, at least 1); per sensor: kind and index (u8, u8, as 0098; each pair at most once), read period (u32, µs), response time (u32, µs), detection time of missing, stuck or out of range (u32, ms), each above 0 |
-| P-SEN-3 | unit or board | threshold (u32, mW); `t_blank` (u32, µs); shortest CW element gap where the check runs (u32, µs) |
+| P-SEN-3 | unit or board | threshold (u32, mW); `t_blank` (u32, µs); shortest CW element gap where the check runs (u32, µs; stated, not a further condition: A3.9a item 6) |
 | P-SEN-4 | board | time constant of the PA temperature filter (u32, ms) |
 | P-SEN-5 | unit | *n* (u8, 1–16); per set, by receive frequency range: start (u32, Hz), stop (u32, Hz, above start), level at ADC full scale (i32, 0.01 dBm); the ranges in rising order, not overlapping |
 | P-TIM-1 | board | delay from the DUC input to the coupler (u32, ns) |
