@@ -210,6 +210,9 @@ pub struct Config {
     /// 0094 (b): S2 and T3 (P-PWR-2) are board values held by the build, not by the calibration set; build_pwr2:
     /// whether this build holds them (--build-pwr2 on|off, default on)
     pub build_pwr2: bool,
+    /// The build's P-RF-3 (a board value, 0094 (b)): (mode, P_rf_off mW), mode 0 threshold, 1 guard time; None: a
+    /// build without it. 0119 joins P-SEN-3's threshold to it (--build-prf3 mode0:<mW>|mode1|off, default mode1).
+    pub build_prf3: Option<(u8, u32)>,
     /// The TX IQ underrun unkey of B10.5 (reason 3): on by default since the bench feeds DUC I&Q wherever it keys
     /// PTT (step 3 of the coordinator's plan, 30 Nov 2026); --underrun off turns it off.
     pub underrun: bool,
@@ -247,6 +250,7 @@ impl Default for Config {
             f1_open: false,
             measurement_build: false,
             build_pwr2: true,
+            build_prf3: Some((1, 0)),
             underrun: true,
             relays_settle: false,
             t_rf_off_ms: 0,
@@ -515,6 +519,9 @@ pub struct Radio {
     pub resets: u64,
     /// The stored calibration set (A1.12); kept by FACTORY_RESET, lost only with the model.
     pub cal: Option<Calibration>,
+    /// 0120: the stored entries this build does not accept (as SET_CALIBRATION would check them now, 0119 rules
+    /// included), found at the start: they count as not held; the set itself stays as stored.
+    pub cal_unheld: Vec<String>,
     /// The CWX keyer of B10.5a (0046).
     pub keyer: Keyer,
     /// The ATU tune cycle of A3.9b (0047).
@@ -746,6 +753,7 @@ impl Radio {
             mgmt: Some(Mgmt::new(now)),
             resets: 0,
             cal,
+            cal_unheld: Vec::new(),
             keyer: Keyer::new(keyer::Settings { iambic: false, mode_b: false, strict: false, speed: 0, weight: 50 }),
             keylog: None,
             sensors: Default::default(),
@@ -795,7 +803,39 @@ impl Radio {
         // the factory image in slot A, confirmed
         r.fw.slots[0] = Some(Image { version: r.cfg.fw, len: 0, sha: [0; 32], good: true, integ: 1, corrupt: false });
         r.logf("start after power-on: log lost");
+        r.check_stored_set();
         r
+    }
+
+    /// 0119: whether a set's entry keeps the rules that join it to this build's board values. Today one: P-SEN-3's
+    /// threshold (its first u32, mW) at or below P_rf_off while the build's P-RF-3 is in mode 0.
+    pub fn build_rules_ok(&self, id: &str, v: &[u8]) -> bool {
+        match (id, self.cfg.build_prf3) {
+            ("P-SEN-3", Some((0, p_rf_off))) if v.len() >= 4 => u32::from_be_bytes([v[0], v[1], v[2], v[3]]) <= p_rf_off,
+            _ => true,
+        }
+    }
+
+    /// 0120 at every start: each stored entry checked as SET_CALIBRATION would check it now (decoding and 0119's
+    /// rules); a failing one counts as not held, logged once per start with its id; the set is kept as stored.
+    pub fn check_stored_set(&mut self) {
+        let bad: Vec<String> = self.cal.as_ref().map_or(Vec::new(), |c| c.entries.iter()
+            .filter(|(k, v)| !(crate::encodings::decodes(k, v) && self.build_rules_ok(k, v)))
+            .map(|(k, _)| k.clone()).collect());
+        for k in &bad {
+            self.logf(&format!("calibration: stored {k} not accepted by this build: not held (0120)"));
+        }
+        self.cal_unheld = bad;
+        self.rebuild_record();
+    }
+
+    /// The stored set as held: without the entries this build does not accept (0120).
+    fn held_cal(&self) -> Option<Calibration> {
+        self.cal.as_ref().map(|c| {
+            let mut h = c.clone();
+            h.entries.retain(|(k, _)| !self.cal_unheld.contains(k));
+            h
+        })
     }
 
     /// Stop everything for an update (A1.8; 0022 §10): the P2 session ends, the arm drops with
@@ -938,21 +978,28 @@ impl Radio {
         if UNIT_IDS.contains(&id) {
             return self.has_param(id);
         }
-        if id == "P-PWR-2" { self.cfg.build_pwr2 } else { true }
+        match id {
+            "P-PWR-2" => self.cfg.build_pwr2,
+            "P-RF-3" => self.cfg.build_prf3.is_some(),
+            _ => true,
+        }
     }
     /// PA temperature sensor 0's law from the stored P-SEN-6 (Table P-4; 0102 point 4), if it gives one.
     pub fn pa_temp_law(&self) -> Option<crate::encodings::Law> {
+        if !self.has_param("P-SEN-6") {
+            return None;
+        }
         let v = self.cal.as_ref()?.entries.iter().find(|(k, _)| k == "P-SEN-6")?.1.clone();
         crate::encodings::sen6(&v)?.into_iter().find(|(p, _)| *p == (2, 0)).map(|(_, l)| l)
     }
     /// Values that need the calibration set (A1.12 item 4): S2 and T3 are part of P-PWR-2.
     pub fn has_param(&self, id: &str) -> bool {
-        self.cal.as_ref().map_or(false, |c| c.has(id))
+        self.cal.as_ref().map_or(false, |c| c.has(id)) && !self.cal_unheld.iter().any(|k| k == id)
     }
     /// Rebuild the record after a calibration change; only while no session runs (A1.12 item 1).
     pub fn rebuild_record(&mut self) {
         // 0094 (b): tx bit 4 needs the unit values in the set and the board values in the build
-        let complete = self.cal.as_ref().map_or(false, |c| c.complete_for(true)) && self.cfg.build_pwr2;
+        let complete = self.held_cal().map_or(false, |c| c.complete_for(true)) && self.cfg.build_pwr2;
         self.record = cap::build(&self.cfg, complete, self.has_param("P-RX-2"));
         // 0095: a P-SEN-1 of Table P-2 fills cal_info, cal_supply_c, cal_power and coupler (B4.8; B4.7)
         let sen1 = self.cal.as_ref().and_then(|c| c.entries.iter().find(|(k, _)| k == "P-SEN-1"))
@@ -3492,6 +3539,7 @@ impl Radio {
         if unexpected {
             self.logf("start: unexpected stop");
         }
+        self.check_stored_set(); // 0120: the stored entries this build does not accept, at every start
         // A3.5: a processor watchdog reset seen at start-up is the fault WDT_RESET_AT_START, class 1 (T-A3-15,
         // T-A3-38); nothing is armed at a start, so the drop reason stays RESET
         if cause == "watchdog" {

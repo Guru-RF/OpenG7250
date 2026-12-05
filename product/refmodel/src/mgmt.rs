@@ -637,8 +637,14 @@ impl Mgmt {
                     r.logf(&format!("calibration refused: does not decode (Annex P): {}", bad.join(", ")));
                     (st::INVALID_CONFIG, vec![], None)
                 }
+                // 0119: a rule that joins a set value to a board value is checked against the build's value
+                Some(c) if c.entries.iter().any(|(k, v)| !r.build_rules_ok(k, v)) => {
+                    r.logf("calibration refused: P-SEN-3's threshold above the build's P_rf_off (P-RF-3 mode 0; 0119)");
+                    (st::INVALID_CONFIG, vec![], None)
+                }
                 Some(c) => {
                     let complete = c.complete_for(true);
+                    r.cal_unheld.clear(); // a new set is validated as a whole (0120 point 5)
                     let id = c.id;
                     r.logf(&format!("calibration set by {} ({} entries, complete {complete})", rx.src, c.entries.len()));
                     if let Some((_, v)) = c.entries.iter().find(|(k, _)| k == "P-RX-2") {
@@ -1416,7 +1422,7 @@ fn cal_structure_ok(p: &[u8]) -> bool {
 }
 
 /// `p0102`: 0102 (proposed) adds P-SEN-6 to Annex P, so a set may hold it (under 0094 a unit value, spec 7de364e).
-fn parse_cal(p: &[u8], p0102: bool) -> Option<Calibration> {
+pub fn parse_cal(p: &[u8], p0102: bool) -> Option<Calibration> {
     if p.len() < 5 {
         return None;
     }

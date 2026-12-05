@@ -54,6 +54,8 @@ fn main() {
             "--tx" => cfg.calibrated = v == "unlocked",
             // 0094 (b): whether the build holds the board values S2 and T3 (P-PWR-2); only with --proposed 0094
             "--build-pwr2" => cfg.build_pwr2 = match v.as_str() { "on" => true, "off" => false, o => panic!("--build-pwr2 on|off, not {o}") },
+            // the build's P-RF-3 (0119): mode0:<P_rf_off mW>, mode1 (the default) or off (a build without it)
+            "--build-prf3" => cfg.build_prf3 = parse_prf3(&v).unwrap_or_else(|| panic!("--build-prf3 mode0:<mW>|mode1|off, not {v}")),
             // calibration set at start: none (DDC0 not offered, TX frozen), rx (P-RX-2 only: DDC0
             // offered, TX frozen; the default), full (complete simulated set, as --tx unlocked)
             "--cal" => match v.as_str() {
@@ -142,7 +144,7 @@ fn main() {
         }
     });
 
-    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "sensor.set", "pa.detector", "pa.observe", "rf.log", "duc.fifo"];
+    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "cal.plant", "build.prf3", "sensor.set", "pa.detector", "pa.observe", "rf.log", "duc.fifo"];
     if cfg.f1_open {
         fixtures.push("installer.state");
     }
@@ -185,6 +187,8 @@ fn main() {
                               // the PA transfer the model simulates (P-PWR-1's stand-in): P = pa_full_mw x (drive / 255)^2
                               ("pa_full_mw", J::Num(g7250_refmodel::pa::P_FULL_MW)),
                               ("build_pwr2", J::Bool(cfg.build_pwr2)),
+                              ("build_prf3", match cfg.build_prf3 { None => J::Str("off".into()),
+                                  Some((0, p)) => J::Str(format!("mode0:{p}")), Some(_) => J::Str("mode1".into()) }),
                               ("sensor_conv", J::obj(g7250_refmodel::safety::SIM_CONV.iter().map(|(n, _, sc, off)|
                                   (*n, J::Arr(vec![J::Num(*sc as f64), J::Num(*off as f64)]))).collect())),
                               ("measurement_build", J::Bool(cfg.measurement_build))])),
@@ -297,6 +301,15 @@ fn main() {
         if !busy {
             std::thread::sleep(Duration::from_micros(200));
         }
+    }
+}
+
+/// --build-prf3 and the fixture build.prf3: "mode0:<mW>" (P_rf_off above 0), "mode1" or "off".
+fn parse_prf3(v: &str) -> Option<Option<(u8, u32)>> {
+    match v {
+        "off" => Some(None),
+        "mode1" => Some(Some((1, 0))),
+        _ => v.strip_prefix("mode0:").and_then(|p| p.parse::<u32>().ok()).filter(|p| *p > 0).map(|p| Some((0, p))),
     }
 }
 
@@ -537,6 +550,30 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
                 r.stop(if log { Some("restart: stop 1") } else { None });
             }
             ok(J::Null)
+        }
+        "cal.plant" => {
+            // model only (0120; T-A1-107, T-A1-108): a stored calibration set as an earlier build wrote it, placed in
+            // the store outside SET_CALIBRATION (its entries not checked now); the next start checks it (0120)
+            let Some(set) = args.get("set").and_then(|v| v.as_str()) else { return err("cal.plant: set (hex) missing") };
+            match g7250_refmodel::mgmt::parse_cal(&unhex(set), true) {
+                Some(c) => {
+                    r.cal = Some(c);
+                    ok(J::Null)
+                }
+                None => err("cal.plant: not a SET_CALIBRATION payload (Table M-5)"),
+            }
+        }
+        "build.prf3" => {
+            // model only (0119; T-A1-107): this build's P-RF-3 as another build would hold it, from now on:
+            // {"value": "mode0:<mW>" | "mode1" | "off"}
+            let v = args.get("value").and_then(|v| v.as_str()).unwrap_or("");
+            match parse_prf3(v) {
+                Some(p) => {
+                    r.cfg.build_prf3 = p;
+                    ok(J::Null)
+                }
+                None => err("build.prf3: value mode0:<mW> (above 0), mode1 or off"),
+            }
         }
         "c3.lose" => {
             // model only: the C-3 record cannot be read from the next start on, as after a double ECC

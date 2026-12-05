@@ -1284,3 +1284,122 @@ def t_a1_104(ctx: Ctx):
                None if st is None else (st & 0xF, st >> 8 & 0xFF), (0, NOT_CALIBRATED_ARM))
         h.stop()
     ctx.part("a release build answers 16: judged on a release build")
+
+
+# ---- 0119, 0120 (accepted 5 Dec 2026): set values against build values; a stored set this build does not accept ----
+def encoded_entries(sen3_mw: int | None = None, sen6: bytes | None = None) -> dict:
+    """The simulated set's entries (every encoded unit value of the freeze rule, spec point 7) as a dict, with
+    P-SEN-3's threshold (its first u32, mW) or P-SEN-6 replaced where given."""
+    from .encodings import simulated
+    from .mgmt import FREEZE_SET
+    from .t_mgmt import MODEL_SIMULATED, UNIT_IDS, simulated_prx2
+    e = {p: (simulated_prx2() if p == "P-RX-2" else simulated(p)) for p in FREEZE_SET
+         if p in UNIT_IDS and p not in MODEL_SIMULATED}
+    if sen3_mw is not None:
+        e["P-SEN-3"] = _u32(sen3_mw) + e["P-SEN-3"][4:]
+    if sen6 is not None:
+        e["P-SEN-6"] = sen6
+    return e
+
+
+def plant(ctx, entries: dict, how: str = "power.cycle"):
+    """cal.plant (reference model): the set stored as an earlier build wrote it, outside SET_CALIBRATION; then a
+    start, at which the firmware checks it (0120)."""
+    from .mgmt import calibration_payload
+    from .p2 import wait_reachable
+    ctx.fixture("cal.plant", set=calibration_payload(entries, date=1_764_547_200, source="earlier build").hex())
+    ctx.fixture(how)
+    wait_reachable(ctx, f"the start after the planted set ({how})", 40)
+
+
+def start_lines(ctx, pid: str) -> int:
+    """How many entries of the running run's log name the id."""
+    from .t_stale import run_texts
+    return sum(1 for t in run_texts(ctx) if pid in t)
+
+
+@test("T-A1-107")
+def t_a1_107(ctx: Ctx):
+    """0119: with a simulated build P-RF-3 in mode 0, P_rf_off 500 mW (reference model), a set with a P-SEN-3 threshold
+    of 600 mW gets 48 and changes nothing, one of 400 mW is accepted; a stored set with 600 mW written under a build
+    without P-RF-3 counts P-SEN-3 as not held after the start, so tx bit 4 stays 0; with P-RF-3 in mode 1 the
+    threshold has no such bound (A1.12 items 1 and 3)."""
+    from .t_mgmt import SIM_NOTE, set_completes, tx_bit4
+    from .t_update import secret, updating
+    for fx in ("build.prf3", "cal.plant", "power.cycle"):
+        ctx.need(fx)
+    build0 = (ctx.endpoint.get("model") or {}).get("build_prf3", "mode1")
+    s = secret(ctx)
+    with updating(ctx, s, restart_at_end=False) as u:
+        before = cal_read(u)
+    try:
+        ctx.fixture("build.prf3", value="mode0:500")
+        with updating(ctx, s, restart_at_end=False) as u:
+            ctx.eq("build P-RF-3 mode 0, P_rf_off 500 mW: a P-SEN-3 threshold of 600 mW gets 48",
+                   cal_write(ctx, u, encoded_entries(600)), 48)
+            ctx.eq("and changes nothing (GET_CALIBRATION as before)", cal_read(u), before)
+            ctx.eq("a threshold of 400 mW: 0", cal_write(ctx, u, encoded_entries(400)), 0)
+        if set_completes(ctx):
+            ctx.notes.append(SIM_NOTE)
+            with Host(ctx.net) as h:
+                ctx.eq("with 400 mW the set completes the rule here: tx bit 4 = 1 (the control)", tx_bit4(h), 1)
+        plant(ctx, encoded_entries(600))
+        with Host(ctx.net) as h:
+            ctx.eq("a stored set with 600 mW (an earlier build's): P-SEN-3 not held after the start, tx bit 4 = 0",
+                   tx_bit4(h), 0)
+        ctx.eq("the start logs P-SEN-3 (once)", start_lines(ctx, "P-SEN-3"), 1)
+        ctx.fixture("build.prf3", value="mode1")
+        with updating(ctx, s, restart_at_end=False) as u:
+            ctx.eq("build P-RF-3 mode 1: a threshold of 600 mW has no such bound: 0",
+                   cal_write(ctx, u, encoded_entries(600)), 0)
+    finally:
+        ctx.fixture("build.prf3", value=build0)
+        with updating(ctx, s, restart_at_end=False) as u:
+            put_back_calibration(ctx, u, before)
+
+
+@test("T-A1-108")
+def t_a1_108(ctx: Ctx):
+    """0120: a stored set with a valid P-RX-2 and a P-SEN-6 this build refuses (a linear scale of 0, written under an
+    earlier build; reference model): after the start DDC0 runs with P-RX-2, the P-SEN-6 registers stay invalid in
+    SENSOR_VALID, tx bit 4 is 0, GET_CALIBRATION returns the set unchanged, and the log names P-SEN-6 once per start
+    (A1.12 item 2; A1.7)."""
+    from .mgmt import parse_calibration
+    from .p2 import PORT_DDC0, ddc0_offered
+    from .t_mgmt import tx_bit4
+    from .t_update import secret, updating
+    for fx in ("cal.plant", "power.cycle"):
+        ctx.need(fx)
+    SENSOR_VALID = 0x0307
+    s = secret(ctx)
+    with updating(ctx, s, restart_at_end=False) as u:
+        before = cal_read(u)
+    bad6 = bytes([1, 2, 0, 0]) + _u32(-50_000) + _u32(0)  # linear, scale 0: refused since spec dcfccb3
+    planted = encoded_entries(sen6=bad6)
+    try:
+        for n, how in enumerate(("power.cycle", "power.cycle")):
+            if n == 0:
+                plant(ctx, planted, how)
+            else:
+                ctx.fixture(how)
+                from .p2 import wait_reachable
+                wait_reachable(ctx, f"a second start ({how})", 40)
+            label = "after the start" if n == 0 else f"after a second start ({how})"
+            with Host(ctx.net) as h:
+                ctx.check(f"{label}: DDC0 offered by the stored P-RX-2 (record streams bit 0)", ddc0_offered(ctx, h), "")
+                h.start()
+                got = h.recv_alive(0.3, PORT_DDC0)
+                ctx.check(f"{label}: DDC0 runs", len(got) > 0, f"{len(got)} DDC0 packets in 0.3 s")
+                v = read(h, SENSOR_VALID)
+                ctx.eq(f"{label}: the P-SEN-6 registers invalid (SENSOR_VALID bit 2)", None if v is None else v >> 2 & 1, 0)
+                h.stop()
+            with Host(ctx.net) as h:
+                ctx.eq(f"{label}: tx bit 4 = 0", tx_bit4(h), 0)
+            with updating(ctx, s, restart_at_end=False) as u:
+                got = cal_read(u)
+            ctx.eq(f"{label}: GET_CALIBRATION returns the set as stored (entries, date, source)",
+                   None if got is None else parse_calibration(got)[1:], (1_764_547_200, "earlier build", planted))
+            ctx.eq(f"{label}: the log names P-SEN-6 once in this start", start_lines(ctx, "P-SEN-6"), 1)
+    finally:
+        with updating(ctx, s, restart_at_end=False) as u:
+            put_back_calibration(ctx, u, before)

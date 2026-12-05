@@ -123,3 +123,28 @@ class EncodedOnly(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StoredSets(unittest.TestCase):
+    """0119, 0120 (T-A1-107, T-A1-108): the entries the bench writes or plants, and the planted payload."""
+
+    def test_encoded_entries_and_their_replacements(self):
+        from unittest import mock
+        from testbench import t_proposed
+        from testbench.encodings import simulated
+        e = t_proposed.encoded_entries()
+        self.assertEqual(e, entries(simulated_set()))
+        e = t_proposed.encoded_entries(sen3_mw=600, sen6=b"\x01")
+        self.assertEqual(int.from_bytes(e["P-SEN-3"][:4], "big"), 600)
+        self.assertEqual(e["P-SEN-3"][4:], simulated("P-SEN-3")[4:])
+        self.assertEqual(e["P-SEN-6"], b"\x01")
+        calls = []
+
+        class C:
+            def fixture(self, op, **a):
+                calls.append((op, a))
+        with mock.patch("testbench.p2.wait_reachable", lambda *a, **k: 0.0):
+            t_proposed.plant(C(), {"P-RX-2": b"\x00\x01"})
+        self.assertEqual([op for op, _ in calls], ["cal.plant", "power.cycle"])
+        payload = bytes.fromhex(calls[0][1]["set"])
+        self.assertIn(b"earlier build", payload)

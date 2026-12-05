@@ -732,3 +732,66 @@ fn limit_fwd_power_against_the_loosest_band_0118() {
     b.to(h, port::HIGH_PRIORITY, &hp(15.0e6));
     assert_eq!(w(&mut b, 0).0, Some(100_000), "0 outside every TX range: the loosest band's");
 }
+
+fn encoded_set(sen3_mw: u32, sen6: Option<Vec<u8>>) -> Vec<u8> {
+    use g7250_refmodel::radio::{FREEZE_EXTRA, FREEZE_SET, MODEL_SIMULATED, UNIT_IDS};
+    let mut e: Vec<(&str, Vec<u8>)> = FREEZE_SET.iter().chain(FREEZE_EXTRA.iter()).copied()
+        .filter(|p| UNIT_IDS.contains(p) && !MODEL_SIMULATED.contains(p))
+        .map(|p| (p, if p == "P-RX-2" { g7250_refmodel::prx2::simulated() } else { g7250_refmodel::encodings::simulated(p).unwrap() }))
+        .collect();
+    for (k, v) in e.iter_mut() {
+        if *k == "P-SEN-3" {
+            v[0..4].copy_from_slice(&sen3_mw.to_be_bytes());
+        }
+        if *k == "P-SEN-6" {
+            if let Some(s) = &sen6 {
+                *v = s.clone();
+            }
+        }
+    }
+    cal(&e)
+}
+
+/// T-A1-107 (0119): with the build's P-RF-3 in mode 0 (P_rf_off 500 mW), P-SEN-3's threshold above it gets 48 and
+/// changes nothing, at or below it is accepted; a stored set with 600 mW from a build without P-RF-3 counts P-SEN-3
+/// as not held at the next start, so tx bit 4 stays 0; in mode 1 there is no such bound.
+#[test]
+fn p_sen_3_against_the_build_s_p_rf_3_0119() {
+    let mut b = Bench::new(Config { rx_params: false, build_prf3: Some((0, 500)), ..Config::default() });
+    let before = b.plain(A, GET_CALIBRATION, &[]).p;
+    assert_eq!(b.req(A, SET_CALIBRATION, &encoded_set(600, None)).status, st::INVALID_CONFIG);
+    assert_eq!(b.plain(A, GET_CALIBRATION, &[]).p, before, "nothing changed");
+    assert_eq!(b.req(A, SET_CALIBRATION, &encoded_set(400, None)).status, st::OK);
+    assert!(b.r.tx_calibrated());
+    // a set from a build without P-RF-3, planted as stored: at the start P-SEN-3 is not held
+    b.r.cal = g7250_refmodel::mgmt::parse_cal(&encoded_set(600, None), true);
+    b.r.reset("power-on", None);
+    assert_eq!(b.r.cal_unheld, vec!["P-SEN-3".to_string()]);
+    assert!(!b.r.tx_calibrated() && !b.r.has_param("P-SEN-3"));
+    assert_eq!(b.r.log.iter().filter(|e| e.2.contains("stored P-SEN-3 not accepted")).count(), 1);
+    // mode 1: no bound
+    b.r.cfg.build_prf3 = Some((1, 0));
+    b.r.reset("power-on", None);
+    assert!(b.r.cal_unheld.is_empty() && b.r.tx_calibrated());
+}
+
+/// T-A1-108 (0120): a stored set with a valid P-RX-2 and a P-SEN-6 this build refuses (a linear scale of 0): after
+/// the start DDC0 is offered by P-RX-2, PA temperature has no law, tx bit 4 is 0, GET_CALIBRATION returns the set
+/// unchanged, and the log names P-SEN-6 once per start.
+#[test]
+fn a_stored_entry_this_build_refuses_is_not_held_0120() {
+    let mut b = Bench::new(Config { rx_params: false, ..Config::default() });
+    let bad6 = [vec![1u8, 2, 0, 0], 5i32.to_be_bytes().to_vec(), 0i32.to_be_bytes().to_vec()].concat();
+    let p = encoded_set(500, Some(bad6));
+    b.r.cal = g7250_refmodel::mgmt::parse_cal(&p, true);
+    let stored = b.plain(A, GET_CALIBRATION, &[]).p;
+    for n in 1..=2 {
+        b.r.reset("software", None);
+        assert_eq!(b.r.cal_unheld, vec!["P-SEN-6".to_string()]);
+        assert!(b.r.has_param("P-RX-2") && b.r.record[0x0C] & 1 == 1, "DDC0 offered by P-RX-2");
+        assert_eq!(b.r.pa_temp_law(), None);
+        assert!(!b.r.tx_calibrated());
+        assert_eq!(b.plain(A, GET_CALIBRATION, &[]).p, stored, "the set as stored");
+        assert_eq!(b.r.log.iter().filter(|e| e.2.contains("stored P-SEN-6 not accepted")).count(), n, "once per start");
+    }
+}
