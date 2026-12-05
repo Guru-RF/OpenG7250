@@ -2574,7 +2574,9 @@ B3.9 **Other port-1024 commands.**
   the G7250's MAC address sets the IP address in bytes 11–14; 0.0.0.0 selects DHCP; the G7250
   stores it and responds with a Discovery reply ([P2] Set IP Address packet; Command reply
   packet, "Set IP"). The G7250 MUST NOT add preconditions: no refusal while armed or while a
-  P2 session runs, and no option to disable it (0008 point 6). The change MUST be logged with
+  P2 session runs, and no option to disable it (0008 point 6). The rate limit of B3.2 and B11.14 is no
+  precondition either: it limits the Discovery reply to a Set IP, as any discovery reply, but a Set IP
+  above it is still applied and only its reply is dropped. The change MUST be logged with
   its source address (A1.7; 0008 L-2), which is not visible on the wire. The stored value is
   the network configuration of A1.6 (C-1), applied after the reply, with the fallback on an
   address conflict (0008 point 6; C-4). Applying a new address ends the network set-up of a

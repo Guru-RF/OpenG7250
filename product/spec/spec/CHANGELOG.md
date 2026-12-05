@@ -270,6 +270,8 @@ Clarifications that change no decision, each with its commit on `spec/draft`:
 - Test rows cite their sections: 76 rows that named no section now cite the 34 sections that
   `analysis/coverage-audit-m1-m5.md` section 2 assigns them to; no test changes what it judges
   (`befde40`).
+- B3.9 Set IP: the discovery rate limit (B3.2, B11.14) limits only the Discovery reply to a Set IP;
+  the Set IP itself is applied whatever the load, as "no preconditions" says (2026-12-05).
 - Table B8-3, stream reasons: the order ranks only the reasons that apply to a stream; each
   General-packet refusal applies to the streams its section names, so the wideband byte takes none
   (2026-12-05).
