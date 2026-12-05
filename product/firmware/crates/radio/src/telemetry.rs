@@ -583,6 +583,20 @@ impl TlmClock {
     }
 }
 
+/// One sensor step's inputs, from the latest reading (B9; Table A3-2): the sample the limits act
+/// on (keypath.rs `on_sample`) and the telemetry registers, through the laws in force: the
+/// stored set's valid P-SEN-1 for the band of the DUC0 frequency in force
+/// ([`crate::calset::sensor_cal_for`]) and P-SEN-6 of this build ([`P_SEN_6`]). With no reading
+/// or no law a value is `None` (not judged as a value; the plausibility row judges a missing
+/// sensor). The board's sensor step is this and the key path (PLAN 34: host-testable).
+pub fn limits_input(raw: Option<&Raw>, p_sen_1: Option<&crate::calset::PSen1>, band: Option<usize>, now_ms: u64) -> (g7250_safety::limits::Sample, Registers) {
+    let cal = crate::calset::sensor_cal_for(p_sen_1, band, raw).with_p_sen_6(P_SEN_6.as_ref());
+    let v = raw.map(|r| cal.values(r)).unwrap_or_default();
+    let regs = Registers::from_reading(raw, Some(&cal));
+    let s = g7250_safety::limits::Sample { now_ms, fwd_mw: v.fwd_mw, rev_mw: v.rev_mw, pa_temp_mc: v.pa_temp_mc, supply_mv: v.supply_mv, current_ma: v.pa_current_ma, ..Default::default() };
+    (s, regs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
