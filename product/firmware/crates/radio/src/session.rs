@@ -856,6 +856,26 @@ mod tests {
     }
 
     #[test]
+    fn the_wideband_and_byte_37_fields_are_parsed_from_the_wire_b6_10_b6_6() {
+        // Byte 23: only bit [0] (ADC0) is the enable; other ADCs' bits are not followed (B6.10).
+        let mut p = general(false, 0);
+        for (b23, on) in [(0x00u8, false), (0x01, true), (0x02, false), (0xFE, false), (0xFF, true)] {
+            p[23] = b23;
+            assert_eq!(General::parse(&p).wb_enable, on, "byte 23 = {b23:#04x}");
+        }
+        // Bytes 24-28 as sent, in order (B6.10; X1 D14 reads them).
+        p[24..29].copy_from_slice(&[0x02, 0x00, 16, 50, 8]);
+        assert_eq!(General::parse(&p).wb_params, [0x02, 0x00, 16, 50, 8]);
+        // Byte 37: bit [0] time stamp, [1] VITA-49, [2] VNA, [3] phase word, each alone (B6.6, B3.8).
+        for (bit, want) in [(0u8, (true, false, false, false)), (1, (false, true, false, false)), (2, (false, false, true, false)), (3, (false, false, false, true))] {
+            let mut q = general(false, 0);
+            q[37] = 1 << bit;
+            let g = General::parse(&q);
+            assert_eq!((g.timestamp, g.vita, g.vna, g.phase_word), want, "byte 37 bit {bit}");
+        }
+    }
+
+    #[test]
     fn nothing_beyond_the_bytes_read_is_parsed() {
         // The net loop reads HP_BYTES_USED and DDC_BYTES_USED and zero-fills the rest (0054).
         let mut full = std::vec![0xA5u8; 1444];
