@@ -201,6 +201,8 @@ window opens (A1.10).
 
 ## 6. Open before r1.0 is released
 
+The full list, with what "done" means for each item, is `analysis/r1.0-pr-checklist.md`.
+
 - The 1.1 tag holding 0067–0116 (ON8ST).
 - The firmware's run-time TX path and key sequence (fw-m3; `analysis/m4-firmware-tx-path.md`), then
   M3 and M4 closed as 0092 and 0109 say (ON8ST).
