@@ -117,6 +117,8 @@ pub struct P2 {
     was_keyed: bool,
     /// The notices to every old owner within 5 s of its takeover (A2.4; g7250_radio::notice).
     notices: g7250_radio::notice::Notices,
+    /// The status registers pushed on change with no event of their own (B8.2; radio::pushed).
+    pushed: g7250_radio::pushed::Pushed,
     /// The unasked record is due: sent from the next ticks, not in the pass that starts the
     /// session, in parts of RECORD_PART pairs, one part per tick, so that no tick holds the
     /// whole 1246-byte send (0054). B4.4 item 2 asks for one record, not one packet (only the
@@ -197,6 +199,7 @@ impl P2 {
             addr_of_mut!((*p).dropped_reg_short).write(0);
             addr_of_mut!((*p).was_keyed).write(false);
             addr_of_mut!((*p).notices).write(g7250_radio::notice::Notices::new());
+            addr_of_mut!((*p).pushed).write(g7250_radio::pushed::Pushed::new());
             addr_of_mut!((*p).record_due).write(false);
             addr_of_mut!((*p).record_next).write(None);
             addr_of_mut!((*p).max_events_us).write(0);
@@ -215,7 +218,7 @@ impl P2 {
     /// names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, rx_overrun: _, seq_status: _, seq7250: _, last_unasked: _, unasked_sent: _, record_last: _, record_total: _, not_owner_last: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notices: _, record_due: _, record_next: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _ } = s;
+        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, rx_overrun: _, seq_status: _, seq7250: _, last_unasked: _, unasked_sent: _, record_last: _, record_total: _, not_owner_last: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, record_due: _, record_next: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _ } = s;
     }
 
     /// Open the P2 sockets (Table B2-1). Port 1028 is never opened (0017).
@@ -306,7 +309,25 @@ impl P2 {
     fn send_regs(&mut self, chip: &mut Chip, to: Addr, pairs: &[Pair]) {
         let t = embassy_time::Instant::now();
         Self::send_counted(chip, &mut self.seq7250.owner, to, pairs);
+        self.pushed.note(pairs);
         self.max_send_us = self.max_send_us.max(t.elapsed().as_micros());
+    }
+
+    /// `LINK_STATUS`, `WATCHDOG_STATE`, `TX_ARM_TOKEN` and `TX_ARM_STATE` to the owner when their
+    /// value in force differs from the last one it was sent (B8.2; Table B8-2 "on change", "on
+    /// every change"; radio::pushed). Once per step.
+    fn push_changed(&mut self, chip: &mut Chip) {
+        let Some(dest) = self.session.register_destination() else { return };
+        let now = [
+            (regmap::addr::LINK_STATUS, self.regs.link_status),
+            (regmap::addr::TX_ARM_TOKEN, self.tx.token()),
+            (regmap::addr::TX_ARM_STATE, self.tx.arm_state_reg()),
+            (regmap::addr::WATCHDOG_STATE, self.regs.watchdog_state()),
+        ];
+        let due = self.pushed.due(&now);
+        if !due.is_empty() {
+            self.send_regs(chip, dest, &due);
+        }
     }
 
     /// Register packets to a host that is not the owner, on the non-owner counter (B2.7; 0051).
@@ -453,6 +474,8 @@ impl P2 {
             self.ddc0.session_event(e);
             match *e {
                 Event::Ended { owner, reason } => {
+                    // The next owner gets the session-start pairs first (radio::pushed).
+                    self.pushed.session_end();
                     let r = match reason {
                         EndReason::Stop => DropReason::RunCleared,
                         EndReason::Watchdog => DropReason::Watchdog,
@@ -972,6 +995,8 @@ impl P2 {
                 let _ = chip.udp_send(S1025, owner.0, owner.1, &b);
             }
         }
+        // The status registers changed since the owner last got them (B8.2; radio::pushed).
+        self.push_changed(chip);
         self.ddc0_pass(chip);
     }
 
