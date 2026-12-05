@@ -19,6 +19,17 @@ testbench/catalogue/catalogue.json
 # Cargo lock files carry the crates.io checksums of the Rust dependencies.
 product/firmware/Cargo.lock
 product/firmware/board/Cargo.lock
+product/tools/g7250ctl/Cargo.lock
+
+# g7250ctl unit tests: the SHA-256 test vector of "abc", a counting hex pattern
+# as a test secret, and made-up home paths (/home/op, /home/bench-op) to test
+# the report's local-path check. No real hash, key or path.
+product/tools/g7250ctl/src/reportday.rs
+product/tools/g7250ctl/src/secret.rs
+product/tools/g7250ctl/tests/report_day.rs
+
+# Synthetic openHPSDR P2 packet capture for g7250ctl's parser tests (made up, no radio or firmware data).
+product/tools/g7250ctl/scripts/testdata/p2-faulty-capture.log
 
 # This file and the checker name the patterns themselves.
 tools/leak-allow.txt
