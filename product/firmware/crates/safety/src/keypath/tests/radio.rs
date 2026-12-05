@@ -342,3 +342,126 @@ fn the_forward_power_supply_and_current_rows_unkey_through_the_key_path_with_the
     assert_eq!(tx.state(), crate::tx::ArmState::Armed);
 }
 
+#[test]
+fn a_ptt_held_through_a_refusing_condition_does_not_key_when_it_clears_a_new_edge_does_t_a3_16() {
+    // T-A3-16 (A3.1a): a PTT bit held at 1 while PA enable is 0, with DUC0 outside the ranges, in a
+    // band at 0 W (0084), while unarmed or while inhibited does not key when the condition
+    // clears; a new 0->1 edge then keys. (EER and a DUC rate refusal: keypath's own test of the
+    // DUC-specific refusal.)
+    let at = |hz: u64, on: bool| Requests { duc0: Some(word(hz)), ..ptt(on) };
+    // A refusal by the key context: PA enable 0, DUC0 out of range.
+    for (name, refusing) in [("PA enable 0", KeyContext { pa_enabled: false, ..ctx() }), ("DUC0 out of range", KeyContext { freq_in_range: false, ..ctx() })] {
+        let (mut tx, mut k, mut rf) = path();
+        k.on_high_priority(at(14_100_000, true), 0, &mut tx, &refusing, &mut rf);
+        assert_eq!(k.keyed(), None, "{name}: refused");
+        k.on_high_priority(at(14_100_000, true), 10, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), None, "{name}: held, cleared: no key");
+        k.on_high_priority(at(14_100_000, false), 20, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(at(14_100_000, true), 30, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt), "{name}: a new edge keys");
+    }
+    // A band at 0 W (0084 (a)): 14 MHz closed, then opened.
+    let (mut tx, mut k, mut rf) = path();
+    let band = TX_RANGES.iter().position(|r| (r.0..=r.1).contains(&14_100_000)).unwrap();
+    // The key context as the board makes it (p2.rs key_ctx): in range when the key path has a
+    // state for the packet's DUC0, which a closed band has not.
+    let board_ctx = |k: &KeyPath| KeyContext { freq_in_range: k.state_of(14_100_000).is_some(), ..ctx() };
+    k.set_closed_bands(1 << band);
+    let c = board_ctx(&k);
+    k.on_high_priority(at(14_100_000, true), 0, &mut tx, &c, &mut rf);
+    assert_eq!(k.keyed(), None, "0 W band: refused");
+    k.set_closed_bands(0);
+    let c = board_ctx(&k);
+    k.on_high_priority(at(14_100_000, true), 10, &mut tx, &c, &mut rf);
+    assert_eq!(k.keyed(), None, "0 W band: held, opened: no key");
+    k.on_high_priority(at(14_100_000, false), 20, &mut tx, &c, &mut rf);
+    k.on_high_priority(at(14_100_000, true), 30, &mut tx, &c, &mut rf);
+    assert_eq!(k.keyed(), Some(Source::Ptt), "0 W band: a new edge keys");
+    // Unarmed, then armed with the PTT still held.
+    let mut tx = TxCore::new(1, &measured());
+    let mut k = KeyPath::new();
+    k.set_closed_bands(0);
+    k.set_band_limits([u32::MAX; TX_RANGES.len()]);
+    let mut rf = Rf::default();
+    k.pa_enable(true, &mut tx, &mut rf);
+    k.on_high_priority(at(14_100_000, true), 0, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), None, "unarmed: refused");
+    let v = tx.token() ^ ARM_MAGIC;
+    let a = ArmContext { run: true, watchdog_ok: true, level1_active: true, mode_class_declared: true, ..Default::default() };
+    assert_eq!(tx.write_tx_arm(v, &a, &mut rf), ArmOutcome::Armed);
+    k.arm_confirmed(10);
+    k.on_high_priority(at(14_100_000, true), 20, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), None, "armed with the bit held: no key");
+    k.on_high_priority(at(14_100_000, false), 30, &mut tx, &ctx(), &mut rf);
+    k.on_high_priority(at(14_100_000, true), 40, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), Some(Source::Ptt), "unarmed then armed: a new edge keys");
+    // Inhibited (the supply below its UNKEY value while unkeyed), then lifted after 2 s inside.
+    let supply = crate::limits::SupplyLimits { low_mv: 11_730, high_mv: 15_870, unkey_mv: 10_500 };
+    let (mut tx, mut k, mut rf) = with_limits(Thresholds { supply: Some(supply), ..Thresholds::PENDING });
+    k.on_sample(Sample { now_ms: 0, supply_mv: Some(10_000), ..Default::default() }, false, &mut tx, &mut rf);
+    assert_ne!(k.limit_inhibit(), 0);
+    k.on_high_priority(at(14_100_000, true), 10, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), None, "inhibited: refused");
+    for t in (100..=2_200).step_by(100) {
+        k.on_sample(Sample { now_ms: t, supply_mv: Some(13_800), ..Default::default() }, false, &mut tx, &mut rf);
+    }
+    assert_eq!(k.limit_inhibit(), 0, "lifted after 2 s inside");
+    k.on_high_priority(at(14_100_000, true), 2_210, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), None, "inhibited: held, lifted: no key");
+    k.on_high_priority(at(14_100_000, false), 2_220, &mut tx, &ctx(), &mut rf);
+    k.on_high_priority(at(14_100_000, true), 2_230, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), Some(Source::Ptt), "inhibited: a new edge keys");
+}
+
+#[test]
+fn a_retune_inside_the_same_range_and_rf_path_state_is_followed_without_an_unkey_t_a3_08() {
+    // T-A3-08 (A3.9): while keyed, a DUC0 retune inside the same transmit range and RF-path state
+    // is followed: still keyed, no unkey, the new frequency in force.
+    let (mut tx, mut k, mut rf) = path();
+    k.on_high_priority(Requests { duc0: Some(word(14_100_000)), ..ptt(true) }, 0, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), Some(Source::Ptt));
+    let band = k.tx_band();
+    k.on_high_priority(Requests { duc0: Some(word(14_250_000)), ..ptt(true) }, 10, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), Some(Source::Ptt), "followed, keyed");
+    assert_eq!(rf.log, ["key"], "no unkey");
+    assert_eq!(k.tx_band(), band, "the same transmit range");
+    assert!(k.tx_in_range());
+}
+
+#[test]
+fn rf_in_a_gap_after_t_blank_is_rf_not_keyed_with_break_in_and_inside_ptt_though_still_keyed_t_a3_53() {
+    // T-A3-53 (Table A3-2, A3.9a item 6): t_blank (5 ms) below the gap between elements. With
+    // break-in (hang delay 500 ms), and with break-in clear inside a PTT transmission: RF above
+    // the threshold in a gap, t_blank after the element's end, is RF_NOT_KEYED although the radio
+    // is keyed (SEND and the T/R relay in TX); RF within t_blank after the element is no fault.
+    let row = RfNotKeyed { threshold_mw: 100, t_blank_ms: 5, min_gap_ms: 0 };
+    for break_in in [true, false] {
+        let (mut tx, mut k, mut rf) = with_limits(Thresholds { rf_not_keyed: Some(row), ..Thresholds::PENDING });
+        let (flags, hang) = if break_in { (BREAK_IN | IAMBIC, 500) } else { (CW | IAMBIC, 0) };
+        k.on_duc_specific(&duc(flags, 20, hang));
+        // Break-in: a dot from 0. Break-in clear: PTT from 0, the dot from 100 (a new press).
+        let req = |t: u64| {
+            let dot = if break_in { t < 20 } else { (100..120).contains(&t) };
+            Requests { ptt: !break_in, ..cwx(dot, false) }
+        };
+        let mut off_at = None;
+        for t in 0..400u64 {
+            if t % 10 == 0 {
+                k.on_high_priority(req(t), t, &mut tx, &ctx(), &mut rf);
+            }
+            k.tick(t, 500, 300_000, &mut tx, &mut rf);
+            if rf.log.contains(&"off") {
+                off_at = Some(t);
+                break;
+            }
+        }
+        let off = off_at.expect("the element ends");
+        let source = if break_in { Source::Cwx } else { Source::Ptt };
+        assert_eq!(k.keyed(), Some(source), "break-in {break_in}: keyed in the gap");
+        let s = |t: u64, mw: u32| Sample { now_ms: t, fwd_mw: Some(mw), ..Default::default() };
+        assert_eq!(k.on_sample(s(off + 4, 5_000), false, &mut tx, &mut rf).fault, None, "break-in {break_in}: decaying within t_blank");
+        assert_eq!(k.on_sample(s(off + 5, 101), false, &mut tx, &mut rf).fault, Some(crate::fault::code::RF_NOT_KEYED), "break-in {break_in}: after t_blank");
+        assert_eq!(k.keyed(), Some(source), "the fault is the board's to act on; the key path stays keyed here");
+    }
+}
+
