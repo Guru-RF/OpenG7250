@@ -113,7 +113,15 @@ def t_l01(ctx):
         ctx.eq("tx bits 2, 3 (arm and mode class required)", (tx >> 2) & 3, 3)
         ctx.eq("tx bit 4 = 0 until calibrated (Annex P)", (tx >> 4) & 1, 0)
         ctx.eq("streams bit 1 (TX IQ) follows tx bit 1", (rec[0x0C] >> 1) & 1, 1)
-        ctx.eq("regmap_groups bits 0-5 set, 6-7 clear (0035)", rec[0x53] & 0xFF, 0x3F)
+        # 0035; 0101 and 0094 (b), accepted 5 Dec 2026: bit 6 (front end) is set where the build holds P-RF-4
+        from .t_proposed import board_held
+        rf4 = board_held(ctx, "P-RF-4")
+        if rf4 is None:
+            ctx.eq("regmap_groups bits 0-5 set, bit 7 clear (0035; bit 6 not judged: P-RF-4 not stated)",
+                   rec[0x53] & 0xBF, 0x3F)
+        else:
+            ctx.eq(f"regmap_groups bits 0-5 set, bit 6 {int(rf4)} (P-RF-4 {'held' if rf4 else 'not held'} by the "
+                   "build; 0101), bit 7 clear", rec[0x53] & 0xFF, 0x3F | (rf4 << 6))
         ctx.eq("cal_info bits 0-4 = 0 until calibrated (0039)", rec[0x57] & 0x1F, 0)
 
 

@@ -516,7 +516,10 @@ def t_b8_22(ctx: Ctx):
             raise Skip("whether this build holds P-ANT-1 (a board value, 0094 (b)) is not in the endpoint "
                        "(emulator.board_values)")
         armed = tx_bit4(h) == 1
-        o = owner(ctx, h, arm=armed)
+        if armed:
+            o = owner(ctx, h)
+        else:  # no arm: a plain session (Owner.setup blocks where TX is locked); ANT_SELECT needs the owner only
+            session(h)
         ctx.eq("ANT_SELECT = 2: answered 2, no reject", write_answer(h, ANT_SELECT, 2), (2, None))
         ctx.eq("ANT_STATE 2", read(h, ANT_STATE), 2)
         if armed:
@@ -683,7 +686,8 @@ def t_b8_24(ctx: Ctx):
             ctx.part("with P-RF-4 (the steps, the deferral while keyed, RX_PREAMP KEYED): needs a build that holds it")
             return
         if tx_bit4(h) != 1:  # the steps unkeyed; the keyed half needs an arm
-            o = owner(ctx, h, arm=False)
+            session(h)  # a plain session (Owner.setup blocks where TX is locked); hp_att needs an Owner's packets only
+            o = Owner(ctx, h)
             ctx.eq("byte 1443 = 12: FRONTEND_STATE 10 dB (the nearest step; its push)", hp_att(o, 12), 10)
             ctx.eq("byte 1443 = 15: FRONTEND_STATE 20 dB (a tie: the higher step; its push)", hp_att(o, 15), 20)
             h.stop()
