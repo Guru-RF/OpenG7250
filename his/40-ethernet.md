@@ -2,8 +2,10 @@
 
 **Evidence:** pins and SPI settings from g7250-base `main_unit/docs/peripherals.md`
 (SPI6 section, VERIFIED in the firmware analysis, **rests on disassembly**);
-register layout per the CH394 datasheet (WCH CH394DS1 V1.2). CH394DS1 never names
-the W5500: every "as on the W5500" below is our own comparison of the two
+register layout per the CH394 datasheet (WCH CH394DS1 V1.2). CH394DS1 covers the
+CH394Q only (the CH394L is in CH394DS2); the Main's variant is taken to be the
+CH394Q (PROBABLE: it is used on SPI6 only), with the package marking as the check
+(`90-needs-hardware.md`). CH394DS1 never names the W5500: every "as on the W5500" below is our own comparison of the two
 published register maps, not a claim of the CH394's maker. Emulator (re/emu
 B2): a W5500-register-compatible model on SPI6 with CS on PG15 is accepted by the
 factory image; this shows consistency with a model built from the disassembly,
