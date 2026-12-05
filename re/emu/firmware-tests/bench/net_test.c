@@ -61,6 +61,8 @@ static void wr16(uint16_t a, uint8_t bsb, uint16_t v) { uint8_t b[2] = { (uint8_
  *   FE        erase sector 7                        -> SR1, word at 0x080E0000
  *   FP n      program the n-th 32-byte word of it   -> SR1, first word read back
  *   FW        start the watchdog (0.5 s, not fed)   -> 0
+ *   Fx        arm edge interrupts on PH3 to PH6 (both edges)    -> EXTICR2, C1IMR1
+ *   Fy        their edge counts                                  -> PH3 | PH4 << 16, PH6 | PH5 << 16
  *   Fp v      write PWR_CR3 = v (the first write locks the supply configuration) -> CR3 before, CR3 after
             (lower case: every capital letter is taken)
  *   FR        RCC_RSR, then RMVF                    -> RSR
@@ -197,6 +199,30 @@ void TIM2_IRQHandler(void)
 
 static uint8_t us;                        // the UDP command socket: 0, or 1 after FO (0 again after FJ)
 
+/* edge interrupts on port H lines 3 to 6 (the key contacts PH3 and PH4, the power key PH5, PTT PH6), as a firmware
+ * routes them: SYSCFG EXTICR to port H, rising and falling edges, unmasked for the core, the NVIC lines enabled
+ * (RM0468 EXTI and SYSCFG; own test scaffolding) */
+static volatile uint32_t ext_cnt[16];
+static void ext_take(uint32_t first, uint32_t last)
+{
+    uint32_t p = REG(0x58000088u);
+    for(uint32_t l = first; l <= last; l++) if(p & (1u << l)) { ext_cnt[l]++; REG(0x58000088u) = 1u << l; }
+}
+void EXTI3_IRQHandler(void) { ext_take(3, 3); }
+void EXTI4_IRQHandler(void) { ext_take(4, 4); }
+void EXTI9_5_IRQHandler(void) { ext_take(5, 9); }
+static void ext_arm(void)
+{
+    REG(0x580244F4u) |= 1u << 1;                                   /* RCC APB4ENR: SYSCFG clock */
+    REG(0x58000408u) = (REG(0x58000408u) & ~(0xFu << 12)) | (7u << 12);                 /* EXTICR1: line 3 port H */
+    REG(0x5800040Cu) = (REG(0x5800040Cu) & ~0xFFFu) | (7u << 0) | (7u << 4) | (7u << 8);  /* EXTICR2: lines 4-6 port H */
+    REG(0x58000000u) |= 0x78u; REG(0x58000004u) |= 0x78u;           /* RTSR1, FTSR1: lines 3-6 both edges */
+    REG(0x58000088u) = 0x78u;                                       /* C1PR1: clear */
+    REG(0x58000080u) |= 0x78u;                                      /* C1IMR1: unmask lines 3-6 */
+    REG(0xE000E100u) = (1u << 9) | (1u << 10) | (1u << 23);         /* NVIC ISER0: EXTI3, EXTI4, EXTI9_5 */
+    for(int i = 0; i < 16; i++) ext_cnt[i] = 0;
+}
+
 static uint16_t command(uint8_t *d, uint16_t len)
 {
     if(d[1] == 'Y')
@@ -329,6 +355,9 @@ static uint16_t command(uint8_t *d, uint16_t len)
         REG(0x58004800u) = 0xCCCCu; REG(0x58004800u) = 0x5555u;
         REG(0x58004804u) = 0; REG(0x58004808u) = 4000u; REG(0x58004800u) = 0xAAAAu;
     }
+    else if(d[1] == 'x') { ext_arm(); a = REG(0x5800040Cu); b = REG(0x58000080u); }
+    else if(d[1] == 'z') { a = REG(0x58000088u); b = REG(0xE000E200u); }
+    else if(d[1] == 'y') { a = ext_cnt[3] | (ext_cnt[4] << 16); b = ext_cnt[6] | (ext_cnt[5] << 16); }
     else if(d[1] == 'p' && len >= 3) { a = REG(0x5802480Cu); REG(0x5802480Cu) = d[2]; b = REG(0x5802480Cu); }
     else if(d[1] == 'R') { a = REG(RCC_BASE + 0xD0); REG(RCC_BASE + 0xD0) = 1u << 16; b = REG(RCC_BASE + 0xD0); }
     else if(d[1] == 'M')
@@ -468,7 +497,7 @@ int main(void)
         rd((uint16_t)(rxrd + 8), (uint8_t)(sb + 2), data, len);
         wr16(0x0028, sb, (uint16_t)(rxrd + 8 + len));
         wr8(0x0001, sb, 0x40);            // RECV
-        if(len >= 2 && data[0] == 'F' && ((data[1] >= 'A' && data[1] <= 'Z') || data[1] == 'p')) len = command(data, len);
+        if(len >= 2 && data[0] == 'F' && ((data[1] >= 'A' && data[1] <= 'Z') || data[1] == 'p' || data[1] == 'x' || data[1] == 'y' || data[1] == 'z')) len = command(data, len);
         sb = (uint8_t)(1 + 4 * us);       // FO moves the command socket to 1
         wr(0x000C, sb, hdr, 4);           // DIPR = sender
         wr(0x0010, sb, &hdr[4], 2);       // DPORT = sender port

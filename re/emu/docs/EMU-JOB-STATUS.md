@@ -39,7 +39,7 @@ text; `docs/PRODUCT-RUNNER.md` has the runner's side. For an uncounted trial of
 proposed decisions the endpoint also gives `emulator.proposed` and, when the run is told, `emulator.build_pwr2`.
 
 Self-checks: `tests/baseline/m1_smoke.sh` runs 55 steps, the checks without an emulator and the fakebench
-self-tests (64 T-EMU tests, `tests/fakebench`) on our own test firmware.
+self-tests (65 T-EMU tests, `tests/fakebench`) on our own test firmware.
 
 ## Not modelled (the run notes and each model's "Not modelled" section)
 
@@ -66,6 +66,9 @@ Per model, each document's "Not modelled" section has the rest; the main ones:
 - USART and untimed SPI: baud-rate timing, overrun, the error and special modes.
 - Clocks: switching delays, PLL2 and PLL3. IWDG: option-byte start, freeze, IWDG2.
 - PWR: voltage levels and timing, low-power modes.
+- EXTI (Renode's own STM32H7_EXTI): a write to SWIER sets no pending bit, the event masks (EMR) are not modelled.
+  Since 2026-12-05 every pin's input edge reaches SYSCFG and EXTI: Renode's base wired the pins of its timer
+  alternate-function block to the timers only (`platforms/g7250_main.repl` restores SYSCFG; T-EMU-66).
 
 ## How a counted run goes (since 2026-12-01)
 

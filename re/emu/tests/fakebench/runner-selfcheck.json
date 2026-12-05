@@ -598,6 +598,16 @@
    "target": "emulator",
    "scope": "v1.0",
    "timeout_s": 600
+  },
+  {
+   "id": "T-EMU-66",
+   "title": "edge interrupts on the input lines: net_test routes PH3 to PH6 to EXTI; every hw.input edge of PH6, PH3 and PH4 reaches its handler",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "timeout_s": 600
   }
  ]
 }

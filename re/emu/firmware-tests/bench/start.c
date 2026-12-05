@@ -18,6 +18,9 @@ void ADC_IRQHandler(void) WEAK;
 void USART2_IRQHandler(void) WEAK;
 void MDMA_IRQHandler(void) WEAK;
 void EXTI15_10_IRQHandler(void) WEAK;
+void EXTI3_IRQHandler(void) WEAK;
+void EXTI4_IRQHandler(void) WEAK;
+void EXTI9_5_IRQHandler(void) WEAK;
 void TIM2_IRQHandler(void) WEAK;
 void TIM5_IRQHandler(void) WEAK;
 void TIM12_IRQHandler(void) WEAK;
@@ -59,6 +62,9 @@ void (*const vectors[16 + 163])(void) = {
     [16 + 50] = TIM5_IRQHandler,
     [16 + 43] = TIM12_IRQHandler,
     [16 + 40] = EXTI15_10_IRQHandler,
+    [16 + 9] = EXTI3_IRQHandler,
+    [16 + 10] = EXTI4_IRQHandler,
+    [16 + 23] = EXTI9_5_IRQHandler,
     [16 + 122] = MDMA_IRQHandler,
 };
 

@@ -2334,6 +2334,59 @@ def run_test(tid, ep):
                 check("link.set 0: down at once, no answer", d.get("ok") and down is None, "%s %s" % (d, down)),
                 check("link.set 100 from down: up at once (no renegotiation wait), answered within 1 s of radio time",
                       u.get("ok") and t2 is not None and t3 is not None and t3 - t2 < 1_000_000, "%s %s %s" % (u, t2, t3))]
+    if tid == "T-EMU-66":
+        # edge interrupts on the input lines (EXTI, 2026-12-05): net_test routes port H lines 3 to 6 to EXTI (SYSCFG
+        # EXTICR), both edges, unmasked, the NVIC lines enabled (Fx); each hw.input change of PH6 (PTT), PH3 and PH4 (the
+        # key contacts) must reach its handler (Fy counts the edges per line). The stock firmware takes PTT and the key
+        # contacts this way.
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 33))
+        sk.settimeout(1.0)
+
+        def cmd(payload, wait=60.0):
+            t0 = time.time()
+            while time.time() - t0 < wait:
+                sk.sendto(payload, addr(c))
+                try:
+                    d = sk.recv(2048)
+                    if d[:2] == payload[:2]:
+                        return d
+                except socket.timeout:
+                    pass
+            return None
+
+        def words(d):
+            return tuple(int.from_bytes(d[i:i + 4], "big") for i in range(2, len(d) - 3, 4)) if d else ()
+
+        def settle():
+            t0 = (ctl.op("hw.observe").get("value") or {}).get("t_us") or 0
+            w0 = time.time()
+            while time.time() - w0 < 20:
+                if ((ctl.op("hw.observe").get("value") or {}).get("t_us") or 0) - t0 > 20000:
+                    return
+                time.sleep(0.05)
+
+        arm = words(cmd(b"Fx"))
+        diag = []
+        for pin in ("PH6", "PH3", "PH4"):
+            for lv in (0, 1, 0, 1):
+                ctl.op("hw.input", pin=pin, level=lv)
+                settle()
+                if pin == "PH6":
+                    z = words(cmd(b"Fz"))
+                    st = (ctl.op("model.state", peripheral="sysbus.gpioPortH").get("value") or {}).get("fields") or {}
+                    diag.append(("PH6=%d" % lv, ["0x%08X" % x for x in z]))
+        y = words(cmd(b"Fy"))
+        n3, n4 = (y[0] & 0xFFFF, y[0] >> 16) if y else (None, None)
+        n6, n5 = (y[1] & 0xFFFF, y[1] >> 16) if len(y) > 1 else (None, None)
+        return [check("net_test armed lines 3 to 6 on port H (EXTICR2 port H for 4-6, C1IMR1 lines 3-6 unmasked)",
+                      len(arm) >= 2 and (arm[0] & 0xFFF) == 0x777 and (arm[1] & 0x78) == 0x78, str(["0x%08X" % x for x in arm])),
+                check("PH6 (PTT): every edge reached the core (4 edges, at least 3 counted)", n6 is not None and n6 >= 3, "PH6 %s" % n6),
+                check("PH3 and PH4 (the key contacts): their edges too", n3 is not None and n4 is not None and n3 >= 3 and n4 >= 3,
+                      "PH3 %s, PH4 %s" % (n3, n4)),
+                check("PH5 untouched: no edge counted", n5 == 0, "PH5 %s" % n5),
+                check("diagnostics: EXTI C1PR1 and NVIC ISPR0 after each PH6 change", True, str(diag))]
     if tid == "T-EMU-64":
         # the time base (model.timebase, 2026-12-02; the in-process reset study): with the base at now, the agent's
         # clock (hw.observe) and the flash model's (flash.log t_us) read from 0 again and run on; with 0 they are back on
