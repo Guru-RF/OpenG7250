@@ -294,9 +294,21 @@ pub enum MeasureCmd {
         section: Option<String>,
         /// The drive cap in force (0105 item 4: at most 25 at the first setting after a reset,
         /// raised between sessions; 255 once the set holds P-PWR-1). Needed with --key: a drive
-        /// above it is refused, since the radio would key it at the cap.
+        /// above it is refused, since the radio would key it at the cap. With --measurement it is
+        /// also the drive cap the flag is set with.
         #[arg(long, value_name = "N")]
         drive_cap: Option<u8>,
+        /// Key under the measurement flag of a measurement build (0105) instead of a complete
+        /// calibration set: the flag is set just before the session with the cap of
+        /// --power-limit-mw and --drive-cap (needs the secret), and the session end clears it.
+        #[arg(long, requires = "key")]
+        measurement: bool,
+        /// Allow a power cap above 5 W or a drive cap above 25 (0105 item 4: only as a raise
+        /// between sessions, after the external meter was read at the cap in force).
+        #[arg(long, requires = "measurement")]
+        raise: bool,
+        #[command(flatten)]
+        secret: SecretArg,
         /// The load on the antenna port in ohm (50; 25 or 100 for 2.5).
         #[arg(long, default_value_t = 50, value_name = "OHM", value_parser = clap::value_parser!(u32).range(1..=1000))]
         load_ohm: u32,
@@ -308,11 +320,48 @@ pub enum MeasureCmd {
         #[arg(long, default_value_t = 1000.0, value_name = "HZ")]
         tone_spacing_hz: f64,
     },
+    /// The measurement flag of a measurement build (SET_MEASUREMENT_FLAG 0x0070, 0105): set it
+    /// with a forward-power cap and a drive cap, or clear it. A release answers 16. Refused while
+    /// a P2 session runs; every reset, session end and fault entry clears it.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl measure flag HOST --secret-file F --cap-mw 5000 --drive-cap 25")]
+    Flag {
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        secret: SecretArg,
+        /// The forward-power cap in mW PEP (at most 5000 at the first setting, 0105 item 4).
+        #[arg(long, value_name = "MW", value_parser = clap::value_parser!(u32).range(1..), required_unless_present = "clear")]
+        cap_mw: Option<u32>,
+        /// The drive cap, 0-255 on the P2 drive scale (at most 25 at the first setting, 0105 item 4).
+        #[arg(long, default_value_t = 25, value_name = "N")]
+        drive_cap: u8,
+        /// Allow a power cap above 5 W or a drive cap above 25 (a raise between sessions).
+        #[arg(long)]
+        raise: bool,
+        /// Clear the flag instead.
+        #[arg(long, conflicts_with = "cap_mw")]
+        clear: bool,
+    },
 }
 
 pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
     match cmd {
-        MeasureCmd::Pwr { target, out, freqs, drives, key, key_ms, power_limit_mw, amplitude, mode_class, window, rest, meter, readings, section, load_ohm, signal, tone_spacing_hz, drive_cap } => pwr_cmd(
+        MeasureCmd::Flag { target, secret, cap_mw, drive_cap, raise, clear } => {
+            let (cap, drive_cap) = if *clear { (0, 0) } else { (cap_mw.expect("clap: --cap-mw or --clear"), *drive_cap) };
+            g7250ctl::measurement::guard(cap, drive_cap, *raise, &[]).map_err(|e| (exit::USAGE, e))?;
+            let s = secret.load()?;
+            let radio = target.radio()?;
+            let mut c = Client::on_port(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+            c.policy = policy;
+            let (in_force, drive_in_force) = g7250ctl::measurement::set(&mut c, radio.addr(7251), &s, cap, drive_cap).map_err(|e| (e.exit_code(), e.to_string()))?;
+            if cap == 0 {
+                println!("measurement flag cleared (cap in force {in_force} mW)");
+            } else {
+                println!("measurement flag set, cap in force {in_force} mW PEP (each band the lower of this and its own maximum), drive cap in force {drive_in_force}; the next session end, reset or fault entry clears it (0105 item 3)");
+            }
+            Ok(exit::OK)
+        }
+        MeasureCmd::Pwr { target, out, freqs, drives, key, key_ms, power_limit_mw, amplitude, mode_class, window, rest, meter, readings, section, load_ohm, signal, tone_spacing_hz, drive_cap, measurement, raise, secret } => pwr_cmd(
             policy,
             target,
             &PwrArgs {
@@ -332,6 +381,9 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
                 load_ohm: *load_ohm,
                 two_tone: (signal == "two-tone").then_some(*tone_spacing_hz),
                 drive_cap: *drive_cap,
+                measurement: *measurement,
+                raise: *raise,
+                secret,
             },
         ),
         MeasureCmd::Rx { target, secret, params, f0, delta, samples, backup, result, compare, keep, meter, rf_off_mw } => rx_cmd(
@@ -615,6 +667,9 @@ struct PwrArgs<'a> {
     /// --signal two-tone with its spacing.
     two_tone: Option<f64>,
     drive_cap: Option<u8>,
+    measurement: bool,
+    raise: bool,
+    secret: &'a SecretArg,
 }
 
 fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
@@ -644,6 +699,11 @@ fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
     if !(0.0..=1.0).contains(&a.amplitude) {
         return Err((exit::USAGE, "--amplitude is a fraction of full scale, 0 to 1".into()));
     }
+    if a.measurement {
+        // 0105 item 4, before anything is sent: the power cap and the drive cap (--key, which
+        // --measurement needs, has made both present).
+        g7250ctl::measurement::guard(a.power_limit_mw.unwrap_or(0), a.drive_cap.unwrap_or(0), a.raise, a.drives).map_err(|e| (exit::USAGE, e))?;
+    }
     let radio = target.radio()?;
     // Preflight: the capability record gives the TX ranges and tx bits 1 and 4 (B4.8).
     let record = {
@@ -659,14 +719,33 @@ fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
         pwr::keyed_rules(&steps, &bands).map_err(|e| (exit::USAGE, e))?;
     }
     eprintln!("record: TX implemented {implemented}, TX calibrated {calibrated}; {} steps", steps.len());
-    if a.key && !calibrated {
-        return Err((exit::STATUS, "--key refused: record tx bit 4 is 0 (TX not calibrated, A1.12); run without --key for the dry run".into()));
+    if a.key && !calibrated && !a.measurement {
+        return Err((exit::STATUS, "--key refused: record tx bit 4 is 0 (TX not calibrated, A1.12); run without --key for the dry run, or --measurement on a measurement build (0105)".into()));
     }
     let lines = if a.meter { Some(point_lines(a.readings)?) } else { None };
     let mut file = OpenOptions::new().write(true).create_new(true).open(a.out).map_err(|e| (exit::USAGE, format!("{}: {e}", a.out.display())))?;
     writeln!(file, "{}", pwr::csv_header()).map_err(|e| (exit::ERROR, e.to_string()))?;
 
     let io = |e: std::io::Error| (exit::ERROR, e.to_string());
+    // 0105: the measurement flag is set just before the session (it is refused while one runs),
+    // with the power cap of --power-limit-mw and the drive cap of --drive-cap; status 0 shows a
+    // measurement build. Set this late, so that no earlier failure leaves it set without a
+    // session end to clear it.
+    let mut flag_set = false;
+    if a.measurement {
+        let (cap, drive_cap) = (a.power_limit_mw.unwrap_or(0), a.drive_cap.unwrap_or(0));
+        let secret = a.secret.load()?;
+        let mut c = Client::on_port(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+        c.policy = policy;
+        let (in_force, drive_in_force) = g7250ctl::measurement::set(&mut c, radio.addr(7251), &secret, cap, drive_cap).map_err(|e| (e.exit_code(), format!("--measurement: {e}")))?;
+        eprintln!("measurement flag set, cap in force {in_force} mW PEP, drive cap in force {drive_in_force} (0105); the session end clears it");
+        if let Some(d) = a.drives.iter().find(|d| **d > drive_in_force) {
+            // No session follows, so no session end would clear the flag: clear it here.
+            let cleared = g7250ctl::measurement::set(&mut c, radio.addr(7251), &secret, 0, 0).map(|_| "the flag is cleared again".to_string()).unwrap_or_else(|e| format!("clearing the flag failed ({e}): clear it with measure flag --clear"));
+            return Err((exit::STATUS, format!("drive {d} is above the drive cap in force ({drive_in_force}): it would be keyed at the cap (0105 item 4); {cleared}")));
+        }
+        flag_set = true;
+    }
     let sock = transport::bind(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
     let mut s = target.session(sock)?;
     s.tx_ranges = bands.iter().map(|b| (b.start_hz, b.stop_hz)).collect();
@@ -692,7 +771,8 @@ fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
     }
     let arm = s.arm(a.mode_class, Duration::from_secs(1)).map_err(io)?;
     eprintln!("arm: {}", regs::describe(regs::TX_ARM_STATE, arm.state));
-    let permit = match KeyPermit::grant(a.key, calibrated, &arm) {
+    let granted = if a.measurement { KeyPermit::grant_measurement(a.key, flag_set, &arm) } else { KeyPermit::grant(a.key, calibrated, &arm) };
+    let permit = match granted {
         Ok(p) => Some(p),
         Err(_) if !a.key => None,
         Err(e) => {

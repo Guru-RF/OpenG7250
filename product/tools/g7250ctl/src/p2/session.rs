@@ -6,8 +6,9 @@
 //! too.
 //!
 //! Safety: the PTT bit is set only by `key_carrier`, which takes a `KeyPermit`. Only
-//! `KeyPermit::grant` builds one: it needs the caller's explicit key flag, record `tx` bit 4,
-//! and an accepted arm. A key is capped at `MAX_KEY`. It ends with PTT clear and PA enable
+//! `KeyPermit::grant` builds one, from the caller's explicit key flag, record `tx` bit 4 and an
+//! accepted arm; or `KeyPermit::grant_measurement` (0105), from the key flag, a
+//! measurement flag the host has just set, and an accepted arm. A key is capped at `MAX_KEY`. It ends with PTT clear and PA enable
 //! clear on every path, also on an error, and dropping a `Session` unkeys and stops it.
 
 use std::collections::{BTreeMap, HashMap};
@@ -244,6 +245,24 @@ impl KeyPermit {
         }
         if !tx_calibrated {
             return Err("record tx bit 4 is 0 (TX not calibrated): no key".into());
+        }
+        if !arm.armed {
+            return Err(format!("the arm was not accepted ({}): no key", regs::arm_reject(arm.reject_reason())));
+        }
+        Ok(KeyPermit(()))
+    }
+
+    /// The measurement-build path (decision 0105): instead of record `tx` bit 4, the
+    /// measurement flag, which the host has just set with status 0 before this session
+    /// (`measurement::set`; only a measurement build accepts it). The explicit key flag and an
+    /// accepted arm stay required; the radio keeps every other arm condition and limit (0105
+    /// item 2).
+    pub fn grant_measurement(key_flag: bool, flag_set: bool, arm: &ArmResult) -> Result<KeyPermit, String> {
+        if !key_flag {
+            return Err("no key flag: dry run".into());
+        }
+        if !flag_set {
+            return Err("the measurement flag is not set (0105 item 3): no key".into());
         }
         if !arm.armed {
             return Err(format!("the arm was not accepted ({}): no key", regs::arm_reject(arm.reject_reason())));

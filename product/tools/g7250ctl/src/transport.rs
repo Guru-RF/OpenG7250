@@ -111,6 +111,8 @@ pub enum Error {
     TooLarge,
     /// No matching reply after every send of the policy.
     NoReply { to: SocketAddr, command: Command, sends: u32 },
+    /// The same, for a command sent by its code (`Client::request_code`).
+    NoReplyCode { to: SocketAddr, code: u16, sends: u32 },
 }
 
 impl fmt::Display for Error {
@@ -120,6 +122,9 @@ impl fmt::Display for Error {
             Error::TooLarge => write!(f, "request larger than 1000 bytes (A1.4)"),
             Error::NoReply { to, command, sends } => {
                 write!(f, "no reply from {to} to {command:?} after {sends} sends")
+            }
+            Error::NoReplyCode { to, code, sends } => {
+                write!(f, "no reply from {to} to command 0x{code:04x} after {sends} sends")
             }
         }
     }
@@ -194,9 +199,49 @@ impl Client {
         self.exchange(to, cmd, id, &dgram)
     }
 
+    /// Build a request for a command the protocol crate has no `Command` for yet (one fw has not
+    /// added since its decision), from the crate's own header and HMAC trailer (Table A1-1, Annex M).
+    pub fn build_code(&mut self, code: u16, payload: &[u8], auth: Option<(&[u8; 32], &[u8; 16])>) -> Result<(u32, Vec<u8>), Error> {
+        let len = mgmt::HEADER_LEN + payload.len() + if auth.is_some() { mgmt::TRAILER_LEN } else { 0 };
+        if len > mgmt::MAX_REQUEST {
+            return Err(Error::TooLarge);
+        }
+        let id = self.new_id();
+        let mut buf = vec![0u8; len];
+        mgmt::Header {
+            major: mgmt::VERSION_MAJOR,
+            minor: mgmt::VERSION_MINOR,
+            msg_type: mgmt::TYPE_REQUEST,
+            flags: if auth.is_some() { mgmt::FLAG_AUTH } else { 0 },
+            request_id: id,
+            command: code,
+            status: 0,
+            payload_len: payload.len() as u16,
+        }
+        .write(&mut buf);
+        buf[mgmt::HEADER_LEN..mgmt::HEADER_LEN + payload.len()].copy_from_slice(payload);
+        if let Some((secret, challenge)) = auth {
+            let end = mgmt::HEADER_LEN + payload.len();
+            let mac = mgmt::auth::trailer(secret, challenge, &buf[..end]);
+            buf[end..].copy_from_slice(&mac);
+        }
+        Ok((id, buf))
+    }
+
+    /// Send a request by its command code, `sends` times at most (an ordinary request: 1 +
+    /// the policy's retransmissions; one that may do flash work: its window, 0069).
+    pub fn request_code(&mut self, to: SocketAddr, code: u16, payload: &[u8], auth: Option<(&[u8; 32], &[u8; 16])>, sends: u32) -> Result<Answer, Error> {
+        let (id, dgram) = self.build_code(code, payload, auth)?;
+        self.exchange_code(to, code, id, &dgram, sends)?.ok_or(Error::NoReplyCode { to, code, sends })
+    }
+
     /// Send a built datagram and wait for the reply that matches it.
     pub fn exchange(&mut self, to: SocketAddr, cmd: Command, id: u32, dgram: &[u8]) -> Result<Answer, Error> {
         let sends = self.policy.sends(cmd);
+        self.exchange_code(to, cmd as u16, id, dgram, sends)?.ok_or(Error::NoReply { to, command: cmd, sends })
+    }
+
+    fn exchange_code(&mut self, to: SocketAddr, code: u16, id: u32, dgram: &[u8], sends: u32) -> Result<Option<Answer>, Error> {
         let mut buf = [0u8; 2048];
         for n in 1..=sends {
             self.sock.send_to(dgram, to)?;
@@ -213,12 +258,12 @@ impl Client {
                 if from != to {
                     continue;
                 }
-                if let Some(a) = matching(&buf[..len], from, id, cmd, n) {
-                    return Ok(a);
+                if let Some(a) = matching_code(&buf[..len], from, id, code, n) {
+                    return Ok(Some(a));
                 }
             }
         }
-        Err(Error::NoReply { to, command: cmd, sends })
+        Ok(None)
     }
 
     /// Receive one datagram within `timeout` (for discovery, which collects several replies).
@@ -237,8 +282,13 @@ impl Client {
 
 /// The reply to request `id` / `cmd`, or `None` for any other datagram.
 pub fn matching(d: &[u8], from: SocketAddr, id: u32, cmd: Command, sends: u32) -> Option<Answer> {
+    matching_code(d, from, id, cmd as u16, sends)
+}
+
+/// As [`matching`], by command code.
+pub fn matching_code(d: &[u8], from: SocketAddr, id: u32, code: u16, sends: u32) -> Option<Answer> {
     let r = mgmt::parse_reply(d)?;
-    if r.header.request_id != id || r.header.command != cmd as u16 {
+    if r.header.request_id != id || r.header.command != code {
         return None;
     }
     Some(Answer {

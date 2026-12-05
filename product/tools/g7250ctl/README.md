@@ -746,6 +746,32 @@ its own confirmation.
     telemetry and state registers, `band_limit_mW` and `note`. 6.2 rows are the P-PWR-1 data
     for `measure pwr1-file`.
 
+## Measurement build (0105)
+
+- `measure flag <host> --secret-file F (--cap-mw MW [--drive-cap N] [--raise] | --clear)` sends
+  `SET_MEASUREMENT_FLAG` (0x0070; Table A1-2, Table M-1, Annex P "Measurement build").
+  - The request is 5 bytes: the power cap (u32, mW PEP, MSB first; 0 clears the flag), then the
+    drive cap (u8, 0-255 on the P2 drive scale; 25 by default).
+  - The reply holds both caps in force, and the tool shows them. Each band gets the lower of the
+    power cap and its own maximum.
+  - The command is authenticated, followed by the end of the write session.
+  - Statuses: 16, a release (not a measurement build); 17, a payload of another length; 48, a
+    first power cap above 5000 mW or above the highest `tx_band` maximum, or a first drive cap
+    above 25; 50, armed or keyed; 57, a P2 session runs.
+  - Every reset, session end and fault entry clears the flag (0105 item 3).
+- `measure pwr ... --key --measurement` sets the flag itself, just before the session, with the
+  caps of `--power-limit-mw` and `--drive-cap`. It then keys under
+  `KeyPermit::grant_measurement` (the key flag, the flag just set, and an accepted arm) instead
+  of record tx bit 4.
+- The 0105 item 4 guards apply before anything is sent:
+  - a power cap above 5 W, or a drive cap above 25, needs `--raise` (between sessions, after the
+    external meter was read at the cap in force);
+  - every `--drive` must be at or below the drive cap.
+  After the flag is set, a drive above the drive cap the radio put in force is refused too, and
+  the flag is cleared again.
+- The protocol crate (fw's) has no `Command` for 0x0070 yet, so the request goes by its code
+  (`Client::request_code`).
+
 ## Watching another P2 host (interop)
 
 - `scripts/p2-relay.py` is a recording relay. A P2 host talks to it as to the radio, and it

@@ -334,8 +334,8 @@ no phase 6: every keyed value of Annex P waits. If ON8ST accepts it, the phase n
     - the supply never above 15.87 V. Only the protocol 5 under-voltage sweep goes below the
       range.
 - **Command** (each keyed sweep, once its step is due):
-  `g7250ctl measure pwr HOST --out STEP.csv --key --power-limit-mw MW --meter --section S
-  --freq HZ --drive N... [--load-ohm 25|100]`.
+  `g7250ctl measure pwr HOST --out STEP.csv --key --measurement --power-limit-mw MW
+  --drive-cap N --secret-file F --meter --section S --freq HZ --drive N... [--load-ohm 25|100]`.
   - PTT is held only while a step lasts (`--key-ms`, at most 2 s). The drive starts at 25 or
     below and rises only after the wattmeter has been read.
   - Each keyed sweep also writes `STEP.words.csv` (every status packet with its time from the
@@ -353,9 +353,18 @@ no phase 6: every keyed value of Annex P waits. If ON8ST accepts it, the phase n
   I&Q for the whole key. A key that ends early shows as unkey reason 3 and stops the sweep.
 - **STOP:** any "STOP:" line (a fault, a limit tripped, the radio ended the key, the arm lost,
   SWR above 2 into 50 ohm). The band limit only skips the higher drives of that frequency.
-- **g7250ctl:** `measure pwr --key` is refused while record tx bit 4 is 0, which 0105 keeps.
-  The measurement flag (0105 item 3) is a command g7250ctl does not have yet (prep/0105, waiting
-  on ON8ST). Both follow 0105's acceptance.
+- **The measurement flag** (0105 items 3 and 4):
+  - `measure pwr --key --measurement` sets it itself, just before the session, with the power
+    cap of `--power-limit-mw` and the drive cap of `--drive-cap`. It then keys each step under
+    the measurement permit instead of record tx bit 4, which stays 0.
+  - `g7250ctl measure flag HOST --secret-file F --cap-mw 5000 --drive-cap 25` sets it on its own
+    (between sessions), and `--clear` clears it. A release answers 16, and a running session
+    gets 57.
+  - The power cap stays at most 5 W, and the drive cap at most 25 (10 % of full scale), unless
+    `--raise` is given. Raise each only between sessions, after the external meter was read at
+    the cap in force: for example drive caps 25, 64, 128, 255.
+  - Every `--drive` of a sweep must be at or below the drive cap. A drive above the cap the
+    radio puts in force is refused, and the flag is cleared again.
 - **Way back** (0105 item 3): the measurement flag is cleared at every reset, session end and
   fault entry. Restore the calibration set with `g7250ctl calibration restore ADDR --secret-file
   F --from start-set.txt --backup FILE2`.

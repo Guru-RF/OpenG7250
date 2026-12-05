@@ -100,7 +100,7 @@ pub fn reset_cause_name(c: u8) -> &'static str {
 impl Failure {
     pub fn exit_code(&self) -> u8 {
         match self {
-            Failure::Transport(transport::Error::NoReply { .. }) => crate::exit::NO_REPLY,
+            Failure::Transport(transport::Error::NoReply { .. } | transport::Error::NoReplyCode { .. }) => crate::exit::NO_REPLY,
             Failure::Transport(_) | Failure::Decode { .. } => crate::exit::ERROR,
             Failure::Status(..) => crate::exit::STATUS,
             Failure::ResetNotShown { failure, .. } => failure.exit_code(),
