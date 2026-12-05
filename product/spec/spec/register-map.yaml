@@ -196,6 +196,12 @@ registers:
     content: "[7:0] connector actually selected, from 1; 0 unknown"
     sent: "event"
     source: "0006; HIS-06; 0020 §8"
+  - name: ANT_SELECT
+    address: 0x0501
+    access: "W, owner"
+    content: "the antenna connector to use, 1 to record `antennas` [7:0]; other values `BAD_VALUE`; until P-ANT-1 is set `READ_ONLY` with value 0; an RF-path relay of A3.9: `KEYED` while keyed, in a gap between CW elements it ends the hang delay (`TX_STATE` unkey reason 6) and is answered once applied; an RX-side setting (A3.6, B5.4): kept for the same host and at a takeover, the default antenna of P-ANT-1 at power-on and for another host"
+    sent: "answer"
+    source: "0099"
 code_sets:
   - set: "Arm reject reason (`TX_ARM_STATE` [15:8])"
     values:

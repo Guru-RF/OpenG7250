@@ -32,8 +32,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 - 0096 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0097 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0098 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0099 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0073, 0074, 0075, 0076, 0077, 0078 accepted by ON8ST on 2026-11-22.
 
+- 0099 (accepted 2026-12-05): `ANT_SELECT` 0x0501 selects the antenna on level 1, `READ_ONLY` until P-ANT-1. Table B8-2, B8.3, B4.8 `antennas`, Table P-1 P-ANT-1; T-B8-22 new.
 - 0098 (accepted 2026-12-05): `GET_SENSORS_RAW` 0x0063, the raw sensor words over the management channel, no session or authentication needed. Table A1-2, Table M-1, B9.5; T-A1-103 new.
 - 0097 (accepted 2026-12-05): the safety core uses the P-SEN-1 constants through the [P2] Appendix A formula, as a host does. B9.3, Table P-1 P-SEN-1.
 - 0096 (accepted 2026-12-05): the freeze rule names P-SEN-1 to P-SEN-4; P-SEN-5 stays pending for level 2. Annex P freeze rule (A1.12 item 3 follows it).

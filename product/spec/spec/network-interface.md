@@ -2,7 +2,7 @@
 
 - Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
 - Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0098, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0098 on 2026-12-05),
+  (`product-handover.md`); after 1.0 also 0067–0099, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0099 on 2026-12-05),
   listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
   radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
   gate G6 (0011).
@@ -2691,7 +2691,7 @@ Table B4-1 — Capability record, version 1.1 (0003 §3; 0020 §26)
 | 0x12 | `dsp_clock_hz` | scale of the phase word in Hz (virtual DSP clock, B3.8), as [P2] Appendix C bytes 27–30; not necessarily the hardware clock | 122 880 000, always (0022 §81); the hardware clock is HIS-04 |
 | 0x13 | `rx_range_count` | number of valid receive ranges (max 4) | 2 [G7250-MAN] |
 | 0x14–0x1B | `rx_range[0..3]` | pairs of start Hz, stop Hz | 500,000–30,000,000; 50,000,000–54,000,000 [G7250-MAN]; unused pairs 0 |
-| 0x1C | `antennas` | [7:0] number of antenna connectors; bit 8 host can select; bit 9 separate RX-only input | 2 [G7250-MAN]; bit 8 HIS-06; bit 9 HIS-06, HIS-07 (assumed 0) |
+| 0x1C | `antennas` | [7:0] number of antenna connectors; bit 8 host can select (`ANT_SELECT`, 1 once P-ANT-1 is set, from the next session on; 0099); bit 9 separate RX-only input | 2 [G7250-MAN]; bit 8 HIS-06; bit 9 HIS-06, HIS-07 (assumed 0) |
 | 0x1D | `atu` | bit 0 internal ATU present; bit 1 host can control it; bit 2 per-band memory; bit 3 external tuner interface present; bit 4 host can control the external tuner interface | bits 0, 2, 3 = 1 [G7250-MAN]; bit 1 = 1 (this firmware drives the ATU, [HIS] HIS 85; 0032); bit 4 = 0 in this version (SEND and TUNER interface pending hardware, P-SYS-8; HIS-09) |
 | 0x1E | `atu_range` | [31:16] minimum, [15:0] maximum load in Ω | 20, 150 [G7250-MAN] |
 | 0x1F | `telemetry` | bit 0 forward power; bit 1 reverse power; bit 2 PA temperature; bit 3 supply voltage; bit 4 supply current; bit 5 PA current; bit 6 ADC overload | bits 0, 1, 2, 3, 5 = 1 for the ADC1 inputs of [HIS] HIS 85 (forward, reflected, PA temperature, supply voltage, PA supply current Idd); bit 4 = 0 (no separate supply-current input); a value is held invalid in `SENSOR_VALID` for want of calibration only until its own conversion is held: bits 0, 1 and 3 are valid from the session whose record carries their constants (`cal_info` bits 1, 2 and 4, B4.7), so a valid P-SEN-1 alone makes bits 0 and 1 valid, and bit 3 when its "filled" bit 3 is set (Table P-2); bits 2 and 5 and `SENSOR_VALID` bit 7 need a conversion that no Annex P entry defines yet and stay invalid; P-SEN-2 bounds reaction times, not validity (0095); bit 6 = 1 (ADC peak, [HIS] HIS 80); meaning in B9 (0006; HIS-11) |
@@ -3175,9 +3175,9 @@ assume they describe the same instant (0006, Consequences).
 
 B8.3 **Groups and addresses.** Addresses are grouped in blocks of 256; group *n* is present
 when bit *n* of the record field `regmap_groups` is set (B4.8; 0003 §4 rule 6; 0020 §3).
-Table B8-1 lists the groups, Table B8-2 the registers. Registers for antenna selection,
-filter and front-end control and external interfaces are reserved in their blocks until the
-HIS answers (HIS-06, HIS-07, HIS-09; 0005, Consequences). Addresses not listed are reserved;
+Table B8-1 lists the groups, Table B8-2 the registers. Registers for filter and
+front-end control and external interfaces are reserved in their blocks until the HIS answers
+(HIS-07, HIS-09; 0005, Consequences); antenna selection is `ANT_SELECT` (0099). Addresses not listed are reserved;
 a write to one is rejected (`UNKNOWN_ADDRESS`, B8.4).
 
 Table B8-1 — Register groups (0020 §3)
@@ -3290,6 +3290,7 @@ echoed with the value in force, B8.4)
 | `ATU_TUNE` | 0x0400 | W, owner | 1 starts an ATU tune cycle (A3.9b; a TX request under the arm), 0 aborts; 1 while not armed: `NOT_ARMED`; 1 while keyed by another source: `KEYED`; 1 while another key condition of A3.1a fails: `NOT_KEYABLE`; 1 before the ATU parameters are set: `NOT_CALIBRATED`; none is latched; 1 while the cycle runs or within 2 s after its end: no-op; other values `BAD_VALUE` | answer | 0007 Decision 6; HIS-08; 0020 §8; 0022 §14, §22, §39, §51; 0032 |
 | `ATU_STATE` | 0x0401 | RO | 0 off or bypassed, 1 in line, 2 tuning, 3 tuned, 4 failed (the last tune did not end tuned; the ATU is back at the stored state or bypassed; stays until the next tune or an in/out change; does not block keying, A3.9b item 7), 5 unknown (latches not written because their safe values are pending hardware, P-ATU-1; 0032) | event | 0006; HIS-08; 0020 §8; 0022 §38 |
 | `ANT_STATE` | 0x0500 | RO | [7:0] connector actually selected, from 1; 0 unknown | event | 0006; HIS-06; 0020 §8 |
+| `ANT_SELECT` | 0x0501 | W, owner | the antenna connector to use, 1 to record `antennas` [7:0]; other values `BAD_VALUE`; until P-ANT-1 is set `READ_ONLY` with value 0; an RF-path relay of A3.9: `KEYED` while keyed, in a gap between CW elements it ends the hang delay (`TX_STATE` unkey reason 6) and is answered once applied; an RX-side setting (A3.6, B5.4): kept for the same host and at a takeover, the default antenna of P-ANT-1 at power-on and for another host | answer | 0099 |
 
 A `LIMIT_<name>` register holds the session value. A write is checked against the
 persistent value (management C-3); a looser value is rejected with `LOOSER_LIMIT`. Writing 0,
@@ -4245,7 +4246,7 @@ Table P-1 — Pending hardware parameters
 | P-RF-3 | board | RF-gone guard: forward-power threshold `P_rf_off` or guard time `t_rf_off`, with `t_rf_off` + `t_settle` ≤ 98.75 ms | A1.9, A3.9a items 1, 1a, 3; B10.5 | HIS-07, HIS-12 | not applicable while TX is disabled; a commanded reset waits the full `t_reset_wait` = 2 s if RF could be present |
 | P-RF-4 | board | RX step attenuator and preamplifier steps (chain B bits), attenuation during TX | A3.6, B7, part C C5.9 | HIS-07 | preamplifier off, attenuator at its first known position or unwritten; `G7250_ATT` absent |
 | P-RF-5 | board | RX default state: filters for the default receive frequency, preamplifier, attenuation | A3.6, B5.5 | HIS-07 | chain B output disabled (OE high, [HIS] HIS 85) until a known frame exists; then the P-RF-4 placeholder |
-| P-ANT-1 | board | Antenna selection (most likely PD13 latch bits 4–5, [HIS] HIS 85) and the default antenna after reset | A3.6, B8 `ANT_STATE`, part C C5.8 | HIS-06 | latch unwritten, its strobe PD13 held inactive (high) and never pulsed ([HIS] HIS 85); `ANT_STATE` = 0 (unknown); `G7250_ANT` reports 0 and a set is answered with `READ_ONLY` |
+| P-ANT-1 | board | Antenna selection (most likely PD13 latch bits 4–5, [HIS] HIS 85) and the default antenna after reset | A3.6, B8 `ANT_STATE`, part C C5.8 | HIS-06 | latch unwritten, its strobe PD13 held inactive (high) and never pulsed ([HIS] HIS 85); `ANT_STATE` = 0 (unknown); `G7250_ANT` reports 0 and a set is answered with `READ_ONLY`, as `ANT_SELECT` (0099) |
 | P-ATU-1 | unit | ATU latch meanings and safe values; tune power of the ATU profile; tune-time margin; where tuned states are stored | A3.4 rule 5, A3.9b, Table A3-2, B10.9, part C C5.7 | HIS-08, HIS-12 | latches unwritten, strobes PD13, PG2, PG5 held inactive (high) and never pulsed ([HIS] HIS 85); state unknown (`ATU_STATE` 5); `ATU_TUNE` rejected with `NOT_CALIBRATED` (0032) |
 | P-PWR-1 | unit | Mapping of P2 drive level 0–255 and TCI `DRIVE` 0–100 to forward power (DAC channel 1, [HIS] HIS 85), per band where the hardware needs it; it sets the drive cap at the key (A3.4 rule 4; 0085) | A3.4 rule 4, B10.8, part C C4 | HIS-12 | not applicable while TX is disabled |
 | P-PWR-2 | board | Limit values: SWR S1, S2, `P_min`; temperatures T1–T4 and their hysteresis; under-voltage `REDUCE` and `UNKEY` values; fold-back caps `P_swr`, `P_temp`; `P_ssb_mean`; maximum power at 50 MHz, P50 (PEP), whose `tx_band` AM field is then 25 W, or P50 / 4 if that is lower (0087) | Table A3-2, A3.4a, A3.4c, A3.5, B4.8 `tx_band` | HIS-11, HIS-12 | not applicable while TX is disabled |
@@ -4847,6 +4848,7 @@ accepts them.
 | T-B8-19 | A register write from a non-owner whose source port is 7250 gets no answer and is counted; from another port it gets `NOT_OWNER` (B8.5). |
 | T-B8-20 | Writing 0 to `LIMIT_FWD_POWER` after 10 000 mW returns the answer with the limit in force at the persistent value, and RF is not stopped (B8.6). |
 | T-B8-21 | During A's session: register writes and `CAP_REQUEST`s from host C get answers on port 7250 numbered by the non-owner counter (0, 1, 2, …), and A's register stream shows no gap; the non-owner counter is not reset by A's session ending or by a takeover, only by a reset of the radio (B2.7; 0051). |
+| T-B8-22 | Before P-ANT-1, `ANT_SELECT` = 2 gets `READ_ONLY` and 0; with a simulated P-ANT-1 (reference model), `ANT_SELECT` = 2 gives `ANT_STATE` 2; while keyed it gets `KEYED`; after a stop and a restart by the same host the antenna is kept, after a session by another host it is the default (B8; 0099). |
 
 ### Telemetry (B9)
 
