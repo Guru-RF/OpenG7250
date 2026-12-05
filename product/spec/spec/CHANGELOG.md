@@ -47,8 +47,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 - 0111 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0112 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0113 accepted by ON8ST on 2026-12-05 (proposal (c)).
+- 0114 accepted by ON8ST on 2026-12-05 (proposal (b)).
 - 0073, 0074, 0075, 0076, 0077, 0078 accepted by ON8ST on 2026-11-22.
 
+- 0114 (accepted 2026-12-05): r1.0 does not include the streaming installer; a foreign `UPDATE_BEGIN` gets 56 whatever F1 shows, and the return to stock goes through the controller. A1.8a item 3 ("Gate") names it; the installer stays specified for a later release.
 - 0113 (accepted 2026-12-05): on the radio day, in the keyed stage only, each test that holds PTT without its own I&Q declares its feed (quiet, zero or its own), logged in its result. A bench rule; no spec text.
 - 0112 (accepted 2026-12-05): a measurement build takes its bias while keyed from P-PWR-5 in the stored calibration set, also when the set is incomplete. Annex P "Measurement build"; T-A1-106 new.
 - 0111 (accepted 2026-12-05): while the radio uses a link-local address, every source counts as inside its own subnet. B11.15, A1.10, A1.6 C-7; T-B11-12, T-A1-12 extended.

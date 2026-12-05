@@ -2,7 +2,7 @@
 
 - Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
 - Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0113, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0113 on 2026-12-05),
+  (`product-handover.md`); after 1.0 also 0067–0114, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0114 on 2026-12-05),
   listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
   radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
   gate G6 (0011).
@@ -732,6 +732,10 @@ behaviour are not specified here (0025, "Clean room").
      install the stock firmware into an empty application area (P-SYS-5; [HIS] HIS 15,
      installer item 4), a foreign `UPDATE_BEGIN` MUST be answered with status 56 and changes
      nothing: without that proof a broken transfer could leave the radio without a way back.
+     **r1.0** (0114): release r1.0 does not include the streaming installer. In r1.0 a foreign
+     `UPDATE_BEGIN` is answered with status 56 whether F1 has passed or not, and the return to
+     stock goes through the controller's vendor path (items 1 and 9). The rest of this item
+     specifies the installer for a later release, with this gate unchanged.
    - **Hand-over.** An accepted foreign `UPDATE_BEGIN` is a switch in the sense of item 6: the
      P2 session ends, the streams stop, and steps 2–4 of the commanded reset run (A1.9). Then the
      G7250 hands over to an installer that runs from RAM, with the session's authentication
