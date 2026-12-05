@@ -322,14 +322,16 @@ pub mod p4 {
         if v[4] > 1 || u32_at(v, 0) == 0 { Err(Bad) } else { Ok(()) }
     }
 
-    /// P-RF-3: mode (u8: 0 threshold `P_rf_off`, 1 guard time `t_rf_off`); `P_rf_off` (u32, mW);
+    /// P-RF-3: mode (u8: 0 threshold `P_rf_off`, above 0, 1 guard time `t_rf_off`); `P_rf_off` (u32, mW);
     /// `t_rf_off` (u32, µs): in mode 1 the guard time, in mode 0 the measured decay bound to
     /// `P_rf_off` (0116); `P_rf_off` is 0 in mode 1.
     pub fn p_rf_3(v: &[u8]) -> Result<(), Bad> {
         len(v, 9)?;
-        // t_rf_off is a time both modes use (0116): above 0 (the general rule).
+        // t_rf_off is a time both modes use (0116): above 0 (the general rule). In mode 0,
+        // P_rf_off above 0 too: a threshold of 0 never lets RF count as gone (Table P-4, spec
+        // a2be3e2).
         match (v[0], u32_at(v, 1), u32_at(v, 5)) {
-            (0, _, t) if t > 0 => Ok(()),
+            (0, p, t) if p > 0 && t > 0 => Ok(()),
             (1, 0, t) if t > 0 => Ok(()),
             _ => Err(Bad),
         }
@@ -1075,6 +1077,10 @@ mod tests {
         assert_eq!(p_rf_3(&rf3(0, 50, 0)), Err(Bad), "threshold mode without its decay bound (0116)");
         assert_eq!((p_rf_3(&rf3(1, 1, 3000)), p_rf_3(&rf3(2, 0, 1))), (Err(Bad), Err(Bad)));
         assert_eq!(p_rf_3(&rf3(1, 0, 0)), Err(Bad), "a guard time of 0");
+        // Table P-4 (spec, fw-m2's LOW 1 on d1b748c): in mode 0 P_rf_off is above 0; a threshold
+        // of 0 mW is never reached, so RF would never count as gone and TX would be unusable.
+        assert_eq!(p_rf_3(&rf3(0, 0, 20_000)), Err(Bad), "threshold mode with P_rf_off 0");
+        assert_eq!(p_rf_3(&rf3(0, 1, 20_000)), Ok(()), "P_rf_off 1 mW");
         // P-PWR-1: n 1 or one per band; k 2-32; the drive strictly increasing; nothing after.
         let set = |pts: &[(u8, u32)]| {
             let mut v = std::vec![pts.len() as u8];
