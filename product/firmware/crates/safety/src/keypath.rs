@@ -1049,7 +1049,8 @@ impl KeyPath {
                 if self.source == Some(Source::Atu) || self.atu_last_end.is_some_and(|e| now.saturating_sub(e) < ATU_REPEAT_MS) {
                     return Ok(AtuWrite::NoOp);
                 }
-                if self.source.is_some() || ctx.keyed_by_other {
+                // An edge waiting for the relays counts as keyed (A3.9a item 3; T-A3-56).
+                if self.source.is_some() || self.relay_wait.is_some() || ctx.keyed_by_other {
                     return Err(WriteReject::Keyed);
                 }
                 if !self.try_key(Source::Atu, now, tx, ctx, rf) {
@@ -2113,6 +2114,21 @@ mod tests {
         k.on_high_priority(hp(true), 0, &mut tx, &ctx(), &mut rf);
         k.poll_relays(10, &mut tx, &KeyContext { pa_enabled: false, ..ctx() }, &mut rf);
         assert_eq!(k.keyed(), None, "PA enable cleared by the end of the wait");
+    }
+
+    #[test]
+    fn atu_tune_while_an_edge_waits_for_the_relays_is_keyed_t_a3_56_g1() {
+        // A waiting edge counts as keyed (B11.6a; A3.9a item 3), so ATU_TUNE gets KEYED and
+        // nothing keys; the edge goes on waiting and keys at t_settle (fw-m2's PLAN 23 map, G1).
+        let (mut tx, mut k, mut rf) = atu_path();
+        k.set_relays(Some(relays()));
+        k.on_high_priority(Requests { ptt: true, duc0: Some(word(14_100_000)), ..Default::default() }, 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.relay_wait(), Some(Source::Ptt));
+        assert_eq!(k.atu_tune(1, 5, &mut tx, &ctx(), &mut rf), Err(WriteReject::Keyed));
+        assert_eq!((k.keyed(), k.relay_wait()), (None, Some(Source::Ptt)));
+        assert!(!rf.log.contains(&"key"), "{:?}", rf.log);
+        k.poll_relays(10, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt), "the waiting edge keys");
     }
 
     #[test]
