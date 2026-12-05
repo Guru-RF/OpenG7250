@@ -136,7 +136,7 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0102 | A new Annex P sensor entry: conversion of the PA temperature and current sensors, in the freeze rule | accepted (2026-12-05) |
 | 0103 | ATU tuned states kept in RAM only in r1.0, one per `tx_band` entry and antenna | accepted (2026-12-05) |
 
-| 0104 | Store faults the bench can aim at: a store map shipped with each build, and a log line for each compaction with its cause (six causes; calibration cleared and forced added, amended) | proposed (2026-11-30) |
+| 0104 | Store faults the bench can aim at: a store map shipped with each build, and a log line for each compaction with its cause (six causes; calibration cleared and forced added, amended) | accepted (2026-12-05) |
 
 | 0105 | Keyed measurements before the calibration set is complete: a measurement build only, with an operator's flag in RAM, a power cap from 5 W, provisional limits, dummy loads; the command `SET_MEASUREMENT_FLAG` 0x0070 (cap u32 mW, 0 clears; amended) | proposed (2026-11-30) |
 
@@ -153,7 +153,7 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0114 | Return to stock over the network in r1.0: no streaming installer; a foreign UPDATE_BEGIN gets 56 whatever F1 shows; the way back through the controller only; the deviation named in A1.8a item 3 | proposed (2026-12-01) |
 | 0115 | Run-time TX calibration in r1.0: r1.0 includes the run-time TX path, tx bit 4 from the stored set (A1.12 item 3), and is released only once M4 is closed (0036) | proposed (2026-12-01) |
 
-All numbers 0001–0115 are now in use; 0084–0103 are accepted (2026-12-05); 0104, 0105, 0106, 0107, 0108, 0109, 0110, 0111, 0112, 0113, 0114, 0115, 0113, 0114, 0115 are proposed, not accepted.
+All numbers 0001–0115 are now in use; 0084–0104 are accepted (2026-12-05); 0105, 0106, 0107, 0108, 0109, 0110, 0111, 0112, 0113, 0114, 0115, 0113, 0114, 0115 are proposed, not accepted.
 
 ## Open questions for ON8ST
 

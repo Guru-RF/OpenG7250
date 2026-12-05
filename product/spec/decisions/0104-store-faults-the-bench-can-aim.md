@@ -1,6 +1,6 @@
 # 0104 — Store faults the bench can aim at: a store map and a compaction log line
 
-- Status: proposed (2026-11-30), not accepted. From `analysis/m5-skips-fw-de0c2e0.md` (T-A1-92),
+- Status: accepted (ON8ST, 2026-12-05, "accept every proposed decision as the answer sheet recommends", relayed by the openg7250 session); proposed 2026-11-30. From `analysis/m5-skips-fw-de0c2e0.md` (T-A1-92),
   on a bench skip relayed by the openg7250 session.
 - Date: 2026-11-30
 - Builds on: 0065 (store writes, ECC errors), 0069 (the old secret in flash), 0072 (C-3 at a
