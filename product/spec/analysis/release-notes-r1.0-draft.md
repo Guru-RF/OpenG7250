@@ -1,5 +1,11 @@
 # Release notes r1.0 — first draft
 
+> **Update 2026-12-05:** ON8ST accepted every proposed decision 0084–0115 as the answer sheet
+> recommends (spec/draft bc0335a; (a) throughout, except 0094 (b), 0113 (c), 0114 (b), 0115 (a)),
+> and the 14 emulator tests are numbered (T-A3-E01..E09 → T-A3-69..77, T-B10-E01..E05 →
+> T-B10-49..53). Where this file calls those decisions or tests "proposed", they are now accepted
+> and in force; the proposed Annex P encodings are in Table P-1.
+
 - Status: analysis, 2026-12-01; a first draft, not a release. Corrected the same day after fw's
   check against the firmware as built (S1–S7). Changes nothing normative. r1.0 is
   not built or tagged, and its version, date and contents are ON8ST's to fix. Where these notes
@@ -63,8 +69,8 @@ from them: transmit stays locked on every unit (section 4.2).
   ON8ST.
 - After 1.0: 0067–0083, accepted by ON8ST between 2026-11-22 and 2026-11-27, listed under "After
   1.0" in `spec/CHANGELOG.md`. A spec version that holds them is ON8ST's to tag before r1.0.
-- **Proposed, not accepted:** 0084–0112 (`analysis/decision-sheet-0084-0112.md`). r1.0
-  holds a proposed decision only once ON8ST has accepted it. Those that shape r1.0 most:
+- **Accepted on 2026-12-05:** 0084–0115 (`analysis/decision-sheet-0084-0112.md`; spec/draft
+  bc0335a), with 0114 (b) and 0115 (a) shaping r1.0's scope. Those that shape r1.0 most:
   - on transmit, 0084–0091, 0107 and 0108;
   - on the evidence that closes M3 and M4, 0092, 0093 and 0109;
   - on Annex P and the calibration, 0094–0097, 0102, 0105, 0106 and 0112;

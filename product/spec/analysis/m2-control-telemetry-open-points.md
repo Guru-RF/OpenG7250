@@ -1,5 +1,11 @@
 # Open points for control and telemetry (M2)
 
+> **Update 2026-12-05:** ON8ST accepted every proposed decision 0084–0115 as the answer sheet
+> recommends (spec/draft bc0335a; (a) throughout, except 0094 (b), 0113 (c), 0114 (b), 0115 (a)),
+> and the 14 emulator tests are numbered (T-A3-E01..E09 → T-A3-69..77, T-B10-E01..E05 →
+> T-B10-49..53). Where this file calls those decisions or tests "proposed", they are now accepted
+> and in force; the proposed Annex P encodings are in Table P-1.
+
 - Status: analysis, 2026-11-30. Input to decisions; changes nothing normative by itself. Each
   point has a proposed decision, 0099 to 0103, status proposed.
 - Scope: what fw-m2 reads first. Design note §6, M2: "Control and telemetry: frequency, antenna,

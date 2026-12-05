@@ -1,5 +1,11 @@
 # Measurement protocols for the radio days
 
+> **Update 2026-12-05:** ON8ST accepted every proposed decision 0084–0115 as the answer sheet
+> recommends (spec/draft bc0335a; (a) throughout, except 0094 (b), 0113 (c), 0114 (b), 0115 (a)),
+> and the 14 emulator tests are numbered (T-A3-E01..E09 → T-A3-69..77, T-B10-E01..E05 →
+> T-B10-49..53). Where this file calls those decisions or tests "proposed", they are now accepted
+> and in force; the proposed Annex P encodings are in Table P-1.
+
 - Status: analysis, 2026-12-01. Changes nothing normative. The steps, the equipment and the pass
   criteria are proposals for ON8ST. Changing one is a change to this file, and ctl is told of it
   (section 0.6). The protocols cover P-RX-2, P-SEN-1, P-SEN-2, P-SEN-3, P-PWR-2, and the TX

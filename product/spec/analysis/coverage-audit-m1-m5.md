@@ -1,5 +1,11 @@
 # Coverage audit, M1 to M5
 
+> **Update 2026-12-05:** ON8ST accepted every proposed decision 0084–0115 as the answer sheet
+> recommends (spec/draft bc0335a; (a) throughout, except 0094 (b), 0113 (c), 0114 (b), 0115 (a)),
+> and the 14 emulator tests are numbered (T-A3-E01..E09 → T-A3-69..77, T-B10-E01..E05 →
+> T-B10-49..53). Where this file calls those decisions or tests "proposed", they are now accepted
+> and in force; the proposed Annex P encodings are in Table P-1.
+
 - Status: analysis, 2026-12-01. Changes nothing normative. The test ids proposed in section 3
   are proposals. The bench has them (tb/v1.1 5091f73, aef2105), and the spec lists them in Annex X3
   as proposed, not in force.

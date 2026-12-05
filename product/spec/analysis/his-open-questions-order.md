@@ -1,5 +1,11 @@
 # The 16 open HIS questions, in the order they block
 
+> **Update 2026-12-05:** ON8ST accepted every proposed decision 0084–0115 as the answer sheet
+> recommends (spec/draft bc0335a; (a) throughout, except 0094 (b), 0113 (c), 0114 (b), 0115 (a)),
+> and the 14 emulator tests are numbered (T-A3-E01..E09 → T-A3-69..77, T-B10-E01..E05 →
+> T-B10-49..53). Where this file calls those decisions or tests "proposed", they are now accepted
+> and in force; the proposed Annex P encodings are in Table P-1.
+
 - Status: analysis, 2026-12-01. Changes nothing normative. The 16 questions of
   `open-questions-his.md` that are not fully answered (HIS-01 to -03, -05 to -16 partly answered;
   HIS-21 not answered), sorted by what each blocks, so that the RE side can take them in that order.
