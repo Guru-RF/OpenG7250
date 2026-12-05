@@ -144,7 +144,9 @@ def t_b5_08(ctx: Ctx):
         h.send(PORT_HP, high_priority(run=False))
         pushes = sum((parse_regs(d) for _, d, _ in h.recv(0.2, PORT_REG)), [])
         h.drain(0.05)
-        none_for(ctx, h, "run cleared: no stream packet afterwards (DDC0, status; 0.3 s of radio time)", 0.3)
+        # stream packets only: a register packet (the owner's 1 s snapshot or a push on change, fw-m2) is no stream
+        none_for(ctx, h, "run cleared: no stream packet afterwards (DDC0, status; 0.3 s of radio time)", 0.3,
+                 keep=lambda g: g[0] != PORT_REG)
         if armed:
             st = [v for a, v in pushes if a == TX_ARM_STATE]
             ctx.check("the arm dropped with RUN_CLEARED", bool(st) and st[-1] & 0xF == 0 and st[-1] >> 16 & 0xFF ==

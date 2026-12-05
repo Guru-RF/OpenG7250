@@ -811,8 +811,12 @@ def t_b8_07(ctx):
         h.start()
         h.drain(0.2)
         h.send(PORT_REG, regs([(0xFFFF, 5), (0x0000, 0)]) + b"\x02\x05\x00")
-        none_for(ctx, h, "padding and a trailing incomplete pair not answered (register packets in 0.2 s of radio "
-                 "time)", 0.2, PORT_REG)
+        # an answer names the pairs it answers; the owner's register snapshot (every 1 s, fw-m2) and pushes on change
+        # (token, arm state, link, watchdog) name none of these addresses, so they are no answer
+        sent = (0xFFFF, 0x0000, KEYED_TIMEOUT)
+        none_for(ctx, h, "padding and a trailing incomplete pair not answered (register packets naming 0xFFFF, 0x0000 "
+                 "or 0x0205 in 0.2 s of radio time)", 0.2, PORT_REG,
+                 keep=lambda g: any(a in sent for a, _ in parse_regs(g[1])))
         # liveness: a real pair in the same session is answered
         ctx.eq("a real write is answered", value(h.write([(KEYED_TIMEOUT, 400)]), KEYED_TIMEOUT), 400)
         idle(h)

@@ -58,7 +58,8 @@ def arm_zero(ctx, a: Host, st0: int, tok0: int):
     got = a.write([(TX_ARM, 0)], timeout=0.3)
     ctx.eq(f"{label}: its answer is TX_ARM_STATE, unchanged", value(got, TX_ARM_STATE), st0)
     later = a.recv_alive(0.5)
-    ctx.eq(f"{label}: no TX_ARM_TOKEN push", pushed(later, TX_ARM_TOKEN), [])
+    # a new token is a push of another value; the owner's 1 s register snapshot (fw-m2) repeats the token in force
+    ctx.eq(f"{label}: no TX_ARM_TOKEN push of a new token", [t for t in pushed(later, TX_ARM_TOKEN) if t != tok0], [])
     kept(ctx, label, st0, state(a))
     ctx.eq(f"{label}: no new token", token(a), tok0)
 
@@ -94,7 +95,7 @@ def c3_change(ctx, a: Host, st0: int, tok0: int):
     if not ctx.eq(f"{label}: SET_CONFIG of the TX time 0", r["status"] if r else None, 0):
         return
     got = a.recv_alive(0.4)
-    starts = pushed(got, TX_ARM_TOKEN)
+    starts = [t for t in pushed(got, TX_ARM_TOKEN) if t != tok0]  # a snapshot (fw-m2) repeats tok0: no session start
     if starts:  # the session ended and the keepalive began a new one
         ctx.check(f"{label}: the session ended only by its watchdog over the flash work (reply after {dt:.2f} s, B2.3)",
                   dt >= WATCHDOG_S, f"reply after {dt:.2f} s of {'radio' if clock.emu else 'host'} time")
