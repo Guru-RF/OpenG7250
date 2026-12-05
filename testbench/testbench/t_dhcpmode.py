@@ -329,10 +329,26 @@ def judged_session(rec: list, new_ip: str, t_change: float, ratio: float = 1.0, 
 def tx_settings(h) -> tuple:
     """(TX_STATE bit 4, TX_MODE_CLASS, KEYED_TIMEOUT) read without changing them: TX_STATE is read-only, and a
     rejected write is answered with the value in force (B8.4, B8.4a)."""
-    ts = value(h.write([(TX_STATE, 0)]), TX_STATE)
-    mc = value(h.write([(TX_MODE_CLASS, 0xFF)]), TX_MODE_CLASS)
-    kt = value(h.write([(KEYED_TIMEOUT, 50)]), KEYED_TIMEOUT)
+    ts = read_back(h, TX_STATE, 0)
+    mc = read_back(h, TX_MODE_CLASS, 0xFF)
+    kt = read_back(h, KEYED_TIMEOUT, 50)
     return (None if ts is None else (ts >> 4) & 1, mc, kt)
+
+
+READ_FIRST_S, READ_AGAIN_S = 0.3, 1.0  # s of radio time: the read, and once more where it got no answer
+
+
+def read_back(h, reg: int, probe: int):
+    """One register read by a write the radio refuses or that changes nothing (B8.4a), waited for in radio time;
+    without an answer, the same write once more with a longer wait. T-A1-100 (run d449c38): the third of three
+    reads got no answer in 0.3 s while the status record was paused for the reads, so a moment the radio was busy
+    (the mode change's flash work) shows no gap there; the repeat read it twice. A read is no write, so a second try
+    judges nothing more leniently: the setting either holds or does not."""
+    for t in (READ_FIRST_S, READ_AGAIN_S):
+        v = value(h.write([(reg, probe)], t, radio=True), reg)
+        if v is not None:
+            return v
+    return None
 
 
 def tx_preset(ctx, h, label: str, wait=None) -> bool:

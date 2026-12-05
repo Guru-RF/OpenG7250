@@ -483,5 +483,42 @@ class Pure(unittest.TestCase):
         self.assertEqual(s.radio_of((NEW, 1025)), NEW)
 
 
+class ReadBack(unittest.TestCase):
+    """T-A1-100 (run d449c38): KEYED_TIMEOUT read back as None once, the other two right just before. A read with no
+    answer in 0.3 s of radio time is made once more with 1 s; a setting that is reset still reads as reset."""
+
+    class H:
+        def __init__(self, silent_first=(), values=None):
+            self.silent, self.calls = set(silent_first), []
+            self.values = values or {d.TX_STATE: 0, d.TX_MODE_CLASS: 1, KEYED_TIMEOUT: 300}
+
+        def write(self, pairs, timeout=0.3, radio=False):
+            reg = pairs[0][0]
+            self.calls.append((reg, timeout, radio))
+            if reg in self.silent:
+                self.silent.discard(reg)
+                return []
+            return [(reg, self.values[reg])]
+
+    def test_a_late_answer_is_read_once_more(self):
+        h = self.H(silent_first=[KEYED_TIMEOUT])
+        self.assertEqual(d.tx_settings(h), (0, 1, 300))
+        self.assertEqual([c for c in h.calls if c[0] == KEYED_TIMEOUT], [(KEYED_TIMEOUT, 0.3, True), (KEYED_TIMEOUT, 1.0, True)])
+
+    def test_answered_at_once_one_read_each_and_a_reset_still_seen(self):
+        h = self.H(values={d.TX_STATE: 0x10, d.TX_MODE_CLASS: 0, KEYED_TIMEOUT: 0})
+        self.assertEqual(d.tx_settings(h), (1, 0, 0))
+        self.assertEqual(len(h.calls), 3)
+
+    def test_no_answer_twice_is_none(self):
+        class Mute(self.H):
+            def write(self, pairs, timeout=0.3, radio=False):
+                self.calls.append(pairs[0][0])
+                return []
+        h = Mute()
+        self.assertEqual(d.tx_settings(h), (None, None, None))
+        self.assertEqual(len(h.calls), 6)
+
+
 if __name__ == "__main__":
     unittest.main()
