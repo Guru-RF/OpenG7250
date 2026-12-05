@@ -360,16 +360,17 @@ pub fn ip_str(ip: Ip) -> heapless::String<16> {
 /// it is unique per unit is not verified (HIS-15). If the chip holds none (all zero, all ones or
 /// a group address), derive a locally administered one from the MCU's 96-bit unique ID (RM0468, "Unique
 /// device ID register", 0x1FF1E800) and write it to the chip.
-fn mac_or_derived(chip: &mut Chip) -> Result<([u8; 6], bool), ChError<spi::Error>> {
+/// Returns the address in use and, for a derived one, the CH394 value rejected.
+fn mac_or_derived(chip: &mut Chip) -> Result<([u8; 6], Option<[u8; 6]>), ChError<spi::Error>> {
     let m = chip.mac()?;
     if netcfg::usable_mac(m) {
-        return Ok((m, false));
+        return Ok((m, None));
     }
     // SAFETY: the unique ID is a read-only system memory area, always mapped.
     let uid: [u32; 3] = unsafe { core::ptr::read_volatile(0x1FF1_E800 as *const [u32; 3]) };
     let d = netcfg::mac_from_uid(uid);
     chip.write(g7250_ch394::bsb::COMMON, g7250_ch394::common::SHAR, &d)?;
-    Ok((d, true))
+    Ok((d, Some(m)))
 }
 
 async fn bring_up(pins: NetPins<'static>) -> Result<(Chip, embassy_stm32::exti::ExtiInput<'static, Async>), ChError<spi::Error>> {
@@ -700,7 +701,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
             return;
         }
     };
-    let (mac, derived) = match mac_or_derived(&mut chip) {
+    let (mac, rejected) = match mac_or_derived(&mut chip) {
         Ok(m) => m,
         Err(e) => {
             println!("net: FAULT reading the MAC address ({:?})", e);
@@ -710,7 +711,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     println!(
         "net: MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}{}",
         mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
-        if derived { " (derived from the MCU unique ID: the CH394 held none)" } else { " (from the CH394)" }
+        if rejected.is_some() { " (derived from the MCU unique ID: the CH394 held none)" } else { " (from the CH394)" }
     );
     let link = wait_link(&mut chip).await;
     println!("net: link {} Mbit/s {}", link.speed(), if link.full_duplex { "full duplex" } else { "half duplex" });
@@ -780,6 +781,16 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     let first = crate::TX_CHECK_FIRST_US.load(core::sync::atomic::Ordering::Relaxed);
     server.stats.tx_check_first_us = first as u64;
     server.log.push(Instant::now().as_millis(), format_args!("TX path check first at {} us after the boot stage start", first));
+    // 0117 (a), T-B3-35: the fallback address, once per start, with the CH394 value rejected.
+    if let Some(r) = rejected {
+        server.log.push(
+            Instant::now().as_millis(),
+            format_args!(
+                "MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} from MCU unique ID; CH394 held {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], r[0], r[1], r[2], r[3], r[4], r[5]
+            ),
+        );
+    }
     println!("net: TX path check first at {} us after the boot stage start", first);
     for n in &mgmt.store_notes {
         println!("net: {}", n);
