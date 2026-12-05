@@ -219,11 +219,14 @@ impl Linear {
     }
 }
 
-/// A piecewise-linear law through up to 8 points (raw word, value), raw rising: the NTC of the
+/// The most points of a P-SEN-6 table (Table P-4: 2-32).
+pub const TABLE_MAX: usize = 32;
+
+/// A piecewise-linear law through up to 32 points (raw word, value), raw rising: the NTC of the
 /// PA temperature (no logarithm on the target). Outside the points the end segments go on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Table {
-    pub points: [(u16, i32); 8],
+    pub points: [(u16, i32); TABLE_MAX],
     pub n: usize,
 }
 
@@ -295,10 +298,12 @@ pub fn decode_p_sen_6(mut b: &[u8]) -> Result<PSen6, BadPSen6> {
     }
     let i32_of = |s: &[u8]| i32::from_be_bytes([s[0], s[1], s[2], s[3]]);
     let mut p = PSen6::default();
-    if b.is_empty() {
+    // The count of sensors, at least 1; nothing may follow the last (Table P-4).
+    let count = take(&mut b, 1)?[0];
+    if count == 0 {
         return Err(BadPSen6);
     }
-    while !b.is_empty() {
+    for _ in 0..count {
         let h = take(&mut b, 3)?;
         let (kind, index, law) = (h[0], h[1], h[2]);
         let l = match law {
@@ -313,10 +318,10 @@ pub fn decode_p_sen_6(mut b: &[u8]) -> Result<PSen6, BadPSen6> {
             }
             1 => {
                 let n = take(&mut b, 1)?[0] as usize;
-                if !(2..=8).contains(&n) {
+                if !(2..=TABLE_MAX).contains(&n) {
                     return Err(BadPSen6);
                 }
-                let mut t = Table { points: [(0, 0); 8], n };
+                let mut t = Table { points: [(0, 0); TABLE_MAX], n };
                 for i in 0..n {
                     let v = take(&mut b, 6)?;
                     t.points[i] = (u16::from_be_bytes([v[0], v[1]]), i32_of(&v[2..]));
@@ -337,6 +342,9 @@ pub fn decode_p_sen_6(mut b: &[u8]) -> Result<PSen6, BadPSen6> {
         if slot.replace(l).is_some() {
             return Err(BadPSen6);
         }
+    }
+    if !b.is_empty() {
+        return Err(BadPSen6);
     }
     Ok(p)
 }
@@ -753,7 +761,7 @@ mod tests {
     fn test_cal() -> SensorCal {
         // W = (x / N × c1)² / c2: c1 = 10, c2 = 1 gives 100 W at full scale.
         let p = PowerLaw { c1_micro: 10_000_000, c2_micro: 1_000_000, n: 4095 };
-        let mut pts = [(0u16, 0i32); 8];
+        let mut pts = [(0u16, 0i32); TABLE_MAX];
         pts[..3].copy_from_slice(&[(500, 120_000), (2000, 60_000), (3500, 0)]);
         SensorCal {
             fwd: Some(p),
@@ -829,7 +837,7 @@ mod tests {
         c.start(100);
         assert!(c.due(100, false, [0, 0]), "the first packet at the start");
         // A table of two points is a law (the least B9.3 allows); one point is none.
-        let mut pts = [(0u16, 0i32); 8];
+        let mut pts = [(0u16, 0i32); TABLE_MAX];
         pts[..2].copy_from_slice(&[(0, 0), (100, 1000)]);
         assert_eq!(Table { points: pts, n: 2 }.eval(50), Some(500));
         assert_eq!(Table { points: pts, n: 1 }.eval(50), None);
@@ -844,7 +852,8 @@ mod tests {
 
     /// A P-SEN-6 entry as 0102 point 4 encodes it.
     fn p_sen_6_bytes() -> std::vec::Vec<u8> {
-        let mut v = std::vec::Vec::new();
+        // Two sensors (Table P-4's count).
+        let mut v = std::vec![2u8];
         // PA temperature 0: a table of 3 points (raw rising), m°C.
         v.extend_from_slice(&[2, 0, 1, 3]);
         for (raw, val) in [(500u16, 120_000i32), (2000, 60_000), (3500, 0)] {
@@ -876,23 +885,49 @@ mod tests {
     }
 
     #[test]
-    fn p_sen_6_refuses_what_does_not_decode_0102() {
+    fn p_sen_6_refuses_what_does_not_decode_table_p4() {
         let ok = p_sen_6_bytes();
+        assert!(decode_p_sen_6(&ok).is_ok());
         assert!(decode_p_sen_6(&ok[..ok.len() - 1]).is_err(), "cut");
         assert!(decode_p_sen_6(&[]).is_err(), "empty");
-        let mut twice = ok.clone();
-        twice.extend_from_slice(&ok[ok.len() - 11..]);
-        assert!(decode_p_sen_6(&twice).is_err(), "a sensor given twice");
-        assert!(decode_p_sen_6(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]).is_err(), "kind 0 is no P-SEN-6 sensor");
-        assert!(decode_p_sen_6(&[2, 4, 0, 0, 0, 0, 0, 0, 0, 0, 1]).is_err(), "temperature index 4");
-        assert!(decode_p_sen_6(&[5, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0]).is_err(), "law 2");
-        assert!(decode_p_sen_6(&[5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_err(), "a linear law with scale 0");
-        assert!(decode_p_sen_6(&[5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]).is_ok());
-        let mut falling = std::vec![2u8, 0, 1, 2];
-        for raw in [2000u16, 500] {
-            falling.extend_from_slice(&raw.to_be_bytes());
-            falling.extend_from_slice(&0i32.to_be_bytes());
+        assert!(decode_p_sen_6(&[1]).is_err(), "a count with no sensor");
+        // The count: at least 1, and exactly the sensors that follow.
+        let lin = |k: u8, i: u8, scale: i32| { let mut v = std::vec![k, i, 0, 0, 0, 0, 0]; v.extend_from_slice(&scale.to_be_bytes()); v };
+        let with = |n: u8, parts: &[std::vec::Vec<u8>]| { let mut v = std::vec![n]; for p in parts { v.extend_from_slice(p); } v };
+        assert!(decode_p_sen_6(&with(1, &[lin(5, 0, 1)])).is_ok());
+        assert!(decode_p_sen_6(&with(0, &[lin(5, 0, 1)])).is_err(), "count 0");
+        assert!(decode_p_sen_6(&with(2, &[lin(5, 0, 1)])).is_err(), "count above the sensors given");
+        assert!(decode_p_sen_6(&with(1, &[lin(5, 0, 1), lin(4, 0, 1)])).is_err(), "bytes after the last sensor");
+        assert!(decode_p_sen_6(&with(2, &[lin(5, 0, 1), lin(5, 0, 1)])).is_err(), "a sensor given twice");
+        // Every kind and index Table P-4 lists, once each: six sensors.
+        let all = with(6, &[lin(2, 0, 1), lin(2, 1, 1), lin(2, 2, 1), lin(2, 3, 1), lin(4, 0, 1), lin(5, 0, 1)]);
+        assert!(decode_p_sen_6(&all).is_ok());
+        assert!(decode_p_sen_6(&with(1, &[lin(0, 0, 1)])).is_err(), "kind 0 is no P-SEN-6 sensor");
+        assert!(decode_p_sen_6(&with(1, &[lin(2, 4, 1)])).is_err(), "temperature index 4");
+        assert!(decode_p_sen_6(&with(1, &[lin(5, 1, 1)])).is_err(), "PA current index 1");
+        let mut law2 = lin(5, 0, 1);
+        law2[2] = 2;
+        assert!(decode_p_sen_6(&with(1, &[law2])).is_err(), "law 2");
+        assert!(decode_p_sen_6(&with(1, &[lin(5, 0, 0)])).is_err(), "a linear law with scale 0 (fw review L5)");
+        // A table: 2 to 32 points, raw increasing.
+        let table = |n: u8, rising: bool| {
+            let mut v = std::vec![2u8, 0, 1, n];
+            for k in 0..n as u16 {
+                let raw = if rising { 100 + k * 100 } else { 5000 - k * 100 };
+                v.extend_from_slice(&raw.to_be_bytes());
+                v.extend_from_slice(&(k as i32 * -1000).to_be_bytes());
+            }
+            v
+        };
+        for n in [2u8, 8, 9, 32] {
+            let p = decode_p_sen_6(&with(1, &[table(n, true)])).unwrap();
+            assert!(matches!(p.pa_temp[0], Some(SenLaw::Table(t)) if t.n == n as usize), "{n} points");
         }
-        assert!(decode_p_sen_6(&falling).is_err(), "raw not rising");
+        for n in [0u8, 1, 33] {
+            assert!(decode_p_sen_6(&with(1, &[table(n, true)])).is_err(), "{n} points");
+        }
+        assert!(decode_p_sen_6(&with(1, &[table(3, false)])).is_err(), "raw not rising");
+        let p = decode_p_sen_6(&with(1, &[table(32, true)])).unwrap();
+        assert_eq!(p.pa_temp[0].unwrap().eval(3250), Some(-31_500), "the end segment goes on past the last point");
     }
 }

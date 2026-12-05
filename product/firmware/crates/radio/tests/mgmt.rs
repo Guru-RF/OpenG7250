@@ -625,7 +625,8 @@ fn a_set_with_every_unit_value_of_the_freeze_rule_is_stored_but_this_build_answe
     for c in [10_000_000u32, 1_000_000, 10_000_000, 1_000_000, 0, 0] {
         sen1.extend_from_slice(&c.to_be_bytes());
     }
-    let mut sen6 = vec![5u8, 0, 0];
+    // Table P-4: a count of 1, then PA current, linear.
+    let mut sen6 = vec![1u8, 5, 0, 0];
     sen6.extend_from_slice(&(-100i32).to_be_bytes());
     sen6.extend_from_slice(&7_326_008i32.to_be_bytes());
     let entries: [(&str, Vec<u8>); 8] = [
