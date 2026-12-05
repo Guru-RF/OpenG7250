@@ -102,7 +102,7 @@ registers:
   - name: TRIP_COUNT
     address: 0x0214
     access: "RO"
-    content: "limit trips with action `UNKEY` or stronger since power-on; saturates at 0xFFFFFFFF; not cleared over P2; survives `RESTART` and resets without power loss (A3.5)"
+    content: "limit trips with action `UNKEY` or stronger since power-on, counted when the action takes effect: `UNKEY` when it ends a transmission, `FAULT` at every fault entry it causes, keyed or not; a threshold crossed while unkeyed that only sets an inhibit is no trip; one sample over two thresholds of a limit is one trip, the strongest (0107); saturates at 0xFFFFFFFF; not cleared over P2; survives `RESTART` and resets without power loss (A3.5)"
     sent: "event"
     source: "0007 Decision 5; 0020 §8; 0022 §27"
   - name: FAULT_CLEAR
@@ -114,7 +114,7 @@ registers:
   - name: LIMIT_STATUS
     address: 0x0220
     access: "RO"
-    content: "bit *n*: limit *n* limiting (`WARN` or `REDUCE`); bit 16 + *n*: limit *n* tripped (`UNKEY` or stronger) since the last TX request; limit ids in Table B8-3"
+    content: "bit *n*: limit *n* limiting (`WARN` or `REDUCE`); bit 16 + *n*: limit *n* tripped (`UNKEY` or stronger, counted as `TRIP_COUNT`; 0107) since the last TX request; limit ids in Table B8-3"
     sent: "event"
     source: "0006; 0007; 0020 §8"
   - name: LIMIT_INHIBIT

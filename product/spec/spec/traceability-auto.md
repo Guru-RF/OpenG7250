@@ -107,8 +107,8 @@
 | 0103 | 0103 — ATU tuned states: kept in RAM, per band and antenna | 2 | 2 | network-interface: A3 Safety behaviour visible on the network; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0104 | 0104 — Store faults the bench can aim at: a store map and a compaction log line | 1 | 2 | network-interface: A1 Management channel; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0105 | 0105 — Keyed measurements before the calibration set is complete | 2 | 4 | network-interface: A1 Management channel; network-interface: Annex P — Pending hardware parameters; network-interface: B10 Transmit (milestone M4); network-interface: Management channel, ownership, safety (A1–A3) |  |
-| 0106 | 0106 — Encodings of the other Annex P values | 2 | 3 | network-interface: (top); network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
-| 0107 | 0107 — WARN hysteresis, inhibits at a reset, and what counts as a trip | 2 | 0 |  | proposed, not applied |
+| 0106 | 0106 — Encodings of the other Annex P values | 2 | 2 | network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
+| 0107 | 0107 — WARN hysteresis, inhibits at a reset, and what counts as a trip | 2 | 5 | network-interface: (top); network-interface: A3 Safety behaviour visible on the network; network-interface: B8 G7250 register map; network-interface: Field table and register map (B7, B8); network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0108 | 0108 — The fields of a stop packet | 2 | 0 |  | proposed, not applied |
 | 0109 | 0109 — Closing M4 | 2 | 0 |  | proposed, not applied |
 | 0110 | 0110 — The stream reason on a slow link | 1 | 0 |  | proposed, not applied |

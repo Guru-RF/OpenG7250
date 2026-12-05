@@ -1,6 +1,6 @@
 # 0107 — WARN hysteresis, inhibits at a reset, and what counts as a trip
 
-- Status: proposed (2026-11-30), not accepted. Three points the spec leaves open, found in a check
+- Status: accepted (ON8ST, 2026-12-05, "accept every proposed decision as the answer sheet recommends", relayed by the openg7250 session); proposed 2026-11-30. Three points the spec leaves open, found in a check
   of tb's reference model (tb/v1.1, `safety.rs` and `radio.rs`) relayed by the openg7250 session.
 - Date: 2026-11-30
 - Builds on: 0007 Decision 4 and 5 (limits, fault state), 0020 §29, 0022 §27, §32, §42 (counters,
