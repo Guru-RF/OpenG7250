@@ -12,13 +12,17 @@
 //! then both back to their RX position and deferred RF-path changes applied."
 //!
 //! What each step does at pin level is only partly known. [HIS] HIS 85 gives the safe (RX)
-//! levels of every line, the PA DAC (RESET PB14, bias channels 2, 7, 8), and SPI1 chain A (bit 7
-//! "a T/R relay or PA-enable line", output enable PA10), but not the TX level or function of each
-//! T/R line ("function of each T/R line HYPOTHESIS"; "Open"), no SEND line, and no FPGA transmit
-//! enable (HIS 80: the configuration frame "may hold" one). Those are the spec's open HIS question
-//! 1 (`analysis/his-questions-transmit-2026-11-30.md`). [`PinFacts`] holds what is known and
-//! `None` for the rest; [`run_key`] moves nothing at all while any fact is missing, so the image
-//! keys nothing until the HIS answers and the facts are filled in by review.
+//! levels of every line, the PA DAC (RESET PB14, bias channels 2, 7, 8), and SPI1 chain A (bit 7,
+//! the T/R bit, set in TX; output enable PA10); its section "Keying: lines, levels and
+//! constraints" (his/next 4f058e5, gate review 12) adds the T/R lines' TX levels (PROBABLE), and
+//! HIS 80 that the configuration frame carries the FPGA's transmit status bits (PROBABLE, byte 0).
+//! Still open: which T/R line is SEND, the chain B bits of the front end off in TX, which bits of
+//! byte 0, and whether PA10 may be toggled at every key (HIS question 3, HYPOTHESIS).
+//! [`PinFacts`] holds what is known and `None` for the rest; [`run_key`] moves nothing at all while
+//! any fact is missing, so the image keys nothing until the facts are filled in by review. HIS 85's
+//! safety constraints are the order itself: no RF drive until the T/R lines and bit 7 are in TX
+//! and the relays have settled; no switch back to RX under RF (the drive first); bias 0 whenever
+//! not transmitting.
 
 use crate::safe_state::{self, Port};
 
@@ -66,6 +70,14 @@ pub enum SendLine {
     Fpga,
 }
 
+/// Where the FPGA's transmit enable is ([HIS] HIS 80): a byte of the 0x01 configuration frame
+/// and its bits there, `None` while the HIS does not give them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FpgaTxEnable {
+    pub frame_byte: u8,
+    pub bits: Option<u8>,
+}
+
 /// The pin facts the sequence needs ([HIS] HIS 85, HIS 80). `None` where the HIS gives none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PinFacts {
@@ -82,35 +94,48 @@ pub struct PinFacts {
     /// bit 7. `Some(true)` lets the sequence go; `Some(false)` means the sequence must change
     /// first, so it does not go either (fw-m2's review of 8a65067, point 2).
     pub chain_a_oe_per_key: Option<bool>,
-    /// The TX level of each line of `safe_state::TR_LINES`, in that order: not in the HIS
-    /// (question 1). The pins are the safe state's; only their levels are facts here.
+    /// The TX level of each line of `safe_state::TR_LINES`, in that order ([HIS] HIS 85
+    /// "Keying: lines, levels and constraints", his/next 4f058e5: PROBABLE; each line's function
+    /// HYPOTHESIS). The pins are the safe state's; only their levels are facts here.
     pub tr_tx_levels: Option<[bool; 4]>,
     /// The RX attenuator during TX (byte 59): its chain B bits are MEDIUM to HYPOTHESIS (HIS 85).
     pub rx_attenuator_tx: Option<()>,
-    /// SEND: HIS 85 names no line (question 1).
+    /// SEND: HIS 85 (4f058e5) says one of PC7, PF6 and PH11 is likely the rear SEND output,
+    /// which one being open (HYPOTHESIS; a radio check). Pending.
     pub send: Option<SendLine>,
-    /// The FPGA's transmit enable (HIS 80: the 0x01 frame "may hold" one; question 1).
-    pub fpga_tx_enable: Option<()>,
+    /// The FPGA's transmit enable ([HIS] HIS 80, 4f058e5: the configuration frame carries
+    /// transmit status bits, that they are the transmit enable PROBABLE, in byte 0 PROBABLE; which
+    /// bits of byte 0, unknown).
+    pub fpga_tx_enable: Option<FpgaTxEnable>,
 }
 
 impl PinFacts {
     /// Every fact the sequence needs is known.
     pub const fn complete(&self) -> bool {
-        self.tr_tx_levels.is_some() && self.rx_attenuator_tx.is_some() && self.send.is_some() && self.fpga_tx_enable.is_some() && matches!(self.chain_a_oe_per_key, Some(true))
+        self.tr_tx_levels.is_some()
+            && self.rx_attenuator_tx.is_some()
+            && self.send.is_some()
+            && matches!(self.fpga_tx_enable, Some(FpgaTxEnable { bits: Some(_), .. }))
+            && matches!(self.chain_a_oe_per_key, Some(true))
     }
 }
 
-/// The facts of this build: what HIS 85 gives, the rest pending HIS question 1.
+/// The facts of this build: what HIS 85 and HIS 80 give (his/next 4f058e5, gate review 12), the
+/// rest pending: SEND (which T/R line), the RX attenuator's TX bits (chain B: the front end off in
+/// TX is a constraint, PROBABLE, but its bits are MEDIUM to HYPOTHESIS), the FPGA transmit enable's
+/// bits, and HIS question 3 (PA10 dropping all of chain A, HYPOTHESIS). So the sequence stays
+/// refused.
 pub const FACTS: PinFacts = PinFacts {
     dac_reset: safe_state::PA_DAC_RESET,
     bias_channels: [2, 7, 8],
     chain_a_oe: safe_state::CHAIN_A_OE,
     chain_a_tx_bit: 7,
     chain_a_oe_per_key: None,
-    tr_tx_levels: None,
+    // PF4 low; PF6, PC7, PH11 high (HIS 85 "Keying", PROBABLE).
+    tr_tx_levels: Some([false, true, true, true]),
     rx_attenuator_tx: None,
     send: None,
-    fpga_tx_enable: None,
+    fpga_tx_enable: Some(FpgaTxEnable { frame_byte: 0, bits: None }),
 };
 
 /// What runs the steps on the board: the pin writes of each step, and the TX path check's pause
@@ -189,13 +214,14 @@ mod tests {
 
     /// Test values only, to run the sequencer: not HIS facts (the TX levels are unknown).
     fn known() -> PinFacts {
-        PinFacts { tr_tx_levels: Some([false, true, true, true]), rx_attenuator_tx: Some(()), send: Some(SendLine::Fpga), fpga_tx_enable: Some(()), chain_a_oe_per_key: Some(true), ..FACTS }
+        PinFacts { rx_attenuator_tx: Some(()), send: Some(SendLine::Fpga), fpga_tx_enable: Some(FpgaTxEnable { frame_byte: 0, bits: Some(0x01) }), chain_a_oe_per_key: Some(true), ..FACTS }
     }
 
     #[test]
     fn this_build_moves_nothing_while_his_question_1_is_open() {
         assert!(!FACTS.complete());
-        assert_eq!((FACTS.tr_tx_levels, FACTS.send, FACTS.fpga_tx_enable), (None, None, None));
+        assert_eq!((FACTS.send, FACTS.rx_attenuator_tx), (None, None));
+        assert_eq!(FACTS.fpga_tx_enable, Some(FpgaTxEnable { frame_byte: 0, bits: None }), "byte 0, its bits unknown (HIS 80)");
         let mut a = Rec::default();
         assert_eq!(run_key(&FACTS, &mut a), Err(KeyStop::FactsPending));
         assert!(a.log.is_empty(), "no pause taken, no step run: {:?}", a.log);
@@ -206,6 +232,7 @@ mod tests {
             PinFacts { rx_attenuator_tx: None, ..known() },
             PinFacts { send: None, ..known() },
             PinFacts { fpga_tx_enable: None, ..known() },
+            PinFacts { fpga_tx_enable: Some(FpgaTxEnable { frame_byte: 0, bits: None }), ..known() },
             PinFacts { chain_a_oe_per_key: None, ..known() },
             PinFacts { chain_a_oe_per_key: Some(false), ..known() },
         ] {
@@ -264,9 +291,14 @@ mod tests {
             let pin = (t.0, t.1);
             assert!(tr.contains(&pin) || pin == safe_state::CHAIN_A_OE || pin == safe_state::PA_DAC_RESET, "{pin:?}");
         }
-        // Filled, the levels line up with the lines one to one.
-        let levels = known().tr_tx_levels.unwrap();
-        assert_eq!(levels.len(), tr.len());
+        // HIS 85 "Keying" (4f058e5): PF4 low, PF6, PC7, PH11 high in TX, each the opposite of its
+        // safe (RX) level in the safe state.
+        let levels = FACTS.tr_tx_levels.expect("HIS 85 gives the TX levels");
+        assert_eq!(levels, [false, true, true, true]);
+        for ((p, n), tx_level) in tr.iter().zip(levels) {
+            let rx_high = safe_state::rule(*p, *n).map(|r| r.action) == Some(safe_state::Action::DriveHigh);
+            assert_eq!(tx_level, !rx_high, "{p:?}{n}: TX level the opposite of RX");
+        }
     }
 
     #[test]
