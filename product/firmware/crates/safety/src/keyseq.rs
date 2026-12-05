@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 ON8ST
+//! The A3.9a item 4 key and unkey sequences as data, and a sequencer that runs them (M4 step 2;
+//! 0088; `docs/m4-plan.md`).
+//!
+//! A3.9a item 4: "At a key: the PA bias (DAC channels 2, 7, 8, with PB14 released) and SPI1
+//! chain A's outputs (Table A3-6b) leave their safe levels first; then T/R relay and the RX
+//! attenuator during TX (DUC-specific byte 59 [P2], B10.6) to their TX position, settle (item 2;
+//! the bias settle time is part of it, HIS-12), SEND, RF delay (DUC-specific byte 13), RF. The arm
+//! opens none of these; the bias and chain A return to their safe levels once RF is gone at the
+//! unkey, with the T/R relay (0088). [...] At an unkey: RF off, RF gone (item 1), SEND released,
+//! then both back to their RX position and deferred RF-path changes applied."
+//!
+//! What each step does at pin level is only partly known. [HIS] HIS 85 gives the safe (RX)
+//! levels of every line, the PA DAC (RESET PB14, bias channels 2, 7, 8), and SPI1 chain A (bit 7
+//! "a T/R relay or PA-enable line", output enable PA10), but not the TX level or function of each
+//! T/R line ("function of each T/R line HYPOTHESIS"; "Open"), no SEND line, and no FPGA transmit
+//! enable (HIS 80: the configuration frame "may hold" one). Those are the spec's open HIS question
+//! 1 (`analysis/his-questions-transmit-2026-11-30.md`). [`PinFacts`] holds what is known and
+//! `None` for the rest; [`run_key`] moves nothing at all while any fact is missing, so the image
+//! keys nothing until the HIS answers and the facts are filled in by review.
+
+use crate::safe_state::Port;
+
+/// One step of the key sequence (A3.9a item 4), in the order of [`KEY_ORDER`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyStep {
+    /// PB14 released, the transmit bias (P-PWR-5) into DAC channels 2, 7, 8; SPI1 chain A's
+    /// frame (the band's TX low-pass bit and bit 7) latched and its output enable PA10 low.
+    BiasAndChainA,
+    /// The T/R lines to their TX levels and the RX attenuator during TX (byte 59) to its TX
+    /// position.
+    TrAndRxAttenuator,
+    /// `t_settle` (P-RF-2) from the last relay change, the bias settle time inside it (HIS-12).
+    Settle,
+    /// SEND asserted.
+    Send,
+    /// The RF delay, DUC-specific byte 13.
+    RfDelay,
+    /// RF enabled (through the FPGA, behind the bus gate, `fpga_gate`).
+    Rf,
+}
+
+/// One step of the unkey sequence (A3.9a items 1 and 4), in the order of [`UNKEY_ORDER`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnkeyStep {
+    RfOff,
+    /// RF gone: below `P_rf_off` or after `t_rf_off` (P-RF-3), bounded by `t_reset_wait` (1a).
+    RfGone,
+    SendReleased,
+    /// The T/R lines and the RX attenuator back to RX, the bias to 0 with PB14 asserted, chain A
+    /// disabled (PA10 high) with bit 7 clear (0088: "with the T/R relay").
+    TrBiasChainABack,
+    /// The RF-path changes deferred while keyed (A3.1b).
+    DeferredApplied,
+}
+
+pub const KEY_ORDER: [KeyStep; 6] = [KeyStep::BiasAndChainA, KeyStep::TrAndRxAttenuator, KeyStep::Settle, KeyStep::Send, KeyStep::RfDelay, KeyStep::Rf];
+pub const UNKEY_ORDER: [UnkeyStep; 5] = [UnkeyStep::RfOff, UnkeyStep::RfGone, UnkeyStep::SendReleased, UnkeyStep::TrBiasChainABack, UnkeyStep::DeferredApplied];
+
+/// How SEND is given: a line of its own, or a bit of a frame (chain A, the FPGA).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendLine {
+    Pin(Port, u8, bool),
+    ChainABit(u8),
+    Fpga,
+}
+
+/// The pin facts the sequence needs ([HIS] HIS 85, HIS 80). `None` where the HIS gives none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PinFacts {
+    /// PA DAC RESET (PB14, active low) and the bias channels (2, 7, 8): HIS 85, VERIFIED.
+    pub dac_reset: (Port, u8),
+    pub bias_channels: [u8; 3],
+    /// SPI1 chain A: output enable PA10 (active low, HIGH), bit 7 "a T/R relay or PA-enable
+    /// line" (HIGH). Whether PA10 may be toggled at every key is HIS question 3.
+    pub chain_a_oe: (Port, u8),
+    pub chain_a_tx_bit: u8,
+    /// The TX level of each T/R line PF4, PF6, PC7, PH11: not in the HIS (question 1).
+    pub tr_tx_levels: Option<[(Port, u8, bool); 4]>,
+    /// The RX attenuator during TX (byte 59): its chain B bits are MEDIUM to HYPOTHESIS (HIS 85).
+    pub rx_attenuator_tx: Option<()>,
+    /// SEND: HIS 85 names no line (question 1).
+    pub send: Option<SendLine>,
+    /// The FPGA's transmit enable (HIS 80: the 0x01 frame "may hold" one; question 1).
+    pub fpga_tx_enable: Option<()>,
+}
+
+impl PinFacts {
+    /// Every fact the sequence needs is known.
+    pub const fn complete(&self) -> bool {
+        self.tr_tx_levels.is_some() && self.rx_attenuator_tx.is_some() && self.send.is_some() && self.fpga_tx_enable.is_some()
+    }
+}
+
+/// The facts of this build: what HIS 85 gives, the rest pending HIS question 1.
+pub const FACTS: PinFacts = PinFacts {
+    dac_reset: (Port::B, 14),
+    bias_channels: [2, 7, 8],
+    chain_a_oe: (Port::A, 10),
+    chain_a_tx_bit: 7,
+    tr_tx_levels: None,
+    rx_attenuator_tx: None,
+    send: None,
+    fpga_tx_enable: None,
+};
+
+/// What runs the steps on the board: the pin writes of each step, and the TX path check's pause
+/// around them (`board/common/src/safe.rs` `pins_out` and `pins_back`; 0088).
+pub trait SeqActuator {
+    /// Just before the first pin leaves its safe level: the TX path check pauses.
+    fn pins_out(&mut self);
+    /// After the last pin is back at its safe level: the check runs again.
+    fn pins_back(&mut self);
+    /// One key step; `false` stops the sequence (then the caller unkeys).
+    fn key_step(&mut self, s: KeyStep) -> bool;
+    fn unkey_step(&mut self, s: UnkeyStep);
+}
+
+/// Why a key sequence did not end with RF.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyStop {
+    /// A pin fact is missing: nothing moved, no pause was taken.
+    FactsPending,
+    /// The actuator stopped at this step; the caller runs [`run_unkey`].
+    Step(KeyStep),
+}
+
+/// Run the key sequence: with the facts incomplete, nothing at all (no pause, no step). Else
+/// `pins_out` first, then each step of [`KEY_ORDER`] in order until one fails.
+pub fn run_key(facts: &PinFacts, a: &mut impl SeqActuator) -> Result<(), KeyStop> {
+    if !facts.complete() {
+        return Err(KeyStop::FactsPending);
+    }
+    a.pins_out();
+    for s in KEY_ORDER {
+        if !a.key_step(s) {
+            return Err(KeyStop::Step(s));
+        }
+    }
+    Ok(())
+}
+
+/// Run the unkey sequence: every step of [`UNKEY_ORDER`] in order, then `pins_back`.
+pub fn run_unkey(a: &mut impl SeqActuator) {
+    for s in UNKEY_ORDER {
+        a.unkey_step(s);
+    }
+    a.pins_back();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Rec {
+        log: std::vec::Vec<std::string::String>,
+        fail_at: Option<KeyStep>,
+    }
+    impl SeqActuator for Rec {
+        fn pins_out(&mut self) {
+            self.log.push("pins_out".into());
+        }
+        fn pins_back(&mut self) {
+            self.log.push("pins_back".into());
+        }
+        fn key_step(&mut self, s: KeyStep) -> bool {
+            self.log.push(std::format!("{s:?}"));
+            self.fail_at != Some(s)
+        }
+        fn unkey_step(&mut self, s: UnkeyStep) {
+            self.log.push(std::format!("{s:?}"));
+        }
+    }
+
+    /// Test values only, to run the sequencer: not HIS facts (the TX levels are unknown).
+    fn known() -> PinFacts {
+        PinFacts { tr_tx_levels: Some([(Port::F, 4, false), (Port::F, 6, true), (Port::C, 7, true), (Port::H, 11, true)]), rx_attenuator_tx: Some(()), send: Some(SendLine::Fpga), fpga_tx_enable: Some(()), ..FACTS }
+    }
+
+    #[test]
+    fn this_build_moves_nothing_while_his_question_1_is_open() {
+        assert!(!FACTS.complete());
+        assert_eq!((FACTS.tr_tx_levels, FACTS.send, FACTS.fpga_tx_enable), (None, None, None));
+        let mut a = Rec::default();
+        assert_eq!(run_key(&FACTS, &mut a), Err(KeyStop::FactsPending));
+        assert!(a.log.is_empty(), "no pause taken, no step run: {:?}", a.log);
+        // Each missing fact alone stops it.
+        for f in [PinFacts { tr_tx_levels: None, ..known() }, PinFacts { rx_attenuator_tx: None, ..known() }, PinFacts { send: None, ..known() }, PinFacts { fpga_tx_enable: None, ..known() }] {
+            let mut a = Rec::default();
+            assert_eq!(run_key(&f, &mut a), Err(KeyStop::FactsPending));
+            assert!(a.log.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_key_order_is_a3_9a_item_4_inside_the_pause() {
+        let mut a = Rec::default();
+        assert_eq!(run_key(&known(), &mut a), Ok(()));
+        assert_eq!(a.log, ["pins_out", "BiasAndChainA", "TrAndRxAttenuator", "Settle", "Send", "RfDelay", "Rf"]);
+        // Each step once.
+        for s in KEY_ORDER {
+            assert_eq!(KEY_ORDER.iter().filter(|k| **k == s).count(), 1);
+        }
+    }
+
+    #[test]
+    fn the_unkey_order_ends_with_the_pins_back_and_a_stopped_key_says_where() {
+        let mut a = Rec::default();
+        run_unkey(&mut a);
+        assert_eq!(a.log, ["RfOff", "RfGone", "SendReleased", "TrBiasChainABack", "DeferredApplied", "pins_back"]);
+        // A step that fails stops the key there; no later step runs.
+        let mut a = Rec { fail_at: Some(KeyStep::Settle), ..Default::default() };
+        assert_eq!(run_key(&known(), &mut a), Err(KeyStop::Step(KeyStep::Settle)));
+        assert_eq!(a.log, ["pins_out", "BiasAndChainA", "TrAndRxAttenuator", "Settle"]);
+    }
+
+    #[test]
+    fn the_known_facts_are_his_85s() {
+        // PB14 the PA DAC RESET, bias channels 2, 7, 8, chain A's OE PA10 and bit 7 (HIS 85), and
+        // the same pins in the safe state and the TX path check.
+        assert_eq!(FACTS.dac_reset, (Port::B, 14));
+        assert_eq!(FACTS.bias_channels, [2, 7, 8]);
+        assert_eq!((FACTS.chain_a_oe, FACTS.chain_a_tx_bit), ((Port::A, 10), 7));
+        for (p, n) in [FACTS.dac_reset, FACTS.chain_a_oe] {
+            assert!(crate::safe_state::TX_PATH_PINS.iter().any(|t| t.0 == p && t.1 == n), "{p:?}{n}");
+        }
+    }
+}

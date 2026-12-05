@@ -16,6 +16,7 @@ pub mod cw;
 pub mod drive;
 pub mod kept;
 pub mod keypath;
+pub mod keyseq;
 pub mod limits;
 pub mod logring;
 pub mod safe_state;
