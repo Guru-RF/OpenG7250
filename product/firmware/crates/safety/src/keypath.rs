@@ -1196,6 +1196,11 @@ impl KeyPath {
 
     /// The arm was dropped (Table A3-1); [`TxCore::drop`] has already unkeyed.
     pub fn arm_dropped(&mut self) -> bool {
+        // A drop unkeys too: commanded RF ends here, t_blank counts from now (A3.9a item 6), as
+        // in unkey(); a session end and a takeover come this way (T-A3-44).
+        if self.rf_commanded_now() {
+            self.limits.rf_ended(self.now_ms);
+        }
         self.atu_ended();
         self.cancel_relay_wait();
         if self.source.is_some() {

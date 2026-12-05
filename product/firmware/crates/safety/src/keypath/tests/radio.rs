@@ -574,3 +574,47 @@ fn with_rf_gone_by_threshold_no_relay_moves_until_forward_power_is_below_p_rf_of
     k.poll_relays(40, &mut tx, &ctx(), &mut rf);
     assert_eq!(k.keyed(), Some(Source::Ptt));
 }
+
+#[test]
+fn forward_power_held_after_a_release_a_session_end_or_a_takeover_is_rf_not_keyed_and_no_relay_moves_t_a3_44() {
+    // T-A3-44 (A3.9a items 1, 1a, 6): with forward power held above P_rf_off after a normal
+    // unkey, RF_NOT_KEYED comes after t_blank, long before t_reset_wait, and no relay moves while
+    // it lasts; the same after a session end and after a takeover.
+    use crate::tx::DropReason;
+    let row = RfNotKeyed { threshold_mw: 100, t_blank_ms: 20, min_gap_ms: 0 };
+    let timing = crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: true, rf_gone: crate::relays::RfGoneBy::Threshold { p_rf_off_mw: 1_000, t_rf_off_us: 7_000 } };
+    for end in ["release", "session end", "takeover"] {
+        let (mut tx, mut k, mut rf) = with_limits(Thresholds { rf_not_keyed: Some(row), ..Thresholds::PENDING });
+        k.set_relays(Some(crate::relays::Relays::new(timing, crate::relays::PathState::Rx(0))));
+        let hp = |hz: u64, on: bool| Requests { ptt: on, duc0: Some(word(hz)), ..Default::default() };
+        k.on_high_priority(hp(14_100_000, true), 0, &mut tx, &ctx(), &mut rf);
+        k.poll_relays(10, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt), "{end}");
+        let tx_state = relay_state(&k);
+        match end {
+            "release" => {
+                k.on_high_priority(hp(14_100_000, false), 50, &mut tx, &ctx(), &mut rf);
+            }
+            _ => {
+                let r = if end == "takeover" { DropReason::Takeover } else { DropReason::RunCleared };
+                k.now_ms = 50;
+                assert!(tx.drop(r, &mut rf));
+                k.arm_dropped();
+                k.session_end();
+            }
+        }
+        assert_eq!(k.keyed(), None, "{end}");
+        let mut fault_at = None;
+        for t in (60..=300).step_by(10) {
+            let s = Sample { now_ms: t, fwd_mw: Some(5_000), ..Default::default() };
+            if k.on_sample(s, false, &mut tx, &mut rf).fault == Some(crate::fault::code::RF_NOT_KEYED) && fault_at.is_none() {
+                fault_at = Some(t);
+            }
+            k.poll_relays(t, &mut tx, &ctx(), &mut rf);
+            assert_eq!(relay_state(&k), tx_state, "{end}: no relay while RF is not gone ({t} ms)");
+        }
+        let f = fault_at.expect("RF_NOT_KEYED");
+        assert!((70..=80).contains(&f), "{end}: after t_blank from the unkey at 50, by the next read ({f} ms)");
+    }
+}
+
