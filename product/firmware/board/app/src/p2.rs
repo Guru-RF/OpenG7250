@@ -139,7 +139,7 @@ pub struct P2 {
     /// Takeovers since start (`GET_STATS`; A2.4), and the log limit: one entry per second per
     /// pair of hosts, with the count of the takeovers not logged (A2.4).
     pub takeovers: u64,
-    takeover_log: Option<(Addr, Addr, u64, u32)>,
+    takeover_log: g7250_radio::notice::TakeoverLog,
     pub dropped_record: u64,
     /// A firmware update is in progress (A1.8: STREAM_STATUS reason 10, register writes BUSY).
     pub update_in_progress: bool,
@@ -212,7 +212,7 @@ impl P2 {
             addr_of_mut!((*p).max_events_us).write(0);
             addr_of_mut!((*p).max_send_us).write(0);
             addr_of_mut!((*p).takeovers).write(0);
-            addr_of_mut!((*p).takeover_log).write(None);
+            addr_of_mut!((*p).takeover_log).write(g7250_radio::notice::TakeoverLog::new());
             addr_of_mut!((*p).dropped_record).write(0);
             addr_of_mut!((*p).update_in_progress).write(false);
             addr_of_mut!((*p).trial).write(false);
@@ -689,24 +689,16 @@ impl P2 {
     /// takeovers between this pair since its last entry (A2.4; ping-pong).
     fn log_takeover(&mut self, new: Addr, now: u64) {
         let Some(old) = self.notices.latest() else { return };
-        let pair = |a: Addr, b: Addr| (a, b) == (old, new) || (a, b) == (new, old);
-        match self.takeover_log.as_mut() {
-            Some((a, b, t, n)) if pair(*a, *b) && !apart(*t, now, 1000) => *n += 1,
-            other => {
-                let skipped = match other {
-                    Some((a, b, _, n)) if pair(*a, *b) => *n,
-                    _ => 0,
-                };
-                println!(
-                    "p2: takeover: session of {}:{} taken over by {}:{} ({} more takeovers of this pair since the last entry)",
-                    crate::net::ip_str(old.0).as_str(),
-                    old.1,
-                    crate::net::ip_str(new.0).as_str(),
-                    new.1,
-                    skipped
-                );
-                self.takeover_log = Some((old, new, now, 0));
-            }
+        // At most one entry per second per pair, with the count (g7250_radio::notice::TakeoverLog).
+        if let Some(skipped) = self.takeover_log.takeover(old, new, now) {
+            println!(
+                "p2: takeover: session of {}:{} taken over by {}:{} ({} more takeovers of this pair since the last entry)",
+                crate::net::ip_str(old.0).as_str(),
+                old.1,
+                crate::net::ip_str(new.0).as_str(),
+                new.1,
+                skipped
+            );
         }
     }
 
