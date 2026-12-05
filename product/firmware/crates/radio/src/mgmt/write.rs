@@ -418,11 +418,12 @@ impl<W: Words> Server<W> {
                 #[cfg(not(feature = "prx2-candidate"))]
                 self.log.push(now, format_args!("calibration set by {a}.{b}.{c}.{d}:{}", src.1));
                 // Reply (Table M-1): set id (SHA-256 of the set), TX calibrated: record `tx` bit 4
-                // as this set gives it from the next session (A1.12 item 3; M4 step 1): every unit
-                // value of the freeze rule in it, accepted, and the build's part, which this build
-                // does not hold (g7250_safety::freeze::BUILD_HOLDS), so 0 whatever the set holds.
+                // as this set gives it from the next session (A1.12 item 3; M4 step 1), from the
+                // same Measured the TX core takes (p2.rs calibration_changed), so the reply, the
+                // record and IDENTIFY tag 20 cannot differ. This build holds no part of the
+                // freeze rule, so 0 whatever the set holds.
                 p[..32].copy_from_slice(&auth::sha256(req.payload));
-                p[32] = payload::parse_set_calibration(req.payload).is_ok_and(|h| crate::calset::values::tx_bit_4(h.entries)) as u8;
+                p[32] = crate::calset::measured_of_set(req.payload).complete_for_tx() as u8;
                 (Status::Ok, 33)
             }
             Command::UpdateBegin

@@ -107,7 +107,17 @@ pub const fn build_holds_its_part() -> bool {
 /// parameter of the rule held by `build`. The caller passes [`BUILD_HOLDS`]; host tests pass
 /// their own.
 pub fn tx_calibrated(set_holds: impl Fn(&str) -> bool, build: &[&str]) -> bool {
-    build_holds_part(build) && FREEZE_RULE.iter().all(|&(id, held)| held == Held::Build || set_holds(id))
+    tx_calibrated_by(set_holds, |id| listed(id, build))
+}
+
+/// [`tx_calibrated`] with the build's side as a judgement per id (`build_holds(id)`), for a caller
+/// that holds a board value only when the build's value for it is there and valid
+/// (`g7250_radio::calset::values::build_holds`).
+pub fn tx_calibrated_by(set_holds: impl Fn(&str) -> bool, build_holds: impl Fn(&str) -> bool) -> bool {
+    FREEZE_RULE.iter().all(|&(id, held)| match held {
+        Held::Set => set_holds(id),
+        Held::Build => build_holds(id),
+    })
 }
 
 /// The first parameter of the freeze rule not held, for a log line or a test.

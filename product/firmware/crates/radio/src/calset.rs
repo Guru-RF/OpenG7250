@@ -588,15 +588,56 @@ pub mod values {
 
     /// Record `tx` bit 4 (A1.12 item 3; 0094 (b) items 4 and 6): the stored set's entries hold
     /// every unit value of the freeze rule and the firmware accepts the set ([`super::accepted`]),
-    /// and this build holds the rest of the rule (`g7250_safety::freeze::BUILD_HOLDS`, none yet).
-    /// The freeze rule and its two sides are `g7250_safety::freeze`.
+    /// and this build holds the rest of the rule ([`build_holds`]; none yet). The freeze rule and
+    /// its two sides are `g7250_safety::freeze`.
     pub fn tx_bit_4(set_entries: &[u8]) -> bool {
-        tx_bit_4_with(set_entries, g7250_safety::freeze::BUILD_HOLDS)
+        tx_bit_4_by(set_entries, build_holds)
     }
 
-    /// [`tx_bit_4`] with the build's part given (host tests).
+    /// [`tx_bit_4`] with the build's side given as a judgement per id (host tests).
+    pub fn tx_bit_4_by(set_entries: &[u8], build_holds: impl Fn(&str) -> bool) -> bool {
+        super::accepted(set_entries) && g7250_safety::freeze::tx_calibrated_by(|id| g7250_proto::mgmt::payload::calibration_value(set_entries, id).is_some(), build_holds)
+    }
+
+    /// [`tx_bit_4`] with the build's side as a list of ids held by name (host tests).
     pub fn tx_bit_4_with(set_entries: &[u8], build: &[&str]) -> bool {
-        super::accepted(set_entries) && g7250_safety::freeze::tx_calibrated(|id| g7250_proto::mgmt::payload::calibration_value(set_entries, id).is_some(), build)
+        tx_bit_4_by(set_entries, |id| build.contains(&id))
+    }
+
+    /// Whether this build's own value of a board id of the freeze rule is there and valid (0094
+    /// (b) item 3): `Some(true)` or `Some(false)` for an id whose value the build carries as a
+    /// constant (Table P-1's encoding where it has one, or the module's own type); `None` for an id
+    /// the build holds by name alone (P-RF-1, P-RF-5, P-TX-1, P-SYS-9: design facts, a fact and a
+    /// drill result with nothing the firmware reads).
+    pub fn build_value_ok(id: &str) -> Option<bool> {
+        let decodes = |v: Option<&[u8]>| v.is_some_and(|v| super::p4::checker(id.as_bytes()).is_some_and(|c| c(v).is_ok()));
+        Some(match id {
+            "P-PWR-2" => BUILD_P_PWR_2.is_some_and(|v| super::PPwr2::decode(v).is_ok()),
+            "P-RF-3" => decodes(BUILD_P_RF_3),
+            "P-PWR-3" => decodes(BUILD_P_PWR_3),
+            "P-PWR-4" => decodes(BUILD_P_PWR_4),
+            "P-SEN-2" => decodes(BUILD_P_SEN_2),
+            "P-SEN-4" => decodes(BUILD_P_SEN_4),
+            "P-TIM-1" => decodes(BUILD_P_TIM_1),
+            "P-TIM-2" => decodes(BUILD_P_TIM_2),
+            "P-RF-4" => crate::frontend::P_RF_4.is_some(),
+            "P-ANT-1" => crate::regmap::P_ANT_1.is_some(),
+            _ => return None,
+        })
+    }
+
+    /// Whether this build holds a board id of the freeze rule (A1.12 item 3; fw-m2's review of
+    /// 9bb9003, point 1): listed in `g7250_safety::freeze::BUILD_HOLDS` and, where the build
+    /// carries a value for it, that value there and valid. So a listed id whose value is missing
+    /// or does not decode never counts (fail closed), and the main.rs assertion on the list still
+    /// holds the rest.
+    pub fn build_holds(id: &str) -> bool {
+        build_holds_by(g7250_safety::freeze::BUILD_HOLDS, build_value_ok, id)
+    }
+
+    /// [`build_holds`] over a given list and value check (host tests).
+    pub fn build_holds_by(listed: &[&str], value_ok: impl Fn(&str) -> Option<bool>, id: &str) -> bool {
+        listed.contains(&id) && value_ok(id).unwrap_or(true)
     }
 
     /// P-PWR-2 of this build (0094 (b) item 3, 0095's encoding of Table P-1 (formerly P-3)): the bytes Table P-1
@@ -614,6 +655,14 @@ pub mod values {
     /// (HIS-18), so no calibration has an underrun time and none is complete.
     pub const BUILD_P_TIM_2: Option<&[u8]> = None;
     pub const BUILD_P_SEN_3: Option<&[u8]> = None;
+
+    /// The other board values of the freeze rule with an encoding in Table P-1 (0106), in the
+    /// build once a spec change fixes them (0094 (b) item 3): `None` until measured.
+    pub const BUILD_P_RF_3: Option<&[u8]> = None;
+    pub const BUILD_P_PWR_3: Option<&[u8]> = None;
+    pub const BUILD_P_PWR_4: Option<&[u8]> = None;
+    pub const BUILD_P_SEN_4: Option<&[u8]> = None;
+    pub const BUILD_P_TIM_1: Option<&[u8]> = None;
 }
 
 /// The safety core's [`g7250_safety::tx::Measured`] from a stored set as `SET_CALIBRATION` gave
@@ -622,14 +671,20 @@ pub mod values {
 /// gives an underrun time; otherwise [`g7250_safety::tx::Measured::NONE`]. This build holds no
 /// part of the rule, so it is `NONE` whatever the set holds.
 pub fn measured_of_set(set: &[u8]) -> g7250_safety::tx::Measured {
-    measured_with(set, g7250_safety::freeze::BUILD_HOLDS, values::BUILD_P_TIM_2)
+    measured_by(set, values::build_holds, values::BUILD_P_TIM_2)
 }
 
-/// [`measured_of_set`] with the build's part and its P-TIM-2 given (host tests).
+/// [`measured_of_set`] with the build's part as a list of ids held by name and its P-TIM-2 given
+/// (host tests).
 pub fn measured_with(set: &[u8], build: &[&str], p_tim_2: Option<&[u8]>) -> g7250_safety::tx::Measured {
+    measured_by(set, |id| build.contains(&id), p_tim_2)
+}
+
+/// [`measured_of_set`] with the build's side as a judgement per id (host tests).
+pub fn measured_by(set: &[u8], build_holds: impl Fn(&str) -> bool, p_tim_2: Option<&[u8]>) -> g7250_safety::tx::Measured {
     use g7250_safety::tx::Measured;
     let Ok(h) = payload::parse_set_calibration(set) else { return Measured::NONE };
-    if !values::tx_bit_4_with(h.entries, build) {
+    if !values::tx_bit_4_by(h.entries, build_holds) {
         return Measured::NONE;
     }
     // The underrun time of P-TIM-2, µs, to whole ms upward (B10.5: at most 500 ms).
@@ -1156,6 +1211,46 @@ mod tests {
         }
         assert_eq!(rows.len(), ids.len());
         assert_eq!(super::values::kind(b"P-SYS-10"), Some(super::values::Kind::Neither), "a drill result: never in a set");
+    }
+
+    #[test]
+    fn a_board_value_counts_only_when_the_build_carries_it_valid_and_every_output_agrees_review_point_1() {
+        use g7250_safety::freeze::{FREEZE_RULE, Held, BUILD_HOLDS};
+        let build_ids: std::vec::Vec<&str> = FREEZE_RULE.iter().filter(|e| e.1 == Held::Build).map(|e| e.0).collect();
+        // Held by name alone: exactly the ids the firmware reads nothing of.
+        let by_name: std::vec::Vec<&str> = build_ids.iter().copied().filter(|id| values::build_value_ok(id).is_none()).collect();
+        assert_eq!(by_name, ["P-RF-1", "P-RF-5", "P-TX-1", "P-SYS-9"]);
+        // Pinned together (option (a)): a listed id with a value is listed exactly when the value
+        // is there and valid. This build: nothing listed, no value there.
+        for id in &build_ids {
+            if let Some(ok) = values::build_value_ok(id) {
+                assert_eq!(BUILD_HOLDS.contains(id), ok, "{id}: BUILD_HOLDS and its BUILD_P_* constant");
+                assert!(!ok, "{id}: no board value in this build yet");
+            }
+            assert!(!values::build_holds(id), "{id}");
+        }
+        // The judgement: listed and, where the build carries a value, that value valid.
+        let all = &build_ids[..];
+        assert!(values::build_holds_by(all, |_| Some(true), "P-PWR-2"));
+        assert!(!values::build_holds_by(all, |_| Some(false), "P-PWR-2"), "listed, value missing or bad");
+        assert!(values::build_holds_by(all, |_| None, "P-SYS-9"), "by name");
+        assert!(!values::build_holds_by(&[], |_| Some(true), "P-PWR-2"), "a value but not listed");
+        // The split fw-m2 found: a build listing P-TIM-2 without its value. Bit 4 (and so the
+        // reply's byte 32) and the core's Measured now agree: neither.
+        let full = set_owned(&freeze_unit_values());
+        let tim2 = [0u8, 0, 16, 0, 0, 0, 78, 32];
+        let no_tim2 = |id: &str| values::build_holds_by(all, |i| Some(i != "P-TIM-2"), id);
+        assert!(!values::tx_bit_4_by(&full[8..], no_tim2));
+        assert!(!measured_by(&full, no_tim2, None).complete_for_tx());
+        // With every value valid both say yes, and the reply's byte (measured_of_set's
+        // complete_for_tx, mgmt/write.rs) is the core's.
+        let every = |id: &str| values::build_holds_by(all, |_| Some(true), id);
+        assert!(values::tx_bit_4_by(&full[8..], every));
+        let m = measured_by(&full, every, Some(&tim2));
+        assert!(m.complete_for_tx());
+        assert_eq!(m.underrun_ms, Some(20));
+        // This build: the reply's source is NONE.
+        assert!(!measured_of_set(&full).complete_for_tx());
     }
 
     #[test]
