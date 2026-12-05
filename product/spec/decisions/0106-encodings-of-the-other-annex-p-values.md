@@ -1,6 +1,6 @@
 # 0106 — Encodings of the other Annex P values
 
-- Status: proposed (2026-11-30), not accepted. On a g7250ctl request (CALIBRATION.md, ctl/main
+- Status: accepted (ON8ST, 2026-12-05, "accept every proposed decision as the answer sheet recommends", relayed by the openg7250 session); proposed 2026-11-30. On a g7250ctl request (CALIBRATION.md, ctl/main
   0541aaf), relayed by the openg7250 session. Drafted in Annex P, "Proposed encodings (0106)",
   Table P-4.
 - Date: 2026-11-30

@@ -140,7 +140,7 @@ on 2026-11-19, as recorded in `decisions/`.
 
 | 0105 | Keyed measurements before the calibration set is complete: a measurement build only, with an operator's flag in RAM, a power cap from 5 W, provisional limits, dummy loads; the command `SET_MEASUREMENT_FLAG` 0x0070 (cap u32 mW, 0 clears; amended) | accepted (2026-12-05) |
 
-| 0106 | Encodings of the other Annex P values (Table P-4, proposed); P-RF-1, P-RF-4, P-RF-5, P-ANT-1, P-ATU-1 wait for the HIS; facts and build values need none | proposed (2026-11-30) |
+| 0106 | Encodings of the other Annex P values (Table P-4, proposed); P-RF-1, P-RF-4, P-RF-5, P-ANT-1, P-ATU-1 wait for the HIS; facts and build values need none | accepted (2026-12-05) |
 
 | 0107 | `WARN` lifts below T1 minus the hysteresis; a reset clears no inhibit (judged again from the first reading; supply at start: over-voltage, or below the `UNKEY` value with 0091, amended); a trip counts when its action takes effect (`UNKEY` ends a transmission, `FAULT` at every entry); one sample over T3 and T4 is one trip (point 4, added) | proposed (2026-11-30) |
 
@@ -153,7 +153,7 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0114 | Return to stock over the network in r1.0: no streaming installer; a foreign UPDATE_BEGIN gets 56 whatever F1 shows; the way back through the controller only; the deviation named in A1.8a item 3 | proposed (2026-12-01) |
 | 0115 | Run-time TX calibration in r1.0: r1.0 includes the run-time TX path, tx bit 4 from the stored set (A1.12 item 3), and is released only once M4 is closed (0036) | proposed (2026-12-01) |
 
-All numbers 0001–0115 are now in use; 0084–0105 are accepted (2026-12-05); 0106, 0107, 0108, 0109, 0110, 0111, 0112, 0113, 0114, 0115, 0113, 0114, 0115 are proposed, not accepted.
+All numbers 0001–0115 are now in use; 0084–0106 are accepted (2026-12-05); 0107, 0108, 0109, 0110, 0111, 0112, 0113, 0114, 0115, 0113, 0114, 0115 are proposed, not accepted.
 
 ## Open questions for ON8ST
 
