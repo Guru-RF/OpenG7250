@@ -675,3 +675,105 @@ fn under_the_measurement_flag_only_not_calibrated_is_lifted_every_other_arm_and_
     }
 }
 
+/// The receive states the caller maps DDC0 to (P-RF-1's filter plan; simulated).
+const RX_7: crate::relays::PathState = crate::relays::PathState::Rx(7);
+const RX_10: crate::relays::PathState = crate::relays::PathState::Rx(10);
+
+#[test]
+fn an_edge_during_the_return_to_receive_keys_one_t_settle_after_the_switch_to_tx_and_a_ddc0_change_waits_for_the_next_unkey_t_a3_52() {
+    // T-A3-52 (A3.9a items 3, 3a, 4): DDC0 at 7.1 MHz, DUC0 at 14.2 MHz. After an unkey the path
+    // returns to the 7 MHz receive state once RF is gone; a PTT edge during that return goes
+    // straight to the 14 MHz TX state and keys one t_settle after that switch, never later than
+    // t_rf_off + t_settle after the edge. A DDC0-only change meanwhile is applied at the next
+    // unkey.
+    let hp = |on: bool| Requests { ptt: on, duc0: Some(word(14_200_000)), ..Default::default() };
+    let tx14 = crate::relays::PathState::Tx(band_of(14_200_000));
+    let (mut tx, mut k, mut rf) = path();
+    k.set_relays(Some(relays()));
+    k.rx_state_changed(RX_7, 0);
+    assert_eq!(relay_state(&k), RX_7, "unkeyed: the receive state commanded");
+    k.on_high_priority(hp(true), 20, &mut tx, &ctx(), &mut rf);
+    k.poll_relays(30, &mut tx, &ctx(), &mut rf);
+    assert_eq!((k.keyed(), relay_state(&k)), (Some(Source::Ptt), tx14));
+    // Release at 50: RF gone at 55 (guard 5 ms), the 7 MHz state commanded then.
+    k.on_high_priority(hp(false), 50, &mut tx, &ctx(), &mut rf);
+    k.poll_relays(54, &mut tx, &ctx(), &mut rf);
+    assert_eq!(relay_state(&k), tx14, "no relay before RF is gone");
+    k.poll_relays(55, &mut tx, &ctx(), &mut rf);
+    assert_eq!(relay_state(&k), RX_7, "back to receive");
+    // An edge at 57, during the return: straight to the TX state, keyed one t_settle later.
+    k.on_high_priority(hp(true), 57, &mut tx, &ctx(), &mut rf);
+    assert_eq!((relay_state(&k), k.relay_wait()), (tx14, Some(Source::Ptt)));
+    // A DDC0-only change during the wait: deferred, the wait goes on.
+    k.rx_state_changed(RX_10, 60);
+    assert_eq!((relay_state(&k), k.relay_wait()), (tx14, Some(Source::Ptt)), "deferred, not refused");
+    k.poll_relays(66, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), None);
+    k.poll_relays(67, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), Some(Source::Ptt), "one t_settle after the switch to TX, within 57 + 15");
+    // At the next unkey the deferred receive state is applied once RF is gone.
+    k.on_high_priority(hp(false), 100, &mut tx, &ctx(), &mut rf);
+    k.poll_relays(105, &mut tx, &ctx(), &mut rf);
+    assert_eq!(relay_state(&k), RX_10);
+}
+
+#[test]
+fn a_ddc0_change_while_keyed_stays_deferred_and_relays_that_cannot_be_recommanded_key_within_the_bound_or_are_refused_t_a3_54() {
+    // T-A3-54 (A3.9a items 3, 3a): DDC0 changed while keyed and a PTT edge right after the unkey:
+    // the edge keys with the TX state, and DDC0 stays deferred to the next unkey.
+    let hp = |on: bool| Requests { ptt: on, duc0: Some(word(14_200_000)), ..Default::default() };
+    let tx14 = crate::relays::PathState::Tx(band_of(14_200_000));
+    let (mut tx, mut k, mut rf) = path();
+    k.set_relays(Some(relays()));
+    k.rx_state_changed(RX_7, 0);
+    k.on_high_priority(hp(true), 20, &mut tx, &ctx(), &mut rf);
+    k.poll_relays(30, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), Some(Source::Ptt));
+    k.rx_state_changed(RX_10, 40);
+    assert_eq!(relay_state(&k), tx14, "keyed: the receive change waits");
+    k.on_high_priority(hp(false), 50, &mut tx, &ctx(), &mut rf);
+    k.on_high_priority(hp(true), 51, &mut tx, &ctx(), &mut rf);
+    for t in 51..=60 {
+        k.poll_relays(t, &mut tx, &ctx(), &mut rf);
+        assert_ne!(relay_state(&k), RX_10, "DDC0 still deferred ({t} ms)");
+    }
+    assert_eq!(k.keyed(), Some(Source::Ptt), "keyed with the TX state, no relay moved");
+    k.on_high_priority(hp(false), 100, &mut tx, &ctx(), &mut rf);
+    k.poll_relays(105, &mut tx, &ctx(), &mut rf);
+    assert_eq!(relay_state(&k), RX_10, "applied at the next unkey");
+
+    // Relays that cannot be commanded again before they settle (P-RF-2's second field 0): an edge
+    // during the return to receive keys once the relay has settled, been commanded to TX and
+    // settled again, within the bound t_rf_off + t_settle ...
+    use crate::relays::{PathState, Relays, RfGoneBy, Timing};
+    let slow = |rf_gone: RfGoneBy| Relays::new(Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone }, PathState::Rx(0));
+    let run = |rf_gone: RfGoneBy| {
+        let (mut tx, mut k, mut rf) = path();
+        k.set_relays(Some(slow(rf_gone)));
+        k.on_sample(Sample { now_ms: 0, fwd_mw: Some(0), ..Default::default() }, false, &mut tx, &mut rf);
+        k.rx_state_changed(RX_7, 0);
+        k.on_high_priority(hp(true), 20, &mut tx, &ctx(), &mut rf);
+        k.poll_relays(30, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        k.on_high_priority(hp(false), 50, &mut tx, &ctx(), &mut rf);
+        let mut keyed_at = None;
+        for t in 50..=130 {
+            if t == 52 + if matches!(rf_gone, RfGoneBy::Guard { .. }) { 5 } else { 0 } {
+                k.on_high_priority(hp(true), t, &mut tx, &ctx(), &mut rf);
+            }
+            k.poll_relays(t, &mut tx, &ctx(), &mut rf);
+            if keyed_at.is_none() && k.keyed().is_some() {
+                keyed_at = Some(t);
+            }
+        }
+        keyed_at
+    };
+    // Threshold mode, t_rf_off 40 ms (bound 50 ms): RF gone at once (0 mW), the receive state
+    // commanded at 50; the edge at 52 waits for it to settle (60), TX commanded then, settled at
+    // 70: keyed at 70, within 52 + 50.
+    assert_eq!(run(RfGoneBy::Threshold { p_rf_off_mw: 1_000, t_rf_off_us: 40_000 }), Some(70));
+    // ... and is refused when that bound is shorter: guard 5 ms (bound 15 ms), the receive state
+    // commanded at 55, the edge at 57: TX could settle only at 75, after 57 + 15.
+    assert_eq!(run(RfGoneBy::Guard { t_rf_off_us: 5_000 }), None, "refused at the bound, never keyed");
+}
+
