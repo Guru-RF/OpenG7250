@@ -1442,6 +1442,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         }
                         d.clamp(now + 1, now + IDLE_MAX_MS)
                     };
+                    // Regular sensor reads (0090; A3.9a item 6): a pass, and so a reading, every
+                    // read period when they apply, session or not.
+                    let due = if p2.sensors_regular() { due.min(now + g7250_radio::telemetry::pending::SENSOR_READ_MS) } else { due };
                     crate::wakes::note(crate::wakes::Task::Net, woke.elapsed().as_micros());
                     let _ = embassy_futures::select::select3(int.wait_for_low(), Timer::at(embassy_time::Instant::from_millis(due)), crate::fault::WAKE.wait()).await;
                     woke = Instant::now();

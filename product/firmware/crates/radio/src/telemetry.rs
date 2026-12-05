@@ -12,6 +12,15 @@
 
 /// Values that wait for radio measurements (Annex P). Each one is the safe placeholder of its
 /// row in Table P-1.
+/// Whether the sensors are read every read period, session or not (spec's answer to fw-m2 on
+/// protocol 3 and 0090): once `tx` bit 4 = 1 (0090 judges at every read, armed or not), while a
+/// measurement build's flag is set, and once the stored set makes "RF while not keyed" live
+/// (P-SEN-1 and P-SEN-3, A3.9a item 6). Otherwise on demand: a reading when the loop wakes, kept
+/// for the read period, and GET_SENSORS_RAW returns the cached words (0098).
+pub const fn regular_reads(tx_calibrated: bool, measurement_flag: bool, rf_check_live: bool) -> bool {
+    tx_calibrated || measurement_flag || rf_check_live
+}
+
 pub mod pending {
     /// Record field `coupler` (P-SEN-1; B4.9; B9.3): 0, not reported.
     pub const COUPLER: u32 = 0;
