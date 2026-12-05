@@ -94,6 +94,7 @@ fn main() {
                 o => panic!("--relays settle|redirect, not {o}"),
             },
             "--t-rf-off-ms" => cfg.t_rf_off_ms = v.parse().expect("--t-rf-off-ms N"),
+            "--sensor-noise" => cfg.sensor_noise = v.parse().expect("--sensor-noise N (raw counts)"),
             "--control" => control = Some(v),
             "--port-base" => base = v.parse().expect("port base"),
             "--endpoint-file" => endpoint_file = Some(v),

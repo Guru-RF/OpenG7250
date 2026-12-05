@@ -220,6 +220,9 @@ pub struct Config {
     /// model variants of P-RF-2 and P-RF-3 for T-A3-54; named in the endpoint's `model` entry
     pub relays_settle: bool,
     pub t_rf_off_ms: u64,
+    /// Noise on the forward and reverse power words, in raw counts (0 to n, a fixed pseudo-random sequence), for a
+    /// rehearsal of P-SEN-3's noise measurement (--sensor-noise N; default 0: the tests compare raw words exactly)
+    pub sensor_noise: u16,
 }
 
 /// What the application area holds: this firmware, or after a streaming installation (A1.8a item 3)
@@ -254,6 +257,7 @@ impl Default for Config {
             underrun: true,
             relays_settle: false,
             t_rf_off_ms: 0,
+            sensor_noise: 0,
         }
     }
 }
@@ -1024,6 +1028,36 @@ impl Radio {
             _ => true,
         }
     }
+    /// The raw words of the five simulated sensors (SIM_CONV order: forward, reverse, PA temperature, supply, current)
+    /// as read now: the sensors' values through SIM_CONV, with --sensor-noise on forward and reverse power.
+    pub fn raw_words(&self) -> [u16; 5] {
+        let s = self.sensors.seen(self.hw.tx_levels);
+        let vals = [s.fwd_mw as i64, s.refl_mw as i64, s.pa_temp_mc as i64, s.supply_mv as i64, s.current_ma as i64];
+        let mut w = [0u16; 5];
+        for (i, v) in vals.iter().enumerate() {
+            w[i] = crate::safety::raw_of(crate::safety::SIM_CONV[i].0, *v);
+        }
+        if self.cfg.sensor_noise > 0 {
+            let n = self.cfg.sensor_noise as u64 + 1;
+            let k = self.now / MS;
+            w[0] = w[0].saturating_add(((k.wrapping_mul(2_654_435_761) >> 7) % n) as u16);
+            w[1] = w[1].saturating_add(((k.wrapping_mul(40_503) >> 3) % n) as u16);
+        }
+        w
+    }
+
+    /// The read period of a sensor (kind and index as 0098), in us: the build's P-SEN-2 where it names the sensor
+    /// (Table P-4: read period in us), else 10 ms. GET_SENSORS_RAW gives the time of the last read on this clock.
+    pub fn read_period_us(&self, kind: u8, index: u8) -> u64 {
+        let v = crate::encodings::simulated("P-SEN-2").unwrap_or_default();
+        let n = v.first().copied().unwrap_or(0) as usize;
+        (0..n).map(|k| 1 + 14 * k).filter(|o| v.len() >= o + 6)
+            .find(|o| v[*o] == kind && v[o + 1] == index)
+            .map(|o| u32::from_be_bytes([v[o + 2], v[o + 3], v[o + 4], v[o + 5]]) as u64)
+            .filter(|p| *p > 0)
+            .unwrap_or(10 * MS)
+    }
+
     /// PA temperature sensor 0's law from the stored P-SEN-6 (Table P-4; 0102 point 4), if it gives one.
     pub fn pa_temp_law(&self) -> Option<crate::encodings::Law> {
         if !self.has_param("P-SEN-6") {
@@ -3409,6 +3443,11 @@ impl Radio {
             let mut p = vec![0u8; 60];
             let seq = self.next_seq(port::DDC_SPECIFIC);
             p[..4].copy_from_slice(&seq.to_be_bytes());
+            // B9.2: PA forward and reverse power and the supply voltage, raw ADC words, always filled (HIS-11)
+            let w = self.raw_words();
+            p[14..16].copy_from_slice(&w[0].to_be_bytes());
+            p[22..24].copy_from_slice(&w[1].to_be_bytes());
+            p[49..51].copy_from_slice(&w[3].to_be_bytes());
             out.push(Tx { src_port: port::DDC_SPECIFIC, dst: owner, data: p });
         }
         // DDC0 I&Q

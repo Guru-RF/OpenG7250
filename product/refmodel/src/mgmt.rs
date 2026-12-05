@@ -640,19 +640,22 @@ impl Mgmt {
                 }
             }
             GET_SENSORS_RAW => {
-                let up = (r.now.saturating_sub(r.booted_at) / MS) as u32;
+                let up_us = r.now.saturating_sub(r.booted_at);
+                let up = (up_us / MS) as u32;
                 let s = r.sensors.seen(r.hw.tx_levels);
-                let vals: [(usize, i64); 5] = [(0, s.fwd_mw as i64), (1, s.refl_mw as i64), (2, s.pa_temp_mc as i64),
-                                               (3, s.supply_mv as i64), (4, s.current_ma as i64)];
+                let words = r.raw_words();
                 let mut v = up.to_be_bytes().to_vec();
-                let present: Vec<_> = vals.iter().filter(|(i, _)| s.missing >> i & 1 == 0).collect();
+                let present: Vec<usize> = (0..5).filter(|i| s.missing >> i & 1 == 0).collect();
                 v.push(present.len() as u8);
-                for (i, val) in present {
-                    let (name, kind, _, _) = crate::safety::SIM_CONV[*i];
+                for i in present {
+                    let kind = crate::safety::SIM_CONV[i].1;
+                    // read on the model's own clock: the last read, a whole number of read periods into the uptime
+                    let period = r.read_period_us(kind, 0).max(1);
+                    let read_ms = ((up_us - up_us % period) / MS) as u32;
                     v.push(kind);
                     v.push(0);
-                    v.extend_from_slice(&crate::safety::raw_of(name, *val).to_be_bytes());
-                    v.extend_from_slice(&up.to_be_bytes());
+                    v.extend_from_slice(&words[i].to_be_bytes());
+                    v.extend_from_slice(&read_ms.to_be_bytes());
                 }
                 (st::OK, v, None)
             }

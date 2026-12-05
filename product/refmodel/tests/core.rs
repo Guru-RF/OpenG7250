@@ -538,3 +538,46 @@ fn the_band_s_c3_limit_caps_the_drive_in_0_1_w() {
     let want = (255.0 * (50_000.0 / g7250_refmodel::pa::P_FULL_MW).sqrt()).floor() as u8;
     assert_eq!(r.drive_cap, Some(want), "L = 50 W");
 }
+
+/// B9.2: the High Priority status packet carries the PA forward and reverse power and the supply voltage as raw words,
+/// always filled (bytes 14-15, 22-23, 49-50); the model's 13.8 V supply reads as its raw word, not 0 (ctl's dry run,
+/// PLAN 26).
+#[test]
+fn status_packet_raw_words_b9_2() {
+    let mut r = Radio::new(Config::default(), 0);
+    let a = host(50000);
+    let mut out = session(&mut r, a, 0);
+    out.extend(r.tick(60 * MS));
+    let st = out.iter().filter(|t| t.src_port == port::DDC_SPECIFIC && t.data.len() == 60).last().expect("a status packet");
+    let w = |o: usize| u16::from_be_bytes([st.data[o], st.data[o + 1]]);
+    assert_eq!(w(49), g7250_refmodel::safety::raw_of("supply_mv", 13_800), "supply");
+    assert_eq!((w(14), w(22)), (0, 0), "no RF");
+    assert_eq!(r.raw_words()[3], w(49));
+}
+
+/// 0098: GET_SENSORS_RAW gives each sensor's last read on the model's own clock, a whole number of its read periods
+/// into the uptime (P-SEN-2's 1 ms for PA temperature 0, else 10 ms): ages from 0 up to the period, not always 0.
+#[test]
+fn sensors_raw_read_times_on_the_model_s_clock() {
+    let mut r = Radio::new(Config::default(), 0);
+    assert_eq!(r.read_period_us(2, 0), MS, "the build's P-SEN-2 for PA temperature 0");
+    assert_eq!(r.read_period_us(3, 0), 10 * MS);
+    let t = 12 * S + 345 * MS + 678;
+    r.tick(t);
+    let mut q = 0x4737_4D47u32.to_be_bytes().to_vec();
+    q.extend_from_slice(&[1, 0, 1, 0]);
+    q.extend_from_slice(&7u32.to_be_bytes());
+    q.extend_from_slice(&mgmt::GET_SENSORS_RAW.to_be_bytes());
+    q.extend_from_slice(&[0, 0, 0, 0]);
+    let out = r.on_datagram(t, &rx(host(40000), port::MGMT, &q));
+    let p = &out.iter().find(|x| x.src_port == port::MGMT).expect("a reply").data[18..];
+    let up = u32::from_be_bytes([p[0], p[1], p[2], p[3]]);
+    let mut ages = Vec::new();
+    for e in p[5..].chunks(8) {
+        let read = u32::from_be_bytes([e[4], e[5], e[6], e[7]]);
+        let period_ms = (r.read_period_us(e[0], e[1]) / MS) as u32;
+        assert!(read <= up && up - read < period_ms.max(1), "kind {}: read {read}, up {up}", e[0]);
+        ages.push(up - read);
+    }
+    assert!(ages.iter().any(|a| *a > 0), "{ages:?}");
+}
