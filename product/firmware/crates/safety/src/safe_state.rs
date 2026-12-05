@@ -147,6 +147,17 @@ pub const SAFE_STATE: &[PinRule] = &[
 /// channels) ([HIS] HIS 85). HIS 85 names no SEND or TUNER trigger pin.
 pub const TX_PATH_PINS: [(Port, u8, bool); 6] = [(A, 10, true), (F, 4, true), (F, 6, false), (C, 7, false), (H, 11, false), (B, 14, false)];
 
+/// The PA bias/drive DAC RESET, active low ([HIS] HIS 85, SPI2, VERIFIED): released at a key
+/// for the bias channels (A3.9a item 4; `keyseq`).
+pub const PA_DAC_RESET: (Port, u8) = (B, 14);
+
+/// SPI1 chain A's output enable, active low ([HIS] HIS 85, HIGH): enabled at a key (`keyseq`).
+pub const CHAIN_A_OE: (Port, u8) = (A, 10);
+
+/// The T/R lines, in this order ([HIS] HIS 85: levels VERIFIED, the function of each line
+/// HYPOTHESIS). Their TX levels are not in the HIS (`keyseq::PinFacts::tr_tx_levels`).
+pub const TR_LINES: [(Port, u8); 4] = [(F, 4), (F, 6), (C, 7), (H, 11)];
+
 /// The safety pins other than [`TX_PATH_PINS`] that the A3.9a key sequence may move: chain B's
 /// output enable PH10 (the RX-side relays) and the ATU latch strobes PD13, PG2, PG5 (the tuned
 /// state recalled before RF, 0103) ([HIS] HIS 85). While the TX path check is paused (keyed, or

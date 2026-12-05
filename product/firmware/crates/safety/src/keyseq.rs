@@ -20,7 +20,7 @@
 //! `None` for the rest; [`run_key`] moves nothing at all while any fact is missing, so the image
 //! keys nothing until the HIS answers and the facts are filled in by review.
 
-use crate::safe_state::Port;
+use crate::safe_state::{self, Port};
 
 /// One step of the key sequence (A3.9a item 4), in the order of [`KEY_ORDER`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,15 +69,17 @@ pub enum SendLine {
 /// The pin facts the sequence needs ([HIS] HIS 85, HIS 80). `None` where the HIS gives none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PinFacts {
-    /// PA DAC RESET (PB14, active low) and the bias channels (2, 7, 8): HIS 85, VERIFIED.
+    /// PA DAC RESET (PB14, active low; `safe_state::PA_DAC_RESET`) and the bias channels
+    /// (2, 7, 8): HIS 85, VERIFIED.
     pub dac_reset: (Port, u8),
     pub bias_channels: [u8; 3],
     /// SPI1 chain A: output enable PA10 (active low, HIGH), bit 7 "a T/R relay or PA-enable
     /// line" (HIGH). Whether PA10 may be toggled at every key is HIS question 3.
     pub chain_a_oe: (Port, u8),
     pub chain_a_tx_bit: u8,
-    /// The TX level of each T/R line PF4, PF6, PC7, PH11: not in the HIS (question 1).
-    pub tr_tx_levels: Option<[(Port, u8, bool); 4]>,
+    /// The TX level of each line of `safe_state::TR_LINES`, in that order: not in the HIS
+    /// (question 1). The pins are the safe state's; only their levels are facts here.
+    pub tr_tx_levels: Option<[bool; 4]>,
     /// The RX attenuator during TX (byte 59): its chain B bits are MEDIUM to HYPOTHESIS (HIS 85).
     pub rx_attenuator_tx: Option<()>,
     /// SEND: HIS 85 names no line (question 1).
@@ -95,9 +97,9 @@ impl PinFacts {
 
 /// The facts of this build: what HIS 85 gives, the rest pending HIS question 1.
 pub const FACTS: PinFacts = PinFacts {
-    dac_reset: (Port::B, 14),
+    dac_reset: safe_state::PA_DAC_RESET,
     bias_channels: [2, 7, 8],
-    chain_a_oe: (Port::A, 10),
+    chain_a_oe: safe_state::CHAIN_A_OE,
     chain_a_tx_bit: 7,
     tr_tx_levels: None,
     rx_attenuator_tx: None,
@@ -176,7 +178,7 @@ mod tests {
 
     /// Test values only, to run the sequencer: not HIS facts (the TX levels are unknown).
     fn known() -> PinFacts {
-        PinFacts { tr_tx_levels: Some([(Port::F, 4, false), (Port::F, 6, true), (Port::C, 7, true), (Port::H, 11, true)]), rx_attenuator_tx: Some(()), send: Some(SendLine::Fpga), fpga_tx_enable: Some(()), ..FACTS }
+        PinFacts { tr_tx_levels: Some([false, true, true, true]), rx_attenuator_tx: Some(()), send: Some(SendLine::Fpga), fpga_tx_enable: Some(()), ..FACTS }
     }
 
     #[test]
@@ -220,9 +222,12 @@ mod tests {
     fn the_known_facts_are_his_85s() {
         // PB14 the PA DAC RESET, bias channels 2, 7, 8, chain A's OE PA10 and bit 7 (HIS 85), and
         // the same pins in the safe state and the TX path check.
-        assert_eq!(FACTS.dac_reset, (Port::B, 14));
+        // The pins are named only by the safe state (crates/layout/tests/forbidden.rs).
+        assert_eq!(FACTS.dac_reset, safe_state::PA_DAC_RESET);
         assert_eq!(FACTS.bias_channels, [2, 7, 8]);
-        assert_eq!((FACTS.chain_a_oe, FACTS.chain_a_tx_bit), ((Port::A, 10), 7));
+        assert_eq!((FACTS.chain_a_oe, FACTS.chain_a_tx_bit), (safe_state::CHAIN_A_OE, 7));
+        assert_eq!(safe_state::rule(FACTS.dac_reset.0, FACTS.dac_reset.1).map(|r| r.action), Some(safe_state::Action::DriveLow), "PB14 low");
+        assert_eq!(safe_state::rule(FACTS.chain_a_oe.0, FACTS.chain_a_oe.1).map(|r| r.action), Some(safe_state::Action::DriveHigh), "PA10 high");
         for (p, n) in [FACTS.dac_reset, FACTS.chain_a_oe] {
             assert!(crate::safe_state::TX_PATH_PINS.iter().any(|t| t.0 == p && t.1 == n), "{p:?}{n}");
         }
