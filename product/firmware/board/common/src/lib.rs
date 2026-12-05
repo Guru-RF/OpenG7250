@@ -23,6 +23,9 @@ pub mod wdg;
 /// Firmware version of this build: [31:24] major, [23:16] minor, [15:0] build (B4.8 `fw_version`).
 pub const FW_MAJOR: u8 = 0;
 pub const FW_MINOR: u8 = 1;
+// B3.5: releases are numbered major.minor with a minor of 0-9, so that discovery's single
+// version byte reads as major.minor (gap list B3.5-d).
+const _: () = assert!(FW_MINOR <= 9, "B3.5: the minor version is 0-9");
 pub const FW_BUILD: u16 = 1;
 pub const FW_VERSION: u32 = g7250_layout::header::version(FW_MAJOR, FW_MINOR, FW_BUILD);
 /// Pre-release builds are beta builds (discovery byte 23 non-zero, B3.5).

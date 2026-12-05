@@ -214,9 +214,156 @@ pub fn on_conflict(leased: bool, in_use: &NetConfig, configured: &NetConfig, pre
     }
 }
 
+/// Whether the CH394's own MAC address can be used on the link: not all zeros, not all ones, not
+/// a group address (B3.6; 0117 proposed, default (a)).
+pub fn usable_mac(m: [u8; 6]) -> bool {
+    m != [0; 6] && m != [0xFF; 6] && m[0] & 1 == 0
+}
+
+/// The fallback MAC address from the MCU's 96-bit unique ID (RM0468, "Unique device ID
+/// register"): a locally administered unicast address (first byte 0x02), by a fixed function, so
+/// the same unit gets the same address across starts and builds (0117 proposed, default (a)).
+pub fn mac_from_uid(uid: [u32; 3]) -> [u8; 6] {
+    let mut h: u32 = 0x811C_9DC5;
+    for w in uid {
+        for b in w.to_le_bytes() {
+            h ^= b as u32;
+            h = h.wrapping_mul(0x0100_0193);
+        }
+    }
+    let x = (uid[0] ^ uid[1].rotate_left(11) ^ uid[2].rotate_left(23)).to_be_bytes();
+    [0x02, x[1] ^ (h >> 24) as u8, x[2], x[3], (h >> 8) as u8, h as u8]
+}
+
+/// The least time between two Set IP store writes (B3.9; 0121 (a)): 60 s.
+pub const SET_IP_WRITE_MS: u64 = 60_000;
+
+/// The store write of Set IP in time (B3.9, 0121 (a)): a Set IP is applied and logged at once,
+/// but written at most once per 60 s; one within 60 s of the last write waits, and the newest
+/// address is written once the 60 s have passed. A reset before that starts with the address last
+/// stored. A deferred write also waits while a P2 session runs: the G7250 starts no flash work of
+/// its own then (B2.3 "Flash work"). Only the Set IP path; SET_CONFIG and the calibration set are
+/// not capped. Whether a write equals the stored address is the store's check (compare first).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SetIpWrites {
+    /// When the store last took a Set IP write, ms.
+    last_ms: Option<u64>,
+    /// The newest address waiting for its write.
+    pending: Option<NetConfig>,
+}
+
+impl SetIpWrites {
+    pub const fn new() -> Self {
+        SetIpWrites { last_ms: None, pending: None }
+    }
+
+    fn due(&self, now_ms: u64) -> bool {
+        self.last_ms.is_none_or(|t| now_ms.saturating_sub(t) >= SET_IP_WRITE_MS)
+    }
+
+    /// A Set IP applied at `now_ms`: `Some` to write now, `None` when it waits ([`Self::poll`]).
+    /// A Set IP ends the session it arrives in, so no session runs here.
+    pub fn set_ip(&mut self, now_ms: u64, want: NetConfig) -> Option<NetConfig> {
+        if self.due(now_ms) {
+            self.pending = None;
+            Some(want)
+        } else {
+            self.pending = Some(want);
+            None
+        }
+    }
+
+    /// Every pass: the waiting address to write now, once 60 s have passed since the last write
+    /// and while no P2 session runs.
+    pub fn poll(&mut self, now_ms: u64, session_runs: bool) -> Option<NetConfig> {
+        if self.pending.is_some() && !session_runs && self.due(now_ms) {
+            self.pending.take()
+        } else {
+            None
+        }
+    }
+
+    /// The store took a write (it wrote a record: the address differed from the stored one).
+    pub fn wrote(&mut self, now_ms: u64) {
+        self.last_ms = Some(now_ms);
+    }
+
+    pub fn pending(&self) -> Option<&NetConfig> {
+        self.pending.as_ref()
+    }
+
+    /// A newer network configuration took over (a SET_CONFIG change, or the C-4 fall-back after an
+    /// address conflict): the waiting Set IP address is not written.
+    pub fn cancel(&mut self) {
+        self.pending = None;
+    }
+
+    /// When the waiting write falls due, ms (for the loop's sleep); `None` with nothing waiting.
+    pub fn due_at(&self) -> Option<u64> {
+        self.pending.map(|_| self.last_ms.map_or(0, |t| t + SET_IP_WRITE_MS))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_ip_store_writes_at_most_once_per_60_s_the_newest_after_and_none_during_a_session_0121_t_b3_36() {
+        let a = NetConfig { mode: Mode::Static, ip: [192, 168, 1, 10], mask: [255, 255, 255, 0], gateway: [0; 4] };
+        let b = NetConfig { ip: [192, 168, 1, 11], ..a };
+        let mut w = SetIpWrites::new();
+        // T-B3-36: 20 Set IPs alternating within 1 s: the first is written, the rest wait.
+        let mut writes = std::vec::Vec::new();
+        for k in 0..20u64 {
+            let want = if k % 2 == 0 { a } else { b };
+            if let Some(x) = w.set_ip(1_000 + 50 * k, want) {
+                writes.push((1_000 + 50 * k, x));
+                w.wrote(1_000 + 50 * k);
+            }
+        }
+        assert_eq!(writes, [(1_000, a)]);
+        assert_eq!(w.pending(), Some(&b), "the newest waits");
+        // Not before 60 s after the write; at 60 s, the newest; then nothing more.
+        assert_eq!(w.poll(60_999, false), None);
+        assert_eq!(w.poll(61_000, false), Some(b));
+        w.wrote(61_000);
+        assert_eq!(w.poll(200_000, false), None);
+        // A Set IP 60 s or more after the last write is written at once.
+        assert_eq!(w.set_ip(121_000, a), Some(a));
+        // One within 60 s waits; while a P2 session runs the wait goes on past 60 s (B2.3).
+        w.wrote(121_000);
+        assert_eq!(w.set_ip(130_000, b), None);
+        assert_eq!(w.poll(181_000, true), None, "a session runs: no flash work of its own");
+        assert_eq!(w.poll(190_000, false), Some(b));
+        // The time it falls due, and a cancel by a newer configuration.
+        let mut w = SetIpWrites::new();
+        w.set_ip(0, a);
+        w.wrote(0);
+        assert_eq!((w.set_ip(5_000, b), w.due_at()), (None, Some(60_000)));
+        w.cancel();
+        assert_eq!((w.due_at(), w.poll(70_000, false)), (None, None), "cancelled: never written");
+        // A write the store skipped (the same address) does not start a new 60 s.
+        let mut w = SetIpWrites::new();
+        assert_eq!(w.set_ip(0, a), Some(a));
+        assert_eq!(w.set_ip(10, b), Some(b), "no write was taken, so none to wait for");
+    }
+
+    #[test]
+    fn the_fallback_mac_is_a_fixed_locally_administered_unicast_function_of_the_unique_id_0117() {
+        // Pinned: a change of the function would give a unit another address after an update.
+        assert_eq!(mac_from_uid([0x0012_3456, 0x789A_BCDE, 0xF012_3456]), [0x02, 0xCF, 0xCE, 0x88, 0x88, 0x0D]);
+        for uid in [[0u32; 3], [u32::MAX; 3], [1, 2, 3], [0x0012_3456, 0x789A_BCDE, 0xF012_3457]] {
+            let m = mac_from_uid(uid);
+            assert_eq!(m[0], 0x02, "locally administered, unicast");
+            assert!(usable_mac(m));
+            assert_eq!(m, mac_from_uid(uid), "the same every time");
+        }
+        assert_ne!(mac_from_uid([1, 2, 3]), mac_from_uid([1, 2, 4]));
+        // What the CH394 may hold: all zeros, all ones and a group address are not used.
+        assert!(!usable_mac([0; 6]) && !usable_mac([0xFF; 6]) && !usable_mac([0x01, 0, 0, 0, 0, 1]));
+        assert!(usable_mac([0x00, 0x11, 0x22, 0x33, 0x44, 0x55]));
+    }
 
     #[test]
     fn own_subnet_is_the_address_and_mask_in_use_b11_15() {

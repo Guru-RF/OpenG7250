@@ -647,6 +647,25 @@ mod tests {
         assert!(run(&mut d, &c, &[1, 2, 3, 4, 5]).is_empty());
     }
 
+    #[test]
+    fn a_ddc0_disable_and_enable_keeps_the_counter_which_wraps_to_0_b6_5_b2_7() {
+        // DDC-specific byte 7 bit 0 cleared then set again within a session: DDC0 stops (no set-up
+        // wanted) and resumes with the frame in force; no session event, so the counter of port
+        // 1035 goes on (B6.5; B2.7: only a stop, a takeover or another host's start resets it).
+        let mut d = Ddc0::new();
+        let c = cal(0);
+        d.frame_written(A);
+        assert_eq!(run(&mut d, &c, &raw(0, 2 * SAMPLES as i32)).len(), 2);
+        assert_eq!(d.step(None, true), Step::Idle, "bit 0 cleared");
+        assert_eq!(d.step(Some(A), true), Step::Stream, "bit 0 set again: the frame is still in the FPGA");
+        let out = run(&mut d, &c, &raw(0, SAMPLES as i32));
+        assert_eq!(&out[0][0..4], &[0, 0, 0, 2]);
+        // The 32-bit counter wraps from 0xFFFFFFFF to 0 (B2.7).
+        d.seq = u32::MAX;
+        let out = run(&mut d, &c, &raw(0, 2 * SAMPLES as i32));
+        assert_eq!((&out[0][0..4], &out[1][0..4]), (&[0xFFu8, 0xFF, 0xFF, 0xFF][..], &[0u8, 0, 0, 0][..]));
+    }
+
     fn taken<const N: usize>(r: &Ring<N>, max: usize) -> (std::vec::Vec<u8>, usize) {
         let mut v = std::vec::Vec::new();
         let mut pieces = 0;

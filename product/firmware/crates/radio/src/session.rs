@@ -182,6 +182,15 @@ impl General {
     }
 }
 
+/// The frequency encoding of the owner's General packet against discovery byte 21 (B3.8): the
+/// G7250 reports 1 (phase word), so byte 37 bit [3] clear is a mismatch. `Some(true)` when a
+/// mismatch begins, `Some(false)` when a General packet with the matching bit ends it, `None` when
+/// nothing changes; each change is logged once (A1.7; 0022 §73 item 12).
+pub fn encoding_change(was_mismatch: bool, g: &General) -> Option<bool> {
+    let m = !g.phase_word;
+    (m != was_mismatch).then_some(m)
+}
+
 /// The DDC-specific packet fields for DDC0 (Table B6-2).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Ddc {
@@ -856,6 +865,65 @@ mod tests {
     }
 
     #[test]
+    fn the_wideband_and_byte_37_fields_are_parsed_from_the_wire_b6_10_b6_6() {
+        // Byte 23: only bit [0] (ADC0) is the enable; other ADCs' bits are not followed (B6.10).
+        let mut p = general(false, 0);
+        for (b23, on) in [(0x00u8, false), (0x01, true), (0x02, false), (0xFE, false), (0xFF, true)] {
+            p[23] = b23;
+            assert_eq!(General::parse(&p).wb_enable, on, "byte 23 = {b23:#04x}");
+        }
+        // Bytes 24-28 as sent, in order (B6.10; X1 D14 reads them).
+        p[24..29].copy_from_slice(&[0x02, 0x00, 16, 50, 8]);
+        assert_eq!(General::parse(&p).wb_params, [0x02, 0x00, 16, 50, 8]);
+        // Byte 37: bit [0] time stamp, [1] VITA-49, [2] VNA, [3] phase word, each alone (B6.6, B3.8).
+        for (bit, want) in [(0u8, (true, false, false, false)), (1, (false, true, false, false)), (2, (false, false, true, false)), (3, (false, false, false, true))] {
+            let mut q = general(false, 0);
+            q[37] = 1 << bit;
+            let g = General::parse(&q);
+            assert_eq!((g.timestamp, g.vita, g.vna, g.phase_word), want, "byte 37 bit {bit}");
+        }
+    }
+
+    #[test]
+    fn a_phase_word_mismatch_is_logged_once_when_it_begins_and_once_when_a_matching_general_ends_it_b3_8() {
+        let mut p = general(false, 0);
+        let g = |p: &[u8]| General::parse(p);
+        // Bit 3 clear: a mismatch begins; the same again changes nothing.
+        assert_eq!(encoding_change(false, &g(&p)), Some(true));
+        assert_eq!(encoding_change(true, &g(&p)), None);
+        // Bit 3 set: the mismatch ends; again, nothing.
+        p[37] = 0x08;
+        assert_eq!(encoding_change(true, &g(&p)), Some(false));
+        assert_eq!(encoding_change(false, &g(&p)), None);
+        // The other bits of byte 37 do not count.
+        p[37] = 0x07;
+        assert_eq!(encoding_change(false, &g(&p)), Some(true));
+        p[37] = 0x0F;
+        assert_eq!(encoding_change(true, &g(&p)), Some(false));
+    }
+
+    #[test]
+    fn the_ddc_specific_packet_reads_only_byte_7_bit_0_bytes_18_19_and_22_b6_5() {
+        // Every other byte of 0-63 and byte 7 bits [1]-[7] (DDC1 and up) change nothing (B6.5).
+        let mut base = std::vec![0u8; 1444];
+        base[7] = 1;
+        base[18..20].copy_from_slice(&192u16.to_be_bytes());
+        base[22] = 24;
+        let want = Ddc { enable: true, rate_ksps: 192, size: 24 };
+        assert_eq!(Ddc::parse(&base), want);
+        for at in (0..DDC_BYTES_USED).filter(|a| ![7, 18, 19, 22].contains(a)) {
+            let mut q = base.clone();
+            q[at] = 0xFF;
+            assert_eq!(Ddc::parse(&q), want, "byte {at}");
+        }
+        let mut q = base.clone();
+        q[7] = 0xFE;
+        assert_eq!(Ddc::parse(&q), Ddc { enable: false, ..want }, "bits 1-7 without bit 0: DDC0 off");
+        q[7] = 0xFF;
+        assert_eq!(Ddc::parse(&q), want);
+    }
+
+    #[test]
     fn nothing_beyond_the_bytes_read_is_parsed() {
         // The net loop reads HP_BYTES_USED and DDC_BYTES_USED and zero-fills the rest (0054).
         let mut full = std::vec![0xA5u8; 1444];
@@ -1162,6 +1230,21 @@ mod tests {
         assert!(matches!(e.as_slice(), [Event::Started { restart: true, .. }]));
         assert_eq!(s.ddc0_word, Some(w(14_200_000)));
         assert!(s.ddc.is_some(), "the DDC-specific settings carried over");
+    }
+
+    #[test]
+    fn a_receive_frequency_outside_the_range_is_tuned_as_sent_without_refusal_or_clamp_b6_8() {
+        // rx_range is 0.5-30 MHz and 50-54 MHz (B4.8); outside it DDC0 is tuned as requested
+        // (B6.8; B11.8), so the word goes unchanged into the set-up DDC0 runs with (ddc::want),
+        // which rx_frame::config_frame writes as it is.
+        let w = |hz: u64| ((hz << 32) / 122_880_000) as u32;
+        let d = Ddc { enable: true, rate_ksps: 192, size: 24 };
+        for word in [0, w(100_000), w(499_999), w(30_000_001), w(40_000_000), w(54_000_001), w(61_440_000), u32::MAX] {
+            let mut s = Session::new();
+            s.on_cnc(A, CnC::HighPriority, &hp_tuned(true, word), 0, true);
+            assert_eq!(s.ddc0_word, Some(word), "{word:#010x}");
+            assert_eq!(crate::ddc::want(crate::stream::RUNNING, Some(d), s.ddc0_word), Some(crate::ddc::Setup { ksps: 192, word }));
+        }
     }
 
     #[test]

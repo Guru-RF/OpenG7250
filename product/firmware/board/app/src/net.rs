@@ -72,6 +72,23 @@ fn log_compactions(mgmt: &mut crate::mgmt_init::MgmtInit, server: &mut Server<g7
     }
 }
 
+/// P2's log entries since the last pass (A1.7): a non-default port not honoured (B2.3, Table
+/// B7-1), a frequency-encoding mismatch begun or ended (B3.8).
+fn p2_notes(p2: &mut crate::p2::P2, server: &mut Server<g7250_board::logmem::Mem>) {
+    use crate::p2::note;
+    let n = p2.take_notes();
+    let now = Instant::now().as_millis();
+    if n & note::PORT_NOT_HONOURED != 0 {
+        server.log.push(now, format_args!("non-default P2 port not honoured, defaults kept (LINK_STATUS bit 17)"));
+    }
+    if n & note::ENCODING_MISMATCH != 0 {
+        server.log.push(now, format_args!("frequency encoding mismatch: General byte 37 bit 3 vs discovery 21"));
+    }
+    if n & note::ENCODING_MATCH != 0 {
+        server.log.push(now, format_args!("frequency encoding mismatch ended (General byte 37 bit 3 matches)"));
+    }
+}
+
 /// A failed flash operation (error flag, or not done within 2 x t_erase_max) raises
 /// INTERNAL_ERROR (class 2) and is logged; every fault entered is logged once (A3.5; A1.7).
 fn flash_failures(server: &mut Server<g7250_board::logmem::Mem>) {
@@ -340,27 +357,20 @@ pub fn ip_str(ip: Ip) -> heapless::String<16> {
 }
 
 /// A MAC address for the link. HIS 40: the CH394 provides one in its own register set; whether
-/// it is unique per unit is not verified (HIS-15). If the chip holds none (all zero or all
-/// ones), derive a locally administered one from the MCU's 96-bit unique ID (RM0468, "Unique
+/// it is unique per unit is not verified (HIS-15). If the chip holds none (all zero, all ones or
+/// a group address), derive a locally administered one from the MCU's 96-bit unique ID (RM0468, "Unique
 /// device ID register", 0x1FF1E800) and write it to the chip.
-fn mac_or_derived(chip: &mut Chip) -> Result<([u8; 6], bool), ChError<spi::Error>> {
+/// Returns the address in use and, for a derived one, the CH394 value rejected.
+fn mac_or_derived(chip: &mut Chip) -> Result<([u8; 6], Option<[u8; 6]>), ChError<spi::Error>> {
     let m = chip.mac()?;
-    if m != [0; 6] && m != [0xFF; 6] && m[0] & 1 == 0 {
-        return Ok((m, false));
+    if netcfg::usable_mac(m) {
+        return Ok((m, None));
     }
     // SAFETY: the unique ID is a read-only system memory area, always mapped.
     let uid: [u32; 3] = unsafe { core::ptr::read_volatile(0x1FF1_E800 as *const [u32; 3]) };
-    let mut h: u32 = 0x811C_9DC5;
-    for w in uid {
-        for b in w.to_le_bytes() {
-            h ^= b as u32;
-            h = h.wrapping_mul(0x0100_0193);
-        }
-    }
-    let x = (uid[0] ^ uid[1].rotate_left(11) ^ uid[2].rotate_left(23)).to_be_bytes();
-    let d = [0x02, x[1] ^ (h >> 24) as u8, x[2], x[3], (h >> 8) as u8, h as u8];
+    let d = netcfg::mac_from_uid(uid);
     chip.write(g7250_ch394::bsb::COMMON, g7250_ch394::common::SHAR, &d)?;
-    Ok((d, true))
+    Ok((d, Some(m)))
 }
 
 async fn bring_up(pins: NetPins<'static>) -> Result<(Chip, embassy_stm32::exti::ExtiInput<'static, Async>), ChError<spi::Error>> {
@@ -691,7 +701,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
             return;
         }
     };
-    let (mac, derived) = match mac_or_derived(&mut chip) {
+    let (mac, rejected) = match mac_or_derived(&mut chip) {
         Ok(m) => m,
         Err(e) => {
             println!("net: FAULT reading the MAC address ({:?})", e);
@@ -701,7 +711,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     println!(
         "net: MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}{}",
         mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
-        if derived { " (derived from the MCU unique ID: the CH394 held none)" } else { " (from the CH394)" }
+        if rejected.is_some() { " (derived from the MCU unique ID: the CH394 held none)" } else { " (from the CH394)" }
     );
     let link = wait_link(&mut chip).await;
     println!("net: link {} Mbit/s {}", link.speed(), if link.full_duplex { "full duplex" } else { "half duplex" });
@@ -718,6 +728,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     let mut configured = start_cfg;
     let mut prev_cfg: Option<NetConfig> = None;
     let mut prev_stored: Option<heapless::Vec<u8, { m::payload::MAX_CONFIG }>> = None;
+    // Set IP store writes, at most one per 60 s (B3.9; 0121).
+    let mut set_ip_writes = netcfg::SetIpWrites::new();
     let (mut cfg, src, mut dhcpc) = configure(&mut chip, mac, start_cfg, &mut claim).await;
     // Socket 7 lent to DHCP (port 68) for a running exchange (A1.11).
     let mut dhcp_borrowed = false;
@@ -772,6 +784,16 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     let first = crate::TX_CHECK_FIRST_US.load(core::sync::atomic::Ordering::Relaxed);
     server.stats.tx_check_first_us = first as u64;
     server.log.push(Instant::now().as_millis(), format_args!("TX path check first at {} us after the boot stage start", first));
+    // 0117 (a), T-B3-35: the fallback address, once per start, with the CH394 value rejected.
+    if let Some(r) = rejected {
+        server.log.push(
+            Instant::now().as_millis(),
+            format_args!(
+                "MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} from MCU unique ID; CH394 held {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], r[0], r[1], r[2], r[3], r[4], r[5]
+            ),
+        );
+    }
     println!("net: TX path check first at {} us after the boot stage start", first);
     for n in &mgmt.store_notes {
         println!("net: {}", n);
@@ -781,6 +803,15 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     // cause (0104 point 2).
     log_compactions(mgmt, server);
     server.log.push(Instant::now().as_millis(), format_args!("{start_note}"));
+    // 0120 (A1.12 item 2; T-A1-108): each stored calibration entry that today's checks refuse is
+    // not held; named once per start. The stored set stays as it is.
+    if let Ok(h) = g7250_proto::mgmt::payload::parse_set_calibration(mgmt.calibration.get(32..).unwrap_or(&[])) {
+        let now = Instant::now().as_millis();
+        for id in g7250_radio::calset::failing_entries(h.entries) {
+            let id = core::str::from_utf8(id).unwrap_or("?");
+            server.log.push(now, format_args!("calibration: stored {id} fails today's checks; not held"));
+        }
+    }
     // Unreadable store words (double ECC error, 0065 point 5; T-A1-87): logged once per start,
     // with each item that then had no readable record. No fault, no reset.
     if mgmt.store_unreadable > 0 {
@@ -848,6 +879,24 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         // Session watchdog and status first, on every pass, so that no branch below can delay
         // the standby beyond B5.6's 1100 ms (T-B5-10).
         flash_failures(server);
+        p2_notes(p2, server);
+        // 0121: a waiting Set IP store write, once 60 s have passed and no P2 session runs (B2.3:
+        // no flash work of its own during a session).
+        let now_ms = Instant::now().as_millis();
+        if let Some(w) = set_ip_writes.poll(now_ms, p2.session.running()) {
+            match crate::mgmt_init::store_set_ip(mgmt, &w) {
+                Ok(true) => {
+                    set_ip_writes.wrote(now_ms);
+                    server.log.push(now_ms, format_args!("Set IP: address {} stored (written after the 60 s)", ip_str(w.ip).as_str()));
+                }
+                Ok(false) => {}
+                Err(msg) => {
+                    println!("net: FAULT store write failed ({})", msg);
+                    server.log.push(now_ms, format_args!("store write failed ({msg}); old values kept"));
+                }
+            }
+            flash_failures(server);
+        }
         p2.sync_faults(&mut chip, Instant::now().as_millis());
         // 0105: a session end or a fault entry cleared the TX core's measurement flag.
         #[cfg(feature = "measurement")]
@@ -937,18 +986,28 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         if !ok_src {
                             println!("net: Set IP from {} outside the subnet ignored", ip_str(d.src_ip).as_str());
                             server.stats.set_ip_ignored += 1;
-                        } else if limit.allow(d.src_ip, d.src_port, now) {
+                        } else {
                             // Logged with its source, which is not visible on the wire (B3.9; A1.7;
-                            // 0008 L-2).
+                            // 0008 L-2). Always applied and logged; the rate limit of B3.2 and
+                            // B11.14 may drop only its Discovery reply (spec 4502f42).
                             println!("net: Set IP {} from {}:{}", ip_str(ip).as_str(), ip_str(d.src_ip).as_str(), d.src_port);
                             server.log.push(now, format_args!("Set IP {} from {}:{}", ip_str(ip).as_str(), ip_str(d.src_ip).as_str(), d.src_port));
-                            let r = discovery::reply(&id, Status::Available);
-                            let _ = chip.udp_send(SOCK_DISCOVERY, d.src_ip, d.src_port, &r);
+                            if limit.allow(d.src_ip, d.src_port, now) {
+                                let r = discovery::reply(&id, Status::Available);
+                                let _ = chip.udp_send(SOCK_DISCOVERY, d.src_ip, d.src_port, &r);
+                            }
                             let want = if ip == [0; 4] {
                                 NetConfig::FACTORY
                             } else {
                                 netcfg::after_set_ip(&cfg, ip)
                             };
+                            // The netmask and gateway applied (B3.9 "Netmask and gateway after Set
+                            // IP"; A1.7); 0.0.0.0 selects DHCP, which brings its own.
+                            if ip == [0; 4] {
+                                server.log.push(now, format_args!("Set IP: DHCP selected; netmask and gateway from the lease"));
+                            } else {
+                                server.log.push(now, format_args!("Set IP: netmask {} gateway {} applied", ip_str(want.mask).as_str(), ip_str(want.gateway).as_str()));
+                            }
                             // A new address ends a running session (A1.6; B3.9;
                             // SESSION_CHANGED, Table A3-1 event 9) and nothing is carried over.
                             // While armed this dropped the arm (SESSION_CHANGED), so the store
@@ -958,13 +1017,25 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                             // it kept for the fall-back of A1.6 C-4. A failed write is logged as
                             // for SET_CONFIG; the address is applied all the same (B3.9: no
                             // preconditions; the reply has gone).
+                            // 0121: at most one Set IP store write per 60 s; one within 60 s waits and
+                            // the newest is written when they have passed (a start before that uses
+                            // the address last stored).
                             let before = mgmt.config.clone();
-                            prev_stored = match crate::mgmt_init::store_set_ip(mgmt, &want) {
-                                Ok(true) => Some(before),
-                                Ok(false) => None,
-                                Err(msg) => {
-                                    println!("net: FAULT store write failed ({})", msg);
-                                    server.log.push(now, format_args!("store write failed ({msg}); old values kept"));
+                            prev_stored = match set_ip_writes.set_ip(now, want) {
+                                Some(w) => match crate::mgmt_init::store_set_ip(mgmt, &w) {
+                                    Ok(true) => {
+                                        set_ip_writes.wrote(now);
+                                        Some(before)
+                                    }
+                                    Ok(false) => None,
+                                    Err(msg) => {
+                                        println!("net: FAULT store write failed ({})", msg);
+                                        server.log.push(now, format_args!("store write failed ({msg}); old values kept"));
+                                        None
+                                    }
+                                },
+                                None => {
+                                    server.log.push(now, format_args!("Set IP: store write waits (at most one per 60 s)"));
                                     None
                                 }
                             };
@@ -1285,6 +1356,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     for e in after {
                         match e {
                             Later::ApplyNetwork => {
+                                // A SET_CONFIG network change supersedes a waiting Set IP write (0121).
+                                set_ip_writes.cancel();
                                 let want = crate::mgmt_init::network_from_config(&mgmt.config);
                                 // Only another address closes the sockets: socket 7 stays open
                                 // apart from DHCP borrows of at most 2 s (A1.2, A1.11; 0041).
@@ -1382,6 +1455,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                             p2.address_changed(&mut chip, now);
                             // The arm is dropped above: the store write is no flash work while
                             // armed (B2.3; 0055).
+                            // A Set IP address waiting for its store write is not written (0121).
+                            set_ip_writes.cancel();
                             if let Some(v) = prev_stored.take() {
                                 if let Err(msg) = crate::mgmt_init::restore_network(mgmt, &v) {
                                     println!("net: FAULT store write failed ({})", msg);
@@ -1452,6 +1527,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // Regular sensor reads (0090; A3.9a item 6): a pass, and so a reading, every
                     // read period when they apply, session or not.
                     let due = if p2.sensors_regular() { due.min(now + g7250_radio::telemetry::pending::SENSOR_READ_MS) } else { due };
+                    // A waiting Set IP store write (0121).
+                    let due = set_ip_writes.due_at().map_or(due, |t| due.min(t.max(now + 1)));
                     crate::wakes::note(crate::wakes::Task::Net, woke.elapsed().as_micros());
                     let _ = embassy_futures::select::select3(int.wait_for_low(), Timer::at(embassy_time::Instant::from_millis(due)), crate::fault::WAKE.wait()).await;
                     woke = Instant::now();
