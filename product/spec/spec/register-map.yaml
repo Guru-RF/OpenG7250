@@ -327,11 +327,11 @@ code_sets:
         class: 1
       - value: 18
         name: SELFTEST_FAILED
-        text: "(start-up self-test failed), class 2"
+        text: "(reserved for a later start-up self-test; not raised in this version, 0089), class 2"
         class: 2
       - value: 19
         name: INTERNAL_ERROR
-        text: "(internal consistency error), class 2"
+        text: "(flash work that fails, B2.3, 0065; a firmware consistency check that fails without stopping the firmware, its log entry naming the check by a short fixed code; 0089), class 2"
         class: 2
   - set: "Stream reason (`STREAM_STATUS` [6:0] per byte)"
     values:
