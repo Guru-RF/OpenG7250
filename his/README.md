@@ -26,9 +26,10 @@ else exists yet, that the fact rests on disassembly.
 ## Status
 
 Imported from the former `g7250-his` repository (tag `his-draft0`). **Cleared at
-4f058e5 by gate review 12** (HIS 85 "Keying: lines, levels and constraints", HIS
-80's transmit status bits; diff check 0184bd6 on the gate's branch
-`gate/review-2`); earlier reviews in `re/analysis/docs/his-gate-review-2.md` to
+13c95b3 by gate review 13** (HIS 85 PTT on PH6, active low; HIS 40 against
+CH394DS1 V1.2 and the CH394Q variant; HIS 90's rows to match; review 453ae2d,
+diff check 936667e on the gate's branch `gate/review-2`, where review 12 (HIS 85
+"Keying: lines, levels and constraints", 4f058e5) is too); earlier reviews in `re/analysis/docs/his-gate-review-2.md` to
 `his-gate-review-10.md`, kept on the RE side. The product side may read `his/` at
 that commit; later changes go through the gate first.
 
