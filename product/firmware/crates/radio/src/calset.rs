@@ -459,6 +459,8 @@ pub mod p4 {
             b"P-SEN-3" => p_sen_3,
             b"P-SEN-4" => p_sen_4,
             b"P-SEN-5" => p_sen_5,
+            // P-SEN-6 (0102 point 4): decoded whole, as the telemetry laws take it.
+            b"P-SEN-6" => |v| crate::telemetry::decode_p_sen_6(v).map(|_| ()).map_err(|_| Bad),
             b"P-TIM-1" => p_tim_1,
             b"P-TIM-2" => p_tim_2,
             _ => return None,
@@ -563,8 +565,9 @@ pub mod values {
     }
 
     /// 0094 item 2: P-RX-2, P-SEN-1, P-SEN-5, P-PWR-1, P-PWR-5, P-ATU-1, and P-SEN-3 and P-RF-2
-    /// where they differ per unit (so a set may hold them).
-    pub const UNIT: [&str; 8] = ["P-RX-2", "P-SEN-1", "P-SEN-3", "P-SEN-5", "P-PWR-1", "P-PWR-5", "P-ATU-1", "P-RF-2"];
+    /// where they differ per unit (so a set may hold them); point 6: P-SEN-6 (0102) too, "unit or
+    /// board", a unit value until a spec change marks it board.
+    pub const UNIT: [&str; 9] = ["P-RX-2", "P-SEN-1", "P-SEN-3", "P-SEN-5", "P-SEN-6", "P-PWR-1", "P-PWR-5", "P-ATU-1", "P-RF-2"];
     /// 0094 item 3: P-SEN-2, P-SEN-4, P-PWR-2, P-PWR-3, P-PWR-4, P-TIM; P-RF-3 (Table P-1 (formerly P-4), 0106);
     /// and the board's design facts of point 6 (spec 0aa7b4a): P-RF-1, P-RF-4, P-RF-5, P-ANT-1.
     pub const BOARD: [&str; 12] = ["P-SEN-2", "P-SEN-4", "P-PWR-2", "P-PWR-3", "P-PWR-4", "P-TIM-1", "P-TIM-2", "P-RF-1", "P-RF-3", "P-RF-4", "P-RF-5", "P-ANT-1"];
@@ -583,21 +586,18 @@ pub mod values {
         }
     }
 
-    /// The unit values the freeze rule needs in the stored set (Annex P "Freeze rule", 0035:
-    /// groups P-RF, P-PWR, P-SEN and P-TIM, and P-RX-2, P-TX-1, P-ATU-1, P-ANT-1, P-SYS-9).
-    pub const FREEZE_UNIT: [&str; 8] = UNIT;
-
-    /// Record `tx` bit 4 under 0094 (b), item 4: the stored set holds every unit value of the
-    /// freeze rule, and the build holds every board value and the freeze rule's facts and drill
-    /// results, P-TX-1 and P-SYS-9 (point 6).
-    /// `build_complete` is the build's side; this build holds none (Annex P pending).
-    pub fn tx_bit_4(set_entries: &[u8], build_complete: bool) -> bool {
-        build_complete && FREEZE_UNIT.iter().all(|id| g7250_proto::mgmt::payload::calibration_value(set_entries, id).is_some())
+    /// Record `tx` bit 4 (A1.12 item 3; 0094 (b) items 4 and 6): the stored set's entries hold
+    /// every unit value of the freeze rule and the firmware accepts the set ([`super::accepted`]),
+    /// and this build holds the rest of the rule (`g7250_safety::freeze::BUILD_HOLDS`, none yet).
+    /// The freeze rule and its two sides are `g7250_safety::freeze`.
+    pub fn tx_bit_4(set_entries: &[u8]) -> bool {
+        tx_bit_4_with(set_entries, g7250_safety::freeze::BUILD_HOLDS)
     }
 
-    /// The board values of this build: none yet (Annex P pending; the first build with P-PWR-2
-    /// follows the measurements, 0094 Cost).
-    pub const BUILD_COMPLETE: bool = false;
+    /// [`tx_bit_4`] with the build's part given (host tests).
+    pub fn tx_bit_4_with(set_entries: &[u8], build: &[&str]) -> bool {
+        super::accepted(set_entries) && g7250_safety::freeze::tx_calibrated(|id| g7250_proto::mgmt::payload::calibration_value(set_entries, id).is_some(), build)
+    }
 
     /// P-PWR-2 of this build (0094 (b) item 3, 0095's encoding of Table P-1 (formerly P-3)): the bytes Table P-1
     /// fixes by a spec change, decoded with [`super::PPwr2::decode`] as the reference model does;
@@ -609,6 +609,16 @@ pub mod values {
     /// "RF while not keyed" have no values (Annex P pending; TX stays disabled).
     pub const BUILD_P_SEN_2: Option<&[u8]> = None;
     pub const BUILD_P_SEN_3: Option<&[u8]> = None;
+}
+
+/// Whether the firmware accepts a set's entries as `SET_CALIBRATION` judges them (A1.12 item 1):
+/// P-RX-2 and P-SEN-1 decode, no board or "—" id (0094 (b) point 6), and every value with an
+/// encoding in Table P-1 decodes (0106; P-SEN-6, 0102). One rule for the write and for record
+/// `tx` bit 4 ("the firmware accepts them", A1.12 item 3), so a set stored by an earlier firmware
+/// that this one would refuse never counts. Unknown ids and the structure are the write's own
+/// checks before this.
+pub fn accepted(entries: &[u8]) -> bool {
+    rx_cal(entries).is_ok() && !holds_board_value(entries) && p_sen_1(entries).is_ok() && check_table_p4(entries).is_ok()
 }
 
 /// A set entry that is not a unit value under 0094 (b) point 6: a board id or a "—" id, never data
@@ -991,13 +1001,81 @@ mod tests {
         assert!(!holds_board_value(&set(&[("P-PWR-1", &[1]), ("P-RF-2", &[0; 5])])[8..]));
         assert!(holds_board_value(&set(&[("P-PWR-1", &[1]), ("P-TX-1", &[1])])[8..]), "a \"—\" id: never in a set");
         assert!(holds_board_value(&set(&[("P-RF-1", &[1])])[8..]), "a board design fact");
-        // tx bit 4: every unit value of the freeze rule in the set and the build's board values.
-        let all: std::vec::Vec<(&str, &[u8])> = FREEZE_UNIT.iter().map(|id| (*id, &[0u8][..])).collect();
-        let full = set(&all);
-        assert!(tx_bit_4(&full[8..], true));
-        assert!(!tx_bit_4(&full[8..], false), "the build lacks its board values");
-        assert!(!tx_bit_4(&set(&all[1..])[8..], true), "one unit value missing");
-        assert!(!BUILD_COMPLETE, "this build holds no board value yet");
+    }
+
+    /// A valid value of each unit value of the freeze rule (Table P-1's encodings; P-ATU-1 has
+    /// none fixed yet, HIS-08).
+    fn freeze_unit_values() -> std::vec::Vec<(&'static str, std::vec::Vec<u8>)> {
+        let mut rx2 = std::vec![0u8, 5, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0x40];
+        rx2.extend_from_slice(&[0; 10]);
+        let mut sen6 = std::vec![5u8, 0, 0];
+        sen6.extend_from_slice(&(-100i32).to_be_bytes());
+        sen6.extend_from_slice(&7_326_008i32.to_be_bytes());
+        std::vec![
+            ("P-RF-2", std::vec![0, 0, 0, 10, 0]),
+            ("P-PWR-1", std::vec![1, 2, 0, 0, 0, 0, 0, 255, 0, 1, 134, 160]),
+            ("P-PWR-5", std::vec![0, 1, 0, 2, 0, 3]),
+            ("P-SEN-1", p_sen_1_value()),
+            ("P-SEN-3", std::vec![0, 0, 0, 100, 0, 0, 0, 10, 0, 0, 0, 10]),
+            ("P-SEN-6", sen6),
+            ("P-RX-2", rx2),
+            ("P-ATU-1", std::vec![1]),
+        ]
+    }
+
+    fn set_owned(entries: &[(&'static str, std::vec::Vec<u8>)]) -> std::vec::Vec<u8> {
+        let refs: std::vec::Vec<(&str, &[u8])> = entries.iter().map(|(id, v)| (*id, &v[..])).collect();
+        set(&refs)
+    }
+
+    #[test]
+    fn tx_bit_4_needs_every_unit_value_accepted_in_the_set_and_the_builds_part_m4_step_1() {
+        use g7250_safety::freeze::{FREEZE_RULE, Held, BUILD_HOLDS};
+        use super::values::*;
+        // The freeze rule's two sides are this crate's kinds: its set ids are unit ids, its build
+        // ids board or "—" ids (0094 point 6).
+        for (id, held) in FREEZE_RULE {
+            match held {
+                Held::Set => assert_eq!(kind(id.as_bytes()), Some(Kind::Unit), "{id}"),
+                Held::Build => assert!(matches!(kind(id.as_bytes()), Some(Kind::Board | Kind::Neither)), "{id}"),
+            }
+        }
+        let build: std::vec::Vec<&str> = FREEZE_RULE.iter().filter(|e| e.1 == Held::Build).map(|e| e.0).collect();
+        let vals = freeze_unit_values();
+        let full = set_owned(&vals);
+        assert!(accepted(&full[8..]), "every value decodes");
+        assert!(tx_bit_4_with(&full[8..], &build), "the set's part and the build's part");
+        // This build holds no part: no set sets bit 4.
+        assert!(BUILD_HOLDS.is_empty());
+        assert!(!tx_bit_4(&full[8..]));
+        // Each unit value missing in turn.
+        for i in 0..vals.len() {
+            let mut less = vals.clone();
+            let (gone, _) = less.remove(i);
+            assert!(!tx_bit_4_with(&set_owned(&less)[8..], &build), "without {gone}");
+        }
+        // P-SEN-5 is not in the rule (0096): the full set above holds none.
+        assert!(!vals.iter().any(|e| e.0 == "P-SEN-5"));
+        // A value the firmware does not accept: no bit 4, even with the id present (a set stored
+        // by an earlier firmware that this one refuses).
+        let mut bad = vals.clone();
+        bad[0].1 = std::vec![0, 0, 0, 0, 0]; // P-RF-2 t_settle 0
+        assert!(!accepted(&set_owned(&bad)[8..]));
+        assert!(!tx_bit_4_with(&set_owned(&bad)[8..], &build));
+    }
+
+    #[test]
+    fn p_sen_6_is_a_unit_value_a_set_may_hold_and_its_encoding_is_checked_0094_0102() {
+        use super::values::*;
+        assert_eq!(kind(b"P-SEN-6"), Some(Kind::Unit), "unit or board: unit until a spec change (0094 point 6)");
+        assert!(g7250_proto::mgmt::payload::PARAMETER_IDS.contains(&"P-SEN-6"), "an Annex P id, not unknown");
+        let good = freeze_unit_values().into_iter().find(|e| e.0 == "P-SEN-6").unwrap().1;
+        assert!(accepted(&set(&[("P-SEN-6", &good)])[8..]));
+        // Cut, an unknown kind, a scale of 0: 48 (0102 point 4).
+        assert!(!accepted(&set(&[("P-SEN-6", &good[..good.len() - 1])])[8..]));
+        assert!(!accepted(&set(&[("P-SEN-6", &[9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])])[8..]));
+        assert!(!accepted(&set(&[("P-SEN-6", &[5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])])[8..]));
+        assert!(!accepted(&set(&[("P-SEN-6", &[])])[8..]));
     }
 
     #[test]

@@ -393,7 +393,7 @@ impl<W: Words> Server<W> {
                 // built in or settled by the spec, never written over the network (48). P-SEN-1 as
                 // 0095 proposes it (Table P-1 (formerly P-2)); the unit values of Table P-1 (formerly P-4) by their encodings there
                 // (0106). P-PWR-2 is a board value (0094 item 3), so a set never holds it.
-                let bad = |h: payload::CalibrationHead<'_>| crate::calset::rx_cal(h.entries).is_err() || crate::calset::holds_board_value(h.entries) || crate::calset::p_sen_1(h.entries).is_err() || crate::calset::check_table_p4(h.entries).is_err();
+                let bad = |h: payload::CalibrationHead<'_>| !crate::calset::accepted(h.entries);
                 if payload::parse_set_calibration(req.payload).is_ok_and(bad) {
                     return (Status::InvalidConfig, 0);
                 }

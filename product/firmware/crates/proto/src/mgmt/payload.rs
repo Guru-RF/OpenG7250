@@ -822,9 +822,9 @@ mod tests {
 
 /// The parameter ids of Annex P (Table P-1): a calibration entry with any other id is not
 /// allowed (A1.12: status 48).
-pub const PARAMETER_IDS: [&str; 37] = [
+pub const PARAMETER_IDS: [&str; 38] = [
     "P-RF-1", "P-RF-2", "P-RF-3", "P-RF-4", "P-RF-5", "P-ANT-1", "P-ATU-1", "P-PWR-1", "P-PWR-2", "P-PWR-3", "P-PWR-4", "P-PWR-5",
-    "P-SEN-1", "P-SEN-2", "P-SEN-3", "P-SEN-4", "P-SEN-5", "P-TIM-1", "P-TIM-2", "P-NET-1", "P-NET-2", "P-NET-3", "P-SYS-1",
+    "P-SEN-1", "P-SEN-2", "P-SEN-3", "P-SEN-4", "P-SEN-5", "P-SEN-6", "P-TIM-1", "P-TIM-2", "P-NET-1", "P-NET-2", "P-NET-3", "P-SYS-1",
     "P-SYS-2", "P-SYS-3", "P-SYS-4", "P-SYS-5", "P-SYS-6", "P-SYS-7", "P-SYS-8", "P-SYS-9", "P-RX-1", "P-RX-2", "P-TX-1",
     "P-L2-1", "P-L2-2", "P-L2-3",
 ];
