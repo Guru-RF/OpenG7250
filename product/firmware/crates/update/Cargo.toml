@@ -11,3 +11,6 @@ publish.workspace = true
 g7250-layout = { path = "../layout" }
 g7250-store = { path = "../store" }
 sha2 = { version = "0.11.1", default-features = false }
+
+[dev-dependencies]
+g7250-proto = { path = "../proto" }

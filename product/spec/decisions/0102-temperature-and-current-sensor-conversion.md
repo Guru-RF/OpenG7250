@@ -1,6 +1,6 @@
 # 0102 — Temperature and current sensor conversion, a new Annex P entry
 
-- Status: proposed (2026-11-30), not accepted. From `analysis/m2-control-telemetry-open-points.md`
+- Status: accepted (ON8ST, 2026-12-05, "accept every proposed decision as the answer sheet recommends", relayed by the openg7250 session); proposed 2026-11-30. From `analysis/m2-control-telemetry-open-points.md`
   point M2-4, on a backlog request relayed by the openg7250 session.
 - Date: 2026-11-30
 - Builds on: 0006 (telemetry registers), 0035 (Annex P, freeze rule), 0039 (calibration set);

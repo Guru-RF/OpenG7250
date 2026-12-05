@@ -164,13 +164,24 @@ pub const MEASURED: Measured = Measured::NONE;
 pub struct Calibration {
     atu: Option<AtuParams>,
     underrun_ms: u32,
+    /// The transmit bias while keyed, DAC codes of channels 2, 7, 8 (P-PWR-5; HIS 85).
+    bias_words: [u16; 3],
+    /// The provisional calibration of a measurement build (0105): the bias then comes from the
+    /// stored set (0112), not from here.
+    provisional: bool,
     _sealed: (),
 }
+
+/// The provisional calibration of a measurement build (0105 point 5): no ATU parameters, and the
+/// underrun time at its upper bound of B10.5 (500 ms) until P-TIM-2 is measured; the provisional
+/// limits are in limits.rs (`Thresholds::provisional`).
+#[cfg(feature = "measurement")]
+static PROVISIONAL: Calibration = Calibration { atu: None, underrun_ms: 500, bias_words: [0; 3], provisional: true, _sealed: () };
 
 impl Calibration {
     pub fn from_measured(m: &Measured) -> Option<Calibration> {
         match (m.complete_for_tx(), m.underrun_ms) {
-            (true, Some(u)) => Some(Calibration { atu: m.atu, underrun_ms: u, _sealed: () }),
+            (true, Some(u)) => Some(Calibration { atu: m.atu, underrun_ms: u, bias_words: m.bias_words.unwrap_or([0; 3]), provisional: false, _sealed: () }),
             _ => None,
         }
     }
@@ -181,6 +192,18 @@ impl Calibration {
 pub struct KeyPermit<'a> {
     pub source: Source,
     _cal: &'a Calibration,
+    bias: [u16; 3],
+}
+
+impl KeyPermit<'_> {
+    /// The transmit bias for this key, DAC codes of channels 2, 7, 8 ([HIS] HIS 85): P-PWR-5 of
+    /// the complete calibration; in a measurement build keyed under the flag (0105), P-PWR-5 of
+    /// the stored set, complete or not, and 0 when the set holds none (0112 point 1).
+    /// Only a key has a permit: unkeyed, the bias channels are at 0 as in the safe state (A3.6;
+    /// 0112 point 2).
+    pub fn bias(&self) -> [u16; 3] {
+        self.bias
+    }
 }
 
 /// Why a write to `TX_ARM` or a TX request was refused.
@@ -225,6 +248,13 @@ pub struct KeyContext {
     pub keyed_by_other: bool,
     /// General byte 37 bit [3] = 0 stands: frequency words, not phase words (B3.8; A3.1a).
     pub encoding_mismatch: bool,
+    /// *L*, the forward-power limit in force for the band, PEP, mW (A3.4c), and the TX mode class
+    /// in force: the drive cap at the key (0085).
+    pub limit_mw: u32,
+    pub class: Option<crate::limits::ModeClass>,
+    /// P-PWR-5 of the stored calibration set, complete or not (calset; 0112): used only
+    /// by a measurement build's key under the flag. `None` when the set holds none.
+    pub set_bias: Option<[u16; 3]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,6 +311,9 @@ pub struct TxCore {
     tokens: Tokens,
     cal: Option<Calibration>,
     implemented: bool,
+    /// The operator's measurement flag (0105; measurement build only; RAM only): every reset,
+    /// session end and fault entry clears it.
+    measurement: bool,
 }
 
 /// Outcome of a write to `TX_ARM`.
@@ -310,6 +343,7 @@ impl TxCore {
             tokens,
             cal: Calibration::from_measured(measured),
             implemented: TX_IMPLEMENTED,
+            measurement: false,
         }
     }
 
@@ -320,8 +354,52 @@ impl TxCore {
         self
     }
 
+    /// Whether this is a measurement build (0105; cargo feature `measurement`).
+    pub const MEASUREMENT_BUILD: bool = cfg!(feature = "measurement");
+
+    /// Set or clear the operator's measurement flag (0105). Only a measurement build takes it;
+    /// a release keeps it clear and returns false.
+    pub fn set_measurement(&mut self, on: bool) -> bool {
+        self.measurement = on && Self::MEASUREMENT_BUILD;
+        self.measurement
+    }
+
+    /// The measurement flag is set (0105).
+    pub fn measurement_active(&self) -> bool {
+        self.measurement
+    }
+
+    /// The calibration a key uses: the set's, or, in a measurement build with the flag set, the
+    /// provisional one (0105 point 2: only the arm condition NOT_CALIBRATED changes).
+    fn key_cal(&self) -> Option<&Calibration> {
+        Self::cal_for(&self.cal, self.measurement)
+    }
+
+    /// [`Self::key_cal`] over the fields, so that a caller can borrow other fields alongside.
+    fn cal_for(cal: &Option<Calibration>, measurement: bool) -> Option<&Calibration> {
+        #[cfg(feature = "measurement")]
+        if cal.is_none() && measurement {
+            return Some(&PROVISIONAL);
+        }
+        let _ = measurement;
+        cal.as_ref()
+    }
+
     pub fn calibrated(&self) -> bool {
         self.cal.is_some()
+    }
+
+    /// The calibration from new measured values, at run time (M4 step 1; A1.12 item 3, 0115 (a)):
+    /// the stored set was read at start or changed. Taken only while disarmed and unkeyed:
+    /// `SET_CALIBRATION` is refused while armed or keyed (50) and in a session (57), so a change
+    /// never meets an arm; if one does, nothing changes and the answer is false. A `Measured` that
+    /// is not complete leaves the core uncalibrated, so every arm gets `NOT_CALIBRATED`.
+    pub fn set_measured(&mut self, m: &Measured) -> bool {
+        if self.state != ArmState::Disarmed || self.keyed.is_some() {
+            return false;
+        }
+        self.cal = Calibration::from_measured(m);
+        true
     }
     /// The ATU parameters of the calibration set (P-ATU-1); none in this build.
     pub fn atu_params(&self) -> Option<AtuParams> {
@@ -329,7 +407,7 @@ impl TxCore {
     }
     /// The underrun time of the calibration set (B10.5; P-TIM-2); none in this build.
     pub fn underrun_ms(&self) -> Option<u32> {
-        self.cal.as_ref().map(|c| c.underrun_ms)
+        self.key_cal().map(|c| c.underrun_ms)
     }
     pub fn token(&self) -> u32 {
         self.token
@@ -392,7 +470,7 @@ impl TxCore {
         if !self.implemented {
             return self.reject(Refusal::Arm(ArmReject::TxNotImplemented));
         }
-        if self.cal.is_none() {
+        if self.key_cal().is_none() {
             return self.reject(Refusal::NotCalibrated);
         }
         self.state = ArmState::Armed;
@@ -410,7 +488,7 @@ impl TxCore {
     /// A 0→1 edge of a TX request (A3.1a). A refused request is not latched: the caller needs a
     /// new edge (A3.1a, last paragraph).
     pub fn tx_request(&mut self, source: Source, ctx: &KeyContext) -> Result<KeyPermit<'_>, Refusal> {
-        let Some(cal) = self.cal.as_ref() else { return Err(Refusal::NotCalibrated) };
+        let Some(cal) = Self::cal_for(&self.cal, self.measurement) else { return Err(Refusal::NotCalibrated) };
         if self.state != ArmState::Armed || !self.confirmed {
             return Err(Refusal::Arm(ArmReject::NotRunning));
         }
@@ -427,7 +505,9 @@ impl TxCore {
             return Err(Refusal::NotCalibrated);
         }
         self.keyed = Some(source);
-        Ok(KeyPermit { source, _cal: cal })
+        // 0112 point 1: under the flag the provisional calibration has no bias of its own.
+        let bias = if cal.provisional { ctx.set_bias.unwrap_or([0; 3]) } else { cal.bias_words };
+        Ok(KeyPermit { source, _cal: cal, bias })
     }
 
     /// End of the current transmission (UNKEY-level actions keep the arm, Table A3-2).
@@ -439,6 +519,11 @@ impl TxCore {
     /// the reason (A3.2). While not armed: nothing changes (A3.2, "Drop events while not
     /// armed"). Returns true if `TX_ARM_STATE` and `TX_ARM_TOKEN` must be pushed.
     pub fn drop(&mut self, reason: DropReason, rf: &mut impl RfActuator) -> bool {
+        // 0105 point 3: a session end and a fault entry clear the measurement flag (a reset does by
+        // starting a new core); a host disarm, a C-3 change or a level change keeps it.
+        if matches!(reason, DropReason::RunCleared | DropReason::Watchdog | DropReason::Takeover | DropReason::Reset | DropReason::Fault | DropReason::LinkDown | DropReason::SessionChanged | DropReason::Rediscovery) {
+            self.measurement = false;
+        }
         if self.state == ArmState::Disarmed {
             if self.keyed.is_some() {
                 rf.unkey();
@@ -520,6 +605,116 @@ mod tests {
             reset_ram_kept: Some(()),
             atu: if atu { Some(AtuParams { time_limit_ms: 10_000 }) } else { None },
         }
+    }
+
+    #[test]
+    fn the_calibration_follows_the_measured_values_at_run_time_only_while_disarmed_m4_step_1() {
+        // At start the build's MEASURED (none): uncalibrated, bit 4 = 0, NOT_CALIBRATED.
+        let mut c = TxCore::new(1, &MEASURED);
+        assert!(!c.calibrated() && !c.record_tx_bit4());
+        // The stored set completes it (record bit 4 then from the next session, B4.7).
+        assert!(c.set_measured(&test_measured(false)));
+        assert!(c.calibrated() && c.record_tx_bit4());
+        let v = c.token() ^ ARM_MAGIC;
+        assert_eq!(c.write_tx_arm(v, &ok_ctx(), &mut Rf::default()), ArmOutcome::Armed);
+        // Armed: a change is not taken (the write is refused with 50 before this; belt and braces).
+        assert!(!c.set_measured(&Measured::NONE));
+        assert!(c.calibrated(), "unchanged while armed");
+        // Disarmed: an incomplete set takes the calibration away, and the next arm is refused.
+        assert_eq!(c.write_tx_arm(0, &ok_ctx(), &mut Rf::default()), ArmOutcome::Disarmed);
+        assert!(c.set_measured(&Measured { underrun_ms: None, ..test_measured(false) }));
+        assert!(!c.calibrated() && !c.record_tx_bit4());
+        let v = c.token() ^ ARM_MAGIC;
+        assert_eq!(c.write_tx_arm(v, &ok_ctx(), &mut Rf::default()), ArmOutcome::Rejected(Refusal::NotCalibrated));
+        // Bit 4 needs bit 1 too.
+        let mut b = TxCore::new(1, &MEASURED).not_implemented();
+        assert!(b.set_measured(&test_measured(false)));
+        assert!(!b.record_tx_bit4());
+    }
+
+    /// A calibrated core, armed; `atu`: with the ATU parameters.
+    fn armed_core(atu: bool) -> TxCore {
+        let mut c = TxCore::new(1, &test_measured(atu));
+        let v = c.token() ^ ARM_MAGIC;
+        assert_eq!(c.write_tx_arm(v, &ok_ctx(), &mut Rf::default()), ArmOutcome::Armed);
+        c
+    }
+
+    #[test]
+    fn the_key_edge_is_refused_in_order_and_never_latched_a3_1a() {
+        // A3.1a at the edge: not armed, then in fault, then the inhibits (frequency, RF path,
+        // PA enable, keyed by another, encoding), then no mode class; the ATU source without
+        // its parameters NOT_CALIBRATED. A refused edge keys nothing and leaves no key behind.
+        let mut c = TxCore::new(1, &test_measured(false));
+        assert_eq!(c.tx_request(Source::Ptt, &key_ctx()).map(|_| ()), Err(Refusal::Arm(ArmReject::NotRunning)), "not armed");
+        let mut c2 = TxCore::new(1, &MEASURED);
+        assert_eq!(c2.tx_request(Source::Ptt, &key_ctx()).map(|_| ()), Err(Refusal::NotCalibrated), "this build: first of all");
+        let v = c.token() ^ ARM_MAGIC;
+        c.write_tx_arm(v, &ok_ctx(), &mut Rf::default());
+        let inhibits: [fn(&mut KeyContext); 5] = [
+            |k| k.freq_in_range = false,
+            |k| k.rf_path_ready = false,
+            |k| k.pa_enabled = false,
+            |k| k.keyed_by_other = true,
+            |k| k.encoding_mismatch = true,
+        ];
+        for (i, f) in inhibits.iter().enumerate() {
+            let mut k = key_ctx();
+            f(&mut k);
+            assert_eq!(c.tx_request(Source::Ptt, &k).map(|_| ()), Err(Refusal::Arm(ArmReject::Inhibited)), "inhibit {i}");
+            k.mode_class_declared = false;
+            assert_eq!(c.tx_request(Source::Cwx, &k).map(|_| ()), Err(Refusal::Arm(ArmReject::Inhibited)), "inhibit {i} before no mode class");
+            k.in_fault = true;
+            assert_eq!(c.tx_request(Source::Ptt, &k).map(|_| ()), Err(Refusal::Arm(ArmReject::InFault)), "in fault before inhibit {i}");
+            assert_eq!(c.keyed(), None, "not latched");
+        }
+        let no_class = KeyContext { mode_class_declared: false, ..key_ctx() };
+        assert_eq!(c.tx_request(Source::Ptt, &no_class).map(|_| ()), Err(Refusal::Arm(ArmReject::NoModeClass)));
+        assert_eq!(c.tx_request(Source::Atu, &key_ctx()).map(|_| ()), Err(Refusal::NotCalibrated), "ATU without P-ATU-1");
+        assert_eq!(c.keyed(), None);
+        assert_eq!(c.tx_request(Source::Ptt, &key_ctx()).map(|p| p.source), Ok(Source::Ptt));
+        let mut a = armed_core(true);
+        assert_eq!(a.tx_request(Source::Atu, &key_ctx()).map(|p| p.source), Ok(Source::Atu), "with P-ATU-1");
+    }
+
+    #[test]
+    fn a_host_disarm_and_a_session_end_while_armed_unkey_drop_and_issue_a_new_token_a3_2() {
+        // TX_ARM = 0 while armed: drop HOST_DISARM (unkey, disarmed, new token); while not
+        // armed: nothing. A session end while armed and keyed: unkey, drop RUN_CLEARED, new
+        // token; while not armed: a new token only, no unkey (T-A3-47).
+        let mut c = armed_core(false);
+        c.tx_request(Source::Ptt, &key_ctx()).unwrap();
+        let (t0, mut rf) = (c.token(), Rf::default());
+        assert_eq!(c.write_tx_arm(0, &ok_ctx(), &mut rf), ArmOutcome::Disarmed);
+        assert_eq!((c.state(), c.keyed(), rf.log.as_slice()), (ArmState::Disarmed, None, &["unkey"][..]));
+        assert_eq!((c.arm_state_reg() >> 16) & 0xFF, DropReason::HostDisarm as u32);
+        assert_ne!(c.token(), t0);
+        let t1 = c.token();
+        assert_eq!(c.write_tx_arm(0, &ok_ctx(), &mut rf), ArmOutcome::Disarmed);
+        assert_eq!((c.token(), rf.log.len()), (t1, 1), "not armed: nothing");
+
+        let mut c = armed_core(false);
+        c.tx_request(Source::Cwx, &key_ctx()).unwrap();
+        let (t0, mut rf) = (c.token(), Rf::default());
+        c.session_end(&mut rf);
+        assert_eq!((c.state(), c.keyed(), rf.log.as_slice()), (ArmState::Disarmed, None, &["unkey"][..]));
+        assert_eq!((c.arm_state_reg() >> 16) & 0xFF, DropReason::RunCleared as u32);
+        assert_ne!(c.token(), t0);
+        let t1 = c.token();
+        c.session_end(&mut rf);
+        assert_ne!(c.token(), t1, "not armed: a new token");
+        assert_eq!(rf.log.len(), 1, "and no unkey");
+        assert_eq!(c.tx_request(Source::Ptt, &key_ctx()).map(|_| ()), Err(Refusal::Arm(ArmReject::NotRunning)), "the next edge needs a new arm");
+    }
+
+    #[test]
+    fn the_underrun_time_of_the_set_is_judged_at_its_bounds_p_tim_2() {
+        // P-TIM-2: 2-500 ms. One below each bound leaves the set incomplete for TX.
+        for (ms, ok) in [(0, false), (1, false), (2, true), (500, true), (501, false)] {
+            let m = Measured { underrun_ms: Some(ms), ..test_measured(false) };
+            assert_eq!(m.complete_for_tx(), ok, "{ms} ms");
+        }
+        assert!(!Measured { underrun_ms: None, ..test_measured(false) }.complete_for_tx());
     }
 
     #[test]
@@ -679,5 +874,89 @@ mod tests {
         assert_eq!(check_mode_class(0), Err(WriteReject::BadValue));
         assert_eq!(check_mode_class(3), Ok(3));
         assert_eq!(check_mode_class(5), Err(WriteReject::BadValue));
+    }
+
+    #[test]
+    fn a_release_build_ignores_the_measurement_flag_0105() {
+        // A release never takes the flag: the arm stays NOT_CALIBRATED.
+        if TxCore::MEASUREMENT_BUILD {
+            return;
+        }
+        let mut c = TxCore::new(1, &MEASURED);
+        assert!(!c.set_measurement(true));
+        assert!(!c.measurement_active());
+        let v = c.token() ^ ARM_MAGIC;
+        let a = ArmContext { run: true, watchdog_ok: true, level1_active: true, mode_class_declared: true, ..Default::default() };
+        assert_eq!(c.write_tx_arm(v, &a, &mut Rf::default()), ArmOutcome::Rejected(Refusal::NotCalibrated));
+    }
+
+    #[cfg(feature = "measurement")]
+    #[test]
+    fn a_measurement_build_arms_with_the_flag_only_and_every_session_end_or_fault_clears_it_0105() {
+        let a = ArmContext { run: true, watchdog_ok: true, level1_active: true, mode_class_declared: true, ..Default::default() };
+        let mut c = TxCore::new(1, &MEASURED);
+        // Without the flag: NOT_CALIBRATED, as a release.
+        let v = c.token() ^ ARM_MAGIC;
+        assert_eq!(c.write_tx_arm(v, &a, &mut Rf::default()), ArmOutcome::Rejected(Refusal::NotCalibrated));
+        // With it: the arm is accepted; record tx bit 4 still says not calibrated.
+        assert!(c.set_measurement(true));
+        let v = c.token() ^ ARM_MAGIC;
+        assert_eq!(c.write_tx_arm(v, &a, &mut Rf::default()), ArmOutcome::Armed);
+        assert!(!c.calibrated(), "the flag is not a calibration (tx bit 4 = 0)");
+        assert_eq!(c.underrun_ms(), Some(500), "the provisional underrun time");
+        // Every other condition stays: no class declared, no arm.
+        let mut d = TxCore::new(2, &MEASURED);
+        d.set_measurement(true);
+        let v = d.token() ^ ARM_MAGIC;
+        assert_eq!(d.write_tx_arm(v, &ArmContext { mode_class_declared: false, ..a }, &mut Rf::default()), ArmOutcome::Rejected(Refusal::Arm(ArmReject::NoModeClass)));
+        // A host disarm keeps the flag; a session end or a fault clears it, armed or not.
+        c.drop(DropReason::HostDisarm, &mut Rf::default());
+        assert!(c.measurement_active());
+        for r in [DropReason::RunCleared, DropReason::Watchdog, DropReason::Takeover, DropReason::Fault, DropReason::LinkDown] {
+            c.set_measurement(true);
+            c.drop(r, &mut Rf::default());
+            assert!(!c.measurement_active(), "{r:?}");
+        }
+        // A reset is a new core: no flag.
+        assert!(!TxCore::new(3, &MEASURED).measurement_active());
+    }
+
+    #[test]
+    fn the_bias_of_a_key_is_the_calibrations_and_a_release_never_uses_a_set_alone_0112() {
+        // A complete calibration keys with its own P-PWR-5.
+        let mut m = test_measured(false);
+        m.bias_words = Some([11, 22, 33]);
+        let mut c = TxCore::new(1, &m);
+        let t = c.token();
+        assert_eq!(c.write_tx_arm(t ^ ARM_MAGIC, &ok_ctx(), &mut Rf::default()), ArmOutcome::Armed);
+        let ctx = KeyContext { set_bias: Some([1, 2, 3]), ..key_ctx() };
+        assert_eq!(c.tx_request(Source::Ptt, &ctx).unwrap().bias(), [11, 22, 33], "not the stored set's");
+        // 0112 point 4: without the measurement flag a set holding only P-PWR-5 changes nothing:
+        // no calibration, every arm and key refused with NOT_CALIBRATED.
+        let mut r = TxCore::new(2, &MEASURED);
+        let t = r.token();
+        assert_eq!(r.write_tx_arm(t ^ ARM_MAGIC, &ok_ctx(), &mut Rf::default()), ArmOutcome::Rejected(Refusal::NotCalibrated));
+        assert_eq!(r.tx_request(Source::Ptt, &ctx).unwrap_err(), Refusal::NotCalibrated);
+    }
+
+    #[cfg(feature = "measurement")]
+    #[test]
+    fn a_measurement_build_keys_with_the_stored_sets_p_pwr_5_under_the_flag_0112() {
+        // 0112 point 1: with the flag set, the bias while keyed is P-PWR-5 of the stored set,
+        // complete or not; with none in the set, 0.
+        let mut c = TxCore::new(1, &MEASURED);
+        assert!(c.set_measurement(true));
+        let t = c.token();
+        assert_eq!(c.write_tx_arm(t ^ ARM_MAGIC, &ok_ctx(), &mut Rf::default()), ArmOutcome::Armed);
+        let with = KeyContext { set_bias: Some([100, 200, 300]), ..key_ctx() };
+        assert_eq!(c.tx_request(Source::Ptt, &with).unwrap().bias(), [100, 200, 300]);
+        c.unkeyed();
+        assert_eq!(c.tx_request(Source::Ptt, &key_ctx()).unwrap().bias(), [0, 0, 0], "no P-PWR-5 in the set: 0");
+        c.unkeyed();
+        // Point 2: unkeyed there is no permit, so no bias; a session end clears the flag, and the
+        // next key is NOT_CALIBRATED again.
+        c.drop(DropReason::RunCleared, &mut Rf::default());
+        assert!(!c.measurement_active());
+        assert_eq!(c.tx_request(Source::Ptt, &with).unwrap_err(), Refusal::NotCalibrated);
     }
 }

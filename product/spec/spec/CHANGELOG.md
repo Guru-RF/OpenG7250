@@ -4,7 +4,7 @@
 
 All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 
-## After 1.0 (2026-11-21 and 2026-11-22; not a version)
+## After 1.0 (2026-11-21 to 2026-12-05; not a version)
 
 - 0067, 0068, 0069, 0070 and 0071 accepted by ON8ST on 2026-11-22, as they stand at `f3c15c1`.
 - The 0067 addenda (log words; full store, status 64) and the 0068 addendum (build readings)
@@ -17,8 +17,75 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 - 0081 accepted by ON8ST on 2026-11-24 ("Beperk de 55"; reading (a), 2026-11-25).
 - 0082 accepted by ON8ST on 2026-11-25 (the proposal as written).
 - 0083 accepted by ON8ST on 2026-11-27 (proposal (a)).
+- 0084 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0085 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0086 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0087 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0088 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0089 accepted by ON8ST on 2026-12-05 (proposal (a), as amended).
+- 0090 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0091 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0092 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0093 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0094 accepted by ON8ST on 2026-12-05 (proposal (b)).
+- 0095 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0096 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0097 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0098 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0099 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0100 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0101 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0102 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0103 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0104 accepted by ON8ST on 2026-12-05 (proposal (a), as amended).
+- 0105 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0106 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0107 accepted by ON8ST on 2026-12-05 (proposal (a), as amended).
+- 0108 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0109 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0110 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0111 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0112 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0113 accepted by ON8ST on 2026-12-05 (proposal (c)).
+- 0114 accepted by ON8ST on 2026-12-05 (proposal (b)).
+- 0115 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- The 14 emulator tests of the coverage audit accepted by ON8ST on 2026-12-05, as T-A3-69 to T-A3-77 and T-B10-49 to T-B10-53 (ON8ST, 2026-12-05, "accept every proposed decision as the answer sheet recommends", relayed by the openg7250 session).
+- 0116 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0073, 0074, 0075, 0076, 0077, 0078 accepted by ON8ST on 2026-11-22.
 
+- 0116 (accepted 2026-12-05): in P-RF-3's threshold mode, `t_rf_off` is the measured bound on the RF decay to `P_rf_off`; it bounds the wait of A3.9a item 3 and enters the 98.75 ms check, while RF still counts as gone only below `P_rf_off`. Table P-1 (P-RF-3), A3.9a item 3; protocol 4 step 5.
+- 0115 (accepted 2026-12-05): r1.0 includes the run-time TX path, so record `tx` bit 4 comes from the stored calibration set (A1.12 item 3), and r1.0 is released only once M4 is closed (0036, 0109). No spec text.
+- 0114 (accepted 2026-12-05): r1.0 does not include the streaming installer; a foreign `UPDATE_BEGIN` gets 56 whatever F1 shows, and the return to stock goes through the controller. A1.8a item 3 ("Gate") names it; the installer stays specified for a later release.
+- 0113 (accepted 2026-12-05): on the radio day, in the keyed stage only, each test that holds PTT without its own I&Q declares its feed (quiet, zero or its own), logged in its result. A bench rule; no spec text.
+- 0112 (accepted 2026-12-05): a measurement build takes its bias while keyed from P-PWR-5 in the stored calibration set, also when the set is incomplete. Annex P "Measurement build"; T-A1-106 new.
+- 0111 (accepted 2026-12-05): while the radio uses a link-local address, every source counts as inside its own subnet. B11.15, A1.10, A1.6 C-7; T-B11-12, T-A1-12 extended.
+- 0110 (accepted 2026-12-05): the radio-wide stream reason order is 10, 8, 9, so on a link below 100 Mbit/s every `STREAM_STATUS` byte reads 8. Table B8-3, B5.8; T-B5-12 extended.
+- 0109 (accepted 2026-12-05): M4 closes by an ON8ST decision on a fixed list of evidence (model and emulator; radio checks with dummy loads after `tx` bit 4 and 0093; what was not shown). Design note §6 M4 row; no spec or test changes.
+- 0108 (accepted 2026-12-05): a stop packet stops the session and changes nothing else; a restart by the same host uses the receive state in force before it. B5.4, Table B7-2 note; T-B5-24 new.
+- 0107 (accepted 2026-12-05): `WARN` hysteresis; a reset clears no inhibit; a trip counts when its action takes effect; one sample over T3 and T4 is one trip. Table A3-2, Table B8-2 `TRIP_COUNT` and `LIMIT_STATUS`; T-B8-13 extended; T-A3-68 new.
+- 0106 (accepted 2026-12-05): the encodings of Table P-4 are in force; P-RF-1, P-RF-4, P-RF-5, P-ANT-1 and P-ATU-1 wait for the HIS; T-A1-105 new.
+- 0105 (accepted 2026-12-05): keyed calibration steps run only with a measurement build: an operator's flag in RAM (`SET_MEASUREMENT_FLAG` 0x0070), a cap from 5 W, provisional limits, bench conditions; `tx` bit 4 unchanged. Annex P, A1.12 item 3, B10.2 item 3, Tables A1-2 and M-1; T-A1-104 new.
+- 0104 (accepted 2026-12-05): a store map shipped with each build for the bench, and a log line for every compaction with its cause (six causes). A1.6 "Store writes"; T-A1-86 and T-A1-92 extended.
+- 0103 (accepted 2026-12-05): tuned ATU states kept in RAM only, one per `tx_band` entry and antenna. A3.9b item 7, A3.6, A3.9 (ATU memory recall: no case of its own in this version); T-A3-25 rewritten; T-A3-67 new.
+- 0102 (accepted 2026-12-05): a new Annex P entry P-SEN-6, the conversion of the PA temperature and current sensors, in the freeze rule. Table P-1, freeze rule, Table B8-1 group 3; T-B9-07 new.
+- 0101 (accepted 2026-12-05): once P-RF-4 is set, byte 1443 is honoured to the nearest step; `RX_PREAMP` and `FRONTEND_STATE` in group 6. Table B7-2, Tables B8-1 and B8-2, Table P-1 P-RF-4; T-B8-24 new.
+- 0100 (accepted 2026-12-05): `ATU_MODE` 0x0402 switches the ATU in or out on level 1, `NOT_CALIBRATED` until P-ATU-1, bypass by default. Table B8-2, A3.9b item 7, Table P-1 P-ATU-1; T-B8-23 new.
+- 0099 (accepted 2026-12-05): `ANT_SELECT` 0x0501 selects the antenna on level 1, `READ_ONLY` until P-ANT-1. Table B8-2, B8.3, B4.8 `antennas`, Table P-1 P-ANT-1; T-B8-22 new.
+- 0098 (accepted 2026-12-05): `GET_SENSORS_RAW` 0x0063, the raw sensor words over the management channel, no session or authentication needed. Table A1-2, Table M-1, B9.5; T-A1-103 new.
+- 0097 (accepted 2026-12-05): the safety core uses the P-SEN-1 constants through the [P2] Appendix A formula, as a host does. B9.3, Table P-1 P-SEN-1.
+- 0096 (accepted 2026-12-05): the freeze rule names P-SEN-1 to P-SEN-4; P-SEN-5 stays pending for level 2. Annex P freeze rule (A1.12 item 3 follows it).
+- 0095 (accepted 2026-12-05): the encodings of P-SEN-1 and P-PWR-2 (Annex P Tables P-2 and P-3) are in force; Table M-5 note; record `telemetry`: `SENSOR_VALID` bits 0, 1 and 3 follow the record's constants, P-SEN-2 no longer cited as a calibration; T-A1-102 new.
+- 0094 (accepted 2026-12-05): Table P-1 marks each value unit or board; board values are fixed in the spec and the build and never written over the network; S2 and T3 are held by the build. Annex P, A1.12 item 3, A3.4 rule 1, A1.6 "Lost", Tables M-1 and M-3; T-A1-64, T-A1-87, T-A1-96 reworded.
+- 0093 (accepted 2026-12-05): the first key on the radio needs P-SYS-1 shown or a mitigation decided; a gate for M4, not a calibration entry. Table P-1 P-SYS-1, Annex P "Tests", design note §6 M4 row.
+- 0092 (accepted 2026-12-05): M3 closes by an ON8ST decision on a fixed list of evidence. B10 first paragraph, design note §6 M3 row; no test changes.
+- 0091 (accepted 2026-12-05): while unkeyed, a supply below the lower `UNKEY` value holds the inhibit. Table A3-2 supply row, Table B8-2 `LIMIT_INHIBIT`; T-B8-14 extended.
+- 0090 (accepted 2026-12-05): sensor plausibility judged once `tx` bit 4 = 1: missing and out of range at every read, stuck only where a change is expected. Table A3-2, Table P-1 P-SEN-2; T-A3-66 new.
+- 0089 (accepted 2026-12-05): no separate start-up self-test in this version; a cause found at start takes the code of the check that finds it; code 18 reserved; code 19 for flash work that fails and for a consistency check that does not stop. A3.5, Table B8-3; T-A3-65 new.
+- 0088 (accepted 2026-12-05): the arm opens nothing; the bias and chain A leave their safe levels only in the key sequence; the TX path check runs whenever unkeyed, armed or not. A3.6b, A3.9a item 4, B10.9; T-A3-21, T-A3-61, T-B10-13 changed.
+- 0087 (accepted 2026-12-05): once P-PWR-2 gives P50, the 50 MHz AM field is 25 W, or P50 / 4 if lower. B4.8 `tx_band`, Table P-1 P-PWR-2. T-A1-28 changes only when P-PWR-2 is set.
+- 0086 (accepted 2026-12-05): one drive path for every TX source (PTT with DUC I&Q, CWX, KEY); the tune cycle uses the tune power. B10.8, A3.4c, A3.9a item 6 wording; T-B10-48 new.
+- 0085 (accepted 2026-12-05): once P-PWR-1 is set, the drive is capped at the key, before RF, at the drive that maps to *L* for the band; the closed loop stays as the backstop. A3.4 rule 4, Table P-1 P-PWR-1; T-A3-64 new.
+- 0084 (accepted 2026-12-05): a `tx_band` entry whose limit in force is 0 W is not a transmit range in force: no key, a retune into it unkeys (reason 4, `LIMIT_TX_FREQ`), `ATU_TUNE` `NOT_KEYABLE`. A1.6 C-6, A3.1a, Table A3-2; T-A1-28, T-A1-87, T-A3-16, T-B8-16, T-B10-12 extended; T-A3-63 new.
 - 0067 (accepted 2026-11-22; testbench finding SF-31): what an image of this firmware must be. A1.8
   "Image check" (record, slot, length, own integrity check, entry point and stack pointer,
   every word readable; layout the firmware's), "`UPDATE_VERIFY`" (hash, then image check,
@@ -157,6 +224,69 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
   a gap. A1.7, A3.6, B11.1, B11.6, Table M-6, P-SYS-9; T-A1-95, T-A3-62 and T-B11-04 extended.
 - Lint L6 counts a test id as defined only in a table row whose first cell is the id, so that
   a row may cite another test; a second definition is still a finding (542 ids, as before).
+
+### Editorial changes and tools since 1.0
+
+Clarifications that change no decision, each with its commit on `spec/draft`:
+
+- B2.3 "Flash work that fails", T-A1-85: RX goes on after a failed flash write, except in the
+  update state of A1.8, which wins (`68c0ff5`).
+- T-A1-101 new: a stored static C-1 configuration is in force after a power cycle, a `RESTART`
+  and a watchdog reset (`cab14fe`).
+- B6.11: the microphone byte of `STREAM_STATUS` reads only 10, 9, 8 or 2; [P2] has no host enable
+  for it (`7ba936d`).
+- Table P-1, P-RX-2 encoding: every field MSB first; the rate index is byte 23 of the captured
+  frame, not a bit of `ddc_rates` (`8da4764`).
+- T-A1-58 runs with the F1 gate simulated as open; with it closed the foreign `UPDATE_BEGIN`
+  gets 56 (`ef736e5`).
+- B4.8 `status_fill`: a bit means the field carries data, calibrated or not (`e0b6df3`).
+- Table B9-1 byte 5: the ADC0 overload bit is 0 while the firmware does not read it (`d0ee54d`).
+- B10.5a: the first element of a CW transmission is the key and keeps its full mark; the
+  transmission starts later by the key sequence (`41325c5`).
+- Table B8-2 `TX_STATE` bit 0: keyed for the whole continuous transmission of A3.4d, the hang
+  delay included, not per element (`b1b8b62`).
+- PA temperature thresholds read "at or above" throughout: `LIMIT_INHIBIT`, Table B8-3,
+  T-A3-12, T-A3-31, T-B8-13 (`7a62517`).
+- B11.6a: the packet that resynchronises is not one of the three that engage numbered mode; a
+  key waiting under A3.9a item 3 counts as keyed for a release (`1d1da6b`).
+- A3.1b: a DUC0 outside every transmit range while unkeyed moves no relay (`022ce25`).
+- B3.8: how a host rounds the phase word is its choice; every check uses the frequency the word
+  gives (`071057f`).
+- B2.3 "High Priority bursts": a firmware note (read port 1027 at least every 2 ms) and a host
+  note (keep packets within the 0054 figures) (`cd8acde`).
+- B5.6: a C&C packet the G7250 discards (too short, or stale in numbered mode) does not feed the
+  watchdog (`a4f30fc`).
+- B7: an ignored field is no RF-path change; T-A3-10, T-A3-49 and T-A3-55 follow (`ef61499`).
+- A3.1b: the TX low-pass filter's MAY never overrides the TX path check (`8012cf2`).
+- T-A3-21: the A3.6 relay set at a stop, standby, link loss or takeover is its TX-side part
+  (`174e2f9`).
+- B2.3: reads, DHCP and DUC I&Q are not flash work; T-B5-23 new, the burst cases under load
+  (`c98f5c2`).
+- Table B8-2 `LIMIT_SWR`, `LIMIT_PA_TEMP`: read 0 until S2 (T3) is known; T-A3-03 follows
+  (`d619a19`).
+- A3.6: lockups include a fault raised with FAULTMASK set; T-A3-62 follows (`ae417cd`).
+- B10.6 DUC0 rate and bits: `STREAM_STATUS` reasons 3 and 4; T-B10-10 follows (`1e52198`).
+- A3.9b item 1, T-B8-16: an `ATU_TUNE` in fault gets `NOT_ARMED` (`ecca1e4`).
+- Test rows cite their sections: 76 rows that named no section now cite the 34 sections that
+  `analysis/coverage-audit-m1-m5.md` section 2 assigns them to; no test changes what it judges
+  (`befde40`).
+- Table P-1, P-SEN-3: the shortest CW element gap where the check runs is a consequence of
+  `t_blank` and the read period, stated for hosts, and adds no condition; the check starts
+  `t_blank` after each element in every gap (A3.9a item 6) (2026-12-05).
+- T-B6-28: the generator on one antenna port and a dummy load on the other, under the
+  signal-generator rule of [HIS] HIS 90; it said a dummy load on both ports (2026-12-01).
+- Part B Sources: 0020 and 0022 are no longer marked "proposed"; both are accepted (2026-12-01).
+- Test rows cite a section: the 180 rows (108 in parts A and B, 72 in part C) that still named
+  none now cite their chapter, the one the test id names (for example T-B3-18 "(B3)"); no test
+  changes what it judges (2026-12-01).
+
+Tools: `tools/trace.py` lists a decision whose status is "proposed" as "proposed, not applied"
+instead of failing it as untraced (`75a35d4`); `tools/spec_lint.py` (L1, L3) and `tools/trace.py`
+check every four-digit decision number, not only those below 0100 (`bb0160b`). `tools/spec_lint.py` L11: every test row cites at least one section, table or
+annex; L12: every address of `spec/register-map.yaml` appears in B8's text, and every 4-digit
+address B8 names outside Table B8-1 falls in a register of the YAML (0xFFFF, padding, excepted)
+(2026-12-01).
+
 
 ## 1.0 — version 1.0, 2026-11-21 (tag `spec-v1.0`)
 

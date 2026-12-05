@@ -102,7 +102,7 @@ registers:
   - name: TRIP_COUNT
     address: 0x0214
     access: "RO"
-    content: "limit trips with action `UNKEY` or stronger since power-on; saturates at 0xFFFFFFFF; not cleared over P2; survives `RESTART` and resets without power loss (A3.5)"
+    content: "limit trips with action `UNKEY` or stronger since power-on, counted when the action takes effect: `UNKEY` when it ends a transmission, `FAULT` at every fault entry it causes, keyed or not; a threshold crossed while unkeyed that only sets an inhibit is no trip; one sample over two thresholds of a limit is one trip, the strongest (0107); saturates at 0xFFFFFFFF; not cleared over P2; survives `RESTART` and resets without power loss (A3.5)"
     sent: "event"
     source: "0007 Decision 5; 0020 §8; 0022 §27"
   - name: FAULT_CLEAR
@@ -114,13 +114,13 @@ registers:
   - name: LIMIT_STATUS
     address: 0x0220
     access: "RO"
-    content: "bit *n*: limit *n* limiting (`WARN` or `REDUCE`); bit 16 + *n*: limit *n* tripped (`UNKEY` or stronger) since the last TX request; limit ids in Table B8-3"
+    content: "bit *n*: limit *n* limiting (`WARN` or `REDUCE`); bit 16 + *n*: limit *n* tripped (`UNKEY` or stronger, counted as `TRIP_COUNT`; 0107) since the last TX request; limit ids in Table B8-3"
     sent: "event"
     source: "0006; 0007; 0020 §8"
   - name: LIMIT_INHIBIT
     address: 0x0221
     access: "RO"
-    content: "bit *n* (1–15): limit id *n* holds an inhibit (Table A3-2: `LIMIT_PA_TEMP` at or above T3; `LIMIT_SUPPLY_VOLTAGE` after an over-voltage or under-voltage `UNKEY`, until the supply has been inside the range for 2 s); bit 0 and bits 16–31 are 0; `TX_STATE` bit 5 is the OR of all bits"
+    content: "bit *n* (1–15): limit id *n* holds an inhibit (Table A3-2: `LIMIT_PA_TEMP` at or above T3; `LIMIT_SUPPLY_VOLTAGE` after an over-voltage or under-voltage `UNKEY`, and while unkeyed below the lower `UNKEY` value (0091), until the supply has been inside the range for 2 s); bit 0 and bits 16–31 are 0; `TX_STATE` bit 5 is the OR of all bits"
     sent: "event"
     source: "0007 Decision 4; 0022 §32, §42"
   - name: LIMIT_TX_TIME
@@ -138,13 +138,13 @@ registers:
   - name: LIMIT_SWR
     address: 0x0232
     access: "W, owner"
-    content: "1000 × SWR; checked against the persistent value of S2 (accepted if equal to or stricter than it, else `LOOSER_LIMIT`); replaces S2 when stricter, S1 in force becomes the lower of S1 and this value; 0 = back to the persistent value (B8.6)"
+    content: "1000 × SWR; checked against the persistent value of S2 (accepted if equal to or stricter than it, else `LOOSER_LIMIT`); replaces S2 when stricter, S1 in force becomes the lower of S1 and this value; 0 = back to the persistent value (B8.6); until the build holds S2 (0094), reads 0 (not known: a register answer carries a value, and `GET_CONFIG` leaves tag 9 out; 0074) and a write gets `NOT_CALIBRATED` (A1.12 item 4)"
     sent: "answer"
     source: "0007 Decision 4; 0020 §10; 0022 §73 item 6"
   - name: LIMIT_PA_TEMP
     address: 0x0233
     access: "W, owner"
-    content: "m°C; replaces T3 when stricter; 0 = back to the persistent value (B8.6)"
+    content: "m°C; replaces T3 when stricter; 0 = back to the persistent value (B8.6); until the build holds T3 (0094), reads 0 (not known: a register answer carries a value, and `GET_CONFIG` leaves tag 10 out; 0074) and a write gets `NOT_CALIBRATED` (A1.12 item 4)"
     sent: "answer"
     source: "0007 Decision 4; 0020 §10; 0022 §73 item 5"
   - name: TLM_PA_TEMP
@@ -178,6 +178,18 @@ registers:
     content: "bit *n* as record `telemetry` bit *n*; bit 7 PA temperature sensors 1–3"
     sent: "event"
     source: "0006; HIS-11; 0020 §8"
+  - name: RX_PREAMP
+    address: 0x0600
+    access: "W, owner"
+    content: "0 off, 1 on; other values `BAD_VALUE`; group 6 present once P-RF-4 is set; an RF-path change of A3.9 (`KEYED` while keyed); an RX-side setting (A3.6, B5.4), P-RF-5 default at power-on and for another host"
+    sent: "answer"
+    source: "0101"
+  - name: FRONTEND_STATE
+    address: 0x0601
+    access: "RO"
+    content: "[7:0] attenuation applied in dB; bit 8 preamplifier on"
+    sent: "event"
+    source: "0101"
   - name: ATU_TUNE
     address: 0x0400
     access: "W, owner"
@@ -190,12 +202,24 @@ registers:
     content: "0 off or bypassed, 1 in line, 2 tuning, 3 tuned, 4 failed (the last tune did not end tuned; the ATU is back at the stored state or bypassed; stays until the next tune or an in/out change; does not block keying, A3.9b item 7), 5 unknown (latches not written because their safe values are pending hardware, P-ATU-1; 0032)"
     sent: "event"
     source: "0006; HIS-08; 0020 §8; 0022 §38"
+  - name: ATU_MODE
+    address: 0x0402
+    access: "W, owner"
+    content: "0 bypass, 1 in line (the stored tuned state for the frequency in use, or bypass where none is stored, A3.9b item 7); other values `BAD_VALUE`; until P-ATU-1 is set `NOT_CALIBRATED` with value 0; an RF-path relay of A3.9: `KEYED` while keyed or during a tune cycle, in a gap between CW elements it ends the hang delay (`TX_STATE` unkey reason 6); a change sets `ATU_STATE` 0 or 1 and ends a 4; bypass at power-on and for another host, kept for the same host and at a takeover; `ATU_TUNE` = 1 with `ATU_MODE` = 0 puts the ATU in line for the cycle, and the mode becomes 1 if the cycle ends tuned"
+    sent: "answer"
+    source: "0100"
   - name: ANT_STATE
     address: 0x0500
     access: "RO"
     content: "[7:0] connector actually selected, from 1; 0 unknown"
     sent: "event"
     source: "0006; HIS-06; 0020 §8"
+  - name: ANT_SELECT
+    address: 0x0501
+    access: "W, owner"
+    content: "the antenna connector to use, 1 to record `antennas` [7:0]; other values `BAD_VALUE`; until P-ANT-1 is set `READ_ONLY` with value 0; an RF-path relay of A3.9: `KEYED` while keyed, in a gap between CW elements it ends the hang delay (`TX_STATE` unkey reason 6) and is answered once applied; an RX-side setting (A3.6, B5.4): kept for the same host and at a takeover, the default antenna of P-ANT-1 at power-on and for another host"
+    sent: "answer"
+    source: "0099"
 code_sets:
   - set: "Arm reject reason (`TX_ARM_STATE` [15:8])"
     values:
@@ -327,11 +351,11 @@ code_sets:
         class: 1
       - value: 18
         name: SELFTEST_FAILED
-        text: "(start-up self-test failed), class 2"
+        text: "(reserved for a later start-up self-test; not raised in this version, 0089), class 2"
         class: 2
       - value: 19
         name: INTERNAL_ERROR
-        text: "(internal consistency error), class 2"
+        text: "(flash work that fails, B2.3, 0065; a firmware consistency check that fails without stopping the firmware, its log entry naming the check by a short fixed code; 0089), class 2"
         class: 2
   - set: "Stream reason (`STREAM_STATUS` [6:0] per byte)"
     values:
@@ -364,7 +388,7 @@ code_sets:
       - value: 13
         text: "frequency encoding mismatch (General byte 37 bit [3] differs from discovery byte 21, B3.8; 0022 §73 item 12)"
       - value: 14
-        text: "TX not calibrated (record `tx` bit 4 = 0, A1.12; 0039). Where several apply to one stream, the byte carries the first in this order: 10, 9, 8 (radio-wide), 1 (not enabled by the host), 13, 6, 11, 12, 5 (General-packet refusals), 2, 14 (not offered or not calibrated in this firmware), 3, 4, 7 (stream parameters) (0042)"
+        text: "TX not calibrated (record `tx` bit 4 = 0, A1.12; 0039). Where several apply to one stream, the byte carries the first in this order: 10, 8, 9 (radio-wide; so on a link below 100 Mbit/s every byte reads 8, B5.8; 0110), 1 (not enabled by the host), 13, 6, 11, 12, 5 (General-packet refusals), 2, 14 (not offered or not calibrated in this firmware), 3, 4, 7 (stream parameters) (0042). The order is the same for every stream byte: for DUC0, B10.6's rate and bit-width refusals give 3 and 4"
   - set: "Write reject reason (`WRITE_STATUS` [7:0])"
     values:
       - value: 1
@@ -467,6 +491,12 @@ management_commands:
     auth: "yes"
   - name: CLEAR_CALIBRATION
     code: "0x0062"
+    auth: "yes"
+  - name: GET_SENSORS_RAW
+    code: "0x0063"
+    auth: "no"
+  - name: SET_MEASUREMENT_FLAG
+    code: "0x0070"
     auth: "yes"
 tci_commands:
   - name: AGC_GAIN

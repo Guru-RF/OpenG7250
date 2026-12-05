@@ -53,6 +53,24 @@ pub fn is_reason_line(text: &[u8]) -> bool {
     WHOLE.contains(&text) || PREFIX.iter().any(|p| text.len() > p.len() && text.starts_with(p))
 }
 
+/// The kind in the line `restart: processor fault <kind>` (0075 point 2): the vector (3 HardFault,
+/// 4 MemManage, 5 BusFault, 6 UsageFault), or for a HardFault escalated from another fault (HFSR
+/// FORCED, bit 30) the fault status that is set (CFSR: MMFSR [7:0], BFSR [15:8], UFSR [31:16];
+/// ARMv7-M), in that order; a HardFault of its own (FORCED or VECTTBL, bit 1) is "hard".
+pub const fn fault_kind(vector: u32, hfsr: u32, cfsr: u32) -> &'static str {
+    let forced = hfsr & 1 << 30 != 0;
+    match vector {
+        4 => "memmanage",
+        5 => "bus",
+        6 => "usage",
+        3 if forced && cfsr & 0xFF != 0 => "memmanage",
+        3 if forced && cfsr & 0xFF00 != 0 => "bus",
+        3 if forced && cfsr & 0xFFFF_0000 != 0 => "usage",
+        3 if hfsr & (1 << 30 | 1 << 1) != 0 => "hard",
+        _ => "other",
+    }
+}
+
 /// The evidence at a start (A3.6 "Evidence at the next start"; 0075 point 4, 0078 point 1):
 /// a start whose flags name a software reset is a commanded reset only if the word read was
 /// valid, names the last entry kept, and that entry is a reason line; else an unexpected stop.
@@ -178,6 +196,70 @@ pub fn get(m: &impl Words) -> Counters {
     newest(m).map_or(Counters::default(), |n| n.2)
 }
 
+/// The unexpected-stop path (A3.6; 0075, 0078) entered once per run: a second entry (a fault or a
+/// panic inside the first one's log write) resets at once, with no log line, instead of logging
+/// again. Without it the path can recurse (finish, the log write, a panic, stop, finish ...)
+/// until the stack leaves RAM and the core locks up, which ends only by the watchdog.
+pub struct StopGuard(core::sync::atomic::AtomicBool);
+
+impl Default for StopGuard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StopGuard {
+    pub const fn new() -> Self {
+        StopGuard(core::sync::atomic::AtomicBool::new(false))
+    }
+
+    /// The path is entered: true the first time in this run (log, then reset), false after that
+    /// (reset now). Only stores, so it is safe at any priority.
+    pub fn first(&self) -> bool {
+        use core::sync::atomic::Ordering::SeqCst;
+        if self.0.load(SeqCst) {
+            return false;
+        }
+        self.0.store(true, SeqCst);
+        true
+    }
+}
+
+/// The newest counter slot as this run last read or wrote it (A3.5 "Counters"), so that after the
+/// start the block is not read again. The board reads kept RAM with tolerant reads under
+/// FAULTMASK, where a processor fault cannot be taken: the core locks up until the watchdog
+/// (0075 point 5; T-A3-62 on 5223767). After [`Newest::start`] every word of the counter slots
+/// was written in this power cycle by this firmware, which knows what it wrote, so a read would
+/// learn nothing. [`Newest::set`] writes the same words as [`set`] would, without its reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Newest(Option<(usize, u32, Counters)>);
+
+impl Newest {
+    /// At start, before any other use, as [`start`]: the only reads of the counter slots. Returns
+    /// the cache and whether counters were found.
+    pub fn start(m: &mut impl Words, power_lost: bool) -> (Self, bool) {
+        let (_, found) = start(m, power_lost);
+        (Newest(newest(m)), found)
+    }
+
+    /// The counters kept, as [`get`] would read them.
+    pub fn counters(&self) -> Counters {
+        self.0.map_or(Counters::default(), |n| n.2)
+    }
+
+    /// Keep new counters, as [`set`]: the slot that is not the newest, the next sequence number;
+    /// nothing written if unchanged. No read.
+    pub fn set(&mut self, m: &mut impl Words, c: &Counters) {
+        let (i, seq) = match self.0 {
+            Some((_, _, old)) if old == *c => return,
+            Some((i, s, _)) => (1 - i, s.wrapping_add(1)),
+            None => (0, 1),
+        };
+        write(m, i, &c.encode(seq));
+        self.0 = Some((i, seq, *c));
+    }
+}
+
 /// Keep new counters, in the slot that is not the newest valid one.
 pub fn set(m: &mut impl Words, c: &Counters) {
     let (i, seq) = match newest(m) {
@@ -230,6 +312,210 @@ mod tests {
 
     fn handover() -> Handover {
         Handover { first_check_us: 17, fault: Some(0x83), open: Some((2, 41)), reset: Flags { software: true, pin: true, ..Flags::default() }, unexpected_stop: true }
+    }
+
+    #[test]
+    fn the_stop_path_logs_on_its_first_entry_only() {
+        // A fault or a panic inside the path's own log write enters it again: that entry resets
+        // at once, so the path cannot recurse until the stack leaves RAM (a lockup).
+        let g = StopGuard::new();
+        assert!(g.first(), "the first entry logs, then resets");
+        for _ in 0..3 {
+            assert!(!g.first(), "every later entry resets at once");
+        }
+        static G: StopGuard = StopGuard::new();
+        assert!(G.first() && !G.first(), "usable as a static, from any context");
+    }
+
+    #[test]
+    fn the_cached_counters_read_nothing_after_start_and_write_what_set_writes() {
+        // T-A3-62 on 5223767: a fault raised inside a tolerant read (FAULTMASK) locks the core
+        // up. After the start, Newest reads no kept word, and writes word for word what kept::set
+        // writes, so the next start (kept::get reading the block) sees the same counters.
+        let steps = [NEW, Counters { trip_count: 6, ..NEW }, Counters { trip_count: 6, ..NEW }, Counters { entries: [2, 2, 0], ..NEW }, OLD];
+        for power_lost in [false, true] {
+            for newer in [0, 1] {
+                let (mut a, mut b) = (ram(newer), ram(newer));
+                let (_, fa) = start(&mut a, power_lost);
+                let (mut n, fb) = Newest::start(&mut b, power_lost);
+                assert_eq!(fa, fb);
+                assert_eq!(n.counters(), get(&a));
+                let reads = b.reads.get();
+                for c in &steps {
+                    set(&mut a, c);
+                    n.set(&mut b, c);
+                    assert_eq!(n.counters(), *c);
+                    assert_eq!(a.w, b.w, "the same words, power lost {power_lost}, newer {newer}, {c:?}");
+                }
+                assert_eq!(b.reads.get(), reads, "no read after the start");
+                assert_eq!(get(&b), OLD, "the next start reads what the cache kept");
+            }
+        }
+    }
+
+    /// One start as the application does it (main.rs, fault.rs): the counters from the kept block,
+    /// this reset counted, then `WDT_RESET_AT_START` entered and counted if the start calls for
+    /// it. Returns the cache, whether counters were kept, and the fault latch of the run.
+    fn one_start(m: &mut Ram, flags: Flags, unexpected_stop: bool) -> (Newest, bool, crate::fault::Faults) {
+        use crate::fault::code::WDT_RESET_AT_START;
+        let (mut n, kept) = Newest::start(m, flags.power_lost());
+        if let Some(rc) = flags.counted() {
+            let mut c = n.counters();
+            c.count_reset(rc);
+            n.set(m, &c);
+        }
+        let mut f = crate::fault::Faults::new();
+        if flags.wdt_reset_at_start(unexpected_stop) {
+            let mut c = n.counters();
+            let k = c.count_entry(WDT_RESET_AT_START).unwrap();
+            n.set(m, &c);
+            f.raise_counted(WDT_RESET_AT_START, 0, k);
+        }
+        (n, kept, f)
+    }
+
+    #[test]
+    fn watchdog_starts_are_counted_over_resets_and_the_third_is_class_2_t_a3_15_t_a3_38() {
+        // T-A3-15, T-A3-38, T-A3-60 (P-SYS-9 aside): the counters over a run of starts through one
+        // kept block, as the board does them. RAM at power-on cannot be read (its ECC was never
+        // written): the start writes it without a read.
+        use crate::counters::ResetCause::{IndependentWatchdog, Software, WindowWatchdog};
+        let wdt = Flags { independent_watchdog: true, pin: true, ..Flags::default() };
+        let wwdg = Flags { window_watchdog: true, pin: true, ..Flags::default() };
+        let restart = Flags { software: true, pin: true, ..Flags::default() };
+        let power_on = Flags { power_on: true, brown_out: true, pin: true, ..Flags::default() };
+        let mut m = Ram { w: [0x5A5A_5A5A_5A5A_5A5A; WORDS], bad: [true; WORDS], reads: Cell::new(0), writes: vec![] };
+        let entries = |n: &Newest| n.counters().entries[2];
+        let resets = |n: &Newest, c: crate::counters::ResetCause| n.counters().resets[c as usize];
+
+        let (n, kept, f) = one_start(&mut m, power_on, false);
+        assert_eq!((kept, n.counters(), f.class()), (false, Counters::default(), 0), "power-on: from 0, no fault");
+        // Both slots written before the cache reads them back: no unreadable word is read.
+        assert_eq!((m.reads.get(), &m.writes[..2 * SLOT_WORDS]), (2 * SLOT_WORDS as u32, &[5, 4, 3, 2, 1, 0, 11, 10, 9, 8, 7, 6][..]), "unreadable RAM at power-on is written, then read");
+
+        let (n, kept, f) = one_start(&mut m, wdt, false);
+        assert_eq!((kept, entries(&n), resets(&n, IndependentWatchdog), f.class(), f.first_code()), (true, 1, 1, 1, 17));
+        let (n, _, f) = one_start(&mut m, restart, false);
+        assert_eq!((entries(&n), resets(&n, Software), f.class()), (1, 1, 0), "a RESTART keeps the counts and enters nothing");
+        let (n, _, f) = one_start(&mut m, wwdg, false);
+        assert_eq!((entries(&n), resets(&n, WindowWatchdog), f.class(), f.is_escalated(17)), (2, 1, 1, false), "the second: class 1");
+        // The third since power-on: a software start the boot stage judged an unexpected stop.
+        let (n, _, f) = one_start(&mut m, restart, true);
+        assert_eq!((entries(&n), resets(&n, Software), f.class(), f.is_escalated(17)), (3, 2, 2, true), "the third: class 2 (A3.5 \"Escalation\")");
+        let (n, _, f) = one_start(&mut m, wdt, false);
+        assert_eq!((entries(&n), resets(&n, IndependentWatchdog), f.class()), (4, 2, 2), "and every later one");
+
+        // A power loss starts the counts again, even with a watchdog flag beside it.
+        let (n, kept, f) = one_start(&mut m, Flags { brown_out: true, ..wdt }, false);
+        assert_eq!((kept, entries(&n), f.class()), (false, 1, 1));
+        assert_eq!(n.counters().resets, [0, 0, 1, 0, 0], "from 0, then this start counted under the cause named");
+        let (n, kept, f) = one_start(&mut m, wdt, false);
+        assert_eq!((kept, entries(&n), resets(&n, IndependentWatchdog), f.class()), (true, 2, 2, 1), "counted again from there");
+    }
+
+    #[test]
+    fn the_counters_over_the_starts_of_an_update_activation_trial_hang_crash_and_power_cut_a1_8() {
+        // Item 6 (the update path under power loss), the kept block's half; the store's half is
+        // in g7250-update's tests. An activation restarts commanded: no unexpected stop, the
+        // counters kept. A trial that hangs (watchdog) or crashes (fault line, the word cleared)
+        // enters WDT_RESET_AT_START, counted. A power cut in the trial starts the counts again
+        // and is no unexpected stop.
+        use crate::fault::code::WDT_RESET_AT_START;
+        let sw = Flags { software: true, pin: true, ..Flags::default() };
+        let wdt = Flags { independent_watchdog: true, pin: true, ..Flags::default() };
+        let power_on = Flags { power_on: true, brown_out: true, pin: true, ..Flags::default() };
+        let mut m = Ram { w: [0; WORDS], bad: [true; WORDS], reads: Cell::new(0), writes: vec![] };
+        // The start as the boot stage judges it (the word, the last entry kept), then the
+        // application's start; the boot stage clears the word at every start.
+        let start = |m: &mut Ram, flags: Flags, last: Option<(u32, &[u8])>| {
+            let stop = unexpected_stop(flags, read_commanded(m), last);
+            clear_commanded(m);
+            (stop, one_start(m, flags, stop))
+        };
+        let (_, (n, _, _)) = start(&mut m, power_on, None);
+        let mut c = n.counters();
+        c.trip_count = 3;
+        let mut n = n;
+        n.set(&mut m, &c);
+
+        // The activation: its reason line, then the word, then a software reset.
+        let line: &[u8] = b"restart: update-activated slot B";
+        assert!(is_reason_line(line));
+        set_commanded(&mut m, 40);
+        let (stop, (n, kept, f)) = start(&mut m, sw, Some((40, line)));
+        assert!(!stop && kept && f.class() == 0, "a commanded restart: no unexpected stop, nothing entered");
+        assert_eq!((n.counters().trip_count, n.counters().resets[1], n.counters().entries[2]), (3, 1, 0), "the counters kept, the reset counted");
+
+        // The trial hangs: the watchdog resets it.
+        let (_, (n, kept, f)) = start(&mut m, wdt, Some((41, b"start after software: log kept")));
+        assert!(kept && f.first_code() == WDT_RESET_AT_START as u32);
+        assert_eq!((n.counters().trip_count, n.counters().entries[2]), (3, 1));
+
+        // The trial crashes: the fault path clears the word, logs, resets by software.
+        set_commanded(&mut m, 42);
+        clear_commanded(&mut m);
+        let (stop, (n, _, f)) = start(&mut m, sw, Some((43, b"restart: processor fault bus")));
+        assert!(stop && f.first_code() == WDT_RESET_AT_START as u32, "the crash is an unexpected stop");
+        assert_eq!((n.counters().trip_count, n.counters().entries[2]), (3, 2));
+        // A word left from an older reason line does not hide it either.
+        set_commanded(&mut m, 40);
+        let (stop, (n, _, _)) = start(&mut m, sw, Some((44, b"restart: processor fault hard")));
+        assert!(stop);
+        assert_eq!(n.counters().entries[2], 3, "the third since power-on");
+
+        // A power cut in the trial: the counts start again; no unexpected stop is judged.
+        set_commanded(&mut m, 45);
+        let (stop, (n, kept, f)) = start(&mut m, power_on, Some((45, line)));
+        assert!(!stop && !kept && f.class() == 0);
+        assert_eq!(n.counters(), Counters::default());
+        assert_eq!(read_commanded(&m), None, "the boot stage cleared the word");
+    }
+
+    #[test]
+    fn the_cache_writes_a_slot_without_any_readable_one_and_across_the_sequence_wrap() {
+        // No readable slot after the start (both unreadable, the start's own writes cut): the
+        // cache writes slot 0 with sequence 1, as kept::set does, and the next start finds it.
+        let mut m = Ram { w: [0; WORDS], bad: [true; WORDS], reads: Cell::new(0), writes: vec![] };
+        let mut n = Newest(None);
+        n.set(&mut m, &NEW);
+        assert_eq!(newest(&m), Some((0, 1, NEW)));
+        // The sequence number wraps: the slot written after u32::MAX is still the newest.
+        let mut m = ram(0);
+        write(&mut m, 0, &OLD.encode(u32::MAX));
+        write(&mut m, 1, &OLD.encode(u32::MAX - 1));
+        let (mut n, found) = Newest::start(&mut m, false);
+        assert!(found);
+        n.set(&mut m, &NEW);
+        assert_eq!(newest(&m), Some((1, 0, NEW)), "sequence 0 after u32::MAX is newer");
+        let c = Counters { trip_count: 9, ..NEW };
+        n.set(&mut m, &c);
+        assert_eq!((newest(&m), n.counters()), (Some((0, 1, c)), c));
+        assert_eq!(start(&mut m, false), (c, true), "the next start reads what the cache wrote");
+    }
+
+    #[test]
+    fn the_kind_of_a_processor_fault_line_0075() {
+        // 0075 point 2: the vector names the kind; an escalated HardFault (FORCED) names the fault
+        // status set, MMFSR before BFSR before UFSR; VECTTBL or FORCED alone is "hard".
+        const FORCED: u32 = 1 << 30;
+        const VECTTBL: u32 = 1 << 1;
+        for (hfsr, cfsr) in [(0, 0), (FORCED, 0xFFFF_FFFF), (VECTTBL, 0x100)] {
+            assert_eq!([4, 5, 6].map(|v| fault_kind(v, hfsr, cfsr)), ["memmanage", "bus", "usage"], "the vector alone, {hfsr:#x} {cfsr:#x}");
+        }
+        let hard = |h, c| fault_kind(3, h, c);
+        assert_eq!([hard(FORCED, 0x82), hard(FORCED, 0x8200), hard(FORCED, 0x0001_0000), hard(FORCED, 0x0200_0000)], ["memmanage", "bus", "usage", "usage"]);
+        assert_eq!([hard(FORCED, 0x0101_0101), hard(FORCED, 0x0101_0100)], ["memmanage", "bus"], "MMFSR, then BFSR, then UFSR");
+        assert_eq!([hard(FORCED, 0), hard(VECTTBL, 0), hard(VECTTBL, 0x8200), hard(FORCED | VECTTBL, 0)], ["hard"; 4]);
+        assert_eq!([hard(0, 0), hard(0, 0x8200), hard(1 << 31, 0)], ["other"; 3], "no HardFault cause bit");
+        assert_eq!([0, 1, 2, 7, 11, 15, 16].map(|v| fault_kind(v, FORCED, 0xFF)), ["other"; 7], "not a fault vector");
+        // Every line of the path is an unexpected stop at the next start, never a reason line.
+        for k in ["memmanage", "bus", "usage", "hard", "other"] {
+            let line = std::format!("restart: processor fault {k}");
+            assert!(line.len() <= "restart: processor fault memmanage".len());
+            assert!(!is_reason_line(line.as_bytes()), "{line}");
+            let sw = Flags { software: true, pin: true, ..Flags::default() };
+            assert!(unexpected_stop(sw, Some(7), Some((7, line.as_bytes()))), "{line}");
+        }
     }
 
     #[test]

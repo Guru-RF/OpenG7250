@@ -263,7 +263,7 @@ impl Stager {
         let set = store.map(|s| {
             // Room for the mark to set, if it is not, and for the verify to clear it.
             if s.free() < MARK + if self.marked { 0 } else { MARK } {
-                return s.compact().map(|()| false);
+                return s.compact_for_room().map(|()| false);
             }
             if !self.marked {
                 crate::boot::set_staging(s, Some(run.slot.other()))?;
@@ -294,7 +294,7 @@ impl Stager {
             let mut made = false;
             let cleared = store.map(|s| {
                 if s.free() < MARK {
-                    s.compact()?;
+                    s.compact_for_room()?;
                     made = true;
                 }
                 crate::boot::set_staging(s, None)

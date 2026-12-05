@@ -1,12 +1,13 @@
 # 0088 — The arm opens nothing; the TX path check runs whenever unkeyed
 
-- Status: proposed (2026-11-30), not accepted. From `analysis/m4-transmit-m3-safety-open-points.md`
+- Status: accepted (ON8ST, 2026-12-05, "accept every proposed decision as the answer sheet recommends", relayed by the openg7250 session); proposed 2026-11-30. From `analysis/m4-transmit-m3-safety-open-points.md`
   point S1, on a backlog request relayed by the openg7250 session.
 - Date: 2026-11-30
 - Builds on: 0066 (TX path check), 0045 (safe state from the boot stage), 0022 §23, §73 item 9,
   §74 (relay sequence, SEND, the hang delay).
 - Question for ON8ST: does the arm open no pin, so that only the key sequence opens the TX path
-  (yes = (a))?
+  (yes = (a))? Point 3 was amended on 2026-11-30, after 0088 went on the list: the check also
+  pauses for the key and unkey sequences.
 
 ## Context
 
@@ -26,7 +27,14 @@ its bias, with the check off, for as long as the arm lasts, which may be hours.
    chain A first, then the T/R lines and the settle, then SEND, the RF delay and RF. They
    return to their safe levels after RF is gone at the unkey.
 3. The check of A3.6b runs whenever no transmission is keyed in the sense of A3.4d (the CW hang
-   delay counts as keyed), armed or not.
+   delay counts as keyed), armed or not. It also pauses for the key and unkey sequences of A3.9a
+   item 4: from just before the first pin of Table A3-6b leaves its safe level at the key, until
+   every one of them is back at its safe level after the unkey (RF gone, SEND released, the T/R
+   lines back; at most `t_rf_off` + `t_settle` after the unkey). A key refused or released during
+   its sequence counts the same way. (Amended 2026-11-30, before acceptance, from fw's review of
+   fw-m2's prepared branch: "keyed in the sense of A3.4d" ends at the unkey, while the TX-side
+   pins are still at their TX levels for the unkey tail, so every normal unkey would have raised
+   `TX_PATH_NOT_BLOCKED`.)
 4. The bias settle time joins the key latency, so the bound of B10.5 (`t_rf_off` + `t_settle` ≤
    98.75 ms) must hold with it (HIS-12).
 

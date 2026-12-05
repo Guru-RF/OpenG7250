@@ -3,11 +3,11 @@
 New firmware for the main unit of the Xiegu G7250. It implements the network interface
 G7250-P2 (level 1) and later TCI with on-board DSP (level 2), as specified in `product/spec/`.
 
-- Status: **build phase, milestones F1–F2 in code, not yet run on the emulator or the radio.**
-  F1: boot stage, A/B slots, flash guards, safe state, watchdog, console. F2: CH394 on SPI6,
-  DHCP or link-local address, discovery and Set IP on port 1024. F3 (started): the transmit
-  gate; every TX request is rejected with `NOT_CALIBRATED` until the measured values are in the
-  spec (ON8ST, 2026-11-20). Open questions: `docs/questions.md`.
+- Status: **build phase for r1.0: M1 to M5 in code, run on the emulator in counted runs, not yet
+  on the radio.** Transmit is locked: every arm is answered `NOT_CALIBRATED` and record `tx` bit
+  4 reads 0 until the unit's Annex P values are measured (ON8ST, 2026-11-20; 0036). DDC0 is not
+  offered until the FPGA bus is cleared ([HIS] HIS 80) and P-RX-2 is set (0060). The map of the
+  code is `ARCHITECTURE.md`; open questions: `docs/questions.md`.
 - Only the main unit is reflashed. The controller keeps its stock firmware, and CTRL stays idle
   (decision 0023).
 
@@ -25,13 +25,30 @@ G7250-P2 (level 1) and later TCI with on-board DSP (level 2), as specified in `p
 | `board/app` | application (slot A, or slot B with `--features slot-b`) | MCU |
 | `board/vendor` | embassy-stm32 0.6.0 with one patch: no backup-domain access (`board/vendor/README.md`) | MCU |
 | `docs/` | flash layout and boot, emulator run, open questions | |
+| `ARCHITECTURE.md` | the map of the code: crates, board tasks, boot stage, update path, safety core, build checks, each with its spec sections | |
+| `SAFETY.md` | the safety case: each hazard, the rule that guards it, its spec section, and the host and emulator tests that show it; what only the radio can show | |
+| `CHANGELOG.md` | what changed toward r1.0, with the commits and the decisions each rests on | |
 
 ## Build
 
-Needs Rust stable with the `thumbv7em-none-eabihf` target (`rust-toolchain.toml`) and
-`shasum`. `./build.sh` runs the host tests (`cargo test`), builds the boot stage and both
-application builds, seals and checks them (`g7250-imgtool`: every loadable byte inside its own
+Needs Rust 1.100.1 exactly, with the `thumbv7em-none-eabihf` target (`rust-toolchain.toml`;
+rustup installs it on first use) and
+`shasum`. `./build.sh` runs the host tests (`cargo test`, and those of the measurement build
+of 0105 with `--features measurement`), builds the boot stage and both application builds
+(and the measurement build as a check only: nothing of it goes into `out/`), seals and checks them (`g7250-imgtool`: every loadable byte inside its own
 region, never in sector 0) and writes `out/` (`docs/memory-layout.md`, "Outputs").
+
+The images are the same bit for bit for the same commit only when it is built with rustc 1.100.1
+**and from the same absolute path**. Cargo derives the symbol hashes of this workspace's crates
+from their path, and the link order follows the symbol names. So two checkouts at different paths
+give images that behave the same but differ in layout: no path string is in the image, but the
+SHA256SUMS differ. `build.sh` prints its own path and commit in its report (`== built in`,
+`== revision`).
+
+`./build.sh --repro` gives the same images on any builder: it copies the committed tree (no
+changes to tracked files; untracked files, such as other jobs' logs in a shared clone, do not
+count, as they are not in the commit) to one fixed path, `/tmp/g7250-build-<commit>`, builds there, copies `out/` back and
+removes the copy. A plain `./build.sh` builds where the tree is, as before.
 
 ## Language and toolchain (decision 0033, proposed)
 
@@ -79,13 +96,15 @@ without them; the HIS section is the authority.
 ## Structure (decision 0028, spec A1.8)
 
 - a **boot stage** at 0x08020000 that picks one of two image slots and is never updated over
-  the network; trial boot and rollback come with the update path (the F1 boot stage writes no
-  flash);
+  the network; it writes only the boot record (a trial attempt before a trial start, a
+  rollback; A1.8 U-6);
 - two **image slots** of 256 KiB (sectors 2–3 and 4–5);
-- the **store** (configuration, calibration set, secret, boot record, boot counter, log) in
-  sectors 6 and 7, used in turn (A1.8 "Store location"; 0061);
+- the **store** (configuration, calibration set, secret, boot record, boot counter, staging
+  mark) in sectors 6 and 7, used in turn (A1.8 "Store location"; 0061). The log (A1.7) is a ring
+  in RAM kept over every reset without power loss, not in flash;
 - a **streaming installer** that runs from RAM and writes an owner-supplied stock image over
-  the network (spec A1.8a item 3): not built yet.
+  the network (spec A1.8a item 3): not built yet, so `UPDATE_BEGIN` with the foreign-image flag
+  is answered 56.
 
 The flash layout and the boot sequence are in `docs/memory-layout.md`.
 
@@ -96,8 +115,53 @@ delivers the ELF and the spec-based tests and gets back pass or fail and the ima
 console and network output only (decision 0034, proposed). What to run and what passes:
 `docs/emulator-run.md`.
 
-The rollback drill F1 on the real radio (HIS 15) must show that the vendor path through the
-controller can install both a stock image and an image of this firmware.
+The rollback drill F1 on the real radio (HIS 15; P-SYS-5, HIS-19) must show that the vendor path
+through the controller can install both a stock image and an image of this firmware. This
+firmware is not installed on a radio before F1 has passed.
+
+## Install, update and restore
+
+The owner's steps are in spec's release notes (`analysis/release-notes-r1.0-draft.md`, section
+4); this is what the firmware gives for each.
+
+**First install** (stock to this firmware), through the controller's vendor update path (USB
+drive and update menu; [HIS] HIS 15), the only step that needs the controller:
+1. Keep your own copy of the stock image: this project ships none (A1.8a item 10).
+2. Install `out/g7250.elf`, the boot stage and slot A in one file (0034), or the sealed
+   `out/g7250-boot.bin` and `out/g7250-app-a.bin`, in the form the vendor path accepts (A1.8a item
+   9; open until F1).
+3. Set the management secret with g7250ctl at once: with no secret, a first-secret window of
+   300 s opens when the network is up, and a restart opens a fresh one (A1.10). Anyone on the LAN
+   during the window can claim the radio.
+4. Check: discovery shows board type 200, `IDENTIFY` the firmware version and no calibration set,
+   the record `tx` bit 4 = 0.
+
+**Calibration** (once per unit): `SET_CALIBRATION` writes the unit's set (A1.12); it is refused
+while a P2 session runs and applies from the next session. Read it back with `GET_CALIBRATION`
+and keep a copy: a return to stock loses it.
+
+**Updates**, over the management channel with g7250ctl, no controller (A1.8):
+- send the package for the slot that is not running: `out/g7250-<version>-slot-a.g7pk` when slot
+  B runs, `-slot-b.g7pk` when slot A runs (0071); one for the running slot is refused (T-A1-67).
+  `IDENTIFY` tag 23 names the running slot;
+- the image is checked as it goes in (hardware id, CRC-32 per block) and by `UPDATE_VERIFY`
+  (SHA-256, the image check of 0067), then activated: one record in the store and a restart;
+- it starts as a trial: it confirms itself after 10 s with the network up, the watchdog served
+  and no class 2 fault; a trial not confirmed 60 s after its start, or that hangs, crashes or
+  loses power first, rolls back to the previous image at the next start (U-6; 0044). Arms are
+  refused with `MAINTENANCE` until it is confirmed;
+- an older version needs the downgrade flag; an update is refused while TX is armed or keyed
+  (B2.3 "Flash work"; 0055);
+- kept over an update: the configuration (with the persistent C-3 limits), the calibration set
+  and the secret, at every power cut too (`crates/update` tests); the counters of A3.5 are kept
+  over its restarts, not over a power loss.
+
+**Return to stock:**
+- over the network: not in this firmware yet (the installer above; answered 56). The spec's
+  route (A1.8a item 3) also waits for F1;
+- through the controller: the vendor update path stays intact, since this firmware never writes
+  sector 0 or the option bytes (A1.8a item 1). Read `GET_CALIBRATION` first;
+- a later re-install of this firmware goes through the controller again (A1.8a item 9).
 
 ## Licence
 

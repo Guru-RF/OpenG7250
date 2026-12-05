@@ -43,6 +43,24 @@ pub struct Thresholds {
 }
 
 impl Thresholds {
+    /// The provisional values of a measurement build (0105 point 5), each stricter than any
+    /// expected final value: SWR `UNKEY` above 2.0 (S1 = S2, so no REDUCE step), evaluated at any
+    /// forward power; PA temperature `UNKEY` with inhibit at 60 °C (WARN and the cap there too; no
+    /// T4 step). A row still needs its sensor law (P-SEN-1): without one no sample reaches it, the
+    /// limit is not available, and the power cap of the flag stays at 5 W.
+    #[cfg(feature = "measurement")]
+    pub const fn provisional() -> Thresholds {
+        Thresholds {
+            swr: Some(SwrLimits { s1_x1000: 2000, s2_x1000: 2000, p_min_mw: 0, p_swr_mw: 1 }),
+            pa_temp: Some(TempLimits { t_mc: [60_000, 60_000, 60_000, i32::MAX], hyst_mc: 5_000, p_temp_mw: u32::MAX }),
+            ..Thresholds::PENDING
+        }
+    }
+
+    /// The provisional maximum continuous TX time of a measurement build (0105 point 5), ms.
+    #[cfg(feature = "measurement")]
+    pub const PROVISIONAL_MAX_TX_MS: u32 = 30_000;
+
     /// This build: every row waits for its values (Annex P).
     pub const PENDING: Thresholds = Thresholds { swr: None, pa_temp: None, fwd: None, supply: None, current_ma: None, sensors: None, rf_not_keyed: None };
 }
@@ -141,7 +159,8 @@ impl FwdWindow {
 /// Supply-voltage row (Table A3-2): the range (starting values 13.8 V ± 15 %, 11.73-15.87 V
 /// [G7250-MAN], both edges inside); under-voltage while keyed: `REDUCE`, the drive lowered while
 /// the supply is under the range (A3.3, a closed loop), below `unkey_mv` `UNKEY` with inhibit;
-/// over-voltage: `UNKEY` with inhibit; `REDUCE` lifts inside the range; each inhibit lifts when
+/// while unkeyed, below `unkey_mv` the inhibit is held as well (0091 (a)); over-voltage: `UNKEY`
+/// with inhibit; `REDUCE` lifts inside the range; each inhibit lifts when
 /// the supply has been inside the range for 2 s. Final values HIS-11, HIS-12.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SupplyLimits {
@@ -153,12 +172,23 @@ pub struct SupplyLimits {
 }
 
 /// Sensor plausibility row (Table A3-2): a sensor missing or out of range gives `FAULT`
-/// `SENSOR_IMPLAUSIBLE` (class 2, A3.5). The detection time and the ranges are P-SEN-2 (HIS-11).
-/// "Stuck" needs P-SEN-2's rule (a steady temperature is no fault) and is not judged here yet.
+/// `SENSOR_IMPLAUSIBLE` (class 2, A3.5). The detection times are P-SEN-2 (HIS-11, Table P-1).
+/// Judged by time, not by a count of readings (protocol 3 step 5): out of range at the first
+/// reading outside the range; missing after P-SEN-2's detection time with no reading; stuck after
+/// that time unchanged where a change is expected. So the detection time is P-SEN-2's own value,
+/// acted on at the first read after it, at most one read period late.
+/// "Stuck" is judged only where the value is expected to change (Table A3-2, 0090 item 3): forward
+/// and reflected power while RF is commanded, PA temperature and supply voltage over P-SEN-2's
+/// detection time; a sensor without a P-SEN-2 detection time is not judged stuck.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Plausibility {
-    /// A sensor whose range is given and that has had no reading this long is missing, ms.
+    /// A sensor whose range is given and that has had no reading this long is missing, ms, unless
+    /// [`Self::detect_ms`] gives the sensor its own time.
     pub missing_ms: u64,
+    /// P-SEN-2's detection time of each sensor, ms, in the order fwd, rev, PA temperature, supply
+    /// voltage, PA current (`None`: [`Self::missing_ms`], and no "stuck"). It is the time after
+    /// which a sensor counts as missing, and, where the value is expected to change, as stuck.
+    pub detect_ms: [Option<u64>; 5],
     /// The plausible range of each sensor, inclusive; `None`: not judged.
     pub fwd_mw: Option<(u32, u32)>,
     pub rev_mw: Option<(u32, u32)>,
@@ -176,6 +206,11 @@ pub struct Plausibility {
 pub struct RfNotKeyed {
     pub threshold_mw: u32,
     pub t_blank_ms: u64,
+    /// The shortest CW element gap where the check runs, ms (P-SEN-3): stated, not a further
+    /// condition (A3.9a item 6; spec e9cf198). It follows from `t_blank` and the sensor's read
+    /// period (the shortest gap with a reading after `t_blank`), and is kept for a host to know
+    /// which gaps are covered; the check never waits for it.
+    pub min_gap_ms: u64,
 }
 
 /// The supply must be inside the range this long before an inhibit lifts (0020 §29; 0022 §42).
@@ -208,6 +243,9 @@ pub struct Sample {
     pub current_ma: Option<u32>,
     /// RF is commanded now (for "RF while not keyed"; see [`RfNotKeyed`]).
     pub rf_commanded: bool,
+    /// Record `tx` bit 4 = 1: the radio is calibrated (A1.12 item 3). With it clear, sensors are
+    /// read and reported, never judged (0090 item 1), whatever ranges the build holds.
+    pub tx_calibrated: bool,
 }
 
 /// What the rows ask for after a sample. `REDUCE` comes in two kinds (A3.3): SWR and PA
@@ -248,6 +286,12 @@ pub struct Limits {
     swr_trips: [Option<u64>; SWR_REPEAT_COUNT],
     /// PA temperature: at or above T2 and not yet below T2 minus the hysteresis.
     temp_capped: bool,
+    /// PA temperature WARN: at or above T1 and not yet below T1 minus the hysteresis (0107 point 1).
+    temp_warn: bool,
+    /// A first reading has been judged since this evaluator started (0107 point 2: a reset clears
+    /// no inhibit; every inhibit is judged again from the first reading).
+    temp_seen: bool,
+    supply_seen: bool,
     /// At or above T4 and not yet below T4 minus the hysteresis (`PA_OVERTEMP` condition).
     overtemp: bool,
     /// Forward power: when `REDUCE` started (held to the next TX request).
@@ -257,6 +301,8 @@ pub struct Limits {
     /// Plausibility: the last reading of each sensor (fwd, rev, temperature, supply, current),
     /// and whether the fault has been entered (class 2: once, until a reset).
     sensor_seen_ms: [Option<u64>; 5],
+    /// "Stuck": each sensor's last value and since when it has not changed (Table A3-2; 0090 item 3).
+    sensor_same: [Option<(i64, u64)>; 5],
     implausible: bool,
     /// The end of the last RF-commanded interval (the last sample with RF commanded).
     rf_commanded_until: Option<u64>,
@@ -273,12 +319,24 @@ pub struct Limits {
 
 impl Limits {
     pub const fn new(th: Thresholds) -> Self {
-        Limits { th, swr_capped: false, swr_trips: [None; SWR_REPEAT_COUNT], temp_capped: false, overtemp: false, fwd_reduce_at: None, supply_inside_since: None, sensor_seen_ms: [None; 5], implausible: false, rf_commanded_until: None, rf_fault: false, limiting: 0, tripped: 0, inhibit: 0, trips: 0 }
+        Limits { th, swr_capped: false, swr_trips: [None; SWR_REPEAT_COUNT], temp_capped: false, temp_warn: false, temp_seen: false, supply_seen: false, overtemp: false, fwd_reduce_at: None, supply_inside_since: None, sensor_seen_ms: [None; 5], sensor_same: [None; 5], implausible: false, rf_commanded_until: None, rf_fault: false, limiting: 0, tripped: 0, inhibit: 0, trips: 0 }
     }
 
     /// New thresholds in force (a tier changed, A3.4 rule 2); the state of the rows is kept.
     pub fn set_thresholds(&mut self, th: Thresholds) {
         self.th = th;
+    }
+
+    /// The "RF while not keyed" row alone (A3.9a item 6): live as soon as the stored set holds
+    /// P-SEN-1 and P-SEN-3, even with `tx` bit 4 = 0 (Table P-1's P-SEN-3 row; spec's answer to
+    /// fw-m2 on protocol 3); `None` while either is missing.
+    pub fn set_rf_not_keyed(&mut self, r: Option<RfNotKeyed>) {
+        self.th.rf_not_keyed = r;
+    }
+
+    /// The "RF while not keyed" row in force.
+    pub fn rf_not_keyed_row(&self) -> Option<RfNotKeyed> {
+        self.th.rf_not_keyed
     }
 
     /// The continuous transmission ended (an unkey after which the T/R path returns to receive,
@@ -303,7 +361,7 @@ impl Limits {
 
     /// `TX_STATE` bit 1: a `WARN` is active (PA temperature at or above T1, below the cap).
     pub fn warn_active(&self) -> bool {
-        self.limiting & (1 << id::PA_TEMP) != 0 && !self.temp_capped
+        self.temp_warn && !self.temp_capped
     }
 
     /// `TX_STATE` bit 2: a `REDUCE` is active (a fixed cap, or the drive lowered by forward power
@@ -351,6 +409,8 @@ impl Limits {
         if self.rf_fault {
             return;
         }
+        // One wait, t_blank from the end of each RF-commanded interval (A3.9a item 6); every
+        // reading in the gap after it is checked, whatever the gap's length.
         let blanked = self.rf_commanded_until.is_some_and(|t| s.now_ms.saturating_sub(t) < l.t_blank_ms);
         if !blanked && s.fwd_mw.is_some_and(|f| f > l.threshold_mw) {
             self.rf_fault = true;
@@ -362,6 +422,12 @@ impl Limits {
 
     fn plausibility(&mut self, s: &Sample, o: &mut Outcome) {
         let Some(p) = self.th.sensors else { return };
+        // 0090 item 1: with tx bit 4 = 0 never judged; items 2 and 4: once it is 1, at every read,
+        // armed or not, keyed or not, from the first read after start (this row runs on every
+        // sample), SENSOR_IMPLAUSIBLE class 2.
+        if !s.tx_calibrated {
+            return;
+        }
         if self.implausible {
             return;
         }
@@ -376,15 +442,35 @@ impl Limits {
         let mut bad = false;
         for (i, (v, range)) in readings.into_iter().enumerate() {
             let Some((lo, hi)) = range else { continue };
+            let detect = p.detect_ms[i];
             match v {
                 Some(v) => {
                     self.sensor_seen_ms[i] = Some(s.now_ms);
                     bad |= v < lo || v > hi;
+                    // Stuck: expected to change, and the same value for the detection time.
+                    // Forward and reflected power only while RF is commanded; PA temperature and
+                    // supply voltage always; PA current not (Table A3-2).
+                    let expected = match i {
+                        0 | 1 => s.rf_commanded,
+                        2 | 3 => true,
+                        _ => false,
+                    };
+                    match (detect, expected) {
+                        (Some(d), true) => {
+                            let since = match self.sensor_same[i] {
+                                Some((last, since)) if last == v => since,
+                                _ => s.now_ms,
+                            };
+                            self.sensor_same[i] = Some((v, since));
+                            bad |= s.now_ms.saturating_sub(since) >= d;
+                        }
+                        _ => self.sensor_same[i] = None,
+                    }
                 }
                 None => {
                     // Missing: no reading since the first sample (or the last reading) for this long.
                     let since = *self.sensor_seen_ms[i].get_or_insert(s.now_ms);
-                    bad |= s.now_ms.saturating_sub(since) >= p.missing_ms;
+                    bad |= s.now_ms.saturating_sub(since) >= detect.unwrap_or(p.missing_ms);
                 }
             }
         }
@@ -410,6 +496,16 @@ impl Limits {
         let Some(v) = s.supply_mv else { return };
         let bit = 1 << id::SUPPLY_VOLTAGE;
         let inside = (l.low_mv..=l.high_mv).contains(&v);
+        // The first reading after a start (0107 point 2 as amended): above the range
+        // (over-voltage) the inhibit is set, and lifts after 2 s inside counted from this reading;
+        // a reset clears none by itself. Below the UNKEY value it is set too, by the 0091 (a)
+        // rule below, which holds for every unkeyed reading, the first included.
+        if !self.supply_seen {
+            self.supply_seen = true;
+            if v > l.high_mv {
+                self.inhibit |= bit;
+            }
+        }
         if inside {
             let since = *self.supply_inside_since.get_or_insert(s.now_ms);
             if s.now_ms.saturating_sub(since) >= SUPPLY_INHIBIT_LIFT_MS {
@@ -429,7 +525,12 @@ impl Limits {
             o.lower_drive |= bit;
             v < l.unkey_mv
         } else {
-            // Under-voltage while unkeyed: nothing in today's text (proposed 0091 left out).
+            // Under-voltage while unkeyed (0091 (a)): below the lower (UNKEY) value the inhibit is
+            // held as well, so a key is not let through only to trip; between the lower value and
+            // the range nothing acts until a key (the supply sags under load).
+            if v < l.unkey_mv {
+                self.inhibit |= bit;
+            }
             false
         };
         if unkey {
@@ -528,8 +629,21 @@ impl Limits {
             return;
         };
         let [t1, t2, t3, t4] = l.t_mc;
-        // WARN: limiting while at or above T1.
-        let warn = t >= t1;
+        // WARN: from T1 until below T1 - hysteresis, so that it does not flicker (0107 point 1).
+        if t >= t1 {
+            self.temp_warn = true;
+        } else if t < t1 - l.hyst_mc {
+            self.temp_warn = false;
+        }
+        let warn = self.temp_warn;
+        // The first reading after a start: the inhibit holds while at or above T3 - hysteresis
+        // (0107 point 2; a reset clears no inhibit by itself).
+        if !self.temp_seen {
+            self.temp_seen = true;
+            if t >= t3 - l.hyst_mc {
+                self.inhibit |= 1 << id::PA_TEMP;
+            }
+        }
         // REDUCE: from T2 until below T2 - hysteresis.
         if t >= t2 {
             self.temp_capped = true;
@@ -546,26 +660,27 @@ impl Limits {
         }
         // UNKEY with inhibit: from T3; the inhibit until below T3 - hysteresis. The inhibit stands
         // also while unkeyed (no key while it stands); a trip is an unkey that happens.
+        let mut tripped_here = false;
         if t >= t3 {
             self.inhibit |= 1 << id::PA_TEMP;
             if s.keyed {
                 o.unkey(id::PA_TEMP);
                 self.trip(id::PA_TEMP);
+                tripped_here = true;
             }
         } else if t < t3 - l.hyst_mc {
             self.inhibit &= !(1 << id::PA_TEMP);
         }
         // FAULT PA_OVERTEMP: entered once per crossing of T4 (a FAULT is a trip, keyed or not).
-        // Proposed 0107 point 4 (not accepted): one sample crossing T3 and T4 together would be
-        // one trip, the strongest action. Today's text is silent, so this counts 2 trips (the T3
-        // UNKEY above and this FAULT) until ON8ST decides; the test
-        // pa_temp_t4_enters_pa_overtemp_once_and_its_condition_goes_below_t4_minus_hysteresis pins
-        // it.
+        // 0107 point 4: one sample that crosses T3 and T4 together is one trip, the strongest
+        // action (the FAULT); the T3 UNKEY of this same sample has counted it already.
         if t >= t4 {
             if !self.overtemp {
                 self.overtemp = true;
                 o.fault(crate::fault::code::PA_OVERTEMP);
-                self.trip(id::PA_TEMP);
+                if !tripped_here {
+                    self.trip(id::PA_TEMP);
+                }
             }
         } else if t < t4 - l.hyst_mc {
             self.overtemp = false;
@@ -653,6 +768,9 @@ mod tests {
         assert!(swr_above(4_000, 1_001, 3000));
         assert!(swr_above(1_000, 1_000, 3000), "all reflected");
         assert!(!swr_above(1_000, 0, 1500), "no reflection: SWR 1");
+        // A threshold of 1.000 or below: any reflected power is above it (the safe side).
+        assert!(swr_above(1_000, 1, 1000) && swr_above(1_000, 1, 0));
+        assert!(!swr_above(1_000, 0, 1000));
     }
 
     #[test]
@@ -728,14 +846,18 @@ mod tests {
     }
 
     #[test]
-    fn pa_temp_warn_at_t1_without_hysteresis() {
+    fn pa_temp_warn_at_t1_lifts_below_t1_minus_hysteresis_0107() {
         let mut l = temp_only();
         assert_eq!(l.step(&temp(0, true, 59_999)), Outcome::default());
         assert_eq!(l.limit_status(), 0);
         assert_eq!(l.step(&temp(1, true, 60_000)), Outcome::default(), "WARN: no action");
         assert_eq!(l.limit_status(), 1 << id::PA_TEMP, "limiting");
         l.step(&temp(2, true, 59_999));
-        assert_eq!(l.limit_status(), 0, "below T1: WARN lifts (no WARN hysteresis today)");
+        assert!(l.warn_active(), "just below T1: WARN holds (0107 point 1, no flicker)");
+        l.step(&temp(3, true, 55_000));
+        assert!(l.warn_active(), "at T1 - hysteresis: holds");
+        l.step(&temp(4, true, 54_999));
+        assert_eq!((l.limit_status(), l.warn_active()), (0, false), "below T1 - hysteresis: lifts");
     }
 
     #[test]
@@ -779,7 +901,8 @@ mod tests {
         assert!(l.pa_overtemp_gone(), "no crossing yet: nothing to clear stands in the way");
         let o = l.step(&temp(1, true, 90_000));
         assert_eq!((o.unkey, o.fault), (Some(id::PA_TEMP), Some(crate::fault::code::PA_OVERTEMP)));
-        assert_eq!(l.trips(), 2, "the T3 UNKEY and the T4 FAULT, each a trip of UNKEY or stronger");
+        assert_eq!(l.trips(), 1, "0107 point 4: T3 and T4 crossed in one sample are one trip");
+        assert_eq!(l.limit_status() >> 16, 1 << id::PA_TEMP);
         assert!(!l.pa_overtemp_gone());
         // Held above T4: no second entry.
         assert_eq!(l.step(&temp(2, false, 95_000)).fault, None);
@@ -790,7 +913,13 @@ mod tests {
         // A new crossing is a new entry, also while unkeyed (a FAULT is a trip keyed or not).
         let o = l.step(&temp(5, false, 90_000));
         assert_eq!((o.unkey, o.fault), (None, Some(crate::fault::code::PA_OVERTEMP)));
-        assert_eq!(l.trips(), 3);
+        assert_eq!(l.trips(), 2, "a later crossing is a trip of its own");
+        // Crossed one by one, keyed: the T3 UNKEY and later the T4 FAULT are two trips.
+        let mut l = temp_only();
+        l.step(&temp(0, true, 20_000));
+        assert_eq!(l.step(&temp(1, true, 80_000)).unkey, Some(id::PA_TEMP));
+        assert_eq!(l.step(&temp(2, false, 90_000)).fault, Some(crate::fault::code::PA_OVERTEMP));
+        assert_eq!(l.trips(), 2);
         // Thresholds pending: never gone (the clear is refused).
         assert!(!Limits::new(Thresholds::PENDING).pa_overtemp_gone());
     }
@@ -933,10 +1062,71 @@ mod tests {
     }
 
     #[test]
-    fn under_voltage_while_unkeyed_does_nothing_by_todays_text() {
+    fn under_voltage_while_unkeyed_holds_the_inhibit_below_the_lower_value_0091() {
+        // 0091 (a): below the UNKEY value while unkeyed, the inhibit holds (no trip, nothing to
+        // unkey); between it and the range nothing acts until a key.
         let mut l = supply_only();
-        assert_eq!(l.step(&volts(0, false, 9_000)), Outcome::default());
-        assert_eq!((l.limit_status(), l.inhibit(), l.trips()), (0, 0, 0));
+        assert_eq!(l.step(&volts(0, false, 10_499)), Outcome::default());
+        assert_eq!((l.limit_status(), l.inhibit(), l.trips()), (0, 1 << id::SUPPLY_VOLTAGE, 0));
+        // It lifts after 2 s inside the range, as every supply inhibit.
+        l.step(&volts(100, false, 13_800));
+        l.step(&volts(2_099, false, 13_800));
+        assert_eq!(l.inhibit(), 1 << id::SUPPLY_VOLTAGE);
+        l.step(&volts(2_100, false, 13_800));
+        assert_eq!(l.inhibit(), 0);
+        // Between the lower value and the range while unkeyed: nothing.
+        let mut l = supply_only();
+        assert_eq!(l.step(&volts(0, false, 11_000)), Outcome::default());
+        assert_eq!((l.limit_status(), l.inhibit()), (0, 0));
+        // With 0107 point 2 as amended: a first reading after a start below the UNKEY value sets
+        // the inhibit too; one between it and the range does not (above).
+        let mut l = supply_only();
+        l.step(&volts(0, false, 10_000));
+        assert_eq!((l.inhibit(), l.trips()), (1 << id::SUPPLY_VOLTAGE, 0));
+    }
+
+    #[test]
+    fn inhibits_are_judged_again_from_the_first_reading_after_a_start_0107() {
+        // 0107 point 2: a reset clears no inhibit by itself. A new evaluator (a start) at a
+        // temperature at or above T3 - hysteresis holds the inhibit from its first reading.
+        let mut l = temp_only();
+        l.step(&temp(0, false, 75_000));
+        assert_eq!(l.inhibit(), 1 << id::PA_TEMP, "at T3 - hysteresis at start: inhibited");
+        let mut l = temp_only();
+        l.step(&temp(0, false, 74_999));
+        assert_eq!(l.inhibit(), 0, "below it: not");
+        // The supply above the range at start (over-voltage): inhibited, lifting 2 s inside from
+        // then on; no trip, nothing unkeyed.
+        let mut l = supply_only();
+        assert_eq!(l.step(&volts(0, false, 16_000)).unkey, None);
+        assert_eq!((l.inhibit(), l.trips()), (1 << id::SUPPLY_VOLTAGE, 0));
+        l.step(&volts(10, false, 13_800));
+        l.step(&volts(2_009, false, 13_800));
+        assert_eq!(l.inhibit(), 1 << id::SUPPLY_VOLTAGE);
+        l.step(&volts(2_010, false, 13_800));
+        assert_eq!(l.inhibit(), 0);
+        // Below the range but above the UNKEY value at start (11.0 V): no inhibit (point 2 as
+        // amended; with 0091 (a) only below the UNKEY value, tested in the 0091 test).
+        let mut l = supply_only();
+        l.step(&volts(0, false, 11_000));
+        assert_eq!(l.inhibit(), 0);
+        // Inside the range at start: no inhibit at all.
+        let mut l = supply_only();
+        l.step(&volts(0, false, 13_800));
+        assert_eq!(l.inhibit(), 0);
+    }
+
+    #[test]
+    fn a_threshold_crossed_while_unkeyed_that_sets_an_inhibit_is_no_trip_0107() {
+        // 0107 point 3: UNKEY counts only when it ends a transmission; T3 or an over-voltage
+        // while unkeyed shows only in LIMIT_INHIBIT; a FAULT counts keyed or not.
+        let mut l = Limits::new(Thresholds { pa_temp: Some(TEMP), supply: Some(SUPPLY), ..Thresholds::PENDING });
+        l.step(&Sample { now_ms: 0, pa_temp_mc: Some(20_000), supply_mv: Some(13_800), ..Default::default() });
+        l.step(&Sample { now_ms: 1, pa_temp_mc: Some(82_000), supply_mv: Some(16_000), ..Default::default() });
+        assert_eq!((l.trips(), l.limit_status() >> 16), (0, 0));
+        assert_eq!(l.inhibit(), 1 << id::PA_TEMP | 1 << id::SUPPLY_VOLTAGE);
+        l.step(&Sample { now_ms: 2, pa_temp_mc: Some(91_000), supply_mv: Some(16_000), ..Default::default() });
+        assert_eq!(l.trips(), 1, "T4 while unkeyed: a FAULT, one trip");
     }
 
     #[test]
@@ -973,16 +1163,87 @@ mod tests {
         assert_eq!(l.trips(), 1);
     }
 
-    const PLAUSIBLE: Plausibility = Plausibility { missing_ms: 50, fwd_mw: None, rev_mw: None, pa_temp_mc: Some((-40_000, 150_000)), supply_mv: Some((5_000, 20_000)), current_ma: None };
+    const PLAUSIBLE: Plausibility = Plausibility { missing_ms: 50, detect_ms: [None; 5], fwd_mw: None, rev_mw: None, pa_temp_mc: Some((-40_000, 150_000)), supply_mv: Some((5_000, 20_000)), current_ma: None };
 
     fn sensors_only() -> Limits {
         Limits::new(Thresholds { sensors: Some(PLAUSIBLE), ..Thresholds::PENDING })
     }
 
     #[test]
+    fn sensors_are_never_judged_with_tx_bit_4_clear_and_judged_unarmed_once_set_0090() {
+        // 0090: item 1, with tx bit 4 = 0 read and reported, never judged, even with the
+        // ranges in the build; items 2 and 4, once it is 1, out of range or missing at every read,
+        // unkeyed too, from the first read: SENSOR_IMPLAUSIBLE.
+        let bad = |t, cal| Sample { now_ms: t, pa_temp_mc: Some(999_000), supply_mv: Some(1), tx_calibrated: cal, ..Default::default() };
+        let mut l = sensors_only();
+        for t in 0..1_000 {
+            assert_eq!(l.step(&bad(t, false)), Outcome::default(), "tx bit 4 = 0: never judged");
+        }
+        assert_eq!(l.step(&Sample { now_ms: 2_000, tx_calibrated: false, ..Default::default() }).fault, None, "missing, not judged either");
+        let mut l = sensors_only();
+        let o = l.step(&bad(0, true));
+        assert_eq!((o.fault, o.unkey), (Some(crate::fault::code::SENSOR_IMPLAUSIBLE), Some(id::SENSOR)), "the first read, unkeyed");
+    }
+
+    #[test]
+    fn stuck_is_judged_with_p_sen_2s_time_only_where_the_value_is_expected_to_change() {
+        // Table A3-2 "Sensor plausibility", 0090 item 3: forward and reflected power while RF is
+        // commanded, PA temperature and supply over P-SEN-2's detection time; PA current not.
+        let p = Plausibility { detect_ms: [Some(30), Some(30), Some(1_000), Some(1_000), Some(30)], ..PLAUSIBLE };
+        let base = |t, rf, f: u32, temp: i32, v: u32, i: u32| Sample { now_ms: t, rf_commanded: rf, fwd_mw: Some(f), pa_temp_mc: Some(temp), supply_mv: Some(v), current_ma: Some(i), tx_calibrated: true, ..Default::default() };
+        let all = Plausibility { fwd_mw: Some((0, 200_000)), pa_temp_mc: Some((-20_000, 150_000)), supply_mv: Some((5_000, 20_000)), current_ma: Some((0, 50_000)), ..p };
+        // Forward power at the same value while not commanded: no stuck (no change expected).
+        let mut l = Limits::new(Thresholds { sensors: Some(all), ..Thresholds::PENDING });
+        for t in 0..100 {
+            assert_eq!(l.step(&base(t, false, 0, 25_000 + t as i32, 13_800 + t as u32, 500)).fault, None, "{t}");
+        }
+        // While commanded, the same forward power for 30 ms: stuck.
+        let mut l = Limits::new(Thresholds { sensors: Some(all), ..Thresholds::PENDING });
+        for t in 0..30 {
+            assert_eq!(l.step(&base(t, true, 5_000, 25_000 + t as i32, 13_800 + t as u32, 500)).fault, None, "{t}");
+        }
+        assert_eq!(l.step(&base(30, true, 5_000, 25_030, 13_830, 500)).fault, Some(crate::fault::code::SENSOR_IMPLAUSIBLE), "fwd stuck 30 ms while RF commanded");
+        // A changing forward power while commanded: not stuck; PA current never judged stuck.
+        let mut l = Limits::new(Thresholds { sensors: Some(all), ..Thresholds::PENDING });
+        for t in 0..200 {
+            assert_eq!(l.step(&base(t, true, 5_000 + t as u32, 25_000 + t as i32, 13_800 + t as u32, 500)).fault, None, "{t}");
+        }
+        // The supply at the same word for its detection time (1 s): stuck, keyed or not.
+        let mut l = Limits::new(Thresholds { sensors: Some(all), ..Thresholds::PENDING });
+        for t in 0..1_000 {
+            assert_eq!(l.step(&base(t, false, 0, 25_000 + t as i32, 13_800, 500)).fault, None, "{t}");
+        }
+        assert_eq!(l.step(&base(1_000, false, 0, 26_000, 13_800, 500)).fault, Some(crate::fault::code::SENSOR_IMPLAUSIBLE));
+        // Without P-SEN-2's time for a sensor, no stuck; missing then uses missing_ms.
+        let mut l = Limits::new(Thresholds { sensors: Some(Plausibility { detect_ms: [None; 5], ..all }), ..Thresholds::PENDING });
+        for t in 0..2_000 {
+            assert_eq!(l.step(&base(t, true, 5_000, 25_000, 13_800, 500)).fault, None, "{t}");
+        }
+        // Missing uses the sensor's own detection time.
+        let mut l = Limits::new(Thresholds { sensors: Some(Plausibility { detect_ms: [Some(30), None, None, None, None], ..all }), ..Thresholds::PENDING });
+        l.step(&base(0, false, 1, 25_000, 13_800, 500));
+        let no_fwd = |t| Sample { fwd_mw: None, ..base(t, false, 0, 25_000 + t as i32, 13_800 + t as u32, 500) };
+        assert_eq!(l.step(&no_fwd(29)).fault, None);
+        assert_eq!(l.step(&no_fwd(30)).fault, Some(crate::fault::code::SENSOR_IMPLAUSIBLE), "missing after its own 30 ms");
+    }
+
+    #[test]
+    fn rf_while_not_keyed_starts_t_blank_after_each_element_and_the_shortest_gap_is_only_stated_p_sen_3() {
+        // A3.9a item 6 (spec e9cf198): one wait, t_blank from the end of each element; P-SEN-3's
+        // shortest CW gap is stated, not a further condition, so it neither delays the check nor
+        // excludes a gap.
+        let th = Thresholds { rf_not_keyed: Some(RfNotKeyed { threshold_mw: 100, t_blank_ms: 5, min_gap_ms: 20 }), ..Thresholds::PENDING };
+        let mut l = Limits::new(th);
+        l.step(&Sample { now_ms: 0, rf_commanded: true, keyed: true, fwd_mw: Some(5_000), ..Default::default() });
+        let off = |t| Sample { now_ms: t, keyed: true, fwd_mw: Some(200), ..Default::default() };
+        assert_eq!(l.step(&off(4)).fault, None, "inside t_blank");
+        assert_eq!(l.step(&off(5)).fault, Some(crate::fault::code::RF_NOT_KEYED), "at t_blank, before the stated 20 ms");
+    }
+
+    #[test]
     fn a_sensor_out_of_range_enters_sensor_implausible_once() {
         let mut l = sensors_only();
-        let ok = |t| Sample { now_ms: t, pa_temp_mc: Some(25_000), supply_mv: Some(13_800), ..Default::default() };
+        let ok = |t| Sample { now_ms: t, pa_temp_mc: Some(25_000), supply_mv: Some(13_800), tx_calibrated: true, ..Default::default() };
         assert_eq!(l.step(&ok(0)), Outcome::default());
         // Range edges are plausible.
         assert_eq!(l.step(&Sample { pa_temp_mc: Some(150_000), supply_mv: Some(5_000), ..ok(1) }), Outcome::default());
@@ -997,21 +1258,21 @@ mod tests {
     #[test]
     fn a_sensor_without_a_reading_for_the_detection_time_is_missing() {
         let mut l = sensors_only();
-        let no_temp = |t| Sample { now_ms: t, supply_mv: Some(13_800), ..Default::default() };
+        let no_temp = |t| Sample { now_ms: t, supply_mv: Some(13_800), tx_calibrated: true, ..Default::default() };
         l.step(&Sample { pa_temp_mc: Some(25_000), ..no_temp(0) });
         assert_eq!(l.step(&no_temp(49)).fault, None, "49 ms without a reading");
         assert_eq!(l.step(&no_temp(50)).fault, Some(crate::fault::code::SENSOR_IMPLAUSIBLE), "50 ms: missing");
         // A sensor with no range given is not judged (fwd, rev, current here).
         let mut l = sensors_only();
-        let t = |t| Sample { now_ms: t, pa_temp_mc: Some(25_000), supply_mv: Some(13_800), fwd_mw: None, current_ma: Some(u32::MAX), ..Default::default() };
+        let t = |t| Sample { now_ms: t, pa_temp_mc: Some(25_000), supply_mv: Some(13_800), fwd_mw: None, current_ma: Some(u32::MAX), tx_calibrated: true, ..Default::default() };
         assert_eq!(l.step(&t(0)), Outcome::default());
         assert_eq!(l.step(&t(1_000)), Outcome::default());
     }
 
     #[test]
     fn rf_while_not_keyed_strictly_above_the_threshold_after_t_blank_enters_rf_not_keyed() {
-        let th = Thresholds { rf_not_keyed: Some(RfNotKeyed { threshold_mw: 100, t_blank_ms: 20 }), ..Thresholds::PENDING };
-        let rf = |t, cmd, f| Sample { now_ms: t, keyed: true, rf_commanded: cmd, fwd_mw: Some(f), ..Default::default() };
+        let th = Thresholds { rf_not_keyed: Some(RfNotKeyed { threshold_mw: 100, t_blank_ms: 20, min_gap_ms: 0 }), ..Thresholds::PENDING };
+        let rf = |t, cmd, f| Sample { now_ms: t, keyed: true, rf_commanded: cmd, fwd_mw: Some(f), tx_calibrated: true, ..Default::default() };
         let mut l = Limits::new(th);
         // Never commanded, at the threshold: no fault; 1 mW above: fault.
         assert_eq!(l.step(&rf(0, false, 100)), Outcome::default());
@@ -1027,7 +1288,7 @@ mod tests {
         assert_eq!(l.step(&rf(1_020, false, 101)).fault, Some(crate::fault::code::RF_NOT_KEYED), "t_blank over");
         // Unkeyed too (no RF commanded at all).
         let mut l = Limits::new(th);
-        assert_eq!(l.step(&Sample { keyed: false, fwd_mw: Some(200), ..Default::default() }).fault, Some(crate::fault::code::RF_NOT_KEYED));
+        assert_eq!(l.step(&Sample { keyed: false, fwd_mw: Some(200), tx_calibrated: true, ..Default::default() }).fault, Some(crate::fault::code::RF_NOT_KEYED));
     }
 
     /// Every field of a sample at a value that would trip each row with test thresholds.
@@ -1044,6 +1305,7 @@ mod tests {
             supply_mv: Some(30_000),
             current_ma: Some(100_000),
             rf_commanded: false,
+            tx_calibrated: true,
         }
     }
 
@@ -1075,6 +1337,8 @@ mod tests {
         assert_eq!(o.unkey, Some(id::SWR));
         assert_eq!(l.trips(), 2);
         assert_eq!(l.limit_status() >> 16, 1 << id::SWR | 1 << id::PA_TEMP);
+        // The supply's first reading was under the range but above the UNKEY value: no inhibit at
+        // start (0107 point 2 as amended).
         assert_eq!(l.inhibit(), 1 << id::PA_TEMP);
     }
 

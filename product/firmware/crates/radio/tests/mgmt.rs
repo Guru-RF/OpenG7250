@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Radio end of the management channel, step 2 (A1.4, A1.10, Annex M).
+mod common;
+
 use g7250_proto::mgmt::{self, payload::Identify, Command, Status};
 use g7250_proto::mgmt::payload::Package;
 use g7250_radio::mgmt::{Ctx, Effect, Reason, Server, Updater, FIRST_SECRET_WINDOW_MS};
@@ -115,33 +117,35 @@ struct World {
     own: [u8; 4],
     /// Header flags of the last reply.
     flags: u8,
+    /// The RNG fails (no challenge can be made).
+    rng_fails: bool,
+    /// The board's GET_SENSORS_RAW reply (0098).
+    sensors_raw: Vec<u8>,
 }
 
 impl World {
     fn new() -> Self {
-        World { id: Identify { model: b"G7250", mac: [2, 0, 0, 0, 0x72, 0x50], versions: [1, 0, 44, 1, 1], active_level: 1, ..Default::default() }, n: 0, secret: None, p2: false, armed: false, c3_lost: false, prx2_candidates: false, up: Model::default(), config: vec![1, 1, 0], own: OWN, flags: 0 }
+        World { id: Identify { model: b"G7250", mac: [2, 0, 0, 0, 0x72, 0x50], versions: [1, 0, 44, 1, 1], active_level: 1, ..Default::default() }, n: 0, secret: None, p2: false, armed: false, c3_lost: false, prx2_candidates: false, up: Model::default(), config: vec![1, 1, 0], own: OWN, flags: 0, rng_fails: false, sensors_raw: Vec::new() }
     }
     fn call(&mut self, srv: &mut Server, src: ([u8; 4], u16), d: &[u8], now: u64) -> Option<(u32, Status, Vec<u8>)> {
         let mut n = self.n;
+        let fails = self.rng_fails;
         let mut rng = |c: &mut [u8; 16]| {
             n = n.wrapping_add(1);
             *c = [n; 16];
-            true
+            !fails
         };
         let mut ctx = Ctx {
-            now_ms: now,
             own_ip: self.own,
             own_mask: MASK,
-            identify: &self.id,
             config: &self.config,
-            calibration: &[0u8; 37],
-            rng: &mut rng,
             secret: self.secret.as_ref(),
             p2_session: self.p2,
             armed: self.armed,
             c3_lost: self.c3_lost,
-            update: &mut self.up,
             prx2_candidates: self.prx2_candidates,
+            sensors_raw: &self.sensors_raw,
+            ..common::ctx(now, &self.id, &mut rng, &mut self.up)
         };
         let mut out = [0u8; mgmt::MAX_REPLY];
         let mut flags = 0;
@@ -160,6 +164,21 @@ fn req(id: u32, cmd: Command, payload: &[u8]) -> Vec<u8> {
     let mut b = [0u8; 1000];
     let n = mgmt::build_request(&mut b, id, cmd, payload, None).unwrap();
     b[..n].to_vec()
+}
+
+#[test]
+fn while_link_local_management_is_taken_from_any_source_0111() {
+    // 0111 item 3: while the radio uses a link-local address, a host on its link with a
+    // routable address (a direct cable, the emulator's 10.99.0.20) reaches every management
+    // command, as Set IP (B3.9); a broadcast source still gets nothing.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.own = [169, 254, 7, 9];
+    assert!(w.call(&mut s, ([10, 99, 0, 20], 4000), &req(2, Command::GetConfig, &[]), 0).is_some(), "link-local: answered");
+    assert!(w.call(&mut s, ([169, 254, 7, 255], 4000), &req(3, Command::GetConfig, &[]), 0).is_none(), "a broadcast source: no reply");
+    // With a leased or static address again, another subnet gets nothing (item 2).
+    w.own = OWN;
+    assert!(w.call(&mut s, ([10, 99, 0, 20], 4000), &req(4, Command::GetConfig, &[]), 0).is_none());
 }
 
 #[test]
@@ -219,7 +238,6 @@ fn auth_required_count(w: &mut World, s: &mut Server, id: u32, now: u64) -> u64 
 
 #[test]
 fn authenticated_requests_before_a_secret_exists_t_a1_99() {
-    use g7250_radio::mgmt::Effect;
     let mut s = Server::new();
     let mut w = World::new();
     // No secret set: 32 with and without a trailer, not executed; ten in 10 s never give 34
@@ -239,6 +257,57 @@ fn authenticated_requests_before_a_secret_exists_t_a1_99() {
     assert_eq!(w.call(&mut s, HOST, &req(201, Command::GetChallenge, &[]), 9_600).unwrap().1, Status::Ok);
     // Reads stay answered.
     assert_eq!(w.call(&mut s, HOST, &req(202, Command::Identify, &[]), 9_700).unwrap().1, Status::Ok);
+}
+
+#[test]
+fn the_management_timers_at_their_boundaries_item_22() {
+    // A1.4 repeat: within 5 s a repeat, at exactly 5 s executed again.
+    let mut s = Server::new();
+    let mut w = World::new();
+    let a = w.call(&mut s, HOST, &req(9, Command::GetChallenge, &[]), 0).unwrap().2;
+    assert_eq!(w.call(&mut s, HOST, &req(9, Command::GetChallenge, &[]), 4_999).unwrap().2, a, "4999 ms: a repeat");
+    assert_ne!(w.call(&mut s, HOST, &req(9, Command::GetChallenge, &[]), 5_000).unwrap().2, a, "5000 ms: executed again");
+    // A1.10 challenge: good for 10 s, expired at exactly 10 s.
+    w.secret = Some([7; 32]);
+    let mut b = [0u8; 1000];
+    for (age, want) in [(9_999u64, Status::Ok), (10_000, Status::AuthFailed)] {
+        let mut s = Server::new();
+        let ch: [u8; 16] = w.call(&mut s, HOST, &req(20, Command::GetChallenge, &[]), 1_000).unwrap().2.try_into().unwrap();
+        let n = mgmt::build_request(&mut b, 21, Command::SetConfig, &[], Some((&[7; 32], &ch))).unwrap();
+        assert_eq!(w.call(&mut s, HOST, &b[..n], 1_000 + age).unwrap().1, want, "challenge {age} ms old");
+    }
+    // A1.10 write session: another host is busy until exactly 60 s after the holder's request.
+    let other = ([192, 168, 1, 9], 40000);
+    for (gap, want) in [(59_999u64, Status::Busy), (60_000, Status::Ok)] {
+        let mut s = Server::new();
+        assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::ClearLog, &[], 0).0, Status::Ok); // request at 1
+        assert_eq!(authed(&mut w, &mut s, other, 40, Command::ClearLog, &[], gap).0, want, "{gap} ms + 1 after the holder");
+    }
+    // A1.10: the failure count goes on within 10 s of the last failure and starts again at 10 s.
+    let mut s = Server::new();
+    for i in 0..4u32 {
+        let n = mgmt::build_request(&mut b, 100 + i, Command::SetConfig, &[], Some((&[1; 32], &[2; 16]))).unwrap();
+        assert_eq!(w.call(&mut s, HOST, &b[..n], 100 * i as u64).unwrap().1, Status::AuthFailed);
+    }
+    let n = mgmt::build_request(&mut b, 110, Command::SetConfig, &[], Some((&[1; 32], &[2; 16]))).unwrap();
+    assert_eq!(w.call(&mut s, HOST, &b[..n], 300 + 10_000).unwrap().1, Status::AuthFailed, "10 s after the 4th: the count starts again");
+    let n = mgmt::build_request(&mut b, 111, Command::SetConfig, &[], Some((&[1; 32], &[2; 16]))).unwrap();
+    assert_eq!(w.call(&mut s, HOST, &b[..n], 10_400).unwrap().1, Status::AuthFailed, "2 failures, not 6: no 34");
+}
+
+#[test]
+fn an_allow_entry_of_a_32_bit_prefix_is_taken_33_is_not_item_22() {
+    use g7250_proto::mgmt::payload::Config;
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    for (len, want) in [(32u8, Status::Ok), (33, Status::InvalidConfig)] {
+        let mut c = Config { allow_count: Some(1), ..Default::default() };
+        c.allow[0] = ([192, 168, 1, 7], len);
+        let mut b = [0u8; 256];
+        let n = c.encode(&mut b).unwrap();
+        assert_eq!(authed(&mut w, &mut s, HOST, 10 + len as u32 * 10, Command::SetConfig, &b[..n], len as u64 * 1000).0, want, "/{len}");
+    }
 }
 
 #[test]
@@ -540,6 +609,49 @@ fn a_c3_loosening_is_logged_with_old_new_and_source_t_a1_28() {
 }
 
 #[test]
+fn a_set_with_every_unit_value_of_the_freeze_rule_is_stored_but_this_build_answers_tx_calibrated_0_m4_step_1() {
+    // A1.12 item 3, 0094 (b): the reply's byte 32 is record tx bit 4 as the set gives it. A set
+    // with a valid value of each of the 8 unit values of the freeze rule is taken, but this build
+    // holds no part of the rule (g7250_safety::freeze::BUILD_HOLDS), so 0.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let mut rx2 = vec![0u8, 5, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0x40];
+    rx2.extend_from_slice(&[0; 10]);
+    let mut sen1 = vec![0u8, 1, 0b1011];
+    sen1.extend_from_slice(&4095u16.to_be_bytes());
+    sen1.extend_from_slice(&20_000_000u32.to_be_bytes());
+    sen1.push(1);
+    for c in [10_000_000u32, 1_000_000, 10_000_000, 1_000_000, 0, 0] {
+        sen1.extend_from_slice(&c.to_be_bytes());
+    }
+    let mut sen6 = vec![5u8, 0, 0];
+    sen6.extend_from_slice(&(-100i32).to_be_bytes());
+    sen6.extend_from_slice(&7_326_008i32.to_be_bytes());
+    let entries: [(&str, Vec<u8>); 8] = [
+        ("P-RF-2", vec![0, 0, 0, 10, 0]),
+        ("P-PWR-1", vec![1, 2, 0, 0, 0, 0, 0, 255, 0, 1, 134, 160]),
+        ("P-PWR-5", vec![0, 1, 0, 2, 0, 3]),
+        ("P-SEN-1", sen1),
+        ("P-SEN-3", vec![0, 0, 0, 100, 0, 0, 0, 10, 0, 0, 0, 10]),
+        ("P-SEN-6", sen6),
+        ("P-RX-2", rx2),
+        ("P-ATU-1", vec![1]),
+    ];
+    let mut set = vec![0, 0, 0, 1, 3, b'c', b'a', b'l'];
+    for (id, v) in &entries {
+        set.push(id.len() as u8);
+        set.extend_from_slice(id.as_bytes());
+        set.extend_from_slice(&(v.len() as u16).to_be_bytes());
+        set.extend_from_slice(v);
+    }
+    let (st, p) = authed(&mut w, &mut s, HOST, 10, Command::SetCalibration, &set, 0);
+    assert_eq!((st, p.len(), p[32]), (Status::Ok, 33, 0), "taken; TX calibrated 0 in this build");
+    assert!(matches!(s.take_effects().as_slice(), [g7250_radio::mgmt::Effect::SetCalibration(_)]));
+    assert!(g7250_radio::calset::values::tx_bit_4_with(&set[8..], &g7250_safety::freeze::FREEZE_RULE.iter().filter(|e| e.1 == g7250_safety::freeze::Held::Build).map(|e| e.0).collect::<Vec<_>>()), "the same set with the build's part: 1");
+}
+
+#[test]
 fn calibration_refused_during_a_p2_session() {
     let mut s = Server::new();
     let mut w = World::new();
@@ -576,6 +688,50 @@ fn p_rx_2_that_does_not_decode_gets_48() {
     let (st, _) = authed(&mut w, &mut s, HOST, 20, Command::SetCalibration, &entry(&good), 10);
     assert_eq!(st, Status::Ok);
     assert!(matches!(s.take_effects()[0], Effect::SetCalibration(_)));
+}
+
+#[test]
+fn a_table_p4_value_that_does_not_decode_gets_48_and_a_good_one_is_stored_0106() {
+    // Under 0094 (b) a set holds unit values only, so the Table P-1 (formerly P-4) values a set can carry are the
+    // unit ones (P-RF-2, P-SEN-3, P-SEN-5, P-PWR-1, P-PWR-5); a board one (P-TIM-2) is 48 whatever
+    // its contents, and its encoding serves the build (0106 item 4).
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let entry = |id: &str, v: &[u8]| {
+        let mut e = vec![0, 0, 0, 1, 0, id.len() as u8];
+        e.extend_from_slice(id.as_bytes());
+        e.extend_from_slice(&(v.len() as u16).to_be_bytes());
+        e.extend_from_slice(v);
+        e
+    };
+    // P-RF-2 (unit) of 4 bytes: 48, nothing stored; of 5: stored.
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetCalibration, &entry("P-RF-2", &[0, 0, 5, 220]), 0).0, Status::InvalidConfig);
+    assert!(s.take_effects().is_empty());
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::SetCalibration, &entry("P-RF-2", &[0, 0, 5, 220, 1]), 10).0, Status::Ok);
+    assert!(matches!(s.take_effects()[0], Effect::SetCalibration(_)));
+    // P-TIM-2 (board): a good value is 48 too.
+    assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::SetCalibration, &entry("P-TIM-2", &[0, 0, 16, 0, 0, 7, 161, 32]), 20).0, Status::InvalidConfig);
+}
+
+#[test]
+fn a_board_value_in_a_set_gets_48_and_a_unit_value_is_stored_0094_b() {
+    // 0094 (b) item 3: board values are built in, never written over the network.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let entry = |id: &str, v: &[u8]| {
+        let mut e = vec![0, 0, 0, 1, 0, id.len() as u8];
+        e.extend_from_slice(id.as_bytes());
+        e.extend_from_slice(&(v.len() as u16).to_be_bytes());
+        e.extend_from_slice(v);
+        e
+    };
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetCalibration, &entry("P-PWR-2", &[0; 60]), 0).0, Status::InvalidConfig);
+    assert!(s.take_effects().is_empty(), "nothing stored");
+    // P-PWR-1's own encoding (0106): n 1, k 2 points.
+    let p_pwr_1 = [1u8, 2, 0, 0, 0, 0, 0, 255, 0, 1, 134, 160];
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::SetCalibration, &entry("P-PWR-1", &p_pwr_1), 10).0, Status::Ok, "a unit value");
 }
 
 #[test]
@@ -1004,13 +1160,17 @@ fn t_a1_75_malformed_payload_is_17_before_every_state_check_values_after() {
     assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::SetCalibration, &unknown, 300).0, Status::Armed);
     w.armed = false;
     assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::SetCalibration, &unknown, 400).0, Status::InvalidConfig);
-    // A known id is accepted (its value encoding is not fixed yet, Table P-1).
-    assert_eq!(authed(&mut w, &mut s, HOST, 50, Command::SetCalibration, &cal(b"P-RF-2", 1, &[1]), 500).0, Status::Ok);
+    // A known unit id whose encoding is not fixed yet is accepted (P-ATU-1 waits for HIS-08; 0106
+    // item 2; under 0094 (b) a set holds unit ids only, so not P-RF-1, a board id); one of Table
+    // P-4 must decode (0106): P-RF-2 of 1 byte is 48.
+    assert_eq!(authed(&mut w, &mut s, HOST, 50, Command::SetCalibration, &cal(b"P-ATU-1", 1, &[1]), 500).0, Status::Ok);
     // Values that decode but are not allowed: SWITCH_LEVEL 3 is 48, UPDATE_ACTIVATE with the
     // foreign flag 56; a wrong size of either is 17.
     assert_eq!(authed(&mut w, &mut s, HOST, 60, Command::SwitchLevel, &[3], 600).0, Status::InvalidConfig);
     assert_eq!(authed(&mut w, &mut s, HOST, 70, Command::SwitchLevel, &[1, 1], 700).0, Status::Malformed);
     assert_eq!(authed(&mut w, &mut s, HOST, 80, Command::UpdateActivate, &[], 800).0, Status::Malformed);
+    // (After the others, a second later: 20 replies per second per source, Table M-6.)
+    assert_eq!(authed(&mut w, &mut s, HOST, 90, Command::SetCalibration, &cal(b"P-RF-2", 1, &[1]), 2_000).0, Status::InvalidConfig);
 }
 
 #[test]
@@ -1191,6 +1351,7 @@ fn get_stats_lists_table_m6_first_t_a1_95() {
     assert_eq!(&names[..46], &M6[..], "Table M-6 first, in its order");
     assert!(got[..46].iter().all(|(n, v)| *v == 0 && n.len() <= 16), "{got:?}");
     assert!(names.len() > 46, "the firmware's own after them");
+    assert_eq!(names[46], "hp_gap_max_us", "the 1027 read gap first after them, so it always fits (0054)");
     assert!(!names[46..].iter().any(|n| M6.contains(n)), "no name twice");
     // Every name, the firmware's own too, at most 16 ASCII characters (Table M-1 GET_STATS).
     let long: Vec<_> = names.iter().filter(|n| n.len() > 16 || !n.is_ascii()).collect();
@@ -1520,4 +1681,324 @@ fn a_datagram_on_7251_that_is_no_request_is_dropped_and_counted() {
     let before = s.stats.drop_port[6];
     assert!(w.call(&mut s, HOST, &good, 1000).is_some());
     assert_eq!(s.stats.drop_port[6], before);
+}
+
+#[test]
+fn update_payload_checks_verify_abort_rollback_and_the_activate_flags() {
+    // A1.8; Table M-1; 0056: UPDATE_VERIFY, UPDATE_ABORT and ROLLBACK take no payload, so one is
+    // a malformed request (17, before authentication); UPDATE_ACTIVATE takes one flag byte: any
+    // other size is 17, the foreign flag (and any other value but 0) 56 (A1.8a item 3).
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    for (i, c) in [Command::UpdateVerify, Command::UpdateAbort, Command::Rollback].into_iter().enumerate() {
+        let id = 10 + 10 * i as u32;
+        assert_eq!(authed(&mut w, &mut s, HOST, id, c, &[0], 100 * i as u64).0, Status::Malformed, "{c:?} with a payload");
+    }
+    assert_eq!(authed(&mut w, &mut s, HOST, 50, Command::UpdateActivate, &[], 500).0, Status::Malformed);
+    assert_eq!(authed(&mut w, &mut s, HOST, 60, Command::UpdateActivate, &[0, 0], 600).0, Status::Malformed);
+    s.take_effects();
+    assert_eq!(authed(&mut w, &mut s, HOST, 70, Command::UpdateActivate, &[1], 700).0, Status::NotSupported, "a foreign image");
+    assert_eq!(authed(&mut w, &mut s, HOST, 80, Command::UpdateActivate, &[2], 800).0, Status::NotSupported);
+    assert!(s.take_effects().is_empty(), "nothing activated");
+}
+
+#[test]
+fn a_failing_rng_gives_no_challenge_and_nothing_is_kept() {
+    // GET_CHALLENGE needs a random challenge (A1.10); without one it is refused (56) rather than
+    // answered with a guessable value, and no challenge is held for the host.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    w.rng_fails = true;
+    let (_, st, p) = w.call(&mut s, HOST, &req(10, Command::GetChallenge, &[]), 0).unwrap();
+    assert_eq!((st, p.len()), (Status::NotSupported, 0));
+    // A write signed with any challenge then fails (33): none is held.
+    let mut b = [0u8; 1000];
+    let n = mgmt::build_request(&mut b, 11, Command::ClearLog, &[], Some((&[7; 32], &[0u8; 16]))).unwrap();
+    assert_eq!(w.call(&mut s, HOST, &b[..n], 1).unwrap().1, Status::AuthFailed);
+    // The RNG back: challenges again.
+    w.rng_fails = false;
+    assert_eq!(w.call(&mut s, HOST, &req(12, Command::GetChallenge, &[]), 2).unwrap().1, Status::Ok);
+}
+
+static LONG_MODEL: [u8; 255] = [b'G'; 255];
+static LONG_SERIAL: [u8; 255] = [b'S'; 255];
+static TOO_LONG: [u8; 256] = [b'G'; 256];
+
+#[test]
+fn identify_fits_a_reply_at_its_largest_and_a_text_no_tlv_holds_is_too_large() {
+    // IDENTIFY (Table M-2) is TLVs of at most 255 bytes each: with the model and serial at 255
+    // bytes the reply still fits the 1400 bytes of A1.4 and is answered 0. A text longer than a
+    // TLV can carry cannot be encoded: 19, never a cut reply. (No such text occurs in this
+    // firmware; the answer is the guard.)
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.id.model = &LONG_MODEL;
+    w.id.serial = Some(&LONG_SERIAL);
+    let (_, st, p) = w.call(&mut s, HOST, &req(10, Command::Identify, &[]), 0).unwrap();
+    assert_eq!(st, Status::Ok);
+    let back = Identify::decode(&p).unwrap();
+    assert_eq!((back.model.len(), back.serial.map(|x| x.len())), (255, Some(255)));
+    w.id.model = &TOO_LONG;
+    let (_, st, p) = w.call(&mut s, HOST, &req(20, Command::Identify, &[]), 10).unwrap();
+    assert_eq!((st, p.len()), (Status::TooLarge, 0));
+}
+
+#[test]
+fn set_calibration_checks_the_0095_encodings_of_p_sen_1_and_p_pwr_2() {
+    // 0095: a P-SEN-1 or P-PWR-2 value whose length or rules do not hold gets 48 and
+    // nothing is stored; a valid one is taken.
+    let cal = |id: &[u8], v: &[u8]| {
+        let mut p = vec![0, 0, 0, 1, 0];
+        p.push(id.len() as u8);
+        p.extend_from_slice(id);
+        p.extend_from_slice(&(v.len() as u16).to_be_bytes());
+        p.extend_from_slice(v);
+        p
+    };
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    s.take_effects();
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetCalibration, &cal(b"P-SEN-1", &[1]), 100).0, Status::InvalidConfig);
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::SetCalibration, &cal(b"P-PWR-2", &[0; 59]), 200).0, Status::InvalidConfig);
+    assert!(s.take_effects().is_empty(), "nothing stored");
+    // Under 0094 (b) P-PWR-2 is a board value, built in (calset::values::BUILD_P_PWR_2): a good one
+    // in a set gets 48 too.
+    let good: Vec<u8> = [2000u32, 3000, 1_000, 60_000, 70_000, 80_000, 90_000, 5_000, 10_500, 11_730, 15_870, 20_000, 30_000, 25_000, 0].iter().flat_map(|x| x.to_be_bytes()).collect();
+    assert!(g7250_radio::calset::PPwr2::decode(&good).is_ok(), "the value itself decodes");
+    assert_eq!(authed(&mut w, &mut s, HOST, 25, Command::SetCalibration, &cal(b"P-PWR-2", &good), 250).0, Status::InvalidConfig);
+    assert!(s.take_effects().is_empty());
+    let mut v = vec![0u8, 1, 0b0011, 0x0F, 0xFF, 0, 0, 0, 0, 1];
+    for c in [1u32, 1, 1, 1, 0, 0] {
+        v.extend_from_slice(&c.to_be_bytes());
+    }
+    assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::SetCalibration, &cal(b"P-SEN-1", &v), 300).0, Status::Ok);
+}
+
+#[test]
+fn get_sensors_raw_needs_no_auth_works_without_a_session_and_changes_nothing_0098() {
+    use g7250_proto::mgmt::payload::{decode_sensors_raw, encode_sensors_raw, sensor_kind, SensorRaw};
+    let mut s = Server::new();
+    let mut w = World::new();
+    let e = [
+        SensorRaw { kind: sensor_kind::FWD_POWER, index: 0, raw: 100, read_ms: 990 },
+        SensorRaw { kind: sensor_kind::PA_TEMP, index: 0, raw: 2000, read_ms: 990 },
+    ];
+    let mut b = [0u8; 64];
+    let n = encode_sensors_raw(1000, &e, &mut b).unwrap();
+    w.sensors_raw = b[..n].to_vec();
+    s.take_effects();
+    let (id, st, p) = w.call(&mut s, HOST, &req(10, Command::GetSensorsRaw, &[]), 1000).unwrap();
+    assert_eq!((id, st), (10, Status::Ok), "no secret, no session, no authentication");
+    let (up, it) = decode_sensors_raw(&p).unwrap();
+    assert_eq!((up, it.collect::<Vec<_>>()), (1000, e.to_vec()));
+    assert!(s.take_effects().is_empty(), "reading changes nothing");
+    // No reading yet: an empty payload from the board stands for "nothing to list"; the reply
+    // is what the board gave.
+    w.sensors_raw = { let mut b = [0u8; 8]; let n = encode_sensors_raw(5, &[], &mut b).unwrap(); b[..n].to_vec() };
+    let p = w.call(&mut s, HOST, &req(20, Command::GetSensorsRaw, &[]), 1100).unwrap().2;
+    assert_eq!(p, [0, 0, 0, 5, 0]);
+    // The decoder refuses a cut reply.
+    assert!(decode_sensors_raw(&[0, 0, 0, 5, 1, 0]).is_err());
+    // A request with a payload is malformed: 17 (A1.4 "Malformed payload"; 0056).
+    assert_eq!(w.call(&mut s, HOST, &req(30, Command::GetSensorsRaw, &[0]), 1200).unwrap().1, Status::Malformed);
+}
+
+#[test]
+fn a_set_holding_only_p_pwr_5_is_stored_and_a_bad_length_gets_48_0112() {
+    // 0112 point 3: the operator sets the bias step by step with a set holding P-PWR-5 (an
+    // incomplete set, A1.12); its value per Table P-1 (formerly P-4) (0106), any other length 48.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let entry = |v: &[u8]| {
+        let mut e = vec![0, 0, 0, 1, 0, 7];
+        e.extend_from_slice(b"P-PWR-5");
+        e.extend_from_slice(&(v.len() as u16).to_be_bytes());
+        e.extend_from_slice(v);
+        e
+    };
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetCalibration, &entry(&[0, 1, 0, 2, 0]), 0).0, Status::InvalidConfig);
+    assert!(s.take_effects().is_empty(), "nothing stored");
+    let good = entry(&[0, 100, 0, 200, 1, 44]);
+    let (st, _) = authed(&mut w, &mut s, HOST, 20, Command::SetCalibration, &good, 10);
+    assert_eq!(st, Status::Ok);
+    match &s.take_effects()[0] {
+        Effect::SetCalibration(v) => assert_eq!(g7250_radio::calset::p_pwr_5_of_set(v), Some([100, 200, 300])),
+        e => panic!("{e:?}"),
+    }
+}
+
+#[test]
+#[cfg(not(feature = "measurement"))]
+fn set_measurement_flag_in_a_release_is_an_unknown_command_0105() {
+    // 0105: only a measurement build knows 0x0070. A release (no feature `measurement`) holds
+    // neither its handler nor its state, and answers 16 whatever the payload: the 5-byte form of
+    // a measurement build, any other length, signed or not, in a P2 session or armed. The reply
+    // holds nothing, nothing is logged about it, and no effect reaches the board.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    s.take_effects();
+    let five = [0, 0, 0x13, 0x88, 25];
+    let mut id = 0;
+    let mut t = 0;
+    for (p2, armed) in [(false, false), (true, false), (false, true)] {
+        w.p2 = p2;
+        w.armed = armed;
+        for payload in [&five[..], &[0, 0, 0, 0, 0][..], &5000u32.to_be_bytes()[..], &[][..], &[1][..], &[0; 6][..]] {
+            id += 10;
+            t += 250;
+            let (st, reply) = authed(&mut w, &mut s, HOST, id, Command::SetMeasurementFlag, payload, t);
+            assert_eq!((st, reply.len()), (Status::UnknownCommand, 0), "signed, {payload:?}, p2 {p2} armed {armed}");
+            id += 10;
+            let (_, st, reply) = w.call(&mut s, HOST, &req(id, Command::SetMeasurementFlag, payload), t).unwrap();
+            assert_eq!((st, reply.len()), (Status::UnknownCommand, 0), "unsigned, {payload:?}");
+        }
+    }
+    assert!(s.take_effects().is_empty());
+    let log: Vec<String> = log_texts(&mut w, &mut s, 60_000);
+    assert!(!log.iter().any(|l| l.contains("measurement")), "nothing logged about it: {log:?}");
+}
+
+#[test]
+#[cfg(feature = "measurement")]
+fn set_measurement_flag_in_a_measurement_build_follows_0105() {
+    use g7250_radio::mgmt::Effect;
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    s.take_effects();
+    // The request (0105 as amended, spec/draft a321d95): the power cap (u32, mW PEP), then the
+    // drive cap (u8); the reply gives both in force.
+    let cap = |v: u32, d: u8| [&v.to_be_bytes()[..], &[d]].concat();
+    let mut t = 0u64;
+    let mut id = 0u32;
+    // 250 ms apart: two replies per send stay under 20 per second per source (Table M-6).
+    let mut send = |w: &mut World, s: &mut Server, p: &[u8]| {
+        t += 250;
+        id += 10;
+        authed(w, s, HOST, id, Command::SetMeasurementFlag, p, t)
+    };
+    // Any length but 5: 17, before authentication; the old 4-byte form too.
+    assert_eq!(w.call(&mut s, HOST, &req(1, Command::SetMeasurementFlag, &[0, 0, 5]), 0).unwrap().1, Status::Malformed);
+    assert_eq!(w.call(&mut s, HOST, &req(3, Command::SetMeasurementFlag, &1000u32.to_be_bytes()), 0).unwrap().1, Status::Malformed);
+    assert_eq!(w.call(&mut s, HOST, &req(5, Command::SetMeasurementFlag, &[0; 6]), 0).unwrap().1, Status::Malformed);
+    // Unauthenticated: 32 (no trailer) as any authenticated command.
+    assert_eq!(w.call(&mut s, HOST, &req(7, Command::SetMeasurementFlag, &cap(1000, 10)), 1).unwrap().1, Status::AuthRequired);
+    // A first setting since the start above 5 W or above drive 25: 48, nothing changes.
+    assert_eq!(send(&mut w, &mut s, &cap(5_001, 25)).0, Status::InvalidConfig);
+    assert_eq!(send(&mut w, &mut s, &cap(5_000, 26)).0, Status::InvalidConfig);
+    assert!(s.take_effects().is_empty());
+    assert_eq!((s.measurement_cap(), s.measurement_drive_cap()), (0, 0));
+    // 57 in a P2 session, 50 while armed or keyed.
+    w.p2 = true;
+    assert_eq!(send(&mut w, &mut s, &cap(5_000, 25)).0, Status::P2SessionRuns);
+    w.p2 = false;
+    w.armed = true;
+    assert_eq!(send(&mut w, &mut s, &cap(5_000, 25)).0, Status::Armed);
+    w.armed = false;
+    // 5 W and drive 25: set; the reply is both caps in force.
+    let (st, p) = send(&mut w, &mut s, &cap(5_000, 25));
+    assert_eq!((st, p.as_slice()), (Status::Ok, &cap(5_000, 25)[..]));
+    assert_eq!(s.take_effects().as_slice(), &[Effect::MeasurementFlag(5_000, 25)]);
+    assert_eq!((s.measurement_cap(), s.measurement_drive_cap()), (5_000, 25));
+    // Later settings may raise the power cap to the highest band maximum (100 W), never beyond,
+    // and the drive cap to 255.
+    assert_eq!(send(&mut w, &mut s, &cap(20_000, 255)).0, Status::Ok);
+    assert_eq!(send(&mut w, &mut s, &cap(100_001, 255)).0, Status::InvalidConfig);
+    assert_eq!((s.measurement_cap(), s.measurement_drive_cap()), (20_000, 255), "unchanged by the refusal");
+    // 0 clears it, whatever the drive byte; the reply says 0, 0.
+    let (st, p) = send(&mut w, &mut s, &cap(0, 99));
+    assert_eq!((st, p.as_slice()), (Status::Ok, &cap(0, 0)[..]));
+    assert_eq!((s.measurement_cap(), s.measurement_drive_cap()), (0, 0));
+    // The log lines (a measurement build's image only, like the whole handler).
+    let log: Vec<String> = log_texts(&mut w, &mut s, 20_000);
+    assert!(log.iter().any(|l| l == "measurement flag set: cap 5000 mW, drive cap 25 by 192.168.1.5:50000"));
+    assert!(log.iter().any(|l| l == "measurement flag cleared by 192.168.1.5:50000"));
+    // A session end or fault: the board clears the server's copy, both caps.
+    assert_eq!(send(&mut w, &mut s, &cap(5_000, 25)).0, Status::Ok);
+    s.clear_measurement();
+    assert_eq!((s.measurement_cap(), s.measurement_drive_cap()), (0, 0));
+}
+
+#[test]
+#[cfg(feature = "measurement")]
+fn the_drive_under_the_flag_is_the_lowest_of_byte_345_reduce_and_the_drive_cap_0105() {
+    // 0105 as amended (a321d95): the drive in force is the lowest of the host's byte 345, the drive
+    // REDUCE leaves and the drive cap; with P-PWR-1 in the set the drive cap no longer applies.
+    use g7250_radio::mgmt::write::measurement_drive;
+    for host in [0u8, 10, 25, 200, 255] {
+        for reduced in [0u8, 20, 255] {
+            for drive_cap in [0u8, 25, 255] {
+                assert_eq!(measurement_drive(host, reduced, drive_cap, false), host.min(reduced).min(drive_cap));
+                assert_eq!(measurement_drive(host, reduced, drive_cap, true), host.min(reduced));
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg(feature = "measurement")]
+fn the_measurement_cap_per_band_keeps_50_mhz_at_0_w_0105() {
+    use g7250_radio::mgmt::write::{highest_band_max_mw, measurement_band_cap};
+    assert_eq!(highest_band_max_mw(), 100_000);
+    assert_eq!(measurement_band_cap(5_000, 0), 5_000, "1.8 MHz: the cap");
+    assert_eq!(measurement_band_cap(100_000, 4), 100_000);
+    assert_eq!(measurement_band_cap(5_000, 9), 0, "50 MHz: 0 W until P-PWR-2");
+    assert_eq!(measurement_band_cap(5_000, 99), 0, "no such band");
+}
+
+/// ctl's example reply (g7250ctl src/sensors.rs at ctl/main 3318fac, `example()`), byte for byte:
+/// uptime 123 456 ms, five entries read at 123 450 ms.
+const CTL_SENSORS_RAW_EXAMPLE: [u8; 45] = [
+    0x00, 0x01, 0xE2, 0x40, 0x05, //
+    0, 0, 0x01, 0x23, 0x00, 0x01, 0xE2, 0x3A, //
+    1, 0, 0x00, 0x45, 0x00, 0x01, 0xE2, 0x3A, //
+    2, 0, 0x0A, 0xBC, 0x00, 0x01, 0xE2, 0x3A, //
+    3, 0, 0x0D, 0xEF, 0x00, 0x01, 0xE2, 0x3A, //
+    5, 0, 0x07, 0x89, 0x00, 0x01, 0xE2, 0x3A,
+];
+
+#[test]
+fn get_sensors_raw_agrees_with_g7250ctl_byte_for_byte_0098() {
+    // 0098 (accepted): the firmware's encoding, its decoding and the server's reply against the
+    // bytes ctl decodes (ctl/main 3318fac), so tool and firmware read the same words.
+    use g7250_proto::mgmt::payload::{decode_sensors_raw, encode_sensors_raw, sensor_kind, SensorRaw};
+    let entries = [(sensor_kind::FWD_POWER, 0x0123u16), (sensor_kind::REV_POWER, 0x0045), (sensor_kind::PA_TEMP, 0x0ABC), (sensor_kind::SUPPLY_V, 0x0DEF), (sensor_kind::PA_CURRENT, 0x0789)]
+        .map(|(kind, raw)| SensorRaw { kind, index: 0, raw, read_ms: 123_450 });
+    // The firmware encodes exactly ctl's bytes.
+    let mut b = [0u8; 64];
+    let n = encode_sensors_raw(123_456, &entries, &mut b).unwrap();
+    assert_eq!(&b[..n], &CTL_SENSORS_RAW_EXAMPLE[..]);
+    // And reads them back as ctl does (its the_notes_example_decodes).
+    let (up, it) = decode_sensors_raw(&CTL_SENSORS_RAW_EXAMPLE).unwrap();
+    let got: Vec<SensorRaw> = it.collect();
+    assert_eq!((up, got.len()), (123_456, 5));
+    assert_eq!(got[2], SensorRaw { kind: 2, index: 0, raw: 0x0ABC, read_ms: 123_450 });
+    assert_eq!(got[4].kind, 5);
+    // ctl's length rules (the_length_must_be_5_plus_8n): 5 + 8 n exactly, at least 5.
+    assert_eq!(decode_sensors_raw(&[0, 0, 0, 1, 0]).map(|(u, it)| (u, it.count())), Ok((1, 0)), "no reading yet");
+    let mut long = CTL_SENSORS_RAW_EXAMPLE.to_vec();
+    long.push(0);
+    assert!(decode_sensors_raw(&long).is_err());
+    assert!(decode_sensors_raw(&CTL_SENSORS_RAW_EXAMPLE[..12]).is_err());
+    assert!(decode_sensors_raw(&[0, 0, 0]).is_err());
+    // The kinds in ctl's order (kind_name: forward power, reverse power, PA temperature, supply
+    // voltage, supply current, PA current, exciter power).
+    assert_eq!(
+        [sensor_kind::FWD_POWER, sensor_kind::REV_POWER, sensor_kind::PA_TEMP, sensor_kind::SUPPLY_V, sensor_kind::SUPPLY_CURRENT, sensor_kind::PA_CURRENT, sensor_kind::EXCITER_POWER],
+        [0, 1, 2, 3, 4, 5, 6]
+    );
+    // The command code ctl sends.
+    assert_eq!(Command::GetSensorsRaw as u16, 0x0063);
+    // The server answers the board's reply unchanged, with no secret and no session.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.sensors_raw = CTL_SENSORS_RAW_EXAMPLE.to_vec();
+    let (id, st, p) = w.call(&mut s, HOST, &req(7, Command::GetSensorsRaw, &[]), 0).unwrap();
+    assert_eq!((id, st), (7, Status::Ok));
+    assert_eq!(p.as_slice(), &CTL_SENSORS_RAW_EXAMPLE[..], "the reply ctl reads");
 }

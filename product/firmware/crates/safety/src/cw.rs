@@ -38,8 +38,10 @@ pub struct DucSettings {
     pub hang_ms: u16,
     /// Byte 13, ms: SEND before RF (A3.9a item 4; used by the key sequence).
     pub rf_delay_ms: u8,
-    /// Bytes 14-15 are 0 or 192 and byte 16 is 0 or 24.
-    pub format_ok: bool,
+    /// Bytes 14-15 (DUC0 rate) are 0 or 192 (B10.6; otherwise `STREAM_STATUS` DUC0 reason 3).
+    pub rate_ok: bool,
+    /// Byte 16 (DUC0 bits) is 0 or 24 (B10.6; otherwise reason 4).
+    pub bits_ok: bool,
     /// Byte 17, ms: 5-10, else 8 (Table B10-1).
     pub ramp_ms: u8,
 }
@@ -79,7 +81,8 @@ impl DucSettings {
         weight: 0,
         hang_ms: 0,
         rf_delay_ms: 0,
-        format_ok: true,
+        rate_ok: true,
+        bits_ok: true,
         ramp_ms: 8,
     };
 
@@ -101,15 +104,21 @@ impl DucSettings {
             weight: b(10),
             hang_ms: hang.min(HANG_MAX_MS),
             rf_delay_ms: b(13),
-            format_ok: matches!(rate, 0 | 192) && matches!(b(16), 0 | 24),
+            rate_ok: matches!(rate, 0 | 192),
+            bits_ok: matches!(b(16), 0 | 24),
             ramp_ms: if (5..=10).contains(&ramp) { ramp } else { 8 },
         };
         (s, Clamped { hang: (hang > HANG_MAX_MS).then_some(hang), speed: (b(9) > SPEED_MAX_WPM).then_some(b(9)) })
     }
 
+    /// The DUC0 format is honoured: rate 192 and 24 bits (0 read as those).
+    pub fn format_ok(&self) -> bool {
+        self.rate_ok && self.bits_ok
+    }
+
     /// A refusal of B10.6 stands: no PTT transmission keys (A3.1a).
     pub fn refused(&self) -> bool {
-        self.eer || !self.format_ok
+        self.eer || !self.format_ok()
     }
 }
 
@@ -318,6 +327,24 @@ impl CwKeyer {
 mod tests {
     use super::*;
 
+    #[test]
+    fn duc0_rate_and_bits_are_judged_apart_b10_6() {
+        // Bytes 14-15 (rate) and 16 (bits): 0 reads as 192 and 24; each refusal on its own
+        // (STREAM_STATUS DUC0 reason 3 or 4), and either refuses PTT (A3.1a).
+        let pkt = |rate: u16, bits: u8| {
+            let mut p = [0u8; 60];
+            p[14..16].copy_from_slice(&rate.to_be_bytes());
+            p[16] = bits;
+            DucSettings::parse(&p).0
+        };
+        for (rate, bits, ok) in [(0, 0, (true, true)), (192, 24, (true, true)), (96, 24, (false, true)), (192, 16, (true, false)), (384, 32, (false, false))] {
+            let d = pkt(rate, bits);
+            assert_eq!((d.rate_ok, d.bits_ok), ok, "rate {rate} bits {bits}");
+            assert_eq!(d.refused(), !(ok.0 && ok.1));
+        }
+        assert!(DucSettings::SESSION_START.format_ok());
+    }
+
     fn iambic(wpm: u8, mode_b: bool) -> DucSettings {
         DucSettings { iambic: true, mode_b, speed_wpm: wpm, ..DucSettings::SESSION_START }
     }
@@ -440,6 +467,28 @@ mod tests {
         assert_eq!(run(&mut k, &st, 0, 1000, |t| (false, (100..700).contains(&t))), [(100, 700)]);
         let mut k = CwKeyer::default();
         assert!(run(&mut k, &DucSettings::SESSION_START, 0, 500, |_| (true, true)).is_empty());
+    }
+
+    #[test]
+    fn the_clamps_and_the_ramp_time_are_judged_at_their_bounds_b10_6() {
+        // Bytes 11-12 hang delay up to HANG_MAX_MS, byte 9 speed up to SPEED_MAX_WPM: at the
+        // bound used and not reported; one above used as the bound and reported clamped. Byte 17
+        // ramp time 5-10 ms, anything else 8.
+        let parse = |hang: u16, wpm: u8, ramp: u8| {
+            let mut p = [0u8; 60];
+            p[9] = wpm;
+            p[11..13].copy_from_slice(&hang.to_be_bytes());
+            p[17] = ramp;
+            DucSettings::parse(&p)
+        };
+        let (d, c) = parse(HANG_MAX_MS, SPEED_MAX_WPM, 8);
+        assert_eq!((d.hang_ms, d.speed_wpm, c), (HANG_MAX_MS, SPEED_MAX_WPM, Clamped { hang: None, speed: None }), "at the bounds");
+        let (d, c) = parse(HANG_MAX_MS + 1, SPEED_MAX_WPM + 1, 8);
+        assert_eq!((d.hang_ms, d.speed_wpm), (HANG_MAX_MS, SPEED_MAX_WPM));
+        assert_eq!(c, Clamped { hang: Some(HANG_MAX_MS + 1), speed: Some(SPEED_MAX_WPM + 1) }, "one above: clamped and reported");
+        for (ramp, used) in [(4, 8), (5, 5), (10, 10), (11, 8), (0, 8)] {
+            assert_eq!(parse(0, 20, ramp).0.ramp_ms, used, "ramp {ramp}");
+        }
     }
 
     #[test]

@@ -48,6 +48,8 @@ pub const ATU_REPEAT_MS: u64 = 2000;
 
 /// `ATU_STATE` (Table B8-2).
 pub const ATU_BYPASS: u8 = 0;
+/// `ATU_STATE` 1: in line (0100: `ATU_MODE` = 1).
+pub const ATU_IN_LINE: u8 = 1;
 pub const ATU_TUNING: u8 = 2;
 pub const ATU_TUNED: u8 = 3;
 pub const ATU_FAILED: u8 = 4;
@@ -137,7 +139,18 @@ pub trait Keyer: RfActuator {
     /// One step of a running ATU tune cycle (A3.9b; HIS-08): `None` still tuning, `Some(true)`
     /// tuned, `Some(false)` failed. Called only while a cycle holds the key.
     fn atu_step(&mut self, now_ms: u64) -> Option<bool>;
+    /// The tuned state a cycle that ended tuned leaves (0103 (a); its form, the latch words, is
+    /// HIS-08 / P-ATU-1). Read once, right after [`Keyer::atu_step`] gave `Some(true)`.
+    fn atu_result(&mut self) -> u32 {
+        0
+    }
+    /// At every key but a tune cycle's: set the ATU to the state stored for the band and antenna
+    /// in use, or bypass it (`None`) where none is stored (A3.9b item 7; 0103 point 1).
+    fn atu_recall(&mut self, _state: Option<u32>) {}
 }
+
+/// Antenna connectors whose tuned ATU states are kept (record `antennas` [7:0] = 2; 0103).
+pub const ATU_ANTENNAS: usize = 2;
 
 /// The TX request bits of one High Priority packet from the owner ([P2] bytes 4, 5; B10.1).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -153,6 +166,8 @@ pub struct Requests {
     pub duc0: Option<u32>,
     /// Bytes 0-3: the packet's number ([P2] sequence number; B11.6a); 0 when unnumbered.
     pub seq: u32,
+    /// Byte 345: the DUC0 drive level, 0-255 (B10.8; Table B7-2); `None` if not carried.
+    pub drive: Option<u8>,
 }
 
 impl Requests {
@@ -161,7 +176,8 @@ impl Requests {
         let cwx = b5 & 0x01 != 0;
         let duc0 = p.get(329..333).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
         let seq = p.get(0..4).map_or(0, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
-        Requests { ptt: b4 & 0x02 != 0, cwx, dot: cwx && b5 & 0x02 != 0, dash: cwx && b5 & 0x04 != 0, duc0, seq }
+        let drive = p.get(345).copied();
+        Requests { ptt: b4 & 0x02 != 0, cwx, dot: cwx && b5 & 0x02 != 0, dash: cwx && b5 & 0x04 != 0, duc0, seq, drive }
     }
     /// The CWX TX request: bit [0] and at least one paddle (B10.5a).
     pub fn cwx_request(&self) -> bool {
@@ -171,12 +187,24 @@ impl Requests {
 
 #[derive(Debug)]
 pub struct KeyPath {
+    /// The RF-path relays in time (A3.1b, A3.9a items 1-3a; `relays`), once P-RF-1, P-RF-2 and
+    /// P-RF-3 are known (M4 step 3). `None` in this build: an edge then keys or is refused at
+    /// once, and `KeyContext::rf_path_ready` is the caller's.
+    relays: Option<crate::relays::Relays>,
+    /// The source whose edge waits for the relays (A3.9a item 3).
+    relay_wait: Option<Source>,
+    /// The forward power of the last sample, for RF gone by threshold (P-RF-3).
+    last_fwd_mw: Option<u32>,
     prev: Requests,
     req: Requests,
     /// The DUC0 frequency in force, Hz (A3.9; `None` before the owner's first one).
     tx_hz: Option<u64>,
     /// The configured region (A1.6 C-6): whose transmit ranges apply.
     region: u8,
+    /// Bit *i*: `tx_band` entry *i* has a forward-power limit in force of 0 W and is closed, not
+    /// a transmit range in force (0084 (a)). Every band closed until the board sets it from the
+    /// configuration (fail-closed; fw re-review N4).
+    closed: u16,
     source: Option<Source>,
     keyed_at: u64,
     last_hp_ms: u64,
@@ -197,6 +225,15 @@ pub struct KeyPath {
     element_on: bool,
     /// `ATU_STATE` once the ATU parameters are set (0 bypass, 2 tuning, 3 tuned, 4 failed).
     atu_state: u8,
+    /// `ATU_MODE` (0100): 0 bypass, 1 in line. An RX-side setting, kept over a session end.
+    atu_mode: u8,
+    /// Tuned ATU states in RAM, one per (`tx_band` entry, antenna) (0103 (a)): lost at a reset,
+    /// kept over a session end. Nothing goes to flash (0055).
+    atu_states: [[Option<u32>; ATU_ANTENNAS]; TX_RANGES.len()],
+    /// The antenna in use (1 to [`ATU_ANTENNAS`]; 0 unknown, until P-ANT-1: counted as 1).
+    antenna: u8,
+    /// The state of the running cycle, once it reported tuned.
+    atu_word: Option<u32>,
     /// The running cycle ended tuned (set just before its unkey).
     atu_tuned: bool,
     atu_since: u64,
@@ -209,6 +246,29 @@ pub struct KeyPath {
     pub trips: u32,
     /// Stale High Priority packets (B11.6a): the order filter and its counters.
     pub order: crate::hp_order::HpOrder,
+    /// P-PWR-1 (drive to power) for the band; `None` while pending (0085).
+    pub drive_map: Option<crate::drive::DriveMap>,
+    /// The power limit of each transmit range, mW: the lower of the band's built-in maximum and
+    /// its C-3 limit (radio record::band_limits_mw; fw review M1). Until the board sets it, no
+    /// band limit (the context's limit alone; host tests).
+    band_limit_mw: [u32; TX_RANGES.len()],
+    /// The host's drive level (High Priority byte 345; B10.8) and the cap set at the key (0085).
+    host_drive: u8,
+    drive_cap: u8,
+    /// The ATU profile's tune drive (A3.9b item 3; P-ATU-1 pending: 0).
+    pub tune_drive: u8,
+    /// `REDUCE` on the drive path (0086 point 4, spec/draft e690e00; fw review F1): the fixed
+    /// forward-power cap of the SWR and PA temperature rows, as the latest sample gives it, mW.
+    reduce_cap_mw: Option<u32>,
+    /// The drive lowered by the closed loop of the forward-power and supply rows: a step per
+    /// sample while a row asks for it. It holds over a change of source within one
+    /// transmission; the supply's lifts once the row stops asking, the forward power's at the
+    /// next TX request (Table A3-2).
+    reduce_lowered: Option<u8>,
+    reduce_by_fwd: bool,
+    /// The operator's measurement flag in force (0105; a measurement build only, never set in a
+    /// release): its power cap, mW PEP, and its drive cap.
+    measurement: Option<(u32, u8)>,
     /// The sensor limits of Table A3-2 (limits.rs); radio state, kept over a session end.
     pub limits: crate::limits::Limits,
     /// Hang delays above 2000 ms and keyer speeds above 60 wpm clamped (Table B10-1, B10.5a
@@ -230,10 +290,14 @@ impl Default for KeyPath {
 impl KeyPath {
     pub fn new() -> Self {
         KeyPath {
+            relays: None,
+            relay_wait: None,
+            last_fwd_mw: None,
             prev: Requests::default(),
             req: Requests::default(),
             tx_hz: None,
             region: 0,
+            closed: u16::MAX,
             source: None,
             keyed_at: 0,
             last_hp_ms: 0,
@@ -254,6 +318,10 @@ impl KeyPath {
             cw_hang_last: 0,
             cw_speed_last: 0,
             atu_state: ATU_BYPASS,
+            atu_mode: 0,
+            atu_states: [[None; ATU_ANTENNAS]; TX_RANGES.len()],
+            antenna: 0,
+            atu_word: None,
             atu_tuned: false,
             atu_since: 0,
             atu_last_end: None,
@@ -261,8 +329,73 @@ impl KeyPath {
             tripped: 0,
             trips: 0,
             order: crate::hp_order::HpOrder::new(),
+            drive_map: None,
+            band_limit_mw: [u32::MAX; TX_RANGES.len()],
+            host_drive: 0,
+            drive_cap: 0,
+            tune_drive: 0,
+            reduce_cap_mw: None,
+            reduce_lowered: None,
+            reduce_by_fwd: false,
+            measurement: None,
             limits: crate::limits::Limits::new(crate::limits::Thresholds::PENDING),
         }
+    }
+
+    /// The drive the radio commands: one drive path for every TX source (0086 (a)), capped at the
+    /// key (0085 (a)). PTT with DUC I&Q, CWX and KEY all transmit at the host's drive level (High
+    /// Priority byte 345, B10.8) through the mapping of P-PWR-1; the ATU tune cycle alone uses the
+    /// tune power (A3.9b item 3). Either is capped at the drive that P-PWR-1 maps to *L* for the
+    /// band, set at each key before RF. `REDUCE` lowers that same path (0086 point 4): the drive in
+    /// force is the lowest of that, the drive P-PWR-1 maps to the SWR or PA temperature cap, and
+    /// the drive lowered by the forward-power or supply loop; the host's byte 345 itself is never
+    /// changed (0007 rule 4). 0 while unkeyed. Whether the board applies it by DAC channel 1, by
+    /// scaling the DUC samples, or both, is its choice within P-PWR-1.
+    pub fn drive_in_force(&self) -> u8 {
+        let d = match self.source {
+            None => return 0,
+            Some(Source::Atu) => self.tune_drive,
+            Some(Source::Ptt) | Some(Source::Cwx) | Some(Source::Key) => self.host_drive,
+        };
+        let d = d.min(self.drive_cap);
+        // 0105: under the measurement flag and before P-PWR-1, the flag's drive cap too (the
+        // lowest of byte 345, REDUCE's drive and the drive cap; with a map the power cap acts
+        // through it as a C-3 limit instead).
+        let d = match (self.measurement, &self.drive_map) {
+            (Some((_, cap)), None) => d.min(cap),
+            _ => d,
+        };
+        let d = self.reduce_cap_mw.map_or(d, |mw| d.min(self.drive_for_cap(mw)));
+        self.reduce_lowered.map_or(d, |l| d.min(l))
+    }
+
+    /// The highest drive whose power stays at or below `mw` (P-PWR-1, the band's drive map; 0085).
+    /// Without a map no drive is known to stay below a cap: 0 (fail closed).
+    fn drive_for_cap(&self, mw: u32) -> u8 {
+        self.drive_map.as_ref().map_or(0, |m| m.max_drive_for(mw))
+    }
+
+    /// Fold one sample's `REDUCE` into the drive path (0086 point 4; fw review F1).
+    fn fold_reduce(&mut self, cap_mw: Option<u32>, lower_drive: u16) {
+        self.reduce_cap_mw = cap_mw;
+        if self.source.is_none() {
+            return;
+        }
+        if lower_drive != 0 {
+            // A step of an eighth of the drive in force, at least 1, per sample while asked.
+            let d = self.drive_in_force();
+            self.reduce_lowered = Some(d - (d / 8).max(1).min(d));
+            self.reduce_by_fwd |= lower_drive & (1 << crate::limits::id::FWD_POWER) != 0;
+        } else if !self.reduce_by_fwd {
+            self.reduce_lowered = None;
+        }
+    }
+
+    /// The TX path may be open (A3.6b; 0088 (a)): only while a transmission is keyed in the
+    /// sense of A3.4d, the CW hang delay included (the source stays set until the unkey at its
+    /// end). The arm opens nothing: armed and unkeyed, the TX path check runs as when unarmed.
+    pub fn tx_path_open(&self) -> bool {
+        self.source.is_some()
     }
 
     pub fn keyed(&self) -> Option<Source> {
@@ -273,6 +406,13 @@ impl KeyPath {
         &self.duc
     }
 
+    /// The `tx_band` entry that holds the DUC0 frequency in force (region independent:
+    /// [`tx_state_of`]); `None` outside every entry. The sensor laws convert with its constant set
+    /// (0095 point 6; calset::sensor_cal_for).
+    pub fn tx_band(&self) -> Option<usize> {
+        self.tx_hz.and_then(tx_state_of)
+    }
+
     /// The DUC0 frequency in force lies inside a transmit range (A3.1a; Table A3-2).
     pub fn tx_in_range(&self) -> bool {
         self.tx_hz.and_then(|h| self.state_of(h)).is_some()
@@ -280,12 +420,134 @@ impl KeyPath {
 
     /// The RF-path state of a TX frequency in the configured region.
     pub fn state_of(&self, hz: u64) -> Option<usize> {
-        tx_state_in(self.region, hz)
+        // A band at 0 W is not a transmit range in force (0084 (a)): outside, as any frequency
+        // outside the ranges (no key, not latched, TX_STATE bit 3; a retune into it unkeys with
+        // LIMIT_TX_FREQ; ATU_TUNE NOT_KEYABLE).
+        tx_state_in(self.region, hz).filter(|&i| self.closed & (1 << i) == 0)
+    }
+
+    /// The bands closed at 0 W (0084 (a)), bit *i* for `tx_band` entry *i*; set with the region,
+    /// from the limits in force (built-in and C-3, which do not change while armed).
+    pub fn set_closed_bands(&mut self, mask: u16) {
+        self.closed = mask;
+    }
+
+    /// The power limit of each transmit range (record::band_limits_mw: built-in band maximum
+    /// and C-3); set with the region, kept over a session end (it is the configuration's).
+    /// The operator's measurement flag (0105): `Some((power cap mW, drive cap))` when set, `None`
+    /// when cleared. While set, the provisional limits of a measurement build are in force
+    /// (limits::Thresholds::provisional); cleared, every row waits for its values again. Only a
+    /// measurement build calls this (board feature `measurement`).
+    #[cfg(feature = "measurement")]
+    pub fn set_measurement(&mut self, flag: Option<(u32, u8)>) {
+        self.measurement = flag;
+        // The RF-while-not-keyed row comes from the stored set (P-SEN-1, P-SEN-3), not the flag:
+        // kept as it is.
+        let rf = self.limits.rf_not_keyed_row();
+        self.limits.set_thresholds(if flag.is_some() { crate::limits::Thresholds::provisional() } else { crate::limits::Thresholds::PENDING });
+        self.limits.set_rf_not_keyed(rf);
+    }
+
+    /// The measurement flag in force (0105).
+    pub fn measurement(&self) -> Option<(u32, u8)> {
+        self.measurement
+    }
+
+    pub fn set_band_limits(&mut self, mw: [u32; TX_RANGES.len()]) {
+        self.band_limit_mw = mw;
     }
 
     /// The configured region (A1.6 C-6). Management refuses a change while a session runs, and
     /// so while armed or keyed (A1.6 C-6; status 57); set at start and after a configuration
     /// change. A change under a key would unkey with `LIMIT_TX_FREQ` at the next frequency.
+    /// The relays of the RF path, once P-RF-1, P-RF-2 and P-RF-3 are known (M4 step 3).
+    pub fn set_relays(&mut self, r: Option<crate::relays::Relays>) {
+        self.relays = r;
+        self.relay_wait = None;
+    }
+
+    /// The source whose edge waits for the relays, if any (A3.9a item 3).
+    pub fn relay_wait(&self) -> Option<Source> {
+        self.relay_wait
+    }
+
+    /// A key at an edge, through the relays when they are known: the TX state of the DUC0
+    /// frequency in force, switched and settled, keys now; else the edge waits ([`Self::poll_relays`])
+    /// or is refused (A3.1b "at every key", A3.9a items 2 and 3). Without relays, or for a
+    /// frequency outside every range (refused by the key rule itself), the key is tried at once.
+    fn key_or_wait(&mut self, s: Source, now: u64, tx: &mut TxCore, ctx: &KeyContext, rf: &mut impl Keyer) -> bool {
+        let need = self.tx_hz.and_then(|h| self.state_of(h));
+        let fwd = self.last_fwd_mw;
+        let (Some(r), Some(b)) = (self.relays.as_mut(), need) else { return self.try_key(s, now, tx, ctx, rf) };
+        match r.edge(s, crate::relays::PathState::Tx(b), now * 1000, fwd) {
+            crate::relays::Outcome::Key => self.key_through_relays(s, now, tx, ctx, rf),
+            crate::relays::Outcome::Wait => {
+                self.relay_wait = Some(s);
+                false
+            }
+            crate::relays::Outcome::Refused(_) => false,
+        }
+    }
+
+    /// The relays are in place and settled: try the key with the RF path ready, and tell the
+    /// relays if the core refuses it.
+    fn key_through_relays(&mut self, s: Source, now: u64, tx: &mut TxCore, ctx: &KeyContext, rf: &mut impl Keyer) -> bool {
+        let keyed = self.try_key(s, now, tx, &KeyContext { rf_path_ready: true, ..*ctx }, rf);
+        if !keyed {
+            if let Some(r) = self.relays.as_mut() {
+                r.not_keyed();
+            }
+        }
+        keyed
+    }
+
+    /// Time passes for the relays (call every pass with the A3.1a context of now): pending relay
+    /// commands go out, RF gone is judged, and a waiting edge keys once the relays have settled
+    /// if its request is still asserted and the key rule holds at that moment, or is refused at
+    /// the bound, not latched (A3.9a item 3). Returns true if `TX_STATE` changed.
+    pub fn poll_relays(&mut self, now: u64, tx: &mut TxCore, ctx: &KeyContext, rf: &mut impl Keyer) -> bool {
+        let fwd = self.last_fwd_mw;
+        let Some(r) = self.relays.as_mut() else { return false };
+        let out = r.poll(now * 1000, fwd);
+        r.back_to_rx(now * 1000, fwd);
+        let Some(s) = self.relay_wait else { return false };
+        let before = self.tx_state();
+        match out {
+            Some(crate::relays::Outcome::Key) => {
+                self.relay_wait = None;
+                let still = match s {
+                    Source::Ptt => self.req.ptt,
+                    Source::Cwx => self.req.cwx_request(),
+                    _ => false,
+                };
+                if !still {
+                    if let Some(r) = self.relays.as_mut() {
+                        r.not_keyed();
+                    }
+                } else if self.key_through_relays(s, now, tx, ctx, rf) && s == Source::Ptt {
+                    self.cwx_ready = !self.req.cwx_request();
+                }
+            }
+            Some(crate::relays::Outcome::Refused(_)) => {
+                self.relay_wait = None;
+                if s == Source::Cwx {
+                    self.cwx_blocked = true;
+                }
+            }
+            _ => {}
+        }
+        self.tx_state() != before
+    }
+
+    /// A waiting edge ends without a key (not latched).
+    fn cancel_relay_wait(&mut self) {
+        if self.relay_wait.take().is_some() {
+            if let Some(r) = self.relays.as_mut() {
+                r.cancel();
+            }
+        }
+    }
+
     pub fn set_region(&mut self, region: u8) {
         self.region = region;
     }
@@ -296,6 +558,17 @@ impl KeyPath {
     /// break-in, keyed includes the hang delay.
     fn tx_frequency(&mut self, w: u32, tx: &mut TxCore, rf: &mut impl RfActuator) {
         let hz = phase_to_hz(w);
+        // A3.9a item 3: during a wait, a DUC0 that needs another TX state (or none) refuses it.
+        if self.relay_wait.is_some() {
+            match self.state_of(hz) {
+                Some(b) => {
+                    if let Some(crate::relays::Outcome::Refused(_)) = self.relays.as_mut().and_then(|r| r.tx_state_changed(crate::relays::PathState::Tx(b))) {
+                        self.relay_wait = None;
+                    }
+                }
+                None => self.cancel_relay_wait(),
+            }
+        }
         if self.source.is_some() && Some(hz) != self.tx_hz {
             match self.state_of(hz) {
                 None => self.unkey_limit(LIMIT_TX_FREQ_ID, tx, rf),
@@ -363,6 +636,17 @@ impl KeyPath {
     fn atu_ended(&mut self) {
         if self.source == Some(Source::Atu) {
             self.atu_state = if self.atu_tuned { ATU_TUNED } else { ATU_FAILED };
+            // 0100 point 5: the mode becomes 1 (in line) if the cycle ends tuned, and stays as it
+            // was otherwise.
+            if self.atu_tuned {
+                self.atu_mode = 1;
+            }
+            // 0103 point 2: a cycle that ends tuned replaces the state of the pair for the TX
+            // frequency and antenna in use; one that does not changes nothing.
+            if let (true, Some(w), Some(b)) = (self.atu_tuned, self.atu_word, self.tx_hz.and_then(tx_state_of)) {
+                self.atu_states[b][self.antenna_index()] = Some(w);
+            }
+            self.atu_word = None;
             self.atu_tuned = false;
             self.atu_last_end = Some(self.now_ms);
         }
@@ -371,6 +655,10 @@ impl KeyPath {
     fn unkey(&mut self, why: UnkeyReason, tx: &mut TxCore, rf: &mut impl RfActuator) {
         self.atu_ended();
         if self.source.take().is_some() {
+            // No relay moves until RF is gone (A3.9a item 1).
+            if let Some(r) = self.relays.as_mut() {
+                r.unkey(self.now_ms * 1000);
+            }
             rf.unkey();
             tx.unkeyed();
             self.last_unkey = why as u8;
@@ -403,6 +691,13 @@ impl KeyPath {
         if self.limits.inhibit() != 0 || !self.limits.may_key(true) {
             return false;
         }
+        // PA enable (General byte 58 bit 0; B10.10): the key needs both the caller's word and
+        // this path's own (`TX_STATE` bit 4, cleared by `pa_enable(false)` and every session end
+        // or takeover), so the two can never disagree in the direction of a key.
+        let ctx = &KeyContext { pa_enabled: ctx.pa_enabled && !self.pa_disabled, ..*ctx };
+        // The stored tuned state of the band and antenna, or bypass (0103), at every key but a
+        // tune cycle's, before RF. With ATU_MODE 0 (bypass, 0100) nothing is recalled.
+        let recall = (s != Source::Atu).then(|| if self.atu_mode == 1 { self.atu_stored() } else { None });
         let keyed = {
             // Bit 3 reports a request refused for its frequency; a request refused earlier
             // (not calibrated, not armed) says nothing about the frequency.
@@ -415,6 +710,26 @@ impl KeyPath {
                     return false;
                 }
             };
+            // 0085 (a): the drive cap from P-PWR-1 is set at the key, before RF. Known and within
+            // 0085 ("at every key"; fw review F6): a session LIMIT_FWD_POWER that lowers L during a
+            // transmission lowers this cap only at the next key; until then the forward-power
+            // row's closed loop (REDUCE, then UNKEY) is the only bound at the new L.
+            // L for the band: the session or built-in limit, and the band's own (built-in band
+            // maximum and C-3, fw review M1); a band the key path has no limit for gives 0.
+            let band = self.tx_hz.and_then(|h| self.state_of(h)).map_or(0, |b| self.band_limit_mw[b]);
+            // No class declared: a tune cycle is a constant carrier, capped at L; anything else
+            // takes the AM bound, the strictest (fw review L4).
+            let class = ctx.class.unwrap_or(if s == Source::Atu { crate::limits::ModeClass::CwFm } else { crate::limits::ModeClass::Am });
+            self.drive_cap = match (self.measurement, &self.drive_map) {
+                // 0105 item 4: before P-PWR-1 no drive is known to stay below a power, so under the
+                // flag the drive is capped at the flag's drive cap (at most 25, about 10 % of full
+                // scale, at the first setting); the closed loop and the band caps stay.
+                (Some((_, cap)), None) => cap,
+                _ => crate::drive::drive_cap(self.drive_map.as_ref(), ctx.limit_mw.min(band), class),
+            };
+            if let Some(r) = recall {
+                rf.atu_recall(r);
+            }
             rf.key(&permit)
         };
         self.outside = false;
@@ -473,6 +788,9 @@ impl KeyPath {
     pub fn on_sample(&mut self, mut s: crate::limits::Sample, iq_silent: bool, tx: &mut TxCore, rf: &mut impl Keyer) -> SampleResult {
         let before = (self.tx_state(), self.limit_status());
         s.keyed = self.source.is_some();
+        self.last_fwd_mw = s.fwd_mw;
+        // Record tx bit 4 (0090 item 1): the TX core's calibration.
+        s.tx_calibrated = tx.calibrated();
         s.rf_commanded = match self.source {
             None => false,
             Some(Source::Cwx) => self.element_on,
@@ -489,6 +807,7 @@ impl KeyPath {
                 self.limit_id = id;
             }
         }
+        self.fold_reduce(o.cap_mw, o.lower_drive);
         SampleResult { changed: (self.tx_state(), self.limit_status()) != before, fault: o.fault, cap_mw: o.cap_mw, lower_drive: o.lower_drive }
     }
 
@@ -514,10 +833,8 @@ impl KeyPath {
         self.now_ms = now;
         // Stale packets (B11.6a): a discarded packet has no effect, the keyed timeout runs on,
         // except that a 0 of the request the radio is keyed by releases it (reason 1, arm kept).
-        // A key waiting under A3.9a item 3 (relays settling) would count as keyed here too; this
-        // firmware has no such wait yet (t_settle is pending, P-RF-2: a key happens at once or is
-        // refused), so the source is the only state to consult.
-        let keyed_by = match self.source {
+        // A key waiting under A3.9a item 3 (relays settling) counts as keyed here too.
+        let keyed_by = match self.source.or(self.relay_wait) {
             Some(Source::Ptt) => Some(crate::hp_order::KeyedBy::Ptt),
             Some(Source::Cwx) => Some(crate::hp_order::KeyedBy::Cwx),
             _ => None,
@@ -536,6 +853,9 @@ impl KeyPath {
             self.cwx_blocked = false;
         }
         self.req = r;
+        if let Some(d) = r.drive {
+            self.host_drive = d;
+        }
         // A frequency that comes with the edge is applied first (A3.9a item 3).
         if let Some(w) = r.duc0 {
             self.tx_frequency(w, tx, rf);
@@ -554,20 +874,27 @@ impl KeyPath {
             // A new TX request: the trips of LIMIT_STATUS count from here (Table B8-2).
             self.tripped = 0;
             self.limits.new_request();
+            // The forward-power reduction recovers at the next TX request (Table A3-2), not at a
+            // change of source within one transmission (0086 point 4).
+            if self.source.is_none() {
+                self.reduce_lowered = None;
+                self.reduce_by_fwd = false;
+            }
         }
         match self.source {
             None if ptt_edge => {
                 // A DUC-specific refusal (EER, format) refuses PTT, CW selected or not (B10.5b
                 // item 2.6); not latched.
-                if !self.duc.refused() && self.try_key(Source::Ptt, now, tx, ctx, rf) {
+                if !self.duc.refused() && self.key_or_wait(Source::Ptt, now, tx, ctx, rf) {
                     self.cwx_ready = !r.cwx_request();
                 }
             }
             None if cwx_edge && !self.cwx_blocked => {
                 // CWX keys by itself only with break-in set and a keyer speed (B10.5b item 1,
                 // Table B10-1); otherwise it forms no RF and is not latched (item 2.5).
-                let ok = self.duc.break_in && self.duc.speed_wpm != 0 && self.try_key(Source::Cwx, now, tx, ctx, rf);
-                if !ok {
+                let ok = self.duc.break_in && self.duc.speed_wpm != 0 && self.key_or_wait(Source::Cwx, now, tx, ctx, rf);
+                // A CWX edge that waits for the relays is not refused (yet): poll_relays decides.
+                if !ok && self.relay_wait != Some(Source::Cwx) {
                     self.cwx_blocked = true;
                 }
             }
@@ -606,6 +933,9 @@ impl KeyPath {
         } else if let (Source::Atu, Some(tuned)) = (s, if s == Source::Atu { rf.atu_step(now) } else { None }) {
             // The cycle ends unkeyed in every case (A3.9b item 6); ended by itself: reason 11.
             self.atu_tuned = tuned;
+            if tuned {
+                self.atu_word = Some(rf.atu_result());
+            }
             self.unkey(UnkeyReason::AtuEnded, tx, rf);
         } else if now.saturating_sub(self.keyed_at) > max_tx_ms as u64 {
             self.unkey_limit(LIMIT_TX_TIME_ID, tx, rf);
@@ -639,6 +969,21 @@ impl KeyPath {
             return true;
         }
         false
+    }
+
+    /// The antenna in use, for the tuned states (0103; `ANT_SELECT` of 0099 once P-ANT-1 is set).
+    pub fn set_antenna(&mut self, a: u8) {
+        self.antenna = a;
+    }
+
+    fn antenna_index(&self) -> usize {
+        (self.antenna.max(1) as usize - 1).min(ATU_ANTENNAS - 1)
+    }
+
+    /// The tuned state stored for the TX frequency and antenna in use (0103); `None`: bypass.
+    pub fn atu_stored(&self) -> Option<u32> {
+        let b = tx_state_of(self.tx_hz?)?;
+        self.atu_states[b][self.antenna_index()]
     }
 
     /// `ATU_STATE` (Table B8-2): 5 (unknown) until the ATU parameters are set (P-ATU-1; 0032).
@@ -688,6 +1033,26 @@ impl KeyPath {
         }
     }
 
+    /// A High Priority packet of the owner with the run bit clear (0108 (a)): it takes part in
+    /// B11.6a's numbering like any packet acted on, read with PTT and CWX at 0, and none of its
+    /// other fields is applied (DUC0, drive, the front end). Returns true if it is acted on: the
+    /// session stops (B5.4). In numbered mode a stale one is discarded with no effect (B11.1) and
+    /// the session runs on; as any discarded packet, its PTT or CWX at 0 still releases the
+    /// request the radio is keyed by (reason 1, arm kept).
+    pub fn stop_packet(&mut self, seq: u32, now: u64, tx: &mut TxCore, rf: &mut impl RfActuator) -> bool {
+        self.now_ms = now;
+        let keyed_by = match self.source {
+            Some(Source::Ptt) => Some(crate::hp_order::KeyedBy::Ptt),
+            Some(Source::Cwx) => Some(crate::hp_order::KeyedBy::Cwx),
+            _ => None,
+        };
+        let v = self.order.on_packet(seq, now, false, false, keyed_by);
+        if !v.act && v.release {
+            self.unkey(UnkeyReason::Released, tx, rf);
+        }
+        v.act
+    }
+
     /// General byte 58 bit [0] (B10.10): clearing it while keyed unkeys; setting it never keys.
     pub fn pa_enable(&mut self, enabled: bool, tx: &mut TxCore, rf: &mut impl RfActuator) -> bool {
         let before = self.tx_state();
@@ -696,6 +1061,53 @@ impl KeyPath {
             self.unkey(UnkeyReason::PaDisabled, tx, rf);
         }
         self.tx_state() != before
+    }
+
+    /// An owner's change to an RF-path relay (A3.9; the antenna, the ATU in/out, the RX front
+    /// end: 0099, 0100, 0101). Refused with `KEYED` while keyed, an ATU cycle included.
+    /// In a gap between CW elements (CWX keyed, in its hang delay, no element on) it ends the hang
+    /// delay first (`TX_STATE` unkey reason 6) and is then applied: `Ok`.
+    pub fn rf_path_change(&mut self, tx: &mut TxCore, rf: &mut impl RfActuator) -> Result<(), WriteReject> {
+        match self.source {
+            None => Ok(()),
+            Some(Source::Cwx) if !self.element_on => {
+                self.unkey(UnkeyReason::Retune, tx, rf);
+                Ok(())
+            }
+            Some(_) => Err(WriteReject::Keyed),
+        }
+    }
+
+    /// `ATU_MODE` in force (0100): 0 bypass, 1 in line; 0 until P-ATU-1 is set.
+    pub fn atu_mode(&self, tx: &TxCore) -> u32 {
+        if tx.atu_params().is_none() { 0 } else { self.atu_mode as u32 }
+    }
+
+    /// An owner's `ATU_MODE` write (0100 (a)): `BAD_VALUE` for anything but 0 and 1;
+    /// `NOT_CALIBRATED` until P-ATU-1 is set; an RF-path relay of A3.9 (`KEYED` while keyed and
+    /// during a tune cycle; in a CW gap the hang delay ends first, reason 6). A change sets
+    /// `ATU_STATE` to 0 or 1, which also ends a standing 4 (A3.9b item 7). In line means the stored
+    /// tuned state for the frequency in use (0103), or bypass where none is stored.
+    pub fn atu_mode_write(&mut self, v: u32, tx: &mut TxCore, rf: &mut impl RfActuator) -> Result<(), WriteReject> {
+        if v > 1 {
+            return Err(WriteReject::BadValue);
+        }
+        if tx.atu_params().is_none() {
+            return Err(WriteReject::NotCalibrated);
+        }
+        self.rf_path_change(tx, rf)?;
+        self.atu_mode = v as u8;
+        self.atu_state = if v == 1 { ATU_IN_LINE } else { ATU_BYPASS };
+        Ok(())
+    }
+
+    /// Another host starts the next session (0100 point 5; B5.2): the ATU is bypassed. The same
+    /// host and a takeover keep the mode.
+    pub fn atu_mode_default(&mut self) {
+        if self.atu_mode != 0 {
+            self.atu_mode = 0;
+            self.atu_state = ATU_BYPASS;
+        }
     }
 
     /// `TX_MODE_CLASS` changed (A3.9c): unkey first, then the new class applies.
@@ -708,6 +1120,12 @@ impl KeyPath {
     /// The arm was dropped (Table A3-1); [`TxCore::drop`] has already unkeyed.
     pub fn arm_dropped(&mut self) -> bool {
         self.atu_ended();
+        self.cancel_relay_wait();
+        if self.source.is_some() {
+            if let Some(r) = self.relays.as_mut() {
+                r.unkey(self.now_ms * 1000);
+            }
+        }
         if self.source.take().is_some() {
             self.last_unkey = UnkeyReason::ArmDropped as u8;
             self.limit_id = 0;
@@ -721,20 +1139,30 @@ impl KeyPath {
     /// settings back to their power-on values (A3.6a, Table A3-4).
     pub fn session_end(&mut self) {
         let keep = (self.last_unkey, self.limit_id, self.cw_hang_clamped, self.cw_speed_clamped, self.cw_hang_last, self.cw_speed_last);
-        let atu = (self.atu_state, self.atu_last_end, self.now_ms);
-        let limits = (self.tripped, self.trips, self.region);
+        let atu = (self.atu_state, self.atu_last_end, self.now_ms, self.atu_mode);
+        let limits = (self.tripped, self.trips, self.region, self.closed);
+        // The band limits and the drive map are the configuration's and the radio's: kept.
+        let drive = (self.band_limit_mw, self.drive_map);
+        // The tuned states and the antenna are the radio's (0103): kept over a session end.
+        let tuned = (self.atu_states, self.antenna);
+        // The relays are the radio's: where they are stays; a waiting edge ends, not latched.
+        self.cancel_relay_wait();
+        let relays = (self.relays, self.last_fwd_mw);
         let mut order = self.order;
         order.session_start();
         let lim = self.limits;
         *self = KeyPath::new();
         // The sensor limits are the radio's: inhibits, caps' state and counts stay.
         self.limits = lim;
-        (self.tripped, self.trips, self.region) = limits;
+        (self.tripped, self.trips, self.region, self.closed) = limits;
+        (self.band_limit_mw, self.drive_map) = drive;
         // Every session starts, and every takeover restarts, unnumbered; the counters stay.
         self.order = order;
         (self.last_unkey, self.limit_id, self.cw_hang_clamped, self.cw_speed_clamped, self.cw_hang_last, self.cw_speed_last) = keep;
         // ATU_STATE is the radio's: it stays until the next cycle or an in/out change (A3.9b).
-        (self.atu_state, self.atu_last_end, self.now_ms) = atu;
+        (self.atu_state, self.atu_last_end, self.now_ms, self.atu_mode) = atu;
+        (self.atu_states, self.antenna) = tuned;
+        (self.relays, self.last_fwd_mw) = relays;
     }
 }
 
@@ -748,6 +1176,9 @@ mod tests {
         log: std::vec::Vec<&'static str>,
         /// The tuner's next answer (A3.9b).
         atu: Option<bool>,
+        /// The tuned state a cycle leaves, and the recalls at each key (0103).
+        atu_word: u32,
+        recalls: std::vec::Vec<Option<u32>>,
     }
     impl RfActuator for Rf {
         fn unkey(&mut self) {
@@ -764,6 +1195,12 @@ mod tests {
         }
         fn atu_step(&mut self, _now: u64) -> Option<bool> {
             self.atu.take()
+        }
+        fn atu_result(&mut self) -> u32 {
+            self.atu_word
+        }
+        fn atu_recall(&mut self, state: Option<u32>) {
+            self.recalls.push(state);
         }
     }
 
@@ -813,6 +1250,8 @@ mod tests {
     fn path() -> (TxCore, KeyPath, Rf) {
         let mut tx = armed();
         let mut k = KeyPath::new();
+        k.set_closed_bands(0); // open, as the board sets it at start
+        k.set_band_limits([u32::MAX; TX_RANGES.len()]); // no band limit: the board sets the real ones
         let mut rf = Rf::default();
         k.pa_enable(true, &mut tx, &mut rf);
         (tx, k, rf)
@@ -834,12 +1273,14 @@ mod tests {
         // never called.
         let mut tx = TxCore::new(1, &MEASURED);
         let mut k = KeyPath::new();
+        k.set_closed_bands(0); // open, as the board sets it at start
+        k.set_band_limits([u32::MAX; TX_RANGES.len()]); // no band limit: the board sets the real ones
         let mut rf = Rf::default();
         for i in 0..40u64 {
             if i % 7 == 0 {
                 k.on_duc_specific(&duc(if i % 2 == 0 { BREAK_IN | CW | IAMBIC } else { CW }, 20, 100));
             }
-            let r = Requests { ptt: i % 2 == 0, cwx: true, dot: i % 3 == 0, dash: i % 4 == 0, seq: 0, duc0: Some(word(14_100_000 + i as u64 * 1000)) };
+            let r = Requests { ptt: i % 2 == 0, cwx: true, dot: i % 3 == 0, dash: i % 4 == 0, seq: 0, drive: None, duc0: Some(word(14_100_000 + i as u64 * 1000)) };
             k.on_high_priority(r, i * 10, &mut tx, &ctx(), &mut rf);
             k.tick(i * 10 + 5, 500, 300_000, &mut tx, &mut rf);
         }
@@ -918,6 +1359,27 @@ mod tests {
         k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
         drive(&mut k, &mut tx, &mut rf, 0, 800, |t| cwx(t < 20 || (200..220).contains(&t), false));
         assert_eq!(rf.log, ["key", "on", "off", "on", "off", "unkey"]);
+    }
+
+    #[test]
+    fn the_hang_delay_ends_the_cw_transmission_exactly_at_its_end_b10_5b() {
+        // B10.5b: keyed until the last element's end plus the hang delay, unkeyed at that ms.
+        let (mut tx, mut k, mut rf) = path();
+        k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
+        k.on_high_priority(cwx(true, false), 0, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(cwx(false, false), 10, &mut tx, &ctx(), &mut rf);
+        let mut t = 10;
+        while !(k.cw.idle() && k.cw.last_end().is_some()) {
+            t += 1;
+            k.tick(t, 500, 300_000, &mut tx, &mut rf);
+            assert!(t < 1000, "the element ends");
+        }
+        let e = k.cw.last_end().unwrap();
+        k.tick(e + 199, 500, 300_000, &mut tx, &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Cwx), "one ms before the hang delay's end: keyed");
+        k.on_high_priority(cwx(false, false), e + 199, &mut tx, &ctx(), &mut rf);
+        assert!(k.tick(e + 200, 500, 300_000, &mut tx, &mut rf), "at its end: unkeyed");
+        assert_eq!(k.tx_state() >> 16 & 0xFF, UnkeyReason::Released as u32);
     }
 
     #[test]
@@ -1024,6 +1486,8 @@ mod tests {
     fn pa_enable_cleared_and_mode_class_change_unkey_and_never_rekey() {
         let mut tx = armed();
         let mut k = KeyPath::new();
+        k.set_closed_bands(0); // open, as the board sets it at start
+        k.set_band_limits([u32::MAX; TX_RANGES.len()]); // no band limit: the board sets the real ones
         let mut rf = Rf::default();
         assert_eq!(k.tx_state() & 0x10, 0x10); // PA disabled until the host sets it
         k.pa_enable(true, &mut tx, &mut rf);
@@ -1038,6 +1502,73 @@ mod tests {
         assert!(k.mode_class_changed(&mut tx, &mut rf));
         assert_eq!(k.tx_state() >> 16 & 0xFF, UnkeyReason::ModeClass as u32);
         assert_eq!(rf.log, ["key", "unkey", "key", "unkey"]);
+    }
+
+    #[test]
+    fn pa_enable_is_cleared_at_a_session_end_and_a_takeover_and_the_next_owner_must_set_it_t_a3_74() {
+        // T-A3-74 (coverage audit; A3.6a, Table A3-4): after a session end, and after a
+        // takeover, General byte 58 bit 0 reads cleared: the new owner's PTT edge keys nothing
+        // until it sets PA enable again, and then only on a new 0->1 edge.
+        for takeover in [false, true] {
+            let (mut tx, mut k, mut rf) = path();
+            assert!(k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf));
+            if takeover {
+                assert!(tx.drop(crate::tx::DropReason::Takeover, &mut rf), "a takeover drops the arm and unkeys");
+                k.arm_dropped();
+            } else {
+                rf.unkey();
+            }
+            k.session_end();
+            assert!(k.keyed().is_none());
+            assert_eq!(k.tx_state() & 0x10, 0x10, "PA enable reads cleared (takeover {takeover})");
+            // The next owner arms; its PTT edge with PA enable still clear keys nothing. The board
+            // gives the key context PA enable from the session's General packet, which the end
+            // and the takeover clear (session.rs) together with this one (p2.rs).
+            let mut tx = armed();
+            let no_pa = KeyContext { pa_enabled: false, ..ctx() };
+            k.on_high_priority(ptt(false), 100, &mut tx, &no_pa, &mut rf);
+            k.on_high_priority(ptt(true), 110, &mut tx, &no_pa, &mut rf);
+            assert!(k.keyed().is_none(), "no key before PA enable is set again (takeover {takeover})");
+            // Setting it asserts nothing; the held PTT does not key, a new edge does.
+            k.pa_enable(true, &mut tx, &mut rf);
+            assert!(k.keyed().is_none());
+            k.on_high_priority(ptt(true), 120, &mut tx, &ctx(), &mut rf);
+            assert!(k.keyed().is_none(), "a held PTT does not key after PA enable is set");
+            k.on_high_priority(ptt(false), 130, &mut tx, &ctx(), &mut rf);
+            assert!(k.on_high_priority(ptt(true), 140, &mut tx, &ctx(), &mut rf), "a new edge keys");
+        }
+    }
+
+    #[test]
+    fn the_path_refuses_a_key_while_its_own_pa_enable_is_clear_whatever_the_caller_says_b10_10() {
+        // One source in the direction of a key: the caller's KeyContext.pa_enabled (the board's
+        // General packet) and this path's TX_STATE bit 4 must both say enabled. With the path's
+        // bit clear (power-on, pa_enable(false), a session end) PTT and CWX key nothing even
+        // with a context that says enabled; nothing reaches the keyer.
+        let mut tx = armed();
+        let mut k = KeyPath::new();
+        let mut rf = Rf::default();
+        k.on_duc_specific(&duc(BREAK_IN | CW, 20, 200));
+        assert_eq!(k.tx_state() & 0x10, 0x10, "clear at power-on");
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(ptt(false), 10, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(cwx(true, false), 20, &mut tx, &ctx(), &mut rf);
+        assert!(k.keyed().is_none() && rf.log.is_empty(), "no key with the path's bit clear: {:?}", rf.log);
+        k.on_high_priority(cwx(false, false), 30, &mut tx, &ctx(), &mut rf);
+        // Set, then cleared again: the same.
+        k.pa_enable(true, &mut tx, &mut rf);
+        k.pa_enable(false, &mut tx, &mut rf);
+        k.on_high_priority(ptt(true), 40, &mut tx, &ctx(), &mut rf);
+        assert!(k.keyed().is_none());
+        k.on_high_priority(ptt(false), 50, &mut tx, &ctx(), &mut rf);
+        // Both enabled: a new edge keys.
+        k.pa_enable(true, &mut tx, &mut rf);
+        assert!(k.on_high_priority(ptt(true), 60, &mut tx, &ctx(), &mut rf));
+        // And the caller's word alone still refuses (the other direction).
+        k.on_high_priority(ptt(false), 70, &mut tx, &ctx(), &mut rf);
+        let no_pa = KeyContext { pa_enabled: false, ..ctx() };
+        k.on_high_priority(ptt(true), 80, &mut tx, &no_pa, &mut rf);
+        assert!(k.keyed().is_none());
     }
 
     #[test]
@@ -1076,6 +1607,8 @@ mod tests {
         let a = ArmContext { run: true, watchdog_ok: true, level1_active: true, mode_class_declared: true, ..Default::default() };
         assert_eq!(tx.write_tx_arm(v, &a, &mut Rf::default()), ArmOutcome::Armed);
         let mut k = KeyPath::new();
+        k.set_closed_bands(0); // open, as the board sets it at start
+        k.set_band_limits([u32::MAX; TX_RANGES.len()]); // no band limit: the board sets the real ones
         let mut rf = Rf::default();
         k.pa_enable(true, &mut tx, &mut rf);
         (tx, k, rf)
@@ -1113,6 +1646,8 @@ mod tests {
         // This build: 1 is NOT_CALIBRATED, ATU_STATE 5; 0 is accepted and does nothing.
         let mut tx = TxCore::new(1, &MEASURED);
         let mut k = KeyPath::new();
+        k.set_closed_bands(0); // open, as the board sets it at start
+        k.set_band_limits([u32::MAX; TX_RANGES.len()]); // no band limit: the board sets the real ones
         let mut rf = Rf::default();
         assert_eq!(k.atu_tune(1, 0, &mut tx, &ctx(), &mut rf), Err(WriteReject::NotCalibrated));
         assert_eq!(k.atu_tune(0, 0, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::Nothing));
@@ -1279,7 +1814,7 @@ mod tests {
         let mut p = [0u8; 1444];
         p[4] = 0x03;
         p[5] = 0x06; // paddles without bit 0: ignored
-        assert_eq!(Requests::parse(&p), Requests { ptt: true, cwx: false, dot: false, dash: false, duc0: Some(0), seq: 0 });
+        assert_eq!(Requests::parse(&p), Requests { ptt: true, cwx: false, dot: false, dash: false, duc0: Some(0), seq: 0, drive: Some(0) });
         p[329..333].copy_from_slice(&word(7_100_000).to_be_bytes());
         assert_eq!(Requests::parse(&p).duc0.map(phase_to_hz), Some(7_100_000));
         assert_eq!(Requests::parse(&p[..300]).duc0, None);
@@ -1471,7 +2006,7 @@ mod tests {
 
     #[test]
     fn wired_rf_not_keyed_runs_in_a_cw_element_gap() {
-        let th = Thresholds { rf_not_keyed: Some(RfNotKeyed { threshold_mw: 100, t_blank_ms: 5 }), ..Thresholds::PENDING };
+        let th = Thresholds { rf_not_keyed: Some(RfNotKeyed { threshold_mw: 100, t_blank_ms: 5, min_gap_ms: 0 }), ..Thresholds::PENDING };
         let (mut tx, mut k, mut rf) = with_limits(th);
         k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
         k.on_high_priority(cwx(true, false), 0, &mut tx, &ctx(), &mut rf);
@@ -1487,7 +2022,7 @@ mod tests {
 
     #[test]
     fn wired_rf_not_keyed_runs_in_a_ptt_i_and_q_silence_longer_than_t_blank_t_a3_57() {
-        let th = Thresholds { rf_not_keyed: Some(RfNotKeyed { threshold_mw: 100, t_blank_ms: 20 }), ..Thresholds::PENDING };
+        let th = Thresholds { rf_not_keyed: Some(RfNotKeyed { threshold_mw: 100, t_blank_ms: 20, min_gap_ms: 0 }), ..Thresholds::PENDING };
         let (mut tx, mut k, mut rf) = with_limits(th);
         k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
         let s = |t| Sample { now_ms: t, fwd_mw: Some(5_000), ..Default::default() };
@@ -1505,5 +2040,548 @@ mod tests {
         k.on_sample(s(50), false, &mut tx, &mut rf);
         k.on_sample(Sample { now_ms: 60, fwd_mw: Some(5_000), ..Default::default() }, true, &mut tx, &mut rf);
         assert_eq!(k.on_sample(Sample { now_ms: 75, fwd_mw: Some(50), ..Default::default() }, true, &mut tx, &mut rf).fault, None, "decayed below the threshold");
+    }
+
+    /// Relays on simulated P-RF-2/3 (t_settle 10 ms, guard t_rf_off 5 ms), at a receive state.
+    fn relays() -> crate::relays::Relays {
+        let t = crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: true, rf_gone: crate::relays::RfGoneBy::Guard { t_rf_off_us: 5_000 } };
+        crate::relays::Relays::new(t, crate::relays::PathState::Rx(0))
+    }
+
+    #[test]
+    fn with_relays_an_edge_waits_t_settle_then_keys_while_still_held_m4_step_3() {
+        let (mut tx, mut k, mut rf) = path();
+        k.set_relays(Some(relays()));
+        let hp = |on: bool| Requests { ptt: on, duc0: Some(word(14_100_000)), ..Default::default() };
+        // The edge needs the 14 MHz TX state: the relays switch, the edge waits (no key yet).
+        k.on_high_priority(hp(true), 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!((k.keyed(), k.relay_wait()), (None, Some(Source::Ptt)));
+        assert!(!rf.log.contains(&"key"), "{:?}", rf.log);
+        assert!(!k.poll_relays(9, &mut tx, &ctx(), &mut rf));
+        assert_eq!(k.keyed(), None, "1 ms before t_settle");
+        assert!(k.poll_relays(10, &mut tx, &ctx(), &mut rf));
+        assert_eq!((k.keyed(), k.relay_wait()), (Some(Source::Ptt), None), "keyed at t_settle");
+        // The same state next time, after RF gone and still settled: keys at once.
+        k.on_high_priority(hp(false), 20, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), None);
+        k.poll_relays(25, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(hp(true), 40, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt), "no relay moves: keyed at the edge");
+        // Released during the wait: no key when the relays settle (the request must still be held).
+        let (mut tx, mut k, mut rf) = path();
+        k.set_relays(Some(relays()));
+        k.on_high_priority(hp(true), 0, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(hp(false), 5, &mut tx, &ctx(), &mut rf);
+        k.poll_relays(10, &mut tx, &ctx(), &mut rf);
+        assert_eq!((k.keyed(), k.relay_wait()), (None, None));
+        // The key rule is judged when the wait ends: armed no more, no key.
+        let (mut tx, mut k, mut rf) = path();
+        k.set_relays(Some(relays()));
+        k.on_high_priority(hp(true), 0, &mut tx, &ctx(), &mut rf);
+        k.poll_relays(10, &mut tx, &KeyContext { pa_enabled: false, ..ctx() }, &mut rf);
+        assert_eq!(k.keyed(), None, "PA enable cleared by the end of the wait");
+    }
+
+    #[test]
+    fn during_a_relay_wait_a_retune_to_another_band_refuses_and_a_session_end_cancels_m4_step_3() {
+        let (mut tx, mut k, mut rf) = path();
+        k.set_relays(Some(relays()));
+        k.on_high_priority(Requests { ptt: true, duc0: Some(word(14_100_000)), ..Default::default() }, 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.relay_wait(), Some(Source::Ptt));
+        // A DUC0 in another tx_band entry during the wait: refused, not latched.
+        k.on_high_priority(Requests { ptt: true, duc0: Some(word(7_100_000)), ..Default::default() }, 5, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.relay_wait(), None);
+        k.poll_relays(30, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), None, "not latched");
+        // A session end cancels a wait; the relays stay known.
+        k.on_high_priority(Requests { ptt: false, duc0: Some(word(7_100_000)), ..Default::default() }, 40, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(Requests { ptt: true, duc0: Some(word(7_100_000)), ..Default::default() }, 60, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.relay_wait(), Some(Source::Ptt), "7 MHz needs another state: waits");
+        k.session_end();
+        assert_eq!(k.relay_wait(), None);
+        assert!(k.relays.is_some(), "the relays are the radio's");
+        // Without relays (this build) nothing waits: the key is tried at once, as before.
+        let (mut tx, mut k, mut rf) = path();
+        k.on_high_priority(Requests { ptt: true, duc0: Some(word(14_100_000)), ..Default::default() }, 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!((k.keyed(), k.relay_wait()), (Some(Source::Ptt), None));
+    }
+
+    #[test]
+    fn a_band_at_0_w_is_outside_the_transmit_ranges_0084() {
+        // 0084 (a): with the 14 MHz band closed (C-3 limit 0 W), 14.1 MHz is not a transmit range
+        // in force: the caller's freq_in_range is false (no key, not latched, TX_STATE bit 3), and
+        // a retune into it while keyed unkeys with reason 4 and LIMIT_TX_FREQ; other bands are open.
+        let (mut tx, mut k, mut rf) = path();
+        let b14 = tx_state_in(0, 14_100_000).unwrap();
+        k.set_closed_bands(1 << b14);
+        assert_eq!(k.state_of(14_100_000), None, "closed");
+        assert_eq!(k.state_of(7_100_000), tx_state_in(0, 7_100_000), "open");
+        // Keyed on 7.1 MHz, then a packet with DUC0 at 14.1 MHz: unkey with LIMIT_TX_FREQ first.
+        k.on_high_priority(Requests { ptt: true, duc0: Some(word(7_100_000)), ..Default::default() }, 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        k.on_high_priority(Requests { ptt: true, duc0: Some(word(14_100_000)), ..Default::default() }, 10, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), None);
+        assert_eq!(k.tx_state() >> 16, (LIMIT_TX_FREQ_ID as u32) << 8 | UnkeyReason::Limit as u32);
+        // The caller's key context for a new edge there reads out of range (p2.rs key_ctx), so the
+        // edge does not key and sets bit 3; it is not latched.
+        let mut c = ctx();
+        c.freq_in_range = k.state_of(14_100_000).is_some();
+        k.on_high_priority(Requests { ptt: false, duc0: Some(word(14_100_000)), ..Default::default() }, 20, &mut tx, &c, &mut rf);
+        k.on_high_priority(Requests { ptt: true, duc0: Some(word(14_100_000)), ..Default::default() }, 40, &mut tx, &c, &mut rf);
+        assert_eq!((k.keyed(), k.tx_state() & 0b1000), (None, 0b1000));
+        // A session end keeps the closed bands (they come from the configuration, not the session).
+        k.session_end();
+        assert_eq!(k.state_of(14_100_000), None);
+        // Reopened.
+        k.set_closed_bands(0);
+        assert!(k.state_of(14_100_000).is_some());
+    }
+
+    #[test]
+    fn atu_tune_in_a_band_at_0_w_is_not_keyable_0084() {
+        // 0084 point 2 (fw review L3): with the 14 MHz band closed, ATU_TUNE there gets
+        // NOT_KEYABLE (the caller's key context reads the frequency out of range); not latched,
+        // nothing keyed; the same tune on an open band starts.
+        let (mut tx, mut k, mut rf) = atu_path();
+        k.set_closed_bands(1 << tx_state_of(14_100_000).unwrap());
+        k.on_high_priority(Requests { duc0: Some(word(14_100_000)), ..Default::default() }, 0, &mut tx, &ctx(), &mut rf);
+        let mut c = ctx();
+        c.freq_in_range = k.state_of(14_100_000).is_some();
+        assert_eq!(k.atu_tune(1, 10, &mut tx, &c, &mut rf), Err(WriteReject::NotKeyable));
+        assert_eq!((k.keyed(), k.atu_tune_in_force()), (None, 0));
+        k.on_high_priority(Requests { duc0: Some(word(7_100_000)), ..Default::default() }, 20, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.atu_tune(1, 30, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::Started));
+    }
+
+    #[test]
+    fn the_drive_is_capped_at_the_key_before_rf_0085() {
+        // 0085 (a): with a test map (25 W at 128, 100 W at 255) and L = 5 W, a key at host drive
+        // 255 commands at most the drive of 5 W from the key on; L of 100 W leaves 255.
+        let m = crate::drive::DriveMap::new(&[(0, 0), (128, 25_000), (255, 100_000)]).unwrap();
+        let (mut tx, mut k, mut rf) = path();
+        k.drive_map = Some(m);
+        let mut c = ctx();
+        c.limit_mw = 5_000;
+        c.class = Some(crate::limits::ModeClass::CwFm);
+        k.on_high_priority(Requests { duc0: Some(word(7_100_000)), ptt: true, drive: Some(255), ..Default::default() }, 0, &mut tx, &c, &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        let d = k.drive_in_force();
+        assert!(m.power_mw(d) <= 5_000 && d < 255, "capped at {d}");
+        // The host lowers its drive below the cap: the lower one acts.
+        k.on_high_priority(Requests { duc0: Some(word(7_100_000)), ptt: true, drive: Some(10), ..Default::default() }, 10, &mut tx, &c, &mut rf);
+        assert_eq!(k.drive_in_force(), 10);
+        // Unkeyed: nothing commanded.
+        k.on_high_priority(Requests { duc0: Some(word(7_100_000)), ptt: false, drive: Some(255), ..Default::default() }, 20, &mut tx, &c, &mut rf);
+        assert_eq!(k.drive_in_force(), 0);
+        // L = 100 W at the next key: full drive.
+        c.limit_mw = 100_000;
+        k.on_high_priority(Requests { duc0: Some(word(7_100_000)), ptt: true, drive: Some(255), ..Default::default() }, 40, &mut tx, &c, &mut rf);
+        assert_eq!(k.drive_in_force(), 255);
+        // P-PWR-1 pending: the cap is 0 (no key can happen then anyway: NOT_CALIBRATED).
+        let (mut tx, mut k, mut rf) = path();
+        k.on_high_priority(Requests { duc0: Some(word(7_100_000)), ptt: true, drive: Some(255), ..Default::default() }, 0, &mut tx, &c, &mut rf);
+        assert_eq!(k.drive_in_force(), 0);
+    }
+
+    #[test]
+    fn the_cap_takes_the_bands_own_c3_limit_0085_m1() {
+        // fw review M1: C-3 5 W on 14 MHz, session or built-in 100 W: the cap's power is at most
+        // 5 W on 14 MHz and 100 W (full drive) on 7 MHz.
+        let m = crate::drive::DriveMap::new(&[(0, 0), (128, 25_000), (255, 100_000)]).unwrap();
+        let at = |hz: u64, on: bool| Requests { ptt: on, drive: Some(255), duc0: Some(word(hz)), ..Default::default() };
+        let (mut tx, mut k, mut rf) = path();
+        k.drive_map = Some(m);
+        let mut limits = [100_000u32; TX_RANGES.len()];
+        limits[tx_state_of(14_100_000).unwrap()] = 5_000;
+        k.set_band_limits(limits);
+        let mut c = ctx();
+        c.limit_mw = 100_000;
+        c.class = Some(crate::limits::ModeClass::CwFm);
+        k.on_high_priority(at(14_100_000, true), 0, &mut tx, &c, &mut rf);
+        let d = k.drive_in_force();
+        assert!(m.power_mw(d) <= 5_000 && d < 255, "14 MHz capped at {d}");
+        k.on_high_priority(at(14_100_000, false), 10, &mut tx, &c, &mut rf);
+        k.on_high_priority(at(7_100_000, true), 30, &mut tx, &c, &mut rf);
+        assert_eq!(k.drive_in_force(), 255, "7 MHz: 100 W");
+        // A session end keeps the band limits and the map (they are the configuration's and the
+        // radio's): the next session's key on 14 MHz is capped at 5 W again.
+        k.on_high_priority(at(7_100_000, false), 40, &mut tx, &c, &mut rf);
+        k.session_end();
+        k.on_high_priority(at(14_100_000, true), 60, &mut tx, &c, &mut rf);
+        let d = k.drive_in_force();
+        assert!(m.power_mw(d) <= 5_000 && d < 255, "after a session end, 14 MHz capped at {d}");
+    }
+
+    #[test]
+    fn a_tune_cycle_with_no_class_is_capped_at_l_0085_l4() {
+        // fw review L4: no class declared: a tune cycle (a constant carrier) is capped at L, not
+        // at the AM carrier bound; any other source at the AM bound.
+        use crate::drive::drive_cap;
+        use crate::limits::ModeClass;
+        let m = crate::drive::DriveMap::new(&[(0, 0), (128, 25_000), (255, 100_000)]).unwrap();
+        assert_eq!(drive_cap(Some(&m), 100_000, ModeClass::CwFm), 255);
+        assert_eq!(drive_cap(Some(&m), 100_000, ModeClass::Am), 128);
+        let (mut tx, mut k, mut rf) = atu_path();
+        k.drive_map = Some(m);
+        let mut c = ctx();
+        c.limit_mw = 100_000;
+        c.class = None;
+        k.on_high_priority(Requests { duc0: Some(word(7_100_000)), drive: Some(255), ..Default::default() }, 0, &mut tx, &c, &mut rf);
+        k.tune_drive = 255;
+        k.atu_tune(1, 10, &mut tx, &c, &mut rf).unwrap();
+        assert_eq!(k.drive_in_force(), 255, "the tune cycle at L");
+    }
+
+    #[cfg(feature = "measurement")]
+    #[test]
+    fn the_measurement_flag_keeps_the_rf_while_not_keyed_row_of_the_stored_set() {
+        // The row comes from the set (P-SEN-1, P-SEN-3), not the flag: setting and clearing the
+        // flag changes the other rows only.
+        let (_tx, mut k, _rf) = path();
+        let r = crate::limits::RfNotKeyed { threshold_mw: 50, t_blank_ms: 2, min_gap_ms: 20 };
+        k.limits.set_rf_not_keyed(Some(r));
+        k.set_measurement(Some((5_000, 25)));
+        assert_eq!(k.limits.rf_not_keyed_row(), Some(r));
+        k.set_measurement(None);
+        assert_eq!(k.limits.rf_not_keyed_row(), Some(r));
+    }
+
+    #[cfg(feature = "measurement")]
+    #[test]
+    fn under_the_measurement_flag_the_drive_is_capped_at_its_drive_cap_before_p_pwr_1_0105() {
+        // 0105 item 4 (a321d95): before P-PWR-1 (no drive map) a key under the flag is capped at
+        // the flag's drive cap instead of 0; the provisional limits are in force while set.
+        let mut c = ctx();
+        c.limit_mw = 100_000;
+        c.class = Some(crate::limits::ModeClass::CwFm);
+        let at = |r: Requests| Requests { duc0: Some(word(7_030_000)), ..r };
+        let (mut tx, mut k, mut rf) = path();
+        k.set_measurement(Some((5_000, 25)));
+        k.on_high_priority(at(Requests { drive: Some(255), ..ptt(true) }), 0, &mut tx, &c, &mut rf);
+        assert_eq!((k.keyed(), k.drive_in_force()), (Some(Source::Ptt), 25), "byte 345 at 255: the drive cap");
+        k.on_high_priority(at(Requests { drive: Some(10), ..ptt(true) }), 5, &mut tx, &c, &mut rf);
+        assert_eq!(k.drive_in_force(), 10, "a lower byte 345 is taken");
+        // SWR above 2.0 unkeys at once (the provisional S2), as no release build would.
+        let r = k.on_sample(Sample { now_ms: 6, fwd_mw: Some(1_000), rev_mw: Some(200), ..Default::default() }, false, &mut tx, &mut rf);
+        assert!(r.changed && k.keyed().is_none(), "SWR 2.6 > 2.0: UNKEY");
+        // Cleared: the drive cap goes back to 0 without a map, the rows wait again.
+        k.set_measurement(None);
+        k.on_high_priority(at(Requests { drive: Some(255), ..ptt(false) }), 20, &mut tx, &c, &mut rf);
+        k.on_high_priority(at(Requests { drive: Some(255), ..ptt(true) }), 40, &mut tx, &c, &mut rf);
+        assert_eq!(k.drive_in_force(), 0, "no flag, no map: 0");
+        // With a map the flag's drive cap does not apply (the power cap acts through the map).
+        let (mut tx, mut k, mut rf) = path();
+        k.drive_map = Some(crate::drive::DriveMap::new(&[(0, 0), (255, 100_000)]).unwrap());
+        k.set_measurement(Some((5_000, 25)));
+        k.on_high_priority(at(Requests { drive: Some(255), ..ptt(true) }), 0, &mut tx, &c, &mut rf);
+        assert_eq!(k.drive_in_force(), 255, "the map's cap at L (100 W)");
+    }
+
+    #[test]
+    fn the_drive_in_force_is_the_lowest_of_all_four_bounds_at_once_f1_a() {
+        // fw review F1-a: the host's drive (or the tune drive), 0085's cap set at the key, the
+        // drive P-PWR-1 maps to the SWR or temperature cap, and the loop's reduction, held all at
+        // once over a grid; the result is always the lowest, for every source, and 0 unkeyed.
+        let maps = [crate::drive::DriveMap::new(&[(0, 0), (255, 100_000)]).unwrap(), crate::drive::DriveMap::new(&[(0, 0), (64, 5_000), (128, 40_000), (255, 100_000)]).unwrap()];
+        let drives = [0u8, 1, 7, 63, 64, 127, 128, 200, 254, 255];
+        let caps_mw = [None, Some(0), Some(1), Some(4_999), Some(5_000), Some(20_000), Some(99_999), Some(100_000), Some(u32::MAX)];
+        let lowered = [None, Some(0), Some(1), Some(50), Some(128), Some(255)];
+        let mut n = 0u32;
+        for map in maps {
+            for source in [Source::Ptt, Source::Cwx, Source::Key, Source::Atu] {
+                for &own in &drives {
+                    for &key_cap in &drives {
+                        for &cap in &caps_mw {
+                            for &low in &lowered {
+                                let mut k = KeyPath::new();
+                                k.drive_map = Some(map);
+                                k.source = Some(source);
+                                if source == Source::Atu {
+                                    k.tune_drive = own;
+                                } else {
+                                    k.host_drive = own;
+                                }
+                                k.drive_cap = key_cap;
+                                k.reduce_cap_mw = cap;
+                                k.reduce_lowered = low;
+                                let want = [Some(own), Some(key_cap), cap.map(|mw| map.max_drive_for(mw)), low].into_iter().flatten().min().unwrap();
+                                assert_eq!(k.drive_in_force(), want, "{source:?} own {own} key cap {key_cap} cap {cap:?} lowered {low:?}");
+                                // Never above any bound, and the cap's drive stays within its power.
+                                if let Some(mw) = cap {
+                                    assert!(map.power_mw(k.drive_in_force()) <= mw.max(map.power_mw(0)));
+                                }
+                                k.source = None;
+                                assert_eq!(k.drive_in_force(), 0, "unkeyed");
+                                n += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(n, 2 * 4 * 10 * 10 * 9 * 6);
+    }
+
+    #[test]
+    fn reduce_lowers_the_drive_in_force_for_every_source_0086_point_4() {
+        // fw review F1; 0086 point 4 (spec/draft e690e00): REDUCE lowers the drive in force, the
+        // lower of the host's byte 345 (capped at the key, 0085) and the reduced drive. A map and
+        // an L (100 W, class CW/FM) whose cap at the key does not act here.
+        let map = crate::drive::DriveMap::new(&[(0, 0), (255, 100_000)]).unwrap();
+        let mut c = ctx();
+        c.limit_mw = 100_000;
+        c.class = Some(crate::limits::ModeClass::CwFm);
+        let ctx = || c;
+        let swr = SwrLimits { s1_x1000: 2000, s2_x1000: 3000, p_min_mw: 1_000, p_swr_mw: 20_000 };
+        let (mut tx, mut k, mut rf) = with_limits(Thresholds { swr: Some(swr), ..Thresholds::PENDING });
+        k.drive_map = Some(map);
+        let at = |r: Requests| Requests { duc0: Some(word(7_030_000)), ..r };
+        k.on_high_priority(at(Requests { drive: Some(255), ..ptt(true) }), 0, &mut tx, &ctx(), &mut rf);
+        let full = k.drive_in_force();
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        assert!(full > map.max_drive_for(20_000), "{full}");
+        // SWR 2.19, between S1 and S2: capped at the drive P-PWR-1 maps to P_swr.
+        let r = k.on_sample(Sample { now_ms: 1, fwd_mw: Some(50_000), rev_mw: Some(7_000), ..Default::default() }, false, &mut tx, &mut rf);
+        assert_eq!((r.cap_mw, k.keyed(), k.drive_in_force()), (Some(20_000), Some(Source::Ptt), map.max_drive_for(20_000)));
+        assert!(map.power_mw(k.drive_in_force()) <= 20_000);
+        assert_eq!(k.host_drive, 255, "byte 345 itself is not changed (0007 rule 4)");
+        // Without a map no drive is known to stay below the cap: 0.
+        k.drive_map = None;
+        assert_eq!(k.drive_in_force(), 0);
+
+        // The closed loop (forward power, supply): a step down per sample while a row asks.
+        let (mut tx, mut k, mut rf) = path();
+        k.drive_map = Some(map);
+        k.on_high_priority(at(Requests { drive: Some(200), ..ptt(true) }), 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.drive_in_force(), 200);
+        let supply = 1 << crate::limits::id::SUPPLY_VOLTAGE;
+        let fwd = 1 << crate::limits::id::FWD_POWER;
+        k.fold_reduce(None, supply);
+        assert_eq!(k.drive_in_force(), 175);
+        k.on_high_priority(at(Requests { drive: Some(255), ..ptt(true) }), 5, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.drive_in_force(), 175, "a higher byte 345 does not lift the reduction");
+        k.fold_reduce(None, 0);
+        assert!(k.drive_in_force() > 175, "the supply row stopped asking: lifted");
+        let lifted = k.drive_in_force();
+        k.fold_reduce(None, fwd);
+        k.fold_reduce(None, 0);
+        assert_eq!(k.drive_in_force(), lifted - lifted / 8, "forward power: held while the row is quiet");
+        k.on_high_priority(at(Requests { drive: Some(255), ..ptt(false) }), 30, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(at(Requests { drive: Some(255), ..ptt(true) }), 60, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.drive_in_force(), lifted, "recovered at the next TX request");
+    }
+
+    #[test]
+    fn one_drive_path_for_every_source_the_keyer_included_0086() {
+        // 0086 (a): CWX keyed by the radio's own keyer transmits at the host's drive level, as
+        // PTT does; drive 128 and 255 give those two drives (P-PWR-1 maps them to power). With
+        // 0085: a map whose L (100 W) caps at full drive, so the cap does not act here.
+        let map = crate::drive::DriveMap::new(&[(0, 0), (255, 100_000)]).unwrap();
+        let mut c = ctx();
+        c.limit_mw = 100_000;
+        c.class = Some(crate::limits::ModeClass::CwFm);
+        let ctx = || c;
+        for d in [128u8, 255] {
+            let (mut tx, mut k, mut rf) = path();
+            k.drive_map = Some(map);
+            k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
+            k.on_high_priority(Requests { duc0: Some(word(7_030_000)), cwx: true, dot: true, drive: Some(d), ..Default::default() }, 0, &mut tx, &ctx(), &mut rf);
+            assert_eq!(k.keyed(), Some(Source::Cwx));
+            assert_eq!(k.drive_in_force(), d, "CWX at drive {d}");
+            // A new drive level during the transmission applies to the keyer too.
+            k.on_high_priority(Requests { duc0: Some(word(7_030_000)), cwx: true, dot: true, drive: Some(d / 2), ..Default::default() }, 10, &mut tx, &ctx(), &mut rf);
+            assert_eq!(k.drive_in_force(), d / 2);
+        }
+        let (mut tx, mut k, mut rf) = path();
+        k.drive_map = Some(map);
+        k.on_high_priority(Requests { duc0: Some(word(7_030_000)), ptt: true, drive: Some(200), ..Default::default() }, 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!((k.keyed(), k.drive_in_force()), (Some(Source::Ptt), 200), "PTT the same path");
+        k.on_high_priority(Requests { duc0: Some(word(7_030_000)), ptt: false, drive: Some(200), ..Default::default() }, 20, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.drive_in_force(), 0, "unkeyed");
+    }
+
+    #[test]
+    fn the_arm_opens_nothing_only_a_keyed_transmission_pauses_the_tx_path_check_0088() {
+        // 0088 (a): armed and unkeyed, the check runs (a forced pin gives TX_PATH_NOT_BLOCKED, as
+        // unarmed: T-A3-61 turned around); keyed, and in the CW hang delay, it pauses.
+        let (mut tx, mut k, mut rf) = path();
+        assert_ne!(tx.state(), crate::tx::ArmState::Disarmed, "armed");
+        assert!(!k.tx_path_open(), "armed and unkeyed: the check runs");
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        assert!(k.tx_path_open(), "keyed");
+        k.on_high_priority(ptt(false), 50, &mut tx, &ctx(), &mut rf);
+        assert!(!k.tx_path_open(), "unkeyed again, still armed: the check runs");
+        // CW with break-in: through the element, its gap and the hang delay, open; after it, not.
+        let (mut tx, mut k, mut rf) = path();
+        k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
+        k.on_high_priority(cwx(true, false), 0, &mut tx, &ctx(), &mut rf);
+        let mut open_until = 0;
+        for t in 1..1_000u64 {
+            if t % 10 == 0 {
+                k.on_high_priority(cwx(t < 20, false), t, &mut tx, &ctx(), &mut rf);
+            }
+            k.tick(t, 500, 300_000, &mut tx, &mut rf);
+            if k.tx_path_open() {
+                open_until = t;
+            }
+        }
+        assert!((200..600).contains(&open_until), "open through the dot and its 200 ms hang delay, then closed: last open at {open_until}");
+        assert!(k.keyed().is_none());
+    }
+
+    #[test]
+    fn t3_and_t4_in_one_sample_unkey_as_the_faults_arm_drop_0107() {
+        // 0107 point 4 for the caller: one sample from below T3 to T4 while keyed gives the T3
+        // UNKEY and the T4 FAULT together; the key path reports the unkey as the fault's arm drop
+        // (A3.5: the fault path drops the arm with reason 6), not as a limit unkey (reason 4 with
+        // LIMIT_PA_TEMP), and the pair is one trip.
+        let th = TempLimits { t_mc: [60_000, 70_000, 80_000, 90_000], hyst_mc: 5_000, p_temp_mw: 30_000 };
+        let (mut tx, mut k, mut rf) = with_limits(Thresholds { pa_temp: Some(th), ..Thresholds::PENDING });
+        k.on_sample(Sample { now_ms: 0, pa_temp_mc: Some(20_000), ..Default::default() }, false, &mut tx, &mut rf);
+        k.on_high_priority(ptt(true), 10, &mut tx, &ctx(), &mut rf);
+        let r = k.on_sample(Sample { now_ms: 20, pa_temp_mc: Some(95_000), ..Default::default() }, false, &mut tx, &mut rf);
+        assert_eq!(r.fault, Some(crate::fault::code::PA_OVERTEMP));
+        assert_ne!(k.tx_state() >> 16 & 0xFF, UnkeyReason::Limit as u32, "not a limit unkey");
+        assert_eq!(k.trips, 1, "one trip");
+    }
+
+    #[test]
+    fn an_rf_path_change_is_refused_while_keyed_and_ends_a_cw_hang_delay_0099() {
+        // Unkeyed: applied.
+        let (mut tx, mut k, mut rf) = path();
+        assert_eq!(k.rf_path_change(&mut tx, &mut rf), Ok(()));
+        // PTT keyed: KEYED, still keyed.
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.rf_path_change(&mut tx, &mut rf), Err(WriteReject::Keyed));
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        // CWX in its hang delay, no element on: the hang delay ends (reason 6), then applied.
+        let (mut tx, mut k, mut rf) = path();
+        k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 500));
+        k.on_high_priority(cwx(true, false), 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.rf_path_change(&mut tx, &mut rf), Err(WriteReject::Keyed), "an element is on");
+        k.on_high_priority(cwx(false, false), 10, &mut tx, &ctx(), &mut rf);
+        k.tick(200, 500, 300_000, &mut tx, &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Cwx), "in the hang delay");
+        assert_eq!(k.rf_path_change(&mut tx, &mut rf), Ok(()));
+        assert_eq!((k.keyed(), k.tx_state() >> 16 & 0xFF), (None, UnkeyReason::Retune as u32));
+    }
+
+    #[test]
+    fn atu_mode_not_calibrated_until_p_atu_1_then_in_or_out_0100() {
+        // Before P-ATU-1: NOT_CALIBRATED, the mode reads 0, ATU_STATE stays 5.
+        let (mut tx, mut k, mut rf) = path();
+        assert_eq!(k.atu_mode_write(1, &mut tx, &mut rf), Err(WriteReject::NotCalibrated));
+        assert_eq!(k.atu_mode_write(2, &mut tx, &mut rf), Err(WriteReject::BadValue));
+        assert_eq!((k.atu_mode(&tx), k.atu_state(&tx)), (0, ATU_UNKNOWN as u32));
+        // With a simulated P-ATU-1: 1 and 0 give ATU_STATE 1 and 0.
+        let (mut tx, mut k, mut rf) = atu_path();
+        assert_eq!(k.atu_mode_write(1, &mut tx, &mut rf), Ok(()));
+        assert_eq!((k.atu_mode(&tx), k.atu_state(&tx)), (1, ATU_IN_LINE as u32));
+        assert_eq!(k.atu_mode_write(0, &mut tx, &mut rf), Ok(()));
+        assert_eq!((k.atu_mode(&tx), k.atu_state(&tx)), (0, ATU_BYPASS as u32));
+        // While keyed: KEYED; during a tune cycle too.
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.atu_mode_write(1, &mut tx, &mut rf), Err(WriteReject::Keyed));
+        k.on_high_priority(ptt(false), 10, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.atu_tune(1, 20, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::Started));
+        assert_eq!(k.atu_mode_write(1, &mut tx, &mut rf), Err(WriteReject::Keyed));
+        // The cycle fails by itself: ATU_STATE 4, the mode stays 0 (bypass) as it was.
+        rf.atu = Some(false);
+        k.tick(30, 500, 300_000, &mut tx, &mut rf);
+        assert_eq!((k.atu_state(&tx), k.atu_mode(&tx)), (ATU_FAILED as u32, 0));
+        // A 4 ends at the next in/out change.
+        assert_eq!(k.atu_mode_write(1, &mut tx, &mut rf), Ok(()));
+        assert_eq!(k.atu_state(&tx), ATU_IN_LINE as u32);
+        // Kept over a session end (same host, takeover); bypass when another host starts.
+        k.session_end();
+        assert_eq!(k.atu_mode(&tx), 1);
+        k.atu_mode_default();
+        assert_eq!((k.atu_mode(&tx), k.atu_state(&tx)), (0, ATU_BYPASS as u32));
+    }
+
+    #[test]
+    fn a_tune_from_bypass_that_ends_tuned_leaves_the_atu_in_line_0100() {
+        let (mut tx, mut k, mut rf) = atu_path();
+        assert_eq!(k.atu_mode(&tx), 0);
+        assert_eq!(k.atu_tune(1, 0, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::Started));
+        rf.atu = Some(true);
+        k.tick(10, 500, 300_000, &mut tx, &mut rf);
+        assert_eq!((k.atu_state(&tx), k.atu_mode(&tx)), (ATU_TUNED as u32, 1));
+    }
+
+    #[test]
+    fn an_rx_preamp_change_while_keyed_is_refused_0101() {
+        // The register map refuses RX_PREAMP through rf_path_change (A3.9).
+        let (mut tx, mut k, mut rf) = path();
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.rf_path_change(&mut tx, &mut rf), Err(WriteReject::Keyed));
+        k.on_high_priority(ptt(false), 10, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.rf_path_change(&mut tx, &mut rf), Ok(()));
+    }
+
+    #[test]
+    fn tuned_states_are_kept_in_ram_per_band_and_antenna_and_recalled_at_a_key_0103() {
+        let at = |hz: u64, on: bool| Requests { ptt: on, duc0: Some(word(hz)), ..Default::default() };
+        let (mut tx, mut k, mut rf) = atu_path();
+        k.set_antenna(1);
+        // A tune on 14 MHz, antenna 1, that ends tuned: stored.
+        k.on_high_priority(at(14_100_000, false), 0, &mut tx, &ctx(), &mut rf);
+        k.atu_tune(1, 10, &mut tx, &ctx(), &mut rf).unwrap();
+        rf.atu_word = 0xA5;
+        rf.atu = Some(true);
+        k.tick(20, 500, 300_000, &mut tx, &mut rf);
+        assert_eq!(k.atu_stored(), Some(0xA5));
+        // A key on 7 MHz: bypass (none stored); back on 14 MHz: the 14 MHz state.
+        k.on_high_priority(at(7_100_000, true), 3_000, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(at(7_100_000, false), 3_010, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(at(14_100_000, true), 3_020, &mut tx, &ctx(), &mut rf);
+        assert_eq!(rf.recalls, [None, Some(0xA5)]);
+        // Per antenna: antenna 2 on 14 MHz has none.
+        k.on_high_priority(at(14_100_000, false), 3_030, &mut tx, &ctx(), &mut rf);
+        k.set_antenna(2);
+        assert_eq!(k.atu_stored(), None);
+        k.set_antenna(1);
+        // A cycle that does not end tuned changes nothing.
+        k.atu_tune(1, 6_000, &mut tx, &ctx(), &mut rf).unwrap();
+        rf.atu_word = 0x5A;
+        rf.atu = Some(false);
+        k.tick(6_010, 500, 300_000, &mut tx, &mut rf);
+        assert_eq!(k.atu_stored(), Some(0xA5));
+        // Kept over a session end; lost at a reset (a new key path): bypass on 14 MHz.
+        k.session_end();
+        k.on_high_priority(at(14_100_000, false), 9_000, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.atu_stored(), Some(0xA5));
+        let mut k = KeyPath::new();
+        k.on_high_priority(at(14_100_000, false), 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.atu_stored(), None);
+    }
+
+    #[test]
+    fn a_stop_packet_is_numbered_and_applies_none_of_its_fields_0108() {
+        // Numbered mode on 14.1 MHz with drive 200; a stop packet newer than the last: acted on
+        // (the caller ends the session), and its DUC0 and drive are not applied.
+        let (mut tx, mut k, mut rf) = path();
+        for n in 1..=3 {
+            k.on_high_priority(Requests { seq: n, duc0: Some(word(14_100_000)), ..Default::default() }, n as u64, &mut tx, &ctx(), &mut rf);
+        }
+        assert!(k.order.numbered());
+        assert!(k.stop_packet(4, 10, &mut tx, &mut rf));
+        assert_eq!(k.tx_hz, Some(14_100_000), "the stop packet's DUC0 is not taken");
+        // A stale stop packet (number not newer) is discarded: the session runs on; counted.
+        let (mut tx, mut k, mut rf) = path();
+        for n in 1..=3 {
+            k.on_high_priority(nptt(n, false), n as u64, &mut tx, &ctx(), &mut rf);
+        }
+        k.on_high_priority(nptt(10, true), 100, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        assert!(!k.stop_packet(9, 110, &mut tx, &mut rf), "stale: no stop");
+        assert_eq!(k.order.stale, 1);
+        // Its PTT 0 still releases the key (B11.6a), arm kept.
+        assert_eq!((k.keyed(), k.tx_state() >> 16 & 0xFF), (None, UnkeyReason::Released as u32));
+        assert_ne!(tx.state(), crate::tx::ArmState::Disarmed);
+        // Unnumbered (numbers 0, as [P2] gives them): every stop packet is acted on.
+        let (mut tx, mut k, mut rf) = path();
+        k.on_high_priority(nptt(0, false), 0, &mut tx, &ctx(), &mut rf);
+        assert!(k.stop_packet(0, 5, &mut tx, &mut rf));
     }
 }

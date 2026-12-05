@@ -30,4 +30,21 @@ impl<T> Once<T> {
         // SAFETY: reached once (the flag above), so no other reference to the value exists.
         unsafe { (*self.v.get()).write(v) }
     }
+
+    /// As [`Self::init`], for a value too large to be built on the stack first: `fill` must
+    /// write every field of the value at the pointer it gets (a type's `init_at`).
+    ///
+    /// # Safety
+    /// `fill` leaves a whole, valid value at the pointer.
+    pub unsafe fn init_in_place(&'static self, fill: impl FnOnce(*mut T)) -> &'static mut T {
+        if self.taken.swap(true, Ordering::AcqRel) {
+            panic!();
+        }
+        // SAFETY: reached once, as in `init`; `fill` writes the whole value (the caller's).
+        unsafe {
+            let v = &mut *self.v.get();
+            fill(v.as_mut_ptr());
+            v.assume_init_mut()
+        }
+    }
 }

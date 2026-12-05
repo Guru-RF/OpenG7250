@@ -10,7 +10,10 @@
 //! checks in each ELF that every fault vector points here.
 //!
 //! Residuals (0075 point 5, 0078): a fault inside this path before the clear is a lockup, ended
-//! by the processor watchdog; a fault while the log line is written likewise, after the pins.
+//! by the processor watchdog. A fault or a panic while the log line is written enters the path a
+//! second time: that entry resets at once, without the line (`ENTERED`), so the path never
+//! recurses. A fault raised while FAULTMASK is set (a tolerant read of kept RAM or flash) cannot
+//! be taken at all: a lockup; persist.rs keeps such reads out of steady running.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -77,26 +80,24 @@ pub extern "C" fn g7250_fault_pins() {
     crate::safe::apply_at_reset();
 }
 
-/// The kind of the log line (0075 point 2): the vector, or for a HardFault escalated from another
-/// fault (HFSR FORCED) the fault status that is set (CFSR: MMFSR, BFSR, UFSR; ARMv7-M).
+/// The kind of the log line (0075 point 2), from the vector and the SCB fault status registers
+/// (g7250_safety::kept::fault_kind).
 fn kind(vector: u32) -> &'static str {
     // SAFETY: reads of the SCB fault status registers.
     let (hfsr, cfsr) = unsafe { (core::ptr::read_volatile(0xE000_ED2C as *const u32), core::ptr::read_volatile(0xE000_ED28 as *const u32)) };
-    match vector {
-        4 => "memmanage",
-        5 => "bus",
-        6 => "usage",
-        3 if hfsr & 1 << 30 != 0 && cfsr & 0xFF != 0 => "memmanage",
-        3 if hfsr & 1 << 30 != 0 && cfsr & 0xFF00 != 0 => "bus",
-        3 if hfsr & 1 << 30 != 0 && cfsr & 0xFFFF_0000 != 0 => "usage",
-        3 if hfsr & (1 << 30 | 1 << 1) != 0 => "hard",
-        _ => "other",
-    }
+    g7250_safety::kept::fault_kind(vector, hfsr, cfsr)
 }
+
+/// The path entered once per run (g7250_safety::kept::StopGuard): a second entry, a fault or a
+/// panic inside the first one's log write, resets at once with no log line.
+static ENTERED: g7250_safety::kept::StopGuard = g7250_safety::kept::StopGuard::new();
 
 /// After the pins ([`g7250_fault_pins`], called by the vector's entry).
 extern "C" fn fault_entry(vector: u32) -> ! {
     crate::persist::clear_commanded();
+    if !ENTERED.first() {
+        reset_now();
+    }
     finish(format_args!("restart: processor fault {}", kind(vector)))
 }
 
@@ -106,7 +107,16 @@ pub fn stop(code: &'static str) -> ! {
     crate::safe::apply_at_reset();
     cortex_m::interrupt::disable();
     crate::persist::clear_commanded();
+    if !ENTERED.first() {
+        reset_now();
+    }
     finish(format_args!("restart: stop {}", code))
+}
+
+/// A second entry of the path: the pins are already safe; reset without the log line.
+fn reset_now() -> ! {
+    cortex_m::asm::dsb();
+    cortex_m::peripheral::SCB::sys_reset()
 }
 
 fn finish(line: core::fmt::Arguments<'_>) -> ! {

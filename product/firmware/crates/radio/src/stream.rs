@@ -43,21 +43,23 @@ pub fn rate_offered(ksps: u16, rates: u8) -> bool {
     rates & (1 << bit) != 0
 }
 
-/// The radio-wide reasons, first in the order of Table B8-3 (0042 addendum): 10 update in
-/// progress, 9 run bit clear, 8 link below 100 Mbit/s.
+/// The radio-wide reasons, first in the order of Table B8-3 (0042 addendum, as 0110
+/// orders them): 10 update in progress, 8 link below 100 Mbit/s, 9 run bit clear. So on a slow
+/// link every stream byte reads 8 (10 during an update), whatever the run bit: the answer of
+/// B5.8 to a run bit or a `CAP_REQUEST` says why no stream starts.
 fn radio_wide(update: bool, running: bool, link_ok: bool) -> Option<u8> {
     if update {
         Some(10)
-    } else if !running {
-        Some(9)
     } else if !link_ok {
         Some(8)
+    } else if !running {
+        Some(9)
     } else {
         None
     }
 }
 
-/// DDC0 byte of `STREAM_STATUS`, in the order of Table B8-3 (spec/draft 2469917): 10, 9, 8;
+/// DDC0 byte of `STREAM_STATUS`, in the order of Table B8-3 (spec/draft 2469917; 0110): 10, 8, 9;
 /// 1; 13, 6, 11, 12, 5; 2, 14; 3, 4, 7.
 pub fn ddc0(i: &DdcInputs) -> u8 {
     if let Some(r) = radio_wide(i.update, i.running, i.link_ok) {
@@ -109,9 +111,13 @@ pub struct DucInputs {
     pub tx_implemented: bool,
     /// Record `tx` bit 4 (14: TX not calibrated; A1.12, 0039).
     pub tx_calibrated: bool,
+    /// DUC-specific bytes 14-15 honoured, rate 192 (3: sample rate not offered; B10.6).
+    pub rate_ok: bool,
+    /// DUC-specific byte 16 honoured, 24 bits (4: sample size not offered; B10.6).
+    pub bits_ok: bool,
 }
 
-/// DUC0 byte of `STREAM_STATUS`, in the order of Table B8-3: 10, 9, 8 (radio-wide); 13
+/// DUC0 byte of `STREAM_STATUS`, in the order of Table B8-3: 10, 8, 9 (radio-wide; 0110); 13
 /// frequency encoding mismatch (General byte 37 bit [3], B3.8); 12 EER requested (DUC-specific
 /// byte 5 bit [0]); 2 TX not implemented; 14 TX not calibrated. [P2] has no host enable for
 /// DUC0, so 1 does not apply; the other General refusals (6, 11, 5) concern the DDC data.
@@ -128,7 +134,18 @@ pub fn duc0(i: &DucInputs) -> u8 {
     if !i.tx_implemented {
         return 2;
     }
-    if i.tx_calibrated { 0 } else { 14 }
+    if !i.tx_calibrated {
+        return 14;
+    }
+    // The stream parameters last (Table B8-3, the same order for every stream byte; spec
+    // 1e52198): rate, then size.
+    if !i.rate_ok {
+        return 3;
+    }
+    if !i.bits_ok {
+        return 4;
+    }
+    0
 }
 
 /// Whether General bytes 24-28 ask for the fixed wideband parameters (B6.10; Annex X1 D14):
@@ -150,7 +167,7 @@ pub struct WbInputs {
     pub offered: bool,
 }
 
-/// Wideband byte of `STREAM_STATUS` (Table B8-3 order): 10, 9, 8; 1 not enabled (General byte 23
+/// Wideband byte of `STREAM_STATUS` (Table B8-3 order): 10, 8, 9 (0110); 1 not enabled (General byte 23
 /// bit [0], or no General packet); 2 not offered; 7 parameters not offered.
 pub fn wideband(i: &WbInputs) -> u8 {
     if let Some(r) = radio_wide(i.update, i.running, i.link_ok) {
@@ -175,7 +192,7 @@ pub fn microphone(update: bool, running: bool, link_ok: bool) -> u8 {
 }
 
 /// The whole register: [7:0] DDC0, [15:8] DUC0, [23:16] microphone, [31:24] wideband.
-pub fn register(ddc0: u8, duc0: u8, mic: u8, wideband: u8) -> u32 {
+pub const fn register(ddc0: u8, duc0: u8, mic: u8, wideband: u8) -> u32 {
     ddc0 as u32 | ((duc0 as u32) << 8) | ((mic as u32) << 16) | ((wideband as u32) << 24)
 }
 
@@ -224,9 +241,13 @@ mod tests {
         assert_eq!(ddc0(&i), 1);
         i.link_ok = false;
         assert_eq!(ddc0(&i), 8);
-        // 9 before 8, 10 before both (Table B8-3 order, 0042 addendum).
+        // 8 before 9, 10 before both (Table B8-3 order, 0042 addendum; 0110): on a slow
+        // link the byte reads 8 whatever the run bit.
         i.running = false;
-        assert_eq!(ddc0(&i), 9);
+        assert_eq!(ddc0(&i), 8, "slow link, run bit clear: 8");
+        i.link_ok = true;
+        assert_eq!(ddc0(&i), 9, "run bit clear on a fast link: 9");
+        i.link_ok = false;
         i.update = true;
         assert_eq!(ddc0(&i), 10);
         // 1 comes before the General-packet refusals.
@@ -263,6 +284,8 @@ mod tests {
             eer: false,
             tx_implemented: true,
             tx_calibrated: true,
+            rate_ok: true,
+            bits_ok: true,
         };
         assert_eq!(duc0(&ok), 0);
         assert_eq!(duc0(&DucInputs { tx_calibrated: false, ..ok }), 14);
@@ -275,19 +298,56 @@ mod tests {
         // The other General refusals are DDC's, not DUC0's.
         let ddc_only = Some(General { phase_word: true, timestamp: true, vna: true, format: 0x02, ..Default::default() });
         assert_eq!(duc0(&DucInputs { general: ddc_only, ..ok }), 0);
-        // The radio-wide reasons come first: 8, then 9, then 10.
-        let all = DucInputs { general: mismatch, eer: true, tx_implemented: false, tx_calibrated: false, ..ok };
+        // The radio-wide reasons come first: 10, then 8, then 9 (0110).
+        // 3 (rate) and 4 (bits) after 2 and 14, rate before bits (spec 1e52198; T-B10-10).
+        assert_eq!(duc0(&DucInputs { rate_ok: false, ..ok }), 3);
+        assert_eq!(duc0(&DucInputs { bits_ok: false, ..ok }), 4);
+        assert_eq!(duc0(&DucInputs { rate_ok: false, bits_ok: false, ..ok }), 3, "3 before 4");
+        assert_eq!(duc0(&DucInputs { tx_calibrated: false, rate_ok: false, bits_ok: false, ..ok }), 14, "14 before 3 and 4");
+        assert_eq!(duc0(&DucInputs { tx_implemented: false, tx_calibrated: false, rate_ok: false, ..ok }), 2, "2 before 3");
+        assert_eq!(duc0(&DucInputs { eer: true, rate_ok: false, bits_ok: false, ..ok }), 12, "12 before 3 and 4");
+        let all = DucInputs { general: mismatch, eer: true, tx_implemented: false, tx_calibrated: false, rate_ok: false, bits_ok: false, ..ok };
         assert_eq!(duc0(&DucInputs { link_ok: false, ..all }), 8);
-        assert_eq!(duc0(&DucInputs { running: false, link_ok: false, ..all }), 9);
+        assert_eq!(duc0(&DucInputs { running: false, link_ok: false, ..all }), 8, "slow link, run bit clear: 8 (0110)");
+        assert_eq!(duc0(&DucInputs { running: false, ..all }), 9, "run bit clear on a fast link: 9");
         assert_eq!(duc0(&DucInputs { update: true, running: false, link_ok: false, ..all }), 10);
     }
 
     #[test]
+    fn on_a_slow_link_every_stream_byte_reads_8_whatever_the_run_bit_0110() {
+        // 0110 (Table B8-3 radio-wide order 10, 8, 9; B5.8; T-B5-12): the answer to a
+        // run bit or a CAP_REQUEST before any run bit says why no stream starts.
+        for update in [false, true] {
+            for running in [false, true] {
+                for link_ok in [false, true] {
+                    let want = if update {
+                        Some(10)
+                    } else if !link_ok {
+                        Some(8)
+                    } else if !running {
+                        Some(9)
+                    } else {
+                        None
+                    };
+                    assert_eq!(radio_wide(update, running, link_ok), want, "update {update} running {running} link {link_ok}");
+                    assert_eq!(microphone(update, running, link_ok), want.unwrap_or(2));
+                }
+            }
+        }
+        // Every stream byte, before any run bit, on a slow link.
+        let mut d = ok();
+        d.running = false;
+        d.link_ok = false;
+        assert_eq!(ddc0(&d), 8);
+    }
+
+    #[test]
     fn microphone_never_runs() {
-        // B6.11: not offered; the radio-wide reasons first (Table B8-3: 10, 9, 8, then 2).
+        // B6.11: not offered; the radio-wide reasons first (Table B8-3: 10, 8, 9, then 2; 0110).
         assert_eq!(microphone(false, true, true), 2);
         assert_eq!(microphone(false, true, false), 8);
-        assert_eq!(microphone(false, false, false), 9);
+        assert_eq!(microphone(false, false, false), 8, "slow link, run bit clear: 8 (0110)");
+        assert_eq!(microphone(false, false, true), 9, "run bit clear on a fast link: 9");
         assert_eq!(microphone(true, false, false), 10);
         assert_eq!(microphone(true, true, true), 10);
         for b in 0..8u8 {

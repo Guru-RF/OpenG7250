@@ -105,6 +105,19 @@ impl HpOrder {
         self.numbered
     }
 
+    /// Whether [`Self::on_packet`] would discard a packet numbered `seq` now, without changing
+    /// anything: numbered mode, not newer than the last one accepted, and not the packet that
+    /// resynchronises (the fifth in a row, or one older by more than 2^16). The caller keeps such
+    /// a packet from everything but the key path (B11.1: no effect; B5.6: it feeds no session
+    /// watchdog, run and stop alike), and the key path's `on_packet` then counts it.
+    pub fn discards(&self, seq: u32) -> bool {
+        if !self.numbered || newer(seq, self.accepted) {
+            return false;
+        }
+        let far = self.accepted.wrapping_sub(seq) > RESYNC_AGE && seq != 0;
+        !(self.stale_run + 1 >= RESYNC_RUN || far)
+    }
+
     /// One High Priority packet of the owner that is otherwise acted on: its number (bytes 0-3),
     /// arrival time, PTT bit and CWX request; and what the radio is keyed by now.
     pub fn on_packet(&mut self, seq: u32, now: u64, ptt: bool, cwx: bool, keyed_by: Option<KeyedBy>) -> Verdict {
@@ -376,5 +389,59 @@ mod tests {
         assert!(!o.numbered());
         assert_eq!(o.stale, 1, "counters since power-on");
         assert!(o.on_packet(1, 2, false, false, None).act);
+    }
+
+    #[test]
+    fn every_stale_copy_that_reaches_the_filter_is_counted_ctl_live_steps() {
+        // ctl's live test (tests/live.rs, stale_high_priority_packets_are_dropped_and_five_
+        // resynchronise) as the filter sees it when every datagram reaches it: numbered mode from
+        // the third of three newer packets; two stale copies: +2 stale, no resync; a newer packet,
+        // then five copies of an older one: four discarded and counted, the fifth resynchronises.
+        // A count short of this on the radio means datagrams that never reached the filter.
+        let mut o = HpOrder::new();
+        for n in 1..=3 {
+            assert!(o.on_packet(n, n as u64, false, false, None).act);
+        }
+        assert!(o.numbered());
+        assert!(o.on_packet(10, 20, false, false, None).act);
+        for t in [30, 31] {
+            assert!(!o.on_packet(9, t, false, false, None).act);
+        }
+        assert_eq!((o.stale, o.resync), (2, 0));
+        assert!(o.on_packet(11, 40, false, false, None).act);
+        let acted: std::vec::Vec<bool> = (0..5).map(|i| o.on_packet(9, 50 + i, false, false, None).act).collect();
+        assert_eq!(acted, [false, false, false, false, true], "the fifth in a row is acted on");
+        assert_eq!((o.stale, o.resync), (6, 1));
+        assert!(!o.numbered(), "back to unnumbered");
+    }
+
+    #[test]
+    fn discards_says_what_on_packet_does_without_changing_anything() {
+        // A fixed-seed walk of numbers: mostly newer, often repeated or older, sometimes far back
+        // or 0, so that numbered mode engages, discards, resynchronises and engages again.
+        let mut o = HpOrder::new();
+        let mut x = 0x2545_F491u32;
+        let mut seq = 100u32;
+        let (mut discarded, mut resynced) = (0, 0);
+        for t in 0..20_000u64 {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            seq = match x % 10 {
+                0..=4 => seq.wrapping_add(1 + x % 3),
+                5 | 6 => seq,
+                7 => seq.wrapping_sub(1 + x % 4),
+                8 => seq.wrapping_sub(RESYNC_AGE + 1),
+                _ => 0,
+            };
+            let before = (o.numbered, o.accepted, o.stale_run, o.stale);
+            let d = o.discards(seq);
+            assert_eq!(before, (o.numbered, o.accepted, o.stale_run, o.stale), "discards changes nothing");
+            let v = o.on_packet(seq, t, false, false, None);
+            assert_eq!(d, !v.act, "seq {seq} at {t}");
+            discarded += d as u32;
+            resynced += v.resynced as u32;
+        }
+        assert!(discarded > 1000 && resynced > 10, "the walk reaches every case: {discarded} {resynced}");
     }
 }

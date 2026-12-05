@@ -34,6 +34,44 @@ use g7250_radio::mgmt::{Ctx, Server};
 /// is measured (P-NET-1). SPI6 kernel clock is PCLK4 = 64 MHz here; 64 / 4 = 16 MHz.
 const SPI_HZ: u32 = 16_000_000;
 const SOCK_DISCOVERY: u8 = 0;
+/// An effect that acts after the reply (A1.6, A1.9), without the store payloads of
+/// [`g7250_radio::mgmt::Effect`]: a few bytes, where an effect is 1 KB, so that the net task's
+/// future does not hold one across the awaits of the network change and the reset
+/// (board/check-stack.py: the future is built on the stack at the spawn).
+enum Later {
+    ApplyNetwork,
+    /// A commanded reset, a factory reset included.
+    Reset(g7250_radio::mgmt::Reason),
+    UpdateStarted,
+}
+
+impl Later {
+    /// The effects that mgmt_init::apply_stored hands back for after the reply.
+    fn of(e: g7250_radio::mgmt::Effect) -> Option<Later> {
+        use g7250_radio::mgmt::Effect;
+        match e {
+            Effect::ApplyNetwork => Some(Later::ApplyNetwork),
+            Effect::Restart(r) => Some(Later::Reset(r)),
+            Effect::FactoryReset => Some(Later::Reset(g7250_radio::mgmt::Reason::FactoryReset)),
+            Effect::UpdateStarted => Some(Later::UpdateStarted),
+            _ => None,
+        }
+    }
+}
+
+/// Log each compaction since the last call with its cause: `store: compaction (<cause>)` (A1.7;
+/// 0104 point 2).
+fn log_compactions(mgmt: &mut crate::mgmt_init::MgmtInit, server: &mut Server<g7250_board::logmem::Mem>) {
+    while let Some(c) = mgmt.store.as_mut().and_then(|s| s.take_compaction()) {
+        println!("net: {}", c.line());
+        server.log.push(Instant::now().as_millis(), format_args!("{}", c.line()));
+    }
+    if let Some(k) = mgmt.store.as_mut().map(|s| s.take_lost_compactions()).filter(|&k| k > 0) {
+        println!("net: store: compaction (and {} more)", k);
+        server.log.push(Instant::now().as_millis(), format_args!("store: compaction (and {k} more)"));
+    }
+}
+
 /// A failed flash operation (error flag, or not done within 2 x t_erase_max) raises
 /// INTERNAL_ERROR (class 2) and is logged; every fault entered is logged once (A3.5; A1.7).
 fn flash_failures(server: &mut Server<g7250_board::logmem::Mem>) {
@@ -47,7 +85,7 @@ fn flash_failures(server: &mut Server<g7250_board::logmem::Mem>) {
             "ended with an error flag"
         };
         server.log.push(now, format_args!("flash operation failed: {how} (FLASH_SR1 {sr:#010x})"));
-        crate::fault::raise(g7250_safety::fault::code::INTERNAL_ERROR);
+        crate::fault::raise_internal(g7250_safety::fault::internal::FLASH);
     }
     if let Some(c) = crate::fault::take_cleared() {
         server.log.push(now, format_args!("fault {c} cleared by the owner (FAULT_CLEAR)"));
@@ -56,6 +94,12 @@ fn flash_failures(server: &mut Server<g7250_board::logmem::Mem>) {
     for c in 1..32u8 {
         if codes & (1 << c) != 0 {
             server.log.push(now, format_args!("fault {} entered (class {}): TX locked until reset, RX goes on", c, g7250_safety::fault::class_of(c)));
+            // 0089 (a) point 3: INTERNAL_ERROR names the check that raised it.
+            if c == g7250_safety::fault::code::INTERNAL_ERROR {
+                if let Some(which) = crate::fault::take_internal() {
+                    server.log.push(now, format_args!("internal error {which}"));
+                }
+            }
             if c == g7250_safety::fault::code::TX_PATH_NOT_BLOCKED {
                 match crate::fault::detail() {
                     Some(m) => match m.what {
@@ -95,6 +139,8 @@ fn hp_may_read(chip: &mut Chip, p2: &mut crate::p2::P2) -> bool {
 
 fn read_hp(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u64, steps: &mut [u64; g7250_radio::mgmt::STEPS]) -> bool {
     let mut any = false;
+    // Every call is a check of 1027, whether or not a datagram waits (0054; GET_STATS hp_gap_max_us).
+    p2.hp_gap.check(Instant::now().as_micros(), p2.session.running());
     for _ in 0..HP_DUC_PER_PASS {
         if !hp_may_read(chip, p2) {
             break;
@@ -115,9 +161,10 @@ fn read_hp(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut u
     any
 }
 
-/// The most datagrams read from the High Priority and the DUC I&Q socket in one pass: what their
-/// 4 KiB holds (two 1452-byte packets), so that each pass empties them (T-B5-20).
-const HP_DUC_PER_PASS: usize = 2;
+/// The most datagrams read from the High Priority socket per check: what its 4 KiB holds (two
+/// 1452-byte packets), so that each check empties it (T-B5-20; session::HP_DUC_PER_PASS).
+const HP_DUC_PER_PASS: usize = g7250_radio::session::HP_DUC_PER_PASS;
+const _: () = assert!(g7250_radio::session::RX_BUF == 1444);
 /// Socket receive and transmit buffers, KiB, sockets 0-7 = ports 1024, 1025, 1026, 1027, 1029,
 /// 1035, 7250, 7251 (from 0004 "CH394Q buffer split", B2.3; the normative split goes to part B).
 /// - 1027 (High Priority) receives 4 KiB: two packets back to back (a stop and a new run,
@@ -695,20 +742,28 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     // the stack at the spawn (once.rs; board/check-stack.py).
     static P2: crate::once::Once<crate::p2::P2> = crate::once::Once::new();
     static SERVER: crate::once::Once<Server<g7250_board::logmem::Mem>> = crate::once::Once::new();
-    let p2 = P2.init(crate::p2::P2::new(tx, g7250_radio::regmap::RegMap::new(rec)));
-    p2.set_rx_cal(g7250_radio::calset::rx_cal_of_set(mgmt.calibration.get(32..).unwrap_or(&[])));
+    // Made in place: P2 is 5.5 KB (P2::init_at; board/check-stack.py).
+    // SAFETY: init_at writes every field of P2.
+    let p2 = unsafe { P2.init_in_place(|p| crate::p2::P2::init_at(p, tx, g7250_radio::regmap::RegMap::new(rec))) };
+    p2.calibration_changed(mgmt.calibration.get(32..).unwrap_or(&[]));
+    // IDENTIFY tag 20: record `tx` bit 4 (Table M-2; A1.12; T-A1-63).
+    mgmt.identify.tx_calibrated = p2.tx.record_tx_bit4();
     p2.set_link(link);
     // TRIP_COUNT kept over a reset without power loss (A3.5; persist.rs).
     p2.key.trips = g7250_board::persist::trip_count();
     p2.regs.trip_count = p2.key.trips;
     // The transmit ranges of the configured region (A1.6 C-6).
     p2.key.set_region(crate::mgmt_init::region_from_config(&mgmt.config));
+    p2.key.set_closed_bands(g7250_radio::mgmt::write::closed_bands(&mgmt.config)); // 0084 (a)
+    p2.key.set_band_limits(g7250_radio::record::band_limits_mw(&mgmt.config));
     // Management channel on socket 7 (A1.2, A1.3), after DHCP has given the socket back.
     if let Err(e) = chip.udp_open(SOCK_MGMT, m::PORT) {
         println!("net: FAULT cannot open the management port {} ({:?})", m::PORT, e);
         return;
     }
-    let server = SERVER.init(Server::with_log(log));
+    // Made in place: the server is 14 KB (Server::init_at; board/check-stack.py).
+    // SAFETY: init_at writes every field of the server.
+    let server = unsafe { SERVER.init_in_place(|p| Server::init_at(p, log)) };
     server.network_up(Instant::now().as_millis());
     mgmt.identify.mac = mac;
     // The first TX path check, from the boot stage's start (A3.6b; 0066 addendum: <= 100 ms).
@@ -720,6 +775,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         println!("net: {}", n);
         server.log.push(Instant::now().as_millis(), format_args!("{n}"));
     }
+    // The compactions of the start (a factory reset finished, a test build's), each with its
+    // cause (0104 point 2).
+    log_compactions(mgmt, server);
     server.log.push(Instant::now().as_millis(), format_args!("{start_note}"));
     // Unreadable store words (double ECC error, 0065 point 5; T-A1-87): logged once per start,
     // with each item that then had no readable record. No fault, no reset.
@@ -760,6 +818,10 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     let mut limit: RateLimit<16> = RateLimit::new(10, 50);
     let mut rx = [0u8; 1444];
     let mut dropped_1024: u32 = 0;
+    // B11.1: the reason of a discard logged at most once per second per port and reason: short
+    // packets on 1024-1027 (slots 0-3, B11.3) and stale High Priority packets (slot 4, B11.6a).
+    // Slots: 0-3 short packets on 1024-1027, 4 stale on 1027, 5-10 outside the subnet (B11.15).
+    let mut drop_reasons = g7250_radio::mgmt::DropReasons::<11>::new();
     let mut answered: u32 = 0;
     let mut last_link = link;
     // The longest pass that handled a P2 packet, µs (GET_STATS `busy_pass_max_us`): the
@@ -778,15 +840,24 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         let pass_start = Instant::now();
         // Console bytes into the USART FIFO (never waits): the loop may not yield for a while.
         g7250_board::console::pump();
+        // B11.15: the subnet is the address and netmask in force this pass.
+        p2.subnet.set(cfg.ip, cfg.mask);
         read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
         // Session watchdog and status first, on every pass, so that no branch below can delay
         // the standby beyond B5.6's 1100 ms (T-B5-10).
         flash_failures(server);
         p2.sync_faults(&mut chip, Instant::now().as_millis());
+        // 0105: a session end or a fault entry cleared the TX core's measurement flag.
+        #[cfg(feature = "measurement")]
+        crate::measurement::sync(p2, server, &mgmt.config);
         let t = Instant::now();
         p2.tick(&mut chip, Instant::now().as_millis());
         step(&mut steps, 0, t);
         read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+        // A late unasked record: the rest one part at a time, 1027 read between (0059; 0054).
+        while p2.record_catch_up(&mut chip, Instant::now().as_millis()) {
+            read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+        }
         // DHCP after the power-on exchange (A1.11), also on every pass: no traffic on the other
         // sockets can hold a borrow of socket 7 past its 2 s (0041).
         if let Some(c) = dhcpc.as_mut() {
@@ -809,7 +880,10 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
             let now = Instant::now().as_millis();
             if crate::update::may_confirm(now, loop_start) && now.saturating_sub(last_confirm_try) >= 1000 {
                 last_confirm_try = now;
-                if mgmt.update.confirm(mgmt.store.as_mut()) {
+                let confirmed = mgmt.update.confirm(mgmt.store.as_mut());
+                // The confirmation writes flash: exempt from the 1027 bound (B2.3; 0054).
+                p2.hp_gap.restart(Instant::now().as_micros(), p2.session.running());
+                if confirmed {
                     p2.trial = false;
                     mgmt.identify.update_state = 0;
                     server.log.push(now, format_args!("trial image confirmed itself"));
@@ -857,7 +931,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         // so a limited broadcast cannot be told from a unicast or directed one
                         // (spec question SQ-F2-2). Interim rule: accept from inside the subnet,
                         // or from anywhere while on a link-local address.
-                        let ok_src = netcfg::in_subnet(cfg.ip, cfg.mask, d.src_ip) || cfg.ip[..2] == [169, 254];
+                        let ok_src = netcfg::own_subnet(cfg.ip, cfg.mask, d.src_ip);
                         if !ok_src {
                             println!("net: Set IP from {} outside the subnet ignored", ip_str(d.src_ip).as_str());
                             server.stats.set_ip_ignored += 1;
@@ -919,25 +993,23 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
             Ok(None) => {
                 // P2 sockets: DDC-specific, DUC-specific, High Priority, DUC I&Q, registers.
                 let mut handled = false;
-                // Datagrams read per socket and pass. The High Priority and DUC I&Q sockets hold
-                // only two packets each (Table B2-2; 0053): they are emptied (up to the most that
-                // fits) on every pass, so a burst is read within the time two packets take to
-                // arrive (T-B5-20); the others take one per pass.
-                // The High Priority socket is checked again after each other socket, so that at
-                // most one other datagram (up to 1444 bytes, about 0.75 ms over SPI) is read
-                // between two High Priority reads (0054: packets 1 ms apart without loss).
-                const HP: (u8, Option<g7250_radio::session::CnC>, usize) = (crate::p2::S1027, Some(g7250_radio::session::CnC::HighPriority), HP_DUC_PER_PASS);
-                for (sock, kind, per_pass) in [
-                    HP,
-                    (crate::p2::S1025, Some(g7250_radio::session::CnC::DdcSpecific), 1),
-                    HP,
-                    (crate::p2::S1026, Some(g7250_radio::session::CnC::DucSpecific), 1),
-                    HP,
-                    (crate::p2::S1029, None, HP_DUC_PER_PASS),
-                    HP,
-                    (crate::p2::S7250, None, 1),
-                    HP,
-                ] {
+                // The pass of session::P2_PASS: 1027 checked before and after every other entry,
+                // every other entry one datagram, so at most one datagram (up to 1444 bytes, about
+                // 0.75 ms over SPI) is read between two checks of 1027 (B2.3 "High Priority
+                // bursts"; 0054). The High Priority and DUC I&Q sockets are still emptied every
+                // pass (two datagrams each, T-B5-20): DUC I&Q has two entries.
+                for (s, per_pass) in g7250_radio::session::P2_PASS {
+                    use g7250_radio::session::{CnC, P2Socket};
+                    let (sock, kind) = match s {
+                        P2Socket::HighPriority => (crate::p2::S1027, Some(CnC::HighPriority)),
+                        P2Socket::DdcSpecific => (crate::p2::S1025, Some(CnC::DdcSpecific)),
+                        P2Socket::DucSpecific => (crate::p2::S1026, Some(CnC::DucSpecific)),
+                        P2Socket::DucIq => (crate::p2::S1029, None),
+                        P2Socket::Registers => (crate::p2::S7250, None),
+                    };
+                    if sock == crate::p2::S1027 {
+                        p2.hp_gap.check(Instant::now().as_micros(), p2.session.running());
+                    }
                     for _ in 0..per_pass {
                         if sock == crate::p2::S1027 && !hp_may_read(&mut chip, p2) {
                             break;
@@ -984,12 +1056,16 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 p2.tick(&mut chip, Instant::now().as_millis());
                 step(&mut steps, 0, t);
                 handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+                while p2.record_catch_up(&mut chip, Instant::now().as_millis()) {
+                    handled |= read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
+                }
                 if handled {
                     busy_pass_max_us = busy_pass_max_us.max(pass_start.elapsed().as_micros());
                     continue;
                 }
                 // Counters of the key path for GET_STATS (Table B10-1, B10.5a item 1).
                 server.stats.net_busy_pass_max_us = busy_pass_max_us;
+                server.stats.hp_gap_max_us = p2.hp_gap.max_us;
                 let unprobed = UNPROBED_CLAIMS.load(core::sync::atomic::Ordering::Relaxed);
                 server.stats.ll_unprobed = unprobed as u64;
                 server.stats.console_dropped = g7250_board::console::DROPPED.load(core::sync::atomic::Ordering::Relaxed) as u64;
@@ -1041,9 +1117,29 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 for _ in 0..server.stats.set_hp_order(o.stale, o.resync, o.release) {
                     server.log.push(Instant::now().as_millis(), format_args!("p2: High Priority numbering resynchronised (unnumbered again)"));
                 }
-                server.stats.drop_port[0] = dropped_1024 as u64 + server.stats.discovery_dropped_rate;
+                // Short C&C packets are discards of their port as well (B11.1, B11.3; 0078).
+                let short = p2.session.short_by_port;
+                server.stats.drop_port[0] = dropped_1024 as u64 + server.stats.discovery_dropped_rate + short[0];
+                server.stats.set_short_drops(short);
+                let now_ms = Instant::now().as_millis();
+                for (i, port) in g7250_radio::session::CNC_PORTS.iter().enumerate() {
+                    if let Some(n) = drop_reasons.step(i, short[i], now_ms) {
+                        server.log.push(now_ms, format_args!("p2: {n} short packet(s) on {port} discarded (B11.3)"));
+                    }
+                }
+                if let Some(n) = drop_reasons.step(4, o.stale, now_ms) {
+                    server.log.push(now_ms, format_args!("p2: {n} stale High Priority packet(s) on 1027 discarded (B11.6a)"));
+                }
                 server.stats.drop_port[4] = p2.duc_iq_ignored + cw;
                 server.stats.drop_port[5] = p2.dropped_reg_from_7250 + p2.dropped_not_owner + p2.dropped_record + p2.dropped_reg_short;
+                // B11.15: packets from outside the subnet, each a discard of its port (B11.1).
+                let outside = p2.subnet.outside;
+                server.stats.set_subnet_drops(outside, [true, false, false, false, true, true]);
+                for (i, port) in g7250_radio::session::SUBNET_PORTS.iter().enumerate() {
+                    if let Some(n) = drop_reasons.step(5 + i, outside[i], now_ms) {
+                        server.log.push(now_ms, format_args!("p2: {n} packet(s) on {port} from outside the subnet discarded (B11.15)"));
+                    }
+                }
                 // Management channel, socket 7 (not while lent to DHCP). While the unasked record
                 // goes out in parts, a request waits in its socket (two or three passes), so that
                 // no flash write delays a part beyond 50 ms (0059).
@@ -1052,12 +1148,25 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     continue;
                 }
                 if dhcp_borrowed {
-                    crate::wakes::note(crate::wakes::Task::Net, woke.elapsed().as_micros());
-                    Timer::after_millis(2).await;
-                    woke = Instant::now();
+                    // While DHCP has socket 7 (0041): the next pass in 2 ms for its exchange, but an
+                    // arrival on any socket ends the wait at once (INT#), as in the sleep below, so
+                    // port 1027 is still read within 2 ms (B2.3 "High Priority bursts"; 0054). Data
+                    // already waiting means another pass now.
+                    embassy_futures::yield_now().await;
+                    if chip.rx_pending(0xFF).map_or(true, |m| m == 0) {
+                        crate::wakes::note(crate::wakes::Task::Net, woke.elapsed().as_micros());
+                        let due = embassy_time::Instant::now() + embassy_time::Duration::from_millis(2);
+                        let _ = embassy_futures::select::select3(int.wait_for_low(), Timer::at(due), crate::fault::WAKE.wait()).await;
+                        woke = Instant::now();
+                        p2.hp_gap.restart(woke.as_micros(), p2.session.running());
+                    }
                     continue;
                 }
                 if let Ok(Some(d)) = chip.udp_recv(SOCK_MGMT, &mut mrx) {
+                    // 1027 between the request's receipt and its handling, and again before the
+                    // reply (B2.3 "High Priority bursts"; 0054): a management request is never one
+                    // stretch without a read.
+                    read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
                     let now = Instant::now().as_millis();
                     let t_mgmt = Instant::now();
                     let mut ident = mgmt.identify;
@@ -1066,6 +1175,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     ident.tx_arm_state = p2.tx.arm_state_reg();
                     ident.owner = p2.session.owner().unwrap_or(([0; 4], 0));
                     let mut rng = |c: &mut [u8; 16]| crate::nv::rng_fill(c);
+                    // GET_SENSORS_RAW (0098): the cached sensor words.
+                    let mut raw_buf = [0u8; 5 + 5 * g7250_proto::mgmt::payload::SENSOR_RAW_LEN];
+                    let raw_n = crate::telemetry::sensors_raw_reply(now, &mut raw_buf);
                     let mut ctx = Ctx {
                         now_ms: now,
                         own_ip: cfg.ip,
@@ -1080,18 +1192,23 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         c3_lost: mgmt.c3_lost,
                         update: &mut crate::update::Port { u: &mut mgmt.update, store: mgmt.store.as_mut() },
                         prx2_candidates: cfg!(feature = "prx2-candidate"),
+                        sensors_raw: &raw_buf[..raw_n],
                     };
                     // A datagram longer than the buffer arrives cut off; the header still decides
                     // (A1.4: 19 for a declared length above 1000, else 17 for the length mismatch).
                     let mut reply = server.handle((d.src_ip, d.src_port), &mrx[..d.len], &mut ctx, &mut mtx);
                     let mut store_failed = false;
-                    let effects = server.take_effects();
                     // Store writes before the reply (A1.6: stored with a check value before it
-                    // counts); network changes and resets after it (A1.6, A1.9).
-                    let mut after: heapless::Vec<g7250_radio::mgmt::Effect, 4> = heapless::Vec::new();
+                    // counts); network changes and resets after it (A1.6, A1.9). Those wait in
+                    // `after` as small `Later`s, and the effects end with this block, before any
+                    // await: the task's future holds no 1 KB effect across one (check-stack).
+                    let mut after: heapless::Vec<Later, 4> = heapless::Vec::new();
                     // The stored items before a network change, for the fall-back of A1.6 C-4.
-                    let before = effects.iter().any(|e| matches!(e, g7250_radio::mgmt::Effect::ApplyNetwork)).then(|| mgmt.config.clone());
-                    for e in effects {
+                    let before = server.effects.iter().any(|e| matches!(e, g7250_radio::mgmt::Effect::ApplyNetwork)).then(|| mgmt.config.clone());
+                    // A request with effects writes flash, resets or starts an update: flash work,
+                    // exempt from the 1027 bound (B2.3 "Flash work"; 0054).
+                    let flash_work = !server.effects.is_empty();
+                    for e in server.take_effects() {
                         // No flash work while TX is armed or keyed (B2.3 "Flash work"; 0055): a
                         // SET_CONFIG while armed, and a commanded reset (A1.9), unkey and drop the
                         // arm (MAINTENANCE) first, before any store write and before the reply.
@@ -1117,12 +1234,15 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         let r = crate::mgmt_init::apply_stored(mgmt, e);
                         if cal_write {
                             // From the next session on (A1.12 item 3): P-RX-2 of the stored set.
-                            p2.set_rx_cal(g7250_radio::calset::rx_cal_of_set(mgmt.calibration.get(32..).unwrap_or(&[])));
+                            p2.calibration_changed(mgmt.calibration.get(32..).unwrap_or(&[]));
+                            mgmt.identify.tx_calibrated = p2.tx.record_tx_bit4(); // tag 20
                         }
                         match r {
                             Ok(None) => {}
                             Ok(Some(later)) => {
-                                let _ = after.push(later);
+                                if let Some(l) = Later::of(later) {
+                                    let _ = after.push(l);
+                                }
                             }
                             Err(msg) => {
                                 // B2.3 "flash work that fails" (0065 point 2): the store keeps
@@ -1134,21 +1254,33 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                             }
                         }
                     }
+                    if flash_work {
+                        p2.hp_gap.restart(Instant::now().as_micros(), p2.session.running());
+                    }
                     if store_failed && reply.is_some() {
                         reply = server.fail_reply((d.src_ip, d.src_port), m::Status::VerificationFailed, &mut mtx);
                     }
                     flash_failures(server);
+                    // Every compaction of this request (a store write, UPDATE_BEGIN's room), with
+                    // its cause (0104 point 2).
+                    log_compactions(mgmt, server);
                     p2.sync_faults(&mut chip, Instant::now().as_millis());
                     if let Some(n) = reply {
+                        read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
                         let _ = chip.udp_send(SOCK_MGMT, d.src_ip, d.src_port, &mtx[..n]);
                         // The repeat window counts from the reply, after the flash work (0069).
                         server.reply_sent((d.src_ip, d.src_port), Instant::now().as_millis());
                     }
                     // A SET_CONFIG or FACTORY_RESET may have changed the region (A1.6 C-6).
                     p2.key.set_region(crate::mgmt_init::region_from_config(&mgmt.config));
+                    p2.key.set_closed_bands(g7250_radio::mgmt::write::closed_bands(&mgmt.config)); // 0084 (a)
+                    p2.key.set_band_limits(g7250_radio::record::band_limits_mw(&mgmt.config));
+                    // 0105: the measurement flag of this request, in a measurement build only.
+                    #[cfg(feature = "measurement")]
+                    crate::measurement::sync(p2, server, &mgmt.config);
                     for e in after {
                         match e {
-                            g7250_radio::mgmt::Effect::ApplyNetwork => {
+                            Later::ApplyNetwork => {
                                 let want = crate::mgmt_init::network_from_config(&mgmt.config);
                                 // Only another address closes the sockets: socket 7 stays open
                                 // apart from DHCP borrows of at most 2 s (A1.2, A1.11; 0041).
@@ -1193,24 +1325,19 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                                     return;
                                 }
                             }
-                            g7250_radio::mgmt::Effect::Restart(_) | g7250_radio::mgmt::Effect::FactoryReset => {
+                            Later::Reset(reason) => {
                                 // Commanded reset (A1.9): unkeyed and disarmed (above, before the
                                 // reply), RF gone (never keyed in this build), reply sent, relays to
                                 // the A3.6 state, then the reset. A factory reset writes the items of
                                 // Table A1-4 only now, between steps 4 and 5 (A1.6a).
-                                let reason = match e {
-                                    g7250_radio::mgmt::Effect::Restart(r) => r,
-                                    _ => g7250_radio::mgmt::Reason::FactoryReset,
-                                };
                                 Timer::after_millis(20).await; // let the reply leave the CH394
                                 crate::safe_reset(mgmt, reason);
                             }
-                            g7250_radio::mgmt::Effect::UpdateStarted => {
+                            Later::UpdateStarted => {
                                 // A1.8: the session ends, streams stop, arms get MAINTENANCE,
                                 // until a restart.
                                 p2.enter_update(Instant::now().as_millis());
                             }
-                            _ => {}
                         }
                     }
                     step(&mut steps, 8, t_mgmt);
@@ -1318,9 +1445,15 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         }
                         d.clamp(now + 1, now + IDLE_MAX_MS)
                     };
+                    // Regular sensor reads (0090; A3.9a item 6): a pass, and so a reading, every
+                    // read period when they apply, session or not.
+                    let due = if p2.sensors_regular() { due.min(now + g7250_radio::telemetry::pending::SENSOR_READ_MS) } else { due };
                     crate::wakes::note(crate::wakes::Task::Net, woke.elapsed().as_micros());
                     let _ = embassy_futures::select::select3(int.wait_for_low(), Timer::at(embassy_time::Instant::from_millis(due)), crate::fault::WAKE.wait()).await;
                     woke = Instant::now();
+                    // An arrival on 1027 would have ended this sleep (INT#): it is no stretch
+                    // without a read (0054).
+                    p2.hp_gap.restart(woke.as_micros(), p2.session.running());
                 }
             }
             Err(e) => {

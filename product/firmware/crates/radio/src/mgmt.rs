@@ -58,6 +58,9 @@ pub struct Stats {
     pub takeovers: u64,
     /// The longest net-loop pass that handled a P2 packet since start, µs (0054 margin).
     pub net_busy_pass_max_us: u64,
+    /// The longest stretch between two checks of port 1027 while a session runs, µs (B2.3
+    /// "High Priority bursts": under 2 ms; 0054; session::GapMeter).
+    pub hp_gap_max_us: u64,
     /// Datagrams not sent because the previous send on their socket was still in its ARP
     /// (dropped, not queued; 0054).
     pub net_send_dropped: u64,
@@ -98,6 +101,11 @@ pub struct Stats {
     pub hp_stale: u64,
     pub hp_resync: u64,
     pub hp_release: u64,
+    /// The short C&C packets already in `drop_port[1..4]` (B11.3; `set_short_drops`).
+    pub short_seen: [u64; 4],
+    /// The packets from outside the subnet already in `drop_port[0..6]` (B11.15;
+    /// `set_subnet_drops`).
+    pub subnet_seen: [u64; 6],
     pub gap_1027: u64,
     pub gap_1029: u64,
     /// DUC I&Q discarded (B10.7): from another source or with no session; from the owner while
@@ -146,6 +154,42 @@ pub const STEP_NAMES: [&[u8]; STEPS] = [
     b"step_send_us",
 ];
 
+/// B11.1: the reason of discarded packets is logged at most once per second per port and reason
+/// (0074). One slot per (port, reason); [`DropReasons::step`] takes that reason's running count
+/// and says how many are new since the slot last logged, when a line is due.
+pub struct DropReasons<const N: usize> {
+    logged: [u64; N],
+    at_ms: [Option<u64>; N],
+}
+
+impl<const N: usize> Default for DropReasons<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> DropReasons<N> {
+    /// A line per (port, reason) at most this often, ms.
+    pub const EVERY_MS: u64 = 1000;
+
+    pub const fn new() -> Self {
+        DropReasons { logged: [0; N], at_ms: [None; N] }
+    }
+
+    /// Slot `i` with its running count `count` at `now`: `Some(n)`, the discards since its last
+    /// line, if there are any and no line of that slot came in the last second; else `None` (they
+    /// go into the next line).
+    pub fn step(&mut self, i: usize, count: u64, now: u64) -> Option<u64> {
+        if count <= self.logged[i] || self.at_ms[i].is_some_and(|t| now - t < Self::EVERY_MS) {
+            return None;
+        }
+        let n = count - self.logged[i];
+        self.logged[i] = count;
+        self.at_ms[i] = Some(now);
+        Some(n)
+    }
+}
+
 impl Stats {
     /// The B11.6a counters of the key path's order filter into Table M-6 (0078): `hp_stale`,
     /// `hp_resync`, `hp_release`; a stale packet is also a discard on its port, so `drop_1027`
@@ -156,6 +200,29 @@ impl Stats {
         self.drop_port[3] = self.drop_port[3].saturating_sub(self.hp_stale).saturating_add(stale);
         (self.hp_stale, self.hp_resync, self.hp_release) = (stale, resync, release);
         new_resyncs
+    }
+
+    /// Short C&C packets per port (B11.3; `Session::short_by_port`, in the order 1024-1027): each
+    /// is a discard on its port, so `drop_1025`, `drop_1026` and `drop_1027` hold them as well
+    /// (B11.1; 0078). As `set_hp_order`, a delta: the other discards of those ports stay.
+    /// `drop_1024`'s share is added where the board sets `drop_1024` from its own counts.
+    pub fn set_short_drops(&mut self, short: [u64; 4]) {
+        for i in 1..4 {
+            self.drop_port[i] = self.drop_port[i] - self.short_seen[i] + short[i];
+        }
+        self.short_seen = short;
+    }
+
+    /// Packets from outside the subnet per port (B11.15; `session::OwnSubnet::outside`, in the
+    /// order 1024, 1025, 1026, 1027, 1029, 7250): each is a discard on its port, so `drop_<port>`
+    /// holds it as well (B11.1). A delta, as `set_short_drops`: call after the board has set the
+    /// ports it sets whole (`drop_1024`, `drop_1029`, `drop_7250`) and after `set_short_drops`.
+    pub fn set_subnet_drops(&mut self, outside: [u64; 6], whole: [bool; 6]) {
+        for i in 0..6 {
+            let seen = if whole[i] { 0 } else { self.subnet_seen[i] };
+            self.drop_port[i] = self.drop_port[i] - seen + outside[i];
+        }
+        self.subnet_seen = outside;
     }
 
     /// The names and values of Table M-6, in its order (0074; 46 names, 0080).
@@ -221,7 +288,9 @@ impl Stats {
             at = mgmt::payload::stat(out, at, n, v).unwrap_or(at);
         }
         // Then this firmware's own; one that does not fit is left out.
-        let items: [(&[u8], u64); 21] = [
+        let items: [(&[u8], u64); 22] = [
+            // First after Table M-6, so that it always fits: the 1027 read gap (0054).
+            (b"hp_gap_max_us", self.hp_gap_max_us),
             (b"mgmt_requests", self.mgmt_requests),
             (b"mgmt_replies", self.mgmt_replies),
             (b"mg_drop_source", self.mgmt_dropped_source),
@@ -282,6 +351,9 @@ pub struct Ctx<'a> {
     /// This build takes a P-RX-2 candidate set (`calset::CANDIDATE_SOURCE`): only a test build
     /// with the app feature `prx2-candidate`; false in every product image.
     pub prx2_candidates: bool,
+    /// The `GET_SENSORS_RAW` reply as the board encoded it from the sensor words it holds
+    /// (0098); empty with no reading yet.
+    pub sensors_raw: &'a [u8],
 }
 
 #[derive(Clone, Copy)]
@@ -334,6 +406,15 @@ pub struct Server<W = [u64; logring::WORDS]> {
     more: bool,
     /// A commanded reset is under way (A1.9 "One commanded reset at a time").
     reset_pending: bool,
+    /// The operator's measurement flag (0105): its cap in mW PEP, 0 with no flag; and whether a
+    /// flag has been set since the start (the first one is at most 5 W). RAM only.
+    #[cfg(feature = "measurement")]
+    measurement_cap: u32,
+    #[cfg(feature = "measurement")]
+    measurement_set_once: bool,
+    /// The flag's drive cap, 0-255 (0105 as amended, a321d95); 0 with no flag.
+    #[cfg(feature = "measurement")]
+    measurement_drive_cap: u8,
     /// The challenge the current authenticated request used (`CHANGE_SECRET` mask, Table M-1).
     used_challenge: [u8; 16],
     /// Effects of the last request for the board (store, network, reset), in order.
@@ -359,70 +440,125 @@ impl Server {
 }
 
 impl<W: logring::Words> Server<W> {
-    pub const fn with_log(ring: logring::Ring<W>) -> Self {
-        Server {
-            repeat: [None; HOSTS],
-            challenges: [None; HOSTS],
-            fails: [None; HOSTS],
-            per_source: RateLimit::new(20, 100),
-            identify_all: RateLimit::new(u16::MAX, 50),
-            identify_off_subnet: RateLimit::new(u16::MAX, 10),
-            net_up_ms: None,
-            window_used: false,
-            stats: Stats {
-                mgmt_requests: 0,
-                mgmt_replies: 0,
-                mgmt_dropped_not_request: 0,
-                mgmt_dropped_source: 0,
-                mgmt_dropped_rate: 0,
-                mgmt_repeats: 0,
-                mgmt_auth_failures: 0,
-                mg_auth_required: 0,
-                discovery_answered: 0,
-                discovery_dropped_rate: 0,
-                discovery_from_port_1024: 0,
-                set_ip_ignored: 0,
-                cw_hang_clamped: 0,
-                cw_speed_clamped: 0,
-                takeovers: 0,
-                net_busy_pass_max_us: 0,
-                net_send_dropped: 0,
-                ll_unprobed: 0,
-                tx_check_first_us: 0,
-                fault_entries: [0; 3],
-                resets: [0; 5],
-                wakes_per_s: [0; 5],
-                busy_us_per_s: [0; 5],
-                console_dropped: 0,
-                hp_rx: 0,
-                steps: [0; STEPS],
-                mgmt_dropped_cap: 0,
-                gen1024_ignored: 0,
-                cap_rate_drop: 0,
-                notowner_drop: 0,
-                reg7250_drop: 0,
-                icmp_unreach: 0,
-                hp_stale: 0,
-                hp_resync: 0,
-                hp_release: 0,
-                gap_1027: 0,
-                gap_1029: 0,
-                duc_foreign: 0,
-                duc_not_tx: 0,
-                duc_cw_drop: 0,
-                duc_fifo_drop: 0,
-                drop_port: [0; 7],
-                trip_count: 0,
-            },
-            writer: None,
-            writer_executing: false,
-            own: None,
-            more: false,
-            reset_pending: false,
-            used_challenge: [0; 16],
-            effects: heapless::Vec::new(),
-            log: Log(ring),
+    /// A server with `ring` as its log. Made by [`Self::init_at`], the one place of its initial
+    /// values.
+    pub fn with_log(ring: logring::Ring<W>) -> Self {
+        let mut s = core::mem::MaybeUninit::<Self>::uninit();
+        // SAFETY: `init_at` writes every field (`_every_field_is_written`).
+        unsafe {
+            Self::init_at(s.as_mut_ptr(), ring);
+            s.assume_init()
         }
+    }
+
+    /// Write a new server with `ring` as its log at `p`, field by field: the board's static is
+    /// made in place, with no 14-KB temporary on the stack that is then moved
+    /// (board/check-stack.py).
+    ///
+    /// # Safety
+    /// `p` is valid for writes and aligned. What it held is overwritten without a drop.
+    pub unsafe fn init_at(p: *mut Self, ring: logring::Ring<W>) {
+        use core::ptr::addr_of_mut;
+        // SAFETY: the caller's.
+        unsafe {
+            addr_of_mut!((*p).repeat).write([None; HOSTS]);
+            addr_of_mut!((*p).challenges).write([None; HOSTS]);
+            addr_of_mut!((*p).fails).write([None; HOSTS]);
+            addr_of_mut!((*p).per_source).write(RateLimit::new(20, 100));
+            addr_of_mut!((*p).identify_all).write(RateLimit::new(u16::MAX, 50));
+            addr_of_mut!((*p).identify_off_subnet).write(RateLimit::new(u16::MAX, 10));
+            addr_of_mut!((*p).net_up_ms).write(None);
+            addr_of_mut!((*p).window_used).write(false);
+            addr_of_mut!((*p).stats).write(Stats {
+                    mgmt_requests: 0,
+                    mgmt_replies: 0,
+                    mgmt_dropped_not_request: 0,
+                    mgmt_dropped_source: 0,
+                    mgmt_dropped_rate: 0,
+                    mgmt_repeats: 0,
+                    mgmt_auth_failures: 0,
+                    mg_auth_required: 0,
+                    discovery_answered: 0,
+                    discovery_dropped_rate: 0,
+                    discovery_from_port_1024: 0,
+                    set_ip_ignored: 0,
+                    cw_hang_clamped: 0,
+                    cw_speed_clamped: 0,
+                    takeovers: 0,
+                    net_busy_pass_max_us: 0,
+                    hp_gap_max_us: 0,
+                    net_send_dropped: 0,
+                    ll_unprobed: 0,
+                    tx_check_first_us: 0,
+                    fault_entries: [0; 3],
+                    resets: [0; 5],
+                    wakes_per_s: [0; 5],
+                    busy_us_per_s: [0; 5],
+                    console_dropped: 0,
+                    hp_rx: 0,
+                    steps: [0; STEPS],
+                    mgmt_dropped_cap: 0,
+                    gen1024_ignored: 0,
+                    cap_rate_drop: 0,
+                    notowner_drop: 0,
+                    reg7250_drop: 0,
+                    icmp_unreach: 0,
+                    hp_stale: 0,
+                    hp_resync: 0,
+                    hp_release: 0,
+                    short_seen: [0; 4],
+                    subnet_seen: [0; 6],
+                    gap_1027: 0,
+                    gap_1029: 0,
+                    duc_foreign: 0,
+                    duc_not_tx: 0,
+                    duc_cw_drop: 0,
+                    duc_fifo_drop: 0,
+                    drop_port: [0; 7],
+                    trip_count: 0,
+                });
+            addr_of_mut!((*p).writer).write(None);
+            addr_of_mut!((*p).writer_executing).write(false);
+            addr_of_mut!((*p).own).write(None);
+            addr_of_mut!((*p).more).write(false);
+            addr_of_mut!((*p).reset_pending).write(false);
+            #[cfg(feature = "measurement")]
+            addr_of_mut!((*p).measurement_cap).write(0);
+            #[cfg(feature = "measurement")]
+            addr_of_mut!((*p).measurement_set_once).write(false);
+            #[cfg(feature = "measurement")]
+            addr_of_mut!((*p).measurement_drive_cap).write(0);
+            addr_of_mut!((*p).used_challenge).write([0; 16]);
+            addr_of_mut!((*p).effects).write(heapless::Vec::new());
+            addr_of_mut!((*p).log).write(Log(ring));
+        }
+    }
+
+    /// Fails to compile when a field is added to the server and not to [`Self::init_at`]: the
+    /// pattern names every field, with no `..`.
+    #[allow(dead_code)]
+    fn _every_field_is_written(s: &Self) {
+        let Server { repeat: _, challenges: _, fails: _, per_source: _, identify_all: _, identify_off_subnet: _, net_up_ms: _, window_used: _, stats: _, writer: _, writer_executing: _, own: _, more: _, reset_pending: _, #[cfg(feature = "measurement")] measurement_cap: _, #[cfg(feature = "measurement")] measurement_set_once: _, #[cfg(feature = "measurement")] measurement_drive_cap: _, used_challenge: _, effects: _, log: _ } = s;
+    }
+
+    /// The measurement flag's cap in mW PEP, 0 with no flag (0105).
+    #[cfg(feature = "measurement")]
+    pub fn measurement_cap(&self) -> u32 {
+        self.measurement_cap
+    }
+
+    /// The measurement flag's drive cap, 0-255; 0 with no flag (0105, a321d95).
+    #[cfg(feature = "measurement")]
+    pub fn measurement_drive_cap(&self) -> u8 {
+        self.measurement_drive_cap
+    }
+
+    /// A session end or a fault entry cleared the flag (0105 point 3; the board mirrors the TX
+    /// core's flag here).
+    #[cfg(feature = "measurement")]
+    pub fn clear_measurement(&mut self) {
+        self.measurement_cap = 0;
+        self.measurement_drive_cap = 0;
     }
 
     /// The network came up: the first-secret window starts (A1.10).
@@ -514,6 +650,14 @@ impl<W: logring::Words> Server<W> {
         };
         self.stats.mgmt_requests += 1;
         let cmd = req.command.unwrap();
+        // 0105: a release does not know SET_MEASUREMENT_FLAG: 16, as any unknown command. Its
+        // handler and state are in a measurement build only (feature `measurement`).
+        if cmd == Command::SetMeasurementFlag && !cfg!(feature = "measurement") {
+            if !self.source_ok(src, false, ctx) || !self.rate_ok(src, false, ctx) {
+                return None;
+            }
+            return self.reply(out, req.header.request_id, req.header.command, Status::UnknownCommand, &[]);
+        }
         let identify = cmd == Command::Identify;
         if !self.source_ok(src, identify, ctx) {
             return None;
@@ -593,7 +737,7 @@ impl<W: logring::Words> Server<W> {
 
     fn source_ok(&mut self, src: Addr, identify: bool, ctx: &Ctx<'_>) -> bool {
         let ok = !is_broadcast_source(src.0, ctx.own_ip, ctx.own_mask)
-            && (identify || (netcfg::valid_mask(ctx.own_mask) && netcfg::in_subnet(ctx.own_ip, ctx.own_mask, src.0)));
+            && (identify || netcfg::own_subnet(ctx.own_ip, ctx.own_mask, src.0));
         if !ok {
             self.stats.mgmt_dropped_source += 1;
             self.stats.drop_port[6] += 1;
@@ -613,7 +757,7 @@ impl<W: logring::Words> Server<W> {
         let mut ok = true;
         if identify {
             ok = self.identify_all.allow([0; 4], 0, now);
-            let inside = netcfg::valid_mask(ctx.own_mask) && netcfg::in_subnet(ctx.own_ip, ctx.own_mask, src.0);
+            let inside = netcfg::own_subnet(ctx.own_ip, ctx.own_mask, src.0);
             if ok && !inside {
                 ok = self.identify_off_subnet.allow([0; 4], 0, now);
             }
@@ -690,6 +834,9 @@ impl<W: logring::Words> Server<W> {
             }
             Command::GetConfig => write::config_reply(ctx.config, p).map_or((Status::TooLarge, 0), |n| (Status::Ok, n)),
             Command::GetCalibration => copy(p, ctx.calibration),
+            // 0098: a read, no authentication, with or without a session; reading
+            // changes nothing.
+            Command::GetSensorsRaw => copy(p, ctx.sensors_raw),
             Command::SetFirstSecret => self.set_first_secret(src, req.payload, ctx),
             Command::ReadLog => self.read_log(req.payload, p),
             Command::UpdateStatus => {
@@ -719,4 +866,79 @@ fn copy(p: &mut [u8], src: &[u8]) -> (Status, usize) {
     }
     p[..src.len()].copy_from_slice(src);
     (Status::Ok, src.len())
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+
+    #[test]
+    fn short_and_stale_packets_count_in_drop_port_beside_their_own_counters_b11_1() {
+        // L1 and L2 for Table M-6: short packets on 1025-1027 and stale ones on 1027 are discards
+        // of their port; the other discards of a port stay (deltas), and nothing counts twice.
+        let mut s = Stats::default();
+        s.drop_port[3] = 2; // other discards of 1027 already counted
+        s.set_hp_order(3, 0, 0);
+        s.set_short_drops([1, 4, 5, 6]);
+        assert_eq!(&s.drop_port[1..4], &[4, 5, 2 + 3 + 6]);
+        // Copied again every pass: only what is new adds.
+        s.set_hp_order(4, 0, 0);
+        s.set_short_drops([1, 4, 7, 6]);
+        s.set_short_drops([1, 4, 7, 6]);
+        assert_eq!(&s.drop_port[1..4], &[4, 7, 2 + 4 + 6]);
+        assert_eq!(s.short_seen, [1, 4, 7, 6]);
+    }
+
+    #[test]
+    fn packets_from_outside_the_subnet_count_in_their_port_b11_15() {
+        // B11.1, B11.15: each is a discard of its port. Ports the board sets whole every pass
+        // (1024, 1029, 7250) get the count added on top; the others (1025-1027) take the delta,
+        // so the short and stale packets already there stay.
+        let mut s = Server::new().stats;
+        s.drop_port[2] = 3; // short packets of 1026, already counted
+        let whole = [true, false, false, false, true, true];
+        for pass in 0..3 {
+            // The board's whole ports, set again every pass.
+            (s.drop_port[0], s.drop_port[4], s.drop_port[5]) = (10, 20, 30);
+            s.set_subnet_drops([1, 0, 2, 4, 5, 6], whole);
+            assert_eq!(s.drop_port[..6], [11, 0, 3 + 2, 4, 25, 36], "pass {pass}");
+        }
+        (s.drop_port[0], s.drop_port[4], s.drop_port[5]) = (10, 20, 30);
+        s.set_subnet_drops([2, 1, 2, 4, 5, 9], whole);
+        assert_eq!(s.drop_port[..6], [12, 1, 5, 4, 25, 39], "only what is new adds on the delta ports");
+        assert_eq!(s.drop_port[6], 0, "7251 is the management server's own (A1.10)");
+    }
+
+    #[test]
+    fn the_reason_is_logged_at_most_once_per_second_per_port_and_reason_b11_1() {
+        let mut d = DropReasons::<2>::new();
+        assert_eq!(d.step(0, 0, 0), None, "nothing discarded");
+        assert_eq!(d.step(0, 3, 10), Some(3));
+        assert_eq!(d.step(0, 5, 500), None, "within the second: held");
+        assert_eq!(d.step(1, 1, 500), Some(1), "another reason has its own second");
+        assert_eq!(d.step(0, 5, 1009), None);
+        assert_eq!(d.step(0, 5, 1010), Some(2), "the held ones in the next line");
+        assert_eq!(d.step(0, 5, 5000), None, "nothing new: no line");
+        assert_eq!(d.step(0, 6, 5001), Some(1));
+    }
+
+    #[test]
+    fn multicast_sources_are_broadcast_ones_and_a_reply_may_fill_its_buffer_item_22() {
+        // A1.10: no answer to a multicast (224.0.0.0/4 and above) or broadcast source; 223.x is
+        // an ordinary address.
+        let (own, mask) = ([192, 168, 1, 20], [255, 255, 255, 0]);
+        assert!(is_broadcast_source([224, 0, 0, 1], own, mask));
+        assert!(!is_broadcast_source([223, 255, 255, 1], own, mask));
+        // A payload exactly the size of the reply buffer is copied; one byte more is TooLarge.
+        let mut p = [0u8; 4];
+        assert_eq!(copy(&mut p, &[1, 2, 3, 4]), (Status::Ok, 4));
+        assert_eq!(copy(&mut p, &[1, 2, 3, 4, 5]), (Status::TooLarge, 0));
+        // GET_CONFIG with a stored configuration it cannot decode: given back as it is when it
+        // fits exactly, not at all when it does not.
+        let stored = [11u8, 4, 1, 2, 3, 4]; // an allow list of 4 bytes: not a multiple of 5
+        let mut p = [0u8; 6];
+        assert_eq!(write::config_reply(&stored, &mut p), Some(6));
+        assert_eq!(&p, &stored);
+        assert_eq!(write::config_reply(&stored, &mut [0u8; 5]), None);
+    }
 }

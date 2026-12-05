@@ -20,6 +20,89 @@ pub enum CnC {
     HighPriority,
 }
 
+/// The receiving port of each C&C kind, in the order of `CnC` (B2.4a): General on 1024,
+/// DDC-specific on 1025, DUC-specific on 1026, High Priority on 1027. Also the index of the
+/// kind's `drop_<port>` in Table M-6 (`Stats::drop_port`).
+pub const CNC_PORTS: [u16; 4] = [1024, 1025, 1026, 1027];
+
+/// B5.8: on a link below 100 Mbit/s every High Priority packet with the run bit set, and every
+/// `CAP_REQUEST`, is answered with one register packet holding `LINK_STATUS` (refusal reason 1)
+/// and `STREAM_STATUS` (reason 8), to the sender. The two kinds share the limits: at most once
+/// per 100 ms per source IP address and port, and 10 per second in total (0020 §20; 0022 §73
+/// item 7). A `CAP_REQUEST` is in addition answered with the record, under B4.4's own limits.
+/// (Which reason each stream byte carries on a slow link is 0110's.)
+pub struct SlowLinkAnswer {
+    last: g7250_proto::ratelimit::Spaced<8>,
+    total: g7250_proto::ratelimit::RateLimit<1>,
+}
+
+impl Default for SlowLinkAnswer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SlowLinkAnswer {
+    pub const MIN_MS: u64 = 100;
+    pub const PER_SECOND: u16 = 10;
+    /// `STREAM_STATUS` on a slow link (0110: the radio-wide order 10, 8, 9): every stream
+    /// byte reads 8, not running, whatever the run bit (Table B8-3; B5.8).
+    pub const STREAM_STATUS: u32 = crate::stream::register(8, 8, 8, 8);
+
+    pub const fn new() -> Self {
+        SlowLinkAnswer { last: g7250_proto::ratelimit::Spaced::new(), total: g7250_proto::ratelimit::RateLimit::new(u16::MAX, Self::PER_SECOND) }
+    }
+
+    /// A run request or a `CAP_REQUEST` from `from` at `now` on a slow link: the pairs to send to
+    /// it, or `None` when a limit holds them back.
+    pub fn answer(&mut self, from: Addr, now: u64, link_status: u32) -> Option<[(u16, u32); 2]> {
+        (self.last.allow(from.0, from.1, now, Self::MIN_MS) && self.total.allow([0; 4], 0, now))
+            .then_some([(crate::regmap::addr::LINK_STATUS, link_status), (crate::regmap::addr::STREAM_STATUS, Self::STREAM_STATUS)])
+    }
+}
+
+/// The ports B11.15 confines to the radio's own subnet, in the order of their `drop_<port>`
+/// (Table M-6): the C&C ports, then DUC I&Q on 1029 and the register packets on 7250. Discovery and
+/// Set IP on 1024 are not C&C packets and keep their own rules (B3.2, B3.9).
+pub const SUBNET_PORTS: [u16; 6] = [1024, 1025, 1026, 1027, 1029, 7250];
+/// `OwnSubnet` index of DUC I&Q (1029) and of the register packets (7250).
+pub const SUBNET_1029: usize = 4;
+pub const SUBNET_7250: usize = 5;
+
+/// B11.15: a C&C, DUC I&Q or register packet whose source is outside the radio's own subnet
+/// (the address and netmask in force: A1.6 C-1 static, or the DHCP lease or the link-local
+/// address in use) is discarded whole (B11.1) before anything sees it: no session, no takeover,
+/// no set-up kept, no register answer. The board sets the subnet at the start of every pass and
+/// asks `admit` first at each of P2's entry points. Until it is set the mask is unusable and
+/// nothing is taken (fail closed).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OwnSubnet {
+    ip: [u8; 4],
+    mask: [u8; 4],
+    /// Discarded per port, in the order of [`SUBNET_PORTS`].
+    pub outside: [u64; 6],
+}
+
+impl OwnSubnet {
+    pub const fn new() -> Self {
+        OwnSubnet { ip: [0; 4], mask: [0; 4], outside: [0; 6] }
+    }
+
+    /// The address and netmask in force.
+    pub fn set(&mut self, ip: [u8; 4], mask: [u8; 4]) {
+        (self.ip, self.mask) = (ip, mask);
+    }
+
+    /// A packet from `from` on port `SUBNET_PORTS[i]`: true to go on; false to discard it, counted.
+    pub fn admit(&mut self, i: usize, from: Addr) -> bool {
+        let ok = g7250_proto::netcfg::own_subnet(self.ip, self.mask, from.0);
+        if !ok {
+            self.outside[i] += 1;
+        }
+        ok
+    }
+}
+
 impl CnC {
     /// Minimum payload length (Table B11-1); shorter packets are discarded whole (B11.3).
     pub const fn min_len(self) -> usize {
@@ -32,8 +115,18 @@ impl CnC {
 
 /// Bytes of a High Priority packet ([P2], 1444 bytes) that this firmware parses: byte 4 (run,
 /// PTT), 5 (CWX), 329-332 (DUC0 frequency, A3.9), and up to 345 (drive level, B10.8, for the key
-/// sequence). The net loop reads only these over SPI (0054) and zero-fills the rest.
-pub const HP_BYTES_USED: usize = 346;
+/// sequence); and, once P-RF-4 is set, byte 1443 (the step attenuator, 0101), so the
+/// whole packet. The net loop reads only these over SPI (0054) and zero-fills the rest. The whole
+/// packet costs about 0.55 ms more SPI per packet at 16 MHz: checked against 0054 when P-RF-4
+/// comes; until then byte 1443 has no use and is not read.
+///
+/// TRIPWIRE for P-RF-4 (fw re-review N1): before setting P-RF-4, do not keep this switch to
+/// 1444. Read byte 1443 alone instead, at its offset in the socket's receive buffer (the
+/// datagram's start plus 1443), next to the first 346 bytes, so that a High Priority packet
+/// costs no more SPI time than today (B2.3 "High Priority bursts": 1027 read at least every
+/// 2 ms). The test `byte_1443_is_read_from_the_wire_once_p_rf_4_is_set_0101` then checks that
+/// read.
+pub const HP_BYTES_USED: usize = if crate::frontend::P_RF_4.is_some() { 1444 } else { 346 };
 /// Bytes of a DDC-specific packet that this firmware parses (7, 18-19, 22; Table B6-2).
 pub const DDC_BYTES_USED: usize = 64;
 
@@ -185,6 +278,131 @@ impl SetupFirst {
     }
 }
 
+/// Whether a High Priority packet of the running session's owner goes on to the session layer
+/// ([`Session::on_cnc`]): not if the order filter of B11.6a discards it. A discarded packet has
+/// no effect (B11.1): it feeds no session watchdog, run and stop alike (B5.6), stops nothing,
+/// retunes nothing; it goes to the key path alone, which counts it and takes a release from it.
+/// A packet too short to hold its number is left to the length check of the session layer.
+pub fn hp_reaches_session(order: &g7250_safety::hp_order::HpOrder, p: &[u8]) -> bool {
+    match p {
+        [a, b, c, d, ..] => !order.discards(u32::from_be_bytes([*a, *b, *c, *d])),
+        _ => true,
+    }
+}
+
+/// The P2 receive sockets the net loop reads in its pass, besides 1024 (B2.4a).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum P2Socket {
+    /// 1027.
+    HighPriority,
+    /// 1025.
+    DdcSpecific,
+    /// 1026.
+    DucSpecific,
+    /// 1029, DUC I&Q.
+    DucIq,
+    /// 7250.
+    Registers,
+}
+
+/// The receive buffer the net loop reads a datagram into: a whole [P2] datagram.
+pub const RX_BUF: usize = 1444;
+
+impl P2Socket {
+    /// The most bytes one datagram of this socket costs over SPI: what the net loop reads of it.
+    /// High Priority and DDC-specific: only the bytes the firmware parses (0054). The others: up
+    /// to the whole receive buffer, whatever the host sent.
+    pub const fn spi_bytes(self) -> usize {
+        match self {
+            P2Socket::HighPriority => HP_BYTES_USED,
+            P2Socket::DdcSpecific => DDC_BYTES_USED,
+            P2Socket::DucSpecific | P2Socket::DucIq | P2Socket::Registers => RX_BUF,
+        }
+    }
+}
+
+/// High Priority datagrams read per check of 1027, and DUC I&Q datagrams per pass: what each
+/// 4 KB socket holds (two datagrams, Table B2-2; 0053), so that a burst is read within the time
+/// two packets take to arrive (T-B5-20).
+pub const HP_DUC_PER_PASS: usize = 2;
+
+/// One pass of the net loop over the P2 sockets, after 1024: (socket, datagrams at most). Port
+/// 1027 is checked before and after every other entry, and every other entry takes one datagram,
+/// so at most one datagram (≤ 1444 bytes, about 0.75 ms over SPI) is read between two checks of
+/// 1027 (B2.3 "High Priority bursts": 1027 read at least every 2 ms; 0054). DUC I&Q has two
+/// entries, so the pass still empties its socket (T-B5-20).
+pub const P2_PASS: [(P2Socket, usize); 11] = [
+    (P2Socket::HighPriority, HP_DUC_PER_PASS),
+    (P2Socket::DdcSpecific, 1),
+    (P2Socket::HighPriority, HP_DUC_PER_PASS),
+    (P2Socket::DucSpecific, 1),
+    (P2Socket::HighPriority, HP_DUC_PER_PASS),
+    (P2Socket::DucIq, 1),
+    (P2Socket::HighPriority, HP_DUC_PER_PASS),
+    (P2Socket::DucIq, 1),
+    (P2Socket::HighPriority, HP_DUC_PER_PASS),
+    (P2Socket::Registers, 1),
+    (P2Socket::HighPriority, HP_DUC_PER_PASS),
+];
+
+/// The longest stretch the net loop spends between two checks of port 1027 while a session
+/// runs, in µs (`GET_STATS` `hp_gap_max_us`). B2.3 "High Priority bursts" (0054): with two
+/// datagrams in the socket buffer, port 1027 must be read at least every 2 ms. A sleep that INT#
+/// ends (an arrival on 1027 wakes the loop) and flash work (exempt, B2.3 "Flash work") restart the
+/// reference without counting; every other wait counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GapMeter {
+    from_us: Option<u64>,
+    /// The longest stretch seen since the start.
+    pub max_us: u64,
+}
+
+impl GapMeter {
+    pub const fn new() -> Self {
+        GapMeter { from_us: None, max_us: 0 }
+    }
+
+    /// A check of port 1027 at `now_us` (whether or not a datagram was waiting). `session`: a
+    /// session runs; without one nothing is measured.
+    pub fn check(&mut self, now_us: u64, session: bool) {
+        if !session {
+            self.from_us = None;
+            return;
+        }
+        if let Some(f) = self.from_us {
+            self.max_us = self.max_us.max(now_us - f);
+        }
+        self.from_us = Some(now_us);
+    }
+
+    /// Back from a sleep that INT# ends, or from flash work: the stretch starts again at `now_us`.
+    pub fn restart(&mut self, now_us: u64, session: bool) {
+        self.from_us = session.then_some(now_us);
+    }
+}
+
+/// The owner's High Priority packet `p` (whole, B11.3) while its session runs, before the session
+/// layer (the board's routing, p2.rs; B11.6a, B5.6; 0108 (a)). Returns true if it goes on
+/// to [`Session::on_cnc`] (and a run packet then to the key path with its fields, as always):
+/// - a stop (run bit 0) takes part in the numbering through `KeyPath::stop_packet`, with PTT and
+///   CWX read as 0 whatever its bits say, and none of its other fields applied; acted on, it goes
+///   on (the session layer ends the session); discarded, the session runs on, and its 0s still
+///   release the request the radio is keyed by;
+/// - a run packet that the order filter discards goes to the key path alone, which counts it and
+///   takes a release from it; it feeds no watchdog, retunes nothing.
+pub fn hp_before_session(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safety::tx::TxCore, ctx: &g7250_safety::tx::KeyContext, rf: &mut impl g7250_safety::keypath::Keyer, p: &[u8], now: u64) -> bool {
+    let [a, b, c, d, _, ..] = p else { return true };
+    let seq = u32::from_be_bytes([*a, *b, *c, *d]);
+    if p[4] & 0x01 == 0 {
+        return key.stop_packet(seq, now, tx, rf);
+    }
+    if key.order.discards(seq) {
+        key.on_high_priority(g7250_safety::keypath::Requests::parse(p), now, tx, ctx, rf);
+        return false;
+    }
+    true
+}
+
 /// High Priority bytes 9-12: the DDC0 phase word, MSB first (B6.8; [P2] High Priority packet).
 fn hp_word(p: &[u8]) -> u32 {
     u32::from_be_bytes([p[9], p[10], p[11], p[12]])
@@ -217,6 +435,9 @@ pub struct Session {
     pub ddc0_word: Option<u32>,
     /// Count of C&C packets discarded as short (B11.3).
     pub short_discarded: u64,
+    /// The same, per receiving port ([`CNC_PORTS`]): each is a discard on its port, so it counts
+    /// in that port's `drop_<port>` as well (B11.1; 0078).
+    pub short_by_port: [u64; 4],
 }
 
 impl Default for Session {
@@ -227,7 +448,7 @@ impl Default for Session {
 
 impl Session {
     pub const fn new() -> Self {
-        Session { owner: None, last_cnc_ms: 0, kept: [None; KEPT], last_owner: None, last_host: None, general: None, ddc: None, duc_setup: None, ended_destination: None, ptt: false, ddc0_word: None, short_discarded: 0 }
+        Session { owner: None, last_cnc_ms: 0, kept: [None; KEPT], last_owner: None, last_host: None, general: None, ddc: None, duc_setup: None, ended_destination: None, ptt: false, ddc0_word: None, short_discarded: 0, short_by_port: [0; 4] }
     }
 
     pub fn owner(&self) -> Option<Addr> {
@@ -281,12 +502,24 @@ impl Session {
         k
     }
 
+    /// B11.3: a C&C packet shorter than its [P2] length is discarded whole and counted
+    /// (`short_discarded`). True if `p` is such a packet. The board asks this before anything acts
+    /// on the packet (p2.rs: the session, the key path, the DUC settings, the gap counter), so a
+    /// short packet from the owner changes nothing; `on_cnc` asks the same.
+    pub fn discard_short(&mut self, kind: CnC, p: &[u8]) -> bool {
+        let short = p.len() < kind.min_len();
+        if short {
+            self.short_discarded += 1;
+            self.short_by_port[kind as usize] += 1;
+        }
+        short
+    }
+
     /// A C&C packet from `from`. `link_ok`: link up at 100 Mbit/s or more (B5.8). Returns the
     /// events in order (at most two: an end, then a start).
     pub fn on_cnc(&mut self, from: Addr, kind: CnC, p: &[u8], now: u64, link_ok: bool) -> heapless::Vec<Event, 2> {
         let mut ev = heapless::Vec::new();
-        if p.len() < kind.min_len() {
-            self.short_discarded += 1;
+        if self.discard_short(kind, p) {
             return ev;
         }
         let run = kind == CnC::HighPriority && p[4] & 0x01 != 0;
@@ -429,6 +662,104 @@ impl Session {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_slow_link_answer_reads_8_in_every_stream_byte_as_the_stream_rules_give_0110() {
+        // 0110: the answer's STREAM_STATUS is what the stream rules give on a slow link
+        // before any run bit, every byte 8 (DDC0, DUC0, microphone, wideband).
+        assert_eq!(SlowLinkAnswer::STREAM_STATUS, 0x0808_0808);
+        assert_eq!(crate::stream::microphone(false, false, false), 8);
+        assert_eq!(SlowLinkAnswer::STREAM_STATUS & 0xFF, 8, "DDC0");
+        assert_eq!(SlowLinkAnswer::STREAM_STATUS >> 16 & 0xFF, crate::stream::microphone(false, false, false) as u32, "microphone");
+    }
+
+    #[test]
+    fn on_a_slow_link_run_requests_and_cap_requests_share_one_answer_limit_b5_8_t_b5_12() {
+        // T-B5-12: each run request and each CAP_REQUEST gets LINK_STATUS and STREAM_STATUS (8),
+        // at most once per 100 ms per source, 10 per second in total.
+        let mut s = SlowLinkAnswer::new();
+        let a = ([192, 168, 1, 5], 50000);
+        let ls = 10 | 1 << 24; // 10 Mbit/s, refusal reason 1
+        let want = Some([(crate::regmap::addr::LINK_STATUS, ls), (crate::regmap::addr::STREAM_STATUS, SlowLinkAnswer::STREAM_STATUS)]);
+        assert_eq!(s.answer(a, 0, ls), want, "a run request");
+        assert_eq!(s.answer(a, 50, ls), None, "a CAP_REQUEST 50 ms later: the same source's limit");
+        assert_eq!(s.answer(a, 100, ls), None, "exactly 100 ms is not more than 100 ms (ratelimit::apart)");
+        assert_eq!(s.answer(a, 101, ls), want);
+        // Another source has its own 100 ms, under the total of 10 per second.
+        let mut s = SlowLinkAnswer::new();
+        let got = (0..12u16).filter(|&i| s.answer(([192, 168, 1, 10], 40000 + i), 5 * i as u64, ls).is_some()).count();
+        assert_eq!(got, 10, "10 per second in total");
+    }
+
+    #[test]
+    fn a_source_outside_the_subnet_is_discarded_on_every_p2_port_and_counted_there_b11_15() {
+        // T-B11-12: the image took 10.99.0.20 on a static 192.168.1.20/24. Per port of B11.15:
+        // a source inside is taken, one outside is discarded and counted on that port only.
+        let inside = ([192, 168, 1, 7], 50000);
+        let outside = ([10, 99, 0, 20], 50000);
+        for i in 0..SUBNET_PORTS.len() {
+            let mut f = OwnSubnet::new();
+            assert!(!f.admit(i, inside), "port {}: nothing is taken before the subnet is set", SUBNET_PORTS[i]);
+            f = OwnSubnet::new();
+            f.set([192, 168, 1, 20], [255, 255, 255, 0]);
+            assert!(f.admit(i, inside), "port {}", SUBNET_PORTS[i]);
+            assert!(!f.admit(i, outside), "port {}", SUBNET_PORTS[i]);
+            assert!(!f.admit(i, ([192, 168, 2, 7], 1024)), "port {}: behind a router", SUBNET_PORTS[i]);
+            let mut want = [0u64; 6];
+            want[i] = 2;
+            assert_eq!(f.outside, want, "counted on port {} only", SUBNET_PORTS[i]);
+        }
+        assert_eq!((&SUBNET_PORTS[..4], SUBNET_PORTS[SUBNET_1029], SUBNET_PORTS[SUBNET_7250]), (&CNC_PORTS[..], 1029, 7250));
+        assert_eq!(CnC::General as usize, 0);
+        assert_eq!(CnC::HighPriority as usize, 3, "a CnC kind is its SUBNET_PORTS index");
+    }
+
+    #[test]
+    fn the_subnet_in_force_follows_an_address_change_at_once_b11_15() {
+        // A DHCP lease, a SET_CONFIG or a link-local fall-back changes the address: the next pass
+        // sets it, and from then on the old subnet is outside.
+        let mut f = OwnSubnet::new();
+        f.set([192, 168, 1, 20], [255, 255, 255, 0]);
+        assert!(f.admit(3, ([192, 168, 1, 7], 1)));
+        f.set([10, 0, 0, 5], [255, 255, 255, 0]);
+        assert!(!f.admit(3, ([192, 168, 1, 7], 1)), "the old subnet");
+        assert!(f.admit(3, ([10, 0, 0, 7], 1)), "the new one");
+        // 0111: while link-local any source is inside, the old subnet's hosts included.
+        f.set([169, 254, 7, 9], [255, 255, 0, 0]);
+        assert!(f.admit(3, ([169, 254, 200, 1], 1)), "the link-local /16");
+        assert!(f.admit(3, ([192, 168, 1, 7], 1)), "any source while link-local (0111)");
+        f.set([192, 168, 1, 20], [0, 0, 0, 0]);
+        assert!(!f.admit(3, ([192, 168, 1, 7], 1)), "an unusable mask takes nothing");
+    }
+
+    #[test]
+    fn an_outside_host_neither_starts_a_session_nor_takes_one_over_when_admit_comes_first_b11_15() {
+        // The board's order (p2.rs): admit, then the session. An outside host's run bit starts
+        // nothing, and against a running owner takes nothing over; its General packet is kept
+        // nowhere for a later start (B5.1a).
+        let mut f = OwnSubnet::new();
+        f.set([192, 168, 1, 20], [255, 255, 255, 0]);
+        let mut s = Session::new();
+        let mut hp = [0u8; 1444];
+        hp[4] = 0x01;
+        let general = [0u8; 60];
+        let outside = ([10, 99, 0, 20], 50000);
+        let feed = |s: &mut Session, f: &mut OwnSubnet, from: Addr, kind: CnC, p: &[u8], now: u64| {
+            if f.admit(kind as usize, from) {
+                s.on_cnc(from, kind, p, now, true)
+            } else {
+                heapless::Vec::new()
+            }
+        };
+        assert!(feed(&mut s, &mut f, outside, CnC::General, &general, 0).is_empty());
+        assert!(feed(&mut s, &mut f, outside, CnC::HighPriority, &hp, 1).is_empty());
+        assert_eq!(s.owner(), None, "no session from outside");
+        let owner = ([192, 168, 1, 7], 50000);
+        assert!(!feed(&mut s, &mut f, owner, CnC::HighPriority, &hp, 2).is_empty());
+        assert!(feed(&mut s, &mut f, outside, CnC::HighPriority, &hp, 3).is_empty());
+        assert_eq!(s.owner(), Some(owner), "no takeover from outside");
+        assert_eq!(f.outside, [1, 0, 0, 2, 0, 0]);
+    }
+
     const A: Addr = ([192, 168, 1, 5], 50000);
     const B: Addr = ([192, 168, 1, 6], 50001);
 
@@ -543,6 +874,76 @@ mod tests {
         let mut dc = d.clone();
         dc[DDC_BYTES_USED..].fill(0);
         assert_eq!(Ddc::parse(&d), Ddc::parse(&dc));
+    }
+
+    #[test]
+    fn the_p2_pass_reads_at_most_one_datagram_between_two_checks_of_1027() {
+        // 0054: between two checks of 1027 at most one datagram, whatever its socket.
+        let mut since = 0;
+        for (s, n) in P2_PASS {
+            if s == P2Socket::HighPriority {
+                assert_eq!(n, HP_DUC_PER_PASS, "each check empties the socket");
+                since = 0;
+            } else {
+                since += n * s.spi_bytes();
+                assert!(since <= RX_BUF, "{since} bytes between two checks of 1027 at {s:?}");
+            }
+        }
+        assert_eq!((P2_PASS[0].0, P2_PASS[P2_PASS.len() - 1].0), (P2Socket::HighPriority, P2Socket::HighPriority), "1027 first and last");
+        // Every other socket once per pass at least; DUC I&Q twice (T-B5-20).
+        let count = |s: P2Socket| P2_PASS.iter().filter(|e| e.0 == s).map(|e| e.1).sum::<usize>();
+        assert_eq!(count(P2Socket::DucIq), HP_DUC_PER_PASS);
+        for s in [P2Socket::DdcSpecific, P2Socket::DucSpecific, P2Socket::Registers] {
+            assert_eq!(count(s), 1, "{s:?}");
+        }
+        // One full datagram is the worst between two checks: about 0.72 ms at 16 MHz SPI, under
+        // the 2 ms with the two High Priority reads (2 x 346 bytes) around it.
+        let worst_us = (RX_BUF + 2 * HP_BYTES_USED) * 8 * 1_000_000 / 16_000_000;
+        assert!(worst_us < 2_000, "{worst_us}");
+    }
+
+    #[test]
+    fn the_gap_meter_counts_busy_stretches_between_1027_checks_only_in_a_session() {
+        let mut g = GapMeter::new();
+        // No session: nothing measured.
+        g.check(0, false);
+        g.check(5_000, false);
+        assert_eq!(g.max_us, 0);
+        // A session: the stretches between checks.
+        g.check(10_000, true);
+        g.check(10_400, true);
+        g.check(11_900, true);
+        assert_eq!(g.max_us, 1_500);
+        // A sleep that INT# ends (or flash work): the time before the restart does not count.
+        g.restart(20_000, true);
+        g.check(20_300, true);
+        assert_eq!(g.max_us, 1_500);
+        // A wait that is not ended by INT# (no restart) counts in full.
+        g.check(22_600, true);
+        assert_eq!(g.max_us, 2_300);
+        // The session ends: the next one starts afresh, the maximum stays.
+        g.check(23_000, false);
+        g.check(90_000, true);
+        g.check(90_100, true);
+        assert_eq!(g.max_us, 2_300);
+        g.restart(95_000, false);
+        g.check(99_000, true);
+        assert_eq!(g.max_us, 2_300, "a restart without a session sets no reference");
+    }
+
+    #[test]
+    fn discard_short_counts_each_short_packet_once_and_passes_full_ones() {
+        let mut s = Session::new();
+        for (kind, len) in [(CnC::General, 60), (CnC::DucSpecific, 60), (CnC::DdcSpecific, 1444), (CnC::HighPriority, 1444)] {
+            for short in [0, 1, 5, len - 1] {
+                assert!(s.discard_short(kind, &std::vec![0u8; short]), "{kind:?} {short}");
+            }
+            assert!(!s.discard_short(kind, &std::vec![0u8; len]), "{kind:?} full");
+            assert!(!s.discard_short(kind, &std::vec![0u8; len + 8]), "{kind:?} longer");
+        }
+        assert_eq!(s.short_discarded, 16);
+        assert_eq!(s.short_by_port, [4; 4], "four short ones of each kind, each on its own port");
+        assert_eq!(CNC_PORTS[CnC::DucSpecific as usize], 1026);
     }
 
     #[test]
@@ -701,5 +1102,133 @@ mod tests {
         assert!(!s.running());
         s.on_cnc(A, CnC::HighPriority, &hp(true), 0, true);
         assert_eq!(s.tick(10, true, false), Some(Event::Ended { owner: A, reason: EndReason::LinkDown }));
+    }
+
+    #[test]
+    fn a_stale_high_priority_packet_feeds_no_watchdog_stops_nothing_and_retunes_nothing_b5_6() {
+        // The board's routing (p2.rs): an owner's High Priority packet reaches the session layer
+        // only if the order filter would not discard it; the key path's filter sees every one.
+        use g7250_safety::hp_order::HpOrder;
+        let numbered = |run: bool, seq: u32, word: u32| {
+            let mut p = hp_tuned(run, word);
+            p[..4].copy_from_slice(&seq.to_be_bytes());
+            p
+        };
+        let route = |s: &mut Session, o: &mut HpOrder, p: &[u8], now: u64| {
+            let reaches = hp_reaches_session(o, p);
+            if reaches {
+                s.on_cnc(A, CnC::HighPriority, p, now, true);
+            }
+            o.on_packet(u32::from_be_bytes([p[0], p[1], p[2], p[3]]), now, false, false, None);
+            reaches
+        };
+        let mut s = Session::new();
+        let mut o = HpOrder::new();
+        for n in 1..=4u32 {
+            assert!(route(&mut s, &mut o, &numbered(true, n, 0x1000_0000), n as u64 * 10));
+        }
+        assert!(o.numbered() && s.running());
+        // From 40 ms on, only stale copies (run 1, a stop, again run 1), one every 300 ms: none
+        // reaches the session, so none feeds the watchdog, none stops it, none retunes DDC0.
+        for (i, run) in [true, false, true].into_iter().enumerate() {
+            let t = 340 + 300 * i as u64;
+            assert!(!route(&mut s, &mut o, &numbered(run, 3, 0x2000_0000), t), "stale");
+            assert!(s.running(), "a stale stop stops nothing");
+        }
+        assert_eq!(s.ddc0_word, Some(0x1000_0000), "a stale packet retunes nothing");
+        assert_eq!(o.stale, 3);
+        // The watchdog counts from the last packet acted on (40 ms): it ends the session at 1040.
+        assert_eq!(s.tick(1_039, true, true), None);
+        assert_eq!(s.tick(1_040, true, true), Some(Event::Ended { owner: A, reason: EndReason::Watchdog }));
+        // A packet too short for its number is left to the session layer's own length check.
+        assert!(hp_reaches_session(&o, &[0, 0]));
+    }
+
+    #[test]
+    fn a_restart_by_the_same_host_uses_the_receive_state_before_the_stop_0108() {
+        // 0108's test: host A runs on 14.2 MHz, stops with a packet carrying DDC0 7.1 MHz; the
+        // stop's fields are not applied, so DDC0 stays on 14.2 MHz through the stop, and a
+        // restart that carries A's state keeps it (a host wanting another state sends it with,
+        // or before, the restarting packet: B5.1a).
+        let w = |hz: u64| ((hz << 32) / 122_880_000) as u32;
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::DdcSpecific, &[0u8; 1444], 0, true);
+        s.on_cnc(A, CnC::HighPriority, &hp_tuned(true, w(14_200_000)), 10, true);
+        assert_eq!(s.ddc0_word, Some(w(14_200_000)));
+        s.on_cnc(A, CnC::HighPriority, &hp_tuned(false, w(7_100_000)), 20, true);
+        assert!(!s.running());
+        assert_eq!(s.ddc0_word, Some(w(14_200_000)), "the stop packet does not retune");
+        let e = s.on_cnc(A, CnC::HighPriority, &hp_tuned(true, w(14_200_000)), 30, true);
+        assert!(matches!(e.as_slice(), [Event::Started { restart: true, .. }]));
+        assert_eq!(s.ddc0_word, Some(w(14_200_000)));
+        assert!(s.ddc.is_some(), "the DDC-specific settings carried over");
+    }
+
+    #[test]
+    fn the_board_routing_of_stops_and_stale_packets_0108_and_b5_6() {
+        // fw review L3: the routing p2.rs uses (hp_before_session), with a key path that keys.
+        use g7250_safety::keypath::{KeyPath, Keyer, Requests, UnkeyReason};
+        use g7250_safety::tx::{ARM_MAGIC, ArmContext, KeyContext, KeyPermit, Measured, RfActuator, Source, TxCore};
+        struct Rf;
+        impl RfActuator for Rf {
+            fn unkey(&mut self) {}
+        }
+        impl Keyer for Rf {
+            fn key(&mut self, _p: &KeyPermit<'_>) -> bool {
+                true
+            }
+            fn cw_element(&mut self, _on: bool) {}
+            fn atu_step(&mut self, _now: u64) -> Option<bool> {
+                None
+            }
+        }
+        let m = Measured { bias_words: Some([0; 3]), drive_map: Some(()), power_detector: Some(()), swr_limits: Some(()), temperature: Some(()), supply: Some(()), rf_off: Some(()), tr_timing: Some(()), underrun_ms: Some(50), reset_ram_kept: Some(()), atu: None };
+        let mut tx = TxCore::new(1, &m);
+        let v = tx.token() ^ ARM_MAGIC;
+        tx.write_tx_arm(v, &ArmContext { run: true, watchdog_ok: true, level1_active: true, mode_class_declared: true, ..Default::default() }, &mut Rf);
+        let ctx = KeyContext { freq_in_range: true, rf_path_ready: true, pa_enabled: true, mode_class_declared: true, ..Default::default() };
+        let mut k = KeyPath::new();
+        // Open, as the board sets them at start (0084's and 0085's fail-closed defaults).
+        k.set_closed_bands(0);
+        k.set_band_limits([u32::MAX; g7250_safety::keypath::TX_RANGES.len()]);
+        k.pa_enable(true, &mut tx, &mut Rf);
+        let w = |hz: u64| ((hz << 32) / 122_880_000) as u32;
+        // A High Priority packet: number, run, PTT, DUC0.
+        let pkt = |seq: u32, run: bool, ptt: bool, hz: u64| {
+            let mut p = std::vec![0u8; 1444];
+            p[..4].copy_from_slice(&seq.to_be_bytes());
+            p[4] = run as u8 | (ptt as u8) << 1;
+            p[329..333].copy_from_slice(&w(hz).to_be_bytes());
+            p
+        };
+        // As p2.rs: a packet that goes on reaches the key path with its fields.
+        let send = |k: &mut KeyPath, tx: &mut TxCore, p: &[u8], now: u64| {
+            let on = hp_before_session(k, tx, &ctx, &mut Rf, p, now);
+            if on && p[4] & 1 == 1 {
+                k.on_high_priority(Requests::parse(p), now, tx, &ctx, &mut Rf);
+            }
+            on
+        };
+        for n in 1..=3 {
+            assert!(send(&mut k, &mut tx, &pkt(n, true, false, 14_100_000), n as u64 * 10));
+        }
+        assert!(k.order.numbered());
+        assert!(send(&mut k, &mut tx, &pkt(10, true, true, 14_100_000), 100));
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        // A stale run packet: the key path alone, counted; still keyed (its PTT is 1).
+        assert!(!send(&mut k, &mut tx, &pkt(9, true, true, 21_200_000), 110));
+        assert_eq!((k.keyed(), k.order.stale), (Some(Source::Ptt), 1));
+        // A stale stop whose PTT bit says 1: read as 0 (0108 (a); spec on 7a7a501), so it
+        // releases the key (reason 1); the session runs on (it does not go on).
+        assert!(!send(&mut k, &mut tx, &pkt(9, false, true, 14_100_000), 120));
+        assert_eq!((k.keyed(), k.tx_state() >> 16 & 0xFF), (None, UnkeyReason::Released as u32));
+        assert_eq!(k.order.stale, 2);
+        // Keyed again; a newer stop that carries DUC0 in another range: it goes on (the session
+        // layer ends the session), and its DUC0 is not applied: no retune unkey (reason 6).
+        assert!(send(&mut k, &mut tx, &pkt(11, true, false, 14_100_000), 130));
+        assert!(send(&mut k, &mut tx, &pkt(12, true, true, 14_100_000), 150));
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        assert!(send(&mut k, &mut tx, &pkt(13, false, true, 21_200_000), 160));
+        assert_eq!(k.keyed(), Some(Source::Ptt), "no retune from the stop's DUC0");
     }
 }

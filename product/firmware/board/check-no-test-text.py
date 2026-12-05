@@ -2,15 +2,45 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 ON8ST
 """No test text in a product image: the bytes an ELF loads (PT_LOAD segments, file part)
-hold no "TEST " string. Test builds mark their output with "TEST " (test-compact-at-start,
-prx2-candidate); a product image must hold none of it.
+hold no "TEST " string and none of FORBID. Test builds mark their output with "TEST "
+(test-compact-at-start, test-fill-store, prx2-candidate); a product image must hold none of it.
+FORBID holds text that only a test or measurement path may log, even where the code that holds
+it is shared (0104: a release build never logs a forced compaction).
 
-usage: check-no-test-text.py <product.elf>... [--expect <test.elf>...]
-The --expect images must hold the marker, which shows that this check finds it."""
+usage: check-no-test-text.py <product.elf>... [--expect <test.elf>...] [--sources <dir>...]
+The two options come in any order; each takes the arguments up to the next option. A product or
+--expect argument must be a file and a --sources argument a directory. The --expect images must hold the marker, which shows that this check finds it. --sources: in
+every .rs file under the dirs (test files aside), each item behind a test feature that prints or
+logs text marks it with "TEST ", so that the image check above can see it; an unmarked line there
+fails. Behind a test feature: an item after a #[cfg(...)] attribute, or the block of an
+`if cfg!(...)`, whose condition names one of TEST_FEATURES (also inside any(...) or all(...))
+and holds no not(...)."""
+import os
+import re
 import struct
 import sys
 
 MARK = b"TEST "
+FORBID = [b"compaction (forced)", b"measurement flag"]
+TEST_FEATURES = ("test-compact-at-start", "test-fill-store", "prx2-candidate")
+CFG = re.compile(r'#\[cfg\(|\bcfg!\(')
+FEATURE = re.compile(r'feature\s*=\s*"([a-z0-9-]+)"')
+STR = r'"((?:[^"\\]|\\.)*)"'
+TEXT = re.compile(r'(?:println|print|format_args|panic)!\(\s*' + STR + r'|(?:write|writeln)!\([^,;]*,\s*' + STR)
+
+
+def paren_end(src, i):
+    """The index after the `)` that closes the `(` at src[i - 1]."""
+    depth = 1
+    while i < len(src) and depth:
+        depth += {"(": 1, ")": -1}.get(src[i], 0)
+        i += 1
+    return i
+
+
+def test_gated(cond):
+    """The condition is true only with a test feature on: it names one, and no not(...)."""
+    return any(f in TEST_FEATURES for f in FEATURE.findall(cond)) and "not(" not in cond
 
 
 def loaded(path):
@@ -27,29 +57,99 @@ def loaded(path):
     return out
 
 
-def hits(path):
+def hits(path, marks=(MARK,)):
     found = []
     for addr, seg in loaded(path):
-        at = seg.find(MARK)
-        while at >= 0:
-            end = seg.find(b"\0", at)
-            text = seg[at:at + 60 if end < 0 else min(end, at + 60)]
-            found.append((addr + at, text.decode("ascii", "replace")))
-            at = seg.find(MARK, at + 1)
+        for mark in marks:
+            at = seg.find(mark)
+            while at >= 0:
+                end = seg.find(b"\0", at)
+                text = seg[at:at + 60 if end < 0 else min(end, at + 60)]
+                found.append((addr + at, text.decode("ascii", "replace")))
+                at = seg.find(mark, at + 1)
     return found
 
 
+def item_after(src, at):
+    """The text of the item that starts at `at`: up to its first `;` at depth 0, or its block."""
+    depth, i, n = 0, at, len(src)
+    while i < n:
+        c = src[i]
+        if c == '"':
+            i += 1
+            while i < n and src[i] != '"':
+                i += 2 if src[i] == "\\" else 1
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return src[at:i + 1]
+            if depth < 0:
+                return src[at:i]
+        elif c == ";" and depth == 0:
+            return src[at:i + 1]
+        i += 1
+    return src[at:]
+
+
+def unmarked(dirs):
+    """(file, line, text) of each print or log text behind a test feature without the marker."""
+    out = []
+    for d in dirs:
+        for root, _dirs, files in os.walk(d):
+            if os.sep + "tests" in root:
+                continue
+            for f in sorted(files):
+                if not f.endswith(".rs") or f == "tests.rs":
+                    continue
+                path = os.path.join(root, f)
+                src = open(path, encoding="utf-8").read()
+                for m in CFG.finditer(src):
+                    end = paren_end(src, m.end())
+                    if not test_gated(src[m.end():end - 1]):
+                        continue
+                    if m.group(0).startswith("#"):
+                        scope = item_after(src, end + 1)  # after the attribute's "]"
+                    elif src[max(0, m.start() - 4):m.start()].strip().endswith("if"):
+                        b = src.find("{", end)
+                        scope = item_after(src, b) if b >= 0 else ""
+                    else:
+                        continue  # cfg!(...) as a value: no text of its own
+                    for t in TEXT.finditer(scope):
+                        text = t.group(1) if t.group(1) is not None else t.group(2)
+                        if "TEST " not in text:
+                            out.append((path, src.count("\n", 0, m.start()) + 1, text))
+    return out
+
+
 def main(argv):
-    if "--expect" in argv:
-        k = argv.index("--expect")
-        product, expect = argv[:k], argv[k + 1:]
-    else:
-        product, expect = argv, []
+    lists = {"": [], "--expect": [], "--sources": []}
+    mode = ""
+    for a in argv:
+        if a in lists:
+            mode = a
+        elif a.startswith("--"):
+            raise SystemExit(f"unknown option {a}\n{__doc__}")
+        else:
+            lists[mode].append(a)
+    product, expect, sources = lists[""], lists["--expect"], lists["--sources"]
     if not product:
         raise SystemExit(__doc__)
+    for a in product + expect:
+        if not os.path.isfile(a):
+            raise SystemExit(f"{a}: not a file (an ELF is expected here)\n{__doc__}")
+    for a in sources:
+        if not os.path.isdir(a):
+            raise SystemExit(f"{a}: not a directory (--sources takes source directories)\n{__doc__}")
     bad = False
+    for path, line, text in unmarked(sources):
+        print(f"{path}:{line}: FAIL text behind a test feature without the TEST marker: {text!r}")
+        bad = True
+    if sources and not bad:
+        print(f"sources: every text behind a test feature carries the TEST marker ({', '.join(sources)})")
     for p in product:
-        h = hits(p)
+        h = hits(p, (MARK, *FORBID))
         for addr, text in h:
             print(f"{p}: FAIL test text at 0x{addr:08x}: {text!r}")
         if h:

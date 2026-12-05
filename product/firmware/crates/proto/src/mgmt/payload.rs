@@ -822,12 +822,66 @@ mod tests {
 
 /// The parameter ids of Annex P (Table P-1): a calibration entry with any other id is not
 /// allowed (A1.12: status 48).
-pub const PARAMETER_IDS: [&str; 37] = [
+pub const PARAMETER_IDS: [&str; 39] = [
     "P-RF-1", "P-RF-2", "P-RF-3", "P-RF-4", "P-RF-5", "P-ANT-1", "P-ATU-1", "P-PWR-1", "P-PWR-2", "P-PWR-3", "P-PWR-4", "P-PWR-5",
-    "P-SEN-1", "P-SEN-2", "P-SEN-3", "P-SEN-4", "P-SEN-5", "P-TIM-1", "P-TIM-2", "P-NET-1", "P-NET-2", "P-NET-3", "P-SYS-1",
-    "P-SYS-2", "P-SYS-3", "P-SYS-4", "P-SYS-5", "P-SYS-6", "P-SYS-7", "P-SYS-8", "P-SYS-9", "P-RX-1", "P-RX-2", "P-TX-1",
+    "P-SEN-1", "P-SEN-2", "P-SEN-3", "P-SEN-4", "P-SEN-5", "P-SEN-6", "P-TIM-1", "P-TIM-2", "P-NET-1", "P-NET-2", "P-NET-3", "P-SYS-1",
+    "P-SYS-2", "P-SYS-3", "P-SYS-4", "P-SYS-5", "P-SYS-6", "P-SYS-7", "P-SYS-8", "P-SYS-9", "P-SYS-10", "P-RX-1", "P-RX-2", "P-TX-1",
     "P-L2-1", "P-L2-2", "P-L2-3",
 ];
+
+/// One entry of the `GET_SENSORS_RAW` reply (0098): kind (the order of record field
+/// `telemetry`, B4.8, with exciter power as 6), the sensor's index within its kind, the raw ADC
+/// word as read, and the uptime in ms at which it was read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SensorRaw {
+    pub kind: u8,
+    pub index: u8,
+    pub raw: u16,
+    pub read_ms: u32,
+}
+
+/// Sensor kinds of `GET_SENSORS_RAW` (0098).
+pub mod sensor_kind {
+    pub const FWD_POWER: u8 = 0;
+    pub const REV_POWER: u8 = 1;
+    pub const PA_TEMP: u8 = 2;
+    pub const SUPPLY_V: u8 = 3;
+    pub const SUPPLY_CURRENT: u8 = 4;
+    pub const PA_CURRENT: u8 = 5;
+    pub const EXCITER_POWER: u8 = 6;
+}
+
+/// Bytes of one `GET_SENSORS_RAW` entry.
+pub const SENSOR_RAW_LEN: usize = 8;
+
+/// The `GET_SENSORS_RAW` reply (0098): uptime of the reply in ms (u32), entry count
+/// (u8), then the entries, MSB first. `None` if `out` is too short.
+pub fn encode_sensors_raw(uptime_ms: u32, e: &[SensorRaw], out: &mut [u8]) -> Option<usize> {
+    let n = 5 + SENSOR_RAW_LEN * e.len();
+    if out.len() < n || e.len() > u8::MAX as usize {
+        return None;
+    }
+    out[..4].copy_from_slice(&uptime_ms.to_be_bytes());
+    out[4] = e.len() as u8;
+    for (i, s) in e.iter().enumerate() {
+        let o = &mut out[5 + SENSOR_RAW_LEN * i..5 + SENSOR_RAW_LEN * (i + 1)];
+        o[0] = s.kind;
+        o[1] = s.index;
+        o[2..4].copy_from_slice(&s.raw.to_be_bytes());
+        o[4..8].copy_from_slice(&s.read_ms.to_be_bytes());
+    }
+    Some(n)
+}
+
+/// Read a `GET_SENSORS_RAW` reply back: the uptime and the entries.
+pub fn decode_sensors_raw(p: &[u8]) -> Result<(u32, impl Iterator<Item = SensorRaw> + '_), Bad> {
+    let (&[a, b, c, d, n], rest) = p.split_first_chunk::<5>().ok_or(Bad)?;
+    if rest.len() != SENSOR_RAW_LEN * n as usize {
+        return Err(Bad);
+    }
+    let it = rest.chunks(SENSOR_RAW_LEN).map(|o| SensorRaw { kind: o[0], index: o[1], raw: u16::from_be_bytes([o[2], o[3]]), read_ms: u32::from_be_bytes([o[4], o[5], o[6], o[7]]) });
+    Ok((u32::from_be_bytes([a, b, c, d]), it))
+}
 
 /// Whether a request payload has the size and structure Annex M gives for its command (A1.4
 /// "Malformed payload", 0056): if not, the request cannot be read and gets 17 in the framing
@@ -844,6 +898,72 @@ pub fn well_formed(cmd: super::Command, p: &[u8]) -> bool {
         C::UpdateBlock => Block::decode(p).is_ok(),
         C::UpdateVerify | C::UpdateAbort | C::Rollback => p.is_empty(),
         C::SetCalibration => p.len() <= 1024 && parse_set_calibration(p).is_ok(),
+        // 0098: the request is empty; a payload is malformed (A1.4, 0056).
+        C::GetSensorsRaw => p.is_empty(),
+        // 0105 (spec/draft a321d95): the power cap, u32 mW PEP (0 clears the flag), then the
+        // drive cap, u8 0-255: 5 bytes.
+        C::SetMeasurementFlag => p.len() == 5,
         _ => true,
+    }
+}
+
+#[cfg(test)]
+mod host_parser_tests {
+    // The host-side parsers g7250ctl uses for READ_LOG, GET_STATS and UPDATE_STATUS replies
+    // (Table M-1): round trips, and every way a reply can be cut or wrong.
+    use super::*;
+
+    #[test]
+    fn read_log_entries_round_trip_and_a_cut_entry_ends_the_list() {
+        let long = [b'x'; 300];
+        let es = [LogEntry { seq: 1, uptime_ms: 10, text: b"start after power-on: log lost" }, LogEntry { seq: 2, uptime_ms: 20, text: b"" }, LogEntry { seq: u32::MAX, uptime_ms: u32::MAX, text: &long }];
+        let mut b = [0u8; 600];
+        let mut at = 0;
+        for e in &es {
+            at += e.encode(&mut b[at..]).unwrap();
+        }
+        let back: std::vec::Vec<_> = log_entries(&b[..at]).collect();
+        assert_eq!(back.len(), 3);
+        assert_eq!(back[0], Ok(es[0]));
+        assert_eq!(back[1], Ok(es[1]), "an empty text");
+        assert_eq!(back[2].unwrap().text.len(), 255, "a text is cut to 255 bytes");
+        assert_eq!(es[2].encoded_len(), 9 + 255);
+        // Cut inside the header, inside the text: one error, then the list ends.
+        for cut in [1, 8, 9 + 10] {
+            let r: std::vec::Vec<_> = log_entries(&b[..cut]).collect();
+            assert_eq!(r, [Err(Bad)], "cut at {cut}");
+        }
+        assert_eq!(log_entries(&[]).count(), 0, "an empty reply: no entry");
+        assert_eq!(LogEntry { seq: 0, uptime_ms: 0, text: b"abc" }.encode(&mut [0u8; 11]), None, "too small a buffer");
+    }
+
+    #[test]
+    fn get_stats_entries_round_trip_and_a_cut_entry_ends_the_list() {
+        let mut b = [0u8; 64];
+        let at = stat(&mut b, 0, b"hp_stale", 7).unwrap();
+        let at = stat(&mut b, at, b"", u64::MAX).unwrap();
+        let back: std::vec::Vec<_> = stats(&b[..at]).collect();
+        assert_eq!(back, [Ok((&b"hp_stale"[..], 7)), Ok((&b""[..], u64::MAX))]);
+        // Cut in the first entry's name, in its value, and one byte into the second entry.
+        for cut in [1, 9, 18] {
+            let r: std::vec::Vec<_> = stats(&b[..cut]).collect();
+            assert_eq!(r.last(), Some(&Err(Bad)), "cut at {cut}");
+        }
+        assert_eq!(stats(&b[..17]).collect::<std::vec::Vec<_>>(), [Ok((&b"hp_stale"[..], 7))], "the first entry whole (17 bytes)");
+        assert_eq!(stat(&mut b, 60, b"x", 1), None, "no room");
+        assert_eq!(stat(&mut [0u8; 400], 0, &[b'n'; 256], 1), None, "a name over 255 bytes");
+    }
+
+    #[test]
+    fn update_status_round_trip_and_its_rules() {
+        let u = UpdateStatus { state: 4, received: 1234, count: 5678, sectors_written: 3 };
+        assert_eq!(UpdateStatus::decode(&u.encode()), Ok(u));
+        let mut b = u.encode();
+        b[0] = 5;
+        assert_eq!(UpdateStatus::decode(&b), Err(Bad), "states 0-4 only");
+        assert_eq!(UpdateStatus::decode(&u.encode()[..9]), Err(Bad), "10 bytes");
+        let mut longer = u.encode().to_vec();
+        longer.push(0);
+        assert_eq!(UpdateStatus::decode(&longer), Err(Bad));
     }
 }

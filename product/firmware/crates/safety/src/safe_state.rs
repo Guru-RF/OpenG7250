@@ -147,6 +147,32 @@ pub const SAFE_STATE: &[PinRule] = &[
 /// channels) ([HIS] HIS 85). HIS 85 names no SEND or TUNER trigger pin.
 pub const TX_PATH_PINS: [(Port, u8, bool); 6] = [(A, 10, true), (F, 4, true), (F, 6, false), (C, 7, false), (H, 11, false), (B, 14, false)];
 
+/// The PA bias/drive DAC RESET, active low ([HIS] HIS 85, SPI2, VERIFIED): released at a key
+/// for the bias channels (A3.9a item 4; `keyseq`).
+pub const PA_DAC_RESET: (Port, u8) = (B, 14);
+
+/// SPI1 chain A's output enable, active low ([HIS] HIS 85, HIGH): enabled at a key (`keyseq`).
+pub const CHAIN_A_OE: (Port, u8) = (A, 10);
+
+/// The T/R lines, in this order ([HIS] HIS 85: levels VERIFIED, the function of each line
+/// HYPOTHESIS). Their TX levels are not in the HIS (`keyseq::PinFacts::tr_tx_levels`).
+pub const TR_LINES: [(Port, u8); 4] = [(F, 4), (F, 6), (C, 7), (H, 11)];
+
+/// The safety pins other than [`TX_PATH_PINS`] that the A3.9a key sequence may move: chain B's
+/// output enable PH10 (the RX-side relays) and the ATU latch strobes PD13, PG2, PG5 (the tuned
+/// state recalled before RF, 0103) ([HIS] HIS 85). While the TX path check is paused (keyed, or
+/// pins out; `txpath::paused`), the watchdog task's hold check leaves these out and keeps
+/// checking every other safety pin (fw review F5, N2).
+pub const KEY_SEQUENCE_PINS: [(Port, u8); 4] = [(H, 10), (D, 13), (G, 2), (G, 5)];
+
+/// Whether the watchdog task's hold check covers `r` now: a safety pin outside the TX path
+/// check's own pins (A3.6b), and, while that check is paused, outside [`KEY_SEQUENCE_PINS`].
+pub fn watchdog_checks(r: &PinRule, paused: bool) -> bool {
+    let tx_path = TX_PATH_PINS.iter().any(|t| t.0 == r.port && t.1 == r.pin);
+    let key_seq = KEY_SEQUENCE_PINS.iter().any(|k| k.0 == r.port && k.1 == r.pin);
+    r.is_safety() && !tx_path && !(paused && key_seq)
+}
+
 /// The rule for a pin, if the safe state lists it.
 pub fn rule(port: Port, pin: u8) -> Option<&'static PinRule> {
     SAFE_STATE.iter().find(|r| r.port == port && r.pin == pin)
@@ -218,6 +244,30 @@ pub const RESET_PORTS: usize = PLAN.1;
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_watchdog_hold_check_pauses_only_the_key_sequence_pins_while_keyed_f5() {
+        // fw review F5: while keyed (or pins out), only the pins the key sequence moves leave
+        // the check; the power hold, PD12, the controller TX line stay checked.
+        let checked = |paused: bool| -> std::vec::Vec<(Port, u8)> { SAFE_STATE.iter().filter(|r| watchdog_checks(r, paused)).map(|r| (r.port, r.pin)).collect() };
+        let idle = checked(false);
+        let keyed = checked(true);
+        for k in KEY_SEQUENCE_PINS {
+            let r = rule(k.0, k.1).expect("a key sequence pin is in the safe state");
+            assert!(r.is_safety() && !TX_PATH_PINS.iter().any(|t| t.0 == k.0 && t.1 == k.1), "{k:?}");
+            assert!(idle.contains(&k) && !keyed.contains(&k), "{k:?}: checked unkeyed, paused while keyed");
+        }
+        for p in [(H, 9), (D, 12), (D, 5)] {
+            assert!(idle.contains(&p) && keyed.contains(&p), "{p:?}: checked while keyed too");
+        }
+        assert_eq!(idle.len(), keyed.len() + KEY_SEQUENCE_PINS.len());
+        // The TX path check's own pins and the parts held until used are never in it.
+        for t in TX_PATH_PINS {
+            assert!(!idle.contains(&(t.0, t.1)));
+        }
+        assert!(!idle.contains(&(B, 5)) && !idle.contains(&(B, 10)));
+    }
+
     use super::*;
 
     fn act(p: Port, n: u8) -> Action {

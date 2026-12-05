@@ -1,4 +1,6 @@
+# One exact compiler for every builder (rgate hosts, both firmware lines, local), so the same
+# commit gives the same images: a bare "stable" followed whichever stable each host had.
 [toolchain]
-channel = "stable"
+channel = "1.100.1"
 targets = ["thumbv7em-none-eabihf"]
 components = ["llvm-tools"]

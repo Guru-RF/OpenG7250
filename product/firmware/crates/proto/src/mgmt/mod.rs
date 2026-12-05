@@ -64,10 +64,15 @@ pub enum Command {
     GetCalibration = 0x0060,
     SetCalibration = 0x0061,
     ClearCalibration = 0x0062,
+    /// 0098: the raw sensor words.
+    GetSensorsRaw = 0x0063,
+    /// 0105, measurement builds only (a release answers 16): set or clear the operator's
+    /// measurement flag with its power cap and drive cap.
+    SetMeasurementFlag = 0x0070,
 }
 
 impl Command {
-    pub const ALL: [Command; 25] = [
+    pub const ALL: [Command; 27] = [
         Command::Identify,
         Command::GetStats,
         Command::GetChallenge,
@@ -93,6 +98,8 @@ impl Command {
         Command::GetCalibration,
         Command::SetCalibration,
         Command::ClearCalibration,
+        Command::GetSensorsRaw,
+        Command::SetMeasurementFlag,
     ];
 
     pub fn from_u16(v: u16) -> Option<Command> {
@@ -112,6 +119,7 @@ impl Command {
                 | Command::ReadLog
                 | Command::UpdateStatus
                 | Command::GetCalibration
+                | Command::GetSensorsRaw
         )
     }
 }

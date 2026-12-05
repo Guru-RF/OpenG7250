@@ -210,9 +210,20 @@ pub fn latest() -> Option<Raw> {
     Some(raw)
 }
 
-/// The sensor calibration in force: P-SEN-1 has no encoding yet (proposed 0095), so no law is
+/// The sensor calibration in force: P-SEN-1 has no encoding yet (0095), so no law is
 /// set and every engineering value is invalid.
-const CAL: g7250_radio::telemetry::SensorCal = g7250_radio::telemetry::SensorCal::PENDING;
+// 0095 point 6: from the stored set's valid P-SEN-1 (P2::calibration_changed), set at start and
+// after every calibration write; a set changes only between sessions (57 during one), so the
+// laws are in force from the session whose record carries their constants.
+// The laws follow the band of the DUC0 frequency in force with one constant set per band (fw
+// review F2), so the stored P-SEN-1 is kept and each reading converted with its band's set.
+static CAL: Mutex<core::cell::RefCell<Option<g7250_radio::calset::PSen1>>> = Mutex::new(core::cell::RefCell::new(None));
+
+/// The valid P-SEN-1 of the stored set (0095 point 6; calset::p_sen_1_of_set).
+pub fn set_p_sen_1(p: Option<g7250_radio::calset::PSen1>) {
+    free(|cs| *CAL.borrow(cs).borrow_mut() = p);
+}
+// The PA temperature and current laws come from P-SEN-6 (0102; pending: invalid).
 
 /// One step of the sensors: the latest ADC1 reading through the P-SEN-1 laws ([`CAL`]) into the
 /// telemetry registers (`TLM_*`, `SENSOR_VALID`) and into the limits of Table A3-2 through the
@@ -225,12 +236,41 @@ const CAL: g7250_radio::telemetry::SensorCal = g7250_radio::telemetry::SensorCal
 /// once it is longer than `t_blank` (A3.9a item 6; P-SEN-3).
 pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safety::tx::TxCore, now: u64, iq_silent: bool, rf: &mut impl g7250_safety::keypath::Keyer) -> (bool, g7250_radio::telemetry::Registers) {
     let raw = latest();
-    let v = raw.map(|r| CAL.values(&r)).unwrap_or_default();
-    let regs = g7250_radio::telemetry::Registers::from_reading(raw.as_ref(), Some(&CAL));
+    let band = key.tx_band();
+    let cal = free(|cs| g7250_radio::calset::sensor_cal_for(CAL.borrow(cs).borrow().as_ref(), band, raw.as_ref())).with_p_sen_6(g7250_radio::telemetry::P_SEN_6.as_ref());
+    let v = raw.map(|r| cal.values(&r)).unwrap_or_default();
+    let regs = g7250_radio::telemetry::Registers::from_reading(raw.as_ref(), Some(&cal));
     let s = g7250_safety::limits::Sample { now_ms: now, fwd_mw: v.fwd_mw, rev_mw: v.rev_mw, pa_temp_mc: v.pa_temp_mc, supply_mv: v.supply_mv, current_ma: v.pa_current_ma, ..Default::default() };
     let r = key.on_sample(s, iq_silent, tx, rf);
-    if let Some(code) = r.fault {
-        crate::fault::raise(code);
+    match r.fault {
+        Some(g7250_safety::fault::code::INTERNAL_ERROR) => {
+            crate::fault::raise_internal(g7250_safety::fault::internal::LIMITS);
+        }
+        Some(code) => {
+            crate::fault::raise(code);
+        }
+        None => {}
     }
     (r.changed, regs)
+}
+
+/// The `GET_SENSORS_RAW` reply (0098): the words of the latest reading, the same the
+/// status packet and the limits use, with the time they were read; the sensors HIS 85 has
+/// (forward, reflected, PA temperature 0, supply voltage, PA current). No reading yet: no entry.
+/// It reads the cached words and starts no conversion, so the reply changes nothing.
+pub fn sensors_raw_reply(now: u64, out: &mut [u8]) -> usize {
+    use g7250_proto::mgmt::payload::{SensorRaw, encode_sensors_raw, sensor_kind as k};
+    let r = free(|cs| READER.borrow(cs).get());
+    let at = r.at_ms as u32;
+    let mut e = [SensorRaw { kind: 0, index: 0, raw: 0, read_ms: 0 }; 5];
+    let n = match r.last {
+        Some(w) => {
+            for (i, (kind, raw)) in [(k::FWD_POWER, w.fwd), (k::REV_POWER, w.rev), (k::PA_TEMP, w.pa_temp), (k::SUPPLY_V, w.supply), (k::PA_CURRENT, w.pa_current)].into_iter().enumerate() {
+                e[i] = SensorRaw { kind, index: 0, raw, read_ms: at };
+            }
+            5
+        }
+        None => 0,
+    };
+    encode_sensors_raw(now as u32, &e[..n], out).unwrap_or(0)
 }

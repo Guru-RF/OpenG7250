@@ -250,8 +250,10 @@ impl Client {
                         // No answer: back to Bound and try again after a pause (RFC 2131
                         // section 4.4.5): half the time remaining until T2 while renewing, until
                         // the lease end while rebinding, at least 60 s, but never past that
-                        // point, so that T2 always gives the broadcast REQUEST (DH-03).
-                        let limit = if matches!(self.state, State::Renewing { .. }) && now < t2 { t2 } else { end };
+                        // point, so that T2 always gives the broadcast REQUEST (DH-03). A renewal
+                        // whose time-out is seen at or after T2 gets no pause at all: the next
+                        // poll rebinds at once (RFC 2131 section 4.4.5).
+                        let limit = if matches!(self.state, State::Renewing { .. }) { t2 } else { end };
                         let remaining = limit.saturating_sub(now);
                         let pause = (remaining / 2).max(60_000).min(remaining);
                         self.state = State::Bound;

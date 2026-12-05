@@ -6,14 +6,57 @@
 #   out/g7250-app-b.elf     application linked for slot B, 0x08080000 (with symbols)
 #   out/g7250.elf           boot stage + slot A in one file, for a single-file loader (0034)
 #   out/*.bin               flat sealed images; out/SHA256SUMS
+#   out/size.txt            flash and RAM per image against the budget (board/check-size.py)
+#   out/BUILD.txt           how this image was built and how to rebuild it bit for bit
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here"
+
+# --repro: the same images bit for bit on any builder (README "Build"). The committed tree is
+# copied (git archive) to one fixed path, /tmp/g7250-build-<commit>, built there with this build,
+# its out/ brought back here, and the copy removed, also on failure. Only without tracked changes:
+# the copy is of the commit, so a changed tracked file would not be in it. Untracked files (other
+# jobs' logs in a shared clone) are not in the commit either, so they do not count.
+# G7250_REPRO_DRY=1 stops after this check (tools/test_repro_guard.sh).
+if [ "${1:-}" = "--repro" ]; then
+  if [ -n "$(git status --porcelain --untracked-files=no -- . 2>/dev/null)" ]; then
+    echo "build.sh --repro builds the committed tree: commit or stash the changes to tracked files in $here first" >&2
+    exit 1
+  fi
+  if [ "${G7250_REPRO_DRY:-0}" = 1 ]; then
+    echo "== --repro: no tracked changes; would build $(git rev-parse --short=10 HEAD)"
+    exit 0
+  fi
+  rev=$(git rev-parse --short=10 HEAD)
+  top=$(git rev-parse --show-toplevel)
+  prefix=$(git rev-parse --show-prefix)
+  dir="/tmp/g7250-build-$rev"
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  trap 'rm -rf "$dir"' EXIT
+  (cd "$top" && git archive --format=tar HEAD) | tar -x -f - -C "$dir"
+  echo "== --repro: building $rev in $dir"
+  # The copy has no .git: the revision comes from here.
+  G7250_REV="$rev" G7250_REPRO=1 sh "$dir/${prefix}build.sh"
+  rm -rf "$here/out"
+  cp -R "$dir/${prefix}out" "$here/out"
+  echo "== --repro: out/ copied back to $here/out"
+  exit 0
+fi
 out="$here/out"
+# A fresh out/ each build: the folder holds only this build's files, which SHA256SUMS lists
+# (no leftover of an earlier build, such as an old g7250-store-map.txt).
+rm -rf "$out"
 mkdir -p "$out"
 
 echo "== host tests"
 cargo test --quiet
+# The measurement build (0105; never a release) has code and tests of its own behind the cargo
+# feature `measurement`, which no image of out/ sets: test them here, so a change cannot break
+# them unseen.
+echo "== host tests of the measurement build (0105)"
+cargo test --quiet -p g7250-safety --features measurement
+cargo test --quiet -p g7250-radio --features measurement
 
 # One revision for every image of this build; the build scripts rerun when it changes.
 if [ -z "${G7250_REV:-}" ]; then
@@ -22,6 +65,9 @@ if [ -z "${G7250_REV:-}" ]; then
 fi
 export G7250_REV
 echo "== revision $G7250_REV"
+# The images are the same bit for bit only from the same absolute path (Cargo derives the crates'
+# symbol hashes from it; README "Build"): the path goes into the report.
+echo "== built in $here"
 
 echo "== target build"
 (cd board && cargo build --release -p g7250-boot -p g7250-app)
@@ -56,7 +102,7 @@ echo "== safe state within 20 us of the boot stage's first instruction and of a 
 python3 board/check-safe-margin.py --reset "$out/g7250-boot.elf" --fault "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
 
 echo "== no test text in the product images (test builds mark theirs with \"TEST \")"
-python3 board/check-no-test-text.py "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
+python3 board/check-no-test-text.py "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf" --sources board/app/src board/common/src board/boot/src crates
 
 echo "== seal and check"
 tool="cargo run --quiet -p g7250-imgtool --"
@@ -68,12 +114,12 @@ $tool check app-a "$out/g7250-app-a.elf"
 $tool check app-b "$out/g7250-app-b.elf"
 $tool merge "$out/g7250.elf" "$out/g7250-boot.elf" "$out/g7250-app-a.elf"
 # Update packages, one per slot (A1.8; 0043): Table M-4 header, then the sealed image.
-# Named g7250-<version>-slot-<a|b>.g7pk (0071); those of an earlier build, or name, go first.
-for old in "$out"/*.g7pk "$out"/g7250-update-a.pkg "$out"/g7250-update-b.pkg; do
-  if [ -e "$old" ]; then rm "$old"; fi
-done
+# Named g7250-<version>-slot-<a|b>.g7pk (0071); out/ starts empty, so no earlier one is left.
 $tool package app-a "$out/g7250-app-a.bin" "$out"
 $tool package app-b "$out/g7250-app-b.bin" "$out"
+# The store map of this build, next to its packages (0104 point 1): for the
+# emulator's fixtures only; the radio never reads it.
+cargo run --quiet -p g7250-store --example store_map > "$out/g7250-store-map.txt"
 
 echo "== test build: compaction at every start (emulator only)"
 (cd board && cargo build --release -p g7250-app --features test-compact-at-start --target-dir target/test-compact)
@@ -91,6 +137,13 @@ sh board/check-ramfunc.sh "$out/test/g7250-app-a-fill.elf"
 $tool seal app-a "$out/test/g7250-app-a-fill.elf"
 $tool merge "$out/test/g7250-fill.elf" "$out/g7250-boot.elf" "$out/test/g7250-app-a-fill.elf"
 python3 board/check-no-test-text.py "$out/g7250-app-a.elf" --expect "$out/test/g7250-app-a-fill.elf"
+
+echo "== check build: the measurement build (0105; never a release, nothing of it in out/)"
+(cd board && cargo build --release -p g7250-app --features measurement --target-dir target/measurement)
+
+echo "== flash and RAM per image against the budget"
+(cd "$out" && python3 "$here/board/check-size.py" boot g7250-boot.elf app g7250-app-a.elf app g7250-app-b.elf > size.txt) || { cat "$out/size.txt"; exit 1; }
+cat "$out/size.txt"
 
 echo "== no test-build text in a product image"
 for f in "$out/g7250.elf" "$out/g7250-boot.bin" "$out/g7250-app-a.bin" "$out/g7250-app-b.bin" "$out"/*.g7pk; do
@@ -113,6 +166,35 @@ for slot in a b; do
   done
 done
 
-(cd "$out" && shasum -a 256 g7250.elf g7250-boot.elf g7250-app-a.elf g7250-app-b.elf ./*.bin ./*.g7pk test/g7250-compact.elf test/g7250-fill.elf test/*.pkg > SHA256SUMS)
+echo "== the built packages through the update path (A1.8; crates/update/tests/built_packages.rs)"
+# The .g7pk files that leave this build, staged and verified by the stager the radio runs: each
+# accepted with the other slot running, refused with its own, refused with a byte flipped; the
+# test packages refused at the verify.
+G7250_PKG_DIR="$out" cargo test --quiet -p g7250-update --test built_packages
+
+# The image's own README: its commit, where and with what it was built, and how to rebuild it bit
+# for bit (README "Build"). A --repro build names the fixed path every builder uses.
+{
+  echo "G7250 main firmware image"
+  echo "revision:  $G7250_REV"
+  echo "built in:  $here"
+  echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro: the fixed path above)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"
+  echo "toolchain: $(rustc -V 2>/dev/null) / $(cargo -V 2>/dev/null)"
+  echo
+  echo "To rebuild and compare: check out $G7250_REV, run product/firmware/build.sh --repro on a clean"
+  echo "tree, and compare out/SHA256SUMS with this folder's. A --repro build of the same commit"
+  echo "gives the same sums on any builder (README \"Build\")."
+} > "$out/BUILD.txt"
+(cd "$out" && shasum -a 256 BUILD.txt size.txt g7250.elf g7250-boot.elf g7250-app-a.elf g7250-app-b.elf ./*.bin ./*.g7pk g7250-store-map.txt test/g7250-app-a-compact.elf test/g7250-app-a-fill.elf test/g7250-compact.elf test/g7250-fill.elf test/*.pkg > SHA256SUMS)
+echo "== out/ holds exactly what SHA256SUMS lists"
+listed=$(cd "$out" && awk '{print $2}' SHA256SUMS | sed 's#^\./##' | sort)
+present=$(cd "$out" && find . -type f ! -name SHA256SUMS | sed 's#^\./##' | sort)
+if [ "$listed" != "$present" ]; then
+  echo "out/ and SHA256SUMS differ (listed, then present):" >&2
+  echo "$listed" >&2
+  echo "--" >&2
+  echo "$present" >&2
+  exit 1
+fi
 echo "== done"
 cat "$out/SHA256SUMS"

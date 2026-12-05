@@ -57,6 +57,20 @@ pub fn in_subnet(ip: Ip, mask: Ip, other: Ip) -> bool {
     u32_of(ip) & m == u32_of(other) & m
 }
 
+/// `src` is inside the radio's own subnet, the address and netmask in use (B11.15; A1.10 S4):
+/// the one test of C&C, DUC I&Q and register packets and of management requests. An unusable
+/// mask holds no source (fail closed). While the radio uses an IPv4 link-local address, any source counts as
+/// inside (0111, as B3.9 does for Set IP): no router forwards to or from a link-local
+/// address ([RFC3927] 2.7), so every packet comes from the radio's own link.
+pub fn own_subnet(ip: Ip, mask: Ip, src: Ip) -> bool {
+    is_link_local(ip) || (valid_mask(mask) && in_subnet(ip, mask, src))
+}
+
+/// An IPv4 link-local address, 169.254.0.0/16 ([RFC3927]).
+pub fn is_link_local(ip: Ip) -> bool {
+    ip[0] == 169 && ip[1] == 254
+}
+
 /// A usable host netmask: contiguous ones from the top, not /0, /31 or /32.
 pub fn valid_mask(mask: Ip) -> bool {
     let m = u32_of(mask);
@@ -203,6 +217,37 @@ pub fn on_conflict(leased: bool, in_use: &NetConfig, configured: &NetConfig, pre
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_subnet_is_the_address_and_mask_in_use_b11_15() {
+        let (ip, mask) = ([192, 168, 1, 20], [255, 255, 255, 0]);
+        assert!(own_subnet(ip, mask, [192, 168, 1, 7]));
+        assert!(own_subnet(ip, mask, [192, 168, 1, 0]) && own_subnet(ip, mask, [192, 168, 1, 255]), "the subnet's edges are inside it");
+        assert!(!own_subnet(ip, mask, [192, 168, 0, 255]) && !own_subnet(ip, mask, [192, 168, 2, 0]), "one past each edge: outside");
+        assert!(!own_subnet(ip, mask, [10, 99, 0, 20]), "T-B11-12's source");
+        // A /30 and a /8: the mask in use, not a fixed /24.
+        assert!(own_subnet([10, 0, 0, 1], [255, 255, 255, 252], [10, 0, 0, 3]) && !own_subnet([10, 0, 0, 1], [255, 255, 255, 252], [10, 0, 0, 4]));
+        assert!(own_subnet([10, 1, 2, 3], [255, 0, 0, 0], [10, 200, 0, 1]) && !own_subnet([10, 1, 2, 3], [255, 0, 0, 0], [11, 0, 0, 1]));
+        // An unusable mask holds no source: nothing is taken (fail closed).
+        for bad in [[0, 0, 0, 0], [255, 255, 255, 255], [255, 255, 255, 254], [255, 0, 255, 0]] {
+            assert!(!own_subnet(ip, bad, [192, 168, 1, 7]), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn while_link_local_any_source_is_inside_the_own_subnet_0111() {
+        // 0111 item 1: while link-local, C&C, DUC I&Q, register packets and management
+        // (item 3) are taken from any source, as Set IP is (B3.9): a host on the link with a
+        // routable address, as on a direct cable ([RFC3927] 2.11; the emulator's 10.99.0.20).
+        let ll = ([169, 254, 7, 9], [255, 255, 0, 0]);
+        for src in [[169, 254, 1, 1], [10, 99, 0, 20], [192, 168, 1, 7], [8, 8, 8, 8]] {
+            assert!(own_subnet(ll.0, ll.1, src), "{src:?}");
+        }
+        assert!(is_link_local([169, 254, 0, 1]) && !is_link_local([169, 253, 0, 1]) && !is_link_local([10, 169, 254, 1]));
+        // Item 2: a leased or static address keeps its subnet.
+        assert!(!own_subnet([192, 168, 1, 20], [255, 255, 255, 0], [10, 99, 0, 20]));
+        assert!(!own_subnet([10, 99, 0, 5], [255, 255, 255, 0], [169, 254, 1, 1]), "a link-local source to a leased radio stays outside");
+    }
 
     #[test]
     fn a_c1_change_closes_the_sockets_only_for_another_address_t_a1_86() {

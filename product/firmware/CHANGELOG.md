@@ -1,0 +1,182 @@
+# Changelog of the G7250 main firmware
+
+The firmware's own record of what changed, toward r1.0. The owner's view is spec's release notes
+(`analysis/release-notes-r1.0-draft.md` on `spec/draft`); this file follows them and names the
+commits. Decisions are spec's `decisions/NNNN`; sections are those of
+`spec/network-interface.md`.
+
+## Unreleased: fw/v2 toward r1.0
+
+Base: spec 1.0 (tag `spec-v1.0`, 2026-11-21, decisions 0001-0066), with the decisions accepted
+after it, 0067-0115: 0084-0115 accepted by ON8ST on 2026-12-05 (spec/draft bc0335a), in fw/v2
+from fw-m2's merge 3ec96ce. TX stays locked in every product image (`NOT_CALIBRATED`; 0036; the
+build holds no board value yet, 0094 (b)), and the FPGA bus gate stays closed ([HIS] HIS 80). The
+run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
+
+### Receive and streams (M1)
+
+- The DDC0 stream engine, its tuning from the High Priority packet, and the frame write behind
+  the bus permit (B6.1, B6.8; 605699e, 16a417b, 84a1d00). The DRDY reader fills a ring in DTCM
+  of 2048 samples, two 2 ms tick gaps at 384 kS/s (B11.7; 7935e6d).
+- Wideband ADC0: its parameters, STREAM_STATUS byte, record fields and frame (B6.10; a8cc768).
+- STREAM_STATUS reasons in the order of Table B8-3: the microphone byte (B6.11; 57d73e0); the
+  DUC0 byte with 13, 12 and 2 before 14 (798e264), then 3 (rate) and 4 (bits) after 2 and 14
+  (B10.6; c6e9103).
+- A takeover keeps the DDC0 settings, and no sample outlives a session end (A2.4, B5; a10d45f).
+- An address change keeps the sequence counters for the same host (B2.7; bef3ac5).
+- On a slow link a `CAP_REQUEST` is answered with LINK_STATUS and STREAM_STATUS too, under the run
+  requests' limit, besides the record (B5.8; T-B5-12; 189be1f). Under 0110 the radio-wide
+  stream reasons run 10, 8, 9, so on a slow link every stream byte reads 8 (9ba4a29, eb6e9d2).
+- While the radio uses a link-local address any source is inside its own subnet (0111; 4804216,
+  60b9897).
+- DHCP: a renewal that times out at or after T2 rebinds at once (451219e).
+- A P-RX-2 candidate set for the T-B6-28 route exists in a test build only, never in a product
+  image (Annex P; 0060; 76b5a9f, 1fd8d74).
+
+### Control, telemetry and status (M2)
+
+- The ADC1 metering inputs read into the High Priority status packet, which is built and tested
+  per byte (B9.2, B9.3, Table B9-1; 3714097, 4b65ea1). The status rates of B9.4 (d6c40ad).
+- The telemetry registers computed from the raw words through the pending P-SEN-1 laws (B9.5;
+  Table B8-2; 4d4e8bf). Absent sensors have no register (8dd4095).
+- The ATU, antenna and sensor placeholders of Annex P, with tests (P-ATU-1, P-ANT-1, P-SEN-1;
+  4b9f291, 24c3dec).
+
+### Safety (M3)
+
+- The limit evaluator of Table A3-2, row by row: SWR, PA temperature, forward power, supply
+  voltage, supply current, sensor plausibility, RF while not keyed (A3.3-A3.5, A3.9a item 6;
+  1719e1f to c3e0286, 83fe785). It is wired into the key path and inert while the thresholds are
+  pending (cb72c49). REDUCE lowers the drive while a bound is exceeded (b5b6c84, c0997ea). A key
+  without a PEP estimate is refused (b940911).
+- Stale and duplicated High Priority packets never make a false edge (B11.6a; 28f99e7). They
+  count in drop_1027 and each resynchronisation is logged (8372cc7). Short C&C packets are
+  discarded whole before the key path (B11.3; f527630). A discarded High Priority packet feeds no
+  session watchdog (B5.6; 7a7a501).
+- **B11.15:** C&C, DUC I&Q and register packets from outside the radio's own subnet are
+  discarded before anything sees them, counted in drop_<port> and logged (B11.1; T-B11-12;
+  2626c4f). Before this fix, the image took them from any source.
+- The unexpected stop and the commanded-reset word (A3.6; 0075, 0078; adb8f45). The stop path is
+  entered once per run; a second entry resets at once (65ea289). The boot stage shows the last
+  entry kept (de0c2e0).
+- **The T-A3-62 lockup:** the kept counters are read once at start and cached, so no FAULTMASK
+  window runs in steady state; a fault raised inside one was a lockup until the watchdog (A3.5;
+  0075 point 5; f458436).
+- **The WATCHDOG start:** set-up packets count before a run bit that follows within 1 ms, so
+  WATCHDOG_STATE is no longer 0 at such a start (B5.1a, B5.6; dc5ce8d). A stop and the next
+  session's set-up in one pass: the stop acts first (B5.4; 0da1c08).
+- The key path refuses a key while its own PA enable is clear, whatever the caller's context
+  says (B10.10, A3.6a; 1ee43b4).
+- The TX path check runs in the boot stage too, handed to the application within 100 ms (A3.6b;
+  0066; cb65fef, 1936a20).
+- The ADC1 metering inputs are LeaveUntouched rows of the safe state ([HIS] HIS 85; 305ed9a,
+  948a613).
+- The port-1027 rule of 0054: one datagram between two reads of 1027, 1027 read around a
+  management request and during a DHCP renewal, a late record sent one part at a time, and the
+  longest gap in GET_STATS `hp_gap_max_us` (B2.3; 0059; f4eef48, eddcd54, f3ae042, 5223767).
+
+### The decisions accepted on 2026-12-05 (0084-0115; fw-m2, merged in 3ec96ce)
+
+- A band at 0 W is outside the transmit ranges; every band is closed and every band limit 0 until
+  the board sets them, and a configuration that does not decode closes every band (0084; 1e7f0df,
+  c2d3800, 43d910b).
+- The drive is capped from P-PWR-1 at every key, before RF (0085; 6a8ef02, 363fb7e, f6e585a,
+  a568a1a, 9127104), and one drive path serves every TX source, REDUCE lowering the drive in force
+  (0086; 5ebd15d, a7f6b0d, 36f69be).
+- The arm opens nothing: the TX path check runs whenever unkeyed, paused only while keyed and
+  while a key or unkey sequence has a pin out; the watchdog task's hold check then leaves out only
+  the key sequence's pins (0088; 692d411, 81ce3d5, 70ae10b, 48076ab, 52082b0).
+- No separate start-up self-test; code 18 reserved (0089; 7f18d80). Sensors judged only once
+  record `tx` bit 4 is 1 (0090; 0f710f7). Under-voltage while unkeyed holds the inhibit (0091;
+  f7d8416). The WARN hysteresis, inhibits judged again after a start, what counts as a trip
+  (0107; e42f3de, d8d9205).
+- Unit and board values: a set holds unit values only (0094 (b); c655c83, c74745d). The P-SEN-1
+  and P-PWR-2 encodings, the sensor laws per band, and the other Table P-1 encodings checked in
+  `SET_CALIBRATION` (0095, 0106; 006d89f, a97ae07, 309dffd, b8f89a8, a2b68a4, 842930b, 5490f75).
+  GET_SENSORS_RAW 0x0063 (0098; 1575ff5, f00433b). P-SEN-6 temperature and current laws (0102;
+  7bbb451, 1283b83).
+- The front end on level 1: ANT_SELECT (0099; be1b56a), ATU_MODE (0100; e750fd4), byte 1443 and
+  register group 6 once P-RF-4 is set (0101; 1300be9, 81aced0), tuned ATU states in RAM per band
+  and antenna (0103; 83f38aa, 5f13e71).
+- A store map with each build, and every compaction logged with its cause (0104; 784402a,
+  13fddbd, 35c9cec, 9713544).
+- A stop packet stops the session and changes nothing else (0108; b298870).
+- The measurement build: `SET_MEASUREMENT_FLAG`, the arm under the flag with the provisional
+  limits and a 30 s TX time, the drive cap, the power cap per band, the bias from P-PWR-5 of the
+  set (0105, 0112; f23d75e, b80fe8b, e4d7d3a, 78ed4bc, c95f54b). A release holds none of its code
+  and answers 16 (1c000bb).
+
+### Management, store and update (M5)
+
+- The log kept over resets: the start entry and the boot lines by the boot stage, one reading of
+  the reset flags (A1.7; 0068; 9df285c). READ_LOG marks a page with more entries (481c8ab).
+- The update path of 0067: UPDATE_VERIFY in three checks, blocks sent again, the staging mark and
+  IDENTIFY tag 9, the boot stage's refusals, test packages (A1.8; 8096333, baa8e65). A failed
+  staging write lets a new UPDATE_BEGIN in (4e567d2). The trial limit and the abandonment act
+  within 100 ms (0073; 09a680e). Package files are named g7250-<version>-slot-<a|b>.g7pk (0071;
+  2ec6396).
+- The store and the secret: the old secret does not stay in flash, and a factory reset is
+  finished at the next start (0069; dd4dee6). The start check erases only with a complete live
+  generation (fbc88db, 229ace2). C-3 limits that may be lost never come back looser, and a
+  loosening is logged (0072; 1dcaca2, 32e0801). A factory reset keeps the C-3 limits (9a8d6d0).
+  Store::reserve refuses when a compaction cannot free the room (50eaabb).
+- Network configuration: a stored C-1 at start (bff8cce); a C-1 change that keeps the address is
+  applied in place (b656748); a change into DHCP mode keeps the address in use until a lease comes
+  (0082; 354b4e5, 216cc78); a conflict on a static address goes back to the previous
+  configuration (A1.6 C-4; 0049; 913b06b); DHCP again after a DHCPDECLINE (0083; bfac971); the
+  server's lease and T1/T2 are kept, with no 60 s floor (A1.11; 606be2d); a Set IP is stored as
+  C-1 and logged with its source (B3.9; 512764a).
+- The write session: its idle time runs again from the reply (0077; ca6f959); an address change
+  ends it and drops the challenges and stored replies (0074; 6bf263d). The reply rate limits are a
+  real one-second window (A1.10; 2b84aa1). GET_STATS lists Table M-6 first, every name at most 16
+  characters (0074; b51ed31, b992538). gap_1027 and gap_1029 are counted (B11.6; 6db3cbd).
+- Time goes on over flash work: uptime lost nearly every erase and could step back (faac704).
+- Flash and kept RAM are read with bus faults ignored and judged by the flash ECC flag and the
+  BusFault status (9db7bf7, eb81338); every programmed flash word is read back (2073262).
+
+### Robustness of the image
+
+- The stack margin of the application from 5104 to 31 744 bytes (31 172 after B11.15): the management server and P2
+  made in place in their statics, no large effects held across awaits (943d1f6, 8a00607,
+  93a943c). The DDC0 ring's counters run modulo 2N, so the position does not jump at a counter
+  wrap (288da1a).
+
+### Build and checks
+
+- The compiler pinned to rustc 1.100.1, so every builder makes the same images (87b840f).
+- build.sh starts from an empty out/ and checks that out/ holds exactly what SHA256SUMS lists
+  (bf268ba). It reports flash and RAM per image against a budget, read from the linker scripts
+  (6e0c484, 564c0f1).
+- check-no-test-text.py: no "TEST " text in a product image, and every text behind a test
+  feature carries the marker (1fd8d74, 2398a10, 2c6c833). It also forbids "compaction (forced)"
+  ahead of 0104 (then proposed, accepted 2026-12-05), so that fw-m2's prep branches could not
+  bring it in (57aaf42); 0104 then left the forced compaction out of a release build (2cf64a3,
+  a0f170a).
+- build.sh --repro builds the committed tree at a fixed path, so any builder gets the same sums,
+  and out/BUILD.txt records how to rebuild and compare (740bb8b); the guard counts only tracked
+  changes (6f8d7b8). The built .g7pk packages go through the update path the radio runs (A1.8;
+  af65bf3).
+- build.sh runs the measurement build's host tests and builds it as a check, nothing of it in
+  out/ (0105; 6e88881).
+- The checks that run on every ELF: RAM functions, FAULTMASK windows, kept RAM, the stack, the
+  DDC0 ring in DTCM, the fault vectors, the safe-state margin (20 µs), no test text, the size
+  (`ARCHITECTURE.md`, section 7).
+
+### Tests
+
+- Fixed-seed fuzzing of every receive parser, with properties beyond "no panic": short packets,
+  drops and echoed ids, incomplete pairs, no stuck state after any bytes (a03c310, a9741f1).
+- A host soak of the P2 and management stack over one simulated hour (f8c216f).
+- Power cuts at every flash word and erase of an update, trial, confirmation, rollback and marked
+  transfer, with the calibration set and the secret intact (b22b56d), and the kept counters over
+  the update's starts (85304bb).
+- Boundary tests at every threshold of the safety crate, from a mutation sweep by hand (f08d5cc;
+  `tools/boundary_mut.py`, ad95e92), and of the layout and ch394 crates (abeda76; the sweep of all seven crates in
+  `docs/boundary-sweep.md`).
+- Untested paths closed from the coverage report and the coverage audit (1b0a33e, fe3bd06,
+  622f00c, 102ad96, 6b6198d, 483be8c, a904cbf, e01a3d3, a9f33c9).
+
+### Documents
+
+- `ARCHITECTURE.md` (the map of the code), `SAFETY.md` (each hazard, its rule and its tests), and
+  the README's install, update and restore steps (6e0c484, dca1af2, 2e2e949).

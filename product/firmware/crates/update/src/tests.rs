@@ -79,12 +79,40 @@ fn update(s: &mut Sim, run: &Running, img: &[u8], version: u32) -> Result<(), Re
     g.activate(&mut st, run, 3)
 }
 
-/// Slot A holds V1 (first install), nothing else. `fill`: the store's live sector nearly full, so
-/// that the next record write compacts.
+/// The calibration set and the secret of the radio (A1.12, A1.10), in the same store as the boot
+/// record: an update and its starts must leave them as they were, at every cut (U-5).
+const CAL: [u8; 300] = {
+    let mut c = [0u8; 300];
+    let mut i = 0;
+    while i < 300 {
+        c[i] = (i as u8).wrapping_mul(7) ^ 0xC5;
+        i += 1;
+    }
+    c
+};
+const SECRET: [u8; 32] = [0x5E; 32];
+
+/// The records other than the boot record are intact (read as the boot stage reads the store).
+fn records_intact(s: &mut Sim, what: &str) {
+    let mut st = Store::open(&mut *s, Writer::BootStage).unwrap_or_else(|e| panic!("{what}: the store opens: {e:?}"));
+    let mut b = [0u8; 512];
+    assert_eq!(st.get(Kind::Calibration, &mut b).unwrap(), Some((1, CAL.len())), "{what}: the calibration set");
+    assert_eq!(&b[..CAL.len()], &CAL[..], "{what}: the calibration set's bytes");
+    assert_eq!(st.get(Kind::Secret, &mut b).unwrap(), Some((1, SECRET.len())), "{what}: the secret");
+    assert_eq!(&b[..32], &SECRET[..], "{what}: the secret's bytes");
+}
+
+/// Slot A holds V1 (first install), and the store a calibration set and a secret. `fill`: the
+/// store's live sector nearly full, so that the next record write compacts.
 fn installed(fill: bool) -> (Sim, Vec<u8>) {
     let mut s = Sim::new();
     let a = image(Slot::A, V1, 3000, 1);
     s.install(Slot::A.range().start, &a);
+    {
+        let mut st = Store::open(&mut s, Writer::Application { running: Slot::A }).unwrap();
+        st.put(Kind::Calibration, 1, &CAL).unwrap();
+        st.put(Kind::Secret, 1, &SECRET).unwrap();
+    }
     if fill {
         let mut st = Store::open(&mut s, Writer::BootStage).unwrap();
         while st.free() >= 64 {
@@ -127,6 +155,7 @@ fn power_loss_at_every_step_of_an_update_leaves_the_old_image_running() {
             // model (any write there fails the test).
             assert_eq!(s.bytes(Slot::A.range().start, a.len() as u32), &a[..]);
             let c = boot(&mut s);
+            records_intact(&mut s, &format!("update, fill {fill} ecc {ecc} cut {cut}/{total}"));
             if done {
                 assert_eq!(cut, total);
                 assert_eq!(c, Choice::Trial(Slot::B), "fill {fill}");
@@ -195,6 +224,7 @@ fn power_loss_at_every_step_of_a_trial_start_and_confirmation() {
                 Choice::Boot(Slot::B) // confirmed
             };
             assert_eq!(next, want, "fill {fill} cut {cut} of {n_boot}+{n_conf}");
+            records_intact(&mut s, &format!("trial start and confirmation, fill {fill} ecc {ecc} cut {cut}"));
             if want == Choice::Boot(Slot::A) {
                 assert_eq!(boot::state(record(&mut s), Slot::A), UpdateState::RolledBack);
             }
@@ -223,6 +253,7 @@ fn trial_without_confirmation_rolls_back_with_power_loss_at_every_step_of_the_ro
             s.power_on();
             // Whatever the cut: slot A starts, and the record says rolled back.
             assert_eq!(boot(&mut s), Choice::Boot(Slot::A), "fill {fill} cut {cut}/{n}");
+            records_intact(&mut s, &format!("rollback, fill {fill} ecc {ecc} cut {cut}/{n}"));
             let r = record(&mut s).unwrap();
             assert!(r.rolled_back && r.trial.is_none() && r.active == Slot::A);
             assert_eq!(s.bytes(Slot::A.range().start, a.len() as u32), &a[..]);
@@ -251,6 +282,7 @@ fn power_loss_at_every_step_of_a_rollback_command() {
         let lost = s.lost;
         s.power_on();
         assert_eq!(boot(&mut s), if lost { Choice::Boot(Slot::B) } else { Choice::Trial(Slot::A) }, "ecc {ecc} cut {cut}/{n}");
+        records_intact(&mut s, &format!("rollback command, ecc {ecc} cut {cut}/{n}"));
     }
   }
 }
@@ -923,6 +955,7 @@ fn power_loss_at_every_step_of_a_marked_transfer() {
             let (mut c, r) = go(c);
             c.power_on();
             assert_eq!(boot(&mut c), Choice::Boot(Slot::A), "ecc {ecc} cut {cut}");
+            records_intact(&mut c, &format!("marked transfer, ecc {ecc} cut {cut}/{n}"));
             let t = tag9(&mut c, Slot::B);
             let is = |img: &[u8]| c.bytes(Slot::B.range().start, img.len() as u32) == img;
             if r.is_ok() {
@@ -960,6 +993,39 @@ fn one_erase_per_update_request_0069() {
     let e = erases(&s);
     g.verify_marked(Some(&mut st), &mut io, &run, 2).unwrap();
     assert_eq!(erases(&s), e, "VERIFY");
+}
+
+#[test]
+fn the_update_path_logs_its_room_compactions_as_sector_full_never_forced_0104() {
+    // fw review F3: a release build never logs "store: compaction (forced)" (0104 point 2); the
+    // compaction of UPDATE_BLOCK or UPDATE_VERIFY for the staging mark ran because the sector
+    // was full (T-A1-92 judges that line).
+    use g7250_store::Cause;
+    let (s, _) = installed(true);
+    let img = image(Slot::B, V2, 2000, 7);
+    let run = running(Slot::A, V1);
+    let s = core::cell::RefCell::new(s);
+    let mut io = Shared(&s);
+    let mut st = Store::open(Shared(&s), Writer::Application { running: Slot::A }).unwrap();
+    let fill = |st: &mut Store<Shared>, left: u32| {
+        while st.free() >= left {
+            st.put(Kind::Config, 1, &[7u8; 8]).unwrap();
+        }
+    };
+    while st.take_compaction().is_some() {}
+    fill(&mut st, 64);
+    let mut g = Stager::new();
+    let n = g.begin(&offer(&img, V2), &run, 0).unwrap();
+    assert_eq!(g.block_marked(Some(&mut st), &mut io, &run, 0, true, block_of(&img, 0), 1), Err(Refusal::RoomMade));
+    assert_eq!((st.take_compaction(), st.take_compaction()), (Some(Cause::SectorFull), None), "UPDATE_BLOCK's room");
+    for k in 0..n {
+        g.block_marked(Some(&mut st), &mut io, &run, k, true, block_of(&img, k), 2).unwrap();
+    }
+    fill(&mut st, 32);
+    while st.take_compaction().is_some() {}
+    assert!(g.verify_marked(Some(&mut st), &mut io, &run, 3).is_ok());
+    assert_eq!((st.take_compaction(), st.take_compaction()), (Some(Cause::SectorFull), None), "UPDATE_VERIFY's room");
+    assert_eq!(st.take_lost_compactions(), 0);
 }
 
 #[test]
@@ -1053,4 +1119,65 @@ fn after_a_write_failure_a_new_begin_is_accepted_t_a1_85() {
     let none: Option<&mut Store<Shared>> = None;
     assert!(g.block_marked(none, &mut io, &run, 0, true, block_of(&img, 0), 1).is_err());
     assert!(g.begin(&offer(&img, V2), &run, 2).is_ok());
+}
+
+#[test]
+fn the_staging_mark_names_either_slot_and_a_bad_byte_names_none_0067() {
+    // IDENTIFY tag 9 (0067 point 4): the mark kept across a reset names slot A or B; cleared,
+    // or a byte of no slot, it names none. The state of tag 10 is Normal without a record, for a
+    // confirmed trial, and for a slot that is not the trial.
+    let mut s = Sim::new();
+    let mut st = Store::open(&mut s, Writer::Application { running: Slot::B }).unwrap();
+    assert_eq!(boot::staging_open(&mut st).unwrap(), None);
+    for open in [Some(Slot::A), Some(Slot::B), None] {
+        boot::set_staging(&mut st, open).unwrap();
+        assert_eq!(boot::staging_open(&mut st).unwrap(), open);
+    }
+    st.put(Kind::Staging, 1, &[7]).unwrap();
+    assert_eq!(boot::staging_open(&mut st).unwrap(), None, "a byte of no slot");
+    assert_eq!(boot::state(None, Slot::A), UpdateState::Normal);
+}
+
+#[test]
+fn the_image_check_and_the_stager_at_their_boundaries_item_22() {
+    // An image that fills its slot exactly is good; one byte more is Length (A1.8; 0067).
+    let full = image(Slot::B, V2, Slot::B.range().len() as usize, 5);
+    let mut s = Sim::new();
+    s.install(Slot::B.range().start, &full);
+    assert!(valid(&mut s, Slot::B), "an image of exactly the slot's length");
+    // The shortest image: exactly its vectors and its header, nothing after them.
+    let min = image(Slot::B, V2, HEADER_OFFSET as usize + header::HEADER_LEN, 5);
+    let mut s = Sim::new();
+    s.install(Slot::B.range().start, &min);
+    assert!(valid(&mut s, Slot::B), "an image of exactly its header's end");
+    let mut over = image(Slot::B, V2, 3000, 5);
+    let at = HEADER_OFFSET as usize + header::LENGTH_FIELD;
+    over[at..at + 4].copy_from_slice(&(Slot::B.range().len() + 1).to_le_bytes());
+    let mut s = Sim::new();
+    s.install(Slot::B.range().start, &over);
+    assert_eq!(crate::image::check(&mut s, ImgKind::Application, Slot::B.range(), RAM, &mut || {}).err(), Some(crate::image::Check::Length));
+    // The initial stack pointer may be the top of the application RAM; one word above is not.
+    for (sp, ok) in [(RAM.end, true), (RAM.end + 4, false)] {
+        let mut v = image(Slot::B, V2, 3000, 6);
+        v[0..4].copy_from_slice(&sp.to_le_bytes());
+        header::seal(&mut v).unwrap();
+        let mut s = Sim::new();
+        s.install(Slot::B.range().start, &v);
+        assert_eq!(valid(&mut s, Slot::B), ok, "sp {sp:#x}");
+    }
+    // A package for exactly the running hardware revision is taken (U-2); one above is not.
+    let b = image(Slot::B, V2, 1300, 9);
+    let run = Running { hw_revision: 3, ..running(Slot::A, V1) };
+    assert!(Stager::new().begin(&Offer { min_hw_revision: 3, ..offer(&b, V2) }, &run, 0).is_ok());
+    assert_eq!(Stager::new().begin(&Offer { min_hw_revision: 4, ..offer(&b, V2) }, &run, 0), Err(Refusal::WrongHardware));
+    // The block numbers of a package: 0 to count - 1; the one past the last is out of order.
+    let (mut s, _) = installed(false);
+    let run = running(Slot::A, V1);
+    let mut g = Stager::new();
+    assert_eq!(g.begin(&offer(&b, V2), &run, 0), Ok(3));
+    for n in 0..3u32 {
+        let d = &b[(n * stage::BLOCK) as usize..((n + 1) * stage::BLOCK).min(b.len() as u32) as usize];
+        assert!(g.block(&mut s, &run, n, true, d, 1).is_ok());
+    }
+    assert_eq!(g.block(&mut s, &run, 3, true, &b[..276], 1), Err(Refusal::OutOfOrder), "block 3 of 3");
 }
