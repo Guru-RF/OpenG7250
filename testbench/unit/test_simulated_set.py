@@ -30,9 +30,10 @@ class SimulatedSet(unittest.TestCase):
     def test_the_set_holds_every_freeze_parameter_and_that_p_rx_2(self):
         """0094 (b), accepted 5 Dec 2026: a set holds the unit values only (Table P-4's board values are the build's);
         it holds every unit id of the freeze rule."""
-        from testbench.t_mgmt import UNIT_IDS
+        from testbench.t_mgmt import MODEL_SIMULATED, UNIT_IDS
         e = entries(simulated_set())
-        self.assertEqual(sorted(e), sorted(p for p in FREEZE_SET if p in UNIT_IDS))
+        # spec d65c131 (point 7): without the unit ids that have no encoding (P-ATU-1)
+        self.assertEqual(sorted(e), sorted(p for p in FREEZE_SET if p in UNIT_IDS and p not in MODEL_SIMULATED))
         self.assertFalse(set(e) - set(UNIT_IDS), "no board id in a set")
         self.assertEqual(e["P-RX-2"], simulated_prx2())
 
@@ -93,6 +94,31 @@ class CalWrite57(unittest.TestCase):
         u.req.return_value = {"status": 48}
         self.assertEqual(P.cal_write(mock.Mock(), u, {"P-RX-2": b"\x01"}), 48)
         self.assertEqual(u.req.call_count, 1)
+
+
+class EncodedOnly(unittest.TestCase):
+    """Spec d65c131 (point 7): a value with no encoding in Annex P does not decode, whatever its bytes, so the
+    simulated set holds encoded entries only, P-SEN-6 in its Table P-4 form; the freeze rule names P-SEN-6, not P-SEN-5."""
+
+    def test_every_entry_has_its_encoding(self):
+        from testbench.encodings import sen6_law, simulated
+        e = entries(simulated_set())
+        self.assertNotIn("P-ATU-1", e)
+        for k, v in e.items():
+            if k != "P-RX-2":
+                self.assertEqual(v, simulated(k), k)
+        self.assertEqual(sen6_law(e["P-SEN-6"])(1000), 0, "1000 counts x 50 m degC - 50 degC")
+        self.assertIn("P-SEN-6", FREEZE_SET)
+        self.assertNotIn("P-SEN-5", FREEZE_SET)
+
+    def test_the_p_sen_6_law_reads_both_forms(self):
+        from testbench.encodings import sen6_law, u32
+        table = bytes([1, 2, 0, 1, 2]) + (0).to_bytes(2, "big") + u32(-40_000) + (4000).to_bytes(2, "big") + u32(160_000)
+        self.assertEqual(sen6_law(table)(2000), 60_000)
+        self.assertEqual(sen6_law(table)(5000), 160_000, "held at the last point")
+        self.assertIsNone(sen6_law(table, kind=5), "no law for the PA current")
+        self.assertIsNone(sen6_law(b"\x01"), "one byte does not decode")
+        self.assertIsNone(sen6_law(bytes([1, 2, 0, 0]) + u32(5) + u32(0)), "a linear scale of 0 (spec dcfccb3)")
 
 
 if __name__ == "__main__":

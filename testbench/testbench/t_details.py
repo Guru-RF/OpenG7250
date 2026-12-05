@@ -529,16 +529,24 @@ def _t_a1_96_0094(ctx, s, c, conf: dict, build: bool):
     ctx.eq("GET_CALIBRATION: 37 bytes, id zeros, date 0, source length 0, no entries", (g["status"], g["payload"]), (0, bytes(37)))
     from .mgmt import calibration_payload
     from .t_mgmt import simulated_prx2
+    from .encodings import simulated
     for other, kind in (("P-RF-1", "a board id"), ("P-SYS-1", "an id marked \"-\"")):
         r = c.authed("SET_CALIBRATION", s, calibration_payload({"P-RX-2": simulated_prx2(), other: b"\x01"}))
         ctx.eq(f"0094 point 6: a set holding {kind} ({other}): 48", r["status"] if r else None, 48)
         g = ctx.got(c.req("GET_CALIBRATION"), "GET_CALIBRATION")
         ctx.eq(f"and it changed nothing (still no set: 37 bytes of zeros)", g["payload"], bytes(37))
+    # spec d65c131 (point 7): a value with no encoding does not decode, whatever its bytes; P-SEN-6 has one (Table P-4)
     r = c.authed("SET_CALIBRATION", s, calibration_payload({"P-RX-2": simulated_prx2(), "P-SEN-6": b"\x01"}))
-    ctx.eq("a set holding P-SEN-6 (unit or board, a unit value until marked board; spec 7de364e): 0",
+    ctx.eq("a set holding a one-byte P-SEN-6 (not its Table P-4 encoding): 48", r["status"] if r else None, 48)
+    r = c.authed("SET_CALIBRATION", s, calibration_payload({"P-RX-2": simulated_prx2(), "P-SEN-6": simulated("P-SEN-6")}))
+    ctx.eq("a set holding P-SEN-6 in its Table P-4 encoding (a unit value until marked board; spec 7de364e): 0",
            r["status"] if r else None, 0)
+    r = c.authed("SET_CALIBRATION", s, calibration_payload({"P-RX-2": simulated_prx2(), "P-ATU-1": b"\x01"}))
+    ctx.eq("a set holding P-ATU-1, a unit value with no encoding (it does not decode, whatever its bytes): 48",
+           r["status"] if r else None, 48)
     r = c.authed("SET_CALIBRATION", s, simulated_set(ctx))
-    if ctx.eq("SET_CALIBRATION of the simulated set (unit ids only under 0094): 0", r["status"] if r else None, 0):
+    if ctx.eq("SET_CALIBRATION of the simulated set (encoded unit values only: 0094, spec d65c131): 0",
+              r["status"] if r else None, 0):
         conf = get_config(c)
         ctx.check(f"{what}, with the simulated set: GET_CONFIG " + ("holds tags 9 and 10" if build else "still holds no tag 9 or 10"),
                   has(conf) if build else none(conf), f"tags {sorted(conf)}")

@@ -23,8 +23,9 @@ CMD = dict(IDENTIFY=0x0001, GET_STATS=0x0002, GET_CHALLENGE=0x0010, SET_FIRST_SE
 # Annex P freeze rule: every parameter of groups P-RF, P-PWR, P-SEN, P-TIM, and P-TX-1, P-ATU-1,
 # P-ANT-1 (Table P-1).
 FREEZE_SET = ([f"P-RF-{i}" for i in range(1, 6)] + [f"P-PWR-{i}" for i in range(1, 6)]
-              + [f"P-SEN-{i}" for i in range(1, 6)] + ["P-TIM-1", "P-TIM-2", "P-RX-2", "P-TX-1", "P-ATU-1",
-                                                         "P-ANT-1", "P-SYS-9"])  # P-RX-2: 0042; P-SYS-9: 0050
+              + [f"P-SEN-{i}" for i in range(1, 5)] + ["P-SEN-6", "P-TIM-1", "P-TIM-2", "P-RX-2", "P-TX-1", "P-ATU-1",
+                                                                      "P-ANT-1", "P-SYS-9"])
+# P-RX-2: 0042; P-SYS-9: 0050; the freeze rule names P-SEN-1 to P-SEN-4 and P-SEN-6, not P-SEN-5 (0096, 0102)
 
 
 def calibration_payload(entries: dict[str, bytes], date: int = 0, source: str = "testbench") -> bytes:

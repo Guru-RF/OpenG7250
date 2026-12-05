@@ -608,11 +608,16 @@ pub struct Calibration {
 
 /// Parameters the freeze rule of Annex P names: groups P-RF, P-PWR, P-SEN, P-TIM, and P-TX-1,
 /// P-ATU-1, P-ANT-1 (Table P-1).
+/// Annex P freeze rule (0096, 0102): P-SEN-1 to P-SEN-4 and P-SEN-6; P-SEN-5 (the receive level, level 2) is not in it.
 pub const FREEZE_SET: [&str; 19] = [
     "P-RF-1", "P-RF-2", "P-RF-3", "P-RF-4", "P-RF-5", "P-PWR-1", "P-PWR-2", "P-PWR-3", "P-PWR-4",
-    "P-PWR-5", "P-SEN-1", "P-SEN-2", "P-SEN-3", "P-SEN-4", "P-SEN-5", "P-TIM-1", "P-TIM-2",
+    "P-PWR-5", "P-SEN-1", "P-SEN-2", "P-SEN-3", "P-SEN-4", "P-SEN-6", "P-TIM-1", "P-TIM-2",
     "P-TX-1", "P-ATU-1",
 ];
+/// Unit ids with no encoding in Annex P (spec d65c131): a set holding one gets 48 (A1.12 item 1), so no set can
+/// hold it. The model simulates it itself once the set completes the rest of the rule (spec point 7: "simulate them
+/// in the reference model, not through the set"); on a firmware tx bit 4 stays 0 until it has an encoding.
+pub const MODEL_SIMULATED: [&str; 1] = ["P-ATU-1"];
 /// 0094 (b) items 2 and 6: the unit ids, the only ones a calibration set may hold (P-SEN-3, P-RF-2 and, spec
 /// 7de364e, P-SEN-6 "unit or board" until a spec change marks them board); the others are board values the build
 /// holds or ids marked "-", never data of a set.
@@ -643,13 +648,16 @@ impl Calibration {
         if !p94 {
             return self.complete();
         }
-        FREEZE_SET.iter().chain(FREEZE_EXTRA.iter()).filter(|p| UNIT_IDS.contains(p)).all(|p| self.has(p))
+        FREEZE_SET.iter().chain(FREEZE_EXTRA.iter()).filter(|p| UNIT_IDS.contains(p) && !MODEL_SIMULATED.contains(p))
+            .all(|p| self.has(p))
     }
     /// The simulated set, unit ids only under 0094 (b) (a set may hold nothing else, 0094 point 6).
     pub fn simulated_for(p94: bool) -> Self {
         let mut c = Self::simulated();
         if p94 {
-            c.entries.retain(|(k, _)| UNIT_IDS.contains(&k.as_str()));
+            // unit ids only (0094 point 6), and only those that decode (spec d65c131): a test that reads this set
+            // back and writes it again (a put-back) gets 0
+            c.entries.retain(|(k, _)| UNIT_IDS.contains(&k.as_str()) && !MODEL_SIMULATED.contains(&k.as_str()));
         }
         c
     }
@@ -924,10 +932,18 @@ impl Radio {
     /// Whether a value is held: under 0094 (b) a unit id by the set, P-PWR-2 by the build (build_pwr2), any other
     /// board id by the build (built in); else by the set.
     pub fn holds(&self, id: &str) -> bool {
+        if MODEL_SIMULATED.contains(&id) {
+            return self.tx_calibrated(); // simulated by the model once the set completes the rest of the rule
+        }
         if UNIT_IDS.contains(&id) {
             return self.has_param(id);
         }
         if id == "P-PWR-2" { self.cfg.build_pwr2 } else { true }
+    }
+    /// PA temperature sensor 0's law from the stored P-SEN-6 (Table P-4; 0102 point 4), if it gives one.
+    pub fn pa_temp_law(&self) -> Option<crate::encodings::Law> {
+        let v = self.cal.as_ref()?.entries.iter().find(|(k, _)| k == "P-SEN-6")?.1.clone();
+        crate::encodings::sen6(&v)?.into_iter().find(|(p, _)| *p == (2, 0)).map(|(_, l)| l)
     }
     /// Values that need the calibration set (A1.12 item 4): S2 and T3 are part of P-PWR-2.
     pub fn has_param(&self, id: &str) -> bool {
@@ -1653,7 +1669,7 @@ impl Radio {
     /// The ATU state a frequency recalls: its slot's stored state, else bypass (0); without P-ATU-1 the ATU stays
     /// as it is (bypassed, its latches unwritten).
     fn atu_want(&self, f: u32) -> u32 {
-        if !self.has_param("P-ATU-1") {
+        if !self.holds("P-ATU-1") {
             return self.atu.current;
         }
         if self.atu_mode == 0 {
@@ -2865,15 +2881,15 @@ impl Radio {
             // group 3: the HIS 85 sensors exist; values stay invalid (SENSOR_VALID 0) until the
             // calibration set holds P-SEN-1 (record telemetry, 0039). No separate supply current
             // input (telemetry bit 4 = 0), so 0x0305 has no register.
-            // 0102: with P-SEN-6 (the simulated full set holds it) TLM_PA_TEMP (sensor 0) is the raw word converted
-            // (SIM_CONV) and SENSOR_VALID bit 2 is set; the others stay invalid
-            0x0300 if self.tx_calibrated() => {
+            // 0102: with a stored P-SEN-6 that gives PA temperature sensor 0 a law (Table P-4), TLM_PA_TEMP is the raw
+            // word (SIM_CONV) converted by that law and SENSOR_VALID bit 2 is set; the others stay invalid
+            0x0300 if self.pa_temp_law().is_some() => {
                 let s = self.sensors.seen(self.hw.tx_levels);
                 if s.missing >> 2 & 1 != 0 {
                     0
                 } else {
                     let raw = crate::safety::raw_of("pa_temp_mc", s.pa_temp_mc as i64);
-                    crate::safety::eng_of("pa_temp_mc", raw) as i32 as u32
+                    self.pa_temp_law().map_or(0, |l| l.eng(raw)) as i32 as u32
                 }
             }
             reg::SENSOR_VALID => {
@@ -2888,8 +2904,8 @@ impl Radio {
                         v |= 1 << bit;
                     }
                 }
-                // 0102: the PA temperature by P-SEN-6's conversion, once TX is calibrated
-                if self.tx_calibrated() && miss >> 2 & 1 == 0 {
+                // 0102: the PA temperature by the stored P-SEN-6's law (Table P-4)
+                if self.pa_temp_law().is_some() && miss >> 2 & 1 == 0 {
                     v |= 1 << 2;
                 }
                 v
@@ -2899,7 +2915,7 @@ impl Radio {
             reg::ATU_STATE => self.atu_state(),
             reg::ANT_STATE if self.holds("P-ANT-1") => self.antenna as u32,
             reg::ANT_STATE => 0, // unknown until P-ANT-1 (Annex P)
-            reg::ATU_MODE => if self.has_param("P-ATU-1") { self.atu_mode as u32 } else { 0 },
+            reg::ATU_MODE => if self.holds("P-ATU-1") { self.atu_mode as u32 } else { 0 },
             reg::RX_PREAMP if self.group_present(a) => self.preamp as u32,
             reg::FRONTEND_STATE if self.group_present(a) => self.fe_att as u32 | (self.preamp as u32) << 8,
             reg::ANT_SELECT => if self.holds("P-ANT-1") { self.antenna as u32 } else { 0 },
@@ -2909,7 +2925,7 @@ impl Radio {
 
     /// 5 unknown while the ATU latches are unwritten (P-ATU-1 not set; Annex P, 0032).
     pub fn atu_state(&self) -> u32 {
-        if self.has_param("P-ATU-1") { self.atu.state } else { 5 }
+        if self.holds("P-ATU-1") { self.atu.state } else { 5 }
     }
 
     fn limit_in_force(&self, i: usize) -> u32 {
@@ -3011,7 +3027,7 @@ impl Radio {
                     }
                     W::Answer(vec![(a, 0)])
                 }
-                1 if !self.has_param("P-ATU-1") => W::Reject(0, wr::NOT_CALIBRATED),
+                1 if !self.holds("P-ATU-1") => W::Reject(0, wr::NOT_CALIBRATED),
                 1 if !self.armed() => W::Reject(0, wr::NOT_ARMED),
                 1 if self.atu.cycle.is_some() || self.atu.last_end.map_or(false, |t| self.now < t + 2 * S) => {
                     // the no-op (cycle running or within 2 s of the end of the previous one)
@@ -3070,7 +3086,7 @@ impl Radio {
                 }
             }
             reg::ATU_MODE => {
-                if !self.has_param("P-ATU-1") {
+                if !self.holds("P-ATU-1") {
                     W::Reject(0, wr::NOT_CALIBRATED)
                 } else if v > 1 {
                     W::Reject(cur, wr::BAD_VALUE)

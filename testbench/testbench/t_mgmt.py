@@ -256,17 +256,28 @@ UNIT_IDS = ("P-RX-2", "P-SEN-1", "P-SEN-5", "P-PWR-1", "P-PWR-5", "P-ATU-1", "P-
             "P-SEN-6")  # 0094 items 2, 6; P-SEN-6 "unit or board" (spec 7de364e)
 
 
+MODEL_SIMULATED = ("P-ATU-1",)  # the unit ids with no encoding in Annex P (spec d65c131): no set can hold one
+SIM_NOTE = ("P-ATU-1 simulated by the reference model: it has no encoding, so no calibration set can hold it (spec "
+            "d65c131, point 7); the model holds it itself once the set completes the rest of the freeze rule. This step "
+            "is the model's simulation, not a firmware result: on a firmware record tx bit 4 stays 0")
+
+
+def set_completes(ctx) -> bool:
+    """Whether a set of encoded entries can complete the freeze rule here: on the reference model only, which simulates
+    P-ATU-1 (MODEL_SIMULATED); on a firmware, tx bit 4 stays 0 until P-ATU-1 has an encoding (spec point 7)."""
+    return getattr(ctx, "kind", None) == "refmodel"
+
+
 def simulated_set(ctx=None) -> bytes:
-    """The simulated calibration set: every id of the freeze rule; under 0094 (b) (accepted 5 Dec 2026) the
-    unit ids only (0094 point 6: a set holding a board id or an id marked "-" gets 48)."""
-    # Annex P: "Every test ... runs against the reference model, with simulated values". P-RX-2 is sent in the
-    # encoding Table P-1 fixes (0060), and P-SEN-1, P-PWR-2 and the Table P-4 values in the
-    # encodings 0095 and 0106 propose (testbench/encodings.py, the same values as the model's own set): a value that
-    # does not decode gets 48 (A1.12 item 1). The others have no encoding; one byte each.
+    """The simulated calibration set: the unit ids of the freeze rule (0094 (b), accepted 5 Dec 2026: a set holds unit
+    values only, point 6), each in its Annex P encoding. The ids with no encoding (P-ATU-1) are left out: such a value
+    does not decode whatever its bytes, and the whole set would get 48 (spec d65c131, point 7)."""
+    # P-RX-2 in the encoding of Table P-1 (0060); P-SEN-1, P-PWR-2 and the Table P-4 values (P-SEN-6 among them) in
+    # theirs (testbench/encodings.py, the same values as the reference model's own set)
     from .encodings import simulated
-    ids = [p for p in FREEZE_SET if p in UNIT_IDS]  # 0094 (b), accepted 5 Dec 2026: a set holds unit values only
-    return calibration_payload({p: (simulated_prx2() if p == "P-RX-2" else (simulated(p) or b"\x01"))
-                                for p in ids}, date=1_763_683_200)
+    ids = [p for p in FREEZE_SET if p in UNIT_IDS and p not in MODEL_SIMULATED]
+    return calibration_payload({p: (simulated_prx2() if p == "P-RX-2" else simulated(p)) for p in ids},
+                               date=1_763_683_200)
 
 
 def arm_once(ctx, h: Host) -> int | None:
@@ -302,15 +313,25 @@ def _t_a1_63(ctx, c, h, s, saved):
         g = c.req("GET_CALIBRATION")
         ctx.eq("after 48 nothing changed (set id as before)", g["payload"][:32] if g else None, saved.set_id)
         r = c.authed("SET_CALIBRATION", s, simulated_set(ctx))
-        ctx.eq("complete set: 0", r["status"] if r else None, 0)
-        ctx.eq("reply: TX calibrated", r["payload"][32:33] if r else None, b"\x01")
+        ctx.eq("the simulated set (every encoded unit value of the freeze rule): 0", r["status"] if r else None, 0)
         set_id = r["payload"][:32] if r else b""
-        ctx.eq("record tx bit 4 = 1 from the next session", tx_bit4(h), 1)
-        t = identify(ctx, c)
-        ctx.eq("IDENTIFY tag 20 (I-7)", t.get(20), b"\x01")
-        ctx.eq("IDENTIFY tag 21 set id", t.get(21, b"")[:32], set_id)
-        st = arm_once(ctx, h)
-        ctx.eq("with bit 4 = 1 the arm is accepted (T-B10-41)", None if st is None else st & 0xF, 1)
+        if set_completes(ctx):  # the reference model simulates P-ATU-1 (spec point 7)
+            ctx.notes.append(SIM_NOTE)
+            ctx.eq("reply: TX calibrated (P-ATU-1 simulated by the model)", r["payload"][32:33] if r else None, b"\x01")
+            ctx.eq("record tx bit 4 = 1 from the next session (P-ATU-1 simulated by the model)", tx_bit4(h), 1)
+            t = identify(ctx, c)
+            ctx.eq("IDENTIFY tag 20 (I-7)", t.get(20), b"\x01")
+            ctx.eq("IDENTIFY tag 21 set id", t.get(21, b"")[:32], set_id)
+            st = arm_once(ctx, h)
+            ctx.eq("with bit 4 = 1 the arm is accepted (T-B10-41)", None if st is None else st & 0xF, 1)
+        else:  # the freeze rule names P-ATU-1, which no set can hold yet
+            ctx.eq("reply: not TX calibrated (P-ATU-1 has no encoding: the freeze rule cannot be met)",
+                   r["payload"][32:33] if r else None, b"\x00")
+            ctx.eq("record tx bit 4 stays 0 (freeze rule)", tx_bit4(h), 0)
+            t = identify(ctx, c)
+            ctx.eq("IDENTIFY tag 21 set id", t.get(21, b"")[:32], set_id)
+            ctx.part("with bit 4 = 1 the arm is accepted: no set can complete the freeze rule on a firmware until P-ATU-1 "
+                     "has an encoding (spec d65c131, point 7)")
         h.stop()
         from .t_store import reset_done, state_before
         before = state_before(c)
@@ -383,6 +404,11 @@ def _t_a1_65(ctx, s, c):
         r = c.authed("SET_CALIBRATION", s, simulated_set(ctx))
         if not ctx.eq("simulated calibration set accepted", r["status"] if r else None, 0):
             return
+        if not set_completes(ctx):
+            ctx.part("the ranges in force while armed: an arm needs a set that completes the freeze rule, which no set "
+                     "can on a firmware until P-ATU-1 has an encoding (spec d65c131, point 7)")
+            return
+        ctx.notes.append(SIM_NOTE)
         # 0084 (accepted 5 Dec 2026): a band whose limit in force is 0 W is not a transmit range in force; GET_CONFIG tag 8 gives
         # the C-3 limit per band (0079: 50 MHz at 0 W)
         closed = set()

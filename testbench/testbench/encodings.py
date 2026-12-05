@@ -42,11 +42,51 @@ P4 = {
                + u32(50_000_000) + u32(54_000_000) + u32(-1000),              # full scale -10 dBm (0106 point 5)
     "P-TIM-1": u32(10),                                               # 10 ns
     "P-TIM-2": u32(9_600) + u32(75_000),                              # FIFO 9600 samples; underrun 75 ms
+    # Table P-4 (0102 point 4, spec c8c4387): one sensor, PA temperature 0, linear: offset -50 degC, 50 m degC per count
+    # (scale in 10^-6 m degC per count), the reference model's own conversion
+    "P-SEN-6": bytes([1, 2, 0, 0]) + u32(-50_000) + u32(50_000_000),
 }
 
 
+def sen6_law(v: bytes, kind: int = 2, index: int = 0):
+    """The law P-SEN-6 (Table P-4) gives one sensor, as a function raw word -> m degC or mA; None where the value does
+    not decode or gives that sensor none. Linear: offset + raw x scale / 10^6; table: linear between its points, held
+    at its ends."""
+    def i32(b, k):
+        return int.from_bytes(b[k:k + 4], "big", signed=True)
+    if not v or v[0] == 0:
+        return None
+    i, laws = 1, {}
+    for _ in range(v[0]):
+        if len(v) < i + 3:
+            return None
+        k, x, law = v[i], v[i + 1], v[i + 2]
+        i += 3
+        if law == 0 and len(v) >= i + 8 and i32(v, i + 4) != 0:  # spec dcfccb3: a linear scale of 0 gets 48
+            off, scale = i32(v, i), i32(v, i + 4)
+            laws[(k, x)] = lambda raw, off=off, scale=scale: off + raw * scale // 1_000_000
+            i += 8
+        elif law == 1 and len(v) > i and 2 <= v[i] <= 32 and len(v) >= i + 1 + 6 * v[i]:
+            pts = [(int.from_bytes(v[i + 1 + 6 * p:i + 3 + 6 * p], "big"), i32(v, i + 3 + 6 * p)) for p in range(v[i])]
+            i += 1 + 6 * v[i]
+
+            def table(raw, pts=pts):
+                if raw <= pts[0][0]:
+                    return pts[0][1]
+                if raw >= pts[-1][0]:
+                    return pts[-1][1]
+                for (a, va), (b, vb) in zip(pts, pts[1:]):
+                    if a <= raw <= b:
+                        return va + (vb - va) * (raw - a) // (b - a)
+            laws[(k, x)] = table
+        else:
+            return None
+    return laws.get((kind, index)) if i == len(v) else None
+
+
 def simulated(pid: str) -> bytes | None:
-    """The simulated value of a parameter with a proposed encoding; None for one without (one placeholder byte)."""
+    """The simulated value of a parameter with an encoding in Annex P; None for one without: such a value does not
+    decode, whatever its bytes (spec d65c131), so no set the bench writes holds it."""
     if pid == "P-SEN-1":
         return sen1()
     if pid == "P-PWR-2":

@@ -153,3 +153,44 @@ fn p_sen_1_point_6_the_set_of_the_band_and_outside_every_entry_each_word_its_hig
     let one = Sen1 { sets: vec![s.sets[0]], ..s.clone() };
     assert_eq!(one.power_mw(0, x, Some(1)), one.power_mw(0, x, None), "one set: set 0 on every band");
 }
+
+/// P-SEN-6 (Table P-4; 0102 point 4): the simulated value decodes; each rule of the encoding refuses.
+#[test]
+fn p_sen_6_decodes_and_each_rule() {
+    let s = simulated("P-SEN-6").unwrap();
+    let d = sen6(&s).expect("simulated");
+    assert_eq!(d, vec![((2, 0), Law::Linear(-50_000, 50_000_000))]);
+    assert_eq!(d[0].1.eng(1000), 0, "1000 counts x 50 m degC - 50 degC");
+    assert!(decodes("P-SEN-6", &s));
+    let lin = |kind: u8, index: u8| [vec![kind, index, 0], 0i32.to_be_bytes().to_vec(), 1i32.to_be_bytes().to_vec()].concat();
+    let two = [vec![2u8], lin(2, 0), lin(2, 0)].concat();
+    for (why, v) in [("count 0", vec![0u8]), ("one byte", vec![1]), ("kind 3", [vec![1u8], lin(3, 0)].concat()),
+                     ("PA temperature index 4", [vec![1u8], lin(2, 4)].concat()), ("PA current index 1", [vec![1u8], lin(5, 1)].concat()),
+                     ("a pair twice", two), ("trailing byte", [s.clone(), vec![0]].concat()),
+                     ("law 2", vec![1, 2, 0, 2]),
+                     ("a linear scale of 0 (dcfccb3)", [vec![1u8, 2, 0, 0], 5i32.to_be_bytes().to_vec(), 0i32.to_be_bytes().to_vec()].concat()), ("a table of 1 point", vec![1, 2, 0, 1, 1, 0, 0, 0, 0, 0, 0]),
+                     ("a table not increasing", vec![1, 2, 0, 1, 2, 0, 5, 0, 0, 0, 0, 0, 5, 0, 0, 0, 1])] {
+        assert!(sen6(&v).is_none(), "{why}");
+    }
+}
+
+/// Spec d65c131 (point 7): no encoding, no decode, whatever the bytes.
+#[test]
+fn an_id_with_no_encoding_never_decodes() {
+    for id in ["P-ATU-1", "P-RF-1", "P-RF-4", "P-RF-5", "P-ANT-1", "P-TX-1"] {
+        assert!(!decodes(id, &[1]) && !decodes(id, &[0; 16]), "{id}");
+    }
+    assert!(decodes("P-RX-2", &g7250_refmodel::prx2::simulated()));
+}
+
+/// P-RF-3 (Table P-4): mode 0 (threshold) needs P_rf_off above 0 (spec 8e6effc) and takes t_rf_off as the measured
+/// decay bound (0116); mode 1 (guard time) needs P_rf_off 0.
+#[test]
+fn p_rf_3_mode_rules() {
+    let v = |mode: u8, p: u32, t: u32| [vec![mode], p.to_be_bytes().to_vec(), t.to_be_bytes().to_vec()].concat();
+    assert_eq!(p4_ok("P-RF-3", &v(0, 500, 12_000)), Some(true), "threshold 500 mW, decay bound 12 ms");
+    assert_eq!(p4_ok("P-RF-3", &v(0, 0, 12_000)), Some(false), "P_rf_off 0 in mode 0");
+    assert_eq!(p4_ok("P-RF-3", &v(1, 0, 30_000)), Some(true));
+    assert_eq!(p4_ok("P-RF-3", &v(1, 500, 30_000)), Some(false), "P_rf_off in mode 1");
+    assert_eq!(p4_ok("P-RF-3", &v(2, 0, 0)), Some(false));
+}

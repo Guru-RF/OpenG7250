@@ -108,8 +108,10 @@ pub fn p4_ok(id: &str, v: &[u8]) -> Option<bool> {
     let sets_ok = |n: u8| n == 1 || n as usize == TX_BANDS.len();
     Some(match id {
         "P-RF-2" => v.len() == 5 && v[4] <= 1,
+        // mode 0 threshold: P_rf_off above 0 (8e6effc), t_rf_off the measured decay bound (0116); mode 1 guard
+        // time: P_rf_off 0
         "P-RF-3" => v.len() == 9 && match v[0] {
-            0 => u32_at(v, 5) == 0,
+            0 => u32_at(v, 1) > 0,
             1 => u32_at(v, 1) == 0,
             _ => false,
         },
@@ -221,6 +223,103 @@ pub fn simulated(id: &str) -> Option<Vec<u8>> {
                            &be32(50_000_000), &be32(54_000_000), &(-1000i32).to_be_bytes()]),
         "P-TIM-1" => be32(10).to_vec(),                            // 10 ns
         "P-TIM-2" => cat(&[&be32(9_600), &be32(75_000)]),          // FIFO 9600 samples; underrun 75 ms
+        // Table P-4 (0102 point 4, spec c8c4387): one sensor, PA temperature 0, linear: offset -50 degC, 50 m degC per
+        // count (in 10^-6 m degC), the model's SIM_CONV for pa_temp_mc
+        "P-SEN-6" => cat(&[&[1, 2, 0, 0], &(-50_000i32).to_be_bytes(), &50_000_000i32.to_be_bytes()]),
         _ => return None,
     })
+}
+
+/// One sensor's law of P-SEN-6 (Table P-4; 0102 point 4).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Law {
+    /// offset (m degC or mA) and scale (10^-6 m degC or mA per count)
+    Linear(i32, i32),
+    /// points (raw word, increasing; value), linear between them
+    Table(Vec<(u16, i32)>),
+}
+
+impl Law {
+    /// The engineering value of a raw word: linear, or interpolated between the table's points (held at its ends).
+    pub fn eng(&self, raw: u16) -> i64 {
+        match self {
+            Law::Linear(off, scale) => *off as i64 + raw as i64 * *scale as i64 / 1_000_000,
+            Law::Table(pts) => {
+                let (r, (r0, v0), (r1, v1)) = (raw, pts[0], pts[pts.len() - 1]);
+                if r <= r0 {
+                    return v0 as i64;
+                }
+                if r >= r1 {
+                    return v1 as i64;
+                }
+                let k = pts.windows(2).position(|w| r >= w[0].0 && r <= w[1].0).unwrap_or(0);
+                let ((a, va), (b, vb)) = (pts[k], pts[k + 1]);
+                va as i64 + (vb as i64 - va as i64) * (r - a) as i64 / (b - a) as i64
+            }
+        }
+    }
+}
+
+/// P-SEN-6 (Table P-4): count (u8, at least 1); per sensor kind and index (u8, u8, as 0098: kind 2 PA temperature
+/// with index 0-3, kind 4 supply current, kind 5 PA current, index 0; each pair at most once), law (u8: 0 linear,
+/// 1 table); linear: offset (i32) and scale (i32); table: a point count (u8, 2-32), then each point's raw word
+/// (u16, increasing) and value (i32). None where it does not decode (48).
+pub fn sen6(v: &[u8]) -> Option<Vec<((u8, u8), Law)>> {
+    let n = *v.first()? as usize;
+    if n == 0 {
+        return None;
+    }
+    let (mut i, mut out) = (1usize, Vec::new());
+    for _ in 0..n {
+        let (kind, index, law) = (*v.get(i)?, *v.get(i + 1)?, *v.get(i + 2)?);
+        let ok_pair = match kind {
+            2 => index <= 3,
+            4 | 5 => index == 0,
+            _ => false,
+        };
+        if !ok_pair || out.iter().any(|(p, _): &((u8, u8), Law)| *p == (kind, index)) {
+            return None;
+        }
+        i += 3;
+        let l = match law {
+            0 => {
+                let b = v.get(i..i + 8)?;
+                i += 8;
+                if i32_at(b, 4) == 0 {
+                    return None; // spec dcfccb3: a linear scale of 0 gets 48
+                }
+                Law::Linear(i32_at(b, 0), i32_at(b, 4))
+            }
+            1 => {
+                let k = *v.get(i)? as usize;
+                if !(2..=32).contains(&k) {
+                    return None;
+                }
+                let b = v.get(i + 1..i + 1 + 6 * k)?;
+                i += 1 + 6 * k;
+                let pts: Vec<(u16, i32)> = (0..k).map(|p| (u16::from_be_bytes([b[6 * p], b[6 * p + 1]]),
+                                                           i32_at(b, 6 * p + 2))).collect();
+                if pts.windows(2).any(|w| w[1].0 <= w[0].0) {
+                    return None;
+                }
+                Law::Table(pts)
+            }
+            _ => return None,
+        };
+        out.push(((kind, index), l));
+    }
+    (i == v.len()).then_some(out)
+}
+
+/// A1.12 item 1 (spec d65c131, the strict reading): whether a set's entry decodes. A value with no encoding in Annex
+/// P does not decode, whatever its bytes: P-RX-2 (Table P-1), P-SEN-1 (P-2), P-PWR-2 (P-3), the values of Table P-4,
+/// P-SEN-6 among them; every other id gets 48.
+pub fn decodes(id: &str, v: &[u8]) -> bool {
+    match id {
+        "P-RX-2" => crate::prx2::decode(v).is_some(),
+        "P-SEN-1" => sen1(v).is_some(),
+        "P-PWR-2" => pwr2_ok(v),
+        "P-SEN-6" => sen6(v).is_some(),
+        _ => p4_ok(id, v).unwrap_or(false),
+    }
 }

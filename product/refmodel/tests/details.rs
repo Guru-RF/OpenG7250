@@ -629,3 +629,55 @@ fn the_model_s_own_simulated_sets_hold_a_p_rx_2_that_decodes_a1_12() {
     }
     assert_eq!(g7250_refmodel::prx2::simulated().len(), 10 + 3 * 12);
 }
+
+/// Spec d65c131 (point 7), A1.12 item 1 in its strict reading: an entry with no encoding in Annex P does not decode,
+/// whatever its bytes; the whole set gets 48 and nothing is stored.
+#[test]
+fn an_entry_with_no_encoding_gets_48_point_7() {
+    let mut b = Bench::new(Config { rx_params: false, ..Config::default() });
+    let before = b.plain(A, GET_CALIBRATION, &[]).p;
+    let prx2 = g7250_refmodel::prx2::simulated();
+    for bytes in [vec![1u8], vec![0u8; 16]] {
+        let r = b.req(A, SET_CALIBRATION, &cal(&[("P-RX-2", prx2.clone()), ("P-ATU-1", bytes)]));
+        assert_eq!(r.status, st::INVALID_CONFIG, "P-ATU-1 has no encoding");
+    }
+    // a one-byte P-SEN-6 does not decode either (Table P-4 encodes it now)
+    assert_eq!(b.req(A, SET_CALIBRATION, &cal(&[("P-SEN-6", vec![1])])).status, st::INVALID_CONFIG);
+    assert_eq!(b.plain(A, GET_CALIBRATION, &[]).p, before, "nothing changed");
+}
+
+/// Spec point 7: a set of the encoded unit values completes the rule on the model, which simulates P-ATU-1 itself
+/// (the one unit id without an encoding); before the set, P-ATU-1 is not held.
+#[test]
+fn a_set_of_encoded_entries_unlocks_the_model_with_p_atu_1_simulated() {
+    use g7250_refmodel::radio::{FREEZE_EXTRA, FREEZE_SET, MODEL_SIMULATED, UNIT_IDS};
+    let mut b = Bench::new(Config { rx_params: false, ..Config::default() });
+    assert!(!b.r.tx_calibrated() && !b.r.holds("P-ATU-1"));
+    let ids: Vec<&str> = FREEZE_SET.iter().chain(FREEZE_EXTRA.iter()).copied()
+        .filter(|p| UNIT_IDS.contains(p) && !MODEL_SIMULATED.contains(p)).collect();
+    assert!(ids.contains(&"P-SEN-6") && !ids.contains(&"P-ATU-1"), "{ids:?}");
+    let entries: Vec<(&str, Vec<u8>)> = ids.iter().map(|p| (*p, if *p == "P-RX-2" { g7250_refmodel::prx2::simulated() }
+        else { g7250_refmodel::encodings::simulated(p).expect(p) })).collect();
+    let r = b.req(A, SET_CALIBRATION, &cal(&entries));
+    assert_eq!(r.status, st::OK);
+    assert_eq!(r.p.last(), Some(&1), "complete");
+    assert!(b.r.tx_calibrated() && b.r.holds("P-ATU-1"));
+}
+
+/// 0102 point 4: TLM_PA_TEMP follows the stored P-SEN-6's law; without P-SEN-6 there is none.
+#[test]
+fn the_pa_temperature_follows_the_stored_p_sen_6() {
+    use g7250_refmodel::encodings::Law;
+    let mut b = Bench::new(Config { rx_params: false, ..Config::default() });
+    assert_eq!(b.r.pa_temp_law(), None);
+    // a table: raw 0 -> -40 degC, raw 4000 -> 160 degC
+    let mut v = vec![1u8, 2, 0, 1, 2];
+    for (raw, val) in [(0u16, -40_000i32), (4000, 160_000)] {
+        v.extend_from_slice(&raw.to_be_bytes());
+        v.extend_from_slice(&val.to_be_bytes());
+    }
+    assert_eq!(b.req(A, SET_CALIBRATION, &cal(&[("P-SEN-6", v)])).status, st::OK);
+    let law = b.r.pa_temp_law().expect("a law for PA temperature 0");
+    assert_eq!(law, Law::Table(vec![(0, -40_000), (4000, 160_000)]));
+    assert_eq!(law.eng(2000), 60_000);
+}

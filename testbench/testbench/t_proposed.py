@@ -554,6 +554,9 @@ def t_b8_23(ctx: Ctx):
             h.stop()
             ctx.part("with P-ATU-1 (ATU_STATE, KEYED, the end of a 4): run on an unlocked model too")
             return
+        if ctx.kind == "refmodel":
+            from .t_mgmt import SIM_NOTE
+            ctx.notes.append(SIM_NOTE)
         o = owner(ctx, h)
         write_answer(h, ATU_MODE, 1)
         ctx.eq("ATU_MODE 1: ATU_STATE 1", atu_state(h), 1)
@@ -591,6 +594,9 @@ def t_a3_67(ctx: Ctx):
     from .t_update import secret, updating
     s = secret(ctx)  # before anything else: the first-secret window
     ctx.fixture("atu.sim", result="tuned", after_ms=300)
+    if ctx.kind == "refmodel":
+        from .t_mgmt import SIM_NOTE
+        ctx.notes.append(SIM_NOTE)
     with Host(ctx.net) as h:
         p = Path(ctx, h, ddc=F14, duc=F14, cls=CLASS_CW)
         try:
@@ -801,22 +807,25 @@ def t_a1_103(ctx: Ctx):
 @test("T-B9-07", whole=True)
 def t_b9_07(ctx: Ctx):
     """With a simulated P-SEN-6, a raw temperature word gives the expected m degC in TLM_PA_TEMP and sets the sensor's
-    bit in SENSOR_VALID; without it the register stays invalid (0102). One model gives one half: an unlocked one
-    (its set holds P-SEN-6) the first, a locked one the second."""
-    from .t_mgmt import tx_bit4
+    bit in SENSOR_VALID; without it the register stays invalid (0102). The stored set says which half runs: with a
+    P-SEN-6 (Table P-4) that gives PA temperature 0 a law, the first, judged by that law; without one, the second."""
+    from .encodings import sen6_law
+    from .mgmt import Mgmt, parse_calibration, req_retransmit
     ctx.need("sensor.set")
     TLM_PA_TEMP, SENSOR_VALID = 0x0300, 0x0307
     try:
         sensors(ctx, pa_temp_mc=41_234)
+        with Mgmt(ctx.net) as c:  # the stored set's P-SEN-6 and its law for PA temperature 0 (Table P-4; 0102 point 4)
+            g = req_retransmit(c, "GET_CALIBRATION")
+        entries = parse_calibration(g["payload"])[3] if g and g.get("status") == 0 else {}
+        law = sen6_law(entries.get("P-SEN-6", b""))
         with Host(ctx.net) as h:
-            cal = tx_bit4(h) == 1
             session(h)
             t, v = read(h, TLM_PA_TEMP), read(h, SENSOR_VALID)
             h.stop()
-        if cal:
-            scale, off = (ctx.endpoint.get("model") or {}).get("sensor_conv", {})["pa_temp_mc"]
-            want = raw_of(ctx, "pa_temp_mc", 41_234) * scale + off
-            ctx.eq("with P-SEN-6: TLM_PA_TEMP the raw word converted (m degC, signed)",
+        if law is not None:
+            want = law(raw_of(ctx, "pa_temp_mc", 41_234))
+            ctx.eq("with P-SEN-6: TLM_PA_TEMP the raw word converted by the stored P-SEN-6's law (m degC, signed)",
                    None if t is None else (t - (1 << 32) if t >= 1 << 31 else t), want)
             ctx.eq("and SENSOR_VALID bit 2 (PA temperature) set", None if v is None else v >> 2 & 1, 1)
             ctx.part("without P-SEN-6 (the register invalid): run on a locked model too")
