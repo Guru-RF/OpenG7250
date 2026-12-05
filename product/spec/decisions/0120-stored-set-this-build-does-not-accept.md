@@ -1,6 +1,6 @@
 # 0120 — A stored set that this build does not accept
 
-- Status: proposed (2026-12-05), not accepted. From fw-m2's review of fw/v2-m1 (against spec/draft
+- Status: accepted (ON8ST, 2026-12-05, "0120 (a)", relayed by the openg7250 session); proposed 2026-12-05. From fw-m2's review of fw/v2-m1 (against spec/draft
   dcfccb3), point 3, relayed by the openg7250 session.
 - Date: 2026-12-05
 - Builds on: 0039 (calibration set), 0094 (b); A1.12 items 1 to 4; A1.8 (updates keep the set);
@@ -56,4 +56,4 @@ the set as a whole.
 
 ## Sources
 
-- Spec A1.12, A1.8, A1.7; decisions 0039, 0094, 0119 (proposed); fw-m2's review, as relayed.
+- Spec A1.12, A1.8, A1.7; decisions 0039, 0094, 0119; fw-m2's review, as relayed.

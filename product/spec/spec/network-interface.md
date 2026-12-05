@@ -2,7 +2,7 @@
 
 - Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
 - Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0119, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0119 on 2026-12-05),
+  (`product-handover.md`); after 1.0 also 0067–0120, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0120 on 2026-12-05),
   listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
   radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
   gate G6 (0011).
@@ -411,7 +411,8 @@ a ring buffer of events with an uptime timestamp in ms, wall-clock time only if 
 knows it (HIS-17) (L-1). The log MUST record at least: resets and their cause, safety-core
 trips and faults, TX arm and disarm, host takeover, level changes, configuration changes with
 the source address (including P2 Set IP, B3.9), every update step, authentication failures,
-port conflicts (L-2; 0007, Consequences) and the MAC fallback of B3.6 (0117). It is read in pages by sequence number (L-3). A `READ_LOG` reply sets flag bit 1 ("more blocks
+port conflicts (L-2; 0007, Consequences), the MAC fallback of B3.6 (0117) and each stored calibration
+entry this build does not accept (A1.12 item 2; 0120). It is read in pages by sequence number (L-3). A `READ_LOG` reply sets flag bit 1 ("more blocks
 follow", Table A1-1) when entries after the last one in the page exist at the time of the
 reply, and clears it otherwise; a page with no entries has it clear. A first sequence number
 older than the oldest entry kept starts at the oldest. Bit 1 describes the log at the time of
@@ -1142,7 +1143,12 @@ form its calibration set. It is written over this channel only.
 2. The set is stored in this firmware's own flash (the store of A1.8, "Store location") with a check value (A1.6 C-4); it is kept by
    `FACTORY_RESET` (Table A1-4) and by updates of this firmware, and lost by a return to stock
    (A1.8a item 3), so a host SHOULD read and keep it before one. Every write is logged with its
-   id, date and source (A1.7).
+   id, date and source (A1.7). At every start the firmware checks each stored entry as
+   `SET_CALIBRATION` would check it now (item 1, rules against the build's values included). An entry
+   that fails counts as not held and is logged once per start with its id; the entries that pass
+   are used. The stored set is kept unchanged: nothing is erased or rewritten at start, and
+   `GET_CALIBRATION` returns it as stored. A new `SET_CALIBRATION` is still validated as a whole
+   (0120).
 3. Record `tx` bit 4 is 1 exactly when the stored set holds every parameter that the freeze
    rule of Annex P names, and the firmware accepts them; then the arm is no longer refused with
    `NOT_CALIBRATED`. The one exception is the measurement flag of a measurement build (Annex P,
@@ -4665,6 +4671,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A1-105 | Each encoding of Annex P Table P-4 decodes on the reference model; a value of the wrong length gets 48 and changes nothing, and so does each broken rule: a P-PWR-4 of 1 byte, or with the flag 1 and a reaction time of 0; a P-SEN-2 with a read period of 0 or a kind and index pair given twice; a P-TIM-2 FIFO capacity of 0; P-SEN-5 ranges out of order or overlapping (A1.12 item 1; 0106). |
 | T-A1-106 | In a measurement build with the flag set (reference model), a calibration set holding only P-PWR-5 gives its DAC codes on bias channels 2, 7 and 8 while keyed and 0 unkeyed; with no P-PWR-5 in the set the codes stay 0 while keyed; a release build with the same set refuses the arm with `NOT_CALIBRATED` (Annex P, "Measurement build"; A1.12; 0105, 0112). |
 | T-A1-107 | With a simulated build P-RF-3 in mode 0, `P_rf_off` 500 mW (reference model): a set with a P-SEN-3 threshold of 600 mW gets 48 and changes nothing, one of 400 mW is accepted; a stored set with 600 mW written under a build without P-RF-3 counts P-SEN-3 as not held after the start, so `tx` bit 4 stays 0; with P-RF-3 in mode 1 the threshold has no such bound (A1.12 items 1 and 3; 0119). |
+| T-A1-108 | A stored set with a valid P-RX-2 and a P-SEN-6 this build refuses (a linear scale of 0, written under an earlier build; reference model): after the start DDC0 runs with P-RX-2, the P-SEN-6 registers stay invalid in `SENSOR_VALID`, `tx` bit 4 is 0, `GET_CALIBRATION` returns the set unchanged, and the log names P-SEN-6 once per start (A1.12 item 2; A1.7; 0120). |
 | T-A1-88 | Packages for the other slot whose SHA-256 matches the header but whose image is not runnable: no image record, a record for other hardware or for the boot stage, linked for the running slot, a failing integrity check, an entry point outside the slot, and a record whose version or length differs from the header, one of them an intact image with 32 bytes appended (header length and hash adjusted), which the log names `header`, not `integrity`. Each gets 55 at `UPDATE_VERIFY` with the failed check in the log, then 55 at `UPDATE_ACTIVATE`; the running image and the boot record are unchanged and `IDENTIFY` tag 9 reports 0 for the staging slot; sending every block again with new request ids, in order, replaces the received data and the next verify succeeds; an `UPDATE_VERIFY` with the last block not sent (a block left out in the middle would make the next one 54, out of order) gets 55 with `missing-blocks` in the log, not `hash`, and sending that last block then lets the verify succeed (0067 addendum); with the store made full, an `UPDATE_BLOCK` gets 64, the log shows `store: room made (update)`, `UPDATE_STATUS` shows the transfer still receiving with the same blocks received, and the block sent again with a new request id is taken, while a repeat with the same id gets 64 again; a verify with the store full succeeds (0067 addendum, full store); a block sent again alone is accepted and written, and `UPDATE_STATUS` shows any blocks the radio counts as not received again (reference model or emulator; A1.8 "Image check", "`UPDATE_VERIFY`"; 0067). |
 | T-A1-89 | `IDENTIFY` tag 9 for the other slot: 1 after a good verify; 0 from the first erase of `UPDATE_BEGIN`, after `UPDATE_ABORT` and after a failed verify, also after a restart; 2 when one byte of a confirmed other image is changed and the radio restarts; `ROLLBACK` with the other slot at 0 or 2 gets 55 and changes nothing; after a trial that failed to confirm itself, tag 9 for that slot stays 1 and `ROLLBACK` to it is accepted and starts it as a trial (reference model or emulator; A1.8 "Integrity in `IDENTIFY`"; 0067). |
 | T-A1-90 | One byte of the staged image changed after a good verify and `UPDATE_ACTIVATE`: the boot stage does not start the trial slot, starts the previous image, logs `boot: slot B refused: integrity` (slot named by its letter) and the rollback, and tag 10 reports 2; one byte of the confirmed active image changed with a good other slot: the other slot starts without a trial and the log shows `boot: slot A refused: integrity` then `boot: fallback to slot B (active slot refused, no trial)` (0068 addendum); both slots changed: the boot stage holds the safe state and the radio does not answer (emulator; A1.8 "Boot-stage refusals"; 0067). |

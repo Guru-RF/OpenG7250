@@ -4,8 +4,8 @@
   dcfccb3), point 2, relayed by the openg7250 session.
 - Date: 2026-12-05
 - Builds on: 0039 (calibration set), 0094 (b) (unit values in the set, board values in the build),
-  0106 (encodings), 0116; A1.12 items 1 and 3; Table P-1 P-SEN-3 and P-RF-3; 0120 (proposed, a
-  stored set this build does not accept).
+  0106 (encodings), 0116; A1.12 items 1 and 3; Table P-1 P-SEN-3 and P-RF-3; 0120 (a stored set this
+  build does not accept).
 - Question for ON8ST: is a set value that breaks a rule against a board value of the build refused
   with 48 when written, and counted as not held when a stored set meets a build it breaks (yes =
   (a))?
