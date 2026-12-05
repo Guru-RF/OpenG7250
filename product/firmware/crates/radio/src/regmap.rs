@@ -941,4 +941,82 @@ mod tests {
         assert!(pairs.contains(&(SAFETY_STATE, 1)), "{pairs:?}");
         assert_eq!(m.read(SAFETY_STATE, &tx), Some(1), "the same value a read gives");
     }
+
+    /// Measured values with the ATU parameters (a simulated P-ATU-1), so the core can be armed.
+    fn measured_with_atu() -> g7250_safety::tx::Measured {
+        g7250_safety::tx::Measured {
+            bias_words: Some([0, 0, 0]),
+            drive_map: Some(()),
+            power_detector: Some(()),
+            swr_limits: Some(()),
+            temperature: Some(()),
+            supply: Some(()),
+            rf_off: Some(()),
+            tr_timing: Some(()),
+            underrun_ms: Some(50),
+            reset_ram_kept: Some(()),
+            atu: Some(g7250_safety::tx::AtuParams { time_limit_ms: 10_000 }),
+        }
+    }
+
+    #[test]
+    fn atu_tune_retry_is_a_no_op_answered_with_atu_state_and_ant_select_while_keyed_is_keyed_a3_9b_b8_4() {
+        // A3.9b item 1 and B8.4: an ATU_TUNE start while tuning is a no-op answered with the value
+        // in force and ATU_STATE; a non-owner's ATU_TUNE is NOT_OWNER and starts nothing (B8.5);
+        // ANT_SELECT while keyed (the tune keys) is KEYED (0099; A3.9). PLAN 22: these had no
+        // register-level test.
+        let mut m = map();
+        m.ant = Some(AntParams { default: 1 });
+        m.ant_select = 1;
+        m.watchdog_written = Some(true);
+        m.tx_mode_class = 1;
+        let mut tx = TxCore::new(1, &measured_with_atu());
+        // A board that keys when asked (the shared test Rf never does).
+        struct KeysRf;
+        impl g7250_safety::tx::RfActuator for KeysRf {
+            fn unkey(&mut self) {}
+        }
+        impl Keyer for KeysRf {
+            fn key(&mut self, _p: &g7250_safety::tx::KeyPermit<'_>) -> bool {
+                true
+            }
+            fn cw_element(&mut self, _on: bool) {}
+            fn atu_step(&mut self, _now: u64) -> Option<bool> {
+                None
+            }
+        }
+        let mut rf = KeysRf;
+        let mut path = KeyPath::new();
+        // As the board sets it up: bands open, PA enabled by the owner's General packet.
+        path.set_closed_bands(0);
+        path.pa_enable(true, &mut tx, &mut rf);
+        let arm = ArmContext { run: true, level1_active: true, watchdog_ok: true, mode_class_declared: true, ..Default::default() };
+        let key = KeyContext { freq_in_range: true, rf_path_ready: true, pa_enabled: true, mode_class_declared: true, ..Default::default() };
+        let mut send = |m: &mut RegMap, tx: &mut TxCore, owner: bool, p: &[Pair], now: u64| {
+            let mut c = WriteCtx { from_owner: owner, busy: false, tx, rf: &mut rf, arm, key, path: &mut path, now };
+            m.handle(&packet(p), &mut c)
+        };
+        // A non-owner, unarmed: NOT_OWNER, nothing starts.
+        let a = send(&mut m, &mut tx, false, &[(ATU_TUNE, 1)], 0);
+        assert_eq!(a.pairs.iter().find(|p| p.0 == WRITE_STATUS).map(|p| p.1 & 0xFF), Some(WriteReject::NotOwner as u32));
+        assert_ne!(m.atu_state, g7250_safety::keypath::ATU_TUNING as u32);
+        // The owner arms, then starts a tune.
+        let v = tx.token() ^ tx::ARM_MAGIC;
+        let a = send(&mut m, &mut tx, true, &[(TX_ARM, v)], 0);
+        assert_eq!(a.pairs[0].1 & 0xF, 1, "armed: {:?}", a.pairs);
+        let a = send(&mut m, &mut tx, true, &[(ATU_TUNE, 1)], 10);
+        assert!(!a.pairs.iter().any(|p| p.0 == WRITE_STATUS), "started: {:?}", a.pairs);
+        assert_eq!(m.atu_state, g7250_safety::keypath::ATU_TUNING as u32);
+        // A retry while tuning: a no-op, answered with ATU_TUNE in force and ATU_STATE.
+        let a = send(&mut m, &mut tx, true, &[(ATU_TUNE, 1)], 20);
+        assert_eq!(a.pairs.as_slice(), &[(ATU_TUNE, m.atu_tune), (ATU_STATE, g7250_safety::keypath::ATU_TUNING as u32)]);
+        // ANT_SELECT while the tune keys: KEYED, the antenna stays.
+        let a = send(&mut m, &mut tx, true, &[(ANT_SELECT, 2)], 30);
+        assert_eq!(a.pairs.iter().find(|p| p.0 == WRITE_STATUS).map(|p| p.1 & 0xFF), Some(WriteReject::Keyed as u32));
+        assert_eq!((a.pairs[0], m.ant_select), ((ANT_SELECT, 1), 1));
+        // Tune aborted (ATU_TUNE 0): unkeyed, then ANT_SELECT applies.
+        let _ = send(&mut m, &mut tx, true, &[(ATU_TUNE, 0)], 40);
+        let a = send(&mut m, &mut tx, true, &[(ANT_SELECT, 2)], 50);
+        assert_eq!(a.pairs.as_slice(), &[(ANT_SELECT, 2)]);
+    }
 }
