@@ -354,8 +354,6 @@ pub struct Ctx<'a> {
     /// The `GET_SENSORS_RAW` reply as the board encoded it from the sensor words it holds
     /// (0098); empty with no reading yet.
     pub sensors_raw: &'a [u8],
-    /// A measurement build (0105; app feature `measurement`): only it knows SET_MEASUREMENT_FLAG.
-    pub measurement_build: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -410,9 +408,12 @@ pub struct Server<W = [u64; logring::WORDS]> {
     reset_pending: bool,
     /// The operator's measurement flag (0105): its cap in mW PEP, 0 with no flag; and whether a
     /// flag has been set since the start (the first one is at most 5 W). RAM only.
+    #[cfg(feature = "measurement")]
     measurement_cap: u32,
+    #[cfg(feature = "measurement")]
     measurement_set_once: bool,
     /// The flag's drive cap, 0-255 (0105 as amended, a321d95); 0 with no flag.
+    #[cfg(feature = "measurement")]
     measurement_drive_cap: u8,
     /// The challenge the current authenticated request used (`CHANGE_SECRET` mask, Table M-1).
     used_challenge: [u8; 16],
@@ -521,8 +522,11 @@ impl<W: logring::Words> Server<W> {
             addr_of_mut!((*p).own).write(None);
             addr_of_mut!((*p).more).write(false);
             addr_of_mut!((*p).reset_pending).write(false);
+            #[cfg(feature = "measurement")]
             addr_of_mut!((*p).measurement_cap).write(0);
+            #[cfg(feature = "measurement")]
             addr_of_mut!((*p).measurement_set_once).write(false);
+            #[cfg(feature = "measurement")]
             addr_of_mut!((*p).measurement_drive_cap).write(0);
             addr_of_mut!((*p).used_challenge).write([0; 16]);
             addr_of_mut!((*p).effects).write(heapless::Vec::new());
@@ -534,21 +538,24 @@ impl<W: logring::Words> Server<W> {
     /// pattern names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let Server { repeat: _, challenges: _, fails: _, per_source: _, identify_all: _, identify_off_subnet: _, net_up_ms: _, window_used: _, stats: _, writer: _, writer_executing: _, own: _, more: _, reset_pending: _, measurement_cap: _, measurement_set_once: _, measurement_drive_cap: _, used_challenge: _, effects: _, log: _ } = s;
+        let Server { repeat: _, challenges: _, fails: _, per_source: _, identify_all: _, identify_off_subnet: _, net_up_ms: _, window_used: _, stats: _, writer: _, writer_executing: _, own: _, more: _, reset_pending: _, #[cfg(feature = "measurement")] measurement_cap: _, #[cfg(feature = "measurement")] measurement_set_once: _, #[cfg(feature = "measurement")] measurement_drive_cap: _, used_challenge: _, effects: _, log: _ } = s;
     }
 
     /// The measurement flag's cap in mW PEP, 0 with no flag (0105).
+    #[cfg(feature = "measurement")]
     pub fn measurement_cap(&self) -> u32 {
         self.measurement_cap
     }
 
     /// The measurement flag's drive cap, 0-255; 0 with no flag (0105, a321d95).
+    #[cfg(feature = "measurement")]
     pub fn measurement_drive_cap(&self) -> u8 {
         self.measurement_drive_cap
     }
 
     /// A session end or a fault entry cleared the flag (0105 point 3; the board mirrors the TX
     /// core's flag here).
+    #[cfg(feature = "measurement")]
     pub fn clear_measurement(&mut self) {
         self.measurement_cap = 0;
         self.measurement_drive_cap = 0;
@@ -643,8 +650,9 @@ impl<W: logring::Words> Server<W> {
         };
         self.stats.mgmt_requests += 1;
         let cmd = req.command.unwrap();
-        // 0105: a release does not know SET_MEASUREMENT_FLAG: 16, as any unknown command.
-        if cmd == Command::SetMeasurementFlag && !ctx.measurement_build {
+        // 0105: a release does not know SET_MEASUREMENT_FLAG: 16, as any unknown command. Its
+        // handler and state are in a measurement build only (feature `measurement`).
+        if cmd == Command::SetMeasurementFlag && !cfg!(feature = "measurement") {
             if !self.source_ok(src, false, ctx) || !self.rate_ok(src, false, ctx) {
                 return None;
             }

@@ -249,6 +249,7 @@ pub fn apply_stored(m: &mut MgmtInit, e: g7250_radio::mgmt::Effect) -> Result<Op
         // a release answers 16 and never gets here. Nothing to store (the flag is RAM only): the
         // net loop brings the TX core and the key path in line with the server's flag
         // (measurement::sync), in a measurement build only.
+        #[cfg(feature = "measurement")]
         Effect::MeasurementFlag(..) => Ok(None),
     }
 }

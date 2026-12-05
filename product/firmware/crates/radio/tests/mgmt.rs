@@ -121,13 +121,11 @@ struct World {
     rng_fails: bool,
     /// The board's GET_SENSORS_RAW reply (0098).
     sensors_raw: Vec<u8>,
-    /// A measurement build (0105).
-    measurement_build: bool,
 }
 
 impl World {
     fn new() -> Self {
-        World { id: Identify { model: b"G7250", mac: [2, 0, 0, 0, 0x72, 0x50], versions: [1, 0, 44, 1, 1], active_level: 1, ..Default::default() }, n: 0, secret: None, p2: false, armed: false, c3_lost: false, prx2_candidates: false, up: Model::default(), config: vec![1, 1, 0], own: OWN, flags: 0, rng_fails: false, sensors_raw: Vec::new(), measurement_build: false }
+        World { id: Identify { model: b"G7250", mac: [2, 0, 0, 0, 0x72, 0x50], versions: [1, 0, 44, 1, 1], active_level: 1, ..Default::default() }, n: 0, secret: None, p2: false, armed: false, c3_lost: false, prx2_candidates: false, up: Model::default(), config: vec![1, 1, 0], own: OWN, flags: 0, rng_fails: false, sensors_raw: Vec::new() }
     }
     fn call(&mut self, srv: &mut Server, src: ([u8; 4], u16), d: &[u8], now: u64) -> Option<(u32, Status, Vec<u8>)> {
         let mut n = self.n;
@@ -147,7 +145,6 @@ impl World {
             c3_lost: self.c3_lost,
             prx2_candidates: self.prx2_candidates,
             sensors_raw: &self.sensors_raw,
-            measurement_build: self.measurement_build,
             ..common::ctx(now, &self.id, &mut rng, &mut self.up)
         };
         let mut out = [0u8; mgmt::MAX_REPLY];
@@ -1793,26 +1790,44 @@ fn a_set_holding_only_p_pwr_5_is_stored_and_a_bad_length_gets_48_0112() {
 }
 
 #[test]
+#[cfg(not(feature = "measurement"))]
 fn set_measurement_flag_in_a_release_is_an_unknown_command_0105() {
-    // 0105: only a measurement build knows 0x0070; a release answers 16 whatever the payload,
-    // signed or not, and nothing changes.
+    // 0105: only a measurement build knows 0x0070. A release (no feature `measurement`) holds
+    // neither its handler nor its state, and answers 16 whatever the payload: the 5-byte form of
+    // a measurement build, any other length, signed or not, in a P2 session or armed. The reply
+    // holds nothing, nothing is logged about it, and no effect reaches the board.
     let mut s = Server::new();
     let mut w = World::new();
     w.secret = Some([7; 32]);
     s.take_effects();
-    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetMeasurementFlag, &5000u32.to_be_bytes(), 0).0, Status::UnknownCommand);
-    assert_eq!(w.call(&mut s, HOST, &req(20, Command::SetMeasurementFlag, &[1]), 10).unwrap().1, Status::UnknownCommand);
+    let five = [0, 0, 0x13, 0x88, 25];
+    let mut id = 0;
+    let mut t = 0;
+    for (p2, armed) in [(false, false), (true, false), (false, true)] {
+        w.p2 = p2;
+        w.armed = armed;
+        for payload in [&five[..], &[0, 0, 0, 0, 0][..], &5000u32.to_be_bytes()[..], &[][..], &[1][..], &[0; 6][..]] {
+            id += 10;
+            t += 250;
+            let (st, reply) = authed(&mut w, &mut s, HOST, id, Command::SetMeasurementFlag, payload, t);
+            assert_eq!((st, reply.len()), (Status::UnknownCommand, 0), "signed, {payload:?}, p2 {p2} armed {armed}");
+            id += 10;
+            let (_, st, reply) = w.call(&mut s, HOST, &req(id, Command::SetMeasurementFlag, payload), t).unwrap();
+            assert_eq!((st, reply.len()), (Status::UnknownCommand, 0), "unsigned, {payload:?}");
+        }
+    }
     assert!(s.take_effects().is_empty());
-    assert_eq!(s.measurement_cap(), 0);
+    let log: Vec<String> = log_texts(&mut w, &mut s, 60_000);
+    assert!(!log.iter().any(|l| l.contains("measurement")), "nothing logged about it: {log:?}");
 }
 
 #[test]
+#[cfg(feature = "measurement")]
 fn set_measurement_flag_in_a_measurement_build_follows_0105() {
     use g7250_radio::mgmt::Effect;
     let mut s = Server::new();
     let mut w = World::new();
     w.secret = Some([7; 32]);
-    w.measurement_build = true;
     s.take_effects();
     // The request (0105 as amended, spec/draft a321d95): the power cap (u32, mW PEP), then the
     // drive cap (u8); the reply gives both in force.
@@ -1857,15 +1872,10 @@ fn set_measurement_flag_in_a_measurement_build_follows_0105() {
     let (st, p) = send(&mut w, &mut s, &cap(0, 99));
     assert_eq!((st, p.as_slice()), (Status::Ok, &cap(0, 0)[..]));
     assert_eq!((s.measurement_cap(), s.measurement_drive_cap()), (0, 0));
-    // The log lines are in a measurement build's image only (radio feature measurement).
+    // The log lines (a measurement build's image only, like the whole handler).
     let log: Vec<String> = log_texts(&mut w, &mut s, 20_000);
-    #[cfg(feature = "measurement")]
-    {
-        assert!(log.iter().any(|l| l == "measurement flag set: cap 5000 mW, drive cap 25 by 192.168.1.5:50000"));
-        assert!(log.iter().any(|l| l == "measurement flag cleared by 192.168.1.5:50000"));
-    }
-    #[cfg(not(feature = "measurement"))]
-    assert!(!log.iter().any(|l| l.contains("measurement flag")), "no measurement text without the feature");
+    assert!(log.iter().any(|l| l == "measurement flag set: cap 5000 mW, drive cap 25 by 192.168.1.5:50000"));
+    assert!(log.iter().any(|l| l == "measurement flag cleared by 192.168.1.5:50000"));
     // A session end or fault: the board clears the server's copy, both caps.
     assert_eq!(send(&mut w, &mut s, &cap(5_000, 25)).0, Status::Ok);
     s.clear_measurement();
@@ -1873,6 +1883,7 @@ fn set_measurement_flag_in_a_measurement_build_follows_0105() {
 }
 
 #[test]
+#[cfg(feature = "measurement")]
 fn the_drive_under_the_flag_is_the_lowest_of_byte_345_reduce_and_the_drive_cap_0105() {
     // 0105 as amended (a321d95): the drive in force is the lowest of the host's byte 345, the drive
     // REDUCE leaves and the drive cap; with P-PWR-1 in the set the drive cap no longer applies.
@@ -1888,6 +1899,7 @@ fn the_drive_under_the_flag_is_the_lowest_of_byte_345_reduce_and_the_drive_cap_0
 }
 
 #[test]
+#[cfg(feature = "measurement")]
 fn the_measurement_cap_per_band_keeps_50_mhz_at_0_w_0105() {
     use g7250_radio::mgmt::write::{highest_band_max_mw, measurement_band_cap};
     assert_eq!(highest_band_max_mw(), 100_000);

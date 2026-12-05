@@ -66,15 +66,18 @@ pub fn closed_bands(config: &[u8]) -> u16 {
 }
 
 /// The first measurement cap after a start is at most this (0105 point 4): 5 W PEP.
+#[cfg(feature = "measurement")]
 pub const MEASUREMENT_FIRST_CAP_MW: u32 = 5_000;
 
 /// The first drive cap after a start is at most this (0105 as amended, spec/draft a321d95): 25 of
 /// 255, about 10 % of full scale; a later setting between sessions may raise it to 255.
+#[cfg(feature = "measurement")]
 pub const MEASUREMENT_FIRST_DRIVE_CAP: u8 = 25;
 
 /// The drive in force under the measurement flag (0105, a321d95): the lowest of the host's byte
 /// 345, the drive `REDUCE` leaves (0086) and the flag's drive cap. With P-PWR-1 in the stored set
 /// the drive cap no longer applies (the power cap then acts through the drive map, 0085).
+#[cfg(feature = "measurement")]
 pub fn measurement_drive(host: u8, reduced: u8, drive_cap: u8, p_pwr_1_in_set: bool) -> u8 {
     let d = host.min(reduced);
     if p_pwr_1_in_set { d } else { d.min(drive_cap) }
@@ -82,12 +85,14 @@ pub fn measurement_drive(host: u8, reduced: u8, drive_cap: u8, p_pwr_1_in_set: b
 
 /// The highest `tx_band` maximum, mW PEP (Table A3-0; record `tx_band`, 0.1 W): no measurement cap
 /// may exceed it (0105 point 4).
+#[cfg(feature = "measurement")]
 pub fn highest_band_max_mw() -> u32 {
     crate::record::TX_BANDS.iter().map(|b| b.2 as u32 * 100).max().unwrap_or(0)
 }
 
 /// The measurement cap in force on `tx_band` entry `band` (0105): the lower of the cap and that
 /// band's maximum, so 50 MHz stays at 0 W until P-PWR-2; it acts as a persistent C-3 power limit.
+#[cfg(feature = "measurement")]
 pub fn measurement_band_cap(cap_mw: u32, band: usize) -> u32 {
     crate::record::TX_BANDS.get(band).map_or(0, |b| cap_mw.min(b.2 as u32 * 100))
 }
@@ -121,7 +126,8 @@ pub enum Effect {
     /// Commanded reset after the reply (A1.9).
     Restart(Reason),
     /// Set (power cap in mW PEP, drive cap 0-255) or clear (0, 0) the measurement flag (0105,
-    /// a321d95; measurement builds).
+    /// a321d95; measurement builds only).
+    #[cfg(feature = "measurement")]
     MeasurementFlag(u32, u8),
     /// Factory reset (Table A1-4) between steps 4 and 5 of the commanded reset, then the reset.
     FactoryReset,
@@ -236,6 +242,7 @@ impl<W: Words> Server<W> {
     /// a first setting since the start above 5 W or above drive 25, or a power cap above the
     /// highest band maximum. Reply: both caps in force (0, 0 with no flag). Logged with the source
     /// and both caps.
+    #[cfg(feature = "measurement")]
     pub(super) fn set_measurement_flag(&mut self, src: Addr, payload: &[u8], ctx: &mut Ctx<'_>, p: &mut [u8]) -> (Status, usize) {
         let now = ctx.now_ms;
         let (a, b, c, d) = ip(src.0);
@@ -251,16 +258,13 @@ impl<W: Words> Server<W> {
         if cap > highest_band_max_mw() || (first && cap != 0 && (cap > MEASUREMENT_FIRST_CAP_MW || drive > MEASUREMENT_FIRST_DRIVE_CAP)) {
             return (Status::InvalidConfig, 0);
         }
-        // The log text is in a measurement build's image only (feature `measurement`, which the
-        // app's turns on): a release image holds none of it (board check-no-test-text.py FORBID).
-        #[cfg(feature = "measurement")]
+        // The log text, like this whole handler, is in a measurement build's image only (feature
+        // `measurement`, which the app's turns on; board check-no-test-text.py FORBID).
         if cap == 0 {
             self.log.push(now, format_args!("measurement flag cleared by {a}.{b}.{c}.{d}:{}", src.1));
         } else {
             self.log.push(now, format_args!("measurement flag set: cap {cap} mW, drive cap {drive} by {a}.{b}.{c}.{d}:{}", src.1));
         }
-        #[cfg(not(feature = "measurement"))]
-        let _ = (now, a, b, c, d);
         if cap != 0 {
             self.measurement_set_once = true;
         }
@@ -358,6 +362,7 @@ impl<W: Words> Server<W> {
                 Ok(_) => (Status::NotSupported, 0),
                 Err(_) => (Status::InvalidConfig, 0),
             },
+            #[cfg(feature = "measurement")]
             Command::SetMeasurementFlag => self.set_measurement_flag(src, req.payload, ctx, p),
             Command::SetCalibration | Command::ClearCalibration => {
                 // Structure (17) is checked before authentication (0056). Then, in the Table
