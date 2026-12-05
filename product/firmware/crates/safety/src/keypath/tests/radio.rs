@@ -618,3 +618,60 @@ fn forward_power_held_after_a_release_a_session_end_or_a_takeover_is_rf_not_keye
     }
 }
 
+#[cfg(feature = "measurement")]
+#[test]
+fn under_the_measurement_flag_only_not_calibrated_is_lifted_every_other_arm_and_key_condition_still_refuses_0105() {
+    // Annex P "Measurement build" (0105; B10.2 item 3): with the flag set an uncalibrated build
+    // accepts the arm (bit 4 stays 0); "every other condition of B10.2 and A3.1a ... stays in
+    // force". Today's board gives rf_path_ready false (no relays), so nothing keys.
+    let arm_ok = ArmContext { run: true, watchdog_ok: true, level1_active: true, mode_class_declared: true, ..Default::default() };
+    let fresh = || {
+        let mut tx = TxCore::new(1, &MEASURED);
+        assert!(!tx.calibrated());
+        assert!(tx.set_measurement(true), "a measurement build takes the flag");
+        tx
+    };
+    // The other arm conditions still refuse, in their order.
+    for (name, a, want) in [
+        ("run clear", ArmContext { run: false, ..arm_ok }, crate::tx::ArmReject::NotRunning),
+        ("watchdog off", ArmContext { watchdog_ok: false, ..arm_ok }, crate::tx::ArmReject::WatchdogDisabled),
+        ("in fault", ArmContext { in_fault: true, ..arm_ok }, crate::tx::ArmReject::InFault),
+        ("inhibited", ArmContext { inhibit: true, ..arm_ok }, crate::tx::ArmReject::Inhibited),
+        ("PTT active", ArmContext { ptt_bit: true, ..arm_ok }, crate::tx::ArmReject::PttActive),
+        ("no mode class", ArmContext { mode_class_declared: false, ..arm_ok }, crate::tx::ArmReject::NoModeClass),
+    ] {
+        let mut tx = fresh();
+        let v = tx.token() ^ ARM_MAGIC;
+        assert_eq!(tx.write_tx_arm(v, &a, &mut Rf::default()), ArmOutcome::Rejected(crate::tx::Refusal::Arm(want)), "{name}");
+    }
+    // All else holding: armed, bit 4 still 0.
+    let mut tx = fresh();
+    let v = tx.token() ^ ARM_MAGIC;
+    assert_eq!(tx.write_tx_arm(v, &arm_ok, &mut Rf::default()), ArmOutcome::Armed);
+    assert!(!tx.record_tx_bit4(), "record tx bit 4 stays 0");
+    // The key conditions of A3.1a still refuse: each on its own, the edge keys nothing.
+    let base = ctx();
+    for (name, c) in [
+        ("RF path not ready (today's board: no relays)", KeyContext { rf_path_ready: false, ..base }),
+        ("PA enable 0", KeyContext { pa_enabled: false, ..base }),
+        ("DUC0 out of range", KeyContext { freq_in_range: false, ..base }),
+        ("in fault", KeyContext { in_fault: true, ..base }),
+        ("no mode class", KeyContext { mode_class_declared: false, ..base }),
+        ("keyed by another source", KeyContext { keyed_by_other: true, ..base }),
+        ("encoding mismatch", KeyContext { encoding_mismatch: true, ..base }),
+    ] {
+        let mut tx = fresh();
+        let v = tx.token() ^ ARM_MAGIC;
+        assert_eq!(tx.write_tx_arm(v, &arm_ok, &mut Rf::default()), ArmOutcome::Armed);
+        let mut k = KeyPath::new();
+        k.set_closed_bands(0);
+        k.set_band_limits([u32::MAX; TX_RANGES.len()]);
+        let mut rf = Rf::default();
+        k.pa_enable(true, &mut tx, &mut rf);
+        k.set_measurement(Some((5_000, 25)));
+        k.on_high_priority(Requests { duc0: Some(word(7_030_000)), ..ptt(true) }, 0, &mut tx, &c, &mut rf);
+        assert_eq!(k.keyed(), None, "{name}: no key under the flag");
+        assert!(!rf.log.contains(&"key"), "{name}");
+    }
+}
+
