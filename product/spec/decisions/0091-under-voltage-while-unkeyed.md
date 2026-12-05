@@ -1,6 +1,6 @@
 # 0091 — Under-voltage while unkeyed holds the inhibit
 
-- Status: proposed (2026-11-30), not accepted. From `analysis/m4-transmit-m3-safety-open-points.md`
+- Status: accepted (ON8ST, 2026-12-05, "accept every proposed decision as the answer sheet recommends", relayed by the openg7250 session); proposed 2026-11-30. From `analysis/m4-transmit-m3-safety-open-points.md`
   point S4, on a backlog request relayed by the openg7250 session.
 - Date: 2026-11-30
 - Builds on: 0007 Decision 4, 0020 §29, 0022 §42 (supply limits and the 2 s inhibit).

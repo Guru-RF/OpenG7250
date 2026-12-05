@@ -120,7 +120,7 @@ registers:
   - name: LIMIT_INHIBIT
     address: 0x0221
     access: "RO"
-    content: "bit *n* (1–15): limit id *n* holds an inhibit (Table A3-2: `LIMIT_PA_TEMP` at or above T3; `LIMIT_SUPPLY_VOLTAGE` after an over-voltage or under-voltage `UNKEY`, until the supply has been inside the range for 2 s); bit 0 and bits 16–31 are 0; `TX_STATE` bit 5 is the OR of all bits"
+    content: "bit *n* (1–15): limit id *n* holds an inhibit (Table A3-2: `LIMIT_PA_TEMP` at or above T3; `LIMIT_SUPPLY_VOLTAGE` after an over-voltage or under-voltage `UNKEY`, and while unkeyed below the lower `UNKEY` value (0091), until the supply has been inside the range for 2 s); bit 0 and bits 16–31 are 0; `TX_STATE` bit 5 is the OR of all bits"
     sent: "event"
     source: "0007 Decision 4; 0022 §32, §42"
   - name: LIMIT_TX_TIME
