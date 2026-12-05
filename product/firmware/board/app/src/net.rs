@@ -357,25 +357,17 @@ pub fn ip_str(ip: Ip) -> heapless::String<16> {
 }
 
 /// A MAC address for the link. HIS 40: the CH394 provides one in its own register set; whether
-/// it is unique per unit is not verified (HIS-15). If the chip holds none (all zero or all
-/// ones), derive a locally administered one from the MCU's 96-bit unique ID (RM0468, "Unique
+/// it is unique per unit is not verified (HIS-15). If the chip holds none (all zero, all ones or
+/// a group address), derive a locally administered one from the MCU's 96-bit unique ID (RM0468, "Unique
 /// device ID register", 0x1FF1E800) and write it to the chip.
 fn mac_or_derived(chip: &mut Chip) -> Result<([u8; 6], bool), ChError<spi::Error>> {
     let m = chip.mac()?;
-    if m != [0; 6] && m != [0xFF; 6] && m[0] & 1 == 0 {
+    if netcfg::usable_mac(m) {
         return Ok((m, false));
     }
     // SAFETY: the unique ID is a read-only system memory area, always mapped.
     let uid: [u32; 3] = unsafe { core::ptr::read_volatile(0x1FF1_E800 as *const [u32; 3]) };
-    let mut h: u32 = 0x811C_9DC5;
-    for w in uid {
-        for b in w.to_le_bytes() {
-            h ^= b as u32;
-            h = h.wrapping_mul(0x0100_0193);
-        }
-    }
-    let x = (uid[0] ^ uid[1].rotate_left(11) ^ uid[2].rotate_left(23)).to_be_bytes();
-    let d = [0x02, x[1] ^ (h >> 24) as u8, x[2], x[3], (h >> 8) as u8, h as u8];
+    let d = netcfg::mac_from_uid(uid);
     chip.write(g7250_ch394::bsb::COMMON, g7250_ch394::common::SHAR, &d)?;
     Ok((d, true))
 }

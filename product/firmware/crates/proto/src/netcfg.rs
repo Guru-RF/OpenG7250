@@ -214,9 +214,46 @@ pub fn on_conflict(leased: bool, in_use: &NetConfig, configured: &NetConfig, pre
     }
 }
 
+/// Whether the CH394's own MAC address can be used on the link: not all zeros, not all ones, not
+/// a group address (B3.6; 0117 proposed, default (a)).
+pub fn usable_mac(m: [u8; 6]) -> bool {
+    m != [0; 6] && m != [0xFF; 6] && m[0] & 1 == 0
+}
+
+/// The fallback MAC address from the MCU's 96-bit unique ID (RM0468, "Unique device ID
+/// register"): a locally administered unicast address (first byte 0x02), by a fixed function, so
+/// the same unit gets the same address across starts and builds (0117 proposed, default (a)).
+pub fn mac_from_uid(uid: [u32; 3]) -> [u8; 6] {
+    let mut h: u32 = 0x811C_9DC5;
+    for w in uid {
+        for b in w.to_le_bytes() {
+            h ^= b as u32;
+            h = h.wrapping_mul(0x0100_0193);
+        }
+    }
+    let x = (uid[0] ^ uid[1].rotate_left(11) ^ uid[2].rotate_left(23)).to_be_bytes();
+    [0x02, x[1] ^ (h >> 24) as u8, x[2], x[3], (h >> 8) as u8, h as u8]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fallback_mac_is_a_fixed_locally_administered_unicast_function_of_the_unique_id_0117() {
+        // Pinned: a change of the function would give a unit another address after an update.
+        assert_eq!(mac_from_uid([0x0012_3456, 0x789A_BCDE, 0xF012_3456]), [0x02, 0xCF, 0xCE, 0x88, 0x88, 0x0D]);
+        for uid in [[0u32; 3], [u32::MAX; 3], [1, 2, 3], [0x0012_3456, 0x789A_BCDE, 0xF012_3457]] {
+            let m = mac_from_uid(uid);
+            assert_eq!(m[0], 0x02, "locally administered, unicast");
+            assert!(usable_mac(m));
+            assert_eq!(m, mac_from_uid(uid), "the same every time");
+        }
+        assert_ne!(mac_from_uid([1, 2, 3]), mac_from_uid([1, 2, 4]));
+        // What the CH394 may hold: all zeros, all ones and a group address are not used.
+        assert!(!usable_mac([0; 6]) && !usable_mac([0xFF; 6]) && !usable_mac([0x01, 0, 0, 0, 0, 1]));
+        assert!(usable_mac([0x00, 0x11, 0x22, 0x33, 0x44, 0x55]));
+    }
 
     #[test]
     fn own_subnet_is_the_address_and_mask_in_use_b11_15() {
