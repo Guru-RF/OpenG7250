@@ -2,7 +2,7 @@
 
 - Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
 - Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0104, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0104 on 2026-12-05),
+  (`product-handover.md`); after 1.0 also 0067–0105, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0105 on 2026-12-05),
   listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
   radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
   gate G6 (0011).
@@ -179,6 +179,7 @@ Table A1-2 — Management commands (0020 §27)
 | 0x0060 | `GET_CALIBRATION` | no | reads the calibration set (A1.12; 0039) |
 | 0x0061, 0x0062 | `SET_CALIBRATION`, `CLEAR_CALIBRATION` | yes | write or clear the calibration set; refused with status 57 while a P2 session runs, 50 while armed or keyed on any level, 58 during an update (A1.12; 0039) |
 | 0x0063 | `GET_SENSORS_RAW` | no | the raw sensor words, with or without a P2 session (B9.5; Table M-1; 0098) |
+| 0x0070 | `SET_MEASUREMENT_FLAG` | yes | measurement builds only: sets or clears the measurement flag and its cap; refused with 57 while a P2 session runs and 50 while armed or keyed; a payload other than 5 bytes gets 17; a release answers 16 (Annex P, "Measurement build"; 0105) |
 
 The payload of every command is in Annex M (0039). Every status this table names for a
 command applies subject to the precedence of Table A1-3: where an earlier code also applies (for
@@ -1135,7 +1136,8 @@ form its calibration set. It is written over this channel only.
    id, date and source (A1.7).
 3. Record `tx` bit 4 is 1 exactly when the stored set holds every parameter that the freeze
    rule of Annex P names, and the firmware accepts them; then the arm is no longer refused with
-   `NOT_CALIBRATED`. A host whose write would set bit 4 sees it from the next session on. A unit
+   `NOT_CALIBRATED`. The one exception is the measurement flag of a measurement build (Annex P,
+   "Measurement build"; 0105); `tx` bit 4 stays 0 there. A host whose write would set bit 4 sees it from the next session on. A unit
    value of Table P-1 counts as held when the stored set holds it; a board value, and a fact or
    drill result the freeze rule names (P-TX-1, P-SYS-9), when the build holds it (0094).
 4. Values that need the set are refused until the set holds them: a management write with
@@ -3468,8 +3470,9 @@ B10.2 **Arm handshake** (0007, Decision 1, option 1C):
    image is not an unconfirmed trial boot (else `MAINTENANCE`; A1.8; 0022 §10); a TX mode class
    has been declared in `TX_MODE_CLASS` for this session (else `NO_MODE_CLASS`) (0007 rule 1);
    and TX is implemented in this firmware, record `tx` bit 1 (else `TX_NOT_IMPLEMENTED`)
-   (B4.8; 0020 §8); and the transmit parameters of Annex P are set, record `tx` bit 4 (else
-   `NOT_CALIBRATED`; Annex P, freeze rule; 0035, 0036). Reason codes: Table B8-3. Where several reasons apply, `TX_ARM_STATE` carries the first
+   (B4.8; 0020 §8); and the transmit parameters of Annex P are set, record `tx` bit 4, or the measurement flag of
+   a measurement build is set (else `NOT_CALIBRATED`; Annex P, freeze rule, "Measurement build";
+   0035, 0036, 0105). Reason codes: Table B8-3. Where several reasons apply, `TX_ARM_STATE` carries the first
    in the order `BAD_TOKEN` (the written value, B10.2 item 2), then the conditions above (`NOT_RUNNING`, `WATCHDOG_DISABLED`, `IN_FAULT`,
    `INHIBITED`, `PTT_ACTIVE`, `LEVEL_NOT_ACTIVE`, `MAINTENANCE`, `NO_MODE_CLASS`,
    `TX_NOT_IMPLEMENTED`, `NOT_CALIBRATED`) (0035). The arm acceptance and `UPDATE_BEGIN` serialise:
@@ -4078,6 +4081,7 @@ Table M-1 — Payloads of the management commands
 | `SET_CALIBRATION` 0x0061 | date (u32), source length (u8), source (ASCII), then the entries of Table M-5; replaces the stored set as a whole (A1.12) | calibration set id (32 bytes), TX calibrated (u8) |
 | `CLEAR_CALIBRATION` 0x0062 | empty | empty |
 | `GET_SENSORS_RAW` 0x0063 | empty | uptime of the reply (u32, ms), entry count (u8), then per entry: kind (u8: 0 forward power, 1 reverse power, 2 PA temperature, 3 supply voltage, 4 supply current, 5 PA current, 6 exciter power), index within the kind (u8), raw word as read (u16), read time (u32, ms of uptime); every sensor the hardware has (HIS-11), calibrated or not, the words the safety core reads; a sensor with no reading yet is left out; reading changes nothing (0098) |
+| `SET_MEASUREMENT_FLAG` 0x0070 | power cap (u32, mW PEP), drive cap (u8, 0–255); a power cap of 0 clears the flag | power cap in force (u32, mW; 0 with no flag), drive cap in force (u8) |
 
 Table M-2 — `IDENTIFY` TLVs (A1.5 items I-1 to I-6)
 
@@ -4251,6 +4255,29 @@ written over the network, so a built-in limit stays never writable (A3.4 rule 1,
 is a fact, a drill result or a build value, no data in a set. A set holds unit ids only: a board id
 or an id marked "—" in a `SET_CALIBRATION` gets 48 (A1.12 item 1). P-SEN-3 and P-RF-2 ("unit or
 board") are unit values until a spec change marks them board.
+
+**Measurement build** (0105). The keyed steps of a unit's calibration (the values of Table P-1
+measured with RF on) run only with a measurement build: built from the same sources with one
+build switch a release never sets, discovery byte 23 (beta version) non-zero, a version string
+ending in `-measure`, never packaged as a release and never confirmed as a trial (A1.8). Its one
+change: an arm is accepted without a complete calibration set while the measurement flag is set
+by `SET_MEASUREMENT_FLAG` (Table A1-2), authenticated, refused with 57 while a P2 session runs,
+held in RAM only, cleared at every reset, session end and fault entry, and logged with its source
+and cap. The flag carries a forward-power cap: at most 5 W PEP at the first setting after a reset
+(above it, 48), raised only by a later setting between sessions; a cap above the highest
+`tx_band` maximum gets 48, and on each band the cap in force is the lower of the cap and that
+band's maximum, so 50 MHz stays at 0 W until P-PWR-2. It acts as a C-3 power limit (A3.4c), and
+while the stored set holds no P-PWR-1 the
+drive is also capped by the flag's drive cap (the drive in force is the lower of byte 345, the
+reduced drive and the drive cap; at most 25, 10 % of full scale, at the first setting after a
+reset, raised only by a later setting between sessions after the external meter is read; not
+applied once the set holds P-PWR-1, 0085). Values not yet measured take provisional values built into
+the measurement build, each stricter than any expected final value: S2 2.0, T3 60 °C, maximum
+continuous TX time 30 s; while a limit cannot be judged, the cap stays at 5 W. Every other
+condition of B10.2 and A3.1a, and every limit with a value, stays in force. Bench conditions (the
+operator's): a dummy load rated for the cap on the antenna port in use and one on the other, an
+external wattmeter in line, the operator at the bench, no antenna. A release build answers
+`SET_MEASUREMENT_FLAG` with status 16 (unknown command).
 
 Table P-1 — Pending hardware parameters
 
@@ -4603,6 +4630,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A1-101 | A static C-1 configuration (address mode static, an address other than the factory one, netmask, gateway) set by `SET_CONFIG` is in force after a power cycle, a `RESTART` and a processor watchdog reset: the radio answers discovery and `IDENTIFY` sent to the stored address, with it as IP source; nothing answers at the former address; `GET_CONFIG` shows the stored items. Stored DHCP mode starts with a DHCP exchange, stored static mode with none. Netmask and gateway are not visible on the wire here and are judged through `GET_CONFIG` only (emulator; A1.6 C-1, "configuration ... survive a restart"; A1.11; 0008, 0035). |
 | T-A1-102 | A `SET_CALIBRATION` with a P-SEN-1 value of the wrong length, or one that breaks a rule of Table P-2, gets 48 and changes nothing; a valid one fills `cal_info`, `cal_supply_c`, `cal_power` and `coupler` in the record of the next session, and in that session `SENSOR_VALID` has bits 0, 1 and 3 set and bits 2, 5 and 7 clear; with "filled" bit 3 clear, bit 3 stays clear and `cal_supply_c` is 0 (A1.12 item 1; Annex P Table P-2; B4.7; 0095). |
 | T-A1-103 | With no calibration set (reference model), `GET_SENSORS_RAW` from a host without a session and without authentication lists one entry per sensor the record's `telemetry` field reports, forward and reverse power, PA temperature index 0 only (none for 1–3), supply voltage and PA current, with raw words that follow the simulated inputs, and the radio's state does not change (B9.5; 0098). |
+| T-A1-104 | A release build answers `SET_MEASUREMENT_FLAG` with 16; a measurement build (reference model, no calibration set) accepts an arm while the flag is set and rejects it with `NOT_CALIBRATED` without it; `tx` bit 4 stays 0; the flag is refused with 57 during a P2 session and is gone after a `RESTART`; a first cap above 5 W, or a first drive cap above 25, gets 48; with no P-PWR-1 in the set the drive stays at or below the drive cap; keyed, forward power stays within the cap (Annex P, "Measurement build"; A1.12 item 3; B10.2 item 3; 0105). |
 | T-A1-88 | Packages for the other slot whose SHA-256 matches the header but whose image is not runnable: no image record, a record for other hardware or for the boot stage, linked for the running slot, a failing integrity check, an entry point outside the slot, and a record whose version or length differs from the header, one of them an intact image with 32 bytes appended (header length and hash adjusted), which the log names `header`, not `integrity`. Each gets 55 at `UPDATE_VERIFY` with the failed check in the log, then 55 at `UPDATE_ACTIVATE`; the running image and the boot record are unchanged and `IDENTIFY` tag 9 reports 0 for the staging slot; sending every block again with new request ids, in order, replaces the received data and the next verify succeeds; an `UPDATE_VERIFY` with the last block not sent (a block left out in the middle would make the next one 54, out of order) gets 55 with `missing-blocks` in the log, not `hash`, and sending that last block then lets the verify succeed (0067 addendum); with the store made full, an `UPDATE_BLOCK` gets 64, the log shows `store: room made (update)`, `UPDATE_STATUS` shows the transfer still receiving with the same blocks received, and the block sent again with a new request id is taken, while a repeat with the same id gets 64 again; a verify with the store full succeeds (0067 addendum, full store); a block sent again alone is accepted and written, and `UPDATE_STATUS` shows any blocks the radio counts as not received again (reference model or emulator; A1.8 "Image check", "`UPDATE_VERIFY`"; 0067). |
 | T-A1-89 | `IDENTIFY` tag 9 for the other slot: 1 after a good verify; 0 from the first erase of `UPDATE_BEGIN`, after `UPDATE_ABORT` and after a failed verify, also after a restart; 2 when one byte of a confirmed other image is changed and the radio restarts; `ROLLBACK` with the other slot at 0 or 2 gets 55 and changes nothing; after a trial that failed to confirm itself, tag 9 for that slot stays 1 and `ROLLBACK` to it is accepted and starts it as a trial (reference model or emulator; A1.8 "Integrity in `IDENTIFY`"; 0067). |
 | T-A1-90 | One byte of the staged image changed after a good verify and `UPDATE_ACTIVATE`: the boot stage does not start the trial slot, starts the previous image, logs `boot: slot B refused: integrity` (slot named by its letter) and the rollback, and tag 10 reports 2; one byte of the confirmed active image changed with a good other slot: the other slot starts without a trial and the log shows `boot: slot A refused: integrity` then `boot: fallback to slot B (active slot refused, no trial)` (0068 addendum); both slots changed: the boot stage holds the safe state and the radio does not answer (emulator; A1.8 "Boot-stage refusals"; 0067). |

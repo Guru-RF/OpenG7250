@@ -1,6 +1,6 @@
 # 0105 — Keyed measurements before the calibration set is complete
 
-- Status: proposed (2026-11-30), not accepted. On a g7250ctl question (CALIBRATION.md, ctl/main
+- Status: accepted (ON8ST, 2026-12-05, "accept every proposed decision as the answer sheet recommends", relayed by the openg7250 session); proposed 2026-11-30. On a g7250ctl question (CALIBRATION.md, ctl/main
   0541aaf), relayed by the openg7250 session.
 - Date: 2026-11-30
 - Builds on: 0035 (freeze rule), 0036 (r1.0 implements TX; `NOT_CALIBRATED`), 0039 (calibration

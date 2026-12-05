@@ -38,8 +38,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 - 0102 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0103 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0104 accepted by ON8ST on 2026-12-05 (proposal (a), as amended).
+- 0105 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0073, 0074, 0075, 0076, 0077, 0078 accepted by ON8ST on 2026-11-22.
 
+- 0105 (accepted 2026-12-05): keyed calibration steps run only with a measurement build: an operator's flag in RAM (`SET_MEASUREMENT_FLAG` 0x0070), a cap from 5 W, provisional limits, bench conditions; `tx` bit 4 unchanged. Annex P, A1.12 item 3, B10.2 item 3, Tables A1-2 and M-1; T-A1-104 new.
 - 0104 (accepted 2026-12-05): a store map shipped with each build for the bench, and a log line for every compaction with its cause (six causes). A1.6 "Store writes"; T-A1-86 and T-A1-92 extended.
 - 0103 (accepted 2026-12-05): tuned ATU states kept in RAM only, one per `tx_band` entry and antenna. A3.9b item 7, A3.6, A3.9 (ATU memory recall: no case of its own in this version); T-A3-25 rewritten; T-A3-67 new.
 - 0102 (accepted 2026-12-05): a new Annex P entry P-SEN-6, the conversion of the PA temperature and current sensors, in the freeze rule. Table P-1, freeze rule, Table B8-1 group 3; T-B9-07 new.
