@@ -133,3 +133,52 @@ Control or the install path. The RX-only MUST rules stay unchanged. OK.
 
 **CHANGES** at 2ea70e7: K1 to K5. Not cleared for his/next. A diff check on
 the revised commit is enough.
+
+## K1–K5 diff check — his/next-tx 4f058e5 (replaces 2ea70e7, on e836a26)
+
+`git diff e836a26 4f058e5 -- his`: `his/85-rf-control.md` (+53 lines) and
+`his/80-rf-fpga.md` (+4 lines).
+
+- **K1 done.** None of these remain:
+  - the step order or "no delay";
+  - the arbiter, its arming, and the key sources beyond the hardware inputs;
+  - the hang times, the zero samples, and the drive clamp;
+  - the stock scaling stage, the PB14 start-up pulse, and the PA10 history;
+  - "at every key the stock firmware".
+
+  The emulator edge-interrupt remark is gone from HIS 80, and the source line
+  that carried it is gone.
+- **K2 done.**
+  - The keying lines are grouped by part: T/R lines, chain A, chain B, and
+    the PA DAC. That is not the stock order: there the bias came first. The
+    T/R table lists the lines in the order of the existing safe-state table.
+  - No wording such as "first", "then" or "in this order" rebuilds a
+    sequence.
+  - The transmit levels are PROBABLE, with the stated basis ("a level the
+    stock firmware drives, with no other basis, is at most PROBABLE").
+  - The functions and the rear SEND line are HYPOTHESIS, with radio checks.
+  - PA10 is HYPOTHESIS, with its radio check. Chain B's front end off in
+    transmit is a safety constraint (PROBABLE).
+- **K3 done.** HIS 80 now holds only the interface fact: the configuration
+  frame carries transmit status bits (TX enable PROBABLE, byte 0 PROBABLE).
+  Leaving out the buffer clear is fine, since the author says it concerns the
+  MCU's own buffers.
+- **K4 done.**
+  - Bias settle is "not known", and drive per band is "a radio measurement",
+    each with its radio check.
+  - The safety constraints rest on the hardware (relays and bias):
+    - no RF drive until the T/R lines and bit 7 are in transmit and the
+      relays have settled;
+    - no switch back to receive while RF is present;
+    - bias at 0 when not transmitting.
+- **K5 done:** the section title and the commit title.
+- The open items in "Not specified" are fine.
+
+Nit, no change needed: "the preamp and attenuator selectors at their transmit
+(off) value" does not say whether "off" for the attenuator means attenuation
+in or out. The protective reading is "in". The radio check on the front end
+(`90-needs-hardware.md`) should settle it.
+
+**CLEARED** at 4f058e5 for his/next. Follow-up for the emu session: update the
+status in `his/README.md`, `README.md` and `ROADMAP.md` to 4f058e5 and
+review 12.
