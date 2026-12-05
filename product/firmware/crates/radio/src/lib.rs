@@ -12,6 +12,7 @@ pub mod frontend;
 pub mod gaps;
 pub mod calset;
 pub mod mgmt;
+pub mod notice;
 pub mod record;
 pub mod regmap;
 pub mod session;

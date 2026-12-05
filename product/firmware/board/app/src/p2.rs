@@ -115,7 +115,8 @@ pub struct P2 {
     pub dropped_reg_short: u64,
     /// The key path was keyed after the last call (to empty and arm the FIFO on a change).
     was_keyed: bool,
-    notice: Option<Notice>,
+    /// The notices to every old owner within 5 s of its takeover (A2.4; g7250_radio::notice).
+    notices: g7250_radio::notice::Notices,
     /// The unasked record is due: sent from the next ticks, not in the pass that starts the
     /// session, in parts of RECORD_PART pairs, one part per tick, so that no tick holds the
     /// whole 1246-byte send (0054). B4.4 item 2 asks for one record, not one packet (only the
@@ -143,37 +144,12 @@ pub struct P2 {
 
 pub type Chip = Ch394<crate::net::CsDevice<'static>>;
 
-/// The notice to an old owner after a takeover (A2.4 step 1, "Repeated notice", "Notice
-/// destination", "Notice to every old owner"): the final `TX_ARM_STATE` (`TAKEOVER`) three times
-/// about 10 ms apart, then one copy per packet from the old owner for 5 s, at most one per 100 ms.
-struct Notice {
-    /// The old session's register destination: General bytes 31-32 if non-zero, else its
-    /// source port.
-    to: Addr,
-    /// The old owner (source address and port), whose packets get the repeated notice.
-    from: Addr,
-    /// The register content, identical in every copy.
-    value: u32,
-    sent: u8,
-    next_ms: u64,
-    until_ms: u64,
-    last_repeat_ms: Option<u64>,
-    /// Port 7250 sequence numbers of the copies: they continue the old session's counter
-    /// (consecutive, B2.7), independent of the new owner's, which restarts at 0.
-    seq: u32,
-}
-
 /// Pairs per part of the unasked record: 207 registers in three parts of up to 70 pairs (424
 /// bytes each), so that one send stays near a third of the whole (0054).
 const RECORD_PART: usize = 70;
 /// All parts of the unasked record go within 50 ms of the first (0059); from 40 ms on, the rest
 /// goes at once.
 const RECORD_WINDOW_MS: u64 = 40;
-
-const NOTICE_COPIES: u8 = 3;
-const NOTICE_SPACING_MS: u64 = 10;
-const NOTICE_REPEAT_FOR_MS: u64 = 5000;
-const NOTICE_REPEAT_MIN_MS: u64 = 100;
 
 /// `LINK_STATUS` bit 17: a non-default P2 port was asked for and not honoured (Table B8-2).
 const LINK_PORT_NOT_HONOURED: u32 = 1 << 17;
@@ -220,7 +196,7 @@ impl P2 {
             addr_of_mut!((*p).gaps_1029).write(g7250_radio::gaps::Gaps::new(false));
             addr_of_mut!((*p).dropped_reg_short).write(0);
             addr_of_mut!((*p).was_keyed).write(false);
-            addr_of_mut!((*p).notice).write(None);
+            addr_of_mut!((*p).notices).write(g7250_radio::notice::Notices::new());
             addr_of_mut!((*p).record_due).write(false);
             addr_of_mut!((*p).record_next).write(None);
             addr_of_mut!((*p).max_events_us).write(0);
@@ -239,7 +215,7 @@ impl P2 {
     /// names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, rx_overrun: _, seq_status: _, seq7250: _, last_unasked: _, unasked_sent: _, record_last: _, record_total: _, not_owner_last: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notice: _, record_due: _, record_next: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _ } = s;
+        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, rx_overrun: _, seq_status: _, seq7250: _, last_unasked: _, unasked_sent: _, record_last: _, record_total: _, not_owner_last: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notices: _, record_due: _, record_next: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _ } = s;
     }
 
     /// Open the P2 sockets (Table B2-1). Port 1028 is never opened (0017).
@@ -311,10 +287,10 @@ impl P2 {
     }
 
     /// One copy of the notice to the old owner (A2.4).
-    fn send_notice(chip: &mut Chip, n: &mut Notice) {
+    fn send_notice(chip: &mut Chip, n: &mut g7250_radio::notice::Notice) {
         let mut out = [0u8; regmap::MAX_LEN];
         let len = regmap::encode(n.seq, &[(regmap::addr::TX_ARM_STATE, n.value)], &mut out);
-        n.seq = n.seq.wrapping_add(1);
+        n.sent_one();
         let _ = chip.udp_send(S7250, n.to.0, n.to.1, &out[..len]);
     }
 
@@ -322,11 +298,8 @@ impl P2 {
     /// packet): within 5 s of the takeover, one copy of the notice, at most once per 100 ms.
     /// Its own limit, apart from the `NOT_OWNER` limit of B8.5 (A2.4, "Notice destination").
     fn old_owner_packet(&mut self, chip: &mut Chip, from: Addr, now: u64) {
-        if let Some(n) = self.notice.as_mut() {
-            if n.from == from && now < n.until_ms && n.last_repeat_ms.is_none_or(|t| apart(t, now, NOTICE_REPEAT_MIN_MS)) {
-                n.last_repeat_ms = Some(now);
-                Self::send_notice(chip, n);
-            }
+        if let Some(n) = self.notices.old_owner_packet(from, now) {
+            Self::send_notice(chip, n);
         }
     }
 
@@ -504,18 +477,14 @@ impl P2 {
                     if reason == EndReason::Takeover {
                         // The first of the three copies now; the others from tick, so that the
                         // new session does not wait for them (A2.4 step 1).
-                        let mut n = Notice {
-                            to: self.session.ended_destination.unwrap_or(owner),
-                            from: owner,
-                            value: self.tx.arm_state_reg(),
-                            sent: 1,
-                            next_ms: now + NOTICE_SPACING_MS,
-                            until_ms: now + NOTICE_REPEAT_FOR_MS,
-                            last_repeat_ms: None,
-                            seq: self.seq7250.owner,
-                        };
-                        Self::send_notice(chip, &mut n);
-                        self.notice = Some(n);
+                        // A notice per old owner: a second takeover within 5 s does not end
+                        // the first old owner's ("Notice to every old owner").
+                        let to = self.session.ended_destination.unwrap_or(owner);
+                        let (n, ended) = self.notices.start(to, owner, self.tx.arm_state_reg(), self.seq7250.owner, now);
+                        Self::send_notice(chip, n);
+                        if let Some(e) = ended {
+                            println!("p2: takeover notice to {}:{} ended early: {} old owners within 5 s", crate::net::ip_str(e.0).as_str(), e.1, g7250_radio::notice::SLOTS);
+                        }
                         self.takeovers += 1;
                     }
                     if matches!(reason, EndReason::Stop | EndReason::Takeover) {
@@ -564,6 +533,8 @@ impl P2 {
                         log_clamped(clamped);
                     }
                     self.regs.tx_state = self.key.tx_state();
+                    // The new owner gets no notice of its own any more (it owns the radio).
+                    self.notices.owner(owner);
                     if takeover {
                         self.log_takeover(owner, now);
                     } else {
@@ -630,7 +601,7 @@ impl P2 {
     }
 
     pub fn needs_tick(&self) -> bool {
-        self.session.running() || self.record_pending() || self.notice.is_some() || crate::rx::on()
+        self.session.running() || self.record_pending() || self.notices.any() || crate::rx::on()
     }
 
     /// One part of the unasked record (RECORD_PART pairs from `at`, ascending register address);
@@ -653,7 +624,7 @@ impl P2 {
     /// The takeover log: at most one entry per second per pair of hosts, with the number of
     /// takeovers between this pair since its last entry (A2.4; ping-pong).
     fn log_takeover(&mut self, new: Addr, now: u64) {
-        let Some(old) = self.notice.as_ref().map(|n| n.from) else { return };
+        let Some(old) = self.notices.latest() else { return };
         let pair = |a: Addr, b: Addr| (a, b) == (old, new) || (a, b) == (new, old);
         match self.takeover_log.as_mut() {
             Some((a, b, t, n)) if pair(*a, *b) && !apart(*t, now, 1000) => *n += 1,
@@ -938,16 +909,7 @@ impl P2 {
             self.send_record_part(chip, dest, at, first);
         }
         // The second and third copy of the takeover notice, about 10 ms apart (A2.4 step 1).
-        if let Some(n) = self.notice.as_mut() {
-            if n.sent < NOTICE_COPIES && now >= n.next_ms {
-                n.sent += 1;
-                n.next_ms += NOTICE_SPACING_MS;
-                Self::send_notice(chip, n);
-            }
-            if n.sent >= NOTICE_COPIES && now >= n.until_ms {
-                self.notice = None;
-            }
-        }
+        self.notices.due(now, |n| Self::send_notice(chip, n));
         // Keyed timeout, CWX cap, maximum TX time, hang delay (B10.5, B10.5a, B10.5b, Table A3-2).
         let mut rf = crate::BoardRf;
         let max_tx_ms = self.regs.tx_time_in_force();
