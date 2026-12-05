@@ -179,6 +179,10 @@ pub struct RegMap {
     pub tlm: crate::telemetry::Registers,
     /// Session values of the `LIMIT_<name>` registers; 0 = back to the persistent value.
     pub limit_tx_time: u32,
+    /// The persistent maximum continuous TX time, ms (C-3 tag 7, A1.6; A3.4 rule 1): the tier a
+    /// session write of `LIMIT_TX_TIME` is checked against. [`BUILTIN_TX_TIME_MS`] until the
+    /// stored configuration is applied ([`RegMap::set_persistent_tx_time`]).
+    persistent_tx_time: u32,
     pub limit_fwd_power: u32,
     pub tx_state: u32,
     /// `ATU_STATE` and `ATU_TUNE` in force, from the key path (A3.9b; 5 until P-ATU-1).
@@ -212,6 +216,7 @@ impl RegMap {
             limit_inhibit: 0,
             tlm: crate::telemetry::Registers { pa_temp: 0, pa_current: 0, swr: 0, sensor_valid: 0 },
             limit_tx_time: 0,
+            persistent_tx_time: BUILTIN_TX_TIME_MS,
             limit_fwd_power: 0,
             tx_state: 0,
             atu_state: ATU_STATE_UNKNOWN,
@@ -254,8 +259,22 @@ impl RegMap {
         self.watchdog_written.is_none_or(|w| w || self.armed)
     }
 
+    /// The maximum continuous TX time in force, ms: the strictest of the built-in, persistent
+    /// and session values (A3.4 rule 1).
     pub fn tx_time_in_force(&self) -> u32 {
-        if self.limit_tx_time == 0 { BUILTIN_TX_TIME_MS } else { self.limit_tx_time }
+        let p = self.persistent_tx_time.min(BUILTIN_TX_TIME_MS);
+        if self.limit_tx_time == 0 { p } else { self.limit_tx_time.min(p) }
+    }
+
+    /// The persistent maximum TX time changed (the stored configuration at start, or a
+    /// `SET_CONFIG`; [`crate::record::max_tx_time_ms`]). A session value looser than the new
+    /// persistent value is replaced by it (A3.4 rule 2; 0022 §6): it returns to the persistent
+    /// value.
+    pub fn set_persistent_tx_time(&mut self, ms: u32) {
+        self.persistent_tx_time = ms.min(BUILTIN_TX_TIME_MS);
+        if self.limit_tx_time > self.persistent_tx_time {
+            self.limit_tx_time = 0;
+        }
     }
     pub fn fwd_power_in_force(&self) -> u32 {
         if self.limit_fwd_power == 0 { BUILTIN_FWD_POWER_MW } else { self.limit_fwd_power }
@@ -336,14 +355,15 @@ impl RegMap {
                 continue;
             }
             let in_force = self.read(a, c.tx);
-            // Order (B8.4): BUSY, then NOT_OWNER, then the address and value checks.
-            let why = if in_force.is_none() {
-                Some(WriteReject::UnknownAddress)
-            } else if c.busy {
+            // Order (B8.4): "BUSY takes precedence over every other reason; then NOT_OWNER", so
+            // an unknown address from a non-owner is NOT_OWNER and falls under its limit (B8.5).
+            let why = if c.busy {
                 Some(WriteReject::Busy)
             } else if !c.from_owner {
                 ans.not_owner = true;
                 Some(WriteReject::NotOwner)
+            } else if in_force.is_none() {
+                Some(WriteReject::UnknownAddress)
             } else {
                 self.write(a, v, c, &mut ans)
             };
@@ -432,7 +452,9 @@ impl RegMap {
                 }
             }
             LIMIT_TX_TIME => {
-                if v == 0 || v <= BUILTIN_TX_TIME_MS {
+                // Equal to or stricter than the persistent value, not only the built-in one
+                // (A3.4 rule 2).
+                if v == 0 || v <= self.persistent_tx_time.min(BUILTIN_TX_TIME_MS) {
                     self.limit_tx_time = v;
                     None
                 } else {
@@ -831,5 +853,77 @@ mod tests {
             assert_eq!(ws.1 & 0xFF, WriteReject::LooserLimit as u32, "{a:#06x} = {}", max + 1);
             assert_eq!(if a == LIMIT_TX_TIME { m.limit_tx_time } else { m.limit_fwd_power }, max, "the value in force stays");
         }
+    }
+
+    #[test]
+    fn limit_tx_time_is_checked_against_the_persistent_c3_value_and_the_strictest_tier_acts_a3_4() {
+        // A3.4 rules 1 and 2 (PLAN 22): C-3 tag 7 tightened to 60 s is the persistent tier. A
+        // session write must be equal to or stricter than it, the strictest of the three acts,
+        // and a session value looser than a new persistent value is replaced by it.
+        let mut m = map();
+        let mut tx = TxCore::new(1, &MEASURED);
+        m.watchdog_written = Some(true);
+        assert_eq!(m.tx_time_in_force(), BUILTIN_TX_TIME_MS, "no C-3 applied: the built-in value");
+        m.set_persistent_tx_time(60_000);
+        assert_eq!(m.tx_time_in_force(), 60_000, "the persistent value acts with no session value");
+        assert_eq!(m.read(LIMIT_TX_TIME, &tx), Some(60_000));
+        // Looser than the persistent value, though within the built-in one: LOOSER_LIMIT.
+        let ans = run(&mut m, &mut tx, true, &[(LIMIT_TX_TIME, 60_001)]);
+        assert_eq!(ans.pairs.iter().find(|p| p.0 == WRITE_STATUS).map(|p| p.1 & 0xFF), Some(WriteReject::LooserLimit as u32));
+        assert_eq!(m.tx_time_in_force(), 60_000);
+        // Equal and stricter: taken.
+        let ans = run(&mut m, &mut tx, true, &[(LIMIT_TX_TIME, 60_000), (LIMIT_TX_TIME, 30_000)]);
+        assert!(!ans.pairs.iter().any(|p| p.0 == WRITE_STATUS), "{:?}", ans.pairs);
+        assert_eq!(m.tx_time_in_force(), 30_000);
+        // The persistent value tightened below the session value: the session value is replaced.
+        m.set_persistent_tx_time(20_000);
+        assert_eq!((m.limit_tx_time, m.tx_time_in_force()), (0, 20_000));
+        // Loosened back (a C-3 correction): a session value stricter than it stays.
+        let _ = run(&mut m, &mut tx, true, &[(LIMIT_TX_TIME, 10_000)]);
+        m.set_persistent_tx_time(120_000);
+        assert_eq!(m.tx_time_in_force(), 10_000);
+        // 0 returns the session value to the persistent value; never above the built-in one.
+        let _ = run(&mut m, &mut tx, true, &[(LIMIT_TX_TIME, 0)]);
+        assert_eq!(m.tx_time_in_force(), 120_000);
+        m.set_persistent_tx_time(400_000);
+        assert_eq!(m.tx_time_in_force(), BUILTIN_TX_TIME_MS);
+        // Session end: back to the persistent value, which stays.
+        let _ = run(&mut m, &mut tx, true, &[(LIMIT_TX_TIME, 5_000)]);
+        m.set_persistent_tx_time(90_000);
+        m.session_end();
+        assert_eq!(m.tx_time_in_force(), 90_000);
+    }
+
+    #[test]
+    fn busy_comes_before_not_owner_and_both_before_the_address_check_b8_4_t_b8_10() {
+        // B8.4: "BUSY takes precedence over every other reason; then NOT_OWNER" (0022 §10). An
+        // unknown address from a non-owner is NOT_OWNER, so it falls under the NOT_OWNER limit
+        // (B8.5); during an update every write is BUSY, the owner's and a non-owner's.
+        let reason = |m: &mut RegMap, tx: &mut TxCore, owner: bool, busy: bool, a: u16, v: u32| {
+            let p = packet(&[(a, v)]);
+            let mut rf = Rf;
+            let mut path = KeyPath::new();
+            let mut c = WriteCtx { from_owner: owner, busy, tx, rf: &mut rf, arm: ArmContext::default(), key: KeyContext::default(), path: &mut path, now: 0 };
+            let ans = m.handle(&p, &mut c);
+            (ans.pairs.iter().find(|p| p.0 == WRITE_STATUS).map(|p| p.1 & 0xFF), ans.not_owner, ans.pairs.first().copied())
+        };
+        let mut m = map();
+        let mut tx = TxCore::new(1, &MEASURED);
+        let unknown = 0x00D0;
+        assert_eq!(reason(&mut m, &mut tx, false, false, unknown, 1), (Some(WriteReject::NotOwner as u32), true, Some((unknown, 0))));
+        assert_eq!(reason(&mut m, &mut tx, true, false, unknown, 1), (Some(WriteReject::UnknownAddress as u32), false, Some((unknown, 0))));
+        assert_eq!(reason(&mut m, &mut tx, false, true, unknown, 1).0, Some(WriteReject::Busy as u32), "BUSY before NOT_OWNER");
+        assert_eq!(reason(&mut m, &mut tx, true, true, unknown, 1).0, Some(WriteReject::Busy as u32), "BUSY before UNKNOWN_ADDRESS");
+        // BUSY on a writable register leaves its value (and before any value check).
+        assert_eq!(reason(&mut m, &mut tx, true, true, KEYED_TIMEOUT, 300), (Some(WriteReject::Busy as u32), false, Some((KEYED_TIMEOUT, 500))));
+        assert_eq!(reason(&mut m, &mut tx, true, true, KEYED_TIMEOUT, 7).0, Some(WriteReject::Busy as u32), "before BAD_VALUE");
+        assert_eq!(m.keyed_timeout_ms, 500);
+        // A read-only register from a non-owner: NOT_OWNER, not READ_ONLY.
+        assert_eq!(reason(&mut m, &mut tx, false, false, TX_STATE, 1).0, Some(WriteReject::NotOwner as u32));
+        // A TX_ARM rejected as BUSY or NOT_OWNER leaves TX_ARM_STATE (0022 §13).
+        let before = tx.arm_state_reg();
+        let _ = reason(&mut m, &mut tx, false, true, TX_ARM, 1);
+        let _ = reason(&mut m, &mut tx, false, false, TX_ARM, 1);
+        assert_eq!(tx.arm_state_reg(), before);
     }
 }

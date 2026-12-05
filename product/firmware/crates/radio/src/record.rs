@@ -76,6 +76,18 @@ pub fn band_limits_mw(config: &[u8]) -> [u32; TX_BANDS.len()] {
     })
 }
 
+/// The persistent maximum continuous TX time, ms (C-3 tag 7; A1.6, A3.4 rule 1): the stored
+/// value, never above the built-in [`crate::regmap::BUILTIN_TX_TIME_MS`]; the built-in value
+/// without one (also while C-3 is lost: "the other C-3 items take their built-in values"). A
+/// configuration that does not decode gives 0, the safe side, as [`band_limits_mw`] does.
+pub fn max_tx_time_ms(config: &[u8]) -> u32 {
+    let builtin = crate::regmap::BUILTIN_TX_TIME_MS;
+    match g7250_proto::mgmt::payload::Config::decode(config) {
+        Ok(c) => c.max_tx_time_ms.map_or(builtin, |v| v.min(builtin)),
+        Err(_) => 0,
+    }
+}
+
 /// Record `tx` bit 4 (B4.8; A1.12 item 3): 1 exactly when TX is implemented and calibrated from
 /// the stored set and the build (M4 step 1). Written when the set changes, which only happens with
 /// no session running (57) and TX disarmed (50), so the record of the next session carries it
@@ -170,6 +182,25 @@ pub fn build(p: &Params) -> [u32; LEN] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_persistent_max_tx_time_is_c3_tag_7_never_above_the_built_in_value() {
+        use g7250_proto::mgmt::payload::Config;
+        let enc = |c: &Config| {
+            let mut b = [0u8; g7250_proto::mgmt::payload::MAX_CONFIG];
+            let n = c.encode(&mut b).unwrap();
+            b[..n].to_vec()
+        };
+        let mut c = Config::factory();
+        assert_eq!(max_tx_time_ms(&enc(&c)), crate::regmap::BUILTIN_TX_TIME_MS, "the factory value");
+        c.max_tx_time_ms = Some(60_000);
+        assert_eq!(max_tx_time_ms(&enc(&c)), 60_000);
+        c.max_tx_time_ms = Some(400_000);
+        assert_eq!(max_tx_time_ms(&enc(&c)), crate::regmap::BUILTIN_TX_TIME_MS, "never above the built-in value");
+        c.max_tx_time_ms = None;
+        assert_eq!(max_tx_time_ms(&enc(&c)), crate::regmap::BUILTIN_TX_TIME_MS, "none stored: the built-in value");
+        assert_eq!(max_tx_time_ms(&[0xFF, 0xFF, 0xFF]), 0, "does not decode: the safe side");
+    }
 
     #[test]
     fn record_tx_bit_4_follows_the_calibration_and_needs_bit_1_m4_step_1() {
