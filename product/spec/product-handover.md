@@ -157,8 +157,9 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0118 | LIMIT_FWD_POWER against the per-band persistent limit: looser only above the loosest band's C-3 value; the limit in force stays per band; the answer shows the band of DUC0 | accepted (2026-12-05) |
 | 0119 | A set value that breaks a rule against a board value of the build (P-SEN-3's threshold at or below P_rf_off, in P-RF-3 mode 0 only) gets 48 at the write and counts as not held at start | proposed (2026-12-05) |
 | 0120 | A stored set this build does not accept: the entries that pass are used, the others count as not held and are logged; the stored set is kept unchanged | proposed (2026-12-05) |
+| 0121 | Set IP's store write at most once per 60 s, the newest address written when the 60 s have passed; the address itself applied at once and logged | proposed (2026-12-05) |
 
-All numbers 0001–0120 are now in use; 0084–0118 are accepted (2026-12-05); 0119 and 0120 are proposed.
+All numbers 0001–0121 are now in use; 0084–0118 are accepted (2026-12-05); 0119–0121 are proposed.
 
 ## Open questions for ON8ST
 
