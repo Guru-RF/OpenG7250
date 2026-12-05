@@ -2604,7 +2604,10 @@ B3.9 **Other port-1024 commands.**
   write MUST come at most once per 60 s: a Set IP within 60 s of the last such write is applied in
   RAM, and the newest address is written once the 60 s have passed, unless it equals the stored
   one; a reset or power loss inside the 60 s starts with the last stored address. This bounds the
-  flash wear of alternating unauthenticated Set IPs (0121). Applying a new address ends the network set-up of a
+  flash wear of alternating unauthenticated Set IPs (0121). The write after the 60 s is flash work
+  the G7250 starts on its own (B2.3 "Flash work"): it waits while a P2 session runs and is written
+  when the session has ended, and a reset meanwhile starts with the last stored address. A C-1
+  change by `SET_CONFIG`, or the C-4 fallback after a conflict, cancels a waiting write. Applying a new address ends the network set-up of a
   running session; while armed this is drop event 9 (`SESSION_CHANGED`, Table A3-1). A Set IP
   packet whose bytes 5–10 hold another MAC address is not for this unit and MUST be ignored
   ([P2] Set IP Address packet, "MAC Address"). A Set IP sent to the unit's unicast address or

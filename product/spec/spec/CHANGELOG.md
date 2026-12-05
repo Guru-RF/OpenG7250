@@ -287,6 +287,8 @@ Clarifications that change no decision, each with its commit on `spec/draft`:
 - Table B8-3, stream reasons: the order ranks only the reasons that apply to a stream; each
   General-packet refusal applies to the streams its section names, so the wideband byte takes none
   (2026-12-05).
+- B3.9: 0121's write after the 60 s is flash work the radio starts on its own (B2.3), so it waits
+  while a P2 session runs; a C-1 change by `SET_CONFIG` or the C-4 fallback cancels it (2026-12-05).
 - Table P-4, P-RF-3: `P_rf_off` is above 0 in mode 0 and `t_rf_off` above 0 in both modes; such a
   value gets 48 (fw-m2's review) (2026-12-05).
 - Table P-4, P-SEN-6: a linear law's scale is not 0; such a value gets 48 (fw review L5)
