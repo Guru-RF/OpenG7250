@@ -460,8 +460,9 @@ pub mod p4 {
             b"P-SEN-3" => p_sen_3,
             b"P-SEN-4" => p_sen_4,
             b"P-SEN-5" => p_sen_5,
-            // P-SEN-6 (0102 point 4): decoded whole, as the telemetry laws take it.
-            b"P-SEN-6" => |v| crate::telemetry::decode_p_sen_6(v).map(|_| ()).map_err(|_| Bad),
+            // Not P-SEN-6: Annex P fixes no encoding for it (0102 point 4's is not in Table P-1),
+            // so a set takes it as any bytes (Table M-3's value row; T-A1-96). The telemetry
+            // laws use it only where it decodes as 0102 point 4 proposes.
             b"P-TIM-1" => p_tim_1,
             b"P-TIM-2" => p_tim_2,
             _ => return None,
@@ -625,7 +626,8 @@ pub mod values {
     /// and 3: "held and accepted"; fw-m2's review of 9bb9003, point 2): P-SEN-1 and P-RX-2 by
     /// their own decoders, the others by Table P-1's (`p4::checker`). A unit value with no
     /// encoding fixed is taken into a set as any bytes (A1.12 item 5: fixed when it is set), but
-    /// never counts as held: today P-ATU-1 (HIS-08). Fail closed.
+    /// never counts as held: today P-ATU-1 (HIS-08) and P-SEN-6 (Annex P has no encoding
+    /// for it; T-A1-96). Fail closed.
     pub fn set_value_encoded(id: &str) -> bool {
         matches!(id, "P-SEN-1" | "P-RX-2") || super::p4::checker(id.as_bytes()).is_some()
     }
@@ -765,7 +767,7 @@ pub fn relay_timing(p_rf_2: &[u8], p_rf_3: &[u8]) -> Option<g7250_safety::relays
 
 /// Whether the firmware accepts a set's entries as `SET_CALIBRATION` judges them (A1.12 item 1):
 /// P-RX-2 and P-SEN-1 decode, no board or "—" id (0094 (b) point 6), and every value with an
-/// encoding in Table P-1 decodes (0106; P-SEN-6, 0102). One rule for the write and for record
+/// encoding in Table P-1 decodes (0106; P-SEN-6 has none, T-A1-96). One rule for the write and for record
 /// `tx` bit 4 ("the firmware accepts them", A1.12 item 3), so a set stored by an earlier firmware
 /// that this one would refuse never counts. Unknown ids and the structure are the write's own
 /// checks before this.
@@ -1317,7 +1319,9 @@ mod tests {
         use g7250_safety::freeze::{FREEZE_RULE, Held};
         let set_ids: std::vec::Vec<&str> = FREEZE_RULE.iter().filter(|e| e.1 == Held::Set).map(|e| e.0).collect();
         let unencoded: std::vec::Vec<&str> = set_ids.iter().copied().filter(|id| !values::set_value_encoded(id)).collect();
-        assert_eq!(unencoded, ["P-ATU-1"], "the unit values of the rule with no encoding fixed");
+        let mut sorted = unencoded.clone();
+        sorted.sort();
+        assert_eq!(sorted, ["P-ATU-1", "P-SEN-6"], "the unit values of the rule with no encoding fixed in Annex P (T-A1-96)");
         let all_build: std::vec::Vec<&str> = FREEZE_RULE.iter().filter(|e| e.1 == Held::Build).map(|e| e.0).collect();
         let every = |id: &str| values::build_holds_by(&all_build, |_| Some(true), id);
         let full = set_owned(&freeze_unit_values());
@@ -1332,22 +1336,30 @@ mod tests {
             assert!(!values::tx_bit_4_by(&s[8..], every), "never held: {atu:?}");
             assert_eq!(measured_by(&s, every, Some(&tim2)), g7250_safety::tx::Measured::NONE);
         }
-        // Once P-ATU-1 has an encoding (counted here by the test), the same set gives bit 4.
-        assert!(values::tx_bit_4_judged(&full[8..], |id| id == "P-ATU-1" || values::set_value_encoded(id), every));
+        // Once P-ATU-1 and P-SEN-6 have an encoding (counted here by the test), the same set gives
+        // bit 4; with only one of them, not.
+        assert!(values::tx_bit_4_judged(&full[8..], |id| unencoded.contains(&id) || values::set_value_encoded(id), every));
+        assert!(!values::tx_bit_4_judged(&full[8..], |id| id == "P-ATU-1" || values::set_value_encoded(id), every));
     }
 
     #[test]
-    fn p_sen_6_is_a_unit_value_a_set_may_hold_and_its_encoding_is_checked_0094_0102() {
+    fn p_sen_6_is_a_unit_value_a_set_may_hold_as_any_bytes_until_annex_p_encodes_it_t_a1_96() {
+        // T-A1-96 (d449c38's counted run): a set holding P-SEN-6 = 0x01 got 48. P-SEN-6 is a
+        // unit value (0094 point 6, spec 7de364e), and Annex P fixes no encoding for it (Table
+        // P-1 has none; 0102 point 4's is a proposal Annex P has not taken), so its value is
+        // fixed "when the parameter is set from measurements" (Table M-3, the value row): any
+        // bytes are taken, as P-ATU-1's, and it never counts as held for bit 4.
         use super::values::*;
         assert_eq!(kind(b"P-SEN-6"), Some(Kind::Unit), "unit or board: unit until a spec change (0094 point 6)");
         assert!(g7250_proto::mgmt::payload::PARAMETER_IDS.contains(&"P-SEN-6"), "an Annex P id, not unknown");
+        assert!(p4::checker(b"P-SEN-6").is_none(), "no Table P-1 encoding");
         let good = freeze_unit_values().into_iter().find(|e| e.0 == "P-SEN-6").unwrap().1;
-        assert!(accepted(&set(&[("P-SEN-6", &good)])[8..]));
-        // Cut, an unknown kind, a scale of 0: 48 (0102 point 4).
-        assert!(!accepted(&set(&[("P-SEN-6", &good[..good.len() - 1])])[8..]));
-        assert!(!accepted(&set(&[("P-SEN-6", &[9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])])[8..]));
-        assert!(!accepted(&set(&[("P-SEN-6", &[5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])])[8..]));
-        assert!(!accepted(&set(&[("P-SEN-6", &[])])[8..]));
+        let rx2 = freeze_unit_values().into_iter().find(|e| e.0 == "P-RX-2").unwrap().1;
+        for v in [&b"\x01"[..], &[], &good[..], &good[..good.len() - 1], &[9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]] {
+            assert!(accepted(&set(&[("P-SEN-6", v)])[8..]), "{v:?}");
+            assert!(accepted(&set(&[("P-RX-2", &rx2), ("P-SEN-6", v)])[8..]), "with P-RX-2, as the bench sends it: {v:?}");
+        }
+        assert!(!set_value_encoded("P-SEN-6"), "never held for bit 4 while it has no encoding");
     }
 
     #[test]
