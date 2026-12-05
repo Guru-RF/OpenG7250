@@ -6,6 +6,7 @@ GPL-3.0-or-later, (c) 2026 ON8ST.
 """
 import struct
 import unittest
+from unittest import mock
 from contextlib import contextmanager
 
 from testbench import t_flash
@@ -169,6 +170,15 @@ def run(broken=None, cycle=False):
 
 
 class C3Writes(unittest.TestCase):
+    def setUp(self):
+        # 0104 (accepted 5 Dec): its compaction-log checks run on every target now. These cases judge the store,
+        # not 0104's log (unit/test_flash_tests covers that): the log reads are stubbed (no compaction lines)
+        from testbench import mgmt, t_flash
+        for p in (mock.patch.object(t_flash, "compaction_cause", lambda *a, **k: None),
+                  mock.patch.object(mgmt, "read_log", lambda *a, **k: [])):
+            p.start()
+            self.addCleanup(p.stop)
+
     def test_correct_store(self):
         bad, missing, ctx = run()
         self.assertEqual((bad, missing), ([], []))

@@ -379,6 +379,15 @@ class EccBusFault(unittest.TestCase):
     """emu/bench ff87042: with flash.ecc's bus_fault offered, each case that sets a double ECC error also judges that
     its bus faults were handled (FAULT_FLAGS 0 after the case)."""
     BUS = {"flash.ecc": ["bus_fault"]}
+    def setUp(self):
+        # 0104 (accepted 5 Dec): its compaction-log checks run on every target now. These cases judge the store,
+        # not 0104's log (unit/test_flash_tests covers that): the log reads are stubbed (no compaction lines)
+        from testbench import mgmt, t_flash
+        for p in (mock.patch.object(t_flash, "compaction_cause", lambda *a, **k: None),
+                  mock.patch.object(mgmt, "read_log", lambda *a, **k: [])):
+            p.start()
+            self.addCleanup(p.stop)
+
 
     def test_handled(self):
         ctx = run(options=self.BUS)
@@ -398,6 +407,15 @@ class EccBusFault(unittest.TestCase):
 
 
 class OldSecret(unittest.TestCase):
+    def setUp(self):
+        # 0104 (accepted 5 Dec): its compaction-log checks run on every target now. These cases judge the store,
+        # not 0104's log (unit/test_flash_tests covers that): the log reads are stubbed (no compaction lines)
+        from testbench import mgmt, t_flash
+        for p in (mock.patch.object(t_flash, "compaction_cause", lambda *a, **k: None),
+                  mock.patch.object(mgmt, "read_log", lambda *a, **k: [])):
+            p.start()
+            self.addCleanup(p.stop)
+
     def test_correct_store(self):
         ctx = run()
         self.assertEqual(failed(ctx), [])

@@ -296,8 +296,10 @@ fn swr_judged_only_above_p_min() {
 
 #[test]
 fn under_voltage_while_unkeyed_today_and_with_0091a() {
-    // today's Table A3-2: below the lower value UNKEY with inhibit while keyed; unkeyed nothing acts
+    // today's Table A3-2: below the lower value UNKEY with inhibit while keyed; unkeyed nothing acts. Pre-acceptance
+    // behaviour: 0091a was accepted 5 Dec; this half goes with the switch in the model's accepted form (next commit)
     let mut b = B::armed();
+    b.r.cfg.proposed_0091a = false;
     b.set("supply_mv", Some((sim::SUPPLY_UNKEY_MV - 1) as f64));
     b.at(2 * MS);
     assert_eq!(b.reg(reg::LIMIT_INHIBIT), 0, "today: nothing while unkeyed");
@@ -337,6 +339,9 @@ fn ptt_with_duc_samples_is_held_to_the_bound_a3_4c() {
     // simulated PA gives 150 W, held to L = 100 W. The samples stop before the judging: the underrun (B10.5, on by default) would unkey first: off here
     let mut b = B::armed();
     b.r.cfg.underrun = false;
+    // pre-acceptance behaviour: 0085 (accepted 5 Dec) caps the drive at the key, so drive 255 no longer exceeds the
+    // bound; the switch, and this test with it, goes with the model's accepted form (next commit)
+    b.r.cfg.proposed_0085 = false;
     b.w(&[(reg::TX_MODE_CLASS, 2)]);
     b.ptt(true);
     assert!(b.r.tx.keyed);

@@ -255,12 +255,15 @@ class Clock(unittest.TestCase):
         class Ctx:
             def __init__(self, ep):
                 self.endpoint = ep
-        for ep in (dict(kind="emulator", emulator=dict(proposed=["0104", "0088"])),
-                   dict(kind="refmodel", model=dict(proposed=["0104", "0088"]))):
-            self.assertEqual(core.proposed_list(ep), ["0104", "0088"])
-            self.assertTrue(t_flash.proposed_on(Ctx(ep), "0104") and t_proposed.proposed(Ctx(ep), "0088"))
-            self.assertFalse(t_flash.proposed_on(Ctx(ep), "0110"))
-        self.assertEqual(core.proposed_list(dict(kind="emulator")), [])
+        # accepted 5 Dec 2026: every accepted decision is in force on every target, listed or not; a decision still
+        # proposed is in force where the emulator or the model lists it
+        for ep in (dict(kind="emulator", emulator=dict(proposed=["0104", "0999"])),
+                   dict(kind="refmodel", model=dict(proposed=["0104", "0999"]))):
+            self.assertEqual(core.proposed_list(ep), list(core.ACCEPTED) + ["0999"])
+            self.assertTrue(t_flash.proposed_on(Ctx(ep), "0999") and t_proposed.proposed(Ctx(ep), "0088"))
+            self.assertFalse(t_flash.proposed_on(Ctx(ep), "0998"))
+        self.assertEqual(core.proposed_list(dict(kind="emulator")), list(core.ACCEPTED))
+        self.assertTrue(t_flash.proposed_on(Ctx({}), "0110"), "accepted: in force with no list at all")
         self.assertFalse(core.is_model(dict(kind="radio", model={})))
 
 

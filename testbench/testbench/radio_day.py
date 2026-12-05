@@ -142,8 +142,7 @@ def run_tests(a, ids: list[str], key: bool, out: Path, zero_iq: bool = False) ->
                             tx_limit_ms=TX_LIMIT_MS if key else None,
                             # stage 3 (fw point 4): 5 W in each session, the drive cap of 0105, quiet I&Q only
                             power_limit_mw=DRILL_POWER_MW if zero_iq else None, drive_cap=STAGE3_DRIVE_CAP if zero_iq else None,
-                            quiet_iq_only=zero_iq, watch_takeover=key,  # fw point 5
-                            feed_approved=getattr(a, "feed_approved", False))
+                            quiet_iq_only=zero_iq, watch_takeover=key)  # fw point 5
     cmd_radio(ns)
     return json.loads(out.read_text(encoding="utf-8"))["results"] if out.exists() else []
 

@@ -214,8 +214,9 @@ fn register_rejections_b8_4() {
 #[test]
 fn freeze_rule_annex_p() {
     // tx bit 4 = 0: arm NOT_CALIBRATED (last in the B10.2 order), DUC0 reason 14,
-    // LIMIT_SWR NOT_CALIBRATED, ATU_STATE 5 (T-B10-41, T-B10-42, T-A1-64)
-    let mut r = Radio::new(Config::default(), 0);
+    // LIMIT_SWR NOT_CALIBRATED, ATU_STATE 5 (T-B10-41, T-B10-42, T-A1-64); LIMIT_SWR's refusal needs a build without
+    // S2 (0094 (b), accepted: a build with P-PWR-2 holds S2 itself)
+    let mut r = Radio::new(Config { build_pwr2: false, ..Config::default() }, 0);
     let a = host(50000);
     session(&mut r, a, 0);
     let tok = r.token;
@@ -492,8 +493,9 @@ fn a_stop_set_up_and_run_read_in_one_pass_give_the_new_session_its_general() {
 
 #[test]
 fn before_p_pwr_2_limit_swr_and_limit_pa_temp_read_0_table_b8_2() {
-    // spec d619a19: S2 and T3 have no value until the set holds P-PWR-2 (0074); the other two limits read as before
-    let r = Radio::new(Config { calibrated: false, ..Config::default() }, 0);
+    // spec d619a19: S2 and T3 have no value until the set holds P-PWR-2 (0074); the other two limits read as before.
+    // Under 0094 (b), accepted, they are the build's: so "before P-PWR-2" is a build without them (build_pwr2 false)
+    let r = Radio::new(Config { calibrated: false, build_pwr2: false, ..Config::default() }, 0);
     assert_eq!((r.read(reg::LIMIT_SWR), r.read(reg::LIMIT_PA_TEMP)), (Some(0), Some(0)));
     assert_ne!(r.read(reg::LIMIT_TX_TIME), Some(0));
     let c = Radio::new(Config { calibrated: true, ..Config::default() }, 0);

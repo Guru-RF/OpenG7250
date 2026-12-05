@@ -144,7 +144,7 @@ def cmd_radio(a) -> int:
     policy = radio.Policy(allow_key=a.allow_key, allow_arm=not a.no_arm, dummy_load=a.dummy_load,
                           zero_iq=getattr(a, "zero_iq", False),  # zero_iq: set only by the radio day's stage 3
                           tx_limit_ms=getattr(a, "tx_limit_ms", None),  # the radio day's keyed stages (0.2)
-                          feed_approved=getattr(a, "feed_approved", False), dry_run=bool(a.dry_run),
+                          dry_run=bool(a.dry_run),
                           power_limit_mw=getattr(a, "power_limit_mw", None), drive_cap=getattr(a, "drive_cap", None),
                           quiet_iq_only=getattr(a, "quiet_iq_only", False),
                           watch_takeover=getattr(a, "watch_takeover", False))  # the radio day's stage 3 (fw point 4)
@@ -214,8 +214,6 @@ def build_parser() -> argparse.ArgumentParser:
                                                              "test's pending parameters set); only after M4's go")
     rd.add_argument("--dummy-load", action="store_true", help="the operator confirms the dummy load on both ports")
     rd.add_argument("--no-arm", action="store_true", help="refuse arms too")
-    rd.add_argument("--feed-approved", action="store_true", help="a test's declared quiet or zero I&Q feed may run "
-                                                                 "on the radio (core.test iq; until ON8ST answers)")
     rd.add_argument("--readings", help="the operator's inputs as a JSON file {test id or '*': {key: value}} "
                                        "(testbench/readings.py): a repeat of a radio day, or the dry run")
     rd.add_argument("--operator", action="store_true", help="ask the operator at the terminal for the set-up "
@@ -236,8 +234,6 @@ def build_parser() -> argparse.ArgumentParser:
     rday.add_argument("--dummy-load", action="store_true", help="the operator confirms the dummy loads (HIS 90)")
     rday.add_argument("--readings", help="the set-up confirmations and readings as a JSON file (readings.py)")
     rday.add_argument("--operator", action="store_true", help="ask the operator at the terminal")
-    rday.add_argument("--feed-approved", action="store_true", help="the declared quiet or zero I&Q feeds may run "
-                                                                   "(core.test iq; until ON8ST answers)")
     rday.add_argument("--param", action="append", default=[])
     rday.add_argument("-o", help="the folder for the stage results and radio-day.json")
     return p

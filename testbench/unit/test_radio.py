@@ -361,17 +361,18 @@ class ZeroIq(unittest.TestCase):
 
 class DeclaredFeed(unittest.TestCase):
     """A test's declared I&Q feed while it holds PTT (core.test iq; the coordinator, 1 Dec): the radio target feeds
-    only what is declared; quiet or zero on the radio needs --feed-approved, a dry run none."""
+    only what is declared, wherever keying is allowed (0113 (c), accepted 5 Dec: the declaration is the approval; the
+    --feed-approved option of 1 Dec is gone)."""
     KEY = dict(allow_key=True, dummy_load=True)
 
     def test_policy(self):
         P = radio.Policy
-        self.assertIsNone(P(**self.KEY).declared_feed("quiet"))  # the radio, not approved
-        self.assertEqual(P(feed_approved=True, **self.KEY).declared_feed("quiet"), "quiet")
-        self.assertEqual(P(dry_run=True, **self.KEY).declared_feed("zero"), "zero")  # a dry run needs no approval
-        self.assertIsNone(P(dry_run=True, feed_approved=True).declared_feed("quiet"))  # keying not allowed
-        self.assertIsNone(P(feed_approved=True, **self.KEY).declared_feed("own"))
-        self.assertIn("--feed-approved", P(**self.KEY).why_no_feed("quiet"))
+        self.assertEqual(P(**self.KEY).declared_feed("quiet"), "quiet")  # the radio: the declaration is the approval
+        self.assertEqual(P(dry_run=True, **self.KEY).declared_feed("zero"), "zero")
+        self.assertIsNone(P(dry_run=True).declared_feed("quiet"))  # keying not allowed
+        self.assertIsNone(P(**self.KEY).declared_feed("own"))
+        self.assertIn("keying is not allowed", P().why_no_feed("quiet"))
+        self.assertIsNone(P(**self.KEY).why_no_feed("quiet"))
         self.assertIsNone(P(**self.KEY).why_no_feed(None))
 
     def run_with(self, policy, iq):
@@ -399,10 +400,12 @@ class DeclaredFeed(unittest.TestCase):
         self.assertEqual(self.run_with(stage3, None)[0], dict(feed=True, zero=True))  # 5e80dee's rule stays
         self.assertEqual(self.run_with(stage3, "quiet")[0], dict(feed=True, zero=False))  # a declaration wins
 
-    def test_not_approved_on_the_radio_is_named(self):
+    def test_on_the_radio_the_declared_feed_runs(self):
         seen, r = self.run_with(radio.Policy(**self.KEY), "quiet")
+        self.assertEqual(seen, dict(feed=True, zero=False))
+        seen, r = self.run_with(radio.Policy(), "quiet")  # keying not allowed: no feed, named
         self.assertEqual(seen, dict(feed=False, zero=False))
-        self.assertIn("needs --feed-approved", r["reason"])
+        self.assertIn("keying is not allowed", r["reason"])
 
     def test_bad_declaration(self):
         with self.assertRaises(ValueError):

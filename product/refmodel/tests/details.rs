@@ -269,7 +269,8 @@ fn abort_with_no_update_state() {
 
 #[test]
 fn limits_absent_before_the_calibration_set() {
-    let mut b = Bench::new(Config { rx_params: false, ..Config::default() });
+    // tags 9 and 10 absent while neither the set nor the build holds S2 and T3 (0074; 0094 (b), accepted)
+    let mut b = Bench::new(Config { rx_params: false, build_pwr2: false, ..Config::default() });
     assert!(b.tags(GET_CONFIG).iter().all(|t| *t != 9 && *t != 10));
     let p = b.plain(A, GET_CALIBRATION, &[]).p;
     assert_eq!(p, vec![0; 37]);
@@ -459,7 +460,8 @@ fn tlvs(p: &[u8]) -> Vec<(u8, Vec<u8>)> {
 /// reply as `GET_CONFIG` gives it.
 #[test]
 fn fifty_mhz_and_the_set_config_reply() {
-    let mut b = Bench::new(Config::default());
+    // the reply without tags 9 and 10 needs neither a set nor a build that holds S2 and T3 (0094 (b), accepted)
+    let mut b = Bench::new(Config { build_pwr2: false, ..Config::default() });
     assert_eq!(b.r.record[0x22 + 27 + 2], 0); // both power fields of the 50 MHz entry
     assert_eq!(b.r.record[0x22 + 2], (1000 << 16) | 250);
     let band = |p: &[u8], i: u8| tlvs(p).into_iter().find(|(t, v)| *t == 8 && v[0] == i).map(|(_, v)| u16::from_be_bytes([v[1], v[2]]));
@@ -543,7 +545,8 @@ fn c3_lost() {
 /// T-A1-87 (0072 point G): lost with no set holding S2 and T3.
 #[test]
 fn c3_lost_without_a_set() {
-    let mut b = Bench::new(Config::default());
+    // without a set or a build that holds S2 and T3 (0094 (b), accepted: build_pwr2 false)
+    let mut b = Bench::new(Config { build_pwr2: false, ..Config::default() });
     b.r.c3_unreadable = true;
     b.r.reset("software", Some("restart: restart"));
     assert_eq!(b.req(A, SET_CONFIG, &every_c3(200_000, 800, Some((300, 700)))).status, st::NEEDS_CALIBRATION);

@@ -53,18 +53,11 @@ starts it, runs the implemented v1.0 tests and stops it:
 
     tools/run_refmodel.sh out --tx locked
 
-### Proposed decisions on the model
+### Accepted decisions
 
-Decisions still proposed run on a model started with `--proposed <id>`; each test that judges
-one says so, and the endpoint lists the switches (`model.proposed`). On this branch (tb/v1.1):
-
-    ../product/refmodel/target/release/g7250-refmodel --port-base 11000 --tx unlocked --proposed 0091a --proposed 0107a --endpoint-file ep.json
-
-The branch tb/proposed (local, not pushed) carries the rest, with its own bench and model
-(0084, 0085, 0086, 0089, 0090, 0094, 0095, 0098, 0099, 0100, 0101, 0102, 0103, 0105, 0106, 0108,
-0110), for example (tb/proposed):
-
-    ../product/refmodel/target/release/g7250-refmodel --port-base 11000 --tx unlocked --proposed 0094 --proposed 0105 --endpoint-file ep.json
+Decisions 0084 to 0115 were accepted on 5 Dec 2026 and are spec text: the model follows them
+without any switch, and the bench judges them on every target. `--proposed <id>` is still
+accepted by the model and changes nothing, so older command lines run.
 
 ### The emulator
 
@@ -95,8 +88,8 @@ unless the run allows it (`testbench/radio.py`):
   pass); `--no-arm` refuses arms too.
 - `--operator` asks at the terminal for the set-up confirmations and the instrument readings
   (wattmeter, scope times); `--readings FILE` takes them from a file instead (below).
-- `--feed-approved` lets a test's declared quiet or zero I&Q feed run on the radio (until ON8ST
-  answers on the feed).
+- A test that declares its I&Q feed (quiet, zero or its own; decision 0113 (c)) gets it
+  wherever keying is allowed.
 
 A dry run puts the reference model (or an emulator) in the radio's place, with the same guard:
 

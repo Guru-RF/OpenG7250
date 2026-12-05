@@ -627,6 +627,9 @@ fn redirect_default_an_edge_during_the_return_goes_straight_to_the_tx_state_a3_9
 fn atu_memory_a_keyed_retune_that_would_recall_another_state_unkeys_first_a3_9() {
     let mut b = B::new(0);
     b.r.cfg.underrun = false;
+    // pre-acceptance behaviour (two ATU states inside one tx_band entry); 0103, accepted 5 Dec, keeps one per entry
+    // and antenna. The switch, and this test with it, goes with the model's accepted form (the next commit)
+    b.r.cfg.proposed_0103 = false;
     b.w(&[(reg::TX_MODE_CLASS, 2)]);
     // two tuned cycles: 14.2 MHz and 14.3 MHz (other memory slots, the same tx_band entry)
     for (f, wait) in [(14.2e6, 0u64), (14.3e6, 2_100)] {

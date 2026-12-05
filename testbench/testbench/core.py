@@ -87,10 +87,16 @@ def is_model(endpoint: dict) -> bool:
     return endpoint.get("kind") == "refmodel"
 
 
+# Decisions accepted by ON8ST on 5 Dec 2026 (spec/draft bc0335a): spec text, in force on every target. The bench judges
+# them whatever an endpoint lists. 0088 and 0104 are the build's (no model switch).
+ACCEPTED = ("0084", "0085", "0086", "0088", "0089", "0090", "0091a", "0094", "0095", "0098", "0099", "0100", "0101",
+            "0102", "0103", "0104", "0105", "0106", "0107a", "0108", "0110")
+
+
 def proposed_list(endpoint: dict) -> list:
-    """The proposed decisions the target follows (branch tb/proposed): the emulator's emulator.proposed (emu ed2e14e)
-    or the reference model's model.proposed, whichever the target gives; both are read."""
-    out = []
+    """The decisions the target follows: every accepted one (ACCEPTED, in force on every target), and any other the
+    emulator's emulator.proposed or the reference model's model.proposed lists (a decision still proposed)."""
+    out = list(ACCEPTED)
     for block in ("emulator", "model"):
         for sw in ((endpoint.get(block) or {}).get("proposed") or []):
             if sw not in out:

@@ -80,7 +80,6 @@ class Policy:
     drive_cap: int | None = None
     quiet_iq_only: bool = False
     watch_takeover: bool = False  # the radio day's keyed stages (fw point 5)
-    feed_approved: bool = False  # --feed-approved: a declared quiet or zero feed may run on the radio (until ON8ST)
     dry_run: bool = False  # the model or an emulator stands in: a declared feed needs no approval
 
     def describe(self) -> dict:
@@ -89,19 +88,17 @@ class Policy:
                 "zero_iq": self.feeds_zero(), "tx_limit_ms": self.tx_limit_ms}
 
     def declared_feed(self, kind: str | None) -> str | None:
-        """The feed a test's declaration (core.test iq) gets: "quiet" or "zero" only where keying is allowed and, on
-        the radio, with --feed-approved (a dry run needs none); None: no automatic feed ("own", none declared, or not
-        allowed). The reason a declared feed is not used: why_no_feed()."""
-        if kind in ("quiet", "zero") and self.allow_key and self.dummy_load and (self.dry_run or self.feed_approved):
+        """The feed a test's declaration (core.test iq) gets: "quiet" or "zero" where keying is allowed (0113 (c),
+        accepted 5 Dec 2026: each keyed test declares its feed, so the declaration itself is the approval, on the radio
+        too); None: no automatic feed ("own", none declared, or keying not allowed). The reason: why_no_feed()."""
+        if kind in ("quiet", "zero") and self.allow_key and self.dummy_load:
             return kind
         return None
 
     def why_no_feed(self, kind: str | None) -> str | None:
         if kind not in ("quiet", "zero") or self.declared_feed(kind):
             return None
-        if not (self.allow_key and self.dummy_load):
-            return f"the declared {kind} I&Q feed not used: keying is not allowed"
-        return f"the declared {kind} I&Q feed not used: it needs --feed-approved on the radio (until ON8ST answers)"
+        return f"the declared {kind} I&Q feed not used: keying is not allowed"
 
     def feeds_zero(self) -> bool:
         """The zero I&Q feed only where keying is allowed (--allow-key with --dummy-load) and the keyed stage of the

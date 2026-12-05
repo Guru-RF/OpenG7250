@@ -68,7 +68,8 @@ fn main() {
                 "open" => true,
                 o => panic!("--f1 closed|open, not {o}"),
             },
-            // proposed decisions, today's text without them: --proposed 0091a, --proposed 0107a (repeatable)
+            // decisions accepted 5 Dec 2026 (spec bc0335a): each is on by default now; --proposed <id> is still accepted,
+            // and changes nothing, so older command lines run (the switches go with the model's accepted form)
             "--proposed" => match v.as_str() {
                 "0091a" => cfg.proposed_0091a = true,
                 "0107a" => cfg.proposed_0107a = true,
@@ -89,7 +90,7 @@ fn main() {
                 "0105" => cfg.proposed_0105 = true,
                 "0094" => cfg.proposed_0094 = true,
                 "0110" => cfg.proposed_0110 = true,
-                o => panic!("--proposed 0084|0094|0085|0086|0105|0089|0090|0091a|0095|0098|0099|0100|0101|0102|0103|0106|0107a|0108, not {o}"),
+                o => panic!("--proposed takes an accepted decision (0084|0094|0085|0086|0105|0089|0090|0091a|0095|0098|0099|0100|0101|0102|0103|0106|0107a|0108|0110), not {o}"),
             },
             "--underrun" => cfg.underrun = match v.as_str() {
                 "on" => true,
