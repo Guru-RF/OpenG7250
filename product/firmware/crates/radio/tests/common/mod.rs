@@ -28,6 +28,7 @@ pub fn ctx<'a>(now_ms: u64, identify: &'a Identify<'a>, rng: &'a mut dyn FnMut(&
         armed: false,
         c3_lost: false,
         update,
+        sensors_raw: &[],
         prx2_candidates: false,
     }
 }

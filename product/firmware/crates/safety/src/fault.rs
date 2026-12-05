@@ -21,6 +21,27 @@ pub mod code {
     pub const INTERNAL_ERROR: u8 = 19;
 }
 
+/// What raises each code at start (0089 (a); A3.5 "the start-up self-check"): there is no
+/// separate self-test in r1.0. A cause found at start takes the code of the check that finds it:
+/// 16 at the first TX path check (A3.6b), 17 for a processor watchdog reset or an unexpected stop
+/// (A3.5, A3.6), 9 at the first sensor read (0090; its rules wait for P-SEN-2). Code 18
+/// `SELFTEST_FAILED` stays reserved for a later self-test and is never raised ([`may_raise`]).
+/// Code 19 `INTERNAL_ERROR` is raised for flash work that fails (B2.3; 0065) and for a firmware
+/// consistency check that fails without stopping the firmware; the log names the check by one
+/// of the short fixed codes of [`internal`].
+pub mod internal {
+    /// Flash work that failed (B2.3; 0065; T-A1-85).
+    pub const FLASH: &str = "flash";
+    /// A limit sample that cannot happen (keyed with no class or no estimate; limits.rs).
+    pub const LIMITS: &str = "limits";
+}
+
+/// Whether `c` may be raised in this firmware: a fault code of Table B8-3, and not code 18,
+/// reserved (0089 (a)).
+pub const fn may_raise(c: u8) -> bool {
+    class_of(c) != 0 && c != code::SELFTEST_FAILED
+}
+
 /// The class of a code (Table B8-3): 1 host-clearable, 2 latched until reset; 0 for a code
 /// that is not a fault (reserved or none).
 pub const fn class_of(c: u8) -> u8 {
@@ -65,7 +86,7 @@ impl Faults {
 
     /// As [`Self::raise`], with the entry time.
     pub fn raise_at(&mut self, c: u8, now_ms: u64) -> bool {
-        if class_of(c) == 0 {
+        if !may_raise(c) {
             return false;
         }
         let bit = 1u32 << c;
@@ -218,5 +239,23 @@ mod tests {
         assert!(f.is_escalated(code::SWR_REPEATED));
         assert_eq!(f.class(), 2, "escalated: latched until reset");
         assert_eq!(f.clear(2, 90_000, |_| true), Err(ClearReject::NotClearable));
+    }
+
+    #[test]
+    fn no_separate_self_test_code_18_is_reserved_and_19_names_its_check_0089() {
+        // 0089 (a): code 18 keeps its class in Table B8-3 but is never raised in r1.0.
+        assert_eq!(class_of(code::SELFTEST_FAILED), 2);
+        assert!(!may_raise(code::SELFTEST_FAILED));
+        let mut f = Faults::new();
+        assert!(!f.raise(code::SELFTEST_FAILED));
+        assert_eq!((f.flags(), f.first_code()), (0, 0), "nothing entered");
+        // The start-up checks raise their own codes; 19 stays for flash work and consistency.
+        for c in [code::TX_PATH_NOT_BLOCKED, code::WDT_RESET_AT_START, code::SENSOR_IMPLAUSIBLE, code::INTERNAL_ERROR] {
+            assert!(may_raise(c), "{c}");
+        }
+        // The check codes are short, fixed, one word (the form of `restart: stop <code>`).
+        for k in [internal::FLASH, internal::LIMITS] {
+            assert!(!k.is_empty() && k.len() <= 12 && k.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'), "{k}");
+        }
     }
 }

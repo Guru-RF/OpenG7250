@@ -260,6 +260,18 @@ impl P2 {
     /// P-RX-2 of a new calibration set (or none). Calibration writes are refused while a
     /// session runs (A1.12 item 1), so the record changes only between sessions: `streams`
     /// bit 0 and `ddc_rates` (0060 point 2.4).
+    /// The stored calibration set `set` (as `SET_CALIBRATION` gave it) is in force: at start and
+    /// after every calibration write. Everything the set feeds goes here, so that no use of it can
+    /// be left out at one of the two places (fw review F2): P-RX-2 (DDC0, the record's rates) and
+    /// P-SEN-1's record fields (proposed 0095). The record of the next session carries them
+    /// (A1.12 item 3).
+    pub fn calibration_changed(&mut self, set: &[u8]) {
+        self.set_rx_cal(g7250_radio::calset::rx_cal_of_set(set));
+        g7250_radio::record::apply_sen(&mut self.regs.record, g7250_radio::calset::record_cal_of_set(set).as_ref());
+        // 0095 point 6: SENSOR_VALID's power and supply bits follow the record's constants.
+        crate::telemetry::set_p_sen_1(g7250_radio::calset::p_sen_1_of_set(set));
+    }
+
     pub fn set_rx_cal(&mut self, cal: Option<g7250_safety::rx_frame::RxCal>) {
         self.rx_cal = cal;
         let rates = self.ddc0_offered().then(|| cal.map_or(0, |c| c.rate_mask()));
@@ -358,6 +370,15 @@ impl P2 {
             pa_enabled: self.session.general.is_some_and(|g| g.pa_enable),
             mode_class_declared: self.regs.tx_mode_class != 0,
             keyed_by_other: false,
+            // 0085: L for the drive cap; the session and built-in tiers here, the per-band C-3
+            // tier to be added with P-PWR-1 (per band where needed, HIS-12).
+            limit_mw: self.regs.fwd_power_in_force(),
+            class: match self.regs.tx_mode_class {
+                1 => Some(g7250_safety::limits::ModeClass::Ssb),
+                2 | 4 => Some(g7250_safety::limits::ModeClass::CwFm),
+                3 => Some(g7250_safety::limits::ModeClass::Am),
+                _ => None,
+            },
         }
     }
 
@@ -408,8 +429,16 @@ impl P2 {
                 self.send_regs(chip, dest, &[(regmap::addr::LIMIT_INHIBIT, inh)]);
             }
         }
+        // A byte 1443 deferred while keyed applies right after the unkey (0101 point 3).
+        if self.key.keyed().is_none() && self.regs.frontend.unkeyed() {
+            self.push_frontend(chip);
+        }
         // ATU_STATE is an event register (Table B8-2): pushed on every change.
         self.regs.atu_tune = self.key.atu_tune_in_force();
+        // ATU_MODE follows the key path (0100: a tuned cycle puts the ATU in line).
+        self.regs.atu_mode = self.key.atu_mode(&self.tx);
+        // The tuned states are kept per antenna (0103): the one ANT_SELECT holds (0099).
+        self.key.set_antenna(self.regs.ant_select as u8);
         let a = self.key.atu_state(&self.tx);
         if a != self.regs.atu_state {
             self.regs.atu_state = a;
@@ -482,6 +511,15 @@ impl P2 {
                 }
                 Event::Started { owner, restart, takeover, same_host } => {
                     self.unasked_sent = false;
+                    // RX-side register settings (0099): kept for the same host and a takeover.
+                    self.regs.session_start(same_host, takeover);
+                    // 0100 point 5: bypass when another host starts the next session; the same
+                    // host and a takeover keep the mode.
+                    if !same_host && !takeover {
+                        self.key.atu_mode_default();
+                    }
+                    // RX-side front end (0101): kept for the same host and a takeover.
+                    self.regs.frontend.session_start(same_host, takeover);
                     self.gaps_1027.session_start();
                     self.gaps_1029.session_start();
                     // Bit 17 is latched until the next session (Table B8-2); the start pushes
@@ -676,6 +714,17 @@ impl P2 {
         let _ = now;
     }
 
+    /// `FRONTEND_STATE` is an event register (0101): pushed to the owner on a change, once group 6
+    /// is present.
+    fn push_frontend(&mut self, chip: &mut Chip) {
+        if !self.regs.frontend.present() {
+            return;
+        }
+        if let Some(dest) = self.session.register_destination() {
+            self.send_regs(chip, dest, &[(regmap::addr::FRONTEND_STATE, self.regs.frontend.state())]);
+        }
+    }
+
     /// A C&C packet on 1024 (General), 1025, 1026 or 1027.
     /// B11.15: from outside the radio's own subnet it is discarded first, counted, before anything
     /// sees it (the update answer, the session, the key path).
@@ -699,17 +748,24 @@ impl P2 {
             return;
         }
         let first_general = kind == CnC::General && self.session.owner() == Some(from);
-        // A High Priority packet of the owner that the order filter discards (B11.6a) has no
-        // effect (B11.1): it feeds no session watchdog, run and stop alike (B5.6), and stops or
-        // retunes nothing. It goes to the key path alone, which counts it and takes a release
-        // from it; the 1027 gap count sees it as before.
-        if kind == CnC::HighPriority && self.session.running() && self.session.owner() == Some(from) && p.len() >= kind.min_len() && !g7250_radio::session::hp_reaches_session(&self.key.order, p) {
-            self.gaps_1027.on(u32::from_be_bytes([p[0], p[1], p[2], p[3]]));
+        // The owner's High Priority packet while its session runs, before the session layer
+        // (session::hp_before_session; B11.6a, B5.6; 0108 (a)): a stop goes through the order
+        // filter with PTT and CWX at 0, its other fields not applied, and on to the session only
+        // if acted on; a run packet that the filter discards goes to the key path alone. Either
+        // is counted for the 1027 gaps here (one that goes on is counted with the owner's packets
+        // below, and a stop acted on leaves no owner).
+        if kind == CnC::HighPriority && self.session.running() && self.session.owner() == Some(from) && p.len() >= kind.min_len() {
+            let stop = p[4] & 0x01 == 0;
             let ctx = self.key_ctx(p);
             let mut rf = crate::BoardRf;
-            self.key.on_high_priority(Requests::parse(p), now, &mut self.tx, &ctx, &mut rf);
-            self.sync_tx_state(chip, now);
-            return;
+            let goes_on = g7250_radio::session::hp_before_session(&mut self.key, &mut self.tx, &ctx, &mut rf, p, now);
+            if stop || !goes_on {
+                self.gaps_1027.on(u32::from_be_bytes([p[0], p[1], p[2], p[3]]));
+            }
+            if !goes_on {
+                self.sync_tx_state(chip, now);
+                return;
+            }
         }
         let ev = self.session.on_cnc(from, kind, p, now, self.link_ok);
         // The status of a new session is part of its start pushes; compute it first.
@@ -727,6 +783,12 @@ impl P2 {
                 CnC::HighPriority if self.session.running() => {
                     let ctx = self.key_ctx(p);
                     self.key.on_high_priority(Requests::parse(p), now, &mut self.tx, &ctx, &mut rf);
+                    // Byte 1443, the step attenuator (0101): to the nearest P-RF-4 step, deferred
+                    // while keyed; ignored until P-RF-4 is set. The chain B write is the board's
+                    // (P-RF-4 pending).
+                    if self.regs.frontend.on_packet(p, self.key.keyed().is_some()) {
+                        self.push_frontend(chip);
+                    }
                 }
                 CnC::DucSpecific => {
                     log_clamped(self.key.on_duc_specific(p));
@@ -954,7 +1016,9 @@ impl P2 {
     /// (`FAULT`), and `SAFETY_STATE`, `FAULT_CODE`, `FAULT_FLAGS` and `FAULT_CLASS` are pushed to
     /// the owner (B8; on change). Called every pass.
     pub fn sync_faults(&mut self, chip: &mut Chip, now: u64) {
-        crate::fault::TX_OPEN.store(self.tx.state() != g7250_safety::tx::ArmState::Disarmed, core::sync::atomic::Ordering::Relaxed);
+        // 0088 (a): the arm opens nothing; the TX path check pauses only while keyed (A3.4d, the
+        // CW hang delay included).
+        crate::fault::TX_OPEN.store(self.key.tx_path_open(), core::sync::atomic::Ordering::Relaxed);
         let f = crate::fault::now();
         if f == self.regs.faults {
             return;

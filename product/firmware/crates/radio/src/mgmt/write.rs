@@ -45,6 +45,26 @@ pub(super) fn config_reply(stored: &[u8], p: &mut [u8]) -> Option<usize> {
     c.encode(p)
 }
 
+/// The bands closed at 0 W (0084 (a)): bit *i* for `tx_band` entry *i* whose forward-power limit
+/// in force is 0 W, from the built-in value (50 MHz until P-PWR-2, 0079) and the C-3 limit of the
+/// configuration as the radio sees it (A1.6; C-3 lost gives 0 W on every band). A session write
+/// of 0 returns to the persistent value (B8.6), so the session tier never closes a band. A
+/// configuration that does not decode closes every band (u16::MAX, as `KeyPath::new` starts), the
+/// same failure as `record::band_limits_mw`'s 0 W (fail closed; fw review F4, N4).
+pub fn closed_bands(config: &[u8]) -> u16 {
+    let Ok(c) = Config::decode(config) else {
+        return u16::MAX;
+    };
+    let mut m = 0;
+    for (i, band) in crate::record::TX_BANDS.iter().enumerate() {
+        let stored = c.band_limit[i];
+        if band.2 == 0 || stored == Some(0) {
+            m |= 1 << i;
+        }
+    }
+    m
+}
+
 /// The request holds a C-3 item (A1.6 C-3: tags 7 to 10).
 fn has_c3(c: &Config) -> bool {
     c.max_tx_time_ms.is_some() || c.band_limit.iter().any(|l| l.is_some()) || c.swr_s2_x100.is_some() || c.pa_temp_t3.is_some()
@@ -289,7 +309,12 @@ impl<W: Words> Server<W> {
                 }
                 // A value that does not decode: 48 (A1.12 item 1). P-RX-2 has its encoding in
                 // Table P-1 (0060).
-                if payload::parse_set_calibration(req.payload).is_ok_and(|h| crate::calset::rx_cal(h.entries).is_err()) {
+                // Proposed 0094 (b): a set holds unit values only; a board value or a "—" id is
+                // built in or settled by the spec, never written over the network (48). P-SEN-1 as
+                // 0095 proposes it (Table P-2); the unit values of Table P-4 by their encodings there
+                // (0106). P-PWR-2 is a board value (0094 item 3), so a set never holds it.
+                let bad = |h: payload::CalibrationHead<'_>| crate::calset::rx_cal(h.entries).is_err() || crate::calset::holds_board_value(h.entries) || crate::calset::p_sen_1(h.entries).is_err() || crate::calset::check_table_p4(h.entries).is_err();
+                if payload::parse_set_calibration(req.payload).is_ok_and(bad) {
                     return (Status::InvalidConfig, 0);
                 }
                 // A P-RX-2 candidate (T-B6-28 route; 0060): only a test build takes it, and only
@@ -586,5 +611,36 @@ impl<W: Words> Server<W> {
             loosened(format_args!("pa_temp_t3"), o as u32, n as u32);
         }
         (Status::Ok, r)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn enc(c: &Config) -> std::vec::Vec<u8> {
+        let mut b = [0u8; 256];
+        let n = c.encode(&mut b).unwrap();
+        b[..n].to_vec()
+    }
+
+    #[test]
+    fn closed_bands_from_the_built_in_and_the_c3_limits_0084() {
+        let fifty = 1 << 9;
+        assert_eq!(closed_bands(&enc(&Config::factory())), fifty, "50 MHz: 0 W built in until P-PWR-2 (0079)");
+        let mut c = Config::factory();
+        c.band_limit[4] = Some(0);
+        c.band_limit[5] = Some(50);
+        assert_eq!(closed_bands(&enc(&c)), fifty | 1 << 4, "a C-3 limit of 0 closes its band; 5 W does not");
+        // C-3 lost: the radio sees 0 W on every band (mgmt_init::merged_config).
+        let mut lost = Config::factory();
+        for l in lost.band_limit.iter_mut().take(crate::record::TX_BANDS.len()) {
+            *l = Some(0);
+        }
+        assert_eq!(closed_bands(&enc(&lost)), (1 << crate::record::TX_BANDS.len()) - 1);
+        // A configuration that does not decode: every band closed, as band_limits_mw gives 0 W
+        // on every band for it (fw review F4).
+        assert_eq!(closed_bands(&[0xFF; 3]), u16::MAX, "fail closed");
+        assert_ne!(closed_bands(&enc(&Config::factory())), u16::MAX, "a good configuration is not read as one that fails");
     }
 }

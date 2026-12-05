@@ -111,6 +111,9 @@ $tool merge "$out/g7250.elf" "$out/g7250-boot.elf" "$out/g7250-app-a.elf"
 # Named g7250-<version>-slot-<a|b>.g7pk (0071); out/ starts empty, so no earlier one is left.
 $tool package app-a "$out/g7250-app-a.bin" "$out"
 $tool package app-b "$out/g7250-app-b.bin" "$out"
+# The store map of this build, next to its packages (proposed 0104 point 1): for the
+# emulator's fixtures only; the radio never reads it.
+cargo run --quiet -p g7250-store --example store_map > "$out/g7250-store-map.txt"
 
 echo "== test build: compaction at every start (emulator only)"
 (cd board && cargo build --release -p g7250-app --features test-compact-at-start --target-dir target/test-compact)
@@ -173,7 +176,7 @@ G7250_PKG_DIR="$out" cargo test --quiet -p g7250-update --test built_packages
   echo "tree, and compare out/SHA256SUMS with this folder's. A --repro build of the same commit"
   echo "gives the same sums on any builder (README \"Build\")."
 } > "$out/BUILD.txt"
-(cd "$out" && shasum -a 256 BUILD.txt size.txt g7250.elf g7250-boot.elf g7250-app-a.elf g7250-app-b.elf ./*.bin ./*.g7pk test/g7250-app-a-compact.elf test/g7250-app-a-fill.elf test/g7250-compact.elf test/g7250-fill.elf test/*.pkg > SHA256SUMS)
+(cd "$out" && shasum -a 256 BUILD.txt size.txt g7250.elf g7250-boot.elf g7250-app-a.elf g7250-app-b.elf ./*.bin ./*.g7pk g7250-store-map.txt test/g7250-app-a-compact.elf test/g7250-app-a-fill.elf test/g7250-compact.elf test/g7250-fill.elf test/*.pkg > SHA256SUMS)
 echo "== out/ holds exactly what SHA256SUMS lists"
 listed=$(cd "$out" && awk '{print $2}' SHA256SUMS | sed 's#^\./##' | sort)
 present=$(cd "$out" && find . -type f ! -name SHA256SUMS | sed 's#^\./##' | sort)

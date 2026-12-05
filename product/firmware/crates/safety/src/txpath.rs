@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 ON8ST
-//! The TX path check of A3.6b (0066 as corrected in c245f5e): while TX is not armed and not
-//! keyed, the TX-side outputs of A3.6 are checked at least every [`PERIOD_MS`]; a mismatch seen
+//! The TX path check of A3.6b (0066 as corrected in c245f5e; 0088 (a)): while no transmission is
+//! keyed (the CW hang delay counts as keyed; the arm opens nothing), the TX-side outputs of A3.6 are checked at least every [`PERIOD_MS`]; a mismatch seen
 //! by every check over at least [`HOLD_MS`] is drop event 13, fault 16 `TX_PATH_NOT_BLOCKED`
 //! (class 2). So a mismatch shorter than 10 ms never counts, and one of 20 ms or more always
 //! does, within 20 ms of its start (first seen within 5 ms, then 10 ms of checks).
@@ -41,6 +41,15 @@ pub const BIAS_CHANNELS: [u8; 3] = [2, 7, 8];
 /// `BIAS_CHANNELS[i]`) is not 0.
 pub fn bias_mismatch(last: [u16; 3]) -> Option<u8> {
     BIAS_CHANNELS.iter().zip(last).find(|(_, v)| *v != 0).map(|(c, _)| *c)
+}
+
+/// Whether the TX path check is paused (A3.6b; proposed 0088 (a); fw review M3): while a
+/// transmission is keyed (A3.4d, the CW hang delay included), and while any TX-side pin is away
+/// from its safe level, from just before the key sequence moves the first pin until the unkey
+/// sequence of A3.9a has put the last one back (`t_rf_off` + `t_settle`, up to 98.75 ms after the
+/// source ends). The arm alone pauses nothing.
+pub const fn paused(keyed: bool, pins_out: bool) -> bool {
+    keyed || pins_out
 }
 
 /// A mismatch on one pin.
@@ -257,6 +266,23 @@ mod tests {
             let r = crate::safe_state::rule(port, pin).expect("in the safe state");
             let want = if level { crate::safe_state::Action::DriveHigh } else { crate::safe_state::Action::DriveLow };
             assert_eq!(r.action, want, "{port:?}{pin}");
+        }
+    }
+
+    #[test]
+    fn the_check_pauses_through_the_unkey_tail_and_from_the_key_edge_0088() {
+        // fw review M3: the key sequence marks its pins out before the first moves, so the key
+        // edge is covered before the key path reports a source; at the unkey the source ends
+        // first and the pins come back up to 98.75 ms later: paused until they are back.
+        let steps = [
+            (false, false, false), // armed, unkeyed: the check runs
+            (false, true, true),   // the key sequence moved its first pin; no source yet
+            (true, true, true),    // keyed
+            (false, true, true),   // unkeyed: RF off, the pins still at TX levels (the tail)
+            (false, false, false), // the unkey sequence put the last pin back
+        ];
+        for (keyed, pins_out, want) in steps {
+            assert_eq!(paused(keyed, pins_out), want, "keyed {keyed} pins out {pins_out}");
         }
     }
 }

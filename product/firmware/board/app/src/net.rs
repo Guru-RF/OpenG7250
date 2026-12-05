@@ -59,6 +59,19 @@ impl Later {
     }
 }
 
+/// Log each compaction since the last call with its cause: `store: compaction (<cause>)` (A1.7;
+/// proposed 0104 point 2).
+fn log_compactions(mgmt: &mut crate::mgmt_init::MgmtInit, server: &mut Server<g7250_board::logmem::Mem>) {
+    while let Some(c) = mgmt.store.as_mut().and_then(|s| s.take_compaction()) {
+        println!("net: {}", c.line());
+        server.log.push(Instant::now().as_millis(), format_args!("{}", c.line()));
+    }
+    if let Some(k) = mgmt.store.as_mut().map(|s| s.take_lost_compactions()).filter(|&k| k > 0) {
+        println!("net: store: compaction (and {} more)", k);
+        server.log.push(Instant::now().as_millis(), format_args!("store: compaction (and {k} more)"));
+    }
+}
+
 /// A failed flash operation (error flag, or not done within 2 x t_erase_max) raises
 /// INTERNAL_ERROR (class 2) and is logged; every fault entered is logged once (A3.5; A1.7).
 fn flash_failures(server: &mut Server<g7250_board::logmem::Mem>) {
@@ -72,7 +85,7 @@ fn flash_failures(server: &mut Server<g7250_board::logmem::Mem>) {
             "ended with an error flag"
         };
         server.log.push(now, format_args!("flash operation failed: {how} (FLASH_SR1 {sr:#010x})"));
-        crate::fault::raise(g7250_safety::fault::code::INTERNAL_ERROR);
+        crate::fault::raise_internal(g7250_safety::fault::internal::FLASH);
     }
     if let Some(c) = crate::fault::take_cleared() {
         server.log.push(now, format_args!("fault {c} cleared by the owner (FAULT_CLEAR)"));
@@ -81,6 +94,12 @@ fn flash_failures(server: &mut Server<g7250_board::logmem::Mem>) {
     for c in 1..32u8 {
         if codes & (1 << c) != 0 {
             server.log.push(now, format_args!("fault {} entered (class {}): TX locked until reset, RX goes on", c, g7250_safety::fault::class_of(c)));
+            // 0089 (a) point 3: INTERNAL_ERROR names the check that raised it.
+            if c == g7250_safety::fault::code::INTERNAL_ERROR {
+                if let Some(which) = crate::fault::take_internal() {
+                    server.log.push(now, format_args!("internal error {which}"));
+                }
+            }
             if c == g7250_safety::fault::code::TX_PATH_NOT_BLOCKED {
                 match crate::fault::detail() {
                     Some(m) => match m.what {
@@ -726,13 +745,15 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     // Made in place: P2 is 5.5 KB (P2::init_at; board/check-stack.py).
     // SAFETY: init_at writes every field of P2.
     let p2 = unsafe { P2.init_in_place(|p| crate::p2::P2::init_at(p, tx, g7250_radio::regmap::RegMap::new(rec))) };
-    p2.set_rx_cal(g7250_radio::calset::rx_cal_of_set(mgmt.calibration.get(32..).unwrap_or(&[])));
+    p2.calibration_changed(mgmt.calibration.get(32..).unwrap_or(&[]));
     p2.set_link(link);
     // TRIP_COUNT kept over a reset without power loss (A3.5; persist.rs).
     p2.key.trips = g7250_board::persist::trip_count();
     p2.regs.trip_count = p2.key.trips;
     // The transmit ranges of the configured region (A1.6 C-6).
     p2.key.set_region(crate::mgmt_init::region_from_config(&mgmt.config));
+    p2.key.set_closed_bands(g7250_radio::mgmt::write::closed_bands(&mgmt.config)); // 0084 (a)
+    p2.key.set_band_limits(g7250_radio::record::band_limits_mw(&mgmt.config));
     // Management channel on socket 7 (A1.2, A1.3), after DHCP has given the socket back.
     if let Err(e) = chip.udp_open(SOCK_MGMT, m::PORT) {
         println!("net: FAULT cannot open the management port {} ({:?})", m::PORT, e);
@@ -752,6 +773,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         println!("net: {}", n);
         server.log.push(Instant::now().as_millis(), format_args!("{n}"));
     }
+    // The compactions of the start (a factory reset finished, a test build's), each with its
+    // cause (0104 point 2).
+    log_compactions(mgmt, server);
     server.log.push(Instant::now().as_millis(), format_args!("{start_note}"));
     // Unreadable store words (double ECC error, 0065 point 5; T-A1-87): logged once per start,
     // with each item that then had no readable record. No fault, no reset.
@@ -902,7 +926,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         // so a limited broadcast cannot be told from a unicast or directed one
                         // (spec question SQ-F2-2). Interim rule: accept from inside the subnet,
                         // or from anywhere while on a link-local address.
-                        let ok_src = netcfg::in_subnet(cfg.ip, cfg.mask, d.src_ip) || cfg.ip[..2] == [169, 254];
+                        let ok_src = netcfg::own_subnet(cfg.ip, cfg.mask, d.src_ip);
                         if !ok_src {
                             println!("net: Set IP from {} outside the subnet ignored", ip_str(d.src_ip).as_str());
                             server.stats.set_ip_ignored += 1;
@@ -1146,6 +1170,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     ident.tx_arm_state = p2.tx.arm_state_reg();
                     ident.owner = p2.session.owner().unwrap_or(([0; 4], 0));
                     let mut rng = |c: &mut [u8; 16]| crate::nv::rng_fill(c);
+                    // GET_SENSORS_RAW (proposed 0098): the cached sensor words.
+                    let mut raw_buf = [0u8; 5 + 5 * g7250_proto::mgmt::payload::SENSOR_RAW_LEN];
+                    let raw_n = crate::telemetry::sensors_raw_reply(now, &mut raw_buf);
                     let mut ctx = Ctx {
                         now_ms: now,
                         own_ip: cfg.ip,
@@ -1160,6 +1187,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         c3_lost: mgmt.c3_lost,
                         update: &mut crate::update::Port { u: &mut mgmt.update, store: mgmt.store.as_mut() },
                         prx2_candidates: cfg!(feature = "prx2-candidate"),
+                        sensors_raw: &raw_buf[..raw_n],
                     };
                     // A datagram longer than the buffer arrives cut off; the header still decides
                     // (A1.4: 19 for a declared length above 1000, else 17 for the length mismatch).
@@ -1201,7 +1229,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         let r = crate::mgmt_init::apply_stored(mgmt, e);
                         if cal_write {
                             // From the next session on (A1.12 item 3): P-RX-2 of the stored set.
-                            p2.set_rx_cal(g7250_radio::calset::rx_cal_of_set(mgmt.calibration.get(32..).unwrap_or(&[])));
+                            p2.calibration_changed(mgmt.calibration.get(32..).unwrap_or(&[]));
                         }
                         match r {
                             Ok(None) => {}
@@ -1227,6 +1255,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         reply = server.fail_reply((d.src_ip, d.src_port), m::Status::VerificationFailed, &mut mtx);
                     }
                     flash_failures(server);
+                    // Every compaction of this request (a store write, UPDATE_BEGIN's room), with
+                    // its cause (0104 point 2).
+                    log_compactions(mgmt, server);
                     p2.sync_faults(&mut chip, Instant::now().as_millis());
                     if let Some(n) = reply {
                         read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
@@ -1236,6 +1267,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     }
                     // A SET_CONFIG or FACTORY_RESET may have changed the region (A1.6 C-6).
                     p2.key.set_region(crate::mgmt_init::region_from_config(&mgmt.config));
+                    p2.key.set_closed_bands(g7250_radio::mgmt::write::closed_bands(&mgmt.config)); // 0084 (a)
+                    p2.key.set_band_limits(g7250_radio::record::band_limits_mw(&mgmt.config));
                     for e in after {
                         match e {
                             Later::ApplyNetwork => {

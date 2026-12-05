@@ -61,6 +61,44 @@ const fn ascii4(s: &[u8; 4]) -> u32 {
     u32::from_be_bytes(*s)
 }
 
+/// The forward-power limit of each `tx_band` entry, mW, for the drive cap at the key (proposed
+/// 0085; fw review M1): the lower of the band's built-in maximum and its C-3 limit (Table M-3
+/// tag 8, 0.1 W) in `config`, the Table M-3 items as GET_CONFIG gives them (C-3 lost: 0 W). A
+/// configuration that does not decode gives 0 on every band, the safe side.
+pub fn band_limits_mw(config: &[u8]) -> [u32; TX_BANDS.len()] {
+    let c3 = g7250_proto::mgmt::payload::Config::decode(config).ok();
+    core::array::from_fn(|i| match &c3 {
+        Some(c) => {
+            let builtin = TX_BANDS[i].2 as u32 * 100;
+            c.band_limit[i].map_or(builtin, |v| builtin.min(v as u32 * 100))
+        }
+        None => 0,
+    })
+}
+
+/// The record fields of P-SEN-1 (B4.8; proposed 0095): from the stored set's valid P-SEN-1, or
+/// the built-in values without one (N 4095, one constant set, no constants; coupler not
+/// reported). Written when the set changes; the record of the next session carries them
+/// (A1.12 item 3).
+pub fn apply_sen(r: &mut [u32; LEN], cal: Option<&crate::calset::RecordCal>) {
+    match cal {
+        Some(c) => {
+            r[0x57] = c.cal_info;
+            r[0x58] = c.cal_supply_c;
+            for (i, set) in c.cal_power.iter().enumerate() {
+                r[0x59 + 6 * i..0x59 + 6 * i + 6].copy_from_slice(set);
+            }
+            r[0xBB] = c.coupler;
+        }
+        None => {
+            r[0x57] = (4095 << 16) | (1 << 8);
+            r[0x58] = 0;
+            r[0x59..0x59 + 96].fill(0);
+            r[0xBB] = 0;
+        }
+    }
+}
+
 pub fn build(p: &Params) -> [u32; LEN] {
     let mut r = [0u32; LEN];
     r[0x00] = ascii4(b"G725"); // cap_magic
@@ -86,7 +124,9 @@ pub fn build(p: &Params) -> [u32; LEN] {
     r[0x15] = 30_000_000;
     r[0x16] = 50_000_000;
     r[0x17] = 54_000_000;
-    r[0x1C] = 2; // two antenna connectors; host cannot select (P-ANT-1); no RX-only input
+    // Two antenna connectors; bit 8 (host can select, ANT_SELECT, 0099) once P-ANT-1 is set; no
+    // RX-only input.
+    r[0x1C] = 2 | ((crate::regmap::P_ANT_1.is_some() as u32) << 8);
     r[0x1D] = 0b0_1111; // atu: present, host-controlled (0032), per-band memory, external tuner present; bit 4 0 (P-SYS-8)
     r[0x1E] = (20 << 16) | 150; // atu_range
     r[0x1F] = 0b110_1111; // telemetry: fwd, rev, PA temp, supply V, PA current, ADC overload; no separate supply current
@@ -99,7 +139,8 @@ pub fn build(p: &Params) -> [u32; LEN] {
         r[0x24 + 3 * i] = ((*pmax as u32) << 16) | *pam as u32;
     }
     r[0x52] = (7251 << 16) | 1; // mgmt
-    r[0x53] = 0b11_1111; // regmap_groups: 0-5 present; 6, 7 not in this version
+    // regmap_groups: 0-5 present; 6 (front end, 0101) once P-RF-4 is set; 7 not in this version.
+    r[0x53] = 0b11_1111 | ((crate::frontend::P_RF_4.is_some() as u32) << 6);
     r[0x54] = 100; // link: minimum 100 Mbit/s
     // wb_format, wb_frame: 0 (no wideband before M2).
     r[0x57] = (4095 << 16) | (1 << 8); // cal_info: N = 4095, one constant set, no constants yet (P-SEN-1)
@@ -209,5 +250,18 @@ mod tests {
         assert_eq!((r[0x22 + 27], r[0x23 + 27]), (50_000_000, 54_000_000));
         // Unused band entries are 0.
         assert!(r[0x22 + 30..0x52].iter().all(|&v| v == 0));
+    }
+
+    #[test]
+    fn band_limits_take_the_lower_of_built_in_and_c3_0085() {
+        use g7250_proto::mgmt::payload::Config;
+        let mut c = Config::factory();
+        c.band_limit[4] = Some(50); // 5 W on 14 MHz
+        let mut b = [0u8; 256];
+        let n = c.encode(&mut b).unwrap();
+        let l = band_limits_mw(&b[..n]);
+        assert_eq!((l[4], l[2]), (5_000, 100_000));
+        assert_eq!(l[9], 0, "50 MHz: 0 W built in");
+        assert_eq!(band_limits_mw(&[0xFF; 3]), [0; TX_BANDS.len()], "no decode: 0 everywhere");
     }
 }

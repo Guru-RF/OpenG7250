@@ -12,6 +12,7 @@ pub mod reset;
 pub mod rx_frame;
 pub mod counters;
 pub mod cw;
+pub mod drive;
 pub mod kept;
 pub mod keypath;
 pub mod limits;

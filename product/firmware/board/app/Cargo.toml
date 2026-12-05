@@ -17,7 +17,7 @@ default = []
 # Link for slot B instead of slot A (an image is linked for one slot; g7250-layout SLOT_A/SLOT_B).
 slot-b = []
 # Test build for the emulator: compact the store at every start (never in a product image).
-test-compact-at-start = []
+test-compact-at-start = ["g7250-store/force-compaction"]
 # Test build for the emulator: fill the live store sector at start until 6 flash words stay
 # unwritten, so that a first secret compacts in its own request (T-A1-04, T-A1-16; never in a
 # product image).

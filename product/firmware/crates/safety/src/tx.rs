@@ -225,6 +225,10 @@ pub struct KeyContext {
     pub keyed_by_other: bool,
     /// General byte 37 bit [3] = 0 stands: frequency words, not phase words (B3.8; A3.1a).
     pub encoding_mismatch: bool,
+    /// *L*, the forward-power limit in force for the band, PEP, mW (A3.4c), and the TX mode class
+    /// in force: the drive cap at the key (0085).
+    pub limit_mw: u32,
+    pub class: Option<crate::limits::ModeClass>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
