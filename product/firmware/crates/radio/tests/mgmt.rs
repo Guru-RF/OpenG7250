@@ -238,7 +238,6 @@ fn auth_required_count(w: &mut World, s: &mut Server, id: u32, now: u64) -> u64 
 
 #[test]
 fn authenticated_requests_before_a_secret_exists_t_a1_99() {
-    use g7250_radio::mgmt::Effect;
     let mut s = Server::new();
     let mut w = World::new();
     // No secret set: 32 with and without a trailer, not executed; ten in 10 s never give 34
