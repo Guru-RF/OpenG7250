@@ -518,14 +518,20 @@ impl KeyPath {
                 let still = match s {
                     Source::Ptt => self.req.ptt,
                     Source::Cwx => self.req.cwx_request(),
+                    // The tune cycle runs until aborted, which ends the wait (A3.9b item 2).
+                    Source::Atu => true,
                     _ => false,
                 };
                 if !still {
                     if let Some(r) = self.relays.as_mut() {
                         r.not_keyed();
                     }
-                } else if self.key_through_relays(s, now, tx, ctx, rf) && s == Source::Ptt {
-                    self.cwx_ready = !self.req.cwx_request();
+                } else if self.key_through_relays(s, now, tx, ctx, rf) {
+                    if s == Source::Ptt {
+                        self.cwx_ready = !self.req.cwx_request();
+                    }
+                } else if s == Source::Atu {
+                    self.atu_wait_ended(now);
                 }
             }
             Some(crate::relays::Outcome::Refused(_)) => {
@@ -533,19 +539,43 @@ impl KeyPath {
                 if s == Source::Cwx {
                     self.cwx_blocked = true;
                 }
+                if s == Source::Atu {
+                    self.atu_wait_ended(now);
+                }
             }
             _ => {}
         }
         self.tx_state() != before
     }
 
-    /// A waiting edge ends without a key (not latched).
+    /// A waiting edge refused by a change during the wait (A3.9a item 3: not latched); a refused
+    /// CWX edge blocks the keyer until its request is released, as at the bound.
+    fn refuse_relay_wait(&mut self) {
+        if self.relay_wait == Some(Source::Cwx) {
+            self.cwx_blocked = true;
+        }
+        self.cancel_relay_wait();
+    }
+
+    /// A waiting edge ends without a key (not latched); a waiting tune cycle ends failed.
     fn cancel_relay_wait(&mut self) {
-        if self.relay_wait.take().is_some() {
+        if let Some(s) = self.relay_wait.take() {
             if let Some(r) = self.relays.as_mut() {
                 r.cancel();
             }
+            if s == Source::Atu {
+                self.atu_wait_ended(self.now_ms);
+            }
         }
+    }
+
+    /// A tune cycle that ended while it waited for the relays, before RF: unkeyed, not tuned
+    /// (A3.9b item 6: `ATU_STATE` 4), and the repeat time runs from now.
+    fn atu_wait_ended(&mut self, now: u64) {
+        self.atu_state = ATU_FAILED;
+        self.atu_tuned = false;
+        self.atu_word = None;
+        self.atu_last_end = Some(now);
     }
 
     pub fn set_region(&mut self, region: u8) {
@@ -563,7 +593,7 @@ impl KeyPath {
             match self.state_of(hz) {
                 Some(b) => {
                     if let Some(crate::relays::Outcome::Refused(_)) = self.relays.as_mut().and_then(|r| r.tx_state_changed(crate::relays::PathState::Tx(b))) {
-                        self.relay_wait = None;
+                        self.cancel_relay_wait();
                     }
                 }
                 None => self.cancel_relay_wait(),
@@ -1024,7 +1054,7 @@ impl KeyPath {
 
     /// `ATU_TUNE` in force: 1 while a cycle runs.
     pub fn atu_tune_in_force(&self) -> u32 {
-        (self.source == Some(Source::Atu)) as u32
+        (self.source == Some(Source::Atu) || self.relay_wait == Some(Source::Atu)) as u32
     }
 
     /// An owner's `ATU_TUNE` write (Table B8-2; A3.9b item 1). `BUSY`, `NOT_OWNER` come before
@@ -1037,6 +1067,11 @@ impl KeyPath {
                 self.unkey(UnkeyReason::Released, tx, rf);
                 Ok(AtuWrite::Aborted)
             }
+            // Aborted while the cycle waits for the relays (A3.9b items 2, 6): no key, ended.
+            0 if self.relay_wait == Some(Source::Atu) => {
+                self.cancel_relay_wait();
+                Ok(AtuWrite::Aborted)
+            }
             0 => Ok(AtuWrite::Nothing),
             1 => {
                 self.tripped = 0;
@@ -1046,18 +1081,23 @@ impl KeyPath {
                 if tx.state() != ArmState::Armed {
                     return Err(WriteReject::NotArmed);
                 }
-                if self.source == Some(Source::Atu) || self.atu_last_end.is_some_and(|e| now.saturating_sub(e) < ATU_REPEAT_MS) {
+                if self.source == Some(Source::Atu) || self.relay_wait == Some(Source::Atu) || self.atu_last_end.is_some_and(|e| now.saturating_sub(e) < ATU_REPEAT_MS) {
                     return Ok(AtuWrite::NoOp);
                 }
-                if self.source.is_some() || ctx.keyed_by_other {
+                // An edge waiting for the relays counts as keyed (A3.9a item 3; T-A3-56).
+                if self.source.is_some() || self.relay_wait.is_some() || ctx.keyed_by_other {
                     return Err(WriteReject::Keyed);
                 }
-                if !self.try_key(Source::Atu, now, tx, ctx, rf) {
-                    return Err(WriteReject::NotKeyable);
-                }
+                // A3.9b item 2: through the relays to the TX state of the TX frequency in force,
+                // RF only once they have settled (A3.9a items 2, 3; T-A3-56's M4 half).
+                let before = (self.atu_state, self.atu_tuned, self.atu_since);
                 self.atu_state = ATU_TUNING;
                 self.atu_tuned = false;
                 self.atu_since = now;
+                if !self.key_or_wait(Source::Atu, now, tx, ctx, rf) && self.relay_wait != Some(Source::Atu) {
+                    (self.atu_state, self.atu_tuned, self.atu_since) = before;
+                    return Err(WriteReject::NotKeyable);
+                }
                 Ok(AtuWrite::Started)
             }
             _ => Err(WriteReject::BadValue),
@@ -1100,6 +1140,12 @@ impl KeyPath {
     /// delay first (`TX_STATE` unkey reason 6) and is then applied: `Ok`.
     pub fn rf_path_change(&mut self, tx: &mut TxCore, rf: &mut impl RfActuator) -> Result<(), WriteReject> {
         match self.source {
+            // A3.9a item 3: a change of the RF path during the bounded wait refuses the waiting
+            // request, not latched, and applies (T-A3-30).
+            None if self.relay_wait.is_some() => {
+                self.refuse_relay_wait();
+                Ok(())
+            }
             None => Ok(()),
             Some(Source::Cwx) if !self.element_on => {
                 self.unkey(UnkeyReason::Retune, tx, rf);
@@ -2113,6 +2159,88 @@ mod tests {
         k.on_high_priority(hp(true), 0, &mut tx, &ctx(), &mut rf);
         k.poll_relays(10, &mut tx, &KeyContext { pa_enabled: false, ..ctx() }, &mut rf);
         assert_eq!(k.keyed(), None, "PA enable cleared by the end of the wait");
+    }
+
+    #[test]
+    fn atu_tune_while_an_edge_waits_for_the_relays_is_keyed_t_a3_56_g1() {
+        // A waiting edge counts as keyed (B11.6a; A3.9a item 3), so ATU_TUNE gets KEYED and
+        // nothing keys; the edge goes on waiting and keys at t_settle (fw-m2's PLAN 23 map, G1).
+        let (mut tx, mut k, mut rf) = atu_path();
+        k.set_relays(Some(relays()));
+        k.on_high_priority(Requests { ptt: true, duc0: Some(word(14_100_000)), ..Default::default() }, 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.relay_wait(), Some(Source::Ptt));
+        assert_eq!(k.atu_tune(1, 5, &mut tx, &ctx(), &mut rf), Err(WriteReject::Keyed));
+        assert_eq!((k.keyed(), k.relay_wait()), (None, Some(Source::Ptt)));
+        assert!(!rf.log.contains(&"key"), "{:?}", rf.log);
+        k.poll_relays(10, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt), "the waiting edge keys");
+    }
+
+    #[test]
+    fn an_rf_path_change_while_an_edge_waits_refuses_the_edge_and_applies_t_a3_30_g2() {
+        // A3.9a item 3: an antenna or ATU change during the wait refuses the waiting request, not
+        // latched, and the change itself applies (fw-m2's PLAN 23 map, G2).
+        let hp = |on: bool| Requests { ptt: on, duc0: Some(word(14_100_000)), ..Default::default() };
+        let (mut tx, mut k, mut rf) = atu_path();
+        k.set_relays(Some(relays()));
+        k.on_high_priority(hp(true), 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.relay_wait(), Some(Source::Ptt));
+        assert_eq!(k.rf_path_change(&mut tx, &mut rf), Ok(()), "the change applies");
+        assert_eq!((k.keyed(), k.relay_wait()), (None, None), "the edge is refused");
+        k.poll_relays(10, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), None, "not latched: no key when the relays settle");
+        assert!(!rf.log.contains(&"key"), "{:?}", rf.log);
+        // The ATU_MODE write takes the same path: applied, the waiting edge refused.
+        let (mut tx, mut k, mut rf) = atu_path();
+        k.set_relays(Some(relays()));
+        k.on_high_priority(hp(true), 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.atu_mode_write(1, &mut tx, &mut rf), Ok(()));
+        assert_eq!((k.atu_mode(&tx), k.relay_wait()), (1, None));
+        // A new edge after it waits again and keys at t_settle.
+        k.on_high_priority(hp(false), 20, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(hp(true), 30, &mut tx, &ctx(), &mut rf);
+        k.poll_relays(45, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+    }
+
+    #[test]
+    fn the_tune_cycle_keys_through_the_relay_wait_and_ends_failed_if_the_wait_ends_without_a_key_a3_9b_g3() {
+        // A3.9b item 2: before RF the cycle switches the RF path to the TX state of the TX
+        // frequency in force and waits until the relays have settled (A3.9a items 2, 3); the cycle
+        // runs from the write (ATU_STATE 2, ATU_TUNE 1). It ends unkeyed in every case (item 6):
+        // aborted or refused during the wait, ATU_STATE 4 (fw-m2's PLAN 23 map, G3).
+        let tune_at = |hz: u64| {
+            let (mut tx, mut k, mut rf) = atu_path();
+            k.set_relays(Some(relays()));
+            k.on_high_priority(Requests { duc0: Some(word(hz)), ..Default::default() }, 0, &mut tx, &ctx(), &mut rf);
+            (tx, k, rf)
+        };
+        let (mut tx, mut k, mut rf) = tune_at(14_100_000);
+        assert_eq!(k.atu_tune(1, 1, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::Started));
+        assert_eq!((k.keyed(), k.relay_wait()), (None, Some(Source::Atu)), "no RF before the relays settle");
+        assert!(!rf.log.contains(&"key"), "{:?}", rf.log);
+        assert_eq!((k.atu_state(&tx), k.atu_tune_in_force()), (2, 1));
+        // Another source during the wait: keyed by another source (A3.9a item 3).
+        assert_eq!(k.atu_tune(1, 2, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::NoOp));
+        k.poll_relays(10, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), None, "t_settle runs from the edge at 1 ms");
+        assert!(k.poll_relays(11, &mut tx, &ctx(), &mut rf));
+        assert_eq!((k.keyed(), k.relay_wait(), k.atu_state(&tx)), (Some(Source::Atu), None, 2), "keyed at t_settle");
+        // Aborted (ATU_TUNE 0) during the wait: no key, the cycle ends failed, unkeyed.
+        let (mut tx, mut k, mut rf) = tune_at(14_100_000);
+        k.atu_tune(1, 1, &mut tx, &ctx(), &mut rf).unwrap();
+        assert_eq!(k.atu_tune(0, 5, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::Aborted));
+        assert_eq!((k.relay_wait(), k.atu_state(&tx), k.atu_tune_in_force()), (None, 4, 0));
+        k.poll_relays(20, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), None);
+        // Refused during the wait by an RF-path change (G2): the cycle ends failed too.
+        let (mut tx, mut k, mut rf) = tune_at(14_100_000);
+        k.atu_tune(1, 1, &mut tx, &ctx(), &mut rf).unwrap();
+        assert_eq!(k.rf_path_change(&mut tx, &mut rf), Ok(()));
+        assert_eq!((k.relay_wait(), k.atu_state(&tx)), (None, 4));
+        k.poll_relays(20, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), None);
+        assert!(!rf.log.contains(&"key"), "{:?}", rf.log);
     }
 
     #[test]
