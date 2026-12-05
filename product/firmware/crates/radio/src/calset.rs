@@ -737,6 +737,32 @@ pub fn measured_judged(set: &[u8], encoded: impl Fn(&str) -> bool, build_holds: 
     }
 }
 
+/// The relays' timing (`g7250_safety::relays::Timing`; A3.1b, A3.9a items 1-3a) from P-RF-2 of a
+/// stored set (a unit value, 0094 item 2) and P-RF-3 of this build (a board value, Table P-1), M4
+/// step 3. `None` (no relays, so no RF path is ready and every key is refused) when either is
+/// missing or fails its Table P-1 encoding, or when `t_rf_off` + `t_settle` is above 98.75 ms
+/// (P-RF-3's row; B10.5; 0116: both modes). This build has no P-RF-3, so it is `None` whatever
+/// the set holds.
+pub fn relay_timing_of_set(set: &[u8]) -> Option<g7250_safety::relays::Timing> {
+    let h = payload::parse_set_calibration(set).ok()?;
+    relay_timing(payload::calibration_value(h.entries, "P-RF-2")?, values::BUILD_P_RF_3?)
+}
+
+/// [`relay_timing_of_set`] from the two values as Table P-1 encodes them (host tests).
+pub fn relay_timing(p_rf_2: &[u8], p_rf_3: &[u8]) -> Option<g7250_safety::relays::Timing> {
+    use g7250_safety::relays::{RfGoneBy, Timing};
+    p4::p_rf_2(p_rf_2).ok()?;
+    p4::p_rf_3(p_rf_3).ok()?;
+    let u32_at = |v: &[u8], at: usize| u32::from_be_bytes([v[at], v[at + 1], v[at + 2], v[at + 3]]);
+    let t_rf_off_us = u32_at(p_rf_3, 5);
+    let rf_gone = match p_rf_3[0] {
+        0 => RfGoneBy::Threshold { p_rf_off_mw: u32_at(p_rf_3, 1), t_rf_off_us },
+        _ => RfGoneBy::Guard { t_rf_off_us },
+    };
+    let t = Timing { t_settle_us: u32_at(p_rf_2, 0), recommand_before_settled: p_rf_2[4] == 1, rf_gone };
+    t.within_key_latency().then_some(t)
+}
+
 /// Whether the firmware accepts a set's entries as `SET_CALIBRATION` judges them (A1.12 item 1):
 /// P-RX-2 and P-SEN-1 decode, no board or "—" id (0094 (b) point 6), and every value with an
 /// encoding in Table P-1 decodes (0106; P-SEN-6, 0102). One rule for the write and for record
@@ -1359,5 +1385,38 @@ mod tests {
         use crate::telemetry::regular_reads;
         assert!(!regular_reads(false, false, false), "TX disabled, no flag, no live check: on demand");
         assert!(regular_reads(true, false, false) && regular_reads(false, true, false) && regular_reads(false, false, true));
+    }
+
+    #[test]
+    fn the_relay_timing_from_p_rf_2_of_the_set_and_p_rf_3_of_the_build_m4_step_3() {
+        use g7250_safety::relays::{RfGoneBy, Timing};
+        let rf2 = |t: u32, re: u8| { let mut v = t.to_be_bytes().to_vec(); v.push(re); v };
+        let rf3 = |mode: u8, p: u32, t: u32| { let mut v = std::vec![mode]; v.extend_from_slice(&p.to_be_bytes()); v.extend_from_slice(&t.to_be_bytes()); v };
+        assert_eq!(
+            relay_timing(&rf2(10_000, 1), &rf3(1, 0, 5_000)),
+            Some(Timing { t_settle_us: 10_000, recommand_before_settled: true, rf_gone: RfGoneBy::Guard { t_rf_off_us: 5_000 } })
+        );
+        assert_eq!(
+            relay_timing(&rf2(10_000, 0), &rf3(0, 100, 20_000)),
+            Some(Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone: RfGoneBy::Threshold { p_rf_off_mw: 100, t_rf_off_us: 20_000 } })
+        );
+        // t_rf_off + t_settle at most 98.75 ms in both modes (0116): at, and one µs above.
+        for mode in [0u8, 1] {
+            let p = if mode == 0 { 100 } else { 0 };
+            assert!(relay_timing(&rf2(48_750, 1), &rf3(mode, p, 50_000)).is_some(), "mode {mode} at the bound");
+            assert_eq!(relay_timing(&rf2(48_751, 1), &rf3(mode, p, 50_000)), None, "mode {mode} above the bound");
+        }
+        // Either value failing its encoding: no timing (fail closed).
+        assert_eq!(relay_timing(&rf2(0, 1), &rf3(1, 0, 5_000)), None, "t_settle 0");
+        assert_eq!(relay_timing(&rf2(10_000, 2), &rf3(1, 0, 5_000)), None, "flag 2");
+        assert_eq!(relay_timing(&rf2(10_000, 1)[..4], &rf3(1, 0, 5_000)), None, "short P-RF-2");
+        assert_eq!(relay_timing(&rf2(10_000, 1), &rf3(0, 100, 0)), None, "t_rf_off 0 in mode 0");
+        assert_eq!(relay_timing(&rf2(10_000, 1), &rf3(1, 7, 5_000)), None, "P_rf_off in mode 1");
+        assert_eq!(relay_timing(&rf2(10_000, 1), &rf3(2, 0, 5_000)), None, "mode 2");
+        // This build has no P-RF-3: none from any set, and none from a set without P-RF-2.
+        assert_eq!(values::BUILD_P_RF_3, None);
+        assert_eq!(relay_timing_of_set(&set(&[("P-RF-2", &rf2(10_000, 1))])), None);
+        assert_eq!(relay_timing_of_set(&set(&[])), None);
+        assert_eq!(relay_timing_of_set(&[0u8; 37][32..]), None, "no set stored");
     }
 }
