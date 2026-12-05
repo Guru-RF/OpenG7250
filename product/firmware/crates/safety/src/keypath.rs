@@ -193,6 +193,10 @@ pub struct KeyPath {
     relays: Option<crate::relays::Relays>,
     /// The source whose edge waits for the relays (A3.9a item 3).
     relay_wait: Option<Source>,
+    /// The receive state of the DDC0 frequency in force (P-RF-1's filter plan,
+    /// the caller's mapping; [`KeyPath::rx_state_changed`]): where the relays return after each
+    /// unkey (A3.9a item 4), and the state a receive change commands while unkeyed (A3.1b).
+    rx_state: Option<crate::relays::PathState>,
     /// The forward power of the last sample, for RF gone by threshold (P-RF-3).
     last_fwd_mw: Option<u32>,
     prev: Requests,
@@ -292,6 +296,7 @@ impl KeyPath {
         KeyPath {
             relays: None,
             relay_wait: None,
+            rx_state: None,
             last_fwd_mw: None,
             prev: Requests::default(),
             req: Requests::default(),
@@ -505,6 +510,31 @@ impl KeyPath {
     /// commands go out, RF gone is judged, and a waiting edge keys once the relays have settled
     /// if its request is still asserted and the key rule holds at that moment, or is refused at
     /// the bound, not latched (A3.9a item 3). Returns true if `TX_STATE` changed.
+    /// The receive frequency in force changed to the receive state `rx` (DDC0; the caller maps it
+    /// by P-RF-1's filter plan, A3.1b): commanded once RF is gone while unkeyed; deferred while
+    /// keyed or while an edge waits for the relays, and applied at the next unkey (A3.9a items 3,
+    /// 3a, 4; T-A3-52, -54). Never an RF-path change of the TX side: it neither refuses a waiting
+    /// edge nor ends a hang delay.
+    pub fn rx_state_changed(&mut self, rx: crate::relays::PathState, now: u64) {
+        self.rx_state = Some(rx);
+        let fwd = self.last_fwd_mw;
+        if let Some(r) = self.relays.as_mut() {
+            r.rx_changed(rx, now * 1000, fwd);
+        }
+    }
+
+    /// The relays at an unkey or a drop (A3.9a items 1, 4): no relay moves until RF is gone,
+    /// then back to the receive state in force, if known.
+    fn relays_unkey(&mut self) {
+        let (now, fwd, rx) = (self.now_ms * 1000, self.last_fwd_mw, self.rx_state);
+        if let Some(r) = self.relays.as_mut() {
+            r.unkey(now);
+            if let Some(rx) = rx {
+                r.rx_changed(rx, now, fwd);
+            }
+        }
+    }
+
     pub fn poll_relays(&mut self, now: u64, tx: &mut TxCore, ctx: &KeyContext, rf: &mut impl Keyer) -> bool {
         let fwd = self.last_fwd_mw;
         let Some(r) = self.relays.as_mut() else { return false };
@@ -691,10 +721,8 @@ impl KeyPath {
             self.limits.rf_ended(self.now_ms);
         }
         if self.source.take().is_some() {
-            // No relay moves until RF is gone (A3.9a item 1).
-            if let Some(r) = self.relays.as_mut() {
-                r.unkey(self.now_ms * 1000);
-            }
+            // No relay moves until RF is gone (A3.9a item 1); then back to the receive state.
+            self.relays_unkey();
             rf.unkey();
             tx.unkeyed();
             self.last_unkey = why as u8;
@@ -1204,9 +1232,7 @@ impl KeyPath {
         self.atu_ended();
         self.cancel_relay_wait();
         if self.source.is_some() {
-            if let Some(r) = self.relays.as_mut() {
-                r.unkey(self.now_ms * 1000);
-            }
+            self.relays_unkey();
         }
         if self.source.take().is_some() {
             self.last_unkey = UnkeyReason::ArmDropped as u8;
@@ -1229,7 +1255,7 @@ impl KeyPath {
         let tuned = (self.atu_states, self.antenna);
         // The relays are the radio's: where they are stays; a waiting edge ends, not latched.
         self.cancel_relay_wait();
-        let relays = (self.relays, self.last_fwd_mw);
+        let relays = (self.relays, self.last_fwd_mw, self.rx_state);
         let mut order = self.order;
         order.session_start();
         let lim = self.limits;
@@ -1244,7 +1270,7 @@ impl KeyPath {
         // ATU_STATE is the radio's: it stays until the next cycle or an in/out change (A3.9b).
         (self.atu_state, self.atu_last_end, self.now_ms, self.atu_mode) = atu;
         (self.atu_states, self.antenna) = tuned;
-        (self.relays, self.last_fwd_mw) = relays;
+        (self.relays, self.last_fwd_mw, self.rx_state) = relays;
     }
 }
 
