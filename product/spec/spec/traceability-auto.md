@@ -94,8 +94,8 @@
 | 0090 | 0090 — When sensor plausibility is judged | 2 | 3 | network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0091 | 0091 — Under-voltage while unkeyed holds the inhibit | 2 | 3 | network-interface: A3 Safety behaviour visible on the network; network-interface: B8 G7250 register map; network-interface: Field table and register map (B7, B8) |  |
 | 0092 | 0092 — Closing M3 | 1 | 1 | network-interface: B10 Transmit (milestone M4) |  |
-| 0093 | 0093 — P-SYS-1 gates the first key on the radio | 1 | 2 | network-interface: (top); network-interface: Annex P — Pending hardware parameters |  |
-| 0094 | 0094 — Unit values and board values in Annex P | 2 | 1 | network-interface: Annex P — Pending hardware parameters | proposed, not applied |
+| 0093 | 0093 — P-SYS-1 gates the first key on the radio | 1 | 1 | network-interface: Annex P — Pending hardware parameters |  |
+| 0094 | 0094 — Unit values and board values in Annex P | 2 | 7 | network-interface: (top); network-interface: A1 Management channel; network-interface: A3 Safety behaviour visible on the network; network-interface: Annex M — Management payloads; network-interface: Annex P — Pending hardware parameters; network-interface: B8 G7250 register map … |  |
 | 0095 | 0095 — Encodings of P-SEN-1 and P-PWR-2 | 2 | 1 | network-interface: Annex P — Pending hardware parameters | proposed, not applied |
 | 0096 | 0096 — P-SEN-5 out of the freeze rule | 1 | 0 |  | proposed, not applied |
 | 0097 | 0097 — One power calibration for the safety core and the host | 1 | 1 | network-interface: Annex P — Pending hardware parameters | proposed, not applied |
