@@ -124,12 +124,16 @@ pub trait SeqActuator {
 pub enum KeyStop {
     /// A pin fact is missing: nothing moved, no pause was taken.
     FactsPending,
-    /// The actuator stopped at this step; the caller runs [`run_unkey`].
+    /// The actuator stopped at this step; [`run_key`] has run the whole unkey sequence already,
+    /// so every pin is back and the TX path check runs again.
     Step(KeyStep),
 }
 
 /// Run the key sequence: with the facts incomplete, nothing at all (no pause, no step). Else
-/// `pins_out` first, then each step of [`KEY_ORDER`] in order until one fails.
+/// `pins_out` first, then each step of [`KEY_ORDER`] in order until one fails. A failed step runs
+/// the whole unkey sequence before the answer (fw-m2's review of 8a65067, point 1), so no caller
+/// can leave pins out and the check paused by dropping the error; the unkey steps are safe from
+/// any point (RF off and RF gone are then at once).
 pub fn run_key(facts: &PinFacts, a: &mut impl SeqActuator) -> Result<(), KeyStop> {
     if !facts.complete() {
         return Err(KeyStop::FactsPending);
@@ -137,6 +141,7 @@ pub fn run_key(facts: &PinFacts, a: &mut impl SeqActuator) -> Result<(), KeyStop
     a.pins_out();
     for s in KEY_ORDER {
         if !a.key_step(s) {
+            run_unkey(a);
             return Err(KeyStop::Step(s));
         }
     }
@@ -212,10 +217,18 @@ mod tests {
         let mut a = Rec::default();
         run_unkey(&mut a);
         assert_eq!(a.log, ["RfOff", "RfGone", "SendReleased", "TrBiasChainABack", "DeferredApplied", "pins_back"]);
-        // A step that fails stops the key there; no later step runs.
-        let mut a = Rec { fail_at: Some(KeyStep::Settle), ..Default::default() };
-        assert_eq!(run_key(&known(), &mut a), Err(KeyStop::Step(KeyStep::Settle)));
-        assert_eq!(a.log, ["pins_out", "BiasAndChainA", "TrAndRxAttenuator", "Settle"]);
+        // A step that fails stops the key there, no later key step runs, and the whole unkey
+        // sequence runs before the answer: every pin back, the check running again.
+        for fail in KEY_ORDER {
+            let mut a = Rec { fail_at: Some(fail), ..Default::default() };
+            assert_eq!(run_key(&known(), &mut a), Err(KeyStop::Step(fail)));
+            let at = KEY_ORDER.iter().position(|s| *s == fail).unwrap();
+            let mut want: std::vec::Vec<std::string::String> = std::vec!["pins_out".into()];
+            want.extend(KEY_ORDER[..=at].iter().map(|s| std::format!("{s:?}")));
+            want.extend(UNKEY_ORDER.iter().map(|s| std::format!("{s:?}")));
+            want.push("pins_back".into());
+            assert_eq!(a.log, want, "failing at {fail:?}");
+        }
     }
 
     #[test]
