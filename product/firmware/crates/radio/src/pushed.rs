@@ -58,6 +58,62 @@ impl Pushed {
     }
 }
 
+/// Distinct event registers a batch holds: more than Table B8-2 has.
+pub const EVENT_PAIRS: usize = 16;
+/// "Event registers immediately on change, at most one packet per 1 ms" (B9.4; record field
+/// `tlm_rates` [7:0]).
+pub const EVENT_SPACING_MS: u64 = 1;
+
+/// The event pushes of one step, sent as one packet at most once per [`EVENT_SPACING_MS`]
+/// (B9.4). A register changed twice before its packet goes carries its latest value once. What
+/// cannot go yet waits for the next step, which comes within the 5 ms of "immediately"
+/// (the session's 2 ms tick).
+#[derive(Clone, Debug, Default)]
+pub struct Events {
+    pending: heapless::Vec<Pair, EVENT_PAIRS>,
+    last_ms: Option<u64>,
+}
+
+impl Events {
+    pub const fn new() -> Self {
+        Self { pending: heapless::Vec::new(), last_ms: None }
+    }
+
+    /// Changed event registers, in the order of their changes; a register already waiting
+    /// takes the new value in its place.
+    pub fn add(&mut self, pairs: &[Pair]) {
+        for &(a, v) in pairs {
+            match self.pending.iter_mut().find(|p| p.0 == a) {
+                Some(p) => p.1 = v,
+                None => {
+                    // Cannot fill: EVENT_PAIRS is above the number of event registers.
+                    let _ = self.pending.push((a, v));
+                }
+            }
+        }
+    }
+
+    /// The packet to send at `now`, if one is waiting and the last one went at least
+    /// [`EVENT_SPACING_MS`] before.
+    pub fn take(&mut self, now: u64) -> Option<heapless::Vec<Pair, EVENT_PAIRS>> {
+        if self.pending.is_empty() || self.last_ms.is_some_and(|t| now.saturating_sub(t) < EVENT_SPACING_MS) {
+            return None;
+        }
+        self.last_ms = Some(now);
+        Some(core::mem::take(&mut self.pending))
+    }
+
+    /// Whether a packet is waiting (the step must come again).
+    pub fn waiting(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// The session ended: nothing waiting goes to the next owner.
+    pub fn session_end(&mut self) {
+        self.pending.clear();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,5 +179,30 @@ mod tests {
         // Other registers in a noted packet change nothing here.
         p.note(&[(TX_STATE, 9), (STREAM_STATUS, 3)]);
         assert_eq!(p, Pushed::new());
+    }
+
+    #[test]
+    fn event_pushes_of_one_step_go_as_one_packet_at_most_one_per_ms_b9_4() {
+        // B9.4: event registers immediately on change, at most one packet per 1 ms.
+        let mut e = Events::new();
+        assert_eq!(e.take(0), None, "nothing waiting");
+        // One step that changes TX_STATE, LIMIT_STATUS and TRIP_COUNT, LIMIT_INHIBIT: one packet.
+        e.add(&[(TX_STATE, 1)]);
+        e.add(&[(LIMIT_STATUS, 4), (TRIP_COUNT, 1)]);
+        e.add(&[(LIMIT_INHIBIT, 2)]);
+        let p = e.take(100).expect("one packet");
+        assert_eq!(p.as_slice(), &[(TX_STATE, 1), (LIMIT_STATUS, 4), (TRIP_COUNT, 1), (LIMIT_INHIBIT, 2)]);
+        assert!(!e.waiting());
+        // Another change in the same ms waits for the next ms; a second change of the same
+        // register before then goes once, with its latest value.
+        e.add(&[(TX_STATE, 0)]);
+        e.add(&[(SENSOR_VALID, 3), (TX_STATE, 0x0400_0000)]);
+        assert_eq!(e.take(100), None);
+        assert!(e.waiting());
+        assert_eq!(e.take(101).expect("next ms").as_slice(), &[(TX_STATE, 0x0400_0000), (SENSOR_VALID, 3)]);
+        // A session end drops what waits.
+        e.add(&[(ATU_STATE, 5)]);
+        e.session_end();
+        assert_eq!(e.take(500), None);
     }
 }

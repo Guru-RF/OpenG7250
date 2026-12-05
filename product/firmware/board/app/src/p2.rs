@@ -122,6 +122,8 @@ pub struct P2 {
     /// The periodic telemetry pushes of B9.4: the 1 s snapshot and the fast registers while
     /// transmitting (g7250_radio::telemetry::TlmClock).
     tlm_clock: g7250_radio::telemetry::TlmClock,
+    /// Event pushes waiting for their packet: one per step, at most one per 1 ms (B9.4).
+    event_batch: g7250_radio::pushed::Events,
     /// The unasked record is due: sent from the next ticks, not in the pass that starts the
     /// session, in parts of RECORD_PART pairs, one part per tick, so that no tick holds the
     /// whole 1246-byte send (0054). B4.4 item 2 asks for one record, not one packet (only the
@@ -204,6 +206,7 @@ impl P2 {
             addr_of_mut!((*p).notices).write(g7250_radio::notice::Notices::new());
             addr_of_mut!((*p).pushed).write(g7250_radio::pushed::Pushed::new());
             addr_of_mut!((*p).tlm_clock).write(g7250_radio::telemetry::TlmClock::new());
+            addr_of_mut!((*p).event_batch).write(g7250_radio::pushed::Events::new());
             addr_of_mut!((*p).record_due).write(false);
             addr_of_mut!((*p).record_next).write(None);
             addr_of_mut!((*p).max_events_us).write(0);
@@ -222,7 +225,7 @@ impl P2 {
     /// names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, rx_overrun: _, seq_status: _, seq7250: _, last_unasked: _, unasked_sent: _, record_last: _, record_total: _, not_owner_last: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, record_due: _, record_next: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _ } = s;
+        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, rx_overrun: _, seq_status: _, seq7250: _, last_unasked: _, unasked_sent: _, record_last: _, record_total: _, not_owner_last: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, record_due: _, record_next: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _ } = s;
     }
 
     /// Open the P2 sockets (Table B2-1). Port 1028 is never opened (0017).
@@ -339,8 +342,10 @@ impl P2 {
     /// `LINK_STATUS`, `WATCHDOG_STATE`, `TX_ARM_TOKEN` and `TX_ARM_STATE` to the owner when their
     /// value in force differs from the last one it was sent (B8.2; Table B8-2 "on change", "on
     /// every change"; radio::pushed). Once per step.
-    fn push_changed(&mut self, chip: &mut Chip) {
-        let Some(dest) = self.session.register_destination() else { return };
+    fn push_changed(&mut self, chip: &mut Chip, now_ms: u64) {
+        if self.session.register_destination().is_none() {
+            return;
+        }
         let now = [
             (regmap::addr::LINK_STATUS, self.regs.link_status),
             (regmap::addr::TX_ARM_TOKEN, self.tx.token()),
@@ -348,8 +353,16 @@ impl P2 {
             (regmap::addr::WATCHDOG_STATE, self.regs.watchdog_state()),
         ];
         let due = self.pushed.due(&now);
-        if !due.is_empty() {
-            self.send_regs(chip, dest, &due);
+        self.event_batch.add(&due);
+        self.flush_events(chip, now_ms);
+    }
+
+    /// The waiting event pushes as one packet, if the last one went at least 1 ms ago (B9.4;
+    /// radio::pushed::Events); otherwise they wait for the next step.
+    fn flush_events(&mut self, chip: &mut Chip, now: u64) {
+        let Some(dest) = self.session.register_destination() else { return };
+        if let Some(p) = self.event_batch.take(now) {
+            self.send_regs(chip, dest, &p);
         }
     }
 
@@ -435,8 +448,8 @@ impl P2 {
         let v = self.key.tx_state();
         if v != self.regs.tx_state {
             self.regs.tx_state = v;
-            if let Some(dest) = self.session.register_destination() {
-                self.send_regs(chip, dest, &[(regmap::addr::TX_STATE, v)]);
+            if self.session.register_destination().is_some() {
+                self.event_batch.add(&[(regmap::addr::TX_STATE, v)]);
             }
         }
         // LIMIT_STATUS and TRIP_COUNT are event registers (Table B8-2).
@@ -446,28 +459,28 @@ impl P2 {
                 g7250_board::persist::set_trip_count(tc);
             }
             (self.regs.limit_status, self.regs.trip_count) = (ls, tc);
-            if let Some(dest) = self.session.register_destination() {
-                self.send_regs(chip, dest, &[(regmap::addr::LIMIT_STATUS, ls), (regmap::addr::TRIP_COUNT, tc)]);
+            if self.session.register_destination().is_some() {
+                self.event_batch.add(&[(regmap::addr::LIMIT_STATUS, ls), (regmap::addr::TRIP_COUNT, tc)]);
             }
         }
         // SENSOR_VALID is an event register (Table B8-2): pushed on change.
         if self.tlm_valid_next != self.regs.tlm.sensor_valid {
             self.regs.tlm.sensor_valid = self.tlm_valid_next;
-            if let Some(dest) = self.session.register_destination() {
-                self.send_regs(chip, dest, &[(regmap::addr::SENSOR_VALID, self.tlm_valid_next)]);
+            if self.session.register_destination().is_some() {
+                self.event_batch.add(&[(regmap::addr::SENSOR_VALID, self.tlm_valid_next)]);
             }
         }
         // LIMIT_INHIBIT is an event register (Table B8-2): pushed on change.
         let inh = self.key.limit_inhibit();
         if inh != self.regs.limit_inhibit {
             self.regs.limit_inhibit = inh;
-            if let Some(dest) = self.session.register_destination() {
-                self.send_regs(chip, dest, &[(regmap::addr::LIMIT_INHIBIT, inh)]);
+            if self.session.register_destination().is_some() {
+                self.event_batch.add(&[(regmap::addr::LIMIT_INHIBIT, inh)]);
             }
         }
         // A byte 1443 deferred while keyed applies right after the unkey (0101 point 3).
         if self.key.keyed().is_none() && self.regs.frontend.unkeyed() {
-            self.push_frontend(chip);
+            self.push_frontend();
         }
         // ATU_STATE is an event register (Table B8-2): pushed on every change.
         self.regs.atu_tune = self.key.atu_tune_in_force();
@@ -478,10 +491,12 @@ impl P2 {
         let a = self.key.atu_state(&self.tx);
         if a != self.regs.atu_state {
             self.regs.atu_state = a;
-            if let Some(dest) = self.session.register_destination() {
-                self.send_regs(chip, dest, &[(regmap::addr::ATU_STATE, a)]);
+            if self.session.register_destination().is_some() {
+                self.event_batch.add(&[(regmap::addr::ATU_STATE, a)]);
             }
         }
+        // The event pushes of this step as one packet, at most one per 1 ms (B9.4).
+        self.flush_events(chip, now);
     }
 
     /// Apply session events: drops (A3.2), session values (A3.6), pushes and counters (B2.7).
@@ -500,6 +515,7 @@ impl P2 {
                     // The next owner gets the session-start pairs first (radio::pushed).
                     self.pushed.session_end();
                     self.tlm_clock.stop();
+                    self.event_batch.session_end();
                     let r = match reason {
                         EndReason::Stop => DropReason::RunCleared,
                         EndReason::Watchdog => DropReason::Watchdog,
@@ -649,7 +665,7 @@ impl P2 {
     }
 
     pub fn needs_tick(&self) -> bool {
-        self.session.running() || self.record_pending() || self.notices.any() || crate::rx::on()
+        self.session.running() || self.record_pending() || self.notices.any() || self.event_batch.waiting() || crate::rx::on()
     }
 
     /// One part of the unasked record (RECORD_PART pairs from `at`, ascending register address);
@@ -759,12 +775,12 @@ impl P2 {
 
     /// `FRONTEND_STATE` is an event register (0101): pushed to the owner on a change, once group 6
     /// is present.
-    fn push_frontend(&mut self, chip: &mut Chip) {
+    fn push_frontend(&mut self) {
         if !self.regs.frontend.present() {
             return;
         }
-        if let Some(dest) = self.session.register_destination() {
-            self.send_regs(chip, dest, &[(regmap::addr::FRONTEND_STATE, self.regs.frontend.state())]);
+        if self.session.register_destination().is_some() {
+            self.event_batch.add(&[(regmap::addr::FRONTEND_STATE, self.regs.frontend.state())]);
         }
     }
 
@@ -830,7 +846,7 @@ impl P2 {
                     // while keyed; ignored until P-RF-4 is set. The chain B write is the board's
                     // (P-RF-4 pending).
                     if self.regs.frontend.on_packet(p, self.key.keyed().is_some()) {
-                        self.push_frontend(chip);
+                        self.push_frontend();
                     }
                 }
                 CnC::DucSpecific => {
@@ -1021,7 +1037,7 @@ impl P2 {
             }
         }
         // The status registers changed since the owner last got them (B8.2; radio::pushed).
-        self.push_changed(chip);
+        self.push_changed(chip, now);
         self.push_telemetry(chip, now);
         self.ddc0_pass(chip);
     }
@@ -1070,18 +1086,17 @@ impl P2 {
             if self.tx.drop(DropReason::Fault, &mut rf) {
                 self.key.arm_dropped();
                 self.regs.armed = false;
-                if let Some(dest) = self.session.register_destination() {
-                    let p = [(regmap::addr::TX_ARM_STATE, self.tx.arm_state_reg()), (regmap::addr::TX_ARM_TOKEN, self.tx.token())];
-                    self.send_regs(chip, dest, &p);
+                if self.session.register_destination().is_some() {
+                    self.event_batch.add(&[(regmap::addr::TX_ARM_STATE, self.tx.arm_state_reg()), (regmap::addr::TX_ARM_TOKEN, self.tx.token())]);
                 }
                 self.sync_tx_state(chip, now);
             }
         }
-        if let Some(dest) = self.session.register_destination() {
+        if self.session.register_destination().is_some() {
             use regmap::addr::{FAULT_CLASS, FAULT_CODE, FAULT_FLAGS, SAFETY_STATE};
-            let p = [(SAFETY_STATE, f.safety_state()), (FAULT_CODE, f.first_code()), (FAULT_FLAGS, f.flags()), (FAULT_CLASS, f.class())];
-            self.send_regs(chip, dest, &p);
+            self.event_batch.add(&[(SAFETY_STATE, f.safety_state()), (FAULT_CODE, f.first_code()), (FAULT_FLAGS, f.flags()), (FAULT_CLASS, f.class())]);
         }
+        self.flush_events(chip, now);
     }
 
     pub fn disarm_for_maintenance(&mut self, chip: &mut Chip, now: u64) {
@@ -1089,9 +1104,8 @@ impl P2 {
         if self.tx.drop(DropReason::Maintenance, &mut rf) {
             self.key.arm_dropped();
             self.regs.armed = false;
-            if let Some(dest) = self.session.register_destination() {
-                let p = [(regmap::addr::TX_ARM_STATE, self.tx.arm_state_reg()), (regmap::addr::TX_ARM_TOKEN, self.tx.token())];
-                self.send_regs(chip, dest, &p);
+            if self.session.register_destination().is_some() {
+                self.event_batch.add(&[(regmap::addr::TX_ARM_STATE, self.tx.arm_state_reg()), (regmap::addr::TX_ARM_TOKEN, self.tx.token())]);
             }
             self.sync_tx_state(chip, now);
         }
