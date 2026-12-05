@@ -2,7 +2,7 @@
 
 - Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
 - Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0116, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0116 on 2026-12-05),
+  (`product-handover.md`); after 1.0 also 0067–0117, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0117 on 2026-12-05),
   listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
   radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
   gate G6 (0011).
@@ -410,8 +410,8 @@ A1.7 **Logs** (read without authentication; clearing needs authentication) (0008
 a ring buffer of events with an uptime timestamp in ms, wall-clock time only if the main unit
 knows it (HIS-17) (L-1). The log MUST record at least: resets and their cause, safety-core
 trips and faults, TX arm and disarm, host takeover, level changes, configuration changes with
-the source address (including P2 Set IP, B3.9), every update step, authentication failures and
-port conflicts (L-2; 0007, Consequences). It is read in pages by sequence number (L-3). A `READ_LOG` reply sets flag bit 1 ("more blocks
+the source address (including P2 Set IP, B3.9), every update step, authentication failures,
+port conflicts (L-2; 0007, Consequences) and the MAC fallback of B3.6 (0117). It is read in pages by sequence number (L-3). A `READ_LOG` reply sets flag bit 1 ("more blocks
 follow", Table A1-1) when entries after the last one in the page exist at the time of the
 reply, and clears it otherwise; a page with no entries has it clear. A first sequence number
 older than the oldest entry kept starts at the oldest. Bit 1 describes the log at the time of
@@ -2490,7 +2490,7 @@ Table B3-1 — G7250 discovery reply ([P2] Discovery reply, format 1; 0003 §1)
 |------|-----------|-------------|--------|
 | 0–3 | Seq # | 0x00000000 | [P2] Discovery reply bytes 0–3 |
 | 4 | Response to discovery | 0x02 or 0x03, see B3.4 | [P2] byte 4; 0003 §1 |
-| 5–10 | Board MAC, MSB first | the G7250's MAC address, read from the CH394's own registers ([HIS] HIS 40; HIS-15) | [P2] bytes 5–10 |
+| 5–10 | Board MAC, MSB first | the G7250's MAC address, read from the CH394's own registers ([HIS] HIS 40; HIS-15), or the fallback of B3.6 when the CH394 gives none (0117) | [P2] bytes 5–10 |
 | 11 | Board type | 200 (0xC8) | 0002; 0003 §1; [P2] byte 11 |
 | 12 | openHPSDR protocol version supported | 44 (V4.4), see B3.5 | [P2] byte 12; B1.3 |
 | 13 | Firmware code version | see B3.5 | [P2] byte 13; 0003 §1 |
@@ -2529,6 +2529,13 @@ host uses it to tell radios apart and to address Set IP packets ([P2] Set IP Add
 The record carries no serial number; the MAC suffices (0003, Resolved). Where it is stored
 and whether it is unique per unit: the CH394 provides it in its own registers ([HIS] HIS 40);
 uniqueness is pending hardware (P-NET-2; HIS-15).
+A CH394 address is usable unless it is all zeros, all ones, or has the group bit (bit 0 of the
+first byte) set. If it is not usable, the G7250 MUST use a locally administered unicast address
+(first byte bit 1 set, bit 0 clear) derived from the MCU's unique device id by a fixed function
+of the firmware, so that the same unit gives the same address at every start and under every
+build of this firmware; it is written to the CH394 and used on the link, in the discovery reply
+and in `IDENTIFY` alike, and the fallback is logged once per start with the CH394 value rejected
+(A1.7; 0117).
 
 B3.7 **Endian modes and DDC data format (byte 22).** The G7250 offers only Big-Endian with
 3-byte I&Q: no little-endian, float or double format (0004 point 1, option 2A). Byte 22 MUST
@@ -4320,7 +4327,7 @@ Table P-1 — Pending hardware parameters
 | P-TIM-1 | board | Delay from the DUC input to the coupler | A3.4c, A3.9a item 6 | HIS-18 | not applicable while TX is disabled |
 | P-TIM-2 | board | DUC FIFO capacity while keyed; exact TX underrun time (within the bounds of B10.5: at least the key latency + 1.25 ms, at most `KEYED_TIMEOUT`) | B10.5, B10.7, B11.7, Annex X1 D8, annex AetherSDR | HIS-18 | not applicable while TX is disabled: part of the freeze rule (group P-TIM), and DUC I&Q is discarded until `tx` bit 4 = 1 (B10.7), so no FIFO capacity is used before it is set |
 | P-NET-1 | — | Highest SPI clock to the CH394 that works on the radio (datasheet maximum 62 MHz in SPI mode 0 or 3 [CH394], manual V1.2, features list, VERIFIED in [HIS] HIS 40, `6e2208a`; about 17 MHz seen in use on the board, MEDIUM, the safe bound until the board link is measured) | B6, 0004 | HIS-14 | DDC0 rates 48, 96 and 192 ksps; 384 ksps offered only once ≥ 50 MHz is shown |
-| P-NET-2 | — | Whether the CH394 MAC address is unique per unit ([HIS] HIS 40) | A1.5, B3 | HIS-15 | the CH394 value is used as it is |
+| P-NET-2 | — | Whether the CH394 MAC address is unique per unit ([HIS] HIS 40) | A1.5, B3 | HIS-15 | the CH394 value is used as it is, or the fallback of B3.6 when it is not usable (0117) |
 | P-NET-3 | — | Whether the CH394 reports the destination address (unicast, directed or limited broadcast) of a received UDP datagram ([HIS] HIS 40, HIS 90) | B3.9 (Set IP) | HIS-14 | treat every Set IP as unicast or directed broadcast: own subnet only, any source while link-local (B3.9) |
 | P-SYS-1 | — | Pin states between reset and the boot stage's GPIO init (board pull resistors on the RF control pins of [HIS] HIS 85, and what the vendor bootloader leaves); whether they hold the safe levels in that window | A3.6, A3.5 | HIS-13 | outside this spec before the boot stage runs; the boot stage sets the safe state within 20 µs of its first instruction (A3.6; 0045). A gate for M4 on the radio: the first key needs P-SYS-1 shown, or a mitigation decided by ON8ST; not a calibration entry, and `tx` bit 4 does not depend on it (0093) |
 | P-SYS-2 | — | Whether the MCU's reset flags, read by the boot stage after the vendor bootloader has run, name the cause of each kind of reset (power-on, software, watchdog, brown-out, pin) correctly on this radio; the radio check gives each kind of reset and reads the start entry and tag 17, and shows that every reset without power loss sets at least one flag (a start with no flag counts as power loss, 0068 addendum); P-SYS-9 is not set before this is shown. Whether the log survives a warm reset is part of P-SYS-9 (0068) | A1.7, Table B8-3 `WDT_RESET_AT_START`, Annex M tag 17 | HIS-13, HIS-18 | the cause is named from the flags as read (A1.7; 0068); nothing that locks or unlocks TX relies on the name |
@@ -4786,6 +4793,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B3-32 | Set IP with the unit's MAC to the unicast or directed broadcast address from a source outside the radio's subnet is ignored and counted. To 255.255.255.255 from the same source it is accepted where the controller reports the destination; where it does not (P-NET-3), it is ignored and counted too, except while the radio uses a link-local address, when it is accepted (B3.9, B11.15; 0039). |
 | T-B3-33 | A discovery request from source port 1024 gets no reply and is counted; two G7250s on one LAN with a discovery reply injected toward one of them exchange no further datagrams (B3.2). |
 | T-B3-34 | After a Set IP to an address inside the current subnet the netmask is unchanged; to an address outside it the netmask becomes 255.255.255.0 and a gateway outside the new subnet is cleared; 0.0.0.0 starts DHCP (B3.9; 0039). |
+| T-B3-35 | With the model's CH394 MAC address set to all zeros, then all ones, then a group address (reference model), discovery reply bytes 5–10 carry a locally administered unicast address (first byte bit 1 set, bit 0 clear), the same after a `RESTART`, and the log holds the fallback with the rejected value; a usable CH394 address is used as it is (B3.6; A1.7; 0117). |
 
 ### Capability record (B4)
 
