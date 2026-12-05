@@ -221,3 +221,53 @@ fn the_blanking_after_a_cw_element_counts_from_the_element_end_not_from_the_unke
     assert_eq!(k.on_sample(s, false, &mut tx, &mut rf).fault, Some(crate::fault::code::RF_NOT_KEYED), "t_blank ran from the element end");
 }
 
+#[test]
+fn every_drop_event_while_keyed_is_tx_state_reason_5_in_the_key_path_t_a3_01() {
+    // T-A3-01, the key path's part: whatever the drop event, an unkey by it is TX_STATE reason 5
+    // (arm dropped), never another, and the PTT held keys nothing after it.
+    use crate::tx::DropReason::*;
+    for r in [HostDisarm, RunCleared, Watchdog, Takeover, Reset, Fault, LinkDown, SessionChanged, LevelChange, Maintenance, Rediscovery] {
+        let (mut tx, mut k, mut rf) = path();
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        assert!(tx.drop(r, &mut rf));
+        k.arm_dropped();
+        assert_eq!((k.keyed(), reason(&k).0), (None, UnkeyReason::ArmDropped as u32), "{r:?}");
+        k.on_high_priority(ptt(true), 10, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), None, "{r:?}: disarmed");
+    }
+}
+
+#[test]
+fn the_swr_cap_holds_through_cw_gaps_of_one_transmission_and_lifts_for_the_next_t_a3_11() {
+    // T-A3-11 (Table A3-2 SWR, A3.4d): SWR above S1 caps forward power at P_swr to the end of the
+    // transmission; a CW gap inside the hang delay is the same transmission, so the cap stays;
+    // the next transmission starts uncapped.
+    let swr = SwrLimits { s1_x1000: 2_000, s2_x1000: 3_000, p_min_mw: 1_000, p_swr_mw: 20_000 };
+    let (mut tx, mut k, mut rf) = with_limits(Thresholds { swr: Some(swr), ..Thresholds::PENDING });
+    k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
+    let s = |t: u64, f: u32, r: u32| Sample { now_ms: t, fwd_mw: Some(f), rev_mw: Some(r), ..Default::default() };
+    k.on_high_priority(cwx(true, false), 0, &mut tx, &ctx(), &mut rf);
+    k.on_high_priority(cwx(false, false), 10, &mut tx, &ctx(), &mut rf);
+    // In the element: SWR 2.5 (50 W forward, 9 W reflected).
+    let r = k.on_sample(s(20, 50_000, 9_000), false, &mut tx, &mut rf);
+    assert_eq!(r.cap_mw, Some(20_000), "capped at P_swr");
+    assert_ne!(k.tx_state() & 0b100, 0, "REDUCE shown");
+    // In the gap (element over, hang delay running): still capped.
+    for t in 21..120 {
+        k.tick(t, 500, 300_000, &mut tx, &mut rf);
+    }
+    assert_eq!(k.keyed(), Some(Source::Cwx));
+    let r = k.on_sample(s(120, 0, 0), false, &mut tx, &mut rf);
+    assert_eq!(r.cap_mw, Some(20_000), "the gap keeps the cap");
+    // Run out the hang delay: unkeyed (reason 1); the next transmission starts uncapped.
+    for t in 121..600 {
+        k.tick(t, 500, 300_000, &mut tx, &mut rf);
+    }
+    assert_eq!((k.keyed(), reason(&k).0), (None, UnkeyReason::Released as u32));
+    k.on_high_priority(cwx(true, false), 600, &mut tx, &ctx(), &mut rf);
+    k.on_high_priority(cwx(false, false), 610, &mut tx, &ctx(), &mut rf);
+    let r = k.on_sample(s(620, 50_000, 0), false, &mut tx, &mut rf);
+    assert_eq!(r.cap_mw, None, "a new transmission, SWR 1: no cap");
+}
+

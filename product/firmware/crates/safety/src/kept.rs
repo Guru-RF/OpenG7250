@@ -274,6 +274,8 @@ pub fn set(m: &mut impl Words, c: &Counters) {
 mod tests {
     use super::*;
     use std::cell::Cell;
+    // The host tests of the radio-target M3 tests (PLAN 23), with these helpers: kept/tests/radio.rs.
+    mod radio;
 
     /// The block with words that cannot be read (a whole write makes a word good again, as the
     /// ECC is written with it); every read is counted, the words written are kept in order.
