@@ -120,4 +120,6 @@
 | 0116 | 0116 — The RF-gone bound in P-RF-3's threshold mode | 3 | 2 | network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters |  |
 | 0117 | 0117 — A MAC address when the CH394 gives none | 2 | 4 | network-interface: A1 Management channel; network-interface: Annex P — Pending hardware parameters; network-interface: B3 Discovery; network-interface: Discovery (B3) |  |
 | 0118 | 0118 — `LIMIT_FWD_POWER` against a persistent limit per band | 2 | 5 | network-interface: (top); network-interface: A3 Safety behaviour visible on the network; network-interface: B8 G7250 register map; network-interface: Field table and register map (B7, B8); network-interface: Management channel, ownership, safety (A1–A3) |  |
+| 0119 | 0119 — Set values checked against the build's board values | 1 | 0 |  | proposed, not applied |
+| 0120 | 0120 — A stored set that this build does not accept | 1 | 0 |  | proposed, not applied |
 
