@@ -25,8 +25,9 @@ spec (HIS), public documents and its own decisions, never from the reverse-engin
 | `review-guide-rc4.md` | The guide of an earlier review round |
 | `tools/` | `spec_lint.py`, `trace.py`, `regmap.py`, `budget.py` |
 
-The spec's version and status are in the header of `spec/network-interface.md`: version 1.0 (tag
-`spec-v1.0`), with the decisions accepted after it listed under "After 1.0" in `spec/CHANGELOG.md`.
+The spec's version and status are in the header of `spec/network-interface.md`: version 1.1 (tag
+`spec-v1.1`, 2026-12-06), with the decisions accepted after it listed under "After 1.1" in
+`spec/CHANGELOG.md`.
 
 ## The tools
 
@@ -84,8 +85,7 @@ the spec. Two local branches show their result and are never pushed as they stan
 - Work goes to `spec/draft` as local commits, one per item. The coordinator session reviews each
   (leak scan, lint) and pushes it.
 - `main` takes the spec by a pull request, and only on ON8ST's go (`AGENTS.md` item 6).
-- A spec version is a tag (`spec-v1.0`); the next one is ON8ST's
-  (`analysis/spec-1.1-changelog-draft.md`).
+- A spec version is a tag (`spec-v1.0`, `spec-v1.1`); the next one is ON8ST's.
 
 ## Licence
 
