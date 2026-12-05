@@ -103,15 +103,20 @@ def c3_change(ctx, o: Owner):
     if s is None:
         ctx.part(f"row 11 MAINTENANCE: no C-3 change without the management secret ({ctx.__dict__.get('_m3_why')})")
         return False
+    got = []  # the owner's register pairs, read around the change: the management exchange holds no read of the
+    # owner's socket, so on a slow emulator its DDC0 stream could fill the receive buffer and drop the push
     with updating(ctx, s, restart_at_end=False) as u:
         conf = tlv((req_retransmit(u.c, "GET_CONFIG") or {"payload": b""})["payload"])
         ms = struct.unpack(">I", ctx.got(conf.get(7), "GET_CONFIG tag 7 (C-3 maximum TX time)"))[0]
+        o.h.drain(0.02)  # the stream so far (no push yet: the change has not been made)
         r = u.req("SET_CONFIG", config_tlv((7, struct.pack(">I", ms - 1000))))
         ctx.eq("MAINTENANCE: the C-3 change answered 0", r["status"] if r else None, 0)
+        got += sum((parse_regs(d) for _, d, _ in o.h.recv(0.1, PORT_REG)), [])
         o.h.keepalive(**o.hp)
         r = u.req("SET_CONFIG", config_tlv((7, struct.pack(">I", ms))))
         ctx.eq("MAINTENANCE: the C-3 limit put back toward its built-in value: 0", r["status"] if r else None, 0)
-    return True
+        got += sum((parse_regs(d) for _, d, _ in o.h.recv(0.1, PORT_REG)), [])
+    return got
 
 
 @test("T-A3-01", whole=True)

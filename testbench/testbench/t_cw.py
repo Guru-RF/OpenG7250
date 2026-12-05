@@ -21,7 +21,6 @@ import time
 from contextlib import contextmanager
 
 from .p2 import scale  # time_scale, read on p2.Host itself
-from .p2 import radio_pause  # host and radio time pauses (the host-clock audit, 2 Dec)
 from .p2 import Elapsed  # host and radio time windows (the host-clock audit, 2 Dec)
 from .core import Blocked, Ctx, RunnerFault, Skip, test
 from .mgmt import FREEZE_SET, Mgmt, parse_calibration, read_log, stats
@@ -405,7 +404,7 @@ def hang_in_force(ctx):
                 h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX, cwx=CWX | DOT))
                 time.sleep(0.005 / k)
             h.send(PORT_HP, high_priority(run=True, duc0_hz=F_TX))  # released; the last packet
-            radio_pause(0.9)  # host and radio time (the host-clock audit, 2 Dec)
+            h.recv(0.9)  # host and radio time; # read meanwhile (radio-held): unread, the DDC0 stream fills the receive buffer and the answer below is lost
             rep = read_all(ctx)
             ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
             last = max(e["t_us"] for e in rep["hp"]) if rep["hp"] else None

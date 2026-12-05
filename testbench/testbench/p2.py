@@ -135,6 +135,9 @@ ZERO_IQ = bytes(len(QUIET_IQ))
 IQ_PERIOD_S = 0.00125  # 240 samples at 192 ksps
 
 
+RCVBUF_TRY = (8 << 20, 4 << 20, 2 << 20)  # bytes; the first the system accepts (macOS kern.ipc.maxsockbuf 8 MiB)
+
+
 class Host:
     """One P2 host: one UDP socket (one source port) for everything of its session.
 
@@ -181,6 +184,15 @@ class Host:
         self.radio = net.radio_ip
         self.s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        # a receive buffer as large as the system allows (item 8 of 5 Dec): at the default (786896 bytes here) about
+        # 0.66 s of DDC0 at 192 ksps fills it, and a push or answer that comes after is dropped by the kernel. The
+        # waits that judge a later read also read meanwhile; this is the margin for the ones the audit cannot see
+        for size in RCVBUF_TRY:
+            try:
+                self.s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, size)
+                break
+            except OSError:
+                continue
         try:
             self.port = net.bind(self.s, idx, port)
         except BaseException:

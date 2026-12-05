@@ -101,7 +101,7 @@ def t_b5_06(ctx: Ctx):
         w = read(h, WATCHDOG_STATE)
         ctx.eq("armed, byte 38 bit [0] then cleared: bits (0, 1, 2) = (0, 1, 0): written 0, in force 1",
                None if w is None else (w & 1, w >> 1 & 1, w >> 2 & 1), (0, 1, 0))
-        radio_wait(ctx, 1.5)
+        h.recv(1.5)  # read meanwhile: an overflowing buffer would drop late packets and fake the silence below
         h.drain(0.05)
         none_for(ctx, h, "armed: the watchdog acts anyway (no status packet after 1.5 s without C&C; 0.3 s of radio "
                  "time)", 0.3, PORT_DDC)
@@ -230,7 +230,7 @@ def t_b11_01(ctx: Ctx):
         while time.monotonic() - t0 < 1.5:
             for port, data in SHORT.items():
                 a.send(port, data)
-            radio_wait(ctx, 0.1)
+            a.recv(0.1)  # read meanwhile: an overflowing buffer would fake the silence judged below
         a.drain(0.05)
         none_for(ctx, a, "the owner's short C&C packets do not feed the watchdog: the session ended (no status packet; "
                  "0.3 s of radio time)", 0.3, PORT_DDC)

@@ -356,7 +356,7 @@ def t_b10_07(ctx: Ctx):
                     ctx.fixture("rf.log", action="start")
                 h.keepalive(**o.hp)  # the last High Priority packet
                 t_last = mark(ctx) if timed else None
-                radio_wait(ctx, kt / 1000 + 0.2)  # no High Priority packet (the I&Q feed goes on)
+                h.recv(kt / 1000 + 0.2)  # no High Priority packet (the I&Q feed goes on); # read meanwhile (radio-held): unread, the DDC0 stream fills the receive buffer and the answer below is lost
                 ctx.eq(f"{label}: unkeyed, reason 2 (keyed timeout)", (unkey_word(tx_state(h)) or (None,))[:2], (0, 2))
                 ctx.eq(f"{label}: the arm kept", arm_state(h), 1)
                 if timed:
@@ -884,7 +884,7 @@ def t_b10_23(ctx: Ctx):
             ctx.eq("a PTT edge during the tune: still the tune (keyed, source 4 ATU, ATU_STATE 2)",
                    (None if ts is None else (ts & 1, ts >> 8 & 0xF), atu_state(h)), ((1, 4), 2))
             h.keepalive(duc0_hz=F_TX)  # the last High Priority packet (PTT 0)
-            radio_wait(ctx, 0.7)  # none for longer than KEYED_TIMEOUT (500 ms)
+            h.recv(0.7)  # none for longer than KEYED_TIMEOUT (500 ms); # read meanwhile (radio-held): unread, the DDC0 stream fills the receive buffer and the answer below is lost
             ts = tx_state(h)
             ctx.eq("no High Priority packet for KEYED_TIMEOUT: the tune ends, unkeyed, reason 2, ATU_STATE 4",
                    ((unkey_word(ts) or (None,))[:2], atu_state(h)), ((0, 2), 4))
