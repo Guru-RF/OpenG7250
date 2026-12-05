@@ -49,6 +49,7 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 - 0113 accepted by ON8ST on 2026-12-05 (proposal (c)).
 - 0114 accepted by ON8ST on 2026-12-05 (proposal (b)).
 - 0115 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- The 14 emulator tests of the coverage audit accepted by ON8ST on 2026-12-05, as T-A3-69 to T-A3-77 and T-B10-49 to T-B10-53 (ON8ST, 2026-12-05, "accept every proposed decision as the answer sheet recommends", relayed by the openg7250 session).
 - 0073, 0074, 0075, 0076, 0077, 0078 accepted by ON8ST on 2026-11-22.
 
 - 0115 (accepted 2026-12-05): r1.0 includes the run-time TX path, so record `tx` bit 4 comes from the stored calibration set (A1.12 item 3), and r1.0 is released only once M4 is closed (0036, 0109). No spec text.
@@ -281,10 +282,6 @@ annex; L12: every address of `spec/register-map.yaml` appears in B8's text, and 
 address B8 names outside Table B8-1 falls in a register of the YAML (0xFFFF, padding, excepted)
 (2026-12-01).
 
-
-Also not in force: the proposed emulator tests T-A3-E01 to -E09 and T-B10-E01 to -E05 in Annex X3
-(after the A3 and the B10 test tables), from `analysis/coverage-audit-m1-m5.md` section 3; they
-count as tests once ON8ST accepts them.
 
 ## 1.0 — version 1.0, 2026-11-21 (tag `spec-v1.0`)
 
