@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "004c5f2",
-  "sha256_of_inputs": "3bf03faee1d165842c62fc621ec19153304f2d055d8232911b75089d16cfab84"
+  "commit": "0b9f572",
+  "sha256_of_inputs": "b401f12ce58266f561bb3332a2bc374635c214711af002fed878b5d43ba9242f"
  },
  "his": {
   "commit": "069ea0b"
@@ -2415,6 +2415,55 @@
    ]
   },
   {
+   "id": "T-A1-107",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "With a simulated build P-RF-3 in mode 0, `P_rf_off` 500 mW (reference model): a set with a P-SEN-3 threshold of 600 mW gets 48 and changes nothing, one of 400 mW is accepted; a stored set with 600 mW written under a build without P-RF-3 counts P-SEN-3 as not held after the start, so `tx` bit 4 stays 0; with P-RF-3 in mode 1 the threshold has no such bound (A1.12 items 1 and 3; 0119).",
+   "reqs": [
+    "A1",
+    "A1.12"
+   ],
+   "scope": "v1.0",
+   "target": "host",
+   "also": [
+    "emulator"
+   ],
+   "needs": [],
+   "pending": [
+    "P-RF-3",
+    "P-SEN-3"
+   ],
+   "tx_part": false,
+   "notes": [
+    "spec marks it reference model; emulator only with the fixtures"
+   ]
+  },
+  {
+   "id": "T-A1-108",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "A stored set with a valid P-RX-2 and a P-SEN-6 this build refuses (a linear scale of 0, written under an earlier build; reference model): after the start DDC0 runs with P-RX-2, the P-SEN-6 registers stay invalid in `SENSOR_VALID`, `tx` bit 4 is 0, `GET_CALIBRATION` returns the set unchanged, and the log names P-SEN-6 once per start (A1.12 item 2; A1.7; 0120).",
+   "reqs": [
+    "A1",
+    "A1.12",
+    "A1.7"
+   ],
+   "scope": "v1.0",
+   "target": "host",
+   "also": [
+    "emulator"
+   ],
+   "needs": [],
+   "pending": [
+    "P-RX-2",
+    "P-SEN-6"
+   ],
+   "tx_part": false,
+   "notes": [
+    "spec marks it reference model; emulator only with the fixtures"
+   ]
+  },
+  {
    "id": "T-A1-88",
    "origin": "spec",
    "part": "A-B",
@@ -2860,11 +2909,12 @@
    "id": "T-A3-03",
    "origin": "spec",
    "part": "A-B",
-   "title": "A `LIMIT_<name>` write looser than the persistent value (C-3) is rejected with `LOOSER_LIMIT`, a stricter one accepted; writing 0 and the session end return to the persistent value; the answer carries the limit in force. For `LIMIT_SWR` and `LIMIT_PA_TEMP` this holds once the build holds S2 and T3 (0094); before, both read 0 and every write to them gets `NOT_CALIBRATED`, while `LIMIT_TX_TIME` and `LIMIT_FWD_POWER` behave as above (Table B8-2; A1.12 item 4; 0074).",
+   "title": "A `LIMIT_<name>` write looser than the persistent value (C-3) is rejected with `LOOSER_LIMIT`, a stricter one accepted; writing 0 and the session end return to the persistent value; the answer carries the limit in force. For `LIMIT_SWR` and `LIMIT_PA_TEMP` this holds once the build holds S2 and T3 (0094); before, both read 0 and every write to them gets `NOT_CALIBRATED`, while `LIMIT_TX_TIME` and `LIMIT_FWD_POWER` behave as above (Table B8-2; A1.12 item 4; 0074). For `LIMIT_FWD_POWER` the persistent value compared is the loosest band's, and the answer carries the limit in force for the band of DUC0's frequency (A3.4 rule 2; 0118).",
    "reqs": [
     "A3",
     "B8",
     "A1.12",
+    "A3.4",
     "Table B8-2",
     "0094",
     "0074"
@@ -4571,6 +4621,29 @@
    ]
   },
   {
+   "id": "T-A3-78",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "With C-3 at 50 W on 14 MHz and 100 W on every other band (reference model): `LIMIT_FWD_POWER` = 80 000 mW is accepted; with DUC0 at 14.2 MHz the answer and the limit in force are 50 000 mW, at 7.1 MHz 80 000 mW; 120 000 mW gets `LOOSER_LIMIT` (A3.4 rule 2; Table B8-2; 0118).",
+   "reqs": [
+    "A3",
+    "A3.4",
+    "B8",
+    "Table B8-2"
+   ],
+   "scope": "v1.0",
+   "target": "host",
+   "also": [
+    "emulator"
+   ],
+   "needs": [],
+   "pending": [],
+   "tx_part": true,
+   "notes": [
+    "spec marks it reference model; emulator only with the fixtures"
+   ]
+  },
+  {
    "id": "T-B3-01",
    "origin": "spec",
    "part": "A-B",
@@ -5194,6 +5267,54 @@
    "pending": [],
    "tx_part": false,
    "notes": []
+  },
+  {
+   "id": "T-B3-35",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "With the model's CH394 MAC address set to all zeros, then all ones, then a group address (reference model), discovery reply bytes 5–10 carry a locally administered unicast address (first byte bit 1 set, bit 0 clear), the same after a `RESTART`, and the log holds the fallback with the rejected value; a usable CH394 address is used as it is (B3.6; A1.7; 0117).",
+   "reqs": [
+    "B3",
+    "B3.6",
+    "A1.7"
+   ],
+   "scope": "v1.0",
+   "target": "host",
+   "also": [
+    "emulator"
+   ],
+   "needs": [],
+   "pending": [
+    "P-NET-2"
+   ],
+   "tx_part": false,
+   "notes": [
+    "spec marks it reference model; emulator only with the fixtures"
+   ]
+  },
+  {
+   "id": "T-B3-36",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "20 Set IPs alternating between two addresses within 1 s (reference model): each is applied and logged; the store gets at most one Set IP write in any 60 s, and 60 s after the last Set IP it holds the last address; a `RESTART` inside the 60 s starts with the address stored before (B3.9; A1.6 C-1; 0121).",
+   "reqs": [
+    "B3",
+    "B3.9",
+    "A1.6"
+   ],
+   "scope": "v1.0",
+   "target": "host",
+   "also": [
+    "emulator"
+   ],
+   "needs": [
+    "time.scale"
+   ],
+   "pending": [],
+   "tx_part": false,
+   "notes": [
+    "spec marks it reference model; emulator only with the fixtures"
+   ]
   },
   {
    "id": "T-B4-01",
@@ -7107,7 +7228,7 @@
    "id": "T-B8-20",
    "origin": "spec",
    "part": "A-B",
-   "title": "Writing 0 to `LIMIT_FWD_POWER` after 10 000 mW returns the answer with the limit in force at the persistent value, and RF is not stopped (B8.6).",
+   "title": "Writing 0 to `LIMIT_FWD_POWER` after 10 000 mW returns the answer with the limit in force at the persistent value (of the band of DUC0's frequency when it lies in a TX range, else the loosest band's; 0118), and RF is not stopped (B8.6).",
    "reqs": [
     "B8",
     "B8.6"

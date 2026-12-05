@@ -152,8 +152,14 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0113 | The bench's I&Q feed while a test holds PTT on the radio: each test declares quiet, zero or its own, in the keyed stage only | accepted (2026-12-05) |
 | 0114 | Return to stock over the network in r1.0: no streaming installer; a foreign UPDATE_BEGIN gets 56 whatever F1 shows; the way back through the controller only; the deviation named in A1.8a item 3 | accepted (2026-12-05) |
 | 0115 | Run-time TX calibration in r1.0: r1.0 includes the run-time TX path, tx bit 4 from the stored set (A1.12 item 3), and is released only once M4 is closed (0036) | accepted (2026-12-05) |
+| 0116 | P-RF-3's threshold mode also gives t_rf_off, the measured bound on the RF decay to P_rf_off, used in A3.9a item 3's bound and the 98.75 ms check | accepted (2026-12-05) |
+| 0117 | A MAC address when the CH394 gives none: a locally administered unicast address from the MCU's unique id, stable per unit, logged | accepted (2026-12-05) |
+| 0118 | LIMIT_FWD_POWER against the per-band persistent limit: looser only above the loosest band's C-3 value; the limit in force stays per band; the answer shows the band of DUC0 | accepted (2026-12-05) |
+| 0119 | A set value that breaks a rule against a board value of the build (P-SEN-3's threshold at or below P_rf_off, in P-RF-3 mode 0 only) gets 48 at the write and counts as not held at start | accepted (2026-12-05) |
+| 0120 | A stored set this build does not accept: the entries that pass are used, the others count as not held and are logged; the stored set is kept unchanged | accepted (2026-12-05) |
+| 0121 | Set IP's store write at most once per 60 s, the newest address written when the 60 s have passed; the address itself applied at once and logged | accepted (2026-12-05) |
 
-All numbers 0001–0115 are now in use; 0084–0115 are accepted (2026-12-05).
+All numbers 0001–0121 are now in use; 0084–0121 are accepted (2026-12-05).
 
 ## Open questions for ON8ST
 

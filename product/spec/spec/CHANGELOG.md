@@ -50,8 +50,20 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 - 0114 accepted by ON8ST on 2026-12-05 (proposal (b)).
 - 0115 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - The 14 emulator tests of the coverage audit accepted by ON8ST on 2026-12-05, as T-A3-69 to T-A3-77 and T-B10-49 to T-B10-53 (ON8ST, 2026-12-05, "accept every proposed decision as the answer sheet recommends", relayed by the openg7250 session).
+- 0116 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0117 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0118 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0119 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0120 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0121 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0073, 0074, 0075, 0076, 0077, 0078 accepted by ON8ST on 2026-11-22.
 
+- 0121 (accepted 2026-12-05): a Set IP is applied and logged at once, but stored at most once per 60 s, the newest address written when the 60 s have passed; a reset inside them starts with the last stored address. B3.9, A1.6 C-1; T-B3-36.
+- 0120 (accepted 2026-12-05): at every start each stored calibration entry is checked as a write would be now; failing entries count as not held and are logged, the rest are used, and the stored set is kept unchanged. A1.12 item 2, A1.7; T-A1-108.
+- 0119 (accepted 2026-12-05): a set value is checked against a rule joining it to a board value of the build (P-SEN-3's threshold at or below `P_rf_off`, in P-RF-3 mode 0 only): 48 at the write while the build holds P-RF-3, not held at start. A1.12 items 1 and 3, Table P-1 P-SEN-3; T-A1-107.
+- 0118 (accepted 2026-12-05): a `LIMIT_FWD_POWER` write is looser only above the loosest band's persistent value; the limit in force stays per band; the answer shows the band of DUC0's frequency. A3.4 rule 2, Table B8-2; T-A3-03, T-B8-20; T-A3-78.
+- 0117 (accepted 2026-12-05): when the CH394 gives no usable MAC address (all zeros, all ones, a group address), the radio uses a locally administered unicast address derived from the MCU's unique id, stable per unit and build, and logs it. B3.6, discovery reply bytes 5–10, A1.7, P-NET-2; T-B3-35.
+- 0116 (accepted 2026-12-05): in P-RF-3's threshold mode, `t_rf_off` is the measured bound on the RF decay to `P_rf_off`; it bounds the wait of A3.9a item 3 and enters the 98.75 ms check, while RF still counts as gone only below `P_rf_off`. Table P-1 (P-RF-3), A3.9a item 3; protocol 4 step 5.
 - 0115 (accepted 2026-12-05): r1.0 includes the run-time TX path, so record `tx` bit 4 comes from the stored calibration set (A1.12 item 3), and r1.0 is released only once M4 is closed (0036, 0109). No spec text.
 - 0114 (accepted 2026-12-05): r1.0 does not include the streaming installer; a foreign `UPDATE_BEGIN` gets 56 whatever F1 shows, and the return to stock goes through the controller. A1.8a item 3 ("Gate") names it; the installer stays specified for a later release.
 - 0113 (accepted 2026-12-05): on the radio day, in the keyed stage only, each test that holds PTT without its own I&Q declares its feed (quiet, zero or its own), logged in its result. A bench rule; no spec text.
@@ -268,6 +280,28 @@ Clarifications that change no decision, each with its commit on `spec/draft`:
 - Test rows cite their sections: 76 rows that named no section now cite the 34 sections that
   `analysis/coverage-audit-m1-m5.md` section 2 assigns them to; no test changes what it judges
   (`befde40`).
+- B4.8 `regmap_groups` bit 6: 1 once P-RF-4 is set, as 0101 point 2 and Table B8-1 group 6 say;
+  the acceptance build left the record row at "0 in this version" (2026-12-05).
+- B3.9 Set IP: the discovery rate limit (B3.2, B11.14) limits only the Discovery reply to a Set IP;
+  the Set IP itself is applied whatever the load, as "no preconditions" says (2026-12-05).
+- Table B8-3, stream reasons: the order ranks only the reasons that apply to a stream; each
+  General-packet refusal applies to the streams its section names, so the wideband byte takes none
+  (2026-12-05).
+- B3.9: 0121's write after the 60 s is flash work the radio starts on its own (B2.3), so it waits
+  while a P2 session runs; a C-1 change by `SET_CONFIG` or the C-4 fallback cancels it (2026-12-05).
+- Table P-4, P-RF-3: `P_rf_off` is above 0 in mode 0 and `t_rf_off` above 0 in both modes; such a
+  value gets 48 (fw-m2's review) (2026-12-05).
+- Table P-4, P-SEN-6: a linear law's scale is not 0; such a value gets 48 (fw review L5)
+  (2026-12-05).
+- Table P-4: the P-SEN-6 row, the encoding of 0102 point 4 (accepted 2026-12-05), which the
+  acceptance build left out; the count, the point limits and the linear interpolation follow
+  P-SEN-2 and P-PWR-1 (2026-12-05).
+- A1.12 item 1: a value of a parameter that Annex P does not yet encode does not decode, whatever
+  its bytes, and gets 48 with the whole set; it is never stored as opaque data (the reading of
+  `analysis/m5-skips-fw-de0c2e0.md`, made explicit) (2026-12-05).
+- Table P-1, P-SEN-3: the shortest CW element gap where the check runs is a consequence of
+  `t_blank` and the read period, stated for hosts, and adds no condition; the check starts
+  `t_blank` after each element in every gap (A3.9a item 6) (2026-12-05).
 - T-B6-28: the generator on one antenna port and a dummy load on the other, under the
   signal-generator rule of [HIS] HIS 90; it said a dummy load on both ports (2026-12-01).
 - Part B Sources: 0020 and 0022 are no longer marked "proposed"; both are accepted (2026-12-01).

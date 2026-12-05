@@ -1,5 +1,11 @@
 # Spec 1.1 — draft changelog
 
+> **Update 2026-12-05:** ON8ST accepted every proposed decision 0084–0115 as the answer sheet
+> recommends (spec/draft bc0335a; (a) throughout, except 0094 (b), 0113 (c), 0114 (b), 0115 (a)),
+> and the 14 emulator tests are numbered (T-A3-E01..E09 → T-A3-69..77, T-B10-E01..E05 →
+> T-B10-49..53). Where this file calls those decisions or tests "proposed", they are now accepted
+> and in force; the proposed Annex P encodings are in Table P-1.
+
 - Status: analysis, 2026-12-01. A draft, input for the spec tag that r1.0 implements. Changes
   nothing normative. The version number, the date, the tag and which proposed decisions go in
   are ON8ST's; this file only gathers every change since 1.0 in one place.
@@ -27,7 +33,9 @@ The decisions mostly concern the management channel and the store:
 - DHCP behaviour (0082, 0083);
 - what g7250ctl must pass (0070).
 
-The transmit and Annex P decisions since then (0084–0112) are all proposed.
+The transmit and Annex P decisions since then, 0084–0115, were accepted by ON8ST on 2026-12-05
+(spec/draft bc0335a), with the 14 emulator tests: a 1.1 tag now holds them too, and section 4's
+"not in force" no longer applies.
 
 ## 2. Accepted decisions (in force)
 
