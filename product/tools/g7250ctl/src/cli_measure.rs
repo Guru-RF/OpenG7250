@@ -320,6 +320,27 @@ pub enum MeasureCmd {
         #[arg(long, default_value_t = 1000.0, value_name = "HZ")]
         tone_spacing_hz: f64,
     },
+    /// Log the raw sensor words (GET_SENSORS_RAW, 0098) at a fixed rate, for protocols 3 and 4:
+    /// one CSV row per sensor per reply. Read only, no secret, no P2 session, so it runs beside a
+    /// keyed sweep of `measure pwr`.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl measure sensors-log HOST --out p-sen-2-3.1.csv --label 3.1 --rate 10 --seconds 60")]
+    SensorsLog {
+        #[command(flatten)]
+        target: Target,
+        /// The CSV to write; it must not exist.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+        /// The protocol step this run logs (3.1, 3.3, 4.1 BAND, 4.2, 4.3): the derivations select
+        /// rows by it.
+        #[arg(long, value_name = "TEXT")]
+        label: String,
+        /// Polls per second (3.1: 10).
+        #[arg(long, default_value_t = 10.0, value_name = "HZ")]
+        rate: f64,
+        /// How long to log, in seconds (3.1: 60; 4.3: 600).
+        #[arg(long, default_value_t = 60.0, value_name = "S")]
+        seconds: f64,
+    },
     /// The measurement flag of a measurement build (SET_MEASUREMENT_FLAG 0x0070, 0105): set it
     /// with a forward-power cap and a drive cap, or clear it. A release answers 16. Refused while
     /// a P2 session runs; every reset, session end and fault entry clears it.
@@ -346,6 +367,7 @@ pub enum MeasureCmd {
 
 pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
     match cmd {
+        MeasureCmd::SensorsLog { target, out, label, rate, seconds } => sensors_log_cmd(policy, target, out, label, *rate, *seconds),
         MeasureCmd::Flag { target, secret, cap_mw, drive_cap, raise, clear } => {
             let (cap, drive_cap) = if *clear { (0, 0) } else { (cap_mw.expect("clap: --cap-mw or --clear"), *drive_cap) };
             g7250ctl::measurement::guard(cap, drive_cap, *raise, &[]).map_err(|e| (exit::USAGE, e))?;
@@ -1027,7 +1049,7 @@ fn sen1_file_cmd(policy: Policy, target: &Target, a: &Sen1Args) -> Outcome {
         .reduce(f64::min)
         .ok_or((exit::USAGE, "no row with a unix_time".to_string()))? as u64;
     let encoded = d.value.encode();
-    let f = File { parameter: psen1::PARAMETER, kind: "unit", section: "2", unit: &unit, start, meta: &meta, readings: &readings, value: d.value.json(), checks: &d.checks, encoded: Some(&encoded) };
+    let f = File { parameter: psen1::PARAMETER, kind: "unit", section: "2", unit: &unit, start, meta: &meta, source: datafile::SOURCE_HP_STATUS, readings: &readings, value: d.value.json(), checks: &d.checks, encoded: Some(&encoded) };
     write_data_file(&f, a.out_dir)?;
     if f.verdict() {
         let hex: String = encoded.iter().map(|b| format!("{b:02x}")).collect();
@@ -1067,7 +1089,7 @@ fn rx1_file_cmd(policy: Policy, target: &Target, files: &[&PathBuf; 5], out_dir:
     readings.extend(datafile::readings(&rc, &vec![true; rc.rows.len()]));
     let start = (0..capture.rows.len()).filter_map(|r| capture.num(r, "capture_time")).reduce(f64::min).ok_or((exit::USAGE, "no capture row with a capture_time".to_string()))? as u64;
     let encoded = rx::encode(&params);
-    let f = File { parameter: rx1::PARAMETER, kind: "unit", section: "1", unit: &unit, start, meta: &meta, readings: &readings, value: rx1::value_json(&params), checks: &d.checks, encoded: Some(&encoded) };
+    let f = File { parameter: rx1::PARAMETER, kind: "unit", section: "1", unit: &unit, start, meta: &meta, source: datafile::SOURCE_HP_STATUS, readings: &readings, value: rx1::value_json(&params), checks: &d.checks, encoded: Some(&encoded) };
     write_data_file(&f, out_dir)?;
     if f.verdict() {
         let hex: String = encoded.iter().map(|b| format!("{b:02x}")).collect();
@@ -1093,6 +1115,52 @@ fn resettled(c: &mut g7250ctl::measure::datafile::Csv, p: &std::path::Path, sett
 }
 
 #[allow(clippy::too_many_arguments)]
+fn sensors_log_cmd(policy: Policy, target: &Target, out: &std::path::Path, label: &str, rate: f64, seconds: f64) -> Outcome {
+    use g7250ctl::measure::sensorlog;
+    if !(0.1..=50.0).contains(&rate) {
+        return Err((exit::USAGE, format!("--rate {rate}: 0.1 to 50 polls per second")));
+    }
+    if !(seconds > 0.0 && seconds <= 3600.0) {
+        return Err((exit::USAGE, format!("--seconds {seconds}: more than 0, at most 3600")));
+    }
+    if label.trim().is_empty() {
+        return Err((exit::USAGE, "--label: the protocol step, for example 3.1".into()));
+    }
+    let to = target.radio()?.addr(7251);
+    let period = Duration::from_secs_f64(1.0 / rate);
+    // One send per poll, waiting at most one period: a lost reply is counted, never retried, so
+    // the rate holds.
+    let mut c = Client::on_port(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+    c.policy = Policy { interval: period.min(policy.interval), retransmits: 0, ..policy };
+    let mut file = OpenOptions::new().write(true).create_new(true).open(out).map_err(|e| (exit::USAGE, format!("{}: {e}", out.display())))?;
+    writeln!(file, "{}", sensorlog::header()).map_err(|e| (exit::ERROR, e.to_string()))?;
+    let start = std::time::Instant::now();
+    let (mut polls, mut replies, mut rows) = (0u64, 0u64, 0u64);
+    while start.elapsed().as_secs_f64() < seconds {
+        let due = start + period * polls as u32;
+        if let Some(wait) = due.checked_duration_since(std::time::Instant::now()) {
+            std::thread::sleep(wait);
+        }
+        polls += 1;
+        let t_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+        match g7250ctl::sensors::get(&mut c, to) {
+            Ok((uptime, entries)) => {
+                replies += 1;
+                rows += entries.len() as u64;
+                file.write_all(sensorlog::rows(unix, t_ms, label, uptime, &entries).as_bytes()).map_err(|e| (exit::ERROR, e.to_string()))?;
+            }
+            Err(e) if e.exit_code() == exit::NO_REPLY => {}
+            Err(e) => return Err((e.exit_code(), format!("{e} (after {polls} polls; {} holds what was logged)", out.display()))),
+        }
+    }
+    eprintln!("{}: {polls} polls, {replies} replies, {rows} rows, label {label:?}", out.display());
+    if replies == 0 {
+        return Err((exit::NO_REPLY, format!("no reply to GET_SENSORS_RAW from {to} in {polls} polls")));
+    }
+    Ok(exit::OK)
+}
+
 fn pwr1_file_cmd(policy: Policy, target: &Target, meta_p: &std::path::Path, sweeps: &[PathBuf], settle_ms: Option<f64>, out_dir: &std::path::Path) -> Outcome {
     use g7250ctl::measure::datafile::{self, File};
     use g7250ctl::measure::pwr1;
@@ -1126,7 +1194,7 @@ fn pwr1_file_cmd(policy: Policy, target: &Target, meta_p: &std::path::Path, swee
         .reduce(f64::min)
         .ok_or((exit::STATUS, "no usable 6.2 step in the sweep files (section 6.2, keyed, with a wattmeter reading)".to_string()))? as u64;
     let encoded = pwr1::encode(&d.sets);
-    let f = File { parameter: pwr1::PARAMETER, kind: "unit", section: "6.2", unit: &unit, start, meta: &meta, readings: &readings, value: pwr1::value_json(&d.sets), checks: &d.checks, encoded: Some(&encoded) };
+    let f = File { parameter: pwr1::PARAMETER, kind: "unit", section: "6.2", unit: &unit, start, meta: &meta, source: datafile::SOURCE_HP_STATUS, readings: &readings, value: pwr1::value_json(&d.sets), checks: &d.checks, encoded: Some(&encoded) };
     write_data_file(&f, out_dir)?;
     if f.verdict() {
         let hex: String = encoded.iter().map(|b| format!("{b:02x}")).collect();

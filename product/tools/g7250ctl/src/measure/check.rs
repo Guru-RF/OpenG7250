@@ -386,7 +386,7 @@ mod tests {
         let meta = parse_meta("operator = ON8ST\nequipment = dmm, M, 1, 2026-06-01\n").unwrap();
         let csv = crate::measure::datafile::parse_csv("label,dmm_mV\np1,13800\n").unwrap();
         let r = readings(&csv, &[true]);
-        let f = File { parameter, kind: "unit", section: "2", unit: &unit, start: 1_797_328_800, meta: &meta, readings: &r, value: value.into(), checks, encoded };
+        let f = File { parameter, kind: "unit", section: "2", unit: &unit, start: 1_797_328_800, meta: &meta, source: crate::measure::datafile::SOURCE_HP_STATUS, readings: &r, value: value.into(), checks, encoded };
         (f.name(), f.json())
     }
 

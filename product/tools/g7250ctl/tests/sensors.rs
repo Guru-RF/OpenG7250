@@ -63,3 +63,50 @@ fn a_reply_of_the_wrong_length_is_exit_4() {
     assert_eq!(code, Some(4), "{text}");
     assert!(text.contains("must be 5 + 8 x 5"), "{text}");
 }
+
+/// `measure sensors-log` against the fake: a reply per poll, with the read time moving on, every
+/// third request unanswered.
+#[test]
+fn the_logger_writes_a_row_per_sensor_per_reply_and_counts_lost_replies() {
+    let (addr, _rx) = radio(Box::new(|n, d| {
+        if n % 3 == 2 {
+            return vec![];
+        }
+        let mut p = example();
+        // Uptime and every read time move on by 100 ms per request.
+        let t = 123_456 + 100 * n as u32;
+        p[..4].copy_from_slice(&t.to_be_bytes());
+        for e in 0..5 {
+            p[5 + 8 * e + 4..5 + 8 * e + 8].copy_from_slice(&(t - 6).to_be_bytes());
+        }
+        vec![reply(id_of(d), cmd_of(d), 0, &p)]
+    }));
+    let dir = std::env::temp_dir().join(format!("g7250ctl-sensors-log-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("log.csv");
+    let offset = addr.port().wrapping_sub(7251).to_string();
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl"))
+        .args(["measure", "sensors-log", "127.0.0.1", "--port-offset", &offset, "--out", out.to_str().unwrap(), "--label", "3.1", "--rate", "20", "--seconds", "0.6"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&run.stderr).into_owned();
+    assert_eq!(run.status.code(), Some(0), "{text}");
+    let csv = g7250ctl::measure::datafile::parse_csv(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(csv.header, g7250ctl::measure::sensorlog::COLUMNS.map(String::from).to_vec());
+    let polls: usize = text.split(" polls").next().and_then(|s| s.rsplit(' ').next()).and_then(|n| n.parse().ok()).unwrap();
+    let replies: usize = text.split(" replies").next().and_then(|s| s.rsplit(' ').next()).and_then(|n| n.parse().ok()).unwrap();
+    assert!((10..=13).contains(&polls), "20 polls per second for 0.6 s: {text}");
+    assert!(replies < polls && replies >= polls * 2 / 3 - 1, "every third lost, counted, not retried: {text}");
+    assert_eq!(csv.rows.len(), 5 * replies, "five sensors per reply");
+    assert_eq!(g7250ctl::measure::sensorlog::sensors(&csv, "3.1").len(), 5);
+    let s = g7250ctl::measure::sensorlog::series(&csv, "3.1", 2, 0);
+    assert!(s.windows(2).all(|w| w[1].read_ms > w[0].read_ms), "the read times move on");
+    // The file is never overwritten.
+    let again = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl"))
+        .args(["measure", "sensors-log", "127.0.0.1", "--port-offset", &offset, "--out", out.to_str().unwrap(), "--label", "3.1", "--seconds", "0.2"])
+        .output()
+        .unwrap();
+    assert_eq!(again.status.code(), Some(2));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

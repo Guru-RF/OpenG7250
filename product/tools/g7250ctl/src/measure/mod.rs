@@ -15,4 +15,5 @@ pub mod rx;
 pub mod rx1;
 pub mod rxlevel;
 pub mod sen;
+pub mod sensorlog;
 pub mod spectrum;

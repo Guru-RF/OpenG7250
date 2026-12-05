@@ -14,9 +14,11 @@ use crate::render::Json;
 pub const PROTOCOLS_COMMIT: &str = "e92b350";
 pub const FORMAT: &str = "g7250-measurement/1";
 
-/// Where the raw words came from (0.5): `GET_SENSORS_RAW` (0098) or the High Priority status
-/// (B9.3). Until 0098 is in force the loggers use the status.
+/// Where the raw words came from (0.5): the High Priority status (B9.3), which the session
+/// loggers of protocols 1, 2 and 6 read, or `GET_SENSORS_RAW` (0098), which `measure
+/// sensors-log` reads for protocols 3 and 4.
 pub const SOURCE_HP_STATUS: &str = "hp_status";
+pub const SOURCE_SENSORS_RAW: &str = "get_sensors_raw";
 
 /// One CSV, parsed: the header and the rows, each as many fields as the header.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -185,6 +187,8 @@ pub struct File<'a> {
     /// UTC start of the protocol, seconds since 1970.
     pub start: u64,
     pub meta: &'a Meta,
+    /// `SOURCE_HP_STATUS` or `SOURCE_SENSORS_RAW`.
+    pub source: &'a str,
     pub readings: &'a [Reading],
     /// The `value` object, as JSON.
     pub value: String,
@@ -235,7 +239,7 @@ impl File<'_> {
         field("equipment", Json::array(self.meta.equipment.iter().map(|e| Json::obj().s("role", &e[0]).s("model", &e[1]).s("serial", &e[2]).s("cal_date", &e[3]).end())));
         let opt = |v: Option<i64>| v.map(|v| v.to_string()).unwrap_or("null".into());
         field("conditions", Json::obj().raw("supply_mV", opt(self.meta.supply_mv)).raw("ambient_mC", opt(self.meta.ambient_mc)).end());
-        field("source", Json::str(SOURCE_HP_STATUS));
+        field("source", Json::str(self.source));
         let rows: Vec<String> = self
             .readings
             .iter()
@@ -295,7 +299,7 @@ mod tests {
     }
 
     fn file<'a>(unit: &'a Unit, meta: &'a Meta, readings: &'a [Reading], checks: &'a [Check]) -> File<'a> {
-        File { parameter: "P-SEN-1", kind: "unit", section: "2", unit, start: 1_797_328_800, meta, readings, value: "{\"n\":1}".into(), checks, encoded: Some(&[0xab, 0x01]) }
+        File { parameter: "P-SEN-1", kind: "unit", section: "2", unit, start: 1_797_328_800, meta, source: SOURCE_HP_STATUS, readings, value: "{\"n\":1}".into(), checks, encoded: Some(&[0xab, 0x01]) }
     }
 
     #[test]

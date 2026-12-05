@@ -398,6 +398,21 @@ of every sensor, with its read time.
 
 ## Measurement tools (Annex P)
 
+### The raw-word logger of protocols 3 and 4 (0098)
+
+`measure sensors-log HOST --out FILE --label STEP [--rate HZ] [--seconds S]` polls
+`GET_SENSORS_RAW` and writes one CSV row per sensor per reply.
+- Columns: `unix_time`, `t_ms` (since the run's start), `label`, `uptime_ms` (the reply's),
+  `kind`, `index`, `raw`, `read_ms` (the entry's read time, ms of uptime).
+- Read only, no secret, no P2 session: it runs beside a keyed sweep of `measure pwr`, for 3's
+  temperature log and 4's forward words.
+- Each poll is one send, waiting at most one period. A lost reply is counted, not retried, so
+  the rate holds. 3.1 is 10 per second for 60 s; 4.3 is 600 s.
+- The label names the protocol step (3.1, 3.3, `4.1 BAND`, 4.2, 4.3). The derivations of
+  protocols 3 and 4 select rows by it, so one file may hold several steps.
+- A data file built from these words carries `"source": "get_sensors_raw"` (0.5). The session
+  loggers of protocols 1, 2 and 6 keep `hp_status`.
+
 Every command that runs a P2 session first reads IDENTIFY (tag 14, the owner) over its own
 socket. It refuses to start while another host's session runs, since on fw/v2 any C&C packet
 from another IP:port takes the session over. A target with no management answer gets a note.
