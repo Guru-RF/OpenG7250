@@ -4,7 +4,7 @@
 
 All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 
-## After 1.0 (2026-11-21 to 2026-11-30; not a version)
+## After 1.0 (2026-11-21 to 2026-12-05; not a version)
 
 - 0067, 0068, 0069, 0070 and 0071 accepted by ON8ST on 2026-11-22, as they stand at `f3c15c1`.
 - The 0067 addenda (log words; full store, status 64) and the 0068 addendum (build readings)
@@ -48,8 +48,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 - 0112 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0113 accepted by ON8ST on 2026-12-05 (proposal (c)).
 - 0114 accepted by ON8ST on 2026-12-05 (proposal (b)).
+- 0115 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0073, 0074, 0075, 0076, 0077, 0078 accepted by ON8ST on 2026-11-22.
 
+- 0115 (accepted 2026-12-05): r1.0 includes the run-time TX path, so record `tx` bit 4 comes from the stored calibration set (A1.12 item 3), and r1.0 is released only once M4 is closed (0036, 0109). No spec text.
 - 0114 (accepted 2026-12-05): r1.0 does not include the streaming installer; a foreign `UPDATE_BEGIN` gets 56 whatever F1 shows, and the return to stock goes through the controller. A1.8a item 3 ("Gate") names it; the installer stays specified for a later release.
 - 0113 (accepted 2026-12-05): on the radio day, in the keyed stage only, each test that holds PTT without its own I&Q declares its feed (quiet, zero or its own), logged in its result. A bench rule; no spec text.
 - 0112 (accepted 2026-12-05): a measurement build takes its bias while keyed from P-PWR-5 in the stored calibration set, also when the set is incomplete. Annex P "Measurement build"; T-A1-106 new.
@@ -279,9 +281,6 @@ annex; L12: every address of `spec/register-map.yaml` appears in B8's text, and 
 address B8 names outside Table B8-1 falls in a register of the YAML (0xFFFF, padding, excepted)
 (2026-12-01).
 
-Not changes in force: the proposed decisions 0084–0115 and the draft encodings of Annex P
-(Tables P-2, P-3 and P-4, marked "proposed, not in force") wait for ON8ST; they are listed in
-`product-handover.md`.
 
 Also not in force: the proposed emulator tests T-A3-E01 to -E09 and T-B10-E01 to -E05 in Annex X3
 (after the A3 and the B10 test tables), from `analysis/coverage-audit-m1-m5.md` section 3; they
