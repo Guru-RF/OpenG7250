@@ -6,6 +6,12 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 
 ## After 1.1 (from 2026-12-06; not a version)
 
+Editorial:
+- A3.9b item 6: a tune cycle that ends during the relay wait, before RF, keyed nothing, so
+  `TX_STATE`'s last unkey reason stays as it was; `ATU_STATE` shows the end (fw-m2's question)
+  (2026-12-06).
+
+Decisions:
 - 0122 accepted by ON8ST on 2026-12-06 (proposal (b)).
 - 0122 (accepted 2026-12-06): P-ATU-1 is a board value, built into the firmware like P-ANT-1, never
   data of a set; a set entry for it gets 48 as a board id; tuned states stay in RAM (0103). Table

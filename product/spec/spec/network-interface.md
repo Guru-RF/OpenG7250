@@ -2145,7 +2145,9 @@ C5.7) and is not latched (0032). Once they are set, `ATU_TUNE` (B10.9) and
    11 (ATU tune cycle ended); an abort by `ATU_TUNE` = 0 or a stop request (item 1; part C
    C5.7) gives 1 (TX request released), with `ATU_STATE` 4; the ATU tune time gives 4 with
    limit id `LIMIT_ATU_TIME`; a keyed timeout, a limit or a drop give their own reasons (2, 4,
-   5).
+   5). A cycle that ends before RF, during the relay wait of item 2, keyed nothing: `TX_STATE`'s
+   last unkey reason changes only at an unkey, so it stays as it was, and `ATU_STATE` 4 (or the
+   state the end gives) shows the end; item 7 applies as after any end.
 7. **After the cycle** (0022 §38, §66). At every end of the cycle, once RF is gone (A3.9a
    item 1), the RF path MUST return to the unkeyed state of A3.1b for the receive frequency,
    as after every unkey; the next key applies A3.1b again for the TX frequency. A cycle that
