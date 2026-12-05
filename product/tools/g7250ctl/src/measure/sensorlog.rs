@@ -43,15 +43,25 @@ pub struct Point {
     /// The CSV row it came from.
     pub row: usize,
     pub t_ms: f64,
+    /// The reply's uptime, ms.
+    pub uptime_ms: u32,
     pub raw: u16,
     pub read_ms: u32,
+}
+
+impl Point {
+    /// How old the word was when the reply went: the reply's uptime less the entry's read time
+    /// (0098), ms.
+    pub fn age_ms(&self) -> u32 {
+        self.uptime_ms.wrapping_sub(self.read_ms)
+    }
 }
 
 /// The readings of sensor (`kind`, `index`) in the rows labelled `label`, in time order.
 pub fn series(csv: &Csv, label: &str, kind: u8, index: u8) -> Vec<Point> {
     let mut v: Vec<Point> = (0..csv.rows.len())
         .filter(|&r| csv.text(r, "label") == Some(label) && csv.num(r, "kind") == Some(kind as f64) && csv.num(r, "index") == Some(index as f64))
-        .filter_map(|r| Some(Point { row: r, t_ms: csv.num(r, "t_ms")?, raw: csv.num(r, "raw")? as u16, read_ms: csv.num(r, "read_ms")? as u32 }))
+        .filter_map(|r| Some(Point { row: r, t_ms: csv.num(r, "t_ms")?, uptime_ms: csv.num(r, "uptime_ms")? as u32, raw: csv.num(r, "raw")? as u16, read_ms: csv.num(r, "read_ms")? as u32 }))
         .collect();
     v.sort_by(|a, b| a.t_ms.total_cmp(&b.t_ms));
     v

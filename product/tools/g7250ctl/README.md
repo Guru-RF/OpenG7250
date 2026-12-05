@@ -421,22 +421,30 @@ of every sensor, with its read time.
 `measure sen2-file HOST --meta meta.txt --log LOG.csv --sensors SENSORS.csv --out-dir DIR`
 writes the P-SEN-2 data file. P-SEN-2 is a board value (0094 (b)): the tool prints its Table P-1
 bytes for the spec change and writes nothing to the radio, and the file has no `encoded`.
-- **Step 1:** the read period of each sensor `GET_SENSORS_RAW` lists, from the log's rows
-  labelled 3.1 (unkeyed, 10 polls a second, 60 s): the median interval between changes of the
-  entry's read time, in the radio's uptime.
+- **Step 1** runs while the radio reads its sensors on its own clock: during a P2 session (a run
+  bit, nothing keyed: `g7250ctl p2 session HOST --seconds 70` beside the logger) or with the
+  measurement flag set (spec c7d7100). Otherwise the firmware reads on demand, and a poll would
+  measure itself.
+- **The read period** of each sensor `GET_SENSORS_RAW` lists, from the log's rows labelled 3.1
+  (unkeyed, 10 polls a second, 60 s): the largest age of its word over the run, the reply's
+  uptime less the entry's read time (spec 6c0e125). It approaches the period from below at 1 ms
+  resolution, whatever the poll rate, so a 10 ms period is measured at 10 polls a second too.
 - **The sensor file** (CSV, one row per sensor): `kind`, `index`, `step` (3.2, 3.3 or 3.4),
   `measured_us` (the scope rise time of 3.2 and 3.4, or the time constant of 3.3),
-  `detection_readings` (fw's count, step 5), `reaction_us` and `processing_us` (Table A3-2's
-  reaction time for the limit that uses the sensor, and the firmware's processing time), `note`.
-- **Response:** `measured_us` plus the read period. **Detection:** the read period times
-  `detection_readings`, rounded up to ms.
+  `detection_ms` (the sensor's detection time as fw states it for the build, step 5),
+  `reaction_us` and `processing_us` (Table A3-2's reaction time for the limit that uses the
+  sensor, and the firmware's processing time), `note`.
+- **Response:** `measured_us` plus the read period. **Detection:** `detection_ms` as given.
 - **Checks:**
   - 3-a: each response within its reaction time less the processing time;
-  - 3-b: each read period stable within 10 % (each half of the run against the whole), over a
-    run of at least 59 s;
-  - ctl's own: 3-sensors (a row for every listed sensor), 3-poll (the period is longer than 1.5
-    poll periods; at 10 polls a second a read period at or below about 150 ms is not
-    resolved), 3-rules (Table P-4).
+  - 3-b: each read period stable within 10 % (the largest age of each 30 s half against the
+    whole run's), over a run of at least 59 s;
+  - ctl's own:
+    - 3-agree: where the period is longer than the poll interval, the median interval between
+      changes of the read time agrees with it within 10 %;
+    - 3-detection: each detection time at least its read period (step 5);
+    - 3-sensors: a row for every listed sensor;
+    - 3-rules: Table P-4.
 
 ### P-SEN-3: RF while not keyed (protocol 4)
 

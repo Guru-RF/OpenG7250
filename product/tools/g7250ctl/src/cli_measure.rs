@@ -330,11 +330,12 @@ pub enum MeasureCmd {
         /// The operator's meta file: operator, serial, supply_mV, ambient_mC, equipment lines.
         #[arg(long, value_name = "FILE")]
         meta: PathBuf,
-        /// The `measure sensors-log` CSV with step 1 (label 3.1: unkeyed, 10 per second, 60 s).
+        /// The `measure sensors-log` CSV with step 1 (label 3.1: unkeyed, 10 per second, 60 s,
+        /// during a P2 session or with the measurement flag set).
         #[arg(long, value_name = "FILE")]
         log: PathBuf,
-        /// The sensor file, one row per sensor: kind, index, step, measured_us,
-        /// detection_readings, reaction_us, processing_us, note.
+        /// The sensor file, one row per sensor: kind, index, step, measured_us, detection_ms,
+        /// reaction_us, processing_us, note.
         #[arg(long, value_name = "FILE")]
         sensors: PathBuf,
         /// Folder for the data file; the file must not exist.

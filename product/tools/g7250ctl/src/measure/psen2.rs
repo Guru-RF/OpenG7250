@@ -7,13 +7,20 @@
 //!
 //! Inputs:
 //! - the `measure sensors-log` CSV with the rows of step 1 (label `3.1`: unkeyed, 10 polls a
-//!   second for 60 s), which lists the sensors `GET_SENSORS_RAW` has;
+//!   second for 60 s, while the radio reads on its own clock: during a P2 session or with the
+//!   measurement flag set; spec c7d7100), which lists the sensors `GET_SENSORS_RAW` has;
 //! - the operator's sensor file, a CSV with one row per sensor (`SENSOR_COLUMNS`):
 //!   - `measured_us`: the scope rise time of steps 2 and 4, or the time constant of step 3;
-//!   - `detection_readings`: the readings fw's build needs to judge a sensor missing, stuck or
-//!     out of range (step 5, stated by fw);
+//!   - `detection_ms`: the sensor's detection time, as fw states it for the build (step 5; the
+//!     firmware judges by time, not by a count of readings);
 //!   - `reaction_us` and `processing_us`: the reaction time of Table A3-2 for the limit that
 //!     uses the sensor, and the firmware's processing time (check 3-a).
+//!
+//! The read period (step 1, spec 6c0e125) is the largest age of the word seen over the run:
+//! reply uptime less read time (0098). It approaches the period from below at 1 ms resolution
+//! whatever the poll rate, so a period shorter than the poll interval is measured too (A1.10
+//! caps replies at 20 a second). Where the period is longer than the poll interval, the median
+//! interval between changes of the read time must agree with it within 10 %.
 
 use crate::measure::datafile::{Check, Csv};
 use crate::measure::sensorlog::{self, median};
@@ -23,7 +30,7 @@ pub const PARAMETER: &str = "P-SEN-2";
 pub const STEP1: &str = "3.1";
 /// Step 1 logs for 60 s; a log shorter than this (1 s of slack) fails 3-b.
 pub const MIN_SPAN_MS: f64 = 59_000.0;
-pub const SENSOR_COLUMNS: [&str; 8] = ["kind", "index", "step", "measured_us", "detection_readings", "reaction_us", "processing_us", "note"];
+pub const SENSOR_COLUMNS: [&str; 8] = ["kind", "index", "step", "measured_us", "detection_ms", "reaction_us", "processing_us", "note"];
 
 /// One sensor's entry of Table P-4.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -76,29 +83,28 @@ pub fn value_json(e: &[Entry]) -> String {
     format!("{{\"sensors\":[{}]}}", rows.join(","))
 }
 
-/// The read period of one sensor from step 1: the median interval between successive changes of
-/// its read time (in the radio's uptime, ms), with the medians of the run's two halves for 3-b.
+/// The read period of one sensor from step 1: the largest age of its word over the run, and over
+/// each half (3-b); and the median interval between changes of its read time, for the
+/// agreement check where the period is longer than the poll interval.
 pub struct Period {
-    pub median_ms: f64,
-    pub halves_ms: (f64, f64),
-    pub changes: usize,
+    pub max_age_ms: u32,
+    pub halves_ms: (u32, u32),
+    pub change_ms: Option<f64>,
     pub rows: Vec<usize>,
 }
 
 pub fn period(log: &Csv, kind: u8, index: u8) -> Option<Period> {
     let s = sensorlog::series(log, STEP1, kind, index);
-    let mut changes: Vec<(f64, u32)> = Vec::new();
+    let mid = (s.first()?.t_ms + s.last()?.t_ms) / 2.0;
+    let max = |f: &dyn Fn(&&sensorlog::Point) -> bool| s.iter().filter(f).map(|p| p.age_ms()).max();
+    let mut changes: Vec<u32> = Vec::new();
     for p in &s {
-        if changes.last().is_none_or(|c| c.1 != p.read_ms) {
-            changes.push((p.t_ms, p.read_ms));
+        if changes.last() != Some(&p.read_ms) {
+            changes.push(p.read_ms);
         }
     }
-    let gaps: Vec<(f64, f64)> = changes.windows(2).map(|w| (w[1].0, w[1].1.wrapping_sub(w[0].1) as f64)).collect();
-    let all: Vec<f64> = gaps.iter().map(|g| g.1).collect();
-    let mid = (s.first()?.t_ms + s.last()?.t_ms) / 2.0;
-    let first: Vec<f64> = gaps.iter().filter(|g| g.0 <= mid).map(|g| g.1).collect();
-    let second: Vec<f64> = gaps.iter().filter(|g| g.0 > mid).map(|g| g.1).collect();
-    Some(Period { median_ms: median(&all)?, halves_ms: (median(&first)?, median(&second)?), changes: changes.len(), rows: s.iter().map(|p| p.row).collect() })
+    let gaps: Vec<f64> = changes.windows(2).map(|w| w[1].wrapping_sub(w[0]) as f64).collect();
+    Some(Period { max_age_ms: max(&|_| true)?, halves_ms: (max(&|p| p.t_ms <= mid)?, max(&|p| p.t_ms > mid)?), change_ms: median(&gaps), rows: s.iter().map(|p| p.row).collect() })
 }
 
 /// The poll period of step 1: the median interval between successive polls (distinct `t_ms`).
@@ -116,6 +122,10 @@ pub struct Derived {
     pub used_sensors: Vec<bool>,
 }
 
+fn within(a: f64, b: f64, pct: f64) -> bool {
+    (a - b).abs() <= pct / 100.0 * b
+}
+
 pub fn derive(log: &Csv, sensors: &Csv) -> Derived {
     let mut checks = Vec::new();
     let mut used_log = vec![false; log.rows.len()];
@@ -125,34 +135,39 @@ pub fn derive(log: &Csv, sensors: &Csv) -> Derived {
     let poll = poll_ms(log);
     let row_of = |k: u8, i: u8| (0..sensors.rows.len()).find(|&r| sensors.num(r, "kind") == Some(k as f64) && sensors.num(r, "index") == Some(i as f64));
     let mut entries = Vec::new();
-    let (mut missing, mut unstable, mut unresolved, mut slow) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut missing, mut unstable, mut disagree, mut slow, mut early) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for &(k, i) in &listed {
         let name = format!("kind {k} index {i}");
         let Some(p) = period(log, k, i) else {
-            unstable.push(format!("{name}: too few changes of its read time in step 1"));
+            unstable.push(format!("{name}: no reading in one half of step 1"));
             continue;
         };
         p.rows.iter().for_each(|&r| used_log[r] = true);
-        let read_us = (p.median_ms * 1000.0).round() as u32;
-        if (p.halves_ms.0 - p.median_ms).abs() > 0.1 * p.median_ms || (p.halves_ms.1 - p.median_ms).abs() > 0.1 * p.median_ms {
-            unstable.push(format!("{name}: {:.1} ms overall, halves {:.1} and {:.1} ms", p.median_ms, p.halves_ms.0, p.halves_ms.1));
+        let whole = p.max_age_ms as f64;
+        if !within(p.halves_ms.0 as f64, whole, 10.0) || !within(p.halves_ms.1 as f64, whole, 10.0) {
+            unstable.push(format!("{name}: {} ms over the run, halves {} and {} ms", p.max_age_ms, p.halves_ms.0, p.halves_ms.1));
         }
-        if let Some(poll) = poll
-            && p.median_ms <= 1.5 * poll
+        if let (Some(poll), Some(change)) = (poll, p.change_ms)
+            && whole > poll
+            && !within(change, whole, 10.0)
         {
-            unresolved.push(format!("{name}: {:.1} ms at a poll period of {poll:.1} ms", p.median_ms));
+            disagree.push(format!("{name}: largest age {} ms, median change interval {change:.1} ms", p.max_age_ms));
         }
+        let read_us = p.max_age_ms.saturating_mul(1000);
         let Some(r) = row_of(k, i) else {
             missing.push(name);
             continue;
         };
         used_sensors[r] = true;
-        let (Some(measured), Some(readings)) = (sensors.num(r, "measured_us"), sensors.num(r, "detection_readings")) else {
-            missing.push(format!("{name} (measured_us or detection_readings empty)"));
+        let (Some(measured), Some(detection)) = (sensors.num(r, "measured_us"), sensors.num(r, "detection_ms")) else {
+            missing.push(format!("{name} (measured_us or detection_ms empty)"));
             continue;
         };
         let response_us = (measured.max(0.0) + read_us as f64).round() as u32;
-        let detection_ms = (read_us as f64 * readings.max(0.0) / 1000.0).ceil() as u32;
+        let detection_ms = detection.max(0.0).round() as u32;
+        if (detection_ms as u64) * 1000 < read_us as u64 {
+            early.push(format!("{name}: detection {detection_ms} ms < read period {} ms", p.max_age_ms));
+        }
         match (sensors.num(r, "reaction_us"), sensors.num(r, "processing_us")) {
             (Some(reaction), Some(processing)) if response_us as f64 <= reaction - processing => {}
             (Some(reaction), Some(processing)) => slow.push(format!("{name}: response {response_us} us > {reaction} - {processing} us")),
@@ -165,14 +180,11 @@ pub fn derive(log: &Csv, sensors: &Csv) -> Derived {
     checks.push(Check::new(
         "3-b",
         !listed.is_empty() && unstable.is_empty() && span >= MIN_SPAN_MS,
-        if span < MIN_SPAN_MS { format!("step 1 logged {:.1} s; it is 60 s", span / 1000.0) } else { detail(&unstable, "every read period stable within 10 % (each half of the 60 s against the whole)") },
+        if span < MIN_SPAN_MS { format!("step 1 logged {:.1} s; it is 60 s", span / 1000.0) } else { detail(&unstable, "every read period stable within 10 % (the largest age of each half against the whole run's)") },
     ));
-    checks.push(Check::new(
-        "3-poll",
-        unresolved.is_empty(),
-        detail(&unresolved, "every read period is longer than 1.5 poll periods, so the poll rate resolves it"),
-    ));
+    checks.push(Check::new("3-agree", disagree.is_empty(), detail(&disagree, "where a read period is longer than the poll interval, the median change interval agrees with it within 10 %")));
     checks.push(Check::new("3-a", !entries.is_empty() && slow.is_empty(), detail(&slow, "every response time is within its reaction time less the processing time (Table A3-2)")));
+    checks.push(Check::new("3-detection", !entries.is_empty() && early.is_empty(), detail(&early, "every detection time is at least its read period (step 5)")));
     let rules = rule_errors(&entries);
     checks.push(Check::new("3-rules", rules.is_empty(), detail(&rules, "Table P-4 rules hold")));
     Derived { entries, checks, used_log, used_sensors }
@@ -184,12 +196,13 @@ mod tests {
     use crate::measure::datafile::parse_csv;
     use crate::sensors::SensorRaw;
 
-    /// A step 1 log: 10 polls a second for `secs`; sensor (0,0) read every `p0` ms, (2,0) every
-    /// `p2` ms (its period doubling after half the run when `drift`).
+    /// A step 1 log: polls every 100 ms of the host's clock, the radio's uptime moving 101 ms a
+    /// poll, so the polls fall at every phase of the reads; sensor (0,0) read every `p0` ms, (2,0)
+    /// every `p2` ms (doubling after half the run when `drift`).
     fn log(secs: u32, p0: u32, p2: u32, drift: bool) -> Csv {
         let mut t = sensorlog::header() + "\n";
         for n in 0..secs * 10 {
-            let up = 10_000 + n * 100;
+            let up = 10_000 + n * 101;
             let p2 = if drift && n >= secs * 5 { p2 * 2 } else { p2 };
             let e = [SensorRaw { kind: 0, index: 0, raw: 100, read_ms: up - up % p0 }, SensorRaw { kind: 2, index: 0, raw: 2000, read_ms: up - up % p2 }];
             t += &sensorlog::rows(0.0, n as f64 * 100.0, STEP1, up, &e);
@@ -201,18 +214,27 @@ mod tests {
         parse_csv(&format!("{}\n{rows}", SENSOR_COLUMNS.join(","))).unwrap()
     }
 
-    const BOTH: &str = "0,0,3.2,800,3,1000000,1000,forward\n2,0,3.3,4000000,3,6000000,100000,temperature\n";
+    const BOTH: &str = "0,0,3.2,800,1500,1000000,1000,forward\n2,0,3.3,4000000,3000,6000000,100000,temperature\n";
 
     #[test]
-    fn read_periods_responses_and_detection() {
+    fn read_periods_from_the_largest_age() {
         let d = derive(&log(60, 500, 1000, false), &sensors(BOTH));
         assert!(d.checks.iter().all(|c| c.pass), "{:?}", d.checks);
-        assert_eq!(d.entries, [Entry { kind: 0, index: 0, read_period_us: 500_000, response_us: 500_800, detection_ms: 1500 }, Entry { kind: 2, index: 0, read_period_us: 1_000_000, response_us: 5_000_000, detection_ms: 3000 }]);
+        // The largest age reaches the period less 1 ms (1 ms resolution, from below).
+        assert_eq!(d.entries, [Entry { kind: 0, index: 0, read_period_us: 499_000, response_us: 499_800, detection_ms: 1500 }, Entry { kind: 2, index: 0, read_period_us: 999_000, response_us: 4_999_000, detection_ms: 3000 }]);
         assert!(d.used_log.iter().all(|u| *u) && d.used_sensors.iter().all(|u| *u));
         let b = encode(&d.entries);
         assert_eq!(b.len(), 1 + 14 * 2);
-        assert_eq!(&b[..7], &[2, 0, 0, 0, 0x07, 0xA1, 0x20], "count, kind, index, 500 000 us");
+        assert_eq!(&b[..7], &[2, 0, 0, 0, 0x07, 0x9D, 0x38], "count, kind, index, 499 000 us");
         assert!(crate::json::parse(&value_json(&d.entries)).is_ok());
+    }
+
+    #[test]
+    fn a_period_shorter_than_the_poll_interval_is_measured() {
+        // Forward read every 10 ms, as in a session; polled every 100 ms.
+        let d = derive(&log(60, 10, 1000, false), &sensors(BOTH));
+        assert!(d.checks.iter().all(|c| c.pass), "{:?}", d.checks);
+        assert_eq!(d.entries[0].read_period_us, 9_000);
     }
 
     #[test]
@@ -224,16 +246,29 @@ mod tests {
         // 30 s logged: 3-b.
         let d = derive(&log(30, 500, 1000, false), &sensors(BOTH));
         assert!(fail(&d, "3-b").is_some_and(|t| t.contains("logged 29.9 s")), "{:?}", d.checks);
-        // A sensor read every 100 ms, polled every 100 ms: not resolved.
-        let d = derive(&log(60, 100, 1000, false), &sensors(BOTH));
-        assert!(fail(&d, "3-poll").is_some_and(|t| t.contains("kind 0 index 0")), "{:?}", d.checks);
-        // A sensor without its row, and a response too slow for its limit.
-        let d = derive(&log(60, 500, 1000, false), &sensors("0,0,3.2,9900,3,10000,1000,\n"));
+        // A sensor without its row, a response too slow for its limit, a detection time below
+        // the read period.
+        let d = derive(&log(60, 500, 1000, false), &sensors("0,0,3.2,9900,400,10000,1000,\n"));
         assert!(fail(&d, "3-sensors").is_some_and(|t| t == "kind 2 index 0"), "{:?}", d.checks);
-        assert!(fail(&d, "3-a").is_some_and(|t| t.contains("response 509900 us > 10000 - 1000")), "{:?}", d.checks);
+        assert!(fail(&d, "3-a").is_some_and(|t| t.contains("response 508900 us > 10000 - 1000")), "{:?}", d.checks);
+        assert!(fail(&d, "3-detection").is_some_and(|t| t.contains("detection 400 ms < read period 499 ms")), "{:?}", d.checks);
         // No step 1 rows at all.
         let empty = parse_csv(&(sensorlog::header() + "\n")).unwrap();
         assert!(fail(&derive(&empty, &sensors(BOTH)), "3-sensors").is_some_and(|t| t.contains("no step 1 rows")));
+    }
+
+    #[test]
+    fn the_change_interval_must_agree_with_the_age() {
+        // Ages that say 499 ms, read times that change every 1000 ms: they disagree.
+        let mut t = sensorlog::header() + "\n";
+        for n in 0..600u32 {
+            let up = 10_000 + n * 101;
+            let read = up - up % 1000;
+            let e = [SensorRaw { kind: 0, index: 0, raw: 1, read_ms: read }];
+            t += &sensorlog::rows(0.0, n as f64 * 100.0, STEP1, read + (up % 500), &e);
+        }
+        let d = derive(&parse_csv(&t).unwrap(), &sensors(BOTH));
+        assert!(d.checks.iter().any(|c| c.id == "3-agree" && !c.pass && c.detail.contains("median change interval 1000.0 ms")), "{:?}", d.checks);
     }
 
     #[test]
