@@ -508,7 +508,11 @@ impl Session {
         self.send_hp()
     }
 
-    /// Stop the session (B5.4): run clear.
+    /// Stop the session (B5.4): run clear. The stop packet carries the state in force (DDC0 and
+    /// DUC0 words, drive, attenuator) with PTT clear, never defaults, and takes the next High
+    /// Priority number (B11.6a). The radio applies none of its other fields (0108); sending the
+    /// state in force keeps the packet honest for any reader of it, and a radio from before 0108
+    /// still finds the state this host ran with at a restart.
     pub fn stop(&mut self) -> io::Result<()> {
         // Taken over: the session is the other host's now, and a run-clear packet would take it.
         if self.taken_over {
