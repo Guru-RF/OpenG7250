@@ -19,8 +19,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 - 0083 accepted by ON8ST on 2026-11-27 (proposal (a)).
 - 0084 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0085 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0086 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0073, 0074, 0075, 0076, 0077, 0078 accepted by ON8ST on 2026-11-22.
 
+- 0086 (accepted 2026-12-05): one drive path for every TX source (PTT with DUC I&Q, CWX, KEY); the tune cycle uses the tune power. B10.8, A3.4c, A3.9a item 6 wording; T-B10-48 new.
 - 0085 (accepted 2026-12-05): once P-PWR-1 is set, the drive is capped at the key, before RF, at the drive that maps to *L* for the band; the closed loop stays as the backstop. A3.4 rule 4, Table P-1 P-PWR-1; T-A3-64 new.
 - 0084 (accepted 2026-12-05): a `tx_band` entry whose limit in force is 0 W is not a transmit range in force: no key, a retune into it unkeys (reason 4, `LIMIT_TX_FREQ`), `ATU_TUNE` `NOT_KEYABLE`. A1.6 C-6, A3.1a, Table A3-2; T-A1-28, T-A1-87, T-A3-16, T-B8-16, T-B10-12 extended; T-A3-63 new.
 - 0067 (accepted 2026-11-22; testbench finding SF-31): what an image of this firmware must be. A1.8

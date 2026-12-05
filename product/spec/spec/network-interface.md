@@ -2,7 +2,7 @@
 
 - Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
 - Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0085, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0085 on 2026-12-05),
+  (`product-handover.md`); after 1.0 also 0067–0086, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0086 on 2026-12-05),
   listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
   radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
   gate G6 (0011).
@@ -1558,7 +1558,7 @@ every sample the DUC transmits, so it knows the envelope of the signal before th
 same sliding 100 ms window as the coupler measurement, aligned to it by the delay from the DUC
 input to the coupler (pending hardware P-TIM-1; HIS-18), the safety core MUST compute the **digital crest factor**
 *CF* = max(I² + Q²) / mean(I² + Q²) of the samples fed to the DUC, whatever the TX source: the
-host's DUC I&Q after the drive scaling, the keyer's CW waveform, the tune carrier. The **PEP
+host's DUC I&Q at the drive in force, the keyer's CW waveform, the tune carrier. The **PEP
 estimate** is the measured mean forward power × *CF*; with no RF in the window (mean of the
 samples 0) it is 0. Where the detector delivers no PEP (HIS-11), the safety core MUST enforce
 PEP estimate ≤ *L* for every TX mode class, so a declared class never stands in for the
@@ -2020,7 +2020,7 @@ relay of A3.9.
    RF-commanded interval; `t_blank` is at least the time of item 1; pending hardware (P-SEN-3; HIS-11, HIS-12). For
    this check alone, "keyed" means RF commanded:
    - **PTT with DUC I&Q.** RF is commanded by the samples fed to the DUC (A3.4c: the host's
-     DUC I&Q after the drive scaling, and the zero samples fed during an underflow, B10.5).
+     DUC I&Q at the drive in force, and the zero samples fed during an underflow, B10.5).
      Inside the PTT transmission RF is commanded from the PTT key (B10.5b) up to the last
      sample with I or Q non-zero, and ends there; the check runs from `t_blank` after that
      sample (or after the PTT key if no non-zero sample has been fed yet) until the next
@@ -3742,6 +3742,16 @@ pending hardware (P-TIM-2; HIS-18); a full FIFO discards whole packets (B11.7). 
 not an underflow (B10.5).
 
 B10.8 **Drive level.** High Priority byte 345 is honoured; mapping to power pending hardware (P-PWR-1; HIS-12);
+the drive level sets the forward power of every TX source, PTT with DUC I&Q, CWX and KEY,
+through that mapping; `REDUCE` lowers the drive in force for whichever source is keyed, below the
+host's drive level, which the radio never changes (0007 rule 4): for forward power and supply
+voltage until the value is back inside its limit, for SWR and PA temperature to the drive that
+P-PWR-1 maps to `P_swr` or `P_temp` (A3.4a), over a change of source within one transmission; the
+drive in force is the lower of the two; the step of the loop is the firmware's choice, bounded by
+the reaction times of Table A3-2; the tune carrier is under the same caps and loop, at the lower of
+the tune power and the reduced drive; the ATU tune cycle alone uses the tune
+power (A3.9b item 3); whether the drive acts by DAC channel 1, by scaling the DUC samples or both
+is the firmware's choice within P-PWR-1 (0086);
 `REDUCE` lowers drive on the radio side without changing the host's value (0007 rule 4).
 
 B10.9 **Other TX paths** (0007, Decision 6; A3.7):
@@ -4862,6 +4872,7 @@ accepts them.
 | T-B10-45 | Strict character spacing: with bit [6] set, a paddle pressed 1.5 *T* after the end of a mark and held starts its element 3 *T* after that end; one pressed at 1.5 *T* and released at 2.5 *T* starts nothing; with bit [6] clear a paddle pressed at 1.5 *T* starts its element at once, within 5 ms (B10.5a items 4, 5; 0046). |
 | T-B10-46 | Iambic, dash paddle held: (a) dot paddle also pressed during the dash mark and both released before its end: mode A ends after the dash, mode B sends one dot after it and stops; (b) dot paddle pressed and released during the dash mark while the dash paddle stays held: mode A sends another dash, mode B a dot and then dashes; (c) dot paddle pressed only during the space after the dash: no dot from memory in either mode, the decision point sees what is held (B10.5a item 4; 0046). |
 | T-B10-47 | An ATU tune cycle (reference model with a complete calibration set) that ends tuned gives `TX_STATE` unkey reason 11 and `ATU_STATE` 3; one that ends failed by itself reason 11 and `ATU_STATE` 4; one aborted by `ATU_TUNE` = 0, and one aborted by a stop request, reason 1 and `ATU_STATE` 4; one stopped by the ATU tune time reason 4 with limit id 8 (A3.9b item 6; 0047). |
+| T-B10-48 | With CWX at drive 128 and at drive 255 (reference model with a simulated P-PWR-1), the forward power is the power P-PWR-1 maps each drive to, bounded by *L* (A3.4); with a simulated forward power over the bound during CWX, `REDUCE` lowers the keyer's power and byte 345 reads unchanged (B10.8; 0086). |
 
 **Proposed emulator tests (T-B10-E01 to -E05).** Proposed, not in force: the emulator counterparts of tests whose
 only target is the radio (`analysis/coverage-audit-m1-m5.md` section 3), on the test bench as
