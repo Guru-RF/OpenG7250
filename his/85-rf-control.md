@@ -87,9 +87,10 @@ them is of the 74HC595 kind (HYPOTHESIS).
 ## PTT and key inputs (HIGH)
 
 - PH6: PTT input. PH3, PH4: CW key or paddle contacts.
-- PH6 is active low, with a pull-up: PTT pressed pulls it low (PROBABLE: the
-  stock firmware configures it so). Radio check: the level at PH6 with the PTT
-  contact open and closed.
+- PH6 is active low: PTT pressed pulls it low (PROBABLE). A board pull-up on
+  PH6 is not known, so the product enables the MCU's internal pull-up unless
+  one is found. Radio checks: the level at PH6 with the PTT contact open and
+  closed; the resistance of PH6 to VDD with power off (`90-needs-hardware.md`).
 - RX-only firmware MUST NOT transmit on any change of these inputs.
 
 ## Keying: lines, levels and constraints
