@@ -610,7 +610,8 @@ pub mod values {
     }
 
     /// Record `tx` bit 4 (A1.12 item 3; 0094 (b) items 4 and 6): the stored set's entries hold
-    /// every unit value of the freeze rule and the firmware accepts the set ([`super::accepted`]),
+    /// every unit value of the freeze rule, each held as the write would judge it now
+    /// ([`super::entry_held`]; 0120: one failing entry elsewhere does not count against it),
     /// and this build holds the rest of the rule ([`build_holds`]; none yet). The freeze rule and
     /// its two sides are `g7250_safety::freeze`.
     pub fn tx_bit_4(set_entries: &[u8]) -> bool {
@@ -625,7 +626,12 @@ pub mod values {
     /// [`tx_bit_4`] with both judgements given: which unit values count as having an encoding,
     /// and which board values the build holds (host tests).
     pub fn tx_bit_4_judged(set_entries: &[u8], encoded: impl Fn(&str) -> bool, build_holds: impl Fn(&str) -> bool) -> bool {
-        super::accepted_judged(set_entries, &encoded) && g7250_safety::freeze::tx_calibrated_by(|id| encoded(id) && g7250_proto::mgmt::payload::calibration_value(set_entries, id).is_some(), build_holds)
+        // 0120: each entry of the rule held on its own (as the write would judge it now); a
+        // failing entry elsewhere in the set does not take bit 4 away.
+        g7250_safety::freeze::tx_calibrated_by(
+            |id| g7250_proto::mgmt::payload::calibration_value(set_entries, id).is_some_and(|v| super::entry_held(id.as_bytes(), v, &encoded, BUILD_P_RF_3)),
+            build_holds,
+        )
     }
 
     /// Host tests of the mechanism: the build's side by name, and every unit value counted as
@@ -774,6 +780,30 @@ pub fn relay_timing(p_rf_2: &[u8], p_rf_3: &[u8]) -> Option<g7250_safety::relays
     };
     let t = Timing { t_settle_us: u32_at(p_rf_2, 0), recommand_before_settled: p_rf_2[4] == 1, rf_gone };
     t.within_key_latency().then_some(t)
+}
+
+/// One stored entry judged on its own, as `SET_CALIBRATION` would judge it now (0120; A1.12
+/// items 1 and 2): a unit id with an encoding (`encoded`), its value decoding (P-RX-2, P-SEN-1 by
+/// their decoders, the others by Table P-4), and the rules joining it to the build's values
+/// ([`joins_build`], 0119). An entry that fails counts as not held; the others are used.
+pub fn entry_held(id: &[u8], v: &[u8], encoded: impl Fn(&str) -> bool, build_p_rf_3: Option<&[u8]>) -> bool {
+    let Ok(name) = core::str::from_utf8(id) else { return false };
+    if !matches!(values::kind(id), Some(values::Kind::Unit)) || !encoded(name) {
+        return false;
+    }
+    let decodes = match id {
+        b"P-RX-2" => RxCal::decode(v).is_ok(),
+        b"P-SEN-1" => PSen1::decode(v).is_ok(),
+        // A unit id counted as encoded by a host test with no decoder yet (P-ATU-1): any bytes.
+        _ => p4::checker(id).is_none_or(|c| c(v).is_ok()),
+    };
+    decodes && joins_build(id, v, build_p_rf_3)
+}
+
+/// The ids of a stored set's entries that are not held at this start (0120): each logged once
+/// per start (A1.7). The stored set itself is kept as it is.
+pub fn failing_entries(entries: &[u8]) -> impl Iterator<Item = &[u8]> {
+    payload::calibration_entries(entries).flatten().filter(|(id, v)| !entry_held(id, v, values::set_value_encoded, values::BUILD_P_RF_3)).map(|(id, _)| id)
 }
 
 /// Whether the firmware accepts a set's entries as `SET_CALIBRATION` judges them (A1.12 item 1):
@@ -1461,6 +1491,39 @@ mod tests {
         use crate::telemetry::regular_reads;
         assert!(!regular_reads(false, false, false), "TX disabled, no flag, no live check: on demand");
         assert!(regular_reads(true, false, false) && regular_reads(false, true, false) && regular_reads(false, false, true));
+    }
+
+    #[test]
+    fn at_start_each_stored_entry_is_judged_on_its_own_failures_not_held_and_named_the_rest_used_0120_t_a1_108() {
+        use g7250_safety::freeze::{FREEZE_RULE, Held};
+        let build: std::vec::Vec<&str> = FREEZE_RULE.iter().filter(|e| e.1 == Held::Build).map(|e| e.0).collect();
+        // Every unit value of the rule but P-ATU-1 (no encoding): counted as encoded by the test.
+        let enc = |id: &str| id == "P-ATU-1" || values::set_value_encoded(id);
+        let holds = |id: &str| build.contains(&id);
+        let good = freeze_unit_values();
+        // A set stored by an earlier firmware: a broken P-SEN-5 (outside the rule, 0096) and a board
+        // id. Today's write would refuse it whole; at start only those two entries are not held.
+        let mut stored = good.clone();
+        stored.push(("P-SEN-5", std::vec![0]));
+        stored.push(("P-TIM-2", std::vec![0, 0, 16, 0, 0, 0, 78, 32]));
+        let s = set_owned(&stored);
+        assert!(!accepted_judged(&s[8..], enc), "the write refuses it whole");
+        assert!(values::tx_bit_4_judged(&s[8..], enc, holds), "the rest is held: bit 4 from the rule's entries");
+        let failing: std::vec::Vec<&[u8]> = failing_entries(&s[8..]).collect();
+        assert_eq!(failing, [&b"P-ATU-1"[..], b"P-SEN-5", b"P-TIM-2"], "named once each, in the set's order");
+        // P-RX-2 and P-SEN-1 still used.
+        assert!(rx_cal_of_set(&s).is_some() && p_sen_1_of_set(&s).is_some());
+        // A broken entry of the rule: not held, so bit 4 is 0; the others still used.
+        let mut bad = good.clone();
+        bad.iter_mut().find(|e| e.0 == "P-RF-2").unwrap().1 = std::vec![0, 0, 0, 0, 0];
+        let s = set_owned(&bad);
+        assert!(!values::tx_bit_4_judged(&s[8..], enc, holds));
+        assert!(failing_entries(&s[8..]).any(|id| id == b"P-RF-2"));
+        assert!(rx_cal_of_set(&s).is_some() && p_sen_1_of_set(&s).is_some());
+        // A clean set: nothing failing but P-ATU-1, which has no encoding.
+        assert_eq!(failing_entries(&set_owned(&good)[8..]).collect::<std::vec::Vec<_>>(), [&b"P-ATU-1"[..]]);
+        let without: std::vec::Vec<_> = good.iter().filter(|e| e.0 != "P-ATU-1").cloned().collect();
+        assert_eq!(failing_entries(&set_owned(&without)[8..]).count(), 0);
     }
 
     #[test]

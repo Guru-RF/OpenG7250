@@ -801,6 +801,15 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     // cause (0104 point 2).
     log_compactions(mgmt, server);
     server.log.push(Instant::now().as_millis(), format_args!("{start_note}"));
+    // 0120 (A1.12 item 2; T-A1-108): each stored calibration entry that today's checks refuse is
+    // not held; named once per start. The stored set stays as it is.
+    if let Ok(h) = g7250_proto::mgmt::payload::parse_set_calibration(mgmt.calibration.get(32..).unwrap_or(&[])) {
+        let now = Instant::now().as_millis();
+        for id in g7250_radio::calset::failing_entries(h.entries) {
+            let id = core::str::from_utf8(id).unwrap_or("?");
+            server.log.push(now, format_args!("calibration: stored {id} fails today's checks; not held"));
+        }
+    }
     // Unreadable store words (double ECC error, 0065 point 5; T-A1-87): logged once per start,
     // with each item that then had no readable record. No fault, no reset.
     if mgmt.store_unreadable > 0 {
