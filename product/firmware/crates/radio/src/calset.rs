@@ -613,7 +613,7 @@ pub mod values {
     /// [`tx_bit_4`] with both judgements given: which unit values count as having an encoding,
     /// and which board values the build holds (host tests).
     pub fn tx_bit_4_judged(set_entries: &[u8], encoded: impl Fn(&str) -> bool, build_holds: impl Fn(&str) -> bool) -> bool {
-        super::accepted(set_entries) && g7250_safety::freeze::tx_calibrated_by(|id| encoded(id) && g7250_proto::mgmt::payload::calibration_value(set_entries, id).is_some(), build_holds)
+        super::accepted_judged(set_entries, &encoded) && g7250_safety::freeze::tx_calibrated_by(|id| encoded(id) && g7250_proto::mgmt::payload::calibration_value(set_entries, id).is_some(), build_holds)
     }
 
     /// Host tests of the mechanism: the build's side by name, and every unit value counted as
@@ -625,8 +625,8 @@ pub mod values {
     /// Whether a unit value of the freeze rule has an encoding the firmware checks (A1.12 items 1
     /// and 3: "held and accepted"; fw-m2's review of 9bb9003, point 2): P-SEN-1 and P-RX-2 by
     /// their own decoders, the others by Table P-1's (`p4::checker`). A unit value with no
-    /// encoding fixed is taken into a set as any bytes (A1.12 item 5: fixed when it is set), but
-    /// never counts as held: today P-ATU-1 (HIS-08). Fail closed.
+    /// encoding fixed does not decode, so a set holding it gets 48 ([`super::holds_unencoded_value`];
+    /// A1.12 item 1, spec 7f0dd4f): today P-ATU-1 (HIS-08). Fail closed.
     pub fn set_value_encoded(id: &str) -> bool {
         matches!(id, "P-SEN-1" | "P-RX-2") || super::p4::checker(id.as_bytes()).is_some()
     }
@@ -771,7 +771,26 @@ pub fn relay_timing(p_rf_2: &[u8], p_rf_3: &[u8]) -> Option<g7250_safety::relays
 /// that this one would refuse never counts. Unknown ids and the structure are the write's own
 /// checks before this.
 pub fn accepted(entries: &[u8]) -> bool {
-    rx_cal(entries).is_ok() && !holds_board_value(entries) && p_sen_1(entries).is_ok() && check_table_p4(entries).is_ok()
+    accepted_judged(entries, values::set_value_encoded)
+}
+
+/// [`accepted`] with the judgement of which unit values have an encoding given (host tests of the
+/// mechanism, as [`values::tx_bit_4_judged`]).
+pub fn accepted_judged(entries: &[u8], encoded: impl Fn(&str) -> bool) -> bool {
+    rx_cal(entries).is_ok() && !holds_board_value(entries) && !holds_unencoded_by(entries, encoded) && p_sen_1(entries).is_ok() && check_table_p4(entries).is_ok()
+}
+
+/// A set entry for a unit value whose encoding Annex P does not fix yet (today P-ATU-1, HIS-08):
+/// it does not decode, whatever its bytes, so the set gets 48 and is not stored (A1.12 items 1
+/// and 5, spec 7f0dd4f; Table M-5). Never opaque data.
+pub fn holds_unencoded_value(entries: &[u8]) -> bool {
+    holds_unencoded_by(entries, values::set_value_encoded)
+}
+
+fn holds_unencoded_by(entries: &[u8], encoded: impl Fn(&str) -> bool) -> bool {
+    payload::calibration_entries(entries).flatten().any(|(id, _)| {
+        matches!(values::kind(id), Some(values::Kind::Unit)) && core::str::from_utf8(id).map_or(true, |id| !encoded(id))
+    })
 }
 
 /// A set entry that is not a unit value under 0094 (b) point 6: a board id or a "—" id, never data
@@ -1197,7 +1216,8 @@ mod tests {
         let build: std::vec::Vec<&str> = FREEZE_RULE.iter().filter(|e| e.1 == Held::Build).map(|e| e.0).collect();
         let vals = freeze_unit_values();
         let full = set_owned(&vals);
-        assert!(accepted(&full[8..]), "every value decodes");
+        assert!(accepted_judged(&full[8..], |_| true), "every value decodes, P-ATU-1 counted as encoded");
+        assert!(!accepted(&full[8..]), "P-ATU-1 has no encoding in Annex P: 48 (spec 7f0dd4f)");
         assert!(tx_bit_4_with(&full[8..], &build), "the set's part and the build's part");
         // This build holds no part: no set sets bit 4.
         assert!(BUILD_HOLDS.is_empty());
@@ -1214,7 +1234,7 @@ mod tests {
         // by an earlier firmware that this one refuses).
         let mut bad = vals.clone();
         bad[0].1 = std::vec![0, 0, 0, 0, 0]; // P-RF-2 t_settle 0
-        assert!(!accepted(&set_owned(&bad)[8..]));
+        assert!(!accepted_judged(&set_owned(&bad)[8..], |_| true));
         assert!(!tx_bit_4_with(&set_owned(&bad)[8..], &build));
     }
 
@@ -1314,26 +1334,37 @@ mod tests {
     }
 
     #[test]
-    fn a_unit_value_with_no_encoding_fixed_never_counts_as_held_so_p_atu_1_keeps_bit_4_at_0_review_point_2() {
+    fn a_unit_value_with_no_encoding_in_annex_p_gets_48_whatever_its_bytes_so_p_atu_1_keeps_bit_4_at_0_spec_7f0dd4f() {
+        // A1.12 item 1 (spec 7f0dd4f, answer 7): a value of a parameter whose encoding Annex P
+        // does not fix does not decode, whatever its bytes; the set gets 48 and is not stored,
+        // never opaque data. Today that is P-ATU-1 (HIS-08) among the unit values.
         use g7250_safety::freeze::{FREEZE_RULE, Held};
         let set_ids: std::vec::Vec<&str> = FREEZE_RULE.iter().filter(|e| e.1 == Held::Set).map(|e| e.0).collect();
         let unencoded: std::vec::Vec<&str> = set_ids.iter().copied().filter(|id| !values::set_value_encoded(id)).collect();
         assert_eq!(unencoded, ["P-ATU-1"], "the unit values of the rule with no encoding fixed");
+        let unit_unencoded: std::vec::Vec<&str> = values::UNIT.iter().copied().filter(|id| !values::set_value_encoded(id)).collect();
+        assert_eq!(unit_unencoded, ["P-ATU-1"], "and among every unit value");
         let all_build: std::vec::Vec<&str> = FREEZE_RULE.iter().filter(|e| e.1 == Held::Build).map(|e| e.0).collect();
         let every = |id: &str| values::build_holds_by(&all_build, |_| Some(true), id);
         let full = set_owned(&freeze_unit_values());
         let tim2 = [0u8, 0, 16, 0, 0, 0, 78, 32];
-        // A set holding every unit value, P-ATU-1 as opaque bytes, and a build holding its whole
-        // part: bit 4 stays 0 and the Measured is NONE, whatever bytes P-ATU-1 carries.
-        for atu in [&[1u8][..], &[0; 16], &[0xFF; 3]] {
+        for atu in [&[1u8][..], &[0; 16], &[0xFF; 3], &[]] {
             let mut vals = freeze_unit_values();
             vals.iter_mut().find(|e| e.0 == "P-ATU-1").unwrap().1 = atu.to_vec();
             let s = set_owned(&vals);
-            assert!(accepted(&s[8..]), "taken into the set (A1.12 item 5)");
+            assert!(!accepted(&s[8..]), "48: {atu:?}");
+            assert!(holds_unencoded_value(&s[8..]));
             assert!(!values::tx_bit_4_by(&s[8..], every), "never held: {atu:?}");
             assert_eq!(measured_by(&s, every, Some(&tim2)), g7250_safety::tx::Measured::NONE);
+            // Alone too.
+            assert!(!accepted(&set(&[("P-ATU-1", atu)])[8..]));
         }
-        // Once P-ATU-1 has an encoding (counted here by the test), the same set gives bit 4.
+        // Without P-ATU-1 the rest is accepted; bit 4 still needs it.
+        let without: std::vec::Vec<_> = freeze_unit_values().into_iter().filter(|e| e.0 != "P-ATU-1").collect();
+        assert!(accepted(&set_owned(&without)[8..]));
+        assert!(!holds_unencoded_value(&set_owned(&without)[8..]));
+        assert!(!values::tx_bit_4_by(&set_owned(&without)[8..], every));
+        // Once P-ATU-1 has an encoding (counted here by the test), the full set gives bit 4.
         assert!(values::tx_bit_4_judged(&full[8..], |id| id == "P-ATU-1" || values::set_value_encoded(id), every));
     }
 
