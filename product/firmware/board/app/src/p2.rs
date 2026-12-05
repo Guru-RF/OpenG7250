@@ -881,7 +881,9 @@ impl P2 {
                     // RF-path change, deferred while keyed, and in a gap between CW elements it
                     // ends the hang delay (reason 6) and applies (Table B7-2; A3.9, A3.4d); ignored
                     // until P-RF-4 is set. The chain B write is the board's (P-RF-4 pending).
-                    let keyed = self.key.keyed().is_some();
+                    // An edge waiting for the relays counts too: a change then refuses it, not
+                    // latched, and applies (A3.9a item 3; T-A3-30).
+                    let keyed = self.key.keyed().is_some() || self.key.relay_wait().is_some();
                     if self.regs.frontend.on_packet_rf(p, keyed, || self.key.rf_path_change(&mut self.tx, &mut rf)) {
                         self.push_frontend();
                     }
