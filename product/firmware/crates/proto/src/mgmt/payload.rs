@@ -900,6 +900,9 @@ pub fn well_formed(cmd: super::Command, p: &[u8]) -> bool {
         C::SetCalibration => p.len() <= 1024 && parse_set_calibration(p).is_ok(),
         // 0098: the request is empty; a payload is malformed (A1.4, 0056).
         C::GetSensorsRaw => p.is_empty(),
+        // 0105 (spec/draft a321d95): the power cap, u32 mW PEP (0 clears the flag), then the
+        // drive cap, u8 0-255: 5 bytes.
+        C::SetMeasurementFlag => p.len() == 5,
         _ => true,
     }
 }

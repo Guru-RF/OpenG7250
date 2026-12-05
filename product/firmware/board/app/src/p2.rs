@@ -379,6 +379,9 @@ impl P2 {
                 3 => Some(g7250_safety::limits::ModeClass::Am),
                 _ => None,
             },
+            // Proposed 0112: P-PWR-5 of the stored set for a measurement build's key under the
+            // flag. Not wired (0105's board wiring waits on ON8ST; no key is made in this build).
+            set_bias: None,
         }
     }
 

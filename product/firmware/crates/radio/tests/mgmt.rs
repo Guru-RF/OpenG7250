@@ -121,11 +121,13 @@ struct World {
     rng_fails: bool,
     /// The board's GET_SENSORS_RAW reply (proposed 0098).
     sensors_raw: Vec<u8>,
+    /// A measurement build (0105).
+    measurement_build: bool,
 }
 
 impl World {
     fn new() -> Self {
-        World { id: Identify { model: b"G7250", mac: [2, 0, 0, 0, 0x72, 0x50], versions: [1, 0, 44, 1, 1], active_level: 1, ..Default::default() }, n: 0, secret: None, p2: false, armed: false, c3_lost: false, prx2_candidates: false, up: Model::default(), config: vec![1, 1, 0], own: OWN, flags: 0, rng_fails: false, sensors_raw: Vec::new() }
+        World { id: Identify { model: b"G7250", mac: [2, 0, 0, 0, 0x72, 0x50], versions: [1, 0, 44, 1, 1], active_level: 1, ..Default::default() }, n: 0, secret: None, p2: false, armed: false, c3_lost: false, prx2_candidates: false, up: Model::default(), config: vec![1, 1, 0], own: OWN, flags: 0, rng_fails: false, sensors_raw: Vec::new(), measurement_build: false }
     }
     fn call(&mut self, srv: &mut Server, src: ([u8; 4], u16), d: &[u8], now: u64) -> Option<(u32, Status, Vec<u8>)> {
         let mut n = self.n;
@@ -145,6 +147,7 @@ impl World {
             c3_lost: self.c3_lost,
             prx2_candidates: self.prx2_candidates,
             sensors_raw: &self.sensors_raw,
+            measurement_build: self.measurement_build,
             ..common::ctx(now, &self.id, &mut rng, &mut self.up)
         };
         let mut out = [0u8; mgmt::MAX_REPLY];
@@ -1762,4 +1765,134 @@ fn get_sensors_raw_needs_no_auth_works_without_a_session_and_changes_nothing_009
     assert!(decode_sensors_raw(&[0, 0, 0, 5, 1, 0]).is_err());
     // A request with a payload is malformed: 17 (A1.4 "Malformed payload"; 0056).
     assert_eq!(w.call(&mut s, HOST, &req(30, Command::GetSensorsRaw, &[0]), 1200).unwrap().1, Status::Malformed);
+}
+
+#[test]
+fn a_set_holding_only_p_pwr_5_is_stored_and_a_bad_length_gets_48_0112() {
+    // 0112 point 3: the operator sets the bias step by step with a set holding P-PWR-5 (an
+    // incomplete set, A1.12); its value per Table P-4 (proposed 0106), any other length 48.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let entry = |v: &[u8]| {
+        let mut e = vec![0, 0, 0, 1, 0, 7];
+        e.extend_from_slice(b"P-PWR-5");
+        e.extend_from_slice(&(v.len() as u16).to_be_bytes());
+        e.extend_from_slice(v);
+        e
+    };
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetCalibration, &entry(&[0, 1, 0, 2, 0]), 0).0, Status::InvalidConfig);
+    assert!(s.take_effects().is_empty(), "nothing stored");
+    let good = entry(&[0, 100, 0, 200, 1, 44]);
+    let (st, _) = authed(&mut w, &mut s, HOST, 20, Command::SetCalibration, &good, 10);
+    assert_eq!(st, Status::Ok);
+    match &s.take_effects()[0] {
+        Effect::SetCalibration(v) => assert_eq!(g7250_radio::calset::p_pwr_5_of_set(v), Some([100, 200, 300])),
+        e => panic!("{e:?}"),
+    }
+}
+
+#[test]
+fn set_measurement_flag_in_a_release_is_an_unknown_command_0105() {
+    // 0105: only a measurement build knows 0x0070; a release answers 16 whatever the payload,
+    // signed or not, and nothing changes.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    s.take_effects();
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetMeasurementFlag, &5000u32.to_be_bytes(), 0).0, Status::UnknownCommand);
+    assert_eq!(w.call(&mut s, HOST, &req(20, Command::SetMeasurementFlag, &[1]), 10).unwrap().1, Status::UnknownCommand);
+    assert!(s.take_effects().is_empty());
+    assert_eq!(s.measurement_cap(), 0);
+}
+
+#[test]
+fn set_measurement_flag_in_a_measurement_build_follows_0105() {
+    use g7250_radio::mgmt::Effect;
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    w.measurement_build = true;
+    s.take_effects();
+    // The request (0105 as amended, spec/draft a321d95): the power cap (u32, mW PEP), then the
+    // drive cap (u8); the reply gives both in force.
+    let cap = |v: u32, d: u8| [&v.to_be_bytes()[..], &[d]].concat();
+    let mut t = 0u64;
+    let mut id = 0u32;
+    // 250 ms apart: two replies per send stay under 20 per second per source (Table M-6).
+    let mut send = |w: &mut World, s: &mut Server, p: &[u8]| {
+        t += 250;
+        id += 10;
+        authed(w, s, HOST, id, Command::SetMeasurementFlag, p, t)
+    };
+    // Any length but 5: 17, before authentication; the old 4-byte form too.
+    assert_eq!(w.call(&mut s, HOST, &req(1, Command::SetMeasurementFlag, &[0, 0, 5]), 0).unwrap().1, Status::Malformed);
+    assert_eq!(w.call(&mut s, HOST, &req(3, Command::SetMeasurementFlag, &1000u32.to_be_bytes()), 0).unwrap().1, Status::Malformed);
+    assert_eq!(w.call(&mut s, HOST, &req(5, Command::SetMeasurementFlag, &[0; 6]), 0).unwrap().1, Status::Malformed);
+    // Unauthenticated: 32 (no trailer) as any authenticated command.
+    assert_eq!(w.call(&mut s, HOST, &req(7, Command::SetMeasurementFlag, &cap(1000, 10)), 1).unwrap().1, Status::AuthRequired);
+    // A first setting since the start above 5 W or above drive 25: 48, nothing changes.
+    assert_eq!(send(&mut w, &mut s, &cap(5_001, 25)).0, Status::InvalidConfig);
+    assert_eq!(send(&mut w, &mut s, &cap(5_000, 26)).0, Status::InvalidConfig);
+    assert!(s.take_effects().is_empty());
+    assert_eq!((s.measurement_cap(), s.measurement_drive_cap()), (0, 0));
+    // 57 in a P2 session, 50 while armed or keyed.
+    w.p2 = true;
+    assert_eq!(send(&mut w, &mut s, &cap(5_000, 25)).0, Status::P2SessionRuns);
+    w.p2 = false;
+    w.armed = true;
+    assert_eq!(send(&mut w, &mut s, &cap(5_000, 25)).0, Status::Armed);
+    w.armed = false;
+    // 5 W and drive 25: set; the reply is both caps in force.
+    let (st, p) = send(&mut w, &mut s, &cap(5_000, 25));
+    assert_eq!((st, p.as_slice()), (Status::Ok, &cap(5_000, 25)[..]));
+    assert_eq!(s.take_effects().as_slice(), &[Effect::MeasurementFlag(5_000, 25)]);
+    assert_eq!((s.measurement_cap(), s.measurement_drive_cap()), (5_000, 25));
+    // Later settings may raise the power cap to the highest band maximum (100 W), never beyond,
+    // and the drive cap to 255.
+    assert_eq!(send(&mut w, &mut s, &cap(20_000, 255)).0, Status::Ok);
+    assert_eq!(send(&mut w, &mut s, &cap(100_001, 255)).0, Status::InvalidConfig);
+    assert_eq!((s.measurement_cap(), s.measurement_drive_cap()), (20_000, 255), "unchanged by the refusal");
+    // 0 clears it, whatever the drive byte; the reply says 0, 0.
+    let (st, p) = send(&mut w, &mut s, &cap(0, 99));
+    assert_eq!((st, p.as_slice()), (Status::Ok, &cap(0, 0)[..]));
+    assert_eq!((s.measurement_cap(), s.measurement_drive_cap()), (0, 0));
+    // The log lines are in a measurement build's image only (radio feature measurement).
+    let log: Vec<String> = log_texts(&mut w, &mut s, 20_000);
+    #[cfg(feature = "measurement")]
+    {
+        assert!(log.iter().any(|l| l == "measurement flag set: cap 5000 mW, drive cap 25 by 192.168.1.5:50000"));
+        assert!(log.iter().any(|l| l == "measurement flag cleared by 192.168.1.5:50000"));
+    }
+    #[cfg(not(feature = "measurement"))]
+    assert!(!log.iter().any(|l| l.contains("measurement flag")), "no measurement text without the feature");
+    // A session end or fault: the board clears the server's copy, both caps.
+    assert_eq!(send(&mut w, &mut s, &cap(5_000, 25)).0, Status::Ok);
+    s.clear_measurement();
+    assert_eq!((s.measurement_cap(), s.measurement_drive_cap()), (0, 0));
+}
+
+#[test]
+fn the_drive_under_the_flag_is_the_lowest_of_byte_345_reduce_and_the_drive_cap_0105() {
+    // 0105 as amended (a321d95): the drive in force is the lowest of the host's byte 345, the drive
+    // REDUCE leaves and the drive cap; with P-PWR-1 in the set the drive cap no longer applies.
+    use g7250_radio::mgmt::write::measurement_drive;
+    for host in [0u8, 10, 25, 200, 255] {
+        for reduced in [0u8, 20, 255] {
+            for drive_cap in [0u8, 25, 255] {
+                assert_eq!(measurement_drive(host, reduced, drive_cap, false), host.min(reduced).min(drive_cap));
+                assert_eq!(measurement_drive(host, reduced, drive_cap, true), host.min(reduced));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_measurement_cap_per_band_keeps_50_mhz_at_0_w_0105() {
+    use g7250_radio::mgmt::write::{highest_band_max_mw, measurement_band_cap};
+    assert_eq!(highest_band_max_mw(), 100_000);
+    assert_eq!(measurement_band_cap(5_000, 0), 5_000, "1.8 MHz: the cap");
+    assert_eq!(measurement_band_cap(100_000, 4), 100_000);
+    assert_eq!(measurement_band_cap(5_000, 9), 0, "50 MHz: 0 W until P-PWR-2");
+    assert_eq!(measurement_band_cap(5_000, 99), 0, "no such band");
 }

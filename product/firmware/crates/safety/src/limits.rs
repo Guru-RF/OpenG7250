@@ -43,6 +43,20 @@ pub struct Thresholds {
 }
 
 impl Thresholds {
+    /// The provisional values of a measurement build (0105 point 5), each stricter than any
+    /// expected final value: SWR `UNKEY` above 2.0 (S1 = S2, so no REDUCE step), evaluated at any
+    /// forward power; PA temperature `UNKEY` with inhibit at 60 °C (WARN and the cap there too; no
+    /// T4 step). A row still needs its sensor law (P-SEN-1): without one no sample reaches it, the
+    /// limit is not available, and the power cap of the flag stays at 5 W.
+    #[cfg(feature = "measurement")]
+    pub const fn provisional() -> Thresholds {
+        Thresholds {
+            swr: Some(SwrLimits { s1_x1000: 2000, s2_x1000: 2000, p_min_mw: 0, p_swr_mw: 1 }),
+            pa_temp: Some(TempLimits { t_mc: [60_000, 60_000, 60_000, i32::MAX], hyst_mc: 5_000, p_temp_mw: u32::MAX }),
+            ..Thresholds::PENDING
+        }
+    }
+
     /// This build: every row waits for its values (Annex P).
     pub const PENDING: Thresholds = Thresholds { swr: None, pa_temp: None, fwd: None, supply: None, current_ma: None, sensors: None, rf_not_keyed: None };
 }

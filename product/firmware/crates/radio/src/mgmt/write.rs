@@ -65,6 +65,33 @@ pub fn closed_bands(config: &[u8]) -> u16 {
     m
 }
 
+/// The first measurement cap after a start is at most this (0105 point 4): 5 W PEP.
+pub const MEASUREMENT_FIRST_CAP_MW: u32 = 5_000;
+
+/// The first drive cap after a start is at most this (0105 as amended, spec/draft a321d95): 25 of
+/// 255, about 10 % of full scale; a later setting between sessions may raise it to 255.
+pub const MEASUREMENT_FIRST_DRIVE_CAP: u8 = 25;
+
+/// The drive in force under the measurement flag (0105, a321d95): the lowest of the host's byte
+/// 345, the drive `REDUCE` leaves (0086) and the flag's drive cap. With P-PWR-1 in the stored set
+/// the drive cap no longer applies (the power cap then acts through the drive map, 0085).
+pub fn measurement_drive(host: u8, reduced: u8, drive_cap: u8, p_pwr_1_in_set: bool) -> u8 {
+    let d = host.min(reduced);
+    if p_pwr_1_in_set { d } else { d.min(drive_cap) }
+}
+
+/// The highest `tx_band` maximum, mW PEP (Table A3-0; record `tx_band`, 0.1 W): no measurement cap
+/// may exceed it (0105 point 4).
+pub fn highest_band_max_mw() -> u32 {
+    crate::record::TX_BANDS.iter().map(|b| b.2 as u32 * 100).max().unwrap_or(0)
+}
+
+/// The measurement cap in force on `tx_band` entry `band` (0105): the lower of the cap and that
+/// band's maximum, so 50 MHz stays at 0 W until P-PWR-2; it acts as a persistent C-3 power limit.
+pub fn measurement_band_cap(cap_mw: u32, band: usize) -> u32 {
+    crate::record::TX_BANDS.get(band).map_or(0, |b| cap_mw.min(b.2 as u32 * 100))
+}
+
 /// The request holds a C-3 item (A1.6 C-3: tags 7 to 10).
 fn has_c3(c: &Config) -> bool {
     c.max_tx_time_ms.is_some() || c.band_limit.iter().any(|l| l.is_some()) || c.swr_s2_x100.is_some() || c.pa_temp_t3.is_some()
@@ -93,6 +120,9 @@ pub enum Effect {
     ClearCalibration,
     /// Commanded reset after the reply (A1.9).
     Restart(Reason),
+    /// Set (power cap in mW PEP, drive cap 0-255) or clear (0, 0) the measurement flag (0105,
+    /// a321d95; measurement builds).
+    MeasurementFlag(u32, u8),
     /// Factory reset (Table A1-4) between steps 4 and 5 of the commanded reset, then the reset.
     FactoryReset,
     /// `UPDATE_BEGIN` accepted: the P2 session ends, streams stop, arms are refused with
@@ -200,6 +230,50 @@ impl<W: Words> Server<W> {
         }
     }
 
+    /// `SET_MEASUREMENT_FLAG` (0105 as amended, spec/draft a321d95; a measurement build only, the
+    /// release answer is in `handle`): the power cap (u32, mW PEP; 0 clears the flag), then the
+    /// drive cap (u8). 57 during a P2 session, 50 while armed or keyed; 48, changing nothing, for
+    /// a first setting since the start above 5 W or above drive 25, or a power cap above the
+    /// highest band maximum. Reply: both caps in force (0, 0 with no flag). Logged with the source
+    /// and both caps.
+    pub(super) fn set_measurement_flag(&mut self, src: Addr, payload: &[u8], ctx: &mut Ctx<'_>, p: &mut [u8]) -> (Status, usize) {
+        let now = ctx.now_ms;
+        let (a, b, c, d) = ip(src.0);
+        let Ok([c0, c1, c2, c3, drive]) = <[u8; 5]>::try_from(payload) else { return (Status::Malformed, 0) };
+        let cap = u32::from_be_bytes([c0, c1, c2, c3]);
+        if ctx.p2_session {
+            return (Status::P2SessionRuns, 0);
+        }
+        if ctx.armed {
+            return (Status::Armed, 0);
+        }
+        let first = !self.measurement_set_once;
+        if cap > highest_band_max_mw() || (first && cap != 0 && (cap > MEASUREMENT_FIRST_CAP_MW || drive > MEASUREMENT_FIRST_DRIVE_CAP)) {
+            return (Status::InvalidConfig, 0);
+        }
+        // The log text is in a measurement build's image only (feature `measurement`, which the
+        // app's turns on): a release image holds none of it (board check-no-test-text.py FORBID).
+        #[cfg(feature = "measurement")]
+        if cap == 0 {
+            self.log.push(now, format_args!("measurement flag cleared by {a}.{b}.{c}.{d}:{}", src.1));
+        } else {
+            self.log.push(now, format_args!("measurement flag set: cap {cap} mW, drive cap {drive} by {a}.{b}.{c}.{d}:{}", src.1));
+        }
+        #[cfg(not(feature = "measurement"))]
+        let _ = (now, a, b, c, d);
+        if cap != 0 {
+            self.measurement_set_once = true;
+        }
+        // Clearing clears both caps.
+        let drive = if cap == 0 { 0 } else { drive };
+        self.measurement_cap = cap;
+        self.measurement_drive_cap = drive;
+        let _ = self.effects.push(Effect::MeasurementFlag(cap, drive));
+        p[..4].copy_from_slice(&cap.to_be_bytes());
+        p[4] = drive;
+        (Status::Ok, 5)
+    }
+
     /// `SET_FIRST_SECRET` (A1.10): only in the one-time window while no secret is set.
     pub(super) fn set_first_secret(&mut self, src: Addr, payload: &[u8], ctx: &mut Ctx<'_>) -> (Status, usize) {
         let now = ctx.now_ms;
@@ -284,6 +358,7 @@ impl<W: Words> Server<W> {
                 Ok(_) => (Status::NotSupported, 0),
                 Err(_) => (Status::InvalidConfig, 0),
             },
+            Command::SetMeasurementFlag => self.set_measurement_flag(src, req.payload, ctx, p),
             Command::SetCalibration | Command::ClearCalibration => {
                 // Structure (17) is checked before authentication (0056). Then, in the Table
                 // A1-3 order, 58, 57, 50, and the values (48: an id outside Annex P, A1.12).

@@ -1188,6 +1188,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         update: &mut crate::update::Port { u: &mut mgmt.update, store: mgmt.store.as_mut() },
                         prx2_candidates: cfg!(feature = "prx2-candidate"),
                         sensors_raw: &raw_buf[..raw_n],
+                        measurement_build: cfg!(feature = "measurement"),
                     };
                     // A datagram longer than the buffer arrives cut off; the header still decides
                     // (A1.4: 19 for a declared length above 1000, else 17 for the length mismatch).
