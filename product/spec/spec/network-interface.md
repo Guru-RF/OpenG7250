@@ -2,7 +2,7 @@
 
 - Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
 - Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0094, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0094 on 2026-12-05),
+  (`product-handover.md`); after 1.0 also 0067–0095, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0095 on 2026-12-05),
   listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
   radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
   gate G6 (0011).
@@ -2693,7 +2693,7 @@ Table B4-1 — Capability record, version 1.1 (0003 §3; 0020 §26)
 | 0x1C | `antennas` | [7:0] number of antenna connectors; bit 8 host can select; bit 9 separate RX-only input | 2 [G7250-MAN]; bit 8 HIS-06; bit 9 HIS-06, HIS-07 (assumed 0) |
 | 0x1D | `atu` | bit 0 internal ATU present; bit 1 host can control it; bit 2 per-band memory; bit 3 external tuner interface present; bit 4 host can control the external tuner interface | bits 0, 2, 3 = 1 [G7250-MAN]; bit 1 = 1 (this firmware drives the ATU, [HIS] HIS 85; 0032); bit 4 = 0 in this version (SEND and TUNER interface pending hardware, P-SYS-8; HIS-09) |
 | 0x1E | `atu_range` | [31:16] minimum, [15:0] maximum load in Ω | 20, 150 [G7250-MAN] |
-| 0x1F | `telemetry` | bit 0 forward power; bit 1 reverse power; bit 2 PA temperature; bit 3 supply voltage; bit 4 supply current; bit 5 PA current; bit 6 ADC overload | bits 0, 1, 2, 3, 5 = 1 for the ADC1 inputs of [HIS] HIS 85 (forward, reflected, PA temperature, supply voltage, PA supply current Idd); bit 4 = 0 (no separate supply-current input); a value stays invalid in `SENSOR_VALID` until its calibration is set (P-SEN-1, P-SEN-2); bit 6 = 1 (ADC peak, [HIS] HIS 80); meaning in B9 (0006; HIS-11) |
+| 0x1F | `telemetry` | bit 0 forward power; bit 1 reverse power; bit 2 PA temperature; bit 3 supply voltage; bit 4 supply current; bit 5 PA current; bit 6 ADC overload | bits 0, 1, 2, 3, 5 = 1 for the ADC1 inputs of [HIS] HIS 85 (forward, reflected, PA temperature, supply voltage, PA supply current Idd); bit 4 = 0 (no separate supply-current input); a value is held invalid in `SENSOR_VALID` for want of calibration only until its own conversion is held: bits 0, 1 and 3 are valid from the session whose record carries their constants (`cal_info` bits 1, 2 and 4, B4.7), so a valid P-SEN-1 alone makes bits 0 and 1 valid, and bit 3 when its "filled" bit 3 is set (Table P-2); bits 2 and 5 and `SENSOR_VALID` bit 7 need a conversion that no Annex P entry defines yet and stay invalid; P-SEN-2 bounds reaction times, not validity (0095); bit 6 = 1 (ADC peak, [HIS] HIS 80); meaning in B9 (0006; HIS-11) |
 | 0x20 | `tx` | bit 0 TX hardware present; bit 1 TX implemented in this firmware; bit 2 TX arm required (always 1); bit 3 declared TX mode class required for arm (always 1); bit 4 TX calibrated: the calibration set holds every parameter of the Annex P freeze rule (A1.12) | bit 0 = 1 [G7250-MAN]; bit 1 = 1 in every r1.0 firmware (TX is part of r1.0, 0036), 0 only in a build before M4 that has no key path; bit 2 = 1 (0015); bit 3 = 1 (0007); bit 4 from the calibration set, 0 until it is complete, and always 0 while bit 1 is 0 (0039) |
 | 0x21 | `tx_band_count` | number of valid entries below (max 16) | 10 [G7250-MAN] |
 | 0x22–0x51 | `tx_band[0..15]` | 3 registers per band: start Hz; stop Hz; [31:16] maximum power SSB/CW/FM, [15:0] maximum power AM, both in 0.1 W | ranges per region [G7250-MAN]; 1000 (100 W) and 250 (25 W) [G7250-MAN]; 50 MHz: 0 in both power fields until P-PWR-2 gives the maximum power P50 there, then P50 in [31:16] and the lower of 25 W and P50 / 4 in [15:0] (0079, 0087; P-PWR-2; HIS-12; 90 W in [G7250-PUDX], [G7250-RIGPIX]) |
@@ -3376,7 +3376,11 @@ record (B4.8; 0003 §3):
 - supply: `V = x / N × c`, with *N* from `cal_info` [31:16] and *c* = `cal_supply_c` × 10⁻⁶;
 - power: `W = (x / N × c1)² / c2`, with *c1*, *c2* from `cal_power[set]` × 10⁻⁶, for
   forward, reverse and exciter power; set *i* applies to `tx_band[i]` if `cal_info` bit 0 is
-  set, else set 0 applies to all bands.
+  set, else set 0 applies to all bands. The firmware, the safety core included, converts with set
+  *i* of the `tx_band` entry that holds the DUC0 frequency in force; while DUC0 lies outside every
+  entry (unkeyed only, A3.1a), each word on its own with the set that gives the highest power for
+  that word; validity
+  does not depend on the band (0095 point 6).
 
 There are no fixed constants for board type 200; the constants are those of this unit, per
 band where the hardware needs it (0006, Resolved; HIS-11). Taking them from the record
@@ -4141,7 +4145,7 @@ Table M-5 — Calibration entries (A1.12)
 | Field | Content |
 |---|---|
 | id length (u8), id (ASCII) | a parameter id of Table P-1, for example "P-RF-2" |
-| value length (u16), value | the value; its encoding is fixed in Table P-1 when the parameter is set from measurements (Annex P) |
+| value length (u16), value | the value; its encoding is fixed in Annex P (Table P-1, P-RX-2; Tables P-2 and P-3, 0095) or, for a value not yet encoded there, when the parameter is set from measurements |
 
 Table M-6 — Counters of `GET_STATS` (0074). 46 names (0080); every one listed, also at 0, first and
 in this order (Table M-1). Every counter other than `fault_<code>`, `reset_<cause>` and
@@ -4270,14 +4274,14 @@ Table P-1 — Pending hardware parameters
 | P-L2-2 | — | Level 2: stream budget and socket buffer split | part C C6 | HIS-14, HIS-18, G6 | level 2 not offered before G6 |
 | P-L2-3 | — | Level 2: TX chain values of the on-board DSP | part C C8 | G6 | level 2 not offered before G6 |
 
-**Proposed encodings (0095).** Proposed, not in force: these encodings apply only once ON8ST
-accepts 0095, and are then moved into Table P-1. They are drafted here so that g7250ctl, the
+**Encodings of P-SEN-1 and P-PWR-2** (0095). These encodings are in force; they complete
+Table P-1 for these two values. They are drafted here so that g7250ctl, the
 firmware and the reference model can build against them. Only the form is proposed; the
 values stay pending. Fields are MSB first (B2.5), in the units of B8.6; "u" is unsigned, "i"
 signed. A value whose length differs from the length given here, or that breaks a rule of its
 table, gets status 48 (A1.12 item 1).
 
-Table P-2 — Proposed encoding of P-SEN-1 (a unit value, 0094; length 10 + 24 × *n* bytes)
+Table P-2 — Encoding of P-SEN-1 (a unit value, 0094; length 10 + 24 × *n* bytes)
 
 | Offset | Field | Type | Rule; where it goes |
 |---|---|---|---|
@@ -4292,7 +4296,7 @@ Table P-2 — Proposed encoding of P-SEN-1 (a unit value, 0094; length 10 + 24 �
 The record of B4.8 is filled from this value unchanged, from the next session on (B4.7). Under
 0097 the safety core uses the same constants through the [P2] Appendix A formula (B9.3).
 
-Table P-3 — Proposed encoding of P-PWR-2 (a board value under 0094 (b), used by the build and
+Table P-3 — Encoding of P-PWR-2 (a board value under 0094 (b), used by the build and
 the reference model; length 60 bytes)
 
 | Offset | Field | Type | Rule |
@@ -4575,6 +4579,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A1-99 | With no secret set (factory state, and after a `FACTORY_RESET`), every command marked "yes" in the Auth column gets 32 with and without an HMAC trailer and is not executed; ten such requests within 10 s get 32 each, never 34, and a `SET_FIRST_SECRET` in the window after them gets 0; the retransmission of a `FACTORY_RESET` that arrives after its reset gets 32; `mg_auth_required` counts each 32. With a secret set, a write without an HMAC trailer gets 32 and one with a wrong HMAC 33; a 32 leaves the host's challenge usable. In the installer after the first sector erase (tag 11 = 0), an `UPDATE_BLOCK` with a wrong HMAC gets 33 and one with the secret kept in RAM 0 (reference model; A1.4, A1.9, A1.10, Table M-6; 0080). |
 | T-A1-100 | A running `SET_CONFIG` that sets the C-1 address mode to DHCP (emulator): from a static address with a DHCP server, the request is answered, the session does not end for the mode change, the management channel is never closed for more than 2 s at a time, and the DHCP messages carry `ciaddr` 0.0.0.0, the BROADCAST flag and the static address as IP source; a lease with another address ends the session as an address change (A1.11a), one with the same address and netmask does not. From a static address with no server: after at most 6 s of attempts a link-local address is chosen and probed, discovery and management closed for at most 10 s, and DHCP retries go on. From a link-local address (static mode, after a conflict): no probe, no session end until a lease. In DHCP mode already, DHCP set again starts no exchange (A1.11; 0082). |
 | T-A1-101 | A static C-1 configuration (address mode static, an address other than the factory one, netmask, gateway) set by `SET_CONFIG` is in force after a power cycle, a `RESTART` and a processor watchdog reset: the radio answers discovery and `IDENTIFY` sent to the stored address, with it as IP source; nothing answers at the former address; `GET_CONFIG` shows the stored items. Stored DHCP mode starts with a DHCP exchange, stored static mode with none. Netmask and gateway are not visible on the wire here and are judged through `GET_CONFIG` only (emulator; A1.6 C-1, "configuration ... survive a restart"; A1.11; 0008, 0035). |
+| T-A1-102 | A `SET_CALIBRATION` with a P-SEN-1 value of the wrong length, or one that breaks a rule of Table P-2, gets 48 and changes nothing; a valid one fills `cal_info`, `cal_supply_c`, `cal_power` and `coupler` in the record of the next session, and in that session `SENSOR_VALID` has bits 0, 1 and 3 set and bits 2, 5 and 7 clear; with "filled" bit 3 clear, bit 3 stays clear and `cal_supply_c` is 0 (A1.12 item 1; Annex P Table P-2; B4.7; 0095). |
 | T-A1-88 | Packages for the other slot whose SHA-256 matches the header but whose image is not runnable: no image record, a record for other hardware or for the boot stage, linked for the running slot, a failing integrity check, an entry point outside the slot, and a record whose version or length differs from the header, one of them an intact image with 32 bytes appended (header length and hash adjusted), which the log names `header`, not `integrity`. Each gets 55 at `UPDATE_VERIFY` with the failed check in the log, then 55 at `UPDATE_ACTIVATE`; the running image and the boot record are unchanged and `IDENTIFY` tag 9 reports 0 for the staging slot; sending every block again with new request ids, in order, replaces the received data and the next verify succeeds; an `UPDATE_VERIFY` with the last block not sent (a block left out in the middle would make the next one 54, out of order) gets 55 with `missing-blocks` in the log, not `hash`, and sending that last block then lets the verify succeed (0067 addendum); with the store made full, an `UPDATE_BLOCK` gets 64, the log shows `store: room made (update)`, `UPDATE_STATUS` shows the transfer still receiving with the same blocks received, and the block sent again with a new request id is taken, while a repeat with the same id gets 64 again; a verify with the store full succeeds (0067 addendum, full store); a block sent again alone is accepted and written, and `UPDATE_STATUS` shows any blocks the radio counts as not received again (reference model or emulator; A1.8 "Image check", "`UPDATE_VERIFY`"; 0067). |
 | T-A1-89 | `IDENTIFY` tag 9 for the other slot: 1 after a good verify; 0 from the first erase of `UPDATE_BEGIN`, after `UPDATE_ABORT` and after a failed verify, also after a restart; 2 when one byte of a confirmed other image is changed and the radio restarts; `ROLLBACK` with the other slot at 0 or 2 gets 55 and changes nothing; after a trial that failed to confirm itself, tag 9 for that slot stays 1 and `ROLLBACK` to it is accepted and starts it as a trial (reference model or emulator; A1.8 "Integrity in `IDENTIFY`"; 0067). |
 | T-A1-90 | One byte of the staged image changed after a good verify and `UPDATE_ACTIVATE`: the boot stage does not start the trial slot, starts the previous image, logs `boot: slot B refused: integrity` (slot named by its letter) and the rollback, and tag 10 reports 2; one byte of the confirmed active image changed with a good other slot: the other slot starts without a trial and the log shows `boot: slot A refused: integrity` then `boot: fallback to slot B (active slot refused, no trial)` (0068 addendum); both slots changed: the boot stage holds the safe state and the radio does not answer (emulator; A1.8 "Boot-stage refusals"; 0067). |
