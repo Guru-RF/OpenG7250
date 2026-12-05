@@ -270,6 +270,9 @@ Clarifications that change no decision, each with its commit on `spec/draft`:
 - Test rows cite their sections: 76 rows that named no section now cite the 34 sections that
   `analysis/coverage-audit-m1-m5.md` section 2 assigns them to; no test changes what it judges
   (`befde40`).
+- Table P-4: the P-SEN-6 row, the encoding of 0102 point 4 (accepted 2026-12-05), which the
+  acceptance build left out; the count, the point limits and the linear interpolation follow
+  P-SEN-2 and P-PWR-1 (2026-12-05).
 - A1.12 item 1: a value of a parameter that Annex P does not yet encode does not decode, whatever
   its bytes, and gets 48 with the whole set; it is never stored as opaque data (the reading of
   `analysis/m5-skips-fw-de0c2e0.md`, made explicit) (2026-12-05).
