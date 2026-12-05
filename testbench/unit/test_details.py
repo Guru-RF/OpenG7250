@@ -256,3 +256,28 @@ class FaultmaskAtRaise(unittest.TestCase):
         lockup, notes = faultmask_at_raise({"state": "entered"})
         self.assertFalse(lockup)
         self.assertIn("no injected.faultmask", notes[0])
+
+
+class RenewalSeen(unittest.TestCase):
+    """PLAN 25, T-A1-98: a renewal is a REQUEST from the lease, by its source or by ciaddr (RFC 2131 4.3.2), of this
+    boot only; the lease's address comes from this boot's DHCPACK."""
+
+    def test_by_ciaddr_too(self):
+        from testbench.t_details import renewals
+        ip = "192.168.73.10"
+        log = [dict(type="DHCPREQUEST", src="0.0.0.0:68", ciaddr="0.0.0.0", t_us=1),
+               dict(type="DHCPREQUEST", src="02:00:00:00:72:50", ciaddr=ip, t_us=8_000_000),
+               dict(type="DHCPREQUEST", src=ip + ":68", ciaddr=ip, t_us=16_000_000),
+               dict(type="DHCPREQUEST", ciaddr=ip, t_us=17_000_000, t_us_approx=True)]
+        self.assertEqual(renewals(log, ip), [8_000_000, 16_000_000])
+        self.assertEqual(renewals(log, ""), [])
+
+    def test_the_lease_and_this_boot(self):
+        from testbench.t_details import dhcp_digest, leased, this_boot
+        old = [dict(type="DHCPACK", yiaddr="192.168.73.20", t_us=50_000_000)]
+        new = [dict(type="DHCPDISCOVER", src="0.0.0.0:68", t_us=1), dict(type="DHCPACK", yiaddr="192.168.73.10", t_us=3)]
+        self.assertEqual(leased(this_boot(old + new, 1)), "192.168.73.10")
+        self.assertEqual(this_boot(new, 5), new, "a log that started again at the power cycle")
+        self.assertIsNone(leased(old[:0]))
+        self.assertIn("DHCPACK", dhcp_digest(new))
+        self.assertEqual(dhcp_digest([]), "empty")

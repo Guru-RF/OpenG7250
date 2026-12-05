@@ -203,7 +203,7 @@ class LateEraseOf0073(unittest.TestCase):
                 return [dict(status=36)]  # answered at once: no erase ran
         with mock.patch.object(t_store, "Mgmt", M), mock.patch.object(t_store, "flog_start", lambda ctx: None), \
                 mock.patch.object(t_flash, "flog", lambda ctx, first=0: []):
-            going_on = t_store.hung_at_the_end(ctx, mock.Mock(), lambda: (False, True, 2))
+            going_on = t_store.hung_at_the_end(ctx, mock.Mock(now=lambda: 0.0), lambda: (False, True, 2))
         self.assertTrue(going_on)
         self.assertEqual([op for op, a in r.calls if op == "flash.fault"], ["flash.fault", "flash.fault"])
         self.assertEqual(r.calls[-1], ("flash.fault", {"clear": True}))
@@ -238,7 +238,7 @@ class LateEraseOf0073(unittest.TestCase):
                 mock.patch.object(t_store, "flog", lambda ctx, first=0: log), \
                 mock.patch.object(t_store, "keep_secret", lambda ctx, s: None), \
                 mock.patch.object(t_flash, "flog", lambda ctx, first=0: log):
-            going_on = t_store.hung_at_the_end(ctx, mock.Mock(), lambda: (False, True, 2))
+            going_on = t_store.hung_at_the_end(ctx, mock.Mock(now=lambda: 0.0), lambda: (False, True, 2))
         return going_on, ctx
 
     def test_answered_0_names_whether_an_erase_came(self):
@@ -263,6 +263,73 @@ class ClearErrors(unittest.TestCase):
         ctx.fixture = broken
         ctx.clear_armed("at the test end")
         self.assertIn("cpu.fault clear answered ValueError: bad answer", ctx.notes[-1])
+
+
+class LateEraseOnTheRadioClock(unittest.TestCase):
+    """PLAN 25: 0073's SET_FIRST_SECRET whose erase ends late is waited for on the radio's clock. An emulator slower
+    than the host showed the erase running only after 60 s of host time, and the old host window gave up first."""
+
+    def go(self, host_s_per_step, radio_s_per_step=0.01):
+        from testbench import t_flash, t_store
+        r = Runner()
+        ctx = ctx_for(r)
+        ctx.endpoint["fixtures"] += ["flash.log"]
+        ctx.endpoint["flash_timing"] = {"t_erase_max_us": 4_000_000}
+        radio, host, steps = [0.0], [0.0], [0]
+
+        def tick():
+            steps[0] += 1
+            radio[0] += radio_s_per_step
+            host[0] += host_s_per_step
+
+        class Clock:
+            emu = True
+
+            def now(self):
+                return radio[0]
+
+        class M:
+            def __init__(self, net):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def next_id(self):
+                return 1
+
+            def post(self, msg):
+                pass
+
+            def listen(self, msg, t):
+                tick()
+                # the 55 once the late erase ended: 8.1 s of radio time after the erase began at 0.5 s
+                return [dict(status=55)] if radio[0] >= 8.6 else []
+
+        def log(ctx, first=0):
+            return [dict(op="erase", address=0x080E0000, len=131072, result="running")] if radio[0] >= 0.5 else []
+        with mock.patch.object(t_store, "Mgmt", M), mock.patch.object(t_store, "flog_start", lambda ctx: None), \
+                mock.patch.object(t_flash, "flog", log), mock.patch.object(t_store, "flog", log), \
+                mock.patch.object(t_store.time, "monotonic", lambda: host[0]), \
+                mock.patch("testbench.mgmt.send_retransmit", lambda c, m, t, what: dict(status=36)), \
+                mock.patch.object(t_store, "req_retransmit", lambda c, cmd, p: dict(status=36)):
+            going_on = t_store.hung_at_the_end(ctx, Clock(), lambda: (False, True, 2))
+        return going_on, ctx
+
+    def test_a_slow_radio_is_waited_for_on_its_clock(self):
+        going_on, ctx = self.go(0.5)  # the radio at 1/50 of the host: 25 host s before the erase shows, 430 to the 55
+        self.assertTrue(going_on)
+        self.assertEqual(ctx.parts, [], ctx.parts)
+        names = {c["name"]: c["ok"] for c in ctx.checks}
+        self.assertTrue(names.get("SET_FIRST_SECRET whose erase ends late over the end of the window: 55"), ctx.checks)
+
+    def test_a_stopped_clock_ends_on_the_wall_guard(self):
+        going_on, ctx = self.go(1.0, radio_s_per_step=0.0)  # the erase never shows: ends after 600 host s
+        self.assertTrue(going_on)
+        self.assertIn("no erase running in flash.log", ctx.parts[-1])
 
 
 if __name__ == "__main__":

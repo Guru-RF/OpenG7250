@@ -729,9 +729,29 @@ def net_back(ctx, s: bytes, items: list, ck):
 
 
 def renewals(log: list[dict], ip: str) -> list[int]:
-    """t_us of the DHCPREQUESTs the radio sends from its lease (a renewal, RFC 2131 4.3.2)."""
-    return sorted(x["t_us"] for x in log if mtype(x) == "REQUEST" and str(x.get("src", "")).split(":")[0] == ip
-                  and not x.get("t_us_approx"))
+    """t_us of the DHCPREQUESTs the radio sends from its lease (a renewal, RFC 2131 4.3.2): from the leased address,
+    or with ciaddr the leased address (RENEWING and REBINDING fill ciaddr; PLAN 25: a log whose src is not the
+    leased address still shows them)."""
+    return sorted(x["t_us"] for x in log if mtype(x) == "REQUEST" and ip and not x.get("t_us_approx") and "t_us" in x
+                  and ip in (str(x.get("src", "")).split(":")[0], str(x.get("ciaddr", "")).split(":")[0]))
+
+
+def leased(log: list[dict]) -> str | None:
+    """The address of the last DHCPACK in the log (yiaddr), or None."""
+    acks = [str(x.get("yiaddr", "")) for x in log if mtype(x) == "ACK" and x.get("yiaddr")]
+    return acks[-1] if acks else None
+
+
+def this_boot(log: list[dict], n_before: int) -> list[dict]:
+    """The messages after the n_before the log held before the power cycle; the whole log where it holds fewer (a
+    log that starts again at the power cycle)."""
+    return log[n_before:] if len(log) >= n_before else log
+
+
+def dhcp_digest(log: list[dict], k: int = 8) -> str:
+    """The last k messages, short: type src ciaddr yiaddr lease t_us (for the reason of a renewal not seen)."""
+    return "; ".join(" ".join(str(x.get(f)) for f in ("type", "src", "ciaddr", "yiaddr", "lease", "t_us") if f in x)
+                     for x in log[-k:]) or "empty"
 
 
 def renewal(ctx, s: bytes):
@@ -740,28 +760,32 @@ def renewal(ctx, s: bytes):
     ctx.need("power.cycle")
     from .t_linklocal import dhcp_mode_stored
     dhcp_mode_stored(ctx, "a power cycle with a DHCP server (lease 16 s)")
+    n_before = len(dhcp_messages(ctx))
     ctx.fixture("dhcp.start", lease_s=16)
     try:
         ctx.fixture("power.cycle")
         wait_reachable(ctx, "a lease of 16 s", 20)
-        ip = ctx.endpoint["radio"]["ip"]
         clock = RadioClock(ctx)
         now = lambda: (ctx.fixture("hw.observe") or {}).get("t_us", 0)
+        log = lambda: this_boot(dhcp_messages(ctx), n_before)
+        ip = leased(log()) or ctx.endpoint["radio"]["ip"]  # the lease of this boot, else the address answering
 
         def after(t: int, limit_s: float):
-            """The first renewal later than t, or None."""
+            """The first renewal later than t, or None; waited for on the radio's clock (a wall guard only for a
+            clock that stops)."""
             t0, w0 = clock.now(), time.monotonic()
             while clock.now() - t0 < limit_s and time.monotonic() - w0 < 12 * limit_s + 60:
-                r = [x for x in renewals(dhcp_messages(ctx), ip) if x > t]
+                r = [x for x in renewals(log(), ip) if x > t]
                 if r:
                     return r[0]
-                time.sleep(0.1)
+                radio_pause(0.1)
             return None
 
         r1 = after(0, 20)
         r2 = after(r1, 20) if r1 is not None else None
         if r2 is None:
-            raise PartSkip(f"a DHCP renewal with the same address: no two renewals from {ip} in dhcp.log")
+            raise PartSkip(f"a DHCP renewal with the same address: no two renewals from {ip} in dhcp.log within 20 s "
+                           f"of radio time each (lease 16 s, T1 8 s); this boot's last messages: {dhcp_digest(log())}")
         with m(ctx) as a, m(ctx) as b:
             tx = get_config(a).get(7, b"")
             wr = lambda c, ch=None: (c.authed("SET_CONFIG", s, config_tlv((7, tx)), challenge=ch) or {}).get("status")

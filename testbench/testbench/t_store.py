@@ -431,10 +431,13 @@ def t_a1_16(ctx: Ctx):
             ctx.endpoint.get("_learned", {}).pop("secret", None)
 
 
+LATE_WALL_GUARD_S = 600.0  # s of host time: only a clock that stops ends a radio-time wait of hung_at_the_end here
+
+
 def hung_at_the_end(ctx, clock, window) -> bool:
     """0073: host A's SET_FIRST_SECRET 2 s before the window ends, its erase ending without a flag 100 ms after the give-up (0081);
     B's request received during that work and A's retry get 36. False: the secret got set."""
-    from .t_flash import flog, running
+    from .t_flash import REPLY_S, T_ERASE_MAX_US, flog, running
     from .t_update import advance
     from .mgmt import send_retransmit
     if not (has(ctx, "flash.fault") and has(ctx, "flash.log")):
@@ -458,14 +461,20 @@ def hung_at_the_end(ctx, clock, window) -> bool:
             msg_a = build(CMD["SET_FIRST_SECRET"], os.urandom(32), a.next_id())
             msg_b = build(CMD["SET_FIRST_SECRET"], os.urandom(32), b.next_id())
             a.post(msg_a)
-            w0, seen = time.monotonic(), False
-            while not seen and time.monotonic() - w0 < 60 and not (got := a.listen(msg_a, 0.02)):
+            # PLAN 25: both waits end on the radio's clock (an emulator slower than the host ran past a 60 s host
+            # window before the late erase ended); the wall bound is only a guard against a clock that stops
+            # (LATE_WALL_GUARD_S, inside the test's 1800 s)
+            t_end = 2 * (dict(ctx.endpoint.get("flash_timing") or {}).get("t_erase_max_us") or T_ERASE_MAX_US) / 1e6 + 0.1
+            r0, w0, seen, got = clock.now(), time.monotonic(), False, []
+            while not seen and clock.now() - r0 < REPLY_S and time.monotonic() - w0 < LATE_WALL_GUARD_S \
+                    and not (got := a.listen(msg_a, 0.02)):
                 seen = any(running(e) for e in flog(ctx))
             if seen:
                 b.post(msg_b)
                 got = []
-                t0 = clock.now()
-                while not got and clock.now() - t0 < FLASH_WINDOW_S and time.monotonic() - w0 < 300:
+                t0, w1 = clock.now(), time.monotonic()
+                while not got and clock.now() - t0 < max(FLASH_WINDOW_S, t_end + 1.0) \
+                        and time.monotonic() - w1 < LATE_WALL_GUARD_S:
                     got = a.listen(msg_a, 0.5)
             st = got[0]["status"] if got else None
             if st == 0:
@@ -473,7 +482,11 @@ def hung_at_the_end(ctx, clock, window) -> bool:
                 erases = [e.get("result") for e in flog(ctx) if is_erase(e)]
                 ctx.part("a SET_FIRST_SECRET whose erase ends late over the end of the window: answered 0, " + (
                     f"the late erase was not its own (erases in flash.log: {erases})" if erases else
-                    "with no erase in flash.log: the write took no erase, so the late erase had none to end late"))
+                    "with no erase in flash.log: the write took no erase, so the late erase had none to end late. On the "
+                    "emulator it cannot be made to take one: a SET_FIRST_SECRET in factory state writes into a store "
+                    "just compacted by the FACTORY_RESET, no fixture sets the store's fill level (flash.fill writes raw "
+                    "bytes the firmware does not count as records), and the forced compaction of a test build (0104 "
+                    "item 4) is not offered as a fixture"))
                 return False
             if not seen:
                 ctx.part(f"a SET_FIRST_SECRET whose erase ends late over the end of the window: no erase running in flash.log (answered {st})")
