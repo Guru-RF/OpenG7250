@@ -104,7 +104,7 @@
 | 0100 | 0100 — ATU in or out on level 1 (ATU_MODE) | 2 | 4 | network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters; network-interface: B8 G7250 register map; network-interface: Field table and register map (B7, B8) |  |
 | 0101 | 0101 — RX attenuator and preamplifier on level 1 | 2 | 5 | network-interface: Annex P — Pending hardware parameters; network-interface: B4 Capability block; network-interface: B7 P2 field table; network-interface: B8 G7250 register map; network-interface: Field table and register map (B7, B8) |  |
 | 0102 | 0102 — Temperature and current sensor conversion, a new Annex P entry | 2 | 3 | network-interface: Annex P — Pending hardware parameters; network-interface: B4 Capability block; network-interface: Telemetry (B9) |  |
-| 0103 | 0103 — ATU tuned states: kept in RAM, per band and antenna | 2 | 2 | network-interface: A3 Safety behaviour visible on the network; network-interface: Management channel, ownership, safety (A1–A3) |  |
+| 0103 | 0103 — ATU tuned states: kept in RAM, per band and antenna | 2 | 3 | network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0104 | 0104 — Store faults the bench can aim at: a store map and a compaction log line | 1 | 2 | network-interface: A1 Management channel; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0105 | 0105 — Keyed measurements before the calibration set is complete | 2 | 4 | network-interface: A1 Management channel; network-interface: Annex P — Pending hardware parameters; network-interface: B10 Transmit (milestone M4); network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0106 | 0106 — Encodings of the other Annex P values | 2 | 2 | network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
@@ -123,5 +123,5 @@
 | 0119 | 0119 — Set values checked against the build's board values | 1 | 3 | network-interface: A1 Management channel; network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0120 | 0120 — A stored set that this build does not accept | 1 | 2 | network-interface: A1 Management channel; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0121 | 0121 — A cap on store writes from Set IP | 1 | 4 | network-interface: (top); network-interface: A1 Management channel; network-interface: B3 Discovery; network-interface: Discovery (B3) |  |
-| 0122 | 0122 — P-ATU-1: board value, or a unit value with an encoding | 2 | 0 |  | proposed, not applied |
+| 0122 | 0122 — P-ATU-1: board value, or a unit value with an encoding | 2 | 2 | network-interface: (top); network-interface: Annex P — Pending hardware parameters |  |
 

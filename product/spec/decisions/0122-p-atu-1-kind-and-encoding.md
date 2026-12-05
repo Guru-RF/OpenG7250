@@ -1,6 +1,6 @@
 # 0122 — P-ATU-1: board value, or a unit value with an encoding
 
-- Status: proposed (2026-12-05), not accepted. From `analysis/m4-test-needs.md` (PLAN 24) and tb's
+- Status: accepted (ON8ST, 2026-12-06, "0122 (b)", relayed by the openg7250 session); proposed 2026-12-05. From `analysis/m4-test-needs.md` (PLAN 24) and tb's
   point 7 on unencoded values, on a request relayed by the openg7250 session.
 - Date: 2026-12-05
 - Builds on: 0032 (the ATU until P-ATU-1), 0035 (freeze rule), 0094 (b) (unit and board values),

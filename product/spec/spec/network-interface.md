@@ -6,7 +6,8 @@
   (`product-handover.md`): 0001–0066 in version 1.0 (tag `spec-v1.0`, 2026-11-21), and 0067–0121
   after it (0067–0071 and 0073–0078 on 2026-11-22, 0072, 0079 and 0080 on 2026-11-23, 0081 and
   0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0121 on 2026-12-05), listed under 1.1 in
-  `spec/CHANGELOG.md`. Complete for milestones M1–M5 except for the values that need the radio,
+  `spec/CHANGELOG.md`; after 1.1 also 0122, accepted by ON8ST on 2026-12-06, listed under "After
+  1.1" (not yet a version). Complete for milestones M1–M5 except for the values that need the radio,
   which are named in Annex P with a safe placeholder each; level 2 (part C) waits for gate G6
   (0011).
 - © 2026 ON8ST, CC BY 4.0 (see `LICENSE.md`).
@@ -4336,7 +4337,7 @@ Table P-1 — Pending hardware parameters
 | P-RF-4 | board | RX step attenuator and preamplifier steps (chain B bits), attenuation during TX | A3.6, B7, part C C5.9 | HIS-07 | preamplifier off, attenuator at its first known position or unwritten; `G7250_ATT` absent; High Priority byte 1443 ignored and register group 6 absent (0101) |
 | P-RF-5 | board | RX default state: filters for the default receive frequency, preamplifier, attenuation | A3.6, B5.5 | HIS-07 | chain B output disabled (OE high, [HIS] HIS 85) until a known frame exists; then the P-RF-4 placeholder |
 | P-ANT-1 | board | Antenna selection (most likely PD13 latch bits 4–5, [HIS] HIS 85) and the default antenna after reset | A3.6, B8 `ANT_STATE`, part C C5.8 | HIS-06 | latch unwritten, its strobe PD13 held inactive (high) and never pulsed ([HIS] HIS 85); `ANT_STATE` = 0 (unknown); `G7250_ANT` reports 0 and a set is answered with `READ_ONLY`, as `ANT_SELECT` (0099) |
-| P-ATU-1 | unit | ATU latch meanings and safe values; tune power of the ATU profile; tune-time margin; where tuned states are stored | A3.4 rule 5, A3.9b, Table A3-2, B10.9, part C C5.7 | HIS-08, HIS-12 | latches unwritten, strobes PD13, PG2, PG5 held inactive (high) and never pulsed ([HIS] HIS 85); state unknown (`ATU_STATE` 5); `ATU_TUNE` and `ATU_MODE` rejected with `NOT_CALIBRATED` (0032, 0100) |
+| P-ATU-1 | board | ATU latch meanings and safe values; tune power of the ATU profile; tune-time margin; a board value built into the firmware, never data of a set (0122); tuned states are kept in RAM (0103) | A3.4 rule 5, A3.9b, Table A3-2, B10.9, part C C5.7 | HIS-08, HIS-12 | latches unwritten, strobes PD13, PG2, PG5 held inactive (high) and never pulsed ([HIS] HIS 85); state unknown (`ATU_STATE` 5); `ATU_TUNE` and `ATU_MODE` rejected with `NOT_CALIBRATED` (0032, 0100) |
 | P-PWR-1 | unit | Mapping of P2 drive level 0–255 and TCI `DRIVE` 0–100 to forward power (DAC channel 1, [HIS] HIS 85), per band where the hardware needs it; it sets the drive cap at the key (A3.4 rule 4; 0085) | A3.4 rule 4, B10.8, part C C4 | HIS-12 | not applicable while TX is disabled |
 | P-PWR-2 | board | Limit values: SWR S1, S2, `P_min`; temperatures T1–T4 and their hysteresis; under-voltage `REDUCE` and `UNKEY` values; fold-back caps `P_swr`, `P_temp`; `P_ssb_mean`; maximum power at 50 MHz, P50 (PEP), whose `tx_band` AM field is then 25 W, or P50 / 4 if that is lower (0087) | Table A3-2, A3.4a, A3.4c, A3.5, B4.8 `tx_band` | HIS-11, HIS-12 | not applicable while TX is disabled |
 | P-PWR-3 | board | Margin on the forward-power bound for the digital crest-factor PEP estimate | Table A3-2, A3.4c | HIS-11, HIS-12 | not applicable while TX is disabled |
@@ -4443,7 +4444,8 @@ Table P-4 — Encodings of the other values of Table P-1 (0106)
 
 Not proposed now, because their form depends on facts the HIS has not given: P-RF-1, P-RF-4 and
 P-RF-5 (the chain A and B word layout and the filter segments, HIS-07), P-ANT-1 (antenna latch
-bits, HIS-06), P-ATU-1 (ATU latch meanings, HIS-08). No encoding is needed for the entries that
+bits, HIS-06). P-ATU-1 (ATU latch meanings, HIS-08) needs none: it is a board value, built into the
+firmware, and a set entry for it gets 48 as a board id (0122). No encoding is needed for the entries that
 are facts, drill results or build values, never data in a set: P-RX-1, P-TX-1, P-NET-1 to P-NET-3,
 P-SYS-1 to P-SYS-10, and P-L2-1 to P-L2-3 (pending G6).
 
