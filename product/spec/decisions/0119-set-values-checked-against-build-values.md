@@ -1,6 +1,6 @@
 # 0119 — Set values checked against the build's board values
 
-- Status: proposed (2026-12-05), not accepted. From fw-m2's review of fw/v2-m1 (against spec/draft
+- Status: accepted (ON8ST, 2026-12-05, "0119 (a)", relayed by the openg7250 session); proposed 2026-12-05. From fw-m2's review of fw/v2-m1 (against spec/draft
   dcfccb3), point 2, relayed by the openg7250 session.
 - Date: 2026-12-05
 - Builds on: 0039 (calibration set), 0094 (b) (unit values in the set, board values in the build),
