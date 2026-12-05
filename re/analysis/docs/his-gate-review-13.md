@@ -81,3 +81,30 @@ assignment. The two-unit read stays the check, as written.
 
 Both are one-line wording fixes and a row in HIS 90. A diff check on the
 revised commits is enough.
+
+## P1 and E1 diff check — his/next-tx f940c0b and 13c95b3 (on cb49c36)
+
+`git diff cb49c36 13c95b3 -- his`: `his/85-rf-control.md`,
+`his/40-ethernet.md`, `his/90-needs-hardware.md` (+13 −9).
+
+- **P1 done (f940c0b).**
+  - PH6 is active low (PROBABLE).
+  - A board pull-up is not known, so the product enables the MCU's internal
+    pull-up unless one is found. That is the F2-Q4 form.
+  - The stock configuration is no longer cited as the pull-up's source.
+  - The two radio checks are there: the level with the contact open and
+    closed, and the power-off resistance of PH6 to VDD.
+  - HIS 90 has a matching row.
+  - The RX-only MUST rule stays.
+- **E1 done (13c95b3).**
+  - At the evidence line, CH394DS1 covers the CH394Q only, and the CH394L is
+    in CH394DS2.
+  - The Main's variant is taken to be the CH394Q (PROBABLE, SPI6 only), with
+    the package marking as the check.
+  - HIS 90 names the marking check on the F2 rows.
+- No stock behaviour is added, and the tags are right.
+
+Nit, no change needed: the marking check also sits on F2-Q4 (the INT#
+board pull-up), where it does not bear on the question. It is harmless.
+
+**CLEARED** at 13c95b3 (0a520cd, cb49c36, f940c0b, 13c95b3) for his/next.
