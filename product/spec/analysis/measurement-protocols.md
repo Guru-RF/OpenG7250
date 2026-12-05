@@ -334,8 +334,13 @@ Steps, per sensor that `GET_SENSORS_RAW` lists:
 1. **Read period.** Unkeyed, with the radio reading its sensors on its own clock: during a P2
    session (a run bit, nothing keyed) or with the measurement flag set. While `tx` bit 4 is 0
    and neither holds, the firmware reads on demand only, so a poll would measure its own period
-   (fw-m2, fw/v2-m2 508e634). Poll `GET_SENSORS_RAW` at 10 per second for 60 s. Read period = the
-   median interval between successive changes of the entry's read time.
+   (fw-m2, fw/v2-m2 508e634). Poll `GET_SENSORS_RAW` at 10 per second for 60 s. Each reply gives its
+   own uptime and each word's read time (0098), so a word's age at the reply is uptime minus read
+   time. Read period = the largest age seen (it approaches the period from below, at 1 ms
+   resolution, whatever the poll rate; A1.10 allows at most 20 replies per second per source, too
+   few to see a 10 ms period from changes of the read time). Where the period is longer than the
+   poll interval, the median interval between changes of the read time must agree with it within
+   10 %.
 2. **Response, power sensors (forward, reverse, exciter).** Keyed CW at 50 % of the cap, with a
    step of the drive from 0 to its value. The scope shows the RF envelope at the dummy load
    (channel 1) and the detector output at the ADC input (channel 2, the point named by
@@ -358,8 +363,8 @@ Steps, per sensor that `GET_SENSORS_RAW` lists:
    step 1.
 
 Checks: 3-a every response time is at most the reaction time of Table A3-2 for the limit that
-uses the sensor, less the firmware's processing time; 3-b every read period is stable within
-10 % over the 60 s.
+uses the sensor, less the firmware's processing time; 3-b every read period is stable: over a run of at
+least 59 s, the read period of each 30 s half is within 10 % of the whole run's.
 Readings: per sensor and step: the poll log (read time, raw word), the scope times (µs), the
 temperature log.
 
@@ -379,8 +384,9 @@ Steps:
 1. **Leakage.** Measurement build, cap 5 W. On each `tx_band` entry at its centre, keyed with
    all-zero DUC samples at full drive for 10 s: read the leakage on the spectrum analyser
    through the attenuator (dBm, converted to mW) and 20 forward raw words.
-2. **Threshold.** Four times (6 dB above) the highest leakage of step 1 over all bands, and
-   above the noise of the forward word unkeyed (mean + 5 standard deviations).
+2. **Threshold.** The larger of: four times (6 dB above) the highest leakage of step 1 over all
+   bands, and the noise of the forward word unkeyed (mean + 5 standard deviations). The data file
+   names which governs.
 3. **`t_blank`.** Keyed CW at the cap, then unkey. On the scope, measure the time from SEND
    released to the detector output falling below the threshold of step 2. `t_blank` is that
    time plus two read periods (P-SEN-2), rounded up to 1 ms.
@@ -388,7 +394,9 @@ Steps:
 
 Checks:
 - 4-a the threshold is at most `P_rf_off` (P-RF-3); while P-RF-3 is not set, the threshold is
-  recorded and the check stays open;
+  recorded and the check stays open. Open is not passed: no P-SEN-3 file passes, and none enters
+  the set, before P-RF-3 is in the build. The file is then written again from the same readings
+  (A3.9a item 1a);
 - 4-b `t_blank` is less than `t_reset_wait` (A3.9a item 6; 2 s);
 - 4-c unkeyed, with no RF, 600 s of forward words give no reading above the threshold.
 
