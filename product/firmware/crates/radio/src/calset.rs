@@ -18,6 +18,14 @@ pub fn rx_cal_of_set(set: &[u8]) -> Option<RxCal> {
     RxCal::decode(held_value(h.entries, "P-RX-2", values::BUILD_P_RF_3)?).ok()
 }
 
+/// The held P-SEN-6 of a stored set (0094 point 6: a unit value; Table P-4, 0102; 0120): the PA
+/// temperature and current laws. `None` if there is no set, it holds none, or it is not held:
+/// then those registers stay invalid (Table P-1's placeholder; no build value is named).
+pub fn p_sen_6_of_set(set: &[u8]) -> Option<crate::telemetry::PSen6> {
+    let h = payload::parse_set_calibration(set).ok()?;
+    crate::telemetry::decode_p_sen_6(held_value(h.entries, "P-SEN-6", values::BUILD_P_RF_3)?).ok()
+}
+
 /// The value of `id` in a stored set's entries when that entry is held at this start (0120:
 /// judged as `SET_CALIBRATION` would judge it now, [`entry_held`], the rules joining it to the
 /// build's values of 0119 included); `None` when the set has none or it is not held. The M2

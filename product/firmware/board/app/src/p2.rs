@@ -287,6 +287,7 @@ impl P2 {
         g7250_radio::record::apply_sen(&mut self.regs.record, g7250_radio::calset::record_cal_of_set(set).as_ref());
         // 0095 point 6: SENSOR_VALID's power and supply bits follow the record's constants.
         crate::telemetry::set_p_sen_1(g7250_radio::calset::p_sen_1_of_set(set));
+        crate::telemetry::set_p_sen_6(g7250_radio::calset::p_sen_6_of_set(set)); // 0094 point 6, 0102
         // "RF while not keyed" is live once the set holds P-SEN-1 and P-SEN-3 (A3.9a item 6).
         self.key.limits.set_rf_not_keyed(g7250_radio::calset::rf_not_keyed_of_set(set));
         // 0112: P-PWR-5 of the stored set, for a measurement build's key under the flag.
