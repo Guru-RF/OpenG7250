@@ -1,6 +1,6 @@
 # 0121 — A cap on store writes from Set IP
 
-- Status: proposed (2026-12-05), not accepted. From fw-m2's review note on Set IP and flash wear,
+- Status: accepted (ON8ST, 2026-12-05, "0121 (a)", relayed by the openg7250 session); proposed 2026-12-05. From fw-m2's review note on Set IP and flash wear,
   with fw's store figures, relayed by the openg7250 session.
 - Date: 2026-12-05
 - Builds on: 0008 point 6 (Set IP without preconditions), 0065 and 0104 (the store and its map),

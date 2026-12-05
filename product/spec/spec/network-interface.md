@@ -2,7 +2,7 @@
 
 - Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
 - Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0120, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0120 on 2026-12-05),
+  (`product-handover.md`); after 1.0 also 0067–0121, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0121 on 2026-12-05),
   listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
   radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
   gate G6 (0011).
@@ -253,7 +253,8 @@ A1.6 **Configuration** (write needs authentication, A1.10) (0008, Functions):
   change of the radio's address or netmask ends a running session (A2.3), is drop event 9
   while armed (`SESSION_CHANGED`, Table A3-1), and is carried out in the order unkey and
   disarm, reply, RF gone (A3.9a item 1, bounded as A3.9a item 1a), apply the address (0022
-  §44; §73 item 1); an address change by DHCP is handled the same way (A1.11; 0022 §54);
+  §44; §73 item 1); an address change by DHCP is handled the same way (A1.11; 0022 §54); a
+  P2 Set IP is stored at most once per 60 s (B3.9; 0121);
 - level selection: default level at power-on, and a request to switch level now; level 2 is
   selectable only once it exists, after gate G6 (C-2; 0011 point 4);
 - safety settings that MAY only be made stricter than the built-in limits: maximum TX time,
@@ -2599,7 +2600,14 @@ B3.9 **Other port-1024 commands.**
   above it is still applied and only its reply is dropped. The change MUST be logged with
   its source address (A1.7; 0008 L-2), which is not visible on the wire. The stored value is
   the network configuration of A1.6 (C-1), applied after the reply, with the fallback on an
-  address conflict (0008 point 6; C-4). Applying a new address ends the network set-up of a
+  address conflict (0008 point 6; C-4). The address is applied and logged at once, but its store
+  write MUST come at most once per 60 s: a Set IP within 60 s of the last such write is applied in
+  RAM, and the newest address is written once the 60 s have passed, unless it equals the stored
+  one; a reset or power loss inside the 60 s starts with the last stored address. This bounds the
+  flash wear of alternating unauthenticated Set IPs (0121). The write after the 60 s is flash work
+  the G7250 starts on its own (B2.3 "Flash work"): it waits while a P2 session runs and is written
+  when the session has ended, and a reset meanwhile starts with the last stored address. A C-1
+  change by `SET_CONFIG`, or the C-4 fallback after a conflict, cancels a waiting write. Applying a new address ends the network set-up of a
   running session; while armed this is drop event 9 (`SESSION_CHANGED`, Table A3-1). A Set IP
   packet whose bytes 5–10 hold another MAC address is not for this unit and MUST be ignored
   ([P2] Set IP Address packet, "MAC Address"). A Set IP sent to the unit's unicast address or
@@ -4810,6 +4818,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B3-33 | A discovery request from source port 1024 gets no reply and is counted; two G7250s on one LAN with a discovery reply injected toward one of them exchange no further datagrams (B3.2). |
 | T-B3-34 | After a Set IP to an address inside the current subnet the netmask is unchanged; to an address outside it the netmask becomes 255.255.255.0 and a gateway outside the new subnet is cleared; 0.0.0.0 starts DHCP (B3.9; 0039). |
 | T-B3-35 | With the model's CH394 MAC address set to all zeros, then all ones, then a group address (reference model), discovery reply bytes 5–10 carry a locally administered unicast address (first byte bit 1 set, bit 0 clear), the same after a `RESTART`, and the log holds the fallback with the rejected value; a usable CH394 address is used as it is (B3.6; A1.7; 0117). |
+| T-B3-36 | 20 Set IPs alternating between two addresses within 1 s (reference model): each is applied and logged; the store gets at most one Set IP write in any 60 s, and 60 s after the last Set IP it holds the last address; a `RESTART` inside the 60 s starts with the address stored before (B3.9; A1.6 C-1; 0121). |
 
 ### Capability record (B4)
 
