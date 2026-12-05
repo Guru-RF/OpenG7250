@@ -28,8 +28,12 @@ class SimulatedSet(unittest.TestCase):
         self.assertEqual([v[10 + 12 * i] for i in range((len(v) - 10) // 12)], [0, 1, 2])
 
     def test_the_set_holds_every_freeze_parameter_and_that_p_rx_2(self):
+        """0094 (b), accepted 5 Dec 2026: a set holds the unit values only (Table P-4's board values are the build's);
+        it holds every unit id of the freeze rule."""
+        from testbench.t_mgmt import UNIT_IDS
         e = entries(simulated_set())
-        self.assertEqual(sorted(e), sorted(FREEZE_SET))
+        self.assertEqual(sorted(e), sorted(p for p in FREEZE_SET if p in UNIT_IDS))
+        self.assertFalse(set(e) - set(UNIT_IDS), "no board id in a set")
         self.assertEqual(e["P-RX-2"], simulated_prx2())
 
 

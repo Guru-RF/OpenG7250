@@ -1,7 +1,6 @@
-"""Branch tb/proposed (item 4): the bench side of the proposed decisions 0084-0108 (spec's dry run applied/all). A
-new row runs only on a reference model that follows its decision (`--proposed <id>`, listed in the endpoint's
-`model.proposed`); a changed row judges its new part only there and names it a part elsewhere. Nothing here changes
-what tb/v1.1 judges.
+"""The rows decisions 0084 to 0110 added (proposed on branch tb/proposed, accepted by ON8ST on 5 Dec 2026, spec
+bc0335a): spec text now, judged on every target (core.ACCEPTED). need_proposed and proposed stay for a decision still
+proposed: such a row runs only where the endpoint lists it (emulator.proposed, model.proposed).
 
 Batch 1: 0107 (T-A3-68, T-B8-13) and 0091 (T-B8-14).
 
@@ -25,6 +24,18 @@ T1, T3, T4, HYST = 50_000, 70_000, 80_000, 5_000  # the model's simulated thresh
 def proposed(ctx, sw: str) -> bool:
     from .core import proposed_list
     return sw in proposed_list(ctx.endpoint)
+
+
+def measurement_build(ctx) -> bool:
+    """0105 (accepted 5 Dec 2026): only a measurement build has SET_MEASUREMENT_FLAG; a release build answers it with
+    16. Which one the target is, its endpoint says: "measurement_build": true in its emulator or model block, or 0105
+    in that block's own list (the reference model's measurement mode). Not core.ACCEPTED: a release build follows
+    0105 too, by refusing the flag."""
+    for block in ("emulator", "model"):
+        b = ctx.endpoint.get(block) or {}
+        if b.get("measurement_build") is True or "0105" in (b.get("proposed") or []):
+            return True
+    return False
 
 
 def need_proposed(ctx, sw: str):
@@ -51,7 +62,6 @@ def t_a3_68(ctx: Ctx):
     """T3 crossed while unkeyed sets LIMIT_INHIBIT bit 3 and leaves TRIP_COUNT unchanged; T4 while unkeyed raises it
     by 1; one sample from below T3 to at or above T4 while keyed raises it by 1 and sets the tripped bit once; at a
     start at 11.0 V supply (under the range, above the lower UNKEY value) no inhibit is set (0107)."""
-    need_proposed(ctx, "0107a")
     fresh(ctx)
     try:
         with Host(ctx.net) as h:
@@ -121,38 +131,34 @@ def t_b8_13(ctx: Ctx):
             sensors(ctx, supply_mv=13_800)
             wait_radio(o, 2.3)  # with keepalives (the P2 watchdog would end the session)
             ctx.eq("2 s inside the range: bit 5 cleared", state()[:3], (0, 0, 0))
-            if proposed(ctx, "0107a"):
-                sensors(ctx, pa_temp_mc=T1 + 1_000)
-                o.idle(0.05)
-                sensors(ctx, pa_temp_mc=T1 - HYST + 1_000)  # below T1, inside the hysteresis
-                o.idle(0.05)
-                warn_kept = bit(state()[3]["status"], PA_TEMP_ID)
-                sensors(ctx, pa_temp_mc=T1 - HYST - 1_000)
-                o.idle(0.05)
-                ctx.eq("0107: WARN kept below T1 inside the hysteresis, lifted below T1 minus it",
-                       (warn_kept, bit(state()[3]["status"], PA_TEMP_ID)), (1, 0))
+            sensors(ctx, pa_temp_mc=T1 + 1_000)
+            o.idle(0.05)
+            sensors(ctx, pa_temp_mc=T1 - HYST + 1_000)  # below T1, inside the hysteresis
+            o.idle(0.05)
+            warn_kept = bit(state()[3]["status"], PA_TEMP_ID)
+            sensors(ctx, pa_temp_mc=T1 - HYST - 1_000)
+            o.idle(0.05)
+            ctx.eq("0107: WARN kept below T1 inside the hysteresis, lifted below T1 minus it",
+                   (warn_kept, bit(state()[3]["status"], PA_TEMP_ID)), (1, 0))
             h.stop()
-        if proposed(ctx, "0107a"):
-            from .t_update import secret, updating
-            try:
-                s = secret(ctx)
-            except Skip as e:
-                ctx.part(f"0107: the arm after a RESTART at T3 minus the hysteresis: no management secret ({e})")
-                return
-            sensors(ctx, pa_temp_mc=T3 - HYST + 1_000)
-            with updating(ctx, s):
-                pass  # RESTART at the end
-            from .p2 import wait_reachable
-            wait_reachable(ctx, "after the RESTART", 40)
-            with Host(ctx.net) as h:
-                o = owner(ctx, h, arm=False)
-                tok = need_token(ctx, h)
-                st = value(h.write([(TX_ARM, tok ^ ARM_MAGIC)], 0.3), TX_ARM_STATE)
-                ctx.eq("0107: after a RESTART at T3 minus the hysteresis + 1 degC, the arm gets INHIBITED",
-                       None if st is None else (st & 0xF, st >> 8 & 0xFF), (0, INHIBITED_ARM))
-                h.stop()
-        else:
-            ctx.part("0107's parts (WARN's hysteresis; the inhibit kept over a RESTART): needs --proposed 0107a")
+        from .t_update import secret, updating
+        try:
+            s = secret(ctx)
+        except Skip as e:
+            ctx.part(f"0107: the arm after a RESTART at T3 minus the hysteresis: no management secret ({e})")
+            return
+        sensors(ctx, pa_temp_mc=T3 - HYST + 1_000)
+        with updating(ctx, s):
+            pass  # RESTART at the end
+        from .p2 import wait_reachable
+        wait_reachable(ctx, "after the RESTART", 40)
+        with Host(ctx.net) as h:
+            o = owner(ctx, h, arm=False)
+            tok = need_token(ctx, h)
+            st = value(h.write([(TX_ARM, tok ^ ARM_MAGIC)], 0.3), TX_ARM_STATE)
+            ctx.eq("0107: after a RESTART at T3 minus the hysteresis + 1 degC, the arm gets INHIBITED",
+                   None if st is None else (st & 0xF, st >> 8 & 0xFF), (0, INHIBITED_ARM))
+            h.stop()
     finally:
         leave(ctx)
 
@@ -196,31 +202,25 @@ def t_b8_14(ctx: Ctx):
             ctx.eq("after 2 s inside the range a new edge keys", (tx_state(h) or 0) & 1, 1)
             o.set(ptt=False)
             o.idle(0.1)
-            if proposed(ctx, "0091a"):
-                sensors(ctx, supply_mv=10_000)
-                o.idle(0.05)
-                st = read(h, TX_ARM_STATE)
-                ctx.eq("0091: unkeyed below the lower value: bit 5 set, the armed radio shows state 2",
-                       (bit(regs(o)["inhibit"], SUPPLY_ID), None if st is None else st & 0xF), (1, 2))
-                h.stop()
-            else:
-                h.stop()
-                ctx.part("0091's parts (the unkeyed under-voltage inhibit): needs --proposed 0091a")
-                return
-        if proposed(ctx, "0091a"):
-            with Host(ctx.net) as h:
-                o = owner(ctx, h, arm=False)
-                tok = need_token(ctx, h)
-                st = value(h.write([(TX_ARM, tok ^ ARM_MAGIC)], 0.3), TX_ARM_STATE)
-                ctx.eq("0091: an arm while below the lower value: INHIBITED",
-                       None if st is None else (st & 0xF, st >> 8 & 0xFF), (0, INHIBITED_ARM))
-                sensors(ctx, supply_mv=13_800)
-                wait_radio(o, 2.3)
-                sensors(ctx, supply_mv=11_000)  # between the lower value and the range, unkeyed
-                o.idle(0.05)
-                ctx.eq("0091: unkeyed between the lower value and the range: nothing set",
-                       bit(regs(o)["inhibit"], SUPPLY_ID), 0)
-                h.stop()
+            sensors(ctx, supply_mv=10_000)
+            o.idle(0.05)
+            st = read(h, TX_ARM_STATE)
+            ctx.eq("0091: unkeyed below the lower value: bit 5 set, the armed radio shows state 2",
+                   (bit(regs(o)["inhibit"], SUPPLY_ID), None if st is None else st & 0xF), (1, 2))
+            h.stop()
+        with Host(ctx.net) as h:
+            o = owner(ctx, h, arm=False)
+            tok = need_token(ctx, h)
+            st = value(h.write([(TX_ARM, tok ^ ARM_MAGIC)], 0.3), TX_ARM_STATE)
+            ctx.eq("0091: an arm while below the lower value: INHIBITED",
+                   None if st is None else (st & 0xF, st >> 8 & 0xFF), (0, INHIBITED_ARM))
+            sensors(ctx, supply_mv=13_800)
+            wait_radio(o, 2.3)
+            sensors(ctx, supply_mv=11_000)  # between the lower value and the range, unkeyed
+            o.idle(0.05)
+            ctx.eq("0091: unkeyed between the lower value and the range: nothing set",
+                   bit(regs(o)["inhibit"], SUPPLY_ID), 0)
+            h.stop()
     finally:
         leave(ctx)
 
@@ -233,7 +233,6 @@ def t_b5_24(ctx: Ctx):
     """Host A runs with DDC0 at 14.2 MHz and stops with a packet that carries DDC0 7.1 MHz: no RF-path relay moves
     after the stop (the stop's fields are not applied; the RF path follows DDC0 while unkeyed, A3.1b). A restart
     packet with DDC0 at 14.2 MHz then moves no relay either, and DDC0 streams (B5.4; 0108)."""
-    need_proposed(ctx, "0108")
     from .p2 import PORT_DDC0, PORT_HP, high_priority
     from .t_m3_rfpath import F14, F7, Path, mark
     with Host(ctx.net) as h:
@@ -310,7 +309,6 @@ def t_a3_63(ctx: Ctx):
     """With a C-3 power limit of 0 W on 14 MHz, set before the arm: a PTT edge with DUC0 at 14.2 MHz does not key,
     moves no T/R relay, asserts no SEND and sets TX_STATE bit 3; keyed on 7.1 MHz, a DUC0 change to 14.2 MHz unkeys
     with reason 4 and LIMIT_TX_FREQ, arm kept (A3.1a, A3.9; 0084)."""
-    need_proposed(ctx, "0084")
     from .t_m3_rfpath import F14, F7, Path, mark
     with closed_14(ctx):
         with Host(ctx.net) as h:
@@ -361,11 +359,8 @@ def t_b10_12(ctx: Ctx):
             o.idle(0.05)
             h.stop()
     no_key("DUC0 at 13.0 MHz, outside every range", F_OUT)
-    if proposed(ctx, "0084"):
-        with closed_14(ctx):
-            no_key("0084: DUC0 at 14.2 MHz in a band at 0 W", F14)
-    else:
-        ctx.part("0084's part (a band at 0 W): needs --proposed 0084")
+    with closed_14(ctx):
+        no_key("0084: DUC0 at 14.2 MHz in a band at 0 W", F14)
 
 
 @test("T-B8-16", own_boot=True, whole=True)
@@ -397,11 +392,8 @@ def t_b8_16(ctx: Ctx):
         refused("DUC0 outside the ranges", duc=F_OUT, after=lambda o: o.set(duc0_hz=F14))
         refused("inhibited (PA at or above T3)", before=lambda o: (sensors(ctx, pa_temp_mc=T3 + 1_000), o.idle(0.05)),
                 after=lambda o: sensors(ctx, pa_temp_mc=NORMAL["pa_temp_mc"]))
-        if proposed(ctx, "0084"):
-            with closed_14(ctx):
-                refused("0084: DUC0 in a band at 0 W")
-        else:
-            ctx.part("0084's part (a band at 0 W): needs --proposed 0084")
+        with closed_14(ctx):
+            refused("0084: DUC0 in a band at 0 W")
         ctx.part("in fault: an arm in fault is refused (IN_FAULT), so armed and in fault needs a fault entry while "
                  "armed, which drops the arm (A3.5); not built here")
     finally:
@@ -417,7 +409,6 @@ SENSOR_IMPLAUSIBLE, SELFTEST_FAILED = 9, 18  # FAULT_CODE (Table B8-3)
 def t_a3_65(ctx: Ctx):
     """A sensor model missing at start (simulated calibration set) gives FAULT_CODE 9 SENSOR_IMPLAUSIBLE, class 2, at
     start-up; RX goes on; no code 18 is raised (A3.5; 0089)."""
-    need_proposed(ctx, "0089")
     from .p2 import PORT_DDC0, wait_reachable
     from .t_m3_faults import FAULT_CLASS, FAULT_CODE
     ctx.need("power.cycle")
@@ -443,7 +434,6 @@ def t_a3_66(ctx: Ctx):
     """With tx bit 4 = 1 and unarmed, a temperature sensor model that reads out of range gives SENSOR_IMPLAUSIBLE; with
     tx bit 4 = 0 it gives none (Table A3-2; 0090). One model gives one half: an unlocked model (bit 4 = 1) the
     first, a locked one (bit 4 = 0) the second; the half this endpoint cannot give is a part."""
-    need_proposed(ctx, "0090")
     from .t_m3_faults import FAULT_CODE
     from .t_mgmt import tx_bit4
     ctx.need("sensor.set")
@@ -493,7 +483,6 @@ def t_b8_22(ctx: Ctx):
     2; while keyed it gets KEYED; after a stop and a restart by the same host the antenna is kept, after a session by
     another host it is the default (0099). One model gives one half: a locked one (no P-ANT-1) the first, an
     unlocked one the rest."""
-    need_proposed(ctx, "0099")
     with Host(ctx.net) as h:
         cal = has_param(h, "P-ANT-1")
         if not cal:
@@ -526,7 +515,6 @@ def t_b8_23(ctx: Ctx):
     """Before P-ATU-1, ATU_MODE = 1 gets NOT_CALIBRATED; with a simulated P-ATU-1, ATU_MODE 1 and 0 give ATU_STATE 1
     and 0; while keyed KEYED; an ATU_STATE 4 ends at the next in/out change (A3.9b; 0100). One model gives one half,
     as T-B8-22."""
-    need_proposed(ctx, "0100")
     from .t_atu import ATU_STATE, ATU_TUNE, atu_state
     with Host(ctx.net) as h:
         if not has_param(h, "P-ATU-1"):
@@ -566,7 +554,6 @@ def t_b8_23(ctx: Ctx):
 def t_a3_67(ctx: Ctx):
     """With a simulated P-ATU-1: a tune on 14 MHz, antenna 1, then a key on 7 MHz and back to 14 MHz recalls the 14
     MHz state; after a RESTART the ATU is bypassed on 14 MHz (A3.9b item 7; 0103). From rf.log "atu_recall"."""
-    need_proposed(ctx, "0103")
     from .t_atu import ATU_TUNE, atu_state
     from .t_m3_atu import CLASS_CW
     from .t_m3_rfpath import F14, F7, Path, mark
@@ -634,7 +621,6 @@ def t_b8_24(ctx: Ctx):
     gives 20 dB; a change while keyed applies after the unkey; RX_PREAMP while keyed gets KEYED; before P-RF-4, byte
     1443 changes nothing and group 6 is absent (0101). One model gives one half: an unlocked one (P-RF-4 in its set)
     the first part, a locked one the last."""
-    need_proposed(ctx, "0101")
     from .p2 import PORT_HP, high_priority, write_status
     from .t_m3_rfpath import F14, F7, Path, mark
 
@@ -735,7 +721,6 @@ def t_a1_103(ctx: Ctx):
     supply voltage and PA current, with raw words that follow the simulated inputs; no entry for PA temperature 1-3
     or for a separate supply current (bit 4 = 0); the radio's state does not change (B9.5; 0098, item 2 and the
     test as amended 2026-12-01)."""
-    need_proposed(ctx, "0098")
     from .t_mgmt import tx_bit4
     ctx.need("sensor.set")
     from .p2 import need_record
@@ -773,7 +758,6 @@ def t_b9_07(ctx: Ctx):
     """With a simulated P-SEN-6, a raw temperature word gives the expected m degC in TLM_PA_TEMP and sets the sensor's
     bit in SENSOR_VALID; without it the register stays invalid (0102). One model gives one half: an unlocked one
     (its set holds P-SEN-6) the first, a locked one the second."""
-    need_proposed(ctx, "0102")
     from .t_mgmt import tx_bit4
     ctx.need("sensor.set")
     TLM_PA_TEMP, SENSOR_VALID = 0x0300, 0x0307
@@ -833,7 +817,6 @@ def t_a1_102(ctx: Ctx):
     clear, bit 3 stays clear and cal_supply_c is 0 (A1.12 item 1; Annex P Table P-2; B4.7; 0095; row of applied/all
     b4dbdc0, 0095 point 6). The instance's calibration set is read first and put back at the end, in a write
     session of its own (the sessions judged in between need the test's own set in force)."""
-    need_proposed(ctx, "0095")
     from .t_update import secret, updating
     s = secret(ctx)
     with updating(ctx, s, restart_at_end=False) as u:
@@ -904,13 +887,11 @@ def t_a1_105(ctx: Ctx):
     index pair given twice, a P-TIM-2 FIFO capacity of 0 and a flag outside its values each get 48. The instance's
     calibration set is read first and put back at the end (in the same write session), so the tests after it run on
     the set they would have had."""
-    need_proposed(ctx, "0106")
     from .t_update import secret, updating
-    from .t_flash import proposed_on
     from .t_mgmt import UNIT_IDS
     # 0094 (b) point 6: a set holds unit ids only; Table P-4's board values are built in, their encoding serving the
     # build and the model (0106 item 4), so under 0094 only the unit values are written and the board ones are a part
-    ex = {k: v for k, v in P4_EXAMPLES.items() if not proposed_on(ctx, "0094") or k in UNIT_IDS}
+    ex = {k: v for k, v in P4_EXAMPLES.items() if k in UNIT_IDS}
     if len(ex) < len(P4_EXAMPLES):
         ctx.part("Table P-4's board values (" + ", ".join(k for k in P4_EXAMPLES if k not in ex) + ") in a set: under "
                  "0094 (b) built in, not data of a set (0094 point 6; 0106 item 4)")
@@ -1006,7 +987,6 @@ def t_a3_64(ctx: Ctx):
     """With L = 5 W (a C-3 limit) and drive 255 (reference model with a simulated P-PWR-1): from the first 100 ms
     window after the key, no window shows forward power above 5 W plus the margin of P-PWR-3; the closed loop does
     not act (A3.4 rule 4; 0085). The model has no P-PWR-3: the margin is 0, with the bench's 3 % tolerance."""
-    need_proposed(ctx, "0085")
     for f in ("pa.detector", "pa.observe"):
         ctx.need(f)
     from .t_atu import F_TX
@@ -1050,7 +1030,6 @@ def t_b10_48(ctx: Ctx):
     not byte 345 (the host still sends 255); the ATU tune carrier is under the same caps and loop, its drive the
     lower of the tune power and the reduced drive, and a limit unkey ends the cycle (A3.9b item 6). How far each step
     lowers the drive is the firmware's choice: the times are judged, not the step."""
-    need_proposed(ctx, "0086")
     for f in ("sensor.set", "pa.detector", "pa.observe"):
         ctx.need(f)
     from .t_atu import F_TX
@@ -1182,15 +1161,15 @@ def t_a1_104(ctx: Ctx):
     spec a321d95: the request is 5 bytes (power cap, drive cap; any other length 17); a first drive cap above 25 gets
     48; with no P-PWR-1 the drive stays at or below the drive cap (pa.observe `drive`); a later setting between
     sessions may raise it.
-    The release half runs on a model without --proposed 0105, the measurement half on one with it (and --tx
-    locked); each names the other a part."""
+    The release half runs on a release build, the measurement half on a measurement build (measurement_build; the
+    model with --tx locked); each names the other a part."""
     from .t_stored import restart_cmd
     from .t_update import secret, updating
     s = secret(ctx)
-    if not proposed(ctx, "0105"):
+    if not measurement_build(ctx):
         with updating(ctx, s, restart_at_end=False) as u:
             ctx.eq("a release build: SET_MEASUREMENT_FLAG answered 16", meas_flag(u, 5_000)[0], 16)
-        ctx.part("the measurement build's half: judged on a reference model started with --proposed 0105")
+        ctx.part("the measurement build's half: judged on a measurement build")
         return
     for f in ("pa.detector", "pa.observe"):
         ctx.need(f)
@@ -1250,4 +1229,4 @@ def t_a1_104(ctx: Ctx):
         ctx.eq("after the RESTART the flag is gone: the arm rejected with NOT_CALIBRATED",
                None if st is None else (st & 0xF, st >> 8 & 0xFF), (0, NOT_CALIBRATED_ARM))
         h.stop()
-    ctx.part("a release build answers 16: judged on a reference model without --proposed 0105")
+    ctx.part("a release build answers 16: judged on a release build")

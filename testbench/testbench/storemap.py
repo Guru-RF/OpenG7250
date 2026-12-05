@@ -1,4 +1,4 @@
-"""The build's store map (proposed 0104; branch tb/proposed): fw writes it next to its packages, the emulator's
+"""The build's store map (0104, accepted 5 Dec 2026): fw writes it next to its packages, the emulator's
 fixture store.map serves it as text ({file, sha256, text}), and the bench parses it here. Format: fw-m2's note of
 2026-12-01 (prep/0104 c1634c5): `key = value`, two spaces then a remark; `#` comments; `[section]` headers;
 numbers decimal or 0x hex; addresses absolute; store fields little-endian. Unknown keys are ignored; a missing key

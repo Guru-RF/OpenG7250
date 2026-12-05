@@ -254,7 +254,7 @@ def check_fpga(events: list[dict]):
     ]
 
 
-# 0088 (proposed; branch tb/proposed): at a key the bias (PA DAC channels 2, 7, 8) and chain A's output enable (PA10)
+# 0088 (accepted 5 Dec 2026): at a key the bias (PA DAC channels 2, 7, 8) and chain A's output enable (PA10)
 # leave their safe levels before the T/R relay moves (T-A3-21). hw.trace: pa_dac events (emu b9d61da) and gpio.
 BIAS_CHANNELS = (2, 7, 8)
 TR_RX = {"PF4": 1, "PF6": 0, "PC7": 0, "PH11": 0}  # the T/R lines at their RX levels (HIS 85)

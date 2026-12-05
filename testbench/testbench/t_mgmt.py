@@ -256,15 +256,14 @@ UNIT_IDS = ("P-RX-2", "P-SEN-1", "P-SEN-5", "P-PWR-1", "P-PWR-5", "P-ATU-1", "P-
 
 
 def simulated_set(ctx=None) -> bytes:
-    """The simulated calibration set: every id of the freeze rule; under 0094 (b) (a model with --proposed 0094) the
+    """The simulated calibration set: every id of the freeze rule; under 0094 (b) (accepted 5 Dec 2026) the
     unit ids only (0094 point 6: a set holding a board id or an id marked "-" gets 48)."""
     # Annex P: "Every test ... runs against the reference model, with simulated values". P-RX-2 is sent in the
-    # encoding Table P-1 fixes (0060), and (branch tb/proposed) P-SEN-1, P-PWR-2 and the Table P-4 values in the
+    # encoding Table P-1 fixes (0060), and P-SEN-1, P-PWR-2 and the Table P-4 values in the
     # encodings 0095 and 0106 propose (testbench/encodings.py, the same values as the model's own set): a value that
     # does not decode gets 48 (A1.12 item 1). The others have no encoding; one byte each.
     from .encodings import simulated
-    from .t_flash import proposed_on
-    ids = [p for p in FREEZE_SET if p in UNIT_IDS] if ctx is not None and proposed_on(ctx, "0094") else FREEZE_SET
+    ids = [p for p in FREEZE_SET if p in UNIT_IDS]  # 0094 (b), accepted 5 Dec 2026: a set holds unit values only
     return calibration_payload({p: (simulated_prx2() if p == "P-RX-2" else (simulated(p) or b"\x01"))
                                 for p in ids}, date=1_763_683_200)
 
@@ -335,16 +334,10 @@ def _t_a1_63(ctx, c, h, s, saved):
 
 @test("T-A1-64")
 def t_a1_64(ctx):
-    from .t_flash import need_build_pwr2, proposed_on
-    if proposed_on(ctx, "0094"):
-        # 0094 (b, proposed): P-PWR-2 is a board value held by the build, whatever the calibration set
-        if need_build_pwr2(ctx):
-            raise Skip("the build holds P-PWR-2 (0094): the test needs a build without it (--build-pwr2 off)")
-    else:
-        with m(ctx) as c:
-            g = ctx.got(c.req("GET_CALIBRATION"), "GET_CALIBRATION", "no reply on port 7251 within 0.5 s")
-            if "P-PWR-2" in parse_calibration(g["payload"])[3]:
-                raise Skip("the calibration set already holds P-PWR-2: the test needs a radio before that")
+    from .t_flash import need_build_pwr2
+    # 0094 (b, proposed): P-PWR-2 is a board value held by the build, whatever the calibration set
+    if need_build_pwr2(ctx):
+        raise Skip("the build holds P-PWR-2 (0094): the test needs a build without it (--build-pwr2 off)")
     with Host(ctx.net) as h:
         h.start()
         h.drain(0.1)
@@ -389,13 +382,11 @@ def _t_a1_65(ctx, s, c):
         r = c.authed("SET_CALIBRATION", s, simulated_set(ctx))
         if not ctx.eq("simulated calibration set accepted", r["status"] if r else None, 0):
             return
-        # 0084 (proposed): a band whose limit in force is 0 W is not a transmit range in force; GET_CONFIG tag 8 gives
+        # 0084 (accepted 5 Dec 2026): a band whose limit in force is 0 W is not a transmit range in force; GET_CONFIG tag 8 gives
         # the C-3 limit per band (0079: 50 MHz at 0 W)
-        from .t_flash import proposed_on
         closed = set()
-        if proposed_on(ctx, "0084"):
-            from .t_store import get_config
-            closed = {i for i, w in get_config(c)[8].items() if w == 0}
+        from .t_store import get_config
+        closed = {i for i, w in get_config(c)[8].items() if w == 0}
         st = arm_once(ctx, h)
         if not ctx.eq("armed", None if st is None else st & 0xF, 1):
             return

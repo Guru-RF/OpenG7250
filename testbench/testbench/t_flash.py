@@ -981,14 +981,12 @@ def still_armed(ctx, what: str) -> bool:
     return bool(label)
 
 
-COMPACTION = "store: compaction ({})"  # 0104 (proposed): every compaction is logged with its cause (A1.6, A1.7)
+COMPACTION = "store: compaction ({})"  # 0104 (accepted 5 Dec 2026): every compaction is logged with its cause (A1.6, A1.7)
 
 
 def compaction_cause(ctx, u, n0: int, label: str, cause: str):
-    """0104 (proposed; tb/proposed): the compaction a write made is logged with its cause, the first that applies:
-    C-3, sector full, stale secret, factory reset, calibration cleared. Judged only where the endpoint lists 0104."""
-    if not proposed_on(ctx, "0104"):
-        return
+    """0104 (accepted 5 Dec 2026): the compaction a write made is logged with its cause, the first that applies:
+    C-3, sector full, stale secret, factory reset, calibration cleared."""
     from .mgmt import read_log
     lines = [t for _, _, t in read_log(u.c, n0 + 1, complete=True) if t.startswith("store: compaction")]
     ctx.eq(f"{label}: one compaction logged, with its cause (0104)", lines, [COMPACTION.format(cause)])
@@ -1035,12 +1033,11 @@ def c3_writes(ctx, s: bytes, missing: list[str]):
     and cuts during the erase of a C-1 compaction leave C-3 as it was, with no 'C-3 lost' line. The
     commit word is taken as the last word the write programs (its place is the firmware's choice)."""
     smap = None
-    if proposed_on(ctx, "0104"):
-        from .storemap import from_fixture
-        smap = from_fixture(ctx)
-        if smap is None and "store.map" not in ctx.endpoint.get("fixtures", []):
-            ctx.part("the places from the build's store map (0104): needs fixture store.map; the commit word is taken "
-                     "as the last word programmed")
+    from .storemap import from_fixture
+    smap = from_fixture(ctx)
+    if smap is None and "store.map" not in ctx.endpoint.get("fixtures", []):
+        ctx.part("the places from the build's store map (0104): needs fixture store.map; the commit word is taken "
+                 "as the last word programmed")
     commit_k = None  # 0104: the commit word's place in the write's programs, from the map
     with mg(ctx, s) as u:
         lo, hi = store_range(u)
@@ -1055,7 +1052,7 @@ def c3_writes(ctx, s: bytes, missing: list[str]):
     for label, its in (("a C-3 write", None), ("a SET_CONFIG with C-3 and C-1 items", gws[1])):
         with mg(ctx, s) as u:
             flog_start(ctx)
-            n0 = log_end(u) if proposed_on(ctx, "0104") else -1  # 0104: the compaction's log line
+            n0 = log_end(u)  # 0104: the compaction's log line
             tx -= 1
             r = set_c3_c1(u, tx, its)
             gw = its if its is not None else gw
@@ -1267,17 +1264,14 @@ def lost_on_model(ctx):
                 back += [(k, conf0[k]) for k in (9, 10) if k in conf0]
                 r = u.req("SET_CONFIG", config_tlv(*back))
                 ctx.eq("the C-3 limits put back as they were", r["status"] if r else None, 0)
-    if not proposed_on(ctx, "0084"):
-        ctx.part("a PTT edge on 14.2 MHz in the lost state does not key (0084): needs a model with --proposed 0084")
-    if not proposed_on(ctx, "0094"):
-        ctx.part("the lost state in a build with and without S2 and T3 (0094): needs a model with --proposed 0094")
     ctx.part("the double ECC error in the C-3 record of the live generation, and the fall-backs: on the emulator only")
     ctx.notes.append("on the model 'TX is closed on every band' is judged by the 0 W limits of GET_CONFIG only: its keying "
                      "model does not apply the band limits")
 
 
 def proposed_on(ctx, sw: str) -> bool:
-    """A proposed decision the model follows (branch tb/proposed; endpoint model.proposed)."""
+    """A decision the target follows: every accepted one (core.ACCEPTED), or one still proposed that its endpoint
+    lists (emulator.proposed, model.proposed)."""
     from .core import proposed_list
     return sw in proposed_list(ctx.endpoint)
 
@@ -1309,7 +1303,7 @@ def need_build_pwr2(ctx) -> bool:
 
 def build_without_s2t3(ctx) -> bool:
     """0094 (b): S2 and T3 are board values; True only where the endpoint states a build without them."""
-    return proposed_on(ctx, "0094") and build_pwr2(ctx) is False
+    return build_pwr2(ctx) is False
 
 
 def ptt_closed(ctx, label: str):
@@ -1359,14 +1353,14 @@ def lost_case(ctx, u, conf0: dict, with_set: bool) -> bool:
     conf = get_config(u.c)
     zero = lambda c: bool(c[8]) and all(v == 0 for v in c[8].values())
     ctx.check(f"{label}: GET_CONFIG reports 0 W for every band", zero(conf), f"{conf[8]}")
-    p94, no_build = proposed_on(ctx, "0094"), build_without_s2t3(ctx)
+    no_build = build_without_s2t3(ctx)
     # TX calibrated (tx bit 4): the set, and under 0094 (b) the build's S2 and T3 too
-    if proposed_on(ctx, "0084") and with_set and not no_build:
+    if with_set and not no_build:
         ptt_closed(ctx, label)
     # every C-3 item: the TX time, every band (0 where it was 0 before, the 50 MHz band of 0079), S2 and T3
     every = [(7, U32(250_000))] + [(8, bytes([i]) + U16(900 if v else 0)) for i, v in sorted(conf0[8].items())]
     # S2 and T3 known: with the set, or under 0094 (b) in a build that holds them, with or without a set
-    has_s2t3 = (not no_build) if p94 else with_set
+    has_s2t3 = not no_build
     s2t3 = [(9, conf[9]), (10, conf[10])] if has_s2t3 else [(9, U16(300)), (10, U16(700))]
     ctx.eq(f"{label}: a SET_CONFIG of one band limit: 48", st(every[1]), 48)
     ctx.eq(f"{label}: a SET_CONFIG of every C-3 item but S2 and T3: 48", st(*every), 48)
@@ -1375,21 +1369,10 @@ def lost_case(ctx, u, conf0: dict, with_set: bool) -> bool:
         ctx.eq(f"{label}, a build without S2 and T3 (0094): a SET_CONFIG of every C-3 item: 62", st(*every, *s2t3), 62)
         ctx.check(f"{label}: still 0 W on every band", zero(get_config(u.c)), f"{get_config(u.c)[8]}")
         return True
-    if p94 and not with_set:  # 0094 (b): the build holds S2 and T3, so no set is needed to end the lost state
-        pass
-    elif with_set:
+    if with_set:  # 0094 (b), accepted: without a set the build's S2 and T3 end the lost state
         texts = start(f"{label}, a RESTART")
         ctx.check(f"{label}: after a RESTART still 0 W on every band, '{LOST}' logged again",
                   zero(get_config(u.c)) and texts.count(LOST) == 1, f"{texts[-3:]}")
-    else:
-        ctx.eq(f"{label}: a SET_CONFIG of one band limit and S2: 48 (48 before 62)", st(every[1], s2t3[0]), 48)
-        ctx.eq(f"{label}: a SET_CONFIG of every C-3 item: 62", st(*every, *s2t3), 62)
-        r = u.req("SET_CALIBRATION", simulated_set(ctx))
-        if not ctx.eq(f"{label}: then a complete simulated set accepted", r["status"] if r else None, 0):
-            return False
-        conf = get_config(u.c)
-        ctx.check(f"{label}: after the set GET_CONFIG still reports 0 W for every band", zero(conf), f"{conf[8]}")
-        s2t3 = [(9, conf.get(9, b"")), (10, conf.get(10, b""))]
     ctx.eq(f"{label}: a SET_CONFIG of every C-3 item: 0", st(*every, *s2t3), 0)
     conf = get_config(u.c)
     want = {i: int.from_bytes(v[1:], "big") for _, v in every[1:] for i in [v[0]]}

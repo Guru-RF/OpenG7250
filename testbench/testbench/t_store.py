@@ -600,21 +600,19 @@ def t_a1_28(ctx: Ctx):
             for name, _, item, _, _, v0, _ in cases:
                 ctx.eq(f"{name}: put back to {v0}", write(item(v0)), 0)
             ctx.eq("every band limit put back", write(*[(8, bytes([i]) + u16(v)) for i, v in sorted(conf0[8].items())]), 0)
-    from .t_proposed import proposed
-    if proposed(ctx, "0084"):  # branch tb/proposed: with the 50 MHz entry at 0 W, a PTT at 50.1 MHz does not key
-        from .t_m3_atu import CLASS_SSB, Owner
-        from .t_atu import tx_state as _ts
-        with Host(ctx.net) as h:
-            o = Owner(ctx, h)
-            o.hp = dict(duc0_hz=50.1e6)
-            o.setup(CLASS_SSB)
-            o.set(ptt=True)
-            o.idle(0.1)
-            ts = _ts(h)
-            ctx.eq("0084: the 50 MHz entry at 0 W: a PTT edge at 50.1 MHz does not key, TX_STATE bit 3",
-                   None if ts is None else (ts & 1, ts >> 3 & 1), (0, 1))
-            o.set(ptt=False)
-            h.stop()
+    from .t_m3_atu import CLASS_SSB, Owner
+    from .t_atu import tx_state as _ts
+    with Host(ctx.net) as h:
+        o = Owner(ctx, h)
+        o.hp = dict(duc0_hz=50.1e6)
+        o.setup(CLASS_SSB)
+        o.set(ptt=True)
+        o.idle(0.1)
+        ts = _ts(h)
+        ctx.eq("0084: the 50 MHz entry at 0 W: a PTT edge at 50.1 MHz does not key, TX_STATE bit 3",
+               None if ts is None else (ts & 1, ts >> 3 & 1), (0, 1))
+        o.set(ptt=False)
+        h.stop()
 
 
 def fifty_mhz(ctx: Ctx, u, write, bands0: dict):

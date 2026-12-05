@@ -503,30 +503,14 @@ def t_a1_96(ctx: Ctx):
                     return
             conf = get_config(c)
             ctx.check("GET_CONFIG answered", 7 in conf, f"tags {sorted(conf)}")
-            from .t_flash import need_build_pwr2, proposed_on
-            if proposed_on(ctx, "0094"):
-                return _t_a1_96_0094(ctx, s, c, conf, need_build_pwr2(ctx))
-            ctx.check("with no calibration set GET_CONFIG holds no tag 9 or 10", 9 not in conf and 10 not in conf, f"tags {sorted(conf)}")
-            if 7 in conf:  # 0079: the reply of a SET_CONFIG as GET_CONFIG gives it
-                r = c.authed("SET_CONFIG", s, config_tlv((7, conf[7])))
-                if ctx.eq("SET_CONFIG of the TX time as it is: 0", r["status"] if r else None, 0):
-                    tags = tlv_tags(r["payload"])
-                    ctx.check("with no calibration set the SET_CONFIG reply holds no tag 9 or 10 either (Table M-1; 0079)",
-                              9 not in tags and 10 not in tags and 7 in tags, f"tags {tags}")
-            g = ctx.got(c.req("GET_CALIBRATION"), "GET_CALIBRATION")
-            ctx.eq("GET_CALIBRATION: 37 bytes, id zeros, date 0, source length 0, no entries", (g["status"], g["payload"]), (0, bytes(37)))
-            r = c.authed("SET_CALIBRATION", s, simulated_set(ctx))
-            ctx.eq("SET_CALIBRATION of the simulated set (P-RX-2 in the encoding of Table P-1): 0",
-                   r["status"] if r else None, 0)
-            # S2 and T3 are P-PWR-2 values, whose encoding Table P-1 does not fix yet: a set cannot be said to hold
-            # them until it does
-            ctx.part("with a set holding S2 and T3: needs 0094 and 0095 (P-PWR-2 encoding)")
+            from .t_flash import need_build_pwr2
+            return _t_a1_96_0094(ctx, s, c, conf, need_build_pwr2(ctx))  # 0094 (b), accepted: tags 9 and 10 are the build's
         finally:
             saved.restore(s)
 
 
 def _t_a1_96_0094(ctx, s, c, conf: dict, build: bool):
-    """T-A1-96 under 0094 (b, proposed; applied/all 920cb8d): tags 9 and 10 follow the build alone. In a build
+    """T-A1-96 under 0094 (b) (accepted 5 Dec 2026): tags 9 and 10 follow the build alone. In a build
     without S2 and T3, none, whatever the set, and none in a SET_CONFIG reply either; in a build holding them, both,
     with or without a set. GET_CALIBRATION with no set: 37 bytes. 0094 point 6 (added 2026-12-01): a set holds unit
     ids only; one holding a board id (P-RF-1) or an id marked "-" (P-SYS-1) gets 48 and changes nothing."""
@@ -550,13 +534,9 @@ def _t_a1_96_0094(ctx, s, c, conf: dict, build: bool):
         ctx.eq(f"0094 point 6: a set holding {kind} ({other}): 48", r["status"] if r else None, 48)
         g = ctx.got(c.req("GET_CALIBRATION"), "GET_CALIBRATION")
         ctx.eq(f"and it changed nothing (still no set: 37 bytes of zeros)", g["payload"], bytes(37))
-    from .t_flash import proposed_on
-    if proposed_on(ctx, "0102"):  # P-SEN-6 exists under 0102 only
-        r = c.authed("SET_CALIBRATION", s, calibration_payload({"P-RX-2": simulated_prx2(), "P-SEN-6": b"\x01"}))
-        ctx.eq("a set holding P-SEN-6 (unit or board, a unit value until marked board; spec 7de364e): 0",
-               r["status"] if r else None, 0)
-    else:
-        ctx.part("a set holding P-SEN-6 accepted (a unit value, spec 7de364e): needs a model with --proposed 0102 too")
+    r = c.authed("SET_CALIBRATION", s, calibration_payload({"P-RX-2": simulated_prx2(), "P-SEN-6": b"\x01"}))
+    ctx.eq("a set holding P-SEN-6 (unit or board, a unit value until marked board; spec 7de364e): 0",
+           r["status"] if r else None, 0)
     r = c.authed("SET_CALIBRATION", s, simulated_set(ctx))
     if ctx.eq("SET_CALIBRATION of the simulated set (unit ids only under 0094): 0", r["status"] if r else None, 0):
         conf = get_config(c)

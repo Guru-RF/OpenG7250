@@ -1,4 +1,4 @@
-"""Simulated values of Annex P Tables P-2, P-3 and P-4 (0095, 0106; branch tb/proposed) that decode, the same as the
+"""Simulated values of Annex P Tables P-2, P-3 and P-4 (0095, 0106; accepted 5 Dec 2026, now Table P-1) that decode, the same as the
 reference model's encodings::simulated(): the bench's simulated_set() and the batch 8 tests (t_proposed) use them.
 Not a unit's values: they only decode, inside every rule a decoder of the tables applies. MSB first (B2.5).
 

@@ -117,12 +117,10 @@ class State:
         self.dump = has(ctx, "flash.dump")
         self.known = self.dump and len(where(ctx, self.secs, original)) >= 1
         self.words = 0  # words of the last compaction
-        # 0104 (proposed): the commit word from the build's store map, where the fixture store.map serves it
-        from .t_flash import proposed_on
+        # 0104 (accepted 5 Dec 2026): the commit word from the build's store map, where the fixture store.map serves it
         self.smap = None
-        if proposed_on(ctx, "0104"):
-            from .storemap import from_fixture
-            self.smap = from_fixture(ctx)
+        from .storemap import from_fixture
+        self.smap = from_fixture(ctx)
 
     def commit(self, entries: list[dict]) -> int | None:
         """The commit word (its flash word) of the compaction in these entries: by the store map (0104), read from the
@@ -225,11 +223,10 @@ def t_a1_92(ctx: Ctx):
     slot = ident(ctx).get(23, b"")[:1]
     if has(ctx, "sock.log"):
         ctx.fixture("sock.log", action="start")
-    from .t_flash import compaction_causes, log_end, proposed_on
+    from .t_flash import compaction_causes, log_end
     log0 = None
-    if proposed_on(ctx, "0104"):  # 0104 items 2 and 4: the compaction lines of this test, judged after the put-back
-        with mg(ctx, original) as u:
-            log0 = log_end(u)
+    with mg(ctx, original) as u:
+        log0 = log_end(u)
     cases = [stale_at_start, compaction, unrecognised_word, cut_erase, cut_compaction, fall_back, older_generation, stricter_record,
              newer_than_record, lost_sector, foreign, config_only]
     broken = ""
@@ -319,8 +316,8 @@ def compaction(ctx, st: State):
     with mg(ctx, st.cur) as u:
         lo, hi = store_range(u)
         flog_start(ctx)
-        from .t_flash import compaction_cause, log_end, proposed_on
-        n0 = log_end(u) if proposed_on(ctx, "0104") else -1
+        from .t_flash import compaction_cause, log_end
+        n0 = log_end(u)
         res = compaction_writes(ctx, u, 230_000, lo, hi)
         if not ctx.check("compaction: a SET_CONFIG needed one", res is not None, ctx.__dict__.get("_compaction", "")):
             return None

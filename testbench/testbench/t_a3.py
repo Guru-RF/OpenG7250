@@ -86,7 +86,7 @@ def fault16(code, flags) -> bool:
 
 
 def armed_cases_0088(ctx, clean):
-    """T-A3-61 under 0088 (proposed; tb/proposed): armed and unkeyed, a pin of Table A3-6b forced to its other level
+    """T-A3-61 under 0088 (accepted 5 Dec 2026): armed and unkeyed, a pin of Table A3-6b forced to its other level
     gives FAULT_CODE 16 as when not armed; keyed, the CW hang delay included, no fault."""
     from .core import Blocked
     from .t_atu import F_TX
@@ -210,13 +210,7 @@ def t_a3_61(ctx: Ctx):
         finally:
             ctx.fixture("gpio.force", pin="PF4", level=None, target="idr")
         clean("after the power-on case")
-    from .t_flash import proposed_on
-    if proposed_on(ctx, "0088"):
-        armed_cases_0088(ctx, clean)
-    else:
-        ctx.notes.append("'armed with the TX path open, no fault' not run: needs TX unlocked (an arm)")
-        ctx.part("armed and unkeyed a forced pin gives the fault; keyed, the hang delay included, none (0088): needs "
-                 "a target that follows 0088 (endpoint model.proposed)")
+    armed_cases_0088(ctx, clean)
     # the bias channels 2, 7, 8: a non-zero value written by a simulated firmware fault
     # (dac.force, v1.8), checked by the value last written (A3.6b; Table A3-6)
     # The bias channels are checked by the value the firmware last wrote (Table A3-6): a write

@@ -237,13 +237,11 @@ def key_order_on_trace(ctx: Ctx):
 @test("T-A3-21")
 def t_a3_21(ctx: Ctx):
     """At a key T/R reaches TX before SEND and RF; at an unkey it returns only after RF gone; at a session end, a
-    takeover and a fault entry while keyed the relay set of A3.6 only after RF gone. Under 0088 (proposed): the bias
+    takeover and a fault entry while keyed the relay set of A3.6 only after RF gone. Under 0088 (accepted 5 Dec 2026): the bias
     and chain A's output enable leave their safe levels before the T/R relay moves, judged from hw.trace (emulator)."""
-    from .t_flash import proposed_on
-    if proposed_on(ctx, "0088"):
-        if "rf.log" not in ctx.endpoint.get("fixtures", []):
-            return key_order_on_trace(ctx)
-        ctx.part("bias and chain A before the T/R relay (0088): judged from hw.trace on the emulator")
+    if "rf.log" not in ctx.endpoint.get("fixtures", []):
+        return key_order_on_trace(ctx)
+    ctx.part("bias and chain A before the T/R relay (0088): judged from hw.trace on the emulator")
     def keyed_then(label, event):
         with Host(ctx.net) as h:
             p = Path(ctx, h, ddc=F14)
@@ -833,16 +831,12 @@ def duc59(att: int, hang: int, cw: bool = True) -> bytes:
 
 
 def alex(p, word: int = 0x5A):
-    """A High Priority packet of the state in force with the Alex 0/1 words (bytes 1428-1435) and the step attenuator
-    ADC0 (byte 1443) changed: ignored fields (Table B7-2; spec ef61499), with no effect at all. Under 0101 (proposed)
-    byte 1443 is honoured once P-RF-4 is set (an RF-path change of A3.9; t_proposed judges it), so only the Alex words
-    change and byte 1443 stays as in force."""
+    """A High Priority packet of the state in force with the Alex 0/1 words (bytes 1428-1435) changed: an ignored
+    field (Table B7-2; spec ef61499), with no effect at all. Byte 1443 (step attenuator ADC0) stays as in force: under
+    0101 (accepted 5 Dec 2026) it is honoured once P-RF-4 is set, an RF-path change of A3.9 (t_proposed judges it)."""
     from .p2 import high_priority
-    from .t_flash import proposed_on
     b = bytearray(high_priority(run=True, **p.o.hp))
     b[1428:1436] = bytes([word]) * 8
-    if not proposed_on(p.ctx, "0101"):
-        b[1443] = word & 0x1F
     p.h.send(PORT_HP, bytes(b))
 
 
@@ -894,9 +888,7 @@ def t_a3_49(ctx: Ctx):
     case("DDC0 change alone", lambda p: p.o.set(ddc0_hz=F7), None, relay_after=S7)
     case("byte 59 (RX attenuator during TX) change", lambda p: p.h.send(PORT_DUC, duc59(9, 200)), 6, relay_after=9,
          kind="rx_att")
-    from .t_flash import proposed_on
-    case("Alex word change (ignored; byte 1443 honoured under 0101, not changed)" if proposed_on(ctx, "0101") else
-         "Alex word and step attenuator change (ignored)", alex, None)
+    case("Alex word change (ignored; byte 1443 honoured under 0101, not changed)", alex, None)
 
 
 @test("T-A3-55", whole=True)
@@ -1033,8 +1025,9 @@ def t_a3_10(ctx: Ctx):
 
 @test("T-A3-25", whole=True)
 def t_a3_25(ctx: Ctx):
-    """While keyed, a retune inside one tx_band entry that would make the ATU recall another stored state unkeys with
-    reason 6 before the recall; no ATU state changes while keyed (A3.9 "ATU memory recall"; HIS-08; reference
+    """While keyed, a retune inside one tx_band entry keeps the key and recalls no ATU state; no ATU state changes
+    while keyed; a retune to another entry unkeys by the TX-frequency rule, reason 6. With finer segments (0103 point
+    3), a recall would unkey with reason 6 before it: a part (0103, accepted 5 Dec 2026; A3.9; HIS-08; reference
     model: rf.log "atu_recall")."""
     from .t_atu import ATU_TUNE, atu_state
     from .t_m3_faults import wait_radio
@@ -1067,36 +1060,26 @@ def t_a3_25(ctx: Ctx):
             o.set(duc0_hz=F14B)  # inside the same TX state, another stored ATU state
             o.idle(0.15)
             ts = tx_state(h)
-            from .t_flash import proposed_on
-            if proposed_on(ctx, "0103"):
-                # 0103 (proposed): one tuned state per (tx_band entry, antenna), so 14.2 MHz and the retune share one:
-                # there is no other state to recall, the key holds and nothing is recalled. A3.9's recall row
-                # (reason 6) then has no case inside an entry (sent to spec, 2 Dec).
-                ctx.eq("a retune inside the tx_band entry (one ATU state per entry and antenna, 0103): still keyed",
-                       None if ts is None else ts & 1, 1)
-                rec = [e for e in p.events() if e["kind"] == "atu_recall" and e["t_us"] >= rt]
-                ctx.check("no recall at the retune (0103: the same state)", not rec, f"recalls {rec[:2]}")
-                # spec (2 Dec, 0103 point 5): a change of entry while keyed unkeys by the TX-frequency rule, reason 6
-                # (each entry its own RF-path state until P-RF-1), not 4 (that is only out of the ranges)
-                o.set(duc0_hz=F21)
-                o.idle(0.15)
-                ts = tx_state(h)
-                ctx.eq("a retune to another tx_band entry while keyed: unkeyed, reason 6 (the TX-frequency rule; 0103)",
-                       None if ts is None else (ts & 1, ts >> 16 & 0xFF), (0, 6))
-                ctx.part("a retune that would recall another ATU state unkeys with reason 6: no such retune inside a "
-                         "tx_band entry under 0103 (one state per entry and antenna)")
-                return
-            ctx.eq("a retune that would recall another ATU state: unkeyed, reason 6",
+            # 0103 (accepted 5 Dec 2026): one tuned state per (tx_band entry, antenna), so 14.2 MHz and the retune share one:
+            # there is no other state to recall, the key holds and nothing is recalled. A3.9's recall row
+            # (reason 6) then has no case inside an entry (sent to spec, 2 Dec).
+            ctx.eq("a retune inside the tx_band entry (one ATU state per entry and antenna, 0103): still keyed",
+                   None if ts is None else ts & 1, 1)
+            rec = [e for e in p.events() if e["kind"] == "atu_recall" and e["t_us"] >= rt]
+            ctx.check("no recall at the retune (0103: the same state)", not rec, f"recalls {rec[:2]}")
+            # spec (2 Dec, 0103 point 5): a change of entry while keyed unkeys by the TX-frequency rule, reason 6
+            # (each entry its own RF-path state until P-RF-1), not 4 (that is only out of the ranges)
+            o.set(duc0_hz=F21)
+            o.idle(0.15)
+            ts = tx_state(h)
+            ctx.eq("a retune to another tx_band entry while keyed: unkeyed, reason 6 (the TX-frequency rule; 0103)",
                    None if ts is None else (ts & 1, ts >> 16 & 0xFF), (0, 6))
-            un = p.at("key", 0, rt)
-            rec = [e["t_us"] for e in p.events() if e["kind"] == "atu_recall" and e["t_us"] >= rt]
-            ctx.check("no ATU state changes while keyed: every recall after the unkey and RF gone",
-                      un is not None and all(t >= un + t_rf_off_us(ctx) - TOL_US for t in rec),
-                      f"unkey {un}, recalls {rec}")
+            ctx.part("a retune that would recall another ATU state unkeys with reason 6: no such retune inside a "
+                     "tx_band entry under 0103 (one state per entry and antenna)")
         finally:
             ctx.fixture("atu.sim", result="tuned")
             o.set(ptt=False)
             o.idle(0.1)
             p.stop()
             h.stop()
-    ctx.notes.append("the ATU memory's frequency slot (100 kHz) is the model's placeholder; HIS-08 decides it")
+    ctx.notes.append("one ATU state per tx_band entry and antenna (0103); finer segments wait for P-ATU-1")

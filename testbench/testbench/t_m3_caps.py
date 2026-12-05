@@ -572,46 +572,31 @@ def t_a3_02(ctx: Ctx):
                     sensors(ctx, **NORMAL)
                 keyed_run(0.5 if loaded else None, body)
 
-            # forward power: the bound of Table A3-3 exceeded from the first full-scale sample after RF
+            # forward power above L: the bound of Table A3-3 exceeded by lowering L while keyed
             ctx.fixture("pa.detector", kind="pep_env")
             try:
-                from .t_flash import proposed_on
-                if proposed_on(ctx, "0085"):
-                    # 0085 (proposed): the drive is capped at the key, before RF, at the drive P-PWR-1 maps to L, so drive
-                    # 255 never exceeds the bound (T-A3-64 judges that); the closed loop stays as the backstop (point 2).
-                    # The bench lowers L while keyed (a stricter session LIMIT_FWD_POWER, 5 W): the cap of the key stays,
-                    # the power is beyond the new bound, and REDUCE follows within 10 ms (+ one packet) of the write.
-                    # (The model's loop judges its PA envelope: an injected forward-power sensor does not act on it.)
-                    def fwd_injected(h, p):
-                        from .p2 import LIMIT_FWD_POWER
-                        p.o.hp = dict(p.o.hp, drive=255)
-                        with Load(h, 1.0):
-                            p.o.set(ptt=True)
-                            p.o.idle(0.1)
-                            if not ctx.eq(f"forward power above L, {tag}: keyed with RF before L is lowered",
-                                          (tx_state(h) or 0) & 1, 1):
-                                return
-                            t = mark(ctx)
-                            p.o.write([(LIMIT_FWD_POWER, 5000)], 0.05)
-                            p.o.idle(0.1)
-                        red = first_after(p.events(), t, "reduce", lambda v: v == 1)
-                        ctx.check(f"forward power above L, {tag}: REDUCE within 10 ms of L lowered to 5 W while keyed (0085: "
-                                  "the drive cap keeps drive 255 inside the bound at the key; + one packet, 1.25 ms)",
-                                  red is not None and red - t <= 11_250, f"{(red - t) / 1000 if red is not None else None} ms")
-                    keyed_run(0.5 if loaded else None, fwd_injected)
-                def fwd(h, p):
+                # 0085 (accepted 5 Dec 2026): the drive is capped at the key, before RF, at the drive P-PWR-1 maps to L, so drive
+                # 255 never exceeds the bound (T-A3-64 judges that); the closed loop stays as the backstop (point 2).
+                # The bench lowers L while keyed (a stricter session LIMIT_FWD_POWER, 5 W): the cap of the key stays,
+                # the power is beyond the new bound, and REDUCE follows within 10 ms (+ one packet) of the write.
+                # (The model's loop judges its PA envelope: an injected forward-power sensor does not act on it.)
+                def fwd_injected(h, p):
+                    from .p2 import LIMIT_FWD_POWER
                     p.o.hp = dict(p.o.hp, drive=255)
                     with Load(h, 1.0):
                         p.o.set(ptt=True)
-                        p.o.idle(0.2)
-                    ev = p.events()
-                    rf = first_after(ev, 0, "rf", lambda v: v == 1)
-                    red = first_after(ev, rf or 0, "reduce", lambda v: v == 1)
-                    ctx.check(f"forward power above L, {tag}: REDUCE within 10 ms of the first sample beyond the bound "
-                              "(RF on + one packet, 1.25 ms)", None not in (rf, red) and red - rf <= 11_250,
-                              f"{(red - rf) / 1000 if None not in (rf, red) else None} ms after RF on")
-                if not proposed_on(ctx, "0085"):
-                    keyed_run(0.5 if loaded else None, fwd)
+                        p.o.idle(0.1)
+                        if not ctx.eq(f"forward power above L, {tag}: keyed with RF before L is lowered",
+                                      (tx_state(h) or 0) & 1, 1):
+                            return
+                        t = mark(ctx)
+                        p.o.write([(LIMIT_FWD_POWER, 5000)], 0.05)
+                        p.o.idle(0.1)
+                    red = first_after(p.events(), t, "reduce", lambda v: v == 1)
+                    ctx.check(f"forward power above L, {tag}: REDUCE within 10 ms of L lowered to 5 W while keyed (0085: "
+                              "the drive cap keeps drive 255 inside the bound at the key; + one packet, 1.25 ms)",
+                              red is not None and red - t <= 11_250, f"{(red - t) / 1000 if red is not None else None} ms")
+                keyed_run(0.5 if loaded else None, fwd_injected)
             finally:
                 ctx.fixture("pa.detector", kind="mean")
 

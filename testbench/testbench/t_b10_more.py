@@ -1482,5 +1482,4 @@ def t_b10_13(ctx: Ctx):
                 ctx.fixture("rf.log", action="stop")
                 h.stop()
     ctx.part("SEND released at a fault entry: judged with the faults of A3.5 (T-A3-21 and the M3 fault tests)")
-    ctx.part("the bias and chain A outputs only while keyed (0088, proposed): hw.trace pa_dac on the emulator "
-             "(tb/proposed)")
+    ctx.part("the bias and chain A outputs only while keyed (0088): hw.trace pa_dac on the emulator (T-A3-61)")
