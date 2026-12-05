@@ -118,4 +118,6 @@
 | 0114 | 0114 — Return to stock over the network in r1.0 | 2 | 1 | network-interface: A1 Management channel |  |
 | 0115 | 0115 — Run-time TX calibration in r1.0 | 3 | 0 |  | release scope of r1.0 (the run-time TX path; A1.12 item 3 unchanged) |
 | 0116 | 0116 — The RF-gone bound in P-RF-3's threshold mode | 3 | 3 | network-interface: (top); network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters |  |
+| 0117 | 0117 — A MAC address when the CH394 gives none | 2 | 0 |  | proposed, not applied |
+| 0118 | 0118 — `LIMIT_FWD_POWER` against a persistent limit per band | 2 | 0 |  | proposed, not applied |
 
