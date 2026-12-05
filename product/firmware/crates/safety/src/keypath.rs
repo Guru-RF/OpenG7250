@@ -832,6 +832,16 @@ impl KeyPath {
         SampleResult { changed: (self.tx_state(), self.limit_status()) != before, fault: o.fault, cap_mw: o.cap_mw, lower_drive: o.lower_drive }
     }
 
+    /// A PTT transmission fed by the host's DUC I&Q: the I&Q has been silent (only zero samples)
+    /// since its last non-zero sample at `at_ms`, where commanded RF ended, so t_blank of "RF
+    /// while not keyed" counts from there, not from the last read with I&Q (A3.9a item 6; T-A3-57;
+    /// PLAN 23). The board calls it on each read with the I&Q silent. Nothing for other sources.
+    pub fn iq_rf_ended(&mut self, at_ms: u64) {
+        if self.source == Some(Source::Ptt) && !self.keyer_feeds() {
+            self.limits.rf_ended(at_ms);
+        }
+    }
+
     /// `PA_OVERTEMP`'s condition is gone (A3.5 "Clearing"; never while pending).
     pub fn pa_overtemp_gone(&self) -> bool {
         self.limits.pa_overtemp_gone()

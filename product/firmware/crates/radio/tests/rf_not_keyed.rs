@@ -14,7 +14,8 @@ use g7250_radio::calset;
 use g7250_radio::telemetry::{self, Raw};
 use g7250_safety::fault::{code, Faults};
 use g7250_safety::keypath::{KeyPath, Keyer};
-use g7250_safety::tx::{self, ArmContext, ArmOutcome, ArmReject, KeyPermit, Refusal, RfActuator, TxCore, MEASURED};
+use g7250_safety::keypath::Requests;
+use g7250_safety::tx::{self, ArmContext, ArmOutcome, ArmReject, KeyContext, KeyPermit, Refusal, RfActuator, TxCore, MEASURED};
 
 struct Rf;
 impl RfActuator for Rf {
@@ -116,3 +117,128 @@ fn without_p_sen_1_or_p_sen_3_in_the_set_the_row_is_not_live() {
     let mut tx = TxCore::new(1, &MEASURED);
     assert_eq!(key.on_sample(s, false, &mut tx, &mut Rf).fault, None);
 }
+
+/// A calibrated, armed TX core, as a calibrated radio has it (every measured value held).
+fn armed_core() -> TxCore {
+    let m = tx::Measured {
+        bias_words: Some([0, 0, 0]),
+        drive_map: Some(()),
+        power_detector: Some(()),
+        swr_limits: Some(()),
+        temperature: Some(()),
+        supply: Some(()),
+        rf_off: Some(()),
+        tr_timing: Some(()),
+        underrun_ms: Some(50),
+        reset_ram_kept: Some(()),
+        atu: None,
+    };
+    let mut c = TxCore::new(1, &m);
+    let v = c.token() ^ tx::ARM_MAGIC;
+    let arm = ArmContext { run: true, level1_active: true, watchdog_ok: true, mode_class_declared: true, ..Default::default() };
+    assert_eq!(c.write_tx_arm(v, &arm, &mut Rf), ArmOutcome::Armed);
+    c
+}
+
+/// A board that keys when asked.
+struct Keys;
+impl RfActuator for Keys {
+    fn unkey(&mut self) {}
+}
+impl Keyer for Keys {
+    fn key(&mut self, _p: &KeyPermit<'_>) -> bool {
+        true
+    }
+    fn cw_element(&mut self, _on: bool) {}
+    fn atu_step(&mut self, _now: u64) -> Option<bool> {
+        None
+    }
+}
+
+/// What the host sends in the gap after the element.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Gap {
+    /// Zero samples (I = Q = 0).
+    Zeros,
+    /// Nothing: the FIFO runs empty, the DUC gets zeros (an underflow shorter than the underrun
+    /// time).
+    Underflow,
+    /// Non-zero noise samples.
+    Noise,
+}
+
+/// T-A3-57's run, as the board does it (p2.rs): PTT keyed with DUC I&Q, a 60 ms element of
+/// non-zero samples from 0, then the gap; the DUC takes its samples every ms; every 10 ms a read
+/// of `fwd(t)` mW through the key path, with iq_silent and the last non-zero time from the FIFO.
+/// Returns the time of the RF_NOT_KEYED fault, if any, and the last non-zero sample's time.
+fn run(gap: Gap, gap_ms: u64, fwd: impl Fn(u64) -> u32) -> (Option<u64>, Option<u64>) {
+    use g7250_radio::duc_fifo::{DucFifo, PACKET_LEN, PACKET_SAMPLES};
+    let row = g7250_safety::limits::RfNotKeyed { threshold_mw: 100, t_blank_ms: 20, min_gap_ms: 0 };
+    let mut key = KeyPath::new();
+    key.set_closed_bands(0);
+    key.set_band_limits([u32::MAX; g7250_safety::keypath::TX_RANGES.len()]);
+    let mut tx = armed_core();
+    let mut rf = Keys;
+    key.pa_enable(true, &mut tx, &mut rf);
+    key.limits.set_rf_not_keyed(Some(row));
+    let ctx = KeyContext { freq_in_range: true, rf_path_ready: true, pa_enabled: true, mode_class_declared: true, ..Default::default() };
+    let mut fifo: DucFifo<20> = DucFifo::new();
+    let packet = |fill: u8| {
+        let mut p = std::vec![fill; PACKET_LEN];
+        p[..4].copy_from_slice(&[0; 4]);
+        p
+    };
+    key.on_high_priority(Requests { ptt: true, ..Default::default() }, 0, &mut tx, &ctx, &mut rf);
+    assert_eq!(key.keyed(), Some(g7250_safety::tx::Source::Ptt));
+    fifo.key(0, true);
+    let mut fault = None;
+    for t in 0..60 + gap_ms {
+        // Keep about two packets ahead of the DUC.
+        let fill = if t < 60 { Some(0x11) } else { match gap { Gap::Zeros => Some(0), Gap::Noise => Some(0x01), Gap::Underflow => None } };
+        while let Some(f) = fill {
+            if fifo.len_samples() >= 2 * PACKET_SAMPLES || !fifo.push(&packet(f), t) {
+                break;
+            }
+        }
+        fifo.consume(t);
+        // Reads from 10 ms, once the element's first samples are in the DUC.
+        if t % 10 == 0 && t > 0 && fault.is_none() {
+            let silent = fifo.silent_since(t.saturating_sub(1));
+            if let (true, Some(nz)) = (silent, fifo.last_nonzero_ms()) {
+                key.iq_rf_ended(nz);
+            }
+            let s = g7250_safety::limits::Sample { now_ms: t, fwd_mw: Some(fwd(t)), ..Default::default() };
+            if key.on_sample(s, silent, &mut tx, &mut rf).fault == Some(g7250_safety::fault::code::RF_NOT_KEYED) {
+                fault = Some(t);
+            }
+        }
+    }
+    assert_eq!(key.keyed(), Some(g7250_safety::tx::Source::Ptt), "PTT stays set");
+    (fault, fifo.last_nonzero_ms())
+}
+
+#[test]
+fn rf_in_a_gap_of_zero_iq_samples_is_rf_not_keyed_within_t_blank_plus_10_ms_while_ptt_stays_set_t_a3_57() {
+    // T-A3-57 (Table A3-2, A3.9a item 6; 0022 §88 item 1): CW as DUC I&Q with PTT, zero samples
+    // in a 300 ms gap, t_blank 20 ms. RF injected in the gap is detected no later than t_blank +
+    // 10 ms after the last non-zero sample; decaying RF within t_blank gives no fault; the same
+    // with the zeros of an underflow; with noise in the gap the check does not run there.
+    for gap in [Gap::Zeros, Gap::Underflow] {
+        // Decaying RF: 5 W up to the read at 80 ms, 19 ms after the element's last non-zero sample
+        // (61 ms), then nothing. t_blank counts from that sample, not from the read at 60 ms with
+        // I&Q, after which 80 ms would be outside t_blank (PLAN 23, the I&Q side of G4).
+        let (fault, nz) = run(gap, 300, |t| if t <= 80 { 5_000 } else { 0 });
+        assert_eq!(nz, Some(61), "{gap:?}: the element's last non-zero sample");
+        assert_eq!(fault, None, "{gap:?}: decaying RF within t_blank is no fault");
+        // RF above the threshold throughout: the fault no later than t_blank + 10 ms after the
+        // last non-zero sample.
+        let (fault, nz) = run(gap, 300, |_| 101);
+        let (f, nz) = (fault.expect("detected"), nz.expect("a non-zero sample"));
+        assert!(f >= nz + 20, "{gap:?}: not inside t_blank ({f} ms, last non-zero {nz} ms)");
+        assert!(f <= nz + 20 + 10, "{gap:?}: by t_blank + 10 ms ({f} ms, last non-zero {nz} ms)");
+    }
+    // Noise in the gap: RF is commanded there, so the check does not run (known limit).
+    let (fault, _) = run(Gap::Noise, 300, |_| 101);
+    assert_eq!(fault, None, "noise: no check");
+}
+

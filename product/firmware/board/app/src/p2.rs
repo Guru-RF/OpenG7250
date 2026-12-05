@@ -1020,7 +1020,12 @@ impl P2 {
         // The sensor limits of Table A3-2 (telemetry.rs; inert while their values are pending).
         // With DUC I&Q, RF is commanded only up to the last non-zero sample the DUC took (A3.9a
         // item 6): silent when none came in the last millisecond.
-        let iq_silent = duc(|f| f.silent_since(now.saturating_sub(1)));
+        let (iq_silent, last_nonzero) = duc(|f| (f.silent_since(now.saturating_sub(1)), f.last_nonzero_ms()));
+        // With DUC I&Q, commanded RF ended at the last non-zero sample: t_blank counts from there
+        // (A3.9a item 6; T-A3-57).
+        if let (true, Some(t)) = (iq_silent, last_nonzero) {
+            self.key.iq_rf_ended(t);
+        }
         let (lim_changed, tlm) = crate::telemetry::limits_step(&mut self.key, &mut self.tx, now, iq_silent, &mut rf);
         changed |= lim_changed || tlm.valid_changed(&self.regs.tlm);
         // TLM_* are read from here; SENSOR_VALID is pushed by sync_tx_state when it changes.

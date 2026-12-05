@@ -182,6 +182,12 @@ impl<const N: usize> DucFifo<N> {
         self.underflow_since = None;
     }
 
+    /// The time of the last non-zero sample the DUC took in this transmission, if any: with DUC
+    /// I&Q the end of the RF-commanded interval, where t_blank starts (A3.9a item 6).
+    pub fn last_nonzero_ms(&self) -> Option<u64> {
+        self.last_nonzero_ms
+    }
+
     /// Whether the DUC has had only zero samples since `since` ms (inclusive), the zeros of an
     /// underflow included: with DUC I&Q, RF is commanded only up to the last non-zero sample
     /// (A3.9a item 6), so such a run is a gap where "RF while not keyed" runs once it is longer
