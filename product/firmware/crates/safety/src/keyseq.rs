@@ -246,6 +246,30 @@ mod tests {
     }
 
     #[test]
+    fn the_tr_levels_apply_to_exactly_the_safe_states_tr_lines_each_once() {
+        // fw-m2's review of 8a65067, point 3: tr_tx_levels holds levels only, over
+        // safe_state::TR_LINES in order, so its pins cannot be other lines. Those are the safe
+        // state's T/R rows and the TX path check's T/R pins, each once, and every other TX path
+        // pin is PA10 or PB14 (HIS 85).
+        let tr = safe_state::TR_LINES;
+        for (p, n) in tr.iter() {
+            assert_eq!(tr.iter().filter(|t| t == &&(*p, *n)).count(), 1, "{p:?}{n} once");
+            let r = safe_state::rule(*p, *n).expect("in the safe state");
+            assert!(r.what.starts_with("T/R line"), "{p:?}{n}: {}", r.what);
+            assert!(safe_state::TX_PATH_PINS.iter().any(|t| (t.0, t.1) == (*p, *n)), "{p:?}{n} in the TX path check");
+        }
+        let tr_rows = safe_state::SAFE_STATE.iter().filter(|r| r.what.starts_with("T/R line")).count();
+        assert_eq!(tr_rows, tr.len(), "every T/R row of the safe state is a line here");
+        for t in safe_state::TX_PATH_PINS {
+            let pin = (t.0, t.1);
+            assert!(tr.contains(&pin) || pin == safe_state::CHAIN_A_OE || pin == safe_state::PA_DAC_RESET, "{pin:?}");
+        }
+        // Filled, the levels line up with the lines one to one.
+        let levels = known().tr_tx_levels.unwrap();
+        assert_eq!(levels.len(), tr.len());
+    }
+
+    #[test]
     fn the_known_facts_are_his_85s() {
         // PB14 the PA DAC RESET, bias channels 2, 7, 8, chain A's OE PA10 and bit 7 (HIS 85), and
         // the same pins in the safe state and the TX path check.
