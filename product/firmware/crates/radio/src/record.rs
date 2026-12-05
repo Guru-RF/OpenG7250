@@ -219,6 +219,30 @@ mod tests {
     }
 
     #[test]
+    fn the_fixed_record_fields_have_the_values_of_b4_8_and_their_unused_bits_are_0_b4_10() {
+        // Values from B4.8's table (spec/draft 142a943), not from build().
+        let r = build(&Params { fw_version: 0x0102_0003, tx_implemented: false, tx_calibrated: false, rate_384: false, rx_rates: None });
+        assert_eq!(r[0x03], 0x0001_0000, "regmap_version 1.0");
+        assert_eq!(r[0x08], 0x0102_0003, "fw_version as built");
+        assert_eq!(r[0x0B], 0x11, "level: level 1 present and active; no level 2 before G6");
+        assert_eq!(r[0x0F], 1, "num_duc");
+        assert_eq!(r[0x11], 0x00C0_0018, "duc_format: 192 ksps, 24 bits");
+        assert_eq!(r[0x13], 2, "rx_range_count");
+        assert_eq!(&r[0x14..0x18], &[500_000, 30_000_000, 50_000_000, 54_000_000], "rx_range 0.5-30 MHz, 50-54 MHz (B6.8)");
+        assert_eq!(&r[0x18..0x1C], &[0; 4], "rx_range 3 and 4 unused: 0 (B4.10)");
+        assert_eq!(r[0x1D], 0b0_1111, "atu: bits 0-3; bit 4 0 in this version");
+        assert_eq!(r[0x1E], (20 << 16) | 150, "atu_range 20-150 ohm");
+        assert_eq!(r[0x1F], 0b110_1111, "telemetry: bits 0, 1, 2, 3, 5, 6; bit 4 0");
+        assert_eq!(r[0xBC], (1000 << 16) | (10 << 8) | 1, "tlm_rates 1000, 10, 1");
+        // Bits B4.8 does not define are 0 (B4.10).
+        assert_eq!(r[0x0B] & !0xF7, 0, "level bits 3 and 8-31");
+        assert_eq!(r[0x1D] & !0x1F, 0, "atu bits 5-31");
+        assert_eq!(r[0x1F] & !0x7F, 0, "telemetry bits 7-31");
+        assert_eq!(r[0x11] & 0xFF00, 0, "duc_format bits 8-15");
+        assert_eq!(&r[0x06..0x08], &[0, 0], "product_name's unused tail");
+    }
+
+    #[test]
     fn wideband_fields_follow_the_offer() {
         let mut r = rec();
         assert_eq!((r[0x0C] & 0x10, r[0x55], r[0x56]), (0, 0, 0), "not offered: bit 4 and both fields 0");
