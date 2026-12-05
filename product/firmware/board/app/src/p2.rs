@@ -44,6 +44,19 @@ pub const S1035: u8 = 5;
 pub const S7250: u8 = 6;
 pub const S7251: u8 = 7;
 pub const PORTS: [(u8, u16); 7] = [(S1024, 1024), (S1025, 1025), (S1026, 1026), (S1027, 1027), (S1029, 1029), (S1035, 1035), (S7250, 7250)];
+// Table B2-1 (B2.3): exactly these P2 ports, each on its own socket, 7250 one socket for both
+// directions; never 1028 (0017) nor 1036 and up (one DDC); socket 7 is management's (7251), so
+// 7 for P2 and one for management (gap list B2.3-a, -b, -c, -d, -l).
+const _: () = {
+    let want: [u16; 7] = [1024, 1025, 1026, 1027, 1029, 1035, 7250];
+    let mut i = 0;
+    while i < PORTS.len() {
+        assert!(PORTS[i].1 == want[i], "Table B2-1 ports");
+        assert!(PORTS[i].0 as usize == i && PORTS[i].0 != S7251, "one socket each, not management's");
+        assert!(PORTS[i].1 != 1028 && !(PORTS[i].1 >= 1036 && PORTS[i].1 < 7250), "no 1028, no 1036 and up");
+        i += 1;
+    }
+};
 
 /// Wideband ADC0 data (B6.10) is offered: false until a source of raw ADC0 blocks is cleared
 /// through the HIS (HIS 80 names no FPGA command for them; HIS-01, HIS-18). Until then record
