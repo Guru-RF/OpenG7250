@@ -208,15 +208,16 @@ ON8ST accepted 0084-0115 as the answer sheet recommended. In ctl:
   the data files, CALIBRATION.md, the RUNBOOK and the README are now those of the accepted
   decisions, and the protocols commit is 6c0e125 (this commit).
 - **Tests:** p2_burst judges its 2 ms window on the kernel's arrival stamps (241b370).
+- **The protocol crate's commands:** product/firmware comes from fw/v2 d449c38 by merge (0037).
+  `sensors raw`, the logger and `measure flag` now send `Command::GetSensorsRaw` and
+  `Command::SetMeasurementFlag`, and decode with the crate's `SensorRaw` and
+  `decode_sensors_raw`, no longer by code (this commit).
 
 ## Waiting
 
 - **fw takes the accepted encodings in:** fw/v2 (up to 2626c4f) decodes only P-RX-2, so another
   stored entry has no effect there yet, and a malformed value is not refused. `calibration add`
   and the data file commands say so.
-- **The protocol crate's `Command` variants:** `GET_SENSORS_RAW` and `SET_MEASUREMENT_FLAG` go by
-  their codes (`Client::request_code`) until the crate with their variants (fw/v2-m2 for 0x0063)
-  reaches ctl/main. Then ctl switches.
 - **P-RF-3 in the build:** until then P-SEN-3's check 4-a stays open, and its file is written
   again once `P_rf_off` is set.
 - **Protocol 5 (P-PWR-2):** no data-file command of its own in ctl yet.

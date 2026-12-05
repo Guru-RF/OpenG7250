@@ -418,8 +418,8 @@ of every sensor, with its read time.
 - A firmware without 0098 answers status 16, and the tool says so.
 - The decoder (`src/sensors.rs`) follows Table M-1: the length is exactly 5 + 8n, and unknown
   kinds are shown by number.
-- The protocol crate (fw's) has no `Command` for 0x0063 yet, so the request goes by its code
-  (`Client::request_code`).
+- The command, the entry and the decoder are the protocol crate's (`Command::GetSensorsRaw`,
+  `SensorRaw`, `decode_sensors_raw`; fw's, 0037).
 
 ## Measurement tools (Annex P)
 
@@ -883,8 +883,7 @@ its own confirmation.
   - every `--drive` must be at or below the drive cap.
   After the flag is set, a drive above the drive cap the radio put in force is refused too, and
   the flag is cleared again.
-- The protocol crate (fw's) has no `Command` for 0x0070 yet, so the request goes by its code
-  (`Client::request_code`).
+- The command is the protocol crate's (`Command::SetMeasurementFlag`; fw's, 0037).
 
 ## Watching another P2 host (interop)
 

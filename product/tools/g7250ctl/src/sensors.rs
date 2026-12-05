@@ -6,27 +6,25 @@
 //! MSB first (B2.5); the length is exactly 5 + 8n. Every sensor the hardware has is listed (one PA
 //! temperature entry on this board, 0098 as amended); a sensor with no reading yet is left out.
 //!
-//! The protocol crate (fw's, product/firmware) has no `Command` for 0x0063 yet, so the request
-//! goes by its code (`Client::request_code`). Once fw adds it, this can use it.
+//! The command, the entry and the decoder are the protocol crate's (fw's, product/firmware:
+//! `Command::GetSensorsRaw`, `payload::SensorRaw`, `payload::decode_sensors_raw`, 0037); this
+//! module adds the words of a refusal.
 
 use std::fmt;
 use std::net::SocketAddr;
+
+use g7250_proto::mgmt::payload;
+use g7250_proto::mgmt::Command;
 
 use crate::render;
 use crate::transport::{self, Answer, Client};
 
 /// The command code of 0098.
-pub const GET_SENSORS_RAW: u16 = 0x0063;
+pub const GET_SENSORS_RAW: u16 = Command::GetSensorsRaw as u16;
 
-/// One raw reading.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SensorRaw {
-    pub kind: u8,
-    pub index: u8,
-    pub raw: u16,
-    /// Uptime in ms when the word was read.
-    pub read_ms: u32,
-}
+/// One raw reading: kind, index, the raw word and the uptime in ms when it was read (the
+/// protocol crate's).
+pub use g7250_proto::mgmt::payload::SensorRaw;
 
 /// What the kinds mean (0098 item 2: the order of record field `telemetry`, B4.8, with exciter
 /// power added). A host ignores kinds it does not know (item 5): they are shown by number.
@@ -43,14 +41,9 @@ pub fn decode_sensors_raw(p: &[u8]) -> Result<(u32, Vec<SensorRaw>), String> {
     if p.len() != 5 + 8 * n {
         return Err(format!("GET_SENSORS_RAW reply of {} bytes for {n} entries; it must be 5 + 8 x {n} = {} (0098)", p.len(), 5 + 8 * n));
     }
-    let uptime = u32::from_be_bytes([p[0], p[1], p[2], p[3]]);
-    let entries = p[5..]
-        .as_chunks::<8>()
-        .0
-        .iter()
-        .map(|e| SensorRaw { kind: e[0], index: e[1], raw: u16::from_be_bytes([e[2], e[3]]), read_ms: u32::from_be_bytes([e[4], e[5], e[6], e[7]]) })
-        .collect();
-    Ok((uptime, entries))
+    // The lengths are checked above for the words; the crate decodes (and checks them again).
+    let (uptime, entries) = payload::decode_sensors_raw(p).map_err(|_| format!("GET_SENSORS_RAW reply of {} bytes refused by the protocol crate (0098)", p.len()))?;
+    Ok((uptime, entries.collect()))
 }
 
 #[derive(Debug)]
@@ -87,10 +80,10 @@ impl SensorsError {
     }
 }
 
-/// Ask for the raw words (an ordinary request: 1 + the policy's retransmissions; no secret).
+/// Ask for the raw words (an ordinary request: 1 + the policy's retransmissions, as
+/// `Policy::sends` gives a command with no flash work; no secret).
 pub fn get(client: &mut Client, to: SocketAddr) -> Result<(u32, Vec<SensorRaw>), SensorsError> {
-    let sends = 1 + client.policy.retransmits;
-    let a = client.request_code(to, GET_SENSORS_RAW, &[], None, sends).map_err(SensorsError::Transport)?;
+    let a = client.request(to, Command::GetSensorsRaw, &[], None).map_err(SensorsError::Transport)?;
     if a.status_code != 0 {
         return Err(SensorsError::Status(a));
     }
@@ -132,5 +125,17 @@ mod tests {
         p.truncate(12);
         assert!(decode_sensors_raw(&p).is_err());
         assert!(decode_sensors_raw(&[0, 0, 0]).unwrap_err().contains("at least 5"));
+    }
+
+    #[test]
+    fn the_crate_holds_the_command_and_agrees_with_the_example() {
+        assert_eq!(GET_SENSORS_RAW, 0x0063);
+        assert!(payload::well_formed(Command::GetSensorsRaw, &[]), "the request is empty");
+        assert!(!payload::well_formed(Command::GetSensorsRaw, &[0]));
+        // The crate's encoder gives back the example byte for byte.
+        let (up, e) = decode_sensors_raw(&example()).unwrap();
+        let mut out = [0u8; 45];
+        assert_eq!(payload::encode_sensors_raw(up, &e, &mut out), Some(45));
+        assert_eq!(out[..], example()[..]);
     }
 }

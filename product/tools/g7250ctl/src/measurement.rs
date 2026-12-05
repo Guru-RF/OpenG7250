@@ -15,11 +15,13 @@
 //! highest `tx_band` maximum, or a first drive cap above 25; 50: armed or keyed; 57: a session
 //! runs (both caps change only between sessions).
 //!
-//! The protocol crate (fw's, product/firmware) has no `Command` for 0x0070 yet, so the request
-//! goes by its code (`Client::request_code`). Once fw adds it, this can use it.
+//! The command is the protocol crate's (fw's, product/firmware: `Command::SetMeasurementFlag`,
+//! 0037), which also takes a request of another length than 5 as malformed.
 
 use std::fmt;
 use std::net::SocketAddr;
+
+use g7250_proto::mgmt::Command;
 
 use crate::render;
 use crate::secret::Secret;
@@ -27,7 +29,7 @@ use crate::transport::{self, Answer, Client};
 use crate::writes;
 
 /// The command code of 0105.
-pub const SET_MEASUREMENT_FLAG: u16 = 0x0070;
+pub const SET_MEASUREMENT_FLAG: u16 = Command::SetMeasurementFlag as u16;
 
 /// 0105 item 4: at most 5 W PEP at the first setting after a reset.
 pub const FIRST_CAP_MW: u32 = 5_000;
@@ -108,8 +110,7 @@ impl FlagError {
 /// Returns the caps in force from the reply: power in mW, drive.
 pub fn set(client: &mut Client, to: SocketAddr, secret: &Secret, cap_mw: u32, drive_cap: u8) -> Result<(u32, u8), FlagError> {
     let ch = writes::challenge(client, to).map_err(FlagError::Other)?;
-    let sends = 1 + client.policy.retransmits;
-    let r = client.request_code(to, SET_MEASUREMENT_FLAG, &payload(cap_mw, drive_cap), Some((secret.bytes(), &ch)), sends);
+    let r = client.request(to, Command::SetMeasurementFlag, &payload(cap_mw, drive_cap), Some((secret.bytes(), &ch)));
     let open = matches!(&r, Ok(a) if writes::may_hold_session(a.status_code));
     let end = if open { Some(writes::end_session(client, to, secret)) } else { None };
     let a = r.map_err(FlagError::Transport)?;
@@ -136,6 +137,9 @@ mod tests {
     fn payload_and_guards() {
         assert_eq!(payload(5_000, 25), [0, 0, 0x13, 0x88, 25]);
         assert_eq!(payload(0, 0), [0; 5], "a power cap of 0 clears the flag");
+        assert_eq!(SET_MEASUREMENT_FLAG, 0x0070);
+        assert!(g7250_proto::mgmt::payload::well_formed(Command::SetMeasurementFlag, &payload(5_000, 25)), "the crate takes the 5 bytes");
+        assert!(!g7250_proto::mgmt::payload::well_formed(Command::SetMeasurementFlag, &payload(5_000, 25)[..4]));
         assert!(guard(5_000, 25, false, &[0, 25]).is_ok());
         assert!(guard(5_001, 25, false, &[1]).unwrap_err().contains("--raise"));
         assert!(guard(20_000, 25, true, &[1]).is_ok());
