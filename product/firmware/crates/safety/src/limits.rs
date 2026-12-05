@@ -739,6 +739,8 @@ pub fn swr_above(f_mw: u32, r_mw: u32, s_x1000: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The host tests of the radio-target M3 tests (PLAN 23), with these helpers: limits/tests/radio.rs.
+    mod radio;
 
     const SWR: SwrLimits = SwrLimits { s1_x1000: 2000, s2_x1000: 3000, p_min_mw: 1_000, p_swr_mw: 20_000 };
 
