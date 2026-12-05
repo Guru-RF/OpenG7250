@@ -168,8 +168,8 @@ pub struct RegMap {
     pub armed: bool,
     /// The fault state (A3.5): a copy of the radio's latch, set by the board each pass.
     pub faults: g7250_safety::fault::Faults,
-    /// A `FAULT_CLEAR` accepted (value, time, unkeyed), for the board to clear its latch.
-    pub fault_cleared: Option<(u32, u64, bool)>,
+    /// A `FAULT_CLEAR` accepted, for the board to clear its latch with the same judgement.
+    pub fault_cleared: Option<FaultCleared>,
     pub trip_count: u32,
     /// `LIMIT_STATUS`, from the key path.
     pub limit_status: u32,
@@ -202,6 +202,24 @@ pub struct RegMap {
     pub atu_mode: u32,
     /// The RX front end (0101): byte 1443 and group 6, once P-RF-4 is set.
     pub frontend: crate::frontend::FrontEnd,
+}
+
+/// An accepted `FAULT_CLEAR` (A3.5 "Clearing"): the value, the time, and which codes the register
+/// map judged gone, so that the board's latch clears by the same judgement and not by a rule of
+/// its own (a code judged gone here but not there would be answered cleared and come back).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaultCleared {
+    pub value: u32,
+    pub now_ms: u64,
+    /// Bit n: code n's condition is gone.
+    pub gone_mask: u32,
+}
+
+impl FaultCleared {
+    /// Whether `code`'s condition was judged gone at the write.
+    pub fn gone(&self, code: u8) -> bool {
+        code < 32 && self.gone_mask & (1 << code) != 0
+    }
 }
 
 impl RegMap {
@@ -482,11 +500,12 @@ impl RegMap {
                     g7250_safety::fault::code::PA_OVERTEMP => c.path.pa_overtemp_gone(),
                     _ => false,
                 };
+                let gone_mask = (1..32u8).filter(|&i| gone(i)).fold(0u32, |m, i| m | 1 << i);
                 let mut f = self.faults;
                 match f.clear(v, c.now, gone) {
                     Ok(()) => {
                         self.faults = f;
-                        self.fault_cleared = Some((v, c.now, !keyed));
+                        self.fault_cleared = Some(FaultCleared { value: v, now_ms: c.now, gone_mask });
                         None
                     }
                     Err(g7250_safety::fault::ClearReject::NotClearable) => Some(WriteReject::NotClearable),
@@ -670,7 +689,16 @@ mod tests {
         // After 10 s: cleared, and the board is told.
         let _ = run_at(&mut m, &mut tx, true, &[(FAULT_CLEAR, 17)], 11_000);
         assert_eq!((m.read(SAFETY_STATE, &tx), m.read(FAULT_FLAGS, &tx)), (Some(0), Some(0)));
-        assert_eq!(m.fault_cleared, Some((17, 11_000, true)));
+        let fc = m.fault_cleared.expect("the board is told");
+        assert_eq!((fc.value, fc.now_ms), (17, 11_000));
+        // The board clears its latch by this judgement, not a rule of its own (PA_OVERTEMP
+        // included, once P-PWR-2 gives T4; PLAN 23 G6).
+        assert!(fc.gone(WDT_RESET_AT_START));
+        assert!(!fc.gone(g7250_safety::fault::code::PA_OVERTEMP), "not gone while P-PWR-2 is pending");
+        assert!(fc.gone(g7250_safety::fault::code::SWR_REPEATED), "unkeyed");
+        let mut latch = g7250_safety::fault::Faults::new();
+        latch.raise_counted(WDT_RESET_AT_START, 1_000, 1);
+        assert_eq!(latch.clear(fc.value, fc.now_ms, |c| fc.gone(c)), Ok(()), "the latch clears as the map did");
     }
 
     #[test]
