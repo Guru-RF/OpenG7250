@@ -1,6 +1,6 @@
 # 0118 — `LIMIT_FWD_POWER` against a persistent limit per band
 
-- Status: proposed (2026-12-05), not accepted. From a firmware question (fw-m2, M2/M3 gap list),
+- Status: accepted (ON8ST, 2026-12-05, "0118 (a)", relayed by the openg7250 session); proposed 2026-12-05. From a firmware question (fw-m2, M2/M3 gap list),
   relayed by the openg7250 session.
 - Date: 2026-12-05
 - Builds on: 0007 Decision 4 (tiers), 0008 C-3, 0022 §6, §31, §52; 0079 (the 50 MHz limit);

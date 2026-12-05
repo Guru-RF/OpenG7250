@@ -2,7 +2,7 @@
 
 - Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
 - Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0116, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0116 on 2026-12-05),
+  (`product-handover.md`); after 1.0 also 0067–0118, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0118 on 2026-12-05),
   listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
   radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
   gate G6 (0011).
@@ -410,8 +410,8 @@ A1.7 **Logs** (read without authentication; clearing needs authentication) (0008
 a ring buffer of events with an uptime timestamp in ms, wall-clock time only if the main unit
 knows it (HIS-17) (L-1). The log MUST record at least: resets and their cause, safety-core
 trips and faults, TX arm and disarm, host takeover, level changes, configuration changes with
-the source address (including P2 Set IP, B3.9), every update step, authentication failures and
-port conflicts (L-2; 0007, Consequences). It is read in pages by sequence number (L-3). A `READ_LOG` reply sets flag bit 1 ("more blocks
+the source address (including P2 Set IP, B3.9), every update step, authentication failures,
+port conflicts (L-2; 0007, Consequences) and the MAC fallback of B3.6 (0117). It is read in pages by sequence number (L-3). A `READ_LOG` reply sets flag bit 1 ("more blocks
 follow", Table A1-1) when entries after the last one in the page exist at the time of the
 reply, and clears it otherwise; a page with no entries has it clear. A first sequence number
 older than the oldest entry kept starts at the oldest. Bit 1 describes the log at the time of
@@ -1483,7 +1483,10 @@ Rules (0007, Decision 4, rules 1–5):
    C-3).
 2. A limit that a host may change has a `LIMIT_<name>` register (B8, Table B8-2). A session
    write MUST be accepted only if it is equal to or stricter than the persistent value; a
-   looser write MUST be rejected (not clamped) with `LOOSER_LIMIT`. Writing 0 and the end of
+   looser write MUST be rejected (not clamped) with `LOOSER_LIMIT`. For `LIMIT_FWD_POWER`, whose persistent and built-in values are per band,
+   the persistent value compared is the loosest of the bands' persistent values, each at most its
+   band's built-in value; the limit in force stays per band (rule 1), so a session value above a
+   band's persistent value does not act on that band (0118). Writing 0 and the end of
    the session return the session value to the persistent value. A persistent change (C-3)
    while armed drops the arm (`MAINTENANCE`) and then applies at once; a session value looser
    than the new persistent value is replaced by it (0022 §6). Built-in values are never
@@ -2490,7 +2493,7 @@ Table B3-1 — G7250 discovery reply ([P2] Discovery reply, format 1; 0003 §1)
 |------|-----------|-------------|--------|
 | 0–3 | Seq # | 0x00000000 | [P2] Discovery reply bytes 0–3 |
 | 4 | Response to discovery | 0x02 or 0x03, see B3.4 | [P2] byte 4; 0003 §1 |
-| 5–10 | Board MAC, MSB first | the G7250's MAC address, read from the CH394's own registers ([HIS] HIS 40; HIS-15) | [P2] bytes 5–10 |
+| 5–10 | Board MAC, MSB first | the G7250's MAC address, read from the CH394's own registers ([HIS] HIS 40; HIS-15), or the fallback of B3.6 when the CH394 gives none (0117) | [P2] bytes 5–10 |
 | 11 | Board type | 200 (0xC8) | 0002; 0003 §1; [P2] byte 11 |
 | 12 | openHPSDR protocol version supported | 44 (V4.4), see B3.5 | [P2] byte 12; B1.3 |
 | 13 | Firmware code version | see B3.5 | [P2] byte 13; 0003 §1 |
@@ -2529,6 +2532,13 @@ host uses it to tell radios apart and to address Set IP packets ([P2] Set IP Add
 The record carries no serial number; the MAC suffices (0003, Resolved). Where it is stored
 and whether it is unique per unit: the CH394 provides it in its own registers ([HIS] HIS 40);
 uniqueness is pending hardware (P-NET-2; HIS-15).
+A CH394 address is usable unless it is all zeros, all ones, or has the group bit (bit 0 of the
+first byte) set. If it is not usable, the G7250 MUST use a locally administered unicast address
+(first byte bit 1 set, bit 0 clear) derived from the MCU's unique device id by a fixed function
+of the firmware, so that the same unit gives the same address at every start and under every
+build of this firmware; it is written to the CH394 and used on the link, in the discovery reply
+and in `IDENTIFY` alike, and the fallback is logged once per start with the CH394 value rejected
+(A1.7; 0117).
 
 B3.7 **Endian modes and DDC data format (byte 22).** The G7250 offers only Big-Endian with
 3-byte I&Q: no little-endian, float or double format (0004 point 1, option 2A). Byte 22 MUST
@@ -3307,7 +3317,7 @@ echoed with the value in force, B8.4)
 | `LIMIT_STATUS` | 0x0220 | RO | bit *n*: limit *n* limiting (`WARN` or `REDUCE`); bit 16 + *n*: limit *n* tripped (`UNKEY` or stronger, counted as `TRIP_COUNT`; 0107) since the last TX request; limit ids in Table B8-3 | event | 0006; 0007; 0020 §8 |
 | `LIMIT_INHIBIT` | 0x0221 | RO | bit *n* (1–15): limit id *n* holds an inhibit (Table A3-2: `LIMIT_PA_TEMP` at or above T3; `LIMIT_SUPPLY_VOLTAGE` after an over-voltage or under-voltage `UNKEY`, and while unkeyed below the lower `UNKEY` value (0091), until the supply has been inside the range for 2 s); bit 0 and bits 16–31 are 0; `TX_STATE` bit 5 is the OR of all bits | event | 0007 Decision 4; 0022 §32, §42 |
 | `LIMIT_TX_TIME` | 0x0230 | W, owner | maximum continuous TX time, ms; built-in 300 000; 0 = back to the persistent value, not "no TX time" (B8.6) | answer | 0007 Resolved 3; 0020 §10; 0022 §73 item 5 |
-| `LIMIT_FWD_POWER` | 0x0231 | W, owner | upper bound *L* on forward power, PEP, mW, all bands and classes; enforced through Table A3-3 like every other tier: on the measured PEP, or without a PEP detector on the PEP estimate from the digital crest factor of the DUC samples for every class, with the class-based mean bounds (SSB *L* × `P_ssb_mean` / 100 W, AM min(*L* / 4, 25 W), CW and FM *L*) in addition (A3.4c); also bounds the tune power (A3.4 rule 5); 0 = back to the persistent value, not "no power" (B8.6) | answer | 0007 Decision 4; 0020 §10; 0022 §17, §52, §53, §62; §73 item 5 |
+| `LIMIT_FWD_POWER` | 0x0231 | W, owner | upper bound *L* on forward power, PEP, mW, all bands and classes; enforced through Table A3-3 like every other tier: on the measured PEP, or without a PEP detector on the PEP estimate from the digital crest factor of the DUC samples for every class, with the class-based mean bounds (SSB *L* × `P_ssb_mean` / 100 W, AM min(*L* / 4, 25 W), CW and FM *L*) in addition (A3.4c); also bounds the tune power (A3.4 rule 5); 0 = back to the persistent value, not "no power" (B8.6); a write above the loosest band's persistent value gets `LOOSER_LIMIT`; the answer carries the limit in force for the band of DUC0's frequency when it lies in a TX range, otherwise the session value in force (after a 0, the loosest persistent value) (A3.4 rule 2; 0118) | answer | 0007 Decision 4; 0020 §10; 0022 §17, §52, §53, §62; §73 item 5 |
 | `LIMIT_SWR` | 0x0232 | W, owner | 1000 × SWR; checked against the persistent value of S2 (accepted if equal to or stricter than it, else `LOOSER_LIMIT`); replaces S2 when stricter, S1 in force becomes the lower of S1 and this value; 0 = back to the persistent value (B8.6); until the build holds S2 (0094), reads 0 (not known: a register answer carries a value, and `GET_CONFIG` leaves tag 9 out; 0074) and a write gets `NOT_CALIBRATED` (A1.12 item 4) | answer | 0007 Decision 4; 0020 §10; 0022 §73 item 6 |
 | `LIMIT_PA_TEMP` | 0x0233 | W, owner | m°C; replaces T3 when stricter; 0 = back to the persistent value (B8.6); until the build holds T3 (0094), reads 0 (not known: a register answer carries a value, and `GET_CONFIG` leaves tag 10 out; 0074) and a write gets `NOT_CALIBRATED` (A1.12 item 4) | answer | 0007 Decision 4; 0020 §10; 0022 §73 item 5 |
 | `TLM_PA_TEMP` | 0x0300–0x0303 | RO | m°C, signed; sensors 0–3 | slow | 0006; HIS-11 |
@@ -4320,7 +4330,7 @@ Table P-1 — Pending hardware parameters
 | P-TIM-1 | board | Delay from the DUC input to the coupler | A3.4c, A3.9a item 6 | HIS-18 | not applicable while TX is disabled |
 | P-TIM-2 | board | DUC FIFO capacity while keyed; exact TX underrun time (within the bounds of B10.5: at least the key latency + 1.25 ms, at most `KEYED_TIMEOUT`) | B10.5, B10.7, B11.7, Annex X1 D8, annex AetherSDR | HIS-18 | not applicable while TX is disabled: part of the freeze rule (group P-TIM), and DUC I&Q is discarded until `tx` bit 4 = 1 (B10.7), so no FIFO capacity is used before it is set |
 | P-NET-1 | — | Highest SPI clock to the CH394 that works on the radio (datasheet maximum 62 MHz in SPI mode 0 or 3 [CH394], manual V1.2, features list, VERIFIED in [HIS] HIS 40, `6e2208a`; about 17 MHz seen in use on the board, MEDIUM, the safe bound until the board link is measured) | B6, 0004 | HIS-14 | DDC0 rates 48, 96 and 192 ksps; 384 ksps offered only once ≥ 50 MHz is shown |
-| P-NET-2 | — | Whether the CH394 MAC address is unique per unit ([HIS] HIS 40) | A1.5, B3 | HIS-15 | the CH394 value is used as it is |
+| P-NET-2 | — | Whether the CH394 MAC address is unique per unit ([HIS] HIS 40) | A1.5, B3 | HIS-15 | the CH394 value is used as it is, or the fallback of B3.6 when it is not usable (0117) |
 | P-NET-3 | — | Whether the CH394 reports the destination address (unicast, directed or limited broadcast) of a received UDP datagram ([HIS] HIS 40, HIS 90) | B3.9 (Set IP) | HIS-14 | treat every Set IP as unicast or directed broadcast: own subnet only, any source while link-local (B3.9) |
 | P-SYS-1 | — | Pin states between reset and the boot stage's GPIO init (board pull resistors on the RF control pins of [HIS] HIS 85, and what the vendor bootloader leaves); whether they hold the safe levels in that window | A3.6, A3.5 | HIS-13 | outside this spec before the boot stage runs; the boot stage sets the safe state within 20 µs of its first instruction (A3.6; 0045). A gate for M4 on the radio: the first key needs P-SYS-1 shown, or a mitigation decided by ON8ST; not a calibration entry, and `tx` bit 4 does not depend on it (0093) |
 | P-SYS-2 | — | Whether the MCU's reset flags, read by the boot stage after the vendor bootloader has run, name the cause of each kind of reset (power-on, software, watchdog, brown-out, pin) correctly on this radio; the radio check gives each kind of reset and reads the start entry and tag 17, and shows that every reset without power loss sets at least one flag (a start with no flag counts as power loss, 0068 addendum); P-SYS-9 is not set before this is shown. Whether the log survives a warm reset is part of P-SYS-9 (0068) | A1.7, Table B8-3 `WDT_RESET_AT_START`, Annex M tag 17 | HIS-13, HIS-18 | the cause is named from the flags as read (A1.7; 0068); nothing that locks or unlocks TX relies on the name |
@@ -4406,7 +4416,7 @@ Table P-4 — Encodings of the other values of Table P-1 (0106)
 | P-SEN-3 | unit or board | threshold (u32, mW); `t_blank` (u32, µs); shortest CW element gap where the check runs (u32, µs; stated, not a further condition: A3.9a item 6) |
 | P-SEN-4 | board | time constant of the PA temperature filter (u32, ms) |
 | P-SEN-5 | unit | *n* (u8, 1–16); per set, by receive frequency range: start (u32, Hz), stop (u32, Hz, above start), level at ADC full scale (i32, 0.01 dBm); the ranges in rising order, not overlapping |
-| P-SEN-6 | unit or board | count (u8, at least 1); per sensor: kind and index (u8, u8, as 0098: kind 2 PA temperature, index 0–3; kind 4 supply current; kind 5 PA current; each pair at most once), law (u8: 0 linear, 1 table); for a linear law an offset (i32, m°C or mA) and a scale (i32, 10⁻⁶ m°C or mA per count); for a table a point count (u8, 2–32) and the points, raw word (u16, increasing) and value (i32, m°C or mA), linear between points (0102 point 4) |
+| P-SEN-6 | unit or board | count (u8, at least 1); per sensor: kind and index (u8, u8, as 0098: kind 2 PA temperature, index 0–3; kind 4 supply current; kind 5 PA current; each pair at most once), law (u8: 0 linear, 1 table); for a linear law an offset (i32, m°C or mA) and a scale (i32, 10⁻⁶ m°C or mA per count; not 0, since a law that gives one value for every reading would show a stuck sensor as valid); for a table a point count (u8, 2–32) and the points, raw word (u16, increasing) and value (i32, m°C or mA), linear between points (0102 point 4) |
 | P-TIM-1 | board | delay from the DUC input to the coupler (u32, ns) |
 | P-TIM-2 | board | DUC FIFO capacity while keyed (u32, samples, above 0); underrun time (u32, µs), within the bounds of B10.5 |
 
@@ -4672,7 +4682,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A2-17 | Host A sends no memory-mapped packet and General bytes 31–32 = 0, unarmed, and is taken over by host B: A receives the three copies of `TX_ARM_STATE` (`TAKEOVER`) from port 7250 at its source port and, for its DUC I&Q within the 5 s, the repeated notice at most once per 100 ms, while `TX_ARM_STATE` read by B shows drop reason 4 `TAKEOVER` and a new token; a host A whose session was carried over at a restart by the run bit with General bytes 31–32 = 6000 receives the copies at port 6000 (A2.4, notice to every old owner; 0022 §87 item 2). |
 | T-A3-01 | Each drop event of Table A3-1 unkeys, disarms, issues a new token and reports its reason (one test per row). |
 | T-A3-02 | Each limit row of Table A3-2 gives its action and recovery, and the action takes effect within the maximum time from threshold to action of its row, measured from the injected sensor or detector sample beyond the threshold, also under full packet load (one test per row, reference model; A3.10). |
-| T-A3-03 | A `LIMIT_<name>` write looser than the persistent value (C-3) is rejected with `LOOSER_LIMIT`, a stricter one accepted; writing 0 and the session end return to the persistent value; the answer carries the limit in force. For `LIMIT_SWR` and `LIMIT_PA_TEMP` this holds once the build holds S2 and T3 (0094); before, both read 0 and every write to them gets `NOT_CALIBRATED`, while `LIMIT_TX_TIME` and `LIMIT_FWD_POWER` behave as above (Table B8-2; A1.12 item 4; 0074). |
+| T-A3-03 | A `LIMIT_<name>` write looser than the persistent value (C-3) is rejected with `LOOSER_LIMIT`, a stricter one accepted; writing 0 and the session end return to the persistent value; the answer carries the limit in force. For `LIMIT_SWR` and `LIMIT_PA_TEMP` this holds once the build holds S2 and T3 (0094); before, both read 0 and every write to them gets `NOT_CALIBRATED`, while `LIMIT_TX_TIME` and `LIMIT_FWD_POWER` behave as above (Table B8-2; A1.12 item 4; 0074). For `LIMIT_FWD_POWER` the persistent value compared is the loosest band's, and the answer carries the limit in force for the band of DUC0's frequency (A3.4 rule 2; 0118). |
 | T-A3-04 | A class 1 fault clears only with the current code and only when the condition is gone; a clear does not re-arm (A3). |
 | T-A3-05 | A class 2 fault clears only by reset and is detected again at start-up if the cause persists (A3). |
 | T-A3-06 | After power-on and after every session end the state of A3.6 holds. After power-on the check starts 20 µs after the boot stage's first instruction at 0x08020000; from then on every RF control pin of HIS 85 is at its safe-state level and stays there (emulator or reference model; A3.6, "From when"; 0045). |
@@ -4747,6 +4757,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A3-75 | A3.9 on the emulator, needs the TX path: keyed, a DUC0 retune to another `tx_band` entry releases SEND before any relay moves (`TX_STATE` reason 6); an Alex word or attenuator change while keyed writes no relay (A3.9) (was T-A3-E07, proposed; coverage audit) |
 | T-A3-76 | A3.9a on the emulator, needs the TX path: over a band change, SEND released, `t_rf_off` (P-RF-3, simulated), the relays, `t_settle` (P-RF-2, simulated), then SEND; no relay write while SEND is asserted, over 1000 random retunes (A3.9a) (was T-A3-E08, proposed; coverage audit) |
 | T-A3-77 | A3.9c on the emulator: unkeyed, a `TX_MODE_CLASS` write of the value in force reads back unchanged and leaves `TX_STATE` as it was, and a write of another value reads back changed. Needs the TX path: keyed, a write of another value releases SEND with `TX_STATE` reason 10 before the class reads back changed (A3.9c) (was T-A3-E09, proposed; coverage audit) |
+| T-A3-78 | With C-3 at 50 W on 14 MHz and 100 W on every other band (reference model): `LIMIT_FWD_POWER` = 80 000 mW is accepted; with DUC0 at 14.2 MHz the answer and the limit in force are 50 000 mW, at 7.1 MHz 80 000 mW; 120 000 mW gets `LOOSER_LIMIT` (A3.4 rule 2; Table B8-2; 0118). |
 
 ### Discovery (B3)
 
@@ -4786,6 +4797,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B3-32 | Set IP with the unit's MAC to the unicast or directed broadcast address from a source outside the radio's subnet is ignored and counted. To 255.255.255.255 from the same source it is accepted where the controller reports the destination; where it does not (P-NET-3), it is ignored and counted too, except while the radio uses a link-local address, when it is accepted (B3.9, B11.15; 0039). |
 | T-B3-33 | A discovery request from source port 1024 gets no reply and is counted; two G7250s on one LAN with a discovery reply injected toward one of them exchange no further datagrams (B3.2). |
 | T-B3-34 | After a Set IP to an address inside the current subnet the netmask is unchanged; to an address outside it the netmask becomes 255.255.255.0 and a gateway outside the new subnet is cleared; 0.0.0.0 starts DHCP (B3.9; 0039). |
+| T-B3-35 | With the model's CH394 MAC address set to all zeros, then all ones, then a group address (reference model), discovery reply bytes 5–10 carry a locally administered unicast address (first byte bit 1 set, bit 0 clear), the same after a `RESTART`, and the log holds the fallback with the rejected value; a usable CH394 address is used as it is (B3.6; A1.7; 0117). |
 
 ### Capability record (B4)
 
@@ -4902,7 +4914,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B8-17 | The last `TX_ARM_TOKEN` before a `RESTART`, a processor watchdog reset and a power cycle differs from the first token after each (reference model with forced token values; B10.2 item 5). |
 | T-B8-18 | A `LIMIT_SWR` write looser than the persistent S2 is rejected with `LOOSER_LIMIT`; one between S1 and S2 replaces S2 and leaves S1; one below S1 lowers both; an `ATU_TUNE` = 1 that is both unarmed and from a non-owner gets `NOT_OWNER`, unarmed and with DUC0 outside the ranges gets `NOT_ARMED`, not `NOT_KEYABLE` (A3.9b item 1). |
 | T-B8-19 | A register write from a non-owner whose source port is 7250 gets no answer and is counted; from another port it gets `NOT_OWNER` (B8.5). |
-| T-B8-20 | Writing 0 to `LIMIT_FWD_POWER` after 10 000 mW returns the answer with the limit in force at the persistent value, and RF is not stopped (B8.6). |
+| T-B8-20 | Writing 0 to `LIMIT_FWD_POWER` after 10 000 mW returns the answer with the limit in force at the persistent value (of the band of DUC0's frequency when it lies in a TX range, else the loosest band's; 0118), and RF is not stopped (B8.6). |
 | T-B8-21 | During A's session: register writes and `CAP_REQUEST`s from host C get answers on port 7250 numbered by the non-owner counter (0, 1, 2, …), and A's register stream shows no gap; the non-owner counter is not reset by A's session ending or by a takeover, only by a reset of the radio (B2.7; 0051). |
 | T-B8-22 | Before P-ANT-1, `ANT_SELECT` = 2 gets `READ_ONLY` and 0; with a simulated P-ANT-1 (reference model), `ANT_SELECT` = 2 gives `ANT_STATE` 2; while keyed it gets `KEYED`; after a stop and a restart by the same host the antenna is kept, after a session by another host it is the default (B8; 0099). |
 | T-B8-23 | Before P-ATU-1, `ATU_MODE` = 1 gets `NOT_CALIBRATED`; with a simulated P-ATU-1 (reference model), `ATU_MODE` 1 and 0 give `ATU_STATE` 1 and 0; while keyed `KEYED`; an `ATU_STATE` 4 ends at the next in/out change (A3.9b; 0100). |

@@ -1,6 +1,6 @@
 # 0117 — A MAC address when the CH394 gives none
 
-- Status: proposed (2026-12-05), not accepted. From a firmware question (fw/v2-m1 69f0603, the M1
+- Status: accepted (ON8ST, 2026-12-05, "0117 (a)", relayed by the openg7250 session); proposed 2026-12-05. From a firmware question (fw/v2-m1 69f0603, the M1
   gap list, point 5), relayed by the openg7250 session.
 - Date: 2026-12-05
 - Builds on: 0003 (the MAC suffices, no serial number), B3.6, P-NET-2; [HIS] HIS 40.

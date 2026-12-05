@@ -117,7 +117,7 @@
 | 0113 | 0113 — The bench's I&Q feed while a test holds PTT on the radio | 2 | 0 |  | bench rule for the radio day (measurement protocols 0.2) |
 | 0114 | 0114 — Return to stock over the network in r1.0 | 2 | 1 | network-interface: A1 Management channel |  |
 | 0115 | 0115 — Run-time TX calibration in r1.0 | 3 | 0 |  | release scope of r1.0 (the run-time TX path; A1.12 item 3 unchanged) |
-| 0116 | 0116 — The RF-gone bound in P-RF-3's threshold mode | 3 | 3 | network-interface: (top); network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters |  |
-| 0117 | 0117 — A MAC address when the CH394 gives none | 2 | 0 |  | proposed, not applied |
-| 0118 | 0118 — `LIMIT_FWD_POWER` against a persistent limit per band | 2 | 0 |  | proposed, not applied |
+| 0116 | 0116 — The RF-gone bound in P-RF-3's threshold mode | 3 | 2 | network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters |  |
+| 0117 | 0117 — A MAC address when the CH394 gives none | 2 | 4 | network-interface: A1 Management channel; network-interface: Annex P — Pending hardware parameters; network-interface: B3 Discovery; network-interface: Discovery (B3) |  |
+| 0118 | 0118 — `LIMIT_FWD_POWER` against a persistent limit per band | 2 | 5 | network-interface: (top); network-interface: A3 Safety behaviour visible on the network; network-interface: B8 G7250 register map; network-interface: Field table and register map (B7, B8); network-interface: Management channel, ownership, safety (A1–A3) |  |
 
