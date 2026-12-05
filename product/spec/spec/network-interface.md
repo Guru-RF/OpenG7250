@@ -2,7 +2,7 @@
 
 - Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
 - Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0096, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0096 on 2026-12-05),
+  (`product-handover.md`); after 1.0 also 0067–0097, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0097 on 2026-12-05),
   listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
   radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
   gate G6 (0011).
@@ -3384,9 +3384,10 @@ record (B4.8; 0003 §3):
 
 There are no fixed constants for board type 200; the constants are those of this unit, per
 band where the hardware needs it (0006, Resolved; HIS-11). Taking them from the record
-instead of [P2] Appendix A is listed in Annex X1, D20. The safety core uses its own calibrated
-values, not these words through the host formula; host display and firmware limits can differ
-where the formula does not fit exactly (0006 option 2A, "Against"). Which coupler position the
+instead of [P2] Appendix A is listed in Annex X1, D20. The safety core uses the same P-SEN-1
+constants through the same formula, so host display and firmware limits agree; only if the
+measurements show the formula off by more than the margin of P-PWR-3 does P-SEN-1 gain a
+per-band table of points for the safety core, decided then (0097). Which coupler position the
 forward and reverse values describe is stated in record field `coupler`; its value:
 pending hardware (P-SEN-1; HIS-08, HIS-11; B4.9), 0 until set. A generic P2 host has no
 constants for this unit and may show wrong power and supply values (0006, Consequences).
@@ -4248,7 +4249,7 @@ Table P-1 — Pending hardware parameters
 | P-PWR-3 | board | Margin on the forward-power bound for the digital crest-factor PEP estimate | Table A3-2, A3.4c | HIS-11, HIS-12 | not applicable while TX is disabled |
 | P-PWR-4 | board | Whether the PA tolerates the reaction times of Table A3-2 or needs faster protection in hardware | Table A3-2 | HIS-12 | not applicable while TX is disabled |
 | P-PWR-5 | unit | Safe transmit bias per unit (DAC channels 2, 7, 8, [HIS] HIS 85) | A3.6 (firmware) | HIS-12 | bias channels at 0 (HIS 85) |
-| P-SEN-1 | unit | Detector laws and calibration of forward and reflected power; PEP or average detector; coupler position (record field `coupler`) | A3.4c, B4.9, B9 | HIS-08, HIS-11 | `coupler` = 0 (not reported); forward and reflected power reported as 0 with `SENSOR_VALID` clear |
+| P-SEN-1 | unit | Detector laws and calibration of forward and reflected power, one calibration for the safety core and the host (0097); PEP or average detector; coupler position (record field `coupler`) | A3.4c, B4.9, B9 | HIS-08, HIS-11 | `coupler` = 0 (not reported); forward and reflected power reported as 0 with `SENSOR_VALID` clear |
 | P-SEN-2 | board | Sensor read rates and response times; detection time of a missing, stuck or out-of-range sensor | Table A3-2 | HIS-11 | sensors read, but not used for limits and not judged while TX is disabled (0090); the set value also gives the time after which a sensor counts as stuck |
 | P-SEN-3 | unit or board | "RF while not keyed": threshold (above the carrier leakage with all-zero DUC samples, at or below `P_rf_off`), blanking time `t_blank`, shortest CW element gap where the check runs | Table A3-2, A3.9a item 6, part C C8 | HIS-11, HIS-12 | the check runs with the forward-power sensor once P-SEN-1 is set; until then it is not available, which is one more reason TX stays disabled |
 | P-SEN-4 | board | Time constant of the PA temperature filter | Table A3-2, A3.4a | HIS-11, HIS-12 | not applicable while TX is disabled |

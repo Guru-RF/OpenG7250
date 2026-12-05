@@ -30,8 +30,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 - 0094 accepted by ON8ST on 2026-12-05 (proposal (b)).
 - 0095 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0096 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0097 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0073, 0074, 0075, 0076, 0077, 0078 accepted by ON8ST on 2026-11-22.
 
+- 0097 (accepted 2026-12-05): the safety core uses the P-SEN-1 constants through the [P2] Appendix A formula, as a host does. B9.3, Table P-1 P-SEN-1.
 - 0096 (accepted 2026-12-05): the freeze rule names P-SEN-1 to P-SEN-4; P-SEN-5 stays pending for level 2. Annex P freeze rule (A1.12 item 3 follows it).
 - 0095 (accepted 2026-12-05): the encodings of P-SEN-1 and P-PWR-2 (Annex P Tables P-2 and P-3) are in force; Table M-5 note; record `telemetry`: `SENSOR_VALID` bits 0, 1 and 3 follow the record's constants, P-SEN-2 no longer cited as a calibration; T-A1-102 new.
 - 0094 (accepted 2026-12-05): Table P-1 marks each value unit or board; board values are fixed in the spec and the build and never written over the network; S2 and T3 are held by the build. Annex P, A1.12 item 3, A3.4 rule 1, A1.6 "Lost", Tables M-1 and M-3; T-A1-64, T-A1-87, T-A1-96 reworded.

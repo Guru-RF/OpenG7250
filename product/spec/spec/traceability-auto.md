@@ -97,8 +97,8 @@
 | 0093 | 0093 — P-SYS-1 gates the first key on the radio | 1 | 1 | network-interface: Annex P — Pending hardware parameters |  |
 | 0094 | 0094 — Unit values and board values in Annex P | 2 | 6 | network-interface: A1 Management channel; network-interface: A3 Safety behaviour visible on the network; network-interface: Annex M — Management payloads; network-interface: Annex P — Pending hardware parameters; network-interface: B8 G7250 register map; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0095 | 0095 — Encodings of P-SEN-1 and P-PWR-2 | 2 | 5 | network-interface: Annex M — Management payloads; network-interface: Annex P — Pending hardware parameters; network-interface: B4 Capability block; network-interface: B9 Telemetry; network-interface: Management channel, ownership, safety (A1–A3) |  |
-| 0096 | 0096 — P-SEN-5 out of the freeze rule | 1 | 2 | network-interface: (top); network-interface: Annex P — Pending hardware parameters |  |
-| 0097 | 0097 — One power calibration for the safety core and the host | 1 | 1 | network-interface: Annex P — Pending hardware parameters | proposed, not applied |
+| 0096 | 0096 — P-SEN-5 out of the freeze rule | 1 | 1 | network-interface: Annex P — Pending hardware parameters |  |
+| 0097 | 0097 — One power calibration for the safety core and the host | 1 | 3 | network-interface: (top); network-interface: Annex P — Pending hardware parameters; network-interface: B9 Telemetry |  |
 | 0098 | 0098 — Raw sensor words over the management channel (GET_SENSORS_RAW) | 2 | 1 | network-interface: Annex P — Pending hardware parameters | proposed, not applied |
 | 0099 | 0099 — Antenna selection on level 1 (ANT_SELECT) | 2 | 0 |  | proposed, not applied |
 | 0100 | 0100 — ATU in or out on level 1 (ATU_MODE) | 2 | 0 |  | proposed, not applied |

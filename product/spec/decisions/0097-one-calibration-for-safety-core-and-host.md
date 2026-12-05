@@ -1,6 +1,6 @@
 # 0097 — One power calibration for the safety core and the host
 
-- Status: proposed (2026-11-30), not accepted. From
+- Status: accepted (ON8ST, 2026-12-05, "accept every proposed decision as the answer sheet recommends", relayed by the openg7250 session); proposed 2026-11-30. From
   `analysis/measured-values-p-rx-2-p-sen-p-pwr-2.md` point D4, on a backlog request relayed by
   the openg7250 session.
 - Date: 2026-11-30
