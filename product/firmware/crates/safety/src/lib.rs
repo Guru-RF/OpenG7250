@@ -18,6 +18,7 @@ pub mod kept;
 pub mod keypath;
 pub mod keyseq;
 pub mod limits;
+pub mod relays;
 pub mod logring;
 pub mod safe_state;
 pub mod supply;
