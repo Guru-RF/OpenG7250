@@ -1,6 +1,6 @@
 # 0084 — A band whose limit in force is 0 W is closed
 
-- Status: proposed (2026-11-30), not accepted. From `analysis/m4-transmit-m3-safety-open-points.md`
+- Status: accepted (ON8ST, 2026-12-05, "accept every proposed decision as the answer sheet recommends", relayed by the openg7250 session); proposed 2026-11-30. From `analysis/m4-transmit-m3-safety-open-points.md`
   point T1, on a backlog request relayed by the openg7250 session.
 - Date: 2026-11-30
 - Builds on: 0039 (region and transmit ranges, C-6), 0072 (C-3 lost), 0079 (50 MHz 0 W), 0022

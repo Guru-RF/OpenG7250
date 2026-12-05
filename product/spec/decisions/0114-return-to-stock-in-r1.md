@@ -1,6 +1,6 @@
 # 0114 — Return to stock over the network in r1.0
 
-- Status: proposed (2026-12-01), not accepted. From the answer sheet item 52 (S1, fw's check of
+- Status: accepted (ON8ST, 2026-12-05, "accept every proposed decision as the answer sheet recommends", relayed by the openg7250 session); proposed 2026-12-01. From the answer sheet item 52 (S1, fw's check of
   the release notes against the firmware as built), on a backlog request relayed by the openg7250
   session.
 - Date: 2026-12-01

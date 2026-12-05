@@ -210,8 +210,8 @@ window opens: it opens only in factory state and after a factory reset (A1.10).
 ### 4.4 Return to stock
 
 - **Not in r1.0 over the network.** r1.0 has no streaming installer: a foreign `UPDATE_BEGIN` gets
-  56 whatever F1 shows (section 3.1). The return to stock goes through the controller only,
-  unless ON8ST decides to build the installer of A1.8a item 3.
+  56 whatever F1 shows (section 3.1). The return to stock goes through the controller only
+  (0114, accepted; A1.8a item 3 names it).
 - **Through the controller:** the vendor's update path stays intact, and r1.0 never writes the
   vendor bootloader or the option bytes (A1.8a item 1). It is the one way back in r1.0, and the
   recovery path.

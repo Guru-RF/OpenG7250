@@ -270,6 +270,14 @@ OVERRIDES: dict[str, dict] = {
                  "notes": ["'with bit 4 = 1 the arm is accepted' part: reference model with a "
                            "calibration set (host)"]},
     "T-B10-42": {"target": "emulator", "also": ["host"], "tx_part": False, "needs": ["hw.observe"]},
+    # Annex X3's emulator tests, accepted 5 Dec 2026 under numbered ids (spec bc0335a; the "was ..." note stays in each
+    # row): the properties of their proposed rows kept, the fixtures their bodies use (t_emu_a3, t_emu_b10), never
+    # pending, no keyed half on the radio: the halves that need the TX path are named parts (M4)
+    **{new: {"target": "emulator", "also": [], "tx_part": False, "pending": [],
+             "needs": [] if new == "T-A3-77" else ["hw.observe"],
+             "notes": [f"was {old} (Annex X3, accepted 5 Dec); the halves that need the TX path are named parts (M4)"]}
+       for new, old in [(f"T-A3-{69 + i}", f"T-A3-E0{1 + i}") for i in range(9)]
+       + [(f"T-B10-{49 + i}", f"T-B10-E0{1 + i}") for i in range(5)]},
     "T-A3-58": {"target": "emulator", "also": ["host"], "tx_part": False, "needs": ["hw.input"],
                 "notes": ["needs the local inputs PH6, PH3, PH4 driven: fixture hw.input"]},
     "T-A1-63": {"target": "host", "also": ["emulator"]},

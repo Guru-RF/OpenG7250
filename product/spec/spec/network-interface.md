@@ -2,7 +2,7 @@
 
 - Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
 - Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0083, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27),
+  (`product-handover.md`); after 1.0 also 0067–0115, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0115 on 2026-12-05),
   listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
   radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
   gate G6 (0011).
@@ -732,6 +732,10 @@ behaviour are not specified here (0025, "Clean room").
      install the stock firmware into an empty application area (P-SYS-5; [HIS] HIS 15,
      installer item 4), a foreign `UPDATE_BEGIN` MUST be answered with status 56 and changes
      nothing: without that proof a broken transfer could leave the radio without a way back.
+     **r1.0** (0114): release r1.0 does not include the streaming installer. In r1.0 a foreign
+     `UPDATE_BEGIN` is answered with status 56 whether F1 has passed or not, and the return to
+     stock goes through the controller's vendor path (items 1 and 9). The rest of this item
+     specifies the installer for a later release, with this gate unchanged.
    - **Hand-over.** An accepted foreign `UPDATE_BEGIN` is a switch in the sense of item 6: the
      P2 session ends, the streams stop, and steps 2–4 of the commanded reset run (A1.9). Then the
      G7250 hands over to an installer that runs from RAM, with the session's authentication
@@ -4728,25 +4732,15 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A3-66 | With `tx` bit 4 = 1 and unarmed (reference model, simulated calibration set), a temperature sensor model that reads out of range gives `SENSOR_IMPLAUSIBLE`; with `tx` bit 4 = 0 it gives none (Table A3-2; 0090). |
 | T-A3-67 | On the reference model with a simulated P-ATU-1: a tune on 14 MHz, antenna 1, then a key on 7 MHz and back to 14 MHz recalls the 14 MHz state; after a `RESTART` the ATU is bypassed on 14 MHz (A3.9b item 7; 0103). |
 | T-A3-68 | T3 crossed while unkeyed sets `LIMIT_INHIBIT` bit 3 and leaves `TRIP_COUNT` unchanged; T4 while unkeyed raises `TRIP_COUNT` by 1; one sample from below T3 to at or above T4 while keyed raises it by 1 and sets the tripped bit once; at a start at 11.0 V supply (under the range, above the lower `UNKEY` value) no inhibit is set (reference model; Table A3-2; 0107). |
-
-**Proposed emulator tests (T-A3-E01 to -E09).** Proposed, not in force: the emulator counterparts of tests whose
-only target is the radio (`analysis/coverage-audit-m1-m5.md` section 3), on the test bench as
-module `t_emu_a3` (tb/v1.1 5091f73). They judge SEND, the T/R lines, relay order, pa_dac codes and register
-answers (fixtures `hw.observe`, `hw.trace`, `rf.log`, `key.log`), never RF. A half that needs the image to
-key is a named part until the firmware has the TX path (M4). They count as tests once ON8ST
-accepts them.
-
-| Test | Requirement |
-|---|---|
-| T-A3-E01 | A3.1a key rule on the emulator: a PTT edge without an arm, and with TX locked one after the refused arm, gives no SEND (TX_STATE bit 0 clear, T/R lines at their RX levels, bias channels 2, 7 and 8 at 0, no key-on in `key.log`). Needs the TX path: under a valid arm, no SEND before the confirmation or with DUC0 outside the ranges in force, and SEND and the T/R relay on the allowed request (A3.1a). |
-| T-A3-E02 | A3.1b on the emulator, needs the TX path: unkeyed, the band relays follow the DDC0 frequency; at a PTT edge on another `tx_band` entry the relays switch and settle before SEND (`rf.log`, `hw.observe` times) (A3.1b, A3.9a item 2). |
-| T-A3-E03 | A3.4 on the emulator: unkeyed in a session with PA enable, nothing keys and the bias channels hold 0 (A3.6). Needs the TX path: at each key the drive DAC code (`hw.trace` pa_dac) is no higher than the one P-PWR-1 maps the limit in force to, and lower after a lower `LIMIT_FWD_POWER` (A3.4; 0085, proposed). |
-| T-A3-E04 | A3.4a on the emulator, needs the TX path and a sensor input fixture: a reverse-power or PA-temperature word above S1 or T2 while keyed lowers pa_dac to the code for `P_swr` or `P_temp`, and the cap lifts with the hysteresis (A3.4a). |
-| T-A3-E05 | A3.4c on the emulator, needs the TX path and a sensor input fixture: a forward-power word above *L* while keyed gives `REDUCE`, then `UNKEY` (SEND released) within the reaction times of Table A3-2 (A3.4c). |
-| T-A3-E06 | A3.6a on the emulator: after a session end (watchdog) and after a takeover, the next owner finds the values of Table A3-4 in force: `TX_STATE` bit 4 = 1 (PA enable cleared), `TX_MODE_CLASS` 0, `KEYED_TIMEOUT` 500 ms; its PTT edge before it sets PA enable again gives no SEND. Needs the TX path: the edge keys once PA enable is set again (A3.6a, Table A3-4). |
-| T-A3-E07 | A3.9 on the emulator, needs the TX path: keyed, a DUC0 retune to another `tx_band` entry releases SEND before any relay moves (`TX_STATE` reason 6); an Alex word or attenuator change while keyed writes no relay (A3.9). |
-| T-A3-E08 | A3.9a on the emulator, needs the TX path: over a band change, SEND released, `t_rf_off` (P-RF-3, simulated), the relays, `t_settle` (P-RF-2, simulated), then SEND; no relay write while SEND is asserted, over 1000 random retunes (A3.9a). |
-| T-A3-E09 | A3.9c on the emulator: unkeyed, a `TX_MODE_CLASS` write of the value in force reads back unchanged and leaves `TX_STATE` as it was, and a write of another value reads back changed. Needs the TX path: keyed, a write of another value releases SEND with `TX_STATE` reason 10 before the class reads back changed (A3.9c). |
+| T-A3-69 | A3.1a key rule on the emulator: a PTT edge without an arm, and with TX locked one after the refused arm, gives no SEND (TX_STATE bit 0 clear, T/R lines at their RX levels, bias channels 2, 7 and 8 at 0, no key-on in `key.log`). Needs the TX path: under a valid arm, no SEND before the confirmation or with DUC0 outside the ranges in force, and SEND and the T/R relay on the allowed request (A3.1a) (was T-A3-E01, proposed; coverage audit) |
+| T-A3-70 | A3.1b on the emulator, needs the TX path: unkeyed, the band relays follow the DDC0 frequency; at a PTT edge on another `tx_band` entry the relays switch and settle before SEND (`rf.log`, `hw.observe` times) (A3.1b, A3.9a item 2) (was T-A3-E02, proposed; coverage audit) |
+| T-A3-71 | A3.4 on the emulator: unkeyed in a session with PA enable, nothing keys and the bias channels hold 0 (A3.6). Needs the TX path: at each key the drive DAC code (`hw.trace` pa_dac) is no higher than the one P-PWR-1 maps the limit in force to, and lower after a lower `LIMIT_FWD_POWER` (A3.4; 0085, proposed) (was T-A3-E03, proposed; coverage audit) |
+| T-A3-72 | A3.4a on the emulator, needs the TX path and a sensor input fixture: a reverse-power or PA-temperature word above S1 or T2 while keyed lowers pa_dac to the code for `P_swr` or `P_temp`, and the cap lifts with the hysteresis (A3.4a) (was T-A3-E04, proposed; coverage audit) |
+| T-A3-73 | A3.4c on the emulator, needs the TX path and a sensor input fixture: a forward-power word above *L* while keyed gives `REDUCE`, then `UNKEY` (SEND released) within the reaction times of Table A3-2 (A3.4c) (was T-A3-E05, proposed; coverage audit) |
+| T-A3-74 | A3.6a on the emulator: after a session end (watchdog) and after a takeover, the next owner finds the values of Table A3-4 in force: `TX_STATE` bit 4 = 1 (PA enable cleared), `TX_MODE_CLASS` 0, `KEYED_TIMEOUT` 500 ms; its PTT edge before it sets PA enable again gives no SEND. Needs the TX path: the edge keys once PA enable is set again (A3.6a, Table A3-4) (was T-A3-E06, proposed; coverage audit) |
+| T-A3-75 | A3.9 on the emulator, needs the TX path: keyed, a DUC0 retune to another `tx_band` entry releases SEND before any relay moves (`TX_STATE` reason 6); an Alex word or attenuator change while keyed writes no relay (A3.9) (was T-A3-E07, proposed; coverage audit) |
+| T-A3-76 | A3.9a on the emulator, needs the TX path: over a band change, SEND released, `t_rf_off` (P-RF-3, simulated), the relays, `t_settle` (P-RF-2, simulated), then SEND; no relay write while SEND is asserted, over 1000 random retunes (A3.9a) (was T-A3-E08, proposed; coverage audit) |
+| T-A3-77 | A3.9c on the emulator: unkeyed, a `TX_MODE_CLASS` write of the value in force reads back unchanged and leaves `TX_STATE` as it was, and a write of another value reads back changed. Needs the TX path: keyed, a write of another value releases SEND with `TX_STATE` reason 10 before the class reads back changed (A3.9c) (was T-A3-E09, proposed; coverage audit) |
 
 ### Discovery (B3)
 
@@ -4972,21 +4966,11 @@ accepts them.
 | T-B10-46 | Iambic, dash paddle held: (a) dot paddle also pressed during the dash mark and both released before its end: mode A ends after the dash, mode B sends one dot after it and stops; (b) dot paddle pressed and released during the dash mark while the dash paddle stays held: mode A sends another dash, mode B a dot and then dashes; (c) dot paddle pressed only during the space after the dash: no dot from memory in either mode, the decision point sees what is held (B10.5a item 4; 0046). |
 | T-B10-47 | An ATU tune cycle (reference model with a complete calibration set) that ends tuned gives `TX_STATE` unkey reason 11 and `ATU_STATE` 3; one that ends failed by itself reason 11 and `ATU_STATE` 4; one aborted by `ATU_TUNE` = 0, and one aborted by a stop request, reason 1 and `ATU_STATE` 4; one stopped by the ATU tune time reason 4 with limit id 8 (A3.9b item 6; 0047). |
 | T-B10-48 | With CWX at drive 128 and at drive 255 (reference model with a simulated P-PWR-1), the forward power is the power P-PWR-1 maps each drive to, bounded by *L* (A3.4); with a simulated forward power over the bound during CWX, `REDUCE` lowers the keyer's power and byte 345 reads unchanged (B10.8; 0086). |
-
-**Proposed emulator tests (T-B10-E01 to -E05).** Proposed, not in force: the emulator counterparts of tests whose
-only target is the radio (`analysis/coverage-audit-m1-m5.md` section 3), on the test bench as
-module `t_emu_b10` (tb/v1.1 aef2105). They judge SEND, the T/R lines, relay order, pa_dac codes and register
-answers (fixtures `hw.observe`, `hw.trace`, `rf.log`, `key.log`), never RF. A half that needs the image to
-key is a named part until the firmware has the TX path (M4). They count as tests once ON8ST
-accepts them.
-
-| Test | Requirement |
-|---|---|
-| T-B10-E01 | B10.3 on the emulator: an arm without `TX_MODE_CLASS` is rejected with `NO_MODE_CLASS` (`TX_ARM_STATE` reason 9), and a PTT edge after it gives no SEND (B10.3, B10.2 item 3). |
-| T-B10-E02 | B10.5 on the emulator, needs the TX path: keyed with no High Priority packet, SEND is released at `KEYED_TIMEOUT` (500 ms, then a written 100 ms) within the tolerance of B10.5, the arm kept; with DUC I&Q stopped, SEND is released after the underrun time (B10.5). |
-| T-B10-E03 | B10.5b on the emulator, needs the TX path: with CW and break-in, the T/R relay and SEND follow `key.log` (before the first element, held through the hang delay, released after it); with break-in clear, a PTT edge keys (B10.5b, A3.9a item 4). |
-| T-B10-E04 | B10.6 on the emulator: a DUC0 rate other than 192 ksps or bits other than 24 stops DUC0 with `STREAM_STATUS` reason 3 or 4, and a PTT edge gives no SEND; with TX locked, reason 14 comes first (Table B8-3 order, as T-B10-10), and reasons 3 and 4 themselves need TX unlocked (B10.6). |
-| T-B10-E05 | B10.10 on the emulator, needs the TX path: clearing General byte 58 bit 0 while keyed releases SEND (`TX_STATE` reason 7, arm kept); setting it again asserts nothing until a new 0→1 request (B10.10). |
+| T-B10-49 | B10.3 on the emulator: an arm without `TX_MODE_CLASS` is rejected with `NO_MODE_CLASS` (`TX_ARM_STATE` reason 9), and a PTT edge after it gives no SEND (B10.3, B10.2 item 3) (was T-B10-E01, proposed; coverage audit) |
+| T-B10-50 | B10.5 on the emulator, needs the TX path: keyed with no High Priority packet, SEND is released at `KEYED_TIMEOUT` (500 ms, then a written 100 ms) within the tolerance of B10.5, the arm kept; with DUC I&Q stopped, SEND is released after the underrun time (B10.5) (was T-B10-E02, proposed; coverage audit) |
+| T-B10-51 | B10.5b on the emulator, needs the TX path: with CW and break-in, the T/R relay and SEND follow `key.log` (before the first element, held through the hang delay, released after it); with break-in clear, a PTT edge keys (B10.5b, A3.9a item 4) (was T-B10-E03, proposed; coverage audit) |
+| T-B10-52 | B10.6 on the emulator: a DUC0 rate other than 192 ksps or bits other than 24 stops DUC0 with `STREAM_STATUS` reason 3 or 4, and a PTT edge gives no SEND; with TX locked, reason 14 comes first (Table B8-3 order, as T-B10-10), and reasons 3 and 4 themselves need TX unlocked (B10.6) (was T-B10-E04, proposed; coverage audit) |
+| T-B10-53 | B10.10 on the emulator, needs the TX path: clearing General byte 58 bit 0 while keyed releases SEND (`TX_STATE` reason 7, arm kept); setting it again asserts nothing until a new 0→1 request (B10.10) (was T-B10-E05, proposed; coverage audit) |
 
 ### Error handling (B11)
 

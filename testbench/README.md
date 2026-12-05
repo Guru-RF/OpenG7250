@@ -4,10 +4,10 @@ Black-box conformance tests for the G7250 network interface. The tests take the 
 and run over the network against an endpoint: the reference model, the firmware in the
 emulator, or the radio with the new firmware.
 
-- Status: **r1.0.** Catalogue of 576 tests (`catalogue/catalogue.json`, built by
-  `catalogue/build.py` from `product/spec/`): 555 spec tests of Annex X3 and C9, 14 proposed
-  emulator tests (T-A3-E, T-B10-E; origin `spec-proposed`) and 7 bench tests. The bench
-  implements 333 of them. The formats (test list, endpoint, result) are in
+- Status: **r1.0.** Catalogue of 593 tests (`catalogue/catalogue.json`, built by
+  `catalogue/build.py` from `product/spec/`): 586 spec tests of Annex X3 and C9 (with decisions
+  0084 to 0115 accepted, and the 14 emulator tests numbered T-A3-69 to -77 and T-B10-49 to -53)
+  and 7 bench tests. The bench implements 351 of them. The formats (test list, endpoint, result) are in
   `docs/testlist-format.md`.
 - Location: `testbench/` in the umbrella repository, an ordinary folder (decision 0027).
 - Every command line on this page is parsed by `unit/test_readme.py`, so it cannot drift from the

@@ -28,6 +28,9 @@ NOT_IN_SPEC = {
     "0033": "firmware language",
     "0034": "test process before the radio",
     "0037": "language of the management CLI",
+    "0115": "release scope of r1.0 (the run-time TX path; A1.12 item 3 unchanged)",
+    "0113": "bench rule for the radio day (measurement protocols 0.2)",
+    "0109": "closing M4: design note §6, M4 row",
 }
 
 

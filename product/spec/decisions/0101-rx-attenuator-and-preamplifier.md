@@ -1,6 +1,6 @@
 # 0101 — RX attenuator and preamplifier on level 1
 
-- Status: proposed (2026-11-30), not accepted. From `analysis/m2-control-telemetry-open-points.md`
+- Status: accepted (ON8ST, 2026-12-05, "accept every proposed decision as the answer sheet recommends", relayed by the openg7250 session); proposed 2026-11-30. From `analysis/m2-control-telemetry-open-points.md`
   point M2-3, on a backlog request relayed by the openg7250 session.
 - Date: 2026-11-30
 - Builds on: 0005 rule 1 (fields not identical in meaning are ignored), 0020 §3 (groups), 0022

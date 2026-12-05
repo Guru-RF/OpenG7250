@@ -1,6 +1,6 @@
 # 0099 — Antenna selection on level 1 (ANT_SELECT)
 
-- Status: proposed (2026-11-30), not accepted. From `analysis/m2-control-telemetry-open-points.md`
+- Status: accepted (ON8ST, 2026-12-05, "accept every proposed decision as the answer sheet recommends", relayed by the openg7250 session); proposed 2026-11-30. From `analysis/m2-control-telemetry-open-points.md`
   point M2-1, on a backlog request relayed by the openg7250 session.
 - Date: 2026-11-30
 - Builds on: 0005 option D (Alex words ignored), 0006 (`ANT_STATE`), 0020 §3, §11 (register

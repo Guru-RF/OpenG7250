@@ -1,6 +1,6 @@
 # 0098 — Raw sensor words over the management channel (GET_SENSORS_RAW)
 
-- Status: proposed (2026-11-30), not accepted. On a g7250ctl question (the P-SEN logger),
+- Status: accepted (ON8ST, 2026-12-05, "accept every proposed decision as the answer sheet recommends", relayed by the openg7250 session); proposed 2026-11-30. On a g7250ctl question (the P-SEN logger),
   relayed by the openg7250 session.
 - Date: 2026-11-30
 - Builds on: 0006 (raw words in the standard fields; "raw readings behind the engineering-unit

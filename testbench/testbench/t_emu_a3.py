@@ -1,4 +1,4 @@
-"""T-A3-E01 to T-A3-E09: the emulator counterparts of radio-only A3 tests (spec analysis/coverage-audit-m1-m5.md,
+"""T-A3-69 to T-A3-77: the emulator counterparts of radio-only A3 tests (spec analysis/coverage-audit-m1-m5.md,
 section 3, e233fc8 on spec/draft). They judge SEND, the T/R relay, relay order, pa_dac codes and register answers
 through hw.observe, hw.trace, key.log and the register answers, never RF.
 
@@ -6,13 +6,13 @@ The image does not key on the emulator yet (fw, 1 Dec: no run-time calibration s
 pa_dac drive; that is M4). So each test judges now the halves where nothing keys: an edge, an arm or a setting that
 is refused, and the TX settings a new session gets. Each half that asserts SEND or moves a relay or pa_dac is a
 named part, M4 below, and a test made only of such halves is a skip with that reason. The bench writes those halves
-when the image keys; then they light up. fw's host tests cover the rules of E01, E04 to E07 and E09 meanwhile.
+when the image keys; then they light up. fw's host tests cover the rules of T-A3-69, -72 to -75 and -77 meanwhile.
 
 "No SEND" is judged three ways (testlist-format, hw.observe and key.log): TX_STATE bit 0 clear; the T/R lines at
 their RX levels (PF4 1, PF6, PC7, PH11 0) and the PA DAC bias channels 2, 7 and 8 zero or never written (hw.observe);
 and where key.log is offered, no key-on (chain A bit 7, the emulator's key signal). While TX is locked (record tx
-bit 4 = 0) those results are lock evidence only ("no SEND: TX locked"); the register answers (E06's settings, E09,
-B10-E01's reason 9, B10-E04's reason 14) are the judged part. Each no-SEND half gets its positive control with M4
+bit 4 = 0) those results are lock evidence only ("no SEND: TX locked"); the register answers (T-A3-74's settings, T-A3-77,
+T-B10-49's reason 9, T-B10-52's reason 14) are the judged part. Each no-SEND half gets its positive control with M4
 (CONTROL): the same sequence with the refused condition removed must key (fw review of 5091f73, aef2105).
 
 GPL-3.0-or-later, (c) 2026 ON8ST.
@@ -109,7 +109,7 @@ def release(h: Host):
     h.keepalive(**dict(h.hp_kw, ptt=False))
 
 
-@test("T-A3-E01", whole=True)  # the keyed half is an M4 part: no pass until it lights up
+@test("T-A3-69", whole=True)  # the keyed half is an M4 part: no pass until it lights up
 def t_a3_e01(ctx: Ctx):
     """A3.1a key rule: SEND and the T/R relay move only on an allowed request under a valid arm. Now: a PTT edge
     without an arm, and (TX locked) one after a refused arm, give no SEND. Under a valid arm, an edge before the
@@ -135,14 +135,14 @@ def t_a3_e01(ctx: Ctx):
     ctx.part(CONTROL)
 
 
-@test("T-A3-E02")
+@test("T-A3-70")
 def t_a3_e02(ctx: Ctx):
     """A3.1b: unkeyed, the band relays follow the DDC0 frequency; at a PTT edge on another tx_band entry the relays
     switch and settle before SEND (hw.trace and hw.observe times). Every half moves a relay or asserts SEND."""
     raise Skip("the band relays following DDC0, and their switch and settle before SEND: " + M4)
 
 
-@test("T-A3-E03", whole=True)  # the keyed half is an M4 part: no pass until it lights up
+@test("T-A3-71", whole=True)  # the keyed half is an M4 part: no pass until it lights up
 def t_a3_e03(ctx: Ctx):
     """A3.4: at each key the drive DAC code (hw.trace pa_dac) is no higher than the one P-PWR-1 maps the limit in
     force to; a lower LIMIT_FWD_POWER gives a lower code at the next key (0085, proposed). The half judged now is
@@ -157,7 +157,7 @@ def t_a3_e03(ctx: Ctx):
     ctx.part(CONTROL)
 
 
-@test("T-A3-E04")
+@test("T-A3-72")
 def t_a3_e04(ctx: Ctx):
     """A3.4a fold-back caps: a reverse-power or PA-temperature word above S1 or T2 (sensor.set {name, raw} or
     sensor.raw, raw from the calibration set the bench writes) lowers pa_dac to the code for P_swr or P_temp while
@@ -165,14 +165,14 @@ def t_a3_e04(ctx: Ctx):
     raise Skip("the fold-back cap on pa_dac while keyed (sensor.set or sensor.raw): " + M4)
 
 
-@test("T-A3-E05")
+@test("T-A3-73")
 def t_a3_e05(ctx: Ctx):
     """A3.4c: a forward-power word above L while keyed gives REDUCE, then UNKEY (SEND released) within the reaction
     times of Table A3-2, from hw.observe times. Every half needs a key."""
     raise Skip("REDUCE and UNKEY after a forward-power word above L while keyed (sensor.set or sensor.raw): " + M4)
 
 
-@test("T-A3-E06", whole=True)  # the keyed half is an M4 part: no pass until it lights up
+@test("T-A3-74", whole=True)  # the keyed half is an M4 part: no pass until it lights up
 def t_a3_e06(ctx: Ctx):
     """A3.6a: after a session end and after a takeover, the values of Table A3-4 are in force for the next session:
     PA enable cleared (TX_STATE bit 4, PA disabled), TX_MODE_CLASS 0, KEYED_TIMEOUT 500 ms; the new owner's PTT edge
@@ -208,7 +208,7 @@ def t_a3_e06(ctx: Ctx):
     ctx.part(CONTROL)
 
 
-@test("T-A3-E07")
+@test("T-A3-75")
 def t_a3_e07(ctx: Ctx):
     """A3.9: keyed, a DUC0 retune to another tx_band entry releases SEND before any relay moves, with TX_STATE
     reason 6; an Alex word or attenuator change while keyed writes no relay. Every half needs a key."""
@@ -216,14 +216,14 @@ def t_a3_e07(ctx: Ctx):
                "attenuator change while keyed: " + M4)
 
 
-@test("T-A3-E08")
+@test("T-A3-76")
 def t_a3_e08(ctx: Ctx):
     """A3.9a: over a band change SEND released, t_rf_off (P-RF-3, simulated), the relays, t_settle (P-RF-2,
     simulated), then SEND; no relay write while SEND is asserted, over 1000 random retunes. Every half needs a key."""
     raise Skip("the relay switching sequence over a band change, 1000 random retunes: " + M4)
 
 
-@test("T-A3-E09", whole=True)  # the keyed half is an M4 part: no pass until it lights up
+@test("T-A3-77", whole=True)  # the keyed half is an M4 part: no pass until it lights up
 def t_a3_e09(ctx: Ctx):
     """A3.9c: a TX_MODE_CLASS write with another value while keyed releases SEND, with TX_STATE reason 10, before the
     class reads back changed; a write of the value in force changes nothing. Now, unkeyed: a write of the value in

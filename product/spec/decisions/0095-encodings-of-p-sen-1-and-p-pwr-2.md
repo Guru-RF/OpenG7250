@@ -1,6 +1,6 @@
 # 0095 — Encodings of P-SEN-1 and P-PWR-2
 
-- Status: proposed (2026-11-30), not accepted. From
+- Status: accepted (ON8ST, 2026-12-05, "accept every proposed decision as the answer sheet recommends", relayed by the openg7250 session); proposed 2026-11-30. From
   `analysis/measured-values-p-rx-2-p-sen-p-pwr-2.md` point D2, on a backlog request relayed by
   the openg7250 session. The proposed encodings are drafted in Annex P, "Proposed encodings
   (0095)", so that g7250ctl and the firmware can build against them.

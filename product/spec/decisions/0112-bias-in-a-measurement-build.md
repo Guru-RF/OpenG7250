@@ -1,6 +1,6 @@
 # 0112 — The bias in a measurement build
 
-- Status: proposed (2026-12-01), not accepted. From `analysis/measurement-protocols.md` open
+- Status: accepted (ON8ST, 2026-12-05, "accept every proposed decision as the answer sheet recommends", relayed by the openg7250 session); proposed 2026-12-01. From `analysis/measurement-protocols.md` open
   point O1, on a backlog request relayed by the openg7250 session.
 - Date: 2026-12-01
 - Builds on: 0039 (calibration set), 0105 (measurement build, proposed), 0094 (P-PWR-5 a unit

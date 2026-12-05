@@ -1,6 +1,6 @@
 # 0110 — The stream reason on a slow link
 
-- Status: proposed (2026-12-01), not accepted. From a test-bench question (tb, on spec/draft
+- Status: accepted (ON8ST, 2026-12-05, "accept every proposed decision as the answer sheet recommends", relayed by the openg7250 session); proposed 2026-12-01. From a test-bench question (tb, on spec/draft
   c00765e).
 - Date: 2026-12-01
 - Builds on: 0042 addendum (stream reason order), 0004 point 9 and 0020 §20 (link below
