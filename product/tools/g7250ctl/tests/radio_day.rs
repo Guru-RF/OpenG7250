@@ -366,6 +366,19 @@ fn rx_day(name: &str, bench: Bench) -> Day {
 }
 
 #[test]
+fn measure_rx_runs_on_one_fixed_local_port() {
+    // The live run on emu's instance (2026-12-05, job mxaxqqff) gave --local-port: the record
+    // request opened a second socket on the port the management client held (exit 4). Every
+    // socket of the run now opens after the one before it closed.
+    let day = rx_day("port", Bench::test_build());
+    let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+    let (code, text) = rx_run(&day, &["--backup", "b1.txt", "--local-port", &port]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(!text.contains("cannot open a UDP socket") && text.contains("the stored calibration set is unchanged"), "{text}");
+    std::fs::remove_dir_all(&day.dir).unwrap();
+}
+
+#[test]
 fn measure_rx_uses_the_candidate_route_and_keeps_only_a_pass() {
     // A product build answers the candidate with 48: nothing is written.
     let day = rx_day("product", Bench { product_build: true, ..Bench::test_build() });

@@ -553,18 +553,20 @@ fn rx_cmd(policy: Policy, target: &Target, secret: &SecretArg, a: &RxArgs) -> Ou
 
     // 1. Keep the stored set (a read), then write the candidate: the T-B6-28 route of fw/v2 takes
     //    it into RAM only, never the store (CANDIDATE_SOURCE).
-    let mut c = Client::on_port(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
-    c.policy = policy;
-    let old = reads::get_calibration(&mut c, mgmt).map_err(fail)?;
     // fw/v2 offers DDC0 only with a P-RX-2 and the FPGA bus permit together (record streams bit
     // 0). With a P-RX-2 already stored and bit 0 still 0, the closed bus gate is the only cause
-    // left: no candidate can help.
+    // left: no candidate can help. The record is asked before the management client opens and
+    // after it closes: both use --local-port, and a port takes one socket at a time.
     let streams = |radio: g7250ctl::p2::session::Radio| -> Result<u32, (u8, String)> {
         let sock = g7250ctl::caps::socket_on(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
         let r = g7250ctl::caps::request(&sock, radio.addr(7250), g7250ctl::caps::INTERVAL, g7250ctl::caps::TRIES, &mut g7250ctl::caps::Skipped::default()).map_err(|e| (exit::NO_REPLY, e.to_string()))?;
         Ok(r.get(0x0C).unwrap_or(0))
     };
-    if streams(radio)? & 1 == 0 && old.entries.iter().any(|e| e.0 == rx::ENTRY_ID) {
+    let streams_before = streams(radio)?;
+    let mut c = Client::on_port(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+    c.policy = policy;
+    let old = reads::get_calibration(&mut c, mgmt).map_err(fail)?;
+    if streams_before & 1 == 0 && old.entries.iter().any(|e| e.0 == rx::ENTRY_ID) {
         return Err((exit::STATUS, "DDC0 is not offered although the stored set holds a P-RX-2: the FPGA bus gate is closed (DDC0 needs P-RX-2 and the FPGA bus permit). Nothing was written.".into()));
     }
     let mut f = OpenOptions::new().write(true).create_new(true).open(a.backup).map_err(|e| (exit::USAGE, format!("{}: {e}", a.backup.display())))?;

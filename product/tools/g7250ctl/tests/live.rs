@@ -389,14 +389,19 @@ fn preflight_reads_the_target_and_lists_the_protocols() {
         assert!(text.contains(want), "{want}\n{text}");
     }
     let line = |s: &str| text.lines().find(|x| x.starts_with(&format!("  {s} "))).unwrap_or_else(|| panic!("{s}\n{text}")).to_string();
-    // What follows from the record: keyed steps wait while TX is not calibrated.
+    // What follows from the record: since the decisions of 2026-12-05 (0105), TX not calibrated
+    // no longer holds the keyed steps back; it is a note that each key needs the measurement
+    // flag of a measurement build.
     if text.contains("calibrated no") {
-        assert!(line("2.3-2.5").ends_with("not now") && text.contains("tx bit 4 is 0"), "{text}");
+        assert!(line("2.3-2.5").ends_with("can start") && text.contains("tx bit 4 is 0: each key needs the measurement flag"), "{text}");
     }
     // The supply step needs no TX: it can start unless a word is not filled.
     if text.contains("supply filled") {
         assert!(line("2.2").ends_with("can start"), "{text}");
     }
-    // What no target can unblock today.
-    assert!(line("3").ends_with("not now") && line("5").ends_with("not now"), "{text}");
+    // Protocol 3 has its logger (0098) and the keyed steps' rules, so it starts when 2.3-2.5
+    // does; protocol 5 has no ctl command yet.
+    let state = |s: &str| line(s).rsplit("  ").next().unwrap_or_default().trim().to_string();
+    assert_eq!(state("3"), state("2.3-2.5"), "{text}");
+    assert!(line("5").ends_with("not now"), "{text}");
 }
