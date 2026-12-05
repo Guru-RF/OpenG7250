@@ -174,3 +174,50 @@ fn a_pa_temperature_above_t4_is_a_fault_that_drops_the_arm_with_reason_6_and_tx_
     assert_eq!(k.keyed(), None);
     assert_ne!(reason(&k).0, UnkeyReason::Limit as u32, "not a limit unkey");
 }
+
+#[test]
+fn rf_decaying_within_t_blank_after_an_unkey_between_samples_is_no_fault_and_after_it_is_t_a3_22() {
+    // T-A3-22 (A3.9a item 6; P-SEN-3): decaying RF within t_blank after a normal unkey gives no
+    // RF_NOT_KEYED; RF above the threshold after t_blank while not keyed does. The unkey falls
+    // between two reads (read period 10 ms): t_blank counts from the unkey itself, not from the
+    // last read while keyed (PLAN 23 G4).
+    let row = RfNotKeyed { threshold_mw: 100, t_blank_ms: 20, min_gap_ms: 0 };
+    let (mut tx, mut k, mut rf) = with_limits(Thresholds { rf_not_keyed: Some(row), ..Thresholds::PENDING });
+    let sample = |t: u64, mw: u32| Sample { now_ms: t, fwd_mw: Some(mw), ..Default::default() };
+    k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+    for t in (0..=100).step_by(10) {
+        assert_eq!(k.on_sample(sample(t, 5_000), false, &mut tx, &mut rf).fault, None, "keyed, {t} ms");
+    }
+    // Released at 109, 9 ms after the last read while keyed.
+    k.on_high_priority(ptt(false), 109, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), None);
+    for t in [110, 119, 128] {
+        assert_eq!(k.on_sample(sample(t, 5_000), false, &mut tx, &mut rf).fault, None, "decaying, {} ms after the unkey", t - 109);
+    }
+    assert_eq!(k.on_sample(sample(129, 101), false, &mut tx, &mut rf).fault, Some(crate::fault::code::RF_NOT_KEYED), "t_blank over");
+}
+
+#[test]
+fn the_blanking_after_a_cw_element_counts_from_the_element_end_not_from_the_unkey_after_the_hang_delay() {
+    // A3.9a item 6: t_blank after each element; in the hang delay no RF is commanded, so the
+    // unkey at its end does not start another t_blank.
+    let row = RfNotKeyed { threshold_mw: 100, t_blank_ms: 20, min_gap_ms: 0 };
+    let (mut tx, mut k, mut rf) = with_limits(Thresholds { rf_not_keyed: Some(row), ..Thresholds::PENDING });
+    k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
+    let mut t = 0;
+    k.on_high_priority(cwx(true, false), 0, &mut tx, &ctx(), &mut rf);
+    k.on_high_priority(cwx(false, false), 10, &mut tx, &ctx(), &mut rf);
+    while !(k.cw.idle() && k.cw.last_end().is_some()) {
+        t += 1;
+        k.tick(t, 500, 300_000, &mut tx, &mut rf);
+    }
+    let end = k.cw.last_end().unwrap();
+    // Run through the hang delay to the unkey.
+    for u in t + 1..end + 201 {
+        k.tick(u, 500, 300_000, &mut tx, &mut rf);
+    }
+    assert_eq!(k.keyed(), None, "unkeyed at the hang delay's end");
+    let s = Sample { now_ms: end + 205, fwd_mw: Some(101), ..Default::default() };
+    assert_eq!(k.on_sample(s, false, &mut tx, &mut rf).fault, Some(crate::fault::code::RF_NOT_KEYED), "t_blank ran from the element end");
+}
+
