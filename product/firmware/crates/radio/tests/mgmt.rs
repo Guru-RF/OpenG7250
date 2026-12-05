@@ -1896,3 +1896,55 @@ fn the_measurement_cap_per_band_keeps_50_mhz_at_0_w_0105() {
     assert_eq!(measurement_band_cap(5_000, 9), 0, "50 MHz: 0 W until P-PWR-2");
     assert_eq!(measurement_band_cap(5_000, 99), 0, "no such band");
 }
+
+/// ctl's example reply (g7250ctl src/sensors.rs at ctl/main 3318fac, `example()`), byte for byte:
+/// uptime 123 456 ms, five entries read at 123 450 ms.
+const CTL_SENSORS_RAW_EXAMPLE: [u8; 45] = [
+    0x00, 0x01, 0xE2, 0x40, 0x05, //
+    0, 0, 0x01, 0x23, 0x00, 0x01, 0xE2, 0x3A, //
+    1, 0, 0x00, 0x45, 0x00, 0x01, 0xE2, 0x3A, //
+    2, 0, 0x0A, 0xBC, 0x00, 0x01, 0xE2, 0x3A, //
+    3, 0, 0x0D, 0xEF, 0x00, 0x01, 0xE2, 0x3A, //
+    5, 0, 0x07, 0x89, 0x00, 0x01, 0xE2, 0x3A,
+];
+
+#[test]
+fn get_sensors_raw_agrees_with_g7250ctl_byte_for_byte_0098() {
+    // 0098 (accepted): the firmware's encoding, its decoding and the server's reply against the
+    // bytes ctl decodes (ctl/main 3318fac), so tool and firmware read the same words.
+    use g7250_proto::mgmt::payload::{decode_sensors_raw, encode_sensors_raw, sensor_kind, SensorRaw};
+    let entries = [(sensor_kind::FWD_POWER, 0x0123u16), (sensor_kind::REV_POWER, 0x0045), (sensor_kind::PA_TEMP, 0x0ABC), (sensor_kind::SUPPLY_V, 0x0DEF), (sensor_kind::PA_CURRENT, 0x0789)]
+        .map(|(kind, raw)| SensorRaw { kind, index: 0, raw, read_ms: 123_450 });
+    // The firmware encodes exactly ctl's bytes.
+    let mut b = [0u8; 64];
+    let n = encode_sensors_raw(123_456, &entries, &mut b).unwrap();
+    assert_eq!(&b[..n], &CTL_SENSORS_RAW_EXAMPLE[..]);
+    // And reads them back as ctl does (its the_notes_example_decodes).
+    let (up, it) = decode_sensors_raw(&CTL_SENSORS_RAW_EXAMPLE).unwrap();
+    let got: Vec<SensorRaw> = it.collect();
+    assert_eq!((up, got.len()), (123_456, 5));
+    assert_eq!(got[2], SensorRaw { kind: 2, index: 0, raw: 0x0ABC, read_ms: 123_450 });
+    assert_eq!(got[4].kind, 5);
+    // ctl's length rules (the_length_must_be_5_plus_8n): 5 + 8 n exactly, at least 5.
+    assert_eq!(decode_sensors_raw(&[0, 0, 0, 1, 0]).map(|(u, it)| (u, it.count())), Ok((1, 0)), "no reading yet");
+    let mut long = CTL_SENSORS_RAW_EXAMPLE.to_vec();
+    long.push(0);
+    assert!(decode_sensors_raw(&long).is_err());
+    assert!(decode_sensors_raw(&CTL_SENSORS_RAW_EXAMPLE[..12]).is_err());
+    assert!(decode_sensors_raw(&[0, 0, 0]).is_err());
+    // The kinds in ctl's order (kind_name: forward power, reverse power, PA temperature, supply
+    // voltage, supply current, PA current, exciter power).
+    assert_eq!(
+        [sensor_kind::FWD_POWER, sensor_kind::REV_POWER, sensor_kind::PA_TEMP, sensor_kind::SUPPLY_V, sensor_kind::SUPPLY_CURRENT, sensor_kind::PA_CURRENT, sensor_kind::EXCITER_POWER],
+        [0, 1, 2, 3, 4, 5, 6]
+    );
+    // The command code ctl sends.
+    assert_eq!(Command::GetSensorsRaw as u16, 0x0063);
+    // The server answers the board's reply unchanged, with no secret and no session.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.sensors_raw = CTL_SENSORS_RAW_EXAMPLE.to_vec();
+    let (id, st, p) = w.call(&mut s, HOST, &req(7, Command::GetSensorsRaw, &[]), 0).unwrap();
+    assert_eq!((id, st), (7, Status::Ok));
+    assert_eq!(p.as_slice(), &CTL_SENSORS_RAW_EXAMPLE[..], "the reply ctl reads");
+}
