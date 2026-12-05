@@ -15,6 +15,11 @@ Editorial:
   parameters set (tb's point) (2026-12-06).
 
 Decisions:
+- 0123 accepted by ON8ST on 2026-12-06 (proposal (a)).
+- 0123 (accepted 2026-12-06): a measurement build holds provisional RF-path values from the unkeyed
+  relay checks (P-RF-1's placeholder with the confirmed TX filter bit per band; `t_settle` measured
+  + 10 %; P-RF-3 mode 1, guard 98.75 ms − `t_settle`), and keys nothing until they are built in.
+  Annex P "Measurement build"; `analysis/measurement-protocols.md` 0.1 step 0 and 0.7.
 - 0122 accepted by ON8ST on 2026-12-06 (proposal (b)).
 - 0122 (accepted 2026-12-06): P-ATU-1 is a board value, built into the firmware like P-ANT-1, never
   data of a set; a set entry for it gets 48 as a board id; tuned states stay in RAM (0103). Table

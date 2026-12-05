@@ -6,7 +6,7 @@
   (`product-handover.md`): 0001–0066 in version 1.0 (tag `spec-v1.0`, 2026-11-21), and 0067–0121
   after it (0067–0071 and 0073–0078 on 2026-11-22, 0072, 0079 and 0080 on 2026-11-23, 0081 and
   0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0121 on 2026-12-05), listed under 1.1 in
-  `spec/CHANGELOG.md`; after 1.1 also 0122, accepted by ON8ST on 2026-12-06, listed under "After
+  `spec/CHANGELOG.md`; after 1.1 also 0122 and 0123, accepted by ON8ST on 2026-12-06, listed under "After
   1.1" (not yet a version). Complete for milestones M1–M5 except for the values that need the radio,
   which are named in Annex P with a safe placeholder each; level 2 (part C) waits for gate G6
   (0011).
@@ -4323,7 +4323,15 @@ applied once the set holds P-PWR-1, 0085). While keyed, the bias is P-PWR-5 from
 calibration set, even when the set is incomplete, and 0 with no P-PWR-5 in it; unkeyed it is 0
 (A3.6; 0112). Values not yet measured take provisional values built into
 the measurement build, each stricter than any expected final value: S2 2.0, T3 60 °C, maximum
-continuous TX time 30 s; while a limit cannot be judged, the cap stays at 5 W. Every other
+continuous TX time 30 s; while a limit cannot be judged, the cap stays at 5 W. The RF path
+(A3.1a, A3.1b) takes provisional values from the unkeyed relay checks done before the first keyed
+step, built into the measurement build only (0123): P-RF-1 as its Table P-1 placeholder (each
+`tx_band` entry its own RF-path state), with the chain A TX low-pass bit each band was confirmed
+to use, a band with no confirmed bit not keyable; P-RF-2 `t_settle` the longest settle time
+measured on the relay lines plus 10 %, no re-command before settled, a P-RF-2 in the stored set
+used in its place; P-RF-3 in mode 1, `t_rf_off` = 98.75 ms − the provisional `t_settle`, and no
+key if that is not above 0. Until those checks are done and built in, the measurement build keys
+nothing. Every other
 condition of B10.2 and A3.1a, and every limit with a value, stays in force. Bench conditions (the
 operator's): a dummy load rated for the cap on the antenna port in use and one on the other, an
 external wattmeter in line, the operator at the bench, no antenna. A release build answers

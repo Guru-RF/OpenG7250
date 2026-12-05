@@ -29,6 +29,7 @@ The order runs from no RF to RF, and from the lowest power up:
 
 | Step | Protocol | RF | Build |
 |------|----------|----|-------|
+| 0 | Unkeyed RF-path checks (0.7; 0123) | none: T/R and relays driven unkeyed, no drive | measurement build, flag cleared |
 | 1 | P-RX-2 capture (1.1) | none from the radio | factory firmware |
 | 2 | P-RX-2 confirmation, T-B6-28 (1.2) | none (receive only) | test build |
 | 3 | P-SEN-1 supply constant (2.2) | none | measurement or release build |
@@ -155,6 +156,25 @@ Rules:
 - For a unit value, ctl writes `encoded` as one entry of `SET_CALIBRATION` (Table M-5). For a
   board value, ctl prints the row of Table P-1 for the spec change, and nothing is written to
   the radio (0094 (b)).
+
+### 0.7 Unkeyed RF-path checks (0123)
+
+Before any keyed step, with no drive and the PA bias at 0, dummy loads on both ports:
+1. **Chain A TX filter bit per band.** For each `tx_band` entry, write the chain A frame with one
+   bit 0–6 set and bit 7 clear; note the relay that clicks, then sweep a signal generator at a low
+   level through the selected filter, unkeyed, to the receive path or a power meter: the passband's
+   upper edge names the band the bit serves (HIS 85: one low-pass filter per bit, seven bands, HF to
+   6 m; which bit is which is what this step confirms). Record the bit each band uses. A band whose bit is not confirmed stays not keyable in the measurement
+   build.
+2. **Relay settle time.** A scope on the relay lines (and on a relay contact where reachable) over a
+   change between each pair of adjacent bands and between RX and TX states (T/R lines and chain A
+   bit 7): the longest time from the command to a stable contact. Provisional `t_settle` = that
+   time + 10 % (O5).
+3. **Guard time.** Provisional `t_rf_off` = 98.75 ms − the provisional `t_settle` (P-RF-3 mode 1);
+   if not above 0, stop and report.
+4. The three values are built into the measurement build (never a release); fw's build then keys
+   under the flag. Data file: one record with the bit per band, the measured settle times and the
+   two provisional values.
 
 ### 0.6 ctl
 

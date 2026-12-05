@@ -1,6 +1,6 @@
 # 0123 — RF-path values of a measurement build
 
-- Status: proposed (2026-12-06), not accepted. From fw-m2's report on the measurement-build route
+- Status: accepted (ON8ST, 2026-12-06, "0123 (a)", relayed by the openg7250 session); proposed 2026-12-06. From fw-m2's report on the measurement-build route
   (g7250-fw-m2 `.work/reports/m4-measurement-route.md`, against spec/draft dcfccb3 and fw/v2-m2
   86430f2), relayed by the openg7250 session.
 - Date: 2026-12-06
