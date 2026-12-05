@@ -74,9 +74,14 @@ pub struct PinFacts {
     pub dac_reset: (Port, u8),
     pub bias_channels: [u8; 3],
     /// SPI1 chain A: output enable PA10 (active low, HIGH), bit 7 "a T/R relay or PA-enable
-    /// line" (HIGH). Whether PA10 may be toggled at every key is HIS question 3.
+    /// line" (HIGH).
     pub chain_a_oe: (Port, u8),
     pub chain_a_tx_bit: u8,
+    /// Whether PA10 may be enabled at every key and disabled at every unkey, as the sequence does
+    /// (Table A3-6b; A3.1b): HIS question 3 asks whether disabling it drops the filter relays or
+    /// bit 7. `Some(true)` lets the sequence go; `Some(false)` means the sequence must change
+    /// first, so it does not go either (fw-m2's review of 8a65067, point 2).
+    pub chain_a_oe_per_key: Option<bool>,
     /// The TX level of each line of `safe_state::TR_LINES`, in that order: not in the HIS
     /// (question 1). The pins are the safe state's; only their levels are facts here.
     pub tr_tx_levels: Option<[bool; 4]>,
@@ -91,7 +96,7 @@ pub struct PinFacts {
 impl PinFacts {
     /// Every fact the sequence needs is known.
     pub const fn complete(&self) -> bool {
-        self.tr_tx_levels.is_some() && self.rx_attenuator_tx.is_some() && self.send.is_some() && self.fpga_tx_enable.is_some()
+        self.tr_tx_levels.is_some() && self.rx_attenuator_tx.is_some() && self.send.is_some() && self.fpga_tx_enable.is_some() && matches!(self.chain_a_oe_per_key, Some(true))
     }
 }
 
@@ -101,6 +106,7 @@ pub const FACTS: PinFacts = PinFacts {
     bias_channels: [2, 7, 8],
     chain_a_oe: safe_state::CHAIN_A_OE,
     chain_a_tx_bit: 7,
+    chain_a_oe_per_key: None,
     tr_tx_levels: None,
     rx_attenuator_tx: None,
     send: None,
@@ -183,7 +189,7 @@ mod tests {
 
     /// Test values only, to run the sequencer: not HIS facts (the TX levels are unknown).
     fn known() -> PinFacts {
-        PinFacts { tr_tx_levels: Some([false, true, true, true]), rx_attenuator_tx: Some(()), send: Some(SendLine::Fpga), fpga_tx_enable: Some(()), ..FACTS }
+        PinFacts { tr_tx_levels: Some([false, true, true, true]), rx_attenuator_tx: Some(()), send: Some(SendLine::Fpga), fpga_tx_enable: Some(()), chain_a_oe_per_key: Some(true), ..FACTS }
     }
 
     #[test]
@@ -194,7 +200,15 @@ mod tests {
         assert_eq!(run_key(&FACTS, &mut a), Err(KeyStop::FactsPending));
         assert!(a.log.is_empty(), "no pause taken, no step run: {:?}", a.log);
         // Each missing fact alone stops it.
-        for f in [PinFacts { tr_tx_levels: None, ..known() }, PinFacts { rx_attenuator_tx: None, ..known() }, PinFacts { send: None, ..known() }, PinFacts { fpga_tx_enable: None, ..known() }] {
+        assert_eq!(FACTS.chain_a_oe_per_key, None, "HIS question 3 open");
+        for f in [
+            PinFacts { tr_tx_levels: None, ..known() },
+            PinFacts { rx_attenuator_tx: None, ..known() },
+            PinFacts { send: None, ..known() },
+            PinFacts { fpga_tx_enable: None, ..known() },
+            PinFacts { chain_a_oe_per_key: None, ..known() },
+            PinFacts { chain_a_oe_per_key: Some(false), ..known() },
+        ] {
             let mut a = Rec::default();
             assert_eq!(run_key(&f, &mut a), Err(KeyStop::FactsPending));
             assert!(a.log.is_empty());
