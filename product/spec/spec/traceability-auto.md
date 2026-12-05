@@ -100,8 +100,8 @@
 | 0096 | 0096 — P-SEN-5 out of the freeze rule | 1 | 1 | network-interface: Annex P — Pending hardware parameters |  |
 | 0097 | 0097 — One power calibration for the safety core and the host | 1 | 2 | network-interface: Annex P — Pending hardware parameters; network-interface: B9 Telemetry |  |
 | 0098 | 0098 — Raw sensor words over the management channel (GET_SENSORS_RAW) | 2 | 5 | network-interface: A1 Management channel; network-interface: Annex M — Management payloads; network-interface: Annex P — Pending hardware parameters; network-interface: B9 Telemetry; network-interface: Management channel, ownership, safety (A1–A3) |  |
-| 0099 | 0099 — Antenna selection on level 1 (ANT_SELECT) | 2 | 5 | network-interface: (top); network-interface: Annex P — Pending hardware parameters; network-interface: B4 Capability block; network-interface: B8 G7250 register map; network-interface: Field table and register map (B7, B8) |  |
-| 0100 | 0100 — ATU in or out on level 1 (ATU_MODE) | 2 | 0 |  | proposed, not applied |
+| 0099 | 0099 — Antenna selection on level 1 (ANT_SELECT) | 2 | 4 | network-interface: Annex P — Pending hardware parameters; network-interface: B4 Capability block; network-interface: B8 G7250 register map; network-interface: Field table and register map (B7, B8) |  |
+| 0100 | 0100 — ATU in or out on level 1 (ATU_MODE) | 2 | 5 | network-interface: (top); network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters; network-interface: B8 G7250 register map; network-interface: Field table and register map (B7, B8) |  |
 | 0101 | 0101 — RX attenuator and preamplifier on level 1 | 2 | 0 |  | proposed, not applied |
 | 0102 | 0102 — Temperature and current sensor conversion, a new Annex P entry | 2 | 0 |  | proposed, not applied |
 | 0103 | 0103 — ATU tuned states: kept in RAM, per band and antenna | 2 | 0 |  | proposed, not applied |

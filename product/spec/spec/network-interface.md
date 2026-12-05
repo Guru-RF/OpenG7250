@@ -2,7 +2,7 @@
 
 - Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
 - Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0099, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0099 on 2026-12-05),
+  (`product-handover.md`); after 1.0 also 0067–0100, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0100 on 2026-12-05),
   listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
   radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
   gate G6 (0011).
@@ -2117,7 +2117,7 @@ C5.7) and is not latched (0032). Once they are set, `ATU_TUNE` (B10.9) and
    time limit, keyed timeout, a limit unkey or drop, a takeover or another session end)
    stores nothing: the ATU is at the stored state for the receive frequency if one exists
    (HIS-08), else bypassed, and the next key recalls the stored state for the TX frequency,
-   or bypass. `ATU_STATE` = 4 (failed) then means "the last tune did not end tuned; the ATU is
+   or bypass (`ATU_MODE` sets in line or bypass, 0100). `ATU_STATE` = 4 (failed) then means "the last tune did not end tuned; the ATU is
    at a stored state or bypassed", and stays until the next tune cycle or an ATU in/out
    change. `ATU_STATE` = 4 does not block keying; the SWR limits of Table A3-2 protect the PA.
 
@@ -3289,6 +3289,7 @@ echoed with the value in force, B8.4)
 | `SENSOR_VALID` | 0x0307 | RO | bit *n* as record `telemetry` bit *n*; bit 7 PA temperature sensors 1–3 | event | 0006; HIS-11; 0020 §8 |
 | `ATU_TUNE` | 0x0400 | W, owner | 1 starts an ATU tune cycle (A3.9b; a TX request under the arm), 0 aborts; 1 while not armed: `NOT_ARMED`; 1 while keyed by another source: `KEYED`; 1 while another key condition of A3.1a fails: `NOT_KEYABLE`; 1 before the ATU parameters are set: `NOT_CALIBRATED`; none is latched; 1 while the cycle runs or within 2 s after its end: no-op; other values `BAD_VALUE` | answer | 0007 Decision 6; HIS-08; 0020 §8; 0022 §14, §22, §39, §51; 0032 |
 | `ATU_STATE` | 0x0401 | RO | 0 off or bypassed, 1 in line, 2 tuning, 3 tuned, 4 failed (the last tune did not end tuned; the ATU is back at the stored state or bypassed; stays until the next tune or an in/out change; does not block keying, A3.9b item 7), 5 unknown (latches not written because their safe values are pending hardware, P-ATU-1; 0032) | event | 0006; HIS-08; 0020 §8; 0022 §38 |
+| `ATU_MODE` | 0x0402 | W, owner | 0 bypass, 1 in line (the stored tuned state for the frequency in use, or bypass where none is stored, A3.9b item 7); other values `BAD_VALUE`; until P-ATU-1 is set `NOT_CALIBRATED` with value 0; an RF-path relay of A3.9: `KEYED` while keyed or during a tune cycle, in a gap between CW elements it ends the hang delay (`TX_STATE` unkey reason 6); a change sets `ATU_STATE` 0 or 1 and ends a 4; bypass at power-on and for another host, kept for the same host and at a takeover; `ATU_TUNE` = 1 with `ATU_MODE` = 0 puts the ATU in line for the cycle, and the mode becomes 1 if the cycle ends tuned | answer | 0100 |
 | `ANT_STATE` | 0x0500 | RO | [7:0] connector actually selected, from 1; 0 unknown | event | 0006; HIS-06; 0020 §8 |
 | `ANT_SELECT` | 0x0501 | W, owner | the antenna connector to use, 1 to record `antennas` [7:0]; other values `BAD_VALUE`; until P-ANT-1 is set `READ_ONLY` with value 0; an RF-path relay of A3.9: `KEYED` while keyed, in a gap between CW elements it ends the hang delay (`TX_STATE` unkey reason 6) and is answered once applied; an RX-side setting (A3.6, B5.4): kept for the same host and at a takeover, the default antenna of P-ANT-1 at power-on and for another host | answer | 0099 |
 
@@ -4247,7 +4248,7 @@ Table P-1 — Pending hardware parameters
 | P-RF-4 | board | RX step attenuator and preamplifier steps (chain B bits), attenuation during TX | A3.6, B7, part C C5.9 | HIS-07 | preamplifier off, attenuator at its first known position or unwritten; `G7250_ATT` absent |
 | P-RF-5 | board | RX default state: filters for the default receive frequency, preamplifier, attenuation | A3.6, B5.5 | HIS-07 | chain B output disabled (OE high, [HIS] HIS 85) until a known frame exists; then the P-RF-4 placeholder |
 | P-ANT-1 | board | Antenna selection (most likely PD13 latch bits 4–5, [HIS] HIS 85) and the default antenna after reset | A3.6, B8 `ANT_STATE`, part C C5.8 | HIS-06 | latch unwritten, its strobe PD13 held inactive (high) and never pulsed ([HIS] HIS 85); `ANT_STATE` = 0 (unknown); `G7250_ANT` reports 0 and a set is answered with `READ_ONLY`, as `ANT_SELECT` (0099) |
-| P-ATU-1 | unit | ATU latch meanings and safe values; tune power of the ATU profile; tune-time margin; where tuned states are stored | A3.4 rule 5, A3.9b, Table A3-2, B10.9, part C C5.7 | HIS-08, HIS-12 | latches unwritten, strobes PD13, PG2, PG5 held inactive (high) and never pulsed ([HIS] HIS 85); state unknown (`ATU_STATE` 5); `ATU_TUNE` rejected with `NOT_CALIBRATED` (0032) |
+| P-ATU-1 | unit | ATU latch meanings and safe values; tune power of the ATU profile; tune-time margin; where tuned states are stored | A3.4 rule 5, A3.9b, Table A3-2, B10.9, part C C5.7 | HIS-08, HIS-12 | latches unwritten, strobes PD13, PG2, PG5 held inactive (high) and never pulsed ([HIS] HIS 85); state unknown (`ATU_STATE` 5); `ATU_TUNE` and `ATU_MODE` rejected with `NOT_CALIBRATED` (0032, 0100) |
 | P-PWR-1 | unit | Mapping of P2 drive level 0–255 and TCI `DRIVE` 0–100 to forward power (DAC channel 1, [HIS] HIS 85), per band where the hardware needs it; it sets the drive cap at the key (A3.4 rule 4; 0085) | A3.4 rule 4, B10.8, part C C4 | HIS-12 | not applicable while TX is disabled |
 | P-PWR-2 | board | Limit values: SWR S1, S2, `P_min`; temperatures T1–T4 and their hysteresis; under-voltage `REDUCE` and `UNKEY` values; fold-back caps `P_swr`, `P_temp`; `P_ssb_mean`; maximum power at 50 MHz, P50 (PEP), whose `tx_band` AM field is then 25 W, or P50 / 4 if that is lower (0087) | Table A3-2, A3.4a, A3.4c, A3.5, B4.8 `tx_band` | HIS-11, HIS-12 | not applicable while TX is disabled |
 | P-PWR-3 | board | Margin on the forward-power bound for the digital crest-factor PEP estimate | Table A3-2, A3.4c | HIS-11, HIS-12 | not applicable while TX is disabled |
@@ -4849,6 +4850,7 @@ accepts them.
 | T-B8-20 | Writing 0 to `LIMIT_FWD_POWER` after 10 000 mW returns the answer with the limit in force at the persistent value, and RF is not stopped (B8.6). |
 | T-B8-21 | During A's session: register writes and `CAP_REQUEST`s from host C get answers on port 7250 numbered by the non-owner counter (0, 1, 2, …), and A's register stream shows no gap; the non-owner counter is not reset by A's session ending or by a takeover, only by a reset of the radio (B2.7; 0051). |
 | T-B8-22 | Before P-ANT-1, `ANT_SELECT` = 2 gets `READ_ONLY` and 0; with a simulated P-ANT-1 (reference model), `ANT_SELECT` = 2 gives `ANT_STATE` 2; while keyed it gets `KEYED`; after a stop and a restart by the same host the antenna is kept, after a session by another host it is the default (B8; 0099). |
+| T-B8-23 | Before P-ATU-1, `ATU_MODE` = 1 gets `NOT_CALIBRATED`; with a simulated P-ATU-1 (reference model), `ATU_MODE` 1 and 0 give `ATU_STATE` 1 and 0; while keyed `KEYED`; an `ATU_STATE` 4 ends at the next in/out change (A3.9b; 0100). |
 
 ### Telemetry (B9)
 

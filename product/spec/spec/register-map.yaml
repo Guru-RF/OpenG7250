@@ -190,6 +190,12 @@ registers:
     content: "0 off or bypassed, 1 in line, 2 tuning, 3 tuned, 4 failed (the last tune did not end tuned; the ATU is back at the stored state or bypassed; stays until the next tune or an in/out change; does not block keying, A3.9b item 7), 5 unknown (latches not written because their safe values are pending hardware, P-ATU-1; 0032)"
     sent: "event"
     source: "0006; HIS-08; 0020 §8; 0022 §38"
+  - name: ATU_MODE
+    address: 0x0402
+    access: "W, owner"
+    content: "0 bypass, 1 in line (the stored tuned state for the frequency in use, or bypass where none is stored, A3.9b item 7); other values `BAD_VALUE`; until P-ATU-1 is set `NOT_CALIBRATED` with value 0; an RF-path relay of A3.9: `KEYED` while keyed or during a tune cycle, in a gap between CW elements it ends the hang delay (`TX_STATE` unkey reason 6); a change sets `ATU_STATE` 0 or 1 and ends a 4; bypass at power-on and for another host, kept for the same host and at a takeover; `ATU_TUNE` = 1 with `ATU_MODE` = 0 puts the ATU in line for the cycle, and the mode becomes 1 if the cycle ends tuned"
+    sent: "answer"
+    source: "0100"
   - name: ANT_STATE
     address: 0x0500
     access: "RO"
