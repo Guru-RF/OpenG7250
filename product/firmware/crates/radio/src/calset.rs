@@ -536,7 +536,7 @@ pub fn detect_ms_of(timings: &[SensorTiming]) -> [Option<u64>; 5] {
 /// P-SEN-3 decoded (Table P-1, formerly P-4): the "RF while not keyed" row (Table A3-2, A3.9a
 /// item 6). The times in µs are taken up to whole ms: never a shorter blanking than P-SEN-3 gives.
 /// The shortest CW gap is stated, not a further condition (spec e9cf198): kept, not used to wait.
-/// That the threshold is at or below `P_rf_off` (P-RF-3) is checked where both are known.
+/// That the threshold is at or below `P_rf_off` (P-RF-3, mode 0) is [`joins_build`] (0119).
 pub fn p_sen_3(v: &[u8]) -> Result<g7250_safety::limits::RfNotKeyed, Bad> {
     p4::p_sen_3(v)?;
     let be = |a: &[u8]| u32::from_be_bytes([a[0], a[1], a[2], a[3]]);
@@ -548,9 +548,19 @@ pub fn p_sen_3(v: &[u8]) -> Result<g7250_safety::limits::RfNotKeyed, Bad> {
 /// P-SEN-1 (the check runs with the forward-power sensor once P-SEN-1 is set; Table P-1). P-SEN-3
 /// is a unit value until a spec change marks it board (0094 point 6). `None` otherwise.
 pub fn rf_not_keyed_of_set(set: &[u8]) -> Option<g7250_safety::limits::RfNotKeyed> {
+    rf_not_keyed_with(set, values::BUILD_P_RF_3)
+}
+
+/// [`rf_not_keyed_of_set`] against a given build P-RF-3: a stored P-SEN-3 that breaks 0119's rule
+/// is not held (host tests).
+pub fn rf_not_keyed_with(set: &[u8], build_p_rf_3: Option<&[u8]>) -> Option<g7250_safety::limits::RfNotKeyed> {
     let h = payload::parse_set_calibration(set).ok()?;
     p_sen_1(h.entries).ok().flatten()?;
-    p_sen_3(payload::calibration_value(h.entries, "P-SEN-3")?).ok()
+    let v = payload::calibration_value(h.entries, "P-SEN-3")?;
+    if !joins_build(b"P-SEN-3", v, build_p_rf_3) {
+        return None;
+    }
+    p_sen_3(v).ok()
 }
 
 /// P-PWR-5 of a stored set as `SET_CALIBRATION` gave it, complete or not; `None` if there is no
@@ -779,7 +789,30 @@ pub fn accepted(entries: &[u8]) -> bool {
 /// [`accepted`] with the judgement of which unit values have an encoding given (host tests of the
 /// mechanism, as [`values::tx_bit_4_judged`]).
 pub fn accepted_judged(entries: &[u8], encoded: impl Fn(&str) -> bool) -> bool {
-    rx_cal(entries).is_ok() && !holds_board_value(entries) && !holds_unencoded_by(entries, encoded) && p_sen_1(entries).is_ok() && check_table_p4(entries).is_ok()
+    accepted_with(entries, encoded, values::BUILD_P_RF_3)
+}
+
+/// [`accepted_judged`] against a given build P-RF-3 (host tests of 0119).
+pub fn accepted_with(entries: &[u8], encoded: impl Fn(&str) -> bool, build_p_rf_3: Option<&[u8]>) -> bool {
+    rx_cal(entries).is_ok()
+        && !holds_board_value(entries)
+        && !holds_unencoded_by(entries, encoded)
+        && p_sen_1(entries).is_ok()
+        && check_table_p4(entries).is_ok()
+        && payload::calibration_entries(entries).flatten().all(|(id, v)| joins_build(id, v, build_p_rf_3))
+}
+
+/// The rules joining a set value to a board value this build holds (0119; A1.12 items 1 and 3).
+/// Today one: P-SEN-3's threshold at or below the build's `P_rf_off` while the build's P-RF-3 is
+/// in mode 0 (threshold); in mode 1 there is no such bound. While the build holds no valid P-RF-3
+/// the rule is not checked. A value that breaks it gets 48 at the write and is not held at start.
+pub fn joins_build(id: &[u8], v: &[u8], build_p_rf_3: Option<&[u8]>) -> bool {
+    if id != b"P-SEN-3" || v.len() < 4 {
+        return true;
+    }
+    let Some(rf3) = build_p_rf_3.filter(|r| p4::p_rf_3(r).is_ok()) else { return true };
+    let be = |a: &[u8]| u32::from_be_bytes([a[0], a[1], a[2], a[3]]);
+    rf3[0] != 0 || be(&v[0..4]) <= be(&rf3[1..5])
 }
 
 /// A set entry for a unit value whose encoding Annex P does not fix yet (today P-ATU-1, HIS-08):
@@ -1428,6 +1461,31 @@ mod tests {
         use crate::telemetry::regular_reads;
         assert!(!regular_reads(false, false, false), "TX disabled, no flag, no live check: on demand");
         assert!(regular_reads(true, false, false) && regular_reads(false, true, false) && regular_reads(false, false, true));
+    }
+
+    #[test]
+    fn p_sen_3s_threshold_at_or_below_the_builds_p_rf_off_in_mode_0_only_0119_t_a1_107() {
+        let p3 = |mw: u32| [&mw.to_be_bytes()[..], &1_500u32.to_be_bytes(), &20_000u32.to_be_bytes()].concat();
+        let rf3 = |mode: u8, p: u32| { let mut v = std::vec![mode]; v.extend_from_slice(&p.to_be_bytes()); v.extend_from_slice(&20_000u32.to_be_bytes()); v };
+        let ok = |mw: u32, b: Option<&[u8]>| accepted_with(&set(&[("P-SEN-3", &p3(mw))])[8..], values::set_value_encoded, b);
+        // Mode 0, P_rf_off 100 mW: at the bound, one above.
+        let b = rf3(0, 100);
+        assert!(ok(100, Some(&b)) && ok(1, Some(&b)));
+        assert!(!ok(101, Some(&b)), "above the build's P_rf_off: 48");
+        // Mode 1: no bound. No P-RF-3 in the build, or one that does not decode: not checked.
+        assert!(ok(1_000_000, Some(&rf3(1, 0))));
+        assert!(ok(1_000_000, None) && ok(1_000_000, Some(&rf3(0, 0))));
+        // This build holds no P-RF-3, so the write is not checked.
+        assert_eq!(values::BUILD_P_RF_3, None);
+        assert!(accepted(&set(&[("P-SEN-3", &p3(1_000_000))])[8..]));
+        // At start a stored P-SEN-3 that breaks it is not held: no "RF while not keyed" row.
+        let s = set(&[("P-SEN-1", &p_sen_1_value()), ("P-SEN-3", &p3(101))]);
+        assert_eq!(rf_not_keyed_with(&s, Some(&b)), None);
+        assert!(rf_not_keyed_with(&s, Some(&rf3(0, 101))).is_some());
+        assert!(rf_not_keyed_with(&s, Some(&rf3(1, 0))).is_some());
+        assert!(rf_not_keyed_of_set(&s).is_some(), "this build: not checked");
+        // Other ids are not joined to anything.
+        assert!(joins_build(b"P-RF-2", &[0, 0, 0, 10, 0], Some(&b)));
     }
 
     #[test]
