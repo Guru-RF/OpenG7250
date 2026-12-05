@@ -539,6 +539,15 @@ impl KeyPath {
         self.tx_state() != before
     }
 
+    /// A waiting edge refused by a change during the wait (A3.9a item 3: not latched); a refused
+    /// CWX edge blocks the keyer until its request is released, as at the bound.
+    fn refuse_relay_wait(&mut self) {
+        if self.relay_wait == Some(Source::Cwx) {
+            self.cwx_blocked = true;
+        }
+        self.cancel_relay_wait();
+    }
+
     /// A waiting edge ends without a key (not latched).
     fn cancel_relay_wait(&mut self) {
         if self.relay_wait.take().is_some() {
@@ -1101,6 +1110,12 @@ impl KeyPath {
     /// delay first (`TX_STATE` unkey reason 6) and is then applied: `Ok`.
     pub fn rf_path_change(&mut self, tx: &mut TxCore, rf: &mut impl RfActuator) -> Result<(), WriteReject> {
         match self.source {
+            // A3.9a item 3: a change of the RF path during the bounded wait refuses the waiting
+            // request, not latched, and applies (T-A3-30).
+            None if self.relay_wait.is_some() => {
+                self.refuse_relay_wait();
+                Ok(())
+            }
             None => Ok(()),
             Some(Source::Cwx) if !self.element_on => {
                 self.unkey(UnkeyReason::Retune, tx, rf);
@@ -2129,6 +2144,33 @@ mod tests {
         assert!(!rf.log.contains(&"key"), "{:?}", rf.log);
         k.poll_relays(10, &mut tx, &ctx(), &mut rf);
         assert_eq!(k.keyed(), Some(Source::Ptt), "the waiting edge keys");
+    }
+
+    #[test]
+    fn an_rf_path_change_while_an_edge_waits_refuses_the_edge_and_applies_t_a3_30_g2() {
+        // A3.9a item 3: an antenna or ATU change during the wait refuses the waiting request, not
+        // latched, and the change itself applies (fw-m2's PLAN 23 map, G2).
+        let hp = |on: bool| Requests { ptt: on, duc0: Some(word(14_100_000)), ..Default::default() };
+        let (mut tx, mut k, mut rf) = atu_path();
+        k.set_relays(Some(relays()));
+        k.on_high_priority(hp(true), 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.relay_wait(), Some(Source::Ptt));
+        assert_eq!(k.rf_path_change(&mut tx, &mut rf), Ok(()), "the change applies");
+        assert_eq!((k.keyed(), k.relay_wait()), (None, None), "the edge is refused");
+        k.poll_relays(10, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), None, "not latched: no key when the relays settle");
+        assert!(!rf.log.contains(&"key"), "{:?}", rf.log);
+        // The ATU_MODE write takes the same path: applied, the waiting edge refused.
+        let (mut tx, mut k, mut rf) = atu_path();
+        k.set_relays(Some(relays()));
+        k.on_high_priority(hp(true), 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.atu_mode_write(1, &mut tx, &mut rf), Ok(()));
+        assert_eq!((k.atu_mode(&tx), k.relay_wait()), (1, None));
+        // A new edge after it waits again and keys at t_settle.
+        k.on_high_priority(hp(false), 20, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(hp(true), 30, &mut tx, &ctx(), &mut rf);
+        k.poll_relays(45, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt));
     }
 
     #[test]
