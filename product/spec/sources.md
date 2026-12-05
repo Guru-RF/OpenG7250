@@ -100,6 +100,11 @@ the source has been found but not checked.
   from the bank waits while it is erased or programmed (DS13311 and the reference manual
   RM0468). Relayed by the openg7250 session, 2026-11-24, from public ST documents; not read by
   the spec session, no section cited. RM0468 gets its own entry only once read (Annex P, F3).
+- Also used (A3.6, lockups): the MCU's core cannot take a processor fault raised while
+  FAULTMASK is set, nor one during exception entry; it locks up, and only the watchdog ends it.
+  Relayed by the openg7250 session, 2026-12-01, from fw's analysis of T-A3-62 on 5223767; an
+  architecture fact of the Cortex-M7 core, whose programming manual (ST PM0253) has not been read
+  for this spec, so no section is cited.
 
 ### [CH394] WCH CH394 manual 1 (以太网协议栈芯片 CH394 手册 1), version 1.2
 

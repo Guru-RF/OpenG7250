@@ -1666,15 +1666,15 @@ One line per test; tests run against the reference model on the product side (00
 
 | Id | Test |
 |----|------|
-| T-C2-01 | A WebSocket client connects on the configured port; commands arrive in text frames, streams in binary frames. |
-| T-C2-02 | Several complete commands in one text frame are all executed. |
-| T-C2-03 | (L2) `clients_max` clients connect; the next one receives `G7250_REFUSED:busy;` and close 1008; the listener accepts again afterwards. |
+| T-C2-01 | A WebSocket client connects on the configured port; commands arrive in text frames, streams in binary frames (C2). |
+| T-C2-02 | Several complete commands in one text frame are all executed (C2). |
+| T-C2-03 | (L2) `clients_max` clients connect; the next one receives `G7250_REFUSED:busy;` and close 1008; the listener accepts again afterwards (C2). |
 | T-C2-04 | (L2) A level change while keyed and armed sends, in this order, `TRX:0,false;`, `G7250_TX_ARM_STATE` with `LEVEL_CHANGE`, a new token, `TX_ENABLE:0,false;`, `G7250_STREAM_STATE` `stopped` `level_change`, `G7250_PROFILE` with `active` false, and then closes every connection with 1001 (C2.7). |
-| T-C2-05 | Without configuration the server listens on TCP port 50001; after a port change through the management channel (L2) it listens on the new port only. |
-| T-C2-06 | The WebSocket upgrade succeeds on `/` and on an arbitrary other path. |
-| T-C2-07 | (L2) A connection from outside the radio's subnet is closed without handshake and logged. |
-| T-C2-08 | (L2) With a non-empty allow-list, a connection from a non-listed address in the subnet is closed without handshake; a listed address connects. Setting the list without authentication fails. |
-| T-C2-09 | (L2) `clients_max` in `G7250_PROFILE` is 5 while port 1024 still answers discovery with byte 4 = 0x03. |
+| T-C2-05 | Without configuration the server listens on TCP port 50001; after a port change through the management channel (L2) it listens on the new port only (C2). |
+| T-C2-06 | The WebSocket upgrade succeeds on `/` and on an arbitrary other path (C2). |
+| T-C2-07 | (L2) A connection from outside the radio's subnet is closed without handshake and logged (C2). |
+| T-C2-08 | (L2) With a non-empty allow-list, a connection from a non-listed address in the subnet is closed without handshake; a listed address connects. Setting the list without authentication fails (C2). |
+| T-C2-09 | (L2) `clients_max` in `G7250_PROFILE` is 5 while port 1024 still answers discovery with byte 4 = 0x03 (C2). |
 | T-C2-10 | (L2) After `UPDATE_BEGIN`, running streams report `stopped` `update`, `TX_ENABLE` is false, a `VFO` set is answered with the value in force and `BUSY`, a valid `G7250_TX_ARM` is rejected with `MAINTENANCE`, not `NOT_RUNNING`, although the device is stopped (C5.5.3), `IQ_START` gets `refused` `update`; before the restart every connection closes with 1001; during the unconfirmed trial boot after it a valid arm is rejected with `MAINTENANCE` (C2.8). |
 | T-C2-11 | (L2) On a 10 Mbit/s link connections are accepted, `START` is not followed, `IQ_START` gets `refused` `link`, and an arm is rejected with `NOT_RUNNING` (C2.9). |
 | T-C2-12 | (L2) A `G7250_TX_ARM` and `UPDATE_BEGIN` that reach the radio within 1 ms of each other, repeated 1000 times: either the arm is confirmed and `UPDATE_BEGIN` gets status 50, or the update starts and the arm is rejected with `MAINTENANCE`, never with `NOT_RUNNING`; never both (C2.8; A1.8; C5.5.3). |
@@ -1687,23 +1687,23 @@ One line per test; tests run against the reference model on the product side (00
 | T-C2-19 | (L1) A 1→2 level switch while unarmed makes AetherSDR send its TCI clients `G7250_STREAM_STATE` `stopped` `level_change`, `G7250_PROFILE` with `active` false and `STOP;`, never `takeover` (C2.7). |
 | T-C2-20 | A binary message from a client that carries two TX audio blocks, or half of one, is discarded; a message with one block is used (C2.2). |
 | T-C2-21 | (L2) After drop event 9 while started and the last client leaving, the return of the link to 100 Mbit/s starts the device without a client `START`, and the next client finds `START;` in the state after `READY;`; with a client connected throughout, the return starts nothing and the device stays stopped until a client `START` (C2.9a, C4 `START`; 0021 §45 item 4). |
-| T-C3-01 | Initialization order is PROTOCOL, DEVICE, RECEIVE_ONLY, TRX_COUNT, CHANNELS_COUNT, VFO_LIMITS, IF_LIMITS, MODULATIONS_LIST, READY, then state. |
+| T-C3-01 | Initialization order is PROTOCOL, DEVICE, RECEIVE_ONLY, TRX_COUNT, CHANNELS_COUNT, VFO_LIMITS, IF_LIMITS, MODULATIONS_LIST, READY, then state (C3). |
 | T-C3-02 | Values match C3.2; `CHANNEL_COUNT` is never sent. |
-| T-C3-03 | `IF_LIMITS` is resent after a receiver sample-rate change. |
-| T-C3-04 | A `VFO` or `DDS` set to 40 MHz or outside VFO_LIMITS is not followed; the current value is replied. |
-| T-C3-05 | No `G7250_` command reaches a client that has not opted in. |
-| T-C3-06 | `PROTOCOL:ExpertSDR3,2.1;` is sent on both levels; (L2) `DEVICE:G7250;` is sent. |
-| T-C3-07 | `MODULATION:0,FM;` selects narrow FM and is replied as `MODULATION:0,NFM;`; `MODULATIONS_LIST` contains `NFM` and not `FM`. |
+| T-C3-03 | `IF_LIMITS` is resent after a receiver sample-rate change (C3). |
+| T-C3-04 | A `VFO` or `DDS` set to 40 MHz or outside VFO_LIMITS is not followed; the current value is replied (C3). |
+| T-C3-05 | No `G7250_` command reaches a client that has not opted in (C3). |
+| T-C3-06 | `PROTOCOL:ExpertSDR3,2.1;` is sent on both levels; (L2) `DEVICE:G7250;` is sent (C3). |
+| T-C3-07 | `MODULATION:0,FM;` selects narrow FM and is replied as `MODULATION:0,NFM;`; `MODULATIONS_LIST` contains `NFM` and not `FM` (C3). |
 | T-C3-08 | An `IF` set that would move channel A to 40 MHz is not followed; the current value is replied (C3.3). |
 | T-C4-01 | Each MUST command of C4 is accepted and its state replied and synchronised to a second client. |
-| T-C4-02 | NOT SUPPORTED and reserved commands are ignored without a reply and never sent. |
-| T-C4-03 | Commands with trx 1 or a channel number above 1 are ignored without a reply. |
-| T-C4-04 | `TX_ENABLE` set by a client is ignored and the current state is replied. |
-| T-C4-05 | `TRX:0,true;` without `tci` is refused when no microphone path exists. |
-| T-C4-06 | `TUNE` produces a carrier at `TUNE_DRIVE` and never starts the ATU. |
-| T-C4-07 | Unsupported IQ or audio rates are ignored and the current rate replied. |
-| T-C4-08 | 200 ms monopoly and 30 ms tick behave as [TCI] §4.7 notes 6 and 7, except for stop commands. |
-| T-C4-09 | (L1) While the radio answers discovery with 0x03, a TCI `START` makes AetherSDR send no C&C until its user confirms; after confirmation it starts the session. |
+| T-C4-02 | NOT SUPPORTED and reserved commands are ignored without a reply and never sent (C4). |
+| T-C4-03 | Commands with trx 1 or a channel number above 1 are ignored without a reply (C4). |
+| T-C4-04 | `TX_ENABLE` set by a client is ignored and the current state is replied (C4). |
+| T-C4-05 | `TRX:0,true;` without `tci` is refused when no microphone path exists (C4). |
+| T-C4-06 | `TUNE` produces a carrier at `TUNE_DRIVE` and never starts the ATU (C4). |
+| T-C4-07 | Unsupported IQ or audio rates are ignored and the current rate replied (C4). |
+| T-C4-08 | 200 ms monopoly and 30 ms tick behave as [TCI] §4.7 notes 6 and 7, except for stop commands (C4). |
+| T-C4-09 | (L1) While the radio answers discovery with 0x03, a TCI `START` makes AetherSDR send no C&C until its user confirms; after confirmation it starts the session (C4). |
 | T-C4-10 | Within 200 ms of another client's change, a stricter `G7250_LIMIT`, a lower `G7250_KEYED_TIMEOUT` and `G7250_TX_POLICY:holder` take effect; a looser `G7250_LIMIT` is dropped; a `TRX` that goes true→false→true within 30 ms is reported as `TRX:0,false;` then `TRX:0,true;`, and the unkey broadcast is not delayed to the tick (C4.3). |
 | T-C4-11 | In `USB`, `KEYER:0,true,0;` does not key and does not key after a change to `CW`; in `CW` a `KEYER:0,false,1500;` is played as a 1000 ms key-down (C4 `KEYER`). |
 | T-C4-12 | In `DIGU`, a `DIGU_OFFSET` change leaves `TX_FREQUENCY` unchanged and, while keyed, is followed without unkey (C4; C7.6.4). |
@@ -1713,39 +1713,39 @@ One line per test; tests run against the reference model on the product side (00
 | T-C4-16 | Armed, in `USB`, `CW_MACROS:0,TEST;` from an opted-in client does not key and gets no `G7250_WRITE_STATUS`; after a change to `CW` the text is not sent; a new `CW_MACROS` in `CW` keys (C4 `CW_MACROS`; 0021 §44 item 15). |
 | T-C5-01 | `G7250_EXT:true;` yields the reply `G7250_EXT:true;`, then PROFILE, FEATURES and full extension state in order; `G7250_EXT:false;` yields the reply `G7250_EXT:false;` and then no further extension message (C5.2). |
 | T-C5-02 | `G7250_FEATURES` lists exactly the functions that work: (L2) before M7 `tx` is absent and `RECEIVE_ONLY:true;` is sent; (L1) without part B group 4, `atu` is absent and `G7250_ATU_TUNE` is ignored without a reply; with a reference model that has no current sensor, `absent_current` is listed and `HW_SENSORS` reports current `0`; `ant`, `atu_select`, `preamp` and `att` are absent on level 1 (C5.1.4, C5.4). |
-| T-C5-03 | A correct `G7250_TX_ARM` arms with a new generation; a wrong value is rejected with `BAD_TOKEN`; the token is never `00000000`, `FFFFFFFF` or `ARM_MAGIC`. |
+| T-C5-03 | A correct `G7250_TX_ARM` arms with a new generation; a wrong value is rejected with `BAD_TOKEN`; the token is never `00000000`, `FFFFFFFF` or `ARM_MAGIC` (C5). |
 | T-C5-04 | Each precondition of C5.5.6 items 1–7, when false, rejects the arm with its Table B8-3 reason (`NOT_RUNNING`, `IN_FAULT`, `INHIBITED`, `PTT_ACTIVE`, `MAINTENANCE`, `NO_MODE_CLASS`, `TX_NOT_IMPLEMENTED`); (L1) with level 2 active, shown by management identification I-4, a valid arm is rejected with `LEVEL_NOT_ACTIVE`, not `NOT_RUNNING` (C5.5.3; 0021 §44 item 4). |
-| T-C5-05 | After arming, a `TRX` state already `true` does not key; a new 0→1 request does. |
+| T-C5-05 | After arming, a `TRX` state already `true` does not key; a new 0→1 request does (C5). |
 | T-C5-06 | Each drop event of C5.5.5 unkeys, disarms, issues a new token and reports the reason, with the Table B8-3 names, `STOP` and `HOLDER_LOST`. |
 | T-C5-07 | `TX_ENABLE` is `true` exactly when C5.5.6 items 1, 2 and 4–9 hold, and is resent on every change; armed, a `TRX:0,true;` that keys and the `TRX:0,false;` that ends it send no `TX_ENABLE`, which stays `true` throughout (C5.5.6; 0021 §44 item 1). |
 | T-C5-08 | `G7250_TX_MODE_CLASS` follows `MODULATION` by the table of C3.4 (`DIGL`/`DIGU` give `ssb`); `WFM` gives `none` and blocks arming with `NO_MODE_CLASS`. |
 | T-C5-09 | In class `am` at `DRIVE:0,100`, *L* = 100 W, by detector model of Table A3-3: with "PEP and envelope samples", with and without 100 % modulation, the carrier estimate stays within 25 W and the PEP within 100 W, and a modulated signal is not held to a 25 W mean; with "PEP, no envelope samples" the mean stays within 25 W and the PEP within 100 W (unmodulated: carrier 25 W; 100 % sine modulation: carrier about 16.7 W, PEP about 67 W); with "mean only" the PEP estimate stays within 100 W and the mean within min(*L* / 4, 25 W) = 25 W, with the same carrier and PEP values (A3.4c; Table A3-3). |
-| T-C5-10 | `G7250_ATU_TUNE` needs the arm, follows the tune time limit and reports `tuned` or `failed`. |
-| T-C5-11 | `G7250_ANT`, `G7250_ATU`, `G7250_PREAMP`, `G7250_ATT` (where present) and `MODULATION` are refused while keyed, from any client, with the value in force and `G7250_WRITE_STATUS` `KEYED` to an opted-in requester; `DRIVE` while keyed is followed. |
-| T-C5-12 | With a persistent value stricter than the built-in one, `G7250_LIMIT` accepts a value equal to or stricter than the persistent value, rejects a value between persistent and built-in with `LOOSER_LIMIT`, always replies the limit in force, returns to the persistent value on a write of 0 and after the last client leaves. |
+| T-C5-10 | `G7250_ATU_TUNE` needs the arm, follows the tune time limit and reports `tuned` or `failed` (C5). |
+| T-C5-11 | `G7250_ANT`, `G7250_ATU`, `G7250_PREAMP`, `G7250_ATT` (where present) and `MODULATION` are refused while keyed, from any client, with the value in force and `G7250_WRITE_STATUS` `KEYED` to an opted-in requester; `DRIVE` while keyed is followed (C5). |
+| T-C5-12 | With a persistent value stricter than the built-in one, `G7250_LIMIT` accepts a value equal to or stricter than the persistent value, rejects a value between persistent and built-in with `LOOSER_LIMIT`, always replies the limit in force, returns to the persistent value on a write of 0 and after the last client leaves (C5). |
 | T-C5-13 | `G7250_FAULT_CLEAR` with the current code clears a class-1 fault only when the condition is gone and 10 s have passed since the latest entry, and never re-arms; a wrong or missing code is rejected with `BAD_VALUE`; the third entry of the same code since power-on is not clearable (A3.5). |
-| T-C5-14 | (L1) A TCI arm causes a P2 arm handshake and is confirmed only after the radio confirms. |
-| T-C5-15 | (L1) Every P2 drop event is reported on TCI with the P2 reason. |
-| T-C5-16 | Armed and not keyed, a change to `WFM` keeps the arm, sets `TX_ENABLE` false and refuses `TRX` and `TUNE`; a change back re-enables TX without a new arm. |
-| T-C5-17 | `G7250_TX_POLICY` defaults to `any`; while armed any client can set `holder`; only the arm holder can set `any`; it returns to `any` after the last client leaves, on a level change and on reset. |
-| T-C5-18 | With policy `holder`, `TRX`, `TUNE`, CW and `G7250_ATU_TUNE` from a non-holder are refused, while its `TRX` false, `CW_MACROS_STOP`, disarm and `STOP` still take effect. |
-| T-C5-19 | A valid `G7250_TX_ARM` from client B while client A holds the arm leaves the generation and the holder unchanged; B receives `holder` false. |
-| T-C5-20 | With policy `holder`, a drop or disarm returns the policy to `any`; the next arm starts with `any`. |
-| T-C5-21 | A `G7250_LIMIT` write of 0 or a looser session value from a client that is not the arm holder, while a holder exists, is rejected with `LOOSER_LIMIT`; from the holder it is accepted. |
-| T-C5-22 | `G7250_LIMIT` takes only `LIMIT_TX_TIME`, `LIMIT_FWD_POWER`, `LIMIT_SWR`, `LIMIT_PA_TEMP` in part B units; another id is rejected with `BAD_VALUE`. |
-| T-C5-23 | `G7250_KEYED_TIMEOUT` accepts 100–500 ms, rejects other values with `BAD_VALUE`, and returns to 500 ms after the last client leaves. |
+| T-C5-14 | (L1) A TCI arm causes a P2 arm handshake and is confirmed only after the radio confirms (C5). |
+| T-C5-15 | (L1) Every P2 drop event is reported on TCI with the P2 reason (C5). |
+| T-C5-16 | Armed and not keyed, a change to `WFM` keeps the arm, sets `TX_ENABLE` false and refuses `TRX` and `TUNE`; a change back re-enables TX without a new arm (C5). |
+| T-C5-17 | `G7250_TX_POLICY` defaults to `any`; while armed any client can set `holder`; only the arm holder can set `any`; it returns to `any` after the last client leaves, on a level change and on reset (C5). |
+| T-C5-18 | With policy `holder`, `TRX`, `TUNE`, CW and `G7250_ATU_TUNE` from a non-holder are refused, while its `TRX` false, `CW_MACROS_STOP`, disarm and `STOP` still take effect (C5). |
+| T-C5-19 | A valid `G7250_TX_ARM` from client B while client A holds the arm leaves the generation and the holder unchanged; B receives `holder` false (C5). |
+| T-C5-20 | With policy `holder`, a drop or disarm returns the policy to `any`; the next arm starts with `any` (C5). |
+| T-C5-21 | A `G7250_LIMIT` write of 0 or a looser session value from a client that is not the arm holder, while a holder exists, is rejected with `LOOSER_LIMIT`; from the holder it is accepted (C5). |
+| T-C5-22 | `G7250_LIMIT` takes only `LIMIT_TX_TIME`, `LIMIT_FWD_POWER`, `LIMIT_SWR`, `LIMIT_PA_TEMP` in part B units; another id is rejected with `BAD_VALUE` (C5). |
+| T-C5-23 | `G7250_KEYED_TIMEOUT` accepts 100–500 ms, rejects other values with `BAD_VALUE`, and returns to 500 ms after the last client leaves (C5). |
 | T-C5-24 | `G7250_SAFETY` carries the Table B8-3 fault code name, the highest class among the flagged codes and the `FAULT_FLAGS` bit layout; `G7250_FAULT_CLEAR:<current code>;` with a class-2 code flagged is rejected with `NOT_CLEARABLE` and clears nothing. |
-| T-C5-25 | `G7250_ATU_TUNE` without the arm is rejected with `NOT_ARMED` and does not start later when the radio is armed. |
-| T-C5-26 | An extension whose `G7250_FEATURES` token is absent is ignored without a reply; with `ant_state` only, a `G7250_ANT` set is answered with the value in force and `READ_ONLY`. |
-| T-C5-27 | (L1) With AetherSDR's interface and a TCI client both holding the arm, the TCI client's disconnect leaves the P2 arm set; with the TCI client as the only holder, it writes `TX_ARM` = 0 over P2. |
-| T-C5-28 | `G7250_ATU_TUNE` while keyed with `TRX`, `TUNE` or CW, from the keying client and from another client, is rejected with `KEYED`, does not start after the unkey and does not end the transmission; a repeated `G7250_ATU_TUNE` during a tune cycle is a no-op; every cycle ends unkeyed. |
-| T-C5-29 | `TRX:0,true;` refused while unarmed, inhibited, outside the ranges or in `WFM` does not key when the condition clears; a new `TRX:0,false;` then `TRX:0,true;` keys. `CW_MACROS` sent while unarmed is discarded and not sent after a later arm. |
-| T-C5-30 | `G7250_TX_STATE` `unkey` reports 8 after the keying client's connection closes, 9 after the key-down cap, and never 10 as the result of a TCI command (`MODULATION` is refused while keyed); (L1) `inhibits` equals the P2 `LIMIT_INHIBIT` register. |
+| T-C5-25 | `G7250_ATU_TUNE` without the arm is rejected with `NOT_ARMED` and does not start later when the radio is armed (C5). |
+| T-C5-26 | An extension whose `G7250_FEATURES` token is absent is ignored without a reply; with `ant_state` only, a `G7250_ANT` set is answered with the value in force and `READ_ONLY` (C5). |
+| T-C5-27 | (L1) With AetherSDR's interface and a TCI client both holding the arm, the TCI client's disconnect leaves the P2 arm set; with the TCI client as the only holder, it writes `TX_ARM` = 0 over P2 (C5). |
+| T-C5-28 | `G7250_ATU_TUNE` while keyed with `TRX`, `TUNE` or CW, from the keying client and from another client, is rejected with `KEYED`, does not start after the unkey and does not end the transmission; a repeated `G7250_ATU_TUNE` during a tune cycle is a no-op; every cycle ends unkeyed (C5). |
+| T-C5-29 | `TRX:0,true;` refused while unarmed, inhibited, outside the ranges or in `WFM` does not key when the condition clears; a new `TRX:0,false;` then `TRX:0,true;` keys. `CW_MACROS` sent while unarmed is discarded and not sent after a later arm (C5). |
+| T-C5-30 | `G7250_TX_STATE` `unkey` reports 8 after the keying client's connection closes, 9 after the key-down cap, and never 10 as the result of a TCI command (`MODULATION` is refused while keyed); (L1) `inhibits` equals the P2 `LIMIT_INHIBIT` register (C5). |
 | T-C5-31 | Drop reasons on TCI are `STOP` for `STOP;` and `HOLDER_LOST` for the holder's connection loss, as Table B8-3 drop reasons 13 and 14; (L1) a TCI `STOP` makes AetherSDR clear the P2 run bit and its TCI clients see `STOP`. |
-| T-C5-32 | (L1) With the P2 arm held by AetherSDR's user interface, a valid `G7250_TX_ARM` from a TCI client makes it a holder without a P2 write or a new generation; a second TCI client's arm is then a no-op with `holder` false. |
-| T-C5-33 | (L1) With two holders, the one that set policy `holder` can set `any` and the other cannot; when the first stops holding, the remaining holder can; under `holder` both holders key and a third client cannot. |
-| T-C5-34 | `G7250_ATU_TUNE` while armed and unkeyed with the effective TX frequency outside the ranges, or inhibited, is rejected with `NOT_KEYABLE`; repeated 100 ms after a cycle ended it is a no-op; after a failed cycle `G7250_ATU_STATE` stays `failed` and `TRX` still keys. |
-| T-C5-35 | A `G7250_FAULT_CLEAR` from a client that has not opted in clears a clearable fault; a wrong name from an opted-in client gets `BAD_VALUE` and a class-2 fault `NOT_CLEARABLE`. |
+| T-C5-32 | (L1) With the P2 arm held by AetherSDR's user interface, a valid `G7250_TX_ARM` from a TCI client makes it a holder without a P2 write or a new generation; a second TCI client's arm is then a no-op with `holder` false (C5). |
+| T-C5-33 | (L1) With two holders, the one that set policy `holder` can set `any` and the other cannot; when the first stops holding, the remaining holder can; under `holder` both holders key and a third client cannot (C5). |
+| T-C5-34 | `G7250_ATU_TUNE` while armed and unkeyed with the effective TX frequency outside the ranges, or inhibited, is rejected with `NOT_KEYABLE`; repeated 100 ms after a cycle ended it is a no-op; after a failed cycle `G7250_ATU_STATE` stays `failed` and `TRX` still keys (C5). |
+| T-C5-35 | A `G7250_FAULT_CLEAR` from a client that has not opted in clears a clearable fault; a wrong name from an opted-in client gets `BAD_VALUE` and a class-2 fault `NOT_CLEARABLE` (C5). |
 | T-C5-36 | With a mean-only detector model, `G7250_LIMIT:LIMIT_FWD_POWER,10000;` holds class `ssb` with 6 dB PEP-to-mean ratio to a mean of 2.5 W, `cw` to 10 W and `am` to 2.5 W, at `DRIVE:0,100`; the reply carries 10000 (C5.10.1 item 5; Table A3-3). |
 | T-C5-37 | With `G7250_LIMIT:LIMIT_FWD_POWER` below the ATU profile's tune power, `G7250_ATU_TUNE` tunes at the limit, not at the profile power (C5.7; A3.4 rule 5). |
 | T-C5-38 | (L2) While armed and keyed, a DHCP renewal with another address unkeys, drops the arm with `SESSION_CHANGED` (row 14), and the new address applies only after RF is gone; a renewal with the same address changes nothing (C5.5.5; A1.11a). |
@@ -1775,27 +1775,27 @@ One line per test; tests run against the reference model on the product side (00
 | T-C5-62 | (L1) A TCI `STOP;`, and separately a P2 watchdog expiry in the reference model, make AetherSDR send `G7250_PROFILE` with `active` false to opted-in clients; the next session start sends `active` true (C5.3; 0021 §44 item 10). |
 | T-C5-63 | An opted-in client keys with `KEYER` in `CW` and sends two key-downs with a gap shorter than the hang delay: every client receives `G7250_TX_STATE` with `keyed` `true`, `false`, `true` and `false` (one toggle per element) while `TRX` stays `true` until the hang delay has run out; in the gap `source` is `keyer` and `mine` is `true` for the keying client and `false` for the others (C5.5.3 `G7250_TX_STATE`, C7.4.1; 0021 §45 item 13). |
 | T-C5-64 | (L1) With TCI `KEYER` elements sent as DUC I&Q with PTT, `G7250_TX_STATE` `keyed` toggles per element by AetherSDR's own element timing while P2 `TX_STATE` stays keyed; with level 2 active (I-4) and a trial boot shown by I-3, a valid arm is rejected with `MAINTENANCE`, not `LEVEL_NOT_ACTIVE`; under the policy unkey of a non-holder's tune cycle AetherSDR writes `ATU_TUNE` = 0 (C5.5.3, C5.5.8, C5.7; 0021 §46 items 7–9). |
-| T-C6-01 | Stream headers are 64 bytes, little-endian, with correct receiver, rate, format, length, type, channels and count; each frame is header plus `length` samples. |
-| T-C6-02 | IQ streams at each offered rate without loss for a set duration; a test tone appears at the right offset and sign. |
-| T-C6-03 | RX audio honours sample type, channels and samples per block. |
-| T-C6-04 | TX_CHRONO goes only to the keying client; its TX audio is transmitted; others' TX audio is discarded. |
-| T-C6-05 | (L2) A stream start over the budget is not followed and is reported as `budget`. |
-| T-C6-06 | (L2) A second IQ rate requested while another client streams IQ is refused with the current rate. |
-| T-C6-07 | IQ blocks carry `format` = 3 (FLOAT32) at every offered rate. |
+| T-C6-01 | Stream headers are 64 bytes, little-endian, with correct receiver, rate, format, length, type, channels and count; each frame is header plus `length` samples (C6). |
+| T-C6-02 | IQ streams at each offered rate without loss for a set duration; a test tone appears at the right offset and sign (C6). |
+| T-C6-03 | RX audio honours sample type, channels and samples per block (C6). |
+| T-C6-04 | TX_CHRONO goes only to the keying client; its TX audio is transmitted; others' TX audio is discarded (C6). |
+| T-C6-05 | (L2) A stream start over the budget is not followed and is reported as `budget` (C6). |
+| T-C6-06 | (L2) A second IQ rate requested while another client streams IQ is refused with the current rate (C6). |
+| T-C6-07 | IQ blocks carry `format` = 3 (FLOAT32) at every offered rate (C6). |
 | T-C6-08 | TX_CHRONO `length` equals the keying client's `AUDIO_STREAM_SAMPLES` and `channels` its `AUDIO_STREAM_CHANNELS`; at `AUDIO_SAMPLERATE` 8000 with 1 channel, 2048 samples (256 ms) make `TRX:0,true,tci;` refused at the default keyed timeout and 1024 samples (128 ms) key; with 2 channels 2048 samples (128 ms) key; with `G7250_KEYED_TIMEOUT:100;` 1 channel with 512 samples (64 ms) is refused and 2 channels with 512 samples (32 ms) key (C6.3.3; C-C25). |
 | T-C6-09 | In `CW`, `TRX:0,true,tci;` from a client with a running `AUDIO_START` keys a CW carrier at `DRIVE`; no TX_CHRONO is sent, its TX audio blocks are discarded and `TX_SENSORS` arg2 is `-140` (C6.3.4). |
 | T-C6-10 | A keying client (TX_CHRONO `length` 1024, 2 channels) answers with blocks of `length` 512: they are played in full within the buffer bound, the TX audio underrun does not act and the keyed timeout is fed; a block of `length` 511 with 2 channels, or with more than 16384 data bytes, is discarded, is not an application frame and feeds neither timer, so an opted-in client sending only such blocks is unkeyed at the keyed timeout; a block of `length` 0 is accepted and feeds both timers; a block with `channels` 1, `sample_rate` 8000 or `receiver` 1 against the client's 2 channels, 48 kHz and transceiver 0 is discarded and feeds neither timer; with `TX_STREAM_AUDIO_BUFFERING` 50 ms, blocks sent at twice the period are partly dropped, the oldest buffered frames first, so the TX audio on the air lags the client's blocks by no more than 50 ms plus one block, the TX audio underrun does not act and the keyed timeout is fed (C6.3.5, C8.2; 0021 §44 items 2, 13; §45 item 2). |
-| T-C7-01 | A parameter set by one client is reported to all others. |
-| T-C7-02 | With two clients, the first TX request keys; the second's `TRX`, `TUNE`, CW and KEYER are refused or ignored. |
-| T-C7-03 | Any client can unkey with `TRX` false, `TUNE` false, `CW_MACROS_STOP`, disarm or `STOP`, immediately. |
-| T-C7-04 | `G7250_TX_STATE` `mine` is true only for the keying client. |
+| T-C7-01 | A parameter set by one client is reported to all others (C7). |
+| T-C7-02 | With two clients, the first TX request keys; the second's `TRX`, `TUNE`, CW and KEYER are refused or ignored (C7). |
+| T-C7-03 | Any client can unkey with `TRX` false, `TUNE` false, `CW_MACROS_STOP`, disarm or `STOP`, immediately (C7). |
+| T-C7-04 | `G7250_TX_STATE` `mine` is true only for the keying client (C7). |
 | T-C7-05 | While keyed, each command of C7.6.1 (`VFO`, `IF`, `DDS`, `SPLIT_ENABLE`, `XIT_ENABLE`, `XIT_OFFSET`, channel B with split) that moves TX outside a transmit range, or into another `tx_band` entry, unkeys before the change applies (arm kept, `unkey` 4 with `LIMIT_TX_FREQ` or `unkey` 6); a small retune inside the same entry is followed without unkey. |
 | T-C7-06 | Every server-side unkey of C7.7 sends `TRX:0,false;` (or `TUNE:0,false;`) to all clients, including clients that have not opted in. |
-| T-C7-07 | While keyed with split on, a channel A change that needs another receive filter is followed and the relay switches only after the unkey. |
+| T-C7-07 | While keyed with split on, a channel A change that needs another receive filter is followed and the relay switches only after the unkey (C7). |
 | T-C7-08 | (L1) After a P2 takeover of AetherSDR, its TCI clients receive the C7.2.1 sequence with `TAKEOVER`, the connections stay open, and AetherSDR does not retake the radio by itself. |
 | T-C7-09 | A frame with `VFO` into another `tx_band` entry and `TRX:0,true;`, sent while unkeyed, switches relays, waits the settle time and then keys; after any unkey no relay moves until RF is gone (A3.9a; reference model). |
 | T-C7-10 | While keyed, a frequency change inside one `tx_band` entry that would recall another ATU state unkeys with `unkey` 6 before the recall (A3.9; HIS-08). |
-| T-C7-11 | After every unkey, buffered TX audio is discarded: the first TX audio transmitted at the next key is from blocks received after the new key. |
+| T-C7-11 | After every unkey, buffered TX audio is discarded: the first TX audio transmitted at the next key is from blocks received after the new key (C7). |
 | T-C7-12 | (L1) When DDC0 data and High Priority status stop for more than 200 ms while AetherSDR is the P2 owner, AetherSDR stops sending C&C and sends its TCI clients the C7.2.1 sequence with `LINK_DOWN` and stream reason `link`, never `TAKEOVER`, and does not set the run bit again until its user restarts (C7.2.1 "Inferred loss"; 0021 §45 item 5). |
 | T-C7-13 | With split on, channel A at 7.1 MHz and channel B at 14.2 MHz, unkeyed the RF path is in the 7 MHz state; `TRX:0,true` switches to the 14 MHz state, waits the settle time and keys; while keyed a channel A change is followed for receive and its relay change waits for the unkey; after the unkey and RF gone the path returns to the 7 MHz state (A3.1b; reference model). |
 | T-C7-14 | A `VFO` frame into another `tx_band` entry followed 10 ms later by `TRX:0,true;` keys after the relays have settled and is not refused (C7.6.5). |
@@ -1809,22 +1809,22 @@ One line per test; tests run against the reference model on the product side (00
 | T-C7-22 | With a hang delay of 200 ms, in a 100 ms gap between `KEYER` elements: `MODULATION` and `G7250_ANT` are refused with `KEYED` and the transmission continues; `G7250_ATU_TUNE` is rejected with `KEYED`; a `VFO` into another `tx_band` entry unkeys with `unkey` 6, and SEND is released and the T/R relay returned before the relays switch, with the `VFO` reply sent only after the change is applied; during CW text it also discards the queue; a `DDS` change for receive only is applied after the hang ends (C7.6.7; A3.4d; reference model). |
 | T-C7-23 | During a `KEYER` sequence, an inhibit set between elements stops the keyer: the next key-down is not played, `TRX:0,false;` is sent, key-downs already received are not played after the inhibit clears, and the next `KEYER` press after the clear keys (C7.6.7; A3.1a). |
 | T-C7-24 | (L1) With XIT on, `XIT_OFFSET` +3000 and channel A 1 kHz below the upper edge of a `tx_band` entry, `TX_FREQUENCY` and AetherSDR's P2 DUC0 frequency are channel A + 3 kHz, an opted-in, armed client with a running `AUDIO_START` and a block period within C6.3.3 sending `TRX:0,true,tci;` is refused (`TRX:0,false;`, `G7250_WRITE_STATUS:TRX,NOT_KEYABLE;`, outside the range), and AetherSDR's DUC I&Q carries no 3 kHz shift; with a block period beyond half the keyed timeout as well the reason is `BAD_VALUE` (order of C5.12); with `XIT_OFFSET` −3000 DUC0 is channel A − 3 kHz and the key is accepted; with split on DUC0 is channel B (+ XIT) (C7.6.1 item 5; C5.12; reference model; 0021 §44 item 3, §45 item 11). |
-| T-C8-01 | Arm holder silent for 1 s (Pong suppressed) → arm dropped with `WATCHDOG`; an arm holder that answers only Pings keeps the arm. |
-| T-C8-02 | Opted-in keying client that sends no application frame for the keyed timeout in force, while its WebSocket stack still answers every Ping, → unkey (not before the timeout, not later than 10 ms after it), arm kept. `G7250_KEEPALIVE` every 100 ms keeps it keyed. |
+| T-C8-01 | Arm holder silent for 1 s (Pong suppressed) → arm dropped with `WATCHDOG`; an arm holder that answers only Pings keeps the arm (C8). |
+| T-C8-02 | Opted-in keying client that sends no application frame for the keyed timeout in force, while its WebSocket stack still answers every Ping, → unkey (not before the timeout, not later than 10 ms after it), arm kept. `G7250_KEEPALIVE` every 100 ms keeps it keyed (C8). |
 | T-C8-03 | An opted-in client keyed with `TRX:0,true,tci;` in `USB` stops answering TX_CHRONO but keeps sending other application frames (`G7250_KEEPALIVE` every 100 ms), so the keyed timeout does not act → unkey after `TX_STREAM_AUDIO_BUFFERING` + 500 ms (not before), `unkey` 3, arm kept; zero-sample answers keep the radio keyed (Table C8-2; 0021 §44 item 8). |
-| T-C8-04 | Arm holder TCP reset → arm dropped with `HOLDER_LOST`; keying client TCP reset → unkey with `unkey` 8. |
-| T-C8-05 | Maximum TX time (5 min built in, also with `CW_TERMINAL` and `TUNE`) unkeys and keeps the arm. |
-| T-C8-06 | In fault, RX streams continue, `TX_ENABLE` is false and arm requests are rejected. |
+| T-C8-04 | Arm holder TCP reset → arm dropped with `HOLDER_LOST`; keying client TCP reset → unkey with `unkey` 8 (C8). |
+| T-C8-05 | Maximum TX time (5 min built in, also with `CW_TERMINAL` and `TUNE`) unkeys and keeps the arm (C8). |
+| T-C8-06 | In fault, RX streams continue, `TX_ENABLE` is false and arm requests are rejected (C8). |
 | T-C8-07 | After reset, the server is disarmed with a new token, limits at the stored persistent values (C8.5), and `TRX`/`TUNE` false. |
-| T-C8-08 | Not in v1.0 (0030). (L2) A controller PTT input (if HIS-17 gives a path) is reported by `TX_FOOTSWITCH` and never keys, armed or not. |
-| T-C8-09 | `TX_SENSORS` arg2 reports the TX audio level in dB full scale while keyed with source `tci`, and `-140` without TX audio. |
-| T-C8-10 | A generic client keyed with `TUNE` that sends no application frame, while answering Pings, is unkeyed after 1 s, arm kept; one that resends `TUNE:0,true;` every 500 ms stays keyed. |
-| T-C8-11 | A generic `KEYER` key-down of 720 ms is not cut; a key-down held for 1 s without a further `KEYER` is unkeyed; an opted-in client's key-down held for more than 1 s is unkeyed with `unkey` 9 although it sends `G7250_KEEPALIVE` every 100 ms. |
-| T-C8-12 | A generic client keyed with `TRX:0,true,tci;` in `USB` that stops sending TX audio blocks but answers Pings is unkeyed within the keyed timeout. |
-| T-C8-13 | (L1) When the TCI-side keyed liveness of a TCI client runs out, AetherSDR's next P2 High Priority packet carries PTT = 0, although its P2 keep-alive continues. |
+| T-C8-08 | Not in v1.0 (0030). (L2) A controller PTT input (if HIS-17 gives a path) is reported by `TX_FOOTSWITCH` and never keys, armed or not (C8). |
+| T-C8-09 | `TX_SENSORS` arg2 reports the TX audio level in dB full scale while keyed with source `tci`, and `-140` without TX audio (C8). |
+| T-C8-10 | A generic client keyed with `TUNE` that sends no application frame, while answering Pings, is unkeyed after 1 s, arm kept; one that resends `TUNE:0,true;` every 500 ms stays keyed (C8). |
+| T-C8-11 | A generic `KEYER` key-down of 720 ms is not cut; a key-down held for 1 s without a further `KEYER` is unkeyed; an opted-in client's key-down held for more than 1 s is unkeyed with `unkey` 9 although it sends `G7250_KEEPALIVE` every 100 ms (C8). |
+| T-C8-12 | A generic client keyed with `TRX:0,true,tci;` in `USB` that stops sending TX audio blocks but answers Pings is unkeyed within the keyed timeout (C8). |
+| T-C8-13 | (L1) When the TCI-side keyed liveness of a TCI client runs out, AetherSDR's next P2 High Priority packet carries PTT = 0, although its P2 keep-alive continues (C8). |
 | T-C8-14 | `TX_SENSORS` arg3 is the 100 ms mean forward power and arg4 the PEP (with a mean-only detector model, the PEP estimate of A3.4c); in class `am` with an unmodulated carrier at full drive arg3 settles at or below 25 W plus the margin of Table A3-2, and with 100 % sine modulation arg3 is about 1.5 times the carrier and arg4 at most 100 W. |
 | T-C8-15 | A `REDUCE` for SWR above S1 caps forward power at `P_swr` to the end of the continuous transmission, while `DRIVE` keeps the client's value; with `KEYER` and CW break-in the cap holds across element gaps shorter than the hang delay and lifts only after the hang delay has run out; the next continuous transmission starts uncapped (C8.1; A3.4a). |
-| T-C8-16 | While the server sends CW text for a keying client that sends no application frame, the radio unkeys after 30 s, discards the queued text and reports `unkey` 2; a `CW_MACROS` every 20 s keeps it sending. |
+| T-C8-16 | While the server sends CW text for a keying client that sends no application frame, the radio unkeys after 30 s, discards the queued text and reports `unkey` 2; a `CW_MACROS` every 20 s keeps it sending (C8). |
 | T-C8-17 | With a microphone path in the reference model, a generic client keyed with `TRX:0,true;` in `USB`, with `TRX:0,true,mic1;` in `AM` and with `TRX:0,true,tci;` in `CW`, that answers Pings but restates nothing, is unkeyed after 1 s (not before 1000 ms, by 1010 ms), arm kept; restating `TRX:0,true` with the same source every 500 ms keeps it keyed (Table C8-1 rows 2, 3). |
 | T-C8-18 | A generic client keyed with `TUNE` that sends `VFO:0,0;` reads and `DRIVE` sets every 100 ms but no `TUNE:0,true;` is unkeyed after 1 s (C8.2.3). |
 | T-C8-19 | An opted-in client's `CW_MACROS` text of 20 s, with no further frame from that client, is sent in full and not cut at the keyed timeout; at 40 s of text without a frame it is cut at 30 s (Table C8-1 row 6). |
