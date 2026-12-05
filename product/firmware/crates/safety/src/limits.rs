@@ -400,6 +400,13 @@ impl Limits {
         o
     }
 
+    /// Commanded RF ended at `at_ms` (an unkey, or a CW element's end), between two samples:
+    /// `t_blank` counts from that moment, not from the last sample taken while RF was commanded,
+    /// which can be up to one read period earlier (A3.9a item 6; T-A3-22; PLAN 23 G4).
+    pub fn rf_ended(&mut self, at_ms: u64) {
+        self.rf_commanded_until = Some(self.rf_commanded_until.map_or(at_ms, |t| t.max(at_ms)));
+    }
+
     fn rf_not_keyed(&mut self, s: &Sample, o: &mut Outcome) {
         let Some(l) = self.th.rf_not_keyed else { return };
         if s.rf_commanded {

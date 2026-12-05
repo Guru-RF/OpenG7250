@@ -947,14 +947,11 @@ impl P2 {
         let ans = self.regs.handle(p, &mut c);
         // An accepted FAULT_CLEAR (A3.5 "Clearing"): the board's latch clears with the same rule;
         // the registers then follow it (sync_faults pushes the change).
-        if let Some((v, t, unkeyed)) = self.regs.fault_cleared.take() {
-            let gone = |code: u8| match code {
-                g7250_safety::fault::code::WDT_RESET_AT_START => true,
-                g7250_safety::fault::code::SWR_REPEATED => unkeyed,
-                _ => false,
-            };
-            if crate::fault::clear(v, t, gone) {
-                crate::fault::note_cleared(v);
+        // The same judgement of which conditions are gone as the register map made (PA_OVERTEMP
+        // below T4 minus the hysteresis included), so an answered clear is the latch's clear.
+        if let Some(fc) = self.regs.fault_cleared.take() {
+            if crate::fault::clear(fc.value, fc.now_ms, |c| fc.gone(c)) {
+                crate::fault::note_cleared(fc.value);
             }
             self.sync_faults(chip, now);
         }

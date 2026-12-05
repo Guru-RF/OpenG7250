@@ -654,6 +654,12 @@ impl KeyPath {
 
     fn unkey(&mut self, why: UnkeyReason, tx: &mut TxCore, rf: &mut impl RfActuator) {
         self.atu_ended();
+        // RF commanded up to now ends here: "RF while not keyed" blanks t_blank from this moment
+        // (A3.9a item 6). A CW transmission in its hang delay has no element on, so its RF ended
+        // at the element's end (run_keyer), not here.
+        if self.rf_commanded_now() {
+            self.limits.rf_ended(self.now_ms);
+        }
         if self.source.take().is_some() {
             // No relay moves until RF is gone (A3.9a item 1).
             if let Some(r) = self.relays.as_mut() {
@@ -754,6 +760,21 @@ impl KeyPath {
         if on != self.element_on {
             self.element_on = on;
             rf.cw_element(on);
+            if !on {
+                // The element's RF ends now (A3.9a item 6).
+                self.limits.rf_ended(now);
+            }
+        }
+    }
+
+    /// Whether RF is commanded now as `on_sample` judges it, with DUC I&Q taken as not silent:
+    /// a PTT transmission fed by the host's I&Q is taken to carry RF up to its unkey.
+    fn rf_commanded_now(&self) -> bool {
+        match self.source {
+            None => false,
+            Some(Source::Cwx) => self.element_on,
+            Some(Source::Ptt) if self.keyer_feeds() => self.element_on,
+            Some(Source::Ptt) | Some(Source::Key) | Some(Source::Atu) => true,
         }
     }
 
@@ -1170,6 +1191,8 @@ impl KeyPath {
 mod tests {
     use super::*;
     use crate::tx::{ARM_MAGIC, ArmContext, ArmOutcome, MEASURED, Measured};
+    // The host tests of the radio-target M3 tests (PLAN 23), with these helpers: keypath/tests/radio.rs.
+    mod radio;
 
     #[derive(Default)]
     struct Rf {

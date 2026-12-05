@@ -574,6 +574,8 @@ pub fn check_mode_class(v: u32) -> Result<u8, WriteReject> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The host tests of the radio-target M3 tests (PLAN 23), with these helpers: tx/tests/radio.rs.
+    mod radio;
 
     #[derive(Default)]
     struct Rf {
