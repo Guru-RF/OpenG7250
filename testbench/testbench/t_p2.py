@@ -131,23 +131,74 @@ def t_b3_14(ctx):
 def t_b3_15(ctx):
     """B3.8: byte 21 is 1 (phase word), the record's dsp_clock_hz is 122 880 000, and the phase word
     2^32 x 7 100 000 / 122 880 000 in High Priority bytes 9-12 tunes DDC0 to 7.1 MHz within the resolution of
-    the hardware clock. The tuned frequency is not visible through any fixture here: that part is not run,
-    and the test gives no pass (it is also a needs-radio test)."""
+    the hardware clock. On an emulator that offers `fpga.frame` (v1.12), the tuning is judged at the FPGA: a 0x01
+    configuration frame written after the session start carries the phase word of 7.1 MHz, within one step (the
+    resolution), in a receive NCO word (HIS 80: big-endian words at offsets 1 and 5, both receive-path tuning
+    words, f x 2^32 / 122.88 MHz; which of them drives DDC0 is open, F4-Q3, so either one counts). Elsewhere, and
+    the frequency on the air, are needs-radio: f_clk is not measured (HIS 80), so that part is not run there and
+    the test gives no pass."""
     with host(ctx) as h:
         d = need_discovery(ctx, h)
         ctx.eq("byte 21 = 1, phase word (B3.8; Table B3-1)", d[21], 1)
         rec = need_record(ctx, h)
         ctx.eq("record dsp_clock_hz = 122 880 000 (B3.8; B4.8)", rec.get(0x12), 122_880_000)
-        if ddc0_offered(ctx, h):
-            h.start()  # General byte 37 bit [3] = 1, as byte 21; High Priority bytes 9-12 the phase word of 7.1 MHz
-            h.recv_alive(0.3)
-            ss = _stream_status(h)
-            ctx.check("with the phase word of 7.1 MHz and General byte 37 bit [3] = 1: DDC0 not stopped for an "
-                      "encoding mismatch (STREAM_STATUS reason not 13; B3.8)", ss is not None and ss & 0x7F != 13,
-                      "no STREAM_STATUS" if ss is None else f"reason {ss & 0x7F}")
-            idle(h)
-        ctx.part("DDC0 tuned to 7.1 MHz within the resolution of the hardware clock: not run, no fixture here shows "
-                 "the frequency DDC0 tunes (needs-radio)")
+        if not ddc0_offered(ctx, h):
+            ctx.part("DDC0 tuned to 7.1 MHz: DDC0 not offered (record streams bit 0 = 0; P-RX-2, B6.1)")
+            return
+        frame = _offered(ctx, "fpga.frame")
+        writes0 = ctx.fixture("fpga.frame").get("writes", 0) if frame else 0
+        h.start()  # General byte 37 bit [3] = 1, as byte 21; High Priority bytes 9-12 the phase word of 7.1 MHz
+        h.recv_alive(0.3)
+        ss = _stream_status(h)
+        ctx.check("with the phase word of 7.1 MHz and General byte 37 bit [3] = 1: DDC0 not stopped for an "
+                  "encoding mismatch (STREAM_STATUS reason not 13; B3.8)", ss is not None and ss & 0x7F != 13,
+                  "no STREAM_STATUS" if ss is None else f"reason {ss & 0x7F}")
+        if frame:
+            want = phase(7.1e6)
+            got = _frame_after(ctx, h, writes0)
+            words = _nco_words(got)
+            ctx.check(f"a 0x01 frame after the start carries the phase word of 7.1 MHz ({want:#010x}, within one step) "
+                      "in a receive NCO word (offset 1 or 5; HIS 80; B3.8)",
+                      words is not None and any(abs(w - want) <= 1 for w in words),
+                      "no 0x01 frame written after the start" if got is None else
+                      f"frame {got}: not 24 bytes" if words is None else
+                      f"offset 1 {words[0]:#010x}, offset 5 {words[1]:#010x}")
+        idle(h)
+        if not frame:
+            ctx.part("DDC0 tuned to 7.1 MHz within the resolution of the hardware clock: not run, no fixture here "
+                     "shows the frequency DDC0 tunes (fpga.frame not offered; needs-radio)")
+
+
+def _offered(ctx, op: str) -> bool:
+    try:
+        ctx.need(op)
+        return True
+    except Skip:
+        return False
+
+
+def _frame_after(ctx, h: Host, writes0: int, within_s: float = 1.0):
+    """The hex of the first 0x01 frame written after `writes0` frames, read for up to `within_s` of radio time while
+    the owner's socket is read (item 8); None if no new frame came."""
+    e = Elapsed(within_s)
+    while True:
+        r = ctx.fixture("fpga.frame")
+        if r.get("frame") and r.get("writes", 0) > writes0:
+            return r["frame"]
+        if not e.more():
+            return None
+        h.recv_alive(min(0.1, e.left()))
+
+
+def _nco_words(frame_hex: str):
+    """The two receive NCO words of a 0x01 frame (HIS 80: big-endian at byte offsets 1 and 5); None if not 24 bytes."""
+    try:
+        b = bytes.fromhex(frame_hex)
+    except (TypeError, ValueError):
+        return None
+    if len(b) != 24:
+        return None
+    return struct.unpack(">I", b[1:5])[0], struct.unpack(">I", b[5:9])[0]
 
 
 @test("T-B3-17")

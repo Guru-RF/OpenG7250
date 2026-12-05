@@ -154,3 +154,52 @@ class B6_27_Counted(unittest.TestCase):
     def test_a_not_offered_byte_before_a_session_or_another_reason_after_takeover_fails(self):
         self.assertEqual(self.go(0x02020909, 2)["status"], "fail")
         self.assertEqual(self.go(0x09090909, 1)["status"], "fail")
+
+
+class FrameWord(unittest.TestCase):
+    """PLAN 19: T-B3-15 judges the tuning on an emulator that offers fpga.frame (HIS 80: the receive NCO words at
+    offsets 1 and 5 of the 0x01 frame); without it the tuning stays a needs-radio part."""
+
+    def go(self, frames, offered=True, ddc0=True):
+        rec = t_p2.Record({0x12: 122_880_000, 0x0C: 1 if ddc0 else 0})
+        seq = iter(frames)
+        last = [frames[0]]
+
+        def fixture(ctx, op, **a):
+            self.assertEqual(op, "fpga.frame")
+            last[0] = next(seq, last[0])
+            return last[0]
+
+        def need(ctx, op):
+            if not offered:
+                raise Skip(f"fixture:{op}")
+        with mock.patch.object(t_p2, "need_record", lambda ctx, h: rec), \
+                mock.patch.object(t_p2, "ddc0_offered", lambda ctx, h: ddc0), \
+                mock.patch.object(t_p2, "_stream_status", lambda h, *a: 0), \
+                mock.patch.object(core.Ctx, "fixture", fixture), mock.patch.object(core.Ctx, "need", need):
+            return run(t_p2.t_b3_15, dict(b21=1))
+
+    @staticmethod
+    def frame(w1, w5, writes):
+        b = bytes([0x10]) + w1.to_bytes(4, "big") + w5.to_bytes(4, "big") + bytes(15)
+        return {"frame": b.hex(), "writes": writes}
+
+    def test_the_word_of_7_1_mhz_in_either_receive_word_passes(self):
+        w = t_p2.phase(7.1e6)
+        self.assertEqual(w, round(2**32 * 7_100_000 / 122_880_000))
+        before = {"frame": None, "writes": 0}
+        for f in (self.frame(w, 0x12345678, 1), self.frame(0x12345678, w, 1), self.frame(w + 1, 0, 1)):
+            r = self.go([before, f])
+            self.assertEqual(r["status"], "pass", r)
+
+    def test_a_wrong_word_or_no_new_frame_fails(self):
+        w = t_p2.phase(7.1e6)
+        old = self.frame(w, w, 3)
+        self.assertEqual(self.go([old, self.frame(w + 2, w - 2, 4)])["status"], "fail")
+        self.assertEqual(self.go([old, old])["status"], "fail", "the frame from before the start does not count")
+        self.assertEqual(self.go([{"frame": None, "writes": 0}, {"frame": "00ff", "writes": 1}])["status"], "fail")
+
+    def test_without_fpga_frame_or_ddc0_no_pass(self):
+        w = t_p2.phase(7.1e6)
+        self.assertEqual(self.go([self.frame(w, w, 1)], offered=False)["status"], "skip")
+        self.assertEqual(self.go([self.frame(w, w, 1)], ddc0=False)["status"], "skip")
