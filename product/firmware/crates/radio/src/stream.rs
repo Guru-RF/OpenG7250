@@ -43,7 +43,7 @@ pub fn rate_offered(ksps: u16, rates: u8) -> bool {
     rates & (1 << bit) != 0
 }
 
-/// The radio-wide reasons, first in the order of Table B8-3 (0042 addendum, as proposed 0110
+/// The radio-wide reasons, first in the order of Table B8-3 (0042 addendum, as 0110
 /// orders them): 10 update in progress, 8 link below 100 Mbit/s, 9 run bit clear. So on a slow
 /// link every stream byte reads 8 (10 during an update), whatever the run bit: the answer of
 /// B5.8 to a run bit or a `CAP_REQUEST` says why no stream starts.
@@ -241,7 +241,7 @@ mod tests {
         assert_eq!(ddc0(&i), 1);
         i.link_ok = false;
         assert_eq!(ddc0(&i), 8);
-        // 8 before 9, 10 before both (Table B8-3 order, 0042 addendum; proposed 0110): on a slow
+        // 8 before 9, 10 before both (Table B8-3 order, 0042 addendum; 0110): on a slow
         // link the byte reads 8 whatever the run bit.
         i.running = false;
         assert_eq!(ddc0(&i), 8, "slow link, run bit clear: 8");
@@ -315,7 +315,7 @@ mod tests {
 
     #[test]
     fn on_a_slow_link_every_stream_byte_reads_8_whatever_the_run_bit_0110() {
-        // Proposed 0110 (Table B8-3 radio-wide order 10, 8, 9; B5.8; T-B5-12): the answer to a
+        // 0110 (Table B8-3 radio-wide order 10, 8, 9; B5.8; T-B5-12): the answer to a
         // run bit or a CAP_REQUEST before any run bit says why no stream starts.
         for update in [false, true] {
             for running in [false, true] {

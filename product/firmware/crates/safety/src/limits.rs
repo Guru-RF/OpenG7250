@@ -228,7 +228,7 @@ pub struct Sample {
     /// RF is commanded now (for "RF while not keyed"; see [`RfNotKeyed`]).
     pub rf_commanded: bool,
     /// Record `tx` bit 4 = 1: the radio is calibrated (A1.12 item 3). With it clear, sensors are
-    /// read and reported, never judged (proposed 0090 item 1), whatever ranges the build holds.
+    /// read and reported, never judged (0090 item 1), whatever ranges the build holds.
     pub tx_calibrated: bool,
 }
 
@@ -1119,7 +1119,7 @@ mod tests {
 
     #[test]
     fn sensors_are_never_judged_with_tx_bit_4_clear_and_judged_unarmed_once_set_0090() {
-        // Proposed 0090: item 1, with tx bit 4 = 0 read and reported, never judged, even with the
+        // 0090: item 1, with tx bit 4 = 0 read and reported, never judged, even with the
         // ranges in the build; items 2 and 4, once it is 1, out of range or missing at every read,
         // unkeyed too, from the first read: SENSOR_IMPLAUSIBLE.
         let bad = |t, cal| Sample { now_ms: t, pa_temp_mc: Some(999_000), supply_mv: Some(1), tx_calibrated: cal, ..Default::default() };

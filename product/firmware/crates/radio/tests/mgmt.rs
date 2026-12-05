@@ -119,7 +119,7 @@ struct World {
     flags: u8,
     /// The RNG fails (no challenge can be made).
     rng_fails: bool,
-    /// The board's GET_SENSORS_RAW reply (proposed 0098).
+    /// The board's GET_SENSORS_RAW reply (0098).
     sensors_raw: Vec<u8>,
     /// A measurement build (0105).
     measurement_build: bool,
@@ -171,7 +171,7 @@ fn req(id: u32, cmd: Command, payload: &[u8]) -> Vec<u8> {
 
 #[test]
 fn while_link_local_management_is_taken_from_any_source_0111() {
-    // Proposed 0111 item 3: while the radio uses a link-local address, a host on its link with a
+    // 0111 item 3: while the radio uses a link-local address, a host on its link with a
     // routable address (a direct cable, the emulator's 10.99.0.20) reaches every management
     // command, as Set IP (B3.9); a broadcast source still gets nothing.
     let mut s = Server::new();
@@ -653,7 +653,7 @@ fn p_rx_2_that_does_not_decode_gets_48() {
 
 #[test]
 fn a_table_p4_value_that_does_not_decode_gets_48_and_a_good_one_is_stored_0106() {
-    // Under 0094 (b) a set holds unit values only, so the Table P-4 values a set can carry are the
+    // Under 0094 (b) a set holds unit values only, so the Table P-1 (formerly P-4) values a set can carry are the
     // unit ones (P-RF-2, P-SEN-3, P-SEN-5, P-PWR-1, P-PWR-5); a board one (P-TIM-2) is 48 whatever
     // its contents, and its encoding serves the build (0106 item 4).
     let mut s = Server::new();
@@ -677,7 +677,7 @@ fn a_table_p4_value_that_does_not_decode_gets_48_and_a_good_one_is_stored_0106()
 
 #[test]
 fn a_board_value_in_a_set_gets_48_and_a_unit_value_is_stored_0094_b() {
-    // Proposed 0094 (b) item 3: board values are built in, never written over the network.
+    // 0094 (b) item 3: board values are built in, never written over the network.
     let mut s = Server::new();
     let mut w = World::new();
     w.secret = Some([7; 32]);
@@ -1123,7 +1123,7 @@ fn t_a1_75_malformed_payload_is_17_before_every_state_check_values_after() {
     assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::SetCalibration, &unknown, 400).0, Status::InvalidConfig);
     // A known unit id whose encoding is not fixed yet is accepted (P-ATU-1 waits for HIS-08; 0106
     // item 2; under 0094 (b) a set holds unit ids only, so not P-RF-1, a board id); one of Table
-    // P-4 must decode (proposed 0106): P-RF-2 of 1 byte is 48.
+    // P-4 must decode (0106): P-RF-2 of 1 byte is 48.
     assert_eq!(authed(&mut w, &mut s, HOST, 50, Command::SetCalibration, &cal(b"P-ATU-1", 1, &[1]), 500).0, Status::Ok);
     // Values that decode but are not allowed: SWITCH_LEVEL 3 is 48, UPDATE_ACTIVATE with the
     // foreign flag 56; a wrong size of either is 17.
@@ -1708,7 +1708,7 @@ fn identify_fits_a_reply_at_its_largest_and_a_text_no_tlv_holds_is_too_large() {
 
 #[test]
 fn set_calibration_checks_the_0095_encodings_of_p_sen_1_and_p_pwr_2() {
-    // 0095 (proposed): a P-SEN-1 or P-PWR-2 value whose length or rules do not hold gets 48 and
+    // 0095: a P-SEN-1 or P-PWR-2 value whose length or rules do not hold gets 48 and
     // nothing is stored; a valid one is taken.
     let cal = |id: &[u8], v: &[u8]| {
         let mut p = vec![0, 0, 0, 1, 0];
@@ -1770,7 +1770,7 @@ fn get_sensors_raw_needs_no_auth_works_without_a_session_and_changes_nothing_009
 #[test]
 fn a_set_holding_only_p_pwr_5_is_stored_and_a_bad_length_gets_48_0112() {
     // 0112 point 3: the operator sets the bias step by step with a set holding P-PWR-5 (an
-    // incomplete set, A1.12); its value per Table P-4 (proposed 0106), any other length 48.
+    // incomplete set, A1.12); its value per Table P-1 (formerly P-4) (0106), any other length 48.
     let mut s = Server::new();
     let mut w = World::new();
     w.secret = Some([7; 32]);

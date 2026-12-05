@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 ON8ST
-//! The RX front end on level 1 (proposed 0101 (a)): the step attenuator from High Priority byte
+//! The RX front end on level 1 (0101 (a)): the step attenuator from High Priority byte
 //! 1443, honoured to the nearest step once P-RF-4 is set, and the register group 6 (`RX_PREAMP`,
 //! `FRONTEND_STATE`). Until P-RF-4 is set, byte 1443 stays ignored and group 6 is absent (record
 //! `regmap_groups` bit 6 = 0); the P-RF-4 placeholder holds (preamplifier off).

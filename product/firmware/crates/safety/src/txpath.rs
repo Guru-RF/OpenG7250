@@ -43,7 +43,7 @@ pub fn bias_mismatch(last: [u16; 3]) -> Option<u8> {
     BIAS_CHANNELS.iter().zip(last).find(|(_, v)| *v != 0).map(|(c, _)| *c)
 }
 
-/// Whether the TX path check is paused (A3.6b; proposed 0088 (a); fw review M3): while a
+/// Whether the TX path check is paused (A3.6b; 0088 (a); fw review M3): while a
 /// transmission is keyed (A3.4d, the CW hang delay included), and while any TX-side pin is away
 /// from its safe level, from just before the key sequence moves the first pin until the unkey
 /// sequence of A3.9a has put the last one back (`t_rf_off` + `t_settle`, up to 98.75 ms after the

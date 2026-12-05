@@ -60,7 +60,7 @@ impl Later {
 }
 
 /// Log each compaction since the last call with its cause: `store: compaction (<cause>)` (A1.7;
-/// proposed 0104 point 2).
+/// 0104 point 2).
 fn log_compactions(mgmt: &mut crate::mgmt_init::MgmtInit, server: &mut Server<g7250_board::logmem::Mem>) {
     while let Some(c) = mgmt.store.as_mut().and_then(|s| s.take_compaction()) {
         println!("net: {}", c.line());
@@ -1173,7 +1173,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     ident.tx_arm_state = p2.tx.arm_state_reg();
                     ident.owner = p2.session.owner().unwrap_or(([0; 4], 0));
                     let mut rng = |c: &mut [u8; 16]| crate::nv::rng_fill(c);
-                    // GET_SENSORS_RAW (proposed 0098): the cached sensor words.
+                    // GET_SENSORS_RAW (0098): the cached sensor words.
                     let mut raw_buf = [0u8; 5 + 5 * g7250_proto::mgmt::payload::SENSOR_RAW_LEN];
                     let raw_n = crate::telemetry::sensors_raw_reply(now, &mut raw_buf);
                     let mut ctx = Ctx {

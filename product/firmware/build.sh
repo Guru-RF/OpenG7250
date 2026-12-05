@@ -111,7 +111,7 @@ $tool merge "$out/g7250.elf" "$out/g7250-boot.elf" "$out/g7250-app-a.elf"
 # Named g7250-<version>-slot-<a|b>.g7pk (0071); out/ starts empty, so no earlier one is left.
 $tool package app-a "$out/g7250-app-a.bin" "$out"
 $tool package app-b "$out/g7250-app-b.bin" "$out"
-# The store map of this build, next to its packages (proposed 0104 point 1): for the
+# The store map of this build, next to its packages (0104 point 1): for the
 # emulator's fixtures only; the radio never reads it.
 cargo run --quiet -p g7250-store --example store_map > "$out/g7250-store-map.txt"
 

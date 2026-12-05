@@ -233,7 +233,7 @@ impl Table {
     }
 }
 
-/// A sensor law of P-SEN-6 (proposed 0102 point 4): from the raw word to milli-units (m°C, mA).
+/// A sensor law of P-SEN-6 (0102 point 4): from the raw word to milli-units (m°C, mA).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SenLaw {
     /// value = `offset` + x × `scale` / 10⁶: offset in milli-units, scale in 10⁻⁶ milli-units per
@@ -252,7 +252,7 @@ impl SenLaw {
     }
 }
 
-/// P-SEN-6 (proposed 0102; HIS-11): the conversion of each PA temperature sensor (0-3) and of
+/// P-SEN-6 (0102; HIS-11): the conversion of each PA temperature sensor (0-3) and of
 /// the PA and supply current sensors. A board value (0094 kind), with a per-unit offset if the
 /// measurements show one; in the freeze rule.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -333,7 +333,7 @@ pub fn decode_p_sen_6(mut b: &[u8]) -> Result<PSen6, BadPSen6> {
 }
 
 /// Calibration of the engineering-unit values (P-SEN-1; HIS-11), from the calibration set
-/// (A1.12) once its encoding is fixed in Table P-1 (proposed 0095, not built against). Until then
+/// (A1.12) once its encoding is fixed in Table P-1 (0095). Until then
 /// [`SensorCal::PENDING`] has no law: every value is invalid, every register 0 and `SENSOR_VALID`
 /// clear. A law per sensor; `p_min_mw` is the `P_min` of the SWR row (P-PWR-2), below which the
 /// safety core does not evaluate SWR, so `TLM_SWR` is not valid there.

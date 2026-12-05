@@ -60,7 +60,7 @@ pub fn in_subnet(ip: Ip, mask: Ip, other: Ip) -> bool {
 /// `src` is inside the radio's own subnet, the address and netmask in use (B11.15; A1.10 S4):
 /// the one test of C&C, DUC I&Q and register packets and of management requests. An unusable
 /// mask holds no source (fail closed). While the radio uses an IPv4 link-local address, any source counts as
-/// inside (proposed 0111, as B3.9 does for Set IP): no router forwards to or from a link-local
+/// inside (0111, as B3.9 does for Set IP): no router forwards to or from a link-local
 /// address ([RFC3927] 2.7), so every packet comes from the radio's own link.
 pub fn own_subnet(ip: Ip, mask: Ip, src: Ip) -> bool {
     is_link_local(ip) || (valid_mask(mask) && in_subnet(ip, mask, src))
@@ -236,7 +236,7 @@ mod tests {
 
     #[test]
     fn while_link_local_any_source_is_inside_the_own_subnet_0111() {
-        // Proposed 0111 item 1: while link-local, C&C, DUC I&Q, register packets and management
+        // 0111 item 1: while link-local, C&C, DUC I&Q, register packets and management
         // (item 3) are taken from any source, as Set IP is (B3.9): a host on the link with a
         // routable address, as on a direct cable ([RFC3927] 2.11; the emulator's 10.99.0.20).
         let ll = ([169, 254, 7, 9], [255, 255, 0, 0]);

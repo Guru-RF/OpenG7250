@@ -210,7 +210,7 @@ pub fn latest() -> Option<Raw> {
     Some(raw)
 }
 
-/// The sensor calibration in force: P-SEN-1 has no encoding yet (proposed 0095), so no law is
+/// The sensor calibration in force: P-SEN-1 has no encoding yet (0095), so no law is
 /// set and every engineering value is invalid.
 // 0095 point 6: from the stored set's valid P-SEN-1 (P2::calibration_changed), set at start and
 // after every calibration write; a set changes only between sessions (57 during one), so the
@@ -254,7 +254,7 @@ pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safe
     (r.changed, regs)
 }
 
-/// The `GET_SENSORS_RAW` reply (proposed 0098): the words of the latest reading, the same the
+/// The `GET_SENSORS_RAW` reply (0098): the words of the latest reading, the same the
 /// status packet and the limits use, with the time they were read; the sensors HIS 85 has
 /// (forward, reflected, PA temperature 0, supply voltage, PA current). No reading yet: no entry.
 /// It reads the cached words and starts no conversion, so the reply changes nothing.

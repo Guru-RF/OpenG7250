@@ -61,8 +61,8 @@ const fn ascii4(s: &[u8; 4]) -> u32 {
     u32::from_be_bytes(*s)
 }
 
-/// The forward-power limit of each `tx_band` entry, mW, for the drive cap at the key (proposed
-/// 0085; fw review M1): the lower of the band's built-in maximum and its C-3 limit (Table M-3
+/// The forward-power limit of each `tx_band` entry, mW, for the drive cap at the key (0085;
+/// fw review M1): the lower of the band's built-in maximum and its C-3 limit (Table M-3
 /// tag 8, 0.1 W) in `config`, the Table M-3 items as GET_CONFIG gives them (C-3 lost: 0 W). A
 /// configuration that does not decode gives 0 on every band, the safe side.
 pub fn band_limits_mw(config: &[u8]) -> [u32; TX_BANDS.len()] {
@@ -76,7 +76,7 @@ pub fn band_limits_mw(config: &[u8]) -> [u32; TX_BANDS.len()] {
     })
 }
 
-/// The record fields of P-SEN-1 (B4.8; proposed 0095): from the stored set's valid P-SEN-1, or
+/// The record fields of P-SEN-1 (B4.8; 0095): from the stored set's valid P-SEN-1, or
 /// the built-in values without one (N 4095, one constant set, no constants; coupler not
 /// reported). Written when the set changes; the record of the next session carries them
 /// (A1.12 item 3).

@@ -198,7 +198,7 @@ pub struct KeyPermit<'a> {
 impl KeyPermit<'_> {
     /// The transmit bias for this key, DAC codes of channels 2, 7, 8 ([HIS] HIS 85): P-PWR-5 of
     /// the complete calibration; in a measurement build keyed under the flag (0105), P-PWR-5 of
-    /// the stored set, complete or not, and 0 when the set holds none (proposed 0112 point 1).
+    /// the stored set, complete or not, and 0 when the set holds none (0112 point 1).
     /// Only a key has a permit: unkeyed, the bias channels are at 0 as in the safe state (A3.6;
     /// 0112 point 2).
     pub fn bias(&self) -> [u16; 3] {
@@ -252,7 +252,7 @@ pub struct KeyContext {
     /// in force: the drive cap at the key (0085).
     pub limit_mw: u32,
     pub class: Option<crate::limits::ModeClass>,
-    /// P-PWR-5 of the stored calibration set, complete or not (calset; proposed 0112): used only
+    /// P-PWR-5 of the stored calibration set, complete or not (calset; 0112): used only
     /// by a measurement build's key under the flag. `None` when the set holds none.
     pub set_bias: Option<[u16; 3]>,
 }

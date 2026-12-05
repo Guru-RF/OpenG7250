@@ -32,13 +32,6 @@ fn spec_registers() -> Vec<(u16, u16, String)> {
     out
 }
 
-/// Registers that proposed decisions add before the spec's table holds them (prep branches only):
-/// each must answer, and is not "undefined". Removed when the decision is accepted into the table.
-const PROPOSED: &[(u16, &str)] = &[
-    (0x0402, "ATU_MODE (proposed 0100)"),
-    (0x0501, "ANT_SELECT (proposed 0099)"),
-];
-
 fn map() -> RegMap {
     RegMap::new(build(&Params { fw_version: 0x0001_0001, tx_implemented: true, tx_calibrated: false, rate_384: false, rx_rates: None }))
 }
@@ -58,7 +51,13 @@ fn every_register_of_the_spec_table_answers_with_its_class_b8() {
         for a in *first..=*last {
             let got = m.read(a, &tx);
             let tlm = (0x0300..=0x0306).contains(&a);
-            if tlm && !telemetry::present(a) {
+            // Group 6 (0101): present once P-RF-4 is set, and so is record regmap_groups bit 6.
+            let group6 = (0x0600..=0x06FF).contains(&a);
+            if group6 && g7250_radio::frontend::P_RF_4.is_none() {
+                assert_eq!(got, None, "{name} {a:#06x}: group 6 is absent until P-RF-4 (0101)");
+                assert_eq!(record(0x53) >> 6 & 1, 0, "regmap_groups bit 6 clear without group 6");
+                absent.push(a);
+            } else if tlm && !telemetry::present(a) {
                 // An absent sensor: no register, and not described in the record.
                 assert_eq!(got, None, "{name} {a:#06x}: an absent sensor has no register (T-B9-06)");
                 assert!(!listed.contains(&(a as u32)), "{name} {a:#06x}: absent but in tlm_desc");
@@ -71,14 +70,11 @@ fn every_register_of_the_spec_table_answers_with_its_class_b8() {
             }
         }
     }
-    // This build's absent sensors (HIS-11): PA temperature sensors 1-3, a separate supply current.
-    assert_eq!(absent, [0x0301, 0x0302, 0x0303, 0x0305]);
+    // This build's absent registers: PA temperature sensors 1-3 and a separate supply current
+    // (HIS-11), and group 6 until P-RF-4 (0101).
+    assert_eq!(absent, [0x0301, 0x0302, 0x0303, 0x0305, 0x0600, 0x0601]);
     // Every address the table does not define, over the whole map: UNKNOWN_ADDRESS (no value).
-    let defined = |a: u16| regs.iter().any(|(f, l, _)| (*f..=*l).contains(&a)) || PROPOSED.iter().any(|(p, _)| *p == a);
-    for (a, name) in PROPOSED {
-        assert!(!regs.iter().any(|(f, l, _)| (*f..=*l).contains(a)), "{name} {a:#06x} is in the spec's table now: drop it from PROPOSED");
-        assert!(m.read(*a, &tx).is_some(), "{name} {a:#06x}: proposed, but no answer");
-    }
+    let defined = |a: u16| regs.iter().any(|(f, l, _)| (*f..=*l).contains(&a));
     for a in 0x0000..=0x0FFFu16 {
         if !defined(a) {
             assert_eq!(m.read(a, &tx), None, "{a:#06x}: not in the spec's table, but answered");

@@ -64,7 +64,7 @@ pub enum Command {
     GetCalibration = 0x0060,
     SetCalibration = 0x0061,
     ClearCalibration = 0x0062,
-    /// Proposed 0098 (not accepted before ON8ST does): the raw sensor words.
+    /// 0098: the raw sensor words.
     GetSensorsRaw = 0x0063,
     /// 0105, measurement builds only (a release answers 16): set or clear the operator's
     /// measurement flag with its power cap and drive cap.

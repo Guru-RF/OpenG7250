@@ -829,7 +829,7 @@ pub const PARAMETER_IDS: [&str; 37] = [
     "P-L2-1", "P-L2-2", "P-L2-3",
 ];
 
-/// One entry of the `GET_SENSORS_RAW` reply (proposed 0098): kind (the order of record field
+/// One entry of the `GET_SENSORS_RAW` reply (0098): kind (the order of record field
 /// `telemetry`, B4.8, with exciter power as 6), the sensor's index within its kind, the raw ADC
 /// word as read, and the uptime in ms at which it was read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -840,7 +840,7 @@ pub struct SensorRaw {
     pub read_ms: u32,
 }
 
-/// Sensor kinds of `GET_SENSORS_RAW` (proposed 0098).
+/// Sensor kinds of `GET_SENSORS_RAW` (0098).
 pub mod sensor_kind {
     pub const FWD_POWER: u8 = 0;
     pub const REV_POWER: u8 = 1;
@@ -854,7 +854,7 @@ pub mod sensor_kind {
 /// Bytes of one `GET_SENSORS_RAW` entry.
 pub const SENSOR_RAW_LEN: usize = 8;
 
-/// The `GET_SENSORS_RAW` reply (proposed 0098): uptime of the reply in ms (u32), entry count
+/// The `GET_SENSORS_RAW` reply (0098): uptime of the reply in ms (u32), entry count
 /// (u8), then the entries, MSB first. `None` if `out` is too short.
 pub fn encode_sensors_raw(uptime_ms: u32, e: &[SensorRaw], out: &mut [u8]) -> Option<usize> {
     let n = 5 + SENSOR_RAW_LEN * e.len();

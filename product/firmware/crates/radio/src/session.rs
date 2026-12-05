@@ -30,7 +30,7 @@ pub const CNC_PORTS: [u16; 4] = [1024, 1025, 1026, 1027];
 /// and `STREAM_STATUS` (reason 8), to the sender. The two kinds share the limits: at most once
 /// per 100 ms per source IP address and port, and 10 per second in total (0020 §20; 0022 §73
 /// item 7). A `CAP_REQUEST` is in addition answered with the record, under B4.4's own limits.
-/// (Which reason each stream byte carries on a slow link is proposed in 0110.)
+/// (Which reason each stream byte carries on a slow link is 0110's.)
 pub struct SlowLinkAnswer {
     last: g7250_proto::ratelimit::Spaced<8>,
     total: g7250_proto::ratelimit::RateLimit<1>,
@@ -45,7 +45,7 @@ impl Default for SlowLinkAnswer {
 impl SlowLinkAnswer {
     pub const MIN_MS: u64 = 100;
     pub const PER_SECOND: u16 = 10;
-    /// `STREAM_STATUS` on a slow link (proposed 0110: the radio-wide order 10, 8, 9): every stream
+    /// `STREAM_STATUS` on a slow link (0110: the radio-wide order 10, 8, 9): every stream
     /// byte reads 8, not running, whatever the run bit (Table B8-3; B5.8).
     pub const STREAM_STATUS: u32 = crate::stream::register(8, 8, 8, 8);
 
@@ -115,7 +115,7 @@ impl CnC {
 
 /// Bytes of a High Priority packet ([P2], 1444 bytes) that this firmware parses: byte 4 (run,
 /// PTT), 5 (CWX), 329-332 (DUC0 frequency, A3.9), and up to 345 (drive level, B10.8, for the key
-/// sequence); and, once P-RF-4 is set, byte 1443 (the step attenuator, proposed 0101), so the
+/// sequence); and, once P-RF-4 is set, byte 1443 (the step attenuator, 0101), so the
 /// whole packet. The net loop reads only these over SPI (0054) and zero-fills the rest. The whole
 /// packet costs about 0.55 ms more SPI per packet at 16 MHz: checked against 0054 when P-RF-4
 /// comes; until then byte 1443 has no use and is not read.
@@ -382,7 +382,7 @@ impl GapMeter {
 }
 
 /// The owner's High Priority packet `p` (whole, B11.3) while its session runs, before the session
-/// layer (the board's routing, p2.rs; B11.6a, B5.6; proposed 0108 (a)). Returns true if it goes on
+/// layer (the board's routing, p2.rs; B11.6a, B5.6; 0108 (a)). Returns true if it goes on
 /// to [`Session::on_cnc`] (and a run packet then to the key path with its fields, as always):
 /// - a stop (run bit 0) takes part in the numbering through `KeyPath::stop_packet`, with PTT and
 ///   CWX read as 0 whatever its bits say, and none of its other fields applied; acted on, it goes
@@ -664,7 +664,7 @@ mod tests {
 
     #[test]
     fn the_slow_link_answer_reads_8_in_every_stream_byte_as_the_stream_rules_give_0110() {
-        // Proposed 0110: the answer's STREAM_STATUS is what the stream rules give on a slow link
+        // 0110: the answer's STREAM_STATUS is what the stream rules give on a slow link
         // before any run bit, every byte 8 (DDC0, DUC0, microphone, wideband).
         assert_eq!(SlowLinkAnswer::STREAM_STATUS, 0x0808_0808);
         assert_eq!(crate::stream::microphone(false, false, false), 8);
@@ -723,7 +723,7 @@ mod tests {
         f.set([10, 0, 0, 5], [255, 255, 255, 0]);
         assert!(!f.admit(3, ([192, 168, 1, 7], 1)), "the old subnet");
         assert!(f.admit(3, ([10, 0, 0, 7], 1)), "the new one");
-        // Proposed 0111: while link-local any source is inside, the old subnet's hosts included.
+        // 0111: while link-local any source is inside, the old subnet's hosts included.
         f.set([169, 254, 7, 9], [255, 255, 0, 0]);
         assert!(f.admit(3, ([169, 254, 200, 1], 1)), "the link-local /16");
         assert!(f.admit(3, ([192, 168, 1, 7], 1)), "any source while link-local (0111)");

@@ -18,7 +18,7 @@ pub fn rx_cal_of_set(set: &[u8]) -> Option<RxCal> {
     rx_cal(h.entries).ok().flatten()
 }
 
-/// The record fields of P-SEN-1 in a stored set as `SET_CALIBRATION` gave it (proposed 0095:
+/// The record fields of P-SEN-1 in a stored set as `SET_CALIBRATION` gave it (0095:
 /// a valid P-SEN-1 fills `cal_info`, `cal_supply_c`, `cal_power` and `coupler`, from the next
 /// session, A1.12 item 3); `None` if there is no set, it does not parse, or it holds no valid
 /// P-SEN-1. The set need not hold anything else.
@@ -34,14 +34,14 @@ pub fn p_sen_1_of_set(set: &[u8]) -> Option<PSen1> {
     p_sen_1(h.entries).ok().flatten()
 }
 
-/// The sensor laws in force (proposed 0095 point 6, spec/draft e690e00) from a valid P-SEN-1, the
+/// The sensor laws in force (0095 point 6, spec/draft e690e00) from a valid P-SEN-1, the
 /// band in use (`tx_band` entry of the DUC0 frequency in force, `keypath::tx_state_of`) and the
 /// reading they convert. One constant set: that set everywhere. One set per band (`cal_info`
 /// bit 0): the band's own set, so that the firmware, its safety core included, and a host
 /// converting with the record agree (fw review F2). With DUC0 outside every entry (unkeyed only,
 /// A3.1a): for each of the forward and reverse words the set that gives the highest power for
 /// that word, so that "RF while not keyed" reads conservatively. `SENSOR_VALID` bits 0 and 1 do
-/// not depend on the band (Table P-2 holds all n sets or none). Without P-SEN-1, no law
+/// not depend on the band (Table P-1 (formerly P-2) holds all n sets or none). Without P-SEN-1, no law
 /// ([`crate::telemetry::SensorCal::PENDING`]).
 pub fn sensor_cal_for(p: Option<&PSen1>, band: Option<usize>, raw: Option<&crate::telemetry::Raw>) -> crate::telemetry::SensorCal {
     let Some(p) = p else { return crate::telemetry::SensorCal::PENDING };
@@ -65,7 +65,7 @@ pub fn sensor_cal_of_set(set: &[u8], band: Option<usize>, raw: Option<&crate::te
     sensor_cal_for(p_sen_1_of_set(set).as_ref(), band, raw)
 }
 
-/// P-SEN-1 as proposed in 0095 (Annex P, Table P-2; not in force before ON8ST accepts it): the
+/// P-SEN-1 as 0095 gives it (Annex P, Table P-1, formerly Table P-2; in force): the
 /// detector kind, the coupler and the constants of the record fields of B4.8, which it copies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PSen1 {
@@ -98,7 +98,7 @@ fn be32(v: &[u8], at: usize) -> u32 {
 }
 
 impl PSen1 {
-    /// Decode and check a P-SEN-1 value (Table P-2): length 10 + 24 n; every rule of the table.
+    /// Decode and check a P-SEN-1 value (Table P-1 (formerly P-2)): length 10 + 24 n; every rule of the table.
     pub fn decode(v: &[u8]) -> Result<Self, Bad> {
         use g7250_safety::limits::Detector;
         if v.len() < 10 {
@@ -179,7 +179,7 @@ pub fn p_sen_1(entries: &[u8]) -> Result<Option<PSen1>, Bad> {
     payload::calibration_value(entries, "P-SEN-1").map(PSen1::decode).transpose()
 }
 
-/// P-PWR-2 as proposed in 0095 (Annex P, Table P-3; 60 bytes): every limit value of Table A3-2
+/// P-PWR-2 as 0095 gives it (Annex P, Table P-1, formerly P-3; 60 bytes): every limit value of Table A3-2
 /// in a fixed order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PPwr2 {
@@ -205,7 +205,7 @@ pub const T_MIN_MC: i32 = -40_000;
 pub const T_MAX_MC: i32 = 200_000;
 
 impl PPwr2 {
-    /// Decode and check a P-PWR-2 value (Table P-3): 60 bytes and the order rules.
+    /// Decode and check a P-PWR-2 value (Table P-1 (formerly P-3)): 60 bytes and the order rules.
     pub fn decode(v: &[u8]) -> Result<Self, Bad> {
         if v.len() != 60 {
             return Err(Bad);
@@ -263,7 +263,7 @@ impl PPwr2 {
 /// OPEN until 0094 is decided (spec review): reading P-PWR-2 as one 60-byte calibration entry
 /// fits neither branch of 0094. Under 0094 (b) it is a board value, built in, not read from the
 /// set; under 0094 (a) each field is an entry of its own (`P-PWR-2.S1` and so on). The decoder
-/// (Table P-3) stays; where it is read from is decided with 0094.
+/// (Table P-1 (formerly P-3)) stays; where it is read from is decided with 0094.
 pub fn p_pwr_2(entries: &[u8]) -> Result<Option<PPwr2>, Bad> {
     payload::calibration_value(entries, "P-PWR-2").map(PPwr2::decode).transpose()
 }
@@ -294,11 +294,11 @@ pub fn candidate(set: &[u8]) -> Option<RxCal> {
     RxCal::decode(v).ok()
 }
 
-/// The encodings of Table P-4 (proposed 0106, amended spec f181048): each value is checked as
+/// The encodings of Table P-1 (formerly P-4) (0106, amended spec f181048): each value is checked as
 /// `SET_CALIBRATION` takes it, MSB first, its length and every rule of its row; a value that breaks
 /// one gets 48 (A1.12 item 1; 0095's rules). The table's general rule: a used count, time or
 /// capacity of 0, a u8 flag outside its listed values, or a field a flag leaves unused that is not
-/// 0. Values not in Table P-4 are not checked here.
+/// 0. Values not in Table P-1 (formerly P-4) are not checked here.
 pub mod p4 {
     use super::Bad;
 
@@ -310,7 +310,7 @@ pub mod p4 {
         if v.len() == n { Ok(()) } else { Err(Bad) }
     }
 
-    /// A set count `n`: 1, or one set per `tx_band` entry (as P-SEN-1, Table P-2).
+    /// A set count `n`: 1, or one set per `tx_band` entry (as P-SEN-1, Table P-1 (formerly P-2)).
     fn set_count(n: u8) -> Result<usize, Bad> {
         let n = n as usize;
         if n == 1 || n == crate::record::TX_BANDS.len() { Ok(n) } else { Err(Bad) }
@@ -377,7 +377,7 @@ pub mod p4 {
     /// P-SEN-2: count (u8); per sensor: kind and index (u8, u8, as 0098), read period (u32, µs),
     /// response time (u32, µs), detection time of missing, stuck or out of range (u32, ms). The
     /// count at least 1; each kind and index pair at most once; the three times above 0
-    /// (f181048). The kinds themselves are 0098's (proposed) to check.
+    /// (f181048). The kinds themselves are 0098's to check.
     pub fn p_sen_2(v: &[u8]) -> Result<(), Bad> {
         let (&n, rest) = v.split_first().ok_or(Bad)?;
         let n = n as usize;
@@ -446,7 +446,7 @@ pub mod p4 {
         if u32_at(v, 0) == 0 || u == 0 || u > 500_000 { Err(Bad) } else { Ok(()) }
     }
 
-    /// The checker of a Table P-4 id, `None` for an id not in Table P-4.
+    /// The checker of a Table P-1 (formerly P-4) id, `None` for an id not in Table P-1 (formerly P-4).
     pub fn checker(id: &[u8]) -> Option<fn(&[u8]) -> Result<(), Bad>> {
         Some(match id {
             b"P-RF-2" => p_rf_2,
@@ -466,7 +466,7 @@ pub mod p4 {
     }
 }
 
-/// Every Table P-4 value of a set's entries decodes (0106); `Err` at the first that does not
+/// Every Table P-1 (formerly P-4) value of a set's entries decodes (0106); `Err` at the first that does not
 /// (48). Entries that do not parse are the caller's 17 or 48 already.
 pub fn check_table_p4(entries: &[u8]) -> Result<(), Bad> {
     for (id, v) in payload::calibration_entries(entries).flatten() {
@@ -483,13 +483,13 @@ pub fn p_pwr_5(entries: &[u8]) -> Result<Option<[u16; 3]>, Bad> {
 }
 
 /// P-PWR-5 of a stored set as `SET_CALIBRATION` gave it, complete or not; `None` if there is no
-/// set or it holds none (a measurement build keys with it under the flag, proposed 0112).
+/// set or it holds none (a measurement build keys with it under the flag, 0112).
 pub fn p_pwr_5_of_set(set: &[u8]) -> Option<[u16; 3]> {
     let h = payload::parse_set_calibration(set).ok()?;
     p_pwr_5(h.entries).ok().flatten()
 }
 
-/// Proposed 0094 (b; not in force before ON8ST decides, and (a) would not need it): where each
+/// 0094 (b), accepted: where each
 /// Annex P value lives. A **unit** value is measured per unit and goes into the calibration set
 /// (A1.12); a **board** value is fixed in Table P-1 by a spec change and built into the firmware,
 /// never written over the network.
@@ -499,7 +499,7 @@ pub mod values {
     pub enum Kind {
         /// In the calibration set (0094 item 2).
         Unit,
-        /// In the build only (0094 item 3; Table P-4's kind column for P-RF-3; point 6).
+        /// In the build only (0094 item 3; Table P-1 (formerly P-4)'s kind column for P-RF-3; point 6).
         Board,
         /// Neither ("—", 0094 point 6): a fact, drill result or build value, settled by a spec
         /// change and built where the firmware uses it; never data of a set.
@@ -509,7 +509,7 @@ pub mod values {
     /// 0094 item 2: P-RX-2, P-SEN-1, P-SEN-5, P-PWR-1, P-PWR-5, P-ATU-1, and P-SEN-3 and P-RF-2
     /// where they differ per unit (so a set may hold them).
     pub const UNIT: [&str; 8] = ["P-RX-2", "P-SEN-1", "P-SEN-3", "P-SEN-5", "P-PWR-1", "P-PWR-5", "P-ATU-1", "P-RF-2"];
-    /// 0094 item 3: P-SEN-2, P-SEN-4, P-PWR-2, P-PWR-3, P-PWR-4, P-TIM; P-RF-3 (Table P-4, 0106);
+    /// 0094 item 3: P-SEN-2, P-SEN-4, P-PWR-2, P-PWR-3, P-PWR-4, P-TIM; P-RF-3 (Table P-1 (formerly P-4), 0106);
     /// and the board's design facts of point 6 (spec 0aa7b4a): P-RF-1, P-RF-4, P-RF-5, P-ANT-1.
     pub const BOARD: [&str; 12] = ["P-SEN-2", "P-SEN-4", "P-PWR-2", "P-PWR-3", "P-PWR-4", "P-TIM-1", "P-TIM-2", "P-RF-1", "P-RF-3", "P-RF-4", "P-RF-5", "P-ANT-1"];
 
@@ -543,7 +543,7 @@ pub mod values {
     /// follows the measurements, 0094 Cost).
     pub const BUILD_COMPLETE: bool = false;
 
-    /// P-PWR-2 of this build (0094 (b) item 3, 0095's encoding of Table P-3): the bytes Table P-1
+    /// P-PWR-2 of this build (0094 (b) item 3, 0095's encoding of Table P-1 (formerly P-3)): the bytes Table P-1
     /// fixes by a spec change, decoded with [`super::PPwr2::decode`] as the reference model does;
     /// `None` until the measurements (LIMIT_SWR and LIMIT_PA_TEMP read 0 until then, item 5).
     pub const BUILD_P_PWR_2: Option<&[u8]> = None;
@@ -610,7 +610,7 @@ mod tests {
         assert!(!is_candidate(&[0, 0]));
     }
 
-    /// A P-SEN-1 value (Table P-2) with test constants: mean only, coupler 1, forward, reverse
+    /// A P-SEN-1 value (Table P-1 (formerly P-2)) with test constants: mean only, coupler 1, forward, reverse
     /// and supply filled, N = 4095, one set.
     fn p_sen_1_value() -> std::vec::Vec<u8> {
         let mut v = std::vec![0u8, 1, 0b1011];
@@ -714,7 +714,7 @@ mod tests {
     #[test]
     fn a_set_with_p_sen_1_alone_fills_the_record_t_a1_102() {
         // T-A1-102 (emu's trial of prep/all2): a SET_CALIBRATION holding only P-SEN-1 (82 bytes,
-        // valid by Table P-2) left the record empty: the fields were decoded but never written.
+        // valid by Table P-1 (formerly P-2)) left the record empty: the fields were decoded but never written.
         // The bench's values: one set, filled bits 1-4 = 0b1011, N 4095, supply 3.3, coupler 1.
         let mut v = std::vec![0u8, 1, 0b1011];
         v.extend_from_slice(&4095u16.to_be_bytes());
@@ -746,7 +746,7 @@ mod tests {
         let set_of = |filled: u8| {
             let mut v = std::vec![0u8, 1, filled];
             v.extend_from_slice(&4095u16.to_be_bytes());
-            // The constants of a bit that is not filled are 0 (Table P-2).
+            // The constants of a bit that is not filled are 0 (Table P-1 (formerly P-2)).
             let on = |bit: u8, k: u32| if filled & bit != 0 { k } else { 0 };
             v.extend_from_slice(&on(0b1000, 3_300_000).to_be_bytes());
             v.push(1);
@@ -763,7 +763,7 @@ mod tests {
         let regs = |set: &[u8]| Registers::from_reading(Some(&raw), Some(&sensor_cal_of_set(set, Some(4), Some(&raw))));
         assert_eq!(regs(&set_of(0b1011)).sensor_valid, valid::FWD_POWER | valid::REV_POWER | valid::SUPPLY_V);
         assert_eq!(regs(&set_of(0b0011)).sensor_valid, valid::FWD_POWER | valid::REV_POWER, "no supply constant: bit 3 invalid");
-        // Table P-2 needs the forward and reverse constants: a P-SEN-1 without them is no valid
+        // Table P-1 (formerly P-2) needs the forward and reverse constants: a P-SEN-1 without them is no valid
         // P-SEN-1, so nothing is valid.
         assert_eq!(regs(&set_of(0b1001)).sensor_valid, 0, "no reverse constants: not a valid P-SEN-1");
         assert_eq!(regs(&[]).sensor_valid, 0, "no set: nothing valid");
@@ -887,11 +887,11 @@ mod tests {
         assert_eq!(p_tim_2(&[&be(4096)[..], &be(500_000)].concat()), Ok(()));
         assert_eq!((p_tim_2(&[&be(4096)[..], &be(500_001)].concat()), p_tim_2(&[&be(4096)[..], &be(0)].concat()), p_tim_2(&[0; 7])), (Err(Bad), Err(Bad), Err(Bad)));
         assert_eq!(p_tim_2(&[&be(0)[..], &be(1000)].concat()), Err(Bad), "a FIFO capacity of 0 (f181048)");
-        // Not in Table P-4: no checker (P-RX-2 has Table P-1's; P-RF-1 waits for HIS-07).
+        // Not in Table P-1 (formerly P-4): no checker (P-RX-2 has Table P-1's; P-RF-1 waits for HIS-07).
         for id in [&b"P-RX-2"[..], b"P-RF-1", b"P-ATU-1", b"P-SYS-1"] {
             assert!(checker(id).is_none());
         }
-        // A set: every Table P-4 value checked, the first bad one refuses it.
+        // A set: every Table P-1 (formerly P-4) value checked, the first bad one refuses it.
         let good = set_of(&[("P-PWR-3", &[0, 50]), ("P-TIM-1", &be(800))]);
         assert_eq!(check_table_p4(&good[8..]), Ok(()));
         let bad = set_of(&[("P-PWR-3", &[0, 50]), ("P-TIM-1", &[0; 3])]);
@@ -908,7 +908,7 @@ mod tests {
         use super::values::*;
         assert_eq!(kind(b"P-PWR-1"), Some(Kind::Unit));
         assert_eq!(kind(b"P-PWR-2"), Some(Kind::Board));
-        assert_eq!(kind(b"P-RF-3"), Some(Kind::Board), "Table P-4 kind column");
+        assert_eq!(kind(b"P-RF-3"), Some(Kind::Board), "Table P-1 (formerly P-4) kind column");
         assert_eq!(kind(b"P-SYS-9"), Some(Kind::Neither), "a drill result (point 6)");
         assert_eq!(kind(b"P-ANT-1"), Some(Kind::Board), "a design fact of the board (point 6)");
         assert_eq!(kind(b"P-XX-9"), None, "not an Annex P id");

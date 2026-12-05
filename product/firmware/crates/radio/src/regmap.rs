@@ -44,12 +44,12 @@ pub mod addr {
     pub const SENSOR_VALID: u16 = 0x0307;
     pub const ATU_TUNE: u16 = 0x0400;
     pub const ATU_STATE: u16 = 0x0401;
-    /// Proposed 0100: 0 bypass, 1 in line.
+    /// 0100: 0 bypass, 1 in line.
     pub const ATU_MODE: u16 = 0x0402;
     pub const ANT_STATE: u16 = 0x0500;
-    /// Proposed 0099: the connector to use, 1 to record `antennas` [7:0].
+    /// 0099: the connector to use, 1 to record `antennas` [7:0].
     pub const ANT_SELECT: u16 = 0x0501;
-    /// Group 6 (proposed 0101), present once P-RF-4 is set.
+    /// Group 6 (0101), present once P-RF-4 is set.
     pub const RX_PREAMP: u16 = 0x0600;
     pub const FRONTEND_STATE: u16 = 0x0601;
 }
@@ -286,7 +286,7 @@ impl RegMap {
             FAULT_CLEAR => 0,
             LIMIT_TX_TIME => self.tx_time_in_force(),
             LIMIT_FWD_POWER => self.fwd_power_in_force(),
-            // S2 and T3 (P-PWR-2): under proposed 0094 (b) "once the build holds S2 and T3"
+            // S2 and T3 (P-PWR-2): under 0094 (b) "once the build holds S2 and T3"
             // (0074 reworded), a board value; no build holds them yet.
             LIMIT_SWR | LIMIT_PA_TEMP => 0,
             // Only the registers of present sensors exist (telemetry::PRESENT; T-B9-06).
@@ -692,8 +692,8 @@ mod tests {
     }
 
     #[test]
-    fn tx_mode_class_changes_only_on_an_accepted_other_value_t_a3_e09() {
-        // T-A3-E09 (coverage audit; A3.9c): the board unkeys when TX_MODE_CLASS reads otherwise
+    fn tx_mode_class_changes_only_on_an_accepted_other_value_t_a3_77() {
+        // T-A3-77 (coverage audit; A3.9c): the board unkeys when TX_MODE_CLASS reads otherwise
         // after a request (p2.rs). So a write of the value in force, and a refused write, must
         // leave it as it was; only an accepted other value changes it.
         let mut m = map();

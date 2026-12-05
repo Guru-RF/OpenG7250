@@ -171,7 +171,7 @@ impl Limits {
     }
 }
 
-/// Why a compaction ran, for the log line `store: compaction (<cause>)` (A1.7; proposed 0104
+/// Why a compaction ran, for the log line `store: compaction (<cause>)` (A1.7; 0104
 /// point 2). The words are fixed; a later cause adds a word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
@@ -207,14 +207,14 @@ impl Cause {
     }
 }
 
-/// The store map of this build (proposed 0104 point 1): where in a generation the number, its
+/// The store map of this build (0104 point 1): where in a generation the number, its
 /// second place, the commit word and the C-3 record lie, and how a record is framed. A build
 /// output next to the packages, read by the emulator's fixtures only; not part of the network
 /// interface, and the radio never reads it. It describes the layout, which stays the firmware's
 /// choice (A1.6, 0104 point 3). Written from this crate's constants, so it cannot drift.
 pub fn write_map(w: &mut impl core::fmt::Write) -> core::fmt::Result {
     let c3 = padded(LIMITS_LEN);
-    writeln!(w, "# G7250 store map (proposed 0104). For the emulator's fixtures only; the radio never reads it.")?;
+    writeln!(w, "# G7250 store map (0104). For the emulator's fixtures only; the radio never reads it.")?;
     writeln!(w, "# Addresses are absolute; offsets in bytes; numbers little-endian unless said.")?;
     writeln!(w)?;
     writeln!(w, "[sectors]")?;

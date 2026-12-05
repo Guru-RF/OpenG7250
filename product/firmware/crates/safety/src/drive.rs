@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 ON8ST
-//! The drive cap at the key (proposed 0085 (a)): before RF, the drive the radio commands is capped
+//! The drive cap at the key (0085 (a)): before RF, the drive the radio commands is capped
 //! at the drive that P-PWR-1 maps to *L*, the forward-power limit in force for the band (A3.4c);
 //! for class AM at the drive whose carrier keeps the bounds of Table A3-3 for AM. The closed loop
 //! of Table A3-2 stays as the backstop.

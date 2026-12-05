@@ -397,7 +397,7 @@ impl KeyPath {
 
     /// The `tx_band` entry that holds the DUC0 frequency in force (region independent:
     /// [`tx_state_of`]); `None` outside every entry. The sensor laws convert with its constant set
-    /// (proposed 0095 point 6; calset::sensor_cal_for).
+    /// (0095 point 6; calset::sensor_cal_for).
     pub fn tx_band(&self) -> Option<usize> {
         self.tx_hz.and_then(tx_state_of)
     }
@@ -946,7 +946,7 @@ impl KeyPath {
     }
 
     /// An owner's change to an RF-path relay (A3.9; the antenna, the ATU in/out, the RX front
-    /// end: 0099, 0100, 0101 proposed). Refused with `KEYED` while keyed, an ATU cycle included.
+    /// end: 0099, 0100, 0101). Refused with `KEYED` while keyed, an ATU cycle included.
     /// In a gap between CW elements (CWX keyed, in its hang delay, no element on) it ends the hang
     /// delay first (`TX_STATE` unkey reason 6) and is then applied: `Ok`.
     pub fn rf_path_change(&mut self, tx: &mut TxCore, rf: &mut impl RfActuator) -> Result<(), WriteReject> {
@@ -1377,8 +1377,8 @@ mod tests {
     }
 
     #[test]
-    fn pa_enable_is_cleared_at_a_session_end_and_a_takeover_and_the_next_owner_must_set_it_t_a3_e06() {
-        // T-A3-E06 (coverage audit; A3.6a, Table A3-4): after a session end, and after a
+    fn pa_enable_is_cleared_at_a_session_end_and_a_takeover_and_the_next_owner_must_set_it_t_a3_74() {
+        // T-A3-74 (coverage audit; A3.6a, Table A3-4): after a session end, and after a
         // takeover, General byte 58 bit 0 reads cleared: the new owner's PTT edge keys nothing
         // until it sets PA enable again, and then only on a new 0->1 edge.
         for takeover in [false, true] {
