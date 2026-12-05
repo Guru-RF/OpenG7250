@@ -468,6 +468,9 @@ management_commands:
   - name: CLEAR_CALIBRATION
     code: "0x0062"
     auth: "yes"
+  - name: GET_SENSORS_RAW
+    code: "0x0063"
+    auth: "no"
 tci_commands:
   - name: AGC_GAIN
     status: "MAY"
