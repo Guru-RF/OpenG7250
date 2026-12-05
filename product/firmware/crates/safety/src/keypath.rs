@@ -2220,7 +2220,7 @@ mod tests {
         assert_eq!((k.keyed(), k.relay_wait()), (None, Some(Source::Atu)), "no RF before the relays settle");
         assert!(!rf.log.contains(&"key"), "{:?}", rf.log);
         assert_eq!((k.atu_state(&tx), k.atu_tune_in_force()), (2, 1));
-        // Another source during the wait: keyed by another source (A3.9a item 3).
+        // ATU_TUNE 1 again during the wait: the cycle already runs, a no-op (Table B8-2).
         assert_eq!(k.atu_tune(1, 2, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::NoOp));
         k.poll_relays(10, &mut tx, &ctx(), &mut rf);
         assert_eq!(k.keyed(), None, "t_settle runs from the edge at 1 ms");

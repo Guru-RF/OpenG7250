@@ -48,7 +48,8 @@ pub const FREEZE_RULE: [(&str, Held); 22] = [
     ("P-SEN-6", Held::Set),
     ("P-RX-2", Held::Set),
     ("P-TX-1", Held::Build),
-    ("P-ATU-1", Held::Set),
+    // 0122 (b): a board value (Table P-1), no longer a unit value of the set.
+    ("P-ATU-1", Held::Build),
     ("P-ANT-1", Held::Build),
     ("P-SYS-9", Held::Build),
 ];

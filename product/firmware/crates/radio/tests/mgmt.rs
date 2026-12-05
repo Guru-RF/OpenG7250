@@ -648,18 +648,18 @@ fn a_set_with_every_unit_value_of_the_freeze_rule_is_stored_but_this_build_answe
     let (st, p) = authed(&mut w, &mut s, HOST, 10, Command::SetCalibration, &set, 0);
     assert_eq!((st, p.len(), p[32]), (Status::Ok, 33, 0), "taken; TX calibrated 0 in this build");
     assert!(matches!(s.take_effects().as_slice(), [g7250_radio::mgmt::Effect::SetCalibration(_)]));
-    // P-ATU-1 has no encoding in Annex P (HIS-08): the set holds every other unit value of the
-    // rule, so with the build's part bit 4 is still 0; the same set with P-ATU-1, whatever its
-    // bytes, gets 48 and nothing is stored (A1.12 item 1, spec 7f0dd4f).
+    // The set holds every unit value of the rule (P-ATU-1 is a board value since 0122), so with
+    // the build's part, P-ATU-1 included, bit 4 is 1; the same set with a P-ATU-1 entry, whatever
+    // its bytes, gets 48 as a board id and nothing is stored (0122 (b); A1.12 item 1).
     let build = g7250_safety::freeze::FREEZE_RULE.iter().filter(|e| e.1 == g7250_safety::freeze::Held::Build).map(|e| e.0).collect::<Vec<_>>();
-    assert!(!g7250_radio::calset::values::tx_bit_4_with(&set[8..], &build), "no P-ATU-1: 0");
+    assert!(g7250_radio::calset::values::tx_bit_4_with(&set[8..], &build), "the set's part and the build's part: 1");
     let mut with_atu = set.clone();
     with_atu.push(7);
     with_atu.extend_from_slice(b"P-ATU-1");
     with_atu.extend_from_slice(&1u16.to_be_bytes());
     with_atu.push(1);
     let (st, _) = authed(&mut w, &mut s, HOST, 20, Command::SetCalibration, &with_atu, 10);
-    assert_eq!(st, Status::InvalidConfig, "P-ATU-1 as any bytes: 48");
+    assert_eq!(st, Status::InvalidConfig, "P-ATU-1, a board id: 48");
     assert!(s.take_effects().is_empty(), "nothing stored");
 }
 
@@ -1172,8 +1172,7 @@ fn t_a1_75_malformed_payload_is_17_before_every_state_check_values_after() {
     assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::SetCalibration, &unknown, 300).0, Status::Armed);
     w.armed = false;
     assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::SetCalibration, &unknown, 400).0, Status::InvalidConfig);
-    // A known unit id whose encoding Annex P does not fix yet does not decode, whatever its bytes:
-    // 48 (A1.12 item 1, spec 7f0dd4f; P-ATU-1 waits for HIS-08); one of Table P-4 must decode
+    // P-ATU-1, a board id since 0122 (b): 48 whatever its bytes; one of Table P-4 must decode
     // (0106): P-RF-2 of 1 byte is 48.
     assert_eq!(authed(&mut w, &mut s, HOST, 50, Command::SetCalibration, &cal(b"P-ATU-1", 1, &[1]), 500).0, Status::InvalidConfig);
     // Values that decode but are not allowed: SWITCH_LEVEL 3 is 48, UPDATE_ACTIVATE with the
