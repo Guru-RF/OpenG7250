@@ -757,6 +757,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     p2.key.set_closed_bands(g7250_radio::mgmt::write::closed_bands(&mgmt.config)); // 0084 (a)
     p2.key.set_band_limits(g7250_radio::record::band_limits_mw(&mgmt.config));
     p2.regs.set_persistent_tx_time(g7250_radio::record::max_tx_time_ms(&mgmt.config)); // C-3 tag 7 (A3.4 rule 2)
+    p2.regs.set_persistent_fwd_power(g7250_radio::record::band_limits_mw(&mgmt.config)); // C-3 tag 8 (A3.4 rule 2; 0118)
     // Management channel on socket 7 (A1.2, A1.3), after DHCP has given the socket back.
     if let Err(e) = chip.udp_open(SOCK_MGMT, m::PORT) {
         println!("net: FAULT cannot open the management port {} ({:?})", m::PORT, e);
@@ -1277,6 +1278,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     p2.key.set_closed_bands(g7250_radio::mgmt::write::closed_bands(&mgmt.config)); // 0084 (a)
                     p2.key.set_band_limits(g7250_radio::record::band_limits_mw(&mgmt.config));
                     p2.regs.set_persistent_tx_time(g7250_radio::record::max_tx_time_ms(&mgmt.config)); // C-3 tag 7 (A3.4 rule 2)
+                    p2.regs.set_persistent_fwd_power(g7250_radio::record::band_limits_mw(&mgmt.config)); // C-3 tag 8 (A3.4 rule 2; 0118)
                     // 0105: the measurement flag of this request, in a measurement build only.
                     #[cfg(feature = "measurement")]
                     crate::measurement::sync(p2, server, &mgmt.config);
