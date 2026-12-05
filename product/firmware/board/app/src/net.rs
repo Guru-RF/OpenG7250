@@ -728,6 +728,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     let mut configured = start_cfg;
     let mut prev_cfg: Option<NetConfig> = None;
     let mut prev_stored: Option<heapless::Vec<u8, { m::payload::MAX_CONFIG }>> = None;
+    // Set IP store writes, at most one per 60 s (B3.9; 0121).
+    let mut set_ip_writes = netcfg::SetIpWrites::new();
     let (mut cfg, src, mut dhcpc) = configure(&mut chip, mac, start_cfg, &mut claim).await;
     // Socket 7 lent to DHCP (port 68) for a running exchange (A1.11).
     let mut dhcp_borrowed = false;
@@ -878,6 +880,23 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         // the standby beyond B5.6's 1100 ms (T-B5-10).
         flash_failures(server);
         p2_notes(p2, server);
+        // 0121: a waiting Set IP store write, once 60 s have passed and no P2 session runs (B2.3:
+        // no flash work of its own during a session).
+        let now_ms = Instant::now().as_millis();
+        if let Some(w) = set_ip_writes.poll(now_ms, p2.session.running()) {
+            match crate::mgmt_init::store_set_ip(mgmt, &w) {
+                Ok(true) => {
+                    set_ip_writes.wrote(now_ms);
+                    server.log.push(now_ms, format_args!("Set IP: address {} stored (written after the 60 s)", ip_str(w.ip).as_str()));
+                }
+                Ok(false) => {}
+                Err(msg) => {
+                    println!("net: FAULT store write failed ({})", msg);
+                    server.log.push(now_ms, format_args!("store write failed ({msg}); old values kept"));
+                }
+            }
+            flash_failures(server);
+        }
         p2.sync_faults(&mut chip, Instant::now().as_millis());
         // 0105: a session end or a fault entry cleared the TX core's measurement flag.
         #[cfg(feature = "measurement")]
@@ -998,13 +1017,25 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                             // it kept for the fall-back of A1.6 C-4. A failed write is logged as
                             // for SET_CONFIG; the address is applied all the same (B3.9: no
                             // preconditions; the reply has gone).
+                            // 0121: at most one Set IP store write per 60 s; one within 60 s waits and
+                            // the newest is written when they have passed (a start before that uses
+                            // the address last stored).
                             let before = mgmt.config.clone();
-                            prev_stored = match crate::mgmt_init::store_set_ip(mgmt, &want) {
-                                Ok(true) => Some(before),
-                                Ok(false) => None,
-                                Err(msg) => {
-                                    println!("net: FAULT store write failed ({})", msg);
-                                    server.log.push(now, format_args!("store write failed ({msg}); old values kept"));
+                            prev_stored = match set_ip_writes.set_ip(now, want) {
+                                Some(w) => match crate::mgmt_init::store_set_ip(mgmt, &w) {
+                                    Ok(true) => {
+                                        set_ip_writes.wrote(now);
+                                        Some(before)
+                                    }
+                                    Ok(false) => None,
+                                    Err(msg) => {
+                                        println!("net: FAULT store write failed ({})", msg);
+                                        server.log.push(now, format_args!("store write failed ({msg}); old values kept"));
+                                        None
+                                    }
+                                },
+                                None => {
+                                    server.log.push(now, format_args!("Set IP: store write waits (at most one per 60 s)"));
                                     None
                                 }
                             };
@@ -1325,6 +1356,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     for e in after {
                         match e {
                             Later::ApplyNetwork => {
+                                // A SET_CONFIG network change supersedes a waiting Set IP write (0121).
+                                set_ip_writes.cancel();
                                 let want = crate::mgmt_init::network_from_config(&mgmt.config);
                                 // Only another address closes the sockets: socket 7 stays open
                                 // apart from DHCP borrows of at most 2 s (A1.2, A1.11; 0041).
@@ -1422,6 +1455,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                             p2.address_changed(&mut chip, now);
                             // The arm is dropped above: the store write is no flash work while
                             // armed (B2.3; 0055).
+                            // A Set IP address waiting for its store write is not written (0121).
+                            set_ip_writes.cancel();
                             if let Some(v) = prev_stored.take() {
                                 if let Err(msg) = crate::mgmt_init::restore_network(mgmt, &v) {
                                     println!("net: FAULT store write failed ({})", msg);
@@ -1492,6 +1527,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // Regular sensor reads (0090; A3.9a item 6): a pass, and so a reading, every
                     // read period when they apply, session or not.
                     let due = if p2.sensors_regular() { due.min(now + g7250_radio::telemetry::pending::SENSOR_READ_MS) } else { due };
+                    // A waiting Set IP store write (0121).
+                    let due = set_ip_writes.due_at().map_or(due, |t| due.min(t.max(now + 1)));
                     crate::wakes::note(crate::wakes::Task::Net, woke.elapsed().as_micros());
                     let _ = embassy_futures::select::select3(int.wait_for_low(), Timer::at(embassy_time::Instant::from_millis(due)), crate::fault::WAKE.wait()).await;
                     woke = Instant::now();
