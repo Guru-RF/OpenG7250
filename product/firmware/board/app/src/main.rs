@@ -43,6 +43,15 @@ const _: () = assert!(
     "calibrated build: first write the A3.9a key sequence in BoardRf::key (safe::pins_out() before its first pin) and the unkey sequence in BoardRf::unkey (safe::pins_back() after its last), drive DAC channel 1 from KeyPath::drive_in_force() every pass (0085, 0086), and make g7250_safety::safe_state::KEY_SEQUENCE_PINS list exactly the safety pins outside the TX path check that the written key and unkey sequences move, no more and no fewer (the watchdog task's hold check leaves those out under safe::tx_check_paused())"
 );
 
+// The same lock for the run-time path (0115 (a); M4 step 1): record `tx` bit 4, and with it a
+// calibration from the stored set, needs the build to hold its part of the freeze rule (the board
+// values, P-TX-1, P-SYS-9; A1.12 item 3, 0094 (b)). While it holds none, no stored set can
+// calibrate this build. A build that holds them must have the key sequence first, as above.
+const _: () = assert!(
+    !g7250_safety::freeze::build_holds_its_part(),
+    "the build holds its part of the freeze rule (g7250_safety::freeze::BUILD_HOLDS): a stored set can now calibrate it, so first write the A3.9a key sequence in BoardRf::key and BoardRf::unkey, as the assertion above says, and remove both assertions only under review (M4 step 2)"
+);
+
 impl RfActuator for BoardRf {
     fn unkey(&mut self) {
         // The A3.9a unkey sequence ends with every TX-side pin at its safe level; reassert then

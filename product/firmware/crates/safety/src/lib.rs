@@ -7,6 +7,7 @@
 
 pub mod fault;
 pub mod fpga_gate;
+pub mod freeze;
 pub mod hp_order;
 pub mod reset;
 pub mod rx_frame;
