@@ -491,7 +491,8 @@ impl Session {
         // [P2] orders nothing between ports (B8.4): give the set-up packets time to be taken
         // before the run bit, so that they count for the session (B5.1a).
         std::thread::sleep(self.setup_gap);
-        self.hp = HighPriority { run: true, ptt: false, ddc0: packets::phase_word(setup.ddc0_hz), duc0: 0, drive: 0 };
+        // The attenuator asked before the start goes with the run bit (set_att0).
+        self.hp = HighPriority { run: true, ptt: false, ddc0: packets::phase_word(setup.ddc0_hz), duc0: 0, drive: 0, att0: self.hp.att0 };
         self.running = true;
         self.send_hp()
     }
@@ -518,6 +519,13 @@ impl Session {
         self.keying = false;
         self.running = false;
         self.send_hp()
+    }
+
+    /// Step attenuator ADC0 in dB (High Priority byte 1443; 0101): sent at once while
+    /// running, else with the run bit of `start`.
+    pub fn set_att0(&mut self, db: u8) -> io::Result<()> {
+        self.hp.att0 = db;
+        if self.running { self.send_hp() } else { Ok(()) }
     }
 
     /// Set the DUC0 frequency and drive level (High Priority bytes 329-332 and 345). This

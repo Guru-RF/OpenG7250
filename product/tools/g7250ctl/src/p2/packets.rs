@@ -120,6 +120,9 @@ pub struct HighPriority {
     pub duc0: u32,
     /// Byte 345: DUC0 drive level.
     pub drive: u8,
+    /// Byte 1443: step attenuator ADC0 in dB (honoured to the nearest step once P-RF-4 is set,
+    /// 0101; ignored before).
+    pub att0: u8,
 }
 
 pub fn high_priority(seq: u32, h: &HighPriority) -> Vec<u8> {
@@ -129,6 +132,7 @@ pub fn high_priority(seq: u32, h: &HighPriority) -> Vec<u8> {
     p[9..13].copy_from_slice(&h.ddc0.to_be_bytes());
     p[329..333].copy_from_slice(&h.duc0.to_be_bytes());
     p[345] = h.drive;
+    p[1443] = h.att0;
     p
 }
 
@@ -348,8 +352,8 @@ mod tests {
         assert_eq!((d.len(), d[4], d[7], d[17], &d[18..20], d[22]), (1444, 1, 1, 0, &[0, 192][..], 24));
         let u = duc_specific(0);
         assert_eq!((u.len(), u[5], u[9], &u[14..16], u[16]), (60, 0, 0, &[0, 192][..], 24));
-        let h = high_priority(1, &HighPriority { run: true, ptt: false, ddc0: 0x01020304, duc0: 0x0a0b0c0d, drive: 9 });
-        assert_eq!((h.len(), h[4], &h[9..13], &h[329..333], h[345]), (1444, 1, &[1, 2, 3, 4][..], &[10, 11, 12, 13][..], 9));
+        let h = high_priority(1, &HighPriority { run: true, ptt: false, ddc0: 0x01020304, duc0: 0x0a0b0c0d, drive: 9, att0: 12 });
+        assert_eq!((h.len(), h[4], &h[9..13], &h[329..333], h[345], h[1443]), (1444, 1, &[1, 2, 3, 4][..], &[10, 11, 12, 13][..], 9, 12));
         assert_eq!(high_priority(0, &HighPriority { ptt: true, ..Default::default() })[4], 2);
     }
 

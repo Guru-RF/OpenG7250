@@ -362,6 +362,14 @@ clear and PA enable clear on every path. Dropping a session unkeys it and sends 
 - `p2 session <host> [--seconds S] [--rate KSPS] [--freq HZ] [--trace]` runs a receive-only
   session and shows what came in: the register pushes, the High Priority status and the DDC0
   packets. It never arms.
+- `p2 frontend <host> [--att DB] [--preamp on|off]` (0101; Table B7-2, Table B8-2) sets the
+  receive front end in a session of its own, then shows `FRONTEND_STATE` 0x0601.
+  - `--att` goes in High Priority byte 1443 (0-31 dB). Once P-RF-4 is set the radio applies
+    the nearest attenuator step (the higher on a tie); before, it ignores the byte.
+  - `--preamp` writes `RX_PREAMP` 0x0600. Group 6 is absent until P-RF-4, so before that the
+    write is refused with `UNKNOWN_ADDRESS`, and the tool says why. `KEYED` gets its own text.
+  - Both are RX-side settings, kept for this host and at a takeover; another host's session
+    starts from the P-RF-5 default.
 - `check <host>` is the read-only first power-up check of the open firmware on a radio. It runs
   the no-keying parts of `tests/live.rs` and prints one pass, note or STOP line each:
   - IDENTIFY (image, update state, owner);

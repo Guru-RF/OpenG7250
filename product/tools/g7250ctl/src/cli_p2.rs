@@ -141,6 +141,21 @@ pub enum P2Cmd {
         #[arg(long)]
         trace: bool,
     },
+    /// Set the receive front end (0101) in a session of its own, then show
+    /// `FRONTEND_STATE`: the step attenuator by High Priority byte 1443 (the nearest step once
+    /// P-RF-4 is set, ignored before) and the preamplifier by `RX_PREAMP` 0x0600 (group 6, absent
+    /// until P-RF-4). Both are kept for this host until another host starts a session.
+    #[command(group = clap::ArgGroup::new("what").required(true).multiple(true).args(["att", "preamp"]))]
+    Frontend {
+        #[command(flatten)]
+        target: Target,
+        /// Attenuation of ADC0 in dB, 0 to 31 ([P2]).
+        #[arg(long, value_name = "DB", value_parser = clap::value_parser!(u8).range(0..=31))]
+        att: Option<u8>,
+        /// The preamplifier.
+        #[arg(long, value_parser = ["on", "off"])]
+        preamp: Option<String>,
+    },
 }
 
 pub fn run(json: bool, policy: Policy, cmd: &P2Cmd) -> Outcome {
@@ -215,6 +230,7 @@ pub fn run(json: bool, policy: Policy, cmd: &P2Cmd) -> Outcome {
             }
             Ok(exit::OK)
         }
+        P2Cmd::Frontend { target, att, preamp } => frontend_cmd(json, target, sock, *att, preamp.as_deref().map(|p| (p == "on") as u32)),
     }
 }
 
@@ -342,6 +358,56 @@ fn print_registers(json: bool, got: &BTreeMap<u16, u32>) {
     for (a, v) in got {
         println!("0x{a:04x} {:<18} 0x{v:08x}  {}", regs::name(*a).unwrap_or("-"), regs::describe(*a, *v));
     }
+}
+
+/// `p2 frontend`: byte 1443 with the run bit, `RX_PREAMP` as the owner, `FRONTEND_STATE`, stop.
+fn frontend_cmd(json: bool, target: &Target, sock: std::net::UdpSocket, att: Option<u8>, preamp: Option<u32>) -> Outcome {
+    let mut s = target.session(sock)?;
+    let wait = Duration::from_secs(2);
+    let r = (|| -> std::io::Result<_> {
+        if let Some(db) = att {
+            s.set_att0(db)?;
+        }
+        s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 7_100_000 })?;
+        let a = match preamp {
+            Some(v) => Some(s.write_answered(regs::RX_PREAMP, v, wait)?),
+            None => {
+                if s.wait_register(regs::TX_ARM_TOKEN, Instant::now() + wait, &|t| t != 0)?.is_none() {
+                    return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "no TX_ARM_TOKEN from the radio: the session is not up"));
+                }
+                None
+            }
+        };
+        Ok((a, s.read_ro(&[regs::FRONTEND_STATE], Duration::from_millis(600))?))
+    })();
+    let stop = s.stop();
+    let (a, shown) = r.map_err(|e| (exit::ERROR, e.to_string()))?;
+    stop.map_err(|e| (exit::ERROR, format!("stop not sent: {e}")))?;
+    let outcome = a.map(|a| regs::write_outcome(regs::RX_PREAMP, preamp.unwrap_or(0), &a, &frontend_refusal)).transpose();
+    if !json {
+        if let Some(db) = att {
+            println!("byte 1443: {db} dB asked (the nearest step once P-RF-4 is set; ignored before)");
+        }
+        if let Ok(Some(line)) = &outcome {
+            println!("{line}");
+        }
+        if shown.is_empty() {
+            println!("FRONTEND_STATE: no answer (group 6 is absent until P-RF-4 is set; record regmap_groups bit 6)");
+        }
+    }
+    print_registers(json, &shown);
+    outcome.map(|_| exit::OK)
+}
+
+/// The operator's words for a refused `RX_PREAMP` (0101).
+fn frontend_refusal(reason: u8) -> Option<String> {
+    Some(match reason {
+        1 => "the front-end registers (group 6) are absent until P-RF-4 is set; record regmap_groups bit 6 is 0 until then".into(),
+        3 => "another host owns the session".into(),
+        4 => "not a setting (0 off, 1 on)".into(),
+        8 => "the radio is keyed: the preamplifier is an RF-path change and is refused while keyed (A3.9)".into(),
+        _ => return None,
+    })
 }
 
 fn rate_cmd(policy: Policy, target: &Target, seconds: f64, asked: &[u16], tolerance: f64, freq: u64) -> Outcome {

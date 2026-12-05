@@ -30,6 +30,10 @@ pub const TLM_PA_CURRENT: u16 = 0x0304;
 pub const TLM_SUPPLY_CURRENT: u16 = 0x0305;
 pub const TLM_SWR: u16 = 0x0306;
 pub const SENSOR_VALID: u16 = 0x0307;
+/// Preamplifier off (0) or on (1) (0101; group 6, absent until P-RF-4).
+pub const RX_PREAMP: u16 = 0x0600;
+/// Attenuation applied in dB \[7:0\] and preamplifier on, bit 8 (0101; group 6).
+pub const FRONTEND_STATE: u16 = 0x0601;
 pub const ATU_TUNE: u16 = 0x0400;
 pub const ATU_STATE: u16 = 0x0401;
 /// ATU bypass (0) or in line (1) (0100; `NOT_CALIBRATED` until P-ATU-1).
@@ -74,6 +78,8 @@ pub const TABLE: &[(u16, &str, bool)] = &[
     (TLM_SUPPLY_CURRENT, "TLM_SUPPLY_CURRENT", true),
     (TLM_SWR, "TLM_SWR", true),
     (SENSOR_VALID, "SENSOR_VALID", true),
+    (RX_PREAMP, "RX_PREAMP", false),
+    (FRONTEND_STATE, "FRONTEND_STATE", true),
     (ATU_TUNE, "ATU_TUNE", false),
     (ATU_STATE, "ATU_STATE", true),
     (ATU_MODE, "ATU_MODE", false),
@@ -248,6 +254,12 @@ pub fn describe(addr: u16, v: u32) -> String {
         LIMIT_FWD_POWER => format!("{v} mW"),
         TLM_SWR => if v == 0 { "not valid".into() } else { format!("SWR {:.3}", v as f64 / 1000.0) },
         SENSOR_VALID => format!("0b{:08b}", v),
+        RX_PREAMP => match v {
+            0 => "off".into(),
+            1 => "on".into(),
+            x => format!("{x} (not a setting)"),
+        },
+        FRONTEND_STATE => format!("attenuation {} dB, preamplifier {}", v & 0xFF, if v & 1 << 8 != 0 { "on" } else { "off" }),
         ATU_STATE => match v {
             0 => "off or bypassed".into(),
             1 => "in line".into(),
@@ -315,6 +327,8 @@ mod tests {
         assert_eq!(describe(ATU_STATE, 5), "unknown (latches not written until P-ATU-1)");
         assert_eq!((parse("atu_mode"), is_read_only(ATU_MODE), describe(ATU_MODE, 1).as_str()), (Some(0x0402), false, "in line"));
         assert_eq!(describe(ANT_STATE, 0), "unknown (0 until P-ANT-1)");
+        assert_eq!((parse("rx_preamp"), is_read_only(RX_PREAMP), is_read_only(FRONTEND_STATE)), (Some(0x0600), false, true));
+        assert_eq!(describe(FRONTEND_STATE, 1 << 8 | 10), "attenuation 10 dB, preamplifier on");
         assert_eq!(describe(ANT_STATE, 2), "connector 2");
         assert_eq!((parse("ant_select"), is_read_only(ANT_SELECT)), (Some(0x0501), false));
         assert_eq!(describe(ANT_SELECT, 0), "none selected (0 until P-ANT-1)");

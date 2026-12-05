@@ -222,7 +222,7 @@ fn fields(r: &CapRecord) -> Vec<(String, usize, Option<String>)> {
     f("regmap_groups", off::REGMAP_GROUPS, &|v| {
         bits(
             v,
-            &[(0, "0 capability"), (1, "1 session"), (2, "2 TX"), (3, "3 telemetry"), (4, "4 ATU"), (5, "5 antenna"), (6, "6 front end"), (7, "7 external interfaces")],
+            &[(0, "0 capability"), (1, "1 session"), (2, "2 TX"), (3, "3 telemetry"), (4, "4 ATU"), (5, "5 antenna"), (6, "6 front end (RX_PREAMP, FRONTEND_STATE)"), (7, "7 external interfaces")],
         )
     });
     f("link", off::LINK, &|v| {
