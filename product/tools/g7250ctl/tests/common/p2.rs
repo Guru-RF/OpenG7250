@@ -28,6 +28,9 @@ pub type Seen = Arc<Mutex<Vec<(u16, Vec<u8>, Instant)>>>;
 pub struct P2Fake {
     pub radio: Radio,
     pub seen: Seen,
+    /// (radio port, the kernel's arrival time since 1970) of every datagram, where the system
+    /// gives one (`stamp`): not moved by when the fake's threads run.
+    pub stamps: Arc<Mutex<Vec<(u16, Duration)>>>,
 }
 
 impl P2Fake {
@@ -39,6 +42,11 @@ impl P2Fake {
     /// When the datagrams on one radio port were received.
     pub fn times_on(&self, p: u16) -> Vec<Instant> {
         self.seen.lock().unwrap().iter().filter(|s| s.0 == p).map(|s| s.2).collect()
+    }
+
+    /// The kernel's arrival times on one radio port; empty where the system gives none.
+    pub fn stamps_on(&self, p: u16) -> Vec<Duration> {
+        self.stamps.lock().unwrap().iter().filter(|s| s.0 == p).map(|s| s.1).collect()
     }
 }
 
@@ -69,18 +77,23 @@ pub fn p2_fake_streaming(answer: Answer, ddc: Option<DdcSource>) -> P2Fake {
     let (offset, socks) = bind_all();
     let streaming = Arc::new(AtomicBool::new(false));
     let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+    let stamps = Arc::new(Mutex::new(Vec::new()));
     let answer = Arc::new(Mutex::new(answer));
     let by_port: Vec<(u16, UdpSocket)> = PORTS.iter().copied().zip(socks).collect();
     let regs_out = by_port.iter().find(|s| s.0 == port::REGISTERS).unwrap().1.try_clone().unwrap();
     let ddc_out = by_port.iter().find(|s| s.0 == port::DDC0_IQ).unwrap().1.try_clone().unwrap();
     for (p, s) in by_port {
-        let (seen, answer, regs_out) = (seen.clone(), answer.clone(), regs_out.try_clone().unwrap());
+        let (seen, stamps, answer, regs_out) = (seen.clone(), stamps.clone(), answer.clone(), regs_out.try_clone().unwrap());
+        super::stamp::enable(&s);
         let (ddc, streaming, ddc_out) = (ddc.clone(), streaming.clone(), ddc_out.try_clone().unwrap());
         thread::spawn(move || {
             let mut buf = [0u8; 2048];
-            while let Ok((n, from)) = s.recv_from(&mut buf) {
+            while let Ok((n, from, stamp)) = super::stamp::recv(&s, &mut buf) {
                 let d = buf[..n].to_vec();
                 seen.lock().unwrap().push((p, d.clone(), Instant::now()));
+                if let Some(t) = stamp {
+                    stamps.lock().unwrap().push((p, t));
+                }
                 match p {
                     port::HIGH_PRIORITY if d[4] & 1 == 1 => {
                         let _ = regs_out.send_to(&packets::registers(0, &[(regs::TX_ARM_TOKEN, TOKEN)]), from);
@@ -111,7 +124,7 @@ pub fn p2_fake_streaming(answer: Answer, ddc: Option<DdcSource>) -> P2Fake {
             }
         });
     }
-    P2Fake { radio: Radio { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), offset }, seen }
+    P2Fake { radio: Radio { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), offset }, seen, stamps }
 }
 
 fn stream(out: &UdpSocket, to: SocketAddr, src: &DdcSource, on: &AtomicBool) {

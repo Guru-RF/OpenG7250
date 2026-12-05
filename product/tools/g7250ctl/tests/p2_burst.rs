@@ -35,10 +35,18 @@ fn high_priority_packets_keep_1_ms_apart() {
     let times = f.times_on(port::HIGH_PRIORITY);
     let hp = f.on(port::HIGH_PRIORITY);
     assert_eq!(hp.len(), 1 + sent as usize, "the run packet and every change: none merged away");
-    // At the fake: never three within 2 ms. (Its receive times can bunch a little behind a busy
-    // thread, so the window rule is checked here, the 1 ms gap on the host side above.)
-    for w in times.windows(3) {
-        assert!(w[2] - w[0] >= Duration::from_millis(2) - Duration::from_micros(300), "three High Priority packets within {:?}", w[2] - w[0]);
+    // At the radio's side: never three within 2 ms, judged on the kernel's arrival stamps, which
+    // a busy receive thread does not move (the fake's own receive times can bunch behind it).
+    // The bound is the one this test always had. Where the system gives no stamps the window
+    // rule is not judged here; the host-side gap above still is.
+    let stamps = f.stamps_on(port::HIGH_PRIORITY);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    assert!(!stamps.is_empty(), "the kernel's stamps are on where the system has them");
+    if !stamps.is_empty() {
+        assert_eq!(stamps.len(), times.len(), "a stamp for every High Priority packet");
+        for w in stamps.windows(3) {
+            assert!(w[2] - w[0] >= Duration::from_millis(2) - Duration::from_micros(300), "three High Priority packets within {:?} by the kernel's stamps", w[2] - w[0]);
+        }
     }
     // Each packet carries the state of its time: the last retune before the TX settings.
     assert_eq!(&hp[30][9..13], &packets::phase_word(7_029_000).to_be_bytes());

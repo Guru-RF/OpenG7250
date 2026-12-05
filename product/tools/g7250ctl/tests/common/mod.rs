@@ -6,6 +6,7 @@
 
 pub mod bench;
 pub mod p2;
+pub mod stamp;
 pub mod unit;
 
 use std::net::{SocketAddr, UdpSocket};
