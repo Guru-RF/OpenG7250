@@ -746,6 +746,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     // SAFETY: init_at writes every field of P2.
     let p2 = unsafe { P2.init_in_place(|p| crate::p2::P2::init_at(p, tx, g7250_radio::regmap::RegMap::new(rec))) };
     p2.calibration_changed(mgmt.calibration.get(32..).unwrap_or(&[]));
+    // IDENTIFY tag 20: record `tx` bit 4 (Table M-2; A1.12; T-A1-63).
+    mgmt.identify.tx_calibrated = p2.tx.record_tx_bit4();
     p2.set_link(link);
     // TRIP_COUNT kept over a reset without power loss (A3.5; persist.rs).
     p2.key.trips = g7250_board::persist::trip_count();
@@ -1233,6 +1235,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         if cal_write {
                             // From the next session on (A1.12 item 3): P-RX-2 of the stored set.
                             p2.calibration_changed(mgmt.calibration.get(32..).unwrap_or(&[]));
+                            mgmt.identify.tx_calibrated = p2.tx.record_tx_bit4(); // tag 20
                         }
                         match r {
                             Ok(None) => {}

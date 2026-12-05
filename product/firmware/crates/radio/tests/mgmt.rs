@@ -609,6 +609,49 @@ fn a_c3_loosening_is_logged_with_old_new_and_source_t_a1_28() {
 }
 
 #[test]
+fn a_set_with_every_unit_value_of_the_freeze_rule_is_stored_but_this_build_answers_tx_calibrated_0_m4_step_1() {
+    // A1.12 item 3, 0094 (b): the reply's byte 32 is record tx bit 4 as the set gives it. A set
+    // with a valid value of each of the 8 unit values of the freeze rule is taken, but this build
+    // holds no part of the rule (g7250_safety::freeze::BUILD_HOLDS), so 0.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let mut rx2 = vec![0u8, 5, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0x40];
+    rx2.extend_from_slice(&[0; 10]);
+    let mut sen1 = vec![0u8, 1, 0b1011];
+    sen1.extend_from_slice(&4095u16.to_be_bytes());
+    sen1.extend_from_slice(&20_000_000u32.to_be_bytes());
+    sen1.push(1);
+    for c in [10_000_000u32, 1_000_000, 10_000_000, 1_000_000, 0, 0] {
+        sen1.extend_from_slice(&c.to_be_bytes());
+    }
+    let mut sen6 = vec![5u8, 0, 0];
+    sen6.extend_from_slice(&(-100i32).to_be_bytes());
+    sen6.extend_from_slice(&7_326_008i32.to_be_bytes());
+    let entries: [(&str, Vec<u8>); 8] = [
+        ("P-RF-2", vec![0, 0, 0, 10, 0]),
+        ("P-PWR-1", vec![1, 2, 0, 0, 0, 0, 0, 255, 0, 1, 134, 160]),
+        ("P-PWR-5", vec![0, 1, 0, 2, 0, 3]),
+        ("P-SEN-1", sen1),
+        ("P-SEN-3", vec![0, 0, 0, 100, 0, 0, 0, 10, 0, 0, 0, 10]),
+        ("P-SEN-6", sen6),
+        ("P-RX-2", rx2),
+        ("P-ATU-1", vec![1]),
+    ];
+    let mut set = vec![0, 0, 0, 1, 3, b'c', b'a', b'l'];
+    for (id, v) in &entries {
+        set.push(id.len() as u8);
+        set.extend_from_slice(id.as_bytes());
+        set.extend_from_slice(&(v.len() as u16).to_be_bytes());
+        set.extend_from_slice(v);
+    }
+    let (st, p) = authed(&mut w, &mut s, HOST, 10, Command::SetCalibration, &set, 0);
+    assert_eq!((st, p.len(), p[32]), (Status::Ok, 33, 0), "taken; TX calibrated 0 in this build");
+    assert!(matches!(s.take_effects().as_slice(), [g7250_radio::mgmt::Effect::SetCalibration(_)]));
+    assert!(g7250_radio::calset::values::tx_bit_4_with(&set[8..], &g7250_safety::freeze::FREEZE_RULE.iter().filter(|e| e.1 == g7250_safety::freeze::Held::Build).map(|e| e.0).collect::<Vec<_>>()), "the same set with the build's part: 1");
+}
+
+#[test]
 fn calibration_refused_during_a_p2_session() {
     let mut s = Server::new();
     let mut w = World::new();
