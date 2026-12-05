@@ -87,8 +87,8 @@
 | 0083 | 0083 — DHCP again after a decline | 2 | 3 | network-interface: (top); network-interface: A1 Management channel; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0084 | 0084 — A band whose limit in force is 0 W is closed | 2 | 6 | network-interface: (top); network-interface: A1 Management channel; network-interface: A3 Safety behaviour visible on the network; network-interface: Field table and register map (B7, B8); network-interface: Management channel, ownership, safety (A1–A3); network-interface: Transmit (B10) |  |
 | 0085 | 0085 — Drive capped at the key, before RF | 2 | 3 | network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
-| 0086 | 0086 — One drive path for every TX source | 2 | 3 | network-interface: (top); network-interface: B10 Transmit (milestone M4); network-interface: Transmit (B10) |  |
-| 0087 | 0087 — The AM field of the 50 MHz band entry | 1 | 1 | network-interface: Annex P — Pending hardware parameters | proposed, not applied |
+| 0086 | 0086 — One drive path for every TX source | 2 | 2 | network-interface: B10 Transmit (milestone M4); network-interface: Transmit (B10) |  |
+| 0087 | 0087 — The AM field of the 50 MHz band entry | 1 | 3 | network-interface: (top); network-interface: Annex P — Pending hardware parameters; network-interface: B4 Capability block |  |
 | 0088 | 0088 — The arm opens nothing; the TX path check runs whenever unkeyed | 2 | 0 |  | proposed, not applied |
 | 0089 | 0089 — No separate start-up self-test in r1.0 | 2 | 0 |  | proposed, not applied |
 | 0090 | 0090 — When sensor plausibility is judged | 2 | 0 |  | proposed, not applied |

@@ -117,7 +117,7 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0084 | A band whose limit in force is 0 W is not a transmit range in force: no key, as outside the ranges | accepted (2026-12-05) |
 | 0085 | Drive capped from P-PWR-1 at every key, before RF; the closed loop stays as backstop | accepted (2026-12-05) |
 | 0086 | One drive path for every TX source (PTT I&Q, CWX, KEY); the tune cycle uses the tune power; its test bounded by L (amended) | accepted (2026-12-05) |
-| 0087 | AM field of the 50 MHz entry: 25 W, or P50 / 4 if lower, set with P-PWR-2 | proposed (2026-11-30) |
+| 0087 | AM field of the 50 MHz entry: 25 W, or P50 / 4 if lower, set with P-PWR-2 | accepted (2026-12-05) |
 | 0088 | The arm opens nothing; the key sequence opens the TX path; the TX path check runs whenever unkeyed, pausing for the key and unkey sequences (amended) | proposed (2026-11-30) |
 | 0089 | No separate start-up self-test in r1.0; start faults take the code of the check that finds them; code 18 reserved | proposed (2026-11-30) |
 | 0090 | Sensor plausibility once `tx` bit 4 = 1: missing and out of range at every read; stuck only where a change is expected | proposed (2026-11-30) |
@@ -153,7 +153,7 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0114 | Return to stock over the network in r1.0: no streaming installer; a foreign UPDATE_BEGIN gets 56 whatever F1 shows; the way back through the controller only; the deviation named in A1.8a item 3 | proposed (2026-12-01) |
 | 0115 | Run-time TX calibration in r1.0: r1.0 includes the run-time TX path, tx bit 4 from the stored set (A1.12 item 3), and is released only once M4 is closed (0036) | proposed (2026-12-01) |
 
-All numbers 0001–0115 are now in use; 0084–0086 are accepted (2026-12-05); 0087, 0088, 0089, 0090, 0091, 0092, 0093, 0094, 0095, 0096, 0097, 0098, 0099, 0100, 0101, 0102, 0103, 0104, 0105, 0106, 0107, 0108, 0109, 0110, 0111, 0112, 0113, 0114, 0115, 0113, 0114, 0115 are proposed, not accepted.
+All numbers 0001–0115 are now in use; 0084–0087 are accepted (2026-12-05); 0088, 0089, 0090, 0091, 0092, 0093, 0094, 0095, 0096, 0097, 0098, 0099, 0100, 0101, 0102, 0103, 0104, 0105, 0106, 0107, 0108, 0109, 0110, 0111, 0112, 0113, 0114, 0115, 0113, 0114, 0115 are proposed, not accepted.
 
 ## Open questions for ON8ST
 
