@@ -126,7 +126,7 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0093 | P-SYS-1 shown, or a mitigation decided, gates the first key on the radio | accepted (2026-12-05) |
 | 0094 | Annex P values marked unit or board; board values fixed in the spec and the build, never written over the network | accepted (2026-12-05) |
 | 0095 | Encodings of P-SEN-1 and P-PWR-2 fixed now (Annex P, "Proposed encodings (0095)") | accepted (2026-12-05) |
-| 0096 | P-SEN-5 out of the freeze rule | proposed (2026-11-30) |
+| 0096 | P-SEN-5 out of the freeze rule | accepted (2026-12-05) |
 | 0097 | One power calibration (P-SEN-1) for the safety core and the host | proposed (2026-11-30) |
 | 0098 | `GET_SENSORS_RAW` 0x0063: raw sensor words over the management channel, no session or authentication needed | proposed (2026-11-30) |
 
@@ -153,7 +153,7 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0114 | Return to stock over the network in r1.0: no streaming installer; a foreign UPDATE_BEGIN gets 56 whatever F1 shows; the way back through the controller only; the deviation named in A1.8a item 3 | proposed (2026-12-01) |
 | 0115 | Run-time TX calibration in r1.0: r1.0 includes the run-time TX path, tx bit 4 from the stored set (A1.12 item 3), and is released only once M4 is closed (0036) | proposed (2026-12-01) |
 
-All numbers 0001–0115 are now in use; 0084–0095 are accepted (2026-12-05); 0096, 0097, 0098, 0099, 0100, 0101, 0102, 0103, 0104, 0105, 0106, 0107, 0108, 0109, 0110, 0111, 0112, 0113, 0114, 0115, 0113, 0114, 0115 are proposed, not accepted.
+All numbers 0001–0115 are now in use; 0084–0096 are accepted (2026-12-05); 0097, 0098, 0099, 0100, 0101, 0102, 0103, 0104, 0105, 0106, 0107, 0108, 0109, 0110, 0111, 0112, 0113, 0114, 0115, 0113, 0114, 0115 are proposed, not accepted.
 
 ## Open questions for ON8ST
 

@@ -2,7 +2,7 @@
 
 - Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
 - Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0095, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0095 on 2026-12-05),
+  (`product-handover.md`); after 1.0 also 0067–0096, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0096 on 2026-12-05),
   listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
   radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
   gate G6 (0011).
@@ -4196,8 +4196,9 @@ from measurements, the safe placeholder in the last column applies. The measured
 unit are written as its calibration set (A1.12); fixing the encoding or a default of a value
 is a spec change, made in this table.
 
-**Freeze rule** (0035). Transmit stays disabled until every parameter of groups P-RF, P-PWR,
-P-SEN and P-TIM, and P-RX-2, P-TX-1, P-ATU-1, P-ANT-1 and P-SYS-9, is set (the configuration frame of P-RX-2
+**Freeze rule** (0035, 0096). Transmit stays disabled until every parameter of groups P-RF,
+P-PWR and P-TIM, P-SEN-1 to P-SEN-4, and P-RX-2, P-TX-1, P-ATU-1, P-ANT-1 and P-SYS-9, is set
+(P-SEN-5, the receive level in dBm, is for level 2 and not in the rule) (the configuration frame of P-RX-2
 may hold a transmit enable, [HIS] HIS 80): the RF path in transmit is only known
 once the ATU and antenna latches have known safe values ([HIS] HIS 85). Until then record `tx`
 bit 4 is 0, and every arm is rejected with `NOT_CALIBRATED` (Table B8-3; B10.2 item 3; part C
