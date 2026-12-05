@@ -178,14 +178,14 @@
   },
   {
    "id": "T-EMU-08",
-   "title": "a missing fixture skips",
+   "title": "a missing fixture skips (it needs a fixture name the runner never offers)",
    "reqs": [
     "runner"
    ],
    "target": "emulator",
    "scope": "v1.0",
    "needs": [
-    "sensor.set"
+    "never.offered"
    ]
   },
   {
