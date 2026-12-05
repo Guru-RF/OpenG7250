@@ -1133,7 +1133,9 @@ form its calibration set. It is written over this channel only.
    within a session (B4.7), with status 50 while TX is armed or keyed on any level, and with
    status 58 during a firmware update. A set is validated as a whole: an unknown parameter id,
    a value that does not decode, or a value beyond the hardware rating gets status 48 and
-   changes nothing.
+   changes nothing. A value of a parameter whose encoding Annex P does not yet fix does not
+   decode, whatever its bytes (item 5; Table M-5): the firmware neither stores it nor treats it
+   as opaque data.
 2. The set is stored in this firmware's own flash (the store of A1.8, "Store location") with a check value (A1.6 C-4); it is kept by
    `FACTORY_RESET` (Table A1-4) and by updates of this firmware, and lost by a return to stock
    (A1.8a item 3), so a host SHOULD read and keep it before one. Every write is logged with its
