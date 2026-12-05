@@ -465,3 +465,112 @@ fn rf_in_a_gap_after_t_blank_is_rf_not_keyed_with_break_in_and_inside_ptt_though
     }
 }
 
+// The relay tests (M4 step 3: A3.1b, A3.9a items 1-3a) with a simulated relay timing (`relays()`:
+// t_settle 10 ms, guard t_rf_off 5 ms). They run now through KeyPath::set_relays; the board has
+// no set_relays caller yet, so on the radio they wait for M4 step 3 and P-RF-1..3.
+
+fn relay_state(k: &KeyPath) -> crate::relays::PathState {
+    k.relays.as_ref().expect("relays set").state()
+}
+
+fn band_of(hz: u64) -> usize {
+    TX_RANGES.iter().position(|r| (r.0 as u64..=r.1 as u64).contains(&hz)).unwrap()
+}
+
+/// Keyed by PTT on `hz` through the relays: the edge at 0 waits t_settle, keyed at 10 ms.
+fn keyed_through_relays(hz: u64) -> (TxCore, KeyPath, Rf) {
+    let (mut tx, mut k, mut rf) = path();
+    k.set_relays(Some(relays()));
+    k.on_high_priority(Requests { ptt: true, duc0: Some(word(hz)), ..Default::default() }, 0, &mut tx, &ctx(), &mut rf);
+    k.poll_relays(10, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), Some(Source::Ptt));
+    (tx, k, rf)
+}
+
+#[test]
+fn a_retune_to_another_tx_band_while_keyed_unkeys_first_moves_no_relay_before_rf_is_gone_and_needs_a_new_edge_t_a3_09() {
+    // T-A3-09 (A3.9, A3.9a items 1, 3): keyed on 14.1 MHz, a packet with DUC0 at 21.2 MHz and PTT
+    // still 1: unkey with reason 6; the relays stay in the 14 MHz TX state until RF is gone (the
+    // guard time); the held PTT never keys; a new edge waits t_settle from its command and keys.
+    let hp = |hz: u64, on: bool| Requests { ptt: on, duc0: Some(word(hz)), ..Default::default() };
+    let (mut tx, mut k, mut rf) = keyed_through_relays(14_100_000);
+    k.on_high_priority(hp(21_200_000, true), 20, &mut tx, &ctx(), &mut rf);
+    assert_eq!((k.keyed(), reason(&k).0), (None, UnkeyReason::Retune as u32));
+    assert_eq!(relay_state(&k), crate::relays::PathState::Tx(band_of(14_100_000)), "no relay at the unkey");
+    for t in 21..40 {
+        k.poll_relays(t, &mut tx, &ctx(), &mut rf);
+        if t % 10 == 0 {
+            k.on_high_priority(hp(21_200_000, true), t, &mut tx, &ctx(), &mut rf);
+        }
+    }
+    assert_eq!(k.keyed(), None, "the held PTT never keys");
+    // A new edge at 40: the 21 MHz state is commanded now (RF long gone), keyed at 50.
+    k.on_high_priority(hp(21_200_000, false), 40, &mut tx, &ctx(), &mut rf);
+    k.on_high_priority(hp(21_200_000, true), 41, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.relay_wait(), Some(Source::Ptt));
+    assert_eq!(relay_state(&k), crate::relays::PathState::Tx(band_of(21_200_000)));
+    k.poll_relays(50, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), None, "1 ms before t_settle");
+    k.poll_relays(51, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), Some(Source::Ptt), "keyed t_settle after its command");
+}
+
+#[test]
+fn unkeyed_a_duc0_change_into_another_tx_band_moves_no_relay_t_a3_28() {
+    // T-A3-28 (A3.1b): the TX state is set at every key, not at a DUC0 change while unkeyed.
+    let (mut tx, mut k, mut rf) = path();
+    k.set_relays(Some(relays()));
+    let before = relay_state(&k);
+    for (t, hz) in [(0u64, 7_100_000u64), (10, 14_100_000), (20, 21_200_000)] {
+        k.on_high_priority(Requests { duc0: Some(word(hz)), ..Default::default() }, t, &mut tx, &ctx(), &mut rf);
+        k.poll_relays(t + 5, &mut tx, &ctx(), &mut rf);
+    }
+    assert_eq!((relay_state(&k), k.relay_wait(), k.keyed()), (before, None, None));
+}
+
+#[test]
+fn a_ptt_edge_10_ms_after_a_duc0_change_keys_t_settle_after_the_edge_never_refused_t_a3_29() {
+    // T-A3-29 (A3.9a item 3): a packet with DUC0 on another band and PTT 0, then the edge 10 ms
+    // later: the relays are commanded at the edge (not before) and the edge keys at t_settle
+    // after it, within the bound.
+    let (mut tx, mut k, mut rf) = path();
+    k.set_relays(Some(relays()));
+    k.on_high_priority(Requests { duc0: Some(word(21_200_000)), ..Default::default() }, 0, &mut tx, &ctx(), &mut rf);
+    k.on_high_priority(Requests { ptt: true, duc0: Some(word(21_200_000)), ..Default::default() }, 10, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.relay_wait(), Some(Source::Ptt));
+    k.poll_relays(19, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), None, "not before t_settle from the edge");
+    k.poll_relays(20, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), Some(Source::Ptt), "keyed at 20, never refused");
+}
+
+#[test]
+fn with_rf_gone_by_threshold_no_relay_moves_until_forward_power_is_below_p_rf_off_t_a3_19() {
+    // T-A3-19 (A3.9a item 1; P-RF-3 threshold mode): after an unkey no relay moves until forward
+    // power is below P_rf_off; an edge needing another state waits for it, then t_settle.
+    let t = crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: true, rf_gone: crate::relays::RfGoneBy::Threshold { p_rf_off_mw: 1_000, t_rf_off_us: 40_000 } };
+    let (mut tx, mut k, mut rf) = path();
+    k.set_relays(Some(crate::relays::Relays::new(t, crate::relays::PathState::Rx(0))));
+    let hp = |hz: u64, on: bool| Requests { ptt: on, duc0: Some(word(hz)), ..Default::default() };
+    let fwd = |k: &mut KeyPath, tx: &mut TxCore, rf: &mut Rf, t: u64, mw: u32| {
+        k.on_sample(Sample { now_ms: t, fwd_mw: Some(mw), ..Default::default() }, false, tx, rf);
+    };
+    k.on_high_priority(hp(14_100_000, true), 0, &mut tx, &ctx(), &mut rf);
+    k.poll_relays(10, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), Some(Source::Ptt));
+    fwd(&mut k, &mut tx, &mut rf, 15, 50_000);
+    k.on_high_priority(hp(14_100_000, false), 20, &mut tx, &ctx(), &mut rf);
+    // RF still above P_rf_off: a new edge for 21 MHz waits, no relay moves.
+    fwd(&mut k, &mut tx, &mut rf, 21, 5_000);
+    k.on_high_priority(hp(21_200_000, true), 22, &mut tx, &ctx(), &mut rf);
+    k.poll_relays(25, &mut tx, &ctx(), &mut rf);
+    assert_eq!(relay_state(&k), crate::relays::PathState::Tx(band_of(14_100_000)), "RF not gone: no relay");
+    // Below P_rf_off at 30: commanded, keyed t_settle later.
+    fwd(&mut k, &mut tx, &mut rf, 30, 999);
+    k.poll_relays(30, &mut tx, &ctx(), &mut rf);
+    assert_eq!(relay_state(&k), crate::relays::PathState::Tx(band_of(21_200_000)));
+    k.poll_relays(39, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), None);
+    k.poll_relays(40, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), Some(Source::Ptt));
+}
