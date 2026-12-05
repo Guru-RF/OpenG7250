@@ -1206,6 +1206,21 @@ mod tests {
     }
 
     #[test]
+    fn a_receive_frequency_outside_the_range_is_tuned_as_sent_without_refusal_or_clamp_b6_8() {
+        // rx_range is 0.5-30 MHz and 50-54 MHz (B4.8); outside it DDC0 is tuned as requested
+        // (B6.8; B11.8), so the word goes unchanged into the set-up DDC0 runs with (ddc::want),
+        // which rx_frame::config_frame writes as it is.
+        let w = |hz: u64| ((hz << 32) / 122_880_000) as u32;
+        let d = Ddc { enable: true, rate_ksps: 192, size: 24 };
+        for word in [0, w(100_000), w(499_999), w(30_000_001), w(40_000_000), w(54_000_001), w(61_440_000), u32::MAX] {
+            let mut s = Session::new();
+            s.on_cnc(A, CnC::HighPriority, &hp_tuned(true, word), 0, true);
+            assert_eq!(s.ddc0_word, Some(word), "{word:#010x}");
+            assert_eq!(crate::ddc::want(crate::stream::RUNNING, Some(d), s.ddc0_word), Some(crate::ddc::Setup { ksps: 192, word }));
+        }
+    }
+
+    #[test]
     fn the_board_routing_of_stops_and_stale_packets_0108_and_b5_6() {
         // fw review L3: the routing p2.rs uses (hp_before_session), with a key path that keys.
         use g7250_safety::keypath::{KeyPath, Keyer, Requests, UnkeyReason};
