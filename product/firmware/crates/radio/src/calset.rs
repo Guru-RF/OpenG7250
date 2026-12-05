@@ -541,6 +541,15 @@ pub fn p_sen_3(v: &[u8]) -> Result<g7250_safety::limits::RfNotKeyed, Bad> {
     Ok(g7250_safety::limits::RfNotKeyed { threshold_mw: be(&v[0..]), t_blank_ms: ms(be(&v[4..])), min_gap_ms: ms(be(&v[8..])) })
 }
 
+/// The "RF while not keyed" row of a stored set: its P-SEN-3, when the set also holds a valid
+/// P-SEN-1 (the check runs with the forward-power sensor once P-SEN-1 is set; Table P-1). P-SEN-3
+/// is a unit value until a spec change marks it board (0094 point 6). `None` otherwise.
+pub fn rf_not_keyed_of_set(set: &[u8]) -> Option<g7250_safety::limits::RfNotKeyed> {
+    let h = payload::parse_set_calibration(set).ok()?;
+    p_sen_1(h.entries).ok().flatten()?;
+    p_sen_3(payload::calibration_value(h.entries, "P-SEN-3")?).ok()
+}
+
 /// P-PWR-5 of a stored set as `SET_CALIBRATION` gave it, complete or not; `None` if there is no
 /// set or it holds none (a measurement build keys with it under the flag, 0112).
 pub fn p_pwr_5_of_set(set: &[u8]) -> Option<[u16; 3]> {
@@ -1334,5 +1343,21 @@ mod tests {
         assert!(p_sen_3(&[0u8; 12]).is_err(), "times of 0");
         // This build holds neither yet.
         assert!(values::BUILD_P_SEN_2.is_none() && values::BUILD_P_SEN_3.is_none());
+    }
+
+    #[test]
+    fn rf_while_not_keyed_is_live_once_the_set_holds_p_sen_1_and_p_sen_3() {
+        // A3.9a item 6; Table P-1's P-SEN-3 row: the check runs with the forward-power sensor once
+        // P-SEN-1 is set, and needs P-SEN-3's threshold and t_blank; tx bit 4 is not waited for.
+        let p3 = [&50u32.to_be_bytes()[..], &1_500u32.to_be_bytes(), &20_000u32.to_be_bytes()].concat();
+        let both = set(&[("P-SEN-1", &p_sen_1_value()), ("P-SEN-3", &p3)]);
+        assert_eq!(rf_not_keyed_of_set(&both), Some(g7250_safety::limits::RfNotKeyed { threshold_mw: 50, t_blank_ms: 2, min_gap_ms: 20 }));
+        assert_eq!(rf_not_keyed_of_set(&set(&[("P-SEN-3", &p3)])), None, "no P-SEN-1: no forward law, no check");
+        assert_eq!(rf_not_keyed_of_set(&set(&[("P-SEN-1", &p_sen_1_value())])), None, "no P-SEN-3: no threshold");
+        assert_eq!(rf_not_keyed_of_set(&[]), None);
+        // When the sensors are read every read period (spec's answer on protocol 3 and 0090).
+        use crate::telemetry::regular_reads;
+        assert!(!regular_reads(false, false, false), "TX disabled, no flag, no live check: on demand");
+        assert!(regular_reads(true, false, false) && regular_reads(false, true, false) && regular_reads(false, false, true));
     }
 }

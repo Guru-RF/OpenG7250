@@ -441,7 +441,11 @@ impl KeyPath {
     #[cfg(feature = "measurement")]
     pub fn set_measurement(&mut self, flag: Option<(u32, u8)>) {
         self.measurement = flag;
+        // The RF-while-not-keyed row comes from the stored set (P-SEN-1, P-SEN-3), not the flag:
+        // kept as it is.
+        let rf = self.limits.rf_not_keyed_row();
         self.limits.set_thresholds(if flag.is_some() { crate::limits::Thresholds::provisional() } else { crate::limits::Thresholds::PENDING });
+        self.limits.set_rf_not_keyed(rf);
     }
 
     /// The measurement flag in force (0105).
@@ -2226,6 +2230,20 @@ mod tests {
         k.tune_drive = 255;
         k.atu_tune(1, 10, &mut tx, &c, &mut rf).unwrap();
         assert_eq!(k.drive_in_force(), 255, "the tune cycle at L");
+    }
+
+    #[cfg(feature = "measurement")]
+    #[test]
+    fn the_measurement_flag_keeps_the_rf_while_not_keyed_row_of_the_stored_set() {
+        // The row comes from the set (P-SEN-1, P-SEN-3), not the flag: setting and clearing the
+        // flag changes the other rows only.
+        let (_tx, mut k, _rf) = path();
+        let r = crate::limits::RfNotKeyed { threshold_mw: 50, t_blank_ms: 2, min_gap_ms: 20 };
+        k.limits.set_rf_not_keyed(Some(r));
+        k.set_measurement(Some((5_000, 25)));
+        assert_eq!(k.limits.rf_not_keyed_row(), Some(r));
+        k.set_measurement(None);
+        assert_eq!(k.limits.rf_not_keyed_row(), Some(r));
     }
 
     #[cfg(feature = "measurement")]

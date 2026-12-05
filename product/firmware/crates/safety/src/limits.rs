@@ -173,6 +173,10 @@ pub struct SupplyLimits {
 
 /// Sensor plausibility row (Table A3-2): a sensor missing or out of range gives `FAULT`
 /// `SENSOR_IMPLAUSIBLE` (class 2, A3.5). The detection times are P-SEN-2 (HIS-11, Table P-1).
+/// Judged by time, not by a count of readings (protocol 3 step 5): out of range at the first
+/// reading outside the range; missing after P-SEN-2's detection time with no reading; stuck after
+/// that time unchanged where a change is expected. So the detection time is P-SEN-2's own value,
+/// acted on at the first read after it, at most one read period late.
 /// "Stuck" is judged only where the value is expected to change (Table A3-2, 0090 item 3): forward
 /// and reflected power while RF is commanded, PA temperature and supply voltage over P-SEN-2's
 /// detection time; a sensor without a P-SEN-2 detection time is not judged stuck.
@@ -321,6 +325,18 @@ impl Limits {
     /// New thresholds in force (a tier changed, A3.4 rule 2); the state of the rows is kept.
     pub fn set_thresholds(&mut self, th: Thresholds) {
         self.th = th;
+    }
+
+    /// The "RF while not keyed" row alone (A3.9a item 6): live as soon as the stored set holds
+    /// P-SEN-1 and P-SEN-3, even with `tx` bit 4 = 0 (Table P-1's P-SEN-3 row; spec's answer to
+    /// fw-m2 on protocol 3); `None` while either is missing.
+    pub fn set_rf_not_keyed(&mut self, r: Option<RfNotKeyed>) {
+        self.th.rf_not_keyed = r;
+    }
+
+    /// The "RF while not keyed" row in force.
+    pub fn rf_not_keyed_row(&self) -> Option<RfNotKeyed> {
+        self.th.rf_not_keyed
     }
 
     /// The continuous transmission ended (an unkey after which the T/R path returns to receive,

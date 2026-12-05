@@ -278,6 +278,8 @@ impl P2 {
         g7250_radio::record::apply_sen(&mut self.regs.record, g7250_radio::calset::record_cal_of_set(set).as_ref());
         // 0095 point 6: SENSOR_VALID's power and supply bits follow the record's constants.
         crate::telemetry::set_p_sen_1(g7250_radio::calset::p_sen_1_of_set(set));
+        // "RF while not keyed" is live once the set holds P-SEN-1 and P-SEN-3 (A3.9a item 6).
+        self.key.limits.set_rf_not_keyed(g7250_radio::calset::rf_not_keyed_of_set(set));
         // 0112: P-PWR-5 of the stored set, for a measurement build's key under the flag.
         #[cfg(feature = "measurement")]
         crate::measurement::set_bias_of_set(set);
@@ -622,6 +624,11 @@ impl P2 {
     /// the net loop may sleep longer.
     /// The DRDY reader still on also needs it: the tick stops it and clears the ring after a
     /// session end, so no sample from before the end goes out in a later session.
+    /// The sensors are read every read period, session or not (telemetry::regular_reads).
+    pub fn sensors_regular(&self) -> bool {
+        g7250_radio::telemetry::regular_reads(self.tx.calibrated(), self.tx.measurement_active(), self.key.limits.rf_not_keyed_row().is_some())
+    }
+
     pub fn needs_tick(&self) -> bool {
         self.session.running() || self.record_pending() || self.notice.is_some() || crate::rx::on()
     }
