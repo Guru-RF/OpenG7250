@@ -2,14 +2,16 @@
 
 **Evidence:** pins and SPI settings from g7250-base `main_unit/docs/peripherals.md`
 (SPI6 section, VERIFIED in the firmware analysis, **rests on disassembly**);
-register compatibility per the CH394 datasheet (WCH CH394DS1). Emulator (re/emu
+register layout per the CH394 datasheet (WCH CH394DS1 V1.2). CH394DS1 never names
+the W5500: every "as on the W5500" below is our own comparison of the two
+published register maps, not a claim of the CH394's maker. Emulator (re/emu
 B2): a W5500-register-compatible model on SPI6 with CS on PG15 is accepted by the
 factory image; this shows consistency with a model built from the disassembly,
 not hardware evidence.
 
-- The Main's LAN controller is a **CH394** (W5500-register-compatible, per its
-  datasheet) on **SPI6**, used by nothing else on that bus (HIGH). The LAN
-  connector is on the Main unit (HIGH).
+- The Main's LAN controller is a **CH394** (its register map matches the
+  W5500's, by our comparison; CH394DS1 does not say so) on **SPI6**, used by
+  nothing else on that bus (HIGH). The LAN connector is on the Main unit (HIGH).
 
 | Signal | Pin | Notes | Tag |
 | --- | --- | --- | --- |
@@ -20,16 +22,17 @@ not hardware evidence.
 
 - **MAC address (F2-Q3):** the CH394 provides the MAC address in its own
   register set after reset; the factory firmware does not store one in the
-  EEPROM (HIGH, firmware analysis). Whether the value is unique per unit is
-  **not known**: compare two units or check the CH394 datasheet
-  (`90-needs-hardware.md`).
-- **Reset timing (F2-Q1):** the CH394 manual (WCH CH394DS1 V1.2, §10.4.3)
-  gives a window of 12–19 ms after RST# goes high in which the chip must not be
-  accessed (VERIFIED, datasheet). The minimum RST# low time is open: to be
-  taken from CH394DS1 (`90-needs-hardware.md`).
+  EEPROM (HIGH, firmware analysis). The CH394 leaves the factory with an
+  IEEE-assigned MAC address burned in (CH394DS1 V1.2, §7.1.4, p11; VERIFIED,
+  datasheet), so each unit has its own. Reading it on two units is the radio
+  check (`90-needs-hardware.md`).
+- **Reset timing (F2-Q1):** CH394DS1 V1.2, §10.4.3, table 10-6, p36
+  (VERIFIED, datasheet): RST# low for at least 1 us; after RST# goes high, or
+  after a reset command, 12–19 ms (typical 15) before the host may access the
+  chip; from power-on, 27–35 ms (typical 30).
 - **SCK:** 62 MHz in SPI mode 0 or 3 is the chip's limit only (WCH CH394
-  manual CH394DS1 V1.2, chapter 1, features list: "SPI device interface up to
-  62 MHz"; the page number is not checked here; VERIFIED, datasheet). The board
+  manual CH394DS1 V1.2, chapter 1, features list, p2: "SPI device interface up
+  to 62 MHz"; VERIFIED, datasheet). The board
   link (traces, connector, MCU pins) is not measured, so the safe bound is the
   lower value: about 17 MHz, the upper value seen in use on the board link
   (MEDIUM), until the link is measured.
@@ -38,17 +41,17 @@ not hardware evidence.
   (W5500 VERSIONR reads 0x04; do not rely on it). The documented software reset
   is MODE bit 7 (0x0000, §7.1.1); writing 0x0039 has no documented effect.
   The CH394 adds CHIP_CONFIG at 0x003E (IPv4/IPv6 select).
-- **PHY status:** the register offsets, including the PHY configuration
-  register at 0x002E, match the W5500 map (HIGH, firmware analysis; the check
-  against CH394DS1 table 6-1 is open); the bit layout (link, speed, duplex) as
-  on the W5500 is MEDIUM.
+- **PHY status:** the PHY configuration register PHY_CFG is at 0x002E, and its
+  bit layout is the W5500's: bit 7 reset, bit 6 mode source, bits 5–3 mode,
+  bit 2 duplex, bit 1 speed, bit 0 link (CH394DS1 V1.2, §7.1.15, table 7-6,
+  pp13–14; VERIFIED, datasheet; the W5500 side is our comparison).
 - **INT# pull-up (F2-Q4):** a board pull-up on PC13 is not known; use the
   MCU's internal pull-up unless one is found (`90-needs-hardware.md`).
-- **Destination address of a received UDP datagram (F2-Q5):** the
-  W5500-compatible receive header carries only the source address, source
-  port and length. Whether the CH394 reports the destination (unicast,
-  directed or limited broadcast) in any register is **not known** from the
-  sources here; it needs the full CH394 manual or a test on the radio
+- **Destination address of a received UDP datagram (F2-Q5):** the 8-byte
+  header the CH394 puts before each received UDP datagram holds the source IP
+  address, source port and length, and no destination (CH394DS1 V1.2, §12.2.4,
+  p39; VERIFIED, datasheet). Whether the chip reports the destination anywhere
+  else (unicast, directed or limited broadcast) is a test on the radio
   (`90-needs-hardware.md`).
 - Network behaviour (addressing, ports, protocols) is defined by the product
   spec, not here.

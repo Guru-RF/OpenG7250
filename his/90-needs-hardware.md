@@ -19,10 +19,10 @@ statements in the other sections stay as tagged there.
 | F1-Q6: AXI SRAM size | 320 KiB (HIGH, `10-reset-clock.md`). | Option bytes (TCM/AXI sharing) in step 2. |
 | F4-Q1, F4-Q4, F4-Q5: FPGA bus timing and behaviour | Strobes active high, read data while STB high, big-endian 24-bit values, DRDY most likely rising (all MEDIUM, `80-rf-fpga.md`); set-up, strobe width, release of D0–D7, I/Q order, late-read behaviour unknown. | Logic-analyser capture of PE0–PE10 on the radio running the factory firmware (read only), including a known receive signal to tell I from Q, under the signal-generator rule below. |
 | F4-Q2, F4-Q3: 0x01 frame fields, DDC0's NCO word | Layout known (`80-rf-fpga.md`); byte 0 and bytes 9–18 meanings and safe values, spectral-inversion flag, DDC0's word unknown. | The same capture with settings changes (frequency, rate) and a known signal on the antenna input, under the signal-generator rule below; FPGA documentation if it can be had. |
-| F2-Q1: CH394 minimum RST# low time | Not yet taken from the datasheet (`40-ethernet.md`); the maximum SPI clock is closed (62 MHz, CH394DS1). | From CH394DS1 (not a radio measurement). |
-| F2-Q2, F2-Q3: CH394 version value, MAC uniqueness | CHIPV at 0x0039; MAC read from the chip (`40-ethernet.md`). | Read CHIPV and the MAC on two units. |
+| F2-Q1: CH394 minimum RST# low time | Closed: at least 1 us, power-on to access 27–35 ms (CH394DS1 table 10-6; `40-ethernet.md`); the maximum SPI clock is closed (62 MHz, CH394DS1). | None (datasheet). |
+| F2-Q2, F2-Q3: CH394 version value, MAC uniqueness | CHIPV at 0x0039; MAC read from the chip, IEEE-assigned at the factory (CH394DS1 §7.1.4; `40-ethernet.md`). | Read CHIPV and the MAC on two units. |
 | F2-Q4: INT# board pull-up | Unknown; use the MCU's internal pull-up unless one is found (`40-ethernet.md`). | Resistance check on PC13 with power off. |
-| F2-Q5: destination address of received UDP | The W5500-style header has the source only (`40-ethernet.md`). | The full CH394 manual, or a test: send to unicast, directed and limited broadcast and compare what the chip reports. |
+| F2-Q5: destination address of received UDP | The receive header has the source only (CH394DS1 §12.2.4; `40-ethernet.md`). | A test: send to unicast, directed and limited broadcast and compare what the chip reports. |
 
 **Signal-generator rule (F4 rows).** A generator connects to an antenna port
 only through an attenuator rated for the radio's full transmit power, or it

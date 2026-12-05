@@ -8,7 +8,8 @@ linked by a serial line over the CTRL cable.
 **Conventions.** Confidence tags (VERIFIED/HIGH/HYPOTHESIS) mirror the source.
 Every section states its evidence: an emulator observation (`re/emu`), a public
 datasheet, or, where that is all there is, that the fact rests on disassembly
-(`re/analysis`, g7250-base). Never stock firmware code or behaviour.
+(`re/analysis`; "g7250-base", still named in some sections, is the former name
+of that data, now `re/analysis/`). Never stock firmware code or behaviour.
 
 **Process.** Candidate facts come from the RE side (`re/analysis`, `re/emu`),
 pass the gate review (kept on the RE side: hardware fact, not stock behaviour),
