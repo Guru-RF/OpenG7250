@@ -53,8 +53,12 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 - 0116 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0117 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0118 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0119 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0120 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0073, 0074, 0075, 0076, 0077, 0078 accepted by ON8ST on 2026-11-22.
 
+- 0120 (accepted 2026-12-05): at every start each stored calibration entry is checked as a write would be now; failing entries count as not held and are logged, the rest are used, and the stored set is kept unchanged. A1.12 item 2, A1.7; T-A1-108.
+- 0119 (accepted 2026-12-05): a set value is checked against a rule joining it to a board value of the build (P-SEN-3's threshold at or below `P_rf_off`, in P-RF-3 mode 0 only): 48 at the write while the build holds P-RF-3, not held at start. A1.12 items 1 and 3, Table P-1 P-SEN-3; T-A1-107.
 - 0118 (accepted 2026-12-05): a `LIMIT_FWD_POWER` write is looser only above the loosest band's persistent value; the limit in force stays per band; the answer shows the band of DUC0's frequency. A3.4 rule 2, Table B8-2; T-A3-03, T-B8-20; T-A3-78.
 - 0117 (accepted 2026-12-05): when the CH394 gives no usable MAC address (all zeros, all ones, a group address), the radio uses a locally administered unicast address derived from the MCU's unique id, stable per unit and build, and logs it. B3.6, discovery reply bytes 5–10, A1.7, P-NET-2; T-B3-35.
 - 0116 (accepted 2026-12-05): in P-RF-3's threshold mode, `t_rf_off` is the measured bound on the RF decay to `P_rf_off`; it bounds the wait of A3.9a item 3 and enters the 98.75 ms check, while RF still counts as gone only below `P_rf_off`. Table P-1 (P-RF-3), A3.9a item 3; protocol 4 step 5.
@@ -281,6 +285,8 @@ Clarifications that change no decision, each with its commit on `spec/draft`:
 - Table B8-3, stream reasons: the order ranks only the reasons that apply to a stream; each
   General-packet refusal applies to the streams its section names, so the wideband byte takes none
   (2026-12-05).
+- Table P-4, P-RF-3: `P_rf_off` is above 0 in mode 0 and `t_rf_off` above 0 in both modes; such a
+  value gets 48 (fw-m2's review) (2026-12-05).
 - Table P-4, P-SEN-6: a linear law's scale is not 0; such a value gets 48 (fw review L5)
   (2026-12-05).
 - Table P-4: the P-SEN-6 row, the encoding of 0102 point 4 (accepted 2026-12-05), which the
