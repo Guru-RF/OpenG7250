@@ -51,7 +51,15 @@ pub struct Mgmt {
     pending_reset: Option<PendingReset>,
     /// A1.6, A1.9: an address change made while RF was present: applied once RF is gone
     pending_address: Option<(Ipv4Addr, Ipv4Addr)>,
+    /// 0121: the address the store holds from Set IP (None: the start address), the newest Set IP address whose
+    /// store write waits (at most one write per 60 s, none while a P2 session runs), and the writes' times (us)
+    pub setip_stored: Option<(Ipv4Addr, Ipv4Addr)>,
+    pub setip_pending: Option<(Ipv4Addr, Ipv4Addr)>,
+    pub setip_writes: Vec<u64>,
 }
+
+/// 0121: Set IP's store writes at most once per 60 s.
+pub const SETIP_WRITE_GAP_US: u64 = 60 * S;
 
 #[derive(Debug, Clone)]
 struct PendingReset {
@@ -200,6 +208,9 @@ impl Mgmt {
             inst: None,
             pending_reset: None,
             pending_address: None,
+            setip_stored: None,
+            setip_pending: None,
+            setip_writes: Vec::new(),
             more: false,
         }
     }
@@ -216,6 +227,29 @@ impl Mgmt {
         self.holder = None;
         self.challenges.clear();
         self.stored.clear();
+    }
+
+    /// 0121: a Set IP's address, applied already, to be stored: at once where no Set IP write was made in the last
+    /// 60 s and no P2 session runs, else when both hold (tick); nothing where it equals the stored one.
+    pub fn setip_store(&mut self, r: &mut Radio, new: (Ipv4Addr, Ipv4Addr)) {
+        self.setip_pending = Some(new);
+        self.setip_try_write(r);
+    }
+
+    fn setip_try_write(&mut self, r: &mut Radio) {
+        let Some(p) = self.setip_pending else { return };
+        let stored = self.setip_stored.unwrap_or((r.cfg.ip, r.cfg.netmask));
+        if p == stored {
+            self.setip_pending = None;
+            return;
+        }
+        let gap_ok = self.setip_writes.last().map_or(true, |t| r.now.saturating_sub(*t) >= SETIP_WRITE_GAP_US);
+        if gap_ok && r.session.is_none() {
+            self.setip_pending = None;
+            self.setip_stored = Some(p);
+            self.setip_writes.push(r.now);
+            r.logf(&format!("store: Set IP address {} {} written (0121)", p.0, p.1));
+        }
     }
 
     pub fn on_reset(&mut self, now: u64) {
@@ -252,6 +286,7 @@ impl Mgmt {
     pub fn tick(&mut self, r: &mut Radio, out: &mut Vec<Tx>) {
         // write-session idle timeout is checked lazily at the next request
         let now = r.now;
+        self.setip_try_write(r); // 0121: a waiting Set IP store write once its 60 s have passed and no session runs
         // A1.9 steps 2-5: the commanded reset waits for RF gone, then replies (status 0, stored) and resets; RF not gone
         // within t_reset_wait = 2 s of the unkey refuses it with 59 (the radio's own check; A3.9a item 1a)
         if let Some(a) = self.pending_address {
@@ -895,6 +930,8 @@ impl Mgmt {
             // factory values; the C-3 limits (persistent_limits, band_limits) are kept
             self.conf = Conf { band_limits: self.conf.band_limits, ..Conf::factory() };
             r.addr = (r.cfg.ip, r.cfg.netmask);
+            self.setip_pending = None;
+            self.setip_stored = None;
             self.upd = None;
             r.reset("software", Some("restart: factory-reset"));
         } else {
@@ -1313,6 +1350,11 @@ impl Mgmt {
             }
         }
         r.persistent_limits = limits;
+        if (c.addr_mode, c.addr, c.mask, c.gw) != (self.conf.addr_mode, self.conf.addr, self.conf.mask, self.conf.gw) {
+            if self.setip_pending.take().is_some() {
+                r.logf("store: the waiting Set IP write cancelled by a C-1 change (0121)");
+            }
+        }
         self.conf = c;
         if r.c3_lost && seen == EVERY_C3 {
             r.c3_lost = false; // the loosening from 0 W is logged above (A1.6 C-3)

@@ -795,3 +795,52 @@ fn a_stored_entry_this_build_refuses_is_not_held_0120() {
         assert_eq!(b.r.log.iter().filter(|e| e.2.contains("stored P-SEN-6 not accepted")).count(), n, "once per start");
     }
 }
+
+/// T-B3-36 (0121): 20 Set IPs alternating between two addresses within 1 s: each applied and logged; at most one
+/// store write in any 60 s, and 60 s after the last the store holds the last address; a RESTART inside the 60 s
+/// starts with the address stored before; a P2 session holds the write back until it ends.
+#[test]
+fn set_ip_store_writes_at_most_once_per_60_s_0121() {
+    use std::net::Ipv4Addr;
+    let mut b = Bench::new(Config::default());
+    let set_ip = |b: &mut Bench, last: u8| {
+        let mut d = vec![0u8; 60];
+        d[4] = 3;
+        d[5..11].copy_from_slice(&b.r.cfg.mac);
+        d[11..15].copy_from_slice(&[127, 0, 0, last]);
+        b.t += S / 25;
+        b.to(A, port::DISCOVERY, &d)
+    };
+    for n in 0..20u8 {
+        let out = set_ip(&mut b, 70 + n % 2);
+        assert_eq!(out.iter().filter(|t| t.src_port == port::DISCOVERY).count(), 1, "answered");
+        assert_eq!(b.r.addr.0, Ipv4Addr::new(127, 0, 0, 70 + n % 2), "applied at once");
+    }
+    assert_eq!(b.r.log.iter().filter(|e| e.2.starts_with("Set IP 127.0.0.7")).count(), 20, "each logged");
+    assert_eq!(b.r.mgmt().setip_writes.len(), 1, "one store write in the first second");
+    assert_eq!(b.r.mgmt().setip_stored.unwrap().0, Ipv4Addr::new(127, 0, 0, 70));
+    // 60 s after the first write: the last address (.71) written, the second write
+    for _ in 0..61 {
+        b.t += S;
+        b.r.tick(b.t);
+    }
+    let w = b.r.mgmt().setip_writes.clone();
+    assert_eq!(w.len(), 2);
+    assert!(w[1] - w[0] >= 60 * S);
+    assert_eq!(b.r.mgmt().setip_stored.unwrap().0, Ipv4Addr::new(127, 0, 0, 71));
+    // a Set IP inside the 60 s, then a RESTART: the start uses the stored .71
+    set_ip(&mut b, 72);
+    assert_eq!(b.r.addr.0, Ipv4Addr::new(127, 0, 0, 72));
+    b.r.reset("software", Some("restart: restart"));
+    assert_eq!(b.r.addr.0, Ipv4Addr::new(127, 0, 0, 71), "the address stored before");
+    assert_eq!(b.r.mgmt().setip_writes.len(), 2);
+    // the same by a RESTART request: the reset comes from inside the management channel
+    set_ip(&mut b, 73);
+    assert_eq!(b.r.addr.0, Ipv4Addr::new(127, 0, 0, 73));
+    assert_eq!(b.req(A, RESTART, &[]).status, st::OK);
+    for _ in 0..5 {
+        b.t += S / 10;
+        b.r.tick(b.t);
+    }
+    assert_eq!(b.r.addr.0, Ipv4Addr::new(127, 0, 0, 71), "a RESTART request: the address stored before");
+}

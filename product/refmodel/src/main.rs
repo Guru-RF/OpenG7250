@@ -644,6 +644,10 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
             ("keyed", J::Bool(r.tx.keyed)),
             ("resets", J::Num(r.resets as f64)),
             ("ip", J::Str(Ipv4Addr::from(r.cfg.ip).to_string())),
+            // 0121 (T-B3-36): the address in use, the one the store holds, and the times of Set IP's store writes
+            ("addr", J::Str(r.addr.0.to_string())),
+            ("stored_addr", J::Str(r.mgmt().setip_stored.map_or(r.cfg.ip, |a| a.0).to_string())),
+            ("setip_writes_us", J::Arr(r.mgmt().setip_writes.iter().map(|t| J::Num(*t as f64)).collect())),
         ])),
         _ => err(&format!("fixture:{op} not offered")),
     }

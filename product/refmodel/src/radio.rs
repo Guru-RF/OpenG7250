@@ -501,6 +501,9 @@ pub struct Radio {
     pub c3_lost: bool,
     /// model fixture c3.lose: the C-3 record cannot be read at the next start (0072)
     pub c3_unreadable: bool,
+    /// 0121: a reset came while the management state was taken out (a reset from inside a request): the restore of
+    /// the stored Set IP address is done when it is put back
+    setip_reset_due: bool,
     /// a start with C-3 lost has set the band limits to 0 W where the management state was out
     c3_zero_due: bool,
     /// model fixture reset.flags: the reset flags of the next start (0068 addendum)
@@ -739,6 +742,7 @@ impl Radio {
             store_full: false,
             c3_lost: false,
             c3_unreadable: false,
+            setip_reset_due: false,
             c3_zero_due: false,
             next_flags: None,
             hw: Hw::default(),
@@ -2190,6 +2194,7 @@ impl Radio {
         };
         let mut m = self.mgmt.take().expect("management state");
         m.set_address(self, new);
+        m.setip_store(self, new); // 0121: applied at once; the store write at most once per 60 s
         self.put_mgmt(m);
     }
 
@@ -3393,6 +3398,18 @@ impl Radio {
     /// The management state, outside a management request or tick.
     /// Put the management state back after a request or tick, and apply what a start did meanwhile.
     fn put_mgmt(&mut self, m: Mgmt) {
+        if std::mem::take(&mut self.setip_reset_due) {
+            return self.put_mgmt_after_reset(m);
+        }
+        self.mgmt = Some(m);
+        self.apply_c3_lost();
+    }
+
+    /// 0121 at a start: a Set IP store write still waiting is dropped, and the start uses the last stored address.
+    fn put_mgmt_after_reset(&mut self, mut m: Mgmt) {
+        if m.setip_pending.take().is_some() {
+            self.addr = m.setip_stored.unwrap_or((self.cfg.ip, self.cfg.netmask));
+        }
         self.mgmt = Some(m);
         self.apply_c3_lost();
     }
@@ -3531,6 +3548,11 @@ impl Radio {
         // may lie before this tick's time after time.advance) resets the channel's state itself
         if let Some(m) = self.mgmt.as_mut() {
             m.on_reset(self.now);
+        }
+        // 0121: a reset while a Set IP store write waits starts with the last stored address (A1.6 C-1)
+        match self.mgmt.take() {
+            Some(m) => self.put_mgmt_after_reset(m),
+            None => self.setip_reset_due = true, // from inside a request: done when the state is put back
         }
         self.logf(&format!("start after {cause}: log {}", if kept { "kept" } else { "lost" }));
         for l in boot_lines {

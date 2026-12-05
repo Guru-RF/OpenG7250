@@ -343,3 +343,71 @@ def t_b3_34(ctx: Ctx):
         dhcp_case(ctx, s, "Set IP 0.0.0.0", mac)
     finally:
         end(ctx, s)
+
+
+SETIP_GAP_S = 60.0  # 0121: Set IP's store writes at most once per 60 s
+
+
+@test("T-B3-36")
+def t_b3_36(ctx: Ctx):
+    """0121 (B3.9; A1.6 C-1): 20 Set IPs alternating between two addresses within 1 s (reference model): each is
+    applied and logged; the store gets at most one Set IP write in any 60 s, and 60 s after the last Set IP it holds the
+    last address; a RESTART inside the 60 s starts with the address stored before. The model's state.dump gives the
+    address in use, the stored one and the times of Set IP's store writes; the start address is put back."""
+    from .t_mgmt import secret_of
+    from .t_update import advance, updating
+    for fx in ("state.dump", "time.advance"):
+        ctx.need(fx)
+    s = secret_of(ctx)
+    mac = mac_of(ctx)
+    dump = lambda: ctx.fixture("state.dump") or {}
+    d0 = dump()
+    start = d0.get("addr")
+    if not start or "stored_addr" not in d0:
+        ctx.part("the model's state.dump gives no address in use or stored address (0121): not run")
+        return
+    net = start.rsplit(".", 1)[0]
+    a, b = f"{net}.70", f"{net}.71"
+    w0 = len(d0.get("setip_writes_us", []))
+    n0 = log_mark(ctx, s)
+    src = ctx.net.hosts[0]["ip"]
+    replies, applied = 0, 0
+    with Host(ctx.net) as h:
+        t0 = time.monotonic()
+        for i in range(20):
+            ip = a if i % 2 == 0 else b
+            h.send(PORT_DISC, setip(mac, ip), "unicast")
+            replies += len(h.recv(0.03, PORT_DISC))
+            applied += dump().get("addr") == ip
+        took = time.monotonic() - t0
+        replies += len(h.recv(0.2, PORT_DISC))
+    ctx.check("the 20 Set IPs sent within 1 s", took < 1.0, f"{took:.2f} s")
+    ctx.eq("each answered with a Discovery reply (B3.9)", replies, 20)
+    ctx.eq("each applied at once (the address in use after it)", applied, 20)
+    lines = [x for x in log_since(ctx, s, n0) if src in x and (a in x or b in x)]
+    ctx.check(f"each logged with its address and its source {src} (A1.7)", len(lines) >= 20, f"{len(lines)} lines")
+    d1 = dump()
+    burst = d1.get("setip_writes_us", [])[w0:]
+    ctx.check("at most one Set IP store write in the burst (0121)", len(burst) <= 1, f"{len(burst)} writes")
+    advance(ctx, SETIP_GAP_S + 1)
+    d2 = dump()
+    writes = d2.get("setip_writes_us", [])[w0:]
+    gaps = [(y - x) / 1e6 for x, y in zip(writes, writes[1:])]
+    ctx.check("no two Set IP store writes within 60 s", all(g >= SETIP_GAP_S for g in gaps), f"gaps {gaps} s")
+    ctx.eq("60 s after the last Set IP the store holds the last address", d2.get("stored_addr"), b)
+    try:
+        with Host(ctx.net) as h:  # inside the 60 s of the write just made: applied, its write waits
+            h.send(PORT_DISC, setip(mac, a), "unicast")
+            h.recv(0.2, PORT_DISC)
+        ctx.eq(f"a Set IP to {a} inside the 60 s: applied", dump().get("addr"), a)
+        with updating(ctx, s):  # its RESTART at the end
+            pass
+        wait_reachable(ctx, "the RESTART inside the 60 s", 40)
+        ctx.eq("a RESTART inside the 60 s starts with the address stored before", dump().get("addr"), b)
+    finally:
+        with Host(ctx.net) as h:
+            h.send(PORT_DISC, setip(mac, start), "unicast")
+            h.recv(0.2, PORT_DISC)
+        advance(ctx, SETIP_GAP_S + 1)
+        d = dump()
+        ctx.eq("the start address put back (in use and stored)", (d.get("addr"), d.get("stored_addr")), (start, start))
