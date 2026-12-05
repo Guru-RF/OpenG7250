@@ -245,11 +245,10 @@ pub fn apply_stored(m: &mut MgmtInit, e: g7250_radio::mgmt::Effect) -> Result<Op
         later @ (Effect::ApplyNetwork | Effect::Restart(_) | Effect::FactoryReset | Effect::UpdateStarted) => Ok(Some(later)),
         // Applied by the net loop before any store write (0055).
         Effect::DisarmForMaintenance => Ok(None),
-        // 0105 (proposed): only a measurement build (app feature `measurement`) answers
-        // SET_MEASUREMENT_FLAG; a release answers 16 and never gets here. The board wiring (the TX
-        // core's flag, the cap as a C-3 limit, the 10 % drive) waits on ON8ST: until then the TX
-        // core's flag stays clear, so every arm without a calibration set is still refused with
-        // NOT_CALIBRATED.
+        // 0105: only a measurement build (app feature `measurement`) answers SET_MEASUREMENT_FLAG;
+        // a release answers 16 and never gets here. Nothing to store (the flag is RAM only): the
+        // net loop brings the TX core and the key path in line with the server's flag
+        // (measurement::sync), in a measurement build only.
         Effect::MeasurementFlag(..) => Ok(None),
     }
 }

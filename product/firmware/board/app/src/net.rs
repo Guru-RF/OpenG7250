@@ -845,6 +845,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         // the standby beyond B5.6's 1100 ms (T-B5-10).
         flash_failures(server);
         p2.sync_faults(&mut chip, Instant::now().as_millis());
+        // 0105: a session end or a fault entry cleared the TX core's measurement flag.
+        #[cfg(feature = "measurement")]
+        crate::measurement::sync(p2, server, &mgmt.config);
         let t = Instant::now();
         p2.tick(&mut chip, Instant::now().as_millis());
         step(&mut steps, 0, t);
@@ -1270,6 +1273,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     p2.key.set_region(crate::mgmt_init::region_from_config(&mgmt.config));
                     p2.key.set_closed_bands(g7250_radio::mgmt::write::closed_bands(&mgmt.config)); // 0084 (a)
                     p2.key.set_band_limits(g7250_radio::record::band_limits_mw(&mgmt.config));
+                    // 0105: the measurement flag of this request, in a measurement build only.
+                    #[cfg(feature = "measurement")]
+                    crate::measurement::sync(p2, server, &mgmt.config);
                     for e in after {
                         match e {
                             Later::ApplyNetwork => {

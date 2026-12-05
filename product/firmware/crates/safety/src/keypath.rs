@@ -258,6 +258,9 @@ pub struct KeyPath {
     /// next TX request (Table A3-2).
     reduce_lowered: Option<u8>,
     reduce_by_fwd: bool,
+    /// The operator's measurement flag in force (0105; a measurement build only, never set in a
+    /// release): its power cap, mW PEP, and its drive cap.
+    measurement: Option<(u32, u8)>,
     /// The sensor limits of Table A3-2 (limits.rs); radio state, kept over a session end.
     pub limits: crate::limits::Limits,
     /// Hang delays above 2000 ms and keyer speeds above 60 wpm clamped (Table B10-1, B10.5a
@@ -323,6 +326,7 @@ impl KeyPath {
             reduce_cap_mw: None,
             reduce_lowered: None,
             reduce_by_fwd: false,
+            measurement: None,
             limits: crate::limits::Limits::new(crate::limits::Thresholds::PENDING),
         }
     }
@@ -343,6 +347,13 @@ impl KeyPath {
             Some(Source::Ptt) | Some(Source::Cwx) | Some(Source::Key) => self.host_drive,
         };
         let d = d.min(self.drive_cap);
+        // 0105: under the measurement flag and before P-PWR-1, the flag's drive cap too (the
+        // lowest of byte 345, REDUCE's drive and the drive cap; with a map the power cap acts
+        // through it as a C-3 limit instead).
+        let d = match (self.measurement, &self.drive_map) {
+            (Some((_, cap)), None) => d.min(cap),
+            _ => d,
+        };
         let d = self.reduce_cap_mw.map_or(d, |mw| d.min(self.drive_for_cap(mw)));
         self.reduce_lowered.map_or(d, |l| d.min(l))
     }
@@ -412,6 +423,21 @@ impl KeyPath {
 
     /// The power limit of each transmit range (record::band_limits_mw: built-in band maximum
     /// and C-3); set with the region, kept over a session end (it is the configuration's).
+    /// The operator's measurement flag (0105): `Some((power cap mW, drive cap))` when set, `None`
+    /// when cleared. While set, the provisional limits of a measurement build are in force
+    /// (limits::Thresholds::provisional); cleared, every row waits for its values again. Only a
+    /// measurement build calls this (board feature `measurement`).
+    #[cfg(feature = "measurement")]
+    pub fn set_measurement(&mut self, flag: Option<(u32, u8)>) {
+        self.measurement = flag;
+        self.limits.set_thresholds(if flag.is_some() { crate::limits::Thresholds::provisional() } else { crate::limits::Thresholds::PENDING });
+    }
+
+    /// The measurement flag in force (0105).
+    pub fn measurement(&self) -> Option<(u32, u8)> {
+        self.measurement
+    }
+
     pub fn set_band_limits(&mut self, mw: [u32; TX_RANGES.len()]) {
         self.band_limit_mw = mw;
     }
@@ -576,7 +602,13 @@ impl KeyPath {
             // No class declared: a tune cycle is a constant carrier, capped at L; anything else
             // takes the AM bound, the strictest (fw review L4).
             let class = ctx.class.unwrap_or(if s == Source::Atu { crate::limits::ModeClass::CwFm } else { crate::limits::ModeClass::Am });
-            self.drive_cap = crate::drive::drive_cap(self.drive_map.as_ref(), ctx.limit_mw.min(band), class);
+            self.drive_cap = match (self.measurement, &self.drive_map) {
+                // 0105 item 4: before P-PWR-1 no drive is known to stay below a power, so under the
+                // flag the drive is capped at the flag's drive cap (at most 25, about 10 % of full
+                // scale, at the first setting); the closed loop and the band caps stay.
+                (Some((_, cap)), None) => cap,
+                _ => crate::drive::drive_cap(self.drive_map.as_ref(), ctx.limit_mw.min(band), class),
+            };
             if let Some(r) = recall {
                 rf.atu_recall(r);
             }
@@ -2006,6 +2038,37 @@ mod tests {
         k.tune_drive = 255;
         k.atu_tune(1, 10, &mut tx, &c, &mut rf).unwrap();
         assert_eq!(k.drive_in_force(), 255, "the tune cycle at L");
+    }
+
+    #[cfg(feature = "measurement")]
+    #[test]
+    fn under_the_measurement_flag_the_drive_is_capped_at_its_drive_cap_before_p_pwr_1_0105() {
+        // 0105 item 4 (a321d95): before P-PWR-1 (no drive map) a key under the flag is capped at
+        // the flag's drive cap instead of 0; the provisional limits are in force while set.
+        let mut c = ctx();
+        c.limit_mw = 100_000;
+        c.class = Some(crate::limits::ModeClass::CwFm);
+        let at = |r: Requests| Requests { duc0: Some(word(7_030_000)), ..r };
+        let (mut tx, mut k, mut rf) = path();
+        k.set_measurement(Some((5_000, 25)));
+        k.on_high_priority(at(Requests { drive: Some(255), ..ptt(true) }), 0, &mut tx, &c, &mut rf);
+        assert_eq!((k.keyed(), k.drive_in_force()), (Some(Source::Ptt), 25), "byte 345 at 255: the drive cap");
+        k.on_high_priority(at(Requests { drive: Some(10), ..ptt(true) }), 5, &mut tx, &c, &mut rf);
+        assert_eq!(k.drive_in_force(), 10, "a lower byte 345 is taken");
+        // SWR above 2.0 unkeys at once (the provisional S2), as no release build would.
+        let r = k.on_sample(Sample { now_ms: 6, fwd_mw: Some(1_000), rev_mw: Some(200), ..Default::default() }, false, &mut tx, &mut rf);
+        assert!(r.changed && k.keyed().is_none(), "SWR 2.6 > 2.0: UNKEY");
+        // Cleared: the drive cap goes back to 0 without a map, the rows wait again.
+        k.set_measurement(None);
+        k.on_high_priority(at(Requests { drive: Some(255), ..ptt(false) }), 20, &mut tx, &c, &mut rf);
+        k.on_high_priority(at(Requests { drive: Some(255), ..ptt(true) }), 40, &mut tx, &c, &mut rf);
+        assert_eq!(k.drive_in_force(), 0, "no flag, no map: 0");
+        // With a map the flag's drive cap does not apply (the power cap acts through the map).
+        let (mut tx, mut k, mut rf) = path();
+        k.drive_map = Some(crate::drive::DriveMap::new(&[(0, 0), (255, 100_000)]).unwrap());
+        k.set_measurement(Some((5_000, 25)));
+        k.on_high_priority(at(Requests { drive: Some(255), ..ptt(true) }), 0, &mut tx, &c, &mut rf);
+        assert_eq!(k.drive_in_force(), 255, "the map's cap at L (100 W)");
     }
 
     #[test]

@@ -270,6 +270,9 @@ impl P2 {
         g7250_radio::record::apply_sen(&mut self.regs.record, g7250_radio::calset::record_cal_of_set(set).as_ref());
         // 0095 point 6: SENSOR_VALID's power and supply bits follow the record's constants.
         crate::telemetry::set_p_sen_1(g7250_radio::calset::p_sen_1_of_set(set));
+        // 0112: P-PWR-5 of the stored set, for a measurement build's key under the flag.
+        #[cfg(feature = "measurement")]
+        crate::measurement::set_bias_of_set(set);
     }
 
     pub fn set_rx_cal(&mut self, cal: Option<g7250_safety::rx_frame::RxCal>) {
@@ -379,8 +382,11 @@ impl P2 {
                 3 => Some(g7250_safety::limits::ModeClass::Am),
                 _ => None,
             },
-            // Proposed 0112: P-PWR-5 of the stored set for a measurement build's key under the
-            // flag. Not wired (0105's board wiring waits on ON8ST; no key is made in this build).
+            // 0112: P-PWR-5 of the stored set for a measurement build's key under the flag; a
+            // release build has no flag and uses none.
+            #[cfg(feature = "measurement")]
+            set_bias: crate::measurement::set_bias(),
+            #[cfg(not(feature = "measurement"))]
             set_bias: None,
         }
     }
@@ -929,7 +935,11 @@ impl P2 {
         }
         // Keyed timeout, CWX cap, maximum TX time, hang delay (B10.5, B10.5a, B10.5b, Table A3-2).
         let mut rf = crate::BoardRf;
-        let mut changed = self.key.tick(now, self.regs.keyed_timeout_ms, self.regs.tx_time_in_force(), &mut self.tx, &mut rf);
+        let max_tx_ms = self.regs.tx_time_in_force();
+        // 0105 item 5: the provisional maximum continuous TX time under the measurement flag.
+        #[cfg(feature = "measurement")]
+        let max_tx_ms = if self.tx.measurement_active() { max_tx_ms.min(g7250_safety::limits::Thresholds::PROVISIONAL_MAX_TX_MS) } else { max_tx_ms };
+        let mut changed = self.key.tick(now, self.regs.keyed_timeout_ms, max_tx_ms, &mut self.tx, &mut rf);
         // The sensor limits of Table A3-2 (telemetry.rs; inert while their values are pending).
         // With DUC I&Q, RF is commanded only up to the last non-zero sample the DUC took (A3.9a
         // item 6): silent when none came in the last millisecond.

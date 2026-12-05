@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 ON8ST
+//! The board wiring of a measurement build (0105, 0112; accepted 5 Dec): only with the app feature
+//! `measurement`, never in a release build (the module is not compiled there, and build.sh's
+//! check-no-test-text.py forbids its log text in a product image).
+//!
+//! - The operator's flag (SET_MEASUREMENT_FLAG, held by the management server) goes to the TX core
+//!   (the arm without a calibration set) and to the key path: the drive cap before P-PWR-1, the
+//!   provisional limits, and the power cap as a C-3 power limit on every band (0105 item 4).
+//! - A session end or a fault entry clears the TX core's flag (TxCore::drop); the server's copy
+//!   and the key path follow at the next pass.
+//! - The bias under the flag is P-PWR-5 of the stored set, complete or not (0112).
+
+use core::cell::Cell;
+use cortex_m::interrupt::{Mutex, free};
+use g7250_radio::mgmt::Server;
+
+/// P-PWR-5 of the stored calibration set (0112), set at start and after every calibration write.
+static SET_BIAS: Mutex<Cell<Option<[u16; 3]>>> = Mutex::new(Cell::new(None));
+
+/// The stored set changed (P2::calibration_changed).
+pub fn set_bias_of_set(set: &[u8]) {
+    free(|cs| SET_BIAS.borrow(cs).set(g7250_radio::calset::p_pwr_5_of_set(set)));
+}
+
+/// P-PWR-5 of the stored set, for the key context (KeyContext::set_bias).
+pub fn set_bias() -> Option<[u16; 3]> {
+    free(|cs| SET_BIAS.borrow(cs).get())
+}
+
+/// Bring the TX core and the key path in line with the server's flag: after every management
+/// request and every pass of the net loop. `config` is the stored configuration (the band limits
+/// the power cap tightens).
+pub fn sync(p2: &mut crate::p2::P2, server: &mut Server<g7250_board::logmem::Mem>, config: &[u8]) {
+    // The TX core dropped the flag (a session end or a fault entry): so does everything else.
+    if p2.key.measurement().is_some() && !p2.tx.measurement_active() {
+        server.clear_measurement();
+        p2.key.set_measurement(None);
+        p2.key.set_band_limits(g7250_radio::record::band_limits_mw(config));
+        g7250_board::println!("app: measurement flag cleared (session end or fault)");
+        return;
+    }
+    let cap = server.measurement_cap();
+    let flag = (cap != 0).then(|| (cap, server.measurement_drive_cap()));
+    if flag == p2.key.measurement() {
+        return;
+    }
+    p2.tx.set_measurement(flag.is_some());
+    p2.key.set_measurement(flag);
+    let mut limits = g7250_radio::record::band_limits_mw(config);
+    if let Some((cap, _)) = flag {
+        // The power cap as a persistent C-3 power limit on every band, never above the band's
+        // maximum (0105 item 4): 50 MHz stays at 0 W until P-PWR-2.
+        for (i, l) in limits.iter_mut().enumerate() {
+            *l = (*l).min(g7250_radio::mgmt::write::measurement_band_cap(cap, i));
+        }
+    }
+    p2.key.set_band_limits(limits);
+}

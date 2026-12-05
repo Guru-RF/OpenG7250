@@ -18,6 +18,8 @@ mod once;
 mod rx;
 mod telemetry;
 mod update;
+#[cfg(feature = "measurement")]
+mod measurement;
 
 use embassy_executor::Spawner;
 use embassy_stm32::wdg::IndependentWatchdog;

@@ -57,6 +57,10 @@ impl Thresholds {
         }
     }
 
+    /// The provisional maximum continuous TX time of a measurement build (0105 point 5), ms.
+    #[cfg(feature = "measurement")]
+    pub const PROVISIONAL_MAX_TX_MS: u32 = 30_000;
+
     /// This build: every row waits for its values (Annex P).
     pub const PENDING: Thresholds = Thresholds { swr: None, pa_temp: None, fwd: None, supply: None, current_ma: None, sensors: None, rf_not_keyed: None };
 }
