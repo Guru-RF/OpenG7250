@@ -826,10 +826,15 @@ fn calibration_add_keeps_the_others_and_restore_brings_the_set_back() {
     let set = st.lock().unwrap().calibration.clone().unwrap();
     let has = |id: &str, v: &[u8]| set.windows(id.len() + 3 + v.len()).any(|w| w[1..1 + id.len()] == *id.as_bytes() && w[id.len() + 3..] == *v);
     assert!(has("P-RF-2", &[0, 10]) && has("P-SEN-1", &[1, 2]), "both entries kept");
+    assert!(!text.contains("checks no encoding"), "fw d449c38 checks P-SEN-1: no note: {text}");
     // A backup file that exists already: refused before anything is written.
     let (code, text) = run(&["calibration", "add", &a, "--secret-file", k, "--entry", "P-SEN-2=01", "--source", "x", "--backup", &f("b1.txt")]);
     assert_eq!(code, Some(2), "{text}");
     assert_eq!(st.lock().unwrap().calibration.as_ref(), Some(&set), "nothing changed");
+    // An entry fw does not check (no Table P-1 encoding yet): stored, with the note.
+    let (code, text) = run(&["calibration", "add", &a, "--secret-file", k, "--entry", "P-ATU-1=01", "--source", "x", "--backup", &f("b1a.txt")]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("fw/v2 (d449c38) checks no encoding for P-ATU-1: it is stored as given"), "{text}");
     let (code, text) = run(&["calibration", "restore", &a, "--secret-file", k, "--from", &f("start.txt"), "--backup", &f("b2.txt")]);
     assert_eq!(code, Some(0), "{text}");
     assert_eq!(st.lock().unwrap().calibration.as_ref(), Some(&original), "the saved set is back, byte for byte");

@@ -36,11 +36,12 @@ Every keyed step needs ON8ST's go.
      (measurement-protocols.md 0.5). This covers P-PWR-2, P-SEN-2, P-SEN-4, P-PWR-3, P-PWR-4 and
      P-TIM. `sen2-file` prints P-SEN-2's Table P-1 bytes for that change. P-SEN-3 is unit or
      board, as `sen3-file --kind` says.
-   - The encodings of Tables P-2 to P-4 are in force (0095, 0106; Table P-1). On fw/v2 (up to
-     2626c4f) only P-RX-2 is decoded, though: until fw takes the encodings in, a stored P-SEN-1,
-     P-PWR-1 or other entry has no effect, and a malformed value is not refused. So check each
-     data file with `measure check` before its entry is written. `calibration add` and the data
-     file commands say so with the entry.
+   - The encodings of Tables P-2 to P-4 are in force (0095, 0106; Table P-1). fw/v2 since
+     d449c38 (the firmware on ctl/main) checks them when a set is written, and refuses a
+     malformed value with 48. That covers P-RX-2, P-SEN-1 to P-SEN-6, P-PWR-1, P-PWR-3 to
+     P-PWR-5, P-RF-2, P-RF-3, P-TIM-1 and P-TIM-2. Any other entry (P-ATU-1, for one) is stored
+     as given, and `calibration add` says so. Check each data file with `measure check` before
+     its entry is written either way.
 4. Check: `g7250ctl calibration status ADDR` shows what is set and what is missing.
 5. When every parameter is set: `g7250ctl info ADDR` shows "TX calibrated: yes" from the next
    session on (A1.12 item 3). The first arm and key after that are a radio session step of
@@ -77,4 +78,4 @@ Every keyed step needs ON8ST's go.
 - P-SEN-3 cannot pass before P-RF-3 (`P_rf_off`) is in the build: its check 4-a stays open.
   Once P-RF-3 is set, write the file again from the same readings with `--p-rf-off-mw`.
 - Protocol 5 (P-PWR-2) has no data-file command of its own yet.
-- fw/v2 decodes only P-RX-2 until it takes the accepted encodings in (above).
+- fw/v2 (d449c38) checks no encoding for the entries outside the list above (above).

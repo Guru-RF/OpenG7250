@@ -86,15 +86,21 @@ pub fn merge(entries: &[(String, Vec<u8>)], id: &str, value: &[u8]) -> Vec<(Stri
     out
 }
 
-/// Freeze-rule parameters the set holds, and those it lacks, in the order of Annex P.
-/// What storing an entry does on fw/v2: only P-RX-2 is decoded there (up to 2626c4f). The
-/// encodings of the other entries are in force since 0095 and 0106 were accepted (Table P-1),
-/// but until fw takes them in, any other entry is stored without effect and a malformed value is
-/// not refused. `None` for P-RX-2.
+/// The entries whose Table P-1 encoding fw/v2 checks when a set is written (d449c38, the
+/// firmware on ctl/main: P-SEN-1 and P-RX-2 by their own decoders, the others by its Table P-1
+/// checker). A malformed value of one of them is refused with 48 (INVALID_CONFIG).
+pub const FW_CHECKED: [&str; 15] = [
+    "P-RX-2", "P-SEN-1", "P-RF-2", "P-RF-3", "P-PWR-1", "P-PWR-3", "P-PWR-4", "P-PWR-5", "P-SEN-2", "P-SEN-3", "P-SEN-4", "P-SEN-5", "P-SEN-6", "P-TIM-1", "P-TIM-2",
+];
+
+/// What storing an entry does on fw/v2 (d449c38): an entry of [`FW_CHECKED`] is checked against
+/// its encoding and needs no note; any other is stored as given, unchecked. `None` for a checked
+/// one.
 pub fn effect_note(id: &str) -> Option<String> {
-    (id != "P-RX-2").then(|| format!("note: on fw/v2 (up to 2626c4f) only P-RX-2 is decoded: {id} is stored but has no effect until fw takes in the accepted encodings (0095, 0106), and a malformed value is not refused there; check its data file with measure check first"))
+    (!FW_CHECKED.contains(&id)).then(|| format!("note: fw/v2 (d449c38) checks no encoding for {id}: it is stored as given; check its data file with measure check first"))
 }
 
+/// Freeze-rule parameters the set holds, and those it lacks, in the order of Annex P.
 pub fn freeze_status(entries: &[(String, Vec<u8>)]) -> (Vec<&'static str>, Vec<&'static str>) {
     FREEZE_RULE.iter().copied().chain([FREEZE_RULE_SYS]).partition(|p| entries.iter().any(|e| e.0 == *p))
 }
@@ -110,8 +116,9 @@ mod tests {
     #[test]
     fn what_an_entry_does_on_fw_v2() {
         assert_eq!(effect_note("P-RX-2"), None);
-        assert!(effect_note("P-SEN-1").unwrap().contains("P-SEN-1 is stored but has no effect until fw takes in the accepted encodings (0095, 0106)"));
-        assert!(effect_note("P-PWR-1").unwrap().contains("a malformed value is not refused"));
+        assert_eq!(effect_note("P-SEN-1"), None, "fw d449c38 decodes it");
+        assert_eq!(effect_note("P-PWR-5"), None);
+        assert!(effect_note("P-ATU-1").unwrap().contains("checks no encoding for P-ATU-1: it is stored as given"));
     }
 
     #[test]

@@ -10,7 +10,8 @@ them and names the commits. Decisions are spec's `decisions/NNNN`; sections are 
 - **Base:** spec 1.0 (tag `spec-v1.0`, 2026-11-21, decisions 0001-0066), with the decisions
   accepted after it: 0067-0083, and 0084-0115 (ON8ST, 2026-12-05; spec/draft bc0335a). The
   protocols are those of `analysis/measurement-protocols.md` at 6c0e125. The radio side it was
-  checked against is fw/v2, up to 2626c4f, and the emulator run of backlog g (fw/v2 85a2c31).
+  checked against is fw/v2 up to d449c38 (its protocol crate is on ctl/main), and the emulator
+  runs of backlog g (fw/v2 85a2c31) and PLAN 27 (fw-d449c38).
 - **The decisions of 2026-12-05** are in force in ctl: section "Since the decisions of
   2026-12-05" lists what they brought, and "Waiting" what still depends on fw or the bench.
 - **No key:** no command keys the radio outside the RUNBOOK's phase 6, and TX stays locked on
@@ -218,6 +219,9 @@ ON8ST accepted 0084-0115 as the answer sheet recommended. In ctl:
   - `net-check` and `measure rx` work with `--local-port` (one socket at a time; PLAN 27 found
     the second);
   - the RUNBOOK follows all of these (this commit).
+- **fw checks the accepted encodings:** fw/v2 d449c38, on ctl/main by the PLAN 17 merge, checks
+  the Table P-1 encodings when a set is written. `calibration add` and the data-file commands
+  now note only an entry it does not check (this commit).
 - **The protocol crate's commands:** product/firmware comes from fw/v2 d449c38 by merge (0037).
   `sensors raw`, the logger and `measure flag` now send `Command::GetSensorsRaw` and
   `Command::SetMeasurementFlag`, and decode with the crate's `SensorRaw` and
@@ -225,9 +229,6 @@ ON8ST accepted 0084-0115 as the answer sheet recommended. In ctl:
 
 ## Waiting
 
-- **fw takes the accepted encodings in:** fw/v2 (up to 2626c4f) decodes only P-RX-2, so another
-  stored entry has no effect there yet, and a malformed value is not refused. `calibration add`
-  and the data file commands say so.
 - **P-RF-3 in the build:** until then P-SEN-3's check 4-a stays open, and its file is written
   again once `P_rf_off` is set.
 - **Protocol 5 (P-PWR-2):** no data-file command of its own in ctl yet.
