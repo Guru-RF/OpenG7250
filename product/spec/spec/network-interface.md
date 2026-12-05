@@ -2,7 +2,7 @@
 
 - Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
 - Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0087, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0087 on 2026-12-05),
+  (`product-handover.md`); after 1.0 also 0067–0088, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0088 on 2026-12-05),
   listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
   radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
   gate G6 (0011).
@@ -1843,8 +1843,12 @@ A mismatch seen by every check over at least 10 ms (so a mismatch shorter than 1
 counts, and one that lasts 20 ms always does, within 20 ms of its start) is drop event 13 (Table A3-1), fault code 16 `TX_PATH_NOT_BLOCKED`, class 2 (A3.5):
 TX stays locked until a reset, RX goes on, and the log names the pin and which comparison
 failed. The firmware does not try to correct the pin and then go on; it sets the safe state
-again and stays in the fault. While armed or keyed the check is not made, because the TX path
-is then meant to be open; the pins concerned are those of A3.6 that the arm opens (B10.9).
+again and stays in the fault. The arm opens no pin of Table A3-6b: the check runs whenever no transmission is keyed in the
+sense of A3.4d (the CW hang delay counts as keyed), armed or not. It is not made while keyed, nor
+during the key and unkey sequences of A3.9a item 4: from just before the first pin of Table
+A3-6b leaves its safe level at the key until every one is back at its safe level after the
+unkey (RF gone, SEND released, the T/R lines back), a key refused or released during its
+sequence included (0088).
 
 A3.6a **TX settings at every session end and takeover** (0022 §64). The transmit settings that a
 level-1 host writes in General and DUC-specific packets belong to its session. At every session
@@ -1991,9 +1995,12 @@ relay of A3.9.
    has settled, the radio MUST wait until that relay has settled, then command it to the TX
    state, and key one `t_settle` after the last relay command; if the bound of item 3 is
    reached first, the request is refused and not latched (A3.1a) (0022 §86 item 4).
-4. **T/R relay and RX attenuator during TX.** At a key: T/R relay and the RX attenuator
-   during TX (DUC-specific byte 59 [P2], B10.6) to their TX position, settle (item 2), SEND,
-   RF delay (DUC-specific byte 13), RF. With break-in clear the moment RF is enabled at the
+4. **T/R relay and RX attenuator during TX.** At a key: the PA bias (DAC channels 2, 7, 8, with
+   PB14 released) and SPI1 chain A's outputs (Table A3-6b) leave their safe levels first; then
+   T/R relay and the RX attenuator during TX (DUC-specific byte 59 [P2], B10.6) to their TX
+   position, settle (item 2; the bias settle time is part of it, HIS-12), SEND, RF delay
+   (DUC-specific byte 13), RF. The arm opens none of these; the bias and chain A return to their
+   safe levels once RF is gone at the unkey, with the T/R relay (0088). With break-in clear the moment RF is enabled at the
    end of this sequence is "the PTT key" of B10.5b: keyer RF inside the PTT transmission
    starts only from it, and a KEY closure or paddle edge before it counts as held at the PTT
    key (0022 §87 item 1). At an unkey: RF off, RF gone (item 1), SEND released,
@@ -3769,7 +3776,8 @@ B10.9 **Other TX paths** (0007, Decision 6; A3.7):
 | Controller ANT and ATU in/out buttons | while keyed: ignored and logged, if they reach the main unit (A3.9; HIS-17) |
 | Open-collector outputs (High Priority byte 1401) | ignored |
 
-On level 1, controller inputs never key the radio (0007, Resolved 6).
+On level 1, controller inputs never key the radio (0007, Resolved 6). The arm opens no output:
+the TX path of Table A3-6b opens only with the key sequence of A3.9a item 4 (0088).
 
 B10.10 **PA enable while keyed.** General byte 58 bit [0] cleared while keyed, the CW hang
 delay included (A3.4d; 0022 §74), MUST unkey (`UNKEY`, arm kept, `TX_STATE` unkey reason 7); setting it again MUST NOT key without a new
@@ -4590,7 +4598,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A3-18 | In a tune cycle the drive is at the tune power before RF starts and before the first ATU relay moves; the cycle ends unkeyed in each end case (tuned, failed, abort, time limit, keyed timeout), and a PTT held at 1 through the cycle does not key after it (reference model; A3). |
 | T-A3-19 | After an unkey no RF-path relay moves until forward power is below `P_rf_off` or `t_rf_off` has passed; no key comes earlier than `t_settle` after the last relay change (reference model; A3.9a). |
 | T-A3-20 | A High Priority packet with a DUC0 frequency in another `tx_band` entry and PTT 0→1, sent while unkeyed, switches the relays, waits `t_settle` and then keys; if PTT is 0 again before the end of the settle time, nothing keys (A3). |
-| T-A3-21 | At a key the T/R relay and the RX attenuator during TX reach their TX position before SEND and RF; at an unkey they return only after RF is gone; at a session end, takeover or fault entry while keyed the A3.6 relay set is applied only after RF is gone: its TX-side part at a stop, standby, link loss or takeover, the RX-side relay state staying for a restart by the same host (A3.6; B5.4). |
+| T-A3-21 | At a key the bias and chain A outputs leave their safe levels before the T/R relay moves, and the T/R relay and the RX attenuator during TX reach their TX position before SEND and RF (0088); at an unkey they return only after RF is gone; at a session end, takeover or fault entry while keyed the A3.6 relay set is applied only after RF is gone: its TX-side part at a stop, standby, link loss or takeover, the RX-side relay state staying for a restart by the same host (A3.6; B5.4). |
 | T-A3-22 | Decaying RF within `t_blank` after a normal unkey gives no `RF_NOT_KEYED` fault; RF above the threshold after `t_blank` while not keyed does (reference model; A3). |
 | T-A3-23 | `FAULT_CLEAR` less than 10 s after the latest fault entry is rejected with `NOT_CLEARABLE` even when the condition is gone; after 10 s it clears (A3). |
 | T-A3-24 | The third `SWR_REPEATED` entry since power-on gives `FAULT_CLASS` 2 and cannot be cleared by `FAULT_CLEAR`; after `RESTART` the counters are kept and a further entry is class 2 again; after a power cycle the count starts at 0 (A3). |
@@ -4630,7 +4638,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A3-58 | v1.0 (0030): with level 1 active, armed and unarmed, with and without hardware CW selected, toggling the local PTT input (PH6) and the KEY contacts (PH3, PH4) keys nothing, and High Priority status byte 4 bits [0]–[2] stay 0 (reference model with simulated inputs; [HIS] HIS 85) (A3.7). |
 | T-A3-59 | With a simulated supply-configuration mismatch, and with a time-out, the boot stage keeps the A3.6 safe state, holds CH394 RST# low, writes no flash, answers no discovery or management request, and sends `G7250 FAULT SUPPLY <8 upper-case hex digits> MISMATCH` (or `TIMEOUT`) with CR LF on USART1 at 115200 8N1 once per second (emulator or reference model; A3.5a; 0040). |
 | T-A3-60 | Needs the radio (P-SYS-9): after two `SWR_REPEATED` entries, a `RESTART` and then a processor watchdog reset leave the fault entry counter and `TRIP_COUNT` unchanged, so the third entry is class 2; a power cycle clears them. Before P-SYS-9 is set the arm is rejected with `NOT_CALIBRATED` (A3.5; Annex P; 0050). |
-| T-A3-61 | Not armed: forcing the level at each pin of Table A3-6b (PF4, PF6, PC7, PH11, PA10, PB14) to the other level from outside (output register unchanged), and, separately, changing a pin's output register or making it an input: each held for 20 ms or more gives `FAULT_CODE` 16 `TX_PATH_NOT_BLOCKED`, class 2, within 20 ms of its start; a pulse of 5 ms gives no fault; RX goes on; the log names the pin and the comparison; after a `RESTART` with the force removed the fault is gone, with it kept it comes back at start-up; armed with the TX path open, no fault with a pin of Table A3-6b forced from power-on, the fault is raised within 120 ms of the boot stage's first instruction (emulator; A3.6b; 0066). The DAC rows: a value other than 0 recorded as written to channel 2, 7 or 8 gives the fault (host test of the check, until the firmware has a DAC driver; then also on the emulator). |
+| T-A3-61 | Not armed: forcing the level at each pin of Table A3-6b (PF4, PF6, PC7, PH11, PA10, PB14) to the other level from outside (output register unchanged), and, separately, changing a pin's output register or making it an input: each held for 20 ms or more gives `FAULT_CODE` 16 `TX_PATH_NOT_BLOCKED`, class 2, within 20 ms of its start; a pulse of 5 ms gives no fault; RX goes on; the log names the pin and the comparison; after a `RESTART` with the force removed the fault is gone, with it kept it comes back at start-up; armed and unkeyed, a forced pin gives the fault as when not armed; keyed, the CW hang delay included, no fault (0088) with a pin of Table A3-6b forced from power-on, the fault is raised within 120 ms of the boot stage's first instruction (emulator; A3.6b; 0066). The DAC rows: a value other than 0 recorded as written to channel 2, 7 or 8 gives the fault (host test of the check, until the firmware has a DAC driver; then also on the emulator). |
 | T-A3-62 | Unexpected stop (emulator, pending the fault fixture that raises an undefined instruction in the running, unchanged image at a chosen emulated time; the fixture's entry latency is not cycle true, and its stacked PC is a stub). Unarmed, with a P2 session and RX running, the fault is raised once in thread mode and once inside an interrupt handler, in separate runs. The fault is placed outside the firmware's short FAULTMASK windows, where it would be a lockup, which A3.6 leaves to the processor watchdog. In each: (1) no pin of Table A3-6b leaves its safe level, and no write to the PA bias DAC is made, from the fault to the end of the next start (unarmed, every pin of Table A3-6b is already at its safe level while RX runs, so no pin has to move); (2) a reset follows within 10 ms of the handler's entry, and the reset cause (RCC_RSR) is a software reset, not the independent watchdog; (3) after the restart `READ_LOG` holds, before the start entry, a line beginning `restart: processor fault` with a kind of A3.6, judged on that prefix and the kind only, never on a fault address; (4) the next start logs `start: unexpected stop`, has `WDT_RESET_AT_START` and `TX_ARM_STATE` drop reason 5 `RESET`, and RX and the management channel work after it. Also: after a `RESTART`, no unexpected stop at the next start; after a software reset with the last kept entry made invalid (kept RAM changed between reset and start), `start: unexpected stop`; after the trial's `restart: trial-unconfirmed`, no unexpected stop. No unexpected stop after two `RESTART`s in a row, after a `RESTART` with the log ring full, and after one with the ring just wrapped (0078). An unexpected stop in each of these cases (emulator; 0078): a `RESTART`, then the next run's start entry made invalid in kept RAM, then a software reset; a fault raised in the boot stage before its clear of the word, and one raised right after it; the boot stage's clear cut after each of its bytes reaches kept RAM, where the emulator can cut a write; a commanded reset whose word write is cut the same way; a valid word that names an entry other than the last kept one. After each `RESTART`, `READ_LOG` still holds the reason line. With a fault raised during a stretched erase, when the fixture can: (1) holds throughout and (2) counts from the end of the operation. Keyed part, pending with the other TX tests (needs a calibration set; `NOT_CALIBRATED` until then): the same, armed and keyed; the pins of Table A3-6b reach their safe levels within 20 µs of the handler's entry (emulated time to the last pin change), and the transmission ends. Coverage: the 20 µs are unproven until the keyed part. Not covered: bus faults, faults during exception stacking, MemManage unless the emulator shows it, lockup (not modelled; no result may rest on it), the first-20-µs residual; those stay with review, the firmware build check and drill F3, whose step (5) is one bus fault on the radio (A3.6 "Unexpected stop of the firmware"; A1.7; A3.5; 0075, 0076, 0078). |
 | T-A3-63 | With a C-3 power limit of 0 W on 14 MHz, set before the arm (reference model, simulated calibration set): a PTT 0→1 edge with DUC0 at 14.2 MHz does not key, moves no T/R relay, asserts no SEND and sets `TX_STATE` bit 3; keyed on 7.1 MHz, a DUC0 change to 14.2 MHz unkeys with `TX_STATE` reason 4 and limit id `LIMIT_TX_FREQ`, arm kept (A3.1a, A3.9; 0084). |
 | T-A3-64 | With *L* = 5 W (a C-3 limit) and drive 255 (reference model with a simulated P-PWR-1): from the first 100 ms window after the key, no window shows forward power above 5 W plus the margin of P-PWR-3; the closed loop does not act (A3.4 rule 4; 0085). |
@@ -4837,7 +4845,7 @@ accepts them.
 | T-B10-10 | A DUC rate other than 192 or bits other than 24 refuses TX IQ and keeps the PA off, `STREAM_STATUS` DUC0 reason 3 (rate) or 4 (bits); where several reasons apply, the DUC byte carries the first in the order of Table B8-3 (so 12 for EER before 3, and 2 or 14 before 3 and 4) (B10.6; Table B8-3). |
 | T-B10-11 | With TX source PTT and CW select clear (DUC-specific byte 5 bit [1] = 0), a DUC underflow longer than the underrun time unkeys with `TX_STATE` reason 3 and keeps the arm; with `KEYED_TIMEOUT` = 100 ms the unkey comes no later than 110 ms after the underflow starts (B10). |
 | T-B10-12 | A TX request with DUC0 outside the transmit ranges, or in a band whose limit in force is 0 W, does not key (B10; 0084). |
-| T-B10-13 | SEND is asserted only while armed and keyed, before RF, and released on every drop event, standby and fault (B10). |
+| T-B10-13 | SEND is asserted only while armed and keyed, before RF, and released on every drop event, standby and fault; the bias and chain A outputs of Table A3-6b leave their safe levels only while keyed (B10; 0088). |
 | T-B10-14 | `ATU_TUNE` without arm does not tune; with arm it tunes within its time limit (B10). |
 | T-B10-15 | Not in v1.0 (0030). KEY keys hardware CW only when armed and CW is selected (B10). |
 | T-B10-16 | A `KEYED_TIMEOUT` write outside 100–500 is rejected with `BAD_VALUE`; the value returns to 500 at session end; unkey happens between T and T + 10 ms (B10). |

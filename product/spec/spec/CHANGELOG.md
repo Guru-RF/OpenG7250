@@ -21,8 +21,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 - 0085 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0086 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0087 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0088 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0073, 0074, 0075, 0076, 0077, 0078 accepted by ON8ST on 2026-11-22.
 
+- 0088 (accepted 2026-12-05): the arm opens nothing; the bias and chain A leave their safe levels only in the key sequence; the TX path check runs whenever unkeyed, armed or not. A3.6b, A3.9a item 4, B10.9; T-A3-21, T-A3-61, T-B10-13 changed.
 - 0087 (accepted 2026-12-05): once P-PWR-2 gives P50, the 50 MHz AM field is 25 W, or P50 / 4 if lower. B4.8 `tx_band`, Table P-1 P-PWR-2. T-A1-28 changes only when P-PWR-2 is set.
 - 0086 (accepted 2026-12-05): one drive path for every TX source (PTT with DUC I&Q, CWX, KEY); the tune cycle uses the tune power. B10.8, A3.4c, A3.9a item 6 wording; T-B10-48 new.
 - 0085 (accepted 2026-12-05): once P-PWR-1 is set, the drive is capped at the key, before RF, at the drive that maps to *L* for the band; the closed loop stays as the backstop. A3.4 rule 4, Table P-1 P-PWR-1; T-A3-64 new.
