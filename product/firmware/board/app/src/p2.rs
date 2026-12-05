@@ -266,6 +266,14 @@ impl P2 {
     /// P-SEN-1's record fields (0095). The record of the next session carries them
     /// (A1.12 item 3).
     pub fn calibration_changed(&mut self, set: &[u8]) {
+        // M4 step 1 (A1.12 item 3; 0094 (b), 0115 (a)): the TX core's calibration and record `tx`
+        // bit 4 from the stored set and this build's part of the freeze rule. This build holds
+        // no part (g7250_safety::freeze::BUILD_HOLDS; main.rs asserts it), so both stay off
+        // whatever the set holds.
+        if !self.tx.set_measured(&g7250_radio::calset::measured_of_set(set)) {
+            println!("p2: calibration not taken while armed or keyed");
+        }
+        g7250_radio::record::apply_tx(&mut self.regs.record, self.tx.record_tx_bit1(), self.tx.record_tx_bit4());
         self.set_rx_cal(g7250_radio::calset::rx_cal_of_set(set));
         g7250_radio::record::apply_sen(&mut self.regs.record, g7250_radio::calset::record_cal_of_set(set).as_ref());
         // 0095 point 6: SENSOR_VALID's power and supply bits follow the record's constants.

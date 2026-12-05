@@ -608,7 +608,47 @@ pub mod values {
     /// super::p_sen_2 and super::p_sen_3): `None` until measured, so the plausibility row and
     /// "RF while not keyed" have no values (Annex P pending; TX stays disabled).
     pub const BUILD_P_SEN_2: Option<&[u8]> = None;
+
+    /// P-TIM-2 of this build (a board value, 0094 (b) item 3; Table P-1's encoding, checked by
+    /// `super::p4::p_tim_2`): the DUC FIFO capacity and the underrun time. `None` until measured
+    /// (HIS-18), so no calibration has an underrun time and none is complete.
+    pub const BUILD_P_TIM_2: Option<&[u8]> = None;
     pub const BUILD_P_SEN_3: Option<&[u8]> = None;
+}
+
+/// The safety core's [`g7250_safety::tx::Measured`] from a stored set as `SET_CALIBRATION` gave
+/// it and this build's part of the freeze rule (M4 step 1; A1.12 item 3, 0094 (b), 0115 (a)).
+/// Complete exactly when record `tx` bit 4 is 1 ([`values::tx_bit_4`]) and the build's P-TIM-2
+/// gives an underrun time; otherwise [`g7250_safety::tx::Measured::NONE`]. This build holds no
+/// part of the rule, so it is `NONE` whatever the set holds.
+pub fn measured_of_set(set: &[u8]) -> g7250_safety::tx::Measured {
+    measured_with(set, g7250_safety::freeze::BUILD_HOLDS, values::BUILD_P_TIM_2)
+}
+
+/// [`measured_of_set`] with the build's part and its P-TIM-2 given (host tests).
+pub fn measured_with(set: &[u8], build: &[&str], p_tim_2: Option<&[u8]>) -> g7250_safety::tx::Measured {
+    use g7250_safety::tx::Measured;
+    let Ok(h) = payload::parse_set_calibration(set) else { return Measured::NONE };
+    if !values::tx_bit_4_with(h.entries, build) {
+        return Measured::NONE;
+    }
+    // The underrun time of P-TIM-2, µs, to whole ms upward (B10.5: at most 500 ms).
+    let underrun_ms = p_tim_2.filter(|v| p4::p_tim_2(v).is_ok()).map(|v| u32::from_be_bytes([v[4], v[5], v[6], v[7]]).div_ceil(1000));
+    // Every parameter of the rule is held (tx_bit_4_with), so each item the core names is.
+    Measured {
+        bias_words: p_pwr_5(h.entries).ok().flatten(),
+        drive_map: Some(()),      // P-PWR-1 (set)
+        power_detector: Some(()), // P-SEN-1 (set)
+        swr_limits: Some(()),     // P-PWR-2 (build)
+        temperature: Some(()),    // P-PWR-2 (build), P-SEN-4 (build), P-SEN-6 (set)
+        supply: Some(()),         // P-SEN-6 (set), P-PWR-2 (build)
+        rf_off: Some(()),         // P-SEN-3 (set), P-RF-3 (build)
+        tr_timing: Some(()),      // P-RF-2 (set), P-TIM-1 (build)
+        underrun_ms,
+        reset_ram_kept: Some(()), // P-SYS-9 (build)
+        // P-ATU-1's encoding is not fixed yet (HIS-08): ATU_TUNE stays NOT_CALIBRATED.
+        atu: None,
+    }
 }
 
 /// Whether the firmware accepts a set's entries as `SET_CALIBRATION` judges them (A1.12 item 1):
@@ -1062,6 +1102,36 @@ mod tests {
         bad[0].1 = std::vec![0, 0, 0, 0, 0]; // P-RF-2 t_settle 0
         assert!(!accepted(&set_owned(&bad)[8..]));
         assert!(!tx_bit_4_with(&set_owned(&bad)[8..], &build));
+    }
+
+    #[test]
+    fn the_cores_measured_values_come_from_the_set_and_the_builds_part_m4_step_1() {
+        use g7250_safety::freeze::{FREEZE_RULE, Held};
+        use g7250_safety::tx::Measured;
+        let build: std::vec::Vec<&str> = FREEZE_RULE.iter().filter(|e| e.1 == Held::Build).map(|e| e.0).collect();
+        let full = set_owned(&freeze_unit_values());
+        let tim2 = |fifo: u32, us: u32| [fifo.to_be_bytes(), us.to_be_bytes()].concat();
+        // Everything held: complete, with the set's P-PWR-5 and the build's underrun time.
+        let m = measured_with(&full, &build, Some(&tim2(4096, 20_000)));
+        assert!(m.complete_for_tx());
+        assert_eq!((m.bias_words, m.underrun_ms, m.atu), (Some([1, 2, 3]), Some(20), None));
+        assert_eq!(measured_with(&full, &build, Some(&tim2(4096, 20_001))).underrun_ms, Some(21), "upward to whole ms");
+        assert_eq!(measured_with(&full, &build, Some(&tim2(4096, 500_000))).underrun_ms, Some(500));
+        // The build's P-TIM-2 missing or not decoding: not complete (fail closed).
+        assert!(!measured_with(&full, &build, None).complete_for_tx());
+        assert!(!measured_with(&full, &build, Some(&tim2(0, 20_000))).complete_for_tx());
+        assert!(!measured_with(&full, &build, Some(&tim2(4096, 500_001))).complete_for_tx());
+        // The build without its part, one unit value missing, no set, a set that does not parse:
+        // nothing at all.
+        let less: std::vec::Vec<&str> = build[1..].to_vec();
+        assert_eq!(measured_with(&full, &less, Some(&tim2(4096, 20_000))), Measured::NONE);
+        let vals = freeze_unit_values();
+        assert_eq!(measured_with(&set_owned(&vals[1..]), &build, Some(&tim2(4096, 20_000))), Measured::NONE);
+        assert_eq!(measured_with(&[], &build, Some(&tim2(4096, 20_000))), Measured::NONE);
+        assert_eq!(measured_with(&[0u8; 5], &build, Some(&tim2(4096, 20_000))), Measured::NONE);
+        // This build: NONE whatever the set holds (BUILD_HOLDS empty, BUILD_P_TIM_2 None).
+        assert_eq!(measured_of_set(&full), Measured::NONE);
+        assert!(values::BUILD_P_TIM_2.is_none());
     }
 
     #[test]

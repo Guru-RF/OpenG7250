@@ -76,6 +76,15 @@ pub fn band_limits_mw(config: &[u8]) -> [u32; TX_BANDS.len()] {
     })
 }
 
+/// Record `tx` bit 4 (B4.8; A1.12 item 3): 1 exactly when TX is implemented and calibrated from
+/// the stored set and the build (M4 step 1). Written when the set changes, which only happens with
+/// no session running (57) and TX disarmed (50), so the record of the next session carries it
+/// (B4.7). Bits 0-3 stay as built.
+pub fn apply_tx(r: &mut [u32; LEN], implemented: bool, calibrated: bool) {
+    let cal = implemented && calibrated;
+    r[0x20] = (r[0x20] & !(1 << 4)) | ((cal as u32) << 4);
+}
+
 /// The record fields of P-SEN-1 (B4.8; 0095): from the stored set's valid P-SEN-1, or
 /// the built-in values without one (N 4095, one constant set, no constants; coupler not
 /// reported). Written when the set changes; the record of the next session carries them
@@ -161,6 +170,18 @@ pub fn build(p: &Params) -> [u32; LEN] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn record_tx_bit_4_follows_the_calibration_and_needs_bit_1_m4_step_1() {
+        let mut r = build(&Params { fw_version: 0, tx_implemented: true, tx_calibrated: false, rate_384: false, rx_rates: None });
+        assert_eq!(r[0x20], 0b0_1111);
+        apply_tx(&mut r, true, true);
+        assert_eq!(r[0x20], 0b1_1111, "bits 0-3 as built, bit 4 set");
+        apply_tx(&mut r, true, false);
+        assert_eq!(r[0x20], 0b0_1111);
+        apply_tx(&mut r, false, true);
+        assert_eq!(r[0x20] >> 4 & 1, 0, "never with bit 1 clear (0039)");
+    }
 
     #[test]
     fn the_record_ranges_are_the_ranges_the_key_path_checks() {

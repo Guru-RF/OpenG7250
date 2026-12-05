@@ -388,6 +388,19 @@ impl TxCore {
     pub fn calibrated(&self) -> bool {
         self.cal.is_some()
     }
+
+    /// The calibration from new measured values, at run time (M4 step 1; A1.12 item 3, 0115 (a)):
+    /// the stored set was read at start or changed. Taken only while disarmed and unkeyed:
+    /// `SET_CALIBRATION` is refused while armed or keyed (50) and in a session (57), so a change
+    /// never meets an arm; if one does, nothing changes and the answer is false. A `Measured` that
+    /// is not complete leaves the core uncalibrated, so every arm gets `NOT_CALIBRATED`.
+    pub fn set_measured(&mut self, m: &Measured) -> bool {
+        if self.state != ArmState::Disarmed || self.keyed.is_some() {
+            return false;
+        }
+        self.cal = Calibration::from_measured(m);
+        true
+    }
     /// The ATU parameters of the calibration set (P-ATU-1); none in this build.
     pub fn atu_params(&self) -> Option<AtuParams> {
         self.cal.as_ref().and_then(|c| c.atu)
@@ -592,6 +605,31 @@ mod tests {
             reset_ram_kept: Some(()),
             atu: if atu { Some(AtuParams { time_limit_ms: 10_000 }) } else { None },
         }
+    }
+
+    #[test]
+    fn the_calibration_follows_the_measured_values_at_run_time_only_while_disarmed_m4_step_1() {
+        // At start the build's MEASURED (none): uncalibrated, bit 4 = 0, NOT_CALIBRATED.
+        let mut c = TxCore::new(1, &MEASURED);
+        assert!(!c.calibrated() && !c.record_tx_bit4());
+        // The stored set completes it (record bit 4 then from the next session, B4.7).
+        assert!(c.set_measured(&test_measured(false)));
+        assert!(c.calibrated() && c.record_tx_bit4());
+        let v = c.token() ^ ARM_MAGIC;
+        assert_eq!(c.write_tx_arm(v, &ok_ctx(), &mut Rf::default()), ArmOutcome::Armed);
+        // Armed: a change is not taken (the write is refused with 50 before this; belt and braces).
+        assert!(!c.set_measured(&Measured::NONE));
+        assert!(c.calibrated(), "unchanged while armed");
+        // Disarmed: an incomplete set takes the calibration away, and the next arm is refused.
+        assert_eq!(c.write_tx_arm(0, &ok_ctx(), &mut Rf::default()), ArmOutcome::Disarmed);
+        assert!(c.set_measured(&Measured { underrun_ms: None, ..test_measured(false) }));
+        assert!(!c.calibrated() && !c.record_tx_bit4());
+        let v = c.token() ^ ARM_MAGIC;
+        assert_eq!(c.write_tx_arm(v, &ok_ctx(), &mut Rf::default()), ArmOutcome::Rejected(Refusal::NotCalibrated));
+        // Bit 4 needs bit 1 too.
+        let mut b = TxCore::new(1, &MEASURED).not_implemented();
+        assert!(b.set_measured(&test_measured(false)));
+        assert!(!b.record_tx_bit4());
     }
 
     /// A calibrated core, armed; `atu`: with the ATU parameters.
