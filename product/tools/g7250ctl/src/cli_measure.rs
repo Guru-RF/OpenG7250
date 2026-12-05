@@ -320,6 +320,27 @@ pub enum MeasureCmd {
         #[arg(long, default_value_t = 1000.0, value_name = "HZ")]
         tone_spacing_hz: f64,
     },
+    /// The P-SEN-2 data file (protocol 3; Table P-4, board): the read period of every sensor from
+    /// the step 1 log, the response and detection times from the operator's sensor file, the
+    /// checks, and the Table P-1 bytes for the spec change. Nothing is written to the radio.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl measure sen2-file HOST --meta meta.txt --log p-sen-2-3.1.csv --sensors p-sen-2-sensors.csv --out-dir .")]
+    Sen2File {
+        #[command(flatten)]
+        target: Target,
+        /// The operator's meta file: operator, serial, supply_mV, ambient_mC, equipment lines.
+        #[arg(long, value_name = "FILE")]
+        meta: PathBuf,
+        /// The `measure sensors-log` CSV with step 1 (label 3.1: unkeyed, 10 per second, 60 s).
+        #[arg(long, value_name = "FILE")]
+        log: PathBuf,
+        /// The sensor file, one row per sensor: kind, index, step, measured_us,
+        /// detection_readings, reaction_us, processing_us, note.
+        #[arg(long, value_name = "FILE")]
+        sensors: PathBuf,
+        /// Folder for the data file; the file must not exist.
+        #[arg(long, value_name = "DIR")]
+        out_dir: PathBuf,
+    },
     /// Log the raw sensor words (GET_SENSORS_RAW, 0098) at a fixed rate, for protocols 3 and 4:
     /// one CSV row per sensor per reply. Read only, no secret, no P2 session, so it runs beside a
     /// keyed sweep of `measure pwr`.
@@ -367,6 +388,7 @@ pub enum MeasureCmd {
 
 pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
     match cmd {
+        MeasureCmd::Sen2File { target, meta, log, sensors, out_dir } => sen2_file_cmd(policy, target, meta, log, sensors, out_dir),
         MeasureCmd::SensorsLog { target, out, label, rate, seconds } => sensors_log_cmd(policy, target, out, label, *rate, *seconds),
         MeasureCmd::Flag { target, secret, cap_mw, drive_cap, raise, clear } => {
             let (cap, drive_cap) = if *clear { (0, 0) } else { (cap_mw.expect("clap: --cap-mw or --clear"), *drive_cap) };
@@ -1115,6 +1137,51 @@ fn resettled(c: &mut g7250ctl::measure::datafile::Csv, p: &std::path::Path, sett
 }
 
 #[allow(clippy::too_many_arguments)]
+fn sen2_file_cmd(policy: Policy, target: &Target, meta_p: &std::path::Path, log_p: &std::path::Path, sensors_p: &std::path::Path, out_dir: &std::path::Path) -> Outcome {
+    use g7250ctl::measure::datafile::{self, File};
+    use g7250ctl::measure::{psen2, sensorlog};
+    let read = |p: &std::path::Path| std::fs::read_to_string(p).map_err(|e| (exit::USAGE, format!("{}: {e}", p.display())));
+    let meta = datafile::parse_meta(&read(meta_p)?).map_err(at(meta_p))?;
+    let log = datafile::parse_csv(&read(log_p)?).map_err(at(log_p))?;
+    if let Some(m) = sensorlog::COLUMNS.iter().find(|k| log.col(k).is_none()) {
+        return Err((exit::USAGE, format!("{}: no column {m} (a measure sensors-log file is needed)", log_p.display())));
+    }
+    let sensors = datafile::parse_csv(&read(sensors_p)?).map_err(at(sensors_p))?;
+    if let Some(m) = psen2::SENSOR_COLUMNS.iter().find(|k| sensors.col(k).is_none()) {
+        return Err((exit::USAGE, format!("{}: no column {m} (columns: {})", sensors_p.display(), psen2::SENSOR_COLUMNS.join(","))));
+    }
+    let unit = read_unit(policy, target, &meta)?;
+    let d = psen2::derive(&log, &sensors);
+    let mut readings = datafile::readings(&log, &d.used_log);
+    readings.extend(datafile::readings(&sensors, &d.used_sensors));
+    let start = (0..log.rows.len())
+        .filter(|&r| d.used_log[r])
+        .filter_map(|r| log.num(r, "unix_time"))
+        .reduce(f64::min)
+        .ok_or((exit::STATUS, format!("no step 1 rows (label {}) in {}", psen2::STEP1, log_p.display())))? as u64;
+    let f = File {
+        parameter: psen2::PARAMETER,
+        kind: "board",
+        section: "3",
+        unit: &unit,
+        start,
+        meta: &meta,
+        source: datafile::SOURCE_SENSORS_RAW,
+        readings: &readings,
+        value: psen2::value_json(&d.entries),
+        checks: &d.checks,
+        encoded: None,
+    };
+    write_data_file(&f, out_dir)?;
+    if f.verdict() {
+        let hex: String = psen2::encode(&d.entries).iter().map(|b| format!("{b:02x}")).collect();
+        println!("P-SEN-2 is a board value (0094 (b)): nothing is written to the radio. Its Table P-1 bytes, for the spec change: {hex}");
+        Ok(exit::OK)
+    } else {
+        Err((exit::STATUS, "P-SEN-2: a check failed; see the file's checks".into()))
+    }
+}
+
 fn sensors_log_cmd(policy: Policy, target: &Target, out: &std::path::Path, label: &str, rate: f64, seconds: f64) -> Outcome {
     use g7250ctl::measure::sensorlog;
     if !(0.1..=50.0).contains(&rate) {

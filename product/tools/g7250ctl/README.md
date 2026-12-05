@@ -413,6 +413,28 @@ of every sensor, with its read time.
 - A data file built from these words carries `"source": "get_sensors_raw"` (0.5). The session
   loggers of protocols 1, 2 and 6 keep `hp_status`.
 
+### P-SEN-2: read rates, response and detection times (protocol 3)
+
+`measure sen2-file HOST --meta meta.txt --log LOG.csv --sensors SENSORS.csv --out-dir DIR`
+writes the P-SEN-2 data file. P-SEN-2 is a board value (0094 (b)): the tool prints its Table P-1
+bytes for the spec change and writes nothing to the radio, and the file has no `encoded`.
+- **Step 1:** the read period of each sensor `GET_SENSORS_RAW` lists, from the log's rows
+  labelled 3.1 (unkeyed, 10 polls a second, 60 s): the median interval between changes of the
+  entry's read time, in the radio's uptime.
+- **The sensor file** (CSV, one row per sensor): `kind`, `index`, `step` (3.2, 3.3 or 3.4),
+  `measured_us` (the scope rise time of 3.2 and 3.4, or the time constant of 3.3),
+  `detection_readings` (fw's count, step 5), `reaction_us` and `processing_us` (Table A3-2's
+  reaction time for the limit that uses the sensor, and the firmware's processing time), `note`.
+- **Response:** `measured_us` plus the read period. **Detection:** the read period times
+  `detection_readings`, rounded up to ms.
+- **Checks:**
+  - 3-a: each response within its reaction time less the processing time;
+  - 3-b: each read period stable within 10 % (each half of the run against the whole), over a
+    run of at least 59 s;
+  - ctl's own: 3-sensors (a row for every listed sensor), 3-poll (the period is longer than 1.5
+    poll periods; at 10 polls a second a read period at or below about 150 ms is not
+    resolved), 3-rules (Table P-4).
+
 Every command that runs a P2 session first reads IDENTIFY (tag 14, the owner) over its own
 socket. It refuses to start while another host's session runs, since on fw/v2 any C&C packet
 from another IP:port takes the session over. A target with no management answer gets a note.

@@ -8,7 +8,7 @@
 
 use crate::json::{self, Value};
 use crate::measure::datafile::FORMAT;
-use crate::measure::{psen1, pwr1, rx};
+use crate::measure::{psen1, psen2, pwr1, rx};
 
 /// Check one data file's text, named `name` (its file name, for the name rule). Returns the
 /// deviations; empty means the file passes.
@@ -367,8 +367,28 @@ fn value_form(parameter: &str, v: &Value, d: &mut Vec<String>) -> Option<Vec<u8>
             d.extend(pwr1::rule_errors(&sets, sets.len()).into_iter().map(|e| format!("value: {e} (Table P-4)")));
             Some(pwr1::encode(&sets))
         }
+        "P-SEN-2" => {
+            fields(v, &["sensors"], "value.", d);
+            let e: Vec<psen2::Entry> = arr("sensors", d)
+                .iter()
+                .enumerate()
+                .map(|(i, x)| {
+                    let at = format!("value.sensors[{i}].");
+                    fields(x, &["kind", "index", "read_period_us", "response_us", "detection_ms"], &at, d);
+                    psen2::Entry {
+                        kind: int(x, "kind", 0, U8, &at, d).unwrap_or(0) as u8,
+                        index: int(x, "index", 0, U8, &at, d).unwrap_or(0) as u8,
+                        read_period_us: int(x, "read_period_us", 0, U32, &at, d).unwrap_or(0) as u32,
+                        response_us: int(x, "response_us", 0, U32, &at, d).unwrap_or(0) as u32,
+                        detection_ms: int(x, "detection_ms", 0, U32, &at, d).unwrap_or(0) as u32,
+                    }
+                })
+                .collect();
+            d.extend(psen2::rule_errors(&e).into_iter().map(|x| format!("value: {x} (Table P-4)")));
+            Some(psen2::encode(&e))
+        }
         p => {
-            d.push(format!("value: ctl knows no value form for {p} (it checks P-RX-2, P-SEN-1 and P-PWR-1)"));
+            d.push(format!("value: ctl knows no value form for {p} (it checks P-RX-2, P-SEN-1, P-SEN-2 and P-PWR-1)"));
             None
         }
     };

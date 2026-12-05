@@ -8,6 +8,7 @@ pub mod capture;
 pub mod check;
 pub mod datafile;
 pub mod psen1;
+pub mod psen2;
 pub mod pwr;
 pub mod pwr1;
 pub mod rate;
