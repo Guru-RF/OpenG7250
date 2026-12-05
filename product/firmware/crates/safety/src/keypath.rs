@@ -1170,6 +1170,8 @@ impl KeyPath {
 mod tests {
     use super::*;
     use crate::tx::{ARM_MAGIC, ArmContext, ArmOutcome, MEASURED, Measured};
+    // The host tests of the radio-target M3 tests (PLAN 23), with these helpers: keypath/tests/radio.rs.
+    mod radio;
 
     #[derive(Default)]
     struct Rf {
