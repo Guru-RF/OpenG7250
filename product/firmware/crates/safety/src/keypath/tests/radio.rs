@@ -271,3 +271,74 @@ fn the_swr_cap_holds_through_cw_gaps_of_one_transmission_and_lifts_for_the_next_
     assert_eq!(r.cap_mw, None, "a new transmission, SWR 1: no cap");
 }
 
+#[test]
+fn the_tune_carrier_stays_at_a_session_limit_below_the_tune_power_set_before_rf_t_a3_37() {
+    // T-A3-37 (A3.4 rule 5, A3.9b item 3): with a session power limit below the ATU profile's tune
+    // power, the tune carrier stays at the limit, set at the key (before RF); with no stricter
+    // limit it is at the profile's tune power.
+    use crate::drive::{drive_cap, DriveMap};
+    use crate::limits::ModeClass;
+    let m = DriveMap::new(&[(0, 0), (128, 25_000), (255, 100_000)]).unwrap();
+    for (limit_mw, want) in [(5_000u32, drive_cap(Some(&m), 5_000, ModeClass::CwFm)), (100_000, 255)] {
+        let (mut tx, mut k, mut rf) = atu_path();
+        k.drive_map = Some(m);
+        k.tune_drive = 255; // the profile's tune power: full drive
+        let c = KeyContext { limit_mw, class: None, ..ctx() };
+        k.on_high_priority(Requests { duc0: Some(word(7_100_000)), ..Default::default() }, 0, &mut tx, &c, &mut rf);
+        assert_eq!(k.drive_in_force(), 0, "unkeyed: no drive");
+        assert_eq!(k.atu_tune(1, 10, &mut tx, &c, &mut rf), Ok(AtuWrite::Started));
+        let d = k.drive_in_force();
+        assert_eq!(d, want, "L {limit_mw} mW");
+        assert!(m.power_mw(d) <= limit_mw, "the carrier at or below L: {} mW", m.power_mw(d));
+        assert_eq!(rf.log.first(), Some(&"key"), "the cap is set in the key, before RF");
+    }
+}
+
+#[test]
+fn the_forward_power_supply_and_current_rows_unkey_through_the_key_path_with_their_ids_and_keep_the_arm_t_a3_02() {
+    // T-A3-02 (Table A3-2), the rows the key path acts on that need no relay: forward power still
+    // over L 200 ms after REDUCE unkeys (reason 4, id 4); the supply below its UNKEY value unkeys
+    // (id 5) with an inhibit that refuses the next key; the current above its maximum unkeys
+    // (id 6). Each keeps the arm.
+    use crate::limits::{id, Detector, FwdLimits, FwdWindow, ModeClass, SupplyLimits};
+    let keyed = |th: Thresholds| {
+        let (mut tx, mut k, mut rf) = with_limits(th);
+        k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        (tx, k, rf)
+    };
+    // Forward power, PEP detector, L 100 W: over L from 10 ms.
+    let fwd = FwdLimits { detector: Detector::Pep, p_ssb_mean_mw: 25_000, pep_margin_permille: 0 };
+    let (mut tx, mut k, mut rf) = keyed(Thresholds { fwd: Some(fwd), ..Thresholds::PENDING });
+    let over = |t: u64| Sample { now_ms: t, fwd_window: Some(FwdWindow { mean_mw: 40_000, pep_mw: Some(100_001), ..Default::default() }), fwd_limit_mw: 100_000, class: Some(ModeClass::Ssb), ..Default::default() };
+    let mut unkeyed_at = None;
+    for t in (10..=300).step_by(10) {
+        k.on_sample(over(t), false, &mut tx, &mut rf);
+        if unkeyed_at.is_none() && k.keyed().is_none() {
+            unkeyed_at = Some(t);
+        }
+    }
+    assert_eq!(unkeyed_at, Some(210), "200 ms after REDUCE began");
+    assert_eq!(reason(&k), (UnkeyReason::Limit as u32, id::FWD_POWER as u32));
+    assert_eq!(tx.state(), crate::tx::ArmState::Armed);
+
+    // Supply below its UNKEY value while keyed: unkey, inhibit, the next edge refused.
+    let supply = SupplyLimits { low_mv: 11_730, high_mv: 15_870, unkey_mv: 10_500 };
+    let (mut tx, mut k, mut rf) = keyed(Thresholds { supply: Some(supply), ..Thresholds::PENDING });
+    k.on_sample(Sample { now_ms: 10, supply_mv: Some(10_499), ..Default::default() }, false, &mut tx, &mut rf);
+    assert_eq!((k.keyed(), reason(&k)), (None, (UnkeyReason::Limit as u32, id::SUPPLY_VOLTAGE as u32)));
+    assert_ne!(k.limit_inhibit() & 1 << id::SUPPLY_VOLTAGE, 0, "the inhibit stands");
+    k.on_high_priority(ptt(false), 20, &mut tx, &ctx(), &mut rf);
+    k.on_high_priority(ptt(true), 30, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), None, "inhibited: a new edge keys nothing");
+    assert_eq!(tx.state(), crate::tx::ArmState::Armed);
+
+    // Current above its maximum while keyed.
+    let (mut tx, mut k, mut rf) = keyed(Thresholds { current_ma: Some(23_000), ..Thresholds::PENDING });
+    k.on_sample(Sample { now_ms: 10, current_ma: Some(23_000), ..Default::default() }, false, &mut tx, &mut rf);
+    assert_eq!(k.keyed(), Some(Source::Ptt), "at the maximum: no trip");
+    k.on_sample(Sample { now_ms: 20, current_ma: Some(23_001), ..Default::default() }, false, &mut tx, &mut rf);
+    assert_eq!((k.keyed(), reason(&k)), (None, (UnkeyReason::Limit as u32, id::CURRENT as u32)));
+    assert_eq!(tx.state(), crate::tx::ArmState::Armed);
+}
+
