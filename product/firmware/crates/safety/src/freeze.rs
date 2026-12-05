@@ -180,7 +180,9 @@ mod tests {
     fn the_rule_is_the_annex_p_list_and_the_kinds_are_table_p_1s() {
         // The freeze rule's text names these, groups P-RF, P-PWR and P-TIM in full.
         let start = SPEC.find("**Freeze rule**").expect("the freeze rule in the spec");
-        let rule = &SPEC[start..start + 400];
+        // The rule's paragraph, up to its blank line (not a byte count: the text is UTF-8).
+        let rule = SPEC[start..].split("\n\n").next().unwrap();
+        assert!(rule.contains("Transmit stays disabled") && rule.contains("NOT_CALIBRATED"), "the whole paragraph: {rule}");
         for named in ["P-RF,", "P-PWR", "P-TIM", "P-SEN-1 to P-SEN-4", "P-SEN-6", "P-RX-2", "P-TX-1", "P-ATU-1", "P-ANT-1", "P-SYS-9", "P-SEN-5"] {
             assert!(rule.contains(named), "{named} in the rule's text");
         }
