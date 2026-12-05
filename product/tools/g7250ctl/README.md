@@ -237,7 +237,8 @@ and the test that checks it.
 
 `tests/live.rs` checks the P2 client and the measurement tools against a live target: the
 reference model, emu's instance, or a radio. The tests are `#[ignore]`, so a plain
-`cargo test` never touches the network. Ask tb before a run against the model.
+`cargo test` never touches the network. Ask tb before a run against the model. The cases take
+one lock, so two never run against the target at once, even without `--test-threads=1`.
 
 ```sh
 G7250_LIVE_HOST=127.0.0.1 G7250_LIVE_OFFSET=14000 G7250_LIVE_LOCAL_PORT=23000 \
@@ -249,7 +250,10 @@ The offset is where port p sits (p + offset; tb's model on base 14000; emu's ins
 23000-23099; emu's instance: 40500-40599), and never 1024 or 7250. The checks:
 - P2 discovery (board 200) and the capability record;
 - reading registers without a session;
-- a session: status every 50 ms, the record unasked, the token, `WATCHDOG_STATE` = 3;
+- a session: status every 50 ms, the record unasked, the token, `WATCHDOG_STATE` = 3. Each run
+  prints its timeline (the first and last status packet after the run packet, the longest gap,
+  and whether this host's stop or a takeover ended it), so a short count shows a late start or
+  an early end;
 - `WATCHDOG_STATE` = 3 with no gap between the set-up packets and the run bit, five times
   (B5.1a);
 - the arm rejected on an uncalibrated target (NOT_CALIBRATED or IN_FAULT);

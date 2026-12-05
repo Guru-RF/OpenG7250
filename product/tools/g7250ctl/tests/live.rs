@@ -34,10 +34,16 @@ fn live() -> Option<Live> {
     Some(Live { radio: Radio { ip, offset }, local_port })
 }
 
+/// One live case at a time, also without `--test-threads=1`: two sessions from one host would end
+/// each other's (a stop is a stop, whoever sends it), and two cases on one local port would fight
+/// over it.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 macro_rules! need_live {
     () => {
         match live() {
-            Some(l) => l,
+            // The guard lives as long as the case's binding: `let (l, _one) = need_live!();`.
+            Some(l) => (l, ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())),
             None => {
                 eprintln!("G7250_LIVE_HOST not set: skipped");
                 return;
@@ -63,7 +69,7 @@ fn ctl(l: &Live, args: &[&str]) -> (i32, String) {
 #[test]
 #[ignore]
 fn p2_discovery_finds_board_200() {
-    let l = need_live!();
+    let (l, _one) = need_live!();
     let (code, text) = ctl(&l, &["discover", "--p2", "--broadcast", &l.radio.ip.to_string(), "--p2-port", &l.radio.addr(1024).port().to_string()]);
     assert_eq!(code, 0, "{text}");
     assert!(text.contains("board 200 (G7250)"), "{text}");
@@ -72,7 +78,7 @@ fn p2_discovery_finds_board_200() {
 #[test]
 #[ignore]
 fn capability_record_reads() {
-    let l = need_live!();
+    let (l, _one) = need_live!();
     let (code, text) = ctl(&l, &["caps", &l.radio.addr(7250).to_string()]);
     assert_eq!(code, 0, "{text}");
     assert!(text.contains("cap_magic") && text.contains("tx_band[0]"), "{text}");
@@ -81,44 +87,78 @@ fn capability_record_reads() {
 #[test]
 #[ignore]
 fn registers_read_without_a_session() {
-    let l = need_live!();
+    let (l, _one) = need_live!();
     let got = session::read_registers(&sock(&l), l.radio, &[regs::STREAM_STATUS, regs::LINK_STATUS, regs::WATCHDOG_STATE, regs::SENSOR_VALID], Duration::from_secs(2)).unwrap();
     assert_eq!(got.len(), 4, "{got:?}");
     assert_eq!(got[&regs::LINK_STATUS] & 0xFFFF, 100, "100 Mbit/s");
 }
 
-/// A receive-only session; returns the register pushes in arrival order, the status count, and
-/// `WATCHDOG_STATE` read inside the session (B8.4a; it is pushed only on change, Table B8-2).
-fn session_with_gap(l: &Live, gap: Duration, run_for: Duration) -> (Vec<(u16, u32)>, u32, Option<u32>) {
+/// How a session went, from this host's side: the times of the status packets from the moment
+/// `start` returned (the run packet sent), whether a takeover notice came, and when the stop went.
+struct Timeline {
+    status_ms: Vec<u64>,
+    taken_over: bool,
+    stop_ms: u64,
+}
+
+impl Timeline {
+    /// One line: the count, the first and last status packet, the longest gap, who ended it.
+    fn text(&self) -> String {
+        let gap = self.status_ms.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(0);
+        let ended = if self.taken_over { "a takeover notice came (another host's session)" } else { "ended by this host's stop" };
+        match (self.status_ms.first(), self.status_ms.last()) {
+            (Some(a), Some(b)) => format!(
+                "{} status packets: the first {a} ms after the run packet, the last at {b} ms, the longest gap {gap} ms; {ended} at {} ms",
+                self.status_ms.len(),
+                self.stop_ms
+            ),
+            _ => format!("no status packet; {ended} at {} ms", self.stop_ms),
+        }
+    }
+}
+
+/// A receive-only session; returns the register pushes in arrival order, the status count,
+/// `WATCHDOG_STATE` read inside the session (B8.4a; it is pushed only on change, Table B8-2), and
+/// the session's timeline.
+fn session_with_gap(l: &Live, gap: Duration, run_for: Duration) -> (Vec<(u16, u32)>, u32, Option<u32>, Timeline) {
     let mut s = Session::new(sock(l), l.radio);
     s.setup_gap = gap;
     s.start(Setup { hw_timer: true, ddc0_rate: Some(48), ddc0_hz: 7_100_000 }).unwrap();
-    let (mut pushes, mut hp) = (Vec::new(), 0);
-    s.pump(Instant::now() + run_for, &mut |i| match i {
+    let t0 = Instant::now();
+    let (mut pushes, mut status_ms) = (Vec::new(), Vec::new());
+    s.pump(t0 + run_for, &mut |i| match i {
         Incoming::Registers(p) => pushes.extend(p.iter().copied()),
-        Incoming::HpStatus(_) => hp += 1,
+        Incoming::HpStatus(_) => status_ms.push(t0.elapsed().as_millis() as u64),
         _ => {}
     })
     .unwrap();
     let w = s.read_ro(&[regs::WATCHDOG_STATE], Duration::from_millis(600)).unwrap().get(&regs::WATCHDOG_STATE).copied();
+    let taken_over = s.taken_over();
+    let stop_ms = t0.elapsed().as_millis() as u64;
     s.stop().unwrap();
-    (pushes, hp, w)
+    let hp = status_ms.len() as u32;
+    (pushes, hp, w, Timeline { status_ms, taken_over, stop_ms })
 }
 
 #[test]
 #[ignore]
 fn a_session_runs_with_status_record_and_token() {
-    let l = need_live!();
+    let (l, _one) = need_live!();
     // B4.4 item 2: no unasked record to a destination that got one less than 1 s before, and
     // the tests before this one sent records to the same port.
     std::thread::sleep(Duration::from_millis(1100));
     let run = || session_with_gap(&l, Duration::from_millis(50), Duration::from_secs(2));
-    let (mut pushes, mut hp, mut w) = run();
+    // Every run prints its timeline, so a short count shows whether the radio started late or
+    // the session ended early (PLAN 27: 6 to 11 in 2 s now and then on emu's instance).
+    let (mut pushes, mut hp, mut w, t) = run();
+    eprintln!("session: {}; {}", t.text(), g7250ctl::hostload::text());
     // A rate outside 30-50 is repeated once before it counts (RUNBOOK; a busy host slows it).
     if !(30..=50).contains(&hp) {
-        eprintln!("{hp} status packets in 2 s; {}; repeating once", g7250ctl::hostload::text());
+        eprintln!("{hp} status packets in 2 s: repeating once");
         std::thread::sleep(Duration::from_millis(1100));
-        (pushes, hp, w) = run();
+        let t;
+        (pushes, hp, w, t) = run();
+        eprintln!("session (repeat): {}; {}", t.text(), g7250ctl::hostload::text());
     }
     assert!((30..=50).contains(&hp), "{hp} status packets in 2 s (50 ms, B9.4), twice; {}", g7250ctl::hostload::text());
     assert!(pushes.iter().any(|p| p.0 == 0x0000 && p.1 == 0x4737_3235), "the record, unasked (B4.4)");
@@ -131,10 +171,10 @@ fn a_session_runs_with_status_record_and_token() {
 #[test]
 #[ignore]
 fn watchdog_state_is_written_without_a_setup_gap() {
-    let l = need_live!();
+    let (l, _one) = need_live!();
     let mut seen = Vec::new();
     for _ in 0..5 {
-        let (_, _, w) = session_with_gap(&l, Duration::ZERO, Duration::from_millis(400));
+        let (_, _, w, _) = session_with_gap(&l, Duration::ZERO, Duration::from_millis(400));
         seen.push(w);
         std::thread::sleep(Duration::from_millis(300));
     }
@@ -144,7 +184,7 @@ fn watchdog_state_is_written_without_a_setup_gap() {
 #[test]
 #[ignore]
 fn the_arm_is_rejected_on_an_uncalibrated_target() {
-    let l = need_live!();
+    let (l, _one) = need_live!();
     let mut s = Session::new(sock(&l), l.radio);
     s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
     let r = s.arm(4, Duration::from_secs(1)).unwrap();
@@ -157,7 +197,7 @@ fn the_arm_is_rejected_on_an_uncalibrated_target() {
 #[test]
 #[ignore]
 fn the_power_sweep_dry_run_keys_nothing() {
-    let l = need_live!();
+    let (l, _one) = need_live!();
     let mut s = Session::new(sock(&l), l.radio);
     s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
     let steps = [Step { duc_hz: 7_100_000, drive: 0 }, Step { duc_hz: 7_100_000, drive: 64 }];
@@ -181,7 +221,7 @@ fn the_power_sweep_dry_run_keys_nothing() {
 #[test]
 #[ignore]
 fn measure_rx_leaves_the_stored_set_unchanged() {
-    let l = need_live!();
+    let (l, _one) = need_live!();
     let Ok(secret) = std::env::var("G7250_LIVE_SECRET_FILE") else {
         eprintln!("G7250_LIVE_SECRET_FILE not set: skipped");
         return;
@@ -230,7 +270,7 @@ fn stats(l: &Live) -> std::collections::BTreeMap<String, u64> {
 #[ignore]
 fn stale_high_priority_packets_are_dropped_and_five_resynchronise() {
     const COPY_GAP: Duration = Duration::from_millis(15);
-    let l = need_live!();
+    let (l, _one) = need_live!();
     let mut s = Session::new(sock(&l), l.radio);
     s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
     s.pump(Instant::now() + Duration::from_millis(400), &mut |_| {}).unwrap();
@@ -270,7 +310,7 @@ fn stale_high_priority_packets_are_dropped_and_five_resynchronise() {
 fn a_stale_keyed_copy_does_not_key_again() {
     use g7250ctl::p2::session::{Carrier, KeyPermit};
     use g7250ctl::{reads, secret::Secret, transport::Client, writes};
-    let l = need_live!();
+    let (l, _one) = need_live!();
     assert!(l.radio.ip.is_loopback(), "keying tests run on loopback targets only");
     let (Ok(key), Ok(calset)) = (std::env::var("G7250_LIVE_SECRET_FILE"), std::env::var("G7250_LIVE_TX_CALSET")) else {
         eprintln!("G7250_LIVE_SECRET_FILE or G7250_LIVE_TX_CALSET not set: skipped");
@@ -351,7 +391,7 @@ fn a_stale_keyed_copy_does_not_key_again() {
 #[test]
 #[ignore]
 fn the_check_command_passes() {
-    let l = need_live!();
+    let (l, _one) = need_live!();
     std::thread::sleep(Duration::from_millis(1100));
     let (code, text) = ctl(&l, &["check", &l.radio.ip.to_string(), "--port-offset", &l.radio.offset.to_string()]);
     assert_eq!(code, 0, "{text}");
@@ -361,7 +401,7 @@ fn the_check_command_passes() {
 #[test]
 #[ignore]
 fn the_supply_logger_takes_20_words_per_point() {
-    let l = need_live!();
+    let (l, _one) = need_live!();
     let dir = std::env::temp_dir().join(format!("g7250ctl-live-supply-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir(&dir).unwrap();
@@ -382,7 +422,7 @@ fn the_supply_logger_takes_20_words_per_point() {
 #[test]
 #[ignore]
 fn preflight_reads_the_target_and_lists_the_protocols() {
-    let l = need_live!();
+    let (l, _one) = need_live!();
     let (code, text) = ctl(&l, &["preflight", &l.radio.ip.to_string(), "--port-offset", &l.radio.offset.to_string()]);
     assert_eq!(code, 0, "every part read: {text}");
     for want in ["P2 discovery", "session        none", "record tx      implemented", "DDC0", "calibration", "protocols (measurement-protocols.md 0.1):"] {
