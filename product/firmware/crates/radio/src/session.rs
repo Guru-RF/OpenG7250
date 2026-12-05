@@ -876,6 +876,27 @@ mod tests {
     }
 
     #[test]
+    fn the_ddc_specific_packet_reads_only_byte_7_bit_0_bytes_18_19_and_22_b6_5() {
+        // Every other byte of 0-63 and byte 7 bits [1]-[7] (DDC1 and up) change nothing (B6.5).
+        let mut base = std::vec![0u8; 1444];
+        base[7] = 1;
+        base[18..20].copy_from_slice(&192u16.to_be_bytes());
+        base[22] = 24;
+        let want = Ddc { enable: true, rate_ksps: 192, size: 24 };
+        assert_eq!(Ddc::parse(&base), want);
+        for at in (0..DDC_BYTES_USED).filter(|a| ![7, 18, 19, 22].contains(a)) {
+            let mut q = base.clone();
+            q[at] = 0xFF;
+            assert_eq!(Ddc::parse(&q), want, "byte {at}");
+        }
+        let mut q = base.clone();
+        q[7] = 0xFE;
+        assert_eq!(Ddc::parse(&q), Ddc { enable: false, ..want }, "bits 1-7 without bit 0: DDC0 off");
+        q[7] = 0xFF;
+        assert_eq!(Ddc::parse(&q), want);
+    }
+
+    #[test]
     fn nothing_beyond_the_bytes_read_is_parsed() {
         // The net loop reads HP_BYTES_USED and DDC_BYTES_USED and zero-fills the rest (0054).
         let mut full = std::vec![0xA5u8; 1444];
