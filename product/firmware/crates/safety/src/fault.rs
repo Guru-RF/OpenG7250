@@ -163,6 +163,8 @@ impl Faults {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The host tests of the radio-target M3 tests (PLAN 23), with these helpers: fault/tests/radio.rs.
+    mod radio;
 
     #[test]
     fn classes_per_table_b8_3() {

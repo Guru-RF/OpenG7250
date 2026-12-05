@@ -15,7 +15,26 @@ pub fn rx_cal(entries: &[u8]) -> Result<Option<RxCal>, Bad> {
 /// there is no set, it does not parse, or it holds no valid P-RX-2.
 pub fn rx_cal_of_set(set: &[u8]) -> Option<RxCal> {
     let h = payload::parse_set_calibration(set).ok()?;
-    rx_cal(h.entries).ok().flatten()
+    RxCal::decode(held_value(h.entries, "P-RX-2", values::BUILD_P_RF_3)?).ok()
+}
+
+/// The held P-SEN-6 of a stored set (0094 point 6: a unit value; Table P-4, 0102; 0120): the PA
+/// temperature and current laws. `None` if there is no set, it holds none, or it is not held:
+/// then those registers stay invalid (Table P-1's placeholder; no build value is named).
+pub fn p_sen_6_of_set(set: &[u8]) -> Option<crate::telemetry::PSen6> {
+    let h = payload::parse_set_calibration(set).ok()?;
+    crate::telemetry::decode_p_sen_6(held_value(h.entries, "P-SEN-6", values::BUILD_P_RF_3)?).ok()
+}
+
+/// The value of `id` in a stored set's entries when that entry is held at this start (0120:
+/// judged as `SET_CALIBRATION` would judge it now, [`entry_held`], the rules joining it to the
+/// build's values of 0119 included); `None` when the set has none or it is not held. The M2
+/// readers of the stored set take their values only through this (P-RX-2, P-SEN-1, P-SEN-3), so
+/// an entry that is not held counts as absent everywhere: SENSOR_VALID, the record's cal_info,
+/// RF while not keyed.
+pub fn held_value<'a>(entries: &'a [u8], id: &str, build_p_rf_3: Option<&[u8]>) -> Option<&'a [u8]> {
+    let v = payload::calibration_value(entries, id)?;
+    entry_held(id.as_bytes(), v, values::set_value_encoded, build_p_rf_3).then_some(v)
 }
 
 /// The record fields of P-SEN-1 in a stored set as `SET_CALIBRATION` gave it (0095:
@@ -23,15 +42,14 @@ pub fn rx_cal_of_set(set: &[u8]) -> Option<RxCal> {
 /// session, A1.12 item 3); `None` if there is no set, it does not parse, or it holds no valid
 /// P-SEN-1. The set need not hold anything else.
 pub fn record_cal_of_set(set: &[u8]) -> Option<RecordCal> {
-    let h = payload::parse_set_calibration(set).ok()?;
-    p_sen_1(h.entries).ok().flatten().map(|p| p.record_fields())
+    p_sen_1_of_set(set).map(|p| p.record_fields())
 }
 
 /// The valid P-SEN-1 of a stored set as `SET_CALIBRATION` gave it, whatever else the set holds;
 /// `None` if there is no set, it does not parse, or it holds no valid P-SEN-1.
 pub fn p_sen_1_of_set(set: &[u8]) -> Option<PSen1> {
     let h = payload::parse_set_calibration(set).ok()?;
-    p_sen_1(h.entries).ok().flatten()
+    PSen1::decode(held_value(h.entries, "P-SEN-1", values::BUILD_P_RF_3)?).ok()
 }
 
 /// The sensor laws in force (0095 point 6, spec/draft e690e00) from a valid P-SEN-1, the
@@ -555,12 +573,9 @@ pub fn rf_not_keyed_of_set(set: &[u8]) -> Option<g7250_safety::limits::RfNotKeye
 /// is not held (host tests).
 pub fn rf_not_keyed_with(set: &[u8], build_p_rf_3: Option<&[u8]>) -> Option<g7250_safety::limits::RfNotKeyed> {
     let h = payload::parse_set_calibration(set).ok()?;
-    p_sen_1(h.entries).ok().flatten()?;
-    let v = payload::calibration_value(h.entries, "P-SEN-3")?;
-    if !joins_build(b"P-SEN-3", v, build_p_rf_3) {
-        return None;
-    }
-    p_sen_3(v).ok()
+    // Both held at this start (0120), P-SEN-3 against the build's P_rf_off (0119).
+    held_value(h.entries, "P-SEN-1", build_p_rf_3)?;
+    p_sen_3(held_value(h.entries, "P-SEN-3", build_p_rf_3)?).ok()
 }
 
 /// P-PWR-5 of a stored set as `SET_CALIBRATION` gave it, complete or not; `None` if there is no
@@ -1582,5 +1597,31 @@ mod tests {
         assert_eq!(relay_timing_of_set(&set(&[("P-RF-2", &rf2(10_000, 1))])), None);
         assert_eq!(relay_timing_of_set(&set(&[])), None);
         assert_eq!(relay_timing_of_set(&[0u8; 37][32..]), None, "no set stored");
+    }
+
+    #[test]
+    fn the_m2_readers_take_only_held_entries_and_use_the_rest_of_the_set_0120_t_a1_108() {
+        // 0120 (T-A1-108): at start each stored entry is judged as a write would be now; a failing
+        // one counts as not held, the rest are used. The M2 readers (P-RX-2, P-SEN-1 with the
+        // record's cal_info, RF while not keyed) go through held_value.
+        let sen1 = p_sen_1_value();
+        let sen3 = [&100u32.to_be_bytes()[..], &10_000u32.to_be_bytes(), &10_000u32.to_be_bytes()].concat();
+        // A set an earlier build stored with P-ATU-1 as opaque bytes (refused now, c273ffe): it is
+        // not held, and P-SEN-1 and P-SEN-3 beside it are still used.
+        let stored = set(&[("P-SEN-1", &sen1), ("P-SEN-3", &sen3), ("P-ATU-1", &[1])]);
+        assert!(!accepted(&stored[8..]), "the whole set would be refused as a write now");
+        assert_eq!(failing_entries(&stored[8..]).collect::<std::vec::Vec<_>>(), [&b"P-ATU-1"[..]]);
+        assert!(p_sen_1_of_set(&stored).is_some(), "P-SEN-1 held");
+        assert!(record_cal_of_set(&stored).is_some(), "cal_info from it");
+        assert_eq!(rf_not_keyed_of_set(&stored).map(|r| r.threshold_mw), Some(100));
+        // A broken P-SEN-1: not held, so neither it nor the RF row that needs it.
+        let broken = set(&[("P-SEN-1", &sen1[..sen1.len() - 1]), ("P-SEN-3", &sen3)]);
+        assert_eq!((p_sen_1_of_set(&broken), record_cal_of_set(&broken)), (None, None));
+        assert_eq!(rf_not_keyed_of_set(&broken), None);
+        assert_eq!(held_value(&broken[8..], "P-SEN-3", None), Some(&sen3[..]), "P-SEN-3 itself is held");
+        // held_value: absent and not held are the same to a reader.
+        assert_eq!(held_value(&stored[8..], "P-ATU-1", None), None);
+        assert_eq!(held_value(&stored[8..], "P-RX-2", None), None);
+        assert_eq!(rx_cal_of_set(&stored), None);
     }
 }

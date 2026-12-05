@@ -223,7 +223,16 @@ static CAL: Mutex<core::cell::RefCell<Option<g7250_radio::calset::PSen1>>> = Mut
 pub fn set_p_sen_1(p: Option<g7250_radio::calset::PSen1>) {
     free(|cs| *CAL.borrow(cs).borrow_mut() = p);
 }
-// The PA temperature and current laws come from P-SEN-6 (0102; pending: invalid).
+
+/// The PA temperature and current laws: the stored set's held P-SEN-6 (0094 point 6, 0102, Table
+/// P-4; 0120), set at start and after every calibration write as P-SEN-1 is; none: those
+/// registers invalid.
+static P6: Mutex<core::cell::RefCell<Option<g7250_radio::telemetry::PSen6>>> = Mutex::new(core::cell::RefCell::new(None));
+
+/// The held P-SEN-6 of the stored set (calset::p_sen_6_of_set).
+pub fn set_p_sen_6(p: Option<g7250_radio::telemetry::PSen6>) {
+    free(|cs| *P6.borrow(cs).borrow_mut() = p);
+}
 
 /// One step of the sensors: the latest ADC1 reading through the P-SEN-1 laws ([`CAL`]) into the
 /// telemetry registers (`TLM_*`, `SENSOR_VALID`) and into the limits of Table A3-2 through the
@@ -238,7 +247,7 @@ pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safe
     let raw = latest();
     let band = key.tx_band();
     // The sample and registers of this reading (host-tested in g7250_radio::telemetry).
-    let (s, regs) = free(|cs| g7250_radio::telemetry::limits_input(raw.as_ref(), CAL.borrow(cs).borrow().as_ref(), band, now));
+    let (s, regs) = free(|cs| g7250_radio::telemetry::limits_input(raw.as_ref(), CAL.borrow(cs).borrow().as_ref(), P6.borrow(cs).borrow().as_ref(), band, now));
     let r = key.on_sample(s, iq_silent, tx, rf);
     match r.fault {
         Some(g7250_safety::fault::code::INTERNAL_ERROR) => {
