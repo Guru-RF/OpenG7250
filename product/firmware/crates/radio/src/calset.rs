@@ -1135,6 +1135,30 @@ mod tests {
     }
 
     #[test]
+    fn the_firmwares_annex_p_ids_are_table_p_1s_rows() {
+        // The spec copy in this tree (as tests/register_table.rs): every id with a row in Table
+        // P-1 is known to SET_CALIBRATION (else an Annex P id would get 48 as unknown, as P-SEN-6
+        // and P-SYS-10 did), and the firmware knows no id the table lacks.
+        const SPEC: &str = include_str!("../../../../spec/spec/network-interface.md");
+        let mut rows: std::vec::Vec<&str> = std::vec::Vec::new();
+        for line in SPEC.lines() {
+            let cells: std::vec::Vec<&str> = line.split('|').map(str::trim).collect();
+            if cells.len() > 3 && cells[1].starts_with("P-") && !cells[1].contains(' ') && ["unit", "board", "unit or board", "\u{2014}"].contains(&cells[2]) && !rows.contains(&cells[1]) {
+                rows.push(cells[1]);
+            }
+        }
+        let ids = g7250_proto::mgmt::payload::PARAMETER_IDS;
+        for r in &rows {
+            assert!(ids.contains(r), "{r}: a row of Table P-1, unknown to the firmware");
+        }
+        for id in ids {
+            assert!(rows.contains(&id), "{id}: known to the firmware, no row in Table P-1");
+        }
+        assert_eq!(rows.len(), ids.len());
+        assert_eq!(super::values::kind(b"P-SYS-10"), Some(super::values::Kind::Neither), "a drill result: never in a set");
+    }
+
+    #[test]
     fn p_sen_6_is_a_unit_value_a_set_may_hold_and_its_encoding_is_checked_0094_0102() {
         use super::values::*;
         assert_eq!(kind(b"P-SEN-6"), Some(Kind::Unit), "unit or board: unit until a spec change (0094 point 6)");
