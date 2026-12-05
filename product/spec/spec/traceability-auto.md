@@ -111,8 +111,8 @@
 | 0107 | 0107 — WARN hysteresis, inhibits at a reset, and what counts as a trip | 2 | 4 | network-interface: A3 Safety behaviour visible on the network; network-interface: B8 G7250 register map; network-interface: Field table and register map (B7, B8); network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0108 | 0108 — The fields of a stop packet | 2 | 3 | network-interface: B5 Session, ownership and watchdog; network-interface: B7 P2 field table; network-interface: Session, ownership, watchdog (B5) |  |
 | 0109 | 0109 — Closing M4 | 2 | 0 |  | closing M4: design note §6, M4 row |
-| 0110 | 0110 — The stream reason on a slow link | 1 | 4 | network-interface: (top); network-interface: B5 Session, ownership and watchdog; network-interface: B8 G7250 register map; network-interface: Session, ownership, watchdog (B5) |  |
-| 0111 | 0111 — The radio's own subnet while link-local | 1 | 0 |  | proposed, not applied |
+| 0110 | 0110 — The stream reason on a slow link | 1 | 3 | network-interface: B5 Session, ownership and watchdog; network-interface: B8 G7250 register map; network-interface: Session, ownership, watchdog (B5) |  |
+| 0111 | 0111 — The radio's own subnet while link-local | 1 | 5 | network-interface: (top); network-interface: A1 Management channel; network-interface: B11 Error handling and robustness; network-interface: Error handling (B11); network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0112 | 0112 — The bias in a measurement build | 3 | 0 |  | proposed, not applied |
 | 0113 | 0113 — The bench's I&Q feed while a test holds PTT on the radio | 2 | 0 |  | proposed, not applied |
 | 0114 | 0114 — Return to stock over the network in r1.0 | 2 | 0 |  | proposed, not applied |

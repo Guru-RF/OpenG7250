@@ -2,7 +2,7 @@
 
 - Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
 - Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0110, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0110 on 2026-12-05),
+  (`product-handover.md`); after 1.0 also 0067–0111, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0111 on 2026-12-05),
   listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
   radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
   gate G6 (0011).
@@ -376,7 +376,7 @@ A1.6 **Configuration** (write needs authentication, A1.10) (0008, Functions):
   prefix length 0–32; empty (the factory default) means any address in the radio's own
   subnet. It applies to TCI connections only; when a new list is applied, open TCI
   connections it no longer allows MUST be closed and logged (0021 §10; 0020 §31). TCI
-  connections are accepted only from the radio's own subnet in any case (0021 §10).
+  connections are accepted only from the radio's own subnet in any case (0021 §10); while the radio is link-local, every source counts as inside it (B11.15; 0111).
 
 A1.6a **Scope of a factory reset** (0022 §60). `FACTORY_RESET` and the local factory reset
 (C-5) MUST restore or keep each configuration item as Table A1-4 states, and nothing else.
@@ -974,7 +974,7 @@ A1.10 **Security on a LAN** (0008, Security):
   window MUST open only while no secret is set, MUST NOT reopen once used up without a
   factory reset, and the claim MUST be logged with its source address (S3; 0008, Resolved 1).
   Risk, stated by 0008: anyone on the LAN during the window can claim the radio.
-- Requests MUST be answered only from the radio's own subnet and never from a broadcast
+- Requests MUST be answered only from the radio's own subnet (while link-local, every source, B11.15; 0111) and never from a broadcast
   source, except identification; authentication failures MUST be rate-limited and logged
   (S4). Replies MUST NOT exceed 20 per second per source IP address and port; requests above
   that are dropped and counted (`mg_rate_drop`, Table M-6) (0022 §16).
@@ -4024,7 +4024,7 @@ sends its packets again, B5.4). None of this keys, arms or loosens a limit (A1.9
 B11.15 **Sources outside the subnet** (0022 §49; Annex X1, D29). The G7250 MUST discard
 (B11.1) every C&C packet, DUC I&Q packet and memory-mapped packet whose source address is
 outside the radio's own subnet (address and netmask of A1.6 C-1), as the management channel
-does (A1.10, S4): such a source starts no session, takes nothing over, keeps no set-up (B5.1a)
+does (A1.10, S4); while the radio uses an IPv4 link-local address [RFC3927], every source counts as inside its subnet, since no router forwards a packet to or from that address ([RFC3927] section 2.7; 0111): such a source starts no session, takes nothing over, keeps no set-up (B5.1a)
 and gets no register answer. Discovery is answered as before (B3.2). Set IP is accepted from
 outside the subnet only when sent to the limited broadcast 255.255.255.255, which a router
 does not forward; unicast and directed-broadcast Set IP from outside the subnet is ignored
@@ -4546,7 +4546,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A1-09 | A trial boot without confirmation rolls back and logs it (A1). |
 | T-A1-10 | A bad network configuration or an address conflict falls back to the previous one (A1). |
 | T-A1-11 | A General packet that moves a P2 port onto the management port leaves the management socket in place and logs the conflict (A1.3). |
-| T-A1-12 | Requests from outside the subnet are not answered, except identification (A1). |
+| T-A1-12 | Requests from outside the subnet are not answered, except identification; while the radio uses a link-local address, requests from any source on the link are answered (A1.10; 0111). |
 | T-A1-13 | Wrong magic is dropped; a short or length-mismatched request gets status 17; an unknown major version gets status 18; an unknown command gets status 16 (A1). |
 | T-A1-14 | A repeated request (same request id, command and payload) gets the stored reply and is not executed twice; a request with the same id but another command or payload is executed and gets its own reply (A1.4). |
 | T-A1-15 | A second host gets status 35 for writes while a write session is held; the session ends after 60 s idle; `GET_STATS`, `IDENTIFY`, `GET_CHALLENGE`, other unauthenticated requests and a request with a wrong HMAC from the holder every 30 s do not keep it open, an authenticated, verified request from the holder does (A1.10). Host A's authenticated `SET_CONFIG` with an invalid configuration gets 48; a write from host B within 60 s gets 35; after A's `END_WRITE_SESSION`, B's write is accepted. `END_WRITE_SESSION` with no session held gets 0 and a write from another host straight after it is accepted; from a non-holder it gets 35 and the holder's session stays (0074). With a `SET_CONFIG` whose compaction has its erase at `t_erase_max` and its programs at their maximum, sent by the holder 57 s after its last request, the session does not lapse before the reply, and a write from host B straight after the reply gets 35; the same with an erase that ends without an error flag 100 ms after the firmware has given up at 2 × `t_erase_max` (55), sent 55 s after the last request (emulator; 0077, 0078, 0081). |
@@ -5000,7 +5000,7 @@ accepts them.
 | T-B11-09 | With the hardware timer disabled and the owner gone, the session stays until a takeover; an ICMP port unreachable is logged and does not end it (B11.10). |
 | T-B11-10 | With a host that numbers its High Priority packets, a duplicate or older packet (PTT 1 after a newer PTT 0) is discarded and counted and does not key; numbering across 0xFFFFFFFF → 1 is accepted as newer; a packet numbered 0 after 0xFFFFFFFF is discarded (B11.6a). |
 | T-B11-11 | With unnumbered High Priority packets, PTT 1, 0, 1 within 5 ms keys once only; a 1 that arrives 10 ms or more after the latest packet with PTT 1 gives a new key (B11.6a). |
-| T-B11-12 | C&C, DUC I&Q and register packets from outside the radio's subnet start no session, take nothing over and get no answer; discovery from there is still answered (B11.15). |
+| T-B11-12 | C&C, DUC I&Q and register packets from outside the radio's subnet start no session, take nothing over and get no answer; discovery from there is still answered. While the radio uses a link-local address, the same packets from a source with a routable address on the link are taken as from inside the subnet (B11.15; 0111). |
 | T-B11-13 | The test vector of B11.6a, sent unnumbered after an arm confirmed at 0 ms, gives exactly the stated results on the reference model; on the radio the 8 ms and 12 ms cases give the stated results (B11.6a). |
 | T-B11-14 | Numbered packets 1, 2: unnumbered rule still applies (a PTT edge 5 ms after a packet with PTT 1 is ignored); after 3 the mode is numbered and a duplicate of 2 is discarded and counted; a single packet with number 0 after 3 is discarded (B11.6a). |
 | T-B11-15 | In numbered mode after 1000 a host restarts at 1: packets 1 to 4 are discarded and counted, packet 5 resynchronises (logged, counted) and its PTT 0→1 does not key, a later edge keys under the 10 ms rule; a packet older by more than 2¹⁶ resynchronises at once; a 0→1 edge in a discarded packet never keys (B11.6a). |

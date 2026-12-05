@@ -1,6 +1,6 @@
 # 0111 — The radio's own subnet while link-local
 
-- Status: proposed (2026-12-01), not accepted. From a test-bench question (openg7250-tb, on
+- Status: accepted (ON8ST, 2026-12-05, "accept every proposed decision as the answer sheet recommends", relayed by the openg7250 session); proposed 2026-12-01. From a test-bench question (openg7250-tb, on
   spec/draft abde78a, T-B11-12 on the emulator).
 - Date: 2026-12-01
 - Builds on: 0022 §49 (sources outside the subnet), 0035 (DHCP with link-local fallback), 0039
