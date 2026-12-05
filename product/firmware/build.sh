@@ -51,6 +51,12 @@ mkdir -p "$out"
 
 echo "== host tests"
 cargo test --quiet
+# The measurement build (0105; never a release) has code and tests of its own behind the cargo
+# feature `measurement`, which no image of out/ sets: test them here, so a change cannot break
+# them unseen.
+echo "== host tests of the measurement build (0105)"
+cargo test --quiet -p g7250-safety --features measurement
+cargo test --quiet -p g7250-radio --features measurement
 
 # One revision for every image of this build; the build scripts rerun when it changes.
 if [ -z "${G7250_REV:-}" ]; then
@@ -131,6 +137,9 @@ sh board/check-ramfunc.sh "$out/test/g7250-app-a-fill.elf"
 $tool seal app-a "$out/test/g7250-app-a-fill.elf"
 $tool merge "$out/test/g7250-fill.elf" "$out/g7250-boot.elf" "$out/test/g7250-app-a-fill.elf"
 python3 board/check-no-test-text.py "$out/g7250-app-a.elf" --expect "$out/test/g7250-app-a-fill.elf"
+
+echo "== check build: the measurement build (0105; never a release, nothing of it in out/)"
+(cd board && cargo build --release -p g7250-app --features measurement --target-dir target/measurement)
 
 echo "== flash and RAM per image against the budget"
 (cd "$out" && python3 "$here/board/check-size.py" boot g7250-boot.elf app g7250-app-a.elf app g7250-app-b.elf > size.txt) || { cat "$out/size.txt"; exit 1; }

@@ -33,8 +33,9 @@ G7250-P2 (level 1) and later TCI with on-board DSP (level 2), as specified in `p
 
 Needs Rust 1.100.1 exactly, with the `thumbv7em-none-eabihf` target (`rust-toolchain.toml`;
 rustup installs it on first use) and
-`shasum`. `./build.sh` runs the host tests (`cargo test`), builds the boot stage and both
-application builds, seals and checks them (`g7250-imgtool`: every loadable byte inside its own
+`shasum`. `./build.sh` runs the host tests (`cargo test`, and those of the measurement build
+of 0105 with `--features measurement`), builds the boot stage and both application builds
+(and the measurement build as a check only: nothing of it goes into `out/`), seals and checks them (`g7250-imgtool`: every loadable byte inside its own
 region, never in sector 0) and writes `out/` (`docs/memory-layout.md`, "Outputs").
 
 The images are the same bit for bit for the same commit only when it is built with rustc 1.100.1
