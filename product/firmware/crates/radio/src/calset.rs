@@ -482,6 +482,61 @@ pub fn p_pwr_5(entries: &[u8]) -> Result<Option<[u16; 3]>, Bad> {
     payload::calibration_value(entries, "P-PWR-5").map(p4::p_pwr_5).transpose()
 }
 
+/// One sensor of P-SEN-2 (Table P-1, formerly P-4): its kind and index (as 0098), read period and
+/// response time, µs, and the detection time of missing, stuck or out of range, ms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SensorTiming {
+    pub kind: u8,
+    pub index: u8,
+    pub read_period_us: u32,
+    pub response_us: u32,
+    pub detect_ms: u32,
+}
+
+/// P-SEN-2 decoded (a board value under 0094 (b), built in): every sensor's timing, at most 16;
+/// `Err` for a value that breaks a rule of its row (p4::p_sen_2).
+pub fn p_sen_2(v: &[u8]) -> Result<heapless::Vec<SensorTiming, 16>, Bad> {
+    p4::p_sen_2(v)?;
+    let be = |a: &[u8]| u32::from_be_bytes([a[0], a[1], a[2], a[3]]);
+    let mut out = heapless::Vec::new();
+    for e in v[1..].chunks_exact(14) {
+        out.push(SensorTiming { kind: e[0], index: e[1], read_period_us: be(&e[2..]), response_us: be(&e[6..]), detect_ms: be(&e[10..]) }).map_err(|_| Bad)?;
+    }
+    Ok(out)
+}
+
+/// The detection times the plausibility row takes from P-SEN-2 (limits::Plausibility::detect_ms):
+/// forward power, reflected power, PA temperature 0, supply voltage, PA current (0098's kinds 0,
+/// 1, 2, 3, 5 at index 0); a sensor P-SEN-2 does not list is `None`.
+pub fn detect_ms_of(timings: &[SensorTiming]) -> [Option<u64>; 5] {
+    use g7250_proto::mgmt::payload::sensor_kind as k;
+    let slot = |kind| match kind {
+        k::FWD_POWER => Some(0),
+        k::REV_POWER => Some(1),
+        k::PA_TEMP => Some(2),
+        k::SUPPLY_V => Some(3),
+        k::PA_CURRENT => Some(4),
+        _ => None,
+    };
+    let mut out = [None; 5];
+    for t in timings.iter().filter(|t| t.index == 0) {
+        if let Some(i) = slot(t.kind) {
+            out[i] = Some(t.detect_ms as u64);
+        }
+    }
+    out
+}
+
+/// P-SEN-3 decoded (Table P-1, formerly P-4): the "RF while not keyed" row (Table A3-2, A3.9a
+/// item 6). The times in µs are taken up to whole ms: never a shorter blanking than P-SEN-3 gives.
+/// That the threshold is at or below `P_rf_off` (P-RF-3) is checked where both are known.
+pub fn p_sen_3(v: &[u8]) -> Result<g7250_safety::limits::RfNotKeyed, Bad> {
+    p4::p_sen_3(v)?;
+    let be = |a: &[u8]| u32::from_be_bytes([a[0], a[1], a[2], a[3]]);
+    let ms = |us: u32| (us as u64).div_ceil(1_000);
+    Ok(g7250_safety::limits::RfNotKeyed { threshold_mw: be(&v[0..]), t_blank_ms: ms(be(&v[4..])), min_gap_ms: ms(be(&v[8..])) })
+}
+
 /// P-PWR-5 of a stored set as `SET_CALIBRATION` gave it, complete or not; `None` if there is no
 /// set or it holds none (a measurement build keys with it under the flag, 0112).
 pub fn p_pwr_5_of_set(set: &[u8]) -> Option<[u16; 3]> {
@@ -547,6 +602,12 @@ pub mod values {
     /// fixes by a spec change, decoded with [`super::PPwr2::decode`] as the reference model does;
     /// `None` until the measurements (LIMIT_SWR and LIMIT_PA_TEMP read 0 until then, item 5).
     pub const BUILD_P_PWR_2: Option<&[u8]> = None;
+
+    /// P-SEN-2 and P-SEN-3 of this build (board values, 0094 (b); Table P-1's encodings, decoded by
+    /// super::p_sen_2 and super::p_sen_3): `None` until measured, so the plausibility row and
+    /// "RF while not keyed" have no values (Annex P pending; TX stays disabled).
+    pub const BUILD_P_SEN_2: Option<&[u8]> = None;
+    pub const BUILD_P_SEN_3: Option<&[u8]> = None;
 }
 
 /// A set entry that is not a unit value under 0094 (b) point 6: a board id or a "—" id, never data
@@ -936,5 +997,26 @@ mod tests {
         assert!(!tx_bit_4(&full[8..], false), "the build lacks its board values");
         assert!(!tx_bit_4(&set(&all[1..])[8..], true), "one unit value missing");
         assert!(!BUILD_COMPLETE, "this build holds no board value yet");
+    }
+
+    #[test]
+    fn p_sen_2_and_p_sen_3_decode_into_the_limits_rows() {
+        // P-SEN-2: fwd, PA temperature 0 and the exciter (not a limits sensor).
+        let sensor = |kind: u8, index: u8, read: u32, resp: u32, det: u32| [&[kind, index][..], &read.to_be_bytes(), &resp.to_be_bytes(), &det.to_be_bytes()].concat();
+        let v = [&[3u8][..], &sensor(0, 0, 500, 2_000, 20), &sensor(2, 0, 10_000, 500_000, 3_000), &sensor(6, 0, 500, 2_000, 20)].concat();
+        let t = p_sen_2(&v).unwrap();
+        assert_eq!(t.len(), 3);
+        assert_eq!(t[1], SensorTiming { kind: 2, index: 0, read_period_us: 10_000, response_us: 500_000, detect_ms: 3_000 });
+        assert_eq!(detect_ms_of(&t), [Some(20), None, Some(3_000), None, None]);
+        // A second PA temperature sensor (index 1) is not the row's sensor 0.
+        let v1 = [&[1u8][..], &sensor(2, 1, 1, 1, 7)].concat();
+        assert_eq!(detect_ms_of(&p_sen_2(&v1).unwrap()), [None; 5]);
+        assert!(p_sen_2(&[0]).is_err(), "Table P-1's rules hold (count at least 1)");
+        // P-SEN-3: µs up to whole ms.
+        let r = p_sen_3(&[&50u32.to_be_bytes()[..], &1_500u32.to_be_bytes(), &20_000u32.to_be_bytes()].concat()).unwrap();
+        assert_eq!(r, g7250_safety::limits::RfNotKeyed { threshold_mw: 50, t_blank_ms: 2, min_gap_ms: 20 });
+        assert!(p_sen_3(&[0u8; 12]).is_err(), "times of 0");
+        // This build holds neither yet.
+        assert!(values::BUILD_P_SEN_2.is_none() && values::BUILD_P_SEN_3.is_none());
     }
 }
