@@ -1,6 +1,6 @@
 # 0113 — The bench's I&Q feed while a test holds PTT on the radio
 
-- Status: proposed (2026-12-01), not accepted. From the answer sheet item 49
+- Status: accepted (ON8ST, 2026-12-05, "accept every proposed decision as the answer sheet recommends", relayed by the openg7250 session); proposed 2026-12-01. From the answer sheet item 49
   (`analysis/on-answer-sheet.md`), on a backlog request relayed by the openg7250 session.
 - Date: 2026-12-01
 - Builds on: 0105 (measurement build, proposed), B10.5 (TX IQ underrun), A3.9a item 6 ("RF

@@ -149,11 +149,11 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0110 | Stream reason order 10, 8, 9: on a link below 100 Mbit/s every `STREAM_STATUS` byte reads 8 (B5.8), whatever the run bit | accepted (2026-12-05) |
 | 0111 | While the radio is link-local, every source counts as inside its own subnet for B11.15 (and A1.10, A1.6 C-7); with a leased or static address nothing changes | accepted (2026-12-05) |
 | 0112 | A measurement build takes its bias while keyed from P-PWR-5 in the stored calibration set, also when the set is incomplete; 0 with none | accepted (2026-12-05) |
-| 0113 | The bench's I&Q feed while a test holds PTT on the radio: each test declares quiet, zero or its own, in the keyed stage only | proposed (2026-12-01) |
+| 0113 | The bench's I&Q feed while a test holds PTT on the radio: each test declares quiet, zero or its own, in the keyed stage only | accepted (2026-12-05) |
 | 0114 | Return to stock over the network in r1.0: no streaming installer; a foreign UPDATE_BEGIN gets 56 whatever F1 shows; the way back through the controller only; the deviation named in A1.8a item 3 | proposed (2026-12-01) |
 | 0115 | Run-time TX calibration in r1.0: r1.0 includes the run-time TX path, tx bit 4 from the stored set (A1.12 item 3), and is released only once M4 is closed (0036) | proposed (2026-12-01) |
 
-All numbers 0001–0115 are now in use; 0084–0112 are accepted (2026-12-05); 0113, 0114, 0115, 0113, 0114, 0115 are proposed, not accepted.
+All numbers 0001–0115 are now in use; 0084–0113 are accepted (2026-12-05); 0114, 0115, 0114, 0115 are proposed, not accepted.
 
 ## Open questions for ON8ST
 
