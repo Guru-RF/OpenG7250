@@ -159,10 +159,11 @@ def burst(ctx, sent: int):
             if r:
                 c.s.recvfrom(4096)
                 total += 1
-                n += radio_s(time.monotonic() - w0) < 0.8  # 0.8 s of radio time (time_scale)
+                n += c.clock.now() - t0 < 0.8  # 0.8 s of radio time, read on the radio's clock (emu's re-audit, 5 Dec)
             elif c.clock.now() - t0 > 2.0:
                 break
-        ctx.check(f"{sent} requests at once: at most 20 replies per second per source", 1 <= n <= 20, f"{n} replies")
+        ctx.check(f"{sent} requests at once: at most 20 replies per second per source", 1 <= n <= 20,
+                  f"{n} replies in the first 0.8 s of radio time")
         if netlog:
             mine = [e for e in netlog_read(ctx) if e.get("radio_port") == 7251 and str(e.get("peer", "")).endswith(f":{c.port}")]
             taken, replies = (sum(e.get("dir") == d for e in mine) for d in ("to_radio", "from_radio"))

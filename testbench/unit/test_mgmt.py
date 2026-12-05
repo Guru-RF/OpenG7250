@@ -365,3 +365,52 @@ class StalledClock(unittest.TestCase):
 
     def test_a_running_clock_is_no_reply(self):
         self.assertTrue(self.run_it(1.0).startswith("no reply to GET_CHALLENGE"))
+
+
+class BurstOnRadioTime(unittest.TestCase):
+    """T-A1-26 (burst): the replies counted in the first 0.8 s of radio time, read on the radio's clock (emu's timing
+    re-audit, 5 Dec); a host-time window would count fewer of them on a slow emulator and could count 0."""
+
+    def test_a_slow_radio_clock_counts_every_reply_of_its_first_radio_second(self):
+        from unittest import mock
+        from testbench import t_mgmt as T
+        state = {"w": 0.0, "replies": [0.1 * k for k in range(16)]}  # host times: 0 to 1.5 s
+
+        class Clock:
+            def now(self):
+                return state["w"] * 0.1  # the radio at a tenth of host speed
+
+        class Sock:
+            def sendto(self, data, dest):
+                pass
+
+            def recvfrom(self, n):
+                state["replies"].pop(0)
+                return b"r", ("192.0.2.1", 7251)
+
+        class C:
+            def __init__(self):
+                self.s, self.clock, self.port = Sock(), Clock(), 50000
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+        def select(r, w, x, t):
+            due = state["replies"][0] if state["replies"] else None
+            if due is not None and due <= state["w"] + t:
+                state["w"] = max(state["w"], due)
+                return ([r[0]], [], [])
+            state["w"] += t
+            return ([], [], [])
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "192.0.2.1"}, "fixtures": []})
+        ctx.got = lambda v, *a: v or {}
+        with mock.patch.object(T, "m", lambda c: C()), mock.patch("select.select", select), \
+                mock.patch.object(T.time, "monotonic", lambda: state["w"]), \
+                mock.patch("testbench.mgmt.stats", lambda c: {"status": 0}):
+            T.burst(ctx, 16)
+        chk = next(c for c in ctx.checks if "at most 20 replies" in c["name"])
+        self.assertTrue(chk["ok"], chk)
+        self.assertIn("16 replies", chk["detail"])
