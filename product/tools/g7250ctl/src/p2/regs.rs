@@ -33,6 +33,8 @@ pub const SENSOR_VALID: u16 = 0x0307;
 pub const ATU_TUNE: u16 = 0x0400;
 pub const ATU_STATE: u16 = 0x0401;
 pub const ANT_STATE: u16 = 0x0500;
+/// The antenna connector to use (0099; `READ_ONLY` until P-ANT-1).
+pub const ANT_SELECT: u16 = 0x0501;
 
 /// `ARM_MAGIC` = "G7TX" (B8.6).
 pub const ARM_MAGIC: u32 = 0x4737_5458;
@@ -73,6 +75,7 @@ pub const TABLE: &[(u16, &str, bool)] = &[
     (ATU_TUNE, "ATU_TUNE", false),
     (ATU_STATE, "ATU_STATE", true),
     (ANT_STATE, "ANT_STATE", true),
+    (ANT_SELECT, "ANT_SELECT", false),
 ];
 
 /// The sensor registers of group 3, in CSV column order. A radio has those its record's
@@ -255,6 +258,10 @@ pub fn describe(addr: u16, v: u32) -> String {
             0 => "unknown (0 until P-ANT-1)".into(),
             n => format!("connector {n}"),
         },
+        ANT_SELECT => match v {
+            0 => "none selected (0 until P-ANT-1)".into(),
+            n => format!("connector {n}"),
+        },
         _ => format!("0x{v:08x}"),
     }
 }
@@ -300,6 +307,8 @@ mod tests {
         assert_eq!(describe(ATU_STATE, 5), "unknown (latches not written until P-ATU-1)");
         assert_eq!(describe(ANT_STATE, 0), "unknown (0 until P-ANT-1)");
         assert_eq!(describe(ANT_STATE, 2), "connector 2");
+        assert_eq!((parse("ant_select"), is_read_only(ANT_SELECT)), (Some(0x0501), false));
+        assert_eq!(describe(ANT_SELECT, 0), "none selected (0 until P-ANT-1)");
     }
 
     #[test]

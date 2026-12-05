@@ -352,6 +352,13 @@ clear and PA enable clear on every path. Dropping a session unkeys it and sends 
 - `p2 regs <host> REG...` reads read-only registers without a session: it writes them, and
   the radio answers with the value in force (B8.4a, B8.5). It refuses any register that a
   write would change.
+- `p2 antenna <host> <connector>` (0099; Table B8-2) writes `ANT_SELECT` 0x0501 in a session
+  of its own, then shows `ANT_STATE`.
+  - Until P-ANT-1 is set (record `antennas` bit 8) the radio refuses it with `READ_ONLY` and
+    value 0, and the tool says so. `KEYED` (an RF-path relay of A3.9) and `BAD_VALUE` (outside
+    1 to `antennas` [7:0]) get their own text.
+  - An RX-side setting (A3.6, B5.4): kept for the same host and at a takeover; another host's
+    session starts from the default antenna of P-ANT-1.
 - `p2 session <host> [--seconds S] [--rate KSPS] [--freq HZ] [--trace]` runs a receive-only
   session and shows what came in: the register pushes, the High Priority status and the DDC0
   packets. It never arms.

@@ -189,7 +189,7 @@ fn fields(r: &CapRecord) -> Vec<(String, usize, Option<String>)> {
     let mut f = |name: &str, o: usize, show: &dyn Fn(u32) -> String| out.push((name.to_string(), o, r.get(o).map(show)));
     f("antennas", off::ANTENNAS, &|v| {
         let mut s = format!("{} connectors", v & 0xFF);
-        for (b, n) in [(8, "host can select"), (9, "separate RX-only input")] {
+        for (b, n) in [(8, "host can select (ANT_SELECT)"), (9, "separate RX-only input")] {
             if v & (1 << b) != 0 {
                 let _ = write!(s, ", {n}");
             }

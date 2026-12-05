@@ -86,6 +86,16 @@ pub enum P2Cmd {
         #[arg(long, default_value_t = 7_100_000, value_name = "HZ")]
         freq: u64,
     },
+    /// Select the antenna connector: `ANT_SELECT` 0x0501 (0099), in a session of its
+    /// own, then `ANT_STATE`. Refused until P-ANT-1 is set (record antennas bit 8) and while
+    /// keyed. The choice is kept for this host until another host starts a session.
+    Antenna {
+        #[command(flatten)]
+        target: Target,
+        /// The connector, from 1 (the record's `antennas` gives how many there are).
+        #[arg(value_parser = clap::value_parser!(u8).range(1..))]
+        connector: u8,
+    },
     /// Read read-only registers (Table B8-2), without a session (B8.4a, B8.5).
     Regs {
         #[command(flatten)]
@@ -133,6 +143,17 @@ pub fn run(json: bool, policy: Policy, cmd: &P2Cmd) -> Outcome {
             drop(sock);
             rate_cmd(policy, target, *seconds, rates, *tolerance, *freq)
         }
+        P2Cmd::Antenna { target, connector } => {
+            let n = *connector as u32;
+            let mut s = target.session(sock)?;
+            let (a, shown) = session::write_once(&mut s, regs::ANT_SELECT, n, &[regs::ANT_STATE], Duration::from_secs(2)).map_err(|e| (exit::ERROR, e.to_string()))?;
+            let r = regs::write_outcome(regs::ANT_SELECT, n, &a, &|r| antenna_refusal(r, n));
+            if let (Ok(line), false) = (&r, json) {
+                println!("{line}");
+            }
+            print_registers(json, &shown);
+            r.map(|_| exit::OK)
+        }
         P2Cmd::Regs { target, regs: names, wait } => {
             let radio = target.radio()?;
             let mut addrs = Vec::new();
@@ -174,6 +195,17 @@ pub fn run(json: bool, policy: Policy, cmd: &P2Cmd) -> Outcome {
             Ok(exit::OK)
         }
     }
+}
+
+/// The operator's words for a refused `ANT_SELECT` (0099).
+fn antenna_refusal(reason: u8, n: u32) -> Option<String> {
+    Some(match reason {
+        2 => "antenna selection is not available until P-ANT-1 (the antenna latch) is set; record antennas bit 8 is 0 until then".into(),
+        3 => "another host owns the session".into(),
+        4 => format!("there is no connector {n} (the record's antennas gives how many)"),
+        8 => "the radio is keyed: the antenna is an RF-path relay and changes only while unkeyed (A3.9)".into(),
+        _ => return None,
+    })
 }
 
 #[derive(Default)]
