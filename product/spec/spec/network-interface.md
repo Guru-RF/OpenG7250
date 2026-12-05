@@ -1,6 +1,6 @@
 # G7250 network interface specification
 
-- Version: 1.1, YYYY-MM-DD (the tag's date, set when ON8ST cuts it), accepted by ON8ST; changes in
+- Version: 1.1, 2026-12-06, accepted by ON8ST; changes in
   `spec/CHANGELOG.md`
 - Status: version 1.1 (tag `spec-v1.1`). Applies decisions 0001–0121, all accepted by ON8ST
   (`product-handover.md`): 0001–0066 in version 1.0 (tag `spec-v1.0`, 2026-11-21), and 0067–0121

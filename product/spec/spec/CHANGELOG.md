@@ -4,10 +4,10 @@
 
 All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 
-## 1.1 — version 1.1, YYYY-MM-DD (tag `spec-v1.1`)
+## 1.1 — version 1.1, 2026-12-06 (tag `spec-v1.1`)
 
 Decisions 0067–0121, all accepted by ON8ST between 2026-11-22 and 2026-12-05, the editorial
-changes and the tools below; the tag's date is set when ON8ST cuts it.
+changes and the tools below. Tagged on 2026-12-06 on ON8ST's go.
 
 - 0067, 0068, 0069, 0070 and 0071 accepted by ON8ST on 2026-11-22, as they stand at `f3c15c1`.
 - The 0067 addenda (log words; full store, status 64) and the 0068 addendum (build readings)
