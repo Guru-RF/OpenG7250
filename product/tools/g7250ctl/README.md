@@ -385,6 +385,17 @@ clear and PA enable clear on every path. Dropping a session unkeys it and sends 
 - `--port-offset N` reaches radio port p at local port p + N, for an emulator that maps its
   ports at a fixed distance (emu's instance: 32500). Use `--local-port` for its host ranges.
 
+## Raw sensor words (0098)
+
+`sensors raw <addr>` asks `GET_SENSORS_RAW` (0x0063; Table A1-2, Table M-1) for the raw ADC word
+of every sensor, with its read time.
+- It needs no secret and no P2 session, and is read-only.
+- A firmware without 0098 answers status 16, and the tool says so.
+- The decoder (`src/sensors.rs`) follows Table M-1: the length is exactly 5 + 8n, and unknown
+  kinds are shown by number.
+- The protocol crate (fw's) has no `Command` for 0x0063 yet, so the request goes by its code
+  (`Client::request_code`).
+
 ## Measurement tools (Annex P)
 
 Every command that runs a P2 session first reads IDENTIFY (tag 14, the owner) over its own

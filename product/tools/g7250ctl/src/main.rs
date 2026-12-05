@@ -110,6 +110,12 @@ enum Cmd {
         /// Radio address, `host` or `host:port` (port 7251 by default).
         addr: String,
     },
+    /// Raw sensor words (GET_SENSORS_RAW 0x0063, decision 0098): read-only, no secret,
+    /// no P2 session.
+    Sensors {
+        #[command(subcommand)]
+        op: SensorsOp,
+    },
     /// Read the log (READ_LOG, in pages; A1.7).
     #[command(after_help = "Example (RUNBOOK):\n  g7250ctl logs ADDR")]
     Logs {
@@ -204,6 +210,15 @@ enum Cmd {
 }
 
 #[derive(Subcommand)]
+enum SensorsOp {
+    /// The raw ADC word of every sensor, with the time it was read.
+    Raw {
+        /// Radio address, `host` or `host:port` (port 7251 by default).
+        addr: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum ConfigOp {
     /// Show every configuration item.
     Get {
@@ -292,6 +307,30 @@ fn run(cli: &Cli, policy: Policy) -> Outcome {
                 println!("{}", render::identify_json(&i));
             } else {
                 print!("{}", render::identify_human(&i));
+            }
+            Ok(exit::OK)
+        }
+        Cmd::Sensors { op: SensorsOp::Raw { addr } } => {
+            let (mut c, to) = open(policy, addr)?;
+            let (uptime, entries) = g7250ctl::sensors::get(&mut c, to).map_err(|e| (e.exit_code(), e.to_string()))?;
+            if cli.json {
+                let rows = entries.iter().map(|e| {
+                    Json::obj()
+                        .raw("kind", e.kind)
+                        .s("name", g7250ctl::sensors::kind_name(e.kind).unwrap_or("unknown"))
+                        .raw("index", e.index)
+                        .raw("raw", e.raw)
+                        .raw("read_ms", e.read_ms)
+                        .end()
+                });
+                println!("{}", Json::obj().raw("uptime_ms", uptime).raw("sensors", Json::array(rows)).end());
+            } else if entries.is_empty() {
+                println!("no sensor reading yet (uptime {})", render::uptime(uptime));
+            } else {
+                for e in &entries {
+                    let name = g7250ctl::sensors::kind_name(e.kind).map(str::to_string).unwrap_or(format!("kind {}", e.kind));
+                    println!("{name:<16} {:>2}  raw {:>5} (0x{:03x})  read {} ms before the reply", e.index, e.raw, e.raw, uptime.wrapping_sub(e.read_ms));
+                }
             }
             Ok(exit::OK)
         }
