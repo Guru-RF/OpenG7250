@@ -121,11 +121,17 @@ ETH_LOG_CAP = 100000    # eth.log entries kept (the CH394's LogCap); more are co
 RADIO_MAC = "02:00:00:00:72:50"
 
 
+LISTEN_BACKLOG = 128   # connections waiting for accept(): the bench opens one per fixture call, from more than one thread
+
+
 def _listen_tcp():
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.bind(("127.0.0.1", 0))
-    s.listen(1)
+    # Until 2026-12-05 the backlog was 1: two bench connections arriving before accept() took the first, and macOS
+    # reset the second at once ("Connection reset by peer after 0.0 s"; T-B10-L11 in the fourth trial and in 189be1f's
+    # regression run, after about 1200 calls in 20 s, with no accept error logged)
+    s.listen(LISTEN_BACKLOG)
     return s
 
 
