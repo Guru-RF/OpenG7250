@@ -144,7 +144,7 @@ fn main() {
         }
     });
 
-    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "cal.plant", "build.prf3", "sensor.set", "pa.detector", "pa.observe", "rf.log", "duc.fifo"];
+    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "cal.plant", "build.prf3", "ch394.mac", "sensor.set", "pa.detector", "pa.observe", "rf.log", "duc.fifo"];
     if cfg.f1_open {
         fixtures.push("installer.state");
     }
@@ -549,6 +549,15 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
                 let log = args.get("log").map_or(true, |v| *v != J::Bool(false));
                 r.stop(if log { Some("restart: stop 1") } else { None });
             }
+            ok(J::Null)
+        }
+        "ch394.mac" => {
+            // model only (0117; T-B3-35): the CH394's own MAC address from the next start on: {"mac": "hex, 12 digits"}
+            let m = args.get("mac").and_then(|v| v.as_str()).map(|v| unhex(&v.replace(':', ""))).unwrap_or_default();
+            if m.len() != 6 {
+                return err("ch394.mac: mac must be 6 bytes of hex");
+            }
+            r.ch394_mac.copy_from_slice(&m);
             ok(J::Null)
         }
         "cal.plant" => {

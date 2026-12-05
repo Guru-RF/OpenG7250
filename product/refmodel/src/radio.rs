@@ -504,6 +504,9 @@ pub struct Radio {
     /// 0121: a reset came while the management state was taken out (a reset from inside a request): the restore of
     /// the stored Set IP address is done when it is put back
     setip_reset_due: bool,
+    /// 0117: the CH394's own MAC address (its registers; settable by the fixture ch394.mac, read at the next start);
+    /// cfg.mac is the address in use, chosen from it at every start
+    pub ch394_mac: [u8; 6],
     /// a start with C-3 lost has set the band limits to 0 W where the management state was out
     c3_zero_due: bool,
     /// model fixture reset.flags: the reset flags of the next start (0068 addendum)
@@ -689,12 +692,26 @@ impl Calibration {
     }
 }
 
+/// The model's simulated MCU unique device id (96 bits; [HIS] HIS 40 names the id, its value is per unit).
+pub const DEVICE_ID: [u8; 12] = [0x47, 0x37, 0x32, 0x35, 0x30, 0x2D, 0x4D, 0x4F, 0x44, 0x45, 0x4C, 0x31];
+
+/// 0117: the fallback address, a fixed function of the device id: a locally administered unicast address (first
+/// byte 0x02: bit 1 set, bit 0 clear), then five bytes folded from the id.
+pub fn fallback_mac() -> [u8; 6] {
+    let mut m = [0x02, 0, 0, 0, 0, 0];
+    for (i, b) in DEVICE_ID.iter().enumerate() {
+        m[1 + i % 5] ^= b.rotate_left(i as u32 % 8);
+    }
+    m
+}
+
 pub fn phase_to_hz(p: u32) -> f64 {
     p as f64 * DSP_CLOCK_HZ as f64 / 4_294_967_296.0
 }
 
 impl Radio {
     pub fn new(cfg: Config, now: u64) -> Self {
+        let cfg_mac = cfg.mac;
         let (rf_off_us, settle_first) = (cfg.t_rf_off_ms * MS, cfg.relays_settle);
         let cal = if cfg.calibrated {
             Some(Calibration::simulated_for(true))
@@ -743,6 +760,7 @@ impl Radio {
             c3_lost: false,
             c3_unreadable: false,
             setip_reset_due: false,
+            ch394_mac: cfg_mac,
             c3_zero_due: false,
             next_flags: None,
             hw: Hw::default(),
@@ -807,8 +825,26 @@ impl Radio {
         // the factory image in slot A, confirmed
         r.fw.slots[0] = Some(Image { version: r.cfg.fw, len: 0, sha: [0; 32], good: true, integ: 1, corrupt: false });
         r.logf("start after power-on: log lost");
+        r.choose_mac();
         r.check_stored_set();
         r
+    }
+
+    /// 0117 (B3.6) at every start: the CH394's address is used as it is unless it is all zeros, all ones or a group
+    /// address (bit 0 of the first byte); then a locally administered unicast address (first byte bit 1 set, bit 0
+    /// clear) from the unit's device id by a fixed function, the same at every start; the fallback logged once per
+    /// start with the rejected value (A1.7).
+    pub fn choose_mac(&mut self) {
+        let c = self.ch394_mac;
+        let usable = c != [0; 6] && c != [0xFF; 6] && c[0] & 1 == 0;
+        self.cfg.mac = if usable {
+            c
+        } else {
+            let m = fallback_mac();
+            let hex = |b: &[u8; 6]| b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(":");
+            self.logf(&format!("network: CH394 MAC {} not usable, fallback {} used (0117)", hex(&c), hex(&m)));
+            m
+        };
     }
 
     /// 0119: whether a set's entry keeps the rules that join it to this build's board values. Today one: P-SEN-3's
@@ -3561,6 +3597,7 @@ impl Radio {
         if unexpected {
             self.logf("start: unexpected stop");
         }
+        self.choose_mac(); // 0117: the CH394's MAC, or the fallback, at every start
         self.check_stored_set(); // 0120: the stored entries this build does not accept, at every start
         // A3.5: a processor watchdog reset seen at start-up is the fault WDT_RESET_AT_START, class 1 (T-A3-15,
         // T-A3-38); nothing is armed at a start, so the drop reason stays RESET

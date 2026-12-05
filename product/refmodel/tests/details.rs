@@ -844,3 +844,26 @@ fn set_ip_store_writes_at_most_once_per_60_s_0121() {
     }
     assert_eq!(b.r.addr.0, Ipv4Addr::new(127, 0, 0, 71), "a RESTART request: the address stored before");
 }
+
+/// T-B3-35 (0117): a CH394 address of all zeros, all ones or a group address gives the locally administered unicast
+/// fallback, the same at every start, logged once per start with the rejected value; a usable one is used as it is.
+#[test]
+fn the_mac_fallback_0117() {
+    let mut b = Bench::new(Config::default());
+    let start = b.r.cfg.mac;
+    let fb = g7250_refmodel::radio::fallback_mac();
+    assert_eq!((fb[0] & 2, fb[0] & 1), (2, 0), "locally administered unicast");
+    for bad in [[0u8; 6], [0xFF; 6], [0x01, 0x00, 0x5E, 0x00, 0x00, 0x01]] {
+        b.r.ch394_mac = bad;
+        for n in 1..=2 {
+            b.r.reset("software", Some("restart: restart"));
+            assert_eq!(b.r.cfg.mac, fb, "start {n}: the fallback");
+        }
+        let hex: Vec<String> = bad.iter().map(|x| format!("{x:02x}")).collect();
+        let line = format!("network: CH394 MAC {} not usable", hex.join(":"));
+        assert_eq!(b.r.log.iter().filter(|e| e.2.starts_with(&line)).count(), 2, "once per start");
+    }
+    b.r.ch394_mac = start;
+    b.r.reset("software", None);
+    assert_eq!(b.r.cfg.mac, start, "a usable address as it is");
+}

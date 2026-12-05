@@ -411,3 +411,40 @@ def t_b3_36(ctx: Ctx):
         advance(ctx, SETIP_GAP_S + 1)
         d = dump()
         ctx.eq("the start address put back (in use and stored)", (d.get("addr"), d.get("stored_addr")), (start, start))
+
+
+@test("T-B3-35")
+def t_b3_35(ctx: Ctx):
+    """0117 (B3.6; A1.7): with the model's CH394 MAC address set to all zeros, then all ones, then a group address
+    (reference model, fixture ch394.mac, read at the next start), discovery reply bytes 5-10 carry a locally
+    administered unicast address (first byte bit 1 set, bit 0 clear), the same after a RESTART, and the log holds the
+    fallback with the rejected value; a usable CH394 address is used as it is (the start's address, put back)."""
+    from .t_mgmt import secret_of
+    from .t_update import updating
+    ctx.need("ch394.mac")
+    s = secret_of(ctx)
+
+    def restart(label: str):
+        with updating(ctx, s):  # its RESTART at the end
+            pass
+        wait_reachable(ctx, label, 40)
+    orig = mac_of(ctx)
+    try:
+        for label, bad in (("all zeros", bytes(6)), ("all ones", b"\xff" * 6),
+                           ("a group address", bytes([0x01, 0x00, 0x5E, 0x00, 0x00, 0x01]))):
+            ctx.fixture("ch394.mac", mac=bad.hex())
+            n0 = log_mark(ctx, s)
+            restart(f"the CH394 MAC {label}")
+            m1 = mac_of(ctx)
+            ctx.check(f"CH394 MAC {label}: bytes 5-10 a locally administered unicast address (first byte bit 1 set, "
+                      "bit 0 clear)", len(m1) == 6 and m1[0] & 2 == 2 and m1[0] & 1 == 0, m1.hex(":"))
+            lines = log_since(ctx, s, n0)
+            forms = (bad.hex(), bad.hex(":"), bad.hex("-"))
+            ctx.check(f"CH394 MAC {label}: the log holds the fallback with the rejected value (A1.7)",
+                      any(f in x.lower() for x in lines for f in forms), f"{lines[-4:]}")
+            restart(f"the CH394 MAC {label}, a second start")
+            ctx.eq(f"CH394 MAC {label}: the same address after a RESTART", mac_of(ctx).hex(":"), m1.hex(":"))
+    finally:
+        ctx.fixture("ch394.mac", mac=orig.hex())
+        restart("the CH394 MAC put back")
+    ctx.eq("a usable CH394 address is used as it is", mac_of(ctx).hex(":"), orig.hex(":"))
