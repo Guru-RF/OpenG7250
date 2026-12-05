@@ -355,14 +355,15 @@ impl RegMap {
                 continue;
             }
             let in_force = self.read(a, c.tx);
-            // Order (B8.4): BUSY, then NOT_OWNER, then the address and value checks.
-            let why = if in_force.is_none() {
-                Some(WriteReject::UnknownAddress)
-            } else if c.busy {
+            // Order (B8.4): "BUSY takes precedence over every other reason; then NOT_OWNER", so
+            // an unknown address from a non-owner is NOT_OWNER and falls under its limit (B8.5).
+            let why = if c.busy {
                 Some(WriteReject::Busy)
             } else if !c.from_owner {
                 ans.not_owner = true;
                 Some(WriteReject::NotOwner)
+            } else if in_force.is_none() {
+                Some(WriteReject::UnknownAddress)
             } else {
                 self.write(a, v, c, &mut ans)
             };
@@ -891,5 +892,38 @@ mod tests {
         m.set_persistent_tx_time(90_000);
         m.session_end();
         assert_eq!(m.tx_time_in_force(), 90_000);
+    }
+
+    #[test]
+    fn busy_comes_before_not_owner_and_both_before_the_address_check_b8_4_t_b8_10() {
+        // B8.4: "BUSY takes precedence over every other reason; then NOT_OWNER" (0022 §10). An
+        // unknown address from a non-owner is NOT_OWNER, so it falls under the NOT_OWNER limit
+        // (B8.5); during an update every write is BUSY, the owner's and a non-owner's.
+        let reason = |m: &mut RegMap, tx: &mut TxCore, owner: bool, busy: bool, a: u16, v: u32| {
+            let p = packet(&[(a, v)]);
+            let mut rf = Rf;
+            let mut path = KeyPath::new();
+            let mut c = WriteCtx { from_owner: owner, busy, tx, rf: &mut rf, arm: ArmContext::default(), key: KeyContext::default(), path: &mut path, now: 0 };
+            let ans = m.handle(&p, &mut c);
+            (ans.pairs.iter().find(|p| p.0 == WRITE_STATUS).map(|p| p.1 & 0xFF), ans.not_owner, ans.pairs.first().copied())
+        };
+        let mut m = map();
+        let mut tx = TxCore::new(1, &MEASURED);
+        let unknown = 0x00D0;
+        assert_eq!(reason(&mut m, &mut tx, false, false, unknown, 1), (Some(WriteReject::NotOwner as u32), true, Some((unknown, 0))));
+        assert_eq!(reason(&mut m, &mut tx, true, false, unknown, 1), (Some(WriteReject::UnknownAddress as u32), false, Some((unknown, 0))));
+        assert_eq!(reason(&mut m, &mut tx, false, true, unknown, 1).0, Some(WriteReject::Busy as u32), "BUSY before NOT_OWNER");
+        assert_eq!(reason(&mut m, &mut tx, true, true, unknown, 1).0, Some(WriteReject::Busy as u32), "BUSY before UNKNOWN_ADDRESS");
+        // BUSY on a writable register leaves its value (and before any value check).
+        assert_eq!(reason(&mut m, &mut tx, true, true, KEYED_TIMEOUT, 300), (Some(WriteReject::Busy as u32), false, Some((KEYED_TIMEOUT, 500))));
+        assert_eq!(reason(&mut m, &mut tx, true, true, KEYED_TIMEOUT, 7).0, Some(WriteReject::Busy as u32), "before BAD_VALUE");
+        assert_eq!(m.keyed_timeout_ms, 500);
+        // A read-only register from a non-owner: NOT_OWNER, not READ_ONLY.
+        assert_eq!(reason(&mut m, &mut tx, false, false, TX_STATE, 1).0, Some(WriteReject::NotOwner as u32));
+        // A TX_ARM rejected as BUSY or NOT_OWNER leaves TX_ARM_STATE (0022 §13).
+        let before = tx.arm_state_reg();
+        let _ = reason(&mut m, &mut tx, false, true, TX_ARM, 1);
+        let _ = reason(&mut m, &mut tx, false, false, TX_ARM, 1);
+        assert_eq!(tx.arm_state_reg(), before);
     }
 }
