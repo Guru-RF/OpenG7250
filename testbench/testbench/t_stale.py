@@ -126,17 +126,24 @@ class State:
         """The commit word (its flash word) of the compaction in these entries: by the store map (0104), read from the
         begin record at the start of the erased sector; else the last word that compaction programmed."""
         last = commit_word(entries, self.secs)
+        b = self.places(entries)
+        return last if b is None else b["words"]["commit_word"]
+
+    def places(self, entries: list[dict]) -> dict | None:
+        """The places of the generation the compaction in these entries made (StoreMap.begin: the flash words of the
+        number's second place, the commit word, which is the number's first place, and the C-3 record), read from the
+        begin record at the start of the erased sector by the store map (0104); None without a map or an erase."""
         er = store_erases(entries, self.secs)
         if self.smap is None or not er:
-            return last
+            return None
         a = er[-1].get("address")
         start = int(a, 0) if isinstance(a, str) else a
         head = bytes.fromhex(self.ctx.fixture("flash.dump", address=start, len=self.smap.flash_word)["hex"])
         b = self.smap.begin(start, head)
         if not self.ctx.check("the begin record at the erased sector's start checks (store map, 0104)", b is not None,
                               head.hex()):
-            return last
-        return b["words"]["commit_word"]
+            return None
+        return b
 
     def other(self, x: int) -> int:
         return next(y for y in self.secs if y != x)
@@ -594,13 +601,25 @@ def older_generation(ctx, st: State):
     commit word given a double ECC error: C-3 is G's, TX is not closed, and the start check erases
     G-1's sector as unrecognised data. Each generation is a C-3 write (always a compaction); a
     commit word is the last word its compaction programmed (its place is the firmware's choice)."""
-    label = "G-1's commit word unreadable, G live"
+    base = "G-1's commit word unreadable, G live"
+    older_generation_case(ctx, st, base, both_places=False)
+    label = f"{base}: the same with G-1's number unreadable in both places"
+    if st.smap is None:
+        ctx.part(f"{label}: not run, its places are the firmware's choice, named by the build's store map (0104), which "
+                 "this endpoint does not serve (store.map)")
+        return None
+    older_generation_case(ctx, st, label, both_places=True)
+
+
+def older_generation_case(ctx, st: State, label: str, both_places: bool):
+    """One case of older_generation: G-1's commit word given a double ECC error, or (both_places, 0104) both places
+    of G-1's number, the commit word and the begin record's second place, from the store map."""
     with mg(ctx, st.cur) as u:
         tx0 = tx_time(u)
         if tx0 is None:
             ctx.part(f"{label}: not run, GET_CONFIG gives no TX time")
             return None
-        made = []
+        made, places = [], []
         for ms in (tx0 - 20, tx0 - 40):  # G-1, then G (tighter)
             flog_start(ctx)
             r = set_tx_time(u, ms)
@@ -608,13 +627,24 @@ def older_generation(ctx, st: State):
             if not ctx.eq(f"{label}: the C-3 write of {ms}: 0", r["status"] if r else None, 0):
                 return False
             made.append((st.commit(entries), which(st.secs, store_erases(entries, st.secs))))
+            if both_places:
+                places.append(st.places(entries))
     (w1, er1), (w2, er2) = made
     if w1 is None or w2 is None or len(er1) != 1 or len(er2) != 1 or er1 == er2:
         ctx.part(f"{label}: not run, the two C-3 writes are not two compactions into the two sectors "
                  f"(erases {[hex(x) for x in er1]}, {[hex(x) for x in er2]})")
         return None
     older = st.other(er2[0])  # G was written into the sector erased for it; G-1 is in the other
-    double_ecc(ctx, w1)
+    if both_places:
+        if places[0] is None:
+            ctx.part(f"{label}: not run, G-1's begin record not read by the store map")
+            return None
+        hit = sorted({places[0]["words"]["second_place"], places[0]["words"]["commit_word"]})
+        ctx.notes.append(f"{label}: double ECC errors at {[hex(x) for x in hit]} (the store map, 0104)")
+        for w in hit:
+            double_ecc(ctx, w)
+    else:
+        double_ecc(ctx, w1)
     er = which(st.secs, store_erases(st.restart("a power cycle"), st.secs))
     with mg(ctx, st.cur) as u:
         ms = tx_time(u)
@@ -623,10 +653,10 @@ def older_generation(ctx, st: State):
         ctx.eq(f"{label}: the start check erases G-1's sector once, and nothing else", er, [older])
         st.lines(label, (UNREC,))
         set_tx_time(u, tx0)
-    ctx.part(f"{label}: the same with G-1's number unreadable in both places: not run, its places are the firmware's choice")
+    return True
 
 
-def strict_setup(ctx, st: State, label: str, delta: int = 100):
+def strict_setup(ctx, st: State, label: str, delta: int = 100, c3_unreadable: bool = False):
     """A C-3 write that tightens the TX time by `delta` commits N in the other sector; N's commit word
     (the last word its compaction programmed) is given a double ECC error, so the next start falls back
     with N a failed generation that counts (0072). (the stricter value, N's sector) or None."""
@@ -642,6 +672,13 @@ def strict_setup(ctx, st: State, label: str, delta: int = 100):
         ctx.part(f"{label}: not run, the C-3 write is not one compaction (erases {[hex(x) for x in er]})")
         return None
     double_ecc(ctx, w)
+    if c3_unreadable:  # 0104: N's C-3 record, both of its flash words, from the store map
+        b = st.places(entries)
+        if b is None:
+            ctx.part(f"{label}: not run, N's begin record not read by the store map")
+            return None
+        for x in b["words"]["c3_record"]:
+            double_ecc(ctx, x)
     return tx - delta, er[0]
 
 
@@ -709,11 +746,68 @@ def stricter_record(ctx, st: State):
                     st.missing.append(f"{lab} (no cut erase entry)")
                     continue
         strict_kept(ctx, st, lab, strict)
-    ctx.part(f"{label}, with the failed generation's C-3 record unreadable (TX closed at every point): not run, the place "
-             "of the C-3 record is the firmware's choice")
     with mg(ctx, st.cur) as u:
         if tx0 is not None:
             set_tx_time(u, tx0)
+    unreadable_record(ctx, st, f"{label}, with the failed generation's C-3 record unreadable", points)
+
+
+def unreadable_record(ctx, st: State, label: str, points: list):
+    """T-A1-92 (0072, 0104): the fall-back of stricter_record with N's C-3 record also unreadable (both of its flash
+    words, from the store map): TX stays closed at every point, that is 0 W on every band in GET_CONFIG at this start
+    and the next, with the line of A1.6 "Lost" at the first. After each point the lost state is ended by a SET_CONFIG
+    of every C-3 item as it was (S2 and T3 as GET_CONFIG gave them, where it gives them)."""
+    from .mgmt import config_tlv
+    from .t_store import get_config
+    if st.smap is None:
+        ctx.part(f"{label}: not run, the place of the C-3 record is the firmware's choice, named by the build's store "
+                 "map (0104), which this endpoint does not serve (store.map)")
+        return None
+    with mg(ctx, st.cur) as u:
+        conf0 = get_config(u.c)
+    if not conf0.get(8) or 7 not in conf0:
+        ctx.part(f"{label}: not run, GET_CONFIG gives no TX time or band limits")
+        return None
+    every = [(7, conf0[7])] + [(8, bytes([b]) + v.to_bytes(2, "big")) for b, v in sorted(conf0[8].items())] + \
+        [(t, conf0[t]) for t in (9, 10) if conf0.get(t)]
+    zero = lambda c: bool(c.get(8)) and all(v == 0 for v in c[8].values())
+    for name, how in points:
+        lab = f"{label}, {name}"
+        if strict_setup(ctx, st, lab, c3_unreadable=True) is None:
+            return False
+        if isinstance(how, dict):
+            ctx.fixture("power.cut", **how, at_power_on=True)
+        entries = st.restart("a power cycle")
+        if isinstance(how, dict) and cut_entry(entries, "program" if "after_flash_words" in how else "erase") is None:
+            st.missing.append(f"{lab} (cut entries {[x for x in entries if x.get('result') == 'cut'][:2]})")
+        else:
+            if isinstance(how, str):
+                with mg(ctx, st.cur) as u:
+                    lo, hi = store_range(u)
+                    flog_start(ctx)
+                    if how == "compaction-cut":
+                        ctx.fixture("power.cut", during_erase=0.5)
+                    compaction_writes(ctx, u, 0, lo, hi)
+                if how == "compaction-cut":
+                    wait_reachable(ctx, lab)
+                    if cut_entry(flog(ctx), "erase") is None:
+                        st.missing.append(f"{lab} (no cut erase entry)")
+            for i in range(2):
+                if i:
+                    st.restart("a power cycle")
+                with mg(ctx, st.cur) as u:
+                    conf = get_config(u.c)
+                ctx.check(f"{lab}: {'the start after' if i else 'the next start'}: TX closed (0 W on every band)",
+                          zero(conf), f"{conf.get(8)}")
+                if not i:  # the start that found N's C-3 record unreadable (A1.6 "Lost")
+                    texts = run_texts(ctx)
+                    ctx.check(f"{lab}: '{LOST_LINE}' logged at the next start", any(LOST_LINE in x for x in texts),
+                              f"{texts[-3:]}")
+        with mg(ctx, st.cur) as u:
+            r = u.req("SET_CONFIG", config_tlv(*every))
+        if not ctx.eq(f"{lab}: the lost state ended by every C-3 item as before: 0", r["status"] if r else None, 0):
+            return False
+    return True
 
 
 def newer_than_record(ctx, st: State):

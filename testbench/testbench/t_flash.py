@@ -1026,6 +1026,30 @@ def map_commit_k(ctx, smap, erase: dict, ref: list[int], label: str) -> int | No
     return ref.index(w) + 1 if w in ref else None
 
 
+def commit_cut_by_map(ctx, smap, entries: list[dict], lo: int, hi: int, why: str) -> tuple[bool, str]:
+    """PLAN 25 (run d449c38): the cut write may go into the other store sector than the reference write, whose
+    generation has another number of words (the cut tore 0x80c00c0, the reference's commit word was at 0x80e0100).
+    The commit-word case is then placed by the store map (0104): the torn word is the commit word that the begin
+    record at the start of the sector this write erased names. (placed, what the entries show)."""
+    e = cut_entry(entries, "program")
+    er = [x for x in entries if is_erase(x) and in_range(x, lo, hi)]
+    if e is None or not er:
+        return False, why
+    a = er[-1].get("address")
+    start = int(a, 0) if isinstance(a, str) else a
+    head = bytes.fromhex(ctx.fixture("flash.dump", address=start, len=smap.flash_word)["hex"])
+    b = smap.begin(start, head)
+    torn = torn_address(e)
+    if b is None:
+        return False, f"{why}; no begin record at {start:#x} by the store map"
+    w = b["words"]["commit_word"]
+    if torn is not None and smap.word_of(torn) == w:
+        ctx.notes.append(f"the commit-word cut placed by the store map: torn {torn:#x} is the commit word of the "
+                         f"generation at {start:#x} (0104)")
+        return True, ""
+    return False, f"{why}; the commit word of the generation at {start:#x} is {w:#x} (store map)"
+
+
 def c3_writes(ctx, s: bytes, missing: list[str]):
     """T-A1-86, A1.6 "C-3 at a start" (0072): a C-3 write is one compaction (one store erase); a power
     loss at each word of a SET_CONFIG with C-3 and C-1 items: before its commit word both old, with
@@ -1096,6 +1120,8 @@ def c3_writes(ctx, s: bytes, missing: list[str]):
             got = c3_c1(u)
             entries = flog(ctx)
         placed, why = cut_placed(entries, k, ref)
+        if not placed and commit and smap is not None:
+            placed, why = commit_cut_by_map(ctx, smap, entries, lo, hi, why)
         if not placed:
             missing.append(f"{label} ({why})")
             # no cut entry at all: the cut did not fire (the write programmed fewer than k words) and is still armed;

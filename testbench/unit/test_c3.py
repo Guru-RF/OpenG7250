@@ -258,3 +258,29 @@ class CutPlaced(unittest.TestCase):
         self.assertFalse(placed)
         self.assertIn("words before the cut 6", why)
         self.assertIn(hex(STORE + 0x200), why)
+
+
+class CommitCutByMap(unittest.TestCase):
+    """PLAN 25 (run d449c38): the cut write went into the other sector than the reference write (torn 0x80c00c0, the
+    reference's word 8 at 0x80e0100): the commit-word case is placed by the store map of the sector it erased."""
+
+    def go(self, torn, commit_address):
+        from testbench.storemap import StoreMap
+        from unit.test_storemap import MAP, begin_record
+        s0 = 0x080C0000
+        ctx = Ctx({"radio": {"ip": "192.0.2.1"}})
+        ctx.fixture = lambda op, **a: {"hex": begin_record(5, commit_address)[:a["len"]].hex()}
+        log = [dict(op="erase", address=s0, len=0x20000, result="ok"),
+               dict(op="program", address=s0, len=192, result="ok"),
+               dict(op="program", address=torn, len=32, result="cut", words_written=0, torn=hex(torn))]
+        return t_flash.commit_cut_by_map(ctx, StoreMap(MAP), log, s0, 0x08100000, "why"), ctx
+
+    def test_the_torn_word_is_that_generations_commit_word(self):
+        (placed, why), ctx = self.go(0x080C00C0, 0x080C00B0)  # commit word = commit_address + 16
+        self.assertEqual((placed, why), (True, ""))
+        self.assertIn("placed by the store map", ctx.notes[-1])
+
+    def test_another_word_is_not_placed_and_says_where_the_commit_word_is(self):
+        (placed, why), _ = self.go(0x080C00A0, 0x080C00B0)
+        self.assertFalse(placed)
+        self.assertIn("0x80c00c0", why)
