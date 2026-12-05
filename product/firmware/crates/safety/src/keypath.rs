@@ -2142,7 +2142,6 @@ mod tests {
         // Without a map no drive is known to stay below the cap: 0.
         k.drive_map = None;
         assert_eq!(k.drive_in_force(), 0);
-        k.drive_map = Some(map);
 
         // The closed loop (forward power, supply): a step down per sample while a row asks.
         let (mut tx, mut k, mut rf) = path();

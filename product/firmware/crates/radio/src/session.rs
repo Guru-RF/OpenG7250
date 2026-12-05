@@ -1202,7 +1202,7 @@ mod tests {
             p
         };
         // As p2.rs: a packet that goes on reaches the key path with its fields.
-        let mut send = |k: &mut KeyPath, tx: &mut TxCore, p: &[u8], now: u64| {
+        let send = |k: &mut KeyPath, tx: &mut TxCore, p: &[u8], now: u64| {
             let on = hp_before_session(k, tx, &ctx, &mut Rf, p, now);
             if on && p[4] & 1 == 1 {
                 k.on_high_priority(Requests::parse(p), now, tx, &ctx, &mut Rf);

@@ -2019,7 +2019,7 @@ mod tests {
                 assert_eq!(l, if commit_word { lim(30) } else { lim(50) }, "ecc {ecc} cut {cut}");
                 // The start check, then a cut in its erase, then the next start: the same.
                 let had = start_check(&mut s);
-                let mut s = reopen(s);
+                let s = reopen(s);
                 assert_eq!(s.limits(), l, "ecc {ecc} cut {cut}: after the start check (erased: {had})");
                 let mut io = Store::open(c3_base(), APP).unwrap();
                 io.io.budget = Some(cut);
@@ -2112,7 +2112,7 @@ mod tests {
             let mut s = Store::open(failed_newer(c3), APP).unwrap();
             s.io.erase_cut = true;
             assert!(s.erase_stale().is_err());
-            let mut s = reopen(s);
+            let s = reopen(s);
             assert_eq!(s.limits(), want, "c3 {c3}: erase cut");
             // The next compaction (a write with no C-3 item), cut at every word, then whole.
             let base = s.release();
@@ -2178,7 +2178,7 @@ mod tests {
         let at = addr_of_live(&mut s, Kind::Commit);
         let mut io = s.release();
         spoil(&mut io, at);
-        let mut s = Store::open(io, APP).unwrap();
+        let s = Store::open(io, APP).unwrap();
         assert_eq!((s.limits(), s.judged()), (lim(20), Judged::FailedGeneration));
         // A state record before N's sector is erased, and a cut at each point keeps them.
         let base = s.release();
