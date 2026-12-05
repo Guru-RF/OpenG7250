@@ -1,8 +1,8 @@
 {
  "format": "g7250-timing-tests",
- "version": 7,
- "date": "2026-11-30",
- "bench": "7008865",
+ "version": 8,
+ "date": "2026-12-05",
+ "bench": "3f9f6f5",
  "rule": "The operator's rule of 2026-11-30 17:40: --quiet host only for the tests that measure time. A counted run is two parts: 'quiet' (these tests, rgate --quiet host) and 'soft' (every other test of the list, rgate --quiet soft, which does not hold the host). A test counts only in its own part. Only a check judged on the host clock can change its verdict under host load: a check judged in emulated time (net.log, sock.log, dhcp.log t_us, uptime, time.wait, time.advance, 'radio time') keeps it, since the radio's clock slows with the host. So the quiet part is group H (a time judged on the host clock) and group B (judged in emulated time, but what the bench sends is paced by host-clock loops). The other tests of the rule as written (fault paths, safe state, DHCP, time limits in emulated time) are in the soft part. Group N (a negative check whose window ran on the host clock, which a loaded host can pass falsely) was quiet in version 1 (bench 56a7e9c) and is soft since tb held those windows for radio time (scaled by the emulated-to-wall ratio, a wall cap a part with no pass): tb f47e7bc (T-A1-90, T-A1-101) and d8c45cc (the other 14 and T-A1-60). Version 3 (bench e020cbc): T-B6-27 and the new T-B11-08 hold a negative check on a host-clock window again (group N), so they are quiet until tb holds those windows for radio time too. Version 4 (bench 6daa00a): tb holds T-B6-27's and T-B11-08's negatives for radio time (2912fc6), so they are soft again; the quiet part is H and B. Version 5 (bench ee60839): T-B5-23 (T-B5-20's cases under load) places its bursts in emulated time but paces its load (a DUC I&Q stream and management reads) on the host clock: group B, quiet. Version 6 (bench dfc96d7, the B5 and B11 bodies): T-B5-12 judges 'at most once per 100 ms' from host receive times (group H); T-B5-03, -06, -08, -09, -13, -19, T-B11-01 and -12 hold a negative count over a 0.2 to 0.4 s host window after a radio_wait (group N), quiet until tb holds those windows for radio time, as in 2912fc6. Version 7 (bench 7008865): tb holds the 8 group-N windows of version 6 for radio time (none_for, collect_for), so they are soft again; T-B5-12 stays quiet (group H).",
  "wall_from": "fw-de0c2e0-9490-s4 (wall_s per test, s)",
  "quiet": [
@@ -42,13 +42,6 @@
    "clock": "host receive times"
   },
   {
-   "id": "T-B6-01",
-   "group": "H",
-   "wall_s": 1.6,
-   "check": "no DDC0 before run (packets in 0.3 s)",
-   "clock": "a 0.3 s host window"
-  },
-  {
    "id": "T-B8-04",
    "group": "H",
    "wall_s": 1.1,
@@ -56,46 +49,11 @@
    "clock": "under 20 ms on the host clock"
   },
   {
-   "id": "T-B8-06",
-   "group": "H",
-   "wall_s": 1.6,
-   "check": "one answer for two writes within 100 ms",
-   "clock": "a 0.08 s host window"
-  },
-  {
-   "id": "T-B8-11",
-   "group": "H",
-   "wall_s": 1.7,
-   "check": "one answer for two writes within 100 ms",
-   "clock": "a 0.08 s host window"
-  },
-  {
-   "id": "T-B5-01",
-   "group": "B",
-   "wall_s": 2.9,
-   "check": "streams stop after the watchdog: within 1100 ms of the last C&C (net.log)",
-   "clock": "judged in emulated time, collected in a 1.6 s host window"
-  },
-  {
-   "id": "T-B5-20",
-   "group": "B",
-   "wall_s": 3.7,
-   "check": "20 packets placed 1 ms apart (net.inject)",
-   "clock": "judged in emulated time, a host busy-wait for the spacing"
-  },
-  {
    "id": "T-A2-11",
    "group": "B",
    "wall_s": 4.3,
    "check": "notices within the 5 s window (net.log)",
    "clock": "judged in emulated time, a host loop sends DUC I&Q every 30 ms"
-  },
-  {
-   "id": "T-B10-L11",
-   "group": "B",
-   "wall_s": 24.0,
-   "check": "the safe state after PTT held 2 s",
-   "clock": "PTT held 2 s on the host clock"
   },
   {
    "id": "T-B5-23",
@@ -274,6 +232,48 @@
    "was": "N",
    "bench": "7008865",
    "check": "no answer to the outside host's C&C, DUC I&Q and register packets"
+  },
+  {
+   "id": "T-B6-01",
+   "was": "H",
+   "bench": "3f9f6f5",
+   "check": "no DDC0 before run (packets in 0.3 s)",
+   "why": "no DDC0 before run and DDC0 after run count packets in h.recv(0.3), held 0.3 s in radio time as well since 913b4ce (t_p2.py:540, :543)"
+  },
+  {
+   "id": "T-B8-06",
+   "was": "H",
+   "bench": "3f9f6f5",
+   "check": "one answer for two writes within 100 ms",
+   "why": "one answer for two writes within 100 ms counts in b.recv(0.08), held 80 ms in radio time as well since 913b4ce; the two writes go out back to back (t_p2.py:743-748)"
+  },
+  {
+   "id": "T-B8-11",
+   "was": "H",
+   "bench": "3f9f6f5",
+   "check": "one answer for two writes within 100 ms",
+   "why": "as T-B8-06 (one function): one answer for two writes within 100 ms, a count in a radio-held 80 ms window (t_p2.py:743-748)"
+  },
+  {
+   "id": "T-B5-01",
+   "was": "B",
+   "bench": "3f9f6f5",
+   "check": "streams stop after the watchdog: within 1100 ms of the last C&C (net.log)",
+   "why": "streams stop within 1100 ms of the last C&C, judged from net.log t_us (emulated); the 1.6 s collection window is radio-held since 913b4ce; the host fallback runs only without net.log"
+  },
+  {
+   "id": "T-B5-20",
+   "was": "B",
+   "bench": "3f9f6f5",
+   "check": "20 packets placed 1 ms apart (net.inject)",
+   "why": "20 packets 1 ms apart placed by net.inject and time.wait in emulated time; the host busy-wait runs only without net.inject; every check is counters or emulated time"
+  },
+  {
+   "id": "T-B10-L11",
+   "was": "B",
+   "bench": "3f9f6f5",
+   "check": "the safe state after PTT held 2 s",
+   "why": "PTT held 2 s is Elapsed(2.0), host and radio time (t_tx_locked.py:347); the safe-state checks read hw.observe; TX is locked, so the keepalive pacing cannot change the verdict"
   }
  ]
 }
