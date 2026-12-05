@@ -14,6 +14,9 @@ pub mod calset;
 pub mod mgmt;
 pub mod notice;
 pub mod pushed;
+// 0123 (a): the provisional RF-path values of a measurement build; never in a release.
+#[cfg(feature = "measurement")]
+pub mod provisional_rf;
 pub mod record;
 pub mod reggate;
 pub mod regmap;
