@@ -119,6 +119,9 @@ pub struct P2 {
     notices: g7250_radio::notice::Notices,
     /// The status registers pushed on change with no event of their own (B8.2; radio::pushed).
     pushed: g7250_radio::pushed::Pushed,
+    /// The periodic telemetry pushes of B9.4: the 1 s snapshot and the fast registers while
+    /// transmitting (g7250_radio::telemetry::TlmClock).
+    tlm_clock: g7250_radio::telemetry::TlmClock,
     /// The unasked record is due: sent from the next ticks, not in the pass that starts the
     /// session, in parts of RECORD_PART pairs, one part per tick, so that no tick holds the
     /// whole 1246-byte send (0054). B4.4 item 2 asks for one record, not one packet (only the
@@ -200,6 +203,7 @@ impl P2 {
             addr_of_mut!((*p).was_keyed).write(false);
             addr_of_mut!((*p).notices).write(g7250_radio::notice::Notices::new());
             addr_of_mut!((*p).pushed).write(g7250_radio::pushed::Pushed::new());
+            addr_of_mut!((*p).tlm_clock).write(g7250_radio::telemetry::TlmClock::new());
             addr_of_mut!((*p).record_due).write(false);
             addr_of_mut!((*p).record_next).write(None);
             addr_of_mut!((*p).max_events_us).write(0);
@@ -218,7 +222,7 @@ impl P2 {
     /// names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, rx_overrun: _, seq_status: _, seq7250: _, last_unasked: _, unasked_sent: _, record_last: _, record_total: _, not_owner_last: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, record_due: _, record_next: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _ } = s;
+        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, rx_overrun: _, seq_status: _, seq7250: _, last_unasked: _, unasked_sent: _, record_last: _, record_total: _, not_owner_last: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, record_due: _, record_next: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _ } = s;
     }
 
     /// Open the P2 sockets (Table B2-1). Port 1028 is never opened (0017).
@@ -311,6 +315,25 @@ impl P2 {
         Self::send_counted(chip, &mut self.seq7250.owner, to, pairs);
         self.pushed.note(pairs);
         self.max_send_us = self.max_send_us.max(t.elapsed().as_micros());
+    }
+
+    /// The periodic telemetry pushes of B9.4: every 1 s a snapshot of every present telemetry
+    /// register and `SENSOR_VALID` in one packet, and while keyed the fast registers every 10 ms
+    /// (g7250_radio::telemetry::TlmClock; record field `tlm_rates`).
+    fn push_telemetry(&mut self, chip: &mut Chip, now: u64) {
+        let Some(push) = self.tlm_clock.due(now, self.key.keyed().is_some()) else { return };
+        let Some(dest) = self.session.register_destination() else { return };
+        let addrs: &[u16] = match push {
+            g7250_radio::telemetry::TlmPush::Snapshot => &g7250_radio::telemetry::SNAPSHOT,
+            g7250_radio::telemetry::TlmPush::Fast => &g7250_radio::telemetry::FAST,
+        };
+        let mut pairs: heapless::Vec<Pair, 4> = heapless::Vec::new();
+        for a in addrs {
+            if let Some(v) = self.regs.read(*a, &self.tx) {
+                let _ = pairs.push((*a, v));
+            }
+        }
+        self.send_regs(chip, dest, &pairs);
     }
 
     /// `LINK_STATUS`, `WATCHDOG_STATE`, `TX_ARM_TOKEN` and `TX_ARM_STATE` to the owner when their
@@ -476,6 +499,7 @@ impl P2 {
                 Event::Ended { owner, reason } => {
                     // The next owner gets the session-start pairs first (radio::pushed).
                     self.pushed.session_end();
+                    self.tlm_clock.stop();
                     let r = match reason {
                         EndReason::Stop => DropReason::RunCleared,
                         EndReason::Watchdog => DropReason::Watchdog,
@@ -566,6 +590,7 @@ impl P2 {
                     let Some(dest) = self.session.register_destination() else { continue };
                     let pairs = self.regs.session_start_pairs(&self.tx);
                     self.send_regs(chip, dest, &pairs);
+                    self.tlm_clock.start(now);
                     // The unasked record, once per session, if the set-up had a General packet
                     // (B4.4 item 2), at most once per 1 s per destination.
                     if self.session.general.is_some() {
@@ -997,6 +1022,7 @@ impl P2 {
         }
         // The status registers changed since the owner last got them (B8.2; radio::pushed).
         self.push_changed(chip);
+        self.push_telemetry(chip, now);
         self.ddc0_pass(chip);
     }
 
