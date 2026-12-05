@@ -954,13 +954,16 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         if !ok_src {
                             println!("net: Set IP from {} outside the subnet ignored", ip_str(d.src_ip).as_str());
                             server.stats.set_ip_ignored += 1;
-                        } else if limit.allow(d.src_ip, d.src_port, now) {
+                        } else {
                             // Logged with its source, which is not visible on the wire (B3.9; A1.7;
-                            // 0008 L-2).
+                            // 0008 L-2). Always applied and logged; the rate limit of B3.2 and
+                            // B11.14 may drop only its Discovery reply (spec 4502f42).
                             println!("net: Set IP {} from {}:{}", ip_str(ip).as_str(), ip_str(d.src_ip).as_str(), d.src_port);
                             server.log.push(now, format_args!("Set IP {} from {}:{}", ip_str(ip).as_str(), ip_str(d.src_ip).as_str(), d.src_port));
-                            let r = discovery::reply(&id, Status::Available);
-                            let _ = chip.udp_send(SOCK_DISCOVERY, d.src_ip, d.src_port, &r);
+                            if limit.allow(d.src_ip, d.src_port, now) {
+                                let r = discovery::reply(&id, Status::Available);
+                                let _ = chip.udp_send(SOCK_DISCOVERY, d.src_ip, d.src_port, &r);
+                            }
                             let want = if ip == [0; 4] {
                                 NetConfig::FACTORY
                             } else {
