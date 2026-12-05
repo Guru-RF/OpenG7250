@@ -56,11 +56,11 @@ def t_a3_03(ctx: Ctx):
     """A LIMIT_<name> write looser than the persistent value (C-3) is rejected with LOOSER_LIMIT, a stricter one
     accepted; writing 0 and the session end return to the persistent value; the answer carries the limit in force.
     The persistent value is read as the limit in force at the start of a session without a session limit. While
-    record tx bit 4 = 0 (no calibration set), LIMIT_SWR and LIMIT_PA_TEMP read 0 and every write to them gets
-    NOT_CALIBRATED, until the set holds S2 and T3 (Table B8-2; A1.12 item 4; 0074; spec d619a19)."""
-    from .t_mgmt import tx_bit4
-    with Host(ctx.net) as h:
-        uncalibrated = tx_bit4(h) != 1
+    S2 and T3 are not held, LIMIT_SWR and LIMIT_PA_TEMP read 0 and every write to them gets NOT_CALIBRATED (Table
+    B8-2; A1.12 item 4; 0074). Under 0094 (b), accepted 5 Dec 2026, S2 and T3 are board values the build holds: so
+    "not held" is a build without them (the endpoint's build_pwr2 false), whatever the calibration set."""
+    from .t_flash import build_without_s2t3
+    uncalibrated = build_without_s2t3(ctx)
     for name, (reg, stricter) in LIMITS.items():
         with Host(ctx.net) as h:
             session(h)

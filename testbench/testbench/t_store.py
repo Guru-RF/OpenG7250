@@ -602,6 +602,12 @@ def t_a1_28(ctx: Ctx):
             ctx.eq("every band limit put back", write(*[(8, bytes([i]) + u16(v)) for i, v in sorted(conf0[8].items())]), 0)
     from .t_m3_atu import CLASS_SSB, Owner
     from .t_atu import tx_state as _ts
+    from .t_mgmt import tx_bit4
+    with Host(ctx.net) as h:
+        locked = tx_bit4(h) != 1
+    if locked:  # the PTT case needs an arm: on a radio without TX calibration it is a part, not a block of the test
+        ctx.part("0084: a PTT edge at 50.1 MHz (the 50 MHz entry at 0 W) does not key: needs an arm (record tx bit 4 = 1)")
+        return
     with Host(ctx.net) as h:
         o = Owner(ctx, h)
         o.hp = dict(duc0_hz=50.1e6)

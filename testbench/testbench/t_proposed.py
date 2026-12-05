@@ -411,7 +411,12 @@ def t_a3_65(ctx: Ctx):
     start-up; RX goes on; no code 18 is raised (A3.5; 0089)."""
     from .p2 import PORT_DDC0, wait_reachable
     from .t_m3_faults import FAULT_CLASS, FAULT_CODE
+    from .t_mgmt import tx_bit4
     ctx.need("power.cycle")
+    with Host(ctx.net) as h:
+        if tx_bit4(h) != 1:  # the row's simulated calibration set; RX going on needs P-RX-2 from it (DDC0)
+            raise Skip("needs a simulated calibration set (record tx bit 4 = 1): the row runs on the reference model "
+                       "with one (0089)")
     fresh(ctx)
     try:
         sensors(ctx, pa_temp_mc=None)  # missing, through the power cycle (hardware outlasts it)
@@ -471,8 +476,23 @@ def write_answer(h, reg_, v):
     return value(ans, reg_), (rej[0] if rej else None)
 
 
+def board_held(ctx, pid: str) -> bool | None:
+    """A board value of Table P-1 (P-ANT-1, P-RF-4): under 0094 (b), accepted 5 Dec 2026, the build holds it, not the
+    calibration set. The reference model's build holds every board value; an emulator's build says which it holds in
+    its endpoint (emulator.board_values); None where that is not given."""
+    from .core import is_model
+    if is_model(ctx.endpoint):
+        return True
+    vals = (ctx.endpoint.get("emulator") or {}).get("board_values")
+    return None if vals is None else pid in vals
+
+
+BOARD_BEFORE = ("needs a build without {pid} (a board value: 0094 (b) puts it in the build); the reference model's "
+                "build holds every board value")
+
+
 def has_param(h, bit_owner: str) -> bool:
-    """P-ANT-1 / P-ATU-1 in the set: the model's unlocked set holds both; a locked one neither (record tx bit 4)."""
+    """A unit value (P-ATU-1) in the set: the model's unlocked set holds it; a locked one does not (record tx bit 4)."""
     from .t_mgmt import tx_bit4
     return tx_bit4(h) == 1
 
@@ -481,24 +501,32 @@ def has_param(h, bit_owner: str) -> bool:
 def t_b8_22(ctx: Ctx):
     """Before P-ANT-1, ANT_SELECT = 2 gets READ_ONLY and 0; with a simulated P-ANT-1, ANT_SELECT = 2 gives ANT_STATE
     2; while keyed it gets KEYED; after a stop and a restart by the same host the antenna is kept, after a session by
-    another host it is the default (0099). One model gives one half: a locked one (no P-ANT-1) the first, an
-    unlocked one the rest."""
+    another host it is the default (0099). P-ANT-1 is a board value (0094 (b)): "before" is a build without it, a part
+    on the reference model (its build holds it); the keyed step needs an arm (record tx bit 4 = 1), a part elsewhere."""
+    from .t_mgmt import tx_bit4
+    held = board_held(ctx, "P-ANT-1")
     with Host(ctx.net) as h:
-        cal = has_param(h, "P-ANT-1")
-        if not cal:
+        if held is False:
             session(h)
             ctx.eq("before P-ANT-1: ANT_SELECT = 2 gets READ_ONLY and 0", write_answer(h, ANT_SELECT, 2), (0, "READ_ONLY"))
             h.stop()
-            ctx.part("with P-ANT-1 (ANT_STATE, KEYED, kept, default): run on an unlocked model too")
+            ctx.part("with P-ANT-1 (ANT_STATE, KEYED, kept, default): needs a build that holds P-ANT-1")
             return
-        o = owner(ctx, h)
+        if held is None:
+            raise Skip("whether this build holds P-ANT-1 (a board value, 0094 (b)) is not in the endpoint "
+                       "(emulator.board_values)")
+        armed = tx_bit4(h) == 1
+        o = owner(ctx, h, arm=armed)
         ctx.eq("ANT_SELECT = 2: answered 2, no reject", write_answer(h, ANT_SELECT, 2), (2, None))
         ctx.eq("ANT_STATE 2", read(h, ANT_STATE), 2)
-        o.set(ptt=True)
-        o.idle(0.1)
-        ctx.eq("keyed: ANT_SELECT = 1 gets KEYED", write_answer(h, ANT_SELECT, 1)[1], "KEYED")
-        o.set(ptt=False)
-        o.idle(0.1)
+        if armed:
+            o.set(ptt=True)
+            o.idle(0.1)
+            ctx.eq("keyed: ANT_SELECT = 1 gets KEYED", write_answer(h, ANT_SELECT, 1)[1], "KEYED")
+            o.set(ptt=False)
+            o.idle(0.1)
+        else:
+            ctx.part("keyed: ANT_SELECT gets KEYED: needs an arm (record tx bit 4 = 1)")
         h.stop()
         session(h)  # a restart by the same host
         ctx.eq("after a stop and a restart by the same host: antenna 2 kept", read(h, ANT_STATE), 2)
@@ -507,7 +535,7 @@ def t_b8_22(ctx: Ctx):
         session(other)
         ctx.eq("a session by another host: the default antenna (1)", read(other, ANT_STATE), 1)
         other.stop()
-    ctx.part("before P-ANT-1 (READ_ONLY): run on a locked model too")
+    ctx.part("before P-ANT-1 (READ_ONLY): " + BOARD_BEFORE.format(pid="P-ANT-1"))
 
 
 @test("T-B8-23", whole=True)
@@ -619,8 +647,8 @@ RX_PREAMP, FRONTEND_STATE = 0x0600, 0x0601
 def t_b8_24(ctx: Ctx):
     """With simulated P-RF-4 steps of 0, 10 and 20 dB: High Priority byte 1443 = 12 gives FRONTEND_STATE 10 dB, 15
     gives 20 dB; a change while keyed applies after the unkey; RX_PREAMP while keyed gets KEYED; before P-RF-4, byte
-    1443 changes nothing and group 6 is absent (0101). One model gives one half: an unlocked one (P-RF-4 in its set)
-    the first part, a locked one the last."""
+    1443 changes nothing and group 6 is absent (0101). P-RF-4 is a board value (0094 (b)): "before" is a build without
+    it, a part on the reference model (its build holds it); the keyed half needs an arm (record tx bit 4 = 1)."""
     from .p2 import PORT_HP, high_priority, write_status
     from .t_m3_rfpath import F14, F7, Path, mark
 
@@ -635,8 +663,13 @@ def t_b8_24(ctx: Ctx):
         st = [v for a, v in pairs if a == FRONTEND_STATE]
         return st[-1] & 0xFF if st else None
 
+    from .t_mgmt import tx_bit4
+    held = board_held(ctx, "P-RF-4")
     with Host(ctx.net) as h:
-        if not has_param(h, "P-RF-4"):
+        if held is None:
+            raise Skip("whether this build holds P-RF-4 (a board value, 0094 (b)) is not in the endpoint "
+                       "(emulator.board_values)")
+        if held is False:
             session(h)
             hp = bytearray(high_priority(run=True))
             hp[1443] = 20
@@ -647,7 +680,15 @@ def t_b8_24(ctx: Ctx):
                       any(a == FRONTEND_STATE and r == "UNKNOWN_ADDRESS" for a, _, r in write_status(ans)),
                       f"{write_status(ans)}")
             h.stop()
-            ctx.part("with P-RF-4 (the steps, the deferral while keyed, RX_PREAMP KEYED): run on an unlocked model too")
+            ctx.part("with P-RF-4 (the steps, the deferral while keyed, RX_PREAMP KEYED): needs a build that holds it")
+            return
+        if tx_bit4(h) != 1:  # the steps unkeyed; the keyed half needs an arm
+            o = owner(ctx, h, arm=False)
+            ctx.eq("byte 1443 = 12: FRONTEND_STATE 10 dB (the nearest step; its push)", hp_att(o, 12), 10)
+            ctx.eq("byte 1443 = 15: FRONTEND_STATE 20 dB (a tie: the higher step; its push)", hp_att(o, 15), 20)
+            h.stop()
+            ctx.part("keyed: a change deferred to the unkey, RX_PREAMP KEYED: needs an arm (record tx bit 4 = 1)")
+            ctx.part("before P-RF-4 (byte 1443 changes nothing, group 6 absent): " + BOARD_BEFORE.format(pid="P-RF-4"))
             return
         p = Path(ctx, h, ddc=F14, duc=F14)
         o = p.o
@@ -676,7 +717,7 @@ def t_b8_24(ctx: Ctx):
             o.idle(0.06)
             p.stop()
             h.stop()
-    ctx.part("before P-RF-4 (byte 1443 changes nothing, group 6 absent): run on a locked model too")
+    ctx.part("before P-RF-4 (byte 1443 changes nothing, group 6 absent): " + BOARD_BEFORE.format(pid="P-RF-4"))
 
 
 # ---- batch 7: 0098, 0102 ------------------------------------------------------------------------------------------
@@ -1161,8 +1202,8 @@ def t_a1_104(ctx: Ctx):
     spec a321d95: the request is 5 bytes (power cap, drive cap; any other length 17); a first drive cap above 25 gets
     48; with no P-PWR-1 the drive stays at or below the drive cap (pa.observe `drive`); a later setting between
     sessions may raise it.
-    The release half runs on a release build, the measurement half on a measurement build (measurement_build; the
-    model with --tx locked); each names the other a part."""
+    The release half runs on a release build, the measurement half on a measurement build (the endpoint's
+    measurement_build; the model started with --build measurement --tx locked); each names the other a part."""
     from .t_stored import restart_cmd
     from .t_update import secret, updating
     s = secret(ctx)
