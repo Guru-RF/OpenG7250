@@ -1,6 +1,8 @@
 # M4 on fw/v2: the TX enable path (hand-over for fw-m3)
 
-Design note, no code. It maps spec's `analysis/m4-firmware-tx-path.md` (spec/draft aafab16) onto
+Design note, no code. ON8ST gave the go for M4 and accepted every proposed decision (0084-0115)
+on 2026-12-05 (spec/draft bc0335a; 0094 (b), 0115 (a): the run-time TX path is in r1.0); fw/v2
+holds them from 3ec96ce. It maps spec's `analysis/m4-firmware-tx-path.md` (spec/draft aafab16) onto
 this tree: which modules each part touches, the order of work, the host and emulator tests each
 step needs, and the gates. Section numbers in brackets (§1 to §7) are that analysis's. The code map
 is `ARCHITECTURE.md`, the safety case `SAFETY.md`.
@@ -18,12 +20,17 @@ is `ARCHITECTURE.md`, the safety case `SAFETY.md`.
     (`hp_order`);
   - the limits evaluator with pending thresholds (`limits`), the TX path check (`txpath`), faults
     and counters.
-- **Not on fw/v2, on fw-m2's prep branches (proposed decisions; they come in when ON8ST accepts
-  them):**
-  - the single drive value `KeyPath::drive_in_force` with the 0085 cap and the 0086 reductions;
-  - `safe_state::KEY_SEQUENCE_PINS` and the paused hold check (0088);
-  - P-SEN-1 decoding into the record and `sensor_cal` per band (0095).
-  fw-m3 starts from fw/v2 after those merges, not from fw/v2-m1 as it is today.
+- **On fw/v2 since 3ec96ce (the accepted decisions):**
+  - the single drive value `KeyPath::drive_in_force` with the 0085 cap (`safety::drive`) and the
+    0086 reductions; the bands at 0 W outside the transmit ranges (0084);
+  - `safe_state::KEY_SEQUENCE_PINS`, the TX path check paused only while keyed or with a pin out
+    (`txpath::paused`, `safe::pins_out` and `pins_back`), and the paused hold check (0088);
+  - P-SEN-1 decoding into the record and `sensor_cal` per band (0095), the Table P-1 encodings
+    checked in `SET_CALIBRATION` (0106), unit values only in a set (0094 (b));
+  - the limits of 0090, 0091 and 0107;
+  - the measurement build (0105, 0112; `board/app/src/measurement.rs`): step 5 below is done
+    except its emulator half.
+  fw-m3 starts from fw/v2 at 3ec96ce or later.
 - **Hard-wired gaps on the board:**
   - `p2.rs` key context `rf_path_ready: false`;
   - the `SET_CALIBRATION` reply's byte 32 is always 0 (`radio::mgmt::write`);
@@ -35,11 +42,11 @@ is `ARCHITECTURE.md`, the safety case `SAFETY.md`.
 | Part (analysis) | Crates (rules, host-tested) | Board (actuator) |
 |---|---|---|
 | Arm, record `tx`, freeze rule (§1) | `safety::tx`: `Measured` and `Calibration` built at run time from the stored set (and the build's board values under 0094 (b)), not the `MEASURED` constant; `radio::record` (`tx` bit 4 at the next session); `radio::mgmt::write` (SET_CALIBRATION reply byte 32); `update::stage` with `radio::mgmt` (arm and UPDATE_BEGIN as one decision) | `main.rs` (`TxCore::new` from the set at start); `mgmt_init.rs`, `net.rs` (`cal_write` re-derives it); the boot counter in `nv.rs` for the tokens |
-| The set at run time (§2) | `radio::calset` (every Annex P entry decoded and range-checked, 48 on any failure); `radio::record::apply_sen` (0095); `radio::telemetry::SensorCal::from_entries` (today `None`); `SENSOR_VALID` rules; per-band set choice (0097) | `telemetry.rs` (the laws from the set instead of `SensorCal::PENDING`) |
+| The set at run time (§2) | `radio::calset` (every Annex P entry decoded and range-checked, 48 on any failure); `radio::record::apply_sen` (0095); the sensor laws from the stored P-SEN-1 per band (`calset::sensor_cal_for`, 0095; on fw/v2; `SensorCal::from_entries` is an unused stub that returns `None`); `SENSOR_VALID` rules; per-band set choice (0097) | `telemetry.rs` (the laws from the set instead of `SensorCal::PENDING`) |
 | Key sequence and TX path pins (§3) | `safety::safe_state` (`KEY_SEQUENCE_PINS` and the key and unkey order as data); `safety::txpath` (paused only for the sequence, 0088); `safety::keypath` (`Keyer` calls in order) | `BoardRf::key` and `BoardRf::unkey` (the pin writes: bias and chain A, T/R and RX attenuator, `t_settle`, SEND, the RF delay, RF); `board/common/src/safe.rs`; the PA DAC writes; `fpga.rs` behind the bus permit for RF itself |
 | Relays and settle (§4) | `safety::keypath` (the RF-path state per `tx_band` entry, the bounded wait, deferral, refusals); `safety::tx` (`KeyContext::rf_path_ready` from that state, not a constant) | the relay drivers (band relays, ATU and antenna once P-ATU-1 and P-ANT-1 exist); `p2.rs::key_ctx` |
-| Drive (§5) | `safety::keypath::drive_in_force` (0085 cap, 0086 reductions, from the prep branches); `safety::limits` (`cap_mw`, `lower_drive`; thresholds from the set); `safety::cw` (CWX on the same drive path) | DAC channel 1 every pass from `drive_in_force`; the DUC sample scale through `fpga.rs`; the PEP estimate on the DUC samples (A3.4c) |
-| Measurement build (§1, §2; 0105, 0112) | a build feature, never default; `SET_MEASUREMENT_FLAG` 0x0070 (16 in a release); the cap and the provisional limits | bias from P-PWR-5 while keyed; `check-no-test-text.py` extended to its text |
+| Drive (§5) | `safety::keypath::drive_in_force` and `safety::drive` (0085 cap, 0086 reductions; on fw/v2); `safety::limits` (`cap_mw`, `lower_drive`; thresholds from the set); `safety::cw` (CWX on the same drive path) | DAC channel 1 every pass from `drive_in_force`; the DUC sample scale through `fpga.rs`; the PEP estimate on the DUC samples (A3.4c) |
+| Measurement build (§1, §2; 0105, 0112), on fw/v2 | the feature `measurement` in `safety` and `radio`, never default; `SET_MEASUREMENT_FLAG` 0x0070 (16 in a release, which holds none of its code); the caps and the provisional limits (`Thresholds::provisional`) | `board/app/src/measurement.rs`: the flag to the TX core and the key path, the power cap as a C-3 limit per band, the drive cap, the bias from P-PWR-5 of the set; `check-no-test-text.py` forbids its text; `build.sh` tests and builds it as a check |
 
 ## 2. Order of work
 
@@ -49,8 +56,9 @@ before the next. The order is the analysis's §7, mapped onto this tree.
 **Step 1: the set decides TX (§1, §2), register-level only.**
 - `Measured` from the stored set, re-derived at start and on every calibration write. Record bit 4
   at the next session. The SET_CALIBRATION reply's byte 32 from the set.
-- Every Annex P entry decoded with its rules (48). P-SEN-1 into the record and `SensorCal`
-  (0095).
+- Every Annex P entry decoded with its rules (48): on fw/v2 for the Table P-1 encodings (0095,
+  0106) and P-SEN-1 into the record and the sensor laws; left for this step: `Measured` from the
+  set's unit values and the build's board values (0094 (b)), and P-ATU-1 once HIS-08 fixes it.
 - Keep the compile-time assertion in `main.rs` until step 2 replaces `BoardRf::key`. Until then a
   complete set still keys nothing: `rf.key` returns false, so TX_STATE bit 0 stays 0.
 - Host tests:
@@ -65,8 +73,10 @@ before the next. The order is the analysis's §7, mapped onto this tree.
 **Step 2: the key sequence keying into nothing (§3).**
 - `BoardRf::key` and `unkey` write the A3.9a item 4 order from `safe_state` data, behind a build
   switch. The RF step itself stays behind the closed FPGA bus gate, so there is still no RF.
-- `txpath` paused exactly for `KEY_SEQUENCE_PINS` (0088). Remove the compile-time assertion only
-  in this step, with a review.
+- The pause is in place (0088, on fw/v2): the sequence calls `safe::pins_out()` before its first
+  pin and `safe::pins_back()` after its last, and `KEY_SEQUENCE_PINS` must list exactly the safety
+  pins outside the TX path check that the written sequence moves (the assertion's text says so).
+  Remove the compile-time assertion only in this step, with a review.
 - Host tests:
   - the sequence order as data against a recording `Keyer` (every pin, each once, in order);
   - the unkey order;
@@ -76,7 +86,7 @@ before the next. The order is the analysis's §7, mapped onto this tree.
   - T-A3-06, T-B10-L11 (power-on, unchanged);
   - T-A3-61 (armed, a forced pin);
   - T-A3-21 and T-B10-13 on `hw.trace` and `hw.observe`;
-  - the proposed T-A3-E01 and the SEND halves of the coverage audit's E-tests, each with a
+  - T-A3-69 (was T-A3-E01) and the SEND halves of the coverage audit's E-tests, each with a
     positive control (the same sequence with the refused condition removed must key: the
     E-test review of 5091f73).
 
@@ -85,32 +95,36 @@ before the next. The order is the analysis's §7, mapped onto this tree.
   bounded wait and its refusals, `rf_path_ready` from it.
 - Host tests: the 13 A3.9a, 2 A3.1b and 4 A3.9 rules as host tests on simulated P-RF-2/3, the
   bound at `t_reset_wait`, and the boundary of every wait (the boundary script, `tools/`).
-- Emulator: proposed T-A3-E02, -E07, -E08 on `rf.log` with simulated P-RF-2/3; T-A3-54 if the
+- Emulator: T-A3-70, -75, -76 (were -E02, -E07, -E08) on `rf.log` with simulated P-RF-2/3; T-A3-54 if the
   emulator models a settle per relay.
 
 **Step 4: drive (§5).**
 - DAC channel 1 from `drive_in_force` every pass, capped at the key (0085), with REDUCE and the
-  fold-back caps on it (0086), and the closed loop.
+  fold-back caps on it (0086), and the closed loop. The rules and their host tests are on fw/v2;
+  this step is the board's DAC write.
 - Host tests: the four bounds at once, with the lowest winning (fw-m2's F1-a, a property test);
   CWX and PTT on the same path; the 200-210 ms UNKEY backstop (the limits tests exist).
 - Emulator:
-  - the proposed T-A3-E03 (the pa_dac code at the key);
+  - T-A3-71 (was T-A3-E03; the pa_dac code at the key);
   - T-B10-48's code half;
   - T-A3-18 and T-A3-37 for the order;
   - the sensor rows (T-A3-11, -12, -32, -33, -39 to -41, T-B10-06) only once the emulator can
     feed sensor words (coverage audit O1).
 
-**Step 5: the measurement build (0105, 0112), last.**
-- A feature that is never default, the flag command, and the bias from P-PWR-5. `build.sh` builds
-  it as a test image, and `check-no-test-text.py` keeps its text out of every product image.
-- Emulator: T-A1-104's release half (16), T-A1-106 with `hw.trace` of DAC channels 2, 7 and 8.
+**Step 5: the measurement build (0105, 0112): on fw/v2.**
+- Done in fw-m2's c95f54b and the merge 3ec96ce: the feature, never default; the flag command;
+  the bias from P-PWR-5; `check-no-test-text.py` keeps its text out of every product image.
+  `build.sh` runs its host tests and builds it as a check (6e88881); a release holds none of its
+  code (1c000bb). No image of it is in `out/`: a measurement image for the emulator or the radio
+  is a build of its own, on request.
+- Emulator, still to run: T-A1-104's release half (16), T-A1-106 with `hw.trace` of DAC channels
+  2, 7 and 8 (a measurement image).
 
 ## 3. Gates
 
 | Gate | What it holds back | Who opens it |
 |---|---|---|
-| ON8ST's go for the TX enable path (PLAN 33) | starting any of the steps | ON8ST, through the coordinator |
-| The proposed decisions 0085, 0086, 0088, 0094, 0095, 0097, 0105, 0112 | the parts that rest on them (analysis §7 table); a different answer changes that part | ON8ST accepts or answers them |
+| ON8ST's go for the TX enable path (PLAN 33) | starting any of the steps | given 2026-12-05 (with 0084-0115 accepted) |
 | The FPGA bus permit ([HIS] HIS 80; `fpga_gate`) | any DUC sample or CW waveform, so any RF, also on the emulator's DUC side | the HIS clearing the bus timing |
 | The compile-time assertion in `main.rs` | a build with a complete `MEASURED` before the key sequence exists | removed only in step 2, by review |
 | The freeze rule (Annex P) | bit 4 = 1 and any arm on a real unit | the unit's measured values in its set (and the board values in the build under 0094 (b)) |

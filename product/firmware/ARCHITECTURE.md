@@ -33,8 +33,8 @@ values between registers and those crates.
 | `store` | the store in sectors 6 and 7, used in turn: append-only records of whole flash words, compaction into the other sector, power-safe at every word | A1.6 (configuration), A1.10 (secret), A1.12 (calibration set), A1.8 (boot record, staging); 0069, 0072, 0104 |
 | `update` | `stage` (UPDATE_BEGIN, blocks, UPDATE_VERIFY, activation), `image` (the one image check for a verify and for a start), `boot` (the boot record, trial, confirmation, rollback), `trial` (trial times) | A1.8 U-1 to U-10; Table M-1, M-4; 0043, 0044, 0067 |
 | `proto` | management framing, commands, status, authentication, payloads (`mgmt`), discovery, DHCP and IPv4 link-local messages, network configuration, rate limits; the host ends for `g7250ctl` | A1.3, A1.4, A1.10, A1.11, Annex M; B3; B11.14; 0037 |
-| `radio` | session and ownership (`session`), register map (`regmap`), capability record (`record`), stream status (`stream`), DDC0 packets (`ddc`), wideband (`wideband`), DUC FIFO (`duc_fifo`), sequence gaps (`gaps`), telemetry words (`telemetry`), calibration values in use (`calset`), DHCP client state (`dhcp_client`), the management server (`mgmt`, with `mgmt/write`, `mgmt/update`) | B2, B4, B5, B6, B8, B9, B10.7, B11; A1.5-A1.12; A2.2-A2.4 |
-| `safety` | the safety core: safe-state table, transmit gate and arm (`tx`), key path (`keypath`), keyer and DUC settings (`cw`), stale High Priority filter (`hp_order`), limits (`limits`), faults and counters (`fault`, `counters`), TX path check (`txpath`), kept RAM and log ring (`kept`, `logring`), reset flags (`reset`), FPGA bus gate (`fpga_gate`), supply configuration (`supply`), time over flash work (`timekeep`), tolerant reads (`tolerant`), P-RX-2 frame (`rx_frame`) | A3 (all), A2.5, B10.1-B10.10, B11.6a, A1.7; 0007, 0032, 0045, 0066, 0075, 0078 |
+| `radio` | session and ownership (`session`), register map (`regmap`), capability record (`record`), stream status (`stream`), DDC0 packets (`ddc`), wideband (`wideband`), DUC FIFO (`duc_fifo`), sequence gaps (`gaps`), telemetry words (`telemetry`), calibration values in use and the Table P-1 encodings checked in `SET_CALIBRATION` (`calset`; 0094 (b), 0095, 0106), the RX front end on level 1: the step attenuator from byte 1443 and register group 6, both once P-RF-4 is set (`frontend`; 0101), DHCP client state (`dhcp_client`), the management server (`mgmt`, with `mgmt/write`, `mgmt/update`) | B2, B4, B5, B6, B8, B9, B10.7, B11; A1.5-A1.12; A2.2-A2.4; 0098-0101, 0103, 0105, 0106, 0110, 0111 |
+| `safety` | the safety core: safe-state table, transmit gate and arm (`tx`), key path (`keypath`), the drive cap and its map (`drive`; 0085, 0086), keyer and DUC settings (`cw`), stale High Priority filter (`hp_order`), limits (`limits`), faults and counters (`fault`, `counters`), TX path check (`txpath`), kept RAM and log ring (`kept`, `logring`), reset flags (`reset`), FPGA bus gate (`fpga_gate`), supply configuration (`supply`), time over flash work (`timekeep`), tolerant reads (`tolerant`), P-RX-2 frame (`rx_frame`) | A3 (all), A2.5, B10.1-B10.10, B11.6a, A1.7; 0007, 0032, 0045, 0066, 0075, 0078, 0084-0091, 0105, 0107, 0108, 0112 |
 | `ch394` | the CH394 Ethernet controller (W5500-compatible registers), UDP sockets | [HIS] HIS 40 |
 
 Two gates are compile-time data in `safety`, and the board cannot open them by itself:
@@ -42,7 +42,14 @@ Two gates are compile-time data in `safety`, and the board cannot open them by i
 - **TX**: `tx::MEASURED` is not complete for TX, so no `KeyPermit` can exist and every TX request
   is answered `NOT_CALIBRATED` (ON8ST, 2026-11-20; record `tx` bit 4 = 0). `BoardRf::key` in
   `board/app/src/main.rs` keys nothing, and a compile-time assertion stops a calibrated build
-  until the A3.9a key sequence is written.
+  until the A3.9a key sequence is written. Under 0094 (b) a stored set holds the unit values only;
+  the board values are built in, and this build holds none yet. The run-time path (0115 (a)) is
+  M4's (`docs/m4-plan.md`).
+- **The measurement build** (0105, 0112): the cargo feature `measurement` (app, `safety`,
+  `radio`) lets the arm use a provisional calibration while the operator's measurement flag is
+  set (`SET_MEASUREMENT_FLAG`), with the provisional limits and a 30 s TX time
+  (`board/app/src/measurement.rs`). No image in `out/` sets it, and a release holds none of its
+  code: `build.sh` runs its host tests and builds it as a check only.
 - **FPGA bus**: `fpga_gate` keeps the bus on GPIOE closed until its timing is cleared ([HIS] HIS
   80). DDC0 samples (B6) need it, so `STREAM_STATUS` reports DDC0 as not running.
 
@@ -84,8 +91,8 @@ trial time, or restarts into the previous image when not confirmed 60 s after it
 
 | Task | Executor | Does | Spec |
 |---|---|---|---|
-| `tx_path` | interrupt executor on CEC, priority 6 | the TX path check every 5 ms while not armed and not keyed: the TX-side outputs against the safe state, a mismatch held over its hold time is a fault | A3.6b; 0066 |
-| `watchdog` | thread | every 250 ms: checks the safety pins other than the TX path's against the safe state (re-applied and a class 2 fault if not held), then feeds IWDG1, so a stalled executor resets the MCU | A3.5, A3.6; [HIS] HIS 10, HIS 85 |
+| `tx_path` | interrupt executor on CEC, priority 6 | the TX path check every 5 ms while no transmission is keyed (the arm opens nothing) and no key or unkey sequence has a pin out (`safe::tx_check_paused`): the TX-side outputs against the safe state, a mismatch held over its hold time is a fault | A3.6b; 0066, 0088 |
+| `watchdog` | thread | every 250 ms: checks the safety pins other than the TX path's against the safe state, leaving out the key sequence's own pins only while the TX path check is paused (re-applied and a class 2 fault if not held), then feeds IWDG1, so a stalled executor resets the MCU | A3.5, A3.6; [HIS] HIS 10, HIS 85 |
 | `net::run` | thread | the one network task: CH394 on SPI6 with DMA, DHCP or link-local address, the sockets of Table B2-1, discovery and Set IP on 1024, the P2 session and C&C packets (1024-1027), the register map (7250), the management channel (7251), DUC I&Q (1029), DDC0 and wideband out, the High Priority status packet, telemetry | A1.2-A1.12, B2-B11 |
 | `console_pump` | thread | moves buffered console output into the USART1 FIFO; no periodic wake while nothing is printed | [HIS] HIS 90 |
 
@@ -135,9 +142,15 @@ actuator:
   underrun, PA enable, mode class, retunes while keyed (B10.1, B10.5-B10.6, B10.10, A3.9, A3.9c),
   and the order filter for stale packets (B11.6a). A key needs both the board's PA-enable word
   and the path's own (`TX_STATE` bit 4).
+- **Drive** (`drive`, `keypath::drive_in_force`): the drive capped from P-PWR-1 at every key,
+  before RF (0085), and one drive path for every TX source, REDUCE lowering the drive in force
+  (0086). The bands at 0 W are outside the transmit ranges (0084); every band is closed and every
+  band limit 0 until the board sets them.
 - **Limits** (`limits`): the rows of Table A3-2 as a pure evaluator: caps, reduce, unkey,
-  inhibit, fault (A3.4, A3.4a, A3.4c). Their thresholds are pending (Annex P), so no row acts in
-  this build.
+  inhibit, fault (A3.4, A3.4a, A3.4c), with 0107 (the WARN hysteresis, inhibits judged again
+  after a start, what counts as a trip), 0091 (the under-voltage inhibit while unkeyed) and 0090
+  (sensors judged only once record `tx` bit 4 is 1). Their thresholds are pending (Annex P), so no
+  row acts in this build.
 - **Faults and counters** (`fault`, `counters`, `kept`, `board/common/src/persist.rs`): the
   fault latch, classes and clearing (A3.5), the counters kept over resets without power loss,
   the escalation of the third entry. Kept RAM is read only at start (FAULTMASK reads; T-A3-62).
@@ -145,7 +158,8 @@ actuator:
   known stack, the safe pins, the commanded word cleared, one log line (its kind from
   `kept::fault_kind`), a software reset; a second entry resets at once (`kept::StopGuard`).
   `board/check-fault-vectors.py` checks each vector in each ELF.
-- **TX path check** (`txpath`): A3.6b, on its own interrupt executor.
+- **TX path check** (`txpath`): A3.6b, on its own interrupt executor; paused only while keyed and
+  while a key or unkey sequence has a pin out (0088 (a)).
 
 ## 7. Build checks
 

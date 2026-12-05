@@ -8,9 +8,10 @@ commits. Decisions are spec's `decisions/NNNN`; sections are those of
 ## Unreleased: fw/v2 toward r1.0
 
 Base: spec 1.0 (tag `spec-v1.0`, 2026-11-21, decisions 0001-0066), with the decisions accepted
-after it, 0067-0083. fw/v2 holds no proposed decision (0084-0112): those are on fw-m2's prep
-branches until ON8ST accepts them. TX stays locked in every image (`NOT_CALIBRATED`; 0036), and
-the FPGA bus gate stays closed ([HIS] HIS 80).
+after it, 0067-0115: 0084-0115 accepted by ON8ST on 2026-12-05 (spec/draft bc0335a), in fw/v2
+from fw-m2's merge 3ec96ce. TX stays locked in every product image (`NOT_CALIBRATED`; 0036; the
+build holds no board value yet, 0094 (b)), and the FPGA bus gate stays closed ([HIS] HIS 80). The
+run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
 
 ### Receive and streams (M1)
 
@@ -23,6 +24,12 @@ the FPGA bus gate stays closed ([HIS] HIS 80).
   (B10.6; c6e9103).
 - A takeover keeps the DDC0 settings, and no sample outlives a session end (A2.4, B5; a10d45f).
 - An address change keeps the sequence counters for the same host (B2.7; bef3ac5).
+- On a slow link a `CAP_REQUEST` is answered with LINK_STATUS and STREAM_STATUS too, under the run
+  requests' limit, besides the record (B5.8; T-B5-12; 189be1f). Under 0110 the radio-wide
+  stream reasons run 10, 8, 9, so on a slow link every stream byte reads 8 (9ba4a29, eb6e9d2).
+- While the radio uses a link-local address any source is inside its own subnet (0111; 4804216,
+  60b9897).
+- DHCP: a renewal that times out at or after T2 rebinds at once (451219e).
 - A P-RX-2 candidate set for the T-B6-28 route exists in a test build only, never in a product
   image (Annex P; 0060; 76b5a9f, 1fd8d74).
 
@@ -68,6 +75,37 @@ the FPGA bus gate stays closed ([HIS] HIS 80).
   management request and during a DHCP renewal, a late record sent one part at a time, and the
   longest gap in GET_STATS `hp_gap_max_us` (B2.3; 0059; f4eef48, eddcd54, f3ae042, 5223767).
 
+### The decisions accepted on 2026-12-05 (0084-0115; fw-m2, merged in 3ec96ce)
+
+- A band at 0 W is outside the transmit ranges; every band is closed and every band limit 0 until
+  the board sets them, and a configuration that does not decode closes every band (0084; 1e7f0df,
+  c2d3800, 43d910b).
+- The drive is capped from P-PWR-1 at every key, before RF (0085; 6a8ef02, 363fb7e, f6e585a,
+  a568a1a, 9127104), and one drive path serves every TX source, REDUCE lowering the drive in force
+  (0086; 5ebd15d, a7f6b0d, 36f69be).
+- The arm opens nothing: the TX path check runs whenever unkeyed, paused only while keyed and
+  while a key or unkey sequence has a pin out; the watchdog task's hold check then leaves out only
+  the key sequence's pins (0088; 692d411, 81ce3d5, 70ae10b, 48076ab, 52082b0).
+- No separate start-up self-test; code 18 reserved (0089; 7f18d80). Sensors judged only once
+  record `tx` bit 4 is 1 (0090; 0f710f7). Under-voltage while unkeyed holds the inhibit (0091;
+  f7d8416). The WARN hysteresis, inhibits judged again after a start, what counts as a trip
+  (0107; e42f3de, d8d9205).
+- Unit and board values: a set holds unit values only (0094 (b); c655c83, c74745d). The P-SEN-1
+  and P-PWR-2 encodings, the sensor laws per band, and the other Table P-1 encodings checked in
+  `SET_CALIBRATION` (0095, 0106; 006d89f, a97ae07, 309dffd, b8f89a8, a2b68a4, 842930b, 5490f75).
+  GET_SENSORS_RAW 0x0063 (0098; 1575ff5, f00433b). P-SEN-6 temperature and current laws (0102;
+  7bbb451, 1283b83).
+- The front end on level 1: ANT_SELECT (0099; be1b56a), ATU_MODE (0100; e750fd4), byte 1443 and
+  register group 6 once P-RF-4 is set (0101; 1300be9, 81aced0), tuned ATU states in RAM per band
+  and antenna (0103; 83f38aa, 5f13e71).
+- A store map with each build, and every compaction logged with its cause (0104; 784402a,
+  13fddbd, 35c9cec, 9713544).
+- A stop packet stops the session and changes nothing else (0108; b298870).
+- The measurement build: `SET_MEASUREMENT_FLAG`, the arm under the flag with the provisional
+  limits and a 30 s TX time, the drive cap, the power cap per band, the bias from P-PWR-5 of the
+  set (0105, 0112; f23d75e, b80fe8b, e4d7d3a, 78ed4bc, c95f54b). A release holds none of its code
+  and answers 16 (1c000bb).
+
 ### Management, store and update (M5)
 
 - The log kept over resets: the start entry and the boot lines by the boot stage, one reading of
@@ -111,7 +149,15 @@ the FPGA bus gate stays closed ([HIS] HIS 80).
   (6e0c484, 564c0f1).
 - check-no-test-text.py: no "TEST " text in a product image, and every text behind a test
   feature carries the marker (1fd8d74, 2398a10, 2c6c833). It also forbids "compaction (forced)"
-  ahead of 0104 (proposed), so that fw-m2's prep branches cannot bring it in (57aaf42).
+  ahead of 0104 (then proposed, accepted 2026-12-05), so that fw-m2's prep branches could not
+  bring it in (57aaf42); 0104 then left the forced compaction out of a release build (2cf64a3,
+  a0f170a).
+- build.sh --repro builds the committed tree at a fixed path, so any builder gets the same sums,
+  and out/BUILD.txt records how to rebuild and compare (740bb8b); the guard counts only tracked
+  changes (6f8d7b8). The built .g7pk packages go through the update path the radio runs (A1.8;
+  af65bf3).
+- build.sh runs the measurement build's host tests and builds it as a check, nothing of it in
+  out/ (0105; 6e88881).
 - The checks that run on every ELF: RAM functions, FAULTMASK windows, kept RAM, the stack, the
   DDC0 ring in DTCM, the fault vectors, the safe-state margin (20 µs), no test text, the size
   (`ARCHITECTURE.md`, section 7).
@@ -125,7 +171,8 @@ the FPGA bus gate stays closed ([HIS] HIS 80).
   transfer, with the calibration set and the secret intact (b22b56d), and the kept counters over
   the update's starts (85304bb).
 - Boundary tests at every threshold of the safety crate, from a mutation sweep by hand (f08d5cc;
-  `tools/boundary_mut.py`, ad95e92).
+  `tools/boundary_mut.py`, ad95e92), and of the layout and ch394 crates (abeda76; the sweep of all seven crates in
+  `docs/boundary-sweep.md`).
 - Untested paths closed from the coverage report and the coverage audit (1b0a33e, fe3bd06,
   622f00c, 102ad96, 6b6198d, 483be8c, a904cbf, e01a3d3, a9f33c9).
 
