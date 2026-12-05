@@ -81,6 +81,19 @@ fn a_radio_in_this_hosts_subnet() {
 }
 
 #[test]
+fn one_fixed_local_port() {
+    // PLAN 26's dry run on the refmodel: with --local-port, the management client held the port
+    // while P2 discovery tried to bind it (exit 4). Discovery now comes first.
+    let ports = radio(static_c1([127, 0, 0, 1], [255, 0, 0, 0]), false, ([0; 4], 0));
+    let local = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+    let args = ["--local-port", &local, "net-check", &format!("127.0.0.1:{}", ports.1), "--p2-port", &ports.0.to_string(), "--wait", "0.3"];
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl")).args(args).output().unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(text.contains("it can open a P2 session"), "{text}");
+}
+
+#[test]
 fn a_radio_whose_subnet_does_not_hold_this_host() {
     // On loopback this host is always 127.0.0.1, the radio's own address, so "outside" is shown
     // with a mask that holds no source: a /32 (fw/v2 fails closed). Exit 1. (The judgement for a

@@ -425,7 +425,7 @@ of every sensor, with its read time.
 
 ### The raw-word logger of protocols 3 and 4 (0098)
 
-`measure sensors-log HOST --out FILE --label STEP [--rate HZ] [--seconds S]` polls
+`measure sensors-log HOST --out FILE --label STEP [--rate HZ] [--seconds S] [--append]` polls
 `GET_SENSORS_RAW` and writes one CSV row per sensor per reply.
 - Columns: `unix_time`, `t_ms` (since the run's start), `label`, `uptime_ms` (the reply's),
   `kind`, `index`, `raw`, `read_ms` (the entry's read time, ms of uptime).
@@ -435,6 +435,9 @@ of every sensor, with its read time.
   the rate holds. 3.1 is 10 per second for 60 s; 4.3 is 600 s.
 - The label names the protocol step (3.1, 3.3, `4.1-B` for `tx_band` B, 4.2, 4.3). The derivations of
   protocols 3 and 4 select rows by it, so one file may hold several steps.
+- The file must not exist, unless `--append`: then the run's rows go after those in it. Its
+  header must be the logger's, and the label must not be in it yet (the derivations take every
+  row of a label). Both are checked before the first poll.
 - A data file built from these words carries `"source": "get_sensors_raw"` (0.5). The session
   loggers of protocols 1, 2 and 6 keep `hp_status`.
 
@@ -799,6 +802,10 @@ its own confirmation.
     and the sensors are logged over the window.
   - `--key` needs `--power-limit-mw`, record `tx` bit 4 = 1 and an accepted arm. Otherwise it
     stops before any step, never falling back to a dry run.
+  - `--key --dry-run` rehearses a keyed line as it will run. Every check of `--key` applies:
+    the usage rules, the 0105 guards, the record and its bands, the session limits in force,
+    the arm, and the wattmeter lines. But the measurement flag is not set (the tool says what
+    it would set), no permit is asked for, so nothing keys, and the rows' section is `dry`.
   - With `--key`, each step keys a carrier for `--key-ms` (100 to 2000 ms): PA enable, I&Q
     started before the PTT edge, High Priority packets every 100 ms, then PTT and PA enable
     clear. It logs the status words seen while keyed, then rests.

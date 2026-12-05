@@ -108,5 +108,31 @@ fn the_logger_writes_a_row_per_sensor_per_reply_and_counts_lost_replies() {
         .output()
         .unwrap();
     assert_eq!(again.status.code(), Some(2));
+    // --append (protocol 4 keeps its steps in one file): a new label goes in after the rows
+    // there; the same label again, or a file of other columns, is refused before any poll.
+    let log = |label: &str, file: &std::path::Path| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl"))
+            .args(["measure", "sensors-log", "127.0.0.1", "--port-offset", &offset, "--out", file.to_str().unwrap(), "--label", label, "--seconds", "0.2", "--append"])
+            .output()
+            .unwrap()
+    };
+    let before = csv.rows.len();
+    let added = log("4.2", &out);
+    assert_eq!(added.status.code(), Some(0), "{}", String::from_utf8_lossy(&added.stderr));
+    let text = std::fs::read_to_string(&out).unwrap();
+    let csv = g7250ctl::measure::datafile::parse_csv(&text).unwrap();
+    assert_eq!(text.lines().filter(|l| l.starts_with("unix_time")).count(), 1, "one header");
+    assert_eq!(g7250ctl::measure::sensorlog::series(&csv, "3.1", 2, 0).len(), s.len(), "the 3.1 rows kept");
+    assert!(csv.rows.len() > before && !g7250ctl::measure::sensorlog::series(&csv, "4.2", 2, 0).is_empty());
+    let twice = log("4.2", &out);
+    assert_eq!(twice.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&twice.stderr).contains("label \"4.2\" is in it already"));
+    let other = dir.join("other.csv");
+    std::fs::write(&other, "a,b\n1,2\n").unwrap();
+    let wrong = log("4.3", &other);
+    assert_eq!(wrong.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("not a sensors-log file"));
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "a,b\n1,2\n", "left as it was");
+    assert_eq!(log("4.3", &dir.join("none.csv")).status.code(), Some(2), "--append needs the file");
     std::fs::remove_dir_all(&dir).unwrap();
 }

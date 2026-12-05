@@ -366,6 +366,42 @@ fn rx_day(name: &str, bench: Bench) -> Day {
 }
 
 #[test]
+fn a_keyed_sweep_rehearsed_with_dry_run_keys_nothing_and_sets_no_flag() {
+    // PLAN 26: the RUNBOOK's step 6 line with --dry-run added runs every check of the keyed
+    // command, sends no SET_MEASUREMENT_FLAG (the bench does not know it: it would answer 16),
+    // and writes rows of section "dry" with nothing keyed.
+    let day = rx_day("dryrun", Bench::test_build());
+    std::fs::write(day.dir.join("readings.txt"), "fwd_mW=0\nfwd_mW=0\n").unwrap();
+    let args = [
+        "--out", "s.csv", "--key", "--dry-run", "--measurement", "--power-limit-mw", "5000", "--drive-cap", "25", "--secret-file", "secret.txt", "--readings", "readings.txt",
+        "--section", "6.2", "--freq", "7100000", "--drive", "10", "--drive", "25", "--key-ms", "200", "--rest", "0",
+    ];
+    let out = day.run("measure pwr", &args).done();
+    assert!(out.contains("dry run of the keyed sweep, nothing keyed, no flag set"), "{out}");
+    let csv = std::fs::read_to_string(day.dir.join("s.csv")).unwrap();
+    let c = g7250ctl::measure::datafile::parse_csv(&csv).unwrap();
+    assert_eq!(c.rows.len(), 2, "{csv}");
+    for r in 0..c.rows.len() {
+        assert_eq!(c.text(r, "section"), Some("dry"), "{csv}");
+        assert_eq!(c.num(r, "keyed_ms"), Some(0.0), "{csv}");
+    }
+    assert!(!day.dir.join("s.words.csv").exists(), "no words file without a key");
+    // The keyed command's own checks still apply: a drive above the drive cap is refused.
+    let mut over = args.to_vec();
+    over[1] = "s2.csv";
+    let n = over.len();
+    over[n - 5] = "26";
+    let mut op = day.run("measure pwr", &over);
+    drop(op.child.stdin.take());
+    assert_eq!(op.child.wait().unwrap().code(), Some(2), "a usage refusal");
+    // --dry-run belongs to --key.
+    let mut op = day.run("measure pwr", &["--out", "s3.csv", "--dry-run", "--freq", "7100000", "--drive", "10"]);
+    drop(op.child.stdin.take());
+    assert_eq!(op.child.wait().unwrap().code(), Some(2));
+    std::fs::remove_dir_all(&day.dir).unwrap();
+}
+
+#[test]
 fn measure_rx_runs_on_one_fixed_local_port() {
     // The live run on emu's instance (2026-12-05, job mxaxqqff) gave --local-port: the record
     // request opened a second socket on the port the management client held (exit 4). Every

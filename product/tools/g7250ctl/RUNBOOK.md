@@ -57,10 +57,10 @@ passed; the cap of 0105 item 4 is raised only after the step before it passed (0
 | 1 | P-RX-2 capture (1.1) | none from the radio | factory firmware | none: the logic analyser; the capture CSV for step 2 | out of scope |
 | 2 | P-RX-2 confirmation, T-B6-28 (1.2, 1.3) | receive only | test build | `measure rx` twice (the second after a power cycle, `--compare`), then `measure rx1-file` | phase 4 |
 | 2a | DDC0 rate and receive levels | receive only | with P-RX-2 | `p2 rate HOST`, `measure rxlevel` | phases 2, 4a |
-| 3 | P-SEN-1 supply constant (2.2) | none | measurement or release | `measure supply HOST --out supply.csv`, then `measure sen1-file HOST --meta meta.txt --supply supply.csv --out-dir .` (fails until step 7: no power readings) | phase 3a |
-| 3a | Dry run of the keyed steps | none | measurement | `measure pwr` without `--key` | phase 5 |
+| 3 | P-SEN-1 supply constant (2.2) | none | measurement or release | `measure supply HOST --out supply.csv`, then `measure sen1-file HOST --meta meta.txt --supply supply.csv --out-dir 2.2-check` (fails until step 7: no power readings) | phase 3a |
+| 3a | Dry run of the keyed steps | none | measurement | `measure pwr` without `--key`, then each keyed line of steps 6 to 8 with `--dry-run` added | phase 5 |
 | 4 | P-PWR-5 bias (6.1) | keyed, zero I&Q | measurement, cap 5 W | `calibration add --entry P-PWR-5=...` between keyed steps (a measurement build keys with the stored P-PWR-5, 0112); no logging command yet | phase 6 |
-| 5 | P-SEN-3 leakage (4) | keyed, zero I&Q | measurement, cap 5 W | `measure sensors-log --label 4.1-B` beside each band's key, `--label 4.2` unkeyed, `--label 4.3 --seconds 600`; the analyser and scope readings typed into their files | phase 6 |
+| 5 | P-SEN-3 leakage (4) | keyed, zero I&Q | measurement, cap 5 W | `measure sensors-log --out p-sen-3.csv --label 4.1-B` beside each band's key, `--label 4.2` unkeyed, `--label 4.3 --seconds 600`, each after the first with `--append`; the analyser and scope readings typed into their files | phase 6 |
 | 6 | P-PWR-1 and P-SEN-1 power to 5 W (6.2, 2.3) | keyed | measurement, cap 5 W | `measure pwr --key --power-limit-mw 5000 --drive-cap 25 --meter --section 6.2` twice, and `--section 2.3` | phase 6 |
 | 7 | Detector kind, reverse power (2.4, 2.5) | keyed | measurement | `measure pwr --key --section 2.4-cw`, `--section 2.4-two_tone --signal two-tone`, `--section 2.5 --load-ohm 25`, `--load-ohm 100` | phase 6 |
 | 8 | P-PWR-1 and P-SEN-1 to the band maximum (6.2, 2.3) | keyed | measurement, cap raised step by step | step 6 again at each cap, `--power-limit-mw` and `--drive-cap` the caps in force | phase 6 |
@@ -223,11 +223,13 @@ wait on 0112, 0098 and 0094; `--section` does not accept 6.1, 4, 3 or 5 today.
 - **Save:** supply.csv, the output, and the DMM type, serial and calibration date. Also write
   the meta file for the data file now (operator, serial, the DMM as `equipment`).
 - **Data file:** `g7250ctl measure sen1-file HOST --meta meta.txt --supply supply.csv
-  --n-divisor N --coupler C --out-dir .`, with N and C from the HIS (HIS-11, HIS-08). Before
-  the keyed steps 2.3 to 2.5 (0105) the verdict is "fail" (2.3-a: no power readings); the
-  checks 2.2-a to 2.2-c show whether the supply part holds. Without N from the HIS, 2.1-N fails
-  as well. Run it again with `--power` once the keyed steps are logged; each run writes a new
-  file.
+  --n-divisor N --coupler C --out-dir 2.2-check`, with N and C from the HIS (HIS-11, HIS-08).
+  Before the keyed steps 2.3 to 2.5 (0105) the verdict is "fail" (2.3-a: no power readings);
+  the checks 2.2-a to 2.2-c show whether the supply part holds. Without N from the HIS, 2.1-N
+  fails as well. Once the keyed steps are logged, run it again with `--power` and `--out-dir .`.
+  The file is named after the run's start (measurement-protocols.md 0.5) and is never
+  overwritten, so the same run written again needs another folder. `report day` lists both,
+  the check under 2.2-check/.
 - **Way back:** nothing changes. The logger writes nothing to the radio; the data file is
   written only to the folder.
 
@@ -302,8 +304,15 @@ wait on 0112, 0098 and 0094; `--section` does not accept 6.1, 4, 3 or 5 today.
 - **Command:** `g7250ctl measure pwr HOST --out pwr-dry.csv --freq HZ --drive N`, one `--freq`
   per band to cover and the drive levels of the later keyed steps. Add `--meter` to practise
   the wattmeter prompt: in a dry run the reading should be 0.
+- **Rehearse each keyed line:** the command of phase 6 for each sweep of steps 6 to 8, exactly
+  as it will run, with `--dry-run` added. Every check of the keyed command runs: the 0105 caps,
+  the record and its bands, the session limits in force, the arm, and the wattmeter lines.
+  But the measurement flag is not set, PTT is never pressed, and the rows are written as section
+  "dry", so no data file takes them. A usage or limit refusal here is the one the keyed run
+  would give.
 - **Pass:** one row per step with keyed_ms 0, TX_STATE not keyed, and the arm refused with
-  NOT_CALIBRATED (shown at the start).
+  NOT_CALIBRATED (shown at the start); with `--dry-run`, "dry run of the keyed sweep, nothing
+  keyed, no flag set".
 - **STOP:**
   - "outside every TX range";
   - an arm that is not refused;
@@ -356,13 +365,15 @@ Annex P are measured in a measurement build, under its flag. The phase needs:
   (repeatable).
 - **P-SEN-3 (protocol 4):** keyed with all-zero DUC samples at full drive for 10 s per band, with
   `g7250ctl measure sensors-log HOST --out p-sen-3.csv --label 4.1-0 --seconds 10` beside it
-  (here band 0; `4.1-1` for band 1, and so on; at least 20 words). Then `--label 4.2` unkeyed, and `--label 4.3
-  --seconds 600` unkeyed for check 4-c. Type the analyser's leakage per band (at the load) into
+  (here band 0; `4.1-1` for band 1, and so on; at least 20 words). Then `--label 4.2` unkeyed,
+  and `--label 4.3 --seconds 600` unkeyed for check 4-c. Every run after the first adds to the
+  same file with `--append`; a label already in it is refused. Type the analyser's leakage per band (at the load) into
   leakage.csv and the scope's times per unkey into unkeys.csv. Data file, once P-SEN-1 and
   P-SEN-2 have theirs: `g7250ctl measure sen3-file HOST --meta meta.txt --log p-sen-3.csv
   --leakage leakage.csv --unkeys unkeys.csv --psen1 P-SEN-1.json --psen2 P-SEN-2.json --kind
   unit --out-dir .`. Its check 4-a stays open (the file does not pass) until P-RF-3 is in the
-  build; then write it again with `--p-rf-off-mw`.
+  build; then write it again with `--p-rf-off-mw` into another folder (`--out-dir p-rf-3`): the
+  name is the run's start, and a data file is never overwritten.
 - **P-SEN-2 (protocol 3):** the scope's rise times (3.2, 3.4) and the temperature time constant
   (3.3) go into the sensor file with fw's detection times. Then `g7250ctl measure sen2-file HOST
   --meta meta.txt --log p-sen-2-3.1.csv --sensors p-sen-2-sensors.csv --out-dir .`, which

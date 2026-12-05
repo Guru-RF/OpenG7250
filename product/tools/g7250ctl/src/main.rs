@@ -392,13 +392,15 @@ fn run(cli: &Cli, policy: Policy) -> Outcome {
 
 fn net_check(json: bool, policy: Policy, addr: &str, p2_port: u16, wait: f64) -> Outcome {
     use g7250ctl::netcheck::{self, RadioSide};
-    let (mut c, to) = open(policy, addr)?;
+    let to = resolve(addr, mgmt::PORT).map_err(|e| (exit::USAGE, e))?;
     let std::net::IpAddr::V4(radio) = to.ip() else {
         return Err((exit::USAGE, format!("{addr}: an IPv4 address is needed (the radio has no IPv6)")));
     };
     let mut r = RadioSide { addr: Some(radio), ..Default::default() };
     let p2_to = SocketAddr::new(radio.into(), p2_port);
+    // Discovery first, then the management client: both bind --local-port, one at a time.
     let found = discover::p2_all_on(policy.local_port, &[p2_to], p2_port, Duration::from_secs_f64(wait.max(0.1)), policy.interval, policy.retransmits).map_err(|e| (exit::ERROR, e.to_string()))?;
+    let mut c = client(policy)?;
     if let Some(f) = found.iter().find(|f| f.from.ip() == to.ip()) {
         r.discovered = true;
         r.in_use = f.reply.status == g7250_proto::discovery_host::STATUS_IN_USE;

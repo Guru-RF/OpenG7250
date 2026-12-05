@@ -307,6 +307,12 @@ pub enum MeasureCmd {
         /// between sessions, after the external meter was read at the cap in force).
         #[arg(long, requires = "measurement")]
         raise: bool,
+        /// Rehearse a keyed sweep (--key) without keying: every check of the keyed command runs
+        /// (the 0105 guards, the record, the band rules, the session limits, the arm, the
+        /// wattmeter lines), but the measurement flag is not set, PTT is never pressed, and the
+        /// rows are written as section "dry", so no data file takes them.
+        #[arg(long, requires = "key")]
+        dry_run: bool,
         #[command(flatten)]
         secret: SecretArg,
         /// The load on the antenna port in ohm (50; 25 or 100 for 2.5).
@@ -381,13 +387,17 @@ pub enum MeasureCmd {
     /// Log the raw sensor words (GET_SENSORS_RAW, 0098) at a fixed rate, for protocols 3 and 4:
     /// one CSV row per sensor per reply. Read only, no secret, no P2 session, so it runs beside a
     /// keyed sweep of `measure pwr`.
-    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl measure sensors-log HOST --out p-sen-2-3.1.csv --label 3.1 --rate 10 --seconds 60")]
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl measure sensors-log HOST --out p-sen-2-3.1.csv --label 3.1 --rate 10 --seconds 60\n  g7250ctl measure sensors-log HOST --out p-sen-3.csv --label 4.2 --seconds 10 --append")]
     SensorsLog {
         #[command(flatten)]
         target: Target,
-        /// The CSV to write; it must not exist.
+        /// The CSV to write; it must not exist, unless --append.
         #[arg(long, value_name = "FILE")]
         out: PathBuf,
+        /// Add this run's rows to an existing log (protocol 4 keeps 4.1-B, 4.2 and 4.3 in one
+        /// file): its header must be the logger's, and the label must not be in it yet.
+        #[arg(long)]
+        append: bool,
         /// The protocol step this run logs (3.1, 3.3, 4.1-B for tx_band B, 4.2, 4.3): the derivations select
         /// rows by it.
         #[arg(long, value_name = "TEXT")]
@@ -431,7 +441,7 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
             &Sen3Args { meta, log, leakage, unkeys, psen1, psen2, p_rf_off_mw: *p_rf_off_mw, kind, out_dir },
         ),
         MeasureCmd::Sen2File { target, meta, log, sensors, out_dir } => sen2_file_cmd(policy, target, meta, log, sensors, out_dir),
-        MeasureCmd::SensorsLog { target, out, label, rate, seconds } => sensors_log_cmd(policy, target, out, label, *rate, *seconds),
+        MeasureCmd::SensorsLog { target, out, label, rate, seconds, append } => sensors_log_cmd(policy, target, out, label, *rate, *seconds, *append),
         MeasureCmd::Flag { target, secret, cap_mw, drive_cap, raise, clear } => {
             let (cap, drive_cap) = if *clear { (0, 0) } else { (cap_mw.expect("clap: --cap-mw or --clear"), *drive_cap) };
             g7250ctl::measurement::guard(cap, drive_cap, *raise, &[]).map_err(|e| (exit::USAGE, e))?;
@@ -447,7 +457,7 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
             }
             Ok(exit::OK)
         }
-        MeasureCmd::Pwr { target, out, freqs, drives, key, key_ms, power_limit_mw, amplitude, mode_class, window, rest, meter, readings, section, load_ohm, signal, tone_spacing_hz, drive_cap, measurement, raise, secret } => pwr_cmd(
+        MeasureCmd::Pwr { target, out, freqs, drives, key, key_ms, power_limit_mw, amplitude, mode_class, window, rest, meter, readings, section, load_ohm, signal, tone_spacing_hz, drive_cap, measurement, raise, dry_run, secret } => pwr_cmd(
             policy,
             target,
             &PwrArgs {
@@ -469,6 +479,7 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
                 drive_cap: *drive_cap,
                 measurement: *measurement,
                 raise: *raise,
+                dry_run: *dry_run,
                 secret,
             },
         ),
@@ -757,6 +768,8 @@ struct PwrArgs<'a> {
     drive_cap: Option<u8>,
     measurement: bool,
     raise: bool,
+    /// --dry-run: the keyed command's checks, nothing keyed and no flag set.
+    dry_run: bool,
     secret: &'a SecretArg,
 }
 
@@ -820,7 +833,14 @@ fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
     // measurement build. Set this late, so that no earlier failure leaves it set without a
     // session end to clear it.
     let mut flag_set = false;
-    if a.measurement {
+    if a.measurement && a.dry_run {
+        let _ = a.secret.load()?;
+        eprintln!(
+            "dry run: the measurement flag is not set (a keyed run sets it here with cap {} mW PEP and drive cap {})",
+            a.power_limit_mw.unwrap_or(0),
+            a.drive_cap.unwrap_or(0)
+        );
+    } else if a.measurement {
         let (cap, drive_cap) = (a.power_limit_mw.unwrap_or(0), a.drive_cap.unwrap_or(0));
         let secret = a.secret.load()?;
         let mut c = Client::on_port(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
@@ -859,10 +879,12 @@ fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
     }
     let arm = s.arm(a.mode_class, Duration::from_secs(1)).map_err(io)?;
     eprintln!("arm: {}", regs::describe(regs::TX_ARM_STATE, arm.state));
-    let granted = if a.measurement { KeyPermit::grant_measurement(a.key, flag_set, &arm) } else { KeyPermit::grant(a.key, calibrated, &arm) };
+    // --dry-run: the arm's outcome is shown, and no permit is asked for, so nothing keys.
+    let keyed = a.key && !a.dry_run;
+    let granted = if a.measurement { KeyPermit::grant_measurement(keyed, flag_set, &arm) } else { KeyPermit::grant(keyed, calibrated, &arm) };
     let permit = match granted {
         Ok(p) => Some(p),
-        Err(_) if !a.key => None,
+        Err(_) if !keyed => None,
         Err(e) => {
             let _ = s.disarm();
             return Err((exit::STATUS, format!("--key refused: {e}")));
@@ -874,7 +896,7 @@ fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
         amplitude: a.amplitude,
         window: Duration::from_secs_f64(a.window.max(0.05)),
         rest: Duration::from_secs_f64(a.rest.max(0.0)),
-        section,
+        section: if a.dry_run { "dry" } else { section },
         load_ohm: a.load_ohm,
         bands: &bands,
         power_limit_mw: a.power_limit_mw,
@@ -902,7 +924,13 @@ fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
         "{} steps written to {} ({}; {} keyed, {} skipped at the band limit)",
         sum.rows,
         a.out.display(),
-        if permit.is_some() { "keyed" } else { "dry run, nothing keyed" },
+        if permit.is_some() {
+            "keyed"
+        } else if a.dry_run {
+            "dry run of the keyed sweep, nothing keyed, no flag set"
+        } else {
+            "dry run, nothing keyed"
+        },
         sum.keyed_steps,
         sum.skipped
     );
@@ -1052,7 +1080,12 @@ fn read_unit(policy: Policy, target: &Target, meta: &g7250ctl::measure::datafile
 /// Write a data file into `dir`, never over an existing one; print the checks and the verdict.
 fn write_data_file(f: &g7250ctl::measure::datafile::File, dir: &std::path::Path) -> Result<std::path::PathBuf, (u8, String)> {
     let path = dir.join(f.name());
-    let mut out = OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| (exit::USAGE, format!("{}: {e} (a data file is never overwritten)", path.display())))?;
+    // The folder is made if needed (the RUNBOOK writes a run again into a folder of its own).
+    std::fs::create_dir_all(dir).map_err(|e| (exit::USAGE, format!("{}: {e}", dir.display())))?;
+    let mut out = OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| {
+        let why = if e.kind() == std::io::ErrorKind::AlreadyExists { " (a data file is never overwritten; the name is the run's start, so a run written again goes into another --out-dir)" } else { "" };
+        (exit::USAGE, format!("{}: {e}{why}", path.display()))
+    })?;
     out.write_all(f.json().as_bytes()).and_then(|_| out.sync_all()).map_err(|e| (exit::ERROR, format!("{}: {e}", path.display())))?;
     for ch in f.checks {
         println!("{:<12} {:<4} {}", ch.id, if ch.pass { "pass" } else { "FAIL" }, ch.detail);
@@ -1306,7 +1339,7 @@ fn sen3_file_cmd(policy: Policy, target: &Target, a: &Sen3Args) -> Outcome {
     Ok(exit::OK)
 }
 
-fn sensors_log_cmd(policy: Policy, target: &Target, out: &std::path::Path, label: &str, rate: f64, seconds: f64) -> Outcome {
+fn sensors_log_cmd(policy: Policy, target: &Target, out: &std::path::Path, label: &str, rate: f64, seconds: f64, append: bool) -> Outcome {
     use g7250ctl::measure::sensorlog;
     if !(0.1..=50.0).contains(&rate) {
         return Err((exit::USAGE, format!("--rate {rate}: 0.1 to 50 polls per second")));
@@ -1323,8 +1356,27 @@ fn sensors_log_cmd(policy: Policy, target: &Target, out: &std::path::Path, label
     // the rate holds.
     let mut c = Client::on_port(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
     c.policy = Policy { interval: period.min(policy.interval), retransmits: 0, ..policy };
-    let mut file = OpenOptions::new().write(true).create_new(true).open(out).map_err(|e| (exit::USAGE, format!("{}: {e}", out.display())))?;
-    writeln!(file, "{}", sensorlog::header()).map_err(|e| (exit::ERROR, e.to_string()))?;
+    let mut file = if append {
+        // Checked before anything is sent: the same columns, and a label not logged yet (the
+        // derivations take every row of a label, so a second run under it would mix two runs).
+        let text = std::fs::read_to_string(out).map_err(|e| (exit::USAGE, format!("{} (--append): {e}", out.display())))?;
+        let csv = g7250ctl::measure::datafile::parse_csv(&text).map_err(|e| (exit::USAGE, format!("{}: {e}", out.display())))?;
+        if text.lines().next() != Some(sensorlog::header().as_str()) {
+            return Err((exit::USAGE, format!("{}: not a sensors-log file (its header is not {})", out.display(), sensorlog::header())));
+        }
+        if (0..csv.rows.len()).any(|r| csv.text(r, "label") == Some(label)) {
+            return Err((exit::USAGE, format!("{}: label \"{label}\" is in it already; log the step again into a new file, or under another label", out.display())));
+        }
+        let mut f = OpenOptions::new().append(true).open(out).map_err(|e| (exit::USAGE, format!("{}: {e}", out.display())))?;
+        if !text.is_empty() && !text.ends_with('\n') {
+            writeln!(f).map_err(|e| (exit::ERROR, e.to_string()))?;
+        }
+        f
+    } else {
+        let mut f = OpenOptions::new().write(true).create_new(true).open(out).map_err(|e| (exit::USAGE, format!("{}: {e}", out.display())))?;
+        writeln!(f, "{}", sensorlog::header()).map_err(|e| (exit::ERROR, e.to_string()))?;
+        f
+    };
     let start = std::time::Instant::now();
     let (mut polls, mut replies, mut rows) = (0u64, 0u64, 0u64);
     while start.elapsed().as_secs_f64() < seconds {

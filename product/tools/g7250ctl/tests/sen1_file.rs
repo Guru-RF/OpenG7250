@@ -123,7 +123,16 @@ fn without_n_the_file_says_fail_and_a_second_run_does_not_overwrite_it() {
     assert!(j.contains("\"verdict\": \"fail\"") && !j.contains("encoded"), "{j}");
     let (code, text) = run(off, &d, &["--n-divisor", "4000"]);
     assert_eq!(code, Some(2), "{text}");
-    assert!(text.contains("never overwritten"), "{text}");
+    // The name is the run's start, so the same run written again (here with N; on the radio day
+    // with --power) is refused in the same folder, and the refusal says where it goes.
+    assert!(text.contains("never overwritten") && text.contains("goes into another --out-dir"), "{text}");
+    // Another folder, made by the tool: the run written again goes there.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl"))
+        .current_dir(&d)
+        .args(["measure", "sen1-file", "127.0.0.1", "--port-offset", &off.to_string(), "--coupler", "1", "--meta", "meta.txt", "--supply", "supply.csv", "--power", "power.csv", "--n-divisor", "4000", "--out-dir", "again"])
+        .output()
+        .unwrap();
+    assert!(d.join("again").join(NAME).exists(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     std::fs::remove_dir_all(&d).unwrap();
 }
 

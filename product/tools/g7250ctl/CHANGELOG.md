@@ -208,6 +208,16 @@ ON8ST accepted 0084-0115 as the answer sheet recommended. In ctl:
   the data files, CALIBRATION.md, the RUNBOOK and the README are now those of the accepted
   decisions, and the protocols commit is 6c0e125 (this commit).
 - **Tests:** p2_burst judges its 2 ms window on the kernel's arrival stamps (241b370).
+- **The radio day rehearsed on the reference model** (PLAN 26; tb/v1.1 6942b1f, measurement
+  build, no set, TX locked):
+  - `measure pwr --key --dry-run` rehearses each keyed line as it will run, nothing keyed and
+    no flag set;
+  - `measure sensors-log --append` keeps protocol 4's steps in one file;
+  - the data-file commands make their `--out-dir`, and a run written again goes into another
+    folder (the name is the run's start, 0.5);
+  - `net-check` and `measure rx` work with `--local-port` (one socket at a time; PLAN 27 found
+    the second);
+  - the RUNBOOK follows all of these (this commit).
 - **The protocol crate's commands:** product/firmware comes from fw/v2 d449c38 by merge (0037).
   `sensors raw`, the logger and `measure flag` now send `Command::GetSensorsRaw` and
   `Command::SetMeasurementFlag`, and decode with the crate's `SensorRaw` and
