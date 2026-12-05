@@ -55,8 +55,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 - 0118 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0119 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0120 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0121 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0073, 0074, 0075, 0076, 0077, 0078 accepted by ON8ST on 2026-11-22.
 
+- 0121 (accepted 2026-12-05): a Set IP is applied and logged at once, but stored at most once per 60 s, the newest address written when the 60 s have passed; a reset inside them starts with the last stored address. B3.9, A1.6 C-1; T-B3-36.
 - 0120 (accepted 2026-12-05): at every start each stored calibration entry is checked as a write would be now; failing entries count as not held and are logged, the rest are used, and the stored set is kept unchanged. A1.12 item 2, A1.7; T-A1-108.
 - 0119 (accepted 2026-12-05): a set value is checked against a rule joining it to a board value of the build (P-SEN-3's threshold at or below `P_rf_off`, in P-RF-3 mode 0 only): 48 at the write while the build holds P-RF-3, not held at start. A1.12 items 1 and 3, Table P-1 P-SEN-3; T-A1-107.
 - 0118 (accepted 2026-12-05): a `LIMIT_FWD_POWER` write is looser only above the loosest band's persistent value; the limit in force stays per band; the answer shows the band of DUC0's frequency. A3.4 rule 2, Table B8-2; T-A3-03, T-B8-20; T-A3-78.
