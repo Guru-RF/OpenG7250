@@ -2,7 +2,7 @@
 
 - Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
 - Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0092, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0092 on 2026-12-05),
+  (`product-handover.md`); after 1.0 also 0067–0093, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0093 on 2026-12-05),
   listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
   radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
   gate G6 (0011).
@@ -4242,7 +4242,7 @@ Table P-1 — Pending hardware parameters
 | P-NET-1 | Highest SPI clock to the CH394 that works on the radio (datasheet maximum 62 MHz in SPI mode 0 or 3 [CH394], manual V1.2, features list, VERIFIED in [HIS] HIS 40, `6e2208a`; about 17 MHz seen in use on the board, MEDIUM, the safe bound until the board link is measured) | B6, 0004 | HIS-14 | DDC0 rates 48, 96 and 192 ksps; 384 ksps offered only once ≥ 50 MHz is shown |
 | P-NET-2 | Whether the CH394 MAC address is unique per unit ([HIS] HIS 40) | A1.5, B3 | HIS-15 | the CH394 value is used as it is |
 | P-NET-3 | Whether the CH394 reports the destination address (unicast, directed or limited broadcast) of a received UDP datagram ([HIS] HIS 40, HIS 90) | B3.9 (Set IP) | HIS-14 | treat every Set IP as unicast or directed broadcast: own subnet only, any source while link-local (B3.9) |
-| P-SYS-1 | Pin states between reset and the boot stage's GPIO init (board pull resistors on the RF control pins of [HIS] HIS 85, and what the vendor bootloader leaves); whether they hold the safe levels in that window | A3.6, A3.5 | HIS-13 | outside this spec before the boot stage runs; the boot stage sets the safe state within 20 µs of its first instruction (A3.6; 0045) |
+| P-SYS-1 | Pin states between reset and the boot stage's GPIO init (board pull resistors on the RF control pins of [HIS] HIS 85, and what the vendor bootloader leaves); whether they hold the safe levels in that window | A3.6, A3.5 | HIS-13 | outside this spec before the boot stage runs; the boot stage sets the safe state within 20 µs of its first instruction (A3.6; 0045). A gate for M4 on the radio: the first key needs P-SYS-1 shown, or a mitigation decided by ON8ST; not a calibration entry, and `tx` bit 4 does not depend on it (0093) |
 | P-SYS-2 | Whether the MCU's reset flags, read by the boot stage after the vendor bootloader has run, name the cause of each kind of reset (power-on, software, watchdog, brown-out, pin) correctly on this radio; the radio check gives each kind of reset and reads the start entry and tag 17, and shows that every reset without power loss sets at least one flag (a start with no flag counts as power loss, 0068 addendum); P-SYS-9 is not set before this is shown. Whether the log survives a warm reset is part of P-SYS-9 (0068) | A1.7, Table B8-3 `WDT_RESET_AT_START`, Annex M tag 17 | HIS-13, HIS-18 | the cause is named from the flags as read (A1.7; 0068); nothing that locks or unlocks TX relies on the name |
 | P-SYS-3 | Power-up path without the controller (HIS 20 H1/H2) | part A scope (0029) | HIS-17 | none; observation T0-P2 |
 | P-SYS-4 | Behaviour of the stock controller's panel with a silent main unit | part A scope (0023) | HIS-17 | CTRL idle ([HIS] HIS 70) |
@@ -4375,7 +4375,8 @@ simulated values for the parameters of Table P-1 (0019). Against the radio, a te
 the transmitter, tunes the ATU or selects an antenna runs only once the parameters it uses are
 set; these are the keying tests of A3, B10 and part C C5.5–C5.8, C7 and C8. Until then those
 tests check, against the radio, only that the arm is rejected with `NOT_CALIBRATED`, the ATU
-tune with `NOT_CALIBRATED` and an antenna set with `READ_ONLY` (0035).
+tune with `NOT_CALIBRATED` and an antenna set with `READ_ONLY` (0035). A test that keys the
+transmitter on the radio also waits until P-SYS-1 is shown or a mitigation is decided (0093).
 
 ## Annex X1 — Differences from standard P2
 
