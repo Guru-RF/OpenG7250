@@ -323,12 +323,13 @@ pub mod p4 {
     }
 
     /// P-RF-3: mode (u8: 0 threshold `P_rf_off`, 1 guard time `t_rf_off`); `P_rf_off` (u32, mW);
-    /// `t_rf_off` (u32, µs); the field the mode does not use is 0.
+    /// `t_rf_off` (u32, µs): in mode 1 the guard time, in mode 0 the measured decay bound to
+    /// `P_rf_off` (0116); `P_rf_off` is 0 in mode 1.
     pub fn p_rf_3(v: &[u8]) -> Result<(), Bad> {
         len(v, 9)?;
-        // The guard time is a time: above 0 when mode 1 uses it.
+        // t_rf_off is a time both modes use (0116): above 0 (the general rule).
         match (v[0], u32_at(v, 1), u32_at(v, 5)) {
-            (0, _, 0) => Ok(()),
+            (0, _, t) if t > 0 => Ok(()),
             (1, 0, t) if t > 0 => Ok(()),
             _ => Err(Bad),
         }
@@ -1013,10 +1014,11 @@ mod tests {
         assert_eq!(p_rf_2(&v), Err(Bad));
         assert_eq!(p_rf_2(&v[..4]), Err(Bad));
         assert_eq!(p_rf_2(&[0, 0, 0, 0, 1]), Err(Bad), "t_settle 0 (the general rule, f181048)");
-        // P-RF-3: the field the mode does not use is 0.
+        // P-RF-3 (0116): t_rf_off in both modes, above 0; P_rf_off 0 in mode 1.
         let rf3 = |mode: u8, p: u32, t: u32| [&[mode][..], &be(p), &be(t)].concat();
-        assert_eq!((p_rf_3(&rf3(0, 50, 0)), p_rf_3(&rf3(1, 0, 3000))), (Ok(()), Ok(())));
-        assert_eq!((p_rf_3(&rf3(0, 50, 1)), p_rf_3(&rf3(1, 1, 3000)), p_rf_3(&rf3(2, 0, 0))), (Err(Bad), Err(Bad), Err(Bad)));
+        assert_eq!((p_rf_3(&rf3(0, 50, 1)), p_rf_3(&rf3(0, 50, 20_000)), p_rf_3(&rf3(1, 0, 3000))), (Ok(()), Ok(()), Ok(())));
+        assert_eq!(p_rf_3(&rf3(0, 50, 0)), Err(Bad), "threshold mode without its decay bound (0116)");
+        assert_eq!((p_rf_3(&rf3(1, 1, 3000)), p_rf_3(&rf3(2, 0, 1))), (Err(Bad), Err(Bad)));
         assert_eq!(p_rf_3(&rf3(1, 0, 0)), Err(Bad), "a guard time of 0");
         // P-PWR-1: n 1 or one per band; k 2-32; the drive strictly increasing; nothing after.
         let set = |pts: &[(u8, u32)]| {

@@ -17,10 +17,16 @@
 //!   state, one `t_settle` from the last command. Where a relay cannot be commanded again before
 //!   it has settled (P-RF-2's second field), the command waits for the settle first.
 //!
-//! P-RF-3's threshold mode has no `t_rf_off`: the bound of item 3 is then `t_settle` alone
-//! (`t_rf_off` read as 0), a reading to confirm with the spec.
+//! `t_rf_off` comes from P-RF-3 in both modes (0116, accepted 2026-12-05): in the guard-time
+//! mode the guard time, in the threshold mode the measured bound on the decay to `P_rf_off`
+//! after an unkey at the band maximum. It bounds the wait of item 3 and enters the 98.75 ms
+//! check ([`Timing::within_key_latency`]); in the threshold mode RF still counts as gone only
+//! below `P_rf_off`, and item 1a's 2 s fault stays.
 
 use crate::tx::Source;
+
+/// The bound on `t_rf_off` + `t_settle` (B10.5; Table P-1 P-RF-3), µs.
+pub const KEY_LATENCY_BOUND_US: u64 = 98_750;
 
 /// `t_reset_wait` (A1.9; A3.9a item 1a), µs.
 pub const T_RESET_WAIT_US: u64 = 2_000_000;
@@ -28,8 +34,9 @@ pub const T_RESET_WAIT_US: u64 = 2_000_000;
 /// How RF gone is judged (P-RF-3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RfGoneBy {
-    /// Forward power below `P_rf_off`, mW.
-    Threshold { p_rf_off_mw: u32 },
+    /// Forward power below `P_rf_off`, mW; `t_rf_off_us`, the measured decay bound (0116),
+    /// bounds the wait of item 3 only, never judges RF gone.
+    Threshold { p_rf_off_mw: u32, t_rf_off_us: u32 },
     /// A fixed guard time `t_rf_off` after the unkey, µs.
     Guard { t_rf_off_us: u32 },
 }
@@ -45,15 +52,19 @@ pub struct Timing {
 }
 
 impl Timing {
-    fn t_rf_off_us(&self) -> u64 {
+    /// `t_rf_off` of P-RF-3, µs, in either mode (0116).
+    pub fn t_rf_off_us(&self) -> u64 {
         match self.rf_gone {
-            RfGoneBy::Guard { t_rf_off_us } => t_rf_off_us as u64,
-            RfGoneBy::Threshold { .. } => 0,
+            RfGoneBy::Guard { t_rf_off_us } | RfGoneBy::Threshold { t_rf_off_us, .. } => t_rf_off_us as u64,
         }
     }
     /// The bound of item 3 from the edge, µs.
     pub fn wait_bound_us(&self) -> u64 {
         self.t_rf_off_us() + self.t_settle_us as u64
+    }
+    /// P-RF-3's row (B10.5): `t_rf_off` + `t_settle` at most 98.75 ms, in both modes (0116).
+    pub fn within_key_latency(&self) -> bool {
+        self.wait_bound_us() <= KEY_LATENCY_BOUND_US
     }
 }
 
@@ -133,7 +144,7 @@ impl Relays {
         let Some(t) = self.unkey_at_us else { return true };
         match self.timing.rf_gone {
             RfGoneBy::Guard { t_rf_off_us } => now >= t + t_rf_off_us as u64,
-            RfGoneBy::Threshold { p_rf_off_mw } => fwd_mw.is_some_and(|p| p < p_rf_off_mw),
+            RfGoneBy::Threshold { p_rf_off_mw, .. } => fwd_mw.is_some_and(|p| p < p_rf_off_mw),
         }
     }
 
@@ -245,7 +256,7 @@ impl Relays {
     /// enters `RF_NOT_KEYED` (class 2). Only where the hardware measures forward power.
     pub fn rf_not_keyed_at_bound(&self, now: u64, fwd_mw: Option<u32>) -> bool {
         match (self.unkey_at_us, self.timing.rf_gone, fwd_mw) {
-            (Some(t), RfGoneBy::Threshold { p_rf_off_mw }, Some(p)) => now >= t + T_RESET_WAIT_US && p >= p_rf_off_mw,
+            (Some(t), RfGoneBy::Threshold { p_rf_off_mw, .. }, Some(p)) => now >= t + T_RESET_WAIT_US && p >= p_rf_off_mw,
             _ => false,
         }
     }
@@ -262,6 +273,38 @@ mod tests {
 
     fn guard() -> Timing {
         Timing { t_settle_us: 10_000, recommand_before_settled: true, rf_gone: RfGoneBy::Guard { t_rf_off_us: 5_000 } }
+    }
+
+    #[test]
+    fn t_rf_off_comes_from_p_rf_3_in_both_modes_bounds_the_wait_and_the_key_latency_0116() {
+        // Threshold mode: the measured decay bound bounds an edge waiting after an unkey, while RF
+        // gone is still the threshold alone.
+        let t = Timing { t_settle_us: 10_000, recommand_before_settled: true, rf_gone: RfGoneBy::Threshold { p_rf_off_mw: 100, t_rf_off_us: 20_000 } };
+        assert_eq!((t.t_rf_off_us(), t.wait_bound_us()), (20_000, 30_000));
+        let mut r = Relays::new(t, TX);
+        r.edge(Source::Ptt, TX, 0, None);
+        r.unkey(1_000);
+        // A re-key edge to another entry 1 ms later, RF decaying: it waits (bound 2 000 + 30 000).
+        assert_eq!(r.edge(Source::Ptt, TX2, 2_000, Some(5_000)), Outcome::Wait);
+        // RF below P_rf_off at 15 000: TX2 commanded, keyed at 25 000, inside the bound.
+        assert_eq!(r.poll(14_999, Some(100)), None);
+        assert_eq!(r.state(), TX, "at P_rf_off: not gone, though the decay bound has not passed");
+        assert_eq!(r.poll(15_000, Some(99)), None);
+        assert_eq!(r.state(), TX2);
+        assert_eq!(r.poll(25_000, Some(0)), Some(Outcome::Key));
+        // RF that decays past the bound: the edge is refused at 32 000, not latched.
+        let mut r = Relays::new(t, TX);
+        r.edge(Source::Ptt, TX, 0, None);
+        r.unkey(1_000);
+        r.edge(Source::Ptt, TX2, 2_000, Some(5_000));
+        assert_eq!(r.poll(31_999, Some(150)), None);
+        assert_eq!(r.poll(32_000, Some(150)), Some(Outcome::Refused(Refusal::Bound)));
+        // The 98.75 ms check takes t_rf_off from either mode.
+        let at = |rf_gone| Timing { t_settle_us: 48_750, recommand_before_settled: true, rf_gone };
+        assert!(at(RfGoneBy::Threshold { p_rf_off_mw: 100, t_rf_off_us: 50_000 }).within_key_latency());
+        assert!(!at(RfGoneBy::Threshold { p_rf_off_mw: 100, t_rf_off_us: 50_001 }).within_key_latency());
+        assert!(at(RfGoneBy::Guard { t_rf_off_us: 50_000 }).within_key_latency());
+        assert!(!at(RfGoneBy::Guard { t_rf_off_us: 50_001 }).within_key_latency());
     }
 
     #[test]
@@ -341,8 +384,8 @@ mod tests {
 
     #[test]
     fn by_threshold_rf_gone_is_forward_power_below_p_rf_off_and_at_2_s_still_above_is_rf_not_keyed_item_1a() {
-        let t = Timing { rf_gone: RfGoneBy::Threshold { p_rf_off_mw: 100 }, ..guard() };
-        assert_eq!(t.wait_bound_us(), 10_000, "threshold mode: t_rf_off read as 0");
+        let t = Timing { rf_gone: RfGoneBy::Threshold { p_rf_off_mw: 100, t_rf_off_us: 7_000 }, ..guard() };
+        assert_eq!(t.wait_bound_us(), 17_000, "threshold mode: t_rf_off is the measured decay bound (0116)");
         let mut r = Relays::new(t, TX);
         r.edge(Source::Ptt, TX, 0, None);
         r.rx_changed(RX2, 1, None);
