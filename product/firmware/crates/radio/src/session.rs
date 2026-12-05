@@ -182,6 +182,15 @@ impl General {
     }
 }
 
+/// The frequency encoding of the owner's General packet against discovery byte 21 (B3.8): the
+/// G7250 reports 1 (phase word), so byte 37 bit [3] clear is a mismatch. `Some(true)` when a
+/// mismatch begins, `Some(false)` when a General packet with the matching bit ends it, `None` when
+/// nothing changes; each change is logged once (A1.7; 0022 §73 item 12).
+pub fn encoding_change(was_mismatch: bool, g: &General) -> Option<bool> {
+    let m = !g.phase_word;
+    (m != was_mismatch).then_some(m)
+}
+
 /// The DDC-specific packet fields for DDC0 (Table B6-2).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Ddc {
@@ -873,6 +882,24 @@ mod tests {
             let g = General::parse(&q);
             assert_eq!((g.timestamp, g.vita, g.vna, g.phase_word), want, "byte 37 bit {bit}");
         }
+    }
+
+    #[test]
+    fn a_phase_word_mismatch_is_logged_once_when_it_begins_and_once_when_a_matching_general_ends_it_b3_8() {
+        let mut p = general(false, 0);
+        let g = |p: &[u8]| General::parse(p);
+        // Bit 3 clear: a mismatch begins; the same again changes nothing.
+        assert_eq!(encoding_change(false, &g(&p)), Some(true));
+        assert_eq!(encoding_change(true, &g(&p)), None);
+        // Bit 3 set: the mismatch ends; again, nothing.
+        p[37] = 0x08;
+        assert_eq!(encoding_change(true, &g(&p)), Some(false));
+        assert_eq!(encoding_change(false, &g(&p)), None);
+        // The other bits of byte 37 do not count.
+        p[37] = 0x07;
+        assert_eq!(encoding_change(false, &g(&p)), Some(true));
+        p[37] = 0x0F;
+        assert_eq!(encoding_change(true, &g(&p)), Some(false));
     }
 
     #[test]

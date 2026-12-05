@@ -139,6 +139,19 @@ pub struct P2 {
     pub trial: bool,
     /// Last reason-10 answer to a run request during an update (at most one per 100 ms).
     last_update_answer: Option<u64>,
+    /// The owner's General packet asks for another frequency encoding than discovery byte 21
+    /// (B3.8), as last logged.
+    phase_mismatch: bool,
+    /// Log entries for net.rs to write ([`Self::take_notes`]; A1.7).
+    notes: u8,
+}
+
+/// The log entries P2 hands to net.rs (A1.7): a non-default port not honoured (B2.3), a
+/// frequency-encoding mismatch begun or ended (B3.8).
+pub mod note {
+    pub const PORT_NOT_HONOURED: u8 = 1;
+    pub const ENCODING_MISMATCH: u8 = 2;
+    pub const ENCODING_MATCH: u8 = 4;
 }
 
 pub type Chip = Ch394<crate::net::CsDevice<'static>>;
@@ -231,6 +244,8 @@ impl P2 {
             addr_of_mut!((*p).update_in_progress).write(false);
             addr_of_mut!((*p).trial).write(false);
             addr_of_mut!((*p).last_update_answer).write(None);
+            addr_of_mut!((*p).phase_mismatch).write(false);
+            addr_of_mut!((*p).notes).write(0);
             addr_of_mut!((*p).hp_gap).write(g7250_radio::session::GapMeter::new());
         }
     }
@@ -239,7 +254,7 @@ impl P2 {
     /// names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, rx_overrun: _, seq_status: _, seq7250: _, last_unasked: _, unasked_sent: _, record_last: _, record_total: _, not_owner_last: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notice: _, record_due: _, record_next: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _ } = s;
+        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, rx_overrun: _, seq_status: _, seq7250: _, last_unasked: _, unasked_sent: _, record_last: _, record_total: _, not_owner_last: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notice: _, record_due: _, record_next: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _ } = s;
     }
 
     /// Open the P2 sockets (Table B2-1). Port 1028 is never opened (0017).
@@ -306,8 +321,24 @@ impl P2 {
             return false;
         }
         self.regs.link_status |= LINK_PORT_NOT_HONOURED;
+        self.notes |= note::PORT_NOT_HONOURED;
         println!("p2: General packet asks for a non-default port: not honoured, default ports kept (LINK_STATUS bit 17)");
         true
+    }
+
+    /// The owner's General packet against discovery byte 21 (B3.8): a mismatch logged once when
+    /// it begins, and once when a General packet with the matching bit ends it.
+    fn phase_encoding(&mut self) {
+        let Some(g) = self.session.general else { return };
+        if let Some(m) = g7250_radio::session::encoding_change(self.phase_mismatch, &g) {
+            self.phase_mismatch = m;
+            self.notes |= if m { note::ENCODING_MISMATCH } else { note::ENCODING_MATCH };
+        }
+    }
+
+    /// The log entries since the last call ([`note`]).
+    pub fn take_notes(&mut self) -> u8 {
+        core::mem::take(&mut self.notes)
     }
 
     /// One copy of the notice to the old owner (A2.4).
@@ -545,6 +576,9 @@ impl P2 {
                     // below carry the value for this session's General packet.
                     self.regs.link_status &= !LINK_PORT_NOT_HONOURED;
                     self.foreign_port(self.session.general);
+                    // B3.8: judged afresh for each session.
+                    self.phase_mismatch = false;
+                    self.phase_encoding();
                     // Counters restart at a start by a host other than the last owner (B2.7); a
                     // stop and a takeover have reset them already.
                     if !same_host {
@@ -826,6 +860,9 @@ impl P2 {
             self.sync_tx_state(chip, now);
             // EER (DUC0 reason 12) is in force only once the key path applied the packet.
             self.update_stream_status(chip);
+        }
+        if kind == CnC::General && self.session.owner() == Some(from) {
+            self.phase_encoding();
         }
         if kind == CnC::General && self.session.owner() == Some(from) && self.foreign_port(self.session.general) {
             if let Some(dest) = self.session.register_destination() {

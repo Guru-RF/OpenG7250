@@ -72,6 +72,23 @@ fn log_compactions(mgmt: &mut crate::mgmt_init::MgmtInit, server: &mut Server<g7
     }
 }
 
+/// P2's log entries since the last pass (A1.7): a non-default port not honoured (B2.3, Table
+/// B7-1), a frequency-encoding mismatch begun or ended (B3.8).
+fn p2_notes(p2: &mut crate::p2::P2, server: &mut Server<g7250_board::logmem::Mem>) {
+    use crate::p2::note;
+    let n = p2.take_notes();
+    let now = Instant::now().as_millis();
+    if n & note::PORT_NOT_HONOURED != 0 {
+        server.log.push(now, format_args!("non-default P2 port not honoured, defaults kept (LINK_STATUS bit 17)"));
+    }
+    if n & note::ENCODING_MISMATCH != 0 {
+        server.log.push(now, format_args!("frequency encoding mismatch: General byte 37 bit 3 vs discovery 21"));
+    }
+    if n & note::ENCODING_MATCH != 0 {
+        server.log.push(now, format_args!("frequency encoding mismatch ended (General byte 37 bit 3 matches)"));
+    }
+}
+
 /// A failed flash operation (error flag, or not done within 2 x t_erase_max) raises
 /// INTERNAL_ERROR (class 2) and is logged; every fault entered is logged once (A3.5; A1.7).
 fn flash_failures(server: &mut Server<g7250_board::logmem::Mem>) {
@@ -846,6 +863,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         // Session watchdog and status first, on every pass, so that no branch below can delay
         // the standby beyond B5.6's 1100 ms (T-B5-10).
         flash_failures(server);
+        p2_notes(p2, server);
         p2.sync_faults(&mut chip, Instant::now().as_millis());
         // 0105: a session end or a fault entry cleared the TX core's measurement flag.
         #[cfg(feature = "measurement")]
@@ -947,6 +965,13 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                             } else {
                                 netcfg::after_set_ip(&cfg, ip)
                             };
+                            // The netmask and gateway applied (B3.9 "Netmask and gateway after Set
+                            // IP"; A1.7); 0.0.0.0 selects DHCP, which brings its own.
+                            if ip == [0; 4] {
+                                server.log.push(now, format_args!("Set IP: DHCP selected; netmask and gateway from the lease"));
+                            } else {
+                                server.log.push(now, format_args!("Set IP: netmask {} gateway {} applied", ip_str(want.mask).as_str(), ip_str(want.gateway).as_str()));
+                            }
                             // A new address ends a running session (A1.6; B3.9;
                             // SESSION_CHANGED, Table A3-1 event 9) and nothing is carried over.
                             // While armed this dropped the arm (SESSION_CHANGED), so the store
