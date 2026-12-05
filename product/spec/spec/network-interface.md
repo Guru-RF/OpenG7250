@@ -2,7 +2,7 @@
 
 - Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
 - Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0102, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0102 on 2026-12-05),
+  (`product-handover.md`); after 1.0 also 0067–0103, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0103 on 2026-12-05),
   listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
   radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
   gate G6 (0011).
@@ -1739,7 +1739,7 @@ FIFO emptied (0022 §32); not armed, new token, session limits back to the persi
 persistent values are read from the stored configuration), `TX_MODE_CLASS` = 0,
 `KEYED_TIMEOUT` = 500 ms, watchdog counted as enabled, the TX settings of A3.6a at their
 session-start values (0022 §64); ATU not tuning, its latches unwritten and its state
-unknown (`ATU_STATE` 5) until P-ATU-1 is set, then as stored per band (0032; HIS-08); antenna latch unwritten and
+unknown (`ATU_STATE` 5) until P-ATU-1 is set, then as stored per band and antenna since power-on, else bypassed (0032, 0103; HIS-08); antenna latch unwritten and
 `ANT_STATE` 0 until P-ANT-1 is set (HIS-06); the strobes of these latches (PD13, PG2, PG5) are
 held at their inactive level (high) and never pulsed ([HIS] HIS 85, `d199d33`, MEDIUM); filters for the default RX frequency, preamplifier
 off and attenuation as pending hardware (P-RF-5; HIS-07).
@@ -1941,7 +1941,10 @@ A3.9 **Changes while keyed** (level-independent; 0022 §1, §2).
   RF-path state change. The ATU MUST NOT recall a stored state while keyed. A retune while
   keyed that would recall another ATU state MUST unkey first (`TX_STATE` unkey reason 6), as
   a retune that needs another filter; the recall is applied after RF gone and settle
-  (A3.9a). Whether and per which frequencies the ATU stores states: HIS-08.
+  (A3.9a). Whether and per which frequencies the ATU stores states: HIS-08. In this version
+  the bullet has no case of its own: with one state per `tx_band` entry and antenna, a retune
+  inside an entry recalls no other state, and a change of entry already unkeys by the TX-frequency
+  rule above; it applies again with finer segments (0103).
 
 A3.9a **Relay switching sequence** (level-independent; 0022 §23). Applies to every RF-path
 relay of A3.9.
@@ -2112,8 +2115,10 @@ C5.7) and is not latched (0032). Once they are set, `ATU_TUNE` (B10.9) and
 7. **After the cycle** (0022 §38, §66). At every end of the cycle, once RF is gone (A3.9a
    item 1), the RF path MUST return to the unkeyed state of A3.1b for the receive frequency,
    as after every unkey; the next key applies A3.1b again for the TX frequency. A cycle that
-   ended tuned leaves its result stored for the TX frequency where the ATU stores states
-   (HIS-08), and the next key recalls it. A cycle that did not end tuned (failed, aborted,
+   ended tuned leaves its result stored for the TX frequency, and the next key recalls it. In
+   this version tuned states are kept in RAM only, one per pair of `tx_band` entry and antenna;
+   they are lost at a reset or power-off, and the ATU is bypassed for that pair until it is tuned
+   again; nothing is written to flash (0055; 0103). A cycle that did not end tuned (failed, aborted,
    time limit, keyed timeout, a limit unkey or drop, a takeover or another session end)
    stores nothing: the ATU is at the stored state for the receive frequency if one exists
    (HIS-08), else bypassed, and the next key recalls the stored state for the TX frequency,
@@ -4635,7 +4640,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A3-22 | Decaying RF within `t_blank` after a normal unkey gives no `RF_NOT_KEYED` fault; RF above the threshold after `t_blank` while not keyed does (reference model; A3). |
 | T-A3-23 | `FAULT_CLEAR` less than 10 s after the latest fault entry is rejected with `NOT_CLEARABLE` even when the condition is gone; after 10 s it clears (A3). |
 | T-A3-24 | The third `SWR_REPEATED` entry since power-on gives `FAULT_CLASS` 2 and cannot be cleared by `FAULT_CLEAR`; after `RESTART` the counters are kept and a further entry is class 2 again; after a power cycle the count starts at 0 (A3). |
-| T-A3-25 | While keyed, a retune inside one `tx_band` entry that would make the ATU recall another stored state unkeys with `TX_STATE` reason 6 before the recall; no ATU state changes while keyed (HIS-08; reference model; A3). |
+| T-A3-25 | While keyed, a retune inside one `tx_band` entry keeps the key and recalls no ATU state; no ATU state changes while keyed. With finer segments (0103 point 3), a retune that would make the ATU recall another stored state unkeys with `TX_STATE` reason 6 before the recall (HIS-08; reference model; A3.9; 0103). |
 | T-A3-26 | After an unkey, a session end and a takeover, the DUC FIFO is empty: the first I&Q sent at the next key is from packets received after it. A host that streams DUC I&Q without pause for 10 s unkeyed and then keys: the FIFO never holds more than 4800 samples while unkeyed, and the first sample transmitted was received at most 25 ms before the key (B10.7). |
 | T-A3-27 | With DDC0 at 7.1 MHz and DUC0 at 14.2 MHz, unkeyed, the RF path is in the 7 MHz state; a PTT 0→1 edge switches it to the 14 MHz state unkeyed, waits `t_settle` and then keys through the 14 MHz TX filter; after the unkey and RF gone it returns to the 7 MHz state (reference model; A3.1b). |
 | T-A3-28 | Unkeyed, a DUC0 change into another `tx_band` entry moves no relay, apart from the TX low-pass filter where HIS-07 lets it follow the TX frequency; the switch comes at the next key (A3.1b). |
@@ -4677,6 +4682,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A3-64 | With *L* = 5 W (a C-3 limit) and drive 255 (reference model with a simulated P-PWR-1): from the first 100 ms window after the key, no window shows forward power above 5 W plus the margin of P-PWR-3; the closed loop does not act (A3.4 rule 4; 0085). |
 | T-A3-65 | A sensor model missing at start (reference model, simulated calibration set) gives `FAULT_CODE` 9 `SENSOR_IMPLAUSIBLE`, class 2, at start-up; RX goes on; no code 18 is raised (A3.5; 0089). |
 | T-A3-66 | With `tx` bit 4 = 1 and unarmed (reference model, simulated calibration set), a temperature sensor model that reads out of range gives `SENSOR_IMPLAUSIBLE`; with `tx` bit 4 = 0 it gives none (Table A3-2; 0090). |
+| T-A3-67 | On the reference model with a simulated P-ATU-1: a tune on 14 MHz, antenna 1, then a key on 7 MHz and back to 14 MHz recalls the 14 MHz state; after a `RESTART` the ATU is bypassed on 14 MHz (A3.9b item 7; 0103). |
 
 **Proposed emulator tests (T-A3-E01 to -E09).** Proposed, not in force: the emulator counterparts of tests whose
 only target is the radio (`analysis/coverage-audit-m1-m5.md` section 3), on the test bench as
