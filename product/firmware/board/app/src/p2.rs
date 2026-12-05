@@ -875,13 +875,13 @@ impl P2 {
             match kind {
                 CnC::HighPriority if self.session.running() => {
                     let ctx = self.key_ctx(p);
-                    self.key.on_high_priority(Requests::parse(p), now, &mut self.tx, &ctx, &mut rf);
-                    // Byte 1443, the step attenuator (0101): to the nearest P-RF-4 step; an
-                    // RF-path change, deferred while keyed, and in a gap between CW elements it
-                    // ends the hang delay (reason 6) and applies (Table B7-2; A3.9, A3.4d); ignored
-                    // until P-RF-4 is set. The chain B write is the board's (P-RF-4 pending).
-                    let keyed = self.key.keyed().is_some();
-                    if self.regs.frontend.on_packet_rf(p, keyed, || self.key.rf_path_change(&mut self.tx, &mut rf)) {
+                    // Byte 1443, the step attenuator (0101), first, then the request edge (A3.9a
+                    // item 3): to the nearest P-RF-4 step; an RF-path change, deferred while keyed,
+                    // in a gap between CW elements it ends the hang delay (reason 6) and applies,
+                    // during a relay wait it refuses the waiting edge and applies (Table B7-2; A3.9,
+                    // A3.4d); ignored until P-RF-4 is set. The chain B write is the board's.
+                    let (_, fe_changed) = g7250_radio::frontend::high_priority(&mut self.regs.frontend, &mut self.key, p, now, &mut self.tx, &ctx, &mut rf);
+                    if fe_changed {
                         self.push_frontend();
                     }
                 }

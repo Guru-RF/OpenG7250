@@ -133,9 +133,93 @@ impl FrontEnd {
     }
 }
 
+/// One owner High Priority packet to the front end and the key path (p2.rs), in A3.9a item 3's
+/// order: byte 1443, a field that arrives with the request, applies first, then the request edge.
+/// A new step while keyed or while an edge waits for the relays is an RF-path change
+/// (`KeyPath::rf_path_change`): in the wait it refuses the waiting edge and applies. Returns
+/// whether `TX_STATE` changed and whether the applied attenuation changed.
+pub fn high_priority<K: g7250_safety::keypath::Keyer>(
+    fe: &mut FrontEnd,
+    key: &mut g7250_safety::keypath::KeyPath,
+    p: &[u8],
+    now: u64,
+    tx: &mut g7250_safety::tx::TxCore,
+    ctx: &g7250_safety::tx::KeyContext,
+    rf: &mut K,
+) -> (bool, bool) {
+    let busy = key.keyed().is_some() || key.relay_wait().is_some();
+    let fe_changed = fe.on_packet_rf(p, busy, || key.rf_path_change(tx, rf));
+    let tx_changed = key.on_high_priority(g7250_safety::keypath::Requests::parse(p), now, tx, ctx, rf);
+    (tx_changed, fe_changed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn byte_1443_with_the_edge_applies_first_and_one_during_the_relay_wait_refuses_the_edge_a3_9a_item_3() {
+        use g7250_safety::keypath::{KeyPath, Keyer};
+        use g7250_safety::relays::{PathState, Relays, RfGoneBy, Timing};
+        use g7250_safety::tx::{ARM_MAGIC, ArmContext, KeyContext, KeyPermit, Measured, RfActuator, Source, TxCore};
+        struct Rf;
+        impl RfActuator for Rf {
+            fn unkey(&mut self) {}
+        }
+        impl Keyer for Rf {
+            fn key(&mut self, _p: &KeyPermit<'_>) -> bool {
+                true
+            }
+            fn cw_element(&mut self, _on: bool) {}
+            fn atu_step(&mut self, _now: u64) -> Option<bool> {
+                None
+            }
+        }
+        let setup = || {
+            let m = Measured { bias_words: Some([0; 3]), drive_map: Some(()), power_detector: Some(()), swr_limits: Some(()), temperature: Some(()), supply: Some(()), rf_off: Some(()), tr_timing: Some(()), underrun_ms: Some(50), reset_ram_kept: Some(()), atu: None };
+            let mut tx = TxCore::new(1, &m);
+            let v = tx.token() ^ ARM_MAGIC;
+            tx.write_tx_arm(v, &ArmContext { run: true, watchdog_ok: true, level1_active: true, mode_class_declared: true, ..Default::default() }, &mut Rf);
+            let mut k = KeyPath::new();
+            k.set_closed_bands(0);
+            k.set_band_limits([u32::MAX; g7250_safety::keypath::TX_RANGES.len()]);
+            k.pa_enable(true, &mut tx, &mut Rf);
+            let t = Timing { t_settle_us: 10_000, recommand_before_settled: true, rf_gone: RfGoneBy::Guard { t_rf_off_us: 5_000 } };
+            k.set_relays(Some(Relays::new(t, PathState::Rx(0))));
+            (tx, k, FrontEnd::new(Some(STEPS)))
+        };
+        let ctx = KeyContext { freq_in_range: true, rf_path_ready: true, pa_enabled: true, mode_class_declared: true, ..Default::default() };
+        let pkt = |seq: u32, ptt: bool, atten: u8| {
+            let mut p = std::vec![0u8; 1444];
+            p[..4].copy_from_slice(&seq.to_be_bytes());
+            p[4] = 1 | (ptt as u8) << 1;
+            p[329..333].copy_from_slice(&(((14_100_000u64 << 32) / 122_880_000) as u32).to_be_bytes());
+            p[1443] = atten;
+            p
+        };
+        // The step and the edge in one packet: the step applies first, the edge waits and keys.
+        let (mut tx, mut k, mut fe) = setup();
+        let (_, changed) = high_priority(&mut fe, &mut k, &pkt(1, true, 20), 0, &mut tx, &ctx, &mut Rf);
+        assert!(changed && fe.state() & 0xFF == 20);
+        assert_eq!(k.relay_wait(), Some(Source::Ptt), "the edge waits, not refused by its own packet");
+        k.poll_relays(10, &mut tx, &ctx, &mut Rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        // A new step in a later packet during the wait: a further change, so the waiting edge is
+        // refused (not latched) and the step applies.
+        let (mut tx, mut k, mut fe) = setup();
+        high_priority(&mut fe, &mut k, &pkt(1, true, 0), 0, &mut tx, &ctx, &mut Rf);
+        assert_eq!(k.relay_wait(), Some(Source::Ptt));
+        let (_, changed) = high_priority(&mut fe, &mut k, &pkt(2, true, 10), 1, &mut tx, &ctx, &mut Rf);
+        assert!(changed && fe.state() & 0xFF == 10, "applied");
+        assert_eq!((k.relay_wait(), k.keyed()), (None, None), "the waiting edge refused");
+        k.poll_relays(10, &mut tx, &ctx, &mut Rf);
+        assert_eq!(k.keyed(), None, "not latched");
+        // The same step repeated during the wait is no change: the edge keeps waiting.
+        let (mut tx, mut k, mut fe) = setup();
+        high_priority(&mut fe, &mut k, &pkt(1, true, 10), 0, &mut tx, &ctx, &mut Rf);
+        high_priority(&mut fe, &mut k, &pkt(2, true, 10), 1, &mut tx, &ctx, &mut Rf);
+        assert_eq!(k.relay_wait(), Some(Source::Ptt));
+    }
 
     const STEPS: RfSteps = RfSteps { steps_db: &[0, 10, 20] };
 

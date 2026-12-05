@@ -29,8 +29,8 @@ is `ARCHITECTURE.md`, the safety case `SAFETY.md`.
   Key-path gaps of fw-m2's PLAN 23 map closed: `ATU_TUNE` during a wait is `KEYED` (T-A3-56), an
   RF-path change during a wait refuses the edge and applies (T-A3-30), the tune cycle keys
   through the relay wait and ends with `ATU_STATE` 4 if the wait ends without a key (A3.9b).
-  Open: byte 1443 (P-RF-4) is applied after the same packet's edge; apply it first once P-RF-4
-  is set (A3.9a item 3: changes arriving with the request first).
+  Byte 1443 (P-RF-4) applies before the same packet's edge, and a new step during a wait
+  refuses the waiting edge (`frontend::high_priority`; A3.9a item 3).
 - **Step 4**: the rules and host tests are in (`drive_in_force`, lowest of the four bounds at
   once, one path for every source, REDUCE). The board's DAC channel 1 write waits on step 2.
 - **Step 5**: done (measurement build), except its emulator half.
