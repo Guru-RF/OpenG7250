@@ -268,6 +268,9 @@ Clarifications that change no decision, each with its commit on `spec/draft`:
 - Test rows cite their sections: 76 rows that named no section now cite the 34 sections that
   `analysis/coverage-audit-m1-m5.md` section 2 assigns them to; no test changes what it judges
   (`befde40`).
+- Table P-1, P-SEN-3: the shortest CW element gap where the check runs is a consequence of
+  `t_blank` and the read period, stated for hosts, and adds no condition; the check starts
+  `t_blank` after each element in every gap (A3.9a item 6) (2026-12-05).
 - T-B6-28: the generator on one antenna port and a dummy load on the other, under the
   signal-generator rule of [HIS] HIS 90; it said a dummy load on both ports (2026-12-01).
 - Part B Sources: 0020 and 0022 are no longer marked "proposed"; both are accepted (2026-12-01).
