@@ -159,8 +159,9 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0120 | A stored set this build does not accept: the entries that pass are used, the others count as not held and are logged; the stored set is kept unchanged | accepted (2026-12-05) |
 | 0121 | Set IP's store write at most once per 60 s, the newest address written when the 60 s have passed; the address itself applied at once and logged | accepted (2026-12-05) |
 | 0122 | P-ATU-1 a board value built into the firmware, no set encoding (recommended (b)); or a unit value with an encoding fixed now (a) | accepted (2026-12-06) |
+| 0123 | A measurement build holds provisional RF-path values from the unkeyed relay checks (P-RF-1 placeholder with confirmed TX filter bits, measured t_settle + 10 %, guard 98.75 ms − t_settle), so the keyed calibration steps can run | proposed (2026-12-06) |
 
-All numbers 0001–0122 are now in use; 0084–0121 are accepted (2026-12-05), 0122 on 2026-12-06.
+All numbers 0001–0123 are now in use; 0084–0121 are accepted (2026-12-05), 0122 on 2026-12-06; 0123 is proposed.
 Version 1.1 of the spec (decisions 0001–0121) is tagged `spec-v1.1` (tag object `9fb579a` on
 `ebe02c9`, 2026-12-06, ON8ST's go); 0122 is after 1.1.
 
