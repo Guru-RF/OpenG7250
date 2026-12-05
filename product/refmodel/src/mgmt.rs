@@ -354,8 +354,8 @@ impl Mgmt {
                 Some(st::MALFORMED)
             } else if d[4] != VERSION.0 {
                 Some(st::VERSION)
-            } else if !(known(cmd) || (cmd == GET_SENSORS_RAW && r.cfg.proposed_0098)
-                || (cmd == SET_MEASUREMENT_FLAG && r.cfg.proposed_0105)) {
+            } else if !(known(cmd) || cmd == GET_SENSORS_RAW
+                || (cmd == SET_MEASUREMENT_FLAG && r.cfg.measurement_build)) {
                 Some(st::UNKNOWN_COMMAND)
             } else {
                 None
@@ -621,10 +621,9 @@ impl Mgmt {
                 }
                 (st::OK, v, None)
             }
-            SET_CALIBRATION => match parse_cal(payload, r.cfg.proposed_0102) {
+            SET_CALIBRATION => match parse_cal(payload, true) {
                 // 0094 (b) point 6: a set holds unit ids only; a board id or one marked "-" gets 48, nothing changed
-                Some(c) if r.cfg.proposed_0094
-                    && c.entries.iter().any(|(k, _)| !crate::radio::UNIT_IDS.contains(&k.as_str())) => {
+                Some(c) if c.entries.iter().any(|(k, _)| !crate::radio::UNIT_IDS.contains(&k.as_str())) => {
                     let bad: Vec<&str> = c.entries.iter().map(|(k, _)| k.as_str())
                         .filter(|k| !crate::radio::UNIT_IDS.contains(k)).collect();
                     r.logf(&format!("calibration refused: not unit values (0094): {}", bad.join(", ")));
@@ -638,15 +637,15 @@ impl Mgmt {
                 }
                 // 0095 (proposed): P-SEN-1 (Table P-2) and P-PWR-2 (Table P-3); 0106 (proposed): Table P-4
                 Some(c) if c.entries.iter().any(|(k, v)| {
-                    (r.cfg.proposed_0095 && k == "P-SEN-1" && crate::encodings::sen1(v).is_none())
-                        || (r.cfg.proposed_0095 && k == "P-PWR-2" && !crate::encodings::pwr2_ok(v))
-                        || (r.cfg.proposed_0106 && crate::encodings::p4_ok(k, v) == Some(false))
+                    (k == "P-SEN-1" && crate::encodings::sen1(v).is_none())
+                        || (k == "P-PWR-2" && !crate::encodings::pwr2_ok(v))
+                        || crate::encodings::p4_ok(k, v) == Some(false)
                 }) => {
                     r.logf("calibration refused: a value not in its encoding (Annex P Tables P-2 to P-4)");
                     (st::INVALID_CONFIG, vec![], None)
                 }
                 Some(c) => {
-                    let complete = c.complete_for(r.cfg.proposed_0094);
+                    let complete = c.complete_for(true);
                     let id = c.id;
                     r.logf(&format!("calibration set by {} ({} entries, complete {complete})", rx.src, c.entries.len()));
                     if let Some((_, v)) = c.entries.iter().find(|(k, _)| k == "P-RX-2") {

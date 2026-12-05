@@ -29,10 +29,11 @@ pub const TX_BANDS: [(u32, u32); 10] = [
 ];
 
 /// B4.8 `regmap_groups`: bits 0, 1; bit 2 (TX, r1.0); bits 3, 4, 5 (sensors, ATU, antenna;
-/// values pending hardware); bits 6, 7 = 0 in this version (0035).
-pub fn regmap_groups(cfg: &Config, calibrated: bool) -> u32 {
-    // 0101 (proposed): group 6 (front end) present once P-RF-4 is set (the simulated full set holds it)
-    0b0011_1111 | if cfg.proposed_0101 && calibrated { 1 << 6 } else { 0 }
+/// values pending hardware); bit 6 (front end, 0101) once P-RF-4 is set; bit 7 = 0 in this version (0035).
+pub fn regmap_groups(_cfg: &Config, _calibrated: bool) -> u32 {
+    // 0101 and 0094 (b), accepted 5 Dec 2026: P-RF-4 is a board value, so "set" means the build holds it; the model's
+    // build holds every board value, so group 6 is present with or without a calibration set
+    0b0111_1111
 }
 
 /// `calibrated`: the stored calibration set is complete for the freeze rule (`tx` bit 4).

@@ -203,47 +203,13 @@ pub struct Config {
     pub boot_counter: u32,
     /// The F1 gate of A1.8a item 3 (P-SYS-5): closed unless the model is started with --f1 open.
     pub f1_open: bool,
-    /// proposed decisions the model follows instead of today's text (--proposed): 0091 (a) the under-voltage
-    /// inhibit also while unkeyed; 0107 (a) item 2, a reset clears no inhibit (each judged again from the first
-    /// reading). Both default to today's text until ON8ST accepts them.
-    pub proposed_0091a: bool,
-    pub proposed_0107a: bool,
-    /// 0108 (B5.4): a stop packet's other fields are not applied. The model already applies none (the run check
-    /// comes first), so the switch only names it for the bench of tb/proposed.
-    pub proposed_0108: bool,
-    /// 0084 (A3.1a): a tx_band entry whose C-3 power limit is 0 W is not a transmit range in force
-    pub proposed_0084: bool,
-    /// 0089 (A3.5): the first sensor read at start judges plausibility; code 18 is never raised. The model already
-    /// does so (sensors outlast a power cycle; the first tick judges them), so the switch names it for the bench.
-    pub proposed_0089: bool,
-    /// 0090 (Table A3-2): "out of range" judged too (once tx bit 4 = 1, armed or not): the PA temperature outside
-    /// PA_TEMP_RANGE_MC (simulated; HIS-11)
-    pub proposed_0090: bool,
-    /// 0099: ANT_SELECT; 0100: ATU_MODE; 0103: the ATU's tuned states per band and antenna, in RAM (lost at a start)
-    pub proposed_0099: bool,
-    pub proposed_0100: bool,
-    pub proposed_0103: bool,
-    /// 0101: High Priority byte 1443 honoured once P-RF-4 is set (steps FE_STEPS_DB), RX_PREAMP, FRONTEND_STATE
-    pub proposed_0101: bool,
-    /// 0098: GET_SENSORS_RAW; 0102: P-SEN-6 (the simulated set holds it): TLM_PA_TEMP valid, converted from the raw word
-    pub proposed_0098: bool,
-    /// 0095: P-SEN-1 (Table P-2) and P-PWR-2 (Table P-3) decoded, the record filled from P-SEN-1; 0106: Table P-4
-    pub proposed_0095: bool,
-    /// 0085: the drive capped at every key, before RF, at the drive P-PWR-1 maps to L; 0086: one drive path (the
-    /// model already has it: PTT and CWX through the same mapping; a name for the bench)
-    pub proposed_0085: bool,
-    /// 0105: a measurement build (SET_MEASUREMENT_FLAG; an arm without a complete calibration set under the flag)
-    pub proposed_0105: bool,
+    /// Decisions 0084 to 0110 were accepted on 5 Dec 2026 (spec bc0335a): the model follows them, with no switch.
+    /// 0105: whether this build is a measurement build (SET_MEASUREMENT_FLAG; an arm without a complete calibration
+    /// set under the flag); a release build answers the flag with 16 (--build release|measurement, default release).
+    pub measurement_build: bool,
     /// 0094 (b): S2 and T3 (P-PWR-2) are board values held by the build, not by the calibration set; build_pwr2:
     /// whether this build holds them (--build-pwr2 on|off, default on)
-    pub proposed_0094: bool,
-    /// proposed decision 0110 (spec abde78a, option (a)): the radio-wide stream reasons in the order 10, 8, 9, so on
-    /// a link below 100 Mbit/s every STREAM_STATUS byte reads 8 (LINK), with or without a session
-    pub proposed_0110: bool,
     pub build_pwr2: bool,
-    pub proposed_0086: bool,
-    pub proposed_0106: bool,
-    pub proposed_0102: bool,
     /// The TX IQ underrun unkey of B10.5 (reason 3): on by default since the bench feeds DUC I&Q wherever it keys
     /// PTT (step 3 of the coordinator's plan, 30 Nov 2026); --underrun off turns it off.
     pub underrun: bool,
@@ -279,27 +245,8 @@ impl Default for Config {
             builtin_pa_temp_t3_mc: 70_000,
             boot_counter: 1,
             f1_open: false,
-            // decisions accepted 5 Dec 2026 (spec bc0335a): on by default (the model's accepted form removes the switches)
-            proposed_0091a: true,
-            proposed_0107a: true,
-            proposed_0108: true,
-            proposed_0084: true,
-            proposed_0089: true,
-            proposed_0090: true,
-            proposed_0099: true,
-            proposed_0100: true,
-            proposed_0103: true,
-            proposed_0101: true,
-            proposed_0098: true,
-            proposed_0095: true,
-            proposed_0085: true,
-            proposed_0105: true,
-            proposed_0094: true,
-            proposed_0110: true,
+            measurement_build: false,
             build_pwr2: true,
-            proposed_0086: true,
-            proposed_0106: true,
-            proposed_0102: true,
             underrun: true,
             relays_settle: false,
             t_rf_off_ms: 0,
@@ -730,16 +677,15 @@ pub fn phase_to_hz(p: u32) -> f64 {
 
 impl Radio {
     pub fn new(cfg: Config, now: u64) -> Self {
-        let proposed_0107a = cfg.proposed_0107a;
         let (rf_off_us, settle_first) = (cfg.t_rf_off_ms * MS, cfg.relays_settle);
         let cal = if cfg.calibrated {
-            Some(Calibration::simulated_for(cfg.proposed_0094))
+            Some(Calibration::simulated_for(true))
         } else if cfg.rx_params {
             Some(Calibration::simulated_rx())
         } else {
             None
         };
-        let record = cap::build(&cfg, cal.as_ref().map_or(false, |c| c.complete_for(cfg.proposed_0094)) && (!cfg.proposed_0094 || cfg.build_pwr2), cal.as_ref().map_or(false, |c| c.has("P-RX-2")));
+        let record = cap::build(&cfg, cal.as_ref().map_or(false, |c| c.complete_for(true)) && cfg.build_pwr2, cal.as_ref().map_or(false, |c| c.has("P-RX-2")));
         let persistent = [cfg.builtin_tx_time_ms, cfg.builtin_fwd_power_mw, cfg.builtin_swr_s2,
                           cfg.builtin_pa_temp_t3_mc];
         let mut r = Radio {
@@ -817,7 +763,7 @@ impl Radio {
             underflow_since: None,
             rx_att: None,
             rx_att_pending: None,
-            first_reading_due: proposed_0107a,
+            first_reading_due: true, // 0107 (a): every start judges the first reading
             antenna: 1,
             atu_mode: 0,
             rx_side_host: None,
@@ -944,7 +890,7 @@ impl Radio {
         self.tx_calibrated() || self.meas_flag()
     }
     pub fn meas_flag(&self) -> bool {
-        self.cfg.proposed_0105 && self.meas_cap_mw > 0
+        self.cfg.measurement_build && self.meas_cap_mw > 0
     }
     /// 0105: the flag is cleared at every reset, session end and fault entry, and the clear is logged.
     pub fn meas_clear(&mut self, why: &str) {
@@ -973,12 +919,12 @@ impl Radio {
     }
     /// S2 and T3 known (P-PWR-2): held by the calibration set, or under 0094 (b) by the build alone.
     pub fn holds_s2_t3(&self) -> bool {
-        if self.cfg.proposed_0094 { self.cfg.build_pwr2 } else { self.has_param("P-PWR-2") }
+        self.cfg.build_pwr2
     }
     /// Whether a value is held: under 0094 (b) a unit id by the set, P-PWR-2 by the build (build_pwr2), any other
     /// board id by the build (built in); else by the set.
     pub fn holds(&self, id: &str) -> bool {
-        if !self.cfg.proposed_0094 || UNIT_IDS.contains(&id) {
+        if UNIT_IDS.contains(&id) {
             return self.has_param(id);
         }
         if id == "P-PWR-2" { self.cfg.build_pwr2 } else { true }
@@ -990,22 +936,20 @@ impl Radio {
     /// Rebuild the record after a calibration change; only while no session runs (A1.12 item 1).
     pub fn rebuild_record(&mut self) {
         // 0094 (b): tx bit 4 needs the unit values in the set and the board values in the build
-        let complete = self.cal.as_ref().map_or(false, |c| c.complete_for(self.cfg.proposed_0094)) && (!self.cfg.proposed_0094 || self.cfg.build_pwr2);
+        let complete = self.cal.as_ref().map_or(false, |c| c.complete_for(true)) && self.cfg.build_pwr2;
         self.record = cap::build(&self.cfg, complete, self.has_param("P-RX-2"));
         // 0095: a P-SEN-1 of Table P-2 fills cal_info, cal_supply_c, cal_power and coupler (B4.8; B4.7)
-        if self.cfg.proposed_0095 {
-            let sen1 = self.cal.as_ref().and_then(|c| c.entries.iter().find(|(k, _)| k == "P-SEN-1"))
-                .and_then(|(_, v)| crate::encodings::sen1(v));
-            if let Some(s) = sen1 {
-                self.record[0x57] = s.cal_info();
-                self.record[0x58] = s.supply_c;
-                for (i, set) in s.sets.iter().enumerate() {
-                    for (k, c) in set.iter().enumerate() {
-                        self.record[0x59 + 6 * i + k] = *c;
-                    }
+        let sen1 = self.cal.as_ref().and_then(|c| c.entries.iter().find(|(k, _)| k == "P-SEN-1"))
+            .and_then(|(_, v)| crate::encodings::sen1(v));
+        if let Some(s) = sen1 {
+            self.record[0x57] = s.cal_info();
+            self.record[0x58] = s.supply_c;
+            for (i, set) in s.sets.iter().enumerate() {
+                for (k, c) in set.iter().enumerate() {
+                    self.record[0x59 + 6 * i + k] = *c;
                 }
-                self.record[0xBB] = s.coupler as u32;
             }
+            self.record[0xBB] = s.coupler as u32;
         }
     }
     /// A counter: a name of Table M-6, or one of the model's own (at most 16 characters, Table M-1).
@@ -1214,7 +1158,7 @@ impl Radio {
     /// 3, 4, 7 (stream parameters).
     /// 0110 (proposed): LINK (8) comes before RUN_CLEAR (9) in Table B8-3's radio-wide order
     fn slow_link_first(&self) -> bool {
-        self.cfg.proposed_0110 && self.link_mbit < 100
+        self.link_mbit < 100
     }
 
     pub fn ddc0_reason(&self) -> u8 {
@@ -1354,9 +1298,7 @@ impl Radio {
             if tuned {
                 // the result stored for the TX frequency (A3.9b item 7); the ATU is at it
                 let slot = self.atu_key(self.duc_hz());
-                if self.cfg.proposed_0100 {
-                    self.atu_mode = 1; // a tuned cycle leaves the ATU in line (0100)
-                }
+                self.atu_mode = 1; // a tuned cycle leaves the ATU in line (0100)
                 let id = self.atu.next_id;
                 self.atu.next_id += 1;
                 self.atu.memory.insert(slot, id);
@@ -1550,7 +1492,7 @@ impl Radio {
             }
             // 0085: at every key, before RF, the drive capped at the drive P-PWR-1 (the model's PA transfer) maps to L
             // for the band in use (the tune carrier has its own tune power, A3.9b item 3)
-            self.drive_cap = if self.cfg.proposed_0085 && p.source != SRC_ATU {
+            self.drive_cap = if p.source != SRC_ATU {
                 let l = self.l_band_mw();
                 Some((255.0 * (l / crate::pa::P_FULL_MW).sqrt()).floor().min(255.0) as u8)
             } else {
@@ -1665,7 +1607,7 @@ impl Radio {
     fn in_range(&self, f: u32) -> bool {
         cap::TX_BANDS.iter().enumerate().any(|(i, (lo, hi))| {
             f >= *lo && f <= *hi
-                && !(self.cfg.proposed_0084 && self.mgmt.as_ref().map_or(false, |m| m.conf.band_limits.get(i) == Some(&0)))
+                && !(self.mgmt.as_ref().map_or(false, |m| m.conf.band_limits.get(i) == Some(&0)))
         })
     }
 
@@ -1714,7 +1656,7 @@ impl Radio {
         if !self.has_param("P-ATU-1") {
             return self.atu.current;
         }
-        if self.cfg.proposed_0100 && self.atu_mode == 0 {
+        if self.atu_mode == 0 {
             return 0; // ATU_MODE 0: bypassed whatever is stored
         }
         self.atu.memory.get(&self.atu_key(f)).copied().unwrap_or(0)
@@ -1722,12 +1664,8 @@ impl Radio {
 
     /// The ATU memory's key: the frequency slot (placeholder), or with 0103 the tx_band entry and the antenna.
     fn atu_key(&self, f: u32) -> u32 {
-        if self.cfg.proposed_0103 {
-            let band = crate::rfpath::state_of(f, &cap::TX_BANDS) as u32;
-            1_000_000 + band * 10 + self.antenna as u32
-        } else {
-            f / ATU_SLOT_HZ
-        }
+        let band = crate::rfpath::state_of(f, &cap::TX_BANDS) as u32;
+        1_000_000 + band * 10 + self.antenna as u32
     }
 
     /// Recall the ATU state for `f` where it differs: an RF-path change (A3.9), settled as a relay (rf.log
@@ -1818,7 +1756,7 @@ impl Radio {
         if sens.missing != 0 {
             self.enter_fault(code::SENSOR_IMPLAUSIBLE, out); // sensor plausibility: FAULT
         }
-        if self.cfg.proposed_0090 && sens.missing & (1 << 2) == 0
+        if sens.missing & (1 << 2) == 0
             && !(PA_TEMP_RANGE_MC.0..=PA_TEMP_RANGE_MC.1).contains(&sens.pa_temp_mc)
         {
             self.enter_fault(code::SENSOR_IMPLAUSIBLE, out); // 0090: out of range, before the T4 check
@@ -1893,7 +1831,7 @@ impl Radio {
         let mv = sens.supply_mv;
         // below the lower value: UNKEY with inhibit while keyed (Table A3-2 today); while unkeyed only with
         // proposed 0091 (a)
-        let low = mv < sim::SUPPLY_UNKEY_MV && (self.tx.keyed || self.cfg.proposed_0091a);
+        let low = mv < sim::SUPPLY_UNKEY_MV; // 0091 (a): keyed or not
         if mv > sim::SUPPLY_HI_MV || low {
             self.faults.inhibit |= lid(limit::SUPPLY_VOLTAGE);
             self.faults.supply_in_since = None;
@@ -2461,7 +2399,7 @@ impl Radio {
             self.end_session(drop::RUN_CLEARED, false, out);
             return;
         }
-        if self.cfg.proposed_0101 && self.holds("P-RF-4") {
+        if self.holds("P-RF-4") {
             self.fe_att_request(d[1443], out); // 0101: byte 1443, the RX step attenuator
         }
         let ptt = d[4] & 0b10 != 0;
@@ -2929,7 +2867,7 @@ impl Radio {
             // input (telemetry bit 4 = 0), so 0x0305 has no register.
             // 0102: with P-SEN-6 (the simulated full set holds it) TLM_PA_TEMP (sensor 0) is the raw word converted
             // (SIM_CONV) and SENSOR_VALID bit 2 is set; the others stay invalid
-            0x0300 if self.cfg.proposed_0102 && self.tx_calibrated() => {
+            0x0300 if self.tx_calibrated() => {
                 let s = self.sensors.seen(self.hw.tx_levels);
                 if s.missing >> 2 & 1 != 0 {
                     0
@@ -2938,35 +2876,33 @@ impl Radio {
                     crate::safety::eng_of("pa_temp_mc", raw) as i32 as u32
                 }
             }
-            reg::SENSOR_VALID if self.cfg.proposed_0095 || (self.cfg.proposed_0102 && self.tx_calibrated()) => {
+            reg::SENSOR_VALID => {
                 let miss = self.sensors.seen(self.hw.tx_levels).missing;
                 let mut v = 0u32;
                 // 0095 point 6 (applied/all b4dbdc0): bits 0, 1 (forward, reverse power) and 3 (supply voltage) follow
                 // the record of this session: valid where cal_info bits 1, 2 and 4 carry their constants (P-SEN-1
                 // alone suffices); bits 2, 5 and 7 need a conversion no Annex P entry gives yet
-                if self.cfg.proposed_0095 {
-                    let filled = self.record[0x57] >> 1 & 0xF; // fwd, rev, exciter, supply
-                    for (f, bit) in [(0, 0), (1, 1), (3, 3)] {
-                        if filled >> f & 1 == 1 && miss >> bit & 1 == 0 {
-                            v |= 1 << bit;
-                        }
+                let filled = self.record[0x57] >> 1 & 0xF; // fwd, rev, exciter, supply
+                for (f, bit) in [(0, 0), (1, 1), (3, 3)] {
+                    if filled >> f & 1 == 1 && miss >> bit & 1 == 0 {
+                        v |= 1 << bit;
                     }
                 }
                 // 0102: the PA temperature by P-SEN-6's conversion, once TX is calibrated
-                if self.cfg.proposed_0102 && self.tx_calibrated() && miss >> 2 & 1 == 0 {
+                if self.tx_calibrated() && miss >> 2 & 1 == 0 {
                     v |= 1 << 2;
                 }
                 v
             }
-            0x0300..=0x0304 | 0x0306 | reg::SENSOR_VALID => 0,
+            0x0300..=0x0304 | 0x0306 => 0,
             reg::ATU_TUNE => 0,
             reg::ATU_STATE => self.atu_state(),
-            reg::ANT_STATE if self.cfg.proposed_0099 && self.holds("P-ANT-1") => self.antenna as u32,
+            reg::ANT_STATE if self.holds("P-ANT-1") => self.antenna as u32,
             reg::ANT_STATE => 0, // unknown until P-ANT-1 (Annex P)
-            reg::ATU_MODE if self.cfg.proposed_0100 => if self.has_param("P-ATU-1") { self.atu_mode as u32 } else { 0 },
+            reg::ATU_MODE => if self.has_param("P-ATU-1") { self.atu_mode as u32 } else { 0 },
             reg::RX_PREAMP if self.group_present(a) => self.preamp as u32,
             reg::FRONTEND_STATE if self.group_present(a) => self.fe_att as u32 | (self.preamp as u32) << 8,
-            reg::ANT_SELECT if self.cfg.proposed_0099 => if self.holds("P-ANT-1") { self.antenna as u32 } else { 0 },
+            reg::ANT_SELECT => if self.holds("P-ANT-1") { self.antenna as u32 } else { 0 },
             _ => return None,
         })
     }
@@ -3114,7 +3050,7 @@ impl Radio {
                     W::Answer(vec![(a, v), (reg::FRONTEND_STATE, st)])
                 }
             }
-            reg::ANT_SELECT if self.cfg.proposed_0099 => {
+            reg::ANT_SELECT => {
                 if !self.holds("P-ANT-1") {
                     W::Reject(0, wr::READ_ONLY)
                 } else if !(1..=2).contains(&v) {
@@ -3133,7 +3069,7 @@ impl Radio {
                     W::Answer(vec![(a, v), (reg::ANT_STATE, v)])
                 }
             }
-            reg::ATU_MODE if self.cfg.proposed_0100 => {
+            reg::ATU_MODE => {
                 if !self.has_param("P-ATU-1") {
                     W::Reject(0, wr::NOT_CALIBRATED)
                 } else if v > 1 {
@@ -3454,21 +3390,15 @@ impl Radio {
         } else {
             let inhibit = self.faults.inhibit;
             self.faults.reset_kept_counts(); // A3.5: class 2 is found again by the start-up check (safety_tick)
-            if self.cfg.proposed_0107a {
-                // 0107 (a) item 2: a reset clears no inhibit; each is judged again from the first reading (the supply's
-                // 2 s inside the range counted from it)
-                self.faults.inhibit = inhibit;
-            }
+            // 0107 (a) item 2: a reset clears no inhibit; each is judged again from the first reading (the supply's
+            // 2 s inside the range counted from it)
+            self.faults.inhibit = inhibit;
         }
-        if self.cfg.proposed_0103 {
-            self.atu.memory.clear(); // 0103: tuned states in RAM only: bypassed after a start
-            self.atu.current = 0;
-        }
+        self.atu.memory.clear(); // 0103: tuned states in RAM only: bypassed after a start
+        self.atu.current = 0;
         (self.antenna, self.atu_mode, self.rx_side_host) = (1, 0, None); // 0099, 0100: the defaults at a start
         (self.preamp, self.fe_att, self.fe_att_pending) = (0, 0, None); // 0101: P-RF-5 defaults (off, first step)
-        if self.cfg.proposed_0107a {
-            self.first_reading_due = true; // every start, with or without a power loss
-        }
+        self.first_reading_due = true; // every start, with or without a power loss
         if !power_lost {
             self.count(&format!("reset_{cause}"));
         }

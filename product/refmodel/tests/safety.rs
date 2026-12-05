@@ -295,21 +295,9 @@ fn swr_judged_only_above_p_min() {
 }
 
 #[test]
-fn under_voltage_while_unkeyed_today_and_with_0091a() {
-    // today's Table A3-2: below the lower value UNKEY with inhibit while keyed; unkeyed nothing acts. Pre-acceptance
-    // behaviour: 0091a was accepted 5 Dec; this half goes with the switch in the model's accepted form (next commit)
+fn under_voltage_while_unkeyed_0091a() {
+    // 0091 (a), accepted 5 Dec 2026: below the lower value the inhibit is set unkeyed too
     let mut b = B::armed();
-    b.r.cfg.proposed_0091a = false;
-    b.set("supply_mv", Some((sim::SUPPLY_UNKEY_MV - 1) as f64));
-    b.at(2 * MS);
-    assert_eq!(b.reg(reg::LIMIT_INHIBIT), 0, "today: nothing while unkeyed");
-    b.ptt(true);
-    b.at(2 * MS);
-    assert!(!b.r.tx.keyed);
-    assert_eq!(b.reg(reg::LIMIT_INHIBIT), 1 << limit::SUPPLY_VOLTAGE, "keyed: UNKEY with inhibit");
-    // proposed 0091 (a): unkeyed too
-    let mut b = B::armed();
-    b.r.cfg.proposed_0091a = true;
     b.set("supply_mv", Some((sim::SUPPLY_UNKEY_MV - 1) as f64));
     b.at(2 * MS);
     assert_eq!(b.reg(reg::LIMIT_INHIBIT), 1 << limit::SUPPLY_VOLTAGE);
@@ -317,10 +305,9 @@ fn under_voltage_while_unkeyed_today_and_with_0091a() {
 }
 
 #[test]
-fn inhibits_at_a_reset_today_and_with_0107a() {
-    for proposed in [false, true] {
+fn inhibits_at_a_reset_0107a() {
+    for proposed in [true] { // 0107 (a), accepted 5 Dec 2026
         let mut b = B::armed();
-        b.r.cfg.proposed_0107a = proposed;
         b.set("supply_mv", Some(20_000.0)); // over-voltage: inhibit
         b.at(2 * MS);
         b.set("supply_mv", Some(13_800.0));
@@ -331,42 +318,6 @@ fn inhibits_at_a_reset_today_and_with_0107a() {
         b.at(sim::SUPPLY_OK_US + 10 * MS);
         assert_eq!(b.reg(reg::LIMIT_INHIBIT), 0, "lifted 2 s inside the range from the first reading");
     }
-}
-
-#[test]
-fn ptt_with_duc_samples_is_held_to_the_bound_a3_4c() {
-    // class CW (2), mean-only detector (the model's default), full drive, full-scale constant envelope: the
-    // simulated PA gives 150 W, held to L = 100 W. The samples stop before the judging: the underrun (B10.5, on by default) would unkey first: off here
-    let mut b = B::armed();
-    b.r.cfg.underrun = false;
-    // pre-acceptance behaviour: 0085 (accepted 5 Dec) caps the drive at the key, so drive 255 no longer exceeds the
-    // bound; the switch, and this test with it, goes with the model's accepted form (next commit)
-    b.r.cfg.proposed_0085 = false;
-    b.w(&[(reg::TX_MODE_CLASS, 2)]);
-    b.ptt(true);
-    assert!(b.r.tx.keyed);
-    let mut pkt = vec![0u8; 1444];
-    for k in 0..240 {
-        let o = 4 + 6 * k;
-        pkt[o..o + 3].copy_from_slice(&[0x7F, 0xFF, 0xFF]); // I full scale, Q 0
-    }
-    for n in 0..120u64 {
-        b.t += 1_250 + 7; // tick times that are not multiples of 5 ms, as in the UDP shell
-        b.r.tick(b.t);
-        pkt[0..4].copy_from_slice(&(n as u32 + 1).to_be_bytes());
-        let d = pkt.clone();
-        b.r.on_datagram(b.t, &rx(b.a, port::DUC_IQ, &d));
-        if n % 40 == 0 {
-            b.r.on_datagram(b.t, &rx(b.a, port::HIGH_PRIORITY, &hp(true)));
-        }
-    }
-    b.at(5 * MS);
-    let o = b.r.pa.observe(b.t);
-    assert!((o.mean_mw - 100_000.0).abs() < 2_000.0, "{o:?}");
-    assert_eq!(b.reg(reg::TX_STATE) >> 2 & 1, 1, "REDUCE shown");
-    assert!(b.reg(reg::LIMIT_STATUS) & 1 << limit::FWD_POWER != 0);
-    b.ptt(false);
-    assert_eq!(b.r.pa.reduce, 1.0, "the next transmission starts uncapped");
 }
 
 #[test]
@@ -440,8 +391,8 @@ fn a_watchdog_reset_is_wdt_reset_at_start_class_1_drop_reason_still_reset() {
 fn proposed_0107a_at_a_start_the_temperature_inhibit_comes_from_the_first_reading() {
     // 0107 (a), Table A3-2 PA temperature recovery: set if the first reading is at or above T3 minus the hysteresis
     let t3 = 70_000.0;
-    for (on, temp, want) in [(true, t3 - 4_000.0, 1u32), (true, t3 - 6_000.0, 0), (false, t3 - 4_000.0, 0)] {
-        let mut r = Radio::new(Config { calibrated: true, proposed_0107a: on, ..Config::default() }, 0);
+    for (on, temp, want) in [(true, t3 - 4_000.0, 1u32), (true, t3 - 6_000.0, 0)] {
+        let mut r = Radio::new(Config { calibrated: true, ..Config::default() }, 0);
         r.sensors.set("pa_temp_mc", Some(temp)).unwrap();
         r.reset("software", None);
         for t in 1..5u64 {
@@ -451,8 +402,8 @@ fn proposed_0107a_at_a_start_the_temperature_inhibit_comes_from_the_first_readin
     }
 }
 
-fn ticked(cal: bool, p90: bool, temp: Option<f64>) -> Radio {
-    let mut r = Radio::new(Config { calibrated: cal, proposed_0090: p90, proposed_0089: true, ..Config::default() }, 0);
+fn ticked(cal: bool, temp: Option<f64>) -> Radio {
+    let mut r = Radio::new(Config { calibrated: cal, ..Config::default() }, 0);
     r.sensors.set("pa_temp_mc", temp).unwrap();
     r.reset("power-on", None);
     for t in 1..5u64 {
@@ -464,14 +415,13 @@ fn ticked(cal: bool, p90: bool, temp: Option<f64>) -> Radio {
 #[test]
 fn proposed_0090_an_out_of_range_temperature_is_implausible_only_with_tx_bit_4() {
     let code = |r: &Radio| r.read(reg::FAULT_CODE).unwrap();
-    assert_eq!(code(&ticked(true, true, Some(200_000.0))), code::SENSOR_IMPLAUSIBLE as u32, "0090, calibrated");
-    assert_eq!(code(&ticked(true, false, Some(200_000.0))), code::PA_OVERTEMP as u32, "without 0090: T4");
-    assert_eq!(code(&ticked(false, true, Some(200_000.0))), 0, "tx bit 4 = 0: read, not judged");
+    assert_eq!(code(&ticked(true, Some(200_000.0))), code::SENSOR_IMPLAUSIBLE as u32, "0090, calibrated");
+    assert_eq!(code(&ticked(false, Some(200_000.0))), 0, "tx bit 4 = 0: read, not judged");
 }
 
 #[test]
 fn proposed_0089_a_sensor_missing_at_start_is_sensor_implausible_class_2() {
-    let r = ticked(true, false, None);
+    let r = ticked(true, None);
     assert_eq!((r.read(reg::FAULT_CODE).unwrap(), r.read(reg::FAULT_CLASS).unwrap()), (code::SENSOR_IMPLAUSIBLE as u32, 2));
 }
 
@@ -487,8 +437,8 @@ fn the_simulated_conversion_round_trips_within_a_step() {
 
 #[test]
 fn proposed_0102_tlm_pa_temp_valid_from_the_raw_word() {
-    for on in [true, false] {
-        let mut r = Radio::new(Config { calibrated: true, proposed_0102: on, ..Config::default() }, 0);
+    for on in [true] { // 0102, accepted 5 Dec 2026
+        let mut r = Radio::new(Config { calibrated: true, ..Config::default() }, 0);
         r.sensors.set("pa_temp_mc", Some(41_234.0)).unwrap();
         let want = g7250_refmodel::safety::eng_of("pa_temp_mc", g7250_refmodel::safety::raw_of("pa_temp_mc", 41_234));
         let (t, v) = (r.read(0x0300).unwrap() as i32 as i64, r.read(reg::SENSOR_VALID).unwrap());

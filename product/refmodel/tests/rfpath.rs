@@ -623,47 +623,6 @@ fn redirect_default_an_edge_during_the_return_goes_straight_to_the_tx_state_a3_9
     assert!(b.when("key", 1, edge).is_some());
 }
 
-#[test]
-fn atu_memory_a_keyed_retune_that_would_recall_another_state_unkeys_first_a3_9() {
-    let mut b = B::new(0);
-    b.r.cfg.underrun = false;
-    // pre-acceptance behaviour (two ATU states inside one tx_band entry); 0103, accepted 5 Dec, keeps one per entry
-    // and antenna. The switch, and this test with it, goes with the model's accepted form (the next commit)
-    b.r.cfg.proposed_0103 = false;
-    b.w(&[(reg::TX_MODE_CLASS, 2)]);
-    // two tuned cycles: 14.2 MHz and 14.3 MHz (other memory slots, the same tx_band entry)
-    for (f, wait) in [(14.2e6, 0u64), (14.3e6, 2_100)] {
-        b.at(wait * MS);
-        b.duc = f;
-        b.hp();
-        b.w(&[(reg::ATU_TUNE, 1)]);
-        b.at(500 * MS);
-        assert_eq!(b.r.read(reg::ATU_STATE).unwrap(), 3, "tuned at {f}");
-    }
-    assert_eq!(b.r.atu.memory.len(), 2);
-    b.duc = 14.2e6;
-    b.hp();
-    b.at(100 * MS);
-    let edge = b.t;
-    b.ptt = true;
-    b.hp();
-    b.at(80 * MS);
-    let key = b.when("key", 1, edge).expect("keyed");
-    let rec = b.events().into_iter().find(|e| e.0 >= edge && e.1 == "atu_recall").expect("the stored state recalled");
-    assert!(rec.0 < key && rec.2 == b.r.atu.memory[&142], "recalled before the key: {rec:?}");
-    // a retune to 14.3 MHz while keyed: another stored state
-    b.duc = 14.3e6;
-    let rt = b.t + MS;
-    b.hp();
-    b.at(100 * MS);
-    let un = b.when("key", 0, rt).expect("unkeyed");
-    let ts = b.r.read(reg::TX_STATE).unwrap();
-    assert_eq!(ts >> 16 & 0xFF, 6, "reason 6");
-    let recalls: Vec<_> = b.events().into_iter().filter(|e| e.0 >= rt && e.1 == "atu_recall").collect();
-    assert!(recalls.iter().all(|e| e.0 >= un + 30_000), "no recall while keyed, only after RF gone: {recalls:?}");
-    assert!(!recalls.is_empty(), "the return recalls the state for the receive frequency (bypass)");
-}
-
 impl B {
     /// A DUC-specific packet: break-in (iambic off), 20 wpm, weight 50, hang delay `hang`, byte 59 `att`.
     fn duc59(&mut self, hang: u16, att: u8, cw: bool) {
@@ -775,9 +734,8 @@ fn after_a_stop_or_a_watchdog_standby_the_band_relays_keep_the_receive_state_a3_
     }
 }
 
-fn band_closed_14(b: &mut B, on: bool) {
+fn band_closed_14(b: &mut B, _on: bool) {
     b.r.cfg.underrun = false;
-    b.r.cfg.proposed_0084 = on;
     b.r.mgmt_mut().conf.band_limits[4] = 0; // the 14 MHz entry at 0 W
 }
 
@@ -812,17 +770,6 @@ fn proposed_0084_keyed_a_retune_into_a_closed_band_unkeys_tx_freq() {
     assert!(b.r.armed(), "arm kept");
 }
 
-#[test]
-fn without_0084_the_band_at_0_w_still_keys() {
-    let mut b = B::new(0);
-    band_closed_14(&mut b, false);
-    let edge = b.t + MS;
-    b.ptt = true;
-    b.hp();
-    b.at(100 * MS);
-    assert!(b.when("key", 1, edge).is_some());
-}
-
 fn stop_with_7_1(b: &mut B) {
     let mut h = vec![0u8; 1444];
     h[4] = 0; // run clear
@@ -834,9 +781,8 @@ fn stop_with_7_1(b: &mut B) {
 
 #[test]
 fn proposed_0108_a_stop_moves_no_relay_and_a_restart_on_the_same_frequency_none_b5_4() {
-    for on in [true, false] {
+    for on in [true] { // 0108, accepted 5 Dec 2026
         let mut b = B::new(0);
-        b.r.cfg.proposed_0108 = on;
         b.ddc = 14.2e6;
         b.hp();
         b.at(30 * MS);
@@ -862,7 +808,6 @@ fn proposed_0108_a_stop_moves_no_relay_and_a_restart_on_the_same_frequency_none_
 fn proposed_0099_ant_select_ant_state_and_keyed() {
     let mut b = B::new(0);
     b.r.cfg.underrun = false;
-    b.r.cfg.proposed_0099 = true;
     b.w(&[(reg::ANT_SELECT, 2)]);
     assert_eq!((b.r.read(reg::ANT_SELECT).unwrap(), b.r.read(reg::ANT_STATE).unwrap()), (2, 2));
     b.ptt = true;
@@ -878,7 +823,6 @@ fn proposed_0099_ant_select_ant_state_and_keyed() {
 fn proposed_0100_atu_mode_sets_atu_state_and_is_keyed_while_keyed() {
     let mut b = B::new(0);
     b.r.cfg.underrun = false;
-    b.r.cfg.proposed_0100 = true;
     b.w(&[(reg::ATU_MODE, 1)]);
     assert_eq!(b.r.read(reg::ATU_STATE).unwrap(), 1);
     b.w(&[(reg::ATU_MODE, 0)]);
@@ -894,8 +838,6 @@ fn proposed_0100_atu_mode_sets_atu_state_and_is_keyed_while_keyed() {
 fn proposed_0103_the_tuned_state_per_band_and_antenna_lost_at_a_restart() {
     let mut b = B::new(0);
     b.r.cfg.underrun = false;
-    b.r.cfg.proposed_0103 = true;
-    b.r.cfg.proposed_0100 = true;
     b.w(&[(reg::TX_MODE_CLASS, 2)]);
     b.w(&[(reg::ATU_TUNE, 1)]); // DUC0 14.2 MHz, antenna 1
     b.at(500 * MS);
@@ -941,7 +883,6 @@ fn hp_att(b: &mut B, att: u8) {
 fn proposed_0101_byte_1443_steps_frontend_state_deferred_while_keyed_preamp_keyed() {
     let mut b = B::new(0);
     b.r.cfg.underrun = false;
-    b.r.cfg.proposed_0101 = true;
     b.r.record[0x53] |= 1 << 6; // group 6 present: the simulated set holds P-RF-4
     let fe = |b: &B| b.r.read(reg::FRONTEND_STATE).unwrap() & 0xFF;
     hp_att(&mut b, 12);
@@ -968,7 +909,7 @@ fn proposed_0101_byte_1443_steps_frontend_state_deferred_while_keyed_preamp_keye
 #[test]
 fn without_p_rf_4_byte_1443_changes_nothing_and_group_6_is_absent() {
     let mut b = B::new(0);
-    b.r.cfg.proposed_0101 = true; // the record's group 6 bit stays clear: no P-RF-4 here
+    // the record's group 6 bit stays clear: no P-RF-4 here
     b.r.record[0x53] &= !(1 << 6);
     hp_att(&mut b, 20);
     assert_eq!(b.r.read(reg::FRONTEND_STATE), None, "group 6 absent");

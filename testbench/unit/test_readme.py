@@ -45,9 +45,7 @@ class Readme(unittest.TestCase):
     def test_model_command_lines_use_the_models_options(self):
         src = MODEL_MAIN.read_text(encoding="utf-8")
         opts = set(re.findall(r'"(--[a-z0-9-]+)" =>', src))
-        here = set(re.findall(r'"(0\d{3}[a-z]?)" =>', src))  # the --proposed values of this branch's model
-        text = README.read_text(encoding="utf-8")
-        listed = set(re.findall(r"\b0\d{3}[a-z]?\b", text[text.find("carries the rest"):][:400]))  # tb/proposed's
+        # decisions 0084 to 0115 accepted (5 Dec 2026): the README shows no --proposed switch any more
         for c in commands():
             if "g7250-refmodel" not in c:
                 continue
@@ -58,9 +56,8 @@ class Readme(unittest.TestCase):
                         self.assertIn(w, opts, f"{w}: not an option of the model")
                         if w == "--tx":
                             self.assertIn(a[i + 1], ("locked", "unlocked"))
-                        if w == "--proposed":
-                            self.assertIn(a[i + 1], here | listed, f"--proposed {a[i + 1]}")
-        self.assertTrue({"0091a", "0107a"} <= here, "this branch's model switches as the README names them")
+                        self.assertNotEqual(w, "--proposed", "accepted: no --proposed in the README")
+        self.assertIn("--build", opts, "the model's build kind (0105) as the README names it")
 
     def test_named_paths_exist(self):
         self.assertTrue((HERE / "tools" / "run_refmodel.sh").is_file())

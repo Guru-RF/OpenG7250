@@ -68,29 +68,18 @@ fn main() {
                 "open" => true,
                 o => panic!("--f1 closed|open, not {o}"),
             },
-            // decisions accepted 5 Dec 2026 (spec bc0335a): each is on by default now; --proposed <id> is still accepted,
-            // and changes nothing, so older command lines run (the switches go with the model's accepted form)
+            // decisions accepted 5 Dec 2026 (spec bc0335a): the model follows them; --proposed <id> is still accepted and
+            // changes nothing, so older command lines run
             "--proposed" => match v.as_str() {
-                "0091a" => cfg.proposed_0091a = true,
-                "0107a" => cfg.proposed_0107a = true,
-                "0108" => cfg.proposed_0108 = true,
-                "0084" => cfg.proposed_0084 = true,
-                "0089" => cfg.proposed_0089 = true,
-                "0090" => cfg.proposed_0090 = true,
-                "0099" => cfg.proposed_0099 = true,
-                "0100" => cfg.proposed_0100 = true,
-                "0103" => cfg.proposed_0103 = true,
-                "0101" => cfg.proposed_0101 = true,
-                "0098" => cfg.proposed_0098 = true,
-                "0102" => cfg.proposed_0102 = true,
-                "0095" => cfg.proposed_0095 = true,
-                "0106" => cfg.proposed_0106 = true,
-                "0085" => cfg.proposed_0085 = true,
-                "0086" => cfg.proposed_0086 = true,
-                "0105" => cfg.proposed_0105 = true,
-                "0094" => cfg.proposed_0094 = true,
-                "0110" => cfg.proposed_0110 = true,
-                o => panic!("--proposed takes an accepted decision (0084|0094|0085|0086|0105|0089|0090|0091a|0095|0098|0099|0100|0101|0102|0103|0106|0107a|0108|0110), not {o}"),
+                "0084" | "0085" | "0086" | "0089" | "0090" | "0091a" | "0094" | "0095" | "0098" | "0099" | "0100"
+                | "0101" | "0102" | "0103" | "0105" | "0106" | "0107a" | "0108" | "0110" => {}
+                o => panic!("--proposed takes an accepted decision (0084 to 0110), not {o}"),
+            },
+            // 0105: a release build (SET_MEASUREMENT_FLAG answered 16) or a measurement build
+            "--build" => cfg.measurement_build = match v.as_str() {
+                "release" => false,
+                "measurement" => true,
+                o => panic!("--build release|measurement, not {o}"),
             },
             "--underrun" => cfg.underrun = match v.as_str() {
                 "on" => true,
@@ -198,8 +187,7 @@ fn main() {
                               ("build_pwr2", J::Bool(cfg.build_pwr2)),
                               ("sensor_conv", J::obj(g7250_refmodel::safety::SIM_CONV.iter().map(|(n, _, sc, off)|
                                   (*n, J::Arr(vec![J::Num(*sc as f64), J::Num(*off as f64)]))).collect())),
-                              ("proposed", J::Arr([("0091a", cfg.proposed_0091a), ("0107a", cfg.proposed_0107a), ("0108", cfg.proposed_0108), ("0084", cfg.proposed_0084), ("0089", cfg.proposed_0089), ("0090", cfg.proposed_0090), ("0099", cfg.proposed_0099), ("0100", cfg.proposed_0100), ("0103", cfg.proposed_0103), ("0101", cfg.proposed_0101), ("0098", cfg.proposed_0098), ("0102", cfg.proposed_0102), ("0095", cfg.proposed_0095), ("0106", cfg.proposed_0106), ("0085", cfg.proposed_0085), ("0086", cfg.proposed_0086), ("0105", cfg.proposed_0105), ("0094", cfg.proposed_0094), ("0110", cfg.proposed_0110)]
-                                  .iter().filter(|x| x.1).map(|x| J::Str(x.0.into())).collect()))])),
+                              ("measurement_build", J::Bool(cfg.measurement_build))])),
     ]);
     if let Some(p) = &endpoint_file {
         std::fs::write(p, ep.dump() + "\n").expect("endpoint file");

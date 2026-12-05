@@ -167,8 +167,9 @@ the test host cannot bind those addresses without root. So:
   names of `sensor.set`, the conversion of the calibration set the run uses (engineering value = raw x
   scale + offset). Where `fixture_options` lists `"raw"` for `sensor.set`, the bench sends
   `{name, raw}` converted with it; without a conversion for a name, or for a missing sensor (value null),
-  the test skips with the reason. The reference model gives its simulated conversion as `model.sensor_conv`
-  on branch tb/proposed; it takes `value` itself.
+  the test skips with the reason. The reference model gives its simulated conversion as `model.sensor_conv`;
+  it takes `value` itself. A build says whether it is a measurement build (0105) by
+  `measurement_build` (true or false) in its emulator or model block; absent means a release build.
 - **(v1.10)** `radio.former` (optional): `{"ip", "connect"}`, the radio's address before its last
   move (DHCP, Set IP, C-1, link-local) and a map like `radio.connect` for it, at base + 300 + *p*
   on the emulator. Absent before any move; after a second move it names the address just before

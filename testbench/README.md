@@ -46,7 +46,8 @@ Build it, start it, and point the bench at the endpoint it writes:
 (record `tx` bit 4 = 0), as a radio before calibration. A model gives each port at its base plus
 the spec port, so several run side by side; a base must keep clear of the spec ports 1024 to 7251
 and of 30000 to 38299 (the emulator runner's). The other options: `--cal`, `--f1`, `--relays`,
-`--underrun`, `--t-rf-off-ms`, `--ip`, `--netmask`, `--mac`, `--control`.
+`--underrun`, `--t-rf-off-ms`, `--ip`, `--netmask`, `--mac`, `--control`, `--build-pwr2` (0094: whether the
+build holds S2 and T3) and `--build release|measurement` (0105).
 
 `tools/run_refmodel.sh` does all of it in one step: it builds the model, finds a free port base,
 starts it, runs the implemented v1.0 tests and stops it:

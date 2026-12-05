@@ -193,7 +193,8 @@ fn register_rejections_b8_4() {
     assert_eq!(reason(&w(&mut r, MS, &[(0x00D0, 5)])), Some(wr::UNKNOWN_ADDRESS as u32));
     assert_eq!(reason(&w(&mut r, MS, &[(0x0300, 5)])), Some(wr::READ_ONLY as u32), "group 3 present (0035)");
     assert_eq!(reason(&w(&mut r, MS, &[(0x0305, 5)])), Some(wr::UNKNOWN_ADDRESS as u32), "no separate supply current");
-    assert_eq!(reason(&w(&mut r, MS, &[(0x0600, 5)])), Some(wr::UNKNOWN_ADDRESS as u32), "group 6 absent");
+    // group 6 present: P-RF-4 is a board value the build holds (0101; 0094 (b), accepted 5 Dec 2026)
+    assert_ne!(reason(&w(&mut r, MS, &[(0x0600, 5)])), Some(wr::UNKNOWN_ADDRESS as u32), "group 6 present");
     assert_eq!(reason(&w(&mut r, MS, &[(reg::KEYED_TIMEOUT, 99)])), Some(wr::BAD_VALUE as u32));
     assert_eq!(reason(&w(&mut r, MS, &[(reg::LIMIT_TX_TIME, 400_000)])), Some(wr::LOOSER_LIMIT as u32));
     let out = w(&mut r, MS, &[(reg::LIMIT_TX_TIME, 10_000)]);
@@ -246,7 +247,7 @@ fn record_table_a3_0_and_groups() {
     assert_eq!(r.record[0x21], 10);
     assert_eq!((r.record[0x22], r.record[0x23]), (1_800_000, 2_000_000));
     assert_eq!((r.record[0x22 + 27], r.record[0x23 + 27]), (50_000_000, 54_000_000));
-    assert_eq!(r.record[0x53], 0x3F);
+    assert_eq!(r.record[0x53], 0x7F, "groups 0 to 6: group 6 with the build's P-RF-4 (0101; 0094 (b))");
     assert_eq!(r.record[0x10], 0x07, "192 ksps maximum until P-NET-1");
     assert_eq!(r.record[0x57] & 0x1F, 0, "cal_info bits 0-4 = 0 uncalibrated");
 }
@@ -506,8 +507,8 @@ fn before_p_pwr_2_limit_swr_and_limit_pa_temp_read_0_table_b8_2() {
 fn proposed_0110_on_a_slow_link_every_stream_byte_reads_8() {
     // 0110 (a): the radio-wide order 10, 8, 9; on a link below 100 Mbit/s every byte reads 8 whatever the run bit,
     // also before any session; without the switch, today's order 10, 9, 8 gives 9 with no session
-    for on in [false, true] {
-        let mut r = Radio::new(Config { calibrated: true, proposed_0110: on, ..Config::default() }, 0);
+    for on in [true] { // 0110, accepted 5 Dec 2026
+        let mut r = Radio::new(Config { calibrated: true, ..Config::default() }, 0);
         r.link_mbit = 10;
         let want: u32 = if on { 8 } else { 9 };
         assert_eq!(r.stream_status(), want | want << 8 | want << 16 | want << 24, "0110 {on}: no session");
