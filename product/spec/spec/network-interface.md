@@ -2,7 +2,7 @@
 
 - Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
 - Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0089, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0089 on 2026-12-05),
+  (`product-handover.md`); after 1.0 also 0067–0090, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0090 on 2026-12-05),
   listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
   radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
   gate G6 (0011).
@@ -1515,7 +1515,7 @@ Table A3-2 — TX limits (0007, Decision 4; open thresholds carry their HIS id; 
 | Supply / PA current | current sensor, if any (HIS-11) | above 23 A [G7250-MAN]; final HIS-12 | `UNKEY` | ≤ 10 ms (design value); whether the PA needs faster protection in hardware: pending hardware (P-PWR-4; HIS-12) | next TX request |
 | Maximum continuous TX time | firmware timer, any TX source; "continuous" as A3.4d (0022 §51) | 5 min built-in (0007, Resolved 3); may be set stricter, never looser; to be checked against the thermal rating (pending hardware, P-PWR-4; HIS-12) | `UNKEY` (arm kept) | not before the limit, unkeyed by the limit + 10 ms (0020 §16) | next TX request |
 | ATU tune time | firmware timer | initial tuning ≤ 10 s [G7250-MAN] plus margin pending hardware (P-ATU-1; HIS-08) | `UNKEY`, tune reported failed; the tune cycle ends unkeyed (A3.9b) | not before the limit, unkeyed by the limit + 10 ms (0020 §16) | next tune command |
-| Sensor plausibility | all of the above | sensor missing, stuck or out of range (HIS-11) | `FAULT` | ≤ 10 ms after the firmware detects the condition; detection time pending hardware (P-SEN-2; HIS-11) | A3.5 |
+| Sensor plausibility | all of the above | sensor missing, stuck or out of range (HIS-11); judged only once `tx` bit 4 = 1: "missing" and "out of range" at every read, armed or not, keyed or not, from the first read after start; "stuck" only where the value is expected to change (forward and reflected power while RF is commanded; temperature and supply over the time of P-SEN-2); with `tx` bit 4 = 0 sensors are read and reported, not judged (0090) | `FAULT` | ≤ 10 ms after the firmware detects the condition; detection time pending hardware (P-SEN-2; HIS-11) | A3.5 |
 | RF while not keyed | forward power (HIS-11) | above a threshold pending hardware (P-SEN-3; HIS-11), not above `P_rf_off` (A3.9a item 1a; 0022 §68), while no RF is commanded and after the blanking time `t_blank` since the end of the last RF-commanded interval: for this check "keyed" means RF commanded, with CW an element on, its ramps included, and `t_blank` runs from the end of each element, so the check runs in every gap between elements, in the hang delay and inside a PTT transmission with break-in clear; inside a PTT transmission with DUC I&Q, RF is commanded only up to the last non-zero sample fed to the DUC, so a run of all-zero samples longer than `t_blank` (host CW sent as I&Q, silence, an underflow) is also a gap where the check runs (A3.9a item 6; pending hardware P-SEN-3; HIS-11, HIS-12; 0022 §23, §84, §88 item 1) | `FAULT` | ≤ 10 ms (design value; detector response pending hardware P-SEN-2; HIS-11) | A3.5 |
 
 The reaction time (0022 §80) runs from the first measurement beyond the threshold that the
@@ -4232,7 +4232,7 @@ Table P-1 — Pending hardware parameters
 | P-PWR-4 | Whether the PA tolerates the reaction times of Table A3-2 or needs faster protection in hardware | Table A3-2 | HIS-12 | not applicable while TX is disabled |
 | P-PWR-5 | Safe transmit bias per unit (DAC channels 2, 7, 8, [HIS] HIS 85) | A3.6 (firmware) | HIS-12 | bias channels at 0 (HIS 85) |
 | P-SEN-1 | Detector laws and calibration of forward and reflected power; PEP or average detector; coupler position (record field `coupler`) | A3.4c, B4.9, B9 | HIS-08, HIS-11 | `coupler` = 0 (not reported); forward and reflected power reported as 0 with `SENSOR_VALID` clear |
-| P-SEN-2 | Sensor read rates and response times; detection time of a missing, stuck or out-of-range sensor | Table A3-2 | HIS-11 | sensors read, but not used for limits while TX is disabled |
+| P-SEN-2 | Sensor read rates and response times; detection time of a missing, stuck or out-of-range sensor | Table A3-2 | HIS-11 | sensors read, but not used for limits and not judged while TX is disabled (0090); the set value also gives the time after which a sensor counts as stuck |
 | P-SEN-3 | "RF while not keyed": threshold (above the carrier leakage with all-zero DUC samples, at or below `P_rf_off`), blanking time `t_blank`, shortest CW element gap where the check runs | Table A3-2, A3.9a item 6, part C C8 | HIS-11, HIS-12 | the check runs with the forward-power sensor once P-SEN-1 is set; until then it is not available, which is one more reason TX stays disabled |
 | P-SEN-4 | Time constant of the PA temperature filter | Table A3-2, A3.4a | HIS-11, HIS-12 | not applicable while TX is disabled |
 | P-SEN-5 | Calibration of the receive signal level in dBm | part C C4 `RX_SENSORS` | HIS-11 | level reported uncalibrated, relative to full scale |
@@ -4647,6 +4647,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A3-63 | With a C-3 power limit of 0 W on 14 MHz, set before the arm (reference model, simulated calibration set): a PTT 0→1 edge with DUC0 at 14.2 MHz does not key, moves no T/R relay, asserts no SEND and sets `TX_STATE` bit 3; keyed on 7.1 MHz, a DUC0 change to 14.2 MHz unkeys with `TX_STATE` reason 4 and limit id `LIMIT_TX_FREQ`, arm kept (A3.1a, A3.9; 0084). |
 | T-A3-64 | With *L* = 5 W (a C-3 limit) and drive 255 (reference model with a simulated P-PWR-1): from the first 100 ms window after the key, no window shows forward power above 5 W plus the margin of P-PWR-3; the closed loop does not act (A3.4 rule 4; 0085). |
 | T-A3-65 | A sensor model missing at start (reference model, simulated calibration set) gives `FAULT_CODE` 9 `SENSOR_IMPLAUSIBLE`, class 2, at start-up; RX goes on; no code 18 is raised (A3.5; 0089). |
+| T-A3-66 | With `tx` bit 4 = 1 and unarmed (reference model, simulated calibration set), a temperature sensor model that reads out of range gives `SENSOR_IMPLAUSIBLE`; with `tx` bit 4 = 0 it gives none (Table A3-2; 0090). |
 
 **Proposed emulator tests (T-A3-E01 to -E09).** Proposed, not in force: the emulator counterparts of tests whose
 only target is the radio (`analysis/coverage-audit-m1-m5.md` section 3), on the test bench as
