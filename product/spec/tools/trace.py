@@ -28,6 +28,7 @@ NOT_IN_SPEC = {
     "0033": "firmware language",
     "0034": "test process before the radio",
     "0037": "language of the management CLI",
+    "0109": "closing M4: design note §6, M4 row",
 }
 
 
