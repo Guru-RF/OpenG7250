@@ -533,7 +533,9 @@ impl RegMap {
             (WATCHDOG_STATE, self.watchdog_state()),
             (STREAM_STATUS, self.stream_status),
             (LINK_STATUS, self.link_status),
-            (SAFETY_STATE, 0),
+            // The fault state in force: a fault that stands over a session start (class 2 until
+            // reset, a class 1 not cleared) reads 1 (A3.5; Table B8-2).
+            (SAFETY_STATE, self.faults.safety_state()),
             (SENSOR_VALID, self.tlm.sensor_valid),
             (ATU_STATE, self.atu_state),
             (ANT_STATE, self.ant_select),
@@ -925,5 +927,18 @@ mod tests {
         let _ = reason(&mut m, &mut tx, false, true, TX_ARM, 1);
         let _ = reason(&mut m, &mut tx, false, false, TX_ARM, 1);
         assert_eq!(tx.arm_state_reg(), before);
+    }
+
+    #[test]
+    fn the_session_start_pushes_the_safety_state_in_force_not_a_constant_0() {
+        // A3.5, Table B8-2 SAFETY_STATE (PLAN 22): a fault that stands when a session starts is
+        // in the session-start pushes, as in every read of the register.
+        let mut m = map();
+        let tx = TxCore::new(1, &MEASURED);
+        assert!(m.session_start_pairs(&tx).contains(&(SAFETY_STATE, 0)), "no fault: 0");
+        m.faults.raise(g7250_safety::fault::code::INTERNAL_ERROR);
+        let pairs = m.session_start_pairs(&tx);
+        assert!(pairs.contains(&(SAFETY_STATE, 1)), "{pairs:?}");
+        assert_eq!(m.read(SAFETY_STATE, &tx), Some(1), "the same value a read gives");
     }
 }
