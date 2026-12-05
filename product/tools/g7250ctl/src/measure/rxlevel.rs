@@ -6,7 +6,7 @@
 //! Q, largest sample, ADC0 maximum and overloads, lost packets) and their analysis (the tone's
 //! offset and level, its image, the noise density). From the rows with a tone, the level at ADC
 //! full scale (generator dBm minus tone dBFS) is the value P-SEN-5 asks for (Table P-4,
-//! proposed 0106); it is fitted offline from the CSV, the summary only shows it. Never arms or
+//! 0106); it is fitted offline from the CSV, the summary only shows it. Never arms or
 //! keys; writes nothing to the radio but the session's own packets.
 //!
 //! A point line is `LABEL dbm=VALUE hz=VALUE` or `LABEL off`. An empty line, `q` or the end of

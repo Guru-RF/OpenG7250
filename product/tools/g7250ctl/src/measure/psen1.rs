@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 ON8ST
 //! P-SEN-1, detector laws and calibration (spec analysis/measurement-protocols.md 2, spec/draft
-//! cf08668; the encoding of Table P-2, proposed 0095): the supply logger of 2.2, and the data
+//! cf08668; the encoding of Table P-2, 0095): the supply logger of 2.2, and the data
 //! file built from its CSV and the power CSV of the keyed steps (2.3 to 2.5).
 //!
 //! The formulas are those of B9.3: supply `V = x / N × c`; power `W = (x / N × c1)² / c2`, with

@@ -8,10 +8,11 @@ them and names the commits. Decisions are spec's `decisions/NNNN`; sections are 
 ## Unreleased: ctl/main toward r1.0
 
 - **Base:** spec 1.0 (tag `spec-v1.0`, 2026-11-21, decisions 0001-0066), with the decisions
-  accepted after it, 0067-0083. The radio side it was checked against is fw/v2, up to 2626c4f.
-- **Proposed decisions:** ctl/main holds no code that needs a proposed decision (0084-0112) to
-  be in force. Where a command touches one, it says the decision is proposed, and works without
-  it (section "Waiting on proposed decisions").
+  accepted after it: 0067-0083, and 0084-0115 (ON8ST, 2026-12-05; spec/draft bc0335a). The
+  protocols are those of `analysis/measurement-protocols.md` at 6c0e125. The radio side it was
+  checked against is fw/v2, up to 2626c4f, and the emulator run of backlog g (fw/v2 85a2c31).
+- **The decisions of 2026-12-05** are in force in ctl: section "Since the decisions of
+  2026-12-05" lists what they brought, and "Waiting" what still depends on fw or the bench.
 - **No key:** no command keys the radio outside the RUNBOOK's phase 6, and TX stays locked on
   every fw/v2 image (`NOT_CALIBRATED`; 0036).
 
@@ -96,6 +97,7 @@ them and names the commits. Decisions are spec's `decisions/NNNN`; sections are 
   - Outside, behind a router, it has discovery and identification only, and needs a bridged
     link.
   - It names the interface this host would use, and says whether the radio is link-local.
+  - A link-local radio takes any source on its link (0111; 4c91fe3).
 
 ### Measurement tools (Annex P; the measurement protocols)
 
@@ -183,36 +185,47 @@ them and names the commits. Decisions are spec's `decisions/NNNN`; sections are 
 - **The other pages:** CALIBRATION.md (0541aaf), RUNBOOK.md (above), SECURITY.md (e15e480).
 - **README.md:** the reference for every command.
 
-## Waiting on proposed decisions
+## Since the decisions of 2026-12-05
 
-Each is proposed, not accepted. ctl/main works without it and says so where it matters.
+ON8ST accepted 0084-0115 as the answer sheet recommended. In ctl:
 
-- **0105, the measurement build** (`SET_MEASUREMENT_FLAG` 0x0070):
-  - the RUNBOOK's keyed steps run only under it;
-  - `measure pwr`'s drive cap follows its item 4: at most 25 at the first setting after a
-    reset, 255 once the set holds P-PWR-1 (spec a321d95);
-  - the 5-byte flag request is on `prep/0105` (25bc563), not on ctl/main.
-- **0112, its bias:** a measurement build's bias comes from P-PWR-5, even in an incomplete set.
-  `preflight` says it is not in force.
-- **0095 and 0106, the encodings of Tables P-2 to P-4:**
-  - the data files of `sen1-file`, `rx1-file`, `pwr1-file` and `rxlevel`, and the entries of
-    `calibration add`, use them provisionally;
-  - `measure check` checks the files against that form;
-  - a stored entry has no effect on fw/v2 yet (35dd73a).
-- **O6, P-SEN-5's sets** (a proposed amendment to 0106): `measure rxlevel` keeps sets by receive
-  frequency range, `{start_hz, stop_hz, level_fs_cdbm}`.
-- **0098, `GET_SENSORS_RAW`:** until it is in force, the P-SEN loggers take the raw words from the
-  High Priority status (source `hp_status`).
-- **0097, the same P-SEN-1 constants in the safety core and the host:** `sen1-file`'s check
-  2.3-c names it. When the formula does not fit on a band, the protocol stops and the readings
-  go to ON8ST.
-- **0094 (b), board values:** they go into Table P-1 by a spec change. `measure check` and
-  CALIBRATION.md wait on it for the board rows.
-- **0111, the subnet while link-local:** `net-check` judges a link-local radio as fw/v2 does
-  today, 169.254.0.0/16. With (a), every source on the link would be inside.
+- **0105, the measurement build:** `measure flag` sends `SET_MEASUREMENT_FLAG` (0x0070) in its
+  5-byte form, a power cap and a drive cap. `measure pwr --key --measurement` sets the flag just
+  before its session and keys under it. The 0105 item 4 guards apply before anything is sent
+  (e0708c1).
+- **0098, `GET_SENSORS_RAW`:** `sensors raw` (3318fac), and `measure sensors-log`, the logger of
+  protocols 3 and 4. Data files built from it carry `"source": "get_sensors_raw"` (8d4928e).
+- **P-SEN-2, protocol 3:** `measure sen2-file` (f2564b9). The read period is the largest age of
+  the word, reply uptime less read time (spec 6c0e125), and detection times come from fw
+  (c7d7100; dcc3de6). A board value (0094 (b)): its Table P-1 bytes are printed, and nothing is
+  written to the radio.
+- **P-SEN-3, protocol 4:** `measure sen3-file` (ea0b3a5). The threshold is the larger of 4 x the
+  leakage and the noise. Check 4-a stays open, so the file does not pass, until P-RF-3 is in the
+  build. The CW gap is stated, not judged (e9cf198).
+- **0111:** `net-check` takes a link-local radio as reachable from any source on its link
+  (4c91fe3).
+- **0095, 0106, O6, 0094 (b), 0112:** the encodings are in Table P-1. The texts of preflight,
+  the data files, CALIBRATION.md, the RUNBOOK and the README are now those of the accepted
+  decisions, and the protocols commit is 6c0e125 (this commit).
+- **Tests:** p2_burst judges its 2 ms window on the kernel's arrival stamps (241b370).
+
+## Waiting
+
+- **fw takes the accepted encodings in:** fw/v2 (up to 2626c4f) decodes only P-RX-2, so another
+  stored entry has no effect there yet, and a malformed value is not refused. `calibration add`
+  and the data file commands say so.
+- **The protocol crate's `Command` variants:** `GET_SENSORS_RAW` and `SET_MEASUREMENT_FLAG` go by
+  their codes (`Client::request_code`) until the crate with their variants (fw/v2-m2 for 0x0063)
+  reaches ctl/main. Then ctl switches.
+- **P-RF-3 in the build:** until then P-SEN-3's check 4-a stays open, and its file is written
+  again once `P_rf_off` is set.
+- **Protocol 5 (P-PWR-2):** no data-file command of its own in ctl yet.
 
 ## Not run yet
 
 - **The Linux interface listing of `net-check`** (`getifaddrs`) is compiled by clippy, but has
   not run: og7250's rgate hosts have no Linux lane. macOS ran it.
-- **The live suite on an emulator instance with fw/v2** (backlog g) waits for an instance.
+- **The live suite on an emulator instance with fw/v2** (backlog g) ran on 2026-12-02 (fw/v2
+  85a2c31, rgate job mx65e25p-m5cmini-62173). 11 tests ran and passed. The one that needs a
+  secret (`measure_rx_leaves_the_stored_set_unchanged`) skipped; it runs on the next fresh
+  instance, with a secret set at the job's start.

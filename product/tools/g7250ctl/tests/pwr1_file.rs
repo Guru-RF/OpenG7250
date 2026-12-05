@@ -75,7 +75,7 @@ fn two_runs_give_the_data_file_with_the_mean_per_drive() {
     assert!(text.contains("--entry P-PWR-1=01050000000000100000010320"), "{text}");
     let j = std::fs::read_to_string(d.join(NAME)).unwrap();
     assert!(j.contains("\"value\": {\"sets\":[{\"points\":[{\"drive\":0,\"power_mw\":0},{\"drive\":16,\"power_mw\":259},"), "{j}");
-    assert!(j.contains("\"protocol\": \"measurement-protocols.md 6.2, spec/draft e92b350\""));
+    assert!(j.contains("\"protocol\": \"measurement-protocols.md 6.2, spec/draft 6c0e125\""));
     assert_eq!(j.matches("\"used\":true").count(), 10);
     std::fs::remove_dir_all(&d).unwrap();
 }

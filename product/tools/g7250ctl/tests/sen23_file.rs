@@ -100,7 +100,7 @@ fn protocol4(dir: &Path) {
         *t += &sensorlog::rows(1_797_328_800.0 + ms / 1000.0, ms, label, 0, &w(raw));
         ms += 100.0;
     };
-    (0..20).for_each(|_| row(&mut t, "4.1 0", 400));
+    (0..20).for_each(|_| row(&mut t, "4.1-0", 400));
     (0..50).for_each(|n| row(&mut t, "4.2", if n % 2 == 0 { 10 } else { 12 }));
     (0..6000).for_each(|_| row(&mut t, "4.3", 11));
     std::fs::write(dir.join("log.csv"), t).unwrap();

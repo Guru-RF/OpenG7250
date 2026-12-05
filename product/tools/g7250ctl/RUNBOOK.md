@@ -25,7 +25,7 @@ printed, and decide with ON8ST before going on.
 - Before phase 1, `g7250ctl preflight HOST` (read only) shows the radio's identity and build,
   the record's tx bits, DDC0 rates, status words and TX ranges, the calibration set, the
   session and safety state, and which protocols can start now and why not. A "note:" line is
-  something the radio cannot show (a test build, a proposal not in force): check it on the
+  something the radio cannot show (a test or measurement build, a value from fw or the HIS): check it on the
   bench.
 - Before phase 1, keep the radio's state:
   - `g7250ctl info ADDR`;
@@ -59,14 +59,14 @@ passed; the cap of 0105 item 4 is raised only after the step before it passed (0
 | 2a | DDC0 rate and receive levels | receive only | with P-RX-2 | `p2 rate HOST`, `measure rxlevel` | phases 2, 4a |
 | 3 | P-SEN-1 supply constant (2.2) | none | measurement or release | `measure supply HOST --out supply.csv`, then `measure sen1-file HOST --meta meta.txt --supply supply.csv --out-dir .` (fails until step 7: no power readings) | phase 3a |
 | 3a | Dry run of the keyed steps | none | measurement | `measure pwr` without `--key` | phase 5 |
-| 4 | P-PWR-5 bias (6.1) | keyed, zero I&Q | measurement, cap 5 W | `calibration add --entry P-PWR-5=...` between keyed steps (0112); no logging command yet | phase 6 |
-| 5 | P-SEN-3 leakage (4) | keyed, zero I&Q | measurement, cap 5 W | no command yet (0098) | phase 6 |
+| 4 | P-PWR-5 bias (6.1) | keyed, zero I&Q | measurement, cap 5 W | `calibration add --entry P-PWR-5=...` between keyed steps (a measurement build keys with the stored P-PWR-5, 0112); no logging command yet | phase 6 |
+| 5 | P-SEN-3 leakage (4) | keyed, zero I&Q | measurement, cap 5 W | `measure sensors-log --label 4.1-B` beside each band's key, `--label 4.2` unkeyed, `--label 4.3 --seconds 600`; the analyser and scope readings typed into their files | phase 6 |
 | 6 | P-PWR-1 and P-SEN-1 power to 5 W (6.2, 2.3) | keyed | measurement, cap 5 W | `measure pwr --key --power-limit-mw 5000 --drive-cap 25 --meter --section 6.2` twice, and `--section 2.3` | phase 6 |
 | 7 | Detector kind, reverse power (2.4, 2.5) | keyed | measurement | `measure pwr --key --section 2.4-cw`, `--section 2.4-two_tone --signal two-tone`, `--section 2.5 --load-ohm 25`, `--load-ohm 100` | phase 6 |
 | 8 | P-PWR-1 and P-SEN-1 to the band maximum (6.2, 2.3) | keyed | measurement, cap raised step by step | step 6 again at each cap, `--power-limit-mw` and `--drive-cap` the caps in force | phase 6 |
-| 9 | P-SEN-2 (3) | keyed | measurement | no command yet (0098) | - |
-| 10 | P-PWR-2 (5) | keyed | measurement | no command yet (a board value, 0094) | - |
-| 11 | The data files | none | - | `measure sen1-file --supply ... --power ...` (all 2.3 to 2.5 files), `measure pwr1-file --sweep ...` (all 6.2 files) | phases 3a, 6 |
+| 9 | P-SEN-2 (3) | step 1 unkeyed in a session; 2 to 4 keyed | measurement | `p2 session HOST --seconds 70` beside `measure sensors-log --label 3.1`; the scope times and fw's detection times typed into the sensor file | phases 3, 6 |
+| 10 | P-PWR-2 (5) | keyed | measurement | no ctl command yet (a board value, 0094 (b)) | - |
+| 11 | The data files | none | - | `measure sen1-file --supply ... --power ...` (all 2.3 to 2.5 files), `measure pwr1-file --sweep ...` (all 6.2 files), `measure sen2-file`, then `measure sen3-file` (it needs the P-SEN-1 and P-SEN-2 files) | phases 3a, 6 |
 | 12 | Check and pack | none | - | `measure check DAYDIR/*.json` (each "ok"), then `report day DAYDIR` | end of the session |
 
 **Stop rules for every keyed step (0.2, 0105 item 6, 0109).** Stop the step, and decide with
@@ -129,8 +129,8 @@ Both write into DAYDIR (tb with `-o DAYDIR/tb`), so `report day DAYDIR` holds th
 8. tb stage 4 (keyed conformance, counted) only on a release build with record tx bit 4 = 1.
 9. ctl: `measure check DAYDIR/*.json`, then `report day DAYDIR`.
 
-**The drive before P-PWR-1** (spec a321d95, under review: 0105 item 4 and protocol 6.2
-sharpened).
+**The drive before P-PWR-1** (0105 item 4 as accepted, with the drive-cap byte of spec a321d95;
+protocol 6.2).
 - It is a cap, set with the measurement flag together with the power cap: at most 25 (10 % of
   full scale) at the first setting after a reset.
 - It may be raised only between sessions, after the wattmeter has been read at the cap in
@@ -192,7 +192,13 @@ wait on 0112, 0098 and 0094; `--section` does not accept 6.1, 4, 3 or 5 today.
   point, type the label and what the instruments show, for example `cold supply_v=13.80
   temp_c=21.5`.
 - **Pass:** one CSV row per point, with status packets counted. The raw PA temperature and
-  current columns stay empty until the spec names their command (0098, proposed).
+  current words come from `GET_SENSORS_RAW` (0098): `g7250ctl sensors raw ADDR`, or `measure
+  sensors-log` below.
+- **P-SEN-2 step 1** (protocol 3, read periods; unkeyed, but the radio must read on its own
+  clock, so in a P2 session):
+  `g7250ctl p2 session HOST --seconds 70` in one window, and in another
+  `g7250ctl measure sensors-log HOST --out p-sen-2-3.1.csv --label 3.1 --rate 10 --seconds 60`.
+  The data file follows in phase 6 with the keyed steps 2 to 4 (`measure sen2-file`).
 - **STOP:** no status packets, or registers that do not answer. The tool ends with an error and
   writes no row for that point.
 - **Save:** sen.csv, with the instrument types and serials written next to it.
@@ -309,10 +315,10 @@ wait on 0112, 0098 and 0094; `--section` does not accept 6.1, 4, 3 or 5 today.
 
 ---
 
-## Phase 6: keyed steps, only under 0105 if ON8ST accepts it
+## Phase 6: keyed steps, under 0105
 
-0105 (keyed measurements before calibration) is **proposed, not accepted**. Without it there is
-no phase 6: every keyed value of Annex P waits. If ON8ST accepts it, the phase needs:
+0105 (keyed measurements before calibration) is accepted (ON8ST, 2026-12-05). The keyed values of
+Annex P are measured in a measurement build, under its flag. The phase needs:
 - **Set-up:**
   - a measurement build (0105 item 1);
   - the bench conditions of 0105 item 6: a dummy load rated for the cap on the antenna port in
@@ -348,6 +354,19 @@ no phase 6: every keyed value of Annex P waits. If ON8ST accepts it, the phase n
   `--section 2.4-cw`, then `--section 2.4-two_tone --signal two-tone`. The wattmeter must show
   the same PEP for both. Each CSV goes to `measure sen1-file` as a `--power` of its own
   (repeatable).
+- **P-SEN-3 (protocol 4):** keyed with all-zero DUC samples at full drive for 10 s per band, with
+  `g7250ctl measure sensors-log HOST --out p-sen-3.csv --label 4.1-0 --seconds 10` beside it
+  (here band 0; `4.1-1` for band 1, and so on; at least 20 words). Then `--label 4.2` unkeyed, and `--label 4.3
+  --seconds 600` unkeyed for check 4-c. Type the analyser's leakage per band (at the load) into
+  leakage.csv and the scope's times per unkey into unkeys.csv. Data file, once P-SEN-1 and
+  P-SEN-2 have theirs: `g7250ctl measure sen3-file HOST --meta meta.txt --log p-sen-3.csv
+  --leakage leakage.csv --unkeys unkeys.csv --psen1 P-SEN-1.json --psen2 P-SEN-2.json --kind
+  unit --out-dir .`. Its check 4-a stays open (the file does not pass) until P-RF-3 is in the
+  build; then write it again with `--p-rf-off-mw`.
+- **P-SEN-2 (protocol 3):** the scope's rise times (3.2, 3.4) and the temperature time constant
+  (3.3) go into the sensor file with fw's detection times. Then `g7250ctl measure sen2-file HOST
+  --meta meta.txt --log p-sen-2-3.1.csv --sensors p-sen-2-sensors.csv --out-dir .`, which
+  prints the Table P-1 bytes (a board value).
 - **DUC I&Q under PTT.** A newer reference model (tb/v1.1 8394acd and later), and the
   firmware, end a key that gets no DUC I&Q (the B10.5 underrun). `measure pwr --key` feeds the
   I&Q for the whole key. A key that ends early shows as unkey reason 3 and stops the sweep.

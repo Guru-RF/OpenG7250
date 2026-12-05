@@ -7,7 +7,7 @@
 //!
 //! Inputs:
 //! - the `measure sensors-log` CSV with the forward words (kind 0, index 0) of step 1 per band
-//!   (label `4.1 B`, B the `tx_band` index: keyed, all-zero DUC samples, full drive), the unkeyed
+//!   (label `4.1-B`, B the `tx_band` index: keyed, all-zero DUC samples, full drive), the unkeyed
 //!   noise of step 2 (label `4.2`), and the 600 s of check 4-c (label `4.3`);
 //! - the leakage file: per band `band_index`, `freq_Hz`, `leakage_dBm` (at the load: the
 //!   attenuator added back), `note`;
@@ -36,7 +36,7 @@ pub const T_RESET_WAIT_US: u32 = 2_000_000;
 
 /// The label of step 1's rows for band `b`.
 pub fn step1_label(b: usize) -> String {
-    format!("4.1 {b}")
+    format!("4.1-{b}")
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -212,6 +212,7 @@ enum Cmd {
 #[derive(Subcommand)]
 enum SensorsOp {
     /// The raw ADC word of every sensor, with the time it was read.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl sensors raw ADDR")]
     Raw {
         /// Radio address, `host` or `host:port` (port 7251 by default).
         addr: String,

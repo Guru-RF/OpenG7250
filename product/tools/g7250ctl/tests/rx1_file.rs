@@ -89,7 +89,7 @@ fn a_candidate_that_passed_gives_the_data_file_with_the_entry() {
     let j = std::fs::read_to_string(d.join(NAME)).unwrap();
     for want in [
         "\"parameter\": \"P-RX-2\"",
-        "\"protocol\": \"measurement-protocols.md 1, spec/draft e92b350\"",
+        "\"protocol\": \"measurement-protocols.md 1, spec/draft 6c0e125\"",
         "\"value\": {\"flags\":0,\"tuning_word_offset\":1,\"other_tuning_word\":50331648,\"word_at_offset_19\":7,\"rates\":[{\"rate_index\":3,",
         "\"settings\":\"attenuator 10 dB\"",
         "{\"run\":2,\"f0_hz\":14000000,\"delta_hz\":1000,\"ksps\":96,",

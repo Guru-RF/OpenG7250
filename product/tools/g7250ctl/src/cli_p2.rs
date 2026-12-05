@@ -100,6 +100,7 @@ pub enum P2Cmd {
     /// Run a receive-only session for a while (B5): set-up packets, run, keepalive, stop.
     /// Shows the registers pushed, the High Priority status and the DDC0 packets. Never arms
     /// or keys.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl p2 session HOST --seconds 70")]
     Session {
         #[command(flatten)]
         target: Target,

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 ON8ST
 //! `g7250ctl preflight HOST`: before a radio day, what the radio says about itself (read only),
 //! and from it which protocols of measurement-protocols.md can start now, in the order of 0.1,
-//! and why not otherwise. A reason the radio cannot show (a test build, a proposal not in force)
+//! and why not otherwise. A reason the radio cannot show (a test or measurement build)
 //! is named as such, never guessed.
 
 use std::fmt::Write as _;
@@ -71,9 +71,6 @@ fn keyed(f: &Facts) -> Vec<String> {
     if !f.tx_implemented {
         b.push("record tx bit 1 is 0: TX not implemented in this build".into());
     }
-    if !f.tx_calibrated {
-        b.push("record tx bit 4 is 0: TX not calibrated, every key is refused (the measurement build of 0105 is proposed, not in force)".into());
-    }
     if !f.bands.iter().any(|b| b.max_mw > 0) {
         b.push("no tx_band entry with a maximum above 0 W".into());
     }
@@ -110,6 +107,15 @@ pub fn protocols(f: &Facts) -> Vec<Protocol> {
         supply.push("status_fill: the supply word (bytes 49-50) is not filled".into());
     }
     let waits = |what: &str| vec![what.to_string()];
+    // tx bit 4 = 0: a key needs the measurement flag of a measurement build (0105). Whether this
+    // is one, only an authenticated request shows (`measure flag`), so it is a note, not a block.
+    let flag_note = "record tx bit 4 is 0: each key needs the measurement flag of a measurement build (0105); a release answers measure flag with 16";
+    let keyed_notes = |mut n: Vec<&'static str>| {
+        if !f.tx_calibrated {
+            n.insert(0, flag_note);
+        }
+        n
+    };
     vec![
         p(
             "1.2",
@@ -124,12 +130,18 @@ pub fn protocols(f: &Facts) -> Vec<Protocol> {
         ),
         p("4a", "receive levels per rate (P-SEN-5, provisional)", "measure rxlevel", level, vec![]),
         p("2.2", "P-SEN-1 supply constant (no RF)", "measure supply", supply, vec!["N comes from the HIS (HIS-11), not from the radio"]),
-        p("6.1", "P-PWR-5 bias", "calibration add, between keyed steps", [keyed(f), waits("0112 (bias during 6.1) is proposed, not in force")].concat(), vec![]),
-        p("2.3-2.5", "P-SEN-1 forward and reverse power, detector kind", "measure pwr --key (2.3, 2.4-cw, 2.4-two_tone, 2.5), then measure sen1-file", keyed(f), vec!["the coupler comes from the HIS (HIS-08)"]),
-        p("6.2", "P-PWR-1 drive to power", "measure pwr --key --section 6.2 (twice), then measure pwr1-file", keyed(f), vec![]),
-        p("3", "P-SEN-2 read rates and response", "(no command yet)", [keyed(f), waits("GET_SENSORS_RAW (0098) is proposed, not in force")].concat(), vec![]),
-        p("4", "P-SEN-3 RF while not keyed", "(no command yet)", [keyed(f), waits("GET_SENSORS_RAW (0098) is proposed, not in force")].concat(), vec![]),
-        p("5", "P-PWR-2 limit values (board)", "(no command yet)", [keyed(f), waits("a board value under 0094 (b), proposed: it goes into Table P-1 by a spec change")].concat(), vec![]),
+        p("6.1", "P-PWR-5 bias", "calibration add, between keyed steps", keyed(f), keyed_notes(vec!["a measurement build takes its bias while keyed from P-PWR-5 in the stored set, also when the set is incomplete (0112)"])),
+        p("2.3-2.5", "P-SEN-1 forward and reverse power, detector kind", "measure pwr --key --measurement (2.3, 2.4-cw, 2.4-two_tone, 2.5), then measure sen1-file", keyed(f), keyed_notes(vec!["the coupler comes from the HIS (HIS-08)"])),
+        p("6.2", "P-PWR-1 drive to power", "measure pwr --key --measurement --section 6.2 (twice), then measure pwr1-file", keyed(f), keyed_notes(vec![])),
+        p(
+            "3",
+            "P-SEN-2 read rates and response",
+            "measure sensors-log --label 3.1 (beside p2 session), then measure sen2-file",
+            keyed(f),
+            keyed_notes(vec!["GET_SENSORS_RAW (0098): a firmware without it answers 16", "the detection times come from fw for the build (step 5)"]),
+        ),
+        p("4", "P-SEN-3 RF while not keyed", "measure sensors-log (4.1-B, 4.2, 4.3), then measure sen3-file", keyed(f), keyed_notes(vec!["check 4-a stays open until P-RF-3 (P_rf_off) is in the build"])),
+        p("5", "P-PWR-2 limit values (board)", "(no command yet)", [keyed(f), waits("no ctl command yet for protocol 5; a board value (0094 (b)) goes into Table P-1 by a spec change")].concat(), keyed_notes(vec![])),
     ]
 }
 
@@ -196,10 +208,17 @@ mod tests {
         for s in ["1.2", "4a", "2.2", "2.3-2.5", "6.2"] {
             assert!(by(&f, s).blocked.is_empty(), "{s}: {:?}", by(&f, s).blocked);
         }
-        // What no radio can unblock today.
-        assert!(by(&f, "3").blocked.iter().any(|b| b.contains("0098")));
-        assert!(by(&f, "6.1").blocked.iter().any(|b| b.contains("0112")));
-        assert!(by(&f, "5").blocked.iter().any(|b| b.contains("0094")));
+        // 0098, 0105 and 0112 are accepted: protocols 3, 4 and 6.1 have their commands and notes.
+        for s in ["3", "4", "6.1"] {
+            assert!(by(&f, s).blocked.is_empty(), "{s}: {:?}", by(&f, s).blocked);
+        }
+        assert!(by(&f, "3").notes.iter().any(|n| n.contains("GET_SENSORS_RAW (0098)")));
+        assert!(by(&f, "3").command.contains("sen2-file") && by(&f, "4").command.contains("sen3-file"));
+        assert!(by(&f, "4").notes.iter().any(|n| n.contains("4-a stays open until P-RF-3")));
+        assert!(by(&f, "6.1").notes.iter().any(|n| n.contains("0112")));
+        // Protocol 5 has no ctl command yet.
+        assert!(by(&f, "5").blocked.iter().any(|b| b.contains("no ctl command yet") && b.contains("0094 (b)")));
+        assert!(!by(&f, "6.2").notes.iter().any(|n| n.contains("measurement flag")), "a calibrated radio: no flag note");
         assert!(by(&f, "1.2").notes[0].contains("does not say") && by(&f, "1.2").notes[1].contains("FPGA bus permit"));
     }
 
@@ -208,7 +227,10 @@ mod tests {
         let f = Facts { tx_calibrated: false, ddc0_offered: false, ..ready() };
         assert!(by(&f, "2.2").blocked.is_empty(), "the supply step needs no TX");
         assert!(by(&f, "4a").blocked[0].contains("no P-RX-2 yet, or the FPGA bus gate closed"));
-        assert!(by(&f, "2.3-2.5").blocked.iter().any(|b| b.contains("tx bit 4 is 0")));
+        // tx bit 4 = 0: a key needs a measurement build's flag (0105), which the radio does not
+        // show without the secret: a note, not a block.
+        assert!(by(&f, "2.3-2.5").blocked.is_empty(), "{:?}", by(&f, "2.3-2.5").blocked);
+        assert!(by(&f, "2.3-2.5").notes[0].contains("needs the measurement flag of a measurement build (0105)"));
         assert!(by(&f, "1.2").blocked.is_empty(), "the candidate makes DDC0: not a blocker");
     }
 

@@ -411,7 +411,7 @@ of every sensor, with its read time.
   temperature log and 4's forward words.
 - Each poll is one send, waiting at most one period. A lost reply is counted, not retried, so
   the rate holds. 3.1 is 10 per second for 60 s; 4.3 is 600 s.
-- The label names the protocol step (3.1, 3.3, `4.1 BAND`, 4.2, 4.3). The derivations of
+- The label names the protocol step (3.1, 3.3, `4.1-B` for `tx_band` B, 4.2, 4.3). The derivations of
   protocols 3 and 4 select rows by it, so one file may hold several steps.
 - A data file built from these words carries `"source": "get_sensors_raw"` (0.5). The session
   loggers of protocols 1, 2 and 6 keep `hp_status`.
@@ -452,7 +452,7 @@ bytes for the spec change and writes nothing to the radio, and the file has no `
 P-SEN-1.json --psen2 P-SEN-2.json [--p-rf-off-mw MW] --kind unit|board --out-dir DIR` writes the
 P-SEN-3 data file.
 - **The log** (`measure sensors-log`), forward words (kind 0, index 0) under three labels:
-  - `4.1 B`: step 1 on `tx_band` B, keyed with all-zero DUC samples, at least 20 words;
+  - `4.1-B`: step 1 on `tx_band` B, keyed with all-zero DUC samples, at least 20 words;
   - `4.2`: unkeyed, the noise of step 2;
   - `4.3`: 600 s unkeyed, for check 4-c.
 - **The leakage file:** per band `band_index`, `freq_Hz`, `leakage_dBm` (at the load: the
@@ -536,12 +536,14 @@ harness's RF-path tests (tb/v1.1 readings.py `capture`). It reads only files.
 
 Then, for each protocol of measurement-protocols.md in the order of 0.1, it says "can start" or
 "not now" with the reasons: another session, a fault, no secret, DDC0 not offered (with a
-P-RX-2 already stored: the FPGA bus gate closed, since fw/v2 needs both), a word not filled, TX not calibrated, no band above 0 W, or a proposal not in force (0098, 0105, 0112,
-0094). What the radio cannot show is a "note", never a guess. Exit 3 if a part could not be
+P-RX-2 already stored: the FPGA bus gate closed, since fw/v2 needs both), a word not filled, no
+band above 0 W, or no ctl command yet (protocol 5). What the radio cannot show is a "note",
+never a guess: with `tx` bit 4 = 0, each keyed protocol notes that a key needs the measurement
+flag of a measurement build (0105), which only an authenticated request shows. Exit 3 if a part could not be
 read; it asks for no secret and writes nothing.
 
 `measure check FILE...` checks data files against measurement-protocols.md 0.5 and the value
-forms ctl knows (1.3 P-RX-2, 2.6 P-SEN-1, 6.2 P-PWR-1). It lists every deviation:
+forms ctl knows (1.3 P-RX-2, 2.6 P-SEN-1, 3 P-SEN-2, 4 P-SEN-3, 6.2 P-PWR-1). It lists every deviation:
 - a missing or unknown field, a wrong type, an integer written with a fraction or outside its
   type;
 - the MAC, date and source forms;
@@ -695,8 +697,8 @@ its own confirmation.
   - At each supply setting, type `LABEL supply_set_mV=VALUE dmm_mV=VALUE` (the protocol's
     settings are 11.8, 12.5, 13.2, 13.8, 14.5, 15.2 and 15.8 V). An empty line or `q` ends the
     run.
-  - The tool takes 20 supply words (bytes 49-50) from the High Priority status, since
-    `GET_SENSORS_RAW` (0098) is not in force: source `hp_status`.
+  - The tool takes 20 supply words (bytes 49-50) from the High Priority status of its own
+    session: source `hp_status`. (`GET_SENSORS_RAW`, 0098, is the source of protocols 3 and 4.)
   - Columns: `unix_time`, `label`, `supply_set_mV`, `dmm_mV`, `words`, `raw_mean`, `raw_min`,
     `raw_max`.
 - `measure sen1-file <host> --meta FILE [--supply FILE.csv] [--power FILE.csv...] [--settle-ms MS] [--n-divisor N]
@@ -752,7 +754,7 @@ its own confirmation.
     (the FFT of `measure rx`), whether the offset is the generator's within 10 Hz + 1 ppm, and
     the noise density in dBFS/Hz (median bin).
   - `fs_dbm` is the generator level minus the tone level: the level at ADC full scale, the
-    value P-SEN-5 asks for (Table P-4, proposed 0106). It is left empty on a row with an
+    value P-SEN-5 asks for (Table P-4, 0106). It is left empty on a row with an
     overload, a sample at 90 % of full scale or more, or a tone away from the generator's
     offset; the `note` column says which. The summary per rate shows the mean and spread; the
     fit is offline.

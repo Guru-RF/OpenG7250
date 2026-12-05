@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 ON8ST
 //! The P-PWR-1 data file, drive to forward power (spec analysis/measurement-protocols.md 6.2,
-//! spec/draft e92b350; the encoding of Table P-4, proposed 0106): from the CSVs of the keyed
+//! spec/draft 6c0e125; the encoding of Table P-4, 0106): from the CSVs of the keyed
 //! sweeps (`measure pwr --section 6.2`), the mean power per drive and band, the checks of 6.2,
 //! and the bytes.
 //!

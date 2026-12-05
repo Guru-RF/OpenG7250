@@ -352,7 +352,7 @@ pub enum MeasureCmd {
         /// The operator's meta file: operator, serial, supply_mV, ambient_mC, equipment lines.
         #[arg(long, value_name = "FILE")]
         meta: PathBuf,
-        /// The `measure sensors-log` CSV with steps 1 (label "4.1 B" per tx_band B), 2 (label
+        /// The `measure sensors-log` CSV with steps 1 (label 4.1-B per tx_band B), 2 (label
         /// 4.2, unkeyed) and the 600 s of 4-c (label 4.3).
         #[arg(long, value_name = "FILE")]
         log: PathBuf,
@@ -388,7 +388,7 @@ pub enum MeasureCmd {
         /// The CSV to write; it must not exist.
         #[arg(long, value_name = "FILE")]
         out: PathBuf,
-        /// The protocol step this run logs (3.1, 3.3, 4.1 BAND, 4.2, 4.3): the derivations select
+        /// The protocol step this run logs (3.1, 3.3, 4.1-B for tx_band B, 4.2, 4.3): the derivations select
         /// rows by it.
         #[arg(long, value_name = "TEXT")]
         label: String,
@@ -1275,7 +1275,7 @@ fn sen3_file_cmd(policy: Policy, target: &Target, a: &Sen3Args) -> Outcome {
         .filter(|&r| d.used_log[r])
         .filter_map(|r| log.num(r, "unix_time"))
         .reduce(f64::min)
-        .ok_or((exit::STATUS, format!("no forward words (labels 4.1 B, 4.2, 4.3) in {}", a.log.display())))? as u64;
+        .ok_or((exit::STATUS, format!("no forward words (labels 4.1-B, 4.2, 4.3) in {}", a.log.display())))? as u64;
     let encoded = d.value.encode();
     let unit_kind = a.kind == "unit";
     let f = File {

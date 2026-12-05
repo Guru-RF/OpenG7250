@@ -31,13 +31,12 @@ fn preflight_shows_the_radio_and_what_can_start() {
     let line = |s: &str| text.lines().find(|l| l.starts_with(&format!("  {s} "))).unwrap_or_else(|| panic!("{s}\n{text}")).to_string();
     // DDC0 waits for a P-RX-2 (none stored yet); the candidate of 1.2 is what brings it.
     assert!(line("4a").ends_with("not now"), "{}", line("4a"));
-    for s in ["1.2", "2.2", "2.3-2.5", "6.2"] {
+    for s in ["1.2", "2.2", "2.3-2.5", "6.2", "6.1", "3", "4"] {
         assert!(line(s).ends_with("can start"), "{}", line(s));
     }
-    for s in ["6.1", "3", "4", "5"] {
-        assert!(line(s).ends_with("not now"), "{}", line(s));
-    }
-    assert!(text.contains("- GET_SENSORS_RAW (0098) is proposed, not in force"), "{text}");
+    assert!(line("5").ends_with("not now"), "{}", line("5"));
+    assert!(text.contains("no ctl command yet for protocol 5"), "{text}");
+    assert!(text.contains("GET_SENSORS_RAW (0098): a firmware without it answers 16"), "{text}");
 }
 
 #[test]

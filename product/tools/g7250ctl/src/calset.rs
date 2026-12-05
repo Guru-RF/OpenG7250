@@ -87,11 +87,12 @@ pub fn merge(entries: &[(String, Vec<u8>)], id: &str, value: &[u8]) -> Vec<(Stri
 }
 
 /// Freeze-rule parameters the set holds, and those it lacks, in the order of Annex P.
-/// What storing an entry does on fw/v2: only P-RX-2 is decoded there. Any other entry is stored
-/// but has no effect yet, and a malformed value is not refused, since its encoding is proposed
-/// (0095, 0106), not in force. `None` for P-RX-2.
+/// What storing an entry does on fw/v2: only P-RX-2 is decoded there (up to 2626c4f). The
+/// encodings of the other entries are in force since 0095 and 0106 were accepted (Table P-1),
+/// but until fw takes them in, any other entry is stored without effect and a malformed value is
+/// not refused. `None` for P-RX-2.
 pub fn effect_note(id: &str) -> Option<String> {
-    (id != "P-RX-2").then(|| format!("note: on fw/v2 only P-RX-2 is decoded: {id} is stored but has no effect yet, and a malformed value is not refused (its encoding is proposed, 0095/0106); check its data file with measure check first"))
+    (id != "P-RX-2").then(|| format!("note: on fw/v2 (up to 2626c4f) only P-RX-2 is decoded: {id} is stored but has no effect until fw takes in the accepted encodings (0095, 0106), and a malformed value is not refused there; check its data file with measure check first"))
 }
 
 pub fn freeze_status(entries: &[(String, Vec<u8>)]) -> (Vec<&'static str>, Vec<&'static str>) {
@@ -109,7 +110,7 @@ mod tests {
     #[test]
     fn what_an_entry_does_on_fw_v2() {
         assert_eq!(effect_note("P-RX-2"), None);
-        assert!(effect_note("P-SEN-1").unwrap().contains("P-SEN-1 is stored but has no effect yet"));
+        assert!(effect_note("P-SEN-1").unwrap().contains("P-SEN-1 is stored but has no effect until fw takes in the accepted encodings (0095, 0106)"));
         assert!(effect_note("P-PWR-1").unwrap().contains("a malformed value is not refused"));
     }
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 ON8ST
-//! The P-RX-2 data file (spec analysis/measurement-protocols.md 1, spec/draft e92b350; the
+//! The P-RX-2 data file (spec analysis/measurement-protocols.md 1, spec/draft 6c0e125; the
 //! Table P-1 encoding): from the logic capture of 1.1 (a CSV, one row per captured 0x01 frame),
 //! the candidate parameter file, and the result files of the two `measure rx` runs of 1.2 (the
 //! second after a power cycle, with `--compare`).
