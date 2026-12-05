@@ -684,7 +684,8 @@ impl Mgmt {
                     let complete = c.complete_for(true);
                     r.cal_unheld.clear(); // a new set is validated as a whole (0120 point 5)
                     let id = c.id;
-                    r.logf(&format!("calibration set by {} ({} entries, complete {complete})", rx.src, c.entries.len()));
+                    r.logf(&format!("calibration set by {} ({} entries, the set's part complete {complete})", rx.src,
+                                    c.entries.len()));
                     if let Some((_, v)) = c.entries.iter().find(|(k, _)| k == "P-RX-2") {
                         match crate::prx2::decode(v) {
                             Some(p) => r.logf(&format!("P-RX-2: swap {} invert {} offset {} rates {}", p.swap_iq, p.invert,
@@ -694,8 +695,10 @@ impl Mgmt {
                     }
                     r.cal = Some(c);
                     r.rebuild_record();
+                    // the reply's "TX calibrated" is record tx bit 4 as it now stands: the set's part of the freeze rule
+                    // and the build's board values (P-PWR-2, P-ATU-1; A1.12 item 3, 0094, 0122), not the set alone
                     let mut v = id.to_vec();
-                    v.push(complete as u8);
+                    v.push(r.tx_calibrated() as u8);
                     (st::OK, v, None)
                 }
                 None => (st::INVALID_CONFIG, vec![], None),

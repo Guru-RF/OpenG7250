@@ -30,10 +30,11 @@ class SimulatedSet(unittest.TestCase):
     def test_the_set_holds_every_freeze_parameter_and_that_p_rx_2(self):
         """0094 (b), accepted 5 Dec 2026: a set holds the unit values only (Table P-4's board values are the build's);
         it holds every unit id of the freeze rule."""
-        from testbench.t_mgmt import MODEL_SIMULATED, UNIT_IDS
+        from testbench.t_mgmt import UNIT_IDS
         e = entries(simulated_set())
-        # spec d65c131 (point 7): without the unit ids that have no encoding (P-ATU-1)
-        self.assertEqual(sorted(e), sorted(p for p in FREEZE_SET if p in UNIT_IDS and p not in MODEL_SIMULATED))
+        # spec d65c131 (point 7), 0122: every unit id of the rule, each encoded; P-ATU-1 is a board value
+        self.assertNotIn("P-ATU-1", UNIT_IDS)
+        self.assertEqual(sorted(e), sorted(p for p in FREEZE_SET if p in UNIT_IDS))
         self.assertFalse(set(e) - set(UNIT_IDS), "no board id in a set")
         self.assertEqual(e["P-RX-2"], simulated_prx2())
 
@@ -148,3 +149,35 @@ class StoredSets(unittest.TestCase):
         self.assertEqual([op for op, _ in calls], ["cal.plant", "power.cycle"])
         payload = bytes.fromhex(calls[0][1]["set"])
         self.assertIn(b"earlier build", payload)
+
+
+class AtuBoardValue(unittest.TestCase):
+    """0122 (accepted 6 Dec 2026): P-ATU-1 is a board value. Whether a set completes the rule, and whether the ATU's
+    NOT_CALIBRATED rows are judged, follow the build: the model's build_patu1, an emulator's board_values (unknown:
+    judged as a build without it, as every firmware build until HIS-08 is confirmed)."""
+
+    def ctx(self, ep):
+        from testbench.core import Ctx
+        return Ctx(dict({"radio": {"ip": "192.0.2.1"}}, **ep))
+
+    def test_set_completes_and_board_held(self):
+        from testbench.t_mgmt import set_completes
+        from testbench.t_proposed import board_held
+        model = {"kind": "refmodel", "model": {"build_pwr2": True}}
+        self.assertTrue(set_completes(self.ctx(model)))
+        self.assertFalse(set_completes(self.ctx({"kind": "refmodel", "model": {"build_patu1": False}})))
+        self.assertIs(board_held(self.ctx({"kind": "refmodel", "model": {"build_patu1": False}}), "P-ATU-1"), False)
+        self.assertIs(board_held(self.ctx({"kind": "refmodel", "model": {"build_patu1": False}}), "P-ANT-1"), True)
+        self.assertIs(board_held(self.ctx({"emulator": {}}), "P-ATU-1"), None)
+        self.assertFalse(set_completes(self.ctx({"emulator": {}})))
+        self.assertTrue(set_completes(self.ctx({"emulator": {"board_values": ["P-ATU-1"]}})))
+
+    def test_atu_rows_judged_without_p_atu_1(self):
+        from testbench.t_tx_locked import atu_not_held
+        c = self.ctx({"kind": "refmodel", "model": {}})
+        self.assertFalse(atu_not_held(c))
+        self.assertIn("needs a build without P-ATU-1", c.parts[-1])
+        self.assertTrue(atu_not_held(self.ctx({"kind": "refmodel", "model": {"build_patu1": False}})))
+        c = self.ctx({"emulator": {}})
+        self.assertTrue(atu_not_held(c))
+        self.assertIn("judged as a build without it", c.notes[-1])

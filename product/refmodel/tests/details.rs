@@ -646,15 +646,16 @@ fn an_entry_with_no_encoding_gets_48_point_7() {
     assert_eq!(b.plain(A, GET_CALIBRATION, &[]).p, before, "nothing changed");
 }
 
-/// Spec point 7: a set of the encoded unit values completes the rule on the model, which simulates P-ATU-1 itself
-/// (the one unit id without an encoding); before the set, P-ATU-1 is not held.
+/// Spec point 7 and 0122: a set of the encoded unit values completes the rule where the build holds the board values,
+/// P-ATU-1 among them since 0122 (the model's build holds it: a simulated build value); a build without P-ATU-1 stays
+/// locked with the same set.
 #[test]
 fn a_set_of_encoded_entries_unlocks_the_model_with_p_atu_1_simulated() {
-    use g7250_refmodel::radio::{FREEZE_EXTRA, FREEZE_SET, MODEL_SIMULATED, UNIT_IDS};
+    use g7250_refmodel::radio::{FREEZE_EXTRA, FREEZE_SET, UNIT_IDS};
     let mut b = Bench::new(Config { rx_params: false, ..Config::default() });
-    assert!(!b.r.tx_calibrated() && !b.r.holds("P-ATU-1"));
+    assert!(!b.r.tx_calibrated() && b.r.holds("P-ATU-1"), "0122: the build holds P-ATU-1, the set does not");
     let ids: Vec<&str> = FREEZE_SET.iter().chain(FREEZE_EXTRA.iter()).copied()
-        .filter(|p| UNIT_IDS.contains(p) && !MODEL_SIMULATED.contains(p)).collect();
+        .filter(|p| UNIT_IDS.contains(p)).collect();
     assert!(ids.contains(&"P-SEN-6") && !ids.contains(&"P-ATU-1"), "{ids:?}");
     let entries: Vec<(&str, Vec<u8>)> = ids.iter().map(|p| (*p, if *p == "P-RX-2" { g7250_refmodel::prx2::simulated() }
         else { g7250_refmodel::encodings::simulated(p).expect(p) })).collect();
@@ -662,6 +663,13 @@ fn a_set_of_encoded_entries_unlocks_the_model_with_p_atu_1_simulated() {
     assert_eq!(r.status, st::OK);
     assert_eq!(r.p.last(), Some(&1), "complete");
     assert!(b.r.tx_calibrated() && b.r.holds("P-ATU-1"));
+    // a build without P-ATU-1: the same set leaves TX locked and the ATU unknown (0122 point 4)
+    let mut c = Bench::new(Config { rx_params: false, build_patu1: false, ..Config::default() });
+    let r = c.req(A, SET_CALIBRATION, &cal(&entries));
+    assert_eq!((r.status, r.p.last()), (st::OK, Some(&0)), "the reply's TX calibrated follows tx bit 4");
+    assert!(!c.r.tx_calibrated() && !c.r.holds("P-ATU-1") && c.r.atu_state() == 5);
+    // P-ATU-1 in a set: 48 as a board id (0122 point 3)
+    assert_eq!(c.req(A, SET_CALIBRATION, &cal(&[("P-ATU-1", vec![1])])).status, st::INVALID_CONFIG);
 }
 
 /// 0102 point 4: TLM_PA_TEMP follows the stored P-SEN-6's law; without P-SEN-6 there is none.
@@ -734,9 +742,9 @@ fn limit_fwd_power_against_the_loosest_band_0118() {
 }
 
 fn encoded_set(sen3_mw: u32, sen6: Option<Vec<u8>>) -> Vec<u8> {
-    use g7250_refmodel::radio::{FREEZE_EXTRA, FREEZE_SET, MODEL_SIMULATED, UNIT_IDS};
+    use g7250_refmodel::radio::{FREEZE_EXTRA, FREEZE_SET, UNIT_IDS};
     let mut e: Vec<(&str, Vec<u8>)> = FREEZE_SET.iter().chain(FREEZE_EXTRA.iter()).copied()
-        .filter(|p| UNIT_IDS.contains(p) && !MODEL_SIMULATED.contains(p))
+        .filter(|p| UNIT_IDS.contains(p))
         .map(|p| (p, if p == "P-RX-2" { g7250_refmodel::prx2::simulated() } else { g7250_refmodel::encodings::simulated(p).unwrap() }))
         .collect();
     for (k, v) in e.iter_mut() {

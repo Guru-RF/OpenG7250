@@ -4,7 +4,17 @@
 
 All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 
-## After 1.0 (2026-11-21 to 2026-12-05; not a version)
+## After 1.1 (from 2026-12-06; not a version)
+
+- 0122 accepted by ON8ST on 2026-12-06 (proposal (b)).
+- 0122 (accepted 2026-12-06): P-ATU-1 is a board value, built into the firmware like P-ANT-1, never
+  data of a set; a set entry for it gets 48 as a board id; tuned states stay in RAM (0103). Table
+  P-1 (P-ATU-1), Table P-4's paragraph on values with no encoding.
+
+## 1.1 — version 1.1, 2026-12-06 (tag `spec-v1.1`, tag object `9fb579a` on `ebe02c9`)
+
+Decisions 0067–0121, all accepted by ON8ST between 2026-11-22 and 2026-12-05, the editorial
+changes and the tools below. Tagged on 2026-12-06 on ON8ST's go.
 
 - 0067, 0068, 0069, 0070 and 0071 accepted by ON8ST on 2026-11-22, as they stand at `f3c15c1`.
 - The 0067 addenda (log words; full store, status 64) and the 0068 addendum (build readings)

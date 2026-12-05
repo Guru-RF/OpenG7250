@@ -213,6 +213,9 @@ pub struct Config {
     /// The build's P-RF-3 (a board value, 0094 (b)): (mode, P_rf_off mW), mode 0 threshold, 1 guard time; None: a
     /// build without it. 0119 joins P-SEN-3's threshold to it (--build-prf3 mode0:<mW>|mode1|off, default mode1).
     pub build_prf3: Option<(u8, u32)>,
+    /// 0122: whether this build holds P-ATU-1 (a board value; --build-patu1 on|off, default on). Without it the ATU
+    /// stays bypassed with its latches unwritten (ATU_STATE 5) and TX stays locked (A1.12 item 3).
+    pub build_patu1: bool,
     /// The TX IQ underrun unkey of B10.5 (reason 3): on by default since the bench feeds DUC I&Q wherever it keys
     /// PTT (step 3 of the coordinator's plan, 30 Nov 2026); --underrun off turns it off.
     pub underrun: bool,
@@ -254,6 +257,7 @@ impl Default for Config {
             measurement_build: false,
             build_pwr2: true,
             build_prf3: Some((1, 0)),
+            build_patu1: true,
             underrun: true,
             relays_settle: false,
             t_rf_off_ms: 0,
@@ -631,15 +635,12 @@ pub const FREEZE_SET: [&str; 19] = [
     "P-PWR-5", "P-SEN-1", "P-SEN-2", "P-SEN-3", "P-SEN-4", "P-SEN-6", "P-TIM-1", "P-TIM-2",
     "P-TX-1", "P-ATU-1",
 ];
-/// Unit ids with no encoding in Annex P (spec d65c131): a set holding one gets 48 (A1.12 item 1), so no set can
-/// hold it. The model simulates it itself once the set completes the rest of the rule (spec point 7: "simulate them
-/// in the reference model, not through the set"); on a firmware tx bit 4 stays 0 until it has an encoding.
-pub const MODEL_SIMULATED: [&str; 1] = ["P-ATU-1"];
+
 /// 0094 (b) items 2 and 6: the unit ids, the only ones a calibration set may hold (P-SEN-3, P-RF-2 and, spec
 /// 7de364e, P-SEN-6 "unit or board" until a spec change marks them board); the others are board values the build
 /// holds or ids marked "-", never data of a set.
-pub const UNIT_IDS: [&str; 9] = ["P-RX-2", "P-SEN-1", "P-SEN-5", "P-PWR-1", "P-PWR-5", "P-ATU-1", "P-SEN-3", "P-RF-2",
-                                 "P-SEN-6"];
+/// 0122 (accepted 6 Dec 2026): P-ATU-1 is a board value, held by the build (build_patu1), never data of a set.
+pub const UNIT_IDS: [&str; 8] = ["P-RX-2", "P-SEN-1", "P-SEN-5", "P-PWR-1", "P-PWR-5", "P-SEN-3", "P-RF-2", "P-SEN-6"];
 /// Annex P freeze rule as amended by 0042 (P-RX-2) and 0050 (P-SYS-9).
 pub const FREEZE_EXTRA: [&str; 3] = ["P-ANT-1", "P-RX-2", "P-SYS-9"];
 /// Every parameter id of Table P-1.
@@ -665,16 +666,16 @@ impl Calibration {
         if !p94 {
             return self.complete();
         }
-        FREEZE_SET.iter().chain(FREEZE_EXTRA.iter()).filter(|p| UNIT_IDS.contains(p) && !MODEL_SIMULATED.contains(p))
+        FREEZE_SET.iter().chain(FREEZE_EXTRA.iter()).filter(|p| UNIT_IDS.contains(p))
             .all(|p| self.has(p))
     }
     /// The simulated set, unit ids only under 0094 (b) (a set may hold nothing else, 0094 point 6).
     pub fn simulated_for(p94: bool) -> Self {
         let mut c = Self::simulated();
         if p94 {
-            // unit ids only (0094 point 6), and only those that decode (spec d65c131): a test that reads this set
-            // back and writes it again (a put-back) gets 0
-            c.entries.retain(|(k, _)| UNIT_IDS.contains(&k.as_str()) && !MODEL_SIMULATED.contains(&k.as_str()));
+            // unit ids only (0094 point 6; P-ATU-1 a board value since 0122), each in its encoding: a test that reads
+            // this set back and writes it again (a put-back) gets 0
+            c.entries.retain(|(k, _)| UNIT_IDS.contains(&k.as_str()));
         }
         c
     }
@@ -724,7 +725,7 @@ impl Radio {
         } else {
             None
         };
-        let record = cap::build(&cfg, cal.as_ref().map_or(false, |c| c.complete_for(true)) && cfg.build_pwr2, cal.as_ref().map_or(false, |c| c.has("P-RX-2")));
+        let record = cap::build(&cfg, cal.as_ref().map_or(false, |c| c.complete_for(true)) && cfg.build_pwr2 && cfg.build_patu1, cal.as_ref().map_or(false, |c| c.has("P-RX-2")));
         let persistent = [cfg.builtin_tx_time_ms, cfg.builtin_fwd_power_mw, cfg.builtin_swr_s2,
                           cfg.builtin_pa_temp_t3_mc];
         let mut r = Radio {
@@ -1016,15 +1017,13 @@ impl Radio {
     /// Whether a value is held: under 0094 (b) a unit id by the set, P-PWR-2 by the build (build_pwr2), any other
     /// board id by the build (built in); else by the set.
     pub fn holds(&self, id: &str) -> bool {
-        if MODEL_SIMULATED.contains(&id) {
-            return self.tx_calibrated(); // simulated by the model once the set completes the rest of the rule
-        }
         if UNIT_IDS.contains(&id) {
             return self.has_param(id);
         }
         match id {
             "P-PWR-2" => self.cfg.build_pwr2,
             "P-RF-3" => self.cfg.build_prf3.is_some(),
+            "P-ATU-1" => self.cfg.build_patu1, // 0122: a board value the build holds
             _ => true,
         }
     }
@@ -1073,7 +1072,7 @@ impl Radio {
     /// Rebuild the record after a calibration change; only while no session runs (A1.12 item 1).
     pub fn rebuild_record(&mut self) {
         // 0094 (b): tx bit 4 needs the unit values in the set and the board values in the build
-        let complete = self.held_cal().map_or(false, |c| c.complete_for(true)) && self.cfg.build_pwr2;
+        let complete = self.held_cal().map_or(false, |c| c.complete_for(true)) && self.cfg.build_pwr2 && self.cfg.build_patu1;
         self.record = cap::build(&self.cfg, complete, self.has_param("P-RX-2"));
         // 0095: a P-SEN-1 of Table P-2 fills cal_info, cal_supply_c, cal_power and coupler (B4.8; B4.7)
         let sen1 = self.cal.as_ref().and_then(|c| c.entries.iter().find(|(k, _)| k == "P-SEN-1"))

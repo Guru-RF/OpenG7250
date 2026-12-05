@@ -477,11 +477,13 @@ def write_answer(h, reg_, v):
 
 
 def board_held(ctx, pid: str) -> bool | None:
-    """A board value of Table P-1 (P-ANT-1, P-RF-4): under 0094 (b), accepted 5 Dec 2026, the build holds it, not the
+    """A board value of Table P-1 (P-ANT-1, P-RF-4, P-ATU-1 since 0122): under 0094 (b), accepted 5 Dec 2026, the build holds it, not the
     calibration set. The reference model's build holds every board value; an emulator's build says which it holds in
     its endpoint (emulator.board_values); None where that is not given."""
     from .core import is_model
     if is_model(ctx.endpoint):
+        if pid == "P-ATU-1":  # 0122: the model's build_patu1 (--build-patu1), default on
+            return bool((ctx.endpoint.get("model") or {}).get("build_patu1", True))
         return True
     vals = (ctx.endpoint.get("emulator") or {}).get("board_values")
     return None if vals is None else pid in vals
@@ -544,44 +546,59 @@ def t_b8_22(ctx: Ctx):
 @test("T-B8-23", whole=True)
 def t_b8_23(ctx: Ctx):
     """Before P-ATU-1, ATU_MODE = 1 gets NOT_CALIBRATED; with a simulated P-ATU-1, ATU_MODE 1 and 0 give ATU_STATE 1
-    and 0; while keyed KEYED; an ATU_STATE 4 ends at the next in/out change (A3.9b; 0100). One model gives one half,
-    as T-B8-22."""
+    and 0; while keyed KEYED; an ATU_STATE 4 ends at the next in/out change (A3.9b; 0100). P-ATU-1 is a board value
+    (0122, accepted 6 Dec 2026): "before" is a build without it (the endpoint's build_patu1 false on the reference
+    model, emulator.board_values elsewhere), "with" a build that holds it (on the model a simulated build value); the
+    keyed steps need an arm (record tx bit 4 = 1), a part elsewhere, as T-B8-22."""
     from .t_atu import ATU_STATE, ATU_TUNE, atu_state
+    from .t_mgmt import SIM_NOTE, tx_bit4
+    held = board_held(ctx, "P-ATU-1")
+    if held is None:  # no firmware build holds it until HIS-08 is confirmed on the radio (0122 point 4)
+        ctx.notes.append("the endpoint does not say whether the build holds P-ATU-1 (emulator.board_values): judged as a "
+                         "build without it, as every firmware build is until HIS-08 is confirmed (0122 point 4)")
     with Host(ctx.net) as h:
-        if not has_param(h, "P-ATU-1"):
+        if not held:
             session(h)
             ctx.eq("before P-ATU-1: ATU_MODE = 1 gets NOT_CALIBRATED", write_answer(h, ATU_MODE, 1)[1], "NOT_CALIBRATED")
             h.stop()
-            ctx.part("with P-ATU-1 (ATU_STATE, KEYED, the end of a 4): run on an unlocked model too")
+            ctx.part("with P-ATU-1 (ATU_STATE, KEYED, the end of a 4): needs a build that holds P-ATU-1")
             return
         if ctx.kind == "refmodel":
-            from .t_mgmt import SIM_NOTE
             ctx.notes.append(SIM_NOTE)
-        o = owner(ctx, h)
+        armed = tx_bit4(h) == 1
+        if armed:
+            o = owner(ctx, h)
+        else:  # no arm: a plain session (Owner.setup blocks where TX is locked); ATU_MODE needs the owner only
+            session(h)
         write_answer(h, ATU_MODE, 1)
         ctx.eq("ATU_MODE 1: ATU_STATE 1", atu_state(h), 1)
         write_answer(h, ATU_MODE, 0)
         ctx.eq("ATU_MODE 0: ATU_STATE 0", atu_state(h), 0)
-        o.set(ptt=True)
-        o.idle(0.1)
-        ctx.eq("keyed: ATU_MODE = 1 gets KEYED", write_answer(h, ATU_MODE, 1)[1], "KEYED")
-        o.set(ptt=False)
-        o.idle(0.1)
-        from .t_m3_faults import wait_radio
-        ctx.fixture("atu.sim", result="none")
-        try:
-            wait_radio(o, 2.2)
-            o.write([(ATU_TUNE, 1)])
-            o.idle(0.2)
-            o.write([(ATU_TUNE, 0)])  # an abort: ATU_STATE 4
-            o.idle(0.1)
-            ctx.eq("an aborted cycle: ATU_STATE 4", atu_state(h), 4)
-            write_answer(h, ATU_MODE, 1)
-            ctx.eq("the next in/out change ends the 4: ATU_STATE 1", atu_state(h), 1)
-        finally:
-            ctx.fixture("atu.sim", result="tuned")
+        if not armed:
             h.stop()
-    ctx.part("before P-ATU-1 (NOT_CALIBRATED): run on a locked model too")
+            ctx.part("keyed: ATU_MODE gets KEYED, and an ATU_STATE 4 ends at the next in/out change: need an arm "
+                     "(record tx bit 4 = 1)")
+        else:
+            o.set(ptt=True)
+            o.idle(0.1)
+            ctx.eq("keyed: ATU_MODE = 1 gets KEYED", write_answer(h, ATU_MODE, 1)[1], "KEYED")
+            o.set(ptt=False)
+            o.idle(0.1)
+            from .t_m3_faults import wait_radio
+            ctx.fixture("atu.sim", result="none")
+            try:
+                wait_radio(o, 2.2)
+                o.write([(ATU_TUNE, 1)])
+                o.idle(0.2)
+                o.write([(ATU_TUNE, 0)])  # an abort: ATU_STATE 4
+                o.idle(0.1)
+                ctx.eq("an aborted cycle: ATU_STATE 4", atu_state(h), 4)
+                write_answer(h, ATU_MODE, 1)
+                ctx.eq("the next in/out change ends the 4: ATU_STATE 1", atu_state(h), 1)
+            finally:
+                ctx.fixture("atu.sim", result="tuned")
+                h.stop()
+    ctx.part("before P-ATU-1 (NOT_CALIBRATED): " + BOARD_BEFORE.format(pid="P-ATU-1"))
 
 
 @test("T-A3-67")
@@ -1292,9 +1309,8 @@ def encoded_entries(sen3_mw: int | None = None, sen6: bytes | None = None) -> di
     P-SEN-3's threshold (its first u32, mW) or P-SEN-6 replaced where given."""
     from .encodings import simulated
     from .mgmt import FREEZE_SET
-    from .t_mgmt import MODEL_SIMULATED, UNIT_IDS, simulated_prx2
-    e = {p: (simulated_prx2() if p == "P-RX-2" else simulated(p)) for p in FREEZE_SET
-         if p in UNIT_IDS and p not in MODEL_SIMULATED}
+    from .t_mgmt import UNIT_IDS, simulated_prx2
+    e = {p: (simulated_prx2() if p == "P-RX-2" else simulated(p)) for p in FREEZE_SET if p in UNIT_IDS}
     if sen3_mw is not None:
         e["P-SEN-3"] = _u32(sen3_mw) + e["P-SEN-3"][4:]
     if sen6 is not None:

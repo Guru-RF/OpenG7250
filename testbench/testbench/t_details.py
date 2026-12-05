@@ -542,7 +542,7 @@ def _t_a1_96_0094(ctx, s, c, conf: dict, build: bool):
     ctx.eq("a set holding P-SEN-6 in its Table P-4 encoding (a unit value until marked board; spec 7de364e): 0",
            r["status"] if r else None, 0)
     r = c.authed("SET_CALIBRATION", s, calibration_payload({"P-RX-2": simulated_prx2(), "P-ATU-1": b"\x01"}))
-    ctx.eq("a set holding P-ATU-1, a unit value with no encoding (it does not decode, whatever its bytes): 48",
+    ctx.eq("a set holding P-ATU-1, a board value since 0122 (never data of a set): 48",
            r["status"] if r else None, 48)
     r = c.authed("SET_CALIBRATION", s, simulated_set(ctx))
     if ctx.eq("SET_CALIBRATION of the simulated set (encoded unit values only: 0094, spec d65c131): 0",

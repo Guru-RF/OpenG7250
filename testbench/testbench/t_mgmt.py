@@ -252,30 +252,32 @@ def simulated_prx2() -> bytes:
     return v
 
 
-UNIT_IDS = ("P-RX-2", "P-SEN-1", "P-SEN-5", "P-PWR-1", "P-PWR-5", "P-ATU-1", "P-SEN-3", "P-RF-2",
-            "P-SEN-6")  # 0094 items 2, 6; P-SEN-6 "unit or board" (spec 7de364e)
+UNIT_IDS = ("P-RX-2", "P-SEN-1", "P-SEN-5", "P-PWR-1", "P-PWR-5", "P-SEN-3", "P-RF-2",
+            "P-SEN-6")  # 0094 items 2, 6; P-SEN-6 "unit or board" (spec 7de364e); P-ATU-1 a board value (0122)
 
 
-MODEL_SIMULATED = ("P-ATU-1",)  # the unit ids with no encoding in Annex P (spec d65c131): no set can hold one
-SIM_NOTE = ("P-ATU-1 simulated by the reference model: it has no encoding, so no calibration set can hold it (spec "
-            "d65c131, point 7); the model holds it itself once the set completes the rest of the freeze rule. This step "
-            "is the model's simulation, not a firmware result: on a firmware record tx bit 4 stays 0")
+SIM_NOTE = ("P-ATU-1 is a board value (0122, accepted 6 Dec 2026), never data of a set: the reference model's build holds "
+            "it as a simulated build value, as P-ANT-1 and P-RF-4. A firmware build holds it once HIS-08 is confirmed on "
+            "the radio; until then tx bit 4 stays 0 there (0122 point 4). This step rests on the model's simulated build "
+            "value, not a firmware result")
 
 
 def set_completes(ctx) -> bool:
-    """Whether a set of encoded entries can complete the freeze rule here: on the reference model only, which simulates
-    P-ATU-1 (MODEL_SIMULATED); on a firmware, tx bit 4 stays 0 until P-ATU-1 has an encoding (spec point 7)."""
-    return getattr(ctx, "kind", None) == "refmodel"
+    """Whether a set of the encoded unit values can complete the freeze rule here: where the build holds the board
+    values, P-ATU-1 among them since 0122 (the model's build_patu1; an emulator's emulator.board_values; False where
+    not known)."""
+    from .t_proposed import board_held
+    return board_held(ctx, "P-ATU-1") is True
 
 
 def simulated_set(ctx=None) -> bytes:
     """The simulated calibration set: the unit ids of the freeze rule (0094 (b), accepted 5 Dec 2026: a set holds unit
-    values only, point 6), each in its Annex P encoding. The ids with no encoding (P-ATU-1) are left out: such a value
-    does not decode whatever its bytes, and the whole set would get 48 (spec d65c131, point 7)."""
+    values only, point 6), each in its Annex P encoding (spec d65c131, point 7). P-ATU-1 is a board value since 0122,
+    never data of a set."""
     # P-RX-2 in the encoding of Table P-1 (0060); P-SEN-1, P-PWR-2 and the Table P-4 values (P-SEN-6 among them) in
     # theirs (testbench/encodings.py, the same values as the reference model's own set)
     from .encodings import simulated
-    ids = [p for p in FREEZE_SET if p in UNIT_IDS and p not in MODEL_SIMULATED]
+    ids = [p for p in FREEZE_SET if p in UNIT_IDS]
     return calibration_payload({p: (simulated_prx2() if p == "P-RX-2" else simulated(p)) for p in ids},
                                date=1_763_683_200)
 
@@ -315,23 +317,23 @@ def _t_a1_63(ctx, c, h, s, saved):
         r = c.authed("SET_CALIBRATION", s, simulated_set(ctx))
         ctx.eq("the simulated set (every encoded unit value of the freeze rule): 0", r["status"] if r else None, 0)
         set_id = r["payload"][:32] if r else b""
-        if set_completes(ctx):  # the reference model simulates P-ATU-1 (spec point 7)
+        if set_completes(ctx):  # the build holds P-ATU-1 (0122; on the model a simulated build value)
             ctx.notes.append(SIM_NOTE)
-            ctx.eq("reply: TX calibrated (P-ATU-1 simulated by the model)", r["payload"][32:33] if r else None, b"\x01")
-            ctx.eq("record tx bit 4 = 1 from the next session (P-ATU-1 simulated by the model)", tx_bit4(h), 1)
+            ctx.eq("reply: TX calibrated (the build holds P-ATU-1)", r["payload"][32:33] if r else None, b"\x01")
+            ctx.eq("record tx bit 4 = 1 from the next session", tx_bit4(h), 1)
             t = identify(ctx, c)
             ctx.eq("IDENTIFY tag 20 (I-7)", t.get(20), b"\x01")
             ctx.eq("IDENTIFY tag 21 set id", t.get(21, b"")[:32], set_id)
             st = arm_once(ctx, h)
             ctx.eq("with bit 4 = 1 the arm is accepted (T-B10-41)", None if st is None else st & 0xF, 1)
-        else:  # the freeze rule names P-ATU-1, which no set can hold yet
-            ctx.eq("reply: not TX calibrated (P-ATU-1 has no encoding: the freeze rule cannot be met)",
+        else:  # the freeze rule names P-ATU-1, a board value this build does not hold (0122 point 4)
+            ctx.eq("reply: not TX calibrated (the build does not hold P-ATU-1: the freeze rule cannot be met)",
                    r["payload"][32:33] if r else None, b"\x00")
             ctx.eq("record tx bit 4 stays 0 (freeze rule)", tx_bit4(h), 0)
             t = identify(ctx, c)
             ctx.eq("IDENTIFY tag 21 set id", t.get(21, b"")[:32], set_id)
-            ctx.part("with bit 4 = 1 the arm is accepted: no set can complete the freeze rule on a firmware until P-ATU-1 "
-                     "has an encoding (spec d65c131, point 7)")
+            ctx.part("with bit 4 = 1 the arm is accepted: no set completes the freeze rule while the build does not hold "
+                     "P-ATU-1 (0122 point 4; a firmware build holds it once HIS-08 is confirmed)")
         h.stop()
         from .t_store import reset_done, state_before
         before = state_before(c)
@@ -345,7 +347,7 @@ def _t_a1_63(ctx, c, h, s, saved):
             s = new
         g = c.req("GET_CALIBRATION")
         ctx.eq("FACTORY_RESET keeps the set", g["payload"][:32] if g else None, set_id)
-        ctx.eq("tx bit 4 still 1", tx_bit4(h), 1)
+        ctx.eq("tx bit 4 as before the reset (the set kept)", tx_bit4(h), 1 if set_completes(ctx) else 0)
         r = c.authed("CLEAR_CALIBRATION", s)
         ctx.eq("CLEAR_CALIBRATION: 0", r["status"] if r else None, 0)
         ctx.eq("tx bit 4 = 0 from the next session", tx_bit4(h), 0)
@@ -406,7 +408,7 @@ def _t_a1_65(ctx, s, c):
             return
         if not set_completes(ctx):
             ctx.part("the ranges in force while armed: an arm needs a set that completes the freeze rule, which no set "
-                     "can on a firmware until P-ATU-1 has an encoding (spec d65c131, point 7)")
+                     "does while the build does not hold P-ATU-1 (0122 point 4)")
             return
         ctx.notes.append(SIM_NOTE)
         # 0084 (accepted 5 Dec 2026): a band whose limit in force is 0 W is not a transmit range in force; GET_CONFIG tag 8 gives

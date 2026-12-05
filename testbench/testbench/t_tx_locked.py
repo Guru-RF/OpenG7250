@@ -161,6 +161,22 @@ def t_b10_03(ctx):
                      "MAINTENANCE: not reachable with TX frozen; host tests")
 
 
+def atu_not_held(ctx) -> bool:
+    """0122 (accepted 6 Dec 2026): P-ATU-1 is a board value, so ATU_TUNE's NOT_CALIBRATED and ATU_STATE 5 follow the
+    build, not record tx bit 4. True where the build does not hold it (these rows are judged); else a part, since a
+    radio with tx bit 4 = 0 whose build holds P-ATU-1 answers NOT_ARMED and its ATU state."""
+    from .t_proposed import BOARD_BEFORE, board_held
+    held = board_held(ctx, "P-ATU-1")
+    if held is None:  # no firmware build holds it until HIS-08 is confirmed on the radio (0122 point 4)
+        ctx.notes.append("the endpoint does not say whether the build holds P-ATU-1 (emulator.board_values): judged as a "
+                         "build without it, as every firmware build is until HIS-08 is confirmed (0122 point 4)")
+        return True
+    if held is False:
+        return True
+    ctx.part("ATU_TUNE NOT_CALIBRATED and ATU_STATE 5: " + BOARD_BEFORE.format(pid="P-ATU-1") + " (0122)")
+    return False
+
+
 @test("T-B10-41")
 def t_b10_41(ctx):
     with host(ctx) as h:
@@ -176,10 +192,11 @@ def t_b10_41(ctx):
             ctx.eq("state stays 0", st & 0xF, 0)
             ctx.eq("generation unchanged", st >> 24, (before or 0) >> 24)
             ctx.eq("reject reason NOT_CALIBRATED (12)", (st >> 8) & 0xFF, NOT_CALIBRATED_ARM)
-        for label in ("unarmed", "after the refused arm"):
-            ws = write_status(h.write([(ATU_TUNE, 1)]))
-            ctx.check(f"ATU_TUNE = 1 {label}: NOT_CALIBRATED", any(a == ATU_TUNE and r == "NOT_CALIBRATED" for a, _, r in ws), str(ws))
-        ctx.eq("ATU_STATE 5 (unknown, Annex P)", value(h.write([(ATU_STATE, 0)]), ATU_STATE), 5)
+        if atu_not_held(ctx):
+            for label in ("unarmed", "after the refused arm"):
+                ws = write_status(h.write([(ATU_TUNE, 1)]))
+                ctx.check(f"ATU_TUNE = 1 {label}: NOT_CALIBRATED", any(a == ATU_TUNE and r == "NOT_CALIBRATED" for a, _, r in ws), str(ws))
+            ctx.eq("ATU_STATE 5 (unknown, Annex P)", value(h.write([(ATU_STATE, 0)]), ATU_STATE), 5)
         if has_obs(ctx):
             safe(ctx, "after the arm and ATU_TUNE")
         h.stop()
@@ -254,7 +271,8 @@ def t_l07(ctx):
         ans = h.write([(ATU_STATE, 0)])
         ctx.eq("ATU_STATE read by a write: READ_ONLY (B8.4a)", [r for _, _, r in write_status(ans)], ["READ_ONLY"])
         st = value(ans, ATU_STATE)
-        ctx.eq("ATU_STATE 5 (unknown) while P-ATU-1 is not set (A3.9b; 0032)", st, 5)
+        if atu_not_held(ctx):
+            ctx.eq("ATU_STATE 5 (unknown) while P-ATU-1 is not set (A3.9b; 0032)", st, 5)
         if st == 5:
             ans = h.write([(ATU_TUNE, 1)])
             ctx.eq("ATU_TUNE = 1 rejected NOT_CALIBRATED before NOT_ARMED (A3.9b item 1)",

@@ -54,6 +54,7 @@ fn main() {
             "--tx" => cfg.calibrated = v == "unlocked",
             // 0094 (b): whether the build holds the board values S2 and T3 (P-PWR-2); only with --proposed 0094
             "--build-pwr2" => cfg.build_pwr2 = match v.as_str() { "on" => true, "off" => false, o => panic!("--build-pwr2 on|off, not {o}") },
+            "--build-patu1" => cfg.build_patu1 = match v.as_str() { "on" => true, "off" => false, o => panic!("--build-patu1 on|off, not {o}") },
             // the build's P-RF-3 (0119): mode0:<P_rf_off mW>, mode1 (the default) or off (a build without it)
             "--build-prf3" => cfg.build_prf3 = parse_prf3(&v).unwrap_or_else(|| panic!("--build-prf3 mode0:<mW>|mode1|off, not {v}")),
             // calibration set at start: none (DDC0 not offered, TX frozen), rx (P-RX-2 only: DDC0
@@ -188,6 +189,7 @@ fn main() {
                               // the PA transfer the model simulates (P-PWR-1's stand-in): P = pa_full_mw x (drive / 255)^2
                               ("pa_full_mw", J::Num(g7250_refmodel::pa::P_FULL_MW)),
                               ("build_pwr2", J::Bool(cfg.build_pwr2)),
+                              ("build_patu1", J::Bool(cfg.build_patu1)),
                               ("build_prf3", match cfg.build_prf3 { None => J::Str("off".into()),
                                   Some((0, p)) => J::Str(format!("mode0:{p}")), Some(_) => J::Str("mode1".into()) }),
                               ("sensor_conv", J::obj(g7250_refmodel::safety::SIM_CONV.iter().map(|(n, _, sc, off)|

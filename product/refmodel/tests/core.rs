@@ -97,7 +97,7 @@ fn record_on_request_b4() {
 
 #[test]
 fn locked_arm_rejected_and_atu_not_calibrated() {
-    let mut r = Radio::new(Config::default(), 0);
+    let mut r = Radio::new(Config { build_patu1: false, ..Config::default() }, 0); // the ATU half: a build without P-ATU-1 (0122)
     let a = host(50000);
     session(&mut r, a, 0);
     let out = r.on_datagram(MS, &rx(a, port::REGMAP, &regw(&[(reg::TX_MODE_CLASS, 1)])));
@@ -217,7 +217,8 @@ fn freeze_rule_annex_p() {
     // tx bit 4 = 0: arm NOT_CALIBRATED (last in the B10.2 order), DUC0 reason 14,
     // LIMIT_SWR NOT_CALIBRATED, ATU_STATE 5 (T-B10-41, T-B10-42, T-A1-64); LIMIT_SWR's refusal needs a build without
     // S2 (0094 (b), accepted: a build with P-PWR-2 holds S2 itself)
-    let mut r = Radio::new(Config { build_pwr2: false, ..Config::default() }, 0);
+    // and ATU_STATE 5 needs a build without P-ATU-1 (0122: a board value the build holds)
+    let mut r = Radio::new(Config { build_pwr2: false, build_patu1: false, ..Config::default() }, 0);
     let a = host(50000);
     session(&mut r, a, 0);
     let tok = r.token;
