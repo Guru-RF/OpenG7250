@@ -15,6 +15,7 @@ pub mod mgmt;
 pub mod notice;
 pub mod pushed;
 pub mod record;
+pub mod reggate;
 pub mod regmap;
 pub mod session;
 pub mod stream;

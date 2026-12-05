@@ -6,7 +6,7 @@
 
 use g7250_board::println;
 use g7250_ch394::{Ch394, Error as ChError};
-use g7250_proto::ratelimit::{RateLimit, Spaced, apart};
+use g7250_proto::ratelimit::apart;
 use g7250_radio::regmap::{self, Pair, RegMap, WriteCtx};
 use g7250_radio::session::{Addr, CnC, EndReason, Event, Session};
 use core::cell::RefCell;
@@ -80,12 +80,9 @@ pub struct P2 {
     last_unasked: Option<(Addr, u64)>,
     /// The unasked record of this session has gone out (B4.4 item 2: once per session).
     unasked_sent: bool,
-    /// `CAP_REQUEST` answers to non-owners: at most once per 1 s per source (B4.4 item 3) ...
-    record_last: Spaced<8>,
-    /// ... and 10 per second in total.
-    record_total: RateLimit<1>,
-    /// Last NOT_OWNER answer per source (B8.5: one per 100 ms).
-    not_owner_last: Spaced<8>,
+    /// The limits on answers to non-owners: `CAP_REQUEST` (B4.4 item 3) and `NOT_OWNER` (B8.5)
+    /// (g7250_radio::reggate).
+    answer_limits: g7250_radio::reggate::AnswerLimits,
     /// Link refusals (B5.8): once per 100 ms per source, 10 per second in total.
     /// B5.8: the LINK_STATUS and STREAM_STATUS answer on a slow link, to run requests and to
     /// CAP_REQUEST alike, under one limit.
@@ -186,9 +183,7 @@ impl P2 {
             addr_of_mut!((*p).seq7250).write(regmap::Port7250Seq::default());
             addr_of_mut!((*p).last_unasked).write(None);
             addr_of_mut!((*p).unasked_sent).write(false);
-            addr_of_mut!((*p).record_last).write(Spaced::new());
-            addr_of_mut!((*p).record_total).write(RateLimit::new(u16::MAX, 10));
-            addr_of_mut!((*p).not_owner_last).write(Spaced::new());
+            addr_of_mut!((*p).answer_limits).write(g7250_radio::reggate::AnswerLimits::new());
             addr_of_mut!((*p).refused).write(g7250_radio::session::SlowLinkAnswer::new());
             addr_of_mut!((*p).status_clock).write(g7250_radio::telemetry::StatusClock::default());
             addr_of_mut!((*p).tlm_valid_next).write(0);
@@ -225,7 +220,7 @@ impl P2 {
     /// names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, rx_overrun: _, seq_status: _, seq7250: _, last_unasked: _, unasked_sent: _, record_last: _, record_total: _, not_owner_last: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, record_due: _, record_next: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _ } = s;
+        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, rx_overrun: _, seq_status: _, seq7250: _, last_unasked: _, unasked_sent: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, record_due: _, record_next: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _ } = s;
     }
 
     /// Open the P2 sockets (Table B2-1). Port 1028 is never opened (0017).
@@ -879,13 +874,17 @@ impl P2 {
             return;
         }
         let owner = self.session.owner() == Some(from);
-        if p.len() < 10 {
-            self.dropped_reg_short += 1;
-            return; // Table B11-1
-        }
-        if !owner && from.1 == regmap::PORT {
-            self.dropped_reg_from_7250 += 1; // another G7250 (B8.5)
-            return;
+        // Table B11-1 and B8.5 (g7250_radio::reggate::before).
+        match g7250_radio::reggate::before(p.len(), owner, from) {
+            g7250_radio::reggate::Before::Short => {
+                self.dropped_reg_short += 1;
+                return;
+            }
+            g7250_radio::reggate::Before::From7250 => {
+                self.dropped_reg_from_7250 += 1; // another G7250
+                return;
+            }
+            g7250_radio::reggate::Before::Handle => {}
         }
         if !owner {
             self.old_owner_packet(chip, from, now);
@@ -925,21 +924,17 @@ impl P2 {
                 self.send_regs_other(chip, from, &p);
             }
         }
-        if !owner {
-            if ans.record_sent {
-                // B4.4 item 3: once per 1 s per source (a real interval, not a fixed window), 10
-                // per second in total; requests above it are dropped and counted.
-                if !self.record_last.allow(from.0, from.1, now, 1000) || !self.record_total.allow([0; 4], 0, now) {
-                    self.dropped_record += 1;
-                    return;
-                }
+        // B4.4 item 3 and B8.5: the limits on answers to non-owners (g7250_radio::reggate).
+        match self.answer_limits.after(owner, from, now, ans.record_sent, ans.not_owner) {
+            g7250_radio::reggate::After::DropRecord => {
+                self.dropped_record += 1;
+                return;
             }
-            if ans.not_owner {
-                if !self.not_owner_last.allow(from.0, from.1, now, 100) {
-                    self.dropped_not_owner += 1;
-                    return;
-                }
+            g7250_radio::reggate::After::DropNotOwner => {
+                self.dropped_not_owner += 1;
+                return;
             }
+            g7250_radio::reggate::After::Send => {}
         }
         if owner {
             self.send_regs(chip, dest, &ans.pairs);
