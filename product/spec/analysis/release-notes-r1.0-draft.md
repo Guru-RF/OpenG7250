@@ -3,10 +3,12 @@
 - Status: analysis, 2026-12-05; a draft, not a release (PLAN 26). Changes nothing normative. r1.0
   is not built or tagged; its version, date and contents are ON8ST's to fix. This draft replaces the
   first one (2026-12-01, corrected on fw's check S1–S7) and states the position after ON8ST accepted
-  0084–0116 on 2026-12-05.
-- Sources: the spec at spec/draft 142a943 (header, parts A and B, Annex P, Annex X1); design note
+  0084–0121 on 2026-12-05 (updated the same day for 0117–0121 and the check of the radio-only
+  skips).
+- Sources: the spec at spec/draft 7c8cb34 (header, parts A and B, Annex P, Annex X1); design note
   §6; `product-handover.md`; `analysis/m3-evidence.md` and `analysis/m4-evidence.md` (what is not
-  shown); `analysis/measurement-protocols.md`; `analysis/r1.0-readiness.md`; the cleared HIS as
+  shown); `analysis/measurement-protocols.md`; `analysis/r1.0-readiness.md`;
+  `analysis/skips-radio-only-check-m1-m5.md`; the cleared HIS as
   the spec cites it. Facts come from the spec and the project's status only.
 
 ## 1. What r1.0 is
@@ -69,14 +71,17 @@ Firmware for the **main unit** of the Xiegu G7250, replacing its stock firmware.
 - Spec version 1.0 (tag `spec-v1.0`, 2026-11-21) applies decisions 0001–0066.
 - After 1.0, all accepted by ON8ST: 0067–0083 (2026-11-22 to 2026-11-27), 0084–0115 (2026-12-05,
   as the answer sheet recommends: (a) throughout, except 0094 (b), 0113 (c), 0114 (b), 0115 (a)),
-  and 0116 (2026-12-05, (a)). They are listed under "After 1.0" in `spec/CHANGELOG.md`; the 1.1
+  and 0116–0121 (2026-12-05, each (a)). They are listed under "After 1.0" in `spec/CHANGELOG.md`; the 1.1
   tag that holds them is ON8ST's (`analysis/spec-1.1-changelog-draft.md`).
 - Those that shape r1.0 most since 1.0:
-  - transmit and limits: 0084–0091, 0107, 0108, 0116;
+  - transmit and limits: 0084–0091, 0107, 0108, 0116, 0118 (`LIMIT_FWD_POWER` against the per-band
+    limits);
   - the evidence that closes M3 and M4: 0092, 0093, 0109;
-  - Annex P and the calibration: 0094–0097, 0102, 0105, 0106, 0112, 0113;
+  - Annex P and the calibration: 0094–0097, 0102, 0105, 0106, 0112, 0113, 0119 (set values checked
+    against the build's), 0120 (a stored set judged per entry at every start);
   - new registers and commands: 0098–0101, 0103; the store map: 0104;
-  - the network: 0110, 0111;
+  - the network: 0110, 0111, 0117 (a MAC address when the CH394 gives none), 0121 (Set IP stored
+    at most once per 60 s);
   - r1.0's scope: 0114 (b), no streaming installer; 0115 (a), the run-time TX path.
 - Key decisions by area: board type and record 0002, 0003; streams and rates 0004; control and
   telemetry 0005, 0006; watchdog and safety 0007; management channel 0008; two levels 0011;
@@ -135,6 +140,10 @@ item 3):
 - **Radio only:** the fault counters kept over a reset (T-A3-60, P-SYS-9).
 - **Not applicable:** T-B10-01 (ON8ST, 2026-12-05).
 
+Of the M1 to M5 skips tb labelled radio-only, five are bench gaps (a fixture, or TX unlocked) and
+two need the radio: for M1 and M5 only T-B3-15's frequency on the air, and T-B11-13's 8 ms and 12 ms
+cases in M3 (`analysis/skips-radio-only-check-m1-m5.md`).
+
 ### 4.3 Notes for hosts
 
 - A generic P2 host that does not know board type 200 receives only. It cannot transmit, because
@@ -148,6 +157,12 @@ item 3):
   a link-local address, every source on the link counts as inside (0111).
 - A host sends all C&C packets of a session from one UDP port. A new port is a new host and takes
   over (A2.2).
+- Set IP is applied at once, but stored at most once per 60 s, and not while a P2 session runs; a
+  reset before the store write starts with the address stored before (B3.9; 0121).
+- A radio whose CH394 gives no usable MAC address shows a locally administered one, the same at
+  every start (B3.6; 0117).
+- `LIMIT_FWD_POWER` is refused as looser only above the loosest band's persistent limit; each band
+  keeps its own limit in force, and the answer shows the band of DUC0's frequency (A3.4; 0118).
 - A persistent C-3 limit of 0 W written for 50 MHz before P-PWR-2 stays in force after a build that
   holds the real 50 MHz value (0079, "Cost"). Set it again after the update.
 - The differences from standard P2 are listed in Annex X1.
@@ -203,7 +218,7 @@ window opens (A1.10).
 
 The full list, with what "done" means for each item, is `analysis/r1.0-pr-checklist.md`.
 
-- The 1.1 tag holding 0067–0116 (ON8ST).
+- The 1.1 tag holding 0067–0121 (ON8ST; the dry run is prepared on `spec/v1.1-prep`).
 - The firmware's run-time TX path and key sequence (fw-m3; `analysis/m4-firmware-tx-path.md`), then
   M3 and M4 closed as 0092 and 0109 say (ON8ST).
 - Drill F1 before the first flash; P-SYS-1 before the first key (0093); the measurement days
