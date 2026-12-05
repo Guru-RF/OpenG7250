@@ -807,6 +807,25 @@ mod tests {
     }
 
     #[test]
+    fn a_discovery_from_the_owner_drops_the_arm_with_rediscovery_unkey_first_b3_2() {
+        // B3.2: a discovery from the owner's IP and port while armed is drop event 12
+        // (REDISCOVERY, Table A3-1): unkey, disarm, a new token, reason 12; not armed, nothing.
+        let mut c = armed_core(false);
+        let mut rf = Rf::default();
+        let t0 = c.token();
+        assert!(c.tx_request(Source::Ptt, &key_ctx()).is_ok());
+        assert!(c.drop(DropReason::Rediscovery, &mut rf));
+        assert_eq!(rf.log, ["unkey"]);
+        assert_eq!((c.state(), c.keyed()), (ArmState::Disarmed, None));
+        assert_ne!(c.token(), t0);
+        assert_eq!((c.arm_state_reg() >> 16) & 0xFF, 12);
+        assert_eq!(DropReason::Rediscovery as u32, 12);
+        let mut rf = Rf::default();
+        assert!(!c.drop(DropReason::Rediscovery, &mut rf), "not armed: nothing to push");
+        assert!(rf.log.is_empty());
+    }
+
+    #[test]
     fn every_freeze_rule_item_is_needed_p_sys_9_and_p_tim_2_included() {
         assert!(test_measured(false).complete_for_tx());
         let m = Measured { reset_ram_kept: None, ..test_measured(false) };
