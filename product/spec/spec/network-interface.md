@@ -2,7 +2,7 @@
 
 - Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
 - Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0100, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0100 on 2026-12-05),
+  (`product-handover.md`); after 1.0 also 0067–0101, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0101 on 2026-12-05),
   listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
   radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
   gate G6 (0011).
@@ -3132,7 +3132,7 @@ Table B7-2 — High Priority packet ([P2] High Priority data packet)
 | 1428–1435 | Alex 0, Alex 1 words | ignored: the G7250 front end is driven by its own shift registers, not by Alex boards, so the meaning is not identical ([HIS] HIS 85; HIS-06, HIS-07) | 0005 option D, rule 1 |
 | 1436–1441 | Step attenuators 2–7 | ignored (reserved) | [P2]; 0005 rule 3 |
 | 1442 | Step attenuator ADC1 | ignored unless a second ADC exists (HIS-03) | [P2] byte 1442 |
-| 1443 | Step attenuator ADC0 | ignored: the G7250 attenuator is a bit of SPI1 chain B with steps pending hardware (P-RF-4), not identical in meaning ([HIS] HIS 85; HIS-07; 0005 rule 1) | [P2] byte 1443 |
+| 1443 | Step attenuator ADC0 | ignored until P-RF-4 is set (the G7250 attenuator is a bit of SPI1 chain B, [HIS] HIS 85; HIS-07); once it is, honoured as the attenuator step nearest to the requested dB, the higher attenuation on a tie, shown in `FRONTEND_STATE`; an RF-path change: deferred while keyed, and in a gap between CW elements it ends the hang delay (A3.4d; 0101) | [P2] byte 1443; 0101 |
 
 Fields of Tables B7-2 and B10-1 that switch an RF-path relay (Alex words, step attenuators)
 are deferred while keyed and applied after the unkey (A3.9; 0022 §2). This holds only for a
@@ -3190,7 +3190,7 @@ Table B8-1 — Register groups (0020 §3)
 | 3 | 0x0300–0x03FF | telemetry | always: the sensors of [HIS] HIS 85 exist; values valid once calibrated (P-SEN-1; HIS-11) |
 | 4 | 0x0400–0x04FF | internal ATU | always; `ATU_STATE` 5 and `ATU_TUNE` rejected with `NOT_CALIBRATED` until P-ATU-1 is set (0032; HIS-08) |
 | 5 | 0x0500–0x05FF | antenna | always; `ANT_STATE` 0 until P-ANT-1 is set (HIS-06) |
-| 6 | 0x0600–0x06FF | front end and filters (reserved) | 0 in this version (P-RF-4; HIS-07) |
+| 6 | 0x0600–0x06FF | front end: `RX_PREAMP`, `FRONTEND_STATE` (0101) | once P-RF-4 is set; 0 until then (HIS-07) |
 | 7 | 0x0700–0x07FF | external interfaces, SEND and TUNER (reserved) | 0 in this version (P-SYS-8; HIS-09) |
 | 8–31 | 0x0800–0x1FFF | reserved for later groups | 0 |
 | — | 0x2000–0xFFFE | reserved | — |
@@ -3287,6 +3287,8 @@ echoed with the value in force, B8.4)
 | `TLM_SUPPLY_CURRENT` | 0x0305 | RO | mA (if separate from PA current) | fast | 0006; HIS-11 |
 | `TLM_SWR` | 0x0306 | RO | 1000 × SWR as used by the safety core; 0 = not valid | fast | 0006; 0007 |
 | `SENSOR_VALID` | 0x0307 | RO | bit *n* as record `telemetry` bit *n*; bit 7 PA temperature sensors 1–3 | event | 0006; HIS-11; 0020 §8 |
+| `RX_PREAMP` | 0x0600 | W, owner | 0 off, 1 on; other values `BAD_VALUE`; group 6 present once P-RF-4 is set; an RF-path change of A3.9 (`KEYED` while keyed); an RX-side setting (A3.6, B5.4), P-RF-5 default at power-on and for another host | answer | 0101 |
+| `FRONTEND_STATE` | 0x0601 | RO | [7:0] attenuation applied in dB; bit 8 preamplifier on | event | 0101 |
 | `ATU_TUNE` | 0x0400 | W, owner | 1 starts an ATU tune cycle (A3.9b; a TX request under the arm), 0 aborts; 1 while not armed: `NOT_ARMED`; 1 while keyed by another source: `KEYED`; 1 while another key condition of A3.1a fails: `NOT_KEYABLE`; 1 before the ATU parameters are set: `NOT_CALIBRATED`; none is latched; 1 while the cycle runs or within 2 s after its end: no-op; other values `BAD_VALUE` | answer | 0007 Decision 6; HIS-08; 0020 §8; 0022 §14, §22, §39, §51; 0032 |
 | `ATU_STATE` | 0x0401 | RO | 0 off or bypassed, 1 in line, 2 tuning, 3 tuned, 4 failed (the last tune did not end tuned; the ATU is back at the stored state or bypassed; stays until the next tune or an in/out change; does not block keying, A3.9b item 7), 5 unknown (latches not written because their safe values are pending hardware, P-ATU-1; 0032) | event | 0006; HIS-08; 0020 §8; 0022 §38 |
 | `ATU_MODE` | 0x0402 | W, owner | 0 bypass, 1 in line (the stored tuned state for the frequency in use, or bypass where none is stored, A3.9b item 7); other values `BAD_VALUE`; until P-ATU-1 is set `NOT_CALIBRATED` with value 0; an RF-path relay of A3.9: `KEYED` while keyed or during a tune cycle, in a gap between CW elements it ends the hang delay (`TX_STATE` unkey reason 6); a change sets `ATU_STATE` 0 or 1 and ends a 4; bypass at power-on and for another host, kept for the same host and at a takeover; `ATU_TUNE` = 1 with `ATU_MODE` = 0 puts the ATU in line for the cycle, and the mode becomes 1 if the cycle ends tuned | answer | 0100 |
@@ -4245,7 +4247,7 @@ Table P-1 — Pending hardware parameters
 | P-RF-1 | board | Filter plan: which TX frequencies share one TX low-pass filter and relay state; which RX band-pass segment and preamplifier setting each receive frequency needs (SPI1 chains A and B, [HIS] HIS 85) | A3.1b, A3.9, part C C7.6 | HIS-07 | each `tx_band` entry is its own RF-path state; RX filters chosen per band from the chain B segments only once mapped; until then RX uses the widest segment the mapping allows, or none if unknown |
 | P-RF-2 | unit or board | Relay settle time `t_settle`; whether a relay may be commanded again before it has settled | A3.9a items 2, 3a; B10.5; Annex X1 D27 | HIS-07 | not applicable while TX is disabled |
 | P-RF-3 | board | RF-gone guard: forward-power threshold `P_rf_off` or guard time `t_rf_off`, with `t_rf_off` + `t_settle` ≤ 98.75 ms | A1.9, A3.9a items 1, 1a, 3; B10.5 | HIS-07, HIS-12 | not applicable while TX is disabled; a commanded reset waits the full `t_reset_wait` = 2 s if RF could be present |
-| P-RF-4 | board | RX step attenuator and preamplifier steps (chain B bits), attenuation during TX | A3.6, B7, part C C5.9 | HIS-07 | preamplifier off, attenuator at its first known position or unwritten; `G7250_ATT` absent |
+| P-RF-4 | board | RX step attenuator and preamplifier steps (chain B bits), attenuation during TX | A3.6, B7, part C C5.9 | HIS-07 | preamplifier off, attenuator at its first known position or unwritten; `G7250_ATT` absent; High Priority byte 1443 ignored and register group 6 absent (0101) |
 | P-RF-5 | board | RX default state: filters for the default receive frequency, preamplifier, attenuation | A3.6, B5.5 | HIS-07 | chain B output disabled (OE high, [HIS] HIS 85) until a known frame exists; then the P-RF-4 placeholder |
 | P-ANT-1 | board | Antenna selection (most likely PD13 latch bits 4–5, [HIS] HIS 85) and the default antenna after reset | A3.6, B8 `ANT_STATE`, part C C5.8 | HIS-06 | latch unwritten, its strobe PD13 held inactive (high) and never pulsed ([HIS] HIS 85); `ANT_STATE` = 0 (unknown); `G7250_ANT` reports 0 and a set is answered with `READ_ONLY`, as `ANT_SELECT` (0099) |
 | P-ATU-1 | unit | ATU latch meanings and safe values; tune power of the ATU profile; tune-time margin; where tuned states are stored | A3.4 rule 5, A3.9b, Table A3-2, B10.9, part C C5.7 | HIS-08, HIS-12 | latches unwritten, strobes PD13, PG2, PG5 held inactive (high) and never pulsed ([HIS] HIS 85); state unknown (`ATU_STATE` 5); `ATU_TUNE` and `ATU_MODE` rejected with `NOT_CALIBRATED` (0032, 0100) |
@@ -4851,6 +4853,7 @@ accepts them.
 | T-B8-21 | During A's session: register writes and `CAP_REQUEST`s from host C get answers on port 7250 numbered by the non-owner counter (0, 1, 2, …), and A's register stream shows no gap; the non-owner counter is not reset by A's session ending or by a takeover, only by a reset of the radio (B2.7; 0051). |
 | T-B8-22 | Before P-ANT-1, `ANT_SELECT` = 2 gets `READ_ONLY` and 0; with a simulated P-ANT-1 (reference model), `ANT_SELECT` = 2 gives `ANT_STATE` 2; while keyed it gets `KEYED`; after a stop and a restart by the same host the antenna is kept, after a session by another host it is the default (B8; 0099). |
 | T-B8-23 | Before P-ATU-1, `ATU_MODE` = 1 gets `NOT_CALIBRATED`; with a simulated P-ATU-1 (reference model), `ATU_MODE` 1 and 0 give `ATU_STATE` 1 and 0; while keyed `KEYED`; an `ATU_STATE` 4 ends at the next in/out change (A3.9b; 0100). |
+| T-B8-24 | With simulated P-RF-4 steps of 0, 10 and 20 dB (reference model): High Priority byte 1443 = 12 gives `FRONTEND_STATE` 10 dB, 15 gives 20 dB; a change while keyed applies after the unkey; `RX_PREAMP` while keyed gets `KEYED`; before P-RF-4, byte 1443 changes nothing and group 6 is absent (B8; 0101). |
 
 ### Telemetry (B9)
 
