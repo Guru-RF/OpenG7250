@@ -4407,7 +4407,7 @@ Table P-4 — Encodings of the other values of Table P-1 (0106)
 | Id | Kind | Encoding |
 |---|---|---|
 | P-RF-2 | unit or board | `t_settle` (u32, µs); re-command before settled (u8: 0 no, 1 yes) |
-| P-RF-3 | board | mode (u8: 0 threshold `P_rf_off`, 1 guard time `t_rf_off`); `P_rf_off` (u32, mW); `t_rf_off` (u32, µs): in mode 1 the guard time, in mode 0 the measured decay bound to `P_rf_off` (0116); `P_rf_off` is 0 in mode 1 |
+| P-RF-3 | board | mode (u8: 0 threshold `P_rf_off`, 1 guard time `t_rf_off`); `P_rf_off` (u32, mW); `t_rf_off` (u32, µs): in mode 1 the guard time, in mode 0 the measured decay bound to `P_rf_off` (0116); `P_rf_off` is 0 in mode 1 and above 0 in mode 0, where 0 would never let RF count as gone, so every unkey would wait `t_reset_wait` and fault (A3.9a item 1a); `t_rf_off` is above 0 in both modes |
 | P-PWR-1 | unit | *n* (u8); per set: point count *k* (u8, 2–32), then *k* points of drive (u8, 0–255, increasing) and forward power (u32, mW, PEP); power between points is linear in drive; TCI `DRIVE` *d* uses drive *d* × 255 / 100 |
 | P-PWR-3 | board | margin on the PEP bound (u16, per mille) |
 | P-PWR-4 | board | PA needs faster protection than Table A3-2 (u8: 0 no, 1 yes); the reaction time it needs (u32, µs): above 0 with the flag 1, and 0 with the flag 0; always 5 bytes |
