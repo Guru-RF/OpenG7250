@@ -1,11 +1,14 @@
 # G7250 network interface specification
 
-- Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
-- Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0121, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0121 on 2026-12-05),
-  listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
-  radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
-  gate G6 (0011).
+- Version: 1.1, 2026-12-06, accepted by ON8ST; changes in
+  `spec/CHANGELOG.md`
+- Status: version 1.1 (tag `spec-v1.1`). Applies decisions 0001–0121, all accepted by ON8ST
+  (`product-handover.md`): 0001–0066 in version 1.0 (tag `spec-v1.0`, 2026-11-21), and 0067–0121
+  after it (0067–0071 and 0073–0078 on 2026-11-22, 0072, 0079 and 0080 on 2026-11-23, 0081 and
+  0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0121 on 2026-12-05), listed under 1.1 in
+  `spec/CHANGELOG.md`. Complete for milestones M1–M5 except for the values that need the radio,
+  which are named in Annex P with a safe placeholder each; level 2 (part C) waits for gate G6
+  (0011).
 - © 2026 ON8ST, CC BY 4.0 (see `LICENSE.md`).
 - Structure: decision 0001, "(2) Network-interface spec", as revised by 0016, split into parts
   A, B and C by 0011.
