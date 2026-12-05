@@ -1,6 +1,6 @@
 # 0108 — The fields of a stop packet
 
-- Status: proposed (2026-11-30), not accepted. From ctl's cross-check of its P2 encoders against
+- Status: accepted (ON8ST, 2026-12-05, "accept every proposed decision as the answer sheet recommends", relayed by the openg7250 session); proposed 2026-11-30. From ctl's cross-check of its P2 encoders against
   tb's bench (ctl/main d3cb1c1, tb/v1.1 e9beb23), item 6, relayed by the openg7250 session.
 - Date: 2026-11-30
 - Builds on: 0022 §76, §78 (restart by the same host), 0020 §28 (packets not acted on); B5.4,

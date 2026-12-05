@@ -2,7 +2,7 @@
 
 - Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
 - Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0107, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0107 on 2026-12-05),
+  (`product-handover.md`); after 1.0 also 0067–0108, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0108 on 2026-12-05),
   listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
   radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
   gate G6 (0011).
@@ -2835,7 +2835,8 @@ Priority packet, "Byte 4"). While run is set, DDC0 is enabled (B6.5) and no refu
 (B6.7, B5.8), the G7250 MUST send DDC0 I&Q (B6).
 
 B5.4 **Stop.** A High Priority packet from the owner with byte 4 bit [0] clear stops the
-session: the G7250 MUST stop all outgoing streams and reset its outgoing sequence counters
+session and changes nothing else: its other fields (frequencies, drive, PTT, CWX, the
+front-end fields of Table B7-2) are not applied (0108). On it, the G7250 MUST stop all outgoing streams and reset its outgoing sequence counters
 (B2.7) ([P2] High Priority packet byte 4; DDC packet, "Sequence Number"), and MUST unkey and
 drop the arm (`RUN_CLEARED`, Table A3-1 event 2; 0007). The G7250 MUST keep answering
 discovery on port 1024 (B3.1).
@@ -2850,7 +2851,8 @@ C&C settings and then a High Priority packet with the run bit set. The G7250 sup
    host (the same source IP address and UDP port): every General packet field of Table B7-1
    except byte 38 bit [0] and byte 58 bit [0], the DDC-specific packet (Table B6-2), and the
    receive state set by the High Priority packet (DDC0 frequency, front end), as at a takeover
-   (A2.4 step 4). A High Priority packet with run = 1 from that host restarts the session
+   (A2.4 step 4), as in force before the stop packet, whose other fields are not applied (0108).
+   A High Priority packet with run = 1 from that host restarts the session
    with them (A2.3; no 0→1 edge of the host's run bit is needed), and DDC0 streams as before
    if it was enabled. Packets of that host kept in the set-up phase since the session end
    (B5.1a) apply on top, in the order received. The carried-over General fields count as a
@@ -3149,7 +3151,10 @@ Table B7-2 — High Priority packet ([P2] High Priority data packet)
 | 1443 | Step attenuator ADC0 | ignored until P-RF-4 is set (the G7250 attenuator is a bit of SPI1 chain B, [HIS] HIS 85; HIS-07); once it is, honoured as the attenuator step nearest to the requested dB, the higher attenuation on a tie, shown in `FRONTEND_STATE`; an RF-path change: deferred while keyed, and in a gap between CW elements it ends the hang delay (A3.4d; 0101) | [P2] byte 1443; 0101 |
 
 Fields of Tables B7-2 and B10-1 that switch an RF-path relay (Alex words, step attenuators)
-are deferred while keyed and applied after the unkey (A3.9; 0022 §2). This holds only for a
+are deferred while keyed and applied after the unkey (A3.9; 0022 §2). The fields of a High
+Priority packet with the run bit clear are not applied (B5.4; 0108). In the order filter of
+B11.6a its PTT and CWX request read as 0: a stale stop is a release of B11.6a (unkey reason 1,
+arm kept, `hp_release`); it does not stop the session and does not feed the watchdog (0108). This holds only for a
 field the G7250 honours. A field these tables mark as ignored has no effect at all, so a change
 of it is no RF-path change: it is not deferred, does not end a CW hang delay (A3.4d) and does not
 refuse a waiting key (A3.9a item 3). In this version that is the case for the Alex 0 and Alex 1
@@ -4828,6 +4833,7 @@ accepts them.
 | T-B5-19 | Host A with General bytes 31–32 = 50000 stops (run = 0) and restarts with a High Priority packet with run = 1 only: the unasked capability record arrives at port 50000 at the session start, unless an unasked record went there less than 1 s before (B4.4 item 2, B5.4). |
 | T-B5-20 | On port 1027: two High Priority packets back to back at wire speed, run = 1 then run = 0, and the reverse, with no third packet within 2 ms: both are processed, so the session ends (or starts) as the last one says; a sequence of 20 High Priority packets 1 ms apart: none is lost; in each case `GET_STATS` `hp_rx` rises by exactly the number of packets sent (emulator, at the SPI clock known to work, with no management write, store compaction or firmware update in progress; B2.3 "High Priority bursts", Table B2-2; 0053, 0054, 0058). |
 | T-B5-23 | The cases of T-B5-20 under load: while the owner streams DUC I&Q to port 1029 at 192 ksps, a management read (`GET_STATS`, `IDENTIFY`) is answered on port 7251 and, where DHCP is offered, a renewal borrows the management socket (A1.11): both back-to-back pairs are processed and none of the 20 packets 1 ms apart is lost; `GET_STATS` `hp_rx` rises by exactly the number of packets sent. A third packet within 2 ms of a back-to-back pair is outside the figures; its loss is not judged (emulator, at the SPI clock known to work, with no management write, store compaction or firmware update in progress; B2.3 "High Priority bursts" and "Flash work"; A3.10; 0054, 0055, 0058). |
+| T-B5-24 | Host A runs with DDC0 at 14.2 MHz and stops with a packet that carries DDC0 7.1 MHz: no RF-path relay moves after the stop (rf.log: the 14 MHz receive state is kept; were the stop packet applied, the relays would switch to the 7 MHz state); a restart packet with DDC0 at 14.2 MHz then moves no relay either, and DDC0 streams on 14.2 MHz (reference model; B5.4, A3.1b; 0108). |
 | T-B5-21 | While armed: `SET_FIRST_SECRET`, `CHANGE_SECRET`, `FACTORY_RESET` (as a commanded reset, A1.9) and `SET_CALIBRATION` get status 50 or first unkey and disarm as their rules say, and no flash work starts while TX is armed or keyed; unarmed, a `SET_CONFIG` is answered only after its flash write has ended (emulator; B2.3 "Flash work"; 0055). |
 | T-B5-22 | With every erase stretched to `t_erase_max` (emulator): during a `SET_CONFIG` with compaction and during an update, no watchdog reset, the RF control pins keep their A3.6 levels, no FPGA bus cycle is open across an erase: with the bus gate closed the emulator's FPGA bus model shows no MCU drive on PE0–PE10 for the whole run ("idle"); with it open (reference model) STB and CMD are driven low at every erase start and stay low until it ends, and after it RX, discovery and the management channel go on; a pin of Table A3-6b forced to the other level during a stretched erase gives `TX_PATH_NOT_BLOCKED` no later than 20 ms after the erase ends, and one forced and released within the erase gives no fault unless the firmware's samples in its wait loop saw it for 10 ms Reply time (0069): with every word program also at its maximum, a host that retransmits every 500 ms for 16 s completes an update, a `SET_CONFIG` with a compaction and an installer sector; each reply comes within 15 s of the request, each request is executed once although its retransmissions arrive during the erase, and flash.log shows at most one sector erase per request (B2.3 "Flash work"; A1.4; A3.6b; 0065, 0066, 0069). Time over flash work (0073): after N requests with flash work, uptime is behind the emulator's time by no more than N ms. |
 

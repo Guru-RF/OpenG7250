@@ -41,8 +41,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 - 0105 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0106 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0107 accepted by ON8ST on 2026-12-05 (proposal (a), as amended).
+- 0108 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0073, 0074, 0075, 0076, 0077, 0078 accepted by ON8ST on 2026-11-22.
 
+- 0108 (accepted 2026-12-05): a stop packet stops the session and changes nothing else; a restart by the same host uses the receive state in force before it. B5.4, Table B7-2 note; T-B5-24 new.
 - 0107 (accepted 2026-12-05): `WARN` hysteresis; a reset clears no inhibit; a trip counts when its action takes effect; one sample over T3 and T4 is one trip. Table A3-2, Table B8-2 `TRIP_COUNT` and `LIMIT_STATUS`; T-B8-13 extended; T-A3-68 new.
 - 0106 (accepted 2026-12-05): the encodings of Table P-4 are in force; P-RF-1, P-RF-4, P-RF-5, P-ANT-1 and P-ATU-1 wait for the HIS; T-A1-105 new.
 - 0105 (accepted 2026-12-05): keyed calibration steps run only with a measurement build: an operator's flag in RAM (`SET_MEASUREMENT_FLAG` 0x0070), a cap from 5 W, provisional limits, bench conditions; `tx` bit 4 unchanged. Annex P, A1.12 item 3, B10.2 item 3, Tables A1-2 and M-1; T-A1-104 new.
