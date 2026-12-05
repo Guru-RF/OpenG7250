@@ -15,8 +15,9 @@ details, and the spec (product/spec) is the contract.
   only from its own subnet (B11.15). From behind a router you can find and identify it, but
   not open a session: put this host on the radio's link (a bridged link, not a routed one).
   net-check names the interface this host would use, the radio's netmask and where it came
-  from, and whether the radio is on a link-local address (169.254.x.x). For a link-local
-  radio, give that interface a 169.254.x.x address too. Exit 0 means a session can be
+  from, and whether the radio is on a link-local address (169.254.x.x). A link-local radio
+  takes a session from any host on its link (0111); with a firmware from before 0111, give
+  that interface a 169.254.x.x address too. Exit 0 means a session can be
   opened, 1 that it cannot, or that this cannot be told.
 - Behind a firewall or on an emulator that passes only known ports, add
   `--local-port PORT` to every command.

@@ -91,8 +91,11 @@ GET_CONFIG.
 - **The radio's address:** the one it answers from.
 - **The radio's netmask:**
   - static mode: GET_CONFIG C-1, when that is the address the radio answers from;
-  - a link-local radio (169.254/16): 255.255.0.0, as fw/v2 judges P2 sources then (decision
-    0111, which would take any source on the link, is proposed, not accepted);
+  - a link-local radio (169.254/16): every source on its link counts as inside (B11.15 under
+    0111 (a), accepted). No router forwards to a link-local address, so reaching the radio
+    shows this host is on its link. A firmware from before 0111 took only 169.254.0.0/16
+    sources, so a host with a routable address gets a note to take a 169.254.x.x address if the
+    session is refused;
   - DHCP: the radio does not report its lease's mask (Table M-3 has the static items only),
     so this host's interface mask stands in, and the output says so.
   - An unusable mask (a /31, a /32, non-contiguous) holds no source, as on the radio.

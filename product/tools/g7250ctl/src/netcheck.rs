@@ -10,8 +10,10 @@
 //! The radio's address is the one its replies come from. Its netmask comes from:
 //! - static mode: `GET_CONFIG` C-1 (address and netmask), when that address is the one it answers
 //!   from;
-//! - a link-local address (169.254/16, A1.11): 255.255.0.0, as fw/v2 judges P2 sources then;
-//!   decision 0111, which would take every source on the link, is proposed, not accepted;
+//! - a link-local address (169.254/16, A1.11): every source counts as inside the radio's subnet
+//!   (B11.15 as 0111 (a) has it, accepted 2026-12-05). No router forwards to a link-local
+//!   address, so a host that reaches the radio at all is on its link. A firmware from before
+//!   0111 judged by 169.254.0.0/16 only, so a routable host on the cable gets a note;
 //! - DHCP: not reported by the radio (Table M-3 holds the static items only), so this host's
 //!   interface mask stands in for the lease's, and the result says so.
 //!
@@ -33,7 +35,7 @@ pub struct Iface {
 pub enum MaskFrom {
     /// GET_CONFIG C-1, static mode.
     Static,
-    /// The link-local rule (169.254.0.0/16).
+    /// The link-local rule: every source on the link (0111).
     LinkLocal,
     /// This host's interface mask, for a DHCP lease the radio does not report.
     HostInterface,
@@ -43,7 +45,7 @@ impl MaskFrom {
     pub fn text(self) -> &'static str {
         match self {
             MaskFrom::Static => "GET_CONFIG C-1, static",
-            MaskFrom::LinkLocal => "link-local, 169.254.0.0/16",
+            MaskFrom::LinkLocal => "link-local: every source on its link counts as inside (B11.15, 0111)",
             MaskFrom::HostInterface => "this host's interface (the radio does not report a DHCP lease's mask)",
         }
     }
@@ -128,7 +130,9 @@ pub fn judge(r: &RadioSide, radio: Ipv4Addr, host: Ipv4Addr, iface: Option<Iface
         }
         iface.as_ref().map(|i| (i.mask, MaskFrom::HostInterface))
     };
-    let in_subnet = mask.map(|(m, _)| usable_mask(m) && same_net(radio, host, m));
+    // While link-local, every source on the link is inside (0111 (a)), and reaching the radio at
+    // all shows this host is on the link.
+    let in_subnet = if link_local { Some(true) } else { mask.map(|(m, _)| usable_mask(m) && same_net(radio, host, m)) };
     if let Some((m, MaskFrom::Static)) = mask
         && !usable_mask(m)
     {
@@ -141,7 +145,7 @@ pub fn judge(r: &RadioSide, radio: Ipv4Addr, host: Ipv4Addr, iface: Option<Iface
     if link_local {
         notes.push(if r.ll_unprobed { "the radio is on a link-local address it took without a complete probe (IDENTIFY tag 24; A1.11): another device may hold it too".into() } else { "the radio is on a link-local address (no DHCP server answered it; A1.11)".to_string() });
         if !is_link_local(host) {
-            notes.push("this host has no link-local address toward it: give the interface on that link a 169.254.x.x address, or move the radio with `g7250ctl config set` from inside its subnet; decision 0111 (proposed, not accepted) would take any source on the link while link-local".into());
+            notes.push("this host reaches it from a routable address: a firmware with 0111 takes that (every source on the link counts while link-local), one from before 0111 takes only 169.254.0.0/16 sources; if the session is refused, give the interface on that link a 169.254.x.x address".into());
         }
     }
     if r.in_use {
@@ -159,6 +163,7 @@ impl Verdict {
         let on = self.iface.as_ref().map(|i| format!(" on {}", i.name)).unwrap_or_default();
         let net = self.mask.map(|(m, _)| format!("{}/{}", Ipv4Addr::from(u32::from(self.radio) & u32::from(m)), prefix(m))).unwrap_or_else(|| "not known".into());
         match self.in_subnet {
+            Some(true) if self.link_local => format!("this host ({}{on}) reaches the link-local radio on its link, where every source counts as inside (0111): it can open a P2 session", self.host),
             Some(true) => format!("this host ({}{on}) is in the radio's subnet {net}: it can open a P2 session", self.host),
             Some(false) => format!(
                 "this host ({}{on}) is outside the radio's subnet {net}{}: discovery and identification only, no P2 session (B11.15); it needs a bridged link into that subnet",
@@ -362,11 +367,14 @@ mod tests {
         let v = judge(&r, ip("169.254.7.7"), ip("169.254.200.1"), eth("169.254.200.1", "255.255.0.0"));
         assert_eq!((v.link_local, v.in_subnet), (true, Some(true)));
         assert!(v.notes.iter().any(|n| n.contains("without a complete probe (IDENTIFY tag 24")), "{:?}", v.notes);
-        // A host with a static routable address on that cable: outside, as fw/v2 judges today.
+        assert!(!v.notes.iter().any(|n| n.contains("routable")), "{:?}", v.notes);
+        // A host with a static routable address on that cable: inside too under 0111 (a), with a
+        // note for a firmware from before 0111.
         let v = judge(&r, ip("169.254.7.7"), ip("192.168.1.7"), eth("192.168.1.7", "255.255.255.0"));
-        assert_eq!(v.in_subnet, Some(false));
-        assert!(!v.summary().contains("behind a router"), "a link-local radio is never behind a router: {}", v.summary());
-        assert!(v.notes.iter().any(|n| n.contains("give the interface on that link a 169.254.x.x address") && n.contains("0111")), "{:?}", v.notes);
+        assert_eq!(v.in_subnet, Some(true));
+        assert!(v.summary().contains("it can open a P2 session"), "{}", v.summary());
+        assert!(v.notes.iter().any(|n| n.contains("routable address") && n.contains("before 0111") && n.contains("169.254.x.x")), "{:?}", v.notes);
+        assert!(v.human().contains("every source on its link counts as inside (B11.15, 0111)"), "{}", v.human());
     }
 
     #[test]
