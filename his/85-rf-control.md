@@ -89,6 +89,54 @@ them is of the 74HC595 kind (HYPOTHESIS).
 - PH6: PTT input. PH3, PH4: CW key or paddle contacts.
 - RX-only firmware MUST NOT transmit on any change of these inputs.
 
+## Keying: lines, levels and constraints
+
+The lines and levels that put the radio in transmit, by part. A level the
+stock firmware drives, with no other basis, is at most PROBABLE; what the line
+does to the RF is tagged on its own.
+
+**T/R lines** (receive levels in "Safe state at reset"):
+
+| Line | Transmit level | Tag |
+| --- | --- | --- |
+| PF4 | low | PROBABLE |
+| PF6 | high | PROBABLE |
+| PC7 | high | PROBABLE |
+| PH11 | high | PROBABLE |
+
+- The function of each line is HYPOTHESIS. One of PC7, PF6 and PH11 is likely
+  the rear SEND output; which one is open (HYPOTHESIS). Radio check: the rear
+  SEND contact against each line while keying into a dummy load.
+
+**SPI1 chain A:**
+- Bit 7 (the T/R bit) set in transmit, clear in receive (PROBABLE).
+- Bits 0 to 6 select the TX low-pass filter for the band (see "SPI1").
+- PA10 (output enable): raising it drops all of chain A's outputs together,
+  the filter relays and bit 7 (HYPOTHESIS, from the register's kind, itself
+  HYPOTHESIS). Radio check: with a TX filter selected and bit 7 set, raise PA10
+  and watch the relays and forward power into a dummy load.
+
+**SPI1 chain B:**
+- Front end off in transmit: the preamp and attenuator selectors at their
+  transmit (off) value while transmitting, a safety constraint for the receive
+  path (PROBABLE).
+
+**SPI2 PA DAC:**
+- Bias channels 2, 7 and 8 at their transmit values while transmitting, 0
+  otherwise (see "SPI2"; the values are per-unit calibration).
+- Bias settle time after the transmit values are written: not known. Radio
+  check: drain current and bias voltage on a scope against the T/R line edges,
+  keying into a dummy load.
+- Drive (channel 1) to forward power, one mapping for all bands or one per
+  band: a radio measurement. Radio check: forward power against the drive code
+  on each band, into a dummy load.
+
+**Safety constraints:**
+- No RF drive until the T/R lines and chain A bit 7 are in transmit and the
+  relays have settled; the settle time is a radio check (as above).
+- No switch back to receive while RF is present: the drive goes first.
+- Bias channels 2, 7 and 8 at 0 whenever not transmitting (see "SPI2").
+
 ## ADC1 metering inputs (VERIFIED pins)
 
 | Pin | Quantity |
@@ -110,7 +158,10 @@ this spec; they must be established by calibration on the radio.
 - OE polarity (both chains) is taken only from the power-off path; strobe and
   latch timing of the shift registers and the DAC: per datasheet once the parts
   are identified on the board.
-- Function of each T/R line, of DAC channel 5, of PD12 and of PA12.
+- Function of each T/R line (which is the rear SEND output), of DAC channel 5,
+  of PD12 and of PA12.
+- Keying on the radio: the RF effect of each line, the bias and relay settle
+  times, and the drive mapping per band (see "Keying").
 - Pin state between reset and the product's GPIO init (and while the bootloader
   runs): the MCU pins are high-impedance. Whether board pull-ups hold PA10/PH10
   inactive and the T/R lines at RX levels is not known. New firmware SHOULD set

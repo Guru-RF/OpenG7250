@@ -100,6 +100,8 @@ given here (stock timing).
   independently of each other (MEDIUM: inferred from the values the factory
   image writes in the emulator; FPGA use not observed); offset
   19 is a third tuning word, most likely for the transmit path (HYPOTHESIS: the
-  transmit side was not exercised). Which physical receive path each of offsets
+  transmit side was not exercised). The configuration frame carries transmit
+  status bits: that they are the FPGA's transmit enable is PROBABLE, and that
+  they sit in the status byte (byte 0) is PROBABLE. Which physical receive path each of offsets
   1 and 5 drives, and the transmit role of offset 19, need a capture on the
   radio including transmit (`90-needs-hardware.md`).
