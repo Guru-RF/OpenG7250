@@ -184,6 +184,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn telemetry_antennas_and_regmap_groups_are_table_b4_1s_b4_8() {
+        // B4.8 rows 0x1C, 0x1F and 0x53 (PLAN 22: values set, never asserted until now).
+        let r = build(&Params { fw_version: 0, tx_implemented: true, tx_calibrated: false, rate_384: false, rx_rates: None });
+        // telemetry: bits 0, 1, 2, 3, 5 for the ADC1 inputs of HIS 85, bit 4 = 0 (no separate
+        // supply-current input), bit 6 = 1 (ADC peak, HIS 80).
+        assert_eq!(r[0x1F], 1 << 0 | 1 << 1 | 1 << 2 | 1 << 3 | 1 << 5 | 1 << 6);
+        assert_eq!(r[0x1F] >> 4 & 1, 0);
+        // antennas: 2 connectors; bit 8 once P-ANT-1 is set (0099); bit 9 no RX-only input.
+        assert_eq!(r[0x1C] & 0xFF, 2);
+        assert_eq!(r[0x1C] >> 8 & 1, crate::regmap::P_ANT_1.is_some() as u32);
+        assert_eq!(r[0x1C] >> 9, 0);
+        // regmap_groups: groups 0-5 present (2 the TX and safety group this firmware has; 3, 4,
+        // 5 with their values pending hardware); 6 only once P-RF-4 is set; 7 = 0 (P-SYS-8).
+        assert_eq!(r[0x53] & 0b11_1111, 0b11_1111);
+        assert_eq!(r[0x53] >> 6 & 1, crate::frontend::P_RF_4.is_some() as u32);
+        assert_eq!(r[0x53] >> 7, 0);
+    }
+
+    #[test]
     fn the_persistent_max_tx_time_is_c3_tag_7_never_above_the_built_in_value() {
         use g7250_proto::mgmt::payload::Config;
         let enc = |c: &Config| {

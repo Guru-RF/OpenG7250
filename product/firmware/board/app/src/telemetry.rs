@@ -237,10 +237,8 @@ pub fn set_p_sen_1(p: Option<g7250_radio::calset::PSen1>) {
 pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safety::tx::TxCore, now: u64, iq_silent: bool, rf: &mut impl g7250_safety::keypath::Keyer) -> (bool, g7250_radio::telemetry::Registers) {
     let raw = latest();
     let band = key.tx_band();
-    let cal = free(|cs| g7250_radio::calset::sensor_cal_for(CAL.borrow(cs).borrow().as_ref(), band, raw.as_ref())).with_p_sen_6(g7250_radio::telemetry::P_SEN_6.as_ref());
-    let v = raw.map(|r| cal.values(&r)).unwrap_or_default();
-    let regs = g7250_radio::telemetry::Registers::from_reading(raw.as_ref(), Some(&cal));
-    let s = g7250_safety::limits::Sample { now_ms: now, fwd_mw: v.fwd_mw, rev_mw: v.rev_mw, pa_temp_mc: v.pa_temp_mc, supply_mv: v.supply_mv, current_ma: v.pa_current_ma, ..Default::default() };
+    // The sample and registers of this reading (host-tested in g7250_radio::telemetry).
+    let (s, regs) = free(|cs| g7250_radio::telemetry::limits_input(raw.as_ref(), CAL.borrow(cs).borrow().as_ref(), band, now));
     let r = key.on_sample(s, iq_silent, tx, rf);
     match r.fault {
         Some(g7250_safety::fault::code::INTERNAL_ERROR) => {

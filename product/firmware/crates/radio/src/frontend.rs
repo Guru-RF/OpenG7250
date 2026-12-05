@@ -85,6 +85,20 @@ impl FrontEnd {
         }
     }
 
+    /// The owner's High Priority packet while keyed or not, with the RF-path rule of Table B7-2
+    /// byte 1443 (A3.9, A3.4d; 0101): a new attenuator step while keyed is an RF-path change, so
+    /// `end_hang` asks the key path for it first (`KeyPath::rf_path_change`). In a gap between
+    /// CW elements that ends the hang delay (`TX_STATE` unkey reason 6, `Ok`) and the step
+    /// applies at once; otherwise (`Err`, an element on or another source keyed) it is deferred
+    /// to the unkey. A packet that repeats the step already applied or already waiting is no
+    /// change. Ignored until P-RF-4 is set. True if the applied attenuation changed.
+    pub fn on_packet_rf<E>(&mut self, p: &[u8], keyed: bool, end_hang: impl FnOnce() -> Result<(), E>) -> bool {
+        let (Some(&req), Some(params)) = (p.get(1443), self.params) else { return false };
+        let Some(db) = nearest_step(params.steps_db, req) else { return false };
+        let keyed = if keyed && db != self.pending_db.unwrap_or(self.atten_db) { end_hang().is_err() } else { keyed };
+        self.on_byte_1443(req, keyed)
+    }
+
     /// Call when unkeyed: a deferred attenuation applies. True if it changed.
     pub fn unkeyed(&mut self) -> bool {
         match self.pending_db.take() {
@@ -202,5 +216,41 @@ mod tests {
         let mut f = FrontEnd::new(P_RF_4);
         f.on_packet(&read, false);
         assert_eq!(f.state() & 0xFF, if P_RF_4.is_some() { nearest_step(P_RF_4.unwrap().steps_db, 20).unwrap() as u32 } else { 0 });
+    }
+
+    #[test]
+    fn byte_1443_in_a_cw_gap_ends_the_hang_delay_and_applies_while_an_element_defers_it_b7_2() {
+        // Table B7-2 byte 1443 (0101; A3.9, A3.4d; PLAN 22): an RF-path change, deferred while
+        // keyed, and in a gap between CW elements it ends the hang delay (reason 6). The key
+        // path's answer is KeyPath::rf_path_change (keypath.rs test ..._0099); here its answer.
+        let mut hp = std::vec![0u8; 1444];
+        let mut f = FrontEnd::new(Some(STEPS));
+        let mut asked = 0;
+        // Unkeyed: applied, the key path not asked.
+        hp[1443] = 10;
+        assert!(f.on_packet_rf(&hp, false, || -> Result<(), ()> { asked += 1; Ok(()) }));
+        assert_eq!((f.state(), asked), (10, 0));
+        // Keyed, an element on: the key path refuses (KEYED): deferred.
+        hp[1443] = 20;
+        assert!(!f.on_packet_rf(&hp, true, || -> Result<(), ()> { asked += 1; Err(()) }));
+        assert_eq!((f.state(), asked), (10, 1));
+        // The same step again in the next packets: no new change, the key path not asked again.
+        assert!(!f.on_packet_rf(&hp, true, || -> Result<(), ()> { asked += 1; Ok(()) }));
+        assert_eq!(asked, 1, "a repeat of the waiting step is no change");
+        assert!(f.unkeyed(), "applied at the unkey");
+        assert_eq!(f.state(), 20);
+        // In a CW gap: a new step ends the hang delay (the key path unkeys) and applies at once.
+        hp[1443] = 0;
+        assert!(f.on_packet_rf(&hp, true, || -> Result<(), ()> { asked += 1; Ok(()) }));
+        assert_eq!((f.state(), asked), (0, 2));
+        assert!(!f.unkeyed(), "nothing deferred");
+        // The step in force repeated while keyed: no change, nothing asked.
+        assert!(!f.on_packet_rf(&hp, true, || -> Result<(), ()> { asked += 1; Ok(()) }));
+        assert_eq!(asked, 2);
+        // Before P-RF-4: ignored, nothing asked, no hang delay ended.
+        let mut g = FrontEnd::new(P_RF_4);
+        hp[1443] = 20;
+        assert!(!g.on_packet_rf(&hp, true, || -> Result<(), ()> { asked += 1; Ok(()) }));
+        assert_eq!(asked, 2);
     }
 }

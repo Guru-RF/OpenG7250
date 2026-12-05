@@ -147,6 +147,42 @@ impl Notices {
     }
 }
 
+/// The takeover log limit (A2.4: "at most one log entry per second per pair of hosts, with a
+/// count"; 0022 §3): under a ping-pong between two hosts, one entry a second for the pair, each
+/// with the number of its takeovers not logged since the last entry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TakeoverLog {
+    /// The pair of the last entry (either order), its time, and its takeovers since, not logged.
+    last: Option<(Addr, Addr, u64, u32)>,
+}
+
+impl TakeoverLog {
+    pub const fn new() -> Self {
+        Self { last: None }
+    }
+
+    /// `new` took the radio from `old` at `now`: `Some(n)` to log it now, with `n` takeovers of
+    /// this pair since its last entry that were not logged; `None` to count it only (an entry
+    /// for the same pair less than 1 s ago).
+    pub fn takeover(&mut self, old: Addr, new: Addr, now: u64) -> Option<u32> {
+        let pair = |a: Addr, b: Addr| (a, b) == (old, new) || (a, b) == (new, old);
+        match self.last.as_mut() {
+            Some((a, b, t, n)) if pair(*a, *b) && now.saturating_sub(*t) < 1000 => {
+                *n += 1;
+                None
+            }
+            other => {
+                let skipped = match other {
+                    Some((a, b, _, n)) if pair(*a, *b) => *n,
+                    _ => 0,
+                };
+                self.last = Some((old, new, now, 0));
+                Some(skipped)
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,5 +303,31 @@ mod tests {
         assert!(n.old_owner_packet(A, 30).is_some());
         assert!(n.old_owner_packet(A, 130).is_some());
         assert!(n.old_owner_packet(A, 230).is_some());
+    }
+
+    #[test]
+    fn a_ping_pong_is_counted_whole_and_logged_once_a_second_per_pair_t_a2_09() {
+        // A2.4 (T-A2-09): two hosts alternating C&C every 50 ms for 2 s: 40 takeovers, every one
+        // counted, at most one entry per second for the pair, each with the ones not logged.
+        let mut log = TakeoverLog::new();
+        let mut entries = std::vec::Vec::new();
+        let mut counted = 0u32;
+        let (mut owner, mut other) = (A, B);
+        for i in 0..40u64 {
+            let now = 1_000 + i * 50;
+            counted += 1;
+            if let Some(n) = log.takeover(owner, other, now) {
+                entries.push((now, n));
+            }
+            core::mem::swap(&mut owner, &mut other);
+        }
+        assert_eq!(counted, 40);
+        assert_eq!(entries, [(1_000, 0), (2_000, 19)], "one a second, the second with the 19 between");
+        // Logged and not logged together are every takeover.
+        let last_unlogged = log.takeover(A, B, 4_000).expect("over a second later: logged");
+        assert_eq!(entries.len() as u32 + entries.iter().map(|e| e.1).sum::<u32>() + last_unlogged, 40);
+        // Another pair is logged at once, with its own count.
+        assert_eq!(log.takeover(A, C, 4_010), Some(0));
+        assert_eq!(log.takeover(C, A, 4_020), None);
     }
 }

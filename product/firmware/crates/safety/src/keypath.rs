@@ -2467,6 +2467,28 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_tune_atu_state_4_does_not_block_keying_and_stays_until_the_next_cycle_a3_9b_item_7() {
+        // A3.9b item 7 (PLAN 22): ATU_STATE 4 stays until the next tune cycle or an in/out change,
+        // and does not block keying.
+        let (mut tx, mut k, mut rf) = atu_path();
+        assert_eq!(k.atu_tune(1, 0, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::Started));
+        rf.atu = Some(false);
+        k.tick(10, 500, 300_000, &mut tx, &mut rf);
+        rf.atu = None;
+        assert_eq!(k.atu_state(&tx), ATU_FAILED as u32);
+        assert_eq!(k.keyed(), None);
+        // A PTT edge keys with ATU_STATE 4 standing.
+        k.on_high_priority(ptt(true), 100, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt), "ATU_STATE 4 does not block keying");
+        assert_eq!(k.atu_state(&tx), ATU_FAILED as u32, "still 4 while keyed");
+        k.on_high_priority(ptt(false), 200, &mut tx, &ctx(), &mut rf);
+        assert_eq!((k.keyed(), k.atu_state(&tx)), (None, ATU_FAILED as u32), "and after the unkey");
+        // The next tune cycle ends it.
+        assert_eq!(k.atu_tune(1, 3_000, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::Started));
+        assert_eq!(k.atu_state(&tx), ATU_TUNING as u32);
+    }
+
+    #[test]
     fn atu_mode_not_calibrated_until_p_atu_1_then_in_or_out_0100() {
         // Before P-ATU-1: NOT_CALIBRATED, the mode reads 0, ATU_STATE stays 5.
         let (mut tx, mut k, mut rf) = path();

@@ -518,6 +518,93 @@ impl Registers {
     }
 }
 
+/// The periodic register pushes of B9.4 (placeholders until HIS-11, HIS-14, HIS-18): a snapshot
+/// of every telemetry register every [`SNAPSHOT_MS`] in one memory-mapped packet, and the fast
+/// registers every [`FAST_MS`] while transmitting. The periods are the ones record field
+/// `tlm_rates` states (1000, 10, 1; record.rs). Analogue registers on change beyond their
+/// hysteresis are not pushed while `tlm_desc` states no hysteresis (0 until P-SEN-1 and
+/// P-SEN-2 are measured).
+pub const SNAPSHOT_MS: u64 = 1000;
+/// See [`SNAPSHOT_MS`].
+pub const FAST_MS: u64 = 10;
+
+/// The registers of the 1 s snapshot: every present telemetry register and `SENSOR_VALID`
+/// (Table B8-2 group 3; an absent register is never pushed, [`PRESENT`]).
+pub const SNAPSHOT: [u16; 4] = [PRESENT[0], PRESENT[1], PRESENT[2], crate::regmap::addr::SENSOR_VALID];
+/// The fast registers of Table B8-2 that are present: `TLM_PA_CURRENT` and `TLM_SWR`
+/// (`TLM_SUPPLY_CURRENT` is absent).
+pub const FAST: [u16; 2] = [crate::regmap::addr::TLM_PA_CURRENT, crate::regmap::addr::TLM_SWR];
+
+/// Which periodic push is due.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TlmPush {
+    /// The registers of [`SNAPSHOT`], in one packet.
+    Snapshot,
+    /// The registers of [`FAST`] (while transmitting).
+    Fast,
+}
+
+/// The clock of the periodic register pushes of one session (B9.4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TlmClock {
+    next_snapshot: Option<u64>,
+    next_fast: u64,
+}
+
+impl TlmClock {
+    pub const fn new() -> Self {
+        Self { next_snapshot: None, next_fast: 0 }
+    }
+
+    /// A session starts at `now`: the first snapshot one period later (the session-start pairs
+    /// carry `SENSOR_VALID` already).
+    pub fn start(&mut self, now: u64) {
+        *self = Self { next_snapshot: Some(now + SNAPSHOT_MS), next_fast: now };
+    }
+
+    /// The session ended: no pushes until the next start.
+    pub fn stop(&mut self) {
+        *self = Self::new();
+    }
+
+    /// The push due at `now`, if any; `transmitting`: keyed (`TX_STATE` bit 0). A snapshot also
+    /// carries the fast registers, so it restarts their period. A late step sends one push, not
+    /// the ones it missed: the next period counts from now.
+    pub fn due(&mut self, now: u64, transmitting: bool) -> Option<TlmPush> {
+        let snap = self.next_snapshot?;
+        if now >= snap {
+            self.next_snapshot = Some(if now - snap >= SNAPSHOT_MS { now + SNAPSHOT_MS } else { snap + SNAPSHOT_MS });
+            self.next_fast = now + FAST_MS;
+            return Some(TlmPush::Snapshot);
+        }
+        if !transmitting {
+            // Not transmitting: the fast registers go with the snapshot; the first fast push of
+            // a transmission is due at once.
+            self.next_fast = now;
+            return None;
+        }
+        if now >= self.next_fast {
+            self.next_fast = if now - self.next_fast >= FAST_MS { now + FAST_MS } else { self.next_fast + FAST_MS };
+            return Some(TlmPush::Fast);
+        }
+        None
+    }
+}
+
+/// One sensor step's inputs, from the latest reading (B9; Table A3-2): the sample the limits act
+/// on (keypath.rs `on_sample`) and the telemetry registers, through the laws in force: the
+/// stored set's valid P-SEN-1 for the band of the DUC0 frequency in force
+/// ([`crate::calset::sensor_cal_for`]) and P-SEN-6 of this build ([`P_SEN_6`]). With no reading
+/// or no law a value is `None` (not judged as a value; the plausibility row judges a missing
+/// sensor). The board's sensor step is this and the key path (PLAN 34: host-testable).
+pub fn limits_input(raw: Option<&Raw>, p_sen_1: Option<&crate::calset::PSen1>, band: Option<usize>, now_ms: u64) -> (g7250_safety::limits::Sample, Registers) {
+    let cal = crate::calset::sensor_cal_for(p_sen_1, band, raw).with_p_sen_6(P_SEN_6.as_ref());
+    let v = raw.map(|r| cal.values(r)).unwrap_or_default();
+    let regs = Registers::from_reading(raw, Some(&cal));
+    let s = g7250_safety::limits::Sample { now_ms, fwd_mw: v.fwd_mw, rev_mw: v.rev_mw, pa_temp_mc: v.pa_temp_mc, supply_mv: v.supply_mv, current_ma: v.pa_current_ma, ..Default::default() };
+    (s, regs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -929,5 +1016,60 @@ mod tests {
         assert!(decode_p_sen_6(&with(1, &[table(3, false)])).is_err(), "raw not rising");
         let p = decode_p_sen_6(&with(1, &[table(32, true)])).unwrap();
         assert_eq!(p.pa_temp[0].unwrap().eval(3250), Some(-31_500), "the end segment goes on past the last point");
+    }
+
+    #[test]
+    fn the_snapshot_comes_every_1_s_and_the_fast_registers_every_10_ms_only_while_transmitting_b9_4() {
+        // B9.4 (PLAN 22): a periodic snapshot of all telemetry registers every 1 s; fast
+        // registers every 10 ms while transmitting, otherwise with the snapshot; the periods
+        // record field tlm_rates states (record.rs: 1000, 10, 1).
+        let mut c = TlmClock::new();
+        assert_eq!(c.due(5_000, false), None, "no session: nothing");
+        c.start(10_000);
+        let pushes = |c: &mut TlmClock, from: u64, to: u64, tx: bool| (from..=to).filter_map(|t| c.due(t, tx).map(|p| (t, p))).collect::<std::vec::Vec<_>>();
+        // Not transmitting: one snapshot a second, nothing else.
+        assert_eq!(pushes(&mut c, 10_000, 12_000, false), [(11_000, TlmPush::Snapshot), (12_000, TlmPush::Snapshot)]);
+        // Transmitting from 12 001: the snapshot at 12 000 carried the fast registers, so the
+        // first fast push is 10 ms after it, then every 10 ms; a snapshot restarts the period.
+        let p = pushes(&mut c, 12_001, 13_000, true);
+        assert_eq!(&p[..3], &[(12_010, TlmPush::Fast), (12_020, TlmPush::Fast), (12_030, TlmPush::Fast)]);
+        assert_eq!(p.iter().filter(|e| e.1 == TlmPush::Snapshot).count(), 1);
+        assert_eq!(p.iter().find(|e| e.1 == TlmPush::Snapshot).map(|e| e.0), Some(13_000));
+        assert!(p.windows(2).all(|w| w[1].0 - w[0].0 <= FAST_MS), "never more than 10 ms apart while transmitting");
+        assert_eq!(c.due(13_009, true), None, "the snapshot at 13 000 counts as the fast push");
+        assert_eq!(c.due(13_010, true), Some(TlmPush::Fast));
+        // Stopped: nothing until the next start.
+        c.stop();
+        assert_eq!(c.due(20_000, true), None);
+    }
+
+    #[test]
+    fn a_late_step_sends_one_push_and_the_period_restarts_from_it() {
+        let mut c = TlmClock::new();
+        c.start(0);
+        assert_eq!(c.due(3_500, false), Some(TlmPush::Snapshot), "one snapshot for the three missed");
+        assert_eq!(c.due(3_600, false), None);
+        assert_eq!(c.due(4_499, false), None);
+        assert_eq!(c.due(4_500, false), Some(TlmPush::Snapshot));
+        // Fast: 10 ms after the snapshot; a 35 ms stall then gives one push, and 10 ms from it.
+        assert_eq!(c.due(4_501, true), None);
+        assert_eq!(c.due(4_510, true), Some(TlmPush::Fast));
+        assert_eq!(c.due(4_555, true), Some(TlmPush::Fast));
+        assert_eq!(c.due(4_564, true), None);
+        assert_eq!(c.due(4_565, true), Some(TlmPush::Fast));
+        // A transmission that starts away from a snapshot gets its first fast push at once.
+        assert_eq!(c.due(4_700, false), None);
+        assert_eq!(c.due(4_701, true), Some(TlmPush::Fast));
+    }
+
+    #[test]
+    fn the_snapshot_holds_every_present_telemetry_register_and_sensor_valid_and_fast_ones_are_present() {
+        use crate::regmap::addr::*;
+        assert_eq!(SNAPSHOT, [TLM_PA_TEMP0, TLM_PA_CURRENT, TLM_SWR, SENSOR_VALID]);
+        assert!(FAST.iter().all(|a| present(*a)), "an absent register is never pushed (T-B9-06)");
+        assert!(!SNAPSHOT.contains(&TLM_SUPPLY_CURRENT) && !SNAPSHOT.contains(&(TLM_PA_TEMP0 + 1)));
+        // The periods are those of record field tlm_rates.
+        let r = crate::record::build(&crate::record::Params { fw_version: 0, tx_implemented: false, tx_calibrated: false, rate_384: false, rx_rates: None });
+        assert_eq!(r[0xBC], ((SNAPSHOT_MS as u32) << 16) | ((FAST_MS as u32) << 8) | 1);
     }
 }

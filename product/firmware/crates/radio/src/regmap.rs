@@ -183,6 +183,13 @@ pub struct RegMap {
     /// session write of `LIMIT_TX_TIME` is checked against. [`BUILTIN_TX_TIME_MS`] until the
     /// stored configuration is applied ([`RegMap::set_persistent_tx_time`]).
     persistent_tx_time: u32,
+    /// The persistent forward-power limit of each `tx_band` entry, mW (C-3 tag 8, at most the
+    /// band's built-in value; A1.6; 0118): the built-in values until the stored configuration is
+    /// applied ([`RegMap::set_persistent_fwd_power`]).
+    persistent_fwd: [u32; record::TX_BANDS.len()],
+    /// The `tx_band` entry of the DUC0 frequency in force, as the key path had it at the last
+    /// packet: the band whose limit in force the `LIMIT_FWD_POWER` answer carries (0118 point 3).
+    fwd_band: Option<usize>,
     pub limit_fwd_power: u32,
     pub tx_state: u32,
     /// `ATU_STATE` and `ATU_TUNE` in force, from the key path (A3.9b; 5 until P-ATU-1).
@@ -217,6 +224,8 @@ impl RegMap {
             tlm: crate::telemetry::Registers { pa_temp: 0, pa_current: 0, swr: 0, sensor_valid: 0 },
             limit_tx_time: 0,
             persistent_tx_time: BUILTIN_TX_TIME_MS,
+            persistent_fwd: core::array::from_fn(|i| record::TX_BANDS[i].2 as u32 * 100),
+            fwd_band: None,
             limit_fwd_power: 0,
             tx_state: 0,
             atu_state: ATU_STATE_UNKNOWN,
@@ -276,8 +285,39 @@ impl RegMap {
             self.limit_tx_time = 0;
         }
     }
+    /// The forward-power limit in force on every band before each band's own tiers: the session
+    /// value, or after 0 the loosest persistent value (0118 points 1 and 3). The key path takes
+    /// the lower of it and the band's persistent value at a key (keypath `band_limit_mw`), so the
+    /// limit in force stays per band (0118 point 2).
     pub fn fwd_power_in_force(&self) -> u32 {
-        if self.limit_fwd_power == 0 { BUILTIN_FWD_POWER_MW } else { self.limit_fwd_power }
+        let loosest = self.fwd_loosest();
+        if self.limit_fwd_power == 0 { loosest } else { self.limit_fwd_power.min(loosest) }
+    }
+
+    /// The loosest persistent forward-power limit of any band, never above the built-in value
+    /// (0118 point 1): a session write above it is `LOOSER_LIMIT`.
+    pub fn fwd_loosest(&self) -> u32 {
+        self.persistent_fwd.iter().copied().max().unwrap_or(0).min(BUILTIN_FWD_POWER_MW)
+    }
+
+    /// `LIMIT_FWD_POWER` as answered and echoed (0118 point 3): the limit in force for the band
+    /// of the DUC0 frequency when it lies in a TX range, else the session value in force.
+    pub fn fwd_power_answer(&self) -> u32 {
+        let v = self.fwd_power_in_force();
+        match self.fwd_band {
+            Some(b) => v.min(self.persistent_fwd[b]),
+            None => v,
+        }
+    }
+
+    /// The persistent forward-power limits per band changed (the stored configuration at start,
+    /// or a `SET_CONFIG`; [`crate::record::band_limits_mw`], C-3 lost: 0 W). A session value looser
+    /// than the new loosest persistent value returns to it (A3.4 rule 2; 0118 point 1).
+    pub fn set_persistent_fwd_power(&mut self, per_band_mw: [u32; record::TX_BANDS.len()]) {
+        self.persistent_fwd = core::array::from_fn(|i| per_band_mw[i].min(record::TX_BANDS[i].2 as u32 * 100));
+        if self.limit_fwd_power > self.fwd_loosest() {
+            self.limit_fwd_power = 0;
+        }
     }
 
     /// Current value of a readable address, `None` if the address is not in the map.
@@ -304,7 +344,7 @@ impl RegMap {
             TRIP_COUNT => self.trip_count,
             FAULT_CLEAR => 0,
             LIMIT_TX_TIME => self.tx_time_in_force(),
-            LIMIT_FWD_POWER => self.fwd_power_in_force(),
+            LIMIT_FWD_POWER => self.fwd_power_answer(),
             // S2 and T3 (P-PWR-2): under 0094 (b) "once the build holds S2 and T3"
             // (0074 reworded), a board value; no build holds them yet.
             LIMIT_SWR | LIMIT_PA_TEMP => 0,
@@ -335,6 +375,8 @@ impl RegMap {
     /// Handle one host packet (B8.4: pairs in order; answers carry the value in force).
     pub fn handle<R: Keyer>(&mut self, packet: &[u8], c: &mut WriteCtx<'_, R>) -> Answer {
         let mut ans = Answer { pairs: heapless::Vec::new(), record_sent: false, not_owner: false, arm_changed: false, atu_noop: false };
+        // The band whose LIMIT_FWD_POWER in force the answers carry (0118 point 3).
+        self.fwd_band = c.path.tx_band();
         for (a, v) in pairs(packet) {
             let push = |ans: &mut Answer, p: Pair| {
                 let _ = ans.pairs.push(p);
@@ -462,7 +504,8 @@ impl RegMap {
                 }
             }
             LIMIT_FWD_POWER => {
-                if v == 0 || v <= BUILTIN_FWD_POWER_MW {
+                // Against the loosest band's persistent value (A3.4 rule 2; 0118 point 1).
+                if v == 0 || v <= self.fwd_loosest() {
                     self.limit_fwd_power = v;
                     None
                 } else {
@@ -533,7 +576,9 @@ impl RegMap {
             (WATCHDOG_STATE, self.watchdog_state()),
             (STREAM_STATUS, self.stream_status),
             (LINK_STATUS, self.link_status),
-            (SAFETY_STATE, 0),
+            // The fault state in force: a fault that stands over a session start (class 2 until
+            // reset, a class 1 not cleared) reads 1 (A3.5; Table B8-2).
+            (SAFETY_STATE, self.faults.safety_state()),
             (SENSOR_VALID, self.tlm.sensor_valid),
             (ATU_STATE, self.atu_state),
             (ANT_STATE, self.ant_select),
@@ -925,5 +970,148 @@ mod tests {
         let _ = reason(&mut m, &mut tx, false, true, TX_ARM, 1);
         let _ = reason(&mut m, &mut tx, false, false, TX_ARM, 1);
         assert_eq!(tx.arm_state_reg(), before);
+    }
+
+    #[test]
+    fn the_session_start_pushes_the_safety_state_in_force_not_a_constant_0() {
+        // A3.5, Table B8-2 SAFETY_STATE (PLAN 22): a fault that stands when a session starts is
+        // in the session-start pushes, as in every read of the register.
+        let mut m = map();
+        let tx = TxCore::new(1, &MEASURED);
+        assert!(m.session_start_pairs(&tx).contains(&(SAFETY_STATE, 0)), "no fault: 0");
+        m.faults.raise(g7250_safety::fault::code::INTERNAL_ERROR);
+        let pairs = m.session_start_pairs(&tx);
+        assert!(pairs.contains(&(SAFETY_STATE, 1)), "{pairs:?}");
+        assert_eq!(m.read(SAFETY_STATE, &tx), Some(1), "the same value a read gives");
+    }
+
+    /// Measured values with the ATU parameters (a simulated P-ATU-1), so the core can be armed.
+    fn measured_with_atu() -> g7250_safety::tx::Measured {
+        g7250_safety::tx::Measured {
+            bias_words: Some([0, 0, 0]),
+            drive_map: Some(()),
+            power_detector: Some(()),
+            swr_limits: Some(()),
+            temperature: Some(()),
+            supply: Some(()),
+            rf_off: Some(()),
+            tr_timing: Some(()),
+            underrun_ms: Some(50),
+            reset_ram_kept: Some(()),
+            atu: Some(g7250_safety::tx::AtuParams { time_limit_ms: 10_000 }),
+        }
+    }
+
+    #[test]
+    fn atu_tune_retry_is_a_no_op_answered_with_atu_state_and_ant_select_while_keyed_is_keyed_a3_9b_b8_4() {
+        // A3.9b item 1 and B8.4: an ATU_TUNE start while tuning is a no-op answered with the value
+        // in force and ATU_STATE; a non-owner's ATU_TUNE is NOT_OWNER and starts nothing (B8.5);
+        // ANT_SELECT while keyed (the tune keys) is KEYED (0099; A3.9). PLAN 22: these had no
+        // register-level test.
+        let mut m = map();
+        m.ant = Some(AntParams { default: 1 });
+        m.ant_select = 1;
+        m.watchdog_written = Some(true);
+        m.tx_mode_class = 1;
+        let mut tx = TxCore::new(1, &measured_with_atu());
+        // A board that keys when asked (the shared test Rf never does).
+        struct KeysRf;
+        impl g7250_safety::tx::RfActuator for KeysRf {
+            fn unkey(&mut self) {}
+        }
+        impl Keyer for KeysRf {
+            fn key(&mut self, _p: &g7250_safety::tx::KeyPermit<'_>) -> bool {
+                true
+            }
+            fn cw_element(&mut self, _on: bool) {}
+            fn atu_step(&mut self, _now: u64) -> Option<bool> {
+                None
+            }
+        }
+        let mut rf = KeysRf;
+        let mut path = KeyPath::new();
+        // As the board sets it up: bands open, PA enabled by the owner's General packet.
+        path.set_closed_bands(0);
+        path.pa_enable(true, &mut tx, &mut rf);
+        let arm = ArmContext { run: true, level1_active: true, watchdog_ok: true, mode_class_declared: true, ..Default::default() };
+        let key = KeyContext { freq_in_range: true, rf_path_ready: true, pa_enabled: true, mode_class_declared: true, ..Default::default() };
+        let mut send = |m: &mut RegMap, tx: &mut TxCore, owner: bool, p: &[Pair], now: u64| {
+            let mut c = WriteCtx { from_owner: owner, busy: false, tx, rf: &mut rf, arm, key, path: &mut path, now };
+            m.handle(&packet(p), &mut c)
+        };
+        // A non-owner, unarmed: NOT_OWNER, nothing starts.
+        let a = send(&mut m, &mut tx, false, &[(ATU_TUNE, 1)], 0);
+        assert_eq!(a.pairs.iter().find(|p| p.0 == WRITE_STATUS).map(|p| p.1 & 0xFF), Some(WriteReject::NotOwner as u32));
+        assert_ne!(m.atu_state, g7250_safety::keypath::ATU_TUNING as u32);
+        // The owner arms, then starts a tune.
+        let v = tx.token() ^ tx::ARM_MAGIC;
+        let a = send(&mut m, &mut tx, true, &[(TX_ARM, v)], 0);
+        assert_eq!(a.pairs[0].1 & 0xF, 1, "armed: {:?}", a.pairs);
+        let a = send(&mut m, &mut tx, true, &[(ATU_TUNE, 1)], 10);
+        assert!(!a.pairs.iter().any(|p| p.0 == WRITE_STATUS), "started: {:?}", a.pairs);
+        assert_eq!(m.atu_state, g7250_safety::keypath::ATU_TUNING as u32);
+        // A retry while tuning: a no-op, answered with ATU_TUNE in force and ATU_STATE.
+        let a = send(&mut m, &mut tx, true, &[(ATU_TUNE, 1)], 20);
+        assert_eq!(a.pairs.as_slice(), &[(ATU_TUNE, m.atu_tune), (ATU_STATE, g7250_safety::keypath::ATU_TUNING as u32)]);
+        // ANT_SELECT while the tune keys: KEYED, the antenna stays.
+        let a = send(&mut m, &mut tx, true, &[(ANT_SELECT, 2)], 30);
+        assert_eq!(a.pairs.iter().find(|p| p.0 == WRITE_STATUS).map(|p| p.1 & 0xFF), Some(WriteReject::Keyed as u32));
+        assert_eq!((a.pairs[0], m.ant_select), ((ANT_SELECT, 1), 1));
+        // Tune aborted (ATU_TUNE 0): unkeyed, then ANT_SELECT applies.
+        let _ = send(&mut m, &mut tx, true, &[(ATU_TUNE, 0)], 40);
+        let a = send(&mut m, &mut tx, true, &[(ANT_SELECT, 2)], 50);
+        assert_eq!(a.pairs.as_slice(), &[(ANT_SELECT, 2)]);
+    }
+
+    #[test]
+    fn limit_fwd_power_is_checked_against_the_loosest_band_and_answered_for_duc0s_band_0118_t_a3_78() {
+        // 0118 (a), T-A3-78: C-3 at 50 W on 14 MHz, 100 W on every other band (50 MHz 0 W, its
+        // built-in value until P-PWR-2, 0079). 80 000 mW is accepted; with DUC0 at 14.2 MHz the
+        // answer and the limit in force are 50 000 mW, at 7.1 MHz 80 000 mW; 120 000 mW is
+        // LOOSER_LIMIT. T-A3-03 and T-B8-20: a 0 answers the persistent value of DUC0's band,
+        // else the loosest band's.
+        let mut m = map();
+        let mut tx = TxCore::new(1, &MEASURED);
+        let mut per_band = [100_000u32; record::TX_BANDS.len()];
+        per_band[4] = 50_000; // 14 MHz
+        m.set_persistent_fwd_power(per_band);
+        assert_eq!(m.fwd_loosest(), 100_000, "50 MHz at 0 W does not make every write looser");
+        let mut rf = Rf;
+        let mut path = KeyPath::new();
+        let phase = |hz: u64| ((hz << 32) / 122_880_000) as u32;
+        let tune = |path: &mut KeyPath, tx: &mut TxCore, rf: &mut Rf, hz: u64| {
+            let r = g7250_safety::keypath::Requests { duc0: Some(phase(hz)), ..Default::default() };
+            path.on_high_priority(r, 0, tx, &KeyContext::default(), rf);
+        };
+        let mut send = |m: &mut RegMap, tx: &mut TxCore, path: &mut KeyPath, v: u32| {
+            let mut c = WriteCtx { from_owner: true, busy: false, tx, rf: &mut Rf, arm: ArmContext::default(), key: KeyContext::default(), path, now: 0 };
+            m.handle(&packet(&[(LIMIT_FWD_POWER, v)]), &mut c)
+        };
+        tune(&mut path, &mut tx, &mut rf, 14_200_000);
+        let a = send(&mut m, &mut tx, &mut path, 80_000);
+        assert_eq!(a.pairs.as_slice(), &[(LIMIT_FWD_POWER, 50_000)], "accepted; 14 MHz's limit in force");
+        assert_eq!(m.read(LIMIT_FWD_POWER, &tx), Some(50_000));
+        tune(&mut path, &mut tx, &mut rf, 7_100_000);
+        let a = send(&mut m, &mut tx, &mut path, 80_000);
+        assert_eq!(a.pairs.as_slice(), &[(LIMIT_FWD_POWER, 80_000)], "at 7.1 MHz the session value acts");
+        let a = send(&mut m, &mut tx, &mut path, 120_000);
+        assert_eq!(a.pairs.iter().find(|p| p.0 == WRITE_STATUS).map(|p| p.1 & 0xFF), Some(WriteReject::LooserLimit as u32));
+        assert_eq!(m.limit_fwd_power, 80_000, "unchanged");
+        // T-B8-20: 0 returns to the persistent value: 7.1 MHz's 100 000 mW; at 14.2 MHz 50 000.
+        let a = send(&mut m, &mut tx, &mut path, 0);
+        assert_eq!(a.pairs.as_slice(), &[(LIMIT_FWD_POWER, 100_000)]);
+        tune(&mut path, &mut tx, &mut rf, 14_200_000);
+        assert_eq!(send(&mut m, &mut tx, &mut path, 0).pairs.as_slice(), &[(LIMIT_FWD_POWER, 50_000)]);
+        // DUC0 outside every TX range: the session value in force, after a 0 the loosest band's.
+        tune(&mut path, &mut tx, &mut rf, 5_000_000);
+        assert_eq!(send(&mut m, &mut tx, &mut path, 0).pairs.as_slice(), &[(LIMIT_FWD_POWER, 100_000)]);
+        assert_eq!(send(&mut m, &mut tx, &mut path, 30_000).pairs.as_slice(), &[(LIMIT_FWD_POWER, 30_000)]);
+        // The persistent values tightened below the session value on every band: it returns.
+        m.set_persistent_fwd_power([20_000; record::TX_BANDS.len()]);
+        assert_eq!((m.limit_fwd_power, m.fwd_power_in_force()), (0, 20_000));
+        // C-3 lost (0 W on every band): every write above 0 is looser.
+        m.set_persistent_fwd_power([0; record::TX_BANDS.len()]);
+        let a = send(&mut m, &mut tx, &mut path, 1);
+        assert_eq!(a.pairs.iter().find(|p| p.0 == WRITE_STATUS).map(|p| p.1 & 0xFF), Some(WriteReject::LooserLimit as u32));
     }
 }
