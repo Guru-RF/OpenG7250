@@ -94,7 +94,7 @@ struct Wait {
 }
 
 /// The relays of one RF path in time.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Relays {
     timing: Timing,
     /// The state commanded last (the relays are there once settled).
@@ -210,6 +210,18 @@ impl Relays {
             return Some(Outcome::Refused(Refusal::Bound));
         }
         None
+    }
+
+    /// A waiting edge ends without a key (a session end, a drop of the arm, the request
+    /// released): refused, not latched. The relays stay where they are.
+    pub fn cancel(&mut self) {
+        self.wait = None;
+    }
+
+    /// The relays allowed a key ([`Outcome::Key`]) that the TX core then refused (A3.1a): not
+    /// keyed after all, so a deferred receive change can be applied.
+    pub fn not_keyed(&mut self) {
+        self.keyed = false;
     }
 
     /// The key ended (A3.9a item 4: RF off). No relay moves until RF is gone; then the deferred

@@ -187,6 +187,14 @@ impl Requests {
 
 #[derive(Debug)]
 pub struct KeyPath {
+    /// The RF-path relays in time (A3.1b, A3.9a items 1-3a; `relays`), once P-RF-1, P-RF-2 and
+    /// P-RF-3 are known (M4 step 3). `None` in this build: an edge then keys or is refused at
+    /// once, and `KeyContext::rf_path_ready` is the caller's.
+    relays: Option<crate::relays::Relays>,
+    /// The source whose edge waits for the relays (A3.9a item 3).
+    relay_wait: Option<Source>,
+    /// The forward power of the last sample, for RF gone by threshold (P-RF-3).
+    last_fwd_mw: Option<u32>,
     prev: Requests,
     req: Requests,
     /// The DUC0 frequency in force, Hz (A3.9; `None` before the owner's first one).
@@ -282,6 +290,9 @@ impl Default for KeyPath {
 impl KeyPath {
     pub fn new() -> Self {
         KeyPath {
+            relays: None,
+            relay_wait: None,
+            last_fwd_mw: None,
             prev: Requests::default(),
             req: Requests::default(),
             tx_hz: None,
@@ -445,6 +456,94 @@ impl KeyPath {
     /// The configured region (A1.6 C-6). Management refuses a change while a session runs, and
     /// so while armed or keyed (A1.6 C-6; status 57); set at start and after a configuration
     /// change. A change under a key would unkey with `LIMIT_TX_FREQ` at the next frequency.
+    /// The relays of the RF path, once P-RF-1, P-RF-2 and P-RF-3 are known (M4 step 3).
+    pub fn set_relays(&mut self, r: Option<crate::relays::Relays>) {
+        self.relays = r;
+        self.relay_wait = None;
+    }
+
+    /// The source whose edge waits for the relays, if any (A3.9a item 3).
+    pub fn relay_wait(&self) -> Option<Source> {
+        self.relay_wait
+    }
+
+    /// A key at an edge, through the relays when they are known: the TX state of the DUC0
+    /// frequency in force, switched and settled, keys now; else the edge waits ([`Self::poll_relays`])
+    /// or is refused (A3.1b "at every key", A3.9a items 2 and 3). Without relays, or for a
+    /// frequency outside every range (refused by the key rule itself), the key is tried at once.
+    fn key_or_wait(&mut self, s: Source, now: u64, tx: &mut TxCore, ctx: &KeyContext, rf: &mut impl Keyer) -> bool {
+        let need = self.tx_hz.and_then(|h| self.state_of(h));
+        let fwd = self.last_fwd_mw;
+        let (Some(r), Some(b)) = (self.relays.as_mut(), need) else { return self.try_key(s, now, tx, ctx, rf) };
+        match r.edge(s, crate::relays::PathState::Tx(b), now * 1000, fwd) {
+            crate::relays::Outcome::Key => self.key_through_relays(s, now, tx, ctx, rf),
+            crate::relays::Outcome::Wait => {
+                self.relay_wait = Some(s);
+                false
+            }
+            crate::relays::Outcome::Refused(_) => false,
+        }
+    }
+
+    /// The relays are in place and settled: try the key with the RF path ready, and tell the
+    /// relays if the core refuses it.
+    fn key_through_relays(&mut self, s: Source, now: u64, tx: &mut TxCore, ctx: &KeyContext, rf: &mut impl Keyer) -> bool {
+        let keyed = self.try_key(s, now, tx, &KeyContext { rf_path_ready: true, ..*ctx }, rf);
+        if !keyed {
+            if let Some(r) = self.relays.as_mut() {
+                r.not_keyed();
+            }
+        }
+        keyed
+    }
+
+    /// Time passes for the relays (call every pass with the A3.1a context of now): pending relay
+    /// commands go out, RF gone is judged, and a waiting edge keys once the relays have settled
+    /// if its request is still asserted and the key rule holds at that moment, or is refused at
+    /// the bound, not latched (A3.9a item 3). Returns true if `TX_STATE` changed.
+    pub fn poll_relays(&mut self, now: u64, tx: &mut TxCore, ctx: &KeyContext, rf: &mut impl Keyer) -> bool {
+        let fwd = self.last_fwd_mw;
+        let Some(r) = self.relays.as_mut() else { return false };
+        let out = r.poll(now * 1000, fwd);
+        r.back_to_rx(now * 1000, fwd);
+        let Some(s) = self.relay_wait else { return false };
+        let before = self.tx_state();
+        match out {
+            Some(crate::relays::Outcome::Key) => {
+                self.relay_wait = None;
+                let still = match s {
+                    Source::Ptt => self.req.ptt,
+                    Source::Cwx => self.req.cwx_request(),
+                    _ => false,
+                };
+                if !still {
+                    if let Some(r) = self.relays.as_mut() {
+                        r.not_keyed();
+                    }
+                } else if self.key_through_relays(s, now, tx, ctx, rf) && s == Source::Ptt {
+                    self.cwx_ready = !self.req.cwx_request();
+                }
+            }
+            Some(crate::relays::Outcome::Refused(_)) => {
+                self.relay_wait = None;
+                if s == Source::Cwx {
+                    self.cwx_blocked = true;
+                }
+            }
+            _ => {}
+        }
+        self.tx_state() != before
+    }
+
+    /// A waiting edge ends without a key (not latched).
+    fn cancel_relay_wait(&mut self) {
+        if self.relay_wait.take().is_some() {
+            if let Some(r) = self.relays.as_mut() {
+                r.cancel();
+            }
+        }
+    }
+
     pub fn set_region(&mut self, region: u8) {
         self.region = region;
     }
@@ -455,6 +554,17 @@ impl KeyPath {
     /// break-in, keyed includes the hang delay.
     fn tx_frequency(&mut self, w: u32, tx: &mut TxCore, rf: &mut impl RfActuator) {
         let hz = phase_to_hz(w);
+        // A3.9a item 3: during a wait, a DUC0 that needs another TX state (or none) refuses it.
+        if self.relay_wait.is_some() {
+            match self.state_of(hz) {
+                Some(b) => {
+                    if let Some(crate::relays::Outcome::Refused(_)) = self.relays.as_mut().and_then(|r| r.tx_state_changed(crate::relays::PathState::Tx(b))) {
+                        self.relay_wait = None;
+                    }
+                }
+                None => self.cancel_relay_wait(),
+            }
+        }
         if self.source.is_some() && Some(hz) != self.tx_hz {
             match self.state_of(hz) {
                 None => self.unkey_limit(LIMIT_TX_FREQ_ID, tx, rf),
@@ -541,6 +651,10 @@ impl KeyPath {
     fn unkey(&mut self, why: UnkeyReason, tx: &mut TxCore, rf: &mut impl RfActuator) {
         self.atu_ended();
         if self.source.take().is_some() {
+            // No relay moves until RF is gone (A3.9a item 1).
+            if let Some(r) = self.relays.as_mut() {
+                r.unkey(self.now_ms * 1000);
+            }
             rf.unkey();
             tx.unkeyed();
             self.last_unkey = why as u8;
@@ -670,6 +784,7 @@ impl KeyPath {
     pub fn on_sample(&mut self, mut s: crate::limits::Sample, iq_silent: bool, tx: &mut TxCore, rf: &mut impl Keyer) -> SampleResult {
         let before = (self.tx_state(), self.limit_status());
         s.keyed = self.source.is_some();
+        self.last_fwd_mw = s.fwd_mw;
         // Record tx bit 4 (0090 item 1): the TX core's calibration.
         s.tx_calibrated = tx.calibrated();
         s.rf_commanded = match self.source {
@@ -714,10 +829,8 @@ impl KeyPath {
         self.now_ms = now;
         // Stale packets (B11.6a): a discarded packet has no effect, the keyed timeout runs on,
         // except that a 0 of the request the radio is keyed by releases it (reason 1, arm kept).
-        // A key waiting under A3.9a item 3 (relays settling) would count as keyed here too; this
-        // firmware has no such wait yet (t_settle is pending, P-RF-2: a key happens at once or is
-        // refused), so the source is the only state to consult.
-        let keyed_by = match self.source {
+        // A key waiting under A3.9a item 3 (relays settling) counts as keyed here too.
+        let keyed_by = match self.source.or(self.relay_wait) {
             Some(Source::Ptt) => Some(crate::hp_order::KeyedBy::Ptt),
             Some(Source::Cwx) => Some(crate::hp_order::KeyedBy::Cwx),
             _ => None,
@@ -768,15 +881,16 @@ impl KeyPath {
             None if ptt_edge => {
                 // A DUC-specific refusal (EER, format) refuses PTT, CW selected or not (B10.5b
                 // item 2.6); not latched.
-                if !self.duc.refused() && self.try_key(Source::Ptt, now, tx, ctx, rf) {
+                if !self.duc.refused() && self.key_or_wait(Source::Ptt, now, tx, ctx, rf) {
                     self.cwx_ready = !r.cwx_request();
                 }
             }
             None if cwx_edge && !self.cwx_blocked => {
                 // CWX keys by itself only with break-in set and a keyer speed (B10.5b item 1,
                 // Table B10-1); otherwise it forms no RF and is not latched (item 2.5).
-                let ok = self.duc.break_in && self.duc.speed_wpm != 0 && self.try_key(Source::Cwx, now, tx, ctx, rf);
-                if !ok {
+                let ok = self.duc.break_in && self.duc.speed_wpm != 0 && self.key_or_wait(Source::Cwx, now, tx, ctx, rf);
+                // A CWX edge that waits for the relays is not refused (yet): poll_relays decides.
+                if !ok && self.relay_wait != Some(Source::Cwx) {
                     self.cwx_blocked = true;
                 }
             }
@@ -1002,6 +1116,12 @@ impl KeyPath {
     /// The arm was dropped (Table A3-1); [`TxCore::drop`] has already unkeyed.
     pub fn arm_dropped(&mut self) -> bool {
         self.atu_ended();
+        self.cancel_relay_wait();
+        if self.source.is_some() {
+            if let Some(r) = self.relays.as_mut() {
+                r.unkey(self.now_ms * 1000);
+            }
+        }
         if self.source.take().is_some() {
             self.last_unkey = UnkeyReason::ArmDropped as u8;
             self.limit_id = 0;
@@ -1021,6 +1141,9 @@ impl KeyPath {
         let drive = (self.band_limit_mw, self.drive_map);
         // The tuned states and the antenna are the radio's (0103): kept over a session end.
         let tuned = (self.atu_states, self.antenna);
+        // The relays are the radio's: where they are stays; a waiting edge ends, not latched.
+        self.cancel_relay_wait();
+        let relays = (self.relays, self.last_fwd_mw);
         let mut order = self.order;
         order.session_start();
         let lim = self.limits;
@@ -1035,6 +1158,7 @@ impl KeyPath {
         // ATU_STATE is the radio's: it stays until the next cycle or an in/out change (A3.9b).
         (self.atu_state, self.atu_last_end, self.now_ms, self.atu_mode) = atu;
         (self.atu_states, self.antenna) = tuned;
+        (self.relays, self.last_fwd_mw) = relays;
     }
 }
 
@@ -1912,6 +2036,70 @@ mod tests {
         k.on_sample(s(50), false, &mut tx, &mut rf);
         k.on_sample(Sample { now_ms: 60, fwd_mw: Some(5_000), ..Default::default() }, true, &mut tx, &mut rf);
         assert_eq!(k.on_sample(Sample { now_ms: 75, fwd_mw: Some(50), ..Default::default() }, true, &mut tx, &mut rf).fault, None, "decayed below the threshold");
+    }
+
+    /// Relays on simulated P-RF-2/3 (t_settle 10 ms, guard t_rf_off 5 ms), at a receive state.
+    fn relays() -> crate::relays::Relays {
+        let t = crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: true, rf_gone: crate::relays::RfGoneBy::Guard { t_rf_off_us: 5_000 } };
+        crate::relays::Relays::new(t, crate::relays::PathState::Rx(0))
+    }
+
+    #[test]
+    fn with_relays_an_edge_waits_t_settle_then_keys_while_still_held_m4_step_3() {
+        let (mut tx, mut k, mut rf) = path();
+        k.set_relays(Some(relays()));
+        let hp = |on: bool| Requests { ptt: on, duc0: Some(word(14_100_000)), ..Default::default() };
+        // The edge needs the 14 MHz TX state: the relays switch, the edge waits (no key yet).
+        k.on_high_priority(hp(true), 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!((k.keyed(), k.relay_wait()), (None, Some(Source::Ptt)));
+        assert!(!rf.log.contains(&"key"), "{:?}", rf.log);
+        assert!(!k.poll_relays(9, &mut tx, &ctx(), &mut rf));
+        assert_eq!(k.keyed(), None, "1 ms before t_settle");
+        assert!(k.poll_relays(10, &mut tx, &ctx(), &mut rf));
+        assert_eq!((k.keyed(), k.relay_wait()), (Some(Source::Ptt), None), "keyed at t_settle");
+        // The same state next time, after RF gone and still settled: keys at once.
+        k.on_high_priority(hp(false), 20, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), None);
+        k.poll_relays(25, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(hp(true), 40, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt), "no relay moves: keyed at the edge");
+        // Released during the wait: no key when the relays settle (the request must still be held).
+        let (mut tx, mut k, mut rf) = path();
+        k.set_relays(Some(relays()));
+        k.on_high_priority(hp(true), 0, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(hp(false), 5, &mut tx, &ctx(), &mut rf);
+        k.poll_relays(10, &mut tx, &ctx(), &mut rf);
+        assert_eq!((k.keyed(), k.relay_wait()), (None, None));
+        // The key rule is judged when the wait ends: armed no more, no key.
+        let (mut tx, mut k, mut rf) = path();
+        k.set_relays(Some(relays()));
+        k.on_high_priority(hp(true), 0, &mut tx, &ctx(), &mut rf);
+        k.poll_relays(10, &mut tx, &KeyContext { pa_enabled: false, ..ctx() }, &mut rf);
+        assert_eq!(k.keyed(), None, "PA enable cleared by the end of the wait");
+    }
+
+    #[test]
+    fn during_a_relay_wait_a_retune_to_another_band_refuses_and_a_session_end_cancels_m4_step_3() {
+        let (mut tx, mut k, mut rf) = path();
+        k.set_relays(Some(relays()));
+        k.on_high_priority(Requests { ptt: true, duc0: Some(word(14_100_000)), ..Default::default() }, 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.relay_wait(), Some(Source::Ptt));
+        // A DUC0 in another tx_band entry during the wait: refused, not latched.
+        k.on_high_priority(Requests { ptt: true, duc0: Some(word(7_100_000)), ..Default::default() }, 5, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.relay_wait(), None);
+        k.poll_relays(30, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.keyed(), None, "not latched");
+        // A session end cancels a wait; the relays stay known.
+        k.on_high_priority(Requests { ptt: false, duc0: Some(word(7_100_000)), ..Default::default() }, 40, &mut tx, &ctx(), &mut rf);
+        k.on_high_priority(Requests { ptt: true, duc0: Some(word(7_100_000)), ..Default::default() }, 60, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.relay_wait(), Some(Source::Ptt), "7 MHz needs another state: waits");
+        k.session_end();
+        assert_eq!(k.relay_wait(), None);
+        assert!(k.relays.is_some(), "the relays are the radio's");
+        // Without relays (this build) nothing waits: the key is tried at once, as before.
+        let (mut tx, mut k, mut rf) = path();
+        k.on_high_priority(Requests { ptt: true, duc0: Some(word(14_100_000)), ..Default::default() }, 0, &mut tx, &ctx(), &mut rf);
+        assert_eq!((k.keyed(), k.relay_wait()), (Some(Source::Ptt), None));
     }
 
     #[test]
