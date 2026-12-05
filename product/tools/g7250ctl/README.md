@@ -381,6 +381,13 @@ clear and PA enable clear on every path. Dropping a session unkeys it and sends 
   NOT READ with the reason. `--tar` also writes `DIR.tar`. It sends only read commands and
   `check`'s steps, and reads no secret. Exit 0 when the management port answered, 3 when
   not (the bundle is written either way).
+- `p2 atu <host> <in|out>` (0100; Table B8-2) writes `ATU_MODE` 0x0402 (1 in line, 0 bypass) in
+  a session of its own, then shows `ATU_STATE`.
+  - Until P-ATU-1 is set the radio refuses it with `NOT_CALIBRATED` and value 0, and the tool
+    says so. `KEYED` (also during a tune cycle) and `BAD_VALUE` get their own text.
+  - In line uses the tuned state stored for the frequency in use, or bypass where none is
+    stored (A3.9b item 7; 0103). A change sets `ATU_STATE` 0 or 1, and ends a 4 (failed).
+  - Bypass at power-on and for another host; kept for the same host and at a takeover.
 - `p2 rate <host> [--seconds S] [--rate KSPS]... [--tolerance PCT]` is the DDC0 receive check
   of T-B6-08, read-only. At each offered rate (from `ddc_rates`, or those given) it compares the
   packet rate with rate / 238 per second and counts gaps, losses, reorders and packets without

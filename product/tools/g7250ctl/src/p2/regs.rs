@@ -32,6 +32,8 @@ pub const TLM_SWR: u16 = 0x0306;
 pub const SENSOR_VALID: u16 = 0x0307;
 pub const ATU_TUNE: u16 = 0x0400;
 pub const ATU_STATE: u16 = 0x0401;
+/// ATU bypass (0) or in line (1) (0100; `NOT_CALIBRATED` until P-ATU-1).
+pub const ATU_MODE: u16 = 0x0402;
 pub const ANT_STATE: u16 = 0x0500;
 /// The antenna connector to use (0099; `READ_ONLY` until P-ANT-1).
 pub const ANT_SELECT: u16 = 0x0501;
@@ -74,6 +76,7 @@ pub const TABLE: &[(u16, &str, bool)] = &[
     (SENSOR_VALID, "SENSOR_VALID", true),
     (ATU_TUNE, "ATU_TUNE", false),
     (ATU_STATE, "ATU_STATE", true),
+    (ATU_MODE, "ATU_MODE", false),
     (ANT_STATE, "ANT_STATE", true),
     (ANT_SELECT, "ANT_SELECT", false),
 ];
@@ -254,6 +257,11 @@ pub fn describe(addr: u16, v: u32) -> String {
             5 => "unknown (latches not written until P-ATU-1)".into(),
             x => format!("{x} (reserved)"),
         },
+        ATU_MODE => match v {
+            0 => "bypass".into(),
+            1 => "in line".into(),
+            x => format!("{x} (not a mode)"),
+        },
         ANT_STATE => match v & 0xFF {
             0 => "unknown (0 until P-ANT-1)".into(),
             n => format!("connector {n}"),
@@ -305,6 +313,7 @@ mod tests {
         r.insert(TLM_SWR, 0);
         assert_eq!(telemetry_value(&r, TLM_SWR), None);
         assert_eq!(describe(ATU_STATE, 5), "unknown (latches not written until P-ATU-1)");
+        assert_eq!((parse("atu_mode"), is_read_only(ATU_MODE), describe(ATU_MODE, 1).as_str()), (Some(0x0402), false, "in line"));
         assert_eq!(describe(ANT_STATE, 0), "unknown (0 until P-ANT-1)");
         assert_eq!(describe(ANT_STATE, 2), "connector 2");
         assert_eq!((parse("ant_select"), is_read_only(ANT_SELECT)), (Some(0x0501), false));

@@ -107,6 +107,16 @@ pub enum P2Cmd {
         #[arg(long, default_value_t = 2.0, value_name = "S")]
         wait: f64,
     },
+    /// Put the ATU in line or bypass it: `ATU_MODE` 0x0402 (0100), in a session of its
+    /// own, then `ATU_STATE`. Refused until P-ATU-1 is set, while keyed and during a tune cycle.
+    /// In line uses the tuned state stored for the frequency in use, else bypass (0103).
+    Atu {
+        #[command(flatten)]
+        target: Target,
+        /// `in` (in line) or `out` (bypass).
+        #[arg(value_parser = ["in", "out"])]
+        mode: String,
+    },
     /// Run a receive-only session for a while (B5): set-up packets, run, keepalive, stop.
     /// Shows the registers pushed, the High Priority status and the DDC0 packets. Never arms
     /// or keys.
@@ -180,6 +190,17 @@ pub fn run(json: bool, policy: Policy, cmd: &P2Cmd) -> Outcome {
                 return Err((exit::NO_REPLY, format!("no answer for {}", missing.join(", "))));
             }
             Ok(exit::OK)
+        }
+        P2Cmd::Atu { target, mode } => {
+            let v = (mode == "in") as u32;
+            let mut s = target.session(sock)?;
+            let (a, shown) = session::write_once(&mut s, regs::ATU_MODE, v, &[regs::ATU_STATE], Duration::from_secs(2)).map_err(|e| (exit::ERROR, e.to_string()))?;
+            let r = regs::write_outcome(regs::ATU_MODE, v, &a, &atu_refusal);
+            if let (Ok(line), false) = (&r, json) {
+                println!("{line}");
+            }
+            print_registers(json, &shown);
+            r.map(|_| exit::OK)
         }
         P2Cmd::Session { target, seconds, rate, freq, setup_gap, trace } => {
             let mut s = target.session(sock)?;
@@ -376,4 +397,15 @@ fn rate_cmd(policy: Policy, target: &Target, seconds: f64, asked: &[u16], tolera
     }
     s.stop().map_err(io)?;
     if all_ok { Ok(exit::OK) } else { Err((exit::STATUS, "T-B6-08 not met".into())) }
+}
+
+/// The operator's words for a refused `ATU_MODE` (0100).
+fn atu_refusal(reason: u8) -> Option<String> {
+    Some(match reason {
+        3 => "another host owns the session".into(),
+        4 => "not a mode (0 bypass, 1 in line)".into(),
+        8 => "the radio is keyed or a tune cycle runs: the ATU in/out relay changes only while unkeyed (A3.9)".into(),
+        11 => "the ATU is not usable until P-ATU-1 (its latches) is set; ATU_STATE stays 5 until then".into(),
+        _ => return None,
+    })
 }
