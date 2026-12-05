@@ -2,7 +2,7 @@
 
 - Version: 1.0, 2026-11-21, accepted by ON8ST; changes in `spec/CHANGELOG.md`
 - Status: version 1.0 (tag `spec-v1.0`). Applies decisions 0001–0066, all accepted by ON8ST
-  (`product-handover.md`); after 1.0 also 0067–0101, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0101 on 2026-12-05),
+  (`product-handover.md`); after 1.0 also 0067–0102, accepted by ON8ST on 2026-11-22 (0072, 0079 and 0080 on 2026-11-23, 0081 and 0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0102 on 2026-12-05),
   listed under "After 1.0" in `spec/CHANGELOG.md` (not yet a version). Complete for milestones M1–M5 except for the values that need the
   radio, which are named in Annex P with a safe placeholder each; level 2 (part C) waits for
   gate G6 (0011).
@@ -2694,7 +2694,7 @@ Table B4-1 — Capability record, version 1.1 (0003 §3; 0020 §26)
 | 0x1C | `antennas` | [7:0] number of antenna connectors; bit 8 host can select (`ANT_SELECT`, 1 once P-ANT-1 is set, from the next session on; 0099); bit 9 separate RX-only input | 2 [G7250-MAN]; bit 8 HIS-06; bit 9 HIS-06, HIS-07 (assumed 0) |
 | 0x1D | `atu` | bit 0 internal ATU present; bit 1 host can control it; bit 2 per-band memory; bit 3 external tuner interface present; bit 4 host can control the external tuner interface | bits 0, 2, 3 = 1 [G7250-MAN]; bit 1 = 1 (this firmware drives the ATU, [HIS] HIS 85; 0032); bit 4 = 0 in this version (SEND and TUNER interface pending hardware, P-SYS-8; HIS-09) |
 | 0x1E | `atu_range` | [31:16] minimum, [15:0] maximum load in Ω | 20, 150 [G7250-MAN] |
-| 0x1F | `telemetry` | bit 0 forward power; bit 1 reverse power; bit 2 PA temperature; bit 3 supply voltage; bit 4 supply current; bit 5 PA current; bit 6 ADC overload | bits 0, 1, 2, 3, 5 = 1 for the ADC1 inputs of [HIS] HIS 85 (forward, reflected, PA temperature, supply voltage, PA supply current Idd); bit 4 = 0 (no separate supply-current input); a value is held invalid in `SENSOR_VALID` for want of calibration only until its own conversion is held: bits 0, 1 and 3 are valid from the session whose record carries their constants (`cal_info` bits 1, 2 and 4, B4.7), so a valid P-SEN-1 alone makes bits 0 and 1 valid, and bit 3 when its "filled" bit 3 is set (Table P-2); bits 2 and 5 and `SENSOR_VALID` bit 7 need a conversion that no Annex P entry defines yet and stay invalid; P-SEN-2 bounds reaction times, not validity (0095); bit 6 = 1 (ADC peak, [HIS] HIS 80); meaning in B9 (0006; HIS-11) |
+| 0x1F | `telemetry` | bit 0 forward power; bit 1 reverse power; bit 2 PA temperature; bit 3 supply voltage; bit 4 supply current; bit 5 PA current; bit 6 ADC overload | bits 0, 1, 2, 3, 5 = 1 for the ADC1 inputs of [HIS] HIS 85 (forward, reflected, PA temperature, supply voltage, PA supply current Idd); bit 4 = 0 (no separate supply-current input); a value is held invalid in `SENSOR_VALID` for want of calibration only until its own conversion is held: bits 0, 1 and 3 are valid from the session whose record carries their constants (`cal_info` bits 1, 2 and 4, B4.7), so a valid P-SEN-1 alone makes bits 0 and 1 valid, and bit 3 when its "filled" bit 3 is set (Table P-2); bits 2 and 5 and `SENSOR_VALID` bit 7 are valid once their conversion is held (P-SEN-6, 0102); P-SEN-2 bounds reaction times, not validity (0095); bit 6 = 1 (ADC peak, [HIS] HIS 80); meaning in B9 (0006; HIS-11) |
 | 0x20 | `tx` | bit 0 TX hardware present; bit 1 TX implemented in this firmware; bit 2 TX arm required (always 1); bit 3 declared TX mode class required for arm (always 1); bit 4 TX calibrated: the calibration set holds every parameter of the Annex P freeze rule (A1.12) | bit 0 = 1 [G7250-MAN]; bit 1 = 1 in every r1.0 firmware (TX is part of r1.0, 0036), 0 only in a build before M4 that has no key path; bit 2 = 1 (0015); bit 3 = 1 (0007); bit 4 from the calibration set, 0 until it is complete, and always 0 while bit 1 is 0 (0039) |
 | 0x21 | `tx_band_count` | number of valid entries below (max 16) | 10 [G7250-MAN] |
 | 0x22–0x51 | `tx_band[0..15]` | 3 registers per band: start Hz; stop Hz; [31:16] maximum power SSB/CW/FM, [15:0] maximum power AM, both in 0.1 W | ranges per region [G7250-MAN]; 1000 (100 W) and 250 (25 W) [G7250-MAN]; 50 MHz: 0 in both power fields until P-PWR-2 gives the maximum power P50 there, then P50 in [31:16] and the lower of 25 W and P50 / 4 in [15:0] (0079, 0087; P-PWR-2; HIS-12; 90 W in [G7250-PUDX], [G7250-RIGPIX]) |
@@ -3187,7 +3187,7 @@ Table B8-1 — Register groups (0020 §3)
 | 0 | 0x0000–0x00FF | capability record (`CAP_BASE` = 0x0000; 0x0000–0x00EE usable, 239 registers; 0x00EF–0x00FF reserved) | always (0003 §2) |
 | 1 | 0x0100–0x01FF | session and stream status, requests | always |
 | 2 | 0x0200–0x02FF | TX arm, TX state, limits, faults | from M3; arm accepted only when record `tx` bit 1 = 1 (B10) |
-| 3 | 0x0300–0x03FF | telemetry | always: the sensors of [HIS] HIS 85 exist; values valid once calibrated (P-SEN-1; HIS-11) |
+| 3 | 0x0300–0x03FF | telemetry | always: the sensors of [HIS] HIS 85 exist; values valid once calibrated (P-SEN-1, P-SEN-6; HIS-11) |
 | 4 | 0x0400–0x04FF | internal ATU | always; `ATU_STATE` 5 and `ATU_TUNE` rejected with `NOT_CALIBRATED` until P-ATU-1 is set (0032; HIS-08) |
 | 5 | 0x0500–0x05FF | antenna | always; `ANT_STATE` 0 until P-ANT-1 is set (HIS-06) |
 | 6 | 0x0600–0x06FF | front end: `RX_PREAMP`, `FRONTEND_STATE` (0101) | once P-RF-4 is set; 0 until then (HIS-07) |
@@ -4205,7 +4205,7 @@ unit are written as its calibration set (A1.12); fixing the encoding or a defaul
 is a spec change, made in this table.
 
 **Freeze rule** (0035, 0096). Transmit stays disabled until every parameter of groups P-RF,
-P-PWR and P-TIM, P-SEN-1 to P-SEN-4, and P-RX-2, P-TX-1, P-ATU-1, P-ANT-1 and P-SYS-9, is set
+P-PWR and P-TIM, P-SEN-1 to P-SEN-4 and P-SEN-6, and P-RX-2, P-TX-1, P-ATU-1, P-ANT-1 and P-SYS-9, is set
 (P-SEN-5, the receive level in dBm, is for level 2 and not in the rule) (the configuration frame of P-RX-2
 may hold a transmit enable, [HIS] HIS 80): the RF path in transmit is only known
 once the ATU and antenna latches have known safe values ([HIS] HIS 85). Until then record `tx`
@@ -4261,6 +4261,7 @@ Table P-1 — Pending hardware parameters
 | P-SEN-3 | unit or board | "RF while not keyed": threshold (above the carrier leakage with all-zero DUC samples, at or below `P_rf_off`), blanking time `t_blank`, shortest CW element gap where the check runs | Table A3-2, A3.9a item 6, part C C8 | HIS-11, HIS-12 | the check runs with the forward-power sensor once P-SEN-1 is set; until then it is not available, which is one more reason TX stays disabled |
 | P-SEN-4 | board | Time constant of the PA temperature filter | Table A3-2, A3.4a | HIS-11, HIS-12 | not applicable while TX is disabled |
 | P-SEN-5 | unit | Calibration of the receive signal level in dBm | part C C4 `RX_SENSORS` | HIS-11 | level reported uncalibrated, relative to full scale |
+| P-SEN-6 | unit or board | Conversion of each PA temperature sensor (0–3) and of the PA and supply current sensors from the raw word to m°C and mA; a per-unit offset only if the measurements show one (0102) | Table A3-2 (PA temperature, current), B8 `TLM_PA_TEMP`, `TLM_PA_CURRENT`, `TLM_SUPPLY_CURRENT` | HIS-11 | the registers invalid in `SENSOR_VALID`; the raw words readable (`GET_SENSORS_RAW`, 0098) |
 | P-TIM-1 | board | Delay from the DUC input to the coupler | A3.4c, A3.9a item 6 | HIS-18 | not applicable while TX is disabled |
 | P-TIM-2 | board | DUC FIFO capacity while keyed; exact TX underrun time (within the bounds of B10.5: at least the key latency + 1.25 ms, at most `KEYED_TIMEOUT`) | B10.5, B10.7, B11.7, Annex X1 D8, annex AetherSDR | HIS-18 | not applicable while TX is disabled: part of the freeze rule (group P-TIM), and DUC I&Q is discarded until `tx` bit 4 = 1 (B10.7), so no FIFO capacity is used before it is set |
 | P-NET-1 | — | Highest SPI clock to the CH394 that works on the radio (datasheet maximum 62 MHz in SPI mode 0 or 3 [CH394], manual V1.2, features list, VERIFIED in [HIS] HIS 40, `6e2208a`; about 17 MHz seen in use on the board, MEDIUM, the safe bound until the board link is measured) | B6, 0004 | HIS-14 | DDC0 rates 48, 96 and 192 ksps; 384 ksps offered only once ≥ 50 MHz is shown |
@@ -4865,6 +4866,7 @@ accepts them.
 | T-B9-04 | Event registers arrive before or with the next status packet after a change (B9.5). |
 | T-B9-05 | Fast registers arrive every 10 ms during TX; a snapshot of all telemetry registers arrives every 1 s (B9.5). |
 | T-B9-06 | An absent sensor is flagged absent in the record and has no register (B9.5). |
+| T-B9-07 | With a simulated P-SEN-6 (reference model), a raw temperature word gives the expected m°C in `TLM_PA_TEMP` and sets the sensor's bit in `SENSOR_VALID`; without it the register stays invalid (B9.5; 0102). |
 
 ### Transmit (B10)
 

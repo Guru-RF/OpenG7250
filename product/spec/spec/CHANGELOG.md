@@ -35,8 +35,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 - 0099 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0100 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0101 accepted by ON8ST on 2026-12-05 (proposal (a)).
+- 0102 accepted by ON8ST on 2026-12-05 (proposal (a)).
 - 0073, 0074, 0075, 0076, 0077, 0078 accepted by ON8ST on 2026-11-22.
 
+- 0102 (accepted 2026-12-05): a new Annex P entry P-SEN-6, the conversion of the PA temperature and current sensors, in the freeze rule. Table P-1, freeze rule, Table B8-1 group 3; T-B9-07 new.
 - 0101 (accepted 2026-12-05): once P-RF-4 is set, byte 1443 is honoured to the nearest step; `RX_PREAMP` and `FRONTEND_STATE` in group 6. Table B7-2, Tables B8-1 and B8-2, Table P-1 P-RF-4; T-B8-24 new.
 - 0100 (accepted 2026-12-05): `ATU_MODE` 0x0402 switches the ATU in or out on level 1, `NOT_CALIBRATED` until P-ATU-1, bypass by default. Table B8-2, A3.9b item 7, Table P-1 P-ATU-1; T-B8-23 new.
 - 0099 (accepted 2026-12-05): `ANT_SELECT` 0x0501 selects the antenna on level 1, `READ_ONLY` until P-ANT-1. Table B8-2, B8.3, B4.8 `antennas`, Table P-1 P-ANT-1; T-B8-22 new.
