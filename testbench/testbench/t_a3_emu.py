@@ -24,6 +24,27 @@ LIMITS = {"LIMIT_TX_TIME": (LIMIT_TX_TIME, lambda p: p - 1000), "LIMIT_FWD_POWER
           "LIMIT_SWR": (LIMIT_SWR, lambda p: p - 500), "LIMIT_PA_TEMP": (LIMIT_PA_TEMP, lambda p: p - 5000)}
 
 
+def band_of(hz: float) -> int | None:
+    """The 0-based tx_band entry (Table A3-0; GET_CONFIG tag 8's band) holding hz, or None."""
+    from .p2 import TX_RANGES_HZ
+    return next((i for i, (lo, hi) in enumerate(TX_RANGES_HZ) if lo <= hz <= hi), None)
+
+
+def fwd_persistent(ctx, duc_hz: float = 14.2e6):
+    """0118: (the loosest band's persistent power limit, DUC0's band's) in mW, from GET_CONFIG tag 8 (0.1 W per band;
+    each at most its built-in value); None where GET_CONFIG gives no band limits. The band's value is None outside
+    every TX range."""
+    from .mgmt import Mgmt
+    from .t_store import get_config
+    with Mgmt(ctx.net) as c:
+        bands = get_config(c).get(8) or {}
+    if not bands:
+        return None
+    mw = {b: v * 100 for b, v in bands.items()}
+    b = band_of(duc_hz)
+    return max(mw.values()), (None if b is None else mw.get(b))
+
+
 def keep_radio(ctx, h: Host, s: float):
     clock = RadioClock(ctx)
     t0 = clock.now()
@@ -58,7 +79,9 @@ def t_a3_03(ctx: Ctx):
     The persistent value is read as the limit in force at the start of a session without a session limit. While
     S2 and T3 are not held, LIMIT_SWR and LIMIT_PA_TEMP read 0 and every write to them gets NOT_CALIBRATED (Table
     B8-2; A1.12 item 4; 0074). Under 0094 (b), accepted 5 Dec 2026, S2 and T3 are board values the build holds: so
-    "not held" is a build without them (the endpoint's build_pwr2 false), whatever the calibration set."""
+    "not held" is a build without them (the endpoint's build_pwr2 false), whatever the calibration set. For
+    LIMIT_FWD_POWER the persistent value compared is the loosest band's, and the answer carries the limit in force
+    for DUC0's band (0118)."""
     from .t_flash import build_without_s2t3
     uncalibrated = build_without_s2t3(ctx)
     for name, (reg, stricter) in LIMITS.items():
@@ -78,8 +101,19 @@ def t_a3_03(ctx: Ctx):
             if not ctx.check(f"{name}: the limit in force at the session start (the persistent value)", p, f"{p}"):
                 h.stop()
                 continue
-            ans = h.write([(reg, p + 1)])
-            ctx.check(f"{name}: {p + 1} (looser) rejected with LOOSER_LIMIT",
+            looser = p + 1
+            if name == "LIMIT_FWD_POWER":  # 0118: per band; the session's DUC0 is 14.2 MHz (high_priority's default)
+                per = fwd_persistent(ctx)
+                if per is None:
+                    ctx.part(f"{name}: the loosest band's persistent value not read (GET_CONFIG tag 8): looser judged "
+                             "against the value in force")
+                else:
+                    loosest, band = per
+                    ctx.eq(f"{name}: the limit in force at the start is DUC0's band's persistent value (14.2 MHz; 0118)",
+                           p, band)
+                    looser = loosest + 1  # looser than every band (0118 point 1)
+            ans = h.write([(reg, looser)])
+            ctx.check(f"{name}: {looser} (looser) rejected with LOOSER_LIMIT",
                       any(a == reg and r == "LOOSER_LIMIT" for a, _, r in write_status(ans)), f"{write_status(ans)}")
             ctx.eq(f"{name}: the answer to the looser write carries the limit in force", value(ans, reg), p)
             s = stricter(p)
@@ -94,6 +128,50 @@ def t_a3_03(ctx: Ctx):
             session(h)
             ctx.eq(f"{name}: after the session end the persistent value is in force", read(h, reg), p)
             h.stop()
+
+
+@test("T-A3-78")
+def t_a3_78(ctx: Ctx):
+    """0118: with C-3 at 50 W on 14 MHz and 100 W on every other band, LIMIT_FWD_POWER = 80 000 mW is accepted; with
+    DUC0 at 14.2 MHz the answer and the limit in force are 50 000 mW, at 7.1 MHz 80 000 mW; 120 000 mW gets
+    LOOSER_LIMIT (A3.4 rule 2; Table B8-2). The C-3 limit of 14 MHz is put back at the end."""
+    from .mgmt import Mgmt
+    from .t_dhcpmode import set_config
+    from .t_mgmt import secret_of
+    from .t_store import get_config
+    s = secret_of(ctx)
+    b14 = band_of(14.2e6)
+    with Mgmt(ctx.net) as c:
+        bands = get_config(c).get(8) or {}
+    if b14 not in bands:
+        raise Skip("GET_CONFIG gives no power limit for the 14 MHz band (tag 8)")
+    others = {b: v for b, v in bands.items() if b != b14 and v}
+    if max(others.values(), default=0) != 1000:
+        ctx.part(f"the other bands are not at 100 W here (tag 8 {bands}): the case needs 100 W as its loosest band")
+        return
+    old = bands[b14]
+    tag8 = lambda w: (8, bytes([b14]) + w.to_bytes(2, "big"))
+    if not ctx.eq("C-3: 14 MHz at 50 W (SET_CONFIG tag 8): 0", set_config(ctx, s, tag8(500)), 0):
+        return
+    try:
+        with Host(ctx.net) as h:
+            session(h)  # DUC0 14.2 MHz (high_priority's default)
+            ans = h.write([(LIMIT_FWD_POWER, 80_000)])
+            ctx.eq("80 000 mW accepted (no WRITE_STATUS), on 14.2 MHz the answer is the band's 50 000 mW",
+                   ([w for w in write_status(ans) if w[0] == LIMIT_FWD_POWER], value(ans, LIMIT_FWD_POWER)), ([], 50_000))
+            ctx.eq("on 14.2 MHz the limit in force is 50 000 mW", read(h, LIMIT_FWD_POWER), 50_000)
+            h.keepalive(duc0_hz=7.1e6)
+            h.recv(0.1)
+            ans = h.write([(LIMIT_FWD_POWER, 80_000)])
+            ctx.eq("on 7.1 MHz: the answer is the session's 80 000 mW", value(ans, LIMIT_FWD_POWER), 80_000)
+            ctx.eq("on 7.1 MHz the limit in force is 80 000 mW", read(h, LIMIT_FWD_POWER), 80_000)
+            ans = h.write([(LIMIT_FWD_POWER, 120_000)])
+            ctx.check("120 000 mW (above the loosest band's 100 W) rejected with LOOSER_LIMIT",
+                      any(a == LIMIT_FWD_POWER and r == "LOOSER_LIMIT" for a, _, r in write_status(ans)),
+                      f"{write_status(ans)}")
+            h.stop()
+    finally:
+        ctx.eq("C-3 of 14 MHz put back", set_config(ctx, s, tag8(old)), 0)
 
 
 @test("T-A3-15", own_boot=True)

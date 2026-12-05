@@ -1643,12 +1643,28 @@ impl Radio {
 
     /// L for the band in use (A3.4c): the forward-power limit in force and the band's C-3 limit, the lower.
     fn l_band_mw(&self) -> f64 {
+        // limit_in_force(1) is already the band's own (0118 point 3): built-in, C-3 and session, the strictest
         let l = self.limit_in_force(1) as f64;
-        let band = crate::rfpath::state_of(self.duc_hz(), &cap::TX_BANDS) as usize;
-        let c3 = (band >= 1).then(|| self.mgmt.as_ref().and_then(|m| m.conf.band_limits.get(band - 1).copied()))
-            .flatten().map(|w| w as f64 * 1000.0);
-        let l = c3.map_or(l, |c| l.min(c));
+        let l = self.fwd_band().and_then(|b| self.band_c3_mw(b)).map_or(l, |c| l.min(c as f64));
         self.meas_cap_band_mw().map_or(l, |c| l.min(c)) // 0105
+    }
+
+    /// The 0-based tx_band entry of DUC0's frequency, if it lies in one.
+    fn fwd_band(&self) -> Option<usize> {
+        let b = crate::rfpath::state_of(self.duc_hz(), &cap::TX_BANDS) as usize;
+        (b >= 1).then(|| b - 1)
+    }
+
+    /// A band's persistent power limit (C-3, GET_CONFIG tag 8, in 0.1 W) in mW, at most the built-in value.
+    fn band_c3_mw(&self, b: usize) -> Option<u32> {
+        let w = self.mgmt.as_ref().and_then(|m| m.conf.band_limits.get(b).copied())?;
+        Some((w as u32 * 100).min(self.persistent_limits[1]))
+    }
+
+    /// 0118 point 1: the loosest persistent power limit of any band (each at most its built-in value); the built-in
+    /// value where no C-3 is known.
+    fn fwd_loosest_mw(&self) -> u32 {
+        (0..cap::TX_BANDS.len()).filter_map(|b| self.band_c3_mw(b)).max().unwrap_or(self.persistent_limits[1])
     }
 
     fn duc_hz(&self) -> u32 {
@@ -2929,8 +2945,20 @@ impl Radio {
     }
 
     fn limit_in_force(&self, i: usize) -> u32 {
-        let p = self.persistent_limits[i];
         let s = self.session_limits[i];
+        if i == 1 {
+            // 0118 point 3: for the band of DUC0's frequency, when it lies in a TX range, the strictest of the band's
+            // built-in, persistent and session values (point 2); else the session value in force (the loosest
+            // persistent value after a 0)
+            return match self.fwd_band() {
+                Some(b) => {
+                    let p = self.band_c3_mw(b).unwrap_or(self.persistent_limits[1]);
+                    if s == 0 { p } else { s.min(p) }
+                }
+                None => if s == 0 { self.fwd_loosest_mw() } else { s },
+            };
+        }
+        let p = self.persistent_limits[i];
         if s == 0 { p } else { s.min(p) }
     }
 
@@ -2996,9 +3024,11 @@ impl Radio {
                 if (a == reg::LIMIT_SWR || a == reg::LIMIT_PA_TEMP) && !self.holds_s2_t3() {
                     return W::Reject(cur, wr::NOT_CALIBRATED);
                 }
+                // 0118 point 1: LIMIT_FWD_POWER against the loosest band's persistent value
+                let bound = if i == 1 { self.fwd_loosest_mw() } else { self.persistent_limits[i] };
                 if v == 0 {
                     self.session_limits[i] = 0;
-                } else if v > self.persistent_limits[i] {
+                } else if v > bound {
                     return W::Reject(cur, wr::LOOSER_LIMIT);
                 } else {
                     self.session_limits[i] = v;

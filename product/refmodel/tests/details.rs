@@ -681,3 +681,54 @@ fn the_pa_temperature_follows_the_stored_p_sen_6() {
     assert_eq!(law, Law::Table(vec![(0, -40_000), (4000, 160_000)]));
     assert_eq!(law.eng(2000), 60_000);
 }
+
+/// T-A3-78 (0118): with C-3 at 50 W on 14 MHz and 100 W on every other band, LIMIT_FWD_POWER = 80 000 mW is accepted;
+/// with DUC0 at 14.2 MHz the answer is 50 000 mW, at 7.1 MHz 80 000 mW; 120 000 mW gets LOOSER_LIMIT. A write of 0
+/// answers the band's persistent value, outside every TX range the loosest band's (T-B8-20, 0118 point 3).
+#[test]
+fn limit_fwd_power_against_the_loosest_band_0118() {
+    use g7250_refmodel::cap::TX_BANDS;
+    use g7250_refmodel::codes::{reg, wr, DSP_CLOCK_HZ};
+    let mut b = Bench::new(Config::default());
+    let i14 = TX_BANDS.iter().position(|(lo, hi)| *lo <= 14_200_000 && 14_200_000 <= *hi).unwrap() as u8;
+    // C-3: 14 MHz at 50 W (tag 8: band, 0.1 W)
+    let mut p = vec![8u8, 3, i14];
+    p.extend_from_slice(&500u16.to_be_bytes());
+    assert_eq!(b.req(A, SET_CONFIG, &p).status, st::OK);
+    let h = 50_000u16;
+    let hp = |hz: f64| {
+        let mut v = vec![0u8; 1444];
+        v[4] = 1;
+        v[329..333].copy_from_slice(&((hz * 4_294_967_296.0 / DSP_CLOCK_HZ as f64) as u32).to_be_bytes());
+        v[345] = 255;
+        v
+    };
+    let mut g = vec![0u8; 60];
+    g[37] = 0b1000;
+    g[38] = 1;
+    b.to(h, port::DISCOVERY, &g);
+    b.to(h, port::HIGH_PRIORITY, &hp(14.2e6));
+    let mut w = |b: &mut Bench, v: u32| -> (Option<u32>, Option<u32>) {
+        let mut d = vec![0u8; 4];
+        d.extend_from_slice(&reg::LIMIT_FWD_POWER.to_be_bytes());
+        d.extend_from_slice(&v.to_be_bytes());
+        b.t += S / 100;
+        let out = b.to(h, port::REGMAP, &d);
+        let prs: Vec<(u16, u32)> = out.iter().filter(|t| t.src_port == port::REGMAP)
+            .flat_map(|t| t.data[4..].chunks(6).map(|c| (u16::from_be_bytes([c[0], c[1]]),
+                                                         u32::from_be_bytes([c[2], c[3], c[4], c[5]]))).collect::<Vec<_>>())
+            .collect();
+        let val = prs.iter().filter(|(a, _)| *a == reg::LIMIT_FWD_POWER).map(|(_, v)| *v).last();
+        let why = prs.iter().filter(|(a, _)| *a == reg::WRITE_STATUS).map(|(_, v)| v & 0xFF).last();
+        (val, why)
+    };
+    assert_eq!(w(&mut b, 80_000), (Some(50_000), None), "accepted; on 14.2 MHz the band's 50 W is in force");
+    b.to(h, port::HIGH_PRIORITY, &hp(7.1e6));
+    assert_eq!(w(&mut b, 80_000), (Some(80_000), None), "on 7.1 MHz the session's 80 W");
+    assert_eq!(w(&mut b, 120_000).1, Some(wr::LOOSER_LIMIT as u32), "above the loosest band's 100 W");
+    assert_eq!(w(&mut b, 0).0, Some(100_000), "0 on 7.1 MHz: the band's persistent value");
+    b.to(h, port::HIGH_PRIORITY, &hp(14.2e6));
+    assert_eq!(w(&mut b, 0).0, Some(50_000), "0 on 14.2 MHz: the band's persistent value");
+    b.to(h, port::HIGH_PRIORITY, &hp(15.0e6));
+    assert_eq!(w(&mut b, 0).0, Some(100_000), "0 outside every TX range: the loosest band's");
+}

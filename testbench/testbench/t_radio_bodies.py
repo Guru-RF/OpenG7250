@@ -798,8 +798,9 @@ def t_b8_16(ctx: Ctx):
 
 @test("T-B8-20")
 def t_b8_20(ctx: Ctx):
-    """Writing 0 to LIMIT_FWD_POWER after 10 000 mW returns the answer with the limit in force at the persistent value,
-    and RF is not stopped (B8.6)."""
+    """Writing 0 to LIMIT_FWD_POWER after 10 000 mW returns the answer with the limit in force at the persistent value
+    (of the band of DUC0's frequency when it lies in a TX range, else the loosest band's; 0118), and RF is not stopped
+    (B8.6)."""
     from .p2 import LIMIT_FWD_POWER
     with Host(ctx.net) as h:
         o = keyed_owner(ctx, h)
@@ -808,7 +809,15 @@ def t_b8_20(ctx: Ctx):
                    10_000)
             o.idle(0.1)
             ans = value(h.write([(LIMIT_FWD_POWER, 0)]), LIMIT_FWD_POWER)
-            ctx.eq("0 written: the answer is the limit in force, the persistent value (100 W built in)", ans, 100_000)
+            # 0118 point 3: the persistent value of DUC0's band (GET_CONFIG tag 8), else the loosest band's
+            from .t_a3_emu import fwd_persistent
+            duc = o.hp.get("duc0_hz", 14.2e6) if isinstance(getattr(o, "hp", None), dict) else 14.2e6
+            per = fwd_persistent(ctx, duc)
+            want = 100_000 if per is None else (per[1] if per[1] is not None else per[0])
+            if per is None:
+                ctx.notes.append("GET_CONFIG gave no band limits: the built-in 100 W taken as the persistent value")
+            ctx.eq(f"0 written: the answer is the limit in force, the persistent value of DUC0's band ({duc / 1e6:g} MHz; "
+                   "0118)", ans, want)
             o.idle(0.1)
             ts = read(h, TX_STATE)
             ctx.eq("RF not stopped: still keyed", None if ts is None else ts & 1, 1)

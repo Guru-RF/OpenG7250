@@ -521,3 +521,20 @@ fn proposed_0110_on_a_slow_link_every_stream_byte_reads_8() {
         assert_eq!(r.stream_status() >> 16 & 0x7F, 9, "0110 {on}: fast link, no session");
     }
 }
+
+/// A3.4c and 0085: L for the band in use takes the band's C-3 power limit, stored in 0.1 W (GET_CONFIG tag 8): 50 W on
+/// 14 MHz caps the drive at the drive that maps to 50 W, not 100 W (the model read 0.1 W as W before, 0118's review).
+#[test]
+fn the_band_s_c3_limit_caps_the_drive_in_0_1_w() {
+    let (mut r, a) = armed_session();
+    let i14 = g7250_refmodel::cap::TX_BANDS.iter().position(|(lo, hi)| *lo <= 14_100_000 && 14_100_000 <= *hi).unwrap();
+    r.mgmt_mut().conf.band_limits[i14] = 500; // 50 W
+    let mut t = 20 * MS;
+    r.on_datagram(t, &rx(a, port::HIGH_PRIORITY, &hp(true, true, 14.1e6)));
+    for _ in 0..40 {
+        t += MS;
+        r.tick(t);
+    }
+    let want = (255.0 * (50_000.0 / g7250_refmodel::pa::P_FULL_MW).sqrt()).floor() as u8;
+    assert_eq!(r.drive_cap, Some(want), "L = 50 W");
+}
