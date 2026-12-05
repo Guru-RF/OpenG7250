@@ -172,12 +172,19 @@ pub struct SupplyLimits {
 }
 
 /// Sensor plausibility row (Table A3-2): a sensor missing or out of range gives `FAULT`
-/// `SENSOR_IMPLAUSIBLE` (class 2, A3.5). The detection time and the ranges are P-SEN-2 (HIS-11).
-/// "Stuck" needs P-SEN-2's rule (a steady temperature is no fault) and is not judged here yet.
+/// `SENSOR_IMPLAUSIBLE` (class 2, A3.5). The detection times are P-SEN-2 (HIS-11, Table P-1).
+/// "Stuck" is judged only where the value is expected to change (Table A3-2, 0090 item 3): forward
+/// and reflected power while RF is commanded, PA temperature and supply voltage over P-SEN-2's
+/// detection time; a sensor without a P-SEN-2 detection time is not judged stuck.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Plausibility {
-    /// A sensor whose range is given and that has had no reading this long is missing, ms.
+    /// A sensor whose range is given and that has had no reading this long is missing, ms, unless
+    /// [`Self::detect_ms`] gives the sensor its own time.
     pub missing_ms: u64,
+    /// P-SEN-2's detection time of each sensor, ms, in the order fwd, rev, PA temperature, supply
+    /// voltage, PA current (`None`: [`Self::missing_ms`], and no "stuck"). It is the time after
+    /// which a sensor counts as missing, and, where the value is expected to change, as stuck.
+    pub detect_ms: [Option<u64>; 5],
     /// The plausible range of each sensor, inclusive; `None`: not judged.
     pub fwd_mw: Option<(u32, u32)>,
     pub rev_mw: Option<(u32, u32)>,
@@ -195,6 +202,11 @@ pub struct Plausibility {
 pub struct RfNotKeyed {
     pub threshold_mw: u32,
     pub t_blank_ms: u64,
+    /// The shortest CW element gap where the check runs, ms (P-SEN-3): stated, not a further
+    /// condition (A3.9a item 6; spec e9cf198). It follows from `t_blank` and the sensor's read
+    /// period (the shortest gap with a reading after `t_blank`), and is kept for a host to know
+    /// which gaps are covered; the check never waits for it.
+    pub min_gap_ms: u64,
 }
 
 /// The supply must be inside the range this long before an inhibit lifts (0020 §29; 0022 §42).
@@ -285,6 +297,8 @@ pub struct Limits {
     /// Plausibility: the last reading of each sensor (fwd, rev, temperature, supply, current),
     /// and whether the fault has been entered (class 2: once, until a reset).
     sensor_seen_ms: [Option<u64>; 5],
+    /// "Stuck": each sensor's last value and since when it has not changed (Table A3-2; 0090 item 3).
+    sensor_same: [Option<(i64, u64)>; 5],
     implausible: bool,
     /// The end of the last RF-commanded interval (the last sample with RF commanded).
     rf_commanded_until: Option<u64>,
@@ -301,7 +315,7 @@ pub struct Limits {
 
 impl Limits {
     pub const fn new(th: Thresholds) -> Self {
-        Limits { th, swr_capped: false, swr_trips: [None; SWR_REPEAT_COUNT], temp_capped: false, temp_warn: false, temp_seen: false, supply_seen: false, overtemp: false, fwd_reduce_at: None, supply_inside_since: None, sensor_seen_ms: [None; 5], implausible: false, rf_commanded_until: None, rf_fault: false, limiting: 0, tripped: 0, inhibit: 0, trips: 0 }
+        Limits { th, swr_capped: false, swr_trips: [None; SWR_REPEAT_COUNT], temp_capped: false, temp_warn: false, temp_seen: false, supply_seen: false, overtemp: false, fwd_reduce_at: None, supply_inside_since: None, sensor_seen_ms: [None; 5], sensor_same: [None; 5], implausible: false, rf_commanded_until: None, rf_fault: false, limiting: 0, tripped: 0, inhibit: 0, trips: 0 }
     }
 
     /// New thresholds in force (a tier changed, A3.4 rule 2); the state of the rows is kept.
@@ -379,6 +393,8 @@ impl Limits {
         if self.rf_fault {
             return;
         }
+        // One wait, t_blank from the end of each RF-commanded interval (A3.9a item 6); every
+        // reading in the gap after it is checked, whatever the gap's length.
         let blanked = self.rf_commanded_until.is_some_and(|t| s.now_ms.saturating_sub(t) < l.t_blank_ms);
         if !blanked && s.fwd_mw.is_some_and(|f| f > l.threshold_mw) {
             self.rf_fault = true;
@@ -410,15 +426,35 @@ impl Limits {
         let mut bad = false;
         for (i, (v, range)) in readings.into_iter().enumerate() {
             let Some((lo, hi)) = range else { continue };
+            let detect = p.detect_ms[i];
             match v {
                 Some(v) => {
                     self.sensor_seen_ms[i] = Some(s.now_ms);
                     bad |= v < lo || v > hi;
+                    // Stuck: expected to change, and the same value for the detection time.
+                    // Forward and reflected power only while RF is commanded; PA temperature and
+                    // supply voltage always; PA current not (Table A3-2).
+                    let expected = match i {
+                        0 | 1 => s.rf_commanded,
+                        2 | 3 => true,
+                        _ => false,
+                    };
+                    match (detect, expected) {
+                        (Some(d), true) => {
+                            let since = match self.sensor_same[i] {
+                                Some((last, since)) if last == v => since,
+                                _ => s.now_ms,
+                            };
+                            self.sensor_same[i] = Some((v, since));
+                            bad |= s.now_ms.saturating_sub(since) >= d;
+                        }
+                        _ => self.sensor_same[i] = None,
+                    }
                 }
                 None => {
                     // Missing: no reading since the first sample (or the last reading) for this long.
                     let since = *self.sensor_seen_ms[i].get_or_insert(s.now_ms);
-                    bad |= s.now_ms.saturating_sub(since) >= p.missing_ms;
+                    bad |= s.now_ms.saturating_sub(since) >= detect.unwrap_or(p.missing_ms);
                 }
             }
         }
@@ -1111,7 +1147,7 @@ mod tests {
         assert_eq!(l.trips(), 1);
     }
 
-    const PLAUSIBLE: Plausibility = Plausibility { missing_ms: 50, fwd_mw: None, rev_mw: None, pa_temp_mc: Some((-40_000, 150_000)), supply_mv: Some((5_000, 20_000)), current_ma: None };
+    const PLAUSIBLE: Plausibility = Plausibility { missing_ms: 50, detect_ms: [None; 5], fwd_mw: None, rev_mw: None, pa_temp_mc: Some((-40_000, 150_000)), supply_mv: Some((5_000, 20_000)), current_ma: None };
 
     fn sensors_only() -> Limits {
         Limits::new(Thresholds { sensors: Some(PLAUSIBLE), ..Thresholds::PENDING })
@@ -1131,6 +1167,61 @@ mod tests {
         let mut l = sensors_only();
         let o = l.step(&bad(0, true));
         assert_eq!((o.fault, o.unkey), (Some(crate::fault::code::SENSOR_IMPLAUSIBLE), Some(id::SENSOR)), "the first read, unkeyed");
+    }
+
+    #[test]
+    fn stuck_is_judged_with_p_sen_2s_time_only_where_the_value_is_expected_to_change() {
+        // Table A3-2 "Sensor plausibility", 0090 item 3: forward and reflected power while RF is
+        // commanded, PA temperature and supply over P-SEN-2's detection time; PA current not.
+        let p = Plausibility { detect_ms: [Some(30), Some(30), Some(1_000), Some(1_000), Some(30)], ..PLAUSIBLE };
+        let base = |t, rf, f: u32, temp: i32, v: u32, i: u32| Sample { now_ms: t, rf_commanded: rf, fwd_mw: Some(f), pa_temp_mc: Some(temp), supply_mv: Some(v), current_ma: Some(i), tx_calibrated: true, ..Default::default() };
+        let all = Plausibility { fwd_mw: Some((0, 200_000)), pa_temp_mc: Some((-20_000, 150_000)), supply_mv: Some((5_000, 20_000)), current_ma: Some((0, 50_000)), ..p };
+        // Forward power at the same value while not commanded: no stuck (no change expected).
+        let mut l = Limits::new(Thresholds { sensors: Some(all), ..Thresholds::PENDING });
+        for t in 0..100 {
+            assert_eq!(l.step(&base(t, false, 0, 25_000 + t as i32, 13_800 + t as u32, 500)).fault, None, "{t}");
+        }
+        // While commanded, the same forward power for 30 ms: stuck.
+        let mut l = Limits::new(Thresholds { sensors: Some(all), ..Thresholds::PENDING });
+        for t in 0..30 {
+            assert_eq!(l.step(&base(t, true, 5_000, 25_000 + t as i32, 13_800 + t as u32, 500)).fault, None, "{t}");
+        }
+        assert_eq!(l.step(&base(30, true, 5_000, 25_030, 13_830, 500)).fault, Some(crate::fault::code::SENSOR_IMPLAUSIBLE), "fwd stuck 30 ms while RF commanded");
+        // A changing forward power while commanded: not stuck; PA current never judged stuck.
+        let mut l = Limits::new(Thresholds { sensors: Some(all), ..Thresholds::PENDING });
+        for t in 0..200 {
+            assert_eq!(l.step(&base(t, true, 5_000 + t as u32, 25_000 + t as i32, 13_800 + t as u32, 500)).fault, None, "{t}");
+        }
+        // The supply at the same word for its detection time (1 s): stuck, keyed or not.
+        let mut l = Limits::new(Thresholds { sensors: Some(all), ..Thresholds::PENDING });
+        for t in 0..1_000 {
+            assert_eq!(l.step(&base(t, false, 0, 25_000 + t as i32, 13_800, 500)).fault, None, "{t}");
+        }
+        assert_eq!(l.step(&base(1_000, false, 0, 26_000, 13_800, 500)).fault, Some(crate::fault::code::SENSOR_IMPLAUSIBLE));
+        // Without P-SEN-2's time for a sensor, no stuck; missing then uses missing_ms.
+        let mut l = Limits::new(Thresholds { sensors: Some(Plausibility { detect_ms: [None; 5], ..all }), ..Thresholds::PENDING });
+        for t in 0..2_000 {
+            assert_eq!(l.step(&base(t, true, 5_000, 25_000, 13_800, 500)).fault, None, "{t}");
+        }
+        // Missing uses the sensor's own detection time.
+        let mut l = Limits::new(Thresholds { sensors: Some(Plausibility { detect_ms: [Some(30), None, None, None, None], ..all }), ..Thresholds::PENDING });
+        l.step(&base(0, false, 1, 25_000, 13_800, 500));
+        let no_fwd = |t| Sample { fwd_mw: None, ..base(t, false, 0, 25_000 + t as i32, 13_800 + t as u32, 500) };
+        assert_eq!(l.step(&no_fwd(29)).fault, None);
+        assert_eq!(l.step(&no_fwd(30)).fault, Some(crate::fault::code::SENSOR_IMPLAUSIBLE), "missing after its own 30 ms");
+    }
+
+    #[test]
+    fn rf_while_not_keyed_starts_t_blank_after_each_element_and_the_shortest_gap_is_only_stated_p_sen_3() {
+        // A3.9a item 6 (spec e9cf198): one wait, t_blank from the end of each element; P-SEN-3's
+        // shortest CW gap is stated, not a further condition, so it neither delays the check nor
+        // excludes a gap.
+        let th = Thresholds { rf_not_keyed: Some(RfNotKeyed { threshold_mw: 100, t_blank_ms: 5, min_gap_ms: 20 }), ..Thresholds::PENDING };
+        let mut l = Limits::new(th);
+        l.step(&Sample { now_ms: 0, rf_commanded: true, keyed: true, fwd_mw: Some(5_000), ..Default::default() });
+        let off = |t| Sample { now_ms: t, keyed: true, fwd_mw: Some(200), ..Default::default() };
+        assert_eq!(l.step(&off(4)).fault, None, "inside t_blank");
+        assert_eq!(l.step(&off(5)).fault, Some(crate::fault::code::RF_NOT_KEYED), "at t_blank, before the stated 20 ms");
     }
 
     #[test]
@@ -1164,7 +1255,7 @@ mod tests {
 
     #[test]
     fn rf_while_not_keyed_strictly_above_the_threshold_after_t_blank_enters_rf_not_keyed() {
-        let th = Thresholds { rf_not_keyed: Some(RfNotKeyed { threshold_mw: 100, t_blank_ms: 20 }), ..Thresholds::PENDING };
+        let th = Thresholds { rf_not_keyed: Some(RfNotKeyed { threshold_mw: 100, t_blank_ms: 20, min_gap_ms: 0 }), ..Thresholds::PENDING };
         let rf = |t, cmd, f| Sample { now_ms: t, keyed: true, rf_commanded: cmd, fwd_mw: Some(f), tx_calibrated: true, ..Default::default() };
         let mut l = Limits::new(th);
         // Never commanded, at the threshold: no fault; 1 mW above: fault.

@@ -1878,7 +1878,7 @@ mod tests {
 
     #[test]
     fn wired_rf_not_keyed_runs_in_a_cw_element_gap() {
-        let th = Thresholds { rf_not_keyed: Some(RfNotKeyed { threshold_mw: 100, t_blank_ms: 5 }), ..Thresholds::PENDING };
+        let th = Thresholds { rf_not_keyed: Some(RfNotKeyed { threshold_mw: 100, t_blank_ms: 5, min_gap_ms: 0 }), ..Thresholds::PENDING };
         let (mut tx, mut k, mut rf) = with_limits(th);
         k.on_duc_specific(&duc(BREAK_IN | IAMBIC, 20, 200));
         k.on_high_priority(cwx(true, false), 0, &mut tx, &ctx(), &mut rf);
@@ -1894,7 +1894,7 @@ mod tests {
 
     #[test]
     fn wired_rf_not_keyed_runs_in_a_ptt_i_and_q_silence_longer_than_t_blank_t_a3_57() {
-        let th = Thresholds { rf_not_keyed: Some(RfNotKeyed { threshold_mw: 100, t_blank_ms: 20 }), ..Thresholds::PENDING };
+        let th = Thresholds { rf_not_keyed: Some(RfNotKeyed { threshold_mw: 100, t_blank_ms: 20, min_gap_ms: 0 }), ..Thresholds::PENDING };
         let (mut tx, mut k, mut rf) = with_limits(th);
         k.on_high_priority(ptt(true), 0, &mut tx, &ctx(), &mut rf);
         let s = |t| Sample { now_ms: t, fwd_mw: Some(5_000), ..Default::default() };
