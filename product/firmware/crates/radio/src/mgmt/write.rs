@@ -51,9 +51,12 @@ pub(super) fn config_reply(stored: &[u8], p: &mut [u8]) -> Option<usize> {
 /// of 0 returns to the persistent value (B8.6), so the session tier never closes a band. A
 /// configuration that does not decode closes every band (u16::MAX, as `KeyPath::new` starts), the
 /// same failure as `record::band_limits_mw`'s 0 W (fail closed; fw review F4, N4).
-pub fn closed_bands(config: &[u8]) -> u16 {
+///
+/// `flag` is the measurement flag in force (`KeyPath::measurement`): under it 50 MHz is not closed
+/// for its built-in 0 W ([`closed_by_limits`]; 0128). A release build has no flag.
+pub fn closed_bands(config: &[u8], flag: Option<(u32, u8)>) -> u16 {
     #[allow(unused_mut)]
-    let mut m = closed_by_limits(config);
+    let mut m = closed_by_limits(config, flag);
     // 0123 (a): in a measurement build a band whose chain A TX low-pass bit is not confirmed
     // (check 0.7) is not keyable; closed with the 0 W bands (fw-m2's review of a485738).
     #[cfg(feature = "measurement")]
@@ -63,19 +66,36 @@ pub fn closed_bands(config: &[u8]) -> u16 {
     m
 }
 
-/// The bands [`closed_bands`] closes for their power limits alone (0084 (a)).
-pub fn closed_by_limits(config: &[u8]) -> u16 {
+/// The bands [`closed_bands`] closes for their power limits alone (0084 (a)). Under the
+/// measurement flag (a measurement build only) the 50 MHz entry's built-in 0 W does not close it:
+/// its limit is the flag's cap (0128 (a); [`measurement_band_cap`]); a stored C-3 limit of 0 does.
+pub fn closed_by_limits(config: &[u8], flag: Option<(u32, u8)>) -> u16 {
     let Ok(c) = Config::decode(config) else {
         return u16::MAX;
     };
     let mut m = 0;
     for (i, band) in crate::record::TX_BANDS.iter().enumerate() {
         let stored = c.band_limit[i];
-        if band.2 == 0 || stored == Some(0) {
+        let builtin_closes = band.2 == 0 && !measurement_opens(i, flag);
+        if builtin_closes || stored == Some(0) {
             m |= 1 << i;
         }
     }
     m
+}
+
+/// The `tx_band` entry of 50 MHz (Table A3-0; record `tx_band` range 10).
+#[cfg_attr(not(feature = "measurement"), allow(dead_code))]
+const BAND_50_MHZ: usize = 9;
+
+/// Whether the measurement flag `flag` sets aside `tx_band` entry `band`'s built-in maximum for
+/// the flag's cap (0128 (a)): 50 MHz, under the flag, in a measurement build. Never in a release.
+#[allow(unused_variables)]
+fn measurement_opens(band: usize, flag: Option<(u32, u8)>) -> bool {
+    #[cfg(feature = "measurement")]
+    return band == BAND_50_MHZ && flag.is_some_and(|(cap, _)| cap != 0);
+    #[cfg(not(feature = "measurement"))]
+    false
 }
 
 /// The first measurement cap after a start is at most this (0105 point 4): 5 W PEP.
@@ -104,9 +124,13 @@ pub fn highest_band_max_mw() -> u32 {
 }
 
 /// The measurement cap in force on `tx_band` entry `band` (0105): the lower of the cap and that
-/// band's maximum, so 50 MHz stays at 0 W until P-PWR-2; it acts as a persistent C-3 power limit.
+/// band's maximum; at 50 MHz the cap itself, not the lower of the cap and its 0 W maximum (0128
+/// (a), until P-PWR-2). It acts as a persistent C-3 power limit.
 #[cfg(feature = "measurement")]
 pub fn measurement_band_cap(cap_mw: u32, band: usize) -> u32 {
+    if band == BAND_50_MHZ {
+        return cap_mw;
+    }
     crate::record::TX_BANDS.get(band).map_or(0, |b| cap_mw.min(b.2 as u32 * 100))
 }
 
@@ -121,8 +145,15 @@ pub fn key_band_limits(config: &[u8], flag: Option<(u32, u8)>) -> [u32; crate::r
     let mut l = crate::record::band_limits_mw(config);
     #[cfg(feature = "measurement")]
     if let Some((cap, _)) = flag {
+        let c3 = Config::decode(config).ok();
         for (i, x) in l.iter_mut().enumerate() {
-            *x = (*x).min(measurement_band_cap(cap, i));
+            *x = if measurement_opens(i, flag) {
+                // 0128 (a): the flag's cap, under a stored C-3 limit if there is one; 0 W for a
+                // configuration that does not decode (fail closed, as band_limits_mw).
+                c3.as_ref().map_or(0, |c| c.band_limit[i].map_or(cap, |v| cap.min(v as u32 * 100)))
+            } else {
+                (*x).min(measurement_band_cap(cap, i))
+            };
         }
     }
     #[cfg(not(feature = "measurement"))]
@@ -860,7 +891,7 @@ mod tests {
             let l = key_band_limits(&cfg, Some((5_000, 25)));
             assert_eq!(l[0], 5_000, "1.8 MHz: the cap under its 100 W");
             assert_eq!(l[4], 3_000, "14 MHz: its 3 W C-3 limit under the cap");
-            assert_eq!(l[9], 0, "50 MHz: 0 W until P-PWR-2");
+            assert_eq!(l[9], 5_000, "50 MHz: the flag's cap, not 0 W (0128)");
             assert_eq!(key_band_limits(&[0xFF; 3], Some((5_000, 25))), [0; crate::record::TX_BANDS.len()]);
         }
         #[cfg(not(feature = "measurement"))]
@@ -868,25 +899,63 @@ mod tests {
     }
 
     #[test]
+    fn under_the_measurement_flag_50_mhz_has_the_flag_s_cap_and_is_closed_only_by_c3_or_its_chain_a_bit_0128() {
+        let fifty = 1 << 9;
+        let all = (1u16 << crate::record::TX_BANDS.len()) - 1;
+        let f = Some((5_000, 25));
+        let factory = enc(&Config::factory());
+        assert_eq!(crate::record::TX_BANDS[BAND_50_MHZ].0, 50_000_000, "the 50 MHz entry");
+        assert_eq!(crate::record::TX_BANDS[BAND_50_MHZ].2, 0, "built in at 0 W until P-PWR-2");
+        // Without the flag: 50 MHz closed, 0 W (0084), in every build.
+        assert_eq!(closed_by_limits(&factory, None), fifty);
+        assert_eq!(key_band_limits(&factory, None)[9], 0);
+        #[cfg(feature = "measurement")]
+        {
+            // The flag's cap at 50 MHz, not min(cap, its tx_band maximum of 0 W).
+            assert_eq!(measurement_band_cap(5_000, 9), 5_000);
+            assert_eq!(key_band_limits(&factory, f)[9], 5_000);
+            assert_eq!(closed_by_limits(&factory, f), 0, "50 MHz not closed by its built-in 0 W under the flag");
+            // A stored C-3 limit at 50 MHz still holds (the C-3 check is unchanged): 0 closes it.
+            let mut c = Config::factory();
+            c.band_limit[9] = Some(0);
+            assert_eq!(key_band_limits(&enc(&c), f)[9], 0);
+            assert_eq!(closed_by_limits(&enc(&c), f), fifty);
+            // A configuration that does not decode: every band closed, 0 W, flag or not.
+            assert_eq!(closed_by_limits(&[0xFF; 3], f), u16::MAX);
+            // 50 MHz keys only with its TX filter bit confirmed (0123): none is, so it stays closed.
+            assert_eq!(closed_bands(&factory, f), all);
+            assert_eq!(closed_by_limits(&factory, f) | crate::provisional_rf::closed_mask(&crate::provisional_rf::CHAIN_A_BIT), closed_bands(&factory, f));
+        }
+        // A release build has no flag: 50 MHz closed and 0 W whatever is passed.
+        #[cfg(not(feature = "measurement"))]
+        {
+            assert_eq!(closed_by_limits(&factory, f), fifty);
+            assert_eq!(closed_bands(&factory, f), fifty);
+            assert_eq!(key_band_limits(&factory, f)[9], 0);
+        }
+        let _ = all;
+    }
+
+    #[test]
     fn closed_bands_from_the_built_in_and_the_c3_limits_0084() {
         // A release build closes for the limits alone; a measurement build adds its own (0123).
         #[cfg(not(feature = "measurement"))]
-        assert_eq!(closed_bands(&[0u8; 0]), closed_by_limits(&[0u8; 0]));
+        assert_eq!(closed_bands(&[0u8; 0], None), closed_by_limits(&[0u8; 0], None));
         let fifty = 1 << 9;
-        assert_eq!(closed_by_limits(&enc(&Config::factory())), fifty, "50 MHz: 0 W built in until P-PWR-2 (0079)");
+        assert_eq!(closed_by_limits(&enc(&Config::factory()), None), fifty, "50 MHz: 0 W built in until P-PWR-2 (0079)");
         let mut c = Config::factory();
         c.band_limit[4] = Some(0);
         c.band_limit[5] = Some(50);
-        assert_eq!(closed_by_limits(&enc(&c)), fifty | 1 << 4, "a C-3 limit of 0 closes its band; 5 W does not");
+        assert_eq!(closed_by_limits(&enc(&c), None), fifty | 1 << 4, "a C-3 limit of 0 closes its band; 5 W does not");
         // C-3 lost: the radio sees 0 W on every band (mgmt_init::merged_config).
         let mut lost = Config::factory();
         for l in lost.band_limit.iter_mut().take(crate::record::TX_BANDS.len()) {
             *l = Some(0);
         }
-        assert_eq!(closed_bands(&enc(&lost)), (1 << crate::record::TX_BANDS.len()) - 1);
+        assert_eq!(closed_bands(&enc(&lost), None), (1 << crate::record::TX_BANDS.len()) - 1);
         // A configuration that does not decode: every band closed, as band_limits_mw gives 0 W
         // on every band for it (fw review F4).
-        assert_eq!(closed_bands(&[0xFF; 3]), u16::MAX, "fail closed");
-        assert_ne!(closed_bands(&enc(&Config::factory())), u16::MAX, "a good configuration is not read as one that fails");
+        assert_eq!(closed_bands(&[0xFF; 3], None), u16::MAX, "fail closed");
+        assert_ne!(closed_bands(&enc(&Config::factory()), None), u16::MAX, "a good configuration is not read as one that fails");
     }
 }

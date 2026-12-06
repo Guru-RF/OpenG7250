@@ -110,7 +110,7 @@ mod tests {
             let mut b = [0u8; 256];
             let n = g7250_proto::mgmt::payload::Config::factory().encode(&mut b).unwrap();
             b[..n].to_vec()
-        });
+        }, None);
         assert_eq!(open, all, "a measurement build closes every band until check 0.7");
     }
 }

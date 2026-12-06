@@ -43,6 +43,7 @@ pub fn sync(p2: &mut crate::p2::P2, server: &mut Server<g7250_board::logmem::Mem
         server.clear_measurement();
         p2.key.set_measurement(None);
         p2.key.set_band_limits(g7250_radio::mgmt::write::key_band_limits(config, None));
+        p2.key.set_closed_bands(g7250_radio::mgmt::write::closed_bands(config, None)); // 0084: 50 MHz closed again
         p2.measurement_flag_cleared(); // 0124 (a): the DUC FIFO emptied
         g7250_board::println!("app: measurement flag cleared (session end or fault)");
         return;
@@ -59,4 +60,6 @@ pub fn sync(p2: &mut crate::p2::P2, server: &mut Server<g7250_board::logmem::Mem
     }
     // The power cap as a persistent C-3 power limit on every band (0105 item 4; key_band_limits).
     p2.key.set_band_limits(g7250_radio::mgmt::write::key_band_limits(config, flag));
+    // 0128 (a): under the flag 50 MHz is not closed for its 0 W; cleared, it is (0084).
+    p2.key.set_closed_bands(g7250_radio::mgmt::write::closed_bands(config, flag));
 }

@@ -2028,12 +2028,12 @@ fn the_drive_under_the_flag_is_the_lowest_of_byte_345_reduce_and_the_drive_cap_0
 
 #[test]
 #[cfg(feature = "measurement")]
-fn the_measurement_cap_per_band_keeps_50_mhz_at_0_w_0105() {
+fn the_measurement_cap_per_band_is_the_cap_under_each_band_s_maximum_and_the_cap_at_50_mhz_0105_0128() {
     use g7250_radio::mgmt::write::{highest_band_max_mw, measurement_band_cap};
     assert_eq!(highest_band_max_mw(), 100_000);
     assert_eq!(measurement_band_cap(5_000, 0), 5_000, "1.8 MHz: the cap");
     assert_eq!(measurement_band_cap(100_000, 4), 100_000);
-    assert_eq!(measurement_band_cap(5_000, 9), 0, "50 MHz: 0 W until P-PWR-2");
+    assert_eq!(measurement_band_cap(5_000, 9), 5_000, "50 MHz: the flag's cap (0128), not its 0 W maximum");
     assert_eq!(measurement_band_cap(5_000, 99), 0, "no such band");
 }
 

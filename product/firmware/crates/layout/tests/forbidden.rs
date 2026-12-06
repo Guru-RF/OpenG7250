@@ -361,6 +361,19 @@ fn the_key_path_s_band_limits_are_set_only_with_the_measurement_cap_in_force() {
         }
     }
     assert!(n >= 3, "the start, a management request and the flag's sync set them");
+    // 0128 (a): the closed bands likewise, with the flag in force (50 MHz under the flag), and
+    // the flag's sync sets them at a change of the flag, set or cleared.
+    let mut m = 0;
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if path.contains("/board/") && code.contains("set_closed_bands(") {
+            m += 1;
+            assert!(code.contains("write::closed_bands("), "{} sets the key path's closed bands past closed_bands: {code}", f.display());
+        }
+    }
+    let sync = std::fs::read_to_string(firmware_root().join("board/app/src/measurement.rs")).unwrap();
+    assert_eq!(sync.matches("set_closed_bands(").count(), 2, "measurement::sync sets the closed bands when the flag is set and when it is cleared");
+    assert!(m >= 4);
 }
 
 #[test]
