@@ -10,6 +10,9 @@ Editorial:
 - Annex P "Measurement build" (0128): a persistent C-3 limit stored for 50 MHz still applies under
   the flag (A3.4c); before P-PWR-2 it can only be 0, so it keeps 50 MHz closed; protocol 5 asks
   that no C-3 limit be written for 50 MHz before its 50 MHz step (fw's reading) (2026-12-06).
+- Annex P "Measurement build" (0128, 0118): under the flag at 50 MHz the `LIMIT_FWD_POWER` answer
+  and the B8.4 echo carry the limit in force, the lower of the flag's cap and the session value,
+  not the record's 0 W (fw-m2's review of fw 648b2a1d) (2026-12-06).
 - A3.9b item 6: a tune cycle that ends during the relay wait, before RF, keyed nothing, so
   `TX_STATE`'s last unkey reason stays as it was; `ATU_STATE` shows the end (fw-m2's question)
   (2026-12-06).
