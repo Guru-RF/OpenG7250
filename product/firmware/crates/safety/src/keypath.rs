@@ -2249,6 +2249,23 @@ mod tests {
     }
 
     #[test]
+    fn poll_relays_every_pass_keys_once_at_t_settle_and_is_a_no_op_without_relays_m4_step_3_point_3() {
+        // As p2.rs tick: every pass (here every ms) after the key path's own tick.
+        let hp = Requests { ptt: true, duc0: Some(word(14_100_000)), ..Default::default() };
+        let (mut tx, mut k, mut rf) = path();
+        k.set_relays(Some(relays()));
+        k.on_high_priority(hp, 0, &mut tx, &ctx(), &mut rf);
+        let changed: std::vec::Vec<u64> = (1..=50).filter(|&t| k.poll_relays(t, &mut tx, &ctx(), &mut rf)).collect();
+        assert_eq!(changed, [10], "TX_STATE changes once, at t_settle");
+        assert_eq!(rf.log.iter().filter(|e| **e == "key").count(), 1);
+        // No relays (this build): polling changes nothing and keys nothing.
+        let (mut tx, mut k, mut rf) = path();
+        k.on_high_priority(Requests { ptt: false, ..hp }, 0, &mut tx, &ctx(), &mut rf);
+        assert!((1..=50).all(|t| !k.poll_relays(t, &mut tx, &ctx(), &mut rf)));
+        assert_eq!((k.keyed(), k.relay_wait()), (None, None));
+    }
+
+    #[test]
     fn during_a_relay_wait_a_retune_to_another_band_refuses_and_a_session_end_cancels_m4_step_3() {
         let (mut tx, mut k, mut rf) = path();
         k.set_relays(Some(relays()));

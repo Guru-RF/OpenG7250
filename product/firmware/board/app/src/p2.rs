@@ -1023,6 +1023,10 @@ impl P2 {
         #[cfg(feature = "measurement")]
         let max_tx_ms = if self.tx.measurement_active() { max_tx_ms.min(g7250_safety::limits::Thresholds::PROVISIONAL_MAX_TX_MS) } else { max_tx_ms };
         let mut changed = self.key.tick(now, self.regs.keyed_timeout_ms, max_tx_ms, &mut self.tx, &mut rf);
+        // M4 step 3 point 3: the relays in time every pass (pending commands, RF gone, a waiting
+        // edge keyed once settled or refused at the bound); a no-op without relays (this build).
+        let kctx = self.key_ctx(&[]);
+        changed |= self.key.poll_relays(now, &mut self.tx, &kctx, &mut rf);
         // The sensor limits of Table A3-2 (telemetry.rs; inert while their values are pending).
         // With DUC I&Q, RF is commanded only up to the last non-zero sample the DUC took (A3.9a
         // item 6): silent when none came in the last millisecond.
