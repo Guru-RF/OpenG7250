@@ -1111,7 +1111,7 @@ mod tests {
             let r = g7250_safety::keypath::Requests { duc0: Some(phase(hz)), ..Default::default() };
             path.on_high_priority(r, 0, tx, &KeyContext::default(), rf);
         };
-        let mut send = |m: &mut RegMap, tx: &mut TxCore, path: &mut KeyPath, v: u32| {
+        let send = |m: &mut RegMap, tx: &mut TxCore, path: &mut KeyPath, v: u32| {
             let mut c = WriteCtx { from_owner: true, busy: false, tx, rf: &mut Rf, arm: ArmContext::default(), key: KeyContext::default(), path, now: 0 };
             m.handle(&packet(&[(LIMIT_FWD_POWER, v)]), &mut c)
         };
