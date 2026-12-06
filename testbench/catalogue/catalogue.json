@@ -3,7 +3,7 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "c25ab604",
+  "commit": "324a44dd",
   "sha256_of_inputs": "afc530c5d11fbffa23f4febb459287448a0e767c16dcffcbef9c8d2f4f1144e4"
  },
  "his": {
@@ -2229,9 +2229,9 @@
     "0080"
    ],
    "scope": "v1.0",
-   "target": "host",
+   "target": "emulator",
    "also": [
-    "emulator"
+    "host"
    ],
    "needs": [],
    "pending": [],
@@ -5357,11 +5357,13 @@
     "A1.7"
    ],
    "scope": "v1.0",
-   "target": "host",
+   "target": "emulator",
    "also": [
-    "emulator"
+    "host"
    ],
-   "needs": [],
+   "needs": [
+    "ch394.mac"
+   ],
    "pending": [
     "P-NET-2"
    ],

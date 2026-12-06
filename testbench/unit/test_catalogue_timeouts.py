@@ -38,5 +38,15 @@ class RfLogAlso(unittest.TestCase):
             self.assertIn("emulator", r[tid]["also"], tid)
 
 
+class EmuFixtureRetargets(unittest.TestCase):
+    """openg7250, 6 Dec 2026: emu built vendor.install and ch394.mac, so these rows run on the emulator."""
+
+    def test_retargeted(self):
+        r = rows()
+        self.assertEqual((r["T-B3-35"]["target"], r["T-B3-35"]["also"], r["T-B3-35"]["needs"]),
+                         ("emulator", ["host"], ["ch394.mac"]))
+        self.assertEqual((r["T-A1-99"]["target"], r["T-A1-99"]["also"]), ("emulator", ["host"]))
+
+
 if __name__ == "__main__":
     unittest.main()

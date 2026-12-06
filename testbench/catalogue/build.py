@@ -173,7 +173,9 @@ OVERRIDES: dict[str, dict] = {
                           "built: the commanded resets (two in a row, ring full, just wrapped), the lost reason line and start "
                           "entry, a word that names another entry, the trial's reset; on the model a stop (stop.sim); never a "
                           "pass until then"]},
-    "T-A1-99": {"target": "host", "also": ["emulator"], "pending": [],
+    # emu built vendor.install and ch394.mac (6 Dec 2026): T-A1-99's factory part and T-B3-35 run on the emulator
+    "T-B3-35": {"target": "emulator", "also": ["host"], "needs": ["ch394.mac"]},
+    "T-A1-99": {"target": "emulator", "also": ["host"], "pending": [],
                 "notes": ["the installer part only on the reference model started with --f1 open; the factory state only "
                           "where vendor.install is offered, else after the FACTORY_RESET only; the FACTORY_RESET parts only from "
                           "address mode DHCP"]},
