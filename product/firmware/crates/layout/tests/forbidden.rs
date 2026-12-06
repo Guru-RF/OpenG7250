@@ -444,6 +444,17 @@ fn a_test_state_ends_before_every_register_packet_once_a_session_runs() {
 }
 
 #[test]
+fn the_register_port_s_dispatch_only_reads_the_session() {
+    // B4.5-a: a register (memory-mapped) packet never starts, takes over or feeds a session.
+    // g7250_radio::regport holds the session shared, outside its tests, and never calls on_cnc
+    // (its host tests: T-B4-04, T-B4-05, T-B4-13).
+    let src = std::fs::read_to_string(firmware_root().join("crates/radio/src/regport.rs")).unwrap();
+    let code = src.split("#[cfg(test)]").next().unwrap();
+    assert!(code.contains("pub session: &'a Session,"), "Dispatch holds the session shared");
+    assert!(!code.contains("mut Session") && !code.contains("on_cnc") && !code.contains("session.tick"), "regport changes no session");
+}
+
+#[test]
 fn every_task_is_spawned_once() {
     // A task pool holds one task: a second spawn of the same task returns an error, and its
     // unwrap panics at start (fw-42b4f68 spawned tx_path twice, so it never got past start).

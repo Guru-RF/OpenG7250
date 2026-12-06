@@ -1044,6 +1044,7 @@ mod tests {
         assert_eq!(bad(4, 2000), Err(Bad), "S2 above S1");
         assert_eq!(bad(16, 60_000), Err(Bad), "T2 above T1");
         assert_eq!(bad(24, 80_000), Err(Bad), "T4 above T3");
+        assert_eq!(bad(20, 70_000), Err(Bad), "T3 above T2 (boundary mutation, m4-plan H1)");
         assert_eq!(bad(28, 0), Err(Bad), "hysteresis not 0");
         assert_eq!(bad(36, 10_500), Err(Bad), "REDUCE above UNKEY");
         assert_eq!(bad(40, 11_730), Err(Bad), "over-voltage above REDUCE");
@@ -1054,6 +1055,11 @@ mod tests {
         // could overflow T3 - hyst included), are refused.
         assert_eq!(bad(12, (-50_000i32) as u32), Err(Bad), "T1 below -40 C");
         assert_eq!(bad(24, 250_000), Err(Bad), "T4 above 200 C");
+        // The plausible range at its edges (boundary mutation, m4-plan H1): -40 C and 200 C are
+        // taken, one millidegree beyond is not.
+        assert!(bad(12, (-40_000i32) as u32).is_ok() && bad(24, 200_000).is_ok());
+        assert_eq!(bad(12, (-40_001i32) as u32), Err(Bad));
+        assert_eq!(bad(24, 200_001), Err(Bad));
         assert_eq!(bad(12, i32::MIN as u32), Err(Bad));
         let p = PPwr2::decode(&p_pwr_2_value()).unwrap();
         let step = (p.t_mc[1] - p.t_mc[0]) as u32;
@@ -1150,6 +1156,15 @@ mod tests {
         let highest = (0..bands).map(|b| mw(Some(b))).max().unwrap();
         assert_eq!(mw(None), highest);
         assert_eq!(fwd_c1(None), fwd_c1(Some(bands - 1)));
+        // A band index past the sets (not one of tx_band's): read as outside every entry, not as
+        // the last set (boundary mutation, m4-plan H1). Set 0 made the highest here, so the two
+        // differ.
+        let mut w = v.clone();
+        w[10..14].copy_from_slice(&50_000_000u32.to_be_bytes());
+        let q = PSen1::decode(&w).unwrap();
+        let outside = sensor_cal_for(Some(&q), None, Some(&raw));
+        assert_eq!(outside.fwd.map(|l| l.c1_micro), Some(50_000_000), "the highest: set 0");
+        assert_eq!(sensor_cal_for(Some(&q), Some(bands), Some(&raw)), outside);
         // SENSOR_VALID bits 0 and 1 do not depend on the band (spec/draft e690e00).
         let fr = crate::telemetry::valid::FWD_POWER | crate::telemetry::valid::REV_POWER;
         for band in [None, Some(0), Some(4)] {
@@ -1201,6 +1216,10 @@ mod tests {
         assert_eq!(p_pwr_1(&all), Ok(()), "one set per band");
         assert_eq!(p_pwr_1(&[&[2][..], &one, &one].concat()), Err(Bad), "n neither 1 nor the band count");
         assert_eq!(p_pwr_1(&[&[1][..], &set(&[(0, 0)])].concat()), Err(Bad), "k below 2");
+        // k at its upper bound (boundary mutation, m4-plan H1): 32 points taken, 33 not.
+        let pts = |k: u8| (0..k).map(|i| (i * 7, i as u32 * 1_000)).collect::<std::vec::Vec<_>>();
+        assert_eq!(p_pwr_1(&[&[1][..], &set(&pts(32))].concat()), Ok(()), "k = 32");
+        assert_eq!(p_pwr_1(&[&[1][..], &set(&pts(33))].concat()), Err(Bad), "k = 33");
         assert_eq!(p_pwr_1(&[&[1][..], &set(&[(10, 0), (10, 5)])].concat()), Err(Bad), "drive not increasing");
         assert_eq!(p_pwr_1(&[&[1][..], &one, &[0]].concat()), Err(Bad), "a byte after the last set");
         assert_eq!(p_pwr_1(&[&[1][..], &one[..one.len() - 1]].concat()), Err(Bad), "cut");
@@ -1233,6 +1252,10 @@ mod tests {
         let ok = [&[2][..], &range(100_000, 30_000_000, -1000), &range(30_000_001, 55_000_000, -1200)].concat();
         assert_eq!(p_sen_5(&ok), Ok(()));
         assert_eq!(p_sen_5(&[0]), Err(Bad), "n of 0");
+        // n at its bounds (boundary mutation, m4-plan H1): 1 and 16 ranges taken.
+        assert_eq!(p_sen_5(&[&[1][..], &range(100_000, 30_000_000, -1000)].concat()), Ok(()), "n = 1");
+        let sixteen: std::vec::Vec<u8> = core::iter::once(16u8).chain((0..16u32).flat_map(|i| range(1_000_000 * (i + 1), 1_000_000 * (i + 1) + 500_000, 0))).collect();
+        assert_eq!(p_sen_5(&sixteen), Ok(()), "n = 16");
         assert_eq!(p_sen_5(&[&[17][..], &std::vec![0; 12 * 17]].concat()), Err(Bad), "n above 16");
         assert_eq!(p_sen_5(&[&[1][..], &range(5, 5, 0)].concat()), Err(Bad), "stop not above start");
         assert_eq!(p_sen_5(&[&[2][..], &range(10, 20, 0), &range(20, 30, 0)].concat()), Err(Bad), "overlapping");
@@ -1584,6 +1607,10 @@ mod tests {
         assert!(rf_not_keyed_of_set(&s).is_some(), "this build: not checked");
         // Other ids are not joined to anything.
         assert!(joins_build(b"P-RF-2", &[0, 0, 0, 10, 0], Some(&b)));
+        // The threshold is the value's first 4 bytes: 4 are enough to judge it (boundary
+        // mutation, m4-plan H1); fewer are not judged here (the value does not decode).
+        assert!(!joins_build(b"P-SEN-3", &101u32.to_be_bytes(), Some(&b)));
+        assert!(joins_build(b"P-SEN-3", &[0, 0, 1], Some(&b)));
     }
 
     #[test]

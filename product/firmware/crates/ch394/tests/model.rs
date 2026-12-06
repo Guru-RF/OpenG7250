@@ -124,7 +124,14 @@ impl SpiDevice for Dev {
                     for (i, &b) in data.iter().enumerate() {
                         let a = addr.wrapping_add(i as u16) as usize;
                         match block {
-                            0 if a == 0x15 => c.common[a] &= !b, // IR: write 1 to clear
+                            0 if a == 0x15 => {
+                                // IR: write 1 to clear. A model choice, to catch the order: once
+                                // UNREACH is cleared the address and port read 0 here.
+                                if b & c.common[a] & 0x40 != 0 {
+                                    c.common[0x28..0x2E].fill(0);
+                                }
+                                c.common[a] &= !b;
+                            }
                             0 => c.common[a] = b,
                             x if x % 4 == 1 => {
                                 let n = (x / 4) as usize;
@@ -250,7 +257,7 @@ fn received_datagrams_raise_int_and_only_they() {
     c.enable_recv_interrupts(0xFF).unwrap();
     c.udp_open(3, 1027).unwrap();
     let mut d = c.release().0;
-    assert_eq!((d.common[0x16], d.common[0x18]), (0x80, 0xFF));
+    assert_eq!((d.common[0x16], d.common[0x18]), (0xC0, 0xFF));
     assert_eq!(d.sreg[3][0x2C], 0x04);
     d.sreg[3][0x02] = 0x04 | 0x10; // RECV and SEND_OK pending
     d.deliver(3, [10, 0, 0, 1], 5000, &[1, 2, 3]);
@@ -314,4 +321,31 @@ fn the_buffer_and_length_gates_at_their_boundaries_item_33() {
     c.macraw_send(&[1u8; 2048]).unwrap();
     let mut c = chip();
     assert!(matches!(c.macraw_send(&[1u8; 2049]), Err(Error::TooLarge)));
+}
+
+#[test]
+fn a_port_unreachable_is_taken_with_its_address_and_port_read_before_the_flag_is_cleared_t_b11_09() {
+    // HIS 40 (CH394DS1 V1.2 7.1.7, 7.1.13-14): GINT bit 6 UNREACH (RW1Z, enabled by GINTE bit
+    // 6), the address in UNIP 0x0028-0x002B, the port in UNPORT 0x002C-0x002D. The interrupt is
+    // enabled with the IP conflict; take_irq reads both registers before it clears the flags.
+    let mut c = chip();
+    c.enable_recv_interrupts(0xFF).unwrap();
+    let mut d = c.release().0;
+    assert_eq!(d.common[0x16], 0xC0, "IP conflict and UNREACH raise INT#");
+    d.common[0x15] = 0x40;
+    d.common[0x28..0x2E].copy_from_slice(&[10, 0, 0, 5, 0xC3, 0x50]);
+    let mut c = Ch394::new(Dev(d));
+    let irq = c.take_irq().unwrap();
+    assert_eq!(irq.flags, 0x40);
+    assert_eq!(irq.unreach, Some(([10, 0, 0, 5], 50_000)));
+    let d = c.release().0;
+    assert_eq!(d.common[0x15], 0, "flag cleared");
+    // With no UNREACH flag, the registers are not read; a conflict alone gives no address.
+    let mut d = d;
+    d.common[0x15] = 0x80;
+    d.common[0x28..0x2E].copy_from_slice(&[10, 0, 0, 6, 0, 1]);
+    let mut c = Ch394::new(Dev(d));
+    let irq = c.take_irq().unwrap();
+    assert_eq!((irq.flags, irq.unreach), (0x80, None));
+    assert_eq!(c.take_irq().unwrap().flags, 0, "nothing left");
 }

@@ -17,8 +17,12 @@ or the boundary changes nothing there (equivalent).
 ```sh
 python3 tools/boundary_mut.py list safety            # the sites
 python3 tools/boundary_mut.py run safety radio --out boundary.txt
+python3 tools/boundary_mut.py run radio --features measurement --out boundary-m.txt
 ```
 
+- `--features f` runs the tests with that cargo feature: a measurement build's code (feature
+  `measurement`) is judged only by its own tests, so run safety and radio both ways; a mutant
+  killed in either run is killed.
 - **Never run it on a shared clone** (an rgate host's clone that other jobs check out): it
   changes source files while it runs, and another job's checkout of that clone fails on them.
   Run it in a clone or work tree of your own.

@@ -159,6 +159,9 @@ mod tests {
         assert_eq!(set.len() + build.len(), FREEZE_RULE.len());
         assert!(tx_calibrated(|_| true, &build), "everything held");
         assert_eq!(first_missing(|_| true, &build), None);
+        // The whole build part held: its check runs to the end of the rule (boundary mutation,
+        // m4-plan H1: an index past the end panics).
+        assert!(build_holds_part(&build), "the build's whole part");
         for missing in &set {
             assert!(!tx_calibrated(|id| id != *missing, &build), "set without {missing}");
             assert_eq!(first_missing(|id| id != *missing, &build), Some(*missing));

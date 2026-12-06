@@ -119,6 +119,13 @@ mod tests {
         assert_eq!(DriveMap::new(&[(0, 0), (0, 10)]), Err(BadMap));
         assert_eq!(DriveMap::new(&[(10, 0), (5, 10)]), Err(BadMap));
         assert_eq!(DriveMap::new(&[(0, 5_000), (255, 1_000)]), Err(BadMap));
+        // The point count at its bounds (boundary mutation, m4-plan H1): 2 and 8 points of a
+        // good map are taken, 9 are refused for their count alone ([(0, 0); 9] above also fails
+        // the rising drive).
+        let good: [(u8, u32); 9] = core::array::from_fn(|i| (i as u8 * 30, i as u32 * 10_000));
+        assert!(DriveMap::new(&good[..2]).is_ok());
+        assert!(DriveMap::new(&good[..8]).is_ok(), "8 points");
+        assert_eq!(DriveMap::new(&good), Err(BadMap), "9 points");
         // Equal powers are allowed (a saturating PA): flat, no underflow.
         let m = DriveMap::new(&[(0, 0), (200, 90_000), (255, 90_000)]).unwrap();
         assert_eq!((m.power_mw(230), drive_cap(Some(&m), 50_000, ModeClass::CwFm) < 200), (90_000, true));

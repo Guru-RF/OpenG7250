@@ -33,7 +33,10 @@ RANGE = re.compile(r"[(]([\w. ]+?)(\.\.=)([\w. ]+?)[)]")
 
 def rust_files(crate):
     src = os.path.join(ROOT, "crates", crate, "src")
-    for root, _dirs, files in os.walk(src):
+    for root, dirs, files in os.walk(src):
+        # Test modules in a `tests` folder under src (keypath/tests/radio.rs) are test code, as
+        # a `tests.rs` file is.
+        dirs[:] = sorted(d for d in dirs if d != "tests")
         for f in sorted(files):
             # Test modules and test models in their own files are not the crate's code.
             if f.endswith(".rs") and f not in ("tests.rs", "sim.rs"):
@@ -75,10 +78,15 @@ def sites(path):
     return out
 
 
+# `--features f`: the tests run with these cargo features too (a measurement build's code and
+# tests are behind the feature `measurement`; without it their mutants survive unjudged).
+FEATURES = []
+
+
 def run_tests(pkg, limit_s):
     """The crate's tests on the mutant. A run past `limit_s` (a mutant that makes a test loop) is
     a kill: the whole process group, test binaries included, is stopped."""
-    p = subprocess.Popen(["cargo", "test", "-q", "-p", pkg], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    p = subprocess.Popen(["cargo", "test", "-q", "-p", pkg] + FEATURES, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
     try:
         out, _ = p.communicate(timeout=limit_s)
     except subprocess.TimeoutExpired:
@@ -103,6 +111,10 @@ def main(argv):
     if "--out" in argv:
         k = argv.index("--out")
         out_path, argv = argv[k + 1], argv[:k] + argv[k + 2:]
+    if "--features" in argv:
+        k = argv.index("--features")
+        FEATURES[:] = ["--features", argv[k + 1]]
+        argv = argv[:k] + argv[k + 2:]
     if len(argv) < 2 or argv[0] not in ("list", "run"):
         raise SystemExit(__doc__)
     todo = []

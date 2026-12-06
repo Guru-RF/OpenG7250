@@ -43,7 +43,7 @@ is `ARCHITECTURE.md`, the safety case `SAFETY.md`.
 | Part (analysis) | Crates (rules, host-tested) | Board (actuator) |
 |---|---|---|
 | Arm, record `tx`, freeze rule (§1) | `safety::tx`: `Measured` and `Calibration` built at run time from the stored set (and the build's board values under 0094 (b)), not the `MEASURED` constant; `radio::record` (`tx` bit 4 at the next session); `radio::mgmt::write` (SET_CALIBRATION reply byte 32); `update::stage` with `radio::mgmt` (arm and UPDATE_BEGIN as one decision) | `main.rs` (`TxCore::new` from the set at start); `mgmt_init.rs`, `net.rs` (`cal_write` re-derives it); the boot counter in `nv.rs` for the tokens |
-| The set at run time (§2) | `radio::calset` (every Annex P entry decoded and range-checked, 48 on any failure); `radio::record::apply_sen` (0095); the sensor laws from the stored P-SEN-1 per band (`calset::sensor_cal_for`, 0095; on fw/v2; `SensorCal::from_entries` is an unused stub that returns `None`); `SENSOR_VALID` rules; per-band set choice (0097) | `telemetry.rs` (the laws from the set instead of `SensorCal::PENDING`) |
+| The set at run time (§2) | `radio::calset` (every Annex P entry decoded and range-checked, 48 on any failure); `radio::record::apply_sen` (0095); the sensor laws from the stored P-SEN-1 per band (`calset::sensor_cal_for`, 0095; on fw/v2); `SENSOR_VALID` rules; per-band set choice (0097) | `telemetry.rs` (the laws from the set instead of `SensorCal::PENDING`) |
 | Key sequence and TX path pins (§3) | `safety::safe_state` (`KEY_SEQUENCE_PINS` and the key and unkey order as data); `safety::txpath` (paused only for the sequence, 0088); `safety::keypath` (`Keyer` calls in order) | `BoardRf::key` and `BoardRf::unkey` (the pin writes: bias and chain A, T/R and RX attenuator, `t_settle`, SEND, the RF delay, RF); `board/common/src/safe.rs`; the PA DAC writes; `fpga.rs` behind the bus permit for RF itself |
 | Relays and settle (§4) | `safety::keypath` (the RF-path state per `tx_band` entry, the bounded wait, deferral, refusals); `safety::tx` (`KeyContext::rf_path_ready` from that state, not a constant) | the relay drivers (band relays, ATU and antenna once P-ATU-1 and P-ANT-1 exist); `p2.rs::key_ctx` |
 | Drive (§5) | `safety::keypath::drive_in_force` and `safety::drive` (0085 cap, 0086 reductions; on fw/v2); `safety::limits` (`cap_mw`, `lower_drive`; thresholds from the set); `safety::cw` (CWX on the same drive path) | DAC channel 1 every pass from `drive_in_force`; the DUC sample scale through `fpga.rs`; the PEP estimate on the DUC samples (A3.4c) |
@@ -177,3 +177,45 @@ radio. The first key on a radio waits for the last four gates.
   report "no SEND" as lock evidence only.
 - `SAFETY.md` and `CHANGELOG.md` change with each step: the hazard rows, and what only the radio
   can show.
+
+## 5. The run-time TX path on the host, what is left (2026-12-07)
+
+The coordinator's order: 0115 (a)'s run-time TX path, host side, as far as no HIS fact or
+measurement blocks it, behind the locks (`BoardRf::key` keys nothing; both `main.rs` assertions
+stay); each step its own commit. Checked against the analysis §1 to §5 at fw/v2-m1 f5e9e47.
+
+**Already built** (no step needed): step 1 (§1); all of §2 that needs no board value (unit ids only,
+board and "—" ids 48, statuses 57/50/58, `SENSOR_VALID` bits, the per-band laws with the
+safety core's included, 62 and `NOT_CALIBRATED` until the set holds a value, P-PWR-5 under the
+flag; T-A1-63, -64, -75, -102, -105, -106 as host tests); step 2's order and its refusal
+(`keyseq`); step 3's points 1, 3 and 5; step 4's rules and host tests (`drive_in_force`, the four
+bounds at once, CWX on the same path, REDUCE and the UNKEY backstop).
+
+**Steps now, each its own commit:**
+
+- **H1. Boundary mutation over the TX path** (section 4's rule, never run on this tree's TX path
+  as a whole): `tools/boundary_mut.py run safety` in a work tree of its own, then radio's TX-path
+  files (`calset`, `regmap`'s limits, `mgmt/write`'s caps). Each surviving mutant in non-test code
+  gets a boundary test (the value, one below, one above), or is written down as equivalent with
+  the reason. One commit per module.
+  Done (2026-12-06), both builds (`--features measurement` too: a measurement build's code is
+  judged only by its own tests). safety: 16 survivors, 7 killed by a boundary test, 9 equivalent
+  (drive, limits, freeze; counters, logring, rx_frame, timekeep). radio's TX-path files: calset
+  10 (8 killed, 2 equivalent), regmap 3, telemetry 6 (5 killed, 1 equivalent), provisional_rf 2,
+  `mgmt/write`'s measurement cap 1; each commit names its survivors and why the equivalent ones
+  are. Left outside the TX path: radio's `ddc` (a compile-time assertion), `gaps`, `mgmt.rs`,
+  `notice`, `mgmt/write`'s `READ_LOG` paging (8 survivors, reports in `.work`).
+- **H2. The tool's site list**: `boundary_mut.py` counts `src/keypath/tests/radio.rs`, test code
+  in a `tests` folder under `src`, as sites (26 of 124 in safety); skip it, as its other test code.
+- **H3. `SensorCal::from_entries`**, the unused stub of §2: removed (the laws come from
+  `calset::sensor_cal_for`).
+
+**What blocks the rest:**
+
+| Part | Blocked by |
+|---|---|
+| Step 2: `BoardRf::key` and `unkey` writing the A3.9a order; the bias settle inside B10.5's key latency (host test) | `keyseq::FACTS`: SEND, the chain B TX bits, the FPGA enable's bits in byte 0, HIS question 3; the bias settle time (HIS-12); then ON8ST's go and a review to remove the first `main.rs` assertion |
+| Step 3: points 2 (the receive state per DDC0 frequency) and 4 (the relay actuator) | P-RF-1's filter plan (HIS-07), the chain B bit meanings (HIS 85); P-RF-2 and P-RF-3 measured (protocol 4) |
+| Step 4: DAC channel 1 from `drive_in_force`, the DUC sample scale, the PEP estimate | step 2's pins (SPI2, the PA DAC) and the FPGA bus gate (HIS 80) |
+| The build's board values of the freeze rule (`BUILD_P_*`), so bit 4 on a unit | the measurements on the radio, by a spec change (0094 (b)); then the second `main.rs` assertion |
+| ATU and antenna relays | P-ATU-1, P-ANT-1 (0122) |

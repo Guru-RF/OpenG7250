@@ -95,9 +95,10 @@ pub struct Stats {
     pub cap_rate_drop: u64,
     pub notowner_drop: u64,
     pub reg7250_drop: u64,
-    /// Not counted yet by this firmware (always 0): ICMP port unreachable (B11.10), the numbered
-    /// mode of port 1027 (B11.6a), sequence gaps (B11.6).
+    /// ICMP port unreachable for the owner's port (B11.10; [`Server::port_unreachable`]).
     pub icmp_unreach: u64,
+    /// Not counted yet by this firmware (always 0): the numbered mode of port 1027 (B11.6a),
+    /// sequence gaps (B11.6).
     pub hp_stale: u64,
     pub hp_resync: u64,
     pub hp_release: u64,
@@ -459,6 +460,20 @@ impl Server {
 }
 
 impl<W: logring::Words> Server<W> {
+    /// The chip reported a received ICMP "port unreachable" for `at` (B11.9, B11.10;
+    /// T-B11-09). For the owner's port (its source port, A2.2, or its register destination,
+    /// B8.1) it is counted in `icmp_unreach` (Table M-6) and logged once (A1.7); returns whether
+    /// it was. The session is only read: an ICMP message never ends it (B11.10; 0020 §28).
+    pub fn port_unreachable(&mut self, session: &crate::session::Session, at: Addr, now: u64) -> bool {
+        let owners = session.owner().is_some_and(|o| at == o) || session.register_destination().is_some_and(|d| at == d);
+        if owners {
+            self.stats.icmp_unreach += 1;
+            let [a, b, c, d] = at.0;
+            self.log.push(now, format_args!("ICMP port unreachable for the owner's port {a}.{b}.{c}.{d}:{}; session kept", at.1));
+        }
+        owners
+    }
+
     /// A server with `ring` as its log. Made by [`Self::init_at`], the one place of its initial
     /// values.
     pub fn with_log(ring: logring::Ring<W>) -> Self {

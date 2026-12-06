@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 ON8ST
+//! The 7250 register port's dispatch (B8): a register (memory-mapped) packet from the subnet
+//! check to the answer's destination, apart from the board's sends and its fault latch.
+//!
+//! - [`Dispatch::receive`]: the subnet in force (B11.15), Table B11-1 and B8.5
+//!   ([`crate::reggate::before`]), the old owner's notice (A2.4), and the register map
+//!   ([`RegMap::handle`]). The session is only read: a register packet never starts a session,
+//!   takes one over or feeds its watchdog, and the requesting port does not become the owner
+//!   (B4.5; D11; T-B4-04, T-B4-13).
+//! - [`route`]: where the answer goes: nowhere when empty, the slow-link extra (B5.8), the
+//!   limits on answers to non-owners (B4.4 item 3, B8.5; [`crate::reggate::AnswerLimits`]), and the
+//!   owner's or the non-owner counter (B2.7).
+//!
+//! The board (p2.rs `register_packet`) sends, counts the drops, clears its fault latch after an
+//! accepted `FAULT_CLEAR`, unkeys at a mode class change and pushes `TX_STATE` between the two.
+
+use crate::notice::{Notice, Notices};
+use crate::reggate::{self, AnswerLimits};
+use crate::regmap::{Answer, Pair, RegMap, WriteCtx};
+use crate::session::{Addr, OwnSubnet, Session, SlowLinkAnswer, SUBNET_7250};
+use g7250_safety::keypath::{KeyPath, Keyer};
+use g7250_safety::tx::{ArmContext, KeyContext, TxCore};
+
+/// What became of a register packet (the board counts the drops).
+pub enum Received {
+    /// From outside the subnet in force: no answer (B11.15; counted by [`OwnSubnet`]).
+    Outside,
+    /// Shorter than a register packet: dropped and counted (Table B11-1).
+    Short,
+    /// From port 7250 of another host (another G7250): dropped and counted (B8.5).
+    From7250,
+    /// Handled by the register map; `owner`: from the session's owner.
+    Handled { owner: bool, ans: Answer },
+}
+
+/// The parts of the radio a register packet reaches. The session is shared, never mutable.
+pub struct Dispatch<'a, R: Keyer> {
+    pub session: &'a Session,
+    pub subnet: &'a mut OwnSubnet,
+    pub notices: &'a mut Notices,
+    pub regs: &'a mut RegMap,
+    pub tx: &'a mut TxCore,
+    pub rf: &'a mut R,
+    pub path: &'a mut KeyPath,
+    /// The arm and key facts, as the board has them before the packet.
+    pub arm: ArmContext,
+    pub key: KeyContext,
+    /// A firmware update is in progress (`BUSY` first, B8.4).
+    pub busy: bool,
+}
+
+impl<R: Keyer> Dispatch<'_, R> {
+    /// One register packet from `from`. `notice` sends one copy of the old owner's notice
+    /// (A2.4), before the packet is handled.
+    pub fn receive(&mut self, from: Addr, p: &[u8], now: u64, notice: impl FnOnce(&mut Notice)) -> Received {
+        // B11.15: no register answer to a source outside the subnet.
+        if !self.subnet.admit(SUBNET_7250, from) {
+            return Received::Outside;
+        }
+        let owner = self.session.owner() == Some(from);
+        // Table B11-1 and B8.5.
+        match reggate::before(p.len(), owner, from) {
+            reggate::Before::Short => return Received::Short,
+            reggate::Before::From7250 => return Received::From7250,
+            reggate::Before::Handle => {}
+        }
+        if !owner {
+            if let Some(n) = self.notices.old_owner_packet(from, now) {
+                notice(n);
+            }
+        }
+        let mut c = WriteCtx { from_owner: owner, busy: self.busy, tx: &mut *self.tx, rf: &mut *self.rf, arm: self.arm, key: self.key, path: &mut *self.path, now };
+        let ans = self.regs.handle(p, &mut c);
+        Received::Handled { owner, ans }
+    }
+}
+
+/// Where the answer goes (B8.4, B8.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dest {
+    /// No pairs: no answer.
+    Nothing,
+    /// Over the record limit of B4.4 item 3: dropped and counted.
+    DropRecord,
+    /// Over the `NOT_OWNER` limit of B8.5: dropped and counted.
+    DropNotOwner,
+    /// To the owner's register destination, on the owner's counter.
+    Owner(Addr),
+    /// To the request's source, on the non-owner counter.
+    Other(Addr),
+}
+
+/// The answer's route: `extra`, the slow-link answer to send to the source first on the
+/// non-owner counter (B5.8), then `dest`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Route {
+    pub extra: Option<[Pair; 2]>,
+    pub dest: Dest,
+}
+
+/// The route of a handled packet's answer.
+#[allow(clippy::too_many_arguments)]
+pub fn route(session: &Session, refused: &mut SlowLinkAnswer, limits: &mut AnswerLimits, owner: bool, from: Addr, ans: &Answer, link_ok: bool, link_status: u32, now: u64) -> Route {
+    if ans.pairs.is_empty() {
+        return Route { extra: None, dest: Dest::Nothing };
+    }
+    let to = if owner { session.register_destination().unwrap_or(from) } else { from };
+    // B5.8: on a slow link a CAP_REQUEST is answered with LINK_STATUS and STREAM_STATUS too,
+    // under the run requests' limit, and in addition with the record below (B4.4).
+    let extra = if ans.record_sent && !link_ok { refused.answer(from, now, link_status) } else { None };
+    // B4.4 item 3 and B8.5: the limits on answers to non-owners.
+    let dest = match limits.after(owner, from, now, ans.record_sent, ans.not_owner) {
+        reggate::After::DropRecord => Dest::DropRecord,
+        reggate::After::DropNotOwner => Dest::DropNotOwner,
+        reggate::After::Send if owner => Dest::Owner(to),
+        reggate::After::Send => Dest::Other(to),
+    };
+    Route { extra, dest }
+}
+
+#[cfg(test)]
+mod tests {
+    //! B4.5-a: a register (memory-mapped) packet is not C&C (B4.5; D11). It never starts a
+    //! session, takes one over or feeds its watchdog, and the requesting port does not become the
+    //! owner; a request-only packet is answered to its source (T-B4-04, T-B4-05, T-B4-13).
+    use super::*;
+    use crate::regmap::addr::{CAP_REQUEST, TX_ARM_STATE};
+    use crate::session::{CnC, Event, EndReason, WATCHDOG_MS};
+    use g7250_safety::tx::MEASURED;
+
+    const A: Addr = ([192, 168, 1, 5], 50000);
+    const A_REG: Addr = ([192, 168, 1, 5], 50007);
+    const B: Addr = ([192, 168, 1, 6], 50001);
+
+    struct Rf;
+    impl g7250_safety::tx::RfActuator for Rf {
+        fn unkey(&mut self) {}
+    }
+    impl Keyer for Rf {
+        fn key(&mut self, _p: &g7250_safety::tx::KeyPermit<'_>) -> bool {
+            false
+        }
+        fn cw_element(&mut self, _on: bool) {}
+        fn atu_step(&mut self, _now: u64) -> Option<bool> {
+            None
+        }
+    }
+
+    struct Radio {
+        session: Session,
+        subnet: OwnSubnet,
+        notices: Notices,
+        regs: RegMap,
+        tx: TxCore,
+        path: KeyPath,
+        refused: SlowLinkAnswer,
+        limits: AnswerLimits,
+    }
+
+    impl Radio {
+        fn new() -> Self {
+            let mut subnet = OwnSubnet::new();
+            subnet.set([192, 168, 1, 1], [255, 255, 255, 0]);
+            let rec = crate::record::build(&crate::record::Params { fw_version: 0x0001_0001, tx_implemented: false, tx_calibrated: false, rate_384: false, rx_rates: None });
+            Radio { session: Session::new(), subnet, notices: Notices::new(), regs: RegMap::new(rec), tx: TxCore::new(1, &MEASURED), path: KeyPath::new(), refused: SlowLinkAnswer::new(), limits: AnswerLimits::new() }
+        }
+
+        /// One register packet through the dispatch and its route, as P2::register_packet does.
+        fn register(&mut self, from: Addr, pairs: &[Pair], now: u64) -> (Option<bool>, Dest) {
+            let mut p = std::vec![0u8, 0, 0, 1];
+            for (a, v) in pairs {
+                p.extend_from_slice(&a.to_be_bytes());
+                p.extend_from_slice(&v.to_be_bytes());
+            }
+            let mut d = Dispatch { session: &self.session, subnet: &mut self.subnet, notices: &mut self.notices, regs: &mut self.regs, tx: &mut self.tx, rf: &mut Rf, path: &mut self.path, arm: ArmContext::default(), key: KeyContext::default(), busy: false };
+            match d.receive(from, &p, now, |_| {}) {
+                Received::Handled { owner, ans } => (Some(owner), route(&self.session, &mut self.refused, &mut self.limits, owner, from, &ans, true, 0, now).dest),
+                _ => (None, Dest::Nothing),
+            }
+        }
+
+        /// A's session: General (watchdog on, register port 50007), then a run request.
+        fn start_a(&mut self, now: u64) {
+            let mut g = std::vec![0u8; 60];
+            g[38] = 1;
+            g[31..33].copy_from_slice(&A_REG.1.to_be_bytes());
+            self.session.on_cnc(A, CnC::General, &g, now, true);
+            let mut hp = std::vec![0u8; 1444];
+            hp[4] = 1;
+            self.session.on_cnc(A, CnC::HighPriority, &hp, now, true);
+            assert!(self.session.running() && self.session.owner() == Some(A));
+        }
+    }
+
+    #[test]
+    fn a_request_only_packet_without_a_session_starts_none_and_is_answered_to_its_source_t_b4_04() {
+        let mut r = Radio::new();
+        let (owner, dest) = r.register(B, &[(CAP_REQUEST, 1)], 100);
+        assert_eq!(owner, Some(false));
+        assert_eq!(dest, Dest::Other(B), "answered to the request's source, on the non-owner counter");
+        assert!(!r.session.running() && r.session.owner().is_none(), "no session started");
+    }
+
+    #[test]
+    fn a_request_from_the_future_session_socket_does_not_make_it_the_owner_t_b4_13() {
+        let mut r = Radio::new();
+        // The socket a host will start its session from, before its first General packet.
+        let (owner, dest) = r.register(A, &[(CAP_REQUEST, 1)], 100);
+        assert_eq!((owner, dest), (Some(false), Dest::Other(A)));
+        assert!(r.session.owner().is_none());
+        // A later register packet still finds no owner.
+        assert_eq!(r.register(A, &[(TX_ARM_STATE, 0)], 200).0, Some(false));
+        assert!(r.session.owner().is_none());
+    }
+
+    #[test]
+    fn register_packets_never_take_over_or_feed_the_watchdog_t_b4_05() {
+        let mut r = Radio::new();
+        r.start_a(0);
+        // Another host's request and writes, and the owner's own register packets, all within
+        // the watchdog time: none takes the session over or feeds the watchdog.
+        for t in [100u64, 400, 700, WATCHDOG_MS - 1] {
+            let (owner, dest) = r.register(B, &[(CAP_REQUEST, 1)], t);
+            assert_eq!(owner, Some(false));
+            assert!(matches!(dest, Dest::Other(B) | Dest::DropRecord), "{dest:?}");
+            assert_eq!(r.register(B, &[(TX_ARM_STATE, 0)], t).0, Some(false));
+            assert_eq!(r.register(A, &[(CAP_REQUEST, 1)], t).0, Some(true), "the owner's packets are the owner's");
+            assert_eq!(r.session.owner(), Some(A), "B did not take over");
+        }
+        // The watchdog runs out from A's last C&C packet at 0, as if no register packet came.
+        assert_eq!(r.session.tick(WATCHDOG_MS - 1, true, true), None);
+        assert!(matches!(r.session.tick(WATCHDOG_MS, true, true), Some(Event::Ended { owner: A, reason: EndReason::Watchdog })));
+        // The owner's register packets go to its register destination.
+        let mut r = Radio::new();
+        r.start_a(0);
+        assert_eq!(r.register(A, &[(CAP_REQUEST, 1)], 10), (Some(true), Dest::Owner(A_REG)));
+    }
+
+    impl Radio {
+        /// The dispatch's verdict on raw packet bytes, by name (the board counts each drop on
+        /// its own counter: Short, From7250; Outside on the subnet's).
+        fn verdict(&mut self, from: Addr, p: &[u8]) -> &'static str {
+            let mut d = Dispatch { session: &self.session, subnet: &mut self.subnet, notices: &mut self.notices, regs: &mut self.regs, tx: &mut self.tx, rf: &mut Rf, path: &mut self.path, arm: ArmContext::default(), key: KeyContext::default(), busy: false };
+            match d.receive(from, p, 10, |_| {}) {
+                Received::Outside => "outside",
+                Received::Short => "short",
+                Received::From7250 => "from 7250",
+                Received::Handled { .. } => "handled",
+            }
+        }
+    }
+
+    #[test]
+    fn packets_another_g7250_or_outside_the_subnet_send_are_dropped_before_the_register_map() {
+        // fw-m2's review of 464419d: each drop by its own verdict, as the board counts them.
+        let mut r = Radio::new();
+        let cap: [u8; 12] = [0, 0, 0, 1, 0x01, 0x00, 0, 0, 0, 1, 0, 0];
+        let one = &cap[..10];
+        assert_eq!(r.verdict(B, one), "handled", "a well-formed request from the subnet");
+        assert_eq!(r.verdict(([192, 168, 1, 7], 7250), one), "from 7250", "another G7250's register port (B8.5)");
+        assert_eq!(r.verdict(([10, 0, 0, 1], 50000), one), "outside", "outside the subnet in force (B11.15)");
+        assert_eq!(r.verdict(B, &cap[..crate::reggate::MIN_LEN - 1]), "short", "shorter than a register packet (Table B11-1)");
+        // The subnet check comes first: a short packet from outside is outside, not short.
+        assert_eq!(r.verdict(([10, 0, 0, 1], 50000), &cap[..2]), "outside");
+        assert!(r.session.owner().is_none());
+    }
+}

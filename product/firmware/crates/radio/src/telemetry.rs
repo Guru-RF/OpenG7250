@@ -349,10 +349,10 @@ pub fn decode_p_sen_6(mut b: &[u8]) -> Result<PSen6, BadPSen6> {
     Ok(p)
 }
 
-/// Calibration of the engineering-unit values (P-SEN-1; HIS-11), from the calibration set
-/// (A1.12) once its encoding is fixed in Table P-1 (0095). Until then
-/// [`SensorCal::PENDING`] has no law: every value is invalid, every register 0 and `SENSOR_VALID`
-/// clear. A law per sensor; `p_min_mw` is the `P_min` of the SWR row (P-PWR-2), below which the
+/// Calibration of the engineering-unit values (P-SEN-1; HIS-11): the laws of the stored set's
+/// valid P-SEN-1 for the band in force ([`crate::calset::sensor_cal_for`]; Table P-1, 0095, 0097)
+/// and its P-SEN-6 ([`SensorCal::with_p_sen_6`], 0102). Without them [`SensorCal::PENDING`] has no
+/// law: every value is invalid, every register 0 and `SENSOR_VALID` clear. A law per sensor; `p_min_mw` is the `P_min` of the SWR row (P-PWR-2), below which the
 /// safety core does not evaluate SWR, so `TLM_SWR` is not valid there.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SensorCal {
@@ -378,12 +378,6 @@ pub struct Values {
 impl SensorCal {
     /// This build: no law (P-SEN-1 pending).
     pub const PENDING: SensorCal = SensorCal { fwd: None, rev: None, pa_temp: None, supply_mv: None, pa_current_ma: None, p_min_mw: None };
-
-    /// The sensor calibration in a set's entries (Table M-5): `None` in this build (P-SEN-1
-    /// has no encoding in Table P-1 yet), whatever the set holds.
-    pub fn from_entries(_entries: &[u8]) -> Option<Self> {
-        None
-    }
 
     /// The PA temperature and current laws of P-SEN-6 (0102): until it is set these registers
     /// stay invalid in `SENSOR_VALID`. This unit has one temperature sensor (index 0) and no
@@ -771,6 +765,20 @@ mod tests {
         let v = sends(&mut c, 0, 300, 1, |t| (120..130).contains(&t), |_| [0, 0]);
         let want: std::vec::Vec<u64> = [0, 50, 100].into_iter().chain(120..=130).chain([180, 230, 280]).collect();
         assert_eq!(v, want);
+        // Keyed from exactly 1 ms after the last packet: it goes at once (boundary mutation,
+        // m4-plan H1; the last packet plus the period in force).
+        let mut c = StatusClock::default();
+        c.start(0);
+        let v = sends(&mut c, 0, 104, 1, |t| t >= 101, |_| [0, 0]);
+        assert_eq!(v, [0, 50, 100, 101, 102, 103]);
+    }
+
+    #[test]
+    fn isqrt_is_the_floor_square_root() {
+        // Boundary mutation, m4-plan H1: 2 and 3 are below 2 squared.
+        for (v, r) in [(0u128, 0u128), (1, 1), (2, 1), (3, 1), (4, 2), (8, 2), (9, 3), (u64::MAX as u128, u32::MAX as u128)] {
+            assert_eq!(isqrt(v), r, "{v}");
+        }
     }
 
     #[test]
@@ -807,9 +815,7 @@ mod tests {
 
     #[test]
     fn without_a_calibration_every_register_is_invalid() {
-        // P-SEN-1 has no encoding yet: no set yields a sensor calibration.
-        assert_eq!(SensorCal::from_entries(&[]), None);
-        assert_eq!(SensorCal::from_entries(&[6, b'P', b'-', b'S', b'E', b'N', b'-', 0, 1, 7]), None);
+        // No law (no reading converted): every register 0 and invalid.
         let r = Registers::from_reading(Some(&R), None);
         assert_eq!(r, Registers::default());
         assert!(r.pairs().iter().all(|&(_, v)| v == 0), "TLM_* and SENSOR_VALID read 0");
@@ -981,6 +987,11 @@ mod tests {
         assert!(decode_p_sen_6(&ok[..ok.len() - 1]).is_err(), "cut");
         assert!(decode_p_sen_6(&[]).is_err(), "empty");
         assert!(decode_p_sen_6(&[1]).is_err(), "a count with no sensor");
+        // A table's raw points strictly rising: two at the same raw word refused (boundary
+        // mutation, m4-plan H1). The second point's raw word (bytes 11-12) set to the first's.
+        let mut same = ok.clone();
+        same[11..13].copy_from_slice(&500u16.to_be_bytes());
+        assert!(decode_p_sen_6(&same).is_err(), "raw words not rising");
         // The count: at least 1, and exactly the sensors that follow.
         let lin = |k: u8, i: u8, scale: i32| { let mut v = std::vec![k, i, 0, 0, 0, 0, 0]; v.extend_from_slice(&scale.to_be_bytes()); v };
         let with = |n: u8, parts: &[std::vec::Vec<u8>]| { let mut v = std::vec![n]; for p in parts { v.extend_from_slice(p); } v };
@@ -1044,6 +1055,26 @@ mod tests {
         // Stopped: nothing until the next start.
         c.stop();
         assert_eq!(c.due(20_000, true), None);
+    }
+
+    #[test]
+    fn a_step_exactly_one_period_late_counts_the_next_period_from_now() {
+        // Boundary mutation, m4-plan H1: late by exactly the period, the next push is a period
+        // after this one, not due again at once.
+        let mut c = TlmClock::new();
+        c.start(0);
+        assert_eq!(c.due(2_000, false), Some(TlmPush::Snapshot), "due at 1 000, exactly 1 s late");
+        assert_eq!(c.due(2_001, false), None);
+        assert_eq!(c.due(2_999, false), None);
+        assert_eq!(c.due(3_000, false), Some(TlmPush::Snapshot));
+        // Fast pushes: the first at once, then one exactly 10 ms late.
+        let mut c = TlmClock::new();
+        c.start(0);
+        assert_eq!(c.due(0, true), Some(TlmPush::Fast));
+        assert_eq!(c.due(20, true), Some(TlmPush::Fast), "due at 10, exactly 10 ms late");
+        assert_eq!(c.due(21, true), None);
+        assert_eq!(c.due(29, true), None);
+        assert_eq!(c.due(30, true), Some(TlmPush::Fast));
     }
 
     #[test]
