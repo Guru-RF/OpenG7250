@@ -422,16 +422,26 @@ def _t_a1_65(ctx, s, c):
         for i, (lo, hi) in enumerate(ranges):
             shut = i in closed
             for f, inside in ((lo * 1e6, not shut), (hi * 1e6, not shut), (lo * 1e6 - 1, False), (hi * 1e6 + 1, False)):
-                h.keepalive(ptt=True, duc0_hz=f)
-                ts = None
-                for _, d, _ in h.recv(0.04, PORT_REG):
-                    ts = value(parse_regs(d), TX_STATE) or ts
-                h.keepalive(ptt=False, duc0_hz=f)
-                h.recv(0.03)
-                keyed = ts is not None and ts & 1 == 1
+                keyed = keyed_at(h, f)
                 ctx.eq(f"{f:.0f} Hz {'inside' if inside else 'outside'}"
                        + (" (its band at 0 W is closed, 0084)" if shut and f in (lo * 1e6, hi * 1e6) else ""), keyed, inside)
         h.stop()
+
+
+def keyed_at(h, f: float) -> bool:
+    """A PTT with DUC0 at f: keyed or not, from the TX_STATE push in 40 ms, else (a late push under host load, run
+    ca49d18's T-A1-65) read with the PTT still held; then the PTT released."""
+    h.keepalive(ptt=True, duc0_hz=f)
+    ts = None
+    for _, d, _ in h.recv(0.04, PORT_REG):
+        ts = value(parse_regs(d), TX_STATE) or ts
+    if ts is None:
+        from .t_atu import tx_state
+        h.keepalive(ptt=True, duc0_hz=f)
+        ts = tx_state(h)
+    h.keepalive(ptt=False, duc0_hz=f)
+    h.recv(0.03)
+    return ts is not None and ts & 1 == 1
 
 
 # ---------------- DHCP (A1.11, A1.11a; 0041) ----------------
