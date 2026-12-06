@@ -1,13 +1,14 @@
 # M4 from the spec's side: what each T-B10 test needs before it can pass
 
 > **Update 2026-12-06:** brought up to 0122 (P-ATU-1 a board value) and 0123 (RF-path values of a
-> measurement build), with a new section 6 on the measurement-build route.
+> measurement build), with a new section 6 on the measurement-build route; then to 0124 (DUC I&Q
+> under the flag, provisional P-TIM-2) and 0125 (`RF_PATH_TEST`, which lets protocol 0.7 run).
 
 - Status: analysis, 2026-12-05 (PLAN 24). Changes nothing normative. For every M4 test id (the 53
   T-B10 rows of Annex X3), what must exist before it can pass on the emulator, and then on the
   radio: the firmware's TX path, a fixture, a measured Annex P value, or a HIS radio check.
 - Sources: the spec at spec/draft c5b8d89 (B10, A3.9a, A3.9b, A1.12, Annex P freeze rule, Table
-  P-1, Annex X3); decisions 0036, 0085, 0086, 0088, 0093, 0105, 0109, 0112, 0115, 0116, 0119, 0120, 0122, 0123;
+  P-1, Annex X3); decisions 0036, 0085, 0086, 0088, 0093, 0105, 0109, 0112, 0115, 0116, 0119, 0120, 0122–0125;
   `analysis/m4-evidence.md` (targets, model results, gaps); `analysis/m4-firmware-tx-path.md`;
   `analysis/measurement-protocols.md`; `analysis/his-questions-transmit-2026-11-30.md` (HIS 85
   radio checks); fw's `docs/m4-plan.md` section 0 (fw/v2-m1 e130d74), section 5.
@@ -160,7 +161,10 @@ name: P-ATU-1's missing encoding, which kept `tx` bit 4 at 0 even with every oth
 ## 6. The measurement-build route (0105, 0123)
 
 A measurement build with its flag set accepts the arm while `tx` bit 4 stays 0 (B10.2 item 3), and
-since 0123 it keys once the unkeyed RF-path checks of protocol 0.7 are built in. It runs under its
+since 0123 it keys once the unkeyed RF-path checks of protocol 0.7 are built in; 0125's
+`RF_PATH_TEST` is how 0.7 makes its unkeyed writes. Since 0124 the flag counts as `tx` bit 4 for the
+owner's DUC I&Q, with a provisional P-TIM-2 (underrun time the `KEYED_TIMEOUT` in force, FIFO 4800
+samples). It runs under its
 caps: forward power 5 W PEP at first (50 MHz 0 W), the drive cap (25 at first) until the set holds
 P-PWR-1, and the provisional limits S2 2.0, T3 60 °C, maximum continuous TX time 30 s (Annex P
 "Measurement build"). It is never a release, so nothing it shows is M4's evidence (0109); it shows
@@ -173,15 +177,13 @@ P-RF-1 to -3, except where a test uses a value the measurement build does not pr
 | Group | Tests | On the measurement-build route |
 |-------|-------|--------------------------------|
 | Arm level, no key (judgeable once the route exists, before E-PINS) | T-B10-02, -05, -20; the arm halves of -03 (every reason but `NOT_CALIBRATED`, which the flag replaces), -04, -06 | yes |
-| Keyed, using only what the measurement build provides | T-B10-07, -10 (unlocked half), -12 (outside the ranges; at 50 MHz the 0 W case holds by the cap), -13, -17, -21 (with `net.hosts`), -25, -26, -27, -29, -33, -34, -35, -36, -38, -40, -43 to -46, -50, -51, -53 | yes, once E-PINS and E-GO allow keying |
+| Keyed, using only what the measurement build provides | T-B10-11, -24, -32 (DUC I&Q and the underrun check, 0124: judged with the provisional underrun time, the `KEYED_TIMEOUT` in force), T-B10-07, -10 (unlocked half), -12 (outside the ranges; at 50 MHz the 0 W case holds by the cap), -13, -17, -21 (with `net.hosts`), -25, -26, -27, -29, -33, -34, -35, -36, -38, -40, -43 to -46, -50, -51, -53 | yes, once E-PINS and E-GO allow keying |
 | Keyed, with an expected value the provisional limits change | T-B10-09 (5 min expected; the measurement build's maximum TX time is 30 s, so the test runs with the provisional value), -39 (`t_settle` 20 ms simulated in the test; the measurement build has its own) | with the provisional value, noted as such |
-| Needs a value the measurement build does not provide | T-B10-06 AM half (P-PWR-2, P-PWR-3), -11, -24, -32 (P-TIM-2's underrun time), -48 (P-PWR-1 for the mapping; the drive cap applies until it is set) | not until that value is set |
+| Needs a value the measurement build does not provide | T-B10-06 AM half (P-PWR-2, P-PWR-3), -48 (P-PWR-1 for the mapping; the drive cap applies until it is set) | not until that value is set |
 | Needs P-ATU-1 in the build | T-B10-14, -22 (armed half), -23, -28, -30, -31, -47 | no: a measurement build holds no P-ATU-1 |
 | Locked behaviour | T-B10-41, -42 | not this route: they need `tx` bit 4 = 0 without the flag, which any build gives |
 
-Open point, for fw rather than the spec: Annex P names provisional values for S2, T3 and the
-maximum TX time only. P-TIM-2's underrun time is a board value in the freeze rule; whether a
-measurement build keys PTT with DUC I&Q without it (B10.5 bounds the underrun time between the key
-latency + 1.25 ms and 100 ms) is not said. Until it is, T-B10-11, -24 and -32 stay off the route,
-and a PTT key with DUC I&Q may be refused in the measurement build. If fw needs a value, it is a
-question for a decision, not for this file.
+The P-TIM-2 open point of the first version of this section is settled: fw's measurement build
+needs no P-TIM-2 to key, and 0124 names its provisional values and lets the owner's DUC I&Q in
+under the flag. So T-B10-11, -24 and -32 are on the route, judged with the provisional underrun
+time; their final figures wait for P-TIM-2 on the radio.
