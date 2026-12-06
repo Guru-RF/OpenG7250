@@ -1258,6 +1258,10 @@ impl KeyPath {
         // The relays are the radio's: where they are stays; a waiting edge ends, not latched.
         self.cancel_relay_wait();
         let relays = (self.relays, self.last_fwd_mw, self.rx_state);
+        // The measurement flag is kept until the board clears it everywhere (measurement::sync,
+        // g7250_radio::mgmt::write::flag_sync): reset here, the server's cap set it again (fw-m2's
+        // review of 648b2a1). Its limits (self.limits, kept) go with it.
+        let measurement = self.measurement;
         let mut order = self.order;
         order.session_start();
         let lim = self.limits;
@@ -1273,6 +1277,7 @@ impl KeyPath {
         (self.atu_state, self.atu_last_end, self.now_ms, self.atu_mode) = atu;
         (self.atu_states, self.antenna) = tuned;
         (self.relays, self.last_fwd_mw, self.rx_state) = relays;
+        self.measurement = measurement;
     }
 }
 
@@ -2495,6 +2500,23 @@ mod tests {
         k.tune_drive = 255;
         k.atu_tune(1, 10, &mut tx, &c, &mut rf).unwrap();
         assert_eq!(k.drive_in_force(), 255, "the tune cycle at L");
+    }
+
+    #[cfg(feature = "measurement")]
+    #[test]
+    fn a_session_end_keeps_the_key_path_s_measurement_flag_for_the_board_to_clear_it_everywhere() {
+        // fw-m2's review of 648b2a1 (blocker): session_end reset the key path's flag with
+        // KeyPath::new while the server kept its cap, so measurement::sync saw "flag set by
+        // command" and set it again. It is kept, as the band limits are; sync then sees the TX
+        // core's flag dropped (TxCore::drop at the session end) and clears it everywhere
+        // (g7250_radio::mgmt::write::flag_sync).
+        let (_tx, mut k, _rf) = path();
+        k.set_measurement(Some((5_000, 25)));
+        k.session_end();
+        assert_eq!(k.measurement(), Some((5_000, 25)));
+        k.set_measurement(None);
+        k.session_end();
+        assert_eq!(k.measurement(), None);
     }
 
     #[cfg(feature = "measurement")]

@@ -330,13 +330,34 @@ fn no_gpio_by_port_and_pin_from_outside_the_safe_state_crate_and_no_gpio_block_b
         let params = &f[..f.find(')').unwrap()];
         assert!(!params.contains("Port"), "safe.rs has a public function by port and pin: pub fn {params})");
     }
+    // The alias scan reads whole statements (a `use` block over several lines, `extern crate`):
+    // any `use` or `extern crate` statement that names the PAC or its gpio module with an `as`.
+    let mut text: std::collections::BTreeMap<PathBuf, String> = Default::default();
+    for (f, code) in code_lines() {
+        let t = text.entry(f).or_default();
+        t.push_str(&code);
+        t.push(' ');
+    }
+    for (f, t) in &text {
+        let path = f.to_string_lossy();
+        if path.ends_with("crates/layout/tests/forbidden.rs") {
+            continue;
+        }
+        for st in t.split(';') {
+            let st = st.split_whitespace().collect::<std::vec::Vec<_>>().join(" ");
+            let st = st.trim_start_matches(|c: char| c == '}' || c == '{' || c == ' ');
+            let stmt = st.starts_with("use ") || st.contains(" use ") || st.starts_with("pub use ") || st.contains("extern crate ");
+            let names = st.contains("pac") || st.contains("gpio") || st.contains("Gpio");
+            if stmt && names && st.contains(" as ") {
+                assert!(path.ends_with("board/common/src/lib.rs") && st.ends_with("pub use stm32_metapac as pac"), "{} aliases the PAC: {st}", f.display());
+            }
+        }
+    }
     for (f, code) in code_lines() {
         let path = f.to_string_lossy();
         if path.ends_with("crates/layout/tests/forbidden.rs") {
             continue;
         }
-        let pac_alias = code.contains("use ") && code.contains("pac") && code.contains(" as ");
-        assert!(!pac_alias || (path.ends_with("board/common/src/lib.rs") && code.trim() == "pub use stm32_metapac as pac;"), "{} aliases the PAC: {code}", f.display());
         assert!(!code.contains("from_ptr"), "{} makes a register block from a pointer: {code}", f.display());
         let raw = code.replace('_', "").to_ascii_lowercase();
         for a in ["0x58020", "0x58021", "0x58022"] {
@@ -368,12 +389,14 @@ fn the_key_path_s_band_limits_are_set_only_with_the_measurement_cap_in_force() {
         let path = f.to_string_lossy();
         if path.contains("/board/") && code.contains("set_closed_bands(") {
             m += 1;
-            assert!(code.contains("write::closed_bands("), "{} sets the key path's closed bands past closed_bands: {code}", f.display());
+            assert!(code.contains("closed_bands(") && code.contains("flag"), "{} sets the key path's closed bands past closed_bands with the flag: {code}", f.display());
         }
     }
+    // measurement::sync sets them once, after its match on flag_sync, for Set and Clear alike.
     let sync = std::fs::read_to_string(firmware_root().join("board/app/src/measurement.rs")).unwrap();
-    assert_eq!(sync.matches("set_closed_bands(").count(), 2, "measurement::sync sets the closed bands when the flag is set and when it is cleared");
-    assert!(m >= 4);
+    assert_eq!(sync.matches("set_closed_bands(closed_bands(config, flag))").count(), 1, "measurement::sync sets the closed bands for the flag it settles on");
+    assert!(sync.find("flag_sync(").unwrap() < sync.find("set_closed_bands(").unwrap());
+    assert!(m >= 3, "the start, a management request and the flag's sync set them");
 }
 
 #[test]

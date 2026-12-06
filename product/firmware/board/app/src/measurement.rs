@@ -38,28 +38,32 @@ pub fn sync(p2: &mut crate::p2::P2, server: &mut Server<g7250_board::logmem::Mem
         p2.tx.atu_latches_written();
         g7250_board::println!("app: ATU latches written: no arm until the next start");
     }
-    // The TX core dropped the flag (a session end or a fault entry): so does everything else.
-    if p2.key.measurement().is_some() && !p2.tx.measurement_active() {
-        server.clear_measurement();
-        p2.key.set_measurement(None);
-        p2.key.set_band_limits(g7250_radio::mgmt::write::key_band_limits(config, None));
-        p2.key.set_closed_bands(g7250_radio::mgmt::write::closed_bands(config, None)); // 0084: 50 MHz closed again
-        p2.measurement_flag_cleared(); // 0124 (a): the DUC FIFO emptied
-        g7250_board::println!("app: measurement flag cleared (session end or fault)");
-        return;
-    }
+    use g7250_radio::mgmt::write::{FlagSync, closed_bands, flag_sync, key_band_limits};
     let cap = server.measurement_cap();
-    let flag = (cap != 0).then(|| (cap, server.measurement_drive_cap()));
-    if flag == p2.key.measurement() {
-        return;
-    }
-    p2.tx.set_measurement(flag.is_some());
+    let server_flag = (cap != 0).then(|| (cap, server.measurement_drive_cap()));
+    // The decision is host-tested (flag_sync): the key path keeps its flag over a session end
+    // (KeyPath::session_end), so a flag the TX core dropped is cleared everywhere here, not set
+    // again from the server's cap (fw-m2's review of 648b2a1; Annex P: cleared at every session
+    // end).
+    let flag = match flag_sync(p2.key.measurement(), p2.tx.measurement_active(), server_flag) {
+        FlagSync::Keep => return,
+        FlagSync::Clear => {
+            // The TX core dropped the flag (a session end or a fault entry): so does everything else.
+            server.clear_measurement();
+            g7250_board::println!("app: measurement flag cleared (session end or fault)");
+            None
+        }
+        FlagSync::Set(f) => {
+            p2.tx.set_measurement(f.is_some());
+            f
+        }
+    };
     p2.key.set_measurement(flag);
     if flag.is_none() {
-        p2.measurement_flag_cleared(); // 0124 (a): cleared by command, the DUC FIFO emptied
+        p2.measurement_flag_cleared(); // 0124 (a): the DUC FIFO emptied
     }
-    // The power cap as a persistent C-3 power limit on every band (0105 item 4; key_band_limits).
-    p2.key.set_band_limits(g7250_radio::mgmt::write::key_band_limits(config, flag));
-    // 0128 (a): under the flag 50 MHz is not closed for its 0 W; cleared, it is (0084).
-    p2.key.set_closed_bands(g7250_radio::mgmt::write::closed_bands(config, flag));
+    // The power cap as a persistent C-3 power limit on every band (0105 item 4); 0128 (a): under
+    // the flag 50 MHz is not closed for its 0 W; cleared, it is (0084).
+    p2.key.set_band_limits(key_band_limits(config, flag));
+    p2.key.set_closed_bands(closed_bands(config, flag));
 }

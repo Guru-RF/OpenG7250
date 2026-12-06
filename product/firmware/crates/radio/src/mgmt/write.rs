@@ -98,6 +98,34 @@ fn measurement_opens(band: usize, flag: Option<(u32, u8)>) -> bool {
     false
 }
 
+/// What `measurement::sync` (board) does to bring the TX core, the key path and the server in line
+/// (0105 point 3; Annex P: the flag is cleared at every session end and fault entry).
+#[cfg(feature = "measurement")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlagSync {
+    /// All agree.
+    Keep,
+    /// The TX core dropped the flag (a session end or a fault entry): clear the server's and the
+    /// key path's too, so the server's cap cannot set it again.
+    Clear,
+    /// The server's flag changed by command: set (or clear) it in the TX core and the key path.
+    Set(Option<(u32, u8)>),
+}
+
+/// The decision of `measurement::sync` from the key path's flag, the TX core's and the server's.
+/// The key path keeps its flag over a session end (`KeyPath::session_end`), so a flag it holds
+/// that the TX core no longer does was dropped, not yet set.
+#[cfg(feature = "measurement")]
+pub fn flag_sync(key: Option<(u32, u8)>, tx_active: bool, server: Option<(u32, u8)>) -> FlagSync {
+    if key.is_some() && !tx_active {
+        FlagSync::Clear
+    } else if server == key {
+        FlagSync::Keep
+    } else {
+        FlagSync::Set(server)
+    }
+}
+
 /// The first measurement cap after a start is at most this (0105 point 4): 5 W PEP.
 #[cfg(feature = "measurement")]
 pub const MEASUREMENT_FIRST_CAP_MW: u32 = 5_000;
@@ -896,6 +924,38 @@ mod tests {
         }
         #[cfg(not(feature = "measurement"))]
         assert_eq!(key_band_limits(&cfg, Some((5_000, 25))), persistent, "a release build has no flag");
+    }
+
+    #[cfg(feature = "measurement")]
+    #[test]
+    fn a_session_end_clears_the_measurement_flag_everywhere_and_closes_50_mhz_again() {
+        // fw-m2's review of 648b2a1 (blocker; Annex P: the flag is cleared at every session end).
+        // The flag set between sessions: server, TX core and key path agree.
+        let f = Some((5_000, 25));
+        let mut k = g7250_safety::keypath::KeyPath::new();
+        assert_eq!(flag_sync(None, false, f), FlagSync::Set(f), "set by command");
+        k.set_measurement(f);
+        let mut tx_active = true;
+        let mut server = f;
+        assert_eq!(flag_sync(k.measurement(), tx_active, server), FlagSync::Keep);
+        let factory = enc(&Config::factory());
+        assert_eq!(closed_by_limits(&factory, k.measurement()) & 1 << BAND_50_MHZ, 0, "50 MHz open for its limits");
+        // The session ends: the TX core drops its flag (TxCore::drop), the key path ends its
+        // session (p2 Event::Ended, address_changed).
+        tx_active = false;
+        k.session_end();
+        let sync = flag_sync(k.measurement(), tx_active, server);
+        assert_eq!(sync, FlagSync::Clear, "cleared everywhere, not set again from the server's cap");
+        // What the board does for Clear (measurement::sync): the server and the key path.
+        server = None;
+        k.set_measurement(None);
+        assert_ne!(closed_by_limits(&factory, k.measurement()) & 1 << BAND_50_MHZ, 0, "50 MHz closed again (0084)");
+        assert_eq!(key_band_limits(&factory, k.measurement())[BAND_50_MHZ], 0);
+        // And it stays cleared at every later pass.
+        assert_eq!(flag_sync(k.measurement(), tx_active, server), FlagSync::Keep);
+        // A fault entry with the session still running: the same Clear.
+        k.set_measurement(f);
+        assert_eq!(flag_sync(k.measurement(), false, f), FlagSync::Clear);
     }
 
     #[test]
