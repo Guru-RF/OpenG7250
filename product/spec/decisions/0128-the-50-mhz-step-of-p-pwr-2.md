@@ -1,7 +1,8 @@
 # 0128 — The 50 MHz step of P-PWR-2 in a measurement build
 
-- Status: proposed (2026-12-06), not accepted. From ctl's report while building protocol 5
-  (`measure pwr2-file`, ctl bcdf860), sent to this session with a copy to the openg7250 session.
+- Status: accepted (ON8ST, 2026-12-06, "0128 (a)", relayed by the openg7250 session); proposed
+  2026-12-06. From ctl's report while building protocol 5 (`measure pwr2-file`, ctl bcdf860), sent
+  to this session with a copy to the openg7250 session.
 - Date: 2026-12-06
 - Builds on: 0079 (0 W at 50 MHz until P-PWR-2), 0084 (a band at 0 W is closed), 0087 (the AM
   field at 50 MHz), 0105 item 4 (the measurement build's caps: "50 MHz stays at 0 W until
@@ -9,6 +10,24 @@
   Table P-1 P-PWR-2; `analysis/measurement-protocols.md` protocol 5 ("maximum power at 50 MHz").
 - Question for ON8ST: may a measurement build key 50 MHz under the flag's cap, as on any other
   band, for protocol 5's 50 MHz step (yes = (a))?
+
+Applied (2026-12-06, at acceptance): Annex P "Measurement build" (the cap in force at 50 MHz under
+the flag); `analysis/measurement-protocols.md` protocol 5 (the 50 MHz step's bench rule).
+
+Apply notes:
+- fw (measurement build only):
+  - While the flag is set, the cap in force at 50 MHz is the flag's cap, not the lower of the cap
+    and the 50 MHz `tx_band` maximum (0 W before P-PWR-2). Every other band keeps the lower of the
+    two. With the flag cleared, 50 MHz is closed as before (0084).
+  - 50 MHz keys only with its TX filter bit confirmed (0123), like any band.
+  - The record's 50 MHz entry, `GET_CONFIG` tag 8, the C-3 check against the persistent limit and
+    every release build are unchanged: 0 W until P-PWR-2 is set by a spec change. The AM field
+    follows the band maximum (0087), so it stays 0 W too.
+- ctl:
+  - `measure pwr --key --section 5` keys 50.1 MHz under the cap in force while the flag is set; the
+    rule "no key at a 0 W band" stays for every other use.
+  - The 50 MHz rows: the second harmonic read at every step; the cap raised only after the step
+    below it has been read (point 4).
 
 ## Context
 

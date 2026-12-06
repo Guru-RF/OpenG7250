@@ -58,7 +58,7 @@ key or CAT transmit outside the keyed stage. `net-check` must say a P2 session c
 | 7 | Detector kind and reverse power (2.4 two-tone with DUC I&Q, 0124; 2.5 into 25 Ω and 100 Ω) | the detector kind and the reverse law of **P-SEN-1** | step 6 | SWR from real readings (A3.4c) |
 | 8 | P-PWR-1 and P-SEN-1 to the band maximum (6.2, 2.3), the cap raised between sessions | **P-PWR-1** complete (per band or one mapping) | step 6 at each lower cap; the wattmeter read at each cap | the full drive mapping; the cap of 0105 item 4 lifted step by step |
 | 9 | P-SEN-2 (3): 3.1 unkeyed in a session, 3.2–3.4 keyed | **P-SEN-2** (board: a spec change, 0094 (b)) | P-SEN-1 | the reaction times of Table A3-2 confirmed |
-| 10 | P-PWR-2 (5), keyed, including the under-voltage sweep | **P-PWR-2** (board: a spec change) | P-SEN-1, P-SEN-6 (O4) | the built-in limits; the 50 MHz entry (0079, 0087); T-A1-28 |
+| 10 | P-PWR-2 (5), keyed, including the under-voltage sweep | **P-PWR-2** (board: a spec change) | P-SEN-1, P-SEN-6 (O4); the 50 MHz step under the flag's cap (0128) | the built-in limits; the 50 MHz entry (0079, 0087); T-A1-28 |
 | 11 | Data files: P-SEN-1, P-PWR-1, P-SEN-2, then P-SEN-3 | the files for the set and for the spec changes | steps 2–10 | `SET_CALIBRATION` of the unit values; the spec changes for the board values |
 | 12 | Check and pack (`measure check`, `report day`) | the day's record | — | — |
 
@@ -103,6 +103,7 @@ branch, local until openg7250 has pushed them. Updated 2026-12-06.
 | 0124 DUC I&Q under the flag | 9ce6e90, a47a4d0 | — | — |
 | 0125 `RF_PATH_TEST`, 2-byte form | host half 2b3eb3d (pushed); board half 65b86d0a (HIS 85 at 1a0f173), its TX-lock guard exception narrowed in fb6ddc70 and c56b0f85, a byte that does not leave SPI1 never latched (4df1ab8d), 48 during a fault and logging on change (735250de, 6e087dbf and 311fc288), the guard by GPIO names (e66f9e4d), 58 during an unconfirmed trial tested (514221db, 86336b5); all in openg7250's review | `measure rfpath --step filter`, `--step settle` (c7e48e4); preflight gates keyed protocols on 3b (`preflight --rf-path`, commit after review) | T-A1-109: c8c67d7 (model and catalogue, tb/v1.1) |
 | 0127 `RF_PATH_TEST`, 5-byte form; SEND probe | fd1cd4ef, host and board half, log line per f9a9650a (in openg7250's review) | b0062e2 (`measure rfpath --step atu|send`, the 0.7-4 and 0.7-5 rows), d848157 (preflight's power-off rule), 02cd478 (the reference row); in openg7250's review | T-A1-111: d179812 (model and catalogue, tb/v1.1; in openg7250's review); T-A1-109's fault case (6e087dbf) next |
+| 0128 50 MHz under the flag's cap (protocol 5) | — | — (`measure pwr --key --section 5` at 50.1 MHz) | — (no test: the measurement build is not a release) |
 | RUNBOOK: step 1a, the HackRF rule, the gates before step 4 | — | 19192bb (in review) | — |
 | 0122 P-ATU-1 among the build's board values | fbd6b76 (pushed) | — | c8edc24 (model) |
 

@@ -6,7 +6,7 @@
   (`product-handover.md`): 0001–0066 in version 1.0 (tag `spec-v1.0`, 2026-11-21), and 0067–0121
   after it (0067–0071 and 0073–0078 on 2026-11-22, 0072, 0079 and 0080 on 2026-11-23, 0081 and
   0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0121 on 2026-12-05), listed under 1.1 in
-  `spec/CHANGELOG.md`; after 1.1 also 0122–0127, accepted by ON8ST on 2026-12-06, listed under "After
+  `spec/CHANGELOG.md`; after 1.1 also 0122–0128, accepted by ON8ST on 2026-12-06, listed under "After
   1.1" (not yet a version). Complete for milestones M1–M5 except for the values that need the radio,
   which are named in Annex P with a safe placeholder each; level 2 (part C) waits for gate G6
   (0011).
@@ -4337,7 +4337,9 @@ held in RAM only, cleared at every reset, session end and fault entry, and logge
 and cap. The flag carries a forward-power cap: at most 5 W PEP at the first setting after a reset
 (above it, 48), raised only by a later setting between sessions; a cap above the highest
 `tx_band` maximum gets 48, and on each band the cap in force is the lower of the cap and that
-band's maximum, so 50 MHz stays at 0 W until P-PWR-2. It acts as a C-3 power limit (A3.4c), and
+band's maximum, except at 50 MHz, where the cap in force is the flag's cap, so that protocol 5 can
+measure the 50 MHz maximum of P-PWR-2 (0128); the record's 50 MHz entry, `GET_CONFIG` tag 8 and
+every release build keep 0 W until P-PWR-2, and with the flag cleared 50 MHz is closed (0084). It acts as a C-3 power limit (A3.4c), and
 while the stored set holds no P-PWR-1 the
 drive is also capped by the flag's drive cap (the drive in force is the lower of byte 345, the
 reduced drive and the drive cap; at most 25, 10 % of full scale, at the first setting after a

@@ -553,6 +553,11 @@ chosen from ratings and checked here.
 | `P_ssb_mean` | measured | an SSB test signal (a fixed recorded speech clip, named in the data file) at a PEP within the cap; mean over PEP on a thermal (mean-reading) meter, scaled to 100 W PEP (A3.4c) |
 | maximum power at 50 MHz | measured | keyed CW at 50.1 MHz, drive raised step by step under the cap, raised from 5 W to the expected rating: the power at which the second harmonic reaches −43 dBc (a protocol choice, O5) or the output compresses by 1 dB, whichever is lower, less 10 % |
 
+The 50 MHz step (0128): under the flag the cap in force at 50 MHz is the flag's cap, though the
+50 MHz entry stays at 0 W until P-PWR-2. The step keys only with 50 MHz's TX filter bit confirmed
+in 0.7. The spectrum analyser reads the second harmonic at every step; a step stops at −43 dBc or
+at 1 dB compression, and the cap is raised only after the step below it has been read.
+
 Checks: 5-a the order rules of Table P-3 (S2 above S1, T1 < T2 < T3 < T4, `UNKEY` below
 `REDUCE` below over-voltage, `P_swr` above `P_min`), and `UNKEY` at least 0.5 V below `REDUCE`:
 a check that fails, never a rule that moves `UNKEY` (a lower `UNKEY` would let distorted output
