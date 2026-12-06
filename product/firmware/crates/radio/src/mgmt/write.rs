@@ -586,6 +586,11 @@ impl<W: Words> Server<W> {
         if new.region.is_some_and(|r| Some(r) != cur.region) && ctx.p2_session {
             return (Status::P2SessionRuns, 0);
         }
+        // Region change while armed or keyed on either level: 50, also before the value checks
+        // (A1.6 C-6; T-A1-25). On level 1 an armed radio has a P2 session, so 57 comes first.
+        if new.region.is_some_and(|r| Some(r) != cur.region) && ctx.armed {
+            return (Status::Armed, 0);
+        }
         // While C-3 is lost, only a write of every C-3 item ends it; one of some gets 48, before
         // the 62 of S2 and T3 (A1.6 "Lost"; 0072 points 5, A, G).
         if ctx.c3_lost && has_c3(&new) && !every_c3(&new) {

@@ -1525,6 +1525,15 @@ fn a_region_change_in_a_p2_session_is_57_before_the_other_codes() {
     w.p2 = false;
     let c = Config { region: Some(1), ..Default::default() };
     assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::SetConfig, &enc(&c), 3000).0, Status::InvalidConfig);
+    // Armed without a P2 session (level 2): 50, before the value check (A1.6 C-6; T-A1-25), and
+    // nothing is disarmed or stored.
+    let _ = s.take_effects(); // the accepted write at 20
+    w.armed = true;
+    assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::SetConfig, &enc(&c), 4000).0, Status::Armed);
+    assert!(s.take_effects().is_empty(), "no disarm, no store write");
+    // The region in force written again while armed is no region change.
+    let c = Config { region: Some(0), ..Default::default() };
+    assert_ne!(authed(&mut w, &mut s, HOST, 50, Command::SetConfig, &enc(&c), 5000).0, Status::Armed);
 }
 
 #[test]
