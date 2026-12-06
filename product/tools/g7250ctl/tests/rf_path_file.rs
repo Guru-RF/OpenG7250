@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 ON8ST
+//! `measure rfpath` (protocol 0.7, 0123) through the binary: the operator's rows and the fake's
+//! one tx_band (7.0-7.2 MHz) give the P-RF-path data file, which `measure check` passes;
+//! `--dry-run` writes nothing.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use common::unit::fake;
+
+fn scratch(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("g7250ctl-rfpath-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("meta.txt"), "operator = ON8ST\nequipment = oscilloscope, Rigol DS1104Z, 12, 2026-05-01\nequipment = signal generator, G, 3, 2026-05-01\n").unwrap();
+    d
+}
+
+const HEADER: &str = "check,band_index,bit,relay_clicked,edge_hz,from,to,settle_us\n";
+
+fn rfpath(offset: u16, dir: &Path, extra: &[&str]) -> (Option<i32>, String) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl"))
+        .args(["measure", "rfpath", "127.0.0.1", "--port-offset", &offset.to_string()])
+        .args(["--meta", "meta.txt", "--rows", "rows.csv", "--check1-method", "receive_path", "--out-dir", "3b"])
+        .args(extra)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    (out.status.code(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+}
+
+fn files(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir).map(|r| r.map(|e| e.unwrap().path()).collect()).unwrap_or_default()
+}
+
+#[test]
+fn the_record_of_step_3b_and_its_dry_run() {
+    let offset = fake(Some("7250-0042"));
+    let dir = scratch("pass");
+    // Bit 0 has no click; bit 1's edge (8.1 MHz) confirms it; rx/tx settles in 6100 us.
+    std::fs::write(dir.join("rows.csv"), format!("{HEADER}0.7-1,0,0,,8100000,,,\n0.7-1,0,1,K2 (40 m LPF),8100000,,,\n0.7-2,,,,,rx,tx,6100\n0.7-2,,,,,tx,rx,5900\n")).unwrap();
+    // The dry run: the checks and the value, no file.
+    let (code, text) = rfpath(offset, &dir, &["--dry-run"]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("dry run: ") && text.contains("not written (verdict pass)"), "{text}");
+    assert!(text.contains("P-RF-2 00001a3600, P-RF-3 010000000000016788"), "{text}");
+    assert!(files(&dir.join("3b")).is_empty(), "a dry run writes nothing");
+    // The run: the file, and measure check passes it.
+    let (code, text) = rfpath(offset, &dir, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("nothing is written to the radio"), "{text}");
+    let f = files(&dir.join("3b"));
+    assert_eq!(f.len(), 1);
+    let name = f[0].file_name().unwrap().to_string_lossy().to_string();
+    assert!(name.starts_with("0200000000aa-P-RF-path-") && name.ends_with("Z.json"), "{name}");
+    let j = std::fs::read_to_string(&f[0]).unwrap();
+    let v = g7250ctl::json::parse(&j).unwrap();
+    assert_eq!((v.get("kind").and_then(|x| x.str()), v.get("verdict").and_then(|x| x.str())), (Some("board"), Some("pass")));
+    assert_eq!(v.get("check1_method").and_then(|x| x.str()), Some("receive_path"));
+    assert!(v.get("source").is_none(), "{j}");
+    assert!(j.contains("\"value\": {\"chain_a_bit\":[1],\"t_settle_us\":6710,\"recommand_before_settled\":0,\"mode\":1,\"p_rf_off_mw\":0,\"t_rf_off_us\":92040}"), "{j}");
+    assert!(j.contains("{\"check\":\"0.7-1\",\"band_index\":0,\"band_start_hz\":7000000,\"band_stop_hz\":7200000,\"bit\":1,\"relay_clicked\":\"K2 (40 m LPF)\",\"edge_hz\":8100000,\"used\":true}"), "{j}");
+    assert!(j.contains("\"relay_clicked\":null,\"edge_hz\":8100000,\"used\":false"), "{j}");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl")).args(["measure", "check"]).arg(&f[0]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_guard_time_not_above_0_is_a_fail_with_no_bytes() {
+    let offset = fake(Some("7250-0042"));
+    let dir = scratch("fail");
+    std::fs::write(dir.join("rows.csv"), format!("{HEADER}0.7-1,0,1,K2,8100000,,,\n0.7-2,,,,,rx,tx,89773\n")).unwrap();
+    let (code, text) = rfpath(offset, &dir, &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("not above 0: stop and report") && !text.contains("P-RF-2 0"), "{text}");
+    let j = std::fs::read_to_string(&files(&dir.join("3b"))[0]).unwrap();
+    assert!(j.contains("\"verdict\": \"fail\"") && !j.contains("\"encoded\""), "{j}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_row_that_does_not_parse_is_a_usage_error() {
+    let offset = fake(Some("7250-0042"));
+    let dir = scratch("bad");
+    std::fs::write(dir.join("rows.csv"), format!("{HEADER}0.7-1,1,1,K2,8100000,,,\n")).unwrap();
+    let (code, text) = rfpath(offset, &dir, &["--dry-run"]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("band_index \"1\": an integer 0-0"), "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

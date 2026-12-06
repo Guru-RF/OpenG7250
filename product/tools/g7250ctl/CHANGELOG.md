@@ -205,6 +205,10 @@ ON8ST accepted 0084-0115 as the answer sheet recommended. In ctl:
 - **P-SEN-3, protocol 4:** `measure sen3-file` (ea0b3a5). The threshold is the larger of 4 x the
   leakage and the noise. Check 4-a stays open, so the file does not pass, until P-RF-3 is in the
   build. The CW gap is stated, not judged (e9cf198).
+- **0123, protocol 0.7:** `measure rfpath` (this commit) writes the P-RF-path data file to
+  spec's fields (b00262a7): the bit per band, the settle times, and `t_settle` and `t_rf_off`.
+  On a pass, P-RF-2 and P-RF-3 are its `encoded` object for fw's measurement build. `--dry-run`
+  writes nothing, and `measure check` knows the form. The unkeyed writes wait on 0125.
 - **0111:** `net-check` takes a link-local radio as reachable from any source on its link
   (4c91fe3).
 - **0095, 0106, O6, 0094 (b), 0112:** the encodings are in Table P-1. The texts of preflight,

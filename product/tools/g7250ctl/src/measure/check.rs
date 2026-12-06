@@ -8,7 +8,7 @@
 
 use crate::json::{self, Value};
 use crate::measure::datafile::FORMAT;
-use crate::measure::{psen1, psen2, psen3, pwr1, rx};
+use crate::measure::{psen1, psen2, psen3, pwr1, rfpath, rx};
 
 /// Check one data file's text, named `name` (its file name, for the name rule). Returns the
 /// deviations; empty means the file passes.
@@ -20,8 +20,10 @@ pub fn check(name: &str, text: &str) -> Vec<String> {
     let mut d = Vec::new();
     let Value::Obj(top) = &v else { return vec!["the file is not a JSON object".into()] };
     let known = ["format", "parameter", "kind", "protocol", "unit", "build", "date", "operator", "equipment", "conditions", "source", "readings", "value", "checks", "verdict", "encoded"];
+    // 0.7's file (P-RF-path): no raw words, so no source; check1_method; encoded an object.
+    let rf_path = v.get("parameter").and_then(Value::str) == Some(rfpath::PARAMETER);
     for (k, _) in top {
-        if !known.contains(&k.as_str()) {
+        if !known.contains(&k.as_str()) && !(rf_path && k == "check1_method") {
             d.push(format!("{k}: not a field of 0.5"));
         }
     }
@@ -117,7 +119,19 @@ pub fn check(name: &str, text: &str) -> Vec<String> {
         _ => d.push("conditions: missing or not an object".into()),
     }
     let sources = ["get_sensors_raw", "hp_status"];
-    if let Some(src) = s("source", &mut d)
+    if rf_path {
+        if v.get("source").is_some() {
+            d.push("source: 0.7 reads no raw words, so its file has none".into());
+        }
+        if let Some(m) = s("check1_method", &mut d)
+            && !rfpath::METHODS.contains(&m.as_str())
+        {
+            d.push(format!("check1_method: {m}, not receive_path or power_meter"));
+        }
+        if kind.as_deref().is_some_and(|k| k != "board") {
+            d.push("kind: P-RF-path is board (0123)".into());
+        }
+    } else if let Some(src) = s("source", &mut d)
         && !sources.contains(&src.as_str())
     {
         d.push(format!("source: {src}, not get_sensors_raw or hp_status"));
@@ -180,7 +194,11 @@ pub fn check(name: &str, text: &str) -> Vec<String> {
         d.push("readings: no row is used, yet the verdict is pass".into());
     }
     // value and encoded
+    if rf_path {
+        rf_path_value(&v, verdict.as_deref() == Some("pass"), &mut d);
+    }
     let bytes = match (parameter.as_deref(), v.get("value")) {
+        _ if rf_path => None,
         (_, None) => {
             d.push("value: missing".into());
             None
@@ -188,7 +206,7 @@ pub fn check(name: &str, text: &str) -> Vec<String> {
         (Some(p), Some(val)) => value_form(p, val, &mut d),
         (None, Some(_)) => None,
     };
-    if let Some(e) = v.get("encoded") {
+    if let Some(e) = v.get("encoded").filter(|_| !rf_path) {
         match e.str() {
             Some(h) if h.len().is_multiple_of(2) && !h.is_empty() && h.chars().all(|c| c.is_ascii_hexdigit()) => {
                 if verdict.as_deref() != Some("pass") {
@@ -219,6 +237,84 @@ pub fn check(name: &str, text: &str) -> Vec<String> {
         }
     }
     d
+}
+
+/// 0.7's value and its `encoded` object: `chain_a_bit` one per band (0-6 or null), the fixed
+/// fields, `t_rf_off_us` = 98 750 - `t_settle_us`, and on a pass {"P-RF-2", "P-RF-3"} as the value
+/// gives them (fw builds them in unchanged).
+fn rf_path_value(v: &Value, pass: bool, d: &mut Vec<String>) {
+    let Some(val) = v.get("value") else {
+        d.push("value: missing".into());
+        return;
+    };
+    fields(val, &["chain_a_bit", "t_settle_us", "recommand_before_settled", "mode", "p_rf_off_mw", "t_rf_off_us"], "value.", d);
+    let before = d.len();
+    let bits: Vec<Option<u8>> = match val.get("chain_a_bit") {
+        Some(Value::Arr(a)) if !a.is_empty() => a
+            .iter()
+            .enumerate()
+            .map(|(i, b)| match b {
+                Value::Null => None,
+                b => match b.int() {
+                    Some(n) if (0..=6).contains(&n) => Some(n as u8),
+                    _ => {
+                        d.push(format!("value.chain_a_bit[{i}]: 0-6 or null"));
+                        None
+                    }
+                },
+            })
+            .collect(),
+        _ => {
+            d.push("value.chain_a_bit: a non-empty array, one per tx_band entry".into());
+            Vec::new()
+        }
+    };
+    for (k, want) in [("recommand_before_settled", 0), ("mode", 1), ("p_rf_off_mw", 0)] {
+        if let Some(n) = int(val, k, 0, U32, "value.", d)
+            && n != want
+        {
+            d.push(format!("value.{k}: {n}, 0.7 gives {want}"));
+        }
+    }
+    let opt = |k: &str, lo: i64, d: &mut Vec<String>| match val.get(k) {
+        Some(Value::Null) => None,
+        _ => int(val, k, lo, U32, "value.", d),
+    };
+    let settle = opt("t_settle_us", 0, d);
+    let off = opt("t_rf_off_us", -U32, d);
+    match (settle, off) {
+        (Some(s), Some(o)) if o != rfpath::BOUND_US - s => d.push(format!("value.t_rf_off_us: {o}, 98750 - t_settle_us gives {}", rfpath::BOUND_US - s)),
+        (Some(_), None) | (None, Some(_)) => d.push("value: t_settle_us and t_rf_off_us both or neither".into()),
+        _ => {}
+    }
+    if pass && !bits.iter().any(Option::is_some) {
+        d.push("verdict: pass, but no band has a confirmed bit (0.7)".into());
+    }
+    if pass && off.is_none_or(|o| o <= 0) {
+        d.push("verdict: pass, but t_rf_off_us is not above 0 (0.7 step 3)".into());
+    }
+    let want = (d.len() == before).then(|| rfpath::Value { chain_a_bit: bits, t_settle_us: settle.map(|s| s as u32), t_rf_off_us: off }.encoded()).flatten();
+    match (v.get("encoded"), pass) {
+        (None, false) => {}
+        (None, true) => d.push("encoded: missing; a P-RF-path file that passed carries P-RF-2 and P-RF-3 for fw's build".into()),
+        (Some(_), false) => d.push("encoded: present, but the verdict is not pass".into()),
+        (Some(e @ Value::Obj(m)), true) => {
+            for (k, _) in m {
+                if k != "P-RF-2" && k != "P-RF-3" {
+                    d.push(format!("encoded.{k}: not P-RF-2 or P-RF-3"));
+                }
+            }
+            if let Some(w) = &want {
+                for (k, b) in w {
+                    let h = rfpath::hex(b);
+                    if e.get(k).and_then(Value::str).map(str::to_ascii_lowercase).as_deref() != Some(h.as_str()) {
+                        d.push(format!("encoded.{k}: does not follow from value (value gives {h})"));
+                    }
+                }
+            }
+        }
+        (Some(_), true) => d.push("encoded: an object {\"P-RF-2\": hex, \"P-RF-3\": hex} (0.7)".into()),
+    }
 }
 
 fn iso_utc(t: &str) -> bool {
@@ -397,7 +493,7 @@ fn value_form(parameter: &str, v: &Value, d: &mut Vec<String>) -> Option<Vec<u8>
             Some(x.encode())
         }
         p => {
-            d.push(format!("value: ctl knows no value form for {p} (it checks P-RX-2, P-SEN-1, P-SEN-2, P-SEN-3 and P-PWR-1)"));
+            d.push(format!("value: ctl knows no value form for {p} (it checks P-RX-2, P-SEN-1, P-SEN-2, P-SEN-3, P-PWR-1 and P-RF-path)"));
             None
         }
     };
@@ -477,5 +573,45 @@ mod tests {
         assert_eq!(check(&n, &j), Vec::<String>::new());
         assert!(check(&n, &j.replace("{\"drive\":16", "{\"drive\":0")).iter().any(|x| x.contains("do not increase")));
         assert!(check(&n, &j.replace("\"power_mw\":394", "\"power_mw\":-1")).iter().any(|x| x.contains("outside 0-")));
+    }
+
+    /// A P-RF-path file as `measure rfpath` writes it (0.7).
+    fn rf_path_file(rows_body: &str) -> (String, String) {
+        let unit = Unit { mac: "0200000000aa".into(), serial: "7250-0042".into(), fw_version: 1, beta: 1, version_string: "1.2.300".into() };
+        let meta = parse_meta("operator = ON8ST\nequipment = scope, M, 1, 2026-06-01\n").unwrap();
+        let rows = crate::measure::datafile::parse_csv(&format!("{}\n{rows_body}", rfpath::ROW_COLUMNS.join(","))).unwrap();
+        let bands = [rfpath::Band { start_hz: 7_000_000, stop_hz: 7_200_000 }, rfpath::Band { start_hz: 14_000_000, stop_hz: 14_350_000 }];
+        let d = rfpath::derive(&rows, &bands).unwrap();
+        let f = File { parameter: rfpath::PARAMETER, kind: "board", section: rfpath::SECTION, unit: &unit, start: 1_797_328_800, meta: &meta, source: "", readings: &d.readings, value: d.value.json(), checks: &d.checks, encoded: None };
+        let e = d.value.encoded().filter(|_| d.verdict());
+        (f.name(), rfpath::json(&f.json(), "receive_path", e.as_ref().map(|e| &e[..])))
+    }
+
+    const RF_ROWS: &str = "0.7-1,0,1,K2,8100000,,,\n0.7-1,1,,K3,15000000,,,\n0.7-2,,,,,band 0,band 1,4200\n0.7-2,,,,,rx,tx,6100\n";
+
+    #[test]
+    fn a_p_rf_path_file() {
+        let (n, j) = rf_path_file(&RF_ROWS.replace("0.7-1,1,,", "0.7-1,1,2,"));
+        assert_eq!(n, "0200000000aa-P-RF-path-20261215T100000Z.json");
+        assert_eq!(check(&n, &j), Vec::<String>::new(), "{j}");
+        assert!(!j.contains("\"source\""), "0.7 reads no raw words: {j}");
+        assert!(j.contains("\"check1_method\": \"receive_path\""));
+        assert!(j.contains("\"encoded\": {\"P-RF-2\":\"00001a3600\",\"P-RF-3\":\"010000000000016788\"}"), "{j}");
+        let has = |text: &str, why: &str| {
+            let d = check(&n, text);
+            assert!(d.iter().any(|x| x.contains(why)), "{why}: {d:?}");
+        };
+        has(&j.replace("\"t_rf_off_us\":92040", "\"t_rf_off_us\":92041"), "98750 - t_settle_us gives 92040");
+        has(&j.replace("00001a3600", "00001a3700"), "encoded.P-RF-2: does not follow");
+        has(&j.replace("\"chain_a_bit\":[1,2]", "\"chain_a_bit\":[1,7]"), "chain_a_bit[1]: 0-6 or null");
+        has(&j.replace("\"mode\":1", "\"mode\":0"), "value.mode: 0, 0.7 gives 1");
+        has(&j.replace("\"check1_method\": \"receive_path\"", "\"check1_method\": \"eye\""), "check1_method: eye");
+        has(&j.replace("\"kind\": \"board\"", "\"kind\": \"unit\""), "P-RF-path is board");
+        has(&j.replace("\"check1_method\"", "\"source\": \"hp_status\",\n  \"check1_method\""), "0.7 reads no raw words");
+        has(&j.replacen(",\n  \"encoded\": {\"P-RF-2\":\"00001a3600\",\"P-RF-3\":\"010000000000016788\"}", "", 1), "encoded: missing");
+        // A run with a check 2 change missing: verdict fail, no encoded, still well formed.
+        let (n, j) = rf_path_file("0.7-1,0,1,K2,8100000,,,\n0.7-2,,,,,rx,tx,6100\n");
+        assert!(j.contains("\"verdict\": \"fail\"") && !j.contains("encoded"), "{j}");
+        assert_eq!(check(&n, &j), Vec::<String>::new());
     }
 }

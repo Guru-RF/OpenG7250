@@ -164,8 +164,8 @@ pub fn readings(csv: &Csv, used: &[bool]) -> Vec<Reading> {
 }
 
 /// Columns written as text even when they read as a number: the section ids ("2.3" is not
-/// 2.3), labels, settings, hex frames and notes.
-pub const TEXT_COLUMNS: [&str; 5] = ["section", "label", "settings", "frame_hex", "note"];
+/// 2.3), labels, settings, hex frames, notes and the relay names of 0.7.
+pub const TEXT_COLUMNS: [&str; 6] = ["section", "label", "settings", "frame_hex", "note", "relay_clicked"];
 
 fn cell(k: &str, v: &str) -> String {
     if v.is_empty() {
@@ -187,7 +187,7 @@ pub struct File<'a> {
     /// UTC start of the protocol, seconds since 1970.
     pub start: u64,
     pub meta: &'a Meta,
-    /// `SOURCE_HP_STATUS` or `SOURCE_SENSORS_RAW`.
+    /// `SOURCE_HP_STATUS` or `SOURCE_SENSORS_RAW`; empty for a file with no raw words (0.7).
     pub source: &'a str,
     pub readings: &'a [Reading],
     /// The `value` object, as JSON.
@@ -239,7 +239,10 @@ impl File<'_> {
         field("equipment", Json::array(self.meta.equipment.iter().map(|e| Json::obj().s("role", &e[0]).s("model", &e[1]).s("serial", &e[2]).s("cal_date", &e[3]).end())));
         let opt = |v: Option<i64>| v.map(|v| v.to_string()).unwrap_or("null".into());
         field("conditions", Json::obj().raw("supply_mV", opt(self.meta.supply_mv)).raw("ambient_mC", opt(self.meta.ambient_mc)).end());
-        field("source", Json::str(self.source));
+        // A file with no raw words (0.7's) has no source.
+        if !self.source.is_empty() {
+            field("source", Json::str(self.source));
+        }
         let rows: Vec<String> = self
             .readings
             .iter()

@@ -65,7 +65,7 @@ out of every `--freq` of the keyed steps.
 | 2a | DDC0 rate and receive levels | receive only | with P-RX-2 | `p2 rate HOST`, `measure rxlevel` | phases 2, 4a |
 | 3 | P-SEN-1 supply constant (2.2) | none | measurement or release | `measure supply HOST --out supply.csv`, then `measure sen1-file HOST --meta meta.txt --supply supply.csv --out-dir 2.2-check` (fails until step 7: no power readings) | phase 3a |
 | 3a | Dry run of the keyed steps | none | measurement | `measure pwr` without `--key`, then each keyed line of steps 6 to 8 with `--dry-run` added | phase 5 |
-| 3b | Unkeyed RF-path checks (spec step 0, 0.7; 0123): the filter bit per band, relay settle, guard time; then fw builds the values into the measurement build, which is flashed | none: relays driven unkeyed, no drive, bias 0 | measurement, flag cleared | none yet: the signal generator, the scope, the record typed in (a g7250ctl command for it follows once spec fixes the record's fields) | phase 5a |
+| 3b | Unkeyed RF-path checks (spec step 0, 0.7; 0123): the filter bit per band, relay settle, guard time; then fw builds the values into the measurement build, which is flashed | none: relays driven unkeyed, no drive, bias 0 | measurement, flag cleared | the signal generator and the scope; the rows typed into `rf-path.csv`, then `measure rfpath HOST --meta meta.txt --rows rf-path.csv --check1-method receive_path --out-dir 3b`, first with `--dry-run` | phase 5a |
 | 4 | P-PWR-5 bias (6.1) | keyed, zero I&Q | measurement, cap 5 W | `calibration add --entry P-PWR-5=...` between keyed steps (a measurement build keys with the stored P-PWR-5, 0112); no logging command yet | phase 6 |
 | 5 | P-SEN-3 leakage (4) | keyed, zero I&Q | measurement, cap 5 W | `measure sensors-log --out p-sen-3.csv --label 4.1-B` beside each band's key, `--label 4.2` unkeyed, `--label 4.3 --seconds 600`, each after the first with `--append`; the analyser and scope readings typed into their files | phase 6 |
 | 6 | P-PWR-1 and P-SEN-1 power to 5 W (6.2, 2.3) | keyed | measurement, cap 5 W | `measure pwr --key --power-limit-mw 5000 --drive-cap 25 --meter --section 6.2` twice, and `--section 2.3` | phase 6 |
@@ -152,8 +152,8 @@ protocol 6.2).
   drive.
 
 **Not covered by g7250ctl yet** (named, not hidden): the logging of steps 4, 5, 9 and 10. They
-wait on 0112, 0098 and 0094; `--section` does not accept 6.1, 4, 3 or 5 today. Nor the record
-of step 3b (0.7): it waits on spec fixing the record's fields.
+wait on 0112, 0098 and 0094; `--section` does not accept 6.1, 4, 3 or 5 today. Nor the unkeyed
+writes of step 3b (0.7): `RF_PATH_TEST` (0125) is proposed, not accepted.
 
 ---
 
@@ -353,11 +353,26 @@ after it has passed and its values run in the measurement build on the radio.
      command to a stable contact. The provisional `t_settle` is that time + 10 %.
   3. **Guard time.** The provisional `t_rf_off` = 98.75 ms − the provisional `t_settle` (P-RF-3
      mode 1).
-- **How the frame and the T/R lines are driven unkeyed:** not named by the spec yet (asked of
-  spec). Use only what fw's measurement build provides for it; g7250ctl has no command for it.
-- **Record:** one record with the bit per band, the measured settle times and the two
-  provisional values (0.5's rules for a data file). Until g7250ctl has a command for it, type it in
-  and keep it in DAYDIR.
+- **How the frame and the T/R lines are driven unkeyed:** in no build today: A3.1b and Table
+  A3-6b keep chain A and the T/R lines at their safe levels while unkeyed. Spec proposes a
+  measurement-build-only management command, `RF_PATH_TEST` (0125, not accepted). g7250ctl adds
+  it only once ON8ST accepts 0125; until then this phase cannot run on the radio.
+- **Rows** (`rf-path.csv`, typed in at the bench; columns `check,band_index,bit,relay_clicked,
+  edge_hz,from,to,settle_us`):
+  - a `0.7-1` row per bit tried for a band: `relay_clicked` the relay heard (empty when none
+    clicked), `edge_hz` the edge 3 dB below the passband level;
+  - a `0.7-2` row per change on the scope: `from` and `to` as `band N`, `rx` or `tx`, and
+    `settle_us` in whole µs. Every pair of adjacent bands (either way) and one rx/tx change.
+- **Record:** `g7250ctl measure rfpath HOST --meta meta.txt --rows rf-path.csv --check1-method
+  receive_path --out-dir 3b` (`power_meter` if check 1 used one). Run it with `--dry-run` first:
+  the checks and the value are printed and nothing is written. It reads the record's bands and
+  the unit, and writes nothing to the radio.
+  - A bit is confirmed for a band when a relay clicked for it and its edge is at or above the
+    band's stop and below twice its start; of several, the lowest edge. A band with none is
+    listed as not keyable.
+  - `t_settle` = the longest settle × 1.1 rounded up; `t_rf_off` = 98 750 µs − `t_settle`.
+  - On a pass it prints P-RF-2 and P-RF-3 as bytes for fw's build, and the bit per band. Check
+    the file with `measure check`.
 - **Then:** fw builds the three values into the measurement build (never a release), and it is
   flashed. Run phase 1 (`check HOST`) on it before phase 6. If the stored set holds a P-RF-2,
   the build uses that `t_settle` instead, with its own guard time (Annex P "Measurement build").

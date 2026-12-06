@@ -384,6 +384,33 @@ pub enum MeasureCmd {
         #[arg(long, value_name = "DIR")]
         out_dir: PathBuf,
     },
+    /// The P-RF-path data file of the unkeyed RF-path checks (protocol 0.7, 0123; board): the
+    /// chain A TX filter bit per band, the relay settle times, and the provisional t_settle and
+    /// t_rf_off a measurement build is built with, as P-RF-2 and P-RF-3 bytes for fw. Reads the
+    /// record's bands and the unit; nothing is written to the radio. --dry-run writes no file.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl measure rfpath HOST --meta meta.txt --rows rf-path.csv --check1-method receive_path --out-dir . --dry-run")]
+    Rfpath {
+        #[command(flatten)]
+        target: Target,
+        /// The operator's meta file: operator, serial, supply_mV, ambient_mC, equipment lines.
+        #[arg(long, value_name = "FILE")]
+        meta: PathBuf,
+        /// The operator's rows, one CSV: check, band_index, bit, relay_clicked, edge_hz, from,
+        /// to, settle_us. A 0.7-1 row per bit tried for a band (relay_clicked empty when none
+        /// clicked; edge_hz 3 dB below the passband level); a 0.7-2 row per change measured (from
+        /// and to: "band N", "rx" or "tx"; settle_us in whole us).
+        #[arg(long, value_name = "FILE")]
+        rows: PathBuf,
+        /// How check 1 read the filter: receive_path or power_meter.
+        #[arg(long, value_name = "M", value_parser = ["receive_path", "power_meter"])]
+        check1_method: String,
+        /// Folder for the data file; the file must not exist.
+        #[arg(long, value_name = "DIR")]
+        out_dir: PathBuf,
+        /// Derive and print the checks, the value and the file's name; write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Log the raw sensor words (GET_SENSORS_RAW, 0098) at a fixed rate, for protocols 3 and 4:
     /// one CSV row per sensor per reply. Read only, no secret, no P2 session, so it runs beside a
     /// keyed sweep of `measure pwr`.
@@ -441,6 +468,7 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
             &Sen3Args { meta, log, leakage, unkeys, psen1, psen2, p_rf_off_mw: *p_rf_off_mw, kind, out_dir },
         ),
         MeasureCmd::Sen2File { target, meta, log, sensors, out_dir } => sen2_file_cmd(policy, target, meta, log, sensors, out_dir),
+        MeasureCmd::Rfpath { target, meta, rows, check1_method, out_dir, dry_run } => rfpath_cmd(policy, target, &RfpathArgs { meta, rows, method: check1_method, out_dir, dry_run: *dry_run }),
         MeasureCmd::SensorsLog { target, out, label, rate, seconds, append } => sensors_log_cmd(policy, target, out, label, *rate, *seconds, *append),
         MeasureCmd::Flag { target, secret, cap_mw, drive_cap, raise, clear } => {
             let (cap, drive_cap) = if *clear { (0, 0) } else { (cap_mw.expect("clap: --cap-mw or --clear"), *drive_cap) };
@@ -1211,6 +1239,61 @@ fn resettled(c: &mut g7250ctl::measure::datafile::Csv, p: &std::path::Path, sett
     let n = pwr::resettle(c, &words, ms).map_err(at(&wp))?;
     eprintln!("{}: {n} steps re-derived with a settle of {ms} ms", p.display());
     Ok(())
+}
+
+struct RfpathArgs<'a> {
+    meta: &'a std::path::Path,
+    rows: &'a std::path::Path,
+    method: &'a str,
+    out_dir: &'a std::path::Path,
+    dry_run: bool,
+}
+
+/// `measure rfpath`: the 0.7 data file. The start is the time the command runs (0.7's checks are
+/// typed in, with no logged time of their own).
+fn rfpath_cmd(policy: Policy, target: &Target, a: &RfpathArgs) -> Outcome {
+    use g7250ctl::measure::datafile::{self, File};
+    use g7250ctl::measure::rfpath;
+    let read = |p: &std::path::Path| std::fs::read_to_string(p).map_err(|e| (exit::USAGE, format!("{}: {e}", p.display())));
+    let meta = datafile::parse_meta(&read(a.meta)?).map_err(at(a.meta))?;
+    let rows = datafile::parse_csv(&read(a.rows)?).map_err(at(a.rows))?;
+    let unit = read_unit(policy, target, &meta)?;
+    let radio = target.radio()?;
+    let record = {
+        let sock = g7250ctl::caps::socket_on(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+        g7250ctl::caps::request(&sock, radio.addr(7250), g7250ctl::caps::INTERVAL, g7250ctl::caps::TRIES, &mut g7250ctl::caps::Skipped::default()).map_err(|e| (exit::NO_REPLY, e.to_string()))?
+    };
+    let bands: Vec<rfpath::Band> = pwr::bands(record.registers()).iter().map(|b| rfpath::Band { start_hz: b.start_hz, stop_hz: b.stop_hz }).collect();
+    let d = rfpath::derive(&rows, &bands).map_err(at(a.rows))?;
+    let start = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_secs()).unwrap_or(0);
+    let f = File { parameter: rfpath::PARAMETER, kind: "board", section: rfpath::SECTION, unit: &unit, start, meta: &meta, source: "", readings: &d.readings, value: d.value.json(), checks: &d.checks, encoded: None };
+    let encoded = d.value.encoded().filter(|_| d.verdict());
+    if a.dry_run {
+        for ch in f.checks {
+            println!("{:<12} {:<4} {}", ch.id, if ch.pass { "pass" } else { "FAIL" }, ch.detail);
+        }
+        println!("dry run: {} not written (verdict {}); value {}", a.out_dir.join(f.name()).display(), if d.verdict() { "pass" } else { "fail" }, d.value.json());
+    } else {
+        let path = a.out_dir.join(f.name());
+        std::fs::create_dir_all(a.out_dir).map_err(|e| (exit::USAGE, format!("{}: {e}", a.out_dir.display())))?;
+        let mut out = OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| {
+            let why = if e.kind() == std::io::ErrorKind::AlreadyExists { " (a data file is never overwritten; the name is the run's start, so a run written again goes into another --out-dir)" } else { "" };
+            (exit::USAGE, format!("{}: {e}{why}", path.display()))
+        })?;
+        let text = rfpath::json(&f.json(), a.method, encoded.as_ref().map(|e| &e[..]));
+        out.write_all(text.as_bytes()).and_then(|_| out.sync_all()).map_err(|e| (exit::ERROR, format!("{}: {e}", path.display())))?;
+        for ch in f.checks {
+            println!("{:<12} {:<4} {}", ch.id, if ch.pass { "pass" } else { "FAIL" }, ch.detail);
+        }
+        println!("{} written: verdict {}", path.display(), if d.verdict() { "pass" } else { "fail" });
+    }
+    match encoded {
+        Some(e) => {
+            println!("P-RF-path is a board value (0123): nothing is written to the radio. For fw's measurement build: P-RF-2 {}, P-RF-3 {}, chain A bit per band {}", rfpath::hex(&e[0].1), rfpath::hex(&e[1].1), d.value.json());
+            Ok(exit::OK)
+        }
+        None => Err((exit::STATUS, "P-RF-path: a check failed; see the checks (0.7: a guard time not above 0 is a stop of the day)".into())),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
