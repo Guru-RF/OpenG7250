@@ -352,7 +352,11 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
                                            Some((f, _, _)) => f as f64, None => if tx { 0x80 as f64 } else { 0.0 } })),
                                        ("bit7_ever", J::Bool(r.hw.chain_a_bit7_ever || r.hw.tx_levels))])),
                 ("spi1_b", J::obj(vec![("oe_PH10", J::Num(0.0)), ("last_frame", J::Null)])),
-                ("atu_latch_writes", J::obj(vec![("PD13", J::Num(0.0)), ("PG2", J::Num(0.0)), ("PG5", J::Num(0.0))])),
+                // 0127: a 5-byte RF_PATH_TEST pulses each strobe once and leaves the values latched
+                ("atu_latch_writes", J::obj(["PD13", "PG2", "PG5"].iter().zip(r.hw.atu_strobes)
+                                              .map(|(k, n)| (*k, J::Num(n as f64))).collect())),
+                ("atu_latch_values", J::obj(["PD13", "PG2", "PG5"].iter().zip(r.hw.atu_latches)
+                                              .map(|(k, v)| (*k, J::Num(v as f64))).collect())),
                 // the bias follows the key only: RF_PATH_TEST holds PB14 low (drive and bias at VrefL, 0125)
                 ("pa_dac", J::obj(vec![("reset_PB14", J::Num(0.0)), ("bias_nonzero_ever", J::Bool(r.hw.bias_nonzero_ever || r.hw.tx_levels))])),
                 ("codec_reset_PB10", J::Num(0.0)),

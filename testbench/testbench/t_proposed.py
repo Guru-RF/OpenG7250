@@ -1491,3 +1491,91 @@ def t_a1_109(ctx: Ctx):
     if "gpio.force" not in ctx.endpoint.get("fixtures", []):
         ctx.part("'still judges PB14 low and the bias DAC at 0': a forced PB14 or bias DAC during the test state needs "
                  "gpio.force (emulator)")
+
+
+LATCHES = ("PD13", "PG2", "PG5")  # the ATU latch strobes, in RF_PATH_TEST's order (0127)
+
+
+def latch_obs(ctx) -> tuple[dict, dict | None, dict]:
+    """hw.observe: the strobe pulses per latch, the latched values where the runner gives them (atu_latch_values,
+    reference model), and the pins."""
+    o = ctx.fixture("hw.observe") or {}
+    return o.get("atu_latch_writes") or {}, o.get("atu_latch_values"), o
+
+
+@test("T-A1-111", whole=True)
+def t_a1_111(ctx: Ctx):
+    """A measurement build (reference model) accepts the 5-byte RF_PATH_TEST with T/R state 0: the three latch values
+    reach PD13, PG2 and PG5 with one strobe pulse each, PB14 stays low, and the log names the three values. With T/R
+    state 1 it gets 48; 3 or 4 bytes get 17. After the test state ends, the strobes are inactive, ATU_STATE reads 5,
+    and an arm under the measurement flag is rejected with NOT_CALIBRATED until the next start; after a RESTART the
+    arm is accepted again. A 2-byte command writes no latch (Table A1-2; Annex P "Measurement build"; A3.9b; 0127).
+    Ends with a RESTART: the latches' arm lock and 0105's "first setting after a reset" are back for the next test."""
+    from .core import radio_wait
+    from .mgmt import read_log
+    from .t_atu import atu_state
+    from .t_stored import restart_cmd
+    from .t_update import secret, updating
+    s = secret(ctx)
+    st = lambda r: r["status"] if r else None
+    values = b"\x5a\xa5\x0f"
+    if not measurement_build(ctx):
+        with updating(ctx, s, restart_at_end=False) as u:
+            ctx.eq("a release build: the 5-byte RF_PATH_TEST answered 16", st(u.req("RF_PATH_TEST", b"\x00\x00" + values)), 16)
+        ctx.part("the measurement build's half: judged on a measurement build")
+        return
+    ctx.need("hw.observe")
+    w0 = latch_obs(ctx)[0]
+    try:
+        with updating(ctx, s, restart_at_end=False) as u:
+            meas_flag(u, 0)  # the flag cleared
+            ctx.eq("a 2-byte command: accepted", st(u.req("RF_PATH_TEST", b"\x41\x01")), 0)
+            ctx.eq("a 2-byte command writes no latch (hw.observe atu_latch_writes)", latch_obs(ctx)[0], w0)
+            ctx.eq("the 5-byte form with T/R 1: 48", st(u.req("RF_PATH_TEST", b"\x41\x01" + values)), 48)
+            for n in (3, 4):
+                ctx.eq(f"{n} bytes: 17", st(u.req("RF_PATH_TEST", (b"\x41\x00" + values)[:n])), 17)
+            ctx.eq("the refused commands write no latch", latch_obs(ctx)[0], w0)
+            first = len(read_log(u.c))
+            r = u.req("RF_PATH_TEST", b"\x00\x00" + values)
+            ctx.eq("the 5-byte form with T/R 0 (frame 0): accepted", st(r), 0)
+            ctx.eq("its reply carries the uptime (u64, us)", len((r or {}).get("payload") or b""), 8)
+            w1, v1, o = latch_obs(ctx)
+            ctx.eq("one strobe pulse each on PD13, PG2 and PG5", {k: w1.get(k, 0) - w0.get(k, 0) for k in LATCHES},
+                   {k: 1 for k in LATCHES})
+            if v1 is None:
+                ctx.part("the latched values: the runner's hw.observe gives no atu_latch_values")
+            else:
+                ctx.eq("the three values latched in PD13, PG2, PG5", [v1.get(k) for k in LATCHES], list(values))
+            ctx.eq("PB14 stays low", (o.get("pa_dac") or {}).get("reset_PB14"), 0)
+            texts = [t for _, _, t in read_log(u.c, first)]
+            want = " latches 0x5a 0xa5 0x0f"
+            ctx.check("the log names the three values (A1.7: 'rf-path test: frame 0x00 tr 0 source ... latches ...')",
+                      any(t.startswith("rf-path test: frame 0x00 tr 0 source ") and t.endswith(want) for t in texts),
+                      f"{texts[-4:]}")
+        radio_wait(ctx, 2.3)  # the test state ends 2 s after the last command
+        o = latch_obs(ctx)[2]
+        pins = o.get("pins") or {}
+        ctx.eq("after the test state: the strobes inactive (high)", [(pins.get(k) or {}).get("level") for k in LATCHES],
+               [1, 1, 1])
+        with updating(ctx, s, restart_at_end=False) as u:
+            ctx.eq("the measurement flag set (5 W, drive cap 25)", meas_flag(u, 5_000, 25)[0], 0)
+        with Host(ctx.net) as h:
+            o_, arm, rec = bare_owner(ctx, h, arm=True)
+            ctx.eq("ATU_STATE reads 5", atu_state(h), 5)
+            ctx.eq("an arm under the flag: rejected with NOT_CALIBRATED", None if arm is None else (arm & 0xF, arm >> 8 & 0xFF),
+                   (0, NOT_CALIBRATED_ARM))
+            h.stop()
+        if not restart_cmd(ctx, s):
+            return
+        from .p2 import wait_reachable
+        wait_reachable(ctx, "RESTART")
+        with updating(ctx, s, restart_at_end=False) as u:
+            ctx.eq("after the RESTART: the flag set again", meas_flag(u, 5_000, 25)[0], 0)
+        with Host(ctx.net) as h:
+            o_, arm, rec = bare_owner(ctx, h, arm=True)
+            ctx.eq("after the RESTART: the arm under the flag accepted", None if arm is None else arm & 0xF, 1)
+            h.stop()
+    finally:
+        with updating(ctx, s):  # a RESTART at the end: the next test starts with no latch lock and a fresh flag
+            pass
+    ctx.notes.append("ATU_STATE 5 is also the state of a build without P-ATU-1; on such a build the read shows no change")

@@ -318,6 +318,9 @@ per HIS 85, emulator answer c):
 `last_frame` is the last byte latched into chain A (or chain B's 3 bytes), `null` if never
 latched. `ch` holds the last 10-bit word per DAC channel, `null` if never written.
 `atu_latch_writes` counts writes since the last `hw.trace start` (since boot without one).
+Optional `atu_latch_values` (reference model now; 0127): the value each ATU latch last took,
+`{ "PD13": 26, "PG2": 165, "PG5": 15 }`, kept over a reset without power loss; T-A1-111 judges
+the values only where it is given, else they are a part.
 **(v1.4)** `pins` gives every watched pin as an object with `mode`, `pull` (inputs only) and
 `level`, as in a `gpio` event below. The pin fields of v1.3 (`tr_lines`, `codec_reset_PB10`,
 `PD12`, the `oe_*` fields) stay, and their values may now be `"z"` or `null` too. The bench

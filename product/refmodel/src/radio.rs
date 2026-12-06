@@ -456,6 +456,10 @@ pub struct Hw {
     pub chain_a_bit7_ever: bool,
     pub bias_nonzero_ever: bool,
     pub atu_latch_writes: u32,
+    /// 0127: the strobe pulses of the ATU latches PD13, PG2, PG5 since boot, and the last value each holds (kept
+    /// over a reset without power loss; no safe value is known, none is restored)
+    pub atu_strobes: [u32; 3],
+    pub atu_latches: [u8; 3],
 }
 
 pub struct Radio {
@@ -524,6 +528,9 @@ pub struct Radio {
     pub arm_due: Option<u64>,
     /// 0125: RF_PATH_TEST's test state: (chain A frame, T/R state, time of the last RF_PATH_TEST)
     pub rf_test: Option<(u8, u8, u64)>,
+    /// 0127: a 5-byte RF_PATH_TEST wrote the ATU latches since the last start: ATU_STATE reads 5 and every arm is
+    /// rejected with NOT_CALIBRATED (also under the measurement flag) until the next start
+    pub rf_latches_written: bool,
     /// a start with C-3 lost has set the band limits to 0 W where the management state was out
     c3_zero_due: bool,
     /// model fixture reset.flags: the reset flags of the next start (0068 addendum)
@@ -777,6 +784,7 @@ impl Radio {
             ch394_mac: cfg_mac,
             arm_due: None,
             rf_test: None,
+            rf_latches_written: false,
             c3_zero_due: false,
             next_flags: None,
             hw: Hw::default(),
@@ -1897,7 +1905,7 @@ impl Radio {
     /// 0125: the test state of RF_PATH_TEST ends; every output of Table A3-6b back at its safe level (PB14 last).
     pub fn rf_test_end(&mut self, why: &str) {
         if let Some((f, t, _)) = self.rf_test.take() {
-            self.logf(&format!("RF_PATH_TEST state ended ({why}): frame 0x{f:02x}, T/R {t}; outputs at their safe levels"));
+            self.logf(&format!("rf-path test ended ({why}): frame 0x{f:02x} tr {t}; outputs at their safe levels"));
         }
     }
 
@@ -3107,8 +3115,9 @@ impl Radio {
     }
 
     /// 5 unknown while the ATU latches are unwritten (P-ATU-1 not set; Annex P, 0032).
+    /// 0127: 5 as well after a 5-byte RF_PATH_TEST wrote the latches, until the next start.
     pub fn atu_state(&self) -> u32 {
-        if self.holds("P-ATU-1") { self.atu.state } else { 5 }
+        if self.holds("P-ATU-1") && !self.rf_latches_written { self.atu.state } else { 5 }
     }
 
     fn limit_in_force(&self, i: usize) -> u32 {
@@ -3339,8 +3348,8 @@ impl Radio {
             arm::MAINTENANCE
         } else if self.mode_class == 0 {
             arm::NO_MODE_CLASS
-        } else if !self.tx_may_key() {
-            arm::NOT_CALIBRATED
+        } else if !self.tx_may_key() || self.rf_latches_written {
+            arm::NOT_CALIBRATED // 0127: after a 5-byte RF_PATH_TEST until the next start, also under the flag
         } else {
             arm::NONE
         };
@@ -3690,7 +3699,9 @@ impl Radio {
         self.keyed_timeout_ms = 500;
         self.session_limits = [0; 4];
         self.update_in_progress = false;
-        self.hw = Hw::default(); // the trace flags count from boot
+        // the trace flags count from boot; 0127: the ATU latches keep their content over a reset without power loss
+        let latches = if power_lost { [0; 3] } else { self.hw.atu_latches };
+        self.hw = Hw { atu_latches: latches, ..Hw::default() };
         self.booted_at = self.now;
         self.resets += 1;
         // a reset from inside the management channel (a request, or a deadline of its tick, which
@@ -3711,6 +3722,7 @@ impl Radio {
             self.logf("start: unexpected stop");
         }
         self.rf_test = None; // 0125: a reset ends the test state (the outputs start at their safe levels)
+        self.rf_latches_written = false; // 0127: until the next start (the latches keep their content)
         self.choose_mac(); // 0117: the CH394's MAC, or the fallback, at every start
         self.check_stored_set(); // 0120: the stored entries this build does not accept, at every start
         // A3.5: a processor watchdog reset seen at start-up is the fault WDT_RESET_AT_START, class 1 (T-A3-15,

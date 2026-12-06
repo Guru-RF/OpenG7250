@@ -499,7 +499,7 @@ impl Mgmt {
                 Some(st::SESSION_RUNS)
             } else if armed_or_keyed {
                 Some(st::ARMED)
-            } else if r.meas_flag() || payload[1] > 1 {
+            } else if r.meas_flag() || payload[1] > 1 || (payload.len() == 5 && payload[1] != 0) {
                 Some(st::INVALID_CONFIG)
             } else {
                 None
@@ -670,14 +670,25 @@ impl Mgmt {
             // 0125: one unkeyed test state: chain A frame latched with PA10 enabled, the T/R lines at their receive
             // (0) or transmit (1) levels, PB14 held low; frame 0 with T/R 0 ends it. Reply: the uptime (u64, us) at
             // which the outputs changed. Logged with frame, T/R state and source.
+            // 0127: the 5-byte form (T/R 0 only) is always a test state, frame 0 included, and also writes the ATU
+            // latches PD13, PG2, PG5, one strobe pulse each after chain A; none restored; logged with the three values.
             RF_PATH_TEST => {
                 let (frame, tr) = (payload[0], payload[1]);
                 let up_us = r.now.saturating_sub(r.booted_at);
-                if frame == 0 && tr == 0 {
+                if frame == 0 && tr == 0 && payload.len() == 2 {
                     r.rf_test_end(&format!("frame 0, T/R 0 by {}", rx.src));
                 } else {
                     r.rf_test = Some((frame, tr, r.now));
-                    r.logf(&format!("RF_PATH_TEST by {}: frame 0x{frame:02x}, T/R {tr}", rx.src));
+                    let mut line = format!("rf-path test: frame 0x{frame:02x} tr {tr} source {}", rx.src);
+                    if payload.len() == 5 {
+                        for i in 0..3 {
+                            r.hw.atu_latches[i] = payload[2 + i];
+                            r.hw.atu_strobes[i] += 1;
+                        }
+                        r.rf_latches_written = true;
+                        line += &format!(" latches 0x{:02x} 0x{:02x} 0x{:02x}", payload[2], payload[3], payload[4]);
+                    }
+                    r.logf(&line);
                 }
                 (st::OK, up_us.to_be_bytes().to_vec(), None)
             }
@@ -1493,7 +1504,7 @@ fn payload_malformed(cmd: u16, p: &[u8]) -> bool {
         SET_FIRST_SECRET | CHANGE_SECRET => p.len() != 32,
         SWITCH_LEVEL => p.len() != 1,
         SET_MEASUREMENT_FLAG => p.len() != 5, // 0105 (a321d95: power cap u32, drive cap u8)
-        RF_PATH_TEST => p.len() != 2, // 0125: chain A frame, T/R state
+        RF_PATH_TEST => p.len() != 2 && p.len() != 5, // 0125: chain A frame, T/R state; 0127: three ATU latch values
         // 0063: a header that cannot be read (wrong magic, header version not 1) is 17 as well
         UPDATE_BEGIN => p.len() != 1 + 53 || be32(p, 1) != PK_MAGIC || p[5] != 1,
         UPDATE_BLOCK => p.len() < 8 || p.len() > 8 + BLOCK,

@@ -891,7 +891,7 @@ fn rf_path_test_0125() {
     assert_eq!(r.status, st::OK);
     assert_eq!(r.p.len(), 8, "the uptime, u64 us");
     assert_eq!(b.r.rf_test.map(|(f, t, _)| (f, t)), Some((0x41, 1)));
-    assert!(b.r.log.iter().any(|e| e.2.starts_with("RF_PATH_TEST by") && e.2.contains("0x41")));
+    assert!(b.r.log.iter().any(|e| e.2.starts_with("rf-path test: frame 0x41 tr 1 source ")), "A1.7's line (c54361a)");
     // GET_CHALLENGE keeps it; 2 s after the last command it ends
     b.plain(A, CHALLENGE, &[]);
     assert!(b.r.rf_test.is_some(), "GET_CHALLENGE keeps the test state");
@@ -938,7 +938,6 @@ fn set_config_while_armed_with_no_item_that_drops_the_arm_0126() {
     assert_ne!(b.req(A, SET_CONFIG, &[2, 4, 10, 9, 9, 9]).status, st::ARMED);
     b.r.arm.state = 1;
     assert_eq!(b.req(A, SET_CONFIG, &[2, 4, 10, 9, 9, 9]).status, st::ARMED, "the address now in use: no change");
-    let conf = b.plain(A, GET_CONFIG, &[]).p;
     // C-2 with a C-3 item: the arm drops with MAINTENANCE, then both are written, status 0
     let tx = b.r.cfg.builtin_tx_time_ms - 1000;
     let mut p = vec![5, 1, 1, 7, 4];
@@ -952,4 +951,38 @@ fn set_config_while_armed_with_no_item_that_drops_the_arm_0126() {
     // unarmed: C-2 alone is written as before
     assert_eq!(b.req(A, SET_CONFIG, &[5, 1, 1]).status, st::OK);
     assert!(b.r.log.iter().last().unwrap().2.starts_with("configuration changed"));
+}
+
+/// 0127: the 5-byte RF_PATH_TEST of a measurement build (T/R 0 only) writes the ATU latches PD13, PG2, PG5, one strobe
+/// pulse each, is always a test state (frame 0 included) and is logged with the three values; T/R 1 gets 48, 3 or 4
+/// bytes 17. After it ATU_STATE reads 5 and an arm under the flag gets NOT_CALIBRATED until the next start; a 2-byte
+/// command writes no latch.
+#[test]
+fn rf_path_test_latches_0127() {
+    use g7250_refmodel::codes::mgmt::RF_PATH_TEST;
+    let mut b = Bench::new(Config { measurement_build: true, ..Config::default() });
+    assert_eq!(b.req(A, RF_PATH_TEST, &[0x41, 1]).status, st::OK);
+    assert_eq!(b.r.hw.atu_strobes, [0, 0, 0], "a 2-byte command writes no latch");
+    assert!(!b.r.rf_latches_written);
+    assert_eq!(b.req(A, RF_PATH_TEST, &[0x41, 1, 1, 2, 3]).status, st::INVALID_CONFIG, "T/R 1 in the 5-byte form");
+    for p in [&[0x41u8, 0, 1][..], &[0x41, 0, 1, 2][..]] {
+        assert_eq!(b.req(A, RF_PATH_TEST, p).status, st::MALFORMED, "{} bytes", p.len());
+    }
+    assert_eq!(b.r.hw.atu_strobes, [0, 0, 0], "refused: nothing written");
+    let r = b.req(A, RF_PATH_TEST, &[0, 0, 0x5A, 0xA5, 0x0F]);
+    assert_eq!((r.status, r.p.len()), (st::OK, 8));
+    assert!(b.r.rf_test.is_some(), "frame 0 in the 5-byte form is a test state");
+    assert_eq!((b.r.hw.atu_strobes, b.r.hw.atu_latches), ([1, 1, 1], [0x5A, 0xA5, 0x0F]));
+    assert!(b.r.log.iter().any(|e| e.2.ends_with(" latches 0x5a 0xa5 0x0f") && e.2.starts_with("rf-path test: frame 0x00 tr 0 source ")));
+    b.t += 2 * S + S / 10;
+    b.r.tick(b.t);
+    assert!(b.r.rf_test.is_none(), "ended 2 s after the last command");
+    assert_eq!(b.r.atu_state(), 5);
+    assert_eq!(b.r.hw.atu_latches, [0x5A, 0xA5, 0x0F], "no safe value restored");
+    assert!(b.r.rf_latches_written, "until the next start");
+    assert_eq!(b.req(A, RESTART, &[]).status, st::OK);
+    b.t += 3 * S;
+    b.r.tick(b.t);
+    assert!(!b.r.rf_latches_written, "a start clears it");
+    assert_eq!(b.r.hw.atu_latches, [0x5A, 0xA5, 0x0F], "kept over a reset without power loss");
 }

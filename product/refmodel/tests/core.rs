@@ -672,3 +672,27 @@ fn duc_iq_under_the_measurement_flag_0124() {
     r.on_datagram(t + MS, &rx(a, port::DUC_IQ, &duc_iq(4)));
     assert_eq!(stat(&r, "duc_not_tx"), n + 1, "discarded again");
 }
+
+/// 0127: after a 5-byte RF_PATH_TEST wrote the ATU latches, every arm is rejected with NOT_CALIBRATED until the next
+/// start, also under the measurement flag (where the arm is otherwise accepted, 0105); a session start does not end it.
+#[test]
+fn no_arm_after_the_latches_were_written_0127() {
+    let cfg = Config { measurement_build: true, ..Config::default() };
+    let arm_under_flag = |r: &mut Radio, t: u64| {
+        let a = host(50000);
+        session(r, a, t);
+        r.meas_cap_mw = 5_000;
+        r.meas_set_since_reset = true;
+        r.on_datagram(t + MS, &rx(a, port::REGMAP, &regw(&[(reg::TX_MODE_CLASS, 1)])));
+        let tok = r.token;
+        r.on_datagram(t + 2 * MS, &rx(a, port::REGMAP, &regw(&[(reg::TX_ARM, tok ^ ARM_MAGIC)])));
+        r.tick(t + 10 * MS);
+        (r.armed(), (r.arm.word() >> 8) & 0xFF)
+    };
+    let mut ok = Radio::new(cfg.clone(), 0);
+    assert!(arm_under_flag(&mut ok, 0).0, "under the flag the arm is accepted");
+    let mut r = Radio::new(cfg, 0);
+    r.rf_latches_written = true;
+    assert_eq!(arm_under_flag(&mut r, 0), (false, arm::NOT_CALIBRATED as u32));
+    assert_eq!(r.atu_state(), 5);
+}
