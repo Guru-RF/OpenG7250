@@ -140,7 +140,11 @@ Common fields:
   "kind": "unit",                         // "unit" or "board", as 0094 proposes
   "protocol": "measurement-protocols.md 2, spec/draft <commit>",
   "unit": { "mac": "0011223344aa", "serial": "<label on the radio>" },
-  "build": { "fw_version": "<as discovery reports it, B3>", "beta": 1, "version_string": "...-measure" },
+  "build": { "fw_version": 0,             // discovery byte 22, a number (B3)
+             "beta": 1,                   // discovery byte 23, non-zero in a measurement build
+             "version_string": "1.2.300", // IDENTIFY tag 4, MAJOR.MINOR.BUILD, no suffix
+             "start_lines": [ "measurement build: P-RF-2 <hex|none> P-RF-3 <hex|none>",
+                              "measurement build: chain A bits ..." ] },  // READ_LOG since the last start (fw 0bb3282)
   "date": "2026-12-15T10:00:00Z",         // UTC, start of the protocol
   "operator": "ON8ST",
   "equipment": [ { "role": "wattmeter", "model": "...", "serial": "...", "cal_date": "2026-06-01" } ],
