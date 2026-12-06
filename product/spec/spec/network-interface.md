@@ -869,7 +869,10 @@ MUST be carried out in this order:
 2. wait until RF is gone (A3.9a item 1: forward power below `P_rf_off`, or `t_rf_off` after
    the unkey; pending hardware P-RF-3; HIS-07, HIS-12), at most `t_reset_wait` = 2 s from the unkey, or from the
    receipt of the command if the radio was not keyed; `t_rf_off` MUST be shorter (HIS-12);
-   this is the bound of A3.9a item 1a, which applies to every wait for RF gone (0022 §68);
+   this is the bound of A3.9a item 1a, which applies to every wait for RF gone (0022 §68).
+   Status 59 (RF not gone) can therefore arise only in P-RF-3's threshold mode, with forward
+   power still at or above `P_rf_off` when `t_reset_wait` ends: in the guard-time mode RF counts
+   as gone once `t_rf_off` has passed, and while TX is disabled (freeze rule) no RF can be present;
 3. send the reply (status 0) and store it (A1.4); a repeat of the accepted request (A1.4) that
    arrives during steps 1–2 is answered with status 1, and one that arrives after this step
    with the stored reply until the reset (0022 §87 item 3). After the reset the stored replies
