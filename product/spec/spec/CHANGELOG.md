@@ -13,6 +13,8 @@ Editorial:
 - T-B10-41: its `ATU_TUNE` half (`NOT_CALIBRATED`) holds in a build that does not hold P-ATU-1;
   under 0122 a build that holds it, with an incomplete set, answers as Table B8-2 says for the ATU
   parameters set (tb's point) (2026-12-06).
+- Annex P "Measurement build" (0123): the guard time is 98.75 ms − the `t_settle` in force, the
+  stored P-RF-2's when the set holds one, so that B10.5's bound holds (fw's reading) (2026-12-06).
 
 Decisions:
 - 0123 accepted by ON8ST on 2026-12-06 (proposal (a)).

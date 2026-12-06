@@ -4329,8 +4329,8 @@ step, built into the measurement build only (0123): P-RF-1 as its Table P-1 plac
 `tx_band` entry its own RF-path state), with the chain A TX low-pass bit each band was confirmed
 to use, a band with no confirmed bit not keyable; P-RF-2 `t_settle` the longest settle time
 measured on the relay lines plus 10 %, no re-command before settled, a P-RF-2 in the stored set
-used in its place; P-RF-3 in mode 1, `t_rf_off` = 98.75 ms − the provisional `t_settle`, and no
-key if that is not above 0. Until those checks are done and built in, the measurement build keys
+used in its place; P-RF-3 in mode 1, `t_rf_off` = 98.75 ms − the `t_settle` in force (provisional or
+from the set), so that B10.5's bound holds, and no key if that is not above 0. Until those checks are done and built in, the measurement build keys
 nothing. Every other
 condition of B10.2 and A3.1a, and every limit with a value, stays in force. Bench conditions (the
 operator's): a dummy load rated for the cap on the antenna port in use and one on the other, an
