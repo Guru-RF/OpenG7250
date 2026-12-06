@@ -127,6 +127,27 @@ def armed_cases_0088(ctx, clean):
     clean("after the armed cases (0088)")
 
 
+def dac_case(ctx, clean) -> None:
+    """T-A3-61's DAC part: a non-zero value in bias channel 2, 7 or 8 gives FAULT_CODE 16 within 20 ms. dac.force
+    holds the value against the image's next write (openg7250, 6 Dec 2026: "a value the image could overwrite tests
+    nothing"; emu/bench 4a5336e), and null releases it."""
+    if "dac.force" in ctx.endpoint.get("fixtures", []) and ctx.params.get("dac_case"):
+        for ch in (2, 7, 8):
+            ctx.fixture("dac.force", channel=ch, value=1, hold=True)
+            wait_radio(ctx, 20)
+            code, flags = faults(ctx)
+            ctx.check(f"DAC channel {ch} set non-zero: FAULT_CODE 16 within 20 ms", fault16(code, flags),
+                      f"FAULT_CODE {code}, FAULT_FLAGS {flags}")
+            # null releases (the channel takes the word the image last wrote); the restart's
+            # start-up safe state resets the DAC (PB14 low) and clears the word
+            ctx.fixture("dac.force", channel=ch, value=None)
+            clean(f"DAC channel {ch}")
+    else:
+        ctx.notes.append("DAC part (a non-zero value on channel 2, 7 or 8) not judged on the emulator: the channels are "
+                         "checked by the value the firmware last wrote, which a write from outside does not change "
+                         "(Table A3-6); a host test of the check judges it until the firmware has a DAC driver (0066 addendum)")
+
+
 @test("T-A3-61")
 def t_a3_61(ctx: Ctx):
     ctx.need("gpio.force")
@@ -217,18 +238,4 @@ def t_a3_61(ctx: Ctx):
     # from outside into the DAC does not change that value, so the radio cannot see it. Until the
     # spec session rules (the DAC part judged by host tests), the DAC case is not judged here;
     # params.dac_case = 1 runs it anyway.
-    if "dac.force" in ctx.endpoint.get("fixtures", []) and ctx.params.get("dac_case"):
-        for ch in (2, 7, 8):
-            ctx.fixture("dac.force", channel=ch, value=1)
-            wait_radio(ctx, 20)
-            code, flags = faults(ctx)
-            ctx.check(f"DAC channel {ch} set non-zero: FAULT_CODE 16 within 20 ms", fault16(code, flags),
-                      f"FAULT_CODE {code}, FAULT_FLAGS {flags}")
-            # null releases (the channel takes the word the image last wrote); the restart's
-            # start-up safe state resets the DAC (PB14 low) and clears the word
-            ctx.fixture("dac.force", channel=ch, value=None)
-            clean(f"DAC channel {ch}")
-    else:
-        ctx.notes.append("DAC part (a non-zero value on channel 2, 7 or 8) not judged on the emulator: the channels are "
-                         "checked by the value the firmware last wrote, which a write from outside does not change "
-                         "(Table A3-6); a host test of the check judges it until the firmware has a DAC driver (0066 addendum)")
+    dac_case(ctx, clean)
