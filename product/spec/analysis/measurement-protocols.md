@@ -61,7 +61,9 @@ and E-PINS and P-TX-1 together, flashed, before step 4. If the cleared HIS is in
 reflash, that one build serves both. After the 3c flash, before step 4: the preflight shows the
 build's version string (`-measure`) and that it holds 3b's values and the pin facts; then P-SYS-1
 shown or mitigated (0093) and ON8ST's go for keying (E-GO). A 5-byte `RF_PATH_TEST` after 3c's
-flash still needs the power removed before step 4 (0127).
+flash still needs the power removed before step 4 (0127). Each measurement build is flashed by
+SWD into the running slot, never installed as an update (a trial is never confirmed; proposal in
+`analysis/radio-day-checklist.md` section 4.5).
 
 ### 0.2 Bench rules (every keyed step)
 

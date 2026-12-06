@@ -174,3 +174,37 @@ a proposed decision, 0127; point 3, a HIS 90 row asked of the RE side; point 1, 
   a new test (tb's point).
 - `analysis/his-questions-transmit-2026-11-30.md`, question 4, names "protocol 5" for the drive
   mapping per band. That is protocol 6.2 (P-PWR-1); protocol 5 is P-PWR-2.
+
+### 4.5 How the measurement build is flashed (fw-m2's end-to-end check; proposal)
+
+`build.sh --measurement-image` writes an image for slot A only, and the boot stage starts the
+boot record's active slot (A1.8 "Boot stage"). If an earlier install left slot B active, a
+measurement image flashed by SWD into slot A does not run.
+
+**Not through install.** A measurement build installed through `UPDATE_*` would be a trial boot,
+and Annex P says a measurement build is never confirmed as a trial (A1.8). An unconfirmed trial:
+- gets `MAINTENANCE` for every arm (T-A1-24);
+- gets 58 for `RF_PATH_TEST` (Table A1-2; 0125);
+- rolls back after 60 s or at the next start (T-A1-68), and the protocols remove power between
+  steps (0127).
+
+So it could run none of the protocols. That is the spec basis for fw-m2's rule.
+
+**Proposal (a1), for fw and ctl:**
+- `build.sh --measurement-image` builds the measurement image for both slots, each linked for its
+  slot, as an update package is.
+- Before the SWD flash, with this firmware running, the bench reads the running slot (`IDENTIFY`
+  tag 23; A1.8) and flashes the image linked for that slot. The boot record is not touched. The
+  other slot keeps the release image as the fallback of A1.8 "Boot-stage refusals".
+- Right after the first install (A1.8a item 9), slot A is active.
+- After the flash, the preflight shows the version string ending in `-measure` and the same
+  running slot.
+- After the radio days, a release returns through install as an update into the other slot.
+
+Alternatives:
+- (a2) an SWD step that writes the boot record to make slot A active. Rejected as the default:
+  the record's layout is the firmware's own, and a hand-written record risks the "neither slot
+  passes" path (A1.8 "Boot-stage refusals").
+- (a3) a measurement `.g7pk` through install. Ruled out above.
+
+fw's view decides between (a1) and (a2). Neither changes the spec.
