@@ -262,6 +262,13 @@ pub fn write_map(w: &mut impl core::fmt::Write) -> core::fmt::Result {
     writeln!(w, "appended = after the commit record: records written since, newest last; C-3 state records (kind 11) among them")?;
     writeln!(w, "live = the sector whose valid commit has the highest generation; none anywhere: sector1 as generation 0")?;
     writeln!(w)?;
+    writeln!(w, "[room]")?;
+    writeln!(w, "# The last bytes of the live sector are kept: one flash word for the factory-reset mark and room")?;
+    writeln!(w, "# for two C-3 state records. A record (header and payload, padded) that does not fit before them")?;
+    writeln!(w, "# makes the store compact first, logged \"store: compaction (sector full)\" (0104 item 2).")?;
+    writeln!(w, "kept_at_end = {}  bytes ({} for the mark, {} for C-3 state records)", FLASH_WORD + STATE_ROOM, FLASH_WORD, STATE_ROOM)?;
+    writeln!(w, "free = sector end - kept_at_end - the address after the last record")?;
+    writeln!(w)?;
     writeln!(w, "[forced]")?;
     writeln!(w, "# The trigger of a forced compaction, \"store: compaction (forced)\" (0104 item 4).")?;
     writeln!(w, "trigger = test build only: test/g7250-compact.elf (app feature test-compact-at-start) compacts once at every start")?;
@@ -1311,6 +1318,41 @@ mod tests {
         assert_eq!((s.limits(), s.judged()), (limits, judged), "the judgment kept");
         assert_eq!(s.erase_stale(), Ok(()));
         assert_eq!(s.io.erases, erases + 1);
+    }
+
+    #[test]
+    fn a_start_compacts_when_the_live_sector_is_full_t_a1_92() {
+        // T-A1-92's case on the bench: the live sector is written with configuration records of
+        // 64 bytes until none more fits, then each start writes its boot counter; a start must
+        // compact ("sector full", one erase) within a few starts, and keep what was stored.
+        let mut s = Store::open(Sim::new(), APP).unwrap();
+        s.put(Kind::Secret, 1, &[7; 32]).unwrap();
+        let mut n = 0;
+        while s.free() >= padded(40) {
+            s.put(Kind::Config, 1, &[(n % 251) as u8; 40]).unwrap();
+            n += 1;
+        }
+        let last = [((n - 1) % 251) as u8; 40];
+        let mut io = s.release();
+        let erases_before = io.erases;
+        let mut compacted_at = None;
+        for start in 1..=12 {
+            let mut s = Store::open(io, APP).unwrap();
+            s.next_boot_counter().unwrap();
+            let cause = s.take_compaction();
+            io = s.release();
+            if io.erases > erases_before {
+                compacted_at = Some((start, cause, io.erases - erases_before));
+                break;
+            }
+        }
+        let (start, cause, erases) = compacted_at.expect("a start compacts within 12 starts of a full live sector");
+        assert!(start <= 2, "at the first start whose boot counter does not fit: {start}");
+        assert_eq!((cause, erases), (Some(Cause::SectorFull), 1));
+        let mut s = Store::open(io, APP).unwrap();
+        let mut b = [0u8; 64];
+        assert_eq!(s.get(Kind::Config, &mut b).unwrap().map(|(_, l)| b[..l].to_vec()), Some(last.to_vec()));
+        assert_eq!(s.get(Kind::Secret, &mut b).unwrap().map(|(_, l)| l), Some(32));
     }
 
     #[test]
@@ -2892,5 +2934,20 @@ mod tests {
         for l in ["number_second_place = sector start + 16", "commit_address = sector start + 20", "commit_word = commit_address + 16", "c3_record = commit_address - 64", "sector0 = 0x080C0000-0x080E0000", "[forced]", "trigger = test build only: test/g7250-compact.elf (app feature test-compact-at-start)", "release = no forcing path"] {
             assert!(m.contains(l), "{l}");
         }
+        // T-A1-92 (6ef35ed's count): the room a record may use ends before the kept room at the
+        // sector's end, so a bench that fills a sector knows when an append compacts.
+        assert!(m.contains("[room]"), "{m}");
+        assert!(m.contains(&std::format!("kept_at_end = {}", FLASH_WORD + STATE_ROOM)), "{m}");
+        // The map's rule is the store's: with less than a record's padded size before the kept
+        // room, the next record compacts ("sector full").
+        let mut s = Store::open(Sim::new(), APP).unwrap();
+        while s.free() >= padded(40) {
+            s.put(Kind::Config, 1, &[1; 40]).unwrap();
+        }
+        let room = STORE_SECTORS[s.live_sector()].end - s.next_free_address();
+        assert!(room >= FLASH_WORD + STATE_ROOM && room < FLASH_WORD + STATE_ROOM + padded(40));
+        let g = s.generation();
+        s.put(Kind::Config, 1, &[2; 40]).unwrap();
+        assert_eq!((s.generation(), s.take_compaction()), (g + 1, Some(Cause::SectorFull)));
     }
 }
