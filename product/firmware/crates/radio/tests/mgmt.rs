@@ -1556,9 +1556,12 @@ fn a_region_change_in_a_p2_session_is_57_before_the_other_codes() {
     w.armed = true;
     assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::SetConfig, &enc(&c), 4000).0, Status::Armed);
     assert!(s.take_effects().is_empty(), "no disarm, no store write");
-    // The region in force written again while armed is no region change.
+    // The region in force written again while armed is no region change, but since 0126 a
+    // SET_CONFIG with no item that drops the arm gets 50 while armed all the same, and nothing
+    // is disarmed or stored.
     let c = Config { region: Some(0), ..Default::default() };
-    assert_ne!(authed(&mut w, &mut s, HOST, 50, Command::SetConfig, &enc(&c), 5000).0, Status::Armed);
+    assert_eq!(authed(&mut w, &mut s, HOST, 50, Command::SetConfig, &enc(&c), 5000).0, Status::Armed);
+    assert!(s.take_effects().is_empty(), "0126: no disarm, no store write");
 }
 
 #[test]
@@ -2356,4 +2359,64 @@ fn an_update_begun_with_the_downgrade_flag_is_logged_as_a_downgrade_t_a1_06() {
     assert_eq!(authed(&mut w2, &mut s, HOST, 10, Command::UpdateBegin, &package(1300, 2), 0).0, Status::Ok);
     let log = log_texts(&mut w2, &mut s, 100);
     assert!(log.iter().any(|t| t.contains("version 0.1.2, slot B")), "{log:?}");
+}
+
+#[test]
+fn set_config_while_armed_with_no_item_that_drops_the_arm_is_50_and_changes_nothing_t_a1_02_t_a1_110() {
+    // 0126 (A1.9; B2.3 "Flash work"; T-A1-02, T-A1-110): armed or keyed, a SET_CONFIG with no C-3
+    // item, no C-1 address or netmask change and no C-7 closure gets 50, writes nothing and leaves
+    // the TX state alone (no disarm effect); one with a C-3 item drops the arm (MAINTENANCE) and
+    // then writes the whole request, its other items included.
+    use g7250_proto::mgmt::payload::Config;
+    let mut s = Server::new();
+    let mut w = World::new();
+    s.network_up(0);
+    w.secret = Some([7; 32]);
+    w.armed = true;
+    let old = w.call(&mut s, HOST, &req(1, Command::GetConfig, &[]), 0).unwrap().2;
+    s.take_effects();
+    let mut b = [0u8; 256];
+    let mut id = 10;
+    let mut refused = |w: &mut World, s: &mut Server, c: Config, what: &str| {
+        let n = c.encode(&mut b).unwrap();
+        id += 10;
+        assert_eq!(authed(w, s, HOST, id, Command::SetConfig, &b[..n], id as u64 * 10).0, Status::Armed, "{what}");
+        assert!(s.take_effects().is_empty(), "{what}: no disarm, no store write");
+        assert_eq!(w.call(s, HOST, &req(id + 1, Command::GetConfig, &[]), id as u64 * 10 + 1).unwrap().2, old, "{what}: unchanged");
+    };
+    // Only a C-2 default level: 50, also with a value that the value checks would refuse (50
+    // comes before the command-specific codes, Table A1-3).
+    refused(&mut w, &mut s, Config { default_level: Some(1), ..Default::default() }, "C-2 alone");
+    refused(&mut w, &mut s, Config { default_level: Some(2), ..Default::default() }, "C-2 invalid");
+    // Only a C-7 allow-list: level 1 has no TCI connection, so it closes none.
+    let mut allow = Config { allow_count: Some(1), ..Default::default() };
+    allow.allow[0] = ([192, 168, 1, 0], 24);
+    refused(&mut w, &mut s, allow, "C-7, no closure");
+    // A gateway alone is no address or netmask change; the same address as now is no change.
+    refused(&mut w, &mut s, Config { gateway: Some([192, 168, 1, 254]), ..Default::default() }, "gateway alone");
+    let cur = Config::decode(&old).unwrap();
+    refused(&mut w, &mut s, Config { address_mode: cur.address_mode, ..Default::default() }, "the same address mode");
+    // C-2 with a C-3 item: MAINTENANCE first, then both written, status 0.
+    let n = Config { default_level: Some(1), max_tx_time_ms: Some(60_000), ..Default::default() }.encode(&mut b).unwrap();
+    assert_eq!(authed(&mut w, &mut s, HOST, 200, Command::SetConfig, &b[..n], 2000).0, Status::Ok);
+    let e = s.take_effects();
+    assert_eq!(e[0], Effect::DisarmForMaintenance);
+    let Effect::SetConfig(v, c3) = &e[1] else { panic!("{e:?}") };
+    let written = Config::decode(v).unwrap();
+    assert_eq!((written.default_level, written.max_tx_time_ms, *c3), (Some(1), Some(60_000), true));
+    // A C-3 item unchanged still drops the arm (any C-3 item, changed or not).
+    let n = Config { max_tx_time_ms: cur.max_tx_time_ms.or(Some(60_000)), ..Default::default() }.encode(&mut b).unwrap();
+    assert_eq!(authed(&mut w, &mut s, HOST, 210, Command::SetConfig, &b[..n], 2100).0, Status::Ok);
+    assert_eq!(s.take_effects()[0], Effect::DisarmForMaintenance);
+    // An address mode change (static, with address and netmask): SESSION_CHANGED, then written.
+    let n = Config { address_mode: Some(1), address: Some([192, 168, 1, 77]), netmask: Some([255, 255, 255, 0]), ..Default::default() }.encode(&mut b).unwrap();
+    assert_eq!(authed(&mut w, &mut s, HOST, 220, Command::SetConfig, &b[..n], 2200).0, Status::Ok);
+    let e = s.take_effects();
+    assert_eq!(e[0], Effect::DisarmForAddressChange);
+    assert!(matches!(e[1], Effect::SetConfig(..)));
+    // Unarmed: C-2 alone is written, no disarm.
+    w.armed = false;
+    let n = Config { default_level: Some(1), ..Default::default() }.encode(&mut b).unwrap();
+    assert_eq!(authed(&mut w, &mut s, HOST, 230, Command::SetConfig, &b[..n], 2300).0, Status::Ok);
+    assert!(matches!(s.take_effects().as_slice(), [Effect::SetConfig(..)]));
 }
