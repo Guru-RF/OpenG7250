@@ -198,9 +198,11 @@ it is):
    idle). With a trial pending, the next start could pick the other slot.
 2. SWD-write only that slot's range (slot A or slot B of fw's layout), never the store or the
    boot stage. Read it back and verify it against the image's `SHA256SUMS`.
-3. After the reset: `IDENTIFY` tag 23 names the same slot, the version string ends in `-measure`,
-   and the start log holds fw's lines "measurement build: P-RF-2 ... P-RF-3 ..." and "measurement
-   build: chain A bits ..." (fw 0bb3282), which show that the 0.7 values run. For the keying
+3. After the reset: `IDENTIFY` tag 23 names the same slot, and the start log, read through
+   `READ_LOG`, holds fw's lines "measurement build: P-RF-2 <hex|none> P-RF-3 <hex|none>" and
+   "measurement build: chain A bits ..." (fw/v2-m1 0bb3282). They are the proof that a measurement
+   build with 0.7's values runs; no version string marks a measurement build (`IDENTIFY` and
+   discovery carry numeric versions). For the keying
    build of step 3c, the same route, with its start lines showing the 3b values.
 4. Back to the release: the same SWD write with that slot's release image of the same release.
    The other slot keeps the release all along, but it starts only if the running slot's image is
