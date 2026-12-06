@@ -392,5 +392,21 @@ else
   echo "  skip (no arm-none-eabi-gcc or Renode)"
 fi
 
+echo "[18] insn.count, diagnostics only: skipped without G7250_INSN_LOG, offered and sampled with it (T-EMU-68)"
+if command -v arm-none-eabi-gcc >/dev/null 2>&1 && [ -x "$RN" ]; then
+  IL="$REPO/.private/product-runs/smoke-insn.log"; rm -f "$IL"
+  if (unset G7250_INSN_LOG; G7250_NO_FIXED_PORTS=1 G7250_TESTBENCH="$REPO/tests/fakebench" python3 harness/g7250emu/product_run.py \
+        .private/bench/net_test.elf tests/fakebench/insn-count.json --run-id smoke-insn-off >/dev/null 2>&1) \
+     && G7250_INSN_LOG="$IL" G7250_NO_FIXED_PORTS=1 G7250_TESTBENCH="$REPO/tests/fakebench" python3 harness/g7250emu/product_run.py \
+        .private/bench/net_test.elf tests/fakebench/insn-count.json --run-id smoke-insn >/dev/null 2>&1 \
+     && python3 tests/fakebench/insn_check.py .private/product-runs/smoke-insn/list "$IL" .private/product-runs/smoke-insn-off/list; then
+    ok "insn.count: T-EMU-68 skips without the variable, passes with it; the agent's samples in the log"
+  else
+    bad "insn.count (see .private/product-runs/smoke-insn*/list/result.json, insn_check.py)"
+  fi
+else
+  echo "  skip (no arm-none-eabi-gcc or Renode)"
+fi
+
 echo
 [ $fail -eq 0 ] && { echo "M1 smoke: ALL PASS"; exit 0; } || { echo "M1 smoke: FAILURES"; exit 1; }

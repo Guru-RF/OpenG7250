@@ -69,6 +69,8 @@ namespace Antmicro.Renode.Peripherals.SPI
                                      workMode: WorkMode.Periodic, eventEnabled: true);
             sampler.LimitReached += Sample;
             if(agentPort > 0) new Thread(Serve) { IsBackground = true, Name = "bench-agent" }.Start();
+            insnLogPath = Environment.GetEnvironmentVariable("G7250_INSN_LOG") ?? "";
+            if(insnLogPath != "") new Thread(InsnSampler) { IsBackground = true, Name = "insn-sampler" }.Start();
             HookConsole();
             ArmBootHook();
             if(Environment.GetEnvironmentVariable("G7250_NO_PORT_HOOKS") != "1") HookPorts();
@@ -1165,6 +1167,32 @@ namespace Antmicro.Renode.Peripherals.SPI
             return 0;
         }
 
+        // Diagnostics only (2026-12-06, the clock-slowdown watch item; T-EMU-68): with G7250_INSN_LOG set (never in a
+        // counted run), every 250 ms of host time one line "<unix ms> <emulated us> <executed instructions>" is appended
+        // to that file, the emulated time raw (no time base). Reads only: the guest and its clock are not touched. Per
+        // interval: emulated us per host ms is the clock's rate; instructions per emulated us is the guest's work
+        // (the same at a slow stretch: the host; more: the guest).
+        private string insnLogPath = "";
+
+        private void InsnSampler()
+        {
+            try
+            {
+                using(var f = new System.IO.StreamWriter(insnLogPath, true))
+                {
+                    f.WriteLine("# boot " + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                    while(true)
+                    {
+                        var vt = (ulong)Math.Max(0.0, machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds);
+                        f.WriteLine(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + " " + vt + " " + Instructions());
+                        f.Flush();
+                        Thread.Sleep(250);
+                    }
+                }
+            }
+            catch(Exception) { }
+        }
+
         private double CoreMhz()
         {
             foreach(var cpu in machine.SystemBus.GetCPUs())
@@ -1903,6 +1931,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                 switch(w[0])
                 {
                     case "time": return "time " + NowUs();
+                    case "insn": return "ok " + NowUs() + " " + Instructions();   // insn.count (diagnostics only)
                     case "fault": return FaultCommand(w);
                     case "ft": return FlashTiming(w);
                     case "ch394silent":

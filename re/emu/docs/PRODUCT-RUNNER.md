@@ -663,6 +663,15 @@ run" in its line. A value below 1, above 16 or not a number stops the run:
 - Used only in uncounted studies, never in a counted run or the quiet part, until the coordinator says otherwise;
   a scaled soft part also needs the bench to read time_scale (tb).
 
+## Executed instructions (G7250_INSN_LOG, uncounted studies only)
+
+For the clock-slowdown watch item (2026-12-06): with `G7250_INSN_LOG=<file>` in the environment of
+`product_run.py` (or `lane/serve.sh`), the bench agent appends one line every 250 ms of host time:
+`<unix ms> <emulated us> <executed instructions>`, and the runner offers the diagnostic fixture `insn.count`
+(`{t_us, instructions}`). Both only read: the guest and its clock run as without them. Per interval, emulated us
+per host ms is the clock's rate, and instructions per emulated us the guest's work: a slow stretch at the same
+instructions per emulated us is the host; at more, the guest. Never set in a counted run. T-EMU-68, smoke step [18].
+
 ## Self-check
 
 `tests/fakebench/` is a stand-in bench with the same command line and output

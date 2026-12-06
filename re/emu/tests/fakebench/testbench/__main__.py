@@ -2367,6 +2367,24 @@ def run_test(tid, ep):
                 check("link.set 0: down at once, no answer", d.get("ok") and down is None, "%s %s" % (d, down)),
                 check("link.set 100 from down: up at once (no renegotiation wait), answered within 1 s of radio time",
                       u.get("ok") and t2 is not None and t3 is not None and t3 - t2 < 1_000_000, "%s %s %s" % (u, t2, t3))]
+    if tid == "T-EMU-68":
+        # insn.count (diagnostics only, 2026-12-06, the clock-slowdown watch item): offered only with G7250_INSN_LOG set;
+        # the guest's executed instructions against emulated time. This busy-polling image executes all the time, so
+        # the count rises over 500 ms of emulated time, at no more than 1000 instructions per emulated us; a call
+        # with an argument is refused. insn_check.py then reads the agent's samples in the G7250_INSN_LOG file.
+        a = ctl.op("insn.count")
+        ctl.op("time.wait", us=500000)
+        b = ctl.op("insn.count")
+        bad = ctl.op("insn.count", x=1)
+        av, bv = a.get("value") or {}, b.get("value") or {}
+        dt = bv.get("t_us", 0) - av.get("t_us", 0)
+        di = bv.get("instructions", 0) - av.get("instructions", 0)
+        return [check("insn.count answers t_us and instructions", a.get("ok") and b.get("ok") and
+                      {"t_us", "instructions"} <= set(av) and {"t_us", "instructions"} <= set(bv), str(a) + str(b)),
+                check("500 ms of emulated time between the two reads", dt >= 500000, "dt %d us" % dt),
+                check("the count rises, at most 1000 per emulated us", 0 < di <= 1000 * max(dt, 1),
+                      "%d instructions in %d us" % (di, dt)),
+                check("an argument is refused", not bad.get("ok"), str(bad))]
     if tid == "T-EMU-67":
         # the host cost per programmed word in the flash layer (2026-12-06, after ctl-27b's slow stretch): net_test
         # programs 64 words of sector 7 in a scattered order (each one not after the one before), then, after a new

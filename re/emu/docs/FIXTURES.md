@@ -510,6 +510,16 @@ answers "fixture not offered: <name>".
   SHA256SUMS is missing"; "the store map <f> does not match its SHA256SUMS entry" (all carried_out false).
 - Limits: Limit: the emulator does not interpret the text.
 
+## `insn.count`
+
+- Diagnostics only (2026-12-06): offered only when the runner runs with `G7250_INSN_LOG` set, so never in a counted
+  run. Not part of the bench interface.
+- Arguments: none.
+- Answer: `{t_us, instructions}`: emulated time (on the agent's time base) and the guest's executed instructions.
+- Refusals: "fixture not offered: insn.count"; "insn.count takes no arguments"; "emulator not ready".
+- Limits: Limit: with `G7250_INSN_LOG` the agent also appends `<unix ms> <emulated us> <instructions>` to that file
+  every 250 ms of host time (raw emulated time, a `# boot` line per emulator start); reads only. T-EMU-68.
+
 ## `log.corrupt`
 
 - Arguments: `seq` (integer >= 0, an entry number of the kept log ring).

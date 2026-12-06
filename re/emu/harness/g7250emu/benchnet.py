@@ -996,7 +996,11 @@ class FixtureServer:
                # 0104 (2026-12-01, agreed with tb): the build's store map from the image folder, verbatim
                "store.map"] + (
                # log.corrupt: only where the runner knows the ring (G7250_LOG_RING, not in the endpoint)
-               ["log.corrupt"] if os.environ.get("G7250_LOG_RING") else [])
+               ["log.corrupt"] if os.environ.get("G7250_LOG_RING") else []) + (
+               # diagnostics only (2026-12-06, the clock-slowdown watch item): the guest's executed instructions
+               # against emulated time; offered only with G7250_INSN_LOG set (never in a counted run), where the
+               # agent also samples both into that file every 250 ms of host time (T-EMU-68)
+               ["insn.count"] if os.environ.get("G7250_INSN_LOG") else [])
 
     STORE = (0x080C0000, 0x08100000)          # flash.fill: the store sectors
     LOG_HEADER, LOG_ENTRY, LOG_ENTRIES = 48, 96, 64      # two header copies of 3 words, then 64 entries of 12 words
@@ -1554,6 +1558,18 @@ class FixtureServer:
             if not r or not r.startswith("ok "):
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
             return {"ok": True, "value": {"channel": ch, "value": val, "t_us": int(r.split()[1])}}
+        if op == "insn.count":
+            if "insn.count" not in self.OFFERED:
+                return {"ok": False, "error": "fixture not offered: insn.count"}
+            if args:
+                return {"ok": False, "error": "insn.count takes no arguments"}
+            if not agent:
+                return {"ok": False, "error": "emulator not ready"}
+            r = agent.ask("insn")
+            if not r or not r.startswith("ok "):
+                return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+            w = r.split()
+            return {"ok": True, "value": {"t_us": int(w[1]), "instructions": int(w[2])}}
         if op == "sensor.raw":
             if not agent:
                 return {"ok": False, "error": "emulator not ready"}

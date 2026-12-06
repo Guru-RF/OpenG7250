@@ -1,0 +1,25 @@
+{
+ "format": "g7250-testlist",
+ "version": 1,
+ "minor": 2,
+ "defaults": {
+  "timeout_s": 20
+ },
+ "boot": "per-list",
+ "tests": [
+  {
+   "id": "T-EMU-68",
+   "title": "insn.count (diagnostics only): the guest's executed instructions against emulated time, offered only with G7250_INSN_LOG set, and the agent's samples in that file",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "insn.count"
+   ],
+   "timeout_s": 60
+  }
+ ],
+ "note": "Alone in its list: m1_smoke step [18] runs it without G7250_INSN_LOG (it must skip: fixture:insn.count, so counted runs never offer it) and with it set (it must pass; insn_check.py reads the samples). The image is firmware-tests/bench/net_test.c."
+}
