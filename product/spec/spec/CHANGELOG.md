@@ -38,6 +38,9 @@ Editorial:
 - Annex P "Measurement build" (0127): a 5-byte `RF_PATH_TEST` logs two entries, the line of a
   2-byte one and then `rf-path test latches 0x<hh> 0x<hh> 0x<hh>`, since one line could exceed a log
   entry's 72 text bytes; hex digits lower case (fw's question) (2026-12-06).
+- Table A1-2 and Annex P "Measurement build" (0125): `RF_PATH_TEST` is refused with 48 while
+  `SAFETY_STATE` is 1 (fault) and drives nothing, since a fault entry ends a test state and none
+  starts while the fault holds; T-A1-109 names it (fw-m2's review of 0125's board half) (2026-12-06).
 
 Decisions:
 - 0127 accepted by ON8ST on 2026-12-06 (proposal (a), both questions).
