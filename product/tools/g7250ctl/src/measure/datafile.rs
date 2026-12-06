@@ -165,11 +165,19 @@ pub fn readings(csv: &Csv, used: &[bool]) -> Vec<Reading> {
 
 /// Columns written as text even when they read as a number: the section ids ("2.3" is not
 /// 2.3), labels, settings, hex frames, notes and the relay names of 0.7.
-pub const TEXT_COLUMNS: [&str; 6] = ["section", "label", "settings", "frame_hex", "note", "relay_clicked"];
+pub const TEXT_COLUMNS: [&str; 10] = ["section", "label", "settings", "frame_hex", "note", "relay_clicked", "latch", "antenna_port", "send_line", "pull_up"];
+
+/// Columns of a JSON boolean (0.7-5 `pull_up`, 0127).
+pub const BOOL_COLUMNS: [&str; 1] = ["pull_up"];
 
 fn cell(k: &str, v: &str) -> String {
-    if v.is_empty() {
+    if v.is_empty() && k == "relay_clicked" {
+        // 0.7: "" when no relay clicked (spec c54361ab).
+        Json::str("")
+    } else if v.is_empty() {
         "null".into()
+    } else if BOOL_COLUMNS.contains(&k) && (v == "true" || v == "false") {
+        v.to_string()
     } else if TEXT_COLUMNS.contains(&k) {
         Json::str(v)
     } else if v.parse::<f64>().is_ok_and(f64::is_finite) && !v.starts_with('+') && !v.starts_with('.') && !v.ends_with('.') {

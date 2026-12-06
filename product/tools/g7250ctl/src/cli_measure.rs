@@ -384,30 +384,41 @@ pub enum MeasureCmd {
         #[arg(long, value_name = "DIR")]
         out_dir: PathBuf,
     },
-    /// Protocol 0.7 (0123, 0125), the unkeyed RF-path checks, in three steps.
+    /// Protocol 0.7 (0123, 0125, 0127), the unkeyed RF-path checks, in five steps.
     /// - filter: check 1. RF_PATH_TEST (0x0071) selects each TX filter bit, unkeyed with the PA DAC
     ///   in reset, renewed every second while you listen and sweep the generator; you type the
     ///   relay heard and the edge, and each becomes a row of --rows.
     /// - settle: check 2. Each change between adjacent confirmed bands, and receive to transmit and
     ///   back, as a pair of commands; the reply's uptime aligns the scope; you type the settle time.
+    /// - atu: step 5, after checks 1-3. One 5-byte RF_PATH_TEST per ATU latch bit (PD13, PG2,
+    ///   PG5; frame 0, T/R 0); you type the relay heard and, for PD13 bits 4-5, the antenna port.
+    ///   No safe latch value is known: afterwards the radio refuses every arm until the next
+    ///   start, and DC power is removed before any keyed step (0127).
+    /// - send: step 6. Check 2's receive and transmit states in turn, while a passive probe of
+    ///   1 MOhm or more watches the rear SEND contact; you type its levels and what you found.
     /// - record: the P-RF-path data file from the rows (board: nothing written to the radio).
     ///
     /// Always ends with frame 0, T/R 0. --dry-run prints the commands, or the record, and sends
     /// and writes nothing.
-    #[command(after_help = "Examples (RUNBOOK):\n  g7250ctl measure rfpath HOST --step filter --rows rf-path.csv --dry-run\n  g7250ctl measure rfpath HOST --step filter --rows rf-path.csv --secret-file F\n  g7250ctl measure rfpath HOST --step settle --rows rf-path.csv --secret-file F\n  g7250ctl measure rfpath HOST --step record --rows rf-path.csv --meta meta.txt --check1-method receive_path --out-dir 3b")]
+    #[command(after_help = "Examples (RUNBOOK):\n  g7250ctl measure rfpath HOST --step filter --rows rf-path.csv --dry-run\n  g7250ctl measure rfpath HOST --step filter --rows rf-path.csv --secret-file F\n  g7250ctl measure rfpath HOST --step settle --rows rf-path.csv --secret-file F\n  g7250ctl measure rfpath HOST --step atu --rows rf-path.csv --dry-run\n  g7250ctl measure rfpath HOST --step send --rows rf-path.csv --secret-file F\n  g7250ctl measure rfpath HOST --step record --rows rf-path.csv --meta meta.txt --check1-method receive_path --out-dir 3b")]
     Rfpath {
         #[command(flatten)]
         target: Target,
-        /// filter (check 1), settle (check 2) or record (the data file).
-        #[arg(long, value_name = "STEP", value_parser = ["filter", "settle", "record"])]
+        /// filter (check 1), settle (check 2), atu (step 5), send (step 6) or record (the data
+        /// file).
+        #[arg(long, value_name = "STEP", value_parser = ["filter", "settle", "atu", "send", "record"])]
         step: String,
         #[command(flatten)]
         secret: SecretArg,
-        /// The rows, one CSV: check, band_index, bit, relay_clicked, edge_hz, from, to, settle_us.
-        /// filter and settle add theirs to it (made with its header if missing); record reads it.
-        /// Typed by hand, a 0.7-1 row per bit tried (relay_clicked empty when none clicked;
-        /// edge_hz 3 dB below the passband level, empty when none); a 0.7-2 row per change (from
-        /// and to: "band N", "rx" or "tx"; settle_us in whole us).
+        /// The rows, one CSV: check, band_index, bit, relay_clicked, edge_hz, from, to, settle_us,
+        /// latch, antenna_port, send_line, send_mV_rx, send_mV_tx, pull_up. filter, settle, atu and
+        /// send add theirs to it (made with its header if missing); record reads it. Typed by
+        /// hand, a 0.7-1 row per bit tried (relay_clicked empty when none clicked; edge_hz 3 dB
+        /// below the passband level, empty when none); a 0.7-2 row per change (from and to:
+        /// "band N", "rx" or "tx"; settle_us in whole us); a 0.7-4 row per latch bit (latch PD13,
+        /// PG2 or PG5; bit 0-7; antenna_port ANT1, ANT2 or empty, PD13 bits 4-5 only); a 0.7-5 row
+        /// per SEND reading (levels in whole mV, empty when not read; pull_up empty or what was
+        /// used). A file of the first eight columns still serves checks 1-3.
         #[arg(long, value_name = "FILE")]
         rows: PathBuf,
         /// filter: only these tx_band entries (repeatable; all when not given).
@@ -490,7 +501,7 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
                 target,
                 &RfpathArgs { meta: meta.as_deref().expect("clap"), rows, method: check1_method.as_deref().expect("clap"), out_dir: out_dir.as_deref().expect("clap"), dry_run: *dry_run },
             ),
-            s => rfpath_test_cmd(policy, target, secret, rows, s == "filter", bands, *dry_run),
+            s => rfpath_test_cmd(policy, target, secret, rows, s, bands, *dry_run),
         },
         MeasureCmd::SensorsLog { target, out, label, rate, seconds, append } => sensors_log_cmd(policy, target, out, label, *rate, *seconds, *append),
         MeasureCmd::Flag { target, secret, cap_mw, drive_cap, raise, clear } => {
@@ -1305,42 +1316,79 @@ fn line_holding(lines: &mpsc::Receiver<String>, hold: &mut dyn FnMut() -> Result
     }
 }
 
-/// `measure rfpath --step filter|settle`: checks 1 and 2 of 0.7 with RF_PATH_TEST (0125).
+/// One rows-file line in all of ROW_COLUMNS: the fields named, the rest empty.
+fn rf_row(fields: &[(&str, &str)]) -> String {
+    g7250ctl::measure::rfpath::ROW_COLUMNS.iter().map(|k| fields.iter().find(|(n, _)| n == k).map(|(_, v)| csv_field(v)).unwrap_or_default()).collect::<Vec<_>>().join(",")
+}
+
+fn hex_bytes(p: &[u8]) -> String {
+    p.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ")
+}
+
+/// `measure rfpath --step filter|settle|atu|send`: checks 1 and 2 and steps 5 and 6 of 0.7 with
+/// RF_PATH_TEST (0125, 0127).
 #[allow(clippy::too_many_arguments)]
-fn rfpath_test_cmd(policy: Policy, target: &Target, secret: &SecretArg, rows_p: &std::path::Path, filter: bool, only: &[usize], dry_run: bool) -> Outcome {
+fn rfpath_test_cmd(policy: Policy, target: &Target, secret: &SecretArg, rows_p: &std::path::Path, step: &str, only: &[usize], dry_run: bool) -> Outcome {
     use g7250ctl::measure::{datafile, rfpath};
-    use g7250ctl::rfpathtest::{self, TestState};
+    use g7250ctl::rfpathtest::{self, LatchAct, TestState};
     let bands = record_bands(policy, target)?;
     if let Some(b) = only.iter().find(|b| **b >= bands.len()) {
         return Err((exit::USAGE, format!("--band {b}: the record has {} tx_band entries", bands.len())));
     }
-    // The plan: (state to hold while asking, what to ask, the row's fixed fields).
+    // settle and send start from check 1's confirmed bits.
+    let confirmed = || -> Result<Vec<Option<u8>>, (u8, String)> {
+        let text = std::fs::read_to_string(rows_p).map_err(|e| (exit::USAGE, format!("{}: {e} ({step} needs the rows of --step filter)", rows_p.display())))?;
+        Ok(rfpath::derive(&datafile::parse_csv(&text).map_err(at(rows_p))?, &bands).map_err(at(rows_p))?.value.chain_a_bit)
+    };
+    let none_confirmed = || (exit::STATUS, format!("{}: no band has a confirmed bit (run --step filter first)", rows_p.display()));
+    // The plan: each item holds its state while the operator answers.
     enum Item {
         Filter(rfpathtest::FilterStep),
         Change(rfpathtest::Change),
+        Latch(rfpathtest::LatchStep),
+        Send(TestState, TestState),
     }
-    let items: Vec<Item> = if filter {
-        rfpathtest::filter_plan(bands.len(), only).into_iter().map(Item::Filter).collect()
-    } else {
-        let text = std::fs::read_to_string(rows_p).map_err(|e| (exit::USAGE, format!("{}: {e} (settle needs the rows of --step filter)", rows_p.display())))?;
-        let d = rfpath::derive(&datafile::parse_csv(&text).map_err(at(rows_p))?, &bands).map_err(at(rows_p))?;
-        let plan = rfpathtest::settle_plan(&d.value.chain_a_bit);
-        if plan.is_empty() {
-            return Err((exit::STATUS, format!("{}: no band has a confirmed bit, so there is no change to time (run --step filter first)", rows_p.display())));
+    let items: Vec<Item> = match step {
+        "filter" => rfpathtest::filter_plan(bands.len(), only).into_iter().map(Item::Filter).collect(),
+        "settle" => {
+            let plan = rfpathtest::settle_plan(&confirmed()?);
+            if plan.is_empty() {
+                return Err(none_confirmed());
+            }
+            plan.into_iter().map(Item::Change).collect()
         }
-        plan.into_iter().map(Item::Change).collect()
+        "atu" => rfpathtest::atu_plan().into_iter().map(Item::Latch).collect(),
+        _ => {
+            let (rx, tx) = rfpathtest::send_plan(&confirmed()?).ok_or_else(none_confirmed)?;
+            vec![Item::Send(rx, tx)]
+        }
     };
+    // A row per item, except the reference and the clears of step 5.
+    let rows_added = items.iter().filter(|i| !matches!(i, Item::Latch(l) if !matches!(l.act, LatchAct::Set { .. }))).count();
+    let latch_note = "step 5 writes the ATU latches and no safe value is restored (0127): the radio refuses every arm until the next start, and DC power is removed before any keyed step";
     let to = target.radio()?.addr(7251);
     if dry_run {
         println!("dry run: RF_PATH_TEST (0x{:04x}) to {to}, nothing sent; each state renewed every {} ms while you answer", rfpathtest::CODE, rfpathtest::REFRESH.as_millis());
+        if step == "atu" {
+            println!("  note: {latch_note}");
+        }
         for it in &items {
             match it {
-                Item::Filter(f) => println!("  band {} ({}-{} Hz), bit {}: {} [{:02x} {:02x}]", f.band, bands[f.band].start_hz, bands[f.band].stop_hz, f.bit, f.state, f.state.frame, f.state.tr),
-                Item::Change(c) => println!("  {} -> {}: {} [{:02x} {:02x}], then {} [{:02x} {:02x}]", c.from, c.to, c.before, c.before.frame, c.before.tr, c.after, c.after.frame, c.after.tr),
+                Item::Filter(f) => println!("  band {} ({}-{} Hz), bit {}: {} [{}]", f.band, bands[f.band].start_hz, bands[f.band].stop_hz, f.bit, f.state, hex_bytes(&f.state.payload())),
+                Item::Change(c) => println!("  {} -> {}: {} [{}], then {} [{}]", c.from, c.to, c.before, hex_bytes(&c.before.payload()), c.after, hex_bytes(&c.after.payload())),
+                Item::Latch(l) => {
+                    let what = match l.act {
+                        LatchAct::Reference => "reference".to_string(),
+                        LatchAct::Set { latch, bit } => format!("{} bit {bit}", rfpathtest::LATCHES[latch]),
+                        LatchAct::Clear => "back to 0".to_string(),
+                    };
+                    println!("  {what}: {} [{}]", l.state, hex_bytes(&l.state.payload()));
+                }
+                Item::Send(rx, tx) => println!("  SEND at receive: {rx} [{}], then at transmit: {tx} [{}]", hex_bytes(&rx.payload()), hex_bytes(&tx.payload())),
             }
         }
-        println!("  end: {} [00 00]", TestState::SAFE);
-        println!("dry run: {} rows would be added to {}", items.len(), rows_p.display());
+        println!("  end: {} [{}]", TestState::SAFE, hex_bytes(&TestState::SAFE.payload()));
+        println!("dry run: {rows_added} rows would be added to {}", rows_p.display());
         return Ok(exit::OK);
     }
     let s = secret.load()?;
@@ -1357,69 +1405,115 @@ fn rfpath_test_cmd(policy: Policy, target: &Target, secret: &SecretArg, rows_p: 
         }
     });
     let fail = |e: rfpathtest::Error| (e.exit_code(), e.to_string());
+    if step == "atu" {
+        println!("note: {latch_note}");
+    }
     let mut added = 0;
     let mut run = |c: &mut Client, out: &mut std::fs::File| -> Result<bool, (u8, String)> {
+        // Ask until the answer is one `ok` takes; None on q or the end of input.
+        let ask = |c: &mut Client, state: TestState, ok: &dyn Fn(&str) -> bool, hint: &str| -> Result<Option<String>, (u8, String)> {
+            loop {
+                let Some(l) = line_holding(&lines, &mut || rfpathtest::send(c, to, &s, state)).map_err(fail)? else { return Ok(None) };
+                if l == "q" {
+                    return Ok(None);
+                }
+                if ok(&l) {
+                    return Ok(Some(l));
+                }
+                println!("  {l:?}: {hint}");
+            }
+        };
+        let any = |_: &str| true;
+        let whole = |l: &str| l.is_empty() || l.parse::<u64>().is_ok();
         for it in &items {
             let row = match it {
                 Item::Filter(f) => {
                     let up = rfpathtest::send(c, to, &s, f.state).map_err(fail)?;
                     println!("band {} ({}-{} Hz), bit {}: {} at uptime {up} us", f.band, bands[f.band].start_hz, bands[f.band].stop_hz, f.bit, f.state);
                     println!("  relay heard (its name; empty: none; q: stop)?");
-                    let Some(relay) = line_holding(&lines, &mut || rfpathtest::send(c, to, &s, f.state)).map_err(fail)? else { return Ok(false) };
-                    if relay == "q" {
-                        return Ok(false);
-                    }
+                    let Some(relay) = ask(c, f.state, &any, "")? else { return Ok(false) };
                     let mut edge = String::new();
                     if !relay.is_empty() {
                         println!("  sweep the generator: edge_hz, 3 dB below the passband level (whole Hz; empty: none)?");
-                        loop {
-                            let Some(e) = line_holding(&lines, &mut || rfpathtest::send(c, to, &s, f.state)).map_err(fail)? else { return Ok(false) };
-                            if e == "q" {
-                                return Ok(false);
-                            }
-                            if e.is_empty() || e.parse::<u64>().is_ok() {
-                                edge = e;
-                                break;
-                            }
-                            println!("  {e:?}: whole Hz, or empty");
-                        }
+                        let Some(e) = ask(c, f.state, &whole, "whole Hz, or empty")? else { return Ok(false) };
+                        edge = e;
                     }
-                    ["0.7-1".to_string(), f.band.to_string(), f.bit.to_string(), csv_field(&relay), edge, String::new(), String::new(), String::new()]
+                    rf_row(&[("check", "0.7-1"), ("band_index", &f.band.to_string()), ("bit", &f.bit.to_string()), ("relay_clicked", &relay), ("edge_hz", &edge)])
                 }
                 Item::Change(ch) => {
                     let up0 = rfpathtest::send(c, to, &s, ch.before).map_err(fail)?;
                     println!("{} -> {}: {} at uptime {up0} us. Arm the scope, then Enter to switch (q: stop)", ch.from, ch.to, ch.before);
-                    let Some(l) = line_holding(&lines, &mut || rfpathtest::send(c, to, &s, ch.before)).map_err(fail)? else { return Ok(false) };
-                    if l == "q" {
-                        return Ok(false);
-                    }
+                    let Some(_) = ask(c, ch.before, &any, "")? else { return Ok(false) };
                     let up1 = rfpathtest::send(c, to, &s, ch.after).map_err(fail)?;
                     println!("  {} at uptime {up1} us ({} us after the previous state). settle_us from the command to a stable contact (whole us; empty: skip)?", ch.after, up1.saturating_sub(up0));
-                    let us = loop {
-                        let Some(l) = line_holding(&lines, &mut || rfpathtest::send(c, to, &s, ch.after)).map_err(fail)? else { return Ok(false) };
-                        if l == "q" {
-                            return Ok(false);
-                        }
-                        if l.is_empty() || l.parse::<u32>().is_ok() {
-                            break l;
-                        }
-                        println!("  {l:?}: whole us, or empty");
-                    };
+                    let Some(us) = ask(c, ch.after, &|l: &str| l.is_empty() || l.parse::<u32>().is_ok(), "whole us, or empty")? else { return Ok(false) };
                     if us.is_empty() {
                         continue;
                     }
-                    ["0.7-2".to_string(), String::new(), String::new(), String::new(), String::new(), ch.from.clone(), ch.to.clone(), us]
+                    rf_row(&[("check", "0.7-2"), ("from", &ch.from), ("to", &ch.to), ("settle_us", &us)])
+                }
+                Item::Latch(l) => {
+                    let up = rfpathtest::send(c, to, &s, l.state).map_err(fail)?;
+                    match l.act {
+                        LatchAct::Reference => {
+                            println!("reference, all latches 0: {} at uptime {up} us. Enter to begin (q: stop)", l.state);
+                            let Some(_) = ask(c, l.state, &any, "")? else { return Ok(false) };
+                            continue;
+                        }
+                        LatchAct::Clear => {
+                            println!("  back to 0: {} at uptime {up} us", l.state);
+                            continue;
+                        }
+                        LatchAct::Set { latch, bit } => {
+                            let name = rfpathtest::LATCHES[latch];
+                            println!("{name} bit {bit}: {} at uptime {up} us", l.state);
+                            println!("  relay heard (its name; empty: none; q: stop)?");
+                            let Some(relay) = ask(c, l.state, &any, "")? else { return Ok(false) };
+                            let mut port = String::new();
+                            if latch == 0 && rfpath::ANTENNA_BITS.contains(&bit) {
+                                println!("  antenna port connected (ohmmeter, or the generator through the receive path): ANT1, ANT2 or none?");
+                                let Some(p) = ask(c, l.state, &|p: &str| rfpath::PORTS.contains(&p), "ANT1, ANT2 or none")? else { return Ok(false) };
+                                port = p;
+                            }
+                            rf_row(&[("check", "0.7-4"), ("bit", &bit.to_string()), ("relay_clicked", &relay), ("latch", name), ("antenna_port", &port)])
+                        }
+                    }
+                }
+                Item::Send(rx, txs) => {
+                    println!("SEND (0127): a passive probe of 1 MOhm or more on the rear SEND contact against the chassis, nothing else connected; TUNER and ALC free");
+                    let mut mv = Vec::new();
+                    for (st, what) in [(*rx, "receive"), (*txs, "transmit")] {
+                        let up = rfpathtest::send(c, to, &s, st).map_err(fail)?;
+                        println!("  T/R {what}: {st} at uptime {up} us. SEND level (whole mV; empty: not read; q: stop)?");
+                        let Some(v) = ask(c, st, &whole, "whole mV, or empty")? else { return Ok(false) };
+                        mv.push(v);
+                    }
+                    println!("  a pull-up used for this reading (true or false; at least 10 kOhm to at most 5 V, only when the passive reading showed no change)?");
+                    let Some(pull) = ask(c, *txs, &|p: &str| p == "true" || p == "false", "true or false")? else { return Ok(false) };
+                    let mut note = String::new();
+                    if pull == "true" {
+                        println!("  the pull-up's resistor and voltage (for note)?");
+                        let Some(n) = ask(c, *txs, &any, "")? else { return Ok(false) };
+                        note = n;
+                    }
+                    println!("  the T/R line SEND follows (PF4, PF6, PC7, PH11; empty: none found)?");
+                    let Some(line) = ask(c, *txs, &|p: &str| p.is_empty() || rfpath::SEND_LINES.contains(&p), "PF4, PF6, PC7, PH11, or empty")? else { return Ok(false) };
+                    rf_row(&[("check", "0.7-5"), ("send_line", &line), ("send_mv_rx", &mv[0]), ("send_mv_tx", &mv[1]), ("pull_up", &pull), ("note", &note)])
                 }
             };
-            writeln!(out, "{}", row.join(",")).and_then(|_| out.sync_all()).map_err(|e| (exit::ERROR, format!("{}: {e}", rows_p.display())))?;
+            writeln!(out, "{row}").and_then(|_| out.sync_all()).map_err(|e| (exit::ERROR, format!("{}: {e}", rows_p.display())))?;
             added += 1;
         }
         Ok(true)
     };
     let r = run(&mut c, &mut out);
-    // Always end with frame 0, T/R 0 (0125); the radio returns to safe levels within 2 s anyway.
+    // Always end with frame 0, T/R 0 in the 2-byte form (0125); a 5-byte command never ends the
+    // test state (c54361ab). The radio returns to safe levels within 2 s anyway.
     let end = rfpathtest::send(&mut c, to, &s, TestState::SAFE);
     println!("{added} rows added to {}; ended with {}", rows_p.display(), TestState::SAFE);
+    if step == "atu" {
+        println!("note: {latch_note}");
+    }
     let done = r?;
     end.map_err(fail)?;
     if !done {

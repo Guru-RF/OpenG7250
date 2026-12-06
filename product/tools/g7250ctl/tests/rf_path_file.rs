@@ -62,7 +62,8 @@ fn the_record_of_step_3b_and_its_dry_run() {
     assert!(v.get("source").is_none(), "{j}");
     assert!(j.contains("\"value\": {\"chain_a_bit\":[1],\"t_settle_us\":6710,\"recommand_before_settled\":0,\"mode\":1,\"p_rf_off_mw\":0,\"t_rf_off_us\":92040}"), "{j}");
     assert!(j.contains("{\"check\":\"0.7-1\",\"band_index\":0,\"band_start_hz\":7000000,\"band_stop_hz\":7200000,\"bit\":1,\"relay_clicked\":\"K2 (40 m LPF)\",\"edge_hz\":8100000,\"used\":true}"), "{j}");
-    assert!(j.contains("\"relay_clicked\":null,\"edge_hz\":8100000,\"used\":false"), "{j}");
+    // No relay: "" (spec c54361ab).
+    assert!(j.contains("\"relay_clicked\":\"\",\"edge_hz\":8100000,\"used\":false"), "{j}");
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl")).args(["measure", "check"]).arg(&f[0]).output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
     std::fs::remove_dir_all(&dir).unwrap();
@@ -89,5 +90,30 @@ fn a_row_that_does_not_parse_is_a_usage_error() {
     let (code, text) = rfpath(offset, &dir, &["--dry-run"]);
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("band_index \"1\": an integer 0-0"), "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn steps_5_and_6_go_into_the_file_as_facts() {
+    let offset = fake(Some("7250-0042"));
+    let dir = scratch("facts");
+    let h = "check,band_index,bit,relay_clicked,edge_hz,from,to,settle_us,latch,antenna_port,send_line,send_mv_rx,send_mv_tx,pull_up,note\n";
+    std::fs::write(
+        dir.join("rows.csv"),
+        format!("{h}0.7-1,0,1,K2,8100000,,,,,,,,,,\n0.7-2,,,,,rx,tx,6100,,,,,,,\n0.7-2,,,,,tx,rx,5900,,,,,,,\n0.7-4,,4,K20,,,,,PD13,ANT2,,,,,\n0.7-4,,0,,,,,,PG2,,,,,,\n0.7-5,,,,,,,,,,PF6,0,4980,false,\n"),
+    )
+    .unwrap();
+    let (code, text) = rfpath(offset, &dir, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    // The same value and bytes as without them: facts for the HIS, judged by no check (0127).
+    assert!(text.contains("P-RF-2 00001a3600, P-RF-3 010000000000016788"), "{text}");
+    let f = files(&dir.join("3b"));
+    let j = std::fs::read_to_string(&f[0]).unwrap();
+    assert!(j.contains("{\"check\":\"0.7-4\",\"latch\":\"PD13\",\"bit\":4,\"relay_clicked\":\"K20\",\"antenna_port\":\"ANT2\",\"used\":false}"), "{j}");
+    assert!(j.contains("{\"check\":\"0.7-4\",\"latch\":\"PG2\",\"bit\":0,\"relay_clicked\":\"\",\"used\":false}"), "{j}");
+    assert!(j.contains("{\"check\":\"0.7-5\",\"send_line\":\"PF6\",\"send_mv_rx\":0,\"send_mv_tx\":4980,\"pull_up\":false,\"note\":null,\"used\":false}"), "{j}");
+    assert!(!j.contains("\"id\": \"0.7-4\"") && !j.contains("\"id\": \"0.7-5\""), "no check of their own");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl")).args(["measure", "check"]).arg(&f[0]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
     std::fs::remove_dir_all(&dir).unwrap();
 }

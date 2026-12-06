@@ -579,7 +579,7 @@ mod tests {
     fn rf_path_file(rows_body: &str) -> (String, String) {
         let unit = Unit { mac: "0200000000aa".into(), serial: "7250-0042".into(), fw_version: 1, beta: 1, version_string: "1.2.300".into() };
         let meta = parse_meta("operator = ON8ST\nequipment = scope, M, 1, 2026-06-01\n").unwrap();
-        let rows = crate::measure::datafile::parse_csv(&format!("{}\n{rows_body}", rfpath::ROW_COLUMNS.join(","))).unwrap();
+        let rows = crate::measure::datafile::parse_csv(&format!("{}\n{rows_body}", rfpath::ROW_COLUMNS[..rfpath::NEEDED_COLUMNS].join(","))).unwrap();
         let bands = [rfpath::Band { start_hz: 7_000_000, stop_hz: 7_200_000 }, rfpath::Band { start_hz: 14_000_000, stop_hz: 14_350_000 }];
         let d = rfpath::derive(&rows, &bands).unwrap();
         let f = File { parameter: rfpath::PARAMETER, kind: "board", section: rfpath::SECTION, unit: &unit, start: 1_797_328_800, meta: &meta, source: "", readings: &d.readings, value: d.value.json(), checks: &d.checks, encoded: None };

@@ -476,9 +476,9 @@ bytes for the spec change and writes nothing to the radio, and the file has no `
     - 3-sensors: a row for every listed sensor;
     - 3-rules: Table P-4.
 
-### P-RF-path: the unkeyed RF-path checks (protocol 0.7, 0123, 0125)
+### P-RF-path: the unkeyed RF-path checks (protocol 0.7, 0123, 0125, 0127)
 
-`measure rfpath HOST --step filter|settle|record --rows ROWS.csv [--dry-run] ...` runs
+`measure rfpath HOST --step filter|settle|atu|send|record --rows ROWS.csv [--dry-run] ...` runs
 protocol 0.7. It is step 3b of the RUNBOOK. Its values go into a measurement build (never a
 release), so the record is a board value and nothing of it is written to the radio. The fields are
 spec's (spec/draft b00262a7).
@@ -489,8 +489,12 @@ spec's (spec/draft b00262a7).
     reset or other management request except `GET_CHALLENGE` and the reads (spec 92bc86df). So
     the tool renews it (challenge, then command) every second while it waits for you, and sends
     no `END_WRITE_SESSION`, which would end it.
-  - Refusals: 57 in a P2 session, 50 armed or keyed, 58 updating, 48 under the measurement flag,
-    17 for a wrong length.
+  - Refusals: 57 in a P2 session, 50 armed or keyed, 58 updating, 48 under the measurement flag
+    (or a T/R state not allowed), 17 for a wrong length.
+  - The 5-byte form (0127): the frame, T/R 0, then the ATU latches PD13, PG2 and PG5. No safe
+    latch value is restored, and a 5-byte command never ends the test state (spec c54361ab).
+    After it, the radio refuses every arm until the next start, and DC power is removed before
+    any keyed step.
   - The protocol crate has no `Command` for it yet, so it goes by its code.
 - **`--step filter --secret-file F [--band N]...`** (check 1): each band, each bit 0-6, frame
   with that bit and T/R 0. You type the relay heard and the edge; each becomes a `0.7-1` row.
@@ -498,12 +502,26 @@ spec's (spec/draft b00262a7).
   between adjacent confirmed bands, then receive to transmit (chain A bit 7, T/R 1) and back, as
   a pair of commands. Enter switches; both uptimes are printed for the scope. You type the settle
   time; each becomes a `0.7-2` row.
-- Both always end with frame 0, T/R 0. `--dry-run` prints the command sequence and sends nothing
-  (no secret needed).
-- **The rows** (`check,band_index,bit,relay_clicked,edge_hz,from,to,settle_us`; typed by hand
-  too): `0.7-1` per bit tried (the relay that clicked, empty: none; the edge 3 dB below the
-  passband level, empty: none); `0.7-2` per change (`band N`, `rx` or `tx`; whole µs). The data
-  file adds each band's `band_start_hz` and `band_stop_hz` from the record.
+- **`--step atu --secret-file F`** (step 5, 0127; after checks 1-3): a reference with all three
+  latches at 0. Then, per latch and bit, that bit set alone and all three back to 0, so that each
+  command changes one bit only. At each set you type the relay heard and, for PD13 bits 4-5, the
+  antenna port (ANT1, ANT2 or none); each set becomes a `0.7-4` row. It says the power-off rule
+  before and after.
+- **`--step send --secret-file F`** (step 6, 0127): check 2's receive and transmit states on the
+  first confirmed band, in the 2-byte form, while a passive probe watches the rear SEND contact.
+  You type both levels (whole mV), whether a pull-up was used (true/false, with its resistor and
+  voltage), and the T/R line SEND follows (PF4, PF6, PC7, PH11, or empty); a `0.7-5` row.
+- Every step always ends with the 2-byte frame 0, T/R 0. `--dry-run` prints the command sequence
+  with each payload's bytes and sends nothing (no secret needed).
+- **The rows** (`check,band_index,bit,relay_clicked,edge_hz,from,to,settle_us,latch,
+  antenna_port,send_line,send_mv_rx,send_mv_tx,pull_up,note`; typed by hand too; a file of the
+  first eight columns still serves checks 1-3):
+  - `0.7-1` per bit tried (the relay that clicked, empty: none; the edge 3 dB below the passband
+    level, empty: none);
+  - `0.7-2` per change (`band N`, `rx` or `tx`; whole µs);
+  - `0.7-4` per latch bit set, and `0.7-5` per SEND reading.
+  The data file adds each band's `band_start_hz` and `band_stop_hz` from the record. A relay that
+  did not click is `""`.
 - **`--step record --meta meta.txt --check1-method receive_path|power_meter --out-dir DIR`:** the
   data file.
   - **0.7-1, one per band:** a bit is confirmed when a relay clicked for it and its edge is at or
@@ -518,6 +536,8 @@ spec's (spec/draft b00262a7).
     encodings (P-RF-2: `t_settle` u32 µs and re-command 0; P-RF-3: mode 1, `P_rf_off` 0,
     `t_rf_off` u32 µs). fw builds them in unchanged, with P-RF-1 from `chain_a_bit`. The file has
     no `source` (no raw words) and carries `check1_method`. `measure check` judges all of it.
+  - **`0.7-4` and `0.7-5`** are readings only: hardware facts for the HIS (through the gate), not
+    in `value` or `encoded`, and judged by no check. `pull_up` is a JSON boolean.
   - With `--dry-run`, the checks and the value are printed and no file is written.
 
 ### P-SEN-3: RF while not keyed (protocol 4)

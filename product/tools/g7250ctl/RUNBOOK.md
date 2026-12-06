@@ -74,7 +74,7 @@ out of every `--freq` of the keyed steps.
 | 2a | DDC0 rate and receive levels | receive only | with P-RX-2 | `p2 rate HOST`, `measure rxlevel` | phases 2, 4a |
 | 3 | P-SEN-1 supply constant (2.2) | none | measurement or release | `measure supply HOST --out supply.csv`, then `measure sen1-file HOST --meta meta.txt --supply supply.csv --out-dir 2.2-check` (fails until step 7: no power readings) | phase 3a |
 | 3a | Dry run of the keyed steps | none | measurement | `measure pwr` without `--key`, then each keyed line of steps 6 to 8 with `--dry-run` added | phase 5 |
-| 3b | Unkeyed RF-path checks (spec step 0, 0.7; 0123): the filter bit per band, relay settle, guard time; then fw builds the values into the measurement build, which is flashed | none: relays driven unkeyed, no drive, bias 0 | measurement, flag cleared | `measure rfpath HOST --step filter`, then `--step settle` (`RF_PATH_TEST`, 0125; each first with `--dry-run`), with the generator and the scope; then `--step record --out-dir 3b` | phase 5a |
+| 3b | Unkeyed RF-path checks (spec step 0, 0.7; 0123): the filter bit per band, relay settle, guard time; then fw builds the values into the measurement build, which is flashed | none: relays driven unkeyed, no drive, bias 0 | measurement, flag cleared | `measure rfpath HOST --step filter`, then `--step settle` (`RF_PATH_TEST`, 0125; each first with `--dry-run`), with the generator and the scope; then `--step atu` (the ATU latches, 0127; DC power removed after it, before any keyed step) and `--step send` (a passive probe on SEND); then `--step record --out-dir 3b` | phase 5a |
 | - | **Before step 4** | - | - | all three hold: P-SYS-1 shown or mitigated (0093); ON8ST's go for keying (E-GO); the HIS pin facts fw's key sequence needs (E-PINS: SEND, the chain B TX bits, the transmit enable, PA10; step 1a feeds them, through the HIS) | phase 6 |
 | 4 | P-PWR-5 bias (6.1) | keyed, zero I&Q | measurement, cap 5 W | `calibration add --entry P-PWR-5=...` between keyed steps (a measurement build keys with the stored P-PWR-5, 0112); no logging command yet | phase 6 |
 | 5 | P-SEN-3 leakage (4) | keyed, zero I&Q | measurement, cap 5 W | `measure sensors-log --out p-sen-3.csv --label 4.1-B` beside each band's key, `--label 4.2` unkeyed, `--label 4.3 --seconds 600`, each after the first with `--append`; the analyser and scope readings typed into their files | phase 6 |
@@ -355,7 +355,8 @@ after it has passed and its values run in the measurement build on the radio.
   - the measurement build with its flag cleared (`measure flag --clear`), no P2 session open;
     nothing keyed, no drive, the PA bias at 0;
   - dummy loads on both antenna ports, no antenna, nothing on the rear SEND, TUNER and ALC
-    contacts (one T/R line is likely SEND; 0125);
+    contacts (one T/R line is likely SEND; 0125). The one exception is step 6 (0127): a passive
+    probe on SEND;
   - a signal generator at a low level and the receive path or a power meter (check 1); a scope
     on the relay lines, and on a relay contact where it can be reached (check 2).
 - **Checks** (0.7):
@@ -368,12 +369,18 @@ after it has passed and its values run in the measurement build on the radio.
      command to a stable contact. The provisional `t_settle` is that time + 10 %.
   3. **Guard time.** The provisional `t_rf_off` = 98.75 ms − the provisional `t_settle` (P-RF-3
      mode 1).
+  4. (Step 5, 0127.) **The ATU and antenna latches**, after checks 1 to 3: per latch bit, the
+     relay that clicks and, for PD13 bits 4-5, the antenna port that connects. These are hardware
+     facts for the HIS, not values.
+  5. (Step 6, 0127.) **The SEND contact:** which T/R line the rear SEND follows.
 - **How the frame and the T/R lines are driven unkeyed:** `RF_PATH_TEST` (0x0071, 0125), an
   authenticated command of the measurement build only. It sets one test state, the chain A frame
   and the T/R state, with the PA DAC held in reset (no drive, no bias). The state ends after 2 s
   unless renewed, on frame 0 with T/R 0, and on any session, fault, reset or other management
-  request except `GET_CHALLENGE` and the reads. The radio refuses it in a P2 session (57), armed or keyed (50),
-  updating (58), and under the measurement flag (48).
+  request except `GET_CHALLENGE` and the reads. The radio refuses it in a P2 session (57),
+  armed or keyed (50), updating (58), and under the measurement flag (48). Its 5-byte form
+  (0127, T/R 0 only) also writes the ATU latches PD13, PG2 and PG5. No safe latch value is
+  known, so none is restored.
 - **Check 1:** `g7250ctl measure rfpath HOST --step filter --rows rf-path.csv --secret-file F`
   (`--band N` for some bands only). Run it with `--dry-run` first: it prints every command and
   sends nothing. For each band and each bit 0 to 6, it selects the bit (T/R 0), renewed every
@@ -386,8 +393,29 @@ after it has passed and its values run in the measurement build on the radio.
   first state; arm the scope and press Enter; it sets the second and prints both uptimes from the
   replies, to align the scope. Type the time from the command to a stable contact in whole µs
   (empty: skip). Each becomes a `0.7-2` row.
-- Both steps always end with frame 0, T/R 0. A row can also be typed into `rf-path.csv` by hand
-  (columns `check,band_index,bit,relay_clicked,edge_hz,from,to,settle_us`).
+- **Step 5, the latches:** `g7250ctl measure rfpath HOST --step atu --rows rf-path.csv
+  --secret-file F`, first with `--dry-run`, after checks 1 to 3.
+  - It sends a reference with all three latches at 0. Then, for each latch and bit, it sets that
+    bit alone and sets all three back to 0, so that each command changes one bit only (frame 0,
+    T/R 0).
+  - At each set, type the relay you heard (empty: none). For PD13 bits 4-5, also type the antenna
+    port that connects: ANT1, ANT2 or none (an ohmmeter, or the generator through the receive
+    path as in check 1). Each set becomes a `0.7-4` row.
+  - **After step 5 the radio refuses every arm until the next start, and DC power is removed
+    before any keyed step** (0127; the operator's rule, since no register can prove it).
+- **Step 6, SEND:** a passive probe of 1 MΩ or more on the rear SEND contact against the chassis,
+  with nothing else connected; TUNER and ALC stay free. `g7250ctl measure rfpath HOST --step send
+  --rows rf-path.csv --secret-file F`, first with `--dry-run`.
+  - It holds check 2's receive state, then its transmit state, on the first confirmed band (no
+    latch written). Type the SEND level at each in whole mV, then whether a pull-up was used.
+  - Only if the passive reading shows no change, run it again with a pull-up of at least 10 kΩ to
+    at most 5 V from a bench supply: answer true and type the resistor and voltage.
+  - Last, type the T/R line SEND follows: PF4, PF6, PC7, PH11, or empty for none. Each run is a
+    `0.7-5` row.
+- Every step always ends with frame 0, T/R 0 in the 2-byte form. A row can also be typed into
+  `rf-path.csv` by hand (columns `check,band_index,bit,relay_clicked,edge_hz,from,to,settle_us,
+  latch,antenna_port,send_line,send_mv_rx,send_mv_tx,pull_up,note`; a file of the first eight
+  columns still serves checks 1-3).
 - **Record:** `g7250ctl measure rfpath HOST --step record --rows rf-path.csv --meta meta.txt
   --check1-method receive_path --out-dir 3b` (`power_meter` if check 1 used one). Run it with
   `--dry-run` first: the checks and the value are printed and nothing is written. It reads the
@@ -400,17 +428,26 @@ after it has passed and its values run in the measurement build on the radio.
   - `t_settle` = the longest settle × 1.1 rounded up; `t_rf_off` = 98 750 µs − `t_settle`.
   - On a pass it prints P-RF-2 and P-RF-3 as bytes for fw's build, and the bit per band. Check
     the file with `measure check`.
+  - The `0.7-4` and `0.7-5` rows go into the file as readings only. They are not in the value or
+    the bytes, and no check judges them. They are hardware facts: the file goes to the RE side for
+    the HIS, through the gate, and P-ATU-1 and P-ANT-1 are fixed later from the cleared HIS
+    (0122).
 - **Then:** fw builds the three values into the measurement build (never a release), and it is
-  flashed. Run phase 1 (`check HOST`) on it, then `preflight HOST --rf-path 3b/FILE` (the keyed
-  protocols "can start", the bands left not keyable named), before phase 6. If the stored set holds a P-RF-2,
-  the build uses that `t_settle` instead, with its own guard time (Annex P "Measurement build").
+  flashed. After step 5, remove DC power once it is flashed: a reset does not clear the latches
+  (0127 item 4). Run
+  phase 1 (`check HOST`) on it, then `preflight HOST --rf-path 3b/FILE` (the keyed protocols
+  "can start", the bands left not keyable named), before phase 6. If the stored set holds a
+  P-RF-2, the build uses that `t_settle` instead, with its own guard time (Annex P "Measurement
+  build").
 - **STOP:**
   - the provisional `t_rf_off` is not above 0 (`t_settle` of 98.75 ms or more): stop and report;
   - anything keyed, the bias above 0, or RF at the dummy loads during the checks;
   - a band whose bit is not confirmed: not a stop of the day, but that band stays not keyable.
-    Leave it out of phase 6.
-- **Way back:** nothing is stored on the radio. The measurement build with the values is never
-  a release; the day's release build goes back at the end of the session as before.
+    Leave it out of phase 6;
+  - after step 5, any keyed step before DC power was removed.
+- **Way back:** nothing is stored on the radio, but the latches keep step 5's last value until DC
+  power is removed. The measurement build with the values is never a release; the day's release
+  build goes back at the end of the session as before.
 
 ---
 

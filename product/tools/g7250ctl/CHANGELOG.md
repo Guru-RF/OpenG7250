@@ -215,7 +215,11 @@ ON8ST accepted 0084-0115 as the answer sheet recommended. In ctl:
   - `--dry-run` sends and writes nothing, and `measure check` knows the form.
   - `preflight` lists 0.7 after 2.2, and every keyed protocol "waits on step 3b" until
     `--rf-path FILE` names 3b's passing file, once fw's build with its values runs; it then names
-    the bands step 3b left not keyable (this commit).
+    the bands step 3b left not keyable (62f248f).
+  - 0127 (spec 47d9333e, c54361ab): `--step atu` (step 5, the ATU latches with the 5-byte
+    `RF_PATH_TEST`; one bit changed per command; the power-off rule said before and after) and
+    `--step send` (step 6, SEND at receive and transmit). Their `0.7-4` and `0.7-5` rows go into
+    the file as readings only. A relay that did not click is now `""` (this commit).
 - **0111:** `net-check` takes a link-local radio as reachable from any source on its link
   (4c91fe3).
 - **0095, 0106, O6, 0094 (b), 0112:** the encodings are in Table P-1. The texts of preflight,

@@ -55,7 +55,7 @@ fn a_test_state_on_the_wire() {
 
 #[test]
 fn the_refusals_say_why() {
-    for (status, why) in [(16u16, "not a measurement build"), (57, "a P2 session runs"), (50, "armed or keyed"), (58, "an update runs"), (48, "measure flag --clear"), (17, "not the two bytes")] {
+    for (status, why) in [(16u16, "not a measurement build"), (57, "a P2 session runs"), (50, "armed or keyed"), (58, "an update runs"), (48, "measure flag --clear"), (17, "neither 2 nor 5 bytes")] {
         let (to, _seen) = rf_radio(status);
         let e = rfpathtest::send(&mut client(), to, &secret(), TestState::filter(0)).unwrap_err();
         assert!(e.to_string().contains(why), "{status}: {e}");
@@ -175,11 +175,99 @@ fn the_filter_step_holds_each_state_and_ends_safe() {
     assert_eq!(got.last().unwrap().as_slice(), [0, 0], "ends with frame 0, T/R 0: {got:?}");
     assert!(got.iter().any(|p| p.as_slice() == [0x08, 0]) && !got.iter().any(|p| p.as_slice() == [0x10, 0]), "stopped at bit 3's prompt: {got:?}");
     let rows = std::fs::read_to_string(dir.join("rows.csv")).unwrap();
-    assert_eq!(rows, "check,band_index,bit,relay_clicked,edge_hz,from,to,settle_us\n0.7-1,0,0,\"K2, 40 m\",8100000,,,\n0.7-1,0,1,,,,,\n0.7-1,0,2,,,,,\n");
+    assert_eq!(rows, format!("{HEADER}\n0.7-1,0,0,\"K2, 40 m\",8100000,,,,,,,,,,\n0.7-1,0,1,,,,,,,,,,,,\n0.7-1,0,2,,,,,,,,,,,,\n"));
     assert!(text.contains("3 rows added") && text.contains("stopped before the end"), "{text}");
     // The rows make a record: band 0 on bit 0.
     let csv = g7250ctl::measure::datafile::parse_csv(&rows).unwrap();
     let d = g7250ctl::measure::rfpath::derive(&csv, &[g7250ctl::measure::rfpath::Band { start_hz: 7_000_000, stop_hz: 7_200_000 }]).unwrap();
     assert_eq!(d.value.chain_a_bit, vec![Some(0)]);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+const HEADER: &str = "check,band_index,bit,relay_clicked,edge_hz,from,to,settle_us,latch,antenna_port,send_line,send_mv_rx,send_mv_tx,pull_up,note";
+
+#[test]
+fn the_dry_runs_of_steps_5_and_6() {
+    let offset = fake(Some("7250-0042"));
+    let dir = scratch("dry56");
+    // Step 5 (0127): the reference, then each bit set alone and cleared; frame 0, T/R 0.
+    let (code, text) = rfpath(offset, &dir, &["--step", "atu", "--dry-run"]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("no safe value is restored (0127): the radio refuses every arm until the next start, and DC power is removed before any keyed step"), "{text}");
+    assert!(text.contains("  reference: frame 0x00, T/R receive, PD13 0x00, PG2 0x00, PG5 0x00 [00 00 00 00 00]"), "{text}");
+    assert!(text.contains("  PD13 bit 0: frame 0x00, T/R receive, PD13 0x01, PG2 0x00, PG5 0x00 [00 00 01 00 00]\n  back to 0: "), "{text}");
+    assert!(text.contains("  PG5 bit 7: frame 0x00, T/R receive, PD13 0x00, PG2 0x00, PG5 0x80 [00 00 00 00 80]"), "{text}");
+    assert!(text.contains("end: frame 0x00, T/R receive [00 00]") && text.contains("24 rows would be added"), "{text}");
+    // Step 6: check 2's receive and transmit states on the first confirmed band, 2-byte form.
+    let (code, text) = rfpath(offset, &dir, &["--step", "send", "--dry-run"]);
+    assert_eq!(code, Some(2), "{text}");
+    std::fs::write(dir.join("rows.csv"), "check,band_index,bit,relay_clicked,edge_hz,from,to,settle_us\n0.7-1,0,1,K2,8100000,,,\n").unwrap();
+    let (code, text) = rfpath(offset, &dir, &["--step", "send", "--dry-run"]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("SEND at receive: frame 0x02, T/R receive [02 00], then at transmit: frame 0x82, T/R transmit [82 01]"), "{text}");
+    assert!(!files_in(&dir).iter().any(|f| f != "rows.csv"), "a dry run writes nothing");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn files_in(d: &std::path::Path) -> Vec<String> {
+    std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect()
+}
+
+/// Run a step against the fake measurement build with the operator's input; (exit, output, the
+/// RF_PATH_TEST payloads, the rows file).
+fn run_step(step: &str, rows: Option<&str>, input: &[u8]) -> (Option<i32>, String, Vec<Vec<u8>>, String) {
+    let (offset, got) = rf_unit();
+    let dir = scratch(step);
+    std::fs::write(dir.join("secret.txt"), "ab".repeat(32)).unwrap();
+    if let Some(r) = rows {
+        std::fs::write(dir.join("rows.csv"), r).unwrap();
+    }
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl"))
+        .args(["measure", "rfpath", "127.0.0.1", "--port-offset", &offset.to_string(), "--rows", "rows.csv", "--step", step, "--secret-file", "secret.txt"])
+        .current_dir(&dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input).unwrap();
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let rows = std::fs::read_to_string(dir.join("rows.csv")).unwrap_or_default();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let got = got.lock().unwrap().clone();
+    (out.status.code(), text, got, rows)
+}
+
+#[test]
+fn step_5_changes_one_latch_bit_per_command_and_records_the_set() {
+    // Begin; PD13 bits 0-3: K11, then nothing; bit 4: K14 and ANT2 (after one wrong answer); q.
+    let (code, text, got, rows) = run_step("atu", None, b"\nK11\n\n\n\nK14\nANT9\nANT2\nq\n");
+    assert_eq!(code, Some(0), "{text}");
+    let five: Vec<&Vec<u8>> = got.iter().filter(|p| p.len() == 5).collect();
+    assert_eq!(five[0].as_slice(), [0, 0, 0, 0, 0], "the reference first: {got:?}");
+    assert_eq!(&five[1..4].iter().map(|p| p.as_slice()).collect::<Vec<_>>(), &[&[0u8, 0, 1, 0, 0][..], &[0, 0, 0, 0, 0], &[0, 0, 2, 0, 0]], "set, clear, set: {got:?}");
+    assert!(got.iter().any(|p| p.as_slice() == [0, 0, 0x20, 0, 0]) && !got.iter().any(|p| p.as_slice() == [0, 0, 0x40, 0, 0]), "q at bit 5's prompt: {got:?}");
+    assert_eq!(got.last().unwrap().as_slice(), [0, 0], "ends with the 2-byte frame 0, T/R 0: {got:?}");
+    assert!(text.contains("\"ANT9\": ANT1, ANT2 or none"), "{text}");
+    assert!(text.matches("DC power is removed before any keyed step").count() >= 2, "said before and after: {text}");
+    assert_eq!(rows, format!("{HEADER}\n0.7-4,,0,K11,,,,,PD13,,,,,,\n0.7-4,,1,,,,,,PD13,,,,,,\n0.7-4,,2,,,,,,PD13,,,,,,\n0.7-4,,3,,,,,,PD13,,,,,,\n0.7-4,,4,K14,,,,,PD13,ANT2,,,,,\n"));
+}
+
+#[test]
+fn step_6_reads_send_at_receive_and_transmit() {
+    let rows = format!("{HEADER}\n0.7-1,0,1,K2,8100000,,,,,,,,,,\n");
+    let (code, text, got, out) = run_step("send", Some(&rows), b"0\n4980\nfalse\nPF6\n");
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("a passive probe of 1 MOhm or more on the rear SEND contact"), "{text}");
+    assert!(got.iter().all(|p| p.len() == 2), "no latch written: {got:?}");
+    assert!(got.iter().any(|p| p.as_slice() == [0x02, 0]) && got.iter().any(|p| p.as_slice() == [0x82, 1]), "{got:?}");
+    assert_eq!(got.last().unwrap().as_slice(), [0, 0]);
+    assert_eq!(out, format!("{rows}0.7-5,,,,,,,,,,PF6,0,4980,false,\n"));
+    // With a pull-up, the resistor and voltage go into note.
+    let (code, text, _, out) = run_step("send", Some(&rows), b"\n\ntrue\n10k to 5 V\n\n");
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(out, format!("{rows}0.7-5,,,,,,,,,,,,,true,10k to 5 V\n"));
 }
