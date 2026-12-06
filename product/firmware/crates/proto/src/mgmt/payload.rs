@@ -903,8 +903,9 @@ pub fn well_formed(cmd: super::Command, p: &[u8]) -> bool {
         // 0105 (spec/draft a321d95): the power cap, u32 mW PEP (0 clears the flag), then the
         // drive cap, u8 0-255: 5 bytes.
         C::SetMeasurementFlag => p.len() == 5,
-        // 0125 (spec/draft 6ea0210): the chain A frame (u8) and the T/R state (u8): 2 bytes.
-        C::RfPathTest => p.len() == 2,
+        // 0125 (spec/draft 6ea0210): the chain A frame (u8) and the T/R state (u8): 2 bytes; 0127
+        // (47d9333): or 5, with the ATU latch values PD13, PG2, PG5.
+        C::RfPathTest => p.len() == 2 || p.len() == 5,
         _ => true,
     }
 }

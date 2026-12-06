@@ -32,6 +32,12 @@ pub fn set_bias() -> Option<[u16; 3]> {
 /// request and every pass of the net loop. `config` is the stored configuration (the band limits
 /// the power cap tightens).
 pub fn sync(p2: &mut crate::p2::P2, server: &mut Server<g7250_board::logmem::Mem>, config: &[u8]) {
+    // 0127 (a): the ATU latches were written (RF_PATH_TEST, 5 bytes): every arm NOT_CALIBRATED
+    // and ATU_STATE 5 until the next start (TxCore's flag, RAM only).
+    if server.atu_latches_written() && !p2.tx.atu_latches_dirty() {
+        p2.tx.atu_latches_written();
+        g7250_board::println!("app: ATU latches written: no arm until the next start");
+    }
     // The TX core dropped the flag (a session end or a fault entry): so does everything else.
     if p2.key.measurement().is_some() && !p2.tx.measurement_active() {
         server.clear_measurement();

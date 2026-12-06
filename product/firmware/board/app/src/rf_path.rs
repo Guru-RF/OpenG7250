@@ -17,6 +17,10 @@
 //! - PB14 (the PA DAC's RESET) is never touched: held low, drive and bias at VrefL, the whole
 //!   time. The TX path check judges it and the bias channels alone while the state stands
 //!   (g7250_board::safe::set_rf_path_test).
+//! - 0127 (a), the 5-byte form: after chain A, the ATU latches PD13, PG2, PG5, one byte each on
+//!   SPI1 (MSB first, mode 0) and one pulse of its strobe (inactive high, rising edge latches),
+//!   directly after that byte. No safe value is known, so none is restored at the end; the
+//!   strobes stay inactive (HIS 85 "ATU latch frames"). The values are written as given.
 //! - The end: PA10 high first (all of chain A's outputs off), chain A cleared (0x00 latched), the
 //!   T/R lines at their receive levels, PB14 last (Table A3-6b order, `TX_PATH_PINS`).
 
@@ -27,7 +31,7 @@ use embassy_stm32::spi::{BitOrder, Config, MODE_0, Spi};
 use embassy_stm32::time::Hertz;
 use g7250_board::safe;
 use g7250_radio::rf_path_test::{Pins, Sequencer};
-use g7250_safety::safe_state::{CHAIN_A_LATCH, CHAIN_A_OE, TR_LINES, TX_PATH_PINS};
+use g7250_safety::safe_state::{ATU_STROBES, CHAIN_A_LATCH, CHAIN_A_OE, TR_LINES, TX_PATH_PINS};
 
 /// The T/R lines' transmit levels, in the order of [`TR_LINES`] ([HIS] HIS 85 "Keying":
 /// PF4 low; PF6, PC7, PH11 high; PROBABLE).
@@ -89,6 +93,22 @@ impl Pins for Board {
         safe::drive(CHAIN_A_LATCH.0, CHAIN_A_LATCH.1, false);
         cortex_m::asm::delay(64); // 1 us at 64 MHz
         safe::drive(CHAIN_A_LATCH.0, CHAIN_A_LATCH.1, true);
+    }
+
+    fn atu_latch(&mut self, i: usize, value: u8) {
+        // 0127 (a): one byte on SPI1, then one strobe pulse (active low, rising edge latches;
+        // [HIS] HIS 85 "ATU latch frames"), directly after it, nothing else on SPI1 between. The
+        // strobe ends inactive (high), as the safe state holds it. Unkeyed, PB14 held: no RF
+        // drive while the relays switch.
+        let Some(&(port, pin)) = ATU_STROBES.get(i) else { return };
+        let _ = self.spi.blocking_write(&[value]);
+        let mut n = 0u32;
+        while !embassy_stm32::pac::SPI1.sr().read().txc() && n < 100_000 {
+            n += 1;
+        }
+        safe::drive(port, pin, false);
+        cortex_m::asm::delay(64); // 1 us at 64 MHz
+        safe::drive(port, pin, true);
     }
 
     fn tr_lines(&mut self, tx: bool) {

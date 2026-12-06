@@ -1726,6 +1726,35 @@ mod tests {
         (tx, k, rf)
     }
 
+    /// 0127: after an `RF_PATH_TEST` wrote the ATU latches (no safe value is known to restore),
+    /// every arm gets `NOT_CALIBRATED` and `ATU_STATE` reads 5 until the next start, even with a
+    /// complete calibration set with P-ATU-1 and with the measurement flag.
+    #[cfg(feature = "measurement")]
+    #[test]
+    fn after_the_atu_latches_are_written_every_arm_is_not_calibrated_and_atu_state_is_5_0127() {
+        let m = Measured { atu: Some(crate::tx::AtuParams { time_limit_ms: 1000 }), ..measured() };
+        let a = ArmContext { run: true, watchdog_ok: true, level1_active: true, mode_class_declared: true, ..Default::default() };
+        let k = KeyPath::new();
+        // Before: the set arms and ATU_STATE is the key path's own.
+        let mut tx = TxCore::new(1, &m);
+        assert_ne!(k.atu_state(&tx), ATU_UNKNOWN as u32);
+        tx.atu_latches_written();
+        assert!(tx.atu_latches_dirty());
+        assert_eq!(k.atu_state(&tx), ATU_UNKNOWN as u32, "ATU_STATE 5");
+        let v = tx.token() ^ ARM_MAGIC;
+        assert_eq!(tx.write_tx_arm(v, &a, &mut Rf::default()), ArmOutcome::Rejected(Refusal::NotCalibrated));
+        // The measurement flag's provisional values do not lift it.
+        tx.set_measurement(true);
+        let v = tx.token() ^ ARM_MAGIC;
+        assert_eq!(tx.write_tx_arm(v, &a, &mut Rf::default()), ArmOutcome::Rejected(Refusal::NotCalibrated));
+        assert_eq!(tx.state(), ArmState::Disarmed);
+        // The next start (a new core: RAM only) arms again.
+        let mut tx = TxCore::new(2, &m);
+        assert!(!tx.atu_latches_dirty());
+        let v = tx.token() ^ ARM_MAGIC;
+        assert_eq!(tx.write_tx_arm(v, &a, &mut Rf::default()), ArmOutcome::Armed);
+    }
+
     #[test]
     fn t_b10_47_unkey_reasons_at_the_end_of_an_atu_cycle() {
         let reason = |k: &KeyPath| k.tx_state() >> 16;

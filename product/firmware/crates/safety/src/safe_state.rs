@@ -159,6 +159,12 @@ pub const CHAIN_A_OE: (Port, u8) = (A, 10);
 /// only by a measurement build's `RF_PATH_TEST` (0125 (a); board/app/src/rf_path.rs).
 pub const CHAIN_A_LATCH: (Port, u8) = (A, 11);
 
+/// The ATU latch strobes, in the order PD13 (control), PG2 (L bank), PG5 (C bank): inactive high,
+/// a latch takes the byte on SPI1 on a rising edge ([HIS] HIS 85 at `1a0f173`, MEDIUM). Held
+/// inactive and never pulsed, except by a measurement build's 5-byte `RF_PATH_TEST` (0127 (a);
+/// board/app/src/rf_path.rs).
+pub const ATU_STROBES: [(Port, u8); 3] = [(D, 13), (G, 2), (G, 5)];
+
 /// The T/R lines, in this order ([HIS] HIS 85: levels VERIFIED, the function of each line
 /// HYPOTHESIS). Their TX levels are not in the HIS (`keyseq::PinFacts::tr_tx_levels`).
 pub const TR_LINES: [(Port, u8); 4] = [(F, 4), (F, 6), (C, 7), (H, 11)];
@@ -249,6 +255,18 @@ pub const RESET_PORTS: usize = PLAN.1;
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_rf_path_test_pins_are_the_safe_state_s_0125_0127() {
+        // The ATU strobes are held inactive (high) by the safe state and are the key sequence's;
+        // chain A's latch is left untouched there (PA10 disables its outputs instead).
+        for (port, pin) in ATU_STROBES {
+            assert_eq!(rule(port, pin).map(|r| r.action), Some(Action::DriveHigh), "P{port:?}{pin}");
+            assert!(KEY_SEQUENCE_PINS.contains(&(port, pin)));
+        }
+        assert_eq!(rule(CHAIN_A_LATCH.0, CHAIN_A_LATCH.1).map(|r| r.action), Some(Action::LeaveUntouched));
+        assert_eq!(rule(CHAIN_A_OE.0, CHAIN_A_OE.1).map(|r| r.action), Some(Action::DriveHigh));
+    }
 
     #[test]
     fn the_watchdog_hold_check_pauses_only_the_key_sequence_pins_while_keyed_f5() {

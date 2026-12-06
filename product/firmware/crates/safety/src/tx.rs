@@ -317,6 +317,10 @@ pub struct TxCore {
     /// A limit inhibit of Table A3-2 stands (the key path's limits): an armed core reads
     /// `TX_ARM_STATE` state 2 (Table B8-2).
     inhibit: bool,
+    /// 0127: an `RF_PATH_TEST` wrote the ATU latches (measurement build only; RAM only, so the
+    /// next start clears it). No safe value is known to restore them: every arm gets
+    /// `NOT_CALIBRATED` and `ATU_STATE` reads 5 while it is set.
+    atu_latches: bool,
 }
 
 /// Outcome of a write to `TX_ARM`.
@@ -348,6 +352,7 @@ impl TxCore {
             implemented: TX_IMPLEMENTED,
             measurement: false,
             inhibit: false,
+            atu_latches: false,
         }
     }
 
@@ -371,6 +376,19 @@ impl TxCore {
     /// The measurement flag is set (0105).
     pub fn measurement_active(&self) -> bool {
         self.measurement
+    }
+
+    /// 0127: an `RF_PATH_TEST` wrote the ATU latches. Until the next start every arm gets
+    /// `NOT_CALIBRATED` and `ATU_STATE` reads 5 ([`Self::atu_params`] gives none). Measurement
+    /// build only: a release has no `RF_PATH_TEST`.
+    #[cfg(feature = "measurement")]
+    pub fn atu_latches_written(&mut self) {
+        self.atu_latches = true;
+    }
+
+    /// Whether the ATU latches were written since the start (0127).
+    pub fn atu_latches_dirty(&self) -> bool {
+        self.atu_latches
     }
 
     /// The calibration a key uses: the set's, or, in a measurement build with the flag set, the
@@ -407,6 +425,9 @@ impl TxCore {
     }
     /// The ATU parameters of the calibration set (P-ATU-1); none in this build.
     pub fn atu_params(&self) -> Option<AtuParams> {
+        if self.atu_latches {
+            return None;
+        }
         self.cal.as_ref().and_then(|c| c.atu)
     }
     /// The underrun time of the calibration set (B10.5; P-TIM-2); none in this build.
@@ -483,7 +504,7 @@ impl TxCore {
         if !self.implemented {
             return self.reject(Refusal::Arm(ArmReject::TxNotImplemented));
         }
-        if self.key_cal().is_none() {
+        if self.key_cal().is_none() || self.atu_latches {
             return self.reject(Refusal::NotCalibrated);
         }
         self.state = ArmState::Armed;
@@ -501,7 +522,7 @@ impl TxCore {
     /// A 0→1 edge of a TX request (A3.1a). A refused request is not latched: the caller needs a
     /// new edge (A3.1a, last paragraph).
     pub fn tx_request(&mut self, source: Source, ctx: &KeyContext) -> Result<KeyPermit<'_>, Refusal> {
-        let Some(cal) = Self::cal_for(&self.cal, self.measurement) else { return Err(Refusal::NotCalibrated) };
+        let Some(cal) = Self::cal_for(&self.cal, self.measurement).filter(|_| !self.atu_latches) else { return Err(Refusal::NotCalibrated) };
         if self.state != ArmState::Armed || !self.confirmed {
             return Err(Refusal::Arm(ArmReject::NotRunning));
         }

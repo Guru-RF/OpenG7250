@@ -126,11 +126,14 @@ struct World {
     rf_on: bool,
     #[cfg_attr(not(feature = "measurement"), allow(dead_code))]
     rf_log: Vec<Option<(u8, bool)>>,
+    /// The ATU latch values of each 5-byte RF_PATH_TEST (0127): PD13, PG2, PG5.
+    #[cfg_attr(not(feature = "measurement"), allow(dead_code))]
+    rf_latches: Vec<[u8; 3]>,
 }
 
 impl World {
     fn new() -> Self {
-        World { id: Identify { model: b"G7250", mac: [2, 0, 0, 0, 0x72, 0x50], versions: [1, 0, 44, 1, 1], active_level: 1, ..Default::default() }, n: 0, secret: None, p2: false, armed: false, c3_lost: false, prx2_candidates: false, up: Model::default(), config: vec![1, 1, 0], own: OWN, flags: 0, rng_fails: false, sensors_raw: Vec::new(), rf_on: false, rf_log: Vec::new() }
+        World { id: Identify { model: b"G7250", mac: [2, 0, 0, 0, 0x72, 0x50], versions: [1, 0, 44, 1, 1], active_level: 1, ..Default::default() }, n: 0, secret: None, p2: false, armed: false, c3_lost: false, prx2_candidates: false, up: Model::default(), config: vec![1, 1, 0], own: OWN, flags: 0, rng_fails: false, sensors_raw: Vec::new(), rf_on: false, rf_log: Vec::new(), rf_latches: Vec::new() }
     }
     fn call(&mut self, srv: &mut Server, src: ([u8; 4], u16), d: &[u8], now: u64) -> Option<(u32, Status, Vec<u8>)> {
         let mut n = self.n;
@@ -141,11 +144,12 @@ impl World {
             !fails
         };
         #[cfg(feature = "measurement")]
-        struct Board<'b>(&'b mut Vec<Option<(u8, bool)>>, u64);
+        struct Board<'b>(&'b mut Vec<Option<(u8, bool)>>, u64, &'b mut Vec<[u8; 3]>);
         #[cfg(feature = "measurement")]
         impl g7250_radio::rf_path_test::Outputs for Board<'_> {
-            fn set(&mut self, frame: u8, tx: bool) -> u64 {
+            fn set(&mut self, frame: u8, tx: bool, latches: Option<[u8; 3]>) -> u64 {
                 self.0.push(Some((frame, tx)));
+                self.2.extend(latches);
                 self.1 * 1000 + 7
             }
             fn safe(&mut self) -> u64 {
@@ -154,7 +158,7 @@ impl World {
             }
         }
         #[cfg(feature = "measurement")]
-        let mut board = Board(&mut self.rf_log, now);
+        let mut board = Board(&mut self.rf_log, now, &mut self.rf_latches);
         let mut ctx = Ctx {
             own_ip: self.own,
             own_mask: MASK,
@@ -1928,8 +1932,8 @@ fn set_measurement_flag_in_a_release_is_an_unknown_command_0105() {
             assert_eq!((st, reply.len()), (Status::UnknownCommand, 0), "unsigned, {payload:?}");
         }
     }
-    // 0125: RF_PATH_TEST (0x0071) likewise, its 2-byte form and any other.
-    for payload in [&[0x41, 1][..], &[0, 0][..], &[][..], &[1, 2, 3][..]] {
+    // 0125, 0127: RF_PATH_TEST (0x0071) likewise, its 2-byte and 5-byte forms and any other.
+    for payload in [&[0x41, 1][..], &[0, 0][..], &[][..], &[1, 2, 3][..], &[0, 0, 1, 2, 3][..]] {
         id += 10;
         t += 250;
         let (st, reply) = authed(&mut w, &mut s, HOST, id, Command::RfPathTest, payload, t);
@@ -1937,7 +1941,7 @@ fn set_measurement_flag_in_a_release_is_an_unknown_command_0105() {
     }
     assert!(s.take_effects().is_empty());
     let log: Vec<String> = log_texts(&mut w, &mut s, 60_000);
-    assert!(!log.iter().any(|l| l.contains("measurement") || l.contains("RF path test")), "nothing logged about it: {log:?}");
+    assert!(!log.iter().any(|l| l.contains("measurement") || l.contains("rf-path test")), "nothing logged about it: {log:?}");
 }
 
 #[test]
@@ -2130,11 +2134,72 @@ fn rf_path_test_statuses_test_state_and_its_ends_0125() {
     assert_eq!((st, r.as_slice()), (Status::Ok, &(12_001_009u64).to_be_bytes()[..]));
     assert_eq!(&w.rf_log[n..], [None]);
     assert!(!s.rf_path_active());
-    // Each test state is logged with its frame, T/R state and source.
+    // During a firmware update: 58, in Table A1-3's order before 57 and 50.
+    w.up.began = true;
+    w.p2 = true;
+    assert_eq!(authed(&mut w, &mut s, HOST, 125, Command::RfPathTest, &[0x41, 0], 12500).0, Status::UpdateInProgress);
+    w.up.began = false;
+    w.p2 = false;
+    assert_eq!(w.rf_log.len(), n + 1, "nothing driven by a refusal");
+    // Each test state is logged (A1.7) as "rf-path test: frame 0x<hh> tr <t> source <a>:<p>"
+    // (spec c54361a); the spec names no line for its end.
     let log = w.call(&mut s, HOST, &req(130, Command::ReadLog, &[0, 0, 0, 0]), 13000).unwrap().2;
     let texts: Vec<_> = mgmt::payload::log_entries(&log).map(|e| String::from_utf8(e.unwrap().text.to_vec()).unwrap()).collect();
-    assert!(texts.iter().any(|t| t.starts_with("RF path test: chain A 0x41, T/R TX by ")), "{texts:?}");
-    assert!(texts.iter().any(|t| t.starts_with("RF path test ended by ")), "{texts:?}");
+    let (a, b, c, d) = (HOST.0[0], HOST.0[1], HOST.0[2], HOST.0[3]);
+    assert!(texts.contains(&format!("rf-path test: frame 0x41 tr 1 source {a}.{b}.{c}.{d}:{}", HOST.1)), "{texts:?}");
+    assert!(texts.contains(&format!("rf-path test: frame 0x02 tr 0 source {a}.{b}.{c}.{d}:{}", HOST.1)), "{texts:?}");
+    assert!(!texts.iter().any(|t| t.starts_with("rf-path test: frame 0x00")), "the end is no test state: {texts:?}");
+    assert!(!texts.iter().any(|t| t.contains("latches")), "a 2-byte command writes no latch: {texts:?}");
+    assert!(texts.iter().all(|t| t.len() <= g7250_safety::logring::TEXT), "every entry whole");
+    assert!(w.rf_latches.is_empty() && !s.atu_latches_written());
+}
+
+/// 0127 (a): RF_PATH_TEST's 5-byte form, measurement builds only: [frame, T/R state, PD13, PG2,
+/// PG5]. 3 or 4 bytes get 17; a T/R state other than 0 gets 48 before any write; it is always a
+/// test state (frame 0 included) and writes the three latches after chain A; its log line is
+/// followed by "rf-path test latches ..." (spec f9a9650a); after it the server reports the latches written (the board then
+/// refuses every arm with NOT_CALIBRATED, ATU_STATE 5, until the next start). T-A1-111's host
+/// part.
+#[cfg(feature = "measurement")]
+#[test]
+fn rf_path_test_5_byte_form_writes_the_atu_latches_and_is_always_a_test_state_0127() {
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    w.rf_on = true;
+    s.network_up(0);
+    for (id, p) in [(10, &[0, 0, 1][..]), (11, &[0, 0, 1, 2][..]), (12, &[0, 0, 1, 2, 3, 4][..])] {
+        assert_eq!(w.call(&mut s, HOST, &req(id, Command::RfPathTest, p), 1000 + id as u64).unwrap().1, Status::Malformed, "{} bytes", p.len());
+    }
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::RfPathTest, &[0, 1, 0x05, 0x80, 0x01], 2000).0, Status::InvalidConfig, "T/R 1 in the 5-byte form");
+    assert!(w.rf_log.is_empty() && w.rf_latches.is_empty() && !s.atu_latches_written(), "nothing written");
+    // The refusals of 0125 apply unchanged, before any write.
+    w.armed = true;
+    assert_eq!(authed(&mut w, &mut s, HOST, 25, Command::RfPathTest, &[0, 0, 0x05, 0x80, 0x01], 2500).0, Status::Armed);
+    w.armed = false;
+    assert!(w.rf_latches.is_empty());
+    // Frame 0, T/R 0: a test state, not an end; the latches written after chain A.
+    let (st, r) = authed(&mut w, &mut s, HOST, 30, Command::RfPathTest, &[0, 0, 0x05, 0x80, 0x01], 3000);
+    assert_eq!((st, r.len()), (Status::Ok, 8));
+    assert_eq!(w.rf_log, [Some((0, false))]);
+    assert_eq!(w.rf_latches, [[0x05, 0x80, 0x01]]);
+    assert!(s.rf_path_active() && s.atu_latches_written());
+    // Again: chain A and the latches again, the 2 s restarted.
+    authed(&mut w, &mut s, HOST, 40, Command::RfPathTest, &[0x41, 0, 0x06, 0x00, 0xFF], 4000);
+    assert_eq!(w.rf_latches, [[0x05, 0x80, 0x01], [0x06, 0x00, 0xFF]]);
+    // The end (2-byte frame 0, T/R 0) leaves the latches as they are, and the flag set.
+    authed(&mut w, &mut s, HOST, 50, Command::RfPathTest, &[0, 0], 5000);
+    assert!(!s.rf_path_active() && s.atu_latches_written());
+    assert_eq!(w.rf_latches.len(), 2, "no latch written at the end");
+    let log = w.call(&mut s, HOST, &req(60, Command::ReadLog, &[0, 0, 0, 0]), 6000).unwrap().2;
+    let texts: Vec<_> = mgmt::payload::log_entries(&log).map(|e| String::from_utf8(e.unwrap().text.to_vec()).unwrap()).collect();
+    let (a, b, c, d) = (HOST.0[0], HOST.0[1], HOST.0[2], HOST.0[3]);
+    let at = |t: &str| texts.iter().position(|x| x == t).unwrap_or_else(|| panic!("{t}: {texts:?}"));
+    let first = at(&format!("rf-path test: frame 0x00 tr 0 source {a}.{b}.{c}.{d}:{}", HOST.1));
+    assert_eq!(texts[first + 1], "rf-path test latches 0x05 0x80 0x01", "the next entry");
+    let second = at(&format!("rf-path test: frame 0x41 tr 0 source {a}.{b}.{c}.{d}:{}", HOST.1));
+    assert_eq!(texts[second + 1], "rf-path test latches 0x06 0x00 0xff");
+    assert!(texts.iter().all(|t| t.len() <= g7250_safety::logring::TEXT), "every entry whole");
 }
 
 #[test]

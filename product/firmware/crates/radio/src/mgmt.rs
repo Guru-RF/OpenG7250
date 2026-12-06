@@ -422,6 +422,10 @@ pub struct Server<W = [u64; logring::WORDS]> {
     /// The test state of `RF_PATH_TEST` (0125), measurement builds only.
     #[cfg(feature = "measurement")]
     rf_path_state: crate::rf_path_test::TestState,
+    /// A 5-byte `RF_PATH_TEST` wrote the ATU latches since the start (0127; RAM only): the board
+    /// refuses every arm with `NOT_CALIBRATED` and `ATU_STATE` reads 5 until the next start.
+    #[cfg(feature = "measurement")]
+    atu_latches: bool,
     /// The challenge the current authenticated request used (`CHANGE_SECRET` mask, Table M-1).
     used_challenge: [u8; 16],
     /// Effects of the last request for the board (store, network, reset), in order.
@@ -537,6 +541,8 @@ impl<W: logring::Words> Server<W> {
             addr_of_mut!((*p).measurement_drive_cap).write(0);
             #[cfg(feature = "measurement")]
             addr_of_mut!((*p).rf_path_state).write(crate::rf_path_test::TestState::new());
+            #[cfg(feature = "measurement")]
+            addr_of_mut!((*p).atu_latches).write(false);
             addr_of_mut!((*p).used_challenge).write([0; 16]);
             addr_of_mut!((*p).effects).write(heapless::Vec::new());
             addr_of_mut!((*p).log).write(Log(ring));
@@ -547,7 +553,7 @@ impl<W: logring::Words> Server<W> {
     /// pattern names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let Server { repeat: _, challenges: _, fails: _, per_source: _, identify_all: _, identify_off_subnet: _, net_up_ms: _, window_used: _, stats: _, writer: _, writer_executing: _, own: _, more: _, reset_pending: _, #[cfg(feature = "measurement")] measurement_cap: _, #[cfg(feature = "measurement")] measurement_set_once: _, #[cfg(feature = "measurement")] measurement_drive_cap: _, #[cfg(feature = "measurement")] rf_path_state: _, used_challenge: _, effects: _, log: _ } = s;
+        let Server { repeat: _, challenges: _, fails: _, per_source: _, identify_all: _, identify_off_subnet: _, net_up_ms: _, window_used: _, stats: _, writer: _, writer_executing: _, own: _, more: _, reset_pending: _, #[cfg(feature = "measurement")] measurement_cap: _, #[cfg(feature = "measurement")] measurement_set_once: _, #[cfg(feature = "measurement")] measurement_drive_cap: _, #[cfg(feature = "measurement")] rf_path_state: _, #[cfg(feature = "measurement")] atu_latches: _, used_challenge: _, effects: _, log: _ } = s;
     }
 
     /// Every pass (0125): the test state of `RF_PATH_TEST` ends 2 s after its last request. True
@@ -561,6 +567,13 @@ impl<W: logring::Words> Server<W> {
     #[cfg(feature = "measurement")]
     pub fn rf_path_end(&mut self, out: &mut dyn crate::rf_path_test::Outputs) -> bool {
         self.rf_path_state.end(out)
+    }
+
+    /// Whether a 5-byte `RF_PATH_TEST` wrote the ATU latches since the start (0127): the board
+    /// then refuses every arm with `NOT_CALIBRATED` (TxCore::atu_latches_written).
+    #[cfg(feature = "measurement")]
+    pub fn atu_latches_written(&self) -> bool {
+        self.atu_latches
     }
 
     /// Whether a test state of `RF_PATH_TEST` stands (0125): the TX path check judges only PB14

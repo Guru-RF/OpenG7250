@@ -317,16 +317,27 @@ impl<W: Words> Server<W> {
         (Status::Ok, 5)
     }
 
-    /// `RF_PATH_TEST` (0125 (a); Table A1-2, Annex M, Annex P "Measurement build"): after the
-    /// framing group (17: a payload other than 2 bytes) and authentication, in the precedence of
-    /// Table A1-3: 58 during an update, 57 while a P2 session runs, 50 while armed or keyed; then
-    /// 48 while the measurement flag is set or with a T/R state other than 0 or 1. Frame 0 with
-    /// T/R state 0 ends the test state; each test state is logged with its frame, T/R state and
-    /// source (A1.7). The reply is the uptime, µs, at which the outputs changed (u64).
+    /// `RF_PATH_TEST` (0125 (a), 0127 (a); Table A1-2, Annex M, Annex P "Measurement build"):
+    /// after the framing group (17: a payload other than 2 or 5 bytes) and authentication, in the
+    /// precedence of Table A1-3: 58 during an update, 57 while a P2 session runs, 50 while armed
+    /// or keyed; then 48 while the measurement flag is set, with a T/R state other than 0 or 1,
+    /// or with a T/R state other than 0 in the 5-byte form; all before any write. A 2-byte command
+    /// with frame 0 and T/R state 0 ends the test state; a 5-byte one is always a test state and
+    /// writes the ATU latches PD13, PG2, PG5 after chain A, and from then until the next start
+    /// the board refuses every arm (`atu_latches_written`). Each test state is logged (A1.7) as
+    /// "rf-path test: frame 0x<hh> tr <t> source <address>:<port>"; the 5-byte form's is followed
+    /// by the entry "rf-path test latches 0x<hh> 0x<hh> 0x<hh>" (PD13, PG2, PG5: one line would
+    /// not fit a log entry's 72 bytes); the end has no line (spec c54361a, f9a9650a). The reply is the
+    /// uptime, µs, at which the outputs changed (u64). A repeat answered from the stored reply
+    /// (A1.4) does not come here: it drives nothing and does not restart the 2 s.
     #[cfg(feature = "measurement")]
     pub(super) fn rf_path_test(&mut self, src: Addr, payload: &[u8], ctx: &mut Ctx<'_>, p: &mut [u8]) -> (Status, usize) {
         let now = ctx.now_ms;
-        let Ok([frame, tr]) = <[u8; 2]>::try_from(payload) else { return (Status::Malformed, 0) };
+        let (frame, tr, latches) = match *payload {
+            [frame, tr] => (frame, tr, None),
+            [frame, tr, pd13, pg2, pg5] => (frame, tr, Some([pd13, pg2, pg5])),
+            _ => return (Status::Malformed, 0),
+        };
         if ctx.update.in_progress() {
             return (Status::UpdateInProgress, 0);
         }
@@ -336,16 +347,18 @@ impl<W: Words> Server<W> {
         if ctx.armed {
             return (Status::Armed, 0);
         }
-        if self.measurement_cap != 0 || tr > 1 {
+        if self.measurement_cap != 0 || tr > 1 || (latches.is_some() && tr != 0) {
             return (Status::InvalidConfig, 0);
         }
         let Some(out) = ctx.rf_path.as_deref_mut() else { return (Status::UnknownCommand, 0) };
         let (a, b, c, d) = ip(src.0);
-        let t = self.rf_path_state.request(frame, tr == 1, now, out);
-        if frame == 0 && tr == 0 {
-            self.log.push(now, format_args!("RF path test ended by {a}.{b}.{c}.{d}:{}", src.1));
-        } else {
-            self.log.push(now, format_args!("RF path test: chain A {frame:#04x}, T/R {} by {a}.{b}.{c}.{d}:{}", if tr == 1 { "TX" } else { "RX" }, src.1));
+        let t = self.rf_path_state.request(frame, tr == 1, latches, now, out);
+        if latches.is_some() || frame != 0 || tr != 0 {
+            self.log.push(now, format_args!("rf-path test: frame 0x{frame:02x} tr {tr} source {a}.{b}.{c}.{d}:{}", src.1));
+        }
+        if let Some([l0, l1, l2]) = latches {
+            self.atu_latches = true;
+            self.log.push(now, format_args!("rf-path test latches 0x{l0:02x} 0x{l1:02x} 0x{l2:02x}"));
         }
         p[..8].copy_from_slice(&t.to_be_bytes());
         (Status::Ok, 8)
