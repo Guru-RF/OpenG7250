@@ -990,8 +990,9 @@ mod tests {
     #[test]
     fn a_fault_clear_judges_only_codes_0_to_31() {
         // FaultCleared::gone at the mask's width (boundary mutation, m4-plan H1): code 31 is the
-        // mask's last bit, 32 is outside it (no bit, no shift past the width).
-        let f = FaultCleared { value: 0, now_ms: 0, gone_mask: 1 << 31 };
+        // mask's last bit, 32 is outside it (no bit, no shift past the width). Bit 0 set too, so a
+        // '<= 32' mutant dies in a release build as well, where 1 << 32 wraps to bit 0.
+        let f = FaultCleared { value: 0, now_ms: 0, gone_mask: 1 | 1 << 31 };
         assert!(f.gone(31));
         assert!(!f.gone(32) && !f.gone(255));
     }

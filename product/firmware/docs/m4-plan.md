@@ -198,7 +198,7 @@ bounds at once, CWX on the same path, REDUCE and the UNKEY backstop).
   files (`calset`, `regmap`'s limits, `mgmt/write`'s caps). Each surviving mutant in non-test code
   gets a boundary test (the value, one below, one above), or is written down as equivalent with
   the reason. One commit per module.
-  Done (2026-12-07), both builds (`--features measurement` too: a measurement build's code is
+  Done (2026-12-06), both builds (`--features measurement` too: a measurement build's code is
   judged only by its own tests). safety: 16 survivors, 7 killed by a boundary test, 9 equivalent
   (drive, limits, freeze; counters, logring, rx_frame, timekeep). radio's TX-path files: calset
   10 (8 killed, 2 equivalent), regmap 3, telemetry 6 (5 killed, 1 equivalent), provisional_rf 2,

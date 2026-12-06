@@ -1995,10 +1995,12 @@ fn set_measurement_flag_in_a_measurement_build_follows_0105() {
     // and the drive cap to 255.
     assert_eq!(send(&mut w, &mut s, &cap(20_000, 255)).0, Status::Ok);
     assert_eq!(send(&mut w, &mut s, &cap(100_001, 255)).0, Status::InvalidConfig);
+    assert_eq!((s.measurement_cap(), s.measurement_drive_cap()), (20_000, 255), "unchanged by the refusal");
     // At the highest band maximum itself: taken (boundary mutation, m4-plan H1).
     assert_eq!(send(&mut w, &mut s, &cap(100_000, 255)).0, Status::Ok);
+    assert_eq!((s.measurement_cap(), s.measurement_drive_cap()), (100_000, 255));
     assert_eq!(send(&mut w, &mut s, &cap(20_000, 255)).0, Status::Ok);
-    assert_eq!((s.measurement_cap(), s.measurement_drive_cap()), (20_000, 255), "unchanged by the refusal");
+    assert_eq!((s.measurement_cap(), s.measurement_drive_cap()), (20_000, 255));
     // 0 clears it, whatever the drive byte; the reply says 0, 0.
     let (st, p) = send(&mut w, &mut s, &cap(0, 99));
     assert_eq!((st, p.as_slice()), (Status::Ok, &cap(0, 0)[..]));
