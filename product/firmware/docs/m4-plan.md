@@ -43,7 +43,7 @@ is `ARCHITECTURE.md`, the safety case `SAFETY.md`.
 | Part (analysis) | Crates (rules, host-tested) | Board (actuator) |
 |---|---|---|
 | Arm, record `tx`, freeze rule (§1) | `safety::tx`: `Measured` and `Calibration` built at run time from the stored set (and the build's board values under 0094 (b)), not the `MEASURED` constant; `radio::record` (`tx` bit 4 at the next session); `radio::mgmt::write` (SET_CALIBRATION reply byte 32); `update::stage` with `radio::mgmt` (arm and UPDATE_BEGIN as one decision) | `main.rs` (`TxCore::new` from the set at start); `mgmt_init.rs`, `net.rs` (`cal_write` re-derives it); the boot counter in `nv.rs` for the tokens |
-| The set at run time (§2) | `radio::calset` (every Annex P entry decoded and range-checked, 48 on any failure); `radio::record::apply_sen` (0095); the sensor laws from the stored P-SEN-1 per band (`calset::sensor_cal_for`, 0095; on fw/v2; `SensorCal::from_entries` is an unused stub that returns `None`); `SENSOR_VALID` rules; per-band set choice (0097) | `telemetry.rs` (the laws from the set instead of `SensorCal::PENDING`) |
+| The set at run time (§2) | `radio::calset` (every Annex P entry decoded and range-checked, 48 on any failure); `radio::record::apply_sen` (0095); the sensor laws from the stored P-SEN-1 per band (`calset::sensor_cal_for`, 0095; on fw/v2); `SENSOR_VALID` rules; per-band set choice (0097) | `telemetry.rs` (the laws from the set instead of `SensorCal::PENDING`) |
 | Key sequence and TX path pins (§3) | `safety::safe_state` (`KEY_SEQUENCE_PINS` and the key and unkey order as data); `safety::txpath` (paused only for the sequence, 0088); `safety::keypath` (`Keyer` calls in order) | `BoardRf::key` and `BoardRf::unkey` (the pin writes: bias and chain A, T/R and RX attenuator, `t_settle`, SEND, the RF delay, RF); `board/common/src/safe.rs`; the PA DAC writes; `fpga.rs` behind the bus permit for RF itself |
 | Relays and settle (§4) | `safety::keypath` (the RF-path state per `tx_band` entry, the bounded wait, deferral, refusals); `safety::tx` (`KeyContext::rf_path_ready` from that state, not a constant) | the relay drivers (band relays, ATU and antenna once P-ATU-1 and P-ANT-1 exist); `p2.rs::key_ctx` |
 | Drive (§5) | `safety::keypath::drive_in_force` and `safety::drive` (0085 cap, 0086 reductions; on fw/v2); `safety::limits` (`cap_mw`, `lower_drive`; thresholds from the set); `safety::cw` (CWX on the same drive path) | DAC channel 1 every pass from `drive_in_force`; the DUC sample scale through `fpga.rs`; the PEP estimate on the DUC samples (A3.4c) |
@@ -200,8 +200,8 @@ bounds at once, CWX on the same path, REDUCE and the UNKEY backstop).
   the reason. One commit per module.
 - **H2. The tool's site list**: `boundary_mut.py` counts `src/keypath/tests/radio.rs`, test code
   in a `tests` folder under `src`, as sites (26 of 124 in safety); skip it, as its other test code.
-- **H3. `SensorCal::from_entries`**: the unused stub of §2 (it returns `None`; the laws come from
-  `calset::sensor_cal_for`) goes, with the note in section 1 above.
+- **H3. `SensorCal::from_entries`**, the unused stub of §2: removed (the laws come from
+  `calset::sensor_cal_for`).
 
 **What blocks the rest:**
 

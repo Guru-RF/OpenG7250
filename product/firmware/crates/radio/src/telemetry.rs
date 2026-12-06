@@ -349,10 +349,10 @@ pub fn decode_p_sen_6(mut b: &[u8]) -> Result<PSen6, BadPSen6> {
     Ok(p)
 }
 
-/// Calibration of the engineering-unit values (P-SEN-1; HIS-11), from the calibration set
-/// (A1.12) once its encoding is fixed in Table P-1 (0095). Until then
-/// [`SensorCal::PENDING`] has no law: every value is invalid, every register 0 and `SENSOR_VALID`
-/// clear. A law per sensor; `p_min_mw` is the `P_min` of the SWR row (P-PWR-2), below which the
+/// Calibration of the engineering-unit values (P-SEN-1; HIS-11): the laws of the stored set's
+/// valid P-SEN-1 for the band in force ([`crate::calset::sensor_cal_for`]; Table P-1, 0095, 0097)
+/// and its P-SEN-6 ([`SensorCal::with_p_sen_6`], 0102). Without them [`SensorCal::PENDING`] has no
+/// law: every value is invalid, every register 0 and `SENSOR_VALID` clear. A law per sensor; `p_min_mw` is the `P_min` of the SWR row (P-PWR-2), below which the
 /// safety core does not evaluate SWR, so `TLM_SWR` is not valid there.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SensorCal {
@@ -378,12 +378,6 @@ pub struct Values {
 impl SensorCal {
     /// This build: no law (P-SEN-1 pending).
     pub const PENDING: SensorCal = SensorCal { fwd: None, rev: None, pa_temp: None, supply_mv: None, pa_current_ma: None, p_min_mw: None };
-
-    /// The sensor calibration in a set's entries (Table M-5): `None` in this build (P-SEN-1
-    /// has no encoding in Table P-1 yet), whatever the set holds.
-    pub fn from_entries(_entries: &[u8]) -> Option<Self> {
-        None
-    }
 
     /// The PA temperature and current laws of P-SEN-6 (0102): until it is set these registers
     /// stay invalid in `SENSOR_VALID`. This unit has one temperature sensor (index 0) and no
@@ -807,9 +801,7 @@ mod tests {
 
     #[test]
     fn without_a_calibration_every_register_is_invalid() {
-        // P-SEN-1 has no encoding yet: no set yields a sensor calibration.
-        assert_eq!(SensorCal::from_entries(&[]), None);
-        assert_eq!(SensorCal::from_entries(&[6, b'P', b'-', b'S', b'E', b'N', b'-', 0, 1, 7]), None);
+        // No law (no reading converted): every register 0 and invalid.
         let r = Registers::from_reading(Some(&R), None);
         assert_eq!(r, Registers::default());
         assert!(r.pairs().iter().all(|&(_, v)| v == 0), "TLM_* and SENSOR_VALID read 0");
