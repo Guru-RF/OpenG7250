@@ -1,0 +1,159 @@
+"""T-B3-36 on an emulator without state.dump (emu, 6 Dec 2026): the address in use from net.endpoint, the stored one
+from GET_CONFIG, the store writes from flash.log's program entries into the store sectors. A fake radio with 0121's
+store rule (Radio0121 of test_setip) that logs each store write as program entries; it passes, and a radio that writes
+every Set IP at once fails. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+import unittest
+from contextlib import contextmanager
+from unittest import mock
+
+from testbench import core, t_flash, t_mgmt, t_setip, t_update
+from testbench.core import Ctx
+from unit.test_setip import IN, MAC, OUT, Radio0121
+
+LO, HI = 0x080C0000, 0x08100000
+
+
+class StoreRadio(Radio0121):
+    """Each store write: two program entries 2 ms apart in the store sectors, one entry outside them.
+    broken="every": each Set IP written at once (no 60 s rule)."""
+
+    def __init__(self, broken=None):
+        super().__init__(None)
+        self.every = broken == "every"
+        self.ip, self.mode = "192.168.73.60", b"\x01"
+        self.stored = (self.mode, self.ip, self.mask, self.gw)
+        self.flash: list[dict] = []
+
+    def try_write(self):
+        before = self.stored
+        if self.every and self.pending is not None and not self.session:
+            self.stored, self.pending, self.last = self.pending, None, self.t
+        else:
+            super().try_write()
+        if self.stored != before:
+            us = int(self.t * 1e6)
+            self.flash += [dict(op="program", address=LO + 0x400, t_us=us),
+                           dict(op="program", address=LO + 0x440, t_us=us + 2000),
+                           dict(op="program", address=0x08020000, t_us=us)]
+
+    def restart(self):
+        self.mode, self.ip, self.mask, self.gw = self.stored
+        self.pending = None
+
+
+class EmuCtx(Ctx):
+    def __init__(self, radio):
+        super().__init__(dict(radio=dict(ip=radio.ip), hosts=[dict(ip=IN, in_subnet=True), dict(ip=OUT)],
+                              fixtures=["net.endpoint", "flash.log", "time.advance"]), {})
+        self.r = radio
+
+    def fixture(self, op, /, **a):
+        if op == "net.endpoint":
+            return dict(radio=dict(ip=self.r.ip), hosts=self.endpoint["hosts"])
+        if op == "flash.log":  # the runner's run-wide log; the test reads it through flog (patched)
+            return {"entries": [], "count": 0}
+        raise AssertionError(op)
+
+
+def run(radio):
+    ctx = EmuCtx(radio)
+
+    class BurstHost:
+        def __init__(self, net, idx=0):
+            self.src, self.got = ctx.net.hosts[idx]["ip"], []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def send(self, port, data, kind):
+            ip = ".".join(str(x) for x in data[11:15])
+            radio.t += 0.031  # radio time passes between the burst's Set IPs (no store rule run here)
+            self.got += radio.setip(bytes(data[5:11]), ip, kind, self.src)
+
+        def recv(self, s, port):
+            out, self.got = [(None, d, None) for d in self.got], []
+            return out
+
+    class Clock:
+        def __init__(self, ctx_):
+            pass
+
+        def now(self):
+            return radio.t
+
+    @contextmanager
+    def updating(ctx_, s, restart_at_end=True):
+        yield None
+        if restart_at_end:
+            radio.restart()
+
+    def reread(ctx_):
+        ctx_.endpoint["radio"]["ip"] = radio.ip
+
+    patches = [
+        mock.patch.object(t_setip, "Host", BurstHost),
+        mock.patch.object(t_setip, "reread_endpoint", reread),
+        mock.patch.object(t_setip, "wait_reachable", lambda *a, **k: 0.0),
+        mock.patch.object(t_setip, "c1", lambda ctx_, s: radio.c1()),
+        mock.patch.object(t_setip, "log_mark", lambda ctx_, s: len(radio.log) - 1),
+        mock.patch.object(t_setip, "log_since", lambda ctx_, s, n0: radio.log[n0 + 1:]),
+        mock.patch.object(t_setip, "mac_of", lambda ctx_: MAC),
+        mock.patch.object(t_setip, "RadioClock", Clock),
+        mock.patch.object(core, "RadioClock", Clock),  # arrived() imports it from core
+        mock.patch.object(t_setip.time, "sleep", lambda dt: setattr(radio, "t", radio.t + dt)),
+        mock.patch.object(t_mgmt, "secret_of", lambda ctx_: b"s" * 32),
+        mock.patch.object(t_update, "updating", updating),
+        mock.patch.object(t_update, "advance", lambda ctx_, s: radio.advance(s)),
+        mock.patch.object(t_flash, "store_range", lambda u: (LO, HI)),
+        mock.patch.object(t_flash, "flog", lambda ctx_, first=0: list(radio.flash[first:])),
+        mock.patch.dict(core.REGISTRY, {"T-X": t_setip.t_b3_36}),
+    ]
+    for p in patches:
+        p.start()
+    try:
+        return core.run_one("T-X", ctx), ctx
+    finally:
+        for p in reversed(patches):
+            p.stop()
+
+
+def failed(res):
+    return [c["name"] for c in res.get("checks", []) if not c["ok"]]
+
+
+class WriteTimes(unittest.TestCase):
+    def test_entries_close_together_are_one_write_and_only_the_store_counts(self):
+        e = [dict(op="program", address=LO, t_us=10), dict(op="program", address=LO + 64, t_us=5_000),
+             dict(op="program", address=LO + 96, t_us=40_000),
+             dict(op="erase", address=LO, t_us=2_000_000), dict(op="program", address=0x08020000, t_us=3_000_000),
+             dict(op="program", address=hex(HI - 32), t_us=61_000_000)]
+        self.assertEqual(t_setip.write_times(e, LO, HI), [10, 40_000, 61_000_000])
+
+
+class BurstOnEmulator(unittest.TestCase):
+    def test_a_radio_with_0121_passes(self):
+        r = StoreRadio()
+        res, ctx = run(r)
+        self.assertEqual(failed(res), [])
+        self.assertEqual(res["status"], "pass", res)
+        self.assertEqual(ctx.endpoint["radio"]["ip"], "192.168.73.60", "the start address put back")
+
+    def test_a_radio_that_writes_every_set_ip_fails(self):
+        res, _ = run(StoreRadio(broken="every"))
+        bad = failed(res)
+        self.assertIn("at most one Set IP store write in the burst (0121)", bad)
+
+    def test_the_burst_goes_to_the_limited_broadcast(self):
+        r = StoreRadio()
+        kinds = []
+        orig = r.setip
+        r.setip = lambda mac, new, kind, src: kinds.append(kind) or orig(mac, new, kind, src)
+        run(r)
+        self.assertEqual(set(kinds), {"limited"})
+
+
+if __name__ == "__main__":
+    unittest.main()

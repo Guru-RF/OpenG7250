@@ -388,69 +388,158 @@ def t_b3_34(ctx: Ctx):
 
 
 
+WRITE_GAP_US = 10_000  # store program entries closer than this are one store write (a write's words are back to
+# back, each within t_program_max_us, 580 us); the emulator burst's Set IPs are PACE_S apart
+PACE_S = 0.03  # radio s between the burst's Set IPs on an emulator (20 of them stay within 1 s)
+
+
+def write_times(entries: list[dict], lo: int, hi: int) -> list[int]:
+    """The store writes in flash.log entries: program entries into the store sectors [lo, hi), those less than
+    WRITE_GAP_US apart taken as one write; the t_us of each write's first entry, in order."""
+    from .t_flash import in_range
+    out: list[int] = []
+    last = None
+    for e in entries:
+        if e.get("op") != "program" or not in_range(e, lo, hi) or e.get("t_us") is None:
+            continue
+        t = int(e["t_us"])
+        if last is None or t - last >= WRITE_GAP_US:
+            out.append(t)
+        last = t
+    return out
+
+
+class ModelState:
+    """The reference model's state.dump: the address in use, the stored one, the times of Set IP's store writes."""
+    kind = "state.dump"
+
+    def __init__(self, ctx, s):
+        self.ctx = ctx
+
+    def dump(self):
+        return self.ctx.fixture("state.dump") or {}
+
+    def addr(self):
+        return self.dump().get("addr")
+
+    def stored(self):
+        return self.dump().get("stored_addr")
+
+    def writes(self):
+        return list(self.dump().get("setip_writes_us", []))
+
+
+class EmuState:
+    """The emulator without state.dump (emu, 6 Dec 2026): the address in use from net.endpoint, the stored one from
+    GET_CONFIG tag 2, the store writes from the program entries into the store sectors in flash.log (the run-wide log
+    the runner started with the test). Every store write counts: in the burst and the 60 s after it only Set IP
+    writes are expected (the runner's own start writes come before)."""
+    kind = "GET_CONFIG, net.endpoint and flash.log"
+
+    def __init__(self, ctx, s):
+        from .t_flash import store_range
+        from .t_update import updating
+        self.ctx, self.s = ctx, s
+        with updating(ctx, s, restart_at_end=False) as u:
+            self.lo, self.hi = store_range(u)
+
+    def addr(self):
+        return ((self.ctx.fixture("net.endpoint") or {}).get("radio") or {}).get("ip")
+
+    def stored(self):
+        reread_endpoint(self.ctx)
+        return c1(self.ctx, self.s)[1]
+
+    def writes(self):
+        from .t_flash import flog
+        return write_times(flog(self.ctx), self.lo, self.hi)
+
+
 @test("T-B3-36")
 def t_b3_36(ctx: Ctx):
     """0121 (B3.9; A1.6 C-1): 20 Set IPs alternating between two addresses within 1 s (reference model): each is
     applied and logged; the store gets at most one Set IP write in any 60 s, and 60 s after the last Set IP it holds the
     last address; a RESTART inside the 60 s starts with the address stored before. The model's state.dump gives the
-    address in use, the stored one and the times of Set IP's store writes; the start address is put back."""
+    address in use, the stored one and the times of Set IP's store writes; on an emulator net.endpoint, GET_CONFIG and
+    flash.log's store program entries (emu, 6 Dec 2026: no state.dump). The start address is put back."""
     from .t_mgmt import secret_of
     from .t_update import advance, updating
-    for fx in ("state.dump", "time.advance"):
-        ctx.need(fx)
+    fx = ctx.endpoint.get("fixtures", [])
+    if "state.dump" in fx:
+        way = ModelState
+    elif "flash.log" in fx and "net.endpoint" in fx:
+        way = EmuState
+    else:
+        ctx.need("state.dump")  # neither way: the model's fixture named
+        return
+    ctx.need("time.advance")
     s = secret_of(ctx)
     mac = mac_of(ctx)
-    dump = lambda: ctx.fixture("state.dump") or {}
-    d0 = dump()
-    start = d0.get("addr")
-    if not start or "stored_addr" not in d0:
-        ctx.part("the model's state.dump gives no address in use or stored address (0121): not run")
+    st = way(ctx, s)
+    start, stored0 = st.addr(), st.stored()
+    if not start or stored0 is None:
+        ctx.part(f"{st.kind} gives no address in use or stored address (0121): not run")
         return
+    # unicast follows the address on the model; on an emulator the radio moves, so the burst goes to the limited
+    # broadcast, which a Set IP is accepted on as well (B3.9; T-B3-25)
+    kind = "unicast" if way is ModelState else "limited"
     net = start.rsplit(".", 1)[0]
     a, b = f"{net}.70", f"{net}.71"
-    w0 = len(d0.get("setip_writes_us", []))
+    w0 = len(st.writes())
     n0 = log_mark(ctx, s)
     src = ctx.net.hosts[0]["ip"]
     replies, applied = 0, 0
+    clock = RadioClock(ctx)
     with Host(ctx.net) as h:
-        t0 = time.monotonic()
+        r0 = clock.now()
         for i in range(20):
             ip = a if i % 2 == 0 else b
-            h.send(PORT_DISC, setip(mac, ip), "unicast")
+            t_send = clock.now()
+            h.send(PORT_DISC, setip(mac, ip), kind)
             replies += len(h.recv(0.03, PORT_DISC))
-            applied += dump().get("addr") == ip
-        took = time.monotonic() - t0
+            applied += st.addr() == ip
+            while way is EmuState and clock.now() - t_send < PACE_S:  # each Set IP's store write apart in flash.log
+                pass
+        took = clock.now() - r0
         replies += len(h.recv(0.2, PORT_DISC))
-    ctx.check("the 20 Set IPs sent within 1 s", took < 1.0, f"{took:.2f} s")
+    ctx.check("the 20 Set IPs sent within 1 s", took < 1.0, f"{took:.2f} s of radio time")
     ctx.eq("each answered with a Discovery reply (B3.9)", replies, 20)
     ctx.eq("each applied at once (the address in use after it)", applied, 20)
+    if way is EmuState:
+        remember(ctx, b)
+        if not arrived(ctx, "after the burst", b):
+            return
     lines = [x for x in log_since(ctx, s, n0) if src in x and (a in x or b in x)]
     ctx.check(f"each logged with its address and its source {src} (A1.7)", len(lines) >= 20, f"{len(lines)} lines")
-    d1 = dump()
-    burst = d1.get("setip_writes_us", [])[w0:]
+    burst = st.writes()[w0:]
     ctx.check("at most one Set IP store write in the burst (0121)", len(burst) <= 1, f"{len(burst)} writes")
     advance(ctx, SETIP_GAP_S + 1)
-    d2 = dump()
-    writes = d2.get("setip_writes_us", [])[w0:]
+    writes = st.writes()[w0:]
     gaps = [(y - x) / 1e6 for x, y in zip(writes, writes[1:])]
     ctx.check("no two Set IP store writes within 60 s", all(g >= SETIP_GAP_S for g in gaps), f"gaps {gaps} s")
-    ctx.eq("60 s after the last Set IP the store holds the last address", d2.get("stored_addr"), b)
+    ctx.eq("60 s after the last Set IP the store holds the last address", st.stored(), b)
     try:
         with Host(ctx.net) as h:  # inside the 60 s of the write just made: applied, its write waits
-            h.send(PORT_DISC, setip(mac, a), "unicast")
+            h.send(PORT_DISC, setip(mac, a), kind)
             h.recv(0.2, PORT_DISC)
-        ctx.eq(f"a Set IP to {a} inside the 60 s: applied", dump().get("addr"), a)
+        if way is EmuState:
+            arrived(ctx, f"a Set IP to {a} inside the 60 s", a)
+        ctx.eq(f"a Set IP to {a} inside the 60 s: applied", st.addr(), a)
         with updating(ctx, s):  # its RESTART at the end
             pass
+        if way is EmuState:
+            arrived(ctx, "the RESTART inside the 60 s", b, limit_s=40)
         wait_reachable(ctx, "the RESTART inside the 60 s", 40)
-        ctx.eq("a RESTART inside the 60 s starts with the address stored before", dump().get("addr"), b)
+        ctx.eq("a RESTART inside the 60 s starts with the address stored before", st.addr(), b)
     finally:
         with Host(ctx.net) as h:
-            h.send(PORT_DISC, setip(mac, start), "unicast")
+            h.send(PORT_DISC, setip(mac, start), kind)
             h.recv(0.2, PORT_DISC)
+        if way is EmuState:
+            remember(ctx, start)
+            arrived(ctx, "the start address put back", start)
         advance(ctx, SETIP_GAP_S + 1)
-        d = dump()
-        ctx.eq("the start address put back (in use and stored)", (d.get("addr"), d.get("stored_addr")), (start, start))
+        ctx.eq("the start address put back (in use and stored)", (st.addr(), st.stored()), (start, start))
 
 
 @test("T-B3-35")
