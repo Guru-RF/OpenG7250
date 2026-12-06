@@ -122,7 +122,9 @@ struct World {
     /// The board's GET_SENSORS_RAW reply (0098).
     sensors_raw: Vec<u8>,
     /// RF_PATH_TEST (0125): the board drives the outputs, and what it did (`None`: back to safe).
+    #[cfg_attr(not(feature = "measurement"), allow(dead_code))]
     rf_on: bool,
+    #[cfg_attr(not(feature = "measurement"), allow(dead_code))]
     rf_log: Vec<Option<(u8, bool)>>,
 }
 
