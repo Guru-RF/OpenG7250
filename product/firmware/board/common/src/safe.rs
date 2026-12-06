@@ -46,6 +46,36 @@ pub fn tx_check_paused() -> bool {
     g7250_safety::txpath::paused(TX_OPEN.load(core::sync::atomic::Ordering::Relaxed), PINS_OUT.load(core::sync::atomic::Ordering::SeqCst))
 }
 
+/// An `RF_PATH_TEST` test state stands (0125 (a); measurement build only): chain A latched with
+/// PA10 enabled and the T/R lines at the requested levels, unkeyed, PB14 held low. The TX path
+/// check (A3.6b), its flash-wait samples included, then judges PB14 and the bias channels only
+/// (g7250_safety::txpath::judged_in_rf_path_test). Set by the board's outputs before the first
+/// pin moves, cleared after the last one is back.
+#[cfg(feature = "measurement")]
+static RF_PATH_TEST: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// A test state begins (`true`, before any pin moves) or has ended (`false`, every pin back).
+#[cfg(feature = "measurement")]
+pub fn set_rf_path_test(on: bool) {
+    RF_PATH_TEST.store(on, core::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether an `RF_PATH_TEST` test state stands; never in a release build.
+#[inline(always)]
+pub fn rf_path_test() -> bool {
+    #[cfg(feature = "measurement")]
+    return RF_PATH_TEST.load(core::sync::atomic::Ordering::SeqCst);
+    #[cfg(not(feature = "measurement"))]
+    false
+}
+
+/// Whether the TX path check judges `(port, pin)` now: always, except the T/R lines and chain A's
+/// output enable during an `RF_PATH_TEST` test state (0125 (a); A3.6b's exception).
+#[inline(always)]
+pub fn tx_path_judged(port: Port, pin: u8) -> bool {
+    !rf_path_test() || g7250_safety::txpath::judged_in_rf_path_test((port, pin))
+}
+
 /// The register base address of a port, for the flash wait loop's samples.
 pub fn gpio_base(p: Port) -> u32 {
     gpio(p).as_ptr() as u32
@@ -332,6 +362,9 @@ pub fn tx_path_mismatch() -> Option<g7250_safety::txpath::Mismatch> {
         return Some(Mismatch { port, pin, what: Comparison::DacValue(ch) });
     }
     for (port, pin, high) in PINS {
+        if !tx_path_judged(port, pin) {
+            continue;
+        }
         let g = gpio(port);
         let n = pin as usize;
         let config = g.moder().read().moder(n) == Moder::OUTPUT

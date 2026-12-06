@@ -27,6 +27,69 @@ pub trait Outputs {
     fn safe(&mut self) -> u64;
 }
 
+/// The board's pins of a test state, one step each ([HIS] HIS 85 "SPI1", "Keying").
+pub trait Pins {
+    /// The TX path check judges PB14 and the bias channels alone (`true`, before the first pin
+    /// moves) or every pin again (`false`, once all are back) (A3.6b's exception).
+    fn pb14_judged_only(&mut self, on: bool);
+    /// Chain A's output enable PA10 (active low): `true` drives it low.
+    fn chain_a_enabled(&mut self, on: bool);
+    /// Shift `frame` into chain A and latch it: one rising edge of PA11 directly after the
+    /// frame has left SPI1, nothing else on SPI1 between.
+    fn chain_a(&mut self, frame: u8);
+    /// The T/R lines at their transmit (`true`) or receive levels.
+    fn tr_lines(&mut self, tx: bool);
+    /// Every output of Table A3-6b at its safe level, in its order: PB14 last.
+    fn tx_path_safe(&mut self);
+    /// The uptime, µs.
+    fn now_us(&mut self) -> u64;
+}
+
+/// [`Outputs`] over [`Pins`]: the order of a test state's pin changes. PA10 stays high until a
+/// frame with bit 7 clear (0x00) has been latched, at the start of every test state; the end
+/// raises PA10 first, clears chain A, then puts every TX-side output back, PB14 last ([HIS] HIS
+/// 85: chain A cleared with PA10 high first; Table A3-6b).
+pub struct Sequencer<P> {
+    pins: P,
+    /// PA10 is low: the 0x00 frame was latched first.
+    enabled: bool,
+}
+
+impl<P: Pins> Sequencer<P> {
+    pub const fn new(pins: P) -> Self {
+        Sequencer { pins, enabled: false }
+    }
+    pub fn pins(&self) -> &P {
+        &self.pins
+    }
+    pub fn pins_mut(&mut self) -> &mut P {
+        &mut self.pins
+    }
+}
+
+impl<P: Pins> Outputs for Sequencer<P> {
+    fn set(&mut self, frame: u8, tx: bool) -> u64 {
+        self.pins.pb14_judged_only(true);
+        if !self.enabled {
+            self.pins.chain_a(0x00);
+            self.pins.chain_a_enabled(true);
+            self.enabled = true;
+        }
+        self.pins.chain_a(frame);
+        self.pins.tr_lines(tx);
+        self.pins.now_us()
+    }
+
+    fn safe(&mut self) -> u64 {
+        self.pins.chain_a_enabled(false);
+        self.enabled = false;
+        self.pins.chain_a(0x00);
+        self.pins.tx_path_safe();
+        self.pins.pb14_judged_only(false);
+        self.pins.now_us()
+    }
+}
+
 /// Whether a test state stands, and since its last request.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TestState {
@@ -136,6 +199,59 @@ mod tests {
         assert!(!s.end(&mut b) && b.safe == 2);
         s.request(1, false, 20_000, &mut b);
         assert!(s.end(&mut b) && b.safe == 3);
+    }
+
+    #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+    enum Op {
+        Judged(bool),
+        Oe(bool),
+        ChainA(u8),
+        Tr(bool),
+        TxPathSafe,
+    }
+    #[derive(Default)]
+    struct Rec(std::vec::Vec<Op>);
+    impl Pins for Rec {
+        fn pb14_judged_only(&mut self, on: bool) {
+            self.0.push(Op::Judged(on));
+        }
+        fn chain_a_enabled(&mut self, on: bool) {
+            self.0.push(Op::Oe(on));
+        }
+        fn chain_a(&mut self, frame: u8) {
+            self.0.push(Op::ChainA(frame));
+        }
+        fn tr_lines(&mut self, tx: bool) {
+            self.0.push(Op::Tr(tx));
+        }
+        fn tx_path_safe(&mut self) {
+            self.0.push(Op::TxPathSafe);
+        }
+        fn now_us(&mut self) -> u64 {
+            self.0.len() as u64
+        }
+    }
+
+    #[test]
+    fn the_outputs_clear_chain_a_with_pa10_high_first_and_end_with_pa10_first_and_pb14_last_0125() {
+        // [HIS] HIS 85: PA10 high until a frame with bit 7 clear is latched; each check clears
+        // chain A with PA10 high first. The TX path check judges PB14 alone from before the
+        // first pin moves until every pin is back.
+        let mut s = Sequencer::new(Rec::default());
+        s.set(0x81, true);
+        assert_eq!(s.pins().0, [Op::Judged(true), Op::ChainA(0), Op::Oe(true), Op::ChainA(0x81), Op::Tr(true)]);
+        // Enabled already: the next frame directly.
+        s.pins_mut().0.clear();
+        s.set(0x02, false);
+        assert_eq!(s.pins().0, [Op::Judged(true), Op::ChainA(0x02), Op::Tr(false)]);
+        // The end: PA10 high first, chain A cleared, then every TX-side output (PB14 last).
+        s.pins_mut().0.clear();
+        s.safe();
+        assert_eq!(s.pins().0, [Op::Oe(false), Op::ChainA(0), Op::TxPathSafe, Op::Judged(false)]);
+        // After an end the next test state clears chain A again with PA10 high.
+        s.pins_mut().0.clear();
+        s.set(0x01, false);
+        assert_eq!(&s.pins().0[..3], [Op::Judged(true), Op::ChainA(0), Op::Oe(true)]);
     }
 
     #[test]

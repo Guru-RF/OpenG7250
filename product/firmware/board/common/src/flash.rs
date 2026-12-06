@@ -99,16 +99,19 @@ struct RamPins {
     base: [u32; 6],
     pin: [u32; 6],
     high: [bool; 6],
+    /// The pins judged now (all, but PB14 alone during an RF_PATH_TEST test state; 0125 (a)).
+    judged: [bool; 6],
     /// No samples while TX is armed or keyed (the path is meant to be open).
     on: bool,
 }
 
 fn ram_pins() -> RamPins {
-    let mut p = RamPins { base: [0; 6], pin: [0; 6], high: [false; 6], on: !crate::safe::tx_check_paused() };
+    let mut p = RamPins { base: [0; 6], pin: [0; 6], high: [false; 6], judged: [true; 6], on: !crate::safe::tx_check_paused() };
     for (k, (port, pin, high)) in g7250_safety::txpath::PINS.iter().enumerate() {
         p.base[k] = crate::safe::gpio_base(*port);
         p.pin[k] = *pin as u32;
         p.high[k] = *high;
+        p.judged[k] = crate::safe::tx_path_judged(*port, *pin);
     }
     p
 }
@@ -191,6 +194,10 @@ unsafe fn sample_pins(p: &RamPins) -> Option<u8> {
     use core::ptr::read_volatile as rd;
     let mut k = 0;
     while k < 6 {
+        if !p.judged[k] {
+            k += 1;
+            continue;
+        }
         let b = p.base[k];
         let n = p.pin[k];
         // SAFETY: GPIO registers of the ports of Table A3-6 (clocked since the safe state).

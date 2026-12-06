@@ -194,8 +194,28 @@ fn rf_ports_and_rf_peripherals_are_named_only_by_the_safe_state() {
     const PERIPHERALS: &[&str] = &["SPI1", "SPI2", "DAC1", "pac::DAC", "p.DAC"];
     // PC13: CH394 INT# ([HIS] HIS 40, VERIFIED), an input.
     const PINS_ALLOWED: &[&str] = &["PG12", "PG13", "PG14", "PG15", "PB5", "PB6", "PB7", "PC13"];
+    // The one exception (0125 (a), 0127; accepted by ON8ST): a measurement build drives SPI1 chain
+    // A, the T/R lines and the ATU latches for RF_PATH_TEST, unkeyed with PB14 held. SPI1 may be
+    // named only in board/app/src/rf_path.rs, a module main.rs declares behind the feature
+    // `measurement` (a release does not compile it), and main.rs hands it SPI1, PG11 (SCK) and
+    // PD7 (MOSI) ([HIS] HIS 85 "SPI1") on its install line only, behind the same feature.
+    let main_rs = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap();
+    let gated = |item: &str| {
+        let lines: Vec<&str> = main_rs.lines().map(str::trim).collect();
+        let at: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| l.contains(item)).map(|(i, _)| i).collect();
+        !at.is_empty() && at.iter().all(|&i| i > 0 && lines[i - 1] == "#[cfg(feature = \"measurement\")]")
+    };
+    assert!(gated("mod rf_path;"), "main.rs declares rf_path behind the feature measurement");
+    assert!(gated("rf_path::install(p.SPI1, p.PG11, p.PD7);"), "main.rs installs rf_path behind the feature measurement");
+    const MEASUREMENT_INSTALL: &str = "rf_path::install(p.SPI1, p.PG11, p.PD7);";
     for (f, code) in code_lines() {
         let path = f.to_string_lossy();
+        if path.ends_with("board/app/src/rf_path.rs") || (path.ends_with("board/app/src/main.rs") && code.trim() == MEASUREMENT_INSTALL) {
+            for p in PORTS {
+                assert!(!code.contains(p), "{} names an RF port outside the safe state: {code}", f.display());
+            }
+            continue;
+        }
         let allowed_ports = path.ends_with("board/common/src/safe.rs") || path.ends_with("crates/safety/src/safe_state.rs");
         if !allowed_ports {
             for p in PORTS {

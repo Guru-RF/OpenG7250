@@ -694,6 +694,9 @@ fn print_cfg(c: &NetConfig, s: Source) {
 
 #[embassy_executor::task]
 pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate::mgmt_init::MgmtInit, tx: g7250_safety::tx::TxCore, log: g7250_safety::logring::Ring<g7250_board::logmem::Mem>) {
+    // RF_PATH_TEST's outputs (0125 (a); rf_path.rs), measurement builds only.
+    #[cfg(feature = "measurement")]
+    let mut rf_out = crate::rf_path::take();
     let (mut chip, mut int) = match bring_up(pins).await {
         Ok(c) => c,
         Err(e) => {
@@ -901,6 +904,17 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         // 0105: a session end or a fault entry cleared the TX core's measurement flag.
         #[cfg(feature = "measurement")]
         crate::measurement::sync(p2, server, &mgmt.config);
+        // 0125 (a): a test state of RF_PATH_TEST ends at a session start or a fault entry, and
+        // 2 s after its last request (a repeat answered from the stored reply is no request).
+        #[cfg(feature = "measurement")]
+        if let Some(o) = rf_out.as_deref_mut() {
+            if server.rf_path_active() && (p2.session.running() || crate::fault::now().active()) {
+                server.rf_path_end(o);
+                println!("net: RF path test ended (session start or fault)");
+            } else if server.rf_path_poll(Instant::now().as_millis(), o) {
+                println!("net: RF path test ended (2 s after the last request)");
+            }
+        }
         let t = Instant::now();
         p2.tick(&mut chip, Instant::now().as_millis());
         step(&mut steps, 0, t);
@@ -1267,7 +1281,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         prx2_candidates: cfg!(feature = "prx2-candidate"),
                         sensors_raw: &raw_buf[..raw_n],
                         #[cfg(feature = "measurement")]
-                        rf_path: None,
+                        rf_path: rf_out.as_deref_mut().map(|o| o as &mut dyn g7250_radio::rf_path_test::Outputs),
                     };
                     // A datagram longer than the buffer arrives cut off; the header still decides
                     // (A1.4: 19 for a declared length above 1000, else 17 for the length mismatch).

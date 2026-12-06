@@ -154,6 +154,11 @@ pub const PA_DAC_RESET: (Port, u8) = (B, 14);
 /// SPI1 chain A's output enable, active low ([HIS] HIS 85, HIGH): enabled at a key (`keyseq`).
 pub const CHAIN_A_OE: (Port, u8) = (A, 10);
 
+/// SPI1 chain A's latch: the outputs take the shifted byte on a rising edge, idle high ([HIS] HIS
+/// 85 at `1a0f173`, MEDIUM). Left untouched by the safe state (PA10 disables the outputs); driven
+/// only by a measurement build's `RF_PATH_TEST` (0125 (a); board/app/src/rf_path.rs).
+pub const CHAIN_A_LATCH: (Port, u8) = (A, 11);
+
 /// The T/R lines, in this order ([HIS] HIS 85: levels VERIFIED, the function of each line
 /// HYPOTHESIS). Their TX levels are not in the HIS (`keyseq::PinFacts::tr_tx_levels`).
 pub const TR_LINES: [(Port, u8); 4] = [(F, 4), (F, 6), (C, 7), (H, 11)];

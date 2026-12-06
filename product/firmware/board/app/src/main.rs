@@ -20,6 +20,8 @@ mod telemetry;
 mod update;
 #[cfg(feature = "measurement")]
 mod measurement;
+#[cfg(feature = "measurement")]
+mod rf_path;
 
 use embassy_executor::Spawner;
 use embassy_stm32::wdg::IndependentWatchdog;
@@ -148,6 +150,13 @@ fn clock_config() -> embassy_stm32::Config {
     // configuration and no other. PWR_CR3 is write-once per power-on: if the vendor bootloader
     // already wrote it, this write has no effect (the boot stage reports the value it found).
     c.rcc.supply_config = SupplyConfig::SMPSExternalLDO(SMPSSupplyVoltage::V2_5);
+    // A measurement build drives SPI1 for RF_PATH_TEST (0125 (a); rf_path.rs). With no PLL its
+    // kernel clock is per_ck, the HSI.
+    #[cfg(feature = "measurement")]
+    {
+        c.rcc.mux.persel = mux::Persel::HSI;
+        c.rcc.mux.spi123sel = mux::Saisel::PER;
+    }
     c
 }
 
@@ -301,6 +310,9 @@ async fn main(spawner: Spawner) {
     let mgmt = MGMT.init(mgmt_init::MgmtInit::new(store, tx.arm_state_reg(), SLOT, flags.cause()));
     // The log ring goes on where the boot stage left it.
     let log = g7250_board::logmem::open(handover.is_none()).0;
+    // RF_PATH_TEST's outputs (0125 (a)), measurement builds only: SPI1 and chain A's latch.
+    #[cfg(feature = "measurement")]
+    rf_path::install(p.SPI1, p.PG11, p.PD7);
     spawner.spawn(net::run(pins, id, mgmt, tx, log).unwrap());
     // From here the console no longer blocks: lines go into a ring that the net loop and this
     // task pump into the USART FIFO (0054: a blocking line costs about 5 ms).
