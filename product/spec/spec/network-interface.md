@@ -6,7 +6,7 @@
   (`product-handover.md`): 0001–0066 in version 1.0 (tag `spec-v1.0`, 2026-11-21), and 0067–0121
   after it (0067–0071 and 0073–0078 on 2026-11-22, 0072, 0079 and 0080 on 2026-11-23, 0081 and
   0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0121 on 2026-12-05), listed under 1.1 in
-  `spec/CHANGELOG.md`; after 1.1 also 0122–0127, accepted by ON8ST on 2026-12-06, listed under "After
+  `spec/CHANGELOG.md`; after 1.1 also 0122–0128, accepted by ON8ST on 2026-12-06, listed under "After
   1.1" (not yet a version). Complete for milestones M1–M5 except for the values that need the radio,
   which are named in Annex P with a safe placeholder each; level 2 (part C) waits for gate G6
   (0011).
@@ -184,7 +184,7 @@ Table A1-2 — Management commands (0020 §27)
 | 0x0061, 0x0062 | `SET_CALIBRATION`, `CLEAR_CALIBRATION` | yes | write or clear the calibration set; refused with status 57 while a P2 session runs, 50 while armed or keyed on any level, 58 during an update (A1.12; 0039) |
 | 0x0063 | `GET_SENSORS_RAW` | no | the raw sensor words, with or without a P2 session (B9.5; Table M-1; 0098) |
 | 0x0070 | `SET_MEASUREMENT_FLAG` | yes | measurement builds only: sets or clears the measurement flag and its cap; refused with 57 while a P2 session runs and 50 while armed or keyed; a payload other than 5 bytes gets 17; a release answers 16 (Annex P, "Measurement build"; 0105) |
-| 0x0071 | `RF_PATH_TEST` | yes | measurement builds only: sets one unkeyed test state of chain A and the T/R lines for the RF-path checks, PA DAC held in reset; its 5-byte form also writes the ATU latches PD13, PG2 and PG5 (0127); refused with 57 while a P2 session runs, 50 while armed or keyed, 58 during an update, and 48 while the measurement flag is set, while `SAFETY_STATE` is 1 (fault), with a T/R state other than 0 or 1, or with a T/R state other than 0 in the 5-byte form; a payload other than 2 or 5 bytes gets 17; a release answers 16 (Annex P, "Measurement build"; 0125, 0127) |
+| 0x0071 | `RF_PATH_TEST` | yes | measurement builds only: sets one unkeyed test state of chain A and the T/R lines for the RF-path checks, PA DAC held in reset; its 5-byte form also writes the ATU latches PD13, PG2 and PG5 (0127); refused with 57 while a P2 session runs, 50 while armed or keyed, 58 during an update (an unconfirmed trial boot included, A1.8 "No update during a trial boot"), and 48 while the measurement flag is set, while `SAFETY_STATE` is 1 (fault), with a T/R state other than 0 or 1, or with a T/R state other than 0 in the 5-byte form; a payload other than 2 or 5 bytes gets 17; a release answers 16 (Annex P, "Measurement build"; 0125, 0127) |
 
 The payload of every command is in Annex M (0039). Every status this table names for a
 command applies subject to the precedence of Table A1-3: where an earlier code also applies (for
@@ -4337,7 +4337,11 @@ held in RAM only, cleared at every reset, session end and fault entry, and logge
 and cap. The flag carries a forward-power cap: at most 5 W PEP at the first setting after a reset
 (above it, 48), raised only by a later setting between sessions; a cap above the highest
 `tx_band` maximum gets 48, and on each band the cap in force is the lower of the cap and that
-band's maximum, so 50 MHz stays at 0 W until P-PWR-2. It acts as a C-3 power limit (A3.4c), and
+band's maximum, except at 50 MHz, where the cap in force is the flag's cap, so that protocol 5 can
+measure the 50 MHz maximum of P-PWR-2 (0128); the record's 50 MHz entry, `GET_CONFIG` tag 8 and
+every release build keep 0 W until P-PWR-2, and with the flag cleared 50 MHz is closed (0084); a
+persistent C-3 limit stored for 50 MHz still applies under the flag (A3.4c), and since it can only be
+0 before P-PWR-2 (A1.6 C-3), it keeps 50 MHz closed. It acts as a C-3 power limit (A3.4c), and
 while the stored set holds no P-PWR-1 the
 drive is also capped by the flag's drive cap (the drive in force is the lower of byte 345, the
 reduced drive and the drive cap; at most 25, 10 % of full scale, at the first setting after a
@@ -4364,7 +4368,9 @@ lines to their receive or transmit levels, unkeyed, with PB14 held low for the w
 level (PB14 released last), on a 2-byte command with frame 0 and T/R state 0, 2 s after the last `RF_PATH_TEST`, at any
 session start, fault entry or reset, and at any management request other than `RF_PATH_TEST`,
 `GET_CHALLENGE` and the reads (so a renewal, challenge then command, keeps it; `END_WRITE_SESSION`
-ends it). While `SAFETY_STATE` is 1 (fault), every `RF_PATH_TEST` is refused with 48 and drives
+ends it). During an unconfirmed trial boot the update is still in progress (A1.8, 0043), so `RF_PATH_TEST`
+gets 58 and no test state can hold up the trial's self-confirmation. While `SAFETY_STATE` is 1
+(fault), every `RF_PATH_TEST` is refused with 48 and drives
 nothing: a fault entry ends a test state, and none starts while the fault holds (0125). Each test
 state is logged (A1.7) at its start and at each change of frame, T/R state or latch values, not
 at a renewal with the same bytes, as `rf-path test: frame 0x<hh> tr <t> source <address>:<port>`,

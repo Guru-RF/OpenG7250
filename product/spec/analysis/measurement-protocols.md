@@ -178,7 +178,8 @@ Step 3b of 0.1, after P-RX-2 and before any keyed step, with no drive and the PA
    build.
 2. **Relay settle time.** A scope on the relay lines (and on a relay contact where reachable) over a
    change between each pair of adjacent bands and between RX and TX states (T/R lines and chain A
-   bit 7): the longest time from the command to a stable contact. Provisional `t_settle` = that
+   bit 7): the longest time from the command to a stable contact. Two adjacent bands that use the
+   same confirmed bit have no change between them and are skipped. Provisional `t_settle` = that
    time + 10 % (O5).
 3. **Guard time.** Provisional `t_rf_off` = 98.75 ms − the provisional `t_settle` (P-RF-3 mode 1);
    if not above 0, stop and report.
@@ -245,7 +246,7 @@ same bit with bit 7 set (`bit | 0x80`) and T/R state 1, so the T/R relay or PA-e
   so fw builds them in unchanged; P-RF-1 has no encoding and is built in from `chain_a_bit`.
 - `checks`: `0.7-1` per band (pass when confirmed; a band not confirmed is listed in `detail` as
   not keyable, and is not a fail); `0.7-2` pass when every change step 2 makes was timed: between
-  each pair of adjacent confirmed bands and receive to transmit and back (otherwise the longest
+  each pair of adjacent confirmed bands with different bits and receive to transmit and back (otherwise the longest
   could be understated, ctl); `0.7-3` pass when `t_rf_off_us` > 0. `verdict` "pass" when `0.7-2`
   and `0.7-3` pass and at least one band is confirmed; "fail" otherwise.
 
@@ -507,7 +508,14 @@ Steps:
 5. **RF-gone decay (P-RF-3, threshold mode; 0116).** From the same unkeys as step 3, at the band
    maximum on each band: the time from the unkey to forward power below `P_rf_off`. P-RF-3's
    `t_rf_off` in mode 0 is the longest of these plus 10 % (O5), and `t_rf_off` + `t_settle` must stay
-   at most 98.75 ms (B10.5).
+   at most 98.75 ms (B10.5). `P_rf_off` is chosen equal to the threshold of step 2, the lowest value
+   0119 allows (P-SEN-3's threshold at or below `P_rf_off`; a protocol choice, O5, confirmed by ON8ST
+on 2026-12-06). This step feeds
+   only a later board value P-RF-3 in mode 0; the measurement build uses mode 1 (0.7, 0123). Its
+   record is its own data file, `"parameter": "P-RF-3"`, `"kind": "board"`, with `value` in Table
+   P-4's form (`"mode"` 0, `"p_rf_off_mw"`, `"t_rf_off_us"`) and the encoded bytes printed for the
+   spec change, as for P-SEN-2. Check 4-d: `t_rf_off_us` + the `t_settle_us` in force (0.7 or the
+   set) is at most 98 750.
 
 Checks:
 - 4-a the threshold is at most `P_rf_off` (P-RF-3); while P-RF-3 is not set, the threshold is
@@ -517,8 +525,12 @@ Checks:
 - 4-b `t_blank` is less than `t_reset_wait` (A3.9a item 6; 2 s);
 - 4-c unkeyed, with no RF, 600 s of forward words give no reading above the threshold.
 
-Readings: per band, `leakage_dBm`, `raw_fwd_mean`, `raw_fwd_sd`; per unkey, `t_send_release_us`,
-`t_below_threshold_us`.
+Readings: per band, `leakage_dBm`, `raw_fwd_mean`, `raw_fwd_sd`, and the bias codes the build
+keyed with, `bias_ch2`, `bias_ch7`, `bias_ch8` (the stored set's P-PWR-5 read when the row is
+logged, 0112; null with none), for 6.1-b; per unkey, `t_send_release_us`,
+`t_below_threshold_us`. Step 5's file (no raw words, so no `source`, as 0.7's): per unkey, `band_index`, `freq_hz`, `power_mw` (the band
+maximum keyed), `t_unkey_us` and `t_below_p_rf_off_us` (both from the same scope trace as step 3,
+µs from the trigger), `"used": true`.
 
 ```
 "value": { "threshold_mw": 0, "t_blank_us": 0, "cw_gap_us": 0 }
@@ -541,13 +553,54 @@ chosen from ratings and checked here.
 | `P_ssb_mean` | measured | an SSB test signal (a fixed recorded speech clip, named in the data file) at a PEP within the cap; mean over PEP on a thermal (mean-reading) meter, scaled to 100 W PEP (A3.4c) |
 | maximum power at 50 MHz | measured | keyed CW at 50.1 MHz, drive raised step by step under the cap, raised from 5 W to the expected rating: the power at which the second harmonic reaches −43 dBc (a protocol choice, O5) or the output compresses by 1 dB, whichever is lower, less 10 % |
 
-Checks: 5-a the order rules of Table P-3 (S2 above S1, T1 < T2 < T3 < T4, `UNKEY` below
-`REDUCE` below over-voltage, `P_swr` above `P_min`); 5-b each measured field repeats within
-5 % (voltages within 0.1 V) on a second run; 5-c the 50 MHz entry under 0087: AM field 25 W, or
-the 50 MHz maximum / 4 if lower.
+The 50 MHz step (0128): under the flag the cap in force at 50 MHz is the flag's cap, though the
+50 MHz entry stays at 0 W until P-PWR-2. The step keys only with 50 MHz's TX filter bit confirmed
+in 0.7. The spectrum analyser reads the second harmonic at every step; a step stops at −43 dBc or
+at 1 dB compression, and the cap is raised only after the step below it has been read. A
+persistent C-3 limit stored for 50 MHz (only 0 can be stored before P-PWR-2) keeps 50 MHz closed
+under the flag too, and no C-3 write can loosen it above 0 (A1.6; T-A1-28): before protocol 5, write
+no C-3 limit for 50 MHz.
 
-Readings: per field, its table of steps (supply, power, harmonic, temperature, SWR readings),
-with the instrument of each column.
+Checks: 5-a the order rules of Table P-3 (S2 above S1, T1 < T2 < T3 < T4, `UNKEY` below
+`REDUCE` below over-voltage, `P_swr` above `P_min`), and `UNKEY` at least 0.5 V below `REDUCE`:
+a check that fails, never a rule that moves `UNKEY` (a lower `UNKEY` would let distorted output
+through); 5-b each measured field (`P_min`, both under-voltage values, `P_ssb_mean`, the 50 MHz
+maximum) repeats within 5 % (voltages within 0.1 V) on run 2; with no run 2, 5-b is open (not
+passed); 5-c the 50 MHz entry under 0087: passes when the 50 MHz maximum is above 0, and its
+detail states the AM field that follows, min(25 000, maximum / 4) mW, for the `tx_band` entry's
+spec change; 5-swr in the `s1_s2` rows, `swr_radio` within 10 % of `swr_meter`; 5-temp open (not
+passed) while P-SEN-6 is not set, with T1–T4 null, as 4-a waits on P-RF-3: no P-PWR-2 file passes
+before P-SEN-6 (O4's raw-word route is for the measurement build's provisional limits only).
+
+How the rows combine (fixed 2026-12-06 with ctl):
+- `P_min` = 2 × the highest, over the bands, of each band's lowest `fwd_mw` whose `swr_radio` is
+  within 10 % of 2.0.
+- `REDUCE` and `UNKEY`: per band and signal (CW for `REDUCE` and the harmonic, two-tone for the
+  IMD), stepping down, the highest `supply_mv` at which the condition holds, + 300 mV; over the
+  bands the higher, since it acts sooner. The 13.8 V row of the same band and signal is the
+  reference.
+- The temperature offset = the largest `tc_mc` − `sensor_mc`.
+- `P_ssb_mean` = `fwd_mw` × 100 000 / `pep_mw` per row, the mean over the rows of a run.
+- The 50 MHz maximum: fit `fwd_mw` = *a* × `drive`^*b* over the rows at or below a quarter of the
+  highest drive reached (at least three rows; the drive code's law is not assumed, a protocol
+  choice, O5). In drive order, the first row where `harmonic2_dbc` reaches −43 dBc or `fwd_mw` is
+  1 dB below the fit; the value is its `fwd_mw` × 0.9. If neither is reached, the highest
+  `fwd_mw` × 0.9.
+
+Readings (fixed 2026-12-06 with ctl): one row per step, `field` (`"s1_s2"`, `"p_min"`, `"temp"`,
+`"uv"`, `"p_ssb_mean"`, `"max_50mhz"`), `run` (1 or 2, for 5-b), `band_index`, `freq_hz`,
+`supply_mv`, `drive`, `fwd_mw` (wattmeter, mean), `pep_mw` (wattmeter, PEP; the `p_ssb_mean`
+rows), `swr_meter`, `swr_radio`, `harmonic2_dbc`,
+`imd_dbc` (spectrum analyser through the attenuator, 0.3), `tc_mc` (thermocouple), `sensor_raw`
+(with `source`) and `sensor_mc` (once P-SEN-6 is set, else absent), `note`; each instrument in
+`equipment` by role. A chosen field (S1, S2, T1–T4 before the offset, the hysteresis, `P_swr`,
+`P_temp`, the over-voltage value) is a row `"field"`, `"chosen": true`, `"value"` and
+`"rating_source"` (the HIS-12 rating or [G7250-MAN] it comes from; not `source`, which 0.5 keeps
+for raw words), in the same file, so the value
+derives from the file alone (0.5). The keyed steps run under the measurement build's caps,
+raised between sessions as in 6.2; the under-voltage steps keyed with CW and with a two-tone as
+DUC I&Q (0124), harmonic and IMD read per step on the spectrum analyser. Kind board: the file
+prints the 60 encoded bytes of Table P-3 for the spec change, and no `SET_CALIBRATION` follows.
 
 ```
 "value": {
@@ -567,13 +620,25 @@ with the same name, type and rule.
 
 Kind: unit. Encoding of Table P-4: DAC codes for channels 2, 7 and 8 (3 × u16).
 Steps: measurement build, cap 5 W, keyed with all-zero DUC samples on one band. Raise each bias
-code from 0 in steps of 1 % of the DAC range, one channel at a time, and read the supply current.
-Stop at the quiescent current the PA's rating gives (HIS-12), never above it. Between steps, the
+code from 0 in steps of 1 % of the DAC range, one channel at a time (2, then 7, then 8; the others
+held at their found codes, or 0 before they are found), and read the supply current on the bench
+supply's readout or the DMM (0.3). Each channel has its own target: the rise in supply current
+over the current with that channel at 0, up to the quiescent current the PA's rating gives for the
+device that channel biases (HIS-12; typed in by the operator as `target_ma`; O5, confirmed by
+ON8ST on 2026-12-06), never above it. Between steps, the
 radio is unkeyed and the new codes are written as a calibration set holding P-PWR-5 (O1; 0112,
 proposed).
-Checks: 6.1-a the quiescent current is within 10 % of the target; 6.1-b with the codes found,
-the leakage of protocol 4 step 1 still holds; 6.1-c the current repeats within 10 % after a
-power cycle.
+Checks: 6.1-a per channel, the rise at the found code is within 10 % of its target; 6.1-b the
+P-SEN-3 file used (protocol 4 step 1) was measured with these codes: every used leakage row
+carries the same `bias_ch2`, `bias_ch7`, `bias_ch8` (protocol 4 readings), else 6.1-b stays open
+and protocol 4 is run again; 6.1-c run 2, after a power
+cycle, gives a current at the found codes within 10 % of run 1's.
+
+Readings (fixed 2026-12-06 with ctl): one row per step, `run` (1, or 2 for 6.1-c), `channel` (2,
+7, 8), `code` (u16), `supply_current_ma` (the bench instrument), `target_ma`, `keyed` (true),
+`note`; where the radio offers it, the raw supply- or PA-current word beside it (`raw_current`,
+with `source`; 0098), not used, since P-SEN-6 converts it only once set. `value`: per channel the
+last code whose rise is at or below its target. `encoded` the 3 × u16 on a pass.
 
 ```
 "value": { "bias_ch2": 0, "bias_ch7": 0, "bias_ch8": 0 }
@@ -627,12 +692,16 @@ set per band.
 - **O4 — P-SEN-6.** The PA temperature in 5 (T1–T4) needs the conversion of P-SEN-6 (0102,
   proposed). Without it, the thresholds are given in raw words, through the conservative law of
   0105 item 5.
-- **O5 — Choices of this protocol for ON8ST to confirm.** The margins (0.3 V, 5 °C, 10 %, 6 dB),
+- **O5 — Choices of this protocol for ON8ST to confirm.** Confirmed by ON8ST on 2026-12-06
+  (relayed by the openg7250 session): `P_rf_off` equal to P-SEN-3's threshold (4 step 5), and the
+  per-channel bias targets of 6.1, from the PA rating in HIS-12, typed in by the operator as
+  `target_ma`. Kept as recommended earlier (`analysis/on-answer-sheet.md` sections C and D;
+  `analysis/r1.0-readiness.md` row 4): the margins (0.3 V, 5 °C, 10 %, 6 dB),
   *c2* = 50.0 (2.1), the −43 dBc harmonic level at 50 MHz, the fit tolerances (5 %, 10 %), the
   4-count idle limit of 1.2-a, the 50 ms settle time of a key (0.5), the I&Q feed each test declares while it holds PTT in the
   keyed stage (0.2), and the under-voltage sweep
-  below the supply range (0.2). None is taken from a source; each is a
-  bench choice.
+  below the supply range (0.2). Still to confirm: the 50 MHz compression judged against a fit of
+  the low-drive rows (5). None is taken from a source; each is a bench choice.
 - **O6 — P-SEN-5's sets.** Table P-4 (0106) gives P-SEN-5 "per set" values, and "per set" there
   means one set per `tx_band` entry, which does not fit a receive level. ctl proposes sets by
   receive frequency range: `{sets: [{start_hz, stop_hz, level_fs_cdbm}]}`, one `measure rxlevel`
