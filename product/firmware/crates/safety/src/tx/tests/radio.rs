@@ -54,3 +54,24 @@ fn each_drop_event_while_armed_but_not_keyed_disarms_without_a_second_unkey_and_
         assert_eq!((c.arm_state_reg() >> 16) & 0xFF, r as u32);
     }
 }
+
+#[test]
+fn an_arm_during_maintenance_is_refused_with_maintenance_in_its_place_in_the_order_t_a1_24_t_a1_40() {
+    // A1.8 (T-A1-24, -40): during an unconfirmed trial boot or an update, an arm is MAINTENANCE
+    // (8); after it, accepted. In the order of B10.2 item 3: after LEVEL_NOT_ACTIVE, before
+    // NO_MODE_CLASS.
+    let m = test_measured(false);
+    let mut c = TxCore::new(1, &m);
+    let v = c.token() ^ ARM_MAGIC;
+    let maint = ArmContext { maintenance: true, ..ok_ctx() };
+    assert_eq!(c.write_tx_arm(v, &maint, &mut Rf::default()), ArmOutcome::Rejected(Refusal::Arm(ArmReject::Maintenance)));
+    assert_eq!((c.arm_state_reg() & 0xF, c.arm_state_reg() >> 8 & 0xFF), (0, ArmReject::Maintenance as u32));
+    // Before NO_MODE_CLASS, after LEVEL_NOT_ACTIVE.
+    let both = ArmContext { maintenance: true, mode_class_declared: false, ..ok_ctx() };
+    assert_eq!(c.write_tx_arm(v, &both, &mut Rf::default()), ArmOutcome::Rejected(Refusal::Arm(ArmReject::Maintenance)));
+    let level = ArmContext { maintenance: true, level1_active: false, ..ok_ctx() };
+    assert_eq!(c.write_tx_arm(v, &level, &mut Rf::default()), ArmOutcome::Rejected(Refusal::Arm(ArmReject::LevelNotActive)));
+    // Confirmed (maintenance over): accepted.
+    assert_eq!(c.write_tx_arm(v, &ok_ctx(), &mut Rf::default()), ArmOutcome::Armed);
+}
+

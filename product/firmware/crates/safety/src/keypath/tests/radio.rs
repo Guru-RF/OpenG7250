@@ -777,3 +777,63 @@ fn a_ddc0_change_while_keyed_stays_deferred_and_relays_that_cannot_be_recommande
     assert_eq!(run(RfGoneBy::Guard { t_rf_off_us: 5_000 }), None, "refused at the bound, never keyed");
 }
 
+#[test]
+fn tx_arm_state_reads_2_while_armed_and_an_inhibit_stands_and_1_again_when_it_lifts_with_the_same_generation_t_b8_12() {
+    // Table B8-2 TX_ARM_STATE [3:0]: 2 inhibited, "armed, but a limit inhibit is active so TX
+    // requests do not key; entered from 1 when an inhibit starts, back to 1 when it lifts, no new
+    // generation" (T-B8-12, -14).
+    let supply = crate::limits::SupplyLimits { low_mv: 11_730, high_mv: 15_870, unkey_mv: 10_500 };
+    let (mut tx, mut k, mut rf) = with_limits(Thresholds { supply: Some(supply), ..Thresholds::PENDING });
+    let reg = |tx: &TxCore| (tx.arm_state_reg() & 0xF, tx.arm_state_reg() >> 24);
+    let (state, generation) = reg(&tx);
+    assert_eq!(state, 1, "armed");
+    k.on_sample(Sample { now_ms: 0, supply_mv: Some(10_000), ..Default::default() }, false, &mut tx, &mut rf);
+    assert_ne!(k.limit_inhibit(), 0);
+    assert_eq!(reg(&tx), (2, generation), "inhibited, the same generation");
+    assert_eq!(tx.state(), crate::tx::ArmState::Armed, "the arm stays");
+    assert_ne!(k.tx_state() & 1 << 5, 0, "TX_STATE bit 5 inhibit");
+    k.on_high_priority(ptt(true), 10, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), None, "no key while inhibited");
+    for t in (100..=2_200).step_by(100) {
+        k.on_sample(Sample { now_ms: t, supply_mv: Some(13_800), ..Default::default() }, false, &mut tx, &mut rf);
+    }
+    assert_eq!(k.limit_inhibit(), 0);
+    assert_eq!(reg(&tx), (1, generation), "back to 1, no new generation");
+    assert_eq!(k.tx_state() & 1 << 5, 0);
+}
+
+#[test]
+fn atu_tune_inhibited_or_out_of_range_is_not_keyable_and_never_starts_later_in_fault_not_armed_t_b8_16_t_b8_18() {
+    // T-B8-16 (A3.9b item 1): ATU_TUNE = 1 while armed and unkeyed but inhibited, or with DUC0
+    // outside the ranges, gets NOT_KEYABLE and does not start later; after the fault entry drops
+    // the arm, NOT_ARMED. T-B8-18: unarmed with DUC0 outside the ranges, NOT_ARMED (the arm first).
+    let at = |hz: u64| Requests { duc0: Some(word(hz)), ..Default::default() };
+    // DUC0 outside every range (the key context as the board makes it).
+    let (mut tx, mut k, mut rf) = atu_path();
+    k.on_high_priority(at(21_500_000), 0, &mut tx, &ctx(), &mut rf);
+    let out = KeyContext { freq_in_range: false, ..ctx() };
+    assert_eq!(k.atu_tune(1, 10, &mut tx, &out, &mut rf), Err(WriteReject::NotKeyable));
+    k.on_high_priority(at(14_100_000), 20, &mut tx, &ctx(), &mut rf);
+    drive(&mut k, &mut tx, &mut rf, 20, 200, |_| at(14_100_000));
+    assert_eq!((k.keyed(), k.atu_tune_in_force()), (None, 0), "does not start later");
+    // Inhibited (supply below its UNKEY value): NOT_KEYABLE, nothing after it lifts.
+    let supply = crate::limits::SupplyLimits { low_mv: 11_730, high_mv: 15_870, unkey_mv: 10_500 };
+    let (mut tx, mut k, mut rf) = atu_path();
+    k.limits = crate::limits::Limits::new(Thresholds { supply: Some(supply), ..Thresholds::PENDING });
+    k.on_high_priority(at(14_100_000), 0, &mut tx, &ctx(), &mut rf);
+    k.on_sample(Sample { now_ms: 0, supply_mv: Some(10_000), ..Default::default() }, false, &mut tx, &mut rf);
+    assert_eq!(k.atu_tune(1, 10, &mut tx, &ctx(), &mut rf), Err(WriteReject::NotKeyable));
+    for t in (100..=2_500).step_by(100) {
+        k.on_sample(Sample { now_ms: t, supply_mv: Some(13_800), ..Default::default() }, false, &mut tx, &mut rf);
+        k.tick(t, 500, 300_000, &mut tx, &mut rf);
+    }
+    assert_eq!((k.limit_inhibit(), k.keyed(), k.atu_tune_in_force()), (0, None, 0), "lifted: nothing starts");
+    // In fault: the arm dropped at the entry (A3.5): NOT_ARMED.
+    let (mut tx, mut k, mut rf) = atu_path();
+    assert!(tx.drop(crate::tx::DropReason::Fault, &mut rf));
+    k.arm_dropped();
+    assert_eq!(k.atu_tune(1, 10, &mut tx, &ctx(), &mut rf), Err(WriteReject::NotArmed));
+    // Unarmed and DUC0 outside the ranges: NOT_ARMED, not NOT_KEYABLE.
+    assert_eq!(k.atu_tune(1, 20, &mut tx, &out, &mut rf), Err(WriteReject::NotArmed));
+}
+

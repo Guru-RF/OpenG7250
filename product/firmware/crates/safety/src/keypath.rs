@@ -879,6 +879,8 @@ impl KeyPath {
         };
         let trips = self.limits.trips();
         let o = self.limits.step(&s);
+        // TX_ARM_STATE reads 2 while armed and an inhibit stands (Table B8-2).
+        tx.set_inhibit(self.limits.inhibit() != 0);
         self.trips = self.trips.saturating_add(self.limits.trips() - trips);
         if let (Some(id), None) = (o.unkey, o.fault) {
             if self.source.is_some() {

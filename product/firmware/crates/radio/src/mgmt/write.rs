@@ -126,6 +126,10 @@ pub enum Effect {
     /// Unkey and drop the arm (`MAINTENANCE`, Table A3-1 event 11) before any flash work of this
     /// request: a `SET_CONFIG` while armed (A1.6; B2.3 "Flash work", 0055). First in the list.
     DisarmForMaintenance,
+    /// Unkey and drop the arm (`SESSION_CHANGED`, Table A3-1 event 9) before any flash work: a
+    /// `SET_CONFIG` while armed that changes the radio's address or netmask (A1.6 C-1; T-A1-30).
+    /// First in the list, in place of [`Effect::DisarmForMaintenance`].
+    DisarmForAddressChange,
     /// Store the secret (before the reply).
     SetSecret([u8; 32]),
     /// Store the configuration, the full Table M-3 TLV list (before the reply); `true` if the
@@ -483,6 +487,15 @@ impl<W: Words> Server<W> {
             | Command::Rollback
             | Command::ReturnToStock
             | Command::EnterVendorRecovery => {
+                // During another firmware update: 58 for the commands that would hand the radio
+                // to another image (RETURN_TO_STOCK, ENTER_VENDOR_RECOVERY, a foreign
+                // UPDATE_BEGIN), before 50 (Table A1-3 order; A1.8a item 6; Table A1-2 rows
+                // 0x0050, 0x0051; T-A1-52). An UPDATE_BEGIN of this firmware during a transfer
+                // resumes or restarts it (A1.8 U-3).
+                let foreign_begin = cmd == Command::UpdateBegin && payload::parse_update_begin(req.payload).is_ok_and(|(f, _)| f & payload::BEGIN_FOREIGN != 0);
+                if (foreign_begin || matches!(cmd, Command::ReturnToStock | Command::EnterVendorRecovery)) && ctx.update.in_progress() {
+                    return (Status::UpdateInProgress, 0);
+                }
                 if ctx.armed {
                     return (Status::Armed, 0);
                 }
@@ -635,6 +648,11 @@ impl<W: Words> Server<W> {
         if new.region.is_some_and(|r| Some(r) != cur.region) && ctx.p2_session {
             return (Status::P2SessionRuns, 0);
         }
+        // Region change while armed or keyed on either level: 50, also before the value checks
+        // (A1.6 C-6; T-A1-25). On level 1 an armed radio has a P2 session, so 57 comes first.
+        if new.region.is_some_and(|r| Some(r) != cur.region) && ctx.armed {
+            return (Status::Armed, 0);
+        }
         // While C-3 is lost, only a write of every C-3 item ends it; one of some gets 48, before
         // the 62 of S2 and T3 (A1.6 "Lost"; 0072 points 5, A, G).
         if ctx.c3_lost && has_c3(&new) && !every_c3(&new) {
@@ -710,9 +728,11 @@ impl<W: Words> Server<W> {
         let net_changed = (m.address_mode, m.address, m.netmask, m.gateway) != (cur.address_mode, cur.address, cur.netmask, cur.gateway);
         let mut v = heapless::Vec::new();
         let _ = v.extend_from_slice(&b[..n]);
-        // While armed: unkey and disarm first, then write (A1.6; 0055).
+        // While armed: unkey and disarm first, then write (B2.3 "Flash work"; A1.6; 0055). The
+        // reason: SESSION_CHANGED for a change of the radio's address or netmask (A1.6 C-1; it ends
+        // the session as well), MAINTENANCE for every other (A1.6 C-3).
         if ctx.armed {
-            let _ = self.effects.push(Effect::DisarmForMaintenance);
+            let _ = self.effects.push(if net_changed { Effect::DisarmForAddressChange } else { Effect::DisarmForMaintenance });
         }
         let _ = self.effects.push(Effect::SetConfig(v, has_c3(&new)));
         if net_changed {

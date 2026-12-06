@@ -1173,8 +1173,13 @@ impl P2 {
     }
 
     pub fn disarm_for_maintenance(&mut self, chip: &mut Chip, now: u64) {
+        self.disarm_with(DropReason::Maintenance, chip, now);
+    }
+
+    /// Unkey and drop the arm with `reason` before a management request's flash work (B2.3).
+    pub fn disarm_with(&mut self, reason: DropReason, chip: &mut Chip, now: u64) {
         let mut rf = crate::BoardRf;
-        if self.tx.drop(DropReason::Maintenance, &mut rf) {
+        if self.tx.drop(reason, &mut rf) {
             self.key.arm_dropped();
             self.regs.armed = false;
             if self.session.register_destination().is_some() {

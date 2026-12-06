@@ -1293,6 +1293,10 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         ) {
                             p2.disarm_for_maintenance(&mut chip, Instant::now().as_millis());
                         }
+                        // An address change while armed: SESSION_CHANGED (A1.6 C-1; T-A1-30).
+                        if matches!(e, g7250_radio::mgmt::Effect::DisarmForAddressChange) {
+                            p2.disarm_with(g7250_safety::tx::DropReason::SessionChanged, &mut chip, Instant::now().as_millis());
+                        }
                         // Test build only: a P-RX-2 candidate (T-B6-28 route; 0060) goes to RAM for
                         // the next session and never to the store; a reset or a calibration write
                         // ends it. The FPGA bus gate stays as it is: without the permit DDC0 is
