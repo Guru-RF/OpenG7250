@@ -174,7 +174,35 @@ Before any keyed step, with no drive and the PA bias at 0, dummy loads on both p
    if not above 0, stop and report.
 4. The three values are built into the measurement build (never a release); fw's build then keys
    under the flag. Data file: one record with the bit per band, the measured settle times and the
-   two provisional values.
+   two provisional values (below).
+
+How the measurement build makes these writes while unkeyed (chain A with its output enable, the
+T/R lines), which A3.1b and Table A3-6b forbid in every build today: 0125 (proposed).
+
+**The 0.7 data file** (fields fixed 2026-12-06 with ctl). As 0.5, with:
+- name `<mac>-P-RF-path-<YYYYMMDD>T<HHMMSS>Z.json`; `"parameter": "P-RF-path"` (P-RF-1 to P-RF-3
+  provisional, 0123); `"kind": "board"`; `"protocol": "measurement-protocols.md 0.7, spec/draft
+  <commit>"`; `"build"` the measurement build; `"equipment"` with the scope and the generator, and
+  `"check1_method": "receive_path"` or `"power_meter"`.
+- `readings`, check 1, one row per `tx_band` entry and bit tried: `"check": "0.7-1"`,
+  `"band_index"`, `"band_start_hz"`, `"band_stop_hz"` (from the record), `"bit"` (0–6),
+  `"relay_clicked"` (text), `"edge_hz"` (the passband's upper edge: the frequency 3 dB below the
+  passband level), `"used"`.
+- **Confirmed, a rule**: a bit is confirmed for a band when a relay clicked for it and its
+  `edge_hz` is at or above the band's `band_stop_hz` and below 2 × `band_start_hz` (so the second
+  harmonic of the band's lowest frequency is attenuated). Where several bits qualify, the one with
+  the lowest edge. A band with no qualifying bit has `bit` null in `value` and is not keyable.
+- `readings`, check 2, one row per change measured: `"check": "0.7-2"`, `"from"`, `"to"` (`"band
+  <n>"`, `"rx"`, `"tx"`), `"settle_us"` (an integer, µs, from the command to a stable contact; the
+  scope's own resolution, at least 10 µs), `"used": true`.
+- `value`: `"chain_a_bit"` (one entry per `tx_band` entry, 0–6 or null); `"t_settle_us"` = the
+  longest `settle_us` × 1.1, rounded up to the µs; `"recommand_before_settled"` 0; `"mode"` 1;
+  `"p_rf_off_mw"` 0; `"t_rf_off_us"` = 98 750 − `t_settle_us`, rounded down to the µs.
+- `encoded`: an object, `{"P-RF-2": "<hex>", "P-RF-3": "<hex>"}`, each in its Table P-4 encoding,
+  so fw builds them in unchanged; P-RF-1 has no encoding and is built in from `chain_a_bit`.
+- `checks`: `0.7-1` per band (pass when confirmed; a band not confirmed is listed in `detail` as
+  not keyable, and is not a fail); `0.7-3` pass when `t_rf_off_us` > 0. `verdict` "pass" when
+  `0.7-3` passes and at least one band is confirmed; "fail" otherwise.
 
 ### 0.6 ctl
 
