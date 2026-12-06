@@ -788,7 +788,8 @@ pub fn measured_judged(set: &[u8], encoded: impl Fn(&str) -> bool, build_holds: 
 /// the set holds.
 pub fn relay_timing_of_set(set: &[u8]) -> Option<g7250_safety::relays::Timing> {
     let h = payload::parse_set_calibration(set).ok()?;
-    relay_timing(payload::calibration_value(h.entries, "P-RF-2")?, values::BUILD_P_RF_3?)
+    // The stored P-RF-2 only if held, as every reader of the set takes it (0120; held_value).
+    relay_timing(held_value(h.entries, "P-RF-2", values::BUILD_P_RF_3)?, values::BUILD_P_RF_3?)
 }
 
 /// The relays of the RF path at start and at every calibration change (M4 step 3, point 1):
@@ -803,7 +804,7 @@ pub fn relays_of_set(set: &[u8]) -> Option<g7250_safety::relays::Relays> {
 /// [`relays_of_set`] against a given build P-RF-3 (host tests with simulated values).
 pub fn relays_with(set: &[u8], build_p_rf_3: Option<&[u8]>) -> Option<g7250_safety::relays::Relays> {
     let h = payload::parse_set_calibration(set).ok()?;
-    let t = relay_timing(payload::calibration_value(h.entries, "P-RF-2")?, build_p_rf_3?)?;
+    let t = relay_timing(held_value(h.entries, "P-RF-2", build_p_rf_3)?, build_p_rf_3?)?;
     Some(g7250_safety::relays::Relays::new(t, g7250_safety::relays::RX_UNKNOWN))
 }
 

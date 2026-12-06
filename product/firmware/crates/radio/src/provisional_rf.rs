@@ -44,7 +44,8 @@ pub fn timing(measured_settle_us: Option<u32>, set_p_rf_2: Option<&[u8]>) -> Opt
 
 /// [`timing`] with this build's measured value and a stored set's P-RF-2.
 pub fn timing_of_set(set: &[u8]) -> Option<Timing> {
-    let p_rf_2 = g7250_proto::mgmt::payload::parse_set_calibration(set).ok().and_then(|h| g7250_proto::mgmt::payload::calibration_value(h.entries, "P-RF-2"));
+    // The stored P-RF-2 only if held, as every reader of the set takes it (0120; calset::held_value).
+    let p_rf_2 = g7250_proto::mgmt::payload::parse_set_calibration(set).ok().and_then(|h| crate::calset::held_value(h.entries, "P-RF-2", crate::calset::values::BUILD_P_RF_3));
     timing(MEASURED_SETTLE_US, p_rf_2)
 }
 
@@ -77,6 +78,11 @@ mod tests {
         // This measurement build: nothing measured yet, so no timing whatever the set holds.
         assert_eq!(MEASURED_SETTLE_US, None);
         assert_eq!(timing_of_set(&[]), None);
+        // timing_of_set reads the stored P-RF-2 through calset::held_value: a broken one is not
+        // held, so the measured value (here none) stands.
+        let stored = |v: &[u8]| { let mut s = std::vec![0u8, 0, 0, 1, 3, b'c', b'a', b'l', 6]; s.extend_from_slice(b"P-RF-2"); s.extend_from_slice(&(v.len() as u16).to_be_bytes()); s.extend_from_slice(v); s };
+        assert!(timing_of_set(&stored(&rf2(20_000, 1))).is_some_and(|t| t.t_settle_us == 20_000));
+        assert_eq!(timing_of_set(&stored(&rf2(0, 1))), None, "not held: no measured value either");
     }
 
     #[test]
