@@ -302,6 +302,9 @@ or `power.cut` starts a new emulator):
   is written as a simulated firmware fault; `value: null` restores the word
   the image last wrote. Trace event `dac_force`. Since 2026-12-06: `value` 0..1023 (10-bit DAC; outside refused),
   and `hold: true` keeps the word against the image's later latches until `value: null` (T-EMU-72).
+- `rf.log {action: start|read|stop, from?}` (2026-12-06, tb's first tier): the keying events `{t_us, kind, value}` of
+  kinds `key`, `tr_lines`, `tr` and `rf` at the moment the image commands each change; no `send` (the HIS does not name
+  the SEND line). docs/FIXTURES.md, T-EMU-73.
 - `sensor.raw {signal, value}` -> `{}` (2026-11-30, tb's ADC1 fixture, format version to come): the ADC1
   conversion result of `signal` from the next conversion on, as given (no scaling to the resolution the image
   set, no clamp: a value above 4095 reaches the image). `signal`: supply (INP1, PA1_C), forward (INP2, PF11),

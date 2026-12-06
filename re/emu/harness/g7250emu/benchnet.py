@@ -1000,7 +1000,9 @@ class FixtureServer:
                # 0117 (2026-12-06, the format's shape): the CH394's own MAC from the next start
                "ch394.mac",
                # B11.10 (2026-12-06, the format's shape): an ICMP port unreachable reported by the CH394
-               "icmp.unreach"] + (
+               "icmp.unreach",
+               # tb's shapes (2026-12-06, through the coordinator): the RF keying log, first tier (key, tr, tr_lines, rf)
+               "rf.log"] + (
                # log.corrupt: only where the runner knows the ring (G7250_LOG_RING, not in the endpoint)
                ["log.corrupt"] if os.environ.get("G7250_LOG_RING") else []) + (
                # diagnostics only (2026-12-06, the clock-slowdown watch item): the guest's executed instructions
@@ -1847,6 +1849,20 @@ class FixtureServer:
             page = self.eth_entries[frm:frm + 5000]
             return {"ok": True, "value": {"t_us": agent.now_us(), "count": len(self.eth_entries), "dropped": self.eth_dropped,
                                           "from": frm, "next": frm + len(page), "entries": page}}
+        if op == "rf.log":
+            # {action: start} -> {t_us}; {action: read|stop, from} -> {t_us, count, dropped, from, next, events: [{t_us,
+            # kind, value}]}, at most 5000 events a page, 100000 kept; a power cycle ends it
+            if not agent:
+                return {"ok": False, "error": "emulator not ready"}
+            action = args.get("action")
+            frm = args.get("from", 0)
+            if action not in ("start", "read", "stop") or not isinstance(frm, int) or isinstance(frm, bool) or frm < 0 \
+                    or set(args) - {"action", "from"}:
+                return {"ok": False, "error": "action must be start|read|stop, from an integer >= 0"}
+            r = agent.ask("rflog %s %d" % (action, frm), timeout=30)
+            if not r or not r.startswith("ok "):
+                return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+            return {"ok": True, "value": json.loads(r[3:])}
         if op in ("net.log", "key.log"):
             if not agent:
                 return {"ok": False, "error": "emulator not ready"}

@@ -46,6 +46,32 @@ static void dac_word(uint8_t hi, uint8_t lo)
     out_pin(B, 12, 1);
 }
 
+#define SPI1 0x40013000u
+#define A_CR1  REG(SPI1 + 0x00)
+#define A_CFG1 REG(SPI1 + 0x08)
+#define A_CFG2 REG(SPI1 + 0x0C)
+#define A_SR   REG(SPI1 + 0x14)
+#define A_TXDR (*(volatile uint8_t *)(SPI1 + 0x20))
+#define A_RXDR (*(volatile uint8_t *)(SPI1 + 0x30))
+
+/* one chain A frame on SPI1 (T-EMU-73), latched by a PA11 rising edge */
+static void chain_a(uint8_t v)
+{
+    if(!(A_CR1 & 1u))
+    {
+        A_CFG1 = 7u | (3u << 28);
+        A_CFG2 = (1u << 22) | (1u << 26);
+        A_CR1 = (1u << 12) | 1u;
+        A_CR1 |= 1u << 9;
+    }
+    out_pin(A, 11, 0);
+    for(int n = 0; n < 100000 && !(A_SR & (1u << 1)); n++) {}
+    A_TXDR = v;
+    for(int n = 0; n < 100000 && !(A_SR & (1u << 0)); n++) {}
+    (void)A_RXDR;
+    out_pin(A, 11, 1);
+}
+
 #define SPI6 0x58001400u
 #define S_CR1  REG(SPI6 + 0x00)
 #define S_CFG1 REG(SPI6 + 0x08)
@@ -123,6 +149,8 @@ static void wr16(uint16_t a, uint8_t bsb, uint16_t v) { uint8_t b[2] = { (uint8_
  *   FY        one MACRAW frame read from socket 0 (none: zeros) -> RX_RSR before, the 2-byte length
  *             header, ethertype << 16 | ARP op, ARP sender IP
  *   FZ        IR (0x15), then its bit 7 (CONFLICT) cleared -> IR before, IR after
+ *   Fg p n l  pin n of port p (0 = A) driven as an output at level l (T-EMU-73: rf.log) -> 0
+ *   Fa v      one chain A frame: byte v on SPI1, then a PA11 rising edge (T-EMU-73: rf.log) -> 0
  *   Fb c h l  one bias DAC word on SPI2 (channel c, value h << 8 | l, the BU2506FV word: bit-reversed channel
  *             << 2 | value bits 9..8, then bits 7..0), latched by a PB12 rising edge (T-EMU-72: dac.force hold)
  *             -> the two bytes sent
@@ -261,6 +289,18 @@ static void ext_arm(void)
 
 static uint16_t command(uint8_t *d, uint16_t len)
 {
+    if(d[1] == 'g' && len >= 5)
+    {
+        out_pin(d[2] & 0xF, d[3] & 0xF, d[4] & 1);
+        put_be(&d[2], 0);
+        return 6;
+    }
+    if(d[1] == 'a' && len >= 3)
+    {
+        chain_a(d[2]);
+        put_be(&d[2], 0);
+        return 6;
+    }
     if(d[1] == 'b' && len >= 5)
     {
         uint8_t c = d[2] & 0xF, r = (uint8_t)(((c & 1) << 3) | ((c & 2) << 1) | ((c & 4) >> 1) | ((c & 8) >> 3));
@@ -553,7 +593,7 @@ int main(void)
         rd((uint16_t)(rxrd + 8), (uint8_t)(sb + 2), data, len);
         wr16(0x0028, sb, (uint16_t)(rxrd + 8 + len));
         wr8(0x0001, sb, 0x40);            // RECV
-        if(len >= 2 && data[0] == 'F' && ((data[1] >= 'A' && data[1] <= 'Z') || data[1] == 'p' || data[1] == 'x' || data[1] == 'y' || data[1] == 'z' || data[1] == 'b' || data[1] == 'q')) len = command(data, len);
+        if(len >= 2 && data[0] == 'F' && ((data[1] >= 'A' && data[1] <= 'Z') || data[1] == 'p' || data[1] == 'x' || data[1] == 'y' || data[1] == 'z' || data[1] == 'b' || data[1] == 'q' || data[1] == 'g' || data[1] == 'a')) len = command(data, len);
         sb = (uint8_t)(1 + 4 * us);       // FO moves the command socket to 1
         wr(0x000C, sb, hdr, 4);           // DIPR = sender
         wr(0x0010, sb, &hdr[4], 2);       // DPORT = sender port

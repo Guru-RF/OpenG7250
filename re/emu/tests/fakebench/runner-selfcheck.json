@@ -663,6 +663,20 @@
     "hw.observe"
    ],
    "timeout_s": 60
+  },
+  {
+   "id": "T-EMU-73",
+   "title": "rf.log first tier: key, tr_lines, tr and rf at the moment of each command, in order, with paging and refusals",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "rf.log",
+    "time.wait"
+   ],
+   "timeout_s": 60
   }
  ]
 }

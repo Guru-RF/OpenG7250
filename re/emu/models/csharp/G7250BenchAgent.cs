@@ -138,6 +138,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                 if(ev != null) Send("ev " + ev);
             }
             if(number == 0 && keyLogOn) KeyCheck();
+            if(number == 0 && rfLogOn) RfCheck();
         }
 
         // ---- key.log (format v1.6): key = chain A's latched frame has bit 7 set and its
@@ -173,6 +174,123 @@ namespace Antmicro.Renode.Peripherals.SPI
             foreach(int ch in new[] { 2, 7, 8 })
                 if((int)mi.Invoke(pa, new object[] { ch }) > 0) return true;
             return false;
+        }
+
+        // ---- rf.log (2026-12-06, tb's first tier: key, tr, send, rf; shapes agreed through the coordinator) ----
+        // events {t_us, kind, value} at the moment the image commands each change (the port write or the latch edge),
+        // emulated us since power-on, the clock of hw.trace and key.log. Kinds:
+        //   key       1, 0: key.log's key (chain A's latched bit 7 with its output enable PA10 low)
+        //   tr_lines  0..15: the T/R lines at their transmit levels as a mask (bit 0 PF4 low, bit 1 PF6 high, bit 2 PC7
+        //             high, bit 3 PH11 high; HIS 85 "Keying", PROBABLE), at each change. The HIS does not say which
+        //             line is the rear SEND output (HYPOTHESIS), so there is no kind "send": the bench takes it from
+        //             this mask once the radio check names the line.
+        //   tr        1 when all four lines are at their transmit levels, 0 when all four are at their receive levels
+        //             (a mixed state keeps the last value)
+        //   rf        1 while key is 1 and the PA drive word (DAC channel 1) is non-zero; 0 when either ends (an
+        //             emulator choice: no DUC output to watch, the FPGA bus stays closed; HIS 85: "the drive goes
+        //             first"). A change the bench makes (dac.force, gpio.force) shows at the image's next command.
+        // When several change at one command: rf 0 first, then key, tr_lines, tr, then rf 1.
+        private const int RfCap = 100000;
+        private readonly List<string> rfLog = new List<string>();
+        private volatile bool rfLogOn;
+        private int rfLogDropped;
+        private int rfKey = -1, rfMask = -1, rfTr = -1, rfRf = -1;
+        private static readonly int[] RfPorts = { 0, 2, 5, 7 };
+
+        private static bool RfPort(int pn) { return pn == 0 || pn == 2 || pn == 5 || pn == 7; }
+
+        private string PinNow(int port, int bit)
+        {
+            string m, pl;
+            return shadow.ContainsKey(port) ? ShadowLevel(port, bit, out m, out pl) : Level("P" + (char)('A' + port) + bit);
+        }
+
+        private int TrMask()
+        {
+            int mask = 0;
+            if(PinNow(5, 4) == "0") mask |= 1;     // PF4 low
+            if(PinNow(5, 6) == "1") mask |= 2;     // PF6 high
+            if(PinNow(2, 7) == "1") mask |= 4;     // PC7 high
+            if(PinNow(7, 11) == "1") mask |= 8;    // PH11 high
+            return mask;
+        }
+
+        private bool DriveNonzero()
+        {
+            IPeripheral pa;
+            if(!machine.TryGetByName("sysbus.spi2.pa", out pa)) return false;
+            var mi = pa.GetType().GetMethod("GetDacWord");
+            return mi != null && (int)mi.Invoke(pa, new object[] { 1 }) > 0;
+        }
+
+        // CPU thread: after a port A, C, F or H write, a chain A latch edge or a PA DAC latch
+        private void RfCheck()
+        {
+            if(!rfLogOn) return;
+            bool drive = DriveNonzero();
+            lock(sync)
+            {
+                if(!rfLogOn) return;
+                int k = KeyNow(), mask = TrMask();
+                int tr = mask == 15 ? 1 : mask == 0 ? 0 : rfTr;
+                int rf = (k == 1 && drive) ? 1 : 0;
+                if(k == rfKey && mask == rfMask && tr == rfTr && rf == rfRf) return;
+                ulong t = NowUs();
+                var evs = new List<string>();
+                if(rf != rfRf && rf == 0) evs.Add(RfEvent(t, "rf", 0));
+                if(k != rfKey) evs.Add(RfEvent(t, "key", k));
+                if(mask != rfMask) evs.Add(RfEvent(t, "tr_lines", mask));
+                if(tr != rfTr) evs.Add(RfEvent(t, "tr", tr));
+                if(rf != rfRf && rf == 1) evs.Add(RfEvent(t, "rf", 1));
+                rfKey = k; rfMask = mask; rfTr = tr; rfRf = rf;
+                foreach(var e in evs)
+                {
+                    if(rfLog.Count >= RfCap) { rfLogDropped++; continue; }
+                    rfLog.Add(e);
+                }
+            }
+        }
+
+        private static string RfEvent(ulong t, string kind, int value)
+        {
+            return "{\"t_us\": " + t + ", \"kind\": \"" + kind + "\", \"value\": " + value + "}";
+        }
+
+        // rflog start|read|stop [from]: start clears the list and takes the present state as the base (no event for it)
+        private string RfLogCommand(string[] w)
+        {
+            string act = w.Length > 1 ? w[1] : "";
+            int from = w.Length > 2 ? int.Parse(w[2], CultureInfo.InvariantCulture) : 0;
+            if(act == "start")
+            {
+                var v = new Dictionary<int, uint[]>();
+                foreach(int pn in RfPorts)
+                {
+                    ulong b = 0x58020000UL + 0x400UL * (ulong)pn;
+                    v[pn] = new uint[] { machine.SystemBus.ReadDoubleWord(b), machine.SystemBus.ReadDoubleWord(b + 4),
+                                         machine.SystemBus.ReadDoubleWord(b + 0x0C), machine.SystemBus.ReadDoubleWord(b + 0x14) };
+                }
+                bool drive = DriveNonzero();
+                lock(sync)
+                {
+                    foreach(var kv in v) shadow[kv.Key] = kv.Value;
+                    rfLog.Clear(); rfLogDropped = 0;
+                    rfKey = KeyNow(); rfMask = TrMask();
+                    rfTr = rfMask == 15 ? 1 : 0;
+                    rfRf = (rfKey == 1 && drive) ? 1 : 0;
+                    rfLogOn = true;
+                    return "ok {\"t_us\": " + NowUs() + "}";
+                }
+            }
+            if(act != "read" && act != "stop") return "err rf.log action";
+            if(act == "stop") rfLogOn = false;
+            lock(sync)
+            {
+                from = Math.Max(0, Math.Min(from, rfLog.Count));
+                int to = Math.Min(rfLog.Count, from + 5000);
+                return "ok {\"t_us\": " + NowUs() + ", \"count\": " + rfLog.Count + ", \"dropped\": " + rfLogDropped
+                    + ", \"from\": " + from + ", \"next\": " + to + ", \"events\": [" + string.Join(", ", rfLog.GetRange(from, to - from)) + "]}";
+            }
         }
 
         // CPU thread: after a chain A latch edge or a port A write
@@ -885,6 +1003,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                 if(remember) lastLink = b;
                 if(tracing) Send("ev {\"seq\": " + (seq++) + ", " + b + "}");
             }
+            if(rfLogOn && body.Contains("\"pa_dac")) RfCheck();     // a PA DAC latch or reset (rf.log)
         }
 
         // ---- pins ----
@@ -1139,7 +1258,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                 shadow[pn] = new uint[] { machine.SystemBus.ReadDoubleWord(b), machine.SystemBus.ReadDoubleWord(b + 4),
                                           machine.SystemBus.ReadDoubleWord(b + 0x0C), machine.SystemBus.ReadDoubleWord(b + 0x14) };
                 machine.SystemBus.SetHookBeforePeripheralWrite<uint>((Antmicro.Renode.Peripherals.Bus.IBusPeripheral)gp,
-                    (value, offset) => { if(portHooksActive || (keyLogOn && pn == 0)) PortWrite(pn, offset, value); return value; });
+                    (value, offset) => { if(portHooksActive || (keyLogOn && pn == 0) || (rfLogOn && RfPort(pn))) PortWrite(pn, offset, value); return value; });
             }
             portsHooked = true;
         }
@@ -1208,6 +1327,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         {
             PortWriteInner(port, offset, value);
             if(port == 0 && keyLogOn) KeyCheck();
+            if(rfLogOn && RfPort(port)) RfCheck();
         }
 
         private void PortWriteInner(int port, long offset, uint value)
@@ -1962,6 +2082,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     case "wdt": return WatchdogReset();
                     case "resets": return "resets " + resetCount;
                     case "keylog": return KeyLogCommand(w);
+                    case "rflog": return RfLogCommand(w);
                     case "resetflags":
                     {
                         IPeripheral wd;

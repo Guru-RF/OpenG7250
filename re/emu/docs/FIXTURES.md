@@ -248,6 +248,25 @@ answers "fixture not offered: <name>".
 - Limits: Limit: "key" is the bench's choice from the HIS (chain A's key bit with its output enabled); a power cycle
   ends the log.
 
+## `rf.log`
+
+- Arguments: `action` "start", "read" or "stop"; `from` (integer >= 0, default 0).
+- Answer: start `{t_us}`; read and stop `{t_us, count, dropped, from, next, events}`, each event `{t_us, kind, value}`
+  at the moment the image commands the change (the port write or the latch edge), on hw.trace's clock; at most 5000
+  events a page, 100000 kept. A start clears the list and takes the present state as its base (no event for it).
+- Kinds (tb's first tier, 2026-12-06): `key` 1, 0 (as key.log: chain A's latched bit 7 with its output enable low);
+  `tr_lines` 0..15, the T/R lines at their transmit levels as a mask (bit 0 PF4 low, bit 1 PF6 high, bit 2 PC7 high,
+  bit 3 PH11 high; HIS 85 "Keying", PROBABLE), at each change; `tr` 1 when all four are at their transmit levels, 0
+  when all four are at their receive levels (a mixed state keeps the last value); `rf` 1 while key is 1 and the PA
+  drive word (DAC channel 1) is non-zero, 0 when either ends. Several at one command: rf 0 first, then key, tr_lines,
+  tr, then rf 1.
+- Refusals: "action must be start|read|stop, from an integer >= 0"; "emulator not ready".
+- Limits: Limit: no kind `send`: the HIS does not say which T/R line is the rear SEND output (HYPOTHESIS); the bench
+  takes it from `tr_lines` once the radio check names the line. `rf` is an emulator choice (no DUC output to watch:
+  the FPGA bus stays closed; HIS 85 "the drive goes first"). A change the bench makes (dac.force, gpio.force) shows at
+  the image's next command. Not yet: relay (as `relay_word`, the raw latch word), keyed_timeout, standby, ptt_edge,
+  rx_att. A power cycle ends the log. T-EMU-73.
+
 ## `eth.log`
 
 - Arguments: `action` "start", "read" or "stop"; `from` (integer, default 0).
