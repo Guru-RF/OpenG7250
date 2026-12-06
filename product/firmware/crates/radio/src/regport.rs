@@ -118,3 +118,131 @@ pub fn route(session: &Session, refused: &mut SlowLinkAnswer, limits: &mut Answe
     };
     Route { extra, dest }
 }
+
+#[cfg(test)]
+mod tests {
+    //! B4.5-a: a register (memory-mapped) packet is not C&C (B4.5; D11). It never starts a
+    //! session, takes one over or feeds its watchdog, and the requesting port does not become the
+    //! owner; a request-only packet is answered to its source (T-B4-04, T-B4-05, T-B4-13).
+    use super::*;
+    use crate::regmap::addr::{CAP_REQUEST, TX_ARM_STATE};
+    use crate::session::{CnC, Event, EndReason, WATCHDOG_MS};
+    use g7250_safety::tx::MEASURED;
+
+    const A: Addr = ([192, 168, 1, 5], 50000);
+    const A_REG: Addr = ([192, 168, 1, 5], 50007);
+    const B: Addr = ([192, 168, 1, 6], 50001);
+
+    struct Rf;
+    impl g7250_safety::tx::RfActuator for Rf {
+        fn unkey(&mut self) {}
+    }
+    impl Keyer for Rf {
+        fn key(&mut self, _p: &g7250_safety::tx::KeyPermit<'_>) -> bool {
+            false
+        }
+        fn cw_element(&mut self, _on: bool) {}
+        fn atu_step(&mut self, _now: u64) -> Option<bool> {
+            None
+        }
+    }
+
+    struct Radio {
+        session: Session,
+        subnet: OwnSubnet,
+        notices: Notices,
+        regs: RegMap,
+        tx: TxCore,
+        path: KeyPath,
+        refused: SlowLinkAnswer,
+        limits: AnswerLimits,
+    }
+
+    impl Radio {
+        fn new() -> Self {
+            let mut subnet = OwnSubnet::new();
+            subnet.set([192, 168, 1, 1], [255, 255, 255, 0]);
+            let rec = crate::record::build(&crate::record::Params { fw_version: 0x0001_0001, tx_implemented: false, tx_calibrated: false, rate_384: false, rx_rates: None });
+            Radio { session: Session::new(), subnet, notices: Notices::new(), regs: RegMap::new(rec), tx: TxCore::new(1, &MEASURED), path: KeyPath::new(), refused: SlowLinkAnswer::new(), limits: AnswerLimits::new() }
+        }
+
+        /// One register packet through the dispatch and its route, as P2::register_packet does.
+        fn register(&mut self, from: Addr, pairs: &[Pair], now: u64) -> (Option<bool>, Dest) {
+            let mut p = std::vec![0u8, 0, 0, 1];
+            for (a, v) in pairs {
+                p.extend_from_slice(&a.to_be_bytes());
+                p.extend_from_slice(&v.to_be_bytes());
+            }
+            let mut d = Dispatch { session: &self.session, subnet: &mut self.subnet, notices: &mut self.notices, regs: &mut self.regs, tx: &mut self.tx, rf: &mut Rf, path: &mut self.path, arm: ArmContext::default(), key: KeyContext::default(), busy: false };
+            match d.receive(from, &p, now, |_| {}) {
+                Received::Handled { owner, ans } => (Some(owner), route(&self.session, &mut self.refused, &mut self.limits, owner, from, &ans, true, 0, now).dest),
+                _ => (None, Dest::Nothing),
+            }
+        }
+
+        /// A's session: General (watchdog on, register port 50007), then a run request.
+        fn start_a(&mut self, now: u64) {
+            let mut g = std::vec![0u8; 60];
+            g[38] = 1;
+            g[31..33].copy_from_slice(&A_REG.1.to_be_bytes());
+            self.session.on_cnc(A, CnC::General, &g, now, true);
+            let mut hp = std::vec![0u8; 1444];
+            hp[4] = 1;
+            self.session.on_cnc(A, CnC::HighPriority, &hp, now, true);
+            assert!(self.session.running() && self.session.owner() == Some(A));
+        }
+    }
+
+    #[test]
+    fn a_request_only_packet_without_a_session_starts_none_and_is_answered_to_its_source_t_b4_04() {
+        let mut r = Radio::new();
+        let (owner, dest) = r.register(B, &[(CAP_REQUEST, 1)], 100);
+        assert_eq!(owner, Some(false));
+        assert_eq!(dest, Dest::Other(B), "answered to the request's source, on the non-owner counter");
+        assert!(!r.session.running() && r.session.owner().is_none(), "no session started");
+    }
+
+    #[test]
+    fn a_request_from_the_future_session_socket_does_not_make_it_the_owner_t_b4_13() {
+        let mut r = Radio::new();
+        // The socket a host will start its session from, before its first General packet.
+        let (owner, dest) = r.register(A, &[(CAP_REQUEST, 1)], 100);
+        assert_eq!((owner, dest), (Some(false), Dest::Other(A)));
+        assert!(r.session.owner().is_none());
+        // A later register packet still finds no owner.
+        assert_eq!(r.register(A, &[(TX_ARM_STATE, 0)], 200).0, Some(false));
+        assert!(r.session.owner().is_none());
+    }
+
+    #[test]
+    fn register_packets_never_take_over_or_feed_the_watchdog_t_b4_05() {
+        let mut r = Radio::new();
+        r.start_a(0);
+        // Another host's request and writes, and the owner's own register packets, all within
+        // the watchdog time: none takes the session over or feeds the watchdog.
+        for t in [100u64, 400, 700, WATCHDOG_MS - 1] {
+            let (owner, dest) = r.register(B, &[(CAP_REQUEST, 1)], t);
+            assert_eq!(owner, Some(false));
+            assert!(matches!(dest, Dest::Other(B) | Dest::DropRecord), "{dest:?}");
+            assert_eq!(r.register(B, &[(TX_ARM_STATE, 0)], t).0, Some(false));
+            assert_eq!(r.register(A, &[(CAP_REQUEST, 1)], t).0, Some(true), "the owner's packets are the owner's");
+            assert_eq!(r.session.owner(), Some(A), "B did not take over");
+        }
+        // The watchdog runs out from A's last C&C packet at 0, as if no register packet came.
+        assert_eq!(r.session.tick(WATCHDOG_MS - 1, true, true), None);
+        assert!(matches!(r.session.tick(WATCHDOG_MS, true, true), Some(Event::Ended { owner: A, reason: EndReason::Watchdog })));
+        // The owner's register packets go to its register destination.
+        let mut r = Radio::new();
+        r.start_a(0);
+        assert_eq!(r.register(A, &[(CAP_REQUEST, 1)], 10), (Some(true), Dest::Owner(A_REG)));
+    }
+
+    #[test]
+    fn packets_another_g7250_or_outside_the_subnet_send_are_dropped_before_the_register_map() {
+        let mut r = Radio::new();
+        let other_radio: Addr = ([192, 168, 1, 7], 7250);
+        assert_eq!(r.register(other_radio, &[(CAP_REQUEST, 1)], 10), (None, Dest::Nothing));
+        assert_eq!(r.register(([10, 0, 0, 1], 50000), &[(CAP_REQUEST, 1)], 10), (None, Dest::Nothing));
+        assert!(r.session.owner().is_none());
+    }
+}
