@@ -134,6 +134,10 @@ impl Relays {
     pub fn state(&self) -> PathState {
         self.state
     }
+    /// The timing these relays were made with (P-RF-2 and P-RF-3 as decoded).
+    pub fn timing(&self) -> Timing {
+        self.timing
+    }
     pub fn waiting(&self) -> bool {
         self.wait.is_some()
     }

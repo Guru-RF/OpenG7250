@@ -513,3 +513,23 @@ fn core_clock_is_the_undivided_hsi() {
         assert!(!read(f).contains("HSI_HZ"), "{f}");
     }
 }
+
+#[test]
+fn a_measurement_build_takes_its_relays_from_0_7_s_encoded_pair_and_a_release_from_the_build_values() {
+    // 0123 (a): p2.rs sets the key path's relays at every calibration change. A measurement build
+    // takes them from provisional_rf (0.7's encoded P-RF-2 and P-RF-3, the set's held P-RF-2
+    // first); a release from calset (the set's P-RF-2, BUILD_P_RF_3). Each call under its cfg,
+    // and no other set_relays in the board.
+    let src = std::fs::read_to_string(firmware_root().join("board/app/src/p2.rs")).unwrap();
+    let release = "#[cfg(not(feature = \"measurement\"))]\n        self.key.set_relays(g7250_radio::calset::relays_of_set(set));";
+    let measurement = "#[cfg(feature = \"measurement\")]\n        self.key.set_relays(g7250_radio::provisional_rf::relays_of_set(set));";
+    assert!(src.contains(release), "the release route under not(measurement)");
+    assert!(src.contains(measurement), "the measurement route under measurement");
+    assert_eq!(src.matches("set_relays(").count(), 2, "no other relay source in p2.rs");
+    for e in std::fs::read_dir(firmware_root().join("board/app/src")).unwrap() {
+        let f = e.unwrap().path();
+        if f.file_name().is_some_and(|n| n != "p2.rs") && f.extension().is_some_and(|x| x == "rs") {
+            assert!(!std::fs::read_to_string(&f).unwrap().contains("set_relays("), "{} sets no relays", f.display());
+        }
+    }
+}

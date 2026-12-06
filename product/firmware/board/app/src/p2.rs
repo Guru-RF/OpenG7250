@@ -294,7 +294,12 @@ impl P2 {
         // unknown receive state until P-RF-1; none in this build (no P-RF-3), so every key is
         // refused for want of a ready RF path, as before. Calibration changes come only outside a
         // session (57) and unarmed (50), so no edge waits here.
+        #[cfg(not(feature = "measurement"))]
         self.key.set_relays(g7250_radio::calset::relays_of_set(set));
+        // A measurement build: check 0.7's encoded P-RF-2 and P-RF-3 once built in, the set's
+        // held P-RF-2 first (0123 (a)); until then the release route, so none either.
+        #[cfg(feature = "measurement")]
+        self.key.set_relays(g7250_radio::provisional_rf::relays_of_set(set));
         // 0112: P-PWR-5 of the stored set, for a measurement build's key under the flag.
         #[cfg(feature = "measurement")]
         crate::measurement::set_bias_of_set(set);

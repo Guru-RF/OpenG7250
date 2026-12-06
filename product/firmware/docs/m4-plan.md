@@ -122,8 +122,10 @@ before the next. The order is the analysis's §7, mapped onto this tree.
   the stored P-RF-2 through `held_value`), point 3 (`poll_relays` in `p2.rs` tick), point 5
   (`rf_path_ready` only from the relays). A measurement build closes every band without a
   confirmed chain A bit (`provisional_rf::closed_mask` in `mgmt::write::closed_bands`, so
-  `KeyPath::set_closed_bands`; 0123), and takes `provisional_rf::timing_of_set` once check 0.7's
-  values are built in (not yet wired: they are `None`).
+  `KeyPath::set_closed_bands`; 0123), and its relays come from `provisional_rf::relays_of_set` (`p2.rs`,
+  measurement build only): check 0.7's encoded P-RF-2 and P-RF-3 built in unchanged (ctl derives
+  them, the firmware only decodes), the set's held P-RF-2 first; `None` until 0.7, so the
+  release route.
 - **What blocks it:** P-RF-1 (filter plan, HIS-07), P-RF-2 (set) and P-RF-3 (build), measured on
   the radio (protocol 4); the chain B bit meanings (HIS 85); and step 2's pin facts for chain A
   bit 7. Points 1, 3 and 5 can be built on the host now with simulated values; 2 and 4 need P-RF-1
