@@ -2396,6 +2396,58 @@ def run_test(tid, ep):
                 check("link.set 0: down at once, no answer", d.get("ok") and down is None, "%s %s" % (d, down)),
                 check("link.set 100 from down: up at once (no renegotiation wait), answered within 1 s of radio time",
                       u.get("ok") and t2 is not None and t3 is not None and t3 - t2 < 1_000_000, "%s %s %s" % (u, t2, t3))]
+    if tid == "T-EMU-72":
+        # dac.force hold and its range (2026-12-06, T-A1-109): net_test Fb latches a bias DAC word as an image does. A
+        # plain dac.force is one write the image's next latch of that channel replaces; with hold: true the forced word
+        # stays against later latches until value null, which brings back the image's last word. The DAC is 10-bit:
+        # values outside 0..1023 are refused (before, 0x800 was taken as 0).
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 38))
+
+        def cmd(payload, wait=30.0):
+            sk.settimeout(2.0)
+            t0 = time.time()
+            while time.time() - t0 < wait:
+                sk.sendto(payload, addr(c))
+                try:
+                    d = sk.recv(2048)
+                except socket.timeout:
+                    continue
+                if d[:2] == payload[:2]:
+                    return d
+            return None
+
+        def fb(ch, v):
+            return cmd(b"Fb" + bytes([ch, v >> 8, v & 0xFF]))
+
+        def dac(ch):
+            ctl.op("time.wait", us=1000)
+            v = ((ctl.op("hw.observe").get("value") or {}).get("pa_dac") or {}).get("ch", [])
+            return v[ch - 1] if len(v) >= ch else None
+        r1 = fb(2, 100)
+        a = dac(2)
+        f1 = ctl.op("dac.force", channel=2, value=300, hold=True)
+        b = dac(2)
+        fb(2, 120)
+        c2 = dac(2)
+        rel = ctl.op("dac.force", channel=2, value=None)
+        d2 = dac(2)
+        f2 = ctl.op("dac.force", channel=7, value=300)
+        e1 = dac(7)
+        fb(7, 50)
+        e2 = dac(7)
+        bad = [ctl.op("dac.force", channel=2, value=0x800), ctl.op("dac.force", channel=2, value=-1),
+               ctl.op("dac.force", channel=2, value=None, hold=True), ctl.op("dac.force", channel=2, value=5, hold="yes")]
+        ctl.op("dac.force", channel=7, value=None)
+        return [check("Fb latches the image's word (channel 2 = 100)", r1 is not None and a == 100, "%r %s" % (r1, a)),
+                check("dac.force hold: 300, and it stays after the image latches 120", f1.get("ok") and b == 300 and c2 == 300,
+                      "%s %s %s" % (f1, b, c2)),
+                check("value null: the image's last word (120) again", rel.get("ok") and d2 == 120, "%s %s" % (rel, d2)),
+                check("without hold: the image's next latch replaces the forced word", f2.get("ok") and e1 == 300 and e2 == 50,
+                      "%s %s %s" % (f2, e1, e2)),
+                check("refused: 0x800, -1, hold without a value, hold not a bool", all(x.get("ok") is False for x in bad),
+                      str(bad)[:300])]
     if tid == "T-EMU-71":
         # icmp.unreach (B11.10, 2026-12-06, the format's shape): the CH394 reports an ICMP port unreachable now: IR bit 6
         # (UNREACH), UIPR the host's address, UPORTR the port (W5500 map). net_test Fq reads them and clears the bit.

@@ -55,7 +55,7 @@ namespace Antmicro.Renode.Peripherals.SPI
 
         public void Reset()
         {
-            for(int i = 0; i < dac.Length; i++) { dac[i] = 0; written[i] = false; }
+            for(int i = 0; i < dac.Length; i++) { dac[i] = 0; written[i] = false; held[i] = false; }
             nbytes = 0;
             Publish();
         }
@@ -71,13 +71,18 @@ namespace Antmicro.Renode.Peripherals.SPI
         // dac.force (format v1.8): the emulator writes a channel's output register as a
         // simulated firmware fault (T-A3-61), as if the image had latched that word
         // value < 0: release, the channel takes the word the image last wrote again
-        public void ForceDac(int channel, int value)
+        public void ForceDac(int channel, int value) { ForceDac(channel, value, false); }
+
+        // hold (2026-12-06, T-A1-109): the forced word stays until released, the image's later latches of that channel
+        // are kept as its own (imageDac) but not applied: a stuck output word rather than one wrong write
+        public void ForceDac(int channel, int value, bool hold)
         {
             if(channel < 1 || channel > 8) return;
-            if(value < 0) { dac[channel] = imageDac[channel]; written[channel] = imageWritten[channel]; }
-            else { dac[channel] = value & 0x3FF; written[channel] = true; }
+            if(value < 0) { dac[channel] = imageDac[channel]; written[channel] = imageWritten[channel]; held[channel] = false; }
+            else { dac[channel] = value & 0x3FF; written[channel] = true; held[channel] = hold; }
             Publish();
         }
+        private readonly bool[] held = new bool[9];
         private readonly int[] imageDac = new int[9];
         private readonly bool[] imageWritten = new bool[9];
         public double Idd { get { return ComputeIdd(); } }
@@ -106,7 +111,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     byte hi = word[(nbytes - 2) & 1], lo = word[(nbytes - 1) & 1];
                     int ch = Reverse4((hi >> 2) & 0xF);
                     int val = ((hi & 3) << 8) | lo;
-                    if(ch >= 1 && ch <= 8) { dac[ch] = val; written[ch] = true; imageDac[ch] = val; imageWritten[ch] = true; TraceEvent("\"kind\": \"pa_dac\", \"channel\": " + ch + ", \"value\": " + val); }
+                    if(ch >= 1 && ch <= 8) { if(!held[ch]) { dac[ch] = val; written[ch] = true; } imageDac[ch] = val; imageWritten[ch] = true; TraceEvent("\"kind\": \"pa_dac\", \"channel\": " + ch + ", \"value\": " + val); }
                     this.Log(LogLevel.Debug, "DAC ch {0} = {1}, Idd {2:F3} A", ch, val, ComputeIdd());
                     nbytes = 0;
                     Publish();

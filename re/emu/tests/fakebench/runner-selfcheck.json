@@ -649,6 +649,20 @@
     "icmp.unreach"
    ],
    "timeout_s": 60
+  },
+  {
+   "id": "T-EMU-72",
+   "title": "dac.force hold: the forced bias word stays against the image's later latches until released; without hold the next latch replaces it; values outside 0..1023 refused",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "dac.force",
+    "hw.observe"
+   ],
+   "timeout_s": 60
   }
  ]
 }

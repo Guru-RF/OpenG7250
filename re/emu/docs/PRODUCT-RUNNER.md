@@ -300,7 +300,8 @@ or `power.cut` starts a new emulator):
   `duration_us` after the start. Trace events `force` and `release`.
 - `dac.force {channel: 2|7|8, value, from_us?}`: the PA DAC channel's output word
   is written as a simulated firmware fault; `value: null` restores the word
-  the image last wrote. Trace event `dac_force`.
+  the image last wrote. Trace event `dac_force`. Since 2026-12-06: `value` 0..1023 (10-bit DAC; outside refused),
+  and `hold: true` keeps the word against the image's later latches until `value: null` (T-EMU-72).
 - `sensor.raw {signal, value}` -> `{}` (2026-11-30, tb's ADC1 fixture, format version to come): the ADC1
   conversion result of `signal` from the next conversion on, as given (no scaling to the resolution the image
   set, no clamp: a value above 4095 reaches the image). `signal`: supply (INP1, PA1_C), forward (INP2, PF11),

@@ -677,12 +677,13 @@ namespace Antmicro.Renode.Peripherals.SPI
             int ch = int.Parse(w[1], CultureInfo.InvariantCulture), val = int.Parse(w[2], CultureInfo.InvariantCulture);
             IPeripheral pa;
             if(!machine.TryGetByName("sysbus.spi2.pa", out pa)) return "err no PA DAC model";
-            var mi = pa.GetType().GetMethod("ForceDac");
+            bool hold = w.Length > 4 && w[4] == "hold";       // dac.force hold: true (2026-12-06)
+            var mi = pa.GetType().GetMethod("ForceDac", new[] { typeof(int), typeof(int), typeof(bool) });
             if(mi == null) return "err no ForceDac";
             ulong at = ScheduleAt(ulong.Parse(w[3], CultureInfo.InvariantCulture), () =>
             {
-                mi.Invoke(pa, new object[] { ch, val });
-                lock(sync) if(tracing) Send("ev " + Event("\"kind\": \"dac_force\", \"channel\": " + ch + ", \"value\": " + val));
+                mi.Invoke(pa, new object[] { ch, val, hold });
+                lock(sync) if(tracing) Send("ev " + Event("\"kind\": \"dac_force\", \"channel\": " + ch + ", \"value\": " + val + (hold ? ", \"hold\": true" : "")));
             });
             return "ok " + at;
         }

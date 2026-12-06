@@ -313,11 +313,16 @@ answers "fixture not offered: <name>".
 
 ## `dac.force`
 
-- Arguments: `channel` 2, 7 or 8 (a PA bias DAC channel); `value` (integer, or null to restore the image's last
-  word); `from_us` (integer, default 0).
-- Answer: `{channel, value, t_us}`.
-- Refusals: "emulator not ready"; "bad arguments: channel 2|7|8"; the emulator's own text.
-- Limits: Limit: a simulated firmware fault on the output word; trace event `dac_force`.
+- Arguments: `channel` 2, 7 or 8 (a PA bias DAC channel); `value` (integer 0..1023, the DAC is 10-bit, or null to
+  restore the image's last word); `from_us` (integer, default 0); `hold` (bool, default false; 2026-12-06).
+- Answer: `{channel, value, t_us}`, with `hold: true` when held.
+- Refusals: "emulator not ready"; "bad arguments: channel 2|7|8"; "bad arguments: value 0..1023 (10-bit DAC) or
+  null" (before 2026-12-06 the low 10 bits were taken: 0x800 wrote 0); "bad arguments: hold true or false, with a
+  value"; the emulator's own text.
+- Limits: Limit: a simulated firmware fault on the output word; trace event `dac_force`. Without hold it is one write
+  the image's next latch of that channel replaces; with hold the word stays against later latches (they are kept as
+  the image's own) until `value: null`. The DAC's RESET (PB14 low) clears the outputs at its falling edge only; a
+  word forced while RESET stays low is not held at 0. T-EMU-20, T-EMU-72.
 
 ## `time.advance`
 

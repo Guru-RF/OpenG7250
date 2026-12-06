@@ -17,6 +17,35 @@ static void out_pin(int port, int pin, int level)
     BSRR(port) = level ? (1u << pin) : (1u << (pin + 16));
 }
 
+#define SPI2 0x40003800u
+#define T_CR1  REG(SPI2 + 0x00)
+#define T_CFG1 REG(SPI2 + 0x08)
+#define T_CFG2 REG(SPI2 + 0x0C)
+#define T_SR   REG(SPI2 + 0x14)
+#define T_TXDR (*(volatile uint8_t *)(SPI2 + 0x20))
+#define T_RXDR (*(volatile uint8_t *)(SPI2 + 0x30))
+
+/* one word to the bias DAC on SPI2 (T-EMU-72), latched by a PB12 rising edge */
+static void dac_word(uint8_t hi, uint8_t lo)
+{
+    if(!(T_CR1 & 1u))
+    {
+        T_CFG1 = 7u | (3u << 28);
+        T_CFG2 = (1u << 22) | (1u << 26);
+        T_CR1 = (1u << 12) | 1u;
+        T_CR1 |= 1u << 9;
+    }
+    out_pin(B, 12, 0);
+    for(int i = 0; i < 2; i++)
+    {
+        for(int n = 0; n < 100000 && !(T_SR & (1u << 1)); n++) {}
+        T_TXDR = i ? lo : hi;
+        for(int n = 0; n < 100000 && !(T_SR & (1u << 0)); n++) {}
+        (void)T_RXDR;
+    }
+    out_pin(B, 12, 1);
+}
+
 #define SPI6 0x58001400u
 #define S_CR1  REG(SPI6 + 0x00)
 #define S_CFG1 REG(SPI6 + 0x08)
@@ -94,6 +123,9 @@ static void wr16(uint16_t a, uint8_t bsb, uint16_t v) { uint8_t b[2] = { (uint8_
  *   FY        one MACRAW frame read from socket 0 (none: zeros) -> RX_RSR before, the 2-byte length
  *             header, ethertype << 16 | ARP op, ARP sender IP
  *   FZ        IR (0x15), then its bit 7 (CONFLICT) cleared -> IR before, IR after
+ *   Fb c h l  one bias DAC word on SPI2 (channel c, value h << 8 | l, the BU2506FV word: bit-reversed channel
+ *             << 2 | value bits 9..8, then bits 7..0), latched by a PB12 rising edge (T-EMU-72: dac.force hold)
+ *             -> the two bytes sent
  *   Fq        IR (0x15), UIPR (0x28..0x2B), UPORTR (0x2C..0x2D), then IR bit 6 (UNREACH) cleared
  *             (T-EMU-71: icmp.unreach) -> IR before, UIPR, UPORTR, IR after
  *   FU        UsageFault enabled (SHCSR USGFAULTENA) -> SHCSR
@@ -229,6 +261,14 @@ static void ext_arm(void)
 
 static uint16_t command(uint8_t *d, uint16_t len)
 {
+    if(d[1] == 'b' && len >= 5)
+    {
+        uint8_t c = d[2] & 0xF, r = (uint8_t)(((c & 1) << 3) | ((c & 2) << 1) | ((c & 4) >> 1) | ((c & 8) >> 3));
+        uint8_t hi = (uint8_t)((r << 2) | (d[3] & 3)), lo = d[4];
+        dac_word(hi, lo);
+        put_be(&d[2], hi); put_be(&d[6], lo);
+        return 10;
+    }
     if(d[1] == 'q')
     {
         uint8_t ir = rd8(0x0015, 0), u[6];

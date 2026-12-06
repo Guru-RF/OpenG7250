@@ -1563,10 +1563,18 @@ class FixtureServer:
             if ch not in (2, 7, 8):
                 return {"ok": False, "error": "bad arguments: channel 2|7|8"}
             val = args.get("value")
-            r = agent.ask("dacforce %d %d %d" % (ch, -1 if val is None else int(val), int(args.get("from_us", 0) or 0)), timeout=40)
+            # the DAC is 10-bit (his/85, BU2506FV type): a value outside 0..1023 is refused (2026-12-06; before, its low
+            # 10 bits were taken, so 0x800 wrote 0); hold: true keeps the word against the image's later latches
+            if val is not None and (isinstance(val, bool) or not isinstance(val, int) or not 0 <= val <= 1023):
+                return {"ok": False, "error": "bad arguments: value 0..1023 (10-bit DAC) or null"}
+            hold = args.get("hold", False)
+            if not isinstance(hold, bool) or (hold and val is None):
+                return {"ok": False, "error": "bad arguments: hold true or false, with a value"}
+            r = agent.ask("dacforce %d %d %d%s" % (ch, -1 if val is None else int(val), int(args.get("from_us", 0) or 0),
+                                                   " hold" if hold else ""), timeout=40)
             if not r or not r.startswith("ok "):
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
-            return {"ok": True, "value": {"channel": ch, "value": val, "t_us": int(r.split()[1])}}
+            return {"ok": True, "value": dict({"channel": ch, "value": val, "t_us": int(r.split()[1])}, **({"hold": True} if hold else {}))}
         if op == "insn.count":
             if "insn.count" not in self.OFFERED:
                 return {"ok": False, "error": "fixture not offered: insn.count"}
