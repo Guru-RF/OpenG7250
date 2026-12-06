@@ -62,6 +62,10 @@ class Radio:
             self.gw = t_setip.dotted(it[4])
         return 0
 
+    def c1(self):
+        """GET_CONFIG's C-1 items: here the address in use is stored at once."""
+        return self.mode, self.ip, self.mask, self.gw
+
 
 class FakeCtx(Ctx):
     def __init__(self, radio, params=None):
@@ -104,7 +108,23 @@ class FakeHost:
         return []
 
 
-def run(fn, radio, params=None):
+class StepClock:
+    """Radio time for stored()'s wait: it moves only on radio_pause, so a radio that never stores ends the wait at
+    once in host time."""
+    t = 0.0
+
+    def __init__(self, ctx):
+        pass
+
+    def now(self):
+        return StepClock.t
+
+    @staticmethod
+    def pause(s):
+        StepClock.t += s
+
+
+def run(fn, radio, params=None, host=FakeHost, extra=()):
     ctx = FakeCtx(radio, params)
     r = radio
 
@@ -118,12 +138,12 @@ def run(fn, radio, params=None):
         mock.patch.object(t_setip, "send_setip", send),
         mock.patch.object(t_setip, "reread_endpoint", reread),
         mock.patch.object(t_setip, "wait_reachable", lambda *a, **k: 0.0),
-        mock.patch.object(t_setip, "c1", lambda ctx_, s: (r.mode, r.ip, r.mask, r.gw)),
+        mock.patch.object(t_setip, "c1", lambda ctx_, s: r.c1()),
         mock.patch.object(t_setip, "log_mark", lambda ctx_, s: len(r.log) - 1),
         mock.patch.object(t_setip, "log_since", lambda ctx_, s, n0: r.log[n0 + 1:]),
         mock.patch.object(t_setip, "ignored_count", lambda ctx_: r.ignored),
         mock.patch.object(t_setip, "mac_of", lambda ctx_: MAC),
-        mock.patch.object(t_setip, "Host", FakeHost),
+        mock.patch.object(t_setip, "Host", host),
         mock.patch.object(t_setip, "begin", lambda ctx_, *fx: b"s" * 32),
         mock.patch.object(t_setip, "end", lambda ctx_, s: None),
         mock.patch.object(t_setip, "QUIET_S", 0.0),
@@ -133,6 +153,9 @@ def run(fn, radio, params=None):
         mock.patch.object(t_mgmt, "tx_bit4", lambda h: 0),
         mock.patch.object(t_cw, "pending_reason", lambda ctx_: "pending:P-X"),
         mock.patch.dict(core.REGISTRY, {"T-X": fn}),
+        mock.patch.object(t_setip, "RadioClock", StepClock),
+        mock.patch.object(t_setip, "radio_pause", StepClock.pause),
+        *extra,
     ]
     for p in patches:
         p.start()
@@ -218,6 +241,100 @@ class StoredNote(unittest.TestCase):
         self.assertIsNone(stored_address_note(ctx.endpoint, "192.168.73.61"))
         t_setip.remember(ctx, "0.0.0.0")
         self.assertIsNone(stored_address_note(ctx.endpoint, "192.168.73.10"))
+
+
+class Radio0121(Radio):
+    """0121 (B3.9): a Set IP is applied at once, its store write at most once per 60 s and not while a P2 session
+    runs; SET_CONFIG of C-1 cancels a waiting write. GET_CONFIG gives the store. broken="drops": a Set IP within the
+    60 s is never stored (0121's alternative (b), not chosen)."""
+
+    def __init__(self, broken=None):
+        super().__init__(broken)
+        self.t, self.last, self.pending, self.session = 0.0, None, None, False
+        self.stored = (self.mode, self.ip, self.mask, self.gw)
+
+    def in_use(self):
+        return self.mode, self.ip, self.mask, self.gw
+
+    def try_write(self):
+        if self.pending is None or self.session:
+            return
+        if self.pending == self.stored:
+            self.pending = None
+        elif self.last is None or self.t - self.last >= 60.0:
+            self.stored, self.pending, self.last = self.pending, None, self.t
+        elif self.broken == "drops":
+            self.pending = None
+
+    def setip(self, mac, new, kind, src):
+        r = Radio.setip(self, mac, new, kind, src)
+        if r:
+            self.pending = self.in_use()
+            self.try_write()
+        return r
+
+    def set_config(self, ctx, s, *items, on_reply=None):
+        st = Radio.set_config(self, ctx, s, *items, on_reply=on_reply)
+        self.stored, self.pending = self.in_use(), None
+        return st
+
+    def advance(self, dt):
+        self.t += dt
+        self.try_write()
+
+    def c1(self):
+        return self.stored
+
+
+def run0121(fn, radio):
+    class Clock:
+        def __init__(self, ctx):
+            pass
+
+        def now(self):
+            return radio.t
+
+    class SessionHost(FakeHost):
+        def start(self, *a, **k):
+            radio.session = True
+
+        def stop(self, *a, **k):
+            radio.session = False
+            radio.try_write()
+    return run(fn, radio, host=SessionHost, extra=(mock.patch.object(t_setip, "RadioClock", Clock),
+                                                   mock.patch.object(t_setip, "radio_pause", radio.advance)))
+
+
+class StoreWait0121(unittest.TestCase):
+    """emu run of 8301bf17 (tb d2015fd): T-B3-29 and T-B3-34 pass->fail, T-B3-25 skip->fail, as each test's second Set
+    IP within 60 s is applied but GET_CONFIG still shows the first address (0121). The stored check now waits."""
+
+    def test_a_0121_radio_passes(self):
+        for fn in (t_setip.t_b3_29, t_setip.t_b3_34):
+            res = run0121(fn, Radio0121())
+            self.assertEqual(failed(res), [], fn.__name__)
+            self.assertEqual(res["status"], "pass", fn.__name__)
+            self.assertIn("the store write waited", res["reason"])
+        res = run0121(t_setip.t_b3_25, Radio0121())
+        self.assertEqual(failed(res), [])
+        self.assertEqual(res["status"], "skip")  # the armed case is a part where TX cannot be armed
+
+    def test_the_wait_is_bounded(self):
+        r = Radio0121()
+        run0121(t_setip.t_b3_29, r)
+        self.assertLessEqual(r.t, 2 * t_setip.STORE_BY_S)  # two Set IPs: the first stored at once, the second <= 70 s
+
+    def test_a_radio_that_drops_the_deferred_write_fails(self):
+        for fn in (t_setip.t_b3_25, t_setip.t_b3_29, t_setip.t_b3_34):
+            bad = failed(run0121(fn, Radio0121("drops")))
+            self.assertTrue(any("stored within 70 s" in n for n in bad), (fn.__name__, bad))
+
+    def test_the_session_case_is_judged_after_the_session(self):
+        class Strict(Radio0121):
+            def c1(self):
+                assert not self.session, "GET_CONFIG read for the stored check while the P2 session ran"
+                return self.stored
+        self.assertEqual(failed(run0121(t_setip.t_b3_25, Strict())), [])
 
 
 if __name__ == "__main__":

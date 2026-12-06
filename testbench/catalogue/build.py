@@ -555,6 +555,8 @@ TIMEOUTS: dict[str, int] = {
     # requests that may do flash work: each may take 15 s (0069), a factory reset 17 s more
     "T-A1-03": 90, "T-A1-04": 1800, "T-A1-16": 1800, "T-A1-20": 90, "T-A1-22": 90, "T-A1-63": 240, "T-A1-64": 90, "T-A1-65": 120,
     "T-A1-75": 120, "T-B5-21": 180,
+    # Set IP: each store write within 60 s of the last waits up to 60 s (0121); the bench reads GET_CONFIG for 70 s
+    "T-B3-25": 600, "T-B3-29": 300, "T-B3-34": 400,
     "T-A1-15": 2400, "T-A1-60": 2000, "T-A1-62": 900, "T-A1-94": 1800, "T-A1-95": 60, "T-A1-96": 120, "T-A1-97": 180,
     "T-A1-98": 300, "T-A3-62": 2400, "T-B11-04": 300,
     "T-B5-22": 1800, "T-A1-85": 1200, "T-A1-86": 2400, "T-A1-87": 300, "T-EMU-IDLE": 120,

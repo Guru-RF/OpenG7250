@@ -3,7 +3,7 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "807cee5e",
+  "commit": "b4b2addd",
   "sha256_of_inputs": "9657d4f2aa018af9fda25d2c37998f8f956fb0ee1dad276fa6344a3ad95143a0"
  },
  "his": {
@@ -5161,7 +5161,8 @@
    "tx_part": true,
    "notes": [
     "'works while armed' part needs TX unlocked"
-   ]
+   ],
+   "timeout_s": 600
   },
   {
    "id": "T-B3-26",
@@ -5235,7 +5236,8 @@
     "P-NET-2"
    ],
    "tx_part": false,
-   "notes": []
+   "notes": [],
+   "timeout_s": 300
   },
   {
    "id": "T-B3-30",
@@ -5336,7 +5338,8 @@
    ],
    "pending": [],
    "tx_part": false,
-   "notes": []
+   "notes": [],
+   "timeout_s": 400
   },
   {
    "id": "T-B3-35",

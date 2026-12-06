@@ -9,7 +9,7 @@ import re
 import time
 
 from .p2 import radio_pause  # host and radio time pauses (the host-clock audit, 2 Dec)
-from .core import Ctx, test
+from .core import Ctx, RadioClock, test
 from .p2 import PORT_DISC, Host, need_discovery, reread_endpoint, wait_reachable
 
 NET = "192.168.73."  # dhcp.start's subnet (testlist-format, dhcp.server)
@@ -17,6 +17,9 @@ BASE = dict(ip=NET + "60", mask="255.255.255.0", gw=NET + "1")
 MOVE_S = 10.0  # radio s after the reply within which the new address must be in force ("applied after the reply")
 REPLY_S = 1.0  # s: the discovery reply to a Set IP waited for
 QUIET_S = 2.0  # s: an ignored Set IP: the address watched for this long
+SETIP_GAP_S = 60.0  # 0121: Set IP's store writes at most once per 60 s
+STORE_BY_S = SETIP_GAP_S + MOVE_S  # radio s after a Set IP (or after the P2 session it waited for) by which it is stored
+STORE_POLL_S = 3.0  # radio s between GET_CONFIG reads while a store write waits
 
 
 # ---------------- pure parts (unit-tested) ----------------
@@ -141,10 +144,38 @@ def remember(ctx, new: str):
         rec.update({1: b"\x01", 2: ip4(new)})
 
 
-def accepted(ctx, s: bytes, label: str, mac: bytes, new: str, kind: str, idx: int = 0, want_c1=None) -> bool:
+def stored(ctx, s: bytes, label: str, mode: bytes, addr: str | None = None, want_c1=None) -> bool:
+    """A Set IP's result in the store (GET_CONFIG: `mode`, and `addr` where given; `want_c1` (netmask, gateway) where
+    given). 0121 (B3.9): the store write of a Set IP within 60 s of the last such write waits until the 60 s have
+    passed, and while a P2 session runs until it has ended; so GET_CONFIG is read again until it shows the result, up
+    to STORE_BY_S of radio time from the Set IP or from the end of the session."""
+    clock, wall0 = RadioClock(ctx), time.monotonic()
+    r0 = clock.now()
+    while True:
+        got = c1(ctx, s)
+        waited = clock.now() - r0
+        if (got[0], got[1] if addr is not None else None) == (mode, addr):
+            break
+        if waited >= STORE_BY_S or time.monotonic() - wall0 > 12 * STORE_BY_S + 60:
+            break
+        radio_pause(STORE_POLL_S)
+    what = "static mode, the address" if addr is not None else "DHCP mode, tag 1" if mode == b"\x00" else "tag 1"
+    ok = ctx.eq(f"{label}: stored within {STORE_BY_S:g} s of radio time (GET_CONFIG: {what}; B3.9, 0121)",
+                (got[0], got[1] if addr is not None else None), (mode, addr))
+    if ok and waited >= 1.0:
+        ctx.notes.append(f"{label}: stored after {waited:.0f} s of radio time (0121: the store write waited)")
+    if want_c1 is not None:
+        ctx.eq(f"{label}: netmask and gateway after it (GET_CONFIG; B3.9, 0039)", (got[2], got[3]), want_c1)
+    return ok
+
+
+def accepted(ctx, s: bytes, label: str, mac: bytes, new: str, kind: str, idx: int = 0, want_c1=None,
+             later: list | None = None) -> bool:
     """A Set IP that must be accepted: answered with one Discovery reply (B3.9: "responds with a Discovery reply"),
-    the new address in force after it, stored (GET_CONFIG: static, the address; `want_c1` (netmask, gateway) where
-    given), and logged with its source address (A1.7)."""
+    the new address in force after it and logged with its source address (A1.7), both at once; stored (GET_CONFIG:
+    static, the address; `want_c1` (netmask, gateway) where given) within the 60 s of 0121. Where `later` is a list,
+    as while a P2 session runs (the store write then waits for its end), the stored check is put on it for the caller
+    to make with stored_later() once the session has ended."""
     n0 = log_mark(ctx, s)
     replies, src = send_setip(ctx, mac, new, kind, idx)
     ok = ctx.eq(f"{label}: one Discovery reply (datagrams from port 1024 in {REPLY_S:g} s)", len(replies), 1)
@@ -155,13 +186,20 @@ def accepted(ctx, s: bytes, label: str, mac: bytes, new: str, kind: str, idx: in
                   len(d) == 60 and d[4] in (2, 3) and d[5:11] == mac, f"{len(d)} bytes, byte 4 {d[4] if len(d) > 4 else None}")
     if not arrived(ctx, label, new):
         return False
-    mode, addr, mask, gw = c1(ctx, s)
-    ctx.eq(f"{label}: stored (GET_CONFIG: static mode, the address)", (mode, addr), (b"\x01", new))
-    if want_c1 is not None:
-        ctx.eq(f"{label}: netmask and gateway after it (GET_CONFIG; B3.9, 0039)", (mask, gw), want_c1)
     lines = log_since(ctx, s, n0)
     ctx.check(f"{label}: logged with its source address {src} (A1.7; 0008 L-2)", names_source(lines, src), f"{lines[-5:]}")
-    return ok
+    if later is not None:
+        later.append((label, new, want_c1))
+        return ok
+    return stored(ctx, s, label, b"\x01", new, want_c1) and ok
+
+
+def stored_later(ctx, s: bytes, later: list) -> None:
+    """The stored checks of Set IPs made while a P2 session ran, after it has ended (B3.9: the write waits for it).
+    Only the newest address can be in the store: an older one there was overwritten in RAM before its write."""
+    if later:
+        label, new, want_c1 = later[-1]
+        stored(ctx, s, label, b"\x01", new, want_c1)
 
 
 def ignored(ctx, label: str, mac: bytes, new: str, kind: str, idx: int) -> None:
@@ -217,7 +255,7 @@ def dhcp_case(ctx, s: bytes, label: str, mac: bytes):
     kinds = wait_dhcp_seen(ctx, before)
     ctx.check(f"{label}: a DHCP exchange starts (a DHCPDISCOVER in dhcp.log)", "DISCOVER" in kinds, f"{kinds}")
     arrived(ctx, label, NET + "10", 20.0)  # dhcp.start's default offer
-    ctx.eq(f"{label}: DHCP mode stored (GET_CONFIG tag 1)", c1(ctx, s)[0], b"\x00")
+    stored(ctx, s, label, b"\x00")
 
 
 # ---------------- the tests ----------------
@@ -231,11 +269,13 @@ def t_b3_25(ctx: Ctx):
             return
         mac = mac_of(ctx)
         accepted(ctx, s, "idle, to 255.255.255.255", mac, NET + "61", "limited")
+        later: list = []
         with Host(ctx.net) as a:  # a P2 session runs (another host socket sends the Set IP)
             a.start()
             a.recv_alive(0.2)
-            accepted(ctx, s, "while a P2 session runs", mac, NET + "62", "limited")
+            accepted(ctx, s, "while a P2 session runs", mac, NET + "62", "limited", later=later)
             a.stop()
+        stored_later(ctx, s, later)  # B3.9: the store write waits for the session's end
         armed_case(ctx, s, mac)
         dhcp_case(ctx, s, "Set IP 0.0.0.0", mac)
     finally:
@@ -255,8 +295,10 @@ def armed_case(ctx, s: bytes, mac: bytes):
             a.stop()
             return
         a.keepalive()
-        accepted(ctx, s, "while armed", mac, NET + "63", "limited")
+        later: list = []
+        accepted(ctx, s, "while armed", mac, NET + "63", "limited", later=later)
         a.stop()
+    stored_later(ctx, s, later)  # B3.9: the store write waits for the session's end
 
 
 @test("T-B3-29", own_boot=True)
@@ -344,8 +386,6 @@ def t_b3_34(ctx: Ctx):
     finally:
         end(ctx, s)
 
-
-SETIP_GAP_S = 60.0  # 0121: Set IP's store writes at most once per 60 s
 
 
 @test("T-B3-36")
