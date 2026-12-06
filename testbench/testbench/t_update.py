@@ -630,9 +630,9 @@ def activate_new(ctx, s, seed: int, net_down: bool = False):
     with updating(ctx, s, restart_at_end=False) as u:
         run, other, ver, lay = facts(ctx, u)
         if net_down:
-            # the trial keeps its network down: trial.sim on the reference model; on an emulator a
-            # CH394 that stays silent for the next boot only (UP-05: "no CH394 answer")
-            if "trial.sim" in ctx.endpoint.get("fixtures", []):
+            # the trial keeps its network down: on an emulator a CH394 that stays silent for the next
+            # boot only (UP-05: "no CH394 answer"); trial.sim on the reference model (net_down_way)
+            if net_down_way(ctx.endpoint.get("fixtures", [])) == "trial.sim":
                 ctx.fixture("trial.sim", network_down=True)
             else:
                 ctx.need("ch394.silent")
@@ -811,7 +811,7 @@ def t_a1_68(ctx: Ctx):
     # keeps its network down: rolls back after 60 s
     a = activate_new(ctx, s, 682, net_down=True)
     if ctx.check("update activated (network-down case)", a is not None, ctx.__dict__.get("_upd_fail") or "the update did not complete"):
-        modelled = "trial.sim" in ctx.endpoint.get("fixtures", [])  # the model's trial still answers
+        modelled = net_down_way(ctx.endpoint.get("fixtures", [])) == "trial.sim"  # the model's trial still answers
         n0 = None
         if modelled:
             with updating(ctx, s, restart_at_end=False) as u:
@@ -828,8 +828,9 @@ def t_a1_68(ctx: Ctx):
             ctx.eq("after 60 s: rolled back (tag 10 = 2), the previous slot and version run",
                    (t.get(10), t.get(23, b"")[:1], version_of(t)), (b"\x02", bytes([a[0]]), a[2]))
             rollback_logged(ctx, u, a[0])
-    # a class 2 fault (a safe-state pin forced, TX_PATH_NOT_BLOCKED): not confirmed, rolls back
-    if "trial.sim" in ctx.endpoint.get("fixtures", []):
+    # a class 2 fault (a safe-state pin forced, TX_PATH_NOT_BLOCKED): not confirmed, rolls back (class2_way)
+    way = class2_way(ctx.endpoint.get("fixtures", []))
+    if way == "trial.sim":
         ctx.fixture("trial.sim", class2_fault=True)
         a = activate_new(ctx, s, 684)
         if ctx.check("update activated (class 2 case)", a is not None, ctx.__dict__.get("_upd_fail") or "the update did not complete"):
@@ -841,7 +842,7 @@ def t_a1_68(ctx: Ctx):
                 t = u.identify()
                 ctx.eq("after 60 s: rolled back to the previous slot and version", (t.get(10), t.get(23, b"")[:1], version_of(t)),
                        (b"\x02", bytes([a[0]]), a[2]))
-    elif "gpio.force" in ctx.endpoint.get("fixtures", []):
+    elif way == "gpio.force":
         # a safe-state pin forced away from its HIS 85 level during the trial (PF4 held at 1)
         a = activate_new(ctx, s, 684)
         if ctx.check("update activated (class 2 case)", a is not None, ctx.__dict__.get("_upd_fail") or "the update did not complete"):
@@ -875,6 +876,54 @@ def t_a1_68(ctx: Ctx):
             rollback_logged(ctx, u, a[0])
 
 
+def net_down_way(fixtures) -> str | None:
+    """A trial whose network stays down: ch394.silent wherever offered (an emulator: the trial answers nothing), else
+    trial.sim {network_down} (the reference model, whose trial still answers on the management port); None: neither.
+    trial.sim is never asked for network_down where ch394.silent is offered (emu, 6 Dec 2026)."""
+    if "ch394.silent" in fixtures:
+        return "ch394.silent"
+    return "trial.sim" if "trial.sim" in fixtures else None
+
+
+def class2_way(fixtures) -> str | None:
+    """T-A1-68's class 2 case: gpio.force where offered (an emulator: the safe-state pin itself, PF4 at its pin level),
+    else trial.sim's class2_fault (the reference model); None: neither."""
+    if "gpio.force" in fixtures:
+        return "gpio.force"
+    return "trial.sim" if "trial.sim" in fixtures else None
+
+
+def failed_trial_after_rollback(ctx, s: bytes) -> bool:
+    """T-A1-84: a second ROLLBACK starts an image that fails to confirm itself: back to the image that sent ROLLBACK,
+    and the failed trial's slot keeps tag 9 = 1 (0064, 0067). The trial that cannot confirm: trial.sim on the reference
+    model (its trial still answers); on an emulator a CH394 silent for the next start only (ch394.silent boots 1), so
+    the started image never answers. False where neither is offered (a note)."""
+    way = net_down_way(ctx.endpoint.get("fixtures", []))
+    sim = way == "trial.sim"
+    if way is None:
+        ctx.notes.append("failed-trial part not run: no trial.sim or ch394.silent")
+        return False
+    with updating(ctx, s, restart_at_end=False) as u:
+        run, other, ver, lay = facts(ctx, u)
+        if sim:
+            ctx.fixture("trial.sim", network_down=True)
+        else:
+            ctx.fixture("ch394.silent", boots=1)  # the next start only: the image ROLLBACK starts
+        r = u.req("ROLLBACK")
+        ctx.eq("a second ROLLBACK replies 0", r["status"] if r else None, 0)
+    time.sleep(0.3)
+    if sim:
+        wait_reachable(ctx, "ROLLBACK")
+    advance(ctx, 65)
+    wait_reachable(ctx, "trial rollback after ROLLBACK", limit_s=40)
+    with updating(ctx, s, restart_at_end=False) as u:
+        t = u.identify()
+        ctx.eq("the started image did not confirm: back to the image that sent ROLLBACK (tag 23)", t.get(23, b"")[:1], bytes([run]))
+        ctx.eq("the failed trial: tag 10 = 2 (rolled back), and its slot keeps tag 9 = 1 (integrity; 0067)",
+               (t.get(10), t.get(9, b"..")[1:2]), (b"\x02", b"\x01"))
+    return True
+
+
 @test("T-A1-84")
 def t_a1_84(ctx: Ctx):
     """A1.8 "ROLLBACK" (0064)."""
@@ -904,24 +953,8 @@ def t_a1_84(ctx: Ctx):
                   any(f"rollback commanded: slot {frm}" in x and f"to slot {to}" in x for x in texts), f"{texts[-3:]}")
         advance(ctx, 11)
         ctx.eq("the started image confirms itself", u.identify().get(10), b"\x00")
-    if "trial.sim" not in ctx.endpoint.get("fixtures", []):
-        ctx.notes.append("failed-trial part not run: no trial.sim")
+    if not failed_trial_after_rollback(ctx, s):
         return
-    # the started image fails to confirm: back to the image that sent ROLLBACK
-    with updating(ctx, s, restart_at_end=False) as u:
-        run, other, ver, lay = facts(ctx, u)
-        ctx.fixture("trial.sim", network_down=True)
-        r = u.req("ROLLBACK")
-        ctx.eq("a second ROLLBACK replies 0", r["status"] if r else None, 0)
-    time.sleep(0.3)
-    wait_reachable(ctx, "ROLLBACK")
-    with updating(ctx, s, restart_at_end=False) as u:
-        advance(ctx, 65)
-        wait_reachable(ctx, "trial rollback after ROLLBACK")
-        t = u.identify()
-        ctx.eq("the started image did not confirm: back to the image that sent ROLLBACK (tag 23)", t.get(23, b"")[:1], bytes([run]))
-        ctx.eq("the failed trial: tag 10 = 2 (rolled back), and its slot keeps tag 9 = 1 (integrity; 0067)",
-               (t.get(10), t.get(9, b"..")[1:2]), (b"\x02", b"\x01"))
     # the other slot at 0 (an aborted staging erased it): ROLLBACK 55 and nothing changes
     with updating(ctx, s) as u:
         run, other, ver, lay = facts(ctx, u)
