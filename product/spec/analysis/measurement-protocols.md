@@ -509,7 +509,8 @@ Steps:
    maximum on each band: the time from the unkey to forward power below `P_rf_off`. P-RF-3's
    `t_rf_off` in mode 0 is the longest of these plus 10 % (O5), and `t_rf_off` + `t_settle` must stay
    at most 98.75 ms (B10.5). `P_rf_off` is chosen equal to the threshold of step 2, the lowest value
-   0119 allows (P-SEN-3's threshold at or below `P_rf_off`; a protocol choice, O5). This step feeds
+   0119 allows (P-SEN-3's threshold at or below `P_rf_off`; a protocol choice, O5, confirmed by ON8ST
+on 2026-12-06). This step feeds
    only a later board value P-RF-3 in mode 0; the measurement build uses mode 1 (0.7, 0123). Its
    record is its own data file, `"parameter": "P-RF-3"`, `"kind": "board"`, with `value` in Table
    P-4's form (`"mode"` 0, `"p_rf_off_mw"`, `"t_rf_off_us"`) and the encoded bytes printed for the
@@ -615,7 +616,8 @@ code from 0 in steps of 1 % of the DAC range, one channel at a time (2, then 7, 
 held at their found codes, or 0 before they are found), and read the supply current on the bench
 supply's readout or the DMM (0.3). Each channel has its own target: the rise in supply current
 over the current with that channel at 0, up to the quiescent current the PA's rating gives for the
-device that channel biases (HIS-12; typed in by the operator as `target_ma`), never above it. Between steps, the
+device that channel biases (HIS-12; typed in by the operator as `target_ma`; O5, confirmed by
+ON8ST on 2026-12-06), never above it. Between steps, the
 radio is unkeyed and the new codes are written as a calibration set holding P-PWR-5 (O1; 0112,
 proposed).
 Checks: 6.1-a per channel, the rise at the found code is within 10 % of its target; 6.1-b the
@@ -682,14 +684,16 @@ set per band.
 - **O4 — P-SEN-6.** The PA temperature in 5 (T1–T4) needs the conversion of P-SEN-6 (0102,
   proposed). Without it, the thresholds are given in raw words, through the conservative law of
   0105 item 5.
-- **O5 — Choices of this protocol for ON8ST to confirm.** `P_rf_off` equal to P-SEN-3's threshold
-  (4 step 5; 2026-12-06), the per-channel bias targets of 6.1, the 50 MHz compression judged
-  against a fit of the low-drive rows (5), the margins (0.3 V, 5 °C, 10 %, 6 dB),
+- **O5 — Choices of this protocol for ON8ST to confirm.** Confirmed by ON8ST on 2026-12-06
+  (relayed by the openg7250 session): `P_rf_off` equal to P-SEN-3's threshold (4 step 5), and the
+  per-channel bias targets of 6.1, from the PA rating in HIS-12, typed in by the operator as
+  `target_ma`. Kept as recommended earlier (`analysis/on-answer-sheet.md` sections C and D;
+  `analysis/r1.0-readiness.md` row 4): the margins (0.3 V, 5 °C, 10 %, 6 dB),
   *c2* = 50.0 (2.1), the −43 dBc harmonic level at 50 MHz, the fit tolerances (5 %, 10 %), the
   4-count idle limit of 1.2-a, the 50 ms settle time of a key (0.5), the I&Q feed each test declares while it holds PTT in the
   keyed stage (0.2), and the under-voltage sweep
-  below the supply range (0.2). None is taken from a source; each is a
-  bench choice.
+  below the supply range (0.2). Still to confirm: the 50 MHz compression judged against a fit of
+  the low-drive rows (5). None is taken from a source; each is a bench choice.
 - **O6 — P-SEN-5's sets.** Table P-4 (0106) gives P-SEN-5 "per set" values, and "per set" there
   means one set per `tx_band` entry, which does not fit a receive level. ctl proposes sets by
   receive frequency range: `{sets: [{start_hz, stop_hz, level_fs_cdbm}]}`, one `measure rxlevel`
