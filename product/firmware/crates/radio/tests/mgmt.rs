@@ -2767,3 +2767,54 @@ fn reply_caps_count_replies_sent_and_each_drop_once_t_a1_42() {
     assert!(sent <= 50, "{sent}");
     assert_eq!(sent + s.stats.mgmt_dropped_cap + s.stats.mgmt_dropped_rate, 2000);
 }
+
+#[test]
+fn an_icmp_port_unreachable_for_the_owner_s_port_is_counted_and_logged_once_and_the_session_stays_t_b11_09() {
+    // T-B11-09 (B11.9, B11.10; 0020 §28): with the hardware timer disabled and the owner gone,
+    // the session stays until a takeover; an ICMP port unreachable for the owner's port is
+    // counted in icmp_unreach (Table M-6), logged once per event (A1.7), and does not end it.
+    use g7250_radio::session::{CnC, Event, Session};
+    const OWNER: ([u8; 4], u16) = ([10, 0, 0, 5], 50_000);
+    const OTHER: ([u8; 4], u16) = ([10, 0, 0, 6], 50_000);
+    let general = |reg_port: u16| {
+        let mut p = vec![0u8; 60];
+        p[31..33].copy_from_slice(&reg_port.to_be_bytes());
+        p // byte 38 = 0: the hardware timer disabled
+    };
+    let mut hp = vec![0u8; 1444];
+    hp[4] = 1;
+    let mut s = Server::new();
+    let mut session = Session::new();
+    let texts = |s: &Server| -> Vec<String> {
+        let (a, b) = s.log.0.range();
+        (a..b).filter_map(|q| s.log.0.entry(q)).map(|e| String::from_utf8(e.text().to_vec()).unwrap()).collect()
+    };
+    // No session: nothing is the owner's port.
+    assert!(!s.port_unreachable(&session, OWNER, 1));
+    assert_eq!(s.stats.icmp_unreach, 0);
+    assert!(texts(&s).is_empty());
+    session.on_cnc(OWNER, CnC::General, &general(7000), 10, true);
+    let started = session.on_cnc(OWNER, CnC::HighPriority, &hp, 11, true);
+    assert!(matches!(started.as_slice(), [Event::Started { owner: OWNER, .. }]));
+    // The owner's source port, then its register destination: each counted and logged once.
+    assert!(s.port_unreachable(&session, OWNER, 20));
+    assert_eq!(s.stats.icmp_unreach, 1);
+    assert!(s.port_unreachable(&session, (OWNER.0, 7000), 21));
+    assert_eq!(s.stats.icmp_unreach, 2);
+    let log = texts(&s);
+    assert_eq!(log.len(), 2, "{log:?}");
+    assert_eq!(log[0], "ICMP port unreachable for the owner's port 10.0.0.5:50000; session kept");
+    assert_eq!(log[1], "ICMP port unreachable for the owner's port 10.0.0.5:7000; session kept");
+    // Another host's port, or another port of the owner's host: neither counted nor logged.
+    assert!(!s.port_unreachable(&session, OTHER, 22));
+    assert!(!s.port_unreachable(&session, (OWNER.0, 50_001), 23));
+    assert_eq!(s.stats.icmp_unreach, 2);
+    assert_eq!(texts(&s).len(), 2);
+    // The session stays: with the timer disabled, an hour without C&C ends nothing.
+    assert_eq!(session.owner(), Some(OWNER));
+    assert_eq!(session.tick(3_600_000, false, true), None);
+    assert_eq!(session.owner(), Some(OWNER));
+    // GET_STATS reports the count.
+    let got: Vec<(Vec<u8>, u64)> = s.stats.table_m6().iter().map(|&(n, v)| (n.to_vec(), v)).collect();
+    assert!(got.contains(&(b"icmp_unreach".to_vec(), 2)), "{got:?}");
+}
