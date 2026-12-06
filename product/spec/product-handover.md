@@ -164,10 +164,11 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0125 | A measurement build offers an authenticated RF_PATH_TEST command: chain A and the T/R lines set unkeyed, PA DAC held in reset, back to safe levels after 2 s or any session, fault or reset; for protocol 0.7 | accepted (2026-12-06) |
 | 0126 | A SET_CONFIG while armed with no item that drops the arm (C-1 address, C-3, C-7 closing) is refused with 50; B2.3 and the A1.9 list agree | accepted (2026-12-06) |
 | 0127 | RF_PATH_TEST in a measurement build gains a 5-byte form that writes the ATU latches PD13, PG2, PG5 unkeyed (no arm until the next start; power off before any keyed step), and a passive probe may watch the rear SEND contact during 0.7 | accepted (2026-12-06) |
+| 0128 | A measurement build keys 50 MHz under the flag's cap (the 0 W of 0079 not applied under the flag), so protocol 5 can measure P50; the record and releases keep 0 W until P-PWR-2 | accepted (2026-12-06) |
 
-All numbers 0001–0127 are now in use; 0084–0121 are accepted (2026-12-05), 0122–0127 on 2026-12-06.
+All numbers 0001–0128 are now in use; 0084–0121 are accepted (2026-12-05), 0122–0128 on 2026-12-06.
 Version 1.1 of the spec (decisions 0001–0121) is tagged `spec-v1.1` (tag object `9fb579a` on
-`ebe02c9`, 2026-12-06, ON8ST's go); 0122–0127 are after 1.1.
+`ebe02c9`, 2026-12-06, ON8ST's go); 0122–0128 are after 1.1.
 
 ## Open questions for ON8ST
 

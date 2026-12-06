@@ -43,8 +43,16 @@ Editorial:
   starts while the fault holds; T-A1-109 names it (fw-m2's review of 0125's board half) (2026-12-06).
 - Annex P "Measurement build": a test state is logged at its start and at each change, not at a
   renewal with the same bytes, so that renewals do not fill the log ring (ctl's point) (2026-12-06).
+- Table A1-2 and Annex P (0125): `RF_PATH_TEST`'s 58 "during an update" includes an unconfirmed
+  trial boot, which A1.8 (0043) already counts as an update in progress; so no test state can stand
+  while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0128 accepted by ON8ST on 2026-12-06 (proposal (a)).
+- 0128 (accepted 2026-12-06): in a measurement build, while the flag is set, the cap in force at
+  50 MHz is the flag's cap, so that protocol 5 can measure P-PWR-2's 50 MHz maximum; 50 MHz keys
+  only with its confirmed TX filter bit; the record, `GET_CONFIG` tag 8, C-3 and release builds
+  keep 0 W until P-PWR-2 (Annex P "Measurement build"; protocol 5) (ctl's report).
 - 0127 accepted by ON8ST on 2026-12-06 (proposal (a), both questions).
 - 0127 (accepted 2026-12-06): `RF_PATH_TEST` in a measurement build gains a 5-byte form (T/R state 0
   only) that writes the ATU latches PD13, PG2 and PG5 unkeyed, for the latch checks of P-ATU-1 and
