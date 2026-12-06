@@ -674,8 +674,19 @@ fn calibration_refused_during_a_p2_session() {
     w.p2 = false;
     let (st, p) = authed(&mut w, &mut s, HOST, 20, Command::SetCalibration, &set, 10);
     assert_eq!((st, p.len(), p[32]), (Status::Ok, 33, 0));
-    // Return to stock and vendor recovery: always 56.
+    // Return to stock and vendor recovery: always 56, after the checks for 50 and 58 (Table A1-2
+    // rows 0x0050, 0x0051; T-A1-52).
     assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::ReturnToStock, &[], 20).0, Status::NotSupported);
+    assert_eq!(authed(&mut w, &mut s, HOST, 31, Command::EnterVendorRecovery, &[], 21).0, Status::NotSupported);
+    w.armed = true;
+    assert_eq!(authed(&mut w, &mut s, HOST, 32, Command::ReturnToStock, &[], 22).0, Status::Armed);
+    assert_eq!(authed(&mut w, &mut s, HOST, 33, Command::EnterVendorRecovery, &[], 23).0, Status::Armed);
+    // During another firmware update: 58, before 50.
+    w.up.began = true;
+    assert_eq!(authed(&mut w, &mut s, HOST, 34, Command::ReturnToStock, &[], 24).0, Status::UpdateInProgress);
+    assert_eq!(authed(&mut w, &mut s, HOST, 35, Command::EnterVendorRecovery, &[], 25).0, Status::UpdateInProgress);
+    w.armed = false;
+    assert_eq!(authed(&mut w, &mut s, HOST, 36, Command::ReturnToStock, &[], 26).0, Status::UpdateInProgress);
 }
 
 #[test]
@@ -855,6 +866,11 @@ fn update_commands_through_the_updater() {
     }
     // SWITCH_LEVEL during an update: 58 (T-A1-31).
     assert_eq!(authed(&mut w, &mut s, HOST, 400, Command::SwitchLevel, &[1], 40000).0, Status::UpdateInProgress);
+    // A foreign UPDATE_BEGIN during it: 58, not the 56 it gets otherwise (A1.8a item 6; T-A1-52).
+    let mut foreign = package(1300, 2);
+    foreign[0] = mgmt::payload::BEGIN_FOREIGN; // the flags byte of update_begin
+    assert_eq!(foreign, mgmt::payload::update_begin(mgmt::payload::BEGIN_FOREIGN, &mgmt::payload::parse_update_begin(&foreign).unwrap().1).to_vec());
+    assert_eq!(authed(&mut w, &mut s, HOST, 405, Command::UpdateBegin, &foreign, 40500).0, Status::UpdateInProgress);
     let (st, p) = authed(&mut w, &mut s, HOST, 410, Command::UpdateVerify, &[], 41000);
     assert_eq!((st, p), (Status::Ok, vec![0x5A; 32]));
     let (st, p) = authed(&mut w, &mut s, HOST, 420, Command::UpdateActivate, &[0], 42000);

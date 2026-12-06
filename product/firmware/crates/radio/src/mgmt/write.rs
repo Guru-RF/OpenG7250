@@ -438,6 +438,15 @@ impl<W: Words> Server<W> {
             | Command::Rollback
             | Command::ReturnToStock
             | Command::EnterVendorRecovery => {
+                // During another firmware update: 58 for the commands that would hand the radio
+                // to another image (RETURN_TO_STOCK, ENTER_VENDOR_RECOVERY, a foreign
+                // UPDATE_BEGIN), before 50 (Table A1-3 order; A1.8a item 6; Table A1-2 rows
+                // 0x0050, 0x0051; T-A1-52). An UPDATE_BEGIN of this firmware during a transfer
+                // resumes or restarts it (A1.8 U-3).
+                let foreign_begin = cmd == Command::UpdateBegin && payload::parse_update_begin(req.payload).is_ok_and(|(f, _)| f & payload::BEGIN_FOREIGN != 0);
+                if (foreign_begin || matches!(cmd, Command::ReturnToStock | Command::EnterVendorRecovery)) && ctx.update.in_progress() {
+                    return (Status::UpdateInProgress, 0);
+                }
                 if ctx.armed {
                     return (Status::Armed, 0);
                 }
