@@ -39,6 +39,7 @@ what it unlocks.
 | 2 | P-RX-2 confirmation, T-B6-28 (1.2) | none (receive only) | test build |
 | 3 | P-SEN-1 supply constant (2.2) | none | measurement or release build |
 | 3b | Unkeyed RF-path checks (0.7; 0123), then their values built in and the build flashed again | none: T/R and relays driven unkeyed, no drive | measurement build, flag cleared |
+| 3c | The keying build: the measurement build with 3b's values and the HIS pin facts (E-PINS, P-TX-1) from the cleared HIS, flashed; then the gates of the first key | none | measurement build, flag cleared |
 | 4 | P-PWR-5 bias (6.1) | keyed, zero DUC samples | measurement build, cap 5 W |
 | 5 | P-SEN-3 leakage (4) | keyed, zero DUC samples | measurement build, cap 5 W |
 | 6 | P-PWR-1 and P-SEN-1 power, up to 5 W (6.2, 2.3) | keyed | measurement build, cap 5 W |
@@ -50,6 +51,17 @@ what it unlocks.
 Each step uses only values that earlier steps have set; the cap of 0105 item 4 is raised only
 after the step before it has passed. No keyed step (4 to 10) runs before 3b has passed and its
 values run on the radio.
+
+Builds and flashes before the first key (fw-m2's end-to-end check, 2026-12-06). The build
+flashed again after 3b holds 3b's values but still keys nothing: fw's key sequence refuses to key
+until it holds the HIS pin facts (E-PINS: SEND, the chain B TX bits, the transmit enable, PA10)
+and P-TX-1. Those come from step 1a through the RE side and the gate, so they reach fw only once
+the HIS is cleared, usually after the day of 1a. Step 3c is therefore its own build: 3b's values
+and E-PINS and P-TX-1 together, flashed, before step 4. If the cleared HIS is in before 3b's
+reflash, that one build serves both. After the 3c flash, before step 4: the preflight shows the
+build's version string (`-measure`) and that it holds 3b's values and the pin facts; then P-SYS-1
+shown or mitigated (0093) and ON8ST's go for keying (E-GO). A 5-byte `RF_PATH_TEST` after 3c's
+flash still needs the power removed before step 4 (0127).
 
 ### 0.2 Bench rules (every keyed step)
 

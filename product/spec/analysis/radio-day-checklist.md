@@ -51,6 +51,7 @@ key or CAT transmit outside the keyed stage. `net-check` must say a P2 session c
 | 3 | P-SEN-1 supply constant *c* (2.2) | the supply part of **P-SEN-1** (the file is completed in step 11) | — | the supply readings (`SENSOR_VALID` for supply once the set holds P-SEN-1) |
 | 3a | Dry run of the keyed steps (no key) | the bench sequence checked | — | — |
 | 3b | **Unkeyed RF-path checks (0.7)** with `RF_PATH_TEST` 0x0071 (0125): the filter check per bit, the settle check, the data file | the TX low-pass filter bit per band (0.7-1), the relay settle times (0.7-2), the provisional **P-RF-1 to P-RF-3** of the measurement build (0123) | measurement build, flag cleared, no P2 session; nothing on the rear SEND, TUNER and ALC contacts | fw builds the values in and the build is flashed again. That build keys on the radio (0123); a band with no confirmed bit stays not keyable. The T-B10 measurement-build route on the radio (`analysis/m4-test-needs.md` section 6). **Gate: no keyed step before this one** |
+| 3c | **The keying build** (not a RUNBOOK step yet; protocols 0.1 "Builds and flashes"): fw builds 3b's values and the HIS pin facts (E-PINS, P-TX-1, from 1a through the cleared HIS) into one measurement build, flashed; one build if the HIS is in before 3b's reflash | a measurement build that can key | 3b passed; E-PINS and P-TX-1 in the cleared HIS | step 4, with the gates below. Without it the 3b build keys nothing (`safety::keyseq`) |
 | — | Before the first key (not a RUNBOOK step; see 4.2) | P-SYS-1 shown or mitigated (0093); ON8ST's go for keying (E-GO); the HIS pin facts (E-PINS) | B2, B6; 4.3 | step 4 |
 | 4 | P-PWR-5 bias (6.1), keyed, zero DUC I&Q (0124), keyed by `measure pwr --key --amplitude 0 --section 6.1` (2 s keys; not tb's bench) | **P-PWR-5** (unit); written between keyed steps with `calibration add` (0112) | the 5 W cap; 0.2's bench rules | the bias in the measurement build (0112); then every keyed step with RF |
 | 5 | P-SEN-3 leakage (4), keyed, zero DUC I&Q, keyed by `measure pwr --key --amplitude 0 --section 4.1` (up to 10 s per key; not tb's bench) | **P-SEN-3** (threshold, `t_blank`) | P-PWR-5; at or below the build's `P_rf_off` in mode 0 (0119) | the "RF while not keyed" check with a real threshold (A3.9a item 6) |
@@ -131,7 +132,9 @@ gates (0093; `analysis/m4-test-needs.md` section 1):
 - the HIS pin facts fw's key sequence needs (E-PINS): SEND, the chain B TX bits, the transmit
   enable, PA10.
 
-Proposal: a line in the RUNBOOK before step 4 that names all three.
+Proposal: a line in the RUNBOOK before step 4 that names all three, and step 3c before them: the
+rebuild with E-PINS and P-TX-1 and its flash (fw-m2's end-to-end check, 2026-12-06; protocols
+0.1).
 
 ### 4.3 Spec points for ON8ST
 
