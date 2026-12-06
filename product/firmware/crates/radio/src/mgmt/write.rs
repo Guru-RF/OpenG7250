@@ -104,13 +104,24 @@ fn has_c3(c: &Config) -> bool {
 
 /// A `SET_CONFIG` that drops the arm itself (A1.9; B2.3 "Flash work"; 0126), decided from the
 /// decoded request before any write: a C-3 item, changed or not, or a C-1 change of the radio's
-/// address (its mode included, which changes the address in use) or netmask. A gateway alone does
-/// not drop it. The third case, a C-7 allow-list that closes a TCI connection of the arm holder
-/// or of a keying client, needs level 2 (after G6); this build has no TCI connection, so a C-7
-/// list closes none.
-fn drops_arm(new: &Config, cur: &Config) -> bool {
-    let changes = |n: Option<[u8; 4]>, c: Option<[u8; 4]>| n.is_some_and(|n| Some(n) != c);
-    has_c3(new) || new.address_mode.is_some_and(|m| Some(m) != cur.address_mode) || changes(new.address, cur.address) || changes(new.netmask, cur.netmask)
+/// address or netmask ([`address_in_use_changes`]). A gateway alone does not drop it. The third
+/// case, a C-7 allow-list that closes a TCI connection of the arm holder or of a keying client,
+/// needs level 2 (after G6); this build has no TCI connection, so a C-7 list closes none.
+fn drops_arm(new: &Config, cur: &Config, own: ([u8; 4], [u8; 4])) -> bool {
+    has_c3(new) || address_in_use_changes(new, cur, own)
+}
+
+/// The address or netmask in use after the request differs from the one in use now (A1.9; 0126
+/// answer): the request ends in static mode with an address or netmask other than `own`. A change
+/// into DHCP mode is none in itself (A1.11 "Change into DHCP mode while running", 0082: the radio
+/// keeps the address it holds; a lease later is an A1.11a change), nor is static with the address
+/// and netmask in use. Only a request with a C-1 address, mode or netmask item can change it.
+fn address_in_use_changes(new: &Config, cur: &Config, own: ([u8; 4], [u8; 4])) -> bool {
+    if new.address_mode.is_none() && new.address.is_none() && new.netmask.is_none() {
+        return false;
+    }
+    let static_mode = new.address_mode.or(cur.address_mode) == Some(1);
+    static_mode && (new.address.or(cur.address), new.netmask.or(cur.netmask)) != (Some(own.0), Some(own.1))
 }
 
 /// The request holds every C-3 item: the TX time, the power limit of every band, S2 and T3.
@@ -618,7 +629,7 @@ impl<W: Words> Server<W> {
         // Armed or keyed, with no item that drops the arm: 50, nothing written, the TX state
         // unchanged (A1.9; B2.3 "Flash work"; 0126). Decided before every value check, as the
         // region's 50 above (Table A1-3: 50 before the command-specific codes).
-        if ctx.armed && !drops_arm(&new, &cur) {
+        if ctx.armed && !drops_arm(&new, &cur, (ctx.own_ip, ctx.own_mask)) {
             return (Status::Armed, 0);
         }
         // While C-3 is lost, only a write of every C-3 item ends it; one of some gets 48, before
@@ -698,10 +709,11 @@ impl<W: Words> Server<W> {
         let _ = v.extend_from_slice(&b[..n]);
         // While armed (only with an item that drops the arm, 0126): unkey and disarm first, then
         // write the whole request, its other items included (B2.3 "Flash work"; A1.6; A1.9; 0055).
-        // The reason: SESSION_CHANGED for a change of the radio's address or netmask (A1.6 C-1; it
-        // ends the session as well), MAINTENANCE for every other (A1.6 C-3).
+        // The reason: SESSION_CHANGED for a change of the address or netmask in use (A1.6 C-1; it
+        // ends the session as well), MAINTENANCE for every other (A1.6 C-3), also with a change
+        // into DHCP mode or of the gateway alone, which keep the address in use.
         if ctx.armed {
-            let _ = self.effects.push(if net_changed { Effect::DisarmForAddressChange } else { Effect::DisarmForMaintenance });
+            let _ = self.effects.push(if address_in_use_changes(&new, &cur, (ctx.own_ip, ctx.own_mask)) { Effect::DisarmForAddressChange } else { Effect::DisarmForMaintenance });
         }
         let _ = self.effects.push(Effect::SetConfig(v, has_c3(&new)));
         if net_changed {

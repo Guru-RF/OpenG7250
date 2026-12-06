@@ -2380,9 +2380,9 @@ fn set_config_while_armed_with_no_item_that_drops_the_arm_is_50_and_changes_noth
     let mut refused = |w: &mut World, s: &mut Server, c: Config, what: &str| {
         let n = c.encode(&mut b).unwrap();
         id += 10;
-        assert_eq!(authed(w, s, HOST, id, Command::SetConfig, &b[..n], id as u64 * 10).0, Status::Armed, "{what}");
+        assert_eq!(authed(w, s, HOST, id, Command::SetConfig, &b[..n], id as u64 * 100).0, Status::Armed, "{what}");
         assert!(s.take_effects().is_empty(), "{what}: no disarm, no store write");
-        assert_eq!(w.call(s, HOST, &req(id + 1, Command::GetConfig, &[]), id as u64 * 10 + 1).unwrap().2, old, "{what}: unchanged");
+        assert_eq!(w.call(s, HOST, &req(id + 1, Command::GetConfig, &[]), id as u64 * 100 + 1).unwrap().2, old, "{what}: unchanged");
     };
     // Only a C-2 default level: 50, also with a value that the value checks would refuse (50
     // comes before the command-specific codes, Table A1-3).
@@ -2396,9 +2396,14 @@ fn set_config_while_armed_with_no_item_that_drops_the_arm_is_50_and_changes_noth
     refused(&mut w, &mut s, Config { gateway: Some([192, 168, 1, 254]), ..Default::default() }, "gateway alone");
     let cur = Config::decode(&old).unwrap();
     refused(&mut w, &mut s, Config { address_mode: cur.address_mode, ..Default::default() }, "the same address mode");
+    // The test is the address or netmask in use (0126 answer; A1.11, 0082): a change into DHCP
+    // mode keeps the address held, so it is none; static with the address and netmask in use
+    // (the leased one made static) is none either.
+    refused(&mut w, &mut s, Config { address_mode: Some(0), ..Default::default() }, "into DHCP mode");
+    refused(&mut w, &mut s, Config { address_mode: Some(1), address: Some(OWN), netmask: Some(MASK), ..Default::default() }, "static with the address in use");
     // C-2 with a C-3 item: MAINTENANCE first, then both written, status 0.
     let n = Config { default_level: Some(1), max_tx_time_ms: Some(60_000), ..Default::default() }.encode(&mut b).unwrap();
-    assert_eq!(authed(&mut w, &mut s, HOST, 200, Command::SetConfig, &b[..n], 2000).0, Status::Ok);
+    assert_eq!(authed(&mut w, &mut s, HOST, 200, Command::SetConfig, &b[..n], 20_000).0, Status::Ok);
     let e = s.take_effects();
     assert_eq!(e[0], Effect::DisarmForMaintenance);
     let Effect::SetConfig(v, c3) = &e[1] else { panic!("{e:?}") };
@@ -2406,17 +2411,23 @@ fn set_config_while_armed_with_no_item_that_drops_the_arm_is_50_and_changes_noth
     assert_eq!((written.default_level, written.max_tx_time_ms, *c3), (Some(1), Some(60_000), true));
     // A C-3 item unchanged still drops the arm (any C-3 item, changed or not).
     let n = Config { max_tx_time_ms: cur.max_tx_time_ms.or(Some(60_000)), ..Default::default() }.encode(&mut b).unwrap();
-    assert_eq!(authed(&mut w, &mut s, HOST, 210, Command::SetConfig, &b[..n], 2100).0, Status::Ok);
+    assert_eq!(authed(&mut w, &mut s, HOST, 210, Command::SetConfig, &b[..n], 21_000).0, Status::Ok);
     assert_eq!(s.take_effects()[0], Effect::DisarmForMaintenance);
-    // An address mode change (static, with address and netmask): SESSION_CHANGED, then written.
+    // A C-3 item with a change into DHCP mode: the arm drops, as MAINTENANCE (the address in use
+    // stays), and the network part is applied after the reply.
+    let n = Config { address_mode: Some(0), max_tx_time_ms: Some(60_000), ..Default::default() }.encode(&mut b).unwrap();
+    assert_eq!(authed(&mut w, &mut s, HOST, 215, Command::SetConfig, &b[..n], 21_500).0, Status::Ok);
+    let e = s.take_effects();
+    assert_eq!(e[0], Effect::DisarmForMaintenance, "{e:?}");
+    // Static with another address than the one in use: SESSION_CHANGED, then written.
     let n = Config { address_mode: Some(1), address: Some([192, 168, 1, 77]), netmask: Some([255, 255, 255, 0]), ..Default::default() }.encode(&mut b).unwrap();
-    assert_eq!(authed(&mut w, &mut s, HOST, 220, Command::SetConfig, &b[..n], 2200).0, Status::Ok);
+    assert_eq!(authed(&mut w, &mut s, HOST, 220, Command::SetConfig, &b[..n], 22_000).0, Status::Ok);
     let e = s.take_effects();
     assert_eq!(e[0], Effect::DisarmForAddressChange);
     assert!(matches!(e[1], Effect::SetConfig(..)));
     // Unarmed: C-2 alone is written, no disarm.
     w.armed = false;
     let n = Config { default_level: Some(1), ..Default::default() }.encode(&mut b).unwrap();
-    assert_eq!(authed(&mut w, &mut s, HOST, 230, Command::SetConfig, &b[..n], 2300).0, Status::Ok);
+    assert_eq!(authed(&mut w, &mut s, HOST, 230, Command::SetConfig, &b[..n], 23_000).0, Status::Ok);
     assert!(matches!(s.take_effects().as_slice(), [Effect::SetConfig(..)]));
 }
