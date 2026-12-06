@@ -2425,11 +2425,11 @@ def run_test(tid, ep):
             ctl.op("time.wait", us=1000)
             v = ((ctl.op("hw.observe").get("value") or {}).get("pa_dac") or {}).get("ch", [])
             return v[ch - 1] if len(v) >= ch else None
-        r1 = fb(2, 100)
+        r1 = fb(2, 101)
         a = dac(2)
         f1 = ctl.op("dac.force", channel=2, value=300, hold=True)
         b = dac(2)
-        fb(2, 120)
+        fb(2, 121)
         c2 = dac(2)
         rel = ctl.op("dac.force", channel=2, value=None)
         d2 = dac(2)
@@ -2440,10 +2440,10 @@ def run_test(tid, ep):
         bad = [ctl.op("dac.force", channel=2, value=0x800), ctl.op("dac.force", channel=2, value=-1),
                ctl.op("dac.force", channel=2, value=None, hold=True), ctl.op("dac.force", channel=2, value=5, hold="yes")]
         ctl.op("dac.force", channel=7, value=None)
-        return [check("Fb latches the image's word (channel 2 = 100)", r1 is not None and a == 100, "%r %s" % (r1, a)),
-                check("dac.force hold: 300, and it stays after the image latches 120", f1.get("ok") and b == 300 and c2 == 300,
+        return [check("Fb latches the image's word (channel 2 = 101)", r1 is not None and a == 101, "%r %s" % (r1, a)),
+                check("dac.force hold: 300, and it stays after the image latches 121", f1.get("ok") and b == 300 and c2 == 300,
                       "%s %s %s" % (f1, b, c2)),
-                check("value null: the image's last word (120) again", rel.get("ok") and d2 == 120, "%s %s" % (rel, d2)),
+                check("value null: the image's last word (121) again", rel.get("ok") and d2 == 121, "%s %s" % (rel, d2)),
                 check("without hold: the image's next latch replaces the forced word", f2.get("ok") and e1 == 300 and e2 == 50,
                       "%s %s %s" % (f2, e1, e2)),
                 check("refused: 0x800, -1, hold without a value, hold not a bool", all(x.get("ok") is False for x in bad),
