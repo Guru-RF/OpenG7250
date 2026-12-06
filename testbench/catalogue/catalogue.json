@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "091fe51d",
-  "sha256_of_inputs": "93d8c98780c4b0747c8c7fb403f3645a827598e0e3098cacd0eb620b001c26b4"
+  "commit": "807cee5e",
+  "sha256_of_inputs": "9657d4f2aa018af9fda25d2c37998f8f956fb0ee1dad276fa6344a3ad95143a0"
  },
  "his": {
   "commit": "069ea0b"
@@ -2467,7 +2467,7 @@
    "id": "T-A1-109",
    "origin": "spec",
    "part": "A-B",
-   "title": "A release build answers `RF_PATH_TEST` with 16. A measurement build (reference model) accepts it with the flag cleared and no session, and its reply carries the uptime. During the test state the TX path check raises no `TX_PATH_NOT_BLOCKED` for the T/R lines and PA10 it sets, but still judges PB14 low and the bias DAC at 0. The outputs return to their Table A3-6b levels 2 s after the last command, at frame 0 with T/R state 0, and at a session start. It is refused with 57 in a session, 50 while armed, 48 under the flag and 17 for a wrong length (Table A1-2; Annex P \"Measurement build\"; Table A3-6b; 0125).",
+   "title": "A release build answers `RF_PATH_TEST` with 16. A measurement build (reference model) accepts it with the flag cleared and no session, and its reply carries the uptime. During the test state the TX path check raises no `TX_PATH_NOT_BLOCKED` for the T/R lines and PA10 it sets, but still judges PB14 low and the bias DAC at 0. The outputs return to their Table A3-6b levels 2 s after the last command, at frame 0 with T/R state 0, and at a session start. It is refused with 57 in a session, 50 while armed, 48 under the flag, 48 while `SAFETY_STATE` is 1 (fault, no output driven) and 17 for a wrong length (Table A1-2; Annex P \"Measurement build\"; Table A3-6b; 0125).",
    "reqs": [
     "A1",
     "A3",

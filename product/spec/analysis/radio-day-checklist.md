@@ -92,6 +92,20 @@ Each produces a value of the freeze rule, or a fact the keying needs.
 | The PA temperature and current sensor conversion | spec P-SEN-6 (0102) | **P-SEN-6** (a unit value in the rule) | the freeze rule; the T1–T4 limits (O4) | No protocol in `measurement-protocols.md`. Its readings could come with steps 4–8 (`GET_SENSORS_RAW`, 0098). |
 | P-SEN-4, P-PWR-3, P-PWR-4, P-TIM-1, P-TIM-2 | Table P-1 (HIS-11, HIS-12, HIS-18) | board values of the rule | the freeze rule | No protocol yet. Some wait on HIS answers (O2). |
 
+## 3a. Build status of what the radio day uses (kept current)
+
+As the sessions report it; "—" means nothing reported yet. Commits are on each session's own
+branch, local until openg7250 has pushed them. Updated 2026-12-06.
+
+| Item | fw (measurement build) | ctl (g7250ctl, RUNBOOK) | tb (model, tests) |
+|------|------------------------|-------------------------|-------------------|
+| 0123 provisional RF-path values | a485738 | `measure rfpath --step record` (data file, c7e48e4) | — |
+| 0124 DUC I&Q under the flag | 9ce6e90, a47a4d0 | — | — |
+| 0125 `RF_PATH_TEST`, 2-byte form | host half 2b3eb3d (pushed); board half 65b86d0a (HIS 85 at 1a0f173), its TX-lock guard exception narrowed in fb6ddc70; both in openg7250's review | `measure rfpath --step filter`, `--step settle` (c7e48e4); preflight gates keyed protocols on 3b (`preflight --rf-path`, commit after review) | T-A1-109: c8c67d7 (model and catalogue, tb/v1.1) |
+| 0127 `RF_PATH_TEST`, 5-byte form; SEND probe | fd1cd4ef, host and board half, log line per f9a9650a (in openg7250's review) | b0062e2 (`measure rfpath --step atu|send`, the 0.7-4 and 0.7-5 rows), d848157 (preflight's power-off rule); in openg7250's review | T-A1-111: d179812 (model and catalogue, tb/v1.1; in openg7250's review); T-A1-109's fault case (6e087dbf) next |
+| RUNBOOK: step 1a, the HackRF rule, the gates before step 4 | — | 19192bb (in review) | — |
+| 0122 P-ATU-1 among the build's board values | fbd6b76 (pushed) | — | c8edc24 (model) |
+
 ## 4. Differences between the RUNBOOK and the spec's side
 
 ### 4.1 Order
