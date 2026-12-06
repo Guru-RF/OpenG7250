@@ -2336,3 +2336,24 @@ fn unarmed_with_no_update_return_to_stock_and_vendor_recovery_get_56_and_change_
     assert!(s.take_effects().is_empty());
     assert!(!w.up.began);
 }
+
+#[test]
+fn an_update_begun_with_the_downgrade_flag_is_logged_as_a_downgrade_t_a1_06() {
+    // T-A1-06 (A1.8): an older image is accepted with the downgrade flag, and logged as such (the
+    // refusal without it, 52, is the update crate's: crates/update tests).
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let mut d = package(1300, 2);
+    d[0] = mgmt::payload::BEGIN_DOWNGRADE;
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::UpdateBegin, &d, 0).0, Status::Ok);
+    let log = log_texts(&mut w, &mut s, 100);
+    assert!(log.iter().any(|t| t.contains("update begun by 192.168.1.5:50000: version 0.1.2 (downgrade), slot B")), "{log:?}");
+    // Without the flag the line says nothing of a downgrade.
+    let mut s = Server::new();
+    let mut w2 = World::new();
+    w2.secret = Some([7; 32]);
+    assert_eq!(authed(&mut w2, &mut s, HOST, 10, Command::UpdateBegin, &package(1300, 2), 0).0, Status::Ok);
+    let log = log_texts(&mut w2, &mut s, 100);
+    assert!(log.iter().any(|t| t.contains("version 0.1.2, slot B")), "{log:?}");
+}

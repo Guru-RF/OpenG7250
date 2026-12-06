@@ -396,6 +396,9 @@ pub fn parse_reply(d: &[u8]) -> Option<Reply<'_>> {
 mod tests {
     use super::*;
 
+    // The host tests of the M5 checklist (T-A1-47), with these helpers: mgmt/tests/radio.rs.
+    mod radio;
+
     fn req(cmd: u16, payload: &[u8], flags: u8) -> std::vec::Vec<u8> {
         let mut v = std::vec![0u8; HEADER_LEN + payload.len()];
         Header { major: 1, minor: 0, msg_type: 1, flags, request_id: 0xA1B2C3D4, command: cmd, status: 0, payload_len: payload.len() as u16 }.write(&mut v);
