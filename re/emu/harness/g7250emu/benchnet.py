@@ -994,7 +994,9 @@ class FixtureServer:
                # format v1.11's sensor.set in raw form (2026-12-01, agreed with tb): SENSOR_SET_NAMES
                "sensor.set",
                # 0104 (2026-12-01, agreed with tb): the build's store map from the image folder, verbatim
-               "store.map"] + (
+               "store.map",
+               # format section 4 (2026-12-06, the model's shape): a power cycle onto the image as loaded at the first start
+               "vendor.install"] + (
                # log.corrupt: only where the runner knows the ring (G7250_LOG_RING, not in the endpoint)
                ["log.corrupt"] if os.environ.get("G7250_LOG_RING") else []) + (
                # diagnostics only (2026-12-06, the clock-slowdown watch item): the guest's executed instructions
@@ -2177,6 +2179,14 @@ class FixtureServer:
         if op == "power.cycle":
             self.local.parts = self.on_power_cycle()
             return {"ok": True}
+        if op == "vendor.install":
+            # (2026-12-06, the format's shape) back as after the vendor path: a power cycle whose new emulator loads
+            # the image as at the run's first start (erased flash, the ELF, the preloads), so no secret is stored and
+            # a new first-secret window opens; the ECC marks of the old flash go with it
+            if args:
+                return {"ok": False, "error": "vendor.install takes no arguments"}
+            self.local.parts = self.on_power_cycle(fresh=True)
+            return {"ok": True, "value": {}}
         if op == "time.advance":
             return {"ok": False, "error": "not offered: time.advance"}
         return {"ok": False, "error": "fixture not offered: %s" % op}

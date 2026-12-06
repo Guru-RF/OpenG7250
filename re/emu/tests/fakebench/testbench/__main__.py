@@ -2367,6 +2367,52 @@ def run_test(tid, ep):
                 check("link.set 0: down at once, no answer", d.get("ok") and down is None, "%s %s" % (d, down)),
                 check("link.set 100 from down: up at once (no renegotiation wait), answered within 1 s of radio time",
                       u.get("ok") and t2 is not None and t3 is not None and t3 - t2 < 1_000_000, "%s %s %s" % (u, t2, t3))]
+    if tid == "T-EMU-69":
+        # vendor.install (2026-12-06, the format's shape): back as after the vendor path, a power cycle onto the image as
+        # loaded at the first start. A word net_test programs in sector 7 survives power.cycle and is erased again
+        # after vendor.install; the image answers after both; an argument is refused.
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 35))
+
+        def cmd(payload, wait=60.0):
+            sk.settimeout(2.0)
+            t0 = time.time()
+            while time.time() - t0 < wait:
+                sk.sendto(payload, addr(c))
+                try:
+                    d = sk.recv(2048)
+                except socket.timeout:
+                    continue
+                if d[:2] == payload[:2]:
+                    return d
+            return None
+
+        def words(d):
+            return tuple(int.from_bytes(d[i:i + 4], "big") for i in range(2, len(d) - 3, 4)) if d else ()
+
+        A = 0x080E0000 + 32 * 5
+        want = (0xA5000000 + (5 << 8)).to_bytes(4, "little").hex()
+
+        def at():
+            r = ctl.op("flash.dump", address=A, len=4)
+            return (r.get("value") or {}).get("hex") if r.get("ok") else "err " + str(r.get("error"))
+        e = words(cmd(b"FE"))
+        p5 = words(cmd(b"FP\x05"))
+        before = at()
+        pc = ctl.op("power.cycle")
+        a1 = cmd(b"FR")
+        kept = at()
+        vi = ctl.op("vendor.install")
+        a2 = cmd(b"FR")
+        fresh = at()
+        bad = ctl.op("vendor.install", x=1)
+        return [check("sector 7 erased, word 5 programmed", len(e) >= 2 and len(p5) >= 2 and before == want,
+                      "%s %s %s" % (e, p5, before)),
+                check("power.cycle keeps the word", pc.get("ok") and a1 is not None and kept == want, "%s %s" % (pc, kept)),
+                check("vendor.install: the image answers, the word erased again", vi.get("ok") and a2 is not None and
+                      fresh == "ffffffff", "%s %s" % (vi, fresh)),
+                check("an argument is refused", not bad.get("ok"), str(bad))]
     if tid == "T-EMU-68":
         # insn.count (diagnostics only, 2026-12-06, the clock-slowdown watch item): offered only with G7250_INSN_LOG set;
         # the guest's executed instructions against emulated time. This busy-polling image executes all the time, so

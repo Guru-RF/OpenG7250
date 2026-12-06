@@ -406,6 +406,16 @@ answers "fixture not offered: <name>".
 - Limits: Limit: every open of the raw-frame socket fails and it stays closed (an emulator choice; the format says
   only "fails to open"); kept across power cycles, gone with the test's emulator.
 
+## `vendor.install`
+
+- Arguments: none (format section 4, the reference model's shape).
+- Answer: `{}`.
+- Refusals: "vendor.install takes no arguments"; "emulator not ready".
+- Limits: Limit: a power cycle whose new emulator loads the image as at the run's first start (erased flash, the
+  ELF, any --flash-preload), so no secret is stored and a new first-secret window opens; the old flash's contents and
+  ECC marks are gone, the fixtures' other state (forced inputs, ch394.silent, DHCP) stays as at a power cycle. What
+  the vendor path writes on a real radio beyond that is not modelled. T-EMU-69.
+
 ## `flash.dump`
 
 - Arguments: `address` (a flash address, integer or string), `len` (integer 1..32768, within the bank).

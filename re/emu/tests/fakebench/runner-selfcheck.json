@@ -608,6 +608,20 @@
    "target": "emulator",
    "scope": "v1.0",
    "timeout_s": 600
+  },
+  {
+   "id": "T-EMU-69",
+   "title": "vendor.install: a power cycle onto the image as loaded at the first start; a word programmed in sector 7 survives power.cycle and is erased after vendor.install",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "vendor.install",
+    "flash.dump"
+   ],
+   "timeout_s": 120
   }
  ]
 }

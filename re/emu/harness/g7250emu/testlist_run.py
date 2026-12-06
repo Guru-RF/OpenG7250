@@ -272,13 +272,16 @@ class Boot:
             pass
         return path
 
-    def power_cycle(self, cut=False):
+    def power_cycle(self, cut=False, fresh=False):
         """Power off and on again. Flash keeps its contents (dumped from the
-        running emulator and loaded into the new one); RAM does not."""
+        running emulator and loaded into the new one); RAM does not. With fresh
+        (vendor.install, 2026-12-06) the flash is not kept: the new emulator loads
+        the image as at the run's first start (erased flash, the ELF, the preloads),
+        and the ECC marks of the old flash are dropped with it."""
         with self.cycle_lock:
-            return self._power_cycle(cut)
+            return self._power_cycle(cut, fresh)
 
-    def _power_cycle(self, cut):
+    def _power_cycle(self, cut, fresh=False):
         self.agent.cycling = True
         t_begin = time.time()
         try:
@@ -299,9 +302,13 @@ class Boot:
                 self.fixtures.before_power_cycle(cut)
             except Exception:  # noqa: BLE001
                 pass
-            dump = os.path.join(self.out, "flash-%d.bin" % self.boots)
-            if self.agent.ask("flashdump " + dump, timeout=30, internal=True) == "ok":
-                self.flash = dump
+            if fresh:
+                self.flash = None                       # the image as loaded at the first start
+                self.fixtures.ecc = {}
+            else:
+                dump = os.path.join(self.out, "flash-%d.bin" % self.boots)
+                if self.agent.ask("flashdump " + dump, timeout=30, internal=True) == "ok":
+                    self.flash = dump
             t_quit = time.time()
             self.stop_emulator()
             t_start = time.time()
