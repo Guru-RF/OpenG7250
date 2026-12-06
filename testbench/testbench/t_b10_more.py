@@ -503,11 +503,17 @@ def t_b10_07(ctx: Ctx):
 
 
 @test("T-B10-09")
+@on_route
 def t_b10_09(ctx: Ctx):
     """Continuous TX for 5 min (or the stricter value) unkeys and keeps the arm. Judged with the stricter value
-    LIMIT_TX_TIME = 1000 ms (Table B8-2), which the row allows."""
+    LIMIT_TX_TIME = 1000 ms (Table B8-2), which the row allows. On the measurement-build route (spec m4-test-needs
+    section 6) the build's own maximum is the provisional 30 s (Annex P "Measurement build"); 1000 ms is stricter
+    still, so the judgement is the same, noted as on the provisional value."""
     from .p2 import LIMIT_TX_TIME
     from .t_atu import tx_state
+    if ctx.__dict__.get("_flag_route"):
+        ctx.notes.append("on the measurement build's provisional maximum TX time (30 s, Annex P), not the 5 min of "
+                         "B10: judged with LIMIT_TX_TIME 1000 ms, stricter than both")
     with Host(ctx.net) as h:
         o = armed_owner(ctx, h)
         try:
@@ -1486,12 +1492,17 @@ def t_b10_35(ctx: Ctx):
 
 
 @test("T-B10-39")
+@on_route
 def t_b10_39(ctx: Ctx):
     """With break-in clear, CW selected and t_settle 20 ms (reference model): a CWX paddle bit raised during the settle
     and held, then the other paddle bit raised while the first is still held, forms no RF; after both bits at 0 and a
     new rise it forms RF; with CW not selected, a CWX paddle edge in the PTT transmission forms no RF and is not latched
-    (B10.5b items 2.2, 2.3; 0022 §88 item 3)."""
+    (B10.5b items 2.2, 2.3; 0022 §88 item 3). On the measurement-build route (spec m4-test-needs section 6) t_settle
+    is the measurement build's own, a provisional value: the model's simulated 20 ms."""
     from .t_m3_rfpath import mark
+    if ctx.__dict__.get("_flag_route"):
+        ctx.notes.append("on the measurement build's provisional t_settle (the model's simulated 20 ms), not P-RF-2's "
+                         "measured value")
     with Host(ctx.net) as h:
         o = cw_ptt_owner(ctx, h)
         h.mute()

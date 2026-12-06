@@ -183,5 +183,37 @@ class Batch2(unittest.TestCase):
         self.assertEqual(seen, ["ran"])
 
 
+class Batch3(unittest.TestCase):
+    """T-B10-09 and -39 on the route, on the measurement build's provisional values, noted as such there only."""
+
+    def notes(self, tid, route):
+        from testbench import core
+        ctx = ctx_for(True)
+        ctx.__dict__["_flag_route"] = route
+
+        class Stop(Exception):
+            pass
+
+        def owner(*a, **k):
+            raise Stop
+        fn = core.REGISTRY[tid].__wrapped__
+        with mock.patch.object(b10, "Host", H), mock.patch.object(b10, "armed_owner", owner), \
+                mock.patch.object(b10, "cw_ptt_owner", owner):
+            with self.assertRaises(Stop):
+                fn(ctx)
+        return ctx.notes
+
+    def test_on_the_route(self):
+        from testbench import core
+        for tid in b10.ROUTE_PROVISIONAL:
+            self.assertTrue(getattr(core.REGISTRY[tid], "on_route", False), tid)
+
+    def test_the_provisional_notes(self):
+        self.assertTrue(any("provisional maximum TX time (30 s" in n for n in self.notes("T-B10-09", True)))
+        self.assertTrue(any("provisional t_settle" in n for n in self.notes("T-B10-39", True)))
+        self.assertEqual(self.notes("T-B10-09", False), [])
+        self.assertEqual(self.notes("T-B10-39", False), [])
+
+
 if __name__ == "__main__":
     unittest.main()
