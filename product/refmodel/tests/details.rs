@@ -1003,3 +1003,29 @@ fn rf_path_test_in_a_fault_6e087db() {
     assert_eq!(b.req(A, RF_PATH_TEST, &[0, 0, 7, 7, 7]).status, st::INVALID_CONFIG);
     assert!(b.r.rf_test.is_none() && b.r.hw.atu_strobes == [1, 1, 1], "nothing driven");
 }
+
+/// 311fc28: a test state is logged at its start and at each change of frame, T/R state or latch values, not at a
+/// renewal with the same bytes; every 5-byte command still writes the latches.
+#[test]
+fn rf_path_test_logged_at_a_start_or_change_311fc28() {
+    use g7250_refmodel::codes::mgmt::RF_PATH_TEST;
+    let mut b = Bench::new(Config { measurement_build: true, ..Config::default() });
+    let lines = |b: &Bench| b.r.log.iter().filter(|e| e.2.starts_with("rf-path test")).count();
+    for (p, n, what) in [
+        (&[0x41u8, 1][..], 1, "the start"),
+        (&[0x41, 1][..], 1, "a renewal with the same bytes"),
+        (&[0x42, 1][..], 2, "a change of frame"),
+        (&[0x42, 0, 1, 2, 3][..], 4, "a change of T/R state, with the latch entry"),
+        (&[0x42, 0, 1, 2, 3][..], 4, "a 5-byte renewal with the same bytes"),
+        (&[0x42, 0, 1, 2, 4][..], 6, "a change of the latch values"),
+    ] {
+        assert_eq!(b.req(A, RF_PATH_TEST, p).status, st::OK, "{what}");
+        assert_eq!(lines(&b), n, "{what}");
+    }
+    assert_eq!(b.r.hw.atu_strobes, [3, 3, 3], "every 5-byte command writes the latches");
+    // after the end, the same bytes start a new test state: logged again
+    assert_eq!(b.req(A, RF_PATH_TEST, &[0, 0]).status, st::OK);
+    let n = lines(&b);
+    assert_eq!(b.req(A, RF_PATH_TEST, &[0x42, 1]).status, st::OK);
+    assert_eq!(lines(&b), n + 1, "a new start");
+}

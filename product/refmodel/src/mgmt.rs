@@ -678,9 +678,13 @@ impl Mgmt {
                 let up_us = r.now.saturating_sub(r.booted_at);
                 if frame == 0 && tr == 0 && payload.len() == 2 {
                     r.rf_test_end(&format!("frame 0, T/R 0 by {}", rx.src));
+                    r.rf_test_latches = None;
                 } else {
-                    // 6e087db: the latch values as the next entry
+                    // 311fc28: logged at the start and at each change of frame, T/R state or latch values, not at a
+                    // renewal with the same bytes; 6e087db: the latch values as the next entry
                     let latches = (payload.len() == 5).then(|| [payload[2], payload[3], payload[4]]);
+                    let new_state = r.rf_test.map(|(f, t, _)| (f, t)) != Some((frame, tr))
+                        || (latches.is_some() && latches != r.rf_test_latches);
                     r.rf_test = Some((frame, tr, r.now));
                     if let Some(v) = latches {
                         for i in 0..3 {
@@ -688,10 +692,13 @@ impl Mgmt {
                             r.hw.atu_strobes[i] += 1;
                         }
                         r.rf_latches_written = true;
+                        r.rf_test_latches = latches;
                     }
-                    r.logf(&format!("rf-path test: frame 0x{frame:02x} tr {tr} source {}", rx.src));
-                    if let Some(v) = latches {
-                        r.logf(&format!("rf-path test latches 0x{:02x} 0x{:02x} 0x{:02x}", v[0], v[1], v[2]));
+                    if new_state {
+                        r.logf(&format!("rf-path test: frame 0x{frame:02x} tr {tr} source {}", rx.src));
+                        if let Some(v) = latches {
+                            r.logf(&format!("rf-path test latches 0x{:02x} 0x{:02x} 0x{:02x}", v[0], v[1], v[2]));
+                        }
                     }
                 }
                 (st::OK, up_us.to_be_bytes().to_vec(), None)

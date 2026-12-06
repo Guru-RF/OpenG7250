@@ -531,6 +531,8 @@ pub struct Radio {
     /// 0127: a 5-byte RF_PATH_TEST wrote the ATU latches since the last start: ATU_STATE reads 5 and every arm is
     /// rejected with NOT_CALIBRATED (also under the measurement flag) until the next start
     pub rf_latches_written: bool,
+    /// 0127: the latch values of the running test state's last 5-byte command (for "a change" in the log, 311fc28)
+    pub rf_test_latches: Option<[u8; 3]>,
     /// a start with C-3 lost has set the band limits to 0 W where the management state was out
     c3_zero_due: bool,
     /// model fixture reset.flags: the reset flags of the next start (0068 addendum)
@@ -785,6 +787,7 @@ impl Radio {
             arm_due: None,
             rf_test: None,
             rf_latches_written: false,
+            rf_test_latches: None,
             c3_zero_due: false,
             next_flags: None,
             hw: Hw::default(),
@@ -1904,6 +1907,7 @@ impl Radio {
     /// A3.5 "Entry": unkey, drop the arm (FAULT), refuse arms; RX continues. Logged and counted (fault_<code>).
     /// 0125: the test state of RF_PATH_TEST ends; every output of Table A3-6b back at its safe level (PB14 last).
     pub fn rf_test_end(&mut self, why: &str) {
+        self.rf_test_latches = None;
         if let Some((f, t, _)) = self.rf_test.take() {
             self.logf(&format!("rf-path test ended ({why}): frame 0x{f:02x} tr {t}; outputs at their safe levels"));
         }
