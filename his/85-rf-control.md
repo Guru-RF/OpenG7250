@@ -41,6 +41,24 @@ them is of the 74HC595 kind (HYPOTHESIS).
 - **Chain A** (8 bit; latch PA11, OE PA10): bits 0–6 select one TX low-pass
   filter each (7 bands, HF to 6 m; HIGH); **bit 7 is a T/R relay or PA-enable
   line** (HIGH). Bit 7 MUST be clear in every frame while not transmitting.
+- **Chain A frame, latch and idle level:**
+  - Bit order: the frame is one byte, shifted MSB first in SPI mode 0, the same
+    SPI1 set-up as chain B's (HIGH). "Bit n" above is bit n of that byte: bit 7
+    is the first bit on MOSI.
+  - Latch edge: the outputs take the shifted byte on a **rising edge** of PA11
+    (MEDIUM: the line goes high once a frame is complete; this is the storage
+    clock of the 74HC595 kind, itself HYPOTHESIS, and the part is not
+    identified). On a part of that kind a falling edge changes nothing, and any
+    rising edge latches whatever the register holds at that moment.
+  - Idle level: PA11 high between frames (MEDIUM: inferred from the level the
+    factory image leaves it at; not observed on the hardware, not in a
+    datasheet).
+  - For the product: raise PA11 only after the last bit of a frame has left
+    SPI1 (end of transfer), and keep PA10 high until a frame with bit 7 clear
+    has been latched, so an edge before then cannot drive a relay or bit 7.
+  - Radio checks (`90-needs-hardware.md`): the part marking from a board photo
+    (its datasheet then settles the edge); the edge and the bit order with
+    bits 0–6 only.
 - **Chain B** (24 bit, 3 bytes MSB first; latch PH12, OE PH10): RX band-pass
   and preselector segments, preamp selector, attenuator (HIGH; exact bit
   meanings MEDIUM to HYPOTHESIS).
@@ -161,7 +179,8 @@ this spec; they must be established by calibration on the radio.
 
 - OE polarity (both chains) is taken only from the power-off path; strobe and
   latch timing of the shift registers and the DAC: per datasheet once the parts
-  are identified on the board.
+  are identified on the board. Chain A's latch edge and idle level are MEDIUM
+  (see "SPI1") until then.
 - Function of each T/R line (which is the rear SEND output), of DAC channel 5,
   of PD12 and of PA12.
 - Keying on the radio: the RF effect of each line, the bias and relay settle
