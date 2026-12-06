@@ -90,10 +90,11 @@ class T_B5_12(unittest.TestCase):
         ctx = FakeCtx()
         ctx.need = lambda f: None
         with mock.patch.object(B, "link", lambda c, m: order.append(f"link {m}")), mock.patch.object(B, "Host", H), \
-                mock.patch("testbench.p2.radio_pause", lambda s: order.append("pause")):
+                mock.patch("testbench.p2.radio_pause", lambda s: order.append("pause")), \
+                mock.patch.object(B, "run_bit_9s", lambda c: order.append("9s")):  # its 100 Mbit/s part comes first
             with self.assertRaises(Stop):
                 B.t_b5_12(ctx)
-        self.assertEqual(order[:3], ["link 10", "pause", "burst"])
+        self.assertEqual(order[:4], ["9s", "link 10", "pause", "burst"])
         self.assertEqual(order[-1], "link 100")
 
 

@@ -303,18 +303,58 @@ def t_b5_09(ctx: Ctx):
 
 
 ALL_8 = 8 | 8 << 8 | 8 << 16 | 8 << 24  # 0110: every stream byte reads 8 (LINK)
+ALL_9 = 9 | 9 << 8 | 9 << 16 | 9 << 24  # run bit clear in every byte (Table B8-3 reason 9; radio-wide order 10, 8, 9)
+
+
+def ss_write(ctx, h) -> tuple[int | None, list]:
+    """A host's write of 0 to STREAM_STATUS (RO): (the value answered, the WRITE_STATUS reasons for it)."""
+    from .p2 import write_status
+    h.send(PORT_REG, h_regs([(STREAM_STATUS, 0)]))
+    prs = [pr for _, pr in reg_answers(h.recv(0.3, PORT_REG))]
+    v = next((find(pr, STREAM_STATUS) for pr in prs if find(pr, STREAM_STATUS) is not None), None)
+    why = [r for pr in prs for a, _, r in write_status(pr) if a == STREAM_STATUS]
+    return v, why
+
+
+def run_bit_9s(ctx) -> None:
+    """T-B5-12's 100 Mbit/s counterpart (fw's bench proposal B8-SS-d, 6 Dec 2026): with no session, a STREAM_STATUS
+    write is answered with the value in force, 9 in every byte (run bit clear), and NOT_OWNER (B8.4: NOT_OWNER comes
+    before READ_ONLY); a session (General, run, no DDC-specific) gives DDC0 reason 1 and no byte 9, read from a write's answer; after the run bit
+    is cleared a write is answered with 9s again."""
+    hx = lambda v: None if v is None else f"{v:#010x}"
+    with Host(ctx.net) as h:
+        h.recv(0.15)
+        v, why = ss_write(ctx, h)
+        ctx.eq("100 Mbit/s, no session: a STREAM_STATUS write is answered 0x09090909 (run bit clear; Table B8-3)",
+               hx(v), hx(ALL_9))
+        ctx.check("100 Mbit/s, no session: the write gets WRITE_STATUS NOT_OWNER (no owner; B8.4)", "NOT_OWNER" in why,
+                  f"WRITE_STATUS reasons {why}")
+        h.send(PORT_DISC, general())
+        h.send(PORT_HP, high_priority(run=True))
+        h.running = True
+        got = h.recv_alive(0.4, PORT_REG)
+        vals = [find(pr, STREAM_STATUS) for _, pr in reg_answers(got) if find(pr, STREAM_STATUS) is not None]
+        now, why = ss_write(ctx, h)  # the value in force, from the owner's write (READ_ONLY); a push may not come
+        ctx.check("a session (General, run, no DDC-specific): STREAM_STATUS has DDC0 reason 1 and no byte 9",
+                  now is not None and now & 0xFF == 1 and all((now >> 8 * i) & 0x7F != 9 for i in range(4)),
+                  f"in force {hx(now)} (WRITE_STATUS {why}); pushed {[hx(x) for x in vals]}")
+        h.stop(settle=0.15)
+        v, why = ss_write(ctx, h)
+        ctx.eq("after the run bit is cleared: a STREAM_STATUS write is answered 0x09090909 again", hx(v), hx(ALL_9))
 
 
 @test("T-B5-12", whole=True)  # the reason value: 0110, accepted 5 Dec 2026
 def t_b5_12(ctx: Ctx):
     """On a 10 Mbit/s link no High Priority status is sent; each run request and CAP_REQUEST is answered with
     LINK_STATUS and STREAM_STATUS, at most once per 100 ms; every stream byte of STREAM_STATUS reads 8, also for a
-    CAP_REQUEST before any run bit (0110, accepted 5 Dec 2026)."""
+    CAP_REQUEST before any run bit (0110, accepted 5 Dec 2026). First, at 100 Mbit/s, the run-bit-clear 9s
+    (run_bit_9s; fw's proposal B8-SS-d)."""
     ctx.need("link.set")
     from . import p2
     if p2.scale() > 1:  # its burst and its answer count are host-timed by design (a quiet-part test)
         raise Skip(f"a quiet timing test: its run-request burst and its answers are timed on the host clock, so it "
                    f"needs time_scale 1 (here {p2.scale():g})")
+    run_bit_9s(ctx)  # at 100 Mbit/s first (the link the test starts on)
     link(ctx, 10)  # waits for the link up at 10 Mbit/s (the renegotiation, emulator a33fd61), outside the window
     from .p2 import radio_pause
     radio_pause(0.15)  # past link_up's last LINK_STATUS answer: the 100 ms spacing starts fresh
