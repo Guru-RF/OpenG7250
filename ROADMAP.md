@@ -12,9 +12,9 @@
 
 ## Open integration steps
 
-- Gate review of `his/` done: cleared at `13c95b3` by gate review 13
-  (`453ae2d`, diff check `936667e` on `gate/review-2`; review 12 on the same
-  branch; reviews 1–10 in `re/analysis/docs/`). The product side may read `his/`. From now on every change to `his/`
+- Gate review of `his/` done: cleared at `b15138a` by gate review 14
+  (`34d8b6a`, `18bbba4d`, diff check `b723d0d` on `gate/review-2`; reviews 12
+  and 13 on the same branch; reviews 1–10 in `re/analysis/docs/`). The product side may read `his/`. From now on every change to `his/`
   goes through the gate before the product side reads it.
 - Create `g7250-firmware` with its own remote and add it as a submodule.
   (`g7250-spec` is merged into `product/spec/`.)
