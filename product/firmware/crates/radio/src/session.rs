@@ -1166,6 +1166,34 @@ mod tests {
     }
 
     #[test]
+    fn the_owner_s_packets_act_in_arrival_order_whatever_their_sequence_numbers_b2_7() {
+        // B2.7: the receive side SHOULD NOT reject or reorder by sequence number (numbered High
+        // Priority packets aside, B11.6a: the order filter before the session, hp_before_session).
+        // A stale, a repeated and a wrapped number each act and feed the watchdog.
+        let seq = |mut p: std::vec::Vec<u8>, n: u32| {
+            p[0..4].copy_from_slice(&n.to_be_bytes());
+            p
+        };
+        let mut s = Session::new();
+        s.on_cnc(A, CnC::HighPriority, &seq(hp_tuned(true, 0x100), 5), 0, true);
+        assert_eq!(s.owner(), Some(A));
+        for (i, (n, port)) in [(9u32, 1031u16), (3, 1032), (3, 1033), (u32::MAX, 1034), (0, 1035), (7, 1036)].into_iter().enumerate() {
+            let now = 10 * (i as u64 + 1);
+            assert!(s.on_cnc(A, CnC::General, &seq(general(false, port), n), now, true).is_empty(), "General {n}: no event");
+            assert_eq!(s.register_destination(), Some((A.0, port)), "General {n} acted");
+            assert_eq!(s.last_cnc_ms, now, "General {n} fed the watchdog");
+        }
+        for (i, (n, word)) in [(4u32, 0x200u32), (4, 0x300), (1, 0x400)].into_iter().enumerate() {
+            let now = 100 + 10 * i as u64;
+            s.on_cnc(A, CnC::HighPriority, &seq(hp_tuned(true, word), n), now, true);
+            assert_eq!((s.ddc0_word, s.last_cnc_ms), (Some(word), now), "High Priority {n} acted");
+        }
+        // A stop with a stale number stops.
+        let e = s.on_cnc(A, CnC::HighPriority, &seq(hp(false), 0), 200, true);
+        assert_eq!(e.as_slice(), &[Event::Ended { owner: A, reason: EndReason::Stop }]);
+    }
+
+    #[test]
     fn slow_link_refuses_and_link_loss_ends() {
         let mut s = Session::new();
         assert_eq!(s.on_cnc(A, CnC::HighPriority, &hp(true), 0, false).as_slice(), &[Event::Refused { from: A }]);
