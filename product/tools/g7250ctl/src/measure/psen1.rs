@@ -435,7 +435,12 @@ pub fn derive(supply: Option<&Csv>, power: Option<&Csv>, fx: &Fixed) -> Derived 
                 None => format!("two-tone / CW {ratio:.3}: neither peak (> 0.9) nor mean (0.4 to 0.6): stop, the readings go to ON8ST"),
             }));
         }
-        _ => d.checks.push(Check::new("2.4-a", false, "no 2.4 readings (CW and two-tone at the same PEP)")),
+        (Some(cw), Some(_)) => d.checks.push(Check::new("2.4-a", false, format!("the CW rows' forward word averages {cw}: no detector reading to compare the two-tone with (a forward word of 0 under a key: the coupler or its sensor reads nothing)"))),
+        (cw, tt) => d.checks.push(Check::new(
+            "2.4-a",
+            false,
+            format!("no 2.4 readings (CW and two-tone at the same PEP): {} missing", match (cw, tt) { (None, None) => "both sections", (None, _) => "--section 2.4-cw", _ => "--section 2.4-two_tone" }),
+        )),
     }
 
     // 2.3-b: one set if every constant of every band is within 2 % of its mean.
@@ -567,6 +572,10 @@ mod tests {
         assert_eq!(d.value.filled & 8, 0);
         // A spread of 5 counts: 2.2-b.
         assert!(!check(&derive(Some(&supply_csv(0, 5)), None, &fixed()), "2.2-b").pass);
+        // 2.4 rows whose CW forward word is 0 are named as such, not as missing.
+        let zero = format!("{}\n1.0,2.4-cw,0,7100000,50,50,500,20,25000,,0,0,0,,\n1.0,2.4-two_tone,0,7100000,50,50,500,20,25000,,0,0,0,,\n", POWER_COLUMNS.join(","));
+        let d = derive(None, Some(&parse_csv(&zero).unwrap()), &fixed());
+        assert!(check(&d, "2.4-a").detail.contains("forward word averages 0"), "{:?}", check(&d, "2.4-a"));
         // Four drive points: 2.3-d. A mean detector: kind 0. A ratio of 0.7: 2.4-a fails.
         let d = derive(None, Some(&power_csv([0.5, 0.5], 4, 0.5)), &fixed());
         assert!(!check(&d, "2.3-d").pass && check(&d, "2.4-a").pass && d.value.detector_kind == 0);

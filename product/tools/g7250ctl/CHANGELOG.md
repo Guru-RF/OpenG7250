@@ -210,6 +210,9 @@ ON8ST accepted 0084-0115 as the answer sheet recommended. In ctl:
 - **6.1, the PA bias key:** `measure pwr --key --section 6.1` keys all-zero DUC samples
   (`--amplitude 0` exactly) at the drive cap in force, 2 s per key. No power file takes its rows
   (openg7250's (a), spec ee10ae5a; this commit).
+- **P-SEN-1's 2.4-a names a zero forward word:** 2.4 rows whose CW forward word averages 0 said
+  "no 2.4 readings"; the check now says the word is 0, and names a missing section by its
+  `--section` (the second rehearsal, where the model's sensor words stay 0; this commit).
 - **`sensors-log` on one socket:** a step 1 run (`--label 4.1-B`) read the stored set's bias
   codes on a second socket, which `--local-port` refused (exit 4). It now reads them on the
   polling client before it polls (the second rehearsal; this commit).
