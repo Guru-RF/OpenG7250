@@ -120,6 +120,9 @@ pub struct Inputs<'a> {
     /// P-RF-3's `P_rf_off`, once set (4-a).
     pub p_rf_off_mw: Option<u32>,
     pub tx_band_count: usize,
+    /// The `tx_band` entries at 0 W (50 MHz until P-PWR-2): not keyed in step 1, so named and
+    /// not missing (4-bands, spec 98b5fb00).
+    pub zero_w: Vec<usize>,
 }
 
 pub struct Derived {
@@ -164,14 +167,20 @@ pub fn derive(i: &Inputs) -> Derived {
             max_leak_mw = Some(max_leak_mw.map_or(mw, |m: f64| m.max(mw)));
         }
     }
-    for b in 0..i.tx_band_count {
+    for b in (0..i.tx_band_count).filter(|b| !i.zero_w.contains(b)) {
         if !(0..leakage.rows.len()).any(|r| leakage.num(r, "band_index") == Some(b as f64) && leakage.num(r, "leakage_dBm").is_some()) {
             no_row.push(format!("band {b}"));
         }
     }
     let mut problems: Vec<String> = no_row.iter().map(|b| format!("{b}: no leakage reading")).collect();
     problems.extend(short.iter().map(|s| format!("{s}, {WORDS_PER_BAND} needed")));
-    checks.push(Check::new("4-bands", i.tx_band_count > 0 && problems.is_empty(), if problems.is_empty() { format!("a leakage reading and {WORDS_PER_BAND} forward words on each of the {} tx_band entries", i.tx_band_count) } else { problems.join("; ") }));
+    let keyable = i.tx_band_count - i.zero_w.iter().filter(|b| **b < i.tx_band_count).count();
+    let zero = if i.zero_w.is_empty() { String::new() } else { format!("; band(s) {:?} at 0 W are not keyed (50 MHz until P-PWR-2)", i.zero_w) };
+    checks.push(Check::new(
+        "4-bands",
+        keyable > 0 && problems.is_empty(),
+        if problems.is_empty() { format!("a leakage reading and {WORDS_PER_BAND} forward words on each of the {keyable} tx_band entries with a maximum above 0 W{zero}") } else { problems.join("; ") + &zero },
+    ));
     // The law and the read period, from the P-SEN-1 and P-SEN-2 data files.
     checks.push(Check::new("4-psen1", i.law.is_ok(), match &i.law { Ok(l) => format!("the forward law of P-SEN-1: N {}, {} set(s)", l.n, l.k.len()), Err(e) => format!("P-SEN-1 data file: {e}") }));
     checks.push(Check::new("4-psen2", i.read_period_us.is_ok(), match &i.read_period_us { Ok(p) => format!("forward read period {p} us (P-SEN-2)"), Err(e) => format!("P-SEN-2 data file: {e}") }));
@@ -281,7 +290,7 @@ mod tests {
     }
 
     fn inputs<'a>(log: &'a Csv, leak: &'a Csv, unkeys: &'a Csv, p_rf_off: Option<u32>) -> Inputs<'a> {
-        Inputs { log, leakage: leak, unkeys, law: Ok(law()), read_period_us: Ok(500), p_rf_off_mw: p_rf_off, tx_band_count: 2 }
+        Inputs { log, leakage: leak, unkeys, law: Ok(law()), read_period_us: Ok(500), p_rf_off_mw: p_rf_off, tx_band_count: 2, zero_w: vec![] }
     }
 
     const LEAK: &str = "0,7100000,-10,40m\n1,14100000,-13,20m\n";
@@ -318,6 +327,10 @@ mod tests {
         // A band without its reading or its words.
         let one = csv(&LEAKAGE_COLUMNS, "0,7100000,-10,\n");
         assert!(fail(&derive(&inputs(&l, &one, &u, Some(1000))), "4-bands").is_some_and(|t| t.contains("band 1: no leakage reading")));
+        // Band 1 at 0 W (50 MHz until P-PWR-2): named, not missing (spec 98b5fb00).
+        let d = derive(&Inputs { zero_w: vec![1], ..inputs(&l, &one, &u, Some(1000)) });
+        let c = d.checks.iter().find(|c| c.id == "4-bands").unwrap();
+        assert!(c.pass && c.detail.contains("each of the 1 tx_band entries with a maximum above 0 W; band(s) [1] at 0 W are not keyed"), "{c:?}");
         let few = log(1, 400, 50, 600, None);
         assert!(fail(&derive(&inputs(&few, &k, &u, Some(1000))), "4-bands").is_some_and(|t| t.contains("band 1: 0 forward words")));
         // A t_blank at or above t_reset_wait.

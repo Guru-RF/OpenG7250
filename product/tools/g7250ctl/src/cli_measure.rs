@@ -1783,6 +1783,7 @@ fn sen3_file_cmd(policy: Policy, target: &Target, a: &Sen3Args) -> Outcome {
         read_period_us: psen3::read_period_us(&p2),
         p_rf_off_mw: a.p_rf_off_mw,
         tx_band_count: pwr::bands(record.registers()).len(),
+        zero_w: pwr::bands(record.registers()).iter().enumerate().filter(|(_, b)| b.max_mw == 0).map(|(i, _)| i).collect(),
     });
     let mut readings = datafile::readings(&d.leakage, &d.used_leakage);
     readings.extend(datafile::readings(&unkeys, &d.used_unkeys));

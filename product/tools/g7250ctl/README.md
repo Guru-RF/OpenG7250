@@ -637,7 +637,9 @@ P-SEN-3 data file.
     open, which is not a pass, so no P-SEN-3 file passes before P-RF-3 is set;
   - 4-b: `t_blank` below `t_reset_wait` (2 s);
   - 4-c: no word of the 600 s above the threshold;
-  - ctl's own: 4-bands (a reading and 20 words on every `tx_band`), 4-psen1, 4-psen2,
+  - 4-bands (a named check since spec 98b5fb00): a reading and 20 words on every `tx_band` entry
+    with a maximum above 0 W; a 0 W entry (50 MHz until P-PWR-2) is named, not keyed, not
+    missing. ctl's own: 4-psen1, 4-psen2,
     4-threshold, 4-unkeys.
 - `--kind unit` writes `encoded` and prints the `calibration add` line. `--kind board` prints the
   Table P-1 bytes for the spec change, and writes nothing to the radio.
