@@ -210,6 +210,10 @@ ON8ST accepted 0084-0115 as the answer sheet recommended. In ctl:
 - **6.1, the PA bias key:** `measure pwr --key --section 6.1` keys all-zero DUC samples
   (`--amplitude 0` exactly) at the drive cap in force, 2 s per key. No power file takes its rows
   (openg7250's (a), spec ee10ae5a; this commit).
+- **P-SEN-1 and a 0 W `tx_band` entry:** 2.3-d counts the entries with a maximum above 0 W and
+  names a 0 W one (50 MHz until P-PWR-2) instead of missing it. With one set per band, the 0 W
+  entry's set is the highest measured band's, marked `copied_from`, so there are tx_band_count
+  sets; `measure check` checks the copy (spec 98b5fb00, O5; this commit).
 - **`measure check` and a failed file:** the value's table rules apply to a passing file only;
   a fail or open file is judged on its form (0.5, spec 98b5fb00). Its failed P-SEN-1 and P-SEN-2
   files had deviated on placeholders in the second rehearsal (this commit).

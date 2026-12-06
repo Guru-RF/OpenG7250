@@ -142,7 +142,7 @@ pub const POWER_COLUMNS: [&str; 15] = [
 ];
 
 /// The fixed values of 2.1, and what 2.4 needs from the HIS.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Fixed {
     /// N from HIS-11; without it the protocol does not start (2.1-N).
     pub n_divisor: Option<u16>,
@@ -152,6 +152,9 @@ pub struct Fixed {
     pub envelope_samples: bool,
     /// `tx_band_count` of the record.
     pub tx_band_count: usize,
+    /// The `tx_band` entries whose maximum is 0 W (50 MHz until P-PWR-2): not keyed, so not
+    /// measured, and not missing (2.3-d, spec 98b5fb00).
+    pub zero_w: Vec<usize>,
 }
 
 /// One set of power constants, 10⁻⁶ (Table P-2); c2 is `C2` for each.
@@ -160,6 +163,10 @@ pub struct Set {
     pub fwd_c1: u32,
     pub rev_c1: u32,
     pub exc_c1: u32,
+    /// With one set per band: the set of a 0 W `tx_band` entry (50 MHz until P-PWR-2), not
+    /// measured, is the highest measured band's, and names that band's index (2.3-d, spec
+    /// 98b5fb00; a protocol choice, O5). Not in the bytes.
+    pub copied_from: Option<u8>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -180,7 +187,8 @@ impl Value {
             .iter()
             .map(|s| {
                 let c2 = |c1: u32| if c1 == 0 { 0 } else { C2 };
-                format!("{{\"fwd_c1\":{},\"fwd_c2\":{},\"rev_c1\":{},\"rev_c2\":{},\"exc_c1\":{},\"exc_c2\":{}}}", s.fwd_c1, c2(s.fwd_c1), s.rev_c1, c2(s.rev_c1), s.exc_c1, c2(s.exc_c1))
+                let copied = s.copied_from.map_or(String::new(), |b| format!(",\"copied_from\":{b}"));
+                format!("{{\"fwd_c1\":{},\"fwd_c2\":{},\"rev_c1\":{},\"rev_c2\":{},\"exc_c1\":{},\"exc_c2\":{}{copied}}}", s.fwd_c1, c2(s.fwd_c1), s.rev_c1, c2(s.rev_c1), s.exc_c1, c2(s.exc_c1))
             })
             .collect();
         format!(
@@ -269,6 +277,20 @@ fn c1_of(k: f64) -> u32 {
 /// Predicted power in mW at raw word x.
 fn watts_mw(x: f64, n: f64, k: f64) -> f64 {
     (x / n * k).powi(2) * 1000.0
+}
+
+/// One set per band, in `tx_band` order: a measured band's own set, and for a 0 W entry the
+/// highest measured band's set, marked `copied_from` (2.3-d, spec 98b5fb00; O5). A band that is
+/// neither is left out, and 2.3-d and 2.6-a fail.
+fn per_entry(per_band: &[(usize, f64, Option<f64>)], sets: &[Set], fx: &Fixed) -> Vec<Set> {
+    let highest = per_band.iter().zip(sets).max_by_key(|(x, _)| x.0);
+    (0..fx.tx_band_count)
+        .filter_map(|b| match per_band.iter().position(|x| x.0 == b) {
+            Some(i) => Some(sets[i]),
+            None if fx.zero_w.contains(&b) => highest.map(|(x, s)| Set { copied_from: Some(x.0 as u8), ..*s }),
+            None => None,
+        })
+        .collect()
 }
 
 pub fn derive(supply: Option<&Csv>, power: Option<&Csv>, fx: &Fixed) -> Derived {
@@ -364,10 +386,20 @@ pub fn derive(supply: Option<&Csv>, power: Option<&Csv>, fx: &Fixed) -> Derived 
     }
     d.checks.push(Check::new("2.3-a", !bands.is_empty() && fit_ok && n.is_some(), if bands.is_empty() { "no 2.3 rows".to_string() } else if details.is_empty() { format!("every point of {} band(s) within 5 % of the wattmeter", bands.len()) } else { details.join("; ") }));
     d.checks.push(Check::new("2.3-c", fit_ok, if fit_ok { "the formula fits on every band measured".to_string() } else { "the formula does not fit on a band: the protocol stops, and the readings go to ON8ST (0097)".to_string() }));
-    d.checks.push(Check::new("2.3-d", !bands.is_empty() && short.is_empty() && bands.len() == fx.tx_band_count, {
-        let mut s = format!("{} of {} tx_band entries measured; {DRIVE_POINTS} drive points per band needed (2.3)", bands.len(), fx.tx_band_count);
+    // 2.3-d: every tx_band entry with a maximum above 0 W is measured; a 0 W entry is named,
+    // not keyed, not missing (spec 98b5fb00).
+    let wanted: Vec<usize> = (0..fx.tx_band_count).filter(|b| !fx.zero_w.contains(b)).collect();
+    let missing: Vec<usize> = wanted.iter().copied().filter(|b| !bands.contains(b)).collect();
+    d.checks.push(Check::new("2.3-d", !bands.is_empty() && short.is_empty() && missing.is_empty(), {
+        let mut s = format!("{} of {} tx_band entries with a maximum above 0 W measured; {DRIVE_POINTS} drive points per band needed (2.3)", wanted.len() - missing.len(), wanted.len());
+        if !missing.is_empty() {
+            let _ = write!(s, "; not measured: band(s) {missing:?}");
+        }
         if !short.is_empty() {
             let _ = write!(s, ": {}", short.join(", "));
+        }
+        if !fx.zero_w.is_empty() {
+            let _ = write!(s, "; band(s) {:?} at 0 W are not keyed (50 MHz until P-PWR-2)", fx.zero_w);
         }
         s
     }));
@@ -449,13 +481,13 @@ pub fn derive(supply: Option<&Csv>, power: Option<&Csv>, fx: &Fixed) -> Derived 
         if per_band.iter().all(|x| x.2.is_some_and(|k| k > 0.0)) {
             d.value.filled |= 2;
         }
-        let set_of = |x: &(usize, f64, Option<f64>), filled: u8| Set { fwd_c1: c1_of(x.1), rev_c1: if filled & 2 != 0 { c1_of(x.2.unwrap_or(0.0)) } else { 0 }, exc_c1: 0 };
+        let set_of = |x: &(usize, f64, Option<f64>), filled: u8| Set { fwd_c1: c1_of(x.1), rev_c1: if filled & 2 != 0 { c1_of(x.2.unwrap_or(0.0)) } else { 0 }, exc_c1: 0, copied_from: None };
         let sets: Vec<Set> = per_band.iter().map(|x| set_of(x, d.value.filled)).collect();
         let mean = |f: fn(&Set) -> u32| sets.iter().map(|s| f(s) as f64).sum::<f64>() / sets.len() as f64;
         // 2.3-b over the c1 of every filled quantity: forward, and reverse from 2.5.
         let means = [mean(|s| s.fwd_c1), mean(|s| s.rev_c1)];
         let close = sets.iter().all(|s| [s.fwd_c1, s.rev_c1].iter().zip(&means).all(|(c, m)| *m == 0.0 || pct(*c as f64, *m) <= 2.0));
-        d.value.sets = if close { vec![Set { fwd_c1: means[0].round() as u32, rev_c1: means[1].round() as u32, exc_c1: 0 }] } else { sets };
+        d.value.sets = if close { vec![Set { fwd_c1: means[0].round() as u32, rev_c1: means[1].round() as u32, exc_c1: 0, copied_from: None }] } else { per_entry(&per_band, &sets, fx) };
         d.checks.push(Check::new("2.3-b", true, if close { format!("the constants of {} band(s) within 2 % of their mean: n = 1, the mean", per_band.len()) } else { format!("the constants differ by more than 2 %: n = {}, one set per band", per_band.len()) }));
     }
 
@@ -521,7 +553,7 @@ mod tests {
     }
 
     fn fixed() -> Fixed {
-        Fixed { n_divisor: Some(N), coupler: Some(1), envelope_samples: false, tx_band_count: 2 }
+        Fixed { n_divisor: Some(N), coupler: Some(1), envelope_samples: false, tx_band_count: 2, zero_w: vec![] }
     }
 
     fn check<'a>(d: &'a Derived, id: &str) -> &'a Check {
@@ -559,6 +591,20 @@ mod tests {
         // With three tx_band entries, two sets break the rule (and 2.3-d misses a band).
         let d = derive(Some(&supply_csv(0, 2)), Some(&power_csv([0.5, 0.55], 5, 1.0)), &Fixed { tx_band_count: 3, ..fixed() });
         assert!(!check(&d, "2.6-a").pass && !check(&d, "2.3-d").pass);
+        assert!(check(&d, "2.3-d").detail.contains("not measured: band(s) [2]"), "{:?}", check(&d, "2.3-d"));
+        // A third entry at 0 W (50 MHz until P-PWR-2): named, not missing, and its set is the
+        // highest measured band's, marked copied_from (spec 98b5fb00).
+        let d = derive(Some(&supply_csv(0, 2)), Some(&power_csv([0.5, 0.55], 5, 1.0)), &Fixed { tx_band_count: 3, zero_w: vec![2], ..fixed() });
+        assert!(check(&d, "2.3-d").pass && check(&d, "2.6-a").pass, "{:?}", d.checks);
+        assert!(check(&d, "2.3-d").detail.contains("2 of 2 tx_band entries with a maximum above 0 W") && check(&d, "2.3-d").detail.contains("band(s) [2] at 0 W are not keyed"));
+        assert_eq!(d.value.sets.len(), 3);
+        assert_eq!(d.value.sets[2], Set { copied_from: Some(1), ..d.value.sets[1] });
+        assert!(d.value.json().contains(",\"copied_from\":1}"), "{}", d.value.json());
+        assert_eq!(d.value.encode().len(), 10 + 24 * 3, "copied_from is not in the bytes");
+        // With one set (n = 1) nothing is copied.
+        let d = derive(Some(&supply_csv(0, 2)), Some(&power_csv([0.5, 0.5], 5, 1.0)), &Fixed { tx_band_count: 3, zero_w: vec![2], ..fixed() });
+        assert_eq!(d.value.sets.len(), 1);
+        assert!(check(&d, "2.3-d").pass && !d.value.json().contains("copied_from"));
     }
 
     #[test]
@@ -600,7 +646,7 @@ mod tests {
 
     #[test]
     fn table_p2_rules() {
-        let good = Value { detector_kind: 1, coupler: 2, filled: 15, n_divisor: 4095, supply_c: 1, sets: vec![Set { fwd_c1: 1, rev_c1: 1, exc_c1: 1 }] };
+        let good = Value { detector_kind: 1, coupler: 2, filled: 15, n_divisor: 4095, supply_c: 1, sets: vec![Set { fwd_c1: 1, rev_c1: 1, exc_c1: 1, copied_from: None }] };
         assert!(good.rule_errors(4).is_empty());
         let bad = Value { detector_kind: 3, coupler: 0, filled: 0x19, n_divisor: 0, supply_c: 0, sets: vec![Set::default(); 2] };
         let e = bad.rule_errors(4).join("\n");
@@ -608,7 +654,7 @@ mod tests {
             assert!(e.contains(why), "{why}: {e}");
         }
         // An exciter not filled: its c1 and c2 are 0 in the bytes.
-        let noexc = Value { filled: 11, sets: vec![Set { fwd_c1: 1, rev_c1: 1, exc_c1: 0 }], ..good };
+        let noexc = Value { filled: 11, sets: vec![Set { fwd_c1: 1, rev_c1: 1, exc_c1: 0, copied_from: None }], ..good };
         assert_eq!(&noexc.encode()[26..34], &[0; 8]);
         assert!(noexc.json().contains("\"exc_c1\":0,\"exc_c2\":0"));
     }

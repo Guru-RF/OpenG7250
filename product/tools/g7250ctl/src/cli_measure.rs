@@ -1307,7 +1307,7 @@ fn sen1_file_cmd(policy: Policy, target: &Target, a: &Sen1Args) -> Outcome {
         let sock = g7250ctl::caps::socket_on(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
         g7250ctl::caps::request(&sock, radio.addr(7250), g7250ctl::caps::INTERVAL, g7250ctl::caps::TRIES, &mut g7250ctl::caps::Skipped::default()).map_err(|e| (exit::NO_REPLY, e.to_string()))?
     };
-    let fx = Fixed { n_divisor: a.n_divisor, coupler: a.coupler, envelope_samples: a.envelope_samples, tx_band_count: record.get(0x21).unwrap_or(0) as usize };
+    let fx = Fixed { n_divisor: a.n_divisor, coupler: a.coupler, envelope_samples: a.envelope_samples, tx_band_count: record.get(0x21).unwrap_or(0) as usize, zero_w: pwr::bands(record.registers()).iter().enumerate().filter(|(_, b)| b.max_mw == 0).map(|(i, _)| i).collect() };
 
     let d = psen1::derive(supply.as_ref(), power.as_ref(), &fx);
     let mut readings = Vec::new();

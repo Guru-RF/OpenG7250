@@ -399,8 +399,10 @@ fn value_form(parameter: &str, v: &Value, d: &mut Vec<String>) -> Option<Vec<u8>
                     .enumerate()
                     .map(|(i, s)| {
                         let at = format!("value.sets[{i}].");
-                        fields(s, &["fwd_c1", "fwd_c2", "rev_c1", "rev_c2", "exc_c1", "exc_c2"], &at, d);
-                        let set = psen1::Set { fwd_c1: int(s, "fwd_c1", 0, U32, &at, d).unwrap_or(0) as u32, rev_c1: int(s, "rev_c1", 0, U32, &at, d).unwrap_or(0) as u32, exc_c1: int(s, "exc_c1", 0, U32, &at, d).unwrap_or(0) as u32 };
+                        fields(s, &["fwd_c1", "fwd_c2", "rev_c1", "rev_c2", "exc_c1", "exc_c2", "copied_from"], &at, d);
+                        // copied_from (2.3-d, spec 98b5fb00): the band whose set a 0 W entry takes.
+                        let copied_from = s.get("copied_from").and_then(|_| int(s, "copied_from", 0, U8, &at, d)).map(|b| b as u8);
+                        let set = psen1::Set { fwd_c1: int(s, "fwd_c1", 0, U32, &at, d).unwrap_or(0) as u32, rev_c1: int(s, "rev_c1", 0, U32, &at, d).unwrap_or(0) as u32, exc_c1: int(s, "exc_c1", 0, U32, &at, d).unwrap_or(0) as u32, copied_from };
                         // c2: 50 for a filled quantity, 0 for an unfilled one (2.1).
                         for (c1, k) in [(set.fwd_c1, "fwd_c2"), (set.rev_c1, "rev_c2"), (set.exc_c1, "exc_c2")] {
                             let want = if c1 == 0 { 0 } else { psen1::C2 as i64 };
@@ -414,6 +416,15 @@ fn value_form(parameter: &str, v: &Value, d: &mut Vec<String>) -> Option<Vec<u8>
                     })
                     .collect(),
             };
+            // A copied set names a measured band and carries that band's constants.
+            for (i, s) in val.sets.iter().enumerate() {
+                if let Some(b) = s.copied_from {
+                    match val.sets.get(b as usize) {
+                        Some(o) if o.copied_from.is_none() && (o.fwd_c1, o.rev_c1, o.exc_c1) == (s.fwd_c1, s.rev_c1, s.exc_c1) => {}
+                        _ => d.push(format!("value.sets[{i}].copied_from: {b}, not a measured band's set with the same constants (2.3-d)")),
+                    }
+                }
+            }
             // n is 1 or tx_band_count; the record is not at hand here, so any n the bytes hold.
             d.extend(val.rule_errors(val.sets.len()).into_iter().map(|e| format!("value: {e} (Table P-2)")));
             Some(val.encode())
@@ -571,7 +582,7 @@ mod tests {
     }
 
     fn sen1() -> psen1::Value {
-        psen1::Value { detector_kind: 1, coupler: 1, filled: 11, n_divisor: 4000, supply_c: 20_000_000, sets: vec![psen1::Set { fwd_c1: 14_142_136, rev_c1: 11_313_708, exc_c1: 0 }] }
+        psen1::Value { detector_kind: 1, coupler: 1, filled: 11, n_divisor: 4000, supply_c: 20_000_000, sets: vec![psen1::Set { fwd_c1: 14_142_136, rev_c1: 11_313_708, exc_c1: 0, copied_from: None }] }
     }
 
     #[test]
@@ -607,6 +618,13 @@ mod tests {
         has(&good.1.replace("\"supply_c\":20000000", "\"supply_c\":20000001"), "encoded: does not follow from value");
         has(&good.1.replace("\"exc_c2\":0", "\"exc_c2\":50000000"), "exc_c2: 50000000, 2.1 gives 0");
         has(&good.1.replace("\"coupler\":1", "\"coupler\":3"), "coupler 3: 1 or 2 (Table P-2)");
+        // A copied set (2.3-d) must name a band with the same constants.
+        let two = psen1::Value { sets: vec![v.sets[0], psen1::Set { copied_from: Some(0), ..v.sets[0] }], ..v.clone() };
+        let (n, j) = file(&two.json(), &[Check::new("2.2-a", true, "")], Some(&two.encode()), "P-SEN-1");
+        assert_eq!(check(&n, &j), Vec::<String>::new());
+        let off = psen1::Value { sets: vec![v.sets[0], psen1::Set { fwd_c1: 1, copied_from: Some(0), ..v.sets[0] }], ..v.clone() };
+        let (n, j) = file(&off.json(), &[Check::new("2.2-a", true, "")], Some(&off.encode()), "P-SEN-1");
+        assert!(check(&n, &j).iter().any(|x| x.contains("copied_from: 0, not a measured band's set")), "{:?}", check(&n, &j));
         has(&good.1.replace("\"used\":true", "\"used\":\"yes\""), "used: missing or not a boolean");
         has(&good.1.replace("\"date\": \"2026-12-15T10:00:00Z\"", "\"date\": \"2026-12-15 10:00\""), "date: ");
         has(&good.1.replace("\"date\": \"2026-12-15T10:00:00Z\"", "\"date\": \"2026-12-15T10:00:01Z\""), "file name: ");
