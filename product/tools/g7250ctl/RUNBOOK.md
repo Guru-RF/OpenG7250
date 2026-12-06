@@ -17,7 +17,11 @@ printed, and decide with ON8ST before going on.
   the signal generator on one port through its attenuator (phases 4 and 4a, the
   signal-generator rule of [HIS] HIS 90); the other port keeps its dummy load. Which port is
   selected, and the ATU latches after a reset, are not known ([HIS] HIS 90, "Safe order").
-- No PTT, keys or CAT transmit command outside phase 6.
+- **Dummy loads (measurement-protocols.md 0.2, 0.3):** a HackRF SDR behind a 60 dB attenuator
+  counts as a dummy load with a receiver connected, when the attenuator is 50 ohm and rated as
+  the dummy load would be for the cap in force (at 100 W, +50 dBm, the SDR sees -10 dBm).
+- No PTT, keys or CAT transmit command outside step 1a (the factory firmware, protocol 1.4, on
+  ON8ST's go) and phase 6.
 - Keep every output: make one folder for the session and run each command with `| tee FILE`.
 - Before phase 1, `g7250ctl net-check ADDR` (read only) must say "it can open a P2 session".
   If it says this host is outside the radio's subnet, the run cannot start from here: move
@@ -34,8 +38,10 @@ printed, and decide with ON8ST before going on.
   - `g7250ctl logs ADDR`;
   - `g7250ctl calibration save ADDR --out start-set.txt`.
 - **Out of scope:** the first install of the open firmware (drill F1, [HIS] HIS 90 steps 1-4)
-  and the P-RX-2 capture on the factory firmware (Annex P "P-RX-2 route") come before this
-  runbook.
+  and the factory-firmware captures come before this runbook: P-RX-2 (step 1, Annex P "P-RX-2
+  route") and, on ON8ST's go, the keyed capture of step 1a (protocol 1.4). Step 1a's files are
+  hardware facts for the HIS: they go to the RE side through the gate, and ctl never reads
+  them.
 
 - **Rehearsal before the day:** `cargo test --test radio_day` runs the measure commands in the
   protocols' order against a fake radio on a fake bench, with the operator's inputs typed at
@@ -63,11 +69,13 @@ out of every `--freq` of the keyed steps.
 | 0 | Preflight | none | the day's | `preflight HOST`, then `info`, `logs`, `calibration save ADDR --out start-set.txt` | above |
 | 0a | First power-up check | none | the day's | `check HOST` | phase 1 |
 | 1 | P-RX-2 capture (1.1) | none from the radio | factory firmware | none: the logic analyser; the capture CSV for step 2 | out of scope |
+| 1a | Factory-firmware TX capture (1.4), on ON8ST's go | keyed through the controller at its lowest power into a dummy load, under 0.2's rules (wattmeter, operator at the bench, at most 30 s) | factory firmware | none: a passive capture of the signals 1.4 names (the rear SEND contact at high impedance). Hardware facts only: the files go to the RE side for the HIS, through the gate; no data file of 0.5, no set entry, and ctl never reads them | out of scope |
 | 2 | P-RX-2 confirmation, T-B6-28 (1.2, 1.3) | receive only | test build | `measure rx` twice (the second after a power cycle, `--compare`), then `measure rx1-file` | phase 4 |
 | 2a | DDC0 rate and receive levels | receive only | with P-RX-2 | `p2 rate HOST`, `measure rxlevel` | phases 2, 4a |
 | 3 | P-SEN-1 supply constant (2.2) | none | measurement or release | `measure supply HOST --out supply.csv`, then `measure sen1-file HOST --meta meta.txt --supply supply.csv --out-dir 2.2-check` (fails until step 7: no power readings) | phase 3a |
 | 3a | Dry run of the keyed steps | none | measurement | `measure pwr` without `--key`, then each keyed line of steps 6 to 8 with `--dry-run` added | phase 5 |
 | 3b | Unkeyed RF-path checks (spec step 0, 0.7; 0123): the filter bit per band, relay settle, guard time; then fw builds the values into the measurement build, which is flashed | none: relays driven unkeyed, no drive, bias 0 | measurement, flag cleared | `measure rfpath HOST --step filter`, then `--step settle` (`RF_PATH_TEST`, 0125; each first with `--dry-run`), with the generator and the scope; then `--step record --out-dir 3b` | phase 5a |
+| - | **Before step 4** | - | - | all three hold: P-SYS-1 shown or mitigated (0093); ON8ST's go for keying (E-GO); the HIS pin facts fw's key sequence needs (E-PINS: SEND, the chain B TX bits, the transmit enable, PA10; step 1a feeds them, through the HIS) | phase 6 |
 | 4 | P-PWR-5 bias (6.1) | keyed, zero I&Q | measurement, cap 5 W | `calibration add --entry P-PWR-5=...` between keyed steps (a measurement build keys with the stored P-PWR-5, 0112); no logging command yet | phase 6 |
 | 5 | P-SEN-3 leakage (4) | keyed, zero I&Q | measurement, cap 5 W | `measure sensors-log --out p-sen-3.csv --label 4.1-B` beside each band's key, `--label 4.2` unkeyed, `--label 4.3 --seconds 600`, each after the first with `--append`; the analyser and scope readings typed into their files | phase 6 |
 | 6 | P-PWR-1 and P-SEN-1 power to 5 W (6.2, 2.3) | keyed | measurement, cap 5 W | `measure pwr --key --power-limit-mw 5000 --drive-cap 25 --meter --section 6.2` twice, and `--section 2.3` | phase 6 |
@@ -81,7 +89,9 @@ out of every `--freq` of the keyed steps.
 **Stop rules for every keyed step (0.2, 0105 item 6, 0109).** Stop the step, and decide with
 ON8ST before going on, unless every one of these holds:
 - a dummy load rated for the cap in force on the antenna port in use, a dummy load on the
-  other, no antenna;
+  other, no antenna. A HackRF SDR behind a 60 dB attenuator counts as a dummy load with a
+  receiver connected (0.2, 0.3), when the attenuator is 50 ohm and rated as the dummy load would
+  be for the cap in force (at 100 W, +50 dBm, the SDR sees -10 dBm);
 - the wattmeter in line, read for every keyed step (`--meter`: the drive rises only after the
   reading), and the operator at the bench;
 - the measurement build's provisional limits in force. No step raises a limit to make a
@@ -411,9 +421,12 @@ Annex P are measured in a measurement build, under its flag. The phase needs:
 - **Set-up:**
   - a measurement build (0105 item 1), with the RF-path values of phase 5a built in (0123);
     without them it keys nothing;
+  - before the first key: P-SYS-1 shown or mitigated (0093), ON8ST's go for keying (E-GO), and
+    the HIS pin facts fw's key sequence needs (E-PINS; step 1a feeds them, through the HIS);
   - the bench conditions of 0105 item 6: a dummy load rated for the cap on the antenna port in
     use and one on the other, an external wattmeter in line, the operator at the bench for every
-    keyed step, no antenna connected;
+    keyed step, no antenna connected. A HackRF SDR behind a 60 dB, 50 ohm attenuator rated as
+    that dummy load counts as one (0.2, 0.3);
   - the power cap of 0105 item 4: at most 5 W PEP at the first setting.
 - **Order and rules:** spec analysis/measurement-protocols.md 0.1 (steps 4 to 10) and 0.2.
   - The order of the keyed steps:
