@@ -20,6 +20,7 @@ use g7250ctl::measure::pwr::{self, Plan, Step};
 use g7250ctl::p2::regs;
 use g7250ctl::p2::packets::Signal;
 use g7250ctl::p2::session::{self, Incoming, Radio, Session, Setup};
+use g7250ctl::p2::timeline::Timeline;
 
 struct Live {
     radio: Radio,
@@ -93,30 +94,6 @@ fn registers_read_without_a_session() {
     assert_eq!(got[&regs::LINK_STATUS] & 0xFFFF, 100, "100 Mbit/s");
 }
 
-/// How a session went, from this host's side: the times of the status packets from the moment
-/// `start` returned (the run packet sent), whether a takeover notice came, and when the stop went.
-struct Timeline {
-    status_ms: Vec<u64>,
-    taken_over: bool,
-    stop_ms: u64,
-}
-
-impl Timeline {
-    /// One line: the count, the first and last status packet, the longest gap, who ended it.
-    fn text(&self) -> String {
-        let gap = self.status_ms.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(0);
-        let ended = if self.taken_over { "a takeover notice came (another host's session)" } else { "ended by this host's stop" };
-        match (self.status_ms.first(), self.status_ms.last()) {
-            (Some(a), Some(b)) => format!(
-                "{} status packets: the first {a} ms after the run packet, the last at {b} ms, the longest gap {gap} ms; {ended} at {} ms",
-                self.status_ms.len(),
-                self.stop_ms
-            ),
-            _ => format!("no status packet; {ended} at {} ms", self.stop_ms),
-        }
-    }
-}
-
 /// A receive-only session; returns the register pushes in arrival order, the status count,
 /// `WATCHDOG_STATE` read inside the session (B8.4a; it is pushed only on change, Table B8-2), and
 /// the session's timeline.
@@ -137,7 +114,7 @@ fn session_with_gap(l: &Live, gap: Duration, run_for: Duration) -> (Vec<(u16, u3
     let stop_ms = t0.elapsed().as_millis() as u64;
     s.stop().unwrap();
     let hp = status_ms.len() as u32;
-    (pushes, hp, w, Timeline { status_ms, taken_over, stop_ms })
+    (pushes, hp, w, Timeline { status_ms, taken_over, end_ms: stop_ms, stopped: true })
 }
 
 #[test]

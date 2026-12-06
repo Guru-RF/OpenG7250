@@ -253,7 +253,7 @@ The offset is where port p sits (p + offset; tb's model on base 14000; emu's ins
 - a session: status every 50 ms, the record unasked, the token, `WATCHDOG_STATE` = 3. Each run
   prints its timeline (the first and last status packet after the run packet, the longest gap,
   and whether this host's stop or a takeover ended it), so a short count shows a late start or
-  an early end;
+  an early end. `check` gives the same timeline on its line when it STOPs on the count;
 - `WATCHDOG_STATE` = 3 with no gap between the set-up packets and the run bit, five times
   (B5.1a);
 - the arm rejected on an uncalibrated target (NOT_CALIBRATED or IN_FAULT);

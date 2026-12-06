@@ -131,6 +131,8 @@ them and names the commits. Decisions are spec's `decisions/NNNN`; sections are 
 ### The first radio session
 
 - **`check HOST`:** the read-only first power-up check, pass, note or STOP per step (92e1b1f).
+  A STOP on the status count gives the session's timeline, as the live session case prints it
+  (PLAN 27; this commit).
 - **`preflight HOST`:** what the radio says, and which protocols can start and why not
   (67c30c5). It names the closed FPGA bus gate (ebd32d2).
 - **`report HOST`:** a read-only bundle for fault reports (dc0c819, 0205504). `report day` packs

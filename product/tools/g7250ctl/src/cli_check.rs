@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use g7250_proto::mgmt::payload::Identify;
 use g7250ctl::p2::regs;
 use g7250ctl::p2::session::{self, Incoming, Setup};
+use g7250ctl::p2::timeline::Timeline;
 use g7250ctl::transport::{self, Client, Policy};
 use g7250ctl::{caps, discover, exit, reads, render};
 
@@ -171,14 +172,16 @@ fn steps(policy: Policy, target: &Target, r: &mut Report) -> Result<(), (u8, Str
     let sock = transport::bind(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
     let mut s = target.session(sock)?;
     s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 7_100_000 }).map_err(io)?;
-    let (mut hp, mut record_pushed) = (0u32, false);
-    s.pump(Instant::now() + Duration::from_secs(2), &mut |i| match i {
-        Incoming::HpStatus(_) => hp += 1,
+    let t0 = Instant::now();
+    let (mut status_ms, mut record_pushed) = (Vec::new(), false);
+    s.pump(t0 + Duration::from_secs(2), &mut |i| match i {
+        Incoming::HpStatus(_) => status_ms.push(t0.elapsed().as_millis() as u64),
         Incoming::Registers(p) => record_pushed |= p.contains(&(0x0000, 0x4737_3235)),
         _ => {}
     })
     .map_err(io)?;
-    let (ok, line) = status_rate_line(hp, &g7250ctl::hostload::text);
+    let t = Timeline { status_ms, taken_over: s.taken_over(), end_ms: t0.elapsed().as_millis() as u64, stopped: false };
+    let (ok, line) = status_rate_line(&t, &g7250ctl::hostload::text);
     r.check(ok, line);
     r.check(record_pushed, "session: the capability record came unasked at the start (B4.4)");
     r.check(s.registers.get(&regs::TX_ARM_TOKEN).is_some_and(|t| *t != 0), "session: TX_ARM_TOKEN pushed (B10.2)");
@@ -205,13 +208,15 @@ fn steps(policy: Policy, target: &Target, r: &mut Report) -> Result<(), (u8, Str
 }
 
 /// The status-rate line of step 5: 30 to 50 packets in 2 s (every 50 ms, B9.4). On a STOP it
-/// names the host's load (`load`), since a busy host also slows the count, and says to repeat
-/// the check once (RUNBOOK).
-fn status_rate_line(hp: u32, load: &dyn Fn() -> String) -> (bool, String) {
+/// gives the session's timeline (PLAN 27: a late start, a gap or an early end) and the host's
+/// load (`load`), since a busy host also slows the count, and says to repeat the check once
+/// (RUNBOOK).
+fn status_rate_line(t: &Timeline, load: &dyn Fn() -> String) -> (bool, String) {
+    let hp = t.status_ms.len();
     let ok = (30..=50).contains(&hp);
     let mut line = format!("session: {hp} status packets in 2 s (every 50 ms, B9.4)");
     if !ok {
-        line.push_str(&format!("; {}; repeat the check once before this STOP counts", load()));
+        line.push_str(&format!("; timeline: {}; {}; repeat the check once before this STOP counts", t.text(), load()));
     }
     (ok, line)
 }
@@ -223,10 +228,13 @@ mod tests {
     #[test]
     fn a_rate_stop_names_the_load() {
         let load = || "host load 12.9 (1 min) on 12 logical cores".to_string();
-        assert_eq!(status_rate_line(40, &load), (true, "session: 40 status packets in 2 s (every 50 ms, B9.4)".into()));
-        let (ok, line) = status_rate_line(14, &load);
+        let every = |n: u64, step: u64| Timeline { status_ms: (0..n).map(|i| 5 + i * step).collect(), end_ms: 2000, ..Default::default() };
+        assert_eq!(status_rate_line(&every(40, 50), &load), (true, "session: 40 status packets in 2 s (every 50 ms, B9.4)".into()));
+        // A STOP on the count gives the timeline (PLAN 27), then the load.
+        let (ok, line) = status_rate_line(&every(14, 50), &load);
         assert!(!ok);
-        assert_eq!(line, "session: 14 status packets in 2 s (every 50 ms, B9.4); host load 12.9 (1 min) on 12 logical cores; repeat the check once before this STOP counts");
-        assert!(!status_rate_line(51, &load).0);
+        assert_eq!(line, "session: 14 status packets in 2 s (every 50 ms, B9.4); timeline: 14 status packets: the first 5 ms after the run packet, the last at 655 ms, the longest gap 50 ms; the counting window closed at 2000 ms; host load 12.9 (1 min) on 12 logical cores; repeat the check once before this STOP counts");
+        assert!(!status_rate_line(&every(51, 39), &load).0);
+        assert!(status_rate_line(&Timeline { end_ms: 2000, ..Default::default() }, &load).1.contains("timeline: no status packet; the counting window closed at 2000 ms"));
     }
 }

@@ -171,8 +171,10 @@ wait on 0112, 0098 and 0094; `--section` does not accept 6.1, 4, 3 or 5 today.
   - WATCHDOG_STATE not 3;
   - the arm not refused with NOT_CALIBRATED, or accepted (the check disarms at once).
 - **A rate STOP is repeated once before it counts.** "N status packets in 2 s" outside 30-50
-  can come from a busy host (or an emulator on it): the line then names the host's load. Run
-  the check once more; only a second STOP on the rate counts. Note both loads.
+  can come from a busy host (or an emulator on it): the line then gives the session's timeline
+  (the first and last status packet after the run packet, the longest gap, the window's end) and
+  names the host's load. Run the check once more; only a second STOP on the rate counts. Note
+  both lines.
 - **Save:** the check output, `g7250ctl logs ADDR` and `g7250ctl stats ADDR` (or
   `g7250ctl report HOST --tar`, which holds all three).
 - **Way back:** nothing changes. The check reads, runs a receive session, and tries an arm that
