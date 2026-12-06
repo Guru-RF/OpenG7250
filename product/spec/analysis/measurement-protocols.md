@@ -556,7 +556,10 @@ chosen from ratings and checked here.
 The 50 MHz step (0128): under the flag the cap in force at 50 MHz is the flag's cap, though the
 50 MHz entry stays at 0 W until P-PWR-2. The step keys only with 50 MHz's TX filter bit confirmed
 in 0.7. The spectrum analyser reads the second harmonic at every step; a step stops at −43 dBc or
-at 1 dB compression, and the cap is raised only after the step below it has been read.
+at 1 dB compression, and the cap is raised only after the step below it has been read. A
+persistent C-3 limit stored for 50 MHz (only 0 can be stored before P-PWR-2) keeps 50 MHz closed
+under the flag too, and no C-3 write can loosen it above 0 (A1.6; T-A1-28): before protocol 5, write
+no C-3 limit for 50 MHz.
 
 Checks: 5-a the order rules of Table P-3 (S2 above S1, T1 < T2 < T3 < T4, `UNKEY` below
 `REDUCE` below over-voltage, `P_swr` above `P_min`), and `UNKEY` at least 0.5 V below `REDUCE`:

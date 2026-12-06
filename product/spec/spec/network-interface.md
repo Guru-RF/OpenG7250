@@ -4339,7 +4339,9 @@ and cap. The flag carries a forward-power cap: at most 5 W PEP at the first sett
 `tx_band` maximum gets 48, and on each band the cap in force is the lower of the cap and that
 band's maximum, except at 50 MHz, where the cap in force is the flag's cap, so that protocol 5 can
 measure the 50 MHz maximum of P-PWR-2 (0128); the record's 50 MHz entry, `GET_CONFIG` tag 8 and
-every release build keep 0 W until P-PWR-2, and with the flag cleared 50 MHz is closed (0084). It acts as a C-3 power limit (A3.4c), and
+every release build keep 0 W until P-PWR-2, and with the flag cleared 50 MHz is closed (0084); a
+persistent C-3 limit stored for 50 MHz still applies under the flag (A3.4c), and since it can only be
+0 before P-PWR-2 (A1.6 C-3), it keeps 50 MHz closed. It acts as a C-3 power limit (A3.4c), and
 while the stored set holds no P-PWR-1 the
 drive is also capped by the flag's drive cap (the drive in force is the lower of byte 345, the
 reduced drive and the drive cap; at most 25, 10 % of full scale, at the first setting after a

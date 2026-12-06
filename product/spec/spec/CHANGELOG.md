@@ -7,6 +7,9 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- Annex P "Measurement build" (0128): a persistent C-3 limit stored for 50 MHz still applies under
+  the flag (A3.4c); before P-PWR-2 it can only be 0, so it keeps 50 MHz closed; protocol 5 asks
+  that no C-3 limit be written for 50 MHz before its 50 MHz step (fw's reading) (2026-12-06).
 - A3.9b item 6: a tune cycle that ends during the relay wait, before RF, keyed nothing, so
   `TX_STATE`'s last unkey reason stays as it was; `ATU_STATE` shows the end (fw-m2's question)
   (2026-12-06).
