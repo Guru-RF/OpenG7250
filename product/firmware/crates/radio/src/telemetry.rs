@@ -765,6 +765,20 @@ mod tests {
         let v = sends(&mut c, 0, 300, 1, |t| (120..130).contains(&t), |_| [0, 0]);
         let want: std::vec::Vec<u64> = [0, 50, 100].into_iter().chain(120..=130).chain([180, 230, 280]).collect();
         assert_eq!(v, want);
+        // Keyed from exactly 1 ms after the last packet: it goes at once (boundary mutation,
+        // m4-plan H1; the last packet plus the period in force).
+        let mut c = StatusClock::default();
+        c.start(0);
+        let v = sends(&mut c, 0, 104, 1, |t| t >= 101, |_| [0, 0]);
+        assert_eq!(v, [0, 50, 100, 101, 102, 103]);
+    }
+
+    #[test]
+    fn isqrt_is_the_floor_square_root() {
+        // Boundary mutation, m4-plan H1: 2 and 3 are below 2 squared.
+        for (v, r) in [(0u128, 0u128), (1, 1), (2, 1), (3, 1), (4, 2), (8, 2), (9, 3), (u64::MAX as u128, u32::MAX as u128)] {
+            assert_eq!(isqrt(v), r, "{v}");
+        }
     }
 
     #[test]
@@ -973,6 +987,11 @@ mod tests {
         assert!(decode_p_sen_6(&ok[..ok.len() - 1]).is_err(), "cut");
         assert!(decode_p_sen_6(&[]).is_err(), "empty");
         assert!(decode_p_sen_6(&[1]).is_err(), "a count with no sensor");
+        // A table's raw points strictly rising: two at the same raw word refused (boundary
+        // mutation, m4-plan H1). The second point's raw word (bytes 11-12) set to the first's.
+        let mut same = ok.clone();
+        same[11..13].copy_from_slice(&500u16.to_be_bytes());
+        assert!(decode_p_sen_6(&same).is_err(), "raw words not rising");
         // The count: at least 1, and exactly the sensors that follow.
         let lin = |k: u8, i: u8, scale: i32| { let mut v = std::vec![k, i, 0, 0, 0, 0, 0]; v.extend_from_slice(&scale.to_be_bytes()); v };
         let with = |n: u8, parts: &[std::vec::Vec<u8>]| { let mut v = std::vec![n]; for p in parts { v.extend_from_slice(p); } v };
@@ -1036,6 +1055,26 @@ mod tests {
         // Stopped: nothing until the next start.
         c.stop();
         assert_eq!(c.due(20_000, true), None);
+    }
+
+    #[test]
+    fn a_step_exactly_one_period_late_counts_the_next_period_from_now() {
+        // Boundary mutation, m4-plan H1: late by exactly the period, the next push is a period
+        // after this one, not due again at once.
+        let mut c = TlmClock::new();
+        c.start(0);
+        assert_eq!(c.due(2_000, false), Some(TlmPush::Snapshot), "due at 1 000, exactly 1 s late");
+        assert_eq!(c.due(2_001, false), None);
+        assert_eq!(c.due(2_999, false), None);
+        assert_eq!(c.due(3_000, false), Some(TlmPush::Snapshot));
+        // Fast pushes: the first at once, then one exactly 10 ms late.
+        let mut c = TlmClock::new();
+        c.start(0);
+        assert_eq!(c.due(0, true), Some(TlmPush::Fast));
+        assert_eq!(c.due(20, true), Some(TlmPush::Fast), "due at 10, exactly 10 ms late");
+        assert_eq!(c.due(21, true), None);
+        assert_eq!(c.due(29, true), None);
+        assert_eq!(c.due(30, true), Some(TlmPush::Fast));
     }
 
     #[test]
