@@ -670,6 +670,8 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The host tests of the M2 checklist (T-B5-13, -16, -17), with these helpers: session/tests/radio.rs.
+    mod radio;
 
     #[test]
     fn the_slow_link_answer_reads_8_in_every_stream_byte_as_the_stream_rules_give_0110() {
