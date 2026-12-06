@@ -1263,9 +1263,10 @@ LOST = "config: C-3 lost, TX closed until rewritten"
 U16, U32 = (lambda v: struct.pack(">H", v)), (lambda v: struct.pack(">I", v))
 
 
-def lost_on_model(ctx):
-    """T-A1-87, A1.6 "Lost" (0072) on the reference model, whose fixture c3.lose makes the C-3 record
-    unreadable from the next start on: with a complete simulated set (0072 point B), and with none."""
+def lost_on_model(ctx, model: bool = True):
+    """T-A1-87, A1.6 "Lost" (0072): the C-3 record unreadable from the next start on (lose_c3: the reference model's
+    c3.lose, or on an emulator a double ECC error in the live generation's C-3 record placed by the store map), with a
+    complete simulated set (0072 point B), and with none."""
     from .mgmt import SavedCalibration
     from .t_store import get_config
     s = secret(ctx)
@@ -1290,9 +1291,10 @@ def lost_on_model(ctx):
                 back += [(k, conf0[k]) for k in (9, 10) if k in conf0]
                 r = u.req("SET_CONFIG", config_tlv(*back))
                 ctx.eq("the C-3 limits put back as they were", r["status"] if r else None, 0)
-    ctx.part("the double ECC error in the C-3 record of the live generation, and the fall-backs: on the emulator only")
-    ctx.notes.append("on the model 'TX is closed on every band' is judged by the 0 W limits of GET_CONFIG only: its keying "
-                     "model does not apply the band limits")
+    if model:
+        ctx.part("the double ECC error in the C-3 record of the live generation, and the fall-backs: on the emulator only")
+        ctx.notes.append("on the model 'TX is closed on every band' is judged by the 0 W limits of GET_CONFIG only: its "
+                         "keying model does not apply the band limits")
 
 
 def proposed_on(ctx, sw: str) -> bool:
@@ -1327,6 +1329,62 @@ def need_build_pwr2(ctx) -> bool:
     return v
 
 
+def live_generation(ctx, smap) -> dict | None:
+    """0104: the live committed generation by the build's store map: the begin record at each store sector's start
+    (flash.dump), and of those whose commit word is programmed (a flash word not all 0xFF), the higher generation
+    number. smap.begin's dict with the sector start; None where neither sector holds one."""
+    best = None
+    for lo, _hi in smap.sectors:
+        head = bytes.fromhex((ctx.fixture("flash.dump", address=lo, len=smap.flash_word) or {}).get("hex", ""))
+        b = smap.begin(lo, head)
+        if b is None:
+            continue
+        w = b["words"]["commit_word"]
+        cw = bytes.fromhex((ctx.fixture("flash.dump", address=w, len=smap.flash_word) or {}).get("hex", ""))
+        if not cw or cw == b"\xff" * len(cw):
+            continue
+        if best is None or b["generation"] > best["generation"]:
+            best = dict(b, sector=lo)
+    return best
+
+
+def c3_lose_way(ctx) -> str | None:
+    """How the C-3 record is made unreadable (A1.6 "Lost", 0072): the reference model's c3.lose; on an emulator a
+    double ECC error in the C-3 record of the live generation, placed by the build's store map (store.map, flash.dump,
+    flash.ecc); None: neither."""
+    fx = set(ctx.endpoint.get("fixtures", []))
+    if "c3.lose" in fx:
+        return "c3.lose"
+    return "store.map" if {"store.map", "flash.dump", "flash.ecc"} <= fx else None
+
+
+def lose_c3(ctx, label: str) -> bool:
+    """The C-3 record unreadable from now on (the next start reads it): c3.lose, or a double ECC error in both flash
+    words of the live generation's C-3 record (T-A1-87's own stimulus: "a double ECC error in the C-3 record of the
+    live committed generation"). False, with a failed check or a part, where it could not be placed."""
+    way = c3_lose_way(ctx)
+    if way == "c3.lose":
+        ctx.fixture("c3.lose")
+        return True
+    if way is None:
+        ctx.part(f"{label}: not run, needs c3.lose or store.map with flash.dump and flash.ecc")
+        return False
+    from .storemap import from_fixture
+    smap = from_fixture(ctx)
+    if smap is None:
+        return False
+    g = live_generation(ctx, smap)
+    if not ctx.check(f"{label}: the live committed generation found by the store map (0104)", g is not None,
+                     "no begin record with a programmed commit word in either store sector"):
+        return False
+    for w in g["words"]["c3_record"]:
+        double_ecc(ctx, w)
+    ctx.notes.append(f"{label}: the C-3 record of generation {g['generation']} (sector {g['sector']:#x}, words "
+                     f"{', '.join(hex(w) for w in g['words']['c3_record'])}) given a double ECC error (flash.ecc; store map, "
+                     "0104)")
+    return True
+
+
 def build_without_s2t3(ctx) -> bool:
     """0094 (b): S2 and T3 are board values; True only where the endpoint states a build without them."""
     return build_pwr2(ctx) is False
@@ -1337,6 +1395,24 @@ def ptt_closed(ctx, label: str):
     from .p2 import Host
     from .t_atu import tx_state
     from .t_m3_rfpath import F14, Path, mark
+    if "rf.log" not in ctx.endpoint.get("fixtures", []) and not ctx.operator:
+        # an emulator without rf.log: the key judged by TX_STATE alone
+        from .t_m3_atu import CLASS_SSB, Owner
+        ctx.part(f"{label}: 'T/R and SEND unchanged' not judged: needs rf.log")
+        with Host(ctx.net) as h:
+            o = Owner(ctx, h)
+            o.hp = dict(ddc0_hz=F14, duc0_hz=F14)
+            try:
+                o.setup(CLASS_SSB)
+                o.set(ptt=True)
+                o.idle(0.1)
+                ts = tx_state(h)
+                ctx.eq(f"{label}: a PTT edge on 14.2 MHz does not key (0084)", None if ts is None else ts & 1, 0)
+            finally:
+                o.set(ptt=False)
+                o.idle(0.06)
+                h.stop()
+        return
     with Host(ctx.net) as h:
         p = Path(ctx, h, ddc=F14, duc=F14)
         try:
@@ -1367,7 +1443,8 @@ def lost_case(ctx, u, conf0: dict, with_set: bool) -> bool:
         r = u.req("SET_CALIBRATION", simulated_set(ctx))
         if not ctx.eq(f"{label}: the simulated set accepted", r["status"] if r else None, 0):
             return False
-    ctx.fixture("c3.lose")
+    if not lose_c3(ctx, label):
+        return False
 
     def start(what: str) -> list[str]:
         n0 = max([e[0] for e in read_log(u.c, complete=True)], default=-1)
@@ -1472,8 +1549,16 @@ def t_a1_87(ctx: Ctx):
         if old is not None:
             put_plain(u, old)
     ctx.notes.append("'logged once per start' and 'an item with no readable record takes its Table A1-4 value' not judged yet")
-    ctx.part("the C-3 parts of 0072 (the C-3 record of the live generation unreadable, the lost state, fall-backs with C-3, the "
-             "generation number): not run on the emulator, the place of the C-3 record and of the number is the firmware's choice")
+    # 0072 "Lost" on the emulator: the C-3 record of the live generation unreadable, placed by the build's store map
+    if c3_lose_way(ctx) != "store.map":
+        ctx.part("the C-3 record of the live generation unreadable and the lost state (0072): not run, needs store.map")
+    elif build_pwr2(ctx) is not True:
+        ctx.part("the C-3 record of the live generation unreadable and the lost state (0072): not run where the build is not "
+                 f"known to hold S2 and T3 (build_pwr2 {build_pwr2(ctx)}): the lost state could not end, and the tests after "
+                 "this one would find TX closed")
+    else:
+        lost_on_model(ctx, model=False)
+    ctx.part("the fall-backs with C-3 and the generation number's two places (0072): not run on the emulator yet")
 
 
 @test("T-A1-83", whole=True)

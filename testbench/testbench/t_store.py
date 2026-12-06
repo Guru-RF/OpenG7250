@@ -207,10 +207,16 @@ def t_a1_39(ctx: Ctx):
         ctx.eq("the C-3 limit put back toward its built-in value", r["status"] if r else None, 0)
     ctx.notes.append("not judged here: the TCI port (no management item reads it), the fault and reset counters (T-A3-60); "
                      "C-2 and C-6 have only their factory value in this version")
-    if has(ctx, "c3.lose"):
-        lost_at_reset(ctx, new)
+    from .t_flash import build_pwr2, c3_lose_way
+    way = c3_lose_way(ctx)
+    if way == "c3.lose" or (way == "store.map" and build_pwr2(ctx) is True):
+        new = lost_at_reset(ctx, new)
+    elif way == "store.map":
+        ctx.part("the C-3 record unreadable at the FACTORY_RESET: not run where the build is not known to hold S2 and T3 "
+                 f"(build_pwr2 {build_pwr2(ctx)}): the lost state could not end")
     else:
-        ctx.part("the C-3 record unreadable at the FACTORY_RESET: not run, its place is the firmware's choice (0072)")
+        ctx.part("the C-3 record unreadable at the FACTORY_RESET: not run, needs c3.lose or store.map with flash.dump and "
+                 "flash.ecc (0104)")
     if not flash:
         ctx.notes.append("0069 part (flash) not run: no flash.log")
         return
@@ -220,21 +226,25 @@ def t_a1_39(ctx: Ctx):
 LOST = "config: C-3 lost, TX closed until rewritten"
 
 
-def lost_at_reset(ctx, s: bytes):
-    """0072 on the reference model (c3.lose): the C-3 record unreadable at the FACTORY_RESET. The next
-    start has TX closed (0 W on every band, the line of A1.6 "Lost") and the other items of Table A1-4
-    restored. The model is then put back by the vendor path (vendor.install), which returns C-3 to the
-    built-in values (0072 point 6)."""
+def lost_at_reset(ctx, s: bytes) -> bytes:
+    """0072: the C-3 record unreadable at the FACTORY_RESET (t_flash.lose_c3: the reference model's c3.lose, or on an
+    emulator a double ECC error in the live generation's C-3 record placed by the store map). The next start has TX
+    closed (0 W on every band, the line of A1.6 "Lost") and the other items of Table A1-4 restored. Put back: on the
+    model by the vendor path (vendor.install), which returns C-3 to the built-in values (0072 point 6); without it by a
+    new first secret and a SET_CONFIG of every C-3 item at its value before. The secret in force at the end."""
+    from .t_flash import lose_c3
     ip = bytes(int(x) for x in ctx.endpoint["radio"]["ip"].split("."))
     with updating(ctx, s, restart_at_end=False) as u:
+        conf0 = get_config(u.c)
         r = u.req("SET_CONFIG", config_tlv((11, ip[:2] + b"\0\0" + b"\x10")))
         if not ctx.eq("C-3 lost at the FACTORY_RESET: C-7 changed beforehand", r["status"] if r else None, 0):
-            return
+            return s
         n0 = max([e[0] for e in read_log(u.c)], default=-1)
-        ctx.fixture("c3.lose")
+        if not lose_c3(ctx, "C-3 lost at the FACTORY_RESET"):
+            return s
         st, _, _ = factory_reset(ctx, u)
         if not ctx.eq("C-3 lost at the FACTORY_RESET: FACTORY_RESET 0", st, 0):
-            return
+            return s
     with Mgmt(ctx.net) as c:
         c.clock = RadioClock(ctx)
         conf = get_config(c)
@@ -245,10 +255,24 @@ def lost_at_reset(ctx, s: bytes):
     ctx.eq(f"C-3 lost at the FACTORY_RESET: '{LOST}' logged at that start", texts.count(LOST), 1)
     ctx.eq("C-3 lost at the FACTORY_RESET: the other items restored (C-1 DHCP, C-7 empty, no secret, the window open)",
            (conf.get(1), conf.get(11), t.get(11), t.get(12, b"")[:1]), (b"\x00", b"", b"\x00", b"\x01"))
-    ctx.fixture("vendor.install")
+    if has(ctx, "vendor.install"):
+        ctx.fixture("vendor.install")
+        ctx.endpoint.get("_learned", {}).pop("secret", None)
+        new = secret(ctx)
+        ctx.notes.append("after the C-3 case the model is put back by vendor.install: no secret, a new one set by the bench")
+        return new
     ctx.endpoint.get("_learned", {}).pop("secret", None)
-    secret(ctx)
-    ctx.notes.append("after the C-3 case the model is put back by vendor.install: no secret, a new one set by the bench")
+    new = secret(ctx)  # the window is open after the FACTORY_RESET
+    back = [(7, conf0[7])] + [(8, bytes([i]) + struct.pack(">H", v)) for i, v in sorted(conf0[8].items())]
+    back += [(k, conf0[k]) for k in (9, 10) if conf0.get(k)]
+    with updating(ctx, new, restart_at_end=False) as u:
+        r = u.req("SET_CONFIG", config_tlv(*back))
+        ctx.eq("C-3 lost at the FACTORY_RESET: ended by a SET_CONFIG of every C-3 item at its value before: 0",
+               r["status"] if r else None, 0)
+        conf = get_config(u.c)
+    ctx.eq("C-3 lost at the FACTORY_RESET: GET_CONFIG reports the C-3 limits as before", (conf.get(7), conf.get(8)),
+           (conf0.get(7), conf0.get(8)))
+    return new
 
 
 def stretched(ctx):
