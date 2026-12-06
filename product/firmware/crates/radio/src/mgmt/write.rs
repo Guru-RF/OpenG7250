@@ -981,6 +981,13 @@ mod tests {
             // No command since: the drop clears it, as before.
             assert_eq!(flag_sync(k.measurement(), false, old, false), FlagSync::Clear);
         }
+        // fw-m2's review of caa25f5: the command is synced directly after server.handle, so a
+        // fault entered later in the request block finds it applied, and its drop clears it
+        // (Annex P: cleared at every fault entry), the mark already taken.
+        let mut k = g7250_safety::keypath::KeyPath::new();
+        assert_eq!(flag_sync(None, false, old, true), FlagSync::Set(old));
+        k.set_measurement(old);
+        assert_eq!(flag_sync(k.measurement(), false, old, false), FlagSync::Clear, "TxCore::drop(Fault) after the command");
     }
 
     #[test]

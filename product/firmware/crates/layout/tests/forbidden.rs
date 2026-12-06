@@ -400,6 +400,23 @@ fn the_key_path_s_band_limits_are_set_only_with_the_measurement_cap_in_force() {
 }
 
 #[test]
+fn a_measurement_command_is_synced_before_the_request_block_can_enter_a_fault() {
+    // fw-m2's review of caa25f5: an accepted SET_MEASUREMENT_FLAG marks the server
+    // (take_measurement_command) and flag_sync then applies it. A fault entered by
+    // p2.sync_faults in the request block before that sync (TxCore::drop(Fault)) was undone: the
+    // mark gave Set just after the fault entry (Annex P: cleared at every fault entry). The sync
+    // runs directly after server.handle, before the block's first sync_faults.
+    let net = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap();
+    let handle = net.find("server.handle((d.src_ip, d.src_port)").expect("the request block");
+    let rest = &net[handle..];
+    let sync = rest.find("crate::measurement::sync(p2, server").expect("a sync after server.handle");
+    let fault = rest.find("p2.sync_faults(").expect("the request block's sync_faults");
+    assert!(sync < fault, "measurement::sync runs after p2.sync_faults in the request block");
+    let between = &rest[..sync];
+    assert_eq!(between.matches(';').count(), 1, "directly after server.handle: {between}");
+}
+
+#[test]
 fn every_task_is_spawned_once() {
     // A task pool holds one task: a second spawn of the same task returns an error, and its
     // unwrap panics at start (fw-42b4f68 spawned tx_path twice, so it never got past start).

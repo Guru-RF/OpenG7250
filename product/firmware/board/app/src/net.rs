@@ -1292,6 +1292,11 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // A datagram longer than the buffer arrives cut off; the header still decides
                     // (A1.4: 19 for a declared length above 1000, else 17 for the length mismatch).
                     let mut reply = server.handle((d.src_ip, d.src_port), &mrx[..d.len], &mut ctx, &mut mtx);
+                    // An accepted SET_MEASUREMENT_FLAG goes to the TX core and the key path now, before
+                    // this block can enter a fault (sync_faults below): that fault entry then clears
+                    // it (Annex P), not the reverse (fw-m2's review of caa25f5). The sync below stays.
+                    #[cfg(feature = "measurement")]
+                    crate::measurement::sync(p2, server, &mgmt.config);
                     let mut store_failed = false;
                     // Store writes before the reply (A1.6: stored with a check value before it
                     // counts); network changes and resets after it (A1.6, A1.9). Those wait in
