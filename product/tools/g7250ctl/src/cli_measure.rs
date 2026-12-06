@@ -1363,8 +1363,8 @@ fn rfpath_test_cmd(policy: Policy, target: &Target, secret: &SecretArg, rows_p: 
             vec![Item::Send(rx, tx)]
         }
     };
-    // A row per item, except the reference and the clears of step 5.
-    let rows_added = items.iter().filter(|i| !matches!(i, Item::Latch(l) if !matches!(l.act, LatchAct::Set { .. }))).count();
+    // A row per item, except the clears of step 5.
+    let rows_added = items.iter().filter(|i| !matches!(i, Item::Latch(l) if l.act == LatchAct::Clear)).count();
     let latch_note = "step 5 writes the ATU latches and no safe value is restored (0127): the radio refuses every arm until the next start, and DC power is removed before any keyed step";
     let to = target.radio()?.addr(7251);
     if dry_run {
@@ -1456,9 +1456,10 @@ fn rfpath_test_cmd(policy: Policy, target: &Target, secret: &SecretArg, rows_p: 
                     let up = rfpathtest::send(c, to, &s, l.state).map_err(fail)?;
                     match l.act {
                         LatchAct::Reference => {
-                            println!("reference, all latches 0: {} at uptime {up} us. Enter to begin (q: stop)", l.state);
-                            let Some(_) = ask(c, l.state, &any, "")? else { return Ok(false) };
-                            continue;
+                            println!("reference, all latches 0: {} at uptime {up} us", l.state);
+                            println!("  relays that changed at it, the power-on state (their names; empty: none; q: stop)?");
+                            let Some(relay) = ask(c, l.state, &any, "")? else { return Ok(false) };
+                            rf_row(&[("check", "0.7-4"), ("relay_clicked", &relay), ("latch", rfpath::REFERENCE)])
                         }
                         LatchAct::Clear => {
                             println!("  back to 0: {} at uptime {up} us", l.state);

@@ -503,14 +503,16 @@ spec's (spec/draft b00262a7).
   a pair of commands. Enter switches; both uptimes are printed for the scope. You type the settle
   time; each becomes a `0.7-2` row.
 - **`--step atu --secret-file F`** (step 5, 0127; after checks 1-3): a reference with all three
-  latches at 0. Then, per latch and bit, that bit set alone and all three back to 0, so that each
+  latches at 0, whose changed relays (the power-on state) become the first `0.7-4` row, with
+  latch `all` and bit null (spec 311fc288). Then, per latch and bit, that bit set alone and all three back to 0, so that each
   command changes one bit only. At each set you type the relay heard and, for PD13 bits 4-5, the
   antenna port (ANT1, ANT2 or none); each set becomes a `0.7-4` row. It says the power-off rule
   before and after.
 - **`--step send --secret-file F`** (step 6, 0127): check 2's receive and transmit states on the
   first confirmed band, in the 2-byte form, while a passive probe watches the rear SEND contact.
   You type both levels (whole mV), whether a pull-up was used (true/false, with its resistor and
-  voltage), and the T/R line SEND follows (PF4, PF6, PC7, PH11, or empty); a `0.7-5` row.
+  voltage), and the T/R line SEND follows (PF4, PF6, PC7, PH11, or empty: null in the file); a
+  `0.7-5` row.
 - Every step always ends with the 2-byte frame 0, T/R 0. `--dry-run` prints the command sequence
   with each payload's bytes and sends nothing (no secret needed).
 - **The rows** (`check,band_index,bit,relay_clicked,edge_hz,from,to,settle_us,latch,

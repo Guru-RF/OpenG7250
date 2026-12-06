@@ -21,6 +21,8 @@
 //!
 //! - Steps 5 and 6 (0127, accepted 2026-12-06; spec 47d9333e, c54361ab): a `0.7-4` row per ATU
 //!   latch bit (`latch` PD13, PG2 or PG5; `bit` 0-7; `relay_clicked`, "" when none clicked;
+//!   first the reference row, `latch` "all" and `bit` null, the relays that changed at the
+//!   reference command, which is the power-on state (spec 311fc288);
 //!   `antenna_port` ANT1, ANT2 or none, for PD13 bits 4-5 only) and a `0.7-5` row per SEND
 //!   reading (`send_line` PF4, PF6, PC7, PH11 or null; `send_mv_rx` and `send_mv_tx` in whole mV;
 //!   `pull_up` true or false, the resistor and voltage in `note`). They are hardware facts for
@@ -39,6 +41,8 @@ pub const SECTION: &str = "0.7";
 pub const ROW_COLUMNS: [&str; 15] = ["check", "band_index", "bit", "relay_clicked", "edge_hz", "from", "to", "settle_us", "latch", "antenna_port", "send_line", "send_mv_rx", "send_mv_tx", "pull_up", "note"];
 /// The columns a rows file needs (a file typed before 0127 has only these).
 pub const NEEDED_COLUMNS: usize = 8;
+/// The `latch` of step 5's reference row: all three latches at 0 (spec 311fc288).
+pub const REFERENCE: &str = "all";
 /// The ATU latches of step 5, in RF_PATH_TEST's order (0127).
 pub const LATCHES: [&str; 3] = ["PD13", "PG2", "PG5"];
 /// The PD13 bits whose antenna port is recorded (HIS 85 "Antennas", MEDIUM; 0127 item 6).
@@ -195,8 +199,16 @@ pub fn derive(rows: &Csv, bands: &[Band]) -> Result<Derived, String> {
                 needs(r, "latch")?;
                 needs(r, "antenna_port")?;
                 let latch = text(r, "latch");
+                if latch == REFERENCE {
+                    // The reference command, all latches 0: no bit, no port (311fc288).
+                    if !text(r, "bit").is_empty() || !text(r, "antenna_port").is_empty() {
+                        return Err(format!("line {}: the reference row (latch all) has no bit and no antenna_port", r + 2));
+                    }
+                    facts.push(reading(&[("check", "0.7-4".into()), ("latch", latch), ("bit", String::new()), ("relay_clicked", text(r, "relay_clicked"))], false));
+                    continue;
+                }
                 if !LATCHES.contains(&latch.as_str()) {
-                    return Err(format!("line {}: latch {latch:?}: PD13, PG2 or PG5", r + 2));
+                    return Err(format!("line {}: latch {latch:?}: PD13, PG2, PG5, or all for the reference", r + 2));
                 }
                 let bit = int(r, "bit", 7)? as u8;
                 let port = text(r, "antenna_port");
@@ -444,20 +456,23 @@ mod tests {
     fn steps_5_and_6_are_hardware_facts() {
         let rows = GOOD.lines().map(|l| format!("{l},,,,,,,\n")).collect::<String>();
         let base = full(&rows).unwrap();
-        let more = rows + "0.7-4,,4,K20,,,,,PD13,ANT2,,,,,\n0.7-4,,0,,,,,,PG2,,,,,,\n0.7-5,,,,,,,,,,PF6,0,4980,false,\n0.7-5,,,,,,,,,,,,,true,10k to 5 V\n";
+        let more = rows + "0.7-4,,,K3 K7,,,,,all,,,,,,\n0.7-4,,4,K20,,,,,PD13,ANT2,,,,,\n0.7-4,,0,,,,,,PG2,,,,,,\n0.7-5,,,,,,,,,,PF6,0,4980,false,\n0.7-5,,,,,,,,,,,,,true,10k to 5 V\n";
         let d = full(&more).unwrap();
         assert_eq!((d.value.clone(), d.checks.len(), d.verdict()), (base.value.clone(), base.checks.len(), base.verdict()), "not in value, and no check");
         let facts: Vec<_> = d.readings.iter().filter(|r| r.fields[0].1 == "0.7-4" || r.fields[0].1 == "0.7-5").collect();
-        assert_eq!(facts.len(), 4);
+        assert_eq!(facts.len(), 5);
         assert!(facts.iter().all(|r| !r.used));
         let kv = |i: usize| facts[i].fields.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>();
-        assert_eq!(kv(0), ["check=0.7-4", "latch=PD13", "bit=4", "relay_clicked=K20", "antenna_port=ANT2"]);
-        assert_eq!(kv(1), ["check=0.7-4", "latch=PG2", "bit=0", "relay_clicked="], "only PD13 bits 4-5 name a port");
-        assert_eq!(kv(2), ["check=0.7-5", "send_line=PF6", "send_mv_rx=0", "send_mv_tx=4980", "pull_up=false", "note="]);
-        assert_eq!(kv(3)[4..], ["pull_up=true", "note=10k to 5 V"]);
+        assert_eq!(kv(0), ["check=0.7-4", "latch=all", "bit=", "relay_clicked=K3 K7"], "the reference row (311fc288)");
+        assert_eq!(kv(1), ["check=0.7-4", "latch=PD13", "bit=4", "relay_clicked=K20", "antenna_port=ANT2"]);
+        assert_eq!(kv(2), ["check=0.7-4", "latch=PG2", "bit=0", "relay_clicked="], "only PD13 bits 4-5 name a port");
+        assert_eq!(kv(3), ["check=0.7-5", "send_line=PF6", "send_mv_rx=0", "send_mv_tx=4980", "pull_up=false", "note="]);
+        assert_eq!(kv(4)[..2], ["check=0.7-5", "send_line="], "null in the file when no line moves SEND");
+        assert_eq!(kv(4)[4..], ["pull_up=true", "note=10k to 5 V"]);
         // What a row may hold.
         let err = |row: &str| full(row).err().unwrap();
-        assert!(err("0.7-4,,1,K,,,,,PA10,,,,,,\n").contains("latch \"PA10\": PD13, PG2 or PG5"));
+        assert!(err("0.7-4,,1,K,,,,,PA10,,,,,,\n").contains("latch \"PA10\": PD13, PG2, PG5, or all for the reference"));
+        assert!(err("0.7-4,,0,K,,,,,all,,,,,,\n").contains("the reference row (latch all) has no bit"));
         assert!(err("0.7-4,,8,K,,,,,PG5,,,,,,\n").contains("bit \"8\": an integer 0-7"));
         assert!(err("0.7-4,,3,K,,,,,PD13,ANT1,,,,,\n").contains("only PD13 bits 4-5 name one"));
         assert!(err("0.7-4,,4,K,,,,,PD13,,,,,,\n").contains("ANT1, ANT2 or none"), "not empty (c54361ab)");

@@ -100,7 +100,7 @@ fn steps_5_and_6_go_into_the_file_as_facts() {
     let h = "check,band_index,bit,relay_clicked,edge_hz,from,to,settle_us,latch,antenna_port,send_line,send_mv_rx,send_mv_tx,pull_up,note\n";
     std::fs::write(
         dir.join("rows.csv"),
-        format!("{h}0.7-1,0,1,K2,8100000,,,,,,,,,,\n0.7-2,,,,,rx,tx,6100,,,,,,,\n0.7-2,,,,,tx,rx,5900,,,,,,,\n0.7-4,,4,K20,,,,,PD13,ANT2,,,,,\n0.7-4,,0,,,,,,PG2,,,,,,\n0.7-5,,,,,,,,,,PF6,0,4980,false,\n"),
+        format!("{h}0.7-1,0,1,K2,8100000,,,,,,,,,,\n0.7-2,,,,,rx,tx,6100,,,,,,,\n0.7-2,,,,,tx,rx,5900,,,,,,,\n0.7-4,,,,,,,,all,,,,,,\n0.7-4,,4,K20,,,,,PD13,ANT2,,,,,\n0.7-4,,0,,,,,,PG2,,,,,,\n0.7-5,,,,,,,,,,PF6,0,4980,false,\n0.7-5,,,,,,,,,,,,,true,10k to 5 V\n"),
     )
     .unwrap();
     let (code, text) = rfpath(offset, &dir, &[]);
@@ -111,6 +111,8 @@ fn steps_5_and_6_go_into_the_file_as_facts() {
     let j = std::fs::read_to_string(&f[0]).unwrap();
     assert!(j.contains("{\"check\":\"0.7-4\",\"latch\":\"PD13\",\"bit\":4,\"relay_clicked\":\"K20\",\"antenna_port\":\"ANT2\",\"used\":false}"), "{j}");
     assert!(j.contains("{\"check\":\"0.7-4\",\"latch\":\"PG2\",\"bit\":0,\"relay_clicked\":\"\",\"used\":false}"), "{j}");
+    assert!(j.contains("{\"check\":\"0.7-4\",\"latch\":\"all\",\"bit\":null,\"relay_clicked\":\"\",\"used\":false}"), "the reference row (311fc288): {j}");
+    assert!(j.contains("{\"check\":\"0.7-5\",\"send_line\":null,\"send_mv_rx\":null,\"send_mv_tx\":null,\"pull_up\":true,\"note\":\"10k to 5 V\",\"used\":false}"), "{j}");
     assert!(j.contains("{\"check\":\"0.7-5\",\"send_line\":\"PF6\",\"send_mv_rx\":0,\"send_mv_tx\":4980,\"pull_up\":false,\"note\":null,\"used\":false}"), "{j}");
     assert!(!j.contains("\"id\": \"0.7-4\"") && !j.contains("\"id\": \"0.7-5\""), "no check of their own");
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl")).args(["measure", "check"]).arg(&f[0]).output().unwrap();

@@ -222,7 +222,9 @@ ON8ST accepted 0084-0115 as the answer sheet recommended. In ctl:
     the file as readings only. A relay that did not click is now `""` (b0062e2).
   - `preflight` reads the log for the power-off rule of 0127: a keyed protocol waits while a
     "rf-path test latches" entry follows the last "start after power-on" (spec c54361ab,
-    f9a9650a), and, once step 5 is known, until `--dc-removed` (this commit).
+    f9a9650a), and, once step 5 is known, until `--dc-removed` (d848157).
+  - Step 5's reference command gives the first `0.7-4` row, with latch `all` and bit null: the
+    relays that changed at it, the power-on state (spec 311fc288; this commit).
 - **0111:** `net-check` takes a link-local radio as reachable from any source on its link
   (4c91fe3).
 - **0095, 0106, O6, 0094 (b), 0112:** the encodings are in Table P-1. The texts of preflight,

@@ -398,9 +398,10 @@ after it has passed and its values run in the measurement build on the radio.
   (empty: skip). Each becomes a `0.7-2` row.
 - **Step 5, the latches:** `g7250ctl measure rfpath HOST --step atu --rows rf-path.csv
   --secret-file F`, first with `--dry-run`, after checks 1 to 3.
-  - It sends a reference with all three latches at 0. Then, for each latch and bit, it sets that
-    bit alone and sets all three back to 0, so that each command changes one bit only (frame 0,
-    T/R 0).
+  - It sends a reference with all three latches at 0. Type the relays that changed at it (the
+    power-on state; empty: none); this is the first `0.7-4` row, with latch "all". Then, for each
+    latch and bit, it sets that bit alone and sets all three back to 0, so that each command
+    changes one bit only (frame 0, T/R 0).
   - At each set, type the relay you heard (empty: none). For PD13 bits 4-5, also type the antenna
     port that connects: ANT1, ANT2 or none (an ohmmeter, or the generator through the receive
     path as in check 1). Each set becomes a `0.7-4` row.

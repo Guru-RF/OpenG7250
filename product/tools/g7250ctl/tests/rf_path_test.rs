@@ -197,7 +197,7 @@ fn the_dry_runs_of_steps_5_and_6() {
     assert!(text.contains("  reference: frame 0x00, T/R receive, PD13 0x00, PG2 0x00, PG5 0x00 [00 00 00 00 00]"), "{text}");
     assert!(text.contains("  PD13 bit 0: frame 0x00, T/R receive, PD13 0x01, PG2 0x00, PG5 0x00 [00 00 01 00 00]\n  back to 0: "), "{text}");
     assert!(text.contains("  PG5 bit 7: frame 0x00, T/R receive, PD13 0x00, PG2 0x00, PG5 0x80 [00 00 00 00 80]"), "{text}");
-    assert!(text.contains("end: frame 0x00, T/R receive [00 00]") && text.contains("24 rows would be added"), "{text}");
+    assert!(text.contains("end: frame 0x00, T/R receive [00 00]") && text.contains("25 rows would be added"), "{text}");
     // Step 6: check 2's receive and transmit states on the first confirmed band, 2-byte form.
     let (code, text) = rfpath(offset, &dir, &["--step", "send", "--dry-run"]);
     assert_eq!(code, Some(2), "{text}");
@@ -243,8 +243,9 @@ fn run_step(step: &str, rows: Option<&str>, input: &[u8]) -> (Option<i32>, Strin
 
 #[test]
 fn step_5_changes_one_latch_bit_per_command_and_records_the_set() {
-    // Begin; PD13 bits 0-3: K11, then nothing; bit 4: K14 and ANT2 (after one wrong answer); q.
-    let (code, text, got, rows) = run_step("atu", None, b"\nK11\n\n\n\nK14\nANT9\nANT2\nq\n");
+    // The reference: K3 changed; PD13 bits 0-3: K11, then nothing; bit 4: K14 and ANT2 (after
+    // one wrong answer); q.
+    let (code, text, got, rows) = run_step("atu", None, b"K3\nK11\n\n\n\nK14\nANT9\nANT2\nq\n");
     assert_eq!(code, Some(0), "{text}");
     let five: Vec<&Vec<u8>> = got.iter().filter(|p| p.len() == 5).collect();
     assert_eq!(five[0].as_slice(), [0, 0, 0, 0, 0], "the reference first: {got:?}");
@@ -253,7 +254,7 @@ fn step_5_changes_one_latch_bit_per_command_and_records_the_set() {
     assert_eq!(got.last().unwrap().as_slice(), [0, 0], "ends with the 2-byte frame 0, T/R 0: {got:?}");
     assert!(text.contains("\"ANT9\": ANT1, ANT2 or none"), "{text}");
     assert!(text.matches("DC power is removed before any keyed step").count() >= 2, "said before and after: {text}");
-    assert_eq!(rows, format!("{HEADER}\n0.7-4,,0,K11,,,,,PD13,,,,,,\n0.7-4,,1,,,,,,PD13,,,,,,\n0.7-4,,2,,,,,,PD13,,,,,,\n0.7-4,,3,,,,,,PD13,,,,,,\n0.7-4,,4,K14,,,,,PD13,ANT2,,,,,\n"));
+    assert_eq!(rows, format!("{HEADER}\n0.7-4,,,K3,,,,,all,,,,,,\n0.7-4,,0,K11,,,,,PD13,,,,,,\n0.7-4,,1,,,,,,PD13,,,,,,\n0.7-4,,2,,,,,,PD13,,,,,,\n0.7-4,,3,,,,,,PD13,,,,,,\n0.7-4,,4,K14,,,,,PD13,ANT2,,,,,\n"));
 }
 
 #[test]
