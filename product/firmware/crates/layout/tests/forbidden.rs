@@ -417,6 +417,20 @@ fn a_measurement_command_is_synced_before_the_request_block_can_enter_a_fault() 
 }
 
 #[test]
+fn a_test_state_ends_before_every_register_packet_once_a_session_runs() {
+    // 0125 (a), M4 step 3 note: an RF_PATH_TEST test state ends at a session's start before any
+    // arm write; an arm comes only in a register packet (P2::register_packet). net.rs hands
+    // register packets to P2 in one place, and asks rf_path_end_if just before it.
+    let net = std::fs::read_to_string(firmware_root().join("board/app/src/net.rs")).unwrap();
+    assert_eq!(net.matches("p2.register_packet(").count(), 1, "one place hands register packets to P2");
+    let at = net.find("p2.register_packet(").unwrap();
+    let arm = net[..at].rfind("(crate::p2::S7250, None) =>").expect("the register port's arm");
+    let before = &net[arm..at];
+    assert!(before.contains("server.rf_path_end_if(p2.session.running(), crate::fault::now().active(), o)"), "rf_path_end_if before the register packet: {before}");
+    assert_eq!(before.matches(';').count(), 1, "nothing else before the register packet: {before}");
+}
+
+#[test]
 fn every_task_is_spawned_once() {
     // A task pool holds one task: a second spawn of the same task returns an error, and its
     // unwrap panics at start (fw-42b4f68 spawned tx_path twice, so it never got past start).

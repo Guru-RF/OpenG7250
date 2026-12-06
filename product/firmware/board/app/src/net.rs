@@ -912,8 +912,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         // 2 s after its last request (a repeat answered from the stored reply is no request).
         #[cfg(feature = "measurement")]
         if let Some(o) = rf_out.as_deref_mut() {
-            if server.rf_path_active() && (p2.session.running() || crate::fault::now().active()) {
-                server.rf_path_end(o);
+            if server.rf_path_end_if(p2.session.running(), crate::fault::now().active(), o) {
                 println!("net: RF path test ended (session start or fault)");
             } else if server.rf_path_poll(Instant::now().as_millis(), o) {
                 println!("net: RF path test ended (2 s after the last request)");
@@ -1134,7 +1133,19 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         let from = (d.src_ip, d.src_port);
                         match (sock, kind) {
                             (_, Some(k)) => p2.cnc(&mut chip, from, k, &rx[..d.len], now),
-                            (crate::p2::S7250, None) => p2.register_packet(&mut chip, from, &rx[..d.len], now),
+                            (crate::p2::S7250, None) => {
+                                // 0125 (a), M4 step 3 note: a test state ends at a session's start
+                                // before any arm write, and an arm comes only in a register packet:
+                                // ended here if a session runs (or a fault holds), whichever packet
+                                // started it in this pass.
+                                #[cfg(feature = "measurement")]
+                                if let Some(o) = rf_out.as_deref_mut() {
+                                    if server.rf_path_end_if(p2.session.running(), crate::fault::now().active(), o) {
+                                        println!("net: RF path test ended (session start or fault)");
+                                    }
+                                }
+                                p2.register_packet(&mut chip, from, &rx[..d.len], now)
+                            }
                             // DUC I&Q (B10.7): the FIFO, or discarded whole and counted.
                             (crate::p2::S1029, None) => p2.duc_iq(&mut chip, from, &rx[..d.len], now),
                             _ => {}

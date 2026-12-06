@@ -2044,6 +2044,45 @@ fn the_drive_under_the_flag_is_the_lowest_of_byte_345_reduce_and_the_drive_cap_0
 
 #[test]
 #[cfg(feature = "measurement")]
+fn a_test_state_ends_once_a_session_runs_or_a_fault_holds_before_any_register_packet_m4_step_3() {
+    // 0125 (a): a test state ends at a session start or a fault entry. M4 step 3 note: at the
+    // session's start, before any arm write. An arm comes only in a register packet (7250), so the
+    // board asks rf_path_end_if before each one and at every pass (net.rs; the layout guard).
+    #[derive(Default)]
+    struct Out(Vec<Option<u8>>);
+    impl g7250_radio::rf_path_test::Outputs for Out {
+        fn set(&mut self, frame: u8, _tx: bool, _latches: Option<[u8; 3]>) -> u64 {
+            self.0.push(Some(frame));
+            1
+        }
+        fn safe(&mut self) -> u64 {
+            self.0.push(None);
+            2
+        }
+    }
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    w.rf_on = true;
+    let mut o = Out::default();
+    assert!(!s.rf_path_end_if(true, true, &mut o), "no test state: nothing to end");
+    assert!(o.0.is_empty(), "nothing driven");
+    for (session, fault) in [(true, false), (false, true), (true, true)] {
+        let t = 1000 + 1000 * w.rf_log.len() as u64;
+        assert_eq!(authed(&mut w, &mut s, HOST, 10 + t as u32, Command::RfPathTest, &[0x41, 0], t).0, Status::Ok);
+        assert!(s.rf_path_active());
+        assert!(!s.rf_path_end_if(false, false, &mut o), "neither: it stands");
+        assert!(s.rf_path_active() && o.0.is_empty());
+        assert!(s.rf_path_end_if(session, fault, &mut o), "{session} {fault}");
+        assert_eq!(o.0, [None], "the outputs to the safe state");
+        assert!(!s.rf_path_active());
+        assert!(!s.rf_path_end_if(session, fault, &mut o), "once");
+        o.0.clear();
+    }
+}
+
+#[test]
+#[cfg(feature = "measurement")]
 fn the_measurement_cap_per_band_is_the_cap_under_each_band_s_maximum_and_the_cap_at_50_mhz_0105_0128() {
     use g7250_radio::mgmt::write::{highest_band_max_mw, measurement_band_cap};
     assert_eq!(highest_band_max_mw(), 100_000);

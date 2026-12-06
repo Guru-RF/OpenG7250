@@ -573,10 +573,13 @@ impl<W: logring::Words> Server<W> {
         self.rf_path_state.poll(now_ms, out)
     }
 
-    /// A session start, a fault entry (0125): the test state ends. True if one stood.
+    /// 0125 (a): a test state ends at a session start or a fault entry: when a session runs or
+    /// a fault holds. The board asks at every pass and before each register packet, so it ends
+    /// at a session's start before any arm write, which comes only in a register packet (M4 step
+    /// 3 note; net.rs). True if one stood and ended.
     #[cfg(feature = "measurement")]
-    pub fn rf_path_end(&mut self, out: &mut dyn crate::rf_path_test::Outputs) -> bool {
-        self.rf_path_state.end(out)
+    pub fn rf_path_end_if(&mut self, session_running: bool, in_fault: bool, out: &mut dyn crate::rf_path_test::Outputs) -> bool {
+        (session_running || in_fault) && self.rf_path_state.end(out)
     }
 
     /// Whether a 5-byte `RF_PATH_TEST` wrote the ATU latches since the start (0127): the board
