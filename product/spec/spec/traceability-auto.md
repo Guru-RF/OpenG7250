@@ -128,4 +128,5 @@
 | 0124 | 0124 — DUC I&Q in a measurement build | 1 | 2 | network-interface: Annex P — Pending hardware parameters; network-interface: B10 Transmit (milestone M4) |  |
 | 0125 | 0125 — The unkeyed RF-path test of a measurement build | 1 | 4 | network-interface: A1 Management channel; network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0126 | 0126 — `SET_CONFIG` while armed, with no item that disarms | 1 | 4 | network-interface: (top); network-interface: A1 Management channel; network-interface: B2 Transport; network-interface: Management channel, ownership, safety (A1–A3) |  |
+| 0127 | 0127 — The ATU latches and the SEND contact in the unkeyed RF-path test | 1 | 0 |  | proposed, not applied |
 
