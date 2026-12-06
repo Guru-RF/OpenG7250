@@ -117,5 +117,52 @@ class RouteSupport(unittest.TestCase):
             self.assertTrue(getattr(core.REGISTRY[tid], "on_route", False), tid)
 
 
+BATCH_1 = ("T-B10-07", "T-B10-10", "T-B10-12", "T-B10-13", "T-B10-17", "T-B10-21", "T-B10-25", "T-B10-26", "T-B10-27",
+           "T-B10-29", "T-B10-34", "T-B10-35", "T-B10-36", "T-B10-38", "T-B10-40")
+
+
+class Batch1(unittest.TestCase):
+    """The owner-session tests of section 6 on the route (batch 1), and T-B10-10's unlocked half under the flag."""
+
+    def test_on_the_route(self):
+        from testbench import core
+        import testbench.t_proposed  # noqa: F401  (T-B10-12 is t_proposed's, registered after t_b10_more's)
+        for tid in BATCH_1:
+            self.assertTrue(getattr(core.REGISTRY[tid], "on_route", False), tid)
+
+    def run_10(self, route):
+        ctx = ctx_for(True)
+        ctx.__dict__["_flag_route"] = route
+        cases = []
+
+        class HL(H):
+            def stop(self, *a, **k):
+                pass
+
+            def send(self, *a, **k):
+                pass
+
+            def recv(self, *a, **k):
+                return []
+        fn = b10.t_b10_10.__wrapped__  # without on_route's own flag_route and RESTART
+        with mock.patch.object(b10, "Host", HL), mock.patch.object(b10, "record_tx", lambda h: 0x03), \
+                mock.patch.object(b10, "session", lambda h, pa=True: None), \
+                mock.patch.object(b10, "duc0_status", lambda h: (0, 14)), \
+                mock.patch.object(b10, "refused_case", lambda c, label, duc, reason: cases.append(reason)):
+            fn(ctx)
+        return ctx, cases
+
+    def test_t_b10_10_on_the_route_runs_the_unlocked_half_too(self):
+        ctx, cases = self.run_10(True)
+        self.assertEqual(cases, [b10.SR_RATE, b10.SR_SIZE, b10.SR_EER])
+        self.assertEqual(ctx.parts, [])
+        self.assertEqual(sum(1 for c in ctx.checks if "reason 14 before 3 and 4" in c["name"]), 2)
+
+    def test_t_b10_10_locked_off_the_route_as_before(self):
+        ctx, cases = self.run_10(False)
+        self.assertEqual(cases, [])
+        self.assertTrue(ctx.parts and "need TX unlocked" in ctx.parts[0])
+
+
 if __name__ == "__main__":
     unittest.main()

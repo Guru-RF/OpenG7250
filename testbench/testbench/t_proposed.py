@@ -14,6 +14,7 @@ from .t_atu import read, tx_state
 from .t_m3_atu import CLASS_SSB, Owner
 from .t_m3_faults import NORMAL, fresh, leave, sensors, wait_radio
 from .t_tx_locked import session
+from .t_b10_more import on_route  # the measurement-build route (spec m4-test-needs section 6)
 
 TRIP_COUNT, LIMIT_STATUS, LIMIT_INHIBIT = 0x0214, 0x0220, 0x0221
 PA_TEMP_ID, SUPPLY_ID = 3, 5  # Table B8-3 limit ids
@@ -341,6 +342,7 @@ def t_a3_63(ctx: Ctx):
 
 
 @test("T-B10-12", whole=True)
+@on_route
 def t_b10_12(ctx: Ctx):
     """A TX request with DUC0 outside the transmit ranges, or in a band whose limit in force is 0 W, does not key
     (0084)."""

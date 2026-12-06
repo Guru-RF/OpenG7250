@@ -18,6 +18,100 @@ KEYED_TIMEOUT = 0x0205  # Table B8-2, ms
 TX_NOT_IMPLEMENTED_ARM = 11  # TX_ARM_STATE [15:8] (Table B8-3)
 
 
+ROUTE_KT_MS = 100  # 0124 route: KEYED_TIMEOUT written, so the provisional underrun time fits the tests' windows
+
+
+def underrun_us(ctx) -> int:
+    """The underrun time (B10.5; P-TIM-2 pending): the model's simulated 75 ms, or params underrun_ms; on the
+    measurement-build route (0124) the provisional one, the KEYED_TIMEOUT in force, which the route writes."""
+    if ctx.__dict__.get("_flag_route"):
+        return ROUTE_KT_MS * 1000
+    return int(ctx.params.get("underrun_ms", 75)) * 1000
+
+
+# spec analysis/m4-test-needs.md section 6 (1d19ef5): the keyed T-B10 tests of the measurement-build route, and the
+# two that run on the measurement build's provisional values (noted as such)
+ROUTE_TESTS = ("T-B10-07", "T-B10-10", "T-B10-11", "T-B10-12", "T-B10-13", "T-B10-17", "T-B10-21", "T-B10-24",
+               "T-B10-25", "T-B10-26", "T-B10-27", "T-B10-29", "T-B10-32", "T-B10-33", "T-B10-34", "T-B10-35",
+               "T-B10-36", "T-B10-38", "T-B10-40", "T-B10-43", "T-B10-44", "T-B10-45", "T-B10-46", "T-B10-50",
+               "T-B10-51", "T-B10-53")
+ROUTE_PROVISIONAL = ("T-B10-09", "T-B10-39")
+NOT_M4 = "not M4 evidence (0109)"
+
+
+def flag_route(ctx) -> bool:
+    """The measurement-build route (0105, 0123, 0124; spec m4-test-needs section 6). Where TX is locked (record tx
+    bit 4 = 0) and the build is a measurement build, a keyed test keys under the measurement flag, which the session
+    set-ups (route_or_block) set before each session (5 W PEP, drive cap 25). T-B10-11, -24 and -32 judge with the
+    provisional P-TIM-2: the underrun time is the KEYED_TIMEOUT in force (written to ROUTE_KT_MS). Not M4 evidence
+    (0109): the result says so."""
+    from .t_mgmt import tx_bit4
+    from .t_proposed import measurement_build
+    with Host(ctx.net) as h:
+        locked = tx_bit4(h) != 1
+    route = locked and measurement_build(ctx)
+    ctx.__dict__["_flag_route"] = route
+    if route:
+        ctx.notes.append("the measurement-build route (0105, 0123, 0124): keyed under the measurement flag (5 W PEP, "
+                         f"drive cap 25); {NOT_M4}")
+    return route
+
+
+def route_or_block(ctx, rec) -> None:
+    """Before an owner session that arms: TX unlocked (record tx bit 4 = 1), nothing to do; on the measurement-build
+    route the flag set first (it clears at every session end); else Blocked with the pending reason, as before."""
+    if (rec[0x20] >> 4) & 1:
+        return
+    if not ctx.__dict__.get("_flag_route"):
+        from .core import Blocked
+        from .t_cw import pending_reason
+        raise Blocked(pending_reason(ctx))
+    set_route_flag(ctx)
+
+
+def on_route(fn):
+    """A test that may take the measurement-build route (0124): flag_route first; on the route a RESTART at the end,
+    so the next test finds 0105's "first setting after a reset" again (T-A1-104)."""
+    import functools
+
+    @functools.wraps(fn)
+    def run(ctx):
+        route = flag_route(ctx)
+        try:
+            return fn(ctx)
+        finally:
+            if route:
+                from .t_mgmt import secret_of
+                from .t_update import updating
+                from .p2 import wait_reachable
+                with updating(ctx, secret_of(ctx)):  # its RESTART at the end
+                    pass
+                wait_reachable(ctx, "the RESTART after the measurement-build route", 40)
+    run.on_route = True
+    return run
+
+
+def set_route_flag(ctx):
+    """The measurement flag set (5 W, drive cap 25) with no session running, for the next session of the route."""
+    from .t_mgmt import secret_of
+    from .t_proposed import meas_flag
+    from .t_update import updating
+    with updating(ctx, secret_of(ctx), restart_at_end=False) as u:
+        code = meas_flag(u, 5_000, 25)[0]
+    if code != 0:
+        raise Skip(f"the measurement-build route: the flag not set ({code})")
+
+
+def route_kt(ctx, h, label: str):
+    """On the route: KEYED_TIMEOUT written to ROUTE_KT_MS (the provisional underrun time, 0124)."""
+    if ctx.__dict__.get("_flag_route"):
+        note = f"the route's provisional P-TIM-2 (0124): the underrun time the KEYED_TIMEOUT in force ({ROUTE_KT_MS} ms)"
+        if note not in ctx.notes:
+            ctx.notes.append(note)
+        ctx.eq(f"{label}: KEYED_TIMEOUT {ROUTE_KT_MS} written (the route's underrun time)",
+               value(h.write([(KEYED_TIMEOUT, ROUTE_KT_MS)]), KEYED_TIMEOUT), ROUTE_KT_MS)
+
+
 def record_tx(h: Host) -> int | None:
     pr = h.cap_request()
     return {a: v for a, v in (pr or [])[1:]}.get(0x20)
@@ -368,6 +462,7 @@ def arm_state(h: Host):
 
 
 @test("T-B10-07")
+@on_route
 def t_b10_07(ctx: Ctx):
     """While keyed, no High Priority packet for 500 ms (or the written shorter value) unkeys and keeps the arm. Timed
     from rf.log where the model gives it: the unkey (key 0) comes the timeout after the last High Priority packet,
@@ -430,6 +525,7 @@ def t_b10_09(ctx: Ctx):
 
 
 @test("T-B10-25")
+@on_route
 def t_b10_25(ctx: Ctx):
     """General byte 58 bit [0] cleared while keyed unkeys with TX_STATE reason 7, arm kept; setting it again does not
     key without a new 0->1 edge."""
@@ -462,6 +558,7 @@ def t_b10_25(ctx: Ctx):
 
 
 @test("T-B10-27")
+@on_route
 def t_b10_27(ctx: Ctx):
     """A TX_MODE_CLASS write with another value while keyed unkeys first with TX_STATE reason 10, arm kept, and then
     applies; a write of the value in force while keyed changes nothing."""
@@ -493,100 +590,6 @@ def t_b10_27(ctx: Ctx):
             o.set(ptt=False)
             o.idle(0.06)
             h.stop()
-
-
-ROUTE_KT_MS = 100  # 0124 route: KEYED_TIMEOUT written, so the provisional underrun time fits the tests' windows
-
-
-def underrun_us(ctx) -> int:
-    """The underrun time (B10.5; P-TIM-2 pending): the model's simulated 75 ms, or params underrun_ms; on the
-    measurement-build route (0124) the provisional one, the KEYED_TIMEOUT in force, which the route writes."""
-    if ctx.__dict__.get("_flag_route"):
-        return ROUTE_KT_MS * 1000
-    return int(ctx.params.get("underrun_ms", 75)) * 1000
-
-
-# spec analysis/m4-test-needs.md section 6 (1d19ef5): the keyed T-B10 tests of the measurement-build route, and the
-# two that run on the measurement build's provisional values (noted as such)
-ROUTE_TESTS = ("T-B10-07", "T-B10-10", "T-B10-11", "T-B10-12", "T-B10-13", "T-B10-17", "T-B10-21", "T-B10-24",
-               "T-B10-25", "T-B10-26", "T-B10-27", "T-B10-29", "T-B10-32", "T-B10-33", "T-B10-34", "T-B10-35",
-               "T-B10-36", "T-B10-38", "T-B10-40", "T-B10-43", "T-B10-44", "T-B10-45", "T-B10-46", "T-B10-50",
-               "T-B10-51", "T-B10-53")
-ROUTE_PROVISIONAL = ("T-B10-09", "T-B10-39")
-NOT_M4 = "not M4 evidence (0109)"
-
-
-def flag_route(ctx) -> bool:
-    """The measurement-build route (0105, 0123, 0124; spec m4-test-needs section 6). Where TX is locked (record tx
-    bit 4 = 0) and the build is a measurement build, a keyed test keys under the measurement flag, which the session
-    set-ups (route_or_block) set before each session (5 W PEP, drive cap 25). T-B10-11, -24 and -32 judge with the
-    provisional P-TIM-2: the underrun time is the KEYED_TIMEOUT in force (written to ROUTE_KT_MS). Not M4 evidence
-    (0109): the result says so."""
-    from .t_mgmt import tx_bit4
-    from .t_proposed import measurement_build
-    with Host(ctx.net) as h:
-        locked = tx_bit4(h) != 1
-    route = locked and measurement_build(ctx)
-    ctx.__dict__["_flag_route"] = route
-    if route:
-        ctx.notes.append("the measurement-build route (0105, 0123, 0124): keyed under the measurement flag (5 W PEP, "
-                         f"drive cap 25); {NOT_M4}")
-    return route
-
-
-def route_or_block(ctx, rec) -> None:
-    """Before an owner session that arms: TX unlocked (record tx bit 4 = 1), nothing to do; on the measurement-build
-    route the flag set first (it clears at every session end); else Blocked with the pending reason, as before."""
-    if (rec[0x20] >> 4) & 1:
-        return
-    if not ctx.__dict__.get("_flag_route"):
-        from .core import Blocked
-        from .t_cw import pending_reason
-        raise Blocked(pending_reason(ctx))
-    set_route_flag(ctx)
-
-
-def on_route(fn):
-    """A test that may take the measurement-build route (0124): flag_route first; on the route a RESTART at the end,
-    so the next test finds 0105's "first setting after a reset" again (T-A1-104)."""
-    import functools
-
-    @functools.wraps(fn)
-    def run(ctx):
-        route = flag_route(ctx)
-        try:
-            return fn(ctx)
-        finally:
-            if route:
-                from .t_mgmt import secret_of
-                from .t_update import updating
-                from .p2 import wait_reachable
-                with updating(ctx, secret_of(ctx)):  # its RESTART at the end
-                    pass
-                wait_reachable(ctx, "the RESTART after the measurement-build route", 40)
-    run.on_route = True
-    return run
-
-
-def set_route_flag(ctx):
-    """The measurement flag set (5 W, drive cap 25) with no session running, for the next session of the route."""
-    from .t_mgmt import secret_of
-    from .t_proposed import meas_flag
-    from .t_update import updating
-    with updating(ctx, secret_of(ctx), restart_at_end=False) as u:
-        code = meas_flag(u, 5_000, 25)[0]
-    if code != 0:
-        raise Skip(f"the measurement-build route: the flag not set ({code})")
-
-
-def route_kt(ctx, h, label: str):
-    """On the route: KEYED_TIMEOUT written to ROUTE_KT_MS (the provisional underrun time, 0124)."""
-    if ctx.__dict__.get("_flag_route"):
-        note = f"the route's provisional P-TIM-2 (0124): the underrun time the KEYED_TIMEOUT in force ({ROUTE_KT_MS} ms)"
-        if note not in ctx.notes:
-            ctx.notes.append(note)
-        ctx.eq(f"{label}: KEYED_TIMEOUT {ROUTE_KT_MS} written (the route's underrun time)",
-               value(h.write([(KEYED_TIMEOUT, ROUTE_KT_MS)]), KEYED_TIMEOUT), ROUTE_KT_MS)
 
 
 @test("T-B10-32", whole=True)
@@ -680,6 +683,7 @@ def refused_case(ctx, label: str, duc: bytes, reason: int):
 
 
 @test("T-B10-10", whole=True)  # the 14-before-3 case needs TX locked: a part on an unlocked target
+@on_route
 def t_b10_10(ctx: Ctx):
     """A DUC rate other than 192 or bits other than 24 refuses TX IQ and keeps the PA off, STREAM_STATUS DUC0 reason 3
     (rate) or 4 (bits); where several reasons apply, the DUC byte carries the first in the order of Table B8-3 (so 12
@@ -694,18 +698,22 @@ def t_b10_10(ctx: Ctx):
                 h.recv(0.1)
                 ctx.eq(f"TX not calibrated and {label}: reason 14 before 3 and 4", duc0_status(h), (0, 14))
                 h.stop()
-        ctx.part("rate 384 and bits 16 refused with reasons 3 and 4, and EER before 3: need TX unlocked (an arm), a "
-                 "target of its own")
-        return
+        if not ctx.__dict__.get("_flag_route"):
+            ctx.part("rate 384 and bits 16 refused with reasons 3 and 4, and EER before 3: need TX unlocked (an arm), "
+                     "a target of its own")
+            return
+        # the measurement-build route: under the flag (0124: it counts as tx bit 4 for the DUC) the unlocked half too
     refused_case(ctx, "DUC0 rate 384", duc_raw(384, 24), SR_RATE)
     refused_case(ctx, "DUC0 bits 16", duc_raw(192, 16), SR_SIZE)
     both = bytearray(duc_raw(384, 24))
     both[5] |= 1  # EER too
     refused_case(ctx, "EER set and rate 384: the first in Table B8-3's order", bytes(both), SR_EER)
-    ctx.part("2 or 14 before 3 and 4: needs TX locked (record tx bit 4 = 0), a target of its own")
+    if not (tx is not None and not tx >> 4 & 1):
+        ctx.part("2 or 14 before 3 and 4: needs TX locked (record tx bit 4 = 0), a target of its own")
 
 
 @test("T-B10-17")
+@on_route
 def t_b10_17(ctx: Ctx):
     """DUC-specific byte 5 bit [0] (EER) set refuses TX IQ with reason 12."""
     refused_case(ctx, "EER set", duc_specific(eer=True), SR_EER)
@@ -821,6 +829,7 @@ def t_b10_24(ctx: Ctx):
 
 
 @test("T-B10-21", whole=True)  # another IP address is a part
+@on_route
 def t_b10_21(ctx: Ctx):
     """DUC I&Q from a source other than the owner's IP address and port (including the owner's IP on another port) is
     discarded, never fills the FIFO, has no effect on an armed owner's transmission, and is counted in GET_STATS."""
@@ -869,6 +878,7 @@ def t_b10_21(ctx: Ctx):
 
 
 @test("T-B10-38", whole=True)
+@on_route
 def t_b10_38(ctx: Ctx):
     """With TX source PTT and CW select clear, a DUC-specific packet with EER set, then one with DUC0 rate 384,
     arriving while keyed: the transmission continues and DUC I&Q is still transmitted; after the PTT release
@@ -1165,6 +1175,7 @@ def key_events(ctx, start: bool):
 
 
 @test("T-B10-29")
+@on_route
 def t_b10_29(ctx: Ctx):
     """With byte 5 bit [0] clear, bits [1] and [2] never key; with bit [0] set, a dot or dash 0->1 keys the keyer,
     whose elements follow the keyer speed of DUC-specific byte 9; bit [0] alone never keys."""
@@ -1189,6 +1200,7 @@ def t_b10_29(ctx: Ctx):
 
 
 @test("T-B10-26", whole=True)
+@on_route
 def t_b10_26(ctx: Ctx):
     """With byte 5 bit [0] set, a dash bit held at 1 for 720 ms is not cut; held for more than 1 s it unkeys between
     1000 and 1010 ms with TX_STATE reason 9, arm kept, also while the keyer forms elements; it keys again only after
@@ -1223,6 +1235,7 @@ def t_b10_26(ctx: Ctx):
 
 
 @test("T-B10-36", whole=True)
+@on_route
 def t_b10_36(ctx: Ctx):
     """Break-in set, armed: inside a PTT transmission a KEY closure or CWX paddle edge forms no RF, the keyer stops,
     and the PTT transmission continues; during the hang delay of a CWX transmission a PTT 0->1 edge is refused and,
@@ -1317,6 +1330,7 @@ def rf_events(ctx, kind: str, after: float = 0):
 
 
 @test("T-B10-34", whole=True)
+@on_route
 def t_b10_34(ctx: Ctx):
     """Break-in clear, CW selected, armed: a PTT 0->1 edge keys (T/R relay, SEND, TX_STATE TX source 1) with no RF
     until a KEY closure or CWX paddle edge; the elements form RF, SEND and the T/R relay stay in TX between them; no DUC
@@ -1407,6 +1421,7 @@ def t_b10_34(ctx: Ctx):
 
 
 @test("T-B10-35", whole=True)
+@on_route
 def t_b10_35(ctx: Ctx):
     """Break-in clear, armed, no PTT: KEY closures and CWX paddle edges form no RF, key nothing and are reported in
     status byte 4; a PTT 0->1 edge after them sends no element; with CW not selected, a CWX paddle edge inside a PTT
@@ -1524,6 +1539,7 @@ def t_b10_39(ctx: Ctx):
 
 
 @test("T-B10-40")
+@on_route
 def t_b10_40(ctx: Ctx):
     """With break-in clear, CW selected and no element, a PTT bit held by High Priority packets every 50 ms with no DUC
     I&Q is not unkeyed by the underrun check and is unkeyed by the maximum continuous TX time (set stricter, 10 s),
@@ -1560,6 +1576,7 @@ def t_b10_40(ctx: Ctx):
 
 
 @test("T-B10-13", whole=True)
+@on_route
 def t_b10_13(ctx: Ctx):
     """SEND is asserted only while armed and keyed, before RF, and released on every drop event, standby and fault;
     the bias and chain A outputs of Table A3-6b leave their safe levels only while keyed (0088, proposed). On the model
