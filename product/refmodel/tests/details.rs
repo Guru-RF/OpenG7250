@@ -875,3 +875,41 @@ fn the_mac_fallback_0117() {
     b.r.reset("software", None);
     assert_eq!(b.r.cfg.mac, start, "a usable address as it is");
 }
+
+/// T-A1-109 (0125): RF_PATH_TEST. A release build answers 16. A measurement build accepts it with the flag cleared and
+/// no session, replying with the uptime (u64, us); the test state shows the T/R lines and the chain A frame with PA10
+/// enabled, PB14 low; it ends 2 s after the last command, at frame 0 with T/R 0, and at a session start. 57 in a
+/// session, 48 under the flag or with a T/R state above 1, 17 for a wrong length; GET_CHALLENGE keeps the state,
+/// END_WRITE_SESSION ends it.
+#[test]
+fn rf_path_test_0125() {
+    use g7250_refmodel::codes::mgmt::{RF_PATH_TEST, SET_MEASUREMENT_FLAG};
+    let mut rel = Bench::new(Config::default());
+    assert_eq!(rel.req(A, RF_PATH_TEST, &[0x01, 1]).status, st::UNKNOWN_COMMAND, "a release build: 16");
+    let mut b = Bench::new(Config { measurement_build: true, ..Config::default() });
+    let r = b.req(A, RF_PATH_TEST, &[0x41, 1]);
+    assert_eq!(r.status, st::OK);
+    assert_eq!(r.p.len(), 8, "the uptime, u64 us");
+    assert_eq!(b.r.rf_test.map(|(f, t, _)| (f, t)), Some((0x41, 1)));
+    assert!(b.r.log.iter().any(|e| e.2.starts_with("RF_PATH_TEST by") && e.2.contains("0x41")));
+    // GET_CHALLENGE keeps it; 2 s after the last command it ends
+    b.plain(A, CHALLENGE, &[]);
+    assert!(b.r.rf_test.is_some(), "GET_CHALLENGE keeps the test state");
+    b.t += 2 * S + S / 10;
+    b.r.tick(b.t);
+    assert!(b.r.rf_test.is_none(), "2 s after the last RF_PATH_TEST");
+    // frame 0 with T/R 0 ends it; END_WRITE_SESSION ends it
+    assert_eq!(b.req(A, RF_PATH_TEST, &[0x02, 0]).status, st::OK);
+    assert_eq!(b.req(A, RF_PATH_TEST, &[0, 0]).status, st::OK);
+    assert!(b.r.rf_test.is_none(), "frame 0, T/R 0");
+    assert_eq!(b.req(A, RF_PATH_TEST, &[0x02, 0]).status, st::OK);
+    b.req(A, END, &[]);
+    assert!(b.r.rf_test.is_none(), "END_WRITE_SESSION ends it");
+    // refusals: 17 wrong length, 48 T/R above 1, 48 under the flag
+    assert_eq!(b.req(A, RF_PATH_TEST, &[0x02]).status, st::MALFORMED);
+    assert_eq!(b.req(A, RF_PATH_TEST, &[0x02, 2]).status, st::INVALID_CONFIG);
+    let mut flag = 5_000u32.to_be_bytes().to_vec();
+    flag.push(25);
+    assert_eq!(b.req(A, SET_MEASUREMENT_FLAG, &flag).status, st::OK);
+    assert_eq!(b.req(A, RF_PATH_TEST, &[0x02, 1]).status, st::INVALID_CONFIG, "under the flag");
+}

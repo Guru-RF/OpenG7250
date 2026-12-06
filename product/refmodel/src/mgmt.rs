@@ -145,7 +145,7 @@ fn header(req: &[u8], status: u16, payload: &[u8]) -> Vec<u8> {
 fn needs_auth(cmd: u16) -> bool {
     matches!(cmd, CHANGE_SECRET | END_WRITE_SESSION | SET_CONFIG | FACTORY_RESET | SWITCH_LEVEL
         | RESTART | CLEAR_LOG | 0x0040..=0x0044 | ROLLBACK | RETURN_TO_STOCK | ENTER_VENDOR_RECOVERY
-        | SET_CALIBRATION | CLEAR_CALIBRATION | SET_MEASUREMENT_FLAG)
+        | SET_CALIBRATION | CLEAR_CALIBRATION | SET_MEASUREMENT_FLAG | RF_PATH_TEST)
 }
 fn known(cmd: u16) -> bool {
     matches!(cmd, IDENTIFY | GET_STATS | GET_CHALLENGE | SET_FIRST_SECRET | CHANGE_SECRET
@@ -390,7 +390,7 @@ impl Mgmt {
             } else if d[4] != VERSION.0 {
                 Some(st::VERSION)
             } else if !(known(cmd) || cmd == GET_SENSORS_RAW
-                || (cmd == SET_MEASUREMENT_FLAG && r.cfg.measurement_build)) {
+                || ((cmd == SET_MEASUREMENT_FLAG || cmd == RF_PATH_TEST) && r.cfg.measurement_build)) {
                 Some(st::UNKNOWN_COMMAND)
             } else {
                 None
@@ -484,6 +484,30 @@ impl Mgmt {
             }
         }
         let armed_or_keyed = r.armed() || r.tx.keyed;
+        // 0125: any management request other than RF_PATH_TEST, GET_CHALLENGE and the reads ends its test state
+        if r.rf_test.is_some() && !matches!(cmd, RF_PATH_TEST | GET_CHALLENGE | IDENTIFY | GET_STATS | GET_CONFIG
+            | READ_LOG | GET_CALIBRATION | GET_SENSORS_RAW | UPDATE_STATUS)
+        {
+            r.rf_test_end("another management request");
+        }
+        // 0125: RF_PATH_TEST refused with 58 during an update, 57 in a session, 50 armed or keyed, 48 under the
+        // measurement flag or with a T/R state other than 0 or 1
+        if cmd == RF_PATH_TEST {
+            let refusal = if r.update_in_progress {
+                Some(st::UPDATE_IN_PROGRESS)
+            } else if r.session.is_some() {
+                Some(st::SESSION_RUNS)
+            } else if armed_or_keyed {
+                Some(st::ARMED)
+            } else if r.meas_flag() || payload[1] > 1 {
+                Some(st::INVALID_CONFIG)
+            } else {
+                None
+            };
+            if let Some(code) = refusal {
+                return self.send(r, rx, code, &[], true, cmd, out);
+            }
+        }
         // 58, 57, 50
         // A1.8a item 3 "Installer state": the installer answers only these commands
         if self.inst.is_some() && !matches!(cmd, IDENTIFY | GET_CHALLENGE | UPDATE_BLOCK | UPDATE_STATUS | UPDATE_VERIFY
@@ -638,6 +662,20 @@ impl Mgmt {
                     r.logf(&format!("measurement flag set by {}: cap {cap} mW, drive cap {dcap}", rx.src));
                     (st::OK, reply(cap, dcap), None)
                 }
+            }
+            // 0125: one unkeyed test state: chain A frame latched with PA10 enabled, the T/R lines at their receive
+            // (0) or transmit (1) levels, PB14 held low; frame 0 with T/R 0 ends it. Reply: the uptime (u64, us) at
+            // which the outputs changed. Logged with frame, T/R state and source.
+            RF_PATH_TEST => {
+                let (frame, tr) = (payload[0], payload[1]);
+                let up_us = r.now.saturating_sub(r.booted_at);
+                if frame == 0 && tr == 0 {
+                    r.rf_test_end(&format!("frame 0, T/R 0 by {}", rx.src));
+                } else {
+                    r.rf_test = Some((frame, tr, r.now));
+                    r.logf(&format!("RF_PATH_TEST by {}: frame 0x{frame:02x}, T/R {tr}", rx.src));
+                }
+                (st::OK, up_us.to_be_bytes().to_vec(), None)
             }
             GET_SENSORS_RAW => {
                 let up_us = r.now.saturating_sub(r.booted_at);
@@ -1425,6 +1463,7 @@ fn payload_malformed(cmd: u16, p: &[u8]) -> bool {
         SET_FIRST_SECRET | CHANGE_SECRET => p.len() != 32,
         SWITCH_LEVEL => p.len() != 1,
         SET_MEASUREMENT_FLAG => p.len() != 5, // 0105 (a321d95: power cap u32, drive cap u8)
+        RF_PATH_TEST => p.len() != 2, // 0125: chain A frame, T/R state
         // 0063: a header that cannot be read (wrong magic, header version not 1) is 17 as well
         UPDATE_BEGIN => p.len() != 1 + 53 || be32(p, 1) != PK_MAGIC || p[5] != 1,
         UPDATE_BLOCK => p.len() < 8 || p.len() > 8 + BLOCK,

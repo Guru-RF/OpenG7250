@@ -18,7 +18,8 @@ CMD = dict(IDENTIFY=0x0001, GET_STATS=0x0002, GET_CHALLENGE=0x0010, SET_FIRST_SE
            RETURN_TO_STOCK=0x0050, ENTER_VENDOR_RECOVERY=0x0051, GET_CALIBRATION=0x0060,
            SET_CALIBRATION=0x0061, CLEAR_CALIBRATION=0x0062,
            GET_SENSORS_RAW=0x0063,  # 0098 (accepted 5 Dec 2026)
-           SET_MEASUREMENT_FLAG=0x0070)  # 0105 (accepted 5 Dec 2026)
+           SET_MEASUREMENT_FLAG=0x0070,  # 0105 (accepted 5 Dec 2026)
+           RF_PATH_TEST=0x0071)  # 0125 (accepted 6 Dec 2026): measurement builds only
 
 # Annex P freeze rule: every parameter of groups P-RF, P-PWR, P-SEN, P-TIM, and P-TX-1, P-ATU-1,
 # P-ANT-1 (Table P-1).

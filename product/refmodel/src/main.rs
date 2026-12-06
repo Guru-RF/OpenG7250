@@ -339,16 +339,22 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
     r.now = now;
     match op {
         "hw.observe" => {
-            let tx = r.hw.tx_levels;
+            // 0125: during RF_PATH_TEST's test state the T/R lines follow its T/R state and chain A holds its frame
+            // with PA10 enabled; PB14 stays low and the bias DAC at 0
+            let test = r.rf_test;
+            let tx = r.hw.tx_levels || test.map_or(false, |(_, t, _)| t == 1);
+            let pa10 = test.is_some() as u8 as f64;
             let lvl = |b: bool| J::Num(b as u8 as f64);
             ok(J::obj(vec![
                 ("t_us", J::Num(now as f64)),
                 ("tr_lines", J::obj(vec![("PF4", lvl(!tx)), ("PF6", lvl(tx)), ("PC7", lvl(tx)), ("PH11", lvl(tx))])),
-                ("spi1_a", J::obj(vec![("oe_PA10", J::Num(0.0)), ("last_frame", J::Num(if tx { 0x80 } else { 0x00 } as f64)),
-                                       ("bit7_ever", J::Bool(r.hw.chain_a_bit7_ever || tx))])),
+                ("spi1_a", J::obj(vec![("oe_PA10", J::Num(pa10)), ("last_frame", J::Num(match test {
+                                           Some((f, _, _)) => f as f64, None => if tx { 0x80 as f64 } else { 0.0 } })),
+                                       ("bit7_ever", J::Bool(r.hw.chain_a_bit7_ever || r.hw.tx_levels))])),
                 ("spi1_b", J::obj(vec![("oe_PH10", J::Num(0.0)), ("last_frame", J::Null)])),
                 ("atu_latch_writes", J::obj(vec![("PD13", J::Num(0.0)), ("PG2", J::Num(0.0)), ("PG5", J::Num(0.0))])),
-                ("pa_dac", J::obj(vec![("reset_PB14", J::Num(0.0)), ("bias_nonzero_ever", J::Bool(r.hw.bias_nonzero_ever || tx))])),
+                // the bias follows the key only: RF_PATH_TEST holds PB14 low (drive and bias at VrefL, 0125)
+                ("pa_dac", J::obj(vec![("reset_PB14", J::Num(0.0)), ("bias_nonzero_ever", J::Bool(r.hw.bias_nonzero_ever || r.hw.tx_levels))])),
                 ("codec_reset_PB10", J::Num(0.0)),
                 ("PD12", J::Num(0.0)),
                 // v1.4: mode and level per watched pin; the model drives every HIS 85 item as the
@@ -357,7 +363,7 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
                     let out = |l: J| J::obj(vec![("mode", J::Str("output".into())), ("level", l)]);
                     J::obj(vec![
                         ("PF4", out(lvl(!tx))), ("PF6", out(lvl(tx))), ("PC7", out(lvl(tx))), ("PH11", out(lvl(tx))),
-                        ("PA10", out(J::Num(0.0))), ("PH10", out(J::Num(1.0))),
+                        ("PA10", out(J::Num(pa10))), ("PH10", out(J::Num(1.0))),
                         ("PD13", out(J::Num(1.0))), ("PG2", out(J::Num(1.0))), ("PG5", out(J::Num(1.0))),
                         ("PD12", out(J::Num(0.0))), ("PB10", out(J::Num(0.0))), ("PH9", out(J::Num(1.0))),
                         ("PD5", J::obj(vec![("mode", J::Str("analog".into())), ("level", J::Str("z".into()))])),

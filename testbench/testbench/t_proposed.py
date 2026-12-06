@@ -1419,3 +1419,75 @@ def t_a1_108(ctx: Ctx):
     finally:
         with updating(ctx, s, restart_at_end=False) as u:
             put_back_calibration(ctx, u, before)
+
+
+# ---- 0125 (accepted 6 Dec 2026): RF_PATH_TEST ---------------------------------------------------------------------
+RX_LEVELS = {"PF4": 1, "PF6": 0, "PC7": 0, "PH11": 0}  # HIS 85's T/R lines at their receive levels (Table A3-6b)
+
+
+def rf_outputs(ctx) -> tuple:
+    """(T/R lines, chain A output enable PA10, its last frame, PB14, bias ever non-zero) from hw.observe."""
+    o = ctx.fixture("hw.observe") or {}
+    a, dac = o.get("spi1_a") or {}, o.get("pa_dac") or {}
+    return o.get("tr_lines"), a.get("oe_PA10"), a.get("last_frame"), dac.get("reset_PB14"), dac.get("bias_nonzero_ever")
+
+
+@test("T-A1-109", whole=True)
+def t_a1_109(ctx: Ctx):
+    """A release build answers RF_PATH_TEST with 16. A measurement build (reference model) accepts it with the flag
+    cleared and no session, and its reply carries the uptime. During the test state the TX path check raises no
+    TX_PATH_NOT_BLOCKED for the T/R lines and PA10 it sets, but still judges PB14 low and the bias DAC at 0. The outputs
+    return to their Table A3-6b levels 2 s after the last command, at frame 0 with T/R state 0, and at a session start.
+    It is refused with 57 in a session, 50 while armed, 48 under the flag and 17 for a wrong length (Table A1-2; Annex
+    P "Measurement build"; Table A3-6b; 0125). The outputs are read with hw.observe."""
+    from .core import radio_wait
+    from .t_m3_faults import FAULT_CODE
+    from .t_update import secret, updating
+    s = secret(ctx)
+    st = lambda r: r["status"] if r else None
+    if not measurement_build(ctx):
+        with updating(ctx, s, restart_at_end=False) as u:
+            ctx.eq("a release build: RF_PATH_TEST answered 16 (unknown command)", st(u.req("RF_PATH_TEST", b"\x41\x01")), 16)
+        ctx.part("the measurement build's half: judged on a measurement build")
+        return
+    ctx.need("hw.observe")
+    tx_levels = {k: 1 - v for k, v in RX_LEVELS.items()}
+    with updating(ctx, s, restart_at_end=False) as u:
+        meas_flag(u, 0)  # the flag cleared
+        r = u.req("RF_PATH_TEST", b"\x41\x01")
+        ctx.eq("a measurement build, flag cleared, no session: accepted", st(r), 0)
+        ctx.eq("the reply carries the uptime (u64, us)", len((r or {}).get("payload") or b""), 8)
+        tr, pa10, frame, pb14, bias = rf_outputs(ctx)
+        ctx.eq("in the test state: the T/R lines at their transmit levels (T/R state 1)", tr, tx_levels)
+        ctx.eq("chain A: the frame latched with PA10 enabled", (pa10, frame), (1, 0x41))
+        ctx.eq("PB14 held low, the bias DAC never above 0", (pb14, bias), (0, False))
+        u.req("GET_CHALLENGE")  # keeps the state (0125; 92bc86d)
+    radio_wait(ctx, 2.3)
+    tr, pa10, frame, pb14, bias = rf_outputs(ctx)
+    ctx.eq("2 s after the last RF_PATH_TEST: the T/R lines at their receive levels, PA10 disabled", (tr, pa10),
+           (RX_LEVELS, 0))
+    with updating(ctx, s, restart_at_end=False) as u:
+        ctx.eq("a second test state (frame 0x02, T/R 0): accepted", st(u.req("RF_PATH_TEST", b"\x02\x00")), 0)
+        ctx.eq("then frame 0 with T/R 0: accepted", st(u.req("RF_PATH_TEST", b"\x00\x00")), 0)
+        ctx.eq("frame 0 with T/R 0 ends it: PA10 disabled", rf_outputs(ctx)[1], 0)
+        ctx.eq("a test state again (frame 0x04, T/R 1)", st(u.req("RF_PATH_TEST", b"\x04\x01")), 0)
+        ctx.eq("a wrong length: 17", st(u.req("RF_PATH_TEST", b"\x04")), 17)
+    with Host(ctx.net) as h:
+        session(h)  # a session start ends it
+        tr, pa10 = rf_outputs(ctx)[:2]
+        ctx.eq("a session start ends the test state: receive levels, PA10 disabled", (tr, pa10), (RX_LEVELS, 0))
+        ctx.check("no TX_PATH_NOT_BLOCKED from the test state (FAULT_CODE not 16)", read(h, FAULT_CODE) != 16,
+                  f"FAULT_CODE {read(h, FAULT_CODE)}")
+        with updating(ctx, s, restart_at_end=False) as u:
+            h.keepalive()
+            ctx.eq("while a P2 session runs: 57", st(u.req("RF_PATH_TEST", b"\x04\x01")), 57)
+        h.stop()
+    with updating(ctx, s) as u:  # a RESTART at the end: 0105's "first setting after a reset" back for the next test
+        code, _, _ = meas_flag(u, 5_000, 25)
+        if ctx.eq("the measurement flag set (5 W, drive cap 25)", code, 0):
+            ctx.eq("under the flag: 48", st(u.req("RF_PATH_TEST", b"\x04\x01")), 48)
+        meas_flag(u, 0)
+    ctx.part("50 while armed: an armed owner always has a P2 session, so 57 comes first (Table A1-3)")
+    if "gpio.force" not in ctx.endpoint.get("fixtures", []):
+        ctx.part("'still judges PB14 low and the bias DAC at 0': a forced PB14 or bias DAC during the test state needs "
+                 "gpio.force (emulator)")

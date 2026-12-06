@@ -199,6 +199,8 @@ pub mod mgmt {
     pub const GET_SENSORS_RAW: u16 = 0x0063;
     /// 0105 (proposed): measurement builds only
     pub const SET_MEASUREMENT_FLAG: u16 = 0x0070;
+    /// 0125: a measurement build's unkeyed RF-path test state (chain A frame, T/R state); a release answers 16
+    pub const RF_PATH_TEST: u16 = 0x0071;
 
     pub mod st {
         pub const OK: u16 = 0;

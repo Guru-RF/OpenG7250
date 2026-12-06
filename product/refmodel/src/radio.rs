@@ -522,6 +522,8 @@ pub struct Radio {
     pub ch394_mac: [u8; 6],
     /// An arm accepted and its confirmation due at this time (cfg.arm_confirm_delay_us)
     pub arm_due: Option<u64>,
+    /// 0125: RF_PATH_TEST's test state: (chain A frame, T/R state, time of the last RF_PATH_TEST)
+    pub rf_test: Option<(u8, u8, u64)>,
     /// a start with C-3 lost has set the band limits to 0 W where the management state was out
     c3_zero_due: bool,
     /// model fixture reset.flags: the reset flags of the next start (0068 addendum)
@@ -774,6 +776,7 @@ impl Radio {
             setip_reset_due: false,
             ch394_mac: cfg_mac,
             arm_due: None,
+            rf_test: None,
             c3_zero_due: false,
             next_flags: None,
             hw: Hw::default(),
@@ -1880,7 +1883,15 @@ impl Radio {
             .collect()
     }
     /// A3.5 "Entry": unkey, drop the arm (FAULT), refuse arms; RX continues. Logged and counted (fault_<code>).
+    /// 0125: the test state of RF_PATH_TEST ends; every output of Table A3-6b back at its safe level (PB14 last).
+    pub fn rf_test_end(&mut self, why: &str) {
+        if let Some((f, t, _)) = self.rf_test.take() {
+            self.logf(&format!("RF_PATH_TEST state ended ({why}): frame 0x{f:02x}, T/R {t}; outputs at their safe levels"));
+        }
+    }
+
     pub fn enter_fault(&mut self, c: u8, out: &mut Vec<Tx>) {
+        self.rf_test_end("fault entry");
         let now = self.now;
         if !self.faults.enter(c, now) {
             return;
@@ -2369,6 +2380,7 @@ impl Radio {
     }
 
     fn start_session(&mut self, host: Host, out: &mut Vec<Tx>) {
+        self.rf_test_end("session start");
         let same = self.last_owner == Some(host);
         if self.rx_side_host != Some(host) && !same {
             (self.antenna, self.atu_mode) = (1, 0); // 0099, 0100: another host gets the defaults (B5.2)
@@ -3353,6 +3365,9 @@ impl Radio {
             return out; // not this firmware (A1.8a item 3)
         }
         self.confirm_trial();
+        if self.rf_test.map_or(false, |(_, _, last)| now.saturating_sub(last) >= 2 * S) {
+            self.rf_test_end("2 s after the last RF_PATH_TEST");
+        }
         if self.arm_due.map_or(false, |t| now >= t) {
             self.arm_due = None;
             if self.session.is_some() && !self.armed() {
@@ -3679,6 +3694,7 @@ impl Radio {
         if unexpected {
             self.logf("start: unexpected stop");
         }
+        self.rf_test = None; // 0125: a reset ends the test state (the outputs start at their safe levels)
         self.choose_mac(); // 0117: the CH394's MAC, or the fallback, at every start
         self.check_stored_set(); // 0120: the stored entries this build does not accept, at every start
         // A3.5: a processor watchdog reset seen at start-up is the fault WDT_RESET_AT_START, class 1 (T-A3-15,
