@@ -574,6 +574,21 @@ P-SEN-3 data file.
 - `--kind unit` writes `encoded` and prints the `calibration add` line. `--kind board` prints the
   Table P-1 bytes for the spec change, and writes nothing to the radio.
 
+**Step 5, the RF-gone decay (0116; spec a4bceb42):** `measure rf3-file HOST --meta meta.txt
+--decays D.csv --rf-path 3b/P-RF-path.json|--t-settle-us US --psen3 P-SEN-3.json|--p-rf-off-mw MW
+--out-dir DIR` writes P-RF-3 in mode 0, its own data file (kind board).
+- **The decays file:** one row per unkey from step 3's scope traces, at the band maximum on each
+  band: `band_index`, `freq_hz`, `power_mw`, `t_unkey_us`, `t_below_p_rf_off_us` (µs from the
+  trigger), `note`. Every row is used.
+- **`P_rf_off`:** the passed P-SEN-3 file's threshold (the protocol's proposal, the lowest 0119
+  allows; O5), or `--p-rf-off-mw` when ON8ST chose another.
+- **`t_rf_off_us`:** the longest decay + 10 %, rounded up. **Check 4-d:** it plus the `t_settle_us`
+  in force (the 0.7 file's, or `--t-settle-us` for a stored P-RF-2) is at most 98 750 (B10.5).
+- The value is `{"mode": 0, "p_rf_off_mw", "t_rf_off_us"}`. No `source`, since the file reads
+  no raw words. On a pass it prints Table P-4's 9 bytes for the spec change; nothing is written
+  to the radio. It only feeds a later mode-0 P-RF-3: the measurement build stays in mode 1
+  (0.7).
+
 Every command that runs a P2 session first reads IDENTIFY (tag 14, the owner) over its own
 socket. It refuses to start while another host's session runs, since on fw/v2 any C&C packet
 from another IP:port takes the session over. A target with no management answer gets a note.

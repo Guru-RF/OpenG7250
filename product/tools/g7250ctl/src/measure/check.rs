@@ -8,7 +8,7 @@
 
 use crate::json::{self, Value};
 use crate::measure::datafile::FORMAT;
-use crate::measure::{psen1, psen2, psen3, pwr1, rfpath, rx};
+use crate::measure::{prf3, psen1, psen2, psen3, pwr1, rfpath, rx};
 
 /// Check one data file's text, named `name` (its file name, for the name rule). Returns the
 /// deviations; empty means the file passes.
@@ -22,6 +22,8 @@ pub fn check(name: &str, text: &str) -> Vec<String> {
     let known = ["format", "parameter", "kind", "protocol", "unit", "build", "date", "operator", "equipment", "conditions", "source", "readings", "value", "checks", "verdict", "encoded"];
     // 0.7's file (P-RF-path): no raw words, so no source; check1_method; encoded an object.
     let rf_path = v.get("parameter").and_then(Value::str) == Some(rfpath::PARAMETER);
+    // P-RF-3 from protocol 4 step 5: scope times only, so no source either.
+    let no_source = rf_path || v.get("parameter").and_then(Value::str) == Some(prf3::PARAMETER);
     for (k, _) in top {
         if !known.contains(&k.as_str()) && !(rf_path && k == "check1_method") {
             d.push(format!("{k}: not a field of 0.5"));
@@ -130,6 +132,10 @@ pub fn check(name: &str, text: &str) -> Vec<String> {
         }
         if kind.as_deref().is_some_and(|k| k != "board") {
             d.push("kind: P-RF-path is board (0123)".into());
+        }
+    } else if no_source {
+        if v.get("source").is_some() {
+            d.push("source: the file holds no raw words (scope times only), so it has none".into());
         }
     } else if let Some(src) = s("source", &mut d)
         && !sources.contains(&src.as_str())
@@ -492,8 +498,19 @@ fn value_form(parameter: &str, v: &Value, d: &mut Vec<String>) -> Option<Vec<u8>
             };
             Some(x.encode())
         }
+        "P-RF-3" => {
+            // Mode 0 from protocol 4 step 5 (0116; spec a4bceb42).
+            fields(v, &["mode", "p_rf_off_mw", "t_rf_off_us"], "value.", d);
+            if let Some(m) = int(v, "mode", 0, U8, "value.", d)
+                && m != 0
+            {
+                d.push(format!("value.mode: {m}, protocol 4 step 5 gives mode 0"));
+            }
+            let x = prf3::Value { p_rf_off_mw: int(v, "p_rf_off_mw", 0, U32, "value.", d).unwrap_or(0) as u32, t_rf_off_us: int(v, "t_rf_off_us", 0, U32, "value.", d).map(|t| t as u32) };
+            x.encode()
+        }
         p => {
-            d.push(format!("value: ctl knows no value form for {p} (it checks P-RX-2, P-SEN-1, P-SEN-2, P-SEN-3, P-PWR-1 and P-RF-path)"));
+            d.push(format!("value: ctl knows no value form for {p} (it checks P-RX-2, P-SEN-1, P-SEN-2, P-SEN-3, P-PWR-1, P-RF-path and P-RF-3)"));
             None
         }
     };

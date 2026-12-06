@@ -119,3 +119,48 @@ fn steps_5_and_6_go_into_the_file_as_facts() {
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// `measure rf3-file` (protocol 4 step 5, 0116; spec a4bceb42): P-RF-3 in mode 0 from the decays,
+/// P_rf_off from a P-SEN-3 threshold or given, t_settle from the 0.7 file or given.
+#[test]
+fn the_p_rf_3_file_of_the_decay() {
+    let offset = fake(Some("7250-0042"));
+    let dir = scratch("rf3");
+    // A 0.7 file first (t_settle 6710 us).
+    std::fs::write(dir.join("rows.csv"), format!("{HEADER}0.7-1,0,1,K2,8100000,,,\n0.7-2,,,,,rx,tx,6100\n0.7-2,,,,,tx,rx,5900\n")).unwrap();
+    assert_eq!(rfpath(offset, &dir, &[]).0, Some(0));
+    let rf = files(&dir.join("3b")).remove(0);
+    std::fs::write(dir.join("decays.csv"), "band_index,freq_hz,power_mw,t_unkey_us,t_below_p_rf_off_us,note\n0,7100000,100000,1000,4200,\n0,7150000,100000,1000,5000,second unkey\n").unwrap();
+    let run = |extra: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl"))
+            .args(["measure", "rf3-file", "127.0.0.1", "--port-offset", &offset.to_string(), "--meta", "meta.txt", "--decays", "decays.csv"])
+            .args(extra)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        (out.status.code(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+    let (code, text) = run(&["--rf-path", rf.to_str().unwrap(), "--p-rf-off-mw", "40", "--out-dir", "4.5"]);
+    assert_eq!(code, Some(0), "{text}");
+    // Longest decay 4000 us + 10 % = 4400; 4400 + 6710 = 11110, at most 98750.
+    assert!(text.contains("4-d          pass longest decay 4000 us, t_rf_off 4400 us; t_rf_off + t_settle 6710 us = 11110 us"), "{text}");
+    assert!(text.contains("Its Table P-4 bytes, for the spec change: 000000002800001130"), "{text}");
+    let f = files(&dir.join("4.5")).remove(0);
+    let name = f.file_name().unwrap().to_string_lossy().to_string();
+    assert!(name.starts_with("0200000000aa-P-RF-3-"), "{name}");
+    let j = std::fs::read_to_string(&f).unwrap();
+    assert!(j.contains("\"value\": {\"mode\":0,\"p_rf_off_mw\":40,\"t_rf_off_us\":4400}") && j.contains("\"kind\": \"board\""), "{j}");
+    assert!(!j.contains("\"source\"") && !j.contains("\"encoded\""), "no raw words, a board value: {j}");
+    assert!(j.contains("{\"band_index\":0,\"freq_hz\":7100000,\"power_mw\":100000,\"t_unkey_us\":1000,\"t_below_p_rf_off_us\":4200,\"note\":null,\"used\":true}"), "{j}");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl")).args(["measure", "check"]).arg(&f).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
+    // t_settle from the set, so large that 4-d fails: the file is kept with verdict fail, no bytes.
+    let (code, text) = run(&["--t-settle-us", "95000", "--p-rf-off-mw", "40", "--out-dir", "4.5b"]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("4-d          FAIL") && !text.contains("bytes, for the spec change"), "{text}");
+    // P_rf_off needs a P-SEN-3 file that passed, or the value.
+    let (code, text) = run(&["--rf-path", rf.to_str().unwrap(), "--psen3", rf.to_str().unwrap(), "--out-dir", "4.5c"]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("not a P-SEN-3 data file that passed"), "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

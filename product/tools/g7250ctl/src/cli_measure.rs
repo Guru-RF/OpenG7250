@@ -384,6 +384,38 @@ pub enum MeasureCmd {
         #[arg(long, value_name = "DIR")]
         out_dir: PathBuf,
     },
+    /// P-RF-3 in threshold mode (mode 0) from protocol 4 step 5, the RF-gone decay (0116): the
+    /// data file from the scope's unkey times. A board value: nothing is written to the radio;
+    /// its Table P-4 bytes are printed for the spec change. The measurement build stays in mode 1
+    /// (0.7); this only feeds a later mode-0 P-RF-3.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl measure rf3-file HOST --meta meta.txt --decays decays.csv --rf-path 3b/MAC-P-RF-path-STAMP.json --psen3 4/MAC-P-SEN-3-STAMP.json --out-dir 4.5")]
+    Rf3File {
+        #[command(flatten)]
+        target: Target,
+        /// The operator's meta file: operator, serial, supply_mV, ambient_mC, equipment lines.
+        #[arg(long, value_name = "FILE")]
+        meta: PathBuf,
+        /// One row per unkey from step 3's scope traces, at the band maximum on each band:
+        /// band_index, freq_hz, power_mw, t_unkey_us, t_below_p_rf_off_us, note.
+        #[arg(long, value_name = "FILE")]
+        decays: PathBuf,
+        /// The P-RF-path data file of step 3b: the t_settle_us in force (check 4-d).
+        #[arg(long, value_name = "FILE", required_unless_present = "t_settle_us", conflicts_with = "t_settle_us")]
+        rf_path: Option<PathBuf>,
+        /// The t_settle_us in force when it comes from the stored set's P-RF-2, not from 0.7.
+        #[arg(long, value_name = "US")]
+        t_settle_us: Option<u32>,
+        /// The P-SEN-3 data file that passed: P_rf_off is its threshold_mw (the protocol's
+        /// proposal, the lowest 0119 allows; ON8ST decides, O5).
+        #[arg(long, value_name = "FILE", required_unless_present = "p_rf_off_mw", conflicts_with = "p_rf_off_mw")]
+        psen3: Option<PathBuf>,
+        /// P_rf_off in mW, when ON8ST chose another than the P-SEN-3 threshold.
+        #[arg(long, value_name = "MW")]
+        p_rf_off_mw: Option<u32>,
+        /// Folder for the data file; the file must not exist.
+        #[arg(long, value_name = "DIR")]
+        out_dir: PathBuf,
+    },
     /// Protocol 0.7 (0123, 0125, 0127), the unkeyed RF-path checks, in five steps.
     /// - filter: check 1. RF_PATH_TEST (0x0071) selects each TX filter bit, unkeyed with the PA DAC
     ///   in reset, renewed every second while you listen and sweep the generator; you type the
@@ -495,6 +527,7 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
             &Sen3Args { meta, log, leakage, unkeys, psen1, psen2, p_rf_off_mw: *p_rf_off_mw, kind, out_dir },
         ),
         MeasureCmd::Sen2File { target, meta, log, sensors, out_dir } => sen2_file_cmd(policy, target, meta, log, sensors, out_dir),
+        MeasureCmd::Rf3File { target, meta, decays, rf_path, t_settle_us, psen3, p_rf_off_mw, out_dir } => rf3_file_cmd(policy, target, meta, decays, (rf_path.as_deref(), *t_settle_us), psen3.as_deref(), *p_rf_off_mw, out_dir),
         MeasureCmd::Rfpath { target, step, secret, rows, bands, meta, check1_method, out_dir, dry_run } => match step.as_str() {
             "record" => rfpath_cmd(
                 policy,
@@ -1697,6 +1730,57 @@ fn sen3_file_cmd(policy: Policy, target: &Target, a: &Sen3Args) -> Outcome {
         println!("P-SEN-3 as a board value (0094): nothing is written to the radio. Its Table P-1 bytes, for the spec change: {hex}");
     }
     Ok(exit::OK)
+}
+
+/// `measure rf3-file`: P-RF-3 (mode 0) from protocol 4 step 5 (0116). The start is the time the
+/// command runs: the scope times are typed in, with no logged time of their own.
+#[allow(clippy::too_many_arguments)]
+fn rf3_file_cmd(policy: Policy, target: &Target, meta_p: &std::path::Path, decays_p: &std::path::Path, settle: (Option<&std::path::Path>, Option<u32>), psen3_p: Option<&std::path::Path>, p_rf_off_mw: Option<u32>, out_dir: &std::path::Path) -> Outcome {
+    use g7250ctl::json::Value;
+    use g7250ctl::measure::datafile::{self, File};
+    use g7250ctl::measure::{prf3, rfpath};
+    let read = |p: &std::path::Path| std::fs::read_to_string(p).map_err(|e| (exit::USAGE, format!("{}: {e}", p.display())));
+    let json = |p: &std::path::Path| -> Result<Value, (u8, String)> { g7250ctl::json::parse(&read(p)?).map_err(at(p)) };
+    let meta = datafile::parse_meta(&read(meta_p)?).map_err(at(meta_p))?;
+    let decays = datafile::parse_csv(&read(decays_p)?).map_err(at(decays_p))?;
+    // t_settle in force (0.7 or the set): the 0.7 file's, which the measurement build carries, or
+    // the stored P-RF-2's as given.
+    let t_settle = match settle {
+        (_, Some(t)) => t,
+        (Some(p), None) => {
+            let rf = json(p)?;
+            if rf.get("parameter").and_then(Value::str) != Some(rfpath::PARAMETER) {
+                return Err((exit::USAGE, format!("{}: not a {} data file", p.display(), rfpath::PARAMETER)));
+            }
+            rf.get("value").and_then(|v| v.get("t_settle_us")).and_then(Value::int).and_then(|t| u32::try_from(t).ok()).ok_or((exit::USAGE, format!("{}: no value.t_settle_us", p.display())))?
+        }
+        (None, None) => unreachable!("clap: --rf-path or --t-settle-us"),
+    };
+    let p_rf_off = match (p_rf_off_mw, psen3_p) {
+        (Some(p), _) => p,
+        (None, Some(p)) => {
+            let v = json(p)?;
+            if v.get("parameter").and_then(Value::str) != Some(g7250ctl::measure::psen3::PARAMETER) || v.get("verdict").and_then(Value::str) != Some("pass") {
+                return Err((exit::USAGE, format!("{}: not a P-SEN-3 data file that passed", p.display())));
+            }
+            v.get("value").and_then(|x| x.get("threshold_mw")).and_then(Value::int).and_then(|t| u32::try_from(t).ok()).ok_or((exit::USAGE, format!("{}: no value.threshold_mw", p.display())))?
+        }
+        (None, None) => unreachable!("clap: --psen3 or --p-rf-off-mw"),
+    };
+    let unit = read_unit(policy, target, &meta)?;
+    let bands = record_bands(policy, target)?.len();
+    let d = prf3::derive(&decays, bands, p_rf_off, t_settle).map_err(at(decays_p))?;
+    let readings = datafile::readings(&decays, &d.used);
+    let start = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_secs()).unwrap_or(0);
+    let f = File { parameter: prf3::PARAMETER, kind: "board", section: prf3::SECTION, unit: &unit, start, meta: &meta, source: "", readings: &readings, value: d.value.json(), checks: &d.checks, encoded: None };
+    write_data_file(&f, out_dir)?;
+    match d.value.encode().filter(|_| f.verdict()) {
+        Some(b) => {
+            println!("P-RF-3 (mode 0) is a board value (0116): nothing is written to the radio. Its Table P-4 bytes, for the spec change: {}", rfpath::hex(&b));
+            Ok(exit::OK)
+        }
+        None => Err((exit::STATUS, "P-RF-3: check 4-d failed; see the file's checks".into())),
+    }
 }
 
 fn sensors_log_cmd(policy: Policy, target: &Target, out: &std::path::Path, label: &str, rate: f64, seconds: f64, append: bool) -> Outcome {

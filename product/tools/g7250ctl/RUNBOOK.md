@@ -80,7 +80,7 @@ out of every `--freq` of the keyed steps.
 | 3b | Unkeyed RF-path checks (spec step 0, 0.7; 0123): the filter bit per band, relay settle, guard time; then fw builds the values into the measurement build, which is flashed | none: relays driven unkeyed, no drive, bias 0 | measurement, flag cleared | `measure rfpath HOST --step filter`, then `--step settle` (`RF_PATH_TEST`, 0125; each first with `--dry-run`), with the generator and the scope; then `--step atu` (the ATU latches, 0127; DC power removed after it, before any keyed step) and `--step send` (a passive probe on SEND); then `--step record --out-dir 3b` | phase 5a |
 | - | **Before step 4** | - | - | all three hold: P-SYS-1 shown or mitigated (0093); ON8ST's go for keying (E-GO); the HIS pin facts fw's key sequence needs (E-PINS: SEND, the chain B TX bits, the transmit enable, PA10; step 1a feeds them, through the HIS) | phase 6 |
 | 4 | P-PWR-5 bias (6.1) | keyed, zero I&Q | measurement, cap 5 W | `calibration add --entry P-PWR-5=...` between keyed steps (a measurement build keys with the stored P-PWR-5, 0112); no logging command yet | phase 6 |
-| 5 | P-SEN-3 leakage (4) | keyed, zero I&Q | measurement, cap 5 W | `measure sensors-log --out p-sen-3.csv --label 4.1-B` beside each band's key, `--label 4.2` unkeyed, `--label 4.3 --seconds 600`, each after the first with `--append`; the analyser and scope readings typed into their files | phase 6 |
+| 5 | P-SEN-3 leakage (4) | keyed, zero I&Q | measurement, cap 5 W | `measure sensors-log --out p-sen-3.csv --label 4.1-B` beside each band's key, `--label 4.2` unkeyed, `--label 4.3 --seconds 600`, each after the first with `--append`; the analyser and scope readings typed into their files; step 5's decays per unkey into `measure rf3-file` (P-RF-3 mode 0, board) | phase 6 |
 | 6 | P-PWR-1 and P-SEN-1 power to 5 W (6.2, 2.3) | keyed | measurement, cap 5 W | `measure pwr --key --power-limit-mw 5000 --drive-cap 25 --meter --section 6.2` twice, and `--section 2.3` | phase 6 |
 | 7 | Detector kind, reverse power (2.4, 2.5) | keyed | measurement | `measure pwr --key --section 2.4-cw`, `--section 2.4-two_tone --signal two-tone`, `--section 2.5 --load-ohm 25`, `--load-ohm 100` | phase 6 |
 | 8 | P-PWR-1 and P-SEN-1 to the band maximum (6.2, 2.3) | keyed | measurement, cap raised step by step | step 6 again at each cap, `--power-limit-mw` and `--drive-cap` the caps in force | phase 6 |
@@ -166,8 +166,14 @@ protocol 6.2).
   it. A drive above the cap would be keyed at the cap, and its reading would belong to another
   drive.
 
-**Not covered by g7250ctl yet** (named, not hidden): the logging of steps 4, 5, 9 and 10. They
-wait on 0112, 0098 and 0094; `--section` does not accept 6.1, 4, 3 or 5 today.
+**Not covered by g7250ctl yet** (named, not hidden):
+- Steps 5 (P-SEN-3) and 9 (P-SEN-2) have their loggers and data files (`measure sensors-log`,
+  `measure sen3-file`, `measure sen2-file`). Protocol 4 step 5, the RF-gone decay of 0116, has
+  `measure rf3-file`: P-RF-3 in mode 0, a board value for a later build.
+- Step 4 (P-PWR-5, 6.1): the codes are written with `calibration add` between keyed steps, but
+  no command logs the current or writes the data file.
+- Step 10 (P-PWR-2, 5): no command.
+- Spec fixed their readings on 2026-12-06 (a4bceb42); the commands follow.
 
 ---
 

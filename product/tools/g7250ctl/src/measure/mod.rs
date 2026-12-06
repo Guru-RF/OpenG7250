@@ -7,6 +7,7 @@
 pub mod capture;
 pub mod check;
 pub mod datafile;
+pub mod prf3;
 pub mod psen1;
 pub mod psen2;
 pub mod psen3;
