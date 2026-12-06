@@ -3,8 +3,8 @@
 //! Reply rate limits (B3.2; B11.14; 0022 §16): at most `per_source` replies per second per
 //! source IP address and port, and `total` per second in total. Requests above the limit are
 //! dropped and counted. A real one-second window (the times of the last replies); a small table of
-//! recent sources, the oldest
-//! entry is reused when full (a flood from many sources then still meets the total limit).
+//! recent sources, whose entry is reused only once its window has passed, so the per-source limit
+//! holds for any number of sources (A1.10; spec's answer on T-A1-42 (c)).
 
 /// The largest per-source limit a [`RateLimit`] counts exactly (A1.10: 20; B3.2: 10).
 pub const MAX_PER_SOURCE: usize = 20;
@@ -32,6 +32,11 @@ impl<const K: usize> Recent<K> {
         // The oldest of the last `limit` replies.
         let i = (self.head + self.len - limit) % K;
         now.wrapping_sub(self.at[i]) >= 1000
+    }
+
+    /// No reply in the 1000 ms up to `now`.
+    fn quiet(&self, now: u32) -> bool {
+        self.len == 0 || now.wrapping_sub(self.at[(self.head + self.len - 1) % K]) >= 1000
     }
 
     fn push(&mut self, now: u32) {
@@ -96,7 +101,6 @@ pub struct RateLimit<const N: usize> {
     total: u16,
     recent: Recent<MAX_TOTAL>,
     table: [Entry; N],
-    next: usize,
     /// Requests dropped by the limit since start.
     pub dropped: u32,
 }
@@ -111,43 +115,75 @@ impl<const N: usize> RateLimit<N> {
             total,
             recent: Recent::new(),
             table: [Entry { ip: [0; 4], port: 0, recent: Recent::new(), used: false }; N],
-            next: 0,
             dropped: 0,
         }
     }
 
-    /// May a reply go to this source now? `now_ms` is a monotonic millisecond clock. A real
-    /// one-second window: in any 1000 ms at most `per_source` replies to a source and `total`
-    /// in all (A1.10 "at most 20 replies per second per source"; T-A1-26).
-    pub fn allow(&mut self, ip: [u8; 4], port: u16, now_ms: u64) -> bool {
+    /// May a reply go to this source now? Records nothing ([`RateLimit::record`] does, once the
+    /// reply goes out: A1.10, each limit counts replies sent, and a request dropped by one limit
+    /// takes no place under the others). The per-source limit first, then the total: each dropped
+    /// request is counted once, by the first limit that drops it. A source not in the table takes
+    /// a free entry or one whose 1 s window has passed; with none, its rate cannot be kept, so
+    /// it is dropped as over the per-source limit (A1.10 "a flood can delay management for other
+    /// hosts"; spec's answer on T-A1-42 (c)). `now_ms` is a monotonic millisecond clock; a real
+    /// one-second window (A1.10 "at most 20 replies per second per source"; T-A1-26).
+    pub fn verdict(&self, ip: [u8; 4], port: u16, now_ms: u64) -> Verdict {
         let now = now_ms as u32;
-        if !self.recent.room(self.total as usize, now) {
-            self.dropped = self.dropped.saturating_add(1);
-            return false;
-        }
-        let idx = match self.table.iter().position(|e| e.used && e.ip == ip && e.port == port) {
-            Some(i) => i,
-            None => {
-                let i = self.table.iter().position(|e| !e.used).unwrap_or_else(|| {
-                    let i = self.next;
-                    self.next = (self.next + 1) % N;
-                    i
-                });
-                self.table[i] = Entry { ip, port, recent: Recent::new(), used: true };
-                i
-            }
-        };
-        let e = &mut self.table[idx];
-        if self.per_source != u16::MAX && !e.recent.room(self.per_source as usize, now) {
-            self.dropped = self.dropped.saturating_add(1);
-            return false;
-        }
         if self.per_source != u16::MAX {
-            e.recent.push(now);
+            let ok = match self.table.iter().find(|e| e.used && e.ip == ip && e.port == port) {
+                Some(e) => e.recent.room(self.per_source as usize, now),
+                None => self.free_entry(now).is_some(),
+            };
+            if !ok {
+                return Verdict::Source;
+            }
+        }
+        if !self.recent.room(self.total as usize, now) {
+            return Verdict::Total;
+        }
+        Verdict::Ok
+    }
+
+    /// A reply to this source went out now (after [`RateLimit::verdict`] gave [`Verdict::Ok`]).
+    pub fn record(&mut self, ip: [u8; 4], port: u16, now_ms: u64) {
+        let now = now_ms as u32;
+        if self.per_source != u16::MAX {
+            let i = match self.table.iter().position(|e| e.used && e.ip == ip && e.port == port) {
+                Some(i) => Some(i),
+                None => self.free_entry(now).inspect(|&i| self.table[i] = Entry { ip, port, recent: Recent::new(), used: true }),
+            };
+            if let Some(i) = i {
+                self.table[i].recent.push(now);
+            }
         }
         self.recent.push(now);
+    }
+
+    /// An entry a new source may take: an unused one, or one with no reply in the last 1000 ms
+    /// (its count can no longer limit anything).
+    fn free_entry(&self, now: u32) -> Option<usize> {
+        self.table.iter().position(|e| !e.used).or_else(|| self.table.iter().position(|e| e.recent.quiet(now)))
+    }
+
+    /// [`RateLimit::verdict`], then [`RateLimit::record`] if it allows; a drop is counted.
+    pub fn allow(&mut self, ip: [u8; 4], port: u16, now_ms: u64) -> bool {
+        if self.verdict(ip, port, now_ms) != Verdict::Ok {
+            self.dropped = self.dropped.saturating_add(1);
+            return false;
+        }
+        self.record(ip, port, now_ms);
         true
     }
+}
+
+/// What [`RateLimit::verdict`] decided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Ok,
+    /// Over the per-source limit, or a source the table cannot track now.
+    Source,
+    /// Over the total.
+    Total,
 }
 
 #[cfg(test)]
@@ -220,14 +256,38 @@ mod tests {
         assert!(r.allow(a, 5000, 1100));
         // Another port of the same host is another source.
         assert!(r.allow(a, 5001, 1100));
-        // Total cap across many sources.
+        // Total cap across sources the table holds: 10 sources, 6 each, in one second.
         let mut r: RateLimit<16> = RateLimit::new(10, 50);
-        let mut ok = 0;
-        for i in 0..100u16 {
-            if r.allow([10, 0, (i >> 8) as u8, i as u8], 6000, 0) {
-                ok += 1;
-            }
-        }
+        let ok = (0..60u16).filter(|&i| r.allow([10, 0, 0, (i % 10) as u8], 6000, i as u64)).count();
         assert_eq!(ok, 50);
+        assert_eq!(r.verdict([10, 0, 0, 1], 6000, 100), Verdict::Total, "the total, not the source");
+    }
+
+    #[test]
+    fn an_entry_is_reused_only_after_its_window_so_20_per_source_holds_for_any_number_of_sources() {
+        // Spec's answer on T-A1-42 (c), A1.10: a busy source among many keeps its count; a new
+        // source with no entry free (every entry had a reply in the last 1000 ms) is dropped as
+        // over the per-source limit, as its rate could not be kept.
+        let mut r: RateLimit<16> = RateLimit::new(20, 100);
+        let busy = [10, 0, 0, 200];
+        let mut busy_ok = 0;
+        for t in 0..40u64 {
+            // Each ms: the busy source and a new source, 40 new sources in all.
+            busy_ok += r.allow(busy, 1, t * 20) as usize;
+            r.allow([10, 0, 1, t as u8], 1, t * 20 + 1);
+        }
+        // 0-799 ms: within one second the busy source gets at most 20.
+        assert_eq!(busy_ok, 20, "the busy source was never evicted");
+        // 16 entries: the busy one and 15 new sources; the 16th new source has no entry free.
+        assert_eq!(r.verdict([10, 0, 2, 0], 1, 900), Verdict::Source);
+        // After a second with no reply an entry is free again.
+        assert_eq!(r.verdict([10, 0, 2, 0], 1, 1900), Verdict::Ok);
+        // A verdict records nothing.
+        let mut r: RateLimit<1> = RateLimit::new(1, 100);
+        for _ in 0..5 {
+            assert_eq!(r.verdict([1, 2, 3, 4], 1, 0), Verdict::Ok);
+        }
+        r.record([1, 2, 3, 4], 1, 0);
+        assert_eq!(r.verdict([1, 2, 3, 4], 1, 10), Verdict::Source);
     }
 }

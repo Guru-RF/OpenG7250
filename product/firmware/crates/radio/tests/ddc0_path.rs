@@ -432,3 +432,36 @@ fn t_b6_18_a_sample_size_other_than_0_or_24_stops_ddc0_with_a_reason() {
         assert_eq!(out.len(), 1, "size {good}: 24-bit packets");
     }
 }
+
+#[test]
+fn after_a_link_loss_ddc0_resumes_at_its_rate_and_frequency_with_the_counter_going_on_t_b5_17() {
+    // T-B5-17, its link-loss half (B5.4, B2.7): A streams DDC0 at 192 kS/s on 7.1 MHz; the link
+    // goes down (the session ends, LinkDown) and comes back; A's High Priority keepalive with run
+    // = 1 restarts the session: DDC0 resumes at the same set-up with no new frame written, the
+    // reader back on at 192 kS/s, and the port 1035 counter going on from before the loss.
+    let mut r = streaming();
+    r.stream(2);
+    let before = r.take_out();
+    assert_eq!(before.iter().map(|o| o.seq).collect::<Vec<_>>(), [0, 1]);
+    r.now += 10;
+    if let Some(e) = r.s.tick(r.now, true, false) {
+        r.d.session_event(&e);
+    }
+    assert!(!r.s.running(), "the link loss ends the session");
+    r.tick();
+    assert_eq!(r.fake.per_drdy, 0, "the reader stops with the session");
+    r.drdy(200);
+    r.tick();
+    assert!(r.take_out().is_empty(), "nothing while the link is down");
+    // The link is back: A's keepalive, run = 1 unchanged.
+    r.cnc(A, CnC::HighPriority, &hp(true, W1));
+    assert_eq!(r.status(), stream::RUNNING);
+    r.tick();
+    assert_eq!(r.fake.frames, vec![Setup { ksps: 192, word: W1 }], "the same set-up: no new frame");
+    assert_eq!(r.fake.per_drdy, 4, "192 kS/s again");
+    let first = r.fake.next;
+    r.stream(1);
+    let out = r.take_out();
+    assert_eq!((out.len(), out[0].to, out[0].seq), (1, A, 2), "the counter goes on");
+    assert_eq!(out[0].first, first, "no sample from before the loss");
+}
