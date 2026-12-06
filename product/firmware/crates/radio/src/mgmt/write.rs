@@ -52,6 +52,19 @@ pub(super) fn config_reply(stored: &[u8], p: &mut [u8]) -> Option<usize> {
 /// configuration that does not decode closes every band (u16::MAX, as `KeyPath::new` starts), the
 /// same failure as `record::band_limits_mw`'s 0 W (fail closed; fw review F4, N4).
 pub fn closed_bands(config: &[u8]) -> u16 {
+    #[allow(unused_mut)]
+    let mut m = closed_by_limits(config);
+    // 0123 (a): in a measurement build a band whose chain A TX low-pass bit is not confirmed
+    // (check 0.7) is not keyable; closed with the 0 W bands (fw-m2's review of a485738).
+    #[cfg(feature = "measurement")]
+    {
+        m |= crate::provisional_rf::closed_mask(&crate::provisional_rf::CHAIN_A_BIT);
+    }
+    m
+}
+
+/// The bands [`closed_bands`] closes for their power limits alone (0084 (a)).
+pub fn closed_by_limits(config: &[u8]) -> u16 {
     let Ok(c) = Config::decode(config) else {
         return u16::MAX;
     };
@@ -709,12 +722,15 @@ mod tests {
 
     #[test]
     fn closed_bands_from_the_built_in_and_the_c3_limits_0084() {
+        // A release build closes for the limits alone; a measurement build adds its own (0123).
+        #[cfg(not(feature = "measurement"))]
+        assert_eq!(closed_bands(&[0u8; 0]), closed_by_limits(&[0u8; 0]));
         let fifty = 1 << 9;
-        assert_eq!(closed_bands(&enc(&Config::factory())), fifty, "50 MHz: 0 W built in until P-PWR-2 (0079)");
+        assert_eq!(closed_by_limits(&enc(&Config::factory())), fifty, "50 MHz: 0 W built in until P-PWR-2 (0079)");
         let mut c = Config::factory();
         c.band_limit[4] = Some(0);
         c.band_limit[5] = Some(50);
-        assert_eq!(closed_bands(&enc(&c)), fifty | 1 << 4, "a C-3 limit of 0 closes its band; 5 W does not");
+        assert_eq!(closed_by_limits(&enc(&c)), fifty | 1 << 4, "a C-3 limit of 0 closes its band; 5 W does not");
         // C-3 lost: the radio sees 0 W on every band (mgmt_init::merged_config).
         let mut lost = Config::factory();
         for l in lost.band_limit.iter_mut().take(crate::record::TX_BANDS.len()) {

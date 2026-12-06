@@ -24,6 +24,12 @@ pub fn band_keyable(bits: &[Option<u8>; TX_BANDS.len()], band: usize) -> bool {
     bits.get(band).is_some_and(|b| b.is_some_and(|b| b <= 6))
 }
 
+/// The `tx_band` entries a measurement build closes (bit *i* for entry *i*): every band without a
+/// confirmed chain A bit (`mgmt::write::closed_bands`, so `KeyPath::set_closed_bands`).
+pub fn closed_mask(bits: &[Option<u8>; TX_BANDS.len()]) -> u16 {
+    (0..TX_BANDS.len()).filter(|&b| !band_keyable(bits, b)).fold(0, |m, b| m | 1 << b)
+}
+
 /// The provisional relay timing (0123 (a)):
 /// - P-RF-2: `t_settle` is the longest measured settle time + 10 % (rounded up), no re-command
 ///   before settled; a valid P-RF-2 in the stored set is used in its place;
@@ -95,5 +101,16 @@ mod tests {
         assert!(band_keyable(&bits, 2));
         assert!(!band_keyable(&bits, 3), "bit 7 is the T/R bit, never a filter");
         assert!(!band_keyable(&bits, 1) && !band_keyable(&bits, TX_BANDS.len()));
+        // The mask the key path gets: every band but the confirmed one closed; with nothing
+        // confirmed (this build), every band.
+        let all = (1u16 << TX_BANDS.len()) - 1;
+        assert_eq!(closed_mask(&bits), all & !(1 << 2));
+        assert_eq!(closed_mask(&CHAIN_A_BIT), all);
+        let open = crate::mgmt::write::closed_bands(&{
+            let mut b = [0u8; 256];
+            let n = g7250_proto::mgmt::payload::Config::factory().encode(&mut b).unwrap();
+            b[..n].to_vec()
+        });
+        assert_eq!(open, all, "a measurement build closes every band until check 0.7");
     }
 }
