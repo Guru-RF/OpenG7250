@@ -228,9 +228,25 @@ impl<const N: usize> DucFifo<N> {
     }
 }
 
+/// Whether the TX side lets the owner's DUC I&Q in (B10.7): record `tx` bits 1 and 4, or, in a
+/// measurement build while the measurement flag is set, the flag in place of bit 4 (0124 (a));
+/// record bit 4 itself stays 0. `measurement_flag` is always false in a release build. The other
+/// conditions (owner, update, the B10.6 refusals) are the caller's.
+pub fn iq_tx_ok(tx_bit1: bool, tx_bit4: bool, measurement_flag: bool) -> bool {
+    tx_bit1 && (tx_bit4 || measurement_flag)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_measurement_flag_counts_as_tx_bit_4_for_duc_iq_and_nothing_else_does_0124() {
+        assert!(iq_tx_ok(true, true, false), "a calibrated release");
+        assert!(!iq_tx_ok(true, false, false), "bit 4 = 0: discarded (T-B10-42)");
+        assert!(iq_tx_ok(true, false, true), "the flag in place of bit 4 (0124 (a))");
+        assert!(!iq_tx_ok(false, true, true) && !iq_tx_ok(false, false, true), "bit 1 (TX implemented) still needed");
+    }
 
     fn pkt(seq: u32) -> [u8; PACKET_LEN] {
         let mut p = [0u8; PACKET_LEN];

@@ -772,13 +772,34 @@ impl P2 {
             general: self.session.general,
             eer: self.key.duc().eer,
             tx_implemented: g7250_safety::tx::TX_IMPLEMENTED,
-            tx_calibrated: self.tx.calibrated(),
+            // 0124 (a): under the measurement flag DUC0 runs as if calibrated (record bit 4 stays 0).
+            tx_calibrated: self.tx.calibrated() || self.measurement_flag(),
             rate_ok: self.key.duc().rate_ok,
             bits_ok: self.key.duc().bits_ok,
         });
         let wb = stream::WbInputs { link_ok: self.link_ok, running: self.session.running(), update: self.update_in_progress, general: self.session.general, offered: WB_OFFERED };
         let mic = stream::microphone(self.update_in_progress, self.session.running(), self.link_ok);
         stream::register(stream::ddc0(&i), duc, mic, stream::wideband(&wb))
+    }
+
+    /// The measurement flag is set (0105): only a measurement build has one; a release build
+    /// never (0124 (a): it then counts as tx bit 4 for the owner's DUC I&Q only).
+    fn measurement_flag(&self) -> bool {
+        #[cfg(feature = "measurement")]
+        {
+            self.tx.measurement_active()
+        }
+        #[cfg(not(feature = "measurement"))]
+        {
+            false
+        }
+    }
+
+    /// The measurement flag cleared (0124 (a)): the DUC FIFO is emptied, and the owner's I&Q is
+    /// discarded again (duc_not_tx).
+    #[cfg(feature = "measurement")]
+    pub fn measurement_flag_cleared(&mut self) {
+        duc(|f| f.unkey());
     }
 
     /// Recompute `STREAM_STATUS` and push it to the owner on change (B8.2; Table B8-3).
@@ -1176,16 +1197,14 @@ impl P2 {
         } else if let [a, b, c, d, ..] = *p {
             self.gaps_1029.on(u32::from_be_bytes([a, b, c, d]));
         }
-        let ok = self.session.owner() == Some(from)
-            && !self.update_in_progress
-            && self.tx.record_tx_bit1()
-            && self.tx.record_tx_bit4()
-            && !self.key.duc().refused();
+        // B10.7; 0124 (a): in a measurement build the flag counts as tx bit 4 for the owner's I&Q.
+        let tx_ok = g7250_radio::duc_fifo::iq_tx_ok(self.tx.record_tx_bit1(), self.tx.record_tx_bit4(), self.measurement_flag());
+        let ok = self.session.owner() == Some(from) && !self.update_in_progress && tx_ok && !self.key.duc().refused();
         if !ok {
             self.duc_iq_ignored += 1;
             if self.session.owner() != Some(from) {
                 self.duc_foreign += 1;
-            } else if !self.tx.record_tx_bit1() || !self.tx.record_tx_bit4() {
+            } else if !tx_ok {
                 self.duc_not_tx += 1;
             }
             return;
