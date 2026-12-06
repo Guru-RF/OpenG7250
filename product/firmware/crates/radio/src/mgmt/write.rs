@@ -291,6 +291,40 @@ impl<W: Words> Server<W> {
         (Status::Ok, 5)
     }
 
+    /// `RF_PATH_TEST` (0125 (a); Table A1-2, Annex M, Annex P "Measurement build"): after the
+    /// framing group (17: a payload other than 2 bytes) and authentication, in the precedence of
+    /// Table A1-3: 58 during an update, 57 while a P2 session runs, 50 while armed or keyed; then
+    /// 48 while the measurement flag is set or with a T/R state other than 0 or 1. Frame 0 with
+    /// T/R state 0 ends the test state; each test state is logged with its frame, T/R state and
+    /// source (A1.7). The reply is the uptime, µs, at which the outputs changed (u64).
+    #[cfg(feature = "measurement")]
+    pub(super) fn rf_path_test(&mut self, src: Addr, payload: &[u8], ctx: &mut Ctx<'_>, p: &mut [u8]) -> (Status, usize) {
+        let now = ctx.now_ms;
+        let Ok([frame, tr]) = <[u8; 2]>::try_from(payload) else { return (Status::Malformed, 0) };
+        if ctx.update.in_progress() {
+            return (Status::UpdateInProgress, 0);
+        }
+        if ctx.p2_session {
+            return (Status::P2SessionRuns, 0);
+        }
+        if ctx.armed {
+            return (Status::Armed, 0);
+        }
+        if self.measurement_cap != 0 || tr > 1 {
+            return (Status::InvalidConfig, 0);
+        }
+        let Some(out) = ctx.rf_path.as_deref_mut() else { return (Status::UnknownCommand, 0) };
+        let (a, b, c, d) = ip(src.0);
+        let t = self.rf_path_state.request(frame, tr == 1, now, out);
+        if frame == 0 && tr == 0 {
+            self.log.push(now, format_args!("RF path test ended by {a}.{b}.{c}.{d}:{}", src.1));
+        } else {
+            self.log.push(now, format_args!("RF path test: chain A {frame:#04x}, T/R {} by {a}.{b}.{c}.{d}:{}", if tr == 1 { "TX" } else { "RX" }, src.1));
+        }
+        p[..8].copy_from_slice(&t.to_be_bytes());
+        (Status::Ok, 8)
+    }
+
     /// `SET_FIRST_SECRET` (A1.10): only in the one-time window while no secret is set.
     pub(super) fn set_first_secret(&mut self, src: Addr, payload: &[u8], ctx: &mut Ctx<'_>) -> (Status, usize) {
         let now = ctx.now_ms;
@@ -377,6 +411,8 @@ impl<W: Words> Server<W> {
             },
             #[cfg(feature = "measurement")]
             Command::SetMeasurementFlag => self.set_measurement_flag(src, req.payload, ctx, p),
+            #[cfg(feature = "measurement")]
+            Command::RfPathTest => self.rf_path_test(src, req.payload, ctx, p),
             Command::SetCalibration | Command::ClearCalibration => {
                 // Structure (17) is checked before authentication (0056). Then, in the Table
                 // A1-3 order, 58, 57, 50, and the values (48: an id outside Annex P, A1.12).

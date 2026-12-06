@@ -17,6 +17,9 @@ pub mod pushed;
 // 0123 (a): the provisional RF-path values of a measurement build; never in a release.
 #[cfg(feature = "measurement")]
 pub mod provisional_rf;
+// 0125 (a): RF_PATH_TEST, a measurement build only.
+#[cfg(feature = "measurement")]
+pub mod rf_path_test;
 pub mod record;
 pub mod reggate;
 pub mod regmap;

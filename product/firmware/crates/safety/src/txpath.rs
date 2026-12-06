@@ -22,6 +22,13 @@ pub const HOLD_MS: u64 = 10;
 /// named in the safe state, the one place that names RF pins.
 pub const PINS: [(Port, u8, bool); 6] = crate::safe_state::TX_PATH_PINS;
 
+/// Whether the check judges a pin of [`PINS`] during a test state of `RF_PATH_TEST` (Table
+/// A3-6b note; 0125): only the PA DAC's RESET (PB14, held low); not the T/R lines and PA10, which
+/// the test state sets. The bias channels 2, 7 and 8 stay judged ([`bias_mismatch`]).
+pub fn judged_in_rf_path_test(pin: (Port, u8)) -> bool {
+    pin == crate::safe_state::PA_DAC_RESET
+}
+
 /// Which comparison failed (A3.6b items 1 and 2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Comparison {
@@ -150,6 +157,17 @@ impl Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_test_state_of_rf_path_test_is_judged_by_pb14_and_the_bias_alone_0125() {
+        let judged: std::vec::Vec<(Port, u8)> = PINS.iter().map(|p| (p.0, p.1)).filter(|&p| judged_in_rf_path_test(p)).collect();
+        assert_eq!(judged, [crate::safe_state::PA_DAC_RESET]);
+        assert!(!judged_in_rf_path_test(crate::safe_state::CHAIN_A_OE));
+        assert!(crate::safe_state::TR_LINES.iter().all(|&p| !judged_in_rf_path_test(p)));
+        // PB14's safe level is low (the DAC held in reset), as the test state holds it.
+        assert!(PINS.contains(&(crate::safe_state::PA_DAC_RESET.0, crate::safe_state::PA_DAC_RESET.1, false)));
+        assert_eq!(bias_mismatch([0, 0, 0]), None);
+    }
 
     const M: Mismatch = Mismatch { port: PINS[1].0, pin: PINS[1].1, what: Comparison::PinLevel };
 

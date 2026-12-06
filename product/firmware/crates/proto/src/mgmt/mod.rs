@@ -69,10 +69,13 @@ pub enum Command {
     /// 0105, measurement builds only (a release answers 16): set or clear the operator's
     /// measurement flag with its power cap and drive cap.
     SetMeasurementFlag = 0x0070,
+    /// 0125, measurement builds only (a release answers 16): one unkeyed test state of chain A
+    /// and the T/R lines for the RF-path checks (protocol 0.7).
+    RfPathTest = 0x0071,
 }
 
 impl Command {
-    pub const ALL: [Command; 27] = [
+    pub const ALL: [Command; 28] = [
         Command::Identify,
         Command::GetStats,
         Command::GetChallenge,
@@ -100,6 +103,7 @@ impl Command {
         Command::ClearCalibration,
         Command::GetSensorsRaw,
         Command::SetMeasurementFlag,
+        Command::RfPathTest,
     ];
 
     pub fn from_u16(v: u16) -> Option<Command> {

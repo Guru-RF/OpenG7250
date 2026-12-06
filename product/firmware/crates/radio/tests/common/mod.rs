@@ -29,6 +29,8 @@ pub fn ctx<'a>(now_ms: u64, identify: &'a Identify<'a>, rng: &'a mut dyn FnMut(&
         c3_lost: false,
         update,
         sensors_raw: &[],
+        #[cfg(feature = "measurement")]
+        rf_path: None,
         prx2_candidates: false,
     }
 }

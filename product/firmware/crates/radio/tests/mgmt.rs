@@ -121,11 +121,14 @@ struct World {
     rng_fails: bool,
     /// The board's GET_SENSORS_RAW reply (0098).
     sensors_raw: Vec<u8>,
+    /// RF_PATH_TEST (0125): the board drives the outputs, and what it did (`None`: back to safe).
+    rf_on: bool,
+    rf_log: Vec<Option<(u8, bool)>>,
 }
 
 impl World {
     fn new() -> Self {
-        World { id: Identify { model: b"G7250", mac: [2, 0, 0, 0, 0x72, 0x50], versions: [1, 0, 44, 1, 1], active_level: 1, ..Default::default() }, n: 0, secret: None, p2: false, armed: false, c3_lost: false, prx2_candidates: false, up: Model::default(), config: vec![1, 1, 0], own: OWN, flags: 0, rng_fails: false, sensors_raw: Vec::new() }
+        World { id: Identify { model: b"G7250", mac: [2, 0, 0, 0, 0x72, 0x50], versions: [1, 0, 44, 1, 1], active_level: 1, ..Default::default() }, n: 0, secret: None, p2: false, armed: false, c3_lost: false, prx2_candidates: false, up: Model::default(), config: vec![1, 1, 0], own: OWN, flags: 0, rng_fails: false, sensors_raw: Vec::new(), rf_on: false, rf_log: Vec::new() }
     }
     fn call(&mut self, srv: &mut Server, src: ([u8; 4], u16), d: &[u8], now: u64) -> Option<(u32, Status, Vec<u8>)> {
         let mut n = self.n;
@@ -135,6 +138,21 @@ impl World {
             *c = [n; 16];
             !fails
         };
+        #[cfg(feature = "measurement")]
+        struct Board<'b>(&'b mut Vec<Option<(u8, bool)>>, u64);
+        #[cfg(feature = "measurement")]
+        impl g7250_radio::rf_path_test::Outputs for Board<'_> {
+            fn set(&mut self, frame: u8, tx: bool) -> u64 {
+                self.0.push(Some((frame, tx)));
+                self.1 * 1000 + 7
+            }
+            fn safe(&mut self) -> u64 {
+                self.0.push(None);
+                self.1 * 1000 + 9
+            }
+        }
+        #[cfg(feature = "measurement")]
+        let mut board = Board(&mut self.rf_log, now);
         let mut ctx = Ctx {
             own_ip: self.own,
             own_mask: MASK,
@@ -145,6 +163,8 @@ impl World {
             c3_lost: self.c3_lost,
             prx2_candidates: self.prx2_candidates,
             sensors_raw: &self.sensors_raw,
+            #[cfg(feature = "measurement")]
+            rf_path: if self.rf_on { Some(&mut board) } else { None },
             ..common::ctx(now, &self.id, &mut rng, &mut self.up)
         };
         let mut out = [0u8; mgmt::MAX_REPLY];
@@ -1869,9 +1889,16 @@ fn set_measurement_flag_in_a_release_is_an_unknown_command_0105() {
             assert_eq!((st, reply.len()), (Status::UnknownCommand, 0), "unsigned, {payload:?}");
         }
     }
+    // 0125: RF_PATH_TEST (0x0071) likewise, its 2-byte form and any other.
+    for payload in [&[0x41, 1][..], &[0, 0][..], &[][..], &[1, 2, 3][..]] {
+        id += 10;
+        t += 250;
+        let (st, reply) = authed(&mut w, &mut s, HOST, id, Command::RfPathTest, payload, t);
+        assert_eq!((st, reply.len()), (Status::UnknownCommand, 0), "RF_PATH_TEST signed, {payload:?}");
+    }
     assert!(s.take_effects().is_empty());
     let log: Vec<String> = log_texts(&mut w, &mut s, 60_000);
-    assert!(!log.iter().any(|l| l.contains("measurement")), "nothing logged about it: {log:?}");
+    assert!(!log.iter().any(|l| l.contains("measurement") || l.contains("RF path test")), "nothing logged about it: {log:?}");
 }
 
 #[test]
@@ -2012,4 +2039,61 @@ fn get_sensors_raw_agrees_with_g7250ctl_byte_for_byte_0098() {
     let (id, st, p) = w.call(&mut s, HOST, &req(7, Command::GetSensorsRaw, &[]), 0).unwrap();
     assert_eq!((id, st), (7, Status::Ok));
     assert_eq!(p.as_slice(), &CTL_SENSORS_RAW_EXAMPLE[..], "the reply ctl reads");
+}
+
+/// 0125 (a): RF_PATH_TEST, measurement builds only: the framing group (17), then 58, 57, 50, then
+/// 48 while the flag is set or with a T/R state other than 0 or 1; the test state with its log
+/// line and the uptime of the change; frame 0 with T/R 0 ends it; any request but RF_PATH_TEST
+/// and the reads ends it; a build whose board cannot drive the outputs, and a release, answer 16.
+#[cfg(feature = "measurement")]
+#[test]
+fn rf_path_test_statuses_test_state_and_its_ends_0125() {
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    s.network_up(0);
+    // Without the board's outputs: unknown, as in a release.
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::RfPathTest, &[0x41, 0], 1000).0, Status::UnknownCommand);
+    w.rf_on = true;
+    // A payload other than 2 bytes: 17, before authentication.
+    assert_eq!(w.call(&mut s, HOST, &req(20, Command::RfPathTest, &[0x41]), 2000).unwrap().1, Status::Malformed);
+    assert_eq!(w.call(&mut s, HOST, &req(21, Command::RfPathTest, &[0x41, 0, 0]), 2100).unwrap().1, Status::Malformed);
+    // In the precedence of Table A1-3: 57 before 50.
+    w.p2 = true;
+    w.armed = true;
+    assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::RfPathTest, &[0x41, 0], 3000).0, Status::P2SessionRuns);
+    w.p2 = false;
+    assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::RfPathTest, &[0x41, 0], 4000).0, Status::Armed);
+    w.armed = false;
+    assert_eq!(authed(&mut w, &mut s, HOST, 50, Command::RfPathTest, &[0x41, 2], 5000).0, Status::InvalidConfig, "T/R state 2");
+    assert!(w.rf_log.is_empty(), "nothing driven by a refusal");
+    // A test state: chain A 0x41, T/R at their transmit levels; the reply is the uptime of the change.
+    let (st, r) = authed(&mut w, &mut s, HOST, 60, Command::RfPathTest, &[0x41, 1], 6000);
+    assert_eq!((st, r.as_slice()), (Status::Ok, &(6_001_007u64).to_be_bytes()[..]));
+    assert_eq!(w.rf_log, [Some((0x41, true))]);
+    assert!(s.rf_path_active());
+    // Reads leave it standing; GET_CHALLENGE too (the next RF_PATH_TEST needs one).
+    w.call(&mut s, HOST, &req(70, Command::Identify, &[]), 7000).unwrap();
+    w.call(&mut s, HOST, &req(71, Command::GetConfig, &[]), 7100).unwrap();
+    assert!(s.rf_path_active() && w.rf_log.len() == 1);
+    // While the flag would be set: 48. (The flag needs its own command, which ends the test state
+    // first: any request but RF_PATH_TEST and the reads.)
+    let (st, _) = authed(&mut w, &mut s, HOST, 80, Command::SetMeasurementFlag, &[0, 0, 0x13, 0x88, 10], 8000);
+    assert_eq!(st, Status::Ok);
+    assert_eq!(w.rf_log.last(), Some(&None), "SET_MEASUREMENT_FLAG ended the test state");
+    assert!(!s.rf_path_active());
+    assert_eq!(authed(&mut w, &mut s, HOST, 90, Command::RfPathTest, &[0x41, 0], 9000).0, Status::InvalidConfig, "flag set");
+    assert_eq!(authed(&mut w, &mut s, HOST, 100, Command::SetMeasurementFlag, &[0, 0, 0, 0, 0], 10000).0, Status::Ok);
+    // Frame 0 with T/R 0 ends it.
+    authed(&mut w, &mut s, HOST, 110, Command::RfPathTest, &[0x02, 0], 11000);
+    let n = w.rf_log.len();
+    let (st, r) = authed(&mut w, &mut s, HOST, 120, Command::RfPathTest, &[0, 0], 12000);
+    assert_eq!((st, r.as_slice()), (Status::Ok, &(12_001_009u64).to_be_bytes()[..]));
+    assert_eq!(&w.rf_log[n..], [None]);
+    assert!(!s.rf_path_active());
+    // Each test state is logged with its frame, T/R state and source.
+    let log = w.call(&mut s, HOST, &req(130, Command::ReadLog, &[0, 0, 0, 0]), 13000).unwrap().2;
+    let texts: Vec<_> = mgmt::payload::log_entries(&log).map(|e| String::from_utf8(e.unwrap().text.to_vec()).unwrap()).collect();
+    assert!(texts.iter().any(|t| t.starts_with("RF path test: chain A 0x41, T/R TX by ")), "{texts:?}");
+    assert!(texts.iter().any(|t| t.starts_with("RF path test ended by ")), "{texts:?}");
 }

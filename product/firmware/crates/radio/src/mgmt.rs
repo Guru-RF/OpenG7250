@@ -354,6 +354,10 @@ pub struct Ctx<'a> {
     /// The `GET_SENSORS_RAW` reply as the board encoded it from the sensor words it holds
     /// (0098); empty with no reading yet.
     pub sensors_raw: &'a [u8],
+    /// The board's outputs of `RF_PATH_TEST` (0125), measurement builds only; `None` where the
+    /// board cannot drive them, and the command is then unknown (16), as in a release.
+    #[cfg(feature = "measurement")]
+    pub rf_path: Option<&'a mut dyn crate::rf_path_test::Outputs>,
 }
 
 #[derive(Clone, Copy)]
@@ -415,6 +419,9 @@ pub struct Server<W = [u64; logring::WORDS]> {
     /// The flag's drive cap, 0-255 (0105 as amended, a321d95); 0 with no flag.
     #[cfg(feature = "measurement")]
     measurement_drive_cap: u8,
+    /// The test state of `RF_PATH_TEST` (0125), measurement builds only.
+    #[cfg(feature = "measurement")]
+    rf_path_state: crate::rf_path_test::TestState,
     /// The challenge the current authenticated request used (`CHANGE_SECRET` mask, Table M-1).
     used_challenge: [u8; 16],
     /// Effects of the last request for the board (store, network, reset), in order.
@@ -528,6 +535,8 @@ impl<W: logring::Words> Server<W> {
             addr_of_mut!((*p).measurement_set_once).write(false);
             #[cfg(feature = "measurement")]
             addr_of_mut!((*p).measurement_drive_cap).write(0);
+            #[cfg(feature = "measurement")]
+            addr_of_mut!((*p).rf_path_state).write(crate::rf_path_test::TestState::new());
             addr_of_mut!((*p).used_challenge).write([0; 16]);
             addr_of_mut!((*p).effects).write(heapless::Vec::new());
             addr_of_mut!((*p).log).write(Log(ring));
@@ -538,7 +547,27 @@ impl<W: logring::Words> Server<W> {
     /// pattern names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let Server { repeat: _, challenges: _, fails: _, per_source: _, identify_all: _, identify_off_subnet: _, net_up_ms: _, window_used: _, stats: _, writer: _, writer_executing: _, own: _, more: _, reset_pending: _, #[cfg(feature = "measurement")] measurement_cap: _, #[cfg(feature = "measurement")] measurement_set_once: _, #[cfg(feature = "measurement")] measurement_drive_cap: _, used_challenge: _, effects: _, log: _ } = s;
+        let Server { repeat: _, challenges: _, fails: _, per_source: _, identify_all: _, identify_off_subnet: _, net_up_ms: _, window_used: _, stats: _, writer: _, writer_executing: _, own: _, more: _, reset_pending: _, #[cfg(feature = "measurement")] measurement_cap: _, #[cfg(feature = "measurement")] measurement_set_once: _, #[cfg(feature = "measurement")] measurement_drive_cap: _, #[cfg(feature = "measurement")] rf_path_state: _, used_challenge: _, effects: _, log: _ } = s;
+    }
+
+    /// Every pass (0125): the test state of `RF_PATH_TEST` ends 2 s after its last request. True
+    /// if it ended now.
+    #[cfg(feature = "measurement")]
+    pub fn rf_path_poll(&mut self, now_ms: u64, out: &mut dyn crate::rf_path_test::Outputs) -> bool {
+        self.rf_path_state.poll(now_ms, out)
+    }
+
+    /// A session start, a fault entry (0125): the test state ends. True if one stood.
+    #[cfg(feature = "measurement")]
+    pub fn rf_path_end(&mut self, out: &mut dyn crate::rf_path_test::Outputs) -> bool {
+        self.rf_path_state.end(out)
+    }
+
+    /// Whether a test state of `RF_PATH_TEST` stands (0125): the TX path check judges only PB14
+    /// and the bias channels then (`txpath::judged_in_rf_path_test`).
+    #[cfg(feature = "measurement")]
+    pub fn rf_path_active(&self) -> bool {
+        self.rf_path_state.active()
     }
 
     /// The measurement flag's cap in mW PEP, 0 with no flag (0105).
@@ -650,9 +679,21 @@ impl<W: logring::Words> Server<W> {
         };
         self.stats.mgmt_requests += 1;
         let cmd = req.command.unwrap();
-        // 0105: a release does not know SET_MEASUREMENT_FLAG: 16, as any unknown command. Its
-        // handler and state are in a measurement build only (feature `measurement`).
-        if cmd == Command::SetMeasurementFlag && !cfg!(feature = "measurement") {
+        // 0125: any request but RF_PATH_TEST and the reads ends a test state, whatever its answer.
+        #[cfg(feature = "measurement")]
+        if crate::rf_path_test::ends_test_state(cmd) {
+            if let Some(o) = ctx.rf_path.as_deref_mut() {
+                self.rf_path_state.end(o);
+            }
+        }
+        // 0105, 0125: a release does not know SET_MEASUREMENT_FLAG nor RF_PATH_TEST: 16, as any
+        // unknown command. Their handlers and state are in a measurement build only (feature
+        // `measurement`); RF_PATH_TEST also needs the board's outputs.
+        #[cfg(feature = "measurement")]
+        let no_rf_path = cmd == Command::RfPathTest && ctx.rf_path.is_none();
+        #[cfg(not(feature = "measurement"))]
+        let no_rf_path = false;
+        if (matches!(cmd, Command::SetMeasurementFlag | Command::RfPathTest) && !cfg!(feature = "measurement")) || no_rf_path {
             if !self.source_ok(src, false, ctx) || !self.rate_ok(src, false, ctx) {
                 return None;
             }
