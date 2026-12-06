@@ -177,3 +177,38 @@ radio. The first key on a radio waits for the last four gates.
   report "no SEND" as lock evidence only.
 - `SAFETY.md` and `CHANGELOG.md` change with each step: the hazard rows, and what only the radio
   can show.
+
+## 5. The run-time TX path on the host, what is left (2026-12-07)
+
+The coordinator's order: 0115 (a)'s run-time TX path, host side, as far as no HIS fact or
+measurement blocks it, behind the locks (`BoardRf::key` keys nothing; both `main.rs` assertions
+stay); each step its own commit. Checked against the analysis §1 to §5 at fw/v2-m1 f5e9e47.
+
+**Already built** (no step needed): step 1 (§1); all of §2 that needs no board value (unit ids only,
+board and "—" ids 48, statuses 57/50/58, `SENSOR_VALID` bits, the per-band laws with the
+safety core's included, 62 and `NOT_CALIBRATED` until the set holds a value, P-PWR-5 under the
+flag; T-A1-63, -64, -75, -102, -105, -106 as host tests); step 2's order and its refusal
+(`keyseq`); step 3's points 1, 3 and 5; step 4's rules and host tests (`drive_in_force`, the four
+bounds at once, CWX on the same path, REDUCE and the UNKEY backstop).
+
+**Steps now, each its own commit:**
+
+- **H1. Boundary mutation over the TX path** (section 4's rule, never run on this tree's TX path
+  as a whole): `tools/boundary_mut.py run safety` in a work tree of its own, then radio's TX-path
+  files (`calset`, `regmap`'s limits, `mgmt/write`'s caps). Each surviving mutant in non-test code
+  gets a boundary test (the value, one below, one above), or is written down as equivalent with
+  the reason. One commit per module.
+- **H2. The tool's site list**: `boundary_mut.py` counts `src/keypath/tests/radio.rs`, test code
+  in a `tests` folder under `src`, as sites (26 of 124 in safety); skip it, as its other test code.
+- **H3. `SensorCal::from_entries`**: the unused stub of §2 (it returns `None`; the laws come from
+  `calset::sensor_cal_for`) goes, with the note in section 1 above.
+
+**What blocks the rest:**
+
+| Part | Blocked by |
+|---|---|
+| Step 2: `BoardRf::key` and `unkey` writing the A3.9a order; the bias settle inside B10.5's key latency (host test) | `keyseq::FACTS`: SEND, the chain B TX bits, the FPGA enable's bits in byte 0, HIS question 3; the bias settle time (HIS-12); then ON8ST's go and a review to remove the first `main.rs` assertion |
+| Step 3: points 2 (the receive state per DDC0 frequency) and 4 (the relay actuator) | P-RF-1's filter plan (HIS-07), the chain B bit meanings (HIS 85); P-RF-2 and P-RF-3 measured (protocol 4) |
+| Step 4: DAC channel 1 from `drive_in_force`, the DUC sample scale, the PEP estimate | step 2's pins (SPI2, the PA DAC) and the FPGA bus gate (HIS 80) |
+| The build's board values of the freeze rule (`BUILD_P_*`), so bit 4 on a unit | the measurements on the radio, by a spec change (0094 (b)); then the second `main.rs` assertion |
+| ATU and antenna relays | P-ATU-1, P-ANT-1 (0122) |
