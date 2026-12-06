@@ -53,9 +53,15 @@ them is of the 74HC595 kind (HYPOTHESIS).
   - Idle level: PA11 high between frames (MEDIUM: inferred from the level the
     factory image leaves it at; not observed on the hardware, not in a
     datasheet).
-  - For the product: raise PA11 only after the last bit of a frame has left
-    SPI1 (end of transfer), and keep PA10 high until a frame with bit 7 clear
-    has been latched, so an edge before then cannot drive a relay or bit 7.
+  - Shared lines: SCK PG11 and MOSI PD7 also serve chain B and the ATU
+    latches. Whether chain A's register also shifts in the bits of those
+    transfers is **not known**; if it does, a rising edge of PA11 latches
+    whatever byte was shifted last, bit 7 included.
+  - For the product: give PA11 a rising edge only directly after a chain A
+    frame, once its last bit has left SPI1 (end of transfer), with no other
+    SPI1 transfer in between; and keep PA10 high until a frame with bit 7
+    clear has been latched, so an edge before then cannot drive a relay or
+    bit 7.
   - Radio checks (`90-needs-hardware.md`): the part marking from a board photo
     (its datasheet then settles the edge); the edge and the bit order with
     bits 0–6 only.
