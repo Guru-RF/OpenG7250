@@ -747,26 +747,33 @@ impl<W: logring::Words> Server<W> {
 
     fn rate_ok(&mut self, src: Addr, identify: bool, ctx: &Ctx<'_>) -> bool {
         let now = ctx.now_ms;
-        // 20 replies per second per source (mg_rate_drop), then the caps on IDENTIFY in all and
-        // from outside the subnet (mg_cap_drop; A1.10; Table M-6).
-        if !self.per_source.allow(src.0, src.1, now) {
+        // 20 replies per second per source (mg_rate_drop), then the caps (mg_cap_drop): 100 in
+        // all, and of these IDENTIFY 50 in all and of those 10 from outside the subnet (A1.10
+        // "Total reply caps"; Table M-6; 402ecbd8). Each limit counts replies sent: a request
+        // dropped by one takes no place under the others, and is counted once.
+        use g7250_proto::ratelimit::Verdict;
+        let inside = netcfg::own_subnet(ctx.own_ip, ctx.own_mask, src.0);
+        let v = self.per_source.verdict(src.0, src.1, now);
+        if v == Verdict::Source {
             self.stats.mgmt_dropped_rate += 1;
             self.stats.drop_port[6] += 1;
             return false;
         }
-        let mut ok = true;
-        if identify {
-            ok = self.identify_all.allow([0; 4], 0, now);
-            let inside = netcfg::own_subnet(ctx.own_ip, ctx.own_mask, src.0);
-            if ok && !inside {
-                ok = self.identify_off_subnet.allow([0; 4], 0, now);
-            }
-        }
+        let ok = v == Verdict::Ok
+            && (!identify || (self.identify_all.verdict([0; 4], 0, now) == Verdict::Ok && (inside || self.identify_off_subnet.verdict([0; 4], 0, now) == Verdict::Ok)));
         if !ok {
             self.stats.mgmt_dropped_cap += 1;
             self.stats.drop_port[6] += 1;
+            return false;
         }
-        ok
+        self.per_source.record(src.0, src.1, now);
+        if identify {
+            self.identify_all.record([0; 4], 0, now);
+            if !inside {
+                self.identify_off_subnet.record([0; 4], 0, now);
+            }
+        }
+        true
     }
 
     fn reply(&mut self, out: &mut [u8; mgmt::MAX_REPLY], id: u32, command: u16, status: Status, payload: &[u8]) -> Option<usize> {

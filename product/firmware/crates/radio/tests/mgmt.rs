@@ -2431,3 +2431,56 @@ fn set_config_while_armed_with_no_item_that_drops_the_arm_is_50_and_changes_noth
     assert_eq!(authed(&mut w, &mut s, HOST, 230, Command::SetConfig, &b[..n], 23_000).0, Status::Ok);
     assert!(matches!(s.take_effects().as_slice(), [Effect::SetConfig(..)]));
 }
+
+#[test]
+fn reply_caps_count_replies_sent_and_each_drop_once_t_a1_42() {
+    // T-A1-42 (A1.10 "Total reply caps", 402ecbd8; Table M-6): every limit counts replies sent; a
+    // request dropped by one limit takes no place under the others and is counted once,
+    // mg_rate_drop for the per-source limit, mg_cap_drop for a total cap.
+    let src = |i: u16| ([192, 168, 1, 100 + (i % 10) as u8], 40000 + i);
+    // (b) Ten sources inside the subnet, ten IDENTIFY each within 0.5 s: 50 replies, 50 drops by
+    // the IDENTIFY cap; the 100/s total still has 50 places for the rest: three other hosts' 16
+    // GET_STATS each all get replies.
+    let mut s = Server::new();
+    let mut w = World::new();
+    s.network_up(0);
+    let mut sent = 0;
+    for k in 0..100u16 {
+        sent += w.call(&mut s, src(k % 10), &req(1000 + k as u32, Command::Identify, &[]), k as u64 * 5).is_some() as usize;
+    }
+    assert_eq!((sent, s.stats.mgmt_dropped_cap, s.stats.mgmt_dropped_rate), (50, 50, 0));
+    let mut other = 0;
+    for k in 0..48u16 {
+        let h = ([192, 168, 1, 50 + (k % 3) as u8], 50000);
+        other += w.call(&mut s, h, &req(2000 + k as u32, Command::GetStats, &[]), 500 + k as u64).is_some() as usize;
+    }
+    assert_eq!(other, 48, "50 places stay free for everything else");
+    // (a) Above the 100/s total: mg_cap_drop, not mg_rate_drop. Six sources, 20 GET_STATS each
+    // within one second (none over its 20).
+    let mut s = Server::new();
+    s.network_up(0);
+    let mut sent = 0;
+    for k in 0..120u16 {
+        sent += w.call(&mut s, ([192, 168, 1, 60 + (k % 6) as u8], 50000), &req(3000 + k as u32, Command::GetStats, &[]), k as u64 * 5).is_some() as usize;
+    }
+    assert_eq!((sent, s.stats.mgmt_dropped_cap, s.stats.mgmt_dropped_rate), (100, 20, 0));
+    // Outside the subnet IDENTIFY gets at most 10 per second, the excess in mg_cap_drop.
+    let mut s = Server::new();
+    s.network_up(0);
+    let mut sent = 0;
+    for k in 0..30u16 {
+        sent += w.call(&mut s, ([10, 9, 8, 7], 40000 + k), &req(4000 + k as u32, Command::Identify, &[]), k as u64 * 10).is_some() as usize;
+    }
+    assert_eq!((sent, s.stats.mgmt_dropped_cap), (10, 20));
+    // 200 sources inside the subnet at 10/s each for one second (2000 IDENTIFY): at most 50
+    // replies, every request either answered or counted once.
+    let mut s = Server::new();
+    s.network_up(0);
+    let mut sent = 0;
+    for k in 0..2000u32 {
+        let i = (k % 200) as u16;
+        sent += w.call(&mut s, ([192, 168, 1, 100 + (i % 100) as u8], 40000 + i), &req(10_000 + k, Command::Identify, &[]), k as u64 / 2).is_some() as u64;
+    }
+    assert!(sent <= 50, "{sent}");
+    assert_eq!(sent + s.stats.mgmt_dropped_cap + s.stats.mgmt_dropped_rate, 2000);
+}
