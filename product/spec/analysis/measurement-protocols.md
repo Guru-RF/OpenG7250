@@ -394,7 +394,8 @@ Checks:
 - 2.3-d every `tx_band` entry with a maximum above 0 W is measured, with five drive points each,
   and a 0 W entry (50 MHz until P-PWR-2) is named, not keyed and not missing, as in 6.2-d. With
   *n* = `tx_band_count`, the 0 W entry's set is that of the highest band measured, marked
-  `"copied_from"` with that band's index (a protocol choice, O5); protocol 5's 50 MHz step checks
+  `"copied_from"` with that band's index (a protocol choice, O5, confirmed by ON8ST on
+  2026-12-06); protocol 5's 50 MHz step checks
   it (5-sen1);
 - 2.3-c if 2.3-a fails on a band, the formula does not fit there. The protocol stops, and the
   readings go to ON8ST (0097: a table of points for the safety core is then decided with the
@@ -687,7 +688,8 @@ about 10.5 %); 6.2-d every `tx_band` entry with a maximum above 0 W has points, 
 (50 MHz until P-PWR-2) is named, not missing; 6.2-e the rules of Table P-4 (2 to 32 points per
 set, drives increasing, 1 or `tx_band_count` sets); with one set per band (6.2-c), the 0 W
 entry's set is that of the highest band measured, marked `"copied_from"` with that band's index
-(as 2.3-d; a protocol choice, O5), so there are `tx_band_count` sets;
+(as 2.3-d; a protocol choice, O5, confirmed by ON8ST on 2026-12-06), so there are
+`tx_band_count` sets;
 6.2-c the sets of all bands within 5 % of their mean at every point gives *n* = 1; otherwise one
 set per band.
 
@@ -720,15 +722,15 @@ set per band.
 - **O5 — Choices of this protocol for ON8ST to confirm.** Confirmed by ON8ST on 2026-12-06
   (relayed by the openg7250 session): `P_rf_off` equal to P-SEN-3's threshold (4 step 5), and the
   per-channel bias targets of 6.1, from the PA rating in HIS-12, typed in by the operator as
-  `target_ma`. Kept as recommended earlier (`analysis/on-answer-sheet.md` sections C and D;
+  `target_ma`; and a 0 W entry's per-band P-SEN-1 and P-PWR-1 sets copied from the highest band
+  measured (`"copied_from"`), checked at protocol 5's 50 MHz step (2.3-d, 6.2-e, 5-sen1: the
+  forward reading within 5 % of the wattmeter, else stop; ctl's rehearsal). Kept as recommended earlier (`analysis/on-answer-sheet.md` sections C and D;
   `analysis/r1.0-readiness.md` row 4): the margins (0.3 V, 5 °C, 10 %, 6 dB),
   *c2* = 50.0 (2.1), the −43 dBc harmonic level at 50 MHz, the fit tolerances (5 %, 10 %), the
   4-count idle limit of 1.2-a, the 50 ms settle time of a key (0.5), the I&Q feed each test declares while it holds PTT in the
   keyed stage (0.2), and the under-voltage sweep
   below the supply range (0.2). Still to confirm: the 50 MHz compression judged against a fit of
-  the low-drive rows (5); a 0 W entry's per-band P-SEN-1 set copied from the highest band
-  measured, checked at protocol 5's 50 MHz step (2.3-d, 5-sen1; ctl's rehearsal, 2026-12-06), and
-  the same for P-PWR-1's per-band sets (6.2-e). None is taken from a source; each is a bench choice.
+  the low-drive rows (5). None is taken from a source; each is a bench choice.
 - **O6 — P-SEN-5's sets.** Table P-4 (0106) gives P-SEN-5 "per set" values, and "per set" there
   means one set per `tx_band` entry, which does not fit a receive level. ctl proposes sets by
   receive frequency range: `{sets: [{start_hz, stop_hz, level_fs_cdbm}]}`, one `measure rxlevel`
