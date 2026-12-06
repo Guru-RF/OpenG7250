@@ -583,7 +583,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [
     "sensor.set",
@@ -3217,7 +3218,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [],
    "pending": [],
@@ -7797,7 +7799,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [
     "hw.observe"
@@ -8327,7 +8330,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [],
    "pending": [
@@ -8353,7 +8357,8 @@
    "scope": "v1.0",
    "target": "needs-radio",
    "also": [
-    "host"
+    "host",
+    "emulator"
    ],
    "needs": [],
    "pending": [],
@@ -9024,7 +9029,8 @@
    "scope": "v1.0",
    "target": "host",
    "also": [
-    "needs-radio"
+    "needs-radio",
+    "emulator"
    ],
    "needs": [],
    "pending": [],

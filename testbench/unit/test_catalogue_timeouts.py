@@ -27,5 +27,16 @@ class Timeouts(unittest.TestCase):
             self.assertGreaterEqual(r[tid].get("timeout_s", 30), waits * STORE_BY_S + 120, tid)
 
 
+class RfLogAlso(unittest.TestCase):
+    """openg7250, 6 Dec 2026: the rf.log rows keep their target and list the emulator in also."""
+
+    def test_the_rf_log_rows(self):
+        r = rows()
+        for tid, target in (("T-A1-29", "needs-radio"), ("T-A3-13", "needs-radio"), ("T-B10-13", "needs-radio"),
+                            ("T-B10-39", "needs-radio"), ("T-B10-40", "needs-radio"), ("T-B11-13", "host")):
+            self.assertEqual(r[tid]["target"], target, tid)
+            self.assertIn("emulator", r[tid]["also"], tid)
+
+
 if __name__ == "__main__":
     unittest.main()

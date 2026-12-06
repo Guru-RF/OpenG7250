@@ -545,6 +545,12 @@ UNCOVERED = [
 ]
 
 
+# rf.log rows (openg7250, 6 Dec 2026): needs-radio stays the target (the RF timing they judge is the radio's in the
+# end); "emulator" in also, so an emulator that offers rf.log runs them as well. They need only rf.log beyond what the
+# emulator has (T-A1-29 sensor.set too).
+RFLOG_ALSO = {"T-A1-29", "T-A3-13", "T-B10-13", "T-B10-39", "T-B10-40", "T-B11-13"}
+
+
 # Tests that need more than the 30 s default (radio time; the emulator runner enforces it in
 # emulated time with a wall cap of 30 x timeout_s + 120 s).
 TIMEOUTS: dict[str, int] = {
@@ -588,6 +594,8 @@ def main() -> int:
                 c["notes"] = c["notes"] + v
             else:
                 c[k] = v
+        if t["id"] in RFLOG_ALSO and "emulator" not in c["also"]:
+            c["also"] = c["also"] + ["emulator"]
         if t["id"] in COVERS:
             c["covers"] = COVERS[t["id"]]
         if t["id"] in TIMEOUTS:
