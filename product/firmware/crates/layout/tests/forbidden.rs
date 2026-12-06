@@ -170,15 +170,28 @@ fn code_lines() -> Vec<(PathBuf, String)> {
 
 #[test]
 fn only_the_key_path_calls_the_rf_hooks() {
-    // docs/tx-lock-audit.md: Keyer::key needs a KeyPermit, but cw_element and atu_step do not;
-    // they are called only by g7250_safety::keypath, between a successful key and the unkey.
-    // Any other caller would bypass the key path.
+    // docs/tx-lock-audit.md: Keyer::key needs a KeyPermit, but cw_element, atu_step, atu_result
+    // and atu_recall do not; they are called only by g7250_safety::keypath, between a successful
+    // key and the unkey (atu_recall at the key, after the permit). Any other caller would bypass
+    // the key path. Every method of the Keyer trait is in the list, so a new hook cannot go
+    // unscanned (fw-m2's audit of bc2f62f, A5).
+    const HOOKS: &[&str] = &["key", "cw_element", "atu_step", "atu_result", "atu_recall"];
+    let keypath = std::fs::read_to_string(firmware_root().join("crates/safety/src/keypath.rs")).unwrap();
+    let start = keypath.find("pub trait Keyer").expect("the Keyer trait");
+    let body = &keypath[start..start + keypath[start..].find("\n}\n").expect("the end of the Keyer trait")];
+    let mut methods = Vec::new();
+    for (i, _) in body.match_indices("fn ") {
+        let name: String = body[i + 3..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        methods.push(name);
+    }
+    assert_eq!(methods, HOOKS, "every Keyer method is scanned below");
     for (f, code) in code_lines() {
         if f.ends_with("crates/safety/src/keypath.rs") {
             continue;
         }
-        for call in [".key(&", ".cw_element(", ".atu_step("] {
-            assert!(!code.contains(call), "{} calls an RF hook outside the key path: {code}", f.display());
+        for h in HOOKS {
+            let call = if *h == "key" { ".key(&".to_string() } else { format!(".{h}(") };
+            assert!(!code.contains(&call), "{} calls an RF hook outside the key path: {code}", f.display());
         }
     }
 }
