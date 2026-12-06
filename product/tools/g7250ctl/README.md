@@ -557,8 +557,11 @@ and nothing is written to the radio (spec a4bceb42, e80c863a).
 - **The keyed steps** run with `measure pwr --key --section 5` under the measurement build's
   caps, raised between sessions as in 6.2: CW, and `--signal two-tone` for the under-voltage
   IMD. Each step's readings are typed into the rows.
-  - **Open:** the 50 MHz step cannot be keyed yet. `measure pwr` keys no band whose record maximum
-    is 0 W, and the 50 MHz entry is 0 W until P-PWR-2 exists. Raised with spec.
+  - **The 50 MHz step** (0128 (a)): `measure pwr --key --measurement --section 5 --freq 50100000
+    --rf-path FILE`. The record's 50 MHz entry is 0 W until P-PWR-2; under the flag it keys at the
+    flag's cap (`--power-limit-mw`), and only with its TX filter bit confirmed in the passing
+    P-RF-path file (0.7). The spectrum analyser reads the second harmonic at every step; the cap is
+    raised only after the step below it was read.
 - **The rows**, one per step: `field` (`s1_s2`, `p_min`, `temp`, `uv`, `p_ssb_mean`,
   `max_50mhz`), `run` (1, or 2 for 5-b), `band_index`, `freq_hz`, `supply_mv`, `drive`, `fwd_mw`,
   `pep_mw`, `swr_meter`, `swr_radio`, `harmonic2_dbc`, `imd_dbc`, `tc_mc`, `note`. Optional:
@@ -985,8 +988,10 @@ its own confirmation.
     drive rises only after the wattmeter has been read (6.2).
   - `--key` also needs `--section` (2.3, 2.4-cw, 2.4-two_tone, 2.5, 6.2 or 5), and on each
     frequency the drives must rise, starting at 25 or below (10 % of full scale, 0105 item 4). A
-    frequency whose band maximum is 0 W in the record (50 MHz until P-PWR-2) is not keyed. A
-    dry run's section is `dry`.
+    frequency whose band maximum is 0 W in the record (50 MHz until P-PWR-2) is not keyed, except
+    under `--measurement` in `--section 5` (0128): then 50 MHz keys at the flag's cap, and needs
+    `--rf-path FILE`, the passing P-RF-path file with its filter bit confirmed. A dry run's
+    section is `dry`.
   - `--key` also needs `--drive-cap N`, the drive cap in force (0105 item 4, spec a321d95).
     It is at most 25 at the first setting after a reset and is raised between sessions; it is
     255 once the set holds P-PWR-1. A `--drive` above it is refused: the radio would key it at

@@ -238,8 +238,10 @@ ON8ST accepted 0084-0115 as the answer sheet recommended. In ctl:
   and chosen rows (`rating_source`), derives Table P-3's fields, and runs checks 5-a, 5-b (open
   with no run 2), 5-c, 5-swr, 5-temp (open until P-SEN-6) and 5-chosen. On a pass it prints the
   60 bytes for the spec change. `measure pwr --key` takes `--section 5`, with a two-tone allowed,
-  and `preflight` names the command. Open: the 50 MHz step, since `measure pwr` keys no 0 W band
-  (this commit).
+  and `preflight` names the command (bcdf860). The 50 MHz step (0128 (a), ON8ST 2026-12-06):
+  under `--measurement` in `--section 5`, `measure pwr` keys the record's 0 W 50 MHz entry at
+  the flag's cap, only with `--rf-path`, a passing P-RF-path file that confirms its filter bit
+  (this commit). `measure rf3-file` names P_rf_off as ON8ST's choice (O5, 59e8150).
 - **P-PWR-5, protocol 6.1:** `measure pwr5-file` (spec a4bceb42, 5f440ce2): the codes per
   channel from the typed bench rows, checks 6.1-a to 6.1-c, and on a pass `encoded` and the
   `calibration add` line. `measure sensors-log` adds `bias_ch2`, `bias_ch7` and `bias_ch8` to

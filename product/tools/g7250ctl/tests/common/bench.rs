@@ -76,12 +76,14 @@ pub struct Bench {
     /// The record's tlm_count (fw/v2: 3, with the descriptors of PA temperature 0, PA current
     /// and SWR).
     pub tlm_count: u32,
+    /// The record has a second tx_band entry, 50-54 MHz at 0 W (0079: until P-PWR-2).
+    pub band50: bool,
 }
 
 impl Bench {
     /// A test build on an open bus gate, at 13.8 V, nothing on the antenna port but 50 ohm.
     pub fn test_build() -> Bench {
-        Bench { supply_mv: 13_800, generator: None, load_ohm: 50, product_build: false, gate_open: true, fwd_limit_max_mw: 100_000, other_owner: false, session_end_ms: 0, stores_candidate: false, tlm_count: 3 }
+        Bench { supply_mv: 13_800, generator: None, load_ohm: 50, product_build: false, gate_open: true, fwd_limit_max_mw: 100_000, other_owner: false, session_end_ms: 0, stores_candidate: false, tlm_count: 3, band50: false }
     }
 }
 
@@ -129,7 +131,7 @@ pub struct BenchFake {
     pub log: Arc<Mutex<Vec<String>>>,
 }
 
-fn record(ddc0: bool, tlm_count: u32) -> Vec<(u16, u32)> {
+fn record(ddc0: bool, tlm_count: u32, band50: bool) -> Vec<(u16, u32)> {
     // To 0xCE, the record's end on fw/v2 (207 registers).
     let len = 0xCFu32;
     let mut v: Vec<(u16, u32)> = (0..len)
@@ -141,10 +143,12 @@ fn record(ddc0: bool, tlm_count: u32) -> Vec<(u16, u32)> {
                 0x0C => 0b10 | ddc0 as u32,
                 0x10 => 0b11,
                 0x20 => 0b1_0010,
-                0x21 => 1,
+                0x21 => 1 + band50 as u32,
                 0x22 => BAND.0 as u32,
                 0x23 => BAND.1 as u32,
                 0x24 => BAND.2 << 16 | 250,
+                0x25 if band50 => 50_000_000,
+                0x26 if band50 => 54_000_000,
                 0xB9 => 0x7FF,
                 // tlm_desc as fw/v2 has it: PA temperature 0, PA current, SWR.
                 0xBE => tlm_count,
@@ -243,7 +247,7 @@ pub fn bench_fake(start: Bench) -> BenchFake {
                     port::REGISTERS => {
                         let b = *bench.lock().unwrap();
                         let ddc0 = offered(&r, &b);
-                        let rec = record(ddc0, b.tlm_count);
+                        let rec = record(ddc0, b.tlm_count, b.band50);
                         let mut out = Vec::new();
                         for (a, v) in packets::parse_registers(&d) {
                             asked.lock().unwrap().push(a);

@@ -48,6 +48,30 @@ pub fn band_index(bands: &[Band], hz: u64) -> Option<usize> {
     bands.iter().position(|b| (b.start_hz..=b.stop_hz).contains(&hz))
 }
 
+/// Protocol 5's 50 MHz step keys 50.1 MHz (0128).
+pub const P50_HZ: u64 = 50_100_000;
+
+/// 0128 (a), item 1: in a measurement build under the flag, the cap in force at 50 MHz is the
+/// flag's cap, not the 0 W of 0079; every other band keeps the lower of the cap and its maximum.
+/// Only for `--section 5` (item 5). Returns the bands in force and the index of the 50 MHz band
+/// when it was opened this way (its record maximum is 0 W).
+pub fn open_50mhz(bands: &[Band], cap_mw: u32) -> (Vec<Band>, Option<usize>) {
+    let mut v = bands.to_vec();
+    match band_index(bands, P50_HZ) {
+        Some(i) if bands[i].max_mw == 0 => {
+            v[i].max_mw = cap_mw;
+            (v, Some(i))
+        }
+        _ => (v, None),
+    }
+}
+
+/// 0128 item 2: 50 MHz keys only with its TX filter bit confirmed by protocol 0.7 (0123). `bits`
+/// is the passing P-RF-path file's `chain_a_bit`.
+pub fn confirmed_bit_rule(band: usize, bits: &[Option<u8>]) -> Result<u8, String> {
+    bits.get(band).copied().flatten().ok_or_else(|| format!("tx_band {band} (50 MHz) has no TX filter bit confirmed by 0.7 (0123, 0128 item 2): not keyed"))
+}
+
 /// 0105 item 4: before P-PWR-1 exists, a keyed sweep starts at 10 % of full scale.
 pub const FIRST_DRIVE_MAX: u8 = 25;
 
@@ -67,7 +91,8 @@ pub fn drive_cap_rule(drives: &[u8], cap: u8) -> Result<(), String> {
 }
 
 /// The keyed grid rules: on each frequency the drives rise, and the first is at most 10 % of full
-/// scale (0105 item 4); a frequency whose band maximum is 0 W (50 MHz until P-PWR-2) is not keyed.
+/// scale (0105 item 4); a frequency whose band maximum is 0 W (50 MHz until P-PWR-2) is not keyed
+/// (give the bands from `open_50mhz` for protocol 5 under the flag, 0128).
 pub fn keyed_rules(steps: &[Step], bands: &[Band]) -> Result<(), String> {
     let mut last: Option<Step> = None;
     for s in steps {
@@ -78,7 +103,7 @@ pub fn keyed_rules(steps: &[Step], bands: &[Band]) -> Result<(), String> {
             _ => {}
         }
         if band_index(bands, s.duc_hz).is_some_and(|i| bands[i].max_mw == 0) {
-            return Err(format!("{} Hz: the band maximum is 0 W in the record (50 MHz until P-PWR-2, 0079): not keyed", s.duc_hz));
+            return Err(format!("{} Hz: the band maximum is 0 W in the record (50 MHz until P-PWR-2, 0079; under the measurement flag, --section 5 keys it at the cap, 0128): not keyed", s.duc_hz));
         }
         last = Some(*s);
     }
@@ -589,6 +614,17 @@ mod tests {
         assert!(keyed_rules(&[st(7_100_000, 26)], &b).unwrap_err().contains("starts at 25 or below"));
         assert!(keyed_rules(&[st(7_100_000, 20), st(7_100_000, 20)], &b).unwrap_err().contains("must rise"));
         assert!(keyed_rules(&[st(51_000_000, 10)], &b).unwrap_err().contains("0 W"));
+        // 0128: under the flag, protocol 5 opens 50 MHz at the cap; other bands keep their maximum.
+        let (open, i) = open_50mhz(&b, 5000);
+        assert_eq!(i, Some(1));
+        assert_eq!((open[0].max_mw, open[1].max_mw), (100_000, 5000));
+        assert!(keyed_rules(&[st(P50_HZ, 10)], &open).is_ok());
+        // A 50 MHz band with a maximum (P-PWR-2 set) is left as it is.
+        let set = [Band { start_hz: 50_000_000, stop_hz: 54_000_000, max_mw: 40_000 }];
+        assert_eq!(open_50mhz(&set, 5000), (set.to_vec(), None));
+        assert_eq!(confirmed_bit_rule(1, &[Some(0), Some(5)]), Ok(5));
+        assert!(confirmed_bit_rule(1, &[Some(0), None]).unwrap_err().contains("0.7"));
+        assert!(confirmed_bit_rule(1, &[Some(0)]).is_err());
     }
 
     #[test]

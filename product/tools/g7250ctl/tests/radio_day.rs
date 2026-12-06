@@ -402,6 +402,41 @@ fn a_keyed_sweep_rehearsed_with_dry_run_keys_nothing_and_sets_no_flag() {
 }
 
 #[test]
+fn protocol_5_keys_50_mhz_under_the_flag_only_with_its_confirmed_bit() {
+    // 0128 (a): the record's 50 MHz entry is 0 W until P-PWR-2. Under --measurement in
+    // --section 5 it keys at the flag's cap, and only with a passing P-RF-path file that confirms
+    // its filter bit. Elsewhere the 0 W band stays closed.
+    let day = rx_day("p50", Bench { band50: true, ..Bench::test_build() });
+    std::fs::write(day.dir.join("readings.txt"), "fwd_mW=0\n").unwrap();
+    std::fs::write(day.dir.join("not-rf-path.json"), "{\"parameter\": \"P-SEN-3\"}").unwrap();
+    let run = |out: &str, section: &str, extra: &[&str]| {
+        let mut args = vec![
+            "--out", out, "--key", "--dry-run", "--measurement", "--power-limit-mw", "5000", "--drive-cap", "25", "--secret-file", "secret.txt", "--readings", "readings.txt",
+            "--section", section, "--freq", "50100000", "--drive", "10", "--key-ms", "200", "--rest", "0",
+        ];
+        args.extend(extra);
+        let mut op = day.run("measure pwr", &args);
+        drop(op.child.stdin.take());
+        let code = op.child.wait().unwrap().code();
+        thread::sleep(Duration::from_millis(100));
+        (code, op.out.lock().unwrap().clone() + &op.err.lock().unwrap())
+    };
+    let (code, text) = run("a.csv", "6.2", &[]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("the band maximum is 0 W in the record") && text.contains("0128"), "{text}");
+    let (code, text) = run("b.csv", "5", &[]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("tx_band 1 (50 MHz) keys only with its TX filter bit confirmed by 0.7: give --rf-path FILE"), "{text}");
+    let (code, text) = run("c.csv", "5", &["--rf-path", "not-rf-path.json"]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("--rf-path not-rf-path.json: parameter \"P-SEN-3\", not P-RF-path"), "{text}");
+    for f in ["a.csv", "b.csv", "c.csv"] {
+        assert!(!day.dir.join(f).exists(), "{f}");
+    }
+    std::fs::remove_dir_all(&day.dir).unwrap();
+}
+
+#[test]
 fn measure_rx_runs_on_one_fixed_local_port() {
     // The live run on emu's instance (2026-12-05, job mxaxqqff) gave --local-port: the record
     // request opened a second socket on the port the management client held (exit 4). Every

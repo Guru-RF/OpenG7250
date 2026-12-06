@@ -288,10 +288,15 @@ pub enum MeasureCmd {
         /// Read the wattmeter lines from this file instead of the keyboard (implies --meter).
         #[arg(long, value_name = "FILE")]
         readings: Option<PathBuf>,
-        /// The protocols file section the rows belong to: 2.3, 2.4-cw, 2.5 or 6.2. Needed with
-        /// --key; a dry run is "dry".
+        /// The protocols file section the rows belong to: 2.3, 2.4-cw, 2.4-two_tone, 2.5, 6.2 or 5.
+        /// Needed with --key; a dry run is "dry".
         #[arg(long, value_name = "S")]
         section: Option<String>,
+        /// The passing P-RF-path file (protocol 0.7). Needed to key 50 MHz in --section 5 under
+        /// --measurement (0128): 50 MHz keys at the flag's cap, and only with its TX filter bit
+        /// confirmed in this file.
+        #[arg(long, value_name = "FILE")]
+        rf_path: Option<PathBuf>,
         /// The drive cap in force (0105 item 4: at most 25 at the first setting after a reset,
         /// raised between sessions; 255 once the set holds P-PWR-1). Needed with --key: a drive
         /// above it is refused, since the radio would key it at the cap. With --measurement it is
@@ -600,7 +605,7 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
             }
             Ok(exit::OK)
         }
-        MeasureCmd::Pwr { target, out, freqs, drives, key, key_ms, power_limit_mw, amplitude, mode_class, window, rest, meter, readings, section, load_ohm, signal, tone_spacing_hz, drive_cap, measurement, raise, dry_run, secret } => pwr_cmd(
+        MeasureCmd::Pwr { target, out, freqs, drives, key, key_ms, power_limit_mw, amplitude, mode_class, window, rest, meter, readings, section, rf_path, load_ohm, signal, tone_spacing_hz, drive_cap, measurement, raise, dry_run, secret } => pwr_cmd(
             policy,
             target,
             &PwrArgs {
@@ -617,6 +622,7 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
                 meter: *meter || readings.is_some(),
                 readings: readings.as_deref(),
                 section: section.as_deref(),
+                rf_path: rf_path.as_deref(),
                 load_ohm: *load_ohm,
                 two_tone: (signal == "two-tone").then_some(*tone_spacing_hz),
                 drive_cap: *drive_cap,
@@ -905,6 +911,8 @@ struct PwrArgs<'a> {
     meter: bool,
     readings: Option<&'a std::path::Path>,
     section: Option<&'a str>,
+    /// --rf-path: the passing P-RF-path file, for 50 MHz under 0128.
+    rf_path: Option<&'a std::path::Path>,
     load_ohm: u32,
     /// --signal two-tone with its spacing.
     two_tone: Option<f64>,
@@ -959,6 +967,24 @@ fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
     let (implemented, calibrated) = pwr::tx_bits(&regs_rec);
     let bands = pwr::bands(&regs_rec);
     let steps = pwr::grid(a.freqs, a.drives, &bands).map_err(|e| (exit::USAGE, e))?;
+    // 0128 (a): protocol 5 under the flag keys 50 MHz at the flag's cap, with its 0.7-confirmed bit.
+    let bands = if a.measurement && section == "5" {
+        let cap = a.power_limit_mw.unwrap_or(0);
+        let (open, opened) = pwr::open_50mhz(&bands, cap);
+        if let Some(i) = opened.filter(|i| steps.iter().any(|s| pwr::band_index(&bands, s.duc_hz) == Some(*i))) {
+            let file = a.rf_path.ok_or((exit::USAGE, format!("tx_band {i} (50 MHz) keys only with its TX filter bit confirmed by 0.7: give --rf-path FILE, the passing P-RF-path file (0128 item 2)")))?;
+            let text = std::fs::read_to_string(file).map_err(|e| (exit::USAGE, format!("{}: {e}", file.display())))?;
+            let rp = g7250ctl::preflight::RfPath::from_text(&file.to_string_lossy(), &text);
+            if let Some(p) = rp.problems.first() {
+                return Err((exit::USAGE, format!("--rf-path {}: {p}", file.display())));
+            }
+            let bit = pwr::confirmed_bit_rule(i, &rp.chain_a_bit).map_err(|e| (exit::USAGE, e))?;
+            eprintln!("tx_band {i} (50 MHz): 0 W in the record; under the flag keyed at the cap, {cap} mW PEP (0128), filter bit {bit} confirmed in {}", file.display());
+        }
+        open
+    } else {
+        bands
+    };
     if a.key {
         pwr::keyed_rules(&steps, &bands).map_err(|e| (exit::USAGE, e))?;
     }
