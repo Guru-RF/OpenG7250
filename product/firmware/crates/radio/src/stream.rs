@@ -145,7 +145,8 @@ pub fn duc0(i: &DucInputs) -> u8 {
     if !i.bits_ok {
         return 4;
     }
-    0
+    // Nothing refuses: running (Table B8-2, bit 7; reason 0), as the other stream bytes.
+    RUNNING
 }
 
 /// Whether General bytes 24-28 ask for the fixed wideband parameters (B6.10; Annex X1 D14):
@@ -287,7 +288,7 @@ mod tests {
             rate_ok: true,
             bits_ok: true,
         };
-        assert_eq!(duc0(&ok), 0);
+        assert_eq!(duc0(&ok), RUNNING, "nothing refuses: running, bit 7 (Table B8-2)");
         assert_eq!(duc0(&DucInputs { tx_calibrated: false, ..ok }), 14);
         assert_eq!(duc0(&DucInputs { tx_implemented: false, tx_calibrated: false, ..ok }), 2, "2 before 14");
         assert_eq!(duc0(&DucInputs { eer: true, tx_implemented: false, ..ok }), 12, "12 before 2");
@@ -297,7 +298,7 @@ mod tests {
         assert_eq!(duc0(&DucInputs { general: None, tx_calibrated: false, ..ok }), 14);
         // The other General refusals are DDC's, not DUC0's.
         let ddc_only = Some(General { phase_word: true, timestamp: true, vna: true, format: 0x02, ..Default::default() });
-        assert_eq!(duc0(&DucInputs { general: ddc_only, ..ok }), 0);
+        assert_eq!(duc0(&DucInputs { general: ddc_only, ..ok }), RUNNING);
         // The radio-wide reasons come first: 10, then 8, then 9 (0110).
         // 3 (rate) and 4 (bits) after 2 and 14, rate before bits (spec 1e52198; T-B10-10).
         assert_eq!(duc0(&DucInputs { rate_ok: false, ..ok }), 3);
