@@ -780,6 +780,11 @@ mod tests {
         // A threshold of 1.000 or below: any reflected power is above it (the safe side).
         assert!(swr_above(1_000, 1, 1000) && swr_above(1_000, 1, 0));
         assert!(!swr_above(1_000, 0, 1000));
+        // No power at all (boundary mutation, m4-plan H1; never judged in use, SWR acts only
+        // above P_min): at a threshold of 1.000 nothing is reflected, so not above; above it the
+        // equal powers are Γ = 1, infinite, the safe side.
+        assert!(!swr_above(0, 0, 1000), "S = 1.000, nothing reflected");
+        assert!(swr_above(0, 0, 2000), "S > 1: r >= f counts as infinite");
     }
 
     #[test]
@@ -1053,6 +1058,13 @@ mod tests {
             assert_eq!(l.step(&volts(0, true, v)), Outcome::default(), "{v} mV");
         }
         assert_eq!((l.limit_status(), l.inhibit()), (0, 0));
+        // The first reading after a start at the range's upper edge is inside: no inhibit;
+        // 1 mV above it is over-voltage (0107 point 2; boundary mutation, m4-plan H1).
+        for (v, inhibit) in [(15_870, 0), (15_871, 1 << id::SUPPLY_VOLTAGE)] {
+            let mut l = supply_only();
+            l.step(&volts(0, false, v));
+            assert_eq!(l.inhibit(), inhibit, "first reading {v} mV");
+        }
     }
 
     #[test]
@@ -1083,6 +1095,15 @@ mod tests {
         assert_eq!(l.inhibit(), 1 << id::SUPPLY_VOLTAGE);
         l.step(&volts(2_100, false, 13_800));
         assert_eq!(l.inhibit(), 0);
+        // At the lower value itself while unkeyed: not below it, so no inhibit (boundary
+        // mutation, m4-plan H1); also as a first reading.
+        let mut l = supply_only();
+        l.step(&volts(0, false, 13_800));
+        assert_eq!(l.step(&volts(1, false, 10_500)), Outcome::default());
+        assert_eq!(l.inhibit(), 0, "10 500 mV unkeyed, not the first reading");
+        let mut l = supply_only();
+        l.step(&volts(0, false, 10_500));
+        assert_eq!(l.inhibit(), 0, "10 500 mV unkeyed, the first reading");
         // Between the lower value and the range while unkeyed: nothing.
         let mut l = supply_only();
         assert_eq!(l.step(&volts(0, false, 11_000)), Outcome::default());
