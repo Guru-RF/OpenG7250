@@ -6,7 +6,7 @@
   (`product-handover.md`): 0001–0066 in version 1.0 (tag `spec-v1.0`, 2026-11-21), and 0067–0121
   after it (0067–0071 and 0073–0078 on 2026-11-22, 0072, 0079 and 0080 on 2026-11-23, 0081 and
   0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0121 on 2026-12-05), listed under 1.1 in
-  `spec/CHANGELOG.md`; after 1.1 also 0122–0124, accepted by ON8ST on 2026-12-06, listed under "After
+  `spec/CHANGELOG.md`; after 1.1 also 0122–0125, accepted by ON8ST on 2026-12-06, listed under "After
   1.1" (not yet a version). Complete for milestones M1–M5 except for the values that need the radio,
   which are named in Annex P with a safe placeholder each; level 2 (part C) waits for gate G6
   (0011).
@@ -184,6 +184,7 @@ Table A1-2 — Management commands (0020 §27)
 | 0x0061, 0x0062 | `SET_CALIBRATION`, `CLEAR_CALIBRATION` | yes | write or clear the calibration set; refused with status 57 while a P2 session runs, 50 while armed or keyed on any level, 58 during an update (A1.12; 0039) |
 | 0x0063 | `GET_SENSORS_RAW` | no | the raw sensor words, with or without a P2 session (B9.5; Table M-1; 0098) |
 | 0x0070 | `SET_MEASUREMENT_FLAG` | yes | measurement builds only: sets or clears the measurement flag and its cap; refused with 57 while a P2 session runs and 50 while armed or keyed; a payload other than 5 bytes gets 17; a release answers 16 (Annex P, "Measurement build"; 0105) |
+| 0x0071 | `RF_PATH_TEST` | yes | measurement builds only: sets one unkeyed test state of chain A and the T/R lines for the RF-path checks, PA DAC held in reset; refused with 57 while a P2 session runs, 50 while armed or keyed, 58 during an update, and 48 while the measurement flag is set or with a T/R state other than 0 or 1; a payload other than 2 bytes gets 17; a release answers 16 (Annex P, "Measurement build"; 0125) |
 
 The payload of every command is in Annex M (0039). Every status this table names for a
 command applies subject to the precedence of Table A1-3: where an earlier code also applies (for
@@ -416,8 +417,8 @@ a ring buffer of events with an uptime timestamp in ms, wall-clock time only if 
 knows it (HIS-17) (L-1). The log MUST record at least: resets and their cause, safety-core
 trips and faults, TX arm and disarm, host takeover, level changes, configuration changes with
 the source address (including P2 Set IP, B3.9), every update step, authentication failures,
-port conflicts (L-2; 0007, Consequences), the MAC fallback of B3.6 (0117) and each stored calibration
-entry this build does not accept (A1.12 item 2; 0120). It is read in pages by sequence number (L-3). A `READ_LOG` reply sets flag bit 1 ("more blocks
+port conflicts (L-2; 0007, Consequences), the MAC fallback of B3.6 (0117), each stored calibration
+entry this build does not accept (A1.12 item 2; 0120) and each `RF_PATH_TEST` test state (0125). It is read in pages by sequence number (L-3). A `READ_LOG` reply sets flag bit 1 ("more blocks
 follow", Table A1-1) when entries after the last one in the page exist at the time of the
 reply, and clears it otherwise; a page with no entries has it clear. A first sequence number
 older than the oldest entry kept starts at the oldest. Bit 1 describes the log at the time of
@@ -1866,7 +1867,9 @@ Table A3-6b — Outputs of the TX path check (0066; [HIS] HIS 85, safe state at 
 | DAC channels 2, 7, 8 | PA bias (SPI2 DAC, transmit-only) | 0 | the value last written (configuration only: the DAC cannot be read back); a firmware that never writes the DAC, with PB14 held low, meets this by construction |
 
 "TX path disabled" in A3.6 is these lines: the T/R lines at their RX levels and chain A's
-outputs disabled. The ATU and antenna latch strobes (PD13, PG2, PG5) and chain B (PH10, PH12)
+outputs disabled. The one exception is the test state of `RF_PATH_TEST` in a measurement build
+(Annex P "Measurement build"; 0125): while it lasts, the TX path check judges PB14 low and DAC
+channels 2, 7 and 8 at 0, and not the T/R lines and PA10, which the test state sets. The ATU and antenna latch strobes (PD13, PG2, PG5) and chain B (PH10, PH12)
 are not in the check: they do not open the TX path, and their safe state is set by A3.6 and
 Annex P (P-ATU-1, P-ANT-1, P-RF-5). SEND and the TUNER trigger have no pin yet (P-SYS-8): until
 P-SYS-8 is set they are not driven, not offered and not in the check; when it is set, their
@@ -4133,6 +4136,7 @@ Table M-1 — Payloads of the management commands
 | `CLEAR_CALIBRATION` 0x0062 | empty | empty |
 | `GET_SENSORS_RAW` 0x0063 | empty | uptime of the reply (u32, ms), entry count (u8), then per entry: kind (u8: 0 forward power, 1 reverse power, 2 PA temperature, 3 supply voltage, 4 supply current, 5 PA current, 6 exciter power), index within the kind (u8), raw word as read (u16), read time (u32, ms of uptime); every sensor the hardware has (HIS-11), calibrated or not, the words the safety core reads; a sensor with no reading yet is left out; reading changes nothing (0098) |
 | `SET_MEASUREMENT_FLAG` 0x0070 | power cap (u32, mW PEP), drive cap (u8, 0–255); a power cap of 0 clears the flag | power cap in force (u32, mW; 0 with no flag), drive cap in force (u8) |
+| `RF_PATH_TEST` 0x0071 | chain A frame (u8, bits 0–7), T/R state (u8: 0 receive levels, 1 transmit levels of [HIS] HIS 85); frame 0 with state 0 ends the test state | uptime at which the outputs changed (u64, µs) |
 
 Table M-2 — `IDENTIFY` TLVs (A1.5 items I-1 to I-6)
 
@@ -4337,7 +4341,14 @@ from the set), so that B10.5's bound holds, and no key if that is not above 0. U
 nothing. While the flag is set, DUC I&Q from the owner is accepted as if `tx` bit 4 were 1 (B10.7),
 under the flag's caps; until P-TIM-2 is set, the underrun time is the `KEYED_TIMEOUT` in force
 (within B10.5's bounds) and the DUC FIFO capacity while keyed is the unkeyed depth of B10.7,
-4800 samples (0124). Every other
+4800 samples (0124). For the unkeyed RF-path checks (protocol 0.7) a measurement build offers
+`RF_PATH_TEST` (Table A1-2; 0125): it latches a chain A frame with PA10 enabled and sets the T/R
+lines to their receive or transmit levels, unkeyed, with PB14 held low for the whole test state
+(drive and bias at VrefL). The test state ends, and every output of Table A3-6b returns to its safe
+level (PB14 released last), on frame 0 with T/R state 0, 2 s after the last `RF_PATH_TEST`, at any
+session start, fault entry or reset, and at any management request other than `RF_PATH_TEST` and
+the reads. Each test state is logged with its frame, T/R state and source (A1.7). Bench: nothing
+connected to the rear SEND, TUNER and ALC contacts. Every other
 condition of B10.2 and A3.1a, and every limit with a value, stays in force. Bench conditions (the
 operator's): a dummy load rated for the cap on the antenna port in use and one on the other, an
 external wattmeter in line, the operator at the bench, no antenna. A release build answers

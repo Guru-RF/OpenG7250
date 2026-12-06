@@ -1,6 +1,6 @@
 # 0125 — The unkeyed RF-path test of a measurement build
 
-- Status: proposed (2026-12-06), not accepted. From ctl's question on protocol 0.7 (how the
+- Status: accepted (ON8ST, 2026-12-06, "0125 (a)", relayed by the openg7250 session); proposed 2026-12-06. From ctl's question on protocol 0.7 (how the
   measurement build makes the unkeyed writes), relayed to this session directly, copy to the
   openg7250 session.
 - Date: 2026-12-06
@@ -12,6 +12,11 @@
 - Question for ON8ST: does a measurement build offer an authenticated management command that sets
   chain A and the T/R lines unkeyed, with the PA DAC held in reset and strict limits, so that the
   checks of protocol 0.7 can run (yes = (a))?
+
+Applied with two details the proposal left open or got wrong (2026-12-06, at acceptance): a payload
+of the wrong length gets 17 (malformed, Table A1-3), as `SET_MEASUREMENT_FLAG` does, and 48 is for a
+T/R state other than 0 or 1; the TX path check (A3.6b, Table A3-6b) judges PB14 and the bias DAC
+during the test state, not the T/R lines and PA10 it sets. Code 0x0071; reply uptime u64, µs.
 
 ## Context
 

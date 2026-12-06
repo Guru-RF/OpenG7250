@@ -176,8 +176,10 @@ Before any keyed step, with no drive and the PA bias at 0, dummy loads on both p
    under the flag. Data file: one record with the bit per band, the measured settle times and the
    two provisional values (below).
 
-How the measurement build makes these writes while unkeyed (chain A with its output enable, the
-T/R lines), which A3.1b and Table A3-6b forbid in every build today: 0125 (proposed).
+The writes are made with `RF_PATH_TEST` (0125, measurement build, flag cleared, no session): one
+command per bit for step 1 (frame with that bit, T/R state 0), and pairs of commands for each
+band change and for receive to transmit and back for step 2 (the reply's uptime triggers the
+scope). Each test state lasts at most 2 s unless renewed; the tool ends with frame 0, T/R state 0.
 
 **The 0.7 data file** (fields fixed 2026-12-06 with ctl). As 0.5, with:
 - name `<mac>-P-RF-path-<YYYYMMDD>T<HHMMSS>Z.json`; `"parameter": "P-RF-path"` (P-RF-1 to P-RF-3

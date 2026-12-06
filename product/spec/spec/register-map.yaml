@@ -498,6 +498,9 @@ management_commands:
   - name: SET_MEASUREMENT_FLAG
     code: "0x0070"
     auth: "yes"
+  - name: RF_PATH_TEST
+    code: "0x0071"
+    auth: "yes"
 tci_commands:
   - name: AGC_GAIN
     status: "MAY"
