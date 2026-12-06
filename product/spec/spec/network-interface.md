@@ -4366,7 +4366,8 @@ session start, fault entry or reset, and at any management request other than `R
 `GET_CHALLENGE` and the reads (so a renewal, challenge then command, keeps it; `END_WRITE_SESSION`
 ends it). While `SAFETY_STATE` is 1 (fault), every `RF_PATH_TEST` is refused with 48 and drives
 nothing: a fault entry ends a test state, and none starts while the fault holds (0125). Each test
-state is logged (A1.7) as `rf-path test: frame 0x<hh> tr <t> source <address>:<port>`,
+state is logged (A1.7) at its start and at each change of frame, T/R state or latch values, not
+at a renewal with the same bytes, as `rf-path test: frame 0x<hh> tr <t> source <address>:<port>`,
 the frame in two lower-case hex digits and `<t>` the T/R state. Its 5-byte form (0127), with T/R
 state 0 only, is always a test state, its frame 0 included, and never ends one; it logs that line
 and, as the next entry, `rf-path test latches 0x<hh> 0x<hh> 0x<hh>` (PD13, PG2, PG5), so that each

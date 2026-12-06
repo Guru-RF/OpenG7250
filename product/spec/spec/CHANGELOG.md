@@ -41,6 +41,8 @@ Editorial:
 - Table A1-2 and Annex P "Measurement build" (0125): `RF_PATH_TEST` is refused with 48 while
   `SAFETY_STATE` is 1 (fault) and drives nothing, since a fault entry ends a test state and none
   starts while the fault holds; T-A1-109 names it (fw-m2's review of 0125's board half) (2026-12-06).
+- Annex P "Measurement build": a test state is logged at its start and at each change, not at a
+  renewal with the same bytes, so that renewals do not fill the log ring (ctl's point) (2026-12-06).
 
 Decisions:
 - 0127 accepted by ON8ST on 2026-12-06 (proposal (a), both questions).

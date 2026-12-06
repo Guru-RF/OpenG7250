@@ -229,7 +229,9 @@ same bit with bit 7 set (`bit | 0x80`) and T/R state 1, so the T/R relay or PA-e
 - `readings`, check 2, one row per change measured: `"check": "0.7-2"`, `"from"`, `"to"` (`"band
   <n>"`, `"rx"`, `"tx"`), `"settle_us"` (an integer, µs, from the command to a stable contact; the
   scope's own resolution, at least 10 µs), `"used": true`.
-- `readings`, step 5 (0127), one row per latch bit: `"check": "0.7-4"`, `"latch"` (`"PD13"`,
+- `readings`, step 5 (0127), first the reference command's row, with `"latch": "all"`, `"bit"`
+  null and `"relay_clicked"` the relays that changed at it ("" when none; the power-on state);
+  then one row per latch bit: `"check": "0.7-4"`, `"latch"` (`"PD13"`,
   `"PG2"`, `"PG5"`), `"bit"` (0–7), `"relay_clicked"` (text), and for PD13 bits 4–5
   `"antenna_port"` (`"ANT1"`, `"ANT2"`, `"none"`); step 6 one row: `"check": "0.7-5"`,
   `"send_line"` (the T/R line that moves SEND, as `"PF4"`, `"PF6"`, `"PC7"`, `"PH11"`, or null),
