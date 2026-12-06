@@ -2225,3 +2225,114 @@ fn while_another_host_holds_the_write_session_its_restart_is_accepted_but_factor
     assert_eq!(authed(&mut w, &mut s, b, 40, Command::Restart, &[], 3_000).0, Status::Ok);
     assert!(matches!(s.take_effects().as_slice(), [Effect::Restart(_)]), "the reset follows");
 }
+
+#[test]
+fn a_repeat_is_not_executed_twice_and_the_same_id_with_another_payload_is_executed_t_a1_14() {
+    // T-A1-14 (A1.4): a repeat (same id, command and payload) gets the stored reply and is not
+    // executed twice; the same id with another payload or command is executed with its own reply.
+    use g7250_radio::mgmt::Effect;
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let ch: [u8; 16] = w.call(&mut s, HOST, &req(1, Command::GetChallenge, &[]), 0).unwrap().2.try_into().unwrap();
+    let mut b = [0u8; 1000];
+    let n = mgmt::build_request(&mut b, 2, Command::Restart, &[], Some((&[7; 32], &ch))).unwrap();
+    let _ = s.take_effects();
+    assert_eq!(w.call(&mut s, HOST, &b[..n], 10).unwrap().1, Status::Ok);
+    assert_eq!(s.take_effects().iter().filter(|e| matches!(e, Effect::Restart(_))).count(), 1);
+    s.reply_sent(HOST, 10);
+    assert_eq!(w.call(&mut s, HOST, &b[..n], 1_000).unwrap().1, Status::Ok);
+    assert!(s.take_effects().is_empty(), "not executed twice");
+    // The same id, another payload: executed with its own reply (ReadLog from entry 0 and 1).
+    let repeats = s.stats.mgmt_repeats;
+    let r0 = w.call(&mut s, HOST, &req(20, Command::ReadLog, &[0, 0, 0, 0]), 2_000).unwrap();
+    let r1 = w.call(&mut s, HOST, &req(20, Command::ReadLog, &[0, 0, 0, 1]), 2_100).unwrap();
+    assert_eq!((r0.1, r1.1), (Status::Ok, Status::Ok));
+    // The same id, another command.
+    let r2 = w.call(&mut s, HOST, &req(20, Command::GetStats, &[]), 2_200).unwrap();
+    assert_eq!(r2.1, Status::Ok);
+    assert!(mgmt::payload::stats(&r2.2).next().is_some(), "its own reply, the stats");
+    assert_eq!(s.stats.mgmt_repeats, repeats, "none of them a repeat");
+}
+
+#[test]
+fn the_factory_region_is_0_and_a_region_change_in_a_session_while_armed_is_57_t_a1_17_t_a1_32() {
+    // T-A1-17 (0039): the factory default is region 0. T-A1-32 (A1.6 C-6): a region change while a
+    // P2 session runs and TX is armed gets 57 (the session's code first).
+    use g7250_proto::mgmt::payload::Config;
+    let enc = |c: &Config| {
+        let mut b = [0u8; 256];
+        let n = c.encode(&mut b).unwrap();
+        b[..n].to_vec()
+    };
+    assert_eq!(Config::factory().region, Some(0));
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    w.config = enc(&Config::factory());
+    let got = Config::decode(&w.call(&mut s, HOST, &req(1, Command::GetConfig, &[]), 0).unwrap().2).unwrap();
+    assert_eq!(got.region, Some(0), "GET_CONFIG of the factory state");
+    w.p2 = true;
+    w.armed = true;
+    let _ = s.take_effects();
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetConfig, &enc(&Config { region: Some(1), ..Default::default() }), 100).0, Status::P2SessionRuns);
+    assert!(s.take_effects().is_empty());
+}
+
+#[test]
+fn update_status_while_armed_is_answered_and_every_other_update_command_gets_50_t_a1_33() {
+    // T-A1-33 (A1.8): while armed (and keyed), UPDATE_STATUS is answered with 0 and changes nothing;
+    // every other update command gets 50 and nothing changes.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::UpdateBegin, &package(1300, 2), 0).0, Status::Ok);
+    let _ = s.take_effects();
+    w.armed = true;
+    assert_eq!(w.call(&mut s, HOST, &req(20, Command::UpdateStatus, &[]), 100).unwrap().1, Status::Ok);
+    for (i, (cmd, payload)) in [(Command::UpdateBlock, block(0, &[0; 512])), (Command::UpdateVerify, vec![]), (Command::UpdateActivate, vec![0]), (Command::UpdateAbort, vec![])].into_iter().enumerate() {
+        assert_eq!(authed(&mut w, &mut s, HOST, 30 + 10 * i as u32, cmd, &payload, 200 + 100 * i as u64).0, Status::Armed, "{cmd:?}");
+    }
+    assert!(s.take_effects().is_empty());
+    assert_eq!((w.up.received, w.up.verified), (0, false), "nothing received, nothing verified");
+}
+
+#[test]
+fn a_tag_9_or_10_in_a_build_without_s2_and_t3_is_62_and_get_config_and_get_calibration_hold_none_t_a1_64_t_a1_96() {
+    // T-A1-64 (A1.12 item 4; 0039, 0094): SET_CONFIG with tag 9 or tag 10 in a build that does not
+    // hold P-PWR-2 gets 62 and changes nothing. T-A1-96 (0074): GET_CONFIG holds no tag 9 or 10;
+    // with no calibration set GET_CALIBRATION is 37 zero bytes.
+    use g7250_proto::mgmt::payload::Config;
+    let enc = |c: &Config| {
+        let mut b = [0u8; 256];
+        let n = c.encode(&mut b).unwrap();
+        b[..n].to_vec()
+    };
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    w.config = enc(&Config::factory());
+    let _ = s.take_effects();
+    for (i, c) in [Config { pa_temp_t3: Some(700), ..Default::default() }, Config { swr_s2_x100: Some(250), ..Default::default() }, Config { swr_s2_x100: Some(250), pa_temp_t3: Some(700), ..Default::default() }].iter().enumerate() {
+        assert_eq!(authed(&mut w, &mut s, HOST, 10 + 10 * i as u32, Command::SetConfig, &enc(c), 100 * i as u64).0, Status::NeedsCalibration);
+        assert!(s.take_effects().is_empty(), "nothing stored");
+    }
+    let p = w.call(&mut s, HOST, &req(50, Command::GetConfig, &[]), 1_000).unwrap().2;
+    assert!(mgmt::tlv::iter(&p).all(|t| !matches!(t.unwrap().0, 9 | 10)), "no tag 9 or 10");
+    let c = Config::decode(&p).unwrap();
+    assert_eq!((c.swr_s2_x100, c.pa_temp_t3), (None, None));
+    assert_eq!(w.call(&mut s, HOST, &req(51, Command::GetCalibration, &[]), 1_100).unwrap().2, vec![0u8; 37]);
+}
+
+#[test]
+fn unarmed_with_no_update_return_to_stock_and_vendor_recovery_get_56_and_change_nothing_t_a1_53() {
+    // T-A1-53 (A1.8a items 2, 4; 0028): otherwise both get 56 and change nothing.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let _ = s.take_effects();
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::ReturnToStock, &[], 0).0, Status::NotSupported);
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::EnterVendorRecovery, &[], 100).0, Status::NotSupported);
+    assert!(s.take_effects().is_empty());
+    assert!(!w.up.began);
+}
