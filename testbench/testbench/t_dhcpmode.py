@@ -352,10 +352,12 @@ def read_back(h, reg: int, probe: int):
     return None
 
 
-def tx_preset(ctx, h, label: str, wait=None) -> bool:
+def tx_preset(ctx, h, label: str, wait=None, unanswered=None):
     """PA enable set (General byte 58 bit [0]), TX_MODE_CLASS 1, KEYED_TIMEOUT 300: values a session end
     resets, so that a reset can be seen. The General (port 1024) may be taken after the reads (port 7250, [P2]
-    orders nothing between ports): read again ARM_EVERY_S of radio time apart for up to ARM_WINDOW_S."""
+    orders nothing between ports): read again ARM_EVERY_S of radio time apart for up to ARM_WINDOW_S.
+    `unanswered`: returned, with no part, where the last read got no answer at all (the caller waits for the radio
+    and presets again); otherwise such a read is a part, as a setting not taken."""
     wait = wait or (lambda s: _wait_radio(ctx, s))
     h.send(PORT_DISC, general(pa=True))
     h.keepalive()
@@ -367,6 +369,8 @@ def tx_preset(ctx, h, label: str, wait=None) -> bool:
             break
         wait(ARM_EVERY_S)
         got = tx_settings(h)
+    if got != PRESET and unanswered is not None and None in got:
+        return unanswered
     if got != PRESET:
         ctx.part(f"{label}: the TX settings not taken beforehand ({got}, wanted {PRESET}): their reset not judged")
         ctx.no_pass = True
@@ -512,8 +516,18 @@ class Case:
         self.h.close()
 
     def preset_tx(self):
+        """The TX settings set after the reply. T-A1-100 (count of 648b2a1): the read came 297 ms after the image's
+        DHCPDISCOVER on the mode change and was dropped as "not our address"; on 8301bf1 it came after 137 ms and was
+        answered. A read with no answer at all is therefore waited out (read_when_back: until the radio answers at its
+        address again, or has moved, within A1.11's bound) and the preset made once more; only then is a setting not
+        taken a part."""
+        wait = self.stream.wait if self.stream.manual else None
         with self.stream.paused():
-            self.preset = tx_preset(self.ctx, self.h, self.label, wait=self.stream.wait if self.stream.manual else None)
+            self.preset = tx_preset(self.ctx, self.h, self.label, wait=wait, unanswered="unanswered")
+        if self.preset == "unanswered":
+            self.read_when_back((None,))
+            with self.stream.paused():
+                self.preset = tx_preset(self.ctx, self.h, self.label, wait=wait)
         self.t_from = self.stream.now()
 
     def kept(self, what: str, t0: float | None = None, t1: float | None = None, tx: bool = True, moved=None) -> bool:

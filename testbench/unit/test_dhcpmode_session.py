@@ -571,5 +571,55 @@ class ReadWhenBack(unittest.TestCase):
         self.assertEqual(d.BACK_BY_S, d.CLOSED_S + 1.0)
 
 
+class PresetAfterTheReply(unittest.TestCase):
+    """T-A1-100 (count of 648b2a1): the preset's read came 297 ms after the image's DHCPDISCOVER on the mode change
+    and was dropped as 'not our address'. An unanswered preset is waited out and made again; a setting the radio
+    answers but does not take is still a part, as before."""
+
+    def go(self, silent_s, takes=True):
+        from unittest import mock
+        St = ReadWhenBack.St
+        c = d.Case.__new__(d.Case)
+        c.ctx, c.label, c.h, c.stream = Ctx({"radio": {"ip": OLD}}), "case", None, St()
+        c.stream.manual, c.stream.now = True, (lambda: c.stream.t)
+        st = c.stream
+
+        class H:
+            def send(self, *a, **k):
+                pass
+
+            def keepalive(self, *a, **k):
+                pass
+
+            def write(self, *a, **k):
+                pass
+        c.h = H()
+        read = lambda h: (None, None, None) if st.t < silent_s else (d.PRESET if takes else d.DEFAULTS)
+        with mock.patch.object(d, "tx_settings", read):
+            c.preset_tx()
+        return c
+
+    def test_unanswered_then_back_preset_again(self):
+        c = self.go(2.0)
+        self.assertIs(c.preset, True)
+        self.assertEqual(c.ctx.parts, [])
+        self.assertTrue(any("read again" in n for n in c.ctx.notes), c.ctx.notes)
+
+    def test_answered_at_once_as_before(self):
+        c = self.go(0.0)
+        self.assertIs(c.preset, True)
+        self.assertEqual(c.ctx.notes, [])
+
+    def test_answered_but_not_taken_is_still_a_part(self):
+        c = self.go(0.0, takes=False)
+        self.assertIs(c.preset, False)
+        self.assertTrue(c.ctx.parts and "not taken beforehand" in c.ctx.parts[0])
+
+    def test_silent_past_the_bound_is_a_part(self):
+        c = self.go(60.0)
+        self.assertIs(c.preset, False)
+        self.assertTrue(c.ctx.parts and "not taken beforehand" in c.ctx.parts[0])
+
+
 if __name__ == "__main__":
     unittest.main()
