@@ -4346,8 +4346,9 @@ under the flag's caps; until P-TIM-2 is set, the underrun time is the `KEYED_TIM
 lines to their receive or transmit levels, unkeyed, with PB14 held low for the whole test state
 (drive and bias at VrefL). The test state ends, and every output of Table A3-6b returns to its safe
 level (PB14 released last), on frame 0 with T/R state 0, 2 s after the last `RF_PATH_TEST`, at any
-session start, fault entry or reset, and at any management request other than `RF_PATH_TEST` and
-the reads. Each test state is logged with its frame, T/R state and source (A1.7). Bench: nothing
+session start, fault entry or reset, and at any management request other than `RF_PATH_TEST`,
+`GET_CHALLENGE` and the reads (so a renewal, challenge then command, keeps it; `END_WRITE_SESSION`
+ends it). Each test state is logged with its frame, T/R state and source (A1.7). Bench: nothing
 connected to the rear SEND, TUNER and ALC contacts. Every other
 condition of B10.2 and A3.1a, and every limit with a value, stays in force. Bench conditions (the
 operator's): a dummy load rated for the cap on the antenna port in use and one on the other, an

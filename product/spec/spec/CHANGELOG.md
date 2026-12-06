@@ -15,6 +15,9 @@ Editorial:
   parameters set (tb's point) (2026-12-06).
 - Annex P "Measurement build" (0123): the guard time is 98.75 ms − the `t_settle` in force, the
   stored P-RF-2's when the set holds one, so that B10.5's bound holds (fw's reading) (2026-12-06).
+- Annex P "Measurement build" (0125): `GET_CHALLENGE` does not end the `RF_PATH_TEST` test state,
+  so a renewal (challenge, then command) keeps it; `END_WRITE_SESSION` ends it (ctl's reading)
+  (2026-12-06).
 
 Decisions:
 - 0125 accepted by ON8ST on 2026-12-06 (proposal (a)).

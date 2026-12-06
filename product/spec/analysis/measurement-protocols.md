@@ -179,7 +179,9 @@ Before any keyed step, with no drive and the PA bias at 0, dummy loads on both p
 The writes are made with `RF_PATH_TEST` (0125, measurement build, flag cleared, no session): one
 command per bit for step 1 (frame with that bit, T/R state 0), and pairs of commands for each
 band change and for receive to transmit and back for step 2 (the reply's uptime triggers the
-scope). Each test state lasts at most 2 s unless renewed; the tool ends with frame 0, T/R state 0.
+scope). The receive state is the band's filter bit with T/R state 0; the transmit state is the
+same bit with bit 7 set (`bit | 0x80`) and T/R state 1, so the T/R relay or PA-enable line of bit 7
+(HIS 85) moves with the T/R lines, while PB14 holds drive and bias at 0. Each test state lasts at most 2 s unless renewed; the tool ends with frame 0, T/R state 0.
 
 **The 0.7 data file** (fields fixed 2026-12-06 with ctl). As 0.5, with:
 - name `<mac>-P-RF-path-<YYYYMMDD>T<HHMMSS>Z.json`; `"parameter": "P-RF-path"` (P-RF-1 to P-RF-3
@@ -194,6 +196,7 @@ scope). Each test state lasts at most 2 s unless renewed; the tool ends with fra
   `edge_hz` is at or above the band's `band_stop_hz` and below 2 × `band_start_hz` (so the second
   harmonic of the band's lowest frequency is attenuated). Where several bits qualify, the one with
   the lowest edge. A band with no qualifying bit has `bit` null in `value` and is not keyable.
+- No `source` field: 0.7 reads no raw words (0.5's `source` is for raw words only).
 - `readings`, check 2, one row per change measured: `"check": "0.7-2"`, `"from"`, `"to"` (`"band
   <n>"`, `"rx"`, `"tx"`), `"settle_us"` (an integer, µs, from the command to a stable contact; the
   scope's own resolution, at least 10 µs), `"used": true`.
@@ -203,8 +206,10 @@ scope). Each test state lasts at most 2 s unless renewed; the tool ends with fra
 - `encoded`: an object, `{"P-RF-2": "<hex>", "P-RF-3": "<hex>"}`, each in its Table P-4 encoding,
   so fw builds them in unchanged; P-RF-1 has no encoding and is built in from `chain_a_bit`.
 - `checks`: `0.7-1` per band (pass when confirmed; a band not confirmed is listed in `detail` as
-  not keyable, and is not a fail); `0.7-3` pass when `t_rf_off_us` > 0. `verdict` "pass" when
-  `0.7-3` passes and at least one band is confirmed; "fail" otherwise.
+  not keyable, and is not a fail); `0.7-2` pass when every change step 2 makes was timed: between
+  each pair of adjacent confirmed bands and receive to transmit and back (otherwise the longest
+  could be understated, ctl); `0.7-3` pass when `t_rf_off_us` > 0. `verdict` "pass" when `0.7-2`
+  and `0.7-3` pass and at least one band is confirmed; "fail" otherwise.
 
 ### 0.6 ctl
 
