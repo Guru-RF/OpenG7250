@@ -1575,9 +1575,12 @@ fn a_region_change_in_a_p2_session_is_57_before_the_other_codes() {
     w.armed = true;
     assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::SetConfig, &enc(&c), 4000).0, Status::Armed);
     assert!(s.take_effects().is_empty(), "no disarm, no store write");
-    // The region in force written again while armed is no region change.
+    // The region in force written again while armed is no region change, but since 0126 a
+    // SET_CONFIG with no item that drops the arm gets 50 while armed all the same, and nothing
+    // is disarmed or stored.
     let c = Config { region: Some(0), ..Default::default() };
-    assert_ne!(authed(&mut w, &mut s, HOST, 50, Command::SetConfig, &enc(&c), 5000).0, Status::Armed);
+    assert_eq!(authed(&mut w, &mut s, HOST, 50, Command::SetConfig, &enc(&c), 5000).0, Status::Armed);
+    assert!(s.take_effects().is_empty(), "0126: no disarm, no store write");
 }
 
 #[test]
@@ -2310,4 +2313,196 @@ fn while_another_host_holds_the_write_session_its_restart_is_accepted_but_factor
     assert!(s.take_effects().is_empty(), "nothing done");
     assert_eq!(authed(&mut w, &mut s, b, 40, Command::Restart, &[], 3_000).0, Status::Ok);
     assert!(matches!(s.take_effects().as_slice(), [Effect::Restart(_)]), "the reset follows");
+}
+
+#[test]
+fn a_repeat_is_not_executed_twice_and_the_same_id_with_another_payload_is_executed_t_a1_14() {
+    // T-A1-14 (A1.4): a repeat (same id, command and payload) gets the stored reply and is not
+    // executed twice; the same id with another payload or command is executed with its own reply.
+    use g7250_radio::mgmt::Effect;
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let ch: [u8; 16] = w.call(&mut s, HOST, &req(1, Command::GetChallenge, &[]), 0).unwrap().2.try_into().unwrap();
+    let mut b = [0u8; 1000];
+    let n = mgmt::build_request(&mut b, 2, Command::Restart, &[], Some((&[7; 32], &ch))).unwrap();
+    let _ = s.take_effects();
+    assert_eq!(w.call(&mut s, HOST, &b[..n], 10).unwrap().1, Status::Ok);
+    assert_eq!(s.take_effects().iter().filter(|e| matches!(e, Effect::Restart(_))).count(), 1);
+    s.reply_sent(HOST, 10);
+    assert_eq!(w.call(&mut s, HOST, &b[..n], 1_000).unwrap().1, Status::Ok);
+    assert!(s.take_effects().is_empty(), "not executed twice");
+    // The same id, another payload: executed with its own reply (ReadLog from entry 0 and 1).
+    let repeats = s.stats.mgmt_repeats;
+    let r0 = w.call(&mut s, HOST, &req(20, Command::ReadLog, &[0, 0, 0, 0]), 2_000).unwrap();
+    let r1 = w.call(&mut s, HOST, &req(20, Command::ReadLog, &[0, 0, 0, 1]), 2_100).unwrap();
+    assert_eq!((r0.1, r1.1), (Status::Ok, Status::Ok));
+    // The same id, another command.
+    let r2 = w.call(&mut s, HOST, &req(20, Command::GetStats, &[]), 2_200).unwrap();
+    assert_eq!(r2.1, Status::Ok);
+    assert!(mgmt::payload::stats(&r2.2).next().is_some(), "its own reply, the stats");
+    assert_eq!(s.stats.mgmt_repeats, repeats, "none of them a repeat");
+}
+
+#[test]
+fn the_factory_region_is_0_and_a_region_change_in_a_session_while_armed_is_57_t_a1_17_t_a1_32() {
+    // T-A1-17 (0039): the factory default is region 0. T-A1-32 (A1.6 C-6): a region change while a
+    // P2 session runs and TX is armed gets 57 (the session's code first).
+    use g7250_proto::mgmt::payload::Config;
+    let enc = |c: &Config| {
+        let mut b = [0u8; 256];
+        let n = c.encode(&mut b).unwrap();
+        b[..n].to_vec()
+    };
+    assert_eq!(Config::factory().region, Some(0));
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    w.config = enc(&Config::factory());
+    let got = Config::decode(&w.call(&mut s, HOST, &req(1, Command::GetConfig, &[]), 0).unwrap().2).unwrap();
+    assert_eq!(got.region, Some(0), "GET_CONFIG of the factory state");
+    w.p2 = true;
+    w.armed = true;
+    let _ = s.take_effects();
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetConfig, &enc(&Config { region: Some(1), ..Default::default() }), 100).0, Status::P2SessionRuns);
+    assert!(s.take_effects().is_empty());
+}
+
+#[test]
+fn update_status_while_armed_is_answered_and_every_other_update_command_gets_50_t_a1_33() {
+    // T-A1-33 (A1.8): while armed (and keyed), UPDATE_STATUS is answered with 0 and changes nothing;
+    // every other update command gets 50 and nothing changes.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::UpdateBegin, &package(1300, 2), 0).0, Status::Ok);
+    let _ = s.take_effects();
+    w.armed = true;
+    assert_eq!(w.call(&mut s, HOST, &req(20, Command::UpdateStatus, &[]), 100).unwrap().1, Status::Ok);
+    for (i, (cmd, payload)) in [(Command::UpdateBlock, block(0, &[0; 512])), (Command::UpdateVerify, vec![]), (Command::UpdateActivate, vec![0]), (Command::UpdateAbort, vec![])].into_iter().enumerate() {
+        assert_eq!(authed(&mut w, &mut s, HOST, 30 + 10 * i as u32, cmd, &payload, 200 + 100 * i as u64).0, Status::Armed, "{cmd:?}");
+    }
+    assert!(s.take_effects().is_empty());
+    assert_eq!((w.up.received, w.up.verified), (0, false), "nothing received, nothing verified");
+}
+
+#[test]
+fn a_tag_9_or_10_in_a_build_without_s2_and_t3_is_62_and_get_config_and_get_calibration_hold_none_t_a1_64_t_a1_96() {
+    // T-A1-64 (A1.12 item 4; 0039, 0094): SET_CONFIG with tag 9 or tag 10 in a build that does not
+    // hold P-PWR-2 gets 62 and changes nothing. T-A1-96 (0074): GET_CONFIG holds no tag 9 or 10;
+    // with no calibration set GET_CALIBRATION is 37 zero bytes.
+    use g7250_proto::mgmt::payload::Config;
+    let enc = |c: &Config| {
+        let mut b = [0u8; 256];
+        let n = c.encode(&mut b).unwrap();
+        b[..n].to_vec()
+    };
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    w.config = enc(&Config::factory());
+    let _ = s.take_effects();
+    for (i, c) in [Config { pa_temp_t3: Some(700), ..Default::default() }, Config { swr_s2_x100: Some(250), ..Default::default() }, Config { swr_s2_x100: Some(250), pa_temp_t3: Some(700), ..Default::default() }].iter().enumerate() {
+        assert_eq!(authed(&mut w, &mut s, HOST, 10 + 10 * i as u32, Command::SetConfig, &enc(c), 100 * i as u64).0, Status::NeedsCalibration);
+        assert!(s.take_effects().is_empty(), "nothing stored");
+    }
+    let p = w.call(&mut s, HOST, &req(50, Command::GetConfig, &[]), 1_000).unwrap().2;
+    assert!(mgmt::tlv::iter(&p).all(|t| !matches!(t.unwrap().0, 9 | 10)), "no tag 9 or 10");
+    let c = Config::decode(&p).unwrap();
+    assert_eq!((c.swr_s2_x100, c.pa_temp_t3), (None, None));
+    assert_eq!(w.call(&mut s, HOST, &req(51, Command::GetCalibration, &[]), 1_100).unwrap().2, vec![0u8; 37]);
+}
+
+#[test]
+fn unarmed_with_no_update_return_to_stock_and_vendor_recovery_get_56_and_change_nothing_t_a1_53() {
+    // T-A1-53 (A1.8a items 2, 4; 0028): otherwise both get 56 and change nothing.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let _ = s.take_effects();
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::ReturnToStock, &[], 0).0, Status::NotSupported);
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::EnterVendorRecovery, &[], 100).0, Status::NotSupported);
+    assert!(s.take_effects().is_empty());
+    assert!(!w.up.began);
+}
+
+#[test]
+fn an_update_begun_with_the_downgrade_flag_is_logged_as_a_downgrade_t_a1_06() {
+    // T-A1-06 (A1.8): an older image is accepted with the downgrade flag, and logged as such (the
+    // refusal without it, 52, is the update crate's: crates/update tests).
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let mut d = package(1300, 2);
+    d[0] = mgmt::payload::BEGIN_DOWNGRADE;
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::UpdateBegin, &d, 0).0, Status::Ok);
+    let log = log_texts(&mut w, &mut s, 100);
+    assert!(log.iter().any(|t| t.contains("update begun by 192.168.1.5:50000: version 0.1.2 (downgrade), slot B")), "{log:?}");
+    // Without the flag the line says nothing of a downgrade.
+    let mut s = Server::new();
+    let mut w2 = World::new();
+    w2.secret = Some([7; 32]);
+    assert_eq!(authed(&mut w2, &mut s, HOST, 10, Command::UpdateBegin, &package(1300, 2), 0).0, Status::Ok);
+    let log = log_texts(&mut w2, &mut s, 100);
+    assert!(log.iter().any(|t| t.contains("version 0.1.2, slot B")), "{log:?}");
+}
+
+#[test]
+fn set_config_while_armed_with_no_item_that_drops_the_arm_is_50_and_changes_nothing_t_a1_02_t_a1_110() {
+    // 0126 (A1.9; B2.3 "Flash work"; T-A1-02, T-A1-110): armed or keyed, a SET_CONFIG with no C-3
+    // item, no C-1 address or netmask change and no C-7 closure gets 50, writes nothing and leaves
+    // the TX state alone (no disarm effect); one with a C-3 item drops the arm (MAINTENANCE) and
+    // then writes the whole request, its other items included.
+    use g7250_proto::mgmt::payload::Config;
+    let mut s = Server::new();
+    let mut w = World::new();
+    s.network_up(0);
+    w.secret = Some([7; 32]);
+    w.armed = true;
+    let old = w.call(&mut s, HOST, &req(1, Command::GetConfig, &[]), 0).unwrap().2;
+    s.take_effects();
+    let mut b = [0u8; 256];
+    let mut id = 10;
+    let mut refused = |w: &mut World, s: &mut Server, c: Config, what: &str| {
+        let n = c.encode(&mut b).unwrap();
+        id += 10;
+        assert_eq!(authed(w, s, HOST, id, Command::SetConfig, &b[..n], id as u64 * 10).0, Status::Armed, "{what}");
+        assert!(s.take_effects().is_empty(), "{what}: no disarm, no store write");
+        assert_eq!(w.call(s, HOST, &req(id + 1, Command::GetConfig, &[]), id as u64 * 10 + 1).unwrap().2, old, "{what}: unchanged");
+    };
+    // Only a C-2 default level: 50, also with a value that the value checks would refuse (50
+    // comes before the command-specific codes, Table A1-3).
+    refused(&mut w, &mut s, Config { default_level: Some(1), ..Default::default() }, "C-2 alone");
+    refused(&mut w, &mut s, Config { default_level: Some(2), ..Default::default() }, "C-2 invalid");
+    // Only a C-7 allow-list: level 1 has no TCI connection, so it closes none.
+    let mut allow = Config { allow_count: Some(1), ..Default::default() };
+    allow.allow[0] = ([192, 168, 1, 0], 24);
+    refused(&mut w, &mut s, allow, "C-7, no closure");
+    // A gateway alone is no address or netmask change; the same address as now is no change.
+    refused(&mut w, &mut s, Config { gateway: Some([192, 168, 1, 254]), ..Default::default() }, "gateway alone");
+    let cur = Config::decode(&old).unwrap();
+    refused(&mut w, &mut s, Config { address_mode: cur.address_mode, ..Default::default() }, "the same address mode");
+    // C-2 with a C-3 item: MAINTENANCE first, then both written, status 0.
+    let n = Config { default_level: Some(1), max_tx_time_ms: Some(60_000), ..Default::default() }.encode(&mut b).unwrap();
+    assert_eq!(authed(&mut w, &mut s, HOST, 200, Command::SetConfig, &b[..n], 2000).0, Status::Ok);
+    let e = s.take_effects();
+    assert_eq!(e[0], Effect::DisarmForMaintenance);
+    let Effect::SetConfig(v, c3) = &e[1] else { panic!("{e:?}") };
+    let written = Config::decode(v).unwrap();
+    assert_eq!((written.default_level, written.max_tx_time_ms, *c3), (Some(1), Some(60_000), true));
+    // A C-3 item unchanged still drops the arm (any C-3 item, changed or not).
+    let n = Config { max_tx_time_ms: cur.max_tx_time_ms.or(Some(60_000)), ..Default::default() }.encode(&mut b).unwrap();
+    assert_eq!(authed(&mut w, &mut s, HOST, 210, Command::SetConfig, &b[..n], 2100).0, Status::Ok);
+    assert_eq!(s.take_effects()[0], Effect::DisarmForMaintenance);
+    // An address mode change (static, with address and netmask): SESSION_CHANGED, then written.
+    let n = Config { address_mode: Some(1), address: Some([192, 168, 1, 77]), netmask: Some([255, 255, 255, 0]), ..Default::default() }.encode(&mut b).unwrap();
+    assert_eq!(authed(&mut w, &mut s, HOST, 220, Command::SetConfig, &b[..n], 2200).0, Status::Ok);
+    let e = s.take_effects();
+    assert_eq!(e[0], Effect::DisarmForAddressChange);
+    assert!(matches!(e[1], Effect::SetConfig(..)));
+    // Unarmed: C-2 alone is written, no disarm.
+    w.armed = false;
+    let n = Config { default_level: Some(1), ..Default::default() }.encode(&mut b).unwrap();
+    assert_eq!(authed(&mut w, &mut s, HOST, 230, Command::SetConfig, &b[..n], 2300).0, Status::Ok);
+    assert!(matches!(s.take_effects().as_slice(), [Effect::SetConfig(..)]));
 }

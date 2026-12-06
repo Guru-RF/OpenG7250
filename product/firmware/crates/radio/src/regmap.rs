@@ -1198,4 +1198,28 @@ mod tests {
         assert_eq!(a.pairs[1], (WRITE_STATUS, (TX_ARM_TOKEN as u32) << 16 | 2 << 8 | WriteReject::ReadOnly as u32));
         assert_eq!(tx.token(), token, "unchanged");
     }
+
+    #[test]
+    fn during_an_update_cap_request_is_still_answered_and_tx_arm_is_busy_with_the_arm_state_unchanged_t_a1_23() {
+        // T-A1-23 (A1.8; B8.4): after UPDATE_BEGIN a CAP_REQUEST is still answered with the whole
+        // record; a TX_ARM write gets BUSY in WRITE_STATUS (BUSY first) and TX_ARM_STATE stays.
+        let mut m = map();
+        let mut tx = TxCore::new(1, &measured_with_atu());
+        m.watchdog_written = Some(true);
+        m.tx_mode_class = 1;
+        let mut rf = Rf;
+        let mut path = KeyPath::new();
+        let mut send = |m: &mut RegMap, tx: &mut TxCore, owner: bool, p: &[Pair]| {
+            let mut c = WriteCtx { from_owner: owner, busy: true, tx, rf: &mut rf, arm: ArmContext { run: true, level1_active: true, ..Default::default() }, key: KeyContext::default(), path: &mut path, now: 0 };
+            m.handle(&packet(p), &mut c)
+        };
+        let a = send(&mut m, &mut tx, false, &[(CAP_REQUEST, 1)]);
+        assert!(a.record_sent);
+        assert_eq!((a.pairs[0], a.pairs.len()), ((CAP_REQUEST, 1), 1 + record::LEN));
+        let before = tx.arm_state_reg();
+        let v = tx.token() ^ tx::ARM_MAGIC;
+        let a = send(&mut m, &mut tx, true, &[(TX_ARM, v)]);
+        assert_eq!(a.pairs.iter().find(|p| p.0 == WRITE_STATUS).map(|p| p.1 & 0xFF), Some(WriteReject::Busy as u32));
+        assert_eq!((tx.arm_state_reg(), tx.state()), (before, tx::ArmState::Disarmed), "the arm state unchanged");
+    }
 }

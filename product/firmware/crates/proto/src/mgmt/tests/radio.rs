@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 ON8ST
+//! Host tests for the M5 checklist (T-A1-47). A child of mgmt's `mod tests`, using its `req`.
+
+use super::*;
+
+#[test]
+fn a_datagram_longer_than_1000_bytes_whose_header_declares_less_is_17_not_19_t_a1_47() {
+    // T-A1-47 (A1.4): 19 is decided from the declared length alone; a datagram over 1000 bytes
+    // whose N declares less is a length mismatch: 17, not executed.
+    let mut r = req(1, &[0; 10], 0); // declares 18 + 10
+    r.resize(1_100, 0);
+    assert!(matches!(check(&r), Incoming::Answer { status: Status::Malformed, request_id: 0xA1B2C3D4, .. }), "{:?}", check(&r));
+    r.truncate(1_000);
+    assert!(matches!(check(&r), Incoming::Answer { status: Status::Malformed, .. }), "exactly 1000 bytes, declaring 28");
+    // Declared over 1000 and the datagram truncated: 19 still (the first rule).
+    let mut r = req(1, &[], 0);
+    r[16..18].copy_from_slice(&2_000u16.to_be_bytes());
+    assert!(matches!(check(&r), Incoming::Answer { status: Status::TooLarge, .. }));
+}

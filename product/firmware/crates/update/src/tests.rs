@@ -1181,3 +1181,24 @@ fn the_image_check_and_the_stager_at_their_boundaries_item_22() {
     }
     assert_eq!(g.block(&mut s, &run, 3, true, &b[..276], 1), Err(Refusal::OutOfOrder), "block 3 of 3");
 }
+
+#[test]
+fn after_a_verify_without_activate_only_update_status_for_10_min_abandons_the_update_t_a1_46() {
+    // T-A1-46 (A1.8): after UPDATE_VERIFY without UPDATE_ACTIVATE, with no update command but
+    // UPDATE_STATUS for 10 min, the update is abandoned (the caller logs and restarts into the
+    // running image). UPDATE_STATUS does not count as an update command.
+    let (mut s, _) = installed(false);
+    let b = image(Slot::B, V2, 1300, 9);
+    let run = running(Slot::A, V1);
+    let mut g = Stager::new();
+    let o = offer(&b, V2);
+    g.begin(&o, &run, 0).unwrap();
+    g.block(&mut s, &run, 0, true, &b[..512], 1_000).unwrap();
+    g.block(&mut s, &run, 1, true, &b[512..1024], 2_000).unwrap();
+    g.block(&mut s, &run, 2, true, &b[1024..], 3_000).unwrap();
+    assert_eq!(g.verify(&mut s, &run, 7_000), Ok(o.sha256));
+    let _ = g.status(); // UPDATE_STATUS: a read, no update command
+    assert!(!g.abandoned(7_000 + stage::ABANDON_MS - 1));
+    assert!(g.abandoned(7_000 + stage::ABANDON_MS));
+    assert_eq!(g.abandon_due(), Some(7_000 + stage::ABANDON_MS));
+}

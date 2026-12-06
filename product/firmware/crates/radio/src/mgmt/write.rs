@@ -115,6 +115,17 @@ fn has_c3(c: &Config) -> bool {
     c.max_tx_time_ms.is_some() || c.band_limit.iter().any(|l| l.is_some()) || c.swr_s2_x100.is_some() || c.pa_temp_t3.is_some()
 }
 
+/// A `SET_CONFIG` that drops the arm itself (A1.9; B2.3 "Flash work"; 0126), decided from the
+/// decoded request before any write: a C-3 item, changed or not, or a C-1 change of the radio's
+/// address (its mode included, which changes the address in use) or netmask. A gateway alone does
+/// not drop it. The third case, a C-7 allow-list that closes a TCI connection of the arm holder
+/// or of a keying client, needs level 2 (after G6); this build has no TCI connection, so a C-7
+/// list closes none.
+fn drops_arm(new: &Config, cur: &Config) -> bool {
+    let changes = |n: Option<[u8; 4]>, c: Option<[u8; 4]>| n.is_some_and(|n| Some(n) != c);
+    has_c3(new) || new.address_mode.is_some_and(|m| Some(m) != cur.address_mode) || changes(new.address, cur.address) || changes(new.netmask, cur.netmask)
+}
+
 /// The request holds every C-3 item: the TX time, the power limit of every band, S2 and T3.
 fn every_c3(c: &Config) -> bool {
     c.max_tx_time_ms.is_some() && c.band_limit[..crate::record::TX_BANDS.len()].iter().all(|l| l.is_some()) && c.swr_s2_x100.is_some() && c.pa_temp_t3.is_some()
@@ -653,6 +664,12 @@ impl<W: Words> Server<W> {
         if new.region.is_some_and(|r| Some(r) != cur.region) && ctx.armed {
             return (Status::Armed, 0);
         }
+        // Armed or keyed, with no item that drops the arm: 50, nothing written, the TX state
+        // unchanged (A1.9; B2.3 "Flash work"; 0126). Decided before every value check, as the
+        // region's 50 above (Table A1-3: 50 before the command-specific codes).
+        if ctx.armed && !drops_arm(&new, &cur) {
+            return (Status::Armed, 0);
+        }
         // While C-3 is lost, only a write of every C-3 item ends it; one of some gets 48, before
         // the 62 of S2 and T3 (A1.6 "Lost"; 0072 points 5, A, G).
         if ctx.c3_lost && has_c3(&new) && !every_c3(&new) {
@@ -728,9 +745,10 @@ impl<W: Words> Server<W> {
         let net_changed = (m.address_mode, m.address, m.netmask, m.gateway) != (cur.address_mode, cur.address, cur.netmask, cur.gateway);
         let mut v = heapless::Vec::new();
         let _ = v.extend_from_slice(&b[..n]);
-        // While armed: unkey and disarm first, then write (B2.3 "Flash work"; A1.6; 0055). The
-        // reason: SESSION_CHANGED for a change of the radio's address or netmask (A1.6 C-1; it ends
-        // the session as well), MAINTENANCE for every other (A1.6 C-3).
+        // While armed (only with an item that drops the arm, 0126): unkey and disarm first, then
+        // write the whole request, its other items included (B2.3 "Flash work"; A1.6; A1.9; 0055).
+        // The reason: SESSION_CHANGED for a change of the radio's address or netmask (A1.6 C-1; it
+        // ends the session as well), MAINTENANCE for every other (A1.6 C-3).
         if ctx.armed {
             let _ = self.effects.push(if net_changed { Effect::DisarmForAddressChange } else { Effect::DisarmForMaintenance });
         }
