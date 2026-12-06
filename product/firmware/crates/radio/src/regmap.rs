@@ -190,6 +190,10 @@ pub struct RegMap {
     /// The `tx_band` entry of the DUC0 frequency in force, as the key path had it at the last
     /// packet: the band whose limit in force the `LIMIT_FWD_POWER` answer carries (0118 point 3).
     fwd_band: Option<usize>,
+    /// Where the measurement flag sets that band's built-in maximum aside (50 MHz, 0128 (a)), the
+    /// key path's limit of it at the last packet, the flag's cap under any stored C-3 limit
+    /// (`mgmt::write::key_band_limits`; spec 0e4cb997), in place of the persistent 0 W.
+    fwd_opened: Option<u32>,
     pub limit_fwd_power: u32,
     pub tx_state: u32,
     /// `ATU_STATE` and `ATU_TUNE` in force, from the key path (A3.9b; 5 until P-ATU-1).
@@ -244,6 +248,7 @@ impl RegMap {
             persistent_tx_time: BUILTIN_TX_TIME_MS,
             persistent_fwd: core::array::from_fn(|i| record::TX_BANDS[i].2 as u32 * 100),
             fwd_band: None,
+            fwd_opened: None,
             limit_fwd_power: 0,
             tx_state: 0,
             atu_state: ATU_STATE_UNKNOWN,
@@ -322,9 +327,10 @@ impl RegMap {
     /// of the DUC0 frequency when it lies in a TX range, else the session value in force.
     pub fn fwd_power_answer(&self) -> u32 {
         let v = self.fwd_power_in_force();
-        match self.fwd_band {
-            Some(b) => v.min(self.persistent_fwd[b]),
-            None => v,
+        match (self.fwd_band, self.fwd_opened) {
+            (Some(_), Some(limit)) => v.min(limit),
+            (Some(b), None) => v.min(self.persistent_fwd[b]),
+            (None, _) => v,
         }
     }
 
@@ -395,6 +401,7 @@ impl RegMap {
         let mut ans = Answer { pairs: heapless::Vec::new(), record_sent: false, not_owner: false, arm_changed: false, atu_noop: false };
         // The band whose LIMIT_FWD_POWER in force the answers carry (0118 point 3).
         self.fwd_band = c.path.tx_band();
+        self.fwd_opened = self.fwd_band.filter(|&b| crate::mgmt::write::measurement_opens(b, c.path.measurement())).map(|b| c.path.band_limit_mw(b));
         for (a, v) in pairs(packet) {
             let push = |ans: &mut Answer, p: Pair| {
                 let _ = ans.pairs.push(p);
@@ -1141,6 +1148,52 @@ mod tests {
         m.set_persistent_fwd_power([0; record::TX_BANDS.len()]);
         let a = send(&mut m, &mut tx, &mut path, 1);
         assert_eq!(a.pairs.iter().find(|p| p.0 == WRITE_STATUS).map(|p| p.1 & 0xFF), Some(WriteReject::LooserLimit as u32));
+    }
+
+    #[cfg(feature = "measurement")]
+    #[test]
+    fn under_the_measurement_flag_limit_fwd_power_at_50_mhz_answers_the_key_path_s_limit_0128() {
+        // Spec 0e4cb997 (Annex P "Measurement build"; 0118, Table B8-2): the answer and the echo
+        // carry the limit in force for DUC0's band; at 50 MHz under the flag, with no C-3 limit
+        // stored, that is the lower of the flag's cap and the session value, not the persistent
+        // 0 W; with a stored C-3 0 it is 0. The write check is unchanged (the loosest band's
+        // persistent value).
+        use g7250_proto::mgmt::payload::Config;
+        let enc = |c: &Config| {
+            let mut b = [0u8; 256];
+            let n = c.encode(&mut b).unwrap();
+            b[..n].to_vec()
+        };
+        let f = Some((5_000u32, 25u8));
+        let phase = |hz: u64| ((hz << 32) / 122_880_000) as u32;
+        for (c3_50, want_0, want_3000) in [(None, 5_000, 3_000), (Some(0), 0, 0)] {
+            let mut c = Config::factory();
+            c.band_limit[9] = c3_50;
+            let cfg = enc(&c);
+            let mut m = map();
+            let mut tx = TxCore::new(1, &MEASURED);
+            let mut path = KeyPath::new();
+            // As the board sets them (net.rs, measurement::sync).
+            m.set_persistent_fwd_power(record::band_limits_mw(&cfg));
+            path.set_measurement(f);
+            path.set_band_limits(crate::mgmt::write::key_band_limits(&cfg, f));
+            path.set_closed_bands(crate::mgmt::write::closed_by_limits(&cfg, f));
+            let r = g7250_safety::keypath::Requests { duc0: Some(phase(50_100_000)), ..Default::default() };
+            path.on_high_priority(r, 0, &mut tx, &KeyContext::default(), &mut Rf);
+            let mut send = |v: u32| {
+                let mut w = WriteCtx { from_owner: true, busy: false, tx: &mut tx, rf: &mut Rf, arm: ArmContext::default(), key: KeyContext::default(), path: &mut path, now: 0 };
+                m.handle(&packet(&[(LIMIT_FWD_POWER, v)]), &mut w)
+            };
+            assert_eq!(send(0).pairs.as_slice(), &[(LIMIT_FWD_POWER, want_0)], "C-3 at 50 MHz {c3_50:?}: the cap");
+            assert_eq!(send(3_000).pairs.as_slice(), &[(LIMIT_FWD_POWER, want_3000)], "C-3 at 50 MHz {c3_50:?}: the session value under the cap");
+            assert_eq!(send(9_000).pairs.as_slice(), &[(LIMIT_FWD_POWER, want_0)], "accepted against the loosest band; the cap in force");
+            assert_eq!(m.fwd_loosest(), 100_000, "the write check is unchanged");
+            // The flag cleared: 50 MHz at its persistent 0 W again.
+            path.set_measurement(None);
+            path.set_band_limits(crate::mgmt::write::key_band_limits(&cfg, None));
+            let mut w = WriteCtx { from_owner: true, busy: false, tx: &mut tx, rf: &mut Rf, arm: ArmContext::default(), key: KeyContext::default(), path: &mut path, now: 0 };
+            assert_eq!(m.handle(&packet(&[(LIMIT_FWD_POWER, 0)]), &mut w).pairs.as_slice(), &[(LIMIT_FWD_POWER, 0)]);
+        }
     }
 
     #[test]

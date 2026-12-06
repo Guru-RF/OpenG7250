@@ -91,7 +91,7 @@ const BAND_50_MHZ: usize = 9;
 /// Whether the measurement flag `flag` sets aside `tx_band` entry `band`'s built-in maximum for
 /// the flag's cap (0128 (a)): 50 MHz, under the flag, in a measurement build. Never in a release.
 #[allow(unused_variables)]
-fn measurement_opens(band: usize, flag: Option<(u32, u8)>) -> bool {
+pub(crate) fn measurement_opens(band: usize, flag: Option<(u32, u8)>) -> bool {
     #[cfg(feature = "measurement")]
     return band == BAND_50_MHZ && flag.is_some_and(|(cap, _)| cap != 0);
     #[cfg(not(feature = "measurement"))]

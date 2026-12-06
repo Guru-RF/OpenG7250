@@ -462,6 +462,12 @@ impl KeyPath {
         self.band_limit_mw = mw;
     }
 
+    /// The power limit of `tx_band` entry `band` the key path holds, mW (`set_band_limits`; u32::MAX
+    /// for no such band, as before the board sets them).
+    pub fn band_limit_mw(&self, band: usize) -> u32 {
+        self.band_limit_mw.get(band).copied().unwrap_or(u32::MAX)
+    }
+
     /// The configured region (A1.6 C-6). Management refuses a change while a session runs, and
     /// so while armed or keyed (A1.6 C-6; status 57); set at start and after a configuration
     /// change. A change under a key would unkey with `LIMIT_TX_FREQ` at the next frequency.
