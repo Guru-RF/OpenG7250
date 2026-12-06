@@ -58,7 +58,9 @@ printed, and decide with ON8ST before going on.
 
 One folder per day (DAYDIR); every command runs in it with `| tee FILE`. HOST is the radio,
 ADDR its management address, F the secret file (kept outside DAYDIR: `report day` leaves a
-secret out, but it never belongs in the folder). Each step starts only after the one before it
+secret out, but it never belongs in the folder). No file in DAYDIR may hold the home folder's
+path: `report day` refuses the whole folder if one does. A log that records its command lines
+must name F, and any other file outside DAYDIR, by a relative path. Each step starts only after the one before it
 passed; the cap of 0105 item 4 is raised only after the step before it passed (0.1).
 
 **Step 3b gates every keyed step** (spec step 0, 0.7; 0123). No keyed step (4 to 10, and the keyed
@@ -81,11 +83,11 @@ out of every `--freq` of the keyed steps.
 | - | **Before step 4** | - | - | all three hold: P-SYS-1 shown or mitigated (0093); ON8ST's go for keying (E-GO); the HIS pin facts fw's key sequence needs (E-PINS: SEND, the chain B TX bits, the transmit enable, PA10; step 1a feeds them, through the HIS) | phase 6 |
 | 4 | P-PWR-5 bias (6.1) | keyed, zero I&Q | measurement, cap 5 W | `measure pwr --key --measurement --section 6.1 --amplitude 0 --drive N` (N the drive cap in force; 2 s keys), with `calibration add --entry P-PWR-5=...` between keyed steps (a measurement build keys with the stored P-PWR-5, 0112); the bench current per step typed into `bias.csv`; `measure pwr5-file` after step 5, with `--psen3` (6.1-b) | phase 6 |
 | 5 | P-SEN-3 leakage (4) | keyed, zero I&Q | measurement, cap 5 W | `measure sensors-log --out p-sen-3.csv --label 4.1-B` beside each band's key (`measure pwr --key --measurement --section 4.1 --amplitude 0 --drive N --key-ms 10000`, N the drive cap in force), `--label 4.2` unkeyed, `--label 4.3 --seconds 600`, each after the first with `--append`; the analyser and scope readings typed into their files; step 5's decays per unkey into `measure rf3-file` (P-RF-3 mode 0, board) | phase 6 |
-| 6 | P-PWR-1 and P-SEN-1 power to 5 W (6.2, 2.3) | keyed | measurement, cap 5 W | `measure pwr --key --power-limit-mw 5000 --drive-cap 25 --meter --section 6.2` twice, and `--section 2.3` | phase 6 |
+| 6 | P-PWR-1 and P-SEN-1 power to 5 W (6.2, 2.3) | keyed | measurement, cap 5 W | `measure pwr --key --power-limit-mw 5000 --drive-cap 25 --meter --section 6.2` twice, and `--section 2.3` (five `--drive` points per band, 2.3-d) | phase 6 |
 | 7 | Detector kind, reverse power (2.4, 2.5) | keyed | measurement | `measure pwr --key --section 2.4-cw`, `--section 2.4-two_tone --signal two-tone`, `--section 2.5 --load-ohm 25`, `--load-ohm 100` | phase 6 |
 | 8 | P-PWR-1 and P-SEN-1 to the band maximum (6.2, 2.3) | keyed | measurement, cap raised step by step | step 6 again at each cap, `--power-limit-mw` and `--drive-cap` the caps in force | phase 6 |
 | 9 | P-SEN-2 (3) | step 1 unkeyed in a session; 2 to 4 keyed | measurement | `p2 session HOST --seconds 70` beside `measure sensors-log --label 3.1`; the scope times and fw's detection times typed into the sensor file | phases 3, 6 |
-| 10 | P-PWR-2 (5) | keyed | measurement, caps raised between sessions as in 6.2 | `measure pwr --key --section 5` (CW, and `--signal two-tone` for the under-voltage IMD; the 50 MHz step at 50.1 MHz with `--rf-path` (0128) and `--psen1` (5-sen1: the radio's forward reading within 5 % of the wattmeter at each step), the harmonic read on the analyser at every step), each step's readings typed into `limits.csv` with the chosen fields; then `measure pwr2-file` (a board value, 0094 (b): Table P-3's bytes for the spec change) | phase 6 |
+| 10 | P-PWR-2 (5) | keyed | measurement, caps raised between sessions as in 6.2 | `measure pwr --key --section 5` (CW; the `P_min` sweep into the SWR 2.0 load, `--load-ohm 100`; and `--signal two-tone` for the under-voltage IMD; the 50 MHz step at 50.1 MHz with `--rf-path` (0128) and `--psen1` (5-sen1: the radio's forward reading within 5 % of the wattmeter at each step), the harmonic read on the analyser at every step), each step's readings typed into `limits.csv` with the chosen fields; then `measure pwr2-file` (a board value, 0094 (b): Table P-3's bytes for the spec change) | phase 6 |
 | 11 | The data files | none | - | `measure sen1-file --supply ... --power ...` (all 2.3 to 2.5 files), `measure pwr1-file --sweep ...` (all 6.2 files), `measure sen2-file`, then `measure sen3-file` (it needs the P-SEN-1 and P-SEN-2 files), `measure rf3-file`, `measure pwr5-file --psen3 ...` (again, now with protocol 4's file), `measure pwr2-file` | phases 3a, 6 |
 | 12 | Check and pack | none | - | `measure check DAYDIR/*.json` (each "ok"), then `report day DAYDIR` | end of the session |
 
