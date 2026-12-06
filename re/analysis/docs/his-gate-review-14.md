@@ -42,3 +42,64 @@ Nits, no change needed:
 ## Verdict
 
 **CLEARED** at 06e3ea6 for his/next.
+
+## Second half — his/next-tx 03fcf03 (HIS 85, 90: chain A bit order, latch edge, idle level)
+
+Scope: `git diff 06e3ea6 03fcf03 -- his`: `his/85-rf-control.md` (+20 −1),
+`his/90-needs-hardware.md` (+1).
+
+### What passes
+
+- **Clean-room form OK.** No code, no address, no stock sequence.
+- **Bit order (HIGH).** One byte, MSB first, SPI mode 0, and "bit n" is bit n
+  of that byte. This is the interface convention that the bit-to-output
+  mapping (already HIGH) is stated in, and it matches chain B's. OK.
+- **Latch edge, rising (MEDIUM).** The basis is an inference, the 74HC595
+  kind is HYPOTHESIS, the part is not identified, and the datasheet check is
+  named. OK. "A falling edge changes nothing; any rising edge latches what the
+  register holds" is part-kind behaviour, under the same HYPOTHESIS.
+- **Idle level high (MEDIUM).** Worded as an inference, like review 6 P3 for
+  the ATU strobes. OK.
+- **The PA10 rule** repeats the safe-state table. The open item in "Not
+  specified" is fine.
+
+### Findings
+
+- **A1 — the shared shift path.** SCK PG11 and MOSI PD7 serve every SPI1
+  device: chain A, chain B and the ATU latches, which differ only in their
+  latch lines (HIS 85, "SPI1"). Whether chain A's shift register also sees
+  the clock and data meant for chain B or an ATU latch is not known. If it
+  does, it holds the last 8 bits shifted, whoever they were for, and the
+  part-kind rule ("any rising edge latches what the register holds") makes a
+  stray PA11 edge after another device's transfer set an arbitrary byte. That
+  byte includes bit 7, the T/R line. "Raise PA11 only after the last bit has
+  left SPI1" does not cover this. Add to the product rule, as a safety
+  constraint:
+  - a rising edge on PA11 only directly after a chain A frame, with no other
+    SPI1 transfer in between;
+  - whether chain A's register sees the other devices' transfers is **not
+    known**.
+
+  Add the check to the HIS 90 row:
+  1. Latch a known chain A frame with bit 7 clear.
+  2. Shift a chain B frame whose every byte has bit 7 clear and one of bits
+     0–6 set.
+  3. Give PA11 a rising edge and watch whether a filter relay changes.
+- **A2 — the radio check must not enable unknown outputs.** The HIS 90 row
+  says "shift a byte …, drive PA10 low, give PA11 a falling edge alone and
+  then a rising edge". After power-up, the output latch content is unknown,
+  so driving PA10 low before any latch can put bit 7 high. Reorder the check:
+  1. With PA10 high, shift 0x00 and give PA11 a falling edge and then a
+     rising edge. The output latch then holds 0x00, whatever the edge.
+  2. Drive PA10 low. All outputs are now known and clear.
+  3. Shift the test byte (bit 7 clear, one of bits 0–6 set). Give the falling
+     edge alone, then the rising edge, and note when the relay switches.
+
+  The same applies to the A1 check.
+
+No stock behaviour is added. Safety under 0023 and 0025 is not touched.
+Both findings protect the bit 7 MUST rule.
+
+### Verdict
+
+**CHANGES** at 03fcf03: A1, A2. A diff check on the revised commit is enough.
