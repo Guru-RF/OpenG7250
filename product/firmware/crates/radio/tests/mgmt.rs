@@ -2008,6 +2008,22 @@ fn set_measurement_flag_in_a_measurement_build_follows_0105() {
     assert_eq!(send(&mut w, &mut s, &cap(5_000, 25)).0, Status::Ok);
     s.clear_measurement();
     assert_eq!((s.measurement_cap(), s.measurement_drive_cap()), (0, 0));
+    // fw-m2's review of f906676: each accepted command is marked once for the board's sync
+    // (flag_sync applies it, not a drop earlier in the pass); a refused one is not, nor is the
+    // board's clear.
+    s.take_measurement_command();
+    assert!(!s.take_measurement_command());
+    assert_eq!(send(&mut w, &mut s, &cap(5_000, 25)).0, Status::Ok);
+    assert!(s.take_measurement_command());
+    assert!(!s.take_measurement_command(), "once");
+    assert_eq!(send(&mut w, &mut s, &cap(0, 0)).0, Status::Ok);
+    assert!(s.take_measurement_command(), "a clear by command too");
+    w.p2 = true;
+    assert_eq!(send(&mut w, &mut s, &cap(5_000, 25)).0, Status::P2SessionRuns);
+    w.p2 = false;
+    assert_eq!(send(&mut w, &mut s, &cap(100_001, 25)).0, Status::InvalidConfig);
+    s.clear_measurement();
+    assert!(!s.take_measurement_command(), "refusals and the board's clear are no command");
 }
 
 #[test]

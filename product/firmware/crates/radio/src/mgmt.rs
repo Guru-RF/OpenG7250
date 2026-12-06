@@ -420,6 +420,10 @@ pub struct Server<W = [u64; logring::WORDS]> {
     measurement_cap: u32,
     #[cfg(feature = "measurement")]
     measurement_set_once: bool,
+    /// A `SET_MEASUREMENT_FLAG` was accepted since the board last took it
+    /// ([`Server::take_measurement_command`]).
+    #[cfg(feature = "measurement")]
+    measurement_command: bool,
     /// The flag's drive cap, 0-255 (0105 as amended, a321d95); 0 with no flag.
     #[cfg(feature = "measurement")]
     measurement_drive_cap: u8,
@@ -542,6 +546,8 @@ impl<W: logring::Words> Server<W> {
             #[cfg(feature = "measurement")]
             addr_of_mut!((*p).measurement_set_once).write(false);
             #[cfg(feature = "measurement")]
+            addr_of_mut!((*p).measurement_command).write(false);
+            #[cfg(feature = "measurement")]
             addr_of_mut!((*p).measurement_drive_cap).write(0);
             #[cfg(feature = "measurement")]
             addr_of_mut!((*p).rf_path_state).write(crate::rf_path_test::TestState::new());
@@ -557,7 +563,7 @@ impl<W: logring::Words> Server<W> {
     /// pattern names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let Server { repeat: _, challenges: _, fails: _, per_source: _, identify_all: _, identify_off_subnet: _, net_up_ms: _, window_used: _, stats: _, writer: _, writer_executing: _, own: _, more: _, reset_pending: _, #[cfg(feature = "measurement")] measurement_cap: _, #[cfg(feature = "measurement")] measurement_set_once: _, #[cfg(feature = "measurement")] measurement_drive_cap: _, #[cfg(feature = "measurement")] rf_path_state: _, #[cfg(feature = "measurement")] atu_latches: _, used_challenge: _, effects: _, log: _ } = s;
+        let Server { repeat: _, challenges: _, fails: _, per_source: _, identify_all: _, identify_off_subnet: _, net_up_ms: _, window_used: _, stats: _, writer: _, writer_executing: _, own: _, more: _, reset_pending: _, #[cfg(feature = "measurement")] measurement_cap: _, #[cfg(feature = "measurement")] measurement_set_once: _, #[cfg(feature = "measurement")] measurement_command: _, #[cfg(feature = "measurement")] measurement_drive_cap: _, #[cfg(feature = "measurement")] rf_path_state: _, #[cfg(feature = "measurement")] atu_latches: _, used_challenge: _, effects: _, log: _ } = s;
     }
 
     /// Every pass (0125): the test state of `RF_PATH_TEST` ends 2 s after its last request. True
@@ -597,6 +603,13 @@ impl<W: logring::Words> Server<W> {
     #[cfg(feature = "measurement")]
     pub fn measurement_drive_cap(&self) -> u8 {
         self.measurement_drive_cap
+    }
+
+    /// Whether a `SET_MEASUREMENT_FLAG` was accepted since the last call (measurement::sync,
+    /// g7250_radio::mgmt::write::flag_sync): its flag is applied, not taken for a dropped one.
+    #[cfg(feature = "measurement")]
+    pub fn take_measurement_command(&mut self) -> bool {
+        core::mem::take(&mut self.measurement_command)
     }
 
     /// A session end or a fault entry cleared the flag (0105 point 3; the board mirrors the TX

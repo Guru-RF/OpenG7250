@@ -45,7 +45,8 @@ pub fn sync(p2: &mut crate::p2::P2, server: &mut Server<g7250_board::logmem::Mem
     // (KeyPath::session_end), so a flag the TX core dropped is cleared everywhere here, not set
     // again from the server's cap (fw-m2's review of 648b2a1; Annex P: cleared at every session
     // end).
-    let flag = match flag_sync(p2.key.measurement(), p2.tx.measurement_active(), server_flag) {
+    let command = server.take_measurement_command();
+    let flag = match flag_sync(p2.key.measurement(), p2.tx.measurement_active(), server_flag, command) {
         FlagSync::Keep => return,
         FlagSync::Clear => {
             // The TX core dropped the flag (a session end or a fault entry): so does everything else.

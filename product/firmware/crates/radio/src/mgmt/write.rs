@@ -112,12 +112,17 @@ pub enum FlagSync {
     Set(Option<(u32, u8)>),
 }
 
-/// The decision of `measurement::sync` from the key path's flag, the TX core's and the server's.
-/// The key path keeps its flag over a session end (`KeyPath::session_end`), so a flag it holds
-/// that the TX core no longer does was dropped, not yet set.
+/// The decision of `measurement::sync` from the key path's flag, the TX core's and the server's,
+/// and whether a `SET_MEASUREMENT_FLAG` was accepted since the last sync
+/// (`Server::take_measurement_command`). A command is applied as the server holds it: its reply
+/// said so, even when a session end dropped the old flag earlier in the same pass (fw-m2's review
+/// of f906676). Otherwise the key path keeps its flag over a session end
+/// (`KeyPath::session_end`), so a flag it holds that the TX core no longer does was dropped.
 #[cfg(feature = "measurement")]
-pub fn flag_sync(key: Option<(u32, u8)>, tx_active: bool, server: Option<(u32, u8)>) -> FlagSync {
-    if key.is_some() && !tx_active {
+pub fn flag_sync(key: Option<(u32, u8)>, tx_active: bool, server: Option<(u32, u8)>, command: bool) -> FlagSync {
+    if command {
+        FlagSync::Set(server)
+    } else if key.is_some() && !tx_active {
         FlagSync::Clear
     } else if server == key {
         FlagSync::Keep
@@ -386,6 +391,8 @@ impl<W: Words> Server<W> {
         if cap != 0 {
             self.measurement_set_once = true;
         }
+        // For measurement::sync: this command's flag, not a drop earlier in the pass.
+        self.measurement_command = true;
         // Clearing clears both caps.
         let drive = if cap == 0 { 0 } else { drive };
         self.measurement_cap = cap;
@@ -933,18 +940,18 @@ mod tests {
         // The flag set between sessions: server, TX core and key path agree.
         let f = Some((5_000, 25));
         let mut k = g7250_safety::keypath::KeyPath::new();
-        assert_eq!(flag_sync(None, false, f), FlagSync::Set(f), "set by command");
+        assert_eq!(flag_sync(None, false, f, true), FlagSync::Set(f), "set by command");
         k.set_measurement(f);
         let mut tx_active = true;
         let mut server = f;
-        assert_eq!(flag_sync(k.measurement(), tx_active, server), FlagSync::Keep);
+        assert_eq!(flag_sync(k.measurement(), tx_active, server, false), FlagSync::Keep);
         let factory = enc(&Config::factory());
         assert_eq!(closed_by_limits(&factory, k.measurement()) & 1 << BAND_50_MHZ, 0, "50 MHz open for its limits");
         // The session ends: the TX core drops its flag (TxCore::drop), the key path ends its
         // session (p2 Event::Ended, address_changed).
         tx_active = false;
         k.session_end();
-        let sync = flag_sync(k.measurement(), tx_active, server);
+        let sync = flag_sync(k.measurement(), tx_active, server, false);
         assert_eq!(sync, FlagSync::Clear, "cleared everywhere, not set again from the server's cap");
         // What the board does for Clear (measurement::sync): the server and the key path.
         server = None;
@@ -952,10 +959,28 @@ mod tests {
         assert_ne!(closed_by_limits(&factory, k.measurement()) & 1 << BAND_50_MHZ, 0, "50 MHz closed again (0084)");
         assert_eq!(key_band_limits(&factory, k.measurement())[BAND_50_MHZ], 0);
         // And it stays cleared at every later pass.
-        assert_eq!(flag_sync(k.measurement(), tx_active, server), FlagSync::Keep);
+        assert_eq!(flag_sync(k.measurement(), tx_active, server, false), FlagSync::Keep);
         // A fault entry with the session still running: the same Clear.
         k.set_measurement(f);
-        assert_eq!(flag_sync(k.measurement(), false, f), FlagSync::Clear);
+        assert_eq!(flag_sync(k.measurement(), false, f, false), FlagSync::Clear);
+    }
+
+    #[cfg(feature = "measurement")]
+    #[test]
+    fn a_flag_set_by_command_after_a_session_end_in_the_same_pass_is_set_not_cleared() {
+        // fw-m2's review of f906676: a session end late in a net pass (p2.tick, a CNC stop or
+        // takeover, address_changed) and a SET_MEASUREMENT_FLAG handled in the same pass, before
+        // the next sync: the reply said set, so the flag is set, not cleared with the old one.
+        let old = Some((5_000, 25));
+        for new in [Some((3_000, 25)), old, None] {
+            let mut k = g7250_safety::keypath::KeyPath::new();
+            k.set_measurement(old);
+            k.session_end();
+            // The TX core dropped the old flag; the server holds the command's.
+            assert_eq!(flag_sync(k.measurement(), false, new, true), FlagSync::Set(new), "{new:?}");
+            // No command since: the drop clears it, as before.
+            assert_eq!(flag_sync(k.measurement(), false, old, false), FlagSync::Clear);
+        }
     }
 
     #[test]
