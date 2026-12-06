@@ -229,7 +229,6 @@ pub fn protocols(f: &Facts) -> Vec<Protocol> {
     if !f.filled(10) {
         supply.push("status_fill: the supply word (bytes 49-50) is not filled".into());
     }
-    let waits = |what: &str| vec![what.to_string()];
     // tx bit 4 = 0: a key needs the measurement flag of a measurement build (0105). Whether this
     // is one, only an authenticated request shows (`measure flag`), so it is a note, not a block.
     let flag_note = "record tx bit 4 is 0: each key needs the measurement flag of a measurement build (0105); a release answers measure flag with 16";
@@ -283,7 +282,13 @@ pub fn protocols(f: &Facts) -> Vec<Protocol> {
             keyed_notes(vec!["GET_SENSORS_RAW (0098): a firmware without it answers 16", "the detection times come from fw for the build (step 5)"]),
         ),
         p("4", "P-SEN-3 RF while not keyed", "measure sensors-log (4.1-B, 4.2, 4.3), then measure sen3-file", keyed(f), keyed_notes(vec!["check 4-a stays open until P-RF-3 (P_rf_off) is in the build"])),
-        p("5", "P-PWR-2 limit values (board)", "(no command yet)", [keyed(f), waits("no ctl command yet for protocol 5; a board value (0094 (b)) goes into Table P-1 by a spec change")].concat(), keyed_notes(vec![])),
+        p(
+            "5",
+            "P-PWR-2 limit values (board)",
+            "measure pwr --key --measurement --section 5, the readings typed into the rows, then measure pwr2-file",
+            keyed(f),
+            keyed_notes(vec!["a board value (0094 (b)): Table P-3's bytes go into Table P-1 by a spec change", "T1-T4 wait on P-SEN-6 (O4): until it is set, 5-temp stays open"]),
+        ),
     ]
 }
 
@@ -447,16 +452,16 @@ mod tests {
         for s in ["1.2", "4a", "2.2", "2.3-2.5", "6.2"] {
             assert!(by(&f, s).blocked.is_empty(), "{s}: {:?}", by(&f, s).blocked);
         }
-        // 0098, 0105 and 0112 are accepted: protocols 3, 4 and 6.1 have their commands and notes.
-        for s in ["3", "4", "6.1"] {
+        // 0098, 0105 and 0112 are accepted, and spec fixed 5's readings (a4bceb42): protocols 3,
+        // 4, 6.1 and 5 have their commands and notes.
+        for s in ["3", "4", "6.1", "5"] {
             assert!(by(&f, s).blocked.is_empty(), "{s}: {:?}", by(&f, s).blocked);
         }
         assert!(by(&f, "3").notes.iter().any(|n| n.contains("GET_SENSORS_RAW (0098)")));
         assert!(by(&f, "3").command.contains("sen2-file") && by(&f, "4").command.contains("sen3-file"));
         assert!(by(&f, "4").notes.iter().any(|n| n.contains("4-a stays open until P-RF-3")));
         assert!(by(&f, "6.1").notes.iter().any(|n| n.contains("0112")));
-        // Protocol 5 has no ctl command yet.
-        assert!(by(&f, "5").blocked.iter().any(|b| b.contains("no ctl command yet") && b.contains("0094 (b)")));
+        assert!(by(&f, "5").command.contains("pwr2-file") && by(&f, "5").notes.iter().any(|n| n.contains("0094 (b)")));
         assert!(!by(&f, "6.2").notes.iter().any(|n| n.contains("measurement flag")), "a calibrated radio: no flag note");
         assert!(by(&f, "1.2").notes[0].contains("does not say") && by(&f, "1.2").notes[1].contains("FPGA bus permit"));
     }

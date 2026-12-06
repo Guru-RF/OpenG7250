@@ -8,7 +8,7 @@
 
 use crate::json::{self, Value};
 use crate::measure::datafile::FORMAT;
-use crate::measure::{prf3, psen1, psen2, psen3, pwr1, pwr5, rfpath, rx};
+use crate::measure::{prf3, psen1, psen2, psen3, pwr1, pwr2, pwr5, rfpath, rx};
 
 /// Check one data file's text, named `name` (its file name, for the name rule). Returns the
 /// deviations; empty means the file passes.
@@ -503,6 +503,31 @@ fn value_form(parameter: &str, v: &Value, d: &mut Vec<String>) -> Option<Vec<u8>
             };
             Some(x.encode())
         }
+        "P-PWR-2" => {
+            // Table P-3; T1-T4 null while P-SEN-6 is not set (5-temp open), and then no bytes.
+            let keys = ["s1", "s2", "p_min_mw", "t1_mc", "t2_mc", "t3_mc", "t4_mc", "temperature_hysteresis_mc", "undervoltage_unkey_mv", "undervoltage_reduce_mv", "overvoltage_mv", "p_swr_mw", "p_temp_mw", "p_ssb_mean_mw", "max_power_50mhz_mw"];
+            fields(v, &keys, "value.", d);
+            let f = |k: &str, d: &mut Vec<String>| match v.get(k) {
+                Some(Value::Null) => None,
+                _ if k.starts_with('t') && k.ends_with("_mc") && k.len() == 5 => int(v, k, i64::from(i32::MIN), i64::from(i32::MAX), "value.", d),
+                _ => int(v, k, 0, U32, "value.", d),
+            };
+            let x = pwr2::Value {
+                s1: f("s1", d),
+                s2: f("s2", d),
+                p_min_mw: f("p_min_mw", d),
+                t_mc: [f("t1_mc", d), f("t2_mc", d), f("t3_mc", d), f("t4_mc", d)],
+                hysteresis_mc: f("temperature_hysteresis_mc", d),
+                unkey_mv: f("undervoltage_unkey_mv", d),
+                reduce_mv: f("undervoltage_reduce_mv", d),
+                overvoltage_mv: f("overvoltage_mv", d),
+                p_swr_mw: f("p_swr_mw", d),
+                p_temp_mw: f("p_temp_mw", d),
+                p_ssb_mean_mw: f("p_ssb_mean_mw", d),
+                max_50mhz_mw: f("max_power_50mhz_mw", d),
+            };
+            x.encode()
+        }
         "P-PWR-5" => {
             fields(v, &["bias_ch2", "bias_ch7", "bias_ch8"], "value.", d);
             let c = |k: &str, d: &mut Vec<String>| int(v, k, 0, U16, "value.", d).unwrap_or(0) as u16;
@@ -520,7 +545,7 @@ fn value_form(parameter: &str, v: &Value, d: &mut Vec<String>) -> Option<Vec<u8>
             x.encode()
         }
         p => {
-            d.push(format!("value: ctl knows no value form for {p} (it checks P-RX-2, P-SEN-1, P-SEN-2, P-SEN-3, P-PWR-1, P-PWR-5, P-RF-path and P-RF-3)"));
+            d.push(format!("value: ctl knows no value form for {p} (it checks P-RX-2, P-SEN-1, P-SEN-2, P-SEN-3, P-PWR-1, P-PWR-2, P-PWR-5, P-RF-path and P-RF-3)"));
             None
         }
     };
@@ -583,8 +608,8 @@ mod tests {
         let hex: String = v.encode().iter().map(|b| format!("{b:02x}")).collect();
         let j = j.replace("\"verdict\": \"fail\"", &format!("\"verdict\": \"fail\",\n  \"encoded\": \"{hex}\""));
         assert!(check(&n, &j).iter().any(|x| x.contains("encoded: present, but the verdict is not pass")), "{:?}", check(&n, &j));
-        let (n, j) = file("{}", &[Check::new("x", true, "")], None, "P-PWR-2");
-        assert!(check(&n, &j).iter().any(|x| x.contains("no value form for P-PWR-2")));
+        let (n, j) = file("{}", &[Check::new("x", true, "")], None, "P-SEN-4");
+        assert!(check(&n, &j).iter().any(|x| x.contains("no value form for P-SEN-4")));
     }
 
     #[test]

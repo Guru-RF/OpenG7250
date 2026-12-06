@@ -39,7 +39,7 @@ fn preflight_shows_the_radio_and_what_can_start() {
         assert!(line(s).ends_with("not now"), "{}", line(s));
     }
     assert!(text.contains("- waits on step 3b (0.7, 0123)"), "{text}");
-    assert!(text.contains("no ctl command yet for protocol 5"), "{text}");
+    assert!(text.contains("measure pwr --key --measurement --section 5, the readings typed into the rows, then measure pwr2-file"), "{text}");
     assert!(text.contains("GET_SENSORS_RAW (0098): a firmware without it answers 16"), "{text}");
 }
 

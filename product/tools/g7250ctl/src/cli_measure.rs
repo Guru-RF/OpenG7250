@@ -319,7 +319,7 @@ pub enum MeasureCmd {
         #[arg(long, default_value_t = 50, value_name = "OHM", value_parser = clap::value_parser!(u32).range(1..=1000))]
         load_ohm: u32,
         /// What each key sends: cw, or two-tone (two equal tones, PEP as the CW carrier at
-        /// --amplitude; only with --section 2.4-two_tone, which needs it).
+        /// --amplitude; with --section 2.4-two_tone, which needs it, or --section 5).
         #[arg(long, default_value = "cw", value_name = "S", value_parser = ["cw", "two-tone"])]
         signal: String,
         /// The spacing of the two tones in Hz (2.4: 1 kHz).
@@ -380,6 +380,28 @@ pub enum MeasureCmd {
         /// unit or board (0094: per unit if the leakage differs per unit).
         #[arg(long, value_name = "KIND", value_parser = ["unit", "board"])]
         kind: String,
+        /// Folder for the data file; the file must not exist.
+        #[arg(long, value_name = "DIR")]
+        out_dir: PathBuf,
+    },
+    /// P-PWR-2, the limit values (protocol 5): the data file from the steps' rows and the chosen
+    /// fields. A board value (0094 (b)): nothing is written to the radio; on a pass Table P-3's
+    /// 60 bytes are printed for the spec change. The keyed steps run with `measure pwr --key
+    /// --section 5`, their readings typed into the rows.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl measure pwr2-file HOST --meta meta.txt --rows limits.csv --out-dir 5")]
+    Pwr2File {
+        #[command(flatten)]
+        target: Target,
+        /// The operator's meta file: operator, serial, supply_mV, ambient_mC, equipment lines.
+        #[arg(long, value_name = "FILE")]
+        meta: PathBuf,
+        /// One row per step: field (s1_s2, p_min, temp, uv, p_ssb_mean, max_50mhz), run (1 or 2),
+        /// band_index, freq_hz, supply_mv, drive, fwd_mw, pep_mw, swr_meter, swr_radio,
+        /// harmonic2_dbc, imd_dbc, tc_mc, chosen, value, rating_source, note (optional
+        /// sensor_raw, source, sensor_mc). A chosen field is a row with chosen true, its value and
+        /// rating_source.
+        #[arg(long, value_name = "FILE")]
+        rows: PathBuf,
         /// Folder for the data file; the file must not exist.
         #[arg(long, value_name = "DIR")]
         out_dir: PathBuf,
@@ -551,6 +573,7 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
             &Sen3Args { meta, log, leakage, unkeys, psen1, psen2, p_rf_off_mw: *p_rf_off_mw, kind, out_dir },
         ),
         MeasureCmd::Sen2File { target, meta, log, sensors, out_dir } => sen2_file_cmd(policy, target, meta, log, sensors, out_dir),
+        MeasureCmd::Pwr2File { target, meta, rows, out_dir } => pwr2_file_cmd(policy, target, meta, rows, out_dir),
         MeasureCmd::Pwr5File { target, meta, rows, psen3, out_dir } => pwr5_file_cmd(policy, target, meta, rows, psen3.as_deref(), out_dir),
         MeasureCmd::Rf3File { target, meta, decays, rf_path, t_settle_us, psen3, p_rf_off_mw, out_dir } => rf3_file_cmd(policy, target, meta, decays, (rf_path.as_deref(), *t_settle_us), psen3.as_deref(), *p_rf_off_mw, out_dir),
         MeasureCmd::Rfpath { target, step, secret, rows, bands, meta, check1_method, out_dir, dry_run } => match step.as_str() {
@@ -913,7 +936,7 @@ fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
     };
     match (section == "2.4-two_tone", a.two_tone) {
         (true, None) => return Err((exit::USAGE, "--section 2.4-two_tone needs --signal two-tone".into())),
-        (false, Some(_)) => return Err((exit::USAGE, "--signal two-tone is for --section 2.4-two_tone only".into())),
+        (false, Some(_)) if section != "5" => return Err((exit::USAGE, "--signal two-tone is for --section 2.4-two_tone or 5 only".into())),
         (_, Some(s)) if !(10.0..=5000.0).contains(&s) => return Err((exit::USAGE, format!("--tone-spacing-hz {s}: 10 to 5000 Hz"))),
         _ => {}
     }
@@ -1755,6 +1778,42 @@ fn sen3_file_cmd(policy: Policy, target: &Target, a: &Sen3Args) -> Outcome {
         println!("P-SEN-3 as a board value (0094): nothing is written to the radio. Its Table P-1 bytes, for the spec change: {hex}");
     }
     Ok(exit::OK)
+}
+
+/// `measure pwr2-file`: P-PWR-2 (5). The start is the time the command runs: the readings are
+/// typed in, with no logged time of their own.
+fn pwr2_file_cmd(policy: Policy, target: &Target, meta_p: &std::path::Path, rows_p: &std::path::Path, out_dir: &std::path::Path) -> Outcome {
+    use g7250ctl::measure::datafile::{self, File};
+    use g7250ctl::measure::{pwr2, rfpath};
+    let read = |p: &std::path::Path| std::fs::read_to_string(p).map_err(|e| (exit::USAGE, format!("{}: {e}", p.display())));
+    let meta = datafile::parse_meta(&read(meta_p)?).map_err(at(meta_p))?;
+    let rows = datafile::parse_csv(&read(rows_p)?).map_err(at(rows_p))?;
+    let bands = record_bands(policy, target)?.len();
+    let d = pwr2::derive(&rows, bands).map_err(at(rows_p))?;
+    let unit = read_unit(policy, target, &meta)?;
+    let readings = datafile::readings(&rows, &d.used);
+    let start = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_secs()).unwrap_or(0);
+    let f = File {
+        parameter: pwr2::PARAMETER,
+        kind: "board",
+        section: pwr2::SECTION,
+        unit: &unit,
+        start,
+        meta: &meta,
+        source: d.source.as_deref().unwrap_or(""),
+        readings: &readings,
+        value: d.value.json(),
+        checks: &d.checks,
+        encoded: None,
+    };
+    write_data_file(&f, out_dir)?;
+    match d.value.encode().filter(|_| f.verdict()) {
+        Some(b) => {
+            println!("P-PWR-2 is a board value (0094 (b)): nothing is written to the radio. Its Table P-3 bytes, for the spec change: {}", rfpath::hex(&b));
+            Ok(exit::OK)
+        }
+        None => Err((exit::STATUS, "P-PWR-2: a check failed or is open; see the file's checks".into())),
+    }
 }
 
 /// `measure pwr5-file`: P-PWR-5 (6.1). The start is the time the command runs: the bench

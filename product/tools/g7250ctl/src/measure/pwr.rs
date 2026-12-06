@@ -52,8 +52,9 @@ pub fn band_index(bands: &[Band], hz: u64) -> Option<usize> {
 pub const FIRST_DRIVE_MAX: u8 = 25;
 
 /// The sections of the protocols file a keyed sweep can log; `2.4-two_tone` keys the two-tone
-/// signal, every other one CW.
-pub const SECTIONS: [&str; 5] = ["2.3", "2.4-cw", "2.4-two_tone", "2.5", "6.2"];
+/// signal, `5` (P-PWR-2) either (its under-voltage steps key CW and a two-tone; spec a4bceb42),
+/// every other one CW.
+pub const SECTIONS: [&str; 6] = ["2.3", "2.4-cw", "2.4-two_tone", "2.5", "6.2", "5"];
 
 /// The drive cap (0105 item 4, spec a321d95): before P-PWR-1 the radio keys at the lower of
 /// the drive asked and the drive cap in force, so a drive above the cap would be keyed at the cap

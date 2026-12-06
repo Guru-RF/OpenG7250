@@ -85,8 +85,8 @@ out of every `--freq` of the keyed steps.
 | 7 | Detector kind, reverse power (2.4, 2.5) | keyed | measurement | `measure pwr --key --section 2.4-cw`, `--section 2.4-two_tone --signal two-tone`, `--section 2.5 --load-ohm 25`, `--load-ohm 100` | phase 6 |
 | 8 | P-PWR-1 and P-SEN-1 to the band maximum (6.2, 2.3) | keyed | measurement, cap raised step by step | step 6 again at each cap, `--power-limit-mw` and `--drive-cap` the caps in force | phase 6 |
 | 9 | P-SEN-2 (3) | step 1 unkeyed in a session; 2 to 4 keyed | measurement | `p2 session HOST --seconds 70` beside `measure sensors-log --label 3.1`; the scope times and fw's detection times typed into the sensor file | phases 3, 6 |
-| 10 | P-PWR-2 (5) | keyed | measurement | no ctl command yet (a board value, 0094 (b)) | - |
-| 11 | The data files | none | - | `measure sen1-file --supply ... --power ...` (all 2.3 to 2.5 files), `measure pwr1-file --sweep ...` (all 6.2 files), `measure sen2-file`, then `measure sen3-file` (it needs the P-SEN-1 and P-SEN-2 files) | phases 3a, 6 |
+| 10 | P-PWR-2 (5) | keyed | measurement, caps raised between sessions as in 6.2 | `measure pwr --key --section 5` (CW, and `--signal two-tone` for the under-voltage IMD), each step's readings typed into `limits.csv` with the chosen fields; then `measure pwr2-file` (a board value, 0094 (b): Table P-3's bytes for the spec change) | phase 6 |
+| 11 | The data files | none | - | `measure sen1-file --supply ... --power ...` (all 2.3 to 2.5 files), `measure pwr1-file --sweep ...` (all 6.2 files), `measure sen2-file`, then `measure sen3-file` (it needs the P-SEN-1 and P-SEN-2 files), `measure rf3-file`, `measure pwr5-file --psen3 ...` (again, now with protocol 4's file), `measure pwr2-file` | phases 3a, 6 |
 | 12 | Check and pack | none | - | `measure check DAYDIR/*.json` (each "ok"), then `report day DAYDIR` | end of the session |
 
 **Stop rules for every keyed step (0.2, 0105 item 6, 0109).** Stop the step, and decide with
@@ -166,15 +166,17 @@ protocol 6.2).
   it. A drive above the cap would be keyed at the cap, and its reading would belong to another
   drive.
 
-**Not covered by g7250ctl yet** (named, not hidden):
-- Steps 5 (P-SEN-3) and 9 (P-SEN-2) have their loggers and data files (`measure sensors-log`,
-  `measure sen3-file`, `measure sen2-file`). Protocol 4 step 5, the RF-gone decay of 0116, has
-  `measure rf3-file`: P-RF-3 in mode 0, a board value for a later build.
-- Step 4 (P-PWR-5, 6.1): `measure pwr5-file` writes the data file from the typed bench rows.
-  Its 6.1-b needs protocol 4's file, logged with the found codes (`sensors-log` records them on
-  step 1 rows), so it is written again after step 5.
-- Step 10 (P-PWR-2, 5): no command.
-- Spec fixed their readings on 2026-12-06 (a4bceb42); the commands follow.
+**The logging of steps 4, 5, 9 and 10** (spec a4bceb42, 5f440ce2, e80c863a; fixed with ctl on
+2026-12-06):
+- step 4 (P-PWR-5, 6.1): `measure pwr5-file` from the typed bench rows. Its 6.1-b needs protocol
+  4's file logged with the found codes (`sensors-log` records them on step 1 rows), so it is
+  written again after step 5;
+- step 5 (P-SEN-3, 4): `measure sensors-log` and `measure sen3-file`. Step 5 of the protocol, the
+  RF-gone decay of 0116, uses `measure rf3-file`: P-RF-3 in mode 0, a board value for a later
+  build;
+- step 9 (P-SEN-2, 3): `measure sensors-log` and `measure sen2-file`;
+- step 10 (P-PWR-2, 5): `measure pwr --key --section 5`, then `measure pwr2-file`. Its T1-T4, and
+  so its bytes, wait on P-SEN-6 (O4).
 
 ---
 

@@ -234,11 +234,17 @@ ON8ST accepted 0084-0115 as the answer sheet recommended. In ctl:
   is the longest decay + 10 %, and check 4-d tests it plus the `t_settle` in force against
   98 750 µs. There is no `source`; the 9 bytes are printed for the spec change, and `measure
   check` knows the form (c9751fc).
+- **P-PWR-2, protocol 5:** `measure pwr2-file` (spec a4bceb42, e80c863a). It takes the measured
+  and chosen rows (`rating_source`), derives Table P-3's fields, and runs checks 5-a, 5-b (open
+  with no run 2), 5-c, 5-swr, 5-temp (open until P-SEN-6) and 5-chosen. On a pass it prints the
+  60 bytes for the spec change. `measure pwr --key` takes `--section 5`, with a two-tone allowed,
+  and `preflight` names the command. Open: the 50 MHz step, since `measure pwr` keys no 0 W band
+  (this commit).
 - **P-PWR-5, protocol 6.1:** `measure pwr5-file` (spec a4bceb42, 5f440ce2): the codes per
   channel from the typed bench rows, checks 6.1-a to 6.1-c, and on a pass `encoded` and the
   `calibration add` line. `measure sensors-log` adds `bias_ch2`, `bias_ch7` and `bias_ch8` to
   protocol 4 step 1 rows, from the stored P-PWR-5, for 6.1-b. `measure check` knows the form; a
-  file with no raw word has no `source`. `keyed` and `chosen` are JSON booleans (this commit).
+  file with no raw word has no `source`. `keyed` and `chosen` are JSON booleans (2a8d58c).
 - **0111:** `net-check` takes a link-local radio as reachable from any source on its link
   (4c91fe3).
 - **0095, 0106, O6, 0094 (b), 0112:** the encodings are in Table P-1. The texts of preflight,

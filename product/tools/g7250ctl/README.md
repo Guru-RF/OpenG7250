@@ -549,6 +549,44 @@ spec's (spec/draft b00262a7).
     in `value` or `encoded`, and judged by no check. `pull_up` is a JSON boolean.
   - With `--dry-run`, the checks and the value are printed and no file is written.
 
+### P-PWR-2: the limit values (protocol 5)
+
+`measure pwr2-file HOST --meta meta.txt --rows limits.csv --out-dir DIR` writes the P-PWR-2 data
+file. It is a board value (0094 (b)): on a pass it prints Table P-3's 60 bytes for the spec change,
+and nothing is written to the radio (spec a4bceb42, e80c863a).
+- **The keyed steps** run with `measure pwr --key --section 5` under the measurement build's
+  caps, raised between sessions as in 6.2: CW, and `--signal two-tone` for the under-voltage
+  IMD. Each step's readings are typed into the rows.
+  - **Open:** the 50 MHz step cannot be keyed yet. `measure pwr` keys no band whose record maximum
+    is 0 W, and the 50 MHz entry is 0 W until P-PWR-2 exists. Raised with spec.
+- **The rows**, one per step: `field` (`s1_s2`, `p_min`, `temp`, `uv`, `p_ssb_mean`,
+  `max_50mhz`), `run` (1, or 2 for 5-b), `band_index`, `freq_hz`, `supply_mv`, `drive`, `fwd_mw`,
+  `pep_mw`, `swr_meter`, `swr_radio`, `harmonic2_dbc`, `imd_dbc`, `tc_mc`, `note`. Optional:
+  `sensor_raw` with `source`, and `sensor_mc` once P-SEN-6 is set. A **chosen** field (`s1`,
+  `s2`, `t1_mc` to `t4_mc` before the offset, `temperature_hysteresis_mc`, `p_swr_mw`,
+  `p_temp_mw`, `overvoltage_mv`) is a row with `chosen` true, `value` and `rating_source` (the
+  HIS-12 rating or [G7250-MAN]). So the value derives from the file alone.
+- **The value**, from run 1:
+  - `p_min_mw` = 2 x the highest, over the bands, of each band's lowest power with the radio's
+    SWR within 10 % of 2.0;
+  - `REDUCE` = the highest supply where CW power is 1 dB under its 13.8 V reading, + 0.3 V;
+  - `UNKEY` = the highest supply where the harmonic (CW) or the IMD (two-tone) is 6 dB over its
+    13.8 V reading, + 0.3 V;
+  - per band, then the higher over the bands;
+  - T1-T4 = each rating less the largest thermocouple-minus-sensor offset and 5 °C;
+  - `P_ssb_mean` = the mean of `fwd_mw` x 100 000 / `pep_mw`;
+  - the 50 MHz maximum: fit power = a x drive^b over the rows at or below a quarter of the
+    highest drive (three or more). In drive order, take the first row where the harmonic reaches
+    -43 dBc or the power is 1 dB under the fit, less 10 %; if none, the highest power less 10 %.
+- **Checks:**
+  - 5-a: Table P-3's order rules, with `UNKEY` at least 0.5 V below `REDUCE`. It fails if not,
+    and `UNKEY` is never moved;
+  - 5-b: run 2 within 5 % (voltages 100 mV), open with no run 2;
+  - 5-c: the 50 MHz maximum above 0, stating the AM field of 0087's entry;
+  - 5-swr: the radio's SWR within 10 % of the meter's;
+  - 5-temp: open until P-SEN-6, so no file passes, and no bytes follow, before it is set (O4);
+  - 5-chosen: every chosen field once.
+
 ### P-PWR-5: the PA bias (protocol 6.1)
 
 `measure pwr5-file HOST --meta meta.txt --rows bias.csv [--psen3 P-SEN-3.json] --out-dir DIR`
@@ -945,7 +983,7 @@ its own confirmation.
     limits of the testbench's radio-day, a bench choice), before the first key or after the
     step; let the PA cool, then go on. The reading is in the `pa_temp_C` column. `--readings FILE` reads the lines from a file. `--key` needs one of them: the
     drive rises only after the wattmeter has been read (6.2).
-  - `--key` also needs `--section` (2.3, 2.4-cw, 2.4-two_tone, 2.5 or 6.2), and on each
+  - `--key` also needs `--section` (2.3, 2.4-cw, 2.4-two_tone, 2.5, 6.2 or 5), and on each
     frequency the drives must rise, starting at 25 or below (10 % of full scale, 0105 item 4). A
     frequency whose band maximum is 0 W in the record (50 MHz until P-PWR-2) is not keyed. A
     dry run's section is `dry`.
@@ -960,7 +998,8 @@ its own confirmation.
     - The samples run on over the packet edges, and the I&Q stream feeds the whole key as for
       CW.
     - It keys nothing by itself; every `--key` rule above applies.
-    - It goes with `--section 2.4-two_tone` only, and that section needs it.
+    - It goes with `--section 2.4-two_tone`, which needs it, or `--section 5` (the under-voltage
+      IMD of P-PWR-2).
     - For 2.4, run the CW step (`--section 2.4-cw`) and the two-tone step with the same
       `--freq`, `--drive` and `--amplitude`, and check on the wattmeter that the PEP is the
       same.

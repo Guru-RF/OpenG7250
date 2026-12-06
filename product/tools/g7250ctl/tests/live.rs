@@ -417,7 +417,7 @@ fn preflight_reads_the_target_and_lists_the_protocols() {
         assert!(line("2.2").ends_with("can start"), "{text}");
     }
     // Protocol 3 has its logger (0098) and the keyed steps' rules, so it starts when 2.3-2.5
-    // does; protocol 5 has no ctl command yet.
+    // does; protocol 5 (pwr2-file) waits on step 3b like every keyed step.
     let state = |s: &str| line(s).rsplit("  ").next().unwrap_or_default().trim().to_string();
     assert_eq!(state("3"), state("2.3-2.5"), "{text}");
     assert!(line("5").ends_with("not now"), "{text}");

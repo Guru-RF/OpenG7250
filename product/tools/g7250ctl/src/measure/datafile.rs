@@ -165,7 +165,7 @@ pub fn readings(csv: &Csv, used: &[bool]) -> Vec<Reading> {
 
 /// Columns written as text even when they read as a number: the section ids ("2.3" is not
 /// 2.3), labels, settings, hex frames, notes and the relay names of 0.7.
-pub const TEXT_COLUMNS: [&str; 10] = ["section", "label", "settings", "frame_hex", "note", "relay_clicked", "latch", "antenna_port", "send_line", "pull_up"];
+pub const TEXT_COLUMNS: [&str; 12] = ["section", "label", "settings", "frame_hex", "note", "relay_clicked", "latch", "antenna_port", "send_line", "pull_up", "field", "rating_source"];
 
 /// Columns of a JSON boolean (0.7-5 `pull_up`, 0127; 6.1's `keyed`; 5's `chosen`).
 pub const BOOL_COLUMNS: [&str; 3] = ["pull_up", "keyed", "chosen"];
