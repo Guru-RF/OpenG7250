@@ -223,6 +223,9 @@ ON8ST accepted 0084-0115 as the answer sheet recommended. In ctl:
   - `preflight` reads the log for the power-off rule of 0127: a keyed protocol waits while a
     "rf-path test latches" entry follows the last "start after power-on" (spec c54361ab,
     f9a9650a), and, once step 5 is known, until `--dc-removed` (d848157).
+  - Each live step ends with `END_WRITE_SESSION` after its closing frame 0, T/R 0. Without it
+    the next step, from another port, got status 35 for 60 s (A1.10; the second rehearsal on
+    tb's model, this commit).
   - Step 5's reference command gives the first `0.7-4` row, with latch `all` and bit null: the
     relays that changed at it, the power-on state (spec 311fc288; 02cd478).
   - The dry run of the whole sequence against tb's refmodel measurement build (tb/v1.1 4ae045c,

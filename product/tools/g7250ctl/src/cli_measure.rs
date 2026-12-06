@@ -1618,7 +1618,14 @@ fn rfpath_test_cmd(policy: Policy, target: &Target, secret: &SecretArg, rows_p: 
     // Always end with frame 0, T/R 0 in the 2-byte form (0125); a 5-byte command never ends the
     // test state (c54361ab). The radio returns to safe levels within 2 s anyway.
     let end = rfpathtest::send(&mut c, to, &s, TestState::SAFE);
+    // Then release the write session the authenticated test states opened (A1.10): held, every
+    // write from another host or port, the next step's command included, gets 35 for 60 s. The
+    // test state has ended, so this request ends nothing that is still wanted.
+    let released = writes::end_session(&mut c, to, &s);
     println!("{added} {} added to {}; ended with {}", if added == 1 { "row" } else { "rows" }, rows_p.display(), TestState::SAFE);
+    if let Err(e) = &released {
+        println!("note: END_WRITE_SESSION failed ({e}): another host's or another port's write gets 35 until the radio ends the session, 60 s after this run's last request (A1.10)");
+    }
     if step == "atu" {
         println!("note: {latch_note}");
     }

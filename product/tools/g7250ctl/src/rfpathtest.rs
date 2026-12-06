@@ -16,7 +16,8 @@
 //!   after the last `RF_PATH_TEST`, at any session start, fault entry or reset, and on a
 //!   management request other than `RF_PATH_TEST` and the reads. So the tool sends the state again
 //!   every `REFRESH` while the operator listens or sweeps, and sends no `END_WRITE_SESSION`
-//!   in between.
+//!   in between. After the closing frame 0, T/R 0 the run sends one, so that the next step's
+//!   command, from another port, is not refused with 35 for 60 s (A1.10).
 //!
 //! The 5-byte form (decision 0127, accepted by ON8ST on 2026-12-06 as (a)): the frame, the T/R
 //! state (MUST be 0, else 48), then one value each for the ATU latches PD13, PG2 and PG5, written
