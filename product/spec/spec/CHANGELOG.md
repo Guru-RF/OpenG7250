@@ -23,6 +23,9 @@ Editorial:
 - A1.9 step 2: status 59 can arise only in P-RF-3's threshold mode, with forward power at or above
   `P_rf_off` when `t_reset_wait` ends; not in the guard-time mode, and not while TX is disabled
   (fw-m2's question) (2026-12-06).
+- A1.9 list, the C-1 item (0126): a `SET_CONFIG` drops the arm for C-1 only if the address or
+  netmask in use changes; a change into DHCP mode (0082) or of the gateway alone does not, and a
+  change into static mode only with another address or netmask (fw-m2's reading) (2026-12-06).
 
 Decisions:
 - 0126 accepted by ON8ST on 2026-12-06 (proposal (a)).

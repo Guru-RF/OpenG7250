@@ -848,7 +848,11 @@ always in the order of A3.2 (0022 §8):
   (0022 §73 item 1);
 - `SET_CONFIG` with a C-1 change of the radio's address or netmask, while armed, unkeys and
   drops the arm (`SESSION_CHANGED`, Table A3-1 event 9), then replies, and applies the new
-  address only after RF is gone (A1.6 C-1; 0022 §44; §73 item 1);
+  address only after RF is gone (A1.6 C-1; 0022 §44; §73 item 1). It is such a change only if
+  the address or netmask in use after the request differs from the one in use now: a change
+  into DHCP mode is none in itself (A1.11 "Change into DHCP mode while running"; 0082), a
+  change into static mode is one only if the static address or netmask differs, and a gateway
+  change is none (0126);
 - `SET_CONFIG` with a C-7 allow-list on level 2 that closes the TCI connection of the arm
   holder or of a keying client: the closure unkeys and drops the arm as for a lost connection
   (part C C5.5.5 row 3, `HOLDER_LOST`), before the reply and before the connection is closed
