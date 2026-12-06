@@ -33,7 +33,10 @@ RANGE = re.compile(r"[(]([\w. ]+?)(\.\.=)([\w. ]+?)[)]")
 
 def rust_files(crate):
     src = os.path.join(ROOT, "crates", crate, "src")
-    for root, _dirs, files in os.walk(src):
+    for root, dirs, files in os.walk(src):
+        # Test modules in a `tests` folder under src (keypath/tests/radio.rs) are test code, as
+        # a `tests.rs` file is.
+        dirs[:] = sorted(d for d in dirs if d != "tests")
         for f in sorted(files):
             # Test modules and test models in their own files are not the crate's code.
             if f.endswith(".rs") and f not in ("tests.rs", "sim.rs"):
