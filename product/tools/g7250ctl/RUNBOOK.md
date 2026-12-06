@@ -50,6 +50,12 @@ ADDR its management address, F the secret file (kept outside DAYDIR: `report day
 secret out, but it never belongs in the folder). Each step starts only after the one before it
 passed; the cap of 0105 item 4 is raised only after the step before it passed (0.1).
 
+**Step 3b gates every keyed step** (spec step 0, 0.7; 0123). No keyed step (4 to 10, and the keyed
+parts of 9), and none of tb's keyed tests, starts before step 3b has passed and its values run in
+the measurement build on the radio. Until then the measurement build keys nothing (Annex P
+"Measurement build"). A band whose filter bit step 3b did not confirm stays not keyable: leave it
+out of every `--freq` of the keyed steps.
+
 | # | Step (protocol) | RF | Build | g7250ctl | RUNBOOK |
 |---|---|---|---|---|---|
 | 0 | Preflight | none | the day's | `preflight HOST`, then `info`, `logs`, `calibration save ADDR --out start-set.txt` | above |
@@ -59,6 +65,7 @@ passed; the cap of 0105 item 4 is raised only after the step before it passed (0
 | 2a | DDC0 rate and receive levels | receive only | with P-RX-2 | `p2 rate HOST`, `measure rxlevel` | phases 2, 4a |
 | 3 | P-SEN-1 supply constant (2.2) | none | measurement or release | `measure supply HOST --out supply.csv`, then `measure sen1-file HOST --meta meta.txt --supply supply.csv --out-dir 2.2-check` (fails until step 7: no power readings) | phase 3a |
 | 3a | Dry run of the keyed steps | none | measurement | `measure pwr` without `--key`, then each keyed line of steps 6 to 8 with `--dry-run` added | phase 5 |
+| 3b | Unkeyed RF-path checks (spec step 0, 0.7; 0123): the filter bit per band, relay settle, guard time; then fw builds the values into the measurement build, which is flashed | none: relays driven unkeyed, no drive, bias 0 | measurement, flag cleared | none yet: the signal generator, the scope, the record typed in (a g7250ctl command for it follows once spec fixes the record's fields) | phase 5a |
 | 4 | P-PWR-5 bias (6.1) | keyed, zero I&Q | measurement, cap 5 W | `calibration add --entry P-PWR-5=...` between keyed steps (a measurement build keys with the stored P-PWR-5, 0112); no logging command yet | phase 6 |
 | 5 | P-SEN-3 leakage (4) | keyed, zero I&Q | measurement, cap 5 W | `measure sensors-log --out p-sen-3.csv --label 4.1-B` beside each band's key, `--label 4.2` unkeyed, `--label 4.3 --seconds 600`, each after the first with `--append`; the analyser and scope readings typed into their files | phase 6 |
 | 6 | P-PWR-1 and P-SEN-1 power to 5 W (6.2, 2.3) | keyed | measurement, cap 5 W | `measure pwr --key --power-limit-mw 5000 --drive-cap 25 --meter --section 6.2` twice, and `--section 2.3` | phase 6 |
@@ -112,7 +119,9 @@ Both write into DAYDIR (tb with `-o DAYDIR/tb`), so `report day DAYDIR` holds th
    other B6 tests (the generator with its known tone for T-B6-11 and -12).
 5. ctl: `p2 rate`, `measure rxlevel`, and the supply step 2.2 (`measure supply`); tb confirms
    "ctl's supply step 2.2 done" at the start of stage 3.
-6. tb stage 3 (measurement build, 5 W cap):
+5a. Step 3b (spec step 0, 0.7), with no keying by either tool: the RF-path checks, the record,
+   then the measurement build with the values built in, flashed. tb's stage 3 starts after it.
+6. tb stage 3 (measurement build with the 0.7 values, 5 W cap):
    1. the drill at 5 W;
    2. the bias (P-PWR-5, `calibration add`; tb confirms it);
    3. ctl's keyed sweeps 6 and 7 at 5 W, then `sen1-file`, `pwr1-file` and `measure check`, and
@@ -143,7 +152,8 @@ protocol 6.2).
   drive.
 
 **Not covered by g7250ctl yet** (named, not hidden): the logging of steps 4, 5, 9 and 10. They
-wait on 0112, 0098 and 0094; `--section` does not accept 6.1, 4, 3 or 5 today.
+wait on 0112, 0098 and 0094; `--section` does not accept 6.1, 4, 3 or 5 today. Nor the record
+of step 3b (0.7): it waits on spec fixing the record's fields.
 
 ---
 
@@ -324,12 +334,50 @@ wait on 0112, 0098 and 0094; `--section` does not accept 6.1, 4, 3 or 5 today.
 
 ---
 
+## Phase 5a: unkeyed RF-path checks (spec step 0, protocol 0.7; 0123)
+
+Step 3b of the radio day. It gates every keyed step: phase 6 and tb's keyed tests start only
+after it has passed and its values run in the measurement build on the radio.
+- **Set-up:**
+  - the measurement build with its flag cleared; nothing keyed, no drive, the PA bias at 0;
+  - dummy loads on both antenna ports, no antenna;
+  - a signal generator at a low level and the receive path or a power meter (check 1); a scope
+    on the relay lines, and on a relay contact where it can be reached (check 2).
+- **Checks** (0.7):
+  1. **Chain A TX filter bit per band.** For each `tx_band` entry, the chain A frame with one of
+     bits 0 to 6 set and bit 7 clear. Note the relay that clicks. Then sweep the generator through
+     the selected filter, unkeyed: the passband's upper edge names the band the bit serves (HIS
+     85: one low-pass filter per bit, seven bands, HF to 6 m). Record the bit each band uses.
+  2. **Relay settle time.** On the scope, over a change between each pair of adjacent bands and
+     between the RX and TX states (the T/R lines and chain A bit 7): the longest time from the
+     command to a stable contact. The provisional `t_settle` is that time + 10 %.
+  3. **Guard time.** The provisional `t_rf_off` = 98.75 ms − the provisional `t_settle` (P-RF-3
+     mode 1).
+- **How the frame and the T/R lines are driven unkeyed:** not named by the spec yet (asked of
+  spec). Use only what fw's measurement build provides for it; g7250ctl has no command for it.
+- **Record:** one record with the bit per band, the measured settle times and the two
+  provisional values (0.5's rules for a data file). Until g7250ctl has a command for it, type it in
+  and keep it in DAYDIR.
+- **Then:** fw builds the three values into the measurement build (never a release), and it is
+  flashed. Run phase 1 (`check HOST`) on it before phase 6. If the stored set holds a P-RF-2,
+  the build uses that `t_settle` instead, with its own guard time (Annex P "Measurement build").
+- **STOP:**
+  - the provisional `t_rf_off` is not above 0 (`t_settle` of 98.75 ms or more): stop and report;
+  - anything keyed, the bias above 0, or RF at the dummy loads during the checks;
+  - a band whose bit is not confirmed: not a stop of the day, but that band stays not keyable.
+    Leave it out of phase 6.
+- **Way back:** nothing is stored on the radio. The measurement build with the values is never
+  a release; the day's release build goes back at the end of the session as before.
+
+---
+
 ## Phase 6: keyed steps, under 0105
 
 0105 (keyed measurements before calibration) is accepted (ON8ST, 2026-12-05). The keyed values of
 Annex P are measured in a measurement build, under its flag. The phase needs:
 - **Set-up:**
-  - a measurement build (0105 item 1);
+  - a measurement build (0105 item 1), with the RF-path values of phase 5a built in (0123);
+    without them it keys nothing;
   - the bench conditions of 0105 item 6: a dummy load rated for the cap on the antenna port in
     use and one on the other, an external wattmeter in line, the operator at the bench for every
     keyed step, no antenna connected;

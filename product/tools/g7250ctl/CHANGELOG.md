@@ -141,7 +141,9 @@ them and names the commits. Decisions are spec's `decisions/NNNN`; sections are 
   - the first radio session, one page per phase (9f73f6c);
   - the radio day end to end (protocols 0.1, 0.2; 0161088);
   - one sequence with the testbench, and the drive cap (89757eb);
-  - after spec's cross-check, with CALIBRATION.md (ca6ec21).
+  - after spec's cross-check, with CALIBRATION.md (ca6ec21);
+  - step 3b and phase 5a: spec's step 0, the unkeyed RF-path checks of protocol 0.7 (0123), gate
+    every keyed step, and the measurement build keys only once their values are built in.
 - **Command examples:** every command the RUNBOOK uses shows its example in `--help`, and the
   pages' command lines parse (9e013da).
 
