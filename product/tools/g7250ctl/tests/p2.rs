@@ -441,6 +441,13 @@ fn a_key_starts_the_stream_before_ptt_and_ends_with_ptt_and_pa_enable_clear() {
     // After the PTT went clear, no packet set it again.
     let last_ptt = hp.iter().rposition(|p| p.0[4] & 2 != 0).unwrap();
     assert!(hp[last_ptt + 1..].iter().all(|p| p.0[4] & 2 == 0));
+    // PA enable is cleared only after the radio's wait for RF gone could have ended: a clear
+    // while it still counts as keyed would end the key itself (reason 7, B10.10; seen on tb's
+    // model ce76020 in the second rehearsal).
+    let released = hp[last_ptt + 1].1;
+    let pa_off = general.last().unwrap().1;
+    assert!(pa_off.duration_since(released) >= session::PA_OFF_AFTER_UNKEY, "{:?}", pa_off.duration_since(released));
+    assert!(session::PA_OFF_AFTER_UNKEY > Duration::from_micros(98_750), "longer than t_rf_off's bound");
 }
 
 #[test]

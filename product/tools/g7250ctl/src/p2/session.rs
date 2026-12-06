@@ -232,6 +232,10 @@ pub const HP_MIN_GAP: Duration = Duration::from_millis(1);
 /// The longest single key this client makes.
 pub const MAX_KEY: Duration = Duration::from_secs(2);
 
+/// From the PTT release to PA enable cleared: longer than the radio's longest wait for RF gone
+/// after an unkey (t_rf_off at most 98.75 ms, B10.5), so that the clear never ends a key itself.
+pub const PA_OFF_AFTER_UNKEY: Duration = Duration::from_millis(150);
+
 /// Proof that keying was asked for and is allowed. Only `grant` builds one.
 #[derive(Debug)]
 pub struct KeyPermit(());
@@ -329,6 +333,8 @@ pub struct Session {
     /// When the last arm was confirmed, and when a High Priority packet with PTT 1 last went
     /// out: the two references of the 10 ms edge rule (B11.6a).
     arm_at: Option<Instant>,
+    /// When the PTT edge of the latest key went out.
+    ptt_edge: Option<Instant>,
     last_ptt_at: Option<Instant>,
     /// Every register value the radio pushed or answered, latest first wins.
     pub registers: BTreeMap<u16, u32>,
@@ -364,6 +370,7 @@ impl Session {
             keyed_copy: None,
             arm_at: None,
             last_ptt_at: None,
+            ptt_edge: None,
             registers: BTreeMap::new(),
             cleared_until: None,
             arm_asked_at: None,
@@ -545,6 +552,13 @@ impl Session {
         self.hp.ptt = false;
         let r = self.send_hp();
         self.keying = false;
+        // PA enable is cleared only once the PTT release has surely taken effect: the radio's
+        // unkey waits up to t_rf_off (at most 98.75 ms, B10.5) for RF gone, and PA enable
+        // cleared while it still counts as keyed is an unkey of its own (reason 7, B10.10),
+        // which would read as the radio ending the key. The release goes out again first, as
+        // the two packets travel on different ports and may arrive in either order.
+        std::thread::sleep(PA_OFF_AFTER_UNKEY);
+        let r = r.and(self.send_hp());
         let hw = self.hw_timer;
         let g = self.send(port::GENERAL, |s| packets::general(s, hw, false));
         r.and(g)
@@ -561,10 +575,28 @@ impl Session {
         self.hp.drive = c.drive;
         self.keying = true;
         let r = self.key_inner(duration, amp, c.signal, each);
-        let u = self.unkey();
+        let u = self.release(each);
         let keyed = r?;
         u?;
         Ok(keyed)
+    }
+
+    /// When the PTT edge of the latest key went out: the key's status words are timed from it.
+    pub fn ptt_edge(&self) -> Option<Instant> {
+        self.ptt_edge
+    }
+
+    /// The unkey of `key_carrier`: PTT released, the session kept going (keepalives, which
+    /// repeat the release, and every datagram to `each`) for `PA_OFF_AFTER_UNKEY`, then PA
+    /// enable cleared (see `unkey`).
+    fn release(&mut self, each: &mut dyn FnMut(&Incoming)) -> io::Result<()> {
+        self.hp.ptt = false;
+        let r = self.send_hp();
+        self.keying = false;
+        let r = r.and_then(|_| self.pump(Instant::now() + PA_OFF_AFTER_UNKEY, each));
+        let hw = self.hw_timer;
+        let g = self.send(port::GENERAL, |s| packets::general(s, hw, false));
+        r.and(g)
     }
 
     fn key_inner(&mut self, duration: Duration, amp: i32, signal: Signal, each: &mut dyn FnMut(&Incoming)) -> io::Result<Duration> {
@@ -593,6 +625,7 @@ impl Session {
         self.send_hp()?;
         self.keyed_copy = Some((self.hp, if self.hp_numbered { self.hp_last_number() } else { 0 }));
         let t0 = Instant::now();
+        self.ptt_edge = Some(t0);
         let period = Duration::from_micros(1_250);
         let mut next = t0;
         let mut buf = std::mem::take(&mut self.buf);

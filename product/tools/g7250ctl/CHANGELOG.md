@@ -207,6 +207,12 @@ ON8ST accepted 0084-0115 as the answer sheet recommended. In ctl:
 - **P-SEN-3, protocol 4:** `measure sen3-file` (ea0b3a5). The threshold is the larger of 4 x the
   leakage and the noise. Check 4-a stays open, so the file does not pass, until P-RF-3 is in the
   build. The CW gap is stated, not judged (e9cf198).
+- **The unkey of a keyed step:** PA enable is cleared 150 ms after the PTT release, longer than
+  t_rf_off's bound (98.75 ms), with the session kept going meanwhile. Cleared straight after the
+  release, it reached tb's model (ce76020) while the radio still counted as keyed, and every key
+  read as ended by the radio (unkey reason 7, B10.10). The key's words are timed from the real
+  PTT edge, and the words after the release stay out of the rows and the words file (the second
+  rehearsal, this commit).
 - **0123 and 0125, protocol 0.7:** `measure rfpath` (c7e48e4).
   - `--step filter` and `--step settle` run checks 1 and 2 with `RF_PATH_TEST` (0x0071), renewed
     within the 2 s while the operator answers, and always end with frame 0, T/R 0.

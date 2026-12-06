@@ -486,16 +486,18 @@ pub fn run(
                         seen.push((Instant::now(), *h));
                     }
                 })?;
-                // The words of the key once settled: from SETTLE after the PTT edge (the end of
-                // the key less how long PTT was set) to the end; the rise is left out.
-                let edge = Instant::now().checked_sub(keyed);
+                // The words of the key once settled: from SETTLE after the PTT edge to the PTT
+                // release (the edge plus how long PTT was set); the rise is left out, and so are
+                // the words after the release, while the session waits to clear PA enable.
+                let edge = s.ptt_edge();
+                let until = edge.map(|e| e + keyed);
                 if let Some(e) = edge {
-                    key_words = seen.iter().map(|(t, h)| (if *t >= e { (*t - e).as_secs_f64() } else { -(e - *t).as_secs_f64() } * 1e3, *h)).collect();
+                    key_words = seen.iter().filter(|(t, _)| *t <= e + keyed).map(|(t, h)| (if *t >= e { (*t - e).as_secs_f64() } else { -(e - *t).as_secs_f64() } * 1e3, *h)).collect();
                 }
                 let from = edge.map(|edge| edge + SETTLE);
                 let mut words = [Stats::default(); 5];
                 let mut overloads = 0;
-                for (_, h) in seen.iter().filter(|(t, _)| from.is_none_or(|f| *t >= f)) {
+                for (_, h) in seen.iter().filter(|(t, _)| from.is_none_or(|f| *t >= f) && until.is_none_or(|u| *t <= u)) {
                     for (k, v) in [h.forward_power, h.reverse_power, h.exciter_power, h.supply, h.adc0_max].into_iter().enumerate() {
                         words[k].add(v);
                     }
