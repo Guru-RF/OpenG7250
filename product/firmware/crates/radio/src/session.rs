@@ -905,6 +905,28 @@ mod tests {
     }
 
     #[test]
+    fn during_a_phase_word_mismatch_high_priority_frequencies_are_still_read_as_phase_words_b3_8() {
+        // B3.8: on a byte 37 bit [3] mismatch the radio keeps reading High Priority frequencies in
+        // the encoding of discovery byte 21 (1, the phase word): bytes 9-12 taken as they are, not
+        // as Hz, before and after the mismatch begins and ends.
+        let mut s = Session::new();
+        let word = 0x1D9F_4A56; // about 14.2 MHz at 122.88 MHz; read as Hz it would be 497 MHz
+        s.on_cnc(A, CnC::HighPriority, &hp_tuned(true, word), 0, true);
+        assert_eq!(s.ddc0_word, Some(word));
+        let mut g = general(false, 0);
+        s.on_cnc(A, CnC::General, &g, 10, true);
+        assert!(!s.general.unwrap().phase_word, "a mismatch stands");
+        for (i, w) in [word, 14_200_000, 0xFFFF_FFFF].into_iter().enumerate() {
+            s.on_cnc(A, CnC::HighPriority, &hp_tuned(true, w), 20 + i as u64, true);
+            assert_eq!(s.ddc0_word, Some(w), "bytes 9-12 as they are during the mismatch");
+        }
+        g[37] = 0x08;
+        s.on_cnc(A, CnC::General, &g, 50, true);
+        s.on_cnc(A, CnC::HighPriority, &hp_tuned(true, 14_200_000), 60, true);
+        assert_eq!(s.ddc0_word, Some(14_200_000), "the same reading after it ends");
+    }
+
+    #[test]
     fn the_ddc_specific_packet_reads_only_byte_7_bit_0_bytes_18_19_and_22_b6_5() {
         // Every other byte of 0-63 and byte 7 bits [1]-[7] (DDC1 and up) change nothing (B6.5).
         let mut base = std::vec![0u8; 1444];
