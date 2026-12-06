@@ -723,14 +723,34 @@ def t_b11_07(ctx: Ctx):
 def t_b11_09(ctx: Ctx):
     """With the hardware timer disabled and the owner gone, the session stays until a takeover; an ICMP port
     unreachable is logged and does not end it. The timer disabled: General byte 38 bit [0] clear (the watchdog, B5.6).
-    The owner gone: its socket closed. The ICMP half is a part: no fixture makes or observes one (the format puts ICMP
-    behaviour on the radio)."""
+    The owner gone: its socket closed. The ICMP half (B11.10): where the target offers icmp.unreach, the CH394's report
+    of an ICMP port unreachable for the owner's port (GINT UNREACH, UNIP, UNPORT; spec 7c8cb34's relabel: B), then
+    icmp_unreach counted, a log line, and the session still there; elsewhere a part. What the real chip does with
+    ICMP is T-B11-08's."""
     with Host(ctx.net) as a:
         a.start(wd=False)
         a.recv(0.1)
-        port = a.port
+        port, ip = a.port, ctx.net.hosts[0]["ip"]
         a.running = False  # gone: no stop, the socket closes
     radio_wait(ctx, 1.5)
+    if "icmp.unreach" in ctx.endpoint.get("fixtures", []):
+        from .mgmt import Mgmt, read_log
+        n0 = stats_now(ctx).get("icmp_unreach", 0)
+        with Mgmt(ctx.net) as c:
+            l0 = max([e[0] for e in read_log(c)], default=-1)
+        ctx.fixture("icmp.unreach", port=port, **({"ip": ip} if ip not in ("0.0.0.0", "") else {}))
+        radio_wait(ctx, 0.2)
+        ctx.eq("an ICMP port unreachable for the owner's port: counted (GET_STATS icmp_unreach +1)",
+               stats_now(ctx).get("icmp_unreach", 0) - n0, 1)
+        with Mgmt(ctx.net) as c:
+            lines = [e[2] for e in read_log(c, l0 + 1)]
+        ctx.check("and logged (A1.7)", any("ICMP" in x or "unreachable" in x for x in lines), f"{lines[-3:]}")
+        with Host(ctx.net) as b:
+            d = b.discover()
+            ctx.eq("the ICMP report did not end the session (discovery 0x03, busy)", d[0][4] if d else None, 0x03)
+        icmp = True
+    else:
+        icmp = False
     with Host(ctx.net) as b:
         d = b.discover()
         ctx.eq(f"1.5 s after the owner went (port {port} closed): the session stays (discovery 0x03, busy)",
@@ -740,7 +760,9 @@ def t_b11_09(ctx: Ctx):
         ctx.check("a takeover ends it: B is served (status packets)", status_count(b, 0.3) > 0, "no status packet")
         ctx.eq("GET_STATS takeovers +1", stats_now(ctx).get("takeovers", 0) - n0, 1)
         b.stop()
-    ctx.part("an ICMP port unreachable logged and not ending the session: no fixture makes or observes ICMP (radio)")
+    if not icmp:
+        ctx.part("an ICMP port unreachable logged and not ending the session: the target offers no icmp.unreach (the "
+                 "CH394's UNREACH report, B11.10)")
 
 
 @test("T-B11-12")

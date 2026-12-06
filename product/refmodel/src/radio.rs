@@ -1089,6 +1089,19 @@ impl Radio {
         }
     }
     /// A counter: a name of Table M-6, or one of the model's own (at most 16 characters, Table M-1).
+    /// B11.10 (0020 §28): the CH394 reports an ICMP port unreachable (GINT UNREACH, UNIP, UNPORT; [CH394] 7.1.7) for a
+    /// destination the radio sent to. For the owner's port: logged and counted (icmp_unreach), and the session does
+    /// not end. Another destination: logged only. The model's stand-in for the CH394's report (fixture icmp.unreach).
+    pub fn icmp_unreach(&mut self, ip: Ipv4Addr, port: u16) {
+        let owner = self.session.as_ref().map(|s| s.owner);
+        if owner.map_or(false, |o| *o.ip() == ip && o.port() == port) {
+            self.count("icmp_unreach");
+            self.logf(&format!("ICMP port unreachable for the owner {ip}:{port}: logged, the session kept (B11.10)"));
+        } else {
+            self.logf(&format!("ICMP port unreachable for {ip}:{port} (not the owner)"));
+        }
+    }
+
     pub fn count(&mut self, what: &str) {
         debug_assert!(what.len() <= 16, "counter name {what}");
         *self.stats.entry(what.to_string()).or_insert(0) += 1;

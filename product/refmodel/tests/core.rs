@@ -582,3 +582,18 @@ fn sensors_raw_read_times_on_the_model_s_clock() {
     }
     assert!(ages.iter().any(|a| *a > 0), "{ages:?}");
 }
+
+/// B11.10 (T-B11-09): an ICMP port unreachable for the owner's port is logged and counted (icmp_unreach) and does not
+/// end the session; one for another destination is not counted.
+#[test]
+fn icmp_unreach_logged_and_the_session_kept_b11_10() {
+    let mut r = Radio::new(Config::default(), 0);
+    let a = host(50000);
+    session(&mut r, a, 0);
+    r.icmp_unreach(*a.ip(), 50001);
+    assert_eq!(stat(&r, "icmp_unreach"), 0, "not the owner's port");
+    r.icmp_unreach(*a.ip(), a.port());
+    assert_eq!(stat(&r, "icmp_unreach"), 1);
+    assert_eq!(r.session.as_ref().map(|s| s.owner), Some(a), "the session kept");
+    assert!(r.log.iter().any(|e| e.2.starts_with("ICMP port unreachable for the owner")));
+}

@@ -146,7 +146,7 @@ fn main() {
         }
     });
 
-    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "cal.plant", "build.prf3", "ch394.mac", "sensor.set", "pa.detector", "pa.observe", "rf.log", "duc.fifo"];
+    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "cal.plant", "build.prf3", "ch394.mac", "icmp.unreach", "sensor.set", "pa.detector", "pa.observe", "rf.log", "duc.fifo"];
     if cfg.f1_open {
         fixtures.push("installer.state");
     }
@@ -552,6 +552,19 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
                 let log = args.get("log").map_or(true, |v| *v != J::Bool(false));
                 r.stop(if log { Some("restart: stop 1") } else { None });
             }
+            ok(J::Null)
+        }
+        "icmp.unreach" => {
+            // the CH394 reports an ICMP port unreachable for this destination (B11.10; T-B11-09): {"port": n, "ip"?:
+            // "a.b.c.d"} (default ip: the owner's, else 127.0.0.1)
+            let Some(port) = args.get("port").and_then(|v| v.as_f64()).map(|p| p as u16) else {
+                return err("icmp.unreach: port missing");
+            };
+            let ip = match args.get("ip").and_then(|v| v.as_str()) {
+                Some(s) => match s.parse::<Ipv4Addr>() { Ok(a) => a, Err(_) => return err("icmp.unreach: ip") },
+                None => r.session.as_ref().map_or(Ipv4Addr::LOCALHOST, |s| *s.owner.ip()),
+            };
+            r.icmp_unreach(ip, port);
             ok(J::Null)
         }
         "ch394.mac" => {
