@@ -726,10 +726,13 @@ Then, for each protocol of measurement-protocols.md in the order of 0.1, it says
 P-RX-2 already stored: the FPGA bus gate closed, since fw/v2 needs both), a word not filled, no
 band above 0 W, or no ctl command yet (protocol 5). Protocol 0.7 (step 3b, 0123) comes after
 2.2, and every keyed protocol "waits on step 3b" until `--rf-path FILE` names 3b's P-RF-path
-file: no register shows whether the build carries the 0.7 values, so naming the file, once fw's
-build with them is flashed, is the operator's word. The file must be a P-RF-path file that
-`measure check` passes with verdict pass and one filter bit per `tx_band` entry; the bands it
-left not keyable are named on each keyed protocol. The power-off rule of 0127: preflight reads
+file and the build on the radio shows its values. The file must be a P-RF-path file that
+`measure check` passes with verdict pass and one filter bit per `tx_band` entry. fw's start lines
+in the log since the last start (fw/v2-m1 0bb3282) must then match it: "measurement build:
+P-RF-2 <hex|none> P-RF-3 <hex|none>" its `encoded` P-RF-2 and P-RF-3, and "measurement build:
+chain A bits ..." its `chain_a_bit` (a digit per entry, `-` for none). No lines, other values or
+a log not read keep the gate shut, and the difference is named. The bands step 3b left not keyable
+are named on each keyed protocol. The power-off rule of 0127: preflight reads
 the log (A1.7). A keyed protocol waits while the log shows "rf-path test latches ..." (a 5-byte
 test state, step 5) since the last "start after power-on". A brown-out start does not count.
 Once step 5 is known, from the log or from the 3b file's `0.7-4` rows, a keyed protocol also

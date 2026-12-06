@@ -65,13 +65,29 @@ fn preflight_takes_the_3b_file_and_opens_the_keyed_steps() {
         (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
     };
     let run = |rf: &std::path::Path| run_with(rf, &[]);
+    // The file alone does not open the gate: fw's start lines must show its values.
+    let (code, text) = run(&file);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("no \"measurement build:\" start lines since the last start"), "{text}");
+    let json = std::fs::read_to_string(&file).unwrap();
+    let hex = |k: &str| {
+        let at = json.find(&format!("\"{k}\":\"")).unwrap() + k.len() + 4;
+        json[at..at + json[at..].find('"').unwrap()].to_string()
+    };
+    f.log.lock().unwrap().push(format!("measurement build: P-RF-2 {} P-RF-3 none", hex("P-RF-2")));
+    f.log.lock().unwrap().push("measurement build: chain A bits 1".into());
+    let (_, text) = run(&file);
+    assert!(text.contains(&format!("the build logs P-RF-2 {} P-RF-3 none, ", hex("P-RF-2"))) && text.contains("does not carry 3b's values"), "{text}");
+    f.log.lock().unwrap().push("start after reset: log kept".into());
+    f.log.lock().unwrap().push(format!("measurement build: P-RF-2 {} P-RF-3 {}", hex("P-RF-2"), hex("P-RF-3")));
+    f.log.lock().unwrap().push("measurement build: chain A bits 1".into());
     let (code, text) = run(&file);
     assert_eq!(code, Some(0), "{text}");
     let line = |s: &str| text.lines().find(|l| l.starts_with(&format!("  {s} "))).unwrap_or_else(|| panic!("{s}\n{text}")).to_string();
     for s in ["6.1", "2.3-2.5", "6.2", "3", "4"] {
         assert!(line(s).ends_with("can start"), "{}\n{text}", line(s));
     }
-    assert!(text.contains("note: done: --rf-path ") && !text.contains("waits on step 3b"), "{text}");
+    assert!(text.contains("note: done: --rf-path ") && text.contains("fw's start lines show") && !text.contains("waits on step 3b"), "{text}");
     // A file that is not 3b's keeps the gate shut; a missing one is a usage error.
     std::fs::write(dir.join("other.json"), "{\"parameter\": \"P-SEN-1\"}").unwrap();
     let (code, text) = run(&dir.join("other.json"));
@@ -88,15 +104,17 @@ fn preflight_takes_the_3b_file_and_opens_the_keyed_steps() {
         assert_eq!(code, Some(0), "{text}");
         let line = |s: &str| text.lines().find(|l| l.starts_with(&format!("  {s} "))).unwrap().to_string();
         assert!(line("6.2").ends_with("not now") && line("0.7").ends_with("can start"), "{text}");
-        assert!(text.contains("the log shows the ATU latches written since the last power-on start (seq 2: rf-path test latches 0x10 0x00 0x00)"), "{text}");
+        assert!(text.contains("the log shows the ATU latches written since the last power-on start (seq 7: rf-path test latches 0x10 0x00 0x00)"), "{text}");
     }
     // After a power-on start the log is clean, and the operator's word is the rule (c54361ab).
     f.log.lock().unwrap().push("start after power-on: log kept".into());
+    f.log.lock().unwrap().push(format!("measurement build: P-RF-2 {} P-RF-3 {}", hex("P-RF-2"), hex("P-RF-3")));
+    f.log.lock().unwrap().push("measurement build: chain A bits 1".into());
     let (_, text) = run(&file);
     assert!(text.contains("no register can prove the power was removed") && text.contains("give --dc-removed"), "{text}");
     let (code, text) = run_with(&file, &["--dc-removed"]);
     assert_eq!(code, Some(0), "{text}");
-    assert!(!text.contains("power-off rule") && text.contains("note: --dc-removed: DC power was removed since step 5"), "{text}");
+    assert!(!text.contains("power-off rule") && !text.contains("waits on step 3b") && text.contains("note: --dc-removed: DC power was removed since step 5"), "{text}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

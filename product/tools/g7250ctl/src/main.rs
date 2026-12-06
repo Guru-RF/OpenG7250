@@ -189,8 +189,8 @@ enum Cmd {
         #[command(flatten)]
         target: cli_p2::Target,
         /// Step 3b's P-RF-path file (protocol 0.7), once fw's measurement build with its values
-        /// runs on the radio. Without it every keyed protocol waits on step 3b: no register
-        /// shows which values the build carries.
+        /// runs on the radio. Every keyed protocol waits on step 3b until the file passes and fw's
+        /// "measurement build:" start lines in the log show its P-RF-2, P-RF-3 and chain A bits.
         #[arg(long, value_name = "FILE")]
         rf_path: Option<std::path::PathBuf>,
         /// The operator's word that DC power was removed since step 5 wrote the ATU latches

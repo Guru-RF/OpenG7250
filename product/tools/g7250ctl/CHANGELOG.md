@@ -272,7 +272,10 @@ ON8ST accepted 0084-0115 as the answer sheet recommended. In ctl:
     (tag 10) and no staging open (`UPDATE_STATUS` idle), names the slot's sectors (tag 25) and
     writes the radio and slot to FILE; `--flash-after FILE` checks the same radio and slot, no
     trial, and fw's "measurement build:" start lines in the log since the last start (fw/v2-m1
-    0bb3282; no version string ends in `-measure`). Exit 1 if a check fails (this commit).
+    0bb3282; no version string ends in `-measure`). Exit 1 if a check fails (21552fc).
+  - `preflight --rf-path` no longer takes the 3b file as the operator's word: the keyed protocols
+    wait until fw's start lines since the last start show the file's `encoded` P-RF-2 and P-RF-3
+    and its `chain_a_bit`, and a difference is named (fw/v2-m1 0bb3282; this commit).
 - **Protocol 4 step 5, the RF-gone decay (0116):** `measure rf3-file` writes P-RF-3 in mode 0
   as its own board data file from the scope's unkey times (spec a4bceb42, 5f440ce2): `t_rf_off`
   is the longest decay + 10 %, and check 4-d tests it plus the `t_settle` in force against

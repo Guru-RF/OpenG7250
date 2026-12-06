@@ -6,9 +6,10 @@
 //! is named as such, never guessed.
 //!
 //! Step 3b (spec step 0, protocol 0.7; 0123) gates every keyed step until its values run in the
-//! measurement build. No register shows that, so a keyed protocol waits on 3b unless the
-//! operator names 3b's passing P-RF-path file (`--rf-path FILE`) once fw's build with its values
-//! is flashed.
+//! measurement build. A keyed protocol waits on 3b until the operator names 3b's passing
+//! P-RF-path file (`--rf-path FILE`) and fw's start lines in the log since the last start
+//! ("measurement build: P-RF-2 ... P-RF-3 ..." and "... chain A bits ...", fw/v2-m1 0bb3282)
+//! show the file's `encoded` P-RF-2 and P-RF-3 and its `chain_a_bit`.
 //!
 //! The power-off rule (0127 item 4; spec c54361ab): after a 5-byte `RF_PATH_TEST` (step 5, the
 //! ATU latches) DC power is removed before any keyed step. A keyed protocol waits while the log
@@ -51,8 +52,8 @@ pub fn latch_log(entries: &[(u32, String)]) -> LatchLog {
     }
 }
 
-/// Step 3b's data file, as the operator named it with `--rf-path`. The radio cannot show whether
-/// the build carries its values: naming the file is the operator's word that it does.
+/// Step 3b's data file, as the operator named it with `--rf-path`. fw's start lines show whether
+/// the build carries its values (`waits_on_3b`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RfPath {
     pub file: String,
@@ -62,6 +63,17 @@ pub struct RfPath {
     pub chain_a_bit: Vec<Option<u8>>,
     /// The file has step 5's rows (`0.7-4`): the ATU latches were written (0127).
     pub step5: bool,
+    /// Its `encoded` P-RF-2 and P-RF-3 as hex (`None`: the file has none).
+    pub encoded: Option<(String, String)>,
+}
+
+impl RfPath {
+    /// The start lines a build with this file's values logs: P-RF-2 and P-RF-3 ("none" when the
+    /// file has no `encoded`), and one character per tx_band entry ('-' not keyable).
+    pub fn expected(&self) -> ((String, String), String) {
+        let rf = self.encoded.clone().unwrap_or(("none".into(), "none".into()));
+        (rf, self.chain_a_bit.iter().map(|b| b.map_or('-', |b| char::from(b'0' + b))).collect())
+    }
 }
 
 impl RfPath {
@@ -72,6 +84,7 @@ impl RfPath {
         let mut problems = Vec::new();
         let mut chain_a_bit = Vec::new();
         let mut step5 = false;
+        let mut encoded = None;
         match json::parse(text) {
             Err(e) => problems.push(format!("not JSON: {e}")),
             Ok(v) => {
@@ -88,13 +101,17 @@ impl RfPath {
                     if let Some(Value::Arr(a)) = v.get("value").and_then(|x| x.get("chain_a_bit")) {
                         chain_a_bit = a.iter().map(|b| b.int().and_then(|n| u8::try_from(n).ok())).collect();
                     }
+                    if let Some(e) = v.get("encoded") {
+                        let hex = |k: &str| e.get(k).and_then(Value::str).map(|h| h.to_ascii_lowercase());
+                        encoded = hex("P-RF-2").zip(hex("P-RF-3"));
+                    }
                     if let Some(Value::Arr(r)) = v.get("readings") {
                         step5 = r.iter().any(|x| x.get("check").and_then(Value::str) == Some("0.7-4"));
                     }
                 }
             }
         }
-        RfPath { file: file.to_string(), problems, chain_a_bit, step5 }
+        RfPath { file: file.to_string(), problems, chain_a_bit, step5, encoded }
     }
 }
 
@@ -253,6 +270,8 @@ pub struct Facts {
     pub fault_code: Option<u32>,
     /// Step 3b's file, if the operator named one (`--rf-path`); not read from the radio.
     pub rf_path: Option<RfPath>,
+    /// fw's start lines since the last start; `None` when the log was not read.
+    pub start: Option<StartLines>,
     /// The log's latch entries; `None` when the log was not read.
     pub latch_log: Option<LatchLog>,
     /// The operator's word that DC power was removed since step 5 (`--dc-removed`).
@@ -297,8 +316,27 @@ fn waits_on_3b(f: &Facts) -> Option<String> {
         None => Some("waits on step 3b (0.7, 0123): the unkeyed RF-path checks, then fw's measurement build with their values, flashed. The radio cannot show this: once that build runs, give 3b's P-RF-path file with --rf-path FILE".into()),
         Some(r) if !r.problems.is_empty() => Some(format!("waits on step 3b (0.7): --rf-path {}: {}", r.file, r.problems.join("; "))),
         Some(r) if r.chain_a_bit.len() != f.bands.len() => Some(format!("waits on step 3b (0.7): --rf-path {} has {} filter bit(s), the record {} tx_band entries: not this radio's bands", r.file, r.chain_a_bit.len(), f.bands.len())),
-        Some(_) => None,
+        Some(r) => runs_3b(r, f.start.as_ref()).map(|why| format!("waits on step 3b (0.7): {why}")),
     }
+}
+
+/// Why fw's start lines do not show that the build runs the file's values (`None`: they do).
+fn runs_3b(r: &RfPath, start: Option<&StartLines>) -> Option<String> {
+    let ((rf2, rf3), bits) = r.expected();
+    let Some(l) = start else {
+        return Some("the log could not be read, so fw's \"measurement build:\" start lines cannot show that the build runs 3b's values".into());
+    };
+    let (Some((a, b)), Some(c)) = (&l.rf, &l.bits) else {
+        return Some("the log holds no \"measurement build:\" start lines since the last start: the radio does not run a measurement build with 3b's values (fw's build with them, flashed, then preflight again)".into());
+    };
+    let mut d = Vec::new();
+    if (a, b) != (&rf2, &rf3) {
+        d.push(format!("the build logs P-RF-2 {a} P-RF-3 {b}, {} has P-RF-2 {rf2} P-RF-3 {rf3}", r.file));
+    }
+    if *c != bits {
+        d.push(format!("the build logs chain A bits {c}, {} has {bits}", r.file));
+    }
+    (!d.is_empty()).then(|| format!("{}: the build on the radio does not carry 3b's values", d.join("; ")))
 }
 
 /// Step 5 (the ATU latches) is known: in the 3b file or in the log.
@@ -383,7 +421,7 @@ pub fn protocols(f: &Facts) -> Vec<Protocol> {
     }
     let mut rf_notes = vec!["needs a measurement build with its flag cleared (RF_PATH_TEST 0x0071, 0125: a release answers 16, the flag set 48); the radio does not say which build this is".to_string()];
     if let Some(r) = f.rf_path.as_ref().filter(|_| gate_open) {
-        rf_notes.insert(0, format!("done: --rf-path {} passes; that the build on the radio carries its values is the operator's word (no register shows it)", r.file));
+        rf_notes.insert(0, format!("done: --rf-path {} passes, and fw's start lines show its P-RF-2, P-RF-3 and chain A bits in the build on the radio", r.file));
     }
     let strs = |v: Vec<&'static str>| v.into_iter().map(String::from).collect::<Vec<_>>();
     vec![
@@ -472,9 +510,14 @@ mod tests {
             safety_state: Some(0),
             fault_code: Some(0),
             rf_path: Some(RfPath { file: "3b.json".into(), chain_a_bit: vec![Some(1)], ..Default::default() }),
+            start: Some(lines("none", "none", "1")),
             latch_log: Some(LatchLog::default()),
             ..Default::default()
         }
+    }
+
+    fn lines(rf2: &str, rf3: &str, bits: &str) -> StartLines {
+        StartLines { rf: Some((rf2.into(), rf3.into())), bits: Some(bits.into()) }
     }
 
     const KEYED: [&str; 6] = ["6.1", "2.3-2.5", "6.2", "3", "4", "5"];
@@ -508,12 +551,33 @@ mod tests {
     #[test]
     fn a_passing_3b_file_opens_the_gate_and_names_unkeyable_bands() {
         let two = vec![Band { start_hz: 7_000_000, stop_hz: 7_200_000, max_mw: 100_000 }, Band { start_hz: 50_000_000, stop_hz: 52_000_000, max_mw: 100_000 }];
-        let f = Facts { bands: two, rf_path: Some(RfPath { file: "3b.json".into(), chain_a_bit: vec![Some(1), None], ..Default::default() }), ..ready() };
+        let f = Facts { bands: two, rf_path: Some(RfPath { file: "3b.json".into(), chain_a_bit: vec![Some(1), None], ..Default::default() }), start: Some(lines("none", "none", "1-")), ..ready() };
         for s in ["6.1", "2.3-2.5", "6.2", "3", "4"] {
             assert!(by(&f, s).blocked.is_empty(), "{s}: {:?}", by(&f, s).blocked);
             assert!(by(&f, s).notes[0].starts_with("tx_band 1 not keyable"), "{s}: {:?}", by(&f, s).notes);
         }
         assert!(by(&f, "0.7").notes[0].starts_with("done: --rf-path 3b.json passes"));
+    }
+
+    #[test]
+    fn fw_s_start_lines_must_show_the_3b_file_s_values() {
+        let file = RfPath { file: "3b.json".into(), chain_a_bit: vec![Some(0), None, Some(6)], encoded: Some(("00002af800".into(), "0100000000000156c6".into())), ..Default::default() };
+        assert_eq!(file.expected(), (("00002af800".to_string(), "0100000000000156c6".to_string()), "0-6".to_string()));
+        let bands = vec![Band { start_hz: 1, stop_hz: 2, max_mw: 1000 }; 3];
+        let f = |start: Option<StartLines>| Facts { bands: bands.clone(), rf_path: Some(file.clone()), start, ..ready() };
+        let wait = |f: &Facts| by(f, "6.2").blocked.into_iter().find(|b| b.starts_with("waits on step 3b"));
+        // The build logs the file's values: the gate opens, and 0.7 says so.
+        let ok = f(Some(lines("00002af800", "0100000000000156c6", "0-6")));
+        assert_eq!(wait(&ok), None);
+        assert!(by(&ok, "0.7").notes[0].contains("fw's start lines show its P-RF-2, P-RF-3 and chain A bits"));
+        // Other values, other bits, no lines (a release, or a build before 3b), the log not read.
+        assert!(wait(&f(Some(lines("00001a3600", "0100000000000156c6", "0-6")))).unwrap().contains("the build logs P-RF-2 00001a3600 P-RF-3 0100000000000156c6, 3b.json has P-RF-2 00002af800"));
+        assert!(wait(&f(Some(lines("00002af800", "0100000000000156c6", "0--")))).unwrap().contains("chain A bits 0--, 3b.json has 0-6"));
+        assert!(wait(&f(Some(StartLines::default()))).unwrap().contains("no \"measurement build:\" start lines since the last start"));
+        assert!(wait(&f(None)).unwrap().contains("the log could not be read"));
+        // The file's encoded object is read, in lower case.
+        let r = RfPath::from_text("a.json", r#"{"parameter": "P-RF-path", "encoded": {"P-RF-2": "00002AF800", "P-RF-3": "0100000000000156c6"}}"#);
+        assert_eq!(r.encoded, Some(("00002af800".into(), "0100000000000156c6".into())));
     }
 
     #[test]

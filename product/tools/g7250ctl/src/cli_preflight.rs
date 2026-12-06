@@ -4,7 +4,8 @@
 //! (IDENTIFY, P2 discovery), the record's tx bits, DDC0 rates, status_fill and TX ranges, the
 //! calibration set and its P-SEN-1 filled bits, the session and safety state; then which
 //! protocols can start now (g7250ctl::preflight). Asks for no secret and writes nothing.
-//! `--rf-path FILE` names step 3b's P-RF-path file, which the keyed protocols wait on (0123).
+//! `--rf-path FILE` names step 3b's P-RF-path file, which the keyed protocols wait on (0123),
+//! until fw's "measurement build:" start lines in the log show its values (fw/v2-m1 0bb3282).
 //! The log (READ_LOG, read only) shows any ATU latch write since the last power-on start, and
 //! `--dc-removed` is the operator's word that DC power was removed since step 5 (0127).
 //! `--flash-before FILE` and `--flash-after FILE` frame the SWD flash of a measurement build
@@ -113,6 +114,7 @@ pub fn run(policy: Policy, target: &Target, rf_path: Option<&Path>, dc_removed: 
         safety_state: state.get(&regs::SAFETY_STATE).copied(),
         fault_code: state.get(&regs::FAULT_CODE).copied(),
         rf_path,
+        start: start.clone(),
         latch_log,
         dc_removed,
     };
