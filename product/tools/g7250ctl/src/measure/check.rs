@@ -463,11 +463,12 @@ fn value_form(parameter: &str, v: &Value, d: &mut Vec<String>) -> Option<Vec<u8>
         }
         "P-PWR-1" => {
             fields(v, &["sets"], "value.", d);
-            let sets: Vec<pwr1::Set> = arr("sets", d)
+            let raw = arr("sets", d);
+            let sets: Vec<pwr1::Set> = raw
                 .iter()
                 .enumerate()
                 .map(|(i, s)| {
-                    fields(s, &["points"], &format!("value.sets[{i}]."), d);
+                    fields(s, &["points", "copied_from"], &format!("value.sets[{i}]."), d);
                     let pts = match s.get("points") {
                         Some(Value::Arr(p)) => p.clone(),
                         _ => {
@@ -485,6 +486,16 @@ fn value_form(parameter: &str, v: &Value, d: &mut Vec<String>) -> Option<Vec<u8>
                         .collect()
                 })
                 .collect();
+            // A copied set (6.2-e, spec 6670be7e) names a band whose set it repeats.
+            for (i, s) in raw.iter().enumerate() {
+                if s.get("copied_from").is_some() {
+                    let at = format!("value.sets[{i}].");
+                    let b = int(s, "copied_from", 0, U8, &at, d);
+                    if !b.is_some_and(|b| sets.get(b as usize).is_some_and(|o| *o == sets[i] && raw[b as usize].get("copied_from").is_none())) {
+                        d.push(format!("{at}copied_from: {}, not a measured band's set with the same points (6.2-e)", b.map_or("?".into(), |b| b.to_string())));
+                    }
+                }
+            }
             d.extend(pwr1::rule_errors(&sets, sets.len()).into_iter().map(|e| format!("value: {e} (Table P-4)")));
             Some(pwr1::encode(&sets))
         }
@@ -649,10 +660,17 @@ mod tests {
         assert!(check(&n, &j.replace("\"tuning_word_offset\":1", "\"tuning_word_offset\":2")).iter().any(|x| x.contains("1 or 5")));
         assert!(check(&n, &j.replace("a0a0a0a0a0a0a0a0a0a0", "a0a0")).iter().any(|x| x.contains("20 hex digits")));
         let sets = vec![vec![(0u8, 0u32), (16, 394)]];
-        let (n, j) = file(&pwr1::value_json(&sets), &[Check::new("6.2-a", true, "")], Some(&pwr1::encode(&sets)), "P-PWR-1");
+        let (n, j) = file(&pwr1::value_json(&sets, &[]), &[Check::new("6.2-a", true, "")], Some(&pwr1::encode(&sets)), "P-PWR-1");
         assert_eq!(check(&n, &j), Vec::<String>::new());
         assert!(check(&n, &j.replace("{\"drive\":16", "{\"drive\":0")).iter().any(|x| x.contains("do not increase")));
         assert!(check(&n, &j.replace("\"power_mw\":394", "\"power_mw\":-1")).iter().any(|x| x.contains("outside 0-")));
+        // A copied set (6.2-e, spec 6670be7e): accepted when it repeats the named set.
+        let two = vec![sets[0].clone(), sets[0].clone()];
+        let (n, j) = file(&pwr1::value_json(&two, &[None, Some(0)]), &[Check::new("6.2-a", true, "")], Some(&pwr1::encode(&two)), "P-PWR-1");
+        assert_eq!(check(&n, &j), Vec::<String>::new());
+        let off = vec![sets[0].clone(), vec![(0u8, 0u32), (16, 395)]];
+        let (n, j) = file(&pwr1::value_json(&off, &[None, Some(0)]), &[Check::new("6.2-a", true, "")], Some(&pwr1::encode(&off)), "P-PWR-1");
+        assert!(check(&n, &j).iter().any(|x| x.contains("copied_from: 0, not a measured band's set")), "{:?}", check(&n, &j));
     }
 
     /// A P-RF-path file as `measure rfpath` writes it (0.7).

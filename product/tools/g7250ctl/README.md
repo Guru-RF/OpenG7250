@@ -880,7 +880,9 @@ its own confirmation.
       else one set per band;
     - 6.2-d: every `tx_band` entry with a maximum above 0 W has points;
     - 6.2-e: the rules of Table P-4 (2 to 32 points per set, drives increasing, 1 or
-      `tx_band_count` sets).
+      `tx_band_count` sets). With one set per band, a 0 W entry's set is that of the highest
+      band measured, marked `copied_from` (spec 6670be7e, a protocol choice open with ON8ST,
+      O5).
   - The value is the 6.2 form; `encoded` holds the Table P-4 bytes only when every check
     passes.
   - `--settle-ms MS` re-derives the raw columns from the sweeps' words files, as for

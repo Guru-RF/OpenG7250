@@ -2061,7 +2061,7 @@ fn pwr1_file_cmd(policy: Policy, target: &Target, meta_p: &std::path::Path, swee
         .reduce(f64::min)
         .ok_or((exit::STATUS, "no usable 6.2 step in the sweep files (section 6.2, keyed, with a wattmeter reading)".to_string()))? as u64;
     let encoded = pwr1::encode(&d.sets);
-    let f = File { parameter: pwr1::PARAMETER, kind: "unit", section: "6.2", unit: &unit, start, meta: &meta, source: datafile::SOURCE_HP_STATUS, readings: &readings, value: pwr1::value_json(&d.sets), checks: &d.checks, encoded: Some(&encoded) };
+    let f = File { parameter: pwr1::PARAMETER, kind: "unit", section: "6.2", unit: &unit, start, meta: &meta, source: datafile::SOURCE_HP_STATUS, readings: &readings, value: pwr1::value_json(&d.sets, &d.copied), checks: &d.checks, encoded: Some(&encoded) };
     write_data_file(&f, out_dir)?;
     if f.verdict() {
         let hex: String = encoded.iter().map(|b| format!("{b:02x}")).collect();
