@@ -706,12 +706,33 @@ impl Calibration {
                           else { crate::encodings::simulated(p).unwrap_or_else(|| vec![1]) };
         let mut entries: Vec<(String, Vec<u8>)> = FREEZE_SET.iter().map(|p| (p.to_string(), v(p))).collect();
         entries.extend(FREEZE_EXTRA.iter().map(|p| (p.to_string(), v(p))));
-        Calibration { id: [0x5A; 32], date: 0, source: "refmodel simulated".into(), entries }
+        Calibration { id: [0; 32], date: 0, source: "refmodel simulated".into(), entries }.with_content_id()
+    }
+    /// The set as a SET_CALIBRATION payload carries it (Table M-1: date, source length, source, then the entries of
+    /// Table M-5 in order: id length, id, value length u16, value).
+    pub fn payload(&self) -> Vec<u8> {
+        let mut p = self.date.to_be_bytes().to_vec();
+        p.push(self.source.len() as u8);
+        p.extend_from_slice(self.source.as_bytes());
+        for (id, v) in &self.entries {
+            p.push(id.len() as u8);
+            p.extend_from_slice(id.as_bytes());
+            p.extend_from_slice(&(v.len() as u16).to_be_bytes());
+            p.extend_from_slice(v);
+        }
+        p
+    }
+    /// The id the spec gives a set (GET_CALIBRATION: the SHA-256 of the set), as SET_CALIBRATION computes it from its
+    /// payload. The preloaded sets carried placeholder ids (0x5A, 0x52 repeated) until 6 Dec 2026, so restoring one
+    /// gave another id and a host read the restore as not confirmed (ctl's rehearsal).
+    pub fn with_content_id(mut self) -> Self {
+        self.id = crate::crypto::sha256(&self.payload());
+        self
     }
     /// A simulated set that holds only P-RX-2: DDC0 offered, TX still frozen.
     pub fn simulated_rx() -> Self {
-        Calibration { id: [0x52; 32], date: 0, source: "refmodel simulated (P-RX-2 only)".into(),
-                      entries: vec![("P-RX-2".into(), crate::prx2::simulated())] }
+        Calibration { id: [0; 32], date: 0, source: "refmodel simulated (P-RX-2 only)".into(),
+                      entries: vec![("P-RX-2".into(), crate::prx2::simulated())] }.with_content_id()
     }
 }
 

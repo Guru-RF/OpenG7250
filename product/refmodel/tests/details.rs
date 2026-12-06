@@ -1029,3 +1029,20 @@ fn rf_path_test_logged_at_a_start_or_change_311fc28() {
     assert_eq!(b.req(A, RF_PATH_TEST, &[0x42, 1]).status, st::OK);
     assert_eq!(lines(&b), n + 1, "a new start");
 }
+
+/// The preloaded sets carry the id the spec gives a set (GET_CALIBRATION: the SHA-256 of the set), the one
+/// SET_CALIBRATION computes from the same content: a restore of what GET_CALIBRATION returned keeps the id (ctl's
+/// rehearsal, 6 Dec 2026: the placeholder 5252...52 read as "not confirmed").
+#[test]
+fn preloaded_calibration_sets_carry_their_content_id() {
+    use g7250_refmodel::mgmt::parse_cal;
+    use g7250_refmodel::radio::Calibration;
+    for c in [Calibration::simulated(), Calibration::simulated_rx()] {
+        let p = c.payload();
+        assert_eq!(c.id, sha256(&p), "{}", c.source);
+        let back = parse_cal(&p, true).expect("its payload parses as a SET_CALIBRATION");
+        assert_eq!((back.id, back.entries.clone()), (c.id, c.entries.clone()), "{}", c.source);
+        assert_ne!(c.id, [0x52; 32]);
+        assert_ne!(c.id, [0x5A; 32]);
+    }
+}
