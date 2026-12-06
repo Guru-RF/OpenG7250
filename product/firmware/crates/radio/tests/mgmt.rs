@@ -1116,6 +1116,15 @@ fn t_b5_21_no_flash_work_while_armed() {
     w.armed = false;
     assert_eq!(authed(&mut w, &mut s, HOST, 40, Command::SetConfig, &b[..n], 400).0, Status::Ok);
     assert!(matches!(s.take_effects().as_slice(), [Effect::SetConfig(..)]));
+    // An address change while armed: SESSION_CHANGED, not MAINTENANCE, before the store write;
+    // the address is applied after the reply (A1.6 C-1; T-A1-30).
+    w.armed = true;
+    let n = Config { address_mode: Some(1), address: Some([192, 168, 1, 77]), netmask: Some([255, 255, 255, 0]), gateway: Some([192, 168, 1, 1]), ..Default::default() }.encode(&mut b).unwrap();
+    assert_eq!(authed(&mut w, &mut s, HOST, 50, Command::SetConfig, &b[..n], 500).0, Status::Ok);
+    let e = s.take_effects();
+    assert_eq!(e[0], Effect::DisarmForAddressChange);
+    assert!(matches!(e[1], Effect::SetConfig(..)));
+    assert!(e.contains(&Effect::ApplyNetwork));
 }
 
 #[test]

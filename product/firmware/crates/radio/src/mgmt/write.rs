@@ -113,6 +113,10 @@ pub enum Effect {
     /// Unkey and drop the arm (`MAINTENANCE`, Table A3-1 event 11) before any flash work of this
     /// request: a `SET_CONFIG` while armed (A1.6; B2.3 "Flash work", 0055). First in the list.
     DisarmForMaintenance,
+    /// Unkey and drop the arm (`SESSION_CHANGED`, Table A3-1 event 9) before any flash work: a
+    /// `SET_CONFIG` while armed that changes the radio's address or netmask (A1.6 C-1; T-A1-30).
+    /// First in the list, in place of [`Effect::DisarmForMaintenance`].
+    DisarmForAddressChange,
     /// Store the secret (before the reply).
     SetSecret([u8; 32]),
     /// Store the configuration, the full Table M-3 TLV list (before the reply); `true` if the
@@ -666,9 +670,11 @@ impl<W: Words> Server<W> {
         let net_changed = (m.address_mode, m.address, m.netmask, m.gateway) != (cur.address_mode, cur.address, cur.netmask, cur.gateway);
         let mut v = heapless::Vec::new();
         let _ = v.extend_from_slice(&b[..n]);
-        // While armed: unkey and disarm first, then write (A1.6; 0055).
+        // While armed: unkey and disarm first, then write (B2.3 "Flash work"; A1.6; 0055). The
+        // reason: SESSION_CHANGED for a change of the radio's address or netmask (A1.6 C-1; it ends
+        // the session as well), MAINTENANCE for every other (A1.6 C-3).
         if ctx.armed {
-            let _ = self.effects.push(Effect::DisarmForMaintenance);
+            let _ = self.effects.push(if net_changed { Effect::DisarmForAddressChange } else { Effect::DisarmForMaintenance });
         }
         let _ = self.effects.push(Effect::SetConfig(v, has_c3(&new)));
         if net_changed {
