@@ -475,33 +475,49 @@ bytes for the spec change and writes nothing to the radio, and the file has no `
     - 3-sensors: a row for every listed sensor;
     - 3-rules: Table P-4.
 
-### P-RF-path: the unkeyed RF-path checks (protocol 0.7, 0123)
+### P-RF-path: the unkeyed RF-path checks (protocol 0.7, 0123, 0125)
 
-`measure rfpath HOST --meta meta.txt --rows ROWS.csv --check1-method receive_path|power_meter
---out-dir DIR [--dry-run]` writes the P-RF-path data file. It is the record of step 3b of the
-RUNBOOK. Its values go into a measurement build (never a release), so it is a board value:
-nothing is written to the radio. The fields are spec's (spec/draft b00262a7).
-- **The rows** (`check,band_index,bit,relay_clicked,edge_hz,from,to,settle_us`):
-  - `0.7-1` per bit tried for a band: the relay that clicked (empty: none), and the edge 3 dB
-    below the passband level;
-  - `0.7-2` per change on the scope: `from` and `to` as `band N`, `rx` or `tx`, and the settle
-    time in whole µs.
-  The data file adds each band's `band_start_hz` and `band_stop_hz` from the record.
-- **Check 1** (0.7-1): a bit is confirmed for a band when a relay clicked for it and its edge is
-  at or above the band's stop and below twice its start. Of several, the lowest edge wins. A
-  band with none is listed as not keyable (`chain_a_bit` null), which is not a fail; the check
-  fails only when no band is confirmed.
-- **Check 2** (0.7-2): ctl's reading of step 2. Every pair of adjacent bands (either way) and
-  one rx/tx change must be measured, or the longest could be understated.
-- **Check 3** (0.7-3): `t_settle_us` = the longest × 1.1, rounded up; `t_rf_off_us` = 98 750 −
-  `t_settle_us`, which must be above 0 (if not, stop and report).
-- **On a pass,** `encoded` is an object, `{"P-RF-2": hex, "P-RF-3": hex}`, in Table P-4's
-  encodings (P-RF-2: `t_settle` u32 µs and re-command 0; P-RF-3: mode 1, `P_rf_off` 0,
-  `t_rf_off` u32 µs). fw builds them in unchanged, with P-RF-1 from `chain_a_bit`. The file has no
-  `source` (no raw words) and carries `check1_method`. `measure check` judges all of it.
-- **`--dry-run`:** the checks and the value are printed, and no file is written.
-- **The unkeyed writes** of the checks (the chain A frame, the T/R state) need `RF_PATH_TEST`,
-  proposed in 0125 and not accepted. g7250ctl adds it only after ON8ST accepts.
+`measure rfpath HOST --step filter|settle|record --rows ROWS.csv [--dry-run] ...` runs
+protocol 0.7. It is step 3b of the RUNBOOK. Its values go into a measurement build (never a
+release), so the record is a board value and nothing of it is written to the radio. The fields are
+spec's (spec/draft b00262a7).
+- **`RF_PATH_TEST`** (0x0071, 0125; measurement build only, authenticated): sets one test state,
+  the chain A frame and the T/R state (0 receive, 1 transmit levels), with the PA DAC in reset.
+  - The reply is the uptime (u64, µs) at which the outputs changed.
+  - The state ends after 2 s unless renewed, on frame 0 with T/R 0, and on any session, fault,
+    reset or other management request except `GET_CHALLENGE` and the reads (spec 92bc86df). So
+    the tool renews it (challenge, then command) every second while it waits for you, and sends
+    no `END_WRITE_SESSION`, which would end it.
+  - Refusals: 57 in a P2 session, 50 armed or keyed, 58 updating, 48 under the measurement flag,
+    17 for a wrong length.
+  - The protocol crate has no `Command` for it yet, so it goes by its code.
+- **`--step filter --secret-file F [--band N]...`** (check 1): each band, each bit 0-6, frame
+  with that bit and T/R 0. You type the relay heard and the edge; each becomes a `0.7-1` row.
+- **`--step settle --secret-file F`** (check 2): from check 1's confirmed bits, each change
+  between adjacent confirmed bands, then receive to transmit (chain A bit 7, T/R 1) and back, as
+  a pair of commands. Enter switches; both uptimes are printed for the scope. You type the settle
+  time; each becomes a `0.7-2` row.
+- Both always end with frame 0, T/R 0. `--dry-run` prints the command sequence and sends nothing
+  (no secret needed).
+- **The rows** (`check,band_index,bit,relay_clicked,edge_hz,from,to,settle_us`; typed by hand
+  too): `0.7-1` per bit tried (the relay that clicked, empty: none; the edge 3 dB below the
+  passband level, empty: none); `0.7-2` per change (`band N`, `rx` or `tx`; whole µs). The data
+  file adds each band's `band_start_hz` and `band_stop_hz` from the record.
+- **`--step record --meta meta.txt --check1-method receive_path|power_meter --out-dir DIR`:** the
+  data file.
+  - **0.7-1, one per band:** a bit is confirmed when a relay clicked for it and its edge is at or
+    above the band's stop and below twice its start; of several, the lowest edge. A band with
+    none is listed as not keyable (`chain_a_bit` null), which is not a fail; it fails only when no
+    band is confirmed.
+  - **0.7-2:** every change of step 2 was timed: each pair of adjacent confirmed bands, rx to
+    tx, and tx to rx (spec 92bc86df). The verdict needs 0.7-2, 0.7-3 and a confirmed band.
+  - **0.7-3:** `t_settle_us` = the longest × 1.1, rounded up; `t_rf_off_us` = 98 750 −
+    `t_settle_us`, which must be above 0 (if not, stop and report).
+  - **On a pass,** `encoded` is an object, `{"P-RF-2": hex, "P-RF-3": hex}`, in Table P-4's
+    encodings (P-RF-2: `t_settle` u32 µs and re-command 0; P-RF-3: mode 1, `P_rf_off` 0,
+    `t_rf_off` u32 µs). fw builds them in unchanged, with P-RF-1 from `chain_a_bit`. The file has
+    no `source` (no raw words) and carries `check1_method`. `measure check` judges all of it.
+  - With `--dry-run`, the checks and the value are printed and no file is written.
 
 ### P-SEN-3: RF while not keyed (protocol 4)
 

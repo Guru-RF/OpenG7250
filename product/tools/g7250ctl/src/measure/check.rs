@@ -587,7 +587,7 @@ mod tests {
         (f.name(), rfpath::json(&f.json(), "receive_path", e.as_ref().map(|e| &e[..])))
     }
 
-    const RF_ROWS: &str = "0.7-1,0,1,K2,8100000,,,\n0.7-1,1,,K3,15000000,,,\n0.7-2,,,,,band 0,band 1,4200\n0.7-2,,,,,rx,tx,6100\n";
+    const RF_ROWS: &str = "0.7-1,0,1,K2,8100000,,,\n0.7-1,1,,K3,15000000,,,\n0.7-2,,,,,band 0,band 1,4200\n0.7-2,,,,,rx,tx,6100\n0.7-2,,,,,tx,rx,5800\n";
 
     #[test]
     fn a_p_rf_path_file() {
@@ -610,7 +610,7 @@ mod tests {
         has(&j.replace("\"check1_method\"", "\"source\": \"hp_status\",\n  \"check1_method\""), "0.7 reads no raw words");
         has(&j.replacen(",\n  \"encoded\": {\"P-RF-2\":\"00001a3600\",\"P-RF-3\":\"010000000000016788\"}", "", 1), "encoded: missing");
         // A run with a check 2 change missing: verdict fail, no encoded, still well formed.
-        let (n, j) = rf_path_file("0.7-1,0,1,K2,8100000,,,\n0.7-2,,,,,rx,tx,6100\n");
+        let (n, j) = rf_path_file("0.7-1,0,1,K2,8100000,,,\n0.7-1,1,2,K3,15000000,,,\n0.7-2,,,,,rx,tx,6100\n0.7-2,,,,,tx,rx,5800\n");
         assert!(j.contains("\"verdict\": \"fail\"") && !j.contains("encoded"), "{j}");
         assert_eq!(check(&n, &j), Vec::<String>::new());
     }

@@ -23,7 +23,7 @@ const HEADER: &str = "check,band_index,bit,relay_clicked,edge_hz,from,to,settle_
 fn rfpath(offset: u16, dir: &Path, extra: &[&str]) -> (Option<i32>, String) {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl"))
         .args(["measure", "rfpath", "127.0.0.1", "--port-offset", &offset.to_string()])
-        .args(["--meta", "meta.txt", "--rows", "rows.csv", "--check1-method", "receive_path", "--out-dir", "3b"])
+        .args(["--step", "record", "--meta", "meta.txt", "--rows", "rows.csv", "--check1-method", "receive_path", "--out-dir", "3b"])
         .args(extra)
         .current_dir(dir)
         .output()

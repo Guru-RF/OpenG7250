@@ -6,21 +6,22 @@
 //! so nothing is written to the radio; fw builds `encoded` in unchanged (P-RF-2 and P-RF-3 in
 //! Table P-4's encodings; P-RF-1 has none and is built from `chain_a_bit`).
 //!
-//! The fields follow spec's reply of 2026-12-06 (spec/draft b00262a7, "The 0.7 data file"):
+//! The fields are spec's (spec/draft b00262a7, "The 0.7 data file"):
 //! - the operator's rows file, one CSV with the columns of `ROW_COLUMNS`. A check 1 row
 //!   (`check` 0.7-1) gives a band, a bit 0-6 tried for it, the relay that clicked (empty: none)
-//!   and the edge measured (3 dB below the passband level). A check 2 row (`check` 0.7-2) gives
+//!   and the edge measured (3 dB below the passband level; empty when none was measured). A check 2 row (`check` 0.7-2) gives
 //!   a change (`from`, `to`: "band N", "rx" or "tx") and its settle time in whole µs.
 //! - A bit is confirmed for a band when a relay clicked for it and its edge is at or above the
 //!   band's stop and below twice the band's start. Where several bits qualify, the lowest edge
-//!   wins. A band with none is not keyable (`chain_a_bit` null); that is not a fail.
+//!   wins. A band with none is not keyable (`chain_a_bit` null); that is not a fail. One `0.7-1`
+//!   check per band.
 //! - `t_settle_us` = the longest × 1.1, rounded up; `t_rf_off_us` = 98 750 − `t_settle_us`.
 //! - The verdict is pass when check 3 (`t_rf_off_us` above 0) passes and at least one band is
 //!   confirmed.
 //!
-//! ctl's reading, beyond spec's text: check 2 needs a row for each pair of adjacent bands (either
-//! direction) and one between rx and tx (0.7 step 2 names those changes); a missing one fails it,
-//! since the longest could then be understated.
+//! - `0.7-2` passes when every change of step 2 was timed: each pair of adjacent confirmed bands
+//!   (either direction), rx to tx, and tx to rx (spec 92bc86df). The verdict needs 0.7-2, 0.7-3
+//!   and at least one confirmed band.
 
 use crate::measure::datafile::{Check, Csv, Reading};
 use crate::render::Json;
@@ -143,7 +144,7 @@ pub fn derive(rows: &Csv, bands: &[Band]) -> Result<Derived, String> {
         t.parse::<u64>().ok().filter(|v| *v <= max).ok_or_else(|| format!("line {}: {k} {t:?}: an integer 0-{max}", r + 2))
     };
     // Check 1: (row, band, bit, edge, qualifies).
-    let mut one: Vec<(usize, usize, u8, u64, bool)> = Vec::new();
+    let mut one: Vec<(usize, usize, u8, Option<u64>, bool)> = Vec::new();
     // Check 2: (row, from, to, settle_us).
     let mut two: Vec<(usize, State, State, u32)> = Vec::new();
     for r in 0..rows.rows.len() {
@@ -151,10 +152,10 @@ pub fn derive(rows: &Csv, bands: &[Band]) -> Result<Derived, String> {
             "0.7-1" => {
                 let band = int(r, "band_index", bands.len() as u64 - 1)? as usize;
                 let bit = int(r, "bit", 6)? as u8;
-                let edge = int(r, "edge_hz", u64::MAX)?;
+                let edge = if text(r, "edge_hz").is_empty() { None } else { Some(int(r, "edge_hz", u64::MAX)?) };
                 let b = bands[band];
                 let clicked = !text(r, "relay_clicked").is_empty();
-                one.push((r, band, bit, edge, clicked && edge >= b.stop_hz && edge < 2 * b.start_hz));
+                one.push((r, band, bit, edge, clicked && edge.is_some_and(|e| e >= b.stop_hz && e < 2 * b.start_hz)));
             }
             "0.7-2" => {
                 let at = |e: String| format!("line {}: {e}", r + 2);
@@ -176,23 +177,27 @@ pub fn derive(rows: &Csv, bands: &[Band]) -> Result<Derived, String> {
         }
     }
     let chain_a_bit: Vec<Option<u8>> = chosen.iter().map(|c| c.map(|i| one[i].2)).collect();
-    let confirmed: Vec<String> = chain_a_bit.iter().enumerate().filter_map(|(b, bit)| bit.map(|bit| format!("band {b} bit {bit}"))).collect();
-    let not_keyable: Vec<String> = chain_a_bit.iter().enumerate().filter(|(_, b)| b.is_none()).map(|(b, _)| b.to_string()).collect();
-    let mut checks = Vec::new();
-    checks.push(Check::new(
-        "0.7-1",
-        !confirmed.is_empty(),
-        match (confirmed.is_empty(), not_keyable.is_empty()) {
-            (true, _) => "no band has a confirmed bit (a relay clicked, the edge at or above the band's stop and below twice its start)".to_string(),
-            (false, true) => format!("confirmed: {}", confirmed.join(", ")),
-            (false, false) => format!("confirmed: {}; not keyable (no bit confirmed): band {}", confirmed.join(", "), not_keyable.join(", band ")),
-        },
-    ));
+    // One 0.7-1 per band: pass when confirmed; a band not confirmed is listed as not keyable and
+    // is not a fail, unless no band is confirmed at all (then the verdict is fail, 0.7).
+    let any = chain_a_bit.iter().any(Option::is_some);
+    let mut checks: Vec<Check> = chain_a_bit
+        .iter()
+        .enumerate()
+        .map(|(b, bit)| match bit {
+            Some(bit) => Check::new("0.7-1", true, format!("band {b}: bit {bit} confirmed (edge {} Hz)", one[chosen[b].expect("chosen")].3.unwrap_or(0))),
+            None if any => Check::new("0.7-1", true, format!("band {b}: not keyable, no bit confirmed")),
+            None => Check::new("0.7-1", false, format!("band {b}: not keyable, and no band has a confirmed bit (a relay clicked, the edge at or above the band's stop and below twice its start)")),
+        })
+        .collect();
     // Check 2: the changes 0.7 step 2 names, and the longest.
     let pair = |a: State, b: State| two.iter().any(|&(_, f, t, _)| (f, t) == (a, b) || (f, t) == (b, a));
-    let mut missing: Vec<String> = (1..bands.len()).filter(|&n| !pair(State::Band(n - 1), State::Band(n))).map(|n| format!("band {} - band {n}", n - 1)).collect();
-    if !pair(State::Rx, State::Tx) {
-        missing.push("rx - tx".into());
+    let confirmed: Vec<usize> = (0..bands.len()).filter(|&b| chain_a_bit[b].is_some()).collect();
+    let mut missing: Vec<String> = confirmed.windows(2).filter(|w| !pair(State::Band(w[0]), State::Band(w[1]))).map(|w| format!("band {} - band {}", w[0], w[1])).collect();
+    // Receive to transmit and back: each direction (spec 92bc86df).
+    for (f, t, name) in [(State::Rx, State::Tx, "rx -> tx"), (State::Tx, State::Rx, "tx -> rx")] {
+        if !two.iter().any(|&(_, a, b, _)| (a, b) == (f, t)) {
+            missing.push(name.into());
+        }
     }
     let longest = two.iter().map(|t| t.3).max();
     checks.push(Check::new(
@@ -224,7 +229,7 @@ pub fn derive(rows: &Csv, bands: &[Band]) -> Result<Derived, String> {
                     ("band_stop_hz", b.stop_hz.to_string()),
                     ("bit", bit.to_string()),
                     ("relay_clicked", text(r, "relay_clicked")),
-                    ("edge_hz", edge.to_string()),
+                    ("edge_hz", edge.map(|e| e.to_string()).unwrap_or_default()),
                 ],
                 chosen[band] == Some(i),
             )
@@ -261,6 +266,11 @@ mod tests {
         vec![Band { start_hz: 7_000_000, stop_hz: 7_200_000 }, Band { start_hz: 14_000_000, stop_hz: 14_350_000 }, Band { start_hz: 50_000_000, stop_hz: 52_000_000 }]
     }
 
+    /// The check with this id (the n-th, for the per-band 0.7-1).
+    fn check<'a>(d: &'a Derived, id: &str, n: usize) -> &'a Check {
+        d.checks.iter().filter(|c| c.id == id).nth(n).unwrap()
+    }
+
     fn rows(body: &str) -> Csv {
         parse_csv(&format!("{}\n{body}", ROW_COLUMNS.join(","))).unwrap()
     }
@@ -273,6 +283,7 @@ mod tests {
 0.7-2,,,,,band 0,band 1,4200
 0.7-2,,,,,band 2,band 1,3900
 0.7-2,,,,,rx,tx,6100
+0.7-2,,,,,tx,rx,5800
 ";
 
     #[test]
@@ -283,12 +294,13 @@ mod tests {
         assert_eq!(d.value.chain_a_bit, vec![Some(1), Some(2), Some(6)]);
         // 6100 x 1.1 = 6710; 98750 - 6710 = 92040.
         assert_eq!((d.value.t_settle_us, d.value.t_rf_off_us), (Some(6710), Some(92_040)));
-        assert_eq!(d.readings.iter().map(|r| r.used).collect::<Vec<_>>(), [true, false, true, true, true, true, true]);
+        assert_eq!(d.readings.iter().map(|r| r.used).collect::<Vec<_>>(), [true, false, true, true, true, true, true, true]);
         let [rf2, rf3] = d.value.encoded().unwrap();
         assert_eq!((rf2.0, hex(&rf2.1)), ("P-RF-2", "00001a3600".to_string()));
         assert_eq!((rf3.0, hex(&rf3.1)), ("P-RF-3", "010000000000016788".to_string()));
         assert_eq!(d.value.json(), "{\"chain_a_bit\":[1,2,6],\"t_settle_us\":6710,\"recommand_before_settled\":0,\"mode\":1,\"p_rf_off_mw\":0,\"t_rf_off_us\":92040}");
-        assert!(d.checks[0].detail.contains("band 0 bit 1, band 1 bit 2, band 2 bit 6"), "{:?}", d.checks[0]);
+        assert_eq!(d.checks.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["0.7-1", "0.7-1", "0.7-1", "0.7-2", "0.7-3"], "one 0.7-1 per band");
+        assert_eq!(check(&d, "0.7-1", 0).detail, "band 0: bit 1 confirmed (edge 8100000 Hz)");
     }
 
     #[test]
@@ -301,24 +313,33 @@ mod tests {
     fn the_confirmation_rule() {
         // No click; an edge below the band's stop; an edge at twice the start (the next filter's
         // harmonic region): none confirms band 0, which is then not keyable, not a fail.
-        let body = "0.7-1,0,1,,8100000,,,\n0.7-1,0,2,K3,7100000,,,\n0.7-1,0,3,K4,14000000,,,\n0.7-1,1,2,K3,14350000,,,\n0.7-1,2,6,K7,54000000,,,\n0.7-2,,,,,band 0,band 1,100\n0.7-2,,,,,band 1,band 2,100\n0.7-2,,,,,tx,rx,100\n";
+        // An empty edge (none measured) does not confirm either.
+        let body = "0.7-1,0,1,,8100000,,,\n0.7-1,0,2,K3,7100000,,,\n0.7-1,0,3,K4,14000000,,,\n0.7-1,0,4,K5,,,,\n0.7-1,1,2,K3,14350000,,,\n0.7-1,2,6,K7,54000000,,,\n0.7-2,,,,,band 1,band 2,100\n0.7-2,,,,,tx,rx,100\n0.7-2,,,,,rx,tx,100\n";
         let d = derive(&rows(body), &bands()).unwrap();
         assert_eq!(d.value.chain_a_bit, vec![None, Some(2), Some(6)], "an edge equal to the stop qualifies");
         assert!(d.verdict(), "{:?}", d.checks);
-        assert!(d.checks[0].detail.ends_with("not keyable (no bit confirmed): band 0"), "{:?}", d.checks[0]);
+        let c = check(&d, "0.7-1", 0);
+        assert!(c.pass && c.detail == "band 0: not keyable, no bit confirmed", "{c:?}");
+        assert!(d.readings[3].fields.contains(&("edge_hz".to_string(), String::new())), "an empty edge stays empty (null in the file)");
         assert!(d.value.json().starts_with("{\"chain_a_bit\":[null,2,6],"));
         // No band confirmed at all: fail.
         let d = derive(&rows("0.7-1,0,1,,8100000,,,\n0.7-2,,,,,band 0,band 1,1\n0.7-2,,,,,band 1,band 2,1\n0.7-2,,,,,rx,tx,1\n"), &bands()).unwrap();
-        assert!(!d.checks[0].pass && !d.verdict());
+        assert!(!check(&d, "0.7-1", 0).pass && !d.verdict());
     }
 
     #[test]
     fn check_2_needs_every_named_change() {
-        let d = derive(&rows("0.7-1,0,1,K2,8100000,,,\n0.7-2,,,,,band 0,band 1,100\n"), &bands()).unwrap();
-        assert_eq!(d.checks[1].detail, "not measured: band 1 - band 2, rx - tx");
+        // Bands 0 and 2 confirmed, 1 not: the change between 0 and 2 is the adjacent one.
+        let one = "0.7-1,0,1,K2,8100000,,,\n0.7-1,2,6,K7,54000000,,,\n";
+        let d = derive(&rows(&format!("{one}0.7-2,,,,,band 0,band 1,100\n")), &bands()).unwrap();
+        assert_eq!(check(&d, "0.7-2", 0).detail, "not measured: band 0 - band 2, rx -> tx, tx -> rx");
         assert!(!d.verdict());
+        let d = derive(&rows(&format!("{one}0.7-2,,,,,band 2,band 0,100\n0.7-2,,,,,tx,rx,90\n")), &bands()).unwrap();
+        assert_eq!(check(&d, "0.7-2", 0).detail, "not measured: rx -> tx", "each direction");
+        let d = derive(&rows(&format!("{one}0.7-2,,,,,band 2,band 0,100\n0.7-2,,,,,tx,rx,90\n0.7-2,,,,,rx,tx,95\n")), &bands()).unwrap();
+        assert!(d.verdict(), "{:?}", d.checks);
         let d = derive(&rows("0.7-1,0,1,K2,8100000,,,\n"), &bands()).unwrap();
-        assert_eq!((d.value.t_settle_us, d.checks[2].detail.as_str()), (None, "no settle time measured"));
+        assert_eq!((d.value.t_settle_us, check(&d, "0.7-3", 0).detail.as_str()), (None, "no settle time measured"));
         assert!(d.value.encoded().is_none());
     }
 
@@ -328,7 +349,8 @@ mod tests {
         let body = GOOD.replace("rx,tx,6100", "rx,tx,89773");
         let d = derive(&rows(&body), &bands()).unwrap();
         assert_eq!(d.value.t_rf_off_us, Some(-1));
-        assert!(!d.checks[2].pass && d.checks[2].detail.contains("not above 0: stop and report"), "{:?}", d.checks[2]);
+        let c = check(&d, "0.7-3", 0);
+        assert!(!c.pass && c.detail.contains("not above 0: stop and report"), "{c:?}");
         assert!(d.value.encoded().is_none() && !d.verdict());
         assert!(d.value.json().ends_with("\"t_rf_off_us\":-1}"));
     }

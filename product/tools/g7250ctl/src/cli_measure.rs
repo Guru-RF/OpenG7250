@@ -384,30 +384,46 @@ pub enum MeasureCmd {
         #[arg(long, value_name = "DIR")]
         out_dir: PathBuf,
     },
-    /// The P-RF-path data file of the unkeyed RF-path checks (protocol 0.7, 0123; board): the
-    /// chain A TX filter bit per band, the relay settle times, and the provisional t_settle and
-    /// t_rf_off a measurement build is built with, as P-RF-2 and P-RF-3 bytes for fw. Reads the
-    /// record's bands and the unit; nothing is written to the radio. --dry-run writes no file.
-    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl measure rfpath HOST --meta meta.txt --rows rf-path.csv --check1-method receive_path --out-dir . --dry-run")]
+    /// Protocol 0.7 (0123, 0125), the unkeyed RF-path checks, in three steps.
+    /// - filter: check 1. RF_PATH_TEST (0x0071) selects each TX filter bit, unkeyed with the PA DAC
+    ///   in reset, renewed every second while you listen and sweep the generator; you type the
+    ///   relay heard and the edge, and each becomes a row of --rows.
+    /// - settle: check 2. Each change between adjacent confirmed bands, and receive to transmit and
+    ///   back, as a pair of commands; the reply's uptime aligns the scope; you type the settle time.
+    /// - record: the P-RF-path data file from the rows (board: nothing written to the radio).
+    ///
+    /// Always ends with frame 0, T/R 0. --dry-run prints the commands, or the record, and sends
+    /// and writes nothing.
+    #[command(after_help = "Examples (RUNBOOK):\n  g7250ctl measure rfpath HOST --step filter --rows rf-path.csv --dry-run\n  g7250ctl measure rfpath HOST --step filter --rows rf-path.csv --secret-file F\n  g7250ctl measure rfpath HOST --step settle --rows rf-path.csv --secret-file F\n  g7250ctl measure rfpath HOST --step record --rows rf-path.csv --meta meta.txt --check1-method receive_path --out-dir 3b")]
     Rfpath {
         #[command(flatten)]
         target: Target,
-        /// The operator's meta file: operator, serial, supply_mV, ambient_mC, equipment lines.
-        #[arg(long, value_name = "FILE")]
-        meta: PathBuf,
-        /// The operator's rows, one CSV: check, band_index, bit, relay_clicked, edge_hz, from,
-        /// to, settle_us. A 0.7-1 row per bit tried for a band (relay_clicked empty when none
-        /// clicked; edge_hz 3 dB below the passband level); a 0.7-2 row per change measured (from
+        /// filter (check 1), settle (check 2) or record (the data file).
+        #[arg(long, value_name = "STEP", value_parser = ["filter", "settle", "record"])]
+        step: String,
+        #[command(flatten)]
+        secret: SecretArg,
+        /// The rows, one CSV: check, band_index, bit, relay_clicked, edge_hz, from, to, settle_us.
+        /// filter and settle add theirs to it (made with its header if missing); record reads it.
+        /// Typed by hand, a 0.7-1 row per bit tried (relay_clicked empty when none clicked;
+        /// edge_hz 3 dB below the passband level, empty when none); a 0.7-2 row per change (from
         /// and to: "band N", "rx" or "tx"; settle_us in whole us).
         #[arg(long, value_name = "FILE")]
         rows: PathBuf,
-        /// How check 1 read the filter: receive_path or power_meter.
-        #[arg(long, value_name = "M", value_parser = ["receive_path", "power_meter"])]
-        check1_method: String,
-        /// Folder for the data file; the file must not exist.
-        #[arg(long, value_name = "DIR")]
-        out_dir: PathBuf,
-        /// Derive and print the checks, the value and the file's name; write nothing.
+        /// filter: only these tx_band entries (repeatable; all when not given).
+        #[arg(long = "band", value_name = "N")]
+        bands: Vec<usize>,
+        /// record: the operator's meta file (operator, serial, supply_mV, ambient_mC, equipment).
+        #[arg(long, value_name = "FILE", required_if_eq("step", "record"))]
+        meta: Option<PathBuf>,
+        /// record: how check 1 read the filter, receive_path or power_meter.
+        #[arg(long, value_name = "M", value_parser = ["receive_path", "power_meter"], required_if_eq("step", "record"))]
+        check1_method: Option<String>,
+        /// record: folder for the data file; the file must not exist.
+        #[arg(long, value_name = "DIR", required_if_eq("step", "record"))]
+        out_dir: Option<PathBuf>,
+        /// Send nothing and write nothing: print the command sequence (filter, settle) or the
+        /// checks and the value (record).
         #[arg(long)]
         dry_run: bool,
     },
@@ -468,7 +484,14 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
             &Sen3Args { meta, log, leakage, unkeys, psen1, psen2, p_rf_off_mw: *p_rf_off_mw, kind, out_dir },
         ),
         MeasureCmd::Sen2File { target, meta, log, sensors, out_dir } => sen2_file_cmd(policy, target, meta, log, sensors, out_dir),
-        MeasureCmd::Rfpath { target, meta, rows, check1_method, out_dir, dry_run } => rfpath_cmd(policy, target, &RfpathArgs { meta, rows, method: check1_method, out_dir, dry_run: *dry_run }),
+        MeasureCmd::Rfpath { target, step, secret, rows, bands, meta, check1_method, out_dir, dry_run } => match step.as_str() {
+            "record" => rfpath_cmd(
+                policy,
+                target,
+                &RfpathArgs { meta: meta.as_deref().expect("clap"), rows, method: check1_method.as_deref().expect("clap"), out_dir: out_dir.as_deref().expect("clap"), dry_run: *dry_run },
+            ),
+            s => rfpath_test_cmd(policy, target, secret, rows, s == "filter", bands, *dry_run),
+        },
         MeasureCmd::SensorsLog { target, out, label, rate, seconds, append } => sensors_log_cmd(policy, target, out, label, *rate, *seconds, *append),
         MeasureCmd::Flag { target, secret, cap_mw, drive_cap, raise, clear } => {
             let (cap, drive_cap) = if *clear { (0, 0) } else { (cap_mw.expect("clap: --cap-mw or --clear"), *drive_cap) };
@@ -1241,6 +1264,170 @@ fn resettled(c: &mut g7250ctl::measure::datafile::Csv, p: &std::path::Path, sett
     Ok(())
 }
 
+/// The record's bands, read from the capability record (read only).
+fn record_bands(policy: Policy, target: &Target) -> Result<Vec<g7250ctl::measure::rfpath::Band>, (u8, String)> {
+    let radio = target.radio()?;
+    let sock = g7250ctl::caps::socket_on(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+    let record = g7250ctl::caps::request(&sock, radio.addr(7250), g7250ctl::caps::INTERVAL, g7250ctl::caps::TRIES, &mut g7250ctl::caps::Skipped::default()).map_err(|e| (exit::NO_REPLY, e.to_string()))?;
+    Ok(pwr::bands(record.registers()).iter().map(|b| g7250ctl::measure::rfpath::Band { start_hz: b.start_hz, stop_hz: b.stop_hz }).collect())
+}
+
+/// One CSV field, quoted when it needs to be.
+fn csv_field(v: &str) -> String {
+    if v.contains([',', '"', '\n']) { format!("\"{}\"", v.replace('"', "\"\"")) } else { v.to_string() }
+}
+
+/// The rows file for adding to: made with its header when missing; an existing one must have
+/// the header of 0.7's rows.
+fn rows_for_append(p: &std::path::Path) -> Result<std::fs::File, (u8, String)> {
+    use g7250ctl::measure::rfpath::ROW_COLUMNS;
+    let header = ROW_COLUMNS.join(",");
+    match std::fs::read_to_string(p) {
+        Ok(t) if t.lines().next().map(str::trim) != Some(header.as_str()) => return Err((exit::USAGE, format!("{}: its first line is not the rows header {header}", p.display()))),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::write(p, format!("{header}\n")).map_err(|e| (exit::USAGE, format!("{}: {e}", p.display())))?,
+        Err(e) => return Err((exit::USAGE, format!("{}: {e}", p.display()))),
+    }
+    OpenOptions::new().append(true).open(p).map_err(|e| (exit::USAGE, format!("{}: {e}", p.display())))
+}
+
+/// Wait for the operator's next line, sending the test state again every REFRESH so that the
+/// radio's 2 s return to safe levels does not end it (0125). None at the end of input.
+fn line_holding(lines: &mpsc::Receiver<String>, hold: &mut dyn FnMut() -> Result<u64, g7250ctl::rfpathtest::Error>) -> Result<Option<String>, g7250ctl::rfpathtest::Error> {
+    loop {
+        match lines.recv_timeout(g7250ctl::rfpathtest::REFRESH) {
+            Ok(l) => return Ok(Some(l.trim().to_string())),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                hold()?;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(None),
+        }
+    }
+}
+
+/// `measure rfpath --step filter|settle`: checks 1 and 2 of 0.7 with RF_PATH_TEST (0125).
+#[allow(clippy::too_many_arguments)]
+fn rfpath_test_cmd(policy: Policy, target: &Target, secret: &SecretArg, rows_p: &std::path::Path, filter: bool, only: &[usize], dry_run: bool) -> Outcome {
+    use g7250ctl::measure::{datafile, rfpath};
+    use g7250ctl::rfpathtest::{self, TestState};
+    let bands = record_bands(policy, target)?;
+    if let Some(b) = only.iter().find(|b| **b >= bands.len()) {
+        return Err((exit::USAGE, format!("--band {b}: the record has {} tx_band entries", bands.len())));
+    }
+    // The plan: (state to hold while asking, what to ask, the row's fixed fields).
+    enum Item {
+        Filter(rfpathtest::FilterStep),
+        Change(rfpathtest::Change),
+    }
+    let items: Vec<Item> = if filter {
+        rfpathtest::filter_plan(bands.len(), only).into_iter().map(Item::Filter).collect()
+    } else {
+        let text = std::fs::read_to_string(rows_p).map_err(|e| (exit::USAGE, format!("{}: {e} (settle needs the rows of --step filter)", rows_p.display())))?;
+        let d = rfpath::derive(&datafile::parse_csv(&text).map_err(at(rows_p))?, &bands).map_err(at(rows_p))?;
+        let plan = rfpathtest::settle_plan(&d.value.chain_a_bit);
+        if plan.is_empty() {
+            return Err((exit::STATUS, format!("{}: no band has a confirmed bit, so there is no change to time (run --step filter first)", rows_p.display())));
+        }
+        plan.into_iter().map(Item::Change).collect()
+    };
+    let to = target.radio()?.addr(7251);
+    if dry_run {
+        println!("dry run: RF_PATH_TEST (0x{:04x}) to {to}, nothing sent; each state renewed every {} ms while you answer", rfpathtest::CODE, rfpathtest::REFRESH.as_millis());
+        for it in &items {
+            match it {
+                Item::Filter(f) => println!("  band {} ({}-{} Hz), bit {}: {} [{:02x} {:02x}]", f.band, bands[f.band].start_hz, bands[f.band].stop_hz, f.bit, f.state, f.state.frame, f.state.tr),
+                Item::Change(c) => println!("  {} -> {}: {} [{:02x} {:02x}], then {} [{:02x} {:02x}]", c.from, c.to, c.before, c.before.frame, c.before.tr, c.after, c.after.frame, c.after.tr),
+            }
+        }
+        println!("  end: {} [00 00]", TestState::SAFE);
+        println!("dry run: {} rows would be added to {}", items.len(), rows_p.display());
+        return Ok(exit::OK);
+    }
+    let s = secret.load()?;
+    let mut out = rows_for_append(rows_p)?;
+    let mut c = Client::on_port(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+    c.policy = policy;
+    let (tx, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        for l in std::io::stdin().lock().lines() {
+            let Ok(l) = l else { break };
+            if tx.send(l).is_err() {
+                break;
+            }
+        }
+    });
+    let fail = |e: rfpathtest::Error| (e.exit_code(), e.to_string());
+    let mut added = 0;
+    let mut run = |c: &mut Client, out: &mut std::fs::File| -> Result<bool, (u8, String)> {
+        for it in &items {
+            let row = match it {
+                Item::Filter(f) => {
+                    let up = rfpathtest::send(c, to, &s, f.state).map_err(fail)?;
+                    println!("band {} ({}-{} Hz), bit {}: {} at uptime {up} us", f.band, bands[f.band].start_hz, bands[f.band].stop_hz, f.bit, f.state);
+                    println!("  relay heard (its name; empty: none; q: stop)?");
+                    let Some(relay) = line_holding(&lines, &mut || rfpathtest::send(c, to, &s, f.state)).map_err(fail)? else { return Ok(false) };
+                    if relay == "q" {
+                        return Ok(false);
+                    }
+                    let mut edge = String::new();
+                    if !relay.is_empty() {
+                        println!("  sweep the generator: edge_hz, 3 dB below the passband level (whole Hz; empty: none)?");
+                        loop {
+                            let Some(e) = line_holding(&lines, &mut || rfpathtest::send(c, to, &s, f.state)).map_err(fail)? else { return Ok(false) };
+                            if e == "q" {
+                                return Ok(false);
+                            }
+                            if e.is_empty() || e.parse::<u64>().is_ok() {
+                                edge = e;
+                                break;
+                            }
+                            println!("  {e:?}: whole Hz, or empty");
+                        }
+                    }
+                    ["0.7-1".to_string(), f.band.to_string(), f.bit.to_string(), csv_field(&relay), edge, String::new(), String::new(), String::new()]
+                }
+                Item::Change(ch) => {
+                    let up0 = rfpathtest::send(c, to, &s, ch.before).map_err(fail)?;
+                    println!("{} -> {}: {} at uptime {up0} us. Arm the scope, then Enter to switch (q: stop)", ch.from, ch.to, ch.before);
+                    let Some(l) = line_holding(&lines, &mut || rfpathtest::send(c, to, &s, ch.before)).map_err(fail)? else { return Ok(false) };
+                    if l == "q" {
+                        return Ok(false);
+                    }
+                    let up1 = rfpathtest::send(c, to, &s, ch.after).map_err(fail)?;
+                    println!("  {} at uptime {up1} us ({} us after the previous state). settle_us from the command to a stable contact (whole us; empty: skip)?", ch.after, up1.saturating_sub(up0));
+                    let us = loop {
+                        let Some(l) = line_holding(&lines, &mut || rfpathtest::send(c, to, &s, ch.after)).map_err(fail)? else { return Ok(false) };
+                        if l == "q" {
+                            return Ok(false);
+                        }
+                        if l.is_empty() || l.parse::<u32>().is_ok() {
+                            break l;
+                        }
+                        println!("  {l:?}: whole us, or empty");
+                    };
+                    if us.is_empty() {
+                        continue;
+                    }
+                    ["0.7-2".to_string(), String::new(), String::new(), String::new(), String::new(), ch.from.clone(), ch.to.clone(), us]
+                }
+            };
+            writeln!(out, "{}", row.join(",")).and_then(|_| out.sync_all()).map_err(|e| (exit::ERROR, format!("{}: {e}", rows_p.display())))?;
+            added += 1;
+        }
+        Ok(true)
+    };
+    let r = run(&mut c, &mut out);
+    // Always end with frame 0, T/R 0 (0125); the radio returns to safe levels within 2 s anyway.
+    let end = rfpathtest::send(&mut c, to, &s, TestState::SAFE);
+    println!("{added} rows added to {}; ended with {}", rows_p.display(), TestState::SAFE);
+    let done = r?;
+    end.map_err(fail)?;
+    if !done {
+        println!("stopped before the end of the plan");
+    }
+    Ok(exit::OK)
+}
+
 struct RfpathArgs<'a> {
     meta: &'a std::path::Path,
     rows: &'a std::path::Path,
@@ -1249,7 +1436,7 @@ struct RfpathArgs<'a> {
     dry_run: bool,
 }
 
-/// `measure rfpath`: the 0.7 data file. The start is the time the command runs (0.7's checks are
+/// `measure rfpath --step record`: the 0.7 data file. The start is the time the command runs (0.7's checks are
 /// typed in, with no logged time of their own).
 fn rfpath_cmd(policy: Policy, target: &Target, a: &RfpathArgs) -> Outcome {
     use g7250ctl::measure::datafile::{self, File};
@@ -1258,12 +1445,7 @@ fn rfpath_cmd(policy: Policy, target: &Target, a: &RfpathArgs) -> Outcome {
     let meta = datafile::parse_meta(&read(a.meta)?).map_err(at(a.meta))?;
     let rows = datafile::parse_csv(&read(a.rows)?).map_err(at(a.rows))?;
     let unit = read_unit(policy, target, &meta)?;
-    let radio = target.radio()?;
-    let record = {
-        let sock = g7250ctl::caps::socket_on(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
-        g7250ctl::caps::request(&sock, radio.addr(7250), g7250ctl::caps::INTERVAL, g7250ctl::caps::TRIES, &mut g7250ctl::caps::Skipped::default()).map_err(|e| (exit::NO_REPLY, e.to_string()))?
-    };
-    let bands: Vec<rfpath::Band> = pwr::bands(record.registers()).iter().map(|b| rfpath::Band { start_hz: b.start_hz, stop_hz: b.stop_hz }).collect();
+    let bands = record_bands(policy, target)?;
     let d = rfpath::derive(&rows, &bands).map_err(at(a.rows))?;
     let start = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_secs()).unwrap_or(0);
     let f = File { parameter: rfpath::PARAMETER, kind: "board", section: rfpath::SECTION, unit: &unit, start, meta: &meta, source: "", readings: &d.readings, value: d.value.json(), checks: &d.checks, encoded: None };

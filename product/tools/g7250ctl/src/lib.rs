@@ -23,6 +23,7 @@ pub mod reads;
 pub mod render;
 pub mod secret;
 pub mod reportday;
+pub mod rfpathtest;
 pub mod scope;
 pub mod sensors;
 pub mod stock;
