@@ -155,7 +155,10 @@ impl Relays {
     /// Command `s` now if the relays may move: RF gone, and settled or re-commandable. Else keep
     /// it pending.
     fn command(&mut self, s: PathState, now: u64, fwd_mw: Option<u32>) {
-        if s == self.state && self.pending.is_none() {
+        // The state already commanded: no relay moves, and a command still pending for another
+        // state is dropped (item 3a: a return to receive not completed, straight back).
+        if s == self.state {
+            self.pending = None;
             return;
         }
         if self.rf_gone(now, fwd_mw) && (self.timing.recommand_before_settled || self.settled(now)) {
