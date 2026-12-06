@@ -1348,6 +1348,23 @@ def live_generation(ctx, smap) -> dict | None:
     return best
 
 
+
+def live_sector(ctx, smap) -> dict | None:
+    """The live store sector by the build's store map (0104): the live committed generation (live_generation); without
+    one, the store's first generation (A1.10: "the store's first generation (which has no commit word)"; the map's
+    begin record of version 2), where exactly one sector holds one. A fresh store that never compacted has only that.
+    smap.begin's dict with the sector start; None where neither applies."""
+    g = live_generation(ctx, smap)
+    if g is not None:
+        return g
+    firsts = []
+    for lo, _hi in smap.sectors:
+        head = bytes.fromhex((ctx.fixture("flash.dump", address=lo, len=smap.flash_word) or {}).get("hex", ""))
+        b = smap.begin(lo, head)
+        if b is not None and b["first"]:
+            firsts.append(dict(b, sector=lo))
+    return firsts[0] if len(firsts) == 1 else None
+
 def c3_lose_way(ctx) -> str | None:
     """How the C-3 record is made unreadable (A1.6 "Lost", 0072): the reference model's c3.lose; on an emulator a
     double ECC error in the C-3 record of the live generation, placed by the build's store map (store.map, flash.dump,

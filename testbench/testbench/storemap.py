@@ -17,6 +17,7 @@ NEEDED = {"sectors": ("sector0", "sector1", "flash_word"),
           "kinds": ("6", "9", "10"),
           "generation": ("begin", "number_second_place", "commit_address", "c3_record", "commit_word")}
 BEGIN, COMMIT, C3 = 9, 6, 10
+FIRST_VERSION = 2  # the map's [kinds] 9: "version 2 = a first generation" (no commit word; A1.10)
 
 
 class MapError(ValueError):
@@ -83,7 +84,7 @@ class StoreMap:
 
     def begin(self, sector_start: int, head: bytes) -> dict | None:
         """The begin record at a sector's start, from its first bytes (at least header + 8): {generation,
-        commit_address, commit_word, c3_record, words}; None when magic, kind or CRC do not check (no generation)."""
+        commit_address, commit_word, c3_record, words, first}; None when magic, kind or CRC do not check (no generation)."""
         if len(head) < self.header + 8:
             return None
         magic, kind, _ver, length, _seq, crc = struct.unpack_from("<IBBHII", head, 0)
@@ -93,7 +94,8 @@ class StoreMap:
             return None
         gen = struct.unpack_from("<I", head, self.second_off)[0]
         commit = struct.unpack_from("<I", head, self.commit_ptr_off)[0]
-        return {"generation": gen, "commit_address": commit, "commit_word": commit + self.commit_word_off,
+        return {"generation": gen, "first": _ver == FIRST_VERSION,
+                "commit_address": commit, "commit_word": commit + self.commit_word_off,
                 "c3_record": commit - self.c3_back,
                 "words": {"second_place": self.word_of(sector_start + self.second_off),
                           "commit_word": self.word_of(commit + self.commit_word_off),
