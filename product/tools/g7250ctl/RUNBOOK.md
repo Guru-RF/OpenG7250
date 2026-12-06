@@ -66,7 +66,7 @@ passed; the cap of 0105 item 4 is raised only after the step before it passed (0
 **Step 3b gates every keyed step** (spec step 0, 0.7; 0123). No keyed step (4 to 10, and the keyed
 parts of 9), and none of tb's keyed tests, starts before step 3b has passed and its values run in
 the measurement build on the radio. Until then the measurement build keys nothing (Annex P
-"Measurement build"). A band whose filter bit step 3b did not confirm stays not keyable: leave it
+"Measurement build"), and it keys nothing until it also holds the HIS pin facts: step 3c's build. A band whose filter bit step 3b did not confirm stays not keyable: leave it
 out of every `--freq` of the keyed steps.
 
 | # | Step (protocol) | RF | Build | g7250ctl | RUNBOOK |
@@ -80,7 +80,7 @@ out of every `--freq` of the keyed steps.
 | 3 | P-SEN-1 supply constant (2.2) | none | measurement or release | `measure supply HOST --out supply.csv`, then `measure sen1-file HOST --meta meta.txt --supply supply.csv --out-dir 2.2-check` (fails until step 7: no power readings) | phase 3a |
 | 3a | Dry run of the keyed steps | none | measurement | `measure pwr` without `--key`, then each keyed line of steps 6 to 8 with `--dry-run` added | phase 5 |
 | 3b | Unkeyed RF-path checks (spec step 0, 0.7; 0123): the filter bit per band, relay settle, guard time; then fw builds the values into the measurement build, which is flashed | none: relays driven unkeyed, no drive, bias 0 | measurement, flag cleared | `measure rfpath HOST --step filter`, then `--step settle` (`RF_PATH_TEST`, 0125; each first with `--dry-run`), with the generator and the scope; then `--step atu` (the ATU latches, 0127; DC power removed after it, before any keyed step) and `--step send` (a passive probe on SEND); then `--step record --out-dir 3b` | phase 5a |
-| - | **Before step 4** | - | - | all three hold: P-SYS-1 shown or mitigated (0093); ON8ST's go for keying (E-GO); the HIS pin facts fw's key sequence needs (E-PINS: SEND, the chain B TX bits, the transmit enable, PA10; step 1a feeds them, through the HIS) | phase 6 |
+| 3c | The keying build (spec 0.1 "Builds and flashes", 1ed05ef): fw builds 3b's values and the HIS pin facts (E-PINS: SEND, the chain B TX bits, the transmit enable, PA10; and P-TX-1), from the cleared HIS that step 1a feeds through the RE side, into one measurement build. If the cleared HIS is in before 3b's reflash, that one build serves both. It is flashed by SWD into the running slot, never installed as an update (a trial is never confirmed; checklist 4.5, 6474bfd); then the gates of the first key | none | measurement, flag cleared | `preflight HOST --rf-path 3b/FILE`: the build string shows `-measure`; that it holds 3b's values and the pin facts is fw's word on the build for now. Then P-SYS-1 shown or mitigated (0093) and ON8ST's go for keying (E-GO). An `RF_PATH_TEST` of 5 bytes after 3c's flash still needs DC power removed before step 4 (0127) | phase 6 |
 | 4 | P-PWR-5 bias (6.1) | keyed, zero I&Q | measurement, cap 5 W | `measure pwr --key --measurement --section 6.1 --amplitude 0 --drive N` (N the drive cap in force; 2 s keys), with `calibration add --entry P-PWR-5=...` between keyed steps (a measurement build keys with the stored P-PWR-5, 0112); the bench current per step typed into `bias.csv`; `measure pwr5-file` after step 5, with `--psen3` (6.1-b) | phase 6 |
 | 5 | P-SEN-3 leakage (4) | keyed, zero I&Q | measurement, cap 5 W | `measure sensors-log --out p-sen-3.csv --label 4.1-B` beside each band's key (`measure pwr --key --measurement --section 4.1 --amplitude 0 --drive N --key-ms 10000`, N the drive cap in force), `--label 4.2` unkeyed, `--label 4.3 --seconds 600`, each after the first with `--append`; the analyser and scope readings typed into their files; step 5's decays per unkey into `measure rf3-file` (P-RF-3 mode 0, board) | phase 6 |
 | 6 | P-PWR-1 and P-SEN-1 power to 5 W (6.2, 2.3) | keyed | measurement, cap 5 W | `measure pwr --key --power-limit-mw 5000 --drive-cap 25 --meter --section 6.2` twice, and `--section 2.3` (five `--drive` points per band, 2.3-d) | phase 6 |
@@ -137,7 +137,10 @@ Both write into DAYDIR (tb with `-o DAYDIR/tb`), so `report day DAYDIR` holds th
 5. ctl: `p2 rate`, `measure rxlevel`, and the supply step 2.2 (`measure supply`); tb confirms
    "ctl's supply step 2.2 done" at the start of stage 3.
 5a. Step 3b (spec step 0, 0.7), with no keying by either tool: the RF-path checks, the record,
-   then the measurement build with the values built in, flashed. tb's stage 3 starts after it.
+   then the measurement build with the values built in, flashed.
+5b. Step 3c: the keying build (3b's values, E-PINS and P-TX-1 from the cleared HIS), flashed by
+   SWD into the running slot; then preflight, P-SYS-1 (0093) and E-GO. tb's stage 3 starts
+   after it.
 6. tb stage 3 (measurement build with the 0.7 values, 5 W cap):
    1. the drill at 5 W;
    2. the bias (P-PWR-5, `calibration add`; tb confirms it);
@@ -451,7 +454,9 @@ after it has passed and its values run in the measurement build on the radio.
     the HIS, through the gate, and P-ATU-1 and P-ANT-1 are fixed later from the cleared HIS
     (0122).
 - **Then:** fw builds the three values into the measurement build (never a release), and it is
-  flashed. After step 5, remove DC power once it is flashed: a reset does not clear the latches
+  flashed by SWD into the running slot, never installed as an update. It keys nothing until it
+  also holds E-PINS and P-TX-1: step 3c's build (one build if the cleared HIS is in by now).
+  After step 5, remove DC power once it is flashed: a reset does not clear the latches
   (0127 item 4). Run
   phase 1 (`check HOST`) on it, then `preflight HOST --rf-path 3b/FILE` (the keyed protocols
   "can start", the bands left not keyable named), before phase 6. If the stored set holds a
@@ -474,10 +479,10 @@ after it has passed and its values run in the measurement build on the radio.
 0105 (keyed measurements before calibration) is accepted (ON8ST, 2026-12-05). The keyed values of
 Annex P are measured in a measurement build, under its flag. The phase needs:
 - **Set-up:**
-  - a measurement build (0105 item 1), with the RF-path values of phase 5a built in (0123);
-    without them it keys nothing;
-  - before the first key: P-SYS-1 shown or mitigated (0093), ON8ST's go for keying (E-GO), and
-    the HIS pin facts fw's key sequence needs (E-PINS; step 1a feeds them, through the HIS);
+  - step 3c's measurement build (0105 item 1): the RF-path values of phase 5a (0123) and the
+    HIS pin facts fw's key sequence needs (E-PINS and P-TX-1; step 1a feeds them, through the
+    HIS); without both it keys nothing;
+  - before the first key: P-SYS-1 shown or mitigated (0093) and ON8ST's go for keying (E-GO);
   - the bench conditions of 0105 item 6: a dummy load rated for the cap on the antenna port in
     use and one on the other, an external wattmeter in line, the operator at the bench for every
     keyed step, no antenna connected. A HackRF SDR behind a 60 dB, 50 ohm attenuator rated as
