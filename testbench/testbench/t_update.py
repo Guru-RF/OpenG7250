@@ -1177,14 +1177,96 @@ def judge_64(ctx, u: Updater, k: int, payload: bytes, n0: int, before: dict | No
     ctx.eq("store full: one block more received", (u.status() or {}).get("received"), (before or {}).get("received", -9) + 1)
 
 
+FULL_WORD = bytes(32)  # the words that fill the store's free tail: programmed (not 0xFF), no record (magic 0)
+
+
+def free_tail(data: bytes, word: int = 32) -> int | None:
+    """The offset of the first flash word from which the sector is erased (0xFF) to its end; None if the last word
+    is programmed (no room at all)."""
+    end = len(data)
+    k = end
+    while k >= word and data[k - word:k] == b"\xff" * word:
+        k -= word
+    return None if k == end else k
+
+
+def store_full_way(ctx) -> str | None:
+    """T-A1-88's "store made full": the reference model's store.full; on an emulator the free tail of the live store
+    sector filled (store.map for the live generation, flash.dump, flash.fill); None: neither."""
+    fx = set(ctx.endpoint.get("fixtures", []))
+    if "store.full" in fx:
+        return "store.full"
+    return "store.map" if {"store.map", "flash.dump", "flash.fill"} <= fx else None
+
+
+def make_store_full(ctx, label: str) -> tuple[int, int] | None | bool:
+    """The next store write finds no room. store.full on the model (True); on an emulator the live store sector's free
+    tail, from its first erased flash word to its end, filled with programmed words that hold no record (flash.fill):
+    (address, length) of the fill, for put_back_fill; None (a failed check or a part) where it could not be made. Whether
+    the firmware sees no room depends on its finding its free space from flash, not from a pointer kept in RAM (the
+    firmware's choice): the result notes it."""
+    way = store_full_way(ctx)
+    if way == "store.full":
+        ctx.fixture("store.full")
+        return True
+    if way is None:
+        ctx.part(f"{label}: not run, needs store.full or store.map with flash.dump and flash.fill")
+        return None
+    from .storemap import from_fixture
+    from .t_flash import live_generation
+    from .t_stale import dump, fill
+    smap = from_fixture(ctx)
+    if smap is None:
+        return None
+    g = live_generation(ctx, smap)
+    if not ctx.check(f"{label}: the live store sector found by the store map (0104)", g is not None,
+                     "no begin record with a programmed commit word"):
+        return None
+    sec = g["sector"]
+    k = free_tail(dump(ctx, sec), smap.flash_word)
+    if k is None:
+        ctx.notes.append(f"{label}: the live store sector {sec:#x} has no free word left already")
+        return (sec, 0)
+    hi = dict(smap.sectors)[sec]
+    fill(ctx, sec, FULL_WORD, at=k, length=hi - sec - k)
+    note = (f"{label}: the free tail of the live store sector made full by flash.fill ({sec + k:#x} to {hi:#x}, "
+            "programmed words with no record); that the firmware then sees no room assumes it finds its free space from "
+            "flash")
+    if note not in ctx.notes:
+        ctx.notes.append(note)
+    return (sec + k, hi - sec - k)
+
+
+def put_back_fill(ctx, fill_at) -> None:
+    """After the case: a fill still in place (no compaction erased its sector) erased again by flash.fill."""
+    if not isinstance(fill_at, tuple) or not fill_at[1]:
+        return
+    from .t_stale import fill
+    a, n = fill_at
+    head = bytes.fromhex((ctx.fixture("flash.dump", address=a, len=32) or {}).get("hex", ""))
+    if head == FULL_WORD:
+        fill(ctx, a, None, length=n)
+        ctx.notes.append(f"the store-full fill at {a:#x} was still in place after the case: erased again")
+
+
 def store_full(ctx, s: bytes, seed: int):
     """T-A1-88 (0067 addendum, full store): an UPDATE_BLOCK gets 64; a verify with the store full
     succeeds."""
     from .update import block_payload
-    if "store.full" not in ctx.endpoint.get("fixtures", []):
-        ctx.notes.append("store full not run: no store.full (the next update request finds no room in the store; only the firmware "
-                         "knows its store's fill level); a 64 in any other transfer is followed as the host rule says")
+    if store_full_way(ctx) is None:
+        ctx.notes.append("store full not run: no store.full, nor store.map with flash.dump and flash.fill (the next update "
+                         "request finds no room in the store); a 64 in any other transfer is followed as the host rule says")
         return
+    fills: list = []
+    try:
+        store_full_case(ctx, s, seed, fills)
+    finally:
+        for f in fills:
+            put_back_fill(ctx, f)
+
+
+def store_full_case(ctx, s: bytes, seed: int, fills: list):
+    from .update import block_payload
     with updating(ctx, s) as u:
         run, other, ver, lay = facts(ctx, u)
         img, hdr, _ = good_package(ctx, other, ver, seed)
@@ -1194,7 +1276,10 @@ def store_full(ctx, s: bytes, seed: int):
         n = (len(img) + 511) // 512
         st, _ = u.blocks(img[:1024])
         before, n0 = u.status(), last_log_seq(u)
-        ctx.fixture("store.full")
+        f = make_store_full(ctx, "store full")
+        if f is None:
+            return
+        fills.append(f)
         payload = block_payload(2, img[1024:1536])
         data = u.post("UPDATE_BLOCK", payload)
         r = u.collect(data, "UPDATE_BLOCK 2") if data else None
@@ -1205,7 +1290,10 @@ def store_full(ctx, s: bytes, seed: int):
         judge_64(ctx, u, 2, payload, n0, before)
         st, _ = u.blocks(img, start=3)
         ctx.eq("store full: the rest of the blocks", st, 0)
-        ctx.fixture("store.full")
+        f = make_store_full(ctx, "store full at the verify")
+        if f is None:
+            return
+        fills.append(f)
         n0 = last_log_seq(u)
         r = u.req("UPDATE_VERIFY")
         ctx.eq("store full: UPDATE_VERIFY succeeds", r["status"] if r else None, 0)
