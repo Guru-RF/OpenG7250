@@ -18,6 +18,8 @@ Editorial:
 - Annex P "Measurement build" (0125): `GET_CHALLENGE` does not end the `RF_PATH_TEST` test state,
   so a renewal (challenge, then command) keeps it; `END_WRITE_SESSION` ends it (ctl's reading)
   (2026-12-06).
+- T-A1-109 new (0125): `RF_PATH_TEST` in a release and a measurement build, the TX path check during
+  its test state, its ends and refusals; agreed by ON8ST on 2026-12-06 (tb's request) (2026-12-06).
 
 Decisions:
 - 0125 accepted by ON8ST on 2026-12-06 (proposal (a)).
