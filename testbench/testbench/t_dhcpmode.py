@@ -335,6 +335,7 @@ def tx_settings(h) -> tuple:
     return (None if ts is None else (ts >> 4) & 1, mc, kt)
 
 
+BACK_BY_S, BACK_EVERY_S = CLOSED_S + 1.0, 0.5  # radio time: A1.11's probe closure, 1 s for the bench's polls
 READ_FIRST_S, READ_AGAIN_S = 0.3, 1.0  # s of radio time: the read, and once more where it got no answer
 
 
@@ -532,6 +533,8 @@ class Case:
         if tx and self.preset:
             with st.paused():
                 got = tx_settings(self.h)
+            if None in got:
+                got = self.read_when_back(got, moved)
             if moved and moved():
                 ctx.part(f"{self.label}: {what}: the TX settings not judged, the address changed meanwhile")
                 ctx.no_pass = True
@@ -539,6 +542,26 @@ class Case:
                 faults += [f"{n} {g} (set {w}): reset" if g == d else f"{n} {g} (set {w})"
                            for n, g, w, d in zip(TX_NAMES, got, PRESET, DEFAULTS) if g != w]
         return ctx.check(f"{self.label}: {what}", not faults, "; ".join(faults))
+
+    def read_when_back(self, got: tuple, moved=None) -> tuple:
+        """The TX settings where a read got no answer: the radio may be in A1.11's probe closure (discovery and
+        management closed for up to CLOSED_S while it probes a link-local address). T-A1-100 (run 6ef35ed): the
+        third read and its 1 s retry fell into it, the radio silent at the static address from 28.885 s and back
+        from its link-local address at 34.736 s. So wait, the record going on (it keeps the session alive), until
+        the radio answers there again or has moved, for up to the A1.11 bound in radio time; then read again. A
+        read is no write: waiting judges nothing more leniently, the setting either holds or does not."""
+        st = self.stream
+        r0 = st.radio_now()
+        while None in got and st.radio_now() - r0 < BACK_BY_S:
+            if moved and moved():
+                break
+            st.wait(BACK_EVERY_S)
+            with st.paused():
+                got = tx_settings(self.h)
+        self.ctx.notes.append(f"{self.label}: a TX setting read got no answer; read again "
+                              f"{st.radio_now() - r0:.1f} s of radio time later (A1.11's probe closure is up to "
+                              f"{CLOSED_S:g} s): {got}")
+        return got
 
     def ended(self, new, t_change: float, former=None):
         """An address change applied at t_change (the radio answers on the new address, `new`): the

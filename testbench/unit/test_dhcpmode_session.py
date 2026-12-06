@@ -520,5 +520,56 @@ class ReadBack(unittest.TestCase):
         self.assertEqual(len(h.calls), 6)
 
 
+
+class ReadWhenBack(unittest.TestCase):
+    """T-A1-100 (run 6ef35ed): the reads fell into A1.11's probe closure (no answer for about 6 s). A read with no
+    answer waits, the record going on, until the radio answers again or has moved, for up to the A1.11 bound; a
+    radio that stays silent past it still fails, and one that moved is the caller's part."""
+
+    class St:
+        def __init__(self):
+            self.t, self.waited = 0.0, []
+
+        def radio_now(self):
+            return self.t
+
+        def wait(self, s):
+            self.t += s
+            self.waited.append(s)
+
+        def paused(self):
+            from contextlib import nullcontext
+            return nullcontext()
+
+    def go(self, silent_s, moved_at=None):
+        from unittest import mock
+        c = d.Case.__new__(d.Case)
+        c.ctx, c.label, c.h, c.stream = Ctx({"radio": {"ip": OLD}}), "case", None, self.St()
+        st = c.stream
+        read = lambda h: (None, None, None) if st.t < silent_s else (0, 1, 300)
+        moved = (lambda: moved_at is not None and st.t >= moved_at)
+        with mock.patch.object(d, "tx_settings", read):
+            return c.read_when_back((0, 1, None), moved), st
+
+    def test_back_within_the_closure(self):
+        got, st = self.go(6.0)
+        self.assertEqual(got, (0, 1, 300))
+        self.assertLessEqual(st.t, d.BACK_BY_S)
+
+    def test_silent_past_the_bound_stays_none(self):
+        got, st = self.go(60.0)
+        self.assertIn(None, got)
+        self.assertGreaterEqual(st.t, d.BACK_BY_S)
+        self.assertLess(st.t, d.BACK_BY_S + d.BACK_EVERY_S + 1e-9)
+
+    def test_moved_stops_the_wait(self):
+        got, st = self.go(60.0, moved_at=3.0)
+        self.assertIn(None, got)
+        self.assertLess(st.t, 4.0)
+
+    def test_the_bound_is_a1_11_s(self):
+        self.assertEqual(d.BACK_BY_S, d.CLOSED_S + 1.0)
+
+
 if __name__ == "__main__":
     unittest.main()
