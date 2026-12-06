@@ -104,11 +104,11 @@ before the next. The order is the analysis's §7, mapped onto this tree.
      `key.set_relays(calset::relay_timing_of_set(set).map(|t| Relays::new(t, rx)))`, where `rx` is
      the receive state of the DDC0 frequency in force. Needs P-RF-2 in the set and P-RF-3 in the
      build (`BUILD_P_RF_3`); without them `None`, so no relays and no key (fail closed).
-  2. The receive state: a map from a receive frequency to `PathState::Rx(segment)`, the chain B
-     band-pass segment and preamp of the filter plan (P-RF-1; HIS-07, HIS 85 chain B bits MEDIUM to
-     HYPOTHESIS). KeyPath needs a receive-side entry that calls `Relays::rx_changed` on a DDC0
-     change (none yet: a host step, once P-RF-1 fixes the map). Until then each `tx_band` entry is
-     its own TX state (`KeyPath::state_of`) and there is no receive state to start from.
+  2. The receive state: `KeyPath::rx_state_changed` takes it (fw-m2 2c5b82c); only the map is
+     left, from the DDC0 frequency to `PathState::Rx(segment)`, the chain B band-pass segment and
+     preamp of the filter plan (P-RF-1; HIS-07, HIS 85 chain B bits MEDIUM to HYPOTHESIS). Until
+     then each `tx_band` entry is its own TX state (`KeyPath::state_of`) and the relays start
+     from `relays::RX_UNKNOWN`.
   3. Every pass: `key.poll_relays(now, ...)` beside `key.tick`, with the forward power of the last
      sample (`last_fwd_mw`, RF gone in threshold mode).
   4. The actuator: when `Relays::state()` changes, write the state's relays: chain A bits 0-6 (the
@@ -118,6 +118,12 @@ before the next. The order is the analysis's §7, mapped onto this tree.
      and P-ANT-1 (board values, 0122).
   5. `p2.rs` key context: `rf_path_ready` stays `false` without relays; with them
      `KeyPath::key_through_relays` sets it once settled.
+- Done on the host (fw/v2-m1): point 1 (`calset::relays_of_set` in `calibration_changed`,
+  the stored P-RF-2 through `held_value`), point 3 (`poll_relays` in `p2.rs` tick), point 5
+  (`rf_path_ready` only from the relays). A measurement build closes every band without a
+  confirmed chain A bit (`provisional_rf::closed_mask` in `mgmt::write::closed_bands`, so
+  `KeyPath::set_closed_bands`; 0123), and takes `provisional_rf::timing_of_set` once check 0.7's
+  values are built in (not yet wired: they are `None`).
 - **What blocks it:** P-RF-1 (filter plan, HIS-07), P-RF-2 (set) and P-RF-3 (build), measured on
   the radio (protocol 4); the chain B bit meanings (HIS 85); and step 2's pin facts for chain A
   bit 7. Points 1, 3 and 5 can be built on the host now with simulated values; 2 and 4 need P-RF-1
