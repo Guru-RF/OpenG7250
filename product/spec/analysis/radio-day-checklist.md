@@ -86,7 +86,7 @@ Each produces a value of the freeze rule, or a fact the keying needs.
 | Chain B bit meanings: RX band-pass, preamplifier, attenuator | HIS 85 SPI1 (MEDIUM to HYPOTHESIS) | **P-RF-4**, **P-RF-5**, the RX half of **P-RF-1** (board) | the freeze rule; DDC0 at full quality (B6) | No step; a HIS 90 row is asked of the RE side (4.3). |
 | AXI SRAM over a reset without power loss | HIS 90 | **P-SYS-9** | the freeze rule; T-A3-60, T-A1-34 | After F1, on this firmware: a software reset and a watchdog reset. |
 | The reset flags, per kind of reset | spec P-SYS-2 (HIS-13, HIS-18) | **P-SYS-2** | the start entry's reset cause (A1.7); M3's radio check (0092) | With P-SYS-9. |
-| Drill F3, the double ECC error in the store | spec P-SYS-10 (0076) | **P-SYS-10** | T-A1-87 on the radio | After F1, on a test build. |
+| Drill F3, the double ECC error in the store | spec P-SYS-10 (0076) | **P-SYS-10** | the "no fault and no reset" on a double ECC error that T-A1-87's emulator run cannot prove (0076); T-A1-87 itself stays an emulator test, since a drill's test build is not a conformance run (0076 point 2) | After F1, on a test build, with ON8ST's own go for the drill (0076). |
 | The CH394 destination-address test (F2-Q5) | HIS 90 | **P-NET-3** | T-B3-32; Set IP's treatment (B3.9) | Step 0 or 2a, with a second host. |
 | The highest SPI clock to the CH394 that works | spec P-NET-1 | **P-NET-1** | 384 ksps (B6) | A throughput run after step 2a. |
 | The PA temperature and current sensor conversion | spec P-SEN-6 (0102) | **P-SEN-6** (a unit value in the rule) | the freeze rule; the T1–T4 limits (O4) | No protocol in `measurement-protocols.md`. Its readings could come with steps 4–8 (`GET_SENSORS_RAW`, 0098). |
@@ -146,7 +146,7 @@ a proposed decision, 0127; point 3, a HIS 90 row asked of the RE side; point 1, 
 - **The "Unlocks" column names radio runs only** (corrected 2026-12-06 on tb's check). Tests
   whose Annex X3 text runs them on the reference model or the emulator with a simulated value are
   not unlocked by a radio day, and are left out. That is T-A1-102, -105 to -109, -58, -61, -64,
-  T-A3-64, -71, -67, -10, -49, -55, T-B10-48, -41, T-B9-07, and T-B8-22 to -24. They run any day.
+  T-A3-64, -71, -67, -10, -49, -55, T-B10-48, -41, T-B9-07, and T-B8-22 to -24. They run any day. T-A1-87 stays an emulator test too; drill F3 sets P-SYS-10 (0076).
 - No test checks P-PWR-1's drive mapping on the radio: T-A3-64 and T-B10-48 use a simulated
   P-PWR-1, and T-A3-71 runs on the emulator. If ON8ST wants a radio check of the mapping, it is
   a new test (tb's point).
