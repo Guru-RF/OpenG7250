@@ -97,6 +97,18 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         public long FreezeUs { get; private set; } = -1;  // host time of the copy at the cut (-1: none)
         public ulong EopReads { get; private set; }       // SR1 reads with EOP while PG (diagnostics)
         public ulong WordsNotFound { get; private set; }  // an EOP with no changed word found
+        // The host cost of finding each programmed word (T-EMU-67), by the way it was found: "next" (the word after
+        // the last one), "sector" (a scan of the last word's sector), "bank" (a scan of the whole bank: the first
+        // word after an erase or a reset, or a word in another sector), "none" (nothing changed). Host
+        // microseconds in total and at most, per way; the emulated clock does not run while they are spent.
+        public ulong FindNext { get; private set; }
+        public ulong FindSector { get; private set; }
+        public ulong FindBank { get; private set; }
+        public long FindNextUs { get; private set; }
+        public long FindSectorUs { get; private set; }
+        public long FindBankUs { get; private set; }
+        public long FindMaxUs { get; private set; }
+        private int findWay;                  // 0 next, 1 sector, 2 bank, 3 none
         public string StopReason { get; private set; } = "";
         private ulong refreshesAtStart;
 
@@ -176,6 +188,18 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         // normally; else the first changed word in that sector; else anywhere in the bank
         private void FindProgrammed()
         {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            findWay = 0;
+            FindProgrammedWord();
+            long us = sw.ElapsedTicks * 1000000L / System.Diagnostics.Stopwatch.Frequency;
+            if(findWay == 0) { FindNext++; FindNextUs += us; }
+            else if(findWay == 1) { FindSector++; FindSectorUs += us; }
+            else if(findWay == 2) { FindBank++; FindBankUs += us; }
+            if(us > FindMaxUs) FindMaxUs = us;
+        }
+
+        private void FindProgrammedWord()
+        {
             EnsureShadow();
             ulong found = 0;
             ulong cand = lastProg != 0 ? lastProg + 32 : 0;
@@ -183,10 +207,11 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             if(found == 0 && lastProg != 0)
             {
                 ulong s0 = FlashBase + (ulong)Sector(lastProg) * SectorSize;
+                findWay = 1;
                 found = Scan(s0, s0 + SectorSize);
             }
-            if(found == 0) found = Scan(FlashBase, FlashEnd);
-            if(found == 0) { WordsNotFound++; return; }          // all ones written over erased cells: nothing changed
+            if(found == 0) { findWay = 2; found = Scan(FlashBase, FlashEnd); }
+            if(found == 0) { findWay = 3; WordsNotFound++; return; }          // all ones written over erased cells: nothing changed
             if(TakeFault("program"))
             {
                 // the word is not programmed: the array keeps its old content; the flag is set

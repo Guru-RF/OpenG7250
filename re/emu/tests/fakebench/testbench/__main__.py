@@ -2334,6 +2334,60 @@ def run_test(tid, ep):
                 check("link.set 0: down at once, no answer", d.get("ok") and down is None, "%s %s" % (d, down)),
                 check("link.set 100 from down: up at once (no renegotiation wait), answered within 1 s of radio time",
                       u.get("ok") and t2 is not None and t3 is not None and t3 - t2 < 1_000_000, "%s %s %s" % (u, t2, t3))]
+    if tid == "T-EMU-67":
+        # the host cost per programmed word in the flash layer (2026-12-06, after ctl-27b's slow stretch): net_test
+        # programs 64 words of sector 7 in a scattered order (each one not after the one before), then, after a new
+        # erase, 64 words in order. The layer finds each word by the next word, a scan of the sector, or a scan of
+        # the bank; flash_cost_check.py reads the counts and host times from the run's flash-info.txt.
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 34))
+
+        def cmd(payload, wait=30.0, again=False):
+            sk.setblocking(False)
+            try:
+                while True:
+                    sk.recv(2048)
+            except OSError:
+                pass
+            sk.settimeout(2.0)
+            t0, sent = time.time(), False
+            while time.time() - t0 < wait:
+                if again or not sent:
+                    sk.sendto(payload, addr(c))
+                    sent = True
+                try:
+                    d = sk.recv(2048)
+                except socket.timeout:
+                    continue
+                if d[:2] == payload[:2]:
+                    return d
+            return None
+
+        def words(d):
+            return tuple(int.from_bytes(d[i:i + 4], "big") for i in range(2, len(d) - 3, 4)) if d else ()
+
+        def program(order):
+            bad, t0 = [], time.time()
+            for n in order:
+                w = words(cmd(b"FP" + bytes([n])))
+                if not (len(w) >= 2 and not w[0] & 0x1FE0000 and w[1] == 0xA5000000 + (n << 8)):
+                    bad.append((n, ["0x%08X" % x for x in w]))
+            return bad, time.time() - t0
+        undo_push("flash.timing erase_us null", lambda: ctl.op("flash.timing", erase_us=None))
+        ctl.op("flash.timing", erase_us=20000)
+        cmd(b"FR", again=True, wait=60.0)
+        scattered = [(97 * k + 13) % 256 for k in range(64)]
+        e1 = words(cmd(b"FE"))
+        bad1, wall1 = program(scattered)
+        e2 = words(cmd(b"FE"))
+        bad2, wall2 = program(range(64))
+        return [check("two erases of sector 7", len(e1) >= 2 and len(e2) >= 2 and e1[1] == e2[1] == 0xFFFFFFFF,
+                      str((e1, e2))),
+                check("64 words in a scattered order: each programmed and read back", not bad1, str(bad1)[:300]),
+                check("64 words in order: each programmed and read back", not bad2, str(bad2)[:300]),
+                check("the bench's wall time (scattered, in order; flash_cost_check.py has the layer's own)", True,
+                      "scattered %.2f s, in order %.2f s" % (wall1, wall2))]
     if tid == "T-EMU-66":
         # edge interrupts on the input lines (EXTI, 2026-12-05): net_test routes port H lines 3 to 6 to EXTI (SYSCFG
         # EXTICR), both edges, unmasked, the NVIC lines enabled (Fx); each hw.input change of PH6 (PTT), PH3 and PH4 (the

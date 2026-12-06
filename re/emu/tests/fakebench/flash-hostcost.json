@@ -1,0 +1,22 @@
+{
+ "format": "g7250-testlist",
+ "version": 1,
+ "minor": 2,
+ "defaults": {
+  "timeout_s": 20
+ },
+ "boot": "per-list",
+ "tests": [
+  {
+   "id": "T-EMU-67",
+   "title": "the flash layer's host cost per programmed word: 64 words of sector 7 in a scattered order, then 64 in order, after an erase each",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "timeout_s": 600
+  }
+ ],
+ "note": "Alone in its list: flash_cost_check.py reads the counts of the whole run from flash-info.txt (m1_smoke step [17]). The image is firmware-tests/bench/net_test.c (its F commands on sector 7)."
+}

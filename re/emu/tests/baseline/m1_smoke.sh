@@ -379,5 +379,18 @@ else
   echo "  skip (no arm-none-eabi-gcc or Renode)"
 fi
 
+echo "[17] the flash layer's host cost per programmed word: a scattered order, then in order (T-EMU-67)"
+if command -v arm-none-eabi-gcc >/dev/null 2>&1 && [ -x "$RN" ]; then
+  if G7250_NO_FIXED_PORTS=1 G7250_TESTBENCH="$REPO/tests/fakebench" python3 harness/g7250emu/product_run.py .private/bench/net_test.elf \
+       tests/fakebench/flash-hostcost.json --run-id smoke-flashcost >/dev/null 2>&1 \
+     && python3 tests/fakebench/flash_cost_check.py .private/product-runs/smoke-flashcost/list; then
+    ok "flash host cost: T-EMU-67 passes; 2 bank, 63 sector and 63 next words, their host us per word above"
+  else
+    bad "flash host cost (see .private/product-runs/smoke-flashcost/result.json, flash_cost_check.py)"
+  fi
+else
+  echo "  skip (no arm-none-eabi-gcc or Renode)"
+fi
+
 echo
 [ $fail -eq 0 ] && { echo "M1 smoke: ALL PASS"; exit 0; } || { echo "M1 smoke: FAILURES"; exit 1; }

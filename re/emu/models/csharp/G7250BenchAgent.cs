@@ -1748,7 +1748,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             if(w.Length >= 2 && w[1] == "info")
             {
                 var parts = new List<string>();
-                foreach(var n in new[] { "Erases", "FetchesDuringErase", "FirstFetchPc", "RefreshesDuringLastErase", "WordsProgrammed", "EopReads", "WordsNotFound", "EccSpans", "EccSpanInstr", "EccSpanInstrMax", "FreezeUs", "FrozenAtUs" })
+                foreach(var n in new[] { "Erases", "FetchesDuringErase", "FirstFetchPc", "RefreshesDuringLastErase", "WordsProgrammed", "EopReads", "WordsNotFound", "FindNext", "FindSector", "FindBank", "FindNextUs", "FindSectorUs", "FindBankUs", "FindMaxUs", "EccSpans", "EccSpanInstr", "EccSpanInstrMax", "FreezeUs", "FrozenAtUs" })
                     parts.Add("\"" + n + "\": " + Convert.ToString(t.GetProperty(n).GetValue(ft), CultureInfo.InvariantCulture));
                 foreach(var n in new[] { "PrimaskAtErase", "StopReason" })
                     parts.Add("\"" + n + "\": \"" + t.GetProperty(n).GetValue(ft) + "\"");

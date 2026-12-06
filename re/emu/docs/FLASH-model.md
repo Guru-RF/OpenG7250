@@ -44,6 +44,14 @@ characteristics" (format v1.8 build).
   flag (a new EOP seen in SR1 while PG is set, re-armed when CCR1 clears EOP);
   the core can be stopped after the k-th word (store check ST-04). This needs
   the image to clear EOP after each word.
+- Each counted word is found by comparing the bank with the layer's last copy: the
+  word after the last programmed one first, else a scan of that word's sector, else a
+  scan of the whole bank (the first word after an erase or a reset, or a word in
+  another sector). The scans cost host time while the emulated clock stands. `ft info`
+  (each run's `flash-info.txt`) gives the words found each way (FindNext, FindSector,
+  FindBank) and their host microseconds (FindNextUs, FindSectorUs, FindBankUs, at most
+  FindMaxUs for one word). T-EMU-67 with `tests/fakebench/flash_cost_check.py`
+  (m1_smoke [17]) programs a scattered order and an ordered one and prints the cost.
 
 ## Format v1.8 (bench fixtures; docs/PRODUCT-RUNNER.md)
 
