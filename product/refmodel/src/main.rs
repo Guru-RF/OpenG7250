@@ -96,6 +96,7 @@ fn main() {
             },
             "--t-rf-off-ms" => cfg.t_rf_off_ms = v.parse().expect("--t-rf-off-ms N"),
             "--sensor-noise" => cfg.sensor_noise = v.parse().expect("--sensor-noise N (raw counts)"),
+            "--arm-confirm-delay-ms" => cfg.arm_confirm_delay_us = v.parse::<u64>().expect("--arm-confirm-delay-ms N") * 1000,
             "--control" => control = Some(v),
             "--port-base" => base = v.parse().expect("port base"),
             "--endpoint-file" => endpoint_file = Some(v),
@@ -190,6 +191,7 @@ fn main() {
                               ("pa_full_mw", J::Num(g7250_refmodel::pa::P_FULL_MW)),
                               ("build_pwr2", J::Bool(cfg.build_pwr2)),
                               ("build_patu1", J::Bool(cfg.build_patu1)),
+                              ("arm_confirm_delay_ms", J::Num((cfg.arm_confirm_delay_us / 1000) as f64)),
                               ("build_prf3", match cfg.build_prf3 { None => J::Str("off".into()),
                                   Some((0, p)) => J::Str(format!("mode0:{p}")), Some(_) => J::Str("mode1".into()) }),
                               ("sensor_conv", J::obj(g7250_refmodel::safety::SIM_CONV.iter().map(|(n, _, sc, off)|

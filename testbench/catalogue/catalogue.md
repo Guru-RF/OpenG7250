@@ -4,7 +4,7 @@ Spec `spec/draft` at `2b16f63`, HIS `069ea0b`. Target: the minimum environment (
 
 | Scope | host | emulator | needs-radio |
 |---|---|---|---|
-| v1.0 | 204 | 246 | 114 |
+| v1.0 | 205 | 246 | 113 |
 | after-G6 | 20 | 8 | 0 |
 | not-v1.0 | 1 | 4 | 0 |
 | from-M2 | 0 | 1 | 0 |
@@ -361,7 +361,7 @@ Spec `spec/draft` at `2b16f63`, HIS `069ea0b`. Target: the minimum environment (
 | T-B10-01 | v1.0 | emulator | host |  |  |  | B10 | With `tx` bit 1 = 0, no arm is accepted and nothing keys (B10). |
 | T-B10-02 | v1.0 | needs-radio | host | x |  |  | B10 | An arm with the correct `token XOR ARM_MAGIC` is confirmed by `TX_ARM_STATE` with a new generation; any other value is rejected (B10). |
 | T-B10-03 | v1.0 | emulator | host |  |  |  | B10, B10.2 | Each arm precondition of B10.2 item 3, when violated, rejects the arm with its reason. |
-| T-B10-04 | v1.0 | needs-radio | host | x |  |  | B10 | A PTT bit already 1 at confirmation does not key; a later 0→1 edge does (B10). |
+| T-B10-04 | v1.0 | host | emulator, needs-radio | x |  |  | B10 | A PTT bit already 1 at confirmation does not key; a later 0→1 edge does (B10). |
 | T-B10-05 | v1.0 | needs-radio | host | x |  |  | B10 | A stale token from an earlier arm or session does not arm (B10). |
 | T-B10-06 | v1.0 | needs-radio | host | x |  | P-PWR-3 | B10, A3.4c | An arm without `TX_MODE_CLASS` is rejected with `NO_MODE_CLASS`; with class AM at full drive and 100 % sine modulation, the carrier estimate settles at or below 25 W plus the margin and the PEP at or below 100 W within 200 ms, or the radio unkeys; the 100 ms mean is then about 37.5 W and is not reduced to 25 W (A3.4c). |
 | T-B10-07 | v1.0 | needs-radio | host | x |  |  | B10 | While keyed, no High Priority packet for 500 ms (or the written shorter value) unkeys and keeps the arm (B10). |

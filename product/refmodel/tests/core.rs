@@ -597,3 +597,27 @@ fn icmp_unreach_logged_and_the_session_kept_b11_10() {
     assert_eq!(r.session.as_ref().map(|s| s.owner), Some(a), "the session kept");
     assert!(r.log.iter().any(|e| e.2.starts_with("ICMP port unreachable for the owner")));
 }
+
+/// T-B10-04 (B10.2 item 4) with --arm-confirm-delay-ms: a PTT bit set after the arm write but before its
+/// confirmation is already 1 at confirmation and does not key; a later 0->1 edge does.
+#[test]
+fn a_ptt_crossing_the_arm_confirmation_b10_04() {
+    let cfg = Config { calibrated: true, underrun: false, arm_confirm_delay_us: 20 * MS, ..Config::default() };
+    let mut r = Radio::new(cfg, 0);
+    let a = host(50000);
+    session(&mut r, a, 0);
+    r.on_datagram(MS, &rx(a, port::REGMAP, &regw(&[(reg::TX_MODE_CLASS, 1)])));
+    let tok = r.token;
+    let out = r.on_datagram(2 * MS, &rx(a, port::REGMAP, &regw(&[(reg::TX_ARM, tok ^ ARM_MAGIC)])));
+    assert_eq!(find(&out, reg::TX_ARM_STATE).map(|v| v & 0xF), Some(0), "accepted, not yet confirmed");
+    r.on_datagram(5 * MS, &rx(a, port::HIGH_PRIORITY, &hp(true, true, 14.1e6))); // PTT 1 crosses the confirmation
+    let mut out = Vec::new();
+    for t in 6..60 {
+        out.extend(r.tick(t * MS));
+    }
+    assert_eq!(find_last(&out, reg::TX_ARM_STATE).map(|v| v & 0xF), Some(1), "confirmed and pushed");
+    assert!(!r.keying(), "a PTT bit already 1 at confirmation does not key");
+    r.on_datagram(70 * MS, &rx(a, port::HIGH_PRIORITY, &hp(true, false, 14.1e6)));
+    r.on_datagram(90 * MS, &rx(a, port::HIGH_PRIORITY, &hp(true, true, 14.1e6)));
+    assert!(r.keying(), "a later 0->1 edge keys");
+}

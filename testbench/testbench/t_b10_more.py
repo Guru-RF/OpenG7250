@@ -246,9 +246,11 @@ def t_b10_05(ctx: Ctx):
 def t_b10_04(ctx: Ctx):
     """A PTT bit already 1 at confirmation does not key; a later 0->1 edge does (B10.2 item 4). On the model the High
     Priority packet and the arm write are handled in order: a PTT bit held at the arm write gets PTT_ACTIVE (B10.2
-    item 3), and nothing keys while it stays 1; the race in which the PTT packet crosses the confirmation (P2 does not
-    order the two) is named a part."""
+    item 3), and nothing keys while it stays 1. The race in which the PTT packet crosses the confirmation (P2 does not
+    order the two) runs where the reference model was started with --arm-confirm-delay-ms (the endpoint's
+    model.arm_confirm_delay_ms): the confirmation then comes that long after the write; elsewhere it is a part."""
     from .t_atu import tx_state
+    delay = ((ctx.endpoint.get("model") or {}).get("arm_confirm_delay_ms") or 0) / 1000
     with Host(ctx.net) as h:
         o = unarmed_owner(ctx, h)
         try:
@@ -262,6 +264,9 @@ def t_b10_04(ctx: Ctx):
                 o.set(ptt=False)
                 o.idle(0.05)
                 w = arm_word(arm(h, (token(h) or 0) ^ ARM_MAGIC))
+                if delay > 0:  # the confirmation comes `delay` after the write (--arm-confirm-delay-ms)
+                    o.idle(delay + 0.05)
+                    w = (arm_state(h), 0, 0)
                 ctx.eq("PTT 0: the arm confirmed", None if w is None else w[0], 1)
             else:
                 o.set(ptt=False)
@@ -274,8 +279,36 @@ def t_b10_04(ctx: Ctx):
             o.idle(0.06)
             arm(h, 0)
             h.stop()
-    ctx.part("a PTT bit that crosses the arm confirmation (P2 does not order memory-mapped and High Priority packets): "
-             "the model handles them in order, so that race needs the radio")
+    if delay <= 0:
+        ctx.part("a PTT bit that crosses the arm confirmation (P2 does not order memory-mapped and High Priority "
+                 "packets): needs the emulator's TX path, or the reference model started with --arm-confirm-delay-ms "
+                 "(spec 7c8cb34's relabel: B, m4-evidence gap 12)")
+        return
+    # the model confirms the arm `delay` after the write passed B10.2 item 3: a PTT packet sent in between crosses it
+    with Host(ctx.net) as h:
+        o = unarmed_owner(ctx, h)
+        try:
+            from .p2 import PORT_REG, parse_regs, regs
+            tok = token(h) or 0
+            h.send(PORT_REG, regs([(TX_ARM, tok ^ ARM_MAGIC)]))
+            o.set(ptt=True)  # right behind the arm write: inside the delay, so it crosses the confirmation
+            got = [v for _, d, _ in h.recv(delay + 0.2, PORT_REG) for a, v in parse_regs(d) if a == TX_ARM_STATE]
+            ctx.eq("the arm write: answered accepted, not yet confirmed (the first TX_ARM_STATE: state 0, no reject)",
+                   None if not got else arm_word(got[0])[:2], (0, 0))
+            ctx.check("then the confirmation pushed (a later TX_ARM_STATE with state 1)",
+                      any(v & 0xF == 1 for v in got[1:]), f"{[hex(v) for v in got]}")
+            ctx.eq("the PTT bit set across the confirmation: armed (TX_ARM_STATE [3:0] = 1)", arm_state(h), 1)
+            ctx.eq("a PTT bit already 1 at confirmation does not key", (tx_state(h) or 0) & 1, 0)
+            o.set(ptt=False)
+            o.idle(0.05)
+            o.set(ptt=True)
+            o.idle(0.1)
+            ctx.eq("a later 0->1 edge keys", (tx_state(h) or 0) & 1, 1)
+        finally:
+            o.set(ptt=False)
+            o.idle(0.06)
+            arm(h, 0)
+            h.stop()
 
 
 @test("T-B10-06", whole=True)  # a part the model cannot judge: no pass without it

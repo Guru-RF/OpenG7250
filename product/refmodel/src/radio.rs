@@ -226,6 +226,10 @@ pub struct Config {
     /// Noise on the forward and reverse power words, in raw counts (0 to n, a fixed pseudo-random sequence), for a
     /// rehearsal of P-SEN-3's noise measurement (--sensor-noise N; default 0: the tests compare raw words exactly)
     pub sensor_noise: u16,
+    /// T-B10-04 (m4-evidence gap 12): the arm's confirmation N us after the arm write passed B10.2 item 3, so that a
+    /// High Priority packet can cross it as P2 allows (no order between ports); 0 (the default): confirmed at once.
+    /// --arm-confirm-delay-ms N.
+    pub arm_confirm_delay_us: u64,
 }
 
 /// What the application area holds: this firmware, or after a streaming installation (A1.8a item 3)
@@ -262,6 +266,7 @@ impl Default for Config {
             relays_settle: false,
             t_rf_off_ms: 0,
             sensor_noise: 0,
+            arm_confirm_delay_us: 0,
         }
     }
 }
@@ -515,6 +520,8 @@ pub struct Radio {
     /// 0117: the CH394's own MAC address (its registers; settable by the fixture ch394.mac, read at the next start);
     /// cfg.mac is the address in use, chosen from it at every start
     pub ch394_mac: [u8; 6],
+    /// An arm accepted and its confirmation due at this time (cfg.arm_confirm_delay_us)
+    pub arm_due: Option<u64>,
     /// a start with C-3 lost has set the band limits to 0 W where the management state was out
     c3_zero_due: bool,
     /// model fixture reset.flags: the reset flags of the next start (0068 addendum)
@@ -766,6 +773,7 @@ impl Radio {
             c3_unreadable: false,
             setip_reset_due: false,
             ch394_mac: cfg_mac,
+            arm_due: None,
             c3_zero_due: false,
             next_flags: None,
             hw: Hw::default(),
@@ -2112,6 +2120,7 @@ impl Radio {
     }
 
     fn end_session(&mut self, reason: u8, keep_counters: bool, out: &mut Vec<Tx>) {
+        self.arm_due = None; // an arm accepted but not yet confirmed ends with its session
         self.meas_clear("session end"); // 0105
         let was_armed = self.armed();
         self.drop_arm(reason, out);
@@ -3274,6 +3283,7 @@ impl Radio {
     /// B10.2. Returns the answer pairs (TX_ARM_STATE, and the token on a change).
     fn write_arm(&mut self, v: u32, out: &mut Vec<Tx>) -> Vec<(u16, u32)> {
         if v == 0 {
+            self.arm_due = None; // a waiting confirmation is withdrawn with the arm
             if self.armed() {
                 self.drop_arm(drop::HOST_DISARM, out);
             }
@@ -3314,12 +3324,25 @@ impl Radio {
             self.arm.reject = reason;
             return vec![(reg::TX_ARM_STATE, self.arm.word())];
         }
+        self.arm.reject = 0;
+        if self.cfg.arm_confirm_delay_us > 0 {
+            // the confirmation later, on the model's clock (tick): a PTT packet may cross it (T-B10-04)
+            self.arm_due = Some(self.now + self.cfg.arm_confirm_delay_us);
+            self.logf(&format!("arm accepted: its confirmation in {} us (--arm-confirm-delay-ms)", self.cfg.arm_confirm_delay_us));
+            return vec![(reg::TX_ARM_STATE, self.arm.word())];
+        }
+        self.confirm_arm();
+        vec![(reg::TX_ARM_STATE, self.arm.word())]
+    }
+
+    /// The arm confirmed: state 1, a new generation (B10.2 item 4); a PTT bit already 1 now does not key, a later
+    /// 0->1 edge does (the edge logic of on_cc).
+    fn confirm_arm(&mut self) {
         self.arm.state = 1;
         self.arm.reject = 0;
         self.arm.gen = self.arm.gen.wrapping_add(1);
         self.session.as_mut().unwrap().arm_confirmed_at = Some(self.now);
         self.logf("armed");
-        vec![(reg::TX_ARM_STATE, self.arm.word())]
     }
 
     // ---------- time ----------
@@ -3330,6 +3353,14 @@ impl Radio {
             return out; // not this firmware (A1.8a item 3)
         }
         self.confirm_trial();
+        if self.arm_due.map_or(false, |t| now >= t) {
+            self.arm_due = None;
+            if self.session.is_some() && !self.armed() {
+                self.confirm_arm();
+                let p = [(reg::TX_ARM_STATE, self.arm.word())];
+                self.push(&p, &mut out);
+            }
+        }
         self.run_keyer(now, &mut out);
         if let Some(t) = self.cw_off_at {
             if now >= t {

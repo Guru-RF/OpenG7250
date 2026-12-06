@@ -264,6 +264,10 @@ OVERRIDES: dict[str, dict] = {
     "T-B10-01": {"target": "emulator", "also": ["host"], "tx_part": False,
                  "notes": ["record tx bit 1 = 1 in r1.0 (0036): this test applies to a build "
                            "without TX only; the r1.0 frozen state is T-B10-41, T-B10-42"]},
+    # spec 7c8cb34's relabel (B): the crossing judged on the model started with --arm-confirm-delay-ms, or with the
+    # emulator's TX path; not the radio
+    "T-B10-04": {"target": "host", "also": ["emulator", "needs-radio"],
+                 "notes": ["the PTT crossing the arm confirmation: the model with --arm-confirm-delay-ms"]},
     "T-B10-03": {"target": "emulator", "also": ["host"], "tx_part": False,
                  "notes": ["frozen TX reaches BAD_TOKEN, WATCHDOG_DISABLED, PTT_ACTIVE, "
                            "NO_MODE_CLASS, NOT_CALIBRATED and their order; the other reasons "

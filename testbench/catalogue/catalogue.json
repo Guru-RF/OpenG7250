@@ -7539,14 +7539,17 @@
     "B10"
    ],
    "scope": "v1.0",
-   "target": "needs-radio",
+   "target": "host",
    "also": [
-    "host"
+    "emulator",
+    "needs-radio"
    ],
    "needs": [],
    "pending": [],
    "tx_part": true,
-   "notes": []
+   "notes": [
+    "the PTT crossing the arm confirmation: the model with --arm-confirm-delay-ms"
+   ]
   },
   {
    "id": "T-B10-05",
