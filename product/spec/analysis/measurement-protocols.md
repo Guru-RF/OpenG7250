@@ -25,14 +25,19 @@
 
 ### 0.1 Order of the days
 
-The order runs from no RF to RF, and from the lowest power up:
+The order runs from no RF to RF, and from the lowest power up. It follows ctl's RUNBOOK (ctl/main
+c7e48e4, "The radio day, end to end"; agreed by the openg7250 session on 2026-12-06): the
+unkeyed RF-path checks run as step 3b, after P-RX-2, because check 1 reads the generator through
+the receive path, which needs P-RX-2 (they were step 0 until 2026-12-06; 0123 asks only that
+they come before any keyed step). `analysis/radio-day-checklist.md` gives each step's output and
+what it unlocks.
 
 | Step | Protocol | RF | Build |
 |------|----------|----|-------|
-| 0 | Unkeyed RF-path checks (0.7; 0123) | none: T/R and relays driven unkeyed, no drive | measurement build, flag cleared |
 | 1 | P-RX-2 capture (1.1) | none from the radio | factory firmware |
 | 2 | P-RX-2 confirmation, T-B6-28 (1.2) | none (receive only) | test build |
 | 3 | P-SEN-1 supply constant (2.2) | none | measurement or release build |
+| 3b | Unkeyed RF-path checks (0.7; 0123), then their values built in and the build flashed again | none: T/R and relays driven unkeyed, no drive | measurement build, flag cleared |
 | 4 | P-PWR-5 bias (6.1) | keyed, zero DUC samples | measurement build, cap 5 W |
 | 5 | P-SEN-3 leakage (4) | keyed, zero DUC samples | measurement build, cap 5 W |
 | 6 | P-PWR-1 and P-SEN-1 power, up to 5 W (6.2, 2.3) | keyed | measurement build, cap 5 W |
@@ -42,7 +47,8 @@ The order runs from no RF to RF, and from the lowest power up:
 | 10 | P-PWR-2 (5) | keyed | measurement build |
 
 Each step uses only values that earlier steps have set; the cap of 0105 item 4 is raised only
-after the step before it has passed.
+after the step before it has passed. No keyed step (4 to 10) runs before 3b has passed and its
+values run on the radio.
 
 ### 0.2 Bench rules (every keyed step)
 
@@ -159,7 +165,7 @@ Rules:
 
 ### 0.7 Unkeyed RF-path checks (0123)
 
-Before any keyed step, with no drive and the PA bias at 0, dummy loads on both ports:
+Step 3b of 0.1, after P-RX-2 and before any keyed step, with no drive and the PA bias at 0, dummy loads on both ports:
 1. **Chain A TX filter bit per band.** For each `tx_band` entry, write the chain A frame with one
    bit 0–6 set and bit 7 clear; note the relay that clicks, then sweep a signal generator at a low
    level through the selected filter, unkeyed, to the receive path or a power meter: the passband's

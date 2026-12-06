@@ -93,12 +93,11 @@ Each produces a value of the freeze rule, or a fact the keying needs.
 
 ### 4.1 Order
 
-- **0.1 puts the unkeyed RF-path checks first (step 0); the RUNBOOK runs them as 3b**, after
-  P-RX-2 and the supply constant. Both satisfy 0123, because no keyed step comes before 3b.
-  The RUNBOOK's order is the better one: the filter check reads the generator through "the
-  receive path or a power meter", and the receive path needs P-RX-2 first. Proposal: 0.1 says
-  "step 0 at any point before step 4" and follows the RUNBOOK's order. That is an edit to this
-  analysis file, and ctl is told of it (0.6); it is left for openg7250's word.
+- **Settled (2026-12-06, the openg7250 session):** 0.1 put the unkeyed RF-path checks first
+  (step 0), and the RUNBOOK runs them as 3b, after P-RX-2 and the supply constant. Both satisfy
+  0123, because no keyed step comes before 3b. The RUNBOOK's order is the better one: the filter
+  check reads the generator through "the receive path or a power meter", and the receive path
+  needs P-RX-2 first. 0.1 now follows the RUNBOOK and names the step 3b.
 - The RUNBOOK adds 0a, 2a, 3a and 11–12, which have no step in 0.1. This is no conflict.
 
 ### 4.2 Gates before the first key that the RUNBOOK does not name
