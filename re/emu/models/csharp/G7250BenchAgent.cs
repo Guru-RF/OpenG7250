@@ -1942,6 +1942,14 @@ namespace Antmicro.Renode.Peripherals.SPI
                         if(w.Length >= 2 && w[1] != "?") pr.SetValue(ch, int.Parse(w[1], CultureInfo.InvariantCulture));
                         return "ok " + pr.GetValue(ch) + " " + ch.GetType().GetProperty("SilentNow").GetValue(ch);
                     }
+                    case "ch394mac":       // ch394.mac: "ch394mac <12 hex>|?", from the chip's next reset
+                    {
+                        IPeripheral ch;
+                        if(!machine.TryGetByName("sysbus.spi6.ch394", out ch)) return "err no CH394";
+                        if(w.Length >= 2 && w[1] != "?")
+                            return (string)ch.GetType().GetMethod("SetFactoryMac").Invoke(ch, new object[] { w[1], false });
+                        return "ok " + ch.GetType().GetProperty("FactoryMac").GetValue(ch);
+                    }
                     case "macrawfail":     // macraw.fail: "macrawfail 0|1|?"
                     {
                         IPeripheral ch;

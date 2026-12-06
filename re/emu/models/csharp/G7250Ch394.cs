@@ -61,7 +61,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         private readonly byte[][] sreg = new byte[Sockets][];
         private readonly byte[][] txbuf = new byte[Sockets][];
         private readonly byte[][] rxbuf = new byte[Sockets][];
-        private readonly byte[] mac;
+        private readonly byte[] mac;       // the chip's own MAC (ch394.mac changes its bytes)
         private readonly int bridgePort;
         private int phase, bsb, addr;
         private bool write;
@@ -251,6 +251,27 @@ namespace Antmicro.Renode.Peripherals.SPI
         // arriving datagrams ignored, INT# high) for the next SilentBoots MCU boots
         public int SilentBoots { get; set; }
         public bool SilentNow { get; set; }
+
+        // ch394.mac (0117, 2026-12-06): the chip's own MAC, the value SHAR takes at the chip's next reset (RST#, the
+        // soft reset of MR bit 7, or a power-on); now true applies it at once as well (a power-on's start-up script,
+        // before the machine runs). 12 hex digits, any value (zeros, ones and group addresses included).
+        public string SetFactoryMac(string hex, bool now)
+        {
+            if(hex == null || hex.Length != 12) return "err mac: 12 hex digits";
+            var b = new byte[6];
+            for(int i = 0; i < 6; i++)
+            {
+                if(!byte.TryParse(hex.Substring(2 * i, 2), System.Globalization.NumberStyles.HexNumber, null, out b[i])) return "err mac: 12 hex digits";
+            }
+            lock(sync)
+            {
+                Array.Copy(b, mac, 6);
+                if(now) Array.Copy(mac, 0, common, 0x09, 6);
+            }
+            return "ok " + FactoryMac;
+        }
+
+        public string FactoryMac { get { return BitConverter.ToString(mac).Replace("-", "").ToLowerInvariant(); } }
 
         // macraw.fail (format v1.6 item 4, 2026-11-28): every OPEN of socket 0 in MACRAW fails (Sn_SR stays
         // SOCK_CLOSED 0x00), on every try, until cleared; the runner carries it over power cycles

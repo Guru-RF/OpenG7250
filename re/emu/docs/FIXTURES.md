@@ -406,6 +406,16 @@ answers "fixture not offered: <name>".
 - Limits: Limit: every open of the raw-frame socket fails and it stays closed (an emulator choice; the format says
   only "fails to open"); kept across power cycles, gone with the test's emulator.
 
+## `ch394.mac`
+
+- Arguments: `mac` (12 hex digits, alone; any value, all zeros, all ones and group addresses included), the format's
+  shape (0117).
+- Answer: `{}`.
+- Refusals: "mac: 12 hex digits, alone"; "emulator not ready"; the emulator's own text.
+- Limits: Limit: the chip's own MAC, which SHAR takes at the chip's next reset (RST#, its soft reset, a power-on),
+  kept across power cycles for the test's emulator; the running SHAR is not changed. The endpoint's radio.mac stays
+  the runner's built-in MAC (what the image then uses is for the bench to judge). T-EMU-70.
+
 ## `vendor.install`
 
 - Arguments: none (format section 4, the reference model's shape).

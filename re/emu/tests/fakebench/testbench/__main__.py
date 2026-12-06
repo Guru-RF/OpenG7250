@@ -1729,10 +1729,10 @@ def run_test(tid, ep):
                       "echo %s, drops %s, taken %d" % (old, json.dumps(drops)[:200], len(took))),
                 check("a second move (%s to %s): radio.former.ip is the address just before it" % (ip1, ip2),
                       m2 is not None and (e2.get("radio") or {}).get("ip") == ip2 and f2.get("ip") == ip1, "%s %s" % (m2 is not None, f2.get("ip")))]
-    if tid in ("T-EMU-37", "T-EMU-38", "T-EMU-41", "T-EMU-43"):
+    if tid in ("T-EMU-37", "T-EMU-38", "T-EMU-41", "T-EMU-43", "T-EMU-70"):
         h = ep["hosts"][0]
         sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sk.bind((h["bind"], h["ports"][0] + {"T-EMU-37": 22, "T-EMU-38": 23, "T-EMU-41": 25, "T-EMU-43": 26}[tid]))
+        sk.bind((h["bind"], h["ports"][0] + {"T-EMU-37": 22, "T-EMU-38": 23, "T-EMU-41": 25, "T-EMU-43": 26, "T-EMU-70": 36}[tid]))
 
         def ask(payload, wait=20.0, again=True):
             sk.setblocking(False)
@@ -1828,6 +1828,35 @@ def run_test(tid, ep):
                          str(bad)[:200]))
         out.append(check("FJ at the end: socket 0 UDP again, the echo answers", j[:2] == (0x22, 0x00) and back == b"echo43-back", "%s %r" % (j, back)))
         return out
+    if tid == "T-EMU-70":
+        # ch394.mac (0117, 2026-12-06, the format's shape): the chip's own MAC from its next reset. net_test sends a MACRAW
+        # frame with SHAR as its source (FO, FA 2): before the call and right after it the radio's MAC; after a power
+        # cycle the MAC given; set back and cycled again at the end. A bad value is refused.
+        def src_now():
+            ctl.op("eth.log", action="start")
+            ask(b"FO\x00")
+            ask(b"FA\x02")
+            time.sleep(0.5)
+            ents, _ = eth_all()
+            ctl.op("eth.log", action="stop")
+            ask(b"FJ")
+            tx = [e for e in ents if e.get("dir") == "from_radio" and e.get("ethertype") == 0x88B5]
+            return tx[-1].get("src") if tx else None
+        new_mac = "02:00:00:00:72:51"
+        s0 = src_now()
+        m = ctl.op("ch394.mac", mac=new_mac.replace(":", ""))
+        s1 = src_now()
+        pc = ctl.op("power.cycle")
+        s2 = src_now()
+        bad = [ctl.op("ch394.mac", mac="0200000072"), ctl.op("ch394.mac", mac="02000000725x"), ctl.op("ch394.mac")]
+        back = ctl.op("ch394.mac", mac=radio_mac.replace(":", ""))
+        ctl.op("power.cycle")
+        s3 = src_now()
+        return [check("before: the frame's source is the radio's MAC", s0 == radio_mac, str(s0)),
+                check("ch394.mac accepted; not before the chip's next reset", m.get("ok") and s1 == radio_mac, "%s %s" % (m, s1)),
+                check("after a power cycle: the MAC given", pc.get("ok") and s2 == new_mac, str(s2)),
+                check("bad values refused", all(b.get("ok") is False for b in bad), str(bad)[:200]),
+                check("set back: the radio's MAC again after a power cycle", back.get("ok") and s3 == radio_mac, str(s3))]
     if tid == "T-EMU-37":
         # MACRAW socket 0 (format v1.6 eth.log): net_test FO opens it (the UDP commands move to socket 1);
         # the frames it sends (FA: an ARP probe, an announcement, a frame that is not ARP) are in eth.log as

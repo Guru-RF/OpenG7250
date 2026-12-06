@@ -996,7 +996,9 @@ class FixtureServer:
                # 0104 (2026-12-01, agreed with tb): the build's store map from the image folder, verbatim
                "store.map",
                # format section 4 (2026-12-06, the model's shape): a power cycle onto the image as loaded at the first start
-               "vendor.install"] + (
+               "vendor.install",
+               # 0117 (2026-12-06, the format's shape): the CH394's own MAC from the next start
+               "ch394.mac"] + (
                # log.corrupt: only where the runner knows the ring (G7250_LOG_RING, not in the endpoint)
                ["log.corrupt"] if os.environ.get("G7250_LOG_RING") else []) + (
                # diagnostics only (2026-12-06, the clock-slowdown watch item): the guest's executed instructions
@@ -1056,6 +1058,7 @@ class FixtureServer:
         self.corrupt = {}                     # slot -> (address, xor)
         self.silent_left = 0                  # ch394.silent boots still to come at a power cycle
         self.macraw_fail = False              # macraw.fail on: kept across power cycles, gone with the test's emulator
+        self.ch394_mac = None                 # ch394.mac: the chip's own MAC, kept across power cycles (12 hex digits)
         self.image_dir = None                 # store.map: the image folder (the runner sets it from the ELF's path)
         self.supply_sim = None                # supply.sim: "mismatch" or "timeout" from the next power-on, until null
         self.supply_boots = []                # (t_wall, boot, result) of each power-on that started with it
@@ -1355,6 +1358,8 @@ class FixtureServer:
             self.supply_boots.append((time.time(), self.boot_no + 1, self.supply_sim))
         if self.macraw_fail:
             out.append("sysbus.spi6.ch394 MacrawFail true")
+        if self.ch394_mac is not None:        # the chip's own MAC at this power-on
+            out.append('sysbus.spi6.ch394 SetFactoryMac "%s" true' % self.ch394_mac)
         if self.silent_left > 0:
             out.append("sysbus.spi6.ch394 SilentNow true")
             out.append("sysbus.spi6.ch394 SilentBoots %d" % (self.silent_left - 1))
@@ -2103,6 +2108,17 @@ class FixtureServer:
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
             was, self.macraw_fail = self.macraw_fail, on
             return {"ok": True, "value": {"on": on, "was": was}}
+        if op == "ch394.mac":
+            # 0117 (2026-12-06, the format's shape): the CH394's own MAC from the next start on: the chip's SHAR takes
+            # it at its next reset (RST#, its soft reset, a power-on), kept across power cycles; any 12 hex digits
+            m = args.get("mac")
+            if set(args) != {"mac"} or not isinstance(m, str) or len(m) != 12 or any(ch not in "0123456789abcdefABCDEF" for ch in m):
+                return {"ok": False, "error": "mac: 12 hex digits, alone"}
+            r = agent.ask("ch394mac %s" % m.lower()) if agent else None
+            if not r or not r.startswith("ok "):
+                return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+            self.ch394_mac = m.lower()
+            return {"ok": True, "value": {}}
         if op == "ch394.silent":
             n = args.get("boots", 1)
             if not isinstance(n, int) or n < 0:

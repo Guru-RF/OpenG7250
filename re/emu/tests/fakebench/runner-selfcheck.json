@@ -622,6 +622,20 @@
     "flash.dump"
    ],
    "timeout_s": 120
+  },
+  {
+   "id": "T-EMU-70",
+   "title": "ch394.mac: the chip's own MAC from its next reset; a MACRAW frame's source before and after a power cycle; bad values refused",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "ch394.mac",
+    "eth.log"
+   ],
+   "timeout_s": 120
   }
  ]
 }
