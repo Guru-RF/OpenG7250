@@ -60,6 +60,49 @@ pub fn set_rf_path_test(on: bool) {
     RF_PATH_TEST.store(on, core::sync::atomic::Ordering::SeqCst);
 }
 
+/// `RF_PATH_TEST` (measurement build): chain A's latch PA11 to `high` (idle high; a rising edge
+/// latches; [HIS] HIS 85).
+#[cfg(feature = "measurement")]
+pub fn rf_path_chain_a_latch(high: bool) {
+    use g7250_safety::safe_state::CHAIN_A_LATCH;
+    drive(CHAIN_A_LATCH.0, CHAIN_A_LATCH.1, high);
+}
+
+/// `RF_PATH_TEST`: chain A's outputs enabled (PA10 low) or disabled (PA10 high, its safe level).
+#[cfg(feature = "measurement")]
+pub fn rf_path_chain_a_enabled(on: bool) {
+    use g7250_safety::safe_state::CHAIN_A_OE;
+    drive(CHAIN_A_OE.0, CHAIN_A_OE.1, !on);
+}
+
+/// `RF_PATH_TEST`: the T/R lines at their transmit levels (`tx`; [HIS] HIS 85 PROBABLE) or their
+/// receive levels (the safe state's, VERIFIED).
+#[cfg(feature = "measurement")]
+pub fn rf_path_tr_lines(tx: bool) {
+    use g7250_safety::safe_state::{TR_LINES, TR_TX_LEVELS, TX_PATH_PINS};
+    for (k, &(port, pin)) in TR_LINES.iter().enumerate() {
+        let rx = TX_PATH_PINS.iter().find(|p| p.0 == port && p.1 == pin).map_or(false, |p| p.2);
+        drive(port, pin, if tx { TR_TX_LEVELS[k] } else { rx });
+    }
+}
+
+/// `RF_PATH_TEST` (0127): ATU strobe `i` (0 PD13, 1 PG2, 2 PG5) to `high` (inactive high, a
+/// rising edge latches; [HIS] HIS 85). Any other `i` drives nothing.
+#[cfg(feature = "measurement")]
+pub fn rf_path_atu_strobe(i: usize, high: bool) {
+    if let Some(&(port, pin)) = g7250_safety::safe_state::ATU_STROBES.get(i) {
+        drive(port, pin, high);
+    }
+}
+
+/// `RF_PATH_TEST`'s end: every output of Table A3-6b at its safe level, in its order (PB14 last).
+#[cfg(feature = "measurement")]
+pub fn rf_path_tx_path_safe() {
+    for (port, pin, high) in g7250_safety::safe_state::TX_PATH_PINS {
+        drive(port, pin, high);
+    }
+}
+
 /// Whether an `RF_PATH_TEST` test state stands; never in a release build.
 #[inline(always)]
 pub fn rf_path_test() -> bool {
@@ -97,8 +140,10 @@ fn enable_gpio_clocks() {
 }
 
 /// Drive one pin as a push-pull output. The level is written first, so the pin never shows
-/// the opposite level when it becomes an output.
-pub fn drive(port: Port, pin: u8, high: bool) {
+/// the opposite level when it becomes an output. Private: other crates move RF pins only through
+/// the safe-state functions here and, in a measurement build, the `rf_path_*` ones, each of
+/// which drives one fixed set of pins (crates/layout/tests/forbidden.rs).
+fn drive(port: Port, pin: u8, high: bool) {
     let g = gpio(port);
     let n = pin as usize;
     g.bsrr().write(|w| if high { w.set_bs(n, true) } else { w.set_br(n, true) });

@@ -165,6 +165,11 @@ pub const CHAIN_A_LATCH: (Port, u8) = (A, 11);
 /// board/app/src/rf_path.rs).
 pub const ATU_STROBES: [(Port, u8); 3] = [(D, 13), (G, 2), (G, 5)];
 
+/// The T/R lines' transmit levels, in the order of [`TR_LINES`]: PF4 low; PF6, PC7, PH11 high
+/// ([HIS] HIS 85 at `1a0f173`, "Keying": PROBABLE). Used only by a measurement build's
+/// `RF_PATH_TEST` (0125 (a)); the key sequence waits on `keyseq::PinFacts::tr_tx_levels`.
+pub const TR_TX_LEVELS: [bool; 4] = [false, true, true, true];
+
 /// The T/R lines, in this order ([HIS] HIS 85: levels VERIFIED, the function of each line
 /// HYPOTHESIS). Their TX levels are not in the HIS (`keyseq::PinFacts::tr_tx_levels`).
 pub const TR_LINES: [(Port, u8); 4] = [(F, 4), (F, 6), (C, 7), (H, 11)];

@@ -257,6 +257,34 @@ fn rf_ports_and_rf_peripherals_are_named_only_by_the_safe_state() {
 }
 
 #[test]
+fn rf_pins_move_only_through_the_safe_state_and_rf_path_s_fixed_functions() {
+    // fw-m2's review of 65b86d0: safe::drive moves any pin to any level. It is private to
+    // board/common (a call from another crate does not compile), and nothing outside safe.rs
+    // names it. rf_path.rs (RF_PATH_TEST, measurement build) moves pins only through the
+    // safe-state functions that each drive one fixed set: chain A's latch and output enable, the
+    // T/R lines, one ATU strobe, and the TX path back to its safe levels (PB14 last); it never
+    // names the PA DAC's RESET (PB14) or a DAC.
+    const RF_PATH_CALLS: &[&str] = &["set_rf_path_test", "rf_path_chain_a_latch", "rf_path_chain_a_enabled", "rf_path_tr_lines", "rf_path_atu_strobe", "rf_path_tx_path_safe"];
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if !path.ends_with("board/common/src/safe.rs") {
+            assert!(!code.contains("safe::drive") && !code.contains("pub fn drive("), "{} drives a pin outside the safe state: {code}", f.display());
+        } else {
+            assert!(!code.contains("pub fn drive(") && !code.contains("pub(crate) fn drive("), "safe::drive stays private: {code}");
+        }
+        if path.ends_with("board/app/src/rf_path.rs") {
+            for w in ["PA_DAC_RESET", "PB14", "(B, 14)", "SPI2", "DAC"] {
+                assert!(!code.contains(w), "rf_path.rs names {w}: {code}");
+            }
+            for (i, _) in code.match_indices("safe::") {
+                let call: String = code[i + 6..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                assert!(RF_PATH_CALLS.contains(&call.as_str()), "rf_path.rs calls safe::{call}: {code}");
+            }
+        }
+    }
+}
+
+#[test]
 fn every_task_is_spawned_once() {
     // A task pool holds one task: a second spawn of the same task returns an error, and its
     // unwrap panics at start (fw-42b4f68 spawned tx_path twice, so it never got past start).

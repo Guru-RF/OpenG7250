@@ -31,14 +31,6 @@ use embassy_stm32::spi::{BitOrder, Config, MODE_0, Spi};
 use embassy_stm32::time::Hertz;
 use g7250_board::safe;
 use g7250_radio::rf_path_test::{Pins, Sequencer};
-use g7250_safety::safe_state::{ATU_STROBES, CHAIN_A_LATCH, CHAIN_A_OE, TR_LINES, TX_PATH_PINS};
-
-/// The T/R lines' transmit levels, in the order of [`TR_LINES`] ([HIS] HIS 85 "Keying":
-/// PF4 low; PF6, PC7, PH11 high; PROBABLE).
-const TR_TX_LEVELS: [bool; 4] = [false, true, true, true];
-
-/// The T/R lines' receive levels, in the same order ([HIS] HIS 85: VERIFIED; the safe state's).
-const TR_RX_LEVELS: [bool; 4] = [true, false, false, false];
 
 /// SPI1's clock: the HIS gives no rate; 1 MHz is well inside any 74HC595-kind part.
 const SPI1_HZ: u32 = 1_000_000;
@@ -67,7 +59,7 @@ impl Board {
         c.bit_order = BitOrder::MsbFirst;
         c.frequency = Hertz(SPI1_HZ);
         let spi = Spi::new_blocking_txonly(spi1, sck, mosi, c);
-        safe::drive(CHAIN_A_LATCH.0, CHAIN_A_LATCH.1, true);
+        safe::rf_path_chain_a_latch(true);
         Board { spi }
     }
 }
@@ -78,8 +70,7 @@ impl Pins for Board {
     }
 
     fn chain_a_enabled(&mut self, on: bool) {
-        // PA10 active low.
-        safe::drive(CHAIN_A_OE.0, CHAIN_A_OE.1, !on);
+        safe::rf_path_chain_a_enabled(on);
     }
 
     fn chain_a(&mut self, frame: u8) {
@@ -90,9 +81,9 @@ impl Pins for Board {
             n += 1;
         }
         // One rising edge of PA11, idle high.
-        safe::drive(CHAIN_A_LATCH.0, CHAIN_A_LATCH.1, false);
+        safe::rf_path_chain_a_latch(false);
         cortex_m::asm::delay(64); // 1 us at 64 MHz
-        safe::drive(CHAIN_A_LATCH.0, CHAIN_A_LATCH.1, true);
+        safe::rf_path_chain_a_latch(true);
     }
 
     fn atu_latch(&mut self, i: usize, value: u8) {
@@ -100,28 +91,25 @@ impl Pins for Board {
         // [HIS] HIS 85 "ATU latch frames"), directly after it, nothing else on SPI1 between. The
         // strobe ends inactive (high), as the safe state holds it. Unkeyed, PB14 held: no RF
         // drive while the relays switch.
-        let Some(&(port, pin)) = ATU_STROBES.get(i) else { return };
+        if i >= 3 {
+            return;
+        }
         let _ = self.spi.blocking_write(&[value]);
         let mut n = 0u32;
         while !embassy_stm32::pac::SPI1.sr().read().txc() && n < 100_000 {
             n += 1;
         }
-        safe::drive(port, pin, false);
+        safe::rf_path_atu_strobe(i, false);
         cortex_m::asm::delay(64); // 1 us at 64 MHz
-        safe::drive(port, pin, true);
+        safe::rf_path_atu_strobe(i, true);
     }
 
     fn tr_lines(&mut self, tx: bool) {
-        let levels = if tx { TR_TX_LEVELS } else { TR_RX_LEVELS };
-        for (&(port, pin), high) in TR_LINES.iter().zip(levels) {
-            safe::drive(port, pin, high);
-        }
+        safe::rf_path_tr_lines(tx);
     }
 
     fn tx_path_safe(&mut self) {
-        for (port, pin, high) in TX_PATH_PINS {
-            safe::drive(port, pin, high);
-        }
+        safe::rf_path_tx_path_safe();
     }
 
     fn now_us(&mut self) -> u64 {
