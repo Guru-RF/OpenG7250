@@ -6,7 +6,7 @@
   (`product-handover.md`): 0001–0066 in version 1.0 (tag `spec-v1.0`, 2026-11-21), and 0067–0121
   after it (0067–0071 and 0073–0078 on 2026-11-22, 0072, 0079 and 0080 on 2026-11-23, 0081 and
   0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0121 on 2026-12-05), listed under 1.1 in
-  `spec/CHANGELOG.md`; after 1.1 also 0122, accepted by ON8ST on 2026-12-06, listed under "After
+  `spec/CHANGELOG.md`; after 1.1 also 0122–0125, accepted by ON8ST on 2026-12-06, listed under "After
   1.1" (not yet a version). Complete for milestones M1–M5 except for the values that need the radio,
   which are named in Annex P with a safe placeholder each; level 2 (part C) waits for gate G6
   (0011).
@@ -184,6 +184,7 @@ Table A1-2 — Management commands (0020 §27)
 | 0x0061, 0x0062 | `SET_CALIBRATION`, `CLEAR_CALIBRATION` | yes | write or clear the calibration set; refused with status 57 while a P2 session runs, 50 while armed or keyed on any level, 58 during an update (A1.12; 0039) |
 | 0x0063 | `GET_SENSORS_RAW` | no | the raw sensor words, with or without a P2 session (B9.5; Table M-1; 0098) |
 | 0x0070 | `SET_MEASUREMENT_FLAG` | yes | measurement builds only: sets or clears the measurement flag and its cap; refused with 57 while a P2 session runs and 50 while armed or keyed; a payload other than 5 bytes gets 17; a release answers 16 (Annex P, "Measurement build"; 0105) |
+| 0x0071 | `RF_PATH_TEST` | yes | measurement builds only: sets one unkeyed test state of chain A and the T/R lines for the RF-path checks, PA DAC held in reset; refused with 57 while a P2 session runs, 50 while armed or keyed, 58 during an update, and 48 while the measurement flag is set or with a T/R state other than 0 or 1; a payload other than 2 bytes gets 17; a release answers 16 (Annex P, "Measurement build"; 0125) |
 
 The payload of every command is in Annex M (0039). Every status this table names for a
 command applies subject to the precedence of Table A1-3: where an earlier code also applies (for
@@ -416,8 +417,8 @@ a ring buffer of events with an uptime timestamp in ms, wall-clock time only if 
 knows it (HIS-17) (L-1). The log MUST record at least: resets and their cause, safety-core
 trips and faults, TX arm and disarm, host takeover, level changes, configuration changes with
 the source address (including P2 Set IP, B3.9), every update step, authentication failures,
-port conflicts (L-2; 0007, Consequences), the MAC fallback of B3.6 (0117) and each stored calibration
-entry this build does not accept (A1.12 item 2; 0120). It is read in pages by sequence number (L-3). A `READ_LOG` reply sets flag bit 1 ("more blocks
+port conflicts (L-2; 0007, Consequences), the MAC fallback of B3.6 (0117), each stored calibration
+entry this build does not accept (A1.12 item 2; 0120) and each `RF_PATH_TEST` test state (0125). It is read in pages by sequence number (L-3). A `READ_LOG` reply sets flag bit 1 ("more blocks
 follow", Table A1-1) when entries after the last one in the page exist at the time of the
 reply, and clears it otherwise; a page with no entries has it clear. A first sequence number
 older than the oldest entry kept starts at the oldest. Bit 1 describes the log at the time of
@@ -1866,7 +1867,9 @@ Table A3-6b — Outputs of the TX path check (0066; [HIS] HIS 85, safe state at 
 | DAC channels 2, 7, 8 | PA bias (SPI2 DAC, transmit-only) | 0 | the value last written (configuration only: the DAC cannot be read back); a firmware that never writes the DAC, with PB14 held low, meets this by construction |
 
 "TX path disabled" in A3.6 is these lines: the T/R lines at their RX levels and chain A's
-outputs disabled. The ATU and antenna latch strobes (PD13, PG2, PG5) and chain B (PH10, PH12)
+outputs disabled. The one exception is the test state of `RF_PATH_TEST` in a measurement build
+(Annex P "Measurement build"; 0125): while it lasts, the TX path check judges PB14 low and DAC
+channels 2, 7 and 8 at 0, and not the T/R lines and PA10, which the test state sets. The ATU and antenna latch strobes (PD13, PG2, PG5) and chain B (PH10, PH12)
 are not in the check: they do not open the TX path, and their safe state is set by A3.6 and
 Annex P (P-ATU-1, P-ANT-1, P-RF-5). SEND and the TUNER trigger have no pin yet (P-SYS-8): until
 P-SYS-8 is set they are not driven, not offered and not in the check; when it is set, their
@@ -2145,7 +2148,9 @@ C5.7) and is not latched (0032). Once they are set, `ATU_TUNE` (B10.9) and
    11 (ATU tune cycle ended); an abort by `ATU_TUNE` = 0 or a stop request (item 1; part C
    C5.7) gives 1 (TX request released), with `ATU_STATE` 4; the ATU tune time gives 4 with
    limit id `LIMIT_ATU_TIME`; a keyed timeout, a limit or a drop give their own reasons (2, 4,
-   5).
+   5). A cycle that ends before RF, during the relay wait of item 2, keyed nothing: `TX_STATE`'s
+   last unkey reason changes only at an unkey, so it stays as it was, and `ATU_STATE` 4 (or the
+   state the end gives) shows the end; item 7 applies as after any end.
 7. **After the cycle** (0022 §38, §66). At every end of the cycle, once RF is gone (A3.9a
    item 1), the RF path MUST return to the unkeyed state of A3.1b for the receive frequency,
    as after every unkey; the next key applies A3.1b again for the TX frequency. A cycle that
@@ -3813,7 +3818,10 @@ whole, MUST NOT enter the DUC FIFO and MUST have no other effect; it is counted 
 `GET_STATS` (`duc_foreign`, Table M-6; B11.1), and its source logged at most once per second
 per source (0074). A host MUST therefore send DUC I&Q from its session socket (0022 §4;
 Annex X1, D24). The G7250 MUST empty the DUC FIFO at every unkey, every session end and every
-takeover, so that a later key never sends stale I&Q (0022 §32). While record `tx` bit 1 or
+takeover, so that a later key never sends stale I&Q (0022 §32). In a measurement build, while its
+measurement flag is set, the flag counts as `tx` bit 4 for the owner's DUC I&Q, under every other
+rule here and in B10.6, and record `tx` bit 4 itself stays 0; when the flag clears, the DUC FIFO
+is emptied (Annex P "Measurement build"; 0124). While record `tx` bit 1 or
 bit 4 is 0, DUC I&Q from the owner MUST also be discarded whole and counted in `GET_STATS` (`duc_not_tx`, Table M-6), and
 `STREAM_STATUS` DUC0 reads not running with reason 2 (TX not implemented) or 14 (TX not
 calibrated) (0039).
@@ -4128,6 +4136,7 @@ Table M-1 — Payloads of the management commands
 | `CLEAR_CALIBRATION` 0x0062 | empty | empty |
 | `GET_SENSORS_RAW` 0x0063 | empty | uptime of the reply (u32, ms), entry count (u8), then per entry: kind (u8: 0 forward power, 1 reverse power, 2 PA temperature, 3 supply voltage, 4 supply current, 5 PA current, 6 exciter power), index within the kind (u8), raw word as read (u16), read time (u32, ms of uptime); every sensor the hardware has (HIS-11), calibrated or not, the words the safety core reads; a sensor with no reading yet is left out; reading changes nothing (0098) |
 | `SET_MEASUREMENT_FLAG` 0x0070 | power cap (u32, mW PEP), drive cap (u8, 0–255); a power cap of 0 clears the flag | power cap in force (u32, mW; 0 with no flag), drive cap in force (u8) |
+| `RF_PATH_TEST` 0x0071 | chain A frame (u8, bits 0–7), T/R state (u8: 0 receive levels, 1 transmit levels of [HIS] HIS 85); frame 0 with state 0 ends the test state | uptime at which the outputs changed (u64, µs) |
 
 Table M-2 — `IDENTIFY` TLVs (A1.5 items I-1 to I-6)
 
@@ -4321,7 +4330,25 @@ applied once the set holds P-PWR-1, 0085). While keyed, the bias is P-PWR-5 from
 calibration set, even when the set is incomplete, and 0 with no P-PWR-5 in it; unkeyed it is 0
 (A3.6; 0112). Values not yet measured take provisional values built into
 the measurement build, each stricter than any expected final value: S2 2.0, T3 60 °C, maximum
-continuous TX time 30 s; while a limit cannot be judged, the cap stays at 5 W. Every other
+continuous TX time 30 s; while a limit cannot be judged, the cap stays at 5 W. The RF path
+(A3.1a, A3.1b) takes provisional values from the unkeyed relay checks done before the first keyed
+step, built into the measurement build only (0123): P-RF-1 as its Table P-1 placeholder (each
+`tx_band` entry its own RF-path state), with the chain A TX low-pass bit each band was confirmed
+to use, a band with no confirmed bit not keyable; P-RF-2 `t_settle` the longest settle time
+measured on the relay lines plus 10 %, no re-command before settled, a P-RF-2 in the stored set
+used in its place; P-RF-3 in mode 1, `t_rf_off` = 98.75 ms − the `t_settle` in force (provisional or
+from the set), so that B10.5's bound holds, and no key if that is not above 0. Until those checks are done and built in, the measurement build keys
+nothing. While the flag is set, DUC I&Q from the owner is accepted as if `tx` bit 4 were 1 (B10.7),
+under the flag's caps; until P-TIM-2 is set, the underrun time is the `KEYED_TIMEOUT` in force
+(within B10.5's bounds) and the DUC FIFO capacity while keyed is the unkeyed depth of B10.7,
+4800 samples (0124). For the unkeyed RF-path checks (protocol 0.7) a measurement build offers
+`RF_PATH_TEST` (Table A1-2; 0125): it latches a chain A frame with PA10 enabled and sets the T/R
+lines to their receive or transmit levels, unkeyed, with PB14 held low for the whole test state
+(drive and bias at VrefL). The test state ends, and every output of Table A3-6b returns to its safe
+level (PB14 released last), on frame 0 with T/R state 0, 2 s after the last `RF_PATH_TEST`, at any
+session start, fault entry or reset, and at any management request other than `RF_PATH_TEST` and
+the reads. Each test state is logged with its frame, T/R state and source (A1.7). Bench: nothing
+connected to the rear SEND, TUNER and ALC contacts. Every other
 condition of B10.2 and A3.1a, and every limit with a value, stays in force. Bench conditions (the
 operator's): a dummy load rated for the cap on the antenna port in use and one on the other, an
 external wattmeter in line, the operator at the bench, no antenna. A release build answers
@@ -4350,7 +4377,7 @@ Table P-1 — Pending hardware parameters
 | P-SEN-5 | unit | Calibration of the receive signal level in dBm | part C C4 `RX_SENSORS` | HIS-11 | level reported uncalibrated, relative to full scale |
 | P-SEN-6 | unit or board | Conversion of each PA temperature sensor (0–3) and of the PA and supply current sensors from the raw word to m°C and mA; a per-unit offset only if the measurements show one (0102) | Table A3-2 (PA temperature, current), B8 `TLM_PA_TEMP`, `TLM_PA_CURRENT`, `TLM_SUPPLY_CURRENT` | HIS-11 | the registers invalid in `SENSOR_VALID`; the raw words readable (`GET_SENSORS_RAW`, 0098) |
 | P-TIM-1 | board | Delay from the DUC input to the coupler | A3.4c, A3.9a item 6 | HIS-18 | not applicable while TX is disabled |
-| P-TIM-2 | board | DUC FIFO capacity while keyed; exact TX underrun time (within the bounds of B10.5: at least the key latency + 1.25 ms, at most `KEYED_TIMEOUT`) | B10.5, B10.7, B11.7, Annex X1 D8, annex AetherSDR | HIS-18 | not applicable while TX is disabled: part of the freeze rule (group P-TIM), and DUC I&Q is discarded until `tx` bit 4 = 1 (B10.7), so no FIFO capacity is used before it is set |
+| P-TIM-2 | board | DUC FIFO capacity while keyed; exact TX underrun time (within the bounds of B10.5: at least the key latency + 1.25 ms, at most `KEYED_TIMEOUT`) | B10.5, B10.7, B11.7, Annex X1 D8, annex AetherSDR | HIS-18 | not applicable while TX is disabled: part of the freeze rule (group P-TIM), and DUC I&Q is discarded until `tx` bit 4 = 1 (B10.7), so no FIFO capacity is used before it; in a measurement build with the flag set, the provisional values of Annex P "Measurement build" (0124) is set |
 | P-NET-1 | — | Highest SPI clock to the CH394 that works on the radio (datasheet maximum 62 MHz in SPI mode 0 or 3 [CH394], manual V1.2, features list, VERIFIED in [HIS] HIS 40, `6e2208a`; about 17 MHz seen in use on the board, MEDIUM, the safe bound until the board link is measured) | B6, 0004 | HIS-14 | DDC0 rates 48, 96 and 192 ksps; 384 ksps offered only once ≥ 50 MHz is shown |
 | P-NET-2 | — | Whether the CH394 MAC address is unique per unit ([HIS] HIS 40) | A1.5, B3 | HIS-15 | the CH394 value is used as it is, or the fallback of B3.6 when it is not usable (0117) |
 | P-NET-3 | — | Whether the CH394 reports the destination address (unicast, directed or limited broadcast) of a received UDP datagram ([HIS] HIS 40, HIS 90) | B3.9 (Set IP) | HIS-14 | treat every Set IP as unicast or directed broadcast: own subnet only, any source while link-local (B3.9) |
@@ -5002,7 +5029,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B10-38 | With TX source PTT and CW select clear, a DUC-specific packet with EER set, then one with DUC0 rate 384, arriving while keyed: the transmission continues and DUC I&Q is still transmitted; after the PTT release `STREAM_STATUS` shows the refusal and a new PTT 0→1 edge does not key until a valid DUC-specific packet (B10.6, refusal arriving while keyed; 0022 §87 item 8). |
 | T-B10-39 | With break-in clear, CW selected and `t_settle` 20 ms (reference model): a CWX paddle bit raised during the settle and held, then the other paddle bit raised while the first is still held, forms no RF; after both bits at 0 and a new rise it forms RF; with CW not selected, a CWX paddle edge in the PTT transmission forms no RF and is not latched (B10.5b items 2.2, 2.3; 0022 §88 item 3). |
 | T-B10-40 | With break-in clear, CW selected and no element, a PTT bit held by High Priority packets every 50 ms with no DUC I&Q is not unkeyed by the underrun check and is unkeyed by the maximum continuous TX time (set stricter, 10 s), counted from the key of A3.1a, not from the end of the RF delay (B10.5, A3.4d; 0022 §88 items 2, 4). |
-| T-B10-41 | With record `tx` bit 1 = 1 and bit 4 = 0 (transmit parameters of Annex P not set), an arm that meets every other condition of B10.2 item 3 is rejected with `NOT_CALIBRATED`, and `ATU_TUNE` = 1 with write reject reason `NOT_CALIBRATED`; with bit 4 = 1 (reference model, simulated values) the arm is accepted (Annex P; 0035, 0036). |
+| T-B10-41 | With record `tx` bit 1 = 1 and bit 4 = 0 (transmit parameters of Annex P not set), an arm that meets every other condition of B10.2 item 3 is rejected with `NOT_CALIBRATED`, and, in a build that does not hold P-ATU-1 (0122), `ATU_TUNE` = 1 with write reject reason `NOT_CALIBRATED`; with bit 4 = 1 (reference model, simulated values) the arm is accepted (Annex P; 0035, 0036). |
 | T-B10-42 | With record `tx` bit 4 = 0, DUC I&Q from the owner is discarded and counted, `STREAM_STATUS` DUC0 reads not running with reason 14, and PTT and CWX key nothing and are not latched (B10, B10.7; 0039). |
 | T-B10-43 | With CWX, iambic set, *S* = 20 wpm and *W* = 50: a held dot paddle gives marks of 60 ms and spaces of 60 ms, a held dash paddle marks of 180 ms and spaces of 60 ms, within the tolerance of B10.5a item 6; with *S* = 60 the unit is 20 ms; *S* = 70 is used as 60, a log entry contains `CW speed 70 used as 60` and `GET_STATS` `cw_speed_clamped` rises by one per packet; a dot paddle edge while idle keys within 5 ms of the packet's arrival (reference model with a complete calibration set, or emulator; B10.5a items 1, 4; 0046). |
 | T-B10-44 | Weight: at *S* = 20 wpm, *W* = 66 gives dot marks of 79.2 ms with spaces of 40.8 ms and *W* = 33 dot marks of 39.6 ms with spaces of 80.4 ms, a dot plus space staying 120 ms; *W* = 80 is used as 66, *W* = 0 as 50 (B10.5a item 3; 0046). |
