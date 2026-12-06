@@ -134,15 +134,12 @@ fn the_board_values_as_ctl_prints_them_decode_as_the_build_would_hold_them() {
 
 #[cfg(feature = "measurement")]
 #[test]
-fn the_measurement_build_s_provisional_timing_is_0_7_s_encoded_pair() {
-    // provisional_rf takes the longest measured settle (MEASURED_SETTLE_US) and adds the 10 %
-    // itself, as ctl does: the longest of 0.7's check 2 rows, not the encoded t_settle, goes in.
-    use g7250_radio::provisional_rf::timing;
-    let from_longest = timing(Some(6_100), None).unwrap();
-    let from_ctl = calset::relay_timing(&bytes(P_RF_2_RFPATH), &bytes(P_RF_3_RFPATH)).unwrap();
-    assert_eq!(from_longest, from_ctl);
-    // A stored set's P-RF-2 (0.7's bytes) gives the same timing.
-    assert_eq!(timing(None, Some(&bytes(P_RF_2_RFPATH))), Some(from_ctl));
-    // The encoded t_settle put in as if it were the longest would add the 10 % twice.
-    assert_ne!(timing(Some(6_710), None), Some(from_ctl));
+fn the_measurement_build_takes_0_7_s_encoded_pair_unchanged() {
+    // 0123 (a), built in as ctl prints it (provisional_rf::P_RF_2, P_RF_3): the firmware only
+    // decodes the pair, so the relays' timing is exactly the bytes' (no second + 10 %).
+    use g7250_radio::provisional_rf::relays_with;
+    let (rf2, rf3) = (bytes(P_RF_2_RFPATH), bytes(P_RF_3_RFPATH));
+    let want = calset::relay_timing(&rf2, &rf3).unwrap();
+    assert_eq!(relays_with(&[], Some(&rf2), Some(&rf3)).unwrap().timing(), want);
+    assert_eq!((want.t_settle_us, want.rf_gone), (6_710, RfGoneBy::Guard { t_rf_off_us: 92_040 }));
 }

@@ -53,46 +53,40 @@ Order 0.1 step 3b: the unkeyed RF-path checks run with `RF_PATH_TEST` on a measu
 with the flag cleared and no session. Their values are then built in and the build is flashed
 again, before any keyed step (0123).
 
-**Inputs, from the 0.7 data file (`P-RF-path`, verdict pass):**
+**Inputs, from the 0.7 data file (`P-RF-path`, verdict pass):** they are built in unchanged.
+The one derivation is ctl's (`measure rfpath`, checked by `measure check`): `t_settle` = the
+longest settle × 1.1, rounded up; mode 1; `t_rf_off` = 98 750 µs − `t_settle`. The firmware
+adds no margin of its own and only decodes the bytes.
 
 | Constant (`radio::provisional_rf`) | Value | From the file |
 |---|---|---|
+| `P_RF_2: Option<[u8; 5]>` | P-RF-2: `t_settle` µs (u32), re-command before settled (u8, 0) | `encoded["P-RF-2"]`, hex to bytes, unchanged |
+| `P_RF_3: Option<[u8; 9]>` | P-RF-3: mode (u8, 1), `P_rf_off` (u32, 0), `t_rf_off` µs (u32) | `encoded["P-RF-3"]`, unchanged |
 | `CHAIN_A_BIT: [Option<u8>; 10]` | the chain A TX low-pass bit (0-6) of each `tx_band` entry; `None` for a band with no confirmed bit, which stays closed | `value.chain_a_bit`, in `record::TX_BANDS` order (`null` becomes `None`) |
-| `MEASURED_SETTLE_US: Option<u32>` | the **longest** settle time measured on the relay lines, µs | the largest `settle_us` of the `0.7-2` readings with `used` true |
 
-The firmware adds the 10 % itself (`provisional_rf::timing`: `t_settle` = longest × 1.1, rounded
-up; `t_rf_off` = 98 750 µs − `t_settle`, mode 1, no key if that is not above 0). So
-`MEASURED_SETTLE_US` takes the longest measured time, **not** the `t_settle_us` of `value` or the
-P-RF-2 bytes of `encoded`. Putting ctl's `t_settle` in would add the 10 % twice. The two routes
-meet in a check: `provisional_rf::timing(MEASURED_SETTLE_US, None)` must equal
-`calset::relay_timing` of the file's `encoded` P-RF-2 and P-RF-3. The test
-`the_measurement_build_s_provisional_timing_is_0_7_s_encoded_pair` shows this for a sample. In the
-same commit, compare the built constants with the file once more: the new `t_settle` and
-`t_rf_off` against `value`, and the closed bands against `chain_a_bit`. (ctl's rfpath.rs says "fw
-builds `encoded` in unchanged". The firmware builds the measured time and derives the same bytes;
-either way the timing is the same.)
+`crates/radio/tests/ctl_encodings.rs` pins this route with a sample.
+`provisional_rf::relays_with(&[], Some(&p_rf_2), Some(&p_rf_3))` gives exactly the timing of
+`calset::relay_timing` on 0.7's two encoded values (`the_measurement_build_takes_0_7_s_encoded_pair_unchanged`).
+In the commit that builds the values in, compare them with the file once more: the bytes against
+`encoded`, and the closed bands against `chain_a_bit`.
 
-A P-RF-2 held by the stored set takes the place of the provisional `t_settle` (0123 point 2;
-`timing_of_set`, `held_value`).
-
-**Not wired yet (fw-m2, 2026-12-06).** `provisional_rf::timing_of_set` has no caller. The board
-sets the key path's relays only from `calset::relays_of_set` (`p2.rs`, at every calibration
-change), and that needs `BUILD_P_RF_3`, which is `None` in every build. A measurement build with
-0.7's values built in would therefore still have no relays, `rf_path_ready` false, and refuse
-every key. Before the reflash of step 3b, a measurement build needs the relays from
-`provisional_rf::timing_of_set` with `relays::RX_UNKNOWN` (0123's "the board calls `set_relays`").
-Its host test should show that a key is refused before the values are in and waits for the settle
-after. `CHAIN_A_BIT` is wired: `mgmt::write::closed_bands` closes every band without a confirmed
-bit (`provisional_rf::closed_mask`).
+**Wired (b4bc809).** In a measurement build, `p2.rs` sets the key path's relays at start and at
+every calibration change from `provisional_rf::relays_of_set`. That uses the timing of a P-RF-2
+held by the stored set (0123 point 2; `calset::held_value`), else 0.7's `P_RF_2`, with `P_RF_3`,
+from `relays::RX_UNKNOWN`. Until both constants are built in, it is the release route
+(`calset::relays_of_set`, which needs `BUILD_P_RF_3`), so there are no relays and every key is
+refused. A broken value or a pair above 98.75 ms also gives no relays (`calset::relay_timing`).
+`CHAIN_A_BIT` closes every band without a confirmed bit (`mgmt::write::closed_bands`,
+`provisional_rf::closed_mask`).
 
 **Guards:**
 - The module and its constants exist only with the feature `measurement` (`radio/src/lib.rs`). A
   release has none of its code (`board/check-no-test-text.py` on every image of `out/`).
-- Tests: `the_provisional_timing_is_the_measured_settle_plus_10_percent_and_the_rest_of_98_75_ms_as_guard_0123`
-  (the 10 %, the 98.75 ms bound, no overflow, the set's P-RF-2 first),
+- Tests: `the_measurement_build_s_relays_come_from_0_7_s_encoded_pair_unchanged_and_a_key_waits_their_settle_0123`
+  (the pair taken unchanged, the set's P-RF-2 first, a key waiting for the settle),
   `a_band_keys_only_with_its_confirmed_chain_a_bit_0123` (bits 0-6 only, bit 7 never),
   `under_the_measurement_flag_50_mhz_has_the_flag_s_cap_and_is_closed_only_by_c3_or_its_chain_a_bit_0128`,
-  and the boundary tests of e91fb21.
+  and the chain A bit 6 boundary test of e91fb21.
 - `build.sh` runs the measurement build's host tests and builds it as a check
   (`cargo test -p g7250-safety --features measurement`, the same for `g7250-radio`).
 - The measurement build still keys nothing while `BoardRf::key` writes no key sequence (the first
