@@ -499,7 +499,8 @@ impl Mgmt {
                 Some(st::SESSION_RUNS)
             } else if armed_or_keyed {
                 Some(st::ARMED)
-            } else if r.meas_flag() || payload[1] > 1 || (payload.len() == 5 && payload[1] != 0) {
+            } else if r.meas_flag() || r.faults.in_fault() || payload[1] > 1 || (payload.len() == 5 && payload[1] != 0) {
+                // 6e087db: 48 while SAFETY_STATE is 1 (fault) as well; nothing driven
                 Some(st::INVALID_CONFIG)
             } else {
                 None
@@ -678,17 +679,20 @@ impl Mgmt {
                 if frame == 0 && tr == 0 && payload.len() == 2 {
                     r.rf_test_end(&format!("frame 0, T/R 0 by {}", rx.src));
                 } else {
+                    // 6e087db: the latch values as the next entry
+                    let latches = (payload.len() == 5).then(|| [payload[2], payload[3], payload[4]]);
                     r.rf_test = Some((frame, tr, r.now));
-                    let mut line = format!("rf-path test: frame 0x{frame:02x} tr {tr} source {}", rx.src);
-                    if payload.len() == 5 {
+                    if let Some(v) = latches {
                         for i in 0..3 {
-                            r.hw.atu_latches[i] = payload[2 + i];
+                            r.hw.atu_latches[i] = v[i];
                             r.hw.atu_strobes[i] += 1;
                         }
                         r.rf_latches_written = true;
-                        line += &format!(" latches 0x{:02x} 0x{:02x} 0x{:02x}", payload[2], payload[3], payload[4]);
                     }
-                    r.logf(&line);
+                    r.logf(&format!("rf-path test: frame 0x{frame:02x} tr {tr} source {}", rx.src));
+                    if let Some(v) = latches {
+                        r.logf(&format!("rf-path test latches 0x{:02x} 0x{:02x} 0x{:02x}", v[0], v[1], v[2]));
+                    }
                 }
                 (st::OK, up_us.to_be_bytes().to_vec(), None)
             }

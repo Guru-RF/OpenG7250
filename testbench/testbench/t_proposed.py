@@ -1438,8 +1438,9 @@ def t_a1_109(ctx: Ctx):
     cleared and no session, and its reply carries the uptime. During the test state the TX path check raises no
     TX_PATH_NOT_BLOCKED for the T/R lines and PA10 it sets, but still judges PB14 low and the bias DAC at 0. The outputs
     return to their Table A3-6b levels 2 s after the last command, at frame 0 with T/R state 0, and at a session start.
-    It is refused with 57 in a session, 50 while armed, 48 under the flag and 17 for a wrong length (Table A1-2; Annex
-    P "Measurement build"; Table A3-6b; 0125). The outputs are read with hw.observe."""
+    It is refused with 57 in a session, 50 while armed, 48 under the flag, 48 while SAFETY_STATE is 1 (fault, no output
+    driven; 6e087db) and 17 for a wrong length (Table A1-2; Annex P "Measurement build"; Table A3-6b; 0125). The
+    outputs are read with hw.observe."""
     from .core import radio_wait
     from .t_m3_faults import FAULT_CODE
     from .t_update import secret, updating
@@ -1487,6 +1488,7 @@ def t_a1_109(ctx: Ctx):
         if ctx.eq("the measurement flag set (5 W, drive cap 25)", code, 0):
             ctx.eq("under the flag: 48", st(u.req("RF_PATH_TEST", b"\x04\x01")), 48)
         meas_flag(u, 0)
+    in_fault(ctx, s, st)
     ctx.part("50 while armed: an armed owner always has a P2 session, so 57 comes first (Table A1-3)")
     if "gpio.force" not in ctx.endpoint.get("fixtures", []):
         ctx.part("'still judges PB14 low and the bias DAC at 0': a forced PB14 or bias DAC during the test state needs "
@@ -1494,6 +1496,32 @@ def t_a1_109(ctx: Ctx):
 
 
 LATCHES = ("PD13", "PG2", "PG5")  # the ATU latch strobes, in RF_PATH_TEST's order (0127)
+
+
+def in_fault(ctx, s: bytes, st):
+    """T-A1-109 (6e087db): while SAFETY_STATE is 1 (fault), RF_PATH_TEST gets 48 and drives nothing. The fault: a
+    processor watchdog reset, seen at the start as WDT_RESET_AT_START (class 1, A3.5); asked with no session (57 comes
+    first), then SAFETY_STATE read in a session; a power cycle ends it (t_m3_faults.leave)."""
+    from .t_m3_faults import SAFETY_STATE
+    from .t_update import updating
+    label = "while SAFETY_STATE is 1 (a fault)"
+    if not all(f in ctx.endpoint.get("fixtures", []) for f in ("reset.wdt", "power.cycle", "sensor.set")):
+        ctx.part(f"{label}: 48 not judged: needs reset.wdt, power.cycle and sensor.set")
+        return
+    from .p2 import wait_reachable
+    ctx.fixture("reset.wdt")
+    wait_reachable(ctx, "a watchdog reset")
+    try:
+        with updating(ctx, s, restart_at_end=False) as u:
+            ctx.eq(f"{label}: 48", st(u.req("RF_PATH_TEST", b"\x41\x01")), 48)
+        tr, pa10, frame = rf_outputs(ctx)[:3]
+        ctx.eq(f"{label}: nothing driven (receive levels, PA10 disabled)", (tr, pa10), (RX_LEVELS, 0))
+        with Host(ctx.net) as h:
+            session(h)
+            ctx.eq(f"{label}: the setup: SAFETY_STATE 1 after the watchdog reset", read(h, SAFETY_STATE), 1)
+            h.stop()
+    finally:
+        leave(ctx)
 
 
 def latch_obs(ctx) -> tuple[dict, dict | None, dict]:
@@ -1548,10 +1576,10 @@ def t_a1_111(ctx: Ctx):
                 ctx.eq("the three values latched in PD13, PG2, PG5", [v1.get(k) for k in LATCHES], list(values))
             ctx.eq("PB14 stays low", (o.get("pa_dac") or {}).get("reset_PB14"), 0)
             texts = [t for _, _, t in read_log(u.c, first)]
-            want = " latches 0x5a 0xa5 0x0f"
-            ctx.check("the log names the three values (A1.7: 'rf-path test: frame 0x00 tr 0 source ... latches ...')",
-                      any(t.startswith("rf-path test: frame 0x00 tr 0 source ") and t.endswith(want) for t in texts),
-                      f"{texts[-4:]}")
+            at = next((i for i, t in enumerate(texts) if t.startswith("rf-path test: frame 0x00 tr 0 source ")), None)
+            ctx.check("the log names the three values: 'rf-path test: frame 0x00 tr 0 source ...', then as the next "
+                      "entry 'rf-path test latches 0x5a 0xa5 0x0f' (A1.7; 6e087db)",
+                      at is not None and texts[at + 1:at + 2] == ["rf-path test latches 0x5a 0xa5 0x0f"], f"{texts[-4:]}")
         radio_wait(ctx, 2.3)  # the test state ends 2 s after the last command
         o = latch_obs(ctx)[2]
         pins = o.get("pins") or {}

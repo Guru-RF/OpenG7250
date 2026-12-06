@@ -973,7 +973,9 @@ fn rf_path_test_latches_0127() {
     assert_eq!((r.status, r.p.len()), (st::OK, 8));
     assert!(b.r.rf_test.is_some(), "frame 0 in the 5-byte form is a test state");
     assert_eq!((b.r.hw.atu_strobes, b.r.hw.atu_latches), ([1, 1, 1], [0x5A, 0xA5, 0x0F]));
-    assert!(b.r.log.iter().any(|e| e.2.ends_with(" latches 0x5a 0xa5 0x0f") && e.2.starts_with("rf-path test: frame 0x00 tr 0 source ")));
+    // 6e087db: the latch values as the next entry
+    let i = b.r.log.iter().position(|e| e.2.starts_with("rf-path test: frame 0x00 tr 0 source ")).expect("logged");
+    assert_eq!(b.r.log[i + 1].2, "rf-path test latches 0x5a 0xa5 0x0f");
     b.t += 2 * S + S / 10;
     b.r.tick(b.t);
     assert!(b.r.rf_test.is_none(), "ended 2 s after the last command");
@@ -985,4 +987,19 @@ fn rf_path_test_latches_0127() {
     b.r.tick(b.t);
     assert!(!b.r.rf_latches_written, "a start clears it");
     assert_eq!(b.r.hw.atu_latches, [0x5A, 0xA5, 0x0F], "kept over a reset without power loss");
+}
+
+/// 6e087db: RF_PATH_TEST gets 48 while SAFETY_STATE is 1 (fault) and drives nothing: a fault entry ends the test
+/// state, and none starts while the fault holds.
+#[test]
+fn rf_path_test_in_a_fault_6e087db() {
+    use g7250_refmodel::codes::mgmt::RF_PATH_TEST;
+    let mut b = Bench::new(Config { measurement_build: true, ..Config::default() });
+    assert_eq!(b.req(A, RF_PATH_TEST, &[0x42, 0, 1, 2, 3]).status, st::OK);
+    let mut out = Vec::new();
+    b.r.enter_fault(g7250_refmodel::safety::code::WDT_RESET_AT_START, &mut out);
+    assert!(b.r.rf_test.is_none(), "a fault entry ends the test state");
+    assert_eq!(b.req(A, RF_PATH_TEST, &[0x41, 1]).status, st::INVALID_CONFIG, "48 while SAFETY_STATE is 1");
+    assert_eq!(b.req(A, RF_PATH_TEST, &[0, 0, 7, 7, 7]).status, st::INVALID_CONFIG);
+    assert!(b.r.rf_test.is_none() && b.r.hw.atu_strobes == [1, 1, 1], "nothing driven");
 }

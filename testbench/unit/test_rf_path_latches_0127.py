@@ -27,10 +27,10 @@ class Fake:
                 self.strobes = [n + 1 for n in self.strobes]
                 self.latched = list(vals)
                 self.locked = self.broken != "arms"
-                if len(payload) == 5 and self.broken != "no-values-logged":
-                    line += " latches " + " ".join(f"0x{v:02x}" for v in vals)
             self.state = (payload[0], payload[1])
             self.log.append(line)
+            if len(payload) == 5 and self.broken != "no-values-logged":  # the next entry (6e087db)
+                self.log.append("rf-path test latches " + " ".join(f"0x{v:02x}" for v in payload[2:5]))
             return {"status": 0, "payload": bytes(8)}
         if cmd == "SET_MEASUREMENT_FLAG":
             self.flag = payload[:4] != bytes(4)
