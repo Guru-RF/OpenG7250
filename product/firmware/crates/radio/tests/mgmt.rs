@@ -2145,7 +2145,14 @@ fn rf_path_test_statuses_test_state_and_its_ends_0125() {
     assert_eq!(authed(&mut w, &mut s, HOST, 125, Command::RfPathTest, &[0x41, 0], 12500).0, Status::UpdateInProgress);
     w.up.began = false;
     w.p2 = false;
+    // An unconfirmed trial boot is an update in progress too (A1.8 "No update during a trial
+    // boot", 0043; spec 86336b5): 58, nothing driven (the board's in_progress: stager or trial).
+    w.up.trial = true;
+    assert_eq!(authed(&mut w, &mut s, HOST, 126, Command::RfPathTest, &[0x41, 0], 12600).0, Status::UpdateInProgress);
+    assert_eq!(authed(&mut w, &mut s, HOST, 127, Command::RfPathTest, &[0, 0, 1, 2, 3], 12700).0, Status::UpdateInProgress);
+    w.up.trial = false;
     assert_eq!(w.rf_log.len(), n + 1, "nothing driven by a refusal");
+    assert!(w.rf_latches.is_empty());
     // Each test state is logged (A1.7) as "rf-path test: frame 0x<hh> tr <t> source <a>:<p>"
     // (spec c54361a); the spec names no line for its end.
     let log = w.call(&mut s, HOST, &req(130, Command::ReadLog, &[0, 0, 0, 0]), 13000).unwrap().2;
