@@ -175,7 +175,7 @@ a proposed decision, 0127; point 3, a HIS 90 row asked of the RE side; point 1, 
 - `analysis/his-questions-transmit-2026-11-30.md`, question 4, names "protocol 5" for the drive
   mapping per band. That is protocol 6.2 (P-PWR-1); protocol 5 is P-PWR-2.
 
-### 4.5 How the measurement build is flashed (fw-m2's end-to-end check; proposal)
+### 4.5 How the measurement build is flashed (fw-m2's end-to-end check; (a1), agreed by fw)
 
 `build.sh --measurement-image` writes an image for slot A only, and the boot stage starts the
 boot record's active slot (A1.8 "Boot stage"). If an earlier install left slot B active, a
@@ -190,21 +190,33 @@ and Annex P says a measurement build is never confirmed as a trial (A1.8). An un
 
 So it could run none of the protocols. That is the spec basis for fw-m2's rule.
 
-**Proposal (a1), for fw and ctl:**
-- `build.sh --measurement-image` builds the measurement image for both slots, each linked for its
-  slot, as an update package is.
-- Before the SWD flash, with this firmware running, the bench reads the running slot (`IDENTIFY`
-  tag 23; A1.8) and flashes the image linked for that slot. The boot record is not touched. The
-  other slot keeps the release image as the fallback of A1.8 "Boot-stage refusals".
-- Right after the first install (A1.8a item 9), slot A is active.
-- After the flash, the preflight shows the version string ending in `-measure` and the same
-  running slot.
-- After the radio days, a release returns through install as an update into the other slot.
+**The route, (a1)** (fw, 2026-12-06: the boot record holds no digest or version of the image, so
+a valid image written over the running slot starts as that slot's image and the record stays as
+it is):
+1. Before the flash, with this firmware running: read the running slot (`IDENTIFY` tag 23), and
+   check that no trial is pending and no staging is open (`IDENTIFY` tag 9 and the update state
+   idle). With a trial pending, the next start could pick the other slot.
+2. SWD-write only that slot's range (slot A or slot B of fw's layout), never the store or the
+   boot stage. Read it back and verify it against the image's `SHA256SUMS`.
+3. After the reset: `IDENTIFY` tag 23 names the same slot, the version string ends in `-measure`,
+   and the start log holds fw's lines "measurement build: P-RF-2 ... P-RF-3 ..." and "measurement
+   build: chain A bits ..." (fw 0bb3282), which show that the 0.7 values run. For the keying
+   build of step 3c, the same route, with its start lines showing the 3b values.
+4. Back to the release: the same SWD write with that slot's release image of the same release.
+   The other slot keeps the release all along, but it starts only if the running slot's image is
+   refused (A1.8 "Boot-stage refusals"), not by itself.
 
-Alternatives:
-- (a2) an SWD step that writes the boot record to make slot A active. Rejected as the default:
-  the record's layout is the firmware's own, and a hand-written record risks the "neither slot
-  passes" path (A1.8 "Boot-stage refusals").
+Right after the first install (A1.8a item 9), with no boot record, the boot stage picks slot A.
+
+`build.sh` then emits both slot images of the measurement build (slot B as for the release: the
+same build sealed for slot B), both checked and in `SHA256SUMS`: a small change, owner chosen by
+openg7250 (`build.sh` last changed in fw-m2's cb495f6).
+
+Not chosen:
+- (a2) an SWD write of the boot record to make slot A active. The record is an entry in the
+  log-structured store (sequence number and CRC, moved by compaction), not a fixed flash word, and
+  the calibration set lives in the same store: a hand-written entry could lose the record or the
+  store (fw).
 - (a3) a measurement `.g7pk` through install. Ruled out above.
 
-fw's view decides between (a1) and (a2). Neither changes the spec.
+Neither changes the spec.
