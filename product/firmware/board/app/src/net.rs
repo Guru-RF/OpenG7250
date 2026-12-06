@@ -770,7 +770,10 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     // The transmit ranges of the configured region (A1.6 C-6).
     p2.key.set_region(crate::mgmt_init::region_from_config(&mgmt.config));
     p2.key.set_closed_bands(g7250_radio::mgmt::write::closed_bands(&mgmt.config)); // 0084 (a)
-    p2.key.set_band_limits(g7250_radio::record::band_limits_mw(&mgmt.config));
+    // With the measurement flag's cap in force: a configuration write under the flag keeps it
+    // (0105 item 4; key_band_limits).
+    let flag = p2.key.measurement();
+    p2.key.set_band_limits(g7250_radio::mgmt::write::key_band_limits(&mgmt.config, flag));
     p2.regs.set_persistent_tx_time(g7250_radio::record::max_tx_time_ms(&mgmt.config)); // C-3 tag 7 (A3.4 rule 2)
     p2.regs.set_persistent_fwd_power(g7250_radio::record::band_limits_mw(&mgmt.config)); // C-3 tag 8 (A3.4 rule 2; 0118)
     // Management channel on socket 7 (A1.2, A1.3), after DHCP has given the socket back.
@@ -1369,7 +1372,10 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // A SET_CONFIG or FACTORY_RESET may have changed the region (A1.6 C-6).
                     p2.key.set_region(crate::mgmt_init::region_from_config(&mgmt.config));
                     p2.key.set_closed_bands(g7250_radio::mgmt::write::closed_bands(&mgmt.config)); // 0084 (a)
-                    p2.key.set_band_limits(g7250_radio::record::band_limits_mw(&mgmt.config));
+                    // With the measurement flag's cap in force: a configuration write under the flag keeps it
+                    // (0105 item 4; key_band_limits).
+                    let flag = p2.key.measurement();
+                    p2.key.set_band_limits(g7250_radio::mgmt::write::key_band_limits(&mgmt.config, flag));
                     p2.regs.set_persistent_tx_time(g7250_radio::record::max_tx_time_ms(&mgmt.config)); // C-3 tag 7 (A3.4 rule 2)
                     p2.regs.set_persistent_fwd_power(g7250_radio::record::band_limits_mw(&mgmt.config)); // C-3 tag 8 (A3.4 rule 2; 0118)
                     // 0105: the measurement flag of this request, in a measurement build only.

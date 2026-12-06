@@ -346,6 +346,24 @@ fn no_gpio_by_port_and_pin_from_outside_the_safe_state_crate_and_no_gpio_block_b
 }
 
 #[test]
+fn the_key_path_s_band_limits_are_set_only_with_the_measurement_cap_in_force() {
+    // 0105 item 4: the measurement flag's power cap is a persistent C-3 power limit on every band,
+    // held in the key path's band limits alone. Every setting of them in board code goes through
+    // g7250_radio::mgmt::write::key_band_limits with the flag in force: a SET_CONFIG under the
+    // flag (allowed in a session; it drops the arm) reset them to the uncapped persistent limits,
+    // and measurement::sync, with the flag unchanged, did not set the cap again.
+    let mut n = 0;
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if path.contains("/board/") && code.contains("set_band_limits(") {
+            n += 1;
+            assert!(code.contains("key_band_limits("), "{} sets the key path's band limits past the measurement cap: {code}", f.display());
+        }
+    }
+    assert!(n >= 3, "the start, a management request and the flag's sync set them");
+}
+
+#[test]
 fn every_task_is_spawned_once() {
     // A task pool holds one task: a second spawn of the same task returns an error, and its
     // unwrap panics at start (fw-42b4f68 spawned tx_path twice, so it never got past start).

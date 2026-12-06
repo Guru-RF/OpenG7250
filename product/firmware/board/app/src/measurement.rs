@@ -42,7 +42,7 @@ pub fn sync(p2: &mut crate::p2::P2, server: &mut Server<g7250_board::logmem::Mem
     if p2.key.measurement().is_some() && !p2.tx.measurement_active() {
         server.clear_measurement();
         p2.key.set_measurement(None);
-        p2.key.set_band_limits(g7250_radio::record::band_limits_mw(config));
+        p2.key.set_band_limits(g7250_radio::mgmt::write::key_band_limits(config, None));
         p2.measurement_flag_cleared(); // 0124 (a): the DUC FIFO emptied
         g7250_board::println!("app: measurement flag cleared (session end or fault)");
         return;
@@ -57,13 +57,6 @@ pub fn sync(p2: &mut crate::p2::P2, server: &mut Server<g7250_board::logmem::Mem
     if flag.is_none() {
         p2.measurement_flag_cleared(); // 0124 (a): cleared by command, the DUC FIFO emptied
     }
-    let mut limits = g7250_radio::record::band_limits_mw(config);
-    if let Some((cap, _)) = flag {
-        // The power cap as a persistent C-3 power limit on every band, never above the band's
-        // maximum (0105 item 4): 50 MHz stays at 0 W until P-PWR-2.
-        for (i, l) in limits.iter_mut().enumerate() {
-            *l = (*l).min(g7250_radio::mgmt::write::measurement_band_cap(cap, i));
-        }
-    }
-    p2.key.set_band_limits(limits);
+    // The power cap as a persistent C-3 power limit on every band (0105 item 4; key_band_limits).
+    p2.key.set_band_limits(g7250_radio::mgmt::write::key_band_limits(config, flag));
 }

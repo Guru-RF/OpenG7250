@@ -110,6 +110,26 @@ pub fn measurement_band_cap(cap_mw: u32, band: usize) -> u32 {
     crate::record::TX_BANDS.get(band).map_or(0, |b| cap_mw.min(b.2 as u32 * 100))
 }
 
+/// The forward-power limits the key path holds, mW PEP per `tx_band` entry
+/// (`KeyPath::set_band_limits`): the persistent limits ([`crate::record::band_limits_mw`]) and, in
+/// a measurement build under the flag `Some((power cap, drive cap))`, the power cap as a
+/// persistent C-3 power limit on every band ([`measurement_band_cap`]; 0105 item 4). Every setting
+/// of the key path's limits goes through here with the flag in force, so a configuration write
+/// under the flag keeps the cap (crates/layout/tests/forbidden.rs). A release build has no flag.
+pub fn key_band_limits(config: &[u8], flag: Option<(u32, u8)>) -> [u32; crate::record::TX_BANDS.len()] {
+    #[allow(unused_mut)]
+    let mut l = crate::record::band_limits_mw(config);
+    #[cfg(feature = "measurement")]
+    if let Some((cap, _)) = flag {
+        for (i, x) in l.iter_mut().enumerate() {
+            *x = (*x).min(measurement_band_cap(cap, i));
+        }
+    }
+    #[cfg(not(feature = "measurement"))]
+    let _ = flag;
+    l
+}
+
 /// The request holds a C-3 item (A1.6 C-3: tags 7 to 10).
 fn has_c3(c: &Config) -> bool {
     c.max_tx_time_ms.is_some() || c.band_limit.iter().any(|l| l.is_some()) || c.swr_s2_x100.is_some() || c.pa_temp_t3.is_some()
@@ -825,6 +845,26 @@ mod tests {
         let mut b = [0u8; 256];
         let n = c.encode(&mut b).unwrap();
         b[..n].to_vec()
+    }
+
+    #[test]
+    fn the_key_path_s_limits_hold_the_measurement_cap_over_the_persistent_ones_0105() {
+        let mut c = Config::factory();
+        c.band_limit[4] = Some(30);
+        let cfg = enc(&c);
+        let persistent = crate::record::band_limits_mw(&cfg);
+        assert_eq!(key_band_limits(&cfg, None), persistent, "no flag: the persistent limits");
+        assert_eq!(key_band_limits(&[0xFF; 3], None), [0; crate::record::TX_BANDS.len()], "fail closed");
+        #[cfg(feature = "measurement")]
+        {
+            let l = key_band_limits(&cfg, Some((5_000, 25)));
+            assert_eq!(l[0], 5_000, "1.8 MHz: the cap under its 100 W");
+            assert_eq!(l[4], 3_000, "14 MHz: its 3 W C-3 limit under the cap");
+            assert_eq!(l[9], 0, "50 MHz: 0 W until P-PWR-2");
+            assert_eq!(key_band_limits(&[0xFF; 3], Some((5_000, 25))), [0; crate::record::TX_BANDS.len()]);
+        }
+        #[cfg(not(feature = "measurement"))]
+        assert_eq!(key_band_limits(&cfg, Some((5_000, 25))), persistent, "a release build has no flag");
     }
 
     #[test]
