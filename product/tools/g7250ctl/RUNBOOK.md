@@ -80,7 +80,7 @@ out of every `--freq` of the keyed steps.
 | 3b | Unkeyed RF-path checks (spec step 0, 0.7; 0123): the filter bit per band, relay settle, guard time; then fw builds the values into the measurement build, which is flashed | none: relays driven unkeyed, no drive, bias 0 | measurement, flag cleared | `measure rfpath HOST --step filter`, then `--step settle` (`RF_PATH_TEST`, 0125; each first with `--dry-run`), with the generator and the scope; then `--step atu` (the ATU latches, 0127; DC power removed after it, before any keyed step) and `--step send` (a passive probe on SEND); then `--step record --out-dir 3b` | phase 5a |
 | - | **Before step 4** | - | - | all three hold: P-SYS-1 shown or mitigated (0093); ON8ST's go for keying (E-GO); the HIS pin facts fw's key sequence needs (E-PINS: SEND, the chain B TX bits, the transmit enable, PA10; step 1a feeds them, through the HIS) | phase 6 |
 | 4 | P-PWR-5 bias (6.1) | keyed, zero I&Q | measurement, cap 5 W | `measure pwr --key --measurement --section 6.1 --amplitude 0 --drive N` (N the drive cap in force; 2 s keys), with `calibration add --entry P-PWR-5=...` between keyed steps (a measurement build keys with the stored P-PWR-5, 0112); the bench current per step typed into `bias.csv`; `measure pwr5-file` after step 5, with `--psen3` (6.1-b) | phase 6 |
-| 5 | P-SEN-3 leakage (4) | keyed, zero I&Q | measurement, cap 5 W | `measure sensors-log --out p-sen-3.csv --label 4.1-B` beside each band's key, `--label 4.2` unkeyed, `--label 4.3 --seconds 600`, each after the first with `--append`; the analyser and scope readings typed into their files; step 5's decays per unkey into `measure rf3-file` (P-RF-3 mode 0, board) | phase 6 |
+| 5 | P-SEN-3 leakage (4) | keyed, zero I&Q | measurement, cap 5 W | `measure sensors-log --out p-sen-3.csv --label 4.1-B` beside each band's key (`measure pwr --key --measurement --section 4.1 --amplitude 0 --drive N --key-ms 10000`, N the drive cap in force), `--label 4.2` unkeyed, `--label 4.3 --seconds 600`, each after the first with `--append`; the analyser and scope readings typed into their files; step 5's decays per unkey into `measure rf3-file` (P-RF-3 mode 0, board) | phase 6 |
 | 6 | P-PWR-1 and P-SEN-1 power to 5 W (6.2, 2.3) | keyed | measurement, cap 5 W | `measure pwr --key --power-limit-mw 5000 --drive-cap 25 --meter --section 6.2` twice, and `--section 2.3` | phase 6 |
 | 7 | Detector kind, reverse power (2.4, 2.5) | keyed | measurement | `measure pwr --key --section 2.4-cw`, `--section 2.4-two_tone --signal two-tone`, `--section 2.5 --load-ohm 25`, `--load-ohm 100` | phase 6 |
 | 8 | P-PWR-1 and P-SEN-1 to the band maximum (6.2, 2.3) | keyed | measurement, cap raised step by step | step 6 again at each cap, `--power-limit-mw` and `--drive-cap` the caps in force | phase 6 |
@@ -510,7 +510,9 @@ Annex P are measured in a measurement build, under its flag. The phase needs:
   `--section 2.4-cw`, then `--section 2.4-two_tone --signal two-tone`. The wattmeter must show
   the same PEP for both. Each CSV goes to `measure sen1-file` as a `--power` of its own
   (repeatable).
-- **P-SEN-3 (protocol 4):** keyed with all-zero DUC samples at full drive for 10 s per band, with
+- **P-SEN-3 (protocol 4):** keyed with all-zero DUC samples at full drive (the drive cap in force)
+  for 10 s per band (`measure pwr --key --measurement --section 4.1 --amplitude 0 --drive N
+  --key-ms 10000 --freq HZ`), with
   `g7250ctl measure sensors-log HOST --out p-sen-3.csv --label 4.1-0 --seconds 10` beside it
   (here band 0; `4.1-1` for band 1, and so on; at least 20 words). Then `--label 4.2` unkeyed,
   and `--label 4.3 --seconds 600` unkeyed for check 4-c. Every run after the first adds to the

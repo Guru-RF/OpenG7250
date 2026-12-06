@@ -210,6 +210,10 @@ ON8ST accepted 0084-0115 as the answer sheet recommended. In ctl:
 - **6.1, the PA bias key:** `measure pwr --key --section 6.1` keys all-zero DUC samples
   (`--amplitude 0` exactly) at the drive cap in force, 2 s per key. No power file takes its rows
   (openg7250's (a), spec ee10ae5a; this commit).
+- **4.1, protocol 4 step 1's key:** `measure pwr --key --section 4.1` keys all-zero DUC samples
+  at the drive cap in force, up to 10 s per key (`--key-ms 10000`), the only section above 2 s.
+  The session's `MAX_ZERO_IQ_KEY` (10 s) applies to amplitude 0 only (openg7250's (a); this
+  commit).
 - **The unkey of a keyed step:** PA enable is cleared 150 ms after the PTT release, longer than
   t_rf_off's bound (98.75 ms), with the session kept going meanwhile. Cleared straight after the
   release, it reached tb's model (ce76020) while the radio still counted as keyed, and every key

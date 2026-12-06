@@ -77,13 +77,21 @@ pub const FIRST_DRIVE_MAX: u8 = 25;
 
 /// The sections of the protocols file a keyed sweep can log; `2.4-two_tone` keys the two-tone
 /// signal, `5` (P-PWR-2) either (its under-voltage steps key CW and a two-tone; spec a4bceb42),
-/// `6.1` (the PA bias) keys zero I&Q (`ZERO_IQ_SECTIONS`), every other one CW.
-pub const SECTIONS: [&str; 7] = ["2.3", "2.4-cw", "2.4-two_tone", "2.5", "6.2", "5", "6.1"];
+/// `6.1` (the PA bias) and `4.1` (protocol 4 step 1) key zero I&Q (`ZERO_IQ_SECTIONS`), every
+/// other one CW.
+pub const SECTIONS: [&str; 8] = ["2.3", "2.4-cw", "2.4-two_tone", "2.5", "6.2", "5", "6.1", "4.1"];
 
 /// The sections that key all-zero DUC samples (openg7250's choice (a), 2026-12-06; spec
-/// ee10ae5a): `6.1`, a PA bias current read with no signal. The PTT and the arm are as in any
+/// ee10ae5a): `6.1`, a PA bias current read with no signal, and `4.1`, protocol 4 step 1's key
+/// per band with `measure sensors-log --label 4.1-B` beside it. The PTT and the arm are as in any
 /// keyed step, and the samples stream for the whole key (B10.5); no power file takes their rows.
-pub const ZERO_IQ_SECTIONS: [&str; 1] = ["6.1"];
+pub const ZERO_IQ_SECTIONS: [&str; 2] = ["6.1", "4.1"];
+
+/// The longest key per step in ms: 10 s in section 4.1 (protocol 4 step 1: 10 s per band; within
+/// 0.2's 30 s of continuous TX), 2 s in every other section (openg7250, 2026-12-06).
+pub fn max_key_ms(section: &str) -> u64 {
+    if section == "4.1" { 10_000 } else { 2_000 }
+}
 
 /// The rules of a zero-I&Q section: `--amplitude 0` exactly (no other amplitude is keyed in it),
 /// and every drive at the drive cap in force (the drive in force, 0085), one per frequency.
@@ -642,6 +650,9 @@ mod tests {
         assert!(zero_iq_rule("6.1", 0.0, &[10], Some(25)).unwrap_err().contains("one --drive 25"));
         assert!(zero_iq_rule("6.1", 0.0, &[10, 25], Some(25)).unwrap_err().contains("one --drive 25"));
         assert!(zero_iq_rule("6.2", 0.5, &[10, 25], Some(25)).is_ok());
+        // 4.1 the same, with up to 10 s a key; every other section 2 s.
+        assert!(zero_iq_rule("4.1", 0.5, &[25], Some(25)).unwrap_err().contains("--section 4.1 keys zero I&Q only"));
+        assert_eq!((max_key_ms("4.1"), max_key_ms("6.1"), max_key_ms("6.2"), max_key_ms("5")), (10_000, 2_000, 2_000, 2_000));
         // 0128: under the flag, protocol 5 opens 50 MHz at the cap; other bands keep their maximum.
         let (open, i) = open_50mhz(&b, 5000);
         assert_eq!(i, Some(1));

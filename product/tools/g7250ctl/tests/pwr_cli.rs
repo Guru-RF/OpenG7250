@@ -20,7 +20,12 @@ fn a_keyed_sweep_needs_the_meter_and_a_section() {
         (&["--key", "--drive-cap", "25", "--power-limit-mw", "5000", "--meter", "--section", "2.3", "--signal", "two-tone"][..], "--signal two-tone is for --section 2.4-two_tone or 5 only"),
         (&["--key", "--drive-cap", "25", "--power-limit-mw", "5000", "--meter", "--section", "2.4-two_tone", "--signal", "two-tone", "--tone-spacing-hz", "9000"][..], "10 to 5000 Hz"),
         (&["--power-limit-mw", "100001"][..], "100001 is not in 1..=100000"),
-        (&["--section", "7.1"][..], "--section 7.1: one of 2.3, 2.4-cw, 2.4-two_tone, 2.5, 6.2, 5, 6.1"),
+        (&["--section", "7.1"][..], "--section 7.1: one of 2.3, 2.4-cw, 2.4-two_tone, 2.5, 6.2, 5, 6.1, 4.1"),
+        // 4.1 (protocol 4 step 1): zero I&Q, and the only section with keys above 2 s, up to 10 s.
+        (&["--key", "--drive-cap", "25", "--power-limit-mw", "5000", "--meter", "--section", "4.1", "--key-ms", "10000"][..], "--section 4.1 keys zero I&Q only: give --amplitude 0"),
+        (&["--key", "--drive-cap", "10", "--power-limit-mw", "5000", "--meter", "--section", "6.2", "--key-ms", "2001"][..], "--key-ms 2001: at most 2000 in --section 6.2"),
+        (&["--key", "--drive-cap", "10", "--power-limit-mw", "5000", "--meter", "--section", "6.1", "--amplitude", "0", "--key-ms", "3000"][..], "--key-ms 3000: at most 2000 in --section 6.1"),
+        (&["--key", "--drive-cap", "10", "--power-limit-mw", "5000", "--meter", "--section", "4.1", "--amplitude", "0", "--key-ms", "10001"][..], "10001 is not in 100..=10000"),
         // 6.1 (the PA bias) keys zero I&Q at the drive cap in force only.
         (&["--key", "--drive-cap", "25", "--power-limit-mw", "5000", "--meter", "--section", "6.1"][..], "--section 6.1 keys zero I&Q only: give --amplitude 0"),
         (&["--key", "--drive-cap", "25", "--power-limit-mw", "5000", "--meter", "--section", "6.1", "--amplitude", "0.1"][..], "give --amplitude 0 (it is 0.1)"),

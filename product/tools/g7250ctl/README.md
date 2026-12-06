@@ -986,10 +986,12 @@ its own confirmation.
     limits of the testbench's radio-day, a bench choice), before the first key or after the
     step; let the PA cool, then go on. The reading is in the `pa_temp_C` column. `--readings FILE` reads the lines from a file. `--key` needs one of them: the
     drive rises only after the wattmeter has been read (6.2).
-  - `--section 6.1` (the PA bias, protocol 6.1) keys all-zero DUC samples: it needs
-    `--amplitude 0` exactly and one `--drive`, the drive cap in force; each key is at most 2 s.
-    Its rows go into no power file (spec ee10ae5a).
-  - `--key` also needs `--section` (2.3, 2.4-cw, 2.4-two_tone, 2.5, 6.2, 5 or 6.1), and on each
+  - `--section 6.1` (the PA bias, protocol 6.1) and `--section 4.1` (protocol 4 step 1) key
+    all-zero DUC samples: they need `--amplitude 0` exactly and one `--drive`, the drive cap in
+    force. A key is at most 2 s, except in 4.1: up to 10 s (`--key-ms 10000`, the 10 s per band),
+    with `measure sensors-log --label 4.1-B` beside it. Their rows go into no power file (spec
+    ee10ae5a).
+  - `--key` also needs `--section` (2.3, 2.4-cw, 2.4-two_tone, 2.5, 6.2, 5, 6.1 or 4.1), and on each
     frequency the drives must rise, starting at 25 or below (10 % of full scale, 0105 item 4). A
     frequency whose band maximum is 0 W in the record (50 MHz until P-PWR-2) is not keyed, except
     under `--measurement` in `--section 5` (0128): then 50 MHz keys at the flag's cap, and needs

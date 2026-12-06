@@ -451,6 +451,25 @@ fn a_key_starts_the_stream_before_ptt_and_ends_with_ptt_and_pa_enable_clear() {
 }
 
 #[test]
+fn only_a_key_of_zero_samples_may_last_beyond_2_s() {
+    // Protocol 4 step 1 keys zero I&Q for 10 s per band (section 4.1); every other key stays at
+    // MAX_KEY.
+    let f = fake(ArmAnswer::Accept);
+    let mut s = Session::new(client(), f.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    let arm = s.arm(4, Duration::from_millis(500)).unwrap();
+    let permit = KeyPermit::grant(true, true, &arm).unwrap();
+    let long = Duration::from_millis(2_600);
+    let car = |amplitude| Carrier { duc_hz: 7_100_000, drive: 25, amplitude, duration: long, signal: Signal::Cw };
+    let zero = s.key_carrier(&permit, &car(0.0), &mut |_| {}).unwrap();
+    let cw = s.key_carrier(&permit, &car(0.1), &mut |_| {}).unwrap();
+    s.stop().unwrap();
+    assert!(zero >= long && zero < session::MAX_ZERO_IQ_KEY, "{zero:?}");
+    assert!(cw >= session::MAX_KEY && cw < long, "{cw:?}");
+    assert_eq!((session::MAX_KEY, session::MAX_ZERO_IQ_KEY), (Duration::from_secs(2), Duration::from_secs(10)));
+}
+
+#[test]
 fn a_two_tone_key_sends_two_equal_tones_continuous_over_the_packets() {
     use g7250ctl::measure::spectrum::strongest_tone;
     let f = fake(ArmAnswer::Accept);

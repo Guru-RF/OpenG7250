@@ -262,8 +262,9 @@ pub enum MeasureCmd {
         /// Key: transmit a carrier at every step. Without it nothing is keyed.
         #[arg(long)]
         key: bool,
-        /// Key time per step in ms (100 to 2000).
-        #[arg(long, default_value_t = 300, value_name = "MS", value_parser = clap::value_parser!(u64).range(100..=2000))]
+        /// Key time per step in ms: 100 to 2000, and up to 10000 in --section 4.1 (protocol 4
+        /// step 1, zero I&Q).
+        #[arg(long, default_value_t = 300, value_name = "MS", value_parser = clap::value_parser!(u64).range(100..=10_000))]
         key_ms: u64,
         /// Session limit on forward power, PEP, in mW (LIMIT_FWD_POWER, B8; at most 100000, the
         /// highest the radio takes). Needed with --key.
@@ -289,8 +290,9 @@ pub enum MeasureCmd {
         #[arg(long, value_name = "FILE")]
         readings: Option<PathBuf>,
         /// The protocols file section the rows belong to: 2.3, 2.4-cw, 2.4-two_tone, 2.5, 6.2, 5
-        /// or 6.1. Needed with --key; a dry run is "dry". 6.1 (the PA bias) keys zero I&Q only
-        /// (--amplitude 0) at the drive cap in force, and no power file takes its rows.
+        /// 6.1 or 4.1. Needed with --key; a dry run is "dry". 6.1 (the PA bias) and 4.1 (protocol 4
+        /// step 1) key zero I&Q only (--amplitude 0) at the drive cap in force, and no power file
+        /// takes their rows; 4.1 keys up to 10 s (--key-ms 10000).
         #[arg(long, value_name = "S")]
         section: Option<String>,
         /// The passing P-RF-path file (protocol 0.7). Needed to key 50 MHz in --section 5 under
@@ -953,6 +955,9 @@ fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
         return Err((exit::USAGE, "--amplitude is a fraction of full scale, 0 to 1".into()));
     }
     pwr::zero_iq_rule(section, a.amplitude, a.drives, a.drive_cap).map_err(|e| (exit::USAGE, e))?;
+    if a.key_ms > pwr::max_key_ms(section) {
+        return Err((exit::USAGE, format!("--key-ms {}: at most {} in --section {section} (10000 only in --section 4.1, protocol 4 step 1)", a.key_ms, pwr::max_key_ms(section))));
+    }
     if a.measurement {
         // 0105 item 4, before anything is sent: the power cap and the drive cap (--key, which
         // --measurement needs, has made both present).
@@ -1063,7 +1068,7 @@ fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
     };
     let plan = pwr::Plan {
         steps: &steps,
-        key_for: Duration::from_millis(a.key_ms).min(session::MAX_KEY),
+        key_for: Duration::from_millis(a.key_ms).min(if a.amplitude == 0.0 { session::MAX_ZERO_IQ_KEY } else { session::MAX_KEY }),
         amplitude: a.amplitude,
         window: Duration::from_secs_f64(a.window.max(0.05)),
         rest: Duration::from_secs_f64(a.rest.max(0.0)),

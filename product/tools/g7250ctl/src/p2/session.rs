@@ -8,7 +8,7 @@
 //! Safety: the PTT bit is set only by `key_carrier`, which takes a `KeyPermit`. Only
 //! `KeyPermit::grant` builds one, from the caller's explicit key flag, record `tx` bit 4 and an
 //! accepted arm; or `KeyPermit::grant_measurement` (0105), from the key flag, a
-//! measurement flag the host has just set, and an accepted arm. A key is capped at `MAX_KEY`. It ends with PTT clear and PA enable
+//! measurement flag the host has just set, and an accepted arm. A key is capped at `MAX_KEY` (`MAX_ZERO_IQ_KEY` for all-zero samples). It ends with PTT clear and PA enable
 //! clear on every path, also on an error, and dropping a `Session` unkeys and stops it.
 
 use std::collections::{BTreeMap, HashMap};
@@ -229,8 +229,12 @@ pub const EDGE_GAP: Duration = Duration::from_millis(30);
 /// asked for meanwhile goes out, merged with any other, in the packet sent after the wait.
 pub const HP_MIN_GAP: Duration = Duration::from_millis(1);
 
-/// The longest single key this client makes.
+/// The longest single key this client makes, but for a key of all-zero samples.
 pub const MAX_KEY: Duration = Duration::from_secs(2);
+
+/// The longest key of all-zero DUC samples: protocol 4 step 1 keys 10 s per band (`measure pwr
+/// --section 4.1`), within 0.2's 30 s of continuous TX. Only a carrier of amplitude 0 gets it.
+pub const MAX_ZERO_IQ_KEY: Duration = Duration::from_secs(10);
 
 /// From the PTT release to PA enable cleared: longer than the radio's longest wait for RF gone
 /// after an unkey (t_rf_off at most 98.75 ms, B10.5), so that the clear never ends a key itself.
@@ -564,12 +568,13 @@ impl Session {
         r.and(g)
     }
 
-    /// Transmit a carrier for `c.duration` (capped at `MAX_KEY`): PA enable, the I&Q stream
+    /// Transmit a carrier for `c.duration` (capped at `MAX_KEY`, or `MAX_ZERO_IQ_KEY` for
+    /// amplitude 0): PA enable, the I&Q stream
     /// started before the PTT edge (B10.5, B10.7), PTT, the stream paced at 1.25 ms a packet
     /// with a High Priority packet every `keepalive`, then the unkey. `each` sees every
     /// datagram from the radio meanwhile. Returns how long PTT was set.
     pub fn key_carrier(&mut self, _permit: &KeyPermit, c: &Carrier, each: &mut dyn FnMut(&Incoming)) -> io::Result<Duration> {
-        let duration = c.duration.min(MAX_KEY);
+        let duration = c.duration.min(if c.amplitude == 0.0 { MAX_ZERO_IQ_KEY } else { MAX_KEY });
         let amp = (c.amplitude.clamp(0.0, 1.0) * 8_388_607.0) as i32;
         self.hp.duc0 = packets::duc_word(c.duc_hz, &self.tx_ranges);
         self.hp.drive = c.drive;
