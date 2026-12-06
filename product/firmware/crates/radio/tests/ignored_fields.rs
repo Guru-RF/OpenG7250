@@ -97,3 +97,29 @@ fn ignored_high_priority_fields_are_no_rf_path_change_table_b7_2() {
     assert_eq!(f.state(), state);
     assert!(!f.unkeyed(), "nothing deferred");
 }
+
+#[test]
+fn ignored_duc_specific_fields_change_nothing_table_b10_1_t_b7_01() {
+    // T-B7-01, the Table B10-1 part: byte 4 (number of DACs), byte 5 bit [4] (sidetone), 6-8
+    // (sidetone level, frequency), 18-49 and 52-56 (reserved), 50-51 (line in, mic), 57-59 (RX
+    // step attenuators during TX: 59 until P-RF-4, 57-58 with one ADC) leave the settings as they
+    // are.
+    use g7250_safety::cw::DucSettings;
+    let mut base = std::vec![0u8; 60];
+    base[5] = 0x80 | 0x08 | 0x02; // break-in, iambic, CW select
+    base[9] = 20; // wpm
+    base[10] = 50; // weight
+    base[11..13].copy_from_slice(&300u16.to_be_bytes()); // hang
+    base[13] = 10; // RF delay
+    base[14..16].copy_from_slice(&192u16.to_be_bytes());
+    base[16] = 24;
+    base[17] = 8; // ramp
+    let want = DucSettings::parse(&base);
+    for (first, last, mask) in [(4usize, 4usize, 0xFFu8), (5, 5, 0x10), (6, 8, 0xFF), (18, 49, 0xFF), (50, 51, 0xFF), (52, 56, 0xFF), (57, 59, 0xFF)] {
+        let mut p = base.clone();
+        for b in &mut p[first..=last] {
+            *b |= mask;
+        }
+        assert_eq!(DucSettings::parse(&p), want, "bytes {first}-{last} mask {mask:#04x}");
+    }
+}
