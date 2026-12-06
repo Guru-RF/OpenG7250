@@ -55,6 +55,25 @@ def names_source(lines: list[str], src: str) -> bool:
     return any(pat.search(t) for t in lines)
 
 
+def names_value(lines: list[str], v: str) -> bool:
+    """A log line names the dotted value `v` as a whole (the values, not the wording; fw's proposal for B3.9-m)."""
+    return names_source(lines, v)
+
+
+def names_applied(lines: list[str], addr: str, mask: str, gw: str) -> bool:
+    """One log line names the applied address, netmask and gateway (B3.9 "Netmask and gateway after Set IP": "The
+    values applied are logged", A1.7; 0039). A cleared gateway may read 0.0.0.0 or "none"."""
+    for t in lines:
+        if not (names_value([t], addr) and names_value([t], mask)):
+            continue
+        if gw == "0.0.0.0":
+            if names_value([t], gw) or re.search(r"\bnone\b", t, re.I):
+                return True
+        elif names_value([t], gw):
+            return True
+    return False
+
+
 def dotted(b: bytes | None) -> str | None:
     return ".".join(str(x) for x in b) if b is not None and len(b) == 4 else None
 
@@ -170,7 +189,7 @@ def stored(ctx, s: bytes, label: str, mode: bytes, addr: str | None = None, want
 
 
 def accepted(ctx, s: bytes, label: str, mac: bytes, new: str, kind: str, idx: int = 0, want_c1=None,
-             later: list | None = None) -> bool:
+             later: list | None = None, log_c1: bool = False) -> bool:
     """A Set IP that must be accepted: answered with one Discovery reply (B3.9: "responds with a Discovery reply"),
     the new address in force after it and logged with its source address (A1.7), both at once; stored (GET_CONFIG:
     static, the address; `want_c1` (netmask, gateway) where given) within the 60 s of 0121. Where `later` is a list,
@@ -188,6 +207,9 @@ def accepted(ctx, s: bytes, label: str, mac: bytes, new: str, kind: str, idx: in
         return False
     lines = log_since(ctx, s, n0)
     ctx.check(f"{label}: logged with its source address {src} (A1.7; 0008 L-2)", names_source(lines, src), f"{lines[-5:]}")
+    if log_c1 and want_c1 is not None:
+        ctx.check(f"{label}: the log names the applied address, netmask and gateway (B3.9, A1.7; 0039)",
+                  names_applied(lines, new, want_c1[0], want_c1[1]), f"want {new} {want_c1[0]} {want_c1[1]}; {lines[-5:]}")
     if later is not None:
         later.append((label, new, want_c1))
         return ok
@@ -374,15 +396,20 @@ def t_b3_34(ctx: Ctx):
         if not base(ctx, s, **wide):
             return
         mac = mac_of(ctx)
-        ctx.notes.append("netmask and gateway are not visible on the wire here: judged through GET_CONFIG only")
+        ctx.notes.append("netmask and gateway are not visible on the wire here: judged through GET_CONFIG and the log")
         inside = "192.168.80.61"
         want = after_setip(wide["ip"], wide["mask"], wide["gw"], inside)
-        if not accepted(ctx, s, f"to {inside}, inside {wide['ip']}/{wide['mask']}", mac, inside, "limited", want_c1=want):
+        if not accepted(ctx, s, f"to {inside}, inside {wide['ip']}/{wide['mask']}", mac, inside, "limited", want_c1=want,
+                        log_c1=True):
             return
         out = "10.20.30.40"
         want2 = after_setip(inside, want[0], want[1], out)
-        accepted(ctx, s, f"to {out}, outside {inside}/{want[0]}", mac, out, "limited", want_c1=want2)
+        accepted(ctx, s, f"to {out}, outside {inside}/{want[0]}", mac, out, "limited", want_c1=want2, log_c1=True)
+        n0, src = log_mark(ctx, s), ctx.net.hosts[0]["ip"]
         dhcp_case(ctx, s, "Set IP 0.0.0.0", mac)
+        lines = log_since(ctx, s, n0)
+        ctx.check(f"Set IP 0.0.0.0: logged with its source address {src} (A1.7)", names_source(lines, src),
+                  f"{lines[-5:]}")
     finally:
         end(ctx, s)
 

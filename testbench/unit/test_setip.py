@@ -47,7 +47,8 @@ class Radio:
             self.ip, self.mask, self.gw = new, m, g
             self.mode = b"\x00" if self.broken == "nostore" else b"\x01"
         if self.broken != "nolog":
-            self.log.append(f"Set IP from {src}:52000: {new}")
+            self.log.append(f"Set IP from {src}:52000: {new}" + ("" if new == "0.0.0.0" else
+                            f" netmask {self.mask} gateway {self.gw if self.gw != '0.0.0.0' else 'none'}"))
         return r
 
     def set_config(self, ctx, s, *items, on_reply=None):
