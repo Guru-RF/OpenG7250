@@ -15,8 +15,33 @@ Editorial:
   parameters set (tb's point) (2026-12-06).
 - Annex P "Measurement build" (0123): the guard time is 98.75 ms − the `t_settle` in force, the
   stored P-RF-2's when the set holds one, so that B10.5's bound holds (fw's reading) (2026-12-06).
+- Annex P "Measurement build" (0125): `GET_CHALLENGE` does not end the `RF_PATH_TEST` test state,
+  so a renewal (challenge, then command) keeps it; `END_WRITE_SESSION` ends it (ctl's reading)
+  (2026-12-06).
+- T-A1-109 new (0125): `RF_PATH_TEST` in a release and a measurement build, the TX path check during
+  its test state, its ends and refusals; agreed by ON8ST on 2026-12-06 (tb's request) (2026-12-06).
+- A1.9 step 2: status 59 can arise only in P-RF-3's threshold mode, with forward power at or above
+  `P_rf_off` when `t_reset_wait` ends; not in the guard-time mode, and not while TX is disabled
+  (fw-m2's question) (2026-12-06).
+- A1.9 list, the C-1 item (0126): a `SET_CONFIG` drops the arm for C-1 only if the address or
+  netmask in use changes; a change into DHCP mode (0082) or of the gateway alone does not, and a
+  change into static mode only with another address or netmask (fw-m2's reading) (2026-12-06).
 
 Decisions:
+- 0127 accepted by ON8ST on 2026-12-06 (proposal (a), both questions).
+- 0127 (accepted 2026-12-06): `RF_PATH_TEST` in a measurement build gains a 5-byte form (T/R state 0
+  only) that writes the ATU latches PD13, PG2 and PG5 unkeyed, for the latch checks of P-ATU-1 and
+  P-ANT-1; no safe value is restored, so every arm gets `NOT_CALIBRATED` until the next start, and
+  the bench removes the power before any keyed step. During a test state a passive probe (1 MΩ or
+  more) may watch the rear SEND contact, with a pull-up (10 kΩ or more, 5 V or less) only if it
+  shows nothing. Table A1-2, Annex M, A1.7, A3.6, A3.9b, Annex P "Measurement build"; T-A1-111 new;
+  `analysis/measurement-protocols.md` 0.7 steps 5 and 6.
+- 0126 accepted by ON8ST on 2026-12-06 (proposal (a)).
+- 0126 (accepted 2026-12-06): a `SET_CONFIG` while armed or keyed that holds no item which drops
+  the arm itself (C-3, a C-1 address or netmask change, a C-7 allow-list closing a connection of
+  the arm holder or a keying client) is refused with status 50 and changes nothing; one with such
+  an item drops the arm, then writes all its items. B2.3 "Flash work", the A1.9 list, T-A1-02;
+  T-A1-110 new.
 - 0125 accepted by ON8ST on 2026-12-06 (proposal (a)).
 - 0125 (accepted 2026-12-06): a measurement build offers `RF_PATH_TEST` (0x0071), authenticated:
   one unkeyed test state of chain A and the T/R lines with the PA DAC held in reset, for protocol

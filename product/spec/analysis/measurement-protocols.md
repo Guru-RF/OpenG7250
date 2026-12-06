@@ -25,14 +25,20 @@
 
 ### 0.1 Order of the days
 
-The order runs from no RF to RF, and from the lowest power up:
+The order runs from no RF to RF, and from the lowest power up. It follows ctl's RUNBOOK (ctl/main
+c7e48e4, "The radio day, end to end"; agreed by the openg7250 session on 2026-12-06): the
+unkeyed RF-path checks run as step 3b, after P-RX-2, because check 1 reads the generator through
+the receive path, which needs P-RX-2 (they were step 0 until 2026-12-06; 0123 asks only that
+they come before any keyed step). `analysis/radio-day-checklist.md` gives each step's output and
+what it unlocks.
 
 | Step | Protocol | RF | Build |
 |------|----------|----|-------|
-| 0 | Unkeyed RF-path checks (0.7; 0123) | none: T/R and relays driven unkeyed, no drive | measurement build, flag cleared |
 | 1 | P-RX-2 capture (1.1) | none from the radio | factory firmware |
+| 1a | Capture including transmit (1.4): hardware facts only, for the HIS | keyed by the factory firmware, its lowest power, into a dummy load | factory firmware |
 | 2 | P-RX-2 confirmation, T-B6-28 (1.2) | none (receive only) | test build |
 | 3 | P-SEN-1 supply constant (2.2) | none | measurement or release build |
+| 3b | Unkeyed RF-path checks (0.7; 0123), then their values built in and the build flashed again | none: T/R and relays driven unkeyed, no drive | measurement build, flag cleared |
 | 4 | P-PWR-5 bias (6.1) | keyed, zero DUC samples | measurement build, cap 5 W |
 | 5 | P-SEN-3 leakage (4) | keyed, zero DUC samples | measurement build, cap 5 W |
 | 6 | P-PWR-1 and P-SEN-1 power, up to 5 W (6.2, 2.3) | keyed | measurement build, cap 5 W |
@@ -42,13 +48,16 @@ The order runs from no RF to RF, and from the lowest power up:
 | 10 | P-PWR-2 (5) | keyed | measurement build |
 
 Each step uses only values that earlier steps have set; the cap of 0105 item 4 is raised only
-after the step before it has passed.
+after the step before it has passed. No keyed step (4 to 10) runs before 3b has passed and its
+values run on the radio.
 
 ### 0.2 Bench rules (every keyed step)
 
 These are the bench conditions of 0105 item 6, and the rule of 0109 that no check raises a limit:
 - a dummy load rated for the cap in force on the antenna port in use, a dummy load on the other
-  port, and no antenna connected;
+  port, and no antenna connected. A HackRF SDR behind a 60 dB attenuator always counts as a dummy
+  load with a receiver connected (ON8ST, 2026-12-06); the attenuator is then the load and is rated
+  for the cap in force as a dummy load is (at 100 W, +50 dBm, the SDR sees −10 dBm);
 - an external wattmeter in line, read for every keyed step; the operator at the bench for every
   keyed step;
 - the provisional limits of the measurement build (0105 item 5) stay in force; no step raises
@@ -84,6 +93,7 @@ These are the bench conditions of 0105 item 6, and the rule of 0109 that no chec
 | Laboratory supply | adjustable 11.0–15.9 V, at least 25 A, current readout; DMM on the radio's supply terminals, uncertainty ≤ 0.2 % |
 | Thermometer | a thermocouple on the PA heat spreader next to the temperature sensor, uncertainty ≤ 1 °C |
 | Oscilloscope | two channels, ≥ 100 MHz, with a detector or RF sampler at the dummy load (protocols 3 and 4) |
+| Receiver as a load | a HackRF SDR behind a 60 dB attenuator, the attenuator 50 Ω and rated as a dummy load is; counts as a dummy load with a receiver connected (ON8ST, 2026-12-06; 0.2) |
 | Signal generator | 1.8–54 MHz, −120 to −20 dBm, under the signal-generator rule ([HIS] HIS 90) (protocol 1) |
 | Logic analyser | ≥ 11 channels, passive probes, for PE0–PE10 (protocol 1.1; Annex P "P-RX-2 route") |
 | Host | g7250ctl with the tools of section 0.6; a [P2] host for the DUC samples and the drive level |
@@ -159,7 +169,7 @@ Rules:
 
 ### 0.7 Unkeyed RF-path checks (0123)
 
-Before any keyed step, with no drive and the PA bias at 0, dummy loads on both ports:
+Step 3b of 0.1, after P-RX-2 and before any keyed step, with no drive and the PA bias at 0, dummy loads on both ports:
 1. **Chain A TX filter bit per band.** For each `tx_band` entry, write the chain A frame with one
    bit 0–6 set and bit 7 clear; note the relay that clicks, then sweep a signal generator at a low
    level through the selected filter, unkeyed, to the receive path or a power meter: the passband's
@@ -173,13 +183,27 @@ Before any keyed step, with no drive and the PA bias at 0, dummy loads on both p
 3. **Guard time.** Provisional `t_rf_off` = 98.75 ms − the provisional `t_settle` (P-RF-3 mode 1);
    if not above 0, stop and report.
 4. The three values are built into the measurement build (never a release); fw's build then keys
-   under the flag. Data file: one record with the bit per band, the measured settle times and the
+   under the flag.
+5. **ATU and antenna latches** (0127; checked after 1–3, since the power must be removed before any
+   keyed step after it). With `RF_PATH_TEST` of 5 bytes (chain A frame 0, T/R state 0): for each of
+   PD13, PG2 and PG5 and each bit 0–7, the other bits as in the command before, record the relay
+   that clicks; for PD13 bits 4–5, also which antenna port connects (an ohmmeter between the port
+   and the radio's input, or a low-level generator through the receive path, as check 1). These are
+   hardware facts: they go to the RE side, which puts them into the HIS through the gate, and
+   P-ATU-1 and P-ANT-1 are fixed from the cleared HIS by a spec change (0122). Then the radio is
+   powered off (DC removed) before any keyed step.
+6. **SEND** (0127): during a test state of check 2 with T/R state 0 and then 1, a passive probe of
+   at least 1 MΩ on the rear SEND contact against the chassis; only if it shows no change, a
+   pull-up of at least 10 kΩ to at most 5 V from a bench supply. Which T/R line moves SEND is a
+   hardware fact for the HIS, as step 1a's (1.4). Data file: one record with the bit per band, the measured settle times and the
    two provisional values (below).
 
 The writes are made with `RF_PATH_TEST` (0125, measurement build, flag cleared, no session): one
 command per bit for step 1 (frame with that bit, T/R state 0), and pairs of commands for each
 band change and for receive to transmit and back for step 2 (the reply's uptime triggers the
-scope). Each test state lasts at most 2 s unless renewed; the tool ends with frame 0, T/R state 0.
+scope). The receive state is the band's filter bit with T/R state 0; the transmit state is the
+same bit with bit 7 set (`bit | 0x80`) and T/R state 1, so the T/R relay or PA-enable line of bit 7
+(HIS 85) moves with the T/R lines, while PB14 holds drive and bias at 0. Each test state lasts at most 2 s unless renewed; the tool ends with frame 0, T/R state 0.
 
 **The 0.7 data file** (fields fixed 2026-12-06 with ctl). As 0.5, with:
 - name `<mac>-P-RF-path-<YYYYMMDD>T<HHMMSS>Z.json`; `"parameter": "P-RF-path"` (P-RF-1 to P-RF-3
@@ -194,17 +218,25 @@ scope). Each test state lasts at most 2 s unless renewed; the tool ends with fra
   `edge_hz` is at or above the band's `band_stop_hz` and below 2 × `band_start_hz` (so the second
   harmonic of the band's lowest frequency is attenuated). Where several bits qualify, the one with
   the lowest edge. A band with no qualifying bit has `bit` null in `value` and is not keyable.
+- No `source` field: 0.7 reads no raw words (0.5's `source` is for raw words only).
 - `readings`, check 2, one row per change measured: `"check": "0.7-2"`, `"from"`, `"to"` (`"band
   <n>"`, `"rx"`, `"tx"`), `"settle_us"` (an integer, µs, from the command to a stable contact; the
   scope's own resolution, at least 10 µs), `"used": true`.
+- `readings`, step 5 (0127), one row per latch bit: `"check": "0.7-4"`, `"latch"` (`"PD13"`,
+  `"PG2"`, `"PG5"`), `"bit"` (0–7), `"relay_clicked"` (text), and for PD13 bits 4–5
+  `"antenna_port"` (`"ANT1"`, `"ANT2"`, `"none"`); step 6 one row: `"check": "0.7-5"`,
+  `"send_line"` (the T/R line that moves SEND, or null), `"pull_up"` (true or false). Hardware facts
+  for the HIS: they enter neither `value` nor `encoded`, and no check judges them.
 - `value`: `"chain_a_bit"` (one entry per `tx_band` entry, 0–6 or null); `"t_settle_us"` = the
   longest `settle_us` × 1.1, rounded up to the µs; `"recommand_before_settled"` 0; `"mode"` 1;
   `"p_rf_off_mw"` 0; `"t_rf_off_us"` = 98 750 − `t_settle_us`, rounded down to the µs.
 - `encoded`: an object, `{"P-RF-2": "<hex>", "P-RF-3": "<hex>"}`, each in its Table P-4 encoding,
   so fw builds them in unchanged; P-RF-1 has no encoding and is built in from `chain_a_bit`.
 - `checks`: `0.7-1` per band (pass when confirmed; a band not confirmed is listed in `detail` as
-  not keyable, and is not a fail); `0.7-3` pass when `t_rf_off_us` > 0. `verdict` "pass" when
-  `0.7-3` passes and at least one band is confirmed; "fail" otherwise.
+  not keyable, and is not a fail); `0.7-2` pass when every change step 2 makes was timed: between
+  each pair of adjacent confirmed bands and receive to transmit and back (otherwise the longest
+  could be understated, ctl); `0.7-3` pass when `t_rf_off_us` > 0. `verdict` "pass" when `0.7-2`
+  and `0.7-3` pass and at least one band is confirmed; "fail" otherwise.
 
 ### 0.6 ctl
 
@@ -278,6 +310,26 @@ byte 23, and the two u32 words from the capture at its lowest frequency); 1.3-b 
 exactly the rates that both runs of 1.2 measured. For 1.1-c the bytes compared are 0, 9–18,
 19–22 and 23, between a frame with one other setting changed and the default frame at the same
 rate and frequency.
+
+### 1.4 Capture including transmit (step 1a)
+
+ON8ST's go (2026-12-06): on the radio day, before 3b, the factory firmware is keyed through the
+controller, at its lowest power, into a dummy load (or the HackRF behind 60 dB, 0.2), with the
+bench rules of 0.2 (wattmeter, operator, at most 30 s per key). The logic analyser's probes stay
+passive. It is the capture [HIS] HIS 90 names for HIS-02 (the radio including transmit), widened
+to the lines the HIS 85 radio checks name:
+- the FPGA bus PE0–PE10 over a key and an unkey: the 0x01 frame with its transmit status bits
+  (byte 0) and the word at offset 19 (HIS 80 "Open");
+- SPI1 (PG11, PD7, latches PA11 and PH12) and the output enables PA10 and PH10: the chain A and
+  chain B frames in transmit and receive, and when PA10 changes;
+- the T/R lines PF4, PF6, PC7, PH11 and the rear SEND contact (high impedance), to tell which
+  line is SEND (HIS 85 "Open").
+
+**The step records hardware facts only**, with no reading of them here. The capture files go to
+the RE side, which puts the facts into the HIS through the gate. The product side uses them
+only from the cleared HIS (AGENTS.md rule 2), as P-TX-1, the transmit enable, which line is SEND,
+the chain B TX bits and PA10's effect: the HIS pin facts fw's key sequence waits for (E-PINS,
+`analysis/m4-test-needs.md` section 1). No data file of 0.5 and no set entry come from it.
 
 ## 2. P-SEN-1: detector laws and calibration
 

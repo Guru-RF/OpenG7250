@@ -6,7 +6,7 @@
   (`product-handover.md`): 0001–0066 in version 1.0 (tag `spec-v1.0`, 2026-11-21), and 0067–0121
   after it (0067–0071 and 0073–0078 on 2026-11-22, 0072, 0079 and 0080 on 2026-11-23, 0081 and
   0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0121 on 2026-12-05), listed under 1.1 in
-  `spec/CHANGELOG.md`; after 1.1 also 0122–0125, accepted by ON8ST on 2026-12-06, listed under "After
+  `spec/CHANGELOG.md`; after 1.1 also 0122–0127, accepted by ON8ST on 2026-12-06, listed under "After
   1.1" (not yet a version). Complete for milestones M1–M5 except for the values that need the radio,
   which are named in Annex P with a safe placeholder each; level 2 (part C) waits for gate G6
   (0011).
@@ -184,7 +184,7 @@ Table A1-2 — Management commands (0020 §27)
 | 0x0061, 0x0062 | `SET_CALIBRATION`, `CLEAR_CALIBRATION` | yes | write or clear the calibration set; refused with status 57 while a P2 session runs, 50 while armed or keyed on any level, 58 during an update (A1.12; 0039) |
 | 0x0063 | `GET_SENSORS_RAW` | no | the raw sensor words, with or without a P2 session (B9.5; Table M-1; 0098) |
 | 0x0070 | `SET_MEASUREMENT_FLAG` | yes | measurement builds only: sets or clears the measurement flag and its cap; refused with 57 while a P2 session runs and 50 while armed or keyed; a payload other than 5 bytes gets 17; a release answers 16 (Annex P, "Measurement build"; 0105) |
-| 0x0071 | `RF_PATH_TEST` | yes | measurement builds only: sets one unkeyed test state of chain A and the T/R lines for the RF-path checks, PA DAC held in reset; refused with 57 while a P2 session runs, 50 while armed or keyed, 58 during an update, and 48 while the measurement flag is set or with a T/R state other than 0 or 1; a payload other than 2 bytes gets 17; a release answers 16 (Annex P, "Measurement build"; 0125) |
+| 0x0071 | `RF_PATH_TEST` | yes | measurement builds only: sets one unkeyed test state of chain A and the T/R lines for the RF-path checks, PA DAC held in reset; its 5-byte form also writes the ATU latches PD13, PG2 and PG5 (0127); refused with 57 while a P2 session runs, 50 while armed or keyed, 58 during an update, and 48 while the measurement flag is set, with a T/R state other than 0 or 1, or with a T/R state other than 0 in the 5-byte form; a payload other than 2 or 5 bytes gets 17; a release answers 16 (Annex P, "Measurement build"; 0125, 0127) |
 
 The payload of every command is in Annex M (0039). Every status this table names for a
 command applies subject to the precedence of Table A1-3: where an earlier code also applies (for
@@ -418,7 +418,7 @@ knows it (HIS-17) (L-1). The log MUST record at least: resets and their cause, s
 trips and faults, TX arm and disarm, host takeover, level changes, configuration changes with
 the source address (including P2 Set IP, B3.9), every update step, authentication failures,
 port conflicts (L-2; 0007, Consequences), the MAC fallback of B3.6 (0117), each stored calibration
-entry this build does not accept (A1.12 item 2; 0120) and each `RF_PATH_TEST` test state (0125). It is read in pages by sequence number (L-3). A `READ_LOG` reply sets flag bit 1 ("more blocks
+entry this build does not accept (A1.12 item 2; 0120) and each `RF_PATH_TEST` test state, with the three latch values of its 5-byte form (0125, 0127). It is read in pages by sequence number (L-3). A `READ_LOG` reply sets flag bit 1 ("more blocks
 follow", Table A1-1) when entries after the last one in the page exist at the time of the
 reply, and clears it otherwise; a page with no entries has it clear. A first sequence number
 older than the oldest entry kept starts at the oldest. Bit 1 describes the log at the time of
@@ -848,7 +848,11 @@ always in the order of A3.2 (0022 §8):
   (0022 §73 item 1);
 - `SET_CONFIG` with a C-1 change of the radio's address or netmask, while armed, unkeys and
   drops the arm (`SESSION_CHANGED`, Table A3-1 event 9), then replies, and applies the new
-  address only after RF is gone (A1.6 C-1; 0022 §44; §73 item 1);
+  address only after RF is gone (A1.6 C-1; 0022 §44; §73 item 1). It is such a change only if
+  the address or netmask in use after the request differs from the one in use now: a change
+  into DHCP mode is none in itself (A1.11 "Change into DHCP mode while running"; 0082), a
+  change into static mode is one only if the static address or netmask differs, and a gateway
+  change is none (0126);
 - `SET_CONFIG` with a C-7 allow-list on level 2 that closes the TCI connection of the arm
   holder or of a keying client: the closure unkeys and drops the arm as for a lost connection
   (part C C5.5.5 row 3, `HOLDER_LOST`), before the reply and before the connection is closed
@@ -857,8 +861,11 @@ always in the order of A3.2 (0022 §8):
   while armed or transmitting (A1.8; 0022 §32); `UPDATE_STATUS`, a read, is answered (0022
   §51); `RETURN_TO_STOCK`, `ENTER_VENDOR_RECOVERY` and a foreign `UPDATE_BEGIN` are refused with
   status 50 as well (A1.8a item 6; 0024, 0028);
-- every other command leaves the TX state unchanged; this includes a C-7 allow-list that
-  closes no connection of the arm holder or of a keying client.
+- a `SET_CONFIG` with one of the three items above also writes its other items, after the arm
+  has dropped; any other `SET_CONFIG` while armed or keyed (for example one with only a C-2
+  default level, or a C-7 allow-list that closes no connection of the arm holder or of a keying
+  client) is refused with status 50 and changes nothing, as B2.3 "Flash work" says (0126);
+- every other command leaves the TX state unchanged, and so does every refused command.
 
 **Commanded reset** (0022 §40, §59, §61). Every reset that a command causes (`RESTART`,
 `FACTORY_RESET`, `UPDATE_ACTIVATE`, `ROLLBACK`, and the restart after an abandoned update,
@@ -869,7 +876,10 @@ MUST be carried out in this order:
 2. wait until RF is gone (A3.9a item 1: forward power below `P_rf_off`, or `t_rf_off` after
    the unkey; pending hardware P-RF-3; HIS-07, HIS-12), at most `t_reset_wait` = 2 s from the unkey, or from the
    receipt of the command if the radio was not keyed; `t_rf_off` MUST be shorter (HIS-12);
-   this is the bound of A3.9a item 1a, which applies to every wait for RF gone (0022 §68);
+   this is the bound of A3.9a item 1a, which applies to every wait for RF gone (0022 §68).
+   Status 59 (RF not gone) can therefore arise only in P-RF-3's threshold mode, with forward
+   power still at or above `P_rf_off` when `t_reset_wait` ends: in the guard-time mode RF counts
+   as gone once `t_rf_off` has passed, and while TX is disabled (freeze rule) no RF can be present;
 3. send the reply (status 0) and store it (A1.4); a repeat of the accepted request (A1.4) that
    arrives during steps 1–2 is answered with status 1, and one that arrives after this step
    with the stored reply until the reset (0022 §87 item 3). After the reset the stored replies
@@ -1775,7 +1785,7 @@ persistent values are read from the stored configuration), `TX_MODE_CLASS` = 0,
 session-start values (0022 §64); ATU not tuning, its latches unwritten and its state
 unknown (`ATU_STATE` 5) until P-ATU-1 is set, then as stored per band and antenna since power-on, else bypassed (0032, 0103; HIS-08); antenna latch unwritten and
 `ANT_STATE` 0 until P-ANT-1 is set (HIS-06); the strobes of these latches (PD13, PG2, PG5) are
-held at their inactive level (high) and never pulsed ([HIS] HIS 85, `d199d33`, MEDIUM); filters for the default RX frequency, preamplifier
+held at their inactive level (high) and never pulsed ([HIS] HIS 85, `d199d33`, MEDIUM; in a measurement build the latches keep what an `RF_PATH_TEST` of 5 bytes wrote until the power is removed, Annex P "Measurement build", 0127); filters for the default RX frequency, preamplifier
 off and attenuation as pending hardware (P-RF-5; HIS-07).
 At a takeover only the TX-side part applies; RX-side settings are kept for the new owner
 (A2.4; 0022 §3). At a session end by a stop, a watchdog standby or a link loss (Table A3-1
@@ -2110,7 +2120,8 @@ A3.9b **ATU tune cycle** (level-independent; 0022 §22). The firmware controls t
 ATU itself; there is no ATU controller ([HIS] HIS 85; 0032). Until the ATU parameters of the
 pending-hardware list are set, the ATU latches stay unwritten, their strobes held at the
 inactive level (high) and never pulsed ([HIS] HIS 85, `d199d33`, MEDIUM), so its state is not
-known:
+known (the one exception is the unkeyed `RF_PATH_TEST` of 5 bytes in a measurement build, Annex P
+"Measurement build"; 0127):
 `ATU_STATE` reads 5 (unknown), and a start is rejected with write reject reason `NOT_CALIBRATED` (on TCI as part C
 C5.7) and is not latched (0032). Once they are set, `ATU_TUNE` (B10.9) and
 `G7250_ATU_TUNE` (part C C5.7) start a tune cycle:
@@ -2338,9 +2349,11 @@ holds may be lost, and a P2 session may end by its watchdog (B5.6) and be restar
 management socket (A1.11) and a DUC I&Q stream on port 1029 are not flash work: the figures of
 "High Priority bursts" hold while they run. To keep this away from transmit:
 
-- flash work MUST NOT start while TX is armed or keyed on any level: a `SET_CONFIG` while armed
-  first unkeys and disarms (A1.6), the other writes are refused with status 50 while armed or
-  keyed, and updates are refused as A1.8 says;
+- flash work MUST NOT start while TX is armed or keyed on any level: a `SET_CONFIG` with an item
+  that drops the arm (a C-3 item, a C-1 change of the address or netmask, a C-7 allow-list that
+  closes a connection of the arm holder or of a keying client) first unkeys and disarms (A1.6,
+  A1.9), any other `SET_CONFIG` and the other writes are refused with status 50 while armed or
+  keyed (0126), and updates are refused as A1.8 says;
 - the G7250 MUST NOT start flash work on its own while a P2 session runs, except the trial-boot
   confirmation (A1.8), which happens while no arm is possible (`MAINTENANCE`); a store compaction
   runs only as part of the management write that needs it;
@@ -4136,7 +4149,7 @@ Table M-1 — Payloads of the management commands
 | `CLEAR_CALIBRATION` 0x0062 | empty | empty |
 | `GET_SENSORS_RAW` 0x0063 | empty | uptime of the reply (u32, ms), entry count (u8), then per entry: kind (u8: 0 forward power, 1 reverse power, 2 PA temperature, 3 supply voltage, 4 supply current, 5 PA current, 6 exciter power), index within the kind (u8), raw word as read (u16), read time (u32, ms of uptime); every sensor the hardware has (HIS-11), calibrated or not, the words the safety core reads; a sensor with no reading yet is left out; reading changes nothing (0098) |
 | `SET_MEASUREMENT_FLAG` 0x0070 | power cap (u32, mW PEP), drive cap (u8, 0–255); a power cap of 0 clears the flag | power cap in force (u32, mW; 0 with no flag), drive cap in force (u8) |
-| `RF_PATH_TEST` 0x0071 | chain A frame (u8, bits 0–7), T/R state (u8: 0 receive levels, 1 transmit levels of [HIS] HIS 85); frame 0 with state 0 ends the test state | uptime at which the outputs changed (u64, µs) |
+| `RF_PATH_TEST` 0x0071 | chain A frame (u8, bits 0–7), T/R state (u8: 0 receive levels, 1 transmit levels of [HIS] HIS 85); frame 0 with state 0 ends the test state; the 5-byte form adds one value each (u8) for the ATU latches PD13, PG2 and PG5, in that order, with T/R state 0 (0127) | uptime at which the outputs changed (u64, µs) |
 
 Table M-2 — `IDENTIFY` TLVs (A1.5 items I-1 to I-6)
 
@@ -4346,9 +4359,18 @@ under the flag's caps; until P-TIM-2 is set, the underrun time is the `KEYED_TIM
 lines to their receive or transmit levels, unkeyed, with PB14 held low for the whole test state
 (drive and bias at VrefL). The test state ends, and every output of Table A3-6b returns to its safe
 level (PB14 released last), on frame 0 with T/R state 0, 2 s after the last `RF_PATH_TEST`, at any
-session start, fault entry or reset, and at any management request other than `RF_PATH_TEST` and
-the reads. Each test state is logged with its frame, T/R state and source (A1.7). Bench: nothing
-connected to the rear SEND, TUNER and ALC contacts. Every other
+session start, fault entry or reset, and at any management request other than `RF_PATH_TEST`,
+`GET_CHALLENGE` and the reads (so a renewal, challenge then command, keeps it; `END_WRITE_SESSION`
+ends it). Each test state is logged with its frame, T/R state and source (A1.7). Its 5-byte form
+(0127), with T/R state 0 only, also writes the ATU latches PD13, PG2 and PG5, one strobe pulse each
+after chain A, for the latch checks of protocol 0.7 (P-ATU-1, P-ANT-1). No safe latch value is
+known, so none is restored: when the test state ends the latches keep the last value written, their
+strobes are held inactive again, `ATU_STATE` reads 5, and until the next start every arm is rejected
+with `NOT_CALIBRATED`. The latches keep their content over a reset without power loss, so the bench
+removes the power before any keyed step after a 5-byte command (the operator's rule; the log of A1.7
+shows the write). Bench: nothing connected to the rear SEND, TUNER and ALC contacts, except that
+during a test state a passive probe of at least 1 MΩ against the chassis may watch SEND, and, only
+if it shows no change, a pull-up of at least 10 kΩ to at most 5 V from a bench supply (0127). Every other
 condition of B10.2 and A3.1a, and every limit with a value, stays in force. Bench conditions (the
 operator's): a dummy load rated for the cap on the antenna port in use and one on the other, an
 external wattmeter in line, the operator at the bench, no antenna. A release build answers
@@ -4608,7 +4630,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | Id | Description |
 |----|-------------|
 | T-A1-01 | The management port answers identification at both levels, also to a broadcast request (A1). |
-| T-A1-02 | No management request keys the radio, arms it, loosens a limit or switches an RF-path relay; `RESTART`, `FACTORY_RESET`, `SWITCH_LEVEL` and a C-3 change while armed and keyed unkey and disarm in the order of A3.2 before acting; every other request leaves `TX_STATE` and `TX_ARM_STATE` unchanged. |
+| T-A1-02 | No management request keys the radio, arms it, loosens a limit or switches an RF-path relay; `RESTART`, `FACTORY_RESET`, `SWITCH_LEVEL` and a C-3 change while armed and keyed unkey and disarm in the order of A3.2 before acting; every other request leaves `TX_STATE` and `TX_ARM_STATE` unchanged, and a `SET_CONFIG` among them (no C-3 item, no C-1 address change, no C-7 closure) gets status 50 and changes nothing (0126). |
 | T-A1-03 | A write without a valid HMAC response is refused and logged; a replayed exchange is refused (A1). |
 | T-A1-04 | The first-secret window opens only in factory state, closes after its time and after a secret is set (A1). |
 | T-A1-05 | An update is refused while armed or transmitting (A1). |
@@ -4712,6 +4734,9 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A1-106 | In a measurement build with the flag set (reference model), a calibration set holding only P-PWR-5 gives its DAC codes on bias channels 2, 7 and 8 while keyed and 0 unkeyed; with no P-PWR-5 in the set the codes stay 0 while keyed; a release build with the same set refuses the arm with `NOT_CALIBRATED` (Annex P, "Measurement build"; A1.12; 0105, 0112). |
 | T-A1-107 | With a simulated build P-RF-3 in mode 0, `P_rf_off` 500 mW (reference model): a set with a P-SEN-3 threshold of 600 mW gets 48 and changes nothing, one of 400 mW is accepted; a stored set with 600 mW written under a build without P-RF-3 counts P-SEN-3 as not held after the start, so `tx` bit 4 stays 0; with P-RF-3 in mode 1 the threshold has no such bound (A1.12 items 1 and 3; 0119). |
 | T-A1-108 | A stored set with a valid P-RX-2 and a P-SEN-6 this build refuses (a linear scale of 0, written under an earlier build; reference model): after the start DDC0 runs with P-RX-2, the P-SEN-6 registers stay invalid in `SENSOR_VALID`, `tx` bit 4 is 0, `GET_CALIBRATION` returns the set unchanged, and the log names P-SEN-6 once per start (A1.12 item 2; A1.7; 0120). |
+| T-A1-109 | A release build answers `RF_PATH_TEST` with 16. A measurement build (reference model) accepts it with the flag cleared and no session, and its reply carries the uptime. During the test state the TX path check raises no `TX_PATH_NOT_BLOCKED` for the T/R lines and PA10 it sets, but still judges PB14 low and the bias DAC at 0. The outputs return to their Table A3-6b levels 2 s after the last command, at frame 0 with T/R state 0, and at a session start. It is refused with 57 in a session, 50 while armed, 48 under the flag and 17 for a wrong length (Table A1-2; Annex P "Measurement build"; Table A3-6b; 0125). |
+| T-A1-110 | While armed and keyed: a `SET_CONFIG` with only a C-2 default level gets status 50, changes nothing (`GET_CONFIG` reads the old value; no store write) and leaves `TX_STATE` and `TX_ARM_STATE` unchanged; so does one with only a C-7 allow-list that closes no connection of the arm holder or of a keying client (level 2, after G6). A `SET_CONFIG` with the same C-2 change and a C-3 change unkeys and drops the arm with `MAINTENANCE`, then writes both items and replies with status 0 (A1.9; B2.3 "Flash work"; 0126). |
+| T-A1-111 | A measurement build (reference model) accepts the 5-byte `RF_PATH_TEST` with T/R state 0: the three latch values reach PD13, PG2 and PG5 with one strobe pulse each, PB14 stays low, and the log names the three values. With T/R state 1 it gets 48; 3 or 4 bytes get 17. After the test state ends, the strobes are inactive, `ATU_STATE` reads 5, and an arm under the measurement flag is rejected with `NOT_CALIBRATED` until the next start; after a `RESTART` the arm is accepted again. A 2-byte command writes no latch (Table A1-2; Annex P "Measurement build"; A3.9b; 0127). |
 | T-A1-88 | Packages for the other slot whose SHA-256 matches the header but whose image is not runnable: no image record, a record for other hardware or for the boot stage, linked for the running slot, a failing integrity check, an entry point outside the slot, and a record whose version or length differs from the header, one of them an intact image with 32 bytes appended (header length and hash adjusted), which the log names `header`, not `integrity`. Each gets 55 at `UPDATE_VERIFY` with the failed check in the log, then 55 at `UPDATE_ACTIVATE`; the running image and the boot record are unchanged and `IDENTIFY` tag 9 reports 0 for the staging slot; sending every block again with new request ids, in order, replaces the received data and the next verify succeeds; an `UPDATE_VERIFY` with the last block not sent (a block left out in the middle would make the next one 54, out of order) gets 55 with `missing-blocks` in the log, not `hash`, and sending that last block then lets the verify succeed (0067 addendum); with the store made full, an `UPDATE_BLOCK` gets 64, the log shows `store: room made (update)`, `UPDATE_STATUS` shows the transfer still receiving with the same blocks received, and the block sent again with a new request id is taken, while a repeat with the same id gets 64 again; a verify with the store full succeeds (0067 addendum, full store); a block sent again alone is accepted and written, and `UPDATE_STATUS` shows any blocks the radio counts as not received again (reference model or emulator; A1.8 "Image check", "`UPDATE_VERIFY`"; 0067). |
 | T-A1-89 | `IDENTIFY` tag 9 for the other slot: 1 after a good verify; 0 from the first erase of `UPDATE_BEGIN`, after `UPDATE_ABORT` and after a failed verify, also after a restart; 2 when one byte of a confirmed other image is changed and the radio restarts; `ROLLBACK` with the other slot at 0 or 2 gets 55 and changes nothing; after a trial that failed to confirm itself, tag 9 for that slot stays 1 and `ROLLBACK` to it is accepted and starts it as a trial (reference model or emulator; A1.8 "Integrity in `IDENTIFY`"; 0067). |
 | T-A1-90 | One byte of the staged image changed after a good verify and `UPDATE_ACTIVATE`: the boot stage does not start the trial slot, starts the previous image, logs `boot: slot B refused: integrity` (slot named by its letter) and the rollback, and tag 10 reports 2; one byte of the confirmed active image changed with a good other slot: the other slot starts without a trial and the log shows `boot: slot A refused: integrity` then `boot: fallback to slot B (active slot refused, no trial)` (0068 addendum); both slots changed: the boot stage holds the safe state and the radio does not answer (emulator; A1.8 "Boot-stage refusals"; 0067). |
