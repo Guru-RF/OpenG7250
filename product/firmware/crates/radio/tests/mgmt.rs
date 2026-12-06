@@ -2048,3 +2048,69 @@ fn get_sensors_raw_agrees_with_g7250ctl_byte_for_byte_0098() {
     assert_eq!((id, st), (7, Status::Ok));
     assert_eq!(p.as_slice(), &CTL_SENSORS_RAW_EXAMPLE[..], "the reply ctl reads");
 }
+
+#[test]
+fn a_repeat_answered_from_the_stored_reply_does_not_refresh_the_write_session_t_a1_50() {
+    // T-A1-50 (A1.4, A1.10): host A opens the write session at 0 and repeats the same request
+    // at 4 s, answered from the stored reply; B's write gets 35 before 60 s and is accepted after
+    // 60 s idle counted from 0, not from the repeat.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let b_host = ([192, 168, 1, 9], 40_000);
+    let ch = w.call(&mut s, HOST, &req(1, Command::GetChallenge, &[]), 0).unwrap().2;
+    let ch: [u8; 16] = ch.try_into().unwrap();
+    let mut b = [0u8; 1000];
+    let n = mgmt::build_request(&mut b, 2, Command::ClearLog, &[], Some((&[7; 32], &ch))).unwrap();
+    let first = w.call(&mut s, HOST, &b[..n], 1).unwrap();
+    assert_eq!(first.1, Status::Ok);
+    s.reply_sent(HOST, 1);
+    let again = w.call(&mut s, HOST, &b[..n], 4_000).unwrap();
+    assert_eq!((again.0, again.1, &again.2), (first.0, first.1, &first.2), "the stored reply");
+    assert_eq!(s.stats.mgmt_repeats, 1);
+    s.reply_sent(HOST, 4_000);
+    assert_eq!(authed(&mut w, &mut s, b_host, 30, Command::ClearLog, &[], 59_990).0, Status::Busy, "35 before 60 s");
+    assert_eq!(authed(&mut w, &mut s, b_host, 40, Command::ClearLog, &[], 60_000).0, Status::Ok, "60 s from 1, not from 4 000");
+}
+
+#[test]
+fn the_write_session_is_kept_only_by_a_verified_request_of_the_holder_and_end_write_session_rules_t_a1_15() {
+    // T-A1-15 (A1.10), its host part: IDENTIFY, GET_CHALLENGE and a wrong HMAC from the holder do
+    // not keep the session open; an invalid SET_CONFIG of the holder (48) still holds it; after
+    // its END_WRITE_SESSION another host's write is accepted; END_WRITE_SESSION with none held
+    // gets 0; another host's END_WRITE_SESSION gets 35 and the holder keeps it.
+    let b_host = ([192, 168, 1, 9], 40_000);
+    let c_host = ([192, 168, 1, 10], 40_000);
+    // (a), (b): reads and a wrong HMAC every 30 s do not refresh.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::ClearLog, &[], 0).0, Status::Ok);
+    let _ = w.call(&mut s, HOST, &req(20, Command::Identify, &[]), 30_000);
+    let _ = w.call(&mut s, HOST, &req(21, Command::GetChallenge, &[]), 30_000);
+    // A request signed with another key: 33, and no refresh.
+    let ch = w.call(&mut s, HOST, &req(22, Command::GetChallenge, &[]), 30_100).unwrap().2;
+    let ch: [u8; 16] = ch.try_into().unwrap();
+    let mut bb = [0u8; 1000];
+    let n = mgmt::build_request(&mut bb, 23, Command::ClearLog, &[], Some((&[8; 32], &ch))).unwrap();
+    assert_eq!(w.call(&mut s, HOST, &bb[..n], 30_101).unwrap().1, Status::AuthFailed);
+    assert_eq!(authed(&mut w, &mut s, b_host, 30, Command::ClearLog, &[], 60_001).0, Status::Ok, "idle for 60 s since 1");
+    // (c): an invalid SET_CONFIG of the holder gets 48 and holds the session; END_WRITE_SESSION frees it.
+    let mut s = Server::new();
+    use g7250_proto::mgmt::payload::Config;
+    let mut cb = [0u8; 256];
+    let n = Config { default_level: Some(9), ..Default::default() }.encode(&mut cb).unwrap();
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::SetConfig, &cb[..n], 0).0, Status::InvalidConfig);
+    assert_eq!(authed(&mut w, &mut s, b_host, 20, Command::ClearLog, &[], 1_000).0, Status::Busy);
+    assert_eq!(authed(&mut w, &mut s, HOST, 30, Command::EndWriteSession, &[], 2_000).0, Status::Ok);
+    assert_eq!(authed(&mut w, &mut s, b_host, 40, Command::ClearLog, &[], 3_000).0, Status::Ok);
+    // (d): END_WRITE_SESSION with none held: 0; another host's write straight after: accepted.
+    let mut s = Server::new();
+    assert_eq!(authed(&mut w, &mut s, b_host, 10, Command::EndWriteSession, &[], 0).0, Status::Ok);
+    assert_eq!(authed(&mut w, &mut s, c_host, 20, Command::ClearLog, &[], 10).0, Status::Ok);
+    // (e): A holds; B's END_WRITE_SESSION gets 35 and A keeps it.
+    let mut s = Server::new();
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::ClearLog, &[], 0).0, Status::Ok);
+    assert_eq!(authed(&mut w, &mut s, b_host, 20, Command::EndWriteSession, &[], 100).0, Status::Busy);
+    assert_eq!(authed(&mut w, &mut s, c_host, 30, Command::ClearLog, &[], 200).0, Status::Busy, "the holder kept it");
+}
