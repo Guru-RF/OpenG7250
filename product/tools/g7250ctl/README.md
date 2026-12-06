@@ -886,8 +886,8 @@ its own confirmation.
     - 6.2-d: every `tx_band` entry with a maximum above 0 W has points;
     - 6.2-e: the rules of Table P-4 (2 to 32 points per set, drives increasing, 1 or
       `tx_band_count` sets). With one set per band, a 0 W entry's set is that of the highest
-      band measured, marked `copied_from` (spec 6670be7e, a protocol choice open with ON8ST,
-      O5).
+      band measured, marked `copied_from` (spec 6670be7e; O5, confirmed by ON8ST,
+      spec f2f8b7e6).
   - The value is the 6.2 form; `encoded` holds the Table P-4 bytes only when every check
     passes.
   - `--settle-ms MS` re-derives the raw columns from the sweeps' words files, as for
@@ -923,8 +923,8 @@ its own confirmation.
       in force (the sweep's drives are chosen for that range); 2.3-b: one set or one set per band; 2.3-c: the
       formula fits; 2.3-d: every `tx_band` entry with a maximum above 0 W, with five drive
       points. A 0 W entry (50 MHz until P-PWR-2) is named, not keyed, not missing; with one set
-      per band its set is the highest measured band's, marked `copied_from` (spec 98b5fb00, a
-      protocol choice still open with ON8ST, O5);
+      per band its set is the highest measured band's, marked `copied_from` (spec 98b5fb00; O5,
+      confirmed by ON8ST, spec f2f8b7e6);
     - 2.4-a: the detector kind from the two-tone / CW ratio;
     - 2.5-a: reflected within 10 %, both loads; 2.5-b: below 1 % into 50 ohm;
     - 2.6-a: the rules of Table P-2.
