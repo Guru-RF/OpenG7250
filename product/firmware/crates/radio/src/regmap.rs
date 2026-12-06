@@ -972,6 +972,28 @@ mod tests {
         m.set_persistent_tx_time(90_000);
         m.session_end();
         assert_eq!(m.tx_time_in_force(), 90_000);
+        // A new persistent value equal to the session value: not looser, so it stays, and acts
+        // again when the persistent value is loosened (boundary mutation, m4-plan H1).
+        let _ = run(&mut m, &mut tx, true, &[(LIMIT_TX_TIME, 40_000)]);
+        m.set_persistent_tx_time(40_000);
+        assert_eq!(m.limit_tx_time, 40_000, "equal: kept");
+        m.set_persistent_tx_time(90_000);
+        assert_eq!(m.tx_time_in_force(), 40_000);
+        // The same for LIMIT_FWD_POWER against the loosest band (0118 point 1).
+        let _ = run(&mut m, &mut tx, true, &[(LIMIT_FWD_POWER, 30_000)]);
+        m.set_persistent_fwd_power([30_000; record::TX_BANDS.len()]);
+        assert_eq!(m.limit_fwd_power, 30_000, "equal to the loosest band: kept");
+        m.set_persistent_fwd_power([100_000; record::TX_BANDS.len()]);
+        assert_eq!(m.fwd_power_in_force(), 30_000);
+    }
+
+    #[test]
+    fn a_fault_clear_judges_only_codes_0_to_31() {
+        // FaultCleared::gone at the mask's width (boundary mutation, m4-plan H1): code 31 is the
+        // mask's last bit, 32 is outside it (no bit, no shift past the width).
+        let f = FaultCleared { value: 0, now_ms: 0, gone_mask: 1 << 31 };
+        assert!(f.gone(31));
+        assert!(!f.gone(32) && !f.gone(255));
     }
 
     #[test]
