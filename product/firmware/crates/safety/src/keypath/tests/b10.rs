@@ -270,3 +270,93 @@ fn cwx_keyer_modes_reverse_keys_straight_key_and_speed_0_t_b10_33() {
         assert!(k.keyed().is_none() && rf.log.is_empty(), "speed 0 ({b5:#x})");
     }
 }
+
+#[test]
+fn after_an_aborted_or_taken_over_tune_nothing_is_stored_atu_state_stays_4_and_a_tx_request_keys_t_b10_30() {
+    // T-B10-30 (A3.9b item 7; the failed case is a_failed_tune_atu_state_4_...): a cycle aborted
+    // by ATU_TUNE = 0, and one ended by a takeover, store nothing for the TX frequency (the band's
+    // earlier state, or bypass where none is stored, is what the next key recalls); ATU_STATE stays
+    // 4 until the next tune; a TX request still keys.
+    let at = |hz: u64, on: bool| Requests { ptt: on, duc0: Some(word(hz)), ..Default::default() };
+    // 14 MHz holds a tuned state from an earlier cycle; 7 MHz none.
+    let (mut tx, mut k, mut rf) = atu_path();
+    k.set_antenna(1);
+    k.on_high_priority(at(14_100_000, false), 0, &mut tx, &ctx(), &mut rf);
+    k.atu_tune(1, 10, &mut tx, &ctx(), &mut rf).unwrap();
+    rf.atu_word = 0xA5;
+    rf.atu = Some(true);
+    k.tick(20, 500, 300_000, &mut tx, &mut rf);
+    assert_eq!(k.atu_stored(), Some(0xA5));
+    // Each cycle more than 2 s after the end of the one before (a repeat within 2 s is a no-op).
+    for (t0, hz, before) in [(3_000u64, 14_100_000u64, Some(0xA5)), (6_000, 7_100_000, None)] {
+        k.on_high_priority(at(hz, false), t0, &mut tx, &ctx(), &mut rf);
+        assert_eq!(k.atu_tune(1, t0 + 10, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::Started));
+        rf.atu_word = 0x5A;
+        assert_eq!(k.atu_tune(0, t0 + 20, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::Aborted));
+        assert_eq!((k.keyed(), k.atu_state(&tx)), (None, ATU_FAILED as u32), "{hz}: aborted");
+        assert_eq!(k.atu_stored(), before, "{hz}: nothing stored by the aborted cycle");
+        let n = rf.recalls.len();
+        assert!(k.on_high_priority(at(hz, true), t0 + 100, &mut tx, &ctx(), &mut rf), "{hz}: a TX request keys");
+        assert_eq!(rf.recalls[n..], [before], "{hz}: the stored state or bypass");
+        assert_eq!(k.atu_state(&tx), ATU_FAILED as u32, "{hz}: 4 stays");
+        k.on_high_priority(at(hz, false), t0 + 200, &mut tx, &ctx(), &mut rf);
+    }
+    // A takeover during a cycle: the arm drops (unkey first), the cycle ends, nothing stored,
+    // ATU_STATE 4 over the session end; the next owner's TX request keys.
+    let (mut tx, mut k, mut rf) = atu_path();
+    k.set_antenna(1);
+    k.on_high_priority(at(7_100_000, false), 0, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.atu_tune(1, 10, &mut tx, &ctx(), &mut rf), Ok(AtuWrite::Started));
+    assert!(tx.drop(crate::tx::DropReason::Takeover, &mut rf));
+    assert!(k.arm_dropped());
+    k.session_end();
+    assert_eq!((k.keyed(), k.atu_state(&tx), k.atu_stored()), (None, ATU_FAILED as u32, None));
+    let mut tx = armed();
+    k.pa_enable(true, &mut tx, &mut rf);
+    let n = rf.recalls.len();
+    assert!(k.on_high_priority(at(7_100_000, true), 100, &mut tx, &ctx(), &mut rf), "the next owner keys");
+    assert_eq!(rf.recalls[n..], [None], "bypass: nothing stored");
+}
+
+#[test]
+fn a_paddle_raised_during_the_relay_settle_and_held_forms_no_rf_until_both_bits_are_0_and_a_new_rise_t_b10_39() {
+    // T-B10-39 (B10.5b items 2.2, 2.3; 0022 §88 item 3), break-in clear, CW selected, t_settle
+    // 20 ms: a PTT edge waits for the relays; a CWX paddle raised during the settle and held, and
+    // the other raised while the first is held, form no RF; after both bits at 0 and a new rise
+    // the keyer forms RF. CW not selected: a paddle edge in the PTT transmission forms no RF and is
+    // not latched.
+    let settle = || {
+        let t = crate::relays::Timing { t_settle_us: 20_000, recommand_before_settled: true, rf_gone: crate::relays::RfGoneBy::Guard { t_rf_off_us: 5_000 } };
+        crate::relays::Relays::new(t, crate::relays::PathState::Rx(0))
+    };
+    let req = |ptt: bool, dot: bool, dash: bool| Requests { ptt, cwx: dot || dash, dot, dash, duc0: Some(word(14_100_000)), ..Default::default() };
+    let run = |k: &mut KeyPath, tx: &mut TxCore, rf: &mut Rf, from: u64, to: u64, r: &dyn Fn(u64) -> Requests| {
+        for t in from..to {
+            if t % 5 == 0 {
+                k.on_high_priority(r(t), t, tx, &ctx(), rf);
+            }
+            k.poll_relays(t, tx, &ctx(), rf);
+            k.tick(t, 500, 300_000, tx, rf);
+        }
+    };
+    let (mut tx, mut k, mut rf) = path();
+    k.on_duc_specific(&duc(CW | IAMBIC, 20, 0));
+    k.set_relays(Some(settle()));
+    // PTT at 0, the dot at 5 (inside the settle), the dash at 10 with the dot held.
+    run(&mut k, &mut tx, &mut rf, 0, 300, &|t| req(true, t >= 5, t >= 10));
+    assert_eq!(k.keyed(), Some(Source::Ptt), "the PTT key after the settle");
+    assert!(!rf.log.contains(&"on"), "no RF from the held paddles: {:?}", rf.log);
+    // Both bits 0, then a new rise: RF.
+    run(&mut k, &mut tx, &mut rf, 300, 320, &|_| req(true, false, false));
+    run(&mut k, &mut tx, &mut rf, 320, 420, &|_| req(true, true, false));
+    assert!(rf.log.contains(&"on"), "a new rise forms RF: {:?}", rf.log);
+    // CW not selected: a paddle edge inside the PTT transmission forms no RF, not latched.
+    let (mut tx, mut k, mut rf) = path();
+    k.on_duc_specific(&duc(IAMBIC, 20, 0));
+    k.set_relays(Some(settle()));
+    run(&mut k, &mut tx, &mut rf, 0, 100, &|_| req(true, false, false));
+    run(&mut k, &mut tx, &mut rf, 100, 300, &|t| req(true, (100..150).contains(&t), false));
+    run(&mut k, &mut tx, &mut rf, 300, 400, &|_| req(true, false, false));
+    assert_eq!(k.keyed(), Some(Source::Ptt));
+    assert!(!rf.log.contains(&"on"), "{:?}", rf.log);
+}
