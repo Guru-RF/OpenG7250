@@ -183,8 +183,8 @@ enum Cmd {
     /// Before a radio day, read only: the radio's identity and build, the record's tx bits,
     /// DDC0 rates, status words and TX ranges, the calibration set, the session and safety
     /// state, and which protocols of measurement-protocols.md can start now and why not
-    /// otherwise. Asks for no secret and writes nothing.
-    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl preflight HOST\n  g7250ctl preflight HOST --rf-path 3b/MAC-P-RF-path-STAMP.json")]
+    /// otherwise. Asks for no secret and writes nothing to the radio.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl preflight HOST\n  g7250ctl preflight HOST --rf-path 3b/MAC-P-RF-path-STAMP.json\n  g7250ctl preflight HOST --flash-before flash.txt\n  g7250ctl preflight HOST --flash-after flash.txt --rf-path 3b/MAC-P-RF-path-STAMP.json")]
     Preflight {
         #[command(flatten)]
         target: cli_p2::Target,
@@ -197,6 +197,16 @@ enum Cmd {
         /// (0127). No register can prove it, so after step 5 the keyed protocols wait for it.
         #[arg(long)]
         dc_removed: bool,
+        /// Before a measurement build is flashed by SWD (checklist 4.5 (a1)): check the running
+        /// slot (IDENTIFY tag 23), no trial pending (tag 10) and no staging open (UPDATE_STATUS),
+        /// and write the radio and its slot to FILE. Exit 1 and no file when one fails.
+        #[arg(long, value_name = "FILE", conflicts_with = "flash_after")]
+        flash_before: Option<std::path::PathBuf>,
+        /// After the flash and the reset: the same radio and running slot as FILE (from
+        /// --flash-before), no trial, and fw's "measurement build:" start lines in the log since the
+        /// last start (READ_LOG). Exit 1 if not.
+        #[arg(long, value_name = "FILE")]
+        flash_after: Option<std::path::PathBuf>,
     },
     /// Read-only first-power-up check of a radio (or emulator): management, P2 discovery, the
     /// capability record, registers, a receive session, WATCHDOG_STATE and the arm refusal; one
@@ -383,7 +393,14 @@ fn run(cli: &Cli, policy: Policy) -> Outcome {
         Cmd::P2 { op } => cli_p2::run(cli.json, policy, op),
         Cmd::Measure { op } => cli_measure::run(cli.json, policy, op),
         Cmd::Check { target } => cli_check::run(policy, target),
-        Cmd::Preflight { target, rf_path, dc_removed } => cli_preflight::run(policy, target, rf_path.as_deref(), *dc_removed),
+        Cmd::Preflight { target, rf_path, dc_removed, flash_before, flash_after } => {
+            let flash = match (flash_before, flash_after) {
+                (Some(f), _) => Some(cli_preflight::FlashStep::Before(f.clone())),
+                (_, Some(f)) => Some(cli_preflight::FlashStep::After(f.clone())),
+                _ => None,
+            };
+            cli_preflight::run(policy, target, rf_path.as_deref(), *dc_removed, flash)
+        }
         Cmd::Capture { map, test, scopes, time_unit, into, out } => capture(map, test, scopes, time_unit, into.as_deref(), out),
         Cmd::Report(a) => cli_report::run(cli.json, policy, a),
         Cmd::Calibration { op: CalibrationOp::Get { addr } } => {

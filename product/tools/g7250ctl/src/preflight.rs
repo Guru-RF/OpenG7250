@@ -98,6 +98,136 @@ impl RfPath {
     }
 }
 
+/// The prefix of a start entry (A1.7, 0068: `start after <cause>: log kept|lost`).
+pub const START: &str = "start after ";
+/// fw's start lines of a measurement build (fw/v2-m1 0bb3282; FORBID text, never in a release):
+/// `measurement build: P-RF-2 <hex|none> P-RF-3 <hex|none>` and `measurement build: chain A bits
+/// <0-6 or - per tx_band>`. They are the proof that a measurement build runs (no version string
+/// carries `-measure`; openg7250, spec 612091ef).
+pub const RF_LINE: &str = "measurement build: P-RF-2 ";
+pub const BITS_LINE: &str = "measurement build: chain A bits ";
+
+/// fw's start lines since the last start entry (the whole log if it holds none).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StartLines {
+    /// P-RF-2 and P-RF-3 as logged: lower-case hex, or "none".
+    pub rf: Option<(String, String)>,
+    /// One character per tx_band entry: its chain A bit, or '-'.
+    pub bits: Option<String>,
+}
+
+impl StartLines {
+    /// A measurement build runs: both lines are in the log since the last start.
+    pub fn measurement(&self) -> bool {
+        self.rf.is_some() && self.bits.is_some()
+    }
+}
+
+/// The log entries (sequence, text) in order.
+pub fn start_lines(entries: &[(u32, String)]) -> StartLines {
+    let from = entries.iter().rposition(|(_, t)| t.starts_with(START)).map_or(0, |i| i + 1);
+    let mut l = StartLines::default();
+    for (_, t) in &entries[from..] {
+        if let Some(r) = t.strip_prefix(RF_LINE) {
+            if let Some((a, b)) = r.split_once(" P-RF-3 ") {
+                l.rf = Some((a.trim().to_string(), b.trim().to_string()));
+            }
+        } else if let Some(r) = t.strip_prefix(BITS_LINE) {
+            l.bits = Some(r.trim().to_string());
+        }
+    }
+    l
+}
+
+/// The running slot's name (IDENTIFY tag 23: 1 slot A, 2 slot B; 0043).
+pub fn slot_name(slot: u8) -> Option<&'static str> {
+    match slot {
+        1 => Some("A"),
+        2 => Some("B"),
+        _ => None,
+    }
+}
+
+/// The first line of the file `--flash-before` writes and `--flash-after` reads.
+pub const FLASH_HEAD: &str = "g7250ctl preflight --flash-before (checklist 4.5)";
+
+/// What `--flash-before` saw: the radio and its running slot (checklist 4.5 (a1), spec 72d7ef6).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Flash {
+    pub mac: [u8; 6],
+    pub running_slot: u8,
+}
+
+impl Flash {
+    pub fn to_text(&self) -> String {
+        let mac: String = self.mac.iter().map(|b| format!("{b:02x}")).collect();
+        format!("{FLASH_HEAD}\nmac {mac}\nrunning_slot {}\n", self.running_slot)
+    }
+
+    pub fn from_text(text: &str) -> Result<Flash, String> {
+        let mut lines = text.lines();
+        if lines.next() != Some(FLASH_HEAD) {
+            return Err(format!("not a file of --flash-before (its first line is not {FLASH_HEAD:?})"));
+        }
+        let (mut mac, mut slot) = (None, None);
+        for l in lines {
+            match l.split_once(' ') {
+                Some(("mac", v)) if v.len() == 12 => {
+                    let b: Result<Vec<u8>, _> = (0..6).map(|i| u8::from_str_radix(&v[2 * i..2 * i + 2], 16)).collect();
+                    mac = b.ok().and_then(|b| <[u8; 6]>::try_from(b).ok());
+                }
+                Some(("running_slot", v)) => slot = v.parse::<u8>().ok().filter(|s| slot_name(*s).is_some()),
+                _ => {}
+            }
+        }
+        match (mac, slot) {
+            (Some(mac), Some(running_slot)) => Ok(Flash { mac, running_slot }),
+            _ => Err("its mac or running_slot line is missing or not valid".into()),
+        }
+    }
+}
+
+/// Why the measurement build may not be flashed now (checklist 4.5 (a1) item 1): the running slot
+/// must be named, no trial pending (IDENTIFY tag 10 normal) and no staging open (UPDATE_STATUS
+/// idle; `None`: not answered). With a trial pending, the next start could pick the other slot.
+pub fn before_flash(running_slot: u8, update_state: u8, update_status: Option<u8>) -> Vec<String> {
+    let mut b = Vec::new();
+    if slot_name(running_slot).is_none() {
+        b.push(format!("IDENTIFY tag 23 is {running_slot}: the radio names no running slot (1 A, 2 B), so no slot range can be chosen"));
+    }
+    if update_state != 0 {
+        b.push(format!("update state {update_state} (IDENTIFY tag 10; 1 trial boot, 2 rolled back, 3 installer), not normal: the next start could pick the other slot. Confirm or roll back, restart, and run this again"));
+    }
+    match update_status {
+        None => b.push("UPDATE_STATUS not answered: no staging open cannot be shown".into()),
+        Some(0) => {}
+        Some(s) => b.push(format!("UPDATE_STATUS state {s} (1 receiving, 2 verified, 3-4 installer), not idle: a staging is open. End it (`g7250ctl abort`) first")),
+    }
+    b
+}
+
+/// Why the flash did not give the measurement build in the same slot (checklist 4.5 (a1) item 3).
+/// `start` is fw's start lines since the last start (`None`: the log was not read).
+pub fn after_flash(before: &Flash, mac: [u8; 6], running_slot: u8, update_state: u8, start: Option<&StartLines>) -> Vec<String> {
+    let mut b = Vec::new();
+    let name = |s: u8| slot_name(s).map_or_else(|| format!("{s} (none)"), String::from);
+    if mac != before.mac {
+        b.push("another radio than --flash-before read (its MAC differs)".into());
+    }
+    if running_slot != before.running_slot {
+        b.push(format!("running slot {}, before the flash {}: the image written is not the one that runs. Do not key; flash that slot's release image back (4.5 item 4)", name(running_slot), name(before.running_slot)));
+    }
+    if update_state != 0 {
+        b.push(format!("update state {update_state} (IDENTIFY tag 10), not normal: a measurement build is never a trial"));
+    }
+    match start {
+        None => b.push("the log (READ_LOG) could not be read: fw's \"measurement build:\" start lines cannot be shown".into()),
+        Some(l) if !l.measurement() => b.push("the log holds no \"measurement build:\" start lines since the last start: not a measurement build (a release never logs them)".into()),
+        Some(_) => {}
+    }
+    b
+}
+
 /// What the radio said. `None` where it was not read.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {
@@ -440,6 +570,42 @@ mod tests {
         assert!(!r.step5);
         let r = RfPath::from_text("a.json", r#"{"parameter": "P-RF-path", "readings": [{"check": "0.7-4", "latch": "PD13"}]}"#);
         assert!(r.step5, "{r:?}");
+    }
+
+    #[test]
+    fn the_flash_checks_of_checklist_4_5() {
+        let f = Flash { mac: [2, 0, 0, 0, 0, 0xaa], running_slot: 2 };
+        assert_eq!(Flash::from_text(&f.to_text()), Ok(f));
+        assert!(f.to_text().contains("mac 0200000000aa\nrunning_slot 2\n"));
+        assert!(Flash::from_text("x\n").unwrap_err().starts_with("not a file of --flash-before"));
+        assert!(Flash::from_text(&format!("{FLASH_HEAD}\nmac 0200000000aa\nrunning_slot 3\n")).is_err());
+        // Before: slot named, no trial, no staging.
+        assert!(before_flash(1, 0, Some(0)).is_empty());
+        let b = before_flash(0, 1, Some(2));
+        assert!(b[0].contains("tag 23 is 0") && b[1].contains("update state 1") && b[2].contains("UPDATE_STATUS state 2"), "{b:?}");
+        assert!(before_flash(2, 0, None)[0].contains("not answered"));
+        // After: same radio, same slot, a measurement build (its start lines).
+        let m = StartLines { rf: Some(("none".into(), "none".into())), bits: Some("-".into()) };
+        assert!(after_flash(&f, f.mac, 2, 0, Some(&m)).is_empty());
+        let a = after_flash(&f, [2, 0, 0, 0, 0, 0xbb], 1, 1, Some(&StartLines::default()));
+        assert!(a[0].contains("MAC differs") && a[1].contains("running slot A, before the flash B") && a[2].contains("never a trial") && a[3].contains("not a measurement build"), "{a:?}");
+        assert!(after_flash(&f, f.mac, 2, 0, None)[0].contains("could not be read"));
+    }
+
+    #[test]
+    fn fw_s_start_lines_since_the_last_start() {
+        let e = |v: &[&str]| v.iter().enumerate().map(|(i, t)| (i as u32, t.to_string())).collect::<Vec<_>>();
+        let rf = "measurement build: P-RF-2 00002af800 P-RF-3 0100000000000156c6";
+        let bits = "measurement build: chain A bits 0--6------";
+        let l = start_lines(&e(&["start after power-on: log kept", rf, bits]));
+        assert_eq!(l.rf, Some(("00002af800".into(), "0100000000000156c6".into())));
+        assert_eq!(l.bits.as_deref(), Some("0--6------"));
+        assert!(l.measurement());
+        // Lines of an earlier start do not count: a release since logs none.
+        assert!(!start_lines(&e(&[rf, bits, "start after reset: log kept"])).measurement());
+        // No start entry in the log: the whole log counts.
+        assert!(start_lines(&e(&[rf, bits])).measurement());
+        assert_eq!(start_lines(&e(&["start after power-on: log kept", "measurement build: P-RF-2 none P-RF-3 none"])).rf, Some(("none".into(), "none".into())));
     }
 
     fn by(f: &Facts, section: &str) -> Protocol {

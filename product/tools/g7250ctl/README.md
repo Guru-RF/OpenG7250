@@ -737,7 +737,17 @@ waits for `--dc-removed`, the operator's word that DC power was removed since st
 can prove it (spec c54361ab). What the radio cannot show is a "note",
 never a guess: with `tx` bit 4 = 0, each keyed protocol notes that a key needs the measurement
 flag of a measurement build (0105), which only an authenticated request shows. Exit 3 if a part could not be
-read; it asks for no secret and writes nothing.
+read; it asks for no secret and writes nothing to the radio.
+
+`preflight HOST --flash-before FILE` and `--flash-after FILE` frame the SWD flash of a
+measurement build (checklist 4.5 (a1), spec 72d7ef6; never through install, since a trial is
+never confirmed). Before: IDENTIFY tag 23 names the running slot, tag 10 shows no trial pending,
+and `UPDATE_STATUS` is idle (no staging open); it prints the slot's sectors (tag 25) and writes the
+radio's MAC and slot to FILE. After the flash and the reset: the same MAC and slot, no trial, and
+fw's two start lines in the log since the last start, "measurement build: P-RF-2 ... P-RF-3 ..."
+and "measurement build: chain A bits ..." (fw/v2-m1 0bb3282). Those lines are the proof that a
+measurement build runs: no version string ends in `-measure` (spec 612091ef). Exit 1 when a check
+fails, and `--flash-before` then writes no file.
 
 `measure check FILE...` checks data files against measurement-protocols.md 0.5 and the value
 forms ctl knows (1.3 P-RX-2, 2.6 P-SEN-1, 3 P-SEN-2, 4 P-SEN-3, 6.2 P-PWR-1). It lists every deviation:

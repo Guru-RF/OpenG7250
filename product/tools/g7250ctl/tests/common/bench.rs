@@ -78,12 +78,18 @@ pub struct Bench {
     pub tlm_count: u32,
     /// The record has a second tx_band entry, 50-54 MHz at 0 W (0079: until P-PWR-2).
     pub band50: bool,
+    /// IDENTIFY tag 23: 1 slot A, 2 slot B.
+    pub running_slot: u8,
+    /// IDENTIFY tag 10: 0 normal, 1 trial boot.
+    pub update_state: u8,
+    /// UPDATE_STATUS state: 0 idle, 1 receiving.
+    pub update_status: u8,
 }
 
 impl Bench {
     /// A test build on an open bus gate, at 13.8 V, nothing on the antenna port but 50 ohm.
     pub fn test_build() -> Bench {
-        Bench { supply_mv: 13_800, generator: None, load_ohm: 50, product_build: false, gate_open: true, fwd_limit_max_mw: 100_000, other_owner: false, session_end_ms: 0, stores_candidate: false, tlm_count: 3, band50: false }
+        Bench { supply_mv: 13_800, generator: None, load_ohm: 50, product_build: false, gate_open: true, fwd_limit_max_mw: 100_000, other_owner: false, session_end_ms: 0, stores_candidate: false, tlm_count: 3, band50: false, running_slot: 2, update_state: 0, update_status: 0 }
     }
 }
 
@@ -166,7 +172,8 @@ fn record(ddc0: bool, tlm_count: u32, band50: bool) -> Vec<(u16, u32)> {
 
 /// IDENTIFY of the radio with its secret set: as `identify_payload`, with a serial, tag 11 (secret
 /// set) 1 and tag 14 the owner: another host, the session's client while one runs, else zeros.
-fn identify(other_owner: bool, client: Option<SocketAddr>) -> Vec<u8> {
+fn identify(b: &Bench, client: Option<SocketAddr>) -> Vec<u8> {
+    let other_owner = b.other_owner;
     let base = super::identify_payload(0xaa, 1000);
     let mut p = Vec::new();
     let mut i = 0;
@@ -183,11 +190,13 @@ fn identify(other_owner: bool, client: Option<SocketAddr>) -> Vec<u8> {
                 p.extend(c.port().to_be_bytes());
             }
             14 => p.extend([14, 6, 0, 0, 0, 0, 0, 0]),
+            23 => p.extend([23, 1, b.running_slot]),
             _ => p.extend([&[t, n as u8][..], v].concat()),
         }
         i += 2 + n;
     }
     p.extend([11, 1, 1]);
+    p.extend([10, 1, b.update_state]);
     p.extend([3, 9]);
     p.extend(b"7250-0042");
     p
@@ -302,7 +311,7 @@ pub fn bench_fake(start: Bench) -> BenchFake {
                         let id = q.header.request_id;
                         let authed_ok = q.trailer.is_some_and(|t| auth::verify(&SECRET, &r.challenge, q.signed, t));
                         let (status, payload): (Status, Vec<u8>) = match cmd {
-                            Command::Identify => (Status::Ok, identify(bench.lock().unwrap().other_owner, r.client.filter(|_| r.running))),
+                            Command::Identify => (Status::Ok, identify(&bench.lock().unwrap(), r.client.filter(|_| r.running))),
                             Command::GetChallenge => {
                                 let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
                                 r.challenge = auth::sha256(&t.to_be_bytes())[..16].try_into().unwrap();
@@ -355,6 +364,7 @@ pub fn bench_fake(start: Bench) -> BenchFake {
                                 p.truncate(n);
                                 (Status::Ok, p)
                             }
+                            Command::UpdateStatus => (Status::Ok, g7250_proto::mgmt::payload::UpdateStatus { state: bench.lock().unwrap().update_status, received: 0, count: 0, sectors_written: 0 }.encode().to_vec()),
                             _ => (Status::UnknownCommand, vec![]),
                         };
                         let mut out = [0u8; 1500];

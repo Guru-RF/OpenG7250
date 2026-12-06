@@ -7,8 +7,12 @@
 //! `--rf-path FILE` names step 3b's P-RF-path file, which the keyed protocols wait on (0123).
 //! The log (READ_LOG, read only) shows any ATU latch write since the last power-on start, and
 //! `--dc-removed` is the operator's word that DC power was removed since step 5 (0127).
+//! `--flash-before FILE` and `--flash-after FILE` frame the SWD flash of a measurement build
+//! (checklist 4.5 (a1), spec 72d7ef6): the running slot, no trial and no staging before; the
+//! same radio and slot, and fw's "measurement build:" start lines in the log since the last start,
+//! after. Only `--flash-before` writes, to FILE.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use g7250_proto::mgmt::payload::Identify;
@@ -21,7 +25,21 @@ use g7250ctl::{caps, discover, exit, reads, render};
 use crate::cli_p2::Target;
 use crate::{fail, Outcome};
 
-pub fn run(policy: Policy, target: &Target, rf_path: Option<&Path>, dc_removed: bool) -> Outcome {
+/// The flash step of checklist 4.5 (a1) this preflight frames, with its file.
+pub enum FlashStep {
+    Before(PathBuf),
+    After(PathBuf),
+}
+
+pub fn run(policy: Policy, target: &Target, rf_path: Option<&Path>, dc_removed: bool, flash: Option<FlashStep>) -> Outcome {
+    // --flash-after's file, read before the radio is asked, like --rf-path's.
+    let before = match &flash {
+        Some(FlashStep::After(p)) => {
+            let t = std::fs::read_to_string(p).map_err(|e| (exit::USAGE, format!("--flash-after {}: {e}", p.display())))?;
+            Some(pf::Flash::from_text(&t).map_err(|e| (exit::USAGE, format!("--flash-after {}: {e}", p.display())))?)
+        }
+        _ => None,
+    };
     // The file first: a name that cannot be read is a usage error, before the radio is asked.
     let rf_path = match rf_path {
         Some(p) => Some(RfPath::from_text(&p.display().to_string(), &std::fs::read_to_string(p).map_err(|e| (exit::USAGE, format!("--rf-path {}: {e}", p.display())))?)),
@@ -41,6 +59,11 @@ pub fn run(policy: Policy, target: &Target, rf_path: Option<&Path>, dc_removed: 
             None
         }
     };
+    // Before the flash: no staging open (UPDATE_STATUS, no authentication).
+    let update_status = match &flash {
+        Some(FlashStep::Before(_)) => g7250ctl::update::update_status(&mut c, radio.addr(7251)).ok().map(|u| u.state),
+        _ => None,
+    };
     // The log, for the latch writes of 0127 (A1.7).
     let mut entries = Vec::new();
     let log_read = reads::read_log(&mut c, radio.addr(7251), 0, &mut |ev| {
@@ -48,6 +71,7 @@ pub fn run(policy: Policy, target: &Target, rf_path: Option<&Path>, dc_removed: 
             entries.push((e.seq, e.text));
         }
     });
+    let start = log_read.is_ok().then(|| pf::start_lines(&entries));
     let latch_log = match log_read {
         Ok(_) => Some(pf::latch_log(&entries)),
         Err(e) => {
@@ -97,5 +121,45 @@ pub fn run(policy: Policy, target: &Target, rf_path: Option<&Path>, dc_removed: 
     for n in &not_read {
         println!("NOT READ: {n}");
     }
+    if let Some(step) = &flash {
+        flash_check(step, before.as_ref(), &i, update_status, start.as_ref())?;
+    }
     if not_read.is_empty() { Ok(exit::OK) } else { Err((exit::NO_REPLY, format!("{} part(s) not read", not_read.len()))) }
+}
+
+/// Checklist 4.5 (a1) items 1 and 3, after the preflight's own output.
+fn flash_check(step: &FlashStep, before: Option<&pf::Flash>, i: &Identify<'_>, update_status: Option<u8>, start: Option<&pf::StartLines>) -> Result<(), (u8, String)> {
+    let slot = |s: u8| pf::slot_name(s).unwrap_or("none");
+    println!();
+    match step {
+        FlashStep::Before(path) => {
+            let problems = pf::before_flash(i.running_slot, i.update_state, update_status);
+            println!("flash (checklist 4.5, before): running slot {}, update state {}, UPDATE_STATUS {}", slot(i.running_slot), i.update_state, update_status.map_or("not answered".into(), |s| s.to_string()));
+            for p in &problems {
+                println!("  - {p}");
+            }
+            if !problems.is_empty() {
+                return Err((exit::STATUS, format!("do not flash: {} reason(s) above; nothing written", problems.len())));
+            }
+            let f = pf::Flash { mac: i.mac, running_slot: i.running_slot };
+            std::fs::write(path, f.to_text()).map_err(|e| (exit::ERROR, format!("--flash-before {}: {e}", path.display())))?;
+            let l = i.layout;
+            let (start, count) = if i.running_slot == 1 { (l[0], l[1]) } else { (l[2], l[3]) };
+            println!("  flash slot {} only: its image for that slot, into sectors {}..{} (IDENTIFY tag 25, 128 KiB each), never the store or the boot stage; read it back against SHA256SUMS", slot(i.running_slot), start, u16::from(start) + u16::from(count.max(1)) - 1);
+            println!("  then, after the reset: g7250ctl preflight HOST --flash-after {} --rf-path FILE", path.display());
+        }
+        FlashStep::After(path) => {
+            let before = before.expect("read in run");
+            let problems = pf::after_flash(before, i.mac, i.running_slot, i.update_state, start);
+            println!("flash (checklist 4.5, after): running slot {} (before {}), update state {}, start lines {}", slot(i.running_slot), slot(before.running_slot), i.update_state, start.map_or("not read", |l| if l.measurement() { "of a measurement build" } else { "none" }));
+            for p in &problems {
+                println!("  - {p}");
+            }
+            if !problems.is_empty() {
+                return Err((exit::STATUS, format!("the flash of {} is not confirmed: {} reason(s) above", path.display(), problems.len())));
+            }
+            println!("  the same slot runs a measurement build (fw's \"measurement build:\" start lines)");
+        }
+    }
+    Ok(())
 }

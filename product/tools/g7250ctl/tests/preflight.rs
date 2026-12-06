@@ -136,3 +136,52 @@ fn p2_regs_shows_what_the_radio_does_not_have_as_absent() {
     assert!(text.lines().any(|l| l.starts_with("0x0300") && !l.contains("absent")), "{text}");
     assert!(text.lines().any(|l| l.starts_with("0x00be") && l.contains("0x00000003")), "tlm_count: {text}");
 }
+
+#[test]
+fn preflight_frames_the_swd_flash_of_a_measurement_build() {
+    // Checklist 4.5 (a1), spec 72d7ef6: the running slot, no trial and no staging before; the same
+    // radio and slot and a measurement build after the reset.
+    let f = bench_fake(Bench::test_build());
+    let off = f.radio.offset.to_string();
+    let dir = std::env::temp_dir().join(format!("g7250ctl-preflight-flash-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("flash.txt");
+    let run = |flag: &str| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl")).args(["preflight", "127.0.0.1", "--port-offset", &off, flag]).arg(&file).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+    };
+    // A staging open, then a trial pending: refused, no file.
+    f.bench.lock().unwrap().update_status = 1;
+    let (code, text) = run("--flash-before");
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("UPDATE_STATUS state 1") && text.contains("nothing written") && !file.exists(), "{text}");
+    f.bench.lock().unwrap().update_status = 0;
+    f.bench.lock().unwrap().update_state = 1;
+    let (code, text) = run("--flash-before");
+    assert!(code == Some(1) && text.contains("update state 1 (IDENTIFY tag 10") && !file.exists(), "{text}");
+    f.bench.lock().unwrap().update_state = 0;
+    // Clear: the file names the radio and slot B, and the slot's sectors (tag 25: B from 3, 2).
+    let (code, text) = run("--flash-before");
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("flash slot B only") && text.contains("sectors 3..4"), "{text}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "g7250ctl preflight --flash-before (checklist 4.5)\nmac 0200000000aa\nrunning_slot 2\n");
+    // After the reset: no start lines yet (a release), then fw's two lines.
+    f.log.lock().unwrap().push("start after reset: log kept".into());
+    let (code, text) = run("--flash-after");
+    assert!(code == Some(1) && text.contains("no \"measurement build:\" start lines since the last start"), "{text}");
+    f.log.lock().unwrap().push("measurement build: P-RF-2 none P-RF-3 none".into());
+    f.log.lock().unwrap().push("measurement build: chain A bits -".into());
+    let (code, text) = run("--flash-after");
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("the same slot runs a measurement build"), "{text}");
+    // The other slot runs: not confirmed.
+    f.bench.lock().unwrap().running_slot = 1;
+    let (code, text) = run("--flash-after");
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("running slot A, before the flash B"), "{text}");
+    // A file that is not --flash-before's: a usage error, before the radio is asked.
+    std::fs::write(&file, "x\n").unwrap();
+    assert_eq!(run("--flash-after").0, Some(2));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
