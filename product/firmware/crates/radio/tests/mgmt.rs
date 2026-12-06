@@ -2114,3 +2114,34 @@ fn the_write_session_is_kept_only_by_a_verified_request_of_the_holder_and_end_wr
     assert_eq!(authed(&mut w, &mut s, b_host, 20, Command::EndWriteSession, &[], 100).0, Status::Busy);
     assert_eq!(authed(&mut w, &mut s, c_host, 30, Command::ClearLog, &[], 200).0, Status::Busy, "the holder kept it");
 }
+
+#[test]
+fn with_no_secret_every_authenticated_command_gets_32_or_17_never_runs_and_the_first_secret_then_gets_0_t_a1_99() {
+    // T-A1-99 (A1.10; 0080): with no secret, every command marked "yes" in the Auth column gets
+    // 32 with and without an HMAC trailer (17 first where its empty payload is malformed, 0056),
+    // never 34, and is not executed; SET_FIRST_SECRET in the window after them gets 0.
+    let mut s = Server::new();
+    let mut w = World::new();
+    s.network_up(0);
+    let _ = s.take_effects();
+    let ch: [u8; 16] = w.call(&mut s, HOST, &req(1, Command::GetChallenge, &[]), 0).unwrap().2.try_into().unwrap();
+    let mut b = [0u8; 1000];
+    let (mut id, mut t, mut thirty_twos) = (100u32, 10u64, 0u32);
+    for c in Command::ALL.iter().copied().filter(|c| c.needs_auth() && *c != Command::SetFirstSecret) {
+        for trailer in [None, Some((&[1u8; 32], &ch))] {
+            let n = mgmt::build_request(&mut b, id, c, &[], trailer).unwrap();
+            let st = w.call(&mut s, HOST, &b[..n], t).unwrap_or_else(|| panic!("{c:?} trailer {}: no reply", trailer.is_some())).1;
+            // A release answers SET_MEASUREMENT_FLAG with 16, in the framing group before 32
+            // (Table A1-2 0x0070; 0105).
+            let release_16 = c == Command::SetMeasurementFlag && st == Status::UnknownCommand && !cfg!(feature = "measurement");
+            assert!(matches!(st, Status::AuthRequired | Status::Malformed) || release_16, "{c:?} trailer {}: {st:?}", trailer.is_some());
+            thirty_twos += (st == Status::AuthRequired) as u32;
+            assert!(s.take_effects().is_empty(), "{c:?}: not executed");
+            id += 1;
+            t += 100; // under the 20 replies per second per source (A1.10)
+        }
+    }
+    assert!(thirty_twos > 0);
+    assert_eq!(s.stats.mgmt_auth_failures, 0, "a 32 is no authentication failure");
+    assert_eq!(w.call(&mut s, HOST, &req(id, Command::SetFirstSecret, &[7; 32]), t).unwrap().1, Status::Ok, "the window is still open");
+}
