@@ -253,9 +253,11 @@ mod tests {
         s.rows[1][tx] = "0x00010004".into(); // REDUCE: the cap stopped it
         s.rows[2][keyed] = "0".into();
         s.rows[3][sec] = "2.3".into();
+        // A zero-I&Q key of the bias (6.1) is no power reading either.
+        s.rows[4][sec] = "6.1".into();
         let d = derive(&[s], &bands(1));
-        assert_eq!(d.used[0], vec![false, false, false, false, true]);
-        assert!(!get(&d, "6.2-e").pass, "one point is not a set");
+        assert_eq!(d.used[0], vec![false, false, false, false, false]);
+        assert!(!get(&d, "6.2-a").pass, "no usable 6.2 step");
     }
 
     #[test]

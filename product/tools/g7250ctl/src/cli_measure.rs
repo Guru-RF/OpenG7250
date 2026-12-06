@@ -288,8 +288,9 @@ pub enum MeasureCmd {
         /// Read the wattmeter lines from this file instead of the keyboard (implies --meter).
         #[arg(long, value_name = "FILE")]
         readings: Option<PathBuf>,
-        /// The protocols file section the rows belong to: 2.3, 2.4-cw, 2.4-two_tone, 2.5, 6.2 or 5.
-        /// Needed with --key; a dry run is "dry".
+        /// The protocols file section the rows belong to: 2.3, 2.4-cw, 2.4-two_tone, 2.5, 6.2, 5
+        /// or 6.1. Needed with --key; a dry run is "dry". 6.1 (the PA bias) keys zero I&Q only
+        /// (--amplitude 0) at the drive cap in force, and no power file takes its rows.
         #[arg(long, value_name = "S")]
         section: Option<String>,
         /// The passing P-RF-path file (protocol 0.7). Needed to key 50 MHz in --section 5 under
@@ -951,6 +952,7 @@ fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
     if !(0.0..=1.0).contains(&a.amplitude) {
         return Err((exit::USAGE, "--amplitude is a fraction of full scale, 0 to 1".into()));
     }
+    pwr::zero_iq_rule(section, a.amplitude, a.drives, a.drive_cap).map_err(|e| (exit::USAGE, e))?;
     if a.measurement {
         // 0105 item 4, before anything is sent: the power cap and the drive cap (--key, which
         // --measurement needs, has made both present).

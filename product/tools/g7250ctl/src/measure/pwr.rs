@@ -77,8 +77,28 @@ pub const FIRST_DRIVE_MAX: u8 = 25;
 
 /// The sections of the protocols file a keyed sweep can log; `2.4-two_tone` keys the two-tone
 /// signal, `5` (P-PWR-2) either (its under-voltage steps key CW and a two-tone; spec a4bceb42),
-/// every other one CW.
-pub const SECTIONS: [&str; 6] = ["2.3", "2.4-cw", "2.4-two_tone", "2.5", "6.2", "5"];
+/// `6.1` (the PA bias) keys zero I&Q (`ZERO_IQ_SECTIONS`), every other one CW.
+pub const SECTIONS: [&str; 7] = ["2.3", "2.4-cw", "2.4-two_tone", "2.5", "6.2", "5", "6.1"];
+
+/// The sections that key all-zero DUC samples (openg7250's choice (a), 2026-12-06; spec
+/// ee10ae5a): `6.1`, a PA bias current read with no signal. The PTT and the arm are as in any
+/// keyed step, and the samples stream for the whole key (B10.5); no power file takes their rows.
+pub const ZERO_IQ_SECTIONS: [&str; 1] = ["6.1"];
+
+/// The rules of a zero-I&Q section: `--amplitude 0` exactly (no other amplitude is keyed in it),
+/// and every drive at the drive cap in force (the drive in force, 0085), one per frequency.
+pub fn zero_iq_rule(section: &str, amplitude: f64, drives: &[u8], drive_cap: Option<u8>) -> Result<(), String> {
+    if !ZERO_IQ_SECTIONS.contains(&section) {
+        return Ok(());
+    }
+    if amplitude != 0.0 {
+        return Err(format!("--section {section} keys zero I&Q only: give --amplitude 0 (it is {amplitude})"));
+    }
+    match drive_cap {
+        Some(cap) if drives.iter().any(|d| *d != cap) || drives.len() != 1 => Err(format!("--section {section} keys at the drive cap in force: give one --drive {cap}")),
+        _ => Ok(()),
+    }
+}
 
 /// The drive cap (0105 item 4, spec a321d95): before P-PWR-1 the radio keys at the lower of
 /// the drive asked and the drive cap in force, so a drive above the cap would be keyed at the cap
@@ -616,6 +636,12 @@ mod tests {
         assert!(keyed_rules(&[st(7_100_000, 26)], &b).unwrap_err().contains("starts at 25 or below"));
         assert!(keyed_rules(&[st(7_100_000, 20), st(7_100_000, 20)], &b).unwrap_err().contains("must rise"));
         assert!(keyed_rules(&[st(51_000_000, 10)], &b).unwrap_err().contains("0 W"));
+        // Section 6.1 keys zero I&Q at the drive cap only; other sections are not touched.
+        assert!(zero_iq_rule("6.1", 0.0, &[25], Some(25)).is_ok());
+        assert!(zero_iq_rule("6.1", 0.5, &[25], Some(25)).unwrap_err().contains("give --amplitude 0"));
+        assert!(zero_iq_rule("6.1", 0.0, &[10], Some(25)).unwrap_err().contains("one --drive 25"));
+        assert!(zero_iq_rule("6.1", 0.0, &[10, 25], Some(25)).unwrap_err().contains("one --drive 25"));
+        assert!(zero_iq_rule("6.2", 0.5, &[10, 25], Some(25)).is_ok());
         // 0128: under the flag, protocol 5 opens 50 MHz at the cap; other bands keep their maximum.
         let (open, i) = open_50mhz(&b, 5000);
         assert_eq!(i, Some(1));

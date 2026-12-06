@@ -207,6 +207,9 @@ ON8ST accepted 0084-0115 as the answer sheet recommended. In ctl:
 - **P-SEN-3, protocol 4:** `measure sen3-file` (ea0b3a5). The threshold is the larger of 4 x the
   leakage and the noise. Check 4-a stays open, so the file does not pass, until P-RF-3 is in the
   build. The CW gap is stated, not judged (e9cf198).
+- **6.1, the PA bias key:** `measure pwr --key --section 6.1` keys all-zero DUC samples
+  (`--amplitude 0` exactly) at the drive cap in force, 2 s per key. No power file takes its rows
+  (openg7250's (a), spec ee10ae5a; this commit).
 - **The unkey of a keyed step:** PA enable is cleared 150 ms after the PTT release, longer than
   t_rf_off's bound (98.75 ms), with the session kept going meanwhile. Cleared straight after the
   release, it reached tb's model (ce76020) while the radio still counted as keyed, and every key
