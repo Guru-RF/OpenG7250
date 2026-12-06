@@ -2145,3 +2145,83 @@ fn with_no_secret_every_authenticated_command_gets_32_or_17_never_runs_and_the_f
     assert_eq!(s.stats.mgmt_auth_failures, 0, "a 32 is no authentication failure");
     assert_eq!(w.call(&mut s, HOST, &req(id, Command::SetFirstSecret, &[7; 32]), t).unwrap().1, Status::Ok, "the window is still open");
 }
+
+/// One authenticated request signed with challenge `ch` and key `key`.
+fn signed(id: u32, cmd: Command, payload: &[u8], key: &[u8; 32], ch: &[u8; 16]) -> Vec<u8> {
+    let mut b = [0u8; 1000];
+    let n = mgmt::build_request(&mut b, id, cmd, payload, Some((key, ch))).unwrap();
+    b[..n].to_vec()
+}
+
+#[test]
+fn challenges_are_per_host_and_once_a_replay_after_5_s_fails_and_a_failure_is_logged_t_a1_20_t_a1_21_t_a1_03() {
+    // T-A1-20 (A1.10): two hosts on one IP each get their own challenge; a request with the other
+    // host's challenge gets 33; a challenge works once. T-A1-21 (A1.4): a repeat within 5 s gets
+    // the stored reply; after 5 s the same datagram is a replay and gets 33. T-A1-03: a failure
+    // is logged with its source; a 32 is not.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let a = ([192, 168, 1, 5], 50_000);
+    let b = ([192, 168, 1, 5], 50_001);
+    let ch_a: [u8; 16] = w.call(&mut s, a, &req(1, Command::GetChallenge, &[]), 0).unwrap().2.try_into().unwrap();
+    let ch_b: [u8; 16] = w.call(&mut s, b, &req(1, Command::GetChallenge, &[]), 0).unwrap().2.try_into().unwrap();
+    assert_ne!(ch_a, ch_b, "each host its own challenge");
+    assert_eq!(w.call(&mut s, b, &signed(2, Command::ClearLog, &[], &[7; 32], &ch_a), 10).unwrap().1, Status::AuthFailed, "B with A's challenge");
+    let req_a = signed(2, Command::ClearLog, &[], &[7; 32], &ch_a);
+    assert_eq!(w.call(&mut s, a, &req_a, 20).unwrap().1, Status::Ok);
+    s.reply_sent(a, 20);
+    // T-A1-21: the same datagram within 5 s: the stored reply (the last one of the host, A1.4);
+    // after 5 s: a replay, 33.
+    let repeats = s.stats.mgmt_repeats;
+    assert_eq!(w.call(&mut s, a, &req_a, 3_000).unwrap().1, Status::Ok);
+    assert_eq!(s.stats.mgmt_repeats, repeats + 1, "answered from the store");
+    let fails = s.stats.mgmt_auth_failures;
+    assert_eq!(w.call(&mut s, a, &req_a, 5_021).unwrap().1, Status::AuthFailed, "a replay after 5 s");
+    assert_eq!(s.stats.mgmt_auth_failures, fails + 1);
+    // A new request with the challenge already used: 33 (a challenge works once).
+    assert_eq!(w.call(&mut s, a, &signed(3, Command::ClearLog, &[], &[7; 32], &ch_a), 5_100).unwrap().1, Status::AuthFailed, "a challenge works once");
+    // T-A1-03: logged with its source; a 32 (no trailer) adds no such line.
+    let log = log_texts(&mut w, &mut s, 6_000);
+    // B's failure came before A's CLEAR_LOG; A's two later ones are there, with their source.
+    assert!(log.iter().any(|t| t.contains("auth failure from 192.168.1.5:50000")), "{log:?}");
+    let n = log.iter().filter(|t| t.contains("auth failure")).count();
+    assert_eq!(w.call(&mut s, a, &req(40, Command::ClearLog, &[]), 7_000).unwrap().1, Status::AuthRequired);
+    assert_eq!(log_texts(&mut w, &mut s, 8_000).iter().filter(|t| t.contains("auth failure")).count(), n, "a 32 is not logged as a failure");
+}
+
+#[test]
+fn change_secret_never_carries_the_new_secret_in_clear_and_the_new_one_works_after_it_t_a1_22() {
+    // T-A1-22 (A1.10): CHANGE_SECRET carries the masked new secret; the datagram does not contain
+    // it; afterwards the new secret authenticates and the old one fails.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let ch: [u8; 16] = w.call(&mut s, HOST, &req(1, Command::GetChallenge, &[]), 0).unwrap().2.try_into().unwrap();
+    let wire = mgmt::auth::change_secret_mask(&[7; 32], &ch, &[9; 32]);
+    let d = signed(2, Command::ChangeSecret, &wire, &[7; 32], &ch);
+    assert!(!d.windows(32).any(|x| x == [9u8; 32]), "the new secret is not on the wire");
+    assert_eq!(w.call(&mut s, HOST, &d, 1).unwrap().1, Status::Ok);
+    w.secret = Some([9; 32]);
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::ClearLog, &[], 100).0, Status::Ok, "the new secret works");
+    let ch: [u8; 16] = w.call(&mut s, HOST, &req(20, Command::GetChallenge, &[]), 200).unwrap().2.try_into().unwrap();
+    assert_eq!(w.call(&mut s, HOST, &signed(21, Command::ClearLog, &[], &[7; 32], &ch), 201).unwrap().1, Status::AuthFailed, "the old one fails");
+}
+
+#[test]
+fn while_another_host_holds_the_write_session_its_restart_is_accepted_but_factory_reset_and_set_config_get_35_t_a1_48() {
+    // T-A1-48 (A1.10): A holds the write session; B's verified RESTART is accepted (a reset ends
+    // the session anyway); B's FACTORY_RESET and SET_CONFIG get 35 and do nothing.
+    use g7250_radio::mgmt::Effect;
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let b = ([192, 168, 1, 9], 40_000);
+    assert_eq!(authed(&mut w, &mut s, HOST, 10, Command::ClearLog, &[], 0).0, Status::Ok);
+    let _ = s.take_effects();
+    assert_eq!(authed(&mut w, &mut s, b, 20, Command::FactoryReset, &[], 1_000).0, Status::Busy);
+    assert_eq!(authed(&mut w, &mut s, b, 30, Command::SetConfig, &[], 2_000).0, Status::Busy);
+    assert!(s.take_effects().is_empty(), "nothing done");
+    assert_eq!(authed(&mut w, &mut s, b, 40, Command::Restart, &[], 3_000).0, Status::Ok);
+    assert!(matches!(s.take_effects().as_slice(), [Effect::Restart(_)]), "the reset follows");
+}
