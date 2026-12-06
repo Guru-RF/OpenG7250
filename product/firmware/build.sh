@@ -18,7 +18,25 @@ cd "$here"
 # the copy is of the commit, so a changed tracked file would not be in it. Untracked files (other
 # jobs' logs in a shared clone) are not in the commit either, so they do not count.
 # G7250_REPRO_DRY=1 stops after this check (tools/test_repro_guard.sh).
-if [ "${1:-}" = "--repro" ]; then
+#
+# --measurement-image (also G7250_MEASUREMENT_IMAGE=1; with or without --repro): besides out/,
+# seal the measurement build (0105, 0123; never a release) as a flashable image of its own in
+# out-measurement/: the image checks of out/ on it, refused by the product image check (its texts
+# are on check-no-test-text.py's FORBID list), sealed and checked by
+# g7250-imgtool, merged with this build's boot stage for SWD, with its own BUILD.txt and
+# SHA256SUMS (docs/radio-day-build.md section 4). No update package: it is never offered through
+# the update path. out/ and its SHA256SUMS stay the same with or without it.
+repro=0
+for a in "$@"; do
+  case "$a" in
+    --repro) repro=1 ;;
+    --measurement-image) G7250_MEASUREMENT_IMAGE=1 ;;
+    *) echo "build.sh: unknown argument $a (--repro, --measurement-image)" >&2; exit 2 ;;
+  esac
+done
+G7250_MEASUREMENT_IMAGE=${G7250_MEASUREMENT_IMAGE:-0}
+export G7250_MEASUREMENT_IMAGE
+if [ "$repro" = 1 ]; then
   if [ -n "$(git status --porcelain --untracked-files=no -- . 2>/dev/null)" ]; then
     echo "build.sh --repro builds the committed tree: commit or stash the changes to tracked files in $here first" >&2
     exit 1
@@ -38,9 +56,13 @@ if [ "${1:-}" = "--repro" ]; then
   echo "== --repro: building $rev in $dir"
   # The copy has no .git: the revision comes from here.
   G7250_REV="$rev" G7250_REPRO=1 sh "$dir/${prefix}build.sh"
-  rm -rf "$here/out"
+  rm -rf "$here/out" "$here/out-measurement"
   cp -R "$dir/${prefix}out" "$here/out"
   echo "== --repro: out/ copied back to $here/out"
+  if [ "$G7250_MEASUREMENT_IMAGE" = 1 ]; then
+    cp -R "$dir/${prefix}out-measurement" "$here/out-measurement"
+    echo "== --repro: out-measurement/ copied back to $here/out-measurement"
+  fi
   exit 0
 fi
 out="$here/out"
@@ -140,6 +162,44 @@ python3 board/check-no-test-text.py "$out/g7250-app-a.elf" --expect "$out/test/g
 
 echo "== check build: the measurement build (0105; never a release, nothing of it in out/)"
 (cd board && cargo build --release -p g7250-app --features measurement --target-dir target/measurement)
+mout="$here/out-measurement"
+rm -rf "$mout"
+if [ "$G7250_MEASUREMENT_IMAGE" = 1 ]; then
+  echo "== measurement image (0105, 0123; never a release): out-measurement/"
+  mkdir -p "$mout"
+  m="$mout/g7250-app-a-measurement.elf"
+  cp board/target/measurement/thumbv7em-none-eabihf/release/g7250-app "$m"
+  cp "$out/g7250-boot.elf" "$mout/g7250-boot.elf"
+  sh board/check-ramfunc.sh "$m"
+  python3 board/check-faultmask.py "$mout/g7250-boot.elf" "$m"
+  python3 board/check-kept-ram.py "$mout/g7250-boot.elf" "$m"
+  python3 board/check-stack.py "$mout/g7250-boot.elf" "$m"
+  python3 board/check-dtcm.py 12288 "$m"
+  python3 board/check-fault-vectors.py "$mout/g7250-boot.elf" "$m"
+  python3 board/check-safe-margin.py --reset "$mout/g7250-boot.elf" --fault "$mout/g7250-boot.elf" "$m"
+  # The product check refuses it (its texts are on check-no-test-text.py's FORBID list, such as
+  # "measurement flag" and "RF path test"): a measurement image is never taken for a product image.
+  if python3 board/check-no-test-text.py "$m" > "$mout/no-test-text.txt" 2>&1; then
+    echo "$m: the product image check takes the measurement image: it would not see one in out/" >&2
+    exit 1
+  fi
+  echo "check-no-test-text: the measurement image is refused as a product image, as expected"
+  rm -f "$mout/no-test-text.txt"
+  $tool seal app-a "$m" --bin "$mout/g7250-app-a-measurement.bin"
+  $tool check app-a "$m"
+  $tool merge "$mout/g7250-measurement.elf" "$mout/g7250-boot.elf" "$m"
+  (cd "$mout" && python3 "$here/board/check-size.py" boot g7250-boot.elf app g7250-app-a-measurement.elf > size.txt) || { cat "$mout/size.txt"; exit 1; }
+  cat "$mout/size.txt"
+  {
+    echo "G7250 MEASUREMENT image (0105, 0123): never a release; flash over SWD only (F1, ON8ST's go)"
+    echo "revision:  $G7250_REV"
+    echo "built in:  $here"
+    echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro --measurement-image)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"
+    echo "toolchain: $(rustc -V 2>/dev/null) / $(cargo -V 2>/dev/null)"
+    echo "values:    radio::provisional_rf at this revision (protocol 0.7's file, docs/radio-day-build.md)"
+  } > "$mout/BUILD.txt"
+  (cd "$mout" && shasum -a 256 BUILD.txt size.txt g7250-measurement.elf g7250-boot.elf g7250-app-a-measurement.elf g7250-app-a-measurement.bin > SHA256SUMS)
+fi
 
 echo "== flash and RAM per image against the budget"
 (cd "$out" && python3 "$here/board/check-size.py" boot g7250-boot.elf app g7250-app-a.elf app g7250-app-b.elf > size.txt) || { cat "$out/size.txt"; exit 1; }
@@ -198,3 +258,7 @@ if [ "$listed" != "$present" ]; then
 fi
 echo "== done"
 cat "$out/SHA256SUMS"
+if [ "$G7250_MEASUREMENT_IMAGE" = 1 ]; then
+  echo "== out-measurement/ (never a release)"
+  cat "$mout/SHA256SUMS"
+fi

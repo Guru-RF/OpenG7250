@@ -154,12 +154,20 @@ per value; each commit also adds the id to `g7250_safety::freeze::BUILD_HOLDS`.
 4. Flash the `.g7pk` of the inactive slot through the update path (A1.8), or `g7250.elf` over SWD
    (F1, ON8ST's go). Check `info`'s revision against `BUILD.txt`.
 
-**A measurement image (0.7's values in):** it is not in `out/`. `build.sh` builds it only as a
-check (`--features measurement --target-dir target/measurement`). Its host tests run in step 1
-above. No script seals it yet. Until one does, it is built and sealed by hand from the same commit:
-`cargo build --release -p g7250-app --features measurement` in `board/`, then `g7250-imgtool seal
-app-a` and `check app-a` on that ELF, with its SHA-256 written down next to the commit and the 0.7
-file's name. Before flashing, check on the emulator that `RF_PATH_TEST` answers. With the flag
-cleared, an arm must still give no key, because `BoardRf::key` keys nothing. The same image on the
-radio then unlocks the step 4 keys only once the relays are wired (section 2) and the key
-sequence is in.
+**A measurement image (0.7's values in):** it is never in `out/`. `./build.sh --repro
+--measurement-image` (or `G7250_MEASUREMENT_IMAGE=1`) also writes `out-measurement/`. That folder
+holds the measurement build of the same commit and its checks: the image checks of `out/`
+(ramfunc, faultmask, kept RAM, stack, DTCM, fault vectors, safe margin, size). It also checks that
+`check-no-test-text.py` refuses it as a product image (its texts are on the script's FORBID list),
+so that no product check could take it for a release.
+The image is sealed and checked by `g7250-imgtool` (`g7250-app-a-measurement.bin`) and merged with
+this build's boot stage for SWD (`g7250-measurement.elf`). The folder has its own `BUILD.txt` and
+`SHA256SUMS`. There is no update package: a measurement image is never offered through the update
+path. `out/` and its `SHA256SUMS` are the same with or without the option, and a build without it
+removes an older `out-measurement/`. Its host tests run in step 1 above. Compare
+`out-measurement/SHA256SUMS` with a second `--repro` builder, as for `out/`, and write the sums
+down next to the commit and the 0.7 file's name.
+
+Before flashing, check on the emulator that `RF_PATH_TEST` answers. With the flag cleared, an arm
+must still give no key, because `BoardRf::key` keys nothing. On the radio, the same image unlocks
+the step 4 keys only once the relays are wired (section 2) and the key sequence is in.
