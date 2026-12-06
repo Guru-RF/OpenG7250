@@ -29,7 +29,7 @@ step runs in RX, with a dummy load on both ANT1 and ANT2.
 | B2 | Power off: continuity and resistance on PD13, PG2, PG5 (F1-Q5), PC13 (F2-Q4) and PH6 (PTT) | board pulls on the ATU strobes and INT# | part of P-SYS-1, the pin states between reset and the boot stage's GPIO init; P-ATU-1's safe strobe state |
 | B3 | Observation T0-P2: the main unit powered with the CTRL cable disconnected (HIS-17) | P-SYS-3 | none in r1.0 (part A scope, 0029) |
 | B4 | F1 steps 1–3: SWD, the option bytes read only, the flash backup if RDP is 0 | P-SYS-7 (IWDG1_SW), F1-Q1 (DEV_ID), F1-Q6 (TCM/AXI) | F1 step 4 |
-| B5 | **Drill F1** (step 4): the vendor bootloader starts a test image, then the vendor path puts stock back (HIS-19) | P-SYS-5 | the first flash of this firmware (ON8ST's go); T-A1-58 and T-A1-61; the A1.8a item 3 gate |
+| B5 | **Drill F1** (step 4): the vendor bootloader starts a test image, then the vendor path puts stock back (HIS-19) | P-SYS-5 | the first flash of this firmware (ON8ST's go); the A1.8a item 3 gate |
 | B6 | After F1, with the test image reporting on USART1: the state the vendor bootloader leaves (F1-Q4) | facts for the boot stage | P-SYS-1, P-SYS-2 |
 
 ## 2. The radio day, in the RUNBOOK's order
@@ -46,19 +46,19 @@ key or CAT transmit outside the keyed stage. `net-check` must say a P2 session c
 | 0a | First power-up check (`check`) | the safe state after the start; `tx` bit 4 = 0 | — | — |
 | 1 | P-RX-2 capture on the factory firmware (1.1; HIS-02, F4-Q1 to Q5); out of the RUNBOOK's scope | the frame bytes and the bus timing | logic-analyser probes passive; the signal-generator rule | step 2 |
 | 1a | Capture including transmit on the factory firmware (protocols 1.4; HIS 90 HIS-02; ON8ST's go, 2026-12-06): keyed through the controller, its lowest power, into a dummy load | hardware facts only, to the RE side for the HIS through the gate: the transmit enable bits and the offset-19 word (P-TX-1), which T/R line is SEND, the chain B TX bits, PA10's effect | step 1's probes; 0.2's bench rules | once in the cleared HIS: E-PINS and P-TX-1, so the measurement build can key (with 3b); the freeze rule's P-TX-1 |
-| 2 | P-RX-2 confirmation (1.2, 1.3) | **P-RX-2** (unit), the data file | step 1 | DDC0 offered (B6.1; 0042, 0060); T-B6-28, then T-B6-10, -18, -19, -20, -27, T-B7-04 and T-A1-108 on the radio; T-B3-15's frequency on the air; M1 on the radio |
+| 2 | P-RX-2 confirmation (1.2, 1.3) | **P-RX-2** (unit), the data file | step 1 | DDC0 offered (B6.1; 0042, 0060); T-B6-28 on the radio; T-B3-15's frequency on the air; M1's receive tests on the radio where their text names it |
 | 2a | DDC0 rate and receive level (T-B6-08) | P-SEN-5 per frequency range (ctl's form, O6) | P-RX-2 | T-B6-08 per offered rate; P-SEN-5 for level 2 only (not in the freeze rule) |
-| 3 | P-SEN-1 supply constant *c* (2.2) | the supply part of **P-SEN-1** (the file is completed in step 11) | — | the supply readings (`SENSOR_VALID` for supply once the set holds P-SEN-1); T-A1-102 |
+| 3 | P-SEN-1 supply constant *c* (2.2) | the supply part of **P-SEN-1** (the file is completed in step 11) | — | the supply readings (`SENSOR_VALID` for supply once the set holds P-SEN-1) |
 | 3a | Dry run of the keyed steps (no key) | the bench sequence checked | — | — |
-| 3b | **Unkeyed RF-path checks (0.7)** with `RF_PATH_TEST` 0x0071 (0125): the filter check per bit, the settle check, the data file | the TX low-pass filter bit per band (0.7-1), the relay settle times (0.7-2), the provisional **P-RF-1 to P-RF-3** of the measurement build (0123) | measurement build, flag cleared, no P2 session; nothing on the rear SEND, TUNER and ALC contacts | fw builds the values in and the build is flashed again. That build keys on the radio (0123); a band with no confirmed bit stays not keyable. T-A1-109 and the T-B10 measurement-build route (`analysis/m4-test-needs.md` section 6). **Gate: no keyed step before this one** |
+| 3b | **Unkeyed RF-path checks (0.7)** with `RF_PATH_TEST` 0x0071 (0125): the filter check per bit, the settle check, the data file | the TX low-pass filter bit per band (0.7-1), the relay settle times (0.7-2), the provisional **P-RF-1 to P-RF-3** of the measurement build (0123) | measurement build, flag cleared, no P2 session; nothing on the rear SEND, TUNER and ALC contacts | fw builds the values in and the build is flashed again. That build keys on the radio (0123); a band with no confirmed bit stays not keyable. The T-B10 measurement-build route on the radio (`analysis/m4-test-needs.md` section 6). **Gate: no keyed step before this one** |
 | — | Before the first key (not a RUNBOOK step; see 4.2) | P-SYS-1 shown or mitigated (0093); ON8ST's go for keying (E-GO); the HIS pin facts (E-PINS) | B2, B6; 4.3 | step 4 |
-| 4 | P-PWR-5 bias (6.1), keyed, zero DUC I&Q (0124) | **P-PWR-5** (unit); written between keyed steps with `calibration add` (0112) | the 5 W cap; 0.2's bench rules | the bias in the measurement build (0112); T-A1-106; then every keyed step with RF |
-| 5 | P-SEN-3 leakage (4), keyed, zero DUC I&Q | **P-SEN-3** (threshold, `t_blank`) | P-PWR-5; at or below the build's `P_rf_off` in mode 0 (0119) | the "RF while not keyed" check with a real threshold (A3.9a item 6); T-A1-107 |
-| 6 | P-PWR-1 and P-SEN-1 up to 5 W (6.2, 2.3) | **P-PWR-1** to 5 W; the forward-power law of **P-SEN-1** | P-PWR-5 | the power readings (0097); the drive cap from P-PWR-1 (0085); T-A3-64, T-A3-71 and T-B10-48 on the radio |
+| 4 | P-PWR-5 bias (6.1), keyed, zero DUC I&Q (0124) | **P-PWR-5** (unit); written between keyed steps with `calibration add` (0112) | the 5 W cap; 0.2's bench rules | the bias in the measurement build (0112); then every keyed step with RF |
+| 5 | P-SEN-3 leakage (4), keyed, zero DUC I&Q | **P-SEN-3** (threshold, `t_blank`) | P-PWR-5; at or below the build's `P_rf_off` in mode 0 (0119) | the "RF while not keyed" check with a real threshold (A3.9a item 6) |
+| 6 | P-PWR-1 and P-SEN-1 up to 5 W (6.2, 2.3) | **P-PWR-1** to 5 W; the forward-power law of **P-SEN-1** | P-PWR-5 | the power readings (0097); the drive cap from P-PWR-1 (0085). No test checks the drive mapping on the radio (4.4) |
 | 7 | Detector kind and reverse power (2.4 two-tone with DUC I&Q, 0124; 2.5 into 25 Ω and 100 Ω) | the detector kind and the reverse law of **P-SEN-1** | step 6 | SWR from real readings (A3.4c) |
 | 8 | P-PWR-1 and P-SEN-1 to the band maximum (6.2, 2.3), the cap raised between sessions | **P-PWR-1** complete (per band or one mapping) | step 6 at each lower cap; the wattmeter read at each cap | the full drive mapping; the cap of 0105 item 4 lifted step by step |
-| 9 | P-SEN-2 (3): 3.1 unkeyed in a session, 3.2–3.4 keyed | **P-SEN-2** (board: a spec change, 0094 (b)) | P-SEN-1 | the reaction times of Table A3-2 confirmed; T-A1-105 (encoding) |
-| 10 | P-PWR-2 (5), keyed, including the under-voltage sweep | **P-PWR-2** (board: a spec change) | P-SEN-1, P-SEN-6 (O4) | the built-in limits; the 50 MHz entry (0079, 0087); T-A1-28, T-A1-64 |
+| 9 | P-SEN-2 (3): 3.1 unkeyed in a session, 3.2–3.4 keyed | **P-SEN-2** (board: a spec change, 0094 (b)) | P-SEN-1 | the reaction times of Table A3-2 confirmed |
+| 10 | P-PWR-2 (5), keyed, including the under-voltage sweep | **P-PWR-2** (board: a spec change) | P-SEN-1, P-SEN-6 (O4) | the built-in limits; the 50 MHz entry (0079, 0087); T-A1-28 |
 | 11 | Data files: P-SEN-1, P-PWR-1, P-SEN-2, then P-SEN-3 | the files for the set and for the spec changes | steps 2–10 | `SET_CALIBRATION` of the unit values; the spec changes for the board values |
 | 12 | Check and pack (`measure check`, `report day`) | the day's record | — | — |
 
@@ -82,14 +82,14 @@ Each produces a value of the freeze rule, or a fact the keying needs.
 | The rear SEND contact against each T/R line | HIS 85 "Open"; question 1 | which line is SEND (E-PINS); part of P-SYS-8 | fw's key sequence (`safety::keyseq` refuses to key without it) | Step 1a, while the factory firmware keys; or in 3b with a passive probe if 0127 is accepted (4.3). |
 | PA10 raised with a TX filter selected and bit 7 set | HIS 85; question 3 | whether PA10 drops all of chain A | Table A3-6b row PA10; whether PA10 may toggle at every key | Step 1a (when PA10 changes in the factory firmware's key and unkey); the relay half also in 3b, at the end of a test state. |
 | The bias settle time; whether releasing PB14 adds to it | HIS 85; question 2 | the bias settle time in the key latency (0088 (a); B10.5's 98.75 ms check) | the key latency budget | In step 4, with a scope on drain current and bias voltage against the T/R edges. |
-| The ATU latch bits (PD13, PG2, PG5): meanings and safe values, by relay clicks per bit, then a tune cycle | HIS 85 "Open"; HIS-08; 0122 | **P-ATU-1** (board) and **P-ANT-1** (PD13 bits 4–5, board) | the freeze rule; T-A3-67, T-B8-22, T-B8-23, T-B10-41 and the ATU T-B10 tests (-14, -22, -23, -28, -30, -31, -47) | No step yet: 0127 (proposed) extends `RF_PATH_TEST` to the latches, unkeyed. See 4.3. |
-| Chain B bit meanings: RX band-pass, preamplifier, attenuator | HIS 85 SPI1 (MEDIUM to HYPOTHESIS) | **P-RF-4**, **P-RF-5**, the RX half of **P-RF-1** (board) | the freeze rule; DDC0 at full quality (B6); T-A3-10, -49, -55, T-B8-24 | No step; a HIS 90 row is asked of the RE side (4.3). |
+| The ATU latch bits (PD13, PG2, PG5): meanings and safe values, by relay clicks per bit, then a tune cycle | HIS 85 "Open"; HIS-08; 0122 | **P-ATU-1** (board) and **P-ANT-1** (PD13 bits 4–5, board) | the freeze rule; the ATU T-B10 tests that need P-ATU-1 in the build (-14, -22, -23, -28, -30, -31, -47; `analysis/m4-test-needs.md` section 6) | No step yet: 0127 (proposed) extends `RF_PATH_TEST` to the latches, unkeyed. See 4.3. |
+| Chain B bit meanings: RX band-pass, preamplifier, attenuator | HIS 85 SPI1 (MEDIUM to HYPOTHESIS) | **P-RF-4**, **P-RF-5**, the RX half of **P-RF-1** (board) | the freeze rule; DDC0 at full quality (B6) | No step; a HIS 90 row is asked of the RE side (4.3). |
 | AXI SRAM over a reset without power loss | HIS 90 | **P-SYS-9** | the freeze rule; T-A3-60, T-A1-34 | After F1, on this firmware: a software reset and a watchdog reset. |
 | The reset flags, per kind of reset | spec P-SYS-2 (HIS-13, HIS-18) | **P-SYS-2** | the start entry's reset cause (A1.7); M3's radio check (0092) | With P-SYS-9. |
 | Drill F3, the double ECC error in the store | spec P-SYS-10 (0076) | **P-SYS-10** | T-A1-87 on the radio | After F1, on a test build. |
 | The CH394 destination-address test (F2-Q5) | HIS 90 | **P-NET-3** | T-B3-32; Set IP's treatment (B3.9) | Step 0 or 2a, with a second host. |
 | The highest SPI clock to the CH394 that works | spec P-NET-1 | **P-NET-1** | 384 ksps (B6) | A throughput run after step 2a. |
-| The PA temperature and current sensor conversion | spec P-SEN-6 (0102) | **P-SEN-6** (a unit value in the rule) | the freeze rule; the T1–T4 limits (O4); T-A1-108, T-B9-07 | No protocol in `measurement-protocols.md`. Its readings could come with steps 4–8 (`GET_SENSORS_RAW`, 0098). |
+| The PA temperature and current sensor conversion | spec P-SEN-6 (0102) | **P-SEN-6** (a unit value in the rule) | the freeze rule; the T1–T4 limits (O4) | No protocol in `measurement-protocols.md`. Its readings could come with steps 4–8 (`GET_SENSORS_RAW`, 0098). |
 | P-SEN-4, P-PWR-3, P-PWR-4, P-TIM-1, P-TIM-2 | Table P-1 (HIS-11, HIS-12, HIS-18) | board values of the rule | the freeze rule | No protocol yet. Some wait on HIS answers (O2). |
 
 ## 4. Differences between the RUNBOOK and the spec's side
@@ -143,5 +143,12 @@ a proposed decision, 0127; point 3, a HIS 90 row asked of the RE side; point 1, 
 - Steps 4, 5, 9 and 10 have no logging command yet (ctl's known gaps; 0098, 0112, 0094 (b)).
   Steps 9 and 10 produce board values, so their results go into a spec change, not
   `calibration add`.
+- **The "Unlocks" column names radio runs only** (corrected 2026-12-06 on tb's check). Tests
+  whose Annex X3 text runs them on the reference model or the emulator with a simulated value are
+  not unlocked by a radio day, and are left out. That is T-A1-102, -105 to -109, -58, -61, -64,
+  T-A3-64, -71, -67, -10, -49, -55, T-B10-48, -41, T-B9-07, and T-B8-22 to -24. They run any day.
+- No test checks P-PWR-1's drive mapping on the radio: T-A3-64 and T-B10-48 use a simulated
+  P-PWR-1, and T-A3-71 runs on the emulator. If ON8ST wants a radio check of the mapping, it is
+  a new test (tb's point).
 - `analysis/his-questions-transmit-2026-11-30.md`, question 4, names "protocol 5" for the drive
   mapping per band. That is protocol 6.2 (P-PWR-1); protocol 5 is P-PWR-2.
