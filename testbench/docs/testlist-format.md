@@ -726,11 +726,17 @@ its result files, and `radio-day.json` the log (exit 1 on a stop).
      `installer.state {}` for the streaming installer of A1.8a item 3 (product/refmodel/README.md;
      T-A1-60, T-A1-62). `vendor.install {}` (always) puts the model back as after the
      vendor path: no secret, a new first-secret window (T-A1-16, T-A1-60).
-     Pending, not built: a fixture that raises a processor fault (an undefined instruction in the
-     running image at a chosen emulated time, in thread mode, in an interrupt handler and in the
-     boot stage before and right after its clear of the commanded-reset word; T-A3-62, 0075, 0078),
-     and one that cuts a write to kept RAM after each of its bytes (0078). Their names and shapes
-     are not agreed; the bench does not call them.
+     The emulator has `cpu.fault` (emu 8388c09; its clear as in v1.11 above): `cpu.fault {in_us,
+     mode: "thread"|"handler", within_us}` raises an undefined-instruction fault in the running
+     image `in_us` from now, placed where FAULTMASK is 0 within `within_us` (a window with only
+     FAULTMASK moments answers ok false); `cpu.fault {read: true}` gives its record: `entry`
+     (`t_us`, the fault handler's first instruction; `ipsr`), `injected.faultmask` (1: the lockup
+     case of A3.6), `waited_for_faultmask_us`, `held_by_faultmask_set`, and `missed` or `dropped`
+     where it did not fire or a reset came first. The bench uses it in T-A3-62 (thread mode and an
+     interrupt handler; t_details.fault_case). Placements in the boot stage, before and right after
+     its clear of the commanded-reset word (0075, 0078), are not called by the bench yet. Pending,
+     not built: a fixture that cuts a write to kept RAM after each of its bytes (0078); its name
+     and shape are not agreed and the bench does not call it.
    - `slot.corrupt {slot: 1|2, offset: n, xor?: 0x01}` → `{slot, address, old, new, t_us}`: the
      byte at `offset` from the slot start (0x08040000, 0x08080000) XORed (default one bit) with
      its ECC kept consistent (it reads as changed data, no ECC error); `{slot, restore: true}`
