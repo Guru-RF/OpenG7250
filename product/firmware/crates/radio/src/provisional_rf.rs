@@ -9,7 +9,7 @@
 //! measurement build keys nothing: no relays, `rf_path_ready` false, as today.
 
 use crate::record::TX_BANDS;
-use g7250_safety::relays::{Relays, RX_UNKNOWN};
+use g7250_safety::relays::{KEY_LATENCY_BOUND_US, Relays, RX_UNKNOWN};
 
 /// Check 0.7's P-RF-2 (`t_settle` µs u32, re-command before settled u8) and P-RF-3 (mode u8,
 /// `P_rf_off` mW u32, `t_rf_off` µs u32), the bytes of the 0.7 data file's `encoded` object, built
@@ -37,14 +37,29 @@ pub fn closed_mask(bits: &[Option<u8>; TX_BANDS.len()]) -> u16 {
 
 /// The relays of a measurement build (0123 (a); the board calls `KeyPath::set_relays` with them at
 /// start and at every calibration change, `p2.rs`): the timing of a P-RF-2 held by the stored set
-/// (0123 point 2; `calset::held_value`), else of `p_rf_2`, with `p_rf_3`, from the receive state
+/// (0123 point 2; `calset::held_value`), with mode 1's `t_rf_off` recomputed as 98.75 ms − its
+/// `t_settle`, else of `p_rf_2`, with `p_rf_3` unchanged, from the receive state
 /// [`RX_UNKNOWN`]. `None` (no relays, no RF path ready, every key refused) without a P-RF-3, without
 /// any P-RF-2, or when a value fails its encoding or the pair is above 98.75 ms
 /// (`calset::relay_timing`).
 pub fn relays_with(set: &[u8], p_rf_2: Option<&[u8]>, p_rf_3: Option<&[u8]>) -> Option<Relays> {
     let p_rf_3 = p_rf_3?;
     let held = g7250_proto::mgmt::payload::parse_set_calibration(set).ok().and_then(|h| crate::calset::held_value(h.entries, "P-RF-2", Some(p_rf_3)));
-    let t = crate::calset::relay_timing(held.or(p_rf_2)?, p_rf_3)?;
+    let t = match held {
+        // The set's t_settle in force: P-RF-3 in mode 1 takes t_rf_off = 98.75 ms - that t_settle
+        // (Annex P "Measurement build"), no key if that is not above 0; mode 0 keeps its measured
+        // fall time. 0.7's own pair already holds its guard (ctl's derivation).
+        Some(p2) if p_rf_3.first() == Some(&1) && p_rf_3.len() == 9 => {
+            let t_settle = u32::from_be_bytes([*p2.first()?, *p2.get(1)?, *p2.get(2)?, *p2.get(3)?]);
+            let t_rf_off = u32::try_from(KEY_LATENCY_BOUND_US.checked_sub(t_settle as u64)?).ok().filter(|&t| t > 0)?;
+            let mut p3 = [0u8; 9];
+            p3.copy_from_slice(p_rf_3);
+            p3[5..9].copy_from_slice(&t_rf_off.to_be_bytes());
+            crate::calset::relay_timing(p2, &p3)?
+        }
+        Some(p2) => crate::calset::relay_timing(p2, p_rf_3)?,
+        None => crate::calset::relay_timing(p_rf_2?, p_rf_3)?,
+    };
     Some(Relays::new(t, RX_UNKNOWN))
 }
 
@@ -75,10 +90,19 @@ mod tests {
         let (p2, p3) = (rf2(11_000, 0), rf3(1, 0, 87_750));
         let r = relays_with(&[], Some(&p2), Some(&p3)).unwrap();
         assert_eq!(r.timing(), Timing { t_settle_us: 11_000, recommand_before_settled: false, rf_gone: RfGoneBy::Guard { t_rf_off_us: 87_750 } });
-        // A P-RF-2 held by the stored set takes the place of 0.7's (0123 point 2); a broken one
-        // is not held, so 0.7's stands.
-        assert_eq!(relays_with(&stored(&rf2(10_000, 1)), Some(&p2), Some(&p3)).unwrap().timing().t_settle_us, 10_000);
-        assert_eq!(relays_with(&stored(&rf2(0, 1)), Some(&p2), Some(&p3)).unwrap().timing().t_settle_us, 11_000);
+        // A P-RF-2 held by the stored set takes the place of 0.7's (0123 point 2), and mode 1's
+        // guard is 98.75 ms - the t_settle in force (Annex P "Measurement build"): the set's
+        // 10 ms gives 88 750, its 20 ms 78 750 (not "no relays"), its re-command flag too.
+        let held = |t: u32| relays_with(&stored(&rf2(t, 1)), Some(&p2), Some(&p3)).map(|r| r.timing());
+        assert_eq!(held(10_000), Some(Timing { t_settle_us: 10_000, recommand_before_settled: true, rf_gone: RfGoneBy::Guard { t_rf_off_us: 88_750 } }));
+        assert_eq!(held(20_000), Some(Timing { t_settle_us: 20_000, recommand_before_settled: true, rf_gone: RfGoneBy::Guard { t_rf_off_us: 78_750 } }));
+        assert_eq!(held(98_749).map(|t| t.t_rf_off_us()), Some(1));
+        assert_eq!(held(98_750), None, "t_rf_off would be 0: no key");
+        // A broken one is not held, so 0.7's pair stands, unchanged.
+        assert_eq!(relays_with(&stored(&rf2(0, 1)), Some(&p2), Some(&p3)).unwrap().timing(), r.timing());
+        // P-RF-3 in mode 0 (a threshold) is not recomputed: its t_rf_off is a measured fall time.
+        let p3_0 = rf3(0, 500, 80_000);
+        assert_eq!(relays_with(&stored(&rf2(10_000, 1)), Some(&p2), Some(&p3_0)).unwrap().timing().t_rf_off_us(), 80_000);
         // No relays: no P-RF-3; no P-RF-2 anywhere; a value that does not decode; a pair above
         // 98.75 ms (11 000 + 87 751 µs).
         assert!(relays_with(&[], Some(&p2), None).is_none());
