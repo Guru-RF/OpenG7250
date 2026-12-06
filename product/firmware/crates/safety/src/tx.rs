@@ -610,6 +610,8 @@ mod tests {
     use super::*;
     // The host tests of the radio-target M3 tests (PLAN 23), with these helpers: tx/tests/radio.rs.
     mod radio;
+    // The host tests of the M4 tests (T-B10), the arm level: tx/tests/b10.rs.
+    mod b10;
 
     #[derive(Default)]
     struct Rf {
