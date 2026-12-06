@@ -569,9 +569,10 @@ chosen from ratings and checked here.
 | `P_ssb_mean` | measured | an SSB test signal (a fixed recorded speech clip, named in the data file) at a PEP within the cap; mean over PEP on a thermal (mean-reading) meter, scaled to 100 W PEP (A3.4c) |
 | maximum power at 50 MHz | measured | keyed CW at 50.1 MHz, drive raised step by step under the cap, raised from 5 W to the expected rating: the power at which the second harmonic reaches −43 dBc (a protocol choice, O5) or the output compresses by 1 dB, whichever is lower, less 10 % |
 
-Check 5-sen1, at the 50 MHz step: while the stored P-SEN-1 has per-band sets, the radio's forward
-reading at 50.1 MHz is within 5 % of the wattmeter's at each step (as 2.3-a); if not, the step
-stops before the cap is raised, and the readings go to ON8ST.
+Check 5-sen1, at the 50 MHz step: while P-SEN-1 has per-band sets, the forward power at 50.1 MHz
+from the raw forward words, converted with the passing P-SEN-1 data file's 50 MHz set, is within
+5 % of the wattmeter's at each step (as 2.3-a); if not, the step stops before the cap is raised,
+and the readings go to ON8ST. When the stored set holds P-SEN-1, it is that file's `encoded`.
 
 The 50 MHz step (0128): under the flag the cap in force at 50 MHz is the flag's cap, though the
 50 MHz entry stays at 0 W until P-PWR-2. The step keys only with 50 MHz's TX filter bit confirmed
@@ -684,7 +685,9 @@ Checks: 6.2-a power increases with drive; 6.2-b each point (band, drive) is read
 runs, and every reading is within 5 % of that point's mean (so two readings differ by at most
 about 10.5 %); 6.2-d every `tx_band` entry with a maximum above 0 W has points, and a 0 W entry
 (50 MHz until P-PWR-2) is named, not missing; 6.2-e the rules of Table P-4 (2 to 32 points per
-set, drives increasing, 1 or `tx_band_count` sets);
+set, drives increasing, 1 or `tx_band_count` sets); with one set per band (6.2-c), the 0 W
+entry's set is that of the highest band measured, marked `"copied_from"` with that band's index
+(as 2.3-d; a protocol choice, O5), so there are `tx_band_count` sets;
 6.2-c the sets of all bands within 5 % of their mean at every point gives *n* = 1; otherwise one
 set per band.
 
@@ -724,7 +727,8 @@ set per band.
   keyed stage (0.2), and the under-voltage sweep
   below the supply range (0.2). Still to confirm: the 50 MHz compression judged against a fit of
   the low-drive rows (5); a 0 W entry's per-band P-SEN-1 set copied from the highest band
-  measured, checked at protocol 5's 50 MHz step (2.3-d, 5-sen1; ctl's rehearsal, 2026-12-06). None is taken from a source; each is a bench choice.
+  measured, checked at protocol 5's 50 MHz step (2.3-d, 5-sen1; ctl's rehearsal, 2026-12-06), and
+  the same for P-PWR-1's per-band sets (6.2-e). None is taken from a source; each is a bench choice.
 - **O6 — P-SEN-5's sets.** Table P-4 (0106) gives P-SEN-5 "per set" values, and "per set" there
   means one set per `tx_band` entry, which does not fit a receive level. ctl proposes sets by
   receive frequency range: `{sets: [{start_hz, stop_hz, level_fs_cdbm}]}`, one `measure rxlevel`
