@@ -142,7 +142,10 @@ Rules:
   P-4) appears under the snake-case form of its name, as an integer in the table's own unit
   (10⁻⁶, mW, m°C, mV, µs, ms, ns). So the bytes follow from `value` alone, MSB first (B2.5),
   and ctl can check the result against the table's rules: a length or rule that fails gets 48
-  on the radio (A1.12 item 1).
+  on the radio (A1.12 item 1). The table's rules are checked on a file whose verdict is "pass"
+  only: only such a file gives `encoded`, enters a set or a spec change. A file whose verdict is
+  "fail" or "open" is checked for its form (the common fields, `checks`, `verdict`), and its
+  `value` may be partial or hold placeholders; it carries no `encoded`.
 - `readings` holds every logged row, used or not: one object per row, keyed by the logging
   tool's CSV column names, in the CSV's units (counts, dBm, Hz, mW); text columns (section,
   label, settings, frame bytes, note) are JSON strings, never numbers; with `"used": true` on the
@@ -388,7 +391,11 @@ Checks:
 - 2.3-b the *c1* of every filled quantity (forward, and reverse from 2.5) within 2 % of its mean
   over all bands gives *n* = 1 (one set, the mean);
   otherwise *n* = `tx_band_count`, one set per band;
-- 2.3-d every `tx_band` entry is measured, with five drive points each;
+- 2.3-d every `tx_band` entry with a maximum above 0 W is measured, with five drive points each,
+  and a 0 W entry (50 MHz until P-PWR-2) is named, not keyed and not missing, as in 6.2-d. With
+  *n* = `tx_band_count`, the 0 W entry's set is that of the highest band measured, marked
+  `"copied_from"` with that band's index (a protocol choice, O5); protocol 5's 50 MHz step checks
+  it (5-sen1);
 - 2.3-c if 2.3-a fails on a band, the formula does not fit there. The protocol stops, and the
   readings go to ON8ST (0097: a table of points for the safety core is then decided with the
   data).
@@ -495,7 +502,8 @@ Encoding of Table P-4: threshold (mW), `t_blank` (µs), shortest CW element gap 
 or board (0094: per unit if the leakage differs per unit).
 
 Steps:
-1. **Leakage.** Measurement build, cap 5 W. On each `tx_band` entry at its centre, keyed with
+1. **Leakage.** Measurement build, cap 5 W. On each `tx_band` entry with a maximum above 0 W (a
+   0 W entry, 50 MHz until P-PWR-2, is named in the file, not keyed; as 6.2-d), at its centre, keyed with
    all-zero DUC samples at full drive for 10 s: read the leakage on the spectrum analyser
    through the attenuator (dBm, converted to mW) and 20 forward raw words. "Full drive" is the
    drive in force: under the measurement build's drive cap until the set holds P-PWR-1 (0085).
@@ -524,6 +532,8 @@ on 2026-12-06). This step feeds
    set) is at most 98 750.
 
 Checks:
+- 4-bands every `tx_band` entry with a maximum above 0 W has a leakage reading, and a 0 W entry
+  is named, not missing (as 6.2-d); the threshold of step 2 is over the bands read;
 - 4-a the threshold is at most `P_rf_off` (P-RF-3); while P-RF-3 is not set, the threshold is
   recorded and the check stays open. Open is not passed: no P-SEN-3 file passes, and none enters
   the set, before P-RF-3 is in the build. The file is then written again from the same readings
@@ -558,6 +568,10 @@ chosen from ratings and checked here.
 | `P_swr`, `P_temp` | chosen from the PA rating (HIS-12) | checked: `P_swr` above `P_min` (A3.4a) |
 | `P_ssb_mean` | measured | an SSB test signal (a fixed recorded speech clip, named in the data file) at a PEP within the cap; mean over PEP on a thermal (mean-reading) meter, scaled to 100 W PEP (A3.4c) |
 | maximum power at 50 MHz | measured | keyed CW at 50.1 MHz, drive raised step by step under the cap, raised from 5 W to the expected rating: the power at which the second harmonic reaches −43 dBc (a protocol choice, O5) or the output compresses by 1 dB, whichever is lower, less 10 % |
+
+Check 5-sen1, at the 50 MHz step: while the stored P-SEN-1 has per-band sets, the radio's forward
+reading at 50.1 MHz is within 5 % of the wattmeter's at each step (as 2.3-a); if not, the step
+stops before the cap is raised, and the readings go to ON8ST.
 
 The 50 MHz step (0128): under the flag the cap in force at 50 MHz is the flag's cap, though the
 50 MHz entry stays at 0 W until P-PWR-2. The step keys only with 50 MHz's TX filter bit confirmed
@@ -709,7 +723,8 @@ set per band.
   4-count idle limit of 1.2-a, the 50 ms settle time of a key (0.5), the I&Q feed each test declares while it holds PTT in the
   keyed stage (0.2), and the under-voltage sweep
   below the supply range (0.2). Still to confirm: the 50 MHz compression judged against a fit of
-  the low-drive rows (5). None is taken from a source; each is a bench choice.
+  the low-drive rows (5); a 0 W entry's per-band P-SEN-1 set copied from the highest band
+  measured, checked at protocol 5's 50 MHz step (2.3-d, 5-sen1; ctl's rehearsal, 2026-12-06). None is taken from a source; each is a bench choice.
 - **O6 — P-SEN-5's sets.** Table P-4 (0106) gives P-SEN-5 "per set" values, and "per set" there
   means one set per `tx_band` entry, which does not fit a receive level. ctl proposes sets by
   receive frequency range: `{sets: [{start_hz, stop_hz, level_fs_cdbm}]}`, one `measure rxlevel`
