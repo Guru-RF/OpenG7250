@@ -69,6 +69,9 @@ mod tests {
         assert_eq!(timing(Some(9_999), None).unwrap().t_settle_us, 10_999);
         // t_rf_off must be above 0: t_settle 98 749 µs keys, 98 750 µs does not.
         assert_eq!(timing(Some(89_771), None).map(|t| t.t_settle_us), Some(98_749));
+        // Exactly 98 750 µs (89 772 µs + 10 %, rounded up): t_rf_off would be 0, so no timing
+        // (boundary mutation, m4-plan H1; 89 773 µs gives 98 751 µs, past the bound).
+        assert_eq!(timing(Some(89_772), None), None);
         assert_eq!(timing(Some(89_773), None), None);
         assert_eq!(timing(Some(u32::MAX), None), None, "no overflow");
         // No measurement and no set: no timing, no key.
@@ -100,6 +103,9 @@ mod tests {
         bits[3] = Some(7);
         assert!(band_keyable(&bits, 2));
         assert!(!band_keyable(&bits, 3), "bit 7 is the T/R bit, never a filter");
+        let mut six = CHAIN_A_BIT;
+        six[4] = Some(6);
+        assert!(band_keyable(&six, 4), "bit 6, the last filter bit (boundary mutation, m4-plan H1)");
         assert!(!band_keyable(&bits, 1) && !band_keyable(&bits, TX_BANDS.len()));
         // The mask the key path gets: every band but the confirmed one closed; with nothing
         // confirmed (this build), every band.
