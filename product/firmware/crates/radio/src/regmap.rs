@@ -1142,4 +1142,60 @@ mod tests {
         let a = send(&mut m, &mut tx, &mut path, 1);
         assert_eq!(a.pairs.iter().find(|p| p.0 == WRITE_STATUS).map(|p| p.1 & 0xFF), Some(WriteReject::LooserLimit as u32));
     }
+
+    #[test]
+    fn an_arm_needs_the_watchdog_written_set_in_a_general_packet_of_the_session_t_b5_07_t_b5_14() {
+        // B5.6 (T-B5-07, -14): before any General packet (watchdog_written None) and with byte 38
+        // bit [0] clear (Some(false)) the arm is WATCHDOG_DISABLED (3); written set, it arms.
+        for (written, armed) in [(None, false), (Some(false), false), (Some(true), true)] {
+            let mut m = map();
+            let mut tx = TxCore::new(1, &measured_with_atu());
+            m.tx_mode_class = 1;
+            m.watchdog_written = written;
+            let v = tx.token() ^ tx::ARM_MAGIC;
+            let a = run(&mut m, &mut tx, true, &[(TX_ARM, v)]);
+            assert_eq!(a.pairs[0].0, TX_ARM_STATE);
+            if armed {
+                assert_eq!(a.pairs[0].1 & 0xF, 1, "{written:?}: armed");
+            } else {
+                assert_eq!((a.pairs[0].1 & 0xF, a.pairs[0].1 >> 8 & 0xFF), (0, g7250_safety::tx::ArmReject::WatchdogDisabled as u32), "{written:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_non_owners_tx_arm_is_not_owner_and_keeps_the_owners_reject_reason_an_owners_refusal_is_in_tx_arm_state_only_t_b8_09() {
+        // T-B8-09 (B8.4): the owner's failed precondition is reported in TX_ARM_STATE only, no
+        // WRITE_STATUS; a non-owner's TX_ARM gets WRITE_STATUS NOT_OWNER and leaves the owner's
+        // TX_ARM_STATE, its last reject reason included, unchanged.
+        let mut m = map();
+        let mut tx = TxCore::new(1, &measured_with_atu());
+        m.tx_mode_class = 0; // no mode class: NO_MODE_CLASS
+        m.watchdog_written = Some(true);
+        let v = tx.token() ^ tx::ARM_MAGIC;
+        let a = run(&mut m, &mut tx, true, &[(TX_ARM, v)]);
+        assert!(!a.pairs.iter().any(|p| p.0 == WRITE_STATUS), "TX_ARM_STATE only: {:?}", a.pairs);
+        let owners = tx.arm_state_reg();
+        assert_eq!(owners >> 8 & 0xFF, g7250_safety::tx::ArmReject::NoModeClass as u32);
+        let a = run(&mut m, &mut tx, false, &[(TX_ARM, v)]);
+        assert_eq!(a.pairs.iter().find(|p| p.0 == WRITE_STATUS).map(|p| p.1 & 0xFF), Some(WriteReject::NotOwner as u32));
+        assert_eq!(tx.arm_state_reg(), owners, "the owner's TX_ARM_STATE unchanged");
+    }
+
+    #[test]
+    fn a_write_to_tx_arm_token_is_not_owner_or_read_only_with_the_token_and_changes_nothing_t_b8_15() {
+        // T-B8-15 (B8.4a): a non-owner's write: the current token and NOT_OWNER; the owner's: the
+        // token and READ_ONLY; neither changes it. WRITE_STATUS: [31:16] the address, [15:8] the
+        // reject counter, [7:0] the reason.
+        let mut m = map();
+        let mut tx = TxCore::new(1, &MEASURED);
+        let token = tx.token();
+        let a = run(&mut m, &mut tx, false, &[(TX_ARM_TOKEN, 1)]);
+        assert_eq!(a.pairs[0], (TX_ARM_TOKEN, token));
+        assert_eq!(a.pairs[1], (WRITE_STATUS, (TX_ARM_TOKEN as u32) << 16 | 1 << 8 | WriteReject::NotOwner as u32));
+        let a = run(&mut m, &mut tx, true, &[(TX_ARM_TOKEN, 1)]);
+        assert_eq!(a.pairs[0], (TX_ARM_TOKEN, token));
+        assert_eq!(a.pairs[1], (WRITE_STATUS, (TX_ARM_TOKEN as u32) << 16 | 2 << 8 | WriteReject::ReadOnly as u32));
+        assert_eq!(tx.token(), token, "unchanged");
+    }
 }
