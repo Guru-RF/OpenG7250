@@ -178,7 +178,8 @@ Step 3b of 0.1, after P-RX-2 and before any keyed step, with no drive and the PA
    build.
 2. **Relay settle time.** A scope on the relay lines (and on a relay contact where reachable) over a
    change between each pair of adjacent bands and between RX and TX states (T/R lines and chain A
-   bit 7): the longest time from the command to a stable contact. Provisional `t_settle` = that
+   bit 7): the longest time from the command to a stable contact. Two adjacent bands that use the
+   same confirmed bit have no change between them and are skipped. Provisional `t_settle` = that
    time + 10 % (O5).
 3. **Guard time.** Provisional `t_rf_off` = 98.75 ms − the provisional `t_settle` (P-RF-3 mode 1);
    if not above 0, stop and report.
@@ -245,7 +246,7 @@ same bit with bit 7 set (`bit | 0x80`) and T/R state 1, so the T/R relay or PA-e
   so fw builds them in unchanged; P-RF-1 has no encoding and is built in from `chain_a_bit`.
 - `checks`: `0.7-1` per band (pass when confirmed; a band not confirmed is listed in `detail` as
   not keyable, and is not a fail); `0.7-2` pass when every change step 2 makes was timed: between
-  each pair of adjacent confirmed bands and receive to transmit and back (otherwise the longest
+  each pair of adjacent confirmed bands with different bits and receive to transmit and back (otherwise the longest
   could be understated, ctl); `0.7-3` pass when `t_rf_off_us` > 0. `verdict` "pass" when `0.7-2`
   and `0.7-3` pass and at least one band is confirmed; "fail" otherwise.
 
@@ -552,18 +553,41 @@ chosen from ratings and checked here.
 | maximum power at 50 MHz | measured | keyed CW at 50.1 MHz, drive raised step by step under the cap, raised from 5 W to the expected rating: the power at which the second harmonic reaches −43 dBc (a protocol choice, O5) or the output compresses by 1 dB, whichever is lower, less 10 % |
 
 Checks: 5-a the order rules of Table P-3 (S2 above S1, T1 < T2 < T3 < T4, `UNKEY` below
-`REDUCE` below over-voltage, `P_swr` above `P_min`); 5-b each measured field repeats within
-5 % (voltages within 0.1 V) on a second run; 5-c the 50 MHz entry under 0087: AM field 25 W, or
-the 50 MHz maximum / 4 if lower.
+`REDUCE` below over-voltage, `P_swr` above `P_min`), and `UNKEY` at least 0.5 V below `REDUCE`:
+a check that fails, never a rule that moves `UNKEY` (a lower `UNKEY` would let distorted output
+through); 5-b each measured field (`P_min`, both under-voltage values, `P_ssb_mean`, the 50 MHz
+maximum) repeats within 5 % (voltages within 0.1 V) on run 2; with no run 2, 5-b is open (not
+passed); 5-c the 50 MHz entry under 0087: passes when the 50 MHz maximum is above 0, and its
+detail states the AM field that follows, min(25 000, maximum / 4) mW, for the `tx_band` entry's
+spec change; 5-swr in the `s1_s2` rows, `swr_radio` within 10 % of `swr_meter`; 5-temp open (not
+passed) while P-SEN-6 is not set, with T1–T4 null, as 4-a waits on P-RF-3: no P-PWR-2 file passes
+before P-SEN-6 (O4's raw-word route is for the measurement build's provisional limits only).
+
+How the rows combine (fixed 2026-12-06 with ctl):
+- `P_min` = 2 × the highest, over the bands, of each band's lowest `fwd_mw` whose `swr_radio` is
+  within 10 % of 2.0.
+- `REDUCE` and `UNKEY`: per band and signal (CW for `REDUCE` and the harmonic, two-tone for the
+  IMD), stepping down, the highest `supply_mv` at which the condition holds, + 300 mV; over the
+  bands the higher, since it acts sooner. The 13.8 V row of the same band and signal is the
+  reference.
+- The temperature offset = the largest `tc_mc` − `sensor_mc`.
+- `P_ssb_mean` = `fwd_mw` × 100 000 / `pep_mw` per row, the mean over the rows of a run.
+- The 50 MHz maximum: fit `fwd_mw` = *a* × `drive`^*b* over the rows at or below a quarter of the
+  highest drive reached (at least three rows; the drive code's law is not assumed, a protocol
+  choice, O5). In drive order, the first row where `harmonic2_dbc` reaches −43 dBc or `fwd_mw` is
+  1 dB below the fit; the value is its `fwd_mw` × 0.9. If neither is reached, the highest
+  `fwd_mw` × 0.9.
 
 Readings (fixed 2026-12-06 with ctl): one row per step, `field` (`"s1_s2"`, `"p_min"`, `"temp"`,
 `"uv"`, `"p_ssb_mean"`, `"max_50mhz"`), `run` (1 or 2, for 5-b), `band_index`, `freq_hz`,
-`supply_mv`, `drive`, `fwd_mw` (wattmeter), `swr_meter`, `swr_radio`, `harmonic2_dbc`,
+`supply_mv`, `drive`, `fwd_mw` (wattmeter, mean), `pep_mw` (wattmeter, PEP; the `p_ssb_mean`
+rows), `swr_meter`, `swr_radio`, `harmonic2_dbc`,
 `imd_dbc` (spectrum analyser through the attenuator, 0.3), `tc_mc` (thermocouple), `sensor_raw`
 (with `source`) and `sensor_mc` (once P-SEN-6 is set, else absent), `note`; each instrument in
 `equipment` by role. A chosen field (S1, S2, T1–T4 before the offset, the hysteresis, `P_swr`,
 `P_temp`, the over-voltage value) is a row `"field"`, `"chosen": true`, `"value"` and
-`"source"` (the HIS-12 rating or [G7250-MAN] it comes from), in the same file, so the value
+`"rating_source"` (the HIS-12 rating or [G7250-MAN] it comes from; not `source`, which 0.5 keeps
+for raw words), in the same file, so the value
 derives from the file alone (0.5). The keyed steps run under the measurement build's caps,
 raised between sessions as in 6.2; the under-voltage steps keyed with CW and with a two-tone as
 DUC I&Q (0124), harmonic and IMD read per step on the spectrum analyser. Kind board: the file
@@ -659,7 +683,8 @@ set per band.
   proposed). Without it, the thresholds are given in raw words, through the conservative law of
   0105 item 5.
 - **O5 — Choices of this protocol for ON8ST to confirm.** `P_rf_off` equal to P-SEN-3's threshold
-  (4 step 5; 2026-12-06), the per-channel bias targets of 6.1, the margins (0.3 V, 5 °C, 10 %, 6 dB),
+  (4 step 5; 2026-12-06), the per-channel bias targets of 6.1, the 50 MHz compression judged
+  against a fit of the low-drive rows (5), the margins (0.3 V, 5 °C, 10 %, 6 dB),
   *c2* = 50.0 (2.1), the −43 dBc harmonic level at 50 MHz, the fit tolerances (5 %, 10 %), the
   4-count idle limit of 1.2-a, the 50 ms settle time of a key (0.5), the I&Q feed each test declares while it holds PTT in the
   keyed stage (0.2), and the under-voltage sweep
