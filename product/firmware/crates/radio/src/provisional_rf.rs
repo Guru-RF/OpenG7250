@@ -73,6 +73,34 @@ pub fn relays_of_set(set: &[u8]) -> Option<Relays> {
     }
 }
 
+/// The two A1.7 entries a measurement build logs at start (each at most `logring::TEXT` bytes), so
+/// that a preflight (ctl) can check the radio runs check 0.7's values: the build's kind with its
+/// P-RF-2 and P-RF-3 as hex ("none" if not built in), and the chain A bit of each `tx_band`
+/// entry ('-' if not confirmed). The text "measurement build:" is on board
+/// check-no-test-text.py's FORBID list: never in a release image.
+pub fn start_lines() -> [heapless::String<{ g7250_safety::logring::TEXT }>; 2] {
+    start_lines_of(P_RF_2.as_ref().map(|v| &v[..]), P_RF_3.as_ref().map(|v| &v[..]), &CHAIN_A_BIT)
+}
+
+fn start_lines_of(p_rf_2: Option<&[u8]>, p_rf_3: Option<&[u8]>, bits: &[Option<u8>; TX_BANDS.len()]) -> [heapless::String<{ g7250_safety::logring::TEXT }>; 2] {
+    use core::fmt::Write;
+    let hex = |w: &mut heapless::String<{ g7250_safety::logring::TEXT }>, v: Option<&[u8]>| match v {
+        Some(v) => v.iter().try_for_each(|b| write!(w, "{b:02x}")),
+        None => w.write_str("none"),
+    };
+    let mut a = heapless::String::new();
+    let _ = a.write_str("measurement build: P-RF-2 ").and_then(|_| hex(&mut a, p_rf_2)).and_then(|_| a.write_str(" P-RF-3 ")).and_then(|_| hex(&mut a, p_rf_3));
+    let mut b = heapless::String::new();
+    let _ = b.write_str("measurement build: chain A bits ");
+    for x in bits {
+        let _ = match x {
+            Some(x) => write!(b, "{x}"),
+            None => b.write_char('-'),
+        };
+    }
+    [a, b]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,6 +180,26 @@ mod tests {
         assert!(!k.poll_relays(10, &mut tx, &ctx, &mut Rf));
         assert!(k.poll_relays(11, &mut tx, &ctx, &mut Rf));
         assert_eq!(k.keyed(), Some(Source::Ptt));
+    }
+
+    #[test]
+    fn a_measurement_build_logs_its_kind_its_0_7_pair_and_its_chain_a_bits_at_start() {
+        // For ctl's preflight: the radio runs check 0.7's values. Each entry fits A1.7's 72 bytes.
+        let [a, b] = start_lines();
+        assert_eq!(a.as_str(), "measurement build: P-RF-2 none P-RF-3 none");
+        assert_eq!(b.as_str(), "measurement build: chain A bits ----------");
+        let p2 = [0u8, 0, 0x2A, 0xF8, 0];
+        let p3 = [1u8, 0, 0, 0, 0, 0, 1, 0x56, 0xC6];
+        let mut bits = CHAIN_A_BIT;
+        bits[0] = Some(0);
+        bits[3] = Some(6);
+        let [a, b] = start_lines_of(Some(&p2), Some(&p3), &bits);
+        assert_eq!(a.as_str(), "measurement build: P-RF-2 00002af800 P-RF-3 0100000000000156c6");
+        assert_eq!(b.as_str(), "measurement build: chain A bits 0--6------");
+        assert!(a.len() <= g7250_safety::logring::TEXT && b.len() <= g7250_safety::logring::TEXT);
+        // The FORBID text of board/check-no-test-text.py: never in a release image.
+        let check = include_str!("../../../board/check-no-test-text.py");
+        assert!(check.lines().any(|l| l.starts_with("FORBID = [") && l.contains("b\"measurement build:\"")), "on FORBID");
     }
 
     #[test]
