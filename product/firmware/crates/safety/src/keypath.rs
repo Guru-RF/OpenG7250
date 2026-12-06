@@ -1293,6 +1293,8 @@ mod tests {
     use crate::tx::{ARM_MAGIC, ArmContext, ArmOutcome, MEASURED, Measured};
     // The host tests of the radio-target M3 tests (PLAN 23), with these helpers: keypath/tests/radio.rs.
     mod radio;
+    // The host tests of the M4 tests (T-B10), the key path's part: keypath/tests/b10.rs.
+    mod b10;
 
     #[derive(Default)]
     struct Rf {
