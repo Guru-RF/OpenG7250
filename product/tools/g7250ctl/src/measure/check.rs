@@ -214,8 +214,11 @@ pub fn check(name: &str, text: &str) -> Vec<String> {
             d.push("value: missing".into());
             None
         }
-        (Some(p), Some(val)) => value_form(p, val, &mut d),
-        (None, Some(_)) => None,
+        // Table P-2/P-3/P-4's rules apply to the value of a file that passed. A fail or open file
+        // is judged on its form only (the common fields, checks, verdict): its value may be
+        // partial or placeholders, and it carries no `encoded` (0.5, spec 98b5fb00).
+        (Some(p), Some(val)) if verdict.as_deref() == Some("pass") => value_form(p, val, &mut d),
+        (Some(_), Some(_)) | (None, Some(_)) => None,
     };
     if let Some(e) = v.get("encoded").filter(|_| !rf_path) {
         match e.str() {
@@ -579,6 +582,13 @@ mod tests {
         // A failed one with no encoded value passes the check too: it is well formed.
         let (n, j) = file(&v.json(), &[Check::new("2.1-N", false, "")], None, "P-SEN-1");
         assert_eq!(check(&n, &j), Vec::<String>::new());
+        // Its value is judged by form only: placeholders that break Table P-2 (coupler 0, N 0)
+        // are no deviation in a failed file, and are one in a passing file (0.5, 98b5fb00).
+        let bad = v.json().replace("\"coupler\":1", "\"coupler\":0");
+        let (n, j) = file(&bad, &[Check::new("2.1-coupler", false, "")], None, "P-SEN-1");
+        assert_eq!(check(&n, &j), Vec::<String>::new());
+        let (n, j) = file(&bad, &[Check::new("2.2-a", true, "")], None, "P-SEN-1");
+        assert!(check(&n, &j).iter().any(|x| x.contains("coupler 0: 1 or 2")), "{:?}", check(&n, &j));
     }
 
     #[test]

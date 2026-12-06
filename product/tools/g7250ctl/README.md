@@ -740,7 +740,9 @@ forms ctl knows (1.3 P-RX-2, 2.6 P-SEN-1, 3 P-SEN-2, 4 P-SEN-3, 6.2 P-PWR-1). It
 - a reading that is not a flat object or has no `used`;
 - a verdict that does not follow from the checks, or a pass with no used row;
 - `encoded` without a pass, on a board value, or not equal to the bytes from `value`;
-- the Table P-1, P-2 and P-4 rules;
+- the value's form and the Table P-1, P-2, P-3 and P-4 rules, in a file whose verdict is pass.
+  A fail or open file is judged on its form only: its value may be partial or placeholders
+  (0.5, spec 98b5fb00);
 - a file name that does not follow from the MAC, parameter and date.
 A file passes only with none; exit 1 if any file deviates. It reads files from any tool, with
 its own JSON parser. A parameter whose form ctl does not know is itself a deviation.
