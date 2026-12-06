@@ -441,9 +441,10 @@ impl P2 {
     }
 
     /// Facts at a TX request edge (A3.1a). The TX frequency comes from the owner's High
-    /// Priority packets (A3.9). The RF-path relays and their switching are pending hardware
-    /// (P-RF-1, P-RF-2; HIS-07), so no RF path counts as ready; with the lock closed the request
-    /// is refused before that.
+    /// Priority packets (A3.9). `rf_path_ready` is never the board's: it stays `false` here, and
+    /// only the key path's relays make the RF path ready once switched and settled
+    /// (`KeyPath::key_through_relays`; M4 step 3 point 5). Without relays (this build: no P-RF-3)
+    /// every key is refused; with the lock closed it is refused before that.
     fn key_ctx(&self, p: &[u8]) -> KeyContext {
         // The packet's own frequency is applied before its edge (A3.9a item 3).
         let in_range = match Requests::parse(p).duc0 {

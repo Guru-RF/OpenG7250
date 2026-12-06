@@ -2266,6 +2266,31 @@ mod tests {
     }
 
     #[test]
+    fn rf_path_ready_comes_from_the_relays_never_from_the_board_m4_step_3_point_5() {
+        // The board's key context always says the RF path is not ready (p2.rs key_ctx); only the
+        // relays make it ready, once switched and settled (A3.1a, A3.1b).
+        let board = KeyContext { rf_path_ready: false, ..ctx() };
+        let hp = |on: bool| Requests { ptt: on, duc0: Some(word(14_100_000)), ..Default::default() };
+        // No relays (this build): every key refused, not latched.
+        let (mut tx, mut k, mut rf) = path();
+        k.on_high_priority(hp(true), 0, &mut tx, &board, &mut rf);
+        assert_eq!((k.keyed(), k.relay_wait()), (None, None));
+        assert!(!k.poll_relays(20, &mut tx, &board, &mut rf));
+        assert!(!rf.log.contains(&"key"), "{:?}", rf.log);
+        // With relays: the first key waits t_settle and keys; the next one, with the TX state in
+        // place and settled and RF gone, keys at its edge, under the same board context.
+        let (mut tx, mut k, mut rf) = path();
+        k.set_relays(Some(relays()));
+        k.on_high_priority(hp(true), 0, &mut tx, &board, &mut rf);
+        k.poll_relays(10, &mut tx, &board, &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        k.on_high_priority(hp(false), 20, &mut tx, &board, &mut rf);
+        k.poll_relays(30, &mut tx, &board, &mut rf);
+        k.on_high_priority(hp(true), 40, &mut tx, &board, &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt), "keyed at the edge, no relay moved");
+    }
+
+    #[test]
     fn during_a_relay_wait_a_retune_to_another_band_refuses_and_a_session_end_cancels_m4_step_3() {
         let (mut tx, mut k, mut rf) = path();
         k.set_relays(Some(relays()));
