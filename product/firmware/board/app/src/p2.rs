@@ -290,6 +290,11 @@ impl P2 {
         crate::telemetry::set_p_sen_6(g7250_radio::calset::p_sen_6_of_set(set)); // 0094 point 6, 0102
         // "RF while not keyed" is live once the set holds P-SEN-1 and P-SEN-3 (A3.9a item 6).
         self.key.limits.set_rf_not_keyed(g7250_radio::calset::rf_not_keyed_of_set(set));
+        // M4 step 3: the RF-path relays from the set's P-RF-2 and the build's P-RF-3, from an
+        // unknown receive state until P-RF-1; none in this build (no P-RF-3), so every key is
+        // refused for want of a ready RF path, as before. Calibration changes come only outside a
+        // session (57) and unarmed (50), so no edge waits here.
+        self.key.set_relays(g7250_radio::calset::relays_of_set(set));
         // 0112: P-PWR-5 of the stored set, for a measurement build's key under the flag.
         #[cfg(feature = "measurement")]
         crate::measurement::set_bias_of_set(set);

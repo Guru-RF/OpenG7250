@@ -76,6 +76,10 @@ pub enum PathState {
     Tx(usize),
 }
 
+/// The receive state before the filter plan (P-RF-1) maps receive frequencies to states: one
+/// that no TX state equals, so the first key always switches and waits `t_settle` (fail safe).
+pub const RX_UNKNOWN: PathState = PathState::Rx(u16::MAX);
+
 /// What an edge or a poll gives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {

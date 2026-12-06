@@ -791,6 +791,22 @@ pub fn relay_timing_of_set(set: &[u8]) -> Option<g7250_safety::relays::Timing> {
     relay_timing(payload::calibration_value(h.entries, "P-RF-2")?, values::BUILD_P_RF_3?)
 }
 
+/// The relays of the RF path at start and at every calibration change (M4 step 3, point 1):
+/// [`relay_timing_of_set`] from the receive state [`g7250_safety::relays::RX_UNKNOWN`] until
+/// P-RF-1 gives the receive state of the DDC0 frequency. `None` (no relays: no RF path is ready,
+/// every key refused) while the set holds no valid P-RF-2 or the build no P-RF-3, so in this
+/// build always.
+pub fn relays_of_set(set: &[u8]) -> Option<g7250_safety::relays::Relays> {
+    relays_with(set, values::BUILD_P_RF_3)
+}
+
+/// [`relays_of_set`] against a given build P-RF-3 (host tests with simulated values).
+pub fn relays_with(set: &[u8], build_p_rf_3: Option<&[u8]>) -> Option<g7250_safety::relays::Relays> {
+    let h = payload::parse_set_calibration(set).ok()?;
+    let t = relay_timing(payload::calibration_value(h.entries, "P-RF-2")?, build_p_rf_3?)?;
+    Some(g7250_safety::relays::Relays::new(t, g7250_safety::relays::RX_UNKNOWN))
+}
+
 /// [`relay_timing_of_set`] from the two values as Table P-1 encodes them (host tests).
 pub fn relay_timing(p_rf_2: &[u8], p_rf_3: &[u8]) -> Option<g7250_safety::relays::Timing> {
     use g7250_safety::relays::{RfGoneBy, Timing};
@@ -1567,6 +1583,54 @@ mod tests {
         assert!(rf_not_keyed_of_set(&s).is_some(), "this build: not checked");
         // Other ids are not joined to anything.
         assert!(joins_build(b"P-RF-2", &[0, 0, 0, 10, 0], Some(&b)));
+    }
+
+    #[test]
+    fn the_board_gets_its_relays_from_the_set_and_the_build_and_the_first_key_waits_t_settle_m4_step_3_point_1() {
+        use g7250_safety::keypath::{KeyPath, Keyer, Requests};
+        use g7250_safety::relays::{PathState, RX_UNKNOWN};
+        use g7250_safety::tx::{ARM_MAGIC, ArmContext, KeyContext, KeyPermit, Measured, RfActuator, Source, TxCore};
+        let rf2 = [0u8, 0, 0x27, 0x10, 1]; // t_settle 10 ms, re-command allowed
+        let rf3 = [1u8, 0, 0, 0, 0, 0, 0, 0x13, 0x88]; // guard 5 ms
+        let s = set(&[("P-RF-2", &rf2)]);
+        // This build: no P-RF-3, so no relays whatever the set holds.
+        assert!(relays_of_set(&s).is_none());
+        assert!(relays_with(&set(&[]), Some(&rf3)).is_none(), "no P-RF-2 in the set");
+        assert!(relays_with(&s, Some(&[1, 0, 0, 0, 0, 0, 0, 0, 0])).is_none(), "a P-RF-3 that does not decode");
+        let r = relays_with(&s, Some(&rf3)).unwrap();
+        assert_eq!(r.state(), RX_UNKNOWN);
+        assert!(!matches!(RX_UNKNOWN, PathState::Tx(_)));
+        // With them, as p2.rs: the board's key context says the RF path is not ready (no relays
+        // driven by itself), and the first key waits t_settle, then keys.
+        struct Rf;
+        impl RfActuator for Rf {
+            fn unkey(&mut self) {}
+        }
+        impl Keyer for Rf {
+            fn key(&mut self, _p: &KeyPermit<'_>) -> bool {
+                true
+            }
+            fn cw_element(&mut self, _on: bool) {}
+            fn atu_step(&mut self, _now: u64) -> Option<bool> {
+                None
+            }
+        }
+        let m = Measured { bias_words: Some([0; 3]), drive_map: Some(()), power_detector: Some(()), swr_limits: Some(()), temperature: Some(()), supply: Some(()), rf_off: Some(()), tr_timing: Some(()), underrun_ms: Some(50), reset_ram_kept: Some(()), atu: None };
+        let mut tx = TxCore::new(1, &m);
+        let v = tx.token() ^ ARM_MAGIC;
+        tx.write_tx_arm(v, &ArmContext { run: true, watchdog_ok: true, level1_active: true, mode_class_declared: true, ..Default::default() }, &mut Rf);
+        let mut k = KeyPath::new();
+        k.set_closed_bands(0);
+        k.set_band_limits([u32::MAX; g7250_safety::keypath::TX_RANGES.len()]);
+        k.pa_enable(true, &mut tx, &mut Rf);
+        k.set_relays(Some(r));
+        let ctx = KeyContext { freq_in_range: true, rf_path_ready: false, pa_enabled: true, mode_class_declared: true, ..Default::default() };
+        let w = ((14_100_000u64 << 32) / 122_880_000) as u32;
+        k.on_high_priority(Requests { ptt: true, duc0: Some(w), ..Default::default() }, 0, &mut tx, &ctx, &mut Rf);
+        assert_eq!((k.keyed(), k.relay_wait()), (None, Some(Source::Ptt)));
+        assert!(!k.poll_relays(9, &mut tx, &ctx, &mut Rf));
+        assert!(k.poll_relays(10, &mut tx, &ctx, &mut Rf));
+        assert_eq!(k.keyed(), Some(Source::Ptt), "keyed once settled, the board's rf_path_ready false notwithstanding");
     }
 
     #[test]
