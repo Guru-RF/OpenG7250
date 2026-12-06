@@ -36,12 +36,14 @@ pub trait Pins {
     /// Chain A's output enable PA10 (active low): `true` drives it low.
     fn chain_a_enabled(&mut self, on: bool);
     /// Shift `frame` into chain A and latch it: one rising edge of PA11 directly after the
-    /// frame has left SPI1, nothing else on SPI1 between.
-    fn chain_a(&mut self, frame: u8);
+    /// frame has left SPI1, nothing else on SPI1 between. False, and no edge, if the transfer
+    /// failed or did not end.
+    fn chain_a(&mut self, frame: u8) -> bool;
     /// Shift `value` into ATU latch `i` (0 PD13, 1 PG2, 2 PG5) and latch it: one rising edge of
     /// its strobe directly after the byte has left SPI1, nothing else on SPI1 between; the strobe
-    /// inactive (high) again after (0127; [HIS] HIS 85 "ATU latch frames").
-    fn atu_latch(&mut self, i: usize, value: u8);
+    /// inactive (high) again after (0127; [HIS] HIS 85 "ATU latch frames"). False, and no
+    /// pulse, if the transfer failed or did not end.
+    fn atu_latch(&mut self, i: usize, value: u8) -> bool;
     /// The T/R lines at their transmit (`true`) or receive levels.
     fn tr_lines(&mut self, tx: bool);
     /// Every output of Table A3-6b at its safe level, in its order: PB14 last.
@@ -75,15 +77,27 @@ impl<P: Pins> Sequencer<P> {
 impl<P: Pins> Outputs for Sequencer<P> {
     fn set(&mut self, frame: u8, tx: bool, latches: Option<[u8; 3]>) -> u64 {
         self.pins.pb14_judged_only(true);
+        // A chain A frame that did not leave SPI1 is not latched: PA10 high (all of chain A's
+        // outputs off) and nothing more is driven (fw-m2's review of 65b86d0, point 4).
         if !self.enabled {
-            self.pins.chain_a(0x00);
+            if !self.pins.chain_a(0x00) {
+                self.pins.chain_a_enabled(false);
+                return self.pins.now_us();
+            }
             self.pins.chain_a_enabled(true);
             self.enabled = true;
         }
-        self.pins.chain_a(frame);
-        // 0127: the ATU latches after chain A, in the order PD13, PG2, PG5.
+        if !self.pins.chain_a(frame) {
+            self.pins.chain_a_enabled(false);
+            self.enabled = false;
+            return self.pins.now_us();
+        }
+        // 0127: the ATU latches after chain A, in the order PD13, PG2, PG5; a failed transfer is
+        // not latched and the rest are not written.
         for (i, v) in latches.into_iter().flatten().enumerate() {
-            self.pins.atu_latch(i, v);
+            if !self.pins.atu_latch(i, v) {
+                break;
+            }
         }
         self.pins.tr_lines(tx);
         self.pins.now_us()
@@ -92,7 +106,8 @@ impl<P: Pins> Outputs for Sequencer<P> {
     fn safe(&mut self) -> u64 {
         self.pins.chain_a_enabled(false);
         self.enabled = false;
-        self.pins.chain_a(0x00);
+        // With PA10 high a failed clear frame changes nothing the outputs show.
+        let _ = self.pins.chain_a(0x00);
         self.pins.tx_path_safe();
         self.pins.pb14_judged_only(false);
         self.pins.now_us()
@@ -228,7 +243,7 @@ mod tests {
         TxPathSafe,
     }
     #[derive(Default)]
-    struct Rec(std::vec::Vec<Op>);
+    struct Rec(std::vec::Vec<Op>, bool);
     impl Pins for Rec {
         fn pb14_judged_only(&mut self, on: bool) {
             self.0.push(Op::Judged(on));
@@ -236,14 +251,16 @@ mod tests {
         fn chain_a_enabled(&mut self, on: bool) {
             self.0.push(Op::Oe(on));
         }
-        fn chain_a(&mut self, frame: u8) {
+        fn chain_a(&mut self, frame: u8) -> bool {
             self.0.push(Op::ChainA(frame));
+            !self.1
         }
         fn tr_lines(&mut self, tx: bool) {
             self.0.push(Op::Tr(tx));
         }
-        fn atu_latch(&mut self, i: usize, value: u8) {
+        fn atu_latch(&mut self, i: usize, value: u8) -> bool {
             self.0.push(Op::Latch(i, value));
+            !self.1
         }
         fn tx_path_safe(&mut self) {
             self.0.push(Op::TxPathSafe);
@@ -277,6 +294,28 @@ mod tests {
         s.pins_mut().0.clear();
         s.set(0, false, Some([0x05, 0x80, 0x01]));
         assert_eq!(s.pins().0, [Op::Judged(true), Op::ChainA(0), Op::Latch(0, 0x05), Op::Latch(1, 0x80), Op::Latch(2, 0x01), Op::Tr(false)]);
+    }
+
+    #[test]
+    fn a_transfer_that_fails_disables_chain_a_and_drives_nothing_more_0125() {
+        // fw-m2's review of 65b86d0, point 4: a chain A frame that did not leave SPI1 is not
+        // latched; PA10 goes high (all of chain A's outputs off) and neither the latches nor the
+        // T/R lines move.
+        let mut s = Sequencer::new(Rec(std::vec::Vec::new(), true));
+        s.set(0x41, true, Some([1, 2, 3]));
+        assert_eq!(s.pins().0, [Op::Judged(true), Op::ChainA(0), Op::Oe(false)]);
+        // Enabled, then a later frame fails: disabled again, and the next test state starts
+        // with the clear frame and PA10 high once more.
+        let mut s = Sequencer::new(Rec::default());
+        s.set(0x41, false, None);
+        s.pins_mut().0.clear();
+        s.pins_mut().1 = true;
+        s.set(0x02, true, Some([1, 2, 3]));
+        assert_eq!(s.pins().0, [Op::Judged(true), Op::ChainA(0x02), Op::Oe(false)]);
+        s.pins_mut().0.clear();
+        s.pins_mut().1 = false;
+        s.set(0x03, false, None);
+        assert_eq!(&s.pins().0[..4], [Op::Judged(true), Op::ChainA(0), Op::Oe(true), Op::ChainA(0x03)]);
     }
 
     #[test]

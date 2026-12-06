@@ -59,8 +59,27 @@ impl Board {
         c.bit_order = BitOrder::MsbFirst;
         c.frequency = Hertz(SPI1_HZ);
         let spi = Spi::new_blocking_txonly(spi1, sck, mosi, c);
+        let mut b = Board { spi };
+        // 0x00 shifted out first, so that even the first rising edge of PA11 (from its reset
+        // state to idle high) latches a known frame with bit 7 clear (fw-m2's review, point 3).
+        let _ = b.shift(0x00);
         safe::rf_path_chain_a_latch(true);
-        Board { spi }
+        b
+    }
+
+    /// One byte out on SPI1, to the end of the transfer (TXC). False if it failed or did not end.
+    fn shift(&mut self, byte: u8) -> bool {
+        if self.spi.blocking_write(&[byte]).is_err() {
+            return false;
+        }
+        let mut n = 0u32;
+        while !embassy_stm32::pac::SPI1.sr().read().txc() {
+            n += 1;
+            if n >= 100_000 {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -73,35 +92,31 @@ impl Pins for Board {
         safe::rf_path_chain_a_enabled(on);
     }
 
-    fn chain_a(&mut self, frame: u8) {
-        let _ = self.spi.blocking_write(&[frame]);
-        // The last bit has left SPI1 (TXC), whatever end-of-transfer wait the driver made.
-        let mut n = 0u32;
-        while !embassy_stm32::pac::SPI1.sr().read().txc() && n < 100_000 {
-            n += 1;
+    fn chain_a(&mut self, frame: u8) -> bool {
+        // The last bit has left SPI1 (TXC), whatever end-of-transfer wait the driver made; if
+        // not, no edge (the Sequencer disables chain A).
+        if !self.shift(frame) {
+            return false;
         }
         // One rising edge of PA11, idle high.
         safe::rf_path_chain_a_latch(false);
         cortex_m::asm::delay(64); // 1 us at 64 MHz
         safe::rf_path_chain_a_latch(true);
+        true
     }
 
-    fn atu_latch(&mut self, i: usize, value: u8) {
+    fn atu_latch(&mut self, i: usize, value: u8) -> bool {
         // 0127 (a): one byte on SPI1, then one strobe pulse (active low, rising edge latches;
         // [HIS] HIS 85 "ATU latch frames"), directly after it, nothing else on SPI1 between. The
         // strobe ends inactive (high), as the safe state holds it. Unkeyed, PB14 held: no RF
         // drive while the relays switch.
-        if i >= 3 {
-            return;
-        }
-        let _ = self.spi.blocking_write(&[value]);
-        let mut n = 0u32;
-        while !embassy_stm32::pac::SPI1.sr().read().txc() && n < 100_000 {
-            n += 1;
+        if i >= 3 || !self.shift(value) {
+            return false;
         }
         safe::rf_path_atu_strobe(i, false);
         cortex_m::asm::delay(64); // 1 us at 64 MHz
         safe::rf_path_atu_strobe(i, true);
+        true
     }
 
     fn tr_lines(&mut self, tx: bool) {
