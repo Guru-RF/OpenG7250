@@ -22,6 +22,7 @@ pub mod provisional_rf;
 pub mod rf_path_test;
 pub mod record;
 pub mod reggate;
+pub mod regport;
 pub mod regmap;
 pub mod session;
 pub mod stream;

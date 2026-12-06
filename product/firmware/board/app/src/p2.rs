@@ -7,7 +7,7 @@
 use g7250_board::println;
 use g7250_ch394::{Ch394, Error as ChError};
 use g7250_proto::ratelimit::apart;
-use g7250_radio::regmap::{self, Pair, RegMap, WriteCtx};
+use g7250_radio::regmap::{self, Pair, RegMap};
 use g7250_radio::session::{Addr, CnC, EndReason, Event, Session};
 use core::cell::RefCell;
 use embassy_sync::blocking_mutex::Mutex;
@@ -947,32 +947,26 @@ impl P2 {
 
     /// A datagram on 7250 (B8).
     pub fn register_packet(&mut self, chip: &mut Chip, from: Addr, p: &[u8], now: u64) {
-        // B11.15: no register answer to a source outside the subnet.
-        if !self.subnet.admit(g7250_radio::session::SUBNET_7250, from) {
-            return;
-        }
-        let owner = self.session.owner() == Some(from);
-        // Table B11-1 and B8.5 (g7250_radio::reggate::before).
-        match g7250_radio::reggate::before(p.len(), owner, from) {
-            g7250_radio::reggate::Before::Short => {
-                self.dropped_reg_short += 1;
-                return;
-            }
-            g7250_radio::reggate::Before::From7250 => {
-                self.dropped_reg_from_7250 += 1; // another G7250
-                return;
-            }
-            g7250_radio::reggate::Before::Handle => {}
-        }
-        if !owner {
-            self.old_owner_packet(chip, from, now);
-        }
+        // The subnet, Table B11-1 and B8.5, the old owner's notice and the register map:
+        // g7250_radio::regport (host-tested). The session is only read there: a register packet
+        // never starts, takes over or feeds a session (B4.5).
         let mut rf = crate::BoardRf;
         let arm = self.arm_ctx();
         let class = self.regs.tx_mode_class;
         let kctx = self.key_ctx(&[]);
-        let mut c = WriteCtx { from_owner: owner, busy: self.update_in_progress, tx: &mut self.tx, rf: &mut rf, arm, key: kctx, path: &mut self.key, now };
-        let ans = self.regs.handle(p, &mut c);
+        let mut d = g7250_radio::regport::Dispatch { session: &self.session, subnet: &mut self.subnet, notices: &mut self.notices, regs: &mut self.regs, tx: &mut self.tx, rf: &mut rf, path: &mut self.key, arm, key: kctx, busy: self.update_in_progress };
+        let (owner, ans) = match d.receive(from, p, now, |n| Self::send_notice(chip, n)) {
+            g7250_radio::regport::Received::Outside => return,
+            g7250_radio::regport::Received::Short => {
+                self.dropped_reg_short += 1;
+                return;
+            }
+            g7250_radio::regport::Received::From7250 => {
+                self.dropped_reg_from_7250 += 1; // another G7250
+                return;
+            }
+            g7250_radio::regport::Received::Handled { owner, ans } => (owner, ans),
+        };
         // An accepted FAULT_CLEAR (A3.5 "Clearing"): the board's latch clears with the same rule;
         // the registers then follow it (sync_faults pushes the change).
         // The same judgement of which conditions are gone as the register map made (PA_OVERTEMP
@@ -988,33 +982,16 @@ impl P2 {
             self.key.mode_class_changed(&mut self.tx, &mut rf);
         }
         self.sync_tx_state(chip, now);
-        if ans.pairs.is_empty() {
-            return;
+        let r = g7250_radio::regport::route(&self.session, &mut self.refused, &mut self.answer_limits, owner, from, &ans, self.link_ok, self.regs.link_status, now);
+        if let Some(p) = r.extra {
+            self.send_regs_other(chip, from, &p);
         }
-        let dest = if owner { self.session.register_destination().unwrap_or(from) } else { from };
-        // B5.8: on a slow link a CAP_REQUEST is answered with LINK_STATUS and STREAM_STATUS too,
-        // under the run requests' limit, and in addition with the record below (B4.4).
-        if ans.record_sent && !self.link_ok {
-            if let Some(p) = self.refused.answer(from, now, self.regs.link_status) {
-                self.send_regs_other(chip, from, &p);
-            }
-        }
-        // B4.4 item 3 and B8.5: the limits on answers to non-owners (g7250_radio::reggate).
-        match self.answer_limits.after(owner, from, now, ans.record_sent, ans.not_owner) {
-            g7250_radio::reggate::After::DropRecord => {
-                self.dropped_record += 1;
-                return;
-            }
-            g7250_radio::reggate::After::DropNotOwner => {
-                self.dropped_not_owner += 1;
-                return;
-            }
-            g7250_radio::reggate::After::Send => {}
-        }
-        if owner {
-            self.send_regs(chip, dest, &ans.pairs);
-        } else {
-            self.send_regs_other(chip, dest, &ans.pairs);
+        match r.dest {
+            g7250_radio::regport::Dest::Nothing => {}
+            g7250_radio::regport::Dest::DropRecord => self.dropped_record += 1,
+            g7250_radio::regport::Dest::DropNotOwner => self.dropped_not_owner += 1,
+            g7250_radio::regport::Dest::Owner(to) => self.send_regs(chip, to, &ans.pairs),
+            g7250_radio::regport::Dest::Other(to) => self.send_regs_other(chip, to, &ans.pairs),
         }
     }
 
