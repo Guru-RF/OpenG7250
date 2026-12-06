@@ -173,6 +173,8 @@ impl Claim {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The host tests of the M5 checklist (T-A1-72), with these helpers: ipv4ll/tests/radio.rs.
+    mod radio;
     extern crate std;
     use std::vec::Vec;
 
