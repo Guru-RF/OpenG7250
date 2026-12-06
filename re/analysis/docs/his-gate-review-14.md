@@ -103,3 +103,30 @@ Both findings protect the bit 7 MUST rule.
 ### Verdict
 
 **CHANGES** at 03fcf03: A1, A2. A diff check on the revised commit is enough.
+
+## A1 and A2 diff check — his/next-tx b15138a (on 03fcf03)
+
+`git diff 03fcf03 b15138a -- his`: `his/85-rf-control.md` (+9 −3),
+`his/90-needs-hardware.md` (+1 −1).
+
+- **A1 done.**
+  - HIS 85 names the shared lines (SCK PG11, MOSI PD7, with chain B and the
+    ATU latches) and the unknown, and states the consequence (bit 7
+    included).
+  - The product rule now allows a PA11 rising edge only directly after a
+    chain A frame, with no other SPI1 transfer in between. The PA10 rule
+    stays.
+  - HIS 90 names the unknown in the known column and has the shared-lines
+    check. A change of relay means chain A sees the other transfers.
+- **A2 done.** Every check starts with PA10 high and 0x00 latched by a
+  falling and then a rising edge, and only then drives PA10 low. The
+  shared-lines check runs after the same start.
+- No new fact beyond the named unknown, and no stock behaviour. The tags
+  are unchanged.
+
+Nit, no change needed: in the shared-lines check, the known chain A frame
+(0x00 after the start) and the chain B byte with one of bits 0–6 set
+differ, so the outcome is visible as written.
+
+**CLEARED** at b15138a (03fcf03 with b15138a) for his/next. With 06e3ea6,
+review 14 is cleared at his/next-tx b15138a.
