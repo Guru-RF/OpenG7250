@@ -7,6 +7,9 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B11.10 and Table M-6 `icmp_unreach`: "the owner's port" is the owner's source port (A2.2) and
+  the register destination it set (B8.1); an ICMP port unreachable for a stream destination port
+  or another host is not counted or logged under this rule (fw's reading) (2026-12-06).
 - Annex P "Measurement build" (0128): a persistent C-3 limit stored for 50 MHz still applies under
   the flag (A3.4c); before P-PWR-2 it can only be 0, so it keeps 50 MHz closed; protocol 5 asks
   that no C-3 limit be written for 50 MHz before its 50 MHz step (fw's reading) (2026-12-06).
