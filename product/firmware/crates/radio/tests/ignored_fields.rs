@@ -123,3 +123,21 @@ fn ignored_duc_specific_fields_change_nothing_table_b10_1_t_b7_01() {
         assert_eq!(DucSettings::parse(&p), want, "bytes {first}-{last} mask {mask:#04x}");
     }
 }
+
+#[test]
+fn vna_mode_stops_ddc0_with_reason_11_also_before_p_rx_2_t_b7_04() {
+    // T-B7-04 (Table B7-1 byte 37 [2]; Table B8-3 order; 0042): General byte 37 bit [2] set gives
+    // DDC0 reason 11, also before P-RX-2, where an enable otherwise gets reason 2.
+    use g7250_radio::session::Ddc;
+    use g7250_radio::stream::{ddc0, DdcInputs};
+    let mut g = general();
+    let ok = General::parse(&g);
+    g[37] |= 0x04;
+    let vna = General::parse(&g);
+    let ddc = Ddc { enable: true, rate_ksps: 192, size: 24 };
+    for built in [false, true] {
+        let i = |general| DdcInputs { link_ok: true, running: true, general: Some(general), ddc: Some(ddc), rates: 0x07, ddc0_built: built, update: false };
+        assert_eq!(ddc0(&i(vna)), 11, "built {built}");
+        assert_eq!(ddc0(&i(ok)), if built { 0x80 } else { 2 }, "without VNA: running, or 2 before P-RX-2 (built {built})");
+    }
+}
