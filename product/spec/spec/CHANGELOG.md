@@ -25,6 +25,12 @@ Editorial:
   (fw-m2's question) (2026-12-06).
 
 Decisions:
+- 0126 accepted by ON8ST on 2026-12-06 (proposal (a)).
+- 0126 (accepted 2026-12-06): a `SET_CONFIG` while armed or keyed that holds no item which drops
+  the arm itself (C-3, a C-1 address or netmask change, a C-7 allow-list closing a connection of
+  the arm holder or a keying client) is refused with status 50 and changes nothing; one with such
+  an item drops the arm, then writes all its items. B2.3 "Flash work", the A1.9 list, T-A1-02;
+  T-A1-110 new.
 - 0125 accepted by ON8ST on 2026-12-06 (proposal (a)).
 - 0125 (accepted 2026-12-06): a measurement build offers `RF_PATH_TEST` (0x0071), authenticated:
   one unkeyed test state of chain A and the T/R lines with the PA DAC held in reset, for protocol

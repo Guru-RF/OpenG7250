@@ -1,6 +1,6 @@
 # 0126 — `SET_CONFIG` while armed, with no item that disarms
 
-- Status: proposed (2026-12-06), not accepted. From fw-m2's review (fw writes `MAINTENANCE`),
+- Status: accepted (ON8ST, 2026-12-06, "0126 (a)", relayed by the openg7250 session); proposed 2026-12-06. From fw-m2's review (fw writes `MAINTENANCE`),
   relayed by the openg7250 session.
 - Date: 2026-12-06
 - Builds on: 0055 and 0066 (flash work kept away from transmit), 0022 §61 and §73 items 1 and 18
@@ -50,6 +50,20 @@ the arm, against the list and T-A1-02.
 - Spec text: B2.3 (the sentence), the A1.9 list (one bullet), T-A1-02 (the refusal), and one test:
   armed, a `SET_CONFIG` with only C-2 gets 50 and the arm stays; with C-2 and C-3 the arm drops
   (`MAINTENANCE`) and both are written.
+
+Applied (2026-12-06, at acceptance): B2.3 "Flash work" (the sentence of point 3), the A1.9 list (a
+bullet before "every other command", which now also covers refused commands), T-A1-02 (the refusal)
+and T-A1-110 new (C-2 alone gets 50, C-7 with no closure gets 50, C-2 with C-3 drops the arm and
+writes both).
+
+Apply notes:
+- fw-m2 (the arm and config path): decide "drops the arm" from the request before any write: a C-3
+  item (any, changed or not), a C-1 address or netmask change, or a C-7 list that would close the
+  arm holder's or a keying client's TCI connection. None of them while armed or keyed: answer 50,
+  write nothing, no `MAINTENANCE`, the TX state unchanged. One of them: today's order, the arm
+  drops first, then the whole request is written. Unarmed: unchanged.
+- tb: T-A1-02 and T-A1-110; a model or test that expects `MAINTENANCE` for a `SET_CONFIG` with only
+  C-2 (or C-7 with no closure) while armed now expects 50. The C-7 half needs level 2 (after G6).
 - Firmware (fw-m2's area): `SET_CONFIG` while armed with no disarming item answers 50 in place of
   `MAINTENANCE`.
 
