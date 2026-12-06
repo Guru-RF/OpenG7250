@@ -76,6 +76,28 @@ them is of the 74HC595 kind (HYPOTHESIS).
   has pull resistors on them is **not known**; between reset and the
   firmware's GPIO set-up the MCU pins are high-impedance, so a floating strobe
   cannot be excluded (`90-needs-hardware.md`).
+- **ATU latch frames, data bus and fields:**
+  - Data bus: the same SCK PG11 and MOSI PD7 as chains A and B, one byte per
+    latch, MSB first in SPI mode 0 (HIGH: one SPI1 set-up serves every SPI1
+    device). Each strobe is that latch's only select line; no output-enable
+    line is known for the ATU latches, so their outputs follow each latched
+    byte at once (MEDIUM).
+  - Latch edge: the outputs take the shifted byte on a rising edge of the
+    strobe (MEDIUM: as chain A's PA11; the part is not identified). Whether a
+    latch also shifts in the bits of other SPI1 transfers is **not known**
+    (as for chain A): give a strobe a rising edge only directly after that
+    latch's own byte, with no other SPI1 transfer in between.
+  - PD13 (control): bits 0–1 the network style (one of the pair set), bits
+    2–3 ATU in line (set) or bypassed (clear), bits 4–5 the antenna select
+    (all MEDIUM, from the factory image's use of the byte; the relay behind
+    each bit is not observed). Bits 6–7: no known function.
+  - PG2 and PG5 (reactance banks): one 8-bit value each, PG2 the L bank and
+    PG5 the C bank (MEDIUM); each bit switching one element of binary weight
+    is HYPOTHESIS. The C bank's register is wired with the bit order reversed
+    against the L bank's: the C value goes out with its bits mirrored (bit 0
+    of the value is bit 7 of the byte) (MEDIUM).
+  - No safe latch value is known, and the latch state after power-on is not
+    known (see "Safe state at reset" and "Antennas").
 
 ## Antennas
 
