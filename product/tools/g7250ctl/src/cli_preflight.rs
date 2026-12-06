@@ -5,6 +5,8 @@
 //! calibration set and its P-SEN-1 filled bits, the session and safety state; then which
 //! protocols can start now (g7250ctl::preflight). Asks for no secret and writes nothing.
 //! `--rf-path FILE` names step 3b's P-RF-path file, which the keyed protocols wait on (0123).
+//! The log (READ_LOG, read only) shows any ATU latch write since the last power-on start, and
+//! `--dc-removed` is the operator's word that DC power was removed since step 5 (0127).
 
 use std::path::Path;
 use std::time::Duration;
@@ -12,14 +14,14 @@ use std::time::Duration;
 use g7250_proto::mgmt::payload::Identify;
 use g7250ctl::measure::{pwr, rate};
 use g7250ctl::p2::{regs, session};
-use g7250ctl::preflight::{Facts, RfPath};
+use g7250ctl::preflight::{self as pf, Facts, RfPath};
 use g7250ctl::transport::{self, Client, Policy};
 use g7250ctl::{caps, discover, exit, reads, render};
 
 use crate::cli_p2::Target;
 use crate::{fail, Outcome};
 
-pub fn run(policy: Policy, target: &Target, rf_path: Option<&Path>) -> Outcome {
+pub fn run(policy: Policy, target: &Target, rf_path: Option<&Path>, dc_removed: bool) -> Outcome {
     // The file first: a name that cannot be read is a usage error, before the radio is asked.
     let rf_path = match rf_path {
         Some(p) => Some(RfPath::from_text(&p.display().to_string(), &std::fs::read_to_string(p).map_err(|e| (exit::USAGE, format!("--rf-path {}: {e}", p.display())))?)),
@@ -36,6 +38,20 @@ pub fn run(policy: Policy, target: &Target, rf_path: Option<&Path>) -> Outcome {
         Ok(s) => Some(s),
         Err(e) => {
             not_read.push(format!("calibration set: {e}"));
+            None
+        }
+    };
+    // The log, for the latch writes of 0127 (A1.7).
+    let mut entries = Vec::new();
+    let log_read = reads::read_log(&mut c, radio.addr(7251), 0, &mut |ev| {
+        if let reads::LogEvent::Entry(e) = ev {
+            entries.push((e.seq, e.text));
+        }
+    });
+    let latch_log = match log_read {
+        Ok(_) => Some(pf::latch_log(&entries)),
+        Err(e) => {
+            not_read.push(format!("log: {e}"));
             None
         }
     };
@@ -73,6 +89,8 @@ pub fn run(policy: Policy, target: &Target, rf_path: Option<&Path>) -> Outcome {
         safety_state: state.get(&regs::SAFETY_STATE).copied(),
         fault_code: state.get(&regs::FAULT_CODE).copied(),
         rf_path,
+        latch_log,
+        dc_removed,
     };
     println!();
     print!("{}", g7250ctl::preflight::text(&facts));

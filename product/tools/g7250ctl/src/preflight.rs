@@ -9,12 +9,47 @@
 //! measurement build. No register shows that, so a keyed protocol waits on 3b unless the
 //! operator names 3b's passing P-RF-path file (`--rf-path FILE`) once fw's build with its values
 //! is flashed.
+//!
+//! The power-off rule (0127 item 4; spec c54361ab): after a 5-byte `RF_PATH_TEST` (step 5, the
+//! ATU latches) DC power is removed before any keyed step. A keyed protocol waits while the log
+//! (A1.7) shows a 5-byte test state ("rf-path test latches ...") since the last "start after
+//! power-on". Since no register can
+//! prove the power was removed, once step 5 is known (in the log or in the 3b file) a keyed
+//! protocol also waits for the operator's word, `--dc-removed`, even when the log looks clean.
 
 use std::fmt::Write as _;
 
 use crate::json::{self, Value};
 use crate::measure::pwr::Band;
 use crate::measure::{check, rfpath};
+
+/// What the log (A1.7) says about the ATU latches (0127 item 4; spec c54361ab).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LatchLog {
+    /// A 5-byte test state logged after the last "start after power-on" (or with no such start in
+    /// the log): "seq N: text".
+    pub since_power_on: Option<String>,
+    /// Any 5-byte test state in the log.
+    pub any: bool,
+}
+
+/// The start entry's prefix (A1.7, 0068: `start after <cause>: log kept|lost`) for a power-on.
+/// Only "power-on" counts: brown-out does not (c54361ab).
+pub const POWER_ON_START: &str = "start after power-on:";
+/// The entry a 5-byte test state logs after its 2-byte line `rf-path test: frame 0x<hh> tr <t>
+/// source <address>:<port>`: `rf-path test latches 0x<hh> 0x<hh> 0x<hh>` (PD13, PG2, PG5; spec
+/// f9a9650a, since an entry holds at most 72 text bytes).
+pub const LATCH_ENTRY: &str = "rf-path test latches";
+
+/// The log entries (sequence, text) in order.
+pub fn latch_log(entries: &[(u32, String)]) -> LatchLog {
+    let is_latch = |t: &str| t.starts_with(LATCH_ENTRY);
+    let start = entries.iter().rposition(|(_, t)| t.starts_with(POWER_ON_START)).map_or(0, |i| i + 1);
+    LatchLog {
+        since_power_on: entries[start..].iter().rev().find(|(_, t)| is_latch(t)).map(|(n, t)| format!("seq {n}: {t}")),
+        any: entries.iter().any(|(_, t)| is_latch(t)),
+    }
+}
 
 /// Step 3b's data file, as the operator named it with `--rf-path`. The radio cannot show whether
 /// the build carries its values: naming the file is the operator's word that it does.
@@ -25,6 +60,8 @@ pub struct RfPath {
     pub problems: Vec<String>,
     /// The filter bit per tx_band entry (`None`: not keyable).
     pub chain_a_bit: Vec<Option<u8>>,
+    /// The file has step 5's rows (`0.7-4`): the ATU latches were written (0127).
+    pub step5: bool,
 }
 
 impl RfPath {
@@ -34,6 +71,7 @@ impl RfPath {
         let name = std::path::Path::new(file).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut problems = Vec::new();
         let mut chain_a_bit = Vec::new();
+        let mut step5 = false;
         match json::parse(text) {
             Err(e) => problems.push(format!("not JSON: {e}")),
             Ok(v) => {
@@ -50,10 +88,13 @@ impl RfPath {
                     if let Some(Value::Arr(a)) = v.get("value").and_then(|x| x.get("chain_a_bit")) {
                         chain_a_bit = a.iter().map(|b| b.int().and_then(|n| u8::try_from(n).ok())).collect();
                     }
+                    if let Some(Value::Arr(r)) = v.get("readings") {
+                        step5 = r.iter().any(|x| x.get("check").and_then(Value::str) == Some("0.7-4"));
+                    }
                 }
             }
         }
-        RfPath { file: file.to_string(), problems, chain_a_bit }
+        RfPath { file: file.to_string(), problems, chain_a_bit, step5 }
     }
 }
 
@@ -82,6 +123,10 @@ pub struct Facts {
     pub fault_code: Option<u32>,
     /// Step 3b's file, if the operator named one (`--rf-path`); not read from the radio.
     pub rf_path: Option<RfPath>,
+    /// The log's latch entries; `None` when the log was not read.
+    pub latch_log: Option<LatchLog>,
+    /// The operator's word that DC power was removed since step 5 (`--dc-removed`).
+    pub dc_removed: bool,
 }
 
 impl Facts {
@@ -126,9 +171,26 @@ fn waits_on_3b(f: &Facts) -> Option<String> {
     }
 }
 
+/// Step 5 (the ATU latches) is known: in the 3b file or in the log.
+fn step5(f: &Facts) -> bool {
+    f.rf_path.as_ref().is_some_and(|r| r.step5) || f.latch_log.as_ref().is_some_and(|l| l.any)
+}
+
+/// Why the power-off rule of 0127 item 4 still holds a key back.
+fn waits_on_power_off(f: &Facts) -> Option<String> {
+    let step5 = step5(f);
+    match &f.latch_log {
+        Some(LatchLog { since_power_on: Some(e), .. }) => Some(format!("waits on the power-off rule (0127): the log shows the ATU latches written since the last power-on start ({e}); remove DC power, then preflight again")),
+        None if step5 => Some("waits on the power-off rule (0127): step 5 wrote the ATU latches, and the log could not be read".into()),
+        _ if step5 && !f.dc_removed => Some("waits on the power-off rule (0127): step 5 wrote the ATU latches, and no register can prove the power was removed. Once DC power was removed since step 5, give --dc-removed".into()),
+        _ => None,
+    }
+}
+
 fn keyed(f: &Facts) -> Vec<String> {
     let mut b = session(f);
     b.extend(waits_on_3b(f));
+    b.extend(waits_on_power_off(f));
     if !f.tx_implemented {
         b.push("record tx bit 1 is 0: TX not implemented in this build".into());
     }
@@ -180,6 +242,9 @@ pub fn protocols(f: &Facts) -> Vec<Protocol> {
         }
         if !f.tx_calibrated {
             n.insert(0, flag_note.into());
+        }
+        if f.dc_removed && step5(f) && waits_on_power_off(f).is_none() {
+            n.push("--dc-removed: DC power was removed since step 5, on the operator's word (0127)".into());
         }
         n
     };
@@ -271,7 +336,8 @@ mod tests {
             bands: vec![Band { start_hz: 7_000_000, stop_hz: 7_200_000, max_mw: 100_000 }],
             safety_state: Some(0),
             fault_code: Some(0),
-            rf_path: Some(RfPath { file: "3b.json".into(), problems: vec![], chain_a_bit: vec![Some(1)] }),
+            rf_path: Some(RfPath { file: "3b.json".into(), chain_a_bit: vec![Some(1)], ..Default::default() }),
+            latch_log: Some(LatchLog::default()),
             ..Default::default()
         }
     }
@@ -296,9 +362,9 @@ mod tests {
         let t = text(&f);
         assert!(t.lines().any(|l| l.starts_with("  2.3-2.5 ") && l.ends_with("not now")), "{t}");
         // A file that does not pass, or that has another radio's bands, keeps the gate shut.
-        let bad = Facts { rf_path: Some(RfPath { file: "x.json".into(), problems: vec!["its verdict is not pass".into()], chain_a_bit: vec![] }), ..ready() };
+        let bad = Facts { rf_path: Some(RfPath { file: "x.json".into(), problems: vec!["its verdict is not pass".into()], ..Default::default() }), ..ready() };
         assert!(by(&bad, "6.2").blocked.iter().any(|b| b == "waits on step 3b (0.7): --rf-path x.json: its verdict is not pass"));
-        let other = Facts { rf_path: Some(RfPath { file: "y.json".into(), problems: vec![], chain_a_bit: vec![Some(1), Some(2)] }), ..ready() };
+        let other = Facts { rf_path: Some(RfPath { file: "y.json".into(), chain_a_bit: vec![Some(1), Some(2)], ..Default::default() }), ..ready() };
         assert!(by(&other, "4").blocked.iter().any(|b| b.contains("2 filter bit(s), the record 1 tx_band entries")));
         // No secret: 0.7 cannot run (authenticated).
         assert!(by(&Facts { secret_set: false, ..ready() }, "0.7").blocked.iter().any(|b| b.contains("RF_PATH_TEST is authenticated")));
@@ -307,12 +373,55 @@ mod tests {
     #[test]
     fn a_passing_3b_file_opens_the_gate_and_names_unkeyable_bands() {
         let two = vec![Band { start_hz: 7_000_000, stop_hz: 7_200_000, max_mw: 100_000 }, Band { start_hz: 50_000_000, stop_hz: 52_000_000, max_mw: 100_000 }];
-        let f = Facts { bands: two, rf_path: Some(RfPath { file: "3b.json".into(), problems: vec![], chain_a_bit: vec![Some(1), None] }), ..ready() };
+        let f = Facts { bands: two, rf_path: Some(RfPath { file: "3b.json".into(), chain_a_bit: vec![Some(1), None], ..Default::default() }), ..ready() };
         for s in ["6.1", "2.3-2.5", "6.2", "3", "4"] {
             assert!(by(&f, s).blocked.is_empty(), "{s}: {:?}", by(&f, s).blocked);
             assert!(by(&f, s).notes[0].starts_with("tx_band 1 not keyable"), "{s}: {:?}", by(&f, s).notes);
         }
         assert!(by(&f, "0.7").notes[0].starts_with("done: --rf-path 3b.json passes"));
+    }
+
+    #[test]
+    fn the_log_s_latch_entries() {
+        let e = |v: &[&str]| v.iter().enumerate().map(|(i, t)| (i as u32, t.to_string())).collect::<Vec<_>>();
+        let w = "rf-path test latches 0x10 0x00 0x00";
+        // Written, then a power-on start: clean, but step 5 is known.
+        let l = latch_log(&e(&["start after power-on: log kept", w, "start after power-on: log kept"]));
+        assert_eq!(l, LatchLog { since_power_on: None, any: true });
+        // A brown-out does not count as power-on (c54361ab).
+        let l = latch_log(&e(&["start after power-on: log kept", w, "start after brown-out: log kept"]));
+        assert_eq!(l.since_power_on.as_deref(), Some(format!("seq 1: {w}").as_str()));
+        // No power-on start in the log at all: a latch entry counts.
+        assert!(latch_log(&e(&[w, "start after watchdog: log kept"])).since_power_on.is_some());
+        // The 2-byte form logs only its first line (f9a9650a).
+        assert_eq!(latch_log(&e(&["rf-path test: frame 0x02 tr 0 source 192.168.1.10:50000"])), LatchLog::default());
+        let two = latch_log(&e(&["start after power-on: log kept", "rf-path test: frame 0x00 tr 0 source 192.168.1.10:50000", w]));
+        assert_eq!(two.since_power_on.as_deref(), Some(format!("seq 2: {w}").as_str()));
+    }
+
+    #[test]
+    fn the_power_off_rule_of_0127() {
+        let w = || Some(LatchLog { since_power_on: Some("seq 4: rf-path test latches 0x01 0x00 0x00".into()), any: true });
+        // A latch write since the last power-on: every keyed step waits, --dc-removed or not.
+        for dc in [false, true] {
+            let f = Facts { latch_log: w(), dc_removed: dc, ..ready() };
+            for s in KEYED {
+                assert!(by(&f, s).blocked.iter().any(|b| b.contains("since the last power-on start (seq 4:") && b.contains("remove DC power")), "{s}: {:?}", by(&f, s).blocked);
+            }
+            assert!(by(&f, "1.2").blocked.is_empty() && by(&f, "0.7").blocked.is_empty(), "unkeyed steps do not wait");
+        }
+        // Step 5 known from the log or the 3b file, the log clean: the operator's word is the rule.
+        let clean = Some(LatchLog { since_power_on: None, any: true });
+        let f = Facts { latch_log: clean.clone(), ..ready() };
+        assert!(by(&f, "6.2").blocked.iter().any(|b| b.contains("give --dc-removed")), "{:?}", by(&f, "6.2").blocked);
+        let file = Some(RfPath { file: "3b.json".into(), chain_a_bit: vec![Some(1)], step5: true, ..Default::default() });
+        assert!(by(&Facts { rf_path: file.clone(), ..ready() }, "6.2").blocked.iter().any(|b| b.contains("give --dc-removed")));
+        let ok = Facts { rf_path: file.clone(), dc_removed: true, ..ready() };
+        assert!(by(&ok, "6.2").blocked.is_empty() && by(&ok, "6.2").notes.iter().any(|n| n.contains("on the operator's word")), "{:?}", by(&ok, "6.2"));
+        // The log not read, step 5 known: waits.
+        assert!(by(&Facts { rf_path: file, latch_log: None, dc_removed: true, ..ready() }, "4").blocked.iter().any(|b| b.contains("the log could not be read")));
+        // No step 5 anywhere: no rule, no note.
+        assert!(by(&Facts { dc_removed: true, ..ready() }, "6.2").notes.iter().all(|n| !n.contains("--dc-removed")));
     }
 
     #[test]
@@ -323,6 +432,9 @@ mod tests {
         assert_eq!(r.problems, ["parameter \"P-SEN-1\", not P-RF-path"]);
         let r = RfPath::from_text("a.json", r#"{"parameter": "P-RF-path", "value": {"chain_a_bit": [1, null]}}"#);
         assert!(r.problems[0].starts_with("measure check finds") && r.chain_a_bit == [Some(1), None], "{r:?}");
+        assert!(!r.step5);
+        let r = RfPath::from_text("a.json", r#"{"parameter": "P-RF-path", "readings": [{"check": "0.7-4", "latch": "PD13"}]}"#);
+        assert!(r.step5, "{r:?}");
     }
 
     fn by(f: &Facts, section: &str) -> Protocol {

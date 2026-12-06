@@ -60,10 +60,11 @@ fn preflight_takes_the_3b_file_and_opens_the_keyed_steps() {
         .unwrap();
     assert_eq!(rec.status.code(), Some(0), "{}{}", String::from_utf8_lossy(&rec.stdout), String::from_utf8_lossy(&rec.stderr));
     let file = std::fs::read_dir(dir.join("3b")).unwrap().next().unwrap().unwrap().path();
-    let run = |rf: &std::path::Path| {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl")).args(["preflight", "127.0.0.1", "--port-offset", &off, "--rf-path"]).arg(rf).output().unwrap();
+    let run_with = |rf: &std::path::Path, extra: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl")).args(["preflight", "127.0.0.1", "--port-offset", &off, "--rf-path"]).arg(rf).args(extra).output().unwrap();
         (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
     };
+    let run = |rf: &std::path::Path| run_with(rf, &[]);
     let (code, text) = run(&file);
     assert_eq!(code, Some(0), "{text}");
     let line = |s: &str| text.lines().find(|l| l.starts_with(&format!("  {s} "))).unwrap_or_else(|| panic!("{s}\n{text}")).to_string();
@@ -78,6 +79,24 @@ fn preflight_takes_the_3b_file_and_opens_the_keyed_steps() {
     assert!(text.contains("waits on step 3b (0.7): --rf-path ") && text.contains("not P-RF-path"), "{text}");
     let (code, text) = run(&dir.join("none.json"));
     assert_eq!(code, Some(2), "{text}");
+    // 0127: a 5-byte test state in the log since the last power-on start holds every key back,
+    // --dc-removed or not; the log line is named.
+    f.log.lock().unwrap().push("rf-path test: frame 0x00 tr 0 source 127.0.0.1:50000".into());
+    f.log.lock().unwrap().push("rf-path test latches 0x10 0x00 0x00".into());
+    for extra in [&[][..], &["--dc-removed"][..]] {
+        let (code, text) = run_with(&file, extra);
+        assert_eq!(code, Some(0), "{text}");
+        let line = |s: &str| text.lines().find(|l| l.starts_with(&format!("  {s} "))).unwrap().to_string();
+        assert!(line("6.2").ends_with("not now") && line("0.7").ends_with("can start"), "{text}");
+        assert!(text.contains("the log shows the ATU latches written since the last power-on start (seq 2: rf-path test latches 0x10 0x00 0x00)"), "{text}");
+    }
+    // After a power-on start the log is clean, and the operator's word is the rule (c54361ab).
+    f.log.lock().unwrap().push("start after power-on: log kept".into());
+    let (_, text) = run(&file);
+    assert!(text.contains("no register can prove the power was removed") && text.contains("give --dc-removed"), "{text}");
+    let (code, text) = run_with(&file, &["--dc-removed"]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(!text.contains("power-off rule") && text.contains("note: --dc-removed: DC power was removed since step 5"), "{text}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

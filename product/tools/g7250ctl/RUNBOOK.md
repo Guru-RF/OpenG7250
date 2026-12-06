@@ -30,7 +30,10 @@ printed, and decide with ON8ST before going on.
   the record's tx bits, DDC0 rates, status words and TX ranges, the calibration set, the
   session and safety state, and which protocols can start now and why not. Every keyed protocol
   shows "waits on step 3b" until step 3b's file is named with `--rf-path FILE` (after the build
-  with its values is flashed). A "note:" line is
+  with its values is flashed). After step 5 (the ATU latches, 0127), every keyed protocol also
+  waits on the power-off rule. If the log shows a latch write since the last "start after
+  power-on", only removing DC power clears it. Otherwise give `--dc-removed`, your word that DC
+  power was removed since step 5. A "note:" line is
   something the radio cannot show (a test or measurement build, a value from fw or the HIS): check it on the
   bench.
 - Before phase 1, keep the radio's state:
@@ -403,6 +406,8 @@ after it has passed and its values run in the measurement build on the radio.
     path as in check 1). Each set becomes a `0.7-4` row.
   - **After step 5 the radio refuses every arm until the next start, and DC power is removed
     before any keyed step** (0127; the operator's rule, since no register can prove it).
+    `preflight HOST --rf-path 3b/FILE --dc-removed` then says the keyed protocols can start. It
+    still refuses while the log shows a latch write since the last power-on start.
 - **Step 6, SEND:** a passive probe of 1 MΩ or more on the rear SEND contact against the chassis,
   with nothing else connected; TUNER and ALC stay free. `g7250ctl measure rfpath HOST --step send
   --rows rf-path.csv --secret-file F`, first with `--dry-run`.

@@ -193,6 +193,10 @@ enum Cmd {
         /// shows which values the build carries.
         #[arg(long, value_name = "FILE")]
         rf_path: Option<std::path::PathBuf>,
+        /// The operator's word that DC power was removed since step 5 wrote the ATU latches
+        /// (0127). No register can prove it, so after step 5 the keyed protocols wait for it.
+        #[arg(long)]
+        dc_removed: bool,
     },
     /// Read-only first-power-up check of a radio (or emulator): management, P2 discovery, the
     /// capability record, registers, a receive session, WATCHDOG_STATE and the arm refusal; one
@@ -379,7 +383,7 @@ fn run(cli: &Cli, policy: Policy) -> Outcome {
         Cmd::P2 { op } => cli_p2::run(cli.json, policy, op),
         Cmd::Measure { op } => cli_measure::run(cli.json, policy, op),
         Cmd::Check { target } => cli_check::run(policy, target),
-        Cmd::Preflight { target, rf_path } => cli_preflight::run(policy, target, rf_path.as_deref()),
+        Cmd::Preflight { target, rf_path, dc_removed } => cli_preflight::run(policy, target, rf_path.as_deref(), *dc_removed),
         Cmd::Capture { map, test, scopes, time_unit, into, out } => capture(map, test, scopes, time_unit, into.as_deref(), out),
         Cmd::Report(a) => cli_report::run(cli.json, policy, a),
         Cmd::Calibration { op: CalibrationOp::Get { addr } } => {

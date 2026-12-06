@@ -636,7 +636,12 @@ band above 0 W, or no ctl command yet (protocol 5). Protocol 0.7 (step 3b, 0123)
 file: no register shows whether the build carries the 0.7 values, so naming the file, once fw's
 build with them is flashed, is the operator's word. The file must be a P-RF-path file that
 `measure check` passes with verdict pass and one filter bit per `tx_band` entry; the bands it
-left not keyable are named on each keyed protocol. What the radio cannot show is a "note",
+left not keyable are named on each keyed protocol. The power-off rule of 0127: preflight reads
+the log (A1.7). A keyed protocol waits while the log shows "rf-path test latches ..." (a 5-byte
+test state, step 5) since the last "start after power-on". A brown-out start does not count.
+Once step 5 is known, from the log or from the 3b file's `0.7-4` rows, a keyed protocol also
+waits for `--dc-removed`, the operator's word that DC power was removed since step 5. No register
+can prove it (spec c54361ab). What the radio cannot show is a "note",
 never a guess: with `tx` bit 4 = 0, each keyed protocol notes that a key needs the measurement
 flag of a measurement build (0105), which only an authenticated request shows. Exit 3 if a part could not be
 read; it asks for no secret and writes nothing.

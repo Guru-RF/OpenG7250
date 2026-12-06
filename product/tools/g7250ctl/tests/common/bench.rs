@@ -124,6 +124,9 @@ pub struct BenchFake {
     pub bench: Arc<Mutex<Bench>>,
     /// Every register address written to 7250 (a read of a read-only one is a write).
     pub asked: Arc<Mutex<Vec<u16>>>,
+    /// The radio's log (A1.7), its sequence the index; READ_LOG answers from it. It starts with
+    /// the start entry of a power-on.
+    pub log: Arc<Mutex<Vec<String>>>,
 }
 
 fn record(ddc0: bool, tlm_count: u32) -> Vec<(u16, u32)> {
@@ -205,9 +208,10 @@ pub fn bench_fake(start: Bench) -> BenchFake {
     let (regs_out, status_out, ddc_out) = (find(port::REGISTERS), find(port::HP_STATUS), find(port::DDC0_IQ));
     let alive = Arc::new(AtomicBool::new(true));
     let asked: Arc<Mutex<Vec<u16>>> = Arc::new(Mutex::new(Vec::new()));
+    let log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(vec!["start after power-on: log kept".to_string()]));
 
     for (p, s) in PORTS.iter().copied().zip(socks.iter().map(|s| s.try_clone().unwrap())) {
-        let (st, regs_out, bench, asked) = (st.clone(), regs_out.try_clone().unwrap(), bench.clone(), asked.clone());
+        let (st, regs_out, bench, asked, log) = (st.clone(), regs_out.try_clone().unwrap(), bench.clone(), asked.clone(), log.clone());
         thread::spawn(move || {
             let mut buf = [0u8; 2048];
             while let Ok((n, from)) = s.recv_from(&mut buf) {
@@ -333,6 +337,20 @@ pub fn bench_fake(start: Bench) -> BenchFake {
                                 (Status::Ok, vec![])
                             }
                             Command::EndWriteSession => (Status::Ok, vec![]),
+                            Command::ReadLog => {
+                                let from = q.payload.get(..4).map(|b| u32::from_be_bytes(b.try_into().unwrap())).unwrap_or(0);
+                                let mut p = vec![0u8; 1400];
+                                let mut n = 0;
+                                for (seq, text) in log.lock().unwrap().iter().enumerate().skip(from as usize) {
+                                    let e = g7250_proto::mgmt::payload::LogEntry { seq: seq as u32, uptime_ms: 1000 * seq as u32, text: text.as_bytes() };
+                                    match e.encode(&mut p[n..]) {
+                                        Some(k) => n += k,
+                                        None => break,
+                                    }
+                                }
+                                p.truncate(n);
+                                (Status::Ok, p)
+                            }
                             _ => (Status::UnknownCommand, vec![]),
                         };
                         let mut out = [0u8; 1500];
@@ -417,5 +435,5 @@ pub fn bench_fake(start: Bench) -> BenchFake {
             }
         });
     }
-    BenchFake { radio: Radio { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), offset }, bench, asked }
+    BenchFake { radio: Radio { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), offset }, bench, asked, log }
 }
