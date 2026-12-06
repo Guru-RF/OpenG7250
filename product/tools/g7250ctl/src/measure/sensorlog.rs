@@ -8,6 +8,11 @@
 //! Each run carries a `label`, the protocol step it logs (for example `3.1`, `4.1 40m`, `4.2`,
 //! `4.3`). The derivations of `sen2-file` and `sen3-file` select rows by it, so one CSV can hold
 //! several steps.
+//!
+//! The rows of protocol 4 step 1 (labels `4.1-B`) also carry the bias codes they were logged with:
+//! `bias_ch2`, `bias_ch7`, `bias_ch8` from the stored set's P-PWR-5 (0112; empty when the set has
+//! none), read when the run starts. Check 6.1-b compares them with P-PWR-5's value (spec
+//! 5f440ce2). Other labels leave them empty.
 
 use std::fmt::Write as _;
 
@@ -15,7 +20,22 @@ use crate::measure::datafile::Csv;
 use crate::sensors::SensorRaw;
 
 /// The CSV columns, in order.
-pub const COLUMNS: [&str; 8] = ["unix_time", "t_ms", "label", "uptime_ms", "kind", "index", "raw", "read_ms"];
+pub const COLUMNS: [&str; 11] = ["unix_time", "t_ms", "label", "uptime_ms", "kind", "index", "raw", "read_ms", "bias_ch2", "bias_ch7", "bias_ch8"];
+/// The columns a log needs for protocols 3 and 4 (a log made before the bias columns has these).
+pub const NEEDED: usize = 8;
+/// The bias columns (6.1-b).
+pub const BIAS_COLUMNS: [&str; 3] = ["bias_ch2", "bias_ch7", "bias_ch8"];
+
+/// A label of protocol 4 step 1, whose rows carry the bias codes.
+pub fn is_step1(label: &str) -> bool {
+    label.starts_with("4.1-")
+}
+
+/// The three bias codes of a P-PWR-5 entry (Table P-4: 3 x u16, MSB first).
+pub fn bias_codes(entry: &[u8]) -> Option<[u16; 3]> {
+    let b: &[u8; 6] = entry.try_into().ok()?;
+    Some([u16::from_be_bytes([b[0], b[1]]), u16::from_be_bytes([b[2], b[3]]), u16::from_be_bytes([b[4], b[5]])])
+}
 
 /// The header line.
 pub fn header() -> String {
@@ -25,9 +45,15 @@ pub fn header() -> String {
 /// The rows of one reply: `unix_time` (s, the host's clock), `t_ms` since the run's start, the
 /// label, the reply's uptime, then each entry.
 pub fn rows(unix_time: f64, t_ms: f64, label: &str, uptime_ms: u32, entries: &[SensorRaw]) -> String {
+    rows_with_bias(unix_time, t_ms, label, uptime_ms, entries, None)
+}
+
+/// As `rows`, with the bias codes in force (empty: none, or not a step 1 row).
+pub fn rows_with_bias(unix_time: f64, t_ms: f64, label: &str, uptime_ms: u32, entries: &[SensorRaw], bias: Option<[u16; 3]>) -> String {
+    let b = bias.map_or(",,".to_string(), |b| format!("{},{},{}", b[0], b[1], b[2]));
     let mut s = String::new();
     for e in entries {
-        let _ = writeln!(s, "{unix_time:.3},{t_ms:.1},{},{uptime_ms},{},{},{},{}", csv_text(label), e.kind, e.index, e.raw, e.read_ms);
+        let _ = writeln!(s, "{unix_time:.3},{t_ms:.1},{},{uptime_ms},{},{},{},{},{b}", csv_text(label), e.kind, e.index, e.raw, e.read_ms);
     }
     s
 }
@@ -118,6 +144,17 @@ pub fn median(v: &[f64]) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bias_columns_of_step_1() {
+        assert!(is_step1("4.1-3") && !is_step1("4.2") && !is_step1("3.1"));
+        assert_eq!(bias_codes(&[0, 40, 0, 20, 1, 0]), Some([40, 20, 256]));
+        assert_eq!(bias_codes(&[0, 40]), None, "Table P-4: 6 bytes");
+        let e = [SensorRaw { kind: 0, index: 0, raw: 400, read_ms: 9 }];
+        assert_eq!(rows_with_bias(1.0, 2.0, "4.1-0", 10, &e, Some([40, 20, 10])), "1.000,2.0,4.1-0,10,0,0,400,9,40,20,10\n");
+        assert_eq!(rows(1.0, 2.0, "4.2", 10, &e), "1.000,2.0,4.2,10,0,0,400,9,,,\n");
+        assert_eq!(header().split(',').count(), rows(1.0, 2.0, "x", 0, &e).trim_end().split(',').count());
+    }
     use crate::measure::datafile::parse_csv;
 
     #[test]

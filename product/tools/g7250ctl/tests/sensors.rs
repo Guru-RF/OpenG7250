@@ -136,3 +136,24 @@ fn the_logger_writes_a_row_per_sensor_per_reply_and_counts_lost_replies() {
     assert_eq!(log("4.3", &dir.join("none.csv")).status.code(), Some(2), "--append needs the file");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_step_1_log_needs_the_stored_set_for_its_bias_codes() {
+    // This fake answers every request with sensor words, so GET_CALIBRATION does not decode: a
+    // protocol 4 step 1 run (label 4.1-B) stops before it polls (6.1-b; spec 5f440ce2).
+    let (addr, _rx) = radio(Box::new(|_, d| vec![reply(id_of(d), cmd_of(d), 0, &example())]));
+    let dir = std::env::temp_dir().join(format!("g7250ctl-sensors-log-41-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("log.csv");
+    let offset = addr.port().wrapping_sub(7251).to_string();
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl"))
+        .args(["measure", "sensors-log", "127.0.0.1", "--port-offset", &offset, "--out", out.to_str().unwrap(), "--label", "4.1-0", "--seconds", "0.2"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&run.stderr).into_owned();
+    assert_ne!(run.status.code(), Some(0), "{text}");
+    assert!(text.contains("the bias codes of a step 1 row come from the stored set"), "{text}");
+    assert!(!out.exists(), "nothing written: the set is read before the file is made");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

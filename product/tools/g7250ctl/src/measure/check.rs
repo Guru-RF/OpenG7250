@@ -8,7 +8,7 @@
 
 use crate::json::{self, Value};
 use crate::measure::datafile::FORMAT;
-use crate::measure::{prf3, psen1, psen2, psen3, pwr1, rfpath, rx};
+use crate::measure::{prf3, psen1, psen2, psen3, pwr1, pwr5, rfpath, rx};
 
 /// Check one data file's text, named `name` (its file name, for the name rule). Returns the
 /// deviations; empty means the file passes.
@@ -24,6 +24,9 @@ pub fn check(name: &str, text: &str) -> Vec<String> {
     let rf_path = v.get("parameter").and_then(Value::str) == Some(rfpath::PARAMETER);
     // P-RF-3 from protocol 4 step 5: scope times only, so no source either.
     let no_source = rf_path || v.get("parameter").and_then(Value::str) == Some(prf3::PARAMETER);
+    // 6.1 and 5 read bench instruments; a raw word beside them (with its source) is optional, so
+    // their files have a source only when a reading has one.
+    let source_optional = matches!(v.get("parameter").and_then(Value::str), Some("P-PWR-5" | "P-PWR-2"));
     for (k, _) in top {
         if !known.contains(&k.as_str()) && !(rf_path && k == "check1_method") {
             d.push(format!("{k}: not a field of 0.5"));
@@ -137,6 +140,8 @@ pub fn check(name: &str, text: &str) -> Vec<String> {
         if v.get("source").is_some() {
             d.push("source: the file holds no raw words (scope times only), so it has none".into());
         }
+    } else if source_optional && v.get("source").is_none() {
+        // No raw word beside the bench readings: no source.
     } else if let Some(src) = s("source", &mut d)
         && !sources.contains(&src.as_str())
     {
@@ -498,6 +503,11 @@ fn value_form(parameter: &str, v: &Value, d: &mut Vec<String>) -> Option<Vec<u8>
             };
             Some(x.encode())
         }
+        "P-PWR-5" => {
+            fields(v, &["bias_ch2", "bias_ch7", "bias_ch8"], "value.", d);
+            let c = |k: &str, d: &mut Vec<String>| int(v, k, 0, U16, "value.", d).unwrap_or(0) as u16;
+            Some(pwr5::Value { codes: [c("bias_ch2", d), c("bias_ch7", d), c("bias_ch8", d)] }.encode())
+        }
         "P-RF-3" => {
             // Mode 0 from protocol 4 step 5 (0116; spec a4bceb42).
             fields(v, &["mode", "p_rf_off_mw", "t_rf_off_us"], "value.", d);
@@ -510,7 +520,7 @@ fn value_form(parameter: &str, v: &Value, d: &mut Vec<String>) -> Option<Vec<u8>
             x.encode()
         }
         p => {
-            d.push(format!("value: ctl knows no value form for {p} (it checks P-RX-2, P-SEN-1, P-SEN-2, P-SEN-3, P-PWR-1, P-RF-path and P-RF-3)"));
+            d.push(format!("value: ctl knows no value form for {p} (it checks P-RX-2, P-SEN-1, P-SEN-2, P-SEN-3, P-PWR-1, P-PWR-5, P-RF-path and P-RF-3)"));
             None
         }
     };

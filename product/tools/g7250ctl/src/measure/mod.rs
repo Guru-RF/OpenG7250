@@ -13,6 +13,7 @@ pub mod psen2;
 pub mod psen3;
 pub mod pwr;
 pub mod pwr1;
+pub mod pwr5;
 pub mod rate;
 pub mod rfpath;
 pub mod rx;

@@ -384,6 +384,30 @@ pub enum MeasureCmd {
         #[arg(long, value_name = "DIR")]
         out_dir: PathBuf,
     },
+    /// P-PWR-5, the PA bias (protocol 6.1): the data file from the steps' rows. Per channel (2,
+    /// 7, 8) the last code whose rise in supply current, over that channel at 0, is at or below
+    /// its target. Kind unit: on a pass it prints the `calibration add` line.
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl measure pwr5-file HOST --meta meta.txt --rows bias.csv --psen3 4/MAC-P-SEN-3-STAMP.json --out-dir 6.1")]
+    Pwr5File {
+        #[command(flatten)]
+        target: Target,
+        /// The operator's meta file: operator, serial, supply_mV, ambient_mC, equipment lines.
+        #[arg(long, value_name = "FILE")]
+        meta: PathBuf,
+        /// One row per step: run (1, or 2 after a power cycle), channel (2, 7, 8), code,
+        /// supply_current_ma (the bench instrument), target_ma (HIS-12, per channel), keyed
+        /// (true), note; optional raw_current with source (the radio's word, information only).
+        #[arg(long, value_name = "FILE")]
+        rows: PathBuf,
+        /// The P-SEN-3 data file of protocol 4 (check 6.1-b: its step 1 rows were logged with
+        /// these codes). Without it 6.1-b stays open: protocol 4 runs after 6.1 on the radio
+        /// day, so write this file again then.
+        #[arg(long, value_name = "FILE")]
+        psen3: Option<PathBuf>,
+        /// Folder for the data file; the file must not exist.
+        #[arg(long, value_name = "DIR")]
+        out_dir: PathBuf,
+    },
     /// P-RF-3 in threshold mode (mode 0) from protocol 4 step 5, the RF-gone decay (0116): the
     /// data file from the scope's unkey times. A board value: nothing is written to the radio;
     /// its Table P-4 bytes are printed for the spec change. The measurement build stays in mode 1
@@ -527,6 +551,7 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
             &Sen3Args { meta, log, leakage, unkeys, psen1, psen2, p_rf_off_mw: *p_rf_off_mw, kind, out_dir },
         ),
         MeasureCmd::Sen2File { target, meta, log, sensors, out_dir } => sen2_file_cmd(policy, target, meta, log, sensors, out_dir),
+        MeasureCmd::Pwr5File { target, meta, rows, psen3, out_dir } => pwr5_file_cmd(policy, target, meta, rows, psen3.as_deref(), out_dir),
         MeasureCmd::Rf3File { target, meta, decays, rf_path, t_settle_us, psen3, p_rf_off_mw, out_dir } => rf3_file_cmd(policy, target, meta, decays, (rf_path.as_deref(), *t_settle_us), psen3.as_deref(), *p_rf_off_mw, out_dir),
         MeasureCmd::Rfpath { target, step, secret, rows, bands, meta, check1_method, out_dir, dry_run } => match step.as_str() {
             "record" => rfpath_cmd(
@@ -1613,7 +1638,7 @@ fn sen2_file_cmd(policy: Policy, target: &Target, meta_p: &std::path::Path, log_
     let read = |p: &std::path::Path| std::fs::read_to_string(p).map_err(|e| (exit::USAGE, format!("{}: {e}", p.display())));
     let meta = datafile::parse_meta(&read(meta_p)?).map_err(at(meta_p))?;
     let log = datafile::parse_csv(&read(log_p)?).map_err(at(log_p))?;
-    if let Some(m) = sensorlog::COLUMNS.iter().find(|k| log.col(k).is_none()) {
+    if let Some(m) = sensorlog::COLUMNS[..sensorlog::NEEDED].iter().find(|k| log.col(k).is_none()) {
         return Err((exit::USAGE, format!("{}: no column {m} (a measure sensors-log file is needed)", log_p.display())));
     }
     let sensors = datafile::parse_csv(&read(sensors_p)?).map_err(at(sensors_p))?;
@@ -1676,7 +1701,7 @@ fn sen3_file_cmd(policy: Policy, target: &Target, a: &Sen3Args) -> Outcome {
             None => Ok(c),
         }
     };
-    let log = csv(a.log, &sensorlog::COLUMNS)?;
+    let log = csv(a.log, &sensorlog::COLUMNS[..sensorlog::NEEDED])?;
     let leakage = csv(a.leakage, &psen3::LEAKAGE_COLUMNS)?;
     let unkeys = csv(a.unkeys, &psen3::UNKEY_COLUMNS)?;
     let json = |p: &std::path::Path| -> Result<g7250ctl::json::Value, (u8, String)> { g7250ctl::json::parse(&read(p)?).map_err(at(p)) };
@@ -1729,6 +1754,43 @@ fn sen3_file_cmd(policy: Policy, target: &Target, a: &Sen3Args) -> Outcome {
     } else {
         println!("P-SEN-3 as a board value (0094): nothing is written to the radio. Its Table P-1 bytes, for the spec change: {hex}");
     }
+    Ok(exit::OK)
+}
+
+/// `measure pwr5-file`: P-PWR-5 (6.1). The start is the time the command runs: the bench
+/// readings are typed in, with no logged time of their own.
+fn pwr5_file_cmd(policy: Policy, target: &Target, meta_p: &std::path::Path, rows_p: &std::path::Path, psen3_p: Option<&std::path::Path>, out_dir: &std::path::Path) -> Outcome {
+    use g7250ctl::measure::datafile::{self, File};
+    use g7250ctl::measure::pwr5;
+    let read = |p: &std::path::Path| std::fs::read_to_string(p).map_err(|e| (exit::USAGE, format!("{}: {e}", p.display())));
+    let meta = datafile::parse_meta(&read(meta_p)?).map_err(at(meta_p))?;
+    let rows = datafile::parse_csv(&read(rows_p)?).map_err(at(rows_p))?;
+    let psen3 = psen3_p.map(|p| g7250ctl::json::parse(&read(p)?).map_err(at(p))).transpose()?;
+    let d = pwr5::derive(&rows, psen3.as_ref()).map_err(at(rows_p))?;
+    let unit = read_unit(policy, target, &meta)?;
+    let readings = datafile::readings(&rows, &d.used);
+    let start = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_secs()).unwrap_or(0);
+    let encoded = d.value.encode();
+    let pass = d.checks.iter().all(|c| c.pass);
+    let f = File {
+        parameter: pwr5::PARAMETER,
+        kind: "unit",
+        section: pwr5::SECTION,
+        unit: &unit,
+        start,
+        meta: &meta,
+        source: d.source.as_deref().unwrap_or(""),
+        readings: &readings,
+        value: d.value.json(),
+        checks: &d.checks,
+        encoded: pass.then_some(&encoded[..]),
+    };
+    write_data_file(&f, out_dir)?;
+    if !f.verdict() {
+        return Err((exit::STATUS, "P-PWR-5: a check failed or is open; see the file's checks".into()));
+    }
+    let hex: String = encoded.iter().map(|b| format!("{b:02x}")).collect();
+    println!("to store it (a radio session step, with ON8ST's go): g7250ctl calibration add ADDR --secret-file F --entry {}={hex} --source \"{}\" --backup FILE", pwr5::PARAMETER, f.name());
     Ok(exit::OK)
 }
 
@@ -1800,13 +1862,29 @@ fn sensors_log_cmd(policy: Policy, target: &Target, out: &std::path::Path, label
     // the rate holds.
     let mut c = Client::on_port(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
     c.policy = Policy { interval: period.min(policy.interval), retransmits: 0, ..policy };
+    // Protocol 4 step 1 rows carry the bias codes they were logged with (6.1-b; spec 5f440ce2),
+    // from the stored set's P-PWR-5, read now: nothing writes the set while the run polls.
+    let bias = if sensorlog::is_step1(label) {
+        let mut cc = Client::on_port(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+        cc.policy = policy;
+        let set = g7250ctl::reads::get_calibration(&mut cc, to).map_err(|e| (e.exit_code(), format!("{e} (the bias codes of a step 1 row come from the stored set)")))?;
+        match set.entries.iter().find(|e| e.0 == "P-PWR-5") {
+            Some(e) => Some(sensorlog::bias_codes(&e.1).ok_or((exit::STATUS, format!("the stored P-PWR-5 entry has {} bytes, not 6 (Table P-4)", e.1.len())))?),
+            None => None,
+        }
+    } else {
+        None
+    };
+    if sensorlog::is_step1(label) {
+        eprintln!("bias codes in force (P-PWR-5): {}", bias.map_or("none in the stored set".to_string(), |b| format!("ch2 {}, ch7 {}, ch8 {}", b[0], b[1], b[2])));
+    }
     let mut file = if append {
         // Checked before anything is sent: the same columns, and a label not logged yet (the
         // derivations take every row of a label, so a second run under it would mix two runs).
         let text = std::fs::read_to_string(out).map_err(|e| (exit::USAGE, format!("{} (--append): {e}", out.display())))?;
         let csv = g7250ctl::measure::datafile::parse_csv(&text).map_err(|e| (exit::USAGE, format!("{}: {e}", out.display())))?;
         if text.lines().next() != Some(sensorlog::header().as_str()) {
-            return Err((exit::USAGE, format!("{}: not a sensors-log file (its header is not {})", out.display(), sensorlog::header())));
+            return Err((exit::USAGE, format!("{}: not a sensors-log file of this version (its header is not {}; a log made before the bias columns is not appended to)", out.display(), sensorlog::header())));
         }
         if (0..csv.rows.len()).any(|r| csv.text(r, "label") == Some(label)) {
             return Err((exit::USAGE, format!("{}: label \"{label}\" is in it already; log the step again into a new file, or under another label", out.display())));
@@ -1835,7 +1913,7 @@ fn sensors_log_cmd(policy: Policy, target: &Target, out: &std::path::Path, label
             Ok((uptime, entries)) => {
                 replies += 1;
                 rows += entries.len() as u64;
-                file.write_all(sensorlog::rows(unix, t_ms, label, uptime, &entries).as_bytes()).map_err(|e| (exit::ERROR, e.to_string()))?;
+                file.write_all(sensorlog::rows_with_bias(unix, t_ms, label, uptime, &entries, bias).as_bytes()).map_err(|e| (exit::ERROR, e.to_string()))?;
             }
             Err(e) if e.exit_code() == exit::NO_REPLY => {}
             Err(e) => return Err((e.exit_code(), format!("{e} (after {polls} polls; {} holds what was logged)", out.display()))),

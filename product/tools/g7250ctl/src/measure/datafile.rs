@@ -167,8 +167,8 @@ pub fn readings(csv: &Csv, used: &[bool]) -> Vec<Reading> {
 /// 2.3), labels, settings, hex frames, notes and the relay names of 0.7.
 pub const TEXT_COLUMNS: [&str; 10] = ["section", "label", "settings", "frame_hex", "note", "relay_clicked", "latch", "antenna_port", "send_line", "pull_up"];
 
-/// Columns of a JSON boolean (0.7-5 `pull_up`, 0127).
-pub const BOOL_COLUMNS: [&str; 1] = ["pull_up"];
+/// Columns of a JSON boolean (0.7-5 `pull_up`, 0127; 6.1's `keyed`; 5's `chosen`).
+pub const BOOL_COLUMNS: [&str; 3] = ["pull_up", "keyed", "chosen"];
 
 fn cell(k: &str, v: &str) -> String {
     if v.is_empty() && k == "relay_clicked" {

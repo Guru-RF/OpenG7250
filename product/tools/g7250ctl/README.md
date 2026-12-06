@@ -433,7 +433,13 @@ of every sensor, with its read time.
 `measure sensors-log HOST --out FILE --label STEP [--rate HZ] [--seconds S] [--append]` polls
 `GET_SENSORS_RAW` and writes one CSV row per sensor per reply.
 - Columns: `unix_time`, `t_ms` (since the run's start), `label`, `uptime_ms` (the reply's),
-  `kind`, `index`, `raw`, `read_ms` (the entry's read time, ms of uptime).
+  `kind`, `index`, `raw`, `read_ms` (the entry's read time, ms of uptime), `bias_ch2`,
+  `bias_ch7`, `bias_ch8`.
+- The bias columns are filled on protocol 4 step 1 rows (`4.1-B`) only. They hold the stored
+  set's P-PWR-5 codes, which a measurement build keys with (0112), read before the run starts,
+  and are empty when the set has none. Check 6.1-b compares them with P-PWR-5's value (spec
+  5f440ce2). A step 1 run whose set cannot be read writes nothing. `sen2-file` and `sen3-file`
+  also take a log made before these columns.
 - Read only, no secret, no P2 session: it runs beside a keyed sweep of `measure pwr`, for 3's
   temperature log and 4's forward words.
 - Each poll is one send, waiting at most one period. A lost reply is counted, not retried, so
@@ -542,6 +548,27 @@ spec's (spec/draft b00262a7).
   - **`0.7-4` and `0.7-5`** are readings only: hardware facts for the HIS (through the gate), not
     in `value` or `encoded`, and judged by no check. `pull_up` is a JSON boolean.
   - With `--dry-run`, the checks and the value are printed and no file is written.
+
+### P-PWR-5: the PA bias (protocol 6.1)
+
+`measure pwr5-file HOST --meta meta.txt --rows bias.csv [--psen3 P-SEN-3.json] --out-dir DIR`
+writes the P-PWR-5 data file (kind unit; spec a4bceb42, 5f440ce2).
+- **The rows**, one per step, typed from the bench: `run` (1, or 2 after a power cycle),
+  `channel` (2, 7, 8), `code`, `supply_current_ma` (the bench supply's readout or the DMM),
+  `target_ma` (per channel, from HIS-12), `keyed` (true), `note`. Optionally `raw_current` with
+  `source`: the radio's word, which is information only, since P-SEN-6 converts it only once
+  set. The file has a `source` only then.
+- The codes are raised one channel at a time (2, then 7, then 8; the others at their found codes
+  or 0) and written between keyed steps with `calibration add` (0112). Per channel, the rise is
+  the current over that channel's row at code 0. The value is the last code whose rise is at or
+  below the target.
+- **Checks:**
+  - 6.1-a: per channel, the rise within 10 % of the target;
+  - 6.1-b: every used step 1 row of the P-SEN-3 file was logged with the same three codes. Without
+    `--psen3`, or with other codes, it stays open. The radio day runs 6.1 before protocol 4, so
+    write this file again after it;
+  - 6.1-c: per channel, run 2 at the found code within 10 % of run 1.
+- On a pass, `encoded` is the 3 x u16, and it prints the `calibration add` line.
 
 ### P-SEN-3: RF while not keyed (protocol 4)
 

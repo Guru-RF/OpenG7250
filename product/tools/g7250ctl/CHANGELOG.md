@@ -228,12 +228,17 @@ ON8ST accepted 0084-0115 as the answer sheet recommended. In ctl:
   - The dry run of the whole sequence against tb's refmodel measurement build (tb/v1.1 4ae045c,
     2026-12-06) found that check 2 timed, and `0.7-2` required, a "change" between adjacent
     bands on one filter bit, where no relay moves. Both now skip such pairs. `preflight` names
-    all five steps (this commit).
+    all five steps (0a42528).
 - **Protocol 4 step 5, the RF-gone decay (0116):** `measure rf3-file` writes P-RF-3 in mode 0
   as its own board data file from the scope's unkey times (spec a4bceb42, 5f440ce2): `t_rf_off`
   is the longest decay + 10 %, and check 4-d tests it plus the `t_settle` in force against
   98 750 µs. There is no `source`; the 9 bytes are printed for the spec change, and `measure
-  check` knows the form (this commit).
+  check` knows the form (c9751fc).
+- **P-PWR-5, protocol 6.1:** `measure pwr5-file` (spec a4bceb42, 5f440ce2): the codes per
+  channel from the typed bench rows, checks 6.1-a to 6.1-c, and on a pass `encoded` and the
+  `calibration add` line. `measure sensors-log` adds `bias_ch2`, `bias_ch7` and `bias_ch8` to
+  protocol 4 step 1 rows, from the stored P-PWR-5, for 6.1-b. `measure check` knows the form; a
+  file with no raw word has no `source`. `keyed` and `chosen` are JSON booleans (this commit).
 - **0111:** `net-check` takes a link-local radio as reachable from any source on its link
   (4c91fe3).
 - **0095, 0106, O6, 0094 (b), 0112:** the encodings are in Table P-1. The texts of preflight,
