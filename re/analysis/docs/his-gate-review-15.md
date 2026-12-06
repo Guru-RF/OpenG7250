@@ -78,3 +78,35 @@ Safety under 0023 and 0025: not touched.
 
 **CHANGES** at 5259a12: M1, N1, H1. A diff check on the revised commit is
 enough.
+
+## M1, N1 and H1 diff check — his/next-tx 1a0f173 (on 5259a12)
+
+`git diff 5259a12 1a0f173 -- his`: `his/85-rf-control.md` (+14 −8),
+`his/90-needs-hardware.md` (+1 −1).
+
+- **M1 done.** PG5's elements are wired in the reverse bit order of PG2's:
+  byte bit n on PG2 matches rank 7−n on PG5 (MEDIUM). The weights remain
+  HYPOTHESIS. The stock value format is gone from HIS 85 and HIS 90.
+- **N1 done.** "One of the pair set" is gone. The constraint (HYPOTHESIS) is
+  that the effect of both bits 0–1 set, or of bits 2–3 unequal, is not known,
+  so neither is written until the relay map is done. The field meanings are
+  unchanged.
+- **H1 done.**
+  - The safety constraint is PROBABLE, on the hardware basis (relays in the
+    RF path): no write while RF drive is applied, and no drive after a write
+    until the relays have settled. The settle time is not known.
+  - HIS 90 has the settle-time check: contact closure against the rising
+    strobe edge with no RF, or forward power into a dummy load at low drive,
+    started at stepped delays after the edge, and never a write under drive.
+- **Nits taken.** The bench exception to "never pulse them" is named in HIS 85
+  and HIS 90. The analyser goes on only with RX-only firmware.
+- No new fact beyond these, and no stock behaviour.
+
+Nit, no change needed: the forward-power variant of the settle check
+transmits. It does not fall under the row's opening conditions ("in RX, no
+RF, no PTT"). It belongs with HIS 85's keying checks: dummy loads on both
+ports, chain B's front end off, and the bias at its transmit value only for
+the test. The contact-closure variant needs no RF and is the one to run
+first.
+
+**CLEARED** at 1a0f173 (5259a12 with 1a0f173) for his/next.
