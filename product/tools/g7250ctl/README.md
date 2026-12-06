@@ -645,8 +645,8 @@ P-SEN-3 data file.
 - **The decays file:** one row per unkey from step 3's scope traces, at the band maximum on each
   band: `band_index`, `freq_hz`, `power_mw`, `t_unkey_us`, `t_below_p_rf_off_us` (µs from the
   trigger), `note`. Every row is used.
-- **`P_rf_off`:** the passed P-SEN-3 file's threshold (the protocol's proposal, the lowest 0119
-  allows; O5), or `--p-rf-off-mw` when ON8ST chose another.
+- **`P_rf_off`:** the passed P-SEN-3 file's threshold (the lowest 0119 allows; ON8ST's choice,
+  O5), or `--p-rf-off-mw` only if a later decision sets another.
 - **`t_rf_off_us`:** the longest decay + 10 %, rounded up. **Check 4-d:** it plus the `t_settle_us`
   in force (the 0.7 file's, or `--t-settle-us` for a stored P-RF-2) is at most 98 750 (B10.5).
 - The value is `{"mode": 0, "p_rf_off_mw", "t_rf_off_us"}`. No `source`, since the file reads

@@ -451,11 +451,11 @@ pub enum MeasureCmd {
         /// The t_settle_us in force when it comes from the stored set's P-RF-2, not from 0.7.
         #[arg(long, value_name = "US")]
         t_settle_us: Option<u32>,
-        /// The P-SEN-3 data file that passed: P_rf_off is its threshold_mw (the protocol's
-        /// proposal, the lowest 0119 allows; ON8ST decides, O5).
+        /// The P-SEN-3 data file that passed: P_rf_off is its threshold_mw (the lowest 0119
+        /// allows; ON8ST's choice, O5).
         #[arg(long, value_name = "FILE", required_unless_present = "p_rf_off_mw", conflicts_with = "p_rf_off_mw")]
         psen3: Option<PathBuf>,
-        /// P_rf_off in mW, when ON8ST chose another than the P-SEN-3 threshold.
+        /// P_rf_off in mW instead of the P-SEN-3 threshold, only if a later decision sets another.
         #[arg(long, value_name = "MW")]
         p_rf_off_mw: Option<u32>,
         /// Folder for the data file; the file must not exist.

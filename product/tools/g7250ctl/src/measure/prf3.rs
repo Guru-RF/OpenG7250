@@ -9,8 +9,8 @@
 //!   `band_index`, `freq_hz`, `power_mw`, `t_unkey_us`, `t_below_p_rf_off_us`, `note`.
 //! - Decay = `t_below_p_rf_off_us` - `t_unkey_us`; `t_rf_off_us` = the longest decay + 10 %,
 //!   rounded up.
-//! - `P_rf_off`: given by the operator. The protocol proposes step 2's threshold (the P-SEN-3
-//!   file's `threshold_mw`), the lowest 0119 allows; ON8ST decides (O5).
+//! - `P_rf_off`: step 2's threshold (the P-SEN-3 file's `threshold_mw`), the lowest 0119
+//!   allows; ON8ST confirmed it (O5, spec 5fbb14b9).
 //! - Check 4-d: `t_rf_off_us` + the `t_settle_us` in force is at most 98 750 (B10.5).
 //! - The value in Table P-4's form: mode 0, `p_rf_off_mw`, `t_rf_off_us`; the bytes u8 mode, u32
 //!   `P_rf_off` (mW), u32 `t_rf_off` (µs), MSB first.
