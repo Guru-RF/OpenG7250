@@ -958,3 +958,19 @@ fn proposed_0128_50_mhz_under_the_flag_keys_at_the_flag_cap() {
     d.at(5 * MS);
     assert!(d.r.l_band_mw() > 5_000.0, "without the flag the cap does not act");
 }
+
+#[test]
+fn hw_observe_tr_lines_follow_the_relay_not_rf_on() {
+    // openg7250, 6 Dec 2026: the T/R lines of hw.observe follow the T/R relay (rf.log "tr"), so between CW elements
+    // inside the hang delay they stay at TX while RF is off, and return to RX only with the relay, after RF gone
+    let mut b = B::cw_with(200, true);
+    assert!(!b.r.tr_lines_tx(), "unkeyed: RX");
+    b.paddle(true);
+    b.at(10 * MS);
+    b.paddle(false); // one dot
+    b.at(100 * MS); // the dot's mark over: RF off, inside the hang delay
+    assert!(!b.r.hw.tx_levels, "RF off between elements");
+    assert!(b.r.rf.tr_tx && b.r.tr_lines_tx(), "the relay and the T/R lines stay at TX in the hang delay");
+    b.at(400 * MS); // the hang delay over and RF gone
+    assert!(!b.r.rf.tr_tx && !b.r.tr_lines_tx(), "back to RX with the relay");
+}

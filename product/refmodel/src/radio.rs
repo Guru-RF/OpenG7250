@@ -1551,6 +1551,13 @@ impl Radio {
             self.push(&[(reg::TX_STATE, w)], out);
         }
     }
+    /// The T/R lines (PF4 low, PF6, PC7, PH11 high) at TX in hw.observe: the T/R relay as commanded (rf.log "tr"),
+    /// or RF_PATH_TEST's T/R state 1 (0125). Through the CW hang delay and until RF gone they stay at TX, also
+    /// between elements with RF off (openg7250, 6 Dec 2026: the lines follow the relay, not RF-on).
+    pub fn tr_lines_tx(&self) -> bool {
+        self.rf.tr_tx || self.rf_test.map_or(false, |(_, t, _)| t == 1)
+    }
+
     /// A key accepted under A3.1a that still waits for the RF path, or RF on (B11.6a "keys").
     pub fn keying(&self) -> bool {
         self.tx.keyed || self.rf.pending.is_some()
