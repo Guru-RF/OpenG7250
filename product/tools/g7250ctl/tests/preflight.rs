@@ -31,12 +31,54 @@ fn preflight_shows_the_radio_and_what_can_start() {
     let line = |s: &str| text.lines().find(|l| l.starts_with(&format!("  {s} "))).unwrap_or_else(|| panic!("{s}\n{text}")).to_string();
     // DDC0 waits for a P-RX-2 (none stored yet); the candidate of 1.2 is what brings it.
     assert!(line("4a").ends_with("not now"), "{}", line("4a"));
-    for s in ["1.2", "2.2", "2.3-2.5", "6.2", "6.1", "3", "4"] {
+    for s in ["1.2", "2.2", "0.7"] {
         assert!(line(s).ends_with("can start"), "{}", line(s));
     }
-    assert!(line("5").ends_with("not now"), "{}", line("5"));
+    // No --rf-path: every keyed step waits on step 3b (0.7, 0123).
+    for s in ["6.1", "2.3-2.5", "6.2", "3", "4", "5"] {
+        assert!(line(s).ends_with("not now"), "{}", line(s));
+    }
+    assert!(text.contains("- waits on step 3b (0.7, 0123)"), "{text}");
     assert!(text.contains("no ctl command yet for protocol 5"), "{text}");
     assert!(text.contains("GET_SENSORS_RAW (0098): a firmware without it answers 16"), "{text}");
+}
+
+#[test]
+fn preflight_takes_the_3b_file_and_opens_the_keyed_steps() {
+    let f = bench_fake(Bench::test_build());
+    let off = f.radio.offset.to_string();
+    let dir = std::env::temp_dir().join(format!("g7250ctl-preflight-3b-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("meta.txt"), "operator = ON8ST\nequipment = oscilloscope, Rigol DS1104Z, 12, 2026-05-01\n").unwrap();
+    // The bench's one band (7.0-7.2 MHz) confirmed on bit 1; rx/tx and back timed.
+    std::fs::write(dir.join("rows.csv"), "check,band_index,bit,relay_clicked,edge_hz,from,to,settle_us\n0.7-1,0,1,K2,8100000,,,\n0.7-2,,,,,rx,tx,6100\n0.7-2,,,,,tx,rx,5900\n").unwrap();
+    let rec = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl"))
+        .current_dir(&dir)
+        .args(["measure", "rfpath", "127.0.0.1", "--port-offset", &off, "--step", "record", "--rows", "rows.csv", "--meta", "meta.txt", "--check1-method", "receive_path", "--out-dir", "3b"])
+        .output()
+        .unwrap();
+    assert_eq!(rec.status.code(), Some(0), "{}{}", String::from_utf8_lossy(&rec.stdout), String::from_utf8_lossy(&rec.stderr));
+    let file = std::fs::read_dir(dir.join("3b")).unwrap().next().unwrap().unwrap().path();
+    let run = |rf: &std::path::Path| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl")).args(["preflight", "127.0.0.1", "--port-offset", &off, "--rf-path"]).arg(rf).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+    };
+    let (code, text) = run(&file);
+    assert_eq!(code, Some(0), "{text}");
+    let line = |s: &str| text.lines().find(|l| l.starts_with(&format!("  {s} "))).unwrap_or_else(|| panic!("{s}\n{text}")).to_string();
+    for s in ["6.1", "2.3-2.5", "6.2", "3", "4"] {
+        assert!(line(s).ends_with("can start"), "{}\n{text}", line(s));
+    }
+    assert!(text.contains("note: done: --rf-path ") && !text.contains("waits on step 3b"), "{text}");
+    // A file that is not 3b's keeps the gate shut; a missing one is a usage error.
+    std::fs::write(dir.join("other.json"), "{\"parameter\": \"P-SEN-1\"}").unwrap();
+    let (code, text) = run(&dir.join("other.json"));
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("waits on step 3b (0.7): --rf-path ") && text.contains("not P-RF-path"), "{text}");
+    let (code, text) = run(&dir.join("none.json"));
+    assert_eq!(code, Some(2), "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

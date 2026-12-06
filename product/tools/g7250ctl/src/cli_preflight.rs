@@ -4,20 +4,27 @@
 //! (IDENTIFY, P2 discovery), the record's tx bits, DDC0 rates, status_fill and TX ranges, the
 //! calibration set and its P-SEN-1 filled bits, the session and safety state; then which
 //! protocols can start now (g7250ctl::preflight). Asks for no secret and writes nothing.
+//! `--rf-path FILE` names step 3b's P-RF-path file, which the keyed protocols wait on (0123).
 
+use std::path::Path;
 use std::time::Duration;
 
 use g7250_proto::mgmt::payload::Identify;
 use g7250ctl::measure::{pwr, rate};
 use g7250ctl::p2::{regs, session};
-use g7250ctl::preflight::Facts;
+use g7250ctl::preflight::{Facts, RfPath};
 use g7250ctl::transport::{self, Client, Policy};
 use g7250ctl::{caps, discover, exit, reads, render};
 
 use crate::cli_p2::Target;
 use crate::{fail, Outcome};
 
-pub fn run(policy: Policy, target: &Target) -> Outcome {
+pub fn run(policy: Policy, target: &Target, rf_path: Option<&Path>) -> Outcome {
+    // The file first: a name that cannot be read is a usage error, before the radio is asked.
+    let rf_path = match rf_path {
+        Some(p) => Some(RfPath::from_text(&p.display().to_string(), &std::fs::read_to_string(p).map_err(|e| (exit::USAGE, format!("--rf-path {}: {e}", p.display())))?)),
+        None => None,
+    };
     let radio = target.radio()?;
     let mut c = Client::on_port(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
     c.policy = policy;
@@ -65,6 +72,7 @@ pub fn run(policy: Policy, target: &Target) -> Outcome {
         entries,
         safety_state: state.get(&regs::SAFETY_STATE).copied(),
         fault_code: state.get(&regs::FAULT_CODE).copied(),
+        rf_path,
     };
     println!();
     print!("{}", g7250ctl::preflight::text(&facts));

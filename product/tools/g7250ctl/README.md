@@ -261,7 +261,8 @@ The offset is where port p sits (p + offset; tb's model on base 14000; emu's ins
 - `measure supply` from a points file: two rows of 20 status words each, in the protocol's
   columns;
 - `preflight`: every part read, and the protocol list consistent with the record (keyed steps
-  "not now" while tx bit 4 is 0, the supply step "can start" when its word is filled);
+  "not now" without `--rf-path`, waiting on step 3b; the supply step "can start" when its
+  word is filled);
 - B11.6a: stale copies of a High Priority packet are dropped (`hp_stale`), and the fifth in a
   row resynchronises (`hp_resync`);
 - with `G7250_LIVE_SECRET_FILE` also: `measure rx`, which restores the calibration set.
@@ -610,7 +611,12 @@ harness's RF-path tests (tb/v1.1 readings.py `capture`). It reads only files.
 Then, for each protocol of measurement-protocols.md in the order of 0.1, it says "can start" or
 "not now" with the reasons: another session, a fault, no secret, DDC0 not offered (with a
 P-RX-2 already stored: the FPGA bus gate closed, since fw/v2 needs both), a word not filled, no
-band above 0 W, or no ctl command yet (protocol 5). What the radio cannot show is a "note",
+band above 0 W, or no ctl command yet (protocol 5). Protocol 0.7 (step 3b, 0123) comes after
+2.2, and every keyed protocol "waits on step 3b" until `--rf-path FILE` names 3b's P-RF-path
+file: no register shows whether the build carries the 0.7 values, so naming the file, once fw's
+build with them is flashed, is the operator's word. The file must be a P-RF-path file that
+`measure check` passes with verdict pass and one filter bit per `tx_band` entry; the bands it
+left not keyable are named on each keyed protocol. What the radio cannot show is a "note",
 never a guess: with `tx` bit 4 = 0, each keyed protocol notes that a key needs the measurement
 flag of a measurement build (0105), which only an authenticated request shows. Exit 3 if a part could not be
 read; it asks for no secret and writes nothing.

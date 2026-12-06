@@ -184,10 +184,15 @@ enum Cmd {
     /// DDC0 rates, status words and TX ranges, the calibration set, the session and safety
     /// state, and which protocols of measurement-protocols.md can start now and why not
     /// otherwise. Asks for no secret and writes nothing.
-    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl preflight HOST")]
+    #[command(after_help = "Example (RUNBOOK):\n  g7250ctl preflight HOST\n  g7250ctl preflight HOST --rf-path 3b/MAC-P-RF-path-STAMP.json")]
     Preflight {
         #[command(flatten)]
         target: cli_p2::Target,
+        /// Step 3b's P-RF-path file (protocol 0.7), once fw's measurement build with its values
+        /// runs on the radio. Without it every keyed protocol waits on step 3b: no register
+        /// shows which values the build carries.
+        #[arg(long, value_name = "FILE")]
+        rf_path: Option<std::path::PathBuf>,
     },
     /// Read-only first-power-up check of a radio (or emulator): management, P2 discovery, the
     /// capability record, registers, a receive session, WATCHDOG_STATE and the arm refusal; one
@@ -374,7 +379,7 @@ fn run(cli: &Cli, policy: Policy) -> Outcome {
         Cmd::P2 { op } => cli_p2::run(cli.json, policy, op),
         Cmd::Measure { op } => cli_measure::run(cli.json, policy, op),
         Cmd::Check { target } => cli_check::run(policy, target),
-        Cmd::Preflight { target } => cli_preflight::run(policy, target),
+        Cmd::Preflight { target, rf_path } => cli_preflight::run(policy, target, rf_path.as_deref()),
         Cmd::Capture { map, test, scopes, time_unit, into, out } => capture(map, test, scopes, time_unit, into.as_deref(), out),
         Cmd::Report(a) => cli_report::run(cli.json, policy, a),
         Cmd::Calibration { op: CalibrationOp::Get { addr } } => {

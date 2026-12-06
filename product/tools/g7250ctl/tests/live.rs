@@ -429,11 +429,11 @@ fn preflight_reads_the_target_and_lists_the_protocols() {
         assert!(text.contains(want), "{want}\n{text}");
     }
     let line = |s: &str| text.lines().find(|x| x.starts_with(&format!("  {s} "))).unwrap_or_else(|| panic!("{s}\n{text}")).to_string();
-    // What follows from the record: since the decisions of 2026-12-05 (0105), TX not calibrated
-    // no longer holds the keyed steps back; it is a note that each key needs the measurement
-    // flag of a measurement build.
+    // Since 0105, TX not calibrated is a note (each key needs the measurement flag), not a block;
+    // since 0123, without --rf-path every keyed step waits on step 3b.
+    assert!(line("2.3-2.5").ends_with("not now") && text.contains("waits on step 3b (0.7, 0123)"), "{text}");
     if text.contains("calibrated no") {
-        assert!(line("2.3-2.5").ends_with("can start") && text.contains("tx bit 4 is 0: each key needs the measurement flag"), "{text}");
+        assert!(text.contains("tx bit 4 is 0: each key needs the measurement flag"), "{text}");
     }
     // The supply step needs no TX: it can start unless a word is not filled.
     if text.contains("supply filled") {

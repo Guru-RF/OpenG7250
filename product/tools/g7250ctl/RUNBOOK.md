@@ -24,7 +24,9 @@ printed, and decide with ON8ST before going on.
   this host onto the radio's link (B11.15).
 - Before phase 1, `g7250ctl preflight HOST` (read only) shows the radio's identity and build,
   the record's tx bits, DDC0 rates, status words and TX ranges, the calibration set, the
-  session and safety state, and which protocols can start now and why not. A "note:" line is
+  session and safety state, and which protocols can start now and why not. Every keyed protocol
+  shows "waits on step 3b" until step 3b's file is named with `--rf-path FILE` (after the build
+  with its values is flashed). A "note:" line is
   something the radio cannot show (a test or measurement build, a value from fw or the HIS): check it on the
   bench.
 - Before phase 1, keep the radio's state:
@@ -387,7 +389,8 @@ after it has passed and its values run in the measurement build on the radio.
   - On a pass it prints P-RF-2 and P-RF-3 as bytes for fw's build, and the bit per band. Check
     the file with `measure check`.
 - **Then:** fw builds the three values into the measurement build (never a release), and it is
-  flashed. Run phase 1 (`check HOST`) on it before phase 6. If the stored set holds a P-RF-2,
+  flashed. Run phase 1 (`check HOST`) on it, then `preflight HOST --rf-path 3b/FILE` (the keyed
+  protocols "can start", the bands left not keyable named), before phase 6. If the stored set holds a P-RF-2,
   the build uses that `t_settle` instead, with its own guard time (Annex P "Measurement build").
 - **STOP:**
   - the provisional `t_rf_off` is not above 0 (`t_settle` of 98.75 ms or more): stop and report;

@@ -4,10 +4,58 @@
 //! and from it which protocols of measurement-protocols.md can start now, in the order of 0.1,
 //! and why not otherwise. A reason the radio cannot show (a test or measurement build)
 //! is named as such, never guessed.
+//!
+//! Step 3b (spec step 0, protocol 0.7; 0123) gates every keyed step until its values run in the
+//! measurement build. No register shows that, so a keyed protocol waits on 3b unless the
+//! operator names 3b's passing P-RF-path file (`--rf-path FILE`) once fw's build with its values
+//! is flashed.
 
 use std::fmt::Write as _;
 
+use crate::json::{self, Value};
 use crate::measure::pwr::Band;
+use crate::measure::{check, rfpath};
+
+/// Step 3b's data file, as the operator named it with `--rf-path`. The radio cannot show whether
+/// the build carries its values: naming the file is the operator's word that it does.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RfPath {
+    pub file: String,
+    /// Why the file does not clear the gate (empty: it does).
+    pub problems: Vec<String>,
+    /// The filter bit per tx_band entry (`None`: not keyable).
+    pub chain_a_bit: Vec<Option<u8>>,
+}
+
+impl RfPath {
+    /// The file's text, named `file`: it clears the gate when it is a P-RF-path file that
+    /// `measure check` passes with the verdict pass.
+    pub fn from_text(file: &str, text: &str) -> RfPath {
+        let name = std::path::Path::new(file).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut problems = Vec::new();
+        let mut chain_a_bit = Vec::new();
+        match json::parse(text) {
+            Err(e) => problems.push(format!("not JSON: {e}")),
+            Ok(v) => {
+                let parameter = v.get("parameter").and_then(Value::str).unwrap_or_default().to_string();
+                if parameter != rfpath::PARAMETER {
+                    problems.push(format!("parameter {parameter:?}, not {}", rfpath::PARAMETER));
+                } else {
+                    let d = check::check(&name, text);
+                    if !d.is_empty() {
+                        problems.push(format!("measure check finds {} deviation(s), the first: {}", d.len(), d[0]));
+                    } else if v.get("verdict").and_then(Value::str) != Some("pass") {
+                        problems.push("its verdict is not pass".into());
+                    }
+                    if let Some(Value::Arr(a)) = v.get("value").and_then(|x| x.get("chain_a_bit")) {
+                        chain_a_bit = a.iter().map(|b| b.int().and_then(|n| u8::try_from(n).ok())).collect();
+                    }
+                }
+            }
+        }
+        RfPath { file: file.to_string(), problems, chain_a_bit }
+    }
+}
 
 /// What the radio said. `None` where it was not read.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -32,6 +80,8 @@ pub struct Facts {
     pub sen1_filled: Option<u8>,
     pub safety_state: Option<u32>,
     pub fault_code: Option<u32>,
+    /// Step 3b's file, if the operator named one (`--rf-path`); not read from the radio.
+    pub rf_path: Option<RfPath>,
 }
 
 impl Facts {
@@ -48,7 +98,7 @@ pub struct Protocol {
     pub what: &'static str,
     pub command: &'static str,
     pub blocked: Vec<String>,
-    pub notes: Vec<&'static str>,
+    pub notes: Vec<String>,
 }
 
 /// The common blockers of a P2 session: another owner, an update in progress, a fault.
@@ -66,8 +116,19 @@ fn session(f: &Facts) -> Vec<String> {
     b
 }
 
+/// Why step 3b's gate is still closed (0123; RUNBOOK "Step 3b gates every keyed step").
+fn waits_on_3b(f: &Facts) -> Option<String> {
+    match &f.rf_path {
+        None => Some("waits on step 3b (0.7, 0123): the unkeyed RF-path checks, then fw's measurement build with their values, flashed. The radio cannot show this: once that build runs, give 3b's P-RF-path file with --rf-path FILE".into()),
+        Some(r) if !r.problems.is_empty() => Some(format!("waits on step 3b (0.7): --rf-path {}: {}", r.file, r.problems.join("; "))),
+        Some(r) if r.chain_a_bit.len() != f.bands.len() => Some(format!("waits on step 3b (0.7): --rf-path {} has {} filter bit(s), the record {} tx_band entries: not this radio's bands", r.file, r.chain_a_bit.len(), f.bands.len())),
+        Some(_) => None,
+    }
+}
+
 fn keyed(f: &Facts) -> Vec<String> {
     let mut b = session(f);
+    b.extend(waits_on_3b(f));
     if !f.tx_implemented {
         b.push("record tx bit 1 is 0: TX not implemented in this build".into());
     }
@@ -110,26 +171,42 @@ pub fn protocols(f: &Facts) -> Vec<Protocol> {
     // tx bit 4 = 0: a key needs the measurement flag of a measurement build (0105). Whether this
     // is one, only an authenticated request shows (`measure flag`), so it is a note, not a block.
     let flag_note = "record tx bit 4 is 0: each key needs the measurement flag of a measurement build (0105); a release answers measure flag with 16";
-    let keyed_notes = |mut n: Vec<&'static str>| {
+    let gate_open = waits_on_3b(f).is_none();
+    let not_keyable: Vec<String> = f.rf_path.iter().flat_map(|r| r.chain_a_bit.iter().enumerate().filter(|(_, b)| b.is_none()).map(|(i, _)| i.to_string())).collect();
+    let keyed_notes = |n: Vec<&'static str>| {
+        let mut n: Vec<String> = n.into_iter().map(String::from).collect();
+        if gate_open && !not_keyable.is_empty() {
+            n.insert(0, format!("tx_band {} not keyable (step 3b confirmed no filter bit): leave out of every --freq", not_keyable.join(", ")));
+        }
         if !f.tx_calibrated {
-            n.insert(0, flag_note);
+            n.insert(0, flag_note.into());
         }
         n
     };
+    let mut rf = session(f);
+    if !f.secret_set {
+        rf.push("no secret set: RF_PATH_TEST is authenticated".into());
+    }
+    let mut rf_notes = vec!["needs a measurement build with its flag cleared (RF_PATH_TEST 0x0071, 0125: a release answers 16, the flag set 48); the radio does not say which build this is".to_string()];
+    if let Some(r) = f.rf_path.as_ref().filter(|_| gate_open) {
+        rf_notes.insert(0, format!("done: --rf-path {} passes; that the build on the radio carries its values is the operator's word (no register shows it)", r.file));
+    }
+    let strs = |v: Vec<&'static str>| v.into_iter().map(String::from).collect::<Vec<_>>();
     vec![
         p(
             "1.2",
             "P-RX-2 confirmation (T-B6-28)",
             "measure rx, then measure rx1-file",
             rx,
-            vec![
+            strs(vec![
                 "needs the prx2-candidate test build (a product build answers the candidate with 48); the radio does not say which build this is",
                 "DDC0 also needs the FPGA bus permit, which no register shows: measure rx stops at once if the candidate does not bring DDC0",
                 "the capture of 1.1 comes first, on the factory firmware",
-            ],
+            ]),
         ),
         p("4a", "receive levels per rate (P-SEN-5, provisional)", "measure rxlevel", level, vec![]),
-        p("2.2", "P-SEN-1 supply constant (no RF)", "measure supply", supply, vec!["N comes from the HIS (HIS-11), not from the radio"]),
+        p("2.2", "P-SEN-1 supply constant (no RF)", "measure supply", supply, strs(vec!["N comes from the HIS (HIS-11), not from the radio"])),
+        p("0.7", "RF-path checks, unkeyed (step 3b; gates every keyed step)", "measure rfpath --step filter, then --step settle, then --step record; fw builds the values in", rf, rf_notes),
         p("6.1", "P-PWR-5 bias", "calibration add, between keyed steps", keyed(f), keyed_notes(vec!["a measurement build takes its bias while keyed from P-PWR-5 in the stored set, also when the set is incomplete (0112)"])),
         p("2.3-2.5", "P-SEN-1 forward and reverse power, detector kind", "measure pwr --key --measurement (2.3, 2.4-cw, 2.4-two_tone, 2.5), then measure sen1-file", keyed(f), keyed_notes(vec!["the coupler comes from the HIS (HIS-08)"])),
         p("6.2", "P-PWR-1 drive to power", "measure pwr --key --measurement --section 6.2 (twice), then measure pwr1-file", keyed(f), keyed_notes(vec![])),
@@ -194,8 +271,58 @@ mod tests {
             bands: vec![Band { start_hz: 7_000_000, stop_hz: 7_200_000, max_mw: 100_000 }],
             safety_state: Some(0),
             fault_code: Some(0),
+            rf_path: Some(RfPath { file: "3b.json".into(), problems: vec![], chain_a_bit: vec![Some(1)] }),
             ..Default::default()
         }
+    }
+
+    const KEYED: [&str; 6] = ["6.1", "2.3-2.5", "6.2", "3", "4", "5"];
+
+    #[test]
+    fn every_keyed_step_waits_on_3b() {
+        // No --rf-path: the radio cannot show that the 0.7 values run in its build.
+        let f = Facts { rf_path: None, ..ready() };
+        for s in KEYED {
+            assert!(by(&f, s).blocked.iter().any(|b| b.starts_with("waits on step 3b (0.7, 0123)") && b.contains("--rf-path FILE")), "{s}: {:?}", by(&f, s).blocked);
+        }
+        // The unkeyed steps and 0.7 itself do not wait on it.
+        for s in ["1.2", "4a", "2.2", "0.7"] {
+            assert!(!by(&f, s).blocked.iter().any(|b| b.contains("step 3b")), "{s}");
+        }
+        assert!(by(&f, "0.7").blocked.is_empty() && by(&f, "0.7").notes[0].contains("flag cleared (RF_PATH_TEST 0x0071"));
+        // 0.7 comes after 2.2 and before the first keyed step, as in the RUNBOOK.
+        let order: Vec<_> = protocols(&f).iter().map(|p| p.section).collect();
+        assert_eq!(&order[..5], ["1.2", "4a", "2.2", "0.7", "6.1"]);
+        let t = text(&f);
+        assert!(t.lines().any(|l| l.starts_with("  2.3-2.5 ") && l.ends_with("not now")), "{t}");
+        // A file that does not pass, or that has another radio's bands, keeps the gate shut.
+        let bad = Facts { rf_path: Some(RfPath { file: "x.json".into(), problems: vec!["its verdict is not pass".into()], chain_a_bit: vec![] }), ..ready() };
+        assert!(by(&bad, "6.2").blocked.iter().any(|b| b == "waits on step 3b (0.7): --rf-path x.json: its verdict is not pass"));
+        let other = Facts { rf_path: Some(RfPath { file: "y.json".into(), problems: vec![], chain_a_bit: vec![Some(1), Some(2)] }), ..ready() };
+        assert!(by(&other, "4").blocked.iter().any(|b| b.contains("2 filter bit(s), the record 1 tx_band entries")));
+        // No secret: 0.7 cannot run (authenticated).
+        assert!(by(&Facts { secret_set: false, ..ready() }, "0.7").blocked.iter().any(|b| b.contains("RF_PATH_TEST is authenticated")));
+    }
+
+    #[test]
+    fn a_passing_3b_file_opens_the_gate_and_names_unkeyable_bands() {
+        let two = vec![Band { start_hz: 7_000_000, stop_hz: 7_200_000, max_mw: 100_000 }, Band { start_hz: 50_000_000, stop_hz: 52_000_000, max_mw: 100_000 }];
+        let f = Facts { bands: two, rf_path: Some(RfPath { file: "3b.json".into(), problems: vec![], chain_a_bit: vec![Some(1), None] }), ..ready() };
+        for s in ["6.1", "2.3-2.5", "6.2", "3", "4"] {
+            assert!(by(&f, s).blocked.is_empty(), "{s}: {:?}", by(&f, s).blocked);
+            assert!(by(&f, s).notes[0].starts_with("tx_band 1 not keyable"), "{s}: {:?}", by(&f, s).notes);
+        }
+        assert!(by(&f, "0.7").notes[0].starts_with("done: --rf-path 3b.json passes"));
+    }
+
+    #[test]
+    fn the_3b_file_is_read_and_checked() {
+        let r = RfPath::from_text("dir/a.json", "{");
+        assert!(r.problems[0].starts_with("not JSON"), "{r:?}");
+        let r = RfPath::from_text("a.json", r#"{"parameter": "P-SEN-1"}"#);
+        assert_eq!(r.problems, ["parameter \"P-SEN-1\", not P-RF-path"]);
+        let r = RfPath::from_text("a.json", r#"{"parameter": "P-RF-path", "value": {"chain_a_bit": [1, null]}}"#);
+        assert!(r.problems[0].starts_with("measure check finds") && r.chain_a_bit == [Some(1), None], "{r:?}");
     }
 
     fn by(f: &Facts, section: &str) -> Protocol {
