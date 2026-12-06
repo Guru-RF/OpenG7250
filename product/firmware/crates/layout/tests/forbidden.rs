@@ -211,8 +211,27 @@ fn rf_ports_and_rf_peripherals_are_named_only_by_the_safe_state() {
     for (f, code) in code_lines() {
         let path = f.to_string_lossy();
         if path.ends_with("board/app/src/rf_path.rs") || (path.ends_with("board/app/src/main.rs") && code.trim() == MEASUREMENT_INSTALL) {
+            // Narrow: SPI1 and the pins HIS 85 gives it, nothing else. No RF port by name (the
+            // pins come from safe_state), no other RF peripheral, and the embassy singletons of
+            // SPI1, PG11 (SCK) and PD7 (MOSI) only.
             for p in PORTS {
                 assert!(!code.contains(p), "{} names an RF port outside the safe state: {code}", f.display());
+            }
+            for p in PERIPHERALS.iter().filter(|p| **p != "SPI1") {
+                let hit = code.match_indices(p).any(|(i, _)| !code[i + p.len()..].starts_with(|c: char| c.is_ascii_digit()));
+                assert!(!hit, "{} uses an RF peripheral other than SPI1: {code}", f.display());
+            }
+            for (i, _) in code.match_indices("peripherals::") {
+                let rest: String = code[i + 13..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+                assert!(["SPI1", "PG11", "PD7"].contains(&rest.as_str()), "{} takes {rest}: {code}", f.display());
+            }
+            for (i, _) in code.match_indices("p.P") {
+                let rest: String = code[i + 2..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+                assert!(["PG11", "PD7"].contains(&rest.as_str()), "{} claims pin {rest}: {code}", f.display());
+            }
+            for (i, _) in code.match_indices("p.SPI") {
+                let rest: String = code[i + 2..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+                assert_eq!(rest, "SPI1", "{} claims {rest}: {code}", f.display());
             }
             continue;
         }
