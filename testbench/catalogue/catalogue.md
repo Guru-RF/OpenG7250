@@ -4,7 +4,7 @@ Spec `spec/draft` at `2b16f63`, HIS `069ea0b`. Target: the minimum environment (
 
 | Scope | host | emulator | needs-radio |
 |---|---|---|---|
-| v1.0 | 204 | 245 | 115 |
+| v1.0 | 204 | 246 | 114 |
 | after-G6 | 20 | 8 | 0 |
 | not-v1.0 | 1 | 4 | 0 |
 | from-M2 | 0 | 1 | 0 |
@@ -222,7 +222,7 @@ Spec `spec/draft` at `2b16f63`, HIS `069ea0b`. Target: the minimum environment (
 | T-B3-06 | v1.0 | emulator |  |  |  |  | B3, B3.4 | Byte 4 is 0x02 when idle (B3.4). |
 | T-B3-07 | v1.0 | emulator |  |  | net.hosts |  | B3, B3.4 | Byte 4 is 0x03 when running for host A and discovery comes from host B (B3.4). |
 | T-B3-08 | v1.0 | emulator |  |  |  |  | B3, B3.4 | Byte 4 is 0x02 when running for host A and discovery comes from host A on the same port (B3.4). |
-| T-B3-09 | v1.0 | needs-radio | emulator |  | power.cycle | P-NET-2 | B3, B3.6 | Bytes 5–10 equal the unit's link MAC address and are stable across power cycles (B3.6). |
+| T-B3-09 | v1.0 | emulator | host, needs-radio |  | power.cycle |  | B3, B3.6 | Bytes 5–10 equal the unit's link MAC address and are stable across power cycles (B3.6). |
 | T-B3-10 | v1.0 | emulator |  |  |  |  | B3, B3.3 | Byte 11 is 200 (0xC8) (B3.3). |
 | T-B3-11 | v1.0 | emulator |  |  |  |  | B3, B3.3, B3.5 | Byte 12 is 44 and equals `p2_version` (B3.3, B3.5). |
 | T-B3-12 | v1.0 | emulator |  |  |  |  | B3, B3.3, B3.5 | Byte 13 equals major × 10 + minor of `fw_version` (B3.3, B3.5). |

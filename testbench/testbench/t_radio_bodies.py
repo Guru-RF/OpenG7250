@@ -666,8 +666,10 @@ T3_MC, T3_LIFT_MC, T4_MC = 72_000, 60_000, 85_000  # around the model's simulate
 
 @test("T-B3-09", whole=True)
 def t_b3_09(ctx: Ctx):
-    """Bytes 5-10 equal the unit's link MAC address and are stable across power cycles. The unit's MAC (P-NET-2) is the
-    endpoint's radio.mac where given; else that comparison is a part."""
+    """Bytes 5-10 equal the unit's link MAC address and are stable across power cycles (B3.6). The link MAC is the
+    source MAC of the radio's own frames (spec 7c8cb34's relabel: B, not radio-only; P-NET-2, uniqueness per unit, is
+    not this test's): the endpoint's radio.mac where given, else the source address of the radio's frames in eth.log
+    (MACRAW frames, emulator) over the power cycle; with neither, that comparison is a part."""
     from .p2 import wait_reachable
     ctx.need("power.cycle")
     with Host(ctx.net) as h:
@@ -675,6 +677,10 @@ def t_b3_09(ctx: Ctx):
     if not ctx.check("a discovery reply", bool(r), "none"):
         return
     mac0 = r[0][5:11]
+    eth = "eth.log" in ctx.endpoint.get("fixtures", [])
+    if eth:
+        from .t_linklocal import eth_start
+        eth_start(ctx)
     ctx.fixture("power.cycle")
     wait_reachable(ctx, "a power cycle", 40)
     with Host(ctx.net) as h:
@@ -683,9 +689,18 @@ def t_b3_09(ctx: Ctx):
     ctx.eq("bytes 5-10 the same after a power cycle", mac1.hex() if mac1 else None, mac0.hex())
     want = (ctx.endpoint.get("radio") or {}).get("mac")
     if want:
-        ctx.eq("bytes 5-10 the unit's link MAC address", mac0.hex(":"), want.lower())
-    else:
-        ctx.part("the unit's link MAC address (P-NET-2): the endpoint gives no radio.mac")
+        ctx.eq("bytes 5-10 the unit's link MAC address (the endpoint's radio.mac)", mac0.hex(":"), want.lower())
+        return
+    if eth:
+        from .t_linklocal import eth_read
+        srcs = sorted({str(e.get("src", "")).lower() for e in eth_read(ctx) if e.get("dir") == "from_radio" and e.get("src")})
+        if srcs:
+            ctx.eq("bytes 5-10 the source MAC of the radio's own frames (eth.log)", srcs, [mac0.hex(":")])
+            return
+        ctx.part("the link MAC: no frame of the radio's in eth.log over the power cycle (MACRAW frames come with "
+                 "link-local), and the endpoint gives no radio.mac")
+        return
+    ctx.part("the unit's link MAC address: the endpoint gives no radio.mac and no eth.log")
 
 
 @test("T-B3-27")

@@ -229,8 +229,8 @@ OVERRIDES: dict[str, dict] = {
                           "only where the reply came 1 s or more after the request (the watchdog over the flash work, 0072 "
                           "point D), and its new token must be pushed at the next session start"]},
     # B3
-    "T-B3-09": {"target": "needs-radio", "also": ["emulator"], "needs": ["power.cycle"],
-                "pending": ["P-NET-2"]},
+    # spec 7c8cb34's relabel (B): the link MAC from radio.mac or the radio's frames; P-NET-2 is not this test's
+    "T-B3-09": {"target": "emulator", "also": ["host", "needs-radio"], "needs": ["power.cycle"], "pending": []},
     "T-B3-15": {"target": "emulator", "also": ["needs-radio"],
                 "notes": ["tuning check on the emulator through the FPGA frame (HIS 80)"]},
     "T-B3-25": {"tx_part": True, "notes": ["'works while armed' part needs TX unlocked"]},
