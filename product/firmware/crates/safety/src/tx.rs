@@ -314,6 +314,9 @@ pub struct TxCore {
     /// The operator's measurement flag (0105; measurement build only; RAM only): every reset,
     /// session end and fault entry clears it.
     measurement: bool,
+    /// A limit inhibit of Table A3-2 stands (the key path's limits): an armed core reads
+    /// `TX_ARM_STATE` state 2 (Table B8-2).
+    inhibit: bool,
 }
 
 /// Outcome of a write to `TX_ARM`.
@@ -344,6 +347,7 @@ impl TxCore {
             cal: Calibration::from_measured(measured),
             implemented: TX_IMPLEMENTED,
             measurement: false,
+            inhibit: false,
         }
     }
 
@@ -422,7 +426,16 @@ impl TxCore {
     /// `TX_ARM_STATE` (Table B8-2): [3:0] state, [15:8] last reject, [23:16] last drop,
     /// [31:24] generation.
     pub fn arm_state_reg(&self) -> u32 {
-        (self.state as u32) | ((self.last_reject as u32) << 8) | ((self.last_drop as u32) << 16) | ((self.generation as u32) << 24)
+        // Table B8-2 [3:0]: 2 inhibited, "armed, but a limit inhibit is active so TX requests do
+        // not key; entered from 1 when an inhibit starts, back to 1 when it lifts, no new
+        // generation". The arm itself stays (state Armed): only the reported state differs.
+        let state = if self.state == ArmState::Armed && self.inhibit { ArmState::Inhibited } else { self.state };
+        (state as u32) | ((self.last_reject as u32) << 8) | ((self.last_drop as u32) << 16) | ((self.generation as u32) << 24)
+    }
+
+    /// Whether a limit inhibit stands (the key path after each sample; Table B8-2 state 2).
+    pub fn set_inhibit(&mut self, on: bool) {
+        self.inhibit = on;
     }
 
     /// Record `tx` bit 1, "TX implemented in this firmware" (B4.8).

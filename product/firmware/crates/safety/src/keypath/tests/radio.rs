@@ -777,3 +777,28 @@ fn a_ddc0_change_while_keyed_stays_deferred_and_relays_that_cannot_be_recommande
     assert_eq!(run(RfGoneBy::Guard { t_rf_off_us: 5_000 }), None, "refused at the bound, never keyed");
 }
 
+#[test]
+fn tx_arm_state_reads_2_while_armed_and_an_inhibit_stands_and_1_again_when_it_lifts_with_the_same_generation_t_b8_12() {
+    // Table B8-2 TX_ARM_STATE [3:0]: 2 inhibited, "armed, but a limit inhibit is active so TX
+    // requests do not key; entered from 1 when an inhibit starts, back to 1 when it lifts, no new
+    // generation" (T-B8-12, -14).
+    let supply = crate::limits::SupplyLimits { low_mv: 11_730, high_mv: 15_870, unkey_mv: 10_500 };
+    let (mut tx, mut k, mut rf) = with_limits(Thresholds { supply: Some(supply), ..Thresholds::PENDING });
+    let reg = |tx: &TxCore| (tx.arm_state_reg() & 0xF, tx.arm_state_reg() >> 24);
+    let (state, generation) = reg(&tx);
+    assert_eq!(state, 1, "armed");
+    k.on_sample(Sample { now_ms: 0, supply_mv: Some(10_000), ..Default::default() }, false, &mut tx, &mut rf);
+    assert_ne!(k.limit_inhibit(), 0);
+    assert_eq!(reg(&tx), (2, generation), "inhibited, the same generation");
+    assert_eq!(tx.state(), crate::tx::ArmState::Armed, "the arm stays");
+    assert_ne!(k.tx_state() & 1 << 5, 0, "TX_STATE bit 5 inhibit");
+    k.on_high_priority(ptt(true), 10, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), None, "no key while inhibited");
+    for t in (100..=2_200).step_by(100) {
+        k.on_sample(Sample { now_ms: t, supply_mv: Some(13_800), ..Default::default() }, false, &mut tx, &mut rf);
+    }
+    assert_eq!(k.limit_inhibit(), 0);
+    assert_eq!(reg(&tx), (1, generation), "back to 1, no new generation");
+    assert_eq!(k.tx_state() & 1 << 5, 0);
+}
+
