@@ -1388,7 +1388,7 @@ fn rfpath_test_cmd(policy: Policy, target: &Target, secret: &SecretArg, rows_p: 
             }
         }
         println!("  end: {} [{}]", TestState::SAFE, hex_bytes(&TestState::SAFE.payload()));
-        println!("dry run: {rows_added} rows would be added to {}", rows_p.display());
+        println!("dry run: {rows_added} {} would be added to {}", if rows_added == 1 { "row" } else { "rows" }, rows_p.display());
         return Ok(exit::OK);
     }
     let s = secret.load()?;
@@ -1511,7 +1511,7 @@ fn rfpath_test_cmd(policy: Policy, target: &Target, secret: &SecretArg, rows_p: 
     // Always end with frame 0, T/R 0 in the 2-byte form (0125); a 5-byte command never ends the
     // test state (c54361ab). The radio returns to safe levels within 2 s anyway.
     let end = rfpathtest::send(&mut c, to, &s, TestState::SAFE);
-    println!("{added} rows added to {}; ended with {}", rows_p.display(), TestState::SAFE);
+    println!("{added} {} added to {}; ended with {}", if added == 1 { "row" } else { "rows" }, rows_p.display(), TestState::SAFE);
     if step == "atu" {
         println!("note: {latch_note}");
     }

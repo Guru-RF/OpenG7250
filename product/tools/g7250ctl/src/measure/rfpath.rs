@@ -29,7 +29,8 @@
 //!   the HIS: readings only, not in `value` or `encoded`, and judged by no check.
 //!
 //! - `0.7-2` passes when every change of step 2 was timed: each pair of adjacent confirmed bands
-//!   (either direction), rx to tx, and tx to rx (spec 92bc86df). The verdict needs 0.7-2, 0.7-3
+//!   whose bits differ (either direction; two bands on one filter bit move no relay), rx to tx,
+//!   and tx to rx (spec 92bc86df). The verdict needs 0.7-2, 0.7-3
 //!   and at least one confirmed band.
 
 use crate::measure::datafile::{Check, Csv, Reading};
@@ -268,7 +269,12 @@ pub fn derive(rows: &Csv, bands: &[Band]) -> Result<Derived, String> {
     // Check 2: the changes 0.7 step 2 names, and the longest.
     let pair = |a: State, b: State| two.iter().any(|&(_, f, t, _)| (f, t) == (a, b) || (f, t) == (b, a));
     let confirmed: Vec<usize> = (0..bands.len()).filter(|&b| chain_a_bit[b].is_some()).collect();
-    let mut missing: Vec<String> = confirmed.windows(2).filter(|w| !pair(State::Band(w[0]), State::Band(w[1]))).map(|w| format!("band {} - band {}", w[0], w[1])).collect();
+    // Two adjacent bands on one filter bit move no relay: no change to time between them.
+    let mut missing: Vec<String> = confirmed
+        .windows(2)
+        .filter(|w| chain_a_bit[w[0]] != chain_a_bit[w[1]] && !pair(State::Band(w[0]), State::Band(w[1])))
+        .map(|w| format!("band {} - band {}", w[0], w[1]))
+        .collect();
     // Receive to transmit and back: each direction (spec 92bc86df).
     for (f, t, name) in [(State::Rx, State::Tx, "rx -> tx"), (State::Tx, State::Rx, "tx -> rx")] {
         if !two.iter().any(|&(_, a, b, _)| (a, b) == (f, t)) {
@@ -414,6 +420,11 @@ mod tests {
         let d = derive(&rows(&format!("{one}0.7-2,,,,,band 2,band 0,100\n0.7-2,,,,,tx,rx,90\n")), &bands()).unwrap();
         assert_eq!(check(&d, "0.7-2", 0).detail, "not measured: rx -> tx", "each direction");
         let d = derive(&rows(&format!("{one}0.7-2,,,,,band 2,band 0,100\n0.7-2,,,,,tx,rx,90\n0.7-2,,,,,rx,tx,95\n")), &bands()).unwrap();
+        assert!(d.verdict(), "{:?}", d.checks);
+        // 30 m and 20 m on one filter bit (edge 15 MHz): no band change to time between them.
+        let shared = [Band { start_hz: 10_100_000, stop_hz: 10_150_000 }, Band { start_hz: 14_000_000, stop_hz: 14_350_000 }];
+        let d = derive(&rows("0.7-1,0,3,K4,15000000,,,\n0.7-1,1,3,K4,15000000,,,\n0.7-2,,,,,rx,tx,6100\n0.7-2,,,,,tx,rx,5900\n"), &shared).unwrap();
+        assert_eq!(d.value.chain_a_bit, [Some(3), Some(3)]);
         assert!(d.verdict(), "{:?}", d.checks);
         let d = derive(&rows("0.7-1,0,1,K2,8100000,,,\n"), &bands()).unwrap();
         assert_eq!((d.value.t_settle_us, check(&d, "0.7-3", 0).detail.as_str()), (None, "no settle time measured"));

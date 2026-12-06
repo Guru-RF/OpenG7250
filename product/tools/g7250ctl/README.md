@@ -499,7 +499,8 @@ spec's (spec/draft b00262a7).
 - **`--step filter --secret-file F [--band N]...`** (check 1): each band, each bit 0-6, frame
   with that bit and T/R 0. You type the relay heard and the edge; each becomes a `0.7-1` row.
 - **`--step settle --secret-file F`** (check 2): from check 1's confirmed bits, each change
-  between adjacent confirmed bands, then receive to transmit (chain A bit 7, T/R 1) and back, as
+  between adjacent confirmed bands whose bits differ (bands on one filter bit move no relay),
+  then receive to transmit (chain A bit 7, T/R 1) and back, as
   a pair of commands. Enter switches; both uptimes are printed for the scope. You type the settle
   time; each becomes a `0.7-2` row.
 - **`--step atu --secret-file F`** (step 5, 0127; after checks 1-3): a reference with all three

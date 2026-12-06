@@ -205,6 +205,7 @@ fn the_dry_runs_of_steps_5_and_6() {
     let (code, text) = rfpath(offset, &dir, &["--step", "send", "--dry-run"]);
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("SEND at receive: frame 0x02, T/R receive [02 00], then at transmit: frame 0x82, T/R transmit [82 01]"), "{text}");
+    assert!(text.contains("dry run: 1 row would be added"), "{text}");
     assert!(!files_in(&dir).iter().any(|f| f != "rows.csv"), "a dry run writes nothing");
     std::fs::remove_dir_all(&dir).unwrap();
 }

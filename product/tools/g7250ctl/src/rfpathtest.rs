@@ -180,13 +180,15 @@ pub struct Change {
     pub after: TestState,
 }
 
-/// Check 2's plan from check 1's bits: each pair of adjacent confirmed bands (on their bits,
-/// receive levels), then receive to transmit and back on the first confirmed band's bit. Empty
-/// when no band is confirmed.
+/// Check 2's plan from check 1's bits: each pair of adjacent confirmed bands whose bits differ
+/// (on their bits, receive levels; two bands on one filter bit move no relay between them), then
+/// receive to transmit and back on the first confirmed band's bit. Empty when no band is
+/// confirmed.
 pub fn settle_plan(chain_a_bit: &[Option<u8>]) -> Vec<Change> {
     let confirmed: Vec<(usize, u8)> = chain_a_bit.iter().enumerate().filter_map(|(b, bit)| bit.map(|bit| (b, bit))).collect();
     let mut out: Vec<Change> = confirmed
         .windows(2)
+        .filter(|w| w[0].1 != w[1].1)
         .map(|w| Change { from: format!("band {}", w[0].0), to: format!("band {}", w[1].0), before: TestState::filter(w[0].1), after: TestState::filter(w[1].1) })
         .collect();
     if let Some(&(_, bit)) = confirmed.first() {
@@ -274,6 +276,9 @@ mod tests {
         assert_eq!((s[0].before, s[0].after), (TestState::filter(1), TestState::filter(6)));
         assert_eq!((s[1].before, s[1].after), (TestState::filter(1), TestState::transmit(1)));
         assert!(settle_plan(&[None, None]).is_empty());
+        // Two bands on one filter bit: no change between them (refmodel dry run, 2026-12-06).
+        let s = settle_plan(&[Some(2), Some(3), Some(3), Some(4)]);
+        assert_eq!(s.iter().map(|c| format!("{}>{}", c.from, c.to)).collect::<Vec<_>>(), ["band 0>band 1", "band 2>band 3", "rx>tx", "tx>rx"]);
     }
 
     #[test]

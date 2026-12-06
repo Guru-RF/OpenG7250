@@ -392,7 +392,7 @@ after it has passed and its values run in the measurement build on the radio.
   of `rf-path.csv`. `q` stops.
 - **Check 2:** `g7250ctl measure rfpath HOST --step settle --rows rf-path.csv --secret-file F`,
   first with `--dry-run`. From check 1's confirmed bits: each change between adjacent confirmed
-  bands, then receive to transmit (chain A bit 7 and T/R 1) and back. For each change it sets the
+  bands whose bits differ (two bands on one filter bit move no relay), then receive to transmit (chain A bit 7 and T/R 1) and back. For each change it sets the
   first state; arm the scope and press Enter; it sets the second and prints both uptimes from the
   replies, to align the scope. Type the time from the command to a stable contact in whole µs
   (empty: skip). Each becomes a `0.7-2` row.
@@ -426,8 +426,9 @@ after it has passed and its values run in the measurement build on the radio.
   --check1-method receive_path --out-dir 3b` (`power_meter` if check 1 used one). Run it with
   `--dry-run` first: the checks and the value are printed and nothing is written. It reads the
   record's bands and the unit, and writes nothing to the radio.
-  - Check 2 must have timed every change of step 2 (adjacent confirmed bands, rx to tx, tx to
-    rx); one missing fails `0.7-2`, and the verdict needs `0.7-2`, `0.7-3` and a confirmed band.
+  - Check 2 must have timed every change of step 2 (adjacent confirmed bands on different
+    bits, rx to tx, tx to rx); one missing fails `0.7-2`, and the verdict needs `0.7-2`, `0.7-3`
+    and a confirmed band.
   - A bit is confirmed for a band when a relay clicked for it and its edge is at or above the
     band's stop and below twice its start; of several, the lowest edge. A band with none is
     listed as not keyable.

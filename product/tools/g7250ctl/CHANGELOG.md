@@ -224,7 +224,11 @@ ON8ST accepted 0084-0115 as the answer sheet recommended. In ctl:
     "rf-path test latches" entry follows the last "start after power-on" (spec c54361ab,
     f9a9650a), and, once step 5 is known, until `--dc-removed` (d848157).
   - Step 5's reference command gives the first `0.7-4` row, with latch `all` and bit null: the
-    relays that changed at it, the power-on state (spec 311fc288; this commit).
+    relays that changed at it, the power-on state (spec 311fc288; 02cd478).
+  - The dry run of the whole sequence against tb's refmodel measurement build (tb/v1.1 4ae045c,
+    2026-12-06) found that check 2 timed, and `0.7-2` required, a "change" between adjacent
+    bands on one filter bit, where no relay moves. Both now skip such pairs. `preflight` names
+    all five steps (this commit).
 - **0111:** `net-check` takes a link-local radio as reachable from any source on its link
   (4c91fe3).
 - **0095, 0106, O6, 0094 (b), 0112:** the encodings are in Table P-1. The texts of preflight,

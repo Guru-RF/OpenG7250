@@ -271,7 +271,7 @@ pub fn protocols(f: &Facts) -> Vec<Protocol> {
         ),
         p("4a", "receive levels per rate (P-SEN-5, provisional)", "measure rxlevel", level, vec![]),
         p("2.2", "P-SEN-1 supply constant (no RF)", "measure supply", supply, strs(vec!["N comes from the HIS (HIS-11), not from the radio"])),
-        p("0.7", "RF-path checks, unkeyed (step 3b; gates every keyed step)", "measure rfpath --step filter, then --step settle, then --step record; fw builds the values in", rf, rf_notes),
+        p("0.7", "RF-path checks, unkeyed (step 3b; gates every keyed step)", "measure rfpath --step filter, settle, atu, send, then record; fw builds the values in", rf, rf_notes),
         p("6.1", "P-PWR-5 bias", "calibration add, between keyed steps", keyed(f), keyed_notes(vec!["a measurement build takes its bias while keyed from P-PWR-5 in the stored set, also when the set is incomplete (0112)"])),
         p("2.3-2.5", "P-SEN-1 forward and reverse power, detector kind", "measure pwr --key --measurement (2.3, 2.4-cw, 2.4-two_tone, 2.5), then measure sen1-file", keyed(f), keyed_notes(vec!["the coupler comes from the HIS (HIS-08)"])),
         p("6.2", "P-PWR-1 drive to power", "measure pwr --key --measurement --section 6.2 (twice), then measure pwr1-file", keyed(f), keyed_notes(vec![])),
