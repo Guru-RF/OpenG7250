@@ -1959,14 +1959,15 @@ fn sensors_log_cmd(policy: Policy, target: &Target, out: &std::path::Path, label
     let period = Duration::from_secs_f64(1.0 / rate);
     // One send per poll, waiting at most one period: a lost reply is counted, never retried, so
     // the rate holds.
+    // One client, one socket for the whole run: with --local-port a second socket on the same
+    // port could not be opened.
     let mut c = Client::on_port(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
-    c.policy = Policy { interval: period.min(policy.interval), retransmits: 0, ..policy };
+    c.policy = policy;
     // Protocol 4 step 1 rows carry the bias codes they were logged with (6.1-b; spec 5f440ce2),
-    // from the stored set's P-PWR-5, read now: nothing writes the set while the run polls.
+    // from the stored set's P-PWR-5, read now with the ordinary retransmissions: nothing writes
+    // the set while the run polls.
     let bias = if sensorlog::is_step1(label) {
-        let mut cc = Client::on_port(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
-        cc.policy = policy;
-        let set = g7250ctl::reads::get_calibration(&mut cc, to).map_err(|e| (e.exit_code(), format!("{e} (the bias codes of a step 1 row come from the stored set)")))?;
+        let set = g7250ctl::reads::get_calibration(&mut c, to).map_err(|e| (e.exit_code(), format!("{e} (the bias codes of a step 1 row come from the stored set)")))?;
         match set.entries.iter().find(|e| e.0 == "P-PWR-5") {
             Some(e) => Some(sensorlog::bias_codes(&e.1).ok_or((exit::STATUS, format!("the stored P-PWR-5 entry has {} bytes, not 6 (Table P-4)", e.1.len())))?),
             None => None,
@@ -1974,6 +1975,7 @@ fn sensors_log_cmd(policy: Policy, target: &Target, out: &std::path::Path, label
     } else {
         None
     };
+    c.policy = Policy { interval: period.min(policy.interval), retransmits: 0, ..policy };
     if sensorlog::is_step1(label) {
         eprintln!("bias codes in force (P-PWR-5): {}", bias.map_or("none in the stored set".to_string(), |b| format!("ch2 {}, ch7 {}, ch8 {}", b[0], b[1], b[2])));
     }
