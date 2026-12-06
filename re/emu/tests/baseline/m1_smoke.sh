@@ -399,10 +399,10 @@ if command -v arm-none-eabi-gcc >/dev/null 2>&1 && [ -x "$RN" ]; then
         .private/bench/net_test.elf tests/fakebench/insn-count.json --run-id smoke-insn-off >/dev/null 2>&1) \
      && G7250_INSN_LOG="$IL" G7250_NO_FIXED_PORTS=1 G7250_TESTBENCH="$REPO/tests/fakebench" python3 harness/g7250emu/product_run.py \
         .private/bench/net_test.elf tests/fakebench/insn-count.json --run-id smoke-insn >/dev/null 2>&1 \
-     && python3 tests/fakebench/insn_check.py .private/product-runs/smoke-insn/list "$IL" .private/product-runs/smoke-insn-off/list; then
+     && python3 tests/fakebench/insn_check.py .private/product-runs/smoke-insn "$IL" .private/product-runs/smoke-insn-off; then
     ok "insn.count: T-EMU-68 skips without the variable, passes with it; the agent's samples in the log"
   else
-    bad "insn.count (see .private/product-runs/smoke-insn*/list/result.json, insn_check.py)"
+    bad "insn.count (see .private/product-runs/smoke-insn*/result.json, insn_check.py)"
   fi
 else
   echo "  skip (no arm-none-eabi-gcc or Renode)"
