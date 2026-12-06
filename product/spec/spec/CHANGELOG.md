@@ -26,8 +26,21 @@ Editorial:
 - A1.9 list, the C-1 item (0126): a `SET_CONFIG` drops the arm for C-1 only if the address or
   netmask in use changes; a change into DHCP mode (0082) or of the gateway alone does not, and a
   change into static mode only with another address or netmask (fw-m2's reading) (2026-12-06).
+- Annex P "Measurement build" and Annex M (0127): a 5-byte `RF_PATH_TEST` is always a test state,
+  its frame 0 included; only a 2-byte command with frame 0 and T/R state 0 ends one; a 5-byte
+  command restarts the 2 s like a 2-byte one; the arm refusal lasts until any reset, also under the
+  flag; the log line is fixed as `rf-path test: frame 0x<hh> tr <t> source <address>:<port>`, a
+  5-byte one ending ` latches 0x<hh> 0x<hh> 0x<hh>` (fw's and ctl's questions) (2026-12-06).
 
 Decisions:
+- 0127 accepted by ON8ST on 2026-12-06 (proposal (a), both questions).
+- 0127 (accepted 2026-12-06): `RF_PATH_TEST` in a measurement build gains a 5-byte form (T/R state 0
+  only) that writes the ATU latches PD13, PG2 and PG5 unkeyed, for the latch checks of P-ATU-1 and
+  P-ANT-1; no safe value is restored, so every arm gets `NOT_CALIBRATED` until the next start, and
+  the bench removes the power before any keyed step. During a test state a passive probe (1 MΩ or
+  more) may watch the rear SEND contact, with a pull-up (10 kΩ or more, 5 V or less) only if it
+  shows nothing. Table A1-2, Annex M, A1.7, A3.6, A3.9b, Annex P "Measurement build"; T-A1-111 new;
+  `analysis/measurement-protocols.md` 0.7 steps 5 and 6.
 - 0126 accepted by ON8ST on 2026-12-06 (proposal (a)).
 - 0126 (accepted 2026-12-06): a `SET_CONFIG` while armed or keyed that holds no item which drops
   the arm itself (C-3, a C-1 address or netmask change, a C-7 allow-list closing a connection of

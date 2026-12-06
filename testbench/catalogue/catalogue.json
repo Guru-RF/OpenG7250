@@ -4,7 +4,7 @@
  "spec": {
   "branch": "spec/draft",
   "commit": "091fe51d",
-  "sha256_of_inputs": "b455398dd89f823c64c8f37f441e9f171dd088203b4fbe7136f4b653a5b9bfb9"
+  "sha256_of_inputs": "93d8c98780c4b0747c8c7fb403f3645a827598e0e3098cacd0eb620b001c26b4"
  },
  "his": {
   "commit": "069ea0b"
@@ -2508,6 +2508,30 @@
    "tx_part": true,
    "notes": [
     "the C-7 half (an allow-list that closes no connection) needs level 2: after G6, a part"
+   ]
+  },
+  {
+   "id": "T-A1-111",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "A measurement build (reference model) accepts the 5-byte `RF_PATH_TEST` with T/R state 0: the three latch values reach PD13, PG2 and PG5 with one strobe pulse each, PB14 stays low, and the log names the three values. With T/R state 1 it gets 48; 3 or 4 bytes get 17. After the test state ends, the strobes are inactive, `ATU_STATE` reads 5, and an arm under the measurement flag is rejected with `NOT_CALIBRATED` until the next start; after a `RESTART` the arm is accepted again. A 2-byte command writes no latch (Table A1-2; Annex P \"Measurement build\"; A3.9b; 0127).",
+   "reqs": [
+    "A1",
+    "A3.9b",
+    "Table A1-2"
+   ],
+   "scope": "v1.0",
+   "target": "host",
+   "also": [
+    "emulator"
+   ],
+   "needs": [
+    "hw.observe"
+   ],
+   "pending": [],
+   "tx_part": true,
+   "notes": [
+    "spec marks it reference model; emulator only with the fixtures"
    ]
   },
   {
