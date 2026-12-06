@@ -354,9 +354,19 @@ def full_at_start(ctx, st: State):
         if v is None:
             ctx.part(f"{label}: not run, the live sector not filled ({ctx.__dict__.get('_near', '')})")
             return None
+        # the fill must not have compacted itself (an estimate one write off would leave a fresh sector): flash.log
+        # since near_compaction's start
+        er_fill = store_erases(flog(ctx), st.secs)
+        if er_fill:
+            ctx.part(f"{label}: not run, the fill itself compacted ({len(er_fill)} store erase(s) during it; "
+                     f"{ctx.__dict__.get('_near', '')}), so the live sector is not full")
+            return None
         want = plain(u)
+    per_start = []  # the words each start programmed into the store (its boot counter, A1.6, B10.2 item 5)
     for k in range(1, FULL_START_TRIES + 1):
-        er = which(st.secs, store_erases(st.restart("RESTART"), st.secs))
+        entries = st.restart("RESTART")
+        er = which(st.secs, store_erases(entries, st.secs))
+        per_start.append(sum(words(e) for e in programs(entries, st.secs)))
         if not er:
             continue
         texts = run_texts(ctx)
@@ -368,7 +378,8 @@ def full_at_start(ctx, st: State):
         ctx.eq(f"{label}: the secret as before", accepts(ctx, st.cur), 0)
         return True
     ctx.check(f"{label}: a start compacts within {FULL_START_TRIES} starts of a full live sector", False,
-              f"no store erase at any of them ({ctx.__dict__.get('_near', '')})")
+              f"no store erase at any of them ({ctx.__dict__.get('_near', '')}); store words programmed per start "
+              f"{per_start}")
     return None
 
 
@@ -781,7 +792,8 @@ def stricter_record(ctx, st: State):
     with mg(ctx, st.cur) as u:
         if tx0 is not None:
             set_tx_time(u, tx0)
-    unreadable_record(ctx, st, f"{label}, with the failed generation's C-3 record unreadable", points)
+    # its result passed on: a store left with C-3 lost must not run on into the cases after it (run 6ef35ed)
+    return unreadable_record(ctx, st, f"{label}, with the failed generation's C-3 record unreadable", points)
 
 
 def unreadable_record(ctx, st: State, label: str, points: list):
@@ -794,6 +806,12 @@ def unreadable_record(ctx, st: State, label: str, points: list):
     if st.smap is None:
         ctx.part(f"{label}: not run, the place of the C-3 record is the firmware's choice, named by the build's store "
                  "map (0104), which this endpoint does not serve (store.map)")
+        return None
+    from .t_flash import build_pwr2
+    if build_pwr2(ctx) is not True:  # 0094 (b): only a build holding S2 and T3 can end the lost state (A1.12 item 4)
+        ctx.part(f"{label}: not run where the build is not known to hold S2 and T3 (build_pwr2 "
+                 f"{build_pwr2(ctx)}): the C-3 lost state it makes cannot end there (S2 and T3 get 62), and the cases "
+                 "after it need C-3 back")
         return None
     with mg(ctx, st.cur) as u:
         conf0 = get_config(u.c)

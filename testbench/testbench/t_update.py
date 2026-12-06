@@ -470,13 +470,13 @@ def t_a1_81(ctx: Ctx):
 def advance(ctx, s: float):
     """time.advance: s seconds of radio time pass; the bench sends nothing meanwhile and the
     answer comes when they have passed. Wall time allowed: the radio time itself (no speed-up is
-    assumed: about 1x while the image is busy) plus 60 s, at least 120 s (a restart inside a short
-    step). Where hw.observe is offered, the emulated time before and after is read, and an answer
+    assumed: about 1x while the image is busy) plus 120 s (a restart inside a short step under host
+    load took 121.6 s in run 6ef35ed). Where hw.observe is offered, the emulated time before and after is read, and an answer
     that came before s seconds of radio time passed is noted."""
     obs = "hw.observe" in ctx.endpoint.get("fixtures", []) and not is_model(ctx.endpoint)
     t0 = (ctx.fixture("hw.observe") or {}).get("t_us") if obs else None
     w0 = time.monotonic()
-    ctx.fixture("time.advance", _timeout=max(s + 60, 120), us=int(s * 1e6))
+    ctx.fixture("time.advance", _timeout=s + 120, us=int(s * 1e6))  # run 6ef35ed: 121.6 s for a short step
     time.sleep(0.05)  # a tick of the model at the new time
     if t0 is not None:
         t1 = (ctx.fixture("hw.observe") or {}).get("t_us")

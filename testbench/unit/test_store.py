@@ -363,7 +363,8 @@ def run(broken="", without=(), options=None, flags=0):
     new = dict(mg=mg, updating=updating, change_secret=change, compaction_writes=compaction, secret=lambda c: original,
                wait_reachable=lambda *a, **k: 0.0, sectors=lambda u: [A, B], store_range=lambda u: (A, B + SECTOR),
                first_secret=first, set_plain=config, plain=lambda u: st.get(b"T"),
-               near_compaction=lambda c, u, lo, hi, v, left=0: (setattr(st, "full", st.broken != "full-never"), v)[1],
+               near_compaction=lambda c, u, lo, hi, v, left=0: (setattr(st, "full", st.broken not in ("full-never", "fill-compacts")),
+                                                                 st.compact() if st.broken == "fill-compacts" else None, v)[2],
                set_tx_time=lambda u, ms, window=None: safely(lambda: st.compact(c3=ms)), tx_time=lambda u: st.c3() or 300_000, accepts=lambda c, s: 0 if s == st.secret else 33,
                ident=lambda c: {11: b"\1" if st.secret else b"\0", 12: b"\0" if st.secret else b"\1\1\x2c", 23: b"\1"},
                Mgmt=mock.MagicMock(), run_texts=lambda c: [e[2] for e in st.log[t_log.last_start(st.log):]])
@@ -523,4 +524,9 @@ class FullAtStart(unittest.TestCase):
     def test_no_line_or_no_compaction_fails(self):
         for broken in ("full-no-line", "full-never"):
             self.assertTrue([f for f in failed(run(broken)) if "full live sector" in f], broken)
+
+    def test_a_fill_that_compacts_itself_is_a_part(self):
+        ctx = run("fill-compacts")
+        self.assertTrue(any("the fill itself compacted" in p for p in ctx.parts), ctx.parts)
+        self.assertEqual([f for f in failed(ctx) if "full live sector" in f], [])
 

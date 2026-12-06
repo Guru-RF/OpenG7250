@@ -33,7 +33,8 @@ class Fake:
 
 
 def state(fake):
-    ctx = Ctx({"radio": {"ip": "192.0.2.1"}, "fixtures": ["flash.dump", "flash.ecc", "store.map", "power.cycle"]})
+    ctx = Ctx({"radio": {"ip": "192.0.2.1"}, "fixtures": ["flash.dump", "flash.ecc", "store.map", "power.cycle"],
+               "model": {"build_pwr2": True}})  # a build holding S2 and T3: the lost state can end
     st = t_stale.State.__new__(t_stale.State)
     st.ctx, st.cur, st.missing, st.wiped, st.secs, st.dump, st.known, st.words = ctx, b"s", [], False, [S0, S1], True, \
         False, 0
@@ -165,3 +166,23 @@ class UnreadableRecord(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LostStateGuard(unittest.TestCase):
+    """Run 6ef35ed: on a build without S2 and T3 the lost state unreadable_record makes cannot end; it is a part there,
+    and its result is passed on by stricter_record."""
+
+    def test_a_part_where_the_build_does_not_hold_s2_t3(self):
+        fake = Fake()
+        for model in ({"build_pwr2": False}, {}):
+            ctx, st = state(fake)
+            ctx.endpoint.pop("model")
+            ctx.endpoint["emulator"] = model
+            self.assertIsNone(t_stale.unreadable_record(ctx, st, "rec", [("plain", None)]))
+            self.assertIn("not known to hold S2 and T3", ctx.parts[-1])
+            self.assertEqual(fake.ecc, [], "nothing done")
+
+    def test_stricter_record_passes_its_result_on(self):
+        import inspect
+        src = inspect.getsource(t_stale.stricter_record)
+        self.assertIn("return unreadable_record(", src)
