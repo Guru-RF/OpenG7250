@@ -10,12 +10,12 @@ from __future__ import annotations
 import time
 
 from .p2 import Elapsed  # host and radio time windows (the host-clock audit, 2 Dec)
-from .core import Blocked, Ctx, Skip, test
+from .core import Ctx, Skip, test
 from .p2 import (ARM_MAGIC, PORT_DDC, PORT_DISC, PORT_DUC, PORT_HP, PORT_REG, TX_ARM, TX_ARM_STATE, TX_MODE_CLASS,
                  TX_STATE, Host, ddc_specific, duc_specific, general, high_priority, need_record, need_token,
                  parse_regs, value, write_status)
 from .t_atu import ATU_STATE, ATU_TUNE, F_TX, NOOP_S, atu_state, read, tx_state
-from .t_cw import BREAK_IN, CWX, DOT, pending_reason
+from .t_cw import BREAK_IN, CWX, DOT, pending_reason  # noqa: F401 (unit tests patch it here)
 
 SRC_PTT, SRC_CWX, SRC_ATU = 1, 2, 4  # TX_STATE [11:8] (Table B8-2)
 CLASS_SSB, CLASS_CW = 1, 2  # TX_MODE_CLASS
@@ -35,13 +35,8 @@ class Owner:
 
     def setup(self, mode_class: int, cw_opts: int = 0, arm: bool = True, hang: int = 0):
         ctx, h = self.ctx, self.h
-        rec = need_record(ctx, h)
-        if not (rec[0x20] >> 4) & 1:
-            if not ctx.__dict__.get("_flag_route"):
-                raise Blocked(pending_reason(ctx))
-            # 0124: the measurement-build route: the flag set before the session (it clears at every session end)
-            from .t_b10_more import set_route_flag
-            set_route_flag(ctx)
+        from .t_b10_more import route_or_block
+        route_or_block(ctx, need_record(ctx, h))  # the measurement-build route sets the flag here (0124)
         h.send(PORT_DISC, general(pa=True))
         h.send(PORT_DDC, ddc_specific(192, True))
         h.send(PORT_DUC, duc_specific(cw=cw_opts, speed=20, weight=50, hang=hang))  # a keyer speed in range (B10.5a)

@@ -134,9 +134,8 @@ class Cw:
     def setup(self, opts: int, speed: int, weight: int = 50):
         ctx, h = self.ctx, self.h
         ctx.need("key.log")
-        rec = need_record(ctx, h)
-        if not (rec[0x20] >> 4) & 1:
-            raise Blocked(pending_reason(ctx))
+        from .t_b10_more import route_or_block
+        route_or_block(ctx, need_record(ctx, h))  # the measurement-build route sets the flag here
         self.opts, self.speed, self.weight = opts, speed, weight
         h.send(PORT_DISC, general(pa=True))
         h.send(PORT_DDC, ddc_specific(192, True))

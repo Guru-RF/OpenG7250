@@ -77,5 +77,45 @@ class Route(unittest.TestCase):
         self.assertEqual(restarts, [True])
 
 
+class RouteSupport(unittest.TestCase):
+    """The route for the keyed T-B10 tests of spec m4-test-needs section 6 (1d19ef5): route_or_block in every owner
+    set-up (Owner, Cw, atu_owner), the list, and on_route's mark."""
+
+    def test_route_or_block(self):
+        calls = []
+        with mock.patch.object(b10, "set_route_flag", lambda c: calls.append("flag")):
+            ctx = ctx_for(True)
+            b10.route_or_block(ctx, {0x20: 1 << 4})  # unlocked: nothing
+            self.assertEqual(calls, [])
+            ctx.__dict__["_flag_route"] = True
+            b10.route_or_block(ctx, {0x20: 0})
+            self.assertEqual(calls, ["flag"])
+            ctx.__dict__["_flag_route"] = False
+            with self.assertRaises(Blocked):
+                b10.route_or_block(ctx, {0x20: 0})
+
+    def test_cw_setup_takes_the_route(self):
+        from testbench import t_cw
+        ctx = ctx_for(True)
+        ctx.__dict__["_flag_route"] = True
+        ctx.endpoint["fixtures"] = ["key.log"]
+        with mock.patch.object(t_cw, "need_record", lambda c, h: {0x20: 0}), \
+                mock.patch.object(b10, "set_route_flag", lambda c: (_ for _ in ()).throw(StopIteration)):
+            with self.assertRaises(StopIteration):  # past the block, into the flag
+                t_cw.Cw(ctx, mock.Mock()).setup(0, 20)
+
+    def test_the_list_of_section_6(self):
+        keyed = ["07", "10", "11", "12", "13", "17", "21", "24", "25", "26", "27", "29", "32", "33", "34", "35", "36",
+                 "38", "40", "43", "44", "45", "46", "50", "51", "53"]
+        self.assertEqual(b10.ROUTE_TESTS, tuple(f"T-B10-{n}" for n in keyed))
+        self.assertEqual(b10.ROUTE_PROVISIONAL, ("T-B10-09", "T-B10-39"))
+
+    def test_on_route_marks_the_test(self):
+        self.assertTrue(getattr(b10.on_route(lambda ctx: None), "on_route", False))
+        from testbench import core
+        for tid in ("T-B10-11", "T-B10-24", "T-B10-32"):  # on the route since 0124
+            self.assertTrue(getattr(core.REGISTRY[tid], "on_route", False), tid)
+
+
 if __name__ == "__main__":
     unittest.main()

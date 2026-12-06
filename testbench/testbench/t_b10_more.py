@@ -506,11 +506,22 @@ def underrun_us(ctx) -> int:
     return int(ctx.params.get("underrun_ms", 75)) * 1000
 
 
+# spec analysis/m4-test-needs.md section 6 (1d19ef5): the keyed T-B10 tests of the measurement-build route, and the
+# two that run on the measurement build's provisional values (noted as such)
+ROUTE_TESTS = ("T-B10-07", "T-B10-10", "T-B10-11", "T-B10-12", "T-B10-13", "T-B10-17", "T-B10-21", "T-B10-24",
+               "T-B10-25", "T-B10-26", "T-B10-27", "T-B10-29", "T-B10-32", "T-B10-33", "T-B10-34", "T-B10-35",
+               "T-B10-36", "T-B10-38", "T-B10-40", "T-B10-43", "T-B10-44", "T-B10-45", "T-B10-46", "T-B10-50",
+               "T-B10-51", "T-B10-53")
+ROUTE_PROVISIONAL = ("T-B10-09", "T-B10-39")
+NOT_M4 = "not M4 evidence (0109)"
+
+
 def flag_route(ctx) -> bool:
-    """0124 (accepted 6 Dec 2026): T-B10-11, -24 and -32 on the measurement-build route. Where TX is locked (record tx
-    bit 4 = 0) and the build is a measurement build, they key under the measurement flag, which Owner.setup sets
-    before each session (5 W, drive cap 25), and judge with the provisional P-TIM-2: the underrun time is the
-    KEYED_TIMEOUT in force (written to ROUTE_KT_MS). Not M4 evidence (0109)."""
+    """The measurement-build route (0105, 0123, 0124; spec m4-test-needs section 6). Where TX is locked (record tx
+    bit 4 = 0) and the build is a measurement build, a keyed test keys under the measurement flag, which the session
+    set-ups (route_or_block) set before each session (5 W PEP, drive cap 25). T-B10-11, -24 and -32 judge with the
+    provisional P-TIM-2: the underrun time is the KEYED_TIMEOUT in force (written to ROUTE_KT_MS). Not M4 evidence
+    (0109): the result says so."""
     from .t_mgmt import tx_bit4
     from .t_proposed import measurement_build
     with Host(ctx.net) as h:
@@ -518,9 +529,21 @@ def flag_route(ctx) -> bool:
     route = locked and measurement_build(ctx)
     ctx.__dict__["_flag_route"] = route
     if route:
-        ctx.notes.append("the measurement-build route (0124): keyed under the measurement flag (5 W, drive cap 25), the "
-                         f"underrun time the KEYED_TIMEOUT in force ({ROUTE_KT_MS} ms); not M4 evidence (0109)")
+        ctx.notes.append("the measurement-build route (0105, 0123, 0124): keyed under the measurement flag (5 W PEP, "
+                         f"drive cap 25); {NOT_M4}")
     return route
+
+
+def route_or_block(ctx, rec) -> None:
+    """Before an owner session that arms: TX unlocked (record tx bit 4 = 1), nothing to do; on the measurement-build
+    route the flag set first (it clears at every session end); else Blocked with the pending reason, as before."""
+    if (rec[0x20] >> 4) & 1:
+        return
+    if not ctx.__dict__.get("_flag_route"):
+        from .core import Blocked
+        from .t_cw import pending_reason
+        raise Blocked(pending_reason(ctx))
+    set_route_flag(ctx)
 
 
 def on_route(fn):
@@ -541,6 +564,7 @@ def on_route(fn):
                 with updating(ctx, secret_of(ctx)):  # its RESTART at the end
                     pass
                 wait_reachable(ctx, "the RESTART after the measurement-build route", 40)
+    run.on_route = True
     return run
 
 
@@ -558,6 +582,9 @@ def set_route_flag(ctx):
 def route_kt(ctx, h, label: str):
     """On the route: KEYED_TIMEOUT written to ROUTE_KT_MS (the provisional underrun time, 0124)."""
     if ctx.__dict__.get("_flag_route"):
+        note = f"the route's provisional P-TIM-2 (0124): the underrun time the KEYED_TIMEOUT in force ({ROUTE_KT_MS} ms)"
+        if note not in ctx.notes:
+            ctx.notes.append(note)
         ctx.eq(f"{label}: KEYED_TIMEOUT {ROUTE_KT_MS} written (the route's underrun time)",
                value(h.write([(KEYED_TIMEOUT, ROUTE_KT_MS)]), KEYED_TIMEOUT), ROUTE_KT_MS)
 
@@ -902,11 +929,7 @@ def atu_owner(ctx, h, arm: bool = True):
         setup(ctx, h)
         return
     from .p2 import need_record
-    rec = need_record(ctx, h)
-    if not (rec[0x20] >> 4) & 1:
-        from .core import Blocked
-        from .t_cw import pending_reason
-        raise Blocked(pending_reason(ctx))
+    route_or_block(ctx, need_record(ctx, h))
     h.start(pa=True)
     h.keepalive(duc0_hz=F_TX)
     h.recv(0.3, PORT_REG)
