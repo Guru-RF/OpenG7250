@@ -79,6 +79,36 @@ namespace Antmicro.Renode.Peripherals.SPI
         private readonly IMachine machine;
         private readonly string sockLog = Environment.GetEnvironmentVariable("G7250_SOCKLOG");
 
+        // interrupt diagnostics (2026-12-06, T-B11-09; off by default, nothing logged and no counted path changed when
+        // G7250_CH394_IRQ_DIAG is unset): one JSON line per event to the file it names, in emulated time: every image
+        // write to IR (0x15, a clear), IMR (0x16) and SIMR (0x18); an image read of IR, IMR, UIPR or UPORTR (0x28..0x2D)
+        // when it is the first of that register or its value differs from that register's last logged read (with the
+        // reads of it so far); every change of the INT# line; every bench raise (icmp.unreach, ip.conflict).
+        private readonly string irqDiag = Environment.GetEnvironmentVariable("G7250_CH394_IRQ_DIAG");
+        private readonly int[] diagReads = new int[0x40];
+        private readonly int[] diagLast = new int[0x40];
+        private bool diagInit, diagIrq = true;
+
+        private void IrqDiag(string ev, int a, int v)
+        {
+            if(string.IsNullOrEmpty(irqDiag)) return;
+            try
+            {
+                System.IO.File.AppendAllText(irqDiag, "{\"t_us\": " + NowUs() + ", \"ev\": \"" + ev + "\", \"reg\": " + a + ", \"v\": " + v
+                    + (ev == "read" ? ", \"reads\": " + diagReads[a] : "") + "}\n");
+            }
+            catch(Exception) { }
+        }
+
+        private void IrqDiagRead(int a, int v)
+        {
+            if(string.IsNullOrEmpty(irqDiag)) return;
+            if(!(a == 0x15 || a == 0x16 || (a >= 0x28 && a <= 0x2D))) return;
+            if(!diagInit) { for(int i = 0; i < diagLast.Length; i++) diagLast[i] = -1; diagInit = true; }
+            diagReads[a]++;
+            if(diagLast[a] != v) { diagLast[a] = v; IrqDiag("read", a, v); }
+        }
+
         // net.log (format v1.6): every datagram at the radio in emulated time. to_radio:
         // the moment it is placed in the socket's receive buffer; from_radio: the moment
         // the image's SEND executes. Cap 100000 entries ("dropped" beyond it).
@@ -432,6 +462,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         private void WriteCommon(int a, byte v)
         {
             if(a >= common.Length) return;
+            if(a == 0x15 || a == 0x16 || a == 0x18) IrqDiag("write", a, v);
             if(a == 0x15) { common[a] &= (byte)~v; return; }    // IR: write 1 to clear
             if(a == 0x17 || a == 0x39) return;                       // SIR, VERSIONR: read-only
             if(a == 0x2E) { common[a] = (byte)((common[a] & 0x07) | (v & 0xF8)); return; }
@@ -457,6 +488,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                 for(int n = 0; n < Sockets; n++) if((sreg[n][0x02] & sreg[n][0x2C]) != 0) sir |= (byte)(1 << n);
                 return sir;
             }
+            IrqDiagRead(a, common[a]);
             return common[a];
         }
 
@@ -731,6 +763,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                 common[0x2C] = (byte)(port >> 8); common[0x2D] = (byte)port;
                 common[0x15] |= 0x40;
             }
+            IrqDiag("raise_unreach", 0x15, common[0x15]);
             UpdateIrq();
             this.Log(LogLevel.Info, "CH394: ICMP port unreachable for {0}:{1} raised by the bench", ip, port);
             return "{\"t_us\": " + NowUs() + ", \"already_set\": " + (was ? "true" : "false") + "}";
@@ -741,6 +774,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         {
             bool was;
             lock(sync) { was = (common[0x15] & 0x80) != 0; common[0x15] |= 0x80; }
+            IrqDiag("raise_conflict", 0x15, common[0x15]);
             UpdateIrq();
             this.Log(LogLevel.Info, "CH394: IP conflict raised by the bench");
             // already_set: the image had not cleared the bit of an earlier conflict, so this one adds nothing
@@ -757,6 +791,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                 pending = (sir & common[0x18]) != 0 || (common[0x15] & common[0x16]) != 0;
             }
             IRQ.Set(!pending);   // INT# is active low
+            if(!string.IsNullOrEmpty(irqDiag) && diagIrq != !pending) { diagIrq = !pending; IrqDiag("int_n", 0, pending ? 0 : 1); }
         }
 
         // input 0 = CS# (low starts a frame), input 1 = RST# (low resets the chip)
