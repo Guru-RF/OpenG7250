@@ -1467,7 +1467,15 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
                     continue;
                 }
-                if let Ok(irq) = chip.take_irq() {
+                if let Ok(g7250_ch394::Irq { flags: irq, unreach }) = chip.take_irq() {
+                    if let Some(at) = unreach {
+                        // An ICMP port unreachable ([CH394] GINT UNREACH, UNIP, UNPORT; HIS 40),
+                        // its address and port read before the flag was cleared: for the owner's
+                        // port counted and logged once; the session is only read (B11.9, B11.10).
+                        if server.port_unreachable(&p2.session, at, Instant::now().as_millis()) {
+                            println!("net: ICMP port unreachable for the owner's port {}:{}", ip_str(at.0).as_str(), at.1);
+                        }
+                    }
                     if irq & g7250_ch394::common::IR_CONFLICT != 0 {
                         // Another host uses our address ([CH394] GINT IP_CONFLI): give it up at once,
                         // no defending ARP (RFC 3927 2.5 option (a)); each case an address change of
@@ -1555,7 +1563,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // Sleep until INT# or the next due deadline: 2 ms while P2 needs its tick
                     // (a session's 50 ms status packet and its timers); else the DHCP client's
                     // next step, the trial's limit or the update abandonment (0073 point 2), at most
-                    // IDLE_MAX_MS (link check, trial confirmation; IP conflict also raises INT#).
+                    // IDLE_MAX_MS (link check, trial confirmation; IP conflict and port unreachable also
+                    // raise INT#).
                     // WFE in between.
                     let now = Instant::now().as_millis();
                     let due = if p2.needs_tick() {

@@ -45,8 +45,23 @@ pub mod common {
     pub const RCR: u16 = 0x001B;
     pub const PHYCFGR: u16 = 0x002E;
     pub const VERSIONR: u16 = 0x0039;
+    /// UNIP 0x0028-0x002B and UNPORT 0x002C-0x002D, read-only: the address and port of a received
+    /// ICMP port unreachable (HIS 40; CH394DS1 V1.2 7.1.13-14).
+    pub const UNIP: u16 = 0x0028;
+    pub const UNPORT: u16 = 0x002C;
     /// IR bit 7: IP conflict (spec A1.6 C-4, A1.11a: "GINT IP_CONFLI").
     pub const IR_CONFLICT: u8 = 0x80;
+    /// IR bit 6: ICMP port unreachable received (UNREACH, RW1Z, enabled by GINTE bit 6; HIS 40;
+    /// CH394DS1 V1.2 7.1.7 table 7-2; spec B11.9, B11.10).
+    pub const IR_UNREACH: u8 = 0x40;
+}
+
+/// The common interrupt flags taken by [`Ch394::take_irq`], with the address and port of a port
+/// unreachable when its flag was set, read before the flags were cleared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Irq {
+    pub flags: u8,
+    pub unreach: Option<([u8; 4], u16)>,
 }
 
 /// Socket registers (W5500 section 4.2).
@@ -252,22 +267,30 @@ impl<S: SpiDevice> Ch394<S> {
         self.write(bsb::COMMON, common::SIPR, &ip)
     }
 
-    /// INT# on received datagrams of the sockets in `mask` ([CH394] 7.1.8-10) and on an IP
-    /// conflict; the other global sources stay polled through [`Self::take_irq`].
+    /// INT# on received datagrams of the sockets in `mask` ([CH394] 7.1.8-10), on an IP
+    /// conflict and on a port unreachable; the other global sources stay polled through
+    /// [`Self::take_irq`].
     pub fn enable_recv_interrupts(&mut self, mask: u8) -> Result<(), Error<S::Error>> {
-        // IP conflict (GINT bit 7, [CH394] 7.1.7-8) raises INT# too, so the net loop need not
-        // poll for it; take_irq clears it.
-        self.write(bsb::COMMON, common::GINTE, &[common::IR_CONFLICT])?;
+        // IP conflict (GINT bit 7, [CH394] 7.1.7-8) and port unreachable (GINT bit 6, GINTE bit 6;
+        // HIS 40) raise INT# too, so the net loop need not poll for them; take_irq clears them.
+        self.write(bsb::COMMON, common::GINTE, &[common::IR_CONFLICT | common::IR_UNREACH])?;
         self.write(bsb::COMMON, common::SINTE, &[mask])
     }
 
-    /// Read and clear the common interrupt flags; returns them.
-    pub fn take_irq(&mut self) -> Result<u8, Error<S::Error>> {
+    /// Read and clear the common interrupt flags; returns them. With UNREACH set, UNIP and
+    /// UNPORT are read first, before the flags are cleared (T-B11-09).
+    pub fn take_irq(&mut self) -> Result<Irq, Error<S::Error>> {
         let v = self.read_u8(bsb::COMMON, common::IR)?;
+        let mut unreach = None;
+        if v & common::IR_UNREACH != 0 {
+            let mut a = [0u8; 6];
+            self.read(bsb::COMMON, common::UNIP, &mut a)?;
+            unreach = Some(([a[0], a[1], a[2], a[3]], u16::from_be_bytes([a[4], a[5]])));
+        }
         if v != 0 {
             self.write(bsb::COMMON, common::IR, &[v])?;
         }
-        Ok(v)
+        Ok(Irq { flags: v, unreach })
     }
 
     /// Set the receive and transmit buffer of every socket, in KiB: any value 0-16, each
