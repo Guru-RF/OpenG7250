@@ -1282,6 +1282,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                         sensors_raw: &raw_buf[..raw_n],
                         #[cfg(feature = "measurement")]
                         rf_path: rf_out.as_deref_mut().map(|o| o as &mut dyn g7250_radio::rf_path_test::Outputs),
+                        #[cfg(feature = "measurement")]
+                        in_fault: crate::fault::now().active(),
                     };
                     // A datagram longer than the buffer arrives cut off; the header still decides
                     // (A1.4: 19 for a declared length above 1000, else 17 for the length mismatch).

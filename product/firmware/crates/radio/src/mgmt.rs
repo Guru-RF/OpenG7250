@@ -358,6 +358,10 @@ pub struct Ctx<'a> {
     /// board cannot drive them, and the command is then unknown (16), as in a release.
     #[cfg(feature = "measurement")]
     pub rf_path: Option<&'a mut dyn crate::rf_path_test::Outputs>,
+    /// A fault holds (SAFETY_STATE 1): `RF_PATH_TEST` gets 48 (spec 6e087db), measurement builds
+    /// only.
+    #[cfg(feature = "measurement")]
+    pub in_fault: bool,
 }
 
 #[derive(Clone, Copy)]

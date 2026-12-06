@@ -118,15 +118,23 @@ impl<P: Pins> Outputs for Sequencer<P> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TestState {
     last_ms: Option<u64>,
+    /// The bytes of the standing test state: frame, T/R, latch values.
+    bytes: Option<(u8, bool, Option<[u8; 3]>)>,
 }
 
 impl TestState {
     pub const fn new() -> Self {
-        TestState { last_ms: None }
+        TestState { last_ms: None, bytes: None }
     }
 
     pub fn active(&self) -> bool {
         self.last_ms.is_some()
+    }
+
+    /// The bytes of the standing test state (frame, T/R state, latch values), if one stands: a
+    /// request with the same bytes is a renewal, not logged (spec 311fc28).
+    pub fn current(&self) -> Option<(u8, bool, Option<[u8; 3]>)> {
+        self.bytes.filter(|_| self.active())
     }
 
     /// A request the handler accepted: a 2-byte one with frame 0 and T/R state 0 ends the test
@@ -137,15 +145,18 @@ impl TestState {
     pub fn request(&mut self, frame: u8, tx: bool, latches: Option<[u8; 3]>, now_ms: u64, out: &mut dyn Outputs) -> u64 {
         if latches.is_none() && frame == 0 && !tx {
             self.last_ms = None;
+            self.bytes = None;
             return out.safe();
         }
         self.last_ms = Some(now_ms);
+        self.bytes = Some((frame, tx, latches));
         out.set(frame, tx, latches)
     }
 
     /// The test state ends now (a session start, a fault entry, another management request).
     /// True if one stood.
     pub fn end(&mut self, out: &mut dyn Outputs) -> bool {
+        self.bytes = None;
         if self.last_ms.take().is_some() {
             out.safe();
             true

@@ -129,11 +129,14 @@ struct World {
     /// The ATU latch values of each 5-byte RF_PATH_TEST (0127): PD13, PG2, PG5.
     #[cfg_attr(not(feature = "measurement"), allow(dead_code))]
     rf_latches: Vec<[u8; 3]>,
+    /// SAFETY_STATE 1, a fault holds (6e087db: RF_PATH_TEST 48).
+    #[cfg_attr(not(feature = "measurement"), allow(dead_code))]
+    in_fault: bool,
 }
 
 impl World {
     fn new() -> Self {
-        World { id: Identify { model: b"G7250", mac: [2, 0, 0, 0, 0x72, 0x50], versions: [1, 0, 44, 1, 1], active_level: 1, ..Default::default() }, n: 0, secret: None, p2: false, armed: false, c3_lost: false, prx2_candidates: false, up: Model::default(), config: vec![1, 1, 0], own: OWN, flags: 0, rng_fails: false, sensors_raw: Vec::new(), rf_on: false, rf_log: Vec::new(), rf_latches: Vec::new() }
+        World { id: Identify { model: b"G7250", mac: [2, 0, 0, 0, 0x72, 0x50], versions: [1, 0, 44, 1, 1], active_level: 1, ..Default::default() }, n: 0, secret: None, p2: false, armed: false, c3_lost: false, prx2_candidates: false, up: Model::default(), config: vec![1, 1, 0], own: OWN, flags: 0, rng_fails: false, sensors_raw: Vec::new(), rf_on: false, rf_log: Vec::new(), rf_latches: Vec::new(), in_fault: false }
     }
     fn call(&mut self, srv: &mut Server, src: ([u8; 4], u16), d: &[u8], now: u64) -> Option<(u32, Status, Vec<u8>)> {
         let mut n = self.n;
@@ -171,6 +174,8 @@ impl World {
             sensors_raw: &self.sensors_raw,
             #[cfg(feature = "measurement")]
             rf_path: if self.rf_on { Some(&mut board) } else { None },
+            #[cfg(feature = "measurement")]
+            in_fault: self.in_fault,
             ..common::ctx(now, &self.id, &mut rng, &mut self.up)
         };
         let mut out = [0u8; mgmt::MAX_REPLY];
@@ -2152,6 +2157,66 @@ fn rf_path_test_statuses_test_state_and_its_ends_0125() {
     assert!(!texts.iter().any(|t| t.contains("latches")), "a 2-byte command writes no latch: {texts:?}");
     assert!(texts.iter().all(|t| t.len() <= g7250_safety::logring::TEXT), "every entry whole");
     assert!(w.rf_latches.is_empty() && !s.atu_latches_written());
+}
+
+/// Spec 6e087db and 311fc28: while a fault holds (SAFETY_STATE 1) every RF_PATH_TEST, 2 or 5
+/// bytes, gets 48 and drives nothing, ordered with the flag's 48 after 57, 50 and 58; a test
+/// state is logged at its start and at each change of frame, T/R state or latch values, not at
+/// a renewal with the same bytes.
+#[cfg(feature = "measurement")]
+#[test]
+fn rf_path_test_is_refused_during_a_fault_and_logged_only_at_a_start_or_a_change() {
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    w.rf_on = true;
+    s.network_up(0);
+    w.in_fault = true;
+    for (id, p) in [(10, &[0x41, 0][..]), (11, &[0, 0, 1, 2, 3][..]), (12, &[0, 0][..])] {
+        assert_eq!(authed(&mut w, &mut s, HOST, id, Command::RfPathTest, p, 1000 + 10 * id as u64).0, Status::InvalidConfig, "{p:?} in a fault");
+    }
+    assert!(w.rf_log.is_empty() && w.rf_latches.is_empty() && !s.atu_latches_written() && !s.rf_path_active(), "nothing driven");
+    // 57, 50 and 58 come first.
+    w.p2 = true;
+    assert_eq!(authed(&mut w, &mut s, HOST, 20, Command::RfPathTest, &[0x41, 0], 2000).0, Status::P2SessionRuns);
+    w.p2 = false;
+    w.armed = true;
+    assert_eq!(authed(&mut w, &mut s, HOST, 21, Command::RfPathTest, &[0x41, 0], 2100).0, Status::Armed);
+    w.armed = false;
+    w.up.began = true;
+    assert_eq!(authed(&mut w, &mut s, HOST, 22, Command::RfPathTest, &[0x41, 0], 2200).0, Status::UpdateInProgress);
+    w.up.began = false;
+    w.in_fault = false;
+    // A start logs; renewals with the same bytes do not; a change does; after an end the same
+    // bytes are a start again.
+    let n0 = log_texts(&mut w, &mut s, 2500).iter().filter(|t| t.starts_with("rf-path test")).count();
+    for (id, t) in [(30, 3000), (31, 3500), (32, 4000)] {
+        assert_eq!(authed(&mut w, &mut s, HOST, id, Command::RfPathTest, &[0x41, 0], t).0, Status::Ok);
+    }
+    authed(&mut w, &mut s, HOST, 33, Command::RfPathTest, &[0x41, 1], 4500);
+    authed(&mut w, &mut s, HOST, 34, Command::RfPathTest, &[0x41, 1], 5000);
+    for (id, t) in [(35, 5500), (36, 6000)] {
+        authed(&mut w, &mut s, HOST, id, Command::RfPathTest, &[0, 0, 1, 2, 3], t);
+    }
+    authed(&mut w, &mut s, HOST, 37, Command::RfPathTest, &[0, 0, 1, 2, 4], 6500);
+    authed(&mut w, &mut s, HOST, 38, Command::RfPathTest, &[0, 0], 7000);
+    authed(&mut w, &mut s, HOST, 39, Command::RfPathTest, &[0, 0, 1, 2, 4], 7500);
+    assert_eq!(w.rf_log.iter().filter(|e| e.is_some()).count(), 9, "every renewal drives again");
+    let texts: Vec<String> = log_texts(&mut w, &mut s, 8000).into_iter().filter(|t| t.starts_with("rf-path test")).skip(n0).collect();
+    let src = format!("{}.{}.{}.{}:{}", HOST.0[0], HOST.0[1], HOST.0[2], HOST.0[3], HOST.1);
+    assert_eq!(
+        texts,
+        [
+            format!("rf-path test: frame 0x41 tr 0 source {src}"),
+            format!("rf-path test: frame 0x41 tr 1 source {src}"),
+            format!("rf-path test: frame 0x00 tr 0 source {src}"),
+            "rf-path test latches 0x01 0x02 0x03".to_string(),
+            format!("rf-path test: frame 0x00 tr 0 source {src}"),
+            "rf-path test latches 0x01 0x02 0x04".to_string(),
+            format!("rf-path test: frame 0x00 tr 0 source {src}"),
+            "rf-path test latches 0x01 0x02 0x04".to_string(),
+        ]
+    );
 }
 
 /// 0127 (a): RF_PATH_TEST's 5-byte form, measurement builds only: [frame, T/R state, PD13, PG2,

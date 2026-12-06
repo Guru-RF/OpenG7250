@@ -320,11 +320,14 @@ impl<W: Words> Server<W> {
     /// `RF_PATH_TEST` (0125 (a), 0127 (a); Table A1-2, Annex M, Annex P "Measurement build"):
     /// after the framing group (17: a payload other than 2 or 5 bytes) and authentication, in the
     /// precedence of Table A1-3: 58 during an update, 57 while a P2 session runs, 50 while armed
-    /// or keyed; then 48 while the measurement flag is set, with a T/R state other than 0 or 1,
+    /// or keyed; then 48 while the measurement flag is set, while a fault holds (SAFETY_STATE 1;
+    /// spec 6e087db), with a T/R state other than 0 or 1,
     /// or with a T/R state other than 0 in the 5-byte form; all before any write. A 2-byte command
     /// with frame 0 and T/R state 0 ends the test state; a 5-byte one is always a test state and
     /// writes the ATU latches PD13, PG2, PG5 after chain A, and from then until the next start
-    /// the board refuses every arm (`atu_latches_written`). Each test state is logged (A1.7) as
+    /// the board refuses every arm (`atu_latches_written`). Each test state is logged (A1.7), at
+    /// its start and at each change of frame, T/R state or latch values, not at a renewal with
+    /// the same bytes (spec 311fc28), as
     /// "rf-path test: frame 0x<hh> tr <t> source <address>:<port>"; the 5-byte form's is followed
     /// by the entry "rf-path test latches 0x<hh> 0x<hh> 0x<hh>" (PD13, PG2, PG5: one line would
     /// not fit a log entry's 72 bytes); the end has no line (spec c54361a, f9a9650a). The reply is the
@@ -347,19 +350,24 @@ impl<W: Words> Server<W> {
         if ctx.armed {
             return (Status::Armed, 0);
         }
-        if self.measurement_cap != 0 || tr > 1 || (latches.is_some() && tr != 0) {
+        if self.measurement_cap != 0 || ctx.in_fault || tr > 1 || (latches.is_some() && tr != 0) {
             return (Status::InvalidConfig, 0);
         }
         let Some(out) = ctx.rf_path.as_deref_mut() else { return (Status::UnknownCommand, 0) };
         let (a, b, c, d) = ip(src.0);
+        // A renewal: the same bytes while the test state stands. It drives again and restarts
+        // the 2 s, but is not logged (311fc28).
+        let renewal = self.rf_path_state.current() == Some((frame, tr == 1, latches));
         let t = self.rf_path_state.request(frame, tr == 1, latches, now, out);
-        if latches.is_some() || frame != 0 || tr != 0 {
+        // A 2-byte end (frame 0, T/R 0) is no test state: no line.
+        let starts = latches.is_some() || frame != 0 || tr != 0;
+        if starts && !renewal {
             self.log.push(now, format_args!("rf-path test: frame 0x{frame:02x} tr {tr} source {a}.{b}.{c}.{d}:{}", src.1));
+            if let Some([l0, l1, l2]) = latches {
+                self.log.push(now, format_args!("rf-path test latches 0x{l0:02x} 0x{l1:02x} 0x{l2:02x}"));
+            }
         }
-        if let Some([l0, l1, l2]) = latches {
-            self.atu_latches = true;
-            self.log.push(now, format_args!("rf-path test latches 0x{l0:02x} 0x{l1:02x} 0x{l2:02x}"));
-        }
+        self.atu_latches |= latches.is_some();
         p[..8].copy_from_slice(&t.to_be_bytes());
         (Status::Ok, 8)
     }
