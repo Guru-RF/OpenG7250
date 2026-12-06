@@ -6,7 +6,7 @@
   (`product-handover.md`): 0001–0066 in version 1.0 (tag `spec-v1.0`, 2026-11-21), and 0067–0121
   after it (0067–0071 and 0073–0078 on 2026-11-22, 0072, 0079 and 0080 on 2026-11-23, 0081 and
   0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0121 on 2026-12-05), listed under 1.1 in
-  `spec/CHANGELOG.md`; after 1.1 also 0122 and 0123, accepted by ON8ST on 2026-12-06, listed under "After
+  `spec/CHANGELOG.md`; after 1.1 also 0122–0124, accepted by ON8ST on 2026-12-06, listed under "After
   1.1" (not yet a version). Complete for milestones M1–M5 except for the values that need the radio,
   which are named in Annex P with a safe placeholder each; level 2 (part C) waits for gate G6
   (0011).
@@ -3815,7 +3815,10 @@ whole, MUST NOT enter the DUC FIFO and MUST have no other effect; it is counted 
 `GET_STATS` (`duc_foreign`, Table M-6; B11.1), and its source logged at most once per second
 per source (0074). A host MUST therefore send DUC I&Q from its session socket (0022 §4;
 Annex X1, D24). The G7250 MUST empty the DUC FIFO at every unkey, every session end and every
-takeover, so that a later key never sends stale I&Q (0022 §32). While record `tx` bit 1 or
+takeover, so that a later key never sends stale I&Q (0022 §32). In a measurement build, while its
+measurement flag is set, the flag counts as `tx` bit 4 for the owner's DUC I&Q, under every other
+rule here and in B10.6, and record `tx` bit 4 itself stays 0; when the flag clears, the DUC FIFO
+is emptied (Annex P "Measurement build"; 0124). While record `tx` bit 1 or
 bit 4 is 0, DUC I&Q from the owner MUST also be discarded whole and counted in `GET_STATS` (`duc_not_tx`, Table M-6), and
 `STREAM_STATUS` DUC0 reads not running with reason 2 (TX not implemented) or 14 (TX not
 calibrated) (0039).
@@ -4331,7 +4334,10 @@ to use, a band with no confirmed bit not keyable; P-RF-2 `t_settle` the longest 
 measured on the relay lines plus 10 %, no re-command before settled, a P-RF-2 in the stored set
 used in its place; P-RF-3 in mode 1, `t_rf_off` = 98.75 ms − the `t_settle` in force (provisional or
 from the set), so that B10.5's bound holds, and no key if that is not above 0. Until those checks are done and built in, the measurement build keys
-nothing. Every other
+nothing. While the flag is set, DUC I&Q from the owner is accepted as if `tx` bit 4 were 1 (B10.7),
+under the flag's caps; until P-TIM-2 is set, the underrun time is the `KEYED_TIMEOUT` in force
+(within B10.5's bounds) and the DUC FIFO capacity while keyed is the unkeyed depth of B10.7,
+4800 samples (0124). Every other
 condition of B10.2 and A3.1a, and every limit with a value, stays in force. Bench conditions (the
 operator's): a dummy load rated for the cap on the antenna port in use and one on the other, an
 external wattmeter in line, the operator at the bench, no antenna. A release build answers
@@ -4360,7 +4366,7 @@ Table P-1 — Pending hardware parameters
 | P-SEN-5 | unit | Calibration of the receive signal level in dBm | part C C4 `RX_SENSORS` | HIS-11 | level reported uncalibrated, relative to full scale |
 | P-SEN-6 | unit or board | Conversion of each PA temperature sensor (0–3) and of the PA and supply current sensors from the raw word to m°C and mA; a per-unit offset only if the measurements show one (0102) | Table A3-2 (PA temperature, current), B8 `TLM_PA_TEMP`, `TLM_PA_CURRENT`, `TLM_SUPPLY_CURRENT` | HIS-11 | the registers invalid in `SENSOR_VALID`; the raw words readable (`GET_SENSORS_RAW`, 0098) |
 | P-TIM-1 | board | Delay from the DUC input to the coupler | A3.4c, A3.9a item 6 | HIS-18 | not applicable while TX is disabled |
-| P-TIM-2 | board | DUC FIFO capacity while keyed; exact TX underrun time (within the bounds of B10.5: at least the key latency + 1.25 ms, at most `KEYED_TIMEOUT`) | B10.5, B10.7, B11.7, Annex X1 D8, annex AetherSDR | HIS-18 | not applicable while TX is disabled: part of the freeze rule (group P-TIM), and DUC I&Q is discarded until `tx` bit 4 = 1 (B10.7), so no FIFO capacity is used before it is set |
+| P-TIM-2 | board | DUC FIFO capacity while keyed; exact TX underrun time (within the bounds of B10.5: at least the key latency + 1.25 ms, at most `KEYED_TIMEOUT`) | B10.5, B10.7, B11.7, Annex X1 D8, annex AetherSDR | HIS-18 | not applicable while TX is disabled: part of the freeze rule (group P-TIM), and DUC I&Q is discarded until `tx` bit 4 = 1 (B10.7), so no FIFO capacity is used before it; in a measurement build with the flag set, the provisional values of Annex P "Measurement build" (0124) is set |
 | P-NET-1 | — | Highest SPI clock to the CH394 that works on the radio (datasheet maximum 62 MHz in SPI mode 0 or 3 [CH394], manual V1.2, features list, VERIFIED in [HIS] HIS 40, `6e2208a`; about 17 MHz seen in use on the board, MEDIUM, the safe bound until the board link is measured) | B6, 0004 | HIS-14 | DDC0 rates 48, 96 and 192 ksps; 384 ksps offered only once ≥ 50 MHz is shown |
 | P-NET-2 | — | Whether the CH394 MAC address is unique per unit ([HIS] HIS 40) | A1.5, B3 | HIS-15 | the CH394 value is used as it is, or the fallback of B3.6 when it is not usable (0117) |
 | P-NET-3 | — | Whether the CH394 reports the destination address (unicast, directed or limited broadcast) of a received UDP datagram ([HIS] HIS 40, HIS 90) | B3.9 (Set IP) | HIS-14 | treat every Set IP as unicast or directed broadcast: own subnet only, any source while link-local (B3.9) |

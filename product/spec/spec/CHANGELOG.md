@@ -17,6 +17,11 @@ Editorial:
   stored P-RF-2's when the set holds one, so that B10.5's bound holds (fw's reading) (2026-12-06).
 
 Decisions:
+- 0124 accepted by ON8ST on 2026-12-06 (proposal (a)).
+- 0124 (accepted 2026-12-06): in a measurement build with the flag set, the flag counts as `tx`
+  bit 4 for the owner's DUC I&Q (bit 4 itself stays 0), the FIFO emptied when the flag clears;
+  provisional P-TIM-2: underrun time the `KEYED_TIMEOUT` in force, FIFO capacity the unkeyed depth.
+  B10.7, Annex P "Measurement build", Table P-1 P-TIM-2.
 - 0123 accepted by ON8ST on 2026-12-06 (proposal (a)).
 - 0123 (accepted 2026-12-06): a measurement build holds provisional RF-path values from the unkeyed
   relay checks (P-RF-1's placeholder with the confirmed TX filter bit per band; `t_settle` measured

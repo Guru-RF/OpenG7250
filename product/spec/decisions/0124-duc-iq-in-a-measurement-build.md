@@ -1,6 +1,6 @@
 # 0124 — DUC I&Q in a measurement build
 
-- Status: proposed (2026-12-06), not accepted. From fw's answer on P-TIM-2 in the measurement build
+- Status: accepted (ON8ST, 2026-12-06, "0124 (a)", relayed by the openg7250 session); proposed 2026-12-06. From fw's answer on P-TIM-2 in the measurement build
   (fw/v2-m1, `safety::tx` PROVISIONAL, `p2.rs` duc_iq, `duc_fifo.rs`), asked at the openg7250
   session's request.
 - Date: 2026-12-06
