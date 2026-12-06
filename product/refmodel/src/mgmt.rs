@@ -537,6 +537,10 @@ impl Mgmt {
         if cmd == SET_MEASUREMENT_FLAG && armed_or_keyed {
             return self.send(r, rx, st::ARMED, &[], true, cmd, out);
         }
+        // 0126: a SET_CONFIG while armed or keyed with no item that drops the arm gets 50 and changes nothing
+        if cmd == SET_CONFIG && armed_or_keyed && !drops_arm(payload, &self.conf) {
+            return self.send(r, rx, st::ARMED, &[], true, cmd, out);
+        }
         // 0055: SET_FIRST_SECRET and CHANGE_SECRET write flash too: refused while armed or keyed
         if (is_update(cmd) || cmd == RETURN_TO_STOCK || cmd == ENTER_VENDOR_RECOVERY || is_cal_write(cmd)
             || cmd == SET_FIRST_SECRET || cmd == CHANGE_SECRET)
@@ -1407,6 +1411,32 @@ impl Mgmt {
         r.logf(&format!("configuration changed by {src}"));
         st::OK
     }
+}
+
+/// 0126: a SET_CONFIG payload holding an item that drops the arm itself: any C-3 item (tags 7-10, changed or
+/// not), or a C-1 change of the address or netmask in use (A1.9, 6bf06bc): a change into DHCP mode or of the
+/// gateway alone is none, a change into static mode only with another address or netmask. A C-7 list closes no
+/// arm holder's or keying client's connection here: the model has no level-2 connections (G6).
+fn drops_arm(p: &[u8], c: &Conf) -> bool {
+    let mut i = 0;
+    while i + 2 <= p.len() {
+        let (t, n) = (p[i], p[i + 1] as usize);
+        if i + 2 + n > p.len() {
+            return false;
+        }
+        let v = &p[i + 2..i + 2 + n];
+        let changed = match (t, n) {
+            (7..=10, _) => true,
+            (2, 4) => v != c.addr,
+            (3, 4) => v != c.mask,
+            _ => false,
+        };
+        if changed {
+            return true;
+        }
+        i += 2 + n;
+    }
+    false
 }
 
 /// A SET_CONFIG payload that holds a region (tag 6) other than the one in force.

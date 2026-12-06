@@ -103,6 +103,11 @@ def t_a1_02(ctx: Ctx):
                 ts1, st1 = words(h)
                 ctx.eq("armed and keyed: the other requests leave TX_STATE and TX_ARM_STATE unchanged", (ts1, st1),
                        (ts0, st0))
+                # 0126: a SET_CONFIG among them (no C-3 item, no C-1 address change, no C-7 closure) gets 50
+                r = u.req("SET_CONFIG", C2_ONLY)
+                ctx.eq("armed and keyed: a SET_CONFIG with only C-2 answered 50 (0126)", r["status"] if r else None,
+                       ARMED_ST)
+                ctx.eq("armed and keyed: it leaves TX_STATE and TX_ARM_STATE unchanged", words(h), (ts0, st0))
                 payload = c3_rewrite(get_config(u.c))
                 if payload is None:
                     ctx.check("GET_CONFIG gives the TX time (tag 7)", False, "no tag 7")
@@ -119,6 +124,59 @@ def t_a1_02(ctx: Ctx):
             h.stop()
     ctx.notes.append("'loosens a limit': no management request writes a session limit; the C-3 limits are written by "
                      "SET_CONFIG only (A1.6), judged in the C-3 tests")
+
+
+C2_ONLY = config_tlv((5, b"\x01"))  # the default level (C-2), level 1: the one value of this version
+
+
+@test("T-A1-110", whole=True)  # the C-7 half after G6: a part, no pass until then
+def t_a1_110(ctx: Ctx):
+    """While armed and keyed: a SET_CONFIG with only a C-2 default level gets 50, changes nothing (GET_CONFIG reads
+    the old value; no store write) and leaves TX_STATE and TX_ARM_STATE unchanged; so does one with only a C-7
+    allow-list that closes no connection of the arm holder or of a keying client (level 2, after G6, a part). One with
+    the same C-2 change and a C-3 change unkeys and drops the arm with MAINTENANCE, then writes both and replies 0
+    (A1.9; B2.3 "Flash work"; 0126). Level 1 has one default level, so "the old value" is the value read before."""
+    from .t_details import c3_rewrite
+    from .t_flash import flog, flog_start
+    from .t_mgmt import secret_of
+    from .t_store import get_config
+    from .t_update import updating
+    s = secret_of(ctx)
+    flash = "flash.log" in ctx.endpoint.get("fixtures", [])
+    with Host(ctx.net) as h:
+        o = keyed_owner(ctx, h)
+        try:
+            with updating(ctx, s, restart_at_end=False) as u:
+                conf0 = get_config(u.c)
+                h.keepalive(**dict(o.hp, ptt=True))
+                ts0, st0 = words(h)
+                if flash:
+                    flog_start(ctx)
+                r = u.req("SET_CONFIG", C2_ONLY)
+                ctx.eq("armed and keyed: a SET_CONFIG with only C-2 answered 50", r["status"] if r else None, ARMED_ST)
+                if flash:
+                    w = [e for e in flog(ctx) if e.get("op") in ("erase", "program")]
+                    ctx.eq("it writes nothing to the store (flash.log: no erase or program)", w[:4], [])
+                else:
+                    ctx.part("'no store write' not judged: no flash.log; judged by GET_CONFIG only")
+                ctx.eq("it leaves TX_STATE and TX_ARM_STATE unchanged", words(h), (ts0, st0))
+                ctx.eq("GET_CONFIG reads the old values", get_config(u.c), conf0)
+                payload = c3_rewrite(conf0)
+                if not ctx.check("GET_CONFIG gives the TX time (tag 7)", payload is not None, "no tag 7"):
+                    return
+                queued_pushes(h)  # drain
+                r = u.req("SET_CONFIG", C2_ONLY + payload)
+                pushes = queued_pushes(h)
+                ctx.eq("C-2 with a C-3 change while armed and keyed: answered 0", r["status"] if r else None, 0)
+                drop_order(ctx, "C-2 with a C-3 change", pushes, DROP_MAINTENANCE)
+                conf1 = get_config(u.c)
+                ctx.eq("both written: GET_CONFIG reads the C-2 and the C-3 item sent", (conf1.get(5), conf1.get(7)),
+                       (b"\x01", conf0.get(7)))
+        finally:
+            o.set(ptt=False)
+            o.idle(0.06)
+            h.stop()
+    ctx.part("a C-7 allow-list that closes no connection of the arm holder or of a keying client: level 2, after G6")
 
 
 def plain_owner(h, mode_class: int = 1) -> list:

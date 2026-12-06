@@ -192,6 +192,9 @@ OVERRIDES: dict[str, dict] = {
     "T-A1-24": {"target": "emulator", "also": ["host", "needs-radio"],
                 "notes": ["the RX and MAINTENANCE half runs on the locked image (MAINTENANCE before NOT_CALIBRATED, "
                           "B10.2); 'accepted after confirmation' needs TX unlocked"]},
+    # 0126: the C-2 and C-2 + C-3 halves are level 1 (v1.0); only the C-7 half waits for G6
+    "T-A1-110": {**TXR, "scope": "v1.0",
+                 "notes": ["the C-7 half (an allow-list that closes no connection) needs level 2: after G6, a part"]},
     "T-A1-01": {"needs": ["net.broadcast"]},
     "T-A1-08": {"target": "host", "also": ["emulator"], "needs": ["power.cycle"]},
     "T-A1-18": {"scope": "after-G6"},

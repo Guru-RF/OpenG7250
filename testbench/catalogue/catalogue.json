@@ -3,7 +3,7 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "98769be4",
+  "commit": "091fe51d",
   "sha256_of_inputs": "b455398dd89f823c64c8f37f441e9f171dd088203b4fbe7136f4b653a5b9bfb9"
  },
  "his": {
@@ -2498,13 +2498,17 @@
     "A1.9",
     "B2.3"
    ],
-   "scope": "after-G6",
-   "target": "emulator",
-   "also": [],
+   "scope": "v1.0",
+   "target": "needs-radio",
+   "also": [
+    "host"
+   ],
    "needs": [],
    "pending": [],
    "tx_part": true,
-   "notes": []
+   "notes": [
+    "the C-7 half (an allow-list that closes no connection) needs level 2: after G6, a part"
+   ]
   },
   {
    "id": "T-A1-88",

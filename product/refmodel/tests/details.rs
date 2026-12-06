@@ -913,3 +913,43 @@ fn rf_path_test_0125() {
     assert_eq!(b.req(A, SET_MEASUREMENT_FLAG, &flag).status, st::OK);
     assert_eq!(b.req(A, RF_PATH_TEST, &[0x02, 1]).status, st::INVALID_CONFIG, "under the flag");
 }
+
+#[test]
+fn set_config_while_armed_with_no_item_that_drops_the_arm_0126() {
+    use g7250_refmodel::codes::drop;
+    let mut b = Bench::new(Config::default());
+    b.r.arm.state = 1; // armed (the P2 path is judged in core.rs; here the management side)
+    let conf = b.plain(A, GET_CONFIG, &[]).p;
+    let n = b.r.log.len();
+    // C-2 alone, a gateway alone, a C-7 list (no level-2 connection to close), a change into DHCP mode or into
+    // static mode with the address and netmask in use (A1.9, 6bf06bc): 50, nothing written, arm kept
+    let tag = |t: u8| tlvs(&conf).into_iter().find(|(x, _)| *x == t).expect("in GET_CONFIG").1;
+    let mut same = vec![1, 1, 1, 2, 4];
+    same.extend_from_slice(&tag(2));
+    same.extend_from_slice(&[3, 4]);
+    same.extend_from_slice(&tag(3));
+    for p in [vec![5, 1, 1], vec![4, 4, 10, 0, 0, 1], vec![11, 5, 10, 0, 0, 0, 8], vec![1, 1, 0], same] {
+        assert_eq!(b.req(A, SET_CONFIG, &p).status, st::ARMED, "{p:?}");
+        assert!(b.r.armed(), "{p:?}: the arm kept");
+    }
+    assert_eq!(b.plain(A, GET_CONFIG, &[]).p, conf, "GET_CONFIG unchanged");
+    assert!(!b.r.log[n..].iter().any(|e| e.2.starts_with("configuration changed")), "no write");
+    // an address change drops the arm itself: not refused (A1.9)
+    assert_ne!(b.req(A, SET_CONFIG, &[2, 4, 10, 9, 9, 9]).status, st::ARMED);
+    b.r.arm.state = 1;
+    assert_eq!(b.req(A, SET_CONFIG, &[2, 4, 10, 9, 9, 9]).status, st::ARMED, "the address now in use: no change");
+    let conf = b.plain(A, GET_CONFIG, &[]).p;
+    // C-2 with a C-3 item: the arm drops with MAINTENANCE, then both are written, status 0
+    let tx = b.r.cfg.builtin_tx_time_ms - 1000;
+    let mut p = vec![5, 1, 1, 7, 4];
+    p.extend_from_slice(&tx.to_be_bytes());
+    let r = b.req(A, SET_CONFIG, &p);
+    assert_eq!(r.status, st::OK);
+    assert_eq!((b.r.armed(), b.r.arm.drop), (false, drop::MAINTENANCE));
+    assert_eq!(b.r.persistent_limits[0], tx);
+    let t = tlvs(&b.plain(A, GET_CONFIG, &[]).p);
+    assert!(t.contains(&(5, vec![1])) && t.contains(&(7, tx.to_be_bytes().to_vec())), "{t:?}");
+    // unarmed: C-2 alone is written as before
+    assert_eq!(b.req(A, SET_CONFIG, &[5, 1, 1]).status, st::OK);
+    assert!(b.r.log.iter().last().unwrap().2.starts_with("configuration changed"));
+}
