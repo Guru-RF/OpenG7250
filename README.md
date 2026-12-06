@@ -13,7 +13,7 @@ any part of this project.
 |---|---|---|---|---|
 | [`re/analysis/`](re/analysis/) | RE | — | Own RE work: decryption and Ghidra tooling, findings, memory map, protocol coverage | Present |
 | `re/emu/` | RE | `g7250-emu` | Emulator running the stock Main and Control firmware | Present; merged from `g7250-emu` (tag `emu-v1`) with history; adapted to the umbrella, data pin on `re/analysis`, A–E acceptance passes |
-| `his/` | Gate | `g7250-his` | Hardware-interface spec: hardware facts only | Cleared at `b15138a` by gate review 14 (`34d8b6a`, `18bbba4d`, diff check `b723d0d` on `gate/review-2`; reviews 12 and 13 on the same branch; reviews 1–10 in [re/analysis/docs/](re/analysis/docs/his-gate-review-10.md)); product side may read. Merged from `g7250-his` (tag `his-draft0`) with history |
+| `his/` | Gate | `g7250-his` | Hardware-interface spec: hardware facts only | Cleared at `1a0f173` by gate review 15 (`73b4b369`, diff check `8ac6fc3a` on `gate/review-2`; reviews 12 to 14 on the same branch; reviews 1–10 in [re/analysis/docs/](re/analysis/docs/his-gate-review-10.md)); product side may read. Merged from `g7250-his` (tag `his-draft0`) with history |
 | `product/spec/` | Product | `g7250-spec` | Network interface spec based on the public OpenHPSDR protocols; details in `product/spec/` | Present (skeleton); content follows in a separate PR |
 | `product/firmware/` | Product | `g7250-firmware` | New firmware, starting with a headless Main for AetherSDR | Later; never checked out in an RE work tree |
 | `testbench/` | Shared | — | Automated test framework and design of the HIL test bench | Planned in the tree; written from `product/spec/` and `his/` only |

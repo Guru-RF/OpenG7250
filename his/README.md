@@ -26,10 +26,11 @@ else exists yet, that the fact rests on disassembly.
 ## Status
 
 Imported from the former `g7250-his` repository (tag `his-draft0`). **Cleared at
-b15138a by gate review 14** (HIS 90's radio check for SPI1 chain B; HIS 85 SPI1
-chain A's bit order, latch edge, idle level and shared lines, with HIS 90's row;
-reviews 34d8b6a and 18bbba4d, diff check b723d0d on the gate's branch
-`gate/review-2`, where review 13 (HIS 85 PTT on PH6; HIS 40 against CH394DS1
+1a0f173 by gate review 15** (HIS 85 the ATU latches PD13, PG2, PG5: data bus,
+latch edge, fields, bank wiring order and relay safety, with HIS 90's row; review
+73b4b369, diff check 8ac6fc3a on the gate's branch `gate/review-2`, where review
+14 (SPI1 chain B's radio check; chain A's bit order, latch edge, idle level and
+shared lines, b15138a) and review 13 (HIS 85 PTT on PH6; HIS 40 against CH394DS1
 V1.2, 13c95b3) and review 12 (HIS 85 "Keying: lines, levels and constraints",
 4f058e5) are too); earlier reviews in `re/analysis/docs/his-gate-review-2.md` to
 `his-gate-review-10.md`, kept on the RE side. The product side may read `his/` at
