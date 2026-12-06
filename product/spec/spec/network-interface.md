@@ -1004,7 +1004,10 @@ A1.10 **Security on a LAN** (0008, Security):
   addition to the per-source limit, the G7250 MUST send at most 100 management replies per
   second in total, of these at most 50 identification replies per second, and of those at
   most 10 per second to sources outside the radio's own subnet. Requests above a cap are
-  dropped without reply and counted (`mg_cap_drop`, Table M-6). A flood can therefore delay management
+  dropped without reply and counted (`mg_cap_drop`, Table M-6). Every limit counts replies sent:
+  a request dropped by one limit takes no place under the others, so an identification request
+  dropped by the 50 per second cap does not count toward the 100. Each dropped request is counted
+  once, in `mg_rate_drop` when the per-source limit drops it, otherwise in `mg_cap_drop`. A flood can therefore delay management
   for other hosts; it cannot touch TX (A1.9, A3.10).
 - **Authentication-failure limit and status 34** (0022 §73 item 21). After 5 authentication
   failures (status 33) from one source IP address within 10 s, every authenticated request

@@ -31,6 +31,10 @@ Editorial:
   command restarts the 2 s like a 2-byte one; the arm refusal lasts until any reset, also under the
   flag; the log line is fixed as `rf-path test: frame 0x<hh> tr <t> source <address>:<port>`, a
   5-byte one ending ` latches 0x<hh> 0x<hh> 0x<hh>` (fw's and ctl's questions) (2026-12-06).
+- A1.10 "Total reply caps": each limit counts replies sent, so a request one limit drops takes no
+  place under the others (an identification request dropped by the 50 per second cap does not
+  count toward the 100); a dropped request is counted once, in `mg_rate_drop` for the per-source
+  limit, otherwise in `mg_cap_drop` (fw-m2's question on T-A1-42) (2026-12-06).
 
 Decisions:
 - 0127 accepted by ON8ST on 2026-12-06 (proposal (a), both questions).
