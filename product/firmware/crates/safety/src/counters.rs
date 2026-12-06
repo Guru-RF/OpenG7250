@@ -136,6 +136,9 @@ mod tests {
         assert_eq!(Counters::newest(&torn, &torn), None);
         // Wrap-around of the sequence.
         assert_eq!(Counters::newest(&c.encode(u32::MAX), &d.encode(0)).map(|n| n.0), Some(1));
+        // Equal sequences (boundary mutation, m4-plan H1): neither is newer, slot 0 is taken, so
+        // the next write goes to slot 1 and leaves it.
+        assert_eq!(Counters::newest(&c.encode(9), &d.encode(9)), Some((0, 9, c)));
     }
 
     #[test]
