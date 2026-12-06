@@ -47,6 +47,10 @@ not hardware evidence.
   bit layout is the W5500's: bit 7 reset, bit 6 mode source, bits 5–3 mode,
   bit 2 duplex, bit 1 speed, bit 0 link (CH394DS1 V1.2, §7.1.15, table 7-6,
   pp13–14; VERIFIED, datasheet; the W5500 side is our comparison).
+- **Port unreachable:** GINT bit 6 (UNREACH, RW1Z, enabled by GINTE bit 6);
+  the address in UNIP 0x0028–0x002B and the port in UNPORT 0x002C–0x002D, both
+  read-only, as on the W5500 (CH394DS1 V1.2, §7.1.7 table 7-2 pp11–12,
+  §7.1.13–7.1.14 p13; VERIFIED, datasheet; the W5500 side is our comparison).
 - **INT# pull-up (F2-Q4):** a board pull-up on PC13 is not known; use the
   MCU's internal pull-up unless one is found (`90-needs-hardware.md`).
 - **Destination address of a received UDP datagram (F2-Q5):** the 8-byte
