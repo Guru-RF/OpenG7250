@@ -786,6 +786,13 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     // SAFETY: init_at writes every field of the server.
     let server = unsafe { SERVER.init_in_place(|p| Server::init_at(p, log)) };
     server.network_up(Instant::now().as_millis());
+    // A measurement build logs its kind and check 0.7's values once per start, for ctl's
+    // preflight (provisional_rf::start_lines; FORBID text, never in a release).
+    #[cfg(feature = "measurement")]
+    for l in g7250_radio::provisional_rf::start_lines() {
+        println!("app: {}", l.as_str());
+        server.log.push(Instant::now().as_millis(), format_args!("{}", l.as_str()));
+    }
     mgmt.identify.mac = mac;
     // The first TX path check, from the boot stage's start (A3.6b; 0066 addendum: <= 100 ms).
     let first = crate::TX_CHECK_FIRST_US.load(core::sync::atomic::Ordering::Relaxed);

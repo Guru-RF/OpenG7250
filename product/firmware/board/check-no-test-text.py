@@ -21,7 +21,7 @@ import struct
 import sys
 
 MARK = b"TEST "
-FORBID = [b"compaction (forced)", b"measurement flag", b"RF path test", b"rf-path test", b"ATU latches written"]  # 0125, 0127: RF_PATH_TEST
+FORBID = [b"compaction (forced)", b"measurement flag", b"RF path test", b"rf-path test", b"ATU latches written", b"measurement build:"]  # 0125, 0127: RF_PATH_TEST; a measurement build's start lines (provisional_rf::start_lines)
 TEST_FEATURES = ("test-compact-at-start", "test-fill-store", "prx2-candidate")
 CFG = re.compile(r'#\[cfg\(|\bcfg!\(')
 FEATURE = re.compile(r'feature\s*=\s*"([a-z0-9-]+)"')
