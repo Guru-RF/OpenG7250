@@ -215,5 +215,32 @@ class Batch3(unittest.TestCase):
         self.assertEqual(self.notes("T-B10-39", False), [])
 
 
+class Batch4(unittest.TestCase):
+    """T-B10-50, -51 and -53 (the emulator counterparts) keyed where an arm is possible (the route, or TX unlocked),
+    and a skip with the M4 reason where it is not, as before."""
+
+    def test_on_the_route(self):
+        from testbench import core
+        for tid in ("T-B10-50", "T-B10-51", "T-B10-53"):
+            self.assertTrue(getattr(core.REGISTRY[tid], "on_route", False), tid)
+
+    def test_no_arm_is_the_m4_skip_as_before(self):
+        from testbench import t_emu_b10 as e
+        from testbench.core import Skip
+        from testbench import t_m3_atu
+
+        class O:
+            def __init__(self, *a):
+                self.hp = {}
+
+            def setup(self, *a, **k):
+                raise Blocked("pending")
+        with mock.patch.object(t_m3_atu, "Owner", O):
+            with self.assertRaises(Skip) as cm:
+                e.keyed_owner(ctx_for(False), mock.Mock(), e.WHAT_53)
+        self.assertIn(e.M4, str(cm.exception))
+        self.assertTrue(str(cm.exception).startswith(e.WHAT_53))
+
+
 if __name__ == "__main__":
     unittest.main()

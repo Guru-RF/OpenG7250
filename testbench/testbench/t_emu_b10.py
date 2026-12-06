@@ -8,9 +8,11 @@ GPL-3.0-or-later, (c) 2026 ON8ST.
 """
 from __future__ import annotations
 
-from .core import Ctx, Skip, test
-from .p2 import PORT_DUC, Host
-from .t_emu_a3 import CONTROL, M4, arm, key_log_on, no_send, ptt_edge, release, tx_path, up
+from .core import Blocked, Ctx, Skip, test
+from .p2 import KEYED_TIMEOUT, PORT_DISC, PORT_DUC, TX_ARM_STATE, TX_STATE, Host, general, value
+from .t_atu import F_TX, read
+from .t_cw import on_route
+from .t_emu_a3 import CONTROL, M4, RX_TR, arm, key_log_on, no_send, ptt_edge, release, tr_levels, tx_path, up
 
 NO_MODE_CLASS = 9  # TX_ARM_STATE reject reason [15:8] (Table B8-3)
 SR_RATE, SR_SIZE, SR_TX_NOT_CALIBRATED = 3, 4, 14  # STREAM_STATUS reasons (Table B8-3)
@@ -34,20 +36,145 @@ def t_b10_e01(ctx: Ctx):
     ctx.part(CONTROL)
 
 
+def keyed_owner(ctx, h: Host, what: str, mode_class: int = 1, cw_opts: int = 0):
+    """An armed owner on DUC0 = F_TX (t_m3_atu.Owner: on the measurement-build route the flag is set first). Where no
+    arm is possible (TX locked, no route: the emulator before M4) the test is a skip with what it needs, as before."""
+    from .t_m3_atu import Owner
+    o = Owner(ctx, h)
+    o.hp = dict(duc0_hz=F_TX)
+    try:
+        o.setup(mode_class, cw_opts=cw_opts)
+    except Blocked:
+        raise Skip(f"{what}: {M4}")
+    return o
+
+
+def keyed(h: Host) -> int | None:
+    ts = read(h, TX_STATE)
+    return None if ts is None else ts & 1
+
+
+def tr_now(ctx) -> dict:
+    return tr_levels(ctx.fixture("hw.observe") or {})
+
+
+TX_TR = {k: 1 - v for k, v in RX_TR.items()}
+WHAT_50 = "SEND released at KEYED_TIMEOUT and after the TX IQ underrun, the arm kept"
+
+
 @test("T-B10-50")
+@on_route
 def t_b10_e02(ctx: Ctx):
     """B10.5: keyed with no High Priority packet, SEND is released at KEYED_TIMEOUT (500 ms, then a written 100 ms)
     within the tolerance of B10.5 and the arm is kept; with DUC I&Q stopped, SEND is released after the underrun time.
-    Every half needs a key."""
-    raise Skip("SEND released at KEYED_TIMEOUT and after the TX IQ underrun, the arm kept: " + M4)
+    Every half needs a key. Judged by key.log (the last High Priority arrival and the key change), the register
+    answers and hw.observe; the host's DUC I&Q goes on while the High Priority packets stop, so the underrun does not
+    come first."""
+    from .t_b10_more import route_kt, underrun_us
+    from .t_cw import read_all
+    ctx.need("hw.observe")
+    ctx.need("key.log")
+    for kt in (500, 100):
+        label = f"KEYED_TIMEOUT {kt}"
+        with Host(ctx.net) as h:
+            o = keyed_owner(ctx, h, WHAT_50)
+            try:
+                if kt != 500:
+                    ctx.eq(f"{label} written", value(h.write([(KEYED_TIMEOUT, kt)]), KEYED_TIMEOUT), kt)
+                ctx.fixture("key.log", action="start")
+                o.set(ptt=True)
+                o.idle(0.1)
+                ctx.eq(f"{label}: keyed first (TX_STATE bit 0)", keyed(h), 1)
+                h.recv(kt / 1000 + 0.25)  # no High Priority packet; the I&Q feed goes on
+                rep = read_all(ctx)
+                last = max((e["t_us"] for e in rep["hp"]), default=None)
+                offs = [e["t_us"] for e in rep["key"] if not e.get("on") and last is not None and e["t_us"] >= last]
+                d = (offs[0] - last) / 1000 if offs else None
+                ctx.check(f"{label}: SEND released {kt} to {kt + 10} ms after the last High Priority packet (key.log)",
+                          d is not None and kt <= d <= kt + 10, f"{d} ms")
+                ctx.eq(f"{label}: unkeyed (TX_STATE bit 0)", keyed(h), 0)
+                ctx.eq(f"{label}: the arm kept (TX_ARM_STATE 1)", (read(h, TX_ARM_STATE) or 0) & 0xF, 1)
+                ctx.eq(f"{label}: the T/R lines back at their RX levels (hw.observe)", tr_now(ctx), RX_TR)
+            finally:
+                o.set(ptt=False)
+                o.idle(0.06)
+                h.stop()
+    with Host(ctx.net) as h:
+        o = keyed_owner(ctx, h, WHAT_50)
+        route_kt(ctx, h, "the underrun")
+        u = underrun_us(ctx)
+        try:
+            o.set(ptt=True)
+            o.idle(0.1)
+            ctx.eq("the underrun: keyed first, with DUC I&Q (TX_STATE bit 0)", keyed(h), 1)
+            t0 = (ctx.fixture("key.log", action="start") or {}).get("t_us")
+            h.mute()  # the DUC I&Q stops; the High Priority packets go on
+            o.idle(u / 1e6 + 0.15)
+            rep = read_all(ctx)
+            offs = [e["t_us"] for e in rep["key"] if not e.get("on")]
+            d = (offs[0] - t0) / 1000 if offs and t0 is not None else None
+            # B10.5 counts the underrun from an empty FIFO: what it still holds at the stop (P-TIM-2's capacity, pending;
+            # 4800 samples, 25 ms, provisional on the route) comes first. So: not before the underrun time, and within
+            # the window waited
+            ctx.check(f"DUC I&Q stopped: SEND released after the underrun time ({u / 1000:g} ms), within the "
+                      f"{u / 1000 + 150:g} ms waited (key.log, from the stop)",
+                      d is not None and u / 1000 <= d <= u / 1000 + 150, f"{d} ms after the stop")
+            ts = read(h, TX_STATE)
+            ctx.eq("the underrun: unkeyed, reason 3", None if ts is None else (ts & 1, ts >> 16 & 0xFF), (0, 3))
+            ctx.eq("the underrun: the arm kept (TX_ARM_STATE 1)", (read(h, TX_ARM_STATE) or 0) & 0xF, 1)
+        finally:
+            o.set(ptt=False)
+            o.idle(0.06)
+            h.stop()
+
+
+WHAT_51 = "the T/R relay and SEND following key.log with break-in, and a PTT edge keying with break-in clear"
 
 
 @test("T-B10-51")
+@on_route
 def t_b10_e03(ctx: Ctx):
     """B10.5b: with CW and break-in, the T/R relay and SEND follow key.log (asserted before the first element, held
-    through the hang delay, released after it); with break-in clear, a PTT edge keys. Every half needs a key."""
-    raise Skip("the T/R relay and SEND following key.log with break-in, and a PTT edge keying with break-in clear: "
-               + M4)
+    through the hang delay, released after it); with break-in clear, a PTT edge keys. Every half needs a key. Judged
+    by key.log, the register answers and hw.observe's T/R lines."""
+    from .t_cw import DOT, HANG_MS, IAMBIC, Cw
+    ctx.need("hw.observe")
+    ctx.need("key.log")
+    with Host(ctx.net) as h:
+        cw = Cw(ctx, h)
+        try:
+            cw.setup(IAMBIC, 20)
+        except Blocked:
+            raise Skip(f"{WHAT_51}: {M4}")
+        try:
+            log = cw.play([(0, DOT), (30, 0)], 200)  # one dot; the log ends inside the 500 ms hang delay
+            ctx.check("break-in: the dot keyed (key.log: a key-on, the T/R lines out of RX and the bias up before it)",
+                      bool(log.marks) or log.open is not None, f"{log.key}")
+            ctx.eq("in the hang delay: still transmitting (TX_STATE bit 0)", keyed(h), 1)
+            if log.rf is not None:
+                # the reference model: its hw.observe T/R lines follow RF on (a notional picture), so the relay is
+                # judged from its rf.log "tr" events, which follow the relay itself (A3.9a, A3.4d)
+                tr = [e["value"] for e in log.rf if e["kind"] == "tr"]
+                ctx.check("in the hang delay: the T/R relay held at TX since the dot (rf.log tr: 1, no 0 after it)",
+                          bool(tr) and tr[-1] == 1 and 0 not in tr[tr.index(1):], f"tr events {tr}")
+            else:
+                ctx.eq("in the hang delay: the T/R lines held at their TX levels (hw.observe)", tr_now(ctx), TX_TR)
+            cw.idle(HANG_MS / 1000 + 0.1)
+            ctx.eq("after the hang delay: not transmitting (TX_STATE bit 0)", keyed(h), 0)
+            ctx.eq("after the hang delay: the T/R lines back at their RX levels (hw.observe)", tr_now(ctx), RX_TR)
+        finally:
+            h.stop()
+    with Host(ctx.net) as h:
+        o = keyed_owner(ctx, h, WHAT_51, mode_class=2, cw_opts=0)  # CW, break-in clear
+        try:
+            o.set(ptt=True)
+            o.idle(0.1)
+            ctx.eq("break-in clear: a PTT edge keys (TX_STATE bit 0)", keyed(h), 1)
+            ctx.eq("break-in clear: the T/R lines at their TX levels (hw.observe)", tr_now(ctx), TX_TR)
+        finally:
+            o.set(ptt=False)
+            o.idle(0.06)
+            h.stop()
 
 
 @test("T-B10-52", whole=True)  # the keyed half is an M4 part: no pass until it lights up
@@ -80,9 +207,44 @@ def t_b10_e04(ctx: Ctx):
     ctx.part(CONTROL)
 
 
+WHAT_53 = "PA enable cleared while keyed releases SEND (reason 7), and nothing until a new edge after it is set again"
+
+
 @test("T-B10-53")
+@on_route
 def t_b10_e05(ctx: Ctx):
     """B10.10: clearing General byte 58 bit 0 while keyed releases SEND (TX_STATE reason 7, the arm kept); setting it
-    again asserts nothing until a new 0 -> 1 request. Every half starts from a key."""
-    raise Skip("PA enable cleared while keyed releases SEND (reason 7), and nothing until a new edge after it is set "
-               "again: " + M4)
+    again asserts nothing until a new 0 -> 1 request. Every half starts from a key. Judged by key.log, the register
+    answers and hw.observe."""
+    from .t_cw import read_all
+    ctx.need("hw.observe")
+    ctx.need("key.log")
+    with Host(ctx.net) as h:
+        o = keyed_owner(ctx, h, WHAT_53)
+        try:
+            o.set(ptt=True)
+            o.idle(0.1)
+            ctx.eq("keyed first (TX_STATE bit 0)", keyed(h), 1)
+            ctx.fixture("key.log", action="start")
+            h.send(PORT_DISC, general(pa=False))
+            o.idle(0.1)
+            ts = read(h, TX_STATE)
+            ctx.eq("PA enable cleared while keyed: unkeyed, reason 7", None if ts is None else (ts & 1, ts >> 16 & 0xFF),
+                   (0, 7))
+            ctx.eq("the arm kept (TX_ARM_STATE 1)", (read(h, TX_ARM_STATE) or 0) & 0xF, 1)
+            ctx.eq("the T/R lines at their RX levels (hw.observe)", tr_now(ctx), RX_TR)
+            h.send(PORT_DISC, general(pa=True))
+            o.idle(0.15)
+            ctx.eq("PA enable set again, PTT still 1: not keyed (TX_STATE bit 0)", keyed(h), 0)
+            rep = read_all(ctx)
+            ctx.eq("key.log: SEND released once and nothing asserted since", [bool(e.get("on")) for e in rep["key"]],
+                   [False])
+            o.set(ptt=False)
+            o.idle(0.05)
+            o.set(ptt=True)
+            o.idle(0.1)
+            ctx.eq("a new 0 -> 1 edge: keyed (TX_STATE bit 0)", keyed(h), 1)
+        finally:
+            o.set(ptt=False)
+            o.idle(0.06)
+            h.stop()
