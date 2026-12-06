@@ -4149,7 +4149,7 @@ Table M-1 — Payloads of the management commands
 | `CLEAR_CALIBRATION` 0x0062 | empty | empty |
 | `GET_SENSORS_RAW` 0x0063 | empty | uptime of the reply (u32, ms), entry count (u8), then per entry: kind (u8: 0 forward power, 1 reverse power, 2 PA temperature, 3 supply voltage, 4 supply current, 5 PA current, 6 exciter power), index within the kind (u8), raw word as read (u16), read time (u32, ms of uptime); every sensor the hardware has (HIS-11), calibrated or not, the words the safety core reads; a sensor with no reading yet is left out; reading changes nothing (0098) |
 | `SET_MEASUREMENT_FLAG` 0x0070 | power cap (u32, mW PEP), drive cap (u8, 0–255); a power cap of 0 clears the flag | power cap in force (u32, mW; 0 with no flag), drive cap in force (u8) |
-| `RF_PATH_TEST` 0x0071 | chain A frame (u8, bits 0–7), T/R state (u8: 0 receive levels, 1 transmit levels of [HIS] HIS 85); frame 0 with state 0 ends the test state; the 5-byte form adds one value each (u8) for the ATU latches PD13, PG2 and PG5, in that order, with T/R state 0 (0127) | uptime at which the outputs changed (u64, µs) |
+| `RF_PATH_TEST` 0x0071 | chain A frame (u8, bits 0–7), T/R state (u8: 0 receive levels, 1 transmit levels of [HIS] HIS 85); a 2-byte command with frame 0 and state 0 ends the test state; the 5-byte form adds one value each (u8) for the ATU latches PD13, PG2 and PG5, in that order, with T/R state 0, and never ends the test state (0127) | uptime at which the outputs changed (u64, µs) |
 
 Table M-2 — `IDENTIFY` TLVs (A1.5 items I-1 to I-6)
 
@@ -4358,15 +4358,19 @@ under the flag's caps; until P-TIM-2 is set, the underrun time is the `KEYED_TIM
 `RF_PATH_TEST` (Table A1-2; 0125): it latches a chain A frame with PA10 enabled and sets the T/R
 lines to their receive or transmit levels, unkeyed, with PB14 held low for the whole test state
 (drive and bias at VrefL). The test state ends, and every output of Table A3-6b returns to its safe
-level (PB14 released last), on frame 0 with T/R state 0, 2 s after the last `RF_PATH_TEST`, at any
+level (PB14 released last), on a 2-byte command with frame 0 and T/R state 0, 2 s after the last `RF_PATH_TEST`, at any
 session start, fault entry or reset, and at any management request other than `RF_PATH_TEST`,
 `GET_CHALLENGE` and the reads (so a renewal, challenge then command, keeps it; `END_WRITE_SESSION`
-ends it). Each test state is logged with its frame, T/R state and source (A1.7). Its 5-byte form
-(0127), with T/R state 0 only, also writes the ATU latches PD13, PG2 and PG5, one strobe pulse each
+ends it). Each test state is logged (A1.7) as `rf-path test: frame 0x<hh> tr <t> source <address>:<port>`,
+the frame in two hex digits and `<t>` the T/R state. Its 5-byte form (0127), with T/R state 0
+only, is always a test state, its frame 0 included, and never ends one; its log line ends with
+` latches 0x<hh> 0x<hh> 0x<hh>` (PD13, PG2, PG5). Each 5-byte command, like a 2-byte one, latches
+chain A again and restarts the 2 s; it also writes the ATU latches PD13, PG2 and PG5, one strobe pulse each
 after chain A, for the latch checks of protocol 0.7 (P-ATU-1, P-ANT-1). No safe latch value is
 known, so none is restored: when the test state ends the latches keep the last value written, their
-strobes are held inactive again, `ATU_STATE` reads 5, and until the next start every arm is rejected
-with `NOT_CALIBRATED`. The latches keep their content over a reset without power loss, so the bench
+strobes are held inactive again, `ATU_STATE` reads 5, and until the next start (a reset of any kind;
+not a session start or the end of the test state) every arm is rejected with `NOT_CALIBRATED`,
+also while the measurement flag is set. The latches keep their content over a reset without power loss, so the bench
 removes the power before any keyed step after a 5-byte command (the operator's rule; the log of A1.7
 shows the write). Bench: nothing connected to the rear SEND, TUNER and ALC contacts, except that
 during a test state a passive probe of at least 1 MΩ against the chassis may watch SEND, and, only
