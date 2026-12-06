@@ -2028,6 +2028,12 @@ namespace Antmicro.Renode.Peripherals.SPI
                     }
                     case "netlog": return NetLogCommand(w);
                     case "ethlog": return EthLogCommand(w);
+                    case "unreach":      // icmp.unreach: "unreach a.b.c.d port"
+                    {
+                        if(w.Length != 3) return "err unreach a.b.c.d port";
+                        var r = Call(Ch394(), "UnreachRaise", w[1], int.Parse(w[2], CultureInfo.InvariantCulture));
+                        return r == null ? "err no CH394" : r.StartsWith("err") ? r : "ok " + r;
+                    }
                     case "ipconflict":
                     {
                         var r = Call(Ch394(), "ConflictRaise");

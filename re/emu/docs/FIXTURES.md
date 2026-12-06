@@ -416,6 +416,17 @@ answers "fixture not offered: <name>".
   kept across power cycles for the test's emulator; the running SHAR is not changed. The endpoint's radio.mac stays
   the runner's built-in MAC (what the image then uses is for the bench to judge). T-EMU-70.
 
+## `icmp.unreach`
+
+- Arguments: `port` (0..65535), `ip` (a.b.c.d; default hosts[0]'s address, the bench's first host), the format's
+  shape (B11.10).
+- Answer: `{}`.
+- Refusals: "port 0..65535, ip a.b.c.d (default hosts[0])"; "emulator not ready"; the emulator's own text.
+- Limits: Limit: the CH394 model sets UIPR (0x0028..0x002B) to the address, UPORTR (0x002C..0x002D) to the port and
+  IR bit 6 (UNREACH) now, raising INT# where IMR enables it; no datagram is involved. The addresses and the bit are the
+  W5500 register map, which the CH394 follows (his/40); CH394DS1 V1.2 §7.1.7 (GINT UNREACH, UNIP, UNPORT) not yet
+  checked against them. T-EMU-71.
+
 ## `vendor.install`
 
 - Arguments: none (format section 4, the reference model's shape).

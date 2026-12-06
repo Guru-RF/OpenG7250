@@ -34,6 +34,7 @@
 //     without FCS or padding; the RX length's byte order and that it counts the frame alone
 //     (G7250_MACRAW_LEN_HEADER=1 adds the 2 header bytes, as the W5500 counts it); every frame
 //     taken with no filter bit set.
+//   - icmp.unreach (B11.10, 2026-12-06): UIPR, UPORTR and IR bit 6 (UNREACH) set now (W5500 map; UnreachRaise)
 //   - ip.conflict (format v1.6): raise sets IR bit 7 (CONFLICT, IP_CONFLI) now; frames of type 12
 //     (arp.peer with auto on) set it on arrival when their ARP sender IP is the chip's non-zero
 //     SIPR (the trigger is an emulator assumption: CH394DS1 V1.2 §7.1.7 does not say which frames)
@@ -710,6 +711,29 @@ namespace Antmicro.Renode.Peripherals.SPI
                 EthRecord("to_radio", p, 9, len);
             }
             UpdateIrq();
+        }
+
+        // icmp.unreach (B11.10, 2026-12-06): the chip reports an ICMP port unreachable now, as if the host at ip:port had
+        // answered a datagram with one: UIPR (0x0028..0x002B) the host's address, UPORTR (0x002C..0x002D) the port, IR
+        // bit 6 (UNREACH) set. The addresses and the bit are the W5500 register map, which the CH394 follows (his/40);
+        // CH394DS1 V1.2 §7.1.7 (GINT UNREACH, UNIP, UNPORT) not yet checked against them.
+        public string UnreachRaise(string ip, int port)
+        {
+            var p = ip.Split('.');
+            if(p.Length != 4 || port < 0 || port > 65535) return "err ip a.b.c.d, port 0..65535";
+            var b = new byte[4];
+            for(int i = 0; i < 4; i++) if(!byte.TryParse(p[i], out b[i])) return "err ip a.b.c.d, port 0..65535";
+            bool was;
+            lock(sync)
+            {
+                was = (common[0x15] & 0x40) != 0;
+                Array.Copy(b, 0, common, 0x28, 4);
+                common[0x2C] = (byte)(port >> 8); common[0x2D] = (byte)port;
+                common[0x15] |= 0x40;
+            }
+            UpdateIrq();
+            this.Log(LogLevel.Info, "CH394: ICMP port unreachable for {0}:{1} raised by the bench", ip, port);
+            return "{\"t_us\": " + NowUs() + ", \"already_set\": " + (was ? "true" : "false") + "}";
         }
 
         // ip.conflict raise (format v1.6): IR bit 7 (CONFLICT) set now

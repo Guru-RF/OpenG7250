@@ -636,6 +636,19 @@
     "eth.log"
    ],
    "timeout_s": 120
+  },
+  {
+   "id": "T-EMU-71",
+   "title": "icmp.unreach: the CH394 reports an ICMP port unreachable (IR bit 6, UIPR, UPORTR); the default address hosts[0]; bad arguments refused",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "icmp.unreach"
+   ],
+   "timeout_s": 60
   }
  ]
 }

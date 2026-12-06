@@ -94,6 +94,8 @@ static void wr16(uint16_t a, uint8_t bsb, uint16_t v) { uint8_t b[2] = { (uint8_
  *   FY        one MACRAW frame read from socket 0 (none: zeros) -> RX_RSR before, the 2-byte length
  *             header, ethertype << 16 | ARP op, ARP sender IP
  *   FZ        IR (0x15), then its bit 7 (CONFLICT) cleared -> IR before, IR after
+ *   Fq        IR (0x15), UIPR (0x28..0x2B), UPORTR (0x2C..0x2D), then IR bit 6 (UNREACH) cleared
+ *             (T-EMU-71: icmp.unreach) -> IR before, UIPR, UPORTR, IR after
  *   FU        UsageFault enabled (SHCSR USGFAULTENA) -> SHCSR
  *   FU b      BusFault enabled (SHCSR BUSFAULTENA) -> SHCSR
  *   FU r n    the store's protected read (fw 57aaf42): CCR BFHFNMIGN set, FAULTMASK set, SR1's errors and CFSR
@@ -227,6 +229,17 @@ static void ext_arm(void)
 
 static uint16_t command(uint8_t *d, uint16_t len)
 {
+    if(d[1] == 'q')
+    {
+        uint8_t ir = rd8(0x0015, 0), u[6];
+        rd(0x0028, 0, u, 6);
+        wr8(0x0015, 0, 0x40);                 // UNREACH: write 1 to clear
+        put_be(&d[2], ir);
+        put_be(&d[6], ((uint32_t)u[0] << 24) | ((uint32_t)u[1] << 16) | ((uint32_t)u[2] << 8) | u[3]);
+        put_be(&d[10], ((uint32_t)u[4] << 8) | u[5]);
+        put_be(&d[14], rd8(0x0015, 0));
+        return 18;
+    }
     if(d[1] == 'Y')
     {
         uint16_t rsr = rd16(0x0026, 1), hl = 0;

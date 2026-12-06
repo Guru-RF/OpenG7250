@@ -2396,6 +2396,46 @@ def run_test(tid, ep):
                 check("link.set 0: down at once, no answer", d.get("ok") and down is None, "%s %s" % (d, down)),
                 check("link.set 100 from down: up at once (no renegotiation wait), answered within 1 s of radio time",
                       u.get("ok") and t2 is not None and t3 is not None and t3 - t2 < 1_000_000, "%s %s %s" % (u, t2, t3))]
+    if tid == "T-EMU-71":
+        # icmp.unreach (B11.10, 2026-12-06, the format's shape): the CH394 reports an ICMP port unreachable now: IR bit 6
+        # (UNREACH), UIPR the host's address, UPORTR the port (W5500 map). net_test Fq reads them and clears the bit.
+        # Without ip: hosts[0]'s address. Bad arguments refused.
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 37))
+
+        def cmd(payload, wait=30.0):
+            sk.settimeout(2.0)
+            t0 = time.time()
+            while time.time() - t0 < wait:
+                sk.sendto(payload, addr(c))
+                try:
+                    d = sk.recv(2048)
+                except socket.timeout:
+                    continue
+                if d[:2] == payload[:2]:
+                    return d
+            return None
+
+        def words(d):
+            return tuple(int.from_bytes(d[i:i + 4], "big") for i in range(2, len(d) - 3, 4)) if d else ()
+
+        def ip32(ip):
+            return int.from_bytes(bytes(int(x) for x in ip.split(".")), "big")
+        q0 = words(cmd(b"Fq"))
+        u1 = ctl.op("icmp.unreach", port=50001, ip="10.20.30.40")
+        q1 = words(cmd(b"Fq"))
+        u2 = ctl.op("icmp.unreach", port=1025)
+        q2 = words(cmd(b"Fq"))
+        bad = [ctl.op("icmp.unreach"), ctl.op("icmp.unreach", port=70000), ctl.op("icmp.unreach", port=1, ip="1.2.3"),
+               ctl.op("icmp.unreach", port=1, x=1)]
+        return [check("before: IR bit 6 clear", len(q0) == 4 and not q0[0] & 0x40, str(q0)),
+                check("icmp.unreach 10.20.30.40:50001: IR bit 6 set, UIPR and UPORTR, cleared by the image",
+                      u1.get("ok") and len(q1) == 4 and q1[0] & 0x40 and q1[1] == ip32("10.20.30.40") and q1[2] == 50001
+                      and not q1[3] & 0x40, "%s %s" % (u1, q1)),
+                check("without ip: hosts[0]'s address", u2.get("ok") and len(q2) == 4 and q2[0] & 0x40 and
+                      q2[1] == ip32(h["ip"]) and q2[2] == 1025, "%s %s" % (u2, q2)),
+                check("bad arguments refused", all(b.get("ok") is False for b in bad), str(bad)[:200])]
     if tid == "T-EMU-69":
         # vendor.install (2026-12-06, the format's shape): back as after the vendor path, a power cycle onto the image as
         # loaded at the first start. A word net_test programs in sector 7 survives power.cycle and is erased again

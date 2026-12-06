@@ -998,7 +998,9 @@ class FixtureServer:
                # format section 4 (2026-12-06, the model's shape): a power cycle onto the image as loaded at the first start
                "vendor.install",
                # 0117 (2026-12-06, the format's shape): the CH394's own MAC from the next start
-               "ch394.mac"] + (
+               "ch394.mac",
+               # B11.10 (2026-12-06, the format's shape): an ICMP port unreachable reported by the CH394
+               "icmp.unreach"] + (
                # log.corrupt: only where the runner knows the ring (G7250_LOG_RING, not in the endpoint)
                ["log.corrupt"] if os.environ.get("G7250_LOG_RING") else []) + (
                # diagnostics only (2026-12-06, the clock-slowdown watch item): the guest's executed instructions
@@ -1783,6 +1785,20 @@ class FixtureServer:
             except (KeyError, ValueError, TypeError) as e:
                 return {"ok": False, "error": "bad arguments: %s" % e}
             return {"ok": False, "error": "action must be set|announce|clear"}
+        if op == "icmp.unreach":
+            # B11.10 (2026-12-06, the format's shape): the CH394 reports an ICMP port unreachable for ip:port now (IR bit 6
+            # UNREACH, UIPR, UPORTR); ip defaults to hosts[0]'s address, the bench's first host
+            port, ip = args.get("port"), args.get("ip")
+            br = self.bridge_getter() if self.bridge_getter else None
+            if ip is None and br is not None and br.hosts:
+                ip = br.hosts[0]["ip"]
+            if not isinstance(port, int) or isinstance(port, bool) or not 0 <= port <= 65535 or set(args) - {"port", "ip"} \
+                    or not isinstance(ip, str) or len(ip.split(".")) != 4:
+                return {"ok": False, "error": "port 0..65535, ip a.b.c.d (default hosts[0])"}
+            r = agent.ask("unreach %s %d" % (ip, port), timeout=30) if agent else None
+            if not r or not r.startswith("ok "):
+                return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+            return {"ok": True, "value": {}}
         if op == "ip.conflict":
             action = args.get("action")
             if action == "auto":

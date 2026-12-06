@@ -17,6 +17,9 @@ where it helps.
 
 ## What it models
 
+- icmp.unreach (B11.10, 2026-12-06): UIPR (0x0028..0x002B), UPORTR (0x002C..0x002D) and IR bit 6 (UNREACH) set now,
+  as the W5500 register map has them; **not yet checked** against CH394DS1 V1.2 §7.1.7 (GINT UNREACH, UNIP, UNPORT).
+
 - SPI frames `[addr hi][addr lo][control = BSB<<3 | RWB<<2 | OM]` plus data
   with auto-increment, framed by CS#; RST# low resets the chip; MR.RST software
   reset.
