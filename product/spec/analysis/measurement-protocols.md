@@ -497,7 +497,13 @@ or board (0094: per unit if the leakage differs per unit).
 Steps:
 1. **Leakage.** Measurement build, cap 5 W. On each `tx_band` entry at its centre, keyed with
    all-zero DUC samples at full drive for 10 s: read the leakage on the spectrum analyser
-   through the attenuator (dBm, converted to mW) and 20 forward raw words.
+   through the attenuator (dBm, converted to mW) and 20 forward raw words. "Full drive" is the
+   drive in force: under the measurement build's drive cap until the set holds P-PWR-1 (0085).
+   The key is g7250ctl's (`measure pwr --key --amplitude 0 --section 4.1`, ctl's rehearsal;
+   openg7250's choice (a), 2026-12-06): the all-zero samples enforced and streamed for the whole
+   key, so it never ends in the TX IQ underrun (B10.5), up to 10 s per key (within 0.2's 30 s),
+   with `sensors-log --label 4.1-B` beside it, and its rows go into no power file. tb's bench does
+   not key it.
 2. **Threshold.** The larger of: four times (6 dB above) the highest leakage of step 1 over all
    bands, and the noise of the forward word unkeyed (mean + 5 standard deviations). The data file
    names which governs.
@@ -556,7 +562,10 @@ chosen from ratings and checked here.
 The 50 MHz step (0128): under the flag the cap in force at 50 MHz is the flag's cap, though the
 50 MHz entry stays at 0 W until P-PWR-2. The step keys only with 50 MHz's TX filter bit confirmed
 in 0.7. The spectrum analyser reads the second harmonic at every step; a step stops at −43 dBc or
-at 1 dB compression, and the cap is raised only after the step below it has been read.
+at 1 dB compression, and the cap is raised only after the step below it has been read. A
+persistent C-3 limit stored for 50 MHz (only 0 can be stored before P-PWR-2) keeps 50 MHz closed
+under the flag too, and no C-3 write can loosen it above 0 (A1.6; T-A1-28): before protocol 5, write
+no C-3 limit for 50 MHz.
 
 Checks: 5-a the order rules of Table P-3 (S2 above S1, T1 < T2 < T3 < T4, `UNKEY` below
 `REDUCE` below over-voltage, `P_swr` above `P_min`), and `UNKEY` at least 0.5 V below `REDUCE`:
@@ -624,7 +633,9 @@ over the current with that channel at 0, up to the quiescent current the PA's ra
 device that channel biases (HIS-12; typed in by the operator as `target_ma`; O5, confirmed by
 ON8ST on 2026-12-06), never above it. Between steps, the
 radio is unkeyed and the new codes are written as a calibration set holding P-PWR-5 (O1; 0112,
-proposed).
+proposed). The key is g7250ctl's (`measure pwr --key --amplitude 0 --section 6.1`, ctl's
+rehearsal; openg7250's choice (a), 2026-12-06): all-zero samples enforced and streamed for the
+whole key, 2 s per key, and its rows go into no power file. tb's bench does not key it.
 Checks: 6.1-a per channel, the rise at the found code is within 10 % of its target; 6.1-b the
 P-SEN-3 file used (protocol 4 step 1) was measured with these codes: every used leakage row
 carries the same `bias_ch2`, `bias_ch7`, `bias_ch8` (protocol 4 readings), else 6.1-b stays open
