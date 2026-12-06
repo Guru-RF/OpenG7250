@@ -4365,9 +4365,10 @@ level (PB14 released last), on a 2-byte command with frame 0 and T/R state 0, 2 
 session start, fault entry or reset, and at any management request other than `RF_PATH_TEST`,
 `GET_CHALLENGE` and the reads (so a renewal, challenge then command, keeps it; `END_WRITE_SESSION`
 ends it). Each test state is logged (A1.7) as `rf-path test: frame 0x<hh> tr <t> source <address>:<port>`,
-the frame in two hex digits and `<t>` the T/R state. Its 5-byte form (0127), with T/R state 0
-only, is always a test state, its frame 0 included, and never ends one; its log line ends with
-` latches 0x<hh> 0x<hh> 0x<hh>` (PD13, PG2, PG5). Each 5-byte command, like a 2-byte one, latches
+the frame in two lower-case hex digits and `<t>` the T/R state. Its 5-byte form (0127), with T/R
+state 0 only, is always a test state, its frame 0 included, and never ends one; it logs that line
+and, as the next entry, `rf-path test latches 0x<hh> 0x<hh> 0x<hh>` (PD13, PG2, PG5), so that each
+entry fits the log's text size. Each 5-byte command, like a 2-byte one, latches
 chain A again and restarts the 2 s; it also writes the ATU latches PD13, PG2 and PG5, one strobe pulse each
 after chain A, for the latch checks of protocol 0.7 (P-ATU-1, P-ANT-1). No safe latch value is
 known, so none is restored: when the test state ends the latches keep the last value written, their

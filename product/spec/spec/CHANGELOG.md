@@ -35,6 +35,9 @@ Editorial:
   place under the others (an identification request dropped by the 50 per second cap does not
   count toward the 100); a dropped request is counted once, in `mg_rate_drop` for the per-source
   limit, otherwise in `mg_cap_drop` (fw-m2's question on T-A1-42) (2026-12-06).
+- Annex P "Measurement build" (0127): a 5-byte `RF_PATH_TEST` logs two entries, the line of a
+  2-byte one and then `rf-path test latches 0x<hh> 0x<hh> 0x<hh>`, since one line could exceed a log
+  entry's 72 text bytes; hex digits lower case (fw's question) (2026-12-06).
 
 Decisions:
 - 0127 accepted by ON8ST on 2026-12-06 (proposal (a), both questions).

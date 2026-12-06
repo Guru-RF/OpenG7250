@@ -188,9 +188,13 @@ Step 3b of 0.1, after P-RX-2 and before any keyed step, with no drive and the PA
 5. **ATU and antenna latches** (0127; checked after 1–3, since the power must be removed before any
    keyed step after it). With `RF_PATH_TEST` of 5 bytes (chain A frame 0, T/R state 0; a 5-byte
    command never ends the test state, Annex P): first a reference command with all three latches
-   at 0; then for each of PD13, PG2 and PG5 and each bit 0–7, that bit set alone and then all three
-   latches back to 0, so that each command changes one bit only; record the relay that clicks at
-   the set (`relay_clicked` "" when none); for PD13 bits 4–5, also which antenna port connects (an ohmmeter between the port
+   at 0, recording which relays change at it (the power-on state, [HIS] HIS 90); then for each of
+   PD13, PG2 and PG5 and each bit 0–7, that bit set alone and then all three latches back to 0, so
+   that each command changes one bit only and never more than one bit of a latch is set; record the
+   relay that clicks at the set (`relay_clicked` "" when none). This is the relay map of [HIS] HIS
+   90 (ATU latches row) and its bench exception: PD13 bits 0 and 1 are never set together, and bits
+   2 and 3 are unequal only in the steps of bit 2 and bit 3 themselves (HIS 85, PD13 constraint,
+   HYPOTHESIS); for PD13 bits 4–5, also which antenna port connects (an ohmmeter between the port
    and the radio's input, or a low-level generator through the receive path, as check 1). These are
    hardware facts: they go to the RE side, which puts them into the HIS through the gate, and
    P-ATU-1 and P-ANT-1 are fixed from the cleared HIS by a spec change (0122). Then the radio is
