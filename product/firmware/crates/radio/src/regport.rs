@@ -237,12 +237,32 @@ mod tests {
         assert_eq!(r.register(A, &[(CAP_REQUEST, 1)], 10), (Some(true), Dest::Owner(A_REG)));
     }
 
+    impl Radio {
+        /// The dispatch's verdict on raw packet bytes, by name (the board counts each drop on
+        /// its own counter: Short, From7250; Outside on the subnet's).
+        fn verdict(&mut self, from: Addr, p: &[u8]) -> &'static str {
+            let mut d = Dispatch { session: &self.session, subnet: &mut self.subnet, notices: &mut self.notices, regs: &mut self.regs, tx: &mut self.tx, rf: &mut Rf, path: &mut self.path, arm: ArmContext::default(), key: KeyContext::default(), busy: false };
+            match d.receive(from, p, 10, |_| {}) {
+                Received::Outside => "outside",
+                Received::Short => "short",
+                Received::From7250 => "from 7250",
+                Received::Handled { .. } => "handled",
+            }
+        }
+    }
+
     #[test]
     fn packets_another_g7250_or_outside_the_subnet_send_are_dropped_before_the_register_map() {
+        // fw-m2's review of 464419d: each drop by its own verdict, as the board counts them.
         let mut r = Radio::new();
-        let other_radio: Addr = ([192, 168, 1, 7], 7250);
-        assert_eq!(r.register(other_radio, &[(CAP_REQUEST, 1)], 10), (None, Dest::Nothing));
-        assert_eq!(r.register(([10, 0, 0, 1], 50000), &[(CAP_REQUEST, 1)], 10), (None, Dest::Nothing));
+        let cap: [u8; 12] = [0, 0, 0, 1, 0x01, 0x00, 0, 0, 0, 1, 0, 0];
+        let one = &cap[..10];
+        assert_eq!(r.verdict(B, one), "handled", "a well-formed request from the subnet");
+        assert_eq!(r.verdict(([192, 168, 1, 7], 7250), one), "from 7250", "another G7250's register port (B8.5)");
+        assert_eq!(r.verdict(([10, 0, 0, 1], 50000), one), "outside", "outside the subnet in force (B11.15)");
+        assert_eq!(r.verdict(B, &cap[..crate::reggate::MIN_LEN - 1]), "short", "shorter than a register packet (Table B11-1)");
+        // The subnet check comes first: a short packet from outside is outside, not short.
+        assert_eq!(r.verdict(([10, 0, 0, 1], 50000), &cap[..2]), "outside");
         assert!(r.session.owner().is_none());
     }
 }
