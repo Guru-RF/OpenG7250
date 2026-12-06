@@ -15,8 +15,25 @@ Editorial:
   parameters set (tb's point) (2026-12-06).
 - Annex P "Measurement build" (0123): the guard time is 98.75 ms − the `t_settle` in force, the
   stored P-RF-2's when the set holds one, so that B10.5's bound holds (fw's reading) (2026-12-06).
+- Annex P "Measurement build" (0125): `GET_CHALLENGE` does not end the `RF_PATH_TEST` test state,
+  so a renewal (challenge, then command) keeps it; `END_WRITE_SESSION` ends it (ctl's reading)
+  (2026-12-06).
+- T-A1-109 new (0125): `RF_PATH_TEST` in a release and a measurement build, the TX path check during
+  its test state, its ends and refusals; agreed by ON8ST on 2026-12-06 (tb's request) (2026-12-06).
 
 Decisions:
+- 0125 accepted by ON8ST on 2026-12-06 (proposal (a)).
+- 0125 (accepted 2026-12-06): a measurement build offers `RF_PATH_TEST` (0x0071), authenticated:
+  one unkeyed test state of chain A and the T/R lines with the PA DAC held in reset, for protocol
+  0.7; refused in a session, armed, keyed, updating or under the flag; ended after 2 s, at frame 0
+  with T/R 0, or at any session, fault, reset or other request; logged. The TX path check judges
+  PB14 and the bias DAC during it. Table A1-2, Annex M, Annex P, the Table A3-6b note, A1.7;
+  `analysis/measurement-protocols.md` 0.7.
+- 0124 accepted by ON8ST on 2026-12-06 (proposal (a)).
+- 0124 (accepted 2026-12-06): in a measurement build with the flag set, the flag counts as `tx`
+  bit 4 for the owner's DUC I&Q (bit 4 itself stays 0), the FIFO emptied when the flag clears;
+  provisional P-TIM-2: underrun time the `KEYED_TIMEOUT` in force, FIFO capacity the unkeyed depth.
+  B10.7, Annex P "Measurement build", Table P-1 P-TIM-2.
 - 0123 accepted by ON8ST on 2026-12-06 (proposal (a)).
 - 0123 (accepted 2026-12-06): a measurement build holds provisional RF-path values from the unkeyed
   relay checks (P-RF-1's placeholder with the confirmed TX filter bit per band; `t_settle` measured

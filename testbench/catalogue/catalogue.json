@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "2b16f63",
-  "sha256_of_inputs": "7ef9d458c6452c4021f8a2dde473f98eb1271c38d49add399d0ba4fd6931416d"
+  "commit": "2b16f63e",
+  "sha256_of_inputs": "9d274304a3534cb47b7dbe35c12ba5b719467287b6fb90dd757618a343fbdf6e"
  },
  "his": {
   "commit": "069ea0b"
@@ -2459,6 +2459,31 @@
     "P-SEN-6"
    ],
    "tx_part": false,
+   "notes": [
+    "spec marks it reference model; emulator only with the fixtures"
+   ]
+  },
+  {
+   "id": "T-A1-109",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "A release build answers `RF_PATH_TEST` with 16. A measurement build (reference model) accepts it with the flag cleared and no session, and its reply carries the uptime. During the test state the TX path check raises no `TX_PATH_NOT_BLOCKED` for the T/R lines and PA10 it sets, but still judges PB14 low and the bias DAC at 0. The outputs return to their Table A3-6b levels 2 s after the last command, at frame 0 with T/R state 0, and at a session start. It is refused with 57 in a session, 50 while armed, 48 under the flag and 17 for a wrong length (Table A1-2; Annex P \"Measurement build\"; Table A3-6b; 0125).",
+   "reqs": [
+    "A1",
+    "A3",
+    "Table A3-6",
+    "Table A1-2"
+   ],
+   "scope": "v1.0",
+   "target": "host",
+   "also": [
+    "emulator"
+   ],
+   "needs": [
+    "hw.observe"
+   ],
+   "pending": [],
+   "tx_part": true,
    "notes": [
     "spec marks it reference model; emulator only with the fixtures"
    ]
