@@ -915,6 +915,39 @@ def run_test(tid, ep):
         cmd(b"FR", again=True, wait=60.0)
         ctl.op("flash.timing", erase_us=200000)
         out.append(check("flash.fill refused while an erase runs", fr is not None and fr.get("ok") is False and "flash operation" in fr.get("error", ""), str(fr)))
+        # refused while the image programs: FP with a hold keeps PG set about 1 s before the word's writes; fills of an
+        # erased word (no change) until one is refused or the program's reply comes
+        sk.setblocking(False)
+        try:
+            while True:
+                sk.recv(2048)
+        except OSError:
+            pass
+        sk.sendto(b"FP\x1e\x64", addr(c))
+        fills, rp, t0 = [], None, time.time()
+        while time.time() - t0 < 20.0 and rp is None:
+            f = ctl.op("flash.fill", address=S7 + 32 * 200, len=32)
+            fills.append(bool(f.get("ok")) or f.get("error", ""))
+            try:
+                d = sk.recv(2048)
+                if d[:2] == b"FP":
+                    rp = d
+            except OSError:
+                pass
+            if f.get("ok") is False:
+                break
+            time.sleep(0.02)
+        if rp is None:
+            sk.settimeout(20.0)
+            try:
+                rp = sk.recv(2048)
+            except OSError:
+                rp = None
+        refused = [x for x in fills if x is not True]
+        wp = words(rp)
+        out.append(check("flash.fill refused while the image programs (PG set); the word is programmed after it",
+                         refused and "flash operation" in refused[0] and len(wp) >= 2 and wp[1] == 0xA5001E00,
+                         str((len(fills), refused[:1], ["0x%08X" % x for x in wp]))[:300]))
         # reset.flags
         m0 = words(cmd(b"FM"))
         m1 = words(cmd(b"FM"))

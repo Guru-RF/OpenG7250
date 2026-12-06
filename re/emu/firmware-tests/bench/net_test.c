@@ -60,6 +60,8 @@ static void wr16(uint16_t a, uint8_t bsb, uint16_t v) { uint8_t b[2] = { (uint8_
  * same first two bytes and then big-endian words:
  *   FE        erase sector 7                        -> SR1, word at 0x080E0000
  *   FP n      program the n-th 32-byte word of it   -> SR1, first word read back
+ *   FP n h    as FP, with PG set for about h x 10 ms before the word's writes (T-EMU-27: flash.fill refused
+ *             while the image programs)
  *   FW        start the watchdog (0.5 s, not fed)   -> 0
  *   Fx        arm edge interrupts on PH3 to PH6 (both edges)    -> EXTICR2, C1IMR1
  *   Fy        their edge counts                                  -> PH3 | PH4 << 16, PH6 | PH5 << 16
@@ -346,6 +348,7 @@ static uint16_t command(uint8_t *d, uint16_t len)
     {
         uint32_t t = S7 + 32u * d[2];
         F_CR = (1u << 1) | (3u << 4);
+        if(len >= 4) for(volatile uint32_t k = 0; k < d[3] * 64000u; k++) {}   // PG held, no write yet
         for(int i = 0; i < 8; i++) W32(t + 4u * i) = 0xA5000000u + ((uint32_t)d[2] << 8) + i;
         a = flash_wait(); b = W32(t);
         F_CR = 0;
