@@ -924,6 +924,31 @@ def failed_trial_after_rollback(ctx, s: bytes) -> bool:
     return True
 
 
+def aborted_staging_part(ctx, s: bytes) -> None:
+    """T-A1-84: the other slot at 0 after an aborted staging (A1.8 tag 9), then ROLLBACK 55 and nothing changes. The
+    staging and its abort are checked first, so that a refused UPDATE_BEGIN shows as itself (count of f5e9e47)."""
+    with updating(ctx, s) as u:
+        run, other, ver, lay = facts(ctx, u)
+        t = u.identify()
+        r = u.begin(pkg(image(SMALL, seed=842), newer(ver), other))
+        # the staging must start for the other slot to read 0 (A1.8 tag 9: "from the first erase of UPDATE_BEGIN, and
+        # after UPDATE_ABORT"); a refusal is its own failure, not a tag 9 one (count of f5e9e47)
+        st = r["status"] if r else None
+        if not ctx.check("the staging into the other slot starts: UPDATE_BEGIN replies 0", st == 0,
+                         f"got {st}, want 0; before it IDENTIFY tag 10 = {t.get(10)!r}, tag 9 = {t.get(9)!r}"):
+            return
+        a = u.req("UPDATE_ABORT")
+        if not ctx.eq("UPDATE_ABORT replies 0", a["status"] if a else None, 0):
+            return
+    with updating(ctx, s, restart_at_end=False) as u:
+        t = u.identify()
+        ctx.eq("after an aborted staging the other slot reports tag 9 = 0", t.get(9, b"..")[1:2], b"\x00")
+        r = u.req("ROLLBACK")
+        ctx.eq("with the other slot at 0: 55 and nothing changes", (r["status"] if r else None, u.identify().get(23, b"")[:1]),
+               (55, bytes([run])))
+    ctx.notes.append("the other slot empty: only on a fresh radio; armed (50): T-A1-05")
+
+
 @test("T-A1-84")
 def t_a1_84(ctx: Ctx):
     """A1.8 "ROLLBACK" (0064)."""
@@ -955,19 +980,7 @@ def t_a1_84(ctx: Ctx):
         ctx.eq("the started image confirms itself", u.identify().get(10), b"\x00")
     if not failed_trial_after_rollback(ctx, s):
         return
-    # the other slot at 0 (an aborted staging erased it): ROLLBACK 55 and nothing changes
-    with updating(ctx, s) as u:
-        run, other, ver, lay = facts(ctx, u)
-        r = u.begin(pkg(image(SMALL, seed=842), newer(ver), other))
-        if r and r["status"] == 0:
-            u.req("UPDATE_ABORT")
-    with updating(ctx, s, restart_at_end=False) as u:
-        t = u.identify()
-        ctx.eq("after an aborted staging the other slot reports tag 9 = 0", t.get(9, b"..")[1:2], b"\x00")
-        r = u.req("ROLLBACK")
-        ctx.eq("with the other slot at 0: 55 and nothing changes", (r["status"] if r else None, u.identify().get(23, b"")[:1]),
-               (55, bytes([run])))
-    ctx.notes.append("the other slot empty: only on a fresh radio; armed (50): T-A1-05")
+    aborted_staging_part(ctx, s)
 
 
 @test("T-EMU-IDLE")
