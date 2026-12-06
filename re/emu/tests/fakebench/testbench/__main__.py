@@ -2452,6 +2452,75 @@ def run_test(tid, ep):
                 check("a start without writes: no WRITE entries", s3.get("ok") is True and not [x for x in
                       (r3.get("value") or {}).get("entries") or [] if x.get("action") == "WRITE"], str(r3)[:300]),
                 check("refused: writes not a bool, writes with read", all(x.get("ok") is False for x in bad), str(bad)[:300])]
+    if tid == "T-EMU-75":
+        # ch394.silent until_us (2026-12-06, B2.3-ae): no answer until T, an MCU reset in between included; at T the
+        # chip as after its reset (net_test sets it up again at its next start); at_power_on on that start's clock
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 41))
+
+        def cmd(payload, wait=30.0):
+            sk.settimeout(1.0)
+            t0 = time.time()
+            while time.time() - t0 < wait:
+                sk.sendto(payload, addr(c))
+                try:
+                    d = sk.recv(2048)
+                except socket.timeout:
+                    continue
+                if d[:2] == payload[:2]:
+                    return d
+            return None
+
+        def now():
+            return (ctl.op("time.wait", us=1000).get("value") or {}).get("t_us")
+
+        e0 = cmd(b"EC0")
+        t0 = now()
+        T1 = t0 + 4000000
+        h1 = ctl.op("ch394.silent", until_us=T1)
+        e1 = cmd(b"EC1", wait=3.0)                    # held: no answer
+        w1 = ctl.op("reset.wdt")
+        e2 = cmd(b"EC2", wait=3.0)                    # an MCU reset does not end it
+        t2 = now()
+        if t2 is not None and t2 < T1 + 300000:
+            ctl.op("time.wait", us=T1 + 300000 - t2)
+        ctl.op("reset.wdt")                           # net_test sets the chip up again, after T
+        e3 = cmd(b"EC3")
+        t3 = now()
+        h2 = ctl.op("ch394.silent", until_us=3000000, at_power_on=True)
+        e4 = cmd(b"EC4", wait=10.0)                   # not yet: this start is not held
+        pc = ctl.op("power.cycle")
+        e5 = cmd(b"EC5", wait=3.0)                    # held from the new power-on
+        t5 = now()
+        if t5 is not None and t5 < 3300000:
+            ctl.op("time.wait", us=3300000 - t5)
+        ctl.op("reset.wdt")
+        e6 = cmd(b"EC6")
+        t6 = now()
+        h3 = ctl.op("ch394.silent", until_us=(t6 or 0) + 600000000)
+        e7 = cmd(b"EC7", wait=3.0)
+        h4 = ctl.op("ch394.silent", until_us=None)
+        ctl.op("reset.wdt")
+        e8 = cmd(b"EC8")
+        bad = [ctl.op("ch394.silent", until_us=5, boots=1), ctl.op("ch394.silent", until_us=-1),
+               ctl.op("ch394.silent", until_us=None, at_power_on=True), ctl.op("ch394.silent", until_us="x"),
+               ctl.op("ch394.silent", until_us=5, at_power_on="yes")]
+        return [check("answers before the hold", e0 is not None, ""),
+                check("until_us: {until_us, t_us}", h1.get("ok") and (h1.get("value") or {}).get("until_us") == T1,
+                      str(h1)[:200]),
+                check("held: no answer, also after an MCU reset", e1 is None and w1.get("ok") and e2 is None and t2 is not None
+                      and t2 < T1, "%s %s %s %s" % (e1, w1, e2, t2)),
+                check("after T (and net_test's next start): answers again", e3 is not None and t3 is not None and t3 > T1,
+                      "%s %s" % (e3, t3)),
+                check("at_power_on: {until_us, at_power_on}; the running start not held", h2.get("ok") and
+                      (h2.get("value") or {}).get("at_power_on") is True and e4 is not None, "%s %s" % (h2, e4)),
+                check("at_power_on: held from the next power-on, T on its own clock", pc.get("ok") and e5 is None and t5 is not None
+                      and t5 < 3000000 and e6 is not None and t6 is not None and t6 > 3000000, "%s %s %s %s" % (e5, t5, e6, t6)),
+                check("until_us null ends a hold at once", h3.get("ok") and e7 is None and h4.get("ok") and e8 is not None,
+                      "%s %s %s %s" % (h3, e7, h4, e8)),
+                check("refused: with boots, -1, null at_power_on, not an integer, at_power_on not a bool",
+                      all(x.get("ok") is False for x in bad), str(bad)[:400])]
     if tid == "T-EMU-73":
         # rf.log first tier (2026-12-06, tb's shapes): net_test drives a key sequence as an image would: chain A with
         # bit 7 (Fa), its output enable PA10 low, the four T/R lines to their transmit levels one by one, the PA drive

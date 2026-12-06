@@ -298,6 +298,35 @@ namespace Antmicro.Renode.Peripherals.SPI
         public int SilentBoots { get; set; }
         public bool SilentNow { get; set; }
 
+        // ch394.silent until_us (2026-12-06, B2.3-ae, shape agreed with tb): no answer as above until emulated time
+        // SilentUntilUs (us since this emulator's power-on), MCU resets in between included; at the first access at or
+        // after it the chip comes up as after its own reset. -1: no hold.
+        public long SilentUntilUs { get; set; } = -1;
+
+        private bool HoldNow() { return SilentNow || (SilentUntilUs >= 0 && NowUs() < (ulong)SilentUntilUs); }
+
+        // the hold's end, once: the chip's reset (the link as it is)
+        private bool Quiet()
+        {
+            if(HoldNow()) return true;
+            if(SilentUntilUs >= 0)
+            {
+                SilentUntilUs = -1;
+                bool up = linkUp; Reset(); SetLink(up);
+                this.Log(LogLevel.Info, "ch394: hold ended at {0} us, the chip as after its reset", NowUs());
+            }
+            return false;
+        }
+
+        public string HoldUntil(long t)
+        {
+            if(t < 0) { if(SilentUntilUs >= 0) { SilentUntilUs = 0; Quiet(); } return "ok -1"; }   // ends now: the chip's reset
+            SilentUntilUs = t;
+            if(HoldNow()) IRQ.Set(true);       // INT# inactive while held
+            else Quiet();
+            return "ok " + t;
+        }
+
         // ch394.mac (0117, 2026-12-06): the chip's own MAC, the value SHAR takes at the chip's next reset (RST#, the
         // soft reset of MR bit 7, or a power-on); now true applies it at once as well (a power-on's start-up script,
         // before the machine runs). 12 hex digits, any value (zeros, ones and group addresses included).
@@ -433,7 +462,7 @@ namespace Antmicro.Renode.Peripherals.SPI
 
         public byte Transmit(byte data)
         {
-            if(SilentNow) return 0xFF;
+            if(Quiet()) return 0xFF;
             byte outb = 0;
             bool cmd = false; int cmdSock = 0; bool regWrite = false;
             lock(sync)
@@ -807,6 +836,7 @@ namespace Antmicro.Renode.Peripherals.SPI
 
         private void UpdateIrq()
         {
+            if(SilentUntilUs >= 0 && NowUs() < (ulong)SilentUntilUs) { IRQ.Set(true); return; }   // until_us hold: INT# inactive
             bool pending;
             lock(sync)
             {
@@ -851,7 +881,7 @@ namespace Antmicro.Renode.Peripherals.SPI
 
         private void Arrive(byte[] p, double captureWall = 0)
         {
-            if(SilentNow) return;
+            if(Quiet()) return;
             double wall = captureWall > 0 ? captureWall : (DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
             if(machine == null) { Deliver(p, 0, wall); return; }
             double host = hostClock.Elapsed.TotalMilliseconds * 1000.0;

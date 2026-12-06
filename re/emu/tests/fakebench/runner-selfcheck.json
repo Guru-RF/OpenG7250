@@ -692,6 +692,22 @@
     "time.wait"
    ],
    "timeout_s": 120
+  },
+  {
+   "id": "T-EMU-75",
+   "title": "ch394.silent until_us: no answer until T, an MCU reset in between included, then the chip as after its reset; at_power_on on that start's clock; null ends it",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "ch394.silent",
+    "reset.wdt",
+    "power.cycle",
+    "time.wait"
+   ],
+   "timeout_s": 180
   }
  ]
 }

@@ -421,11 +421,17 @@ answers "fixture not offered: <name>".
 
 ## `ch394.silent`
 
-- Arguments: `boots` (integer >= 0, default 1).
-- Answer: `{boots}`.
-- Refusals: "boots must be a non-negative integer"; "emulator not ready".
+- Arguments: `boots` (integer >= 0, default 1); or `until_us` (integer >= 0, or null) with `at_power_on` (bool, default
+  false) (2026-12-06, B2.3-ae).
+- Answer: `{boots}`; until_us `{until_us, t_us}`, or `{until_us, at_power_on: true}`.
+- Refusals: "boots must be a non-negative integer"; "boots or until_us, not both"; "until_us must be an integer >= 0 or
+  null" (also null with at_power_on, and at_power_on not a bool); "emulator not ready".
 - Limits: Limit: for the next `boots` MCU boots the network chip gives no answer; its serial output reads all ones (a
-  hypothesis: the level of an absent chip is not in the HIS).
+  hypothesis: the level of an absent chip is not in the HIS). With `until_us: T` the same until emulated time T (us
+  since this emulator's power-on, hw.trace's clock), MCU resets in between included, INT# inactive; at T the chip
+  is as after its own reset (an image that polls it sees it come up). `at_power_on: true`: from the next power-on
+  only, T on that start's own clock. `until_us: null` ends a hold at once. A hold without at_power_on ends at a power
+  cycle. Unready is an absent chip: the chip's own start-up time is not modelled. T-EMU-75.
 
 ## `macraw.fail`
 

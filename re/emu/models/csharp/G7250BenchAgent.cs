@@ -2063,6 +2063,14 @@ namespace Antmicro.Renode.Peripherals.SPI
                         ch.GetType().GetProperty("SockWrites").SetValue(ch, w[1] == "1");
                         return "ok " + w[1];
                     }
+                    case "ch394until":     // ch394.silent until_us: "ch394until <t_us|-1>"
+                    {
+                        IPeripheral ch;
+                        long tu;
+                        if(!machine.TryGetByName("sysbus.spi6.ch394", out ch)) return "err no CH394";
+                        if(w.Length < 2 || !long.TryParse(w[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out tu)) return "err ch394until <t_us|-1>";
+                        return (string)ch.GetType().GetMethod("HoldUntil").Invoke(ch, new object[] { tu }) + " " + NowUs();
+                    }
                     case "ch394silent":
                     {
                         IPeripheral ch;

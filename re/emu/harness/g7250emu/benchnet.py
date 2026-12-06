@@ -1366,6 +1366,9 @@ class FixtureServer:
             out.append('sysbus.spi6.ch394 SetFactoryMac "%s" true' % self.ch394_mac)
         if getattr(self, "sock_on", False) and getattr(self, "sock_writes", False):   # sock.log writes over the cycle
             out.append("sysbus.spi6.ch394 SockWrites true")
+        if getattr(self, "hold_next", None) is not None:   # ch394.silent until_us at_power_on: this power-on only
+            out.append("sysbus.spi6.ch394 SilentUntilUs %d" % self.hold_next)
+            self.hold_next = None
         if self.silent_left > 0:
             out.append("sysbus.spi6.ch394 SilentNow true")
             out.append("sysbus.spi6.ch394 SilentBoots %d" % (self.silent_left - 1))
@@ -2173,9 +2176,29 @@ class FixtureServer:
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
             self.ch394_mac = m.lower()
             return {"ok": True, "value": {}}
+        if op == "ch394.silent" and "until_us" in args:
+            # 2026-12-06 (B2.3-ae, agreed with tb): no answer until emulated time T, MCU resets included; at T the
+            # chip as after its reset. at_power_on: from the next power-on, T on that start's own clock (t_us from 0
+            # there). null ends a hold at once. A hold without at_power_on ends at a power cycle.
+            T, apo = args["until_us"], args.get("at_power_on", False)
+            if "boots" in args:
+                return {"ok": False, "error": "boots or until_us, not both"}
+            if set(args) - {"until_us", "at_power_on"} or apo not in (True, False) or (apo and T is None):
+                return {"ok": False, "error": "until_us must be an integer >= 0 or null, at_power_on true or false"}
+            if T is not None and (not isinstance(T, int) or isinstance(T, bool) or T < 0):
+                return {"ok": False, "error": "until_us must be an integer >= 0 or null"}
+            if apo:
+                self.hold_next = T
+                return {"ok": True, "value": {"until_us": T, "at_power_on": True}}
+            if not agent:
+                return {"ok": False, "error": "emulator not ready"}
+            r = agent.ask("ch394until %d" % (-1 if T is None else T))
+            if not r or not r.startswith("ok "):
+                return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+            return {"ok": True, "value": {"until_us": T, "t_us": int(r.split()[2])}}
         if op == "ch394.silent":
             n = args.get("boots", 1)
-            if not isinstance(n, int) or n < 0:
+            if not isinstance(n, int) or n < 0 or set(args) - {"boots"}:
                 return {"ok": False, "error": "boots must be a non-negative integer"}
             r = agent.ask("ch394silent %d" % n) if agent else None
             if not r or not r.startswith("ok "):
