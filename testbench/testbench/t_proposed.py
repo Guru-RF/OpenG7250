@@ -1223,6 +1223,22 @@ def bare_owner(ctx, h, arm: bool):
     return o, st, rec
 
 
+F_50 = 50_100_000  # 0128: protocol 5's 50 MHz step
+
+
+def keyed_50(ctx, ts50: int | None, obs50: list[dict], rec, cap_mw: int):
+    """0128: keyed at 50.1 MHz under the flag (TX_STATE bit 0 while PTT is held, pa.observe windows with forward
+    power), each window's PEP within the flag's cap, and the record's 50 MHz tx_band maximum (entry 10, the last)
+    still 0 W (0079)."""
+    from .t_m3_power import at_most
+    p50 = [x.get("pep_mw") for x in obs50 if x.get("pep_mw")]
+    ctx.check("0128: keyed at 50.1 MHz under the flag (TX_STATE bit 0, windows with forward power)",
+              ts50 is not None and ts50 & 1 == 1 and len(p50) >= 5, f"TX_STATE {ts50}, {len(p50)} windows")
+    at_most(ctx, f"0128: at 50.1 MHz the highest window PEP within the flag's cap ({cap_mw / 1000:g} W)",
+            max(p50, default=None), float(cap_mw))
+    ctx.eq("0128: the record's 50 MHz tx_band maximum stays 0 W", rec[0x22 + 3 * 9 + 2] >> 16, 0)
+
+
 @test("T-A1-104", own_boot=True, whole=True)
 def t_a1_104(ctx: Ctx):
     """A release build answers SET_MEASUREMENT_FLAG with 16; a measurement build (reference model, no calibration
@@ -1231,7 +1247,8 @@ def t_a1_104(ctx: Ctx):
     forward power stays within the cap (Annex P, "Measurement build"; A1.12 item 3; B10.2 item 3; 0105). Item 4 as
     spec a321d95: the request is 5 bytes (power cap, drive cap; any other length 17); a first drive cap above 25 gets
     48; with no P-PWR-1 the drive stays at or below the drive cap (pa.observe `drive`); a later setting between
-    sessions may raise it.
+    sessions may raise it. 0128 (accepted 6 Dec 2026; no spec test text): under the flag 50 MHz keys at the flag's
+    cap, the cap in force there, while the record's 50 MHz entry and GET_CONFIG tag 8 keep 0 W.
     The release half runs on a release build, the measurement half on a measurement build (the endpoint's
     measurement_build; the model started with --build measurement --tx locked); each names the other a part."""
     from .t_stored import restart_cmd
@@ -1275,6 +1292,13 @@ def t_a1_104(ctx: Ctx):
                     obs = watch(ctx, o, 0.3)
                     o.set(ptt=False)
                     o.idle(0.06)
+                    o.set(duc0_hz=F_50)  # 0128: 50 MHz under the flag's cap
+                    o.idle(0.06)
+                    o.set(ptt=True)
+                    obs50 = watch(ctx, o, 0.3)
+                    ts50 = tx_state(h)
+                    o.set(ptt=False)
+                    o.idle(0.06)
             finally:
                 o.set(ptt=False)
                 o.idle(0.06)
@@ -1285,10 +1309,13 @@ def t_a1_104(ctx: Ctx):
         drives = [x.get("drive") for x in obs if x.get("drive") is not None]
         ctx.check("no P-PWR-1, the host's drive 255: the drive in force at or below the drive cap 25 (pa.observe)",
                   bool(drives) and max(drives) <= 25, f"drives {sorted(set(drives))}")
+        keyed_50(ctx, ts50, obs50, rec, 5_000)
     finally:
         ctx.fixture("pa.detector", kind="mean")
     # the session end cleared the flag (0105); set it again, then RESTART
     with updating(ctx, s, restart_at_end=False) as u:
+        from .t_store import get_config
+        ctx.eq("0128: GET_CONFIG tag 8 for the 50 MHz entry stays 0 W", (get_config(u.c).get(8) or {}).get(9), 0)
         ctx.eq("set again between sessions (5 W): 0", meas_flag(u, 5_000)[0], 0)
         ctx.eq("a later setting between sessions may raise the drive cap (64): 0, in force 5000 mW and 64",
                meas_flag(u, 5_000, 64), (0, 5_000, 64))

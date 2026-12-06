@@ -1029,14 +1029,24 @@ impl Radio {
     pub fn band_max_mw(&self, i: usize) -> u32 {
         (self.record[0x22 + 3 * i + 2] >> 16) * 100
     }
-    /// 0105: the cap in force on the band in use: the lower of the flag's cap and that band's maximum.
+    /// 0105: the cap in force on the band in use: the lower of the flag's cap and that band's maximum; 0128: at
+    /// 50 MHz the flag's cap itself (the band's 0 W maximum of 0079 does not apply under the flag).
     fn meas_cap_band_mw(&self) -> Option<f64> {
         if !self.meas_flag() {
             return None;
         }
         let band = crate::rfpath::state_of(self.duc_hz(), &cap::TX_BANDS) as usize;
+        if band >= 1 && self.meas_50(band - 1) {
+            return Some(self.meas_cap_mw as f64);
+        }
         let bm = if band >= 1 { self.band_max_mw(band - 1) } else { 0 };
         Some(self.meas_cap_mw.min(bm) as f64)
+    }
+    /// 0128: tx_band entry `b` is the 50 MHz one and the measurement flag is set (a measurement build): its 0 W
+    /// (0079: the record, GET_CONFIG tag 8, the C-3 check; unchanged) neither closes it (0084) nor caps it; the
+    /// flag's cap is the cap in force there. With the flag cleared it is closed as before.
+    pub fn meas_50(&self, b: usize) -> bool {
+        self.meas_flag() && cap::TX_BANDS.get(b).map_or(false, |(lo, _)| *lo >= 50_000_000)
     }
     /// 0105 item 4 (spec a321d95): while the flag is set and the stored set holds no P-PWR-1, the drive in force is
     /// at most the flag's drive cap (at most 25 at the first setting after a reset); with P-PWR-1, 0085 caps it.
@@ -1789,7 +1799,7 @@ impl Radio {
     fn in_range(&self, f: u32) -> bool {
         cap::TX_BANDS.iter().enumerate().any(|(i, (lo, hi))| {
             f >= *lo && f <= *hi
-                && !(self.mgmt.as_ref().map_or(false, |m| m.conf.band_limits.get(i) == Some(&0)))
+                && (self.meas_50(i) || !(self.mgmt.as_ref().map_or(false, |m| m.conf.band_limits.get(i) == Some(&0))))
         })
     }
 
@@ -1808,10 +1818,10 @@ impl Radio {
     }
 
     /// L for the band in use (A3.4c): the forward-power limit in force and the band's C-3 limit, the lower.
-    fn l_band_mw(&self) -> f64 {
+    pub fn l_band_mw(&self) -> f64 {
         // limit_in_force(1) is already the band's own (0118 point 3): built-in, C-3 and session, the strictest
         let l = self.limit_in_force(1) as f64;
-        let l = self.fwd_band().and_then(|b| self.band_c3_mw(b)).map_or(l, |c| l.min(c as f64));
+        let l = self.fwd_band().filter(|b| !self.meas_50(*b)).and_then(|b| self.band_c3_mw(b)).map_or(l, |c| l.min(c as f64));
         self.meas_cap_band_mw().map_or(l, |c| l.min(c)) // 0105
     }
 
@@ -3132,7 +3142,8 @@ impl Radio {
             // persistent value after a 0)
             return match self.fwd_band() {
                 Some(b) => {
-                    let p = self.band_c3_mw(b).unwrap_or(self.persistent_limits[1]);
+                    // 0128: at 50 MHz under the flag the band's 0 W is no limit; the flag's cap acts (l_band_mw)
+                    let p = if self.meas_50(b) { None } else { self.band_c3_mw(b) }.unwrap_or(self.persistent_limits[1]);
                     if s == 0 { p } else { s.min(p) }
                 }
                 None => if s == 0 { self.fwd_loosest_mw() } else { s },

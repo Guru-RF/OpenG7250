@@ -914,3 +914,47 @@ fn without_p_rf_4_byte_1443_changes_nothing_and_group_6_is_absent() {
     hp_att(&mut b, 20);
     assert_eq!(b.r.read(reg::FRONTEND_STATE), None, "group 6 absent");
 }
+
+/// 0128 (accepted 6 Dec 2026): in a measurement build, while the flag is set, 50 MHz keys under the flag's cap (the
+/// cap in force there, not the lower of it and the band's 0 W maximum); the record's entry and the C-3 limit stay
+/// 0 W; with the flag cleared 50 MHz is closed (0084); another band keeps the lower of the cap and its maximum.
+#[test]
+fn proposed_0128_50_mhz_under_the_flag_keys_at_the_flag_cap() {
+    let flagged = |cap_mw: u32| {
+        let mut b = B::new(0);
+        b.r.cfg.underrun = false;
+        b.r.cfg.measurement_build = true;
+        b.r.meas_cap_mw = cap_mw;
+        b.duc = 50.1e6;
+        b.hp();
+        b.at(30 * MS);
+        b
+    };
+    let mut b = flagged(5_000);
+    assert_eq!(b.r.mgmt_mut().conf.band_limits[9], 0, "C-3 (GET_CONFIG tag 8) at 50 MHz stays 0 W");
+    assert_eq!(b.r.band_max_mw(9), 0, "the record's 50 MHz entry stays 0 W");
+    let edge = b.t + MS;
+    b.ptt = true;
+    b.hp();
+    b.at(100 * MS);
+    assert!(b.when("key", 1, edge).is_some() && b.r.tx.keyed, "keyed at 50.1 MHz under the flag");
+    assert_eq!(b.r.read(reg::TX_STATE).unwrap() >> 3 & 1, 0, "not outside the ranges");
+    assert_eq!(b.r.l_band_mw(), 5_000.0, "the cap in force at 50 MHz is the flag's cap");
+    // the flag cleared: closed again, as 0084
+    let mut c = flagged(0);
+    let edge = c.t + MS;
+    c.ptt = true;
+    c.hp();
+    c.at(100 * MS);
+    assert_eq!(c.when("key", 1, edge), None, "flag cleared: no key at 50.1 MHz");
+    assert_eq!(c.r.read(reg::TX_STATE).unwrap() >> 3 & 1, 1, "TX_STATE bit 3");
+    // another band under the flag: the lower of the cap and its maximum (0105 item 4)
+    let mut d = flagged(5_000);
+    d.duc = 14.2e6;
+    d.hp();
+    d.at(10 * MS);
+    assert!(d.r.band_max_mw(4) > 5_000 && d.r.l_band_mw() <= 5_000.0, "14 MHz: at most the cap");
+    d.r.meas_cap_mw = 0;
+    d.at(5 * MS);
+    assert!(d.r.l_band_mw() > 5_000.0, "without the flag the cap does not act");
+}

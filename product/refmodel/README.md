@@ -86,6 +86,9 @@ Values pending hardware (Annex P) are SIMULATED in the model and marked in the c
 must not assert them. The maximum power at 50 MHz (P-PWR-2) is not simulated: the model is a
 build with P-PWR-2 pending, so the record's 50 MHz entry carries 0 in both power fields, its
 built-in limit is 0 W, `GET_CONFIG` tag 8 gives 0 there and any C-3 limit above 0 gets 49 (0079).
+In a measurement build, while the measurement flag is set, 50 MHz is open and its cap in force is the
+flag's cap (0128); the record, tag 8 and the C-3 check stay as above, and with the flag cleared it is
+closed again (0084). The model has no TX filter bits, so 0123's confirmed-bit condition is not modelled.
 A C-3 band limit of 0 W is accepted on every band (A1.6 C-6: 0 W closes a band); the model refused
 it with 48 before.
 
