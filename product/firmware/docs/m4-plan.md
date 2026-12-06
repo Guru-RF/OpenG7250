@@ -198,6 +198,13 @@ bounds at once, CWX on the same path, REDUCE and the UNKEY backstop).
   files (`calset`, `regmap`'s limits, `mgmt/write`'s caps). Each surviving mutant in non-test code
   gets a boundary test (the value, one below, one above), or is written down as equivalent with
   the reason. One commit per module.
+  Done (2026-12-07), both builds (`--features measurement` too: a measurement build's code is
+  judged only by its own tests). safety: 16 survivors, 7 killed by a boundary test, 9 equivalent
+  (drive, limits, freeze; counters, logring, rx_frame, timekeep). radio's TX-path files: calset
+  10 (8 killed, 2 equivalent), regmap 3, telemetry 6 (5 killed, 1 equivalent), provisional_rf 2,
+  `mgmt/write`'s measurement cap 1; each commit names its survivors and why the equivalent ones
+  are. Left outside the TX path: radio's `ddc` (a compile-time assertion), `gaps`, `mgmt.rs`,
+  `notice`, `mgmt/write`'s `READ_LOG` paging (8 survivors, reports in `.work`).
 - **H2. The tool's site list**: `boundary_mut.py` counts `src/keypath/tests/radio.rs`, test code
   in a `tests` folder under `src`, as sites (26 of 124 in safety); skip it, as its other test code.
 - **H3. `SensorCal::from_entries`**, the unused stub of §2: removed (the laws come from
