@@ -115,12 +115,13 @@ pub fn rf_path_test() -> bool {
 /// Whether the TX path check judges `(port, pin)` now: always, except the T/R lines and chain A's
 /// output enable during an `RF_PATH_TEST` test state (0125 (a); A3.6b's exception).
 #[inline(always)]
-pub fn tx_path_judged(port: Port, pin: u8) -> bool {
+pub(crate) fn tx_path_judged(port: Port, pin: u8) -> bool {
     !rf_path_test() || g7250_safety::txpath::judged_in_rf_path_test((port, pin))
 }
 
-/// The register base address of a port, for the flash wait loop's samples.
-pub fn gpio_base(p: Port) -> u32 {
+/// The register base address of a port, for the flash wait loop's samples. Crate-private, as
+/// every function here that takes a port and pin (crates/layout/tests/forbidden.rs).
+pub(crate) fn gpio_base(p: Port) -> u32 {
     gpio(p).as_ptr() as u32
 }
 
@@ -154,8 +155,10 @@ fn drive(port: Port, pin: u8, high: bool) {
 }
 
 /// Input with the internal pull-up. The pull-up is set first, while the pin is still in its
-/// reset (analog) mode, so the pin is never a floating input and is never driven.
-pub fn input_pull_up(port: Port, pin: u8) {
+/// reset (analog) mode, so the pin is never a floating input and is never driven. Crate-private:
+/// another crate could take PB14 or a T/R line off its safe level with it (fw-m2's review of
+/// e66f9e4; crates/layout/tests/forbidden.rs).
+pub(crate) fn input_pull_up(port: Port, pin: u8) {
     let g = gpio(port);
     let n = pin as usize;
     // Output register high as well: should anything ever switch the pin to an output, it drives

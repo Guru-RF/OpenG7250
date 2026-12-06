@@ -317,6 +317,35 @@ fn gpio_registers_only_in_the_safe_state_console_and_fpga_and_rf_path_s_names_on
 }
 
 #[test]
+fn no_gpio_by_port_and_pin_from_outside_the_safe_state_crate_and_no_gpio_block_by_alias_pointer_or_address() {
+    // fw-m2's review of e66f9e4: (1) a public function of the safe state that takes a port and pin
+    // (input_pull_up, gpio_base) let any other crate move PB14 or a T/R line; every such function
+    // is crate-private, so only board/common's own code calls them. (2) A GPIO block reached past
+    // the name scan above: a `use ... as` alias of the PAC (only lib.rs's `pac` re-export), the
+    // register type's from_ptr, or a raw GPIO address (GPIOA..GPIOK, 0x5802_0000..0x5802_2BFF).
+    let safe = std::fs::read_to_string(firmware_root().join("board/common/src/safe.rs")).unwrap();
+    let mut it = safe.split("pub fn ");
+    it.next();
+    for f in it {
+        let params = &f[..f.find(')').unwrap()];
+        assert!(!params.contains("Port"), "safe.rs has a public function by port and pin: pub fn {params})");
+    }
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if path.ends_with("crates/layout/tests/forbidden.rs") {
+            continue;
+        }
+        let pac_alias = code.contains("use ") && code.contains("pac") && code.contains(" as ");
+        assert!(!pac_alias || (path.ends_with("board/common/src/lib.rs") && code.trim() == "pub use stm32_metapac as pac;"), "{} aliases the PAC: {code}", f.display());
+        assert!(!code.contains("from_ptr"), "{} makes a register block from a pointer: {code}", f.display());
+        let raw = code.replace('_', "").to_ascii_lowercase();
+        for a in ["0x58020", "0x58021", "0x58022"] {
+            assert!(!raw.contains(a), "{} names a GPIO address: {code}", f.display());
+        }
+    }
+}
+
+#[test]
 fn every_task_is_spawned_once() {
     // A task pool holds one task: a second spawn of the same task returns an error, and its
     // unwrap panics at start (fw-42b4f68 spawned tx_path twice, so it never got past start).
