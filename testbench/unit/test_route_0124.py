@@ -164,5 +164,24 @@ class Batch1(unittest.TestCase):
         self.assertTrue(ctx.parts and "need TX unlocked" in ctx.parts[0])
 
 
+BATCH_2 = ("T-B10-33", "T-B10-43", "T-B10-44", "T-B10-45", "T-B10-46")
+
+
+class Batch2(unittest.TestCase):
+    """The CW keyer tests of section 6 (t_cw) on the route, through t_cw's late-bound on_route."""
+
+    def test_on_the_route(self):
+        from testbench import core
+        for tid in BATCH_2:
+            self.assertTrue(getattr(core.REGISTRY[tid], "on_route", False), tid)
+
+    def test_t_cw_on_route_takes_t_b10_mores_route(self):
+        from testbench import t_cw
+        seen = []
+        with mock.patch.object(b10, "on_route", lambda fn: (lambda ctx: seen.append(fn(ctx)))):
+            t_cw.on_route(lambda ctx: "ran")(ctx_for(True))
+        self.assertEqual(seen, ["ran"])
+
+
 if __name__ == "__main__":
     unittest.main()

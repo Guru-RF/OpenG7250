@@ -120,6 +120,19 @@ class Log:
         return self.edges[n][0]
 
 
+def on_route(fn):
+    """t_b10_more.on_route (the measurement-build route, spec m4-test-needs section 6), taken when the test runs:
+    t_b10_more imports this module, so the decorator is looked up late."""
+    import functools
+
+    @functools.wraps(fn)
+    def run(ctx):
+        from .t_b10_more import on_route as route
+        return route(fn)(ctx)
+    run.on_route = True
+    return run
+
+
 class Cw:
     """One owner session set up for CWX keying."""
 
@@ -299,6 +312,7 @@ def kinds(cw: Cw, log: Log) -> str:
 
 
 @test("T-B10-43")
+@on_route
 def t_b10_43(ctx):
     with owner(ctx) as cw:
         cw.setup(IAMBIC, 20)
@@ -324,6 +338,7 @@ def t_b10_43(ctx):
 
 
 @test("T-B10-44")
+@on_route
 def t_b10_44(ctx):
     with owner(ctx) as cw:
         cw.setup(IAMBIC, 20, 50)
@@ -434,6 +449,7 @@ def one_dot_then(ctx, cw: Cw, label: str, press_ms: int, release_ms: int):
 
 
 @test("T-B10-45")
+@on_route
 def t_b10_45(ctx):
     t = unit_us(20)
     with owner(ctx) as cw:
@@ -466,6 +482,7 @@ def t_b10_45(ctx):
 
 
 @test("T-B10-46")
+@on_route
 def t_b10_46(ctx):
     t = unit_us(20)
     with owner(ctx) as cw:
@@ -508,6 +525,7 @@ def t_b10_46(ctx):
 
 
 @test("T-B10-33")
+@on_route
 def t_b10_33(ctx):
     t = unit_us(20)
     with owner(ctx) as cw:
