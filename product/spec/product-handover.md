@@ -160,8 +160,9 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0121 | Set IP's store write at most once per 60 s, the newest address written when the 60 s have passed; the address itself applied at once and logged | accepted (2026-12-05) |
 | 0122 | P-ATU-1 a board value built into the firmware, no set encoding (recommended (b)); or a unit value with an encoding fixed now (a) | accepted (2026-12-06) |
 | 0123 | A measurement build holds provisional RF-path values from the unkeyed relay checks (P-RF-1 placeholder with confirmed TX filter bits, measured t_settle + 10 %, guard 98.75 ms − t_settle), so the keyed calibration steps can run | accepted (2026-12-06) |
+| 0124 | In a measurement build with the flag set, DUC I&Q from the owner is accepted as if tx bit 4 were 1, with provisional P-TIM-2 (underrun time = KEYED_TIMEOUT in force, FIFO the unkeyed depth) | proposed (2026-12-06) |
 
-All numbers 0001–0123 are now in use; 0084–0121 are accepted (2026-12-05), 0122 and 0123 on 2026-12-06.
+All numbers 0001–0124 are now in use; 0084–0121 are accepted (2026-12-05), 0122 and 0123 on 2026-12-06; 0124 is proposed.
 Version 1.1 of the spec (decisions 0001–0121) is tagged `spec-v1.1` (tag object `9fb579a` on
 `ebe02c9`, 2026-12-06, ON8ST's go); 0122 and 0123 are after 1.1.
 
