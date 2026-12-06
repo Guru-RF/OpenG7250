@@ -20,8 +20,20 @@ Editorial:
   (2026-12-06).
 - T-A1-109 new (0125): `RF_PATH_TEST` in a release and a measurement build, the TX path check during
   its test state, its ends and refusals; agreed by ON8ST on 2026-12-06 (tb's request) (2026-12-06).
+- A1.9 step 2: status 59 can arise only in P-RF-3's threshold mode, with forward power at or above
+  `P_rf_off` when `t_reset_wait` ends; not in the guard-time mode, and not while TX is disabled
+  (fw-m2's question) (2026-12-06).
+- A1.9 list, the C-1 item (0126): a `SET_CONFIG` drops the arm for C-1 only if the address or
+  netmask in use changes; a change into DHCP mode (0082) or of the gateway alone does not, and a
+  change into static mode only with another address or netmask (fw-m2's reading) (2026-12-06).
 
 Decisions:
+- 0126 accepted by ON8ST on 2026-12-06 (proposal (a)).
+- 0126 (accepted 2026-12-06): a `SET_CONFIG` while armed or keyed that holds no item which drops
+  the arm itself (C-3, a C-1 address or netmask change, a C-7 allow-list closing a connection of
+  the arm holder or a keying client) is refused with status 50 and changes nothing; one with such
+  an item drops the arm, then writes all its items. B2.3 "Flash work", the A1.9 list, T-A1-02;
+  T-A1-110 new.
 - 0125 accepted by ON8ST on 2026-12-06 (proposal (a)).
 - 0125 (accepted 2026-12-06): a measurement build offers `RF_PATH_TEST` (0x0071), authenticated:
   one unkeyed test state of chain A and the T/R lines with the PA DAC held in reset, for protocol

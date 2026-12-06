@@ -4,8 +4,8 @@
   is not built or tagged; its version, date and contents are ON8ST's to fix. This draft replaces the
   first one (2026-12-01, corrected on fw's check S1–S7) and states the position after ON8ST accepted
   0084–0121 on 2026-12-05 (updated the same day for 0117–0121 and the check of the radio-only
-  skips).
-- Sources: the spec at spec/draft 7c8cb34 (header, parts A and B, Annex P, Annex X1); design note
+  skips; updated 2026-12-06 for spec 1.1, tagged, and 0122–0126, accepted after it).
+- Sources: the spec at spec/draft 7010185 (header, parts A and B, Annex P, Annex X1); design note
   §6; `product-handover.md`; `analysis/m3-evidence.md` and `analysis/m4-evidence.md` (what is not
   shown); `analysis/measurement-protocols.md`; `analysis/r1.0-readiness.md`;
   `analysis/skips-radio-only-check-m1-m5.md`; the cleared HIS as
@@ -69,16 +69,23 @@ Firmware for the **main unit** of the Xiegu G7250, replacing its stock firmware.
 ## 2. The decisions in force
 
 - Spec version 1.0 (tag `spec-v1.0`, 2026-11-21) applies decisions 0001–0066.
-- After 1.0, all accepted by ON8ST: 0067–0083 (2026-11-22 to 2026-11-27), 0084–0115 (2026-12-05,
-  as the answer sheet recommends: (a) throughout, except 0094 (b), 0113 (c), 0114 (b), 0115 (a)),
-  and 0116–0121 (2026-12-05, each (a)). They are listed under "After 1.0" in `spec/CHANGELOG.md`; the 1.1
-  tag that holds them is ON8ST's (`analysis/spec-1.1-changelog-draft.md`).
+- Spec version 1.1 (tag `spec-v1.1`, tag object 9fb579a on ebe02c9, 2026-12-06) adds 0067–0121,
+  all accepted by ON8ST: 0067–0083 (2026-11-22 to 2026-11-27), 0084–0115 (2026-12-05, as the answer
+  sheet recommends: (a) throughout, except 0094 (b), 0113 (c), 0114 (b), 0115 (a)), and 0116–0121
+  (2026-12-05, each (a)). `spec/CHANGELOG.md` lists them under "1.1".
+- After 1.1, accepted by ON8ST on 2026-12-06: 0122 (b), 0123–0126 (each (a)), listed under "After
+  1.1" (not a version). r1.0 implements 1.1 with these; whether a 1.2 tag holds them before the
+  release is ON8ST's.
 - Those that shape r1.0 most since 1.0:
   - transmit and limits: 0084–0091, 0107, 0108, 0116, 0118 (`LIMIT_FWD_POWER` against the per-band
     limits);
   - the evidence that closes M3 and M4: 0092, 0093, 0109;
   - Annex P and the calibration: 0094–0097, 0102, 0105, 0106, 0112, 0113, 0119 (set values checked
     against the build's), 0120 (a stored set judged per entry at every start);
+  - after 1.1: P-ATU-1 a board value, built in like P-ANT-1 (0122); the measurement build's
+    provisional RF-path values (0123), DUC I&Q under its flag (0124) and its unkeyed RF-path test,
+    `RF_PATH_TEST` (0125); a `SET_CONFIG` while armed with no item that drops the arm is refused
+    with 50 (0126);
   - new registers and commands: 0098–0101, 0103; the store map: 0104;
   - the network: 0110, 0111, 0117 (a MAC address when the CH394 gives none), 0121 (Set IP stored
     at most once per 60 s);
@@ -98,13 +105,14 @@ the build (0094 (b)).
 
 | Value | What it gates | Protocol |
 |-------|---------------|----------|
+| The unkeyed RF-path checks: the TX filter bit per band and the relay settle times, with `RF_PATH_TEST` (0125) in the measurement build, no RF | the measurement build's provisional P-RF-1 to P-RF-3 (0123): no keyed step of any protocol before them | 0.7 |
 | P-RX-2, the FPGA configuration frame (from factory calibration, 0060), and the FPGA bus timing ([HIS] HIS 80, F4-Q1) | DDC0: no reception at all until set and confirmed by T-B6-28 (B6.1); also the freeze rule | 1 |
 | P-SEN-1, detector laws and constants | the power and supply readings; the freeze rule | 2 |
 | P-SEN-2, read rates, response and detection times | the reaction times of Table A3-2; the freeze rule | 3 |
 | P-SEN-3, RF while not keyed; P-RF-3, the RF-gone bound (`P_rf_off`, and the decay bound `t_rf_off` in both modes, 0116) | the relay sequence and the key latency (`t_rf_off` + `t_settle` ≤ 98.75 ms, B10.5); the freeze rule | 4 |
 | P-PWR-2, limit values per band (the 50 MHz entry, 0079, 0087) | the built-in limits; the freeze rule | 5 |
 | P-PWR-5 (bias) and P-PWR-1 (drive to power, per band or one mapping) | the first keyed step; the drive cap (0085); the freeze rule | 6 |
-| P-RF-1, P-RF-2, P-RF-4, P-RF-5; P-TX-1; P-ATU-1; P-ANT-1; P-SEN-4, P-SEN-6; P-TIM | the RF path in transmit; filters, ATU (bypassed, `ATU_STATE` 5 until set, 0032), antenna (not selectable until set) | per the radio checks the HIS names (`analysis/his-questions-transmit-2026-11-30.md`) |
+| P-RF-1, P-RF-2, P-RF-4, P-RF-5; P-TX-1; P-ATU-1 (a board value, 0122); P-ANT-1; P-SEN-4, P-SEN-6; P-TIM | the RF path in transmit; filters, ATU (bypassed, `ATU_STATE` 5 until set, 0032), antenna (not selectable until set) | per the radio checks the HIS names (`analysis/his-questions-transmit-2026-11-30.md`) |
 | P-SYS-9, the persist block over a reset | the fault counters over a reset (T-A3-60); the freeze rule | radio check of HIS 90 |
 | P-NET-1, the SPI clock that works | 384 ksps (about 17 MHz seen; about 50 MHz needed) | throughput run |
 
@@ -165,6 +173,10 @@ cases in M3 (`analysis/skips-radio-only-check-m1-m5.md`).
   keeps its own limit in force, and the answer shows the band of DUC0's frequency (A3.4; 0118).
 - A persistent C-3 limit of 0 W written for 50 MHz before P-PWR-2 stays in force after a build that
   holds the real 50 MHz value (0079, "Cost"). Set it again after the update.
+- A `SET_CONFIG` while TX is armed or keyed is refused with 50 and changes nothing, unless it holds
+  an item that drops the arm itself (a C-3 limit, a C-1 address or netmask change, a C-7 list that
+  closes the arm holder's or a keying client's connection); then the arm drops first and the whole
+  request is written (B2.3; A1.9; 0126). Change the default level or the allow-list while unarmed.
 - The differences from standard P2 are listed in Annex X1.
 
 ## 5. Install and restore
@@ -218,7 +230,8 @@ window opens (A1.10).
 
 The full list, with what "done" means for each item, is `analysis/r1.0-pr-checklist.md`.
 
-- The 1.1 tag holding 0067–0121 (ON8ST; the dry run is prepared on `spec/v1.1-prep`).
+- The spec version r1.0 names: 1.1 (tagged 2026-12-06) with 0122–0126 after it, or a later tag
+  (ON8ST).
 - The firmware's run-time TX path and key sequence (fw-m3; `analysis/m4-firmware-tx-path.md`), then
   M3 and M4 closed as 0092 and 0109 say (ON8ST).
 - Drill F1 before the first flash; P-SYS-1 before the first key (0093); the measurement days

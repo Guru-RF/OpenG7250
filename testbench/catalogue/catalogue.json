@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "2b16f63e",
-  "sha256_of_inputs": "9d274304a3534cb47b7dbe35c12ba5b719467287b6fb90dd757618a343fbdf6e"
+  "commit": "98769be4",
+  "sha256_of_inputs": "b455398dd89f823c64c8f37f441e9f171dd088203b4fbe7136f4b653a5b9bfb9"
  },
  "his": {
   "commit": "069ea0b"
@@ -37,7 +37,7 @@
    "id": "T-A1-02",
    "origin": "spec",
    "part": "A-B",
-   "title": "No management request keys the radio, arms it, loosens a limit or switches an RF-path relay; `RESTART`, `FACTORY_RESET`, `SWITCH_LEVEL` and a C-3 change while armed and keyed unkey and disarm in the order of A3.2 before acting; every other request leaves `TX_STATE` and `TX_ARM_STATE` unchanged.",
+   "title": "No management request keys the radio, arms it, loosens a limit or switches an RF-path relay; `RESTART`, `FACTORY_RESET`, `SWITCH_LEVEL` and a C-3 change while armed and keyed unkey and disarm in the order of A3.2 before acting; every other request leaves `TX_STATE` and `TX_ARM_STATE` unchanged, and a `SET_CONFIG` among them (no C-3 item, no C-1 address change, no C-7 closure) gets status 50 and changes nothing (0126).",
    "reqs": [
     "A1",
     "A3.2"
@@ -2487,6 +2487,24 @@
    "notes": [
     "spec marks it reference model; emulator only with the fixtures"
    ]
+  },
+  {
+   "id": "T-A1-110",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "While armed and keyed: a `SET_CONFIG` with only a C-2 default level gets status 50, changes nothing (`GET_CONFIG` reads the old value; no store write) and leaves `TX_STATE` and `TX_ARM_STATE` unchanged; so does one with only a C-7 allow-list that closes no connection of the arm holder or of a keying client (level 2, after G6). A `SET_CONFIG` with the same C-2 change and a C-3 change unkeys and drops the arm with `MAINTENANCE`, then writes both items and replies with status 0 (A1.9; B2.3 \"Flash work\"; 0126).",
+   "reqs": [
+    "A1",
+    "A1.9",
+    "B2.3"
+   ],
+   "scope": "after-G6",
+   "target": "emulator",
+   "also": [],
+   "needs": [],
+   "pending": [],
+   "tx_part": true,
+   "notes": []
   },
   {
    "id": "T-A1-88",
