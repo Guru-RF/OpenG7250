@@ -695,10 +695,14 @@ its result files, and `radio-day.json` the log (exit 1 on a stop).
      uptime (A1.7) counts from the image's own start, about 0.2 s after power-on, and is not that
      clock. `gpio.force` start and release are `hw.trace` events `{"kind": "force"|"release", pin,
      target, value, t_us}`.
-   - `dac.force {channel: 2|7|8, value: n|null}`: one write into the DAC output register (the
-     image may overwrite it); `null` releases (the channel takes the word the image last wrote);
-     the image's start-up safe state (PB14 low) and `power.cycle` clear it; traced
-     `{"kind": "dac_force", channel, value, t_us}` (T-A3-61).
+   - `dac.force {channel: 2|7|8, value: n|null, hold?: true}`: a write into the DAC output register;
+     the DAC is 10-bit, so `value` is 0 to 1023 (others refused). Without `hold` it is one write that
+     the image's next latch replaces; with `hold: true` (emu/bench 4a5336e) it holds against the
+     image until `{channel, value: null}`. `null` releases (the channel takes the word the image
+     last wrote); the image's start-up safe state (PB14 low) and `power.cycle` clear it; traced
+     `{"kind": "dac_force", channel, value, t_us}` (T-A3-61; T-A1-109 holds 1023, above the PA
+     model's dead zone on each bias channel: emu's placeholders, channel 2 above 450, 7 and 8 above
+     800).
    - (v1.9) `flash.dump {address, len}` → `{hex}`: flash as it is now, at most 32768 bytes per
      call (T-A1-39, T-A1-92: the bench looks for the 32 bytes of a secret it set itself);
      `flash.fill {address, len, data?}` → `{address, len}`: these bytes of flash become `data` (hex) repeated over

@@ -16,6 +16,8 @@ class Emu:
         self.test_state, self.fault, self.forced, self.restarts = False, False, set(), 0
 
     def fixture(self, op, **a):
+        if op == "dac.force" and a.get("value") is not None:  # emu/bench 4a5336e: 10 bits, held against the image
+            assert 0 <= a["value"] <= 1023 and a.get("hold") is True, a
         what = "PB14" if op == "gpio.force" else f"bias{a.get('channel')}"
         if a.get("level", a.get("value")) is None:
             self.forced.discard(what)

@@ -1524,12 +1524,15 @@ def t_a1_109(ctx: Ctx):
 
 BIAS_CHANNELS = (2, 7, 8)  # the PA bias DAC channels (A3.6b; Table A3-6)
 FORCE_MS = 40  # radio ms a force is held: the fault comes within 20 ms of a mismatch of 20 ms or more (A3.6b, c245f5e)
+BIAS_FORCED = 1023  # the 10-bit DAC's top word (dac.force refuses values outside 0..1023; emu/bench 4a5336e), above the
+# PA model's dead zone on every bias channel (channel 2 above 450, 7 and 8 above 800: emu's placeholders)
 
 
 def forced(ctx, s: bytes, st):
     """T-A1-109: during the test state the TX path check still judges PB14 low and the bias DAC at 0 (A3.6b; 0125).
     Emulator: PB14 held high from outside (gpio.force, the pin level) and each bias channel given a non-zero word
-    (dac.force) for 40 ms of radio time in a test state with T/R state 1, then released. The fault is class 2 and
+    (dac.force with hold: the image's next latch would otherwise replace a single write; emu/bench 4a5336e) for 40 ms
+    of radio time in a test state with T/R state 1, then released. The fault is class 2 and
     stays until a reset, so FAULT_CODE is read in the session whose start ends the test state: 16
     (TX_PATH_NOT_BLOCKED). A RESTART clears it, and the next case starts clean."""
     from .t_a3 import fault16, faults, wait_radio
@@ -1544,7 +1547,7 @@ def forced(ctx, s: bytes, st):
     if "dac.force" in fx:
         for ch in BIAS_CHANNELS:
             cases.append((f"bias DAC channel {ch} non-zero (dac.force)",
-                          lambda ch=ch: ctx.fixture("dac.force", channel=ch, value=0x800),
+                          lambda ch=ch: ctx.fixture("dac.force", channel=ch, value=BIAS_FORCED, hold=True),
                           lambda ch=ch: ctx.fixture("dac.force", channel=ch, value=None)))
     else:
         ctx.part("'still judges the bias DAC at 0' in the test state: needs dac.force (emulator)")
