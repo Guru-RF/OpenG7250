@@ -78,10 +78,15 @@ def sites(path):
     return out
 
 
+# `--features f`: the tests run with these cargo features too (a measurement build's code and
+# tests are behind the feature `measurement`; without it their mutants survive unjudged).
+FEATURES = []
+
+
 def run_tests(pkg, limit_s):
     """The crate's tests on the mutant. A run past `limit_s` (a mutant that makes a test loop) is
     a kill: the whole process group, test binaries included, is stopped."""
-    p = subprocess.Popen(["cargo", "test", "-q", "-p", pkg], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    p = subprocess.Popen(["cargo", "test", "-q", "-p", pkg] + FEATURES, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
     try:
         out, _ = p.communicate(timeout=limit_s)
     except subprocess.TimeoutExpired:
@@ -106,6 +111,10 @@ def main(argv):
     if "--out" in argv:
         k = argv.index("--out")
         out_path, argv = argv[k + 1], argv[:k] + argv[k + 2:]
+    if "--features" in argv:
+        k = argv.index("--features")
+        FEATURES[:] = ["--features", argv[k + 1]]
+        argv = argv[:k] + argv[k + 2:]
     if len(argv) < 2 or argv[0] not in ("list", "run"):
         raise SystemExit(__doc__)
     todo = []
