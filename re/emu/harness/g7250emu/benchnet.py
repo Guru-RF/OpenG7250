@@ -1364,6 +1364,8 @@ class FixtureServer:
             out.append("sysbus.spi6.ch394 MacrawFail true")
         if self.ch394_mac is not None:        # the chip's own MAC at this power-on
             out.append('sysbus.spi6.ch394 SetFactoryMac "%s" true' % self.ch394_mac)
+        if getattr(self, "sock_on", False) and getattr(self, "sock_writes", False):   # sock.log writes over the cycle
+            out.append("sysbus.spi6.ch394 SockWrites true")
         if self.silent_left > 0:
             out.append("sysbus.spi6.ch394 SilentNow true")
             out.append("sysbus.spi6.ch394 SilentBoots %d" % (self.silent_left - 1))
@@ -1716,9 +1718,18 @@ class FixtureServer:
             action = args.get("action")
             if action not in ("start", "read", "stop"):
                 return {"ok": False, "error": "action must be start|read|stop"}
+            wr = args.get("writes", False)
+            if not isinstance(wr, bool) or (wr and action != "start") or set(args) - {"action", "from", "writes"}:
+                return {"ok": False, "error": "writes must be true or false, with start"}
             if action == "start":
                 if not agent:
                     return {"ok": False, "error": "emulator not ready"}
+                # writes (2026-12-06, B2.3-l and B2.3-m): every image write to Sn_MR, Sn_PORT and the buffer sizes
+                # as a WRITE entry; kept over power cycles (boot_lines) until a stop or a start without it
+                r = agent.ask("sockwrites %d" % (1 if wr else 0))
+                if wr and (not r or not r.startswith("ok ")):
+                    return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+                self.sock_writes = wr
                 self.sock_on = True
                 self.sock_entries = []
                 self.sock_next = self._sock_count(agent)     # record from now
@@ -1728,6 +1739,9 @@ class FixtureServer:
             self.sock_pull()
             if action == "stop":
                 self.sock_on = False
+                if getattr(self, "sock_writes", False) and agent:
+                    agent.ask("sockwrites 0")
+                self.sock_writes = False
             ents = getattr(self, "sock_entries", [])
             frm = max(0, int(args.get("from", 0)))
             page = ents[frm:frm + 5000]

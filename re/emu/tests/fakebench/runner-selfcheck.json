@@ -677,6 +677,21 @@
     "time.wait"
    ],
    "timeout_s": 60
+  },
+  {
+   "id": "T-EMU-74",
+   "title": "sock.log writes: every image write to Sn_MR, Sn_PORT and the buffer sizes (a rewrite included) with boot, kept over a power cycle; OPEN with rxbuf and txbuf",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "sock.log",
+    "power.cycle",
+    "time.wait"
+   ],
+   "timeout_s": 120
   }
  ]
 }

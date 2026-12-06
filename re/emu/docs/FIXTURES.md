@@ -312,11 +312,16 @@ answers "fixture not offered: <name>".
 
 ## `sock.log`
 
-- Arguments: `action` "start", "read" or "stop"; `from` (integer, default 0).
-- Answer: start `{t_us}`; read and stop `{t_us, count, dropped, from, next, entries}`.
-- Refusals: "action must be start|read|stop"; "emulator not ready" (start); "sock.log not started" (read before a
-  start).
-- Limits: Limit: socket open and close entries only; kept across power cycles.
+- Arguments: `action` "start", "read" or "stop"; `from` (integer, default 0); `writes` (bool, default false, with start
+  only; 2026-12-06, B2.3-l and B2.3-m).
+- Answer: start `{t_us}`; read and stop `{t_us, count, dropped, from, next, entries}`. Entries: OPEN and CLOSE `{t_us,
+  socket, action, port, mode, mr, boot}`, an OPEN also `rxbuf` and `txbuf` (the buffer sizes in KB in force at it);
+  with writes, `{t_us, socket, action: "WRITE", reg, value, boot}` for every image write to Sn_MR (`mr`, the byte),
+  Sn_PORT (`port`, the 16-bit value, at the write of its low byte), Sn_RXBUF_SIZE (`rxbuf`) and Sn_TXBUF_SIZE
+  (`txbuf`, KB), a write of the value already in force included.
+- Refusals: "action must be start|read|stop"; "writes must be true or false, with start"; "emulator not ready"
+  (start); "sock.log not started" (read before a start).
+- Limits: Limit: kept across power cycles, writes included (until a stop or a start without it). T-EMU-74.
 
 ## `gpio.force`
 

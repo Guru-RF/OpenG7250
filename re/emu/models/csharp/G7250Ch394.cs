@@ -240,12 +240,27 @@ namespace Antmicro.Renode.Peripherals.SPI
         private int sockLogDropped;
         public string SockLogRead(int from) { lock(sync) return Page(sockList, from, sockLogDropped, NowUs(), "entries"); }
 
-        // sock.log: "mode" the protocol (Sn_MR bits 3..0), "mr" the whole Sn_MR (the filter bits too; 2026-11-29)
+        // sock.log writes (2026-12-06, B2.3-l and B2.3-m, shape agreed with tb): with SockWrites set, one WRITE entry
+        // for every image write to Sn_MR ("mr", the byte), Sn_PORT ("port", the 16-bit value, at the write of its low
+        // byte 0x05), Sn_RXBUF_SIZE ("rxbuf") and Sn_TXBUF_SIZE ("txbuf", the register value: KB), a write of the
+        // value already in force included. The runner adds "boot" and keeps the setting over power cycles.
+        public bool SockWrites { get; set; }
+
+        private void LogSocketWrite(int n, string reg, int value)
+        {
+            if(sockList.Count >= 100000) { sockLogDropped++; return; }
+            sockList.Add("{\"t_us\": " + NowUs() + ", \"socket\": " + n + ", \"action\": \"WRITE\", \"reg\": \"" + reg
+                + "\", \"value\": " + value + "}");
+        }
+
+        // sock.log: "mode" the protocol (Sn_MR bits 3..0), "mr" the whole Sn_MR (the filter bits too; 2026-11-29);
+        // an OPEN also "rxbuf" and "txbuf", the buffer sizes in KB in force at it (2026-12-06)
         private void LogSocket(string op, int n, byte[] r)
         {
             if(sockList.Count >= 100000) sockLogDropped++;
             else sockList.Add("{\"t_us\": " + NowUs() + ", \"socket\": " + n + ", \"action\": \"" + op.ToUpperInvariant()
-                + "\", \"port\": " + U16(r, 0x04) + ", \"mode\": " + (r[0x00] & 0x0F) + ", \"mr\": " + r[0x00] + "}");
+                + "\", \"port\": " + U16(r, 0x04) + ", \"mode\": " + (r[0x00] & 0x0F) + ", \"mr\": " + r[0x00]
+                + (op.ToUpperInvariant() == "OPEN" ? ", \"rxbuf\": " + r[0x1E] + ", \"txbuf\": " + r[0x1F] : "") + "}");
             if(string.IsNullOrEmpty(sockLog)) return;
             ulong t = NowUs();
             try
@@ -500,7 +515,16 @@ namespace Antmicro.Renode.Peripherals.SPI
                 case 0x01: Command(n, v); r[0x01] = 0; return true;
                 case 0x02: r[0x02] &= (byte)~v; return true;              // Sn_IR: write 1 to clear
                 case 0x03: case 0x20: case 0x21: case 0x22: case 0x23: case 0x26: case 0x27: case 0x2A: case 0x2B: return false;   // read-only
-                default: r[a] = v; return false;
+                default:
+                    r[a] = v;
+                    if(SockWrites)
+                    {
+                        if(a == 0x00) LogSocketWrite(n, "mr", v);
+                        else if(a == 0x05) LogSocketWrite(n, "port", U16(r, 0x04));
+                        else if(a == 0x1E) LogSocketWrite(n, "rxbuf", v);
+                        else if(a == 0x1F) LogSocketWrite(n, "txbuf", v);
+                    }
+                    return false;
             }
         }
 

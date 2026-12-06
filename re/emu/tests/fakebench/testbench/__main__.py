@@ -2396,6 +2396,62 @@ def run_test(tid, ep):
                 check("link.set 0: down at once, no answer", d.get("ok") and down is None, "%s %s" % (d, down)),
                 check("link.set 100 from down: up at once (no renegotiation wait), answered within 1 s of radio time",
                       u.get("ok") and t2 is not None and t3 is not None and t3 - t2 < 1_000_000, "%s %s %s" % (u, t2, t3))]
+    if tid == "T-EMU-74":
+        # sock.log writes (2026-12-06, B2.3-l and B2.3-m): every image write to Sn_MR, Sn_PORT and the buffer sizes,
+        # a rewrite of the value in force included, with boot; kept over a power cycle; OPEN with rxbuf and txbuf
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 40))
+
+        def cmd(payload, wait=30.0):
+            sk.settimeout(1.0)
+            t0 = time.time()
+            while time.time() - t0 < wait:
+                sk.sendto(payload, addr(c))
+                try:
+                    d = sk.recv(2048)
+                except socket.timeout:
+                    continue
+                if d[:2] == payload[:2]:
+                    return d
+            return None
+
+        def now():
+            return (ctl.op("time.wait", us=1000).get("value") or {}).get("t_us")
+
+        s0 = ctl.op("sock.log", action="start", writes=True)
+        a1 = cmd(b"Fs" + bytes([2, 2, 2]))           # the reset values again: a rewrite of the value in force
+        a2 = cmd(b"Fs" + bytes([2, 4, 1]))
+        a3 = cmd(b"FO" + bytes([0]))                  # socket 1 UDP 1024, socket 0 MACRAW
+        a4 = cmd(b"FJ")                               # socket 0 UDP 1024 again, socket 1 closed
+        pc = ctl.op("power.cycle")
+        a5 = cmd(b"EC1")                              # the new start's own socket set-up has run
+        r1 = ctl.op("sock.log", action="read")
+        ents = (r1.get("value") or {}).get("entries") or []
+        w = [(x.get("boot"), x.get("socket"), x.get("reg"), x.get("value")) for x in ents if x.get("action") == "WRITE"]
+        b1 = min([x.get("boot") for x in ents] or [0])
+        opens = [x for x in ents if x.get("action") == "OPEN"]
+        r2 = ctl.op("sock.log", action="stop")
+        s3 = ctl.op("sock.log", action="start")
+        cmd(b"Fs" + bytes([2, 2, 2]))
+        r3 = ctl.op("sock.log", action="stop")
+        bad = [ctl.op("sock.log", action="start", writes="yes"), ctl.op("sock.log", action="read", writes=True)]
+        def subseq(xs, ys):
+            it = iter(xs)
+            return all(any(y == x for x in it) for y in ys)
+        want1 = [(b1, 2, "rxbuf", 2), (b1, 2, "txbuf", 2), (b1, 2, "rxbuf", 4), (b1, 2, "txbuf", 1),
+                 (b1, 1, "mr", 2), (b1, 1, "port", 1024), (b1, 0, "mr", 4), (b1, 0, "mr", 2), (b1, 0, "port", 1024)]
+        return [check("every net_test command answered", all(x is not None for x in (a1, a2, a3, a4, a5)),
+                      str([x is not None for x in (a1, a2, a3, a4, a5)])),
+                check("start with writes: true", s0.get("ok") is True, str(s0)[:200]),
+                check("boot 1: the writes in order, the rewrite of the reset value included", subseq(w, want1), str(w)[:600]),
+                check("after power.cycle: the new start's writes, with the next boot", pc.get("ok") and
+                      subseq([x for x in w if x[0] == b1 + 1], [(b1 + 1, 0, "mr", 2), (b1 + 1, 0, "port", 1024)]), str(w)[-300:]),
+                check("every OPEN with rxbuf and txbuf (socket 1 at 2, 2)", bool(opens) and all("rxbuf" in x and "txbuf" in x for x in opens)
+                      and any(x.get("socket") == 1 and x.get("rxbuf") == 2 and x.get("txbuf") == 2 for x in opens), str(opens)[:400]),
+                check("a start without writes: no WRITE entries", s3.get("ok") is True and not [x for x in
+                      (r3.get("value") or {}).get("entries") or [] if x.get("action") == "WRITE"], str(r3)[:300]),
+                check("refused: writes not a bool, writes with read", all(x.get("ok") is False for x in bad), str(bad)[:300])]
     if tid == "T-EMU-73":
         # rf.log first tier (2026-12-06, tb's shapes): net_test drives a key sequence as an image would: chain A with
         # bit 7 (Fa), its output enable PA10 low, the four T/R lines to their transmit levels one by one, the PA drive

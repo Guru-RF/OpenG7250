@@ -149,6 +149,8 @@ static void wr16(uint16_t a, uint8_t bsb, uint16_t v) { uint8_t b[2] = { (uint8_
  *   FY        one MACRAW frame read from socket 0 (none: zeros) -> RX_RSR before, the 2-byte length
  *             header, ethertype << 16 | ARP op, ARP sender IP
  *   FZ        IR (0x15), then its bit 7 (CONFLICT) cleared -> IR before, IR after
+ *   Fs n r t  socket n's Sn_RXBUF_SIZE = r and Sn_TXBUF_SIZE = t, two single writes (T-EMU-74: sock.log
+ *             writes) -> 0
  *   Fg p n l  pin n of port p (0 = A) driven as an output at level l (T-EMU-73: rf.log) -> 0
  *   Fa v      one chain A frame: byte v on SPI1, then a PA11 rising edge (T-EMU-73: rf.log) -> 0
  *   Fb c h l  one bias DAC word on SPI2 (channel c, value h << 8 | l, the BU2506FV word: bit-reversed channel
@@ -289,6 +291,13 @@ static void ext_arm(void)
 
 static uint16_t command(uint8_t *d, uint16_t len)
 {
+    if(d[1] == 's' && len >= 5)
+    {
+        uint8_t bsb = (uint8_t)((d[2] & 7) * 4 + 1);
+        wr8(0x001E, bsb, d[3]); wr8(0x001F, bsb, d[4]);
+        put_be(&d[2], 0);
+        return 6;
+    }
     if(d[1] == 'g' && len >= 5)
     {
         out_pin(d[2] & 0xF, d[3] & 0xF, d[4] & 1);
@@ -593,7 +602,7 @@ int main(void)
         rd((uint16_t)(rxrd + 8), (uint8_t)(sb + 2), data, len);
         wr16(0x0028, sb, (uint16_t)(rxrd + 8 + len));
         wr8(0x0001, sb, 0x40);            // RECV
-        if(len >= 2 && data[0] == 'F' && ((data[1] >= 'A' && data[1] <= 'Z') || data[1] == 'p' || data[1] == 'x' || data[1] == 'y' || data[1] == 'z' || data[1] == 'b' || data[1] == 'q' || data[1] == 'g' || data[1] == 'a')) len = command(data, len);
+        if(len >= 2 && data[0] == 'F' && ((data[1] >= 'A' && data[1] <= 'Z') || data[1] == 'p' || data[1] == 'x' || data[1] == 'y' || data[1] == 'z' || data[1] == 'b' || data[1] == 'q' || data[1] == 'g' || data[1] == 'a' || data[1] == 's')) len = command(data, len);
         sb = (uint8_t)(1 + 4 * us);       // FO moves the command socket to 1
         wr(0x000C, sb, hdr, 4);           // DIPR = sender
         wr(0x0010, sb, &hdr[4], 2);       // DPORT = sender port

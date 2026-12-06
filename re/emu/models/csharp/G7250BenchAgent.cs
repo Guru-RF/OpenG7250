@@ -2055,6 +2055,14 @@ namespace Antmicro.Renode.Peripherals.SPI
                     case "insn": return "ok " + NowUs() + " " + Instructions();   // insn.count (diagnostics only)
                     case "fault": return FaultCommand(w);
                     case "ft": return FlashTiming(w);
+                    case "sockwrites":     // sock.log writes: "sockwrites 0|1"
+                    {
+                        IPeripheral ch;
+                        if(!machine.TryGetByName("sysbus.spi6.ch394", out ch)) return "err no CH394";
+                        if(w.Length < 2 || (w[1] != "0" && w[1] != "1")) return "err sockwrites 0|1";
+                        ch.GetType().GetProperty("SockWrites").SetValue(ch, w[1] == "1");
+                        return "ok " + w[1];
+                    }
                     case "ch394silent":
                     {
                         IPeripheral ch;
