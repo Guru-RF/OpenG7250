@@ -523,8 +523,10 @@ Checks:
 - 4-b `t_blank` is less than `t_reset_wait` (A3.9a item 6; 2 s);
 - 4-c unkeyed, with no RF, 600 s of forward words give no reading above the threshold.
 
-Readings: per band, `leakage_dBm`, `raw_fwd_mean`, `raw_fwd_sd`; per unkey, `t_send_release_us`,
-`t_below_threshold_us`. Step 5's file: per unkey, `band_index`, `freq_hz`, `power_mw` (the band
+Readings: per band, `leakage_dBm`, `raw_fwd_mean`, `raw_fwd_sd`, and the bias codes the build
+keyed with, `bias_ch2`, `bias_ch7`, `bias_ch8` (the stored set's P-PWR-5 read when the row is
+logged, 0112; null with none), for 6.1-b; per unkey, `t_send_release_us`,
+`t_below_threshold_us`. Step 5's file (no raw words, so no `source`, as 0.7's): per unkey, `band_index`, `freq_hz`, `power_mw` (the band
 maximum keyed), `t_unkey_us` and `t_below_p_rf_off_us` (both from the same scope trace as step 3,
 µs from the trigger), `"used": true`.
 
@@ -593,8 +595,9 @@ device that channel biases (HIS-12; typed in by the operator as `target_ma`), ne
 radio is unkeyed and the new codes are written as a calibration set holding P-PWR-5 (O1; 0112,
 proposed).
 Checks: 6.1-a per channel, the rise at the found code is within 10 % of its target; 6.1-b the
-P-SEN-3 file used (protocol 4 step 1) was measured with these codes: its `settings` name the
-same three codes, else 6.1-b stays open and protocol 4 is run again; 6.1-c run 2, after a power
+P-SEN-3 file used (protocol 4 step 1) was measured with these codes: every used leakage row
+carries the same `bias_ch2`, `bias_ch7`, `bias_ch8` (protocol 4 readings), else 6.1-b stays open
+and protocol 4 is run again; 6.1-c run 2, after a power
 cycle, gives a current at the found codes within 10 % of run 1's.
 
 Readings (fixed 2026-12-06 with ctl): one row per step, `run` (1, or 2 for 6.1-c), `channel` (2,
