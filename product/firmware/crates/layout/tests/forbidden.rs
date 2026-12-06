@@ -285,6 +285,38 @@ fn rf_pins_move_only_through_the_safe_state_and_rf_path_s_fixed_functions() {
 }
 
 #[test]
+fn gpio_registers_only_in_the_safe_state_console_and_fpga_and_rf_path_s_names_only_in_their_files() {
+    // fw-m2's review of 2ccf1ec: (1) a GPIO register block moves any pin past the guards above
+    // (a gap from before RF_PATH_TEST, in every file). `GPIO` + a port letter is named only in
+    // board/common/src/safe.rs and console.rs (the console's PB6/PB7), and GPIOE in the FPGA
+    // module (only_the_fpga_module_touches_gpioe). rf_path.rs takes nothing from pac but SPI1.
+    // (2) The safe state's pin functions of RF_PATH_TEST are named only in safe.rs and rf_path.rs.
+    const RF_PATH_FNS: &[&str] = &["set_rf_path_test", "rf_path_chain_a_latch", "rf_path_chain_a_enabled", "rf_path_tr_lines", "rf_path_atu_strobe", "rf_path_tx_path_safe"];
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        let safe_or_console = path.ends_with("board/common/src/safe.rs") || path.ends_with("board/common/src/console.rs");
+        for (i, _) in code.match_indices("GPIO") {
+            let port = code[i + 4..].chars().next().filter(|c| c.is_ascii_uppercase());
+            if let Some(port) = port {
+                let ok = safe_or_console || (port == 'E' && path.ends_with("board/app/src/fpga.rs"));
+                assert!(ok, "{} names GPIO{port}: {code}", f.display());
+            }
+        }
+        if path.ends_with("board/app/src/rf_path.rs") {
+            assert!(!code.contains("GPIO") && !code.contains("gpio"), "rf_path.rs names a GPIO block: {code}");
+            for (i, _) in code.match_indices("pac::") {
+                assert!(code[i + 5..].starts_with("SPI1"), "rf_path.rs takes from pac other than SPI1: {code}");
+            }
+        }
+        if !(path.ends_with("board/common/src/safe.rs") || path.ends_with("board/app/src/rf_path.rs") || path.ends_with("crates/layout/tests/forbidden.rs")) {
+            for n in RF_PATH_FNS {
+                assert!(!code.contains(n), "{} names {n}: {code}", f.display());
+            }
+        }
+    }
+}
+
+#[test]
 fn every_task_is_spawned_once() {
     // A task pool holds one task: a second spawn of the same task returns an error, and its
     // unwrap panics at start (fw-42b4f68 spawned tx_path twice, so it never got past start).
