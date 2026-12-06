@@ -621,3 +621,54 @@ fn a_ptt_crossing_the_arm_confirmation_b10_04() {
     r.on_datagram(90 * MS, &rx(a, port::HIGH_PRIORITY, &hp(true, true, 14.1e6)));
     assert!(r.keying(), "a later 0->1 edge keys");
 }
+
+fn duc_iq(seq: u32) -> Vec<u8> {
+    let mut d = vec![0u8; 1444];
+    d[0..4].copy_from_slice(&seq.to_be_bytes());
+    d
+}
+
+/// 0124: in a measurement build with the flag set the owner's DUC I&Q is accepted as under tx bit 4 (which stays 0);
+/// the provisional P-TIM-2 sets the underrun time to the KEYED_TIMEOUT in force and the keyed FIFO to 4800 samples;
+/// when the flag clears, DUC I&Q is discarded again and the FIFO emptied.
+#[test]
+fn duc_iq_under_the_measurement_flag_0124() {
+    let cfg = Config { measurement_build: true, ..Config::default() };
+    let mut r = Radio::new(cfg, 0);
+    let a = host(50000);
+    session(&mut r, a, 0);
+    r.on_datagram(MS, &rx(a, port::DUC_IQ, &duc_iq(1)));
+    assert_eq!(stat(&r, "duc_not_tx"), 1, "no flag: discarded and counted");
+    r.meas_cap_mw = 5_000;
+    r.meas_set_since_reset = true;
+    r.on_datagram(2 * MS, &rx(a, port::DUC_IQ, &duc_iq(2)));
+    assert_eq!(stat(&r, "duc_not_tx"), 1, "under the flag: accepted");
+    assert!(!r.tx_calibrated(), "tx bit 4 stays 0");
+    assert!(r.duc_fifo.fill() > 0);
+    // KEYED_TIMEOUT 300 ms; armed and keyed with no DUC I&Q: the underrun unkeys after 300 ms, not the 75 ms default
+    r.on_datagram(3 * MS, &rx(a, port::REGMAP, &regw(&[(reg::KEYED_TIMEOUT, 300), (reg::TX_MODE_CLASS, 1)])));
+    let tok = r.token;
+    r.on_datagram(4 * MS, &rx(a, port::REGMAP, &regw(&[(reg::TX_ARM, tok ^ ARM_MAGIC)])));
+    r.duc_fifo.clear();
+    r.on_datagram(30 * MS, &rx(a, port::HIGH_PRIORITY, &hp(true, true, 14.1e6)));
+    let mut t = 30 * MS;
+    let mut keyed_at_200 = false;
+    while t < 600 * MS {
+        t += MS;
+        r.tick(t);
+        if t == 230 * MS {
+            keyed_at_200 = r.keying();
+        }
+    }
+    assert!(keyed_at_200, "still keyed 200 ms in: the underrun time is the KEYED_TIMEOUT in force, 300 ms");
+    assert!(!r.keying(), "unkeyed by the underrun");
+    // the keyed capacity: the unkeyed depth, 4800 samples
+    r.on_datagram(t, &rx(a, port::DUC_IQ, &duc_iq(3)));
+    assert_eq!(r.duc_fifo.capacity_keyed, g7250_refmodel::duc::DEPTH_UNKEYED);
+    // the flag cleared: discarded again, the FIFO emptied
+    r.meas_clear("test");
+    assert_eq!(r.duc_fifo.fill(), 0, "the FIFO emptied");
+    let n = stat(&r, "duc_not_tx");
+    r.on_datagram(t + MS, &rx(a, port::DUC_IQ, &duc_iq(4)));
+    assert_eq!(stat(&r, "duc_not_tx"), n + 1, "discarded again");
+}

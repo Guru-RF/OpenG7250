@@ -49,6 +49,9 @@ pub struct DucFifo {
     /// at the last key (A3.1a): the age (us) and sequence number of the FIFO's head, the first sample sent at that
     /// key's RF (nothing is trimmed between the key and RF); None for an empty FIFO
     pub first: Option<(u64, u32)>,
+    /// the capacity while keyed in samples; 0 means CAPACITY_KEYED (0124: a measurement build's provisional P-TIM-2
+    /// sets the unkeyed depth, 4800)
+    pub capacity_keyed: usize,
 }
 
 impl DucFifo {
@@ -87,7 +90,8 @@ impl DucFifo {
     pub fn push(&mut self, now: u64, seq: u32, keyed: bool) -> (bool, u64) {
         if keyed {
             self.drain(now);
-            if self.fill() + SAMPLES_PER_PACKET > CAPACITY_KEYED {
+            let cap = if self.capacity_keyed == 0 { CAPACITY_KEYED } else { self.capacity_keyed };
+            if self.fill() + SAMPLES_PER_PACKET > cap {
                 self.discarded += 1;
                 return (false, 0);
             }

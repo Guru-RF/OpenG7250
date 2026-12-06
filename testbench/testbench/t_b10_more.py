@@ -495,12 +495,75 @@ def t_b10_27(ctx: Ctx):
             h.stop()
 
 
+ROUTE_KT_MS = 100  # 0124 route: KEYED_TIMEOUT written, so the provisional underrun time fits the tests' windows
+
+
 def underrun_us(ctx) -> int:
-    """The underrun time (B10.5; P-TIM-2 pending): the model's simulated 75 ms, or params underrun_ms."""
+    """The underrun time (B10.5; P-TIM-2 pending): the model's simulated 75 ms, or params underrun_ms; on the
+    measurement-build route (0124) the provisional one, the KEYED_TIMEOUT in force, which the route writes."""
+    if ctx.__dict__.get("_flag_route"):
+        return ROUTE_KT_MS * 1000
     return int(ctx.params.get("underrun_ms", 75)) * 1000
 
 
+def flag_route(ctx) -> bool:
+    """0124 (accepted 6 Dec 2026): T-B10-11, -24 and -32 on the measurement-build route. Where TX is locked (record tx
+    bit 4 = 0) and the build is a measurement build, they key under the measurement flag, which Owner.setup sets
+    before each session (5 W, drive cap 25), and judge with the provisional P-TIM-2: the underrun time is the
+    KEYED_TIMEOUT in force (written to ROUTE_KT_MS). Not M4 evidence (0109)."""
+    from .t_mgmt import tx_bit4
+    from .t_proposed import measurement_build
+    with Host(ctx.net) as h:
+        locked = tx_bit4(h) != 1
+    route = locked and measurement_build(ctx)
+    ctx.__dict__["_flag_route"] = route
+    if route:
+        ctx.notes.append("the measurement-build route (0124): keyed under the measurement flag (5 W, drive cap 25), the "
+                         f"underrun time the KEYED_TIMEOUT in force ({ROUTE_KT_MS} ms); not M4 evidence (0109)")
+    return route
+
+
+def on_route(fn):
+    """A test that may take the measurement-build route (0124): flag_route first; on the route a RESTART at the end,
+    so the next test finds 0105's "first setting after a reset" again (T-A1-104)."""
+    import functools
+
+    @functools.wraps(fn)
+    def run(ctx):
+        route = flag_route(ctx)
+        try:
+            return fn(ctx)
+        finally:
+            if route:
+                from .t_mgmt import secret_of
+                from .t_update import updating
+                from .p2 import wait_reachable
+                with updating(ctx, secret_of(ctx)):  # its RESTART at the end
+                    pass
+                wait_reachable(ctx, "the RESTART after the measurement-build route", 40)
+    return run
+
+
+def set_route_flag(ctx):
+    """The measurement flag set (5 W, drive cap 25) with no session running, for the next session of the route."""
+    from .t_mgmt import secret_of
+    from .t_proposed import meas_flag
+    from .t_update import updating
+    with updating(ctx, secret_of(ctx), restart_at_end=False) as u:
+        code = meas_flag(u, 5_000, 25)[0]
+    if code != 0:
+        raise Skip(f"the measurement-build route: the flag not set ({code})")
+
+
+def route_kt(ctx, h, label: str):
+    """On the route: KEYED_TIMEOUT written to ROUTE_KT_MS (the provisional underrun time, 0124)."""
+    if ctx.__dict__.get("_flag_route"):
+        ctx.eq(f"{label}: KEYED_TIMEOUT {ROUTE_KT_MS} written (the route's underrun time)",
+               value(h.write([(KEYED_TIMEOUT, ROUTE_KT_MS)]), KEYED_TIMEOUT), ROUTE_KT_MS)
+
+
 @test("T-B10-32", whole=True)
+@on_route
 def t_b10_32(ctx: Ctx):
     """With TX source PTT, CW select clear and no DUC I&Q at the key, the radio unkeys with TX_STATE reason 3 between
     the underrun time and the underrun time + 10 ms after the key; a host that sends its first DUC I&Q packet 1.25 ms
@@ -517,6 +580,7 @@ def t_b10_32(ctx: Ctx):
     with Host(ctx.net) as h:
         h.mute()  # no DUC I&Q at all
         o = armed_owner(ctx, h)
+        route_kt(ctx, h, "no DUC I&Q at the key")
         try:
             ctx.fixture("rf.log", action="start")
             o.set(ptt=True)
@@ -535,6 +599,7 @@ def t_b10_32(ctx: Ctx):
             h.stop()
     with Host(ctx.net) as h:
         o = armed_owner(ctx, h)
+        route_kt(ctx, h, "the first DUC I&Q right after the edge")
         h.mute()
         try:
             o.set(ptt=True)
@@ -650,6 +715,8 @@ def underflow_unkey(ctx, label: str, mode_class: int, kt: int | None = None):
         o = armed_owner(ctx, h, mode_class=mode_class)
         h.mute()
         try:
+            if kt is None and ctx.__dict__.get("_flag_route"):
+                kt = ROUTE_KT_MS  # 0124: the provisional underrun time is the KEYED_TIMEOUT in force
             if kt is not None:
                 ctx.eq(f"{label}: KEYED_TIMEOUT {kt} written", value(h.write([(KEYED_TIMEOUT, kt)]), KEYED_TIMEOUT), kt)
             with Load(h, 0.5):
@@ -678,10 +745,11 @@ def underflow_unkey(ctx, label: str, mode_class: int, kt: int | None = None):
 
 
 @test("T-B10-11")
+@on_route
 def t_b10_11(ctx: Ctx):
     """With TX source PTT and CW select clear, a DUC underflow longer than the underrun time unkeys with TX_STATE
     reason 3 and keeps the arm; with KEYED_TIMEOUT = 100 ms the unkey comes no later than 110 ms after the underflow
-    starts."""
+    starts. On a locked measurement build: the measurement-build route (0124)."""
     d = underflow_unkey(ctx, "SSB", 1)
     if d is not None:
         ctx.check("the unkey at or after the underrun time from the underflow's start", d >= underrun_us(ctx) - 2_000,
@@ -695,9 +763,11 @@ def t_b10_11(ctx: Ctx):
 
 
 @test("T-B10-24", whole=True)  # source KEY is a part
+@on_route
 def t_b10_24(ctx: Ctx):
     """With TX source PTT, CW select clear and TX_MODE_CLASS = 2 (CW), a DUC underflow unkeys after the underrun time,
-    as in every other class; with TX source CWX or KEY no underrun check applies."""
+    as in every other class; with TX source CWX or KEY no underrun check applies. On a locked measurement build: the
+    measurement-build route (0124)."""
     from .t_atu import tx_state
     from .t_cw import BREAK_IN
     d = underflow_unkey(ctx, "class CW, source PTT", 2)

@@ -1001,7 +1001,18 @@ impl Radio {
         if self.meas_cap_mw > 0 {
             self.meas_cap_mw = 0;
             self.logf(&format!("measurement flag cleared ({why})"));
+            // 0124 point 4: DUC I&Q discarded again (B10.7) and the DUC FIFO emptied
+            if !self.tx_calibrated() {
+                self.duc_fifo.clear();
+            }
         }
+    }
+
+    /// 0124 point 3: a measurement build's provisional P-TIM-2 (until P-TIM-2 is set; the model's measurement build
+    /// stands for a build before the measurements): the underrun time is the KEYED_TIMEOUT in force and the FIFO
+    /// while keyed holds the unkeyed depth, 4800 samples.
+    pub fn provisional_ptim2(&self) -> bool {
+        self.cfg.measurement_build
     }
     /// 0105: the maximum of tx_band entry `i` (mW PEP, the record's field), 0 for a band without one.
     pub fn band_max_mw(&self, i: usize) -> u32 {
@@ -2904,6 +2915,7 @@ impl Radio {
         } else {
             // the DUC FIFO (B10.7, B11.7): unkeyed the latest 25 ms, keyed whole packets up to its capacity
             let now = self.now;
+            self.duc_fifo.capacity_keyed = if self.provisional_ptim2() { crate::duc::DEPTH_UNKEYED } else { 0 };
             let (accepted, dropped) = self.duc_fifo.push(now, be32(rx.data, 0), self.tx.keyed);
             self.count_n("duc_fifo_drop", dropped);
             if !accepted {
@@ -3402,7 +3414,11 @@ impl Radio {
             let waived = b5 & 0x02 != 0 && b5 & 0x80 == 0;
             if self.cfg.underrun && self.tx.source == 1 && !waived && self.duc_fifo.fill() == 0 {
                 let since = *self.underflow_since.get_or_insert(now);
-                let limit = crate::duc::UNDERRUN_US.min(self.keyed_timeout_ms as u64 * MS);
+                let limit = if self.provisional_ptim2() {
+                    self.keyed_timeout_ms as u64 * MS // 0124: the KEYED_TIMEOUT in force
+                } else {
+                    crate::duc::UNDERRUN_US.min(self.keyed_timeout_ms as u64 * MS)
+                };
                 let len = now.saturating_sub(since); // a tick may come with an earlier time than the one that set it
                 if len > limit {
                     self.rf.note(now, "underrun", len as u32);

@@ -37,7 +37,11 @@ class Owner:
         ctx, h = self.ctx, self.h
         rec = need_record(ctx, h)
         if not (rec[0x20] >> 4) & 1:
-            raise Blocked(pending_reason(ctx))
+            if not ctx.__dict__.get("_flag_route"):
+                raise Blocked(pending_reason(ctx))
+            # 0124: the measurement-build route: the flag set before the session (it clears at every session end)
+            from .t_b10_more import set_route_flag
+            set_route_flag(ctx)
         h.send(PORT_DISC, general(pa=True))
         h.send(PORT_DDC, ddc_specific(192, True))
         h.send(PORT_DUC, duc_specific(cw=cw_opts, speed=20, weight=50, hang=hang))  # a keyer speed in range (B10.5a)
