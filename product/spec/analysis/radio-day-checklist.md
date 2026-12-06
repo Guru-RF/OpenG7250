@@ -34,7 +34,9 @@ step runs in RX, with a dummy load on both ANT1 and ANT2.
 
 ## 2. The radio day, in the RUNBOOK's order
 
-The whole session: RX, with dummy loads on both ports. The one exception is the generator port
+The whole session: RX, with dummy loads on both ports. A HackRF SDR behind a 60 dB attenuator
+always counts as a dummy load with a receiver connected (ON8ST, 2026-12-06; protocols 0.2 and
+0.3: the attenuator rated as the dummy load would be). The one exception is the generator port
 of steps 2 and 2a, through its attenuator (the HIS 90 signal-generator rule). There is no PTT,
 key or CAT transmit outside the keyed stage. `net-check` must say a P2 session can open (B11.15).
 
@@ -43,6 +45,7 @@ key or CAT transmit outside the keyed stage. `net-check` must say a P2 session c
 | 0 | Preflight, `info`, `logs`, the starting set saved | the unit's state at the start; CH394 CHIPV and MAC (F2-Q2/Q3; on a second unit too) | B5 and the day's build flashed | P-NET-2, the MAC uniqueness on two units (0117's fallback stays in force either way) |
 | 0a | First power-up check (`check`) | the safe state after the start; `tx` bit 4 = 0 | — | — |
 | 1 | P-RX-2 capture on the factory firmware (1.1; HIS-02, F4-Q1 to Q5); out of the RUNBOOK's scope | the frame bytes and the bus timing | logic-analyser probes passive; the signal-generator rule | step 2 |
+| 1a | Capture including transmit on the factory firmware (protocols 1.4; HIS 90 HIS-02; ON8ST's go, 2026-12-06): keyed through the controller, its lowest power, into a dummy load | hardware facts only, to the RE side for the HIS through the gate: the transmit enable bits and the offset-19 word (P-TX-1), which T/R line is SEND, the chain B TX bits, PA10's effect | step 1's probes; 0.2's bench rules | once in the cleared HIS: E-PINS and P-TX-1, so the measurement build can key (with 3b); the freeze rule's P-TX-1 |
 | 2 | P-RX-2 confirmation (1.2, 1.3) | **P-RX-2** (unit), the data file | step 1 | DDC0 offered (B6.1; 0042, 0060); T-B6-28, then T-B6-10, -18, -19, -20, -27, T-B7-04 and T-A1-108 on the radio; T-B3-15's frequency on the air; M1 on the radio |
 | 2a | DDC0 rate and receive level (T-B6-08) | P-SEN-5 per frequency range (ctl's form, O6) | P-RX-2 | T-B6-08 per offered rate; P-SEN-5 for level 2 only (not in the freeze rule) |
 | 3 | P-SEN-1 supply constant *c* (2.2) | the supply part of **P-SEN-1** (the file is completed in step 11) | — | the supply readings (`SENSOR_VALID` for supply once the set holds P-SEN-1); T-A1-102 |
@@ -75,12 +78,12 @@ Each produces a value of the freeze rule, or a fact the keying needs.
 
 | Check | Source | Produces | Needed for | Where it fits |
 |-------|--------|----------|------------|---------------|
-| A capture on the factory firmware **including transmit**: the third tuning word and the transmit enable bits in byte 0 | HIS 90 HIS-02; HIS 80 "Open" | **P-TX-1**, P-RX-1, the transmit enable (E-PINS) | any key of this firmware, the measurement build's included; the freeze rule | With step 1: the factory firmware keyed through the controller into a dummy load, at its lowest power. This is the only keyed step before 3b, so it needs ON8ST's go of its own. |
-| The rear SEND contact against each T/R line | HIS 85 "Open"; question 1 | which line is SEND (E-PINS); part of P-SYS-8 | fw's key sequence (`safety::keyseq` refuses to key without it) | In 3b, during a test state with T/R state 1 (no RF). But 0125 has nothing connected to SEND, so a meter on it needs ON8ST's word (4.3). |
-| PA10 raised with a TX filter selected and bit 7 set | HIS 85; question 3 | whether PA10 drops all of chain A | Table A3-6b row PA10; whether PA10 may toggle at every key | The relay half in 3b, at the end of a test state. The forward-power half in the keyed stage. |
+| A capture on the factory firmware **including transmit**: the third tuning word and the transmit enable bits in byte 0 | HIS 90 HIS-02; HIS 80 "Open" | **P-TX-1**, P-RX-1, the transmit enable (E-PINS) | any key of this firmware, the measurement build's included; the freeze rule | **Placed: step 1a** (ON8ST's go, 2026-12-06). |
+| The rear SEND contact against each T/R line | HIS 85 "Open"; question 1 | which line is SEND (E-PINS); part of P-SYS-8 | fw's key sequence (`safety::keyseq` refuses to key without it) | Step 1a, while the factory firmware keys; or in 3b with a passive probe if 0127 is accepted (4.3). |
+| PA10 raised with a TX filter selected and bit 7 set | HIS 85; question 3 | whether PA10 drops all of chain A | Table A3-6b row PA10; whether PA10 may toggle at every key | Step 1a (when PA10 changes in the factory firmware's key and unkey); the relay half also in 3b, at the end of a test state. |
 | The bias settle time; whether releasing PB14 adds to it | HIS 85; question 2 | the bias settle time in the key latency (0088 (a); B10.5's 98.75 ms check) | the key latency budget | In step 4, with a scope on drain current and bias voltage against the T/R edges. |
-| The ATU latch bits (PD13, PG2, PG5): meanings and safe values, by relay clicks per bit, then a tune cycle | HIS 85 "Open"; HIS-08; 0122 | **P-ATU-1** (board) and **P-ANT-1** (PD13 bits 4–5, board) | the freeze rule; T-A3-67, T-B8-22, T-B8-23, T-B10-41 and the ATU T-B10 tests (-14, -22, -23, -28, -30, -31, -47) | No step. `RF_PATH_TEST` writes chain A and the T/R lines only, and the latches stay unwritten until P-ATU-1 is set (Annex P). See 4.3. |
-| Chain B bit meanings: RX band-pass, preamplifier, attenuator | HIS 85 SPI1 (MEDIUM to HYPOTHESIS) | **P-RF-4**, **P-RF-5**, the RX half of **P-RF-1** (board) | the freeze rule; DDC0 at full quality (B6); T-A3-10, -49, -55, T-B8-24 | No step and no HIS 90 row. See 4.3. |
+| The ATU latch bits (PD13, PG2, PG5): meanings and safe values, by relay clicks per bit, then a tune cycle | HIS 85 "Open"; HIS-08; 0122 | **P-ATU-1** (board) and **P-ANT-1** (PD13 bits 4–5, board) | the freeze rule; T-A3-67, T-B8-22, T-B8-23, T-B10-41 and the ATU T-B10 tests (-14, -22, -23, -28, -30, -31, -47) | No step yet: 0127 (proposed) extends `RF_PATH_TEST` to the latches, unkeyed. See 4.3. |
+| Chain B bit meanings: RX band-pass, preamplifier, attenuator | HIS 85 SPI1 (MEDIUM to HYPOTHESIS) | **P-RF-4**, **P-RF-5**, the RX half of **P-RF-1** (board) | the freeze rule; DDC0 at full quality (B6); T-A3-10, -49, -55, T-B8-24 | No step; a HIS 90 row is asked of the RE side (4.3). |
 | AXI SRAM over a reset without power loss | HIS 90 | **P-SYS-9** | the freeze rule; T-A3-60, T-A1-34 | After F1, on this firmware: a software reset and a watchdog reset. |
 | The reset flags, per kind of reset | spec P-SYS-2 (HIS-13, HIS-18) | **P-SYS-2** | the start entry's reset cause (A1.7); M3's radio check (0092) | With P-SYS-9. |
 | Drill F3, the double ECC error in the store | spec P-SYS-10 (0076) | **P-SYS-10** | T-A1-87 on the radio | After F1, on a test build. |
@@ -112,7 +115,10 @@ gates (0093; `analysis/m4-test-needs.md` section 1):
 
 Proposal: a line in the RUNBOOK before step 4 that names all three.
 
-### 4.3 Spec points for ON8ST (not decided here)
+### 4.3 Spec points for ON8ST
+
+Answers of 2026-12-06 (ON8ST, relayed by the openg7250 session): point 4 yes, as step 1a; point 2,
+a proposed decision, 0127; point 3, a HIS 90 row asked of the RE side; point 1, within 0127.
 
 1. **SEND during 0.7.** Identifying SEND unkeyed needs a high-impedance meter on the rear SEND
    contact during a T/R-state-1 test state. 0125 and 0.7 say nothing may be connected to SEND,
