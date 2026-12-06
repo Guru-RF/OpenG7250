@@ -196,7 +196,15 @@ if [ "$G7250_MEASUREMENT_IMAGE" = 1 ]; then
     echo "built in:  $here"
     echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro --measurement-image)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"
     echo "toolchain: $(rustc -V 2>/dev/null) / $(cargo -V 2>/dev/null)"
-    echo "values:    radio::provisional_rf at this revision (protocol 0.7's file, docs/radio-day-build.md)"
+    # The 0.7 file whose values are built in (crates/radio/tests/rf_path_0_7.txt, written by
+    # tools/rf_path_fixture.py; tests/rf_path_0_7.rs holds the constants to it).
+    fx=crates/radio/tests/rf_path_0_7.txt
+    if [ -f "$fx" ]; then
+      echo "0.7 file:  $(sed -n 's/^file: //p' "$fx")"
+      echo "sha256:    $(sed -n 's/^sha256: //p' "$fx")"
+    else
+      echo "0.7 file:  none (no RF-path values built in: no relays, every key refused)"
+    fi
   } > "$mout/BUILD.txt"
   (cd "$mout" && shasum -a 256 BUILD.txt size.txt g7250-measurement.elf g7250-boot.elf g7250-app-a-measurement.elf g7250-app-a-measurement.bin > SHA256SUMS)
 fi

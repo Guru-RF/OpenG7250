@@ -67,8 +67,15 @@ adds no margin of its own and only decodes the bytes.
 `crates/radio/tests/ctl_encodings.rs` pins this route with a sample.
 `provisional_rf::relays_with(&[], Some(&p_rf_2), Some(&p_rf_3))` gives exactly the timing of
 `calset::relay_timing` on 0.7's two encoded values (`the_measurement_build_takes_0_7_s_encoded_pair_unchanged`).
-In the commit that builds the values in, compare them with the file once more: the bytes against
-`encoded`, and the closed bands against `chain_a_bit`.
+The commit that builds the values in does not copy them by hand. `python3
+tools/rf_path_fixture.py 3b/FILE.json --write` checks the file (a passing P-RF-path file, 5 and 9
+bytes, bits 0-6) and writes the fixture `crates/radio/tests/rf_path_0_7.txt`: the file's name,
+its SHA-256, the two encoded values and `chain_a_bit`. It also prints the three constants for
+`provisional_rf.rs`. The test `the_built_in_0_7_values_are_step_3b_s_file_byte_for_byte`
+(`tests/rf_path_0_7.rs`, measurement build) fails unless the constants equal the fixture byte for
+byte. With no fixture it fails unless nothing is built in. `build.sh --measurement-image` writes
+the same file name and SHA-256 into `out-measurement/BUILD.txt`, so the image names the 0.7 file
+it carries.
 
 **Wired (b4bc809).** In a measurement build, `p2.rs` sets the key path's relays at start and at
 every calibration change from `provisional_rf::relays_of_set`. That uses the timing of a P-RF-2
