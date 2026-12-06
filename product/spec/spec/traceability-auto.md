@@ -123,5 +123,6 @@
 | 0119 | 0119 — Set values checked against the build's board values | 1 | 3 | network-interface: A1 Management channel; network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0120 | 0120 — A stored set that this build does not accept | 1 | 2 | network-interface: A1 Management channel; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0121 | 0121 — A cap on store writes from Set IP | 1 | 4 | network-interface: (top); network-interface: A1 Management channel; network-interface: B3 Discovery; network-interface: Discovery (B3) |  |
-| 0122 | 0122 — P-ATU-1: board value, or a unit value with an encoding | 2 | 2 | network-interface: (top); network-interface: Annex P — Pending hardware parameters |  |
+| 0122 | 0122 — P-ATU-1: board value, or a unit value with an encoding | 2 | 3 | network-interface: (top); network-interface: Annex P — Pending hardware parameters; network-interface: Transmit (B10) |  |
+| 0123 | 0123 — RF-path values of a measurement build | 1 | 2 | network-interface: (top); network-interface: Annex P — Pending hardware parameters |  |
 

@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "1765bde",
-  "sha256_of_inputs": "7b96c7047a02519de961f4d02a6568f28d99535b289574fabc15ae8918d4dc57"
+  "commit": "c8edc24",
+  "sha256_of_inputs": "7ef9d458c6452c4021f8a2dde473f98eb1271c38d49add399d0ba4fd6931416d"
  },
  "his": {
   "commit": "069ea0b"
@@ -8285,7 +8285,7 @@
    "id": "T-B10-41",
    "origin": "spec",
    "part": "A-B",
-   "title": "With record `tx` bit 1 = 1 and bit 4 = 0 (transmit parameters of Annex P not set), an arm that meets every other condition of B10.2 item 3 is rejected with `NOT_CALIBRATED`, and `ATU_TUNE` = 1 with write reject reason `NOT_CALIBRATED`; with bit 4 = 1 (reference model, simulated values) the arm is accepted (Annex P; 0035, 0036).",
+   "title": "With record `tx` bit 1 = 1 and bit 4 = 0 (transmit parameters of Annex P not set), an arm that meets every other condition of B10.2 item 3 is rejected with `NOT_CALIBRATED`, and, in a build that does not hold P-ATU-1 (0122), `ATU_TUNE` = 1 with write reject reason `NOT_CALIBRATED`; with bit 4 = 1 (reference model, simulated values) the arm is accepted (Annex P; 0035, 0036).",
    "reqs": [
     "B10",
     "B10.2",
@@ -8298,7 +8298,9 @@
     "host"
    ],
    "needs": [],
-   "pending": [],
+   "pending": [
+    "P-ATU-1"
+   ],
    "tx_part": false,
    "notes": [
     "spec marks it reference model; emulator only with the fixtures",

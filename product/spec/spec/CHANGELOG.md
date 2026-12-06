@@ -6,6 +6,22 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 
 ## After 1.1 (from 2026-12-06; not a version)
 
+Editorial:
+- A3.9b item 6: a tune cycle that ends during the relay wait, before RF, keyed nothing, so
+  `TX_STATE`'s last unkey reason stays as it was; `ATU_STATE` shows the end (fw-m2's question)
+  (2026-12-06).
+- T-B10-41: its `ATU_TUNE` half (`NOT_CALIBRATED`) holds in a build that does not hold P-ATU-1;
+  under 0122 a build that holds it, with an incomplete set, answers as Table B8-2 says for the ATU
+  parameters set (tb's point) (2026-12-06).
+- Annex P "Measurement build" (0123): the guard time is 98.75 ms − the `t_settle` in force, the
+  stored P-RF-2's when the set holds one, so that B10.5's bound holds (fw's reading) (2026-12-06).
+
+Decisions:
+- 0123 accepted by ON8ST on 2026-12-06 (proposal (a)).
+- 0123 (accepted 2026-12-06): a measurement build holds provisional RF-path values from the unkeyed
+  relay checks (P-RF-1's placeholder with the confirmed TX filter bit per band; `t_settle` measured
+  + 10 %; P-RF-3 mode 1, guard 98.75 ms − `t_settle`), and keys nothing until they are built in.
+  Annex P "Measurement build"; `analysis/measurement-protocols.md` 0.1 step 0 and 0.7.
 - 0122 accepted by ON8ST on 2026-12-06 (proposal (b)).
 - 0122 (accepted 2026-12-06): P-ATU-1 is a board value, built into the firmware like P-ANT-1, never
   data of a set; a set entry for it gets 48 as a board id; tuned states stay in RAM (0103). Table

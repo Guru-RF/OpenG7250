@@ -6,7 +6,7 @@
   (`product-handover.md`): 0001–0066 in version 1.0 (tag `spec-v1.0`, 2026-11-21), and 0067–0121
   after it (0067–0071 and 0073–0078 on 2026-11-22, 0072, 0079 and 0080 on 2026-11-23, 0081 and
   0082 on 2026-11-25, 0083 on 2026-11-27, 0084–0121 on 2026-12-05), listed under 1.1 in
-  `spec/CHANGELOG.md`; after 1.1 also 0122, accepted by ON8ST on 2026-12-06, listed under "After
+  `spec/CHANGELOG.md`; after 1.1 also 0122 and 0123, accepted by ON8ST on 2026-12-06, listed under "After
   1.1" (not yet a version). Complete for milestones M1–M5 except for the values that need the radio,
   which are named in Annex P with a safe placeholder each; level 2 (part C) waits for gate G6
   (0011).
@@ -2145,7 +2145,9 @@ C5.7) and is not latched (0032). Once they are set, `ATU_TUNE` (B10.9) and
    11 (ATU tune cycle ended); an abort by `ATU_TUNE` = 0 or a stop request (item 1; part C
    C5.7) gives 1 (TX request released), with `ATU_STATE` 4; the ATU tune time gives 4 with
    limit id `LIMIT_ATU_TIME`; a keyed timeout, a limit or a drop give their own reasons (2, 4,
-   5).
+   5). A cycle that ends before RF, during the relay wait of item 2, keyed nothing: `TX_STATE`'s
+   last unkey reason changes only at an unkey, so it stays as it was, and `ATU_STATE` 4 (or the
+   state the end gives) shows the end; item 7 applies as after any end.
 7. **After the cycle** (0022 §38, §66). At every end of the cycle, once RF is gone (A3.9a
    item 1), the RF path MUST return to the unkeyed state of A3.1b for the receive frequency,
    as after every unkey; the next key applies A3.1b again for the TX frequency. A cycle that
@@ -4321,7 +4323,15 @@ applied once the set holds P-PWR-1, 0085). While keyed, the bias is P-PWR-5 from
 calibration set, even when the set is incomplete, and 0 with no P-PWR-5 in it; unkeyed it is 0
 (A3.6; 0112). Values not yet measured take provisional values built into
 the measurement build, each stricter than any expected final value: S2 2.0, T3 60 °C, maximum
-continuous TX time 30 s; while a limit cannot be judged, the cap stays at 5 W. Every other
+continuous TX time 30 s; while a limit cannot be judged, the cap stays at 5 W. The RF path
+(A3.1a, A3.1b) takes provisional values from the unkeyed relay checks done before the first keyed
+step, built into the measurement build only (0123): P-RF-1 as its Table P-1 placeholder (each
+`tx_band` entry its own RF-path state), with the chain A TX low-pass bit each band was confirmed
+to use, a band with no confirmed bit not keyable; P-RF-2 `t_settle` the longest settle time
+measured on the relay lines plus 10 %, no re-command before settled, a P-RF-2 in the stored set
+used in its place; P-RF-3 in mode 1, `t_rf_off` = 98.75 ms − the `t_settle` in force (provisional or
+from the set), so that B10.5's bound holds, and no key if that is not above 0. Until those checks are done and built in, the measurement build keys
+nothing. Every other
 condition of B10.2 and A3.1a, and every limit with a value, stays in force. Bench conditions (the
 operator's): a dummy load rated for the cap on the antenna port in use and one on the other, an
 external wattmeter in line, the operator at the bench, no antenna. A release build answers
@@ -5002,7 +5012,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B10-38 | With TX source PTT and CW select clear, a DUC-specific packet with EER set, then one with DUC0 rate 384, arriving while keyed: the transmission continues and DUC I&Q is still transmitted; after the PTT release `STREAM_STATUS` shows the refusal and a new PTT 0→1 edge does not key until a valid DUC-specific packet (B10.6, refusal arriving while keyed; 0022 §87 item 8). |
 | T-B10-39 | With break-in clear, CW selected and `t_settle` 20 ms (reference model): a CWX paddle bit raised during the settle and held, then the other paddle bit raised while the first is still held, forms no RF; after both bits at 0 and a new rise it forms RF; with CW not selected, a CWX paddle edge in the PTT transmission forms no RF and is not latched (B10.5b items 2.2, 2.3; 0022 §88 item 3). |
 | T-B10-40 | With break-in clear, CW selected and no element, a PTT bit held by High Priority packets every 50 ms with no DUC I&Q is not unkeyed by the underrun check and is unkeyed by the maximum continuous TX time (set stricter, 10 s), counted from the key of A3.1a, not from the end of the RF delay (B10.5, A3.4d; 0022 §88 items 2, 4). |
-| T-B10-41 | With record `tx` bit 1 = 1 and bit 4 = 0 (transmit parameters of Annex P not set), an arm that meets every other condition of B10.2 item 3 is rejected with `NOT_CALIBRATED`, and `ATU_TUNE` = 1 with write reject reason `NOT_CALIBRATED`; with bit 4 = 1 (reference model, simulated values) the arm is accepted (Annex P; 0035, 0036). |
+| T-B10-41 | With record `tx` bit 1 = 1 and bit 4 = 0 (transmit parameters of Annex P not set), an arm that meets every other condition of B10.2 item 3 is rejected with `NOT_CALIBRATED`, and, in a build that does not hold P-ATU-1 (0122), `ATU_TUNE` = 1 with write reject reason `NOT_CALIBRATED`; with bit 4 = 1 (reference model, simulated values) the arm is accepted (Annex P; 0035, 0036). |
 | T-B10-42 | With record `tx` bit 4 = 0, DUC I&Q from the owner is discarded and counted, `STREAM_STATUS` DUC0 reads not running with reason 14, and PTT and CWX key nothing and are not latched (B10, B10.7; 0039). |
 | T-B10-43 | With CWX, iambic set, *S* = 20 wpm and *W* = 50: a held dot paddle gives marks of 60 ms and spaces of 60 ms, a held dash paddle marks of 180 ms and spaces of 60 ms, within the tolerance of B10.5a item 6; with *S* = 60 the unit is 20 ms; *S* = 70 is used as 60, a log entry contains `CW speed 70 used as 60` and `GET_STATS` `cw_speed_clamped` rises by one per packet; a dot paddle edge while idle keys within 5 ms of the packet's arrival (reference model with a complete calibration set, or emulator; B10.5a items 1, 4; 0046). |
 | T-B10-44 | Weight: at *S* = 20 wpm, *W* = 66 gives dot marks of 79.2 ms with spaces of 40.8 ms and *W* = 33 dot marks of 39.6 ms with spaces of 80.4 ms, a dot plus space staying 120 ms; *W* = 80 is used as 66, *W* = 0 as 50 (B10.5a item 3; 0046). |
