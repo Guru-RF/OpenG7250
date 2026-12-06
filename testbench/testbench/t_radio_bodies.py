@@ -121,33 +121,57 @@ def t_a1_02(ctx: Ctx):
                      "SET_CONFIG only (A1.6), judged in the C-3 tests")
 
 
+def plain_owner(h, mode_class: int = 1) -> list:
+    """An owner session with its mode class declared, on any radio (Owner.setup blocks where TX is locked): the
+    session-start pairs (the token among them)."""
+    from .t_tx_locked import session
+    from .p2 import TX_MODE_CLASS
+    pairs = session(h)
+    h.write([(TX_MODE_CLASS, mode_class)])
+    return pairs
+
+
 @test("T-A1-25", whole=True)
 def t_a1_25(ctx: Ctx):
     """A region change is refused with status 50 while armed or keyed on either level and with status 57 while a P2
     session runs. On P2 an armed owner always has a session, so 57 comes first (Table A1-3: 57 before 50); 50 alone is
-    the TCI level's case (level 2 armed without a P2 session), a part."""
-    from .t_mgmt import secret_of
+    the TCI level's case (level 2 armed without a P2 session), a part. The unarmed session runs on any radio (spec
+    7c8cb34, analysis/skips-radio-only-check-m1-m5: B, not radio-only); armed and keyed need TX unlocked."""
+    from .t_mgmt import secret_of, tx_bit4
     from .t_update import updating
     s = secret_of(ctx)
     region = config_tlv((6, b"\x01"))  # a change (region 1); 57 and 50 come before 48 (Table A1-3)
-    for label, setup in (("a P2 session, unarmed", "unarmed"), ("armed", "armed"), ("armed and keyed", "keyed")):
+    with Host(ctx.net) as h:
+        unlocked = tx_bit4(h) == 1
+    cases = [("a P2 session, unarmed", "unarmed")] + ([("armed", "armed"), ("armed and keyed", "keyed")] if unlocked else [])
+    for label, setup in cases:
         with Host(ctx.net) as h:
-            from .t_b10_more import armed_owner, unarmed_owner
-            o = unarmed_owner(ctx, h) if setup == "unarmed" else (keyed_owner(ctx, h) if setup == "keyed"
-                                                                  else armed_owner(ctx, h))
+            from .t_b10_more import armed_owner
+            o = None
+            if setup == "unarmed":
+                plain_owner(h)
+            else:
+                o = keyed_owner(ctx, h) if setup == "keyed" else armed_owner(ctx, h)
             try:
                 ts0, st0 = words(h)
                 with updating(ctx, s, restart_at_end=False) as u:
+                    if o is not None:
+                        h.keepalive(**o.hp)
+                    else:
+                        h.keepalive()
                     r = u.req("SET_CONFIG", region)
                 ctx.eq(f"{label}: a region change refused with 57 (a P2 session runs)", r["status"] if r else None,
                        SESSION_RUNS)
                 if setup != "unarmed":
                     ctx.eq(f"{label}: TX_STATE and TX_ARM_STATE unchanged", words(h), (ts0, st0))
             finally:
-                o.set(ptt=False)
-                o.idle(0.06)
+                if o is not None:
+                    o.set(ptt=False)
+                    o.idle(0.06)
                 h.stop()
-    ctx.part("50 while armed or keyed on level 2 (TCI) with no P2 session: part C")
+    if not unlocked:
+        ctx.part("while armed and while armed and keyed: need an arm (record tx bit 4 = 1, TX unlocked)")
+    ctx.part("50 while armed or keyed on level 2 (TCI) with no P2 session: part C, after G6")
 
 
 @test("T-A1-27", whole=True)  # the unarmed acceptance is a part
@@ -224,13 +248,16 @@ def t_a1_52(ctx: Ctx):
         u.req("UPDATE_ABORT")
 
 
-@test("T-A1-24")
+@test("T-A1-24", whole=True)
 def t_a1_24(ctx: Ctx):
     """During an unconfirmed trial boot RX works and an arm is rejected with MAINTENANCE; after confirmation it is
     accepted. The trial confirms itself after 10 s with the network up (0044): the arm right after the start, then
-    again after 11 s."""
-    from .t_b10_more import arm, arm_word, token, unarmed_owner
-    from .t_mgmt import secret_of
+    again after 11 s. MAINTENANCE comes before NOT_CALIBRATED in B10.2's order, so the trial half runs on a locked
+    radio too (spec 7c8cb34, analysis/skips-radio-only-check-m1-m5: B); there, after the confirmation the arm gets
+    NOT_CALIBRATED instead, and "accepted" needs TX unlocked (a part)."""
+    from .t_b10_more import arm, arm_word, token
+    from .t_mgmt import secret_of, tx_bit4
+    from .t_tx_locked import NOT_CALIBRATED_ARM
     from .t_update import CONFIRMED_AFTER_S, Updater, activate_new, advance, rx_works
     from .mgmt import Mgmt
     s = secret_of(ctx)
@@ -245,11 +272,11 @@ def t_a1_24(ctx: Ctx):
     # rx_works opens a session of its own: first, so that it does not take over the owner's
     ctx.check("during the trial: RX works (DDC0 status packets)", rx_works(ctx), "no status packet")
     with Host(ctx.net) as h:
-        unarmed_owner(ctx, h)
+        plain_owner(h)
         try:
             w = arm_word(arm(h, (token(h) or 0) ^ ARM_MAGIC))
-            ctx.eq("during the unconfirmed trial: the arm rejected with MAINTENANCE", None if w is None else w[:2],
-                   (0, 8))
+            ctx.eq("during the unconfirmed trial: the arm rejected with MAINTENANCE (before NOT_CALIBRATED, B10.2)",
+                   None if w is None else w[:2], (0, 8))
         finally:
             h.stop()
     advance(ctx, CONFIRMED_AFTER_S)
@@ -257,10 +284,16 @@ def t_a1_24(ctx: Ctx):
         t = Updater(c, s).identify() or {}
     ctx.eq("after 11 s with the network up: confirmed (IDENTIFY tag 10 = 0)", t.get(10), b"\x00")
     with Host(ctx.net) as h:
-        unarmed_owner(ctx, h)
+        unlocked = tx_bit4(h) == 1
+        plain_owner(h)
         try:
             w = arm_word(arm(h, (token(h) or 0) ^ ARM_MAGIC))
-            ctx.eq("after the confirmation: the arm accepted", None if w is None else w[0], 1)
+            if unlocked:
+                ctx.eq("after the confirmation: the arm accepted", None if w is None else w[0], 1)
+            else:
+                ctx.eq("after the confirmation: the arm no longer gets MAINTENANCE, but NOT_CALIBRATED (TX locked)",
+                       None if w is None else w[:2], (0, NOT_CALIBRATED_ARM))
+                ctx.part("after the confirmation the arm accepted: needs TX unlocked (record tx bit 4 = 1)")
         finally:
             arm(h, 0)
             h.stop()

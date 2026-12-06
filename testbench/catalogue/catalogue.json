@@ -3,7 +3,7 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "c8edc24",
+  "commit": "2b16f63",
   "sha256_of_inputs": "7ef9d458c6452c4021f8a2dde473f98eb1271c38d49add399d0ba4fd6931416d"
  },
  "his": {
@@ -470,16 +470,16 @@
     "A1"
    ],
    "scope": "v1.0",
-   "target": "needs-radio",
+   "target": "emulator",
    "also": [
     "host",
-    "emulator"
+    "needs-radio"
    ],
    "needs": [],
    "pending": [],
    "tx_part": true,
    "notes": [
-    "the RX and MAINTENANCE parts run on the emulator once trial boot is observable; 'accepted after confirmation' needs TX unlocked"
+    "the RX and MAINTENANCE half runs on the locked image (MAINTENANCE before NOT_CALIBRATED, B10.2); 'accepted after confirmation' needs TX unlocked"
    ],
    "covers": [
     "UP-04"
@@ -494,16 +494,16 @@
     "A1"
    ],
    "scope": "v1.0",
-   "target": "needs-radio",
+   "target": "emulator",
    "also": [
     "host",
-    "emulator"
+    "needs-radio"
    ],
    "needs": [],
    "pending": [],
    "tx_part": true,
    "notes": [
-    "status 57 part runs on the emulator; status 50 part needs an arm"
+    "status 57 runs on any radio; status 50 while armed or keyed needs TX unlocked; level 2 after G6"
    ]
   },
   {

@@ -185,11 +185,13 @@ OVERRIDES: dict[str, dict] = {
     # A1: update and reset tests whose subject is the armed / keyed case
     **{t: TXR for t in ["T-A1-02", "T-A1-05", "T-A1-27", "T-A1-29", "T-A1-30", "T-A1-33",
                         "T-A1-38", "T-A1-40", "T-A1-52"]},
-    "T-A1-25": {"target": "needs-radio", "also": ["host", "emulator"],
-                "notes": ["status 57 part runs on the emulator; status 50 part needs an arm"]},
-    "T-A1-24": {"target": "needs-radio", "also": ["host", "emulator"],
-                "notes": ["the RX and MAINTENANCE parts run on the emulator once trial boot is "
-                          "observable; 'accepted after confirmation' needs TX unlocked"]},
+    # spec 7c8cb34, analysis/skips-radio-only-check-m1-m5: not radio-only (B); the coordinator, 6 Dec
+    "T-A1-25": {"target": "emulator", "also": ["host", "needs-radio"],
+                "notes": ["status 57 runs on any radio; status 50 while armed or keyed needs TX unlocked; "
+                          "level 2 after G6"]},
+    "T-A1-24": {"target": "emulator", "also": ["host", "needs-radio"],
+                "notes": ["the RX and MAINTENANCE half runs on the locked image (MAINTENANCE before NOT_CALIBRATED, "
+                          "B10.2); 'accepted after confirmation' needs TX unlocked"]},
     "T-A1-01": {"needs": ["net.broadcast"]},
     "T-A1-08": {"target": "host", "also": ["emulator"], "needs": ["power.cycle"]},
     "T-A1-18": {"scope": "after-G6"},
