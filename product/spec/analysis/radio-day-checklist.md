@@ -101,8 +101,8 @@ branch, local until openg7250 has pushed them. Updated 2026-12-06.
 |------|------------------------|-------------------------|-------------------|
 | 0123 provisional RF-path values | a485738 | `measure rfpath --step record` (data file, c7e48e4) | — |
 | 0124 DUC I&Q under the flag | 9ce6e90, a47a4d0 | — | — |
-| 0125 `RF_PATH_TEST`, 2-byte form | host half 2b3eb3d (pushed); board half 65b86d0a (HIS 85 at 1a0f173; in openg7250's review, with a narrow TX-lock guard exception for SPI1 in the measurement build) | `measure rfpath --step filter`, `--step settle` (c7e48e4); preflight gates keyed protocols on 3b (`preflight --rf-path`, commit after review) | T-A1-109: c8c67d7 (model and catalogue, tb/v1.1) |
-| 0127 `RF_PATH_TEST`, 5-byte form; SEND probe | host and board half built in fw's tree, not committed: waited on the log line, answered in f9a9650a | 5-byte form built; steps 5 and 6 and the 0.7-4 and 0.7-5 rows in progress; preflight log check per c54361ab | T-A1-111: model side written, bench test in progress |
+| 0125 `RF_PATH_TEST`, 2-byte form | host half 2b3eb3d (pushed); board half 65b86d0a (HIS 85 at 1a0f173), its TX-lock guard exception narrowed in fb6ddc70; both in openg7250's review | `measure rfpath --step filter`, `--step settle` (c7e48e4); preflight gates keyed protocols on 3b (`preflight --rf-path`, commit after review) | T-A1-109: c8c67d7 (model and catalogue, tb/v1.1) |
+| 0127 `RF_PATH_TEST`, 5-byte form; SEND probe | fd1cd4ef, host and board half, log line per f9a9650a (in openg7250's review) | 5-byte form built; steps 5 and 6 and the 0.7-4 and 0.7-5 rows in progress; preflight log check per c54361ab | T-A1-111: model side written, bench test in progress |
 | RUNBOOK: step 1a, the HackRF rule, the gates before step 4 | — | 19192bb (in review) | — |
 | 0122 P-ATU-1 among the build's board values | fbd6b76 (pushed) | — | c8edc24 (model) |
 
