@@ -87,17 +87,23 @@ them is of the 74HC595 kind (HYPOTHESIS).
     latch also shifts in the bits of other SPI1 transfers is **not known**
     (as for chain A): give a strobe a rising edge only directly after that
     latch's own byte, with no other SPI1 transfer in between.
-  - PD13 (control): bits 0–1 the network style (one of the pair set), bits
-    2–3 ATU in line (set) or bypassed (clear), bits 4–5 the antenna select
-    (all MEDIUM, from the factory image's use of the byte; the relay behind
-    each bit is not observed). Bits 6–7: no known function.
+  - PD13 (control): bits 0–1 the network style, bits 2–3 ATU in line (set)
+    or bypassed (clear), bits 4–5 the antenna select (all MEDIUM, from the
+    factory image's use of the byte; the relay behind each bit is not
+    observed). Bits 6–7: no known function. Constraint (HYPOTHESIS): the effect
+    of bits 0 and 1 both set, or of bits 2 and 3 unequal, is not known; write
+    neither until the relay map is done.
   - PG2 and PG5 (reactance banks): one 8-bit value each, PG2 the L bank and
-    PG5 the C bank (MEDIUM); each bit switching one element of binary weight
-    is HYPOTHESIS. The C bank's register is wired with the bit order reversed
-    against the L bank's: the C value goes out with its bits mirrored (bit 0
-    of the value is bit 7 of the byte) (MEDIUM).
+    PG5 the C bank (MEDIUM). PG5's elements are wired in the reverse bit order
+    of PG2's: byte bit n on PG2 matches rank 7−n on PG5 (MEDIUM); each bit
+    switching one element of binary weight is HYPOTHESIS.
+  - Safety (PROBABLE: these relays sit in the RF path): no write to PD13, PG2
+    or PG5 while RF drive is applied, and no RF drive after such a write until
+    the relays have settled. The settle time is not known (radio check in
+    `90-needs-hardware.md`).
   - No safe latch value is known, and the latch state after power-on is not
-    known (see "Safe state at reset" and "Antennas").
+    known (see "Safe state at reset" and "Antennas"). The radio checks of
+    `90-needs-hardware.md` are the bench exception to "never pulse them".
 
 ## Antennas
 
