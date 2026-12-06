@@ -183,7 +183,19 @@ Step 3b of 0.1, after P-RX-2 and before any keyed step, with no drive and the PA
 3. **Guard time.** Provisional `t_rf_off` = 98.75 ms − the provisional `t_settle` (P-RF-3 mode 1);
    if not above 0, stop and report.
 4. The three values are built into the measurement build (never a release); fw's build then keys
-   under the flag. Data file: one record with the bit per band, the measured settle times and the
+   under the flag.
+5. **ATU and antenna latches** (0127; checked after 1–3, since the power must be removed before any
+   keyed step after it). With `RF_PATH_TEST` of 5 bytes (chain A frame 0, T/R state 0): for each of
+   PD13, PG2 and PG5 and each bit 0–7, the other bits as in the command before, record the relay
+   that clicks; for PD13 bits 4–5, also which antenna port connects (an ohmmeter between the port
+   and the radio's input, or a low-level generator through the receive path, as check 1). These are
+   hardware facts: they go to the RE side, which puts them into the HIS through the gate, and
+   P-ATU-1 and P-ANT-1 are fixed from the cleared HIS by a spec change (0122). Then the radio is
+   powered off (DC removed) before any keyed step.
+6. **SEND** (0127): during a test state of check 2 with T/R state 0 and then 1, a passive probe of
+   at least 1 MΩ on the rear SEND contact against the chassis; only if it shows no change, a
+   pull-up of at least 10 kΩ to at most 5 V from a bench supply. Which T/R line moves SEND is a
+   hardware fact for the HIS, as step 1a's (1.4). Data file: one record with the bit per band, the measured settle times and the
    two provisional values (below).
 
 The writes are made with `RF_PATH_TEST` (0125, measurement build, flag cleared, no session): one
@@ -210,6 +222,11 @@ same bit with bit 7 set (`bit | 0x80`) and T/R state 1, so the T/R relay or PA-e
 - `readings`, check 2, one row per change measured: `"check": "0.7-2"`, `"from"`, `"to"` (`"band
   <n>"`, `"rx"`, `"tx"`), `"settle_us"` (an integer, µs, from the command to a stable contact; the
   scope's own resolution, at least 10 µs), `"used": true`.
+- `readings`, step 5 (0127), one row per latch bit: `"check": "0.7-4"`, `"latch"` (`"PD13"`,
+  `"PG2"`, `"PG5"`), `"bit"` (0–7), `"relay_clicked"` (text), and for PD13 bits 4–5
+  `"antenna_port"` (`"ANT1"`, `"ANT2"`, `"none"`); step 6 one row: `"check": "0.7-5"`,
+  `"send_line"` (the T/R line that moves SEND, or null), `"pull_up"` (true or false). Hardware facts
+  for the HIS: they enter neither `value` nor `encoded`, and no check judges them.
 - `value`: `"chain_a_bit"` (one entry per `tx_band` entry, 0–6 or null); `"t_settle_us"` = the
   longest `settle_us` × 1.1, rounded up to the µs; `"recommand_before_settled"` 0; `"mode"` 1;
   `"p_rf_off_mw"` 0; `"t_rf_off_us"` = 98 750 − `t_settle_us`, rounded down to the µs.

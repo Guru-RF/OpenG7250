@@ -79,10 +79,10 @@ Each produces a value of the freeze rule, or a fact the keying needs.
 | Check | Source | Produces | Needed for | Where it fits |
 |-------|--------|----------|------------|---------------|
 | A capture on the factory firmware **including transmit**: the third tuning word and the transmit enable bits in byte 0 | HIS 90 HIS-02; HIS 80 "Open" | **P-TX-1**, P-RX-1, the transmit enable (E-PINS) | any key of this firmware, the measurement build's included; the freeze rule | **Placed: step 1a** (ON8ST's go, 2026-12-06). |
-| The rear SEND contact against each T/R line | HIS 85 "Open"; question 1 | which line is SEND (E-PINS); part of P-SYS-8 | fw's key sequence (`safety::keyseq` refuses to key without it) | Step 1a, while the factory firmware keys; or in 3b with a passive probe if 0127 is accepted (4.3). |
+| The rear SEND contact against each T/R line | HIS 85 "Open"; question 1 | which line is SEND (E-PINS); part of P-SYS-8 | fw's key sequence (`safety::keyseq` refuses to key without it) | Step 1a, while the factory firmware keys; and in 3b with a passive probe (0127, accepted; protocols 0.7 step 6). |
 | PA10 raised with a TX filter selected and bit 7 set | HIS 85; question 3 | whether PA10 drops all of chain A | Table A3-6b row PA10; whether PA10 may toggle at every key | Step 1a (when PA10 changes in the factory firmware's key and unkey); the relay half also in 3b, at the end of a test state. |
 | The bias settle time; whether releasing PB14 adds to it | HIS 85; question 2 | the bias settle time in the key latency (0088 (a); B10.5's 98.75 ms check) | the key latency budget | In step 4, with a scope on drain current and bias voltage against the T/R edges. |
-| The ATU latch bits (PD13, PG2, PG5): meanings and safe values, by relay clicks per bit, then a tune cycle | HIS 85 "Open"; HIS-08; 0122 | **P-ATU-1** (board) and **P-ANT-1** (PD13 bits 4–5, board) | the freeze rule; the ATU T-B10 tests that need P-ATU-1 in the build (-14, -22, -23, -28, -30, -31, -47; `analysis/m4-test-needs.md` section 6) | No step yet: 0127 (proposed) extends `RF_PATH_TEST` to the latches, unkeyed. See 4.3. |
+| The ATU latch bits (PD13, PG2, PG5): meanings and safe values, by relay clicks per bit, then a tune cycle | HIS 85 "Open"; HIS-08; 0122 | **P-ATU-1** (board) and **P-ANT-1** (PD13 bits 4–5, board) | the freeze rule; the ATU T-B10 tests that need P-ATU-1 in the build (-14, -22, -23, -28, -30, -31, -47; `analysis/m4-test-needs.md` section 6) | In 3b, protocols 0.7 step 5: `RF_PATH_TEST` of 5 bytes (0127, accepted), after checks 1–3; then the power removed before any keyed step. Facts to the HIS; P-ATU-1, P-ANT-1 by a spec change from the cleared HIS. |
 | Chain B bit meanings: RX band-pass, preamplifier, attenuator | HIS 85 SPI1 (MEDIUM to HYPOTHESIS) | **P-RF-4**, **P-RF-5**, the RX half of **P-RF-1** (board) | the freeze rule; DDC0 at full quality (B6) | No step; a HIS 90 row is asked of the RE side (4.3). |
 | AXI SRAM over a reset without power loss | HIS 90 | **P-SYS-9** | the freeze rule; T-A3-60, T-A1-34 | After F1, on this firmware: a software reset and a watchdog reset. |
 | The reset flags, per kind of reset | spec P-SYS-2 (HIS-13, HIS-18) | **P-SYS-2** | the start entry's reset cause (A1.7); M3's radio check (0092) | With P-SYS-9. |
@@ -118,7 +118,8 @@ Proposal: a line in the RUNBOOK before step 4 that names all three.
 ### 4.3 Spec points for ON8ST
 
 Answers of 2026-12-06 (ON8ST, relayed by the openg7250 session): point 4 yes, as step 1a; point 2,
-a proposed decision, 0127; point 3, a HIS 90 row asked of the RE side; point 1, within 0127.
+a proposed decision, 0127; point 3, a HIS 90 row asked of the RE side; point 1, within 0127. 0127 accepted
+(a) for both questions, and the HackRF attenuator rated as the dummy load (ON8ST, 2026-12-06).
 
 1. **SEND during 0.7.** Identifying SEND unkeyed needs a high-impedance meter on the rear SEND
    contact during a T/R-state-1 test state. 0125 and 0.7 say nothing may be connected to SEND,

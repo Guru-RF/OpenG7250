@@ -28,6 +28,14 @@ Editorial:
   change into static mode only with another address or netmask (fw-m2's reading) (2026-12-06).
 
 Decisions:
+- 0127 accepted by ON8ST on 2026-12-06 (proposal (a), both questions).
+- 0127 (accepted 2026-12-06): `RF_PATH_TEST` in a measurement build gains a 5-byte form (T/R state 0
+  only) that writes the ATU latches PD13, PG2 and PG5 unkeyed, for the latch checks of P-ATU-1 and
+  P-ANT-1; no safe value is restored, so every arm gets `NOT_CALIBRATED` until the next start, and
+  the bench removes the power before any keyed step. During a test state a passive probe (1 MΩ or
+  more) may watch the rear SEND contact, with a pull-up (10 kΩ or more, 5 V or less) only if it
+  shows nothing. Table A1-2, Annex M, A1.7, A3.6, A3.9b, Annex P "Measurement build"; T-A1-111 new;
+  `analysis/measurement-protocols.md` 0.7 steps 5 and 6.
 - 0126 accepted by ON8ST on 2026-12-06 (proposal (a)).
 - 0126 (accepted 2026-12-06): a `SET_CONFIG` while armed or keyed that holds no item which drops
   the arm itself (C-3, a C-1 address or netmask change, a C-7 allow-list closing a connection of

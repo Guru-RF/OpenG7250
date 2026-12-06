@@ -1,6 +1,6 @@
 # 0127 — The ATU latches and the SEND contact in the unkeyed RF-path test
 
-- Status: proposed (2026-12-06), not accepted. Drafted at ON8ST's request (2026-12-06, relayed by
+- Status: accepted (ON8ST, 2026-12-06, "0127 (a)" for both questions, relayed by the openg7250 session); proposed 2026-12-06. Drafted at ON8ST's request (2026-12-06, relayed by
   the openg7250 session), from points 1 and 2 of `analysis/radio-day-checklist.md` section 4.3.
 - Date: 2026-12-06
 - Builds on: 0122 (P-ATU-1 a board value, confirmed by "unkeyed relay clicks per bit, then a tune
@@ -15,6 +15,32 @@
      clicks (yes = (a))?
   2. During a 0.7 test state, may a passive high-impedance probe sit on the rear SEND contact
      (yes = (a))?
+
+Applied (2026-12-06, at acceptance): Table A1-2 and Annex M (the 5-byte form), A1.7 (the latch
+values in the log entry), A3.6 and A3.9b (the exception), Annex P "Measurement build" (the latches,
+the arm refusal until the next start, the power-off rule, the SEND probe), T-A1-111 new;
+`analysis/measurement-protocols.md` 0.7 steps 5 (latches, data-file check "0.7-4") and 6 (SEND,
+"0.7-5"). ON8ST confirmed with it (2026-12-06) that the HackRF's 60 dB attenuator is 50 Ω and rated
+as the dummy load for the cap in force (protocols 0.2, 0.3).
+
+Apply notes:
+- fw (measurement build only):
+  - `RF_PATH_TEST` 0x0071 accepts 2 or 5 bytes; any other length gets 17. In the 5-byte form a
+    T/R state other than 0 gets 48, before any write.
+  - Write chain A first, then PD13, PG2 and PG5, one strobe pulse each. Keep PB14 low for the
+    whole test state.
+  - At the end, do not touch the latches. Set a RAM flag "latches written": while it is set,
+    every arm gets `NOT_CALIBRATED` and `ATU_STATE` reads 5. Any start clears it.
+  - The A1.7 entry carries the three values. A release build still answers 16.
+- ctl:
+  - `measure rfpath --step atu`: protocol 0.7 step 5, one 5-byte command per latch bit (frame 0,
+    T/R 0).
+  - `--step send` or within `settle`: step 6, the probe readings typed in.
+  - Data-file rows "0.7-4" and "0.7-5", hardware facts only, judged by no check.
+  - preflight: a keyed step waits while the log shows a 5-byte test state since the last
+    power-on start (start entry: power-on).
+- tb: T-A1-111 (reference model, measurement build; `hw.observe` for the strobes). T-A1-109
+  stands for the 2-byte form.
 
 ## Context
 
