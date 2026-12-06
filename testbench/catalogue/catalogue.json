@@ -3,7 +3,7 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "b4b2addd",
+  "commit": "c25ab604",
   "sha256_of_inputs": "f7a01098f0c7c1fb61b15cde258bdd32a6402a4ffd0d102e9eb7fc1b0f8c6990"
  },
  "his": {
@@ -2476,9 +2476,9 @@
     "Table A1-2"
    ],
    "scope": "v1.0",
-   "target": "host",
+   "target": "emulator",
    "also": [
-    "emulator"
+    "host"
    ],
    "needs": [
     "hw.observe"
@@ -2486,8 +2486,10 @@
    "pending": [],
    "tx_part": true,
    "notes": [
-    "spec marks it reference model; emulator only with the fixtures"
-   ]
+    "spec marks it reference model; emulator only with the fixtures",
+    "the measurement half needs a measurement build (endpoint measurement_build); a release image answers 16 and names that half a part"
+   ],
+   "timeout_s": 300
   },
   {
    "id": "T-A1-110",

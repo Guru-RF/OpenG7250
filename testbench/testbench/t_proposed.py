@@ -1515,11 +1515,54 @@ def t_a1_109(ctx: Ctx):
         if ctx.eq("the measurement flag set (5 W, drive cap 25)", code, 0):
             ctx.eq("under the flag: 48", st(u.req("RF_PATH_TEST", b"\x04\x01")), 48)
         meas_flag(u, 0)
+    forced(ctx, s, st)
     in_fault(ctx, s, st)
     ctx.part("50 while armed: an armed owner always has a P2 session, so 57 comes first (Table A1-3)")
-    if "gpio.force" not in ctx.endpoint.get("fixtures", []):
-        ctx.part("'still judges PB14 low and the bias DAC at 0': a forced PB14 or bias DAC during the test state needs "
-                 "gpio.force (emulator)")
+
+
+BIAS_CHANNELS = (2, 7, 8)  # the PA bias DAC channels (A3.6b; Table A3-6)
+FORCE_MS = 40  # radio ms a force is held: the fault comes within 20 ms of a mismatch of 20 ms or more (A3.6b, c245f5e)
+
+
+def forced(ctx, s: bytes, st):
+    """T-A1-109: during the test state the TX path check still judges PB14 low and the bias DAC at 0 (A3.6b; 0125).
+    Emulator: PB14 held high from outside (gpio.force, the pin level) and each bias channel given a non-zero word
+    (dac.force) for 40 ms of radio time in a test state with T/R state 1, then released. The fault is class 2 and
+    stays until a reset, so FAULT_CODE is read in the session whose start ends the test state: 16
+    (TX_PATH_NOT_BLOCKED). A RESTART clears it, and the next case starts clean."""
+    from .t_a3 import fault16, faults, wait_radio
+    from .t_update import updating
+    fx = ctx.endpoint.get("fixtures", [])
+    cases = []
+    if "gpio.force" in fx:
+        cases.append(("PB14 held high (gpio.force)", lambda: ctx.fixture("gpio.force", pin="PB14", level=1, target="idr"),
+                      lambda: ctx.fixture("gpio.force", pin="PB14", level=None, target="idr")))
+    else:
+        ctx.part("'still judges PB14 low' in the test state: needs gpio.force (emulator)")
+    if "dac.force" in fx:
+        for ch in BIAS_CHANNELS:
+            cases.append((f"bias DAC channel {ch} non-zero (dac.force)",
+                          lambda ch=ch: ctx.fixture("dac.force", channel=ch, value=0x800),
+                          lambda ch=ch: ctx.fixture("dac.force", channel=ch, value=None)))
+    else:
+        ctx.part("'still judges the bias DAC at 0' in the test state: needs dac.force (emulator)")
+    for label, force, release in cases:
+        with updating(ctx, s, restart_at_end=False) as u:
+            if not ctx.eq(f"{label}: a test state with T/R state 1 first: accepted", st(u.req("RF_PATH_TEST", b"\x41\x01")), 0):
+                continue
+            force()
+            try:
+                wait_radio(ctx, FORCE_MS)
+            finally:
+                release()
+        code, flags = faults(ctx)  # its session start ends the test state; the class 2 fault stays
+        ctx.check(f"in the test state, {label}: FAULT_CODE 16 TX_PATH_NOT_BLOCKED", fault16(code, flags),
+                  f"FAULT_CODE {code}, FAULT_FLAGS {flags}")
+        with updating(ctx, s):  # a RESTART ends the fault
+            pass
+        code, flags = faults(ctx)
+        ctx.check(f"{label}: after a RESTART with the force released the fault is gone", not fault16(code, flags),
+                  f"FAULT_CODE {code}, FAULT_FLAGS {flags}")
 
 
 LATCHES = ("PD13", "PG2", "PG5")  # the ATU latch strobes, in RF_PATH_TEST's order (0127)
