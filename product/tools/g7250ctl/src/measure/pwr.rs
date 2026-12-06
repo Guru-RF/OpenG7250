@@ -72,6 +72,44 @@ pub fn confirmed_bit_rule(band: usize, bits: &[Option<u8>]) -> Result<u8, String
     bits.get(band).copied().flatten().ok_or_else(|| format!("tx_band {band} (50 MHz) has no TX filter bit confirmed by 0.7 (0123, 0128 item 2): not keyed"))
 }
 
+/// 5-sen1 (spec 98b5fb00, 6670be7e): at protocol 5's 50 MHz step, with a P-SEN-1 of one set per
+/// band, the radio's forward reading, converted with that file's 50 MHz set, must be within 5 % of
+/// the wattmeter at each step; else the sweep stops before the cap is raised.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FwdCheck {
+    /// The `tx_band` entry it applies to (50 MHz).
+    pub band: usize,
+    /// N (Table P-2) and the forward k of that band's set (c1 / sqrt(c2)).
+    pub n: f64,
+    pub k: f64,
+}
+
+impl FwdCheck {
+    /// The radio's forward power for a mean raw word, in mW (2.1).
+    pub fn mw(&self, raw: f64) -> f64 {
+        (self.k * raw / self.n).powi(2) * 1000.0
+    }
+
+    /// None when the reading is within 5 % of the wattmeter, else why the sweep stops.
+    pub fn judge(&self, raw: Option<f64>, meter_mw: f64) -> Option<String> {
+        let Some(raw) = raw else { return Some("5-sen1: no forward word under the key to compare with the wattmeter".into()) };
+        let radio = self.mw(raw);
+        let off = if meter_mw > 0.0 { 100.0 * (radio - meter_mw).abs() / meter_mw } else if radio == 0.0 { 0.0 } else { f64::INFINITY };
+        (off > 5.0).then(|| format!("5-sen1: the radio reads {radio:.0} mW forward at 50 MHz, the wattmeter {meter_mw:.0} mW ({off:.1} % apart, 5 % allowed); the cap is not raised"))
+    }
+
+    /// From a P-SEN-1 data file that passed: None with one set (n = 1: nothing changes), the
+    /// band's set with one per band.
+    pub fn from_psen1(v: &crate::json::Value, band: usize, tx_band_count: usize) -> Result<Option<FwdCheck>, String> {
+        let law = super::psen3::Law::from_file(v)?;
+        match law.k.len() {
+            1 => Ok(None),
+            n if n == tx_band_count => Ok(Some(FwdCheck { band, n: law.n, k: law.k[band] })),
+            n => Err(format!("{n} forward sets: 1 or tx_band_count ({tx_band_count})")),
+        }
+    }
+}
+
 /// 0105 item 4: before P-PWR-1 exists, a keyed sweep starts at 10 % of full scale.
 pub const FIRST_DRIVE_MAX: u8 = 25;
 
@@ -339,6 +377,8 @@ pub struct Plan<'a> {
     pub power_limit_mw: Option<u32>,
     /// What each key sends: CW, or two tones for 2.4.
     pub signal: Signal,
+    /// 5-sen1 at protocol 5's 50 MHz step, with a per-band P-SEN-1.
+    pub fwd_check: Option<FwdCheck>,
 }
 
 /// How a sweep ended.
@@ -556,6 +596,11 @@ pub fn run(
         let swr = keyed.is_some() && plan.load_ohm == 50 && m.is_some_and(|m| m.rev_mw.is_some_and(|r| m.fwd_mw > 0.0 && r * 9.0 > m.fwd_mw));
         let at_limit = keyed.is_some() && (m.zip(limit).is_some_and(|(m, l)| m.fwd_mw >= l as f64) || limiting(&c.registers));
         let hot = m.and_then(|m| m.pa_c).filter(|_| keyed.is_some()).and_then(|t| pa_stop(t, "after this step"));
+        let sen1 = match (plan.fwd_check, band, keyed, m) {
+            (Some(f), Some(b), Some(_), Some(m)) if f.band == b => f.judge(c.words[0].mean(), m.fwd_mw),
+            _ => None,
+        };
+        let hot = hot.or(sen1);
         let note = match (&why, swr, &hot, at_limit) {
             (Some(w), _, _, _) => format!("STOP: {w}"),
             (None, true, _, _) => "STOP: SWR above 2 into 50 ohm on the wattmeter".to_string(),
@@ -664,6 +709,21 @@ mod tests {
         assert_eq!(confirmed_bit_rule(1, &[Some(0), Some(5)]), Ok(5));
         assert!(confirmed_bit_rule(1, &[Some(0), None]).unwrap_err().contains("0.7"));
         assert!(confirmed_bit_rule(1, &[Some(0)]).is_err());
+        // 5-sen1: within 5 % of the wattmeter passes, further stops; no word stops too.
+        let f = FwdCheck { band: 1, n: 4000.0, k: 2.0 };
+        let raw = 2000.0; // (2 x 2000 / 4000)^2 x 1000 = 1000 mW
+        assert!((f.mw(raw) - 1000.0).abs() < 1e-9);
+        assert_eq!(f.judge(Some(raw), 1040.0), None);
+        assert!(f.judge(Some(raw), 1100.0).is_some_and(|w| w.contains("5-sen1") && w.contains("the cap is not raised")));
+        assert!(f.judge(None, 1000.0).is_some_and(|w| w.contains("no forward word")));
+        // From the P-SEN-1 file: one set gives nothing to check, one per band the band's set.
+        let file = |sets: &str, verdict: &str| crate::json::parse(&format!("{{\"parameter\":\"P-SEN-1\",\"verdict\":\"{verdict}\",\"value\":{{\"n_divisor\":4000,\"sets\":[{sets}]}}}}")).unwrap();
+        let set = |c1: u32| format!("{{\"fwd_c1\":{c1},\"fwd_c2\":4000000}}");
+        assert_eq!(FwdCheck::from_psen1(&file(&set(4_000_000), "pass"), 1, 2), Ok(None));
+        let two = file(&format!("{},{}", set(4_000_000), set(6_000_000)), "pass");
+        assert_eq!(FwdCheck::from_psen1(&two, 1, 2), Ok(Some(FwdCheck { band: 1, n: 4000.0, k: 3.0 })));
+        assert!(FwdCheck::from_psen1(&two, 1, 3).unwrap_err().contains("2 forward sets: 1 or tx_band_count (3)"));
+        assert!(FwdCheck::from_psen1(&file(&set(4_000_000), "fail"), 1, 2).unwrap_err().contains("not pass"));
     }
 
     #[test]

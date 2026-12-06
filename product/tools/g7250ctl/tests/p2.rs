@@ -509,7 +509,33 @@ fn a_key_is_capped() {
 }
 
 fn sweep_plan<'a>(steps: &'a [g7250ctl::measure::pwr::Step], bands: &'a [g7250ctl::measure::pwr::Band], section: &'a str) -> g7250ctl::measure::pwr::Plan<'a> {
-    g7250ctl::measure::pwr::Plan { steps, key_for: Duration::from_millis(150), amplitude: 0.5, window: Duration::from_millis(150), rest: Duration::from_millis(50), section, load_ohm: 50, bands, power_limit_mw: Some(50_000), signal: Signal::Cw }
+    g7250ctl::measure::pwr::Plan { steps, key_for: Duration::from_millis(150), amplitude: 0.5, window: Duration::from_millis(150), rest: Duration::from_millis(50), section, load_ohm: 50, bands, power_limit_mw: Some(50_000), signal: Signal::Cw, fwd_check: None }
+}
+
+#[test]
+fn five_sen1_stops_the_sweep_when_the_radio_and_the_wattmeter_part() {
+    // 5-sen1 (spec 98b5fb00) at protocol 5's 50 MHz step, here on the fake's one band: the fake's
+    // forward word is 777; with N 4000 and k 11.511 that reads about 5000 mW. A wattmeter at
+    // 5000 mW passes; at 10000 mW the sweep stops after that step.
+    use g7250ctl::measure::pwr::{self, Band, FwdCheck, Step};
+    let f = fake(ArmAnswer::Accept);
+    let mut s = Session::new(client(), f.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: None, ddc0_hz: 0 }).unwrap();
+    let arm = s.arm(4, Duration::from_millis(500)).unwrap();
+    let permit = KeyPermit::grant(true, true, &arm).unwrap();
+    let bands = [Band { start_hz: 7_000_000, stop_hz: 7_200_000, max_mw: 100_000 }];
+    let steps = [Step { duc_hz: 7_100_000, drive: 10 }, Step { duc_hz: 7_100_000, drive: 20 }, Step { duc_hz: 7_100_000, drive: 30 }];
+    let check = FwdCheck { band: 0, n: 4000.0, k: 11.511 };
+    assert!((check.mw(777.0) - 5000.0).abs() < 5.0, "{}", check.mw(777.0));
+    let plan = pwr::Plan { fwd_check: Some(check), ..sweep_plan(&steps, &bands, "5") };
+    let lines = typed(&["pa_C=25", "fwd_mW=5000 pa_C=26", "fwd_mW=10000 pa_C=26", "fwd_mW=10000 pa_C=26"]);
+    let mut out = Vec::new();
+    let sum = pwr::run(&mut s, &plan, Some(&permit), Some(&lines), &mut out, None, &mut |_| {}).unwrap();
+    s.stop().unwrap();
+    assert_eq!((sum.rows, sum.keyed_steps), (2, 2), "{:?}", sum.stopped);
+    assert!(sum.stopped.as_deref().is_some_and(|w| w.starts_with("5-sen1:") && w.contains("the cap is not raised")), "{:?}", sum.stopped);
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.lines().last().unwrap().contains("STOP: 5-sen1"), "{text}");
 }
 
 /// The runs of High Priority packets with PTT set: (first, last) time of each.

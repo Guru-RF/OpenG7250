@@ -300,6 +300,12 @@ pub enum MeasureCmd {
         /// confirmed in this file.
         #[arg(long, value_name = "FILE")]
         rf_path: Option<PathBuf>,
+        /// The passing P-SEN-1 data file. Needed with --rf-path for the 50 MHz step (5-sen1, spec
+        /// 98b5fb00): with one set per band, the radio's forward reading at 50.1 MHz, converted
+        /// with the file's 50 MHz set, must be within 5 % of the wattmeter at each step. When the
+        /// stored set holds P-SEN-1, it must be this file's.
+        #[arg(long, value_name = "FILE")]
+        psen1: Option<PathBuf>,
         /// The drive cap in force (0105 item 4: at most 25 at the first setting after a reset,
         /// raised between sessions; 255 once the set holds P-PWR-1). Needed with --key: a drive
         /// above it is refused, since the radio would key it at the cap. With --measurement it is
@@ -608,7 +614,7 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
             }
             Ok(exit::OK)
         }
-        MeasureCmd::Pwr { target, out, freqs, drives, key, key_ms, power_limit_mw, amplitude, mode_class, window, rest, meter, readings, section, rf_path, load_ohm, signal, tone_spacing_hz, drive_cap, measurement, raise, dry_run, secret } => pwr_cmd(
+        MeasureCmd::Pwr { target, out, freqs, drives, key, key_ms, power_limit_mw, amplitude, mode_class, window, rest, meter, readings, section, rf_path, psen1, load_ohm, signal, tone_spacing_hz, drive_cap, measurement, raise, dry_run, secret } => pwr_cmd(
             policy,
             target,
             &PwrArgs {
@@ -626,6 +632,7 @@ pub fn run(_json: bool, policy: Policy, cmd: &MeasureCmd) -> Outcome {
                 readings: readings.as_deref(),
                 section: section.as_deref(),
                 rf_path: rf_path.as_deref(),
+                psen1: psen1.as_deref(),
                 load_ohm: *load_ohm,
                 two_tone: (signal == "two-tone").then_some(*tone_spacing_hz),
                 drive_cap: *drive_cap,
@@ -916,6 +923,8 @@ struct PwrArgs<'a> {
     section: Option<&'a str>,
     /// --rf-path: the passing P-RF-path file, for 50 MHz under 0128.
     rf_path: Option<&'a std::path::Path>,
+    /// --psen1: the passing P-SEN-1 file, for 5-sen1 at the 50 MHz step.
+    psen1: Option<&'a std::path::Path>,
     load_ohm: u32,
     /// --signal two-tone with its spacing.
     two_tone: Option<f64>,
@@ -975,6 +984,7 @@ fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
     let bands = pwr::bands(&regs_rec);
     let steps = pwr::grid(a.freqs, a.drives, &bands).map_err(|e| (exit::USAGE, e))?;
     // 0128 (a): protocol 5 under the flag keys 50 MHz at the flag's cap, with its 0.7-confirmed bit.
+    let mut fwd_check = None;
     let bands = if a.measurement && section == "5" {
         let cap = a.power_limit_mw.unwrap_or(0);
         let (open, opened) = pwr::open_50mhz(&bands, cap);
@@ -987,6 +997,27 @@ fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
             }
             let bit = pwr::confirmed_bit_rule(i, &rp.chain_a_bit).map_err(|e| (exit::USAGE, e))?;
             eprintln!("tx_band {i} (50 MHz): 0 W in the record; under the flag keyed at the cap, {cap} mW PEP (0128), filter bit {bit} confirmed in {}", file.display());
+            // 5-sen1: the passing P-SEN-1 file, and the stored set's P-SEN-1 must be that file's.
+            let p1 = a.psen1.ok_or((exit::USAGE, format!("tx_band {i} (50 MHz) needs --psen1 FILE, the passing P-SEN-1 data file (5-sen1, spec 98b5fb00)")))?;
+            let text = std::fs::read_to_string(p1).map_err(|e| (exit::USAGE, format!("{}: {e}", p1.display())))?;
+            let v = g7250ctl::json::parse(&text).map_err(|e| (exit::USAGE, format!("{}: {e}", p1.display())))?;
+            fwd_check = pwr::FwdCheck::from_psen1(&v, i, bands.len()).map_err(|e| (exit::USAGE, format!("--psen1 {}: {e}", p1.display())))?;
+            let encoded = v.get("encoded").and_then(g7250ctl::json::Value::str).unwrap_or_default().to_ascii_lowercase();
+            let stored = {
+                let mut c = Client::on_port(policy.local_port).map_err(|e| (exit::ERROR, format!("cannot open a UDP socket: {e}")))?;
+                c.policy = policy;
+                g7250ctl::reads::get_calibration(&mut c, radio.addr(7251)).map_err(|e| (e.exit_code(), format!("{e} (5-sen1 compares the stored P-SEN-1 with --psen1)")))?
+            };
+            if let Some((_, b)) = stored.entries.iter().find(|e| e.0 == "P-SEN-1") {
+                let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+                if hex != encoded {
+                    return Err((exit::STATUS, format!("5-sen1: the stored set's P-SEN-1 is not {}'s encoded value: give the file the set was written from", p1.display())));
+                }
+            }
+            eprintln!("{}", match fwd_check {
+                Some(_) => format!("5-sen1: each 50 MHz step's forward reading is held to the wattmeter within 5 % ({}'s tx_band {i} set)", p1.display()),
+                None => format!("5-sen1: {} has one set (n = 1): nothing to check", p1.display()),
+            });
         }
         open
     } else {
@@ -1077,6 +1108,7 @@ fn pwr_cmd(policy: Policy, target: &Target, a: &PwrArgs) -> Outcome {
         bands: &bands,
         power_limit_mw: a.power_limit_mw,
         signal: a.two_tone.map_or(g7250ctl::p2::packets::Signal::Cw, |spacing_hz| g7250ctl::p2::packets::Signal::TwoTone { spacing_hz }),
+        fwd_check,
     };
     let mut say = |m: &str| {
         eprint!("{m}");

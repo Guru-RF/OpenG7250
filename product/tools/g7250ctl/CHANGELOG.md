@@ -210,6 +210,10 @@ ON8ST accepted 0084-0115 as the answer sheet recommended. In ctl:
 - **6.1, the PA bias key:** `measure pwr --key --section 6.1` keys all-zero DUC samples
   (`--amplitude 0` exactly) at the drive cap in force, 2 s per key. No power file takes its rows
   (openg7250's (a), spec ee10ae5a; this commit).
+- **5-sen1 at the 50 MHz step:** `measure pwr --section 5` at 50 MHz needs `--psen1 FILE`, the
+  passing P-SEN-1 file. With one set per band, each step's forward reading, converted with its
+  50 MHz set, is held to the wattmeter within 5 %, else the sweep stops. A stored P-SEN-1 must be
+  that file's (spec 98b5fb00, 6670be7e; this commit).
 - **P-PWR-1 and a 0 W `tx_band` entry:** with one set per band, the 0 W entry's set is the
   highest measured band's, marked `copied_from`, so there are tx_band_count sets and 6.2-e
   holds; `measure check` checks the copy (spec 6670be7e, O5; this commit).
