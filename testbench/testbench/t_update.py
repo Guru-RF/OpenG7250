@@ -1245,11 +1245,13 @@ def make_store_full(ctx, label: str) -> tuple[int, int] | None | bool:
                      + (sectors_seen(ctx, smap) if g is None else "")):
         return None
     sec = g["sector"]
-    k = free_tail(dump(ctx, sec), smap.flash_word)
+    # the room the store writes into ends kept_at_end bytes before the sector's end ([room]; fw, 7 Dec 2026): that tail
+    # is left alone (the factory-reset mark and the C-3 state records go there)
+    hi = dict(smap.sectors)[sec] - smap.kept_at_end
+    k = free_tail(dump(ctx, sec)[:hi - sec], smap.flash_word)
     if k is None:
         ctx.notes.append(f"{label}: the live store sector {sec:#x} has no free word left already")
         return (sec, 0)
-    hi = dict(smap.sectors)[sec]
     fill(ctx, sec, FULL_WORD, at=k, length=hi - sec - k)
     note = (f"{label}: the free tail of the live store sector made full by flash.fill ({sec + k:#x} to {hi:#x}, "
             "programmed words with no record); that the firmware then sees no room assumes it finds its free space from "

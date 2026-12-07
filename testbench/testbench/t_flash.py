@@ -1351,8 +1351,9 @@ def live_generation(ctx, smap) -> dict | None:
 
 def live_sector(ctx, smap) -> dict | None:
     """The live store sector by the build's store map (0104): the live committed generation (live_generation); without
-    one, the store's first generation (A1.10: "the store's first generation (which has no commit word)"; the map's
-    begin record of version 2), where exactly one sector holds one. A fresh store that never compacted has only that.
+    one, a first generation (the map's begin record of version 2), where exactly one sector holds one; without that,
+    generation 0 (A1.10: "the store's first generation (which has no commit word)"; fw, 7 Dec 2026: no begin record,
+    records from the sector start), where exactly one sector holds anything and has no begin record.
     smap.begin's dict with the sector start; None where neither applies."""
     g = live_generation(ctx, smap)
     if g is not None:
@@ -1363,7 +1364,18 @@ def live_sector(ctx, smap) -> dict | None:
         b = smap.begin(lo, head)
         if b is not None and b["first"]:
             firsts.append(dict(b, sector=lo))
-    return firsts[0] if len(firsts) == 1 else None
+    if firsts:
+        return firsts[0] if len(firsts) == 1 else None
+    # generation 0 (fw, 7 Dec 2026): a store that never compacted has no begin record at all, its records from the
+    # sector start and the other sector erased; it is live where it is the only sector that holds anything
+    held = []
+    for lo, _hi in smap.sectors:
+        head = bytes.fromhex((ctx.fixture("flash.dump", address=lo, len=smap.flash_word) or {}).get("hex", ""))
+        if head and head != b"\xff" * len(head) and smap.begin(lo, head) is None:
+            held.append(lo)
+    if len(held) == 1:
+        return {"generation": 0, "first": True, "zero": True, "sector": held[0]}
+    return None
 
 
 def sectors_seen(ctx, smap) -> str:

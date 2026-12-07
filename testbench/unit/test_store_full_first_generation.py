@@ -83,14 +83,66 @@ class WhyNoLiveSector(unittest.TestCase):
     def test_the_failed_check_names_both_sectors(self):
         fl = Flash()
         fl.put(S0, struct.pack("<IBBHII", 0x11223344, 9, 3, 8, 1, 0))
+        fl.put(S1, struct.pack("<IBBHII", 0x54533747, 1, 1, 8, 1, 0))  # both hold records: no generation 0 either
         ctx = ctx_for(fl)
         self.assertIsNone(U.make_store_full(ctx, "store full"))
         d = [c for c in ctx.checks if not c["ok"]][0]["detail"]
         self.assertIn(f"{S0:#x}: no begin record (magic other, kind 9, version 3", d)
-        self.assertIn(f"{S1:#x}: no begin record (erased)", d)
+        self.assertIn(f"{S1:#x}: no begin record (magic ok, kind 1", d)
         fl.gen(S1, 4, 0x200)
         fl.put(S1 + 0x200 - 32, b"\xff" * 32)  # its commit word erased
         self.assertIn(f"{S1:#x}: begin record, number 4, commit word erased", t_flash.sectors_seen(ctx, StoreMap(MAP)))
+
+
+
+MAP_ROOM = MAP + """
+[room]
+kept_at_end = 160  bytes (32 for the factory-reset mark, 128 for C-3 state records)
+"""
+
+
+class GenerationZero(unittest.TestCase):
+    """fw, 7 Dec 2026 (T-A1-88): a store that never compacted is generation 0: records from the start of one sector,
+    no begin record, the other sector erased. And [room] kept_at_end: the store is full that many bytes before the
+    sector's end."""
+
+    def ordinary(self, fl, sector, used):
+        fl.put(sector, struct.pack("<IBBHII", 0x54533747, 1, 1, 8, 1, 0) + bytes(16))
+        fl.put(sector + 32, bytes(range(1, 33)) * ((used - 32) // 32))
+
+    def test_generation_0_is_the_live_sector(self):
+        fl = Flash()
+        self.ordinary(fl, S1, 0x300)
+        g = t_flash.live_sector(ctx_for(fl), StoreMap(MAP))
+        self.assertEqual((g["sector"], g["generation"], g["zero"]), (S1, 0, True))
+
+    def test_a_committed_generation_wins_over_generation_0(self):
+        fl = Flash()
+        self.ordinary(fl, S1, 0x300)
+        fl.gen(S0, 1, 0x400)
+        self.assertEqual(t_flash.live_sector(ctx_for(fl), StoreMap(MAP))["sector"], S0)
+
+    def test_kept_at_end_read_and_absent_is_0(self):
+        self.assertEqual(StoreMap(MAP_ROOM).kept_at_end, 160)
+        self.assertEqual(StoreMap(MAP).kept_at_end, 0)
+
+    def test_the_fill_stops_kept_at_end_before_the_sector_end(self):
+        fl = Flash()
+        self.ordinary(fl, S1, 0x300)
+        fl.fixture_map = MAP_ROOM
+        orig = fl.fixture
+
+        def fixture(op, /, **a):
+            if op == "store.map":
+                import hashlib
+                return {"file": "m", "text": MAP_ROOM, "sha256": hashlib.sha256(MAP_ROOM.encode()).hexdigest()}
+            return orig(op, **a)
+        ctx = ctx_for(fl)
+        ctx.fixture = fixture
+        got = U.make_store_full(ctx, "store full")
+        self.assertEqual(got, (S1 + 0x300, SEC - 160 - 0x300))
+        self.assertEqual(bytes(fl.mem[S1][SEC - 160:]), b"\xff" * 160, "the kept tail left erased")
+        self.assertIsNone(U.free_tail(bytes(fl.mem[S1][:SEC - 160])), "no free word before it")
 
 
 if __name__ == "__main__":

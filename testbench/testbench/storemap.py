@@ -71,6 +71,9 @@ class StoreMap:
         self.commit_ptr_off = int(g["commit_address"].split("+")[1])
         self.c3_back = int(g["c3_record"].split("-")[1])
         self.commit_word_off = int(g["commit_word"].split("+")[1])
+        # [room] kept_at_end (fw, 7 Dec 2026): bytes at a sector's end kept for the factory-reset mark and the C-3 state
+        # records; a record that does not fit before them makes the store compact. Absent in maps before it: 0.
+        self.kept_at_end = num(self.m["room"]["kept_at_end"]) if "kept_at_end" in self.m.get("room", {}) else 0
 
     def sector_of(self, address: int) -> int | None:
         for i, (lo, hi) in enumerate(self.sectors):
