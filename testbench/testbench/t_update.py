@@ -1234,14 +1234,15 @@ def make_store_full(ctx, label: str) -> tuple[int, int] | None | bool:
         ctx.part(f"{label}: not run, needs store.full or store.map with flash.dump and flash.fill")
         return None
     from .storemap import from_fixture
-    from .t_flash import live_sector
+    from .t_flash import live_sector, sectors_seen
     from .t_stale import dump, fill
     smap = from_fixture(ctx)
     if smap is None:
         return None
     g = live_sector(ctx, smap)
     if not ctx.check(f"{label}: the live store sector found by the store map (0104)", g is not None,
-                     "no begin record with a programmed commit word, and no single first generation (begin version 2)"):
+                     "no begin record with a programmed commit word, and no single first generation (begin version 2): "
+                     + (sectors_seen(ctx, smap) if g is None else "")):
         return None
     sec = g["sector"]
     k = free_tail(dump(ctx, sec), smap.flash_word)

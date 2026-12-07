@@ -103,6 +103,21 @@ class StoreMap:
                                         self.word_of(commit - self.c3_back + self.flash_word)]}}
 
 
+def why_not_begin(smap: "StoreMap", head: bytes) -> str:
+    """Why a sector start holds no begin record, in header fields only (never the bytes: a sector may start with a
+    secret record): magic matched, kind, version, length, CRC checked."""
+    if len(head) < 16:
+        return f"{len(head)} bytes read"
+    if head[:16] == b"\xff" * 16:
+        return "erased"
+    magic, kind, ver, length, _seq, crc = struct.unpack_from("<IBBHII", head, 0)
+    crc_ok = None
+    if magic == smap.magic and length <= len(head) - smap.header:
+        crc_ok = zlib.crc32(head[:12] + head[smap.header:smap.header + length]) & 0xFFFFFFFF == crc
+    return (f"magic {'ok' if magic == smap.magic else 'other'}, kind {kind}, version {ver}, length {length}, "
+            f"crc {'ok' if crc_ok else 'bad' if crc_ok is False else 'not checked'}")
+
+
 def from_fixture(ctx) -> StoreMap | None:
     """The map the fixture store.map serves, its sha256 checked; None (with a part) where it is not offered."""
     if "store.map" not in ctx.endpoint.get("fixtures", []):

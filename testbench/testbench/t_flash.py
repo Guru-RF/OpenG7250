@@ -1365,6 +1365,25 @@ def live_sector(ctx, smap) -> dict | None:
             firsts.append(dict(b, sector=lo))
     return firsts[0] if len(firsts) == 1 else None
 
+
+def sectors_seen(ctx, smap) -> str:
+    """For a failed check: each store sector's start as the map reads it (header fields only), and for a begin record
+    its number, version and whether its commit word is programmed."""
+    from .storemap import why_not_begin
+    out = []
+    for lo, _hi in smap.sectors:
+        head = bytes.fromhex((ctx.fixture("flash.dump", address=lo, len=smap.flash_word) or {}).get("hex", ""))
+        b = smap.begin(lo, head)
+        if b is None:
+            out.append(f"{lo:#x}: no begin record ({why_not_begin(smap, head)})")
+            continue
+        cw = bytes.fromhex((ctx.fixture("flash.dump", address=b["words"]["commit_word"], len=smap.flash_word)
+                            or {}).get("hex", "")) if not b["first"] else b""
+        state = "first generation" if b["first"] else ("commit word programmed" if cw and cw != b"\xff" * len(cw)
+                                                         else "commit word erased")
+        out.append(f"{lo:#x}: begin record, number {b['generation']}, {state}")
+    return "; ".join(out)
+
 def c3_lose_way(ctx) -> str | None:
     """How the C-3 record is made unreadable (A1.6 "Lost", 0072): the reference model's c3.lose; on an emulator a
     double ECC error in the C-3 record of the live generation, placed by the build's store map (store.map, flash.dump,
