@@ -1185,9 +1185,10 @@ def missing_block(ctx, s: bytes, seed: int):
         ctx.eq("missing block: UPDATE_VERIFY 0", r["status"] if r else None, 0)
 
 
-def judge_64(ctx, u: Updater, k: int, payload: bytes, n0: int, before: dict | None):
+def judge_64(ctx, u: Updater, k: int, payload: bytes, n0: int, before: dict | None, received_before: bool = False):
     """What follows a 64 on block k: the log line, the transfer and its count unchanged, and a new
-    request with the same block taken."""
+    request with the same block taken. `received_before`: block k was received already (the emulator's loop sends block 1
+    again), so taking it adds none: "blocks received" stays as it was, all of the transfer's blocks."""
     ctx.check("store full: the log shows 'store: room made (update)'", any("store: room made (update)" in x for x in logs_since(u, n0)),
               f"{logs_since(u, n0)[-3:]}")
     st = u.status() or {}
@@ -1195,7 +1196,14 @@ def judge_64(ctx, u: Updater, k: int, payload: bytes, n0: int, before: dict | No
            ((before or {}).get("state"), (before or {}).get("received")))
     r = u.req("UPDATE_BLOCK", payload)
     ctx.eq(f"store full: block {k} sent again with a new request id: taken", r["status"] if r else None, 0)
-    ctx.eq("store full: one block more received", (u.status() or {}).get("received"), (before or {}).get("received", -9) + 1)
+    after = u.status() or {}
+    if received_before:
+        ctx.eq(f"store full: block {k} was received already: blocks received unchanged, all of the transfer's",
+               (after.get("received"), after.get("count")), ((before or {}).get("received"), (before or {}).get("count")))
+        ctx.check("store full: every block of the transfer received", after.get("count") is not None
+                  and after.get("received") == after.get("count"), f"UPDATE_STATUS {after}")
+    else:
+        ctx.eq("store full: one block more received", after.get("received"), (before or {}).get("received", -9) + 1)
 
 
 FULL_WORD = bytes(32)  # the words that fill the store's free tail: programmed (not 0xFF), no record (magic 0)
@@ -1353,7 +1361,7 @@ def store_full_case_flash(ctx, s: bytes, seed: int, fills: list):
                 ctx.notes.append(f"store full: the block of cycle {k} got 64")
                 r = u.collect(data, "UPDATE_BLOCK 1 repeated")
                 ctx.eq("store full: a repeat with the same id gets 64 again", r["status"] if r else None, 64)
-                judge_64(ctx, u, 1, payload, n0, before)
+                judge_64(ctx, u, 1, payload, n0, before, received_before=True)
                 break
             if not ctx.eq(f"store full: cycle {k}: block 1 sent again after the good verify: 0 (or 64 once the room is short)",
                           got, 0):

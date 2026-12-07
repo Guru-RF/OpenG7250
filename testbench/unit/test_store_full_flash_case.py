@@ -83,7 +83,7 @@ class Case(unittest.TestCase):
                 mock.patch.object(U, "make_store_full", lambda c, label, room=0: order.append(f"fill room {room}") or (0x1000, 64)), \
                 mock.patch.object(U, "last_log_seq", lambda u: len(st.log)), \
                 mock.patch.object(U, "logs_since", lambda u, n: st.log[n:]), \
-                mock.patch.object(U, "judge_64", lambda c, u, k, p, n0, b: judged.append((k, st.log[n0:]))):
+                mock.patch.object(U, "judge_64", lambda c, u, k, p, n0, b, received_before=False: judged.append((k, st.log[n0:], received_before))):
             U.store_full_case(ctx, b"s" * 32, 1, fills)
         return ctx, order, judged, fills
 
@@ -122,6 +122,7 @@ class Case(unittest.TestCase):
         ctx, order, judged, fills = self.run_case(U.LOOP_ROOM - 32)
         self.assertEqual([c["name"] for c in ctx.checks if not c["ok"]], [])
         self.assertEqual(judged[0][0], 1)
+        self.assertTrue(judged[0][2], "block 1 was received already")
 
     def test_a_failed_verify_shows_the_status_and_the_log(self):
         with mock.patch.object(Up, "req", lambda self, cmd, payload=b"": (self.st.log.append(
@@ -132,6 +133,32 @@ class Case(unittest.TestCase):
         self.assertIn("status 55", bad[0]["detail"])
         self.assertIn("UPDATE_STATUS {'state': 1, 'received': 5}", bad[0]["detail"])
         self.assertIn("missing-blocks", bad[0]["detail"])
+
+    def test_judge_64_for_a_block_received_already(self):
+        """emu's run of 7949efe: received 388 of 388 before and after the retake; the old 'one block more' failed."""
+        ctx = core.Ctx({"radio": {"ip": "127.0.0.1"}})
+        up = mock.Mock()
+        up.status.return_value = {"state": 2, "received": 388, "count": 388}
+        up.req.return_value = {"status": 0}
+        before = {"state": 2, "received": 388, "count": 388}
+        with mock.patch.object(U, "logs_since", lambda u, n: [U.ROOM_MADE, "store: compaction (sector full)"]):
+            U.judge_64(ctx, up, 1, b"p", 0, before, received_before=True)
+        self.assertEqual([c["name"] for c in ctx.checks if not c["ok"]], [])
+        up.status.return_value = {"state": 2, "received": 387, "count": 388}  # a block lost by the retake
+        ctx2 = core.Ctx({"radio": {"ip": "127.0.0.1"}})
+        with mock.patch.object(U, "logs_since", lambda u, n: [U.ROOM_MADE]):
+            U.judge_64(ctx2, up, 1, b"p", 0, before, received_before=True)
+        self.assertEqual(len([c for c in ctx2.checks if not c["ok"]]), 3)
+
+    def test_judge_64_for_a_new_block_keeps_one_more(self):
+        ctx = core.Ctx({"radio": {"ip": "127.0.0.1"}})
+        up = mock.Mock()
+        up.status.side_effect = [{"state": 1, "received": 2}, {"state": 1, "received": 3}]
+        up.req.return_value = {"status": 0}
+        with mock.patch.object(U, "logs_since", lambda u, n: [U.ROOM_MADE]):
+            U.judge_64(ctx, up, 2, b"p", 0, {"state": 1, "received": 2})
+        self.assertEqual([c["name"] for c in ctx.checks if not c["ok"]], [])
+        self.assertIn("store full: one block more received", [c["name"] for c in ctx.checks])
 
     def test_the_model_keeps_its_own_flow(self):
         ctx = core.Ctx({"radio": {"ip": "127.0.0.1"}, "fixtures": ["store.full"]})
