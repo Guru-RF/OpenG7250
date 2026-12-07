@@ -1290,6 +1290,47 @@ def store_full(ctx, s: bytes, seed: int):
 
 
 def store_full_case(ctx, s: bytes, seed: int, fills: list):
+    if store_full_way(ctx) == "store.full":
+        return store_full_case_model(ctx, s, seed, fills)
+    return store_full_case_flash(ctx, s, seed, fills)
+
+
+def store_full_case_flash(ctx, s: bytes, seed: int, fills: list):
+    """The emulator: the store's free tail filled by flash.fill, then a RESTART, then a new transfer whose first block gets
+    64. The firmware keeps the address of its next free word in RAM and takes it from flash only when the store is opened,
+    so a fill under a running firmware changes nothing (fw, 7 Dec 2026: UPDATE_BLOCK got 0, not 64); after a RESTART its
+    scan steps over the fill and the first store write (the first accepted block sets the staging mark) makes room: 64.
+    The verify's half needs a fill with the transfer open, which a RESTART would end: a part."""
+    from .update import block_payload
+    with updating(ctx, s) as u:  # its end RESTARTs the radio, which reads the store again
+        run, other, ver, lay = facts(ctx, u)
+        img, hdr, _ = good_package(ctx, other, ver, seed)
+        f = make_store_full(ctx, "store full")
+        if f is None:
+            return
+        fills.append(f)
+    with updating(ctx, s) as u:
+        r = u.begin(hdr)
+        if not ctx.eq("store full: UPDATE_BEGIN accepted (after the fill and a RESTART)", r["status"] if r else None, 0):
+            return
+        before, n0 = u.status(), last_log_seq(u)
+        payload = block_payload(0, img[:512])
+        data = u.post("UPDATE_BLOCK", payload)
+        r = u.collect(data, "UPDATE_BLOCK 0") if data else None
+        if not ctx.check("store full: the first UPDATE_BLOCK gets 64", r is not None and r["status"] == 64,
+                         f"status {r['status'] if r else None}; log since the begin {logs_since(u, n0)[-3:]}"):
+            return
+        r = u.collect(data, "UPDATE_BLOCK 0 repeated")
+        ctx.eq("store full: a repeat with the same id gets 64 again", r["status"] if r else None, 64)
+        judge_64(ctx, u, 0, payload, n0, before)
+        st, _ = u.blocks(img, start=1)
+        ctx.eq("store full: the rest of the blocks", st, 0)
+    ctx.part("store full at the verify: not judged on the emulator. A fill under a running firmware does not make its store "
+             "full (it finds its free word at the store's open), and a RESTART to make it read the fill ends the open "
+             "transfer; a part is not a pass")
+
+
+def store_full_case_model(ctx, s: bytes, seed: int, fills: list):
     from .update import block_payload
     with updating(ctx, s) as u:
         run, other, ver, lay = facts(ctx, u)
