@@ -57,6 +57,10 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0105 addendum (ON8ST, 2026-12-07, "(1)"): a measurement build is shown by discovery byte 23
+  non-zero and its start lines "measurement build: P-RF-2 ... P-RF-3 ..." and "measurement build:
+  chain A bits ..." through `READ_LOG`, not by a version string ending in `-measure`, which no
+  field carries (Annex P "Measurement build") (fw-m2's end-to-end check).
 - 0128 accepted by ON8ST on 2026-12-06 (proposal (a)).
 - 0128 (accepted 2026-12-06): in a measurement build, while the flag is set, the cap in force at
   50 MHz is the flag's cap, so that protocol 5 can measure P-PWR-2's 50 MHz maximum; 50 MHz keys

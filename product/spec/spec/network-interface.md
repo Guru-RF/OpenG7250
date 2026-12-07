@@ -4333,8 +4333,11 @@ board") are unit values until a spec change marks them board.
 
 **Measurement build** (0105). The keyed steps of a unit's calibration (the values of Table P-1
 measured with RF on) run only with a measurement build: built from the same sources with one
-build switch a release never sets, discovery byte 23 (beta version) non-zero, a version string
-ending in `-measure`, never packaged as a release and never confirmed as a trial (A1.8). Its one
+build switch a release never sets, discovery byte 23 (beta version) non-zero, logging at every
+start "measurement build: P-RF-2 <hex|none> P-RF-3 <hex|none>" and "measurement build: chain A
+bits ..." (A1.7), which a host reads through `READ_LOG` and which show that a measurement build
+with 0.7's values runs (0105 addendum of 2026-12-07), never packaged as a release and never
+confirmed as a trial (A1.8). Its one
 change: an arm is accepted without a complete calibration set while the measurement flag is set
 by `SET_MEASUREMENT_FLAG` (Table A1-2), authenticated, refused with 57 while a P2 session runs,
 held in RAM only, cleared at every reset, session end and fault entry, and logged with its source
