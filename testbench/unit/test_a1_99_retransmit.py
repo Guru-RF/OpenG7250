@@ -39,6 +39,7 @@ class Retransmit(unittest.TestCase):
         self.assertEqual([x.args[0] for x in c.req.call_args_list], ["GET_CHALLENGE"], "the later check only")
         c.authed.assert_not_called()
         self.assertTrue(next(k for k in ctx.checks if "every command marked yes" in k["name"])["ok"])
+        self.assertTrue(any("DHCP client borrows its socket" in n for n in ctx.notes), ctx.notes)
 
     def test_a_request_never_answered_still_fails_the_check(self):
         ctx, c, sent = self.run_no_secret(lambda kind, cmd: None if (kind, cmd) == ("plain", "SET_CALIBRATION") else 32)

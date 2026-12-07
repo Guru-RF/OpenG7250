@@ -59,6 +59,10 @@ def no_secret(ctx, label: str):
         for cmd, p in auth_yes():
             got.append((cmd, "with a trailer", st_of(authed_retransmit(c, cmd, os.urandom(32), p, window=3.0))))
             got.append((cmd, "without one", st_of(send_retransmit(c, build(CMD[cmd], p, c.next_id()), 3.0, cmd))))
+        note = (f"{label}: each request was sent with A1.4's retransmission; the management port can be closed for up to 2 s "
+                "while the DHCP client borrows its socket (A1.11, 0041), and a request that arrives then is resent, not an error")
+        if note not in ctx.notes:
+            ctx.notes.append(note)
         ctx.all_of(f"{label}: every command marked yes gets 32, with and without an HMAC trailer ({len(got)} requests, never 34)",
                    got, lambda x: x[2] == 32)
         t = identify(c)
