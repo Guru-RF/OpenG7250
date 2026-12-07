@@ -33,14 +33,21 @@ def last_boot(entries: list[dict]) -> list[dict]:
     return sorted(entries, key=lambda e: e.get("t_us", 0))
 
 
-def is_udp(e: dict) -> bool:
+def proto(e: dict) -> str | None:
+    """The socket's protocol from the raw Sn_MR byte (low nibble 1 TCP, 2 UDP, 4 MACRAW), else from the name in `mode`."""
+    mr = e.get("mr")
+    if isinstance(mr, int) and not isinstance(mr, bool):
+        return {1: "TCP", 2: "UDP", 4: "MACRAW"}.get(mr & 0x0F)
     mode = str(e.get("mode", "")).upper()
-    return "UDP" in mode if mode else (e.get("mr", -1) & 0x0F) == 2
+    return next((p for p in ("MACRAW", "UDP", "TCP") if p in mode), None)
+
+
+def is_udp(e: dict) -> bool:
+    return proto(e) == "UDP"
 
 
 def is_macraw(e: dict) -> bool:
-    mode = str(e.get("mode", "")).upper()
-    return "MACRAW" in mode if mode else (e.get("mr", -1) & 0x0F) == 4
+    return proto(e) == "MACRAW"
 
 
 def first_opens(entries: list[dict]) -> dict[int, dict]:
@@ -48,6 +55,17 @@ def first_opens(entries: list[dict]) -> dict[int, dict]:
     out: dict[int, dict] = {}
     for e in entries:
         if str(e.get("action", "")).upper() == "OPEN" and e.get("socket") not in out:
+            out[e["socket"]] = e
+    return out
+
+
+def table_opens(entries: list[dict]) -> dict[int, dict]:
+    """socket -> its first OPEN in UDP mode on a local port of Table B2-1. Socket 0 first serves the link-local probe in MACRAW
+    and socket 7 the DHCP client on port 68, before the table's ports open: Table B2-2 holds for the ports of Table B2-1, not for
+    those two earlier uses (emu's count of 7 Dec: sockets 0 and 7 at 1 KB and 2 KB then)."""
+    out: dict[int, dict] = {}
+    for e in entries:
+        if str(e.get("action", "")).upper() == "OPEN" and is_udp(e) and e.get("port") in BUFFERS and e.get("socket") not in out:
             out[e["socket"]] = e
     return out
 
@@ -72,19 +90,20 @@ def judge_buffers(entries: list[dict]) -> list[tuple[str, bool, str]]:
             if not (any(w["t_us"] <= o["t_us"] for w in rx.get(s, [])) and any(w["t_us"] <= o["t_us"] for w in tx.get(s, [])))]
     res.append(("each socket's receive and transmit sizes are written before its first OPEN", bool(opens) and not late,
                 f"sockets {sorted(opens)} opened; without both sizes before the OPEN: {late}"))
-    # (b) the sizes in force at the first OPEN per local port are Table B2-2's
+    # (b) the sizes in force at the first OPEN on each local port of Table B2-1 are Table B2-2's, and all eight ports opened
+    tops = table_opens(entries)
     force = {}
-    for s, o in opens.items():
-        before = lambda ws: [w["value"] for w in ws.get(s, []) if w["t_us"] <= o["t_us"]]
+    for sk, o in tops.items():
+        before = lambda ws: [w["value"] for w in ws.get(sk, []) if w["t_us"] <= o["t_us"]]
         r, t = before(rx), before(tx)
-        force[s] = (o.get("port"), r[-1] if r else None, t[-1] if t else None)
-    wrong = {s: v for s, v in sorted(force.items()) if BUFFERS.get(v[0]) != (v[1], v[2])}
-    unknown = sorted(v[0] for v in force.values() if v[0] not in BUFFERS)
-    res.append(("the sizes per local port are those of Table B2-2", bool(force) and not wrong and not unknown,
-                f"(socket: port, rx KB, tx KB) {dict(sorted(force.items()))}; differing {wrong}"))
-    if any(o.get("rxbuf") is not None for o in opens.values()):  # the OPEN's own sizes agree with the writes
-        diff = {s: (o.get("rxbuf"), o.get("txbuf")) for s, o in sorted(opens.items())
-                if (o.get("rxbuf"), o.get("txbuf")) != (force[s][1], force[s][2])}
+        force[sk] = (o.get("port"), r[-1] if r else None, t[-1] if t else None)
+    wrong = {sk: v for sk, v in sorted(force.items()) if BUFFERS.get(v[0]) != (v[1], v[2])}
+    unopened = sorted(set(BUFFERS) - {v[0] for v in force.values()})
+    res.append(("the sizes per local port are those of Table B2-2", bool(force) and not wrong and not unopened,
+                f"(socket: port, rx KB, tx KB) {dict(sorted(force.items()))}; differing {wrong}; ports never opened {unopened}"))
+    if any(o.get("rxbuf") is not None for o in tops.values()):  # the OPEN's own sizes agree with the writes
+        diff = {sk: (o.get("rxbuf"), o.get("txbuf")) for sk, o in sorted(tops.items())
+                if (o.get("rxbuf"), o.get("txbuf")) != (force[sk][1], force[sk][2])}
         res.append(("each OPEN reports the sizes written", not diff, f"OPEN rxbuf, txbuf differing from the writes: {diff}"))
     # (c) every size 0 or a power of two up to 16; each direction sums to 16 over the eight sockets
     sizes = [w["value"] for ws in list(rx.values()) + list(tx.values()) for w in ws]

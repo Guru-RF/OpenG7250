@@ -24,6 +24,40 @@ def boot_entries(boot=2, t0=1000):
     return out
 
 
+def real_boot(boot=2, mode=lambda mr: mr):
+    """The shape of emu's count (7 Dec): socket 7 first serves the DHCP client on port 68 (2 KB each way) and socket 0 the
+    link-local probe in MACRAW (1 KB each way), the sizes written once; the table's ports open later on the same sockets,
+    with their mode registers and ports written, not their sizes again."""
+    out = []
+
+    def w(t, sk, reg, val):
+        out.append({"t_us": t, "socket": sk, "action": "WRITE", "reg": reg, "value": val, "boot": boot})
+
+    def o(t, sk, act, port, mr, rx, tx):
+        e = {"t_us": t, "socket": sk, "action": act, "port": port, "mode": mode(mr), "mr": mr, "boot": boot}
+        if act == "OPEN":
+            e.update(rxbuf=rx, txbuf=tx)
+        out.append(e)
+
+    for sk, port in SOCKETS.items():
+        rx, tx = B.BUFFERS[port]
+        if sk == 0:
+            w(100, 0, "rxbuf", 1), w(101, 0, "txbuf", 1), w(102, 0, "mr", 4)
+        elif sk == 7:
+            w(110, 7, "rxbuf", 2), w(111, 7, "txbuf", 2), w(112, 7, "mr", 2), w(113, 7, "port", 68)
+        else:
+            w(120 + sk, sk, "rxbuf", rx), w(130 + sk, sk, "txbuf", tx)
+    o(804_546, 7, "OPEN", 68, 2, 2, 2)
+    o(2_000_000, 7, "CLOSE", 68, 2, 2, 2)
+    o(6_152_375, 0, "OPEN", 0, 4, 1, 1)
+    o(13_000_000, 0, "CLOSE", 0, 4, 1, 1)
+    for i, (sk, port) in enumerate(SOCKETS.items()):
+        rx, tx = B.BUFFERS[port]
+        w(13_478_000 + 10 * i, sk, "mr", 2), w(13_478_001 + 10 * i, sk, "port", port)
+        o(13_478_005 + 10 * i, sk, "OPEN", port, 2, rx, tx)
+    return out
+
+
 def borrow(start, length_us, boot=2):
     """The management socket (7) on port 68 for length_us: CLOSE, port write, OPEN 68, then CLOSE and OPEN 7251 again."""
     return [{"t_us": start, "socket": 7, "action": "CLOSE", "port": 7251, "mode": "UDP", "mr": 2, "boot": boot},
@@ -83,6 +117,38 @@ class Buffers(unittest.TestCase):
 
     def test_no_log_is_no_pass(self):
         self.assertFalse(all(ok for _, ok, _ in B.judge_buffers([])))
+
+
+class RealShape(unittest.TestCase):
+    """emu's count of 7 Dec 2026 (tb af4e182): L01 failed at sockets 0 and 7, L02 on 'other openings'."""
+
+    def test_the_early_uses_of_sockets_0_and_7_are_not_judged_against_the_table(self):
+        res = B.judge_buffers(real_boot())
+        self.assertEqual([n for n, ok, d in res if not ok], [])
+
+    def test_a_table_port_that_never_opens_fails(self):
+        e = [x for x in real_boot() if not (x["socket"] == 3 and x["action"] == "OPEN")]
+        self.assertFalse(verdicts(B.judge_buffers(e))["the sizes per local port are those of Table B2-2"])
+
+    def test_a_wrong_size_on_a_table_port_still_fails(self):
+        e = real_boot()
+        for x in e:
+            if x["socket"] == 3 and x.get("reg") == "rxbuf":
+                x["value"] = 2
+        self.assertFalse(verdicts(B.judge_buffers(e))["the sizes per local port are those of Table B2-2"])
+
+    def test_the_budget_with_the_dhcp_and_macraw_uses(self):
+        res = B.judge_budget(real_boot())
+        self.assertEqual([n for n, ok, d in res if not ok], [])
+
+    def test_the_protocol_is_read_from_the_raw_mr_byte_whatever_mode_holds(self):
+        for mode in (lambda mr: mr, lambda mr: "", lambda mr: None, lambda mr: "udp" if mr == 2 else "raw"):
+            self.assertEqual([n for n, ok, d in B.judge_budget(real_boot(mode=mode)) if not ok], [], mode(2))
+            self.assertEqual([n for n, ok, d in B.judge_buffers(real_boot(mode=mode)) if not ok], [], mode(2))
+
+    def test_a_third_early_opening_fails(self):
+        e = real_boot() + [{"t_us": 9_000_000, "socket": 5, "action": "OPEN", "port": 4000, "mode": 2, "mr": 2, "boot": 2}]
+        self.assertFalse(verdicts(B.judge_budget(e))["only two other openings: the management socket on port 68 and socket 0 in MACRAW"])
 
 
 class Budget(unittest.TestCase):
