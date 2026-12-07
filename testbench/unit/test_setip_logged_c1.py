@@ -34,8 +34,17 @@ class Pure(unittest.TestCase):
         self.assertTrue(f(["Set IP from 1.2.3.4: 10.20.30.40/255.255.255.0 gw none"], "10.20.30.40", "255.255.255.0", "0.0.0.0"))
         self.assertTrue(f(["ip 192.168.80.61 mask 255.255.0.0 gw 192.168.1.1"], "192.168.80.61", "255.255.0.0", "192.168.1.1"))
         self.assertFalse(f(["ip 192.168.80.61 mask 255.255.0.0"], "192.168.80.61", "255.255.0.0", "192.168.1.1"))
-        self.assertFalse(f(["ip 192.168.80.61", "mask 255.255.0.0 gw 192.168.1.1"], "192.168.80.61", "255.255.0.0",
-                           "192.168.1.1"), "all three in one entry")
+        self.assertTrue(f(["Set IP 192.168.80.61 from 192.168.0.20:40530",
+                           "Set IP: netmask 255.255.0.0 gateway 192.168.1.1 applied"], "192.168.80.61", "255.255.0.0",
+                          "192.168.1.1"), "fw's two entries (the spec session, 7 Dec: no entry shape is fixed)")
+        self.assertFalse(f(["Set IP 192.168.80.61 from 192.168.0.20:40530"], "192.168.80.61", "255.255.0.0",
+                           "192.168.1.1"), "the address only")
+        self.assertFalse(f(["Set IP: netmask 255.255.0.0 gateway 192.168.1.1 applied"], "192.168.80.61", "255.255.0.0",
+                           "192.168.1.1"), "no address")
+        self.assertFalse(f(["ip 192.168.80.61", "netmask 255.255.0.0", "gateway 192.168.1.1"], "192.168.80.61",
+                           "255.255.0.0", "192.168.1.1"), "netmask and gateway together in an entry")
+        self.assertTrue(f(["Set IP 10.20.30.40 from 192.168.0.20:1", "Set IP: netmask 255.255.255.0 gateway none applied"],
+                          "10.20.30.40", "255.255.255.0", "0.0.0.0"))
         self.assertFalse(f(["ip 10.20.30.40 mask 255.255.255.0 gw 10.20.30.1"], "10.20.30.40", "255.255.255.0", "0.0.0.0"))
         self.assertFalse(f(["ip 192.168.80.611 mask 255.255.0.0 gw 192.168.1.1"], "192.168.80.61", "255.255.0.0",
                            "192.168.1.1"), "the value as a whole")

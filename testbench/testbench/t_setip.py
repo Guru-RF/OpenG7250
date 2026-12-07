@@ -61,10 +61,14 @@ def names_value(lines: list[str], v: str) -> bool:
 
 
 def names_applied(lines: list[str], addr: str, mask: str, gw: str) -> bool:
-    """One log line names the applied address, netmask and gateway (B3.9 "Netmask and gateway after Set IP": "The
-    values applied are logged", A1.7; 0039). A cleared gateway may read 0.0.0.0 or "none"."""
+    """The values in force after a Set IP are logged (B3.9 "Netmask and gateway after Set IP": "The values applied are
+    logged", A1.7; 0039): the address in an entry since the Set IP, and the netmask and the gateway together in an entry
+    since it (the spec session, 7 Dec 2026: B3.9 fixes no entry shape; one entry was fw's own proposal B3.9-m). A cleared
+    gateway may read 0.0.0.0 or "none"."""
+    if not names_value(lines, addr):
+        return False
     for t in lines:
-        if not (names_value([t], addr) and names_value([t], mask)):
+        if not names_value([t], mask):
             continue
         if gw == "0.0.0.0":
             if names_value([t], gw) or re.search(r"\bnone\b", t, re.I):
