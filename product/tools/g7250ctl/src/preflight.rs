@@ -160,6 +160,13 @@ pub fn start_lines(entries: &[(u32, String)]) -> StartLines {
     l
 }
 
+/// fw's start lines as logged since the last start (the whole log if it holds no start entry),
+/// for a data file's `build.start_lines` (spec bb2b5d7a).
+pub fn start_line_texts(entries: &[(u32, String)]) -> Vec<String> {
+    let from = entries.iter().rposition(|(_, t)| t.starts_with(START)).map_or(0, |i| i + 1);
+    entries[from..].iter().filter(|(_, t)| t.starts_with("measurement build:")).map(|(_, t)| t.clone()).collect()
+}
+
 /// The running slot's name (IDENTIFY tag 23: 1 slot A, 2 slot B; 0043).
 pub fn slot_name(slot: u8) -> Option<&'static str> {
     match slot {
@@ -718,6 +725,7 @@ mod tests {
         assert!(!start_lines(&e(&[rf, bits, "start after reset: log kept"])).measurement());
         // No start entry in the log: the whole log counts.
         assert!(start_lines(&e(&[rf, bits])).measurement());
+        assert_eq!(start_line_texts(&e(&[rf, "start after reset: log kept", "x", bits])), [bits]);
         assert_eq!(start_lines(&e(&["start after power-on: log kept", "measurement build: P-RF-2 none P-RF-3 none"])).rf, Some(("none".into(), "none".into())));
     }
 

@@ -89,6 +89,12 @@ pub fn check(name: &str, text: &str) -> Vec<String> {
             if b.get("version_string").and_then(Value::str).is_none() {
                 d.push("build.version_string: a string".into());
             }
+            // fw's start lines (spec bb2b5d7a): optional, so files from before them still read.
+            match b.get("start_lines") {
+                None => {}
+                Some(Value::Arr(a)) if a.iter().all(|l| l.str().is_some_and(|t| t.starts_with("measurement build:"))) => {}
+                Some(_) => d.push("build.start_lines: an array of fw's \"measurement build: ...\" lines".into()),
+            }
         }
         _ => d.push("build: missing or not an object".into()),
     }
@@ -584,7 +590,7 @@ mod tests {
     use crate::measure::datafile::{parse_meta, readings, Check, File, Unit};
 
     fn file(value: &str, checks: &[Check], encoded: Option<&[u8]>, parameter: &str) -> (String, String) {
-        let unit = Unit { mac: "0200000000aa".into(), serial: "7250-0042".into(), fw_version: 1, beta: 1, version_string: "1.2.300".into() };
+        let unit = Unit { mac: "0200000000aa".into(), serial: "7250-0042".into(), fw_version: 1, beta: 1, version_string: "1.2.300".into(), start_lines: vec![] };
         let meta = parse_meta("operator = ON8ST\nequipment = dmm, M, 1, 2026-06-01\n").unwrap();
         let csv = crate::measure::datafile::parse_csv("label,dmm_mV\np1,13800\n").unwrap();
         let r = readings(&csv, &[true]);
@@ -601,6 +607,12 @@ mod tests {
         let v = sen1();
         let (n, j) = file(&v.json(), &[Check::new("2.2-a", true, "")], Some(&v.encode()), "P-SEN-1");
         assert_eq!(check(&n, &j), Vec::<String>::new());
+        // build.start_lines (spec bb2b5d7a): fw's lines, or none; a file without the field still reads.
+        assert!(j.contains("\"start_lines\":[]"), "{j}");
+        let lines = j.replace("\"start_lines\":[]", "\"start_lines\":[\"measurement build: chain A bits 1\"]");
+        assert_eq!(check(&n, &lines), Vec::<String>::new());
+        assert_eq!(check(&n, &j.replace(",\"start_lines\":[]", "")), Vec::<String>::new());
+        assert_eq!(check(&n, &j.replace("\"start_lines\":[]", "\"start_lines\":[\"x\"]")), ["build.start_lines: an array of fw's \"measurement build: ...\" lines"]);
         // A failed one with no encoded value passes the check too: it is well formed.
         let (n, j) = file(&v.json(), &[Check::new("2.1-N", false, "")], None, "P-SEN-1");
         assert_eq!(check(&n, &j), Vec::<String>::new());
@@ -675,7 +687,7 @@ mod tests {
 
     /// A P-RF-path file as `measure rfpath` writes it (0.7).
     fn rf_path_file(rows_body: &str) -> (String, String) {
-        let unit = Unit { mac: "0200000000aa".into(), serial: "7250-0042".into(), fw_version: 1, beta: 1, version_string: "1.2.300".into() };
+        let unit = Unit { mac: "0200000000aa".into(), serial: "7250-0042".into(), fw_version: 1, beta: 1, version_string: "1.2.300".into(), start_lines: vec![] };
         let meta = parse_meta("operator = ON8ST\nequipment = scope, M, 1, 2026-06-01\n").unwrap();
         let rows = crate::measure::datafile::parse_csv(&format!("{}\n{rows_body}", rfpath::ROW_COLUMNS[..rfpath::NEEDED_COLUMNS].join(","))).unwrap();
         let bands = [rfpath::Band { start_hz: 7_000_000, stop_hz: 7_200_000 }, rfpath::Band { start_hz: 14_000_000, stop_hz: 14_350_000 }];

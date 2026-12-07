@@ -923,7 +923,10 @@ its own confirmation.
   [--coupler 1|2] [--envelope-samples] --out-dir DIR` writes the P-SEN-1 data file of
   measurement-protocols.md 0.5. Nothing is written to the radio.
   - It reads the unit's MAC, serial and build from the radio (IDENTIFY, P2 discovery) and
-    `tx_band_count` from the record. A serial in the meta file must match the radio's; if the
+    `tx_band_count` from the record. Every data file's `build` holds `fw_version` and `beta`
+    (discovery bytes 22 and 23), `version_string` (IDENTIFY tag 4, MAJOR.MINOR.BUILD) and
+    `start_lines`, fw's "measurement build:" lines from the log since the last start (spec
+    bb2b5d7a; none for a release). A serial in the meta file must match the radio's; if the
     radio reports none, the meta file must give one.
   - The meta file holds `KEY = VALUE` lines: `operator`, `serial`, `supply_mV`, `ambient_mC`, and
     one `equipment = ROLE, MODEL, SERIAL, CAL_DATE` per instrument.

@@ -278,7 +278,10 @@ ON8ST accepted 0084-0115 as the answer sheet recommended. In ctl:
     and its `chain_a_bit`, and a difference is named (fw/v2-m1 0bb3282; 59bdbd1).
   - From fw-m2's review: update state 2 (rolled back, until the next `UPDATE_ACTIVATE`) no longer
     blocks the flash check or any protocol; 1 and 3 do (spec aa493bcf). A log with no start entry
-    is named as possibly wrapped; a stored P-RF-2's `t_settle` is named as in force (this commit).
+    is named as possibly wrapped; a stored P-RF-2's `t_settle` is named as in force (1db8e40).
+  - The data files' `build` gains `start_lines`: fw's "measurement build:" lines from READ_LOG
+    since the last start, none for a release (spec bb2b5d7a). `version_string` stays IDENTIFY's
+    MAJOR.MINOR.BUILD, with no suffix. `measure check` takes the field as optional (this commit).
 - **Protocol 4 step 5, the RF-gone decay (0116):** `measure rf3-file` writes P-RF-3 in mode 0
   as its own board data file from the scope's unkey times (spec a4bceb42, 5f440ce2): `t_rf_off`
   is the longest decay + 10 %, and check 4-d tests it plus the `t_settle` in force against

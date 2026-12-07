@@ -84,7 +84,7 @@ fn a_run_that_passes_writes_the_file_with_the_encoded_value() {
     let j = std::fs::read_to_string(d.join(NAME)).unwrap();
     for want in [
         "\"unit\": {\"mac\":\"0200000000aa\",\"serial\":\"7250-0042\"}",
-        "\"build\": {\"fw_version\":1,\"beta\":1,\"version_string\":\"1.2.300\"}",
+        "\"build\": {\"fw_version\":1,\"beta\":1,\"version_string\":\"1.2.300\",\"start_lines\":[\"measurement build: P-RF-2 00001a3600 P-RF-3 010000000000016788\",\"measurement build: chain A bits 1\"]}",
         "\"date\": \"2026-12-15T10:00:00Z\"",
         "\"conditions\": {\"supply_mV\":13800,\"ambient_mC\":21000}",
         "{\"role\":\"wattmeter\",\"model\":\"Bird 43\",\"serial\":\"77\",\"cal_date\":\"2026-05-01\"}",

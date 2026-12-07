@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 ON8ST
-//! A fake for the data-file commands: IDENTIFY on 7251 (MAC 02:00:00:00:00:aa, version 1.2.300),
+//! A fake for the data-file commands: IDENTIFY on 7251 (MAC 02:00:00:00:00:aa, version 1.2.300)
+//! and READ_LOG (fw's two start lines),
 //! P2 discovery on 1024 (fw 0.1, beta) and the capability record on 7250 (one tx_band entry,
 //! 7.0-7.2 MHz at 100 W),
 //! all at one offset.
@@ -10,6 +11,9 @@ use std::thread;
 
 use g7250_proto::discovery::{self, Identity, Status};
 use g7250ctl::p2::{packets, regs};
+
+/// The fake's log (A1.7): a start, then a measurement build's two start lines.
+pub const LOG: [&str; 3] = ["start after power-on: log kept", "measurement build: P-RF-2 00001a3600 P-RF-3 010000000000016788", "measurement build: chain A bits 1"];
 
 pub fn record(tx_band_count: u32) -> Vec<u8> {
     // Band 0: 7.0-7.2 MHz, 100 W SSB/CW/FM, 25 W AM.
@@ -42,6 +46,13 @@ pub fn fake(serial: Option<&'static str>) -> u16 {
             let mut buf = [0u8; 2048];
             while let Ok((n, from)) = mgmt.recv_from(&mut buf) {
                 let d = &buf[..n];
+                // READ_LOG: a start, then a measurement build's two start lines (fw 0bb3282).
+                if u16::from_be_bytes(super::cmd_of(d)) == g7250_proto::mgmt::Command::ReadLog as u16 {
+                    let first = super::payload_of(d).get(..4).map_or(0, |b| u32::from_be_bytes(b.try_into().unwrap()));
+                    let p: Vec<u8> = LOG.iter().enumerate().skip(first as usize).flat_map(|(i, t)| super::log_entry(i as u32, 1000 * i as u32, t)).collect();
+                    let _ = mgmt.send_to(&super::reply(super::id_of(d), super::cmd_of(d), 0, &p), from);
+                    continue;
+                }
                 let mut p = super::identify_payload(0xaa, 1000);
                 if let Some(s) = serial {
                     p.extend([3, s.len() as u8]);

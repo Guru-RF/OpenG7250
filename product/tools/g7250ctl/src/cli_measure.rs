@@ -1260,7 +1260,8 @@ struct Sen1Args<'a> {
 }
 
 /// The unit and its build for a data file (0.5), read from the radio: IDENTIFY for the MAC, the
-/// serial and the version string, P2 discovery for fw_version and beta. Nothing is written. A
+/// serial and the version string, P2 discovery for fw_version and beta, READ_LOG for fw's start
+/// lines. Nothing is written. A
 /// serial in the meta file must match the radio's; without one on the radio, the meta file
 /// gives it.
 fn read_unit(policy: Policy, target: &Target, meta: &g7250ctl::measure::datafile::Meta) -> Result<g7250ctl::measure::datafile::Unit, (u8, String)> {
@@ -1278,11 +1279,19 @@ fn read_unit(policy: Policy, target: &Target, meta: &g7250ctl::measure::datafile
     };
     let version_string = format!("{}.{}.{}", i.running.major, i.running.minor, i.running.build);
     let mac = i.mac.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    // fw's start lines since the last start (spec bb2b5d7a); a log not read gives none.
+    let mut entries = Vec::new();
+    let read = reads::read_log(&mut c, radio.addr(7251), 0, &mut |ev| {
+        if let reads::LogEvent::Entry(e) = ev {
+            entries.push((e.seq, e.text));
+        }
+    });
+    let start_lines = if read.is_ok() { g7250ctl::preflight::start_line_texts(&entries) } else { Vec::new() };
     drop(c);
     let disc = radio.addr(1024);
     let found = g7250ctl::discover::p2_all_on(policy.local_port, &[disc], disc.port(), Duration::from_secs(1), policy.interval, policy.retransmits).map_err(|e| (exit::ERROR, e.to_string()))?;
     let reply = found.first().ok_or((exit::NO_REPLY, "no P2 discovery reply (fw_version and beta of the build)".to_string()))?.reply;
-    Ok(g7250ctl::measure::datafile::Unit { mac, serial, fw_version: reply.fw_code, beta: reply.beta, version_string })
+    Ok(g7250ctl::measure::datafile::Unit { mac, serial, fw_version: reply.fw_code, beta: reply.beta, version_string, start_lines })
 }
 
 /// Write a data file into `dir`, never over an existing one; print the checks and the verdict.

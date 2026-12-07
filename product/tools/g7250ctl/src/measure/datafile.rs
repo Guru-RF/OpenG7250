@@ -136,6 +136,9 @@ pub struct Unit {
     pub fw_version: u8,
     pub beta: u8,
     pub version_string: String,
+    /// fw's "measurement build:" start lines in READ_LOG since the last start (fw/v2-m1 0bb3282;
+    /// spec bb2b5d7a): none for a release, or when the log was not read.
+    pub start_lines: Vec<String>,
 }
 
 /// One check of the protocol, by the protocols file's id.
@@ -241,7 +244,7 @@ impl File<'_> {
         field("kind", Json::str(self.kind));
         field("protocol", Json::str(&format!("measurement-protocols.md {}, spec/draft {PROTOCOLS_COMMIT}", self.section)));
         field("unit", Json::obj().s("mac", &self.unit.mac).s("serial", &self.unit.serial).end());
-        field("build", Json::obj().raw("fw_version", self.unit.fw_version).raw("beta", self.unit.beta).s("version_string", &self.unit.version_string).end());
+        field("build", Json::obj().raw("fw_version", self.unit.fw_version).raw("beta", self.unit.beta).s("version_string", &self.unit.version_string).raw("start_lines", Json::array(self.unit.start_lines.iter().map(|l| Json::str(l)))).end());
         field("date", Json::str(&utc_stamp(self.start).1));
         field("operator", Json::str(&self.meta.operator));
         field("equipment", Json::array(self.meta.equipment.iter().map(|e| Json::obj().s("role", &e[0]).s("model", &e[1]).s("serial", &e[2]).s("cal_date", &e[3]).end())));
@@ -315,7 +318,7 @@ mod tests {
 
     #[test]
     fn the_envelope() {
-        let unit = Unit { mac: "0011223344aa".into(), serial: "7250-0042".into(), fw_version: 10, beta: 1, version_string: "0.1.0".into() };
+        let unit = Unit { mac: "0011223344aa".into(), serial: "7250-0042".into(), fw_version: 10, beta: 1, version_string: "0.1.0".into(), start_lines: vec!["measurement build: chain A bits 1".into()] };
         let meta = parse_meta("operator = ON8ST\nequipment = dmm, \"M\", 1, 2026-06-01\n").unwrap();
         let csv = parse_csv("label,dmm_mV,note,section\np1,13800,,2.3\n2,,x,2.4-cw\n").unwrap();
         let r = readings(&csv, &[true, false]);
