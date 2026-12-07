@@ -327,7 +327,12 @@ OVERRIDES: dict[str, dict] = {
            "notes": ["minutes of radio time: time.advance (reference model now; emulator when it offers it)"]}
        for t in ["T-A1-34", "T-A1-46", "T-A1-82", "T-A1-84"]},
     "T-A1-68": {"target": "emulator", "also": ["host"], "needs": ["time.advance", "power.cycle"],
-                "notes": ["the network-down case needs trial.sim (reference model) or a runner that keeps the CH394 silent"]},
+                "notes": ["the network-down case needs trial.sim (reference model) or a runner that keeps the CH394 silent",
+                          "not testable on the emulator (B2.3-ae, 7 Dec 2026): a confirmation write that starts before 60 s counts, "
+                          "one that starts at or after 60 s does not (A1.8, B2.3 'time over flash work'). The network up cannot be "
+                          "placed near 60 s by the link or the chip (the image opens 7251 about 15 to 20 s after its start, the link "
+                          "up or down; it looks at the CH394 once per boot), and the confirmation write is a program that no "
+                          "fixture can stretch without a compaction, which starts it at about 25 to 30 s. A part is not a pass"]},
     "T-A3-61": {"target": "emulator", "also": [], "needs": ["gpio.force"], "tx_part": False,
                 "notes": ["the pins of Table A3-6; the DAC part needs a fixture; the armed part needs TX unlocked"]},
     "T-B5-22": {"target": "emulator", "also": ["host"], "needs": [],
