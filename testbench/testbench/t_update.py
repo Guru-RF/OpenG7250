@@ -1322,11 +1322,13 @@ def store_full_case_flash(ctx, s: bytes, seed: int, fills: list):
         if not ctx.eq("store full: UPDATE_BEGIN accepted (after the fill and a RESTART)", r["status"] if r else None, 0):
             return
         before, n0 = u.status(), last_log_seq(u)
+        pre_block = logs_since(u, n_pre)  # from the restart to the moment before the block: a compaction here came before it
         payload = block_payload(0, img[:512])
         data = u.post("UPDATE_BLOCK", payload)
         r = u.collect(data, "UPDATE_BLOCK 0") if data else None
         if not ctx.check("store full: the first UPDATE_BLOCK gets 64", r is not None and r["status"] == 64,
-                         f"status {r['status'] if r else None}; log since the restart {logs_since(u, n_pre)[-4:]}"):
+                         f"status {r['status'] if r else None}; log from the restart to the block {pre_block[-4:]}; "
+                         f"log from the block on {logs_since(u, n0)[-4:]}"):
             return
         r = u.collect(data, "UPDATE_BLOCK 0 repeated")
         ctx.eq("store full: a repeat with the same id gets 64 again", r["status"] if r else None, 64)
