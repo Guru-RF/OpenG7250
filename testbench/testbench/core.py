@@ -304,7 +304,31 @@ class Ctx:
                     armed.remove(op)
             elif not args.get("read") and op not in armed:
                 armed.append(op)
-        return rep.get("value")
+        val = rep.get("value")
+        if op == "rf.log" and args.get("action") in ("read", "stop") and args.get("from") is None:
+            val = self.rf_log_pages(val, args["action"])
+        return val
+
+    def rf_log_pages(self, val, action: str):
+        """The emulator's rf.log answers at most 5000 events a page ({count, dropped, from, next, events}): the rest is
+        read from `next` on and joined. The model's answer has no `next` and is returned as it is. A page that does not
+        move on ends the loop, so a runner that repeats a page cannot hold the test."""
+        if not isinstance(val, dict) or not isinstance(val.get("next"), int):
+            return val
+        events, page = list(val.get("events") or []), val
+        for _ in range(200):  # 200 pages are a million events; the log keeps 100000
+            nxt = page["next"]
+            if len(page.get("events") or []) < 5000 or nxt <= (page.get("from") or 0):  # a page that is not full is the last
+                break
+            page = self.fixture("rf.log", action=action, **{"from": nxt})
+            if not isinstance(page, dict) or not isinstance(page.get("next"), int):
+                break
+            events += page.get("events") or []
+        out = dict(val)
+        out["events"] = events
+        if len(events) > len(val.get("events") or []):
+            self.notes.append(f"rf.log: {len(events)} events read in pages")
+        return out
 
     def clear_armed(self, where: str):
         """(v1.11) Drop what this test armed with power.cut, flash.fault or cpu.fault and has not fired, with the
