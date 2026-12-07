@@ -1302,7 +1302,9 @@ def store_full_case(ctx, s: bytes, seed: int, fills: list):
 # (it compacts when fewer are), each good verify clears the mark (32 bytes) and a block sent after it sets it again (32), and a
 # block with the mark not set needs 64 free (32 for the mark, 32 kept for the clear). So the store is first filled to leave a
 # little more than the reservation, the boot counter's 32 written at the restart included, and the transfer then cycles
-# verify and block 0 until a block finds less than 64 and gets 64.
+# verify and block 1 until a block finds less than 64 and gets 64. Block 1, not block 0: the first block of a slot sector sent
+# again erases that sector and counts its other 255 blocks as not received (A1.8 'Blocks sent again'; fw, 8 Dec), so the next
+# verify gets 55 missing-blocks; block 1 with the same bytes is taken with no slot write and still sets the mark.
 BEGIN_RESERVE = 4096
 LOOP_ROOM = BEGIN_RESERVE + 32 + 64  # after the restart's boot counter (32): 4160 free at the begin, one cycle above 4096
 MAX_CYCLES = 80  # 4160 / 64 is 65 cycles to a block that finds less than 64
@@ -1311,7 +1313,7 @@ ROOM_MADE = "store: room made (update)"
 
 def store_full_case_flash(ctx, s: bytes, seed: int, fills: list):
     """The emulator: the live store sector's tail filled so that LOOP_ROOM bytes stay free, a RESTART (the image reads its
-    free space from flash only when it opens the store), then one transfer: every block, a good UPDATE_VERIFY, block 0 sent
+    free space from flash only when it opens the store), then one transfer: every block, a good UPDATE_VERIFY, block 1 sent
     again, a verify again, ..., until a block gets 64, at most MAX_CYCLES cycles. A begin that compacts (the fill left less
     than the reservation) gives a whole fresh sector, which no number of cycles uses up: then the case is a part."""
     from .update import block_payload
@@ -1335,27 +1337,30 @@ def store_full_case_flash(ctx, s: bytes, seed: int, fills: list):
         st, _ = u.blocks(img)
         if not ctx.eq("store full: every block accepted", st, 0):
             return
-        payload = block_payload(0, img[:512])
+        payload = block_payload(1, img[512:1024])
         for k in range(1, MAX_CYCLES + 1):
+            nv = last_log_seq(u)
             r = u.req("UPDATE_VERIFY")
-            if not ctx.eq(f"store full: cycle {k}: UPDATE_VERIFY 0", r["status"] if r else None, 0):
+            if not ctx.check(f"store full: cycle {k}: UPDATE_VERIFY 0", r is not None and r["status"] == 0,
+                             f"status {r['status'] if r else None}; UPDATE_STATUS {u.status()}; log since the verify "
+                             f"{logs_since(u, nv)[-3:]}"):
                 return
             before, n0 = u.status(), last_log_seq(u)
             data = u.post("UPDATE_BLOCK", payload)
-            r = u.collect(data, f"UPDATE_BLOCK 0, cycle {k}") if data else None
+            r = u.collect(data, f"UPDATE_BLOCK 1, cycle {k}") if data else None
             got = r["status"] if r else None
             if got == 64:
                 ctx.notes.append(f"store full: the block of cycle {k} got 64")
-                r = u.collect(data, "UPDATE_BLOCK 0 repeated")
+                r = u.collect(data, "UPDATE_BLOCK 1 repeated")
                 ctx.eq("store full: a repeat with the same id gets 64 again", r["status"] if r else None, 64)
-                judge_64(ctx, u, 0, payload, n0, before)
+                judge_64(ctx, u, 1, payload, n0, before)
                 break
-            if not ctx.eq(f"store full: cycle {k}: block 0 sent again after the good verify: 0 (or 64 once the room is short)",
+            if not ctx.eq(f"store full: cycle {k}: block 1 sent again after the good verify: 0 (or 64 once the room is short)",
                           got, 0):
                 return
         else:
-            ctx.check(f"store full: a block gets 64 within {MAX_CYCLES} cycles of a good verify and block 0 again", False,
-                      f"{MAX_CYCLES} cycles, every block 0; log {logs_since(u, n_begin)[-4:]}")
+            ctx.check(f"store full: a block gets 64 within {MAX_CYCLES} cycles of a good verify and block 1 again", False,
+                      f"{MAX_CYCLES} cycles, each block 1 sent again answered 0; log {logs_since(u, n_begin)[-4:]}")
             return
     ctx.part("store full at the verify: not reached on the emulator. A block keeps 32 bytes for the verify's clear, so in "
              "this loop a block finds the store full before a verify can; a part is not a pass")

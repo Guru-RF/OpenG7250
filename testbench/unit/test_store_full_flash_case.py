@@ -24,7 +24,7 @@ class Store:
 
 class Up:
     def __init__(self, st: Store):
-        self.st, self.sent = st, []
+        self.st, self.sent, self.sent_blocks = st, [], []
 
     def begin(self, hdr):
         self.st.log.append("update begun")
@@ -39,6 +39,8 @@ class Up:
 
     def req(self, cmd, payload=b""):
         assert cmd == "UPDATE_VERIFY"
+        if self.sent_blocks and self.sent_blocks[-1] % 256 == 0:  # the first block of a sector sent again: 255 missing
+            return {"status": 55}
         self.st.free -= 32
         self.st.marked = False
         return {"status": 0}
@@ -47,7 +49,9 @@ class Up:
         return {"state": 1, "received": 5}
 
     def post(self, cmd, payload=b""):
+        import struct
         self.sent.append(cmd)
+        self.sent_blocks.append(struct.unpack(">I", payload[:4])[0])
         return b"d"
 
     def collect(self, data, what="request"):
@@ -112,7 +116,22 @@ class Case(unittest.TestCase):
         bad = [c for c in ctx.checks if not c["ok"]]
         self.assertEqual(len(bad), 1)
         self.assertIn(f"within {U.MAX_CYCLES} cycles", bad[0]["name"])
-        self.assertIn(f"{U.MAX_CYCLES} cycles, every block 0", bad[0]["detail"])
+        self.assertIn(f"{U.MAX_CYCLES} cycles, each block 1 sent again answered 0", bad[0]["detail"])
+
+    def test_the_block_sent_again_is_block_1_not_the_first_of_its_sector(self):
+        ctx, order, judged, fills = self.run_case(U.LOOP_ROOM - 32)
+        self.assertEqual([c["name"] for c in ctx.checks if not c["ok"]], [])
+        self.assertEqual(judged[0][0], 1)
+
+    def test_a_failed_verify_shows_the_status_and_the_log(self):
+        with mock.patch.object(Up, "req", lambda self, cmd, payload=b"": (self.st.log.append(
+                "update verify failed: missing-blocks"), {"status": 55})[1]):
+            ctx, order, judged, fills = self.run_case(U.LOOP_ROOM - 32)
+        bad = [c for c in ctx.checks if not c["ok"]]
+        self.assertEqual([c["name"] for c in bad], ["store full: cycle 1: UPDATE_VERIFY 0"])
+        self.assertIn("status 55", bad[0]["detail"])
+        self.assertIn("UPDATE_STATUS {'state': 1, 'received': 5}", bad[0]["detail"])
+        self.assertIn("missing-blocks", bad[0]["detail"])
 
     def test_the_model_keeps_its_own_flow(self):
         ctx = core.Ctx({"radio": {"ip": "127.0.0.1"}, "fixtures": ["store.full"]})
