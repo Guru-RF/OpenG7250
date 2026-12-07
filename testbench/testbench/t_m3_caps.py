@@ -22,7 +22,7 @@ from .t_cw import BREAK_IN, CWX, DOT
 from .t_m3_atu import CLASS_CW, CLASS_SSB, Owner
 from .t_m3_faults import NORMAL, fresh, leave, sensors, state, wait_radio
 from .t_m3_power import LIMIT_FWD_POWER, held, packet
-from .t_m3_rfpath import F14, Path, mark
+from .t_m3_rfpath import F14, Path, mark, rf_offers
 
 P_SWR_MW = P_TEMP_MW = 50_000.0  # the model's simulated caps
 TUNE_MW = 10_000.0  # the model's simulated tune power of the ATU profile
@@ -805,10 +805,16 @@ def t_a3_13(ctx: Ctx):
             ev = p.events()
             kt = [e["value"] for e in ev if e["kind"] == "keyed_timeout" and e["t_us"] >= t]
             sb = [e["value"] for e in ev if e["kind"] == "standby" and e["t_us"] >= t]
-            ctx.check("the keyed timeout unkeys by KEYED_TIMEOUT + 10 ms after the last High Priority packet",
-                      bool(kt) and kt[0] <= 510_000, f"age {kt[0] / 1000 if kt else None} ms")
-            ctx.check("the watchdog goes to standby by 1100 ms after the last C&C packet", bool(sb) and sb[0] <= 1_100_000,
-                      f"age {sb[0] / 1000 if sb else None} ms")
+            if rf_offers(ctx, "keyed_timeout"):
+                ctx.check("the keyed timeout unkeys by KEYED_TIMEOUT + 10 ms after the last High Priority packet",
+                          bool(kt) and kt[0] <= 510_000, f"age {kt[0] / 1000 if kt else None} ms")
+            else:
+                ctx.part("the keyed timeout's age of the last packet: this rf.log has no keyed_timeout event")
+            if rf_offers(ctx, "standby"):
+                ctx.check("the watchdog goes to standby by 1100 ms after the last C&C packet", bool(sb) and sb[0] <= 1_100_000,
+                          f"age {sb[0] / 1000 if sb else None} ms")
+            else:
+                ctx.part("the standby's age of the last packet: this rf.log has no standby event")
         finally:
             p.stop()
             h.stop()

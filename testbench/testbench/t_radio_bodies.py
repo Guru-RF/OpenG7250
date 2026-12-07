@@ -545,7 +545,10 @@ def t_a1_29(ctx: Ctx):
                 h.stop()
         off = next((e["t_us"] for e in ev if e["kind"] == "key" and e["value"] == 0), None)
         # after the unkey only: rf.log's start entry gives the relay state in force, not a move
+        from .t_m3_rfpath import rf_offers
         moved = [e for e in ev if e["kind"] in ("tr", "relay") and off is not None and off < e["t_us"] < off + t_off - 2_000]
+        if not rf_offers(ctx, "relay"):
+            ctx.part(f"{cmd}: a band relay move is not seen: this rf.log has no relay event (T/R only)")
         ctx.eq(f"{cmd} while keyed at full power: answered 0", r["status"] if r else None, 0)
         ctx.check(f"{cmd}: the unkey comes first (rf.log key 0)", off is not None, f"{ev[:4]}")
         ctx.eq(f"{cmd}: no T/R or band relay move before t_rf_off ({t_off / 1000:g} ms) after the unkey", moved, [])

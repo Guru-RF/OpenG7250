@@ -1592,11 +1592,18 @@ def t_b10_13(ctx: Ctx):
     """SEND is asserted only while armed and keyed, before RF, and released on every drop event, standby and fault;
     the bias and chain A outputs of Table A3-6b leave their safe levels only while keyed (0088, proposed). On the model
     from rf.log: not armed no SEND; at the key SEND before RF; released at a disarm, a session end and a standby."""
-    from .t_m3_rfpath import mark
+    from .t_m3_rfpath import mark, rf_offers
     from .t_tx_locked import watchdog_out
+    ctx.need("rf.log")
+    if not rf_offers(ctx, "send"):  # an empty list of SEND events would pass 'no SEND', so nothing here is judged
+        ctx.part("SEND asserted only while armed and keyed, before RF, and released at a disarm, a session end and a "
+                 "standby: this rf.log has no send event (the emulator's has tr_lines, SEND is read from it once the "
+                 "radio check names the line)")
+        ctx.part("SEND released at a fault entry: judged with the faults of A3.5 (T-A3-21 and the M3 fault tests)")
+        ctx.part("the bias and chain A outputs only while keyed (0088): hw.trace pa_dac on the emulator (T-A3-61)")
+        return
     with Host(ctx.net) as h:
         o = unarmed_owner(ctx, h)
-        ctx.need("rf.log")
         ctx.fixture("rf.log", action="start")
         try:
             t0 = mark(ctx)

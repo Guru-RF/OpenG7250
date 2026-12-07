@@ -132,6 +132,18 @@ def mark(ctx) -> int:
     return int((ctx.fixture("hw.observe") or {}).get("t_us", 0))
 
 
+# The kinds the emulator's rf.log offers (emu, 6c6ade2d, 7 Dec): rf is key with a non-zero PA drive word, tr is all four
+# T/R lines (tr_lines mask 15) at TX or all at RX. Not yet there: send, relay (as relay_word), keyed_timeout, standby,
+# ptt_edge, rx_att. The model offers all of them; the radio target's scope captures stand in as before.
+EMULATOR_RF_KINDS = {"key", "tr", "tr_lines", "rf"}
+
+
+def rf_offers(ctx, kind: str) -> bool:
+    """Whether this endpoint's rf.log has events of `kind`: a judgement on a kind it does not offer is a part, never a
+    pass (an empty list of them would satisfy 'no SEND')."""
+    return ctx.kind == "refmodel" or ctx.operator or kind in EMULATOR_RF_KINDS
+
+
 @test("T-A3-27")
 def t_a3_27(ctx: Ctx):
     """Split, DDC0 7.1 MHz and DUC0 14.2 MHz: unkeyed the 7 MHz state; a PTT edge switches to the 14 MHz state

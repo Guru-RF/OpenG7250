@@ -1,8 +1,9 @@
-"""The emulator's rf.log (emu 6c6ade2d): paged answers are joined. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+"""The emulator's rf.log (emu 6c6ade2d): paged answers are joined, and a judgement on a kind it does not offer is a
+part, never a pass. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
 import unittest
 from unittest import mock
 
-from testbench import core
+from testbench import core, t_b10_more, t_m3_rfpath as R
 
 
 def page(frm, n, count=None):
@@ -50,6 +51,30 @@ class Paging(unittest.TestCase):
         stuck["next"] = 0
         ctx, calls, out = self.pages([stuck])
         self.assertEqual((len(out["events"]), calls), (5000, []))
+
+
+class Offers(unittest.TestCase):
+    def ctx(self, kind):
+        c = mock.Mock()
+        c.kind, c.operator = kind, False
+        return c
+
+    def test_emulator_kinds(self):
+        c = self.ctx("emulator")
+        self.assertTrue(all(R.rf_offers(c, k) for k in ("key", "tr", "tr_lines", "rf")))
+        self.assertFalse(any(R.rf_offers(c, k) for k in ("send", "relay", "keyed_timeout", "standby", "ptt_edge")))
+
+    def test_model_offers_all(self):
+        self.assertTrue(R.rf_offers(self.ctx("refmodel"), "send"))
+
+    def test_b10_13_judges_nothing_without_send(self):
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["rf.log"]})
+        with mock.patch.object(t_b10_more, "Host", mock.MagicMock()), \
+                mock.patch.object(t_b10_more, "unarmed_owner") as un, mock.patch.object(t_b10_more, "armed_owner") as ar:
+            t_b10_more.t_b10_13(c)
+        un.assert_not_called()
+        ar.assert_not_called()
+        self.assertEqual((len(c.parts), c.checks), (3, []))
 
 
 if __name__ == "__main__":
