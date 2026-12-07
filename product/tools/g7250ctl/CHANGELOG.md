@@ -281,7 +281,9 @@ ON8ST accepted 0084-0115 as the answer sheet recommended. In ctl:
     is named as possibly wrapped; a stored P-RF-2's `t_settle` is named as in force (1db8e40).
   - The data files' `build` gains `start_lines`: fw's "measurement build:" lines from READ_LOG
     since the last start, none for a release (spec bb2b5d7a). `version_string` stays IDENTIFY's
-    MAJOR.MINOR.BUILD, with no suffix. `measure check` takes the field as optional (this commit).
+    MAJOR.MINOR.BUILD, with no suffix. `measure check` takes the field as optional (0bd41e3).
+  - `--flash-after` also needs discovery byte 23 non-zero: with the start lines, the proof of a
+    measurement build (0105 addendum, ON8ST 2026-12-07; spec 9742786a; this commit).
 - **Protocol 4 step 5, the RF-gone decay (0116):** `measure rf3-file` writes P-RF-3 in mode 0
   as its own board data file from the scope's unkey times (spec a4bceb42, 5f440ce2): `t_rf_off`
   is the longest decay + 10 %, and check 4-d tests it plus the `t_settle` in force against

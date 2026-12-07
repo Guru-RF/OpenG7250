@@ -250,8 +250,10 @@ pub fn before_flash(running_slot: u8, update_state: u8, update_status: Option<u8
 }
 
 /// Why the flash did not give the measurement build in the same slot (checklist 4.5 (a1) item 3).
-/// `start` is fw's start lines since the last start (`None`: the log was not read).
-pub fn after_flash(before: &Flash, mac: [u8; 6], running_slot: u8, update_state: u8, start: Option<&StartLines>) -> Vec<String> {
+/// `start` is fw's start lines since the last start (`None`: the log was not read); `beta` P2
+/// discovery byte 23 (`None`: no reply). A measurement build shows both (0105 addendum, ON8ST
+/// 2026-12-07; spec 9742786a).
+pub fn after_flash(before: &Flash, mac: [u8; 6], running_slot: u8, update_state: u8, start: Option<&StartLines>, beta: Option<u8>) -> Vec<String> {
     let mut b = Vec::new();
     let name = |s: u8| slot_name(s).map_or_else(|| format!("{s} (none)"), String::from);
     if mac != before.mac {
@@ -266,6 +268,11 @@ pub fn after_flash(before: &Flash, mac: [u8; 6], running_slot: u8, update_state:
     match start {
         None => b.push("the log (READ_LOG) could not be read: fw's \"measurement build:\" start lines cannot be shown".into()),
         Some(l) if !l.measurement() => b.push("the log holds no \"measurement build:\" start lines since the last start: not a measurement build (a release never logs them)".into()),
+        Some(_) => {}
+    }
+    match beta {
+        None => b.push("P2 discovery not answered: byte 23 (non-zero in a measurement build, 0105) cannot be shown".into()),
+        Some(0) => b.push("P2 discovery byte 23 is 0: not a measurement build (0105 addendum)".into()),
         Some(_) => {}
     }
     b
@@ -621,7 +628,7 @@ mod tests {
         assert!(!update_state_blocks(0) && !update_state_blocks(2) && update_state_blocks(1) && update_state_blocks(3));
         assert!(before_flash(2, 2, Some(0)).is_empty());
         let f = Flash { mac: [2, 0, 0, 0, 0, 0xaa], running_slot: 2 };
-        assert!(after_flash(&f, f.mac, 2, 2, Some(&lines("none", "none", "1"))).is_empty());
+        assert!(after_flash(&f, f.mac, 2, 2, Some(&lines("none", "none", "1")), Some(1)).is_empty());
         assert!(by(&Facts { update_state: 2, ..ready() }, "6.2").blocked.is_empty());
         assert!(by(&Facts { update_state: 3, ..ready() }, "6.2").blocked.iter().any(|b| b.contains("update state 3")));
         // A log with no start entry and no lines: the ring may have wrapped.
@@ -706,10 +713,11 @@ mod tests {
         assert!(before_flash(2, 0, None)[0].contains("not answered"));
         // After: same radio, same slot, a measurement build (its start lines).
         let m = StartLines { rf: Some(("none".into(), "none".into())), bits: Some("-".into()), start_seen: true };
-        assert!(after_flash(&f, f.mac, 2, 0, Some(&m)).is_empty());
-        let a = after_flash(&f, [2, 0, 0, 0, 0, 0xbb], 1, 1, Some(&StartLines::default()));
-        assert!(a[0].contains("MAC differs") && a[1].contains("running slot A, before the flash B") && a[2].contains("never a trial") && a[3].contains("not a measurement build"), "{a:?}");
-        assert!(after_flash(&f, f.mac, 2, 0, None)[0].contains("could not be read"));
+        assert!(after_flash(&f, f.mac, 2, 0, Some(&m), Some(1)).is_empty());
+        let a = after_flash(&f, [2, 0, 0, 0, 0, 0xbb], 1, 1, Some(&StartLines::default()), Some(0));
+        assert!(a[0].contains("MAC differs") && a[1].contains("running slot A, before the flash B") && a[2].contains("never a trial") && a[3].contains("not a measurement build") && a[4].contains("byte 23 is 0"), "{a:?}");
+        assert!(after_flash(&f, f.mac, 2, 0, None, Some(1))[0].contains("could not be read"));
+        assert!(after_flash(&f, f.mac, 2, 0, Some(&m), None)[0].contains("byte 23 (non-zero in a measurement build, 0105) cannot be shown"));
     }
 
     #[test]

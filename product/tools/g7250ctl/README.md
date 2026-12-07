@@ -750,10 +750,11 @@ measurement build (checklist 4.5 (a1), spec 72d7ef6; never through install, sinc
 never confirmed). Before: IDENTIFY tag 23 names the running slot, tag 10 is not 1 (trial boot) or 3
 (installer; 2, rolled back, is noted and accepted: it stays until the next `UPDATE_ACTIVATE`), and
 `UPDATE_STATUS` is idle (no staging open); it prints the slot's sectors (tag 25) and writes the
-radio's MAC and slot to FILE. After the flash and the reset: the same MAC and slot, no trial, and
-fw's two start lines in the log since the last start, "measurement build: P-RF-2 ... P-RF-3 ..."
-and "measurement build: chain A bits ..." (fw/v2-m1 0bb3282). Those lines are the proof that a
-measurement build runs: no version string ends in `-measure` (spec 612091ef). Exit 1 when a check
+radio's MAC and slot to FILE. After the flash and the reset: the same MAC and slot, no trial,
+discovery byte 23 non-zero, and fw's two start lines in the log since the last start, "measurement build: P-RF-2 ... P-RF-3 ..."
+and "measurement build: chain A bits ..." (fw/v2-m1 0bb3282). Byte 23 and those lines are the proof
+that a measurement build runs: no version string ends in `-measure` (0105 addendum, spec
+9742786a). Exit 1 when a check
 fails, and `--flash-before` then writes no file.
 
 `measure check FILE...` checks data files against measurement-protocols.md 0.5 and the value

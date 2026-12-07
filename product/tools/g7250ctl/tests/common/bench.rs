@@ -84,12 +84,14 @@ pub struct Bench {
     pub update_state: u8,
     /// UPDATE_STATUS state: 0 idle, 1 receiving.
     pub update_status: u8,
+    /// P2 discovery byte 23: non-zero in a measurement build (0105).
+    pub beta: bool,
 }
 
 impl Bench {
     /// A test build on an open bus gate, at 13.8 V, nothing on the antenna port but 50 ohm.
     pub fn test_build() -> Bench {
-        Bench { supply_mv: 13_800, generator: None, load_ohm: 50, product_build: false, gate_open: true, fwd_limit_max_mw: 100_000, other_owner: false, session_end_ms: 0, stores_candidate: false, tlm_count: 3, band50: false, running_slot: 2, update_state: 0, update_status: 0 }
+        Bench { supply_mv: 13_800, generator: None, load_ohm: 50, product_build: false, gate_open: true, fwd_limit_max_mw: 100_000, other_owner: false, session_end_ms: 0, stores_candidate: false, tlm_count: 3, band50: false, running_slot: 2, update_state: 0, update_status: 0, beta: true }
     }
 }
 
@@ -232,7 +234,7 @@ pub fn bench_fake(start: Bench) -> BenchFake {
                 let mut r = st.lock().unwrap();
                 match p {
                     1024 if discovery::classify(&d, from.port()) == Port1024::Discovery => {
-                        let id = Identity { mac: [0x02, 0, 0, 0, 0, 0xaa], fw_major: 0, fw_minor: 1, beta: true, num_ddc: 1 };
+                        let id = Identity { mac: [0x02, 0, 0, 0, 0, 0xaa], fw_major: 0, fw_minor: 1, beta: bench.lock().unwrap().beta, num_ddc: 1 };
                         let _ = s.send_to(&discovery::reply(&id, DStatus::Available), from);
                     }
                     port::DDC_SPECIFIC if n > 19 => {

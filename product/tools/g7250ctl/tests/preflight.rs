@@ -193,6 +193,11 @@ fn preflight_frames_the_swd_flash_of_a_measurement_build() {
     let (code, text) = run("--flash-after");
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("the same slot runs a measurement build"), "{text}");
+    // Discovery byte 23 is 0 (0105 addendum): not confirmed, start lines or not.
+    f.bench.lock().unwrap().beta = false;
+    let (code, text) = run("--flash-after");
+    assert!(code == Some(1) && text.contains("byte 23 is 0: not a measurement build"), "{text}");
+    f.bench.lock().unwrap().beta = true;
     // The other slot runs: not confirmed.
     f.bench.lock().unwrap().running_slot = 1;
     let (code, text) = run("--flash-after");

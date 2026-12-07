@@ -203,8 +203,8 @@ enum Cmd {
         #[arg(long, value_name = "FILE", conflicts_with = "flash_after")]
         flash_before: Option<std::path::PathBuf>,
         /// After the flash and the reset: the same radio and running slot as FILE (from
-        /// --flash-before), no trial, and fw's "measurement build:" start lines in the log since the
-        /// last start (READ_LOG). Exit 1 if not.
+        /// --flash-before), no trial, discovery byte 23 non-zero and fw's "measurement build:" start
+        /// lines in the log since the last start (READ_LOG; 0105 addendum). Exit 1 if not.
         #[arg(long, value_name = "FILE")]
         flash_after: Option<std::path::PathBuf>,
     },
