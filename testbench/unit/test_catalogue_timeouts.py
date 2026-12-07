@@ -48,5 +48,18 @@ class EmuFixtureRetargets(unittest.TestCase):
         self.assertEqual((r["T-A1-99"]["target"], r["T-A1-99"]["also"]), ("emulator", ["host"]))
 
 
+
+class MacTestTimeout(unittest.TestCase):
+    """Count of fw/v2 02e69e16: T-B3-35 errored twice with 'timeout: 30.0 s emulated' (no entry, as T-A1-24 had)."""
+
+    def test_t_b3_35_covers_its_seven_restarts(self):
+        import inspect
+        from testbench import t_setip
+        src = inspect.getsource(t_setip.t_b3_35)
+        self.assertEqual(src.count("restart(f\"") + src.count("restart(\""), 3,
+                         "three restart calls: two per bad MAC (three MACs) and the put-back, seven restarts")
+        self.assertGreaterEqual(rows()["T-B3-35"].get("timeout_s", 30), 7 * 40 + 60)
+
+
 if __name__ == "__main__":
     unittest.main()
