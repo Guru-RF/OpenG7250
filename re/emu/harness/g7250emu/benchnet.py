@@ -1162,7 +1162,8 @@ class FixtureServer:
     def record(self, op, args, rep):
         """flash.ecc, flash.fill, log.corrupt, cpu.fault, ip.conflict (raise: t_us and already_set), macraw.fail and
         power.cut calls and their answers; flash.dump calls with address, len, ok and the length given or the error
-        (not the data)
+        (not the data); sock.log read and stop calls with their whole answer, entries included (2026-12-07, tb for
+        the B2 rows: the WRITE entries and each OPEN's rxbuf and txbuf are otherwise not kept in the run folder)
         (fixture-log.jsonl). A power.cut entry gets its outcome later: fired, the boot it fired in
         and the flash.log entry it ended (cut_outcome)."""
         if op in CLEAR_OPS and "clear" in args:
@@ -1186,6 +1187,9 @@ class FixtureServer:
                 a["error"] = rep.get("error")
             self.fx_records.append({"op": op, "boot": self.boot_no, "t_wall": time.time(),
                                     "args": {"address": args.get("address"), "len": args.get("len")}, "answer": a})
+            return
+        if op == "sock.log" and args.get("action") in ("read", "stop"):
+            self.fx_records.append({"op": op, "boot": self.boot_no, "t_wall": time.time(), "args": args, "answer": rep})
             return
         if op in ("flash.ecc", "flash.fill", "log.corrupt", "cpu.fault", "ip.conflict", "macraw.fail"):
             v = {"op": op, "boot": self.boot_no, "t_wall": time.time(), "args": args, "answer": rep}

@@ -321,7 +321,8 @@ answers "fixture not offered: <name>".
   (`txbuf`, KB), a write of the value already in force included.
 - Refusals: "action must be start|read|stop"; "writes must be true or false, with start"; "emulator not ready"
   (start); "sock.log not started" (read before a start).
-- Limits: Limit: kept across power cycles, writes included (until a stop or a start without it). T-EMU-74.
+- Limits: Limit: kept across power cycles, writes included (until a stop or a start without it). The run folder
+  keeps each read and stop with its whole answer in the test's fixture-log.jsonl (op sock.log; 2026-12-07). T-EMU-74.
 
 ## `gpio.force`
 

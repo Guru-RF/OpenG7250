@@ -252,6 +252,7 @@ if command -v arm-none-eabi-gcc >/dev/null 2>&1 && [ -x "$RN" ]; then
        tests/fakebench/runner-selfcheck.json --run-id smoke-runner >/dev/null 2>&1; then
     ok "runner self-check: all pass (host-only and missing-fixture tests skip)"
     python3 tests/baseline/conflict_record_check.py >/dev/null 2>&1 && ok "ip.conflict raises in the fixture log (t_us, already_set)" || bad "ip.conflict raises in the fixture log"
+    python3 tests/baseline/sock_read_check.py >/dev/null 2>&1 && ok "sock.log reads in the fixture log (whole answers, WRITE and OPEN entries)" || bad "sock.log reads in the fixture log"
   else
     bad "runner self-check (see .private/product-runs/smoke-runner/result.json)"
   fi
