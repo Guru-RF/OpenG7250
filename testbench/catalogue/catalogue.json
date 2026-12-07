@@ -12618,7 +12618,8 @@
    "target": "emulator",
    "also": [],
    "tx_part": false,
-   "pending": []
+   "pending": [],
+   "timeout_s": 120
   },
   {
    "id": "T-B2-L02",
@@ -12644,7 +12645,8 @@
    "target": "emulator",
    "also": [],
    "tx_part": false,
-   "pending": []
+   "pending": [],
+   "timeout_s": 120
   },
   {
    "id": "T-B6-L01",
