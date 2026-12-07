@@ -1198,7 +1198,6 @@ def judge_64(ctx, u: Updater, k: int, payload: bytes, n0: int, before: dict | No
     ctx.eq("store full: one block more received", (u.status() or {}).get("received"), (before or {}).get("received", -9) + 1)
 
 
-START_ROOM = 64  # bytes of free() left for a start: the boot counter (32), then less than the 64 a first block needs
 FULL_WORD = bytes(32)  # the words that fill the store's free tail: programmed (not 0xFF), no record (magic 0)
 
 
@@ -1300,44 +1299,14 @@ def store_full_case(ctx, s: bytes, seed: int, fills: list):
 
 
 def store_full_case_flash(ctx, s: bytes, seed: int, fills: list):
-    """The emulator: the store's free tail filled by flash.fill, then a RESTART, then a new transfer whose first block gets
-    64. The firmware keeps the address of its next free word in RAM and takes it from flash only when the store is opened,
-    so a fill under a running firmware changes nothing (fw, 7 Dec 2026: UPDATE_BLOCK got 0, not 64); after a RESTART its
-    scan steps over the fill and the first store write (the first accepted block sets the staging mark) makes room: 64.
-    The verify's half needs a fill with the transfer open, which a RESTART would end: a part."""
-    from .update import block_payload
-    with updating(ctx, s) as u:  # its end RESTARTs the radio, which reads the store again
-        run, other, ver, lay = facts(ctx, u)
-        img, hdr, _ = good_package(ctx, other, ver, seed)
-        # 64 bytes stay free: every image start writes the boot counter (kind 2, 32 bytes), so a store with no room compacts
-        # at the restart, before the first block (fw, 7 Dec: emu's rerun got 0 with the log since the begin empty); with 64
-        # free the start takes 32 and the first block finds 32, less than the 64 its staging mark needs, and compacts: 64
-        f = make_store_full(ctx, "store full", room=START_ROOM)
-        if f is None:
-            return
-        fills.append(f)
-        n_pre = last_log_seq(u)
-    with updating(ctx, s) as u:
-        r = u.begin(hdr)
-        if not ctx.eq("store full: UPDATE_BEGIN accepted (after the fill and a RESTART)", r["status"] if r else None, 0):
-            return
-        before, n0 = u.status(), last_log_seq(u)
-        pre_block = logs_since(u, n_pre)  # from the restart to the moment before the block: a compaction here came before it
-        payload = block_payload(0, img[:512])
-        data = u.post("UPDATE_BLOCK", payload)
-        r = u.collect(data, "UPDATE_BLOCK 0") if data else None
-        if not ctx.check("store full: the first UPDATE_BLOCK gets 64", r is not None and r["status"] == 64,
-                         f"status {r['status'] if r else None}; log from the restart to the block {pre_block[-4:]}; "
-                         f"log from the block on {logs_since(u, n0)[-4:]}"):
-            return
-        r = u.collect(data, "UPDATE_BLOCK 0 repeated")
-        ctx.eq("store full: a repeat with the same id gets 64 again", r["status"] if r else None, 64)
-        judge_64(ctx, u, 0, payload, n0, before)
-        st, _ = u.blocks(img, start=1)
-        ctx.eq("store full: the rest of the blocks", st, 0)
-    ctx.part("store full at the verify: not judged on the emulator. A fill under a running firmware does not make its store "
-             "full (it finds its free word at the store's open), and a RESTART to make it read the fill ends the open "
-             "transfer; a part is not a pass")
+    """The emulator: not judged. The image reserves the transfer's room (4096 bytes for the staging marks) at UPDATE_BEGIN and
+    compacts there when it has less, so the first block finds a fresh sector and is taken (fw, 7 Dec 2026, from emu's count
+    of fw 15f223e: "store: compaction (sector full)" after "update begun", the block 0). A fill before a RESTART is used up by
+    that reservation, and a fill after the begin is not seen (the next free address is kept in RAM): no bench route reaches
+    a block that finds the store full. The model keeps its store.full flow."""
+    ctx.part("store full (an UPDATE_BLOCK gets 64, and a verify with the store full succeeds): not judged on the emulator. "
+             "The image reserves the transfer's room at UPDATE_BEGIN; a first block cannot find the store full. A part is "
+             "not a pass")
 
 
 def store_full_case_model(ctx, s: bytes, seed: int, fills: list):
