@@ -149,6 +149,18 @@ def has(ctx, fx: str) -> bool:
     return fx in ctx.endpoint.get("fixtures", [])
 
 
+VENDOR_REACH_S = 40.0  # radio s: after vendor.install the image starts as a fresh radio (count of fw 02e69e16: link-local
+# probing from 5.4 s, reachable at about 13 s)
+
+
+def vendor_install(ctx) -> None:
+    """vendor.install, then the wait until the radio answers discovery again (its address read again where net.endpoint
+    is offered), as after a power.cycle; the bench forgets the secret it knew (the factory state has none)."""
+    ctx.fixture("vendor.install")
+    ctx.endpoint.get("_learned", {}).pop("secret", None)
+    wait_reachable(ctx, "vendor.install", VENDOR_REACH_S)
+
+
 def address(e: dict) -> int:
     a = e.get("address")
     return int(a, 0) if isinstance(a, str) else a
@@ -256,8 +268,7 @@ def lost_at_reset(ctx, s: bytes) -> bytes:
     ctx.eq("C-3 lost at the FACTORY_RESET: the other items restored (C-1 DHCP, C-7 empty, no secret, the window open)",
            (conf.get(1), conf.get(11), t.get(11), t.get(12, b"")[:1]), (b"\x00", b"", b"\x00", b"\x01"))
     if has(ctx, "vendor.install"):
-        ctx.fixture("vendor.install")
-        ctx.endpoint.get("_learned", {}).pop("secret", None)
+        vendor_install(ctx)
         new = secret(ctx)
         ctx.notes.append("after the C-3 case the model is put back by vendor.install: no secret, a new one set by the bench")
         return new

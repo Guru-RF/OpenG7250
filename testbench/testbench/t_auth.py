@@ -8,7 +8,7 @@ import os
 from .core import Ctx, RadioClock, test
 from .mgmt import FLASH_WINDOW_S, Mgmt, parse_stats, req_retransmit, send_retransmit, signed, tlv
 from .p2 import wait_reachable
-from .t_store import first_secret, get_config, has
+from .t_store import first_secret, get_config, has, vendor_install
 from .t_update import secret, updating
 from .update import Updater, begin_payload, block_payload, header
 
@@ -130,8 +130,7 @@ def t_a1_99(ctx: Ctx):
     else:
         ctx.part("in the installer: not run, only on the reference model started with --f1 open")
     if has(ctx, "vendor.install"):  # the factory state, on the model: the vendor path
-        ctx.fixture("vendor.install")
-        ctx.endpoint.get("_learned", {}).pop("secret", None)
+        vendor_install(ctx)  # waits until reachable: the image starts as a fresh radio (count of fw 02e69e16)
         no_secret(ctx, "in the factory state (vendor.install)")
     else:
         ctx.part("in the factory state: shown after the FACTORY_RESET only (no vendor.install)")
