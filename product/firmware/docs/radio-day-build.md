@@ -67,8 +67,15 @@ adds no margin of its own and only decodes the bytes.
 `crates/radio/tests/ctl_encodings.rs` pins this route with a sample.
 `provisional_rf::relays_with(&[], Some(&p_rf_2), Some(&p_rf_3))` gives exactly the timing of
 `calset::relay_timing` on 0.7's two encoded values (`the_measurement_build_takes_0_7_s_encoded_pair_unchanged`).
-In the commit that builds the values in, compare them with the file once more: the bytes against
-`encoded`, and the closed bands against `chain_a_bit`.
+The commit that builds the values in does not copy them by hand. `python3
+tools/rf_path_fixture.py 3b/FILE.json --write` checks the file (a passing P-RF-path file, 5 and 9
+bytes, bits 0-6) and writes the fixture `crates/radio/tests/rf_path_0_7.txt`: the file's name,
+its SHA-256, the two encoded values and `chain_a_bit`. It also prints the three constants for
+`provisional_rf.rs`. The test `the_built_in_0_7_values_are_step_3b_s_file_byte_for_byte`
+(`tests/rf_path_0_7.rs`, measurement build) fails unless the constants equal the fixture byte for
+byte. With no fixture it fails unless nothing is built in. `build.sh --measurement-image` writes
+the same file name and SHA-256 into `out-measurement/BUILD.txt`, so the image names the 0.7 file
+it carries.
 
 **Wired (b4bc809).** In a measurement build, `p2.rs` sets the key path's relays at start and at
 every calibration change from `provisional_rf::relays_of_set`. That uses the timing of a P-RF-2
@@ -150,18 +157,47 @@ per value; each commit also adds the id to `g7250_safety::freeze::BUILD_HOLDS`.
 
 **A measurement image (0.7's values in):** it is never in `out/`. `./build.sh --repro
 --measurement-image` (or `G7250_MEASUREMENT_IMAGE=1`) also writes `out-measurement/`. That folder
-holds the measurement build of the same commit and its checks: the image checks of `out/`
-(ramfunc, faultmask, kept RAM, stack, DTCM, fault vectors, safe margin, size). It also checks that
-`check-no-test-text.py` refuses it as a product image (its texts are on the script's FORBID list),
-so that no product check could take it for a release.
-The image is sealed and checked by `g7250-imgtool` (`g7250-app-a-measurement.bin`) and merged with
-this build's boot stage for SWD (`g7250-measurement.elf`). The folder has its own `BUILD.txt` and
-`SHA256SUMS`. There is no update package: a measurement image is never offered through the update
-path. `out/` and its `SHA256SUMS` are the same with or without the option, and a build without it
-removes an older `out-measurement/`. Its host tests run in step 1 above. Compare
-`out-measurement/SHA256SUMS` with a second `--repro` builder, as for `out/`, and write the sums
-down next to the commit and the 0.7 file's name.
+holds the measurement build of the same commit for both slots:
+- `g7250-app-a-measurement` is linked for slot A;
+- `g7250-app-b-measurement` is the same build linked for slot B (feature `slot-b`), as for the
+  release.
+
+Each is sealed (`.bin`) and checked by `g7250-imgtool` as `app-a` or `app-b`. Both pass the image
+checks of `out/` (ramfunc, faultmask, kept RAM, stack, DTCM, fault vectors, safe margin, size),
+and `check-no-test-text.py` refuses each as a product image (their texts are on the script's
+FORBID list). So no product check could take one for a release. The folder has its own `BUILD.txt`
+(the commit and the 0.7 file with its SHA-256) and `SHA256SUMS`. It holds no image with the boot
+stage and no update package. `out/` and its `SHA256SUMS` are the same with or without the option,
+and a build without it removes an older `out-measurement/`. The host tests run in step 1 above.
+Compare `out-measurement/SHA256SUMS` with a second `--repro` builder, as for `out/`, and write the
+sums down next to the commit and the 0.7 file's name.
 
 Before flashing, check on the emulator that `RF_PATH_TEST` answers. With the flag cleared, an arm
-must still give no key, because `BoardRf::key` keys nothing. On the radio, the same image unlocks
-the step 4 keys only once the relays are wired (section 2) and the key sequence is in.
+must still give no key, because `BoardRf::key` keys nothing until the keying build of step 3c.
+
+**How it is flashed: route (a1)** (spec/draft 72d7ef6, `analysis/radio-day-checklist.md` 4.5,
+agreed by fw). The boot record holds no digest or version of the image. So a valid image written
+over the running slot starts as that slot's image, and the record stays as it is.
+1. Before the flash, with this firmware running, read the running slot (`IDENTIFY` tag 23). Check
+   that no trial is pending and no staging is open (`IDENTIFY` tag 9 and the update state idle,
+   tag 10). With a trial pending, the next start could pick the other slot.
+2. Write over SWD only that slot's range, with the image for that slot
+   (`g7250-app-a-measurement.bin` for slot A, `g7250-app-b-measurement.bin` for slot B). Never
+   write the boot stage or the store. Read the range back and verify it against
+   `out-measurement/SHA256SUMS`.
+3. After the reset, `IDENTIFY` tag 23 must name the same slot. The start log (`logs`) must hold
+   fw's two lines, "measurement build: P-RF-2 ... P-RF-3 ..." and "measurement build: chain A bits
+   ..." (fw 0bb3282), with the 0.7 file's values (`tests/rf_path_0_7.txt`). Those lines show that
+   the values run. The checklist also asks for a version string ending in `-measure`. No reply
+   carries one today (`IDENTIFY` and discovery give numeric versions), and the image header's
+   revision field holds 16 bytes, which a 10-character revision with `-measure` overflows. This is
+   reported as open. The keying build of step 3c takes the same route, and its start lines must
+   show the 3b values.
+4. Back to the release: the same SWD write with that slot's release image of the same release
+   (`out/g7250-app-a.bin` or `out/g7250-app-b.bin`). The other slot keeps the release all along,
+   but it starts only if the running slot's image is refused (A1.8 "Boot-stage refusals"), not by
+   itself.
+
+Right after the first install (A1.8a item 9), with no boot record, the boot stage picks slot A.
+Writing the boot record by hand (route (a2)) is not done: the record is an entry of the store, the
+same store that holds the calibration set.

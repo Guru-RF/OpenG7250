@@ -4,6 +4,7 @@
 |---|---|
 | `imgtool/` | seal, check, merge and package images (`g7250-imgtool`; run by `build.sh`) |
 | `test_repro_guard.sh` | test of `build.sh --repro`'s guard in a throwaway clone: untracked files taken, tracked changes refused |
+| `rf_path_fixture.py` | step 3b's 0.7 file into the fixture the measurement build's constants are tested against, and the constants to build in (`docs/radio-day-build.md` section 2) |
 | `boundary_mut.py` | boundary mutation of a crate's thresholds, the stand-in for cargo-mutants |
 
 ## boundary_mut.py

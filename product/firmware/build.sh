@@ -20,12 +20,13 @@ cd "$here"
 # G7250_REPRO_DRY=1 stops after this check (tools/test_repro_guard.sh).
 #
 # --measurement-image (also G7250_MEASUREMENT_IMAGE=1; with or without --repro): besides out/,
-# seal the measurement build (0105, 0123; never a release) as a flashable image of its own in
-# out-measurement/: the image checks of out/ on it, refused by the product image check (its texts
-# are on check-no-test-text.py's FORBID list), sealed and checked by
-# g7250-imgtool, merged with this build's boot stage for SWD, with its own BUILD.txt and
-# SHA256SUMS (docs/radio-day-build.md section 4). No update package: it is never offered through
-# the update path. out/ and its SHA256SUMS stay the same with or without it.
+# seal the measurement build (0105, 0123; never a release) for both slots in out-measurement/
+# (slot B as for the release: the same build linked for slot B): the image checks of out/ on
+# both, each refused by the product image check (its texts are on check-no-test-text.py's FORBID
+# list), sealed and checked by g7250-imgtool as app-a and app-b, with their own BUILD.txt and
+# SHA256SUMS (docs/radio-day-build.md section 4). No image with the boot stage and no update
+# package: route (a1) of the spec's checklist 4.5 writes only the running slot's range over SWD.
+# out/ and its SHA256SUMS stay the same with or without it.
 repro=0
 for a in "$@"; do
   case "$a" in
@@ -165,40 +166,62 @@ echo "== check build: the measurement build (0105; never a release, nothing of i
 mout="$here/out-measurement"
 rm -rf "$mout"
 if [ "$G7250_MEASUREMENT_IMAGE" = 1 ]; then
-  echo "== measurement image (0105, 0123; never a release): out-measurement/"
+  echo "== measurement images (0105, 0123; never a release): out-measurement/, both slots"
   mkdir -p "$mout"
-  m="$mout/g7250-app-a-measurement.elf"
-  cp board/target/measurement/thumbv7em-none-eabihf/release/g7250-app "$m"
+  # Slot B as for the release: the same build linked for slot B (feature slot-b). The radio day
+  # flashes the one for the running slot, IDENTIFY tag 23 (spec checklist 4.5, route (a1)).
+  (cd board && cargo build --release -p g7250-app --features measurement,slot-b --target-dir target/measurement-slot-b)
+  ma="$mout/g7250-app-a-measurement.elf"
+  mb="$mout/g7250-app-b-measurement.elf"
+  cp board/target/measurement/thumbv7em-none-eabihf/release/g7250-app "$ma"
+  cp board/target/measurement-slot-b/thumbv7em-none-eabihf/release/g7250-app "$mb"
   cp "$out/g7250-boot.elf" "$mout/g7250-boot.elf"
-  sh board/check-ramfunc.sh "$m"
-  python3 board/check-faultmask.py "$mout/g7250-boot.elf" "$m"
-  python3 board/check-kept-ram.py "$mout/g7250-boot.elf" "$m"
-  python3 board/check-stack.py "$mout/g7250-boot.elf" "$m"
-  python3 board/check-dtcm.py 12288 "$m"
-  python3 board/check-fault-vectors.py "$mout/g7250-boot.elf" "$m"
-  python3 board/check-safe-margin.py --reset "$mout/g7250-boot.elf" --fault "$mout/g7250-boot.elf" "$m"
-  # The product check refuses it (its texts are on check-no-test-text.py's FORBID list, such as
-  # "measurement flag" and "RF path test"): a measurement image is never taken for a product image.
-  if python3 board/check-no-test-text.py "$m" > "$mout/no-test-text.txt" 2>&1; then
-    echo "$m: the product image check takes the measurement image: it would not see one in out/" >&2
-    exit 1
-  fi
-  echo "check-no-test-text: the measurement image is refused as a product image, as expected"
+  sh board/check-ramfunc.sh "$ma"
+  sh board/check-ramfunc.sh "$mb"
+  python3 board/check-faultmask.py "$mout/g7250-boot.elf" "$ma" "$mb"
+  python3 board/check-kept-ram.py "$mout/g7250-boot.elf" "$ma" "$mb"
+  python3 board/check-stack.py "$mout/g7250-boot.elf" "$ma" "$mb"
+  python3 board/check-dtcm.py 12288 "$ma" "$mb"
+  python3 board/check-fault-vectors.py "$mout/g7250-boot.elf" "$ma" "$mb"
+  python3 board/check-safe-margin.py --reset "$mout/g7250-boot.elf" --fault "$mout/g7250-boot.elf" "$ma" "$mb"
+  # The product check refuses each (their texts are on check-no-test-text.py's FORBID list, such
+  # as "measurement flag" and "measurement build:"): a measurement image is never taken for a
+  # product image.
+  for m in "$ma" "$mb"; do
+    if python3 board/check-no-test-text.py "$m" > "$mout/no-test-text.txt" 2>&1; then
+      echo "$m: the product image check takes the measurement image: it would not see one in out/" >&2
+      exit 1
+    fi
+    echo "check-no-test-text: $(basename "$m") is refused as a product image, as expected"
+  done
   rm -f "$mout/no-test-text.txt"
-  $tool seal app-a "$m" --bin "$mout/g7250-app-a-measurement.bin"
-  $tool check app-a "$m"
-  $tool merge "$mout/g7250-measurement.elf" "$mout/g7250-boot.elf" "$m"
-  (cd "$mout" && python3 "$here/board/check-size.py" boot g7250-boot.elf app g7250-app-a-measurement.elf > size.txt) || { cat "$mout/size.txt"; exit 1; }
+  $tool seal app-a "$ma" --bin "$mout/g7250-app-a-measurement.bin"
+  $tool seal app-b "$mb" --bin "$mout/g7250-app-b-measurement.bin"
+  $tool check app-a "$ma"
+  $tool check app-b "$mb"
+  # No image with the boot stage: route (a1) writes only the running slot's range over SWD, never
+  # the boot stage or the store. The boot stage's ELF is here for the checks above only.
+  (cd "$mout" && python3 "$here/board/check-size.py" boot g7250-boot.elf app g7250-app-a-measurement.elf app g7250-app-b-measurement.elf > size.txt) || { cat "$mout/size.txt"; exit 1; }
   cat "$mout/size.txt"
   {
-    echo "G7250 MEASUREMENT image (0105, 0123): never a release; flash over SWD only (F1, ON8ST's go)"
+    echo "G7250 MEASUREMENT images (0105, 0123): never a release. Flash over SWD the one for the running slot"
+    echo "(IDENTIFY tag 23), its range only, never the boot stage or the store; never installed as an"
+    echo "update (spec checklist 4.5, route (a1); docs/radio-day-build.md section 4)"
     echo "revision:  $G7250_REV"
     echo "built in:  $here"
     echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro --measurement-image)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"
     echo "toolchain: $(rustc -V 2>/dev/null) / $(cargo -V 2>/dev/null)"
-    echo "values:    radio::provisional_rf at this revision (protocol 0.7's file, docs/radio-day-build.md)"
+    # The 0.7 file whose values are built in (crates/radio/tests/rf_path_0_7.txt, written by
+    # tools/rf_path_fixture.py; tests/rf_path_0_7.rs holds the constants to it).
+    fx=crates/radio/tests/rf_path_0_7.txt
+    if [ -f "$fx" ]; then
+      echo "0.7 file:  $(sed -n 's/^file: //p' "$fx")"
+      echo "sha256:    $(sed -n 's/^sha256: //p' "$fx")"
+    else
+      echo "0.7 file:  none (no RF-path values built in: no relays, every key refused)"
+    fi
   } > "$mout/BUILD.txt"
-  (cd "$mout" && shasum -a 256 BUILD.txt size.txt g7250-measurement.elf g7250-boot.elf g7250-app-a-measurement.elf g7250-app-a-measurement.bin > SHA256SUMS)
+  (cd "$mout" && shasum -a 256 BUILD.txt size.txt g7250-boot.elf g7250-app-a-measurement.elf g7250-app-a-measurement.bin g7250-app-b-measurement.elf g7250-app-b-measurement.bin > SHA256SUMS)
 fi
 
 echo "== flash and RAM per image against the budget"
