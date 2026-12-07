@@ -926,16 +926,24 @@ def failed_trial_after_rollback(ctx, s: bytes) -> bool:
 
 def aborted_staging_part(ctx, s: bytes) -> None:
     """T-A1-84: the other slot at 0 after an aborted staging (A1.8 tag 9), then ROLLBACK 55 and nothing changes. The
-    staging and its abort are checked first, so that a refused UPDATE_BEGIN shows as itself (count of f5e9e47)."""
+    staging and its abort are checked first, so that a refused UPDATE_BEGIN shows as itself (count of f5e9e47); one
+    block is written before the abort, so that the slot has had its first erase (count of fw 02e69e16)."""
     with updating(ctx, s) as u:
         run, other, ver, lay = facts(ctx, u)
         t = u.identify()
-        r = u.begin(pkg(image(SMALL, seed=842), newer(ver), other))
+        img = image(SMALL, seed=842)
+        r = u.begin(pkg(img, newer(ver), other))
         # the staging must start for the other slot to read 0 (A1.8 tag 9: "from the first erase of UPDATE_BEGIN, and
         # after UPDATE_ABORT"); a refusal is its own failure, not a tag 9 one (count of f5e9e47)
         st = r["status"] if r else None
         if not ctx.check("the staging into the other slot starts: UPDATE_BEGIN replies 0", st == 0,
                          f"got {st}, want 0; before it IDENTIFY tag 10 = {t.get(10)!r}, tag 9 = {t.get(9)!r}"):
+            return
+        from .update import block_payload
+        # one block first: A1.8 gives tag 9 = 0 "from the first erase of UPDATE_BEGIN"; a firmware that erases at the
+        # first block leaves the slot whole after a begin and an abort alone (count of fw 02e69e16: tag 9 stayed 1)
+        b = u.req("UPDATE_BLOCK", block_payload(0, img[:512]))
+        if not ctx.eq("the first block written into the other slot: UPDATE_BLOCK replies 0", b["status"] if b else None, 0):
             return
         a = u.req("UPDATE_ABORT")
         if not ctx.eq("UPDATE_ABORT replies 0", a["status"] if a else None, 0):

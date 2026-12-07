@@ -50,7 +50,7 @@ class AbortedStaging(unittest.TestCase):
         r = Radio()
         ctx, bad = run(r)
         self.assertEqual(bad, [])
-        self.assertEqual(r.sent, ["UPDATE_BEGIN", "UPDATE_ABORT", "ROLLBACK"])
+        self.assertEqual(r.sent, ["UPDATE_BEGIN", "UPDATE_BLOCK", "UPDATE_ABORT", "ROLLBACK"])
 
     def test_a_refused_begin_fails_as_itself_and_stops(self):
         r = Radio(begin_status=58)
@@ -65,6 +65,24 @@ class AbortedStaging(unittest.TestCase):
         ctx, bad = run(Radio(abort_erases=False))
         self.assertEqual(bad, ["after an aborted staging the other slot reports tag 9 = 0",
                                "with the other slot at 0: 55 and nothing changes"])
+
+
+
+class BlockBeforeAbort(unittest.TestCase):
+    """Count of fw 02e69e16 (emulator ec5c28c): tag 9 stayed 1 after a begin and an abort. A1.8: 0 "from the first
+    erase of UPDATE_BEGIN"; one block is written first, so that the slot has had its first erase."""
+
+    def test_a_refused_block_fails_as_itself_and_stops(self):
+        class NoBlock(Radio):
+            def req(self, cmd, payload=b""):
+                if cmd == "UPDATE_BLOCK":
+                    self.sent.append(cmd)
+                    return {"status": 53}
+                return super().req(cmd, payload)
+        r = NoBlock()
+        ctx, bad = run(r)
+        self.assertEqual(bad, ["the first block written into the other slot: UPDATE_BLOCK replies 0"])
+        self.assertNotIn("UPDATE_ABORT", r.sent)
 
 
 if __name__ == "__main__":
