@@ -194,8 +194,11 @@ So it could run none of the protocols. That is the spec basis for fw-m2's rule.
 a valid image written over the running slot starts as that slot's image and the record stays as
 it is):
 1. Before the flash, with this firmware running: read the running slot (`IDENTIFY` tag 23), and
-   check that no trial is pending and no staging is open (`IDENTIFY` tag 9 and the update state
-   idle). With a trial pending, the next start could pick the other slot.
+   check that no trial is pending and no staging is open: `IDENTIFY` tag 10, the update state, is
+   not 1 (trial boot), and `UPDATE_STATUS` shows no transfer in progress. Tag 10 = 0 (normal) and
+   tag 10 = 2 (rolled back) are both accepted: after a rollback the record already names the
+   running slot. With a trial pending, the next start could pick the other slot. (Tag 9 is the
+   images' integrity, not the trial state.)
 2. SWD-write only that slot's range (slot A or slot B of fw's layout), never the store or the
    boot stage. Read it back and verify it against the image's `SHA256SUMS`.
 3. After the reset: `IDENTIFY` tag 23 names the same slot, and the start log, read through
