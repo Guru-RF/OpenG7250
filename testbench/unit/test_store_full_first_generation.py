@@ -63,6 +63,20 @@ class FirstGeneration(unittest.TestCase):
         self.assertFalse([c for c in ctx.checks if not c["ok"]])
 
 
+    def test_room_bytes_stay_free_below_the_kept_tail(self):
+        fl = Flash()
+        first_gen(fl, S1, 0x300)
+        ctx = ctx_for(fl)
+        got = U.make_store_full(ctx, "store full", room=64)
+        self.assertEqual(got, (S1 + 0x300, SEC - 0x300 - 64))
+        self.assertEqual(U.free_tail(bytes(fl.mem[S1])), SEC - 64, "the last 64 bytes stay erased")
+
+    def test_no_fill_where_the_room_is_already_smaller(self):
+        fl = Flash()
+        first_gen(fl, S1, SEC - 40)  # 40 bytes free: less than the 64 to be left
+        ctx = ctx_for(fl)
+        self.assertEqual(U.make_store_full(ctx, "store full", room=64)[1], 0)
+
 
 class WhyNoLiveSector(unittest.TestCase):
     """Count of fw 02e69e16 (emulator ec5c28c): no live sector again. The failed check now says what each sector start

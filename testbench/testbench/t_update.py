@@ -1198,6 +1198,7 @@ def judge_64(ctx, u: Updater, k: int, payload: bytes, n0: int, before: dict | No
     ctx.eq("store full: one block more received", (u.status() or {}).get("received"), (before or {}).get("received", -9) + 1)
 
 
+START_ROOM = 64  # bytes of free() left for a start: the boot counter (32), then less than the 64 a first block needs
 FULL_WORD = bytes(32)  # the words that fill the store's free tail: programmed (not 0xFF), no record (magic 0)
 
 
@@ -1220,7 +1221,7 @@ def store_full_way(ctx) -> str | None:
     return "store.map" if {"store.map", "flash.dump", "flash.fill"} <= fx else None
 
 
-def make_store_full(ctx, label: str) -> tuple[int, int] | None | bool:
+def make_store_full(ctx, label: str, room: int = 0) -> tuple[int, int] | None | bool:
     """The next store write finds no room. store.full on the model (True); on an emulator the live store sector's free
     tail, from its first erased flash word to its end, filled with programmed words that hold no record (flash.fill):
     (address, length) of the fill, for put_back_fill; None (a failed check or a part) where it could not be made. Whether
@@ -1247,15 +1248,18 @@ def make_store_full(ctx, label: str) -> tuple[int, int] | None | bool:
     sec = g["sector"]
     # the room the store writes into ends kept_at_end bytes before the sector's end ([room]; fw, 7 Dec 2026): that tail
     # is left alone (the factory-reset mark and the C-3 state records go there)
-    hi = dict(smap.sectors)[sec] - smap.kept_at_end
+    hi = dict(smap.sectors)[sec] - smap.kept_at_end - room  # `room` bytes stay erased below the kept tail (free() after a start)
     k = free_tail(dump(ctx, sec)[:hi - sec], smap.flash_word)
     if k is None:
         ctx.notes.append(f"{label}: the live store sector {sec:#x} has no free word left already")
         return (sec, 0)
+    if hi - sec - k <= 0:
+        ctx.notes.append(f"{label}: the live store sector {sec:#x} has {hi + room - sec - k} bytes free already, not more than the {room} left")
+        return (sec, 0)
     fill(ctx, sec, FULL_WORD, at=k, length=hi - sec - k)
     note = (f"{label}: the free tail of the live store sector made full by flash.fill ({sec + k:#x} to {hi:#x}, "
-            "programmed words with no record); that the firmware then sees no room assumes it finds its free space from "
-            "flash")
+            f"programmed words with no record, {room} bytes left free before the kept tail); that the firmware then sees no "
+            "room assumes it finds its free space from flash")
     if note not in ctx.notes:
         ctx.notes.append(note)
     return (sec + k, hi - sec - k)
@@ -1305,10 +1309,14 @@ def store_full_case_flash(ctx, s: bytes, seed: int, fills: list):
     with updating(ctx, s) as u:  # its end RESTARTs the radio, which reads the store again
         run, other, ver, lay = facts(ctx, u)
         img, hdr, _ = good_package(ctx, other, ver, seed)
-        f = make_store_full(ctx, "store full")
+        # 64 bytes stay free: every image start writes the boot counter (kind 2, 32 bytes), so a store with no room compacts
+        # at the restart, before the first block (fw, 7 Dec: emu's rerun got 0 with the log since the begin empty); with 64
+        # free the start takes 32 and the first block finds 32, less than the 64 its staging mark needs, and compacts: 64
+        f = make_store_full(ctx, "store full", room=START_ROOM)
         if f is None:
             return
         fills.append(f)
+        n_pre = last_log_seq(u)
     with updating(ctx, s) as u:
         r = u.begin(hdr)
         if not ctx.eq("store full: UPDATE_BEGIN accepted (after the fill and a RESTART)", r["status"] if r else None, 0):
@@ -1318,7 +1326,7 @@ def store_full_case_flash(ctx, s: bytes, seed: int, fills: list):
         data = u.post("UPDATE_BLOCK", payload)
         r = u.collect(data, "UPDATE_BLOCK 0") if data else None
         if not ctx.check("store full: the first UPDATE_BLOCK gets 64", r is not None and r["status"] == 64,
-                         f"status {r['status'] if r else None}; log since the begin {logs_since(u, n0)[-3:]}"):
+                         f"status {r['status'] if r else None}; log since the restart {logs_since(u, n_pre)[-4:]}"):
             return
         r = u.collect(data, "UPDATE_BLOCK 0 repeated")
         ctx.eq("store full: a repeat with the same id gets 64 again", r["status"] if r else None, 64)

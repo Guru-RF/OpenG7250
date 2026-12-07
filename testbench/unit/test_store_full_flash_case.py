@@ -44,7 +44,7 @@ class Case(unittest.TestCase):
         fills = []
         with mock.patch.object(U, "updating", updating), mock.patch.object(U, "facts", lambda c, u: (1, 2, (1, 0, 0), None)), \
                 mock.patch.object(U, "good_package", lambda c, o, v, seed: (bytes(2048), b"hdr", None)), \
-                mock.patch.object(U, "make_store_full", lambda c, label: order.append("fill") or (0x1000, 64)), \
+                mock.patch.object(U, "make_store_full", lambda c, label, room=0: order.append(f"fill room {room}") or (0x1000, 64)), \
                 mock.patch.object(U, "last_log_seq", lambda u: 0), mock.patch.object(U, "logs_since", lambda u, n: []), \
                 mock.patch.object(U, "judge_64", lambda *a: order.append("judge_64")):
             U.store_full_case(ctx, b"s" * 32, 1, fills)
@@ -52,7 +52,7 @@ class Case(unittest.TestCase):
 
     def test_fill_then_restart_then_a_new_transfer(self):
         ctx, order, fills = self.run_case()
-        self.assertEqual(order, ["session", "fill", "RESTART", "session", "begin", "UPDATE_BLOCK", "UPDATE_BLOCK 0",
+        self.assertEqual(order, ["session", "fill room 64", "RESTART", "session", "begin", "UPDATE_BLOCK", "UPDATE_BLOCK 0",
                                  "UPDATE_BLOCK 0 repeated", "judge_64", "blocks from 1", "RESTART"])
         self.assertEqual(fills, [(0x1000, 64)])
         self.assertTrue(all(k["ok"] for k in ctx.checks), ctx.checks)
