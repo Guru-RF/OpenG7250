@@ -110,6 +110,7 @@ branch, local until openg7250 has pushed them. Updated 2026-12-06.
 | A trial that cannot confirm, on the emulator (A1.8) | — | — | c0a0cb6 (tb/v1.1: `ch394.silent` before `trial.sim`, `gpio.force` for the class 2 case) |
 | RUNBOOK: step 1a, the HackRF rule, the gates before step 4 | — | 19192bb (in review) | — |
 | 0122 P-ATU-1 among the build's board values | fbd6b76 (pushed) | — | c8edc24 (model) |
+| fw/v2-m1 32de2ea (counted emulator run, 2026-12-07) | holds 0122–0128 with the ids of this table, all host-tested in the whole-workspace run, none measured on a radio (fw). Also in it: 41b2ab9 (a measurement build reads byte 23 non-zero whatever FW_BETA), 611ae7c with f2a916b (fw-m2: `build.sh --measurement-image` emits both slots, the 0.7 file tied to the build's constants), 15f223e (B3.1-b and B3.4-c, level 2) is not in it | — | 27dee168 (the run's bench) |
 
 ## 4. Differences between the RUNBOOK and the spec's side
 
