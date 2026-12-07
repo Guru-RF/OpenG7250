@@ -731,7 +731,10 @@ file and the build on the radio shows its values. The file must be a P-RF-path f
 in the log since the last start (fw/v2-m1 0bb3282) must then match it: "measurement build:
 P-RF-2 <hex|none> P-RF-3 <hex|none>" its `encoded` P-RF-2 and P-RF-3, and "measurement build:
 chain A bits ..." its `chain_a_bit` (a digit per entry, `-` for none). No lines, other values or
-a log not read keep the gate shut, and the difference is named. The bands step 3b left not keyable
+a log not read keep the gate shut, and the difference is named. The ring holds about 80 entries:
+with no start entry left either, preflight says the log may have wrapped and asks for a restart.
+A P-RF-2 in the stored set is named on the keyed protocols, with its `t_settle`, as the one in
+force (0123 point 2; fw 08d43d6). The bands step 3b left not keyable
 are named on each keyed protocol. The power-off rule of 0127: preflight reads
 the log (A1.7). A keyed protocol waits while the log shows "rf-path test latches ..." (a 5-byte
 test state, step 5) since the last "start after power-on". A brown-out start does not count.
@@ -744,8 +747,9 @@ read; it asks for no secret and writes nothing to the radio.
 
 `preflight HOST --flash-before FILE` and `--flash-after FILE` frame the SWD flash of a
 measurement build (checklist 4.5 (a1), spec 72d7ef6; never through install, since a trial is
-never confirmed). Before: IDENTIFY tag 23 names the running slot, tag 10 shows no trial pending,
-and `UPDATE_STATUS` is idle (no staging open); it prints the slot's sectors (tag 25) and writes the
+never confirmed). Before: IDENTIFY tag 23 names the running slot, tag 10 is not 1 (trial boot) or 3
+(installer; 2, rolled back, is noted and accepted: it stays until the next `UPDATE_ACTIVATE`), and
+`UPDATE_STATUS` is idle (no staging open); it prints the slot's sectors (tag 25) and writes the
 radio's MAC and slot to FILE. After the flash and the reset: the same MAC and slot, no trial, and
 fw's two start lines in the log since the last start, "measurement build: P-RF-2 ... P-RF-3 ..."
 and "measurement build: chain A bits ..." (fw/v2-m1 0bb3282). Those lines are the proof that a

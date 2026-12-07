@@ -31,7 +31,9 @@ printed, and decide with ON8ST before going on.
   session and safety state, and which protocols can start now and why not. Every keyed protocol
   shows "waits on step 3b" until step 3b's file is named with `--rf-path FILE` and fw's
   "measurement build:" start lines in the log show its values (after the build with them is
-  flashed and started). After step 5 (the ATU latches, 0127), every keyed protocol also
+  flashed and started). The log ring holds about 80 entries: after a long keyed run the start
+  lines may be gone, and `--rf-path` then waits on 3b until the radio is restarted (preflight
+  says so). With a P-RF-2 in the stored set, preflight names its `t_settle` as the one in force. After step 5 (the ATU latches, 0127), every keyed protocol also
   waits on the power-off rule. If the log shows a latch write since the last "start after
   power-on", only removing DC power clears it. Otherwise give `--dc-removed`, your word that DC
   power was removed since step 5. A "note:" line is

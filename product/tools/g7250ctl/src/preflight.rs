@@ -131,6 +131,9 @@ pub struct StartLines {
     pub rf: Option<(String, String)>,
     /// One character per tx_band entry: its chain A bit, or '-'.
     pub bits: Option<String>,
+    /// The log holds a start entry. Without one the ring (about 80 entries) may have wrapped past
+    /// the last start and its lines.
+    pub start_seen: bool,
 }
 
 impl StartLines {
@@ -142,8 +145,9 @@ impl StartLines {
 
 /// The log entries (sequence, text) in order.
 pub fn start_lines(entries: &[(u32, String)]) -> StartLines {
-    let from = entries.iter().rposition(|(_, t)| t.starts_with(START)).map_or(0, |i| i + 1);
-    let mut l = StartLines::default();
+    let last = entries.iter().rposition(|(_, t)| t.starts_with(START));
+    let from = last.map_or(0, |i| i + 1);
+    let mut l = StartLines { start_seen: last.is_some(), ..Default::default() };
     for (_, t) in &entries[from..] {
         if let Some(r) = t.strip_prefix(RF_LINE) {
             if let Some((a, b)) = r.split_once(" P-RF-3 ") {
@@ -163,6 +167,21 @@ pub fn slot_name(slot: u8) -> Option<&'static str> {
         2 => Some("B"),
         _ => None,
     }
+}
+
+/// IDENTIFY tag 10 values that hold a flash or a protocol back: 1 trial boot (the next start could
+/// pick the other slot; a trial runs no protocol) and 3 installer. 2 (rolled back) stays until the
+/// next `UPDATE_ACTIVATE`, with the running slot active and confirmed: no block (fw-m2's review).
+pub fn update_state_blocks(state: u8) -> bool {
+    !matches!(state, 0 | 2)
+}
+
+/// The note for update state 2.
+pub const ROLLED_BACK_NOTE: &str = "update state 2 (rolled back): the last update was rolled back; the running slot is active and confirmed, and the state stays until the next UPDATE_ACTIVATE";
+
+/// The `t_settle` of a stored P-RF-2 entry's bytes (u32 µs, big-endian, Table P-4).
+pub fn rf2_settle_us(bytes: &[u8]) -> Option<u32> {
+    bytes.get(..4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
 }
 
 /// The first line of the file `--flash-before` writes and `--flash-after` reads.
@@ -212,8 +231,8 @@ pub fn before_flash(running_slot: u8, update_state: u8, update_status: Option<u8
     if slot_name(running_slot).is_none() {
         b.push(format!("IDENTIFY tag 23 is {running_slot}: the radio names no running slot (1 A, 2 B), so no slot range can be chosen"));
     }
-    if update_state != 0 {
-        b.push(format!("update state {update_state} (IDENTIFY tag 10; 1 trial boot, 2 rolled back, 3 installer), not normal: the next start could pick the other slot. Confirm or roll back, restart, and run this again"));
+    if update_state_blocks(update_state) {
+        b.push(format!("update state {update_state} (IDENTIFY tag 10; 1 trial boot, 3 installer): the next start could pick the other slot. Confirm or roll back the trial, restart, and run this again"));
     }
     match update_status {
         None => b.push("UPDATE_STATUS not answered: no staging open cannot be shown".into()),
@@ -234,8 +253,8 @@ pub fn after_flash(before: &Flash, mac: [u8; 6], running_slot: u8, update_state:
     if running_slot != before.running_slot {
         b.push(format!("running slot {}, before the flash {}: the image written is not the one that runs. Do not key; flash that slot's release image back (4.5 item 4)", name(running_slot), name(before.running_slot)));
     }
-    if update_state != 0 {
-        b.push(format!("update state {update_state} (IDENTIFY tag 10), not normal: a measurement build is never a trial"));
+    if update_state_blocks(update_state) {
+        b.push(format!("update state {update_state} (IDENTIFY tag 10; 1 trial boot, 3 installer): a measurement build is never a trial"));
     }
     match start {
         None => b.push("the log (READ_LOG) could not be read: fw's \"measurement build:\" start lines cannot be shown".into()),
@@ -272,6 +291,8 @@ pub struct Facts {
     pub rf_path: Option<RfPath>,
     /// fw's start lines since the last start; `None` when the log was not read.
     pub start: Option<StartLines>,
+    /// A P-RF-2 in the stored set: its `t_settle`, µs (the first 4 bytes, Table P-4).
+    pub stored_rf2_settle_us: Option<u32>,
     /// The log's latch entries; `None` when the log was not read.
     pub latch_log: Option<LatchLog>,
     /// The operator's word that DC power was removed since step 5 (`--dc-removed`).
@@ -301,8 +322,8 @@ fn session(f: &Facts) -> Vec<String> {
     if let Some(o) = &f.owner {
         b.push(format!("a P2 session runs (owner {o}); end it first"));
     }
-    if f.update_state != 0 {
-        b.push(format!("update state {} (not normal): finish or roll back the update first", f.update_state));
+    if update_state_blocks(f.update_state) {
+        b.push(format!("update state {} (1 trial boot, 3 installer): finish or roll back the update first", f.update_state));
     }
     if f.safety_state.is_some_and(|s| s != 0) || f.fault_code.is_some_and(|c| c != 0) {
         b.push(format!("a fault (SAFETY_STATE {}, FAULT_CODE {})", f.safety_state.unwrap_or(0), f.fault_code.unwrap_or(0)));
@@ -327,7 +348,11 @@ fn runs_3b(r: &RfPath, start: Option<&StartLines>) -> Option<String> {
         return Some("the log could not be read, so fw's \"measurement build:\" start lines cannot show that the build runs 3b's values".into());
     };
     let (Some((a, b)), Some(c)) = (&l.rf, &l.bits) else {
-        return Some("the log holds no \"measurement build:\" start lines since the last start: the radio does not run a measurement build with 3b's values (fw's build with them, flashed, then preflight again)".into());
+        return Some(if l.start_seen {
+            "the log holds no \"measurement build:\" start lines since the last start: the radio does not run a measurement build with 3b's values (fw's build with them, flashed, then preflight again)".into()
+        } else {
+            "the log holds no start entry and no \"measurement build:\" start lines: the ring (about 80 entries) may have wrapped past the last start. Restart the radio and preflight again".into()
+        });
     };
     let mut d = Vec::new();
     if (a, b) != (&rf2, &rf3) {
@@ -412,6 +437,9 @@ pub fn protocols(f: &Facts) -> Vec<Protocol> {
         }
         if f.dc_removed && step5(f) && waits_on_power_off(f).is_none() {
             n.push("--dc-removed: DC power was removed since step 5, on the operator's word (0127)".into());
+        }
+        if let Some(t) = f.stored_rf2_settle_us {
+            n.push(format!("the stored set's P-RF-2 is in force: t_settle {t} µs, not the built-in pair the start lines show (0123 point 2; fw 08d43d6)"));
         }
         n
     };
@@ -517,7 +545,7 @@ mod tests {
     }
 
     fn lines(rf2: &str, rf3: &str, bits: &str) -> StartLines {
-        StartLines { rf: Some((rf2.into(), rf3.into())), bits: Some(bits.into()) }
+        StartLines { rf: Some((rf2.into(), rf3.into())), bits: Some(bits.into()), start_seen: true }
     }
 
     const KEYED: [&str; 6] = ["6.1", "2.3-2.5", "6.2", "3", "4", "5"];
@@ -573,11 +601,32 @@ mod tests {
         // Other values, other bits, no lines (a release, or a build before 3b), the log not read.
         assert!(wait(&f(Some(lines("00001a3600", "0100000000000156c6", "0-6")))).unwrap().contains("the build logs P-RF-2 00001a3600 P-RF-3 0100000000000156c6, 3b.json has P-RF-2 00002af800"));
         assert!(wait(&f(Some(lines("00002af800", "0100000000000156c6", "0--")))).unwrap().contains("chain A bits 0--, 3b.json has 0-6"));
-        assert!(wait(&f(Some(StartLines::default()))).unwrap().contains("no \"measurement build:\" start lines since the last start"));
+        assert!(wait(&f(Some(StartLines { start_seen: true, ..Default::default() }))).unwrap().contains("no \"measurement build:\" start lines since the last start"));
         assert!(wait(&f(None)).unwrap().contains("the log could not be read"));
         // The file's encoded object is read, in lower case.
         let r = RfPath::from_text("a.json", r#"{"parameter": "P-RF-path", "encoded": {"P-RF-2": "00002AF800", "P-RF-3": "0100000000000156c6"}}"#);
         assert_eq!(r.encoded, Some(("00002af800".into(), "0100000000000156c6".into())));
+    }
+
+    #[test]
+    fn fw_m2_s_review_rolled_back_log_wrap_stored_p_rf_2() {
+        // 2 (rolled back) stays until the next UPDATE_ACTIVATE: no block; 1 and 3 block.
+        assert!(!update_state_blocks(0) && !update_state_blocks(2) && update_state_blocks(1) && update_state_blocks(3));
+        assert!(before_flash(2, 2, Some(0)).is_empty());
+        let f = Flash { mac: [2, 0, 0, 0, 0, 0xaa], running_slot: 2 };
+        assert!(after_flash(&f, f.mac, 2, 2, Some(&lines("none", "none", "1"))).is_empty());
+        assert!(by(&Facts { update_state: 2, ..ready() }, "6.2").blocked.is_empty());
+        assert!(by(&Facts { update_state: 3, ..ready() }, "6.2").blocked.iter().any(|b| b.contains("update state 3")));
+        // A log with no start entry and no lines: the ring may have wrapped.
+        let wrapped = Facts { start: Some(StartLines::default()), ..ready() };
+        assert!(by(&wrapped, "6.2").blocked.iter().any(|b| b.contains("may have wrapped") && b.contains("Restart the radio")), "{:?}", by(&wrapped, "6.2").blocked);
+        let started = Facts { start: Some(StartLines { start_seen: true, ..Default::default() }), ..ready() };
+        assert!(by(&started, "6.2").blocked.iter().any(|b| b.contains("since the last start")));
+        // A stored P-RF-2: its t_settle is named on the keyed protocols.
+        assert_eq!(rf2_settle_us(&[0, 0, 0x2A, 0xF8, 0]), Some(11_000));
+        let held = Facts { stored_rf2_settle_us: Some(11_000), ..ready() };
+        assert!(by(&held, "6.2").notes.iter().any(|n| n.contains("P-RF-2 is in force: t_settle 11000 µs")));
+        assert!(!by(&ready(), "6.2").notes.iter().any(|n| n.contains("in force: t_settle")));
     }
 
     #[test]
@@ -649,7 +698,7 @@ mod tests {
         assert!(b[0].contains("tag 23 is 0") && b[1].contains("update state 1") && b[2].contains("UPDATE_STATUS state 2"), "{b:?}");
         assert!(before_flash(2, 0, None)[0].contains("not answered"));
         // After: same radio, same slot, a measurement build (its start lines).
-        let m = StartLines { rf: Some(("none".into(), "none".into())), bits: Some("-".into()) };
+        let m = StartLines { rf: Some(("none".into(), "none".into())), bits: Some("-".into()), start_seen: true };
         assert!(after_flash(&f, f.mac, 2, 0, Some(&m)).is_empty());
         let a = after_flash(&f, [2, 0, 0, 0, 0, 0xbb], 1, 1, Some(&StartLines::default()));
         assert!(a[0].contains("MAC differs") && a[1].contains("running slot A, before the flash B") && a[2].contains("never a trial") && a[3].contains("not a measurement build"), "{a:?}");

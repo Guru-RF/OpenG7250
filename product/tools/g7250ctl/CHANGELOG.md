@@ -275,7 +275,10 @@ ON8ST accepted 0084-0115 as the answer sheet recommended. In ctl:
     0bb3282; no version string ends in `-measure`). Exit 1 if a check fails (21552fc).
   - `preflight --rf-path` no longer takes the 3b file as the operator's word: the keyed protocols
     wait until fw's start lines since the last start show the file's `encoded` P-RF-2 and P-RF-3
-    and its `chain_a_bit`, and a difference is named (fw/v2-m1 0bb3282; this commit).
+    and its `chain_a_bit`, and a difference is named (fw/v2-m1 0bb3282; 59bdbd1).
+  - From fw-m2's review: update state 2 (rolled back, until the next `UPDATE_ACTIVATE`) no longer
+    blocks the flash check or any protocol; 1 and 3 do (spec aa493bcf). A log with no start entry
+    is named as possibly wrapped; a stored P-RF-2's `t_settle` is named as in force (this commit).
 - **Protocol 4 step 5, the RF-gone decay (0116):** `measure rf3-file` writes P-RF-3 in mode 0
   as its own board data file from the scope's unkey times (spec a4bceb42, 5f440ce2): `t_rf_off`
   is the longest decay + 10 %, and check 4-d tests it plus the `t_settle` in force against

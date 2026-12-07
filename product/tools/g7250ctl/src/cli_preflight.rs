@@ -115,6 +115,7 @@ pub fn run(policy: Policy, target: &Target, rf_path: Option<&Path>, dc_removed: 
         fault_code: state.get(&regs::FAULT_CODE).copied(),
         rf_path,
         start: start.clone(),
+        stored_rf2_settle_us: cal.as_ref().and_then(|s| s.entries.iter().find(|e| e.0 == "P-RF-2")).and_then(|e| pf::rf2_settle_us(&e.1)),
         latch_log,
         dc_removed,
     };
@@ -140,6 +141,9 @@ fn flash_check(step: &FlashStep, before: Option<&pf::Flash>, i: &Identify<'_>, u
             for p in &problems {
                 println!("  - {p}");
             }
+            if i.update_state == 2 {
+                println!("  note: {}", pf::ROLLED_BACK_NOTE);
+            }
             if !problems.is_empty() {
                 return Err((exit::STATUS, format!("do not flash: {} reason(s) above; nothing written", problems.len())));
             }
@@ -156,6 +160,9 @@ fn flash_check(step: &FlashStep, before: Option<&pf::Flash>, i: &Identify<'_>, u
             println!("flash (checklist 4.5, after): running slot {} (before {}), update state {}, start lines {}", slot(i.running_slot), slot(before.running_slot), i.update_state, start.map_or("not read", |l| if l.measurement() { "of a measurement build" } else { "none" }));
             for p in &problems {
                 println!("  - {p}");
+            }
+            if i.update_state == 2 {
+                println!("  note: {}", pf::ROLLED_BACK_NOTE);
             }
             if !problems.is_empty() {
                 return Err((exit::STATUS, format!("the flash of {} is not confirmed: {} reason(s) above", path.display(), problems.len())));
