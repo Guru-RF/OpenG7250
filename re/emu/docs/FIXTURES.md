@@ -248,25 +248,6 @@ answers "fixture not offered: <name>".
 - Limits: Limit: "key" is the bench's choice from the HIS (chain A's key bit with its output enabled); a power cycle
   ends the log.
 
-## `rf.log`
-
-- Arguments: `action` "start", "read" or "stop"; `from` (integer >= 0, default 0).
-- Answer: start `{t_us}`; read and stop `{t_us, count, dropped, from, next, events}`, each event `{t_us, kind, value}`
-  at the moment the image commands the change (the port write or the latch edge), on hw.trace's clock; at most 5000
-  events a page, 100000 kept. A start clears the list and takes the present state as its base (no event for it).
-- Kinds (tb's first tier, 2026-12-06): `key` 1, 0 (as key.log: chain A's latched bit 7 with its output enable low);
-  `tr_lines` 0..15, the T/R lines at their transmit levels as a mask (bit 0 PF4 low, bit 1 PF6 high, bit 2 PC7 high,
-  bit 3 PH11 high; HIS 85 "Keying", PROBABLE), at each change; `tr` 1 when all four are at their transmit levels, 0
-  when all four are at their receive levels (a mixed state keeps the last value); `rf` 1 while key is 1 and the PA
-  drive word (DAC channel 1) is non-zero, 0 when either ends. Several at one command: rf 0 first, then key, tr_lines,
-  tr, then rf 1.
-- Refusals: "action must be start|read|stop, from an integer >= 0"; "emulator not ready".
-- Limits: Limit: no kind `send`: the HIS does not say which T/R line is the rear SEND output (HYPOTHESIS); the bench
-  takes it from `tr_lines` once the radio check names the line. `rf` is an emulator choice (no DUC output to watch:
-  the FPGA bus stays closed; HIS 85 "the drive goes first"). A change the bench makes (dac.force, gpio.force) shows at
-  the image's next command. Not yet: relay (as `relay_word`, the raw latch word), keyed_timeout, standby, ptt_edge,
-  rx_att. A power cycle ends the log. T-EMU-73.
-
 ## `eth.log`
 
 - Arguments: `action` "start", "read" or "stop"; `from` (integer, default 0).
@@ -346,8 +327,8 @@ answers "fixture not offered: <name>".
   value"; the emulator's own text.
 - Limits: Limit: a simulated firmware fault on the output word; trace event `dac_force`. Without hold it is one write
   the image's next latch of that channel replaces; with hold the word stays against later latches (they are kept as
-  the image's own) until `value: null`. The DAC's RESET (PB14 low) clears the outputs at its falling edge only; a
-  word forced while RESET stays low is not held at 0. T-EMU-20, T-EMU-72.
+  the image's own) until `value: null`. The DAC's reset clears the outputs only at the edge that asserts it; a
+  word forced while the reset stays asserted is not held at 0. T-EMU-20, T-EMU-72.
 
 ## `time.advance`
 
@@ -441,37 +422,6 @@ answers "fixture not offered: <name>".
 - Refusals: "on must be true or false, and alone"; "emulator not ready".
 - Limits: Limit: every open of the raw-frame socket fails and it stays closed (an emulator choice; the format says
   only "fails to open"); kept across power cycles, gone with the test's emulator.
-
-## `ch394.mac`
-
-- Arguments: `mac` (12 hex digits, alone; any value, all zeros, all ones and group addresses included), the format's
-  shape (0117).
-- Answer: `{}`.
-- Refusals: "mac: 12 hex digits, alone"; "emulator not ready"; the emulator's own text.
-- Limits: Limit: the chip's own MAC, which SHAR takes at the chip's next reset (RST#, its soft reset, a power-on),
-  kept across power cycles for the test's emulator; the running SHAR is not changed. The endpoint's radio.mac stays
-  the runner's built-in MAC (what the image then uses is for the bench to judge). T-EMU-70.
-
-## `icmp.unreach`
-
-- Arguments: `port` (0..65535), `ip` (a.b.c.d; default hosts[0]'s address, the bench's first host), the format's
-  shape (B11.10).
-- Answer: `{}`.
-- Refusals: "port 0..65535, ip a.b.c.d (default hosts[0])"; "emulator not ready"; the emulator's own text.
-- Limits: Limit: the CH394 model sets UIPR (0x0028..0x002B) to the address, UPORTR (0x002C..0x002D) to the port and
-  IR bit 6 (UNREACH) now, raising INT# where IMR enables it; no datagram is involved. The addresses and the bit are the
-  W5500 register map, which the CH394 follows (his/40); CH394DS1 V1.2 §7.1.7 (GINT UNREACH, UNIP, UNPORT) not yet
-  checked against them. T-EMU-71.
-
-## `vendor.install`
-
-- Arguments: none (format section 4, the reference model's shape).
-- Answer: `{}`.
-- Refusals: "vendor.install takes no arguments"; "emulator not ready".
-- Limits: Limit: a power cycle whose new emulator loads the image as at the run's first start (erased flash, the
-  ELF, any --flash-preload), so no secret is stored and a new first-secret window opens; the old flash's contents and
-  ECC marks are gone, the fixtures' other state (forced inputs, ch394.silent, DHCP) stays as at a power cycle. What
-  the vendor path writes on a real radio beyond that is not modelled. T-EMU-69.
 
 ## `flash.dump`
 
@@ -577,15 +527,55 @@ answers "fixture not offered: <name>".
   SHA256SUMS is missing"; "the store map <f> does not match its SHA256SUMS entry" (all carried_out false).
 - Limits: Limit: the emulator does not interpret the text.
 
-## `insn.count`
+## `vendor.install`
 
-- Diagnostics only (2026-12-06): offered only when the runner runs with `G7250_INSN_LOG` set, so never in a counted
-  run. Not part of the bench interface.
-- Arguments: none.
-- Answer: `{t_us, instructions}`: emulated time (on the agent's time base) and the guest's executed instructions.
-- Refusals: "fixture not offered: insn.count"; "insn.count takes no arguments"; "emulator not ready".
-- Limits: Limit: with `G7250_INSN_LOG` the agent also appends `<unix ms> <emulated us> <instructions>` to that file
-  every 250 ms of host time (raw emulated time, a `# boot` line per emulator start); reads only. T-EMU-68.
+- Arguments: none (format section 4, the reference model's shape).
+- Answer: `{}`.
+- Refusals: "vendor.install takes no arguments"; "emulator not ready".
+- Limits: Limit: a power cycle whose new emulator loads the image as at the run's first start (erased flash, the
+  ELF, any --flash-preload), so no secret is stored and a new first-secret window opens; the old flash's contents and
+  ECC marks are gone, the fixtures' other state (forced inputs, ch394.silent, DHCP) stays as at a power cycle. What
+  the vendor path writes on a real radio beyond that is not modelled. T-EMU-69.
+
+## `ch394.mac`
+
+- Arguments: `mac` (12 hex digits, alone; any value, all zeros, all ones and group addresses included), the format's
+  shape (0117).
+- Answer: `{}`.
+- Refusals: "mac: 12 hex digits, alone"; "emulator not ready"; the emulator's own text.
+- Limits: Limit: the chip's own MAC, which SHAR takes at the chip's next reset (RST#, its soft reset, a power-on),
+  kept across power cycles for the test's emulator; the running SHAR is not changed. The endpoint's radio.mac stays
+  the runner's built-in MAC (what the image then uses is for the bench to judge). T-EMU-70.
+
+## `icmp.unreach`
+
+- Arguments: `port` (0..65535), `ip` (a.b.c.d; default hosts[0]'s address, the bench's first host), the format's
+  shape (B11.10).
+- Answer: `{}`.
+- Refusals: "port 0..65535, ip a.b.c.d (default hosts[0])"; "emulator not ready"; the emulator's own text.
+- Limits: Limit: the CH394 model sets UIPR (0x0028..0x002B) to the address, UPORTR (0x002C..0x002D) to the port and
+  IR bit 6 (UNREACH) now, raising INT# where IMR enables it; no datagram is involved. The addresses and the bit are the
+  W5500 register map, which the CH394 follows (his/40); CH394DS1 V1.2 §7.1.7 (GINT UNREACH, UNIP, UNPORT) not yet
+  checked against them. T-EMU-71.
+
+## `rf.log`
+
+- Arguments: `action` "start", "read" or "stop"; `from` (integer >= 0, default 0).
+- Answer: start `{t_us}`; read and stop `{t_us, count, dropped, from, next, events}`, each event `{t_us, kind, value}`
+  at the moment the image commands the change (the port write or the latch edge), on hw.trace's clock; at most 5000
+  events a page, 100000 kept. A start clears the list and takes the present state as its base (no event for it).
+- Kinds (tb's first tier, 2026-12-06): `key` 1, 0 (as key.log: chain A's latched bit 7 with its output enable low);
+  `tr_lines` 0..15, the four T/R lines as a mask, one bit per line in the order of the cleared HIS's keying
+  sequence (HIS 85 "Keying", PROBABLE), a bit set while its line is at its transmit level, at each change; `tr` 1
+  when all four are at their transmit levels, 0 when all four are at their receive levels (a mixed state keeps the
+  last value); `rf` 1 while key is 1 and the PA drive word is non-zero, 0 when either ends. Several at one command:
+  rf 0 first, then key, tr_lines, tr, then rf 1.
+- Refusals: "action must be start|read|stop, from an integer >= 0"; "emulator not ready".
+- Limits: Limit: no kind `send`: the HIS does not say which T/R line is the rear SEND output (HYPOTHESIS); the bench
+  takes it from `tr_lines` once the radio check names the line. `rf` is an emulator choice (no DUC output to watch:
+  the FPGA bus stays closed; HIS 85 "the drive goes first"). A change the bench makes (dac.force, gpio.force) shows at
+  the image's next command. Not yet: relay (as `relay_word`, the raw latch word), keyed_timeout, standby, ptt_edge,
+  rx_att. A power cycle ends the log. T-EMU-73.
 
 ## `log.corrupt`
 
@@ -595,6 +585,16 @@ answers "fixture not offered: <name>".
   emulator's own text.
 - Limits: Limit: offered only with `G7250_LOG_RING` (not in the endpoint); one bit of the entry's first text word
   flips at the next MCU reset, once; a power cycle drops it; a change of the firmware's log layout makes it wrong.
+
+## Diagnostics: `insn.count` (only with G7250_INSN_LOG, never offered in a counted run)
+
+- Diagnostics only (2026-12-06): offered only when the runner runs with `G7250_INSN_LOG` set, so never in a counted
+  run. Not part of the bench interface.
+- Arguments: none.
+- Answer: `{t_us, instructions}`: emulated time (on the agent's time base) and the guest's executed instructions.
+- Refusals: "fixture not offered: insn.count"; "insn.count takes no arguments"; "emulator not ready".
+- Limits: Limit: with `G7250_INSN_LOG` the agent also appends `<unix ms> <emulated us> <instructions>` to that file
+  every 250 ms of host time (raw emulated time, a `# boot` line per emulator start); reads only. T-EMU-68.
 
 ## Not modelled in every run
 
