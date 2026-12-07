@@ -533,3 +533,20 @@ fn a_measurement_build_takes_its_relays_from_0_7_s_encoded_pair_and_a_release_fr
         }
     }
 }
+
+#[test]
+fn a_measurement_build_reads_non_zero_in_discovery_byte_23_whatever_fw_beta() {
+    // 0105 addendum (spec 9742786a): a measurement build is shown by discovery byte 23 non-zero
+    // and by its start lines (provisional_rf::start_lines). Byte 23 is Identity::beta
+    // (proto discovery.rs), set once, in main.rs: a release with FW_BETA false must still give a
+    // measurement build a non-zero byte 23.
+    let src = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap();
+    assert!(src.contains("beta: FW_BETA || cfg!(feature = \"measurement\"),"), "byte 23 from FW_BETA or the measurement feature");
+    assert_eq!(src.matches("discovery::Identity {").count(), 1, "one discovery identity");
+    for e in std::fs::read_dir(firmware_root().join("board/app/src")).unwrap() {
+        let f = e.unwrap().path();
+        if f.file_name().is_some_and(|n| n != "main.rs") && f.extension().is_some_and(|x| x == "rs") {
+            assert!(!std::fs::read_to_string(&f).unwrap().contains("discovery::Identity {"), "{} makes no discovery identity", f.display());
+        }
+    }
+}

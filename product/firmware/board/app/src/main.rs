@@ -303,7 +303,9 @@ async fn main(spawner: Spawner) {
 
     spawner.spawn(watchdog(wd).unwrap());
 
-    let id = g7250_proto::discovery::Identity { mac: [0; 6], fw_major: FW_MAJOR, fw_minor: FW_MINOR, beta: FW_BETA, num_ddc: 1 };
+    // Discovery byte 23 (B3.5): non-zero on a beta build, and on a measurement build whatever
+    // FW_BETA (0105 addendum: byte 23 and the start lines show a measurement build).
+    let id = g7250_proto::discovery::Identity { mac: [0; 6], fw_major: FW_MAJOR, fw_minor: FW_MINOR, beta: FW_BETA || cfg!(feature = "measurement"), num_ddc: 1 };
     let pins = net::NetPins { spi: p.SPI6, sck: p.PG13, mosi: p.PG14, miso: p.PG12, cs: p.PG15, rst: p.PB5, rx_dma: p.BDMA_CH0, tx_dma: p.BDMA_CH1, int: p.PC13, int_exti: p.EXTI13 };
     // In a static, not in the network task's future (once.rs; board/check-stack.py).
     static MGMT: once::Once<mgmt_init::MgmtInit> = once::Once::new();
