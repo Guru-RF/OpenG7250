@@ -4,7 +4,7 @@ Spec `spec/draft` at `324a44dd`, HIS `069ea0b`. Target: the minimum environment 
 
 | Scope | host | emulator | needs-radio |
 |---|---|---|---|
-| v1.0 | 204 | 250 | 114 |
+| v1.0 | 204 | 251 | 114 |
 | after-G6 | 20 | 8 | 0 |
 | not-v1.0 | 1 | 4 | 0 |
 | from-M2 | 0 | 1 | 0 |
@@ -611,6 +611,7 @@ Spec `spec/draft` at `324a44dd`, HIS `069ea0b`. Target: the minimum environment 
 | T-B10-L09 | v1.0 | emulator | host |  | hw.observe |  | B8.4, Table B8-2, A3.6, HIS 85 | TX frozen: `TX_MODE_CLASS`, `KEYED_TIMEOUT`, `LIMIT_TX_TIME` and `LIMIT_FWD_POWER` writes are answered as in Table B8-2 (accepted values, `BAD_VALUE`, `LOOSER_LIMIT`, 0 = back to the persistent value) and are reset at the session end; none moves a pin of the RF section. |
 | T-EMU-IDLE | v1.0 | emulator | host |  | time.advance |  | B11 | Information for the emulator's idle analysis, not judged: with no session and no traffic, GET_STATS (all counters) before and after 60 s of radio time (time.advance), with the emulated t_us before and after and the wall time. |
 | T-B2-L01 | v1.0 | emulator |  |  | sock.log, power.cycle |  | B2.3, Table B2-2, 0053 | Socket buffers from the CH394 register-write log of a cold start (sock.log with writes; fw's proposal B2.3-m): both sizes of every socket are written before its first OPEN, the sizes per local port are those of Table B2-2, every size is 0, 1, 2, 4, 8 or 16 KB and each direction sums to 16 KB, and no size is written again through a session start and stop and a management request. |
+| T-B2-L02 | v1.0 | emulator |  |  | sock.log, power.cycle |  | B2.3, Table B2-1, 0008, 0017, A1.11, 0041 | Socket budget (fw's proposal B2.3-l): with P2 up exactly 8 sockets are open, in UDP mode, one per local port of Table B2-1 (none on 1028 or 1036 and up); the only other openings are the management socket on port 68 during a borrow of at most 2 s and socket 0 in MACRAW; no ninth socket and no second on a port; a General packet with non-default ports moves no socket. |
 | T-B6-L01 | v1.0 | emulator | host |  | hw.trace |  | B6.1, 0042, HIS 80 | FPGA bus ([HIS] HIS 80) during a session: no command 0x05, 0x06, 0x09 or 0x0A; a 0x01 frame only with the RF section in the safe state (B6.1; 0042); D0-D7 back to outputs only after STB is low. Needs hw.trace with PE0-PE10. |
 | T-B10-L11 | v1.0 | emulator | host |  | hw.observe, power.cycle, net.hosts |  | A3.6, A3.6a, B10, 0029, 0031, 0032, HIS 85 | TX frozen: the HIS 85 safe state is held, traced from power-on, through idle, a session with PTT held, a takeover, a watchdog standby and a power cycle: no T/R line leaves its RX level, chain A bit 7 is never set, bias channels 2, 7, 8 are never non-zero, the ATU latches and the codec are untouched. |
 

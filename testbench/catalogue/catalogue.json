@@ -12621,6 +12621,32 @@
    "pending": []
   },
   {
+   "id": "T-B2-L02",
+   "origin": "testbench",
+   "part": "A-B",
+   "title": "Socket budget (fw's proposal B2.3-l): with P2 up exactly 8 sockets are open, in UDP mode, one per local port of Table B2-1 (none on 1028 or 1036 and up); the only other openings are the management socket on port 68 during a borrow of at most 2 s and socket 0 in MACRAW; no ninth socket and no second on a port; a General packet with non-default ports moves no socket.",
+   "reqs": [
+    "B2.3",
+    "Table B2-1",
+    "0008",
+    "0017",
+    "A1.11",
+    "0041"
+   ],
+   "needs": [
+    "sock.log",
+    "power.cycle"
+   ],
+   "notes": [
+    "emulator only: needs sock.log with writes (emu 6918e639)"
+   ],
+   "scope": "v1.0",
+   "target": "emulator",
+   "also": [],
+   "tx_part": false,
+   "pending": []
+  },
+  {
    "id": "T-B6-L01",
    "origin": "testbench",
    "part": "A-B",

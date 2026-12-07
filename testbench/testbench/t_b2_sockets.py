@@ -1,8 +1,11 @@
 """B2.3 "Socket budget" on the emulator, from the CH394 model's register-write log (sock.log with writes: true, emu
-6918e639; fw's bench proposal B2.3-m, 7 Dec 2026).
+6918e639; fw's bench proposals B2.3-m and B2.3-l, 7 Dec 2026).
 
 T-B2-L01 (B2.3-m): the buffer sizes of Table B2-2 are written at bring-up, before each socket's first OPEN, hold the
 table's values per local port, are 0 or powers of two and sum to 16 KB each way, and none is written again later in the run.
+T-B2-L02 (B2.3-l): once P2 is up exactly the eight sockets of Table B2-1 are open, in UDP mode, one per local port; the only
+other openings are the management socket on port 68 during a DHCP borrow (at most 2 s) and socket 0 in MACRAW for a
+link-local probe; a General packet with non-default ports moves no socket.
 
 WRITE entries: {t_us, socket, action "WRITE", reg "mr"|"port"|"rxbuf"|"txbuf", value, boot}, rxbuf and txbuf in KB, mr the
 raw byte, port the 16-bit value; OPEN and CLOSE entries {t_us, socket, action, port, mode, mr, boot}, an OPEN also rxbuf and
@@ -15,6 +18,11 @@ from .core import Ctx, test
 # Table B2-2: local port -> (receive KB, transmit KB)
 BUFFERS = {1024: (1, 1), 1025: (2, 1), 1026: (1, 0), 1027: (4, 2), 1029: (4, 0), 1035: (0, 8), 7250: (2, 2), 7251: (2, 2)}
 SIZES = {0, 1, 2, 4, 8, 16}
+PORTS = sorted(BUFFERS)  # Table B2-1: the eight local ports, none on 1028 or 1036 and up
+BORROW_S = 2.0  # A1.11 "Bound on a borrow"
+# a General packet naming non-default ports: bytes 5, 9, 15, 17 and 29 (the DDC-specific, High Priority, DUC0 I&Q, DDC0 I&Q
+# and register-map ports; [P2] General packet)
+MOVED = {5: 2000, 9: 2002, 15: 2004, 17: 2005, 29: 2006}
 
 
 def last_boot(entries: list[dict]) -> list[dict]:
@@ -23,6 +31,16 @@ def last_boot(entries: list[dict]) -> list[dict]:
         last = max(e.get("boot", 0) for e in entries)
         entries = [e for e in entries if e.get("boot", 0) == last]
     return sorted(entries, key=lambda e: e.get("t_us", 0))
+
+
+def is_udp(e: dict) -> bool:
+    mode = str(e.get("mode", "")).upper()
+    return "UDP" in mode if mode else (e.get("mr", -1) & 0x0F) == 2
+
+
+def is_macraw(e: dict) -> bool:
+    mode = str(e.get("mode", "")).upper()
+    return "MACRAW" in mode if mode else (e.get("mr", -1) & 0x0F) == 4
 
 
 def first_opens(entries: list[dict]) -> dict[int, dict]:
@@ -83,6 +101,69 @@ def judge_buffers(entries: list[dict]) -> list[tuple[str, bool, str]]:
     return res
 
 
+def open_sockets(entries: list[dict]) -> tuple[dict[int, dict], list[str]]:
+    """Replay the OPEN and CLOSE entries of one boot: (socket -> its OPEN entry while open at the end, the problems met: a
+    second socket on a port, more than eight sockets open at once)."""
+    state: dict[int, dict] = {}
+    problems: list[str] = []
+    for e in last_boot(entries):
+        act, s = str(e.get("action", "")).upper(), e.get("socket")
+        if act == "OPEN":
+            state[s] = e
+            ports = [o.get("port") for o in state.values() if is_udp(o)]
+            if e.get("port") is not None and is_udp(e) and ports.count(e["port"]) > 1:
+                problems.append(f"{e['t_us']}: a second socket on port {e['port']}")
+            if len(state) > 8:
+                problems.append(f"{e['t_us']}: {len(state)} sockets open")
+        elif act == "CLOSE":
+            state.pop(s, None)
+    return state, problems
+
+
+def other_openings(entries: list[dict]) -> list[dict]:
+    """Every OPEN in the boot that is not one of Table B2-1's UDP ports."""
+    return [e for e in last_boot(entries)
+            if str(e.get("action", "")).upper() == "OPEN" and not (is_udp(e) and e.get("port") in BUFFERS)]
+
+
+def judge_budget(entries: list[dict]) -> list[tuple[str, bool, str]]:
+    from .t_mgmt import mgmt_borrows
+    entries = last_boot(entries)
+    state, problems = open_sockets(entries)
+    ports = sorted(o.get("port") for o in state.values())
+    res: list[tuple[str, bool, str]] = []
+    res.append(("with P2 up exactly 8 sockets are open, in UDP mode, one per local port of Table B2-1 (none on 1028 or 1036 and up)",
+                len(state) == 8 and all(is_udp(o) for o in state.values()) and ports == PORTS,
+                f"open at the end: {dict(sorted((s, (o.get('port'), o.get('mode'), o.get('mr'))) for s, o in state.items()))}"))
+    mgmt = {o["socket"] for o in entries if str(o.get("action", "")).upper() == "OPEN" and o.get("port") == 7251}
+    extra = other_openings(entries)
+    bad = [(e["t_us"], e["socket"], e.get("port"), e.get("mode")) for e in extra
+           if not ((e.get("port") == 68 and e["socket"] in mgmt and is_udp(e)) or (e["socket"] == 0 and is_macraw(e)))]
+    res.append(("only two other openings: the management socket on port 68 and socket 0 in MACRAW", not bad,
+                f"{len(extra)} other openings; not one of the two (t_us, socket, port, mode): {bad}"))
+    _, borrows = mgmt_borrows(entries)
+    long = [round((b - a) / 1e6, 3) for a, b in borrows if b - a > BORROW_S * 1e6]
+    res.append((f"a borrow of the management socket lasts at most {BORROW_S:g} s", not long,
+                f"borrows longer (s): {long}; {len(borrows)} borrows"))
+    res.append(("no ninth socket and no second socket on any port", not problems, f"{problems}"))
+    return res
+
+
+def moved_after(entries: list[dict], t_us: int) -> list[dict]:
+    """After t_us: a write of a socket's port register or an OPEN on a port that is not one of Table B2-1's or the borrow's 68
+    (a General packet's non-default ports must move no socket; a borrow writes 68 and 7251 and is no move)."""
+    allowed = set(BUFFERS) | {68}
+    out = []
+    for e in last_boot(entries):
+        if e.get("t_us", 0) <= t_us:
+            continue
+        act = str(e.get("action", "")).upper()
+        if (act == "WRITE" and e.get("reg") == "port" and e.get("value") not in allowed) or \
+                (act == "OPEN" and e.get("port") not in allowed):
+            out.append(e)
+    return out
+
+
 def need_log(ctx: Ctx):
     for f in ("sock.log", "power.cycle"):
         ctx.need(f)
@@ -116,3 +197,41 @@ def t_b2_l01(ctx: Ctx):
         ctx.check(name, ok, detail)
     ctx.part("a Set IP and a DHCP renewal after the bring-up are not run here (no size is written again through them: "
              "judged only through the session and the management request); Set IP is T-B3-25's, a renewal T-A1-98's")
+
+
+@test("T-B2-L02")
+def t_b2_l02(ctx: Ctx):
+    """B2.3 "Socket budget" (0008, 0017; fw's proposal B2.3-l): once P2 is up exactly the eight sockets of Table B2-1 are
+    open, in UDP mode, one per local port; the only other openings are the management socket on port 68 during a borrow of
+    at most 2 s and socket 0 in MACRAW for a link-local probe; a General packet with non-default ports (B2.3, T-B7-03) moves
+    no socket: no write to a socket's port register and no OPEN after it."""
+    from .mgmt import Mgmt, stats
+    from .p2 import PORT_DISC, Host, general, wait_reachable
+    from .t_mgmt import sock_log_read
+    need_log(ctx)
+    ctx.fixture("sock.log", action="start", writes=True)
+    try:
+        ctx.fixture("power.cycle")
+        wait_reachable(ctx, "power-on (B2.3-l)")
+        with Host(ctx.net) as h:
+            h.start()
+            h.drain(0.3)
+            with Mgmt(ctx.net) as c:
+                ctx.got(stats(c), "GET_STATS")
+            t_mark = int((ctx.fixture("hw.observe") or {}).get("t_us", 0)) if "hw.observe" in ctx.endpoint.get("fixtures", []) else None
+            h.send(PORT_DISC, general(ports=MOVED))
+            h.keepalive()
+            h.drain(0.4)
+            h.stop()
+        entries = sock_log_read(ctx)
+    finally:
+        ctx.fixture("sock.log", action="stop")
+    for name, ok, detail in judge_budget(entries):
+        ctx.check(name, ok, detail)
+    if t_mark is None:
+        ctx.part("a General packet with non-default ports moves no socket: not judged, no hw.observe clock for the moment it was sent")
+    else:
+        ctx.eq("a General packet with non-default ports (bytes 5, 9, 15, 17, 29): no socket's port written, none opened on them",
+               moved_after(entries, t_mark), [])
+    ctx.part("the link-local probe's MACRAW and a borrow appear only where the radio held no lease at the bring-up (the lane's DHCP "
+             "server answers or not); the check on them holds for what the log shows")

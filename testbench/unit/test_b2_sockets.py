@@ -1,5 +1,5 @@
-"""T-B2-L01 (B2.3-m, socket buffers, from emu's sock.log with writes, 6918e639): the judging of one boot's entries and
-the test against a fake log. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
+"""T-B2-L01 and T-B2-L02 (B2.3 socket budget, from emu's sock.log with writes, 6918e639): the judging of one boot's entries and
+the two tests against a fake log. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
 import copy
 import unittest
 from unittest import mock
@@ -22,6 +22,16 @@ def boot_entries(boot=2, t0=1000):
                     "boot": boot})
         t += 10
     return out
+
+
+def borrow(start, length_us, boot=2):
+    """The management socket (7) on port 68 for length_us: CLOSE, port write, OPEN 68, then CLOSE and OPEN 7251 again."""
+    return [{"t_us": start, "socket": 7, "action": "CLOSE", "port": 7251, "mode": "UDP", "mr": 2, "boot": boot},
+            {"t_us": start + 5, "socket": 7, "action": "WRITE", "reg": "port", "value": 68, "boot": boot},
+            {"t_us": start + 10, "socket": 7, "action": "OPEN", "port": 68, "mode": "UDP", "mr": 2, "boot": boot},
+            {"t_us": start + length_us, "socket": 7, "action": "CLOSE", "port": 68, "mode": "UDP", "mr": 2, "boot": boot},
+            {"t_us": start + length_us + 5, "socket": 7, "action": "WRITE", "reg": "port", "value": 7251, "boot": boot},
+            {"t_us": start + length_us + 10, "socket": 7, "action": "OPEN", "port": 7251, "mode": "UDP", "mr": 2, "boot": boot}]
 
 
 def verdicts(res):
@@ -75,6 +85,48 @@ class Buffers(unittest.TestCase):
         self.assertFalse(all(ok for _, ok, _ in B.judge_buffers([])))
 
 
+class Budget(unittest.TestCase):
+    def test_eight_sockets_and_a_borrow_of_1_8_s(self):
+        res = B.judge_budget(boot_entries() + borrow(50_000, 1_800_000))
+        self.assertEqual([n for n, ok, d in res if not ok], [])
+
+    def test_a_borrow_of_2_5_s_fails(self):
+        v = verdicts(B.judge_budget(boot_entries() + borrow(50_000, 2_500_000)))
+        self.assertFalse(v["a borrow of the management socket lasts at most 2 s"])
+
+    def test_a_ninth_socket_on_port_1028(self):
+        e = boot_entries() + [{"t_us": 60_000, "socket": 3, "action": "CLOSE", "port": 1027, "mode": "UDP", "mr": 2, "boot": 2},
+                              {"t_us": 60_010, "socket": 3, "action": "OPEN", "port": 1028, "mode": "UDP", "mr": 2, "boot": 2}]
+        v = verdicts(B.judge_budget(e))
+        self.assertFalse(v["with P2 up exactly 8 sockets are open, in UDP mode, one per local port of Table B2-1 (none on 1028 or 1036 and up)"])
+        self.assertFalse(v["only two other openings: the management socket on port 68 and socket 0 in MACRAW"])
+
+    def test_a_second_socket_on_a_port(self):
+        e = boot_entries() + [{"t_us": 60_000, "socket": 3, "action": "OPEN", "port": 7250, "mode": "UDP", "mr": 2, "boot": 2}]
+        self.assertFalse(verdicts(B.judge_budget(e))["no ninth socket and no second socket on any port"])
+
+    def test_socket_0_in_macraw_is_allowed_and_is_no_udp_socket(self):
+        e = boot_entries()
+        e = [x for x in e if not (x["socket"] == 0 and x.get("action") == "OPEN")]
+        macraw = [{"t_us": 10, "socket": 0, "action": "OPEN", "port": 0, "mode": "MACRAW", "mr": 4, "boot": 2},
+                  {"t_us": 20, "socket": 0, "action": "CLOSE", "port": 0, "mode": "MACRAW", "mr": 4, "boot": 2}]
+        udp0 = [{"t_us": 900, "socket": 0, "action": "OPEN", "port": 1024, "mode": "UDP", "mr": 2, "boot": 2}]
+        v = verdicts(B.judge_budget(macraw + e + udp0))
+        self.assertTrue(v["only two other openings: the management socket on port 68 and socket 0 in MACRAW"])
+
+    def test_the_mode_from_the_raw_byte_where_no_name_is_given(self):
+        self.assertTrue(B.is_udp({"mr": 2}))
+        self.assertTrue(B.is_macraw({"mr": 0x44}))
+        self.assertFalse(B.is_udp({"mr": 1}))
+
+    def test_a_port_moved_by_a_general_packet(self):
+        e = boot_entries() + borrow(50_000, 1_800_000)
+        self.assertEqual(B.moved_after(e, 40_000), [])  # a borrow writes 68 and 7251: no move
+        e += [{"t_us": 70_000, "socket": 4, "action": "WRITE", "reg": "port", "value": 2004, "boot": 2}]
+        self.assertEqual([x["value"] for x in B.moved_after(e, 40_000)], [2004])
+        self.assertEqual(B.moved_after(e, 80_000), [])
+
+
 class Tests(unittest.TestCase):
     def run_test(self, fn, entries, fixtures=("sock.log", "power.cycle", "hw.observe")):
         ctx = core.Ctx({"radio": {"ip": "127.0.0.1"}, "fixtures": list(fixtures)})
@@ -111,6 +163,19 @@ class Tests(unittest.TestCase):
     def test_l01_without_writes_in_the_log_is_no_pass(self):
         ctx, _ = self.run_test(B.t_b2_l01, [x for x in boot_entries() if x["action"] != "WRITE"])
         self.assertIn("sock.log holds WRITE entries of the last boot", [c["name"] for c in ctx.checks if not c["ok"]])
+
+    def test_l02_passes_on_a_clean_log(self):
+        ctx, _ = self.run_test(B.t_b2_l02, boot_entries() + borrow(10_000, 1_800_000))
+        self.assertEqual([c["name"] for c in ctx.checks if not c["ok"]], [])
+
+    def test_l02_fails_when_a_general_packet_moved_a_port(self):
+        e = boot_entries() + [{"t_us": 50_000, "socket": 2, "action": "WRITE", "reg": "port", "value": 2002, "boot": 2}]
+        ctx, _ = self.run_test(B.t_b2_l02, e)
+        self.assertEqual(len([c for c in ctx.checks if not c["ok"]]), 1)
+
+    def test_l02_without_a_clock_names_a_part(self):
+        ctx, _ = self.run_test(B.t_b2_l02, boot_entries(), fixtures=("sock.log", "power.cycle"))
+        self.assertTrue(any("not judged, no hw.observe clock" in p for p in ctx.parts), ctx.parts)
 
     def test_without_sock_log_or_power_cycle_a_skip(self):
         for missing in ("sock.log", "power.cycle"):

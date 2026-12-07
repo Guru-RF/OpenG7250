@@ -435,6 +435,7 @@ LOCK = {"scope": "v1.0", "target": "emulator", "also": ["host"], "tx_part": Fals
 # Bench tests that are not about the TX lock: the emulator only, no TX part (a CH394 observation the model has no register file for)
 BENCH_OVERRIDES = {
     "T-B2-L01": {"also": [], "notes": ["emulator only: needs sock.log with writes (emu 6918e639)"]},
+    "T-B2-L02": {"also": [], "notes": ["emulator only: needs sock.log with writes (emu 6918e639)"]},
 }
 BENCH_TESTS = [
     # Kept where the spec has no test of its own; the other T1 locked tests are now spec tests:
@@ -463,6 +464,10 @@ BENCH_TESTS = [
      "both sizes of every socket are written before its first OPEN, the sizes per local port are those of Table B2-2, every "
      "size is 0, 1, 2, 4, 8 or 16 KB and each direction sums to 16 KB, and no size is written again through a session start "
      "and stop and a management request.", ["B2.3", "Table B2-2", "0053"], ["sock.log", "power.cycle"]),
+    ("T-B2-L02", "Socket budget (fw's proposal B2.3-l): with P2 up exactly 8 sockets are open, in UDP mode, one per local port of "
+     "Table B2-1 (none on 1028 or 1036 and up); the only other openings are the management socket on port 68 during a borrow of "
+     "at most 2 s and socket 0 in MACRAW; no ninth socket and no second on a port; a General packet with non-default ports moves "
+     "no socket.", ["B2.3", "Table B2-1", "0008", "0017", "A1.11", "0041"], ["sock.log", "power.cycle"]),
     ("T-B6-L01", "FPGA bus ([HIS] HIS 80) during a session: no command 0x05, 0x06, 0x09 or 0x0A; a "
      "0x01 frame only with the RF section in the safe state (B6.1; 0042); D0-D7 back to outputs "
      "only after STB is low. Needs hw.trace with PE0-PE10.", ["B6.1", "0042", "HIS 80"], ["hw.trace"]),
