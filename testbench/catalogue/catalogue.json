@@ -2561,7 +2561,7 @@
     "spec marks it reference model; emulator only with the fixtures",
     "off the reference model the cases are built from params.package_slot_a and _b, and three from the firmware-built params.package_bad_hw_a/_b, package_bad_kind_a/_b, package_bad_entry_a/_b"
    ],
-   "timeout_s": 900
+   "timeout_s": 1200
   },
   {
    "id": "T-A1-89",

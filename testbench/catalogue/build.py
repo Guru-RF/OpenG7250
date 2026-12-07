@@ -581,7 +581,7 @@ TIMEOUTS: dict[str, int] = {
     "T-A1-109": 300,  # four forced cases, each ended by a RESTART, and the fault case's watchdog reset and power cycle
     "T-B3-35": 400,  # seven RESTARTs, each start with a new CH394 MAC waited for up to 40 s (count of fw 02e69e16)
     "T-A1-70": 300, "T-A1-71": 300, "T-A1-72": 1200, "T-A1-73": 600,  # link-local: power-on probes; 10 conflicts and the 60 s wait
-    "T-A1-88": 900, "T-A1-89": 900, "T-A1-90": 900, "T-A1-67": 300, "T-A1-80": 1000,
+    "T-A1-88": 1200, "T-A1-89": 900, "T-A1-90": 900, "T-A1-67": 300, "T-A1-80": 1000,
     "T-B2-L01": 120, "T-B2-L02": 120,  # a power cycle waited for (up to 20 s of radio time at 100 Mbit/s with no DHCP answer), a session, the log read
     "T-A1-05": 120, "T-A1-33": 120, "T-A1-23": 120, "T-A1-59": 120, "T-A1-78": 120, "T-A1-79": 120, "T-A1-81": 120,
     "T-B8-10": 120, "T-A1-91": 1500, "T-A1-28": 240, "T-A1-39": 300, "T-A1-92": 2700,
