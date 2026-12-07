@@ -6,7 +6,7 @@ import hashlib
 import os
 
 from .core import Ctx, RadioClock, test
-from .mgmt import FLASH_WINDOW_S, Mgmt, parse_stats, req_retransmit, send_retransmit, signed, tlv
+from .mgmt import CMD, FLASH_WINDOW_S, Mgmt, authed_retransmit, build, parse_stats, req_retransmit, send_retransmit, signed, tlv
 from .p2 import wait_reachable
 from .t_store import first_secret, get_config, has, vendor_install
 from .t_update import secret, updating
@@ -51,9 +51,14 @@ def no_secret(ctx, label: str):
             return False
         n0, up0, conf0 = counted(c), int.from_bytes(t.get(16, b"\0\0\0\0"), "big"), get_config(c)
         got = []
-        for cmd, p in auth_yes():  # one datagram each, a wait of 1 s: each 32 the bench sees is one the radio sent
-            got.append((cmd, "with a trailer", st_of(c.authed(cmd, os.urandom(32), p, timeout=1.0))))
-            got.append((cmd, "without one", st_of(c.req(cmd, p, timeout=1.0))))
+        # each request as a host sends it (A1.4: the same bytes, so the same id, every 500 ms, up to 5 times): the DHCP
+        # client borrows the management socket for up to 2 s at each exchange and a request that arrives then is lost by
+        # design (A1.2, A1.11 "Bound on a borrow", 0041; fw and emu, 7 Dec: three of 68 sent once were dropped that way).
+        # A retransmission of a request the radio already answered is answered from its stored reply, so each 32 is
+        # counted once
+        for cmd, p in auth_yes():
+            got.append((cmd, "with a trailer", st_of(authed_retransmit(c, cmd, os.urandom(32), p, window=3.0))))
+            got.append((cmd, "without one", st_of(send_retransmit(c, build(CMD[cmd], p, c.next_id()), 3.0, cmd))))
         ctx.all_of(f"{label}: every command marked yes gets 32, with and without an HMAC trailer ({len(got)} requests, never 34)",
                    got, lambda x: x[2] == 32)
         t = identify(c)
