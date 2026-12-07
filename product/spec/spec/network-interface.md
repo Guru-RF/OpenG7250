@@ -2654,7 +2654,9 @@ B3.9 **Other port-1024 commands.**
   MUST keep the netmask in use if the new address is a host address of that subnet, and
   otherwise use 255.255.255.0; it MUST keep the gateway if it lies inside the resulting subnet,
   and otherwise clear it. 0.0.0.0 selects DHCP (A1.11), which brings its own netmask and
-  gateway. The values applied are logged (A1.7). Risk stated in 0008 S7, as
+  gateway. The values applied (the address, the netmask and the gateway in force after the
+  Set IP, also when the netmask or gateway is unchanged) are logged (A1.7), in one entry or in
+  several written for that Set IP; no entry shape is fixed. Risk stated in 0008 S7, as
   narrowed by 0022 §70: any host on the same link (limited broadcast) or in the same subnet
   that knows the MAC can change the address and so cut a running session; a host behind a
   router cannot; none can key the radio.

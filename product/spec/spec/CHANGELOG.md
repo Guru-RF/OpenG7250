@@ -7,6 +7,9 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B3.9 "Netmask and gateway after Set IP": the values applied (address, netmask and gateway in force
+  after the Set IP, also when unchanged) are logged in one entry or in several written for that
+  Set IP; no entry shape is fixed (tb's question on T-B3-34, fw's two entries) (2026-12-07).
 - B11.10 and Table M-6 `icmp_unreach`: "the owner's port" is the owner's source port (A2.2) and
   the register destination it set (B8.1); an ICMP port unreachable for a stream destination port
   or another host is not counted or logged under this rule (fw's reading) (2026-12-06).
