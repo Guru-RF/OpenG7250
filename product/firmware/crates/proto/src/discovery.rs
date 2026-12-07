@@ -83,6 +83,13 @@ pub enum Status {
     InUse = 0x03,
 }
 
+/// B3.4, B3.1: byte 4 is 0x03 when the radio is running for another host than the asker's, and
+/// also while level 2 is active (0003, Resolved; Annex X2 C8); 0x02 otherwise. The board passes
+/// `level2_active` false: there is no level 2 before gate G6.
+pub fn status(running_for_another_host: bool, level2_active: bool) -> Status {
+    if running_for_another_host || level2_active { Status::InUse } else { Status::Available }
+}
+
 /// Build the 60-byte reply of Table B3-1.
 pub fn reply(id: &Identity, status: Status) -> [u8; REPLY_LEN] {
     let mut r = [0u8; REPLY_LEN];
@@ -126,6 +133,15 @@ mod tests {
         assert_eq!(r[23], 0);
         assert!(r[24..].iter().all(|&b| b == 0));
         assert_eq!(reply(&id(), Status::InUse)[4], 0x03);
+    }
+
+    #[test]
+    fn status_is_0x03_for_another_host_or_while_level_2_is_active() {
+        // B3.4 and B3.1 (gap rows B3.1-b, B3.4-c): level 2 active answers 0x03 whoever asks, running or not.
+        assert_eq!(reply(&id(), status(false, false))[4], 0x02);
+        assert_eq!(reply(&id(), status(true, false))[4], 0x03);
+        assert_eq!(reply(&id(), status(false, true))[4], 0x03);
+        assert_eq!(reply(&id(), status(true, true))[4], 0x03);
     }
 
     #[test]

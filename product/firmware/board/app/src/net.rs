@@ -991,8 +991,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 match discovery::classify(&rx[..d.len], d.src_port) {
                     Port1024::Discovery => {
                         if limit.allow(d.src_ip, d.src_port, now) {
-                            // Byte 4: 0x03 while running for another host (B3.4).
-                            let st = if p2.discovery_from((d.src_ip, d.src_port)) { Status::InUse } else { Status::Available };
+                            // Byte 4: 0x03 while running for another host, or while level 2 is
+                            // active (B3.4, B3.1); there is no level 2 before gate G6.
+                            let st = discovery::status(p2.discovery_from((d.src_ip, d.src_port)), false);
                             let r = discovery::reply(&id, st);
                             if chip.udp_send(SOCK_DISCOVERY, d.src_ip, d.src_port, &r).is_ok() {
                                 answered = answered.wrapping_add(1);
