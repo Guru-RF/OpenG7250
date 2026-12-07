@@ -432,6 +432,10 @@ OVERRIDES: dict[str, dict] = {
 # The expected reject reason for an arm is the spec as written (TX_NOT_IMPLEMENTED, B10.2 item
 # 3) until finding SF-01 is decided; the test takes it as a parameter.
 LOCK = {"scope": "v1.0", "target": "emulator", "also": ["host"], "tx_part": False, "pending": []}
+# Bench tests that are not about the TX lock: the emulator only, no TX part (a CH394 observation the model has no register file for)
+BENCH_OVERRIDES = {
+    "T-B2-L01": {"also": [], "notes": ["emulator only: needs sock.log with writes (emu 6918e639)"]},
+}
 BENCH_TESTS = [
     # Kept where the spec has no test of its own; the other T1 locked tests are now spec tests:
     # L02, L06 -> T-B10-41; L03 -> T-B10-03; L04, L05, L08, L12 -> T-B10-42; L10 -> T-A1-63.
@@ -455,6 +459,10 @@ BENCH_TESTS = [
     ("T-EMU-IDLE", "Information for the emulator's idle analysis, not judged: with no session and no "
      "traffic, GET_STATS (all counters) before and after 60 s of radio time (time.advance), with "
      "the emulated t_us before and after and the wall time.", ["B11"], ["time.advance"]),
+    ("T-B2-L01", "Socket buffers from the CH394 register-write log of a cold start (sock.log with writes; fw's proposal B2.3-m): "
+     "both sizes of every socket are written before its first OPEN, the sizes per local port are those of Table B2-2, every "
+     "size is 0, 1, 2, 4, 8 or 16 KB and each direction sums to 16 KB, and no size is written again through a session start "
+     "and stop and a management request.", ["B2.3", "Table B2-2", "0053"], ["sock.log", "power.cycle"]),
     ("T-B6-L01", "FPGA bus ([HIS] HIS 80) during a session: no command 0x05, 0x06, 0x09 or 0x0A; a "
      "0x01 frame only with the RF section in the safe state (B6.1; 0042); D0-D7 back to outputs "
      "only after STB is low. Needs hw.trace with PE0-PE10.", ["B6.1", "0042", "HIS 80"], ["hw.trace"]),
@@ -612,10 +620,12 @@ def main() -> int:
         seen.add(t["id"])
         tests.append(t)
     for tid, desc, reqs, needs in BENCH_TESTS:
-        tests.append({"id": tid, "origin": "testbench", "part": "A-B", "title": desc,
-                      "reqs": reqs, "needs": needs, "notes": ["TX frozen until the "
-                      "calibration set is complete (Annex P; 0035, 0036)"], **LOCK,
-                      **({"timeout_s": TIMEOUTS[tid]} if tid in TIMEOUTS else {})})
+        row = {"id": tid, "origin": "testbench", "part": "A-B", "title": desc,
+               "reqs": reqs, "needs": needs, "notes": ["TX frozen until the "
+               "calibration set is complete (Annex P; 0035, 0036)"], **LOCK,
+               **({"timeout_s": TIMEOUTS[tid]} if tid in TIMEOUTS else {})}
+        row.update(BENCH_OVERRIDES.get(tid, {}))
+        tests.append(row)
     src_hash = hashlib.sha256(ni.read_bytes() + pc.read_bytes()).hexdigest()
     doc = {"format": "g7250-catalogue", "version": 1,
            "spec": {"branch": "spec/draft", "commit": git("log", "-1", "--format=%h", "--",

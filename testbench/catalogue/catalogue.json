@@ -12598,6 +12598,29 @@
    "timeout_s": 120
   },
   {
+   "id": "T-B2-L01",
+   "origin": "testbench",
+   "part": "A-B",
+   "title": "Socket buffers from the CH394 register-write log of a cold start (sock.log with writes; fw's proposal B2.3-m): both sizes of every socket are written before its first OPEN, the sizes per local port are those of Table B2-2, every size is 0, 1, 2, 4, 8 or 16 KB and each direction sums to 16 KB, and no size is written again through a session start and stop and a management request.",
+   "reqs": [
+    "B2.3",
+    "Table B2-2",
+    "0053"
+   ],
+   "needs": [
+    "sock.log",
+    "power.cycle"
+   ],
+   "notes": [
+    "emulator only: needs sock.log with writes (emu 6918e639)"
+   ],
+   "scope": "v1.0",
+   "target": "emulator",
+   "also": [],
+   "tx_part": false,
+   "pending": []
+  },
+  {
    "id": "T-B6-L01",
    "origin": "testbench",
    "part": "A-B",
