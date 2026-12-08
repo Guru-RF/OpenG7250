@@ -19,7 +19,7 @@ import time
 from .p2 import radio_s  # host intervals in radio time (time_scale)
 from .p2 import radio_pause  # host and radio time pauses (the host-clock audit, 2 Dec)
 from .p2 import Elapsed  # host and radio time windows (the host-clock audit, 2 Dec)
-from .core import is_model, Ctx, test
+from .core import is_model, radio_wait, Ctx, test
 from .p2 import (collect_for, PORT_DISC, PORT_DUCIQ, PORT_REG, TX_ARM_STATE, TX_ARM_TOKEN, Host, general,
                  need_token, parse_regs, value, write_status)
 
@@ -616,4 +616,111 @@ def t_b8_21(ctx):
         last = (after_end or c_seqs or [None])[-1]
         ctx.check("a takeover does not reset it", bool(after_take) and last is not None and after_take[0] == last + 1,
                   f"last {last}, then {after_take}")
+        b.stop()
+
+
+def split_window(a: Host, b: Host, secs: float, step: float = 0.02):
+    """What A and B receive over secs, read in turns of `step` so neither socket overflows; (A's, B's)."""
+    got_a, got_b, e = [], [], Elapsed(secs)
+    while e.more():
+        got_a += a.recv(min(step, e.left()))
+        got_b += b.recv(min(step, e.left()))
+    return got_a, got_b
+
+
+def fresh_rate(h: Host, port: int, secs: float = 0.5) -> float:
+    """Packets per second from radio port `port` over a fresh window: the socket drained first, so packets queued
+    while the test did something else (register reads) are not counted (model run of e9f7de0: 492/s at 96 ksps)."""
+    h.recv(0.05)
+    got = [t for p, _, t in h.recv_alive(secs, port) if p == port]
+    return len(got) / secs
+
+
+def seqs_from(got, port: int) -> list[int]:
+    return [seq_of(d) for p, d, _ in got if p == port and len(d) >= 4]
+
+
+@test("T-A2-07")
+def t_a2_07(ctx):
+    """Takeover by a General packet while host A runs (A2.4, B2.4): B is owner at once (its status within 150 ms),
+    the streams go to B from the next packet with sequence 0 (status; DDC0 where offered), nothing but the three
+    TX_ARM_STATE copies goes to A after the takeover, the record goes to B once unasked, and B's watchdog runs from
+    the General packet (B silent: its session ends, no status after 1.5 s)."""
+    from .p2 import PORT_DDC, PORT_DDC0, ddc0_offered
+    from .t_b5_more import status_count
+    from .t_p2 import is_record
+    with Host(ctx.net) as a, Host(ctx.net) as b:
+        offered = ddc0_offered(ctx, a)
+        before = begin(a)
+        last = last_reg_seq(before)
+        t0 = time.monotonic()
+        b.send(PORT_DISC, general())  # the takeover: B's first C&C packet is a General packet; B sends nothing more
+        got_a, got_b = split_window(a, b, 0.6)
+        st_b = [t for p, _, t in got_b if p == PORT_DDC]
+        ctx.check("B is owner at once: its first status within 150 ms of the General packet",
+                  bool(st_b) and st_b[0] - t0 <= 0.150, f"first status after {(st_b[0] - t0) * 1000:.0f} ms" if st_b
+                  else "no status to B")
+        s = seqs_from(got_b, PORT_DDC)
+        ctx.check("status to B from sequence 0 (B2.7)", bool(s) and s[0] == 0, f"port 1025 sequence {s[:5]}")
+        if offered:
+            s = seqs_from(got_b, PORT_DDC0)
+            ctx.check("DDC0 continues to B from sequence 0", bool(s) and s[0] == 0, f"port 1035 sequence {s[:5]}")
+        else:
+            ctx.part("DDC0 to B from sequence 0: DDC0 not offered here (record streams bit 0 = 0, P-RX-2)")
+        n = check_copies(ctx, "old owner A", got_a, last, a.port)
+        after = n[-1][0] if n else 0.0
+        other = [(p, len(d)) for p, d, t in got_a if t > after
+                 and not (p == PORT_REG and value(parse_regs(d), TX_ARM_STATE) is not None)]
+        ctx.eq("no stream packet or register push to A after its last TX_ARM_STATE", other, [])
+        recs = [d for p, d, _ in got_b if p == PORT_REG and is_record(d)]
+        ctx.eq("the record sent to B once, unasked", len(recs), 1)
+        radio_wait(ctx, 1.0)  # 1.6 s of radio time since B's General packet, no C&C from B
+        b.recv(0.05)  # what queued meanwhile (status sent before the standby) is not judged
+        ctx.eq("B's watchdog runs from its General packet: no status to B after 1.6 s without C&C",
+               status_count(b, 0.3), 0)
+
+
+@test("T-A2-08")
+def t_a2_08(ctx):
+    """After a takeover (A2.4 step 1 and 4): TX_MODE_CLASS 0, KEYED_TIMEOUT 500 ms, the session limits back at the
+    persistent values; A's RX settings (here its DDC0 rate) kept until B writes its own. A sets class 1, a keyed
+    timeout of 200 ms, tighter LIMIT_FWD_POWER and LIMIT_TX_TIME and 96 ksps; B takes over with a General packet only
+    (no RX settings) and reads; then B writes 192 ksps."""
+    from .p2 import (KEYED_TIMEOUT, LIMIT_FWD_POWER, LIMIT_TX_TIME, PORT_DDC, PORT_DDC0, TX_MODE_CLASS, ddc0_offered,
+                     ddc_specific, need_record)
+    from .t_atu import read
+    lims = (LIMIT_FWD_POWER, LIMIT_TX_TIME)
+    with Host(ctx.net) as a, Host(ctx.net) as b:
+        offered = ddc0_offered(ctx, a)
+        if offered and not need_record(ctx, a)[0x10] >> 1 & 1:  # ddc_rates bit 1: 96 ksps
+            offered = False
+            ctx.part("A's RX rate kept: 96 ksps not offered here (ddc_rates bit 1)")
+        a.start(rate=96)
+        a.recv_alive(0.2)
+        persistent = {r: read(a, r) for r in lims}
+        tight = {r: max(1, (v or 2) // 2) for r, v in persistent.items()}
+        a.write([(TX_MODE_CLASS, 1), (KEYED_TIMEOUT, 200)] + list(tight.items()))
+        a.recv_alive(0.1)
+        set_a = {r: read(a, r) for r in (TX_MODE_CLASS, KEYED_TIMEOUT) + lims}
+        ctx.eq("A's session values set (class 1, keyed timeout 200 ms, the tighter limits)", set_a,
+               {TX_MODE_CLASS: 1, KEYED_TIMEOUT: 200, **tight})
+        rate_a = fresh_rate(a, PORT_DDC0) if offered else 0
+        b.send(PORT_DISC, general())  # the takeover, with no RX setting
+        b.recv(0.05)
+        got = {r: read(b, r) for r in (TX_MODE_CLASS, KEYED_TIMEOUT) + lims}
+        ctx.eq("after the takeover: TX_MODE_CLASS 0, KEYED_TIMEOUT 500, the limits at the persistent values", got,
+               {TX_MODE_CLASS: 0, KEYED_TIMEOUT: 500, **persistent})
+        if offered:
+            b.keepalive()
+            kept = fresh_rate(b, PORT_DDC0)
+            ctx.check("A's DDC0 rate kept for B until it writes its own (packets per second as A's, 10 %)",
+                      rate_a > 0 and abs(kept - rate_a) <= 0.1 * rate_a, f"A {rate_a:.0f}/s, B {kept:.0f}/s")
+            b.send(PORT_DDC, ddc_specific(192))
+            b.recv_alive(0.1)
+            mine = fresh_rate(b, PORT_DDC0)
+            ctx.check("B's own 192 ksps then applies (about twice A's packets per second)",
+                      rate_a > 0 and abs(mine - 2 * rate_a) <= 0.2 * rate_a, f"A {rate_a:.0f}/s, B {mine:.0f}/s")
+        elif "96 ksps" not in " ".join(ctx.parts):
+            ctx.part("A's RX settings kept until B writes its own: DDC0 not offered here (record streams bit 0 = 0, "
+                     "P-RX-2)")
         b.stop()
