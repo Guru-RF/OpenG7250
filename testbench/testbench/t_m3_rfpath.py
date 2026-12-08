@@ -105,11 +105,22 @@ class Path:
                                          int(round(e["t_ms"] * 1000))) for e in (evs or [])]
         return sorted((e for n in sorted(self.captured) for e in self.captured[n]), key=lambda e: e["t_us"])
 
+    def no_band(self):
+        """A check that names a band's relay state cannot be judged where rf.log has no relay entries (the emulator):
+        the rest of the test is a part, with no pass."""
+        if not rf_offers(self.ctx, "relay"):
+            from .core import PartSkip
+            self.ctx.no_pass = True
+            raise PartSkip(NO_BAND)
+
     def at(self, kind: str, v: int, after: int = 0) -> int | None:
+        if kind == "relay":
+            self.no_band()
         t = [e["t_us"] for e in self.events() if e["kind"] == kind and e["value"] == v and e["t_us"] >= after]
         return t[0] if t else None
 
     def state(self) -> int | None:
+        self.no_band()
         rel = [e["value"] for e in self.events() if e["kind"] == "relay"]
         return rel[-1] if rel else None
 
@@ -133,9 +144,16 @@ def mark(ctx) -> int:
 
 
 # The kinds the emulator's rf.log offers (emu, 6c6ade2d, 7 Dec): rf is key with a non-zero PA drive word, tr is all four
-# T/R lines (tr_lines mask 15) at TX or all at RX. Not yet there: send, relay (as relay_word), keyed_timeout, standby,
-# ptt_edge, rx_att. The model offers all of them; the radio target's scope captures stand in as before.
-EMULATOR_RF_KINDS = {"key", "tr", "tr_lines", "rf"}
+# T/R lines (tr_lines mask 15) at TX or all at RX. relay_word (emu, 8 Dec): the TX low-pass bank's seven latched bits
+# (chain A bits 0-6, HIS 85) as the raw word 0-127, one event per latch that changes them (several at one latch share
+# its t_us, in the order rf 0, relay_word, key, tr_lines, tr, rf 1); the start answer's relay_word_base is the word in
+# force (null before the first latch). It shows a band relay move, not which band: the bit of each tx_band entry is
+# P-RF-1, pending, so "relay" (the entry) is not offered there. Not yet there: send, keyed_timeout, standby, ptt_edge
+# (each waits for an armed image), rx_att. The model offers all of them; the radio target's scope captures stand in.
+EMULATOR_RF_KINDS = {"key", "tr", "tr_lines", "rf", "relay_word"}
+RELAY_MOVES = ("relay", "relay_word")  # a band relay move: the model's entry, or the emulator's raw word
+NO_BAND = ("the band relay state by tx_band entry: the emulator's rf.log gives the raw low-pass word (relay_word), and "
+           "which bit is which band is P-RF-1, pending")
 
 
 def rf_offers(ctx, kind: str) -> bool:
@@ -181,7 +199,7 @@ def t_a3_28(ctx: Ctx):
             p.o.set(duc0_hz=F21)
             p.o.idle(0.1)
             ctx.eq("unkeyed, DUC0 into the 21 MHz entry: no relay moves", [e for e in p.events()
-                                                                         if e["kind"] == "relay" and e["t_us"] >= t0], [])
+                                                                         if e["kind"] in RELAY_MOVES and e["t_us"] >= t0], [])
             t1 = mark(ctx)
             p.o.set(ptt=True)
             p.o.idle(0.1)
@@ -420,7 +438,7 @@ def t_a3_19(ctx: Ctx):
                 held_until = mark(ctx)
                 sensors(ctx, fwd_power_mw=0)
                 p.o.idle(0.1)
-                moves = [e["t_us"] for e in p.events() if e["kind"] in ("relay", "tr") and e["t_us"] >= t0]
+                moves = [e["t_us"] for e in p.events() if e["kind"] in RELAY_MOVES + ("tr",) and e["t_us"] >= t0]
                 first = min(moves) if moves else None
                 ctx.check("no relay moves while RF is present and before t_rf_off: the first move after the power fell or "
                           "t_rf_off passed", first is not None and first >= min(held_until, t0 + t_rf_off_us(ctx)) - 1000,
@@ -436,7 +454,7 @@ def t_a3_19(ctx: Ctx):
                 t1 = mark(ctx)
                 p.o.set(ptt=True)
                 p.o.idle(0.1)
-                rel = [e["t_us"] for e in p.events() if e["kind"] in ("relay", "tr") and e["t_us"] >= t1
+                rel = [e["t_us"] for e in p.events() if e["kind"] in RELAY_MOVES + ("tr",) and e["t_us"] >= t1
                        and not (e["kind"] == "tr" and e["value"] == 1 and e["t_us"] == p.at("key", 1, t1))]
                 key = p.at("key", 1, t1)
                 last = max(rel) if rel else None
@@ -478,7 +496,7 @@ def t_a3_44(ctx: Ctx):
                     code = read(r, FAULT_CODE)
                     r.stop()
                 ctx.eq(f"{label}: fault RF_NOT_KEYED by 2.0 s after the unkey (t_reset_wait)", code, 10)
-                moves = [e for e in p.events() if e["kind"] in ("relay", "tr") and e["t_us"] >= t0]
+                moves = [e for e in p.events() if e["kind"] in RELAY_MOVES + ("tr",) and e["t_us"] >= t0]
                 ctx.eq(f"{label}: no relay moved while RF was present (to 2.0 s)", moves, [])
             finally:
                 p.stop()
@@ -765,7 +783,7 @@ def t_a3_09(ctx: Ctx):
                 st = read(h, TX_ARM_STATE)
                 ctx.eq(f"{label}: the arm kept", None if st is None else st & 0xF, 1)
                 end = p.at("key", 0, t0)
-                moves = [e["t_us"] for e in p.events() if e["kind"] == "relay" and e["t_us"] >= t0]
+                moves = [e["t_us"] for e in p.events() if e["kind"] in RELAY_MOVES and e["t_us"] >= t0]
                 ctx.check(f"{label}: no relay switched before the unkey", end is not None and all(m >= end for m in moves),
                           f"unkey {end}, relays {moves}")
                 ctx.eq(f"{label}: the PTT still held does not key again", p.at("key", 1, t0), None)
@@ -816,7 +834,7 @@ def t_a3_35(ctx: Ctx):
             p.o.set(ptt=True)
             p.o.idle(0.1)
             key, tr, send = p.at("key", 1, t0), p.at("tr", 1, t0), p.at("send", 1, t0)
-            ctx.eq("no band relay moves", [e for e in p.events() if e["kind"] == "relay" and e["t_us"] >= t0], [])
+            ctx.eq("no band relay moves", [e for e in p.events() if e["kind"] in RELAY_MOVES and e["t_us"] >= t0], [])
             ctx.check("the key at once (not held for a settle), with T/R", key is not None and tr is not None
                       and key - t0 < t_settle_us(ctx) // 2, f"key {(key - t0) / 1000 if key else None} ms after the edge")
             ctx.check("then the sequence of item 4: SEND t_settle after T/R", None not in (tr, send)
@@ -880,7 +898,7 @@ def t_a3_49(ctx: Ctx):
                               and p.at(kind, relay_after, t0) >= (end or 0), f"{p.events()[-4:]}")
                     if relay_after is None:
                         ctx.eq(f"{label}: no RF-path event at all", [e for e in p.events() if e["t_us"] >= t0
-                                                                      and e["kind"] in ("relay", "rx_att")], [])
+                                                                      and e["kind"] in RELAY_MOVES + ("rx_att",)], [])
                     return
                 ctx.eq(f"{label}: ends the hang delay, unkey reason {want_reason}", None if got is None else got[:2],
                        (0, want_reason))
@@ -1018,7 +1036,7 @@ def t_a3_10(ctx: Ctx):
             p.o.idle(0.1)
             ctx.eq("keyed: the Alex word change has no effect and byte 59 is deferred (still keyed, no RF-path event)",
                    ((tx_state(h) or 0) & 1, [e for e in p.events() if e["t_us"] >= t0
-                                             and e["kind"] in ("relay", "rx_att")]), (1, []))
+                                             and e["kind"] in RELAY_MOVES + ("rx_att",)]), (1, []))
             t1 = mark(ctx)
             p.o.set(ptt=False)
             p.o.idle(0.1)

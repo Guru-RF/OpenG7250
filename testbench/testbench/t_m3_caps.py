@@ -22,7 +22,7 @@ from .t_cw import BREAK_IN, CWX, DOT
 from .t_m3_atu import CLASS_CW, CLASS_SSB, Owner
 from .t_m3_faults import NORMAL, fresh, leave, sensors, state, wait_radio
 from .t_m3_power import LIMIT_FWD_POWER, held, packet
-from .t_m3_rfpath import F14, Path, mark, rf_offers
+from .t_m3_rfpath import F14, RELAY_MOVES, Path, mark, rf_offers
 
 P_SWR_MW = P_TEMP_MW = 50_000.0  # the model's simulated caps
 TUNE_MW = 10_000.0  # the model's simulated tune power of the ATU profile
@@ -622,7 +622,8 @@ def t_a3_02(ctx: Ctx):
                 p.o.idle(0.1)
                 ev = p.events()
                 off = first_after(ev, t, "rf", lambda v: v == 0)
-                rel = first_after(ev, t, "relay", lambda v: True)
+                rel = min((x for x in (first_after(ev, t, k, lambda v: True) for k in RELAY_MOVES) if x is not None),
+                          default=None)
                 ctx.check(f"TX frequency out of every range while keyed, {tag}: RF off before any relay of the new "
                           "frequency", off is not None and (rel is None or rel >= off), f"rf off {off}, relay {rel}")
             keyed_run(0.5 if loaded else None, txfreq)

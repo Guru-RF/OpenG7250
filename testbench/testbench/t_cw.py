@@ -104,7 +104,7 @@ class Log:
         RF on for an element inside one; from rf.log, the first event at or after `after`. None without rf.log."""
         if self.rf is None:
             return None
-        t = [e["t_us"] for e in self.rf if e["t_us"] >= after and (e["kind"] in ("relay", "tr") or e["value"] == 1)]
+        t = [e["t_us"] for e in self.rf if e["t_us"] >= after and (e["kind"] in ("relay", "relay_word", "tr") or e["value"] == 1)]
         return min(t) if t else None
 
     def mark_lens(self):

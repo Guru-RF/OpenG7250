@@ -591,7 +591,7 @@ def t_b5_17(ctx: Ctx):
     with Host(ctx.net) as h:
         if not tx_unlocked(ctx, h):
             raise Skip("needs an arm (TX unlocked)")
-    from .t_m3_rfpath import S7
+    from .t_m3_rfpath import NO_BAND, S7, rf_offers
 
     def case(label, cut):
         rf = "rf.log" in ctx.endpoint.get("fixtures", [])
@@ -616,7 +616,10 @@ def t_b5_17(ctx: Ctx):
             if rf:
                 ev = (ctx.fixture("rf.log", action="stop") or {}).get("events") or []
                 rel = [e["value"] for e in ev if e["kind"] == "relay"]
-                ctx.eq(f"{label}: on 7.1 MHz (the RX band relays, rf.log)", rel[-1] if rel else None, S7)
+                if rf_offers(ctx, "relay"):
+                    ctx.eq(f"{label}: on 7.1 MHz (the RX band relays, rf.log)", rel[-1] if rel else None, S7)
+                else:
+                    ctx.part(f"{label}: on 7.1 MHz (the RX band relays): " + NO_BAND)
             ctx.eq(f"{label}: PA enable read cleared (TX_STATE bit 4)", pa_disabled(a), 1)
             a.write([(0x0204, 1)])
             ctx.eq(f"{label}: an arm rejected with WATCHDOG_DISABLED", arm_try(ctx, a), (0, WATCHDOG_DISABLED))

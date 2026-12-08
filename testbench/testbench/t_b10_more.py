@@ -1104,7 +1104,7 @@ def t_b10_30(ctx: Ctx):
     ctx.need("atu.sim")
     from .t_atu import ATU_TUNE, atu_state, tx_state
     from .t_m3_atu import CLASS_CW
-    from .t_m3_rfpath import F7, F14, S7, Path
+    from .t_m3_rfpath import F7, F14, NO_BAND, RELAY_MOVES, S7, Path, rf_offers
     for how in ("failed", "aborted"):
         with Host(ctx.net) as h:
             p = Path(ctx, h, ddc=F7, duc=F14, cls=CLASS_CW)
@@ -1132,8 +1132,11 @@ def t_b10_30(ctx: Ctx):
                 p.o.idle(0.4)
                 ev = [e for e in p.events() if e["t_us"] >= t0]
                 rf_off = max((e["t_us"] for e in ev if e["kind"] == "rf" and e["value"] == 0), default=None)
-                rel = [(e["t_us"], e["value"]) for e in ev if e["kind"] == "relay"]
-                ctx.eq(f"{how}: the RF path back at the receive frequency's state (7 MHz)", rel[-1][1] if rel else None, S7)
+                rel = [(e["t_us"], e["value"]) for e in ev if e["kind"] in RELAY_MOVES]
+                if rf_offers(ctx, "relay"):
+                    ctx.eq(f"{how}: the RF path back at the receive frequency's state (7 MHz)", rel[-1][1] if rel else None, S7)
+                else:
+                    ctx.part(f"{how}: the RF path back at the receive frequency's state (7 MHz): " + NO_BAND)
                 ctx.check(f"{how}: and only after RF gone", rf_off is not None and bool(rel) and rel[-1][0] >= rf_off,
                           f"rf 0 at {rf_off}, the last relay change {rel[-1] if rel else None}")
                 rec = [e["value"] for e in ev if e["kind"] == "atu_recall"]

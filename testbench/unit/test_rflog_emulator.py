@@ -77,5 +77,42 @@ class Offers(unittest.TestCase):
         self.assertEqual((len(c.parts), c.checks), (3, []))
 
 
+class RelayWord(unittest.TestCase):
+    """relay_word (emu, 8 Dec): on the emulator a band relay move counts, but a band's state (P-RF-1) is a part."""
+
+    def path(self, kind, events):
+        ctx = core.Ctx({"kind": kind, "radio": {"ip": "x"}})
+        p = R.Path.__new__(R.Path)
+        p.ctx, p.h, p.radio = ctx, None, False
+        p.events = lambda: events
+        return ctx, p
+
+    def test_offered_on_the_emulator_but_not_the_band_entry(self):
+        c = Offers.ctx(None, "emulator")
+        self.assertTrue(R.rf_offers(c, "relay_word"))
+        self.assertFalse(R.rf_offers(c, "relay"))
+
+    def test_a_band_state_on_the_emulator_is_a_part_with_no_pass(self):
+        ctx, p = self.path("emulator", [{"t_us": 5, "kind": "relay_word", "value": 3}])
+        for ask in (lambda: p.at("relay", R.S7), p.state):
+            ctx.no_pass = False
+            with self.assertRaises(core.PartSkip) as e:
+                ask()
+            self.assertIn("P-RF-1", str(e.exception))
+            self.assertTrue(ctx.no_pass)
+
+    def test_other_kinds_and_the_model_are_unchanged(self):
+        ctx, p = self.path("emulator", [{"t_us": 5, "kind": "key", "value": 1}])
+        self.assertEqual(p.at("key", 1), 5)
+        ctx, p = self.path("refmodel", [{"t_us": 7, "kind": "relay", "value": R.S7}])
+        self.assertEqual((p.at("relay", R.S7), p.state()), (7, R.S7))
+
+    def test_a_word_change_is_a_relay_move(self):
+        self.assertIn("relay_word", R.RELAY_MOVES)
+        ev = [{"t_us": 9, "kind": "relay_word", "value": 4}, {"t_us": 3, "kind": "relay_word", "value": 2}]
+        from testbench.t_m3_caps import first_after
+        self.assertEqual(min(x for x in (first_after(ev, 0, k, lambda v: True) for k in R.RELAY_MOVES) if x), 9)
+
+
 if __name__ == "__main__":
     unittest.main()
