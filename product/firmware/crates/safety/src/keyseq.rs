@@ -169,6 +169,22 @@ pub const fn drive_code(level: u8) -> u16 {
     ((level as u32 * DAC_FULL_SCALE as u32 + 127) / 255) as u16
 }
 
+/// The two SPI2 bytes that set PA DAC output `channel` (1-8) to `code` (0-1023) ([HIS] HIS 85
+/// "SPI2 word, clock and load", his/next 5c3fc6ce, gate review 17: the BU2505FV/BU2506FV word in
+/// its REVERSE-low format, PROBABLE with the strap). Two 8-bit frames, each MSB first: two 0
+/// padding bits, the 4-bit address LSB first, then data bits 9 to 0; so
+/// `(reverse4(channel) << 2) | (code >> 8)`, then `code & 0xFF`. `None` for a channel outside 1-8
+/// (0, 11-15 select nothing; 9 and 10 are the BU2506FV's test outputs and MUST NOT be selected)
+/// or a code above 1023.
+pub const fn pa_dac_word(channel: u8, code: u16) -> Option<[u8; 2]> {
+    if channel < 1 || channel > 8 || code > DAC_FULL_SCALE {
+        return None;
+    }
+    let c = channel;
+    let reverse4 = ((c & 1) << 3) | ((c & 2) << 1) | ((c & 4) >> 1) | ((c & 8) >> 3);
+    Some([(reverse4 << 2) | (code >> 8) as u8, (code & 0xFF) as u8])
+}
+
 /// When DAC channel 1 is written ([HIS] HIS 85 "Keying": no RF drive until the T/R lines and
 /// chain A bit 7 are in transmit and the relays have settled; at the switch back to receive, the
 /// drive goes first; 0085: the drive capped at every key before RF; 0086: the drive in force
@@ -837,6 +853,32 @@ mod tests {
             let f = chain_a_frame(PathState::Tx(0), &[Some(n)]).unwrap();
             assert_eq!((f.count_ones(), f & 0x80), (1, 0), "bit {n}");
         }
+    }
+
+    #[test]
+    fn the_pa_dac_word_is_his_85_s_reverse_low_format_with_two_padding_bits() {
+        // HIS 85 (5c3fc6ce): channel 1 is 0x20 | (code >> 8), then code & 0xFF.
+        assert_eq!(pa_dac_word(DRIVE_CHANNEL, 0), Some([0x20, 0x00]));
+        assert_eq!(pa_dac_word(DRIVE_CHANNEL, 1023), Some([0x23, 0xFF]));
+        assert_eq!(pa_dac_word(1, 0x155), Some([0x21, 0x55]));
+        // On the wire after the two 0 bits: the address LSB first, then data bits 9 to 0.
+        for ch in 1..=8u8 {
+            for code in [0u16, 1, 0x2AA, 0x155, 1023] {
+                let [a, b] = pa_dac_word(ch, code).unwrap();
+                let bits: std::vec::Vec<u8> = (0..16).map(|i| if i < 8 { a >> (7 - i) & 1 } else { b >> (15 - i) & 1 }).collect();
+                assert_eq!(&bits[..2], &[0, 0], "padding");
+                let addr: std::vec::Vec<u8> = (0..4).map(|i| ch >> i & 1).collect();
+                assert_eq!(&bits[2..6], &addr[..], "address LSB first, channel {ch}");
+                let data: std::vec::Vec<u8> = (0..10).rev().map(|i| (code >> i & 1) as u8).collect();
+                assert_eq!(&bits[6..], &data[..], "data MSB first, code {code}");
+            }
+        }
+        // The bias channels and nothing that selects no output or a test output.
+        assert!(FACTS.bias_channels.iter().all(|c| pa_dac_word(*c, 0).is_some()));
+        for ch in [0u8, 9, 10, 11, 15, 255] {
+            assert_eq!(pa_dac_word(ch, 0), None, "channel {ch}");
+        }
+        assert_eq!(pa_dac_word(1, 1024), None);
     }
 
     #[test]

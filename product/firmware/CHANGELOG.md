@@ -146,7 +146,9 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   now takes the keyer); `keyseq::chain_a_frame` gives a TX state's chain A frame, the band's
   filter bit alone with bit 7 clear, none for a receive state or an unknown bit. The board has no
   SPI1 outside a measurement build's `RF_PATH_TEST`, so `BoardRf` takes the default, which writes
-  nothing; chain B waits for P-RF-1 and the HIS chain B bits.
+  nothing; chain B waits for P-RF-1 and the HIS chain B bits (918e5ce).
+- The PA DAC word (S2-3, board half, host side): `keyseq::pa_dac_word`, HIS 85's REVERSE-low
+  format with two padding bits (his/next 5c3fc6ce), channels 1-8 only, codes up to 1023.
 
 ### Management, store and update (M5)
 
