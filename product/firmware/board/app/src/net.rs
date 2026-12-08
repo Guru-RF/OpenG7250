@@ -193,25 +193,14 @@ const _: () = assert!(g7250_radio::session::RX_BUF == 1444);
 /// - 1027 sends 2 KiB: wideband data from M2 (1028-byte packets, 0036); 1026 sends nothing
 ///   (no microphone stream in v1.0, 0031); 7250 sends 2 KiB (one register packet of up to
 ///   1444 bytes at a time: a send waits for the previous one on the same socket).
-/// The spec's draft for Table B2-2 (0053).
+/// Table B2-2 (0053), from g7250_proto::sockets, which checks the powers of two and the
+/// 16 + 16 KB and is host-tested against the table (B2.3-m).
 ///
 /// Every size is a power of two: the socket pointers are 16 bit and wrap at 65536, and the
 /// datasheet does not say how a wrap maps onto a buffer whose size does not divide 65536
-/// ([CH394] 7.2.12-13 only bound the sizes). Checked at compile time below.
-const BUF_RX_KIB: [u8; 8] = [1, 2, 1, 4, 4, 0, 2, 2];
-const BUF_TX_KIB: [u8; 8] = [1, 1, 0, 2, 0, 8, 2, 2];
-const _: () = {
-    let mut i = 0;
-    let (mut rx, mut tx) = (0u32, 0u32);
-    while i < 8 {
-        assert!(BUF_RX_KIB[i] == 0 || BUF_RX_KIB[i].is_power_of_two(), "socket buffers: powers of two only");
-        assert!(BUF_TX_KIB[i] == 0 || BUF_TX_KIB[i].is_power_of_two(), "socket buffers: powers of two only");
-        rx += BUF_RX_KIB[i] as u32;
-        tx += BUF_TX_KIB[i] as u32;
-        i += 1;
-    }
-    assert!(rx <= 16 && tx <= 16, "socket buffers: 16 KiB per direction");
-};
+/// ([CH394] 7.2.12-13 only bound the sizes).
+const BUF_RX_KIB: [u8; 8] = g7250_proto::sockets::RX_KB;
+const BUF_TX_KIB: [u8; 8] = g7250_proto::sockets::TX_KB;
 const SOCK_MGMT: u8 = crate::p2::S7251;
 
 /// SPI device over the HAL bus with a GPIO chip select.

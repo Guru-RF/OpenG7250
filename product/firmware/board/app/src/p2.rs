@@ -54,8 +54,11 @@ const _: () = {
         assert!(PORTS[i].1 == want[i], "Table B2-1 ports");
         assert!(PORTS[i].0 as usize == i && PORTS[i].0 != S7251, "one socket each, not management's");
         assert!(PORTS[i].1 != 1028 && !(PORTS[i].1 >= 1036 && PORTS[i].1 < 7250), "no 1028, no 1036 and up");
+        // The socket's buffers (Table B2-2, g7250_proto::sockets) are those of this port.
+        assert!(g7250_proto::sockets::TABLE[i].port == PORTS[i].1, "Table B2-2 in socket order");
         i += 1;
     }
+    assert!(g7250_proto::sockets::TABLE[S7251 as usize].port == 7251, "socket 7: management");
 };
 
 /// Wideband ADC0 data (B6.10) is offered: false until a source of raw ADC0 blocks is cleared

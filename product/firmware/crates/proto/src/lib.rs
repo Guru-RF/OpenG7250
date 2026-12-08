@@ -17,3 +17,4 @@ pub mod mgmt;
 pub mod mgmt_host;
 pub mod netcfg;
 pub mod ratelimit;
+pub mod sockets;
