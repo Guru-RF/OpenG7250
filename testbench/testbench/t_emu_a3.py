@@ -92,7 +92,7 @@ def no_send(ctx, h: Host, label: str, log: bool):
         o = ctx.fixture("hw.observe") or {}
         ctx.eq(f"{label}: the T/R lines at their RX levels (hw.observe)", tr_levels(o), RX_TR)
         ch = (o.get("pa_dac") or {}).get("ch") or []
-        bias = [ch[i] if i < len(ch) else None for i in BIAS]
+        bias = [ch[c - 1] if c - 1 < len(ch) else None for c in BIAS]  # ch holds channel c at index c - 1 (v1.3)
         ctx.check(f"{label}: PA DAC bias channels 2, 7, 8 zero or never written (hw.observe)",
                   all(not v for v in bias), f"{bias}")
     if log:

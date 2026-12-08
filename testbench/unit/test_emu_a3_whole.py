@@ -30,5 +30,26 @@ class Whole(unittest.TestCase):
             self.assertEqual(run_like(tid)["status"], "skip", tid)
 
 
+class NoSendBias(unittest.TestCase):
+    """no_send reads bias channels 2, 7, 8 at hw.observe pa_dac.ch index channel - 1 (format v1.3)."""
+
+    def bias_check(self, ch):
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["hw.observe"]})
+        obs = {"pins": {}, "tr_lines": dict(t_emu_a3.RX_TR), "pa_dac": {"ch": ch}}
+        with mock.patch.object(ctx, "fixture", lambda op, **a: obs), mock.patch.object(t_emu_a3, "read", lambda h, r: 0), \
+                mock.patch.object(t_emu_a3, "tx_path", lambda c, h: True):
+            t_emu_a3.no_send(ctx, None, "x", False)
+        return next(c for c in ctx.checks if "bias" in c["name"])["ok"]
+
+    def test_channel_3_is_not_a_bias_channel(self):
+        self.assertTrue(self.bias_check([0, 0, 500, 0, 0, 0, 0, 0]))
+
+    def test_channels_2_7_8(self):
+        for idx in (1, 6, 7):
+            ch = [0] * 8
+            ch[idx] = 9
+            self.assertFalse(self.bias_check(ch), idx)
+
+
 if __name__ == "__main__":
     unittest.main()
