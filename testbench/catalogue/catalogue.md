@@ -4,7 +4,7 @@ Spec `spec/draft` at `324a44dd`, HIS `069ea0b`. Target: the minimum environment 
 
 | Scope | host | emulator | needs-radio |
 |---|---|---|---|
-| v1.0 | 204 | 251 | 114 |
+| v1.0 | 203 | 252 | 114 |
 | after-G6 | 20 | 8 | 0 |
 | not-v1.0 | 1 | 4 | 0 |
 | from-M2 | 0 | 1 | 0 |
@@ -216,7 +216,7 @@ Spec `spec/draft` at `324a44dd`, HIS `069ea0b`. Target: the minimum environment 
 | T-A3-75 | v1.0 | emulator |  |  | hw.observe |  | A3, A3.9 | A3.9 on the emulator, needs the TX path: keyed, a DUC0 retune to another `tx_band` entry releases SEND before any relay moves (`TX_STATE` reason 6); an Alex word or attenuator change while keyed writes no relay (A3.9) (was T-A3-E07, proposed; coverage audit) |
 | T-A3-76 | v1.0 | emulator |  |  | hw.observe |  | A3, A3.9a | A3.9a on the emulator, needs the TX path: over a band change, SEND released, `t_rf_off` (P-RF-3, simulated), the relays, `t_settle` (P-RF-2, simulated), then SEND; no relay write while SEND is asserted, over 1000 random retunes (A3.9a) (was T-A3-E08, proposed; coverage audit) |
 | T-A3-77 | v1.0 | emulator |  |  |  |  | A3, A3.9c | A3.9c on the emulator: unkeyed, a `TX_MODE_CLASS` write of the value in force reads back unchanged and leaves `TX_STATE` as it was, and a write of another value reads back changed. Needs the TX path: keyed, a write of another value releases SEND with `TX_STATE` reason 10 before the class reads back changed (A3.9c) (was T-A3-E09, proposed; coverage audit) |
-| T-A3-78 | v1.0 | host | emulator | x |  |  | A3, A3.4, B8, Table B8-2 | With C-3 at 50 W on 14 MHz and 100 W on every other band (reference model): `LIMIT_FWD_POWER` = 80 000 mW is accepted; with DUC0 at 14.2 MHz the answer and the limit in force are 50 000 mW, at 7.1 MHz 80 000 mW; 120 000 mW gets `LOOSER_LIMIT` (A3.4 rule 2; Table B8-2; 0118). |
+| T-A3-78 | v1.0 | emulator | host | x |  |  | A3, A3.4, B8, Table B8-2 | With C-3 at 50 W on 14 MHz and 100 W on every other band (reference model): `LIMIT_FWD_POWER` = 80 000 mW is accepted; with DUC0 at 14.2 MHz the answer and the limit in force are 50 000 mW, at 7.1 MHz 80 000 mW; 120 000 mW gets `LOOSER_LIMIT` (A3.4 rule 2; Table B8-2; 0118). |
 | T-B3-01 | v1.0 | emulator |  |  | net.broadcast |  | B3, B3.3 | Broadcast discovery to 255.255.255.255:1024 yields exactly one reply (B3.3). |
 | T-B3-02 | v1.0 | emulator |  |  |  |  | B3, B3.3 | Directed discovery to the unit's IP:1024 yields exactly one reply (B3.3). |
 | T-B3-03 | v1.0 | emulator |  |  | net.broadcast |  | B3, B3.3 | Discovery to the subnet broadcast address yields exactly one reply (B3.3). |

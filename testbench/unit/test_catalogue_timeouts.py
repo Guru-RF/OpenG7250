@@ -61,5 +61,13 @@ class MacTestTimeout(unittest.TestCase):
         self.assertGreaterEqual(rows()["T-B3-35"].get("timeout_s", 30), 7 * 40 + 60)
 
 
+class EmulatorTargets(unittest.TestCase):
+    """openg7250, 8 Dec 2026: the emulator runner takes only rows whose target is the emulator."""
+
+    def test_t_a3_78_runs_on_the_emulator(self):
+        r = rows()["T-A3-78"]
+        self.assertEqual((r["target"], r["also"], r["needs"]), ("emulator", ["host"], []))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -237,6 +237,10 @@ OVERRIDES: dict[str, dict] = {
                           "the C-3 change: C&C every 100 ms from another thread during the request; a session end then counts "
                           "only where the reply came 1 s or more after the request (the watchdog over the flash work, 0072 "
                           "point D), and its new token must be pushed at the next session start"]},
+    # 0118: the spec text says "(reference model)", but the case needs no fixture: C-3 tag 8 over management and
+    # register writes (openg7250, 8 Dec: the emulator runner takes only rows whose target is the emulator)
+    "T-A3-78": {"target": "emulator", "also": ["host"],
+                "notes": ["no fixture: C-3 SET_CONFIG tag 8 per band and LIMIT_FWD_POWER writes; runs on the emulator too"]},
     # B3
     # spec 7c8cb34's relabel (B): the link MAC from radio.mac or the radio's frames; P-NET-2 is not this test's
     "T-B3-09": {"target": "emulator", "also": ["host", "needs-radio"], "needs": ["power.cycle"], "pending": []},

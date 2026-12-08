@@ -4709,15 +4709,16 @@
     "Table B8-2"
    ],
    "scope": "v1.0",
-   "target": "host",
+   "target": "emulator",
    "also": [
-    "emulator"
+    "host"
    ],
    "needs": [],
    "pending": [],
    "tx_part": true,
    "notes": [
-    "spec marks it reference model; emulator only with the fixtures"
+    "spec marks it reference model; emulator only with the fixtures",
+    "no fixture: C-3 SET_CONFIG tag 8 per band and LIMIT_FWD_POWER writes; runs on the emulator too"
    ]
   },
   {
