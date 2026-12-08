@@ -4040,8 +4040,13 @@ B11.7 **Overruns.**
   overruns): the G7250 MUST drop the packet the loss falls in, MUST NOT send a packet whose
   samples are not contiguous, MUST advance the sequence number by the number of packets the lost
   samples, with those of the dropped packet, would have filled (rounded up), so that the loss shows
-  as a gap, and MUST set byte 30 bit [0]. Consecutive sequence numbers therefore always mean
-  contiguous samples (T-B11-05). Samples the radio discards itself on a host's command (for
+  as a gap, and MUST set byte 30 bit [0]. Within one run of DDC0 (from its start or resume to
+  its next stop), consecutive sequence numbers therefore always mean contiguous samples
+  (T-B11-05). Across a stop of DDC0 that does not reset the counter (a refusal, DDC-specific byte 7
+  bit [0] cleared, a session end that keeps the counters, B2.7) the counter goes on by one per
+  packet sent, with no skip, as B2.7 states: the host learns of the stop from its own command,
+  `STREAM_STATUS` or the session end, not from the numbers; samples of a packet left partial at
+  the stop are discarded without a skip. Samples the radio discards itself on a host's command (for
   example at a DDC0 retune, B6.8, or rate change, B6.5) are handled the same way, packet dropped
   and sequence number advanced, but do not set byte 30 bit [0], which marks a loss the radio did
   not intend. There the sequence number MUST advance by at least one; the count of the loss rule
@@ -5009,7 +5014,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B6-21 | Before M2, a wideband enable sends nothing; from M2, ADC0 wideband gives 8 packets of 1028 bytes every 50 ms, with sequence numbers 0–7 in every frame (B6.10, B11.2). |
 | T-B6-22 | From M2, wideband parameters other than 0 or the fixed values stop wideband with a reason (B6.10, B11.2). |
 | T-B6-23 | No microphone packets are sent unless `streams` bit 3 is set (B6.11). |
-| T-B6-24 | The DDC0 sequence counter does not restart on a rate change, nor on a resume after a refusal or after DDC-specific byte 7 bit [0] was cleared (B6). |
+| T-B6-24 | The DDC0 sequence counter does not restart on a rate change, nor on a resume after a refusal or after DDC-specific byte 7 bit [0] was cleared (B6); on such a resume, also with a rate changed during the stop, and on a restart by the same host after a watchdog standby, the first packet carries the number after the last one sent, with no skip (B2.7, B11.7). |
 | T-B6-25 | Each stream comes from its local port of B2.4a. |
 | T-B6-26 | A run bit with no DDC-specific packet from that host sends High Priority status but no DDC0 I&Q, `STREAM_STATUS` DDC0 reason 1; a DDC-specific packet with byte 7 bit [0] set then starts DDC0 (B5.2). |
 | T-B6-27 | Before P-RX-2 is set: record `streams` bit 0 = 0; a session that enables DDC0 gets `STREAM_STATUS` DDC0 not running with reason 2 and no DDC0 packets; discovery, `CAP_REQUEST` and the management channel answer as usual; with P-RX-2 set (reference model) DDC0 runs (B6.1; 0042). |
