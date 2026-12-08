@@ -635,6 +635,7 @@ TIMEOUTS: dict[str, int] = {
     # a real package is about 275 blocks, two datagrams each at 18 per second: 30 s per update
     "T-A1-34": 700, "T-A1-46": 1400, "T-A1-82": 1500, "T-A1-68": 900, "T-A1-09": 900, "T-A1-84": 600, "T-A1-83": 900,
     "T-A1-77": 900,  # a complete update to the confirmed trial boot, then an aborted one (as T-A1-83, -09)
+    "T-A1-07": 900,  # a full transfer of the runner's real package, as the update tests
     "T-A1-24": 900,  # a full update since its relabel, as the update tests
     "T-A1-109": 300,  # four forced cases, each ended by a RESTART, and the fault case's watchdog reset and power cycle
     "T-B3-35": 400,  # seven RESTARTs, each start with a new CH394 MAC waited for up to 40 s (count of fw 02e69e16)

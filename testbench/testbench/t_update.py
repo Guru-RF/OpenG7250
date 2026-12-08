@@ -172,6 +172,77 @@ def t_a1_78(ctx: Ctx):
             u.req("UPDATE_ABORT")
 
 
+@test("T-A1-06")
+def t_a1_06(ctx: Ctx):
+    """An older image is refused without the downgrade flag (52) and accepted, logged, with it (A1.8 U-8; Table M-1
+    UPDATE_BEGIN flags bit 1). The older version: 0.0.1 below the running one; where the running version is the
+    lowest, nothing older exists: a skip."""
+    from .mgmt import read_log
+    from .update import FLAG_DOWNGRADE
+    s = secret(ctx)
+    with updating(ctx, s) as u:
+        run, other, ver, lay = facts(ctx, u)
+        if ver <= (0, 0, 1):
+            raise Skip(f"the running version {ver} is the lowest: no older image to send")
+        older = (0, 0, 1)
+        img = image(SMALL, seed=6)
+        hdr = header(len(img), hashlib.sha256(img).digest(), version=older, slot=other)
+        r = u.begin(hdr)
+        ctx.eq("an older image without the downgrade flag: 52", r["status"] if r else None, 52)
+        ctx.eq("and nothing changes: UPDATE_STATUS idle", (u.status() or {}).get("state"), 0)
+        n0 = max([e[0] for e in read_log(u.c)], default=-1)
+        r = u.begin(hdr, FLAG_DOWNGRADE)
+        ctx.eq("the same with the downgrade flag: accepted (0)", r["status"] if r else None, 0)
+        new = [e[2] for e in read_log(u.c, n0 + 1)]
+        ctx.check("the downgrade logged (a line naming it; the text is not fixed)",
+                  any("downgrade" in x.lower() for x in new), f"{new[-4:]}")
+        if r and r["status"] == 0:
+            u.req("UPDATE_ABORT")
+
+
+@test("T-A1-07")
+def t_a1_07(ctx: Ctx):
+    """A block with a bad CRC-32 is rejected (53) and requested again: the same block sent again with its right CRC
+    is taken, and the transfer completes and verifies; an image for other hardware is refused (51) before anything
+    is written (A1.8)."""
+    s = secret(ctx)
+    with updating(ctx, s) as u:
+        run, other, ver, lay = facts(ctx, u)
+        img = image(SMALL, seed=7)
+        r = u.begin(pkg(img, newer(ver), other, hw=0x1234))
+        ctx.eq("an image for other hardware: 51", r["status"] if r else None, 51)
+        ctx.eq("before anything is written: UPDATE_STATUS idle", (u.status() or {}).get("state"), 0)
+        img, hdr, _ = good_package(ctx, other, ver, 7)  # one that passes UPDATE_VERIFY (a synthetic image does not)
+        r = u.begin(hdr)
+        if not ctx.eq("UPDATE_BEGIN for this hardware: accepted", r["status"] if r else None, 0):
+            return
+        st, at = u.blocks(img, bad_crc=1)
+        ctx.eq("block 1 with a wrong CRC-32: 53", (st, at), (53, 1))
+        ctx.eq("not taken: blocks received 1", (u.status() or {}).get("received"), 1)
+        st, at = u.blocks(img, start=1)
+        ctx.eq("block 1 sent again with its right CRC, and the rest: taken (0)", st, 0)
+        r = u.req("UPDATE_VERIFY")
+        ctx.eq("then the image verifies: UPDATE_VERIFY 0", r["status"] if r else None, 0)
+        u.req("UPDATE_ABORT")
+
+
+@test("T-A1-31")
+def t_a1_31(ctx: Ctx):
+    """SWITCH_LEVEL during a firmware update gets status 58 and changes nothing (A1.8; Table A1-3: 58 before 57 and
+    50), and the update state is kept."""
+    s = secret(ctx)
+    with updating(ctx, s) as u:
+        run, other, ver, lay = facts(ctx, u)
+        img = image(SMALL, seed=31)
+        r = u.begin(pkg(img, newer(ver), other))
+        if not ctx.eq("UPDATE_BEGIN accepted", r["status"] if r else None, 0):
+            return
+        r = u.req("SWITCH_LEVEL", b"\x01")
+        ctx.eq("SWITCH_LEVEL during the update: 58", r["status"] if r else None, 58)
+        ctx.eq("the update state kept (UPDATE_STATUS not idle)", (u.status() or {}).get("state", 0) != 0, True)
+        u.req("UPDATE_ABORT")
+
+
 @test("T-A1-59")
 def t_a1_59(ctx: Ctx):
     """A1.8, A1.8a (0025 R3): for an image of this firmware and for a foreign image alike, a bad CRC gets

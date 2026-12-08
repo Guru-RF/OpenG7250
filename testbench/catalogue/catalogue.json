@@ -144,7 +144,8 @@
    "needs": [],
    "pending": [],
    "tx_part": false,
-   "notes": []
+   "notes": [],
+   "timeout_s": 900
   },
   {
    "id": "T-A1-08",

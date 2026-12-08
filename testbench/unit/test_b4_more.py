@@ -54,5 +54,17 @@ class B4_09(unittest.TestCase):
         self.assertIn("T-B4-16", REGISTRY)
 
 
+class A1Update(unittest.TestCase):
+    def test_registered(self):
+        import testbench.__main__  # noqa: F401  (registers every module's tests)
+        from testbench.core import REGISTRY
+        for tid in ("T-A1-06", "T-A1-07", "T-A1-31"):
+            self.assertIn(tid, REGISTRY)
+
+    def test_the_downgrade_flag_is_bit_1(self):
+        from testbench.update import FLAG_DOWNGRADE, FLAG_FOREIGN
+        self.assertEqual((FLAG_FOREIGN, FLAG_DOWNGRADE), (0x01, 0x02))  # Table M-1 UPDATE_BEGIN flags
+
+
 if __name__ == "__main__":
     unittest.main()
