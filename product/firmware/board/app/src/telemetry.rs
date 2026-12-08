@@ -266,18 +266,6 @@ pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safe
 /// (forward, reflected, PA temperature 0, supply voltage, PA current). No reading yet: no entry.
 /// It reads the cached words and starts no conversion, so the reply changes nothing.
 pub fn sensors_raw_reply(now: u64, out: &mut [u8]) -> usize {
-    use g7250_proto::mgmt::payload::{SensorRaw, encode_sensors_raw, sensor_kind as k};
     let r = free(|cs| READER.borrow(cs).get());
-    let at = r.at_ms as u32;
-    let mut e = [SensorRaw { kind: 0, index: 0, raw: 0, read_ms: 0 }; 5];
-    let n = match r.last {
-        Some(w) => {
-            for (i, (kind, raw)) in [(k::FWD_POWER, w.fwd), (k::REV_POWER, w.rev), (k::PA_TEMP, w.pa_temp), (k::SUPPLY_V, w.supply), (k::PA_CURRENT, w.pa_current)].into_iter().enumerate() {
-                e[i] = SensorRaw { kind, index: 0, raw, read_ms: at };
-            }
-            5
-        }
-        None => 0,
-    };
-    encode_sensors_raw(now as u32, &e[..n], out).unwrap_or(0)
+    g7250_radio::telemetry::sensors_raw(r.last.as_ref(), r.at_ms, now, out)
 }

@@ -92,6 +92,26 @@ pub fn fill_status(raw: Option<&Raw>, b: &mut [u8; 60]) {
     b[49..51].copy_from_slice(&r.supply.to_be_bytes());
 }
 
+/// The `GET_SENSORS_RAW` reply (0098 points 2-3): the words of the latest reading `last`, the
+/// ones the status packet and the limits use, read at uptime `read_ms`, as the five sensors
+/// [HIS] HIS 85 has (forward, reflected, PA temperature index 0 only, supply voltage, PA
+/// current), each with that read time; no reading yet: no entry. `now_ms` is the reply's uptime.
+/// The length written, 0 if `out` is too short.
+pub fn sensors_raw(last: Option<&Raw>, read_ms: u64, now_ms: u64, out: &mut [u8]) -> usize {
+    use g7250_proto::mgmt::payload::{SensorRaw, encode_sensors_raw, sensor_kind as k};
+    let mut e = [SensorRaw { kind: 0, index: 0, raw: 0, read_ms: 0 }; 5];
+    let n = match last {
+        Some(w) => {
+            for (i, (kind, raw)) in [(k::FWD_POWER, w.fwd), (k::REV_POWER, w.rev), (k::PA_TEMP, w.pa_temp), (k::SUPPLY_V, w.supply), (k::PA_CURRENT, w.pa_current)].into_iter().enumerate() {
+                e[i] = SensorRaw { kind, index: 0, raw, read_ms: read_ms as u32 };
+            }
+            5
+        }
+        None => 0,
+    };
+    encode_sensors_raw(now_ms as u32, &e[..n], out).unwrap_or(0)
+}
+
 /// What the High Priority status packet carries besides its constants (Table B9-1).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StatusInputs {
@@ -620,6 +640,30 @@ mod tests {
             rest[i] = 0;
         }
         assert_eq!(rest, [0u8; 60], "no other byte, exciter power 6-7 included, is touched");
+    }
+
+    #[test]
+    fn get_sensors_raw_gives_the_five_sensors_of_his_85_with_their_read_time_and_none_without_a_reading_0098() {
+        use g7250_proto::mgmt::payload::{SensorRaw, decode_sensors_raw, sensor_kind as k};
+        let mut out = [0u8; 64];
+        // No reading yet: no entry, only the reply's uptime and a count of 0 (0098 point 3).
+        let n = sensors_raw(None, 0, 1234, &mut out);
+        assert_eq!(&out[..n], &[0, 0, 0x04, 0xD2, 0]);
+        // A reading at 1000 ms, the reply at 1234 ms: forward, reflected, PA temperature index
+        // 0, supply voltage, PA current, each with the raw word as read (not cut to N) and the
+        // reading's time (0098 point 2).
+        let w = Raw { fwd: 0xffff, ..R };
+        let n = sensors_raw(Some(&w), 1000, 1234, &mut out);
+        assert_eq!(n, 5 + 5 * 8);
+        let (up, e) = decode_sensors_raw(&out[..n]).unwrap();
+        assert_eq!(up, 1234);
+        let at = |kind, raw| SensorRaw { kind, index: 0, raw, read_ms: 1000 };
+        assert_eq!(
+            e.collect::<std::vec::Vec<_>>(),
+            [at(k::FWD_POWER, 0xffff), at(k::REV_POWER, R.rev), at(k::PA_TEMP, R.pa_temp), at(k::SUPPLY_V, R.supply), at(k::PA_CURRENT, R.pa_current)]
+        );
+        // Too short for the reply: nothing.
+        assert_eq!(sensors_raw(Some(&w), 1000, 1234, &mut out[..44]), 0);
     }
 
     #[test]
