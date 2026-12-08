@@ -125,7 +125,9 @@ fn unkey_run<R>(f: impl FnOnce(&mut g7250_safety::keyseq::UnkeyRun) -> R) -> R {
 /// the fault entry unkeys, drops the arm (reason 6 FAULT, unkey reason 5), releases SEND and
 /// TUNER and refuses arm requests until a reset (spec 5fdd109; A3.5; fw-m2's review of the TX
 /// path, F2), not a bare safe::reassert outside the unkey sequence. The failed code does not count
-/// as written (keyseq::DriveWriter::failed). The log names the check "pa_dac".
+/// as written (keyseq::DriveWriter::failed). The log names the check "pa_dac". The fault acts at
+/// the next pass (p2.rs sync_faults), not inside this call: until then the key path is still keyed
+/// (fw-m2's K4; key path test ..._at_the_next_pass_t_a3_79_k4).
 fn drive_failed() {
     drive_writer(|w| w.failed());
     fault::raise_internal(g7250_safety::fault::internal::PA_DAC);

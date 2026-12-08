@@ -223,6 +223,8 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
 - The 0x01 builder takes a change only once its frame is on the bus; an RF off that does not reach
   the FPGA while RF was on raises INTERNAL_ERROR ("internal error rf_off") and is tried again at
   each pass, nothing else moving until it succeeds (fw-m2's K2). Unreachable today.
+- A key path test of T-A3-79's fault entry: INTERNAL_ERROR acts at the next pass, with unkey
+  reason 5, drop reason 6, class 2 and no re-key (fw-m2's K4).
 - Gate review 18 (HIS 85 "SPI2", S1): PB14 low is the safe state's first step, before the output
   enables PA10 and PH10; the reset plan applies port B first.
 

@@ -176,6 +176,35 @@ fn a_pa_temperature_above_t4_is_a_fault_that_drops_the_arm_with_reason_6_and_tx_
 }
 
 #[test]
+fn a_failed_drive_write_s_internal_error_unkeys_with_reason_5_and_drops_the_arm_with_6_at_the_next_pass_t_a3_79_k4() {
+    // T-A3-79 (spec 5fdd109; fw-m2's K4): the board raises INTERNAL_ERROR (code 19, class 2) for
+    // a drive write that fails while keyed; the fault acts at the next pass, when sync_faults
+    // drops the arm with reason 6 FAULT and the key path unkeys with reason 5 (ArmDropped). Until
+    // then the key path is still keyed. As the board does it (fault.rs raise_internal, p2.rs
+    // sync_faults).
+    let (mut tx, mut k, mut rf) = path();
+    k.on_high_priority(ptt(true), 10, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), Some(Source::Ptt));
+    let mut latch = crate::fault::Faults::new();
+    assert!(latch.raise_at(crate::fault::code::INTERNAL_ERROR, 11));
+    assert_eq!(k.keyed(), Some(Source::Ptt), "the raise alone acts on nothing: the next pass does");
+    // The next pass: the fault entry.
+    assert!(latch.active());
+    assert!(tx.drop(crate::tx::DropReason::Fault, &mut rf));
+    k.arm_dropped();
+    assert_eq!((tx.arm_state_reg() >> 16) & 0xFF, crate::tx::DropReason::Fault as u32, "drop reason 6");
+    assert_eq!(crate::tx::DropReason::Fault as u32, 6);
+    assert_eq!(k.keyed(), None);
+    assert_eq!(reason(&k).0, UnkeyReason::ArmDropped as u32, "unkey reason 5");
+    assert_eq!(UnkeyReason::ArmDropped as u32, 5);
+    assert_eq!((latch.first_code(), latch.class()), (crate::fault::code::INTERNAL_ERROR as u32, 2));
+    // No re-key: the arm is gone, and a PTT now keys nothing.
+    k.on_high_priority(ptt(false), 20, &mut tx, &ctx(), &mut rf);
+    k.on_high_priority(ptt(true), 30, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), None);
+}
+
+#[test]
 fn rf_decaying_within_t_blank_after_an_unkey_between_samples_is_no_fault_and_after_it_is_t_a3_22() {
     // T-A3-22 (A3.9a item 6; P-SEN-3): decaying RF within t_blank after a normal unkey gives no
     // RF_NOT_KEYED; RF above the threshold after t_blank while not keyed does. The unkey falls
