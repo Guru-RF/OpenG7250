@@ -85,7 +85,7 @@ fn one_fixed_local_port() {
     // PLAN 26's dry run on the refmodel: with --local-port, the management client held the port
     // while P2 discovery tried to bind it (exit 4). Discovery now comes first.
     let ports = radio(static_c1([127, 0, 0, 1], [255, 0, 0, 0]), false, ([0; 4], 0));
-    let local = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+    let local = common::free_port().to_string();
     let args = ["--local-port", &local, "net-check", &format!("127.0.0.1:{}", ports.1), "--p2-port", &ports.0.to_string(), "--wait", "0.3"];
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl")).args(args).output().unwrap();
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));

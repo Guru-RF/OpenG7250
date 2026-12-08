@@ -16,10 +16,7 @@ use g7250_proto::mgmt::Command;
 use g7250ctl::transport::Client;
 use g7250ctl::{caps, discover, transport};
 
-/// A port that was free a moment ago.
-fn free_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
+use common::free_port;
 
 /// A peer that reports the source of each datagram and answers it with `answer(datagram)`.
 fn peer(answer: fn(&[u8]) -> Vec<u8>) -> (SocketAddr, mpsc::Receiver<SocketAddr>) {

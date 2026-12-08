@@ -441,7 +441,7 @@ fn a_step_1_log_runs_on_one_fixed_local_port() {
     // The second rehearsal (tb's model, 2026-12-06): sensors-log --label 4.1-B --local-port read
     // the stored set's bias codes on a second socket while the polling one held the port (exit 4).
     let day = rx_day("log41", Bench::test_build());
-    let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+    let port = common::free_port().to_string();
     let mut op = day.run("measure sensors-log", &["--out", "p-sen-3.csv", "--label", "4.1-0", "--seconds", "0.3", "--local-port", &port]);
     drop(op.child.stdin.take());
     let _ = op.child.wait().unwrap();
@@ -458,7 +458,7 @@ fn measure_rx_runs_on_one_fixed_local_port() {
     // request opened a second socket on the port the management client held (exit 4). Every
     // socket of the run now opens after the one before it closed.
     let day = rx_day("port", Bench::test_build());
-    let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+    let port = common::free_port().to_string();
     let (code, text) = rx_run(&day, &["--backup", "b1.txt", "--local-port", &port]);
     assert_eq!(code, Some(0), "{text}");
     assert!(!text.contains("cannot open a UDP socket") && text.contains("the stored calibration set is unchanged"), "{text}");

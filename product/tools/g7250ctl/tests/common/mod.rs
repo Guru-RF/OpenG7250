@@ -10,11 +10,27 @@ pub mod stamp;
 pub mod unit;
 
 use std::net::{SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use g7250ctl::transport::{Client, Policy};
+
+/// A local UDP port for `--local-port`, free when it is returned. Taken from 20000-31999, below
+/// the ephemeral ranges (macOS 49152-65535, Linux 32768-60999): a port bound with port 0 is
+/// never handed out there, so another socket cannot take it between this check and the tool's
+/// bind. A port bound and dropped at port 0 could be (m5cmini under load, 2026-12-08).
+pub fn free_port() -> u16 {
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let base = std::process::id() % 600 * 20;
+    loop {
+        let p = (20000 + (base + NEXT.fetch_add(1, Ordering::Relaxed) as u32) % 12000) as u16;
+        if UdpSocket::bind(("0.0.0.0", p)).is_ok() && UdpSocket::bind(("127.0.0.1", p)).is_ok() {
+            return p;
+        }
+    }
+}
 
 /// Short timings so the tests run fast; same rules as the defaults.
 pub fn fast() -> Policy {
