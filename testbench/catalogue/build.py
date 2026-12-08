@@ -468,6 +468,14 @@ SPEC_AHEAD = [
       "notes": ["DDC0 is not offered before P-RX-2 (B6.1; 0042): blocked there",
                 "the samples (no packet across a gap or of two rates, the skips) need rx.signal counter at the 384 ksps "
                 "base rate (emu, 8 Dec); without it a part, the sequence numbers, whole packets and byte 30 bit [0] judged"]}),
+    # a test the catalogue's spec already has, with its newer text (the parsed row keeps its fields, the title is
+    # replaced and the commit noted)
+    ("T-B6-24", "5c48f8e",
+     "The DDC0 sequence counter does not restart on a rate change, nor on a resume after a refusal or after "
+     "DDC-specific byte 7 bit [0] was cleared (B6); on such a resume, also with a rate changed during the stop, and on "
+     "a restart by the same host after a watchdog standby, the first packet carries the number after the last one "
+     "sent, with no skip (B2.7, B11.7).",
+     ["B6", "B2.7", "B11.7"], {}),
 ]
 
 BENCH_TESTS = [
@@ -682,6 +690,11 @@ def main() -> int:
         tests.append(t)
     for tid, commit, desc, reqs, ov in SPEC_AHEAD:
         if tid in seen:
+            row = next((t for t in tests if t["id"] == tid), None)
+            if row is not None and row["title"] != desc:
+                row["title"] = desc
+                row["reqs"] = sorted(set(row["reqs"]) | set(reqs))
+                row["notes"] = row["notes"] + [f"text from spec/draft {commit}, ahead of this catalogue's spec commit"]
             continue
         c = classify(tid, desc)
         c.update({k: v for k, v in ov.items() if k != "notes"})

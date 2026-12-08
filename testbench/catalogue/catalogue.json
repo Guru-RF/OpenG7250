@@ -6757,8 +6757,10 @@
    "id": "T-B6-24",
    "origin": "spec",
    "part": "A-B",
-   "title": "The DDC0 sequence counter does not restart on a rate change, nor on a resume after a refusal or after DDC-specific byte 7 bit [0] was cleared (B6).",
+   "title": "The DDC0 sequence counter does not restart on a rate change, nor on a resume after a refusal or after DDC-specific byte 7 bit [0] was cleared (B6); on such a resume, also with a rate changed during the stop, and on a restart by the same host after a watchdog standby, the first packet carries the number after the last one sent, with no skip (B2.7, B11.7).",
    "reqs": [
+    "B11.7",
+    "B2.7",
     "B6"
    ],
    "scope": "v1.0",
@@ -6770,7 +6772,8 @@
    ],
    "tx_part": false,
    "notes": [
-    "DDC0 is not offered before P-RX-2 (B6.1; 0042): blocked there"
+    "DDC0 is not offered before P-RX-2 (B6.1; 0042): blocked there",
+    "text from spec/draft 5c48f8e, ahead of this catalogue's spec commit"
    ]
   },
   {

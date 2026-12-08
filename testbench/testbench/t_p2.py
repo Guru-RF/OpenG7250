@@ -879,6 +879,76 @@ def t_b6_13(ctx):
         idle(h)
 
 
+def ddc0_seqs(got) -> list[int]:
+    """The sequence numbers of the DDC0 packets among recv() tuples, in the order received."""
+    return [struct.unpack_from(">I", d)[0] for p, d, _ in got if p == PORT_DDC0]
+
+
+def resumes_after(before: list[int], after: list[int]) -> tuple[bool, str]:
+    """B2.7, B11.7 (spec 5c48f8e): the first packet after a resume carries the number after the last one sent, no skip
+    and no restart."""
+    if not before or not after:
+        return False, f"{len(before)} packets before, {len(after)} after"
+    return after[0] == (before[-1] + 1) % 2**32, f"last {before[-1]}, first after {after[0]}"
+
+
+@test("T-B6-24")
+def t_b6_24(ctx):
+    """The DDC0 counter does not restart on a rate change, nor on a resume after a refusal or after DDC-specific byte 7
+    bit [0] was cleared; on such a resume (also with the rate changed during the stop) and on a restart by the same
+    host after a watchdog standby the first packet carries the number after the last one sent, no skip (B6, B2.7,
+    B11.7; spec 5c48f8e). A rate change while running may skip (T-B11-17): only no restart is judged there."""
+    with host(ctx) as h:
+        need_ddc0(ctx, h)
+        mask = need_record(ctx, h).get(0x10, 0)
+        rates = [r for r, b in ((48, 0), (96, 1), (192, 2), (384, 3)) if mask >> b & 1]
+        start = 192 if 192 in rates else rates[0]
+        other = next((r for r in rates if r != start), None)
+        h.start(start)
+        s0 = ddc0_seqs(h.recv_alive(0.3, PORT_DDC0))
+        if other is not None:
+            h.send(PORT_DDC, ddc_specific(other))
+            s1 = ddc0_seqs(h.recv_alive(0.3, PORT_DDC0))
+            ctx.check("a rate change while running: the counter does not restart (later numbers only)",
+                      bool(s0 and s1) and s1[0] > s0[-1], f"last {s0[-1:]}, first after {s1[:1]}")
+            h.send(PORT_DDC, ddc_specific(start))
+            h.recv_alive(0.2)
+        else:
+            ctx.part(f"a rate change: fewer than two offered rates ({rates})")
+
+        def stop_resume(label, stop, resume):
+            before = ddc0_seqs(h.recv_alive(0.2, PORT_DDC0))
+            stop()
+            before += ddc0_seqs(h.recv_alive(0.2, PORT_DDC0))  # the packets in flight at the stop
+            none = ddc0_seqs(h.recv_alive(0.2, PORT_DDC0))
+            ctx.eq(f"{label}: DDC0 stopped", none, [])
+            resume()
+            ok, why = resumes_after(before, ddc0_seqs(h.recv_alive(0.3, PORT_DDC0)))
+            ctx.check(f"{label}: the first packet after the resume carries the number after the last one, no skip", ok, why)
+
+        stop_resume("a refusal (an unoffered rate, 768 ksps)", lambda: h.send(PORT_DDC, ddc_specific(768)),
+                    lambda: h.send(PORT_DDC, ddc_specific(start)))
+        stop_resume("DDC-specific byte 7 bit [0] cleared", lambda: h.send(PORT_DDC, ddc_specific(start, enable=False)),
+                    lambda: h.send(PORT_DDC, ddc_specific(start)))
+        if other is not None:
+            stop_resume("byte 7 bit [0] cleared, resumed at another rate",
+                        lambda: h.send(PORT_DDC, ddc_specific(start, enable=False)),
+                        lambda: h.send(PORT_DDC, ddc_specific(other)))
+        # the same host's restart after a watchdog standby (B5.4: the session's settings and counters kept)
+        before = ddc0_seqs(h.recv_alive(0.2, PORT_DDC0))
+        h.running = False
+        before += ddc0_seqs(h.recv(0.2, PORT_DDC0))
+        radio_pause(1.3)  # no C&C: the watchdog's standby
+        before += ddc0_seqs(h.recv(0.2, PORT_DDC0))  # the packets sent before the standby, held in the socket meanwhile
+        ctx.eq("no C&C for 1.3 s: DDC0 stopped (watchdog standby)", ddc0_seqs(h.recv(0.2, PORT_DDC0)), [])
+        h.send(PORT_HP, high_priority(run=True))
+        h.running = True
+        ok, why = resumes_after(before, ddc0_seqs(h.recv_alive(0.3, PORT_DDC0)))
+        ctx.check("the same host's restart after the standby: the first packet carries the number after the last one",
+                  ok, why)
+        idle(h)
+
+
 @test("T-B6-18", "T-B6-19", "T-B6-20", "T-B7-04")
 def t_b6_refusals(ctx):
     # before P-RX-2 the sample size gives reason 2 (2 before 4), the General-packet refusals keep
