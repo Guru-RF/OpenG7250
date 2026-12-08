@@ -471,8 +471,7 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
         "vendor.install" => {
             // model only: the vendor path through the controller puts this firmware back
             // (A1.8a item 9): a fresh radio without a secret, its first-secret window open
-            let cfg = r.cfg.clone();
-            *r = Radio::new(cfg, now);
+            r.vendor_install(now);
             ok(J::Null)
         }
         "sensor.set" => {

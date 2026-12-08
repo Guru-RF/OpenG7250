@@ -904,3 +904,19 @@ fn netlog_keeps_management_datagrams_whole() {
     l.add(2, true, port::HIGH_PRIORITY, host(50007), &[9u8; 1444]);
     assert_eq!((l.entries[0].5.len(), l.entries[1].5.len()), (40, 16));
 }
+
+
+#[test]
+fn vendor_install_keeps_the_bench_observers() {
+    // T-A1-54 and -55 on the model ended as a skip: vendor.install's fresh radio dropped flash.log, so the run-wide
+    // flash rules got "flash.log not started"; the observers are the test's and go on
+    let mut r = Radio::new(Config::default(), 0);
+    r.flashlog = Some(Default::default());
+    r.netlog = Some(Default::default());
+    r.net_drop = Some((7251, 0x0024, 3));
+    r.resets = 5;
+    r.vendor_install(1_000);
+    assert!(r.flashlog.is_some() && r.netlog.is_some());
+    assert_eq!(r.net_drop, Some((7251, 0x0024, 3)));
+    assert_eq!(r.resets, 0); // the radio itself is fresh
+}

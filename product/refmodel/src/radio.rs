@@ -803,6 +803,16 @@ pub fn phase_to_hz(p: u32) -> f64 {
 }
 
 impl Radio {
+    /// The vendor path through the controller puts this firmware back (A1.8a item 9; the vendor.install fixture): a
+    /// fresh radio without a secret, its first-secret window open. The bench's observers (key.log, net.log, net.drop,
+    /// flash.log) are the test's, not the radio's, and go on: a fresh radio lost them, so the run-wide flash rules
+    /// at the test's end got "flash.log not started" and T-A1-54 and -55 ended as a skip with every check passed.
+    pub fn vendor_install(&mut self, now: u64) {
+        let keep = (self.keylog.take(), self.netlog.take(), self.net_drop.take(), self.flashlog.take());
+        *self = Radio::new(self.cfg.clone(), now);
+        (self.keylog, self.netlog, self.net_drop, self.flashlog) = keep;
+    }
+
     pub fn new(cfg: Config, now: u64) -> Self {
         let cfg_mac = cfg.mac;
         let (rf_off_us, settle_first) = (cfg.t_rf_off_ms * MS, cfg.relays_settle);
