@@ -175,7 +175,11 @@ def every_command(ctx) -> list[tuple[str, str]]:
     return out
 
 
-SESSION_ONLY = [("FACTORY_RESET", "FACTORY_RESET"), ("RETURN_TO_STOCK", "RETURN_TO_STOCK"),
+# FACTORY_RESET is accepted while a session runs, armed or keyed (A1.9 list, spec line "RESTART and FACTORY_RESET are
+# accepted while armed or keyed"): it is sent last, accepted, and erases the secret (model run of f28c0c4: sent here it
+# got 0 and every later authenticated request 32)
+LAST = "FACTORY_RESET"
+SESSION_ONLY = [("RETURN_TO_STOCK", "RETURN_TO_STOCK"),
                 ("ENTER_VENDOR_RECOVERY", "ENTER_VENDOR_RECOVERY"), ("CLEAR_CALIBRATION", "CLEAR_CALIBRATION")]
 
 
@@ -233,6 +237,7 @@ def _t_a1_93(ctx: Ctx, s: bytes, lport: int):
     from .p2 import Host, wait_reachable
     from .t_a2 import netlog_read
     from .t_proposed import cal_read, put_back_calibration
+    from .t_mgmt import secret_of
     from .t_update import facts, good_package, updating
     with updating(ctx, s, restart_at_end=False) as u:
         cal0 = cal_read(u)
@@ -314,7 +319,9 @@ def _t_a1_93(ctx: Ctx, s: bytes, lport: int):
         qs = requests_of(ent, lport)[n0:]
         ids = {q["id"] for q in qs if q["cmd"] == cmd}
         ctx.check(f"{label}: the reset reported done from IDENTIFY or the log (reset_done)",
-                  (r.get("reset_done") or {}).get("how") in ("identify", "log"), f"{r.get('reset_done')}")
+                  (r.get("reset_done") or {}).get("how") in ("identify", "log"),
+                  f"{r.get('reset_done')}; ctl: status {r.get('status')}, error {r.get('error')}, "
+                  f"{[(q.get('command'), q.get('sends'), q.get('status')) for q in r.get('requests', [])][-8:]}")
         ctx.eq(f"{label}: no new {cmd} request (one id, its retransmissions only)", len(ids), 1)
         ctx.eq(f"{label}: no reply with 34", [x for x in replies_of(ent, lport) if x["status"] == 34], [])
         wait_reachable(ctx, label, 40)
@@ -324,6 +331,8 @@ def _t_a1_93(ctx: Ctx, s: bytes, lport: int):
         run, other, ver, lay = facts(ctx, u)
     with tempfile.TemporaryDirectory() as d:
         img, hdr, nv = good_package(ctx, other, (ver[0], ver[1], (ver[2] - 1) & 0xFFFF), 940)  # its version: ver
+        ctx.eq("the package for the same-version case carries the running version", tuple(nv), tuple(ver))
+        ctx.notes.append(f"same-version case: slot {run} running, the package for slot {other}, version {ver}")
         f = os.path.join(d, "same-version.g7pk")
         open(f, "wb").write(package_file(hdr, img))
         dropped_reset("UPDATE_ACTIVATE with its replies dropped, the same version in both slots", "UPDATE_ACTIVATE",
@@ -335,9 +344,21 @@ def _t_a1_93(ctx: Ctx, s: bytes, lport: int):
     stats = [q["id"] for q in reqs if q["cmd"] == "GET_STATS"]
     ctx.eq("the GET_STATS with its replies dropped: every 500 ms, 5 times (A1.4)",
            judge_retransmits(reqs, {stats[-1]} if stats else set()), [])
-    sent = {q["cmd"] for q in reqs}
+    sent = {q["cmd"] for q in reqs} | {LAST}  # FACTORY_RESET: sent last, checked on its own
     ctx.eq("every command of Table A1-2 sent", sorted(set(CMD) - sent), [])
     with updating(ctx, s, restart_at_end=False) as u:
         put_back_calibration(ctx, u, cal0)
+    # FACTORY_RESET last: accepted (0), the reset confirmed, the secret erased; the bench sets a new first secret
+    r = run_ctl(ctx, LAST)
+    ctx.eq("FACTORY_RESET (last, a session not needed to refuse it): 0", r.get("status"), 0)
+    ctx.check("FACTORY_RESET: the reset reported done from IDENTIFY or the log (reset_done)",
+              (r.get("reset_done") or {}).get("how") in ("identify", "log"), f"{r.get('reset_done')}")
+    wait_reachable(ctx, "FACTORY_RESET", 40)
+    ctx.endpoint.get("_learned", {}).pop("secret", None)
+    try:
+        secret_of(ctx)  # the first-secret window open again after the reset (A1.6a): a new secret for later tests
+    except Skip as e:
+        ctx.notes.append(f"after FACTORY_RESET no new secret set: {e}")
+    ctx.eq("FACTORY_RESET sent", [q["cmd"] for q in requests_of(netlog_read(ctx), lport) if q["cmd"] == LAST][:1], [LAST])
     ctx.part("after a failed verify every block again in order with new ids: no fixture makes the model's verify fail "
              "once")

@@ -69,8 +69,15 @@ class Replies(unittest.TestCase):
 
     def test_every_command_is_planned(self):
         names = {c for c, _ in t_ctl.every_command(None)} | {c for c, _ in t_ctl.SESSION_ONLY}
-        names |= {"RESTART", "CHANGE_SECRET", "UPDATE_BEGIN", "UPDATE_BLOCK", "UPDATE_VERIFY", "UPDATE_ACTIVATE"}
+        names |= {t_ctl.LAST, "RESTART", "CHANGE_SECRET", "UPDATE_BEGIN", "UPDATE_BLOCK", "UPDATE_VERIFY", "UPDATE_ACTIVATE"}
         self.assertEqual(sorted(set(CMD) - names), [])
+
+
+class Order(unittest.TestCase):
+    def test_factory_reset_is_not_a_session_refusal(self):
+        # spec: RESTART and FACTORY_RESET are accepted while armed or keyed; sent in the session it erased the secret
+        self.assertNotIn("FACTORY_RESET", {c for c, _ in t_ctl.SESSION_ONLY})
+        self.assertEqual(t_ctl.LAST, "FACTORY_RESET")
 
 
 class Sum(unittest.TestCase):
