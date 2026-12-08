@@ -8,7 +8,8 @@ hold these parts in the safe state below.
 
 **Evidence:** g7250-base `main_unit/docs/peripherals.md` (SPI1, SPI2, ADC1 and
 DAC1, GPIO pin map) and `main_unit/docs/flow.md` (power-off), **rest on
-disassembly**; the DAC word format matches the Rohm BU2505FV/BU2506FV datasheet.
+disassembly**; the DAC word, clock edge and load timing are from the Rohm
+BU2505FV/BU2506FV datasheet (TSZ02201-0RLR0GZ10140-1-2, Rev.001, 11 Dec 2015; see "SPI2").
 Tags per line. Nothing here is measured on hardware.
 
 ## Safe state at reset
@@ -136,6 +137,67 @@ them is of the 74HC595 kind (HYPOTHESIS).
   Safe bias values for transmit are not part of this spec (they depend on
   per-unit calibration and must be established by measurement).
 
+### SPI2 word, clock and load
+
+From the public Rohm BU2505FV/BU2506FV datasheet (TSZ02201-0RLR0GZ10140-1-2,
+Rev.001, 11 Dec 2015). The datasheet lines hold if the part is a BU2506FV
+(part MEDIUM, family HIGH, see above); the lines marked "on the radio" are
+from disassembly, not from the board.
+
+- **Word** (datasheet): 14 bits, a 4-bit address D0–D3 followed by 10 data
+  bits D4–D13. The address goes first, LSB first (D0 is the first bit on DI).
+  D3–D0 is the output number in binary: 0001 selects AO1 up to 1000 for AO8.
+  0000 and 1011 to 1111 select no output; 1001 and 1010 are test outputs on
+  the BU2506FV and MUST NOT be selected.
+- **Data bit order** (datasheet): set by the REVERSE pin, which has an internal
+  pull-up (25 kΩ typical). REVERSE high or open: data LSB first (D4 right
+  after the address). REVERSE low: data MSB first (D13 right after the
+  address). Code 0 gives VrefL; code n gives VrefL + n × (VrefH − VrefL) / 1024.
+- **Word on the radio** (VERIFIED, disassembly): two bytes on SPI2, MSB first,
+  16 bits: two 0 bits, the 4-bit address with the channel number bit-reversed
+  (channel bit 0 goes first), then data bits 9 to 0, MSB first. For channel c
+  and code v the bytes are (reverse4(c) << 2) | (v >> 8), then v & 0xFF; for
+  channel 1 that is 0x20 | (v >> 8). The two leading 0 bits are shifted on
+  through the 14-bit register by the 14 bits that follow and leave on DO; they
+  never reach a latch. Data MSB first is the datasheet's REVERSE-low order, so
+  REVERSE is most likely tied low on the board (PROBABLE; the pin is not
+  checked on the board).
+- **Clock edge** (datasheet): DI is taken on the **rising** edge of CLK. SPI
+  mode 0 (CPOL 0, CPHA 0) changes MOSI on the falling edge, so the DAC samples
+  a stable bit (mode 0 on the radio: VERIFIED, disassembly). Limits: CLK at
+  most 10 MHz; CLK low and CLK high each at least 50 ns; DI setup to the CLK
+  rising edge at least 20 ns, hold after it at least 40 ns; CLK rise and fall
+  times at most 50 ns. The stock image clocks SPI2 at 6.144 MHz (VERIFIED,
+  disassembly), about 81 ns per half period.
+- **Load (LD) timing** (datasheet): LD is level-triggered. While LD is high
+  the shift register goes through to the latch of the addressed output, and
+  CLK MUST NOT change while LD is high. Last CLK rising edge to LD rising
+  (load setup, tCHL): at least 50 ns. LD high width (tLDH): at least 50 ns.
+  LD falling to the next CLK edge (load hold, tLDC): at least 50 ns. The output
+  reaches its value within 1/2 LSB 7 µs typical, 20 µs at most after the load
+  (tLDD, load up to 100 pF).
+- **LD on the radio** (VERIFIED, disassembly): PB12 idles low and gets one high
+  pulse after each two-byte transfer. Its width and its gap after the last
+  clock are not measured. For the product: raise PB12 only after SPI2 has
+  finished the transfer (end of transfer, not transmit-buffer empty), keep it
+  high at least 50 ns, and start the next transfer only after it has been low
+  again for at least 50 ns.
+- **RESET** (datasheet): active low, at least 50 ns (tRTL). It sets every output
+  latch low, so every output goes to VrefL; the shift register is not cleared.
+  The part has **no power-on reset**: after power-on the output latches hold
+  unknown values until RESET goes low or each output is written. The product
+  MUST pulse PB14 low at startup before transmit can be enabled. The stock
+  image pulses it low then high at init (VERIFIED, disassembly).
+- **PA drive channel**: channel 1 (output AO1, address 0001; on the wire,
+  after the two 0 bits, the address bits are 1, 0, 0, 0). It is the drive
+  level: the stock image writes codes 300 to 1000 to it (VERIFIED,
+  disassembly). That AO1 reaches the PA drive stage on the board is HIGH (from
+  the firmware's use; not traced on the board).
+- Datasheet note: its truth table (page 5) gives pin 5 as RESET and pin 6 as
+  REVERSE, the reverse of its pin table (pin 5 REVERSE, pin 6 RESET, page 2).
+  The levels it gives agree with the notes: RESET low resets; REVERSE low is
+  MSB first. The pin numbers do not matter to the firmware.
+
 ## PTT and key inputs (HIGH)
 
 - PH6: PTT input. PH3, PH4: CW key or paddle contacts.
@@ -212,8 +274,10 @@ this spec; they must be established by calibration on the radio.
 ## Open
 
 - OE polarity (both chains) is taken only from the power-off path; strobe and
-  latch timing of the shift registers and the DAC: per datasheet once the parts
-  are identified on the board. Chain A's latch edge and idle level are MEDIUM
+  latch timing of the shift registers: per datasheet once the parts are
+  identified on the board. The DAC's word, clock edge and load timing are from
+  the BU2506FV datasheet (see "SPI2"), which holds once the part marking
+  confirms it; its REVERSE strap is PROBABLE. Chain A's latch edge and idle level are MEDIUM
   (see "SPI1") until then.
 - Function of each T/R line (which is the rear SEND output), of DAC channel 5,
   of PD12 and of PA12.
