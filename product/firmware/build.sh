@@ -218,6 +218,9 @@ if [ "$G7250_MEASUREMENT_IMAGE" = 1 ]; then
     echo "G7250 MEASUREMENT images (0105, 0123): never a release. Flash over SWD the one for the running slot"
     echo "(IDENTIFY tag 23), its range only, never the boot stage or the store; never installed as an"
     echo "update (spec checklist 4.5, route (a1); docs/radio-day-build.md section 4)"
+    # The marker the emulator's runner looks for (T-A1-104, T-A1-106): this folder holds the
+    # measurement image. Never in out/BUILD.txt (checked below, both ways).
+    echo "measurement_build: true"
     echo "revision:  $G7250_REV"
     echo "built in:  $here"
     echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro --measurement-image)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"
@@ -232,6 +235,10 @@ if [ "$G7250_MEASUREMENT_IMAGE" = 1 ]; then
       echo "0.7 file:  none (no RF-path values built in: no relays, every key refused)"
     fi
   } > "$mout/BUILD.txt"
+  if ! grep -qx "measurement_build: true" "$mout/BUILD.txt"; then
+    echo "$mout/BUILD.txt: no measurement_build marker" >&2
+    exit 1
+  fi
   (cd "$mout" && shasum -a 256 BUILD.txt size.txt g7250-boot.elf g7250-app-a-measurement.elf g7250-app-a-measurement.bin g7250-app-b-measurement.elf g7250-app-b-measurement.bin > SHA256SUMS)
 fi
 
@@ -279,6 +286,11 @@ G7250_PKG_DIR="$out" cargo test --quiet -p g7250-update --test built_packages
   echo "tree, and compare out/SHA256SUMS with this folder's. A --repro build of the same commit"
   echo "gives the same sums on any builder (README \"Build\")."
 } > "$out/BUILD.txt"
+# A release folder never carries the measurement marker (T-A1-104, T-A1-106; out-measurement/ does).
+if grep -q "measurement_build" "$out/BUILD.txt"; then
+  echo "$out/BUILD.txt: carries the measurement marker" >&2
+  exit 1
+fi
 (cd "$out" && shasum -a 256 BUILD.txt size.txt g7250.elf g7250-boot.elf g7250-app-a.elf g7250-app-b.elf ./*.bin ./*.g7pk g7250-store-map.txt test/g7250-app-a-compact.elf test/g7250-app-a-fill.elf test/g7250-compact.elf test/g7250-fill.elf test/*.pkg f1/g7250-f1.elf > SHA256SUMS)
 echo "== out/ holds exactly what SHA256SUMS lists"
 listed=$(cd "$out" && awk '{print $2}' SHA256SUMS | sed 's#^\./##' | sort)

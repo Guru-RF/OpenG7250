@@ -166,7 +166,9 @@ Each is sealed (`.bin`) and checked by `g7250-imgtool` as `app-a` or `app-b`. Bo
 checks of `out/` (ramfunc, faultmask, kept RAM, stack, DTCM, fault vectors, safe margin, size),
 and `check-no-test-text.py` refuses each as a product image (their texts are on the script's
 FORBID list). So no product check could take one for a release. The folder has its own `BUILD.txt`
-(the commit and the 0.7 file with its SHA-256) and `SHA256SUMS`. It holds no image with the boot
+(the commit and the 0.7 file with its SHA-256, and the line `measurement_build: true`, the
+emulator runner's sign of a measurement folder for T-A1-104 and T-A1-106) and `SHA256SUMS`. The
+build stops if that line is missing there, or if `out/BUILD.txt` carries it. It holds no image with the boot
 stage and no update package. `out/` and its `SHA256SUMS` are the same with or without the option,
 and a build without it removes an older `out-measurement/`. The host tests run in step 1 above.
 Compare `out-measurement/SHA256SUMS` with a second `--repro` builder, as for `out/`, and write the
