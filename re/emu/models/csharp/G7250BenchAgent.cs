@@ -1492,6 +1492,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             var remove = cpu.GetType().GetMethod("RemoveHooksAt");
             if(remove != null) remove.Invoke(cpu, new object[] { pc });
             bootHookPc = 0;
+            FaultOnBoot();
         }
 
         // a reset of the MCU while the emulator keeps running (watchdog, software)
@@ -1642,9 +1643,10 @@ namespace Antmicro.Renode.Peripherals.SPI
                 // cpu.fault {clear: true}: the state before it in the answer; after an injection it does not
                 // undo the fault, it only stops a later sample
                 string was;
-                lock(faultSync) { was = faultState; if(faultTimer != null) faultTimer.Enabled = false; RemoveFaultHooks(); faultState = "none"; }
+                lock(faultSync) { was = faultState; if(faultTimer != null) faultTimer.Enabled = false; RemoveFaultHooks(); FaultExtOff(); faultState = "none"; }
                 return "ok " + was;
             }
+            if(w.Length >= 2 && (w[1] == "armw" || w[1] == "armn")) return FaultArmExt(w);
             if((w.Length != 6 && w.Length != 7) || w[1] != "arm") return "err usage: fault arm <at_us> <any|thread|handler> <exception|-1> <within_us> [faultmask1] | read | clear";
             bool needFm = w.Length == 7;
             if(needFm && w[6] != "faultmask1") return "err the condition word is faultmask1";
@@ -1671,6 +1673,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     ulong now = NowUs();
                     if(at < now) at = now;
                     RemoveFaultHooks();
+                    FaultExtOff();
                     faultMode = mode; faultExc = exc; faultAtUs = at; faultUntilUs = at + within;
                     faultNeedFm = needFm; faultFmIndex = fmIndex; faultHeld = 0; faultHeldSet = 0; faultFirstHoldUs = 0;
                     faultInjUs = faultInjPc = faultInjXpsr = faultSamples = 0; faultEntry = null; faultInjMasks = ""; faultLockupPc = 0;
@@ -1848,9 +1851,272 @@ namespace Antmicro.Renode.Peripherals.SPI
                     sb.AppendFormat(CultureInfo.InvariantCulture, ", \"injected\": {{\"t_us\": {0}, \"pc\": \"0x{1:X8}\", \"ipsr\": {2}, \"stub\": \"0x{3:X8}\"{4}}}",
                                     faultInjUs, faultInjPc, faultInjXpsr & 0x1FF, FaultStub, faultInjMasks);
                 if(faultLockupPc != 0) sb.AppendFormat(CultureInfo.InvariantCulture, ", \"no_entry_pc\": \"0x{0:X8}\"", faultLockupPc);
+                if(faultOnWrite)
+                    sb.AppendFormat(CultureInfo.InvariantCulture, ", \"on_write\": {{\"address\": \"0x{0:X8}\", \"size\": {1}, \"count\": {2}, \"when\": \"{3}\"}}, \"writes_seen\": {4}, \"store_pc\": {5}, \"pc_precise\": {6}",
+                                    fwAddr, fwSize, fwCount, fwBefore ? "before" : "after", fwSeen,
+                                    fwLastPc == 0 ? "null" : "\"0x" + fwLastPc.ToString("X8", CultureInfo.InvariantCulture) + "\"", fwCtxOk ? "true" : "false");
+                if(faultNextBoot)
+                    sb.AppendFormat(CultureInfo.InvariantCulture, ", \"next_boot\": true, \"in_us\": {0}, \"waiting_for_boot\": {1}, \"boot_t_us\": {2}",
+                                    faultOnWrite ? "null" : faultInUs.ToString(CultureInfo.InvariantCulture), faultWaitBoot ? "true" : "false",
+                                    faultBootUs == 0 ? "null" : faultBootUs.ToString(CultureInfo.InvariantCulture));
+                if(faultNextBoot || faultOnWrite) sb.AppendFormat(CultureInfo.InvariantCulture, ", \"resets_kept\": {0}", faultResetsKept);
                 sb.Append(", \"entry\": " + (faultEntry ?? "null") + "}");
                 return sb.ToString();
             }
+        }
+
+        // ---- cpu.fault next_boot and on_write (2026-12-08, tb and fw-m4 for T-A3-62) ----
+        // next_boot: the arm waits for the next MCU reset's boot event; in_us counts from it (again from each later
+        // boot until the fault is taken). on_write: the fault comes at the count-th image write to [address,
+        // address + size): one write is opened by a bus write touching the first byte and closed when its instruction
+        // has completed (the next instruction's fetch); the other bytes of the same instruction or of following
+        // instructions (two 32-bit halves) join it. when before: the bytes are read when the watch sees the opening
+        // store (Renode calls a write watch before the access, then makes it), the store is undone at the next
+        // instruction and the fault comes there, before any other instruction; when after: the fault comes at the
+        // next instruction once every byte is written.
+        private bool faultNextBoot, faultWaitBoot, faultOnWrite;
+        private ulong faultInUs, faultWithinUs, faultBootUs, faultResetsKept;
+        private ulong fwAddr, fwPendingPc, fwHookPc, fwLastPc, fwMask;
+        private int fwSize, fwCount, fwSeen;
+        private bool fwBefore, fwOpen, fwCtxOk;
+        private object fwCtxWas;
+        private byte[] fwOld;
+        private Delegate fwHookDel;
+        private readonly List<Tuple<ulong, Antmicro.Renode.Peripherals.Bus.BusHookDelegate>> fwHooks = new List<Tuple<ulong, Antmicro.Renode.Peripherals.Bus.BusHookDelegate>>();
+
+        // under faultSync: ends what an ext arm installed and set
+        private void FaultExtOff()
+        {
+            RemoveWatch();
+            RemoveNextPcHook();
+            SetCtx(false);
+            faultNextBoot = faultWaitBoot = faultOnWrite = false;
+            faultInUs = faultWithinUs = faultBootUs = faultResetsKept = 0;
+            fwAddr = fwPendingPc = fwLastPc = fwMask = 0; fwSize = fwCount = fwSeen = 0; fwBefore = fwOpen = false; fwOld = null;
+        }
+
+        private void SetCtx(bool on)
+        {
+            var cpu = Core();
+            var p = cpu == null ? null : cpu.GetType().GetProperty("UpdateContextOnLoadAndStore");
+            if(p == null) { fwCtxOk = false; return; }
+            if(on) { if(fwCtxWas == null) fwCtxWas = p.GetValue(cpu); p.SetValue(cpu, true); fwCtxOk = true; }
+            else if(fwCtxWas != null) { p.SetValue(cpu, fwCtxWas); fwCtxWas = null; }
+        }
+
+        private void InstallWatch()
+        {
+            RemoveWatch();
+            var bus = machine.SystemBus;
+            foreach(var width in new[] { Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth.Byte, Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth.Word,
+                                         Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth.DoubleWord, Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth.QuadWord })
+                for(int o = 0; o < fwSize; o++)
+                {
+                    ulong a = fwAddr + (ulong)o;
+                    Antmicro.Renode.Peripherals.Bus.BusHookDelegate h = (c, ad, wd, v) => OnWatchWrite(ad, wd);
+                    bus.AddWatchpointHook(a, width, Antmicro.Renode.Peripherals.Bus.Access.Write, h);
+                    fwHooks.Add(Tuple.Create(a, h));
+                }
+        }
+
+        private void RemoveWatch()
+        {
+            foreach(var t in fwHooks) machine.SystemBus.RemoveWatchpointHook(t.Item1, t.Item2);
+            fwHooks.Clear();
+        }
+
+        private void NextPcHook(ulong pc)
+        {
+            var cpu = Core();
+            var add = cpu.GetType().GetMethod("AddHook");
+            if(add == null) return;
+            RemoveNextPcHook();
+            // Thumb: a first halfword with bits 15..11 of 0b11101, 0b11110 or 0b11111 starts a 32-bit instruction
+            int len = (machine.SystemBus.ReadWord(pc) >> 11) >= 0x1D ? 4 : 2;
+            if(fwHookDel == null)
+                fwHookDel = Delegate.CreateDelegate(add.GetParameters()[1].ParameterType, this,
+                                                    GetType().GetMethod("OnNextPc", BindingFlags.Instance | BindingFlags.NonPublic));
+            fwPendingPc = pc; fwHookPc = pc + (ulong)len;
+            add.Invoke(cpu, new object[] { fwHookPc, fwHookDel });
+        }
+
+        private void RemoveNextPcHook()
+        {
+            if(fwHookPc == 0 || fwHookDel == null) { fwHookPc = 0; return; }
+            var cpu = Core();
+            var rm = cpu == null ? null : cpu.GetType().GetMethod("RemoveHook", new[] { typeof(ulong), fwHookDel.GetType() });
+            if(rm != null) rm.Invoke(cpu, new object[] { fwHookPc, fwHookDel });
+            fwHookPc = 0;
+        }
+
+        private void OnWatchWrite(ulong a, Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth wd)
+        {
+            string ev = null;
+            try
+            {
+                lock(faultSync)
+                {
+                    if(faultState != "armed" || !faultOnWrite || faultWaitBoot || a < fwAddr || a >= fwAddr + (ulong)fwSize) return;
+                    var cpu = Core();
+                    ulong pc = (ulong)cpu.PC;
+                    int n = (int)wd, lo = (int)(a - fwAddr);
+                    ulong full = (1UL << fwSize) - 1;
+                    ulong m = (((n >= 8 ? 0xFFUL : ((1UL << n) - 1))) << lo) & full;
+                    // the same instruction again (Renode retries a store after its watchpoint) or its other bytes
+                    if(fwPendingPc != 0 && pc == fwPendingPc) { if(fwOpen) fwMask |= m; return; }
+                    if((m & 1) != 0)
+                    {
+                        fwOpen = true; fwMask = m; fwSeen++; fwLastPc = pc;
+                        // when before: the bytes as they are now (the watch runs before the access); the store is
+                        // undone at the next instruction, before the fault
+                        if(fwSeen == fwCount && fwBefore) fwOld = machine.SystemBus.ReadBytes(fwAddr, fwSize);
+                        NextPcHook(pc);
+                    }
+                    else if(fwOpen) { fwMask |= m; NextPcHook(pc); }
+                }
+            }
+            catch(Exception e) { lock(faultSync) faultState = "error: " + e.Message.Replace("\"", "'"); }
+            if(ev != null) lock(sync) { if(tracing) Send("ev " + Event(ev)); }
+        }
+
+        private void OnNextPc(Antmicro.Renode.Peripherals.CPU.ICpuSupportingGdb c, ulong pc)
+        {
+            string ev = null;
+            try
+            {
+                lock(faultSync)
+                {
+                    RemoveNextPcHook();
+                    fwPendingPc = 0;
+                    if(faultState != "armed" || !faultOnWrite || !fwOpen) return;
+                    if(fwOld != null)
+                    {
+                        // when before: the opening store undone (a bus write from here passes no watch), then the fault
+                        machine.SystemBus.WriteBytes(fwOld, fwAddr);
+                        fwOld = null;
+                        ev = InjectWatch(Core(), "before");
+                        return;
+                    }
+                    if(fwMask != (1UL << fwSize) - 1) return;          // a part of the write still to come
+                    fwOpen = false;
+                    if(fwSeen == fwCount && !fwBefore) ev = InjectWatch(Core(), "after");
+                }
+            }
+            catch(Exception e) { lock(faultSync) faultState = "error: " + e.Message.Replace("\"", "'"); }
+            if(ev != null) lock(sync) { if(tracing) Send("ev " + Event(ev)); }
+        }
+
+        // under faultSync: the injection as OnFaultTimeInner's, at the write
+        private string InjectWatch(Antmicro.Renode.Peripherals.CPU.ICPU cpu, string when)
+        {
+            ulong now = NowUs(), x = Xpsr(cpu), ipsr = x & 0x1FF;
+            faultSamples++;
+            faultInjUs = now; faultInjPc = (ulong)cpu.PC; faultInjXpsr = x;
+            faultInjMasks = string.Format(CultureInfo.InvariantCulture, ", \"faultmask\": {0}, \"basepri\": {1}, \"primask\": {2}, \"priority\": {3}",
+                                          RegJson(cpu, "FAULTMASK"), RegJson(cpu, "BASEPRI"), RegJson(cpu, "PRIMASK"), RunningPriority(ipsr));
+            // never from inside a write watch: Renode is then still going over that address's watch list
+            RemoveWatch();
+            RemoveNextPcHook();
+            SetCtx(false);
+            ArmFaultHooks(cpu);
+            cpu.PC = FaultStub;
+            faultState = "injected";
+            if(lockupTimer != null) { lockupTimer.Value = LockupCheckUs; lockupTimer.Enabled = true; }
+            return string.Format(CultureInfo.InvariantCulture, "\"kind\": \"fault\", \"result\": \"injected\", \"pc\": \"0x{0:X8}\", \"ipsr\": {1}, \"on_write\": \"{2}\", \"address\": \"0x{3:X8}\"",
+                                 faultInjPc, ipsr, when, fwAddr);
+        }
+
+        // the boot event (OnBootFetch): an ext arm goes on from this boot
+        private void FaultOnBoot()
+        {
+            try
+            {
+                lock(faultSync)
+                {
+                    if(faultState != "armed" || !(faultNextBoot || faultOnWrite)) return;
+                    if(faultOnWrite) { InstallWatch(); SetCtx(true); }   // again: the reset may have cleared the bus hooks
+                    if(!faultNextBoot || !faultWaitBoot) return;
+                    faultWaitBoot = false;
+                    faultBootUs = NowUs();
+                    if(faultOnWrite) { fwSeen = 0; fwOpen = false; fwPendingPc = 0; fwMask = 0; return; }
+                    faultAtUs = faultBootUs + faultInUs; faultUntilUs = faultAtUs + faultWithinUs;
+                    NewFaultTimer(faultInUs > 0 ? faultInUs : 1);
+                }
+            }
+            catch(Exception e) { lock(faultSync) faultState = "error: " + e.Message.Replace("\"", "'"); }
+        }
+
+        // fault armw <address> <size 1..8> <count> <before|after> <next_boot 0|1>
+        // fault armn <in_us> <any|thread|handler> <exception|-1> <within_us> [faultmask1]
+        private string FaultArmExt(string[] w)
+        {
+            bool isW = w[1] == "armw";
+            ulong addr = 0, inUs = 0, within = 0; int size = 0, count = 0, exc = -1; bool before = false, nb = true, needFm = false;
+            string mode = "any";
+            int fmIndex = -1;
+            try
+            {
+                if(isW)
+                {
+                    if(w.Length != 7) return "err usage: fault armw <address> <size> <count> <before|after> <0|1>";
+                    addr = Convert.ToUInt64(w[2], 16); size = int.Parse(w[3], CultureInfo.InvariantCulture); count = int.Parse(w[4], CultureInfo.InvariantCulture);
+                    if(w[5] != "before" && w[5] != "after") return "err when must be before or after";
+                    before = w[5] == "before"; nb = w[6] == "1";
+                    if(size < 1 || size > 8) return "err size must be 1 to 8";
+                    if(count < 1) return "err count must be a positive integer";
+                }
+                else
+                {
+                    if(w.Length != 6 && w.Length != 7) return "err usage: fault armn <in_us> <any|thread|handler> <exception|-1> <within_us> [faultmask1]";
+                    needFm = w.Length == 7;
+                    if(needFm && w[6] != "faultmask1") return "err the condition word is faultmask1";
+                    inUs = ulong.Parse(w[2], CultureInfo.InvariantCulture); mode = w[3]; exc = int.Parse(w[4], CultureInfo.InvariantCulture);
+                    within = ulong.Parse(w[5], CultureInfo.InvariantCulture);
+                    if(mode != "any" && mode != "thread" && mode != "handler") return "err mode must be any, thread or handler";
+                    if(exc != -1 && (mode != "handler" || exc < 2 || exc > 16 + 162)) return "err exception: only with mode handler, 2 to 178";
+                    if(needFm && mode != "handler") return "err faultmask: only with mode handler";
+                    fmIndex = needFm || mode == "thread" ? RegIndex(Core(), "FAULTMASK") : -1;
+                    if((needFm || mode == "thread") && fmIndex < 0) return "err faultmask: the core names no FAULTMASK register";
+                }
+            }
+            catch(Exception e) { return "err " + e.Message; }
+            if(PowerOff) return "err the supply is cut";
+            string res = null;
+            var done = new ManualResetEventSlim(false);
+            machine.LocalTimeSource.ExecuteInNearestSyncedState(ts =>
+            {
+                try { lock(faultSync)
+                {
+                    var stub = new byte[FaultStubSize];
+                    for(int o = 0; o < stub.Length; o += 2) { stub[o] = 0x00; stub[o + 1] = 0xDE; }
+                    stub[2] = 0xFE; stub[3] = 0xE7;
+                    machine.SystemBus.WriteBytes(stub, FaultStub);
+                    if(faultTimer != null) faultTimer.Enabled = false;
+                    RemoveFaultHooks();
+                    FaultExtOff();
+                    faultMode = mode; faultExc = exc; faultAtUs = 0; faultUntilUs = 0;
+                    faultNeedFm = needFm; faultFmIndex = fmIndex; faultHeld = 0; faultHeldSet = 0; faultFirstHoldUs = 0;
+                    faultInjUs = faultInjPc = faultInjXpsr = faultSamples = 0; faultEntry = null; faultInjMasks = ""; faultLockupPc = 0;
+                    faultNextBoot = nb; faultWaitBoot = nb; faultOnWrite = isW; faultInUs = inUs; faultWithinUs = within;
+                    fwAddr = addr; fwSize = size; fwCount = count; fwBefore = before;
+                    if(lockupTimer == null)
+                    {
+                        lockupTimer = new LimitTimer(machine.ClockSource, 1000000, this, "cpufault-lockup", LockupCheckUs,
+                                                     direction: Direction.Descending, enabled: false,
+                                                     workMode: WorkMode.OneShot, eventEnabled: true);
+                        lockupTimer.LimitReached += OnLockupCheck;
+                    }
+                    lockupTimer.Enabled = false;
+                    faultState = "armed";
+                    // on_write without next_boot watches from now; with it, from the next boot (FaultOnBoot)
+                    if(isW) { InstallWatch(); SetCtx(true); }
+                    res = "ok " + NowUs();
+                } }
+                catch(Exception e) { res = "err " + e.Message; }
+                done.Set();
+            });
+            done.Wait(30000);
+            return res ?? "err not armed (no synced state within 30 s)";
         }
 
         // an MCU reset ends an armed fault (dropped) or one injected but not yet entered
@@ -1861,7 +2127,17 @@ namespace Antmicro.Renode.Peripherals.SPI
                 if(faultTimer != null) faultTimer.Enabled = false;
                 if(lockupTimer != null) lockupTimer.Enabled = false;
                 RemoveFaultHooks();
-                if(faultState == "armed" || faultState == "injected") faultState = "dropped";
+                // next_boot and on_write (2026-12-08, tb for T-A3-62): an arm not fired yet is kept over an MCU reset
+                // (only a power cycle, a new emulator, or a clear ends it); next_boot counts again from the next boot
+                if(faultState == "armed" && (faultNextBoot || faultOnWrite))
+                {
+                    RemoveNextPcHook();
+                    fwOpen = false; fwPendingPc = 0; fwOld = null;
+                    if(faultNextBoot) faultWaitBoot = true;
+                    faultResetsKept++;
+                    return;
+                }
+                if(faultState == "armed" || faultState == "injected") { faultState = "dropped"; FaultExtOff(); }
             }
         }
 

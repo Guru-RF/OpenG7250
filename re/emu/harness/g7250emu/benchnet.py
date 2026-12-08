@@ -1407,6 +1407,67 @@ class FixtureServer:
                 return
             self.con_next = v["next"]
 
+    def _cpu_fault_ext(self, agent, args):
+        """cpu.fault next_boot and on_write (2026-12-08, tb and fw-m4 for T-A3-62): {next_boot: true, in_us, mode?,
+        exception?, within_us?, faultmask?} waits for the next MCU reset's boot event and counts in_us from it;
+        {on_write: {address, size?: 8, count?: 1, when?: "after"|"before"}, next_boot?: true} faults at the count-th
+        image write to [address, address + size). Both are kept over MCU resets until the fault is taken."""
+        nb = args.get("next_boot", False)
+        if "next_boot" in args and nb is not True:
+            return {"ok": False, "error": "next_boot must be true"}
+        if "at_us" in args and nb:
+            return {"ok": False, "error": "next_boot takes in_us (from that boot) or on_write, not at_us"}
+        ow = args.get("on_write")
+        if ow is not None:
+            if not isinstance(ow, dict) or set(ow) - {"address", "size", "count", "when"}:
+                return {"ok": False, "error": "on_write: {address, size?, count?, when?}"}
+            if set(args) - {"on_write", "next_boot", "mode"} or args.get("mode", "any") != "any":
+                return {"ok": False, "error": "on_write takes only next_boot beside it (no at_us, in_us, exception, "
+                                              "within_us or faultmask; mode any)"}
+            a = ow.get("address")
+            try:
+                a = int(a, 0) if isinstance(a, str) else a
+            except ValueError:
+                a = None
+            size, count, when = ow.get("size", 8), ow.get("count", 1), ow.get("when", "after")
+            if not isinstance(a, int) or isinstance(a, bool) or not 0x20000000 <= a <= 0x3FFFFFFF:
+                return {"ok": False, "error": "on_write.address: a RAM address (integer or hex string)"}
+            if not isinstance(size, int) or isinstance(size, bool) or not 1 <= size <= 8 or a + size - 1 > 0x3FFFFFFF:
+                return {"ok": False, "error": "on_write.size must be 1 to 8"}
+            if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+                return {"ok": False, "error": "on_write.count must be a positive integer"}
+            if when not in ("before", "after"):
+                return {"ok": False, "error": "on_write.when must be before or after"}
+            r = agent.ask("fault armw 0x%08X %d %d %s %d" % (a, size, count, when, 1 if nb else 0)) if agent else None
+            if not r or not r.startswith("ok "):
+                return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+            return {"ok": True, "value": {"on_write": {"address": "0x%08X" % a, "size": size, "count": count, "when": when},
+                                          "next_boot": bool(nb), "mode": "any", "armed_at_us": int(r.split()[1]),
+                                          "stub": "0x0FFF0000"}}
+        if "in_us" not in args or set(args) - {"next_boot", "in_us", "mode", "exception", "within_us", "faultmask"}:
+            return {"ok": False, "error": "next_boot takes in_us (from that boot) or on_write"}
+        mode, exc, within, t = args.get("mode", "any"), args.get("exception"), args.get("within_us", 1000000), args["in_us"]
+        if mode not in ("any", "thread", "handler"):
+            return {"ok": False, "error": "mode must be any, thread or handler"}
+        if exc is not None and (mode != "handler" or not isinstance(exc, int) or not 2 <= exc <= 178):
+            return {"ok": False, "error": "exception: an exception number 2 to 178, only with mode handler"}
+        if not isinstance(within, int) or not 0 <= within <= 60000000:
+            return {"ok": False, "error": "within_us must be an integer 0 to 60000000"}
+        fm = args.get("faultmask")
+        if "faultmask" in args and (fm != 1 or isinstance(fm, bool) or mode != "handler"):
+            return {"ok": False, "error": "faultmask: only 1, only with mode handler"}
+        if not isinstance(t, int) or isinstance(t, bool) or t < 0:
+            return {"ok": False, "error": "at_us and in_us are non-negative integers"}
+        r = agent.ask("fault armn %d %s %d %d%s" % (t, mode, -1 if exc is None else exc, within,
+                                                    " faultmask1" if fm == 1 else "")) if agent else None
+        if not r or not r.startswith("ok "):
+            return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+        v = {"next_boot": True, "in_us": t, "mode": mode, "exception": exc, "within_us": within,
+             "armed_at_us": int(r.split()[1]), "stub": "0x0FFF0000"}
+        if fm == 1:
+            v["faultmask"] = 1
+        return {"ok": True, "value": v}
+
     def handle(self, op, args):
         agent = self.agent_getter()
         if op == "hw.observe":
@@ -2110,6 +2171,8 @@ class FixtureServer:
                 return {"ok": False, "error": "cpu.fault not offered in this test: its stub memory is mapped only for a test "
                                               "that needs cpu.fault (the list's needs; lane/mklist.py CPU_FAULT_TESTS until "
                                               "the bench declares it)", "carried_out": False}
+            if "on_write" in args or "next_boot" in args:
+                return self._cpu_fault_ext(agent, args)
             mode, exc, within = args.get("mode", "any"), args.get("exception"), args.get("within_us", 1000000)
             if mode not in ("any", "thread", "handler"):
                 return {"ok": False, "error": "mode must be any, thread or handler"}

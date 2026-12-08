@@ -32,6 +32,19 @@
    "needs": [
     "cpu.fault"
    ]
+  },
+  {
+   "id": "T-EMU-78",
+   "title": "cpu.fault on_write and next_boot: a fault at the count-th image write to a kept word, before it (the word unchanged) or after it (written, one STRD or two STRs counted as one); next_boot waits for the next start (its clear of the word, or in_us from the boot event), kept over a reset; a clear ends it; refusals",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "timeout_s": 400,
+   "needs": [
+    "cpu.fault"
+   ]
   }
  ],
  "note": "The image is firmware-tests/bench/net_test.c: its HardFault and UsageFault handlers keep the frame and reset by SYSRESETREQ (FF reads it). The stacked PC names the emulator's stub, not the image's code."

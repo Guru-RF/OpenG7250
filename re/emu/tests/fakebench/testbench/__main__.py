@@ -21,6 +21,8 @@ of the runner itself against firmware-tests/bench/net_test.c:
   T-EMU-41  macraw.fail (format v1.6 item 4): every OPEN of socket 0 in MACRAW fails, across a power cycle
   T-EMU-39  power.cut, flash.fault and cpu.fault {clear: true}: nothing armed from an earlier test
   T-EMU-38  arp.peer and ip.conflict (format v1.6): answers, announce, defend, CONFLICT, the MAC filter
+  T-EMU-78  cpu.fault on_write (before, after, one STRD or two STRs, count) and next_boot (on_write, in_us, kept
+            over a reset); in tests/fakebench/cpu-fault.json
 """
 import argparse
 import json
@@ -1304,6 +1306,201 @@ def run_test(tid, ep):
         b2 = ctl.op("cpu.fault", mode="any")
         out.append(check("refused: an exception number with mode thread, and neither at_us nor in_us",
                          b1.get("ok") is False and b2.get("ok") is False, "%s %s" % (b1, b2)))
+        return out
+    if tid == "T-EMU-78":
+        # cpu.fault on_write and next_boot (2026-12-08, tb and fw-m4 for T-A3-62): net_test's WORD8 (8 bytes of kept
+        # RAM that every start clears first with one STRD, as a product's boot stage clears its commanded-reset word);
+        # Fw writes it as one STRD or as two STRs, Fr reads it, the fault handler keeps it (FF words 9 and 10)
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 45))
+
+        def cmd(payload, wait=20.0, again=False):
+            sk.setblocking(False)
+            try:
+                while True:
+                    sk.recv(2048)
+            except OSError:
+                pass
+            sk.settimeout(1.0)
+            t0, sent = time.time(), False
+            while time.time() - t0 < wait:
+                if again or not sent:
+                    sk.sendto(payload, addr(c))
+                    sent = True
+                try:
+                    d = sk.recv(2048)
+                except socket.timeout:
+                    continue
+                if d[:2] == payload[:2]:
+                    return d
+            return None
+
+        def words(d, n):
+            return None if d is None or len(d) < 2 + 4 * n else [int.from_bytes(d[2 + 4 * i:6 + 4 * i], "big") for i in range(n)]
+
+        def kept():
+            return words(cmd(b"FF", again=True, wait=60.0), 11)
+
+        def rd():
+            return words(cmd(b"Fr", again=True, wait=60.0), 4)
+
+        def wr(m, lo, hi, wait=20.0):
+            return words(cmd(b"Fw" + bytes([m]) + lo.to_bytes(4, "big") + hi.to_bytes(4, "big"), wait=wait), 2)
+
+        def after_fault(n0, wait=60.0):
+            t0 = time.time()
+            while time.time() - t0 < wait:
+                k = kept()
+                if k and k[0] != n0:
+                    return k
+                time.sleep(0.5)
+            return None
+
+        def read():
+            return ctl.op("cpu.fault", read=True).get("value") or {}
+
+        def pc(x):
+            return int(x, 16) if isinstance(x, str) else None
+
+        out = []
+        r0 = rd()
+        W = r0[2] if r0 else 0x2401F100
+        k0 = kept()
+        n0 = k0[0] if k0 else None
+        # 1. after, one STRD: the fault at the next instruction, the word written
+        wr(0, 0x11111111, 0x22222222)
+        a = ctl.op("cpu.fault", on_write={"address": W, "when": "after"})
+        wr(0, 0xA1A1A1A1, 0xB1B1B1B1, wait=1.0)
+        k = after_fault(n0)
+        r = read()
+        e, inj = r.get("entry") or {}, r.get("injected") or {}
+        out.append(check("on_write after, one STRD: injected at the next instruction (store_pc + 4), HardFault entered, "
+                         "entry t_us kept, the whole word written when the handler ran, writes_seen 1",
+                         a.get("ok") and r.get("state") == "entered" and r.get("writes_seen") == 1 and r.get("pc_precise") is True
+                         and pc(inj.get("pc")) is not None and pc(inj.get("pc")) == (pc(r.get("store_pc")) or 0) + 4
+                         and e.get("exception") == 3 and e.get("t_us") is not None
+                         and k is not None and k[9] == 0xA1A1A1A1 and k[10] == 0xB1B1B1B1,
+                         "%s %s %s" % (a, r, [hex(x) for x in k] if k else None)))
+        # 2. before, two STRs: the fault replaces the first store, no byte of the word written
+        n0 = k[0] if k else n0
+        wr(1, 0x33333333, 0x44444444)
+        a = ctl.op("cpu.fault", on_write={"address": "0x%08X" % W, "when": "before"})
+        wr(1, 0xA2A2A2A2, 0xB2B2B2B2, wait=1.0)
+        k = after_fault(n0)
+        r = read()
+        inj = r.get("injected") or {}
+        sp = pc(r.get("store_pc")) or 0
+        out.append(check("on_write before, two STRs: the first store undone and the fault at the next instruction (store_pc + 2 "
+                         "or + 4), before the second store; the word unchanged when the handler ran",
+                         a.get("ok") and r.get("state") == "entered" and r.get("writes_seen") == 1
+                         and pc(inj.get("pc")) in (sp + 2, sp + 4)
+                         and k is not None and k[9] == 0x33333333 and k[10] == 0x44444444,
+                         "%s %s %s" % (a, r, [hex(x) for x in k] if k else None)))
+        # 3. after, two STRs: counted as one write, the fault after the second half
+        n0 = k[0] if k else n0
+        a = ctl.op("cpu.fault", on_write={"address": W, "when": "after"})
+        wr(1, 0xA3A3A3A3, 0xB3B3B3B3, wait=1.0)
+        k = after_fault(n0)
+        r = read()
+        inj = r.get("injected") or {}
+        sp = pc(r.get("store_pc")) or 0
+        out.append(check("on_write after, two STRs: one write (writes_seen 1), the fault after the second half, both halves written",
+                         a.get("ok") and r.get("state") == "entered" and r.get("writes_seen") == 1
+                         and pc(inj.get("pc")) is not None and sp < pc(inj.get("pc")) <= sp + 8
+                         and k is not None and k[9] == 0xA3A3A3A3 and k[10] == 0xB3B3B3B3,
+                         "%s %s %s" % (a, r, [hex(x) for x in k] if k else None)))
+        # 4. count 2: the first write passes, the second faults
+        n0 = k[0] if k else n0
+        a = ctl.op("cpu.fault", on_write={"address": W, "count": 2, "when": "after"})
+        w1 = wr(0, 0xA4A4A4A4, 0xB4B4B4B4)
+        r1 = read()
+        wr(0, 0xC4C4C4C4, 0xD4D4D4D4, wait=1.0)
+        k = after_fault(n0)
+        r = read()
+        out.append(check("on_write count 2: the first write answered with no fault (armed, writes_seen 1), the second faults",
+                         a.get("ok") and w1 is not None and r1.get("state") == "armed" and r1.get("writes_seen") == 1
+                         and r.get("state") == "entered" and r.get("writes_seen") == 2
+                         and k is not None and k[9] == 0xC4C4C4C4 and k[10] == 0xD4D4D4D4,
+                         "%s %s %s %s" % (a, r1, r, [hex(x) for x in k] if k else None)))
+        # 5. next_boot, before: writes before the reset do not count; the next start's clear is replaced by the fault,
+        # so the handler finds the word as the last write left it
+        n0 = k[0] if k else n0
+        a = ctl.op("cpu.fault", on_write={"address": W, "when": "before"}, next_boot=True)
+        w1 = wr(0, 0xA5A5A5A5, 0xB5B5B5B5)
+        r1 = read()
+        cmd(b"FX", wait=1.0)
+        k = after_fault(n0)
+        r = read()
+        inj = r.get("injected") or {}
+        out.append(check("next_boot on_write before: no fault from the write before the reset (waiting_for_boot), the fault "
+                         "at the next start's clear, the word not cleared, resets_kept 1, within 2000 us of the boot event",
+                         a.get("ok") and w1 is not None and r1.get("state") == "armed" and r1.get("waiting_for_boot") is True
+                         and r.get("state") == "entered" and r.get("resets_kept") == 1 and r.get("writes_seen") == 1
+                         and r.get("boot_t_us") is not None and inj.get("t_us") is not None
+                         and 0 <= inj["t_us"] - r["boot_t_us"] <= 2000
+                         and k is not None and k[9] == 0xA5A5A5A5 and k[10] == 0xB5B5B5B5,
+                         "%s %s %s %s" % (a, r1, r, [hex(x) for x in k] if k else None)))
+        # 6. next_boot, after: the clear made, the fault right after it
+        n0 = k[0] if k else n0
+        wr(0, 0xA6A6A6A6, 0xB6B6B6B6)
+        a = ctl.op("cpu.fault", on_write={"address": W, "when": "after"}, next_boot=True)
+        cmd(b"FX", wait=1.0)
+        k = after_fault(n0)
+        r = read()
+        inj = r.get("injected") or {}
+        out.append(check("next_boot on_write after: the fault right after the start's clear (store_pc + 4), the word 0",
+                         a.get("ok") and r.get("state") == "entered" and pc(inj.get("pc")) == (pc(r.get("store_pc")) or 0) + 4
+                         and k is not None and k[9] == 0 and k[10] == 0, "%s %s %s" % (a, r, [hex(x) for x in k] if k else None)))
+        # 7. next_boot in_us: counted from the boot event
+        n0 = k[0] if k else n0
+        a = ctl.op("cpu.fault", next_boot=True, in_us=50000)
+        time.sleep(0.5)
+        r1 = read()
+        cmd(b"FX", wait=1.0)
+        k = after_fault(n0)
+        r = read()
+        inj = r.get("injected") or {}
+        out.append(check("next_boot in_us 50000: no fault before the reset, the fault 50000 us after the boot event",
+                         a.get("ok") and r1.get("state") == "armed" and r1.get("waiting_for_boot") is True
+                         and r.get("state") == "entered" and r.get("boot_t_us") is not None and inj.get("t_us") is not None
+                         and 50000 <= inj["t_us"] - r["boot_t_us"] <= 50100, "%s %s %s" % (a, r1, r)))
+        # 8. next_boot in_us, a second reset before in_us passes: kept, counted again from the second boot
+        n0 = k[0] if k else n0
+        a = ctl.op("cpu.fault", next_boot=True, in_us=3000000)
+        cmd(b"FX", wait=1.0)
+        rd()
+        r1 = read()
+        cmd(b"FX", wait=1.0)
+        k = after_fault(n0, wait=90.0)
+        r = read()
+        inj = r.get("injected") or {}
+        out.append(check("next_boot in_us 3000000, a reset before it passes: kept (resets_kept 2), the fault 3000000 us after "
+                         "the second boot event",
+                         a.get("ok") and r1.get("state") == "armed" and r.get("state") == "entered" and r.get("resets_kept") == 2
+                         and r1.get("boot_t_us") is not None and r.get("boot_t_us", 0) > r1["boot_t_us"]
+                         and inj.get("t_us") is not None and 3000000 <= inj["t_us"] - r["boot_t_us"] <= 3000100,
+                         "%s %s %s" % (a, r1, r)))
+        # 9. a clear ends an on_write arm: the write afterwards takes no fault
+        n0 = k[0] if k else n0
+        a = ctl.op("cpu.fault", on_write={"address": W, "when": "before"})
+        cl = ctl.op("cpu.fault", clear=True)
+        w1 = wr(0, 0xA9A9A9A9, 0xB9B9B9B9)
+        r9 = rd()
+        out.append(check("a clear ends an on_write arm: the write answered and made, no fault",
+                         a.get("ok") and cl.get("ok") and w1 is not None and r9 is not None and r9[0] == 0xA9A9A9A9
+                         and (kept() or [None])[0] == n0, "%s %s %s" % (a, cl, r9)))
+        # 10. refusals
+        bad = [ctl.op("cpu.fault", on_write={"address": W}, at_us=1000),
+               ctl.op("cpu.fault", next_boot=True, at_us=1000),
+               ctl.op("cpu.fault", on_write={"address": W, "when": "during"}),
+               ctl.op("cpu.fault", on_write={"address": 0x08000000}),
+               ctl.op("cpu.fault", on_write={"address": W, "size": 9}),
+               ctl.op("cpu.fault", next_boot=False, in_us=10),
+               ctl.op("cpu.fault", on_write={"address": W}, mode="thread")]
+        out.append(check("refused: on_write with at_us, next_boot with at_us, when not before or after, an address outside RAM, "
+                         "size 9, next_boot false, on_write with mode thread",
+                         all(b.get("ok") is False for b in bad), str(bad)))
         return out
     if tid == "T-EMU-30":
         # the diagnostic flash read log (off by default; run with G7250_FLASH_READLOG=0x080E0000-0x080E0FFF):
@@ -3453,16 +3650,16 @@ def run_test(tid, ep):
                check("flash.ecc with bus_fault accepted and echoed", e5.get("ok") and (e5.get("value") or {}).get("bus_fault") is True,
                      str(e5)),
                check("BUSFAULTENA clear: a read of the bus_fault word gives no answer and one kept fault",
-                     r1 is None and len(f1) == 9 and len(f0) == 9 and n(f1) == n(f0) + 1, "reply %s, FF before %s after %s" % (r1, f0, f1)),
+                     r1 is None and len(f1) >= 9 and len(f0) >= 9 and n(f1) == n(f0) + 1, "reply %s, FF before %s after %s" % (r1, f0, f1)),
                check("... escalated to HardFault (IPSR 3, HFSR FORCED) with CFSR PRECISERR",
-                     len(f1) == 9 and f1[3] == 3 and bool(f1[2] & FORCED) and bool(f1[1] & PRECISERR), str(f1)),
+                     len(f1) >= 9 and f1[3] == 3 and bool(f1[2] & FORCED) and bool(f1[1] & PRECISERR), str(f1)),
                check("... BFAR not delivered: BFARVALID clear (a set BFARVALID would have to hold the read's address)",
-                     len(f1) == 9 and not f1[1] & BFARVALID, str(f1)),
+                     len(f1) >= 9 and not f1[1] & BFARVALID, str(f1)),
                check("BUSFAULTENA set (FU b): the read is a BusFault (IPSR 5), CFSR PRECISERR",
-                     len(sh) >= 1 and bool(sh[0] & BUSFAULTENA) and r2 is None and len(f2) == 9 and n(f2) == n(f1) + 1
+                     len(sh) >= 1 and bool(sh[0] & BUSFAULTENA) and r2 is None and len(f2) >= 9 and n(f2) == n(f1) + 1
                      and f2[3] == 5 and bool(f2[1] & PRECISERR), "SHCSR %s, reply %s, FF %s" % (sh, r2, f2)),
                check("the stacked PC is the reading instruction's, the same for both faults (flash.log's bus_fault entries give it)",
-                     len(f1) == 9 and len(f2) == 9 and 0x08000000 <= f2[4] < 0x08100000 and f1[4] == f2[4], "%s %s" % (f1, f2)),
+                     len(f1) >= 9 and len(f2) >= 9 and 0x08000000 <= f2[4] < 0x08100000 and f1[4] == f2[4], "%s %s" % (f1, f2)),
                check("after both faults the double mark without bus_fault still reads with DBECCERR and no fault",
                      len(d6b) == 2 and bool(d6b[0] & DBECC) and n(f3) == n(f2), "%s %s" % (d6b, f3))]
         return out

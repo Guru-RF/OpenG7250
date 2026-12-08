@@ -454,21 +454,49 @@ answers "fixture not offered: <name>".
 
 - Arguments: one of `at_us` (emulated us since boot) or `in_us` (from now), integers >= 0; `mode` any (default),
   thread or handler; `exception` (2..178, handler only); `within_us` (0..60000000, default 1000000); `faultmask` (only
-  1, handler only); or `{read: true}`; or `{clear: true}`.
-- Answer: arm `{at_us, mode, exception, within_us, stub, faultmask?}` (stub: the emulator's own stub memory); read the
-  record (`state` armed, injected, entered, lockup, missed or dropped, and what was injected and entered); clear
-  `{cleared, state_before}`.
+  1, handler only); or `{read: true}`; or `{clear: true}`. Since 2026-12-08 (tb and fw-m4, T-A3-62) also:
+  `next_boot: true` with `in_us` (and the same mode, exception, within_us, faultmask): in_us counts from the next MCU
+  reset's boot event on hw.trace; or `on_write: {address, size, count, when}` (address in RAM, integer or hex string;
+  size 1..8, default 8; count >= 1, default 1; when "after" (default) or "before"), alone or with `next_boot: true`.
+- Answer: arm `{at_us, mode, exception, within_us, stub, faultmask?}` (stub: the emulator's own stub memory); next_boot
+  `{next_boot, in_us, mode, exception, within_us, armed_at_us, stub, faultmask?}`; on_write `{on_write: {address, size,
+  count, when}, next_boot, mode, armed_at_us, stub}`; read the record (`state` armed, injected, entered, lockup, missed
+  or dropped, and what was injected and entered; `entry.t_us`, the emulated time of the fault vector's entry, as
+  before); for on_write also `on_write`, `writes_seen`, `store_pc` (the opening store's address) and `pc_precise`; for
+  next_boot `next_boot`, `in_us` (null with on_write), `waiting_for_boot`, `boot_t_us` (the boot event it counts from);
+  for both `resets_kept`; clear `{cleared, state_before}`.
 - Refusals: "cpu.fault not offered in this test: its stub memory is mapped only for a test that needs cpu.fault ..."
   (carried_out false); "mode must be any, thread or handler"; "exception: an exception number 2 to 178, only with
   mode handler"; "within_us must be an integer 0 to 60000000"; "faultmask: only 1, only with mode handler"; "give one
   of at_us (emulated us since boot) or in_us (from now)"; "at_us and in_us are non-negative integers"; "clear must be
   true and alone"; a read whose thread-mode window held only moments with the fault mask set answers ok false,
-  carried_out false, with the record.
+  carried_out false, with the record. next_boot and on_write: "next_boot must be true"; "next_boot takes in_us (from
+  that boot) or on_write, not at_us"; "on_write: {address, size?, count?, when?}"; "on_write takes only next_boot beside
+  it (no at_us, in_us, exception, within_us or faultmask; mode any)"; "on_write.address: a RAM address (integer or hex
+  string)"; "on_write.size must be 1 to 8"; "on_write.count must be a positive integer"; "on_write.when must be before
+  or after".
 - Options: `clear` (stops a later sample; does not undo an injection).
 - Limits: Limit: the fault is an undefined instruction in the emulator's own stub memory, so the stacked return
   address names the stub, not the image; the mode is sampled every 10 us. Not delivered: bus faults, MemManage
   without an MPU violation, stacking faults, lazy FP stacking, the chip's lockup behaviour (only "the image stops
   until a reset"). The name and shape are this emulator's proposal.
+- next_boot and on_write (agreed with tb, 2026-12-08): an arm of either kind not fired yet is kept over MCU resets
+  (resets_kept counts them) and dropped only by a power cycle or a clear; the arm is spent at its first fault.
+  next_boot with in_us: the time counts from each boot event until the fault is taken, so a reset before in_us has
+  passed leaves it armed and in_us counts again from the next boot event. on_write without next_boot counts the
+  image's writes from the arm on; with next_boot it counts from the next boot event (again from each later boot until
+  the fault is taken).
+- on_write: one write is opened by an image store that touches the first byte at address and is complete when every
+  byte of [address, address + size) has been written and the store's instruction has completed; the other bytes of
+  the same instruction (STRD) or of the following stores (two 32-bit halves) join it, so a 64-bit write counts once
+  however the compiler emits it. when "after": the fault comes at the next instruction after the write is complete,
+  so the word holds the new value when the handler runs. when "before": the emulator reads the word when its watch
+  sees the opening store (before the access), lets that one store complete, then puts the word back as it was and
+  takes the fault at the next instruction, before any other instruction runs (a second half is then never written);
+  the handler finds the word as it was before the write. The record's store_pc is the opening store's address, the
+  injected pc the next instruction's. The stacked return address names the stub, as for every cpu.fault. A write whose first byte is not written first (the high half before the low half) is not
+  counted. Writes by DMA are not counted. pc_precise false would mean the core could not name the store's address
+  exactly (not seen on this emulator).
 
 ## `sensor.raw`
 
