@@ -209,11 +209,14 @@ fn rf_ports_and_rf_peripherals_are_named_only_by_the_safe_state() {
     const PERIPHERALS: &[&str] = &["SPI1", "SPI2", "DAC1", "pac::DAC", "p.DAC"];
     // PC13: CH394 INT# ([HIS] HIS 40, VERIFIED), an input.
     const PINS_ALLOWED: &[&str] = &["PG12", "PG13", "PG14", "PG15", "PB5", "PB6", "PB7", "PC13"];
-    // The one exception (0125 (a), 0127; accepted by ON8ST): a measurement build drives SPI1 chain
-    // A, the T/R lines and the ATU latches for RF_PATH_TEST, unkeyed with PB14 held. SPI1 may be
-    // named only in board/app/src/rf_path.rs, a module main.rs declares behind the feature
-    // `measurement` (a release does not compile it), and main.rs hands it SPI1, PG11 (SCK) and
-    // PD7 (MOSI) ([HIS] HIS 85 "SPI1") on its install line only, behind the same feature.
+    // The first exception (0125 (a), 0127, accepted by ON8ST; its owner moved in M4 S2-5): SPI1,
+    // shared by chain A, chain B and the ATU latches. SPI1 may be named only in
+    // board/app/src/spi1.rs, its one owner in every build, which main.rs hands SPI1, PG11 (SCK)
+    // and PD7 (MOSI) ([HIS] HIS 85 "SPI1") on its one install line, and nothing else. spi1.rs
+    // drives no pin (each latch pulse is the caller's, through the safe state) and names no RF
+    // port, no other RF peripheral, never PB14 and never safe::. A measurement build's
+    // RF_PATH_TEST (rf_path.rs, declared and installed behind the feature `measurement`; a
+    // release does not compile it) writes SPI1 only through spi1.rs.
     let main_rs = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap();
     let gated = |item: &str| {
         let lines: Vec<&str> = main_rs.lines().map(str::trim).collect();
@@ -221,8 +224,10 @@ fn rf_ports_and_rf_peripherals_are_named_only_by_the_safe_state() {
         !at.is_empty() && at.iter().all(|&i| i > 0 && lines[i - 1] == "#[cfg(feature = \"measurement\")]")
     };
     assert!(gated("mod rf_path;"), "main.rs declares rf_path behind the feature measurement");
-    assert!(gated("rf_path::install(p.SPI1, p.PG11, p.PD7);"), "main.rs installs rf_path behind the feature measurement");
-    const MEASUREMENT_INSTALL: &str = "rf_path::install(p.SPI1, p.PG11, p.PD7);";
+    assert!(gated("rf_path::install();"), "main.rs installs rf_path behind the feature measurement");
+    const SPI1_INSTALL: &str = "spi1::install(p.SPI1, p.PG11, p.PD7);";
+    assert_eq!(main_rs.lines().filter(|l| l.trim() == SPI1_INSTALL).count(), 1, "main.rs installs spi1 once");
+    assert!(main_rs.lines().any(|l| l.trim() == "mod spi1;"), "main.rs declares spi1");
     // The second exception (M4 S2-3; [HIS] HIS 85 "SPI2", gate review 17): the PA DAC's SPI2, in
     // every build. SPI2 may be named only in board/app/src/pa_dac.rs, which main.rs hands SPI2,
     // PB13 (SCK), PB15 (MOSI) and PB12 (LD) on its one install line, and nothing else. pa_dac.rs
@@ -258,7 +263,7 @@ fn rf_ports_and_rf_peripherals_are_named_only_by_the_safe_state() {
             }
             continue;
         }
-        if path.ends_with("board/app/src/rf_path.rs") || (path.ends_with("board/app/src/main.rs") && code.trim() == MEASUREMENT_INSTALL) {
+        if path.ends_with("board/app/src/spi1.rs") || (path.ends_with("board/app/src/main.rs") && code.trim() == SPI1_INSTALL) {
             // Narrow: SPI1 and the pins HIS 85 gives it, nothing else. No RF port by name (the
             // pins come from safe_state), no other RF peripheral, and the embassy singletons of
             // SPI1, PG11 (SCK) and PD7 (MOSI) only.
@@ -271,7 +276,7 @@ fn rf_ports_and_rf_peripherals_are_named_only_by_the_safe_state() {
             }
             for (i, _) in code.match_indices("peripherals::") {
                 let rest: String = code[i + 13..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
-                assert!(["SPI1", "PG11", "PD7"].contains(&rest.as_str()), "{} takes {rest}: {code}", f.display());
+                assert!(rest.is_empty() || ["SPI1", "PG11", "PD7"].contains(&rest.as_str()), "{} takes {rest}: {code}", f.display());
             }
             for (i, _) in code.match_indices("p.P") {
                 let rest: String = code[i + 2..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
@@ -280,6 +285,10 @@ fn rf_ports_and_rf_peripherals_are_named_only_by_the_safe_state() {
             for (i, _) in code.match_indices("p.SPI") {
                 let rest: String = code[i + 2..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
                 assert_eq!(rest, "SPI1", "{} claims {rest}: {code}", f.display());
+            }
+            // spi1.rs drives no pin: the latch pulses are the callers', through the safe state.
+            for w in ["PB14", "PA_DAC_RESET", "(B, 14)", "safe::"] {
+                assert!(!code.contains(w), "spi1.rs names {w}: {code}");
             }
             continue;
         }
@@ -337,7 +346,8 @@ fn gpio_registers_only_in_the_safe_state_console_and_fpga_and_rf_path_s_names_on
     // fw-m2's review of 2ccf1ec: (1) a GPIO register block moves any pin past the guards above
     // (a gap from before RF_PATH_TEST, in every file). `GPIO` + a port letter is named only in
     // board/common/src/safe.rs and console.rs (the console's PB6/PB7), and GPIOE in the FPGA
-    // module (only_the_fpga_module_touches_gpioe). rf_path.rs takes nothing from pac but SPI1.
+    // module (only_the_fpga_module_touches_gpioe). rf_path.rs takes nothing from pac, spi1.rs only
+    // SPI1 (M4 S2-5).
     // (2) The safe state's pin functions of RF_PATH_TEST are named only in safe.rs and rf_path.rs.
     const RF_PATH_FNS: &[&str] = &["set_rf_path_test", "rf_path_chain_a_latch", "rf_path_chain_a_enabled", "rf_path_tr_lines", "rf_path_atu_strobe", "rf_path_tx_path_safe"];
     for (f, code) in code_lines() {
@@ -351,9 +361,14 @@ fn gpio_registers_only_in_the_safe_state_console_and_fpga_and_rf_path_s_names_on
             }
         }
         if path.ends_with("board/app/src/rf_path.rs") {
+            // Since M4 S2-5 rf_path.rs reaches SPI1 only through spi1.rs: nothing from pac.
             assert!(!code.contains("GPIO") && !code.contains("gpio"), "rf_path.rs names a GPIO block: {code}");
+            assert!(!code.contains("pac::"), "rf_path.rs takes from pac: {code}");
+        }
+        if path.ends_with("board/app/src/spi1.rs") {
+            assert!(!code.contains("GPIO") && !code.contains("gpio"), "spi1.rs names a GPIO block: {code}");
             for (i, _) in code.match_indices("pac::") {
-                assert!(code[i + 5..].starts_with("SPI1"), "rf_path.rs takes from pac other than SPI1: {code}");
+                assert!(code[i + 5..].starts_with("SPI1"), "spi1.rs takes from pac other than SPI1: {code}");
             }
         }
         if !(path.ends_with("board/common/src/safe.rs") || path.ends_with("board/app/src/rf_path.rs") || path.ends_with("crates/layout/tests/forbidden.rs")) {

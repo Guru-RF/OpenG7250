@@ -162,7 +162,12 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   unused import removed in 4ba0a84).
 - S2-4, board half: `Keyer::key_timing` gives the keyer the relays' P-RF-2 and P-RF-3 (or `None`
   without relays) just before every key; `BoardRf` keeps it and `run_key` judges the key latency
-  with it, instead of `None`.
+  with it, instead of `None` (fca1156).
+- SPI1's one owner (S2-5, board half): `board/app/src/spi1.rs`, in every build, inert until its
+  first transfer; a byte and its latch pulse in one critical section, so chain A, chain B and the
+  ATU latches cannot interleave on the shared bus. A measurement build's `RF_PATH_TEST` now writes
+  through it (`rf_path.rs` no longer names SPI1). `forbidden.rs`'s first exception moves to
+  `spi1.rs` and its one install line, and `rf_path.rs` takes nothing from `pac`.
 
 ### Management, store and update (M5)
 

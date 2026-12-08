@@ -16,6 +16,7 @@ mod mgmt_init;
 mod nv;
 mod once;
 mod pa_dac;
+mod spi1;
 mod rx;
 mod telemetry;
 mod update;
@@ -386,9 +387,13 @@ async fn main(spawner: Spawner) {
     let mgmt = MGMT.init(mgmt_init::MgmtInit::new(store, tx.arm_state_reg(), SLOT, flags.cause()));
     // The log ring goes on where the boot stage left it.
     let log = g7250_board::logmem::open(handover.is_none()).0;
-    // RF_PATH_TEST's outputs (0125 (a)), measurement builds only: SPI1 and chain A's latch.
+    // SPI1 and its pins, kept by their one owner for the first transfer (M4 S2-5); nothing
+    // moves until then.
+    spi1::install(p.SPI1, p.PG11, p.PD7);
+    // RF_PATH_TEST's outputs (0125 (a)), measurement builds only: chain A over SPI1 (at once:
+    // 0x00 latched first) and chain A's latch.
     #[cfg(feature = "measurement")]
-    rf_path::install(p.SPI1, p.PG11, p.PD7);
+    rf_path::install();
     // The PA DAC's SPI2 and pins, kept for its first write (M4 S2-3); nothing moves until then.
     pa_dac::install(p.SPI2, p.PB13, p.PB15, p.PB12);
     spawner.spawn(net::run(pins, id, mgmt, tx, log).unwrap());
