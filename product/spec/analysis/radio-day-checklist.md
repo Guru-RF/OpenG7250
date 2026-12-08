@@ -33,6 +33,7 @@ step runs in RX, with a dummy load on both ANT1 and ANT2.
 | B4 | F1 steps 1–3: SWD, the option bytes read only, the flash backup if RDP is 0 | P-SYS-7 (IWDG1_SW), F1-Q1 (DEV_ID), F1-Q6 (TCM/AXI) | F1 step 4 |
 | B5 | **Drill F1** (step 4): the vendor bootloader starts a test image, then the vendor path puts stock back (HIS-19) | P-SYS-5 | the first flash of this firmware (ON8ST's go); the A1.8a item 3 gate |
 | B6 | After F1, with the test image reporting on USART1: the state the vendor bootloader leaves (F1-Q4) | facts for the boot stage | P-SYS-1, P-SYS-2 |
+| B7 | The product image's first run, after F1 and the first flash: the CH394 CHIPV it prints on its debug port (F2-Q2; on a second unit too). The F1 test image stays minimal (HIS 90 step 4) | a hardware fact for the HIS, to the RE side through the gate | — (no spec value; F2-Q2 in the HIS) |
 
 ## 2. The radio day, in the RUNBOOK's order
 
@@ -44,7 +45,7 @@ key or CAT transmit outside the keyed stage. `net-check` must say a P2 session c
 
 | Step | What (protocol) | Produces (Annex P / HIS) | Must hold first | Unlocks |
 |------|-----------------|--------------------------|-----------------|---------|
-| 0 | Preflight, `info`, `logs`, the starting set saved | the unit's state at the start; the MAC (F2-Q3; `info`, on a second unit too). The CH394 CHIPV (F2-Q2) is not read here: no command shows it; it is read in B6 (4.4) | B5 and the day's build flashed | P-NET-2, the MAC uniqueness on two units (0117's fallback stays in force either way) |
+| 0 | Preflight, `info`, `logs`, the starting set saved | the unit's state at the start; the MAC (F2-Q3; `info`, on a second unit too). The CH394 CHIPV (F2-Q2) is not read here: no command shows it; it is read in B7 (4.4) | B5 and the day's build flashed | P-NET-2, the MAC uniqueness on two units (0117's fallback stays in force either way) |
 | 0a | First power-up check (`check`) | the safe state after the start; `tx` bit 4 = 0 | — | — |
 | 1 | P-RX-2 capture on the factory firmware (1.1; HIS-02, F4-Q1 to Q5); out of the RUNBOOK's scope | the frame bytes and the bus timing | logic-analyser probes passive; the signal-generator rule | step 2 |
 | 1a | Capture including transmit on the factory firmware (protocols 1.4; HIS 90 HIS-02; ON8ST's go, 2026-12-06): keyed through the controller, its lowest power, into a dummy load | hardware facts only, to the RE side for the HIS through the gate: the transmit enable bits and the offset-19 word (P-TX-1), which T/R line is SEND, the chain B TX bits, PA10's effect | step 1's probes; 0.2's bench rules | once in the cleared HIS: E-PINS and P-TX-1, so the measurement build can key (with 3b); the freeze rule's P-TX-1 |
@@ -175,8 +176,9 @@ a proposed decision, 0127; point 3, a HIS 90 row asked of the RE side; point 1, 
   `calibration add` (0094 (b)).
 - **The CH394 CHIPV (F2-Q2)** has no command and no spec home: `info` shows the MAC and Table
   M-2's tags, and no tag, log line or register of the spec carries the chip version. It is a
-  hardware fact for the HIS, so it is read outside the network interface: in B6, by the test
-  image that reports on USART1 after F1, over the CH394's SPI, and passed to the RE side for the
+  hardware fact for the HIS, so it is read outside the network interface: in B7, from the product
+  image's first run after F1, which prints it on its debug port (openg7250's decision,
+  2026-12-08; the F1 test image stays minimal, HIS 90 step 4), and passed to the RE side for the
   HIS through the gate. If ON8ST wants it shown by this firmware on every unit, that is a start
   log line in A1.7 by a proposed decision, and only then a ctl command.
 - **The "Unlocks" column names radio runs only** (corrected 2026-12-06 on tb's check). Tests
