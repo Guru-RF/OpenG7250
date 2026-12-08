@@ -33,7 +33,6 @@ use g7250_board::{FW_BETA, FW_BUILD, FW_MAJOR, FW_MINOR, FW_VERSION, console, ea
 use g7250_layout::header::{self, Header, Kind};
 use g7250_layout::{Range, Slot};
 use g7250_safety::keypath::Keyer;
-use g7250_safety::keyseq::SeqActuator;
 use g7250_safety::tx::{KeyPermit, MEASURED, RfActuator, TxCore};
 
 /// The radio side of a key and an unkey, through the A3.9a sequences of `g7250_safety::keyseq`
