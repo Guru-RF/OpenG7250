@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- Annex X3: T-B11-17 added for B11.7's samples discarded at a host's command: over a DDC0 retune
+  and a rate change, contiguous with consecutive numbers, or the packet dropped and the numbers
+  skipped, never mixed samples, byte 30 bit [0] clear; emulator with a known-phase signal and the
+  reference model (2026-12-08).
 - B11.7: samples the radio discards itself at a host's command (a DDC0 retune or rate change)
   follow the same rule, packet dropped and sequence number advanced so consecutive numbers stay
   contiguous samples, without byte 30 bit [0], which marks an unintended loss (fw-m4's retune
