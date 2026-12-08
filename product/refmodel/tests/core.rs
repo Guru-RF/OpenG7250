@@ -759,3 +759,29 @@ fn tx_state_pushed_on_pa_enable_b8_2() {
     let same = r.on_datagram(30 * MS, &rx(a, port::DISCOVERY, &general(true, false)));
     assert_eq!(find(&same, reg::TX_STATE), None, "no change, no push");
 }
+
+/// B9.4: High Priority status every 50 ms unkeyed, on the radio's own schedule: a host loop that ticks every 1.3 ms
+/// does not stretch the period (each send within one tick of its 50 ms multiple; T-B9-01).
+#[test]
+fn status_period_does_not_drift_b9_4() {
+    let mut r = Radio::new(Config::default(), 0);
+    let a = host(50003);
+    session(&mut r, a, 0);
+    let mut sends = Vec::new();
+    let mut t = 0u64;
+    while t < 2 * S {
+        t += 1_300; // 1.3 ms in us
+        if t % (100 * MS) < 1_300 {
+            r.on_datagram(t, &rx(a, port::HIGH_PRIORITY, &hp(true, false, 14.1e6))); // C&C every 100 ms (B5.6)
+        }
+        if r.tick(t).iter().any(|x| x.src_port == port::DDC_SPECIFIC) {
+            sends.push(t);
+        }
+    }
+    assert!(sends.len() >= 39, "{} status packets in 2 s", sends.len());
+    // the session's first send is due at its start (0): send k is due at k x 50 ms and goes at the first tick after
+    for (k, s) in sends.iter().enumerate() {
+        let due = k as u64 * 50 * MS;
+        assert!(*s >= due && *s <= due + 1_300, "send {k} at {s}, due {due}");
+    }
+}

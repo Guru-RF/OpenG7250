@@ -301,7 +301,9 @@ fn main() {
         if t >= next_tick {
             let out = radio.tick(t);
             send(&socks, out);
-            next_tick = t + MS;
+            // every 1 ms on average: from the last due time, so the loop's own lateness does not stretch the 1 ms
+            // timers (B9.4's keyed status period, T-B9-01); after a stall from now
+            next_tick = if next_tick + MS > t { next_tick + MS } else { t + MS };
         }
         if !busy {
             std::thread::sleep(Duration::from_micros(200));

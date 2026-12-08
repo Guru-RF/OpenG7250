@@ -3574,10 +3574,17 @@ impl Radio {
         }
         let s = self.session.as_ref().unwrap();
         let owner = s.owner;
-        // High Priority status: every 50 ms, every 1 ms while keyed (B9.4)
+        // High Priority status: every 50 ms, every 1 ms while keyed (B9.4); at a key the 1 ms period starts at once
+        if self.tx.keyed && s.next_status > now + MS {
+            self.session.as_mut().unwrap().next_status = now;
+        }
+        let s = self.session.as_ref().unwrap();
         if now >= s.next_status {
             let period = if self.tx.keyed { MS } else { 50 * MS };
-            self.session.as_mut().unwrap().next_status = now + period;
+            // the next send from the last one's due time, not from this tick, so the host loop's tick does not
+            // stretch the period (T-B9-01); after a stall of more than one period, from now (no burst)
+            let due = self.session.as_ref().unwrap().next_status + period;
+            self.session.as_mut().unwrap().next_status = if due <= now { now + period } else { due.min(now + period) };
             let mut p = vec![0u8; 60];
             let seq = self.next_seq(port::DDC_SPECIFIC);
             p[..4].copy_from_slice(&seq.to_be_bytes());
