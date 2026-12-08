@@ -237,6 +237,11 @@ mod tests {
         assert_eq!(ddc0(&i), 5);
         i.general = Some(General { phase_word: true, format: 0x05, ..Default::default() });
         assert_eq!(ddc0(&i), RUNNING);
+        // B6.6-c: VITA-49 (byte 37 bit 1) alone refuses with 6, as the timestamp bit does.
+        i.general = Some(General { phase_word: true, vita: true, format: 0x05, ..Default::default() });
+        assert_eq!(ddc0(&i), 6, "VITA-49 alone: 6");
+        i.general = Some(General { phase_word: true, timestamp: true, format: 0x05, ..Default::default() });
+        assert_eq!(ddc0(&i), 6, "timestamp alone: 6");
         let mut i = ok();
         i.ddc = None;
         assert_eq!(ddc0(&i), 1);
