@@ -104,7 +104,7 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
     fn key_step(&mut self, s: g7250_safety::keyseq::KeyStep) -> bool {
         if s == g7250_safety::keyseq::KeyStep::Rf {
             let code = drive_writer(|w| w.before_rf());
-            if !pa_dac::write(g7250_safety::keyseq::DRIVE_CHANNEL, code) {
+            if !pa_dac::write_drive(code) {
                 return false;
             }
         }
@@ -115,7 +115,7 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
             if let Some(code) = drive_writer(|w| w.at_unkey()) {
                 // A failed write is covered by the safe state: PB14 goes low at the end of this
                 // sequence (pins_back), and every output then reads VrefL.
-                let _ = pa_dac::write(g7250_safety::keyseq::DRIVE_CHANNEL, code);
+                let _ = pa_dac::write_drive(code);
             }
         }
         safe::KeySequence.unkey_step(s);
@@ -185,7 +185,7 @@ impl Keyer for BoardRf {
     }
     fn drive_level(&mut self, level: u8) {
         if let Some(code) = drive_writer(|w| w.set(level)) {
-            if !pa_dac::write(g7250_safety::keyseq::DRIVE_CHANNEL, code) {
+            if !pa_dac::write_drive(code) {
                 safe::reassert();
             }
         }

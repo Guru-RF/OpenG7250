@@ -58,11 +58,13 @@ pub fn install(spi2: Peri<'static, peripherals::SPI2>, sck: Peri<'static, periph
     free(|cs| *DAC.borrow(cs).borrow_mut() = State::Kept(Parts { spi2, sck, mosi, ld }));
 }
 
-/// Set PA DAC output `channel` (1-8) to `code` (0-1023): one word, then one LD pulse. False if the
-/// word is not one `keyseq::pa_dac_word` gives, if nothing was installed, or if the transfer did
-/// not end.
-pub fn write(channel: u8, code: u16) -> bool {
-    let Some(word) = g7250_safety::keyseq::pa_dac_word(channel, code) else { return false };
+/// Set DAC channel 1, the drive level, to `code` (0-1023): one word, then one LD pulse. False if
+/// the code is above 1023, if nothing was installed, or if the transfer did not end. Only the
+/// drive channel: the bias channels (2, 7, 8) go through a path that records what it writes in
+/// `safe::DAC_BIAS_LAST`, which the TX path check reads (fw-m2's review of the TX path, F1), and
+/// no other channel is written at all. Called only from main.rs (crates/layout/tests/forbidden.rs).
+pub fn write_drive(code: u16) -> bool {
+    let Some(word) = g7250_safety::keyseq::pa_dac_word(g7250_safety::keyseq::DRIVE_CHANNEL, code) else { return false };
     free(|cs| {
         let mut s = DAC.borrow(cs).borrow_mut();
         // The state goes back as it was, unless it was only kept: then SPI2 and LD come up.

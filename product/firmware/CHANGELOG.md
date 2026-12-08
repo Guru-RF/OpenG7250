@@ -155,7 +155,7 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   (HSI) in every build now, not only in a measurement build. `crates/layout/tests/forbidden.rs`
   gets a second exception, for `pa_dac.rs` and its install line only (1c2aa70).
 - The drive wiring (S2-3, board half): `BoardSequence` in `main.rs` runs `safe::KeySequence`'s
-  steps and writes DAC channel 1 through `pa_dac::write` at the RF step, before RF, and 0 first at
+  steps and writes DAC channel 1 through `pa_dac::write_drive` at the RF step, before RF, and 0 first at
   RF off; `BoardRf::drive_level` writes each change while keyed, and takes the board to the safe
   state if a write fails. `keyseq::DriveWriter::at_unkey` now gives a write only after an RF step,
   so an unkey or session end in a build that never keys leaves SPI2 untouched (2fe7b7e; an
@@ -172,7 +172,11 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   over SPI1 with one rising edge of PA11 (`safe::chain_a_latch_pulse`), PA10 untouched;
   `keyseq::ChainALatch` lets a key follow only a latched TX frame, so a failed transfer or a band
   with no known bit is refused at the key. A release holds no chain A bits (P-RF-1), so it writes
-  none; a measurement build uses check 0.7's (`provisional_rf::CHAIN_A_BIT`).
+  none; a measurement build uses check 0.7's (`provisional_rf::CHAIN_A_BIT`) (c372db8).
+- fw-m2's review of the TX path, F1: the PA DAC's driver writes only the drive channel
+  (`pa_dac::write_drive`); a build check keeps `pa_dac::` to main.rs's install line and drive
+  writes, and pa_dac.rs to SPI2 from `pac`. The `DAC_BIAS_LAST` comment says a bias write must
+  record its values there.
 
 ### Management, store and update (M5)
 

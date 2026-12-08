@@ -371,6 +371,11 @@ fn gpio_registers_only_in_the_safe_state_console_and_fpga_and_rf_path_s_names_on
                 assert!(code[i + 5..].starts_with("SPI1"), "spi1.rs takes from pac other than SPI1: {code}");
             }
         }
+        if path.ends_with("board/app/src/pa_dac.rs") {
+            for (i, _) in code.match_indices("pac::") {
+                assert!(code[i + 5..].starts_with("SPI2"), "pa_dac.rs takes from pac other than SPI2: {code}");
+            }
+        }
         if !(path.ends_with("board/common/src/safe.rs") || path.ends_with("board/app/src/rf_path.rs") || path.ends_with("crates/layout/tests/forbidden.rs")) {
             for n in RF_PATH_FNS {
                 assert!(!code.contains(n), "{} names {n}: {code}", f.display());
@@ -619,4 +624,30 @@ fn no_wideband_packet_is_sent_while_wideband_is_not_offered_b6_10_b() {
             }
         }
     }
+}
+
+#[test]
+fn only_main_rs_calls_the_pa_dac_and_only_for_the_drive_channel() {
+    // fw-m2's review of the TX path, F1: the PA DAC's driver writes DAC channel 1, the drive, and
+    // nothing else (a bias write must record safe::DAC_BIAS_LAST, which the TX path check reads).
+    // pa_dac:: is named only in main.rs, by its install line and by write_drive; pa_dac.rs has no
+    // public function that takes a channel, and builds its one word for DRIVE_CHANNEL.
+    let calls = ["pa_dac::install(", "pa_dac::write_drive("];
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        for (i, _) in code.match_indices("pa_dac::") {
+            assert!(path.ends_with("board/app/src/main.rs"), "{} names pa_dac: {code}", f.display());
+            assert!(calls.iter().any(|c| code[i..].starts_with(c)), "main.rs calls pa_dac other than install and write_drive: {code}");
+        }
+        if path.ends_with("board/app/src/pa_dac.rs") {
+            assert!(!code.contains("channel:"), "pa_dac.rs takes a channel: {code}");
+            for (i, _) in code.match_indices("pa_dac_word(") {
+                assert!(code[i + 12..].starts_with("g7250_safety::keyseq::DRIVE_CHANNEL,"), "pa_dac.rs writes a channel other than the drive: {code}");
+            }
+        }
+    }
+    let main_rs = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap();
+    assert!(main_rs.contains("pa_dac::write_drive("), "the scan sees main.rs's drive writes");
+    let pa_dac = std::fs::read_to_string(firmware_root().join("board/app/src/pa_dac.rs")).unwrap();
+    assert!(pa_dac.contains("pa_dac_word(g7250_safety::keyseq::DRIVE_CHANNEL,"), "the scan sees pa_dac.rs's word");
 }

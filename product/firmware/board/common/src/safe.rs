@@ -464,8 +464,10 @@ pub fn tx_path_mismatch() -> Option<g7250_safety::txpath::Mismatch> {
 }
 
 /// The values last written to PA DAC channels 2, 7, 8 (g7250_safety::txpath::BIAS_CHANNELS).
-/// This firmware has no DAC driver and never writes the DAC (RESET held, all outputs at VrefL),
-/// so they stay 0; a DAC driver stores every value it writes here.
+/// The PA DAC's one driver (board/app/src/pa_dac.rs, M4 S2-3) writes only channel 1, the drive,
+/// and never these channels, so they stay 0 (and RESET, held low whenever not keyed, keeps every
+/// output at VrefL). A bias write, when it comes with the key steps, MUST go through a path that
+/// stores every value it writes here, since the TX path check reads them (fw-m2's review, F1).
 pub static DAC_BIAS_LAST: [core::sync::atomic::AtomicU16; 3] = [const { core::sync::atomic::AtomicU16::new(0) }; 3];
 
 /// The watchdog task's hold check (fw review F5): the safety pins of
