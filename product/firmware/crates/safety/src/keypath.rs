@@ -162,6 +162,9 @@ pub trait Keyer: RfActuator {
     /// every key, after the permit, beside [`Keyer::drive_level`]. The board's key sequence judges
     /// B10.5's key latency with it (`keyseq::run_key`; without it, FactsPending) (M4 S2-4).
     fn key_timing(&mut self, _timing: Option<crate::relays::Timing>) {}
+    /// Every pass (`KeyPath::tick`), with the time and the forward power of the last sample: the
+    /// board carries on an unkey that waits for RF to be gone (`keyseq::UnkeyRun`; fw-m2's F3).
+    fn unkey_poll(&mut self, _now_ms: u64, _fwd_mw: Option<u32>) {}
 }
 
 /// Antenna connectors whose tuned ATU states are kept (record `antennas` [7:0] = 2; 0103).
@@ -1077,6 +1080,8 @@ impl KeyPath {
 
     fn tick_inner(&mut self, now: u64, keyed_timeout_ms: u32, max_tx_ms: u32, tx: &mut TxCore, rf: &mut impl Keyer) -> bool {
         self.now_ms = now;
+        // An unkey waiting for RF to be gone goes on at every pass, keyed or not (F3).
+        rf.unkey_poll(now, self.last_fwd_mw);
         let Some(s) = self.source else { return false };
         self.run_keyer(now, rf);
         // DAC channel 1 follows the drive in force at every pass while keyed (0086 point 4: byte
@@ -1382,6 +1387,8 @@ mod tests {
         relay_states: std::vec::Vec<crate::relays::PathState>,
         /// Each key timing given, with the length of `log` at that moment (M4 S2-4).
         timings: std::vec::Vec<(usize, Option<crate::relays::Timing>)>,
+        /// Each pass's unkey poll: the time and the forward power given (F3).
+        unkey_polls: std::vec::Vec<(u64, Option<u32>)>,
     }
     impl RfActuator for Rf {
         fn unkey(&mut self) {
@@ -1413,6 +1420,9 @@ mod tests {
         }
         fn key_timing(&mut self, timing: Option<crate::relays::Timing>) {
             self.timings.push((self.log.len(), timing));
+        }
+        fn unkey_poll(&mut self, now_ms: u64, fwd_mw: Option<u32>) {
+            self.unkey_polls.push((now_ms, fwd_mw));
         }
     }
 

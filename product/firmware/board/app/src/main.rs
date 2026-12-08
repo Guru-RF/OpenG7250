@@ -45,7 +45,7 @@ pub struct BoardRf;
 
 const _: () = assert!(
     !MEASURED.complete_for_tx(),
-    "calibrated build: first write the A3.9a key sequence in BoardRf::key (safe::pins_out() before its first pin) and the unkey sequence in BoardRf::unkey (safe::pins_back() after its last), drive DAC channel 1 from KeyPath::drive_in_force() every pass (0085, 0086), and make g7250_safety::safe_state::KEY_SEQUENCE_PINS list exactly the safety pins outside the TX path check that the written key and unkey sequences move, no more and no fewer (the watchdog task's hold check leaves those out under safe::tx_check_paused()); g7250_safety::keyseq checks this at compile time against its step table (key_moves, unkey_moves, send_moves), so write the pins through that table"
+    "calibrated build: first write the A3.9a key sequence in BoardRf::key (safe::pins_out() before its first pin) and the unkey sequence in BoardRf::unkey (safe::pins_back() after its last), drive DAC channel 1 from KeyPath::drive_in_force() every pass (0085, 0086), and make g7250_safety::safe_state::KEY_SEQUENCE_PINS list exactly the safety pins outside the TX path check that the written key and unkey sequences move, no more and no fewer (the watchdog task's hold check leaves those out under safe::tx_check_paused()); g7250_safety::keyseq checks this at compile time against its step table (key_moves, unkey_moves, send_moves), so write the pins through that table; and keep the unkey's RF off (UnkeyStep::RfOff: rx::key_frame(false), after the drive to 0) and RF gone (UnkeyStep::RfGone: keyseq::UnkeyRun with the relays' timing, judged at each pass by Keyer::unkey_poll, before SEND, the T/R lines and the bias move back) in the written sequences (fw-m2's F3)"
 );
 
 // The same lock for the run-time path (0115 (a); M4 step 1): record `tx` bit 4, and with it a
@@ -108,6 +108,19 @@ pub(crate) fn pin_config<R>(f: impl FnOnce() -> R) -> R {
     cortex_m::interrupt::free(|_| f())
 }
 
+/// The unkey sequence carried over passes (keyseq::UnkeyRun, host-tested; fw-m2's F3).
+static UNKEY: cortex_m::interrupt::Mutex<core::cell::Cell<g7250_safety::keyseq::UnkeyRun>> =
+    cortex_m::interrupt::Mutex::new(core::cell::Cell::new(g7250_safety::keyseq::UnkeyRun::new()));
+
+/// `f` on the unkey run. The run's steps (SPI2, the FPGA bus) go outside any critical section
+/// (fw-m2's I1): the state is taken out, used, and put back; every caller is in the net task.
+fn unkey_run<R>(f: impl FnOnce(&mut g7250_safety::keyseq::UnkeyRun) -> R) -> R {
+    let mut u = cortex_m::interrupt::free(|cs| UNKEY.borrow(cs).get());
+    let r = f(&mut u);
+    cortex_m::interrupt::free(|cs| UNKEY.borrow(cs).set(u));
+    r
+}
+
 /// A drive write that failed while keying (at the RF step or while keyed): an internal error, so
 /// the fault entry unkeys, drops the arm (reason 6 FAULT, unkey reason 5), releases SEND and
 /// TUNER and refuses arm requests until a reset (spec 5fdd109; A3.5; fw-m2's review of the TX
@@ -149,6 +162,10 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
                 // sequence (pins_back), and every output then reads VrefL.
                 let _ = pa_dac::write_drive(code);
             }
+            // RF off at the FPGA, after the drive (F3; HIS 85: the drive goes first): the
+            // transmit bits off through the one 0x01 builder, the DDC0 reader paused around it
+            // (rx::key_frame; I2). Refused in this build: no bus permit (the gate is closed).
+            let _ = rx::key_frame(false);
         }
         safe::KeySequence.unkey_step(s);
     }
@@ -156,9 +173,14 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
 
 impl RfActuator for BoardRf {
     fn unkey(&mut self) {
-        // The A3.9a unkey sequence (M4 S2-2): the drive to 0 first if it was written (S2-3), its
-        // steps put their pins back, then pins_back re-applies the safe state and clears PINS_OUT.
-        g7250_safety::keyseq::run_unkey(&mut BoardSequence);
+        // The A3.9a unkey sequence (M4 S2-2): the drive to 0 first if it was written (S2-3) and RF
+        // off now; the rest (SEND, the T/R lines, the bias, chain A, pins_back re-applying the
+        // safe state and clearing PINS_OUT) once RF is gone, judged at each pass by unkey_poll
+        // with the relays' timing (keyseq::UnkeyRun; fw-m2's F3). Without an RF step since the
+        // last unkey (every unkey in this build) the whole sequence runs at once, as before.
+        let rf_was_on = drive_writer(|w| w.rf_reached());
+        let timing = cortex_m::interrupt::free(|cs| KEY_TIMING.borrow(cs).get());
+        unkey_run(|u| u.start(&mut BoardSequence, Instant::now().as_micros(), timing.as_ref(), rf_was_on));
     }
 }
 
@@ -170,6 +192,11 @@ impl Keyer for BoardRf {
         // none: keyseq::FACTS is incomplete (FactsPending), and safe::KeySequence refuses every
         // key step besides. Not keyed, the safe state is re-applied, as before.
         // A key needs chain A to hold the frame of the relays' TX state (M4 S2-5): else nothing.
+        // No key while an unkey waits for RF to be gone (F3): and no reassert either, which would
+        // move the T/R lines back while RF may still be present (HIS 85).
+        if unkey_run(|u| u.pending()) {
+            return false;
+        }
         let latched = cortex_m::interrupt::free(|cs| CHAIN_A.borrow(cs).get().may_key());
         let timing = cortex_m::interrupt::free(|cs| KEY_TIMING.borrow(cs).get());
         let keyed = latched && g7250_safety::keyseq::run_key(&g7250_safety::keyseq::FACTS, timing.as_ref(), &mut BoardSequence).is_ok();
@@ -207,6 +234,9 @@ impl Keyer for BoardRf {
                 c.set(l);
             });
         }
+    }
+    fn unkey_poll(&mut self, now_ms: u64, fwd_mw: Option<u32>) {
+        unkey_run(|u| u.poll(&mut BoardSequence, now_ms * 1000, fwd_mw));
     }
     fn key_timing(&mut self, timing: Option<g7250_safety::relays::Timing>) {
         cortex_m::interrupt::free(|cs| KEY_TIMING.borrow(cs).set(timing));

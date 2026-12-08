@@ -243,7 +243,11 @@ g7250-fw-m2's `.work/reports/review-m3-txpath-4ba0a84.md`) found no blocker. F1 
   A3.9a item 1) do nothing on the board; nothing ties them to the key steps. To build with the key
   steps: RF off through `fpga_gate`, and `unkey_step(RfGone)` with the relays' timing (as
   `run_key` has it); add both to the first `main.rs` assertion's text, so a build that fills in
-  the key steps cannot leave them out.
+  the key steps cannot leave them out. Built: `keyseq::UnkeyRun` (RF off at once; RF gone by
+  `t_rf_off` or `P_rf_off` judged at each pass; then the rest and the pins back; at once without
+  an RF step; `t_reset_wait` with RF on and no timing); `Keyer::unkey_poll` at every pass
+  (`KeyPath::tick`); the board's RF off is `rx::key_frame(false)` after the drive to 0; a key is
+  refused, with no reassert, while an unkey waits; both named in the first assertion's text.
 - **N1.** The vendored embassy `blocking_write` already spins on TXC with no limit, inside the
   `free()` of `pa_dac.rs` and `spi1.rs`, so their 100 000-step bound never acts: a stuck TXC hangs
   with interrupts off until the IWDG resets the board (then PB14 floats high by the DAC's pull-up

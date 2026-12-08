@@ -212,6 +212,11 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   INTERNAL_ERROR, logged as "internal error pa_dac": the fault entry unkeys and drops the arm
   until a reset (spec 5fdd109, T-A3-79; fw-m2's F2), no bare safe-state reassert any more; the
   failed code does not count as written. Unreachable today (no key step runs).
+- The unkey turns RF off at once (the drive to 0, then the transmit bits off at the FPGA through
+  the one 0x01 builder) and moves SEND, the T/R lines, the bias and chain A back only once RF is
+  gone (`t_rf_off` or `P_rf_off`), judged at each later pass (`keyseq::UnkeyRun`,
+  `Keyer::unkey_poll`; fw-m2's F3); a key is refused while it waits. Every unkey in this build
+  follows no RF step, so it still runs whole at once, as before.
 - Gate review 18 (HIS 85 "SPI2", S1): PB14 low is the safe state's first step, before the output
   enables PA10 and PH10; the reset plan applies port B first.
 

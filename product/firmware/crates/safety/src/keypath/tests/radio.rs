@@ -680,6 +680,20 @@ const RX_7: crate::relays::PathState = crate::relays::PathState::Rx(7);
 const RX_10: crate::relays::PathState = crate::relays::PathState::Rx(10);
 
 #[test]
+fn every_pass_gives_the_keyer_the_time_and_the_last_forward_power_for_a_pending_unkey_f3() {
+    // fw-m2's F3: the board carries on an unkey that waits for RF to be gone at every pass, keyed
+    // or not, with the forward power of the last sample (keyseq::UnkeyRun).
+    let (mut tx, mut k, mut rf) = path();
+    k.tick(5, 500, 300_000, &mut tx, &mut rf);
+    let hp = |on: bool| Requests { ptt: on, duc0: Some(word(14_200_000)), ..Default::default() };
+    k.on_high_priority(hp(true), 6, &mut tx, &ctx(), &mut rf);
+    k.tick(7, 500, 300_000, &mut tx, &mut rf);
+    k.on_high_priority(hp(false), 8, &mut tx, &ctx(), &mut rf);
+    k.tick(9, 500, 300_000, &mut tx, &mut rf);
+    assert_eq!(rf.unkey_polls, [(5, None), (7, None), (9, None)], "one poll per pass, keyed or not");
+}
+
+#[test]
 fn the_keyer_is_given_the_relays_timing_just_before_every_key_and_none_without_relays_s2_4() {
     // M4 S2-4: the board's run_key judges B10.5's key latency with the relays' P-RF-2 and P-RF-3,
     // given just before the key (after the permit); without relays, None (so FactsPending).

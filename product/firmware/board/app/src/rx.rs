@@ -111,8 +111,8 @@ fn write_config(permit: &g7250_safety::fpga_gate::BusPermit, f: &[u8; 24]) -> bo
 /// (`UnkeyStep::RfOff`), through the one builder, with the DDC0 reader paused around it
 /// (g7250_safety::keyseq::write_key_frame, host-tested). False at once without the bus permit
 /// (none in this build: the FPGA bus gate is closed) or when the builder refuses (the HIS gives
-/// no transmit bits). Called by the key steps once they are written (S2 item 4, F3).
-#[allow(dead_code)] // the key steps call it (M4 S2 item 4, F3); none is written yet
+/// no transmit bits). Called by the unkey's RF off (F3) and, once written, the key step
+/// `FpgaTxEnable` (S2 item 4).
 pub fn key_frame(tx_on: bool) -> bool {
     let Some(permit) = g7250_safety::fpga_gate::permit() else { return false };
     let frame = CONFIG.lock(|c| {

@@ -233,6 +233,11 @@ impl DriveWriter {
     /// The write of the code last answered failed (the board raises INTERNAL_ERROR, whose fault
     /// entry unkeys: spec 5fdd109, F2): it does not count as written, so a later [`set`](Self::set)
     /// past the RF step writes again whatever the level, and the unkey still answers 0.
+    /// Whether the key sequence reached its RF step since the last unkey (RF may be on).
+    pub fn rf_reached(&self) -> bool {
+        self.at_rf
+    }
+
     pub fn failed(&mut self) {
         self.written = FAILED;
     }
@@ -562,6 +567,69 @@ pub fn run_unkey(a: &mut impl SeqActuator) {
     a.pins_back();
 }
 
+/// The unkey sequence carried over passes (fw-m2's review of the TX path, F3; A3.9a items 1 and
+/// 4): RF off at once, then RF gone (`t_rf_off` after it, or the forward power below `P_rf_off`:
+/// the relays' timing, as `run_key` has it) judged at each later pass, and only then SEND released,
+/// the T/R lines, the bias and chain A back, the deferred changes and the pins back (HIS 85: no
+/// switch back to receive while RF is present). The net task never spins on it. Without an RF
+/// step since the last unkey, RF never went on, and the whole sequence runs at once. With RF on
+/// and no timing (which no key allows: `run_key` stops at FactsPending without it), the wait is
+/// `t_reset_wait`. While it runs, no key may start (the board refuses one).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UnkeyRun {
+    since_us: Option<u64>,
+    gone: Option<crate::relays::RfGoneBy>,
+}
+
+impl UnkeyRun {
+    pub const fn new() -> Self {
+        Self { since_us: None, gone: None }
+    }
+
+    /// An unkey is waiting for RF to be gone.
+    pub fn pending(&self) -> bool {
+        self.since_us.is_some()
+    }
+
+    /// The unkey at `now_us`: RF off now, the rest at once or once RF is gone. `rf_was_on`: the key
+    /// sequence reached its RF step since the last unkey. Nothing new while one is pending (a
+    /// fault entry during the wait unkeys again: the wait goes on as it was).
+    pub fn start(&mut self, a: &mut impl SeqActuator, now_us: u64, timing: Option<&crate::relays::Timing>, rf_was_on: bool) {
+        if self.pending() {
+            return;
+        }
+        a.unkey_step(UnkeyStep::RfOff);
+        if !rf_was_on {
+            self.finish(a);
+            return;
+        }
+        self.since_us = Some(now_us);
+        self.gone = Some(timing.map_or(crate::relays::RfGoneBy::Guard { t_rf_off_us: crate::relays::T_RESET_WAIT_US as u32 }, |t| t.rf_gone));
+    }
+
+    /// A pass at `now_us` with the forward power `fwd_mw` of the last sample: true when RF was
+    /// found gone now and the sequence ended.
+    pub fn poll(&mut self, a: &mut impl SeqActuator, now_us: u64, fwd_mw: Option<u32>) -> bool {
+        let (Some(t0), Some(g)) = (self.since_us, self.gone) else { return false };
+        let gone = match g {
+            crate::relays::RfGoneBy::Guard { t_rf_off_us } => now_us >= t0 + t_rf_off_us as u64,
+            crate::relays::RfGoneBy::Threshold { p_rf_off_mw, .. } => fwd_mw.is_some_and(|p| p < p_rf_off_mw),
+        };
+        if gone {
+            self.finish(a);
+        }
+        gone
+    }
+
+    fn finish(&mut self, a: &mut impl SeqActuator) {
+        for s in UNKEY_ORDER.iter().skip(1) {
+            a.unkey_step(*s);
+        }
+        a.pins_back();
+        *self = Self::new();
+    }
+}
+
 /// The board's side of a key step's 0x01 frame write (fw-m2's integration check, I2): the DDC0
 /// reader and the bus write. The key steps' FPGA writes (`KeyStep::FpgaTxEnable`,
 /// `UnkeyStep::RfOff`) share the FPGA bus with the DRDY reads.
@@ -613,6 +681,89 @@ pub fn bounded_wait(mut late: impl FnMut() -> bool, mut done: impl FnMut() -> bo
 
 #[cfg(test)]
 mod tests {
+
+    #[derive(Default)]
+    struct RecSeq {
+        log: std::vec::Vec<std::string::String>,
+    }
+
+    impl SeqActuator for RecSeq {
+        fn pins_out(&mut self) {
+            self.log.push("pins_out".into());
+        }
+        fn pins_back(&mut self) {
+            self.log.push("pins_back".into());
+        }
+        fn key_step(&mut self, s: KeyStep) -> bool {
+            self.log.push(std::format!("{s:?}"));
+            false
+        }
+        fn unkey_step(&mut self, s: UnkeyStep) {
+            self.log.push(std::format!("{s:?}"));
+        }
+    }
+
+    const REST: [&str; 5] = ["RfGone", "SendReleased", "TrBiasChainABack", "DeferredApplied", "pins_back"];
+
+    #[test]
+    fn the_unkey_turns_rf_off_at_once_and_moves_nothing_back_until_rf_is_gone_f3() {
+        let guard = crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone: crate::relays::RfGoneBy::Guard { t_rf_off_us: 20_000 } };
+        let mut a = RecSeq::default();
+        let mut u = UnkeyRun::new();
+        u.start(&mut a, 1_000, Some(&guard), true);
+        assert_eq!(a.log, ["RfOff"], "RF off at once, nothing else");
+        assert!(u.pending());
+        // A second unkey (a fault entry during the wait) changes nothing.
+        u.start(&mut a, 5_000, Some(&guard), true);
+        assert_eq!(a.log, ["RfOff"]);
+        // Guard time: one µs short, nothing; at it, the rest in order and the pins back.
+        assert!(!u.poll(&mut a, 20_999, None));
+        assert_eq!(a.log.len(), 1);
+        assert!(u.poll(&mut a, 21_000, None));
+        assert_eq!(a.log[1..], REST);
+        assert!(!u.pending());
+        assert!(!u.poll(&mut a, 99_000, None), "once ended, nothing more");
+        assert_eq!(a.log.len(), 6);
+    }
+
+    #[test]
+    fn rf_gone_by_threshold_waits_for_a_reading_below_p_rf_off_f3() {
+        let thr = crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone: crate::relays::RfGoneBy::Threshold { p_rf_off_mw: 500, t_rf_off_us: 20_000 } };
+        let mut a = RecSeq::default();
+        let mut u = UnkeyRun::new();
+        u.start(&mut a, 0, Some(&thr), true);
+        // No reading, or a reading at P_rf_off: RF is not gone, whatever the time.
+        assert!(!u.poll(&mut a, 10_000_000, None));
+        assert!(!u.poll(&mut a, 10_000_000, Some(500)));
+        assert_eq!(a.log, ["RfOff"]);
+        assert!(u.poll(&mut a, 10_000_001, Some(499)));
+        assert_eq!(a.log[1..], REST);
+    }
+
+    #[test]
+    fn without_an_rf_step_the_whole_unkey_runs_at_once_and_with_no_timing_it_waits_t_reset_wait_f3() {
+        let mut a = RecSeq::default();
+        let mut u = UnkeyRun::new();
+        u.start(&mut a, 0, None, false);
+        assert_eq!(a.log[..1], ["RfOff"]);
+        assert_eq!(a.log[1..], REST);
+        assert!(!u.pending());
+        let mut a = RecSeq::default();
+        u.start(&mut a, 0, None, true);
+        assert!(!u.poll(&mut a, crate::relays::T_RESET_WAIT_US - 1, None));
+        assert!(u.poll(&mut a, crate::relays::T_RESET_WAIT_US, None));
+        assert_eq!(a.log[1..], REST);
+    }
+
+    #[test]
+    fn rf_reached_follows_the_rf_step_until_the_unkey() {
+        let mut w = DriveWriter::new();
+        assert!(!w.rf_reached());
+        w.before_rf();
+        assert!(w.rf_reached());
+        w.at_unkey();
+        assert!(!w.rf_reached());
+    }
 
     #[derive(Default)]
     struct RecBus {
