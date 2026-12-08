@@ -34,6 +34,9 @@ pub mod internal {
     pub const FLASH: &str = "flash";
     /// A limit sample that cannot happen (keyed with no class or no estimate; limits.rs).
     pub const LIMITS: &str = "limits";
+    /// A PA DAC drive write (DAC channel 1, SPI2) that failed while keying (spec 5fdd109; fw-m2's
+    /// review of the TX path, F2): the fault entry unkeys and drops the arm (A3.5).
+    pub const PA_DAC: &str = "pa_dac";
 }
 
 /// Whether `c` may be raised in this firmware: a fault code of Table B8-3, and not code 18,

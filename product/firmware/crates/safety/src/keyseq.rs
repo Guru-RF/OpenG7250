@@ -191,6 +191,9 @@ pub const fn pa_dac_word(channel: u8, code: u16) -> Option<[u8; 2]> {
 /// while keyed). Never before the key sequence reaches its RF step; there, before RF, the drive
 /// in force last given; while keyed, each change of it; at the unkey, 0 before RF off, and
 /// nothing more until the next key's RF step. The board owns one and writes what it answers.
+/// No code: what [`DriveWriter`] holds as written after a failed write (above the 10-bit scale).
+const FAILED: u16 = u16::MAX;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DriveWriter {
     at_rf: bool,
@@ -227,6 +230,13 @@ impl DriveWriter {
     /// state) keeps every output at VrefL, so an unkey or session end that follows no RF step
     /// writes nothing and leaves SPI2 untouched. A next key with no drive given first writes 0 at
     /// its RF step (the safe side).
+    /// The write of the code last answered failed (the board raises INTERNAL_ERROR, whose fault
+    /// entry unkeys: spec 5fdd109, F2): it does not count as written, so a later [`set`](Self::set)
+    /// past the RF step writes again whatever the level, and the unkey still answers 0.
+    pub fn failed(&mut self) {
+        self.written = FAILED;
+    }
+
     pub fn at_unkey(&mut self) -> Option<u16> {
         let was = self.at_rf;
         *self = Self::new();
@@ -957,6 +967,28 @@ mod tests {
         let cfg_feature = ["cfg", "(feature"].concat();
         let cfg_macro = ["cfg", "!(feature"].concat();
         assert!(!src.contains(&cfg_feature) && !src.contains(&cfg_macro), "keyseq.rs has feature-dependent code");
+    }
+
+    #[test]
+    fn a_failed_drive_write_does_not_count_as_written_t_a3_79_f2() {
+        let mut w = DriveWriter::new();
+        let c = w.before_rf();
+        assert_eq!(c, 0);
+        assert_eq!(w.set(128), Some(drive_code(128)));
+        w.failed();
+        // The same level again: written again, since the failed one does not count.
+        assert_eq!(w.set(128), Some(drive_code(128)));
+        assert_eq!(w.set(128), None, "once written, no change no write");
+        // A failure at the RF step itself: the next set writes even its own code again.
+        let mut w = DriveWriter::new();
+        w.set(64);
+        assert_eq!(w.before_rf(), drive_code(64));
+        w.failed();
+        assert_eq!(w.set(64), Some(drive_code(64)));
+        // The unkey after a failure still writes 0 first.
+        w.failed();
+        assert_eq!(w.at_unkey(), Some(0));
+        assert!(drive_code(255) < FAILED, "no drive code is the failed mark");
     }
 
     #[test]

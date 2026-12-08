@@ -108,10 +108,21 @@ pub(crate) fn pin_config<R>(f: impl FnOnce() -> R) -> R {
     cortex_m::interrupt::free(|_| f())
 }
 
+/// A drive write that failed while keying (at the RF step or while keyed): an internal error, so
+/// the fault entry unkeys, drops the arm (reason 6 FAULT, unkey reason 5), releases SEND and
+/// TUNER and refuses arm requests until a reset (spec 5fdd109; A3.5; fw-m2's review of the TX
+/// path, F2), not a bare safe::reassert outside the unkey sequence. The failed code does not count
+/// as written (keyseq::DriveWriter::failed). The log names the check "pa_dac".
+fn drive_failed() {
+    drive_writer(|w| w.failed());
+    fault::raise_internal(g7250_safety::fault::internal::PA_DAC);
+}
+
 /// The board's key and unkey sequences: safe::KeySequence's pins, with DAC channel 1 (the drive)
 /// written on SPI2 (pa_dac.rs) at the RF step, before RF, and set to 0 first at RF off, as
 /// keyseq::DriveWriter says (M4 S2-3; HIS 85: the drive goes first). A drive write that fails
-/// stops the key sequence at its RF step (run_key then unkeys).
+/// stops the key sequence at its RF step (run_key then unkeys) and raises INTERNAL_ERROR
+/// (drive_failed; spec 5fdd109, T-A3-79).
 struct BoardSequence;
 
 impl g7250_safety::keyseq::SeqActuator for BoardSequence {
@@ -125,6 +136,7 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
         if s == g7250_safety::keyseq::KeyStep::Rf {
             let code = drive_writer(|w| w.before_rf());
             if !pa_dac::write_drive(code) {
+                drive_failed();
                 return false;
             }
         }
@@ -174,10 +186,6 @@ impl Keyer for BoardRf {
     fn atu_step(&mut self, _now_ms: u64) -> Option<bool> {
         Some(false)
     }
-    /// The drive in force (M4 S2-3): written to DAC channel 1 only past a key sequence's RF step,
-    /// at each change (keyseq::DriveWriter); before that, and in this build always, nothing. A
-    /// write that fails takes the board to the safe state at once (PB14 low: every output at
-    /// VrefL, the drive and the bias with it).
     /// The relays were commanded to `state` (M4 S2-5): a TX state's chain A frame (its TX
     /// low-pass bit, bit 7 clear) goes out on SPI1 with one rising edge of PA11, PA10 untouched;
     /// whether it was latched decides whether a key may follow (ChainALatch). Nothing for a
@@ -203,11 +211,15 @@ impl Keyer for BoardRf {
     fn key_timing(&mut self, timing: Option<g7250_safety::relays::Timing>) {
         cortex_m::interrupt::free(|cs| KEY_TIMING.borrow(cs).set(timing));
     }
+    /// The drive in force (M4 S2-3): written to DAC channel 1 only past a key sequence's RF step,
+    /// at each change (keyseq::DriveWriter); before that, and in this build always, nothing. A
+    /// write that fails raises INTERNAL_ERROR, whose fault entry unkeys through the unkey
+    /// sequence and drops the arm (drive_failed; spec 5fdd109, T-A3-79; F2).
     fn drive_level(&mut self, level: u8) {
-        if let Some(code) = drive_writer(|w| w.set(level)) {
-            if !pa_dac::write_drive(code) {
-                safe::reassert();
-            }
+        if let Some(code) = drive_writer(|w| w.set(level))
+            && !pa_dac::write_drive(code)
+        {
+            drive_failed();
         }
     }
 }

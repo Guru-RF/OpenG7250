@@ -774,6 +774,35 @@ fn one_builder_of_the_0x01_frame_and_only_rx_rs_writes_it_i2() {
 }
 
 #[test]
+fn a_failed_drive_write_enters_the_fault_never_a_bare_reassert_t_a3_79() {
+    // spec 5fdd109 (T-A3-79; fw-m2's review of the TX path, F2): a drive DAC write that fails
+    // while keying is INTERNAL_ERROR through the fault entry (A3.5), not safe::reassert outside the
+    // unkey sequence. In main.rs every pa_dac::write_drive failure while keying calls
+    // drive_failed, which marks the code not written and raises INTERNAL_ERROR named "pa_dac".
+    let main_rs: String = code_lines().into_iter().filter(|(p, _)| p.to_string_lossy().ends_with("board/app/src/main.rs")).map(|(_, c)| c).collect::<String>().split_whitespace().collect();
+    assert!(main_rs.contains("fndrive_failed(){drive_writer(|w|w.failed());fault::raise_internal(g7250_safety::fault::internal::PA_DAC);}"), "drive_failed marks the code and raises INTERNAL_ERROR");
+    assert!(main_rs.contains("if!pa_dac::write_drive(code){drive_failed();returnfalse;}"), "the RF step's write failure enters the fault");
+    assert!(main_rs.contains("&&!pa_dac::write_drive(code){drive_failed();}"), "a keyed drive change's failure enters the fault");
+    let at = main_rs.find("fndrive_level(&mutself,level:u8){").expect("BoardRf::drive_level");
+    let rest = &main_rs[at + 2..];
+    let body = &rest[..rest.find("fn").unwrap_or(rest.len())];
+    assert!(!body.contains("reassert"), "drive_level never reasserts by itself: {body}");
+    // What the image detects as a failed write (the fixture's question for T-A3-79): the driver's
+    // write returning an error (an SPI2 status error flag: MODF, TIFRE or CRCE, in the vendored
+    // driver's check_error_flags), or TXC still clear after the bounded wait; no read-back. These
+    // are write_drive's only false returns after the word is built, in this order.
+    let pa: String = code_lines().into_iter().filter(|(p, _)| p.to_string_lossy().ends_with("board/app/src/pa_dac.rs")).map(|(_, c)| c).collect::<String>().split_whitespace().collect();
+    let write = pa.find("ifd.spi.blocking_write(&word).is_err(){returnfalse;}").expect("the driver's error is a failure");
+    let txc = pa.find("if!g7250_safety::keyseq::bounded_wait(||embassy_time::Instant::now()>end,||embassy_stm32::pac::SPI2.sr().read().txc()){returnfalse;}").expect("TXC past the bound is a failure");
+    assert!(write < txc);
+    assert_eq!(pa[write..].matches("returnfalse").count(), 2, "no other failure after the write: no read-back");
+    let driver = std::fs::read_to_string(firmware_root().join("board/vendor/embassy-stm32-0.6.0/src/spi/mod.rs")).unwrap();
+    for flag in ["sr.modf()", "sr.tifre()", "sr.crce()"] {
+        assert!(driver.contains(flag), "the vendored driver still checks {flag}");
+    }
+}
+
+#[test]
 fn chain_a_s_latch_pulse_drives_pa11_alone_so_a_reassert_before_it_holds() {
     // fw-m2's integration check, I1, and safe_state's
     // a_reassert_between_a_chain_a_byte_and_its_latch_leaves_chain_a_s_outputs_disabled_i1: a

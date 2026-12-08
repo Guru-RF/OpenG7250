@@ -208,6 +208,10 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   stopped before the write and restarted after it (`keyseq::write_key_frame`, host-tested);
   refused without the bus permit or the HIS's transmit bits, so it writes nothing today and is
   not yet called.
+- A PA DAC drive write that fails while keying (at the RF step or at a drive change) raises
+  INTERNAL_ERROR, logged as "internal error pa_dac": the fault entry unkeys and drops the arm
+  until a reset (spec 5fdd109, T-A3-79; fw-m2's F2), no bare safe-state reassert any more; the
+  failed code does not count as written. Unreachable today (no key step runs).
 - Gate review 18 (HIS 85 "SPI2", S1): PB14 low is the safe state's first step, before the output
   enables PA10 and PH10; the reset plan applies port B first.
 

@@ -235,7 +235,10 @@ g7250-fw-m2's `.work/reports/review-m3-txpath-4ba0a84.md`) found no blocker. F1 
   while the key path still holds the key, and `DriveWriter` keeps the failed code as written, so
   it is never tried again. To build: `drive_level` reports the failure, and the key path unkeys
   (a fault reason), so that `run_unkey` runs RF off, RF gone and the pins back. The minimum is
-  `run_unkey(&mut BoardSequence)` in place of `reassert`.
+  `run_unkey(&mut BoardSequence)` in place of `reassert`. Built (spec 5fdd109, T-A3-79): not a
+  plain unkey but an internal error: a failed drive write at the RF step or while keyed raises
+  INTERNAL_ERROR ("pa_dac"), whose fault entry unkeys (reason 5), drops the arm (reason 6 FAULT)
+  and refuses arms until a reset; `DriveWriter::failed` keeps the code from counting as written.
 - **F3 (low).** `RfOff` (the FPGA write) and `RfGone` (the wait for `t_rf_off` or `P_rf_off`,
   A3.9a item 1) do nothing on the board; nothing ties them to the key steps. To build with the key
   steps: RF off through `fpga_gate`, and `unkey_step(RfGone)` with the relays' timing (as

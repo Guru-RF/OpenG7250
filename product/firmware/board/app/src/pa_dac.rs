@@ -96,6 +96,13 @@ pub fn write_drive(code: u16) -> bool {
             other => other,
         };
         let State::Up(d) = &mut *s else { return false };
+        // The failure the image detects as "the drive DAC write failed" (T-A3-79): the driver's
+        // write returns an error, which the vendored embassy SPI driver gives when SPI2's status
+        // register shows MODF (mode fault), TIFRE or CRCE while it waits to put a word in the
+        // FIFO (check_error_flags; OVR is ignored on a transmit-only write). Also a TXC still
+        // clear 100 us after the driver returns (bounded_wait below), but the driver itself
+        // spins on TXC with no bound first (N1), so a TXC that never comes hangs there until the
+        // IWDG resets the board: not an INTERNAL_ERROR. There is no read-back.
         if d.spi.blocking_write(&word).is_err() {
             return false;
         }
