@@ -7,9 +7,18 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B3.9 "Netmask and gateway after Set IP": the values applied (address, netmask and gateway in force
+  after the Set IP, also when unchanged) are logged in one entry or in several written for that
+  Set IP; no entry shape is fixed (tb's question on T-B3-34, fw's two entries) (2026-12-07).
+- B11.10 and Table M-6 `icmp_unreach`: "the owner's port" is the owner's source port (A2.2) and
+  the register destination it set (B8.1); an ICMP port unreachable for a stream destination port
+  or another host is not counted or logged under this rule (fw's reading) (2026-12-06).
 - Annex P "Measurement build" (0128): a persistent C-3 limit stored for 50 MHz still applies under
   the flag (A3.4c); before P-PWR-2 it can only be 0, so it keeps 50 MHz closed; protocol 5 asks
   that no C-3 limit be written for 50 MHz before its 50 MHz step (fw's reading) (2026-12-06).
+- Annex P "Measurement build" (0128, 0118): under the flag at 50 MHz the `LIMIT_FWD_POWER` answer
+  and the B8.4 echo carry the limit in force, the lower of the flag's cap and the session value,
+  not the record's 0 W (fw-m2's review of fw 648b2a1d) (2026-12-06).
 - A3.9b item 6: a tune cycle that ends during the relay wait, before RF, keyed nothing, so
   `TX_STATE`'s last unkey reason stays as it was; `ATU_STATE` shows the end (fw-m2's question)
   (2026-12-06).
@@ -51,6 +60,10 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0105 addendum (ON8ST, 2026-12-07, "(1)"): a measurement build is shown by discovery byte 23
+  non-zero and its start lines "measurement build: P-RF-2 ... P-RF-3 ..." and "measurement build:
+  chain A bits ..." through `READ_LOG`, not by a version string ending in `-measure`, which no
+  field carries (Annex P "Measurement build") (fw-m2's end-to-end check).
 - 0128 accepted by ON8ST on 2026-12-06 (proposal (a)).
 - 0128 (accepted 2026-12-06): in a measurement build, while the flag is set, the cap in force at
   50 MHz is the flag's cap, so that protocol 5 can measure P-PWR-2's 50 MHz maximum; 50 MHz keys

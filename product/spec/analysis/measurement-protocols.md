@@ -39,6 +39,7 @@ what it unlocks.
 | 2 | P-RX-2 confirmation, T-B6-28 (1.2) | none (receive only) | test build |
 | 3 | P-SEN-1 supply constant (2.2) | none | measurement or release build |
 | 3b | Unkeyed RF-path checks (0.7; 0123), then their values built in and the build flashed again | none: T/R and relays driven unkeyed, no drive | measurement build, flag cleared |
+| 3c | The keying build: the measurement build with 3b's values and the HIS pin facts (E-PINS, P-TX-1) from the cleared HIS, flashed; then the gates of the first key | none | measurement build, flag cleared |
 | 4 | P-PWR-5 bias (6.1) | keyed, zero DUC samples | measurement build, cap 5 W |
 | 5 | P-SEN-3 leakage (4) | keyed, zero DUC samples | measurement build, cap 5 W |
 | 6 | P-PWR-1 and P-SEN-1 power, up to 5 W (6.2, 2.3) | keyed | measurement build, cap 5 W |
@@ -50,6 +51,22 @@ what it unlocks.
 Each step uses only values that earlier steps have set; the cap of 0105 item 4 is raised only
 after the step before it has passed. No keyed step (4 to 10) runs before 3b has passed and its
 values run on the radio.
+
+Builds and flashes before the first key (fw-m2's end-to-end check, 2026-12-06). The build
+flashed again after 3b holds 3b's values but still keys nothing: fw's key sequence refuses to key
+until it holds the HIS pin facts (E-PINS: SEND, the chain B TX bits, the transmit enable, PA10)
+and P-TX-1. Those come from step 1a through the RE side and the gate, so they reach fw only once
+the HIS is cleared, usually after the day of 1a. Step 3c is therefore its own build: 3b's values
+and E-PINS and P-TX-1 together, flashed, before step 4. If the cleared HIS is in before 3b's
+reflash, that one build serves both. After the 3c flash, before step 4: the preflight reads,
+through `READ_LOG`, fw's start lines since that start, "measurement build: P-RF-2 <hex|none> P-RF-3
+<hex|none>" and "measurement build: chain A bits ..." (fw 0bb3282), which show a measurement
+build running with 3b's values (no version string marks a measurement build: `IDENTIFY` and
+discovery carry numeric versions), and that the build holds the pin facts; then P-SYS-1
+shown or mitigated (0093) and ON8ST's go for keying (E-GO). A 5-byte `RF_PATH_TEST` after 3c's
+flash still needs the power removed before step 4 (0127). Each measurement build is flashed by
+SWD into the running slot, never installed as an update (a trial is never confirmed; proposal in
+`analysis/radio-day-checklist.md` section 4.5).
 
 ### 0.2 Bench rules (every keyed step)
 
@@ -123,7 +140,11 @@ Common fields:
   "kind": "unit",                         // "unit" or "board", as 0094 proposes
   "protocol": "measurement-protocols.md 2, spec/draft <commit>",
   "unit": { "mac": "0011223344aa", "serial": "<label on the radio>" },
-  "build": { "fw_version": "<as discovery reports it, B3>", "beta": 1, "version_string": "...-measure" },
+  "build": { "fw_version": 0,             // discovery byte 22, a number (B3)
+             "beta": 1,                   // discovery byte 23, non-zero in a measurement build
+             "version_string": "1.2.300", // IDENTIFY tag 4, MAJOR.MINOR.BUILD, no suffix
+             "start_lines": [ "measurement build: P-RF-2 <hex|none> P-RF-3 <hex|none>",
+                              "measurement build: chain A bits ..." ] },  // READ_LOG since the last start (fw 0bb3282)
   "date": "2026-12-15T10:00:00Z",         // UTC, start of the protocol
   "operator": "ON8ST",
   "equipment": [ { "role": "wattmeter", "model": "...", "serial": "...", "cal_date": "2026-06-01" } ],
@@ -142,7 +163,10 @@ Rules:
   P-4) appears under the snake-case form of its name, as an integer in the table's own unit
   (10⁻⁶, mW, m°C, mV, µs, ms, ns). So the bytes follow from `value` alone, MSB first (B2.5),
   and ctl can check the result against the table's rules: a length or rule that fails gets 48
-  on the radio (A1.12 item 1).
+  on the radio (A1.12 item 1). The table's rules are checked on a file whose verdict is "pass"
+  only: only such a file gives `encoded`, enters a set or a spec change. A file whose verdict is
+  "fail" or "open" is checked for its form (the common fields, `checks`, `verdict`), and its
+  `value` may be partial or hold placeholders; it carries no `encoded`.
 - `readings` holds every logged row, used or not: one object per row, keyed by the logging
   tool's CSV column names, in the CSV's units (counts, dBm, Hz, mW); text columns (section,
   label, settings, frame bytes, note) are JSON strings, never numbers; with `"used": true` on the
@@ -388,7 +412,12 @@ Checks:
 - 2.3-b the *c1* of every filled quantity (forward, and reverse from 2.5) within 2 % of its mean
   over all bands gives *n* = 1 (one set, the mean);
   otherwise *n* = `tx_band_count`, one set per band;
-- 2.3-d every `tx_band` entry is measured, with five drive points each;
+- 2.3-d every `tx_band` entry with a maximum above 0 W is measured, with five drive points each,
+  and a 0 W entry (50 MHz until P-PWR-2) is named, not keyed and not missing, as in 6.2-d. With
+  *n* = `tx_band_count`, the 0 W entry's set is that of the highest band measured, marked
+  `"copied_from"` with that band's index (a protocol choice, O5, confirmed by ON8ST on
+  2026-12-06); protocol 5's 50 MHz step checks
+  it (5-sen1);
 - 2.3-c if 2.3-a fails on a band, the formula does not fit there. The protocol stops, and the
   readings go to ON8ST (0097: a table of points for the safety core is then decided with the
   data).
@@ -495,9 +524,16 @@ Encoding of Table P-4: threshold (mW), `t_blank` (µs), shortest CW element gap 
 or board (0094: per unit if the leakage differs per unit).
 
 Steps:
-1. **Leakage.** Measurement build, cap 5 W. On each `tx_band` entry at its centre, keyed with
+1. **Leakage.** Measurement build, cap 5 W. On each `tx_band` entry with a maximum above 0 W (a
+   0 W entry, 50 MHz until P-PWR-2, is named in the file, not keyed; as 6.2-d), at its centre, keyed with
    all-zero DUC samples at full drive for 10 s: read the leakage on the spectrum analyser
-   through the attenuator (dBm, converted to mW) and 20 forward raw words.
+   through the attenuator (dBm, converted to mW) and 20 forward raw words. "Full drive" is the
+   drive in force: under the measurement build's drive cap until the set holds P-PWR-1 (0085).
+   The key is g7250ctl's (`measure pwr --key --amplitude 0 --section 4.1`, ctl's rehearsal;
+   openg7250's choice (a), 2026-12-06): the all-zero samples enforced and streamed for the whole
+   key, so it never ends in the TX IQ underrun (B10.5), up to 10 s per key (within 0.2's 30 s),
+   with `sensors-log --label 4.1-B` beside it, and its rows go into no power file. tb's bench does
+   not key it.
 2. **Threshold.** The larger of: four times (6 dB above) the highest leakage of step 1 over all
    bands, and the noise of the forward word unkeyed (mean + 5 standard deviations). The data file
    names which governs.
@@ -518,6 +554,8 @@ on 2026-12-06). This step feeds
    set) is at most 98 750.
 
 Checks:
+- 4-bands every `tx_band` entry with a maximum above 0 W has a leakage reading, and a 0 W entry
+  is named, not missing (as 6.2-d); the threshold of step 2 is over the bands read;
 - 4-a the threshold is at most `P_rf_off` (P-RF-3); while P-RF-3 is not set, the threshold is
   recorded and the check stays open. Open is not passed: no P-SEN-3 file passes, and none enters
   the set, before P-RF-3 is in the build. The file is then written again from the same readings
@@ -552,6 +590,11 @@ chosen from ratings and checked here.
 | `P_swr`, `P_temp` | chosen from the PA rating (HIS-12) | checked: `P_swr` above `P_min` (A3.4a) |
 | `P_ssb_mean` | measured | an SSB test signal (a fixed recorded speech clip, named in the data file) at a PEP within the cap; mean over PEP on a thermal (mean-reading) meter, scaled to 100 W PEP (A3.4c) |
 | maximum power at 50 MHz | measured | keyed CW at 50.1 MHz, drive raised step by step under the cap, raised from 5 W to the expected rating: the power at which the second harmonic reaches −43 dBc (a protocol choice, O5) or the output compresses by 1 dB, whichever is lower, less 10 % |
+
+Check 5-sen1, at the 50 MHz step: while P-SEN-1 has per-band sets, the forward power at 50.1 MHz
+from the raw forward words, converted with the passing P-SEN-1 data file's 50 MHz set, is within
+5 % of the wattmeter's at each step (as 2.3-a); if not, the step stops before the cap is raised,
+and the readings go to ON8ST. When the stored set holds P-SEN-1, it is that file's `encoded`.
 
 The 50 MHz step (0128): under the flag the cap in force at 50 MHz is the flag's cap, though the
 50 MHz entry stays at 0 W until P-PWR-2. The step keys only with 50 MHz's TX filter bit confirmed
@@ -627,7 +670,9 @@ over the current with that channel at 0, up to the quiescent current the PA's ra
 device that channel biases (HIS-12; typed in by the operator as `target_ma`; O5, confirmed by
 ON8ST on 2026-12-06), never above it. Between steps, the
 radio is unkeyed and the new codes are written as a calibration set holding P-PWR-5 (O1; 0112,
-proposed).
+proposed). The key is g7250ctl's (`measure pwr --key --amplitude 0 --section 6.1`, ctl's
+rehearsal; openg7250's choice (a), 2026-12-06): all-zero samples enforced and streamed for the
+whole key, 2 s per key, and its rows go into no power file. tb's bench does not key it.
 Checks: 6.1-a per channel, the rise at the found code is within 10 % of its target; 6.1-b the
 P-SEN-3 file used (protocol 4 step 1) was measured with these codes: every used leakage row
 carries the same `bias_ch2`, `bias_ch7`, `bias_ch8` (protocol 4 readings), else 6.1-b stays open
@@ -662,7 +707,10 @@ Checks: 6.2-a power increases with drive; 6.2-b each point (band, drive) is read
 runs, and every reading is within 5 % of that point's mean (so two readings differ by at most
 about 10.5 %); 6.2-d every `tx_band` entry with a maximum above 0 W has points, and a 0 W entry
 (50 MHz until P-PWR-2) is named, not missing; 6.2-e the rules of Table P-4 (2 to 32 points per
-set, drives increasing, 1 or `tx_band_count` sets);
+set, drives increasing, 1 or `tx_band_count` sets); with one set per band (6.2-c), the 0 W
+entry's set is that of the highest band measured, marked `"copied_from"` with that band's index
+(as 2.3-d; a protocol choice, O5, confirmed by ON8ST on 2026-12-06), so there are
+`tx_band_count` sets;
 6.2-c the sets of all bands within 5 % of their mean at every point gives *n* = 1; otherwise one
 set per band.
 
@@ -695,7 +743,9 @@ set per band.
 - **O5 — Choices of this protocol for ON8ST to confirm.** Confirmed by ON8ST on 2026-12-06
   (relayed by the openg7250 session): `P_rf_off` equal to P-SEN-3's threshold (4 step 5), and the
   per-channel bias targets of 6.1, from the PA rating in HIS-12, typed in by the operator as
-  `target_ma`. Kept as recommended earlier (`analysis/on-answer-sheet.md` sections C and D;
+  `target_ma`; and a 0 W entry's per-band P-SEN-1 and P-PWR-1 sets copied from the highest band
+  measured (`"copied_from"`), checked at protocol 5's 50 MHz step (2.3-d, 6.2-e, 5-sen1: the
+  forward reading within 5 % of the wattmeter, else stop; ctl's rehearsal). Kept as recommended earlier (`analysis/on-answer-sheet.md` sections C and D;
   `analysis/r1.0-readiness.md` row 4): the margins (0.3 V, 5 °C, 10 %, 6 dB),
   *c2* = 50.0 (2.1), the −43 dBc harmonic level at 50 MHz, the fit tolerances (5 %, 10 %), the
   4-count idle limit of 1.2-a, the 50 ms settle time of a key (0.5), the I&Q feed each test declares while it holds PTT in the

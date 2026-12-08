@@ -2654,7 +2654,9 @@ B3.9 **Other port-1024 commands.**
   MUST keep the netmask in use if the new address is a host address of that subnet, and
   otherwise use 255.255.255.0; it MUST keep the gateway if it lies inside the resulting subnet,
   and otherwise clear it. 0.0.0.0 selects DHCP (A1.11), which brings its own netmask and
-  gateway. The values applied are logged (A1.7). Risk stated in 0008 S7, as
+  gateway. The values applied (the address, the netmask and the gateway in force after the
+  Set IP, also when the netmask or gateway is unchanged) are logged (A1.7), in one entry or in
+  several written for that Set IP; no entry shape is fixed. Risk stated in 0008 S7, as
   narrowed by 0022 §70: any host on the same link (limited broadcast) or in the same subnet
   that knows the MAC can change the address and so cut a running session; a host behind a
   router cannot; none can key the radio.
@@ -4050,7 +4052,11 @@ B11.10 **Stale sessions and hosts.**
 - With the hardware timer disabled (allowed only while not armed) the session stays until a
   takeover, as [P2] allows ([P2] General packet byte 38; 0007, option 2F "Against"). An ICMP
   "port unreachable" for the owner's port ([CH394] section 7.1.7) MUST be logged and counted
-  (`icmp_unreach`, Table M-6) and MUST NOT end the session (0020 §28).
+  (`icmp_unreach`, Table M-6) and MUST NOT end the session (0020 §28). "The owner's port" is the
+  owner's source port (A2.2) and the register destination it set (B8.1), at the owner's IP
+  address; an ICMP message for a stream destination port (DDC, High Priority status, microphone)
+  or for another host is not counted or logged under this rule: a host that is gone would return
+  one for every stream packet.
 - A management write session ends after 60 s without an authenticated, verified request from
   its holder (A1.10; 0020 §24; 0022 §75).
 
@@ -4261,7 +4267,7 @@ in this order (Table M-1). Every counter other than `fault_<code>`, `reset_<caus
 | `notowner_drop` | rejected register writes above the `NOT_OWNER` answer limit, dropped | B8.5 |
 | `reg7250_drop` | register packets from a non-owner with source port 7250, dropped | B8.5 |
 | `takeovers` | takeovers | A2.4 |
-| `icmp_unreach` | ICMP port unreachable for the owner's port | B11.10 |
+| `icmp_unreach` | ICMP port unreachable for the owner's port (its source port or register destination) | B11.10 |
 | `hp_rx` | High Priority packets read from port 1027, any source, before the owner check | B2.3 (0058) |
 | `hp_stale` | High Priority packets not newer than the last one accepted, discarded in numbered mode | B11.6a |
 | `hp_resync` | resynchronisations out of numbered mode (the fifth packet in a row not newer, or one older by more than 2¹⁶), each also logged | B11.6a (0022 §56); T-B11-15 |
@@ -4329,8 +4335,11 @@ board") are unit values until a spec change marks them board.
 
 **Measurement build** (0105). The keyed steps of a unit's calibration (the values of Table P-1
 measured with RF on) run only with a measurement build: built from the same sources with one
-build switch a release never sets, discovery byte 23 (beta version) non-zero, a version string
-ending in `-measure`, never packaged as a release and never confirmed as a trial (A1.8). Its one
+build switch a release never sets, discovery byte 23 (beta version) non-zero, logging at every
+start "measurement build: P-RF-2 <hex|none> P-RF-3 <hex|none>" and "measurement build: chain A
+bits ..." (A1.7), which a host reads through `READ_LOG` and which show that a measurement build
+with 0.7's values runs (0105 addendum of 2026-12-07), never packaged as a release and never
+confirmed as a trial (A1.8). Its one
 change: an arm is accepted without a complete calibration set while the measurement flag is set
 by `SET_MEASUREMENT_FLAG` (Table A1-2), authenticated, refused with 57 while a P2 session runs,
 held in RAM only, cleared at every reset, session end and fault entry, and logged with its source
@@ -4341,7 +4350,9 @@ band's maximum, except at 50 MHz, where the cap in force is the flag's cap, so t
 measure the 50 MHz maximum of P-PWR-2 (0128); the record's 50 MHz entry, `GET_CONFIG` tag 8 and
 every release build keep 0 W until P-PWR-2, and with the flag cleared 50 MHz is closed (0084); a
 persistent C-3 limit stored for 50 MHz still applies under the flag (A3.4c), and since it can only be
-0 before P-PWR-2 (A1.6 C-3), it keeps 50 MHz closed. It acts as a C-3 power limit (A3.4c), and
+0 before P-PWR-2 (A1.6 C-3), it keeps 50 MHz closed. The `LIMIT_FWD_POWER` answer and the B8.4
+echo carry that limit in force (0118): under the flag at 50 MHz, with no C-3 limit stored, the lower
+of the flag's cap and the session value, not the record's 0 W. It acts as a C-3 power limit (A3.4c), and
 while the stored set holds no P-PWR-1 the
 drive is also capped by the flag's drive cap (the drive in force is the lower of byte 345, the
 reduced drive and the drive cap; at most 25, 10 % of full scale, at the first setting after a
