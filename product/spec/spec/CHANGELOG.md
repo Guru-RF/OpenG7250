@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B6.5, B11.7 and T-B11-17: a DDC0 packet holds samples of one rate only, since it carries no
+  rate and a host reads it at one; at a rate change the packet the change falls in is dropped
+  and the number skipped, unless the change falls on a packet boundary (tb's question, fw-m2's
+  note N3) (2026-12-08).
 - B11.7 and T-B11-17: at a host's command (a DDC0 retune or rate change) the sequence number
   advances by at least one; the loss rule's count is not required there, since the samples lost
   while the radio's reader is off around the change need not be counted (fw-m2's review)
