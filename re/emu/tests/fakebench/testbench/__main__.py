@@ -1625,11 +1625,39 @@ def run_test(tid, ep):
         out.append(check("a clear: {cleared: true, state_before: armed}; the write answered and made, no reset",
                          a.get("ok") and (cl.get("value") or {}) == {"cleared": True, "state_before": "armed"} and w5 is not None
                          and r is not None and r[3] == n0 and r[4] == 0xA5A5A5A5, "%s %s %s" % (a, cl, r)))
+        # 7. reset software: the cut ends in the reset a commanded software reset gives (SFT1RSTF, not IWDG1RSTF)
+        n0 = r[3] if r else n0
+        rsr()
+        a = ctl.op("ram.cut", **{"from": W, "to": W + 8, "reset": "software"})
+        wr(0, 0xA7A7A7A7, 0xB7B7B7B7, wait=1.0)
+        r = after_reset(n0)
+        v = read()
+        f = rsr()
+        out.append(check("reset software: the word written, then a reset whose cause is software (SFT1RSTF set, IWDG1RSTF clear), "
+                         "the read names reset software",
+                         a.get("ok") and (a.get("value") or {}).get("reset") == "software" and r is not None and r[4] == 0xA7A7A7A7
+                         and v.get("state") == "fired" and v.get("reset") == "software" and f is not None and f[0] >> 24 & 1
+                         and not f[0] & IWDG, "%s %s %s rsr %s" % (a, r, v, [hex(x) for x in f] if f else None)))
+        # 8. stores: one entry per store instruction, an STRD one entry of size 8, two STRs two of size 4
+        n0 = r[3] if r else n0
+        a = ctl.op("ram.cut", **{"from": W, "to": W + 8, "after_writes": 99})
+        wr(1, 0xA8A8A8A8, 0xB8B8B8B8)
+        wr(0, 0xC8C8C8C8, 0xD8D8D8D8)
+        v = read()
+        st = v.get("stores") or []
+        ctl.op("ram.cut", clear=True)
+        out.append(check("stores: two STRs give two entries (n 1, 2; size 4 at the word and at word + 4), then an STRD one entry "
+                         "(n 3, size 8); writes_seen 3, no cut",
+                         a.get("ok") and v.get("writes_seen") == 3 and [x.get("n") for x in st] == [1, 2, 3]
+                         and [x.get("size") for x in st] == [4, 4, 8]
+                         and [int(x.get("address", "0"), 16) for x in st] == [W, W + 4, W] and v.get("state") == "armed",
+                         "%s %s" % (a, v)))
         # 6. refusals
         bad = [ctl.op("ram.cut", **{"from": W + 8, "to": W}), ctl.op("ram.cut", **{"from": 0x08000000, "to": 0x08000008}),
+               ctl.op("ram.cut", **{"from": W, "to": W + 8, "reset": "power"}),
                ctl.op("ram.cut", **{"from": W, "to": W + 8, "after_writes": 0}),
                ctl.op("ram.cut", **{"from": W, "to": W + 8, "drop": "yes"}), ctl.op("ram.cut", clear=False)]
-        out.append(check("refused: from >= to, outside RAM, after_writes 0, drop not a bool, clear false",
+        out.append(check("refused: from >= to, outside RAM, reset power, after_writes 0, drop not a bool, clear false",
                          all(b.get("ok") is False for b in bad), str(bad)))
         return out
     if tid == "T-EMU-30":

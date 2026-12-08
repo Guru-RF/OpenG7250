@@ -2122,7 +2122,8 @@ namespace Antmicro.Renode.Peripherals.SPI
         }
 
         // ---- ram.cut (2026-12-08, tb for T-A3-62; shape agreed with tb) ----
-        // An MCU reset that keeps RAM (the watchdog's, as reset.wdt) at the after_writes-th image store into [from, to):
+        // An MCU reset that keeps RAM (the watchdog's, as reset.wdt, or with reset software the one a commanded software
+        // reset gives) at the after_writes-th image store into [from, to):
         // drop false: once that store has completed (its instruction done, the bytes in RAM: the emulator has no cache
         // or write buffer in front of RAM); drop true: the range is read when the watch sees the store (before the
         // access) and put back when its instruction has completed, before the core halts: it never stays in RAM. One store instruction is one write (an STRD once); the
@@ -2131,7 +2132,9 @@ namespace Antmicro.Renode.Peripherals.SPI
         private string rcState = "none";        // none, armed, fired, dropped
         private ulong rcFrom, rcTo, rcPendingPc, rcHookPc, rcFiredUs, rcLastAddr, rcLastValue, rcLastPc;
         private int rcAfter, rcSeen, rcLastSize, rcResetsKept;
-        private bool rcDrop, rcLastMade, rcHalted, rcCtxOn;
+        private bool rcDrop, rcLastMade, rcHalted, rcCtxOn, rcSoftware;
+        // the stores into the range since the arm, in order, at most 64: n, pc, address, size, t_us (tb, 2026-12-08)
+        private readonly List<ulong[]> rcStores = new List<ulong[]>();
         private object rcCtxWas;
         private byte[] rcOld;
         private ulong rcOldAddr;
@@ -2196,10 +2199,12 @@ namespace Antmicro.Renode.Peripherals.SPI
                         // the same store again (Renode's retry) or its other half (an STRD reaches the bus as two
                         // 32-bit accesses): last_write covers both
                         if(a >= rcLastAddr) rcLastSize = Math.Max(rcLastSize, (int)(a - rcLastAddr) + (int)wd);
+                        if(rcStores.Count > 0 && rcStores[rcStores.Count - 1][0] == (ulong)rcSeen) rcStores[rcStores.Count - 1][3] = (ulong)rcLastSize;
                         return;
                     }
                     rcSeen++;
                     rcLastAddr = a; rcLastSize = (int)wd; rcLastValue = v; rcLastPc = pc;
+                    if(rcStores.Count < 64) rcStores.Add(new ulong[] { (ulong)rcSeen, pc, a, (ulong)(int)wd, NowUs() });
                     // drop: the bytes this store covers as they are now (the watch runs before the access); put back
                     // at the next instruction, before the core halts, so the store never reaches the kept RAM
                     // (the whole range: the store's other half, if any, comes after this watch call)
@@ -2252,8 +2257,10 @@ namespace Antmicro.Renode.Peripherals.SPI
             rcState = "fired"; rcFiredUs = NowUs(); rcHalted = true;
             machine.LocalTimeSource.ExecuteInNearestSyncedState(ts =>
             {
-                lock(rcSync) { RcRemove(); RcRemoveHook(); RcCtx(false); }
-                WatchdogReset();
+                bool sw;
+                lock(rcSync) { RcRemove(); RcRemoveHook(); RcCtx(false); sw = rcSoftware; }
+                // software: the reset a commanded reset gives (the reset flags: software); else the watchdog's
+                if(sw) machine.RequestReset(); else WatchdogReset();
             });
             return string.Format(CultureInfo.InvariantCulture, "\"kind\": \"ram_cut\", \"address\": \"0x{0:X8}\", \"size\": {1}, \"made\": {2}",
                                  rcLastAddr, rcLastSize, rcLastMade ? "true" : "false");
@@ -2280,12 +2287,18 @@ namespace Antmicro.Renode.Peripherals.SPI
         {
             lock(rcSync)
             {
+                var st = new StringBuilder("[");
+                for(int i = 0; i < rcStores.Count; i++)
+                    st.AppendFormat(CultureInfo.InvariantCulture, "{0}{{\"n\": {1}, \"pc\": \"0x{2:X8}\", \"address\": \"0x{3:X8}\", \"size\": {4}, \"t_us\": {5}}}",
+                                    i == 0 ? "" : ", ", rcStores[i][0], rcStores[i][1], rcStores[i][2], rcStores[i][3], rcStores[i][4]);
+                st.Append("]");
                 return string.Format(CultureInfo.InvariantCulture,
-                    "{{\"state\": \"{0}\", \"from\": \"0x{1:X8}\", \"to\": \"0x{2:X8}\", \"after_writes\": {3}, \"drop\": {4}, \"writes_seen\": {5}, \"fired_at_us\": {6}, \"resets_kept\": {7}, \"last_write\": {8}}}",
+                    "{{\"state\": \"{0}\", \"from\": \"0x{1:X8}\", \"to\": \"0x{2:X8}\", \"after_writes\": {3}, \"drop\": {4}, \"reset\": \"{9}\", \"writes_seen\": {5}, \"fired_at_us\": {6}, \"resets_kept\": {7}, \"last_write\": {8}, \"stores\": {10}}}",
                     rcState, rcFrom, rcTo, rcAfter, rcDrop ? "true" : "false", rcSeen, rcState == "fired" ? rcFiredUs.ToString(CultureInfo.InvariantCulture) : "null",
                     rcResetsKept, rcSeen == 0 ? "null" : string.Format(CultureInfo.InvariantCulture,
                         "{{\"address\": \"0x{0:X8}\", \"size\": {1}, \"value\": \"0x{2:X}\", \"pc\": \"0x{3:X8}\", \"made\": {4}}}",
-                        rcLastAddr, rcLastSize, rcLastValue, rcLastPc, rcState == "fired" ? (rcLastMade ? "true" : "false") : "true"));
+                        rcLastAddr, rcLastSize, rcLastValue, rcLastPc, rcState == "fired" ? (rcLastMade ? "true" : "false") : "true"),
+                    rcSoftware ? "software" : "watchdog", st.ToString());
             }
         }
 
@@ -2305,7 +2318,9 @@ namespace Antmicro.Renode.Peripherals.SPI
                 done0.Wait(30000);
                 return "ok " + (was ?? "none");
             }
-            if(w.Length != 6 || w[1] != "arm") return "err usage: ramcut arm <from> <to> <after_writes> <drop 0|1> | read | clear";
+            if((w.Length != 6 && w.Length != 7) || w[1] != "arm") return "err usage: ramcut arm <from> <to> <after_writes> <drop 0|1> [watchdog|software] | read | clear";
+            if(w.Length == 7 && w[6] != "watchdog" && w[6] != "software") return "err reset must be watchdog or software";
+            bool software = w.Length == 7 && w[6] == "software";
             ulong from, to; int after;
             try { from = Convert.ToUInt64(w[2], 16); to = Convert.ToUInt64(w[3], 16); after = int.Parse(w[4], CultureInfo.InvariantCulture); }
             catch(Exception e) { return "err " + e.Message; }
@@ -2319,7 +2334,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     lock(rcSync)
                     {
                         RcRemove(); RcRemoveHook();
-                        rcFrom = from; rcTo = to; rcAfter = after; rcDrop = w[5] == "1";
+                        rcFrom = from; rcTo = to; rcAfter = after; rcDrop = w[5] == "1"; rcSoftware = software; rcStores.Clear();
                         rcSeen = 0; rcPendingPc = 0; rcFiredUs = 0; rcResetsKept = 0; rcLastAddr = rcLastValue = rcLastPc = 0; rcLastSize = 0; rcLastMade = false;
                         rcState = "armed";
                         RcInstall(); RcCtx(true);

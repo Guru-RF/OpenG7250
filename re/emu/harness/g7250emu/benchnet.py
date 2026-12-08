@@ -2168,7 +2168,7 @@ class FixtureServer:
                 b = int(b, 0) if isinstance(b, str) else b
             except ValueError:
                 a = b = None
-            if set(args) - {"from", "to", "after_writes", "drop"} or not all(isinstance(x, int) and not isinstance(x, bool) for x in (a, b)) \
+            if set(args) - {"from", "to", "after_writes", "drop", "reset"} or not all(isinstance(x, int) and not isinstance(x, bool) for x in (a, b)) \
                     or not 0x20000000 <= a < b <= 0x40000000 or b - a > 4096:
                 return {"ok": False, "error": "from and to: an address range in kept RAM, from < to (at most 4096 bytes)"}
             n, drop = args.get("after_writes", 1), args.get("drop", False)
@@ -2176,11 +2176,14 @@ class FixtureServer:
                 return {"ok": False, "error": "after_writes must be a positive integer"}
             if not isinstance(drop, bool):
                 return {"ok": False, "error": "drop must be true or false"}
-            r = agent.ask("ramcut arm 0x%08X 0x%08X %d %d" % (a, b, n, 1 if drop else 0)) if agent else None
+            rs = args.get("reset", "watchdog")
+            if rs not in ("watchdog", "software"):
+                return {"ok": False, "error": "reset must be watchdog or software"}
+            r = agent.ask("ramcut arm 0x%08X 0x%08X %d %d %s" % (a, b, n, 1 if drop else 0, rs)) if agent else None
             if not r or not r.startswith("ok "):
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
             return {"ok": True, "value": {"from": "0x%08X" % a, "to": "0x%08X" % b, "after_writes": n, "drop": drop,
-                                          "state": "armed", "armed_at_us": int(r.split()[1])}}
+                                          "reset": rs, "state": "armed", "armed_at_us": int(r.split()[1])}}
         if op == "cpu.fault":
             # {at_us | in_us, mode?: any|thread|handler, exception?, within_us?, faultmask?: 1} arms one;
             # {read: true} gives the record

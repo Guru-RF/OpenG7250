@@ -619,15 +619,20 @@ answers "fixture not offered: <name>".
 ## `ram.cut`
 
 - Arguments: `from`, `to` (a range [from, to) in RAM, integers or hex strings, from < to, at most 4096 bytes);
-  `after_writes` (integer >= 1, default 1); `drop` (bool, default false); or `{read: true}`; or `{clear: true}`.
-- Answer: arm `{from, to, after_writes, drop, state: "armed", armed_at_us}`; read `{state (none, armed or fired),
-  from, to, after_writes, drop, writes_seen, fired_at_us, resets_kept, last_write {address, size, value, pc, made}}`
-  (last_write null before the first write); clear `{cleared, state_before}`.
+  `after_writes` (integer >= 1, default 1); `drop` (bool, default false); `reset` ("watchdog", the default, or
+  "software"); or `{read: true}`; or `{clear: true}`.
+- Answer: arm `{from, to, after_writes, drop, reset, state: "armed", armed_at_us}`; read `{state (none, armed or
+  fired), from, to, after_writes, drop, reset, writes_seen, fired_at_us, resets_kept, last_write {address, size,
+  value, pc, made}, stores}` (last_write null before the first write; stores: the image's stores into the range since
+  the arm, in order, at most 64, each `{n, pc, address, size, t_us}`, n counted as after_writes counts, an STRD one
+  entry of size 8); clear `{cleared, state_before}`.
 - Refusals: "from and to: an address range in kept RAM, from < to (at most 4096 bytes)"; "after_writes must be a
-  positive integer"; "drop must be true or false"; "clear must be true and alone"; "emulator not ready".
+  positive integer"; "drop must be true or false"; "reset must be watchdog or software"; "clear must be true and
+  alone"; "emulator not ready".
 - Options: `clear` (ends an armed cut; nothing armed is no error).
-- Limits: Limit: tb's shape (2026-12-08, T-A3-62). The cut is an MCU reset that keeps RAM, the watchdog's (as
-  reset.wdt; the image reads the watchdog as its reset cause), at the after_writes-th image store into the range. drop false: the reset comes after
+- Limits: Limit: tb's shape (2026-12-08, T-A3-62). The cut is an MCU reset that keeps RAM: the watchdog's (as
+  reset.wdt; the image reads the watchdog as its reset cause), or with reset "software" the one a commanded software
+  reset gives (the image reads software as its cause), at the after_writes-th image store into the range. drop false: the reset comes after
   that store has reached the kept RAM (its instruction has completed; the emulator has no cache or write buffer in
   front of RAM, so a made store is in RAM). drop true: it never reaches it (the emulator reads the range when its
   write watch sees the store, lets the store complete, puts the range back before any other instruction runs and
