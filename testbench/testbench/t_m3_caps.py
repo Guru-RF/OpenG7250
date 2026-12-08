@@ -895,8 +895,9 @@ def unarmed_standby(ctx: Ctx) -> None:
         ctx.fixture("rf.log", action="start")
         try:
             h.start(pa=True)
-            h.recv(0.3)
-            t = mark(ctx)
+            h.recv_alive(0.3)  # keepalives: the session must not end before the mark (count of 9b9011f: start to mark
+            t = mark(ctx)      # stretched past 1 s by load, the standby came before it)
+            h.keepalive()  # the last C&C packet, after the mark: the standby judged is this one's
             with Flood(ctx) as fl:
                 radio_pause(1.4)  # no C&C from the owner: the watchdog's radio time
             rates.append(fl.mbps)

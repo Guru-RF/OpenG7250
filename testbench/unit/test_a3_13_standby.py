@@ -74,6 +74,14 @@ class Unarmed(unittest.TestCase):
         ctx, _, _ = self.run_locked([{"t_us": 1_200_000, "kind": "standby", "value": 1_101_001}])
         self.assertEqual([c["ok"] for c in ctx.checks], [False])
 
+    def test_the_last_c_and_c_comes_after_the_mark(self):
+        # count of 9b9011f: the standby came before the mark; the mark now precedes the session's last C&C packet
+        import inspect
+        from testbench import t_m3_caps as C
+        src = inspect.getsource(C.unarmed_standby)
+        self.assertLess(src.index("t = mark(ctx)"), src.index("h.keepalive()"))
+        self.assertLess(src.index("h.keepalive()"), src.index("with Flood(ctx)"))
+
     def test_whole_so_no_pass_on_the_emulator(self):
         from testbench import t_m3_caps as C
         self.assertTrue(C.t_a3_13.whole)
