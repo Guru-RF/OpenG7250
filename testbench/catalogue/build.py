@@ -596,6 +596,27 @@ UNCOVERED = [
 # rf.log rows (openg7250, 6 Dec 2026): needs-radio stays the target (the RF timing they judge is the radio's in the
 # end); "emulator" in also, so an emulator that offers rf.log runs them as well. They need only rf.log beyond what the
 # emulator has (T-A1-29 sensor.set too).
+# Needs the body requires (ctx.need) that the rules above do not give (openg7250, 8 Dec: emu's runner c2bd6488 sends a
+# row whose also names the emulator when the endpoint offers all its needs, so every need must be declared, or the
+# row would run half-judged there). unit/test_emulator_also_needs.py checks the rows against their bodies.
+NEEDS_ADD = {
+    "T-A1-29": ["rf.log"],
+    "T-A1-54": ["installer.state", "time.advance", "vendor.install"],
+    "T-A1-55": ["installer.state", "time.advance", "vendor.install"],
+    "T-A1-107": ["build.prf3", "cal.plant", "power.cycle"],
+    "T-A1-108": ["cal.plant", "power.cycle"],
+    "T-A3-64": ["pa.detector", "pa.observe"],
+    "T-A3-65": ["power.cycle"],
+    "T-A3-66": ["power.cycle"],
+    "T-A3-68": ["power.cycle"],
+    "T-B3-36": ["state.dump", "time.advance"],
+    "T-B10-13": ["rf.log"],
+    "T-B10-39": ["rf.log"],
+    "T-B10-40": ["rf.log"],
+    "T-B10-48": ["pa.detector", "pa.observe"],
+    "T-B11-13": ["net.inject", "rf.log"],
+}
+
 RFLOG_ALSO = {"T-A1-29", "T-A3-13", "T-B10-13", "T-B10-39", "T-B10-40", "T-B11-13"}
 
 
@@ -644,6 +665,7 @@ def main() -> int:
                 c["notes"] = c["notes"] + v
             else:
                 c[k] = v
+        c["needs"] = c["needs"] + [n for n in NEEDS_ADD.get(t["id"], []) if n not in c["needs"]]
         if t["id"] in RFLOG_ALSO and "emulator" not in c["also"]:
             c["also"] = c["also"] + ["emulator"]
         if t["id"] in COVERS:

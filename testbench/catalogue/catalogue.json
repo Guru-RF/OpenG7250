@@ -588,7 +588,8 @@
    ],
    "needs": [
     "sensor.set",
-    "hw.observe"
+    "hw.observe",
+    "rf.log"
    ],
    "pending": [
     "P-RF-3"
@@ -1142,7 +1143,11 @@
    "also": [
     "emulator"
    ],
-   "needs": [],
+   "needs": [
+    "installer.state",
+    "time.advance",
+    "vendor.install"
+   ],
    "pending": [],
    "tx_part": false,
    "notes": [
@@ -1164,7 +1169,11 @@
    "also": [
     "emulator"
    ],
-   "needs": [],
+   "needs": [
+    "installer.state",
+    "time.advance",
+    "vendor.install"
+   ],
    "pending": [],
    "tx_part": false,
    "notes": [
@@ -2431,7 +2440,11 @@
    "also": [
     "emulator"
    ],
-   "needs": [],
+   "needs": [
+    "build.prf3",
+    "cal.plant",
+    "power.cycle"
+   ],
    "pending": [
     "P-RF-3",
     "P-SEN-3"
@@ -2456,7 +2469,10 @@
    "also": [
     "emulator"
    ],
-   "needs": [],
+   "needs": [
+    "cal.plant",
+    "power.cycle"
+   ],
    "pending": [
     "P-RX-2",
     "P-SEN-6"
@@ -4402,7 +4418,9 @@
     "emulator"
    ],
    "needs": [
-    "sensor.set"
+    "sensor.set",
+    "pa.detector",
+    "pa.observe"
    ],
    "pending": [
     "P-PWR-3",
@@ -4429,7 +4447,8 @@
     "emulator"
    ],
    "needs": [
-    "sensor.set"
+    "sensor.set",
+    "power.cycle"
    ],
    "pending": [],
    "tx_part": true,
@@ -4453,7 +4472,8 @@
     "emulator"
    ],
    "needs": [
-    "sensor.set"
+    "sensor.set",
+    "power.cycle"
    ],
    "pending": [],
    "tx_part": true,
@@ -4499,7 +4519,8 @@
     "emulator"
    ],
    "needs": [
-    "sensor.set"
+    "sensor.set",
+    "power.cycle"
    ],
    "pending": [
     "P-PWR-2"
@@ -5395,7 +5416,9 @@
     "emulator"
    ],
    "needs": [
-    "time.scale"
+    "time.scale",
+    "state.dump",
+    "time.advance"
    ],
    "pending": [],
    "tx_part": false,
@@ -7812,7 +7835,8 @@
     "emulator"
    ],
    "needs": [
-    "hw.observe"
+    "hw.observe",
+    "rf.log"
    ],
    "pending": [],
    "tx_part": true,
@@ -8342,7 +8366,9 @@
     "host",
     "emulator"
    ],
-   "needs": [],
+   "needs": [
+    "rf.log"
+   ],
    "pending": [
     "P-RF-2"
    ],
@@ -8369,7 +8395,9 @@
     "host",
     "emulator"
    ],
-   "needs": [],
+   "needs": [
+    "rf.log"
+   ],
    "pending": [],
    "tx_part": true,
    "notes": []
@@ -8675,7 +8703,9 @@
     "emulator"
    ],
    "needs": [
-    "sensor.set"
+    "sensor.set",
+    "pa.detector",
+    "pa.observe"
    ],
    "pending": [
     "P-PWR-1"
@@ -9041,7 +9071,10 @@
     "needs-radio",
     "emulator"
    ],
-   "needs": [],
+   "needs": [
+    "net.inject",
+    "rf.log"
+   ],
    "pending": [],
    "tx_part": true,
    "notes": [
