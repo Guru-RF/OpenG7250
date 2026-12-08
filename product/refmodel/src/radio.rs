@@ -548,6 +548,8 @@ pub struct Radio {
     lim_cap: Limiter<Host>,
     lim_notowner: Limiter<Host>,
     lim_link: Limiter<Host>,
+    /// B5.8's total for the slow-link status answers: 10 per second (lim_link holds the 100 ms per source)
+    lim_link_total: Limiter<u8>,
     lim_update: Limiter<Host>,
     last_unasked: HashMap<Host, u64>,
     /// None while a management request or tick runs (it holds the state itself); see reset()
@@ -845,7 +847,8 @@ impl Radio {
             lim_disc: Limiter::new(S, 10, 50),
             lim_cap: Limiter::new(S, 1, 10),
             lim_notowner: Limiter::new(100 * MS, 1, usize::MAX),
-            lim_link: Limiter::new(100 * MS, 1, 10),
+            lim_link: Limiter::new(100 * MS, 1, usize::MAX),
+            lim_link_total: Limiter::new(S, usize::MAX, 10),
             lim_update: Limiter::new(100 * MS, 1, usize::MAX),
             last_unasked: HashMap::new(),
             mgmt: Some(Mgmt::new(now)),
@@ -2414,7 +2417,7 @@ impl Radio {
         }
         let d = &d[..min];
         if self.link_mbit < 100 && kind == CcKind::Hp && d[4] & 1 != 0 {
-            if self.lim_link.allow(&rx.src, self.now) {
+            if self.link_answer_allowed(rx.src) {
                 let data = self.reg_packet(&[(reg::LINK_STATUS, self.link_status()), (reg::STREAM_STATUS, self.stream_status())]);
                 out.push(Tx { src_port: port::REGMAP, dst: rx.src, data });
             }
@@ -3102,6 +3105,14 @@ impl Radio {
             return;
         }
         let dst = if is_owner { self.reg_dest().unwrap() } else { rx.src };
+        // B5.8: on a slow link each CAP_REQUEST is answered with LINK_STATUS and STREAM_STATUS under that answer's own
+        // limit (100 ms per source, 10 per second in total), whether or not the record's own limit (1 s, B4.4) lets the
+        // record go too (found by T-B4-16: the status answers had taken the record's allowance)
+        if self.link_mbit < 100 && cap_req && self.link_answer_allowed(rx.src) {
+            let pairs = [(reg::LINK_STATUS, self.link_status()), (reg::STREAM_STATUS, self.stream_status())];
+            let data = if is_owner { self.reg_packet(&pairs) } else { self.reg_packet_nonowner(&pairs) };
+            out.push(Tx { src_port: port::REGMAP, dst: rx.src, data });
+        }
         if !is_owner {
             if cap_req {
                 if !self.lim_cap.allow(&rx.src, self.now) {
@@ -3124,11 +3135,17 @@ impl Radio {
             let data = if is_owner { self.reg_packet(chunk) } else { self.reg_packet_nonowner(chunk) };
             out.push(Tx { src_port: port::REGMAP, dst, data });
         }
-        if self.link_mbit < 100 && cap_req && self.lim_link.allow(&rx.src, self.now) {
-            let pairs = [(reg::LINK_STATUS, self.link_status()), (reg::STREAM_STATUS, self.stream_status())];
-            let data = if is_owner { self.reg_packet(&pairs) } else { self.reg_packet_nonowner(&pairs) };
-            out.push(Tx { src_port: port::REGMAP, dst: rx.src, data });
+    }
+
+    /// B5.8: a slow-link status answer (LINK_STATUS and STREAM_STATUS) at most once per 100 ms per source and 10 per
+    /// second in total; the two limits have different windows, so two limiters (one window held both: 10 per 100 ms).
+    fn link_answer_allowed(&mut self, src: Host) -> bool {
+        if !self.lim_link.check(&src, self.now) || !self.lim_link_total.check(&0, self.now) {
+            return false;
         }
+        self.lim_link.record(&src, self.now);
+        self.lim_link_total.record(&0, self.now);
+        true
     }
 
     pub fn group_present(&self, a: u16) -> bool {

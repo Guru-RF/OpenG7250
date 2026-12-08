@@ -836,3 +836,42 @@ fn phase_word_mismatch_logged_b3_8() {
     r.on_datagram(40 * MS, &rx(a, port::DISCOVERY, &g));
     assert_eq!(r.log.len() - n0, 2, "a new mismatch logged again");
 }
+
+/// B5.8 on a slow link: each CAP_REQUEST gets LINK_STATUS and STREAM_STATUS at most once per 100 ms per source, under
+/// a limit of its own; the record keeps its 1 s (B4.4): a request every 20 ms for 1 s gives 10 status answers, 1 record
+/// (T-B4-16).
+#[test]
+fn slow_link_status_answers_own_limit_b5_8() {
+    let mut r = Radio::new(Config::default(), 0);
+    r.link_mbit = 10;
+    let b = host(50006);
+    let (mut status, mut records) = (0, 0);
+    for k in 0..50u64 {
+        let out = r.on_datagram(k * 20 * MS, &rx(b, port::REGMAP, &regw(&[(reg::CAP_REQUEST, 1)])));
+        for t in out.iter().filter(|t| t.src_port == port::REGMAP) {
+            let p = pairs(t);
+            status += p.iter().any(|(a, _)| *a == reg::LINK_STATUS) as u32;
+            records += p.iter().any(|(a, _)| *a == 0) as u32;
+        }
+    }
+    assert_eq!((status, records), (10, 1), "status every 100 ms, the record once a second");
+}
+
+/// B5.8's total: from 20 sources, each requesting every 20 ms, at most 10 slow-link status answers per second in all.
+#[test]
+fn slow_link_status_answers_total_b5_8() {
+    let mut r = Radio::new(Config::default(), 0);
+    r.link_mbit = 10;
+    let mut times = Vec::new();
+    for k in 0..50u64 {
+        for i in 0..20u16 {
+            let t = k * 20 * MS + i as u64;
+            let out = r.on_datagram(t, &rx(host(51000 + i), port::REGMAP, &regw(&[(reg::CAP_REQUEST, 1)])));
+            if out.iter().any(|x| x.src_port == port::REGMAP && pairs(x).iter().any(|(a, _)| *a == reg::LINK_STATUS)) {
+                times.push(t);
+            }
+        }
+    }
+    let most = (0..times.len()).map(|j| times.iter().filter(|&&t| t >= times[j] && t < times[j] + S).count()).max().unwrap_or(0);
+    assert!(most <= 10 && times.len() >= 9, "{} answers, {most} in the busiest second", times.len());
+}
