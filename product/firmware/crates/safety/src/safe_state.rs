@@ -287,6 +287,25 @@ mod tests {
     }
 
     #[test]
+    fn a_reassert_between_a_chain_a_byte_and_its_latch_leaves_chain_a_s_outputs_disabled_i1() {
+        // fw-m2's integration check, I1: spi1::shift_then runs with interrupts enabled, so the TX
+        // path check's safe::reassert can come between a byte and its latch pulse. The shifted
+        // byte reaches no output before the latch edge (the outputs show the storage register,
+        // and only while PA10 enables them); reassert applies every rule of the safe state proper,
+        // so PA10 goes high (chain A's outputs disabled, [HIS] HIS 85 HIGH), and it leaves PA11
+        // as it is, so the pulse in progress ends as it began. The latch edge after the reassert
+        // only loads the storage register behind disabled outputs: it cannot raise an output the
+        // reassert lowered. PA10 is the safe state's (a TX-path pin) and the latch pulse drives
+        // PA11 alone (crates/layout/tests/forbidden.rs): only the key sequence enables chain A.
+        let oe = rule(CHAIN_A_OE.0, CHAIN_A_OE.1).expect("PA10 has a rule");
+        assert!(oe.is_safety() && oe.action == Action::DriveHigh, "reassert drives PA10 high");
+        let latch = rule(CHAIN_A_LATCH.0, CHAIN_A_LATCH.1).expect("PA11 has a rule");
+        assert_eq!(latch.action, Action::LeaveUntouched, "reassert leaves PA11 as it is");
+        assert!(TX_PATH_PINS.contains(&(CHAIN_A_OE.0, CHAIN_A_OE.1, true)), "PA10 is checked at its safe level, high");
+        assert!(!TX_PATH_PINS.iter().any(|&(p, n, _)| (p, n) == CHAIN_A_LATCH), "PA11 is not a TX-path pin");
+    }
+
+    #[test]
     fn the_watchdog_hold_check_pauses_only_the_key_sequence_pins_while_keyed_f5() {
         // fw review F5: while keyed (or pins out), only the pins the key sequence moves leave
         // the check; the power hold, PD12, the controller TX line stay checked.

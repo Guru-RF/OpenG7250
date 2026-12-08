@@ -192,6 +192,9 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   bounded in time (100 us), and SPI2 runs at 4 MHz (within HIS 85's bound). A build check keeps
   every critical section in the board crates free of SPI transfers. I2 (one builder of the FPGA's
   0x01 frame, the DRDY reader paused around key-step FPGA writes) is recorded in the M4 plan.
+- SAFETY.md says why a `safe::reassert` between chain A's byte and its latch is safe (PA10 high
+  disables the outputs, PA11 untouched, the latch pulse drives PA11 alone); a host test and a
+  build check pin it.
 - Gate review 18 (HIS 85 "SPI2", S1): PB14 low is the safe state's first step, before the output
   enables PA10 and PH10; the reset plan applies port B first.
 

@@ -744,6 +744,26 @@ fn the_pa_dac_and_spi1_guards_see_no_renamed_import_and_no_raw_spi2_write() {
 }
 
 #[test]
+fn chain_a_s_latch_pulse_drives_pa11_alone_so_a_reassert_before_it_holds() {
+    // fw-m2's integration check, I1, and safe_state's
+    // a_reassert_between_a_chain_a_byte_and_its_latch_leaves_chain_a_s_outputs_disabled_i1: a
+    // reassert between a byte and its latch drives PA10 high; the pulse after it must not enable
+    // chain A again. Its body drives CHAIN_A_LATCH and nothing else, and names no output enable.
+    let safe = std::fs::read_to_string(firmware_root().join("board/common/src/safe.rs")).unwrap();
+    let start = safe.find("pub fn chain_a_latch_pulse() {").expect("safe.rs defines chain_a_latch_pulse");
+    let body = &safe[start..start + safe[start..].find("\n}\n").expect("its body ends")];
+    let code: Vec<&str> = body.lines().map(|l| l.split("//").next().unwrap()).collect();
+    let drives: Vec<&&str> = code.iter().filter(|l| l.contains("drive(")).collect();
+    assert_eq!(drives.len(), 2, "one low, one high: {body}");
+    for l in drives {
+        assert!(l.trim_start().starts_with("drive(CHAIN_A_LATCH.0, CHAIN_A_LATCH.1,"), "the pulse drives a pin other than PA11: {l}");
+    }
+    for bad in ["OE", "reassert", "pins_out", "input_pull_up", "GPIO"] {
+        assert!(!code.iter().any(|l| l.contains(bad)), "the pulse names {bad}: {body}");
+    }
+}
+
+#[test]
 fn no_critical_section_holds_off_drdy_for_an_spi_transfer() {
     // fw-m2's integration check, I1 (B11.7): a byte on SPI1 (about 9 us at 1 MHz) or a word on
     // SPI2 inside cortex_m::interrupt::free masks the DRDY interrupt (18.9 us period), and a

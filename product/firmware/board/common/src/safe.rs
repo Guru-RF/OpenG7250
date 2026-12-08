@@ -66,7 +66,7 @@ impl g7250_safety::keyseq::SeqActuator for KeySequence {
 }
 
 /// One rising edge of SPI1 chain A's latch PA11 (idle high; [HIS] HIS 85), for the relays' frame
-/// (M4 S2-5): called by the SPI1 owner once the frame has left SPI1, in its critical section.
+/// (M4 S2-5): called by the SPI1 owner once the frame has left SPI1, under its lock (interrupts enabled).
 /// PA10 is not touched: chain A's outputs stay as the safe state or the key sequence holds them.
 /// Named only as the latch argument of `spi1::shift_then` in main.rs, so it never latches a byte
 /// other than its own frame (fw-m2's review, F4; crates/layout/tests/forbidden.rs).
