@@ -560,11 +560,15 @@ def t_a1_42(ctx):
 def t_a1_57(ctx):
     """With the controller disconnected (ctrl.set absent) and with a controller that does not respond (silent),
     discovery, RX on level 1 and the management channel work, and identification reports the controller state
-    (IDENTIFY tag 19: 0 unknown until HIS-17, 1 not detected, 2 detected; never 2 while absent) (A1.5 I-6; 0023). RX:
+    (IDENTIFY tag 19: 0 unknown in every state while HIS-17 is open, spec 2b56d15) (A1.5 I-6; 0023). RX:
     High Priority status packets, and DDC0 where offered (before P-RX-2 a part). The controller put back at the end
     (ctrl.set present)."""
     from .p2 import PORT_DDC, PORT_DDC0, Host, ddc0_offered
     ctx.need("ctrl.set")
+    with m(ctx) as c:
+        t = identify(ctx, c)
+    ctx.eq("controller present (the boot's state): IDENTIFY tag 19 0 unknown (spec 2b56d15: HIS-17 open)",
+           (t.get(19) or b"")[:1], b"\x00")
     try:
         for state in ("absent", "silent"):
             ctx.fixture("ctrl.set", state=state)
@@ -584,10 +588,8 @@ def t_a1_57(ctx):
                 t = identify(ctx, c)  # no reply fails the test
             st = (t or {}).get(19)
             ctx.check(f"controller {state}: the management channel answers IDENTIFY", t is not None, "no reply")
-            ctx.check(f"controller {state}: IDENTIFY tag 19 reports the controller state (0 or 1; never 2 detected"
-                      f"{' while absent' if state == 'absent' else ''})",
-                      st is not None and st[:1] in ((b"\x00", b"\x01") if state == "absent" else (b"\x00", b"\x01", b"\x02")),
-                      f"tag 19 {st!r}")
+            ctx.eq(f"controller {state}: IDENTIFY tag 19 reports the controller state: 0 unknown (spec 2b56d15: HIS-17 open)",
+                   None if st is None else st[:1], b"\x00")
     finally:
         try:
             ctx.fixture("ctrl.set", state="present")
