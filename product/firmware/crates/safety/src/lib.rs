@@ -14,6 +14,7 @@ pub mod rx_frame;
 pub mod counters;
 pub mod cw;
 pub mod drive;
+pub mod f1;
 pub mod kept;
 pub mod keypath;
 pub mod keyseq;

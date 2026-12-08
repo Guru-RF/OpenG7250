@@ -161,6 +161,17 @@ $tool seal app-a "$out/test/g7250-app-a-fill.elf"
 $tool merge "$out/test/g7250-fill.elf" "$out/g7250-boot.elf" "$out/test/g7250-app-a-fill.elf"
 python3 board/check-no-test-text.py "$out/g7250-app-a.elf" --expect "$out/test/g7250-app-a-fill.elf"
 
+echo "== F1 test image (HIS 90 step 4; never a product image; on no radio without ON8ST's go at F1)"
+# Built on its own (target/f1): its cortex-m-rt has no set-vtor, and building it with the other
+# members would unify that feature in (board/f1/Cargo.toml). Programmed by SWD from 0x08020000,
+# sector 1 only; never sealed, merged or packaged.
+(cd board && cargo build --release -p g7250-f1 --target-dir target/f1)
+mkdir -p "$out/f1"
+cp board/target/f1/thumbv7em-none-eabihf/release/g7250-f1 "$out/f1/g7250-f1.elf"
+python3 board/check-kept-ram.py "$out/f1/g7250-f1.elf"
+python3 board/check-fault-vectors.py "$out/f1/g7250-f1.elf"
+python3 board/check-safe-margin.py --reset "$out/f1/g7250-f1.elf" --fault "$out/f1/g7250-f1.elf"
+
 echo "== check build: the measurement build (0105; never a release, nothing of it in out/)"
 (cd board && cargo build --release -p g7250-app --features measurement --target-dir target/measurement)
 mout="$here/out-measurement"
@@ -268,7 +279,7 @@ G7250_PKG_DIR="$out" cargo test --quiet -p g7250-update --test built_packages
   echo "tree, and compare out/SHA256SUMS with this folder's. A --repro build of the same commit"
   echo "gives the same sums on any builder (README \"Build\")."
 } > "$out/BUILD.txt"
-(cd "$out" && shasum -a 256 BUILD.txt size.txt g7250.elf g7250-boot.elf g7250-app-a.elf g7250-app-b.elf ./*.bin ./*.g7pk g7250-store-map.txt test/g7250-app-a-compact.elf test/g7250-app-a-fill.elf test/g7250-compact.elf test/g7250-fill.elf test/*.pkg > SHA256SUMS)
+(cd "$out" && shasum -a 256 BUILD.txt size.txt g7250.elf g7250-boot.elf g7250-app-a.elf g7250-app-b.elf ./*.bin ./*.g7pk g7250-store-map.txt test/g7250-app-a-compact.elf test/g7250-app-a-fill.elf test/g7250-compact.elf test/g7250-fill.elf test/*.pkg f1/g7250-f1.elf > SHA256SUMS)
 echo "== out/ holds exactly what SHA256SUMS lists"
 listed=$(cd "$out" && awk '{print $2}' SHA256SUMS | sed 's#^\./##' | sort)
 present=$(cd "$out" && find . -type f ! -name SHA256SUMS | sed 's#^\./##' | sort)

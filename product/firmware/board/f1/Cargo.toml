@@ -1,0 +1,26 @@
+[package]
+name = "g7250-f1"
+description = "F1 test image at 0x08020000 ([HIS] HIS 90 step 4): safe state, PH9 high, start state on USART1; never a product image"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "g7250-f1"
+test = false
+bench = false
+
+[dependencies]
+g7250-board = { workspace = true }
+g7250-layout = { workspace = true }
+g7250-safety = { workspace = true }
+cortex-m = { workspace = true }
+# Not the workspace's: without `set-vtor`, so that VTOR is read as the vendor bootloader left it
+# (HIS 90 F1-Q4); main sets it after the read. Built on its own (build.sh, target/f1), so that
+# no other member's features are unified into it.
+cortex-m-rt = { version = "0.7.7", features = ["set-sp"] }
+
+[build-dependencies]
+g7250-layout = { workspace = true }

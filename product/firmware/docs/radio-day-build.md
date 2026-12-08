@@ -201,3 +201,14 @@ over the running slot starts as that slot's image, and the record stays as it is
 Right after the first install (A1.8a item 9), with no boot record, the boot stage picks slot A.
 Writing the boot record by hand (route (a2)) is not done: the record is an entry of the store, the
 same store that holds the calibration set.
+
+## 5. The F1 test image (drill F1)
+
+`out/f1/g7250-f1.elf` is the minimal test image of [HIS] HIS 90 step 4. It is never a product image: it has no image header, no store, no slot, no network and no update path. It goes on a radio only by SWD at the drill F1, with ON8ST's go, and only after HIS 90 steps 1-3. It is written from 0x08020000 into sector 1 only, with no mass erase. Sector 0 is read back before and after.
+
+What it does: the HIS 85 safe state within 20 us of the first instruction (PH9 high from reset is part of it), and USART1 TX on PB6 for the report. It touches no other pin and writes no supply setting or flash. It reports on the debug console at 115200 8N1 (lines in `g7250_safety::f1`):
+- the banner with the revision;
+- `f1: start ...`: what the vendor bootloader left (F1-Q3, F1-Q4: PWR_CR3, RCC_CR/CFGR/CSR, the reset flags without clearing them, VTOR as left, PRIMASK, CCR, NVIC_ISER, the IWDG);
+- `f1: counter at 0x...`, then `f1: alive n safe state held` once a second.
+
+The counter `G7250_F1_COUNTER` can be read over SWD at the address printed. The watchdog is only reloaded, never started. CHIPV (F2-Q2) is not read here: the pins of the network chip are not the test image's (HIS 90 step 4). The product image reports it at its first run after F1 (`net: CH394 answers, version register 0x..`).
