@@ -782,6 +782,25 @@ LINE_MBPS = 1000.0
 CC_PORTS = ("1025", "1026", "1027")  # DDC-specific, DUC-specific, High Priority (B5.6 C&C; General is on 1024)
 
 
+STANDBY_US = 1_100_000  # B5.6: in standby no later than 1100 ms after the owner's last C&C packet
+EMU_STAMP_US = 1_000  # the emulator stamps standby at the image's console line, up to about 1 ms late (emu, 8 Dec)
+
+
+def judge_standby(ctx, ages: list) -> None:
+    """T-A3-13's standby check from rf.log standby values (the age of the owner's last C&C packet, in us). On the
+    emulator the age is measured up to its console stamp, which may be 1 ms late, so the limit there is 1101 ms: never
+    stricter than the spec. A value of null (no C&C datagram from the owner since the log's start) shows no age: a part,
+    not a pass. No event at all fails, as before."""
+    limit = STANDBY_US + (EMU_STAMP_US if ctx.kind == "emulator" else 0)
+    if ages and ages[0] is None:
+        ctx.part("the standby's age of the last C&C packet: the standby event has no age (null: no C&C packet from the "
+                 "owner since rf.log's start)")
+        return
+    ctx.check(f"the watchdog goes to standby by {limit / 1000:g} ms after the last C&C packet"
+              + (" (1100 ms, plus the emulator's 1 ms stamp)" if limit != STANDBY_US else ""),
+              bool(ages) and ages[0] <= limit, f"age {ages[0] / 1000 if ages else None} ms")
+
+
 @test("T-A3-13", whole=True)
 def t_a3_13(ctx: Ctx):
     """Under a received flood at line rate to every open port, the watchdog, the keyed timeout and limit actions keep
@@ -811,8 +830,7 @@ def t_a3_13(ctx: Ctx):
             else:
                 ctx.part("the keyed timeout's age of the last packet: this rf.log has no keyed_timeout event")
             if rf_offers(ctx, "standby"):
-                ctx.check("the watchdog goes to standby by 1100 ms after the last C&C packet", bool(sb) and sb[0] <= 1_100_000,
-                          f"age {sb[0] / 1000 if sb else None} ms")
+                judge_standby(ctx, sb)
             else:
                 ctx.part("the standby's age of the last packet: this rf.log has no standby event")
         finally:
