@@ -95,6 +95,17 @@ pub const LIMIT_BANDS: usize = 16;
 /// Bytes of an encoded [`Limits`].
 pub const LIMITS_LEN: usize = 1 + 4 + 2 * LIMIT_BANDS + 2 + 2;
 
+/// The payload format version of the secret record (kind 5), as the application writes it.
+pub const SECRET_VERSION: u8 = 1;
+/// The secret record's payload: the secret as set, 32 bytes (g7250_proto::mgmt::auth::SECRET_LEN).
+/// A secret record of any other length is read as no secret.
+pub const SECRET_LEN: usize = 32;
+/// The payload format version of the configuration record (kind 3), as the application and a
+/// factory reset write it.
+pub const CONFIG_VERSION: u8 = 1;
+/// The longest configuration record a start uses (g7250_proto::mgmt::payload::MAX_CONFIG).
+pub const CONFIG_MAX: usize = 256;
+
 /// The C-3 items (A1.6 C-3) as the store keeps them, or "lost" (0072 point 5). `None` is "not
 /// tightened": the built-in value. Every item is a maximum, so the stricter of two values is the
 /// smaller, and "not tightened" (stored as all ones) is looser than any value.
@@ -281,6 +292,19 @@ pub fn write_map(w: &mut impl core::fmt::Write) -> core::fmt::Result {
     writeln!(w, "band = 5  u16 x {} (tx_band entries; Table M-3 tag 8)", LIMIT_BANDS)?;
     writeln!(w, "swr_s2_x100 = {}  u16", 5 + 2 * LIMIT_BANDS)?;
     writeln!(w, "pa_temp_t3 = {}  u16", 7 + 2 * LIMIT_BANDS)?;
+    writeln!(w)?;
+    writeln!(w, "[records]")?;
+    writeln!(w, "# Neither record has a fixed address: each is the newest record of its kind in the live generation")?;
+    writeln!(w, "# (its data, or appended after the commit; [generation]). A fixture finds or writes it by those rules.")?;
+    writeln!(w, "secret = kind {} version {}  payload {} bytes (the secret as set)", Kind::Secret as u8, SECRET_VERSION, SECRET_LEN)?;
+    writeln!(w, "secret_empty = no kind {} record in the live generation (a fresh store; after a factory reset); a kind {} record of another length is read as none; IDENTIFY secret_set 0", Kind::Secret as u8, Kind::Secret as u8)?;
+    writeln!(w, "configuration = kind {} version {}  payload at most {} bytes: the items of Table M-3 as TLVs (tag u8, length u8, value), in increasing tag order", Kind::Config as u8, CONFIG_VERSION, CONFIG_MAX)?;
+    writeln!(w, "configuration_address_mode = tag 1  u8 (0 DHCP with link-local fall-back, 1 static)")?;
+    writeln!(w, "configuration_address = tag 2  4 bytes, network order (payload offset 5 when tag 1 is present, as in every record the firmware writes; find it by tag)")?;
+    writeln!(w, "configuration_netmask = tag 3  4 bytes, network order")?;
+    writeln!(w, "configuration_gateway = tag 4  4 bytes, network order")?;
+    writeln!(w, "configuration_empty = no kind {} record, or one that does not decode or is longer than {} bytes: the factory values (Table A1-4: DHCP, address 0.0.0.0)", Kind::Config as u8, CONFIG_MAX)?;
+    writeln!(w, "configuration_at_start = the address items of the newest kind {} record (a Set IP is stored at most once per 60 s, B3.9; T-B3-36)", Kind::Config as u8)?;
     Ok(())
 }
 
@@ -938,7 +962,8 @@ impl<F: FlashIo> Store<F> {
         let (mut old, mut new) = ([0u8; MAX_PAYLOAD], [0u8; MAX_PAYLOAD]);
         let n = self.get(kind, &mut old)?.map(|(_, n)| n);
         let len = remake(n.map(|n| &old[..n]), &mut new);
-        self.compact_with(|k| k != Kind::Wipe && k != kind && !drop(k), len.map(|l| (kind, 1, &new[..l])), Cause::FactoryReset)
+        // The record written new is the configuration (the app's only call): its version.
+        self.compact_with(|k| k != Kind::Wipe && k != kind && !drop(k), len.map(|l| (kind, CONFIG_VERSION, &new[..l])), Cause::FactoryReset)
     }
 
     /// The live sector holds a complete generation (A1.10; 0069 addendum): one with a readable
@@ -2949,5 +2974,64 @@ mod tests {
         let g = s.generation();
         s.put(Kind::Config, 1, &[2; 40]).unwrap();
         assert_eq!((s.generation(), s.take_compaction()), (g + 1, Some(Cause::SectorFull)));
+    }
+
+    #[test]
+    fn the_store_map_names_the_secret_and_configuration_records_as_the_firmware_writes_them() {
+        use g7250_proto::mgmt::payload::{Config, MAX_CONFIG};
+        let mut m = std::string::String::new();
+        write_map(&mut m).unwrap();
+        for l in [
+            "[records]",
+            "secret = kind 5 version 1  payload 32 bytes",
+            "secret_empty = no kind 5 record in the live generation",
+            "configuration = kind 3 version 1  payload at most 256 bytes",
+            "configuration_address_mode = tag 1  u8",
+            "configuration_address = tag 2  4 bytes, network order (payload offset 5 when tag 1 is present",
+            "configuration_netmask = tag 3  4 bytes",
+            "configuration_gateway = tag 4  4 bytes",
+            "configuration_empty = no kind 3 record, or one that does not decode or is longer than 256 bytes",
+        ] {
+            assert!(m.contains(l), "{l}\n{m}");
+        }
+        // The numbers are the firmware's: the secret length the authentication uses, the
+        // longest configuration a start takes, and the kinds.
+        assert_eq!((SECRET_LEN, CONFIG_MAX), (g7250_proto::mgmt::auth::SECRET_LEN, MAX_CONFIG));
+        assert_eq!((Kind::Secret as u8, Kind::Config as u8), (5, 3));
+        // The configuration payload as the firmware encodes it: a Set IP's static address, and the
+        // factory record; tag 1 first, tag 2's value at offset 5, then tags 3 and 4.
+        let ip = [192, 168, 1, 77];
+        let c = Config::factory().with_set_ip(Some((ip, [255, 255, 255, 0], [192, 168, 1, 1])));
+        let mut b = [0u8; MAX_CONFIG];
+        let n = c.encode(&mut b).unwrap();
+        assert_eq!(b[..13], [1, 1, 1, 2, 4, 192, 168, 1, 77, 3, 4, 255, 255]);
+        assert_eq!(b[13..19], [255, 0, 4, 4, 192, 168]);
+        let tags: std::vec::Vec<u8> = g7250_proto::mgmt::tlv::iter(&b[..n]).map(|t| t.unwrap().0).collect();
+        assert!(tags.windows(2).all(|w| w[0] <= w[1]), "increasing tag order: {tags:?}");
+        let mut f = [0u8; MAX_CONFIG];
+        let fl = Config::after_factory_reset(None, &mut f).unwrap();
+        assert_eq!(f[..9], [1, 1, 0, 2, 4, 0, 0, 0, 0], "factory: DHCP, 0.0.0.0");
+        // Empty: no record, a record that does not decode, or a longer one, start from the factory values.
+        assert_eq!(Config::stored(None), None);
+        assert_eq!(Config::stored(Some(&[2, 3, 0])), None);
+        let mut long = std::vec![0u8; CONFIG_MAX + 1];
+        long[..n].copy_from_slice(&b[..n]);
+        assert_eq!(Config::stored(Some(&long)), None);
+        // In the store: a fresh store has no secret; the records come back with the map's kind,
+        // version and length, the newest one of each kind; a factory reset writes the
+        // configuration with the map's version and drops the secret.
+        let mut s = Store::open(Sim::new(), APP).unwrap();
+        let mut r = [0u8; MAX_PAYLOAD];
+        assert_eq!(s.get(Kind::Secret, &mut r).unwrap(), None, "secret_empty");
+        s.put(Kind::Secret, SECRET_VERSION, &[9; SECRET_LEN]).unwrap();
+        s.put(Kind::Config, CONFIG_VERSION, &f[..fl]).unwrap();
+        s.put(Kind::Config, CONFIG_VERSION, &b[..n]).unwrap();
+        assert_eq!(s.get(Kind::Secret, &mut r).unwrap(), Some((SECRET_VERSION, SECRET_LEN)));
+        assert_eq!(s.get(Kind::Config, &mut r).unwrap(), Some((CONFIG_VERSION, n)));
+        assert_eq!(r[5..9], ip, "configuration_at_start: the newest record's address");
+        s.wipe(|k| k == Kind::Secret, Kind::Config, Config::after_factory_reset).unwrap();
+        assert_eq!(s.get(Kind::Secret, &mut r).unwrap(), None, "no secret after a factory reset");
+        assert_eq!(s.get(Kind::Config, &mut r).unwrap(), Some((CONFIG_VERSION, fl)));
+        assert_eq!(r[..fl], f[..fl]);
     }
 }
