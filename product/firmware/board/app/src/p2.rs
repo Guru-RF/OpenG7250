@@ -1228,7 +1228,8 @@ impl P2 {
 
     /// Discovery byte 4 (B3.4) and the REDISCOVERY drop (Table A3-1 event 12).
     pub fn discovery_from(&mut self, from: Addr) -> bool {
-        if self.session.owner() == Some(from) {
+        // B3.2-h (Session::rediscovery, host-tested): the owner's IP and port drop the arm.
+        if self.session.rediscovery(from) {
             let mut rf = crate::BoardRf;
             let _ = self.tx.drop(DropReason::Rediscovery, &mut rf);
             self.key.arm_dropped();

@@ -473,6 +473,13 @@ impl Session {
         self.owner.is_some_and(|o| o != from)
     }
 
+    /// B3.2-h: a discovery from the owner, its IP address and source port both, drops the arm
+    /// (`REDISCOVERY`); one from the owner's IP on another port does not (T-B3-28). False with no
+    /// session.
+    pub fn rediscovery(&self, from: Addr) -> bool {
+        self.owner == Some(from)
+    }
+
     /// Where register packets for the owner go (B8.1): General bytes 31-32 if non-zero, else
     /// the owner's source port.
     pub fn register_destination(&self) -> Option<Addr> {
@@ -1049,9 +1056,14 @@ mod tests {
         assert!(!s.discovery_in_use(A));
         assert!(s.discovery_in_use(B));
         assert!(s.discovery_in_use((A.0, 1234))); // same IP, other port
+        // B3.2-h, T-B3-28: only the owner's exact IP and port is a rediscovery (drops the arm).
+        assert!(s.rediscovery(A));
+        assert!(!s.rediscovery(B));
+        assert!(!s.rediscovery((A.0, 1234)), "the owner's IP on another port does not drop the arm");
         let e = s.on_cnc(A, CnC::HighPriority, &hp(false), 10, true);
         assert_eq!(e.as_slice(), &[Event::Ended { owner: A, reason: EndReason::Stop }]);
         assert!(!s.running());
+        assert!(!s.rediscovery(A), "no session: no rediscovery");
     }
 
     #[test]
