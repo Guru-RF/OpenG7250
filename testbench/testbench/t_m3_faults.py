@@ -300,3 +300,107 @@ def t_a3_31(ctx: Ctx):
         finally:
             h.stop()
             leave(ctx)
+
+
+INTERNAL_ERROR = 19  # Table B8-3 code 19, class 2
+UNKEY_FAULT, DROP_FAULT = 5, 6  # TX_STATE unkey reason [23:16] 5 fault; TX_ARM_STATE drop reason [23:16] 6 FAULT
+
+
+def dac_fail_case(ctx: Ctx, s: bytes, when: str, label: str):
+    """One run of T-A3-79: an armed owner keyed by PTT; the drive DAC write failing (pa_dac.fail) at the key or at a
+    drive change while keyed (a lower LIMIT_FWD_POWER); then the fault state and what follows it."""
+    from .mgmt import Mgmt, read_log
+    from .p2 import ARM_MAGIC, PORT_DDC, PORT_REG, TX_ARM, TX_STATE, need_token, parse_regs, value
+    from .t_atu import F_TX
+    from .t_emu_a3 import RX_TR, tr_levels
+    from .t_m3_power import LIMIT_FWD_POWER
+    from .t_mgmt import last_seq
+    from .t_proposed import bias_now
+    from .t_update import updating
+    with Mgmt(ctx.net) as c:
+        n0 = last_seq(c)
+    rflog = "rf.log" in ctx.endpoint.get("fixtures", [])
+    if rflog:
+        ctx.fixture("rf.log", action="start")
+    with Host(ctx.net) as h:
+        o = Owner(ctx, h)
+        o.hp = dict(duc0_hz=F_TX)
+        o.setup(CLASS_SSB)  # armed (Blocked where TX is locked and no measurement-build route)
+        if when == "next":
+            o.set(ptt=True)
+            o.idle(0.1)
+            if not ctx.eq(f"{label}: keyed before the drive change", (read(h, TX_STATE) or 0) & 1, 1):
+                return
+        ctx.fixture("pa_dac.fail", when=when, channel=1)
+        if when == "key":
+            o.set(ptt=True)
+        else:
+            o.write([(LIMIT_FWD_POWER, 5_000)])
+        h.hp_kw = dict(o.hp)
+        pushed = sum((parse_regs(d) for _, d, _ in h.recv_alive(0.3, PORT_REG)), [])
+        rec = ctx.fixture("pa_dac.fail", read=True) or {}
+        if rec.get("state") != "fired":
+            ctx.part(f"{label}: not judged, the drive write did not fail (pa_dac.fail read: {rec})")
+            return
+        if rec.get("latch_pulsed"):
+            ctx.notes.append(f"{label}: the image pulsed the DAC latch for the failed word (latch_pulsed; no output "
+                             "changes, not judged)")
+        byte2 = lambda v: None if v is None else v >> 16 & 0xFF
+        ctx.eq(f"{label}: TX_STATE pushed, unkey reason 5 (fault)", byte2(value(pushed, TX_STATE)), UNKEY_FAULT)
+        ctx.eq(f"{label}: TX_ARM_STATE pushed, drop reason 6 FAULT", byte2(value(pushed, TX_ARM_STATE)), DROP_FAULT)
+        ctx.eq(f"{label}: SAFETY_STATE 1, FAULT_CODE 19 INTERNAL_ERROR, FAULT_CLASS 2, each pushed",
+               (value(pushed, SAFETY_STATE), value(pushed, FAULT_CODE), value(pushed, FAULT_CLASS)), (1, INTERNAL_ERROR, 2))
+        o.set(ptt=False)
+        o.idle(0.05)
+        ctx.eq(f"{label}: unkeyed, the bias at 0 (hw.observe, channels 2, 7, 8)", bias_now(ctx), (0, 0, 0))
+        ctx.eq(f"{label}: SEND released, the T/R lines at their RX levels (hw.observe)",
+               tr_levels(ctx.fixture("hw.observe") or {}), RX_TR)
+        if when == "key":
+            if rflog:
+                ev = (ctx.fixture("rf.log", action="read") or {}).get("events") or []
+                ctx.eq(f"{label}: no RF before the unkey (rf.log: no rf 1)", [e for e in ev if e["kind"] == "rf" and
+                                                                                e["value"] == 1], [])
+            else:
+                ctx.part(f"{label}: no RF before the unkey: needs rf.log (or hw.trace's drive and SEND order)")
+        st = value(o.write([(TX_ARM, need_token(ctx, h) ^ ARM_MAGIC)]), TX_ARM_STATE)
+        ctx.check(f"{label}: an arm request refused in the fault state", st is not None and st & 0xF != 1, f"{st}")
+        o.set(ptt=True)
+        o.idle(0.1)
+        ctx.eq(f"{label}: a later PTT edge does not key", (read(h, TX_STATE) or 0) & 1, 0)
+        o.set(ptt=False)
+        ctx.check(f"{label}: RX goes on (status packets)", len(h.recv_alive(0.3, PORT_DDC)) >= 3, "too few")
+        ctx.eq(f"{label}: FAULT_CLEAR 19 rejected with NOT_CLEARABLE", clear(o, INTERNAL_ERROR), ["NOT_CLEARABLE"])
+        with Mgmt(ctx.net) as c:
+            new = [e[2] for e in read_log(c, n0 + 1, complete=True)]
+        ctx.check(f"{label}: READ_LOG holds the fault entry (a line naming the fault)",
+                  any("fault" in x.lower() for x in new), f"{new[-3:]}")
+        h.stop()
+    if rflog:
+        ctx.fixture("rf.log", action="stop")
+    ctx.fixture("pa_dac.fail", clear=True)
+    with updating(ctx, s):  # its RESTART, without the fixture
+        pass
+    with Host(ctx.net) as h:
+        ctx.eq(f"{label}: after a RESTART without the fixture SAFETY_STATE 0", read(h, SAFETY_STATE), 0)
+
+
+@test("T-A3-79", whole=True)
+def t_a3_79(ctx: Ctx):
+    """A3.5 on the emulator, needs the TX path: the PA drive DAC write failing (pa_dac.fail: MODF at the drive word,
+    emu's agreed shape), once at the key and once at a drive change while keyed (a lower LIMIT_FWD_POWER), in separate
+    runs: the fault state (TX_STATE reason 5, TX_ARM_STATE drop 6, SAFETY_STATE 1, FAULT_CODE 19, FAULT_CLASS 2, each
+    pushed), the bias 0 and SEND released, at the key no RF, the fault in READ_LOG, an arm refused and a PTT edge not
+    keying, RX on, FAULT_CLEAR 19 NOT_CLEARABLE, SAFETY_STATE 0 after a RESTART without the fixture (Table B8-3 code
+    19; B10.8)."""
+    from .t_update import secret
+    for f in ("pa_dac.fail", "hw.observe"):
+        ctx.need(f)
+    s = secret(ctx)
+    try:
+        dac_fail_case(ctx, s, "key", "the drive write failing at the key")
+        dac_fail_case(ctx, s, "next", "the drive write failing at a drive change while keyed")
+    finally:
+        try:
+            ctx.fixture("pa_dac.fail", clear=True)
+        except Exception:
+            pass
