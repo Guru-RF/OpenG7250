@@ -487,3 +487,31 @@ fn after_a_link_loss_ddc0_resumes_at_its_rate_and_frequency_with_the_counter_goi
     assert_eq!((out.len(), out[0].to, out[0].seq), (1, A, 2), "the counter goes on");
     assert_eq!(out[0].first, first, "no sample from before the loss");
 }
+
+#[test]
+fn packets_the_ch394_does_not_take_are_lost_whole_the_gap_shows_in_the_sequence_numbers_and_status_byte_30_bit_0_is_set_t_b11_05() {
+    // T-B11-05, the RX overrun of B11.7 (B11.6 "Outgoing"): two DDC0 packets the CH394 does not
+    // take (its transmit buffer full) are dropped whole and still use their sequence numbers,
+    // so the host sees 0, 1, 4, 5; the packet after the loss starts where the lost ones ended
+    // (no partial packet, nothing of the lost ones later); the next High Priority status packet
+    // has byte 30 bit [0] set, and the one after it clear.
+    let mut r = streaming();
+    r.stream(2);
+    r.send_ok = false;
+    r.stream(2);
+    let lost = std::mem::take(&mut r.lost);
+    assert!(lost, "the loss is reported");
+    r.send_ok = true;
+    r.stream(2);
+    assert!(!r.lost, "nothing lost after it");
+    let got: Vec<(u32, i32)> = r.take_out().iter().map(|o| (o.seq, o.first)).collect();
+    let s = SAMPLES as i32;
+    assert_eq!(got, [(0, 0), (1, s), (4, 4 * s), (5, 5 * s)], "whole packets lost, their numbers skipped");
+    // As p2.rs: the flag goes into the next status packet and is taken (B11.7).
+    use g7250_radio::telemetry::{status_packet, StatusInputs};
+    let mut flag = lost;
+    let b = status_packet(&StatusInputs { ddc_lost: core::mem::take(&mut flag), ..Default::default() });
+    assert_eq!(b[30] & 1, 1, "byte 30 bit [0] set after the loss");
+    let b = status_packet(&StatusInputs { ddc_lost: core::mem::take(&mut flag), ..Default::default() });
+    assert_eq!(b[30] & 1, 0, "and clear in the next one");
+}
