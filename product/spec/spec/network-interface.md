@@ -2059,7 +2059,11 @@ relay of A3.9.
 4. **T/R relay and RX attenuator during TX.** At a key: the PA bias (DAC channels 2, 7, 8, with
    PB14 released) and SPI1 chain A's outputs (Table A3-6b) leave their safe levels first; then
    T/R relay and the RX attenuator during TX (DUC-specific byte 59 [P2], B10.6) to their TX
-   position, settle (item 2; the bias settle time is part of it, HIS-12), SEND, RF delay
+   position, settle (item 2; the bias settle time is part of it, HIS-12: the two run at once,
+   `t_settle` from the T/R command and the bias settle from the bias write, and the step ends when
+   the later of the two has ended, so it lasts the longer of them, not their sum; where the bias
+   settle ends later, the step's length takes the place of `t_settle` in the bound of B10.5,
+   0088 item 4), SEND, RF delay
    (DUC-specific byte 13), RF. The arm opens none of these; the bias and chain A return to their
    safe levels once RF is gone at the unkey, with the T/R relay (0088). With break-in clear the moment RF is enabled at the
    end of this sequence is "the PTT key" of B10.5b: keyer RF inside the PTT transmission

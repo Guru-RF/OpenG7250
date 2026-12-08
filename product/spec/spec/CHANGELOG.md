@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- A3.9a item 4: the settle step holds `t_settle` (from the T/R command) and the bias settle (from
+  the bias write) at once and ends at the later: the longer of the two, not their sum; where the
+  bias settle ends later, the step's length counts as `t_settle` in B10.5's bound (0088 item 4)
+  (fw-m3's question S2-4) (2026-12-08).
 - B10.8: the law from the drive level to what is applied (DAC channel 1's code) is the firmware's
   choice (0086), not stated by the spec; P-PWR-1 is measured through it, so the measurement build and
   the release, built from the same sources, use the same law (fw-m3's question S2-3) (2026-12-08).
