@@ -4043,7 +4043,11 @@ B11.7 **Overruns.**
   overruns): the G7250 MUST drop the packet the loss falls in, MUST NOT send a packet whose
   samples are not contiguous, MUST advance the sequence number by the number of packets the lost
   samples, with those of the dropped packet, would have filled (rounded up), so that the loss shows
-  as a gap, and MUST set byte 30 bit [0]. Within one run of DDC0 (from its start or resume to
+  as a gap, and MUST set byte 30 bit [0]. Where the radio cannot count the lost samples (a
+  late read of the sample-ready signal loses an unknown number, [HIS] HIS 80 F4-Q6), it MAY
+  estimate them as the time since the last sample read over the nominal sample period at the
+  rate in force, rounded up; the skip is then at least one packet and byte 30 bit [0] is set as
+  for a counted loss. Within one run of DDC0 (from its start or resume to
   its next stop), consecutive sequence numbers therefore always mean contiguous samples
   (T-B11-05). Across a stop of DDC0 that does not reset the counter (a refusal, DDC-specific byte 7
   bit [0] cleared, a session end that keeps the counters, B2.7) the counter goes on by one per
