@@ -209,9 +209,10 @@ OVERRIDES: dict[str, dict] = {
     "T-A1-58": {"target": "emulator", "also": ["host"], "needs": ["ctrl.set"],
                 "notes": ["on the reference model with --f1 open: both installs; the controller part is a part there (no controller)"]},
     "T-A1-54": {"target": "host", "also": ["emulator"], "pending": [], "needs": [],
-                "notes": ["reference model with --f1 open; the 59 case (forward power above P_rf_off) is a part: no RF in the model's "
+                "notes": ["not for r1.0 (0114, fw 8 Dec: no installer image in r1.0; the row belongs to the release with the installer): a skip on the emulator and the radio; the reference model with --f1 open judges it", "reference model with --f1 open; the 59 case (forward power above P_rf_off) is a part: no RF in the model's "
                           "installer path"]},
-    "T-A1-55": {"target": "host", "also": ["emulator"], "notes": ["reference model with --f1 open"]},
+    "T-A1-55": {"target": "host", "also": ["emulator"], "needs": [],
+                "notes": ["not for r1.0 (0114, fw 8 Dec: no installer image in r1.0; the row belongs to the release with the installer): a skip on the emulator and the radio; the reference model with --f1 open judges it", "reference model with --f1 open"]},
     "T-A1-61": {"target": "host", "also": ["emulator"], "pending": [],
                 "notes": ["the gate-closed half on the emulator or the model without --f1 open, the gate-open half on the model "
                           "with --f1 open"]},
@@ -622,8 +623,6 @@ UNCOVERED = [
 # row would run half-judged there). unit/test_emulator_also_needs.py checks the rows against their bodies.
 NEEDS_ADD = {
     "T-A1-29": ["rf.log"],
-    "T-A1-54": ["installer.state", "time.advance", "vendor.install"],
-    "T-A1-55": ["installer.state", "time.advance", "vendor.install"],
     "T-A1-107": ["build.prf3", "cal.plant", "power.cycle"],
     "T-A1-108": ["cal.plant", "power.cycle"],
     "T-A1-106": ["hw.observe"],

@@ -1151,15 +1151,12 @@
    "also": [
     "emulator"
    ],
-   "needs": [
-    "installer.state",
-    "time.advance",
-    "vendor.install"
-   ],
+   "needs": [],
    "pending": [],
    "tx_part": false,
    "notes": [
     "spec marks it reference model; emulator only with the fixtures",
+    "not for r1.0 (0114, fw 8 Dec: no installer image in r1.0; the row belongs to the release with the installer): a skip on the emulator and the radio; the reference model with --f1 open judges it",
     "reference model with --f1 open; the 59 case (forward power above P_rf_off) is a part: no RF in the model's installer path"
    ]
   },
@@ -1177,15 +1174,12 @@
    "also": [
     "emulator"
    ],
-   "needs": [
-    "installer.state",
-    "time.advance",
-    "vendor.install"
-   ],
+   "needs": [],
    "pending": [],
    "tx_part": false,
    "notes": [
     "spec marks it reference model; emulator only with the fixtures",
+    "not for r1.0 (0114, fw 8 Dec: no installer image in r1.0; the row belongs to the release with the installer): a skip on the emulator and the radio; the reference model with --f1 open judges it",
     "reference model with --f1 open"
    ]
   },

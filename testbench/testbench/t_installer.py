@@ -9,7 +9,7 @@ import hashlib
 import os
 import time
 
-from .core import Ctx, RadioClock, Skip, test
+from .core import Ctx, RadioClock, Skip, is_model, test
 from .mgmt import Mgmt, build, CMD, req_retransmit, send_retransmit, signed, tlv
 from .p2 import Host, discovery_silent, none_for, wait_reachable
 from .t_store import get_config, has
@@ -20,7 +20,15 @@ BLOCKS = SECTOR // 512  # of one sector
 IMG = image(SECTOR + 1500, seed=600)
 
 
-def gate_open(ctx):
+NOT_R10 = ("not for r1.0 (0114): r1.0 has no installer image; the row belongs to the release with the installer "
+           "(fw, 8 Dec 2026)")
+
+
+def gate_open(ctx, later: bool = False):
+    """`later`: a row of the release with the installer (T-A1-54, -55): off the reference model a skip for r1.0, not a
+    wait on a fixture."""
+    if later and not is_model(ctx.endpoint):
+        raise Skip(NOT_R10)
     if (ctx.endpoint.get("model") or {}).get("f1_gate") != "open":
         raise Skip("the F1 gate is closed (P-SYS-5): only the reference model started with --f1 open")
     for fx in ("installer.state", "vendor.install", "time.advance"):
@@ -256,7 +264,7 @@ def t_a1_61(ctx: Ctx):
 @test("T-A1-55", own_boot=True)
 def t_a1_55(ctx: Ctx):
     """A1.8a items 3, 5: the checks of a foreign image and its permanent activation."""
-    gate_open(ctx)
+    gate_open(ctx, later=True)
     s = secret(ctx)
     other = image(len(IMG), seed=601)
     try:
@@ -298,7 +306,7 @@ def t_a1_55(ctx: Ctx):
 @test("T-A1-54", own_boot=True)
 def t_a1_54(ctx: Ctx):
     """A1.8a items 3, 6-8: the hand-over to the installer."""
-    gate_open(ctx)
+    gate_open(ctx, later=True)
     s = secret(ctx)
     from .p2 import PORT_DDC
     try:

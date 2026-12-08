@@ -19,6 +19,8 @@ CAT = Path(__file__).resolve().parents[1] / "catalogue" / "catalogue.json"
 HALF = {
     "T-A1-61": "the gate-closed half runs on any firmware; the gate-open half needs the model's installer",
     "T-A3-13": "TX locked: the unarmed standby case; sensor.set only on the keyed path",
+    "T-A1-54": "not for r1.0 (0114): a skip before any need off the model; the model with --f1 open needs its installer",
+    "T-A1-55": "not for r1.0 (0114): a skip before any need off the model; the model with --f1 open needs its installer",
 }
 
 

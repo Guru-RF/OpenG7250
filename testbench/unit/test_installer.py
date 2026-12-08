@@ -154,7 +154,8 @@ class FakeHost:
 class FakeCtx(Ctx):
     def __init__(self, r):
         fx = ["installer.state", "vendor.install", "time.advance"]
-        super().__init__(dict(radio=dict(ip="127.0.0.1"), fixtures=fx, model=dict(f1_gate="open" if r.gate else "closed")))
+        super().__init__(dict(kind="refmodel", radio=dict(ip="127.0.0.1"), fixtures=fx,
+                              model=dict(f1_gate="open" if r.gate else "closed")))
         self.r = r
 
     @property
@@ -228,6 +229,17 @@ class Installer(unittest.TestCase):
                 (t_installer.foreign_59, "crc-written", True, "foreign: a block with a wrong CRC-32: 53")):
             bad, _ = run(fn, broken, gate)
             self.assertTrue(any(seen in b for b in bad), (fn.__name__, broken, bad[:4]))
+
+
+class NotR10(unittest.TestCase):
+    def test_a1_54_and_55_skip_off_the_model_for_r1_0(self):
+        from testbench import core
+        from testbench import t_installer as T
+        for fn in (T.t_a1_54, T.t_a1_55):
+            ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+            with self.assertRaises(core.Skip) as e:
+                fn(ctx)
+            self.assertIn("not for r1.0 (0114)", str(e.exception))
 
 
 if __name__ == "__main__":
