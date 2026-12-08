@@ -248,6 +248,12 @@ g7250-fw-m2's `.work/reports/review-m3-txpath-4ba0a84.md`) found no blocker. F1 
   an RF step; `t_reset_wait` with RF on and no timing); `Keyer::unkey_poll` at every pass
   (`KeyPath::tick`); the board's RF off is `rx::key_frame(false)` after the drive to 0; a key is
   refused, with no reassert, while an unkey waits; both named in the first assertion's text.
+  fw-m2's review of items 1-4 (K3): in threshold mode the wait had no time bound, and with the
+  sensor lost (no reading) it never ended. Now (spec 7421728) with no reading RF counts as gone
+  `t_rf_off` after the unkey (P-RF-3's decay bound, 0116) and the sequence goes on; the missing
+  reading is its own fault, SENSOR_IMPLAUSIBLE, from the plausibility check (Table A3-2). With a
+  reading at or above `P_rf_off`, `t_reset_wait` after the unkey `UnkeyPoll::AtBound` is told
+  once, the board raises RF_NOT_KEYED (A3.9a item 1a) and the run waits on (HIS 85).
 - **N1.** The vendored embassy `blocking_write` already spins on TXC with no limit, inside the
   `free()` of `pa_dac.rs` and `spi1.rs`, so their 100 000-step bound never acts: a stuck TXC hangs
   with interrupts off until the IWDG resets the board (then PB14 floats high by the DAC's pull-up

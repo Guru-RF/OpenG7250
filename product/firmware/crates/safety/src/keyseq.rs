@@ -579,11 +579,26 @@ pub fn run_unkey(a: &mut impl SeqActuator) {
 pub struct UnkeyRun {
     since_us: Option<u64>,
     gone: Option<crate::relays::RfGoneBy>,
+    /// The bound was reported (once).
+    bound_told: bool,
+}
+
+/// What a pass of [`UnkeyRun::poll`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnkeyPoll {
+    /// No unkey waits, or it waits on.
+    Waiting,
+    /// RF was found gone now, and the sequence ended.
+    Ended,
+    /// Threshold mode: `t_reset_wait` after the unkey with a reading still at or above `P_rf_off`
+    /// (`fwd_mw`): `RF_NOT_KEYED` (A3.9a item 1a; fw-m2's K3). Told once; the run waits on (no T/R
+    /// move while RF is present, HIS 85).
+    AtBound { fwd_mw: u32 },
 }
 
 impl UnkeyRun {
     pub const fn new() -> Self {
-        Self { since_us: None, gone: None }
+        Self { since_us: None, gone: None, bound_told: false }
     }
 
     /// An unkey is waiting for RF to be gone.
@@ -607,18 +622,32 @@ impl UnkeyRun {
         self.gone = Some(timing.map_or(crate::relays::RfGoneBy::Guard { t_rf_off_us: crate::relays::T_RESET_WAIT_US as u32 }, |t| t.rf_gone));
     }
 
-    /// A pass at `now_us` with the forward power `fwd_mw` of the last sample: true when RF was
-    /// found gone now and the sequence ended.
-    pub fn poll(&mut self, a: &mut impl SeqActuator, now_us: u64, fwd_mw: Option<u32>) -> bool {
-        let (Some(t0), Some(g)) = (self.since_us, self.gone) else { return false };
+    /// A pass at `now_us` with the forward power `fwd_mw` of the last sample. In threshold mode RF
+    /// is gone below `P_rf_off`; with no reading (the sensor lost), `t_rf_off` after the unkey, the
+    /// measured decay bound (spec 7421728; 0116; the missing reading is its own fault,
+    /// SENSOR_IMPLAUSIBLE, raised by the plausibility check, not here); with a reading at or above
+    /// `P_rf_off` until `t_reset_wait`, [`UnkeyPoll::AtBound`] is told once and the run waits on
+    /// (fw-m2's K3).
+    pub fn poll(&mut self, a: &mut impl SeqActuator, now_us: u64, fwd_mw: Option<u32>) -> UnkeyPoll {
+        let (Some(t0), Some(g)) = (self.since_us, self.gone) else { return UnkeyPoll::Waiting };
         let gone = match g {
             crate::relays::RfGoneBy::Guard { t_rf_off_us } => now_us >= t0 + t_rf_off_us as u64,
-            crate::relays::RfGoneBy::Threshold { p_rf_off_mw, .. } => fwd_mw.is_some_and(|p| p < p_rf_off_mw),
+            crate::relays::RfGoneBy::Threshold { p_rf_off_mw, t_rf_off_us } => match fwd_mw {
+                Some(p) => p < p_rf_off_mw,
+                None => now_us >= t0 + t_rf_off_us as u64,
+            },
         };
         if gone {
             self.finish(a);
+            return UnkeyPoll::Ended;
         }
-        gone
+        if let (Some(p), false) = (fwd_mw, self.bound_told)
+            && now_us >= t0 + crate::relays::T_RESET_WAIT_US
+        {
+            self.bound_told = true;
+            return UnkeyPoll::AtBound { fwd_mw: p };
+        }
+        UnkeyPoll::Waiting
     }
 
     fn finish(&mut self, a: &mut impl SeqActuator) {
@@ -717,26 +746,38 @@ mod tests {
         u.start(&mut a, 5_000, Some(&guard), true);
         assert_eq!(a.log, ["RfOff"]);
         // Guard time: one µs short, nothing; at it, the rest in order and the pins back.
-        assert!(!u.poll(&mut a, 20_999, None));
+        assert_eq!(u.poll(&mut a, 20_999, None), UnkeyPoll::Waiting);
         assert_eq!(a.log.len(), 1);
-        assert!(u.poll(&mut a, 21_000, None));
+        assert_eq!(u.poll(&mut a, 21_000, None), UnkeyPoll::Ended);
         assert_eq!(a.log[1..], REST);
         assert!(!u.pending());
-        assert!(!u.poll(&mut a, 99_000, None), "once ended, nothing more");
+        assert_eq!(u.poll(&mut a, 99_000, None), UnkeyPoll::Waiting, "once ended, nothing more");
         assert_eq!(a.log.len(), 6);
     }
 
     #[test]
-    fn rf_gone_by_threshold_waits_for_a_reading_below_p_rf_off_f3() {
+    fn rf_gone_by_threshold_below_p_rf_off_or_t_rf_off_without_a_reading_and_its_bound_told_once_f3_k3() {
         let thr = crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone: crate::relays::RfGoneBy::Threshold { p_rf_off_mw: 500, t_rf_off_us: 20_000 } };
         let mut a = RecSeq::default();
         let mut u = UnkeyRun::new();
         u.start(&mut a, 0, Some(&thr), true);
-        // No reading, or a reading at P_rf_off: RF is not gone, whatever the time.
-        assert!(!u.poll(&mut a, 10_000_000, None));
-        assert!(!u.poll(&mut a, 10_000_000, Some(500)));
+        // A reading at P_rf_off: RF is not gone, whatever the time; before t_reset_wait, nothing told.
+        assert_eq!(u.poll(&mut a, 30_000, Some(500)), UnkeyPoll::Waiting);
+        assert_eq!(u.poll(&mut a, crate::relays::T_RESET_WAIT_US - 1, Some(500)), UnkeyPoll::Waiting);
+        // At the bound with it: told once, with the reading; the run waits on (K3, item 1a).
+        assert_eq!(u.poll(&mut a, crate::relays::T_RESET_WAIT_US, Some(500)), UnkeyPoll::AtBound { fwd_mw: 500 });
+        assert_eq!(u.poll(&mut a, crate::relays::T_RESET_WAIT_US + 1, Some(600)), UnkeyPoll::Waiting, "told once");
+        assert!(u.pending());
         assert_eq!(a.log, ["RfOff"]);
-        assert!(u.poll(&mut a, 10_000_001, Some(499)));
+        assert_eq!(u.poll(&mut a, 10_000_001, Some(499)), UnkeyPoll::Ended);
+        assert_eq!(a.log[1..], REST);
+        // The sensor lost (no reading): RF counts as gone t_rf_off after the unkey, P-RF-3's decay
+        // bound (spec 7421728), and the sequence goes on; no bound told, no RF_NOT_KEYED.
+        let mut a = RecSeq::default();
+        let mut u = UnkeyRun::new();
+        u.start(&mut a, 7, Some(&thr), true);
+        assert_eq!(u.poll(&mut a, 7 + 19_999, None), UnkeyPoll::Waiting);
+        assert_eq!(u.poll(&mut a, 7 + 20_000, None), UnkeyPoll::Ended);
         assert_eq!(a.log[1..], REST);
     }
 
@@ -750,8 +791,8 @@ mod tests {
         assert!(!u.pending());
         let mut a = RecSeq::default();
         u.start(&mut a, 0, None, true);
-        assert!(!u.poll(&mut a, crate::relays::T_RESET_WAIT_US - 1, None));
-        assert!(u.poll(&mut a, crate::relays::T_RESET_WAIT_US, None));
+        assert_eq!(u.poll(&mut a, crate::relays::T_RESET_WAIT_US - 1, None), UnkeyPoll::Waiting);
+        assert_eq!(u.poll(&mut a, crate::relays::T_RESET_WAIT_US, None), UnkeyPoll::Ended);
         assert_eq!(a.log[1..], REST);
     }
 

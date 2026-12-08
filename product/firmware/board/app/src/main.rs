@@ -236,7 +236,13 @@ impl Keyer for BoardRf {
         }
     }
     fn unkey_poll(&mut self, now_ms: u64, fwd_mw: Option<u32>) {
-        unkey_run(|u| u.poll(&mut BoardSequence, now_ms * 1000, fwd_mw));
+        // Threshold mode, t_reset_wait after the unkey with a reading still at or above P_rf_off
+        // (fw-m2's K3): RF_NOT_KEYED (A3.9a item 1a); the run waits on, so nothing moves back to
+        // receive while RF is present (HIS 85). With no reading, RF counts as gone t_rf_off after
+        // the unkey (spec 7421728); the missing reading is the plausibility check's fault.
+        if let g7250_safety::keyseq::UnkeyPoll::AtBound { .. } = unkey_run(|u| u.poll(&mut BoardSequence, now_ms * 1000, fwd_mw)) {
+            fault::raise(g7250_safety::fault::code::RF_NOT_KEYED);
+        }
     }
     fn key_timing(&mut self, timing: Option<g7250_safety::relays::Timing>) {
         cortex_m::interrupt::free(|cs| KEY_TIMING.borrow(cs).set(timing));
