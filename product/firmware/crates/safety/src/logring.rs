@@ -148,7 +148,7 @@ impl<W: Words> Ring<W> {
             return None;
         }
         let mut text = [0u8; TEXT];
-        for (c, w) in text.chunks_exact_mut(8).zip(&e[2..]) {
+        for (c, w) in text.as_chunks_mut::<8>().0.iter_mut().zip(&e[2..]) {
             c.copy_from_slice(&w.to_le_bytes());
         }
         Some(Entry { seq, uptime_ms: (e[0] >> 32) as u32, len: len as u8, text })
@@ -180,8 +180,8 @@ impl<W: Words> Ring<W> {
         let mut e = [0u64; ENTRY];
         e[0] = self.next as u64 | (uptime_ms as u64) << 32;
         e[1] = n as u64;
-        for (w, c) in e[2..].iter_mut().zip(t.chunks_exact(8)) {
-            *w = u64::from_le_bytes(c.try_into().unwrap_or([0; 8]));
+        for (w, c) in e[2..].iter_mut().zip(t.as_chunks::<8>().0) {
+            *w = u64::from_le_bytes(*c);
         }
         e[ENTRY - 1] = check(&e[..ENTRY - 1]);
         if self.next.wrapping_sub(self.first) == ENTRIES {

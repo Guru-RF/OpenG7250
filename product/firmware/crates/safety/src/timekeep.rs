@@ -234,7 +234,9 @@ mod tests {
                 one(wrap - before * US, l * US, 8, 0);
             }
         }
-        const { assert!((1u64 << 32) / 64 > 8 * 8_000_000) };
+        // A compile-time check of the test's own range: the wrap is far beyond the longest case.
+        #[allow(clippy::assertions_on_constants)]
+        const _: () = assert!((1u64 << 32) / 64 > 8 * 8_000_000);
         // 0.1 % apart, far more than two dividers of one clock can be: still exact.
         for skew in [-100, 100] {
             for l in (0..=8_000_000u64).step_by(9_973) {

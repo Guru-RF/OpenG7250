@@ -293,9 +293,7 @@ impl CwKeyer {
                     // The decision point: the end of the 1 T space (item 4; SF-19). Mode A
                     // counts only the paddles held now; mode B also its memory of the mark.
                     let o = el.other();
-                    let next = if s.mode_b && self.mem {
-                        Some(o)
-                    } else if p.dot && p.dash {
+                    let next = if (s.mode_b && self.mem) || (p.dot && p.dash) {
                         Some(o)
                     } else if p.get(el) {
                         Some(el)

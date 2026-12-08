@@ -180,10 +180,8 @@ fn newest(m: &impl Words) -> Option<(usize, u32, Counters)> {
 /// block is then written and not read). Returns the counters kept over the reset, and whether they
 /// were found (false: they start again at 0).
 pub fn start(m: &mut impl Words, power_lost: bool) -> (Counters, bool) {
-    if !power_lost {
-        if let Some((_, _, c)) = newest(m) {
-            return (c, true);
-        }
+    if !power_lost && let Some((_, _, c)) = newest(m) {
+        return (c, true);
     }
     let z = Counters::default();
     write(m, 0, &z.encode(0));

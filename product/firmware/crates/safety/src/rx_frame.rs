@@ -75,7 +75,7 @@ impl RxCal {
             return Err(Bad);
         }
         let mut rates = [None; 4];
-        for e in rest.chunks_exact(ENTRY) {
+        for e in rest.as_chunks::<ENTRY>().0 {
             let i = e[0] as usize;
             if i >= 4 || rates[i].is_some() {
                 return Err(Bad);
