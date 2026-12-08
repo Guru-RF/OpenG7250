@@ -370,10 +370,16 @@ clear and PA enable clear on every path. Dropping a session unkeys it and sends 
 - DDC0 sequence numbers (B11.7, spec 568d4f0). Consecutive numbers mean contiguous samples. A
   skip is a gap, never an error: the radio dropped those packets, for an overrun (High Priority
   status byte 30 bit 0 set) or for samples it discarded at a DDC0 retune or rate change (bit 0
-  clear). `p2 session` counts the gaps, the packets lost in them and, apart from those, the
-  status packets with bit 0 (overrun flags). `measure rx` and `measure rxlevel` never join
-  samples across a skip: a skip starts the capture block again, and a late or repeated packet is
-  left out. Only bit 0 is called an overrun.
+  clear). `p2 session` counts the gaps, the numbers skipped in them, late or repeated packets,
+  counter restarts and, apart from those, the status packets with bit 0 (overrun flags).
+  "Numbers skipped" is packets lost only for an overrun: at a command the radio skips at least
+  one number and need not count the samples lost around it (77683fe, T-B11-17); rxlevel's
+  `packets_lost` column is that count. `measure rx` and `measure rxlevel` never join samples
+  across a skip: a skip starts the capture block again, and a late or repeated packet is left
+  out; both print the counts when any is not 0. A backward jump of more than 1024 numbers, or 4
+  late packets each following the one before, is a counter restart (a new session or a radio
+  reset, B2.7): the new number becomes the reference and the block starts again. Only bit 0 is
+  called an overrun.
 - `p2 frontend <host> [--att DB] [--preamp on|off]` (0101; Table B7-2, Table B8-2) sets the
   receive front end in a session of its own, then shows `FRONTEND_STATE` 0x0601.
   - `--att` goes in High Priority byte 1443 (0-31 dB). Once P-RF-4 is set the radio applies

@@ -7,9 +7,20 @@
 //! bit 0 set) or for samples it discarded at a host's command, a DDC0 retune (B6.8) or rate
 //! change (B6.5), where bit 0 stays clear. Neither is an error here. A skip counts as a gap and
 //! its packets as lost; only bit 0 counts as an overrun; and samples on both sides of a skip are
-//! never joined into one block.
+//! never joined into one block. At a command the radio skips at least one number, and need not
+//! count the samples lost around it (77683fe, T-B11-17), so "skipped" counts numbers, which is
+//! packets lost only for a real overrun.
+//!
+//! The counter restarts at a new session or a radio reset (B2.7). A large backward jump, or
+//! `RESYNC_RUN` late packets in sequence with each other, is taken as such a restart: the new
+//! number becomes the reference, counted under `restarts`, and the block starts again.
 
 use super::packets::{DdcPacket, HpStatus};
+
+/// A backward jump of more than this many numbers is a counter restart, not a late packet.
+pub const RESYNC_BACK: u32 = 1024;
+/// This many late packets, each the one after the other, are a counter restart.
+pub const RESYNC_RUN: u32 = 4;
 
 /// Where a DDC0 packet falls against the one before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,18 +33,25 @@ pub enum Step {
     Skip { lost: u32 },
     /// The same number again or an older one: not used.
     Late,
+    /// The counter restarted (B2.7): this number is the new reference, and its samples start a
+    /// new block.
+    Restart,
 }
 
 /// Counts over a stream of DDC0 packets and High Priority status packets.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tracker {
     next: Option<u32>,
+    /// The last late packet's number and how many came in sequence with it.
+    late_run: Option<(u32, u32)>,
     /// Skips in the sequence numbers.
     pub gaps: u64,
-    /// Packets missing in those skips.
+    /// Numbers skipped in those skips (packets lost, for an overrun).
     pub lost: u64,
     /// Packets that came late or twice (not used).
     pub late: u64,
+    /// Counter restarts taken as the new reference (B2.7).
+    pub restarts: u64,
     /// High Priority status packets with byte 30 bit 0 set (a DDC FIFO overrun).
     pub overrun_flags: u64,
 }
@@ -46,9 +64,22 @@ impl Tracker {
         };
         let d = seq.wrapping_sub(want);
         if d >= 1 << 31 {
+            let back = want.wrapping_sub(seq);
+            let run = match self.late_run {
+                Some((l, n)) if seq == l.wrapping_add(1) => n + 1,
+                _ => 1,
+            };
+            if back > RESYNC_BACK || run >= RESYNC_RUN {
+                self.restarts += 1;
+                self.late_run = None;
+                self.next = Some(seq.wrapping_add(1));
+                return Step::Restart;
+            }
             self.late += 1;
+            self.late_run = Some((seq, run));
             return Step::Late;
         }
+        self.late_run = None;
         self.next = Some(seq.wrapping_add(1));
         if d == 0 {
             return Step::Next;
@@ -62,9 +93,18 @@ impl Tracker {
         self.overrun_flags += (h.fifo_flags & 1) as u64;
     }
 
-    /// "N sequence gaps (M packets lost), K overrun flags (byte 30 bit 0)".
+    /// "N sequence gaps (M numbers skipped), L late, R counter restarts, K overrun flags (byte 30
+    /// bit 0)".
     pub fn text(&self) -> String {
-        format!("{} sequence gaps ({} packets lost), {} overrun flags (byte 30 bit 0)", self.gaps, self.lost, self.overrun_flags)
+        format!(
+            "{} sequence gaps ({} numbers skipped), {} late, {} counter restarts, {} overrun flags (byte 30 bit 0)",
+            self.gaps, self.lost, self.late, self.restarts, self.overrun_flags
+        )
+    }
+
+    /// Anything other than a clean stream: a gap, a late packet, a restart or an overrun flag.
+    pub fn eventful(&self) -> bool {
+        self.gaps + self.late + self.restarts + self.overrun_flags > 0
     }
 }
 
@@ -92,7 +132,7 @@ impl Block {
         }
         match self.tracker.ddc(d.seq) {
             Step::Late => return,
-            Step::Skip { .. } => self.samples.clear(),
+            Step::Skip { .. } | Step::Restart => self.samples.clear(),
             Step::First | Step::Next => {}
         }
         let room = self.want - self.samples.len();
@@ -132,7 +172,7 @@ mod tests {
         assert_eq!(b.samples, [vec![(3, -3); 4], vec![(4, -4); 4]].concat(), "no sample from before the skip");
         b.ddc(&pkt(17, 5));
         assert!(b.full());
-        assert_eq!(b.tracker.text(), "1 sequence gaps (3 packets lost), 0 overrun flags (byte 30 bit 0)");
+        assert_eq!(b.tracker.text(), "1 sequence gaps (3 numbers skipped), 0 late, 0 counter restarts, 0 overrun flags (byte 30 bit 0)");
     }
 
     #[test]
@@ -180,5 +220,47 @@ mod tests {
         assert_eq!(t.ddc(0), Step::Next);
         assert_eq!(t.ddc(2), Step::Skip { lost: 1 });
         assert_eq!(t.ddc(u32::MAX), Step::Late);
+    }
+
+    #[test]
+    fn a_counter_restart_far_back_is_taken_at_once() {
+        // A new session or a reset starts the counter again (B2.7): 5000 then 0.
+        let mut b = Block::new(100);
+        b.ddc(&pkt(4999, 1));
+        b.ddc(&pkt(5000, 2));
+        b.ddc(&pkt(0, 3));
+        b.ddc(&pkt(1, 4));
+        assert_eq!((b.tracker.restarts, b.tracker.late, b.tracker.gaps), (1, 0, 0));
+        assert_eq!(b.samples, [vec![(3, -3); 4], vec![(4, -4); 4]].concat(), "the block starts at the restart");
+        assert!(b.tracker.text().contains("1 counter restarts"));
+    }
+
+    #[test]
+    fn a_counter_restart_near_back_is_taken_after_a_run() {
+        // Only 100 numbers back: late at first, a restart once RESYNC_RUN come in sequence.
+        let mut t = Tracker::default();
+        t.ddc(99);
+        t.ddc(100);
+        let steps: Vec<Step> = (0..RESYNC_RUN + 1).map(|s| t.ddc(s)).collect();
+        let late = (RESYNC_RUN - 1) as usize;
+        assert!(steps[..late].iter().all(|s| *s == Step::Late), "{steps:?}");
+        assert_eq!(steps[late], Step::Restart);
+        assert_eq!(steps[late + 1], Step::Next, "in step after the restart");
+        assert_eq!((t.restarts, t.late, t.gaps), (1, late as u64, 0));
+        assert!(t.eventful());
+    }
+
+    #[test]
+    fn scattered_late_packets_never_restart() {
+        // Late packets that are not in sequence with each other stay late.
+        let mut t = Tracker::default();
+        for s in 100..110 {
+            t.ddc(s);
+        }
+        for s in [101, 103, 105, 107, 101, 103] {
+            assert_eq!(t.ddc(s), Step::Late);
+        }
+        assert_eq!((t.late, t.restarts), (6, 0));
+        assert_eq!(t.ddc(110), Step::Next);
     }
 }

@@ -267,7 +267,9 @@ impl Report {
                 .raw("ddc_packets", self.ddc)
                 .raw("ddc_samples", self.samples)
                 .raw("ddc_sequence_gaps", self.ddc_seq.gaps)
-                .raw("ddc_packets_lost", self.ddc_seq.lost)
+                .raw("ddc_numbers_skipped", self.ddc_seq.lost)
+                .raw("ddc_late_packets", self.ddc_seq.late)
+                .raw("ddc_counter_restarts", self.ddc_seq.restarts)
                 .raw("ddc_overrun_flags", self.ddc_seq.overrun_flags)
                 .raw("other_packets", self.other);
             if let Some(h) = self.hp_last {

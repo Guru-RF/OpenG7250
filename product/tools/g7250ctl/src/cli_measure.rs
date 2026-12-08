@@ -881,7 +881,7 @@ fn rx_measure(policy: Policy, target: &Target, params: &rx::Params, a: &RxArgs) 
                 })
                 .map_err(io)?;
             }
-            if block.tracker.gaps > 0 || block.tracker.overrun_flags > 0 {
+            if block.tracker.eventful() {
                 eprintln!("  {} ksps: {}", r.ksps, block.tracker.text());
             }
             let buf = block.samples;
