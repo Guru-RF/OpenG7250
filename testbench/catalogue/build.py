@@ -209,10 +209,10 @@ OVERRIDES: dict[str, dict] = {
     "T-A1-58": {"target": "emulator", "also": ["host"], "needs": ["ctrl.set"],
                 "notes": ["on the reference model with --f1 open: both installs; the controller part is a part there (no controller)"]},
     "T-A1-54": {"target": "host", "also": ["emulator"], "pending": [], "needs": [],
-                "notes": ["not for r1.0 (0114, fw 8 Dec: no installer image in r1.0; the row belongs to the release with the installer): a skip on the emulator and the radio; the reference model with --f1 open judges it", "reference model with --f1 open; the 59 case (forward power above P_rf_off) is a part: no RF in the model's "
+                "notes": ["reference model with --f1 open; the 59 case (forward power above P_rf_off) is a part: no RF in the model's "
                           "installer path"]},
     "T-A1-55": {"target": "host", "also": ["emulator"], "needs": [],
-                "notes": ["not for r1.0 (0114, fw 8 Dec: no installer image in r1.0; the row belongs to the release with the installer): a skip on the emulator and the radio; the reference model with --f1 open judges it", "reference model with --f1 open"]},
+                "notes": ["reference model with --f1 open"]},
     "T-A1-61": {"target": "host", "also": ["emulator"], "pending": [],
                 "notes": ["the gate-closed half on the emulator or the model without --f1 open, the gate-open half on the model "
                           "with --f1 open"]},
@@ -621,6 +621,13 @@ UNCOVERED = [
 # Needs the body requires (ctx.need) that the rules above do not give (openg7250, 8 Dec: emu's runner c2bd6488 sends a
 # row whose also names the emulator when the endpoint offers all its needs, so every need must be declared, or the
 # row would run half-judged there). unit/test_emulator_also_needs.py checks the rows against their bodies.
+# The installer rows: no installer image in r1.0 (0114; fw, 8 Dec 2026), they belong to the release with the installer
+# (openg7250, 8 Dec: the same note on all five; T-A1-61 holds for r1.0). T-A1-54 and -55 skip off the model in their
+# bodies (t_installer.gate_open later); the others have no emulator also.
+LATER_RELEASE = ("T-A1-52", "T-A1-54", "T-A1-55", "T-A1-60", "T-A1-62")
+LATER_NOTE = ("not for r1.0 (0114, fw 8 Dec: no installer image in r1.0; the row belongs to the release with the "
+              "installer): a skip on the emulator and the radio; the reference model with --f1 open judges it")
+
 NEEDS_ADD = {
     "T-A1-29": ["rf.log"],
     "T-A1-107": ["build.prf3", "cal.plant", "power.cycle"],
@@ -694,6 +701,8 @@ def main() -> int:
             else:
                 c[k] = v
         c["needs"] = c["needs"] + [n for n in NEEDS_ADD.get(t["id"], []) if n not in c["needs"]]
+        if t["id"] in LATER_RELEASE:
+            c["notes"] = c["notes"] + [LATER_NOTE]
         if t["id"] in RFLOG_ALSO and "emulator" not in c["also"]:
             c["also"] = c["also"] + ["emulator"]
         if t["id"] in COVERS:

@@ -1116,7 +1116,9 @@
    "needs": [],
    "pending": [],
    "tx_part": true,
-   "notes": []
+   "notes": [
+    "not for r1.0 (0114, fw 8 Dec: no installer image in r1.0; the row belongs to the release with the installer): a skip on the emulator and the radio; the reference model with --f1 open judges it"
+   ]
   },
   {
    "id": "T-A1-53",
@@ -1156,8 +1158,8 @@
    "tx_part": false,
    "notes": [
     "spec marks it reference model; emulator only with the fixtures",
-    "not for r1.0 (0114, fw 8 Dec: no installer image in r1.0; the row belongs to the release with the installer): a skip on the emulator and the radio; the reference model with --f1 open judges it",
-    "reference model with --f1 open; the 59 case (forward power above P_rf_off) is a part: no RF in the model's installer path"
+    "reference model with --f1 open; the 59 case (forward power above P_rf_off) is a part: no RF in the model's installer path",
+    "not for r1.0 (0114, fw 8 Dec: no installer image in r1.0; the row belongs to the release with the installer): a skip on the emulator and the radio; the reference model with --f1 open judges it"
    ]
   },
   {
@@ -1179,8 +1181,8 @@
    "tx_part": false,
    "notes": [
     "spec marks it reference model; emulator only with the fixtures",
-    "not for r1.0 (0114, fw 8 Dec: no installer image in r1.0; the row belongs to the release with the installer): a skip on the emulator and the radio; the reference model with --f1 open judges it",
-    "reference model with --f1 open"
+    "reference model with --f1 open",
+    "not for r1.0 (0114, fw 8 Dec: no installer image in r1.0; the row belongs to the release with the installer): a skip on the emulator and the radio; the reference model with --f1 open judges it"
    ]
   },
   {
@@ -1316,7 +1318,8 @@
    "tx_part": true,
    "notes": [
     "spec marks it reference model; emulator only with the fixtures",
-    "only where the F1 gate (P-SYS-5) is open: the reference model with --f1 open; the stretched erase is flash.delay there"
+    "only where the F1 gate (P-SYS-5) is open: the reference model with --f1 open; the stretched erase is flash.delay there",
+    "not for r1.0 (0114, fw 8 Dec: no installer image in r1.0; the row belongs to the release with the installer): a skip on the emulator and the radio; the reference model with --f1 open judges it"
    ],
    "timeout_s": 2000
   },
@@ -1367,7 +1370,8 @@
    "tx_part": false,
    "notes": [
     "spec marks it reference model; emulator only with the fixtures",
-    "only where the F1 gate (P-SYS-5) is open: the reference model with --f1 open"
+    "only where the F1 gate (P-SYS-5) is open: the reference model with --f1 open",
+    "not for r1.0 (0114, fw 8 Dec: no installer image in r1.0; the row belongs to the release with the installer): a skip on the emulator and the radio; the reference model with --f1 open judges it"
    ],
    "timeout_s": 900
   },
