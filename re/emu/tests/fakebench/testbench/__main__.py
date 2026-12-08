@@ -24,6 +24,7 @@ of the runner itself against firmware-tests/bench/net_test.c:
   T-EMU-78  cpu.fault on_write (before, after, one STRD or two STRs, count) and next_boot (on_write, in_us, kept
             over a reset); in tests/fakebench/cpu-fault.json
   T-EMU-79  ram.cut: a watchdog reset that keeps RAM after the n-th store into a range reached it, or without it (drop)
+  T-EMU-80  a target host row with "emulator" in also and no needs runs (T-EMU-81: one whose need is not offered skips)
 """
 import argparse
 import json
@@ -120,6 +121,10 @@ def run_test(tid, ep):
     if tid == "T-EMU-01":
         d, src = echo(ep, 0, c, b"ping-0")
         return [check("echo", d == b"ping-0", repr(d)), check("from connect[1024]", src == addr(c), str(src))]
+    if tid == "T-EMU-80":
+        # a host-target row whose also names the emulator, no needs: the runner sends it (2026-12-08)
+        d, src = echo(ep, 0, c, b"ping-80")
+        return [check("a target host row with the emulator in also runs here: echo", d == b"ping-80", repr(d))]
     if tid == "T-EMU-02":
         d, src = echo(ep, 2, c, b"ping-out")
         out = [check("echo outside host", d == b"ping-out", repr(d))]

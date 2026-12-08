@@ -189,6 +189,34 @@
    ]
   },
   {
+   "id": "T-EMU-80",
+   "title": "a host-target test whose also names the emulator is sent when the runner offers all its needs (none here)",
+   "reqs": [
+    "runner"
+   ],
+   "target": "host",
+   "also": [
+    "emulator"
+   ],
+   "scope": "v1.0"
+  },
+  {
+   "id": "T-EMU-81",
+   "title": "a needs-radio test whose also names the emulator but needs a fixture the runner never offers skips for that fixture",
+   "reqs": [
+    "runner"
+   ],
+   "target": "needs-radio",
+   "also": [
+    "host",
+    "emulator"
+   ],
+   "scope": "v1.0",
+   "needs": [
+    "never.offered"
+   ]
+  },
+  {
    "id": "T-EMU-17",
    "title": "net.log, key.log and the link event (format v1.6)",
    "reqs": [

@@ -41,9 +41,11 @@ self-check program `net_test` is linked at 0x08020000.
 
 Per test (or once per list with `"boot": "per-list"`):
 
-1. Skip without booting: `target` `host` or `needs-radio`, a `scope` other than
-   the one selected, or a `needs` fixture the runner does not offer
-   (`fixture:<name>`).
+1. Skip without booting: `target` `host` or `needs-radio` (unless the row's
+   `also` names the emulator: since 2026-12-08 such a row runs here when the
+   runner offers all its needs; lane/mklist.py copies `also` from the bench's
+   catalogue), a `scope` other than the one selected, or a `needs` fixture the
+   runner does not offer (`fixture:<name>`).
 2. Boot the image on the Main platform with the generic models only (DMA,
    DMAMUX, USART2, ADC, MDMA, PA plant, GPIOE + FPGA at the his/80 rate, SPI6 +
    BDMA + DMAMUX2, CH394, IWDG + reset flags, PWR, DBGMCU, EEPROM and I2C

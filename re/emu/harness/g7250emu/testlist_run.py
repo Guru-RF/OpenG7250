@@ -491,9 +491,12 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
 
     for t in spec.get("tests", []):
         t = dict(defaults, **t)
-        if t.get("target") == "host":
+        # a host or needs-radio row whose also names the emulator (2026-12-08, tb) runs here when the endpoint
+        # offers all its needs (the needs check below); without it, it is skipped for its target as before
+        also_emu = "emulator" in (t.get("also") or [])
+        if t.get("target") == "host" and not also_emu:
             skip(t, "target:host"); continue
-        if t.get("target") == "needs-radio":
+        if t.get("target") == "needs-radio" and not also_emu:
             skip(t, "target:needs-radio"); continue
         if t.get("scope", "v1.0") != scope:
             skip(t, "scope:%s" % t.get("scope")); continue

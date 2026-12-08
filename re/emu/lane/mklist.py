@@ -111,6 +111,25 @@ def add_extra(d, tbdir, modules=EXTRA_MODULES):
     return added
 
 
+def add_also(d, tbdir):
+    """(2026-12-08, tb through the coordinator) Each listed test whose target is not the emulator gets its catalogue
+    row's `also` (the bench's list output leaves it out), so the runner takes a host or needs-radio row whose `also`
+    names the emulator when the endpoint offers all its needs. Returns the ids so marked."""
+    p = os.path.join(tbdir, "catalogue", "catalogue.json")
+    if not os.path.isfile(p):
+        return []
+    c = json.load(open(p))
+    rows = {r.get("id"): r for r in (c.get("tests", []) if isinstance(c, dict) else c)}
+    marked = []
+    for t in d["tests"]:
+        also = (rows.get(t["id"]) or {}).get("also") or []
+        if t.get("target") != "emulator" and also:
+            t["also"] = list(also)
+            if "emulator" in also:
+                marked.append(t["id"])
+    return marked
+
+
 PART_MODE = {"quiet": "quiet host", "soft": "quiet soft"}
 TIMING = os.path.join(os.path.dirname(os.path.abspath(__file__)), "timing_tests.json")
 
@@ -220,6 +239,9 @@ def main():
     added = add_extra(d, tbdir)
     if added:
         print("added %d tests the catalogue lacks (%s): %s" % (len(added), ", ".join(EXTRA_MODULES), " ".join(added)))
+    also = add_also(d, tbdir)
+    if also:
+        print("%d tests of another target with the emulator in also (run when their needs are offered)" % len(also))
     if ids:
         d["tests"] = [t for t in d["tests"] if t["id"] in ids]
     mark_cpu_fault(d)
