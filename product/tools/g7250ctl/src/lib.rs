@@ -9,6 +9,7 @@
 compile_error!("the live-tests feature is for test builds only; it is never part of a release build");
 
 pub mod args;
+pub mod bench;
 pub mod calset;
 pub mod caps;
 pub mod discover;

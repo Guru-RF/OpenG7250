@@ -116,6 +116,8 @@ struct Radio {
     log_after: Option<Vec<&'static str>>,
     /// Lose the reply to ROLLBACK, as `drop_activate_reply`.
     drop_rollback_reply: bool,
+    /// Lose the reply to RESTART, as `drop_activate_reply`.
+    drop_restart_reply: bool,
     log: Vec<String>,
     old:([u8; 4], u8),
     seen: Vec<Seen>,
@@ -186,7 +188,19 @@ fn handle(r: &mut Radio, stored: &mut Stored, from: SocketAddr, d: &[u8]) -> Opt
             r.challenges.insert(from, ch);
             reply_of(0, &ch)
         }
-        0x13 => reply_of(0, &[]),
+        0x12 | 0x13 => reply_of(0, &[]),
+        0x24 => {
+            r.uptime = r.reset_uptime;
+            r.reset_cause = 2;
+            reset_log(r, "restart: restart");
+            if r.drop_restart_reply {
+                r.drop_restart_reply = false;
+                stored.clear();
+                r.challenges.clear();
+                return None;
+            }
+            reply_of(0, &[])
+        }
         0x30 => {
             let first = u32::from_be_bytes(payload[..4].try_into().unwrap()) as usize;
             let p: Vec<u8> = r.log.iter().enumerate().skip(first).flat_map(|(i, t)| log_entry(i as u32, 0, t)).collect();
@@ -729,4 +743,179 @@ fn update_status_is_read_without_authentication() {
     assert_eq!((s.state, s.received, s.count), (0, 0, 0));
     assert_eq!(cmds(&st), vec![0x45]);
     assert!(st.lock().unwrap().seen[0].raw[7] & 1 == 0);
+}
+
+// `g7250ctl bench` (T-A1-93): the bench's template `g7250ctl bench {ip}:{port} --secret-file
+// {secret} {args}`, run as the binary; the last stdout line is the JSON object.
+
+fn secret_file(tag: &str, value: &[u8; 32]) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("g7250ctl-bench-{}-{tag}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("secret.hex");
+    std::fs::write(&p, value.iter().map(|b| format!("{b:02x}")).collect::<String>()).unwrap();
+    p
+}
+
+/// Runs `g7250ctl --interval 30 bench ADDR --secret-file F ARGS`: exit code and the parsed last line.
+fn bench(addr: SocketAddr, tag: &str, args: &[&str]) -> (i32, g7250ctl::json::Value) {
+    let f = secret_file(tag, &SECRET);
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_g7250ctl"))
+        .args(["--interval", "30", "bench", &addr.to_string(), "--secret-file"])
+        .arg(&f)
+        .args(args)
+        .env_remove(g7250ctl::secret::ENV)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let last = text.lines().last().unwrap_or_else(|| panic!("no stdout; stderr: {}", String::from_utf8_lossy(&out.stderr)));
+    (out.status.code().unwrap(), g7250ctl::json::parse(last).unwrap_or_else(|e| panic!("{e}: {last}")))
+}
+
+fn field<'a>(v: &'a g7250ctl::json::Value, k: &str) -> &'a g7250ctl::json::Value {
+    v.get(k).unwrap_or_else(|| panic!("no {k} in {}", v.write()))
+}
+
+/// The (command, id) of every request the JSON line lists.
+fn listed(v: &g7250ctl::json::Value) -> Vec<(String, i64)> {
+    let g7250ctl::json::Value::Arr(a) = field(v, "requests") else { panic!() };
+    a.iter().map(|r| (field(r, "command").str().unwrap().to_string(), field(r, "id").int().unwrap())).collect()
+}
+
+#[test]
+fn bench_identify_is_one_request_with_its_id() {
+    let (addr, st) = start(radio(1));
+    let (code, v) = bench(addr, "identify", &["IDENTIFY"]);
+    assert_eq!(code, 0, "{}", v.write());
+    assert_eq!(field(&v, "command").str(), Some("IDENTIFY"));
+    assert_eq!(field(&v, "status").int(), Some(0));
+    assert_eq!(field(&v, "retransmits").int(), Some(0));
+    let g = st.lock().unwrap();
+    assert_eq!(g.seen.len(), 1);
+    assert_eq!(field(&v, "ids").write(), format!("[{}]", u32::from_be_bytes(g.seen[0].id)));
+    assert!(v.get("reset_done").is_none() && v.get("refused").is_none());
+}
+
+#[test]
+fn bench_refuses_a_command_without_its_payload_before_sending() {
+    let (addr, st) = start(radio(1));
+    let (code, v) = bench(addr, "nopayload", &["switch_level"]);
+    assert_eq!(code, g7250ctl::exit::USAGE as i32);
+    assert_eq!(field(&v, "command").str(), Some("SWITCH_LEVEL"));
+    assert!(field(&v, "error").str().unwrap().contains("--payload"));
+    let (code, _) = bench(addr, "unknown", &["NO_SUCH_COMMAND"]);
+    assert_eq!(code, g7250ctl::exit::USAGE as i32);
+    assert!(st.lock().unwrap().seen.is_empty());
+}
+
+#[test]
+fn bench_restart_reports_the_reset_from_identify() {
+    let (addr, st) = start(radio(1));
+    let (code, v) = bench(addr, "restart", &["RESTART"]);
+    assert_eq!(code, 0, "{}", v.write());
+    assert_eq!(field(&v, "status").int(), Some(0));
+    assert_eq!(field(field(&v, "reset_done"), "how").str(), Some("identify"));
+    let l = listed(&v);
+    assert_eq!(l.iter().map(|x| x.0.as_str()).take(3).collect::<Vec<_>>(), ["IDENTIFY", "GET_CHALLENGE", "RESTART"]);
+    assert_eq!(l.last().unwrap().0, "IDENTIFY", "the restart read back");
+    // Every request its own id.
+    let mut ids: Vec<i64> = l.iter().map(|x| x.1).collect();
+    ids.dedup();
+    assert_eq!(ids.len(), l.len());
+    assert!(!cmds(&st).contains(&0x13), "the reset ends the session");
+}
+
+#[test]
+fn bench_restart_with_its_reply_lost_reports_the_reset_from_the_log() {
+    let (addr, st) = start(Radio { drop_restart_reply: true, ..radio(1) });
+    let (code, v) = bench(addr, "restart-lost", &["RESTART"]);
+    assert_eq!(code, 0, "{}", v.write());
+    assert_eq!(field(&v, "status").write(), "null", "no reply to the request itself");
+    assert_eq!(field(field(&v, "reset_done"), "how").str(), Some("log"));
+    assert!(field(&v, "retransmits").int().unwrap() >= 1);
+    let g = st.lock().unwrap();
+    let restarts: Vec<&Seen> = g.seen.iter().filter(|s| s.cmd == 0x24).collect();
+    assert!(restarts.len() >= 2 && restarts.iter().all(|s| s.raw == restarts[0].raw), "retransmitted as the same datagram, never with a new challenge");
+    assert!(!g.seen.iter().any(|s| s.payload.is_empty() && s.cmd == 0x24 && s.id != restarts[0].id));
+    let ch = g.seen.iter().filter(|s| s.cmd == 0x10).count();
+    assert_eq!(ch, 1, "one challenge");
+}
+
+#[test]
+fn bench_change_secret_sends_the_masked_secret_with_one_challenge() {
+    let (addr, st) = start(radio(1));
+    let new = [0x33u8; 32];
+    let nf = secret_file("new", &new);
+    let (code, v) = bench(addr, "change", &["CHANGE_SECRET", "--new-secret-file", nf.to_str().unwrap()]);
+    assert_eq!(code, 0, "{}", v.write());
+    let g = st.lock().unwrap();
+    let i = g.seen.iter().position(|s| s.cmd == 0x12).unwrap();
+    assert_eq!(g.seen[i - 1].cmd, 0x10);
+    let ch: [u8; 16] = [1; 16]; // the fake radio's first challenge
+    let pad = hmac(&SECRET, &[b"G7NS", &ch]);
+    let want: Vec<u8> = new.iter().zip(pad).map(|(a, b)| a ^ b).collect();
+    assert_eq!(g.seen[i].payload, want);
+    assert!(g.seen[i].auth_ok);
+    assert_eq!(g.seen.last().unwrap().cmd, 0x13, "the session ended");
+}
+
+#[test]
+fn bench_update_reports_the_ids_and_the_reset() {
+    let img = image(1300);
+    let (addr, st) = start(Radio { verify_fails: 1, ..radio(1) });
+    let dir = secret_file("upd", &SECRET).parent().unwrap().to_path_buf();
+    let a = dir.join("a.g7pk");
+    let b = dir.join("b.g7pk");
+    std::fs::write(&a, package([1, 1, 0, 9], 1, &img)).unwrap();
+    std::fs::write(&b, package([1, 1, 0, 9], 2, &img)).unwrap();
+    let (code, v) = bench(addr, "upd", &["update", a.to_str().unwrap(), b.to_str().unwrap()]);
+    assert_eq!(code, 0, "{}", v.write());
+    assert_eq!(field(&v, "command").str(), Some("update"));
+    assert_eq!(field(&v, "status").int(), Some(0));
+    assert_eq!(field(field(&v, "reset_done"), "how").str(), Some("identify"));
+    // Every block twice (the 55 to the first verify), in order, each with a new id.
+    let blocks = blocks(&st);
+    assert_eq!(blocks.iter().map(|b| b.0).collect::<Vec<_>>(), [0, 1, 2, 0, 1, 2]);
+    let l = listed(&v);
+    let block_ids: Vec<i64> = l.iter().filter(|x| x.0 == "UPDATE_BLOCK").map(|x| x.1).collect();
+    assert_eq!(block_ids, blocks.iter().map(|b| u32::from_be_bytes(b.1) as i64).collect::<Vec<_>>());
+    let mut all: Vec<i64> = l.iter().map(|x| x.1).collect();
+    all.sort();
+    all.dedup();
+    assert_eq!(all.len(), l.len(), "a new id for every request");
+    assert_eq!(st.lock().unwrap().running_slot, 2, "the package for the slot not running");
+}
+
+#[test]
+fn bench_update_with_the_activation_reply_lost_reports_the_reset_from_the_log() {
+    let img = image(700);
+    let (addr, _st) = start(Radio { drop_activate_reply: true, ..radio(1) });
+    let dir = secret_file("updlost", &SECRET).parent().unwrap().to_path_buf();
+    let b = dir.join("b.g7pk");
+    std::fs::write(&b, package([1, 1, 0, 9], 2, &img)).unwrap();
+    let (code, v) = bench(addr, "updlost", &["update", b.to_str().unwrap()]);
+    assert_eq!(code, 0, "{}", v.write());
+    assert_eq!(field(field(&v, "reset_done"), "how").str(), Some("log"));
+    assert_eq!(field(&v, "status").write(), "null");
+}
+
+#[test]
+fn bench_update_refuses_a_bad_package_file_before_update_begin() {
+    let img = image(700);
+    let (addr, st) = start(radio(1));
+    let dir = secret_file("updbad", &SECRET).parent().unwrap().to_path_buf();
+    let mut bad = package([1, 1, 0, 9], 2, &img);
+    bad[60] ^= 0xFF;
+    let b = dir.join("bad.g7pk");
+    std::fs::write(&b, bad).unwrap();
+    let (code, v) = bench(addr, "updbad", &["update", b.to_str().unwrap()]);
+    assert_eq!(code, g7250ctl::exit::ERROR as i32);
+    assert!(field(field(&v, "refused"), "reason").str().unwrap().contains("SHA-256"), "{}", v.write());
+    assert_eq!(field(&v, "ids").write(), "[]");
+    // The wrong slot only: refused after IDENTIFY, before UPDATE_BEGIN.
+    let a = dir.join("a.g7pk");
+    std::fs::write(&a, package([1, 1, 0, 9], 1, &img)).unwrap();
+    let (code, v) = bench(addr, "updbad", &["update", a.to_str().unwrap()]);
+    assert_ne!(code, 0);
+    assert!(v.get("refused").is_some(), "{}", v.write());
+    assert_eq!(cmds(&st), vec![0x01]);
 }

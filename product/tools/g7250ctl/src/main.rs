@@ -2,6 +2,7 @@
 // Copyright (C) 2026 ON8ST
 //! `g7250ctl` command line. See README.md.
 
+mod cli_bench;
 mod cli_cal;
 mod cli_check;
 mod cli_measure;
@@ -226,6 +227,14 @@ enum Cmd {
         #[command(subcommand)]
         op: cli_measure::MeasureCmd,
     },
+    /// For a test bench (T-A1-93, the reference model): send one command of Table A1-2 by name,
+    /// or run the update flow, without a question; the last stdout line is one JSON object:
+    /// command, status (the reply's; null if none), ids (every request id used), retransmits,
+    /// requests, reset_done {how: identify|log} for RESTART, FACTORY_RESET, UPDATE_ACTIVATE,
+    /// ROLLBACK and update, refused {reason} for a package file refused before UPDATE_BEGIN, and
+    /// error. A write that may hold a write session is followed by END_WRITE_SESSION.
+    #[command(after_help = "Examples:\n  g7250ctl bench HOST:PORT --secret-file F IDENTIFY\n  g7250ctl bench HOST:PORT --secret-file F RESTART\n  g7250ctl bench HOST:PORT --secret-file F SWITCH_LEVEL --payload 01\n  g7250ctl bench HOST:PORT --secret-file F CHANGE_SECRET --new-secret-file F2\n  g7250ctl bench HOST:PORT --secret-file F update b.g7pk")]
+    Bench(cli_bench::BenchArgs),
 }
 
 #[derive(Subcommand)]
@@ -403,6 +412,7 @@ fn run(cli: &Cli, policy: Policy) -> Outcome {
         }
         Cmd::Capture { map, test, scopes, time_unit, into, out } => capture(map, test, scopes, time_unit, into.as_deref(), out),
         Cmd::Report(a) => cli_report::run(cli.json, policy, a),
+        Cmd::Bench(a) => cli_bench::run(policy, a),
         Cmd::Calibration { op: CalibrationOp::Get { addr } } => {
             let (mut c, to) = open(policy, addr)?;
             let cal = reads::get_calibration(&mut c, to).map_err(fail)?;

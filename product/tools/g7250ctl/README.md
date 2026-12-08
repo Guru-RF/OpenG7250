@@ -291,6 +291,45 @@ slot (T-A1-68), and a `rollback` to it does the same (T-A1-84, T-A1-89). The lay
 product/firmware/docs/memory-layout.md ("Images") and crates/layout/src/header.rs, both at
 b1b1abe. It was run on emu's instance for PLAN item 17.
 
+### `bench`: one command per run, for tb (T-A1-93)
+
+The bench's template, with `{port}` the model's management port and `{secret}` a file holding the
+secret in hex:
+
+```sh
+g7250ctl bench {ip}:{port} --secret-file {secret} {args}
+```
+
+`{args}` is a Table A1-2 name (any case) with its options, or `update` with the package
+file(s): `IDENTIFY`, `RESTART`, `SWITCH_LEVEL --payload 01`, `CHANGE_SECRET --new-secret-file
+F2`, `update b.g7pk`. `--payload HEX` gives the request payload of Annex M. It is needed for
+every command that carries one, except `READ_LOG` (from 0), `UPDATE_ACTIVATE` (permanent 0) and
+`SET_FIRST_SECRET` (the `{secret}` file's secret). `CHANGE_SECRET` sends the new secret masked
+(A1.10). Global options such as `--interval` and `--local-port` go before `bench`. Nothing
+asks a question.
+
+The last stdout line is one JSON object:
+- `command`: the Table A1-2 name, or `update`.
+- `status`: the reply's status, or `null` when no reply came. For `update` it is the status of
+  `UPDATE_ACTIVATE`, or of the reply that ended the flow.
+- `ids`: every request id the run used, in order. `requests` lists the same requests with their
+  command, sends and status.
+- `retransmits`: the total retransmissions.
+- `reset_done`, for `RESTART`, `FACTORY_RESET`, `UPDATE_ACTIVATE`, `ROLLBACK` and `update`:
+  - `{"how": "identify"}`: the reply came and `IDENTIFY` then showed the restart.
+  - `{"how": "log"}`: the reply was lost, and `IDENTIFY` and the log showed that the request ran
+    (A1.4 "Requests that end in a reset"; `status` is then `null`, and the 33 to the
+    retransmission is in `requests`).
+  - `null`: neither showed it.
+- `refused`, for `update` only: `{"reason": ...}` when a package file was refused before
+  `UPDATE_BEGIN`. That is a bad file (nothing sent) or no package for the slot not running
+  (after `IDENTIFY`).
+- `error`: set when the run did not end with status 0.
+
+Each authenticated request takes its own challenge. A write that may hold a write session is
+followed by `END_WRITE_SESSION`, so the next run (another port) does not meet 35. The exit code
+is the one below.
+
 ## Exit codes
 
 | Code | Meaning |

@@ -138,11 +138,24 @@ impl From<io::Error> for Error {
     }
 }
 
+/// One request as it went out, for a caller that reports what it sent (`bench`, T-A1-93).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sent {
+    pub code: u16,
+    pub id: u32,
+    /// How many times the datagram was sent: 1 + its retransmissions.
+    pub sends: u32,
+    /// The reply's status, or `None` when no reply came.
+    pub status: Option<u16>,
+}
+
 /// A management client: one UDP socket and the request-id counter.
 pub struct Client {
     sock: UdpSocket,
     next_id: u32,
     pub policy: Policy,
+    /// When `Some`, every request is appended here as it ends (off by default).
+    pub record: Option<Vec<Sent>>,
 }
 
 fn random_u32() -> u32 {
@@ -165,7 +178,7 @@ impl Client {
 
     pub fn with_socket(sock: UdpSocket) -> io::Result<Client> {
         sock.set_broadcast(true)?;
-        Ok(Client { sock, next_id: random_u32(), policy: Policy::default() })
+        Ok(Client { sock, next_id: random_u32(), policy: Policy::default(), record: None })
     }
 
     pub fn socket(&self) -> &UdpSocket {
@@ -242,6 +255,15 @@ impl Client {
     }
 
     fn exchange_code(&mut self, to: SocketAddr, code: u16, id: u32, dgram: &[u8], sends: u32) -> Result<Option<Answer>, Error> {
+        let r = self.exchange_loop(to, code, id, dgram, sends);
+        if let (Some(rec), Ok(a)) = (self.record.as_mut(), &r) {
+            let (sends, status) = a.as_ref().map_or((sends, None), |a| (a.sends, Some(a.status_code)));
+            rec.push(Sent { code, id, sends, status });
+        }
+        r
+    }
+
+    fn exchange_loop(&mut self, to: SocketAddr, code: u16, id: u32, dgram: &[u8], sends: u32) -> Result<Option<Answer>, Error> {
         let mut buf = [0u8; 2048];
         for n in 1..=sends {
             self.sock.send_to(dgram, to)?;
