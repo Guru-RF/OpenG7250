@@ -2107,7 +2107,10 @@
    "scope": "v1.0",
    "target": "host",
    "also": [],
-   "needs": [],
+   "needs": [
+    "net.log",
+    "net.drop"
+   ],
    "pending": [],
    "tx_part": false,
    "notes": [

@@ -616,6 +616,7 @@ NEEDS_ADD = {
     "T-A1-106": ["hw.observe"],
     "T-A1-10": ["eth.log", "ip.conflict", "power.cycle"],
     "T-A1-56": ["flash.log"],
+    "T-A1-93": ["net.log", "net.drop"],
     "T-A3-64": ["pa.detector", "pa.observe"],
     "T-A3-65": ["power.cycle"],
     "T-A3-66": ["power.cycle"],
