@@ -1,6 +1,7 @@
 # The first radio days: what each step must produce and what it unlocks (PLAN 18 prep)
 
-- Status: analysis, 2026-12-06. A checklist from the spec's side; it changes nothing normative.
+- Status: analysis, 2026-12-06; brought up to ctl's dry check of 2026-12-08 (ctl/main 5fdd8ad
+  against spec/draft 4211d99). A checklist from the spec's side; it changes nothing normative.
   It covers every Annex P value and every HIS radio check the first radio days must produce,
   in the order ctl's RUNBOOK runs them. For each step it names what the step produces and what
   that unlocks: test ids, decisions and gates. Where the RUNBOOK and the spec's side differ, or
@@ -14,9 +15,10 @@
   - `analysis/his-questions-transmit-2026-11-30.md`: the HIS 85 radio checks;
   - the cleared HIS at his 13c95b3: HIS 90 "Open points that need the real radio" and its F1
     order, HIS 85 "Open", HIS 80 "Open".
-- The RUNBOOK: g7250ctl's `RUNBOOK.md` on ctl/main c7e48e4, "The radio day, end to end", as
-  ctl sent its step order on 2026-12-06. This session's own read of the file was refused by the
-  permission gate, so the order here is ctl's text, not a reading of the file.
+- The RUNBOOK: g7250ctl's `RUNBOOK.md` on ctl/main 5fdd8ad, "The radio day, end to end", and
+  the commands and options of g7250ctl at that commit, as ctl's dry check of this checklist
+  reported them (2026-12-08; every command and option named here exists there). The order and
+  the command lines here are ctl's text, not this session's reading of the file.
 
 ## 1. Before the first radio day (outside the RUNBOOK)
 
@@ -42,7 +44,7 @@ key or CAT transmit outside the keyed stage. `net-check` must say a P2 session c
 
 | Step | What (protocol) | Produces (Annex P / HIS) | Must hold first | Unlocks |
 |------|-----------------|--------------------------|-----------------|---------|
-| 0 | Preflight, `info`, `logs`, the starting set saved | the unit's state at the start; CH394 CHIPV and MAC (F2-Q2/Q3; on a second unit too) | B5 and the day's build flashed | P-NET-2, the MAC uniqueness on two units (0117's fallback stays in force either way) |
+| 0 | Preflight, `info`, `logs`, the starting set saved | the unit's state at the start; the MAC (F2-Q3; `info`, on a second unit too). The CH394 CHIPV (F2-Q2) is not read here: no command shows it; it is read in B6 (4.4) | B5 and the day's build flashed | P-NET-2, the MAC uniqueness on two units (0117's fallback stays in force either way) |
 | 0a | First power-up check (`check`) | the safe state after the start; `tx` bit 4 = 0 | — | — |
 | 1 | P-RX-2 capture on the factory firmware (1.1; HIS-02, F4-Q1 to Q5); out of the RUNBOOK's scope | the frame bytes and the bus timing | logic-analyser probes passive; the signal-generator rule | step 2 |
 | 1a | Capture including transmit on the factory firmware (protocols 1.4; HIS 90 HIS-02; ON8ST's go, 2026-12-06): keyed through the controller, its lowest power, into a dummy load | hardware facts only, to the RE side for the HIS through the gate: the transmit enable bits and the offset-19 word (P-TX-1), which T/R line is SEND, the chain B TX bits, PA10's effect | step 1's probes; 0.2's bench rules | once in the cleared HIS: E-PINS and P-TX-1, so the measurement build can key (with 3b); the freeze rule's P-TX-1 |
@@ -50,17 +52,17 @@ key or CAT transmit outside the keyed stage. `net-check` must say a P2 session c
 | 2a | DDC0 rate and receive level (T-B6-08) | P-SEN-5 per frequency range (ctl's form, O6) | P-RX-2 | T-B6-08 per offered rate; P-SEN-5 for level 2 only (not in the freeze rule) |
 | 3 | P-SEN-1 supply constant *c* (2.2) | the supply part of **P-SEN-1** (the file is completed in step 11) | — | the supply readings (`SENSOR_VALID` for supply once the set holds P-SEN-1) |
 | 3a | Dry run of the keyed steps (no key) | the bench sequence checked | — | — |
-| 3b | **Unkeyed RF-path checks (0.7)** with `RF_PATH_TEST` 0x0071 (0125): the filter check per bit, the settle check, the data file | the TX low-pass filter bit per band (0.7-1), the relay settle times (0.7-2), the provisional **P-RF-1 to P-RF-3** of the measurement build (0123) | measurement build, flag cleared, no P2 session; nothing on the rear SEND, TUNER and ALC contacts | fw builds the values in and the build is flashed again. That build keys on the radio (0123); a band with no confirmed bit stays not keyable. The T-B10 measurement-build route on the radio (`analysis/m4-test-needs.md` section 6). **Gate: no keyed step before this one** |
-| 3c | **The keying build** (not a RUNBOOK step yet; protocols 0.1 "Builds and flashes"): fw builds 3b's values and the HIS pin facts (E-PINS, P-TX-1, from 1a through the cleared HIS) into one measurement build, flashed; one build if the HIS is in before 3b's reflash | a measurement build that can key | 3b passed; E-PINS and P-TX-1 in the cleared HIS | step 4, with the gates below. Without it the 3b build keys nothing (`safety::keyseq`) |
-| — | Before the first key (not a RUNBOOK step; see 4.2) | P-SYS-1 shown or mitigated (0093); ON8ST's go for keying (E-GO); the HIS pin facts (E-PINS) | B2, B6; 4.3 | step 4 |
-| 4 | P-PWR-5 bias (6.1), keyed, zero DUC I&Q (0124), keyed by `measure pwr --key --amplitude 0 --section 6.1` (2 s keys; not tb's bench) | **P-PWR-5** (unit); written between keyed steps with `calibration add` (0112) | the 5 W cap; 0.2's bench rules | the bias in the measurement build (0112); then every keyed step with RF |
-| 5 | P-SEN-3 leakage (4), keyed, zero DUC I&Q, keyed by `measure pwr --key --amplitude 0 --section 4.1` (up to 10 s per key; not tb's bench) | **P-SEN-3** (threshold, `t_blank`) | P-PWR-5; at or below the build's `P_rf_off` in mode 0 (0119) | the "RF while not keyed" check with a real threshold (A3.9a item 6) |
+| 3b | **Unkeyed RF-path checks (0.7)** with `RF_PATH_TEST` 0x0071 (0125): the filter check per bit, the settle check, the data file | the TX low-pass filter bit per band (0.7-1), the relay settle times (0.7-2), the provisional **P-RF-1 to P-RF-3** of the measurement build (0123) | measurement build, flag cleared, no P2 session; nothing on the rear TUNER and ALC contacts, and on SEND only the passive probe of 1 MΩ or more of 0.7 step 6 (`measure rfpath --step send`; 0127) | fw builds the values in and the build is flashed again. That build keys on the radio (0123); a band with no confirmed bit stays not keyable. The T-B10 measurement-build route on the radio (`analysis/m4-test-needs.md` section 6). **Gate: no keyed step before this one** |
+| 3c | **The keying build** (RUNBOOK step 3c, with `preflight --flash-before` and `--flash-after`; protocols 0.1 "Builds and flashes"): fw builds 3b's values and the HIS pin facts (E-PINS, P-TX-1, from 1a through the cleared HIS) into one measurement build, flashed; one build if the HIS is in before 3b's reflash | a measurement build that can key | 3b passed; E-PINS and P-TX-1 in the cleared HIS | step 4, with the gates below. Without it the 3b build keys nothing (`safety::keyseq`) |
+| — | Before the first key (RUNBOOK step 3c names these before step 4; 4.2) | P-SYS-1 shown or mitigated (0093); ON8ST's go for keying (E-GO); the HIS pin facts (E-PINS) | B2, B6; 4.3 | step 4 |
+| 4 | P-PWR-5 bias (6.1), keyed, zero DUC I&Q (0124), keyed by `measure pwr --key --measurement --amplitude 0 --section 6.1 --key-ms 2000`, with one `--drive` at the cap (2 s keys; not tb's bench); logged with `measure pwr5-file` | **P-PWR-5** (unit); written between keyed steps with `calibration add` (0112) | the 5 W cap; 0.2's bench rules | the bias in the measurement build (0112); then every keyed step with RF |
+| 5 | P-SEN-3 leakage (4), keyed, zero DUC I&Q, keyed by `measure pwr --key --measurement --amplitude 0 --section 4.1` (up to 10 s per key; not tb's bench); logged with `sensors-log`, `sen3-file` and `rf3-file` (P-RF-3, mode 0) | **P-SEN-3** (threshold, `t_blank`) | P-PWR-5; at or below the build's `P_rf_off` in mode 0 (0119) | the "RF while not keyed" check with a real threshold (A3.9a item 6) |
 | 6 | P-PWR-1 and P-SEN-1 up to 5 W (6.2, 2.3) | **P-PWR-1** to 5 W; the forward-power law of **P-SEN-1** | P-PWR-5 | the power readings (0097); the drive cap from P-PWR-1 (0085). No test checks the drive mapping on the radio (4.4) |
 | 7 | Detector kind and reverse power (2.4 two-tone with DUC I&Q, 0124; 2.5 into 25 Ω and 100 Ω) | the detector kind and the reverse law of **P-SEN-1** | step 6 | SWR from real readings (A3.4c) |
 | 8 | P-PWR-1 and P-SEN-1 to the band maximum (6.2, 2.3), the cap raised between sessions | **P-PWR-1** complete (per band or one mapping) | step 6 at each lower cap; the wattmeter read at each cap | the full drive mapping; the cap of 0105 item 4 lifted step by step |
-| 9 | P-SEN-2 (3): 3.1 unkeyed in a session, 3.2–3.4 keyed | **P-SEN-2** (board: a spec change, 0094 (b)) | P-SEN-1 | the reaction times of Table A3-2 confirmed |
-| 10 | P-PWR-2 (5), keyed, including the under-voltage sweep | **P-PWR-2** (board: a spec change) | P-SEN-1, P-SEN-6 (O4); the 50 MHz step under the flag's cap (0128) | the built-in limits; the 50 MHz entry (0079, 0087); T-A1-28 |
-| 11 | Data files: P-SEN-1, P-PWR-1, P-SEN-2, then P-SEN-3 | the files for the set and for the spec changes | steps 2–10 | `SET_CALIBRATION` of the unit values; the spec changes for the board values |
+| 9 | P-SEN-2 (3): 3.1 unkeyed in a session, 3.2–3.4 keyed; logged with `sensors-log` and `sen2-file` | **P-SEN-2** (board: a spec change, 0094 (b)) | P-SEN-1 | the reaction times of Table A3-2 confirmed |
+| 10 | P-PWR-2 (5), keyed, including the under-voltage sweep; logged with `pwr2-file` | **P-PWR-2** (board: a spec change) | P-SEN-1, P-SEN-6 (O4); the 50 MHz step under the flag's cap (0128) | the built-in limits; the 50 MHz entry (0079, 0087); T-A1-28 |
+| 11 | Data files: P-SEN-1, P-PWR-1, P-SEN-2 and P-SEN-3 completed; with those the day has written P-RX-2 (`rx1-file`, step 2), the RF-path file (`measure rfpath --step record`, 3b), P-PWR-5 (`pwr5-file`, 4), P-RF-3 in mode 0 (`rf3-file`, 5) and P-PWR-2 (`pwr2-file`, 10) | the files for the set and for the spec changes | steps 2–10 | `SET_CALIBRATION` of the unit values; the spec changes for the board values |
 | 12 | Check and pack (`measure check`, `report day`) | the day's record | — | — |
 
 **What a complete day gives.** `tx` bit 4 = 1 needs three things (A1.12 item 3):
@@ -96,19 +98,20 @@ Each produces a value of the freeze rule, or a fact the keying needs.
 ## 3a. Build status of what the radio day uses (kept current)
 
 As the sessions report it; "—" means nothing reported yet. Commits are on each session's own
-branch, local until openg7250 has pushed them. Updated 2026-12-06.
+branch, local until openg7250 has pushed them. Updated 2026-12-06; the ctl column 2026-12-08
+(ctl's dry check: every ctl entry is on ctl/main 5fdd8ad).
 
 | Item | fw (measurement build) | ctl (g7250ctl, RUNBOOK) | tb (model, tests) |
 |------|------------------------|-------------------------|-------------------|
 | 0123 provisional RF-path values | a485738 | `measure rfpath --step record` (data file, c7e48e4) | — |
 | 0124 DUC I&Q under the flag | 9ce6e90, a47a4d0 | — | — |
-| 0125 `RF_PATH_TEST`, 2-byte form | host half 2b3eb3d (pushed); board half 65b86d0a (HIS 85 at 1a0f173), its TX-lock guard exception narrowed in fb6ddc70 and c56b0f85, a byte that does not leave SPI1 never latched (4df1ab8d), 48 during a fault and logging on change (735250de, 6e087dbf and 311fc288), the guard by GPIO names (e66f9e4d), 58 during an unconfirmed trial tested (514221db, 86336b5); all in openg7250's review | `measure rfpath --step filter`, `--step settle` (c7e48e4); preflight gates keyed protocols on 3b (`preflight --rf-path`, commit after review) | T-A1-109: c8c67d7 (model and catalogue, tb/v1.1) |
-| 0127 `RF_PATH_TEST`, 5-byte form; SEND probe | fd1cd4ef, host and board half, log line per f9a9650a (in openg7250's review) | b0062e2 (`measure rfpath --step atu|send`, the 0.7-4 and 0.7-5 rows), d848157 (preflight's power-off rule), 02cd478 (the reference row); in openg7250's review | T-A1-111: d179812 (model and catalogue, tb/v1.1; in openg7250's review); T-A1-109's fault case (6e087dbf) next |
-| 0128 50 MHz under the flag's cap (protocol 5) | 648b2a1d (a stored C-3 0 keeps 50 MHz closed, as 64e2cd65; on fw/v2); the `LIMIT_FWD_POWER` answer at 50 MHz under the flag (0e4cb997): f906676f; in openg7250's review | 69b45e9 (`measure pwr --key --measurement --section 5`, `--rf-path` file required; RUNBOOK step 10); in openg7250's review | — (no test: the measurement build is not a release) |
+| 0125 `RF_PATH_TEST`, 2-byte form | host half 2b3eb3d (pushed); board half 65b86d0a (HIS 85 at 1a0f173), its TX-lock guard exception narrowed in fb6ddc70 and c56b0f85, a byte that does not leave SPI1 never latched (4df1ab8d), 48 during a fault and logging on change (735250de, 6e087dbf and 311fc288), the guard by GPIO names (e66f9e4d), 58 during an unconfirmed trial tested (514221db, 86336b5); all in openg7250's review | `measure rfpath --step filter`, `--step settle` (c7e48e4); preflight gates keyed protocols on 3b (`preflight --rf-path`); all on ctl/main 5fdd8ad | T-A1-109: c8c67d7 (model and catalogue, tb/v1.1) |
+| 0127 `RF_PATH_TEST`, 5-byte form; SEND probe | fd1cd4ef, host and board half, log line per f9a9650a (in openg7250's review) | b0062e2 (`measure rfpath --step atu|send`, the 0.7-4 and 0.7-5 rows), d848157 (preflight's power-off rule), 02cd478 (the reference row); on ctl/main 5fdd8ad | T-A1-111: d179812 (model and catalogue, tb/v1.1; in openg7250's review); T-A1-109's fault case (6e087dbf) next |
+| 0128 50 MHz under the flag's cap (protocol 5) | 648b2a1d (a stored C-3 0 keeps 50 MHz closed, as 64e2cd65; on fw/v2); the `LIMIT_FWD_POWER` answer at 50 MHz under the flag (0e4cb997): f906676f; in openg7250's review | 69b45e9 (`measure pwr --key --measurement --section 5`, `--rf-path` file required; RUNBOOK step 10); on ctl/main 5fdd8ad | — (no test: the measurement build is not a release) |
 | The flag's cap kept over a `SET_CONFIG` with a C-3 item (fw's bug, measurement build only) | aa4d291e; in openg7250's review | — | — |
 | The flag cleared at session end and fault entry, and kept cleared (Annex P "Measurement build"; fw-m2's review) | 5f6f80f2; a `SET_MEASUREMENT_FLAG` in the same pass as a session end applied, not cleared: caa25f5 (fw/v2-m1) | — | — |
 | A trial that cannot confirm, on the emulator (A1.8) | — | — | c0a0cb6 (tb/v1.1: `ch394.silent` before `trial.sim`, `gpio.force` for the class 2 case) |
-| RUNBOOK: step 1a, the HackRF rule, the gates before step 4 | — | 19192bb (in review) | — |
+| RUNBOOK: step 1a, the HackRF rule, the gates before step 4 | — | 19192bb; on ctl/main 5fdd8ad, with step 3c (4.2) | — |
 | 0122 P-ATU-1 among the build's board values | fbd6b76 (pushed) | — | c8edc24 (model) |
 | fw/v2-m1 32de2ea (counted emulator run, 2026-12-07) | holds 0122–0128 with the ids of this table, all host-tested in the whole-workspace run, none measured on a radio (fw). Also in it: 41b2ab9 (a measurement build reads byte 23 non-zero whatever FW_BETA), 611ae7c with f2a916b (fw-m2: `build.sh --measurement-image` emits both slots, the 0.7 file tied to the build's constants), 15f223e (B3.1-b and B3.4-c, level 2) is not in it | — | 27dee168 (the run's bench) |
 
@@ -123,17 +126,20 @@ branch, local until openg7250 has pushed them. Updated 2026-12-06.
   needs P-RX-2 first. 0.1 now follows the RUNBOOK and names the step 3b.
 - The RUNBOOK adds 0a, 2a, 3a and 11–12, which have no step in 0.1. This is no conflict.
 
-### 4.2 Gates before the first key that the RUNBOOK does not name
+### 4.2 Gates before the first key
+
+**Settled (ctl/main 5fdd8ad):** RUNBOOK step 3c names the three gates below before step 4, and
+the rebuild of step 3c before them, as proposed here. Kept for the record:
 
 ctl's keyed-step stop rules match 0.2: dummy loads, wattmeter, operator, provisional limits,
-supply, 30 s, PA temperature, and the drive cap of 25 after a reset. They do not name these
+supply, 30 s, PA temperature, and the drive cap of 25 after a reset. They did not name these
 gates (0093; `analysis/m4-test-needs.md` section 1):
 - P-SYS-1 shown, or a mitigation decided (0093);
 - ON8ST's go for keying (E-GO: fw's assert in `BoardRf::key`);
 - the HIS pin facts fw's key sequence needs (E-PINS): SEND, the chain B TX bits, the transmit
   enable, PA10.
 
-Proposal: a line in the RUNBOOK before step 4 that names all three, and step 3c before them: the
+Proposal (done): a line in the RUNBOOK before step 4 that names all three, and step 3c before them: the
 rebuild with E-PINS and P-TX-1 and its flash (fw-m2's end-to-end check, 2026-12-06; protocols
 0.1).
 
@@ -161,11 +167,18 @@ a proposed decision, 0127; point 3, a HIS 90 row asked of the RE side; point 1, 
 
 ### 4.4 Small points
 
-- `preflight` reports protocols 2.3–2.5 as "can start" without naming the 3b gate. ctl has
-  named this itself; the RUNBOOK states the gate.
-- Steps 4, 5, 9 and 10 have no logging command yet (ctl's known gaps; 0098, 0112, 0094 (b)).
-  Steps 9 and 10 produce board values, so their results go into a spec change, not
-  `calibration add`.
+- Fixed (ctl/main 5fdd8ad): `preflight` holds the keyed protocols, 2.3–2.5 included, until 3b
+  has passed (`preflight --rf-path`).
+- Fixed (ctl/main 5fdd8ad): steps 4, 5, 9 and 10 have logging commands: `measure pwr5-file` (4);
+  `sensors-log`, `sen3-file` and `rf3-file` (5); `sensors-log` and `sen2-file` (9); `pwr2-file`
+  (10). Steps 9 and 10 produce board values, so their results go into a spec change, not
+  `calibration add` (0094 (b)).
+- **The CH394 CHIPV (F2-Q2)** has no command and no spec home: `info` shows the MAC and Table
+  M-2's tags, and no tag, log line or register of the spec carries the chip version. It is a
+  hardware fact for the HIS, so it is read outside the network interface: in B6, by the test
+  image that reports on USART1 after F1, over the CH394's SPI, and passed to the RE side for the
+  HIS through the gate. If ON8ST wants it shown by this firmware on every unit, that is a start
+  log line in A1.7 by a proposed decision, and only then a ctl command.
 - **The "Unlocks" column names radio runs only** (corrected 2026-12-06 on tb's check). Tests
   whose Annex X3 text runs them on the reference model or the emulator with a simulated value are
   not unlocked by a radio day, and are left out. That is T-A1-102, -105 to -109, -58, -61, -64,
@@ -196,7 +209,8 @@ a valid image written over the running slot starts as that slot's image and the 
 it is):
 1. Before the flash, with this firmware running: read the running slot (`IDENTIFY` tag 23), and
    check that no trial is pending and no staging is open: `IDENTIFY` tag 10, the update state, is
-   not 1 (trial boot), and `UPDATE_STATUS` shows no transfer in progress. Tag 10 = 0 (normal) and
+   not 1 (trial boot) and not 3 (installer, I-3), and `UPDATE_STATUS` shows no transfer in
+   progress; ctl's `preflight --flash-before` refuses 1 and 3. Tag 10 = 0 (normal) and
    tag 10 = 2 (rolled back) are both accepted: after a rollback the record already names the
    running slot. With a trial pending, the next start could pick the other slot. (Tag 9 is the
    images' integrity, not the trial state.)
