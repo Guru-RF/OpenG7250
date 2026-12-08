@@ -5,7 +5,10 @@ through hw.observe, hw.trace, key.log and the register answers, never RF.
 The image does not key on the emulator yet (fw, 1 Dec: no run-time calibration set, no key sequence, relay or
 pa_dac drive; that is M4). So each test judges now the halves where nothing keys: an edge, an arm or a setting that
 is refused, and the TX settings a new session gets. Each half that asserts SEND or moves a relay or pa_dac is a
-named part, M4 below, and a test made only of such halves is a skip with that reason. The bench writes those halves
+named part, M4 below, and a test made only of such halves is a skip with that reason. T-A3-69 and T-A3-71 are
+registered whole (their unkeyed halves are only "no SEND", lock evidence while TX is locked, and T-A3-71's is A3.6's
+safe state, not its A3.4 claim), so they skip until M4. T-A3-74 and T-A3-77 are not (coordinator, 8 Dec): their unkeyed
+halves are judged from register answers, so they pass with the keyed halves listed as parts. The bench writes those halves
 when the image keys; then they light up. fw's host tests cover the rules of T-A3-69, -72 to -75 and -77 meanwhile.
 
 "No SEND" is judged three ways (testlist-format, hw.observe and key.log): TX_STATE bit 0 clear; the T/R lines at
@@ -172,11 +175,13 @@ def t_a3_e05(ctx: Ctx):
     raise Skip("REDUCE and UNKEY after a forward-power word above L while keyed (sensor.set or sensor.raw): " + M4)
 
 
-@test("T-A3-74", whole=True)  # the keyed half is an M4 part: no pass until it lights up
+@test("T-A3-74")  # the register half is judged now: a pass with the keyed half (M4) as a part
 def t_a3_e06(ctx: Ctx):
     """A3.6a: after a session end and after a takeover, the values of Table A3-4 are in force for the next session:
     PA enable cleared (TX_STATE bit 4, PA disabled), TX_MODE_CLASS 0, KEYED_TIMEOUT 500 ms; the new owner's PTT edge
-    gives no SEND until it sets PA enable again. That it keys once set again: M4."""
+    gives no SEND until it sets PA enable again. That it keys once set again: M4. Not whole: the values of Table A3-4
+    come from register answers, real evidence while TX is locked, so the test passes with the keyed half as a part;
+    its "no SEND" checks stay lock evidence (no_send)."""
     ctx.need("hw.observe")
     for how in ("a session end (watchdog)", "a takeover"):
         with Host(ctx.net) as a:
@@ -223,12 +228,13 @@ def t_a3_e08(ctx: Ctx):
     raise Skip("the relay switching sequence over a band change, 1000 random retunes: " + M4)
 
 
-@test("T-A3-77", whole=True)  # the keyed half is an M4 part: no pass until it lights up
+@test("T-A3-77")  # the unkeyed half is judged now: a pass with the keyed half (M4) as a part
 def t_a3_e09(ctx: Ctx):
     """A3.9c: a TX_MODE_CLASS write with another value while keyed releases SEND, with TX_STATE reason 10, before the
     class reads back changed; a write of the value in force changes nothing. Now, unkeyed: a write of the value in
     force reads back unchanged and leaves the unkey reason as it was; a write of another value reads back changed.
-    The keyed half: M4."""
+    The keyed half: M4. Not whole: the unkeyed half (the value in force changes nothing, another value reads back
+    changed) is half of A3.9c's claim, from register answers, so the test passes with the keyed half as a part."""
     with Host(ctx.net) as h:
         up(h, mode_class=1)
         ts0 = read(h, TX_STATE)
