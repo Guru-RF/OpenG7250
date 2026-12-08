@@ -7,7 +7,8 @@ hold no "TEST " string and none of FORBID. Test builds mark their output with "T
 FORBID holds text that only a test or measurement path may log, even where the code that holds
 it is shared (0104: a release build never logs a forced compaction).
 
-usage: check-no-test-text.py <product.elf>... [--expect <test.elf>...] [--sources <dir>...]
+usage: check-no-test-text.py <product.elf|product.bin>... [--expect <test.elf>...] [--sources <dir>...]
+A .bin argument that is no ELF is a flat image, checked whole (addresses are then offsets).
 The two options come in any order; each takes the arguments up to the next option. A product or
 --expect argument must be a file and a --sources argument a directory. The --expect images must hold the marker, which shows that this check finds it. --sources: in
 every .rs file under the dirs (test files aside), each item behind a test feature that prints or
@@ -45,6 +46,9 @@ def test_gated(cond):
 
 def loaded(path):
     d = open(path, "rb").read()
+    if path.endswith(".bin") and d[:4] != b"\x7fELF":
+        # A flat image (g7250-first-install.bin, the sealed .bin files): all of it, at its offsets.
+        return [(0, d)]
     if d[:4] != b"\x7fELF" or d[4] != 1 or d[5] != 1:
         raise SystemExit(f"{path}: not a 32-bit little-endian ELF")
     phoff, = struct.unpack_from("<I", d, 28)

@@ -143,6 +143,8 @@ $tool merge "$out/g7250.elf" "$out/g7250-boot.elf" "$out/g7250-app-a.elf"
 # vendor path takes this form is an F1 question. On no radio without ON8ST's go at the first
 # install (BUILD.txt says so).
 $tool first-install "$out/g7250-first-install.bin" "$out/g7250-boot.bin" "$out/g7250-app-a.bin"
+# The tool refuses a test or measurement image; the product image check runs on the file too.
+python3 board/check-no-test-text.py "$out/g7250-first-install.bin"
 # Update packages, one per slot (A1.8; 0043): Table M-4 header, then the sealed image.
 # Named g7250-<version>-slot-<a|b>.g7pk (0071); out/ starts empty, so no earlier one is left.
 $tool package app-a "$out/g7250-app-a.bin" "$out"
@@ -214,6 +216,20 @@ if [ "$G7250_MEASUREMENT_IMAGE" = 1 ]; then
   done
   rm -f "$mout/no-test-text.txt"
   $tool seal app-a "$ma" --bin "$mout/g7250-app-a-measurement.bin"
+  # The first-install tool refuses the measurement image (fw-m2's F1 on ff7e8ac3): no first-install
+  # file is ever made from it.
+  if $tool first-install "$mout/first-install-refused.bin" "$out/g7250-boot.bin" "$mout/g7250-app-a-measurement.bin" > "$mout/first-install.txt" 2>&1; then
+    rm -f "$mout/first-install-refused.bin" "$mout/first-install.txt"
+    echo "$mout: g7250-imgtool first-install takes the measurement image" >&2
+    exit 1
+  fi
+  if ! grep -q "not a release image" "$mout/first-install.txt"; then
+    cat "$mout/first-install.txt" >&2
+    echo "$mout: first-install refused the measurement image for another reason than its marks" >&2
+    exit 1
+  fi
+  rm -f "$mout/first-install.txt"
+  echo "first-install: the measurement image is refused, as expected"
   $tool seal app-b "$mb" --bin "$mout/g7250-app-b-measurement.bin"
   $tool check app-a "$ma"
   $tool check app-b "$mb"
