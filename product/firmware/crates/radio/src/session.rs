@@ -1142,6 +1142,39 @@ mod tests {
     }
 
     #[test]
+    fn the_old_owners_notice_goes_to_its_register_destination_at_a_takeover_t_a2_13_t_a2_17() {
+        // A2.4 "Notice destination": the three copies and the repeated notice go to the old
+        // session's register destination, General bytes 31-32 if non-zero, else its source port;
+        // a General carried over at a restart by the run bit counts (0022 §87 item 2). The board
+        // hands `ended_destination` to `Notices::start` (p2.rs).
+        let a: Addr = (A.0, 40000);
+        let take = |s: &mut Session, now: u64| {
+            let e = s.on_cnc(B, CnC::HighPriority, &hp(true), now, true);
+            assert!(matches!(e.as_slice(), [Event::Ended { reason: EndReason::Takeover, .. }, Event::Started { owner: B, takeover: true, .. }]), "{e:?}");
+            s.ended_destination
+        };
+        // T-A2-13: bytes 31-32 = 50000: A's address on port 50000; with 0: A's source port.
+        for (reg_port, want) in [(50000u16, (A.0, 50000)), (0, a)] {
+            let mut s = Session::new();
+            s.on_cnc(a, CnC::General, &general(false, reg_port), 0, true);
+            s.on_cnc(a, CnC::HighPriority, &hp(true), 1, true);
+            assert_eq!(take(&mut s, 10), Some(want), "bytes 31-32 = {reg_port}");
+        }
+        // T-A2-17: A sent no General (no register map either): its source port.
+        let mut s = Session::new();
+        s.on_cnc(a, CnC::HighPriority, &hp(true), 0, true);
+        assert_eq!(take(&mut s, 10), Some(a));
+        // T-A2-17: a session carried over at a restart by the run bit with General 6000: port 6000.
+        let mut s = Session::new();
+        s.on_cnc(a, CnC::General, &general(false, 6000), 0, true);
+        s.on_cnc(a, CnC::HighPriority, &hp(true), 1, true);
+        s.on_cnc(a, CnC::HighPriority, &hp(false), 10, true);
+        let e = s.on_cnc(a, CnC::HighPriority, &hp(true), 20, true);
+        assert!(matches!(e.as_slice(), [Event::Started { restart: true, .. }]), "{e:?}");
+        assert_eq!(take(&mut s, 30), Some((A.0, 6000)));
+    }
+
+    #[test]
     fn a_takeover_keeps_the_ddc0_settings_until_the_new_owner_writes_them() {
         let mut ddc = std::vec![0u8; 1444];
         ddc[7] = 1; // DDC0 enable

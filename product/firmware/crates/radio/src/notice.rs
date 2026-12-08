@@ -235,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn a_second_takeover_within_5_s_keeps_the_first_old_owners_notice_t_a2_13() {
+    fn a_second_takeover_within_5_s_keeps_the_first_old_owners_notice() {
         // "MUST be sent to every old owner": B takes over from A, then C from B 50 ms later.
         let mut n = Notices::new();
         n.start(A, A, 1, 100, 0).0.sent_one();
@@ -269,7 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn the_new_owners_first_packet_does_not_wait_for_copies_2_and_3_t_a2_17() {
+    fn the_new_owners_first_packet_does_not_wait_for_copies_2_and_3_t_a2_15() {
         // start answers the first copy at once; the others come only from the tick, so nothing
         // the new session sends is held behind them.
         let mut n = Notices::new();
@@ -295,7 +295,7 @@ mod tests {
     }
 
     #[test]
-    fn notice_and_not_owner_limits_are_independent() {
+    fn notice_and_not_owner_limits_are_independent_t_a2_13() {
         // The notice keeps its own 100 ms limit and nothing else: a NOT_OWNER answer (B8.5) is
         // the caller's and does not touch it, so the same packet may get both.
         let mut n = Notices::new();
