@@ -57,5 +57,19 @@ class Spacing(unittest.TestCase):
         self.assertEqual([c["ok"] for c in ctx.checks], [True])
 
 
+class B5_12(unittest.TestCase):
+    """T-B5-12's LINK_STATUS answers go through the same judge, raw bytes kept for net.log."""
+
+    def test_link_answers_keep_raw_packets_with_link_status(self):
+        import struct
+        from testbench import t_b5_more as B
+        with_ls = seq(1)[:4] + struct.pack(">HI", B.LINK_STATUS, 1)
+        without = seq(2)[:4] + struct.pack(">HI", 0x0001, 0)
+        got = [(7250, with_ls, 0.5), (7250, without, 0.6), (1025, with_ls, 0.7)]
+        self.assertEqual(B.link_answers(got), [(0.5, with_ls)])
+        ctx = judge("emulator", B.link_answers(got), [entry(1, 3_000)])
+        self.assertEqual([c["ok"] for c in ctx.checks], [True])
+
+
 if __name__ == "__main__":
     unittest.main()

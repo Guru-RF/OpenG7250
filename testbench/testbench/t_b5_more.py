@@ -279,6 +279,12 @@ def reg_answers(got) -> list[tuple[float, list]]:
     return [(t, parse_regs(d)) for p, d, t in got if p == PORT_REG]
 
 
+def link_answers(got) -> list[tuple[float, bytes]]:
+    """The register packets among recv() tuples that carry LINK_STATUS, as (receive time, raw packet): the raw bytes
+    keep the sequence number that finds each in net.log (t_a2.judge_spacing)."""
+    return [(t, d) for p, d, t in got if p == PORT_REG and find(parse_regs(d), LINK_STATUS) is not None]
+
+
 def find(pairs, addr):
     return next((v for a, v in pairs if a == addr), None)
 
@@ -366,6 +372,8 @@ def t_b5_12(ctx: Ctx):
             ctx.eq("0110: a CAP_REQUEST before any run bit: every STREAM_STATUS byte reads 8",
                    None if ss0 is None else f"{ss0 & 0x7F7F7F7F:#010x}", f"{ALL_8:#010x}")
             h.recv(0.15)
+            from .t_a2 import judge_spacing, netlog_start
+            logged = netlog_start(ctx)  # the answers' send times in emulated time (judge_spacing)
             got = []
             t0 = time.monotonic()
             while time.monotonic() - t0 < 1.0:  # a run request every 20 ms
@@ -376,9 +384,8 @@ def t_b5_12(ctx: Ctx):
             ans = [(t, pr) for t, pr in reg_answers(got) if find(pr, LINK_STATUS) is not None]
             both = all(find(pr, STREAM_STATUS) is not None for _, pr in ans)
             ctx.check("run requests answered with LINK_STATUS and STREAM_STATUS", bool(ans) and both, f"{len(ans)} answers")
-            gaps = [b[0] - a[0] for a, b in zip(ans, ans[1:])]
-            ctx.check("at most once per 100 ms (50 run requests in 1 s: 6 to 11 answers, none closer than 90 ms)",
-                      6 <= len(ans) <= 11 and all(g >= 0.09 for g in gaps), f"{len(ans)} answers, gaps {[round(g, 3) for g in gaps]}")
+            ctx.check("50 run requests in 1 s: 6 to 11 answers", 6 <= len(ans) <= 11, f"{len(ans)} answers")
+            judge_spacing(ctx, "at most once per 100 ms", link_answers(got), h.port, logged)
             # the reason value: decision 0110 (accepted 5 Dec 2026): every stream byte reads 8 on a slow link
             vals = sorted({f"{find(pr, STREAM_STATUS) & 0x7F7F7F7F:#010x}" for _, pr in ans})
             ctx.eq("0110: every run request's answer: every STREAM_STATUS byte reads 8", vals, [f"{ALL_8:#010x}"])
