@@ -545,6 +545,32 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_write_of_the_commanded_word_reads_as_the_old_value_the_new_one_or_none_t_a3_62() {
+        // T-A3-62's cut writes (emu ram.cut): the 64-bit write may be two 32-bit stores, and a
+        // reset may land between them, either half first. Every such tear of a set (0 to the
+        // word) and of a clear (the word to 0) reads as the value before, the value after, or
+        // no commanded reset: never as another sequence number.
+        let tears = |from: u64, to: u64| {
+            let (lo, hi) = (0xFFFF_FFFFu64, !0xFFFF_FFFFu64);
+            [from, (from & hi) | (to & lo), (to & hi) | (from & lo), to]
+        };
+        let mut m = ram(0);
+        for seq in [0u32, 1, 41, 0x8000_0000, !COMMANDED_MIX, u32::MAX] {
+            for (from, to, what) in [(0, commanded(seq), "set"), (commanded(seq), 0, "clear")] {
+                let ok = [read_word(from), read_word(to)];
+                for w in tears(from, to) {
+                    m.w[COMMANDED] = w;
+                    let r = read_commanded(&m);
+                    assert!(r.is_none() || ok.contains(&r), "{what} of {seq}: torn {w:#x} reads {r:?}");
+                }
+            }
+        }
+        fn read_word(w: u64) -> Option<u32> {
+            (w == commanded(w as u32)).then_some(w as u32)
+        }
+    }
+
+    #[test]
     fn reason_lines_of_a1_7() {
         for t in ["restart: restart", "restart: factory-reset", "restart: update-abandoned", "restart: installer-abandoned", "restart: trial-unconfirmed", "restart: update-activated slot B 0.1.2", "rollback commanded: slot B 0.1.2 to slot A 0.1.1"] {
             assert!(is_reason_line(t.as_bytes()), "{t}");
