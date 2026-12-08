@@ -393,6 +393,10 @@ impl P2 {
     /// value in force differs from the last one it was sent (B8.2; Table B8-2 "on change", "on
     /// every change"; radio::pushed). Once per step.
     fn push_changed(&mut self, chip: &mut Chip, now_ms: u64) {
+        // STREAM_STATUS from the state every step, with or without a session, so that a read
+        // never shows a stale value (a slow link at start reads 8, Table B8-3; B8-SS-d) and a
+        // change with no packet of its own is pushed below (B8-SS-c; radio::pushed::TRACKED).
+        self.regs.stream_status = self.stream_status();
         if self.session.register_destination().is_none() {
             return;
         }
@@ -401,6 +405,7 @@ impl P2 {
             (regmap::addr::TX_ARM_TOKEN, self.tx.token()),
             (regmap::addr::TX_ARM_STATE, self.tx.arm_state_reg()),
             (regmap::addr::WATCHDOG_STATE, self.regs.watchdog_state()),
+            (regmap::addr::STREAM_STATUS, self.regs.stream_status),
         ];
         let due = self.pushed.due(&now);
         self.event_batch.add(&due);

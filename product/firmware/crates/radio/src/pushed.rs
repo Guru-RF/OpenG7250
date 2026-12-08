@@ -14,7 +14,11 @@
 use crate::regmap::{addr, Pair};
 
 /// The registers this module pushes on change.
-pub const TRACKED: [u16; 4] = [addr::LINK_STATUS, addr::TX_ARM_TOKEN, addr::TX_ARM_STATE, addr::WATCHDOG_STATE];
+/// STREAM_STATUS too (Table B8-2 "Sent: on change"; T-B8-01): it follows many inputs (the
+/// session, the link, the key path, the measurement flag, a calibration change), so the board
+/// recomputes it every step and this module sends it when it differs (fw re-audit item 12,
+/// spec's answer of 2026-12-08: the push conforms, B8.2).
+pub const TRACKED: [u16; 5] = [addr::LINK_STATUS, addr::TX_ARM_TOKEN, addr::TX_ARM_STATE, addr::WATCHDOG_STATE, addr::STREAM_STATUS];
 
 /// The last value of each [`TRACKED`] register sent to the owner of the running session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -177,8 +181,29 @@ mod tests {
         p.session_end();
         assert!(p.due(&now(1, 2, 3, 4)).is_empty(), "the next owner starts with the start pairs");
         // Other registers in a noted packet change nothing here.
-        p.note(&[(TX_STATE, 9), (STREAM_STATUS, 3)]);
+        p.note(&[(TX_STATE, 9), (SENSOR_VALID, 3)]);
         assert_eq!(p, Pushed::new());
+    }
+
+    #[test]
+    fn a_stream_status_change_with_no_packet_of_its_own_is_pushed_once_t_b8_01() {
+        // B8-SS-c: STREAM_STATUS is "Sent: on change" (Table B8-2). The session-start pairs
+        // carried 1; the measurement flag (or a calibration, the link) changes DUC0's byte with no
+        // packet that carries it: due in the step that sees it (the board's step is 2 ms, within
+        // T-B8-01's 5 ms), once.
+        let mut p = start();
+        let with = |s: u32| [(TX_ARM_TOKEN, 0x1234), (TX_ARM_STATE, 0), (WATCHDOG_STATE, 0b110), (LINK_STATUS, 100), (STREAM_STATUS, s)];
+        assert!(p.due(&with(1)).is_empty(), "unchanged: nothing");
+        let d = p.due(&with(0x0901));
+        assert_eq!(d.as_slice(), &[(STREAM_STATUS, 0x0901)]);
+        p.note(&d);
+        assert!(p.due(&with(0x0901)).is_empty(), "sent once");
+        // A change already carried by another push (the board's direct push on a C&C packet) is
+        // not sent again.
+        p.note(&[(STREAM_STATUS, 0x0909)]);
+        assert!(p.due(&with(0x0909)).is_empty());
+        // Before the session-start pairs: nothing, the start pairs carry it first.
+        assert!(Pushed::new().due(&with(5)).is_empty());
     }
 
     #[test]
