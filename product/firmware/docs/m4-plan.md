@@ -247,8 +247,10 @@ g7250-fw-m2's `.work/reports/review-m3-txpath-4ba0a84.md`) found no blocker. F1 
   until `apply_at_reset`, HIS 85's known exposure). For the key steps: a bounded transfer of our
   own (write DR, then a bounded TXC wait), or the comments corrected.
 - **N2.** A drive change reaches DAC channel 1 only at the next `tick` (`KeyPath::tick` gives
-  `drive_level`), within 1 ms; REDUCE and a new byte 345 act there, not on the sample or packet
-  that caused them. Inside Table A3-2's reaction times; to keep in mind for T-A3-71.
+  `drive_level`), not on the sample or packet that caused it. net.rs runs `p2.tick` before
+  `read_hp` in each pass, so a new byte 345 read in one pass acts at the next pass's tick: about
+  `TICK_MS` (2 ms) plus one pass, not within 1 ms (fw-m2's check of 1ce67e5). REDUCE acts at the
+  same tick. Inside Table A3-2's reaction times; to keep in mind for T-A3-71.
 
 **What blocks the rest:**
 

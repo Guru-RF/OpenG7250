@@ -180,6 +180,12 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
 - fw-m2's review, F4: `safe::chain_a_latch_pulse` is named only as the latch argument of
   `spi1::shift_then` in main.rs, and `spi1::shift_then` only in main.rs and rf_path.rs (a build
   check), so no PA11 pulse latches a byte other than its own frame (16b5b81).
+- fw-m2's check of F1 and F4: the build check also refuses a renamed import (`as` after
+  `pa_dac`, `spi1`, `write_drive`, `shift_then` or `chain_a_latch_pulse`), names `write_drive`
+  and `shift_then` outside their modules only as `pa_dac::write_drive(` and
+  `spi1::shift_then(`, and keeps pa_dac.rs to reading SPI2's status and one transfer of the word
+  `pa_dac_word` builds for the drive channel. The M4 plan's N2 gives the drive change's delay as
+  about `TICK_MS` (2 ms) plus one pass.
 - Gate review 18 (HIS 85 "SPI2", S1): PB14 low is the safe state's first step, before the output
   enables PA10 and PH10; the reset plan applies port B first.
 

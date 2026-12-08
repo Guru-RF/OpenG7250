@@ -678,3 +678,67 @@ fn chain_a_s_latch_pulse_follows_only_its_own_frame_on_spi1() {
     }
     assert!(seen, "the scan sees main.rs's relay write");
 }
+
+#[test]
+fn the_pa_dac_and_spi1_guards_see_no_renamed_import_and_no_raw_spi2_write() {
+    // fw-m2's check of a88701a and 16b5b81: the two guards above read text, so a renamed import
+    // (use crate::pa_dac as x; use crate::spi1::shift_then as s) or a glob import would reach the
+    // drivers under a name they do not look for, and a raw SPI2 register write or a second word
+    // inside pa_dac.rs would pass them. Refused here: `as` after any of these names, anywhere;
+    // outside their own modules, write_drive and shift_then only as pa_dac::write_drive( and
+    // spi1::shift_then(; in pa_dac.rs, SPI2's registers only read (the TXC wait), one transfer,
+    // and that transfer only of the one word pa_dac_word builds for the drive channel.
+    const NAMES: &[&str] = &["pa_dac", "spi1", "write_drive", "shift_then", "chain_a_latch_pulse"];
+    const RAW: &[&str] = &["unsafe", "write_volatile", "ptr::", ".modify(", ".write(", "txdr", "blocking_transfer", "blocking_read", "as_ptr", "write_value"];
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let (mut writes, mut words, mut word_built) = (0, 0, 0);
+    let (mut drive_calls, mut shift_calls) = (0, 0);
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        let spaced: String = code.split_whitespace().collect::<Vec<_>>().join(" ");
+        let compact: String = code.split_whitespace().collect();
+        for n in NAMES {
+            for (i, _) in spaced.match_indices(n) {
+                assert!(!spaced[i + n.len()..].starts_with(" as "), "{} renames {n}: {code}", f.display());
+            }
+        }
+        if !path.ends_with("board/app/src/pa_dac.rs") {
+            for (i, _) in compact.match_indices("write_drive") {
+                assert!(compact[..i].ends_with("pa_dac::") && compact[i + 11..].starts_with('('), "{} names write_drive other than as pa_dac::write_drive(: {code}", f.display());
+                drive_calls += 1;
+            }
+        }
+        if !path.ends_with("board/app/src/spi1.rs") {
+            for (i, _) in compact.match_indices("shift_then") {
+                assert!(compact[..i].ends_with("spi1::") && compact[i + 10..].starts_with('('), "{} names shift_then other than as spi1::shift_then(: {code}", f.display());
+                shift_calls += 1;
+            }
+        }
+        if path.ends_with("board/app/src/pa_dac.rs") {
+            for (i, _) in compact.match_indices("pac::SPI2") {
+                assert!(compact[i + 9..].starts_with(".sr().read()"), "pa_dac.rs does more than read SPI2's status: {code}");
+            }
+            for r in RAW {
+                assert!(!compact.contains(r), "pa_dac.rs has {r}: {code}");
+            }
+            for (i, _) in compact.match_indices("blocking_write(") {
+                assert!(compact[i + 15..].starts_with("&word)"), "pa_dac.rs writes other than its word: {code}");
+                writes += 1;
+            }
+            if compact.contains("letSome(word)=g7250_safety::keyseq::pa_dac_word(g7250_safety::keyseq::DRIVE_CHANNEL,") {
+                word_built += 1;
+            }
+            for (i, _) in compact.match_indices("word") {
+                let before = compact[..i].chars().next_back().is_some_and(is_ident);
+                let after = compact[i + 4..].chars().next().is_some_and(is_ident);
+                if !before && !after {
+                    words += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(writes, 1, "pa_dac.rs makes exactly one SPI2 transfer");
+    assert_eq!(word_built, 1, "pa_dac.rs builds its word once, from pa_dac_word for the drive channel");
+    assert_eq!(words, 2, "pa_dac.rs's word is built and sent, nothing else (no second binding, no change)");
+    assert!(drive_calls >= 1 && shift_calls >= 1, "the scan sees main.rs's drive writes and the SPI1 calls");
+}
