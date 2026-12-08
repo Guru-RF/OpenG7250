@@ -785,3 +785,21 @@ fn status_period_does_not_drift_b9_4() {
         assert!(*s >= due && *s <= due + 1_300, "send {k} at {s}, due {due}");
     }
 }
+
+/// net.log (format v1.6) on the model: each entry keeps time, direction, port, peer, length and the first 16 bytes;
+/// above the cap entries are counted as dropped.
+#[test]
+fn netlog_entries_and_cap() {
+    use g7250_refmodel::radio::{NetLog, NETLOG_CAP};
+    let mut l = NetLog::default();
+    let peer = host(50004);
+    l.add(5, true, port::HIGH_PRIORITY, peer, &[7u8; 1444]);
+    l.add(9, false, port::REGMAP, peer, &[1, 2, 3]);
+    assert_eq!(l.entries[0].0, 5);
+    assert!(l.entries[0].1);
+    assert_eq!((l.entries[0].4, l.entries[0].5.len()), (1444, 16));
+    assert_eq!((l.entries[1].2, l.entries[1].4, l.entries[1].5.clone()), (port::REGMAP, 3, vec![1, 2, 3]));
+    l.entries.resize(NETLOG_CAP, (0, true, 0, peer, 0, vec![]));
+    l.add(10, true, 1, peer, &[0]);
+    assert_eq!((l.entries.len(), l.dropped), (NETLOG_CAP, 1));
+}

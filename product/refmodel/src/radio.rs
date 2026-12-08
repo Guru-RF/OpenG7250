@@ -566,6 +566,8 @@ pub struct Radio {
     pub fw: Firmware,
     /// The key.log fixture (format v1.5): key changes and High Priority arrivals since start.
     pub keylog: Option<KeyLog>,
+    /// The net.log fixture (format v1.6): the model's datagrams both ways since start.
+    pub netlog: Option<NetLog>,
     /// sensors and the fault state (A3.4, A3.5; safety.rs, simulated values)
     pub sensors: crate::safety::Sensors,
     pub faults: crate::safety::Faults,
@@ -631,6 +633,27 @@ pub struct Radio {
     pub last_drive: u8,
     /// the High Priority packet being applied resynchronises the numbering: its 0->1 edge is ignored (B11.6a)
     pub hp_no_edge: bool,
+}
+
+/// net.log (format v1.6, model): every datagram the model takes (to_radio, at the time on_datagram gets) and sends
+/// (from_radio, at the send), on the model's clock (hw.observe t_us): (t_us, to_radio, radio port, peer, length, head).
+#[derive(Debug, Clone, Default)]
+pub struct NetLog {
+    pub entries: Vec<(u64, bool, u16, Host, usize, Vec<u8>)>,
+    pub dropped: usize,
+}
+
+/// net.log's cap: entries above it are counted as dropped (a dropped entry fails the test, format v1.6).
+pub const NETLOG_CAP: usize = 200_000;
+
+impl NetLog {
+    pub fn add(&mut self, t: u64, to_radio: bool, port: u16, peer: Host, data: &[u8]) {
+        if self.entries.len() >= NETLOG_CAP {
+            self.dropped += 1;
+            return;
+        }
+        self.entries.push((t, to_radio, port, peer, data.len(), data[..data.len().min(16)].to_vec()));
+    }
 }
 
 /// key.log (format v1.5): changes of the keyed state and High Priority packets as received.
@@ -831,6 +854,7 @@ impl Radio {
             cal_unheld: Vec::new(),
             keyer: Keyer::new(keyer::Settings { iambic: false, mode_b: false, strict: false, speed: 0, weight: 50 }),
             keylog: None,
+            netlog: None,
             sensors: Default::default(),
             faults: Default::default(),
             pa: Default::default(),

@@ -147,7 +147,7 @@ fn main() {
         }
     });
 
-    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "cal.plant", "build.prf3", "ch394.mac", "icmp.unreach", "sensor.set", "pa.detector", "pa.observe", "rf.log", "duc.fifo", "rx.signal"];
+    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "cal.plant", "build.prf3", "ch394.mac", "icmp.unreach", "sensor.set", "pa.detector", "pa.observe", "rf.log", "duc.fifo", "rx.signal", "net.log"];
     if cfg.f1_open {
         fixtures.push("installer.state");
     }
@@ -236,8 +236,12 @@ fn main() {
             pass.sort_by_key(|(p, _, d)| g7250_refmodel::radio::pass_rank(*p, d));
             for (p, src, d) in &pass {
                 let rx = Rx { src: *src, local_port: *p, to_ip: None, data: d };
-                let out = radio.on_datagram(now(), &rx);
-                send(&socks, out);
+                let t = now();
+                if let Some(l) = radio.netlog.as_mut() {
+                    l.add(t, true, *p, *src, d);
+                }
+                let out = radio.on_datagram(t, &rx);
+                send_logged(&socks, out, &mut radio, now());
             }
             busy = true;
         }
@@ -285,8 +289,11 @@ fn main() {
             let rx = Rx { src, local_port: port, to_ip: None, data: &data };
             // the arrival time is the placed time net.inject returned (t_us), not the loop's later pass: the
             // differences between injected packets are then exact (B11.6a's 10 ms rule, T-B11-13)
+            if let Some(l) = radio.netlog.as_mut() {
+                l.add(at, true, port, src, &data);
+            }
             let out = radio.on_datagram(at, &rx);
-            send(&socks, out);
+            send_logged(&socks, out, &mut radio, now());
         }
         let tnow = now();
         waits.retain(|(at, tx)| {
@@ -300,7 +307,7 @@ fn main() {
         let t = now();
         if t >= next_tick {
             let out = radio.tick(t);
-            send(&socks, out);
+            send_logged(&socks, out, &mut radio, now());
             // every 1 ms on average: from the last due time, so the loop's own lateness does not stretch the 1 ms
             // timers (B9.4's keyed status period, T-B9-01); after a stall from now
             next_tick = if next_tick + MS > t { next_tick + MS } else { t + MS };
@@ -322,6 +329,16 @@ fn parse_prf3(v: &str) -> Option<Option<(u8, u32)>> {
 
 fn unhex(s: &str) -> Vec<u8> {
     (0..s.len() / 2).filter_map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()).collect()
+}
+
+/// Send, and log each datagram in net.log where it runs (from_radio, at the send).
+fn send_logged(socks: &[(u16, UdpSocket)], out: Vec<g7250_refmodel::radio::Tx>, radio: &mut Radio, t: u64) {
+    if let Some(l) = radio.netlog.as_mut() {
+        for x in &out {
+            l.add(t, false, x.src_port, x.dst, &x.data);
+        }
+    }
+    send(socks, out);
 }
 
 fn send(socks: &[(u16, UdpSocket)], out: Vec<g7250_refmodel::radio::Tx>) {
@@ -529,6 +546,32 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
             let sp = args.get("speed").and_then(|v| v.as_f64()).unwrap_or(100.0) as u16;
             r.link_mbit = sp;
             ok(J::Null)
+        }
+        "net.log" => {
+            // format v1.6 (model): the datagrams both ways on the model's clock; start empties and records, read
+            // {from} pages, stop reads and stops
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("read");
+            if action == "start" {
+                r.netlog = Some(Default::default());
+                return ok(J::obj(vec![("t_us", J::Num(now as f64))]));
+            }
+            let Some(l) = r.netlog.as_ref() else { return err("net.log not started") };
+            let from = args.get("from").and_then(|v| v.as_f64()).unwrap_or(0.0) as usize;
+            const PAGE: usize = 5000;
+            let entries: Vec<J> = l.entries.iter().skip(from).take(PAGE).map(|(t, to, port, peer, len, head)| {
+                J::obj(vec![("t_us", J::Num(*t as f64)),
+                            ("dir", J::Str(if *to { "to_radio" } else { "from_radio" }.into())),
+                            ("socket", J::Num(*port as f64)), ("radio_port", J::Num(*port as f64)),
+                            ("peer", J::Str(peer.to_string())), ("len", J::Num(*len as f64)),
+                            ("head", J::Str(head.iter().map(|b| format!("{b:02x}")).collect()))])
+            }).collect();
+            let v = J::obj(vec![("t_us", J::Num(now as f64)), ("count", J::Num(l.entries.len() as f64)),
+                                ("dropped", J::Num(l.dropped as f64)), ("from", J::Num(from as f64)),
+                                ("next", J::Num((from + entries.len()) as f64)), ("entries", J::Arr(entries))]);
+            if action == "stop" {
+                r.netlog = None;
+            }
+            ok(v)
         }
         "key.log" => {
             // format v1.5: key changes and High Priority arrivals, paged, capped
