@@ -941,6 +941,27 @@ mod tests {
     }
 
     #[test]
+    fn a_pin_no_step_moves_is_looked_for_through_every_key_and_unkey_step_boundary() {
+        // Boundary mutation (keyseq.rs, the UNKEY_ORDER loop of moved_by_a_step, < to <=): every
+        // pin of KEY_SEQUENCE_PINS is found before the loop's end, so only a pin no step moves
+        // runs it to the last index. PD12 (the safe state's "unknown output") and the power hold
+        // are moved by no step, with or without a SEND pin; a T/R line as SEND is found.
+        let unknown = safe_state::SAFE_STATE.iter().find(|r| r.what.starts_with("unknown output, keep low")).unwrap();
+        let hold = safe_state::SAFE_STATE.iter().find(|r| r.what == "power hold").unwrap();
+        for r in [unknown, hold] {
+            assert!(!moved_by_a_step((r.port, r.pin), None), "{}", r.what);
+            assert!(!moved_by_a_step((r.port, r.pin), Some(SendLine::Fpga)), "{}", r.what);
+        }
+        let tr = safe_state::TR_LINES[1];
+        assert!(moved_by_a_step(tr, None), "a T/R line moves at TrAndRxAttenuator");
+        let (p, n) = (unknown.port, unknown.pin);
+        assert!(moved_by_a_step((p, n), Some(SendLine::Pin(p, n, true))), "SEND's own pin");
+        for k in safe_state::KEY_SEQUENCE_PINS {
+            assert!(moved_by_a_step(k, None), "{k:?}");
+        }
+    }
+
+    #[test]
     fn the_known_facts_are_his_85s() {
         // PB14 the PA DAC RESET, bias channels 2, 7, 8, chain A's OE PA10 and bit 7 (HIS 85), and
         // the same pins in the safe state and the TX path check.
