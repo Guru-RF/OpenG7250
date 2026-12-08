@@ -164,6 +164,9 @@ class Boot:
         self.agent = benchnet.Agent(out)
         self.fixtures = benchnet.FixtureServer(lambda: self.agent, self.power_cycle, lambda: self.bridge)
         self.fixtures.image_dir = os.path.dirname(os.path.abspath(elf))     # store.map (0104): the image folder
+        # emulator.measurement_build (2026-12-08, tb and fw, T-A1-104, T-A1-106): the image folder's BUILD.txt carries the
+        # exact line "measurement_build: true" in fw's measurement folder only; nothing else of the file is read
+        self.bridge.measurement_build = benchnet.measurement_build(self.fixtures.image_dir)
         self.fixtures.flash_preloaded = bool(self.flash_preload)      # flash.dump is refused then
         # the cpu.fault stub memory (0x0FFF0000) only for a test that needs cpu.fault (2026-12-01); without it cpu.fault
         # is not in the endpoint's fixtures and an arming call answers ok false

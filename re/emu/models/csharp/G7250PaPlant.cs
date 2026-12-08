@@ -64,6 +64,9 @@ namespace Antmicro.Renode.Peripherals.SPI
         public void SetSupplyVolts(double v) { supply = v; Publish(); }
         public void SetNtcPinVolts(double v) { ntc = v; Publish(); }
         public void SetRfPinVolts(double fwd, double rev) { forward = fwd; reflected = rev; Publish(); }
+        // a bias channel (2, 7, 8) latched non-zero by the image since power-on (2026-12-08, tb, T-A1-104): a
+        // field, so the power-on reset's restore of the fields as built clears it, an MCU reset does not
+        public bool BiasNonzeroEver { get; private set; }
         public int GetDacCode(int channel) { return channel >= 1 && channel <= 8 ? dac[channel] : -1; }
         // last latched word value per channel, -1 if never written since reset
         public int GetDacWord(int channel) { return channel >= 1 && channel <= 8 && written[channel] ? dac[channel] : -1; }
@@ -111,7 +114,15 @@ namespace Antmicro.Renode.Peripherals.SPI
                     byte hi = word[(nbytes - 2) & 1], lo = word[(nbytes - 1) & 1];
                     int ch = Reverse4((hi >> 2) & 0xF);
                     int val = ((hi & 3) << 8) | lo;
-                    if(ch >= 1 && ch <= 8) { if(!held[ch]) { dac[ch] = val; written[ch] = true; } imageDac[ch] = val; imageWritten[ch] = true; TraceEvent("\"kind\": \"pa_dac\", \"channel\": " + ch + ", \"value\": " + val); }
+                    if(ch >= 1 && ch <= 8)
+                    {
+                        if(!held[ch]) { dac[ch] = val; written[ch] = true; }
+                        imageDac[ch] = val; imageWritten[ch] = true;
+                        if(val != 0 && (ch == 2 || ch == 7 || ch == 8)) BiasNonzeroEver = true;
+                        // raw (2026-12-08, tb): the two bytes as shifted in, before the decode
+                        TraceEvent("\"kind\": \"pa_dac\", \"channel\": " + ch + ", \"value\": " + val
+                                   + ", \"raw\": \"" + hi.ToString("X2") + lo.ToString("X2") + "\"");
+                    }
                     this.Log(LogLevel.Debug, "DAC ch {0} = {1}, Idd {2:F3} A", ch, val, ComputeIdd());
                     nbytes = 0;
                     Publish();

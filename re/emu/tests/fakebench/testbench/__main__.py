@@ -27,6 +27,7 @@ of the runner itself against firmware-tests/bench/net_test.c:
   T-EMU-80  a target host row with "emulator" in also and no needs runs (T-EMU-81: one whose need is not offered skips)
   T-EMU-82  rx.signal counter: DDC0 samples carry n at 384 kS/s (steps 1, 2, 8; +8 a block, gaps); off; in
             tests/fakebench/rx-signal.json
+  T-EMU-83  hw.trace pa_dac raw, hw.observe pa_dac.bias_nonzero_ever, no measurement_build without the marker
 """
 import argparse
 import json
@@ -1723,6 +1724,62 @@ def run_test(tid, ep):
                          and (rt["q0"] != M - rt["i"][0][0] or steps(rt["i"][0]) != [1] * 7), "%s %s" % (o, rt)))
         bad = [ctl.op("rx.signal", kind="ramp"), ctl.op("rx.signal", kind="counter", phase=0), ctl.op("rx.signal")]
         out.append(check("refused: kind ramp, an extra argument, no kind", all(b.get("ok") is False for b in bad), str(bad)))
+        return out
+    if tid == "T-EMU-83":
+        # tb's T-A1-104 and T-A1-106 (2026-12-08): hw.trace pa_dac carries raw (the two bytes as shifted in),
+        # hw.observe pa_dac.bias_nonzero_ever (a bias channel 2, 7 or 8 latched non-zero since power-on); the endpoint
+        # names emulator.measurement_build only for fw's measurement folder (net_test's folder has no BUILD.txt)
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 48))
+
+        def cmd(payload, wait=30.0):
+            sk.settimeout(1.0)
+            t0 = time.time()
+            while time.time() - t0 < wait:
+                sk.sendto(payload, addr(c))
+                try:
+                    d = sk.recv(2048)
+                except socket.timeout:
+                    continue
+                if d[:2] == payload[:2]:
+                    return d
+            return None
+
+        def fb(ch, v):
+            return cmd(b"Fb" + bytes([ch, v >> 8, v & 0xFF]))
+
+        def obs():
+            return (ctl.op("hw.observe").get("value") or {}).get("pa_dac") or {}
+
+        out = []
+        pc = ctl.op("power.cycle")
+        o0 = obs()
+        r1 = ctl.op("hw.trace", action="start")
+        f = (r1.get("value") or {}).get("file")
+        a = fb(1, 0x155)
+        o1 = obs()
+        b = fb(2, 5)
+        o2 = obs()
+        z = fb(2, 0)
+        o3 = obs()
+        ctl.op("hw.trace", action="stop")
+        evs = [json.loads(l) for l in open(f)] if f and os.path.isfile(f) else []
+        pd = [e for e in evs if e.get("kind") == "pa_dac"]
+        out.append(check("after a power cycle: bias_nonzero_ever false",
+                         pc.get("ok") and o0.get("bias_nonzero_ever") is False, "%s %s" % (pc, o0)))
+        out.append(check("hw.trace pa_dac raw: channel 1 value 0x155 gives raw 2155 (bit-reversed channel << 2 | bits 9..8, then "
+                         "bits 7..0); channel 2 value 5 gives raw 1005",
+                         a is not None and b is not None and any(e.get("channel") == 1 and e.get("value") == 0x155 and e.get("raw") == "2155" for e in pd)
+                         and any(e.get("channel") == 2 and e.get("value") == 5 and e.get("raw") == "1005" for e in pd), json.dumps(pd[-4:])))
+        out.append(check("hw.observe: the drive word alone leaves bias_nonzero_ever false; a bias word 5 sets it, ch[1] 5; it stays "
+                         "true after the bias goes back to 0",
+                         o1.get("bias_nonzero_ever") is False and (o1.get("ch") or [None])[0] == 0x155
+                         and o2.get("bias_nonzero_ever") is True and (o2.get("ch") or [None, None])[1] == 5
+                         and z is not None and o3.get("bias_nonzero_ever") is True and (o3.get("ch") or [None, None])[1] == 0,
+                         "%s %s %s" % (o1, o2, o3)))
+        out.append(check("the endpoint names no measurement_build for a folder without the marker",
+                         "measurement_build" not in (ep.get("emulator") or {}), str(ep.get("emulator"))))
         return out
     if tid == "T-EMU-30":
         # the diagnostic flash read log (off by default; run with G7250_FLASH_READLOG=0x080E0000-0x080E0FFF):

@@ -172,7 +172,9 @@ runner over a local TCP link (`harness/g7250emu/benchnet.py`, `Bridge`):
 - (2026-12-01, tb's 0088) every latched PA DAC word is a trace event `{"kind": "pa_dac", "channel", "value",
   "t_us"}` at the exact emulated time of its LD edge (the bias channels are 2, 7 and 8), and the DAC's reset line
   going low is `{"kind": "pa_dac_reset", "t_us"}`; with chain A's frames and latches and the T/R and enable pins in
-  the same trace, the bias leaving its safe level can be placed against the key frame and the T/R moves.
+  the same trace, the bias leaving its safe level can be placed against the key frame and the T/R moves. Since
+  2026-12-08 (tb, T-A1-104, T-A1-106) the event also has `raw`, the two bytes as shifted in (hex, 4 digits), before
+  the decode of the cleared HIS 85 word; PB14's edges are gpio events of the same trace (a watched pin).
 - `reset.wdt` returns once the reset has happened.
 - Within 10 ms (emulated) of a boot event a gpio event also carries
   `since_boot_us`: executed instructions since the boot event / core MHz. In that
@@ -325,6 +327,9 @@ or `power.cut` starts a new emulator):
   (P-PWR-2), a fact of the build the emulator cannot see, so stated only as the run is told: `G7250_BUILD_PWR2=1`
   or `0`; unset, not stated, and the bench skips 0094's parts by name. Another value refuses the endpoint.
   run-info.json records it as `build_pwr2`.
+- The endpoint's `emulator.measurement_build` (2026-12-08, tb and fw, T-A1-104, T-A1-106): true when the image
+  folder's BUILD.txt has the exact line `measurement_build: true` (fw's measurement folder, a copy of build.sh's
+  out-measurement; a release folder never carries it); absent otherwise. The runner reads only that line.
 - `store.map {}` -> `{file, sha256, text}` (2026-12-01, agreed with tb for 0104): the store map of the build, as fw
   wrote it, from the image folder: the file named `*store-map*.txt` that the folder's SHA256SUMS lists, checked
   against its sum. The emulator does not interpret it; the bench parses fw's text. No such file: ok false "no store

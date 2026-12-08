@@ -749,6 +749,21 @@
    "timeout_s": 300
   },
   {
+   "id": "T-EMU-83",
+   "title": "pa_dac for tb's T-A1-104 and T-A1-106: hw.trace pa_dac raw (the two bytes), hw.observe pa_dac.bias_nonzero_ever false after a power cycle, true after a bias word, kept after the bias is 0 again; no emulator.measurement_build without fw's marker",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "hw.observe",
+    "hw.trace",
+    "power.cycle"
+   ],
+   "timeout_s": 120
+  },
+  {
    "id": "T-EMU-74",
    "title": "sock.log writes: every image write to Sn_MR, Sn_PORT and the buffer sizes (a rewrite included) with boot, kept over a power cycle; OPEN with rxbuf and txbuf",
    "reqs": [

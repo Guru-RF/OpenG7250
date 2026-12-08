@@ -26,7 +26,8 @@ answers "fixture not offered: <name>".
 - Arguments: none.
 - Answer: the safe-state snapshot: `t_us`, `pins` (each watched pin, keyed by the pin name as the cleared HIS names
   it, with `mode`, `pull`, `level`: 0, 1, "z" or null), the last frame latched into each of the two serial chains,
-  `atu_latch_writes`, `pa_dac` (the PA DAC words, null if never written, and its reset line), `tr_lines` and the
+  `atu_latch_writes`, `pa_dac` (the PA DAC words, null if never written, its reset line, and since 2026-12-08
+  `bias_nonzero_ever`: a bias channel 2, 7 or 8 latched non-zero since power-on), `tr_lines` and the
   further lines of the HIS's safe-state list.
 - Refusals: "emulator not ready".
 - Limits: Limit: a pin in alternate-function use has level null (not modelled at pin level).

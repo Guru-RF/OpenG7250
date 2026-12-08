@@ -121,6 +121,17 @@ ETH_LOG_CAP = 100000    # eth.log entries kept (the CH394's LogCap); more are co
 RADIO_MAC = "02:00:00:00:72:50"
 
 
+def measurement_build(image_dir):
+    """True when the image folder's BUILD.txt has the exact line "measurement_build: true" (fw's marker of its
+    measurement image, 2026-12-08; a release folder never carries it). Only that line is looked for."""
+    p = os.path.join(image_dir or "", "BUILD.txt")
+    try:
+        with open(p) as f:
+            return any(l.rstrip("\r\n") == "measurement_build: true" for l in f)
+    except OSError:
+        return False
+
+
 LISTEN_BACKLOG = 128   # connections waiting for accept(): the bench opens one per fixture call, from more than one thread
 
 
@@ -389,6 +400,8 @@ class Bridge:
         # emulator.time_scale (2026-12-02, the pacer; uncounted studies only): radio seconds per host second, stated
         # where G7250_TIME_SCALE runs the emulation faster than real time (tb 3f9f6f5 reads it there first). Unset or
         # 1: not stated, the top-level 1.0 stands
+        if getattr(self, "measurement_build", False):
+            ep.setdefault("emulator", {})["measurement_build"] = True
         ts = env_time_scale()
         if ts > 1.0:
             ep.setdefault("emulator", {})["time_scale"] = ts

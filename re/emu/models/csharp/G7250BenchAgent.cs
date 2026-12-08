@@ -1200,7 +1200,14 @@ namespace Antmicro.Renode.Peripherals.SPI
 
         private string DacWords(out string resetLevel)
         {
+            string unused;
+            return DacWords(out resetLevel, out unused);
+        }
+
+        private string DacWords(out string resetLevel, out string biasEver)
+        {
             resetLevel = Level("PB14");
+            biasEver = "null";
             IPeripheral pa;
             var parts = new string[8];
             for(int i = 0; i < 8; i++) parts[i] = "null";
@@ -1209,14 +1216,16 @@ namespace Antmicro.Renode.Peripherals.SPI
                 var m = pa.GetType().GetMethod("GetDacWord");
                 if(m != null)
                     for(int ch = 1; ch <= 8; ch++) { int v = (int)m.Invoke(pa, new object[] { ch }); if(v >= 0) parts[ch - 1] = v.ToString(); }
+                var be = pa.GetType().GetProperty("BiasNonzeroEver");
+                if(be != null) biasEver = (bool)be.GetValue(pa) ? "true" : "false";
             }
             return string.Join(", ", parts);
         }
 
         private string Observe()
         {
-            string rst;
-            string dac = DacWords(out rst);
+            string rst, biasEver;
+            string dac = DacWords(out rst, out biasEver);
             // pin states from the bus first, outside the lock (the CPU thread takes it at every GPIO write)
             string tr = ", \"tr_lines\": {\"PF4\": " + Level("PF4") + ", \"PF6\": " + Level("PF6") + ", \"PC7\": " + Level("PC7") + ", \"PH11\": " + Level("PH11") + "}";
             string oeA = Level("PA10"), oeB = Level("PH10"), pb10 = Level("PB10"), pd12 = Level("PD12");
@@ -1228,7 +1237,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     + ", \"spi1_a\": {\"oe_PA10\": " + oeA + ", \"last_frame\": " + (chainA < 0 ? "null" : chainA.ToString()) + "}"
                     + ", \"spi1_b\": {\"oe_PH10\": " + oeB + ", \"last_frame\": " + (chainB == null ? "null" : "\"" + chainB + "\"") + "}"
                     + ", \"atu_latch_writes\": {\"PD13\": " + atuWrites[0] + ", \"PG2\": " + atuWrites[1] + ", \"PG5\": " + atuWrites[2] + "}"
-                    + ", \"pa_dac\": {\"reset_PB14\": " + rst + ", \"ch\": [" + dac + "]}"
+                    + ", \"pa_dac\": {\"reset_PB14\": " + rst + ", \"ch\": [" + dac + "], \"bias_nonzero_ever\": " + biasEver + "}"
                     + ", \"codec_reset_PB10\": " + pb10 + ", \"PD12\": " + pd12
                     + ", \"pins\": {" + pins + "}}";
             }
