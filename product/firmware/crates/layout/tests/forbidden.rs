@@ -744,6 +744,31 @@ fn the_pa_dac_and_spi1_guards_see_no_renamed_import_and_no_raw_spi2_write() {
 }
 
 #[test]
+fn one_builder_of_the_0x01_frame_and_only_rx_rs_writes_it_i2() {
+    // fw-m2's integration check, I2: the 0x01 configuration frame has one builder,
+    // rx_frame::ConfigFrame (the receive frame and the transmit bits over it). config_frame is
+    // crate-private and called only in rx_frame.rs; Command::Config, the command that writes a
+    // 0x01 frame, is named only in fpga_gate.rs (its definition) and in rx.rs, whose frame comes
+    // from the builder (rx::CONFIG).
+    let mut config_writes = 0;
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if code.contains("config_frame(") {
+            assert!(path.ends_with("crates/safety/src/rx_frame.rs"), "{} builds a 0x01 frame outside the builder: {code}", f.display());
+        }
+        if code.contains("Command::Config") && !path.ends_with("crates/safety/src/fpga_gate.rs") {
+            assert!(path.ends_with("board/app/src/rx.rs"), "{} writes a 0x01 frame: {code}", f.display());
+            config_writes += 1;
+        }
+    }
+    assert_eq!(config_writes, 1, "one 0x01 write, rx.rs's");
+    let rx: String = std::fs::read_to_string(firmware_root().join("board/app/src/rx.rs")).unwrap().split_whitespace().collect();
+    assert!(rx.contains("CONFIG.lock(|c|{letmutb=c.get();letf=b.receive("), "rx.rs's frame comes from the builder");
+    let frame: String = std::fs::read_to_string(firmware_root().join("crates/safety/src/rx_frame.rs")).unwrap().split_whitespace().collect();
+    assert!(frame.contains("pub(crate)fnconfig_frame("), "config_frame stays crate-private");
+}
+
+#[test]
 fn chain_a_s_latch_pulse_drives_pa11_alone_so_a_reassert_before_it_holds() {
     // fw-m2's integration check, I1, and safe_state's
     // a_reassert_between_a_chain_a_byte_and_its_latch_leaves_chain_a_s_outputs_disabled_i1: a

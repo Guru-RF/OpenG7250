@@ -200,6 +200,10 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   pin configuration (`pin_config`), so the TX path check's reassert cannot be undone by a stale
   write (R1); a transfer from a handler is refused (N1); the end-of-transfer wait reads the time
   before TXC (`keyseq::bounded_wait`, host-tested), so a preemption cannot fail it (N2).
+- The FPGA's 0x01 configuration frame has one builder, `rx_frame::ConfigFrame` (fw-m2's I2): the
+  receive frame and, over byte 0, the transmit enable bits a key sequence will set (refused today:
+  the HIS gives no bits). The board writes only its frame; a build check keeps it that way. No
+  change to what is written today.
 - Gate review 18 (HIS 85 "SPI2", S1): PB14 low is the safe state's first step, before the output
   enables PA10 and PH10; the reset plan applies port B first.
 

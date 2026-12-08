@@ -116,8 +116,9 @@ impl RxCal {
 
 /// The 0x01 configuration frame in receive for DDC0 at `ksps`, tuned by the phase word `word`
 /// (B3.8; High Priority bytes 9-12), or `None` if P-RX-2 has no frame for that rate. The other
-/// receive tuning word and the word at offset 19 are P-RX-2's, unchanged (Table P-1).
-pub fn config_frame(_permit: &BusPermit, cal: &RxCal, ksps: u16, word: u32) -> Option<[u8; 24]> {
+/// receive tuning word and the word at offset 19 are P-RX-2's, unchanged (Table P-1). Crate
+/// private: the board builds every frame through [`ConfigFrame`], the one builder.
+pub(crate) fn config_frame(_permit: &BusPermit, cal: &RxCal, ksps: u16, word: u32) -> Option<[u8; 24]> {
     let idx = cal.rate_index(ksps)?;
     let r = cal.rates[idx as usize]?;
     let mut f = [0u8; 24];
@@ -130,6 +131,89 @@ pub fn config_frame(_permit: &BusPermit, cal: &RxCal, ksps: u16, word: u32) -> O
     f[9..19].copy_from_slice(&r.bytes_9_18);
     f[23] = idx;
     Some(f)
+}
+
+/// Why [`ConfigFrame::tx_enable`] built no frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TxRefused {
+    /// The HIS gives no bits for the FPGA's transmit enable (keyseq::FACTS: `bits: None`).
+    BitsUnknown,
+    /// Not byte 0, the one byte HIS 80 names for the transmit status bits; the others hold the
+    /// tuning words, the per-rate values and the rate index.
+    NotByte0,
+    /// No receive frame built yet: there is nothing to put the bits on.
+    NoReceiveFrame,
+    /// The receive frame already sets one of the bits, so taking the overlay off could not clear
+    /// it: the transmit enable would stay on in receive.
+    AlreadySetInReceive,
+}
+
+/// The one builder of the 0x01 configuration frame (fw-m2's integration check, I2): the receive
+/// frame ([`config_frame`]: P-RX-2, the DDC0 word and rate) and, over it, the FPGA's transmit
+/// enable bits (`keyseq::FpgaTxEnable`) while a key sequence has set them. Every 0x01 frame the
+/// board writes comes from here, so a retune while keyed keeps the transmit bits, and RF off (the
+/// bits off) keeps the receive tuning. The overlay is refused while the HIS gives no bits
+/// (today), so the frame is the receive frame alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ConfigFrame {
+    rx: Option<[u8; 24]>,
+    tx: Option<u8>,
+}
+
+impl ConfigFrame {
+    pub const fn new() -> Self {
+        Self { rx: None, tx: None }
+    }
+
+    /// The frame to write now: the receive frame, with the transmit bits while they are on.
+    pub fn frame(&self) -> Option<[u8; 24]> {
+        let mut f = self.rx?;
+        if let Some(bits) = self.tx {
+            f[0] |= bits;
+        }
+        Some(f)
+    }
+
+    /// Whether the transmit bits are on.
+    pub fn tx_on(&self) -> bool {
+        self.tx.is_some()
+    }
+
+    /// A new receive setting (DDC0 at `ksps`, tuned by `word`): the frame to write, the transmit
+    /// bits kept if they are on. `None`, and nothing changed, if P-RX-2 has no frame for the rate,
+    /// or if the transmit bits are on and the new receive frame already sets one of them.
+    pub fn receive(&mut self, permit: &BusPermit, cal: &RxCal, ksps: u16, word: u32) -> Option<[u8; 24]> {
+        let f = config_frame(permit, cal, ksps, word)?;
+        if let Some(bits) = self.tx
+            && f[0] & bits != 0
+        {
+            return None;
+        }
+        self.rx = Some(f);
+        self.frame()
+    }
+
+    /// The transmit enable on (a key sequence's `KeyStep::FpgaTxEnable`): the frame to write,
+    /// or why there is none (nothing changed then).
+    pub fn tx_enable(&mut self, _permit: &BusPermit, en: crate::keyseq::FpgaTxEnable) -> Result<[u8; 24], TxRefused> {
+        let bits = en.bits.ok_or(TxRefused::BitsUnknown)?;
+        if en.frame_byte != 0 {
+            return Err(TxRefused::NotByte0);
+        }
+        let rx = self.rx.ok_or(TxRefused::NoReceiveFrame)?;
+        if rx[0] & bits != 0 {
+            return Err(TxRefused::AlreadySetInReceive);
+        }
+        self.tx = Some(bits);
+        Ok(self.frame().unwrap_or(rx))
+    }
+
+    /// The transmit enable off (RF off, `UnkeyStep::RfOff`): the receive frame alone, or `None`
+    /// if none was built (then the FPGA never had the bits from here either).
+    pub fn tx_disable(&mut self, _permit: &BusPermit) -> Option<[u8; 24]> {
+        self.tx = None;
+        self.frame()
+    }
 }
 
 #[cfg(test)]
@@ -222,5 +306,50 @@ mod tests {
             assert_eq!(f[23], 2);
             assert_eq!(config_frame(&p, &c, 48, 0), None);
         }
+    }
+
+    fn cal_96() -> RxCal {
+        let mut e = entry(2, 0xA4, 0);
+        e[2..12].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        RxCal::decode(&value(0, 1, &[e])).unwrap()
+    }
+
+    const TX: crate::keyseq::FpgaTxEnable = crate::keyseq::FpgaTxEnable { frame_byte: 0, bits: Some(0x01) };
+
+    #[test]
+    fn the_one_builder_keeps_every_receive_byte_under_the_transmit_bits_i2() {
+        let p = BusPermit::for_test();
+        let c = cal_96();
+        let mut b = ConfigFrame::new();
+        let rx = b.receive(&p, &c, 96, 0x1111_2222).unwrap();
+        assert_eq!(rx, config_frame(&p, &c, 96, 0x1111_2222).unwrap(), "in receive, the receive frame exactly");
+        let tx = b.tx_enable(&p, TX).unwrap();
+        assert_eq!(tx[0], rx[0] | 0x01);
+        assert_eq!(&tx[1..], &rx[1..], "every other byte is the receive frame's");
+        // A retune while the bits are on keeps them, and takes the new word.
+        let tx2 = b.receive(&p, &c, 96, 0x3333_4444).unwrap();
+        assert_eq!(tx2[0], rx[0] | 0x01);
+        assert_eq!(&tx2[1..5], &[0x33, 0x33, 0x44, 0x44]);
+        // RF off: the receive frame of the word in force, the bits gone.
+        assert_eq!(b.tx_disable(&p).unwrap(), config_frame(&p, &c, 96, 0x3333_4444).unwrap());
+        assert!(!b.tx_on());
+    }
+
+    #[test]
+    fn the_transmit_bits_are_refused_while_the_his_gives_none_and_in_every_unsafe_case_i2() {
+        let p = BusPermit::for_test();
+        let c = cal_96();
+        let mut b = ConfigFrame::new();
+        assert_eq!(b.tx_enable(&p, TX), Err(TxRefused::NoReceiveFrame));
+        let rx = b.receive(&p, &c, 96, 7).unwrap();
+        // Today: keyseq::FACTS gives byte 0 with no bits.
+        assert_eq!(b.tx_enable(&p, crate::keyseq::FACTS.fpga_tx_enable.unwrap()), Err(TxRefused::BitsUnknown));
+        assert_eq!(b.tx_enable(&p, crate::keyseq::FpgaTxEnable { frame_byte: 23, bits: Some(1) }), Err(TxRefused::NotByte0));
+        // Byte 0 in receive is 0xA4: bit 2 is set there, so a bit-2 overlay could never come off.
+        assert_eq!(b.tx_enable(&p, crate::keyseq::FpgaTxEnable { frame_byte: 0, bits: Some(0x04) }), Err(TxRefused::AlreadySetInReceive));
+        assert_eq!((b.frame(), b.tx_on()), (Some(rx), false), "a refusal changes nothing");
+        // A rate without a frame changes nothing either.
+        assert_eq!(b.receive(&p, &c, 48, 9), None);
+        assert_eq!(b.frame(), Some(rx));
     }
 }

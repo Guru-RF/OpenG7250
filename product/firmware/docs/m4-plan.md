@@ -267,7 +267,11 @@ g7250-fw-m2's `.work/reports/review-m3-txpath-4ba0a84.md`) found no blocker. F1 
   frame (the key sequence sets its TX enable bits through `rx_frame`'s builder, which holds the
   whole frame), and the DRDY reader paused (DRDY interrupt off, any read in progress finished)
   around each key-step FPGA write, then resumed; a host test of the frame builder with and
-  without the TX bits, and a guard that only the builder writes 0x01.
+  without the TX bits, and a guard that only the builder writes 0x01. Part one built (I2a):
+  `rx_frame::ConfigFrame` is the one builder (the receive frame, the transmit bits over byte 0,
+  refused while the HIS gives no bits, not byte 0, before a receive frame, or where the receive
+  frame already sets a bit); `config_frame` is crate-private; rx.rs writes only the builder's frame
+  (`rx::CONFIG`); build check `one_builder_of_the_0x01_frame_and_only_rx_rs_writes_it_i2`.
 - **fw-m2's review of 4a88615 and 31bac29** (fixed): R1, `safe::drive` and `safe::input_pull_up`
   read-modify-write the GPIO configuration registers, and since I1 their thread-mode callers (the
   relays' latch pulse, an SPI bring-up's pins) can be preempted by the TX path check's reassert on

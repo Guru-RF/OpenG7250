@@ -90,6 +90,13 @@ impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::type
     }
 }
 
+/// The 0x01 frame's one builder (g7250_safety::rx_frame::ConfigFrame; fw-m2's integration check,
+/// I2): every 0x01 frame the board writes is its frame, so the receive tuning and a key
+/// sequence's transmit bits (none today: the HIS gives no bits) never overwrite each other.
+/// Thread mode only: the net task writes every frame.
+pub static CONFIG: embassy_sync::blocking_mutex::Mutex<embassy_sync::blocking_mutex::raw::ThreadModeRawMutex, core::cell::Cell<g7250_safety::rx_frame::ConfigFrame>> =
+    embassy_sync::blocking_mutex::Mutex::new(core::cell::Cell::new(g7250_safety::rx_frame::ConfigFrame::new()));
+
 /// The board side of the DDC0 path (g7250_radio::ddc::RxBoard), with the bus permit and P-RX-2.
 pub struct Board<'a> {
     pub permit: &'a g7250_safety::fpga_gate::BusPermit,
@@ -98,7 +105,14 @@ pub struct Board<'a> {
 
 impl g7250_radio::ddc::RxBoard for Board<'_> {
     fn write_frame(&mut self, w: g7250_radio::ddc::Setup) -> bool {
-        let Some(f) = g7250_safety::rx_frame::config_frame(self.permit, self.cal, w.ksps, w.word) else { return false };
+        let Some(f) = CONFIG.lock(|c| {
+            let mut b = c.get();
+            let f = b.receive(self.permit, self.cal, w.ksps, w.word);
+            c.set(b);
+            f
+        }) else {
+            return false;
+        };
         let bus = crate::fpga::Bus::open(self.permit);
         if bus.command(g7250_safety::fpga_gate::Command::Config).is_err() {
             return false;
