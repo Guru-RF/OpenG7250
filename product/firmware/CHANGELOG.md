@@ -139,7 +139,14 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   and the bias settle time, takes `t_settle`'s place in B10.5's 98.75 ms bound
   (`Timing::within_key_latency`, so `calset::relay_timing`; `keyseq::within_key_latency`) and in
   P-RF-3 mode 1's guard time under the measurement flag (`provisional_rf::mode_1_t_rf_off`).
-  Unchanged while the bias settle time is unknown (HIS-12).
+  Unchanged while the bias settle time is unknown (HIS-12) (c67d856).
+- S2-5: the relay actuator, host side. `Keyer::relay_state` gives the keyer each state the relays
+  are commanded to, on the same call that commands them (`KeyPath::sync_relays` at the end of
+  `on_high_priority`, `tick`, `poll_relays`, `on_sample`, `atu_tune` and `rx_state_changed`, which
+  now takes the keyer); `keyseq::chain_a_frame` gives a TX state's chain A frame, the band's
+  filter bit alone with bit 7 clear, none for a receive state or an unknown bit. The board has no
+  SPI1 outside a measurement build's `RF_PATH_TEST`, so `BoardRf` takes the default, which writes
+  nothing; chain B waits for P-RF-1 and the HIS chain B bits.
 
 ### Management, store and update (M5)
 

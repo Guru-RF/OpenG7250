@@ -214,6 +214,22 @@ impl DriveWriter {
     }
 }
 
+/// SPI1 chain A's frame for a relays state ([HIS] HIS 85 "SPI1": bits 0-6 select the TX
+/// low-pass filter of the band, bit 7 is the T/R bit): for a TX state, the band's filter bit
+/// alone, bit 7 clear (the key sequence sets bit 7 and enables PA10, never the relays). `None`
+/// for a receive state (chain A's outputs stay disabled in receive, PA10) and for a band whose
+/// bit is not known or not 0-6 (no frame, so no key there: the band is closed, 0123). `bits` is
+/// the build's P-RF-1 (each `tx_band` entry's bit).
+pub fn chain_a_frame(state: crate::relays::PathState, bits: &[Option<u8>]) -> Option<u8> {
+    match state {
+        crate::relays::PathState::Tx(b) => match bits.get(b).copied().flatten() {
+            Some(n) if n <= 6 => Some(1 << n),
+            _ => None,
+        },
+        crate::relays::PathState::Rx(_) => None,
+    }
+}
+
 const fn same(a: (Port, u8), b: (Port, u8)) -> bool {
     a.0 as u8 == b.0 as u8 && a.1 == b.1
 }
@@ -805,6 +821,22 @@ mod tests {
         assert_eq!(run_key(&f(18_751), Some(&t), &mut a), Err(KeyStop::LatencyOver));
         assert!(a.log.is_empty(), "{:?}", a.log);
         assert_eq!(run_key(&f(18_750), Some(&t), &mut a), Ok(()));
+    }
+
+    #[test]
+    fn a_tx_state_s_chain_a_frame_is_its_filter_bit_alone_with_bit_7_clear_s2_5() {
+        use crate::relays::PathState;
+        let bits = [Some(0), Some(6), Some(7), None];
+        assert_eq!(chain_a_frame(PathState::Tx(0), &bits), Some(0x01));
+        assert_eq!(chain_a_frame(PathState::Tx(1), &bits), Some(0x40));
+        assert_eq!(chain_a_frame(PathState::Tx(2), &bits), None, "bit 7 is the T/R bit, never a filter");
+        assert_eq!(chain_a_frame(PathState::Tx(3), &bits), None, "not known");
+        assert_eq!(chain_a_frame(PathState::Tx(4), &bits), None, "no such band");
+        assert_eq!(chain_a_frame(PathState::Rx(0), &bits), None, "receive: chain A not written");
+        for n in 0..=6u8 {
+            let f = chain_a_frame(PathState::Tx(0), &[Some(n)]).unwrap();
+            assert_eq!((f.count_ones(), f & 0x80), (1, 0), "bit {n}");
+        }
     }
 
     #[test]

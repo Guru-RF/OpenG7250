@@ -152,6 +152,12 @@ pub trait Keyer: RfActuator {
     /// HIS 85) through `keyseq::DriveWriter`, which writes nothing before its key sequence reaches
     /// RF, and 0 first at the unkey (M4 S2-3).
     fn drive_level(&mut self, _level: u8) {}
+    /// The relays of the RF path were commanded to `state` (A3.9a items 1-3, the relays' own
+    /// command time): given on the same call that commands them, so the hardware moves when the
+    /// settle clock starts. The board writes the state's relays (chain A's TX low-pass bit for a
+    /// TX state, `keyseq::chain_a_frame`; M4 S2-5); never bit 7 or PA10, which are the key
+    /// sequence's.
+    fn relay_state(&mut self, _state: crate::relays::PathState) {}
 }
 
 /// Antenna connectors whose tuned ATU states are kept (record `antennas` [7:0] = 2; 0103).
@@ -196,6 +202,8 @@ pub struct KeyPath {
     /// P-RF-3 are known (M4 step 3). `None` in this build: an edge then keys or is refused at
     /// once, and `KeyContext::rf_path_ready` is the caller's.
     relays: Option<crate::relays::Relays>,
+    /// The relays' state last given to the keyer (`Keyer::relay_state`; M4 S2-5).
+    relay_out: Option<crate::relays::PathState>,
     /// The source whose edge waits for the relays (A3.9a item 3).
     relay_wait: Option<Source>,
     /// The receive state of the DDC0 frequency in force (P-RF-1's filter plan,
@@ -300,6 +308,7 @@ impl KeyPath {
     pub fn new() -> Self {
         KeyPath {
             relays: None,
+            relay_out: None,
             relay_wait: None,
             rx_state: None,
             last_fwd_mw: None,
@@ -484,7 +493,18 @@ impl KeyPath {
     /// The relays of the RF path, once P-RF-1, P-RF-2 and P-RF-3 are known (M4 step 3).
     pub fn set_relays(&mut self, r: Option<crate::relays::Relays>) {
         self.relays = r;
+        self.relay_out = None;
         self.relay_wait = None;
+    }
+
+    /// Give the keyer the relays' state when it changed (`Keyer::relay_state`; M4 S2-5). Called at
+    /// the end of every entry that can command the relays and has the keyer, in the same call.
+    fn sync_relays(&mut self, rf: &mut impl Keyer) {
+        let Some(s) = self.relays.as_ref().map(|r| r.state()) else { return };
+        if self.relay_out != Some(s) {
+            self.relay_out = Some(s);
+            rf.relay_state(s);
+        }
     }
 
     /// The source whose edge waits for the relays, if any (A3.9a item 3).
@@ -531,12 +551,13 @@ impl KeyPath {
     /// keyed or while an edge waits for the relays, and applied at the next unkey (A3.9a items 3,
     /// 3a, 4; T-A3-52, -54). Never an RF-path change of the TX side: it neither refuses a waiting
     /// edge nor ends a hang delay.
-    pub fn rx_state_changed(&mut self, rx: crate::relays::PathState, now: u64) {
+    pub fn rx_state_changed(&mut self, rx: crate::relays::PathState, now: u64, rf: &mut impl Keyer) {
         self.rx_state = Some(rx);
         let fwd = self.last_fwd_mw;
         if let Some(r) = self.relays.as_mut() {
             r.rx_changed(rx, now * 1000, fwd);
         }
+        self.sync_relays(rf);
     }
 
     /// The relays at an unkey or a drop (A3.9a items 1, 4): no relay moves until RF is gone,
@@ -552,6 +573,12 @@ impl KeyPath {
     }
 
     pub fn poll_relays(&mut self, now: u64, tx: &mut TxCore, ctx: &KeyContext, rf: &mut impl Keyer) -> bool {
+        let out = self.poll_relays_inner(now, tx, ctx, rf);
+        self.sync_relays(rf);
+        out
+    }
+
+    fn poll_relays_inner(&mut self, now: u64, tx: &mut TxCore, ctx: &KeyContext, rf: &mut impl Keyer) -> bool {
         let fwd = self.last_fwd_mw;
         let Some(r) = self.relays.as_mut() else { return false };
         let out = r.poll(now * 1000, fwd);
@@ -883,7 +910,13 @@ impl KeyPath {
     /// sample (`iq_silent`, from the caller). An `UNKEY` unkeys with reason 4 and the limit id; a
     /// fault is returned for the caller to enter (A3.5; the arm then drops with reason 6, never
     /// 0x40 + id). Returns whether `TX_STATE` changed, and the fault and the drive actions.
-    pub fn on_sample(&mut self, mut s: crate::limits::Sample, iq_silent: bool, tx: &mut TxCore, rf: &mut impl Keyer) -> SampleResult {
+    pub fn on_sample(&mut self, s: crate::limits::Sample, iq_silent: bool, tx: &mut TxCore, rf: &mut impl Keyer) -> SampleResult {
+        let out = self.on_sample_inner(s, iq_silent, tx, rf);
+        self.sync_relays(rf);
+        out
+    }
+
+    fn on_sample_inner(&mut self, mut s: crate::limits::Sample, iq_silent: bool, tx: &mut TxCore, rf: &mut impl Keyer) -> SampleResult {
         let before = (self.tx_state(), self.limit_status());
         s.keyed = self.source.is_some();
         self.last_fwd_mw = s.fwd_mw;
@@ -939,6 +972,12 @@ impl KeyPath {
 
     /// A High Priority packet from the owner (B10.1, B10.5b). Returns true if `TX_STATE` changed.
     pub fn on_high_priority(&mut self, r: Requests, now: u64, tx: &mut TxCore, ctx: &KeyContext, rf: &mut impl Keyer) -> bool {
+        let out = self.on_high_priority_inner(r, now, tx, ctx, rf);
+        self.sync_relays(rf);
+        out
+    }
+
+    fn on_high_priority_inner(&mut self, r: Requests, now: u64, tx: &mut TxCore, ctx: &KeyContext, rf: &mut impl Keyer) -> bool {
         let before = self.tx_state();
         self.now_ms = now;
         // Stale packets (B11.6a): a discarded packet has no effect, the keyed timeout runs on,
@@ -1026,6 +1065,12 @@ impl KeyPath {
     /// Table A3-2). Call at least every millisecond for the element timing; the unkey bounds
     /// allow 10 ms. Returns true if `TX_STATE` changed.
     pub fn tick(&mut self, now: u64, keyed_timeout_ms: u32, max_tx_ms: u32, tx: &mut TxCore, rf: &mut impl Keyer) -> bool {
+        let out = self.tick_inner(now, keyed_timeout_ms, max_tx_ms, tx, rf);
+        self.sync_relays(rf);
+        out
+    }
+
+    fn tick_inner(&mut self, now: u64, keyed_timeout_ms: u32, max_tx_ms: u32, tx: &mut TxCore, rf: &mut impl Keyer) -> bool {
         self.now_ms = now;
         let Some(s) = self.source else { return false };
         self.run_keyer(now, rf);
@@ -1113,6 +1158,12 @@ impl KeyPath {
     /// this; then `BAD_VALUE`, `NOT_CALIBRATED`, `NOT_ARMED`, the no-op, `KEYED`, `NOT_KEYABLE`.
     /// None is latched. 0 is always accepted: it aborts a running cycle, else changes nothing.
     pub fn atu_tune(&mut self, v: u32, now: u64, tx: &mut TxCore, ctx: &KeyContext, rf: &mut impl Keyer) -> Result<AtuWrite, WriteReject> {
+        let out = self.atu_tune_inner(v, now, tx, ctx, rf);
+        self.sync_relays(rf);
+        out
+    }
+
+    fn atu_tune_inner(&mut self, v: u32, now: u64, tx: &mut TxCore, ctx: &KeyContext, rf: &mut impl Keyer) -> Result<AtuWrite, WriteReject> {
         self.now_ms = now;
         match v {
             0 if self.source == Some(Source::Atu) => {
@@ -1322,6 +1373,8 @@ mod tests {
         recalls: std::vec::Vec<Option<u32>>,
         /// Each drive given (M4 S2-3), with the length of `log` at that moment.
         drives: std::vec::Vec<(usize, u8)>,
+        /// Each relay state given (M4 S2-5).
+        relay_states: std::vec::Vec<crate::relays::PathState>,
     }
     impl RfActuator for Rf {
         fn unkey(&mut self) {
@@ -1347,6 +1400,9 @@ mod tests {
         }
         fn drive_level(&mut self, level: u8) {
             self.drives.push((self.log.len(), level));
+        }
+        fn relay_state(&mut self, state: crate::relays::PathState) {
+            self.relay_states.push(state);
         }
     }
 

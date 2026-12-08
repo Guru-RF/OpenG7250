@@ -220,7 +220,9 @@ the compile-time check against `KEY_SEQUENCE_PINS`); S2-2 `BoardRf::key` and `un
 and `DriveWriter`; the board's SPI2 PA DAC writer waits on the DAC word format in the HIS and a
 reviewed SPI2 exception in `forbidden.rs`); S2-4 the bias
 settle as a pin fact inside B10.5's key latency (done: `PinFacts::bias_settle_us`,
-`keyseq::within_key_latency`, `run_key` with the relays' timing); S2-5 the relay actuator for chain A's filter bits.
+`keyseq::within_key_latency`, `run_key` with the relays' timing); S2-5 the relay actuator for chain A's filter bits (host side done:
+`Keyer::relay_state`, `KeyPath::sync_relays`, `keyseq::chain_a_frame`; the board's SPI1 write and
+chain B wait).
 An emulator image that keys (S2-6) is a no-go until spec and ON8ST decide it.
 
 **What blocks the rest:**
