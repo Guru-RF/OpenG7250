@@ -400,6 +400,55 @@ fn a_takeover_with_a_new_frequency_starts_the_new_owners_counter_at_zero_b2_7() 
     assert!(!r.lost);
 }
 
+/// fw-m2 F2: the reader was off for a set-up that did not get its frame, and the host went back
+/// to the frame in force: the samples of that time were discarded at the host's command, so the
+/// partial packet is dropped and at least one number skipped, without byte 30 bit [0] (B11.7,
+/// spec 77683fe). The tick checks that no packet has a gap inside.
+fn back_to_the_frame_in_force(r: &mut Radio, away: impl FnOnce(&mut Radio)) {
+    r.stream(1);
+    let last = r.take_out().last().unwrap().seq;
+    r.drdy(30);
+    away(r);
+    assert_eq!(r.fake.per_drdy, 0, "the reader is off");
+    assert!(r.take_out().is_empty());
+    r.cnc(A, CnC::HighPriority, &hp(true, W1));
+    r.tick();
+    assert_eq!(r.fake.per_drdy, 4, "the frame in force streams again, no new frame");
+    let first = r.fake.next;
+    r.stream(1);
+    let out = r.take_out();
+    // 2 samples in the packer and 120 cleared from the ring: one packet's worth, one skipped.
+    assert_eq!((out[0].seq, out[0].first), (last + 2, first), "the partial packet dropped, one number skipped");
+    assert!(!r.lost, "no byte 30 bit [0]: the host's command");
+}
+
+#[test]
+fn a_retune_that_waits_for_the_safe_state_and_goes_back_drops_the_partial_packet_and_skips() {
+    let mut r = streaming();
+    let frames = r.fake.frames.len();
+    back_to_the_frame_in_force(&mut r, |r| {
+        r.armed = true;
+        r.cnc(A, CnC::HighPriority, &hp(true, W2));
+        r.tick();
+        r.drdy(10);
+        r.tick();
+    });
+    assert_eq!(r.fake.frames.len(), frames, "W2 was never written");
+}
+
+#[test]
+fn a_frame_write_that_fails_and_goes_back_drops_the_partial_packet_and_skips() {
+    let mut r = streaming();
+    let frames = r.fake.frames.len();
+    back_to_the_frame_in_force(&mut r, |r| {
+        r.fake.refuse = true;
+        r.cnc(A, CnC::HighPriority, &hp(true, W2));
+        r.tick();
+        r.fake.refuse = false;
+    });
+    assert_eq!(r.fake.frames.len(), frames, "W2 was never written");
+}
+
 #[test]
 fn lost_data_is_reported_and_a_refused_frame_is_tried_again() {
     let mut r = streaming();

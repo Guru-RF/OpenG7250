@@ -243,6 +243,21 @@ impl Ddc0 {
         self.packer.reset();
     }
 
+    /// The frame in force streams again after the reader was off. Not `fresh` (DDC0 ran on): a new
+    /// set-up waited for the safe state, or its frame write failed, and the host went back to
+    /// the frame in force; the samples while the reader was off were discarded at the host's
+    /// command, so the partial packet is dropped and the number skips as at a frame write, at
+    /// least one, without byte 30 bit [0] (B11.7, spec 77683fe; fw-m2 F2). `fresh` (a resume
+    /// after a stop or a counter restart): nothing to drop or skip (spec 5c48f8e).
+    fn reader_was_off(&mut self, fresh: bool) {
+        if !fresh {
+            let n = self.packer.n + self.discarded;
+            self.seq = self.seq.wrapping_add(n.div_ceil(SAMPLES).max(1) as u32);
+        }
+        self.packer.reset();
+        self.discarded = 0;
+    }
+
     /// The counter of port 1035 back to 0: at a stop, a takeover and a session start by another
     /// host (B2.7), as the other counters of the session.
     pub fn reset_seq(&mut self) {
@@ -307,6 +322,7 @@ impl Ddc0 {
         mut send: impl FnMut(&[u8; LEN]) -> bool,
     ) -> bool {
         let mut lost = false;
+        let fresh = self.fresh;
         match self.step(want, rf_safe) {
             Step::WriteFrame(w) => {
                 board.reader_stop();
@@ -339,6 +355,7 @@ impl Ddc0 {
                 // The frame in force is the set-up wanted, but the reader may be off: after a
                 // stop, a standby or a refusal DDC0 resumes without a new frame (B5.4; T-B5-17).
                 if !board.reader_on() {
+                    self.reader_was_off(fresh);
                     if let Some(i) = self.written.and_then(|w| cal.rate_index(w.ksps)) {
                         board.reader_start(samples_per_drdy(i));
                     }
