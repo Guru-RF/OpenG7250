@@ -73,5 +73,20 @@ class Replies(unittest.TestCase):
         self.assertEqual(sorted(set(CMD) - names), [])
 
 
+class Sum(unittest.TestCase):
+    def test_the_binary_against_its_sha256(self):
+        import hashlib
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            b = os.path.join(d, "g7250ctl-5fada54")
+            open(b, "wb").write(b"binary")
+            open(b + ".sha256", "w").write(hashlib.sha256(b"binary").hexdigest() + "  g7250ctl-5fada54\n")
+            self.assertTrue(t_ctl.ctl_sum_ok(f"{b} --local-port {{lport}} bench {{ip}}:{{port}}")[0])
+            open(b, "wb").write(b"other")
+            self.assertFalse(t_ctl.ctl_sum_ok(b)[0])
+            self.assertFalse(t_ctl.ctl_sum_ok(os.path.join(d, "missing"))[0])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -129,6 +129,20 @@ def ctl_port(ctx) -> int:
     return hi - 3 if hi else 0
 
 
+def ctl_sum_ok(template: str) -> tuple[bool, str]:
+    """The binary of the g7250ctl template (its first word) against the SHA-256 in `<binary>.sha256` beside it (ctl's
+    build in its own rgate job, /Users/Shared/work/og7250/bin/g7250ctl-<commit>; openg7250, 8 Dec)."""
+    import hashlib
+    import os
+    binary = shlex.split(template)[0]
+    sumfile = binary + ".sha256"
+    if not os.path.exists(binary) or not os.path.exists(sumfile):
+        return False, f"{binary} or {sumfile} missing"
+    want = open(sumfile).read().split()[0].lower() if open(sumfile).read().split() else ""
+    got = hashlib.sha256(open(binary, "rb").read()).hexdigest()
+    return got == want, f"sha256 {got[:16]}, the file says {want[:16]}"
+
+
 def run_ctl(ctx, args: str, timeout: float = 120) -> dict:
     """params.g7250ctl formatted with {ip}, {port} (the model's management port), {secret} (a hex file), {lport}
     (ctl_port) and {args}; ctl's last stdout line, a JSON object (ctl/main 5fada54)."""
@@ -191,8 +205,35 @@ def t_a1_93(ctx: Ctx):
         raise Skip("needs params.g7250ctl (ctl's bench form, ctl/main 5fada54)")
     for f in ("net.log", "net.drop"):
         ctx.need(f)
+    ok_, why = ctl_sum_ok(ctx.params["g7250ctl"])
+    ctx.check("the g7250ctl binary matches the .sha256 beside it (ctl's build of 5fada54)", ok_, why)
+    if not ok_:
+        return
     s = secret(ctx)
     lport = ctl_port(ctx)
+    own_file = None
+    if not ctx.params.get("g7250ctl_secret_file"):
+        # the secret the bench set in the first-secret window, in a file of its own (mode 0600, removed at the end),
+        # never a repo file (openg7250, 8 Dec)
+        fd, own_file = tempfile.mkstemp(prefix="g7250ctl-secret-", suffix=".hex")
+        with os.fdopen(fd, "w") as f:
+            f.write(s.hex())
+        ctx.params["g7250ctl_secret_file"] = own_file
+    try:
+        _t_a1_93(ctx, s, lport)
+    finally:
+        if own_file:
+            os.unlink(own_file)
+            ctx.params.pop("g7250ctl_secret_file", None)
+
+
+def _t_a1_93(ctx: Ctx, s: bytes, lport: int):
+    import os
+    import tempfile
+    from .p2 import Host, wait_reachable
+    from .t_a2 import netlog_read
+    from .t_proposed import cal_read, put_back_calibration
+    from .t_update import facts, good_package, updating
     with updating(ctx, s, restart_at_end=False) as u:
         cal0 = cal_read(u)
     ctx.fixture("net.log", action="start")
