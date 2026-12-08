@@ -77,7 +77,8 @@ pub unsafe extern "C" fn __pre_init() {
 
 /// This image's vector table: the start of its range (memory.x, build.rs).
 const TABLE: u32 = g7250_layout::BOOT_STAGE.start;
-const _: () = assert!(TABLE == 0x0802_0000 && TABLE % 128 == 0);
+// VTOR alignment: the table size rounded up to a power of two (1024 bytes for this vector count).
+const _: () = assert!(TABLE == 0x0802_0000 && TABLE % 1024 == 0);
 
 /// Seconds since start, for a read over SWD at this symbol's address (printed at start).
 #[unsafe(no_mangle)]
@@ -93,6 +94,8 @@ fn main() -> ! {
     let rsr = g7250_board::pac::RCC.rsr().read().0;
     // Interrupts off, SysTick and the NVIC cleared, the safe state without the TX path pins; then
     // the whole safe state at once, the TX path pins too (gate review 21 W1), not after a second.
+    // This image's rule only: the boot stage and the application never re-apply the TX path pins
+    // after reset (A3.6b; 0066 addendum), so that their TX path check sees a change.
     early_init();
     safe::apply();
     console::clocks_hsi();

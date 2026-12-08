@@ -6,19 +6,30 @@
 (A3.6 "Unexpected stop of the firmware"; 0075). Usage:
 check-safe-margin.py --reset <boot ELF> --fault <ELF>...
 
-The path is fixed by construction: the reset handler (cortex-m-rt) sets the stack pointer and
-the vector table and calls __pre_init, into which g7250_board::safe::apply_at_reset is inlined.
+The path is fixed by construction: the reset handler (cortex-m-rt) sets the stack pointer (and,
+with its set-vtor feature, the vector table) and calls __pre_init, into which
+g7250_board::safe::apply_at_reset is inlined. The F1 test image (board/f1) has no set-vtor: its
+__pre_init, after the safe state, saves VTOR and PRIMASK, masks interrupts and sets VTOR (gate
+review 21 W1 (a)). That tail is not part of the safe state: the safe-state bound ends at its
+first instruction (mrs or cpsid), and the path with the tail is reported apart, with no limit.
 This script checks that, in the built ELF:
   - the first call of Reset is to __pre_init, and Reset does nothing else before it (no RAM
     initialisation, no other call);
   - __pre_init is straight-line (no branch, no call) to its return and loads nothing through a
     literal pool (no RAM address can come from one; .data and .bss are not set up yet);
 and bounds the time of the whole path with a worst-case model at the reset clock:
-  - CPU at 64 MHz (HSI, the reset clock; RM0468), no cache, no prefetch credit;
+  - CPU at 64 MHz (HSI, the reset clock; RM0468), no cache, no prefetch credit. This is a premise,
+    not a known fact: the boot stage and the F1 test image at 0x08020000 are entered from the
+    vendor bootloader, whose clocks at the jump are not known ([HIS] HIS 10, F1-Q4). A slower core
+    clock scales every bound here; a faster one only shortens them (the flash wait states are
+    already at their largest). The F1 test image reports RCC_CR and RCC_CFGR, from which the
+    entry clock can be checked against this premise on the radio day;
   - every 32-byte flash word of code fetched once at 16 cycles (15 wait states, the largest
     FLASH_ACR LATENCY value, plus one);
   - 1 cycle per instruction on top;
-  - 16 cycles per load or store (peripheral or stack), none overlapped.
+  - 16 cycles per load or store (peripheral or stack), none overlapped; a load or store of a
+    pair (ldrd, strd) or a list (ldm, stm, push, pop) one access per register;
+  - an isb refetches: one flash word more (16 cycles).
 The fault path (board/common/src/stop.rs): each fault vector's entry (HardFault, MemManage,
 BusFault, UsageFault) sets the stack pointer and calls g7250_fault_pins first, which is
 straight-line to its return in the same way as __pre_init; the bound adds the exception entry,
@@ -86,19 +97,29 @@ def straight(name, body, path):
     fail("%s has no return" % name)
 
 
-def bound(elf, what, path, extra=0):
+def cycles_of(path, extra=0):
+    """The model's bound of `path` (see the module text): (instructions, flash words, accesses, cycles)."""
     n = len(path)
     words = len({a // 32 for a, _, _ in path})
     access = 0
+    refetch = 0
     for _, mn, ops in path:
-        if mn.startswith(("ldr", "str", "ldm", "stm", "push", "pop")):
+        if mn.startswith(("ldrd", "strd")):
+            access += 2
+        elif mn.startswith(("ldr", "str", "ldm", "stm", "push", "pop")):
             regs = re.search(r"\{([^}]*)\}", ops)
             access += len(regs.group(1).split(",")) if regs and mn.startswith(("ldm", "stm", "push", "pop")) else 1
-    cycles = words * FETCH + n + access * ACCESS + extra
+        if mn == "isb":
+            refetch += 1
+    return n, words, access, (words + refetch) * FETCH + n + access * ACCESS + extra
+
+
+def bound(elf, what, path, extra=0, limit=True):
+    n, words, access, cycles = cycles_of(path, extra)
     us = cycles / MHZ
-    print("check-safe-margin: %s: %s %d instructions, %d flash words, %d accesses: bound %d cycles = %.1f us at %d MHz (limit %.0f us)"
-          % (elf, what, n, words, access, cycles, us, MHZ, LIMIT_US))
-    if us > LIMIT_US:
+    print("check-safe-margin: %s: %s %d instructions, %d flash words, %d accesses: bound %d cycles = %.1f us at %d MHz (%s)"
+          % (elf, what, n, words, access, cycles, us, MHZ, "limit %.0f us" % LIMIT_US if limit else "no limit"))
+    if limit and us > LIMIT_US:
         fail("%s: %s bound %.1f us exceeds %.0f us" % (elf, what, us, LIMIT_US))
 
 
@@ -142,11 +163,22 @@ def reset_path(elf):
         fail("Reset runs %d instructions before __pre_init" % len(path))
 
     # __pre_init (apply_at_reset inlined): straight line to its return.
+    start = len(path)
     straight("__pre_init", pre, path)
-    bound(elf, "safe state", path)
+    # The safe state ends where a tail after it begins (the F1 image: mrs, cpsid); the boot
+    # stage has none.
+    tail = next((i for i in range(start, len(path)) if path[i][1] in ("mrs", "cpsid")), None)
+    if tail is None:
+        bound(elf, "safe state", path)
+    else:
+        bound(elf, "safe state", path[:tail])
+        bound(elf, "safe state, then VTOR and PRIMASK saved, interrupts off, VTOR set (__pre_init's tail)", path, limit=False)
 
 
 def main():
+    print("check-safe-margin: premise: CPU at %d MHz at the first instruction (HSI, the reset clock). The vendor "
+          "bootloader's clock at the jump is not known ([HIS] HIS 10, F1-Q4); a slower clock scales every bound below."
+          % MHZ)
     args = sys.argv[1:]
     if args[:1] != ["--reset"] or "--fault" not in args:
         fail("usage: check-safe-margin.py --reset <boot ELF> --fault <ELF>...")

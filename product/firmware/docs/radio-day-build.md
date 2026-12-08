@@ -213,4 +213,12 @@ What it does, in order. `__pre_init` first sets the HIS 85 safe state within 20 
 - `f1: start ...`: what the vendor bootloader left (F1-Q3, F1-Q4: PWR_CR3, RCC_CR/CFGR/CSR, the reset flags without clearing them, VTOR and PRIMASK as saved, CCR, NVIC_ISER, the IWDG);
 - `f1: counter at 0x...`, then `f1: alive n safe state held` once a second.
 
+During the safe state itself, the first part of `__pre_init`, VTOR and PRIMASK are still the vendor bootloader's: an NMI or a fault in those few microseconds runs vendor code. That is the cost of putting the safe state first.
+
+The time bounds of `check-safe-margin.py` rest on a premise: the CPU at 64 MHz at the first instruction (HSI, the reset clock). The boot stage and this image at 0x08020000 are entered from the vendor bootloader, whose clocks at the jump are not known ([HIS] HIS 10, F1-Q4). A slower core clock scales every bound, the 20 us of the safe state and of the fault path included. The checker prints this premise with its bounds:
+- the safe state alone;
+- for this image, the safe state with `__pre_init`'s tail (VTOR and PRIMASK saved, interrupts off, VTOR set), reported apart with no limit.
+
+The `f1: start` line's RCC_CR and RCC_CFGR give the clock at entry. Whether and how the radio day checks it against the premise is spec's step.
+
 The counter `G7250_F1_COUNTER` can be read over SWD at the address printed. The watchdog is only reloaded, never started. CHIPV (F2-Q2) is not read here: the pins of the network chip are not the test image's (HIS 90 step 4). The product image reports it at its first run after F1 (`net: CH394 answers, version register 0x..`).
