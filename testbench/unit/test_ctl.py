@@ -42,5 +42,36 @@ class Judges(unittest.TestCase):
         self.assertTrue(t_ctl.judge_challenges(reuse))
 
 
+class Files(unittest.TestCase):
+    def test_package_file_and_its_faults(self):
+        from testbench.update import header
+        import hashlib
+        img = bytes(range(256)) * 4
+        hdr = header(len(img), hashlib.sha256(img).digest(), version=(0, 1, 2), slot=2)
+        good = t_ctl.package_file(hdr, img)
+        self.assertEqual((len(hdr), len(good), good[:4]), (53, 53 + len(img), b"G7PK"))
+        self.assertEqual(len(t_ctl.package_file(hdr, img, "length")), len(good) + 1)
+        self.assertNotEqual(t_ctl.package_file(hdr, img, "magic")[:4], b"G7PK")
+        self.assertEqual(t_ctl.package_file(hdr, img, "header_version")[4], 2)
+        self.assertEqual(t_ctl.package_file(hdr, img, "signature_length")[50:52], b"\x00\x01")
+        bad = t_ctl.package_file(hdr, img, "hash")
+        self.assertNotEqual(hashlib.sha256(bad[53:]).digest(), bad[18:50])
+
+
+class Replies(unittest.TestCase):
+    def test_replies_to_a_port(self):
+        import struct
+        from testbench.mgmt import MAGIC
+        d = struct.pack(">IBBBBIHHH", MAGIC, 1, 0, 2, 0, 7, CMD["RESTART"], 34, 0)
+        ent = [{"dir": "from_radio", "radio_port": 7251, "peer": "10.0.0.2:40000", "t_us": 5, "data": d.hex()},
+               {"dir": "from_radio", "radio_port": 7251, "peer": "10.0.0.2:40001", "t_us": 6, "data": d.hex()}]
+        self.assertEqual([(r["cmd"], r["status"]) for r in t_ctl.replies_of(ent, 40000)], [("RESTART", 34)])
+
+    def test_every_command_is_planned(self):
+        names = {c for c, _ in t_ctl.every_command(None)} | {c for c, _ in t_ctl.SESSION_ONLY}
+        names |= {"RESTART", "CHANGE_SECRET", "UPDATE_BEGIN", "UPDATE_BLOCK", "UPDATE_VERIFY", "UPDATE_ACTIVATE"}
+        self.assertEqual(sorted(set(CMD) - names), [])
+
+
 if __name__ == "__main__":
     unittest.main()

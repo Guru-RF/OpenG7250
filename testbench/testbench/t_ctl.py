@@ -86,13 +86,56 @@ def judge_challenges(reqs: list[dict]) -> list[str]:
     return bad
 
 
+def replies_of(entries: list[dict], port: int) -> list[dict]:
+    """The management replies to host port `port` in net.log (from_radio, radio port 7251, `data` whole): id, command,
+    status."""
+    out = []
+    for e in entries:
+        if e.get("dir") != "from_radio" or e.get("radio_port") != 7251 or not e.get("data"):
+            continue
+        if not str(e.get("peer", "")).endswith(f":{port}"):
+            continue
+        d = bytes.fromhex(e["data"])
+        if len(d) < 18 or struct.unpack_from(">I", d)[0] != MAGIC:
+            continue
+        _, _, _, _, _, rid, cmd, status, _ = struct.unpack_from(">IBBBBIHHH", d)
+        out.append(dict(t_us=e["t_us"], id=rid, cmd=NAME.get(cmd, cmd), status=status))
+    return out
+
+
+def package_file(hdr: bytes, img: bytes, fault: str | None = None) -> bytes:
+    """A package file (Annex M "Package file": the 53-byte header, then the image), or one with a fault ctl must
+    refuse before UPDATE_BEGIN: length, magic, header_version, signature_length, hash."""
+    h, im = bytearray(hdr), bytearray(img)
+    if fault == "magic":
+        h[0:4] = b"XXXX"
+    elif fault == "header_version":
+        h[4] = 2
+    elif fault == "signature_length":
+        h[50:52] = (1).to_bytes(2, "big")
+    elif fault == "hash":
+        im[0] ^= 0xFF
+    data = bytes(h) + bytes(im)
+    return data + b"\x00" if fault == "length" else data
+
+
+BAD_FILES = ("length", "magic", "header_version", "signature_length", "hash")
+
+
+def ctl_port(ctx) -> int:
+    """The local port ctl binds (its --local-port): near the top of the bench host's range, apart from the bench's
+    own sockets, so its requests are told apart in net.log."""
+    lo, hi = (ctx.endpoint.get("hosts") or [{}])[0].get("ports", [0, 0])
+    return hi - 3 if hi else 0
+
+
 def run_ctl(ctx, args: str, timeout: float = 120) -> dict:
-    """params.g7250ctl formatted with {ip}, {port} (the model's management port), {secret} (a hex file) and {args};
-    its stdout is one JSON object (what ctl must give: below)."""
+    """params.g7250ctl formatted with {ip}, {port} (the model's management port), {secret} (a hex file), {lport}
+    (ctl_port) and {args}; ctl's last stdout line, a JSON object (ctl/main 5fada54)."""
     tpl = ctx.params.get("g7250ctl")
-    port = (ctx.endpoint.get("radio") or {}).get("connect", {}).get("7251", f"x:{7251}").rsplit(":", 1)[-1]
+    port = (ctx.endpoint.get("radio") or {}).get("connect", {}).get("7251", "x:7251").rsplit(":", 1)[-1]
     cmd = tpl.format(ip=ctx.endpoint["radio"]["ip"], port=port, secret=ctx.params.get("g7250ctl_secret_file", ""),
-                     args=args)
+                     lport=ctl_port(ctx), args=args)
     p = subprocess.run(shlex.split(cmd), capture_output=True, text=True, timeout=timeout)
     try:
         return json.loads(p.stdout.strip().splitlines()[-1]) if p.stdout.strip() else {"exit": p.returncode}
@@ -100,39 +143,160 @@ def run_ctl(ctx, args: str, timeout: float = 120) -> dict:
         return {"exit": p.returncode, "unparsed": p.stdout[-300:]}
 
 
-@test("T-A1-93", whole=True)
-def t_a1_93(ctx: Ctx):
-    """g7250ctl against the reference model (A1.1a; Annex M "Package file"; 0070, 0071, 0074): every command of
-    Table A1-2 sent; ids, retransmissions (500 ms, 5 times; 16 s for flash work) and one fresh challenge per
-    authenticated request judged from net.log; the dropped replies of RESTART and UPDATE_ACTIVATE (net.drop) reported
-    as resets done from IDENTIFY and the log, with no new request and no 34.
+def every_command(ctx) -> list[tuple[str, str]]:
+    """(command, ctl args) for every command of Table A1-2, each with a payload that changes nothing lasting where it
+    carries one; those that would act (the resets, the returns to stock) are sent while a P2 session runs, so they are
+    refused; RESTART, CHANGE_SECRET, the update and the calibration writes have runs of their own."""
+    from .mgmt import calibration_payload, config_tlv
+    plain = ["IDENTIFY", "GET_STATS", "GET_CHALLENGE", "GET_CONFIG", "READ_LOG", "GET_CALIBRATION", "GET_SENSORS_RAW",
+             "UPDATE_STATUS", "END_WRITE_SESSION", "CLEAR_LOG", "UPDATE_ABORT"]
+    out = [(c, c) for c in plain]
+    out += [("SET_CONFIG", "SET_CONFIG --payload " + config_tlv((6, b"\x00")).hex()),
+            ("SWITCH_LEVEL", "SWITCH_LEVEL --payload 01"),
+            ("SET_FIRST_SECRET", "SET_FIRST_SECRET"),
+            ("SET_CALIBRATION", "SET_CALIBRATION --payload " + calibration_payload({"P-XX-9": b"\x01"}).hex()),
+            ("SET_MEASUREMENT_FLAG", "SET_MEASUREMENT_FLAG --payload 0000138819"),
+            ("RF_PATH_TEST", "RF_PATH_TEST --payload 0000"),
+            ("ROLLBACK", "ROLLBACK")]
+    return out
 
-    What ctl must provide (asked through openg7250): params.g7250ctl, a command template with {ip}, {port}, {secret},
-    {args}; for {args} "<COMMAND> [options]" one run per command of Table A1-2 (update: "update <package file>"), whose
-    last stdout line is a JSON object: {"command", "status" (the reply's), "ids" (the request ids it used),
-    "retransmits", "reset_done" (for RESTART and UPDATE_ACTIVATE: true and "how": "identify" or "log"),
-    "refused" (for a package file it refuses before UPDATE_BEGIN: the reason)}. The model's side (mine): net.log with
-    the management datagrams whole, net.drop {radio_port: 7251, command, count} dropping replies."""
+
+SESSION_ONLY = [("FACTORY_RESET", "FACTORY_RESET"), ("RETURN_TO_STOCK", "RETURN_TO_STOCK"),
+                ("ENTER_VENDOR_RECOVERY", "ENTER_VENDOR_RECOVERY"), ("CLEAR_CALIBRATION", "CLEAR_CALIBRATION")]
+
+
+@test("T-A1-93", own_boot=True, whole=True)
+def t_a1_93(ctx: Ctx):
+    """g7250ctl against the reference model (A1.1a; A1.4; A1.10; Annex M "Package file"; 0070, 0071, 0074), through
+    ctl's bench form (ctl/main 5fada54): params.g7250ctl = "g7250ctl --local-port {lport} bench {ip}:{port}
+    --secret-file {secret} {args}", the last stdout line one JSON object {command, status, ids, retransmits, requests,
+    reset_done {how} | null, refused {reason}, error}. Judged from the model's net.log (the management datagrams whole)
+    and ctl's report:
+    - every command of Table A1-2 sent (FACTORY_RESET, RETURN_TO_STOCK, ENTER_VENDOR_RECOVERY and CLEAR_CALIBRATION
+      while a P2 session runs, so refused);
+    - new requests new ids, a retransmission the same id, command and payload; a dropped GET_STATS reply retransmitted
+      every 500 ms, 5 times; one fresh GET_CHALLENGE per authenticated request; CHANGE_SECRET's new secret not in clear;
+    - an update with the packages of both slots: UPDATE_BEGIN for the slot not running (tag 23), IDENTIFY after the
+      reset (reset_done identify); the five faulty package files refused before UPDATE_BEGIN with their reasons;
+    - the replies to RESTART and to UPDATE_ACTIVATE (the same version in both slots) dropped: the reset reported done
+      from IDENTIFY or the log, no new request of that command, no 34.
+    A failed verify (every block again in order with new ids) has no fixture on the model: a part."""
+    import os
+    import tempfile
+    from .p2 import Host, wait_reachable
+    from .t_a2 import netlog_read
+    from .t_proposed import cal_read, put_back_calibration
+    from .t_update import facts, good_package, newer, secret, updating
     if not ctx.params.get("g7250ctl"):
-        raise Skip("needs params.g7250ctl (ctl's tool, a command template; asked of ctl)")
+        raise Skip("needs params.g7250ctl (ctl's bench form, ctl/main 5fada54)")
     for f in ("net.log", "net.drop"):
         ctx.need(f)
+    s = secret(ctx)
+    lport = ctl_port(ctx)
+    with updating(ctx, s, restart_at_end=False) as u:
+        cal0 = cal_read(u)
     ctx.fixture("net.log", action="start")
-    from .t_a2 import netlog_read
-    results = {}
-    for cmd in ("IDENTIFY", "GET_STATS", "GET_CONFIG", "READ_LOG", "GET_CALIBRATION"):
-        results[cmd] = run_ctl(ctx, cmd)
-        ctx.eq(f"g7250ctl {cmd}: status 0", results[cmd].get("status"), 0)
+    # every command
+    for name, args in every_command(ctx):
+        run_ctl(ctx, args)
+    with Host(ctx.net) as h:
+        h.start()
+        for name, args in SESSION_ONLY:
+            r = run_ctl(ctx, args)
+            ctx.check(f"{name} while a P2 session runs: refused (not 0)", r.get("status") not in (0, None), f"{r}")
+            h.keepalive()
+        h.stop()
+    # a dropped reply: retransmissions
     ctx.fixture("net.drop", radio_port=7251, command=CMD["GET_STATS"], count=99)
     r = run_ctl(ctx, "GET_STATS")
-    ctx.check("a GET_STATS whose replies are all dropped: ctl reports no reply", r.get("status") is None, f"{r}")
-    ctx.fixture("net.drop", radio_port=7251, command=CMD["GET_STATS"], count=0)  # drops end
-    reqs = requests_of(netlog_read(ctx))
+    ctx.fixture("net.drop", radio_port=7251, command=CMD["GET_STATS"], count=0)
+    ctx.check("GET_STATS with every reply dropped: ctl reports no reply (status null)", r.get("status") is None, f"{r}")
+    # CHANGE_SECRET there and back: the new secret masked
+    with tempfile.TemporaryDirectory() as d:
+        new = os.urandom(32)
+        nf = os.path.join(d, "new.hex")
+        open(nf, "w").write(new.hex())
+        r = run_ctl(ctx, f"CHANGE_SECRET --new-secret-file {nf}")
+        ctx.eq("CHANGE_SECRET: 0", r.get("status"), 0)
+        sent = [q for q in requests_of(netlog_read(ctx), lport) if q["cmd"] == "CHANGE_SECRET"]
+        ctx.check("CHANGE_SECRET sends the new secret masked, not in clear (A1.10)",
+                  bool(sent) and all(new not in q["payload"] for q in sent), f"{len(sent)} requests")
+        back = os.path.join(d, "back.hex")
+        open(back, "w").write(s.hex())
+        tpl_secret = ctx.params.get("g7250ctl_secret_file", "")
+        ctx.params["g7250ctl_secret_file"] = nf
+        try:
+            r = run_ctl(ctx, f"CHANGE_SECRET --new-secret-file {back}")
+        finally:
+            ctx.params["g7250ctl_secret_file"] = tpl_secret
+        ctx.eq("CHANGE_SECRET back to the bench's secret: 0", r.get("status"), 0)
+    # the update: both slots' packages, and the faulty files
+    with updating(ctx, s, restart_at_end=False) as u:
+        run, other, ver, lay = facts(ctx, u)
+    with tempfile.TemporaryDirectory() as d:
+        files = []
+        for slot in (1, 2):
+            img, hdr, nv = good_package(ctx, slot, ver, 930 + slot)
+            f = os.path.join(d, f"g7250-slot-{'ab'[slot - 1]}.g7pk")
+            open(f, "wb").write(package_file(hdr, img))
+            files.append(f)
+            if slot == other:
+                bad_img, bad_hdr = img, hdr
+        for fault in BAD_FILES:
+            f = os.path.join(d, f"bad-{fault}.g7pk")
+            open(f, "wb").write(package_file(bad_hdr, bad_img, fault))
+            n0 = len(requests_of(netlog_read(ctx), lport))
+            r = run_ctl(ctx, f"update {f}")
+            begun = [q for q in requests_of(netlog_read(ctx), lport)[n0:] if q["cmd"] == "UPDATE_BEGIN"]
+            ctx.check(f"a package file with a wrong {fault.replace('_', ' ')}: refused before UPDATE_BEGIN, reason "
+                      f"'{fault}'", (r.get("refused") or {}).get("reason") == fault and not begun, f"{r}, {len(begun)} BEGIN")
+        n0 = len(requests_of(netlog_read(ctx), lport))
+        r = run_ctl(ctx, "update " + " ".join(files), timeout=900)
+        qs = requests_of(netlog_read(ctx), lport)[n0:]
+        begin = next((q for q in qs if q["cmd"] == "UPDATE_BEGIN"), None)
+        ctx.eq(f"the update picks the package for the slot not running ({other}; tag 23)",
+               None if begin is None or len(begin["payload"]) < 54 else begin["payload"][1 + 52], other)
+        act = [i for i, q in enumerate(qs) if q["cmd"] == "UPDATE_ACTIVATE"]
+        ctx.check("after UPDATE_ACTIVATE's reset, IDENTIFY confirms it (an IDENTIFY sent after it; reset_done identify)",
+                  bool(act) and any(q["cmd"] == "IDENTIFY" for q in qs[act[-1]:])
+                  and (r.get("reset_done") or {}).get("how") == "identify", f"{r.get('reset_done')}")
+    wait_reachable(ctx, "the update", 40)
+
+    def dropped_reset(label: str, cmd: str, args: str, timeout: float = 120):
+        n0 = len(requests_of(netlog_read(ctx), lport))
+        ctx.fixture("net.drop", radio_port=7251, command=CMD[cmd], count=99)
+        try:
+            r = run_ctl(ctx, args, timeout=timeout)
+        finally:
+            ctx.fixture("net.drop", radio_port=7251, command=CMD[cmd], count=0)
+        ent = netlog_read(ctx)
+        qs = requests_of(ent, lport)[n0:]
+        ids = {q["id"] for q in qs if q["cmd"] == cmd}
+        ctx.check(f"{label}: the reset reported done from IDENTIFY or the log (reset_done)",
+                  (r.get("reset_done") or {}).get("how") in ("identify", "log"), f"{r.get('reset_done')}")
+        ctx.eq(f"{label}: no new {cmd} request (one id, its retransmissions only)", len(ids), 1)
+        ctx.eq(f"{label}: no reply with 34", [x for x in replies_of(ent, lport) if x["status"] == 34], [])
+        wait_reachable(ctx, label, 40)
+
+    dropped_reset("RESTART with its replies dropped", "RESTART", "RESTART")
+    with updating(ctx, s, restart_at_end=False) as u:
+        run, other, ver, lay = facts(ctx, u)
+    with tempfile.TemporaryDirectory() as d:
+        img, hdr, nv = good_package(ctx, other, (ver[0], ver[1], (ver[2] - 1) & 0xFFFF), 940)  # its version: ver
+        f = os.path.join(d, "same-version.g7pk")
+        open(f, "wb").write(package_file(hdr, img))
+        dropped_reset("UPDATE_ACTIVATE with its replies dropped, the same version in both slots", "UPDATE_ACTIVATE",
+                      f"update {f}", timeout=900)
+    # the whole run: ids, retransmissions, challenges, every command
+    reqs = requests_of(netlog_read(ctx), lport)
     ctx.eq("new requests get new ids; a retransmission repeats id, command and payload (A1.4)", judge_ids(reqs), [])
     ctx.eq("each authenticated request uses one fresh challenge (A1.10)", judge_challenges(reqs), [])
-    last = next((q["id"] for q in reversed(reqs) if q["cmd"] == "GET_STATS"), None)  # the run whose replies dropped
-    ctx.eq("the dropped GET_STATS retransmitted every 500 ms, 5 times (A1.4)",
-           judge_retransmits(reqs, {last} if last is not None else set()), [])
-    ctx.part("every command of Table A1-2, the update flow (tag 23, a failed verify, IDENTIFY after the reset), the "
-             "package-file refusals, CHANGE_SECRET's mask and the dropped RESTART and UPDATE_ACTIVATE replies: "
-             "built once ctl's report shape is agreed")
+    stats = [q["id"] for q in reqs if q["cmd"] == "GET_STATS"]
+    ctx.eq("the GET_STATS with its replies dropped: every 500 ms, 5 times (A1.4)",
+           judge_retransmits(reqs, {stats[-1]} if stats else set()), [])
+    sent = {q["cmd"] for q in reqs}
+    ctx.eq("every command of Table A1-2 sent", sorted(set(CMD) - sent), [])
+    with updating(ctx, s, restart_at_end=False) as u:
+        put_back_calibration(ctx, u, cal0)
+    ctx.part("after a failed verify every block again in order with new ids: no fixture makes the model's verify fail "
+             "once")
