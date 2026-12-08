@@ -140,14 +140,20 @@ def t_b11_14(ctx: Ctx):
 def t_b11_15(ctx: Ctx):
     """Restart at 1 after 1000: 1 to 4 discarded, 5 resynchronises without keying, a later edge keys; older by more
     than 2^16 resynchronises at once; a 0->1 in a discarded packet never keys."""
+    from .mgmt import read_log
+    # the log's last sequence number before the session: reading a long log (late in a full run) between phases took
+    # long enough for the 1 s watchdog, with no keepalive between phases (full model runs, 8 Dec); inside the session
+    # only the entries from here on are read
+    with Mgmt(ctx.net) as c:
+        s0 = max([e[0] for e in read_log(c, complete=True)], default=-1)
+
     def body(p: Phases):
         p.phase("engage with 998, 999, 1000", engage(998), keyed=0)
         p.phase("1 to 4 with PTT 1: discarded, none keys", [(2 * i, 1, i + 1) for i in range(4)], keyed=0,
                 hp_stale=4)
-        from .mgmt import read_log
-        n0 = len(read_log(p.c, complete=True))
+        n0 = max([e[0] for e in read_log(p.c, s0 + 1, complete=True)], default=s0)
         p.phase("5 with PTT 1: resynchronised, its 0->1 does not key", [(0, 1, 5)], keyed=0, hp_resync=1)
-        new = read_log(p.c, complete=True)[n0:]
+        new = read_log(p.c, n0 + 1, complete=True)
         ctx.check("the resynchronisation logged (Table M-6 hp_resync: 'each also logged'; the text is not fixed)",
                   len(new) >= 1, f"{[e[2] for e in new]}")
         p.phase("then 0 and 1 >= 10 ms after the latest 1: keys", [(0, 0, 6), (16, 1, 7)], keyed=1)

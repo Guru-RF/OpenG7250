@@ -141,14 +141,14 @@ class FakeMgmt(FakeHost):
     pass
 
 
-def run(fn, broken=None):
+def run(fn, broken=None, read_log=None):
     radio = Radio(broken)
     ctx = core.Ctx({"radio": {"ip": "192.0.2.1"}, "fixtures": []})
     with mock.patch.object(B, "time", CLOCK), mock.patch.object(A, "time", CLOCK), \
             mock.patch.object(B, "Host", lambda net: FakeHost(radio)), \
             mock.patch.object(B, "Mgmt", lambda net: FakeMgmt(radio)), \
             mock.patch.object(B, "stats", lambda c: dict(radio.stats)), \
-            mock.patch("testbench.mgmt.read_log", lambda c, first=0, complete=False: list(radio.log)), \
+            mock.patch("testbench.mgmt.read_log", read_log or (lambda c, first=0, complete=False: list(radio.log))), \
             mock.patch.object(A, "need_record", lambda c, h: {0x20: 1 << 4}), \
             mock.patch.object(A, "need_token", lambda c, h, p=None: 5), \
             mock.patch.dict(core.REGISTRY, {"T-X": fn}):
@@ -170,6 +170,18 @@ class B11_6a(unittest.TestCase):
 
     def test_without_the_release_t_b11_16_fails(self):
         self.assertEqual(run(B.t_b11_16, "release")["status"], "fail")
+
+    def test_t_b11_15_reads_only_new_log_entries_inside_the_session(self):
+        # a long log read between phases outlasted the 1 s watchdog late in full model runs (8 Dec)
+        calls = []
+
+        def read_log(c, first=0, complete=False):
+            calls.append(first)
+            return [(i, 0, "x") for i in range(3 + len(calls))]  # one entry more at each read
+        r = run(B.t_b11_15, read_log=read_log)
+        self.assertEqual([c["name"] for c in r["checks"] if not c["ok"]], [])
+        self.assertEqual(calls[0], 0, "the whole log once, before the session")
+        self.assertTrue(calls[1:] and all(f > 0 for f in calls[1:]), calls)
 
     def test_truncated_packets_do_not_key(self):
         self.assertEqual(run(B.t_b11_02)["status"], "pass")
