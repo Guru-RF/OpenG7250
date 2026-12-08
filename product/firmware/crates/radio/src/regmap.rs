@@ -226,7 +226,39 @@ impl FaultCleared {
     }
 }
 
+/// `LINK_STATUS` bit 17: a non-default P2 port was asked for and not honoured, latched until the
+/// next session (B2.3; Table B8-2).
+pub const LINK_PORT_NOT_HONOURED: u32 = 1 << 17;
+
 impl RegMap {
+    /// `LINK_STATUS` from the link (Table B8-2; B5.8): [15:0] the speed in Mbit/s (0 down, 10 or
+    /// 100), bit 16 full duplex, bit 24 the refusal of a link up below 100 Mbit/s; bit 17 kept.
+    pub fn set_link(&mut self, up: bool, mbit_100: bool, full_duplex: bool) {
+        let speed: u32 = match (up, mbit_100) {
+            (false, _) => 0,
+            (true, true) => 100,
+            (true, false) => 10,
+        };
+        let refusal = (up && !mbit_100) as u32;
+        let kept = self.link_status & LINK_PORT_NOT_HONOURED;
+        self.link_status = speed | ((full_duplex as u32) << 16) | kept | (refusal << 24);
+    }
+
+    /// A General packet of the session asks for a non-default G7250 port (B2.3; 0020 §13): bit 17
+    /// is set until the next session. True if it was newly set (the caller logs it once).
+    pub fn port_not_honoured(&mut self, asked: bool) -> bool {
+        if !asked || self.link_status & LINK_PORT_NOT_HONOURED != 0 {
+            return false;
+        }
+        self.link_status |= LINK_PORT_NOT_HONOURED;
+        true
+    }
+
+    /// A session starts: bit 17 is cleared (latched until the next session, Table B8-2).
+    pub fn link_session_start(&mut self) {
+        self.link_status &= !LINK_PORT_NOT_HONOURED;
+    }
+
     pub fn new(record: [u32; record::LEN]) -> Self {
         RegMap {
             record,
@@ -635,6 +667,27 @@ mod tests {
 
     fn map() -> RegMap {
         RegMap::new(record::build(&record::Params { fw_version: 0x0001_0001, tx_implemented: false, tx_calibrated: false, rate_384: false, rx_rates: None }))
+    }
+
+    #[test]
+    fn link_status_word_and_the_bit_17_latch_b2_3_i() {
+        let mut m = map();
+        m.set_link(true, true, true);
+        assert_eq!(m.link_status, 100 | 1 << 16);
+        m.set_link(true, false, false);
+        assert_eq!(m.link_status, 10 | 1 << 24, "below 100 Mbit/s: refusal bit 24 (B5.8)");
+        m.set_link(false, false, false);
+        assert_eq!(m.link_status, 0);
+        // A non-default port asked for: bit 17, once; kept over a link change.
+        assert!(!m.port_not_honoured(false));
+        assert!(m.port_not_honoured(true));
+        assert!(!m.port_not_honoured(true), "already set: logged once");
+        m.set_link(true, true, false);
+        assert_eq!(m.link_status, 100 | LINK_PORT_NOT_HONOURED, "latched over a link change");
+        // Until the next session.
+        m.link_session_start();
+        assert_eq!(m.link_status, 100);
+        assert!(m.port_not_honoured(true), "the next session's General packet sets it again");
     }
 
     #[test]

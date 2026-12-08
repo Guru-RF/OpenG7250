@@ -184,8 +184,6 @@ const RECORD_PART: usize = 70;
 /// goes at once.
 const RECORD_WINDOW_MS: u64 = 40;
 
-/// `LINK_STATUS` bit 17: a non-default P2 port was asked for and not honoured (Table B8-2).
-const LINK_PORT_NOT_HONOURED: u32 = 1 << 17;
 
 impl P2 {
     /// A new P2 at `p`, field by field: the net task's static is made in place, with no 5.5 KB
@@ -316,19 +314,17 @@ impl P2 {
 
     pub fn set_link(&mut self, l: g7250_ch394::Link) {
         self.link_ok = l.up && l.mbit_100;
-        let refusal = if l.up && !l.mbit_100 { 1u32 } else { 0 };
-        let kept = self.regs.link_status & LINK_PORT_NOT_HONOURED;
-        self.regs.link_status = l.speed() as u32 | ((l.full_duplex as u32) << 16) | kept | (refusal << 24);
+        // LINK_STATUS, bit 17 kept (regmap, host-tested; B2.3-i).
+        self.regs.set_link(l.up, l.mbit_100, l.full_duplex);
     }
 
     /// A General packet of the session with a non-default G7250 port (B2.3, Table B7-1; 0020
     /// §13): the default stays, the request is logged and `LINK_STATUS` bit 17 is set until the
     /// next session. Returns true if the bit was newly set.
     fn foreign_port(&mut self, g: Option<g7250_radio::session::General>) -> bool {
-        if !g.is_some_and(|g| g.foreign_port) || self.regs.link_status & LINK_PORT_NOT_HONOURED != 0 {
+        if !self.regs.port_not_honoured(g.is_some_and(|g| g.foreign_port)) {
             return false;
         }
-        self.regs.link_status |= LINK_PORT_NOT_HONOURED;
         self.notes |= note::PORT_NOT_HONOURED;
         println!("p2: General packet asks for a non-default port: not honoured, default ports kept (LINK_STATUS bit 17)");
         true
@@ -634,7 +630,7 @@ impl P2 {
                     self.gaps_1029.session_start();
                     // Bit 17 is latched until the next session (Table B8-2); the start pushes
                     // below carry the value for this session's General packet.
-                    self.regs.link_status &= !LINK_PORT_NOT_HONOURED;
+                    self.regs.link_session_start();
                     self.foreign_port(self.session.general);
                     // B3.8: judged afresh for each session.
                     self.phase_mismatch = false;
