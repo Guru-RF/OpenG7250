@@ -7,7 +7,7 @@ import time
 
 from .p2 import radio_s  # host intervals in radio time (time_scale)
 from .p2 import radio_pause  # host and radio time pauses (the host-clock audit, 2 Dec)
-from .core import Ctx, RadioClock, RunnerFault, Skip, test
+from .core import Ctx, RadioClock, RunnerFault, Skip, is_model, test
 from .mgmt import CMD, Mgmt, build, identify, req_retransmit, tlv
 
 
@@ -458,6 +458,102 @@ def t_a1_50(ctx):
         ctx.eq("B's write at t = 61 s (60 s from t = 0, not from the repeat at 4 s): accepted (0)",
                r["status"] if r else None, 0)
         b.authed("END_WRITE_SESSION", s)
+
+
+def open_sources(ctx, idx: int, most: int) -> list[Mgmt]:
+    """Up to `most` management sockets of host entry idx (as many as its port range binds)."""
+    out = []
+    for _ in range(most):
+        try:
+            c = Mgmt(ctx.net, idx=idx)
+        except (OSError, Skip):
+            break
+        c.pace = 0
+        out.append(c)
+    return out
+
+
+def flood(socks: list[Mgmt], cmd: str, secs: float = 1.0, every: float = 0.1) -> int:
+    """Each socket sends `cmd` every `every` s for `secs` (unpaced); the replies are drained and counted."""
+    import select
+    t0, n, k = time.monotonic(), 0, 0
+    while time.monotonic() - t0 < secs + 0.3:
+        if time.monotonic() - t0 < secs and time.monotonic() - t0 >= k * every:
+            for c in socks:
+                c.s.sendto(build(CMD[cmd], b"", c.next_id()), c.net.dest(7251))
+            k += 1
+        r, _, _ = select.select([c.s for c in socks], [], [], 0.01)
+        for sk in r:
+            sk.recvfrom(4096)
+            n += 1
+    return n
+
+
+def reply_peak(ctx, label: str, logged: bool, since_us: int, cap: int, n: int):
+    """The most management replies sent (net.log, radio port 7251) in any 1 s from since_us on, against cap."""
+    from .t_a2 import netlog_read
+    from .t_p2 import most_in_window
+    if not logged:
+        ctx.check(f"{label}: at most {cap} replies (host count over the 1 s burst)", n <= cap + 2, f"{n} replies")
+        return
+    ts = [e["t_us"] / 1e6 for e in netlog_read(ctx) if e.get("dir") == "from_radio" and e.get("radio_port") == 7251
+          and e["t_us"] >= since_us]
+    most = most_in_window(ts, 0.999 if not is_model(ctx.endpoint) else 0.9)
+    ctx.check(f"{label}: at most {cap} replies in any second (net.log)", 0 < most <= cap, f"{most} in the busiest second, "
+              f"{len(ts)} in all; the host saw {n}")
+
+
+@test("T-A1-42", whole=True)
+def t_a1_42(ctx):
+    """Identification requests from 200 sources inside the subnet at 10 per second each get at most 50 replies per
+    second in total; from sources outside the subnet at most 10 per second; all management replies together at most
+    100 per second; the excess is counted in mg_cap_drop (A1.10 "Total reply caps", B11.14). Each phase a 1 s burst
+    of 10 requests per second per source, then 1.1 s of quiet. Fewer than 200 sources where the port range binds
+    fewer (noted); the outside phase needs net.outside."""
+    from .mgmt import stats
+    from .t_a2 import netlog_start
+    logged = netlog_start(ctx)
+    now = lambda: int((ctx.fixture("hw.observe") or {}).get("t_us", 0)) if logged else 0
+    radio_pause(1.1)
+    with m(ctx) as c:
+        d0 = (stats(c) or {}).get("mg_cap_drop", 0)
+    inside = open_sources(ctx, 0, 200)
+    try:
+        if len(inside) < 200:
+            ctx.notes.append(f"{len(inside)} inside sources (the port range binds no more), not 200")
+        if len(inside) < 10:
+            raise Skip(f"only {len(inside)} inside sources: the 50 per second cap cannot be reached")
+        t = now()
+        n = flood(inside, "IDENTIFY")
+        reply_peak(ctx, f"identification from {len(inside)} inside sources at 10 per second", logged, t, 50, n)
+        radio_pause(1.1)
+        t = now()
+        n = flood(inside, "GET_STATS")
+        reply_peak(ctx, f"GET_STATS from {len(inside)} inside sources at 10 per second (all replies)", logged, t, 100, n)
+        radio_pause(1.1)
+    finally:
+        for c in inside:
+            c.close()
+    if "net.outside" in ctx.endpoint.get("fixtures", []):
+        hosts = ctx.endpoint.get("hosts") or []
+        idx = next((i for i, x in enumerate(hosts) if x.get("in_subnet") is False), None)
+        outside = open_sources(ctx, idx, 20) if idx is not None else []
+        try:
+            if outside:
+                t = now()
+                n = flood(outside, "IDENTIFY")
+                reply_peak(ctx, f"identification from {len(outside)} outside sources at 10 per second", logged, t, 10, n)
+                radio_pause(1.1)
+            else:
+                ctx.part("identification from outside the subnet: no outside host entry binds")
+        finally:
+            for c in outside:
+                c.close()
+    else:
+        ctx.part("identification from outside the subnet at most 10 per second: needs net.outside")
+    with m(ctx) as c:
+        d1 = (stats(c) or {}).get("mg_cap_drop", 0)
+    ctx.check("the excess counted (GET_STATS mg_cap_drop rose)", d1 > d0, f"mg_cap_drop {d0} -> {d1}")
 
 
 @test("T-A1-63")
