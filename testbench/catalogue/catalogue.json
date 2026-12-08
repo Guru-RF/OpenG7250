@@ -173,7 +173,8 @@
     "UP-06",
     "UP-07 (in part: 'each step of an update')",
     "ST-06b (in part: the other slot after a power cut)"
-   ]
+   ],
+   "timeout_s": 1500
   },
   {
    "id": "T-A1-09",

@@ -287,6 +287,60 @@ def t_a1_56(ctx: Ctx):
 t_a1_56.flash_log_own = True  # the test reads flash.log itself (core's run-wide rules would start it again)
 
 
+UPDATE_STEPS = ("after UPDATE_BEGIN", "after half the blocks", "after every block", "after UPDATE_VERIFY",
+                "after UPDATE_ACTIVATE's reply", "in the trial boot, before it confirms", "after the trial confirmed")
+
+
+def bootable_after(ctx, s: bytes, label: str, versions: tuple):
+    """After a power cycle: the radio answers, and IDENTIFY shows a running image the image check finds good (tag 9
+    byte 0 = 1), of one of the two versions, in a slot."""
+    wait_reachable(ctx, label, 40)
+    with updating(ctx, s, restart_at_end=False) as u:
+        t = u.identify()
+    integ, slot, v = (t.get(9) or b"\x00")[:1], t.get(23, b"")[:1], version_of(t)
+    ctx.check(f"{label}: a bootable image runs (IDENTIFY answered, tag 9 running image good, a slot, version "
+              f"{' or '.join(str(x) for x in versions)})", integ == b"\x01" and slot in (b"\x01", b"\x02") and v in versions,
+              f"tag 9 {integ!r}, slot {slot!r}, version {v}")
+
+
+@test("T-A1-08", own_boot=True)
+def t_a1_08(ctx: Ctx):
+    """Power loss at each step of an update to an image of this firmware leaves a bootable image (A1.8; reference
+    model): a power cycle after UPDATE_BEGIN, after half the blocks, after every block, after UPDATE_VERIFY, after
+    UPDATE_ACTIVATE's reply, in the trial boot before it confirms, and after it confirmed; each time the radio comes
+    back running an image the image check finds good, the old or the new version. The foreign image (A1.8a item 3) is
+    excluded (T-A1-54). On the emulator power.cut cuts inside a flash write (T-A1-86, -92); here the cuts fall between
+    the steps."""
+    ctx.need("power.cycle")
+    from .core import radio_poll
+    s = secret(ctx)
+    for k, step in enumerate(UPDATE_STEPS):
+        with updating(ctx, s, restart_at_end=False) as u:
+            run, other, ver, lay = facts(ctx, u)
+            img, hdr, newver = good_package(ctx, other, ver, 800 + k)
+            r = u.begin(hdr)
+            if not ctx.eq(f"{step}: UPDATE_BEGIN accepted", r["status"] if r else None, 0):
+                return
+            nblocks = (len(img) + 511) // 512
+            if k >= 1:
+                st, _ = u.blocks(img[:(nblocks // 2) * 512] if k == 1 else img)
+                ctx.eq(f"{step}: the blocks taken", st, 0)
+            if k >= 3:
+                r = u.req("UPDATE_VERIFY")
+                ctx.eq(f"{step}: UPDATE_VERIFY 0", r["status"] if r else None, 0)
+            if k >= 4:
+                r = u.req("UPDATE_ACTIVATE", b"\x00")
+                ctx.eq(f"{step}: UPDATE_ACTIVATE 0", r["status"] if r else None, 0)
+        if k >= 5:
+            time.sleep(0.3)
+            wait_reachable(ctx, f"{step}: the trial boot", 40)
+            if k == 6:
+                with updating(ctx, s, restart_at_end=False) as u:
+                    radio_poll(ctx, 20, lambda: u.identify().get(10) != b"\x01", clock=u.c.clock)
+        ctx.fixture("power.cycle")
+        bootable_after(ctx, s, f"a power loss {step}", (ver, newver))
+
+
 @test("T-A1-59")
 def t_a1_59(ctx: Ctx):
     """A1.8, A1.8a (0025 R3): for an image of this firmware and for a foreign image alike, a bad CRC gets

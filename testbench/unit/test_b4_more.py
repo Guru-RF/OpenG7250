@@ -59,7 +59,7 @@ class A1Update(unittest.TestCase):
         import testbench.__main__  # noqa: F401  (registers every module's tests)
         from testbench.core import REGISTRY
         for tid in ("T-A1-06", "T-A1-07", "T-A1-31", "T-A1-17", "T-A1-21", "T-A1-44", "T-A1-11", "T-A1-48",
-                    "T-A1-50", "T-A1-42", "T-A1-10", "T-A1-56"):
+                    "T-A1-50", "T-A1-42", "T-A1-10", "T-A1-56", "T-A1-08"):
             self.assertIn(tid, REGISTRY)
 
     def test_the_downgrade_flag_is_bit_1(self):
