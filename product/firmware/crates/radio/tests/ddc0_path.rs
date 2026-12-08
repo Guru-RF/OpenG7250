@@ -63,9 +63,6 @@ struct Radio {
     lost: bool,
     /// DDC0 offered: the FPGA bus permit and P-RX-2 in the calibration set (p2.rs ddc0_offered).
     built: bool,
-    /// Check in every tick that each packet holds contiguous samples (B11.7). Off only where a
-    /// test keeps the packet across a frequency change (B6.5), which skips samples by design.
-    contiguous: bool,
 }
 
 fn s24(b: &[u8]) -> i32 {
@@ -88,7 +85,6 @@ impl Radio {
             send_ok: true,
             lost: false,
             built: true,
-            contiguous: true,
         }
     }
 
@@ -125,13 +121,13 @@ impl Radio {
     fn tick(&mut self) {
         let want = ddc::want(self.status(), self.s.ddc, self.s.ddc0_word);
         let owner = self.s.owner();
-        let (out, ok, contiguous) = (&mut self.out, self.send_ok, self.contiguous);
+        let (out, ok) = (&mut self.out, self.send_ok);
         let lost = unsafe {
             self.d.pass(&mut self.fake, &self.ring, &self.cal, want, !self.armed, |p| {
-                // B11.7: no packet carries samples that are not contiguous.
+                // B11.7: no packet carries samples that are not contiguous (every test here).
                 let first = s24(&p[16..19]);
                 for s in 0..SAMPLES {
-                    assert!(!contiguous || s24(&p[16 + 6 * s..19 + 6 * s]) == first + s as i32, "packet with a gap inside, at sample {s}");
+                    assert_eq!(s24(&p[16 + 6 * s..19 + 6 * s]), first + s as i32, "packet with a gap inside, at sample {s}");
                 }
                 if ok {
                     out.push(Out { to: owner.unwrap(), seq: u32::from_be_bytes([p[0], p[1], p[2], p[3]]), first: s24(&p[16..19]) });
@@ -249,11 +245,6 @@ fn ddc0_streams_to_the_owner_in_order_with_its_port_counter() {
 #[test]
 fn a_retune_waits_for_the_safe_state_and_a_rate_change_drops_the_partial_packet() {
     let mut r = streaming();
-    // A frequency change keeps the partial packet (B6.5) while the ring is cleared and the
-    // reader waits for the frame, so that packet skips samples (238, 239, then 360): by design
-    // today, open against B11.7's "consecutive numbers mean contiguous samples" (a question to
-    // spec, fw-m4 2026-12-08). Every other test checks contiguity.
-    r.contiguous = false;
     r.stream(1);
     r.take_out();
     // 240 samples were read for the first packet: 2 wait in the packer.
@@ -270,41 +261,51 @@ fn a_retune_waits_for_the_safe_state_and_a_rate_change_drops_the_partial_packet(
     assert!(r.ring.is_empty());
     r.drdy(100);
     assert!(r.ring.is_empty(), "the reader is off while the frame waits");
-    // Safe again: the frame for W2, the reader back at 4 per DRDY; the counter goes on.
+    // Safe again: the frame for W2, the reader back at 4 per DRDY.
     r.armed = false;
     r.tick();
     assert_eq!(r.fake.frames.last(), Some(&Setup { ksps: 192, word: W2 }));
     let at = r.fake.next;
+    assert_eq!(at, 360, "the reader was off while the frame waited");
     r.stream(1);
     let out = r.take_out();
-    assert_eq!(out.len(), 1);
-    assert_eq!(out[0].seq, 1);
-    // The packet starts with the 2 samples the packer held before the retune (a new frequency
-    // alone keeps them, B6.5); the 120 in the ring then (240-359) were cleared, and the reader
-    // was off while the frame waited, so the packet goes on at 360.
-    assert_eq!(out[0].first, 238);
-    assert_eq!(at, 360);
-    // A rate change to 48 kS/s: the partial packet dropped, 1 sample per DRDY, counter on.
+    // B11.7 (spec 568d4f0): the retune discarded, at the host's command, the 2 samples the
+    // packer held (238, 239) and the 120 the ring held (240-359): 122 samples, one packet's
+    // worth rounded up, so number 1 is skipped. The packet after it starts at 360, with nothing
+    // of the old frequency in it (every packet's samples are contiguous, checked in tick), and
+    // no overrun is reported: the loss was the host's command, not unintended.
+    assert_eq!(out.iter().map(|o| (o.seq, o.first)).collect::<Vec<_>>(), [(2, 360)]);
+    assert!(!r.lost, "no byte 30 bit [0] for a retune");
+    // A rate change to 48 kS/s, the same rule: 2 samples in the packer (598, 599) and 40 in the
+    // ring (600-639) make one packet's worth: number 3 is skipped; 1 sample per DRDY after it.
     r.drdy(10);
     r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 48));
     r.tick();
     assert_eq!(r.fake.frames.last(), Some(&Setup { ksps: 48, word: W2 }));
     assert_eq!(r.fake.per_drdy, 1);
     let first = r.fake.next;
+    assert_eq!(first, 640);
     r.stream(1);
     let out = r.take_out();
-    assert_eq!((out[0].seq, out[0].first), (2, first), "a packet never mixes two rates (B6.5, B2.7)");
+    assert_eq!((out[0].seq, out[0].first), (4, first), "a packet never mixes two rates (B6.5, B2.7); number 3 skipped (B11.7)");
+    assert!(!r.lost, "no byte 30 bit [0] for a rate change");
     // A rate P-RX-2 has no frame for (384, T-B6-10): reason 3, DDC0 stops, nothing written.
     r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 384));
     assert_eq!(r.status(), 3);
     r.tick();
     assert_eq!(r.fake.per_drdy, 0);
     assert_eq!(r.fake.frames.last(), Some(&Setup { ksps: 48, word: W2 }));
-    // A valid rate resumes it; the counter does not restart (T-B6-24).
+    // A valid rate resumes it; the counter does not restart (T-B6-24). Nothing counted was
+    // discarded at this frame (the stop dropped no partial packet, 238 samples at 1 per DRDY
+    // filled packet 4 exactly, and the ring was empty), but a rate change skips at least one
+    // number (B11.7, spec 77683fe, 4211d99): number 5 is skipped, the packet is number 6.
     r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 96));
     r.tick();
+    let first = r.fake.next;
     r.stream(1);
-    assert_eq!(r.take_out()[0].seq, 3);
+    let out = r.take_out();
+    assert_eq!((out[0].seq, out[0].first), (6, first), "number 5 skipped, no bit 0");
+    assert!(!r.lost, "no byte 30 bit [0] for a rate change");
 }
 
 #[test]

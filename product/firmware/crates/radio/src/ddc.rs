@@ -146,6 +146,9 @@ pub struct Ddc0 {
     written: Option<Setup>,
     /// `Ring::dropped` when [`Ddc0::pass`] last looked.
     dropped_seen: u32,
+    /// Samples the ring held when it was cleared for the frame being written (a retune or a rate
+    /// change), counted into the numbers that frame skips (B11.7; [`Ddc0::frame_written`]).
+    discarded: usize,
 }
 
 impl Default for Ddc0 {
@@ -156,7 +159,7 @@ impl Default for Ddc0 {
 
 impl Ddc0 {
     pub const fn new() -> Self {
-        Ddc0 { packer: Packer::new(), seq: 0, written: None, dropped_seen: 0 }
+        Ddc0 { packer: Packer::new(), seq: 0, written: None, dropped_seen: 0, discarded: 0 }
     }
 
     /// One pass. `want` is `Some` while the DDC0 byte of `STREAM_STATUS` is running (Table B8-3),
@@ -179,14 +182,31 @@ impl Ddc0 {
         }
     }
 
-    /// The frame for `w` has been written. A new rate drops the partial packet, so a packet never
-    /// mixes two rates; a new frequency alone does not (B6.5: a rate change takes effect without
-    /// a stop). The sequence counter goes on in both cases (B2.7; 0020 §19).
+    /// The frame for `w` has been written. A retune (B6.8) or a rate change (B6.5) discards, at
+    /// the host's command, the partial packet and the samples the ring held (counted by the
+    /// caller's clear, [`Ddc0::frame_cleared`]): handled as a loss, the packet dropped and the
+    /// sequence number advanced by at least one, without byte 30 bit [0], which marks a loss the
+    /// radio did not intend (B11.7, spec 568d4f0, 77683fe, 4211d99). It advances by the packets
+    /// the counted samples would have filled, rounded up, and by one when none were counted: the
+    /// FPGA's samples while the frame is written are lost too, uncounted. So a packet never holds
+    /// two frequencies or two rates, also at a change on a packet boundary, and consecutive
+    /// numbers mean contiguous samples. A retune that waited for the safe state (Step::Idle)
+    /// comes here as well, its partial packet dropped (fw-m2 I3). The first frame of a stream
+    /// skips nothing. The counter goes on (B2.7; 0020 §19).
     pub fn frame_written(&mut self, w: Setup) {
-        if self.written.map(|x| x.ksps) != Some(w.ksps) {
-            self.packer.reset();
+        if self.written.is_some_and(|x| x != w) {
+            let n = self.packer.n + self.discarded;
+            self.seq = self.seq.wrapping_add(n.div_ceil(SAMPLES).max(1) as u32);
         }
+        self.packer.reset();
+        self.discarded = 0;
         self.written = Some(w);
+    }
+
+    /// The ring was cleared for a frame to be written, with `samples` in it (lost samples waiting
+    /// included): they count when the frame is written ([`Ddc0::frame_written`]).
+    pub fn frame_cleared(&mut self, samples: usize) {
+        self.discarded += samples;
     }
 
     /// The bytes of a 0x04 read, six per sample: two big-endian 24-bit signed values ([HIS]
@@ -281,7 +301,8 @@ impl Ddc0 {
             Step::WriteFrame(w) => {
                 board.reader_stop();
                 // SAFETY: the caller is the only consumer.
-                unsafe { ring.clear() };
+                let cleared = unsafe { ring.clear() };
+                self.frame_cleared(cleared);
                 if board.write_frame(w) {
                     self.frame_written(w);
                     if let Some(i) = cal.rate_index(w.ksps) {
@@ -294,7 +315,15 @@ impl Ddc0 {
                     board.reader_stop();
                 }
                 // SAFETY: as above.
-                unsafe { ring.clear() };
+                let cleared = unsafe { ring.clear() };
+                if want.is_some() {
+                    // A new set-up waits for the safe state: what is cleared now is discarded at
+                    // the host's command too, and counts when its frame is written.
+                    self.frame_cleared(cleared);
+                } else {
+                    // DDC0 does not run (B6.7): nothing waits to be counted into a frame's skip.
+                    self.discarded = 0;
+                }
             }
             Step::Stream => {
                 // The frame in force is the set-up wanted, but the reader may be off: after a
@@ -540,15 +569,26 @@ impl<const N: usize> Ring<N> {
         self.tail.store((tail + n) % Self::SPAN, Release);
     }
 
-    /// Drop what waits (a new frame: samples of the old rate or frequency never go out).
+    /// Drop what waits (a new frame: samples of the old rate or frequency never go out). Returns
+    /// the samples dropped: those that waited and those lost among them.
     ///
     /// # Safety
     /// As for `take`.
-    pub unsafe fn clear(&self) {
-        use core::sync::atomic::Ordering::{Acquire, Release};
-        self.tail.store(self.head.load(Acquire), Release);
+    pub unsafe fn clear(&self) -> usize {
+        use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+        let head = self.head.load(Acquire);
+        let waiting = (head + Self::SPAN - self.tail.load(Relaxed)) % Self::SPAN / SAMPLE_BYTES;
+        self.tail.store(head, Release);
         // The losses among what is dropped go with it (the caller stops the reader first).
-        self.gap_tail.store(self.gap_head.load(Acquire), Release);
+        let gh = self.gap_head.load(Acquire);
+        let mut gt = self.gap_tail.load(Relaxed);
+        let mut lost = 0usize;
+        while gt != gh {
+            lost += self.gap_samples[gt as usize % GAPS].load(Relaxed) as usize;
+            gt = gt.wrapping_add(1);
+        }
+        self.gap_tail.store(gh, Release);
+        waiting + lost
     }
 }
 
@@ -737,30 +777,56 @@ mod tests {
     }
 
     #[test]
-    fn a_rate_change_drops_the_partial_packet_and_the_counter_goes_on() {
+    fn a_retune_or_a_rate_change_drops_the_partial_packet_and_skips_its_numbers_b11_7() {
+        // B11.7 (spec 568d4f0, 77683fe, 4211d99): samples discarded at a host's command (a
+        // retune, B6.8; a rate change, B6.5) are handled as a loss without byte 30 bit [0]: the
+        // partial packet is dropped and the counter advances by the packets they, with the
+        // samples the ring held, would have filled, rounded up, and by at least one. The first
+        // frame skips nothing.
         let mut d = Ddc0::new();
         let c = cal(0);
         d.frame_written(A);
         assert_eq!(run(&mut d, &c, &raw(0, SAMPLES as i32)).len(), 1);
         assert!(run(&mut d, &c, &raw(0, 100)).is_empty());
-        // A new frequency alone keeps the 100 samples: 138 more fill the packet.
+        // A new frequency: the 100 samples are dropped, number 1 is skipped.
         d.frame_written(Setup { word: 1, ..A });
-        let out = run(&mut d, &c, &raw(500, 138));
+        let out = run(&mut d, &c, &raw(500, SAMPLES as i32));
         assert_eq!(out.len(), 1);
-        assert_eq!(&out[0][0..4], &[0, 0, 0, 1]);
-        assert_eq!(&out[0][16..19], &[0, 0, 0], "the first sample is still sample 0 of the earlier read");
-        // A new rate drops a partial packet; the counter goes on (B2.7; 0020 §19).
+        assert_eq!(&out[0][0..4], &[0, 0, 0, 2]);
+        assert_eq!(&out[0][16..19], &[0, 0x01, 0xF4], "the packet starts with the first sample at the new frequency");
+        // A new rate: the same rule (B2.7; 0020 §19: the counter goes on).
         assert!(run(&mut d, &c, &raw(0, 100)).is_empty());
         d.frame_written(Setup { ksps: 48, word: 1 });
         let out = run(&mut d, &c, &raw(1000, SAMPLES as i32));
         assert_eq!(out.len(), 1);
-        assert_eq!(&out[0][0..4], &[0, 0, 0, 2]);
+        assert_eq!(&out[0][0..4], &[0, 0, 0, 4]);
         assert_eq!(&out[0][16..19], &[0, 0x03, 0xE8], "the packet starts with the first sample at the new rate");
+        // The ring's samples count too: none packed, 300 cleared, rounded up to 2 numbers.
+        d.frame_cleared(300);
+        d.frame_written(Setup { ksps: 48, word: 2 });
+        assert_eq!(&run(&mut d, &c, &raw(0, SAMPLES as i32))[0][0..4], &[0, 0, 0, 7]);
+        // Nothing counted (a change on a packet boundary, an empty ring): still one number
+        // skipped, for the samples lost uncounted while the frame was written (77683fe).
+        d.frame_written(Setup { ksps: 48, word: 3 });
+        assert_eq!(&run(&mut d, &c, &raw(0, SAMPLES as i32))[0][0..4], &[0, 0, 0, 9]);
+        // A rate change on a packet boundary: nothing to drop, one number skipped (4211d99).
+        d.frame_written(Setup { ksps: 96, word: 3 });
+        assert_eq!(&run(&mut d, &c, &raw(0, SAMPLES as i32))[0][0..4], &[0, 0, 0, 11]);
+        // Rounding: 238 counted samples are one number, 239 two.
+        d.frame_cleared(SAMPLES);
+        d.frame_written(Setup { ksps: 96, word: 4 });
+        assert_eq!(&run(&mut d, &c, &raw(0, SAMPLES as i32))[0][0..4], &[0, 0, 0, 13]);
+        d.frame_cleared(SAMPLES + 1);
+        d.frame_written(Setup { ksps: 96, word: 5 });
+        assert_eq!(&run(&mut d, &c, &raw(0, SAMPLES as i32))[0][0..4], &[0, 0, 0, 16]);
+        // The same frame again is no change: nothing skipped.
+        d.frame_written(Setup { ksps: 96, word: 5 });
+        assert_eq!(&run(&mut d, &c, &raw(0, SAMPLES as i32))[0][0..4], &[0, 0, 0, 17]);
         // A stop drops the partial packet too; a stop's counter reset is the caller's (B2.7).
         assert!(run(&mut d, &c, &raw(0, 10)).is_empty());
         assert_eq!(d.step(None, true), Step::Idle);
         d.reset_seq();
-        assert_eq!(d.step(Some(Setup { ksps: 48, word: 1 }), true), Step::Stream, "the frame is still in the FPGA");
+        assert_eq!(d.step(Some(Setup { ksps: 96, word: 5 }), true), Step::Stream, "the frame is still in the FPGA");
         let out = run(&mut d, &c, &raw(7, SAMPLES as i32));
         assert_eq!(&out[0][0..4], &[0, 0, 0, 0]);
         assert_eq!(&out[0][16..19], &[0, 0, 7]);
