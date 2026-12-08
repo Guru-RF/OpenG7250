@@ -158,6 +158,10 @@ pub trait Keyer: RfActuator {
     /// TX state, `keyseq::chain_a_frame`; M4 S2-5); never bit 7 or PA10, which are the key
     /// sequence's.
     fn relay_state(&mut self, _state: crate::relays::PathState) {}
+    /// P-RF-2 and P-RF-3 as the relays hold them, or `None` without relays: once just before
+    /// every key, after the permit, beside [`Keyer::drive_level`]. The board's key sequence judges
+    /// B10.5's key latency with it (`keyseq::run_key`; without it, FactsPending) (M4 S2-4).
+    fn key_timing(&mut self, _timing: Option<crate::relays::Timing>) {}
 }
 
 /// Antenna connectors whose tuned ATU states are kept (record `antennas` [7:0] = 2; 0103).
@@ -840,6 +844,7 @@ impl KeyPath {
             // The drive in force for this source, capped as above, before the key sequence (M4
             // S2-3): the board writes it at the sequence's RF step, before RF.
             rf.drive_level(self.drive_of(Some(s)));
+            rf.key_timing(self.relays.as_ref().map(|r| r.timing()));
             rf.key(&permit)
         };
         self.outside = false;
@@ -1375,6 +1380,8 @@ mod tests {
         drives: std::vec::Vec<(usize, u8)>,
         /// Each relay state given (M4 S2-5).
         relay_states: std::vec::Vec<crate::relays::PathState>,
+        /// Each key timing given, with the length of `log` at that moment (M4 S2-4).
+        timings: std::vec::Vec<(usize, Option<crate::relays::Timing>)>,
     }
     impl RfActuator for Rf {
         fn unkey(&mut self) {
@@ -1403,6 +1410,9 @@ mod tests {
         }
         fn relay_state(&mut self, state: crate::relays::PathState) {
             self.relay_states.push(state);
+        }
+        fn key_timing(&mut self, timing: Option<crate::relays::Timing>) {
+            self.timings.push((self.log.len(), timing));
         }
     }
 

@@ -158,7 +158,11 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   steps and writes DAC channel 1 through `pa_dac::write` at the RF step, before RF, and 0 first at
   RF off; `BoardRf::drive_level` writes each change while keyed, and takes the board to the safe
   state if a write fails. `keyseq::DriveWriter::at_unkey` now gives a write only after an RF step,
-  so an unkey or session end in a build that never keys leaves SPI2 untouched.
+  so an unkey or session end in a build that never keys leaves SPI2 untouched (2fe7b7e; an
+  unused import removed in 4ba0a84).
+- S2-4, board half: `Keyer::key_timing` gives the keyer the relays' P-RF-2 and P-RF-3 (or `None`
+  without relays) just before every key; `BoardRf` keeps it and `run_key` judges the key latency
+  with it, instead of `None`.
 
 ### Management, store and update (M5)
 

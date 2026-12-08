@@ -174,10 +174,10 @@ fn only_the_key_path_calls_the_rf_hooks() {
     // and atu_recall do not; they are called only by g7250_safety::keypath, between a successful
     // key and the unkey (atu_recall at the key, after the permit). drive_level (M4 S2-3) is given
     // just before a key, after the permit, and at every keyed pass; relay_state (S2-5) when the
-    // key path commands the relays. Any other caller would bypass
+    // key path commands the relays; key_timing (S2-4) just before a key, after the permit. Any other caller would bypass
     // the key path. Every method of the Keyer trait is in the list, so a new hook cannot go
     // unscanned (fw-m2's audit of bc2f62f, A5).
-    const HOOKS: &[&str] = &["key", "cw_element", "atu_step", "atu_result", "atu_recall", "drive_level", "relay_state"];
+    const HOOKS: &[&str] = &["key", "cw_element", "atu_step", "atu_result", "atu_recall", "drive_level", "relay_state", "key_timing"];
     let keypath = std::fs::read_to_string(firmware_root().join("crates/safety/src/keypath.rs")).unwrap();
     let start = keypath.find("pub trait Keyer").expect("the Keyer trait");
     let body = &keypath[start..start + keypath[start..].find("\n}\n").expect("the end of the Keyer trait")];

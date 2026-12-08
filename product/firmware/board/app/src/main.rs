@@ -56,6 +56,10 @@ const _: () = assert!(
     "the build holds its part of the freeze rule (g7250_safety::freeze::BUILD_HOLDS): a stored set can now calibrate it, so first write the A3.9a key sequence in BoardRf::key and BoardRf::unkey, as the assertion above says, and remove both assertions only under review (M4 step 2)"
 );
 
+/// P-RF-2 and P-RF-3 as the key path's relays hold them, given just before each key
+/// (Keyer::key_timing; M4 S2-4): run_key judges B10.5's key latency with it.
+static KEY_TIMING: cortex_m::interrupt::Mutex<core::cell::Cell<Option<g7250_safety::relays::Timing>>> = cortex_m::interrupt::Mutex::new(core::cell::Cell::new(None));
+
 /// When DAC channel 1 is written (g7250_safety::keyseq::DriveWriter, host-tested; M4 S2-3).
 static DRIVE: cortex_m::interrupt::Mutex<core::cell::Cell<g7250_safety::keyseq::DriveWriter>> =
     cortex_m::interrupt::Mutex::new(core::cell::Cell::new(g7250_safety::keyseq::DriveWriter::new()));
@@ -115,11 +119,12 @@ impl RfActuator for BoardRf {
 impl Keyer for BoardRf {
     fn key(&mut self, _permit: &KeyPermit<'_>) -> bool {
         // The A3.9a key sequence (M4 S2-2): run_key calls safe::pins_out() before it moves the
-        // first TX-side pin. In this build it moves none: keyseq::FACTS is incomplete
-        // (FactsPending), the board holds no relay timing to judge the key latency with (None:
-        // FactsPending too; M4 S2-4), and safe::KeySequence refuses every key step besides. Not
-        // keyed, the safe state is re-applied, as before.
-        let keyed = g7250_safety::keyseq::run_key(&g7250_safety::keyseq::FACTS, None, &mut BoardSequence).is_ok();
+        // first TX-side pin, and judges the key latency with the relays' timing the key path gave
+        // just before (key_timing; None without relays: FactsPending). In this build it moves
+        // none: keyseq::FACTS is incomplete (FactsPending), and safe::KeySequence refuses every
+        // key step besides. Not keyed, the safe state is re-applied, as before.
+        let timing = cortex_m::interrupt::free(|cs| KEY_TIMING.borrow(cs).get());
+        let keyed = g7250_safety::keyseq::run_key(&g7250_safety::keyseq::FACTS, timing.as_ref(), &mut BoardSequence).is_ok();
         if !keyed {
             safe::reassert();
         }
@@ -137,6 +142,9 @@ impl Keyer for BoardRf {
     /// at each change (keyseq::DriveWriter); before that, and in this build always, nothing. A
     /// write that fails takes the board to the safe state at once (PB14 low: every output at
     /// VrefL, the drive and the bias with it).
+    fn key_timing(&mut self, timing: Option<g7250_safety::relays::Timing>) {
+        cortex_m::interrupt::free(|cs| KEY_TIMING.borrow(cs).set(timing));
+    }
     fn drive_level(&mut self, level: u8) {
         if let Some(code) = drive_writer(|w| w.set(level)) {
             if !pa_dac::write(g7250_safety::keyseq::DRIVE_CHANNEL, code) {

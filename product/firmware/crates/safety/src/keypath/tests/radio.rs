@@ -680,6 +680,37 @@ const RX_7: crate::relays::PathState = crate::relays::PathState::Rx(7);
 const RX_10: crate::relays::PathState = crate::relays::PathState::Rx(10);
 
 #[test]
+fn the_keyer_is_given_the_relays_timing_just_before_every_key_and_none_without_relays_s2_4() {
+    // M4 S2-4: the board's run_key judges B10.5's key latency with the relays' P-RF-2 and P-RF-3,
+    // given just before the key (after the permit); without relays, None (so FactsPending).
+    let hp = |on: bool| Requests { ptt: on, duc0: Some(word(14_200_000)), ..Default::default() };
+    let (mut tx, mut k, mut rf) = path();
+    k.on_high_priority(hp(true), 0, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), Some(Source::Ptt));
+    let at_key = rf.log.iter().position(|l| *l == "key").unwrap();
+    assert_eq!(rf.timings, [(at_key, None)], "no relays: None, before the key");
+    k.on_high_priority(hp(false), 10, &mut tx, &ctx(), &mut rf);
+    let timing = relays().timing();
+    k.set_relays(Some(relays()));
+    k.rx_state_changed(RX_7, 20, &mut rf);
+    k.on_high_priority(hp(true), 30, &mut tx, &ctx(), &mut rf);
+    for t in 30..=45 {
+        k.poll_relays(t, &mut tx, &ctx(), &mut rf);
+    }
+    assert_eq!(k.keyed(), Some(Source::Ptt));
+    let keys: std::vec::Vec<usize> = rf.log.iter().enumerate().filter(|(_, l)| **l == "key").map(|(i, _)| i).collect();
+    assert_eq!(rf.timings.len(), 2, "once per key");
+    assert_eq!(rf.timings[1], (keys[1], Some(timing)), "the relays' timing, just before the second key");
+    // Never given unkeyed.
+    k.on_high_priority(hp(false), 50, &mut tx, &ctx(), &mut rf);
+    for t in 50..80 {
+        k.tick(t, 500, 300_000, &mut tx, &mut rf);
+        k.poll_relays(t, &mut tx, &ctx(), &mut rf);
+    }
+    assert_eq!(rf.timings.len(), 2);
+}
+
+#[test]
 fn the_keyer_is_given_each_relay_state_on_the_call_that_commands_it_s2_5() {
     // M4 S2-5: the board writes the relays when they are commanded, so the settle clock and the
     // hardware start together. After every call, the keyer's last state is the relays' state, and
