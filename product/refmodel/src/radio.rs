@@ -572,6 +572,8 @@ pub struct Radio {
     pub keylog: Option<KeyLog>,
     /// The net.log fixture (format v1.6): the model's datagrams both ways since start.
     pub netlog: Option<NetLog>,
+    /// net.drop (model, T-A1-93): (radio port, command code, replies left to drop) of the next replies dropped
+    pub net_drop: Option<(u16, u16, u32)>,
     /// The flash.log fixture (format v1.8): the model's flash erases and programs since start (kept over resets).
     pub flashlog: Option<FlashLog>,
     /// sensors and the fault state (A3.4, A3.5; safety.rs, simulated values)
@@ -656,6 +658,7 @@ pub const FLASHLOG_CAP: usize = 100_000;
 /// (from_radio, at the send), on the model's clock (hw.observe t_us): (t_us, to_radio, radio port, peer, length, head).
 #[derive(Debug, Clone, Default)]
 pub struct NetLog {
+    /// (t_us, to_radio, radio port, peer, length, head: the first 16 bytes, or the whole datagram on port 7251)
     pub entries: Vec<(u64, bool, u16, Host, usize, Vec<u8>)>,
     pub dropped: usize,
 }
@@ -669,7 +672,9 @@ impl NetLog {
             self.dropped += 1;
             return;
         }
-        self.entries.push((t, to_radio, port, peer, data.len(), data[..data.len().min(16)].to_vec()));
+        // the management datagrams whole (T-A1-93 judges a retransmission's payload), the rest their head
+        let keep = if port == crate::codes::port::MGMT { data.len() } else { data.len().min(16) };
+        self.entries.push((t, to_radio, port, peer, data.len(), data[..keep].to_vec()));
     }
 }
 
@@ -873,6 +878,7 @@ impl Radio {
             keyer: Keyer::new(keyer::Settings { iambic: false, mode_b: false, strict: false, speed: 0, weight: 50 }),
             keylog: None,
             netlog: None,
+            net_drop: None,
             flashlog: None,
             sensors: Default::default(),
             faults: Default::default(),

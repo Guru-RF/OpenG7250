@@ -893,3 +893,14 @@ fn flashlog_events_t_a1_56() {
     assert!(ops[2..].iter().any(|(op, a)| *op == "program" && *a == STORE_BASE), "{ops:?}");
     assert!(ops.iter().all(|(_, a)| *a >= 0x0802_0000), "nothing in sector 0 or 1");
 }
+
+/// net.log keeps the management datagrams whole (port 7251; T-A1-93 judges a retransmission's payload), other ports
+/// their first 16 bytes.
+#[test]
+fn netlog_keeps_management_datagrams_whole() {
+    use g7250_refmodel::radio::NetLog;
+    let mut l = NetLog::default();
+    l.add(1, true, port::MGMT, host(50007), &[9u8; 40]);
+    l.add(2, true, port::HIGH_PRIORITY, host(50007), &[9u8; 1444]);
+    assert_eq!((l.entries[0].5.len(), l.entries[1].5.len()), (40, 16));
+}

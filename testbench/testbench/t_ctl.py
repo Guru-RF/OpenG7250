@@ -123,9 +123,10 @@ def t_a1_93(ctx: Ctx):
     for cmd in ("IDENTIFY", "GET_STATS", "GET_CONFIG", "READ_LOG", "GET_CALIBRATION"):
         results[cmd] = run_ctl(ctx, cmd)
         ctx.eq(f"g7250ctl {cmd}: status 0", results[cmd].get("status"), 0)
-    ctx.fixture("net.drop", radio_port=7251, command="GET_STATS", count=99)
+    ctx.fixture("net.drop", radio_port=7251, command=CMD["GET_STATS"], count=99)
     r = run_ctl(ctx, "GET_STATS")
     ctx.check("a GET_STATS whose replies are all dropped: ctl reports no reply", r.get("status") is None, f"{r}")
+    ctx.fixture("net.drop", radio_port=7251, command=CMD["GET_STATS"], count=0)  # drops end
     reqs = requests_of(netlog_read(ctx))
     ctx.eq("new requests get new ids; a retransmission repeats id, command and payload (A1.4)", judge_ids(reqs), [])
     ctx.eq("each authenticated request uses one fresh challenge (A1.10)", judge_challenges(reqs), [])

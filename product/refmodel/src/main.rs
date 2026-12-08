@@ -147,7 +147,7 @@ fn main() {
         }
     });
 
-    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "cal.plant", "build.prf3", "ch394.mac", "icmp.unreach", "sensor.set", "pa.detector", "pa.observe", "rf.log", "duc.fifo", "rx.signal", "net.log", "flash.log"];
+    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "cal.plant", "build.prf3", "ch394.mac", "icmp.unreach", "sensor.set", "pa.detector", "pa.observe", "rf.log", "duc.fifo", "rx.signal", "net.log", "flash.log", "net.drop"];
     if cfg.f1_open {
         fixtures.push("installer.state");
     }
@@ -332,7 +332,18 @@ fn unhex(s: &str) -> Vec<u8> {
 }
 
 /// Send, and log each datagram in net.log where it runs (from_radio, at the send).
-fn send_logged(socks: &[(u16, UdpSocket)], out: Vec<g7250_refmodel::radio::Tx>, radio: &mut Radio, t: u64) {
+fn send_logged(socks: &[(u16, UdpSocket)], mut out: Vec<g7250_refmodel::radio::Tx>, radio: &mut Radio, t: u64) {
+    // net.drop (model): the next replies of a command from a radio port are not sent (a lost reply, T-A1-93)
+    if let Some((port, cmd, left)) = radio.net_drop.as_mut() {
+        out.retain(|x| {
+            let hit = *left > 0 && x.src_port == *port && x.data.len() >= 14
+                && u16::from_be_bytes([x.data[12], x.data[13]]) == *cmd;
+            if hit {
+                *left -= 1;
+            }
+            !hit
+        });
+    }
     if let Some(l) = radio.netlog.as_mut() {
         for x in &out {
             l.add(t, false, x.src_port, x.dst, &x.data);
@@ -578,6 +589,15 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
             }
             ok(v)
         }
+        "net.drop" => {
+            // model only (T-A1-93): {radio_port, command (code), count}: the next `count` replies of that command from
+            // that port are dropped; count 0 ends it
+            let port = args.get("radio_port").and_then(|v| v.as_f64()).unwrap_or(7251.0) as u16;
+            let cmd = args.get("command").and_then(|v| v.as_f64()).unwrap_or(0.0) as u16;
+            let count = args.get("count").and_then(|v| v.as_f64()).unwrap_or(1.0) as u32;
+            r.net_drop = if count == 0 { None } else { Some((port, cmd, count)) };
+            ok(J::obj(vec![("radio_port", J::Num(port as f64)), ("command", J::Num(cmd as f64)), ("count", J::Num(count as f64))]))
+        }
         "net.log" => {
             // format v1.6 (model): the datagrams both ways on the model's clock; start empties and records, read
             // {from} pages, stop reads and stops
@@ -594,7 +614,12 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
                             ("dir", J::Str(if *to { "to_radio" } else { "from_radio" }.into())),
                             ("socket", J::Num(*port as f64)), ("radio_port", J::Num(*port as f64)),
                             ("peer", J::Str(peer.to_string())), ("len", J::Num(*len as f64)),
-                            ("head", J::Str(head.iter().map(|b| format!("{b:02x}")).collect()))])
+                            ("head", J::Str(head.iter().take(16).map(|b| format!("{b:02x}")).collect())),
+                            ("data", if *port == g7250_refmodel::codes::port::MGMT {
+                                J::Str(head.iter().map(|b| format!("{b:02x}")).collect())
+                            } else {
+                                J::Null
+                            })])
             }).collect();
             let v = J::obj(vec![("t_us", J::Num(now as f64)), ("count", J::Num(l.entries.len() as f64)),
                                 ("dropped", J::Num(l.dropped as f64)), ("from", J::Num(from as f64)),
