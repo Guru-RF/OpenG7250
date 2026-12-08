@@ -523,6 +523,8 @@ def run_one(tid: str, ctx: Ctx) -> dict:
         flash_rules()
         if own:
             judged("skip" if ctx.parts and whole() else "pass", "")
+        elif ctx.parts:  # nothing judged here, every part named (an also row on a target without its fixtures)
+            judged("skip", "parts only: " + "; ".join(ctx.parts)[:300])
         else:
             judged("fail", "no checks recorded")
     except RunnerFault as e:

@@ -76,6 +76,22 @@ class Offers(unittest.TestCase):
         ar.assert_not_called()
         self.assertEqual((len(c.parts), c.checks), (3, []))
 
+    def test_parts_only_is_a_skip_not_a_fail(self):
+        # count of fw 9b9011f: T-B10-13 on the emulator ('no checks recorded', a fail); parts only now give a skip
+        from unittest import mock
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["rf.log"]})
+        with mock.patch.object(t_b10_more, "Host", mock.MagicMock()), \
+                mock.patch.object(t_b10_more, "unarmed_owner"), mock.patch.object(t_b10_more, "armed_owner"), \
+                mock.patch.dict(core.REGISTRY, {"T-X": t_b10_more.t_b10_13}):
+            r = core.run_one("T-X", c)
+        self.assertEqual(r["status"], "skip", r)
+        self.assertIn("parts only", r["reason"])
+
+    def test_no_checks_and_no_parts_still_fails(self):
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        with mock.patch.dict(core.REGISTRY, {"T-X": lambda ctx: None}):
+            self.assertEqual(core.run_one("T-X", c)["status"], "fail")
+
 
 class RelayWord(unittest.TestCase):
     """relay_word (emu, 8 Dec): on the emulator a band relay move counts, but a band's state (P-RF-1) is a part."""
