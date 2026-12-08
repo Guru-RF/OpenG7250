@@ -796,7 +796,10 @@ def push_before_reply(ctx, name: str, pushes: list, push_port: int, rid: int, t_
     i = [k for k, e in enumerate(sent) if to(e, PORT_REG, push_port) and bytes.fromhex(e.get("head", ""))[:4] in seqs]
     j = [k for k, e in enumerate(sent) if to(e, 7251, reply_port) and bytes.fromhex(e.get("head", ""))[8:12] == struct.pack(">I", rid)]
     if not i or not j:
-        raise RunnerFault(f"net.log: no send entry of the {'push' if not i else 'reply'} the bench received ({name})")
+        mine = [e for e in sent if to(e, PORT_REG, push_port)]
+        raise RunnerFault(f"net.log: no send entry of the {'push' if not i else 'reply'} the bench received ({name}): "
+                          f"{len(sent)} sends logged, {len(mine)} from 7250 to port {push_port} (heads "
+                          f"{[e.get('head', '')[:8] for e in mine[-4:]]}), pushes {[d[:4].hex() for d, _ in pushes[:4]]}")
     ctx.check(name, i[0] < j[0], f"push sent at {sent[i[0]].get('t_us')} us, the reply at {sent[j[0]].get('t_us')} us; from the order of "
               "the sends in net.log")
 
