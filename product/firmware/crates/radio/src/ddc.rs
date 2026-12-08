@@ -381,6 +381,69 @@ impl Ddc0 {
     }
 }
 
+/// The DRDY period at its nominal rate, ~48 kHz at every DDC0 rate ([HIS] HIS 80: MEDIUM, the
+/// absolute rate not measured; radio check F4-Q6), in nanoseconds.
+pub const DRDY_PERIOD_NS: u32 = 1_000_000_000 / 48_000;
+
+/// The DRDY interrupt's own count of late services ([HIS] HIS 80, F4-Q6). Whether the FPGA holds
+/// more than one block, or flags a block not read, is not known: a late read may return the
+/// newest block, an older one or a torn mix, and no flag is assumed. So the interrupt compares
+/// the time since its last service with the DRDY period: more than 1.5 periods is a late
+/// service, the DRDYs it missed (the elapsed periods less one, at least one) are lost, and the
+/// block read now is not taken either (it may be torn, and is not contiguous with the one before
+/// it). The caller records the loss ([`Ring::push_lost`]): the packet it falls in is dropped, the
+/// numbers skipped, byte 30 bit [0] set (B11.7). Times are microseconds, modulo 2^32.
+pub struct DrdyWatch {
+    last_us: core::sync::atomic::AtomicU32,
+    running: core::sync::atomic::AtomicBool,
+    late: core::sync::atomic::AtomicU32,
+}
+
+impl Default for DrdyWatch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DrdyWatch {
+    pub const fn new() -> Self {
+        DrdyWatch {
+            last_us: core::sync::atomic::AtomicU32::new(0),
+            running: core::sync::atomic::AtomicBool::new(false),
+            late: core::sync::atomic::AtomicU32::new(0),
+        }
+    }
+
+    /// The reader starts: the next DRDY has no service before it to be late against.
+    pub fn restart(&self) {
+        self.running.store(false, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// A DRDY service at `now_us`. Returns the blocks lost: 0 when on time, else the DRDYs missed
+    /// and the one being served (which the caller does not push).
+    pub fn on_drdy(&self, now_us: u32) -> u32 {
+        use core::sync::atomic::Ordering::Relaxed;
+        let last = self.last_us.swap(now_us, Relaxed);
+        if !self.running.swap(true, Relaxed) {
+            return 0;
+        }
+        let dt_ns = u64::from(now_us.wrapping_sub(last)) * 1000;
+        let period = u64::from(DRDY_PERIOD_NS);
+        if 2 * dt_ns <= 3 * period {
+            return 0;
+        }
+        self.late.fetch_add(1, Relaxed);
+        // Periods elapsed, rounded; the missed ones are all but the one served now.
+        let missed = ((dt_ns + period / 2) / period).saturating_sub(1).max(1);
+        (missed + 1).min(u64::from(u32::MAX)) as u32
+    }
+
+    /// Late services seen since power-on.
+    pub fn late_services(&self) -> u32 {
+        self.late.load(core::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// Bytes of one sample as read on the bus: two 24-bit values (HIS 80).
 pub const SAMPLE_BYTES: usize = 6;
 
@@ -519,6 +582,22 @@ impl<const N: usize> Ring<N> {
         buf[..data.len() - first].copy_from_slice(&data[first..]);
         self.head.store((head + data.len()) % Self::SPAN, Release);
         true
+    }
+
+    /// Samples lost before the next push, by the producer's own count (a late DRDY service,
+    /// [`DrdyWatch`]; a block not read): a loss at the head as for a dropped DRDY, counted in
+    /// `dropped`, so the stream drops the packet it falls in, skips its numbers and reports
+    /// byte 30 bit [0] (B11.7).
+    ///
+    /// # Safety
+    /// As for `push`: the producer only.
+    pub unsafe fn push_lost(&self, samples: u32) {
+        use core::sync::atomic::Ordering::Relaxed;
+        if samples == 0 {
+            return;
+        }
+        self.dropped.fetch_add(1, Relaxed);
+        self.note_loss(self.head.load(Relaxed), samples);
     }
 
     /// The producer's record of a drop at `head`: added to the newest waiting entry when it is at
@@ -1309,6 +1388,47 @@ mod tests {
             assert_eq!(u32::from_be_bytes([out[0][0], out[0][1], out[0][2], out[0][3]]), 7 + skipped, "({k}, {lost}): the gap");
             assert_eq!(s24(&out[0][16..19]), first, "({k}, {lost}): nothing of the dropped packet, nothing lost");
         }
+    }
+
+    #[test]
+    fn a_late_drdy_service_is_a_loss_of_the_missed_blocks_and_the_one_read_his_80_f4_q6() {
+        // HIS 80 (F4-Q6): no assumption on what a late read returns. More than 1.5 DRDY periods
+        // since the last service: the missed DRDYs and the block read now are lost.
+        let w = DrdyWatch::new();
+        assert_eq!(w.on_drdy(1_000), 0, "the first service after a start has nothing before it");
+        assert_eq!(w.on_drdy(1_021), 0, "one period");
+        assert_eq!(w.on_drdy(1_052), 0, "31 µs: under 1.5 periods (31.25 µs)");
+        assert_eq!(w.late_services(), 0);
+        assert_eq!(w.on_drdy(1_084), 2, "32 µs: late; one missed, and the block read now");
+        assert_eq!(w.on_drdy(1_105), 0);
+        assert_eq!(w.on_drdy(1_105 + 1_000), 48, "1 ms: 48 periods, 47 missed and the one read");
+        assert_eq!(w.late_services(), 2);
+        // Across the wrap of the microsecond counter.
+        assert!(w.on_drdy(u32::MAX - 5) > 200_000_000, "71 minutes on: a big loss, not 0");
+        assert_eq!(w.on_drdy(15), 0, "21 µs across the wrap: on time");
+        // A restart (the reader stopped and started): no lateness against the old service.
+        w.restart();
+        assert_eq!(w.on_drdy(1_000_000), 0);
+        assert_eq!(w.on_drdy(1_000_021), 0);
+        assert_eq!(w.late_services(), 3);
+    }
+
+    #[test]
+    fn a_loss_the_producer_counts_drops_the_packet_and_skips_like_a_dropped_drdy_b11_7() {
+        // Ring::push_lost: a loss at the head, counted in dropped, handed over where it fell.
+        let r = Ring::<{ 64 * SAMPLE_BYTES }>::new();
+        assert!(unsafe { r.push(&numbered(0, 8)) });
+        unsafe { r.push_lost(0) };
+        assert_eq!(r.dropped(), 0, "nothing lost, nothing counted");
+        unsafe { r.push_lost(16) };
+        assert_eq!(r.dropped(), 1);
+        assert!(unsafe { r.push(&numbered(24, 8)) });
+        let mut v = std::vec::Vec::new();
+        unsafe { r.take_with_gaps(|p| got_of(p, &mut v)) };
+        let mut want = samples_from(0, 8);
+        want.push(Got::Lost(16));
+        want.extend(samples_from(24, 8));
+        assert_eq!(v, want);
     }
 
     #[test]

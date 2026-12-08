@@ -9,7 +9,7 @@
 //! and the handler returns at once. The bus timing is the permit's (BusParams).
 
 use core::sync::atomic::{AtomicU8, Ordering};
-use g7250_radio::ddc::{Ring, MAX_PER_DRDY, RING_SAMPLES, SAMPLE_BYTES};
+use g7250_radio::ddc::{DrdyWatch, Ring, MAX_PER_DRDY, RING_SAMPLES, SAMPLE_BYTES};
 
 /// Ring size: `ddc::RING_SAMPLES` (its tests check it against the DRDY rate and tick gap).
 pub const RING_BYTES: usize = RING_SAMPLES * SAMPLE_BYTES;
@@ -44,12 +44,15 @@ pub fn clear_dtcm() {
 pub static RING: Ring<RING_BYTES> = Ring::new();
 /// Samples per DRDY at the rate of the frame in force; 0: the reader is off.
 static PER_DRDY: AtomicU8 = AtomicU8::new(0);
+/// The handler's own count of late services ([HIS] HIS 80, F4-Q6; ddc::DrdyWatch).
+static WATCH: DrdyWatch = DrdyWatch::new();
 
 /// Turn the reader on for `per_drdy` samples per DRDY (after the frame for that rate is
 /// written), with the bus open.
 pub fn start(bus: &crate::fpga::Bus, per_drdy: usize) {
     cortex_m::interrupt::free(|_| {
         PER_DRDY.store(per_drdy.min(MAX_PER_DRDY) as u8, Ordering::Relaxed);
+        WATCH.restart();
         bus.drdy_irq(true);
     });
 }
@@ -66,6 +69,11 @@ pub fn on() -> bool {
     PER_DRDY.load(Ordering::Relaxed) != 0
 }
 
+/// Late DRDY services since power-on (HIS 80, F4-Q6: firmware counts its own).
+pub fn late_services() -> u32 {
+    WATCH.late_services()
+}
+
 /// Bound to EXTI15_10 after embassy's EXTI handler (net.rs).
 pub struct DrdyHandler;
 
@@ -80,12 +88,25 @@ impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::type
         if !bus.drdy_fired_rearm() {
             return;
         }
+        // Late against the DRDY period: the missed blocks and this one are a loss of their own
+        // count (HIS 80, F4-Q6: what a late read returns is not known; B11.7).
+        let late = WATCH.on_drdy(embassy_time::Instant::now().as_micros() as u32);
         let mut b = [0u8; MAX_PER_DRDY * SAMPLE_BYTES];
         let b = &mut b[..n * SAMPLE_BYTES];
-        if bus.command(g7250_safety::fpga_gate::Command::RxIq).is_ok() {
+        let read = bus.command(g7250_safety::fpga_gate::Command::RxIq).is_ok();
+        if read {
             bus.read(b);
-            // SAFETY: this handler is the ring's only producer and does not nest with itself.
-            unsafe { RING.push(b) };
+        }
+        // SAFETY: this handler is the ring's only producer and does not nest with itself.
+        unsafe {
+            if late != 0 {
+                RING.push_lost(late.saturating_mul(n as u32));
+            } else if read {
+                RING.push(b);
+            } else {
+                // A block not read is lost too, where it fell.
+                RING.push_lost(n as u32);
+            }
         }
     }
 }
