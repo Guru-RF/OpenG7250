@@ -263,6 +263,8 @@ def t_a1_23(ctx: Ctx):
         h.recv(0.1)
         streams = [p for p, d, _ in h.recv(0.3) if p in (1025, 1035)]
         ctx.eq("the session ended: no status or DDC0 packet after UPDATE_BEGIN", len(streams), 0)
+        from .t_a2 import judge_spacing, netlog_start
+        logged = netlog_start(ctx)
         reason10 = []
         e = Elapsed(0.6)  # host and radio time (the host-clock audit, 2 Dec)
         while e.more():
@@ -270,10 +272,9 @@ def t_a1_23(ctx: Ctx):
             for p, d, t in h.recv(min(0.02, e.left()), PORT_REG):
                 v = value(parse_regs(d), STREAM_STATUS)
                 if v is not None and v & 0x7F == 10:
-                    reason10.append(t)
-        gaps = [b - a for a, b in zip(reason10, reason10[1:])]
+                    reason10.append((t, d))
         ctx.check("a run request is answered with STREAM_STATUS reason 10", bool(reason10), f"{len(reason10)} answers in 0.6 s")
-        ctx.check("at most once per 100 ms", all(g >= 0.09 for g in gaps), f"gaps {[round(g * 1000) for g in gaps]} ms")
+        judge_spacing(ctx, "at most once per 100 ms", reason10, h.port, logged)
         ws = write_status(h.write([(TX_MODE_CLASS, 1)]))
         ctx.check("register writes get BUSY", any(r_ == "BUSY" for _, _, r_ in ws), str(ws))
         pr = h.cap_request(retry=True)

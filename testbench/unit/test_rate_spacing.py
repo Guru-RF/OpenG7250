@@ -1,0 +1,61 @@
+"""'At most once per 100 ms' judged on the radio's send clock (net.log) on the emulator, not on the host's receive
+times (cdded4f count: T-A1-23 failed on host gaps 86 and 89 ms for answers sent 109 and 104 ms apart). No network.
+GPL-3.0-or-later, (c) 2026 ON8ST."""
+import unittest
+from unittest import mock
+
+from testbench import core, t_a2
+
+PORT = 50123
+
+
+def seq(n):
+    return n.to_bytes(4, "big") + b"\x00" * 8
+
+
+def entry(n, t_us, port=PORT, d="from_radio", radio_port=7250):
+    return {"dir": d, "radio_port": radio_port, "peer": f"10.0.0.2:{port}", "t_us": t_us, "head": seq(n).hex()}
+
+
+def judge(kind, answers, log, logged=True):
+    ctx = core.Ctx({"kind": kind, "radio": {"ip": "x"}})
+    with mock.patch.object(t_a2, "netlog_read", lambda c: log):
+        t_a2.judge_spacing(ctx, "at most once per 100 ms", answers, PORT, logged)
+    return ctx
+
+
+# the cdded4f case: host gaps 86, 89, 156, 168 ms; sent 109, 104, 156, 167 ms apart
+HOST = [0.0, 0.086, 0.175, 0.331, 0.499]
+SENT = [1_000_000, 1_109_000, 1_213_000, 1_369_000, 1_536_000]
+
+
+class Spacing(unittest.TestCase):
+    def answers(self):
+        return [(t, seq(i)) for i, t in enumerate(HOST)]
+
+    def test_emulator_judges_the_send_clock(self):
+        log = [entry(i, u) for i, u in enumerate(SENT)] + [entry(9, 5, port=1), entry(0, 7, d="to_radio")]
+        ctx = judge("emulator", self.answers(), log)
+        self.assertEqual([c["ok"] for c in ctx.checks], [True], ctx.checks)
+        self.assertIn("net.log", ctx.checks[0]["detail"])
+
+    def test_emulator_fails_a_send_gap_under_100_ms(self):
+        log = [entry(i, u) for i, u in enumerate([0, 95_000, 300_000])]
+        self.assertEqual([c["ok"] for c in judge("emulator", self.answers()[:3], log).checks], [False])
+
+    def test_an_answer_missing_from_net_log_is_a_part(self):
+        ctx = judge("emulator", self.answers(), [entry(0, 0)])
+        self.assertEqual((ctx.checks, len(ctx.parts), ctx.no_pass), ([], 1, True))
+
+    def test_without_net_log_the_emulator_judges_nothing(self):
+        ctx = judge("emulator", self.answers(), [], logged=False)
+        self.assertEqual((ctx.checks, ctx.no_pass), ([], True))
+
+    def test_the_model_keeps_host_times(self):
+        ctx = core.Ctx({"kind": "refmodel", "model": {}, "radio": {"ip": "x"}})
+        t_a2.judge_spacing(ctx, "x", [(0.0, seq(0)), (0.095, seq(1))], PORT, False)
+        self.assertEqual([c["ok"] for c in ctx.checks], [True])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -70,6 +70,41 @@ def netlog_copies(ctx, port: int) -> list[float] | None:
     return t
 
 
+def reg_send_us(entries: list[dict], host_port: int, seqs: list[bytes]) -> list[int | None]:
+    """The emulated send times (us, net.log) of register packets from radio port 7250 to host port `host_port`,
+    matched by their 4-byte sequence number (the head's first bytes); None for one not in the log."""
+    by: dict[bytes, int] = {}
+    for e in entries:
+        if e.get("dir") == "from_radio" and e.get("radio_port") == PORT_REG and str(e.get("peer", "")).endswith(f":{host_port}"):
+            by.setdefault(bytes.fromhex(e.get("head", ""))[:4], e["t_us"])
+    return [by.get(s[:4]) for s in seqs]
+
+
+RATE_FLOOR_S = 0.099  # "at most once per 100 ms" on the radio's own send clock (net.log, 1 us): 1 ms for a limiter tick
+HOST_FLOOR_S = 0.09  # the same on the host's receive clock, where it is the radio's (the model): 10 ms for delivery
+
+
+def judge_spacing(ctx, label: str, answers: list[tuple[float, bytes]], host_port: int, logged: bool) -> None:
+    """'At most once per 100 ms' for register answers the host received ((receive time s, packet)): on the emulator
+    from net.log's send times in emulated time (the host's receive times carry delivery jitter: cdded4f count, T-A1-23
+    gaps 86 and 89 ms on the host for 109 and 104 ms sent); on the model from the receive times; else a part."""
+    if logged:
+        us = reg_send_us(netlog_read(ctx), host_port, [d for _, d in answers])
+        if None in us:
+            ctx.part(f"{label}: not judged, {us.count(None)} of {len(us)} answers not found in net.log")
+            ctx.no_pass = True
+            return
+        ts, floor, basis = [u / 1e6 for u in us], RATE_FLOOR_S, "net.log send times, emulated clock"
+    elif same_clock(ctx):
+        ts, floor, basis = [t for t, _ in answers], HOST_FLOOR_S, "host receive times = radio clock"
+    else:
+        ctx.part(f"{label}: not judged, no net.log and the host clock is not the radio's")
+        ctx.no_pass = True
+        return
+    gaps = [b - a for a, b in zip(ts, ts[1:])]
+    ctx.check(label, all(g >= floor for g in gaps), f"gaps {[round(g * 1000) for g in gaps]} ms ({basis})")
+
+
 def emu_now(ctx) -> float | None:
     """The radio's time in seconds, from hw.observe t_us (emulated on an emulator)."""
     if "hw.observe" not in ctx.endpoint.get("fixtures", []):
