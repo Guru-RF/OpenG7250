@@ -231,8 +231,9 @@ enum Cmd {
     /// or run the update flow, without a question; the last stdout line is one JSON object:
     /// command, status (the reply's; null if none), ids (every request id used), retransmits,
     /// requests, reset_done {how: identify|log} for RESTART, FACTORY_RESET, UPDATE_ACTIVATE,
-    /// ROLLBACK and update, refused {reason} for a package file refused before UPDATE_BEGIN, and
-    /// error. A write that may hold a write session is followed by END_WRITE_SESSION.
+    /// ROLLBACK and update, refused {reason, detail} for a package file refused before
+    /// UPDATE_BEGIN (reason: length, magic, header_version, signature_length, hash, unreadable or
+    /// slot), and error. A write that may hold a write session is followed by END_WRITE_SESSION.
     #[command(after_help = "Examples:\n  g7250ctl bench HOST:PORT --secret-file F IDENTIFY\n  g7250ctl bench HOST:PORT --secret-file F RESTART\n  g7250ctl bench HOST:PORT --secret-file F SWITCH_LEVEL --payload 01\n  g7250ctl bench HOST:PORT --secret-file F CHANGE_SECRET --new-secret-file F2\n  g7250ctl bench HOST:PORT --secret-file F update b.g7pk")]
     Bench(cli_bench::BenchArgs),
 }

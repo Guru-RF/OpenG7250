@@ -8,7 +8,6 @@ use clap::Args;
 
 use g7250ctl::bench::{self, Report};
 use g7250ctl::secret::Secret;
-use g7250ctl::update::PackageFile;
 use g7250ctl::exit;
 
 use crate::cli_write::SecretArg;
@@ -69,9 +68,9 @@ fn report(policy: g7250ctl::transport::Policy, a: &BenchArgs) -> Result<Report, 
             return Err((exit::USAGE, "update: give the package file(s)".into()));
         }
         // Every file is checked before anything is sent (Annex M "Package file"; 0071).
-        let files = match a.packages.iter().map(|p| PackageFile::load(p)).collect::<Result<Vec<_>, _>>() {
+        let files = match bench::load_packages(&a.packages) {
             Ok(f) => f,
-            Err(reason) => return Ok(bench::refused(reason)),
+            Err(r) => return Ok(r),
         };
         let s = a.secret.load()?;
         let (mut c, to) = open(policy, &a.addr)?;

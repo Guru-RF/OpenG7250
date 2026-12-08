@@ -321,9 +321,10 @@ The last stdout line is one JSON object:
     (A1.4 "Requests that end in a reset"; `status` is then `null`, and the 33 to the
     retransmission is in `requests`).
   - `null`: neither showed it.
-- `refused`, for `update` only: `{"reason": ...}` when a package file was refused before
-  `UPDATE_BEGIN`. That is a bad file (nothing sent) or no package for the slot not running
-  (after `IDENTIFY`).
+- `refused`, for `update` only: `{"reason": WORD, "detail": TEXT}` when a package file was
+  refused before `UPDATE_BEGIN`. WORD is one per check of Annex M "Package file", with nothing
+  sent: `length`, `magic`, `header_version`, `signature_length`, `hash`; or `unreadable` (the
+  file cannot be read), or `slot` (no package for the slot not running, after `IDENTIFY`).
 - `error`: set when the run did not end with status 0.
 
 Each authenticated request takes its own challenge. A write that may hold a write session is

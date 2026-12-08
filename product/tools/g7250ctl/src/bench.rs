@@ -14,8 +14,10 @@
 //!   `{"how": "identify"}` when the reply came and `IDENTIFY` then showed the restart, `{"how":
 //!   "log"}` when the reply was lost and `IDENTIFY` and the log showed that the request ran (A1.4
 //!   "Requests that end in a reset"; 0074), `null` when neither showed it;
-//! - `refused` (`update`): `{"reason": ...}` for a package file refused before `UPDATE_BEGIN`
-//!   (Annex M "Package file"), with nothing sent;
+//! - `refused` (`update`): `{"reason": WORD, "detail": TEXT}` for a package file refused before
+//!   `UPDATE_BEGIN`: `length`, `magic`, `header_version`, `signature_length` or `hash` (Annex M
+//!   "Package file"; nothing sent), `unreadable`, or `slot` (no package for the slot not
+//!   running, after `IDENTIFY`);
 //! - `error`: what went wrong, when the run did not end with status 0.
 //!
 //! Each authenticated request takes its own challenge, and a write that may have opened a write
@@ -26,7 +28,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use g7250_proto::mgmt::{auth, Command};
-use g7250_proto::mgmt_host;
+use g7250_proto::mgmt_host::{self, PackageFileError};
 
 use crate::reads::Failure;
 use crate::render::Json;
@@ -135,7 +137,8 @@ pub struct Report {
     pub requests: Vec<Sent>,
     /// `Some` for the requests that end in a reset and `update`: whether, and how, it was shown.
     pub reset_done: Option<Option<How>>,
-    pub refused: Option<String>,
+    /// `refused`: one word (`package_word`, `SLOT`, `UNREADABLE`) and the text.
+    pub refused: Option<(String, String)>,
     pub error: Option<String>,
     /// The exit code (README "Exit codes").
     pub exit: u8,
@@ -174,8 +177,8 @@ impl Report {
             };
             j = j.raw("reset_done", how);
         }
-        if let Some(r) = &self.refused {
-            j = j.raw("refused", Json::obj().s("reason", r).end());
+        if let Some((word, detail)) = &self.refused {
+            j = j.raw("refused", Json::obj().s("reason", word).s("detail", detail).end());
         }
         if let Some(e) = &self.error {
             j = j.s("error", e);
@@ -281,9 +284,40 @@ fn run_command(client: &mut Client, to: SocketAddr, code: u16, payload: &[u8], s
     }
 }
 
-/// A package file refused before anything is sent.
-pub fn refused(reason: String) -> Report {
-    Report { command: "update".into(), refused: Some(reason), exit: exit::ERROR, ..Default::default() }
+/// The word `refused.reason` gives for each package file check (Annex M "Package file"; tb).
+pub fn package_word(e: PackageFileError) -> &'static str {
+    match e {
+        PackageFileError::Length { .. } => "length",
+        PackageFileError::Magic => "magic",
+        PackageFileError::HeaderVersion(_) => "header_version",
+        PackageFileError::SignatureLength(_) => "signature_length",
+        PackageFileError::Hash => "hash",
+    }
+}
+
+/// `refused.reason` for a file that cannot be read.
+pub const UNREADABLE: &str = "unreadable";
+/// `refused.reason` when no package given is for the slot not running (after `IDENTIFY`).
+pub const SLOT: &str = "slot";
+
+/// A package file refused before anything is sent: `reason` one word, `detail` the text.
+pub fn refused(reason: &str, detail: String) -> Report {
+    Report { command: "update".into(), refused: Some((reason.to_string(), detail)), exit: exit::ERROR, ..Default::default() }
+}
+
+/// Every package file read and checked, before anything is sent; the first that fails is
+/// refused with its word.
+pub fn load_packages(paths: &[std::path::PathBuf]) -> Result<Vec<PackageFile>, Report> {
+    let mut out = Vec::new();
+    for p in paths {
+        let name = p.display().to_string();
+        let bytes = std::fs::read(p).map_err(|e| refused(UNREADABLE, format!("{name}: {e}")))?;
+        if let Err(e) = mgmt_host::parse_package_file(&bytes) {
+            return Err(refused(package_word(e), format!("{name}: refused, nothing sent: {}", update::package_error(e))));
+        }
+        out.push(PackageFile::from_bytes(&name, bytes).map_err(|d| refused("package", d))?);
+    }
+    Ok(out)
 }
 
 /// The update flow (A1.8): the package for the slot not running, every block, the verify (with
@@ -325,7 +359,7 @@ pub fn update(client: &mut Client, to: SocketAddr, secret: &Secret, packages: &[
         }
     }
     if let Some(s) = slot_error {
-        rep.refused = Some(s);
+        rep.refused = Some((SLOT.to_string(), s));
     }
     rep
 }
@@ -369,9 +403,22 @@ mod tests {
         assert_eq!(v.get("reset_done").and_then(|v| v.get("how")).and_then(|v| v.str()), Some("log"));
         assert_eq!(v.get("ids").map(|v| v.write()), Some("[7,9]".into()));
         assert!(v.get("refused").is_none());
-        let p = refused("x: refused, nothing sent: not a package file".into());
+        let p = refused("magic", "x: refused, nothing sent: not a package file".into());
         let v = crate::json::parse(&p.json()).unwrap();
         assert_eq!(v.get("status").map(|v| v.kind()), Some("null"));
-        assert!(v.get("refused").and_then(|v| v.get("reason")).is_some());
+        assert_eq!(v.get("refused").and_then(|v| v.get("reason")).and_then(|v| v.str()), Some("magic"));
+        assert!(v.get("refused").and_then(|v| v.get("detail")).is_some());
+    }
+
+    #[test]
+    fn one_word_per_package_check() {
+        let words = [
+            package_word(PackageFileError::Length { file: 1, expected: None }),
+            package_word(PackageFileError::Magic),
+            package_word(PackageFileError::HeaderVersion(2)),
+            package_word(PackageFileError::SignatureLength(1)),
+            package_word(PackageFileError::Hash),
+        ];
+        assert_eq!(words, ["length", "magic", "header_version", "signature_length", "hash"]);
     }
 }

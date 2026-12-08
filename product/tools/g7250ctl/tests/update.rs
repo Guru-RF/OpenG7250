@@ -903,19 +903,36 @@ fn bench_update_refuses_a_bad_package_file_before_update_begin() {
     let img = image(700);
     let (addr, st) = start(radio(1));
     let dir = secret_file("updbad", &SECRET).parent().unwrap().to_path_buf();
-    let mut bad = package([1, 1, 0, 9], 2, &img);
-    bad[60] ^= 0xFF;
-    let b = dir.join("bad.g7pk");
-    std::fs::write(&b, bad).unwrap();
-    let (code, v) = bench(addr, "updbad", &["update", b.to_str().unwrap()]);
-    assert_eq!(code, g7250ctl::exit::ERROR as i32);
-    assert!(field(field(&v, "refused"), "reason").str().unwrap().contains("SHA-256"), "{}", v.write());
-    assert_eq!(field(&v, "ids").write(), "[]");
+    let good = package([1, 1, 0, 9], 2, &img);
+    // One word per check of Annex M "Package file" (tb's words).
+    let mut cases: Vec<(&str, Vec<u8>)> = vec![("length", good[..good.len() - 1].to_vec())];
+    let mut m = good.clone();
+    m[1] = b'X';
+    cases.push(("magic", m));
+    let mut h = good.clone();
+    h[4] = 2;
+    cases.push(("header_version", h));
+    let mut s = good.clone();
+    s[51] = 1;
+    cases.push(("signature_length", s));
+    let mut x = good.clone();
+    x[60] ^= 0xFF;
+    cases.push(("hash", x));
+    for (word, bytes) in cases {
+        let b = dir.join(format!("{word}.g7pk"));
+        std::fs::write(&b, bytes).unwrap();
+        let (code, v) = bench(addr, "updbad", &["update", b.to_str().unwrap()]);
+        assert_eq!(code, g7250ctl::exit::ERROR as i32, "{word}");
+        assert_eq!(field(field(&v, "refused"), "reason").str(), Some(word), "{}", v.write());
+        assert!(field(field(&v, "refused"), "detail").str().unwrap().contains("nothing sent"));
+        assert_eq!(field(&v, "ids").write(), "[]");
+    }
+    assert!(st.lock().unwrap().seen.is_empty(), "nothing sent for a bad file");
     // The wrong slot only: refused after IDENTIFY, before UPDATE_BEGIN.
     let a = dir.join("a.g7pk");
     std::fs::write(&a, package([1, 1, 0, 9], 1, &img)).unwrap();
     let (code, v) = bench(addr, "updbad", &["update", a.to_str().unwrap()]);
     assert_ne!(code, 0);
-    assert!(v.get("refused").is_some(), "{}", v.write());
+    assert_eq!(field(field(&v, "refused"), "reason").str(), Some("slot"), "{}", v.write());
     assert_eq!(cmds(&st), vec![0x01]);
 }
