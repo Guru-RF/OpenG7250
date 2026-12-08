@@ -411,7 +411,8 @@ def t_b4_16(ctx: Ctx):
                 got += h.recv(min(0.02, e.left()), PORT_REG)
             got += h.recv(0.2, PORT_REG)
             st = link_answers(got)
-            ctx.check("one source, a request every 20 ms: status answered", bool(st), f"{len(st)} answers")
+            ctx.check("one source, a request every 20 ms for 1 s: status answered about every 100 ms (8 to 11; B5.8: each "
+                      "CAP_REQUEST answered, at most once per 100 ms)", 8 <= len(st) <= 11, f"{len(st)} answers")
             r = send_times(ctx, "one source: status at most once per 100 ms", st, h.port, logged)
             if r:
                 ts, basis = r
