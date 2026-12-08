@@ -1017,6 +1017,119 @@ def t_b8_08(ctx):
         idle(h)
 
 
+def ws_for(pairs, addr: int) -> list[str]:
+    """The WRITE_STATUS reasons that name addr."""
+    return [r for a, _, r in write_status(pairs) if a == addr]
+
+
+def arm_state(h: Host):
+    """TX_ARM_STATE read by a write (B8.4a: answered with the value in force and READ_ONLY)."""
+    return value(h.write([(TX_ARM_STATE, 0)]), TX_ARM_STATE)
+
+
+def token_ok(t) -> bool:
+    """B8 Table B8-2: never 0, 0xFFFFFFFF or ARM_MAGIC."""
+    return t is not None and t not in (0, 0xFFFFFFFF, ARM_MAGIC)
+
+
+@test("T-B8-02")
+def t_b8_02(ctx):
+    """TX_ARM from a non-owner is rejected (NOT_OWNER, to the writer, no other effect: B8.5); CAP_REQUEST from any host
+    is answered: the owner and a non-owner (B4.4, B8.5)."""
+    from .t_emu_a3 import up
+    with host(ctx) as a, host(ctx) as b:
+        pairs = up(a, mode_class=1)
+        tok = need_token(ctx, a, pairs)
+        st0 = arm_state(a)
+        b.send(PORT_REG, regs([(TX_ARM, tok ^ ARM_MAGIC)]))
+        ans = sum((parse_regs(d) for _, d, _ in b.recv(0.3, PORT_REG)), [])
+        ctx.eq("a non-owner's TX_ARM: NOT_OWNER to the writer", ws_for(ans, TX_ARM), ["NOT_OWNER"])
+        ctx.eq("and no effect: the owner's TX_ARM_STATE unchanged", arm_state(a), st0)
+        pb = b.cap_request()
+        ctx.check("a non-owner's CAP_REQUEST answered", pb is not None and record_of(pb[1:]).get(0) == CAP_MAGIC,
+                  "no answer" if pb is None else "answered")
+        pa = a.cap_request()
+        ctx.check("the owner's CAP_REQUEST answered", pa is not None and record_of(pa[1:]).get(0) == CAP_MAGIC,
+                  "no answer" if pa is None else "answered")
+        idle(a)
+
+
+@test("T-B8-03", whole=True)
+def t_b8_03(ctx):
+    """TX_ARM_TOKEN is never 0, 0xFFFFFFFF or ARM_MAGIC and changes on every drop and every new session (B8 Table
+    B8-2, B10.2 item 1): five sessions in turn; where TX is unlocked also three arms each dropped by a disarm (TX_ARM
+    0), the token pushed after each drop; where TX is locked the drops are a part (no arm)."""
+    from .t_emu_a3 import arm, up
+    tokens, unlocked = [], None
+    for _ in range(5):
+        with host(ctx) as h:
+            pairs = up(h, mode_class=1)
+            tokens.append(need_token(ctx, h, pairs))
+            if unlocked is None:
+                unlocked = bool(record_of(pairs).get(0x20, 0) >> 4 & 1)
+            idle(h)
+    ctx.check("the token of each new session never 0, 0xFFFFFFFF or ARM_MAGIC", all(token_ok(t) for t in tokens),
+              f"{[hex(t) for t in tokens]}")
+    ctx.check("and different from the session before", all(x != y for x, y in zip(tokens, tokens[1:])),
+              f"{[hex(t) for t in tokens]}")
+    if not unlocked:
+        ctx.part("the token changes on every drop: an arm needs TX unlocked (record tx bit 4 = 1), locked here")
+        return
+    with host(ctx) as h:
+        pairs = up(h, mode_class=1)
+        seen = [need_token(ctx, h, pairs)]
+        for i in range(3):
+            st = arm(ctx, h, pairs if i == 0 else [(TX_ARM_TOKEN, seen[-1])])
+            if not ctx.check(f"arm {i + 1} accepted", st is not None and st[0] == 1, f"{st}"):
+                break
+            ans = h.write([(TX_ARM, 0)])  # the disarm: a drop
+            pushed = value(ans + sum((parse_regs(d) for _, d, _ in h.recv(0.2, PORT_REG)), []), TX_ARM_TOKEN)
+            seen.append(pushed if pushed is not None else need_token(ctx, h))
+        ctx.check("after every drop a new token, never 0, 0xFFFFFFFF or ARM_MAGIC",
+                  all(token_ok(t) for t in seen) and all(x != y for x, y in zip(seen, seen[1:])), f"{[hex(t) for t in seen]}")
+        idle(h)
+
+
+@test("T-B8-09")
+def t_b8_09(ctx):
+    """A non-owner's TX_ARM gets WRITE_STATUS NOT_OWNER to the writer and leaves the owner's TX_ARM_STATE (last reject
+    reason included) unchanged; an owner's failed arm precondition is reported in TX_ARM_STATE only, no WRITE_STATUS
+    (B8; B10.2 item 3). The owner's failed precondition: no TX_MODE_CLASS declared (NO_MODE_CLASS, 9)."""
+    from .t_emu_a3 import up
+    with host(ctx) as a, host(ctx) as b:
+        pairs = up(a)  # no TX_MODE_CLASS: an arm fails with NO_MODE_CLASS
+        tok = need_token(ctx, a, pairs)
+        ans = a.write([(TX_ARM, tok ^ ARM_MAGIC)])
+        st = value(ans, TX_ARM_STATE)
+        ctx.eq("the owner's arm without a mode class: TX_ARM_STATE not armed, reason NO_MODE_CLASS (9)",
+               None if st is None else (st & 0xF, st >> 8 & 0xFF), (0, 9))
+        ctx.eq("and no WRITE_STATUS for it (TX_ARM_STATE only)", ws_for(ans, TX_ARM), [])
+        b.send(PORT_REG, regs([(TX_ARM, tok ^ ARM_MAGIC)]))
+        bans = sum((parse_regs(d) for _, d, _ in b.recv(0.3, PORT_REG)), [])
+        ctx.eq("a non-owner's TX_ARM: NOT_OWNER to the writer", ws_for(bans, TX_ARM), ["NOT_OWNER"])
+        ctx.eq("the owner's TX_ARM_STATE unchanged, its last reject reason included", arm_state(a), st)
+        idle(a)
+
+
+@test("T-B8-15")
+def t_b8_15(ctx):
+    """A non-owner's write to TX_ARM_TOKEN is answered with the current token and NOT_OWNER; the owner's write with
+    the token and READ_ONLY; neither changes it (B8.4a, B8.5)."""
+    from .t_emu_a3 import up
+    with host(ctx) as a, host(ctx) as b:
+        pairs = up(a, mode_class=1)
+        tok = need_token(ctx, a, pairs)
+        b.send(PORT_REG, regs([(TX_ARM_TOKEN, 0x12345678)]))
+        bans = sum((parse_regs(d) for _, d, _ in b.recv(0.3, PORT_REG)), [])
+        ctx.eq("a non-owner's write: answered with the current token", value(bans, TX_ARM_TOKEN), tok)
+        ctx.eq("and NOT_OWNER", ws_for(bans, TX_ARM_TOKEN), ["NOT_OWNER"])
+        ans = a.write([(TX_ARM_TOKEN, 0x0BADF00D)])
+        ctx.eq("the owner's write: answered with the token", value(ans, TX_ARM_TOKEN), tok)
+        ctx.eq("and READ_ONLY", ws_for(ans, TX_ARM_TOKEN), ["READ_ONLY"])
+        ctx.eq("neither changed it (read again)", value(a.write([(TX_ARM_TOKEN, 0)]), TX_ARM_TOKEN), tok)
+        idle(a)
+
+
 @test("T-B8-19")
 def t_b8_19(ctx):
     try:
