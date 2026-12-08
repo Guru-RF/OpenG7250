@@ -392,11 +392,13 @@ pub const DRDY_PERIOD_NS: u32 = 1_000_000_000 / DRDY_HZ;
 /// What [`DrdyWatch`] assumes of the DRDY interrupt, ns (fw-m2 D1): it times the services, not
 /// the edges, so a missed DRDY (two edges folded into one pending bit) is seen only while the
 /// service latency (edge to `on_drdy`) varies by less than two shortest periods less the late
-/// limit, 2 × 18 939 − 31 249 = 6 629 ns at the upper DRDY rate. A latency that varies more can
+/// limit and less the 1 µs tick of the time base (a time read rounds down, and late is a whole
+/// `dt_us` over 31), 2 × 18 939 − 31 249 − 1 000 = 5 629 ns at the upper DRDY rate (fw-m2's nit
+/// on D1). A latency that varies more can
 /// hide a missed DRDY: the block read then follows the last one under a consecutive number. The
 /// other way, one service more than half a period late drops a good block, with bit [0] (safe).
 pub const fn drdy_latency_jitter_max_ns() -> u32 {
-    2 * (1_000_000_000 / drdy_hz_max()) - 3 * DRDY_PERIOD_NS / 2
+    2 * (1_000_000_000 / drdy_hz_max()) - 3 * DRDY_PERIOD_NS / 2 - 1_000
 }
 
 /// The DRDY service latency's spread, edge to `on_drdy`, worst case under network load, ns: not
@@ -837,10 +839,10 @@ mod tests {
     #[test]
     fn timing_drdy_service_latency_jitter_the_detector_assumes() {
         // fw-m2 D1: the detector times services, so it sees a missed DRDY only while the service
-        // latency varies by less than 2 × T_min − 1.5 × T_nom.
+        // latency varies by less than 2 × T_min − 1.5 × T_nom − the 1 µs tick.
         assert_eq!(1_000_000_000 / drdy_hz_max(), 18_939);
         assert_eq!(3 * DRDY_PERIOD_NS / 2, 31_249);
-        assert_eq!(drdy_latency_jitter_max_ns(), 6_629);
+        assert_eq!(drdy_latency_jitter_max_ns(), 5_629, "less the 1 µs tick");
         if let Some(j) = DRDY_LATENCY_JITTER_MEASURED_NS {
             assert!(j < drdy_latency_jitter_max_ns(), "measured jitter {j} ns: a missed DRDY can escape");
         }
@@ -851,7 +853,7 @@ mod tests {
         w.restart();
         assert_eq!(w.on_drdy(100), Service::Skip);
         assert_eq!(w.on_drdy(100 + t_min_us), Service::Take);
-        let fold = 2 * 1_000_000_000 / drdy_hz_max() - drdy_latency_jitter_max_ns() + 1_000;
+        let fold = 2 * 1_000_000_000 / drdy_hz_max() - drdy_latency_jitter_max_ns();
         assert!(matches!(w.on_drdy(100 + t_min_us + fold / 1_000), Service::Lost(_)), "a fold within the bound is flagged");
     }
 
