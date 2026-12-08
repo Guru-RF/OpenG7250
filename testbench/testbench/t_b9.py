@@ -59,6 +59,11 @@ def status_times(ctx, label, h: Host, got, logged) -> list[float] | None:
     return None
 
 
+def gaps_us(ts: list[float]) -> list[int]:
+    """The gaps between send times (s) in whole microseconds, so a bound in us compares exactly."""
+    return [round((b - a) * 1e6) for a, b in zip(ts, ts[1:])]
+
+
 def zero_faults(pk: bytes, fill: int) -> list[str]:
     """The Table B9-1 bytes and bits of one status packet that must be 0 and are not; bytes 39-40 above 32767."""
     bad = [f"byte {i} = {pk[i]:#04x}" for i in ZERO_BYTES if pk[i]]
@@ -90,10 +95,12 @@ def t_b9_01(ctx: Ctx):
         got = h.recv_alive(1.0, PORT_STATUS)
         ts = status_times(ctx, "unkeyed", h, got, logged)
         if ts is not None:
-            gaps = [b - a for a, b in zip(ts, ts[1:])]
-            tol = 0.001 if logged and not is_model(ctx.endpoint) else 0.010  # the model: a host's scheduler
-            ctx.check("unkeyed: every gap at most 50 ms", bool(gaps) and max(gaps) <= 0.050 + tol,
-                      f"{len(ts)} packets, largest gap {max(gaps, default=0) * 1000:.2f} ms")
+            # in whole microseconds: "at most 51 ms" includes 51.000 ms exactly (seconds as floats put 0.051 a hair over
+            # 0.051; count of fw 9b9011f: 'largest gap 51.00 ms')
+            gaps = gaps_us(ts)
+            tol = 1_000 if logged and not is_model(ctx.endpoint) else 10_000  # the model: a host's scheduler
+            ctx.check(f"unkeyed: every gap at most 50 ms (+{tol // 1000} ms)", bool(gaps) and max(gaps) <= 50_000 + tol,
+                      f"{len(ts)} packets, largest gap {max(gaps, default=0) / 1000:.3f} ms")
             span = ts[-1] - ts[0] if len(ts) > 1 else 0
             ctx.check("unkeyed: about one per 50 ms (16 to 22 per second)", span > 0.5 and 16 <= (len(ts) - 1) / span <= 22,
                       f"{len(ts)} in {span:.3f} s")

@@ -33,6 +33,14 @@ class ZeroBytes(unittest.TestCase):
         self.assertTrue(t_b9.zero_faults(status(b39=0x80, b40=0x00), 0))
 
 
+class Gaps(unittest.TestCase):
+    def test_51_ms_exactly_is_within_51(self):
+        # count of fw 9b9011f: 'largest gap 51.00 ms' failed at most 51 ms; in whole us it is 51000
+        ts = [12.950, 13.001, 13.051]
+        self.assertEqual(t_b9.gaps_us(ts), [51_000, 50_000])
+        self.assertTrue(max(t_b9.gaps_us(ts)) <= 50_000 + 1_000)
+
+
 class SentUs(unittest.TestCase):
     def test_by_sequence_number_port_and_peer(self):
         e = lambda port, peer, seq, t: {"dir": "from_radio", "radio_port": port, "peer": f"10.0.0.2:{peer}",
