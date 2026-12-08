@@ -7,6 +7,9 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-A1-57: `IDENTIFY` tag 19 reads 0 (unknown) with the controller present, disconnected or
+  silent until HIS-17 tells how the main unit detects it, as A1.5 I-6 says; 1 and 2 wait for that
+  answer (tb's question) (2026-12-08).
 - A3.9a item 1b: with RF gone judged by `P_rf_off` and no forward-power reading, RF counts as
   gone `t_rf_off` after the unkey (0116's measured decay bound), SEND is released, no hold to
   `t_reset_wait` and no `RF_NOT_KEYED`; the missing reading faults at once as Table A3-2 says.
