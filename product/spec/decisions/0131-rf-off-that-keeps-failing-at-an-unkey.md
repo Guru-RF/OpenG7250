@@ -40,6 +40,11 @@ them at their safe levels first when the firmware cannot trust its peripherals.
 3. RF gone then counts from that moment: in guard mode `t_rf_off` after the bias reaches its safe
    level; in threshold mode a reading below `P_rf_off`. Then SEND is released and the T/R relay
    and chain A return as usual. The firmware may keep retrying the RF off write meanwhile.
+   Note (fw-m2, 2026-12-08): when the unkey ends because RF is measured gone (threshold mode)
+   or `t_rf_off` has passed (guard mode) while the RF off write still fails, the write is still
+   owed. The firmware keeps retrying it after the unkey has ended, until it succeeds or a reset,
+   and meanwhile never writes the FPGA's transmit enable again (no write that could turn RF on);
+   the fault state of item 1 already refuses every arm and key.
 4. The bound of item 1a stays: if in threshold mode forward power is still at or above `P_rf_off`
    at `t_reset_wait`, `RF_NOT_KEYED` is raised as item 1a says, and relays do not move while RF is
    present.
