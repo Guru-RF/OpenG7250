@@ -61,7 +61,6 @@ pub fn install(spi2: Peri<'static, peripherals::SPI2>, sck: Peri<'static, periph
 /// Set PA DAC output `channel` (1-8) to `code` (0-1023): one word, then one LD pulse. False if the
 /// word is not one `keyseq::pa_dac_word` gives, if nothing was installed, or if the transfer did
 /// not end.
-#[allow(dead_code)] // called by the drive wiring of M4 S2-3, the next commit
 pub fn write(channel: u8, code: u16) -> bool {
     let Some(word) = g7250_safety::keyseq::pa_dac_word(channel, code) else { return false };
     free(|cs| {

@@ -153,7 +153,12 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   SPI2 and its pins (PB13 SCK, PB15 MOSI, PB12 LD), installed in every build and inert until its
   first write (none in any product image while TX is locked). The SPI1/2/3 kernel clock is per_ck
   (HSI) in every build now, not only in a measurement build. `crates/layout/tests/forbidden.rs`
-  gets a second exception, for `pa_dac.rs` and its install line only.
+  gets a second exception, for `pa_dac.rs` and its install line only (1c2aa70).
+- The drive wiring (S2-3, board half): `BoardSequence` in `main.rs` runs `safe::KeySequence`'s
+  steps and writes DAC channel 1 through `pa_dac::write` at the RF step, before RF, and 0 first at
+  RF off; `BoardRf::drive_level` writes each change while keyed, and takes the board to the safe
+  state if a write fails. `keyseq::DriveWriter::at_unkey` now gives a write only after an RF step,
+  so an unkey or session end in a build that never keys leaves SPI2 untouched.
 
 ### Management, store and update (M5)
 

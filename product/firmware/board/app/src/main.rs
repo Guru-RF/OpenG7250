@@ -33,6 +33,7 @@ use g7250_board::{FW_BETA, FW_BUILD, FW_MAJOR, FW_MINOR, FW_VERSION, console, ea
 use g7250_layout::header::{self, Header, Kind};
 use g7250_layout::{Range, Slot};
 use g7250_safety::keypath::Keyer;
+use g7250_safety::keyseq::SeqActuator;
 use g7250_safety::tx::{KeyPermit, MEASURED, RfActuator, TxCore};
 
 /// The radio side of a key and an unkey, through the A3.9a sequences of `g7250_safety::keyseq`
@@ -56,11 +57,59 @@ const _: () = assert!(
     "the build holds its part of the freeze rule (g7250_safety::freeze::BUILD_HOLDS): a stored set can now calibrate it, so first write the A3.9a key sequence in BoardRf::key and BoardRf::unkey, as the assertion above says, and remove both assertions only under review (M4 step 2)"
 );
 
+/// When DAC channel 1 is written (g7250_safety::keyseq::DriveWriter, host-tested; M4 S2-3).
+static DRIVE: cortex_m::interrupt::Mutex<core::cell::Cell<g7250_safety::keyseq::DriveWriter>> =
+    cortex_m::interrupt::Mutex::new(core::cell::Cell::new(g7250_safety::keyseq::DriveWriter::new()));
+
+fn drive_writer<R>(f: impl FnOnce(&mut g7250_safety::keyseq::DriveWriter) -> R) -> R {
+    cortex_m::interrupt::free(|cs| {
+        let c = DRIVE.borrow(cs);
+        let mut w = c.get();
+        let r = f(&mut w);
+        c.set(w);
+        r
+    })
+}
+
+/// The board's key and unkey sequences: safe::KeySequence's pins, with DAC channel 1 (the drive)
+/// written on SPI2 (pa_dac.rs) at the RF step, before RF, and set to 0 first at RF off, as
+/// keyseq::DriveWriter says (M4 S2-3; HIS 85: the drive goes first). A drive write that fails
+/// stops the key sequence at its RF step (run_key then unkeys).
+struct BoardSequence;
+
+impl g7250_safety::keyseq::SeqActuator for BoardSequence {
+    fn pins_out(&mut self) {
+        safe::KeySequence.pins_out();
+    }
+    fn pins_back(&mut self) {
+        safe::KeySequence.pins_back();
+    }
+    fn key_step(&mut self, s: g7250_safety::keyseq::KeyStep) -> bool {
+        if s == g7250_safety::keyseq::KeyStep::Rf {
+            let code = drive_writer(|w| w.before_rf());
+            if !pa_dac::write(g7250_safety::keyseq::DRIVE_CHANNEL, code) {
+                return false;
+            }
+        }
+        safe::KeySequence.key_step(s)
+    }
+    fn unkey_step(&mut self, s: g7250_safety::keyseq::UnkeyStep) {
+        if s == g7250_safety::keyseq::UnkeyStep::RfOff {
+            if let Some(code) = drive_writer(|w| w.at_unkey()) {
+                // A failed write is covered by the safe state: PB14 goes low at the end of this
+                // sequence (pins_back), and every output then reads VrefL.
+                let _ = pa_dac::write(g7250_safety::keyseq::DRIVE_CHANNEL, code);
+            }
+        }
+        safe::KeySequence.unkey_step(s);
+    }
+}
+
 impl RfActuator for BoardRf {
     fn unkey(&mut self) {
-        // The A3.9a unkey sequence (M4 S2-2): its steps put their pins back, then
-        // safe::KeySequence's pins_back re-applies the safe state and clears PINS_OUT.
-        g7250_safety::keyseq::run_unkey(&mut safe::KeySequence);
+        // The A3.9a unkey sequence (M4 S2-2): the drive to 0 first if it was written (S2-3), its
+        // steps put their pins back, then pins_back re-applies the safe state and clears PINS_OUT.
+        g7250_safety::keyseq::run_unkey(&mut BoardSequence);
     }
 }
 
@@ -71,7 +120,7 @@ impl Keyer for BoardRf {
         // (FactsPending), the board holds no relay timing to judge the key latency with (None:
         // FactsPending too; M4 S2-4), and safe::KeySequence refuses every key step besides. Not
         // keyed, the safe state is re-applied, as before.
-        let keyed = g7250_safety::keyseq::run_key(&g7250_safety::keyseq::FACTS, None, &mut safe::KeySequence).is_ok();
+        let keyed = g7250_safety::keyseq::run_key(&g7250_safety::keyseq::FACTS, None, &mut BoardSequence).is_ok();
         if !keyed {
             safe::reassert();
         }
@@ -84,6 +133,17 @@ impl Keyer for BoardRf {
     /// so it fails at once. Never called: no cycle can start in this build.
     fn atu_step(&mut self, _now_ms: u64) -> Option<bool> {
         Some(false)
+    }
+    /// The drive in force (M4 S2-3): written to DAC channel 1 only past a key sequence's RF step,
+    /// at each change (keyseq::DriveWriter); before that, and in this build always, nothing. A
+    /// write that fails takes the board to the safe state at once (PB14 low: every output at
+    /// VrefL, the drive and the bias with it).
+    fn drive_level(&mut self, level: u8) {
+        if let Some(code) = drive_writer(|w| w.set(level)) {
+            if !pa_dac::write(g7250_safety::keyseq::DRIVE_CHANNEL, code) {
+                safe::reassert();
+            }
+        }
     }
 }
 

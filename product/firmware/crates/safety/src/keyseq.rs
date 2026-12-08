@@ -222,11 +222,15 @@ impl DriveWriter {
         self.want
     }
 
-    /// The unkey sequence's RF off step, before RF off: 0. A next key with no drive given first
-    /// writes 0 at its RF step (the safe side).
-    pub fn at_unkey(&mut self) -> u16 {
+    /// The unkey sequence's RF off step, before RF off: `Some(0)` to write when the RF step was
+    /// reached since the last unkey, else `None`: nothing was written, and PB14 (held by the safe
+    /// state) keeps every output at VrefL, so an unkey or session end that follows no RF step
+    /// writes nothing and leaves SPI2 untouched. A next key with no drive given first writes 0 at
+    /// its RF step (the safe side).
+    pub fn at_unkey(&mut self) -> Option<u16> {
+        let was = self.at_rf;
         *self = Self::new();
-        0
+        was.then_some(0)
     }
 }
 
@@ -802,11 +806,14 @@ mod tests {
         assert_eq!(w.set(100), None);
         assert_eq!(w.set(0), Some(0));
         // The unkey: 0 first, and nothing more until the next RF step.
-        assert_eq!(w.at_unkey(), 0);
+        assert_eq!(w.at_unkey(), Some(0));
         assert_eq!(w.set(255), None);
+        // An unkey with no RF step since the last one writes nothing.
+        assert_eq!(w.at_unkey(), None);
+        assert_eq!(DriveWriter::new().at_unkey(), None, "every unkey of a build that never keys");
         // A next key with no drive given writes 0 at its RF step.
-        w.at_unkey();
         assert_eq!(w.before_rf(), 0);
+        assert_eq!(w.at_unkey(), Some(0));
     }
 
     #[test]
