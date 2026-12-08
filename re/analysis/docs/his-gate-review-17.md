@@ -118,3 +118,40 @@ image writes the fan channel" measures stock timing.**
   committer.
 
 **CHANGES** at 3943e787 (S1, L1, L2, T1, C1, H1).
+
+## S1, L1, L2, T1, C1, H1 diff check — his/next 5c3fc6ce (on 3943e787)
+
+`git diff 3943e787 5c3fc6ce -- his`: `his/85-rf-control.md`,
+`his/90-needs-hardware.md` (one row).
+
+- **S1 done.**
+  - The SPI2 row now comes first in "Safe state at reset". It says to drive
+    PB14 low before any other RF-section pin and to hold it until bias
+    channels 2, 7 and 8 are written 0, or to release it only once nothing
+    else can write the DAC. It names the power-on window as a known
+    exposure: no power-on reset, RESET pulled up inside, board pull-down not
+    known.
+  - "SPI2" carries the pull-up (12.5–37.5 kΩ, datasheet p4) and the 1 kΩ
+    pull-down note (p5). The PB14 pull-down is on the open list.
+  - The row order is a safety order of ours, not a stock sequence.
+- **L1 done.** The stock low-then-high init sentence is gone.
+- **L2 done.** The code range is gone. Channel 1 is the drive level, as in
+  the channel map, and AO1 reaching the drive stage stays HIGH.
+- **T1 done.** "Word for the product" is PROBABLE with the strap, and the
+  padding is HIGH. "REVERSE strap" is a line of its own, PROBABLE, with the
+  disassembly named only as its evidence.
+- **C1 done.** "SCK bound" has 10 MHz as the chip limit (VERIFIED, datasheet)
+  and about 6.1 MHz as the board-link bound (MEDIUM), the same form as
+  HIS 40.
+- **H1 done.** The PB12 scope check is gone. HIS 90 keeps the part marking
+  and the REVERSE strap (near 0 Ω against kΩ through the pull-up) and adds
+  PB14's resistance to GND.
+- **Nit taken.** The datasheet lines are tagged at family level (HIGH).
+- No new fact beyond these, and no stock behaviour. The leak scan of the
+  added lines is clean. 5c3fc6ce has the on8st noreply address as author and
+  committer.
+
+Nit, no change needed: the "PA drive channel" line is no longer wrapped to
+the file's width after the edit.
+
+**CLEARED** at 5c3fc6ce for his/next.
