@@ -764,6 +764,11 @@ fn one_builder_of_the_0x01_frame_and_only_rx_rs_writes_it_i2() {
     assert_eq!(config_writes, 1, "one 0x01 write, rx.rs's");
     let rx: String = std::fs::read_to_string(firmware_root().join("board/app/src/rx.rs")).unwrap().split_whitespace().collect();
     assert!(rx.contains("CONFIG.lock(|c|{letmutb=c.get();letf=b.receive("), "rx.rs's frame comes from the builder");
+    // I2's second rule: a key step's 0x01 write goes through the builder too, with the DDC0
+    // reader paused around it (keyseq::write_key_frame, host-tested), and needs the bus permit.
+    assert!(rx.contains("pubfnkey_frame(tx_on:bool)->bool{letSome(permit)=g7250_safety::fpga_gate::permit()else{returnfalse};letframe=CONFIG.lock(|c|{"), "key_frame needs the permit and builds through the builder");
+    assert!(rx.contains("g7250_safety::keyseq::write_key_frame(&mutKeyBus{permit:&permit,per_drdy:0},frame)"), "key_frame writes with the reader paused");
+    assert_eq!(rx.matches("write_config(").count(), 3, "one definition, the receive write and the key step's write");
     let frame: String = std::fs::read_to_string(firmware_root().join("crates/safety/src/rx_frame.rs")).unwrap().split_whitespace().collect();
     assert!(frame.contains("pub(crate)fnconfig_frame("), "config_frame stays crate-private");
 }

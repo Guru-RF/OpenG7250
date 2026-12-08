@@ -97,6 +97,60 @@ impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::type
 pub static CONFIG: embassy_sync::blocking_mutex::Mutex<embassy_sync::blocking_mutex::raw::ThreadModeRawMutex, core::cell::Cell<g7250_safety::rx_frame::ConfigFrame>> =
     embassy_sync::blocking_mutex::Mutex::new(core::cell::Cell::new(g7250_safety::rx_frame::ConfigFrame::new()));
 
+/// The one 0x01 write on the bus: command 0x01, then the frame (the builder's: [`CONFIG`]).
+fn write_config(permit: &g7250_safety::fpga_gate::BusPermit, f: &[u8; 24]) -> bool {
+    let bus = crate::fpga::Bus::open(permit);
+    if bus.command(g7250_safety::fpga_gate::Command::Config).is_err() {
+        return false;
+    }
+    bus.write(f);
+    true
+}
+
+/// A key step's 0x01 write (fw-m2's I2): the transmit bits on (`KeyStep::FpgaTxEnable`) or off
+/// (`UnkeyStep::RfOff`), through the one builder, with the DDC0 reader paused around it
+/// (g7250_safety::keyseq::write_key_frame, host-tested). False at once without the bus permit
+/// (none in this build: the FPGA bus gate is closed) or when the builder refuses (the HIS gives
+/// no transmit bits). Called by the key steps once they are written (S2 item 4, F3).
+#[allow(dead_code)] // the key steps call it (M4 S2 item 4, F3); none is written yet
+pub fn key_frame(tx_on: bool) -> bool {
+    let Some(permit) = g7250_safety::fpga_gate::permit() else { return false };
+    let frame = CONFIG.lock(|c| {
+        let mut b = c.get();
+        let f = if tx_on {
+            g7250_safety::keyseq::FACTS.fpga_tx_enable.and_then(|en| b.tx_enable(&permit, en).ok())
+        } else {
+            b.tx_disable(&permit)
+        };
+        c.set(b);
+        f
+    });
+    g7250_safety::keyseq::write_key_frame(&mut KeyBus { permit: &permit, per_drdy: 0 }, frame)
+}
+
+/// The bus and the reader for a key step's 0x01 write.
+struct KeyBus<'a> {
+    permit: &'a g7250_safety::fpga_gate::BusPermit,
+    /// The reader's samples per DRDY when it was stopped, to restart it as it was.
+    per_drdy: usize,
+}
+
+impl g7250_safety::keyseq::FrameBus for KeyBus<'_> {
+    fn reader_on(&self) -> bool {
+        on()
+    }
+    fn reader_stop(&mut self) {
+        self.per_drdy = PER_DRDY.load(Ordering::Relaxed) as usize;
+        stop(&crate::fpga::Bus::attach(self.permit));
+    }
+    fn reader_restart(&mut self) {
+        start(&crate::fpga::Bus::attach(self.permit), self.per_drdy);
+    }
+    fn write(&mut self, frame: &[u8; 24]) -> bool {
+        write_config(self.permit, frame)
+    }
+}
+
 /// The board side of the DDC0 path (g7250_radio::ddc::RxBoard), with the bus permit and P-RX-2.
 pub struct Board<'a> {
     pub permit: &'a g7250_safety::fpga_gate::BusPermit,
@@ -113,12 +167,7 @@ impl g7250_radio::ddc::RxBoard for Board<'_> {
         }) else {
             return false;
         };
-        let bus = crate::fpga::Bus::open(self.permit);
-        if bus.command(g7250_safety::fpga_gate::Command::Config).is_err() {
-            return false;
-        }
-        bus.write(&f);
-        true
+        write_config(self.permit, &f)
     }
 
     fn reader_start(&mut self, per_drdy: usize) {

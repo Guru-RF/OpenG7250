@@ -272,6 +272,11 @@ g7250-fw-m2's `.work/reports/review-m3-txpath-4ba0a84.md`) found no blocker. F1 
   refused while the HIS gives no bits, not byte 0, before a receive frame, or where the receive
   frame already sets a bit); `config_frame` is crate-private; rx.rs writes only the builder's frame
   (`rx::CONFIG`); build check `one_builder_of_the_0x01_frame_and_only_rx_rs_writes_it_i2`.
+  Part two built (I2b): `rx::key_frame(tx_on)`, the key steps' 0x01 write (`FpgaTxEnable`,
+  `RfOff`), through the builder and `keyseq::write_key_frame`, which stops the DDC0 reader before
+  the write and restarts it after if it was on; false at once without the bus permit or the HIS's
+  bits (both today); host test `a_key_step_s_frame_is_written_with_the_ddc0_reader_paused_around_it_i2`.
+  Not called yet: the key steps call it (item 4), RfOff with F3.
 - **fw-m2's review of 4a88615 and 31bac29** (fixed): R1, `safe::drive` and `safe::input_pull_up`
   read-modify-write the GPIO configuration registers, and since I1 their thread-mode callers (the
   relays' latch pulse, an SPI bring-up's pins) can be preempted by the TX path check's reassert on

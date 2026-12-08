@@ -204,6 +204,10 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   receive frame and, over byte 0, the transmit enable bits a key sequence will set (refused today:
   the HIS gives no bits). The board writes only its frame; a build check keeps it that way. No
   change to what is written today.
+- The key steps' 0x01 write (`rx::key_frame`): through the one builder, with the DDC0 reader
+  stopped before the write and restarted after it (`keyseq::write_key_frame`, host-tested);
+  refused without the bus permit or the HIS's transmit bits, so it writes nothing today and is
+  not yet called.
 - Gate review 18 (HIS 85 "SPI2", S1): PB14 low is the safe state's first step, before the output
   enables PA10 and PH10; the reset plan applies port B first.
 

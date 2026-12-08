@@ -552,6 +552,38 @@ pub fn run_unkey(a: &mut impl SeqActuator) {
     a.pins_back();
 }
 
+/// The board's side of a key step's 0x01 frame write (fw-m2's integration check, I2): the DDC0
+/// reader and the bus write. The key steps' FPGA writes (`KeyStep::FpgaTxEnable`,
+/// `UnkeyStep::RfOff`) share the FPGA bus with the DRDY reads.
+pub trait FrameBus {
+    /// Whether the DDC0 reader is on.
+    fn reader_on(&self) -> bool;
+    /// The reader off: the DRDY line masked; a read in progress has ended when this returns (the
+    /// reader is an interrupt, the caller thread mode).
+    fn reader_stop(&mut self);
+    /// The reader on again, as it was before `reader_stop`.
+    fn reader_restart(&mut self);
+    /// The frame on the bus (command 0x01); false if the bus refused it.
+    fn write(&mut self, frame: &[u8; 24]) -> bool;
+}
+
+/// A key step's 0x01 frame (`frame`: the one builder's, `rx_frame::ConfigFrame`) on the bus with
+/// the DDC0 reader paused around it: stopped before the write and restarted after it if it was
+/// on, so no DRDY read shares the bus with the write (fw-m2's I2). False, and nothing on the bus
+/// and the reader untouched, without a frame (the builder refused: no bits in the HIS today).
+pub fn write_key_frame(bus: &mut impl FrameBus, frame: Option<[u8; 24]>) -> bool {
+    let Some(f) = frame else { return false };
+    let was_on = bus.reader_on();
+    if was_on {
+        bus.reader_stop();
+    }
+    let ok = bus.write(&f);
+    if was_on {
+        bus.reader_restart();
+    }
+    ok
+}
+
 /// Wait for `done`, bounded by `late`: true as soon as `done()` holds; false only when `done()`
 /// does not hold on a read made after a `late()` that said the bound had passed. `late` is read
 /// before `done` on each round, so a preemption between the two (DRDY, the TX path check) can make
@@ -571,6 +603,55 @@ pub fn bounded_wait(mut late: impl FnMut() -> bool, mut done: impl FnMut() -> bo
 
 #[cfg(test)]
 mod tests {
+
+    #[derive(Default)]
+    struct RecBus {
+        on: bool,
+        log: std::vec::Vec<&'static str>,
+        written: std::vec::Vec<[u8; 24]>,
+        refuse: bool,
+    }
+
+    impl FrameBus for RecBus {
+        fn reader_on(&self) -> bool {
+            self.on
+        }
+        fn reader_stop(&mut self) {
+            self.on = false;
+            self.log.push("stop");
+        }
+        fn reader_restart(&mut self) {
+            self.on = true;
+            self.log.push("restart");
+        }
+        fn write(&mut self, frame: &[u8; 24]) -> bool {
+            assert!(!self.on, "no write while the reader is on");
+            self.log.push("write");
+            self.written.push(*frame);
+            !self.refuse
+        }
+    }
+
+    #[test]
+    fn a_key_step_s_frame_is_written_with_the_ddc0_reader_paused_around_it_i2() {
+        let f = [7u8; 24];
+        // Reader on: stopped, the frame, restarted; the write's result is the answer.
+        let mut b = RecBus { on: true, ..Default::default() };
+        assert!(write_key_frame(&mut b, Some(f)));
+        assert_eq!((b.log.as_slice(), b.written.as_slice(), b.on), (&["stop", "write", "restart"][..], &[f][..], true));
+        // A refused write still restarts the reader, and says so.
+        let mut b = RecBus { on: true, refuse: true, ..Default::default() };
+        assert!(!write_key_frame(&mut b, Some(f)));
+        assert_eq!(b.log, ["stop", "write", "restart"]);
+        // Reader off: the frame alone; the reader stays off.
+        let mut b = RecBus::default();
+        assert!(write_key_frame(&mut b, Some(f)));
+        assert_eq!((b.log.as_slice(), b.on), (&["write"][..], false));
+        // No frame (the builder refused): nothing on the bus, the reader untouched.
+        let mut b = RecBus { on: true, ..Default::default() };
+        assert!(!write_key_frame(&mut b, None));
+        assert_eq!((b.log.len(), b.on), (0, true));
+    }
 
     #[test]
     fn a_preemption_past_the_bound_cannot_fail_a_wait_that_has_ended_n2() {
