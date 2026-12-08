@@ -1202,12 +1202,15 @@
    "also": [
     "emulator"
    ],
-   "needs": [],
+   "needs": [
+    "flash.log"
+   ],
    "pending": [],
    "tx_part": false,
    "notes": [
     "spec marks it reference model; emulator only with the fixtures"
-   ]
+   ],
+   "timeout_s": 900
   },
   {
    "id": "T-A1-57",

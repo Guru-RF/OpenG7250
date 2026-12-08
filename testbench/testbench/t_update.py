@@ -243,6 +243,50 @@ def t_a1_31(ctx: Ctx):
         u.req("UPDATE_ABORT")
 
 
+@test("T-A1-56", own_boot=True, whole=True)
+def t_a1_56(ctx: Ctx):
+    """No update writes the vendor bootloader region (sector 0) or the option bytes; an update to an image of this
+    firmware writes neither the boot stage (sector 1) nor the running slot; only the streaming installation writes
+    sector 1 (A1.8a item 1). Judged on flash.log (the model's, the emulator's) over a full update of the other slot,
+    its activation and the trial boot's confirmation; the installation half is a part (A1.8a item 3, T-A1-54)."""
+    from .flash import check_flash
+    from .t_flash import flog
+    ctx.need("flash.log")
+    s = secret(ctx)
+    ctx.fixture("flash.log", action="start")
+    with updating(ctx, s, restart_at_end=False) as u:
+        run, other, ver, lay = facts(ctx, u)
+        img, hdr, newver = good_package(ctx, other, ver, 56)
+        st, step = u.full(img, hdr)
+        if not ctx.eq(f"an update of slot {other}: transferred and verified", (st, step), (0, "verified")):
+            u.req("UPDATE_ABORT")
+            return
+        r = u.req("UPDATE_ACTIVATE", b"\x00")
+        ctx.eq("UPDATE_ACTIVATE: 0", r["status"] if r else None, 0)
+    time.sleep(0.3)
+    wait_reachable(ctx, "UPDATE_ACTIVATE")
+    from .core import radio_poll
+    with updating(ctx, s, restart_at_end=False) as u:
+        radio_poll(ctx, 20, lambda: u.identify().get(10) != b"\x01", clock=u.c.clock)  # the trial confirms itself
+    entries = flog(ctx)
+    for name, ok_, detail in check_flash(entries):
+        ctx.check(f"over the update: {name}", ok_, detail)
+    sector = lambda e: (int(e["address"]) - 0x0800_0000) // SECTOR if e.get("address") is not None else e.get("sector")
+    writes = [e for e in entries if e.get("op") in ("erase", "program")]
+    first_run, n_run = lay[run - 1]
+    first_oth, n_oth = lay[other - 1]
+    ctx.eq("the boot stage (sector 1) neither erased nor programmed", [e for e in writes if sector(e) == 1], [])
+    ctx.eq(f"the running slot (sectors {first_run}-{first_run + n_run - 1}) neither erased nor programmed",
+           [e for e in writes if first_run <= sector(e) < first_run + n_run], [])
+    ctx.check(f"the update wrote the other slot (sectors {first_oth}-{first_oth + n_oth - 1})",
+              any(first_oth <= sector(e) < first_oth + n_oth for e in writes), f"{len(writes)} writes")
+    ctx.part("only the streaming installation writes sector 1: the installation (A1.8a item 3) runs where installer.state "
+             "is offered, judged by T-A1-54 and -55")
+
+
+t_a1_56.flash_log_own = True  # the test reads flash.log itself (core's run-wide rules would start it again)
+
+
 @test("T-A1-59")
 def t_a1_59(ctx: Ctx):
     """A1.8, A1.8a (0025 R3): for an image of this firmware and for a foreign image alike, a bad CRC gets

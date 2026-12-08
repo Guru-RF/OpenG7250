@@ -615,6 +615,7 @@ NEEDS_ADD = {
     "T-A1-108": ["cal.plant", "power.cycle"],
     "T-A1-106": ["hw.observe"],
     "T-A1-10": ["eth.log", "ip.conflict", "power.cycle"],
+    "T-A1-56": ["flash.log"],
     "T-A3-64": ["pa.detector", "pa.observe"],
     "T-A3-65": ["power.cycle"],
     "T-A3-66": ["power.cycle"],
@@ -637,6 +638,7 @@ TIMEOUTS: dict[str, int] = {
     "T-A1-34": 700, "T-A1-46": 1400, "T-A1-82": 1500, "T-A1-68": 900, "T-A1-09": 900, "T-A1-84": 600, "T-A1-83": 900,
     "T-A1-77": 900,  # a complete update to the confirmed trial boot, then an aborted one (as T-A1-83, -09)
     "T-A1-07": 900,
+    "T-A1-56": 900,  # a full update, its activation and the trial's confirmation
     "T-A1-48": 120, "T-A1-50": 150,  # a RESTART; 61 s of write-session idle time  # a full transfer of the runner's real package, as the update tests
     "T-A1-24": 900,  # a full update since its relabel, as the update tests
     "T-A1-109": 300,  # four forced cases, each ended by a RESTART, and the fault case's watchdog reset and power cycle
