@@ -130,4 +130,5 @@
 | 0126 | 0126 — `SET_CONFIG` while armed, with no item that disarms | 1 | 3 | network-interface: A1 Management channel; network-interface: B2 Transport; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0127 | 0127 — The ATU latches and the SEND contact in the unkeyed RF-path test | 1 | 5 | network-interface: A1 Management channel; network-interface: A3 Safety behaviour visible on the network; network-interface: Annex M — Management payloads; network-interface: Annex P — Pending hardware parameters; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0128 | 0128 — The 50 MHz step of P-PWR-2 in a measurement build | 1 | 2 | network-interface: (top); network-interface: Annex P — Pending hardware parameters |  |
+| 0129 | 0129 — An emulator-only test build that keys | 1 | 0 |  | proposed, not applied |
 
