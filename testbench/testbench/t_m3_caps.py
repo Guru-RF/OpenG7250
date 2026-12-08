@@ -807,9 +807,15 @@ def t_a3_13(ctx: Ctx):
     """Under a received flood at line rate to every open port, the watchdog, the keyed timeout and limit actions keep
     their timing; the unkey may come earlier, never later (A3.10). From rf.log: the keyed timeout's and the standby's
     age of the last packet they judge (B10.5: by KEYED_TIMEOUT + 10 ms; B5.6: by 1100 ms), and the SWR UNKEY from
-    the injected sample (Table A3-2: 10 ms)."""
-    for f in ("rf.log", "sensor.set"):
-        ctx.need(f)
+    the injected sample (Table A3-2: 10 ms). Where TX is locked (record tx bit 4 = 0, no measurement-build route: the
+    emulator until M4) only the watchdog standby runs, in an unarmed session; the other two are parts there."""
+    ctx.need("rf.log")
+    from .p2 import need_record
+    with Host(ctx.net) as h:
+        locked = not (need_record(ctx, h)[0x20] >> 4 & 1)
+    if locked and not ctx.__dict__.get("_flag_route"):
+        return unarmed_standby(ctx)
+    ctx.need("sensor.set")
     rates = []
     # the keyed timeout, then the watchdog standby (which also drops the arm)
     with Host(ctx.net) as h:
@@ -824,8 +830,7 @@ def t_a3_13(ctx: Ctx):
             rates.append(fl.mbps)
             ev = p.events()
             kt = [e["value"] for e in ev if e["kind"] == "keyed_timeout" and e["t_us"] >= t]
-            # in time order: the emulator adds a standby event at its console line's end, after later events (emu, 8 Dec)
-            sb = [e["value"] for e in sorted(ev, key=lambda e: e["t_us"]) if e["kind"] == "standby" and e["t_us"] >= t]
+            sb = standby_ages(ev, t)
             if rf_offers(ctx, "keyed_timeout"):
                 ctx.check("the keyed timeout unkeys by KEYED_TIMEOUT + 10 ms after the last High Priority packet",
                           bool(kt) and kt[0] <= 510_000, f"age {kt[0] / 1000 if kt else None} ms")
@@ -864,11 +869,48 @@ def t_a3_13(ctx: Ctx):
             p.o.idle(0.06)
             p.stop()
             h.stop()
+    flood_rates(ctx, rates)
+
+
+def flood_rates(ctx, rates: list) -> None:
     reached = min(rates) if rates else 0.0
     ctx.notes.append(f"flood: {', '.join(f'{r:.0f}' for r in rates)} Mbit/s of 0xFF datagrams (1444 bytes; 32 on the C&C ports) to "
                      f"{len(Flood(ctx, 0).dests)} ports")
     if reached < 0.95 * LINE_MBPS:
         ctx.part(f"a flood at line rate: the bench reached {reached:.0f} Mbit/s, not {LINE_MBPS:.0f}")
+
+
+def standby_ages(ev: list, t: int) -> list:
+    """rf.log standby values from t on, in time order: the emulator adds a standby event at its console line's end,
+    after later events (emu, 8 Dec)."""
+    return [e["value"] for e in sorted(ev, key=lambda e: e["t_us"]) if e["kind"] == "standby" and e["t_us"] >= t]
+
+
+def unarmed_standby(ctx: Ctx) -> None:
+    """T-A3-13 where TX is locked (openg7250, 8 Dec): an owner session with PA enable and no arm, the flood, no C&C
+    packet from the owner for 1.4 s of radio time, then rf.log's standby judged (judge_standby: 1100 ms, 1101 ms on
+    the emulator; a null age a part). The keyed timeout and the SWR UNKEY need a key: parts (M4)."""
+    rates = []
+    with Host(ctx.net) as h:
+        ctx.fixture("rf.log", action="start")
+        try:
+            h.start(pa=True)
+            h.recv(0.3)
+            t = mark(ctx)
+            with Flood(ctx) as fl:
+                radio_pause(1.4)  # no C&C from the owner: the watchdog's radio time
+            rates.append(fl.mbps)
+            ev = (ctx.fixture("rf.log", action="read") or {}).get("events") or []
+            if rf_offers(ctx, "standby"):
+                judge_standby(ctx, standby_ages(ev, t))
+            else:
+                ctx.part("the standby's age of the last packet: this rf.log has no standby event")
+        finally:
+            ctx.fixture("rf.log", action="stop")
+            h.stop()
+    ctx.part("the keyed timeout under the flood (by KEYED_TIMEOUT + 10 ms): needs a key, TX locked here (M4)")
+    ctx.part("SWR above S2 under the flood, UNKEY within 10 ms of the injected sample: needs a key, TX locked here (M4)")
+    flood_rates(ctx, rates)
 
 
 def iq(o: Owner, seconds: float, seq: int, period: float = 0.00125, amp: float = 0.01) -> int:

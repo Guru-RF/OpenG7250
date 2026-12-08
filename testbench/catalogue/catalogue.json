@@ -3222,10 +3222,14 @@
     "host",
     "emulator"
    ],
-   "needs": [],
+   "needs": [
+    "rf.log"
+   ],
    "pending": [],
    "tx_part": true,
-   "notes": []
+   "notes": [
+    "TX locked (the emulator until M4): only the watchdog standby under the flood, unarmed; the keyed timeout and the SWR UNKEY are parts"
+   ]
   },
   {
    "id": "T-A3-14",

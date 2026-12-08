@@ -68,6 +68,11 @@ class EmulatorTargets(unittest.TestCase):
         r = rows()["T-A3-78"]
         self.assertEqual((r["target"], r["also"], r["needs"]), ("emulator", ["host"], []))
 
+    def test_t_a3_13_stays_a_radio_row_with_rf_log_for_the_emulator(self):
+        r = rows()["T-A3-13"]
+        self.assertEqual((r["target"], r["needs"]), ("needs-radio", ["rf.log"]))
+        self.assertIn("emulator", r["also"])
+
 
 if __name__ == "__main__":
     unittest.main()

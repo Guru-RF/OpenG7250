@@ -241,6 +241,12 @@ OVERRIDES: dict[str, dict] = {
     # register writes (openg7250, 8 Dec: the emulator runner takes only rows whose target is the emulator)
     "T-A3-78": {"target": "emulator", "also": ["host"],
                 "notes": ["no fixture: C-3 SET_CONFIG tag 8 per band and LIMIT_FWD_POWER writes; runs on the emulator too"]},
+    # T-A3-13 (openg7250, 8 Dec, choice b): the target stays needs-radio (an M3 radio check), the emulator in also
+    # (RFLOG_ALSO) with rf.log as its need; where TX is locked the watchdog standby under the flood runs unarmed, the
+    # keyed timeout and the SWR UNKEY are parts until M4; whole, so no pass until the radio or the model
+    "T-A3-13": {**TXR, "needs": ["rf.log"],
+                "notes": ["TX locked (the emulator until M4): only the watchdog standby under the flood, unarmed; the keyed "
+                          "timeout and the SWR UNKEY are parts"]},
     # B3
     # spec 7c8cb34's relabel (B): the link MAC from radio.mac or the radio's frames; P-NET-2 is not this test's
     "T-B3-09": {"target": "emulator", "also": ["host", "needs-radio"], "needs": ["power.cycle"], "pending": []},

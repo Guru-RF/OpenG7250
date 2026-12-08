@@ -35,5 +35,53 @@ class Standby(unittest.TestCase):
         self.assertEqual([k["ok"] for k in run("emulator", []).checks], [False])
 
 
+class Unarmed(unittest.TestCase):
+    """TX locked (record tx bit 4 = 0): only the watchdog standby runs, unarmed; the keyed cases are parts; whole."""
+
+    def run_locked(self, events, tx_bit=0, route=False):
+        from unittest import mock
+        from testbench import t_m3_caps as C
+        ctx = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["rf.log", "sensor.set"]})
+        if route:
+            ctx.__dict__["_flag_route"] = True
+        calls = []
+
+        def fixture(op, **a):
+            calls.append((op, a.get("action")))
+            return {"events": events} if a.get("action") == "read" else {}
+        rec = bytearray(0x40)
+        rec[0x20] = tx_bit << 4
+        flood = mock.MagicMock()
+        flood.return_value.__enter__.return_value.mbps = 990.0
+        flood.return_value.dests = [1] * 8
+        keyed = mock.Mock(side_effect=AssertionError("the keyed cases must not run"))
+        with mock.patch.object(ctx, "fixture", fixture), mock.patch.object(C, "Host", mock.MagicMock()), \
+                mock.patch("testbench.p2.need_record", lambda c, h: rec), mock.patch.object(C, "Flood", flood), \
+                mock.patch.object(C, "radio_pause", lambda s: None), mock.patch.object(C, "mark", lambda c: 100), \
+                mock.patch.object(C, "Path", keyed):
+            C.t_a3_13(ctx)
+        return ctx, calls, keyed
+
+    def test_standby_judged_and_keyed_cases_are_parts(self):
+        ctx, calls, keyed = self.run_locked([{"t_us": 1_200_000, "kind": "standby", "value": 1_050_000},
+                                             {"t_us": 50, "kind": "standby", "value": 9}])
+        self.assertEqual([c["ok"] for c in ctx.checks], [True])
+        self.assertEqual(len(ctx.parts), 2)
+        self.assertIn(("rf.log", "stop"), calls)
+        keyed.assert_not_called()
+
+    def test_a_late_standby_fails(self):
+        ctx, _, _ = self.run_locked([{"t_us": 1_200_000, "kind": "standby", "value": 1_101_001}])
+        self.assertEqual([c["ok"] for c in ctx.checks], [False])
+
+    def test_whole_so_no_pass_on_the_emulator(self):
+        from testbench import t_m3_caps as C
+        self.assertTrue(C.t_a3_13.whole)
+
+    def test_tx_unlocked_runs_the_keyed_cases(self):
+        with self.assertRaises(AssertionError):
+            self.run_locked([], tx_bit=1)
+
+
 if __name__ == "__main__":
     unittest.main()
