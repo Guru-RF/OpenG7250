@@ -608,17 +608,19 @@ fn a_failure_with_a_transfer_in_progress_reads_update_status_then_aborts() {
 }
 
 #[test]
-fn a_lost_activation_reply_with_a_software_reset_and_the_same_slot_is_not_told_as_activated() {
-    // A1.4 (0074 item 10): for UPDATE_ACTIVATE a changed running slot is needed as well. The
-    // tool reports what IDENTIFY showed, sends no new UPDATE_ACTIVATE and no abort.
+fn a_lost_activation_reply_with_a_software_reset_and_the_same_slot_reads_the_log() {
+    // A software reset with the same slot running: IDENTIFY cannot tell, so the log decides
+    // (T-A1-93 model run, 2026-12-08). It names the activation: the request ran, and the
+    // read-back then reports that the new image did not start. No new UPDATE_ACTIVATE, no abort.
     let img = image(512 * 2);
     let (addr, st) = start(Radio { drop_activate_reply: true, activate_keeps_slot: true, ..radio(1) });
     let mut ev = Vec::new();
     let f = update::install(&mut client(), addr, &Secret(SECRET), &pair(&img), opts(), &mut |e| ev.push(e)).unwrap_err();
-    assert!(matches!(&f, Failure::ResetNotShown { seen: Some(Observed { reset_cause: 2, running_slot: 1, .. }), .. }), "{f:?}");
     let t = f.to_string();
-    assert!(t.contains("does not show that UpdateActivate ran") && t.contains("reset cause software") && t.contains("slot A runs"), "{t}");
-    assert!(!ev.iter().any(|e| matches!(e, Event::Activated | Event::ReplyLostResetSeen { .. })), "{ev:?}");
+    assert!(t.contains("not started") && t.contains("slot A runs"), "{t}");
+    assert!(ev.iter().any(|e| matches!(e, Event::ReplyLostResetSeen { .. })), "told from the log: {ev:?}");
+    assert!(!ev.iter().any(|e| matches!(e, Event::Activated)), "{ev:?}");
+    assert!(cmds(&st).contains(&0x30), "the log was read");
     let c = cmds(&st);
     assert!(!c.contains(&0x44), "no abort: {c:x?}");
     let activations: Vec<Vec<u8>> = st.lock().unwrap().seen.iter().filter(|s| s.cmd == 0x43).map(|s| s.raw.clone()).collect();
@@ -935,4 +937,27 @@ fn bench_update_refuses_a_bad_package_file_before_update_begin() {
     assert_ne!(code, 0);
     assert_eq!(field(field(&v, "refused"), "reason").str(), Some("slot"), "{}", v.write());
     assert_eq!(cmds(&st), vec![0x01]);
+}
+
+#[test]
+fn bench_update_same_version_both_slots_reply_lost_reads_the_log() {
+    // tb's T-A1-93 model run (2026-12-08, 1 of 3): the same version in both slots, the
+    // activation reply lost, and an uptime after the reset that is not below the time since the
+    // request (here 200 s against 100 s before). IDENTIFY alone cannot show the activation; the
+    // log must be read, and it names it.
+    let img = image(700);
+    let (addr, st) = start(Radio { drop_activate_reply: true, reset_uptime: 200_000, ..radio(1) });
+    let dir = secret_file("same", &SECRET).parent().unwrap().to_path_buf();
+    let b = dir.join("same-b.g7pk");
+    std::fs::write(&b, package([1, 0, 0, 5], 2, &img)).unwrap();
+    let (code, v) = bench(addr, "same", &["update", b.to_str().unwrap()]);
+    assert_eq!(code, 0, "{}", v.write());
+    assert_eq!(field(field(&v, "reset_done"), "how").str(), Some("log"));
+    let l: Vec<String> = listed(&v).into_iter().map(|x| x.0).collect();
+    let act = l.iter().rposition(|c| c == "UPDATE_ACTIVATE").unwrap();
+    assert_eq!(&l[act + 1..act + 3], ["IDENTIFY", "READ_LOG"], "{l:?}");
+    let c = cmds(&st);
+    assert!(!c.contains(&0x44), "no abort: {c:x?}");
+    let g = st.lock().unwrap();
+    assert_eq!((g.running_slot, g.running, g.update_state), (2, [1, 0, 0, 5], 0));
 }

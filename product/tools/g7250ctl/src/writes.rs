@@ -426,8 +426,9 @@ pub const RESET_PROBE: std::time::Duration = std::time::Duration::from_secs(30);
 /// if the reply is lost, a retransmission after the reset meets a spent challenge and gets 33,
 /// or gets no reply at all while the radio restarts. Either is ambiguous: the request may have
 /// run. By the host rule of A1.4 (0074 item 10) retransmitting stops at the first 33 (the
-/// first reply ends the exchange), and the radio is then asked with `IDENTIFY` whether it ran
-/// ([`Before::ran`]), and the log which request it was ([`log_shown`]): both must show it. With
+/// first reply ends the exchange), and the radio is then asked with `IDENTIFY` whether it
+/// restarted ([`Before::restarted`], reset cause software), and then always the log which
+/// request it was ([`log_shown`]): the log entry before the start entry decides. With
 /// the log lost, a `FACTORY_RESET` is also shown by tag 11 going from set to not set; a secret
 /// still set speaks against it, whatever the log says. The request is never sent again with a
 /// new challenge here: without that evidence the result is [`Failure::ResetNotShown`], with
@@ -449,7 +450,12 @@ pub fn resetting(client: &mut Client, to: SocketAddr, secret: &Secret, cmd: Comm
     }
     let seen = wait_for_restart(client, to, before, RESET_PROBE).ok();
     let mut log = None;
-    if let Some(o) = seen.filter(|o| before.ran(o)) {
+    // Every restart seen with reset cause software reads the log, which decides: the uptime
+    // test of `Before::ran` races with the retransmission window (a reset at the first send
+    // shows an uptime close to the 16 s of retransmitting), and the running slot cannot show an
+    // activation that failed to start the new image. A slot that did not change is then
+    // reported by the caller's read-back (`update::confirm`).
+    if let Some(o) = seen.filter(|o| o.reset_cause == RESET_CAUSE_SOFTWARE) {
         let factory = cmd == Command::FactoryReset;
         log = match log_shown(client, to, cmd) {
             LogShown::Names(l) if !(factory && o.secret_set) => return Ok(Resetting::ResetSeen { evidence: ResetEvidence::Log(l) }),
