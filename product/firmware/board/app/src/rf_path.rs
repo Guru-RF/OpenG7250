@@ -30,7 +30,7 @@ use g7250_board::safe;
 use g7250_radio::rf_path_test::{Pins, Sequencer};
 
 /// The pins of `RF_PATH_TEST`, over SPI1 (crate::spi1, the one owner of SPI1 and its pins in
-/// every build: a byte and its latch pulse in one critical section). The order of their changes
+/// every build: a byte and its latch pulse in one section under its thread-mode lock). The order of their changes
 /// is g7250_radio::rf_path_test::Sequencer's (host-tested).
 pub struct Board;
 

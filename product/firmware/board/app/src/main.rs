@@ -88,6 +88,13 @@ fn drive_writer<R>(f: impl FnOnce(&mut g7250_safety::keyseq::DriveWriter) -> R) 
     })
 }
 
+/// Whether interrupts are masked here (PRIMASK set, or BASEPRI above 0): spi1.rs and pa_dac.rs
+/// refuse a transfer then, so none runs inside a critical section and holds off the DRDY
+/// interrupt for its length (fw-m2's integration check, I1; B11.7).
+pub(crate) fn interrupts_masked() -> bool {
+    cortex_m::register::primask::read().is_inactive() || cortex_m::register::basepri::read() != 0
+}
+
 /// The board's key and unkey sequences: safe::KeySequence's pins, with DAC channel 1 (the drive)
 /// written on SPI2 (pa_dac.rs) at the RF step, before RF, and set to 0 first at RF off, as
 /// keyseq::DriveWriter says (M4 S2-3; HIS 85: the drive goes first). A drive write that fails

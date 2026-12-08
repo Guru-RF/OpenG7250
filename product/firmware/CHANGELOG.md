@@ -186,6 +186,12 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   `spi1::shift_then(`, and keeps pa_dac.rs to reading SPI2's status and one transfer of the word
   `pa_dac_word` builds for the drive channel. The M4 plan's N2 gives the drive change's delay as
   about `TICK_MS` (2 ms) plus one pass.
+- fw-m2's integration check, I1 (B11.7): SPI1's byte and latch and SPI2's word no longer run
+  inside a critical section, which held off the DRDY interrupt for up to about 17 us; they lock
+  with a thread-mode mutex and refuse a call with interrupts masked, the end-of-transfer wait is
+  bounded in time (100 us), and SPI2 runs at 4 MHz (within HIS 85's bound). A build check keeps
+  every critical section in the board crates free of SPI transfers. I2 (one builder of the FPGA's
+  0x01 frame, the DRDY reader paused around key-step FPGA writes) is recorded in the M4 plan.
 - Gate review 18 (HIS 85 "SPI2", S1): PB14 low is the safe state's first step, before the output
   enables PA10 and PH10; the reset plan applies port B first.
 

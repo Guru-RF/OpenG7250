@@ -245,12 +245,29 @@ g7250-fw-m2's `.work/reports/review-m3-txpath-4ba0a84.md`) found no blocker. F1 
   `free()` of `pa_dac.rs` and `spi1.rs`, so their 100 000-step bound never acts: a stuck TXC hangs
   with interrupts off until the IWDG resets the board (then PB14 floats high by the DAC's pull-up
   until `apply_at_reset`, HIS 85's known exposure). For the key steps: a bounded transfer of our
-  own (write DR, then a bounded TXC wait), or the comments corrected.
+  own (write DR, then a bounded TXC wait), or the comments corrected. Since fw-m2's I1 the
+  transfers run under a thread-mode lock with interrupts enabled, and our TXC wait is bounded in
+  time (100 us); the driver's own wait stays unbounded, so a stuck TXC now stalls the net task
+  (interrupts and the TX path check still run) until the IWDG resets the board.
 - **N2.** A drive change reaches DAC channel 1 only at the next `tick` (`KeyPath::tick` gives
   `drive_level`), not on the sample or packet that caused it. net.rs runs `p2.tick` before
   `read_hp` in each pass, so a new byte 345 read in one pass acts at the next pass's tick: about
   `TICK_MS` (2 ms) plus one pass, not within 1 ms (fw-m2's check of 1ce67e5). REDUCE acts at the
   same tick. Inside Table A3-2's reaction times; to keep in mind for T-A3-71.
+- **I1** (fw-m2's integration check, fixed): `spi1::shift_then` (about 9 us) and
+  `pa_dac::write_drive` ran inside `cortex_m::interrupt::free`, which masks DRDY (18.9 us period,
+  about 4.7 us left for others): a second DRDY folded into the pending bit and was lost (B11.7).
+  Both now lock with a thread-mode mutex (every caller is in the net task), refuse a call with
+  PRIMASK or BASEPRI set, and SPI2 runs at 4 MHz (one word 4 us); a build check keeps every
+  critical section in the board crates free of these calls. Both stay inert until their first
+  transfer (a release writes nothing), as reviewed in S2-3 and S2-5.
+- **I2** (fw-m2's integration check, a rule for the key steps, not built): the FPGA's 0x01 frame
+  would get two writers, `rx_frame::config_frame` and the key sequence's `FpgaTxEnable` (byte 0),
+  and the key steps' FPGA writes share the bus with the DRDY reads. Rule: one builder of the 0x01
+  frame (the key sequence sets its TX enable bits through `rx_frame`'s builder, which holds the
+  whole frame), and the DRDY reader paused (DRDY interrupt off, any read in progress finished)
+  around each key-step FPGA write, then resumed; a host test of the frame builder with and
+  without the TX bits, and a guard that only the builder writes 0x01.
 
 **What blocks the rest:**
 

@@ -742,3 +742,61 @@ fn the_pa_dac_and_spi1_guards_see_no_renamed_import_and_no_raw_spi2_write() {
     assert_eq!(words, 2, "pa_dac.rs's word is built and sent, nothing else (no second binding, no change)");
     assert!(drive_calls >= 1 && shift_calls >= 1, "the scan sees main.rs's drive writes and the SPI1 calls");
 }
+
+#[test]
+fn no_critical_section_holds_off_drdy_for_an_spi_transfer() {
+    // fw-m2's integration check, I1 (B11.7): a byte on SPI1 (about 9 us at 1 MHz) or a word on
+    // SPI2 inside cortex_m::interrupt::free masks the DRDY interrupt (18.9 us period), and a
+    // second DRDY folds into the pending bit and is lost. spi1.rs and pa_dac.rs lock with a
+    // thread-mode mutex (no interrupt masking) and refuse a call with interrupts masked
+    // (crate::interrupts_masked, PRIMASK and BASEPRI); no critical section anywhere in the board
+    // crates wraps a spi1::shift_then or pa_dac::write_drive call.
+    const MASKS: &[&str] = &["free(", "critical_section::with(", "interrupt::Mutex", "CriticalSection"];
+    let mut by_file: Vec<(PathBuf, Vec<String>)> = Vec::new();
+    for (f, code) in code_lines() {
+        match by_file.last_mut() {
+            Some((p, v)) if *p == f => v.push(code),
+            _ => by_file.push((f, vec![code])),
+        }
+    }
+    let mut drivers = 0;
+    for (f, lines) in &by_file {
+        let path = f.to_string_lossy();
+        if path.ends_with("board/app/src/spi1.rs") || path.ends_with("board/app/src/pa_dac.rs") {
+            drivers += 1;
+            let all: String = lines.concat().split_whitespace().collect();
+            for m in MASKS {
+                assert!(!all.contains(m), "{} masks interrupts ({m})", f.display());
+            }
+            assert!(all.contains("Mutex<ThreadModeRawMutex,RefCell<State>>"), "{} locks other than with a thread-mode mutex", f.display());
+            let refused = all.matches("ifcrate::interrupts_masked(){returnfalse;}").count();
+            assert_eq!(refused, 1, "{} refuses a transfer with interrupts masked, once, at its entry", f.display());
+            let lock = all.find(".lock(|s|{").expect("the transfer runs under the lock");
+            assert!(all.find("ifcrate::interrupts_masked()").unwrap() < lock, "{} checks the mask before it locks", f.display());
+        }
+        if path.contains("/board/") {
+            // A critical section's braces, line by line: no transfer call inside one.
+            let mut depth: i64 = 0;
+            let mut inside = false;
+            for code in lines {
+                if !inside && (code.contains("free(") || code.contains("critical_section::with(")) {
+                    inside = true;
+                    depth = 0;
+                }
+                if inside {
+                    assert!(!code.contains("shift_then(") && !code.contains("write_drive("), "{} calls an SPI transfer inside a critical section: {code}", f.display());
+                    depth += code.matches(['{', '(']).count() as i64 - code.matches(['}', ')']).count() as i64;
+                    if depth <= 0 {
+                        inside = false;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(drivers, 2, "the scan sees spi1.rs and pa_dac.rs");
+    let main_rs: String = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap().split_whitespace().collect();
+    assert!(
+        main_rs.contains("cortex_m::register::primask::read().is_inactive()||cortex_m::register::basepri::read()!=0"),
+        "crate::interrupts_masked reads PRIMASK and BASEPRI"
+    );
+}
