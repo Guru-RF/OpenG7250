@@ -1,4 +1,4 @@
-"""T-B11-17 (spec 77683fe, B11.7 at a host's command): with the counter signal (I = n mod 2^24, Q = 2^24 - 1 - I)
+"""T-B11-17 (spec 4211d99, B11.7 at a host's command): with the counter signal (I = n mod 2^24, Q = 2^24 - 1 - I)
 a stream is contiguous with consecutive numbers, or loses samples and skips by at least one (the count is not
 required at a host's command); no packet mixes samples across a gap;
 byte 30 bit [0] stays clear. No network. GPL-3.0-or-later, (c) 2026 ON8ST."""
@@ -10,11 +10,14 @@ from testbench import core
 from testbench.t_b5_more import COUNTER_MOD, SAMPLES, judge_b11_17
 
 
-def pkt(seq, first, jump_at=None, jump=0, form="as sent", qbad=None):
+def pkt(seq, first, jump_at=None, jump=0, form="as sent", qbad=None, step=1, step2_at=None, step2=None):
     head = seq.to_bytes(4, "big") + b"\0" * 8 + (24).to_bytes(2, "big") + (238).to_bytes(2, "big")
     body = b""
+    n = first
     for k in range(SAMPLES):
-        i = (first + k + (jump if jump_at is not None and k >= jump_at else 0)) % COUNTER_MOD
+        if k:
+            n += step2 if step2_at is not None and k >= step2_at else step
+        i = (n + (jump if jump_at is not None and k >= jump_at else 0)) % COUNTER_MOD
         q = COUNTER_MOD - 1 - i
         if form in ("Q inverted", "I and Q swapped, inverted"):
             q = (-q) % COUNTER_MOD
@@ -29,14 +32,15 @@ def status(b30=0):
     return b"\0" * 30 + bytes([b30]) + b"\0" * 29
 
 
-def stream(steps, form="as sent"):
-    """steps: (seq skip, samples lost) between packets; 150 packets in all."""
-    out, seq, n = [], 0, 0
+def stream(steps, form="as sent", rates=None, start=0):
+    """steps: (seq skip, base-rate ticks lost) between packets; rates: {packet index: step from there on}; 150 packets."""
+    out, seq, n, step = [], 0, start, 1
     for i in range(150):
-        out.append(pkt(seq, n, form=form))
+        step = (rates or {}).get(i, step)
+        out.append(pkt(seq, n, form=form, step=step))
         skip, lost = steps.get(i, (0, 0))
         seq += 1 + skip
-        n += SAMPLES + lost
+        n += SAMPLES * step + lost
     return out
 
 
@@ -93,14 +97,32 @@ class Judge(unittest.TestCase):
         ctx = run([b"\0" * 1444] * 120)
         self.assertFalse(next(c for c in ctx.checks if "counter signal found" in c["name"])["ok"])
 
+    def test_a_rate_change_on_a_packet_boundary_passes(self):
+        # 4211d99: kept across a rate change only on a boundary (step 1 -> 2 at packet 50, 2 -> 8 at 90)
+        ctx = run(stream({}, rates={50: 2, 90: 8}))
+        self.assertTrue(all(self.oks(ctx)), ctx.checks)
+        self.assertIn("2 rate changes on a boundary", ctx.checks[-1]["detail"])
+
+    def test_a_packet_with_two_rates_fails(self):
+        ddc = stream({}, rates={60: 2})
+        ddc[59] = pkt(59, 59 * SAMPLES, step=1, step2_at=120, step2=2)  # a counter-contiguous packet of two rates
+        self.assertFalse(next(c for c in run(ddc).checks if "two rates" in c["name"])["ok"])
+
+    def test_a_rate_change_with_samples_lost_and_a_skip_passes(self):
+        self.assertTrue(all(self.oks(run(stream({40: (1, 300)}, rates={41: 4})))))
+
+    def test_the_2_24_wrap_in_steps_and_gaps(self):
+        # about 43.7 s at 384 ksps: start 1000 below the wrap, steps 2, a dropped packet across the wrap
+        ctx = run(stream({3: (1, 501)}, rates={0: 2}, start=COUNTER_MOD - 1000))
+        self.assertTrue(all(self.oks(ctx)), ctx.checks)
+
     def test_without_the_signal_the_samples_are_a_part(self):
         ctx = run(stream({10: (1, 100)}), counter=False)
         self.assertTrue(all(self.oks(ctx)))
         self.assertEqual(len(ctx.parts), 1)
 
-    def test_the_mixed_rate_packet_is_a_named_part(self):
-        ctx = run(stream({}))
-        self.assertTrue(any("two rates" in p for p in ctx.parts), ctx.parts)
+    def test_no_part_left_with_the_signal(self):
+        self.assertEqual(run(stream({})).parts, [])
 
     def test_whole_in_the_registry(self):
         from testbench.t_b5_more import t_b11_17
@@ -112,7 +134,8 @@ class Catalogue(unittest.TestCase):
         c = json.loads((Path(__file__).resolve().parents[1] / "catalogue" / "catalogue.json").read_text())
         r = next(t for t in c["tests"] if t["id"] == "T-B11-17")
         self.assertEqual((r["origin"], r["target"], r["also"], r["pending"]), ("spec", "emulator", ["host"], ["P-RX-2"]))
-        self.assertIn("77683fe", r["notes"][0])
+        self.assertIn("4211d99", r["notes"][0])
+        self.assertIn("two rates", r["title"])
         self.assertIn("by at least one", r["title"])
 
 

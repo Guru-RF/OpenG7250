@@ -741,7 +741,10 @@ def t_b11_05(ctx: Ctx):
         h.stop()
 
 
-COUNTER_MOD = 1 << 24  # rx.signal counter: I = n mod 2^24, Q = 2^24 - 1 - I (n: the DDC0 output sample index)
+COUNTER_MOD = 1 << 24  # rx.signal counter: I = n mod 2^24, Q = 2^24 - 1 - I
+# n counts at the fixed base rate of 384 ksps (proposed to emu, 8 Dec, after spec 4211d99), so the step per sample is
+# the decimation: 8, 4, 2, 1 at 48, 96, 192, 384 ksps. All differences are taken mod 2^24 (the wrap, about 43.7 s).
+STEPS = {8: 48, 4: 96, 2: 192, 1: 384}
 SAMPLES = 238  # DDC0 samples per packet at 24 bits (bytes 12-15: 24, 238)
 
 
@@ -762,24 +765,30 @@ IQ_FORMS = (
 )
 
 
+def steps_of(ns: list[int]) -> set[int]:
+    """The steps between consecutive counter values of a packet, mod 2^24 (across the wrap)."""
+    return {(y - x) % COUNTER_MOD for x, y in zip(ns, ns[1:])}
+
+
 def iq_form(packets: list[bytes]):
-    """The first form of IQ_FORMS that a packet fits whole (every sample checks, n consecutive), or None."""
+    """The first form of IQ_FORMS that a packet fits whole (every sample checks, one step of STEPS), or None."""
     for d in packets:
         w = iq_of(d)
         for form in IQ_FORMS:
             _, n_of, ok = form
-            ns = [n_of(a, b) for a, b in w]
-            if all(ok(a, b) for a, b in w) and all((y - x) % COUNTER_MOD == 1 for x, y in zip(ns, ns[1:])):
+            st = steps_of([n_of(a, b) for a, b in w])
+            if all(ok(a, b) for a, b in w) and len(st) == 1 and st <= set(STEPS):
                 return form
     return None
 
 
 def judge_b11_17(ctx, ddc: list[bytes], status: list[bytes], counter: bool) -> None:
     """B11.7 over commanded discards (T-B11-17): whole packets, rising sequence numbers, byte 30 bit [0] clear in every
-    status packet; with the counter signal also no packet holding samples from both sides of a gap, and at every
-    sequence step either contiguous samples with consecutive numbers, or samples lost and the number skipped by at
-    least one (spec 77683fe: the count of B11.7's loss rule is not required at a host's command; T-B11-05's forced
-    overrun keeps it)."""
+    status packet; with the counter signal (n at the 384 ksps base rate, emu 8 Dec) also no packet holding samples
+    from both sides of a gap or of two rates (one step per packet), and at every sequence step either contiguous
+    samples with consecutive numbers (a rate change only on a packet boundary), or samples lost and the number skipped
+    by at least one (spec 77683fe, 4211d99: the count of B11.7's loss rule is not required at a host's command;
+    T-B11-05's forced overrun keeps it). Steps and gaps mod 2^24."""
     ctx.check("DDC0 packets throughout", len(ddc) > 100, f"{len(ddc)} packets")
     ctx.check("only whole DDC0 packets (1444 bytes)", all(len(d) == 1444 for d in ddc),
               f"{sorted({len(d) for d in ddc})}")
@@ -800,35 +809,37 @@ def judge_b11_17(ctx, ddc: list[bytes], status: list[bytes], counter: bool) -> N
         return
     name, n_of, fits = form
     ctx.notes.append(f"the counter's I/Q form: {name} (fixed from the first packet that fits)")
-    mixed, wrong, kept, dropped = [], [], 0, 0
-    firsts = []
+    mixed, wrong, kept, dropped, boundary = [], [], 0, 0, 0
+    good = []  # (seq, first n, last n, step) of each packet at one rate without a gap
     for d in whole:
         w = iq_of(d)
         ns = [n_of(a, b) for a, b in w]
-        ok = all(fits(a, b) for a, b in w) and all((y - x) % COUNTER_MOD == 1 for x, y in zip(ns, ns[1:]))
-        if not ok:
-            mixed.append(int.from_bytes(d[:4], "big"))
-        firsts.append((int.from_bytes(d[:4], "big"), ns[0], ns[-1]))
-    for (sa, _, la), (sb, fb, _) in zip(firsts, firsts[1:]):
-        skip, lost = sb - sa - 1, (fb - la - 1) % COUNTER_MOD
-        if skip == 0 and lost == 0:
+        st = steps_of(ns)
+        seq = int.from_bytes(d[:4], "big")
+        if all(fits(a, b) for a, b in w) and len(st) == 1 and st <= set(STEPS):
+            good.append((seq, ns[0], ns[-1], st.pop()))
+        else:
+            mixed.append((seq, sorted(st)[:3]))
+    for (sa, _, la, ta), (sb, fb, _, tb) in zip(good, good[1:]):
+        skip, d = sb - sa - 1, (fb - la) % COUNTER_MOD
+        if skip == 0 and d in (ta, tb):  # contiguous; with ta != tb a rate change on a packet boundary
             kept += 1
-        elif skip >= 1 and lost >= 1:
+            boundary += ta != tb
+        elif skip >= 1 and d > max(ta, tb):
             dropped += 1
         else:
-            wrong.append((sa, sb, lost))
-    ctx.check("no packet holds samples from both sides of a gap (the counter signal, consecutive in every packet)",
-              not mixed, f"packets {mixed[:5]}")
-    ctx.check("each step contiguous with consecutive numbers, or samples lost and the number skipped by at least one",
-              not wrong,
-              f"{kept} contiguous, {dropped} skips; wrong (seq a, seq b, samples lost): {wrong[:3]}")
-    ctx.part("a packet holding samples of two rates across a kept rate change: the counter runs on across rate changes "
-             "(emu's block rule), so it does not show; B6.5 states no such rule (fw-m2's review N3: a spec question)")
+            wrong.append((sa, sb, d, ta, tb))
+    ctx.check("no packet holds samples from both sides of a gap, nor of two rates (one step per packet, of 8, 4, 2, 1)",
+              not mixed, f"packets (seq, steps) {mixed[:5]}")
+    ctx.check("each step contiguous with consecutive numbers (a rate change only on a packet boundary), or samples "
+              "lost and the number skipped by at least one", not wrong,
+              f"{kept} contiguous ({boundary} rate changes on a boundary), {dropped} skips; wrong (seq a, seq b, "
+              f"difference, step a, step b): {wrong[:3]}")
 
 
 @test("T-B11-17", whole=True)
 def t_b11_17(ctx: Ctx):
-    """B11.7 at a host's command (spec 192bc8d): 100 DDC0 retunes and 10 changes between offered rates while DDC0
+    """B11.7 at a host's command (spec 4211d99): 100 DDC0 retunes and 10 changes between offered rates while DDC0
     runs; judge_b11_17 on every DDC0 and status packet. The samples need the test signal of known phase per sample
     (rx.signal {kind: counter}); without it they are a part."""
     from .p2 import need_ddc0, need_record
