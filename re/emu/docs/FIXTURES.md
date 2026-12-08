@@ -572,13 +572,21 @@ answers "fixture not offered: <name>".
   last value); `rf` 1 while key is 1 and the PA drive word is non-zero, 0 when either ends; `relay_word` 0..127
   (2026-12-08), chain A's latched bits 0-6 (the TX low-pass bank) as the raw word, no band mapping, at each latch
   that changes them (the same word again or bit 7 alone gives none; the output enable not looked at). Several at
-  one command: rf 0 first, then relay_word, key, tr_lines, tr, then rf 1.
+  one command: rf 0 first, then relay_word, key, tr_lines, tr, then rf 1. `standby` (2026-12-08): one event at each
+  console line "p2: session of <ip:port> ended (Watchdog)" (the image's watchdog session end, B5.6), with a `peer`
+  field (that ip:port); value the integer us since the last datagram from that ip:port to the C and C ports 1024 to
+  1027 reached the radio, null when there is none since this emulator start.
 - Refusals: "action must be start|read|stop, from an integer >= 0"; "emulator not ready".
 - Limits: Limit: no kind `send`: the HIS does not say which T/R line is the rear SEND output (HYPOTHESIS); the bench
   takes it from `tr_lines` once the radio check names the line. `rf` is an emulator choice (no DUC output to watch:
   the FPGA bus stays closed; HIS 85 "the drive goes first"). A change the bench makes (dac.force, gpio.force) shows at
-  the image's next command. Not yet: standby; keyed_timeout and ptt_edge (once an armed image runs); rx_att. A
-  power cycle ends the log. T-EMU-73, T-EMU-76.
+  the image's next command. `standby`'s age is the emulator's arrival time (a datagram written into an open
+  socket's receive buffer; one the chip drops does not count), not the image's own receive clock, resolution 1 us;
+  the image does not feed its watchdog with a C and C packet it discards (too short, B11.3; a stale High Priority
+  packet in numbered mode, B11.6a), the emulator counts those too, so the age can come out shorter than the image's.
+  The stamp is the line's first character, up to about 1 ms after the image's moment; the event is added at the
+  line's end, so it can follow events with a later t_us. Not yet: keyed_timeout and ptt_edge (once an armed image
+  runs); rx_att. A power cycle ends the log. T-EMU-73, T-EMU-76, T-EMU-77.
 
 ## `log.corrupt`
 

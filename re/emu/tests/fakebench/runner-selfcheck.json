@@ -693,6 +693,21 @@
    "timeout_s": 60
   },
   {
+   "id": "T-EMU-77",
+   "title": "rf.log standby: a watchdog session end's console line gives one event stamped at its first character, value the time since that peer's last datagram at ports 1024..1027, null for a peer never seen",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "rf.log",
+    "console.log",
+    "time.wait"
+   ],
+   "timeout_s": 60
+  },
+  {
    "id": "T-EMU-74",
    "title": "sock.log writes: every image write to Sn_MR, Sn_PORT and the buffer sizes (a rewrite included) with boot, kept over a power cycle; OPEN with rxbuf and txbuf",
    "reqs": [

@@ -118,6 +118,21 @@ namespace Antmicro.Renode.Peripherals.SPI
         private int netLogDropped;
         // runner log: always on (the runner saves it per test as net-log.jsonl)
         private readonly List<string> runLog = new List<string>();
+        // rf.log standby (2026-12-08): per peer "ip:port", the emulated us of its last datagrams written into an open
+        // socket's receive buffer at radio ports 1024..1027 (the C and C ports, tb's B5.6 rule), the last 16 kept
+        private readonly Dictionary<string, List<ulong>> ccRx = new Dictionary<string, List<ulong>>();
+
+        // the latest such delivery from peer at or before t_us, -1 if none since this emulator start (the agent asks)
+        public long CcLastBefore(string peer, ulong tUs)
+        {
+            lock(ccRx)
+            {
+                List<ulong> l;
+                if(peer == null || !ccRx.TryGetValue(peer, out l)) return -1;
+                for(int i = l.Count - 1; i >= 0; i--) if(l[i] <= tUs) return (long)l[i];
+                return -1;
+            }
+        }
         private int runLogDropped;
         public string RunLogRead(int from) { lock(sync) return Page(runLog, from, runLogDropped, NowUs(), "entries"); }
 
@@ -720,6 +735,15 @@ namespace Antmicro.Renode.Peripherals.SPI
                     for(int i = 0; i < len; i++) rxbuf[n][((wr + 8 + i) & 0xFFFF) % size] = p[9 + i];
                     P16(r, 0x2A, (wr + 8 + len) & 0xFFFF);
                     NetRecord("to_radio", n, dport, Ip(p, 0) + ":" + ((p[4] << 8) | p[5]), p, 9, len);
+                    if(dport >= 1024 && dport <= 1027)
+                        lock(ccRx)
+                        {
+                            string key = Ip(p, 0) + ":" + ((p[4] << 8) | p[5]);
+                            List<ulong> l;
+                            if(!ccRx.TryGetValue(key, out l)) ccRx[key] = l = new List<ulong>();
+                            l.Add(NowUs());
+                            if(l.Count > 16) l.RemoveAt(0);
+                        }
                     if(hpLogOn && dport == 1027)
                     {
                         if(hpLog.Count >= LogCap) hpLogDropped++;

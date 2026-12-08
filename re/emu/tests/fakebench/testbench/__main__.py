@@ -2648,6 +2648,61 @@ def run_test(tid, ep):
                       and (not rw or rw[0]["t_us"] >= (r0.get("value") or {}).get("t_us", 0)), str(rw)[:300]),
                 check("relay_word and key of one latch share their t_us", len(same) == 2 and all(a == b for a, b in same),
                       str(same))]
+    if tid == "T-EMU-77":
+        # rf.log standby (2026-12-08, the coordinator's choice A, tb's port rule): net_test's Fc prints a console line
+        # as an image's watchdog session end would. Socket P sends one datagram to the radio's port 1024 (a C and C
+        # port); after about 200 ms of emulated time socket Q has the line printed naming P: one standby event, value the time since P's datagram reached the radio,
+        # stamped at the line's first character. A line naming a peer never seen gives null; other lines none.
+        h = ep["hosts"][0]
+        sp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sp.bind((h["bind"], h["ports"][0] + 43))
+        sq = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sq.bind((h["bind"], h["ports"][0] + 44))
+        pport = sp.getsockname()[1]
+        ip, port = addr(c)
+
+        def cmd(sk, payload, wait=30.0):
+            sk.settimeout(2.0)
+            t0 = time.time()
+            while time.time() - t0 < wait:
+                sk.sendto(payload, (ip, port))
+                try:
+                    d = sk.recv(2048)
+                except socket.timeout:
+                    continue
+                if d[:2] == payload[:2]:
+                    return d
+            return None
+
+        r0 = ctl.op("rf.log", action="start")
+        con = ctl.op("console.log", action="start")
+        ctl.op("net.log", action="start")
+        e1 = cmd(sp, b"xx")                                      # P's datagram at 1024 (echoed)
+        ctl.op("time.wait", us=200000)
+        nl = (ctl.op("net.log", action="stop").get("value") or {}).get("entries") or []
+        peers = [e.get("peer") for e in nl if e.get("dir") == "to_radio" and e.get("radio_port") == 1024
+                 and (e.get("head") or "").startswith("7878")]
+        pp = peers[-1] if peers else "%s:%d" % (h["bind"], pport)    # P as the chip sees it
+        wdline = "p2: session of %s ended (Watchdog)" % pp
+        q1 = cmd(sq, b"Fc" + wdline.encode())
+        q2 = cmd(sq, b"Fc" + b"p2: session of 10.9.9.9:1 ended (Watchdog)")    # never seen: null
+        q3 = cmd(sq, b"Fc" + b"p2: session of 10.9.9.9:1 ended (Stop)")        # not a watchdog end: none
+        ctl.op("time.wait", us=1000)
+        r1 = ctl.op("rf.log", action="stop")
+        cl = (ctl.op("console.log", action="stop").get("value") or {}).get("entries") or []
+        ev = [e for e in ((r1.get("value") or {}).get("events") or []) if e.get("kind") == "standby"]
+        lt = [e.get("t_first_us") for e in cl if wdline in (e.get("line") or "")]
+        v0 = ev[0].get("value") if ev else None
+        return [check("every net_test command answered", None not in (e1, q1, q2, q3), str([e1, q1, q2, q3])[:200]),
+                check("two standby events: the watchdog lines only, in order, with their peers",
+                      [e.get("peer") for e in ev] == [pp, "10.9.9.9:1"], str(ev)[:400]),
+                check("net.log: P's datagram reached port 1024", bool(peers), str(peers)),
+                check("the value: the time since P's datagram at 1024, about 200 ms (200000 to 260000 us)", isinstance(v0, int) and 200000 <= v0 <= 260000, str(v0)),
+                check("a peer never seen: null", len(ev) == 2 and ev[1].get("value") is None, str(ev[1:])[:200]),
+                check("stamped at the line's first character (console.log's t_first_us)",
+                      len(lt) == 1 and bool(ev) and ev[0].get("t_us") == lt[0], "%s %s" % (lt, ev[:1])),
+                check("the event after the start", bool(ev) and ev[0].get("t_us", 0) >= (r0.get("value") or {}).get("t_us", 0)
+                      and con.get("ok") is True, str(r0)[:200])]
     if tid == "T-EMU-72":
         # dac.force hold and its range (2026-12-06, T-A1-109): net_test Fb latches a bias DAC word as an image does. A
         # plain dac.force is one write the image's next latch of that channel replaces; with hold: true the forced word

@@ -153,6 +153,8 @@ static void wr16(uint16_t a, uint8_t bsb, uint16_t v) { uint8_t b[2] = { (uint8_
  *             writes) -> 0
  *   Fg p n l  pin n of port p (0 = A) driven as an output at level l (T-EMU-73: rf.log) -> 0
  *   Fa v      one chain A frame: byte v on SPI1, then a PA11 rising edge (T-EMU-73: rf.log) -> 0
+ *   Fc text   the text (printable bytes, at most 120) written to the console as one line (T-EMU-77: rf.log
+ *             standby from a console line) -> 0
  *   Fb c h l  one bias DAC word on SPI2 (channel c, value h << 8 | l, the BU2506FV word: bit-reversed channel
  *             << 2 | value bits 9..8, then bits 7..0), latched by a PB12 rising edge (T-EMU-72: dac.force hold)
  *             -> the two bytes sent
@@ -291,6 +293,17 @@ static void ext_arm(void)
 
 static uint16_t command(uint8_t *d, uint16_t len)
 {
+    if(d[1] == 'c')
+    {
+        char line[124];
+        uint16_t n = 0;
+        for(uint16_t i = 2; i < len && n < 120; i++)
+            if(d[i] >= 0x20 && d[i] <= 0x7E) line[n++] = (char)d[i];
+        line[n++] = '\r'; line[n++] = '\n'; line[n] = 0;
+        puts_(line);
+        put_be(&d[2], 0);
+        return 6;
+    }
     if(d[1] == 's' && len >= 5)
     {
         uint8_t bsb = (uint8_t)((d[2] & 7) * 4 + 1);
@@ -602,7 +615,7 @@ int main(void)
         rd((uint16_t)(rxrd + 8), (uint8_t)(sb + 2), data, len);
         wr16(0x0028, sb, (uint16_t)(rxrd + 8 + len));
         wr8(0x0001, sb, 0x40);            // RECV
-        if(len >= 2 && data[0] == 'F' && ((data[1] >= 'A' && data[1] <= 'Z') || data[1] == 'p' || data[1] == 'x' || data[1] == 'y' || data[1] == 'z' || data[1] == 'b' || data[1] == 'q' || data[1] == 'g' || data[1] == 'a' || data[1] == 's')) len = command(data, len);
+        if(len >= 2 && data[0] == 'F' && ((data[1] >= 'A' && data[1] <= 'Z') || data[1] == 'p' || data[1] == 'x' || data[1] == 'y' || data[1] == 'z' || data[1] == 'b' || data[1] == 'q' || data[1] == 'g' || data[1] == 'a' || data[1] == 's' || data[1] == 'c')) len = command(data, len);
         sb = (uint8_t)(1 + 4 * us);       // FO moves the command socket to 1
         wr(0x000C, sb, hdr, 4);           // DIPR = sender
         wr(0x0010, sb, &hdr[4], 2);       // DPORT = sender port

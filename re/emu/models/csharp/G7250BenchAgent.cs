@@ -192,6 +192,11 @@ namespace Antmicro.Renode.Peripherals.SPI
         //   relay_word 0..127: chain A's latched bits 0-6 (the TX low-pass bank, HIS 85) as the raw word, at each
         //             latch edge that changes them (2026-12-08, tb's later kinds); the latch alone, its output enable
         //             not looked at; none before the first latch of this emulator start
+        //   standby   at each console line "p2: session of <ip:port> ended (Watchdog)" (the image's watchdog session
+        //             end, B5.6; 2026-12-08, the coordinator's choice A with tb's port rule), stamped at the line's first
+        //             character; value the emulated us since the last datagram from that ip:port written into an open
+        //             socket's receive buffer at radio ports 1024..1027 (the chip model's arrival, not the image's own
+        //             receive clock), null when there is none since this emulator start
         // When several change at one command: rf 0 first, then relay_word, key, tr_lines, tr, then rf 1.
         private const int RfCap = 100000;
         private readonly List<string> rfLog = new List<string>();
@@ -253,6 +258,28 @@ namespace Antmicro.Renode.Peripherals.SPI
                     if(rfLog.Count >= RfCap) { rfLogDropped++; continue; }
                     rfLog.Add(e);
                 }
+            }
+        }
+
+        private static readonly System.Text.RegularExpressions.Regex StandbyLine =
+            new System.Text.RegularExpressions.Regex(@"session of (\d+\.\d+\.\d+\.\d+:\d+) ended \(Watchdog\)");
+
+        // CPU thread (the console's character): a watchdog session end as rf.log's standby
+        private void RfStandby(string line, ulong t)
+        {
+            var m = StandbyLine.Match(line);
+            if(!m.Success) return;
+            long last = -1;
+            var ch = Ch394();
+            var mi = ch == null ? null : ch.GetType().GetMethod("CcLastBefore");
+            if(mi != null) last = (long)mi.Invoke(ch, new object[] { m.Groups[1].Value, t });
+            string e = "{\"t_us\": " + t + ", \"kind\": \"standby\", \"value\": " + (last < 0 ? "null" : ((ulong)t - (ulong)last).ToString())
+                + ", \"peer\": \"" + m.Groups[1].Value + "\"}";
+            lock(sync)
+            {
+                if(!rfLogOn) return;
+                if(rfLog.Count >= RfCap) { rfLogDropped++; return; }
+                rfLog.Add(e);
             }
         }
 
@@ -2015,6 +2042,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     else if(ch < 0x20 || ch > 0x7E) esc.AppendFormat("\\u{0:x4}", (int)ch);
                     else esc.Append(ch);
                 }
+                if(rfLogOn) RfStandby(line, lineStartUs);
                 lock(consoleList)
                 {
                     if(consoleList.Count >= 100000) consoleDropped++;
