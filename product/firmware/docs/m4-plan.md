@@ -254,6 +254,9 @@ g7250-fw-m2's `.work/reports/review-m3-txpath-4ba0a84.md`) found no blocker. F1 
   reading is its own fault, SENSOR_IMPLAUSIBLE, from the plausibility check (Table A3-2). With a
   reading at or above `P_rf_off`, `t_reset_wait` after the unkey `UnkeyPoll::AtBound` is told
   once, the board raises RF_NOT_KEYED (A3.9a item 1a) and the run waits on (HIS 85).
+  K3a: "no reading" is no reading since the unkey; a pass without one after a reading goes by
+  that last reading, so one sample without a reading never ends the wait while the last was at
+  or above `P_rf_off`.
   K2: the 0x01 builder takes a change only once its frame is on the bus (`rx.rs`: receive and
   key frames), and RF off reports its result (`SeqActuator::rf_off`); a failed RF off while RF was
   on raises INTERNAL_ERROR ("rf_off") and the run retries it at each pass, moving nothing else

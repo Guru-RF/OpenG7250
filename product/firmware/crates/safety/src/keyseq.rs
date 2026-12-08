@@ -590,6 +590,8 @@ pub struct UnkeyRun {
     /// RF off failed while RF was on: it is tried again at each pass, and nothing else moves
     /// until it succeeds (fw-m2's K2: no T/R move with the FPGA's transmit enable still on).
     rf_off_failed: bool,
+    /// The last forward reading since the unkey (fw-m2's K3a): a pass without one goes by it.
+    last_mw: Option<u32>,
 }
 
 /// What a pass of [`UnkeyRun::poll`] found.
@@ -607,7 +609,7 @@ pub enum UnkeyPoll {
 
 impl UnkeyRun {
     pub const fn new() -> Self {
-        Self { since_us: None, gone: None, bound_told: false, rf_off_failed: false }
+        Self { since_us: None, gone: None, bound_told: false, rf_off_failed: false, last_mw: None }
     }
 
     /// An unkey is waiting for RF to be gone.
@@ -638,13 +640,19 @@ impl UnkeyRun {
     }
 
     /// A pass at `now_us` with the forward power `fwd_mw` of the last sample. In threshold mode RF
-    /// is gone below `P_rf_off`; with no reading (the sensor lost), `t_rf_off` after the unkey, the
-    /// measured decay bound (spec 7421728; 0116; the missing reading is its own fault,
-    /// SENSOR_IMPLAUSIBLE, raised by the plausibility check, not here); with a reading at or above
-    /// `P_rf_off` until `t_reset_wait`, [`UnkeyPoll::AtBound`] is told once and the run waits on
-    /// (fw-m2's K3).
+    /// is gone below `P_rf_off`; with no reading since the unkey (the sensor lost), `t_rf_off`
+    /// after the unkey, the measured decay bound (spec 7421728; 0116; the missing reading is its
+    /// own fault, SENSOR_IMPLAUSIBLE, raised by the plausibility check, not here). A pass without
+    /// a reading after one since the unkey goes by that last reading: one sample without a
+    /// reading never ends the wait while the last one was at or above `P_rf_off` (fw-m2's K3a).
+    /// With a reading at or above `P_rf_off` at `t_reset_wait`, [`UnkeyPoll::AtBound`] is told
+    /// once and the run waits on (fw-m2's K3).
     pub fn poll(&mut self, a: &mut impl SeqActuator, now_us: u64, fwd_mw: Option<u32>) -> UnkeyPoll {
         let (Some(mut t0), Some(g)) = (self.since_us, self.gone) else { return UnkeyPoll::Waiting };
+        if fwd_mw.is_some() {
+            self.last_mw = fwd_mw;
+        }
+        let reading = self.last_mw;
         if self.rf_off_failed {
             if !a.rf_off() {
                 return UnkeyPoll::Waiting;
@@ -655,7 +663,7 @@ impl UnkeyRun {
         }
         let gone = match g {
             crate::relays::RfGoneBy::Guard { t_rf_off_us } => now_us >= t0 + t_rf_off_us as u64,
-            crate::relays::RfGoneBy::Threshold { p_rf_off_mw, t_rf_off_us } => match fwd_mw {
+            crate::relays::RfGoneBy::Threshold { p_rf_off_mw, t_rf_off_us } => match reading {
                 Some(p) => p < p_rf_off_mw,
                 None => now_us >= t0 + t_rf_off_us as u64,
             },
@@ -664,7 +672,7 @@ impl UnkeyRun {
             self.finish(a);
             return UnkeyPoll::Ended;
         }
-        if let (Some(p), false) = (fwd_mw, self.bound_told)
+        if let (Some(p), false) = (reading, self.bound_told)
             && now_us >= t0 + crate::relays::T_RESET_WAIT_US
         {
             self.bound_told = true;
@@ -800,6 +808,30 @@ mod tests {
         assert_eq!(u.poll(&mut a, 7 + 19_999, None), UnkeyPoll::Waiting);
         assert_eq!(u.poll(&mut a, 7 + 20_000, None), UnkeyPoll::Ended);
         assert_eq!(a.log[1..], REST);
+    }
+
+    #[test]
+    fn a_pass_without_a_reading_after_one_at_p_rf_off_does_not_end_the_wait_k3a() {
+        // fw-m2's K3a: the board gives the latest sample's reading, and one sample may come
+        // without one. After a reading at or above P_rf_off since the unkey, a pass without a
+        // reading goes by that reading: not gone, past t_rf_off too; at t_reset_wait the bound.
+        let thr = crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone: crate::relays::RfGoneBy::Threshold { p_rf_off_mw: 500, t_rf_off_us: 20_000 } };
+        let mut a = RecSeq::default();
+        let mut u = UnkeyRun::new();
+        u.start(&mut a, 0, Some(&thr), true);
+        assert_eq!(u.poll(&mut a, 5_000, Some(800)), UnkeyPoll::Waiting);
+        assert_eq!(u.poll(&mut a, 30_000, None), UnkeyPoll::Waiting, "one sample without a reading, past t_rf_off");
+        assert_eq!(a.log, ["RfOff"], "the T/R lines stay in transmit");
+        assert_eq!(u.poll(&mut a, crate::relays::T_RESET_WAIT_US, None), UnkeyPoll::AtBound { fwd_mw: 800 });
+        // A reading below P_rf_off ends it.
+        assert_eq!(u.poll(&mut a, crate::relays::T_RESET_WAIT_US + 1, Some(10)), UnkeyPoll::Ended);
+        assert_eq!(a.log[1..], REST);
+        // A reading below P_rf_off, then none: the last reading says gone.
+        let mut a = RecSeq::default();
+        let mut u = UnkeyRun::new();
+        u.start(&mut a, 0, Some(&thr), true);
+        assert_eq!(u.poll(&mut a, 1_000, Some(800)), UnkeyPoll::Waiting);
+        assert_eq!(u.poll(&mut a, 2_000, Some(100)), UnkeyPoll::Ended);
     }
 
     #[test]
