@@ -18,7 +18,7 @@ g7250-layout = { workspace = true }
 g7250-safety = { workspace = true }
 cortex-m = { workspace = true }
 # Not the workspace's: without `set-vtor`, so that VTOR is read as the vendor bootloader left it
-# (HIS 90 F1-Q4); main sets it after the read. Built on its own (build.sh, target/f1), so that
+# (HIS 90 F1-Q4); __pre_init saves it after the safe state and then sets it. Built on its own (build.sh, target/f1), so that
 # no other member's features are unified into it.
 cortex-m-rt = { version = "0.7.7", features = ["set-sp"] }
 

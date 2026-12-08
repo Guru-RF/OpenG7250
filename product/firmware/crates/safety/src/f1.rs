@@ -3,12 +3,13 @@
 //! The F1 test image's report lines ([HIS] HIS 90 step 4, rows F1-Q3/F1-Q4; board/f1). The test
 //! image holds the safe state of HIS 85 (PH9 high from reset), touches no other pin than the
 //! debug console's TX (USART1 on PB6), and reports on that console what the vendor bootloader
-//! left at its first instruction, then that it runs, once a second, with a RAM counter for SWD.
+//! left (VTOR and PRIMASK saved right after the safe state, the rest read before anything it
+//! reports is changed), then that it runs, once a second, with a RAM counter for SWD.
 //! The lines are built here, so that a host test fixes them.
 
 use core::fmt;
 
-/// What the previous stage left, read before anything is changed (F1-Q3, F1-Q4).
+/// What the previous stage left, read before anything it reports is changed (F1-Q3, F1-Q4).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Start {
     pub pwr_cr3: u32,
@@ -20,9 +21,9 @@ pub struct Start {
     pub iwdg_pr: u32,
     pub iwdg_rlr: u32,
     /// VTOR as the previous stage left it: the F1 image does not let the reset handler set it
-    /// (no `set-vtor`), and sets it itself after this read.
+    /// (no `set-vtor`); `__pre_init` saves it right after the safe state, then sets its own.
     pub vtor: u32,
-    /// PRIMASK = 1: interrupts masked.
+    /// PRIMASK = 1: interrupts masked (saved with VTOR, before `__pre_init` masks them).
     pub primask: bool,
     pub ccr: u32,
     pub nvic_iser: [u32; 8],
@@ -108,6 +109,8 @@ mod tests {
             Banner("1a2b3c4d5e").to_string(),
             "OpenG7250 F1 test image rev 1a2b3c4d5e (HIS 90 step 4): safe state of HIS 85, PH9 high, USART1 TX only; no other pin"
         );
+        // Format only: these values show how each field is printed; they are no hardware fact
+        // and no expected reading (gate review 21 N2).
         let s = Start {
             pwr_cr3: 0x0000_0046,
             rcc_cr: 0x0300_0025,
