@@ -358,6 +358,14 @@ impl Ddc0 {
                     if let Some(i) = self.written.and_then(|w| cal.rate_index(w.ksps)) {
                         // Only when the reader starts: a frame with no P-RX-2 rate keeps it off,
                         // and would else skip a number every pass (fw-m2 N4; a lax test board).
+                        // What the ring still holds was read before the reader stopped (a key
+                        // frame's write, keyseq; the reader off for a set-up that went back): it
+                        // is discarded with the partial packet and counted into the skip, as on
+                        // the Idle path, so no packet holds samples from both sides of the pause
+                        // (B11.7; fw-m2's check of K1).
+                        // SAFETY: the caller is the only consumer.
+                        let cleared = unsafe { ring.clear() };
+                        self.frame_cleared(cleared);
                         self.reader_was_off(fresh);
                         board.reader_start(samples_per_drdy(i));
                     }
