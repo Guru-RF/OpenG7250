@@ -225,6 +225,31 @@ settle as a pin fact inside B10.5's key latency (done: `PinFacts::bias_settle_us
 chain B wait).
 An emulator image that keys (S2-6) is a no-go until spec and ON8ST decide it.
 
+**For the key steps (S2 item 4; not built until 0129 or the HIS facts):** fw-m2's read-only
+review of the TX path (2026-12-08, a3934e7..4ba0a84 plus fca1156, 3d6da99, c372db8;
+g7250-fw-m2's `.work/reports/review-m3-txpath-4ba0a84.md`) found no blocker. F1 and F4 are fixed
+(a88701a, 16b5b81). These are to be built with the key steps:
+- **F2 (low-medium).** A failed `drive_level` write while keyed calls `safe::reassert()` outside
+  the unkey sequence: no RF off at the FPGA, no RF-gone wait, the T/R lines back to RX while RF
+  may be on (against HIS 85 "no switch back to receive while RF is present"), `PINS_OUT` cleared
+  while the key path still holds the key, and `DriveWriter` keeps the failed code as written, so
+  it is never tried again. To build: `drive_level` reports the failure, and the key path unkeys
+  (a fault reason), so that `run_unkey` runs RF off, RF gone and the pins back. The minimum is
+  `run_unkey(&mut BoardSequence)` in place of `reassert`.
+- **F3 (low).** `RfOff` (the FPGA write) and `RfGone` (the wait for `t_rf_off` or `P_rf_off`,
+  A3.9a item 1) do nothing on the board; nothing ties them to the key steps. To build with the key
+  steps: RF off through `fpga_gate`, and `unkey_step(RfGone)` with the relays' timing (as
+  `run_key` has it); add both to the first `main.rs` assertion's text, so a build that fills in
+  the key steps cannot leave them out.
+- **N1.** The vendored embassy `blocking_write` already spins on TXC with no limit, inside the
+  `free()` of `pa_dac.rs` and `spi1.rs`, so their 100 000-step bound never acts: a stuck TXC hangs
+  with interrupts off until the IWDG resets the board (then PB14 floats high by the DAC's pull-up
+  until `apply_at_reset`, HIS 85's known exposure). For the key steps: a bounded transfer of our
+  own (write DR, then a bounded TXC wait), or the comments corrected.
+- **N2.** A drive change reaches DAC channel 1 only at the next `tick` (`KeyPath::tick` gives
+  `drive_level`), within 1 ms; REDUCE and a new byte 345 act there, not on the sample or packet
+  that caused them. Inside Table A3-2's reaction times; to keep in mind for T-A3-71.
+
 **What blocks the rest:**
 
 | Part | Blocked by |
