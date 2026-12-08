@@ -708,6 +708,19 @@
    "timeout_s": 60
   },
   {
+   "id": "T-EMU-79",
+   "title": "ram.cut: an MCU reset that keeps RAM at the n-th image store into a range, after the store reached the RAM (both halves of two STRs kept) or with drop true without it (one STRD dropped whole, the second of two STRs dropped); kept over an MCU reset; a clear ends it; refusals",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "ram.cut"
+   ],
+   "timeout_s": 300
+  },
+  {
    "id": "T-EMU-74",
    "title": "sock.log writes: every image write to Sn_MR, Sn_PORT and the buffer sizes (a rewrite included) with boot, kept over a power cycle; OPEN with rxbuf and txbuf",
    "reqs": [

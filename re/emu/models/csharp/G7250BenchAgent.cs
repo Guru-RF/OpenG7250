@@ -1493,6 +1493,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             if(remove != null) remove.Invoke(cpu, new object[] { pc });
             bootHookPc = 0;
             FaultOnBoot();
+            RcOnBoot();
         }
 
         // a reset of the MCU while the emulator keeps running (watchdog, software)
@@ -1502,6 +1503,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         {
             System.Threading.Interlocked.Increment(ref resetCount);
             FaultAtReset();
+            RcAtReset();
             string cause = "software";
             IPeripheral wd;
             if(machine.TryGetByName("sysbus.watchdog", out wd))
@@ -1901,7 +1903,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             var p = cpu == null ? null : cpu.GetType().GetProperty("UpdateContextOnLoadAndStore");
             if(p == null) { fwCtxOk = false; return; }
             if(on) { if(fwCtxWas == null) fwCtxWas = p.GetValue(cpu); p.SetValue(cpu, true); fwCtxOk = true; }
-            else if(fwCtxWas != null) { p.SetValue(cpu, fwCtxWas); fwCtxWas = null; }
+            else if(fwCtxWas != null) { p.SetValue(cpu, rcCtxOn ? true : fwCtxWas); fwCtxWas = null; }
         }
 
         private void InstallWatch()
@@ -2112,6 +2114,218 @@ namespace Antmicro.Renode.Peripherals.SPI
                     if(isW) { InstallWatch(); SetCtx(true); }
                     res = "ok " + NowUs();
                 } }
+                catch(Exception e) { res = "err " + e.Message; }
+                done.Set();
+            });
+            done.Wait(30000);
+            return res ?? "err not armed (no synced state within 30 s)";
+        }
+
+        // ---- ram.cut (2026-12-08, tb for T-A3-62; shape agreed with tb) ----
+        // An MCU reset that keeps RAM (the watchdog's, as reset.wdt) at the after_writes-th image store into [from, to):
+        // drop false: once that store has completed (its instruction done, the bytes in RAM: the emulator has no cache
+        // or write buffer in front of RAM); drop true: the range is read when the watch sees the store (before the
+        // access) and put back when its instruction has completed, before the core halts: it never stays in RAM. One store instruction is one write (an STRD once); the
+        // core is halted from the cut until the reset. Kept over MCU resets until it fires; a power cycle ends it.
+        private readonly object rcSync = new object();
+        private string rcState = "none";        // none, armed, fired, dropped
+        private ulong rcFrom, rcTo, rcPendingPc, rcHookPc, rcFiredUs, rcLastAddr, rcLastValue, rcLastPc;
+        private int rcAfter, rcSeen, rcLastSize, rcResetsKept;
+        private bool rcDrop, rcLastMade, rcHalted, rcCtxOn;
+        private object rcCtxWas;
+        private byte[] rcOld;
+        private ulong rcOldAddr;
+        private Delegate rcHookDel;
+        private readonly List<Tuple<ulong, Antmicro.Renode.Peripherals.Bus.BusHookDelegate>> rcHooks = new List<Tuple<ulong, Antmicro.Renode.Peripherals.Bus.BusHookDelegate>>();
+
+        private void RcCtx(bool on)
+        {
+            var cpu = Core();
+            var p = cpu == null ? null : cpu.GetType().GetProperty("UpdateContextOnLoadAndStore");
+            if(p == null) return;
+            if(on) { if(rcCtxWas == null) rcCtxWas = p.GetValue(cpu); p.SetValue(cpu, true); rcCtxOn = true; }
+            else if(rcCtxWas != null) { p.SetValue(cpu, faultOnWrite && fwCtxWas != null ? true : rcCtxWas); rcCtxWas = null; rcCtxOn = false; }
+        }
+
+        private void RcInstall()
+        {
+            RcRemove();
+            var bus = machine.SystemBus;
+            var widths = new[] { Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth.Byte, Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth.Word,
+                                 Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth.DoubleWord, Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth.QuadWord };
+            foreach(var width in widths)
+            {
+                ulong step = (ulong)(int)width;
+                for(ulong a = rcFrom; a < rcTo; a++)
+                {
+                    if(a % step != 0 && width != Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth.Byte) continue;
+                    Antmicro.Renode.Peripherals.Bus.BusHookDelegate h = (c, ad, wd, v) => RcWrite(ad, wd, v);
+                    bus.AddWatchpointHook(a, width, Antmicro.Renode.Peripherals.Bus.Access.Write, h);
+                    rcHooks.Add(Tuple.Create(a, h));
+                }
+            }
+        }
+
+        private void RcRemove()
+        {
+            foreach(var t in rcHooks) machine.SystemBus.RemoveWatchpointHook(t.Item1, t.Item2);
+            rcHooks.Clear();
+        }
+
+        private void RcRemoveHook()
+        {
+            if(rcHookPc == 0 || rcHookDel == null) { rcHookPc = 0; return; }
+            var cpu = Core();
+            var rm = cpu == null ? null : cpu.GetType().GetMethod("RemoveHook", new[] { typeof(ulong), rcHookDel.GetType() });
+            if(rm != null) rm.Invoke(cpu, new object[] { rcHookPc, rcHookDel });
+            rcHookPc = 0;
+        }
+
+        private void RcWrite(ulong a, Antmicro.Renode.Peripherals.Bus.SysbusAccessWidth wd, ulong v)
+        {
+            string ev = null;
+            try
+            {
+                lock(rcSync)
+                {
+                    if(rcState != "armed" || a < rcFrom || a >= rcTo) return;
+                    var cpu = Core();
+                    ulong pc = (ulong)cpu.PC;
+                    if(rcPendingPc != 0 && pc == rcPendingPc)
+                    {
+                        // the same store again (Renode's retry) or its other half (an STRD reaches the bus as two
+                        // 32-bit accesses): last_write covers both
+                        if(a >= rcLastAddr) rcLastSize = Math.Max(rcLastSize, (int)(a - rcLastAddr) + (int)wd);
+                        return;
+                    }
+                    rcSeen++;
+                    rcLastAddr = a; rcLastSize = (int)wd; rcLastValue = v; rcLastPc = pc;
+                    // drop: the bytes this store covers as they are now (the watch runs before the access); put back
+                    // at the next instruction, before the core halts, so the store never reaches the kept RAM
+                    // (the whole range: the store's other half, if any, comes after this watch call)
+                    if(rcSeen == rcAfter && rcDrop) { rcOld = machine.SystemBus.ReadBytes(rcFrom, (int)(rcTo - rcFrom)); rcOldAddr = rcFrom; }
+                    RcNextPc(pc);
+                }
+            }
+            catch(Exception e) { lock(rcSync) rcState = "error: " + e.Message.Replace("\"", "'"); }
+            finally { if(ev != null) lock(sync) { if(tracing) Send("ev " + Event(ev)); } }
+        }
+
+        private void RcNextPc(ulong pc)
+        {
+            var cpu = Core();
+            var add = cpu.GetType().GetMethod("AddHook");
+            if(add == null) return;
+            RcRemoveHook();
+            int len = (machine.SystemBus.ReadWord(pc) >> 11) >= 0x1D ? 4 : 2;
+            if(rcHookDel == null)
+                rcHookDel = Delegate.CreateDelegate(add.GetParameters()[1].ParameterType, this,
+                                                    GetType().GetMethod("RcOnNextPc", BindingFlags.Instance | BindingFlags.NonPublic));
+            rcPendingPc = pc; rcHookPc = pc + (ulong)len;
+            add.Invoke(cpu, new object[] { rcHookPc, rcHookDel });
+        }
+
+        private void RcOnNextPc(Antmicro.Renode.Peripherals.CPU.ICpuSupportingGdb c, ulong pc)
+        {
+            string ev = null;
+            try
+            {
+                lock(rcSync)
+                {
+                    RcRemoveHook();
+                    rcPendingPc = 0;
+                    if(rcState != "armed" || rcSeen < rcAfter) return;
+                    // the store has completed: its bytes are in RAM (drop: put back as they were)
+                    if(rcOld != null) { machine.SystemBus.WriteBytes(rcOld, rcOldAddr); rcOld = null; rcLastMade = false; }
+                    else rcLastMade = true;
+                    Core().IsHalted = true;
+                    ev = RcFire();
+                }
+            }
+            catch(Exception e) { lock(rcSync) rcState = "error: " + e.Message.Replace("\"", "'"); }
+            if(ev != null) lock(sync) { if(tracing) Send("ev " + Event(ev)); }
+        }
+
+        // under rcSync, the core halted: the reset at the next synced state
+        private string RcFire()
+        {
+            rcState = "fired"; rcFiredUs = NowUs(); rcHalted = true;
+            machine.LocalTimeSource.ExecuteInNearestSyncedState(ts =>
+            {
+                lock(rcSync) { RcRemove(); RcRemoveHook(); RcCtx(false); }
+                WatchdogReset();
+            });
+            return string.Format(CultureInfo.InvariantCulture, "\"kind\": \"ram_cut\", \"address\": \"0x{0:X8}\", \"size\": {1}, \"made\": {2}",
+                                 rcLastAddr, rcLastSize, rcLastMade ? "true" : "false");
+        }
+
+        // OnMachineReset: the core the cut halted runs again; an armed cut is kept and watched again from the boot
+        private void RcAtReset()
+        {
+            lock(rcSync)
+            {
+                if(rcHalted) { foreach(var cpu in machine.SystemBus.GetCPUs()) cpu.IsHalted = false; rcHalted = false; }
+                RcRemoveHook();
+                rcPendingPc = 0;
+                if(rcState == "armed") rcResetsKept++;
+            }
+        }
+
+        private void RcOnBoot()
+        {
+            lock(rcSync) { if(rcState == "armed") { RcInstall(); RcCtx(true); } }
+        }
+
+        private string RcRecord()
+        {
+            lock(rcSync)
+            {
+                return string.Format(CultureInfo.InvariantCulture,
+                    "{{\"state\": \"{0}\", \"from\": \"0x{1:X8}\", \"to\": \"0x{2:X8}\", \"after_writes\": {3}, \"drop\": {4}, \"writes_seen\": {5}, \"fired_at_us\": {6}, \"resets_kept\": {7}, \"last_write\": {8}}}",
+                    rcState, rcFrom, rcTo, rcAfter, rcDrop ? "true" : "false", rcSeen, rcState == "fired" ? rcFiredUs.ToString(CultureInfo.InvariantCulture) : "null",
+                    rcResetsKept, rcSeen == 0 ? "null" : string.Format(CultureInfo.InvariantCulture,
+                        "{{\"address\": \"0x{0:X8}\", \"size\": {1}, \"value\": \"0x{2:X}\", \"pc\": \"0x{3:X8}\", \"made\": {4}}}",
+                        rcLastAddr, rcLastSize, rcLastValue, rcLastPc, rcState == "fired" ? (rcLastMade ? "true" : "false") : "true"));
+            }
+        }
+
+        // ramcut arm <from> <to> <after_writes> <0|1> | read | clear
+        private string RamCutCommand(string[] w)
+        {
+            if(w.Length >= 2 && w[1] == "read") return "ok " + RcRecord();
+            if(w.Length >= 2 && w[1] == "clear")
+            {
+                string was = null;
+                var done0 = new ManualResetEventSlim(false);
+                machine.LocalTimeSource.ExecuteInNearestSyncedState(ts =>
+                {
+                    lock(rcSync) { was = rcState; RcRemove(); RcRemoveHook(); RcCtx(false); rcPendingPc = 0; if(rcState == "armed") rcState = "none"; }
+                    done0.Set();
+                });
+                done0.Wait(30000);
+                return "ok " + (was ?? "none");
+            }
+            if(w.Length != 6 || w[1] != "arm") return "err usage: ramcut arm <from> <to> <after_writes> <drop 0|1> | read | clear";
+            ulong from, to; int after;
+            try { from = Convert.ToUInt64(w[2], 16); to = Convert.ToUInt64(w[3], 16); after = int.Parse(w[4], CultureInfo.InvariantCulture); }
+            catch(Exception e) { return "err " + e.Message; }
+            if(PowerOff) return "err the supply is cut";
+            string res = null;
+            var done = new ManualResetEventSlim(false);
+            machine.LocalTimeSource.ExecuteInNearestSyncedState(ts =>
+            {
+                try
+                {
+                    lock(rcSync)
+                    {
+                        RcRemove(); RcRemoveHook();
+                        rcFrom = from; rcTo = to; rcAfter = after; rcDrop = w[5] == "1";
+                        rcSeen = 0; rcPendingPc = 0; rcFiredUs = 0; rcResetsKept = 0; rcLastAddr = rcLastValue = rcLastPc = 0; rcLastSize = 0; rcLastMade = false;
+                        rcState = "armed";
+                        RcInstall(); RcCtx(true);
+                        res = "ok " + NowUs();
+                    }
+                }
                 catch(Exception e) { res = "err " + e.Message; }
                 done.Set();
             });
@@ -2365,6 +2579,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     case "time": return "time " + NowUs();
                     case "insn": return "ok " + NowUs() + " " + Instructions();   // insn.count (diagnostics only)
                     case "fault": return FaultCommand(w);
+                    case "ramcut": return RamCutCommand(w);
                     case "ft": return FlashTiming(w);
                     case "sockwrites":     // sock.log writes: "sockwrites 0|1"
                     {

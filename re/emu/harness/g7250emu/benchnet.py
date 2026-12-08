@@ -99,7 +99,7 @@ HOST0_FIXED = (1024, 7250)
 NO_FIXED = os.environ.get("G7250_NO_FIXED_PORTS") == "1"
 # power.cut, flash.fault and cpu.fault {clear: true}: offered always since 2026-11-28 (tb's request, format
 # v1.11 to come), and named in the endpoint's fixture_options
-CLEAR_OPS = ("power.cut", "flash.fault", "cpu.fault")
+CLEAR_OPS = ("power.cut", "flash.fault", "cpu.fault", "ram.cut")
 FIXTURE_OPTIONS = {op: ["clear"] for op in CLEAR_OPS + ("sensor.raw", "fpga.rx", "sensor.set")}
 # sensor.set takes raw (tb ee60839: the bench sends {name, raw} where fixture_options lists "raw", converting with the
 # endpoint's sensor_conv {name: [scale, offset]}). No sensor_conv is given: no run's calibration set has one yet (P-SEN-1
@@ -1002,7 +1002,9 @@ class FixtureServer:
                # B11.10 (2026-12-06, the format's shape): an ICMP port unreachable reported by the CH394
                "icmp.unreach",
                # tb's shapes (2026-12-06, through the coordinator): the RF keying log, first tier (key, tr, tr_lines, rf)
-               "rf.log"] + (
+               "rf.log",
+               # tb's shape (2026-12-08, T-A3-62): an MCU reset that keeps RAM at the n-th image write into a range
+               "ram.cut"] + (
                # log.corrupt: only where the runner knows the ring (G7250_LOG_RING, not in the endpoint)
                ["log.corrupt"] if os.environ.get("G7250_LOG_RING") else []) + (
                # diagnostics only (2026-12-06, the clock-slowdown watch item): the guest's executed instructions
@@ -1191,7 +1193,7 @@ class FixtureServer:
         if op == "sock.log" and args.get("action") in ("read", "stop"):
             self.fx_records.append({"op": op, "boot": self.boot_no, "t_wall": time.time(), "args": args, "answer": rep})
             return
-        if op in ("flash.ecc", "flash.fill", "log.corrupt", "cpu.fault", "ip.conflict", "macraw.fail"):
+        if op in ("flash.ecc", "flash.fill", "log.corrupt", "cpu.fault", "ram.cut", "ip.conflict", "macraw.fail"):
             v = {"op": op, "boot": self.boot_no, "t_wall": time.time(), "args": args, "answer": rep}
             if op == "flash.fill":
                 v["after"] = self.fill_after         # number of flash.log entries before it
@@ -2034,7 +2036,7 @@ class FixtureServer:
                 if not r or not r.startswith("ok "):
                     return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
                 return {"ok": True, "value": {"cleared": r[3:].strip() == "1"}}
-            r = agent.ask("fault clear")
+            r = agent.ask("ramcut clear" if op == "ram.cut" else "fault clear")
             if not r or not r.startswith("ok"):
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
             was = r[3:].strip() or None
@@ -2151,6 +2153,34 @@ class FixtureServer:
             if not r or not r.startswith("ok"):
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
             return {"ok": True, "value": {"seq": seq}}
+        if op == "ram.cut":
+            # {from, to, after_writes?: 1, drop?: false} arms one (tb's shape, 2026-12-08, T-A3-62); {read: true};
+            # {clear: true}. An MCU reset that keeps RAM (the watchdog's) right after the after_writes-th image store
+            # into [from, to) has reached the RAM, or with drop true without that store
+            if args.get("read"):
+                r = agent.ask("ramcut read") if agent else None
+                if not r or not r.startswith("ok "):
+                    return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+                return {"ok": True, "value": json.loads(r[3:])}
+            a, b = args.get("from"), args.get("to")
+            try:
+                a = int(a, 0) if isinstance(a, str) else a
+                b = int(b, 0) if isinstance(b, str) else b
+            except ValueError:
+                a = b = None
+            if set(args) - {"from", "to", "after_writes", "drop"} or not all(isinstance(x, int) and not isinstance(x, bool) for x in (a, b)) \
+                    or not 0x20000000 <= a < b <= 0x40000000 or b - a > 4096:
+                return {"ok": False, "error": "from and to: an address range in kept RAM, from < to (at most 4096 bytes)"}
+            n, drop = args.get("after_writes", 1), args.get("drop", False)
+            if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+                return {"ok": False, "error": "after_writes must be a positive integer"}
+            if not isinstance(drop, bool):
+                return {"ok": False, "error": "drop must be true or false"}
+            r = agent.ask("ramcut arm 0x%08X 0x%08X %d %d" % (a, b, n, 1 if drop else 0)) if agent else None
+            if not r or not r.startswith("ok "):
+                return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+            return {"ok": True, "value": {"from": "0x%08X" % a, "to": "0x%08X" % b, "after_writes": n, "drop": drop,
+                                          "state": "armed", "armed_at_us": int(r.split()[1])}}
         if op == "cpu.fault":
             # {at_us | in_us, mode?: any|thread|handler, exception?, within_us?, faultmask?: 1} arms one;
             # {read: true} gives the record

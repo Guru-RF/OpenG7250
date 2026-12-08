@@ -23,6 +23,7 @@ of the runner itself against firmware-tests/bench/net_test.c:
   T-EMU-38  arp.peer and ip.conflict (format v1.6): answers, announce, defend, CONFLICT, the MAC filter
   T-EMU-78  cpu.fault on_write (before, after, one STRD or two STRs, count) and next_boot (on_write, in_us, kept
             over a reset); in tests/fakebench/cpu-fault.json
+  T-EMU-79  ram.cut: a watchdog reset that keeps RAM after the n-th store into a range reached it, or without it (drop)
 """
 import argparse
 import json
@@ -92,7 +93,7 @@ NOTES = []      # lines for the result's reason, also of a test that passes
 UNDO = []
 # an arm of power.cut, flash.fault or cpu.fault registers its clear (first among the undos, so a cut
 # armed for the next power-on is gone before an undo that power-cycles)
-ARMS = ("power.cut", "flash.fault", "cpu.fault")
+ARMS = ("power.cut", "flash.fault", "cpu.fault", "ram.cut")
 
 
 def undo_push(name, fn, first=False):
@@ -1500,6 +1501,130 @@ def run_test(tid, ep):
                ctl.op("cpu.fault", on_write={"address": W}, mode="thread")]
         out.append(check("refused: on_write with at_us, next_boot with at_us, when not before or after, an address outside RAM, "
                          "size 9, next_boot false, on_write with mode thread",
+                         all(b.get("ok") is False for b in bad), str(bad)))
+        return out
+    if tid == "T-EMU-79":
+        # ram.cut (2026-12-08, tb's shape for T-A3-62): net_test's WORD8B (8 bytes of kept RAM no start writes); Fw
+        # writes it as one STRD or two STRs, Fr reads it with the start count, FR gives RCC_RSR and clears it
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 46))
+
+        def cmd(payload, wait=20.0, again=False):
+            sk.setblocking(False)
+            try:
+                while True:
+                    sk.recv(2048)
+            except OSError:
+                pass
+            sk.settimeout(1.0)
+            t0, sent = time.time(), False
+            while time.time() - t0 < wait:
+                if again or not sent:
+                    sk.sendto(payload, addr(c))
+                    sent = True
+                try:
+                    d = sk.recv(2048)
+                except socket.timeout:
+                    continue
+                if d[:2] == payload[:2]:
+                    return d
+            return None
+
+        def words(d, n):
+            return None if d is None or len(d) < 2 + 4 * n else [int.from_bytes(d[2 + 4 * i:6 + 4 * i], "big") for i in range(n)]
+
+        def rd(wait=60.0):
+            return words(cmd(b"Fr", again=True, wait=wait), 7)
+
+        def wr(m, lo, hi, wait=20.0):
+            return words(cmd(b"Fw" + bytes([m | 2]) + lo.to_bytes(4, "big") + hi.to_bytes(4, "big"), wait=wait), 2)
+
+        def rsr():
+            return words(cmd(b"FR", again=True, wait=30.0), 1)
+
+        def read():
+            return ctl.op("ram.cut", read=True).get("value") or {}
+
+        def after_reset(n0, wait=60.0):
+            t0 = time.time()
+            while time.time() - t0 < wait:
+                r = rd()
+                if r and r[3] != n0:
+                    return r
+                time.sleep(0.5)
+            return None
+
+        out = []
+        r0 = rd()
+        W = r0[6] if r0 else 0x2401F110
+        IWDG = 1 << 26
+        # 1. drop false, after_writes 2, two STRs: the reset after the high half reached the RAM, both halves kept
+        wr(0, 0x11111111, 0x22222222)
+        rsr()
+        n0 = (rd() or [0] * 7)[3]
+        a = ctl.op("ram.cut", **{"from": W, "to": W + 8, "after_writes": 2})
+        wr(1, 0xA1A1A1A1, 0xB1B1B1B1, wait=1.0)
+        r = after_reset(n0)
+        v = read()
+        lw = v.get("last_write") or {}
+        f = rsr()
+        out.append(check("drop false, after_writes 2, two STRs: a watchdog reset that keeps RAM after the second store reached it "
+                         "(both halves new), state fired, writes_seen 2, last_write the high half made, fired_at_us set",
+                         a.get("ok") and r is not None and r[4] == 0xA1A1A1A1 and r[5] == 0xB1B1B1B1 and v.get("state") == "fired"
+                         and v.get("writes_seen") == 2 and lw.get("made") is True and int(lw.get("address", "0"), 16) == W + 4
+                         and isinstance(v.get("fired_at_us"), int) and f is not None and f[0] & IWDG,
+                         "%s %s %s rsr %s" % (a, r, v, [hex(x) for x in f] if f else None)))
+        # 2. drop true, after_writes 2, two STRs: the second store never reaches the RAM
+        n0 = r[3] if r else n0
+        a = ctl.op("ram.cut", **{"from": "0x%08X" % W, "to": "0x%08X" % (W + 8), "after_writes": 2, "drop": True})
+        wr(1, 0xA2A2A2A2, 0xB2B2B2B2, wait=1.0)
+        r = after_reset(n0)
+        v = read()
+        lw = v.get("last_write") or {}
+        rsr()
+        out.append(check("drop true, after_writes 2, two STRs: the first half made, the second never in RAM (the old high half "
+                         "kept), last_write made false",
+                         a.get("ok") and r is not None and r[4] == 0xA2A2A2A2 and r[5] == 0xB1B1B1B1 and v.get("state") == "fired"
+                         and lw.get("made") is False and int(lw.get("address", "0"), 16) == W + 4, "%s %s %s" % (a, r, v)))
+        # 3. drop true, after_writes 1, one STRD: the whole store dropped, one write
+        n0 = r[3] if r else n0
+        a = ctl.op("ram.cut", **{"from": W, "to": W + 8, "drop": True})
+        wr(0, 0xA3A3A3A3, 0xB3B3B3B3, wait=1.0)
+        r = after_reset(n0)
+        v = read()
+        rsr()
+        out.append(check("drop true, one STRD: one write (writes_seen 1), no byte of it in RAM",
+                         a.get("ok") and r is not None and r[4] == 0xA2A2A2A2 and r[5] == 0xB1B1B1B1 and v.get("state") == "fired"
+                         and v.get("writes_seen") == 1, "%s %s %s" % (a, r, v)))
+        # 4. kept over an MCU reset before it fires
+        n0 = r[3] if r else n0
+        a = ctl.op("ram.cut", **{"from": W, "to": W + 8})
+        cmd(b"FX", wait=1.0)
+        r1 = after_reset(n0)
+        v1 = read()
+        n0 = r1[3] if r1 else n0
+        wr(0, 0xA4A4A4A4, 0xB4B4B4B4, wait=1.0)
+        r = after_reset(n0)
+        v = read()
+        rsr()
+        out.append(check("an arm is kept over an MCU reset (armed, resets_kept 1), then fires at the write",
+                         a.get("ok") and v1.get("state") == "armed" and v1.get("resets_kept") == 1 and r is not None
+                         and r[4] == 0xA4A4A4A4 and v.get("state") == "fired", "%s %s %s" % (a, v1, v)))
+        # 5. a clear ends it: the write answered, no reset
+        n0 = r[3] if r else n0
+        a = ctl.op("ram.cut", **{"from": W, "to": W + 8})
+        cl = ctl.op("ram.cut", clear=True)
+        w5 = wr(0, 0xA5A5A5A5, 0xB5B5B5B5)
+        r = rd()
+        out.append(check("a clear: {cleared: true, state_before: armed}; the write answered and made, no reset",
+                         a.get("ok") and (cl.get("value") or {}) == {"cleared": True, "state_before": "armed"} and w5 is not None
+                         and r is not None and r[3] == n0 and r[4] == 0xA5A5A5A5, "%s %s %s" % (a, cl, r)))
+        # 6. refusals
+        bad = [ctl.op("ram.cut", **{"from": W + 8, "to": W}), ctl.op("ram.cut", **{"from": 0x08000000, "to": 0x08000008}),
+               ctl.op("ram.cut", **{"from": W, "to": W + 8, "after_writes": 0}),
+               ctl.op("ram.cut", **{"from": W, "to": W + 8, "drop": "yes"}), ctl.op("ram.cut", clear=False)]
+        out.append(check("refused: from >= to, outside RAM, after_writes 0, drop not a bool, clear false",
                          all(b.get("ok") is False for b in bad), str(bad)))
         return out
     if tid == "T-EMU-30":

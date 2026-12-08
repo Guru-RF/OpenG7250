@@ -168,11 +168,13 @@ static void wr16(uint16_t a, uint8_t bsb, uint16_t v) { uint8_t b[2] = { (uint8_
  *   FF        the kept record of the last fault (the handler keeps it, then resets by SYSRESETREQ)
  *             -> count, CFSR, HFSR, IPSR at entry, stacked PC, stacked IPSR, EXC_RETURN, the fault's mark, BFAR,
  *             the kept word (WORD8, below) low and high as the handler found it
- *   Fw m l h  WORD8 = h << 32 | l (l, h four bytes each, big-endian): m 0 one STRD, m 1 two STRs (low, then high)
- *             (T-EMU-78: cpu.fault on_write) -> WORD8 low, high before the write
- *   Fr        WORD8 -> low, high, its address, the number of starts
+ *   Fw m l h  WORD8 = h << 32 | l (l, h four bytes each, big-endian): m bit 0 clear one STRD, set two STRs (low,
+ *             then high); m bit 1 set: WORD8B instead (T-EMU-78: cpu.fault on_write; T-EMU-79: ram.cut)
+ *             -> the word's low, high before the write
+ *   Fr        WORD8 -> low, high, its address, the number of starts, WORD8B low, high, its address
  * WORD8: 8 bytes of kept RAM at 0x2401F100 that every start clears first (one STRD of 0, in early_hook, as a
- * product's boot stage clears its commanded-reset word); the starts are counted at 0x2401F108.
+ * product's boot stage clears its commanded-reset word); the starts are counted at 0x2401F108. WORD8B: 8 bytes of kept
+ * RAM at 0x2401F110 that no start writes.
  * Except FC the code runs from flash: an erase stalls it until the erase ends. */
 #define FLASHC 0x52002000u
 #define F_KEYR REG(FLASHC + 0x004)
@@ -198,6 +200,7 @@ static uint32_t flash_wait(void)
 
 /* the first code of a start: a read of word 9 of sector 7 (a torn word of a power cut) */
 #define WORD8 0x2401F100u
+#define WORD8B 0x2401F110u
 void early_hook(void)
 {
     KEEP(8) = W32(S7 + 32u * 9u);
@@ -308,18 +311,20 @@ static uint16_t command(uint8_t *d, uint16_t len)
 {
     if(d[1] == 'w' && len >= 11)
     {
-        uint32_t lo = get_be(&d[3]), hi = get_be(&d[7]), o0 = W32(WORD8), o1 = W32(WORD8 + 4u);
-        if(d[2] == 0)
-            __asm volatile ("strd %1, %2, [%0]\n" : : "r"(WORD8), "r"(lo), "r"(hi) : "memory");
+        uint32_t w = (d[2] & 2u) ? WORD8B : WORD8;
+        uint32_t lo = get_be(&d[3]), hi = get_be(&d[7]), o0 = W32(w), o1 = W32(w + 4u);
+        if((d[2] & 1u) == 0)
+            __asm volatile ("strd %1, %2, [%0]\n" : : "r"(w), "r"(lo), "r"(hi) : "memory");
         else
-            __asm volatile ("str %1, [%0]\n str %2, [%0, #4]\n" : : "r"(WORD8), "r"(lo), "r"(hi) : "memory");
+            __asm volatile ("str %1, [%0]\n str %2, [%0, #4]\n" : : "r"(w), "r"(lo), "r"(hi) : "memory");
         put_be(&d[2], o0); put_be(&d[6], o1);
         return 10;
     }
     if(d[1] == 'r')
     {
         put_be(&d[2], W32(WORD8)); put_be(&d[6], W32(WORD8 + 4u)); put_be(&d[10], WORD8); put_be(&d[14], W32(WORD8 + 8u));
-        return 18;
+        put_be(&d[18], W32(WORD8B)); put_be(&d[22], W32(WORD8B + 4u)); put_be(&d[26], WORD8B);
+        return 30;
     }
     if(d[1] == 'c')
     {

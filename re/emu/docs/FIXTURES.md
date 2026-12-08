@@ -616,6 +616,28 @@ answers "fixture not offered: <name>".
   line's end, so it can follow events with a later t_us. Not yet: keyed_timeout and ptt_edge (once an armed image
   runs); rx_att. A power cycle ends the log. T-EMU-73, T-EMU-76, T-EMU-77.
 
+## `ram.cut`
+
+- Arguments: `from`, `to` (a range [from, to) in RAM, integers or hex strings, from < to, at most 4096 bytes);
+  `after_writes` (integer >= 1, default 1); `drop` (bool, default false); or `{read: true}`; or `{clear: true}`.
+- Answer: arm `{from, to, after_writes, drop, state: "armed", armed_at_us}`; read `{state (none, armed or fired),
+  from, to, after_writes, drop, writes_seen, fired_at_us, resets_kept, last_write {address, size, value, pc, made}}`
+  (last_write null before the first write); clear `{cleared, state_before}`.
+- Refusals: "from and to: an address range in kept RAM, from < to (at most 4096 bytes)"; "after_writes must be a
+  positive integer"; "drop must be true or false"; "clear must be true and alone"; "emulator not ready".
+- Options: `clear` (ends an armed cut; nothing armed is no error).
+- Limits: Limit: tb's shape (2026-12-08, T-A3-62). The cut is an MCU reset that keeps RAM, the watchdog's (as
+  reset.wdt; the image reads the watchdog as its reset cause), at the after_writes-th image store into the range. drop false: the reset comes after
+  that store has reached the kept RAM (its instruction has completed; the emulator has no cache or write buffer in
+  front of RAM, so a made store is in RAM). drop true: it never reaches it (the emulator reads the range when its
+  write watch sees the store, lets the store complete, puts the range back before any other instruction runs and
+  halts the core there). The core is halted from the cut until the reset. fired_at_us is on hw.trace's clock; a
+  hw.trace event `{kind: "ram_cut", address, size, made}`. One store instruction is one write (an STRD once, two
+  STRs twice). The cut falls between the image's stores: one store is never torn inside itself. Writes by DMA are not
+  counted. ECC errors of kept RAM stay not modelled. An arm not fired is kept over MCU resets (resets_kept counts
+  them) and watched again from each boot; a power cycle ends it (RAM is lost there anyway). The bench clears every
+  arm it set at each case's end. T-EMU-79.
+
 ## `log.corrupt`
 
 - Arguments: `seq` (integer >= 0, an entry number of the kept log ring).
