@@ -2019,6 +2019,14 @@ relay of A3.9.
    not keyed" (Table A3-2) MUST NOT be above `P_rf_off`, and `t_blank` MUST be shorter than
    `t_reset_wait`, so that RF that stops a relay from moving is always a fault (HIS-11,
    HIS-12).
+
+   **1b. No forward-power reading.** Where RF gone is judged by `P_rf_off` and the forward-power
+   reading is missing (the sensor lost, no reading at all), RF counts as gone `t_rf_off` after
+   the unkey, P-RF-3's measured bound on the decay to `P_rf_off` (0116); SEND is then released
+   and the sequence goes on. The unkey does not hold to `t_reset_wait`, and the missing reading
+   raises no `RF_NOT_KEYED`. The missing reading is itself a fault as Table A3-2's sensor
+   plausibility row says (`SENSOR_IMPLAUSIBLE`, class 2, within 10 ms of detection, once `tx`
+   bit 4 = 1), not delayed to the end of the unkey.
 2. **Settle.** The radio MUST key only after the settle time `t_settle` has elapsed since the
    last relay change; pending hardware (P-RF-2; HIS-07).
 3. **Bounded wait** (0022 §23, §33, §37). A TX request whose 0→1 edge arrives while an
@@ -4053,8 +4061,9 @@ B11.7 **Overruns.**
   bit [0] cleared, a session end that keeps the counters, B2.7) the counter goes on by one per
   packet sent, with no skip, as B2.7 states: the host learns of the stop from its own command,
   `STREAM_STATUS` or the session end, not from the numbers; samples of a packet left partial at
-  the stop are discarded without a skip. Samples the radio discards itself on a host's command (for
-  example at a DDC0 retune, B6.8, or rate change, B6.5) are handled the same way, packet dropped
+  the stop are discarded without a skip. Samples the radio discards itself on a host's command or in its
+  own key and unkey sequence (for example at a DDC0 retune, B6.8, a rate change, B6.5, or the
+  FPGA write at a key or an unkey, A3.9a item 4) are handled the same way, packet dropped
   and sequence number advanced, but do not set byte 30 bit [0], which marks a loss the radio did
   not intend. There the sequence number MUST advance by at least one; the count of the loss rule
   above is not required, since the host caused the break and the samples lost around it need not
@@ -5153,7 +5162,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B11-14 | Numbered packets 1, 2: unnumbered rule still applies (a PTT edge 5 ms after a packet with PTT 1 is ignored); after 3 the mode is numbered and a duplicate of 2 is discarded and counted; a single packet with number 0 after 3 is discarded (B11.6a). |
 | T-B11-15 | In numbered mode after 1000 a host restarts at 1: packets 1 to 4 are discarded and counted, packet 5 resynchronises (logged, counted) and its PTT 0→1 does not key, a later edge keys under the 10 ms rule; a packet older by more than 2¹⁶ resynchronises at once; a 0→1 edge in a discarded packet never keys (B11.6a). |
 | T-B11-16 | In numbered mode while keyed by PTT, an older packet with PTT 0 is discarded but unkeys (`TX_STATE` reason 1, arm kept); later accepted packets with PTT 1 do not key; an accepted PTT 0 and then 1 keys (B11.6a). |
-| T-B11-17 | While DDC0 runs, a DDC0 retune (High Priority bytes 9–12) and a change between offered rates (DDC-specific bytes 18–19) each either keep the stream contiguous with consecutive sequence numbers, or drop the packet the change falls in and skip the sequence number by at least one; no packet holds samples from both sides of a gap, no packet holds samples of two rates (a rate change keeps samples only when it falls on a packet boundary), and byte 30 bit [0] stays clear throughout. On the emulator with a test signal of known phase per sample, so that a missing sample inside a packet shows and the phase step per sample shows the rate, and on the reference model; 100 retunes and 10 rate changes (B11.7, B6.5, B6.8). |
+| T-B11-17 | While DDC0 runs, a DDC0 retune (High Priority bytes 9–12) and a change between offered rates (DDC-specific bytes 18–19) each either keep the stream contiguous with consecutive sequence numbers, or drop the packet the change falls in and skip the sequence number by at least one; no packet holds samples from both sides of a gap, no packet holds samples of two rates (a rate change keeps samples only when it falls on a packet boundary), and byte 30 bit [0] stays clear throughout; where the TX path runs, the same over 100 keys and unkeys. On the emulator with a test signal of known phase per sample, so that a missing sample inside a packet shows and the phase step per sample shows the rate, and on the reference model; 100 retunes and 10 rate changes (B11.7, B6.5, B6.8). |
 
 ---
 

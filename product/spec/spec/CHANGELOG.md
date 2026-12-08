@@ -7,6 +7,12 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- A3.9a item 1b: with RF gone judged by `P_rf_off` and no forward-power reading, RF counts as
+  gone `t_rf_off` after the unkey (0116's measured decay bound), SEND is released, no hold to
+  `t_reset_wait` and no `RF_NOT_KEYED`; the missing reading faults at once as Table A3-2 says.
+  B11.7 and T-B11-17: samples lost to the FPGA write at a key or unkey are the radio's own
+  planned discard, skipped without byte 30 bit [0] (fw-m2's review of the unkey path)
+  (2026-12-08).
 - B11.7: a loss of unknown length (a late sample-ready read, HIS 80 F4-Q6) may be counted by
   estimate, the time since the last read over the nominal sample period, rounded up; the skip is
   at least one packet and byte 30 bit [0] is set (fw-m2's review of the DRDY detector)
