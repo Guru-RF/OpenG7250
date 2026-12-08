@@ -15,6 +15,7 @@ mod p2;
 mod mgmt_init;
 mod nv;
 mod once;
+mod pa_dac;
 mod rx;
 mod telemetry;
 mod update;
@@ -157,13 +158,12 @@ fn clock_config() -> embassy_stm32::Config {
     // configuration and no other. PWR_CR3 is write-once per power-on: if the vendor bootloader
     // already wrote it, this write has no effect (the boot stage reports the value it found).
     c.rcc.supply_config = SupplyConfig::SMPSExternalLDO(SMPSSupplyVoltage::V2_5);
-    // A measurement build drives SPI1 for RF_PATH_TEST (0125 (a); rf_path.rs). With no PLL its
-    // kernel clock is per_ck, the HSI.
-    #[cfg(feature = "measurement")]
-    {
-        c.rcc.mux.persel = mux::Persel::HSI;
-        c.rcc.mux.spi123sel = mux::Saisel::PER;
-    }
+    // SPI1, SPI2 and SPI3 share one kernel clock: with no PLL it is per_ck, the HSI. SPI2 is the
+    // PA DAC's (pa_dac.rs, M4 S2-3; in every build, used only from a key sequence's RF step), and a
+    // measurement build drives SPI1 for RF_PATH_TEST (0125 (a); rf_path.rs). Only the clock mux:
+    // no SPI is enabled here.
+    c.rcc.mux.persel = mux::Persel::HSI;
+    c.rcc.mux.spi123sel = mux::Saisel::PER;
     c
 }
 
@@ -322,6 +322,8 @@ async fn main(spawner: Spawner) {
     // RF_PATH_TEST's outputs (0125 (a)), measurement builds only: SPI1 and chain A's latch.
     #[cfg(feature = "measurement")]
     rf_path::install(p.SPI1, p.PG11, p.PD7);
+    // The PA DAC's SPI2 and pins, kept for its first write (M4 S2-3); nothing moves until then.
+    pa_dac::install(p.SPI2, p.PB13, p.PB15, p.PB12);
     spawner.spawn(net::run(pins, id, mgmt, tx, log).unwrap());
     // From here the console no longer blocks: lines go into a ring that the net loop and this
     // task pump into the USART FIFO (0054: a blocking line costs about 5 ms).

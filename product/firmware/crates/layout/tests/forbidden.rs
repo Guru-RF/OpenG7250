@@ -223,8 +223,41 @@ fn rf_ports_and_rf_peripherals_are_named_only_by_the_safe_state() {
     assert!(gated("mod rf_path;"), "main.rs declares rf_path behind the feature measurement");
     assert!(gated("rf_path::install(p.SPI1, p.PG11, p.PD7);"), "main.rs installs rf_path behind the feature measurement");
     const MEASUREMENT_INSTALL: &str = "rf_path::install(p.SPI1, p.PG11, p.PD7);";
+    // The second exception (M4 S2-3; [HIS] HIS 85 "SPI2", gate review 17): the PA DAC's SPI2, in
+    // every build. SPI2 may be named only in board/app/src/pa_dac.rs, which main.rs hands SPI2,
+    // PB13 (SCK), PB15 (MOSI) and PB12 (LD) on its one install line, and nothing else. pa_dac.rs
+    // names no RF port, no other RF peripheral, and never PB14 (the safe state's RESET;
+    // rf_pins_move_only_through_the_safe_state_and_rf_path_s_fixed_functions).
+    const PA_DAC_INSTALL: &str = "pa_dac::install(p.SPI2, p.PB13, p.PB15, p.PB12);";
+    assert_eq!(main_rs.lines().filter(|l| l.trim() == PA_DAC_INSTALL).count(), 1, "main.rs installs pa_dac once");
+    assert!(main_rs.lines().any(|l| l.trim() == "mod pa_dac;"), "main.rs declares pa_dac");
     for (f, code) in code_lines() {
         let path = f.to_string_lossy();
+        if path.ends_with("board/app/src/pa_dac.rs") || (path.ends_with("board/app/src/main.rs") && code.trim() == PA_DAC_INSTALL) {
+            for p in PORTS {
+                assert!(!code.contains(p), "{} names an RF port: {code}", f.display());
+            }
+            for p in PERIPHERALS.iter().filter(|p| **p != "SPI2") {
+                let hit = code.match_indices(p).any(|(i, _)| !code[i + p.len()..].starts_with(|c: char| c.is_ascii_digit()));
+                assert!(!hit, "{} uses an RF peripheral other than SPI2: {code}", f.display());
+            }
+            for (i, _) in code.match_indices("peripherals::") {
+                let rest: String = code[i + 13..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+                assert!(rest.is_empty() || ["SPI2", "PB12", "PB13", "PB15"].contains(&rest.as_str()), "{} takes {rest}: {code}", f.display());
+            }
+            for (i, _) in code.match_indices("p.P") {
+                let rest: String = code[i + 2..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+                assert!(["PB12", "PB13", "PB15"].contains(&rest.as_str()), "{} claims pin {rest}: {code}", f.display());
+            }
+            for (i, _) in code.match_indices("p.SPI") {
+                let rest: String = code[i + 2..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+                assert_eq!(rest, "SPI2", "{} claims {rest}: {code}", f.display());
+            }
+            for w in ["PB14", "PA_DAC_RESET", "(B, 14)", "safe::"] {
+                assert!(!code.contains(w), "pa_dac.rs names {w}: {code}");
+            }
+            continue;
+        }
         if path.ends_with("board/app/src/rf_path.rs") || (path.ends_with("board/app/src/main.rs") && code.trim() == MEASUREMENT_INSTALL) {
             // Narrow: SPI1 and the pins HIS 85 gives it, nothing else. No RF port by name (the
             // pins come from safe_state), no other RF peripheral, and the embassy singletons of

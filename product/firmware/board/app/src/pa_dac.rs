@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 ON8ST
+//! The PA bias and drive DAC on SPI2 ([HIS] HIS 85 "SPI2", his/next 5c3fc6ce, gate review 17;
+//! M4 S2-3). The only module that names SPI2 and its pins: SCK PB13 and MOSI PB15 (transmit-only,
+//! mode 0) and the load strobe LD PB12 (idle low, one high pulse after each two-byte word). The
+//! DAC's RESET, PB14, stays the safe state's (board/common/src/safe.rs): this module never names it,
+//! so it can write a word only while the key sequence has released PB14, and every output reads
+//! VrefL otherwise.
+//!
+//! Nothing moves until the first [`write`]: [`install`] only keeps the peripheral and the pins,
+//! so a build that never writes (every product image while TX is locked: `keyseq::DriveWriter`
+//! writes nothing before a key sequence's RF step) leaves SPI2, PB12, PB13 and PB15 in their reset
+//! state. The word is `g7250_safety::keyseq::pa_dac_word` (host-tested); the timing here is HIS
+//! 85's: SCK at most 6.1 MHz on this link (1 MHz here), LD raised only after the transfer has
+//! ended (TXC, not an empty transmit buffer), high at least 50 ns, low at least 50 ns before the
+//! next word.
+
+use core::cell::RefCell;
+use cortex_m::interrupt::{Mutex, free};
+use embassy_stm32::Peri;
+use embassy_stm32::gpio::{Level, Output, Speed};
+use embassy_stm32::mode::Blocking;
+use embassy_stm32::peripherals;
+use embassy_stm32::spi::{BitOrder, Config, MODE_0, Spi};
+use embassy_stm32::time::Hertz;
+
+/// SPI2's clock: within HIS 85's bound for this link (about 6.1 MHz until the link is measured);
+/// per_ck (HSI, 64 MHz) divided by 64.
+const SPI2_HZ: u32 = 1_000_000;
+
+/// At least 50 ns at 64 MHz (4 cycles), with margin: LD high, and LD low before the next word.
+const LD_CYCLES: u32 = 16;
+
+/// The peripheral and pins, kept unused until the first write.
+struct Parts {
+    spi2: Peri<'static, peripherals::SPI2>,
+    sck: Peri<'static, peripherals::PB13>,
+    mosi: Peri<'static, peripherals::PB15>,
+    ld: Peri<'static, peripherals::PB12>,
+}
+
+/// SPI2 and LD, set up at the first write.
+struct Dac {
+    spi: Spi<'static, Blocking, embassy_stm32::spi::mode::Master>,
+    ld: Output<'static>,
+}
+
+enum State {
+    None,
+    Kept(Parts),
+    Up(Dac),
+}
+
+static DAC: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State::None));
+
+/// Keep SPI2 and its pins for the first write. Moves nothing.
+pub fn install(spi2: Peri<'static, peripherals::SPI2>, sck: Peri<'static, peripherals::PB13>, mosi: Peri<'static, peripherals::PB15>, ld: Peri<'static, peripherals::PB12>) {
+    free(|cs| *DAC.borrow(cs).borrow_mut() = State::Kept(Parts { spi2, sck, mosi, ld }));
+}
+
+/// Set PA DAC output `channel` (1-8) to `code` (0-1023): one word, then one LD pulse. False if the
+/// word is not one `keyseq::pa_dac_word` gives, if nothing was installed, or if the transfer did
+/// not end.
+#[allow(dead_code)] // called by the drive wiring of M4 S2-3, the next commit
+pub fn write(channel: u8, code: u16) -> bool {
+    let Some(word) = g7250_safety::keyseq::pa_dac_word(channel, code) else { return false };
+    free(|cs| {
+        let mut s = DAC.borrow(cs).borrow_mut();
+        // The state goes back as it was, unless it was only kept: then SPI2 and LD come up.
+        *s = match core::mem::replace(&mut *s, State::None) {
+            State::Kept(p) => {
+                // LD low first (its idle level), then SPI2 transmit-only, mode 0, MSB first.
+                let ld = Output::new(p.ld, Level::Low, Speed::Low);
+                let mut c = Config::default();
+                c.mode = MODE_0;
+                c.bit_order = BitOrder::MsbFirst;
+                c.frequency = Hertz(SPI2_HZ);
+                let spi = Spi::new_blocking_txonly(p.spi2, p.sck, p.mosi, c);
+                State::Up(Dac { spi, ld })
+            }
+            other => other,
+        };
+        let State::Up(d) = &mut *s else { return false };
+        if d.spi.blocking_write(&word).is_err() {
+            return false;
+        }
+        // The end of the transfer (TXC), so CLK no longer changes when LD rises.
+        let mut n = 0u32;
+        while !embassy_stm32::pac::SPI2.sr().read().txc() {
+            n += 1;
+            if n >= 100_000 {
+                return false;
+            }
+        }
+        d.ld.set_high();
+        cortex_m::asm::delay(LD_CYCLES);
+        d.ld.set_low();
+        cortex_m::asm::delay(LD_CYCLES);
+        true
+    })
+}

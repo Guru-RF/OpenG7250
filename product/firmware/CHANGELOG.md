@@ -148,7 +148,12 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   SPI1 outside a measurement build's `RF_PATH_TEST`, so `BoardRf` takes the default, which writes
   nothing; chain B waits for P-RF-1 and the HIS chain B bits (918e5ce).
 - The PA DAC word (S2-3, board half, host side): `keyseq::pa_dac_word`, HIS 85's REVERSE-low
-  format with two padding bits (his/next 5c3fc6ce), channels 1-8 only, codes up to 1023.
+  format with two padding bits (his/next 5c3fc6ce), channels 1-8 only, codes up to 1023 (cf6a04f).
+- The PA DAC on SPI2 (S2-3, board half): `board/app/src/pa_dac.rs`, the one module that names
+  SPI2 and its pins (PB13 SCK, PB15 MOSI, PB12 LD), installed in every build and inert until its
+  first write (none in any product image while TX is locked). The SPI1/2/3 kernel clock is per_ck
+  (HSI) in every build now, not only in a measurement build. `crates/layout/tests/forbidden.rs`
+  gets a second exception, for `pa_dac.rs` and its install line only.
 
 ### Management, store and update (M5)
 
