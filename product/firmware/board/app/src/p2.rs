@@ -191,10 +191,10 @@ impl P2 {
     ///
     /// # Safety
     /// `p` is valid for writes and aligned. What it held is overwritten without a drop.
-    pub unsafe fn init_at(p: *mut Self, tx: TxCore, mut regs: RegMap) {
+    pub unsafe fn init_at(p: *mut Self, tx: TxCore, regs: RegMap) {
         use core::ptr::addr_of_mut;
-        // Before any session: DDC0, DUC0, microphone and wideband 9 (run bit clear), Table B8-3.
-        regs.stream_status = g7250_radio::stream::register(9, 9, 9, 9);
+        // STREAM_STATUS before any session (9 in every byte, Table B8-3) is RegMap::new's
+        // (B8-SS-d, host-tested in regmap).
         // SAFETY: the caller's.
         unsafe {
             addr_of_mut!((*p).session).write(Session::new());

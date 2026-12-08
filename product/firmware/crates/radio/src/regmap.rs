@@ -230,7 +230,9 @@ impl RegMap {
     pub fn new(record: [u32; record::LEN]) -> Self {
         RegMap {
             record,
-            stream_status: 0x01, // DDC0 not running, reason 1 "not enabled by the host"
+            // Before any session: DDC0, DUC0, microphone and wideband 9, run bit clear (Table B8-3;
+            // B8-SS-d). The board computes it again at its first update.
+            stream_status: crate::stream::register(9, 9, 9, 9),
             link_status: 0,
             write_status: 0,
             reject_counter: 0,
@@ -633,6 +635,14 @@ mod tests {
 
     fn map() -> RegMap {
         RegMap::new(record::build(&record::Params { fw_version: 0x0001_0001, tx_implemented: false, tx_calibrated: false, rate_384: false, rx_rates: None }))
+    }
+
+    #[test]
+    fn stream_status_before_any_session_is_9_in_every_byte() {
+        // B8-SS-d (Table B8-3): DDC0, DUC0, microphone and wideband each read 9 before a session.
+        let m = map();
+        assert_eq!(m.stream_status, 0x0909_0909);
+        assert_eq!(m.stream_status, crate::stream::register(9, 9, 9, 9));
     }
 
     fn packet(pairs: &[Pair]) -> std::vec::Vec<u8> {
