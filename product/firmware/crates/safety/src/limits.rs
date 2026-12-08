@@ -1382,4 +1382,35 @@ mod tests {
         let l = Limits::new(Thresholds::PENDING);
         assert!(!l.warn_active() && !l.reduce_active());
     }
+
+    #[test]
+    fn t3_unkeyed_inhibits_without_a_trip_t4_unkeyed_is_one_trip_one_keyed_sample_over_both_is_one_trip_and_11_v_at_start_inhibits_nothing_t_a3_68() {
+        // T-A3-68 in its title's order (Table A3-2; 0107), on the evaluator the key path feeds
+        // (LIMIT_INHIBIT and TRIP_COUNT are its inhibit() and trips(), Table B8-2), with
+        // simulated P-PWR-2 values (T1-T4 60, 70, 80, 90 °C; supply 11.73-15.87 V, UNKEY 10.5 V).
+        assert_eq!(id::PA_TEMP, 3, "LIMIT_INHIBIT bit 3 is the PA temperature row");
+        // T3 crossed while unkeyed: LIMIT_INHIBIT bit 3, TRIP_COUNT unchanged.
+        let mut l = temp_only();
+        l.step(&temp(0, false, 20_000));
+        assert_eq!(l.step(&temp(1, false, 80_000)).unkey, None);
+        assert_eq!((l.inhibit(), l.trips(), l.limit_status() >> 16), (1 << 3, 0, 0), "T3 unkeyed: inhibit only");
+        // T4 while unkeyed: TRIP_COUNT + 1 (a FAULT counts keyed or not).
+        let o = l.step(&temp(2, false, 90_000));
+        assert_eq!((o.fault, l.trips()), (Some(crate::fault::code::PA_OVERTEMP), 1), "T4 unkeyed: one trip");
+        // One sample from below T3 to at or above T4 while keyed: TRIP_COUNT + 1, the tripped
+        // bit set once.
+        let mut l = temp_only();
+        l.step(&temp(0, true, 20_000));
+        let o = l.step(&temp(1, true, 90_000));
+        assert_eq!((o.unkey, o.fault), (Some(id::PA_TEMP), Some(crate::fault::code::PA_OVERTEMP)));
+        assert_eq!((l.trips(), l.limit_status() >> 16), (1, 1 << id::PA_TEMP), "keyed over T3 and T4 in one sample: one trip, one tripped bit");
+        // The trip unkeyed: the key path's next samples are unkeyed (on_sample sets `keyed` from
+        // its source). Held above T4 there: no second trip.
+        l.step(&temp(2, false, 95_000));
+        assert_eq!((l.trips(), l.limit_status() >> 16), (1, 1 << id::PA_TEMP), "held above T4: no second trip");
+        // A start at 11.0 V supply (under the range, above the lower UNKEY value): no inhibit.
+        let mut l = supply_only();
+        assert_eq!(l.step(&volts(0, false, 11_000)), Outcome::default());
+        assert_eq!((l.inhibit(), l.trips()), (0, 0), "11.0 V at start: no inhibit");
+    }
 }

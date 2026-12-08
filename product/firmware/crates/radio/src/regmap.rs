@@ -1418,4 +1418,91 @@ mod tests {
         assert_eq!(a.pairs.iter().find(|p| p.0 == WRITE_STATUS).map(|p| p.1 & 0xFF), Some(WriteReject::Busy as u32));
         assert_eq!((tx.arm_state_reg(), tx.state()), (before, tx::ArmState::Disarmed), "the arm state unchanged");
     }
+
+    #[test]
+    fn after_a_watchdog_end_and_a_takeover_the_next_owner_finds_table_a3_4_in_force_and_no_ptt_keys_before_pa_enable_t_a3_74() {
+        // T-A3-74, its unkeyed half (A3.6a, Table A3-4), through the board's shared session end
+        // (end_session): the owner sets PA enable, a mode class and a keyed timeout; after a
+        // session end by the watchdog, and after a takeover, the registers read TX_STATE bit 4 = 1
+        // (PA enable cleared), TX_MODE_CLASS 0 and KEYED_TIMEOUT 500 ms, and a PTT edge of the
+        // next owner, armed, before it sets PA enable again asks the keyer for nothing, even with
+        // a key context that says PA enabled. The keyed half (the edge keys once PA enable is set
+        // again) is the key path's test of the same id.
+        #[derive(Default)]
+        struct Counting {
+            keys: u32,
+        }
+        impl g7250_safety::tx::RfActuator for Counting {
+            fn unkey(&mut self) {}
+        }
+        impl Keyer for Counting {
+            fn key(&mut self, _p: &g7250_safety::tx::KeyPermit<'_>) -> bool {
+                self.keys += 1;
+                true
+            }
+            fn cw_element(&mut self, _on: bool) {}
+            fn atu_step(&mut self, _now: u64) -> Option<bool> {
+                None
+            }
+        }
+        let arm_ctx = ArmContext { run: true, level1_active: true, watchdog_ok: true, mode_class_declared: true, ..Default::default() };
+        let key_ctx = KeyContext { freq_in_range: true, rf_path_ready: true, pa_enabled: true, mode_class_declared: true, limit_mw: u32::MAX, ..Default::default() };
+        let ptt = |on: bool| g7250_safety::keypath::Requests { ptt: on, ..Default::default() };
+        for drop in [EndDrop::Reason(tx::DropReason::Watchdog), EndDrop::Takeover] {
+            let mut m = map();
+            let mut tx = TxCore::new(1, &measured_with_atu());
+            let mut path = KeyPath::new();
+            let mut rf = Counting::default();
+            path.set_closed_bands(0);
+            path.set_band_limits([u32::MAX; g7250_safety::keypath::TX_RANGES.len()]);
+            m.watchdog_written = Some(true);
+            // The ended session's settings, none of them the session-start value.
+            path.pa_enable(true, &mut tx, &mut rf);
+            run(&mut m, &mut tx, true, &[(TX_MODE_CLASS, 3), (KEYED_TIMEOUT, 300)]);
+            m.tx_state = path.tx_state();
+            assert_eq!((m.read(TX_STATE, &tx).unwrap() & 0x10, m.read(TX_MODE_CLASS, &tx), m.read(KEYED_TIMEOUT, &tx)), (0, Some(3), Some(300)), "{drop:?}: set before the end");
+            end_session(&mut m, &mut tx, &mut path, drop, &mut rf);
+            assert_eq!(m.read(TX_STATE, &tx).unwrap() & 0x10, 0x10, "{drop:?}: PA enable cleared");
+            assert_eq!(m.read(TX_MODE_CLASS, &tx), Some(0), "{drop:?}");
+            assert_eq!(m.read(KEYED_TIMEOUT, &tx), Some(500), "{drop:?}");
+            // The next owner arms and sends a PTT edge before it sets PA enable again.
+            let v = tx.token() ^ tx::ARM_MAGIC;
+            assert_eq!(tx.write_tx_arm(v, &arm_ctx, &mut rf), tx::ArmOutcome::Armed, "{drop:?}: the next owner's arm");
+            path.on_high_priority(ptt(false), 100, &mut tx, &key_ctx, &mut rf);
+            path.on_high_priority(ptt(true), 110, &mut tx, &key_ctx, &mut rf);
+            assert_eq!((rf.keys, path.keyed()), (0, None), "{drop:?}: no key before PA enable is set again");
+            assert_eq!(path.tx_state() & 0x11, 0x10, "{drop:?}: not keyed, PA enable still cleared");
+        }
+    }
+
+    #[test]
+    fn unkeyed_a_tx_mode_class_write_leaves_tx_state_as_it_was_and_only_another_value_reads_back_changed_t_a3_77() {
+        // T-A3-77, its unkeyed half (A3.9c): unkeyed, a TX_MODE_CLASS write of the value in force
+        // reads back unchanged and leaves TX_STATE as it was; a write of another value reads back
+        // changed, and TX_STATE is still as it was (nothing was keyed, so no unkey reason). The
+        // steps are the board's after a register packet (p2.rs): the write, then the key path's
+        // mode_class_changed when the class reads otherwise, then TX_STATE from the key path.
+        let mut m = map();
+        let mut tx = TxCore::new(1, &MEASURED);
+        let mut path = KeyPath::new();
+        path.set_closed_bands(0);
+        path.pa_enable(true, &mut tx, &mut Rf);
+        m.watchdog_written = Some(true);
+        let write = |m: &mut RegMap, tx: &mut TxCore, path: &mut KeyPath, v: u32| {
+            let before = m.tx_mode_class;
+            let mut c = WriteCtx { from_owner: true, busy: false, tx, rf: &mut Rf, arm: ArmContext::default(), key: KeyContext::default(), path, now: 0 };
+            m.handle(&packet(&[(TX_MODE_CLASS, v)]), &mut c);
+            if m.tx_mode_class != before {
+                assert!(!path.mode_class_changed(tx, &mut Rf), "unkeyed: nothing was keyed");
+            }
+            m.tx_state = path.tx_state();
+        };
+        write(&mut m, &mut tx, &mut path, 2);
+        let state = m.read(TX_STATE, &tx);
+        assert_eq!((m.read(TX_MODE_CLASS, &tx), state.map(|s| s & 1)), (Some(2), Some(0)), "class 2, unkeyed");
+        write(&mut m, &mut tx, &mut path, 2);
+        assert_eq!((m.read(TX_MODE_CLASS, &tx), m.read(TX_STATE, &tx)), (Some(2), state), "the value in force: unchanged, TX_STATE as it was");
+        write(&mut m, &mut tx, &mut path, 3);
+        assert_eq!((m.read(TX_MODE_CLASS, &tx), m.read(TX_STATE, &tx)), (Some(3), state), "another value: reads back changed, TX_STATE as it was");
+    }
 }

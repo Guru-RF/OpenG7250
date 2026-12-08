@@ -200,10 +200,10 @@ impl Relays {
     /// A TX request edge of `source` at `now` that needs the TX state `need` (A3.1b "at every
     /// key"). `fwd_mw`: the forward power read now, if the hardware measures it.
     pub fn edge(&mut self, source: Source, need: PathState, now: u64, fwd_mw: Option<u32>) -> Outcome {
-        if let Some(w) = self.wait {
-            if w.source != source {
-                return Outcome::Refused(Refusal::KeyedByOther);
-            }
+        if let Some(w) = self.wait
+            && w.source != source
+        {
+            return Outcome::Refused(Refusal::KeyedByOther);
         }
         // Item 3a: whatever return to receive was due is not completed; straight to the TX state.
         if self.wait.is_none() {

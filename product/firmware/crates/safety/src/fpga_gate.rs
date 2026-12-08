@@ -53,6 +53,9 @@ pub const CLEARED: Option<BusParams> = None;
 pub const EMULATOR: Option<BusParams> = None;
 
 /// Permission to drive the FPGA bus. Made only by [`permit`].
+// The private field seals the struct against every other module of this crate too, which
+// `#[non_exhaustive]` would not (it only seals it against other crates).
+#[allow(clippy::manual_non_exhaustive)]
 #[derive(Debug)]
 pub struct BusPermit {
     pub params: BusParams,
