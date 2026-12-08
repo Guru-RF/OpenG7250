@@ -1261,8 +1261,7 @@ def t_a1_104(ctx: Ctx):
             ctx.eq("a release build: SET_MEASUREMENT_FLAG answered 16", meas_flag(u, 5_000)[0], 16)
         ctx.part("the measurement build's half: judged on a measurement build")
         return
-    for f in ("pa.detector", "pa.observe"):
-        ctx.need(f)
+    rf = all(f in ctx.endpoint.get("fixtures", []) for f in ("pa.detector", "pa.observe"))
     from .p2 import wait_reachable
     from .t_m3_caps import Load
     from .t_m3_power import at_most
@@ -1280,40 +1279,51 @@ def t_a1_104(ctx: Ctx):
         ctx.eq("a first cap above 5 W (6000 mW): 48", meas_flag(u, 6_000)[0], 48)
         ctx.eq("a first drive cap above 25 (26): 48", meas_flag(u, 5_000, 26)[0], 48)
         ctx.eq("a first cap of 5 W, drive cap 25: 0, in force 5000 mW and 25", meas_flag(u, 5_000, 25), (0, 5_000, 25))
-    ctx.fixture("pa.detector", kind="pep_env")
-    try:
+    if not rf:  # the emulator's measurement image: no RF, so forward power and the drive in force are parts
         with Host(ctx.net) as h:
             o, st, rec = bare_owner(ctx, h, arm=True)
             ctx.eq("the flag set: the arm accepted", None if st is None else st & 0xF, 1)
             ctx.eq("tx bit 4 stays 0 (the record of this session)", rec[0x20] >> 4 & 1, 0)
             with updating(ctx, s, restart_at_end=False) as u:
                 ctx.eq("the flag during a P2 session: 57", meas_flag(u, 5_000)[0], 57)
-            try:
-                with Load(h, 1.0):
-                    o.set(ptt=True)
-                    obs = watch(ctx, o, 0.3)
+            h.stop()
+        ctx.part("keyed: forward power within the cap, the drive in force at or below the drive cap, 0128's 50 MHz "
+                 "at the cap: need pa.detector and pa.observe (no RF here)")
+    else:
+        ctx.fixture("pa.detector", kind="pep_env")
+        try:
+            with Host(ctx.net) as h:
+                o, st, rec = bare_owner(ctx, h, arm=True)
+                ctx.eq("the flag set: the arm accepted", None if st is None else st & 0xF, 1)
+                ctx.eq("tx bit 4 stays 0 (the record of this session)", rec[0x20] >> 4 & 1, 0)
+                with updating(ctx, s, restart_at_end=False) as u:
+                    ctx.eq("the flag during a P2 session: 57", meas_flag(u, 5_000)[0], 57)
+                try:
+                    with Load(h, 1.0):
+                        o.set(ptt=True)
+                        obs = watch(ctx, o, 0.3)
+                        o.set(ptt=False)
+                        o.idle(0.06)
+                        o.set(duc0_hz=F_50)  # 0128: 50 MHz under the flag's cap
+                        o.idle(0.06)
+                        o.set(ptt=True)
+                        obs50 = watch(ctx, o, 0.3)
+                        ts50 = tx_state(h)
+                        o.set(ptt=False)
+                        o.idle(0.06)
+                finally:
                     o.set(ptt=False)
                     o.idle(0.06)
-                    o.set(duc0_hz=F_50)  # 0128: 50 MHz under the flag's cap
-                    o.idle(0.06)
-                    o.set(ptt=True)
-                    obs50 = watch(ctx, o, 0.3)
-                    ts50 = tx_state(h)
-                    o.set(ptt=False)
-                    o.idle(0.06)
-            finally:
-                o.set(ptt=False)
-                o.idle(0.06)
-                h.stop()
-        peps = [x.get("pep_mw") for x in obs if x.get("pep_mw")]
-        ctx.check("keyed under the flag: windows with forward power", len(peps) >= 5, f"{len(peps)} windows")
-        at_most(ctx, "keyed: the highest window PEP within the cap (5 W)", max(peps, default=None), 5_000.0)
-        drives = [x.get("drive") for x in obs if x.get("drive") is not None]
-        ctx.check("no P-PWR-1, the host's drive 255: the drive in force at or below the drive cap 25 (pa.observe)",
-                  bool(drives) and max(drives) <= 25, f"drives {sorted(set(drives))}")
-        keyed_50(ctx, ts50, obs50, rec, 5_000)
-    finally:
-        ctx.fixture("pa.detector", kind="mean")
+                    h.stop()
+            peps = [x.get("pep_mw") for x in obs if x.get("pep_mw")]
+            ctx.check("keyed under the flag: windows with forward power", len(peps) >= 5, f"{len(peps)} windows")
+            at_most(ctx, "keyed: the highest window PEP within the cap (5 W)", max(peps, default=None), 5_000.0)
+            drives = [x.get("drive") for x in obs if x.get("drive") is not None]
+            ctx.check("no P-PWR-1, the host's drive 255: the drive in force at or below the drive cap 25 (pa.observe)",
+                      bool(drives) and max(drives) <= 25, f"drives {sorted(set(drives))}")
+            keyed_50(ctx, ts50, obs50, rec, 5_000)
+        finally:
+            ctx.fixture("pa.detector", kind="mean")
     # the session end cleared the flag (0105); set it again, then RESTART
     with updating(ctx, s, restart_at_end=False) as u:
         from .t_store import get_config
@@ -1330,6 +1340,81 @@ def t_a1_104(ctx: Ctx):
                None if st is None else (st & 0xF, st >> 8 & 0xFF), (0, NOT_CALIBRATED_ARM))
         h.stop()
     ctx.part("a release build answers 16: judged on a release build")
+
+
+PWR5 = (0x0123, 0x00A5, 0x03FF)  # three 10-bit DAC codes for bias channels 2, 7, 8 (P-PWR-5: 3 x u16)
+BIAS_IDX = (1, 6, 7)  # hw.observe pa_dac.ch index = channel - 1
+
+
+def bias_now(ctx) -> tuple | None:
+    """The bias channels 2, 7, 8 from hw.observe pa_dac.ch (the last word latched per channel)."""
+    ch = ((ctx.fixture("hw.observe") or {}).get("pa_dac") or {}).get("ch")
+    return None if not ch or len(ch) < 8 else tuple(ch[i] for i in BIAS_IDX)
+
+
+def keyed_bias(ctx, s: bytes, label: str, want: tuple):
+    """Under the measurement flag: an armed owner, the bias unkeyed (0), keyed by PTT (want), unkeyed again (0)."""
+    from .t_atu import tx_state
+    from .t_update import updating
+    with updating(ctx, s, restart_at_end=False) as u:
+        if not ctx.eq(f"{label}: the measurement flag set (5 W, drive cap 25): 0", meas_flag(u, 5_000, 25)[0], 0):
+            return
+    with Host(ctx.net) as h:
+        o, st, _ = bare_owner(ctx, h, arm=True)
+        try:
+            if not ctx.eq(f"{label}: the flag set: the arm accepted", None if st is None else st & 0xF, 1):
+                return
+            zero = (0, 0, 0)
+            ctx.check(f"{label}: unkeyed, the bias channels at 0 (or never written)",
+                      bias_now(ctx) in (zero, (None, None, None)), f"{bias_now(ctx)}")
+            o.set(ptt=True)
+            o.idle(0.1)
+            ctx.eq(f"{label}: keyed by PTT", (tx_state(h) or 0) & 1, 1)
+            ctx.eq(f"{label}: keyed, the bias channels 2, 7, 8", bias_now(ctx), want)
+            o.set(ptt=False)
+            o.idle(0.1)
+            ctx.eq(f"{label}: unkeyed again, the bias channels at 0", bias_now(ctx), zero)
+        finally:
+            o.set(ptt=False)
+            o.idle(0.06)
+            h.stop()
+
+
+@test("T-A1-106", own_boot=True, whole=True)
+def t_a1_106(ctx: Ctx):
+    """In a measurement build with the flag set (reference model, or the emulator with the measurement image), a
+    calibration set holding only P-PWR-5 gives its DAC codes on bias channels 2, 7 and 8 while keyed and 0 unkeyed;
+    with no P-PWR-5 in the set the codes stay 0 while keyed; a release build with the same set refuses the arm with
+    NOT_CALIBRATED (Annex P "Measurement build"; A1.12; 0105, 0112). The bias read from hw.observe pa_dac.ch. The set in
+    force before is put back."""
+    from .t_update import secret, updating
+    ctx.need("hw.observe")
+    s = secret(ctx)
+    pwr5 = b"".join(c.to_bytes(2, "big") for c in PWR5)
+    with updating(ctx, s, restart_at_end=False) as u:
+        before = cal_read(u)
+    try:
+        with updating(ctx, s, restart_at_end=False) as u:
+            if not ctx.eq("a set holding only P-PWR-5: 0", cal_write(ctx, u, {"P-PWR-5": pwr5}), 0):
+                return
+        if not measurement_build(ctx):
+            with Host(ctx.net) as h:
+                _, st, rec = bare_owner(ctx, h, arm=True)
+                ctx.eq("a release build, the set with only P-PWR-5 (tx bit 4 = 0): the arm refused with NOT_CALIBRATED",
+                       None if st is None else (st & 0xF, st >> 8 & 0xFF), (0, NOT_CALIBRATED_ARM))
+                h.stop()
+            ctx.part("the bias codes keyed and unkeyed: judged on a measurement build")
+            return
+        keyed_bias(ctx, s, "only P-PWR-5 in the set", PWR5)
+        with updating(ctx, s, restart_at_end=False) as u:
+            other = {k: v for k, v in P4_EXAMPLES.items() if k == "P-RF-2"}
+            if not ctx.eq("a set without P-PWR-5 (only P-RF-2): 0", cal_write(ctx, u, other), 0):
+                return
+        keyed_bias(ctx, s, "no P-PWR-5 in the set", (0, 0, 0))
+        ctx.part("a release build with the same set refuses the arm with NOT_CALIBRATED: judged on a release build")
+    finally:
+        with updating(ctx, s, restart_at_end=False) as u:
+            put_back_calibration(ctx, u, before)
 
 
 # ---- 0119, 0120 (accepted 5 Dec 2026): set values against build values; a stored set this build does not accept ----

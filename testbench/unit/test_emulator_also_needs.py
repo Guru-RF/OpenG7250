@@ -18,7 +18,6 @@ CAT = Path(__file__).resolve().parents[1] / "catalogue" / "catalogue.json"
 # A need only one half of the body has; the other half judges without it on purpose.
 HALF = {
     "T-A1-61": "the gate-closed half runs on any firmware; the gate-open half needs the model's installer",
-    "T-A1-104": "the release half runs on any release build; the measurement half needs pa.detector and pa.observe",
     "T-A3-13": "TX locked: the unarmed standby case; sensor.set only on the keyed path",
 }
 

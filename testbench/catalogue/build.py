@@ -613,6 +613,7 @@ NEEDS_ADD = {
     "T-A1-55": ["installer.state", "time.advance", "vendor.install"],
     "T-A1-107": ["build.prf3", "cal.plant", "power.cycle"],
     "T-A1-108": ["cal.plant", "power.cycle"],
+    "T-A1-106": ["hw.observe"],
     "T-A3-64": ["pa.detector", "pa.observe"],
     "T-A3-65": ["power.cycle"],
     "T-A3-66": ["power.cycle"],
