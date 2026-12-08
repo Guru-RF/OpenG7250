@@ -403,6 +403,192 @@ def t_b4_17(ctx):
         ctx.check("repeat after 1 s answered", h.cap_request(retry=False) is not None, "no answer within 0.5 s")
 
 
+CAP_MAGIC = 0x47373235
+
+
+def is_record(d: bytes) -> bool:
+    """A register packet holding the record's first register (cap_magic): a CAP_REQUEST answer or an unasked record
+    (its first part, 0059)."""
+    return any(a == 0 and v == CAP_MAGIC for a, v in parse_regs(d))
+
+
+def is_cap_answer(d: bytes) -> bool:
+    """A CAP_REQUEST answer: the echo of the (CAP_REQUEST, 1) pair first (B4.4 item 1)."""
+    pr = parse_regs(d)
+    return bool(pr) and pr[0] == (CAP_REQUEST, 1)
+
+
+def record_regs(packets) -> dict:
+    """Every record register (address below 0x0100) in the given register packets, parts merged (0059)."""
+    return {a: v for d in packets for a, v in parse_regs(d) if a < 0x0100}
+
+
+def most_in_window(ts: list[float], window: float) -> int:
+    """The most of ts in any span shorter than `window` (s)."""
+    ts, best, j = sorted(ts), 0, 0
+    for i in range(len(ts)):
+        while ts[i] - ts[j] >= window:
+            j += 1
+        best = max(best, i - j + 1)
+    return best
+
+
+@test("T-B4-05")
+def t_b4_05(ctx):
+    """A CAP_REQUEST from host B while host A runs does not disturb A's session or arm (B4; B4.5: a request-only
+    packet is not C&C): B gets the record, A's status packets go on, A stays the owner (its register write is accepted,
+    B's gets NOT_OWNER; discovery says busy); A's arm stays where TX is unlocked, else that half is a part."""
+    from .t_emu_a3 import arm, up
+    with host(ctx) as a, host(ctx) as b:
+        pairs = up(a, mode_class=1)  # PA enable and TX_MODE_CLASS 1: an arm needs both (NO_MODE_CLASS otherwise)
+        unlocked = bool(record_of(pairs).get(0x20, 0) >> 4 & 1)
+        armed = False
+        if unlocked:
+            st = arm(ctx, a, pairs)
+            armed = ctx.check("A armed (TX unlocked here)", st is not None and st[0] == 1, f"{st}")
+        else:
+            ctx.part("A's arm undisturbed by B's CAP_REQUEST: TX locked here (record tx bit 4 = 0), no arm")
+        before = len(a.recv_alive(0.3, PORT_DDC))
+        pr = b.cap_request()
+        ctx.check("B's CAP_REQUEST answered to B with the record", pr is not None and record_of(pr[1:]).get(0) == CAP_MAGIC,
+                  "no answer" if pr is None else f"{len(pr)} pairs")
+        after = len(a.recv_alive(0.5, PORT_DDC))
+        ctx.check("A's status packets go on across B's request (0.3 s before, 0.5 s after)", before >= 3 and after >= 5,
+                  f"{before} before, {after} after")
+        d = b.discover()
+        ctx.eq("A's session still runs (discovery byte 4 = 3, busy)", d[0][4] if d else None, 3)
+        ws_a = write_status(a.write([(KEYED_TIMEOUT, 300)]))
+        ctx.check("A is still the owner (its write accepted, no NOT_OWNER)", not any(r == "NOT_OWNER" for _, _, r in ws_a),
+                  str(ws_a))
+        b.send(PORT_REG, regs([(KEYED_TIMEOUT, 200)]))
+        ws_b = write_status(sum((parse_regs(x) for _, x, _ in b.recv(0.3, PORT_REG)), []))
+        ctx.check("B is not the owner (NOT_OWNER)", any(r == "NOT_OWNER" for _, _, r in ws_b), str(ws_b))
+        if armed:
+            st = value(a.write([(TX_ARM_STATE, 0)]), TX_ARM_STATE)
+            ctx.eq("A's arm stays (TX_ARM_STATE [3:0] = 1)", None if st is None else st & 0xF, 1)
+        idle(a)
+
+
+@test("T-B4-08")
+def t_b4_08(ctx):
+    """The record does not change during a session (B4.7): the unasked record at the session start (its parts merged)
+    equals the owner's CAP_REQUEST answer after a DDC0 retune, a rate change and a register write in the same
+    session."""
+    with host(ctx) as h:
+        h.start()
+        first = record_regs(d for _, d, _ in h.recv(0.3, PORT_REG))
+        if not ctx.check("the unasked record at the session start", first.get(0) == CAP_MAGIC and len(first) == first.get(2),
+                         f"{len(first)} registers, cap_length {first.get(2)}"):
+            idle(h)
+            return
+        h.keepalive(ddc0_hz=7.2e6)
+        h.send(PORT_DDC, ddc_specific(96))
+        h.write([(KEYED_TIMEOUT, 300)])
+        h.recv_alive(0.3)
+        pr = h.cap_request()
+        later = record_of(pr[1:]) if pr else {}
+        ctx.check("the owner's CAP_REQUEST later in the session answered", bool(later), "no answer")
+        diff = sorted(a for a in set(first) | set(later) if first.get(a) != later.get(a))
+        ctx.check("the record is the same as at the session start", bool(later) and not diff,
+                  f"registers that differ: {[hex(a) for a in diff[:8]]}")
+        idle(h)
+
+
+@test("T-B4-14")
+def t_b4_14(ctx):
+    """CAP_REQUESTs from a non-owner source at 10 per second are answered at most once per second; from 20 sources at
+    most 10 answers per second in total (B11.14, B4.4 item 3); requests above that are dropped and counted
+    (cap_rate_drop). The answers' times are the radio's send times (net.log) on the emulator."""
+    from .t_a2 import floor_of, netlog_start, send_times
+    from .t_b5_more import stats_now
+    logged = netlog_start(ctx)
+    drop0 = stats_now(ctx).get("cap_rate_drop", 0)
+    radio_pause(1.1)  # earlier requests' allowance
+    with host(ctx) as h:
+        got, e = [], Elapsed(3.0)
+        while e.more():
+            h.send(PORT_REG, regs([(CAP_REQUEST, 1)]))
+            got += h.recv(min(0.1, e.left()), PORT_REG)
+        ans = [(t, d) for _, d, t in got if is_cap_answer(d)]
+        ctx.check("one source at 10 per second for 3 s: answered", bool(ans), f"{len(ans)} answers")
+        r = send_times(ctx, "one source: at most once per second", ans, h.port, logged)
+        if r:
+            ts, basis = r
+            gaps = [y - x for x, y in zip(ts, ts[1:])]
+            ctx.check("one source: at most one answer per second", all(g >= floor_of(basis, 1.0) for g in gaps),
+                      f"{len(ts)} answers, gaps {[round(g, 3) for g in gaps]} s ({basis})")
+    radio_pause(1.1)
+    hs = []
+    try:
+        for _ in range(20):
+            hs.append(Host(ctx.net))
+        got = {h.port: [] for h in hs}
+        e = Elapsed(2.0)
+        while e.more():
+            for h in hs:
+                h.send(PORT_REG, regs([(CAP_REQUEST, 1)]))
+            for h in hs:
+                got[h.port] += [(t, d) for _, d, t in h.recv(0.004, PORT_REG) if is_cap_answer(d)]
+        for h in hs:
+            got[h.port] += [(t, d) for _, d, t in h.recv(0.05, PORT_REG) if is_cap_answer(d)]
+    finally:
+        for h in hs:
+            h.close()
+    all_ts, basis = [], None
+    for port, ans in got.items():
+        r = send_times(ctx, f"20 sources: the answers to port {port}", ans, port, logged)
+        if r is None:
+            return
+        all_ts += r[0]
+        basis = r[1]
+    ctx.check("20 sources at 10 per second for 2 s: answered", bool(all_ts), f"{len(all_ts)} answers")
+    if basis:
+        w = 1.0 - (0.001 if basis.startswith("net.log") else 0.1)
+        most = most_in_window(all_ts, w)
+        ctx.check("20 sources: at most 10 answers per second in total", most <= 10,
+                  f"{most} in the busiest {w:g} s, {len(all_ts)} in all ({basis})")
+    ctx.check("the requests above the limit dropped and counted (GET_STATS cap_rate_drop rose)",
+              stats_now(ctx).get("cap_rate_drop", 0) > drop0, f"cap_rate_drop from {drop0}")
+
+
+@test("T-B4-15")
+def t_b4_15(ctx):
+    """General packets from a source without a session get no record (B4.4 item 2: the set-up phase); under a
+    takeover ping-pong between two hosts (a General packet from each in turn every 200 ms for 3 s) the unasked record
+    reaches each destination at most once per second (B11.14), and at least once."""
+    from .t_a2 import floor_of, netlog_start, send_times
+    with host(ctx) as x:
+        got = []
+        for _ in range(5):
+            x.send(PORT_DISC, general())
+            got += x.recv(0.2, PORT_REG)
+        ctx.eq("General packets while no session runs: no record", sum(1 for _, d, _ in got if is_record(d)), 0)
+    radio_pause(1.1)
+    logged = netlog_start(ctx)
+    with host(ctx) as a, host(ctx) as b:
+        a.start()
+        recs = {a.port: [], b.port: []}
+        e, turn = Elapsed(3.0), 0
+        while e.more():
+            (b if turn % 2 == 0 else a).send(PORT_DISC, general())
+            turn += 1
+            for h in (a, b):
+                recs[h.port] += [(t, d) for _, d, t in h.recv(0.1, PORT_REG) if is_record(d)]
+        for h in (a, b):
+            recs[h.port] += [(t, d) for _, d, t in h.recv(0.1, PORT_REG) if is_record(d)]
+        for name, h in (("A", a), ("B", b)):
+            ans = recs[h.port]
+            ctx.check(f"ping-pong: the unasked record reaches {name}", bool(ans), f"{len(ans)} records")
+            r = send_times(ctx, f"ping-pong: the records to {name}", ans, h.port, logged)
+            if r:
+                ts, basis = r
+                gaps = [y - x for x, y in zip(ts, ts[1:])]
+                ctx.check(f"ping-pong: the records to {name} at most once per second",
+                          all(g >= floor_of(basis, 1.0) for g in gaps), f"gaps {[round(g, 3) for g in gaps]} s ({basis})")
+        a.stop()
+        b.stop()
+
+
 # ---------------- B5 session ----------------
 CC_PORTS = (1024, 1025, 1026, 1027)  # C&C to the radio: General, DDC-, DUC-specific, High Priority
 

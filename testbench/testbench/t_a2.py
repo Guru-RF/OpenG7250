@@ -80,27 +80,39 @@ def reg_send_us(entries: list[dict], host_port: int, seqs: list[bytes]) -> list[
     return [by.get(s[:4]) for s in seqs]
 
 
-RATE_FLOOR_S = 0.099  # "at most once per 100 ms" on the radio's own send clock (net.log, 1 us): 1 ms for a limiter tick
-HOST_FLOOR_S = 0.09  # the same on the host's receive clock, where it is the radio's (the model): 10 ms for delivery
-
-
-def judge_spacing(ctx, label: str, answers: list[tuple[float, bytes]], host_port: int, logged: bool) -> None:
-    """'At most once per 100 ms' for register answers the host received ((receive time s, packet)): on the emulator
-    from net.log's send times in emulated time (the host's receive times carry delivery jitter: cdded4f count, T-A1-23
-    gaps 86 and 89 ms on the host for 109 and 104 ms sent); on the model from the receive times; else a part."""
+def send_times(ctx, label: str, answers: list[tuple[float, bytes]], host_port: int, logged: bool):
+    """The radio's send times (s) of register answers the host received ((receive time s, packet)) and their basis:
+    on the emulator net.log's send times in emulated time (the host's receive times carry delivery jitter: cdded4f
+    count, T-A1-23 gaps 86 and 89 ms on the host for 109 and 104 ms sent); on the model the receive times; else None,
+    with a part and no pass."""
     if logged:
         us = reg_send_us(netlog_read(ctx), host_port, [d for _, d in answers])
         if None in us:
             ctx.part(f"{label}: not judged, {us.count(None)} of {len(us)} answers not found in net.log")
             ctx.no_pass = True
-            return
-        ts, floor, basis = [u / 1e6 for u in us], RATE_FLOOR_S, "net.log send times, emulated clock"
-    elif same_clock(ctx):
-        ts, floor, basis = [t for t, _ in answers], HOST_FLOOR_S, "host receive times = radio clock"
-    else:
-        ctx.part(f"{label}: not judged, no net.log and the host clock is not the radio's")
-        ctx.no_pass = True
+            return None
+        return [u / 1e6 for u in us], "net.log send times, emulated clock"
+    if same_clock(ctx):
+        return [t for t, _ in answers], "host receive times = radio clock"
+    ctx.part(f"{label}: not judged, no net.log and the host clock is not the radio's")
+    ctx.no_pass = True
+    return None
+
+
+def floor_of(basis: str, period_s: float) -> float:
+    """The smallest gap that still meets 'at most once per period': 1 ms under it on the radio's send clock (a limiter
+    tick), 10 % under it on the host's receive clock (delivery)."""
+    return period_s - 0.001 if basis.startswith("net.log") else period_s * 0.9
+
+
+def judge_spacing(ctx, label: str, answers: list[tuple[float, bytes]], host_port: int, logged: bool,
+                  period_s: float = 0.1) -> None:
+    """'At most once per period' (default 100 ms) for register answers to one host port (send_times)."""
+    got = send_times(ctx, label, answers, host_port, logged)
+    if got is None:
         return
+    ts, basis = got
+    floor = floor_of(basis, period_s)
     gaps = [b - a for a, b in zip(ts, ts[1:])]
     ctx.check(label, all(g >= floor for g in gaps), f"gaps {[round(g * 1000) for g in gaps]} ms ({basis})")
 
