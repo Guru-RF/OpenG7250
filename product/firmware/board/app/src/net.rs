@@ -15,7 +15,7 @@ use embassy_time::{Duration, Instant, Timer};
 use embedded_hal::spi::{ErrorType, Operation, SpiBus, SpiDevice};
 use g7250_board::println;
 use g7250_ch394::{Ch394, Error as ChError};
-use g7250_proto::discovery::{self, Identity, Port1024, Status};
+use g7250_proto::discovery::{self, Action1024, Identity, Status};
 use g7250_proto::netcfg::{self, Ip, Mode, NetConfig, Source};
 use g7250_proto::ratelimit::RateLimit;
 use g7250_proto::dhcp;
@@ -977,8 +977,10 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
             }
             Ok(Some(d)) => {
                 let now = Instant::now().as_millis();
-                match discovery::classify(&rx[..d.len], d.src_port) {
-                    Port1024::Discovery => {
+                // The decision (discovery::on_1024, host-tested: B2.4-a, B3.1-c, B3.2-d, B3.9-b, -c,
+                // -g, -h, -l); the sends, the rate limit and the reconfiguration are made here.
+                match discovery::on_1024(&rx[..d.len], (d.src_ip, d.src_port), mac, &cfg) {
+                    Action1024::Reply { .. } => {
                         if limit.allow(d.src_ip, d.src_port, now) {
                             // Byte 4: 0x03 while running for another host, or while level 2 is
                             // active (B3.4, B3.1); there is no level 2 before gate G6.
@@ -991,16 +993,16 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                             }
                         }
                     }
-                    Port1024::SetIp { mac: target, ip } if target == mac => {
-                        // B3.9. The CH394 does not report the destination address of a datagram,
-                        // so a limited broadcast cannot be told from a unicast or directed one
-                        // (spec question SQ-F2-2). Interim rule: accept from inside the subnet,
-                        // or from anywhere while on a link-local address.
-                        let ok_src = netcfg::own_subnet(cfg.ip, cfg.mask, d.src_ip);
-                        if !ok_src {
-                            println!("net: Set IP from {} outside the subnet ignored", ip_str(d.src_ip).as_str());
-                            server.stats.set_ip_ignored += 1;
-                        } else {
+                    // B3.9. The CH394 does not report the destination address of a datagram, so a
+                    // limited broadcast cannot be told from a unicast or directed one (spec
+                    // question SQ-F2-2). Interim rule: accept from inside the subnet, or from
+                    // anywhere while on a link-local address (on_1024).
+                    Action1024::SetIpIgnored => {
+                        println!("net: Set IP from {} outside the subnet ignored", ip_str(d.src_ip).as_str());
+                        server.stats.set_ip_ignored += 1;
+                    }
+                    Action1024::SetIp { ip, want, dhcp, .. } => {
+                        {
                             // Logged with its source, which is not visible on the wire (B3.9; A1.7;
                             // 0008 L-2). Always applied and logged; the rate limit of B3.2 and
                             // B11.14 may drop only its Discovery reply (spec 4502f42).
@@ -1010,14 +1012,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                                 let r = discovery::reply(&id, Status::Available);
                                 let _ = chip.udp_send(SOCK_DISCOVERY, d.src_ip, d.src_port, &r);
                             }
-                            let want = if ip == [0; 4] {
-                                NetConfig::FACTORY
-                            } else {
-                                netcfg::after_set_ip(&cfg, ip)
-                            };
                             // The netmask and gateway applied (B3.9 "Netmask and gateway after Set
                             // IP"; A1.7); 0.0.0.0 selects DHCP, which brings its own.
-                            if ip == [0; 4] {
+                            if dhcp {
                                 server.log.push(now, format_args!("Set IP: DHCP selected; netmask and gateway from the lease"));
                             } else {
                                 server.log.push(now, format_args!("Set IP: netmask {} gateway {} applied", ip_str(want.mask).as_str(), ip_str(want.gateway).as_str()));
@@ -1069,8 +1066,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                             }
                         }
                     }
-                    Port1024::SetIp { .. } | Port1024::IgnoredProgramming | Port1024::Other => {}
-                    Port1024::FromPort1024 => {
+                    Action1024::Nothing => {}
+                    Action1024::FromPort1024 => {
                         dropped_1024 = dropped_1024.wrapping_add(1);
                         server.stats.discovery_from_port_1024 += 1;
                     }

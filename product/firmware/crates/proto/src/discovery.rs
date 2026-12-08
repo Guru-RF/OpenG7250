@@ -56,6 +56,46 @@ pub fn classify(payload: &[u8], src_port: u16) -> Port1024 {
     }
 }
 
+/// What the radio does with a datagram to port 1024 that is not a General packet (B3.2, B3.9):
+/// the board makes the sends, the rate limit (B3.2; B11.14) and the reconfiguration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action1024 {
+    /// Answer with one discovery reply to the request's IP address and source port (B2.4, B3.2),
+    /// within the rate limit.
+    Reply { to: (crate::netcfg::Ip, u16) },
+    /// A Set IP for this radio from inside its subnet (or any source while on a link-local
+    /// address): apply `want` (0.0.0.0 selects DHCP: the factory configuration), log it with its
+    /// source, store it, and answer to `to` within the rate limit. No session, arm or link state
+    /// can refuse it (B3.9: no preconditions).
+    SetIp { ip: crate::netcfg::Ip, want: crate::netcfg::NetConfig, dhcp: bool, to: (crate::netcfg::Ip, u16) },
+    /// A Set IP for this radio from outside its subnet: ignored and counted (B3.9; SQ-F2-2).
+    SetIpIgnored,
+    /// From source port 1024: dropped and counted, never answered (B3.2).
+    FromPort1024,
+    /// Nothing: a Set IP for another MAC, Erase and Program (B3.9; D12), anything else.
+    Nothing,
+}
+
+/// The decision for one datagram to port 1024 from `src` (address, port), given this radio's MAC
+/// and the configuration in use. It takes no link, session or arm input: discovery is answered
+/// on a slow link too (B3.1), and a Set IP has no preconditions (B3.9).
+pub fn on_1024(payload: &[u8], src: (crate::netcfg::Ip, u16), own_mac: [u8; 6], cfg: &crate::netcfg::NetConfig) -> Action1024 {
+    use crate::netcfg::{self, NetConfig};
+    match classify(payload, src.1) {
+        Port1024::Discovery => Action1024::Reply { to: src },
+        Port1024::SetIp { mac, ip } if mac == own_mac => {
+            if !netcfg::own_subnet(cfg.ip, cfg.mask, src.0) {
+                return Action1024::SetIpIgnored;
+            }
+            let dhcp = ip == [0; 4];
+            let want = if dhcp { NetConfig::FACTORY } else { netcfg::after_set_ip(cfg, ip) };
+            Action1024::SetIp { ip, want, dhcp, to: src }
+        }
+        Port1024::FromPort1024 => Action1024::FromPort1024,
+        Port1024::SetIp { .. } | Port1024::IgnoredProgramming | Port1024::Other => Action1024::Nothing,
+    }
+}
+
 /// Values the reply needs from the rest of the firmware.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Identity {
@@ -133,6 +173,46 @@ mod tests {
         assert_eq!(r[23], 0);
         assert!(r[24..].iter().all(|&b| b == 0));
         assert_eq!(reply(&id(), Status::InUse)[4], 0x03);
+    }
+
+    #[test]
+    fn port_1024_decisions_b2_4_b3_1_b3_2_b3_9() {
+        use crate::netcfg::{Mode, NetConfig};
+        let me = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
+        let cfg = NetConfig { mode: Mode::Static, ip: [192, 168, 1, 50], mask: [255, 255, 255, 0], gateway: [192, 168, 1, 1] };
+        let host = ([192, 168, 1, 7], 50123);
+        let mut disc = [0u8; 60];
+        disc[4] = CMD_DISCOVERY;
+        // B2.4-a, B3.2-d: one reply, to the request's IP and source port; B3.1-c: no link input.
+        assert_eq!(on_1024(&disc, host, me, &cfg), Action1024::Reply { to: host });
+        // B3.2: from source port 1024, never answered.
+        assert_eq!(on_1024(&disc, (host.0, PORT), me, &cfg), Action1024::FromPort1024);
+        let set_ip = |mac: [u8; 6], ip: [u8; 4]| {
+            let mut p = [0u8; 60];
+            p[4] = CMD_SET_IP;
+            p[5..11].copy_from_slice(&mac);
+            p[11..15].copy_from_slice(&ip);
+            p
+        };
+        // B3.9-b: own MAC from inside the subnet: applied as after_set_ip says, answered.
+        let a = on_1024(&set_ip(me, [192, 168, 1, 60]), host, me, &cfg);
+        assert_eq!(a, Action1024::SetIp { ip: [192, 168, 1, 60], want: NetConfig { mode: Mode::Static, ip: [192, 168, 1, 60], ..cfg }, dhcp: false, to: host });
+        // B3.9-l: 0.0.0.0 selects DHCP (the factory configuration).
+        assert_eq!(on_1024(&set_ip(me, [0; 4]), host, me, &cfg), Action1024::SetIp { ip: [0; 4], want: NetConfig::FACTORY, dhcp: true, to: host });
+        // B3.9-g: another MAC: nothing (T-B3-26).
+        assert_eq!(on_1024(&set_ip([0x02, 0, 0, 0, 0, 1], [192, 168, 1, 60]), host, me, &cfg), Action1024::Nothing);
+        // B3.9-h: own MAC from outside the subnet: ignored (counted by the caller) ...
+        assert_eq!(on_1024(&set_ip(me, [192, 168, 1, 60]), ([10, 0, 0, 7], 50123), me, &cfg), Action1024::SetIpIgnored);
+        // ... but any source while on a link-local address.
+        let ll = NetConfig { mode: Mode::Dhcp, ip: [169, 254, 7, 9], mask: [255, 255, 0, 0], gateway: [0; 4] };
+        assert!(matches!(on_1024(&set_ip(me, [192, 168, 1, 60]), ([10, 0, 0, 7], 50123), me, &ll), Action1024::SetIp { .. }));
+        // Erase and Program, and anything else: nothing (D12).
+        let mut erase = [0u8; 60];
+        erase[4] = CMD_ERASE;
+        assert_eq!(on_1024(&erase, host, me, &cfg), Action1024::Nothing);
+        assert_eq!(on_1024(&[0u8; 3], host, me, &cfg), Action1024::Nothing);
+        // B3.9-c: the decision has no session or arm input; the rate limit is the caller's and
+        // drops only the reply (net.rs applies every SetIp before it asks the limiter).
     }
 
     #[test]
