@@ -133,4 +133,5 @@
 | 0129 | 0129 — An emulator-only test build that keys | 1 | 0 |  | proposed, not applied |
 | 0130 | 0130 — RX loss counters in `GET_STATS` | 1 | 0 |  | proposed, not applied |
 | 0131 | 0131 — An RF off that keeps failing at an unkey | 1 | 0 |  | proposed, not applied |
+| 0132 | 0132 — A bound on stopping the streams | 1 | 0 |  | proposed, not applied |
 
