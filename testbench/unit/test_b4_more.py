@@ -62,6 +62,11 @@ class A1Update(unittest.TestCase):
                     "T-A1-50", "T-A1-42", "T-A1-10", "T-A1-56", "T-A1-08", "T-A1-57", "T-A3-79"):
             self.assertIn(tid, REGISTRY)
 
+    def test_advance_wall_scales(self):
+        from testbench.t_update import ADVANCE_WALL
+        self.assertGreaterEqual(ADVANCE_WALL(11), 136.6 + 30)  # count of fw 9b9011f: 136.6 s for 11 s, with margin
+        self.assertEqual(ADVANCE_WALL(600), 1380)
+
     def test_the_downgrade_flag_is_bit_1(self):
         from testbench.update import FLAG_DOWNGRADE, FLAG_FOREIGN
         self.assertEqual((FLAG_FOREIGN, FLAG_DOWNGRADE), (0x01, 0x02))  # Table M-1 UPDATE_BEGIN flags

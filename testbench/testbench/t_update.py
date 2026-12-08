@@ -637,16 +637,20 @@ def t_a1_81(ctx: Ctx):
 
 
 # ---------------- phase 2: the 10-minute rule and the trial rollback ----------------
+ADVANCE_WALL = lambda s: 2 * s + 180  # wall seconds allowed for a time.advance of s radio seconds (advance())
+
+
 def advance(ctx, s: float):
     """time.advance: s seconds of radio time pass; the bench sends nothing meanwhile and the
-    answer comes when they have passed. Wall time allowed: the radio time itself (no speed-up is
-    assumed: about 1x while the image is busy) plus 120 s (a restart inside a short step under host
-    load took 121.6 s in run 6ef35ed). Where hw.observe is offered, the emulated time before and after is read, and an answer
+    answer comes when they have passed. Wall time allowed: ADVANCE_WALL(s) = 2 s + 180 s: twice the radio time (a loaded
+    host runs the image at about half speed or less while it is busy) plus 180 s for the fixed costs (a restart inside a
+    short step under host load took 121.6 s in run 6ef35ed; an 11 s advance took 136.6 s in the count of fw 9b9011f,
+    passing on rerun). Where hw.observe is offered, the emulated time before and after is read, and an answer
     that came before s seconds of radio time passed is noted."""
     obs = "hw.observe" in ctx.endpoint.get("fixtures", []) and not is_model(ctx.endpoint)
     t0 = (ctx.fixture("hw.observe") or {}).get("t_us") if obs else None
     w0 = time.monotonic()
-    ctx.fixture("time.advance", _timeout=s + 120, us=int(s * 1e6))  # run 6ef35ed: 121.6 s for a short step
+    ctx.fixture("time.advance", _timeout=ADVANCE_WALL(s), us=int(s * 1e6))
     time.sleep(0.05)  # a tick of the model at the new time
     if t0 is not None:
         t1 = (ctx.fixture("hw.observe") or {}).get("t_us")
@@ -1177,7 +1181,7 @@ def t_emu_idle(ctx: Ctx):
     with Mgmt(ctx.net) as c:
         before = stats(c)
     t0, w0 = emu_t(), time.monotonic()
-    ctx.fixture("time.advance", _timeout=120, us=60_000_000)
+    ctx.fixture("time.advance", _timeout=ADVANCE_WALL(60), us=60_000_000)
     w1, t1 = time.monotonic(), emu_t()
     with Mgmt(ctx.net) as c:
         after = stats(c)
