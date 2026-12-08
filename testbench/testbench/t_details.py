@@ -930,11 +930,6 @@ def fault_case(ctx, s: bytes, mode: str, judge):
     raise is injected.faultmask (faultmask_at_raise): 0, the case is judged; 1, the lockup case (possible only in
     handler or any mode), a part. waited_for_faultmask_us and held_by_faultmask_set (the samples held back before a
     clean raise) are noted. A window with only FAULTMASK moments answers ok false: a skip with emu's reason."""
-    from .p2 import value
-    from .t_a3 import boot_t_us
-    from .t_log import entries, last_start
-    from .t_tx_locked import safe
-    from .t_update import rx_works
     label = f"a processor fault in {mode} mode (unarmed, RX running)"
     with Host(ctx.net) as h:
         h.start()
@@ -943,6 +938,19 @@ def fault_case(ctx, s: bytes, mode: str, judge):
         ctx.fixture("cpu.fault", in_us=300_000, mode=mode, within_us=5_000_000)
         h.recv_alive(2.0)  # the session goes on until the fault and the reset
         h.stop(settle=0)
+    judge_after_fault(ctx, label, mode, judge)
+
+
+def judge_after_fault(ctx, label: str, mode: str | None, judge, boot_stage: bool = False):
+    """Points (1) to (4) of T-A3-62 after a cpu.fault fired: the record (missed, dropped, a lockup: parts), the mode
+    where one was asked, the reset within 10 ms of the handler's entry as a software reset, the fault line before the
+    start entry (in the boot stage only "where it can", A3.6: a note when absent), the unexpected stop at the next
+    start, drop reason 5, RX and management, and the safe pins."""
+    from .p2 import value
+    from .t_a3 import boot_t_us
+    from .t_log import entries, last_start
+    from .t_tx_locked import safe
+    from .t_update import rx_works
     time.sleep(0.3)
     wait_reachable(ctx, label, 40)
     rec = ctx.fixture("cpu.fault", read=True) or {}
@@ -955,8 +963,9 @@ def fault_case(ctx, s: bytes, mode: str, judge):
         ctx.part(f"{label}: not judged, the fault was raised with FAULTMASK 1 (injected.faultmask; a lockup, left to "
                  f"the processor watchdog by A3.6; the row places its fault outside those windows): {rec}")
         return
-    m = in_mode(rec, mode)
-    ctx.check(f"{label}: the fault came in {mode} mode (cpu.fault IPSR)", m is not False, f"{rec}")
+    if mode is not None:
+        m = in_mode(rec, mode)
+        ctx.check(f"{label}: the fault came in {mode} mode (cpu.fault IPSR)", m is not False, f"{rec}")
     # (2) a software reset within 10 ms of the handler's entry
     entry, boot = entry_t_us(rec), boot_t_us(ctx)  # the reset: the hw.trace boot event after the fault
     if entry is None or not boot:
@@ -973,7 +982,12 @@ def fault_case(ctx, s: bytes, mode: str, judge):
     log = entries(ctx)
     k = last_start(log)
     before = log[k - 1][2] if k else None
-    ctx.check(f"{label}: (3) before the start entry a line 'restart: processor fault <kind>' (A3.6)", fault_line_ok(before), f"{before!r}")
+    if boot_stage and not fault_line_ok(before):  # A3.6: the fault is logged "where it can"
+        ctx.notes.append(f"{label}: (3) no 'restart: processor fault' line before the start entry (the boot stage logs "
+                         f"where it can, A3.6): {before!r}")
+    else:
+        ctx.check(f"{label}: (3) before the start entry a line 'restart: processor fault <kind>' (A3.6)",
+                  fault_line_ok(before), f"{before!r}")
     # (4) the next start: the unexpected stop, WDT_RESET_AT_START, drop reason 5, RX and management working
     judge(label, True)
     with Host(ctx.net) as h:
@@ -985,6 +999,39 @@ def fault_case(ctx, s: bytes, mode: str, judge):
     ctx.check(f"{label}: (4) RX and the management channel work after it", rx_works(ctx) and bool(entries(ctx)), "no status packet or no log")
     # (1) every pin of Table A3-6b at its safe level, no PA bias write: from the test's start through the next start
     safe(ctx, f"{label}: (1)")
+
+
+def reset_word(ctx) -> tuple[int, int] | None:
+    """The commanded-reset word's place in kept RAM (A1.7, 0078) from the build's store map: [kept_ram] reset_word
+    (the address) and reset_word_size (bytes, default 8). None, with a part, where the map or the key is missing."""
+    from .storemap import from_fixture, num
+    smap = from_fixture(ctx)
+    k = (smap.m.get("kept_ram") or {}) if smap is not None else {}
+    if "reset_word" not in k:
+        ctx.part("the commanded-reset word's address: the build's store map has no [kept_ram] reset_word (asked of fw)"
+                 if smap is not None else "the commanded-reset word's address: no store map here")
+        return None
+    return num(k["reset_word"]), num(k["reset_word_size"]) if "reset_word_size" in k else 8
+
+
+def word_fault_cases(ctx, s: bytes, judge):
+    """T-A3-62 with cpu.fault on_write (emu fa5f505a) at the commanded-reset word: a fault instead of the RESTART's
+    write of the word ('before': the store is put back and the fault comes at the next instruction), a fault right
+    after it, and a fault right after the boot stage's clear of it at the next start (next_boot). Each must end as an
+    unexpected stop at the start after it: the word was never valid, or the fault path cleared it (A3.6, 0078)."""
+    from .t_update import updating
+    place = reset_word(ctx)
+    if place is None:
+        return
+    addr, size = place
+    cases = [("a fault instead of the RESTART's write of the commanded-reset word", dict(when="before"), False),
+             ("a fault right after the RESTART's write of the commanded-reset word", dict(when="after"), False),
+             ("a fault in the boot stage right after its clear of the commanded-reset word", dict(when="after"), True)]
+    for label, w, boot in cases:
+        ctx.fixture("cpu.fault", on_write=dict(address=addr, size=size, count=1, **w), **({"next_boot": True} if boot else {}))
+        with updating(ctx, s):  # its RESTART: the reason line, then the word as the last write before the reset
+            pass
+        judge_after_fault(ctx, label, None, judge, boot_stage=boot)
 
 
 @test("T-A3-62")
@@ -1098,8 +1145,8 @@ def t_a3_62(ctx: Ctx):
     if has(ctx, "cpu.fault"):
         for mode in ("thread", "handler"):
             fault_case(ctx, s, mode, judge)
-        pending = "a fault in the boot stage before and right after its clear of the word (the bench cannot place that clear), " \
-                  "a fault during a stretched erase"
+        word_fault_cases(ctx, s, judge)
+        pending = "a fault in the boot stage before its clear of the word, a fault during a stretched erase"
     else:
         pending = "the unexpected stop itself, also in the boot stage before and after its clear of the word (cpu.fault not offered)"
     raise PartSkip(f"pending: {pending}, the cut writes of the word (the emulator cannot cut a write to kept RAM), and the keyed "

@@ -281,3 +281,52 @@ class RenewalSeen(unittest.TestCase):
         self.assertIsNone(leased(old[:0]))
         self.assertIn("DHCPACK", dhcp_digest(new))
         self.assertEqual(dhcp_digest([]), "empty")
+
+
+class WordFaultCases(unittest.TestCase):
+    """T-A3-62 with cpu.fault on_write at the commanded-reset word (emu fa5f505a): the place from the store map's
+    [kept_ram] reset_word; three arms (before, after the RESTART's write; after the boot stage's clear, next_boot)."""
+
+    def run_cases(self, place):
+        from contextlib import contextmanager
+        from unittest import mock
+        ctx = Ctx({"kind": "emulator", "fixtures": ["cpu.fault"]})
+        arms, judged = [], []
+
+        @contextmanager
+        def updating(c, s):
+            yield None
+
+        def fixture(op, **a):
+            arms.append((op, a))
+            return {}
+        with mock.patch.object(ctx, "fixture", fixture), mock.patch.object(t_details, "reset_word", lambda c: place), \
+                mock.patch("testbench.t_update.updating", updating), \
+                mock.patch.object(t_details, "judge_after_fault", lambda c, label, mode, j, boot_stage=False:
+                                  judged.append((label, mode, boot_stage))):
+            t_details.word_fault_cases(ctx, b"s", None)
+        return ctx, arms, judged
+
+    def test_three_arms_at_the_word(self):
+        ctx, arms, judged = self.run_cases((0x2401FFE0, 8))
+        w = dict(address=0x2401FFE0, size=8, count=1)
+        self.assertEqual(arms, [("cpu.fault", {"on_write": dict(w, when="before")}),
+                                ("cpu.fault", {"on_write": dict(w, when="after")}),
+                                ("cpu.fault", {"on_write": dict(w, when="after"), "next_boot": True})])
+        self.assertEqual([(m, b) for _, m, b in judged], [(None, False), (None, False), (None, True)])
+
+    def test_no_place_no_arm(self):
+        ctx, arms, judged = self.run_cases(None)
+        self.assertEqual((arms, judged), ([], []))
+
+    def test_reset_word_from_the_map(self):
+        from unittest import mock
+        ctx = Ctx({})
+        smap = mock.Mock()
+        smap.m = {"kept_ram": {"reset_word": "0x2401FFE0", "reset_word_size": "8"}}
+        with mock.patch("testbench.storemap.from_fixture", lambda c: smap):
+            self.assertEqual(t_details.reset_word(ctx), (0x2401FFE0, 8))
+        smap.m = {}
+        with mock.patch("testbench.storemap.from_fixture", lambda c: smap):
+            self.assertIsNone(t_details.reset_word(ctx))
+        self.assertTrue(any("[kept_ram] reset_word" in p for p in ctx.parts))
