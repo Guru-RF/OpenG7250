@@ -550,3 +550,23 @@ fn a_measurement_build_reads_non_zero_in_discovery_byte_23_whatever_fw_beta() {
         }
     }
 }
+
+#[test]
+fn no_wideband_packet_is_sent_while_wideband_is_not_offered_b6_10_b() {
+    // B6.10 (before M2): no wideband packets are sent. Port 1027 sends only wideband data
+    // (Table B2-1), so while p2.rs's WB_OFFERED is false no board file may send on its socket
+    // or use the wideband framer (radio::wideband, built and tested on the host, 3ebc3f6).
+    let p2 = std::fs::read_to_string(firmware_root().join("board/app/src/p2.rs")).unwrap();
+    if !p2.contains("const WB_OFFERED: bool = false;") {
+        return; // offered: this guard no longer applies (M2)
+    }
+    for e in std::fs::read_dir(firmware_root().join("board/app/src")).unwrap() {
+        let f = e.unwrap().path();
+        if f.extension().is_some_and(|x| x == "rs") {
+            let src: String = std::fs::read_to_string(&f).unwrap().split_whitespace().collect();
+            for bad in ["udp_send(S1027", "udp_send(crate::p2::S1027", "udp_send(p2::S1027", "wideband::Wideband", "wideband::frame"] {
+                assert!(!src.contains(bad), "{} has {bad} while WB_OFFERED is false", f.display());
+            }
+        }
+    }
+}
