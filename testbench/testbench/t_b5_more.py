@@ -741,6 +741,90 @@ def t_b11_05(ctx: Ctx):
         h.stop()
 
 
+COUNTER_MOD = 1 << 24  # rx.signal counter: I = n mod 2^24, Q = 2^24 - 1 - I (n: the DDC0 output sample index)
+SAMPLES = 238  # DDC0 samples per packet at 24 bits (bytes 12-15: 24, 238)
+
+
+def iq_of(d: bytes) -> list[tuple[int, int]]:
+    """The 238 (I, Q) words of a DDC0 packet, 24-bit big-endian from byte 16, unsigned."""
+    return [(int.from_bytes(d[16 + 6 * k:19 + 6 * k], "big"), int.from_bytes(d[19 + 6 * k:22 + 6 * k], "big"))
+            for k in range(SAMPLES)]
+
+
+def judge_b11_17(ctx, ddc: list[bytes], status: list[bytes], counter: bool) -> None:
+    """B11.7 over commanded discards (T-B11-17): whole packets, rising sequence numbers, byte 30 bit [0] clear in every
+    status packet; with the counter signal also no packet holding samples from both sides of a gap, and at every
+    sequence step either contiguous samples (consecutive numbers) or a skip by ceil(lost / 238) packets."""
+    ctx.check("DDC0 packets throughout", len(ddc) > 100, f"{len(ddc)} packets")
+    ctx.check("only whole DDC0 packets (1444 bytes)", all(len(d) == 1444 for d in ddc),
+              f"{sorted({len(d) for d in ddc})}")
+    sq = [int.from_bytes(d[:4], "big") for d in ddc]
+    back = [(a, b) for a, b in zip(sq, sq[1:]) if b <= a]
+    ctx.check("sequence numbers rise (no repeat, none back)", not back, f"{back[:3]}")
+    bad = [i for i, d in enumerate(status) if len(d) <= 30 or d[30] & 1]
+    ctx.check("byte 30 bit [0] clear in every status packet throughout", bool(status) and not bad,
+              f"{len(status)} status packets, set or short in {len(bad)}")
+    if not counter:
+        ctx.part("no packet holding samples from both sides of a gap, and the skip by the discarded samples: needs a "
+                 "test signal of known phase per sample (rx.signal counter, not offered here)")
+        return
+    whole = [d for d in ddc if len(d) == 1444]
+    mixed, wrong, kept, dropped = [], [], 0, 0
+    firsts = []
+    for d in whole:
+        w = iq_of(d)
+        ok = all(q == COUNTER_MOD - 1 - i for i, q in w) and \
+            all((b[0] - a[0]) % COUNTER_MOD == 1 for a, b in zip(w, w[1:]))
+        if not ok:
+            mixed.append(int.from_bytes(d[:4], "big"))
+        firsts.append((int.from_bytes(d[:4], "big"), w[0][0], w[-1][0]))
+    for (sa, _, la), (sb, fb, _) in zip(firsts, firsts[1:]):
+        skip, lost = sb - sa - 1, (fb - la - 1) % COUNTER_MOD
+        if skip == 0 and lost == 0:
+            kept += 1
+        elif skip >= 1 and lost >= 1 and skip == -(-lost // SAMPLES):
+            dropped += 1
+        else:
+            wrong.append((sa, sb, lost))
+    ctx.check("no packet holds samples from both sides of a gap (the counter signal, consecutive in every packet)",
+              not mixed, f"packets {mixed[:5]}")
+    ctx.check("each step contiguous with consecutive numbers, or skipped by ceil(lost samples / 238)", not wrong,
+              f"{kept} contiguous, {dropped} skips; wrong (seq a, seq b, samples lost): {wrong[:3]}")
+
+
+@test("T-B11-17", whole=True)
+def t_b11_17(ctx: Ctx):
+    """B11.7 at a host's command (spec 192bc8d): 100 DDC0 retunes and 10 changes between offered rates while DDC0
+    runs; judge_b11_17 on every DDC0 and status packet. The samples need the test signal of known phase per sample
+    (rx.signal {kind: counter}); without it they are a part."""
+    from .p2 import need_ddc0, need_record
+    with Host(ctx.net) as h:
+        need_ddc0(ctx, h)
+        mask = need_record(ctx, h).get(0x10, 0)
+        rates = [r for r, b in ((48, 0), (96, 1), (192, 2), (384, 3)) if mask >> b & 1]
+        counter = "rx.signal" in ctx.endpoint.get("fixtures", [])
+        if counter:
+            ctx.fixture("rx.signal", kind="counter")
+        got = []
+        try:
+            h.start(192)
+            h.recv(0.1)
+            for i in range(100):
+                h.keepalive(ddc0_hz=7.1e6 + (i % 2) * 50e3)
+                got += h.recv(0.02)
+            if len(rates) >= 2:
+                for i in range(10):
+                    h.send(PORT_DDC, ddc_specific(rates[(i + 1) % len(rates)]))
+                    got += h.recv_alive(0.08)
+            else:
+                ctx.part(f"the 10 rate changes: fewer than two offered rates ({rates})")
+        finally:
+            if counter:
+                ctx.fixture("rx.signal", kind="off")
+            h.stop()
+    judge_b11_17(ctx, [d for p, d, _ in got if p == PORT_DDC0], [d for p, d, _ in got if p == PORT_DDC], counter)
+
+
 @test("T-B11-07")
 def t_b11_07(ctx: Ctx):
     """A DDC0 frequency outside rx_range is tuned without refusal (B4.8 rx_range; the row of B5.x on tuning). 40 MHz

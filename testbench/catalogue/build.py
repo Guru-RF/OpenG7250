@@ -452,6 +452,23 @@ BENCH_OVERRIDES = {
     "T-B2-L01": {"also": [], "notes": ["emulator only: needs sock.log with writes (emu 6918e639)"]},
     "T-B2-L02": {"also": [], "notes": ["emulator only: needs sock.log with writes (emu 6918e639)"]},
 }
+# Spec tests from a spec/draft commit newer than the catalogue's product/spec, until the catalogue's spec is refreshed
+# (then the parsed row wins): (id, spec commit, text as in Annex X3, reqs, overrides of classify()).
+SPEC_AHEAD = [
+    ("T-B11-17", "192bc8d",
+     "While DDC0 runs, a DDC0 retune (High Priority bytes 9–12) and a change between offered rates (DDC-specific "
+     "bytes 18–19) each either keep the stream contiguous with consecutive sequence numbers, or drop the packet the "
+     "change falls in and skip the sequence number by the packets the discarded samples would have filled (rounded "
+     "up); no packet holds samples from both sides of a gap, and byte 30 bit [0] stays clear throughout. On the "
+     "emulator with a test signal of known phase per sample, so that a missing sample inside a packet shows, and on "
+     "the reference model; 100 retunes and 10 rate changes (B11.7, B6.5, B6.8).",
+     ["B11", "B11.7", "B6.5", "B6.8"],
+     {"target": "emulator", "also": ["host"], "pending": ["P-RX-2"],
+      "notes": ["DDC0 is not offered before P-RX-2 (B6.1; 0042): blocked there",
+                "the samples (no packet across a gap, the skip count) need rx.signal counter (proposed to emu, 8 Dec); "
+                "without it a part, the sequence numbers, whole packets and byte 30 bit [0] judged"]}),
+]
+
 BENCH_TESTS = [
     # Kept where the spec has no test of its own; the other T1 locked tests are now spec tests:
     # L02, L06 -> T-B10-41; L03 -> T-B10-03; L04, L05, L08, L12 -> T-B10-42; L10 -> T-A1-63.
@@ -640,6 +657,14 @@ def main() -> int:
             return 1
         seen.add(t["id"])
         tests.append(t)
+    for tid, commit, desc, reqs, ov in SPEC_AHEAD:
+        if tid in seen:
+            continue
+        c = classify(tid, desc)
+        c.update({k: v for k, v in ov.items() if k != "notes"})
+        c["notes"] = [f"from spec/draft {commit}, ahead of this catalogue's spec commit"] + ov.get("notes", [])
+        tests.append({"id": tid, "origin": "spec", "part": "A-B", "title": desc, "reqs": reqs, **c,
+                      **({"timeout_s": TIMEOUTS[tid]} if tid in TIMEOUTS else {})})
     for tid, desc, reqs, needs in BENCH_TESTS:
         row = {"id": tid, "origin": "testbench", "part": "A-B", "title": desc,
                "reqs": reqs, "needs": needs, "notes": ["TX frozen until the "
