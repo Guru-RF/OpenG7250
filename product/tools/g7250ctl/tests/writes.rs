@@ -866,6 +866,12 @@ fn no_output_path_prints_the_secret() {
     // A file with one bad digit at the end: the error must not quote the 63 good ones.
     let bad = dir.join("bad");
     std::fs::write(&bad, format!("{}g", &hex(&s1)[..63])).unwrap();
+    // 0644 whatever the umask (a job user's 0002 gives 0664), so the rights warning below names 644.
+    #[cfg(unix)]
+    for f in [&f1, &f2, &bad] {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
     let (f1s, f2s, bads) = (f1.to_str().unwrap(), f2.to_str().unwrap(), bad.to_str().unwrap());
     let mut secrets = vec![s1.to_vec(), s2.to_vec()];
     let mut seen = Vec::new();
