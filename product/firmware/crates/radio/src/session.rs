@@ -482,6 +482,12 @@ impl Session {
         self.owner.is_some()
     }
 
+    /// `IDENTIFY` tag 14 (A2.5, I-4): the owner's IP address and UDP port, its source address
+    /// (not the register destination), zeros if no session runs.
+    pub fn identify_owner(&self) -> ([u8; 4], u16) {
+        self.owner.unwrap_or(([0; 4], 0))
+    }
+
     /// Discovery byte 4 (B3.4): 0x03 while running and the request is not from the owner.
     pub fn discovery_in_use(&self, from: Addr) -> bool {
         self.owner.is_some_and(|o| o != from)
@@ -1124,6 +1130,23 @@ mod tests {
         assert_eq!(s.general.unwrap().reg_port, 7000);
         assert!(s.general.unwrap().timer);
         assert_eq!(s.register_destination(), Some((A.0, 7000)));
+    }
+
+    #[test]
+    fn identify_names_the_owner_by_its_source_address_and_zeros_without_a_session_t_a2_01() {
+        // A2.5 (T-A2-01): IDENTIFY tag 14 is the owner's IP and port, zeros if none (I-4); the
+        // source address, also when General bytes 31-32 name another register port.
+        let mut s = Session::new();
+        assert_eq!(s.identify_owner(), ([0; 4], 0), "before any session");
+        s.on_cnc(A, CnC::General, &general(false, 7000), 0, true);
+        assert_eq!(s.identify_owner(), ([0; 4], 0), "a set-up phase is no session");
+        s.on_cnc(A, CnC::HighPriority, &hp(true), 1, true);
+        assert_eq!(s.register_destination(), Some((A.0, 7000)));
+        assert_eq!(s.identify_owner(), A, "the source address, not the register destination");
+        s.on_cnc(B, CnC::HighPriority, &hp(true), 10, true);
+        assert_eq!(s.identify_owner(), B, "the new owner after a takeover");
+        s.on_cnc(B, CnC::HighPriority, &hp(false), 20, true);
+        assert_eq!(s.identify_owner(), ([0; 4], 0), "after the end");
     }
 
     #[test]

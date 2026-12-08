@@ -1269,7 +1269,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     crate::mgmt_init::other_slot(&mut ident, &mgmt.update);
                     ident.uptime_ms = now as u32;
                     ident.tx_arm_state = p2.tx.arm_state_reg();
-                    ident.owner = p2.session.owner().unwrap_or(([0; 4], 0));
+                    ident.owner = p2.session.identify_owner();
                     let mut rng = |c: &mut [u8; 16]| crate::nv::rng_fill(c);
                     // GET_SENSORS_RAW (0098): the cached sensor words.
                     let mut raw_buf = [0u8; 5 + 5 * g7250_proto::mgmt::payload::SENSOR_RAW_LEN];
