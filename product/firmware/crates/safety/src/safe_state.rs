@@ -80,12 +80,14 @@ use Port::*;
 /// The safe state, in the order it is applied. RF parts first ([HIS] HIS 85: "before anything
 /// else in the RF section"), then the other parts held in reset, then the power hold.
 pub const SAFE_STATE: &[PinRule] = &[
-    // Output enables of both shift-register chains inactive first, so that whatever the chains
+    // PA DAC in reset first: all outputs at VrefL, so the drive and bias channels 2, 7, 8 are at
+    // 0 (HIS 85 "SPI2": "drive PB14 low as the first RF-section step", his/next 5c3fc6ce; the DAC
+    // has no power-on reset, so its output latches are unknown until then; gate review 18).
+    r(B, 14, DriveLow, "PA bias/drive DAC RESET asserted (outputs at VrefL)"),
+    // Then the output enables of both shift-register chains inactive, so that whatever the chains
     // hold cannot reach the relays (HIS 85: PA10, PH10 high = outputs disabled).
     r(A, 10, DriveHigh, "SPI1 chain A (TX LPF + T/R) output enable inactive"),
     r(H, 10, DriveHigh, "SPI1 chain B (RX BPF, preamp, attenuator) output enable inactive"),
-    // PA DAC in reset: all outputs at VrefL, so bias channels 2, 7, 8 are at 0 (HIS 85, SPI2).
-    r(B, 14, DriveLow, "PA bias/drive DAC RESET asserted (outputs at VrefL)"),
     // T/R lines at their RX levels (HIS 85: PF4 high; PF6, PC7, PH11 low).
     r(F, 4, DriveHigh, "T/R line, RX level"),
     r(F, 6, DriveLow, "T/R line, RX level"),
@@ -231,7 +233,8 @@ const fn port_index(p: Port) -> usize {
 const fn reset_plan(t: &[PinRule]) -> ([PortStep; 8], usize) {
     let empty = PortStep { port: Port::A, bsrr: 0, otyper_clear: 0, pupdr_clear: 0, pupdr_set: 0, moder_clear: 0, moder_set: 0 };
     let mut plan = [empty; 8];
-    // Ports in the order of their first rule that acts: the output enables (PA10, PH10) first.
+    // Ports in the order of their first rule that acts: PB14 (the PA DAC reset) first, then the
+    // output enables (PA10, PH10).
     let mut slot_of = [usize::MAX; 8];
     let mut n = 0;
     let mut i = 0;
@@ -384,10 +387,10 @@ mod tests {
     }
 
     #[test]
-    fn output_enables_before_anything_else() {
-        assert_eq!((SAFE_STATE[0].port, SAFE_STATE[0].pin), (A, 10));
-        assert_eq!((SAFE_STATE[1].port, SAFE_STATE[1].pin), (H, 10));
-        assert_eq!((SAFE_STATE[2].port, SAFE_STATE[2].pin), (B, 14));
+    fn pa_dac_reset_first_then_the_output_enables_his_85_s1() {
+        assert_eq!((SAFE_STATE[0].port, SAFE_STATE[0].pin, SAFE_STATE[0].action), (B, 14, DriveLow));
+        assert_eq!((SAFE_STATE[1].port, SAFE_STATE[1].pin), (A, 10));
+        assert_eq!((SAFE_STATE[2].port, SAFE_STATE[2].pin), (H, 10));
     }
 
     #[test]
@@ -442,7 +445,7 @@ mod tests {
                 // Before MODER changes: every pin that becomes an output already has its level.
                 g.moder = (g.moder & !st.moder_clear) | st.moder_set;
             }
-            assert_eq!(&order[..3], &[A, H, B], "output enables, then the PA DAC reset");
+            assert_eq!(&order[..3], &[B, A, H], "the PA DAC reset first (HIS 85 S1), then the output enables");
             for p in [A, B, C, D, E, F, G, H] {
                 let (g, b) = (regs[p as usize], before[p as usize]);
                 for pin in 0..16u8 {

@@ -179,7 +179,9 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   record its values there (a88701a).
 - fw-m2's review, F4: `safe::chain_a_latch_pulse` is named only as the latch argument of
   `spi1::shift_then` in main.rs, and `spi1::shift_then` only in main.rs and rf_path.rs (a build
-  check), so no PA11 pulse latches a byte other than its own frame.
+  check), so no PA11 pulse latches a byte other than its own frame (16b5b81).
+- Gate review 18 (HIS 85 "SPI2", S1): PB14 low is the safe state's first step, before the output
+  enables PA10 and PH10; the reset plan applies port B first.
 
 ### Management, store and update (M5)
 
