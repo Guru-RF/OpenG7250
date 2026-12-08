@@ -131,7 +131,10 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   joins the key latency (0088 item 4): `keyseq::key_settle_us` is the longer of `t_settle` and the
   bias settle, and `run_key` takes the relays' timing and refuses with nothing moved without it
   (`FactsPending`) or when `t_rf_off` plus that settle is over 98.75 ms (`LatencyOver`).
-  `BoardRf::key` passes no timing yet.
+  `BoardRf::key` passes no timing yet (77c8ae3).
+- The drive law (spec 59e4239): `keyseq::drive_code` is the reference, the same in the release
+  and the measurement build; a host test pins its values and that `keyseq.rs` has no
+  feature-dependent code, run in both builds.
 
 ### Management, store and update (M5)
 

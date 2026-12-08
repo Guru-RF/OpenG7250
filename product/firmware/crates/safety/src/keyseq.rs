@@ -162,6 +162,9 @@ pub const DAC_FULL_SCALE: u16 = 1023;
 /// firmware's choice: the spec leaves it open (Annex P P-PWR-1 maps the drive level to power
 /// "through DAC channel 1"; measurement protocols: "the drive code's law is not assumed"). So
 /// P-PWR-1 is measured through this same function, and changing it means measuring P-PWR-1 again.
+/// Spec (59e4239): the spec does not record the law, this function is the reference, and the
+/// measurement build and the release use the same one, so nothing here depends on the
+/// measurement switch (`the_drive_law_is_the_same_in_the_release_and_the_measurement_build`).
 pub const fn drive_code(level: u8) -> u16 {
     ((level as u32 * DAC_FULL_SCALE as u32 + 127) / 255) as u16
 }
@@ -732,6 +735,26 @@ mod tests {
             assert!((drive_code(l) as f64 - exact).abs() <= 0.5, "{l}");
         }
         assert_eq!(DRIVE_CHANNEL, 1);
+    }
+
+    #[test]
+    fn the_drive_law_is_the_same_in_the_release_and_the_measurement_build() {
+        // Spec 59e4239: P-PWR-1 is measured in a measurement build and used in a release, through
+        // drive_code, so both builds have the same law. build.sh and the full test run this test
+        // with and without the feature `measurement`; the values are fixed here, so a law that
+        // differed in either build fails it.
+        let golden: [(u8, u16); 12] = [(0, 0), (1, 4), (2, 8), (3, 12), (25, 100), (64, 257), (100, 401), (128, 514), (191, 766), (200, 802), (254, 1019), (255, 1023)];
+        for (l, c) in golden {
+            assert_eq!(drive_code(l), c, "drive level {l}");
+        }
+        let sum: u32 = (0..=255u8).map(|l| drive_code(l) as u32).sum();
+        assert_eq!(sum, 130_944, "every code of the law");
+        assert_eq!((DRIVE_CHANNEL, DAC_FULL_SCALE), (1, 1023));
+        // No code in this file depends on a cargo feature, the measurement switch included.
+        let src = include_str!("keyseq.rs");
+        let cfg_feature = ["cfg", "(feature"].concat();
+        let cfg_macro = ["cfg", "!(feature"].concat();
+        assert!(!src.contains(&cfg_feature) && !src.contains(&cfg_macro), "keyseq.rs has feature-dependent code");
     }
 
     #[test]
