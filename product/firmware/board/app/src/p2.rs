@@ -92,10 +92,10 @@ pub struct P2 {
     /// CAP_REQUEST answers, the refused-session and update answers), reset only by a reset of
     /// the radio.
     seq7250: regmap::Port7250Seq,
-    /// Last unasked record per destination (B4.4 item 2: at most once per 1 s).
-    last_unasked: Option<(Addr, u64)>,
-    /// The unasked record of this session has gone out (B4.4 item 2: once per session).
-    unasked_sent: bool,
+    /// The unasked capability record (B4.4 item 2): once per session, at most once per 1 s per
+    /// destination, in parts, one per tick (0054), all within 50 ms (0059); host-tested in
+    /// g7250_radio::unasked.
+    unasked: g7250_radio::unasked::Unasked,
     /// The limits on answers to non-owners: `CAP_REQUEST` (B4.4 item 3) and `NOT_OWNER` (B8.5)
     /// (g7250_radio::reggate).
     answer_limits: g7250_radio::reggate::AnswerLimits,
@@ -137,14 +137,6 @@ pub struct P2 {
     tlm_clock: g7250_radio::telemetry::TlmClock,
     /// Event pushes waiting for their packet: one per step, at most one per 1 ms (B9.4).
     event_batch: g7250_radio::pushed::Events,
-    /// The unasked record is due: sent from the next ticks, not in the pass that starts the
-    /// session, in parts of RECORD_PART pairs, one part per tick, so that no tick holds the
-    /// whole 1246-byte send (0054). B4.4 item 2 asks for one record, not one packet (only the
-    /// CAP_REQUEST answer is one packet, item 1).
-    record_due: bool,
-    /// The next part: destination, first register, and the time of the first part (0059: all
-    /// parts within 50 ms of the first).
-    record_next: Option<(Addr, usize, u64)>,
     /// The longest session-event handling and the longest single register-packet send, us
     /// (GET_STATS step_events_us, step_send_us).
     pub max_events_us: u64,
@@ -177,12 +169,6 @@ pub mod note {
 
 pub type Chip = Ch394<crate::net::CsDevice<'static>>;
 
-/// Pairs per part of the unasked record: 207 registers in three parts of up to 70 pairs (424
-/// bytes each), so that one send stays near a third of the whole (0054).
-const RECORD_PART: usize = 70;
-/// All parts of the unasked record go within 50 ms of the first (0059); from 40 ms on, the rest
-/// goes at once.
-const RECORD_WINDOW_MS: u64 = 40;
 
 
 impl P2 {
@@ -208,8 +194,7 @@ impl P2 {
             addr_of_mut!((*p).rx_overrun).write(false);
             addr_of_mut!((*p).seq_status).write(0);
             addr_of_mut!((*p).seq7250).write(regmap::Port7250Seq::default());
-            addr_of_mut!((*p).last_unasked).write(None);
-            addr_of_mut!((*p).unasked_sent).write(false);
+            addr_of_mut!((*p).unasked).write(g7250_radio::unasked::Unasked::new());
             addr_of_mut!((*p).answer_limits).write(g7250_radio::reggate::AnswerLimits::new());
             addr_of_mut!((*p).refused).write(g7250_radio::session::SlowLinkAnswer::new());
             addr_of_mut!((*p).status_clock).write(g7250_radio::telemetry::StatusClock::default());
@@ -229,8 +214,6 @@ impl P2 {
             addr_of_mut!((*p).pushed).write(g7250_radio::pushed::Pushed::new());
             addr_of_mut!((*p).tlm_clock).write(g7250_radio::telemetry::TlmClock::new());
             addr_of_mut!((*p).event_batch).write(g7250_radio::pushed::Events::new());
-            addr_of_mut!((*p).record_due).write(false);
-            addr_of_mut!((*p).record_next).write(None);
             addr_of_mut!((*p).max_events_us).write(0);
             addr_of_mut!((*p).max_send_us).write(0);
             addr_of_mut!((*p).takeovers).write(0);
@@ -249,7 +232,7 @@ impl P2 {
     /// names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, rx_overrun: _, seq_status: _, seq7250: _, last_unasked: _, unasked_sent: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, record_due: _, record_next: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _ } = s;
+        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, rx_overrun: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _ } = s;
     }
 
     /// Open the P2 sockets (Table B2-1). Port 1028 is never opened (0017).
@@ -609,7 +592,7 @@ impl P2 {
                     }
                 }
                 Event::Started { owner, restart, takeover, same_host } => {
-                    self.unasked_sent = false;
+                    self.unasked.session_started();
                     // RX-side register settings (0099): kept for the same host and a takeover.
                     self.regs.session_start(same_host, takeover);
                     // 0100 point 5: bypass when another host starts the next session; the same
@@ -661,7 +644,7 @@ impl P2 {
                     // The unasked record, once per session, if the set-up had a General packet
                     // (B4.4 item 2), at most once per 1 s per destination.
                     if self.session.general.is_some() {
-                        self.record_due = true;
+                        self.unasked.mark_due();
                     }
                 }
                 Event::Refused { from } => {
@@ -673,35 +656,24 @@ impl P2 {
         }
     }
 
-    fn send_unasked_record(&mut self, chip: &mut Chip, dest: Addr, now: u64) {
-        if self.unasked_sent || self.last_unasked.is_some_and(|(a, t)| a == dest && !apart(t, now, 1000)) {
-            return;
-        }
-        self.unasked_sent = true;
-        self.last_unasked = Some((dest, now));
-        self.send_record_part(chip, dest, 0, now);
-    }
-
     /// After a tick: one more part of the unasked record, only if the record is late (its first
-    /// part `RECORD_WINDOW_MS` ago), so that every part goes within 50 ms of the first (0059;
-    /// RECORD_WINDOW_MS leaves a margin). True if a part went: the net loop reads 1027 and calls
-    /// again, so that at most one part goes between two reads of 1027 (0054).
+    /// part `unasked::WINDOW_MS` ago), so that every part goes within 50 ms of the first (0059).
+    /// True if a part went: the net loop reads 1027 and calls again, so that at most one part
+    /// goes between two reads of 1027 (0054).
     pub fn record_catch_up(&mut self, chip: &mut Chip, now: u64) -> bool {
-        match self.record_next {
-            // `f` is an earlier `now` (the record's first part), so the difference is never negative.
-            Some((d, a, f)) if now - f >= RECORD_WINDOW_MS => {
-                self.record_next = None;
-                self.send_record_part(chip, d, a, f);
+        match self.unasked.catch_up(self.session.register_destination(), now) {
+            Some(p) => {
+                self.send_record_part(chip, p);
                 true
             }
-            _ => false,
+            None => false,
         }
     }
 
     /// A record is being sent in parts: the net loop then leaves management requests (which may
     /// write flash for a long time) in their socket until it is done (0059: 50 ms).
     pub fn record_pending(&self) -> bool {
-        self.record_due || self.record_next.is_some()
+        self.unasked.pending()
     }
 
     /// The tick must run every pass (2 ms at most apart): a session runs (status packet every
@@ -719,21 +691,15 @@ impl P2 {
         self.session.running() || self.record_pending() || self.notices.any() || self.event_batch.waiting() || crate::rx::on()
     }
 
-    /// One part of the unasked record (RECORD_PART pairs from `at`, ascending register address);
-    /// the next part on the next tick, while the session's register destination is still
-    /// `dest`. Each part takes the next number of the session counter (B2.7): numbers increase,
-    /// with gaps where other pushes to that destination went between (0059).
-    fn send_record_part(&mut self, chip: &mut Chip, dest: Addr, at: usize, first: u64) {
-        if self.session.register_destination() != Some(dest) {
-            return;
-        }
-        let end = (at + RECORD_PART).min(self.regs.record.len());
-        let mut pairs: heapless::Vec<Pair, RECORD_PART> = heapless::Vec::new();
-        for i in at..end {
+    /// One part of the unasked record (registers `at..end`, ascending address). Each part takes
+    /// the next number of the session counter (B2.7): numbers increase, with gaps where other
+    /// pushes to that destination went between (0059).
+    fn send_record_part(&mut self, chip: &mut Chip, p: g7250_radio::unasked::Part) {
+        let mut pairs: heapless::Vec<Pair, { g7250_radio::unasked::PART }> = heapless::Vec::new();
+        for i in p.at..p.end {
             let _ = pairs.push((i as u16, self.regs.record[i]));
         }
-        self.send_regs(chip, dest, &pairs);
-        self.record_next = (end < self.regs.record.len()).then_some((dest, end, first));
+        self.send_regs(chip, p.dest, &pairs);
     }
 
     /// The takeover log: at most one entry per second per pair of hosts, with the number of
@@ -944,7 +910,7 @@ impl P2 {
                 self.regs.watchdog_written = Some(g.timer);
                 // The unasked record at the owner's first General packet of the session
                 // (B4.4 item 2), if not sent at the start: from the next tick.
-                self.record_due = true;
+                self.unasked.mark_due();
             }
         }
     }
@@ -1006,16 +972,11 @@ impl P2 {
             self.update_stream_status(chip);
         }
         // The unasked record of B4.4 item 2, one pass after the session start or first General.
-        if self.record_due {
-            self.record_due = false;
-            if let Some(dest) = self.session.register_destination() {
-                self.send_unasked_record(chip, dest, now);
-            }
-        } else if let Some((dest, at, first)) = self.record_next.take() {
-            // One part per tick. If a long step held the loop, the net loop sends the rest at
-            // once with record_catch_up, one part at a time with a read of 1027 between (0059;
-            // B2.3 "High Priority bursts", 0054).
-            self.send_record_part(chip, dest, at, first);
+        // One part per tick. If a long step held the loop, the net loop sends the rest at once
+        // with record_catch_up, one part at a time with a read of 1027 between (0059; B2.3 "High
+        // Priority bursts", 0054).
+        if let Some(p) = self.unasked.tick(self.session.register_destination(), now) {
+            self.send_record_part(chip, p);
         }
         // The second and third copy of the takeover notice, about 10 ms apart (A2.4 step 1).
         self.notices.due(now, |n| Self::send_notice(chip, n));
