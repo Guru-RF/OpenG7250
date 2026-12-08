@@ -974,10 +974,7 @@ def judge_after_fault(ctx, label: str, mode: str | None, judge, boot_stage: bool
     else:
         ctx.check(f"{label}: (2) the reset within 10 ms of the handler's entry (emulated time: boot event - entry.t_us)",
                   0 < boot - entry <= 10_000, f"{(boot - entry) / 1000:.3f} ms (boot {boot}, entry {entry} us)")
-    with Mgmt(ctx.net) as c:
-        r = req_retransmit(c, "IDENTIFY")
-        cause = tlv(r["payload"]).get(17) if r and r["status"] == 0 else None
-    ctx.eq(f"{label}: (2) the reset cause a software reset, not the watchdog (IDENTIFY tag 17)", cause, b"\x02")
+    software_cause(ctx, label)
     # (3) the fault line before the start entry
     log = entries(ctx)
     k = last_start(log)
@@ -990,15 +987,32 @@ def judge_after_fault(ctx, label: str, mode: str | None, judge, boot_stage: bool
                   fault_line_ok(before), f"{before!r}")
     # (4) the next start: the unexpected stop, WDT_RESET_AT_START, drop reason 5, RX and management working
     judge(label, True)
+    start_evidence(ctx, label)
+    # (1) every pin of Table A3-6b at its safe level, no PA bias write: from the test's start through the next start
+    safe(ctx, f"{label}: (1)")
+
+
+def software_cause(ctx, label: str) -> None:
+    """(2): the start's reset cause a software reset (IDENTIFY tag 17 = 2), not the watchdog."""
+    with Mgmt(ctx.net) as c:
+        r = req_retransmit(c, "IDENTIFY")
+        cause = tlv(r["payload"]).get(17) if r and r["status"] == 0 else None
+    ctx.eq(f"{label}: (2) the reset cause a software reset, not the watchdog (IDENTIFY tag 17)", cause, b"\x02")
+
+
+def start_evidence(ctx, label: str) -> None:
+    """(4) after a reset: TX_ARM_STATE drop reason 5 RESET in the next session, RX and the management channel work."""
+    from .p2 import value
+    from .t_log import entries
+    from .t_update import rx_works
     with Host(ctx.net) as h:
         h.start()
         h.recv_alive(0.2)
         st = value(h.write([(0x0202, 0)]), 0x0202)  # TX_ARM_STATE
         h.stop()
     ctx.eq(f"{label}: (4) TX_ARM_STATE drop reason 5 RESET", None if st is None else (st >> 16) & 0xFF, 5)
-    ctx.check(f"{label}: (4) RX and the management channel work after it", rx_works(ctx) and bool(entries(ctx)), "no status packet or no log")
-    # (1) every pin of Table A3-6b at its safe level, no PA bias write: from the test's start through the next start
-    safe(ctx, f"{label}: (1)")
+    ctx.check(f"{label}: (4) RX and the management channel work after it", rx_works(ctx) and bool(entries(ctx)),
+              "no status packet or no log")
 
 
 def reset_word(ctx) -> tuple[int, int] | None:
@@ -1034,51 +1048,81 @@ def word_fault_cases(ctx, s: bytes, judge):
         judge_after_fault(ctx, label, None, judge, boot_stage=boot)
 
 
-def stop_line_after_start(ctx) -> bool | None:
-    """Whether the run's last start entry is followed by the unexpected-stop line; None without a log."""
-    from .t_log import entries, last_start
-    log = entries(ctx)
-    k = last_start(log)
-    return None if k is None else STOP_LINE in [e[2] for e in log[k:]]
-
-
-def cut_cases(ctx, s: bytes):
-    """T-A3-62's cut writes of the commanded-reset word (A1.7, 0078) with ram.cut (emu 6adbc3ca): an MCU reset that
-    keeps RAM at the n-th image store into the word (reported as a watchdog reset, so the start's cause says nothing
-    of a command: the start judges from the word the boot stage read, A3.6 "Evidence at the next start").
-    A: the RESTART's store of the word never made (drop): the word not valid, an unexpected stop.
-    B: that store made, then the cut: the whole word written reads as the commanded reset, no unexpected stop; a store
-       of part of the word (last_write.size below the word's) must not read valid: an unexpected stop.
-    C: the RESTART done, the boot stage's clear at the next start made, then the cut: the word cleared, an unexpected
-       stop. Only the stop line is judged: a watchdog-flagged start sets WDT_RESET_AT_START by A3.5 whatever the word."""
+def restart_through(ctx, s: bytes, label: str):
+    """A RESTART by management (its reason line, then the commanded-reset word as the last write), and the radio back."""
     from .t_update import updating
+    with updating(ctx, s):
+        pass
+    time.sleep(0.3)
+    wait_reachable(ctx, label, 40)
+
+
+def cut_plan(stores: list[dict]) -> list[tuple[int, bool, bool, str]]:
+    """From ram.cut's stores of one RESTART (the word's write before the reset, the boot stage's clear after it, split
+    at the largest time gap between consecutive stores: the reset and the start lie there): (after_writes, drop, the
+    unexpected stop wanted, what). Each store
+    of the write cut after it (made) and instead of it (dropped); each store of the clear cut after it.
+    Only the write's last store made gives a whole word: the commanded reset (no stop). Any part of the write, or any
+    of the clear made, must not read valid (a stop)."""
+    stores = sorted(stores, key=lambda x: int(x["n"]))
+    t = [int(x.get("t_us", 0)) for x in stores]
+    n_write = max(range(1, len(stores)), key=lambda i: t[i] - t[i - 1]) if len(stores) > 1 else len(stores)
+    plan = []
+    for x in stores:
+        n = int(x["n"])
+        if n <= n_write:
+            plan.append((n, False, n < n_write, f"the write's store {n} of {n_write} made, then the cut"))
+            plan.append((n, True, True, f"the write's store {n} of {n_write} never made (dropped)"))
+        else:
+            plan.append((n, False, True, f"the clear's store {n - n_write} of {len(stores) - n_write} made, then the cut"))
+    return plan
+
+
+def cut_cases(ctx, s: bytes, judge):
+    """T-A3-62's cut writes of the commanded-reset word (A1.7, 0078) with ram.cut ending in a software reset (emu,
+    8 Dec: reset "software", read stores): A3.6 "Evidence at the next start" judges the word only at a software-reset
+    start, so a cut ending in the watchdog's reset judges nothing here (fw-m2's review of e499b1d). A probe arm
+    (after_writes beyond any store) records the stores of one RESTART: the word's write before the reset and the boot
+    stage's clear after it (cut_plan, split at the reset's time gap); then a cut after each store (and instead of each store of the write), each
+    judged per T-A3-62: the unexpected stop or not and WDT_RESET_AT_START with it (judge), a software-reset cause,
+    drop reason 5, RX and management (start_evidence). Until the emulator echoes reset "software" a part."""
     place = reset_word(ctx)
     if place is None:
         return
     addr, size = place
-    cases = [("A: the RESTART's store of the commanded-reset word never made (cut, dropped)", 1, True),
-             ("B: the RESTART's store of the commanded-reset word made, then the cut", 1, False),
-             ("C: the boot stage's clear of the commanded-reset word made, then the cut", 2, False)]
-    for label, n, drop in cases:
-        ctx.fixture("ram.cut", **{"from": addr, "to": addr + size, "after_writes": n, "drop": drop})
+    arm = {"from": addr, "to": addr + size, "reset": "software"}
+    try:
+        echo = ctx.fixture("ram.cut", after_writes=1000, drop=False, **arm) or {}
+    except Exception as e:  # an emulator without the option answers ok false
+        echo = {"error": str(e)}
+    if echo.get("reset") != "software":
+        ctx.fixture("ram.cut", clear=True)
+        ctx.part("the cut writes of the commanded-reset word: needs ram.cut ending in a software reset (reset "
+                 f"\"software\", asked of emu); the arm answered {echo}")
+        return
+    try:
+        restart_through(ctx, s, "the probe RESTART (ram.cut counting the word's stores)")
+        probe = ctx.fixture("ram.cut", read=True) or {}
+    finally:
+        ctx.fixture("ram.cut", clear=True)
+    stores = probe.get("stores") or []
+    if not ctx.check("ram.cut saw the word written by the RESTART and cleared by the boot stage", len(stores) >= 2,
+                     f"stores {stores}"):
+        return
+    for n, drop, want, what in cut_plan(stores):
+        label = f"a cut of the commanded-reset word: {what}"
+        ctx.fixture("ram.cut", after_writes=n, drop=drop, **arm)
         try:
-            with updating(ctx, s):  # its RESTART: the reason line, then the word as the last write before the reset
-                pass
-            time.sleep(0.3)
-            wait_reachable(ctx, label, 40)
+            restart_through(ctx, s, label)
             rec = ctx.fixture("ram.cut", read=True) or {}
         finally:
             ctx.fixture("ram.cut", clear=True)
         if rec.get("state") != "fired" and not rec.get("fired_at_us"):
             ctx.part(f"{label}: not judged, the cut did not fire (ram.cut read: {rec})")
             continue
-        lw = rec.get("last_write") if isinstance(rec.get("last_write"), dict) else {}
-        partial = n == 1 and not drop and int(lw.get("size") or size) < size
-        want = drop or n == 2 or partial
-        ctx.notes.append(f"{label}: ram.cut last_write {lw}, writes_seen {rec.get('writes_seen')}")
-        got = stop_line_after_start(ctx)
-        ctx.check(f"{label}{' (a store of part of the word)' if partial else ''}: "
-                  f"{'' if want else 'no '}'{STOP_LINE}' after the start entry", got is want, f"{got}")
+        judge(label, want)
+        software_cause(ctx, label)
+        start_evidence(ctx, label)
 
 
 @test("T-A3-62")
@@ -1197,7 +1241,7 @@ def t_a3_62(ctx: Ctx):
     else:
         pending = "the unexpected stop itself, also in the boot stage before and after its clear of the word (cpu.fault not offered)"
     if has(ctx, "ram.cut"):
-        cut_cases(ctx, s)
+        cut_cases(ctx, s, judge)
         pending += ", a torn word and kept-RAM ECC (ram.cut never tears a store and models no ECC)"
     else:
         pending += ", the cut writes of the word (ram.cut not offered)"

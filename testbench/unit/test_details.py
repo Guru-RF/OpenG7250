@@ -333,53 +333,63 @@ class WordFaultCases(unittest.TestCase):
 
 
 class CutCases(unittest.TestCase):
-    """T-A3-62 with ram.cut (emu 6adbc3ca): A dropped store, B a made store (whole: commanded; part: a stop), C the boot
-    stage's clear made; judged from the stop line only (a watchdog-flagged start)."""
+    """T-A3-62 with ram.cut ending in a software reset (emu, 8 Dec; fw-m2's review of e499b1d): a probe counts the
+    word's stores; a cut after each store of the write and of the clear, and instead of each store of the write;
+    judged per T-A3-62 (judge, the software cause, start evidence); a part until the arm echoes reset "software"."""
 
-    def run_cases(self, stops, last_size=8, fired=True, place=(0x2401FFE0, 8)):
-        from contextlib import contextmanager
+    def test_plan_one_store_each(self):
+        plan = t_details.cut_plan([{"n": 1, "t_us": 100}, {"n": 2, "t_us": 50_000}])
+        self.assertEqual([p[:3] for p in plan], [(1, False, False), (1, True, True), (2, False, True)])
+
+    def test_plan_a_write_in_two_stores(self):
+        # F3: two 32-bit stores of the word: only the second made gives a whole word
+        plan = t_details.cut_plan([{"n": 1, "t_us": 100}, {"n": 2, "t_us": 101}, {"n": 3, "t_us": 40_000}])
+        self.assertEqual([p[:3] for p in plan],
+                         [(1, False, True), (1, True, True), (2, False, False), (2, True, True), (3, False, True)])
+
+    def run_cases(self, echo, stores=None, fired=True, place=(0x2401FFE0, 8)):
         from unittest import mock
         ctx = Ctx({"kind": "emulator", "fixtures": ["ram.cut"]})
-        calls, it = [], iter(stops)
-
-        @contextmanager
-        def updating(c, s):
-            yield None
+        calls, judged, evidence, restarts = [], [], [], []
 
         def fixture(op, **a):
             calls.append(a)
             if a.get("read"):
-                return {"state": "fired" if fired else "armed", "fired_at_us": 5 if fired else None,
-                        "writes_seen": 1, "last_write": {"address": place[0], "size": last_size, "made": True}}
-            return {}
+                if len(restarts) == 1:
+                    return {"state": "armed", "stores": stores or []}
+                return {"state": "fired" if fired else "armed", "fired_at_us": 5 if fired else None}
+            if a.get("clear"):
+                return {}
+            return echo
         with mock.patch.object(ctx, "fixture", fixture), mock.patch.object(t_details, "reset_word", lambda c: place), \
-                mock.patch("testbench.t_update.updating", updating), mock.patch.object(t_details, "wait_reachable", lambda *a, **k: 0), \
-                mock.patch.object(t_details.time, "sleep", lambda s: None), \
-                mock.patch.object(t_details, "stop_line_after_start", lambda c: next(it)):
-            t_details.cut_cases(ctx, b"s")
-        return ctx, calls
+                mock.patch.object(t_details, "restart_through", lambda c, s, label: restarts.append(label)), \
+                mock.patch.object(t_details, "software_cause", lambda c, label: evidence.append(("cause", label))), \
+                mock.patch.object(t_details, "start_evidence", lambda c, label: evidence.append(("start", label))):
+            t_details.cut_cases(ctx, b"s", lambda label, want: judged.append(want))
+        return ctx, calls, judged, evidence, restarts
 
-    def test_whole_word_expectations(self):
-        ctx, calls = self.run_cases([True, False, True])
-        self.assertEqual([c["ok"] for c in ctx.checks], [True, True, True], ctx.checks)
+    def test_a_part_until_the_software_reset_is_offered(self):
+        ctx, calls, judged, _, restarts = self.run_cases({"state": "armed"})
+        self.assertEqual((judged, restarts), ([], []))
+        self.assertTrue(any(c.get("clear") for c in calls))
+        self.assertTrue(any("software reset" in p for p in ctx.parts), ctx.parts)
+
+    def test_each_store_cut_and_judged_in_full(self):
+        stores = [{"n": 1, "t_us": 100}, {"n": 2, "t_us": 60_000}]
+        ctx, calls, judged, evidence, restarts = self.run_cases({"reset": "software", "state": "armed"}, stores)
+        self.assertEqual(judged, [False, True, True])
+        self.assertEqual(len(restarts), 4)  # the probe and three cuts
         arms = [c for c in calls if "after_writes" in c]
-        self.assertEqual([(c["after_writes"], c["drop"], c["from"], c["to"]) for c in arms],
-                         [(1, True, 0x2401FFE0, 0x2401FFE8), (1, False, 0x2401FFE0, 0x2401FFE8), (2, False, 0x2401FFE0, 0x2401FFE8)])
-        self.assertEqual(sum(1 for c in calls if c.get("clear")), 3)
-
-    def test_a_made_store_read_as_a_stop_fails(self):
-        ctx, _ = self.run_cases([True, True, True])
-        self.assertFalse(ctx.checks[1]["ok"])
-
-    def test_a_store_of_part_of_the_word_must_be_a_stop(self):
-        ctx, _ = self.run_cases([True, True, True], last_size=4)
-        self.assertTrue(all(c["ok"] for c in ctx.checks), ctx.checks)
-        self.assertIn("part of the word", ctx.checks[1]["name"])
+        self.assertEqual([(c["after_writes"], c["drop"], c["reset"]) for c in arms],
+                         [(1000, False, "software"), (1, False, "software"), (1, True, "software"), (2, False, "software")])
+        self.assertEqual([k for k, _ in evidence], ["cause", "start"] * 3)
+        self.assertEqual(sum(1 for c in calls if c.get("clear")), 4)
 
     def test_not_fired_is_a_part(self):
-        ctx, _ = self.run_cases([], fired=False)
-        self.assertEqual((ctx.checks, len(ctx.parts)), ([], 3))
+        stores = [{"n": 1, "t_us": 100}, {"n": 2, "t_us": 60_000}]
+        ctx, _, judged, _, _ = self.run_cases({"reset": "software"}, stores, fired=False)
+        self.assertEqual((judged, len(ctx.parts)), ([], 3))
 
     def test_no_place_no_cut(self):
-        ctx, calls = self.run_cases([], place=None)
+        ctx, calls, _, _, _ = self.run_cases({"reset": "software"}, place=None)
         self.assertEqual(calls, [])
