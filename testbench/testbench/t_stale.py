@@ -220,6 +220,10 @@ def t_a1_92(ctx: Ctx):
     bus_fault (emu/bench ff87042), each case with a double ECC error also judges that its bus faults were handled
     (FAULT_FLAGS 0 after the case)."""
     need(ctx, "flash.log")
+    from .core import Skip, is_model
+    if is_model(ctx.endpoint):  # the model's flash.log has the update's slot writes and the boot records only
+        raise Skip("the store's erases and their sectors: the emulator's flash controller (the model's flash.log has "
+                   "no store compaction or stale-sector erase)")
     original = secret(ctx)
     st = State(ctx, original)
     if not st.dump:
