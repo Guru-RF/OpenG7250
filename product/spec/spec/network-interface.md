@@ -3864,7 +3864,10 @@ drive in force is the lower of the two; the step of the loop is the firmware's c
 the reaction times of Table A3-2; the tune carrier is under the same caps and loop, at the lower of
 the tune power and the reduced drive; the ATU tune cycle alone uses the tune
 power (A3.9b item 3); whether the drive acts by DAC channel 1, by scaling the DUC samples or both
-is the firmware's choice within P-PWR-1 (0086);
+is the firmware's choice within P-PWR-1 (0086), and so is the law from the drive level to what
+is applied (for DAC channel 1, the code written), which this spec does not state; P-PWR-1 maps
+the drive level to forward power through that law, so the measurement build that measures it and
+the release, built from the same sources (Annex P "Measurement build"), use the same law;
 `REDUCE` lowers drive on the radio side without changing the host's value (0007 rule 4).
 
 B10.9 **Other TX paths** (0007, Decision 6; A3.7):

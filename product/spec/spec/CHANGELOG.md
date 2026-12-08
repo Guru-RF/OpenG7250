@@ -7,6 +7,9 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B10.8: the law from the drive level to what is applied (DAC channel 1's code) is the firmware's
+  choice (0086), not stated by the spec; P-PWR-1 is measured through it, so the measurement build and
+  the release, built from the same sources, use the same law (fw-m3's question S2-3) (2026-12-08).
 - B3.9 "Netmask and gateway after Set IP": the values applied (address, netmask and gateway in force
   after the Set IP, also when unchanged) are logged in one entry or in several written for that
   Set IP; no entry shape is fixed (tb's question on T-B3-34, fw's two entries) (2026-12-07).
