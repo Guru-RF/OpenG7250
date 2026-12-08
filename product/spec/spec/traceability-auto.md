@@ -132,4 +132,5 @@
 | 0128 | 0128 — The 50 MHz step of P-PWR-2 in a measurement build | 1 | 2 | network-interface: (top); network-interface: Annex P — Pending hardware parameters |  |
 | 0129 | 0129 — An emulator-only test build that keys | 1 | 0 |  | proposed, not applied |
 | 0130 | 0130 — RX loss counters in `GET_STATS` | 1 | 0 |  | proposed, not applied |
+| 0131 | 0131 — An RF off that keeps failing at an unkey | 1 | 0 |  | proposed, not applied |
 
