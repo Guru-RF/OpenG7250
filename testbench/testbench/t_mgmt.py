@@ -290,6 +290,89 @@ def arm_once(ctx, h: Host) -> int | None:
     return value(h.write([(TX_ARM, tok ^ ARM_MAGIC)]), TX_ARM_STATE)
 
 
+def burst_replies(c: Mgmt, cmd: str, n: int, wait: float = 1.0) -> int:
+    """n requests sent at once (unpaced, straight to the socket), then the replies counted for `wait` seconds."""
+    import select
+    for _ in range(n):
+        c.s.sendto(build(CMD[cmd], b"", c.next_id()), c.net.dest(7251))
+    got, t0 = 0, time.monotonic()
+    while time.monotonic() - t0 < wait:
+        r, _, _ = select.select([c.s], [], [], 0.05)
+        if r:
+            c.s.recvfrom(4096)
+            got += 1
+    return got
+
+
+@test("T-A1-21")
+def t_a1_21(ctx):
+    """A repeated request id within 5 s gets the stored reply; after 5 s a replayed authenticated request fails with
+    status 33 (A1.4). The request: an authenticated END_WRITE_SESSION sent byte for byte again. Its challenge is spent
+    at the first execution, so a repeat answered 0 was not executed again (it would get 33)."""
+    s = secret_of(ctx)
+    with m(ctx) as c:
+        ch = ctx.got(c.challenge(), "GET_CHALLENGE", "no challenge")
+        rid = c.next_id()
+        r1 = c.authed("END_WRITE_SESSION", s, b"", challenge=ch, rid=rid)
+        if not ctx.eq("the first request: 0", r1["status"] if r1 else None, 0):
+            return
+        r2 = c.authed("END_WRITE_SESSION", s, b"", challenge=ch, rid=rid)
+        ctx.eq("the same request again within 5 s: the stored reply (status 0, same id and payload; executed again it "
+               "would get 33, its challenge spent)", (r2 or {}).get("status"), 0)
+        ctx.eq("the stored reply's id and payload", ((r2 or {}).get("id"), (r2 or {}).get("payload")),
+               (r1.get("id"), r1.get("payload")))
+        radio_pause(5.3)
+        r3 = c.authed("END_WRITE_SESSION", s, b"", challenge=ch, rid=rid)
+        ctx.eq("the same request after 5 s: 33 (the stored reply expired, the challenge spent)",
+               r3["status"] if r3 else None, 33)
+
+
+@test("T-A1-44")
+def t_a1_44(ctx):
+    """After 5 failed authentications from one address within 10 s, its authenticated requests and GET_CHALLENGE get
+    status 34 until 10 s without a failure; requests above the 20 per second reply limit get no reply at all (A1.10)."""
+    s = secret_of(ctx)
+    radio_pause(10.5)  # 10 s without a failure first: an earlier test's 33 (T-A1-21's replay) counts in the window
+    with m(ctx) as c:
+        c.pace = 0
+        bad = [c.authed("END_WRITE_SESSION", s, b"", mangle=True) for _ in range(5)]
+        ctx.eq("5 requests with a wrong HMAC: 33 each", [b["status"] if b else None for b in bad], [33] * 5)
+        r = c.req("GET_CHALLENGE")
+        ctx.eq("then GET_CHALLENGE: 34", r["status"] if r else None, 34)
+        r = c.authed("END_WRITE_SESSION", s, b"", challenge=bytes(32))
+        ctx.eq("and an authenticated request: 34", r["status"] if r else None, 34)
+        radio_pause(10.5)
+        r = c.req("GET_CHALLENGE")
+        ctx.eq("10 s without a failure: GET_CHALLENGE answered 0 again", r["status"] if r else None, 0)
+        radio_pause(1.1)
+        n = burst_replies(c, "GET_STATS", 40)
+        ctx.check("40 requests at once from one source: at most 20 replies (the rest get none)", 0 < n <= 20,
+                  f"{n} replies")
+        radio_pause(1.1)  # the second's replies used: the next test's requests are answered again
+
+
+@test("T-A1-17")
+def t_a1_17(ctx):
+    """A region change (C-6, SET_CONFIG tag 6) is refused with status 57 while a P2 session runs; the region is 0,
+    the factory default (no test changes it), and the record's tx_band entries are the ranges of Table A3-0 (0039)."""
+    from .p2 import TX_RANGES_HZ, Host, need_record
+    from .t_dhcpmode import set_config
+    from .t_store import get_config
+    s = secret_of(ctx)
+    with m(ctx) as c:
+        ctx.eq("the region (GET_CONFIG tag 6): 0", (get_config(c).get(6) or b"\x00")[:1], b"\x00")
+    with Host(ctx.net) as h:
+        h.start()
+        h.recv(0.2)
+        ctx.eq("a region change (tag 6 = 1) while a P2 session runs: 57", set_config(ctx, s, (6, b"\x01")), 57)
+        rec = need_record(ctx, h)
+        bands = [(rec[0x22 + 3 * i], rec[0x23 + 3 * i]) for i in range(rec[0x21])]
+        ctx.eq("the record's tx_band ranges: Table A3-0 (region 0)", bands, TX_RANGES_HZ)
+        h.stop()
+    with m(ctx) as c:
+        ctx.eq("the region unchanged: 0", (get_config(c).get(6) or b"\x00")[:1], b"\x00")
+
+
 @test("T-A1-63")
 def t_a1_63(ctx):
     s = secret_of(ctx)
