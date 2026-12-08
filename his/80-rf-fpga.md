@@ -72,17 +72,18 @@ given here (stock timing).
   0–3 (MEDIUM, as below).
 - **DRDY (F4-Q5):** the active edge is most likely rising (MEDIUM: inferred
   from the interrupt edge the factory image chose, EXTI10 rising only; not
-  measured). What the FPGA does when a read
-  comes late (a missed or lost block, an overrun indication in the 0x02 status
-  flags) is **not known**; the meaning of the 0x02 flag bits is not known.
+  measured). What the FPGA does when a read comes late: see "Late DRDY
+  service (F4-Q6)" below; the meaning of the 0x02 flag bits is not known.
 - **Late DRDY service (F4-Q6):** whether the FPGA holds more than one DRDY's
   worth of samples, or reports in the 0x02 status read that a block was not
   read before the next DRDY, is **not known**: the RE gives no buffer depth and
-  no meaning for the 0x02 flag bits. Until the radio check settles it, new
-  firmware MUST treat a DRDY served late as a silent loss: only the newest
-  block is assumed readable, an unread block is gone, and no flag is assumed
-  to report it. Firmware that needs to know counts its own late services (DRDY
-  edges seen against blocks read). Radio check: `90-needs-hardware.md` (F4-Q6).
+  no meaning for the 0x02 flag bits. A late read may return the newest block,
+  an older block the FPGA held, or a torn mix. Until the radio check settles
+  it, new firmware MUST NOT assume which samples a late read returns: the block
+  read after a late service is not taken as contiguous with the one before (a
+  gap of unknown length, handled as a loss), it may be torn, and no flag is
+  assumed to report it. Firmware counts its own late services (DRDY edges seen
+  against blocks read). Radio check: `90-needs-hardware.md` (F4-Q6).
 
 ## Timing / data
 - **NCO:** 32-bit phase words, f × 2³² / f_clk (formula VERIFIED), with
