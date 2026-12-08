@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B11.7 and T-B11-17: at a host's command (a DDC0 retune or rate change) the sequence number
+  advances by at least one; the loss rule's count is not required there, since the samples lost
+  while the radio's reader is off around the change need not be counted (fw-m2's review)
+  (2026-12-08).
 - Annex X3: T-B11-17 added for B11.7's samples discarded at a host's command: over a DDC0 retune
   and a rate change, contiguous with consecutive numbers, or the packet dropped and the numbers
   skipped, never mixed samples, byte 30 bit [0] clear; emulator with a known-phase signal and the

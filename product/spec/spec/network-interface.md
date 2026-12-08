@@ -4043,7 +4043,9 @@ B11.7 **Overruns.**
   contiguous samples (T-B11-05). Samples the radio discards itself on a host's command (for
   example at a DDC0 retune, B6.8, or rate change, B6.5) are handled the same way, packet dropped
   and sequence number advanced, but do not set byte 30 bit [0], which marks a loss the radio did
-  not intend; a radio that keeps the samples across the command loses none and skips nothing
+  not intend. There the sequence number MUST advance by at least one; the count of the loss rule
+  above is not required, since the host caused the break and the samples lost around it need not
+  be counted; a radio that keeps the samples across the command loses none and skips nothing
   (T-B11-17).
 - **TX.** While keyed, a DUC I&Q packet that finds the DUC FIFO full MUST be discarded whole;
   the CH394Q has no flow control in UDP mode ([CH394] section 12.2.4; 0020 §28). While unkeyed
@@ -5134,7 +5136,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-B11-14 | Numbered packets 1, 2: unnumbered rule still applies (a PTT edge 5 ms after a packet with PTT 1 is ignored); after 3 the mode is numbered and a duplicate of 2 is discarded and counted; a single packet with number 0 after 3 is discarded (B11.6a). |
 | T-B11-15 | In numbered mode after 1000 a host restarts at 1: packets 1 to 4 are discarded and counted, packet 5 resynchronises (logged, counted) and its PTT 0→1 does not key, a later edge keys under the 10 ms rule; a packet older by more than 2¹⁶ resynchronises at once; a 0→1 edge in a discarded packet never keys (B11.6a). |
 | T-B11-16 | In numbered mode while keyed by PTT, an older packet with PTT 0 is discarded but unkeys (`TX_STATE` reason 1, arm kept); later accepted packets with PTT 1 do not key; an accepted PTT 0 and then 1 keys (B11.6a). |
-| T-B11-17 | While DDC0 runs, a DDC0 retune (High Priority bytes 9–12) and a change between offered rates (DDC-specific bytes 18–19) each either keep the stream contiguous with consecutive sequence numbers, or drop the packet the change falls in and skip the sequence number by the packets the discarded samples would have filled (rounded up); no packet holds samples from both sides of a gap, and byte 30 bit [0] stays clear throughout. On the emulator with a test signal of known phase per sample, so that a missing sample inside a packet shows, and on the reference model; 100 retunes and 10 rate changes (B11.7, B6.5, B6.8). |
+| T-B11-17 | While DDC0 runs, a DDC0 retune (High Priority bytes 9–12) and a change between offered rates (DDC-specific bytes 18–19) each either keep the stream contiguous with consecutive sequence numbers, or drop the packet the change falls in and skip the sequence number by at least one; no packet holds samples from both sides of a gap, and byte 30 bit [0] stays clear throughout. On the emulator with a test signal of known phase per sample, so that a missing sample inside a packet shows, and on the reference model; 100 retunes and 10 rate changes (B11.7, B6.5, B6.8). |
 
 ---
 
