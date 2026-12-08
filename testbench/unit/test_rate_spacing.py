@@ -88,6 +88,18 @@ class InOrder(unittest.TestCase):
         log = [e(rec, 100), e(tok, 500_000), e(rec, 1_200_000)]
         self.assertEqual(t_a2.reg_send_us(log, PORT, [rec + b"x", rec + b"y"]), [100, 1_200_000])
 
+    def test_the_count_9b9011f_shape_identical_records(self):
+        # T-B4-15 on c9458df: 'gaps [0.0, 0.0, 0.0, 0.0] s', five unasked records with the same head (each session's
+        # first register packet: number 0, the record's first pairs); matched in order since 6ed09f4, each takes its
+        # own entry and the gaps are the real ones
+        rec = (0).to_bytes(4, "big") + bytes.fromhex("0000473732350001")
+        e = lambda t: {"dir": "from_radio", "radio_port": 7250, "peer": f"10.0.0.2:{PORT}", "t_us": t, "head": rec.hex()}
+        times = [100_000, 1_300_000, 2_510_000, 3_720_000, 4_930_000]
+        got = t_a2.reg_send_us([e(t) for t in times], PORT, [rec + b"r"] * 5)
+        self.assertEqual(got, times)
+        gaps = [(b - a) / 1e6 for a, b in zip(got, got[1:])]
+        self.assertTrue(all(g >= 1.0 for g in gaps), gaps)
+
     def test_a_packet_not_in_the_log_takes_nothing(self):
         log = [entry(0, 100), entry(2, 300)]
         self.assertEqual(t_a2.reg_send_us(log, PORT, [seq(0), seq(1), seq(2)]), [100, None, 300])
