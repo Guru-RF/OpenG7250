@@ -128,3 +128,40 @@ set the pins by then. "Before anything reported is changed" is exact.
     no flash and no supply register.
   - **W1 should be fixed before the F1 drill**, with (a) or (b). It does not
     block the clean-room clearance.
+
+## W1, N1, N2 diff check — fw/v2-m1 5f2b29d (on 21f55588)
+
+`git diff 21f55588 5f2b29d`: `board/f1/Cargo.toml` (comment), `board/f1/src/main.rs`,
+`crates/safety/src/f1.rs`, `docs/radio-day-build.md` section 5. One commit, 5f2b29d7, with the
+on8st noreply address as author and committer.
+
+- **W1 done, option (a), with (b) as well.**
+  - `__pre_init` applies the safe state first. In the same straight-line asm block it then:
+    - reads PRIMASK (`mrs`) and turns interrupts off (`cpsid i`);
+    - reads VTOR and writes 0x08020000 to it, followed by `dsb` and `isb`;
+    - stores VTOR and PRIMASK into an 8-aligned `.uninit` static as one 64-bit `strd`. That is
+      one whole ECC word, so the store never reads uninitialised SRAM.
+  - The RAM set-up of `cortex-m-rt` does not clear `.uninit.*`.
+  - `main` reports the saved values.
+  - From `cpsid i` on, no interrupt can reach the vendor table, and a fault goes to the
+    image's own A3.6 vectors.
+  - The order keeps the safe state first, so the 20 µs bound of the safe-state path is not
+    lengthened.
+  - `safe::apply()` follows `early_init`, so the TX path pins come back at once and not after
+    about a second.
+- **N1 done.** Section 5 and the doc comments now say "before anything it reports is changed".
+  Section 5 also gives the order: safe state, save, mask, VTOR, then the rest.
+- **N2 done.** The fixture is marked "format only, no hardware fact and no expected reading".
+- **No new fact.** 0xE000ED08 (VTOR), `strd`, and the 64-bit ECC word of AXI SRAM are ARMv7-M
+  and RM0468 facts. The image range and the table address are the cleared HIS 90 step 4 ones.
+  There is no stock behaviour.
+- **No new pin and no new write.** The only new store goes to the image's own RAM.
+
+Residual, no change needed: the safe-state code itself (at most 20 µs) still runs under the
+vendor's VTOR and PRIMASK. Masking before it would lose the PRIMASK reading, and the safe state
+must come first. Section 5's "from there on" states this correctly.
+
+Condition, which is fw's: `build.sh` at 5f2b29d passes `check-safe-margin.py` on
+`out/f1/g7250-f1.elf`, with the new instructions in the bounded path.
+
+**CLEARED** at 5f2b29d for HIS 90 step 4 (W1, N1, N2).
