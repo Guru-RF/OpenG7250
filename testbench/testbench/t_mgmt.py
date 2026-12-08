@@ -818,9 +818,14 @@ def t_b5_21(ctx):
     from .p2 import wait_reachable
     from .t_cw import pending_reason
     s = secret_of(ctx)
+    from .t_store import reset_done, state_before
     with m(ctx) as c, Host(ctx.net) as h:
         if tx_bit4(h) != 1:
             raise Blocked(pending_reason(ctx))
+        # read before the arm: it reads the whole log, which late in a full run takes long enough for the 1 s
+        # watchdog to drop the arm (full model runs, 8 Dec: the 'disarm' taken was that earlier drop)
+        before = state_before(c)
+        radio_pause(1.1)  # its READ_LOG pages used the second's management allowance (A1.10: 20 per second per source)
         st = arm_once(ctx, h)
         if not ctx.eq("armed", None if st is None else st & 0xF, 1):
             return
@@ -855,12 +860,13 @@ def t_b5_21(ctx):
                 pushes.extend(h.recv(0.1, PORT_REG))
             pushes.extend(h.recv(0.3, PORT_REG))
         t = threading.Thread(target=receive)
-        from .t_store import reset_done, state_before
-        before = state_before(c)
         netlog = "net.log" in ctx.endpoint.get("fixtures", [])
         if netlog:
             ctx.fixture("net.log", action="start")
-        h.keepalive()  # the log was read meanwhile
+        h.keepalive()
+        st = value(h.write([(TX_ARM_STATE, 0)]), TX_ARM_STATE)
+        if not ctx.eq("still armed right before FACTORY_RESET", None if st is None else st & 0xF, 1):
+            return
         t.start()
         try:
             r = c.authed("FACTORY_RESET", s)
