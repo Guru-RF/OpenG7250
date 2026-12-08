@@ -61,8 +61,8 @@ class Offers(unittest.TestCase):
 
     def test_emulator_kinds(self):
         c = self.ctx("emulator")
-        self.assertTrue(all(R.rf_offers(c, k) for k in ("key", "tr", "tr_lines", "rf")))
-        self.assertFalse(any(R.rf_offers(c, k) for k in ("send", "relay", "keyed_timeout", "standby", "ptt_edge")))
+        self.assertTrue(all(R.rf_offers(c, k) for k in ("key", "tr", "tr_lines", "rf", "relay_word", "standby")))
+        self.assertFalse(any(R.rf_offers(c, k) for k in ("send", "relay", "keyed_timeout", "ptt_edge")))
 
     def test_model_offers_all(self):
         self.assertTrue(R.rf_offers(self.ctx("refmodel"), "send"))

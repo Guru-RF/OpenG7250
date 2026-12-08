@@ -148,9 +148,13 @@ def mark(ctx) -> int:
 # (chain A bits 0-6, HIS 85) as the raw word 0-127, one event per latch that changes them (several at one latch share
 # its t_us, in the order rf 0, relay_word, key, tr_lines, tr, rf 1); the start answer's relay_word_base is the word in
 # force (null before the first latch). It shows a band relay move, not which band: the bit of each tx_band entry is
-# P-RF-1, pending, so "relay" (the entry) is not offered there. Not yet there: send, keyed_timeout, standby, ptt_edge
-# (each waits for an armed image), rx_att. The model offers all of them; the radio target's scope captures stand in.
-EMULATOR_RF_KINDS = {"key", "tr", "tr_lines", "rf", "relay_word"}
+# P-RF-1, pending, so "relay" (the entry) is not offered there. standby (emu, 8 Dec): one event at each console line
+# "p2: session of <ip:port> ended (Watchdog)", t_us at the line (up to about 1 ms after the image's moment), value the us
+# since the last datagram from that peer to ports 1024-1027 reached an open socket (null if none since the emulator's
+# start), field peer; it is added at the line's end, so it can follow events with a later t_us. Not yet there: send,
+# keyed_timeout, ptt_edge (each waits for an armed image), rx_att. The model offers all of them; the radio target's
+# scope captures stand in.
+EMULATOR_RF_KINDS = {"key", "tr", "tr_lines", "rf", "relay_word", "standby"}
 RELAY_MOVES = ("relay", "relay_word")  # a band relay move: the model's entry, or the emulator's raw word
 NO_BAND = ("the band relay state by tx_band entry: the emulator's rf.log gives the raw low-pass word (relay_word), and "
            "which bit is which band is P-RF-1, pending")

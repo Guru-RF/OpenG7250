@@ -824,7 +824,8 @@ def t_a3_13(ctx: Ctx):
             rates.append(fl.mbps)
             ev = p.events()
             kt = [e["value"] for e in ev if e["kind"] == "keyed_timeout" and e["t_us"] >= t]
-            sb = [e["value"] for e in ev if e["kind"] == "standby" and e["t_us"] >= t]
+            # in time order: the emulator adds a standby event at its console line's end, after later events (emu, 8 Dec)
+            sb = [e["value"] for e in sorted(ev, key=lambda e: e["t_us"]) if e["kind"] == "standby" and e["t_us"] >= t]
             if rf_offers(ctx, "keyed_timeout"):
                 ctx.check("the keyed timeout unkeys by KEYED_TIMEOUT + 10 ms after the last High Priority packet",
                           bool(kt) and kt[0] <= 510_000, f"age {kt[0] / 1000 if kt else None} ms")
