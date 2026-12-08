@@ -296,15 +296,16 @@ pub fn write_map(w: &mut impl core::fmt::Write) -> core::fmt::Result {
     writeln!(w, "[records]")?;
     writeln!(w, "# Neither record has a fixed address: each is the newest record of its kind in the live generation")?;
     writeln!(w, "# (its data, or appended after the commit; [generation]). A fixture finds or writes it by those rules.")?;
-    writeln!(w, "secret = kind {} version {}  payload {} bytes (the secret as set)", Kind::Secret as u8, SECRET_VERSION, SECRET_LEN)?;
+    writeln!(w, "secret = kind {} version {}  payload {} bytes (the secret as set; the version is written, not checked at read)", Kind::Secret as u8, SECRET_VERSION, SECRET_LEN)?;
     writeln!(w, "secret_empty = no kind {} record in the live generation (a fresh store; after a factory reset); a kind {} record of another length is read as none; IDENTIFY secret_set 0", Kind::Secret as u8, Kind::Secret as u8)?;
-    writeln!(w, "configuration = kind {} version {}  payload at most {} bytes: the items of Table M-3 as TLVs (tag u8, length u8, value), in increasing tag order", Kind::Config as u8, CONFIG_VERSION, CONFIG_MAX)?;
+    writeln!(w, "configuration = kind {} version {}  payload at most {} bytes: the items of Table M-3 as TLVs (tag u8, length u8, value), written in increasing tag order (the version is written, not checked at read)", Kind::Config as u8, CONFIG_VERSION, CONFIG_MAX)?;
+    writeln!(w, "configuration_read = any tag order is read; unknown tags are skipped; a repeated tag: the last one counts. Refused (does not decode): bad TLV framing, an item of the wrong length, a band index of {} or more, an allow list of a wrong size", LIMIT_BANDS)?;
     writeln!(w, "configuration_address_mode = tag 1  u8 (0 DHCP with link-local fall-back, 1 static)")?;
     writeln!(w, "configuration_address = tag 2  4 bytes, network order (payload offset 5 when tag 1 is present, as in every record the firmware writes; find it by tag)")?;
     writeln!(w, "configuration_netmask = tag 3  4 bytes, network order")?;
     writeln!(w, "configuration_gateway = tag 4  4 bytes, network order")?;
     writeln!(w, "configuration_empty = no kind {} record, or one that does not decode or is longer than {} bytes: the factory values (Table A1-4: DHCP, address 0.0.0.0)", Kind::Config as u8, CONFIG_MAX)?;
-    writeln!(w, "configuration_at_start = the address items of the newest kind {} record (a Set IP is stored at most once per 60 s, B3.9; T-B3-36)", Kind::Config as u8)?;
+    writeln!(w, "configuration_at_start = the address items of the newest kind {} record, or the factory values if that one is empty as above (never an older record) (a Set IP is stored at most once per 60 s, B3.9; T-B3-36)", Kind::Config as u8)?;
     Ok(())
 }
 
@@ -2991,6 +2992,9 @@ mod tests {
             "configuration_netmask = tag 3  4 bytes",
             "configuration_gateway = tag 4  4 bytes",
             "configuration_empty = no kind 3 record, or one that does not decode or is longer than 256 bytes",
+            "configuration_read = any tag order is read; unknown tags are skipped; a repeated tag: the last one counts",
+            "or the factory values if that one is empty as above (never an older record)",
+            "not checked at read",
         ] {
             assert!(m.contains(l), "{l}\n{m}");
         }
@@ -3029,6 +3033,21 @@ mod tests {
         assert_eq!(s.get(Kind::Secret, &mut r).unwrap(), Some((SECRET_VERSION, SECRET_LEN)));
         assert_eq!(s.get(Kind::Config, &mut r).unwrap(), Some((CONFIG_VERSION, n)));
         assert_eq!(r[5..9], ip, "configuration_at_start: the newest record's address");
+        // configuration_at_start: a newest record that does not decode is the one read (not an
+        // older good one), so the start takes the factory values.
+        let mut t = Store::open(Sim::new(), APP).unwrap();
+        t.put(Kind::Config, CONFIG_VERSION, &b[..n]).unwrap();
+        t.put(Kind::Config, CONFIG_VERSION, &[2, 3, 0]).unwrap();
+        let got = t.get(Kind::Config, &mut r).unwrap().map(|(_, l)| l);
+        assert_eq!((got, Config::stored(Some(&r[..3]))), (Some(3), None));
+        // The version is not checked at read: a record of another version comes back as it is.
+        t.put(Kind::Secret, SECRET_VERSION + 1, &[7; SECRET_LEN]).unwrap();
+        assert_eq!(t.get(Kind::Secret, &mut r).unwrap(), Some((SECRET_VERSION + 1, SECRET_LEN)));
+        // configuration_read: any order, unknown tags skipped, the last of a repeated tag.
+        let c = Config::stored(Some(&[2, 4, 10, 0, 0, 1, 99, 1, 0, 1, 1, 1, 1, 1, 0])).unwrap();
+        assert_eq!((c.address, c.address_mode), (Some([10, 0, 0, 1]), Some(0)));
+        assert_eq!(Config::stored(Some(&[8, 3, LIMIT_BANDS as u8, 0, 1])), None, "band index out of range");
+        assert_eq!(LIMIT_BANDS, g7250_proto::mgmt::payload::MAX_BANDS);
         s.wipe(|k| k == Kind::Secret, Kind::Config, Config::after_factory_reset).unwrap();
         assert_eq!(s.get(Kind::Secret, &mut r).unwrap(), None, "no secret after a factory reset");
         assert_eq!(s.get(Kind::Config, &mut r).unwrap(), Some((CONFIG_VERSION, fl)));

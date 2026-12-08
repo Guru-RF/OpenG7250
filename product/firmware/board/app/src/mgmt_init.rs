@@ -14,7 +14,7 @@ pub type NvStore = Store<crate::nv::BoardFlash>;
 pub struct MgmtInit {
     /// Kept for the write commands (step 4).
     pub store: Option<NvStore>,
-    pub secret: Option<[u8; 32]>,
+    pub secret: Option<[u8; g7250_store::SECRET_LEN]>,
     /// `GET_CONFIG` reply payload (Table M-3).
     pub config: heapless::Vec<u8, { m::payload::MAX_CONFIG }>,
     /// `GET_CALIBRATION` reply payload: set id (SHA-256 of the stored set), then the set.
@@ -94,7 +94,7 @@ impl MgmtInit {
         // The start check (A1.10 "The old secret in flash"; 0069 and its addendum): another secret
         // than the live one, or data that is no complete record, in the sector that is not live.
         if let Some(s) = store.as_mut() {
-            let (done, failed) = match s.stale(Kind::Secret, secret.as_ref().map(|s: &[u8; 32]| &s[..])) {
+            let (done, failed) = match s.stale(Kind::Secret, secret.as_ref().map(|s: &[u8; g7250_store::SECRET_LEN]| &s[..])) {
                 Ok(Stale::Other) => ("store: stale secret erased", "store: stale secret not erased; erase failed"),
                 Ok(Stale::Unrecognised) => ("store: non-live sector erased (unrecognised data)", "store: non-live sector not erased (unrecognised data); erase failed"),
                 Ok(Stale::Nothing) | Err(_) => ("", ""),
