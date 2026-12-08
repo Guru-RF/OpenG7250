@@ -44,8 +44,10 @@ pub const DRDY_TOLERANCE_PCT: u32 = 10;
 /// 2 ms while P2 needs its tick (net.rs); the worst-case gap under load is not measured yet.
 pub const TICK_MS: u64 = 2;
 /// Tick gaps the ring bridges at every rate, 384 kS/s included: the planned tick plus one tick
-/// of slack for other net work. A longer gap overruns the ring, which drops whole DRDYs and
-/// sets High Priority status byte 30 bit [0] (B11.7).
+/// of slack for other net work. A longer gap overruns the ring, which drops whole DRDYs; the
+/// packet the loss falls in is dropped, the sequence number skips the packets the loss would
+/// have filled, and High Priority status byte 30 bit [0] is set (B11.7 "RX samples lost before
+/// packing"; [`Ddc0::samples_lost`]).
 pub const RING_TICKS: u64 = 2;
 /// Ring size in samples (board rx.rs, in DTCM): 42 ms at 48 kS/s, 5.3 ms at 384 kS/s (nominal
 /// DRDY). Two gaps at 384 kS/s and the upper DRDY rate need 1690.
@@ -201,6 +203,17 @@ impl Ddc0 {
         }
     }
 
+    /// `lost` samples were lost before packing (dropped DRDYs; B11.7 "RX samples lost before
+    /// packing"): the packet the loss falls in is dropped, so no packet carries samples that are
+    /// not contiguous; the sequence number goes on by the packets the lost samples, with those of
+    /// the dropped packet, would have filled, rounded up, so the loss shows as a gap; the next
+    /// packet starts with the first sample after the loss. The caller sets byte 30 bit [0].
+    pub fn samples_lost(&mut self, lost: u32) {
+        let packets = (self.packer.n + lost as usize).div_ceil(SAMPLES);
+        self.seq = self.seq.wrapping_add(packets as u32);
+        self.packer.reset();
+    }
+
     /// The counter of port 1035 back to 0: at a stop, a takeover and a session start by another
     /// host (B2.7), as the other counters of the session.
     pub fn reset_seq(&mut self) {
@@ -291,8 +304,16 @@ impl Ddc0 {
                         board.reader_start(samples_per_drdy(i));
                     }
                 }
+                // The samples in order, with each loss where it fell (B11.7).
                 // SAFETY: as above.
-                unsafe { ring.take(usize::MAX, |s| self.samples(cal, s, |p| lost |= !send(p))) };
+                unsafe {
+                    ring.take_with_gaps(|piece| match piece {
+                        Piece::Bytes(s) => self.samples(cal, s, |p| lost |= !send(p)),
+                        // Reported once, by the drop count below, at the first pass after the
+                        // drop (byte 30 bit [0]); here the stream skips it (B11.7).
+                        Piece::Lost(n) => self.samples_lost(n),
+                    })
+                };
             }
         }
         let dropped = ring.dropped();
@@ -321,6 +342,32 @@ pub struct Ring<const N: usize> {
     tail: core::sync::atomic::AtomicUsize,
     /// DRDYs whose samples found the ring full and were dropped.
     dropped: core::sync::atomic::AtomicU32,
+    /// Where samples were lost, in order (B11.7 "RX samples lost before packing"): a queue of
+    /// [`GAPS`] entries, written by the producer, emptied by the consumer. An entry is the head
+    /// position (mod 2N) at which DRDYs were dropped and the samples they held. A drop happens
+    /// only on a full ring, and a full ring's head does not move until the consumer takes, so
+    /// every drop of one episode has the same position and adds to one entry; a new episode
+    /// needs a take in between. The consumer handles an entry once its take has passed it.
+    gap_pos: [core::sync::atomic::AtomicUsize; GAPS],
+    gap_samples: [core::sync::atomic::AtomicU32; GAPS],
+    /// Entries written and entries handled, free-running (`GAPS` divides 2^32).
+    gap_head: core::sync::atomic::AtomicU32,
+    gap_tail: core::sync::atomic::AtomicU32,
+}
+
+/// Loss entries the ring keeps. At most three can wait at once: one the consumer's take ends at
+/// (the episode may still go on), one that began during that take, after its head was read, and
+/// one after the take that begins before the next one; each new one needs a take in between.
+pub const GAPS: usize = 4;
+const _: () = assert!(GAPS.is_power_of_two());
+
+/// What [`Ring::take_with_gaps`] hands over, in stream order.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Piece<'a> {
+    /// Ring bytes, whole samples.
+    Bytes(&'a [u8]),
+    /// Samples lost here, before the next bytes (dropped DRDYs; B11.7).
+    Lost(u32),
 }
 
 // SAFETY: one producer and one consumer, each through its `unsafe` methods (see there); the
@@ -353,7 +400,16 @@ impl<const N: usize> Ring<N> {
         #[allow(clippy::let_unit_value)]
         let _ = Self::WHOLE;
         use core::sync::atomic::{AtomicU32, AtomicUsize};
-        Ring { buf: core::cell::UnsafeCell::new([0; N]), head: AtomicUsize::new(0), tail: AtomicUsize::new(0), dropped: AtomicU32::new(0) }
+        Ring {
+            buf: core::cell::UnsafeCell::new([0; N]),
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
+            dropped: AtomicU32::new(0),
+            gap_pos: [const { AtomicUsize::new(0) }; GAPS],
+            gap_samples: [const { AtomicU32::new(0) }; GAPS],
+            gap_head: AtomicU32::new(0),
+            gap_tail: AtomicU32::new(0),
+        }
     }
 
     /// Bytes waiting.
@@ -383,6 +439,8 @@ impl<const N: usize> Ring<N> {
         let used = (head + Self::SPAN - self.tail.load(Acquire)) % Self::SPAN;
         if data.len() % SAMPLE_BYTES != 0 || data.len() > N - used {
             self.dropped.fetch_add(1, Relaxed);
+            // A part of a sample counts as a lost sample.
+            self.note_loss(head, data.len().div_ceil(SAMPLE_BYTES) as u32);
             return false;
         }
         let at = head % N;
@@ -393,6 +451,70 @@ impl<const N: usize> Ring<N> {
         buf[..data.len() - first].copy_from_slice(&data[first..]);
         self.head.store((head + data.len()) % Self::SPAN, Release);
         true
+    }
+
+    /// The producer's record of a drop at `head`: added to the newest waiting entry when it is at
+    /// the same position (the same episode), else a new entry. A full queue cannot happen (see
+    /// [`GAPS`]); were it full, the samples would go to the newest entry, so they still count.
+    fn note_loss(&self, head: usize, samples: u32) {
+        use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+        let gh = self.gap_head.load(Relaxed);
+        let waiting = gh.wrapping_sub(self.gap_tail.load(Acquire)) as usize;
+        let newest = gh.wrapping_sub(1) as usize % GAPS;
+        if waiting > 0 && (self.gap_pos[newest].load(Relaxed) == head || waiting == GAPS) {
+            self.gap_samples[newest].fetch_add(samples, Relaxed);
+            return;
+        }
+        let i = gh as usize % GAPS;
+        self.gap_pos[i].store(head, Relaxed);
+        self.gap_samples[i].store(samples, Relaxed);
+        self.gap_head.store(gh.wrapping_add(1), Release);
+    }
+
+    /// Take everything that waits, in stream order, with the losses where they fell: bytes in
+    /// whole samples (at most two pieces between losses, across the end of the buffer), and
+    /// [`Piece::Lost`] at each position where DRDYs were dropped. A loss at the end of what is
+    /// taken waits for the next take (its episode may still go on), and comes first there.
+    ///
+    /// # Safety
+    /// As for `take`.
+    pub unsafe fn take_with_gaps(&self, mut f: impl FnMut(Piece<'_>)) {
+        use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+        let tail = self.tail.load(Relaxed);
+        let n = (self.head.load(Acquire) + Self::SPAN - tail) % Self::SPAN;
+        // After head: every entry before the head read is visible (published before the push
+        // that moved head past it), and its count is final (the head moved, the episode ended).
+        let gh = self.gap_head.load(Acquire);
+        let mut gt = self.gap_tail.load(Relaxed);
+        // SAFETY: [tail, tail + n) was written before the producer's Release store of head.
+        let buf = unsafe { &*self.buf.get() };
+        let bytes = |from: usize, to: usize, f: &mut dyn FnMut(Piece<'_>)| {
+            if from == to {
+                return;
+            }
+            let at = (tail + from) % N;
+            let len = to - from;
+            let first = len.min(N - at);
+            f(Piece::Bytes(&buf[at..at + first]));
+            if len > first {
+                f(Piece::Bytes(&buf[..len - first]));
+            }
+        };
+        let mut done = 0;
+        while gt != gh {
+            let i = gt as usize % GAPS;
+            let d = (self.gap_pos[i].load(Relaxed) + Self::SPAN - tail) % Self::SPAN;
+            if d >= n {
+                break; // at the end of what is taken: next time
+            }
+            bytes(done, d, &mut f);
+            f(Piece::Lost(self.gap_samples[i].load(Relaxed)));
+            done = d;
+            gt = gt.wrapping_add(1);
+        }
+        bytes(done, n, &mut f);
+        self.tail.store((tail + n) % Self::SPAN, Release);
+        self.gap_tail.store(gt, Release);
     }
 
     /// Take what waits, up to `max` bytes (rounded down to whole samples), in at most two pieces
@@ -425,6 +547,8 @@ impl<const N: usize> Ring<N> {
     pub unsafe fn clear(&self) {
         use core::sync::atomic::Ordering::{Acquire, Release};
         self.tail.store(self.head.load(Acquire), Release);
+        // The losses among what is dropped go with it (the caller stops the reader first).
+        self.gap_tail.store(self.gap_head.load(Acquire), Release);
     }
 }
 
@@ -821,5 +945,177 @@ mod tests {
             }
         }
         // Drops counted by the producer's full-ring retries are not data losses here.
+    }
+
+    /// `n` samples numbered from `k`: the I value is the number (24 bits), Q its negation.
+    fn numbered(k: u32, n: u32) -> std::vec::Vec<u8> {
+        raw(k as i32, n as i32)
+    }
+
+    /// Everything a take hands over, as (sample numbers, losses) in order.
+    #[derive(Debug, PartialEq)]
+    enum Got {
+        S(i32),
+        Lost(u32),
+    }
+
+    fn got_of(piece: Piece<'_>, out: &mut std::vec::Vec<Got>) {
+        match piece {
+            Piece::Bytes(b) => {
+                assert_eq!(b.len() % SAMPLE_BYTES, 0, "whole samples");
+                out.extend(b.as_chunks::<SAMPLE_BYTES>().0.iter().map(|s| Got::S(s24(&s[0..3]))));
+            }
+            Piece::Lost(n) => out.push(Got::Lost(n)),
+        }
+    }
+
+    fn samples_from(k: i32, n: i32) -> std::vec::Vec<Got> {
+        (k..k + n).map(Got::S).collect()
+    }
+
+    #[test]
+    fn a_loss_is_handed_over_where_it_fell_and_one_at_the_end_of_a_take_waits_for_the_next_b11_7() {
+        // B11.7 "RX samples lost before packing": the ring reports each loss at its place in the
+        // stream, with the samples the dropped DRDYs held.
+        let r = Ring::<48>::new(); // 8 samples
+        let take = |r: &Ring<48>| {
+            let mut v = std::vec::Vec::new();
+            unsafe { r.take_with_gaps(|p| got_of(p, &mut v)) };
+            v
+        };
+        // Full after 0..8; 8..12 and 12..13 dropped: one loss of 5 at the end. The take hands
+        // over the 8 samples; the loss waits (the episode might go on).
+        assert!(unsafe { r.push(&numbered(0, 4)) } && unsafe { r.push(&numbered(4, 4)) });
+        assert!(!unsafe { r.push(&numbered(8, 4)) } && !unsafe { r.push(&numbered(12, 1)) });
+        assert_eq!(r.dropped(), 2);
+        assert_eq!(take(&r), samples_from(0, 8));
+        // Taken: the next DRDY goes in; the loss comes first, then it.
+        assert!(unsafe { r.push(&numbered(13, 2)) });
+        let mut want = std::vec![Got::Lost(5)];
+        want.extend(samples_from(13, 2));
+        assert_eq!(take(&r), want);
+        // A loss in the middle of a take: during a take (as from the DRDY interrupt) the ring
+        // fills and drops; after the next DRDYs, the take after that has it between them.
+        assert!(unsafe { r.push(&numbered(15, 4)) });
+        let mut first = std::vec::Vec::new();
+        unsafe {
+            r.take_with_gaps(|p| {
+                got_of(p, &mut first);
+                // The free 4 samples fill, then 23..25 is dropped.
+                assert!(r.push(&numbered(19, 4)));
+                assert!(!r.push(&numbered(23, 2)));
+            })
+        };
+        assert_eq!(first, samples_from(15, 4), "the head was read before the interrupt");
+        assert!(unsafe { r.push(&numbered(25, 3)) });
+        let mut want = samples_from(19, 4);
+        want.push(Got::Lost(2));
+        want.extend(samples_from(25, 3));
+        assert_eq!(take(&r), want);
+        // Two losses wait at once: one where a take ended (36), and one after it, when the ring
+        // filled again (45..48); each comes at its place, the second one with the next DRDY.
+        assert!(unsafe { r.push(&numbered(28, 4)) } && unsafe { r.push(&numbered(32, 4)) });
+        assert!(!unsafe { r.push(&numbered(36, 1)) });
+        assert_eq!(take(&r), samples_from(28, 8));
+        assert!(unsafe { r.push(&numbered(37, 8)) });
+        assert!(!unsafe { r.push(&numbered(45, 3)) });
+        let mut want = std::vec![Got::Lost(1)];
+        want.extend(samples_from(37, 8));
+        assert_eq!(take(&r), want);
+        assert!(unsafe { r.push(&numbered(48, 1)) });
+        assert_eq!(take(&r), std::vec![Got::Lost(3), Got::S(48)]);
+        // Cleared: the losses waiting go with the samples.
+        assert!(unsafe { r.push(&numbered(49, 8)) });
+        assert!(!unsafe { r.push(&numbered(57, 1)) });
+        unsafe { r.clear() };
+        assert!(unsafe { r.push(&numbered(58, 1)) });
+        assert_eq!(take(&r), samples_from(58, 1), "no loss after a clear");
+    }
+
+    #[test]
+    fn every_sample_comes_out_once_in_order_and_every_lost_one_is_counted_where_it_fell_b11_7() {
+        // From every whole-sample start of the counters, with DRDYs of 1 to 8 samples and the
+        // producer also running inside takes (an interrupt during the tick), the samples that
+        // come out and the losses reported account for every sample made, in order.
+        const N: usize = 48;
+        for start in (0..2 * N).step_by(SAMPLE_BYTES) {
+            let r = Ring::<N>::starting_at(start);
+            let mut rng = 0x2545_F491_4F6C_DD1Du64 ^ start as u64;
+            let mut next = || {
+                rng ^= rng >> 12;
+                rng ^= rng << 25;
+                rng ^= rng >> 27;
+                rng.wrapping_mul(0x2545_F491_4F6C_DD1D)
+            };
+            let made = core::cell::Cell::new(0u32);
+            let push = |n: u32| {
+                let k = made.get();
+                made.set(k + n);
+                let _ = unsafe { r.push(&numbered(k, n)) };
+            };
+            let mut want = 0i32; // the next sample number expected
+            let check = |g: Got, want: &mut i32| match g {
+                Got::S(k) => {
+                    assert_eq!(k, *want, "start {start}: out of order or lost without a report");
+                    *want += 1;
+                }
+                Got::Lost(n) => {
+                    assert!(n > 0);
+                    *want += n as i32;
+                }
+            };
+            for _ in 0..300 {
+                for _ in 0..next() % 4 {
+                    push(1 + (next() % 8) as u32);
+                }
+                let during = (next() % 3) as u32;
+                let mut v = std::vec::Vec::new();
+                let mut fired = false;
+                unsafe {
+                    r.take_with_gaps(|p| {
+                        got_of(p, &mut v);
+                        if !fired {
+                            fired = true;
+                            for _ in 0..during {
+                                push(1 + (next() % 8) as u32);
+                            }
+                        }
+                    })
+                };
+                for g in v {
+                    check(g, &mut want);
+                }
+            }
+            // Drain: a loss at the end comes with the next sample, which fits in the empty ring.
+            let mut v = std::vec::Vec::new();
+            unsafe { r.take_with_gaps(|p| got_of(p, &mut v)) };
+            push(1);
+            unsafe { r.take_with_gaps(|p| got_of(p, &mut v)) };
+            for g in v {
+                check(g, &mut want);
+            }
+            assert_eq!(want as u32, made.get(), "start {start}: every sample made is out or counted lost");
+        }
+    }
+
+    #[test]
+    fn a_loss_drops_the_packet_it_falls_in_and_advances_the_counter_by_the_packets_rounded_up_b11_7() {
+        // B11.7 "RX samples lost before packing": (samples of the dropped packet, lost samples)
+        // -> the numbers skipped, the dropped packet's own number included.
+        let c = cal(0);
+        let s = SAMPLES as u32;
+        for (k, lost, skipped) in [(0, 1, 1), (0, s, 1), (0, s + 1, 2), (20, 40, 1), (20, 1000, 5), (s - 1, 1, 1), (s - 1, 2, 2), (100, 3 * s, 4)] {
+            let mut d = Ddc0::new();
+            d.frame_written(A);
+            d.seq = 7;
+            assert!(run(&mut d, &c, &raw(0, k as i32)).is_empty(), "{k} samples: no packet yet");
+            d.samples_lost(lost);
+            // The next packet starts with the first sample after the loss.
+            let first = (k + lost) as i32;
+            let out = run(&mut d, &c, &raw(first, SAMPLES as i32));
+            assert_eq!(out.len(), 1, "({k}, {lost})");
+            assert_eq!(u32::from_be_bytes([out[0][0], out[0][1], out[0][2], out[0][3]]), 7 + skipped, "({k}, {lost}): the gap");
+            assert_eq!(s24(&out[0][16..19]), first, "({k}, {lost}): nothing of the dropped packet, nothing lost");
+        }
     }
 }

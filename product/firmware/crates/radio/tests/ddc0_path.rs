@@ -63,6 +63,9 @@ struct Radio {
     lost: bool,
     /// DDC0 offered: the FPGA bus permit and P-RX-2 in the calibration set (p2.rs ddc0_offered).
     built: bool,
+    /// Check in every tick that each packet holds contiguous samples (B11.7). Off only where a
+    /// test keeps the packet across a frequency change (B6.5), which skips samples by design.
+    contiguous: bool,
 }
 
 fn s24(b: &[u8]) -> i32 {
@@ -85,6 +88,7 @@ impl Radio {
             send_ok: true,
             lost: false,
             built: true,
+            contiguous: true,
         }
     }
 
@@ -121,9 +125,14 @@ impl Radio {
     fn tick(&mut self) {
         let want = ddc::want(self.status(), self.s.ddc, self.s.ddc0_word);
         let owner = self.s.owner();
-        let (out, ok) = (&mut self.out, self.send_ok);
+        let (out, ok, contiguous) = (&mut self.out, self.send_ok, self.contiguous);
         let lost = unsafe {
             self.d.pass(&mut self.fake, &self.ring, &self.cal, want, !self.armed, |p| {
+                // B11.7: no packet carries samples that are not contiguous.
+                let first = s24(&p[16..19]);
+                for s in 0..SAMPLES {
+                    assert!(!contiguous || s24(&p[16 + 6 * s..19 + 6 * s]) == first + s as i32, "packet with a gap inside, at sample {s}");
+                }
                 if ok {
                     out.push(Out { to: owner.unwrap(), seq: u32::from_be_bytes([p[0], p[1], p[2], p[3]]), first: s24(&p[16..19]) });
                 }
@@ -240,6 +249,11 @@ fn ddc0_streams_to_the_owner_in_order_with_its_port_counter() {
 #[test]
 fn a_retune_waits_for_the_safe_state_and_a_rate_change_drops_the_partial_packet() {
     let mut r = streaming();
+    // A frequency change keeps the partial packet (B6.5) while the ring is cleared and the
+    // reader waits for the frame, so that packet skips samples (238, 239, then 360): by design
+    // today, open against B11.7's "consecutive numbers mean contiguous samples" (a question to
+    // spec, fw-m4 2026-12-08). Every other test checks contiguity.
+    r.contiguous = false;
     r.stream(1);
     r.take_out();
     // 240 samples were read for the first packet: 2 wait in the packer.
@@ -514,4 +528,32 @@ fn packets_the_ch394_does_not_take_are_lost_whole_the_gap_shows_in_the_sequence_
     assert_eq!(b[30] & 1, 1, "byte 30 bit [0] set after the loss");
     let b = status_packet(&StatusInputs { ddc_lost: core::mem::take(&mut flag), ..Default::default() });
     assert_eq!(b[30] & 1, 0, "and clear in the next one");
+}
+
+#[test]
+fn samples_the_full_ring_drops_cost_the_packet_they_fall_in_and_show_as_a_gap_b11_7_t_b11_05() {
+    // B11.7 "RX samples lost before packing" (spec 09c2c4d), through the tick as p2.rs runs it:
+    // at 192 kS/s (4 samples per DRDY) and a ring of 256 samples, the tick stalls while 74
+    // DRDYs come: 64 fit, 10 (samples 496..536) are dropped. Packets 0 and 1 go out whole; the
+    // 20 samples after packet 1 (476..496) and the 40 lost would have filled one packet, so
+    // number 2 is skipped and the next packet is number 3, starting with sample 536. Every
+    // packet's samples are contiguous (checked in tick), and the loss is reported.
+    let mut r = streaming();
+    r.stream(1); // 240 samples: packet 0 (0..238), 2 waiting
+    assert_eq!(r.take_out().iter().map(|o| (o.seq, o.first)).collect::<Vec<_>>(), [(0, 0)]);
+    assert!(!r.lost);
+    r.drdy(74); // the tick stalls: 64 DRDYs fit, 10 are dropped
+    assert_eq!(r.fake.next, 240 + 74 * 4);
+    r.tick();
+    assert!(r.lost, "the loss is reported at once (byte 30 bit [0])");
+    r.lost = false;
+    let s = SAMPLES as i32;
+    // (The loss is reported once: the passes that hand it over below do not report it again.)
+    assert_eq!(r.take_out().iter().map(|o| (o.seq, o.first)).collect::<Vec<_>>(), [(1, s)], "packet 1 is whole, before the loss");
+    // The next DRDYs after the stall: the loss first, then the samples after it.
+    r.stream(2);
+    let got: Vec<(u32, i32)> = r.take_out().iter().map(|o| (o.seq, o.first)).collect();
+    assert_eq!(got, [(3, 536), (4, 536 + s)], "number 2 skipped; the next packet starts with the first sample after the loss");
+    assert!(!r.lost, "one loss, one report: not again where it is handed over");
+    // The rounding for longer losses (several packets' worth) is pinned in ddc.rs's tests.
 }
