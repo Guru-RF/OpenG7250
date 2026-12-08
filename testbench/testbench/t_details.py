@@ -1034,6 +1034,53 @@ def word_fault_cases(ctx, s: bytes, judge):
         judge_after_fault(ctx, label, None, judge, boot_stage=boot)
 
 
+def stop_line_after_start(ctx) -> bool | None:
+    """Whether the run's last start entry is followed by the unexpected-stop line; None without a log."""
+    from .t_log import entries, last_start
+    log = entries(ctx)
+    k = last_start(log)
+    return None if k is None else STOP_LINE in [e[2] for e in log[k:]]
+
+
+def cut_cases(ctx, s: bytes):
+    """T-A3-62's cut writes of the commanded-reset word (A1.7, 0078) with ram.cut (emu 6adbc3ca): an MCU reset that
+    keeps RAM at the n-th image store into the word (reported as a watchdog reset, so the start's cause says nothing
+    of a command: the start judges from the word the boot stage read, A3.6 "Evidence at the next start").
+    A: the RESTART's store of the word never made (drop): the word not valid, an unexpected stop.
+    B: that store made, then the cut: the whole word written reads as the commanded reset, no unexpected stop; a store
+       of part of the word (last_write.size below the word's) must not read valid: an unexpected stop.
+    C: the RESTART done, the boot stage's clear at the next start made, then the cut: the word cleared, an unexpected
+       stop. Only the stop line is judged: a watchdog-flagged start sets WDT_RESET_AT_START by A3.5 whatever the word."""
+    from .t_update import updating
+    place = reset_word(ctx)
+    if place is None:
+        return
+    addr, size = place
+    cases = [("A: the RESTART's store of the commanded-reset word never made (cut, dropped)", 1, True),
+             ("B: the RESTART's store of the commanded-reset word made, then the cut", 1, False),
+             ("C: the boot stage's clear of the commanded-reset word made, then the cut", 2, False)]
+    for label, n, drop in cases:
+        ctx.fixture("ram.cut", **{"from": addr, "to": addr + size, "after_writes": n, "drop": drop})
+        try:
+            with updating(ctx, s):  # its RESTART: the reason line, then the word as the last write before the reset
+                pass
+            time.sleep(0.3)
+            wait_reachable(ctx, label, 40)
+            rec = ctx.fixture("ram.cut", read=True) or {}
+        finally:
+            ctx.fixture("ram.cut", clear=True)
+        if rec.get("state") != "fired" and not rec.get("fired_at_us"):
+            ctx.part(f"{label}: not judged, the cut did not fire (ram.cut read: {rec})")
+            continue
+        lw = rec.get("last_write") if isinstance(rec.get("last_write"), dict) else {}
+        partial = n == 1 and not drop and int(lw.get("size") or size) < size
+        want = drop or n == 2 or partial
+        ctx.notes.append(f"{label}: ram.cut last_write {lw}, writes_seen {rec.get('writes_seen')}")
+        got = stop_line_after_start(ctx)
+        ctx.check(f"{label}{' (a store of part of the word)' if partial else ''}: "
+                  f"{'' if want else 'no '}'{STOP_LINE}' after the start entry", got is want, f"{got}")
+
+
 @test("T-A3-62")
 def t_a3_62(ctx: Ctx):
     """A3.6 "Evidence at the next start" (0075, 0078), the parts that need no processor fault: after a
@@ -1149,8 +1196,12 @@ def t_a3_62(ctx: Ctx):
         pending = "a fault in the boot stage before its clear of the word, a fault during a stretched erase"
     else:
         pending = "the unexpected stop itself, also in the boot stage before and after its clear of the word (cpu.fault not offered)"
-    raise PartSkip(f"pending: {pending}, the cut writes of the word (the emulator cannot cut a write to kept RAM), and the keyed "
-                   "part (TX)")
+    if has(ctx, "ram.cut"):
+        cut_cases(ctx, s)
+        pending += ", a torn word and kept-RAM ECC (ram.cut never tears a store and models no ECC)"
+    else:
+        pending += ", the cut writes of the word (ram.cut not offered)"
+    raise PartSkip(f"pending: {pending}, and the keyed part (TX)")
 
 
 # ---------------- T-B11-04 ----------------
