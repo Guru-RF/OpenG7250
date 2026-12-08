@@ -155,6 +155,7 @@ def t_b9_04(ctx: Ctx):
         raise Skip("needs net.log (the radio's times) or the model (the host's clock is its own)")
 
     def case(h, label, cause_port, send, reg, pred):
+        t_send = time.monotonic()
         send()
         got = h.recv(0.2)
         push = next((d for p, d, _ in got if p == PORT_REG and (v := value(parse_regs(d), reg)) is not None and pred(v)),
@@ -172,9 +173,13 @@ def t_b9_04(ctx: Ctx):
                       p_us is not None and bool(nxt) and p_us <= min(nxt),
                       f"push {p_us}, next status {min(nxt) if nxt else None} us")
         else:
-            order = [p for p, d, _ in got if p == PORT_STATUS or d is push]
-            ctx.check(f"{label}: received no later than the next status packet (host order)",
-                      bool(order) and order[0] == PORT_REG, f"{order[:3]}")
+            # a status packet the radio sent before the change can still arrive after the host's send: the ones
+            # received within 2 ms of it are taken as sent before (loopback); none later may come before the push
+            t_push = next(t for p, d, t in got if d is push)
+            early = [round((t - t_send) * 1000, 2) for p, d, t in got if p == PORT_STATUS and t < t_push]
+            ctx.check(f"{label}: received no later than the next status packet (host clock: none received more than "
+                      f"2 ms after the send came before it)", all(ms <= 2 for ms in early),
+                      f"status packets before the push at {early} ms after the send")
 
     with Host(ctx.net) as h:
         h.start()
