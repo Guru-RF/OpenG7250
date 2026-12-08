@@ -1727,7 +1727,7 @@ A3.5 **Fault state** (0007, Decision 5):
   (HIS-13) or an unexpected stop (A3.6, 0075), a cause found at start, or an internal error (0022 §5),
   among them a PA drive or bias DAC write found failed (`INTERNAL_ERROR`, Table B8-3): keyed, its
   unkey reads `TX_STATE` unkey reason 5 (arm dropped) and `TX_ARM_STATE` drop reason 6 `FAULT`,
-  not reason 7, which names the host's PA disable.
+  not reason 7, which names the host's PA disable (T-A3-79).
   There is no separate start-up self-test in this version: a cause found at start takes the code of
   the check that finds it, 16 at the first TX path check (A3.6b), 9 at the first sensor read
   (Table A3-2), 17 for a processor watchdog reset or an unexpected stop (0089).
@@ -4895,6 +4895,7 @@ Unless a test says otherwise, a test in which KEY or CWX keys runs with break-in
 | T-A3-76 | A3.9a on the emulator, needs the TX path: over a band change, SEND released, `t_rf_off` (P-RF-3, simulated), the relays, `t_settle` (P-RF-2, simulated), then SEND; no relay write while SEND is asserted, over 1000 random retunes (A3.9a) (was T-A3-E08, proposed; coverage audit) |
 | T-A3-77 | A3.9c on the emulator: unkeyed, a `TX_MODE_CLASS` write of the value in force reads back unchanged and leaves `TX_STATE` as it was, and a write of another value reads back changed. Needs the TX path: keyed, a write of another value releases SEND with `TX_STATE` reason 10 before the class reads back changed (A3.9c) (was T-A3-E09, proposed; coverage audit) |
 | T-A3-78 | With C-3 at 50 W on 14 MHz and 100 W on every other band (reference model): `LIMIT_FWD_POWER` = 80 000 mW is accepted; with DUC0 at 14.2 MHz the answer and the limit in force are 50 000 mW, at 7.1 MHz 80 000 mW; 120 000 mW gets `LOOSER_LIMIT` (A3.4 rule 2; Table B8-2; 0118). |
+| T-A3-79 | A3.5 on the emulator, needs the TX path: with a fixture that makes the PA drive DAC write fail (the bus reports the write failed), once at the key and once during a transmission at a drive change (a lower `LIMIT_FWD_POWER`), in separate runs. In each: the radio enters the fault state; the transmission ends with SEND released and the bias at 0 by the unkey sequence of A3.9a; `TX_STATE` unkey reason 5, `TX_ARM_STATE` drop reason 6 `FAULT`, `SAFETY_STATE` 1, `FAULT_CODE` 19 `INTERNAL_ERROR`, `FAULT_CLASS` 2, each pushed; `READ_LOG` holds the fault entry with a short fixed code for the check; at the key, no RF before the unkey (`hw.trace`: no DUC RF with SEND asserted); an arm request is refused and a later PTT edge does not key; RX goes on; `FAULT_CLEAR` with 19 is rejected with `NOT_CLEARABLE`; after a `RESTART` without the fixture, `SAFETY_STATE` is 0 (A3.5; Table B8-3 code 19; B10.8). |
 
 ### Discovery (B3)
 

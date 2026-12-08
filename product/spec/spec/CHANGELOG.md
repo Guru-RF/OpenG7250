@@ -7,6 +7,9 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- Annex X3: T-A3-79 added for A3.5's failed PA drive DAC write: at the key and at a drive change
+  while keyed, the fault entry with `INTERNAL_ERROR` (19, class 2), unkey reason 5, drop reason 6,
+  no RF at the key, no re-key, cleared only by a reset; emulator (2026-12-08).
 - A3.5 and Table B8-3: a PA drive or bias DAC write the firmware finds failed is an internal
   error (`INTERNAL_ERROR`, class 2) and enters the fault state; keyed, the unkey reads reason 5
   with drop reason 6 `FAULT`, not reason 7 (the host's PA disable); as A3.5's "an internal error"
