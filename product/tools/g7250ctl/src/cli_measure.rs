@@ -289,7 +289,7 @@ pub enum MeasureCmd {
         /// Read the wattmeter lines from this file instead of the keyboard (implies --meter).
         #[arg(long, value_name = "FILE")]
         readings: Option<PathBuf>,
-        /// The protocols file section the rows belong to: 2.3, 2.4-cw, 2.4-two_tone, 2.5, 6.2, 5
+        /// The protocols file section the rows belong to: 2.3, 2.4-cw, 2.4-two_tone, 2.5, 6.2, 5,
         /// 6.1 or 4.1. Needed with --key; a dry run is "dry". 6.1 (the PA bias) and 4.1 (protocol 4
         /// step 1) key zero I&Q only (--amplitude 0) at the drive cap in force, and no power file
         /// takes their rows; 4.1 keys up to 10 s (--key-ms 10000).
