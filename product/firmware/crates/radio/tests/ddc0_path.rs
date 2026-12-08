@@ -295,17 +295,16 @@ fn a_retune_waits_for_the_safe_state_and_a_rate_change_drops_the_partial_packet(
     r.tick();
     assert_eq!(r.fake.per_drdy, 0);
     assert_eq!(r.fake.frames.last(), Some(&Setup { ksps: 48, word: W2 }));
-    // A valid rate resumes it; the counter does not restart (T-B6-24). Nothing counted was
-    // discarded at this frame (the stop dropped no partial packet, 238 samples at 1 per DRDY
-    // filled packet 4 exactly, and the ring was empty), but a rate change skips at least one
-    // number (B11.7, spec 77683fe, 4211d99): number 5 is skipped, the packet is number 6.
+    // A valid rate resumes it; the counter does not restart (T-B6-24). A resume after a stop
+    // that kept the counter skips nothing, also at a new rate (B11.7, spec 5c48f8e): the next
+    // number, 5, and no bit 0.
     r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 96));
     r.tick();
     let first = r.fake.next;
     r.stream(1);
     let out = r.take_out();
-    assert_eq!((out[0].seq, out[0].first), (6, first), "number 5 skipped, no bit 0");
-    assert!(!r.lost, "no byte 30 bit [0] for a rate change");
+    assert_eq!((out[0].seq, out[0].first), (5, first), "the next number, no skip");
+    assert!(!r.lost, "no byte 30 bit [0] for a resume");
 }
 
 #[test]
@@ -379,6 +378,26 @@ fn a_watchdog_standby_keeps_the_counter_and_a_takeover_restarts_it_for_the_new_o
     assert_eq!(r.status(), 1);
     r.tick();
     assert_eq!(r.fake.per_drdy, 0);
+}
+
+#[test]
+fn a_takeover_with_a_new_frequency_starts_the_new_owners_counter_at_zero_b2_7() {
+    // fw-m2 F1: a takeover restarts the counter (B2.7) and its new set-up needs a frame; that
+    // frame skips nothing (B11.7, spec 5c48f8e), so B's first packet is number 0, not 1, with
+    // nothing of A's partial packet in it.
+    let mut r = streaming();
+    r.stream(2);
+    r.take_out();
+    r.drdy(10);
+    r.cnc(B, CnC::HighPriority, &hp(true, W2));
+    assert_eq!(r.status(), stream::RUNNING);
+    r.tick();
+    assert_eq!(r.fake.frames.last(), Some(&Setup { ksps: 192, word: W2 }));
+    let first = r.fake.next;
+    r.stream(1);
+    let out = r.take_out();
+    assert_eq!((out[0].to, out[0].seq, out[0].first), (B, 0, first));
+    assert!(!r.lost);
 }
 
 #[test]

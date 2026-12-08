@@ -149,6 +149,9 @@ pub struct Ddc0 {
     /// Samples the ring held when it was cleared for the frame being written (a retune or a rate
     /// change), counted into the numbers that frame skips (B11.7; [`Ddc0::frame_written`]).
     discarded: usize,
+    /// The next frame starts or resumes the stream: after a reset, a stop (DDC0 not running) or
+    /// a counter restart. Its frame skips no number (B11.7, spec 5c48f8e; B2.7).
+    fresh: bool,
 }
 
 impl Default for Ddc0 {
@@ -159,7 +162,7 @@ impl Default for Ddc0 {
 
 impl Ddc0 {
     pub const fn new() -> Self {
-        Ddc0 { packer: Packer::new(), seq: 0, written: None, dropped_seen: 0, discarded: 0 }
+        Ddc0 { packer: Packer::new(), seq: 0, written: None, dropped_seen: 0, discarded: 0, fresh: true }
     }
 
     /// One pass. `want` is `Some` while the DDC0 byte of `STREAM_STATUS` is running (Table B8-3),
@@ -169,11 +172,14 @@ impl Ddc0 {
     /// are sent for a rate or frequency the FPGA has not been given.
     pub fn step(&mut self, want: Option<Setup>, rf_safe: bool) -> Step {
         let Some(w) = want else {
-            // Stopped or refused: a partial packet is dropped (B6.7: DDC0 does not run).
+            // Stopped or refused: a partial packet is dropped, without a skip (B6.7: DDC0 does
+            // not run; B11.7, spec 5c48f8e). The resume skips nothing either, whatever its frame.
             self.packer.reset();
+            self.fresh = true;
             return Step::Idle;
         };
         if self.written == Some(w) {
+            self.fresh = false;
             Step::Stream
         } else if rf_safe {
             Step::WriteFrame(w)
@@ -191,16 +197,19 @@ impl Ddc0 {
     /// FPGA's samples while the frame is written are lost too, uncounted. So a packet never holds
     /// two frequencies or two rates, also at a change on a packet boundary, and consecutive
     /// numbers mean contiguous samples. A retune that waited for the safe state (Step::Idle)
-    /// comes here as well, its partial packet dropped (fw-m2 I3). The first frame of a stream
-    /// skips nothing. The counter goes on (B2.7; 0020 §19).
+    /// comes here as well, its partial packet dropped (fw-m2 I3). The counter goes on (B2.7;
+    /// 0020 §19). The first frame of a stream skips nothing, nor does the frame of a resume
+    /// after a stop that kept the counter, even at a new rate or frequency, nor the first frame
+    /// after a counter restart, whose first packet is number 0 (B11.7, spec 5c48f8e; B2.7).
     pub fn frame_written(&mut self, w: Setup) {
-        if self.written.is_some_and(|x| x != w) {
+        if !self.fresh && self.written.is_some_and(|x| x != w) {
             let n = self.packer.n + self.discarded;
             self.seq = self.seq.wrapping_add(n.div_ceil(SAMPLES).max(1) as u32);
         }
         self.packer.reset();
         self.discarded = 0;
         self.written = Some(w);
+        self.fresh = false;
     }
 
     /// The ring was cleared for a frame to be written, with `samples` in it (lost samples waiting
@@ -238,6 +247,7 @@ impl Ddc0 {
     /// host (B2.7), as the other counters of the session.
     pub fn reset_seq(&mut self) {
         self.seq = 0;
+        self.fresh = true;
     }
 }
 
@@ -273,7 +283,7 @@ impl Ddc0 {
         }
         // The 1035 counter as B2.7 says (Event::restarts_counters).
         if e.restarts_counters() {
-            self.seq = 0;
+            self.reset_seq();
         }
     }
 
@@ -863,6 +873,56 @@ mod tests {
         assert_eq!(&out[0][16..19], &[0, 0, 7]);
         // A trailing part of a sample is ignored.
         assert!(run(&mut d, &c, &[1, 2, 3, 4, 5]).is_empty());
+    }
+
+    #[test]
+    fn a_resume_after_a_stop_or_a_counter_restart_skips_nothing_b11_7_b2_7() {
+        // B11.7 (spec 5c48f8e): no skip across a stop that keeps the counter, also when the rate
+        // or the frequency changed during the stop; the packet left partial at the stop is
+        // discarded without a skip. After a counter restart the first packet is number 0 (B2.7),
+        // whatever frame comes first (fw-m2 F1). A change while running still skips.
+        let mut d = Ddc0::new();
+        let c = cal(0);
+        assert_eq!(d.step(Some(A), true), Step::WriteFrame(A));
+        d.frame_written(A);
+        assert_eq!(run(&mut d, &c, &raw(0, SAMPLES as i32 + 100)).len(), 1);
+        // A stop (byte 7 bit 0 cleared, a refusal, a standby) with 100 samples packed.
+        assert_eq!(d.step(None, true), Step::Idle);
+        let b = Setup { ksps: 96, word: 9 };
+        assert_eq!(d.step(Some(b), true), Step::WriteFrame(b), "a new rate and frequency at the resume");
+        d.frame_cleared(40);
+        d.frame_written(b);
+        let out = run(&mut d, &c, &raw(3, SAMPLES as i32));
+        assert_eq!(&out[0][0..4], &[0, 0, 0, 1], "the next number: the partial packet dropped, nothing skipped");
+        assert_eq!(&out[0][16..19], &[0, 0, 3]);
+        // The same frame at the resume: the next number as well.
+        assert_eq!(d.step(None, true), Step::Idle);
+        assert_eq!(d.step(Some(b), true), Step::Stream);
+        assert_eq!(&run(&mut d, &c, &raw(0, SAMPLES as i32))[0][0..4], &[0, 0, 0, 2]);
+        // While running, a change skips at least one number again.
+        let e = Setup { ksps: 96, word: 10 };
+        assert_eq!(d.step(Some(e), true), Step::WriteFrame(e));
+        d.frame_written(e);
+        assert_eq!(&run(&mut d, &c, &raw(0, SAMPLES as i32))[0][0..4], &[0, 0, 0, 4]);
+        // A counter restart (a stop, a takeover, another host's start: Ddc0::session_event)
+        // while running, then a new frame: number 0, not 1.
+        assert!(run(&mut d, &c, &raw(0, 50)).is_empty());
+        d.reset_seq();
+        let f = Setup { ksps: 192, word: 10 };
+        assert_eq!(d.step(Some(f), true), Step::WriteFrame(f));
+        d.frame_written(f);
+        let out = run(&mut d, &c, &raw(11, SAMPLES as i32));
+        assert_eq!(&out[0][0..4], &[0, 0, 0, 0], "the first packet after a counter restart is number 0");
+        assert_eq!(&out[0][16..19], &[0, 0, 11], "nothing of before the restart in it");
+        // A frame that waited for the safe state after the restart: number 0 as well.
+        assert!(run(&mut d, &c, &raw(0, SAMPLES as i32)).len() == 1);
+        d.reset_seq();
+        let g = Setup { ksps: 192, word: 11 };
+        assert_eq!(d.step(Some(g), false), Step::Idle);
+        d.frame_cleared(300);
+        assert_eq!(d.step(Some(g), true), Step::WriteFrame(g));
+        d.frame_written(g);
+        assert_eq!(&run(&mut d, &c, &raw(0, SAMPLES as i32))[0][0..4], &[0, 0, 0, 0]);
     }
 
     #[test]
