@@ -34,9 +34,10 @@ use g7250_layout::{Range, Slot};
 use g7250_safety::keypath::Keyer;
 use g7250_safety::tx::{KeyPermit, MEASURED, RfActuator, TxCore};
 
-/// The radio side of a key and an unkey. Unkey: back to the safe state ([HIS] HIS 85). Key:
-/// the PA, bias and T/R sequence of A3.9a is not written yet, so a permit keys nothing and
-/// `TX_STATE` bit 0 stays 0. No `KeyPermit` can exist in this build (`g7250_safety::tx`); the
+/// The radio side of a key and an unkey, through the A3.9a sequences of `g7250_safety::keyseq`
+/// with `safe::KeySequence` (M4 S2-2). Unkey: each step's pins back, then the safe state ([HIS]
+/// HIS 85). Key: `run_key` refuses while a pin fact is missing (`keyseq::FACTS`), and no key step
+/// is written, so a permit keys nothing and `TX_STATE` bit 0 stays 0. No `KeyPermit` can exist in this build (`g7250_safety::tx`); the
 /// assertion below stops a build with a complete calibration set until the sequence is in.
 pub struct BoardRf;
 
@@ -56,18 +57,23 @@ const _: () = assert!(
 
 impl RfActuator for BoardRf {
     fn unkey(&mut self) {
-        // The A3.9a unkey sequence ends with every TX-side pin at its safe level; reassert then
-        // clears PINS_OUT.
-        safe::reassert();
+        // The A3.9a unkey sequence (M4 S2-2): its steps put their pins back, then
+        // safe::KeySequence's pins_back re-applies the safe state and clears PINS_OUT.
+        g7250_safety::keyseq::run_unkey(&mut safe::KeySequence);
     }
 }
 
 impl Keyer for BoardRf {
     fn key(&mut self, _permit: &KeyPermit<'_>) -> bool {
-        // The A3.9a key sequence calls safe::pins_out() before it moves the first TX-side pin.
-        // This build moves none and never keys.
-        safe::reassert();
-        false
+        // The A3.9a key sequence (M4 S2-2): run_key calls safe::pins_out() before it moves the
+        // first TX-side pin. In this build it moves none: keyseq::FACTS is incomplete
+        // (FactsPending), and safe::KeySequence refuses every key step besides. Not keyed, the
+        // safe state is re-applied, as before.
+        let keyed = g7250_safety::keyseq::run_key(&g7250_safety::keyseq::FACTS, &mut safe::KeySequence).is_ok();
+        if !keyed {
+            safe::reassert();
+        }
+        keyed
     }
     /// The CW waveform goes through the DUC on the FPGA bus, which stays closed (fpga_gate):
     /// nothing to write. Never called, since `key` never reports keyed.

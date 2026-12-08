@@ -115,7 +115,11 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   safe-state pins and buses), and a compile-time check that the pins the steps move are all in
   the safe state and that those the watchdog's hold check judges are exactly
   `safe_state::KEY_SEQUENCE_PINS` (`keyseq::moves_exactly_the_key_sequence_pins`). Chain B's
-  output enable and latch are named in the safe state (`CHAIN_B_OE`, `CHAIN_B_LATCH`).
+  output enable and latch are named in the safe state (`CHAIN_B_OE`, `CHAIN_B_LATCH`) (c7f00f4).
+- S2-2: `BoardRf::key` and `unkey` run `keyseq::run_key` and `run_unkey` with the board's
+  `safe::KeySequence`. It refuses every key step (none is written yet; `run_key` already stops at
+  `FactsPending`), and an unkey step puts its pins back at their safe levels
+  (`keyseq::safe_level_writes`) before the safe state is re-applied.
 
 ### Management, store and update (M5)
 

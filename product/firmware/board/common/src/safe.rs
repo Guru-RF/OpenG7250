@@ -40,6 +40,31 @@ pub fn pins_back() {
     PINS_OUT.store(false, core::sync::atomic::Ordering::SeqCst);
 }
 
+/// The board's side of the A3.9a key and unkey sequences (g7250_safety::keyseq; M4 S2-2), run by
+/// `keyseq::run_key` and `run_unkey`. No key step is written yet: each one refuses, so a key
+/// sequence that got past `keyseq::FACTS` (it does not: FactsPending) would run the whole unkey
+/// sequence at once and key nothing. An unkey step puts its pins back at their safe levels
+/// (`keyseq::safe_level_writes`), and `pins_back` re-applies the whole safe state, which ends
+/// the TX path check's pause.
+pub struct KeySequence;
+
+impl g7250_safety::keyseq::SeqActuator for KeySequence {
+    fn pins_out(&mut self) {
+        pins_out();
+    }
+    fn pins_back(&mut self) {
+        reassert();
+    }
+    fn key_step(&mut self, _s: g7250_safety::keyseq::KeyStep) -> bool {
+        false
+    }
+    fn unkey_step(&mut self, s: g7250_safety::keyseq::UnkeyStep) {
+        for (port, pin, high) in g7250_safety::keyseq::safe_level_writes(s) {
+            drive(port, pin, high);
+        }
+    }
+}
+
 /// Whether the TX path check (and its samples during flash work) is paused now
 /// (g7250_safety::txpath::paused).
 pub fn tx_check_paused() -> bool {

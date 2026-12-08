@@ -136,6 +136,21 @@ pub const fn send_moves(send: Option<SendLine>) -> (Option<(Port, u8)>, Option<B
     }
 }
 
+/// The pin writes of an unkey step that puts pins back at their safe levels, as (port, pin,
+/// level): each pin `TrBiasChainABack` moves that the safe state drives, at its safe level (the
+/// chain latches, which the safe state leaves untouched, are not written: PA10 and PH10 disable
+/// their outputs). Every other unkey step writes a bus (RF off: the FPGA, behind its gate; the
+/// deferred changes: the relays, S2-5) or nothing, so no pin here. The board applies these with
+/// the safe state's own drive (board/common/src/safe.rs `KeySequence`), then `pins_back`.
+pub fn safe_level_writes(s: UnkeyStep) -> impl Iterator<Item = (Port, u8, bool)> {
+    let pins: &'static [(Port, u8)] = if s == UnkeyStep::TrBiasChainABack { unkey_moves(s).pins } else { &[] };
+    pins.iter().filter_map(|&(p, n)| match safe_state::rule(p, n).map(|r| r.action) {
+        Some(safe_state::Action::DriveHigh) => Some((p, n, true)),
+        Some(safe_state::Action::DriveLow) => Some((p, n, false)),
+        _ => None,
+    })
+}
+
 const fn same(a: (Port, u8), b: (Port, u8)) -> bool {
     a.0 as u8 == b.0 as u8 && a.1 == b.1
 }
@@ -581,6 +596,30 @@ mod tests {
         let off_table = (safe_state::TR_LINES[0].0, 15);
         assert!(safe_state::rule(off_table.0, off_table.1).is_none());
         assert!(!moves_exactly_the_key_sequence_pins(&PinFacts { send: Some(SendLine::Pin(off_table.0, off_table.1, true)), ..FACTS }));
+    }
+
+    #[test]
+    fn the_unkey_puts_the_tx_path_pins_and_chain_b_s_enable_back_at_their_safe_levels_s2_2() {
+        let w: std::vec::Vec<(Port, u8, bool)> = safe_level_writes(UnkeyStep::TrBiasChainABack).collect();
+        // Every TX path pin at the TX path check's safe level, and PH10 high (chain B disabled).
+        for t in safe_state::TX_PATH_PINS {
+            assert!(w.contains(&t), "{t:?}");
+        }
+        let b = safe_state::CHAIN_B_OE;
+        assert!(w.contains(&(b.0, b.1, true)));
+        assert_eq!(w.len(), safe_state::TX_PATH_PINS.len() + 1, "{w:?}");
+        // Each at its safe-state level; the latches never written.
+        for (p, n, level) in &w {
+            let a = safe_state::rule(*p, *n).unwrap().action;
+            assert_eq!(a == safe_state::Action::DriveHigh, *level, "{p:?}{n}");
+        }
+        for l in [safe_state::CHAIN_A_LATCH, safe_state::CHAIN_B_LATCH] {
+            assert!(!w.iter().any(|x| (x.0, x.1) == l), "{l:?}");
+        }
+        // No other unkey step writes a pin.
+        for s in UNKEY_ORDER.into_iter().filter(|s| *s != UnkeyStep::TrBiasChainABack) {
+            assert_eq!(safe_level_writes(s).count(), 0, "{s:?}");
+        }
     }
 
     #[test]
