@@ -373,6 +373,93 @@ def t_a1_17(ctx):
         ctx.eq("the region unchanged: 0", (get_config(c).get(6) or b"\x00")[:1], b"\x00")
 
 
+REGION_0 = config_tlv((6, b"\x00"))  # a SET_CONFIG that changes nothing: the region at its value (C-6)
+
+
+def last_seq(c: Mgmt) -> int:
+    from .mgmt import read_log
+    return max([e[0] for e in read_log(c, complete=True)], default=-1)
+
+
+@test("T-A1-11")
+def t_a1_11(ctx):
+    """A General packet that moves a P2 port onto the management port leaves the management socket in place and logs
+    the conflict (A1.3; B2.3: the port's default kept, LINK_STATUS bit 17). The port moved: DDC0 (General bytes 17-18)
+    to 7251."""
+    from .mgmt import read_log
+    from .p2 import LINK_STATUS, PORT_DISC, Host, general, value
+    with m(ctx) as c:
+        n0 = last_seq(c)
+    with Host(ctx.net) as h:
+        h.start()
+        h.send(PORT_DISC, general(ports={17: 7251}))
+        h.recv(0.2)
+        ls = value(h.write([(LINK_STATUS, 0)]), LINK_STATUS)
+        ctx.check("the port move not honoured: LINK_STATUS bit 17 set", ls is not None and ls >> 17 & 1 == 1, f"{ls}")
+        with m(ctx) as c:
+            r = req_retransmit(c, "IDENTIFY")
+            ctx.eq("the management socket stays: IDENTIFY answered on 7251", r["status"] if r else None, 0)
+            new = [e[2] for e in read_log(c, n0 + 1, complete=True)]
+        ctx.check("the conflict logged (a new line naming port 7251 or a conflict; the text is not fixed otherwise)",
+                  any("7251" in x or "conflict" in x.lower() for x in new), f"{new[-3:]}")
+        h.stop()
+
+
+@test("T-A1-48")
+def t_a1_48(ctx):
+    """While host A holds the write session, a FACTORY_RESET and a SET_CONFIG from host B get 35; an authenticated
+    RESTART from B whose HMAC verifies is accepted and resets the radio, and the write session is gone afterwards
+    (B's SET_CONFIG then accepted) (A1.10). Hosts: two sockets (IP address and port)."""
+    from .t_update import wait_reachable as _wait
+    s = secret_of(ctx)
+    with m(ctx) as a, m(ctx) as b:
+        r = a.authed("SET_CONFIG", s, REGION_0)
+        if not ctx.eq("A opens the write session (SET_CONFIG, nothing changed): 0", r["status"] if r else None, 0):
+            return
+        r = b.authed("SET_CONFIG", s, REGION_0)
+        ctx.eq("B's SET_CONFIG while A holds it: 35", r["status"] if r else None, 35)
+        r = b.authed("FACTORY_RESET", s)
+        ctx.eq("B's FACTORY_RESET while A holds it: 35", r["status"] if r else None, 35)
+        r = b.authed("RESTART", s)
+        ctx.eq("B's RESTART: accepted (0)", r["status"] if r else None, 0)
+    time.sleep(0.3)
+    _wait(ctx, "B's RESTART", 40)
+    with m(ctx) as b:
+        r = b.authed("SET_CONFIG", s, REGION_0)
+        ctx.eq("after the reset the write session is gone: B's SET_CONFIG accepted (0)", r["status"] if r else None, 0)
+        b.authed("END_WRITE_SESSION", s)
+
+
+@test("T-A1-50")
+def t_a1_50(ctx):
+    """Host A opens the write session with an authenticated SET_CONFIG at t = 0 and repeats the same request (same id,
+    command and payload) at t = 4 s, answered from the stored reply; a write from host B gets 35 before t = 60 s (at
+    30 s and 58 s) and is accepted after the 60 s idle time counted from t = 0 (at 61 s), not from the repeat (A1.4,
+    A1.10). Times in radio time."""
+    s = secret_of(ctx)
+    with m(ctx) as a, m(ctx) as b:
+        ch = ctx.got(a.challenge(), "GET_CHALLENGE", "no challenge")
+        rid = a.next_id()
+        r1 = a.authed("SET_CONFIG", s, REGION_0, challenge=ch, rid=rid)
+        if not ctx.eq("A's SET_CONFIG at t = 0: 0", r1["status"] if r1 else None, 0):
+            return
+        radio_pause(4.0)
+        r2 = a.authed("SET_CONFIG", s, REGION_0, challenge=ch, rid=rid)
+        ctx.eq("the same request at t = 4 s: the stored reply (0, the same id)", ((r2 or {}).get("status"),
+               (r2 or {}).get("id")), (0, r1.get("id")))
+        radio_pause(26.0)
+        r = b.authed("SET_CONFIG", s, REGION_0)
+        ctx.eq("B's write at t = 30 s: 35", r["status"] if r else None, 35)
+        radio_pause(28.0)
+        r = b.authed("SET_CONFIG", s, REGION_0)
+        ctx.eq("B's write at t = 58 s: 35", r["status"] if r else None, 35)
+        radio_pause(3.0)
+        r = b.authed("SET_CONFIG", s, REGION_0)
+        ctx.eq("B's write at t = 61 s (60 s from t = 0, not from the repeat at 4 s): accepted (0)",
+               r["status"] if r else None, 0)
+        b.authed("END_WRITE_SESSION", s)
+
+
 @test("T-A1-63")
 def t_a1_63(ctx):
     s = secret_of(ctx)

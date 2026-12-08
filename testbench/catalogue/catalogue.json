@@ -1016,7 +1016,8 @@
    ],
    "pending": [],
    "tx_part": false,
-   "notes": []
+   "notes": [],
+   "timeout_s": 120
   },
   {
    "id": "T-A1-49",
@@ -1062,7 +1063,8 @@
    ],
    "pending": [],
    "tx_part": false,
-   "notes": []
+   "notes": [],
+   "timeout_s": 150
   },
   {
    "id": "T-A1-51",
