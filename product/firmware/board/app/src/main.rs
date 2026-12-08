@@ -204,7 +204,9 @@ impl Keyer for BoardRf {
         // A key needs chain A to hold the frame of the relays' TX state (M4 S2-5): else nothing.
         // No key while an unkey waits for RF to be gone (F3): and no reassert either, which would
         // move the T/R lines back while RF may still be present (HIS 85).
-        if unkey_run(|u| u.pending()) {
+        // Nor while RF off is still owed from an ended run (fw-m2's N1 on K2a): the builder still
+        // holds the transmit bits until RF off reaches the FPGA.
+        if unkey_run(|u| u.pending() || u.rf_off_owed()) {
             return false;
         }
         let latched = cortex_m::interrupt::free(|cs| CHAIN_A.borrow(cs).get().may_key());
@@ -249,7 +251,8 @@ impl Keyer for BoardRf {
         // Threshold mode, t_reset_wait after the unkey with a reading still at or above P_rf_off
         // (fw-m2's K3): RF_NOT_KEYED (A3.9a item 1a); the run waits on, so nothing moves back to
         // receive while RF is present (HIS 85). With no reading, RF counts as gone t_rf_off after
-        // the unkey (spec 7421728); the missing reading is the plausibility check's fault.
+        // the unkey (spec 7421728); the missing reading is the plausibility check's fault. RF off
+        // still owed past an ended run is tried again here at each pass (fw-m2's N1).
         if let g7250_safety::keyseq::UnkeyPoll::AtBound { .. } = unkey_run(|u| u.poll(&mut BoardSequence, now_ms * 1000, fwd_mw)) {
             fault::raise(g7250_safety::fault::code::RF_NOT_KEYED);
         }

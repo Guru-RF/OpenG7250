@@ -227,6 +227,9 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   the FPGA while RF was on raises INTERNAL_ERROR ("internal error rf_off") and is tried again at
   each pass, nothing else moving until it succeeds (fw-m2's K2); in threshold mode a reading below
   `P_rf_off` ends that retry (RF measured gone; fw-m2's K2a). Unreachable today.
+- RF off still owed when K2a ends the run (the builder keeps the transmit bits) is tried again at
+  each pass until it succeeds, the bits cleared only then, and no key is taken meanwhile (fw-m2's
+  N1 on K2a). Unreachable today.
 - A key or unkey's own 0x01 write leaves the DDC0 reader off for the DDC0 pass to restart, so the
   gap shows as a planned discard: the partial packet dropped, at least one number skipped, no byte
   30 bit 0 (spec 7421728; fw-m2's K1); radio test `key_frame_discard.rs` runs it through

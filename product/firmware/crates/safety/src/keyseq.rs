@@ -592,6 +592,11 @@ pub struct UnkeyRun {
     rf_off_failed: bool,
     /// The last forward reading since the unkey (fw-m2's K3a): a pass without one goes by it.
     last_mw: Option<u32>,
+    /// RF off is still owed past the run (fw-m2's N1 on K2a): the run ended on RF measured gone
+    /// with RF off never reaching the FPGA, so the one builder still holds the transmit bits and
+    /// a retune would write them again. Tried at each pass until it succeeds (the transmit bits
+    /// cleared only then); no key meanwhile.
+    rf_off_owed: bool,
 }
 
 /// What a pass of [`UnkeyRun::poll`] found.
@@ -609,7 +614,12 @@ pub enum UnkeyPoll {
 
 impl UnkeyRun {
     pub const fn new() -> Self {
-        Self { since_us: None, gone: None, bound_told: false, rf_off_failed: false, last_mw: None }
+        Self { since_us: None, gone: None, bound_told: false, rf_off_failed: false, last_mw: None, rf_off_owed: false }
+    }
+
+    /// RF off is still owed from an earlier run (fw-m2's N1): no key until it has succeeded.
+    pub fn rf_off_owed(&self) -> bool {
+        self.rf_off_owed
     }
 
     /// An unkey is waiting for RF to be gone.
@@ -629,6 +639,9 @@ impl UnkeyRun {
             return true;
         }
         let off = a.rf_off();
+        if off {
+            self.rf_off_owed = false;
+        }
         if !rf_was_on {
             self.finish(a);
             return true;
@@ -648,7 +661,13 @@ impl UnkeyRun {
     /// With a reading at or above `P_rf_off` at `t_reset_wait`, [`UnkeyPoll::AtBound`] is told
     /// once and the run waits on (fw-m2's K3).
     pub fn poll(&mut self, a: &mut impl SeqActuator, now_us: u64, fwd_mw: Option<u32>) -> UnkeyPoll {
-        let (Some(mut t0), Some(g)) = (self.since_us, self.gone) else { return UnkeyPoll::Waiting };
+        let (Some(mut t0), Some(g)) = (self.since_us, self.gone) else {
+            // RF off owed past an ended run (fw-m2's N1): tried again until it succeeds.
+            if self.rf_off_owed && a.rf_off() {
+                self.rf_off_owed = false;
+            }
+            return UnkeyPoll::Waiting;
+        };
         if fwd_mw.is_some() {
             self.last_mw = fwd_mw;
         }
@@ -662,6 +681,8 @@ impl UnkeyRun {
                     && p < p_rf_off_mw
                 {
                     self.finish(a);
+                    // RF off is still owed: the builder keeps the transmit bits until it succeeds.
+                    self.rf_off_owed = true;
                     return UnkeyPoll::Ended;
                 }
                 return UnkeyPoll::Waiting;
@@ -932,6 +953,45 @@ mod tests {
         u.start(&mut a, 0, Some(&guard), true);
         assert_eq!(u.poll(&mut a, 10_000_000, Some(0)), UnkeyPoll::Waiting);
         assert!(u.pending());
+    }
+
+    #[test]
+    fn rf_off_stays_owed_past_a_run_ended_on_rf_gone_until_it_succeeds_n1() {
+        let thr = crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone: crate::relays::RfGoneBy::Threshold { p_rf_off_mw: 500, t_rf_off_us: 20_000 } };
+        let mut a = FailOff { fails: 4, ..Default::default() };
+        let mut u = UnkeyRun::new();
+        assert!(!u.rf_off_owed());
+        assert!(!u.start(&mut a, 0, Some(&thr), true));
+        // K2a: RF measured gone ends the run with RF off still failing (two failures so far).
+        assert_eq!(u.poll(&mut a, 10_000, Some(100)), UnkeyPoll::Ended);
+        assert!(!u.pending());
+        assert!(u.rf_off_owed(), "RF off is still owed past the run");
+        // Each later pass tries RF off again, and only RF off; owed until it succeeds.
+        let n = a.seq.log.len();
+        assert_eq!(u.poll(&mut a, 20_000, None), UnkeyPoll::Waiting);
+        assert!(u.rf_off_owed());
+        assert_eq!(u.poll(&mut a, 30_000, Some(0)), UnkeyPoll::Waiting);
+        assert!(u.rf_off_owed());
+        assert_eq!(u.poll(&mut a, 40_000, None), UnkeyPoll::Waiting);
+        assert!(!u.rf_off_owed(), "cleared on the first success");
+        assert_eq!(a.seq.log[n..], ["RfOff", "RfOff", "RfOff"]);
+        // Then nothing more is tried.
+        assert_eq!(u.poll(&mut a, 50_000, None), UnkeyPoll::Waiting);
+        assert_eq!(a.seq.log.len(), n + 3);
+        // A later unkey whose RF off succeeds clears it too.
+        let mut a = FailOff { fails: 2, ..Default::default() };
+        let mut u = UnkeyRun::new();
+        u.start(&mut a, 0, Some(&thr), true);
+        u.poll(&mut a, 10_000, Some(100));
+        assert!(u.rf_off_owed());
+        assert!(u.start(&mut a, 20_000, Some(&thr), false));
+        assert!(!u.rf_off_owed());
+        // A run that ends with RF off succeeded owes nothing.
+        let mut a = FailOff { fails: 0, ..Default::default() };
+        let mut u = UnkeyRun::new();
+        u.start(&mut a, 0, Some(&thr), true);
+        assert_eq!(u.poll(&mut a, 10_000, Some(100)), UnkeyPoll::Ended);
+        assert!(!u.rf_off_owed());
     }
 
     #[test]

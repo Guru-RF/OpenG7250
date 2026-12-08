@@ -138,7 +138,7 @@ fn write_config(permit: &g7250_safety::fpga_gate::BusPermit, f: &[u8; 24]) -> bo
 pub fn key_frame(tx_on: bool) -> bool {
     let Some(permit) = g7250_safety::fpga_gate::permit() else { return false };
     // The builder takes the change only once its frame is on the bus (fw-m2's K2), so after a
-    // failed RF off it still holds the transmit bits, as the FPGA does.
+    // failed RF off it still holds the transmit bits, as the FPGA must be assumed to.
     CONFIG.lock(|c| {
         let mut b = c.get();
         let frame = if tx_on {
