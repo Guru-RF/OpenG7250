@@ -243,6 +243,15 @@ def t_a1_31(ctx: Ctx):
         u.req("UPDATE_ABORT")
 
 
+def sector_of(e: dict) -> int | None:
+    """The flash sector of a flash.log entry: from its address (a hex string such as "0x080E0060", as t_flash reads
+    it, or a number), else its sector field."""
+    a = e.get("address")
+    if a is None:
+        return e.get("sector")
+    return ((int(a, 0) if isinstance(a, str) else int(a)) - 0x0800_0000) // SECTOR
+
+
 @test("T-A1-56", own_boot=True, whole=True)
 def t_a1_56(ctx: Ctx):
     """No update writes the vendor bootloader region (sector 0) or the option bytes; an update to an image of this
@@ -271,7 +280,7 @@ def t_a1_56(ctx: Ctx):
     entries = flog(ctx)
     for name, ok_, detail in check_flash(entries):
         ctx.check(f"over the update: {name}", ok_, detail)
-    sector = lambda e: (int(e["address"]) - 0x0800_0000) // SECTOR if e.get("address") is not None else e.get("sector")
+    sector = sector_of
     writes = [e for e in entries if e.get("op") in ("erase", "program")]
     first_run, n_run = lay[run - 1]
     first_oth, n_oth = lay[other - 1]
