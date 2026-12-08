@@ -212,6 +212,13 @@ bounds at once, CWX on the same path, REDUCE and the UNKEY backstop).
 - **H3. `SensorCal::from_entries`**, the unused stub of §2: removed (the laws come from
   `calset::sensor_cal_for`).
 
+**S2 (fw-m3, PLAN 33, from 2026-12-08):** the board wiring behind the locks, one commit each:
+S2-1 the step-to-pin table (done: `keyseq::key_moves`, `unkey_moves`, `send_moves` and the
+compile-time check against `KEY_SEQUENCE_PINS`); S2-2 `BoardRf::key` and `unkey` through
+`run_key` and `run_unkey`; S2-3 DAC channel 1 from `drive_in_force` as a key step; S2-4 the bias
+settle as a pin fact inside B10.5's key latency; S2-5 the relay actuator for chain A's filter bits.
+An emulator image that keys (S2-6) is a no-go until spec and ON8ST decide it.
+
 **What blocks the rest:**
 
 | Part | Blocked by |

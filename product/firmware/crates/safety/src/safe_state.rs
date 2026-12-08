@@ -154,6 +154,14 @@ pub const PA_DAC_RESET: (Port, u8) = (B, 14);
 /// SPI1 chain A's output enable, active low ([HIS] HIS 85, HIGH): enabled at a key (`keyseq`).
 pub const CHAIN_A_OE: (Port, u8) = (A, 10);
 
+/// SPI1 chain B's output enable, active low ([HIS] HIS 85): the RX-side relays (band-pass,
+/// preamp, attenuator). Moved by the key sequence for the RX attenuator during TX (`keyseq`).
+pub const CHAIN_B_OE: (Port, u8) = (H, 10);
+
+/// SPI1 chain B's latch ([HIS] HIS 85). Left untouched by the safe state (PH10 disables the
+/// outputs instead); latched by the key sequence for the RX attenuator during TX (`keyseq`).
+pub const CHAIN_B_LATCH: (Port, u8) = (H, 12);
+
 /// SPI1 chain A's latch: the outputs take the shifted byte on a rising edge, idle high ([HIS] HIS
 /// 85 at `1a0f173`, MEDIUM). Left untouched by the safe state (PA10 disables the outputs); driven
 /// only by a measurement build's `RF_PATH_TEST` (0125 (a); board/app/src/rf_path.rs).
@@ -178,7 +186,9 @@ pub const TR_LINES: [(Port, u8); 4] = [(F, 4), (F, 6), (C, 7), (H, 11)];
 /// output enable PH10 (the RX-side relays) and the ATU latch strobes PD13, PG2, PG5 (the tuned
 /// state recalled before RF, 0103) ([HIS] HIS 85). While the TX path check is paused (keyed, or
 /// pins out; `txpath::paused`), the watchdog task's hold check leaves these out and keeps
-/// checking every other safety pin (fw review F5, N2).
+/// checking every other safety pin (fw review F5, N2). `keyseq` checks at compile time that the
+/// pins its key and unkey steps move outside [`TX_PATH_PINS`] are exactly these
+/// (`keyseq::moves_exactly_the_key_sequence_pins`).
 pub const KEY_SEQUENCE_PINS: [(Port, u8); 4] = [(H, 10), (D, 13), (G, 2), (G, 5)];
 
 /// Whether the watchdog task's hold check covers `r` now: a safety pin outside the TX path

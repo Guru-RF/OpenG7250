@@ -62,6 +62,195 @@ pub enum UnkeyStep {
 pub const KEY_ORDER: [KeyStep; 6] = [KeyStep::BiasAndChainA, KeyStep::TrAndRxAttenuator, KeyStep::Settle, KeyStep::Send, KeyStep::RfDelay, KeyStep::Rf];
 pub const UNKEY_ORDER: [UnkeyStep; 5] = [UnkeyStep::RfOff, UnkeyStep::RfGone, UnkeyStep::SendReleased, UnkeyStep::TrBiasChainABack, UnkeyStep::DeferredApplied];
 
+/// A bus whose devices hold RF-path state, written by a step (A3.9a item 4; [HIS] HIS 85, HIS 80).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bus {
+    /// SPI1 chain A: the TX low-pass filter bits and bit 7 (T/R), latched by PA11.
+    Spi1ChainA,
+    /// SPI1 chain B: the band-pass, preamp and attenuator bits, latched by PH12.
+    Spi1ChainB,
+    /// SPI1 into the ATU latches, strobed by PD13, PG2, PG5 (the tuned state, 0103).
+    Spi1Atu,
+    /// SPI2 into the PA DAC: the bias channels 2, 7, 8 (and the drive, channel 1).
+    Spi2PaDac,
+    /// The FPGA bus (behind `fpga_gate`).
+    Fpga,
+}
+
+/// What one step moves: GPIO pins of the safe state, as (port, pin), and buses. The pins are the
+/// safe state's own constants, so a step names no pin of its own (crates/layout/tests/forbidden.rs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Moves {
+    pub pins: &'static [(Port, u8)],
+    pub buses: &'static [Bus],
+}
+
+const NOTHING: Moves = Moves { pins: &[], buses: &[] };
+const BIAS_AND_CHAIN_A: [(Port, u8); 3] = [safe_state::PA_DAC_RESET, safe_state::CHAIN_A_OE, safe_state::CHAIN_A_LATCH];
+const TR_AND_RX_ATTENUATOR: [(Port, u8); 6] =
+    [safe_state::TR_LINES[0], safe_state::TR_LINES[1], safe_state::TR_LINES[2], safe_state::TR_LINES[3], safe_state::CHAIN_B_OE, safe_state::CHAIN_B_LATCH];
+const ALL_BACK: [(Port, u8); 9] = [
+    BIAS_AND_CHAIN_A[0],
+    BIAS_AND_CHAIN_A[1],
+    BIAS_AND_CHAIN_A[2],
+    TR_AND_RX_ATTENUATOR[0],
+    TR_AND_RX_ATTENUATOR[1],
+    TR_AND_RX_ATTENUATOR[2],
+    TR_AND_RX_ATTENUATOR[3],
+    TR_AND_RX_ATTENUATOR[4],
+    TR_AND_RX_ATTENUATOR[5],
+];
+/// The deferred RF-path changes (A3.1b): chain A's filter bits, chain B, the ATU latches.
+const DEFERRED: [(Port, u8); 6] =
+    [safe_state::CHAIN_A_LATCH, safe_state::CHAIN_B_OE, safe_state::CHAIN_B_LATCH, safe_state::ATU_STROBES[0], safe_state::ATU_STROBES[1], safe_state::ATU_STROBES[2]];
+
+/// What a key step moves, SEND aside ([`send_moves`]: it depends on [`PinFacts::send`]).
+pub const fn key_moves(s: KeyStep) -> Moves {
+    match s {
+        KeyStep::BiasAndChainA => Moves { pins: &BIAS_AND_CHAIN_A, buses: &[Bus::Spi2PaDac, Bus::Spi1ChainA] },
+        KeyStep::TrAndRxAttenuator => Moves { pins: &TR_AND_RX_ATTENUATOR, buses: &[Bus::Spi1ChainB] },
+        KeyStep::Settle | KeyStep::Send | KeyStep::RfDelay => NOTHING,
+        KeyStep::Rf => Moves { pins: &[], buses: &[Bus::Fpga] },
+    }
+}
+
+/// What an unkey step moves, SEND aside ([`send_moves`]).
+pub const fn unkey_moves(s: UnkeyStep) -> Moves {
+    match s {
+        UnkeyStep::RfOff => Moves { pins: &[], buses: &[Bus::Fpga] },
+        UnkeyStep::RfGone | UnkeyStep::SendReleased => NOTHING,
+        UnkeyStep::TrBiasChainABack => Moves { pins: &ALL_BACK, buses: &[Bus::Spi2PaDac, Bus::Spi1ChainA, Bus::Spi1ChainB] },
+        UnkeyStep::DeferredApplied => Moves { pins: &DEFERRED, buses: &[Bus::Spi1ChainA, Bus::Spi1ChainB, Bus::Spi1Atu] },
+    }
+}
+
+/// What SEND moves, at `KeyStep::Send` and at `UnkeyStep::SendReleased`: its pin, chain A's latch
+/// with the chain, or the FPGA bus. `None` while the HIS does not say which (the sequence is then
+/// refused anyway, [`PinFacts::complete`]).
+pub const fn send_moves(send: Option<SendLine>) -> (Option<(Port, u8)>, Option<Bus>) {
+    match send {
+        None => (None, None),
+        Some(SendLine::Pin(p, n, _)) => (Some((p, n)), None),
+        Some(SendLine::ChainABit(_)) => (Some(safe_state::CHAIN_A_LATCH), Some(Bus::Spi1ChainA)),
+        Some(SendLine::Fpga) => (None, Some(Bus::Fpga)),
+    }
+}
+
+const fn same(a: (Port, u8), b: (Port, u8)) -> bool {
+    a.0 as u8 == b.0 as u8 && a.1 == b.1
+}
+
+const fn listed(p: (Port, u8), list: &[(Port, u8)]) -> bool {
+    let mut i = 0;
+    while i < list.len() {
+        if same(p, list[i]) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// The safe state's rule for `p`: `Some(watched)`, where watched means the watchdog task's hold
+/// check covers it unkeyed (a safety pin it drives, outside the TX path check; `safe_state::
+/// watchdog_checks`); `None` if the safe state does not list it.
+const fn watched_outside_tx_path(p: (Port, u8)) -> Option<bool> {
+    let mut i = 0;
+    while i < safe_state::SAFE_STATE.len() {
+        let r = &safe_state::SAFE_STATE[i];
+        if same(p, (r.port, r.pin)) {
+            let mut t = 0;
+            let mut tx_path = false;
+            while t < safe_state::TX_PATH_PINS.len() {
+                let x = safe_state::TX_PATH_PINS[t];
+                tx_path |= same(p, (x.0, x.1));
+                t += 1;
+            }
+            return Some(r.is_safety() && !tx_path && !matches!(r.action, safe_state::Action::LeaveUntouched));
+        }
+        i += 1;
+    }
+    None
+}
+
+/// One pin a step moves: it must be in the safe state, and if the watchdog's hold check covers
+/// it, in `KEY_SEQUENCE_PINS` (else the check would fault on the key sequence's own move).
+const fn pin_ok(p: (Port, u8)) -> bool {
+    match watched_outside_tx_path(p) {
+        None => false,
+        Some(true) => listed(p, &safe_state::KEY_SEQUENCE_PINS),
+        Some(false) => true,
+    }
+}
+
+const fn pins_ok(pins: &[(Port, u8)]) -> bool {
+    let mut i = 0;
+    while i < pins.len() {
+        if !pin_ok(pins[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+const fn moved_by_a_step(p: (Port, u8), send: Option<SendLine>) -> bool {
+    let mut i = 0;
+    while i < KEY_ORDER.len() {
+        if listed(p, key_moves(KEY_ORDER[i]).pins) {
+            return true;
+        }
+        i += 1;
+    }
+    let mut i = 0;
+    while i < UNKEY_ORDER.len() {
+        if listed(p, unkey_moves(UNKEY_ORDER[i]).pins) {
+            return true;
+        }
+        i += 1;
+    }
+    matches!(send_moves(send).0, Some(q) if same(p, q))
+}
+
+/// The pins the key and unkey steps move (SEND by `facts`) are all in the safe state, and those
+/// the watchdog's hold check covers are exactly `safe_state::KEY_SEQUENCE_PINS`, no more and no
+/// fewer: the condition the first assertion in `board/app/src/main.rs` names, made mechanical.
+pub const fn moves_exactly_the_key_sequence_pins(facts: &PinFacts) -> bool {
+    let mut i = 0;
+    while i < KEY_ORDER.len() {
+        if !pins_ok(key_moves(KEY_ORDER[i]).pins) {
+            return false;
+        }
+        i += 1;
+    }
+    let mut i = 0;
+    while i < UNKEY_ORDER.len() {
+        if !pins_ok(unkey_moves(UNKEY_ORDER[i]).pins) {
+            return false;
+        }
+        i += 1;
+    }
+    if let Some(p) = send_moves(facts.send).0 {
+        if !pin_ok(p) {
+            return false;
+        }
+    }
+    let mut i = 0;
+    while i < safe_state::KEY_SEQUENCE_PINS.len() {
+        let k = safe_state::KEY_SEQUENCE_PINS[i];
+        if !matches!(watched_outside_tx_path(k), Some(true)) || !moved_by_a_step(k, facts.send) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+const _: () = assert!(
+    moves_exactly_the_key_sequence_pins(&FACTS),
+    "the key and unkey steps (keyseq::key_moves, unkey_moves, send_moves with FACTS.send) move a pin outside the safe state, or the pins they move outside the TX path check that the watchdog holds are not exactly safe_state::KEY_SEQUENCE_PINS"
+);
+
 /// How SEND is given: a line of its own, or a bit of a frame (chain A, the FPGA).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendLine {
@@ -299,6 +488,99 @@ mod tests {
             let rx_high = safe_state::rule(*p, *n).map(|r| r.action) == Some(safe_state::Action::DriveHigh);
             assert_eq!(tx_level, !rx_high, "{p:?}{n}: TX level the opposite of RX");
         }
+    }
+
+    #[test]
+    fn each_step_moves_its_pins_once_and_the_unkey_moves_back_all_the_key_moved_s2_1() {
+        let all = |m: &[Moves]| -> std::vec::Vec<(Port, u8)> { m.iter().flat_map(|m| m.pins.iter().copied()).collect() };
+        let key: std::vec::Vec<Moves> = KEY_ORDER.iter().map(|s| key_moves(*s)).collect();
+        let unkey: std::vec::Vec<Moves> = UNKEY_ORDER.iter().map(|s| unkey_moves(*s)).collect();
+        // Each pin once in a step, and once over the key sequence.
+        for m in key.iter().chain(unkey.iter()) {
+            for p in m.pins {
+                assert_eq!(m.pins.iter().filter(|q| *q == p).count(), 1, "{p:?}");
+            }
+        }
+        let k = all(&key);
+        for p in &k {
+            assert_eq!(k.iter().filter(|q| *q == p).count(), 1, "{p:?} once over the key steps");
+        }
+        // Every pin and bus the key moves, the unkey's TrBiasChainABack moves back.
+        let back = unkey_moves(UnkeyStep::TrBiasChainABack);
+        for p in &k {
+            assert!(back.pins.contains(p), "{p:?} back at the unkey");
+        }
+        for b in key.iter().flat_map(|m| m.buses.iter()) {
+            assert!(*b == Bus::Fpga || back.buses.contains(b), "{b:?} back at the unkey");
+        }
+        // RF itself is the FPGA's, and only RF and RF off touch the FPGA bus (SEND aside).
+        for s in KEY_ORDER {
+            assert_eq!(key_moves(s).buses.contains(&Bus::Fpga), s == KeyStep::Rf, "{s:?}");
+        }
+        for s in UNKEY_ORDER {
+            assert_eq!(unkey_moves(s).buses.contains(&Bus::Fpga), s == UnkeyStep::RfOff, "{s:?}");
+        }
+        // The waits move nothing; SEND's step moves only what send_moves says.
+        for s in [KeyStep::Settle, KeyStep::Send, KeyStep::RfDelay] {
+            assert_eq!(key_moves(s), NOTHING);
+        }
+        assert_eq!((unkey_moves(UnkeyStep::RfGone), unkey_moves(UnkeyStep::SendReleased)), (NOTHING, NOTHING));
+        // The T/R lines move at TrAndRxAttenuator and nowhere else in the key, so their TX levels
+        // apply only there; the bias and chain A first (A3.9a item 4).
+        for t in safe_state::TR_LINES {
+            let at: std::vec::Vec<KeyStep> = KEY_ORDER.iter().copied().filter(|s| key_moves(*s).pins.contains(&t)).collect();
+            assert_eq!(at, [KeyStep::TrAndRxAttenuator], "{t:?}");
+        }
+        assert!(key_moves(KeyStep::BiasAndChainA).pins.contains(&FACTS.dac_reset));
+        assert!(key_moves(KeyStep::BiasAndChainA).pins.contains(&FACTS.chain_a_oe));
+        // The ATU latches move only with the deferred changes, after every pin is back (0103).
+        for a in safe_state::ATU_STROBES {
+            assert!(!k.contains(&a) && !back.pins.contains(&a) && unkey_moves(UnkeyStep::DeferredApplied).pins.contains(&a), "{a:?}");
+        }
+    }
+
+    /// What the watchdog task's hold check judges unkeyed: `watchdog_checks`, less the pins the
+    /// safe state leaves untouched (the chain latches: the board's `rule_holds` passes those at
+    /// any level, board/common/src/safe.rs).
+    fn holds_a_level(r: &safe_state::PinRule) -> bool {
+        safe_state::watchdog_checks(r, false) && r.action != safe_state::Action::LeaveUntouched
+    }
+
+    #[test]
+    fn the_steps_move_exactly_the_key_sequence_pins_outside_the_tx_path_check_s2_1() {
+        assert!(moves_exactly_the_key_sequence_pins(&FACTS));
+        // Every moved pin is in the safe state; those the watchdog holds are KEY_SEQUENCE_PINS.
+        let moved: std::vec::Vec<(Port, u8)> = KEY_ORDER.iter().flat_map(|s| key_moves(*s).pins.iter().copied()).chain(UNKEY_ORDER.iter().flat_map(|s| unkey_moves(*s).pins.iter().copied())).collect();
+        let held = |p: &(Port, u8)| {
+            let r = safe_state::rule(p.0, p.1).expect("a moved pin is in the safe state");
+            holds_a_level(r)
+        };
+        let mut watched: std::vec::Vec<(Port, u8)> = moved.iter().copied().filter(held).collect();
+        watched.sort_by_key(|p| (p.0 as u8, p.1));
+        watched.dedup();
+        let mut want = safe_state::KEY_SEQUENCE_PINS.to_vec();
+        want.sort_by_key(|p| (p.0 as u8, p.1));
+        assert_eq!(watched, want);
+        // The const helper agrees with the watchdog's hold check on every safe-state pin.
+        for r in safe_state::SAFE_STATE {
+            assert_eq!(watched_outside_tx_path((r.port, r.pin)), Some(holds_a_level(r)), "{:?}{}", r.port, r.pin);
+        }
+        // SEND on a T/R line or on chain A keeps it; on a pin the watchdog holds outside
+        // KEY_SEQUENCE_PINS (the power hold, PD12), or outside the safe state, it fails.
+        for t in safe_state::TR_LINES {
+            assert!(moves_exactly_the_key_sequence_pins(&PinFacts { send: Some(SendLine::Pin(t.0, t.1, true)), ..FACTS }));
+        }
+        for send in [SendLine::ChainABit(6), SendLine::Fpga] {
+            assert!(moves_exactly_the_key_sequence_pins(&PinFacts { send: Some(send), ..FACTS }));
+        }
+        let hold = safe_state::SAFE_STATE.iter().find(|r| r.what == "power hold").unwrap();
+        let pd12 = safe_state::SAFE_STATE.iter().find(|r| r.what.starts_with("unknown output, keep low")).unwrap();
+        for r in [hold, pd12] {
+            assert!(!moves_exactly_the_key_sequence_pins(&PinFacts { send: Some(SendLine::Pin(r.port, r.pin, true)), ..FACTS }), "{}", r.what);
+        }
+        let off_table = (safe_state::TR_LINES[0].0, 15);
+        assert!(safe_state::rule(off_table.0, off_table.1).is_none());
+        assert!(!moves_exactly_the_key_sequence_pins(&PinFacts { send: Some(SendLine::Pin(off_table.0, off_table.1, true)), ..FACTS }));
     }
 
     #[test]

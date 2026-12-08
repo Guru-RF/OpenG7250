@@ -106,6 +106,17 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   set (0105, 0112; f23d75e, b80fe8b, e4d7d3a, 78ed4bc, c95f54b). A release holds none of its code
   and answers 16 (1c000bb).
 
+### The run-time TX path (M4, S2; fw-m3, PLAN 33)
+
+TX stays locked through every step: both `main.rs` assertions, the closed FPGA bus gate, and
+`NOT_CALIBRATED` on every arm.
+
+- S2-1: what each key and unkey step moves (`keyseq::key_moves`, `unkey_moves`, `send_moves`:
+  safe-state pins and buses), and a compile-time check that the pins the steps move are all in
+  the safe state and that those the watchdog's hold check judges are exactly
+  `safe_state::KEY_SEQUENCE_PINS` (`keyseq::moves_exactly_the_key_sequence_pins`). Chain B's
+  output enable and latch are named in the safe state (`CHAIN_B_OE`, `CHAIN_B_LATCH`).
+
 ### Management, store and update (M5)
 
 - The log kept over resets: the start entry and the boot lines by the boot stage, one reading of
