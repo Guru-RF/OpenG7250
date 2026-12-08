@@ -147,6 +147,11 @@ pub trait Keyer: RfActuator {
     /// At every key but a tune cycle's: set the ATU to the state stored for the band and antenna
     /// in use, or bypass it (`None`) where none is stored (A3.9b item 7; 0103 point 1).
     fn atu_recall(&mut self, _state: Option<u32>) {}
+    /// The drive in force, on the P2 drive scale 0-255 (0085, 0086): once just before every key
+    /// (`key`), and at every pass while keyed. The board makes DAC channel 1's code of it ([HIS]
+    /// HIS 85) through `keyseq::DriveWriter`, which writes nothing before its key sequence reaches
+    /// RF, and 0 first at the unkey (M4 S2-3).
+    fn drive_level(&mut self, _level: u8) {}
 }
 
 /// Antenna connectors whose tuned ATU states are kept (record `antennas` [7:0] = 2; 0103).
@@ -357,7 +362,12 @@ impl KeyPath {
     /// changed (0007 rule 4). 0 while unkeyed. Whether the board applies it by DAC channel 1, by
     /// scaling the DUC samples, or both, is its choice within P-PWR-1.
     pub fn drive_in_force(&self) -> u8 {
-        let d = match self.source {
+        self.drive_of(self.source)
+    }
+
+    /// [`KeyPath::drive_in_force`] for the source `src`: at a key, the source about to key.
+    fn drive_of(&self, src: Option<Source>) -> u8 {
+        let d = match src {
             None => return 0,
             Some(Source::Atu) => self.tune_drive,
             Some(Source::Ptt) | Some(Source::Cwx) | Some(Source::Key) => self.host_drive,
@@ -800,6 +810,9 @@ impl KeyPath {
             if let Some(r) = recall {
                 rf.atu_recall(r);
             }
+            // The drive in force for this source, capped as above, before the key sequence (M4
+            // S2-3): the board writes it at the sequence's RF step, before RF.
+            rf.drive_level(self.drive_of(Some(s)));
             rf.key(&permit)
         };
         self.outside = false;
@@ -1016,6 +1029,9 @@ impl KeyPath {
         self.now_ms = now;
         let Some(s) = self.source else { return false };
         self.run_keyer(now, rf);
+        // DAC channel 1 follows the drive in force at every pass while keyed (0086 point 4: byte
+        // 345, REDUCE and the fold-back caps; M4 S2-3).
+        rf.drive_level(self.drive_in_force());
         let atu_over = tx.atu_params().is_some_and(|p| now.saturating_sub(self.atu_since) > p.time_limit_ms as u64);
         let held_over = |since: Option<u64>| since.is_some_and(|t| now.saturating_sub(t) > CWX_CAP_MS);
         if now.saturating_sub(self.last_hp_ms) > keyed_timeout_ms as u64 {
@@ -1304,6 +1320,8 @@ mod tests {
         /// The tuned state a cycle leaves, and the recalls at each key (0103).
         atu_word: u32,
         recalls: std::vec::Vec<Option<u32>>,
+        /// Each drive given (M4 S2-3), with the length of `log` at that moment.
+        drives: std::vec::Vec<(usize, u8)>,
     }
     impl RfActuator for Rf {
         fn unkey(&mut self) {
@@ -1326,6 +1344,9 @@ mod tests {
         }
         fn atu_recall(&mut self, state: Option<u32>) {
             self.recalls.push(state);
+        }
+        fn drive_level(&mut self, level: u8) {
+            self.drives.push((self.log.len(), level));
         }
     }
 
@@ -2693,6 +2714,41 @@ mod tests {
         assert_eq!((k.keyed(), k.drive_in_force()), (Some(Source::Ptt), 200), "PTT the same path");
         k.on_high_priority(Requests { duc0: Some(word(7_030_000)), ptt: false, drive: Some(200), ..Default::default() }, 20, &mut tx, &ctx(), &mut rf);
         assert_eq!(k.drive_in_force(), 0, "unkeyed");
+    }
+
+    #[test]
+    fn the_keyer_gets_the_capped_drive_before_the_key_and_every_pass_while_keyed_only_s2_3() {
+        // 0085, 0086: the board writes DAC channel 1 from what the key path gives it. Before the
+        // key: the drive in force of the source about to key, capped at the drive P-PWR-1 maps L
+        // to; while keyed: every pass, following byte 345; unkeyed: never.
+        let map = crate::drive::DriveMap::new(&[(0, 0), (255, 100_000)]).unwrap();
+        let mut c = ctx();
+        c.limit_mw = 50_000; // L = 50 W: the cap is the drive mapped to 50 W, about half scale
+        c.class = Some(crate::limits::ModeClass::CwFm);
+        let cap = map.max_drive_for(50_000);
+        assert!(cap > 0 && cap < 255);
+        let (mut tx, mut k, mut rf) = path();
+        k.drive_map = Some(map);
+        let hp = |ptt: bool, d: u8| Requests { duc0: Some(word(7_030_000)), ptt, drive: Some(d), ..Default::default() };
+        k.on_high_priority(hp(true, 255), 0, &mut tx, &c, &mut rf);
+        assert_eq!(k.keyed(), Some(Source::Ptt));
+        let at_key = rf.log.iter().position(|l| *l == "key").unwrap();
+        assert_eq!(rf.drives, [(at_key, cap)], "once, before the key, capped");
+        // Every pass while keyed: the capped drive, then a lower byte 345 at the next pass.
+        k.tick(1, 500, 300_000, &mut tx, &mut rf);
+        assert_eq!(rf.drives.last(), Some(&(rf.log.len(), cap)));
+        k.on_high_priority(hp(true, 40), 10, &mut tx, &c, &mut rf);
+        k.tick(11, 500, 300_000, &mut tx, &mut rf);
+        assert_eq!(rf.drives.last().map(|d| d.1), Some(40));
+        assert!(rf.drives.iter().all(|d| d.1 <= cap), "never above the cap: {:?}", rf.drives);
+        // Unkeyed: no drive at any pass; 0 is the unkey sequence's own (keyseq::DriveWriter).
+        k.on_high_priority(hp(false, 40), 20, &mut tx, &c, &mut rf);
+        assert_eq!(k.keyed(), None);
+        let n = rf.drives.len();
+        for t in 21..40 {
+            k.tick(t, 500, 300_000, &mut tx, &mut rf);
+        }
+        assert_eq!(rf.drives.len(), n, "unkeyed, nothing given");
     }
 
     #[test]

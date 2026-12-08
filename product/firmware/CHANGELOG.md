@@ -119,7 +119,13 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
 - S2-2: `BoardRf::key` and `unkey` run `keyseq::run_key` and `run_unkey` with the board's
   `safe::KeySequence`. It refuses every key step (none is written yet; `run_key` already stops at
   `FactsPending`), and an unkey step puts its pins back at their safe levels
-  (`keyseq::safe_level_writes`) before the safe state is re-applied.
+  (`keyseq::safe_level_writes`) before the safe state is re-applied (33618ff).
+- S2-3: the drive to DAC channel 1, host side. `Keyer::drive_level` gets the drive in force before
+  every key (for the source about to key, capped as 0085 says) and at every pass while keyed;
+  `keyseq::drive_code` is the law from the drive level 0-255 to the 10-bit code (linear, the
+  firmware's choice: P-PWR-1 is measured through it); `keyseq::DriveWriter` writes it only from
+  the key sequence's RF step, each change while keyed, and 0 first at the unkey. The board has no
+  SPI2 PA DAC writer yet, so `BoardRf` takes the default `Keyer::drive_level`, which writes nothing.
 
 ### Management, store and update (M5)
 

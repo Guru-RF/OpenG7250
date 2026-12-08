@@ -151,6 +151,66 @@ pub fn safe_level_writes(s: UnkeyStep) -> impl Iterator<Item = (Port, u8, bool)>
     })
 }
 
+/// DAC channel 1 of the SPI2 PA DAC is the drive level ([HIS] HIS 85 "SPI2", channel map; an
+/// 8-channel 10-bit DAC).
+pub const DRIVE_CHANNEL: u8 = 1;
+/// The PA DAC's full-scale code (10 bits).
+pub const DAC_FULL_SCALE: u16 = 1023;
+
+/// The P2 drive level 0-255 (byte 345, as `KeyPath::drive_in_force` gives it) to DAC channel 1's
+/// code: linear, 0 to 0 and 255 to full scale, rounded to the nearest code. The law is this
+/// firmware's choice: the spec leaves it open (Annex P P-PWR-1 maps the drive level to power
+/// "through DAC channel 1"; measurement protocols: "the drive code's law is not assumed"). So
+/// P-PWR-1 is measured through this same function, and changing it means measuring P-PWR-1 again.
+pub const fn drive_code(level: u8) -> u16 {
+    ((level as u32 * DAC_FULL_SCALE as u32 + 127) / 255) as u16
+}
+
+/// When DAC channel 1 is written ([HIS] HIS 85 "Keying": no RF drive until the T/R lines and
+/// chain A bit 7 are in transmit and the relays have settled; at the switch back to receive, the
+/// drive goes first; 0085: the drive capped at every key before RF; 0086: the drive in force
+/// while keyed). Never before the key sequence reaches its RF step; there, before RF, the drive
+/// in force last given; while keyed, each change of it; at the unkey, 0 before RF off, and
+/// nothing more until the next key's RF step. The board owns one and writes what it answers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DriveWriter {
+    at_rf: bool,
+    want: u16,
+    written: u16,
+}
+
+impl DriveWriter {
+    pub const fn new() -> Self {
+        Self { at_rf: false, want: 0, written: 0 }
+    }
+
+    /// The drive in force (`Keyer::drive_level`): the code to write now, if any (only past the RF step,
+    /// and only a change).
+    pub fn set(&mut self, level: u8) -> Option<u16> {
+        self.want = drive_code(level);
+        if self.at_rf && self.want != self.written {
+            self.written = self.want;
+            Some(self.want)
+        } else {
+            None
+        }
+    }
+
+    /// The key sequence's RF step, before RF: the code to write first.
+    pub fn before_rf(&mut self) -> u16 {
+        self.at_rf = true;
+        self.written = self.want;
+        self.want
+    }
+
+    /// The unkey sequence's RF off step, before RF off: 0. A next key with no drive given first
+    /// writes 0 at its RF step (the safe side).
+    pub fn at_unkey(&mut self) -> u16 {
+        *self = Self::new();
+        0
+    }
+}
+
 const fn same(a: (Port, u8), b: (Port, u8)) -> bool {
     a.0 as u8 == b.0 as u8 && a.1 == b.1
 }
@@ -620,6 +680,38 @@ mod tests {
         for s in UNKEY_ORDER.into_iter().filter(|s| *s != UnkeyStep::TrBiasChainABack) {
             assert_eq!(safe_level_writes(s).count(), 0, "{s:?}");
         }
+    }
+
+    #[test]
+    fn the_drive_code_is_linear_0_to_full_scale_and_monotonic_s2_3() {
+        assert_eq!((drive_code(0), drive_code(1), drive_code(128), drive_code(254), drive_code(255)), (0, 4, 514, 1019, DAC_FULL_SCALE));
+        for l in 0..255u8 {
+            assert!(drive_code(l) < drive_code(l + 1), "{l}");
+            // Nearest code: within half a step of the exact value.
+            let exact = l as f64 * 1023.0 / 255.0;
+            assert!((drive_code(l) as f64 - exact).abs() <= 0.5, "{l}");
+        }
+        assert_eq!(DRIVE_CHANNEL, 1);
+    }
+
+    #[test]
+    fn dac_channel_1_is_written_only_from_the_rf_step_to_the_unkey_and_0_first_there_s2_3() {
+        let mut w = DriveWriter::new();
+        // Before the key sequence reaches RF: nothing, whatever the drive given.
+        assert_eq!((w.set(200), w.set(255)), (None, None));
+        // The RF step: the drive last given, before RF.
+        assert_eq!(w.before_rf(), drive_code(255));
+        // Keyed: a change is written, the same drive is not.
+        assert_eq!(w.set(255), None);
+        assert_eq!(w.set(100), Some(drive_code(100)));
+        assert_eq!(w.set(100), None);
+        assert_eq!(w.set(0), Some(0));
+        // The unkey: 0 first, and nothing more until the next RF step.
+        assert_eq!(w.at_unkey(), 0);
+        assert_eq!(w.set(255), None);
+        // A next key with no drive given writes 0 at its RF step.
+        w.at_unkey();
+        assert_eq!(w.before_rf(), 0);
     }
 
     #[test]
