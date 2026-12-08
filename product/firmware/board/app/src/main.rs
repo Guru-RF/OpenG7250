@@ -88,11 +88,24 @@ fn drive_writer<R>(f: impl FnOnce(&mut g7250_safety::keyseq::DriveWriter) -> R) 
     })
 }
 
-/// Whether interrupts are masked here (PRIMASK set, or BASEPRI above 0): spi1.rs and pa_dac.rs
-/// refuse a transfer then, so none runs inside a critical section and holds off the DRDY
-/// interrupt for its length (fw-m2's integration check, I1; B11.7).
+/// Whether a transfer may not run here: interrupts masked (PRIMASK set, or BASEPRI above 0), or not
+/// in thread mode (an exception or interrupt handler, where the thread-mode lock of spi1.rs and
+/// pa_dac.rs would panic). spi1.rs and pa_dac.rs refuse a transfer then, so none runs inside a
+/// critical section and holds off the DRDY interrupt for its length (fw-m2's integration check,
+/// I1; B11.7), and none is tried from a handler (fw-m2's review of 4a88615, N1).
 pub(crate) fn interrupts_masked() -> bool {
-    cortex_m::register::primask::read().is_inactive() || cortex_m::register::basepri::read() != 0
+    cortex_m::register::primask::read().is_inactive()
+        || cortex_m::register::basepri::read() != 0
+        || cortex_m::peripheral::SCB::vect_active() != cortex_m::peripheral::scb::VectActive::ThreadMode
+}
+
+/// The pin configuration of an SPI bring-up (spi1.rs, pa_dac.rs), in one short critical section:
+/// the GPIO configuration registers are read-modify-written, and the TX path check's reassert
+/// (CEC executor) writes the same registers; between a read and its write it would be undone
+/// (fw-m2's review of 4a88615, R1). Only the configuration: never a transfer
+/// (crates/layout/tests/forbidden.rs).
+pub(crate) fn pin_config<R>(f: impl FnOnce() -> R) -> R {
+    cortex_m::interrupt::free(|_| f())
 }
 
 /// The board's key and unkey sequences: safe::KeySequence's pins, with DAC channel 1 (the drive)

@@ -552,8 +552,64 @@ pub fn run_unkey(a: &mut impl SeqActuator) {
     a.pins_back();
 }
 
+/// Wait for `done`, bounded by `late`: true as soon as `done()` holds; false only when `done()`
+/// does not hold on a read made after a `late()` that said the bound had passed. `late` is read
+/// before `done` on each round, so a preemption between the two (DRDY, the TX path check) can make
+/// the wait end later but never fail it (fw-m2's review of 4a88615, N2): the end-of-transfer waits
+/// of board/app/src/spi1.rs and pa_dac.rs.
+pub fn bounded_wait(mut late: impl FnMut() -> bool, mut done: impl FnMut() -> bool) -> bool {
+    loop {
+        let past = late();
+        if done() {
+            return true;
+        }
+        if past {
+            return false;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_preemption_past_the_bound_cannot_fail_a_wait_that_has_ended_n2() {
+        use core::cell::Cell;
+        // The bound passes while the wait is preempted, and the transfer ends meanwhile: the read
+        // after it sees the end, so the wait holds.
+        let t = Cell::new(101u32); // already past the bound of 100 at the first time read
+        let ended_at = 150;
+        let ok = bounded_wait(
+            || {
+                let late = t.get() > 100;
+                t.set(t.get() + 200); // preempted for 200 between the time read and the done read
+                late
+            },
+            || t.get() >= ended_at,
+        );
+        assert!(ok);
+        // Ends before the bound: true at the first read that sees it.
+        let n = Cell::new(0);
+        assert!(bounded_wait(|| false, || {
+            n.set(n.get() + 1);
+            n.get() == 3
+        }));
+        assert_eq!(n.get(), 3);
+        // Never ends: false, and only after a done read that followed the late time read.
+        let reads = Cell::new(0);
+        let t = Cell::new(0u32);
+        assert!(!bounded_wait(
+            || {
+                t.set(t.get() + 10);
+                t.get() > 100
+            },
+            || {
+                reads.set(reads.get() + 1);
+                false
+            }
+        ));
+        assert_eq!(reads.get(), 11, "one done read per round, the last after the bound");
+    }
     use super::*;
 
     #[derive(Default)]

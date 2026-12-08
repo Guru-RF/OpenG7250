@@ -82,13 +82,15 @@ pub fn write_drive(code: u16) -> bool {
         // The state goes back as it was, unless it was only kept: then SPI2 and LD come up.
         *s = match core::mem::replace(&mut *s, State::None) {
             State::Kept(p) => {
-                // LD low first (its idle level), then SPI2 transmit-only, mode 0, MSB first.
-                let ld = Output::new(p.ld, Level::Low, Speed::Low);
+                // LD low first (its idle level), then SPI2 transmit-only, mode 0, MSB first. The
+                // pins' configuration in one short critical section (crate::pin_config), so a
+                // reassert from the TX path check cannot fall between a read and its write; the
+                // word below goes with interrupts enabled (fw-m2's review of 4a88615, R1).
                 let mut c = Config::default();
                 c.mode = MODE_0;
                 c.bit_order = BitOrder::MsbFirst;
                 c.frequency = Hertz(SPI2_HZ);
-                let spi = Spi::new_blocking_txonly(p.spi2, p.sck, p.mosi, c);
+                let (ld, spi) = crate::pin_config(|| (Output::new(p.ld, Level::Low, Speed::Low), Spi::new_blocking_txonly(p.spi2, p.sck, p.mosi, c)));
                 State::Up(Dac { spi, ld })
             }
             other => other,
@@ -98,11 +100,10 @@ pub fn write_drive(code: u16) -> bool {
             return false;
         }
         // The end of the transfer (TXC), so CLK no longer changes when LD rises.
+        // A preemption cannot fail it: keyseq::bounded_wait reads the time before TXC (N2).
         let end = embassy_time::Instant::now() + embassy_time::Duration::from_micros(TXC_WAIT_US);
-        while !embassy_stm32::pac::SPI2.sr().read().txc() {
-            if embassy_time::Instant::now() > end {
-                return false;
-            }
+        if !g7250_safety::keyseq::bounded_wait(|| embassy_time::Instant::now() > end, || embassy_stm32::pac::SPI2.sr().read().txc()) {
+            return false;
         }
         d.ld.set_high();
         cortex_m::asm::delay(LD_CYCLES);

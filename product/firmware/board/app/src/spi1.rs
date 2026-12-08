@@ -70,7 +70,10 @@ pub fn shift_then(byte: u8, latch: impl FnOnce()) -> bool {
                 c.mode = MODE_0;
                 c.bit_order = BitOrder::MsbFirst;
                 c.frequency = Hertz(SPI1_HZ);
-                State::Up(Spi::new_blocking_txonly(p.spi1, p.sck, p.mosi, c))
+                // The pins' configuration in one short critical section (crate::pin_config), so a
+                // reassert from the TX path check cannot fall between a read and its write; the
+                // transfers below run with interrupts enabled (fw-m2's review of 4a88615, R1).
+                State::Up(crate::pin_config(|| Spi::new_blocking_txonly(p.spi1, p.sck, p.mosi, c)))
             }
             other => other,
         };
@@ -79,11 +82,11 @@ pub fn shift_then(byte: u8, latch: impl FnOnce()) -> bool {
             return false;
         }
         // The last bit has left SPI1 (TXC), whatever end-of-transfer wait the driver made.
+        // A preemption (DRDY, the TX path check) cannot fail it: g7250_safety::keyseq::bounded_wait
+        // reads the time before TXC (fw-m2's review of 4a88615, N2).
         let end = embassy_time::Instant::now() + embassy_time::Duration::from_micros(TXC_WAIT_US);
-        while !embassy_stm32::pac::SPI1.sr().read().txc() {
-            if embassy_time::Instant::now() > end {
-                return false;
-            }
+        if !g7250_safety::keyseq::bounded_wait(|| embassy_time::Instant::now() > end, || embassy_stm32::pac::SPI1.sr().read().txc()) {
+            return false;
         }
         latch();
         true

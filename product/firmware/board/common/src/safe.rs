@@ -185,10 +185,16 @@ fn drive(port: Port, pin: u8, high: bool) {
     let g = gpio(port);
     let n = pin as usize;
     g.bsrr().write(|w| if high { w.set_bs(n, true) } else { w.set_br(n, true) });
-    g.otyper().modify(|w| w.set_ot(n, Ot::PUSH_PULL));
-    g.pupdr().modify(|w| w.set_pupdr(n, Pupdr::FLOATING));
-    g.ospeedr().modify(|w| w.set_ospeedr(n, Ospeedr::LOW_SPEED));
-    g.moder().modify(|w| w.set_moder(n, Moder::OUTPUT));
+    // The configuration's read-modify-writes in one short critical section: a caller in thread
+    // mode (the relays' latch pulse, the key sequence) can be preempted by the TX path check's
+    // reassert on the same port, which a write of a stale read would undo (fw-m2's review of
+    // 4a88615, R1). The level above is one atomic BSRR write.
+    cortex_m::interrupt::free(|_| {
+        g.otyper().modify(|w| w.set_ot(n, Ot::PUSH_PULL));
+        g.pupdr().modify(|w| w.set_pupdr(n, Pupdr::FLOATING));
+        g.ospeedr().modify(|w| w.set_ospeedr(n, Ospeedr::LOW_SPEED));
+        g.moder().modify(|w| w.set_moder(n, Moder::OUTPUT));
+    });
 }
 
 /// Input with the internal pull-up. The pull-up is set first, while the pin is still in its
@@ -201,8 +207,11 @@ pub(crate) fn input_pull_up(port: Port, pin: u8) {
     // Output register high as well: should anything ever switch the pin to an output, it drives
     // the idle level, not low.
     g.bsrr().write(|w| w.set_bs(n, true));
-    g.pupdr().modify(|w| w.set_pupdr(n, Pupdr::PULL_UP));
-    g.moder().modify(|w| w.set_moder(n, Moder::INPUT));
+    // The configuration's read-modify-writes in one short critical section, as in `drive`.
+    cortex_m::interrupt::free(|_| {
+        g.pupdr().modify(|w| w.set_pupdr(n, Pupdr::PULL_UP));
+        g.moder().modify(|w| w.set_moder(n, Moder::INPUT));
+    });
 }
 
 /// The safe state at reset (0045; A3.6): called from the boot stage's `__pre_init`, before the

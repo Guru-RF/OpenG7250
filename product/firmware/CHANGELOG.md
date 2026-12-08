@@ -195,6 +195,11 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
 - SAFETY.md says why a `safe::reassert` between chain A's byte and its latch is safe (PA10 high
   disables the outputs, PA11 untouched, the latch pulse drives PA11 alone); a host test and a
   build check pin it.
+- fw-m2's review of 4a88615 and 31bac29: `safe::drive` and `safe::input_pull_up` do their GPIO
+  configuration read-modify-writes in a short critical section, and so does each SPI bring-up's
+  pin configuration (`pin_config`), so the TX path check's reassert cannot be undone by a stale
+  write (R1); a transfer from a handler is refused (N1); the end-of-transfer wait reads the time
+  before TXC (`keyseq::bounded_wait`, host-tested), so a preemption cannot fail it (N2).
 - Gate review 18 (HIS 85 "SPI2", S1): PB14 low is the safe state's first step, before the output
   enables PA10 and PH10; the reset plan applies port B first.
 

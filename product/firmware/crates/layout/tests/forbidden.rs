@@ -799,7 +799,7 @@ fn no_critical_section_holds_off_drdy_for_an_spi_transfer() {
             let mut depth: i64 = 0;
             let mut inside = false;
             for code in lines {
-                if !inside && (code.contains("free(") || code.contains("critical_section::with(")) {
+                if !inside && (code.contains("free(") || code.contains("critical_section::with(") || code.contains("pin_config(")) {
                     inside = true;
                     depth = 0;
                 }
@@ -819,4 +819,22 @@ fn no_critical_section_holds_off_drdy_for_an_spi_transfer() {
         main_rs.contains("cortex_m::register::primask::read().is_inactive()||cortex_m::register::basepri::read()!=0"),
         "crate::interrupts_masked reads PRIMASK and BASEPRI"
     );
+    // fw-m2's review of 4a88615: N1, a call from a handler is refused (the thread-mode lock would
+    // panic there); R1, an SPI bring-up's pin configuration runs in crate::pin_config, which is a
+    // critical section around its closure and nothing else, and safe::drive and
+    // safe::input_pull_up do their configuration read-modify-writes in one.
+    assert!(main_rs.contains("||cortex_m::peripheral::SCB::vect_active()!=cortex_m::peripheral::scb::VectActive::ThreadMode"), "interrupts_masked refuses handler mode");
+    assert!(main_rs.contains("pub(crate)fnpin_config<R>(f:implFnOnce()->R)->R{cortex_m::interrupt::free(|_|f())}"), "pin_config is a critical section around its closure only");
+    for f in ["board/app/src/spi1.rs", "board/app/src/pa_dac.rs"] {
+        let code: String = code_lines().into_iter().filter(|(p, _)| p.to_string_lossy().ends_with(f)).map(|(_, c)| c).collect::<String>().split_whitespace().collect();
+        assert_eq!(code.matches("crate::pin_config(||").count(), 1, "{f} brings its pins up in pin_config, once");
+    }
+    let safe: String = code_lines().into_iter().filter(|(p, _)| p.to_string_lossy().ends_with("board/common/src/safe.rs")).map(|(_, c)| c).collect::<String>().split_whitespace().collect();
+    for f in ["fndrive(port:Port,pin:u8,high:bool){", "pub(crate)fninput_pull_up(port:Port,pin:u8){"] {
+        let at = safe.find(f).expect("safe.rs defines it");
+        let rest = &safe[at + f.len()..];
+        let body = &rest[..rest.find("fn").expect("a function follows")];
+        let cs = body.find("cortex_m::interrupt::free(|_|{").expect("its configuration in a critical section");
+        assert!(!body[..cs].contains(".modify("), "{f}: every read-modify-write inside the critical section");
+    }
 }

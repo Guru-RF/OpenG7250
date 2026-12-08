@@ -268,6 +268,19 @@ g7250-fw-m2's `.work/reports/review-m3-txpath-4ba0a84.md`) found no blocker. F1 
   whole frame), and the DRDY reader paused (DRDY interrupt off, any read in progress finished)
   around each key-step FPGA write, then resumed; a host test of the frame builder with and
   without the TX bits, and a guard that only the builder writes 0x01.
+- **fw-m2's review of 4a88615 and 31bac29** (fixed): R1, `safe::drive` and `safe::input_pull_up`
+  read-modify-write the GPIO configuration registers, and since I1 their thread-mode callers (the
+  relays' latch pulse, an SPI bring-up's pins) can be preempted by the TX path check's reassert on
+  the same port, whose writes a stale read would undo: their configuration writes, and the pin
+  configuration of each SPI bring-up (`crate::pin_config`), now run in one short critical section
+  each; the level is one atomic BSRR write, and no transfer runs in one. N1, a call from a
+  handler is refused (`interrupts_masked` reads VECTACTIVE), where the thread-mode lock would
+  panic. N2, the end-of-transfer wait (100 us) cannot fail by a preemption:
+  `keyseq::bounded_wait` reads the time before TXC, so a preemption (DRDY's handler takes about
+  14 us of each 18.9 us while DDC0 streams; the TX path check's pass at priority 6) only makes
+  the wait end later. The bound itself only has to cover the hardware's own end of transfer after
+  the driver's write returns, at most one frame: 8 us on SPI1 (1 MHz), 4 us on SPI2 (4 MHz), a
+  margin of 12 times or more; a false fail would need TXC still clear on a read after 100 us.
 
 **What blocks the rest:**
 
