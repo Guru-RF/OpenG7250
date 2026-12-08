@@ -751,10 +751,35 @@ def iq_of(d: bytes) -> list[tuple[int, int]]:
             for k in range(SAMPLES)]
 
 
+# The I/Q forms a correct radio may send the counter in (fw-m2's review F1: P-RX-2 may swap I and Q or invert the
+# spectrum, Q negated): (name, the index n from the fields (a, b), the check of the other field). Fixed from the first
+# packet that fits one of them.
+IQ_FORMS = (
+    ("as sent", lambda a, b: a, lambda a, b: b == COUNTER_MOD - 1 - a),
+    ("I and Q swapped", lambda a, b: b, lambda a, b: a == COUNTER_MOD - 1 - b),
+    ("Q inverted", lambda a, b: a, lambda a, b: b == (a + 1) % COUNTER_MOD),
+    ("I and Q swapped, inverted", lambda a, b: b, lambda a, b: a == (b + 1) % COUNTER_MOD),
+)
+
+
+def iq_form(packets: list[bytes]):
+    """The first form of IQ_FORMS that a packet fits whole (every sample checks, n consecutive), or None."""
+    for d in packets:
+        w = iq_of(d)
+        for form in IQ_FORMS:
+            _, n_of, ok = form
+            ns = [n_of(a, b) for a, b in w]
+            if all(ok(a, b) for a, b in w) and all((y - x) % COUNTER_MOD == 1 for x, y in zip(ns, ns[1:])):
+                return form
+    return None
+
+
 def judge_b11_17(ctx, ddc: list[bytes], status: list[bytes], counter: bool) -> None:
     """B11.7 over commanded discards (T-B11-17): whole packets, rising sequence numbers, byte 30 bit [0] clear in every
     status packet; with the counter signal also no packet holding samples from both sides of a gap, and at every
-    sequence step either contiguous samples (consecutive numbers) or a skip by ceil(lost / 238) packets."""
+    sequence step either contiguous samples with consecutive numbers, or samples lost and the number skipped by at
+    least one (spec 77683fe: the count of B11.7's loss rule is not required at a host's command; T-B11-05's forced
+    overrun keeps it)."""
     ctx.check("DDC0 packets throughout", len(ddc) > 100, f"{len(ddc)} packets")
     ctx.check("only whole DDC0 packets (1444 bytes)", all(len(d) == 1444 for d in ddc),
               f"{sorted({len(d) for d in ddc})}")
@@ -769,27 +794,36 @@ def judge_b11_17(ctx, ddc: list[bytes], status: list[bytes], counter: bool) -> N
                  "test signal of known phase per sample (rx.signal counter, not offered here)")
         return
     whole = [d for d in ddc if len(d) == 1444]
+    form = iq_form(whole)
+    if not ctx.check("the counter signal found in the stream (as sent, I and Q swapped, or inverted)", form is not None,
+                     f"{len(whole)} packets"):
+        return
+    name, n_of, fits = form
+    ctx.notes.append(f"the counter's I/Q form: {name} (fixed from the first packet that fits)")
     mixed, wrong, kept, dropped = [], [], 0, 0
     firsts = []
     for d in whole:
         w = iq_of(d)
-        ok = all(q == COUNTER_MOD - 1 - i for i, q in w) and \
-            all((b[0] - a[0]) % COUNTER_MOD == 1 for a, b in zip(w, w[1:]))
+        ns = [n_of(a, b) for a, b in w]
+        ok = all(fits(a, b) for a, b in w) and all((y - x) % COUNTER_MOD == 1 for x, y in zip(ns, ns[1:]))
         if not ok:
             mixed.append(int.from_bytes(d[:4], "big"))
-        firsts.append((int.from_bytes(d[:4], "big"), w[0][0], w[-1][0]))
+        firsts.append((int.from_bytes(d[:4], "big"), ns[0], ns[-1]))
     for (sa, _, la), (sb, fb, _) in zip(firsts, firsts[1:]):
         skip, lost = sb - sa - 1, (fb - la - 1) % COUNTER_MOD
         if skip == 0 and lost == 0:
             kept += 1
-        elif skip >= 1 and lost >= 1 and skip == -(-lost // SAMPLES):
+        elif skip >= 1 and lost >= 1:
             dropped += 1
         else:
             wrong.append((sa, sb, lost))
     ctx.check("no packet holds samples from both sides of a gap (the counter signal, consecutive in every packet)",
               not mixed, f"packets {mixed[:5]}")
-    ctx.check("each step contiguous with consecutive numbers, or skipped by ceil(lost samples / 238)", not wrong,
+    ctx.check("each step contiguous with consecutive numbers, or samples lost and the number skipped by at least one",
+              not wrong,
               f"{kept} contiguous, {dropped} skips; wrong (seq a, seq b, samples lost): {wrong[:3]}")
+    ctx.part("a packet holding samples of two rates across a kept rate change: the counter runs on across rate changes "
+             "(emu's block rule), so it does not show; B6.5 states no such rule (fw-m2's review N3: a spec question)")
 
 
 @test("T-B11-17", whole=True)
@@ -802,12 +836,15 @@ def t_b11_17(ctx: Ctx):
         need_ddc0(ctx, h)
         mask = need_record(ctx, h).get(0x10, 0)
         rates = [r for r, b in ((48, 0), (96, 1), (192, 2), (384, 3)) if mask >> b & 1]
+        start = 192 if 192 in rates else (rates[0] if rates else 192)  # an offered rate, so each change below is real
+        if start in rates:
+            rates = rates[rates.index(start):] + rates[:rates.index(start)]  # rates[0] is the rate in force
         counter = "rx.signal" in ctx.endpoint.get("fixtures", [])
         if counter:
             ctx.fixture("rx.signal", kind="counter")
         got = []
         try:
-            h.start(192)
+            h.start(start)
             h.recv(0.1)
             for i in range(100):
                 h.keepalive(ddc0_hz=7.1e6 + (i % 2) * 50e3)

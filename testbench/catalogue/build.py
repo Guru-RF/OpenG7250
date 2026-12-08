@@ -455,11 +455,10 @@ BENCH_OVERRIDES = {
 # Spec tests from a spec/draft commit newer than the catalogue's product/spec, until the catalogue's spec is refreshed
 # (then the parsed row wins): (id, spec commit, text as in Annex X3, reqs, overrides of classify()).
 SPEC_AHEAD = [
-    ("T-B11-17", "192bc8d",
+    ("T-B11-17", "77683fe",
      "While DDC0 runs, a DDC0 retune (High Priority bytes 9–12) and a change between offered rates (DDC-specific "
      "bytes 18–19) each either keep the stream contiguous with consecutive sequence numbers, or drop the packet the "
-     "change falls in and skip the sequence number by the packets the discarded samples would have filled (rounded "
-     "up); no packet holds samples from both sides of a gap, and byte 30 bit [0] stays clear throughout. On the "
+     "change falls in and skip the sequence number by at least one; no packet holds samples from both sides of a gap, and byte 30 bit [0] stays clear throughout. On the "
      "emulator with a test signal of known phase per sample, so that a missing sample inside a packet shows, and on "
      "the reference model; 100 retunes and 10 rate changes (B11.7, B6.5, B6.8).",
      ["B11", "B11.7", "B6.5", "B6.8"],
