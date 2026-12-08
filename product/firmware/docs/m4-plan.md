@@ -291,9 +291,13 @@ g7250-fw-m2's `.work/reports/review-m3-txpath-4ba0a84.md`) found no blocker. F1 
   (`rx::CONFIG`); build check `one_builder_of_the_0x01_frame_and_only_rx_rs_writes_it_i2`.
   Part two built (I2b): `rx::key_frame(tx_on)`, the key steps' 0x01 write (`FpgaTxEnable`,
   `RfOff`), through the builder and `keyseq::write_key_frame`, which stops the DDC0 reader before
-  the write and restarts it after if it was on; false at once without the bus permit or the HIS's
-  bits (both today); host test `a_key_step_s_frame_is_written_with_the_ddc0_reader_paused_around_it_i2`.
-  Not called yet: the key steps call it (item 4), RfOff with F3.
+  the write; false at once without the bus permit or the HIS's bits (both today). Since fw-m2's
+  K1 the reader is left off: the DDC0 pass restarts it at its next pass through `reader_was_off`,
+  dropping the partial packet and skipping at least one number without byte 30 bit 0, a planned
+  discard (spec 7421728; A3.9a item 4, B11.7); a restart inside `key_frame` hid the gap from the
+  DDC0 pass. Host test
+  `a_key_step_s_frame_is_written_with_the_ddc0_reader_stopped_and_left_off_for_the_ddc0_pass_i2_k1`.
+  Called by RfOff (F3); the key step `FpgaTxEnable` will call it.
 - **fw-m2's review of 4a88615 and 31bac29** (fixed): R1, `safe::drive` and `safe::input_pull_up`
   read-modify-write the GPIO configuration registers, and since I1 their thread-mode callers (the
   relays' latch pulse, an SPI bring-up's pins) can be preempted by the TX path check's reassert on

@@ -130,8 +130,8 @@ fn write_config(permit: &g7250_safety::fpga_gate::BusPermit, f: &[u8; 24]) -> bo
 }
 
 /// A key step's 0x01 write (fw-m2's I2): the transmit bits on (`KeyStep::FpgaTxEnable`) or off
-/// (`UnkeyStep::RfOff`), through the one builder, with the DDC0 reader paused around it
-/// (g7250_safety::keyseq::write_key_frame, host-tested). False at once without the bus permit
+/// (`UnkeyStep::RfOff`), through the one builder, with the DDC0 reader stopped first and left
+/// off for the DDC0 pass (g7250_safety::keyseq::write_key_frame, host-tested; K1). False at once without the bus permit
 /// (none in this build: the FPGA bus gate is closed) or when the builder refuses (the HIS gives
 /// no transmit bits). Called by the unkey's RF off (F3) and, once written, the key step
 /// `FpgaTxEnable` (S2 item 4).
@@ -146,7 +146,7 @@ pub fn key_frame(tx_on: bool) -> bool {
         } else {
             b.tx_disable(&permit)
         };
-        let ok = g7250_safety::keyseq::write_key_frame(&mut KeyBus { permit: &permit, per_drdy: 0 }, frame);
+        let ok = g7250_safety::keyseq::write_key_frame(&mut KeyBus { permit: &permit }, frame);
         if ok {
             c.set(b);
         }
@@ -154,11 +154,11 @@ pub fn key_frame(tx_on: bool) -> bool {
     })
 }
 
-/// The bus and the reader for a key step's 0x01 write.
+/// The bus and the reader for a key step's 0x01 write. The reader is stopped and left off: the
+/// DDC0 pass (p2.rs ddc0_pass, ddc::Ddc0::pass) restarts it at its next pass and counts the gap as
+/// a planned discard, at least one number skipped, no byte 30 bit 0 (spec 7421728; fw-m2's K1).
 struct KeyBus<'a> {
     permit: &'a g7250_safety::fpga_gate::BusPermit,
-    /// The reader's samples per DRDY when it was stopped, to restart it as it was.
-    per_drdy: usize,
 }
 
 impl g7250_safety::keyseq::FrameBus for KeyBus<'_> {
@@ -166,11 +166,7 @@ impl g7250_safety::keyseq::FrameBus for KeyBus<'_> {
         on()
     }
     fn reader_stop(&mut self) {
-        self.per_drdy = PER_DRDY.load(Ordering::Relaxed) as usize;
         stop(&crate::fpga::Bus::attach(self.permit));
-    }
-    fn reader_restart(&mut self) {
-        start(&crate::fpga::Bus::attach(self.permit), self.per_drdy);
     }
     fn write(&mut self, frame: &[u8; 24]) -> bool {
         write_config(self.permit, frame)

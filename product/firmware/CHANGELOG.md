@@ -205,7 +205,7 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   the HIS gives no bits). The board writes only its frame; a build check keeps it that way. No
   change to what is written today.
 - The key steps' 0x01 write (`rx::key_frame`): through the one builder, with the DDC0 reader
-  stopped before the write and restarted after it (`keyseq::write_key_frame`, host-tested);
+  stopped before the write (`keyseq::write_key_frame`, host-tested);
   refused without the bus permit or the HIS's transmit bits, so it writes nothing today and is
   not yet called.
 - A PA DAC drive write that fails while keying (at the RF step or at a drive change) raises
@@ -223,6 +223,10 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
 - The 0x01 builder takes a change only once its frame is on the bus; an RF off that does not reach
   the FPGA while RF was on raises INTERNAL_ERROR ("internal error rf_off") and is tried again at
   each pass, nothing else moving until it succeeds (fw-m2's K2). Unreachable today.
+- A key or unkey's own 0x01 write leaves the DDC0 reader off for the DDC0 pass to restart, so the
+  gap shows as a planned discard: the partial packet dropped, at least one number skipped, no byte
+  30 bit 0 (spec 7421728; fw-m2's K1); radio test `key_frame_discard.rs` runs it through
+  `Ddc0::pass`.
 - A key path test of T-A3-79's fault entry: INTERNAL_ERROR acts at the next pass, with unkey
   reason 5, drop reason 6, class 2 and no re-key (fw-m2's K4).
 - Gate review 18 (HIS 85 "SPI2", S1): PB14 low is the safe state's first step, before the output

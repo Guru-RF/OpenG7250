@@ -689,29 +689,27 @@ pub trait FrameBus {
     /// Whether the DDC0 reader is on.
     fn reader_on(&self) -> bool;
     /// The reader off: the DRDY line masked; a read in progress has ended when this returns (the
-    /// reader is an interrupt, the caller thread mode).
+    /// reader is an interrupt, the caller thread mode). It stays off: the DDC0 pass turns it on
+    /// again at its next pass, as after any reader stop, and so sees the gap (fw-m2's K1).
     fn reader_stop(&mut self);
-    /// The reader on again, as it was before `reader_stop`.
-    fn reader_restart(&mut self);
     /// The frame on the bus (command 0x01); false if the bus refused it.
     fn write(&mut self, frame: &[u8; 24]) -> bool;
 }
 
 /// A key step's 0x01 frame (`frame`: the one builder's, `rx_frame::ConfigFrame`) on the bus with
-/// the DDC0 reader paused around it: stopped before the write and restarted after it if it was
-/// on, so no DRDY read shares the bus with the write (fw-m2's I2). False, and nothing on the bus
-/// and the reader untouched, without a frame (the builder refused: no bits in the HIS today).
+/// the DDC0 reader stopped first, so no DRDY read shares the bus with the write (fw-m2's I2). The
+/// reader is left off: the DDC0 pass restarts it at its next pass and, finding it off with DDC0
+/// running, drops the partial packet and skips at least one number, without byte 30 bit 0 (ddc's
+/// `reader_was_off`): a key or unkey's own FPGA write is a planned discard (spec 7421728; A3.9a
+/// item 4, B11.7; fw-m2's K1). Restarting it here would hide the gap from the DDC0 pass. False,
+/// and nothing on the bus and the reader untouched, without a frame (the builder refused: no bits
+/// in the HIS today).
 pub fn write_key_frame(bus: &mut impl FrameBus, frame: Option<[u8; 24]>) -> bool {
     let Some(f) = frame else { return false };
-    let was_on = bus.reader_on();
-    if was_on {
+    if bus.reader_on() {
         bus.reader_stop();
     }
-    let ok = bus.write(&f);
-    if was_on {
-        bus.reader_restart();
-    }
-    ok
+    bus.write(&f)
 }
 
 /// Wait for `done`, bounded by `late`: true as soon as `done()` holds; false only when `done()`
@@ -897,10 +895,6 @@ mod tests {
             self.on = false;
             self.log.push("stop");
         }
-        fn reader_restart(&mut self) {
-            self.on = true;
-            self.log.push("restart");
-        }
         fn write(&mut self, frame: &[u8; 24]) -> bool {
             assert!(!self.on, "no write while the reader is on");
             self.log.push("write");
@@ -910,16 +904,17 @@ mod tests {
     }
 
     #[test]
-    fn a_key_step_s_frame_is_written_with_the_ddc0_reader_paused_around_it_i2() {
+    fn a_key_step_s_frame_is_written_with_the_ddc0_reader_stopped_and_left_off_for_the_ddc0_pass_i2_k1() {
         let f = [7u8; 24];
-        // Reader on: stopped, the frame, restarted; the write's result is the answer.
+        // Reader on: stopped, the frame; the reader stays off, for the DDC0 pass to restart and
+        // count the gap as a planned discard (K1). The write's result is the answer.
         let mut b = RecBus { on: true, ..Default::default() };
         assert!(write_key_frame(&mut b, Some(f)));
-        assert_eq!((b.log.as_slice(), b.written.as_slice(), b.on), (&["stop", "write", "restart"][..], &[f][..], true));
-        // A refused write still restarts the reader, and says so.
+        assert_eq!((b.log.as_slice(), b.written.as_slice(), b.on), (&["stop", "write"][..], &[f][..], false));
+        // A refused write: the same, and says so.
         let mut b = RecBus { on: true, refuse: true, ..Default::default() };
         assert!(!write_key_frame(&mut b, Some(f)));
-        assert_eq!(b.log, ["stop", "write", "restart"]);
+        assert_eq!((b.log.as_slice(), b.on), (&["stop", "write"][..], false));
         // Reader off: the frame alone; the reader stays off.
         let mut b = RecBus::default();
         assert!(write_key_frame(&mut b, Some(f)));
