@@ -524,8 +524,9 @@ pub struct Radio {
     /// 0117: the CH394's own MAC address (its registers; settable by the fixture ch394.mac, read at the next start);
     /// cfg.mac is the address in use, chosen from it at every start
     pub ch394_mac: [u8; 6],
-    /// rx.signal counter (T-B11-17): the next DDC0 output sample's index n; each sample carries I = n mod 2^24 and
-    /// Q = 2^24 - 1 - I, a test signal of known phase per sample. None: the normal content.
+    /// rx.signal counter (T-B11-17): the next DDC0 sample's index n at the 384 ksps base rate (the step per sample is
+    /// the decimation, 384 / rate: 8, 4, 2, 1); each sample carries I = n mod 2^24 and Q = 2^24 - 1 - I, a test
+    /// signal of known phase per sample whose step shows the rate (spec 4211d99; emu's shape). None: the normal content.
     pub rx_counter: Option<u32>,
     /// An arm accepted and its confirmation due at this time (cfg.arm_confirm_delay_us)
     pub arm_due: Option<u64>,
@@ -3591,9 +3592,11 @@ impl Radio {
                 let seq = self.next_seq(port::DDC0_IQ);
                 let mut data = ddc_packet(seq);
                 if let Some(n) = self.rx_counter {
-                    // the model keeps every sample (B11.7: it discards none at a retune or rate change)
-                    counter_samples(&mut data, n);
-                    self.rx_counter = Some(n.wrapping_add(238) & COUNTER_MASK);
+                    // the model keeps every sample (B11.7: it discards none at a retune); its packets are whole at
+                    // one rate, so a rate change always falls on a packet boundary (4211d99)
+                    let step = (384 / rate.max(1)) as u32;
+                    counter_samples(&mut data, n, step);
+                    self.rx_counter = Some(n.wrapping_add(238 * step) & COUNTER_MASK);
                 }
                 out.push(Tx { src_port: port::DDC0_IQ, dst: owner, data });
                 next += period;
@@ -3860,11 +3863,11 @@ impl Settings {
 /// rx.signal counter: 24-bit sample words.
 pub const COUNTER_MASK: u32 = (1 << 24) - 1;
 
-/// The 238 samples of a DDC0 packet as the counter signal from index n: I = n + k, Q = 2^24 - 1 - I (24-bit,
-/// big-endian, from byte 16).
-pub fn counter_samples(p: &mut [u8], n: u32) {
+/// The 238 samples of a DDC0 packet as the counter signal from base-rate index n, `step` per sample: I = n + k step,
+/// Q = 2^24 - 1 - I (24-bit, big-endian, from byte 16).
+pub fn counter_samples(p: &mut [u8], n: u32, step: u32) {
     for k in 0..238u32 {
-        let i = n.wrapping_add(k) & COUNTER_MASK;
+        let i = n.wrapping_add(k * step) & COUNTER_MASK;
         let q = COUNTER_MASK - i;
         let o = 16 + 6 * k as usize;
         p[o..o + 3].copy_from_slice(&i.to_be_bytes()[1..]);

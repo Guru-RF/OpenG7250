@@ -697,8 +697,9 @@ fn no_arm_after_the_latches_were_written_0127() {
     assert_eq!(r.atu_state(), 5);
 }
 
-/// rx.signal counter (T-B11-17; B11.7): consecutive DDC0 packets carry consecutive sample indices, I = n, Q = 2^24 - 1 - I;
-/// a retune keeps every sample (no skip, no gap).
+/// rx.signal counter (T-B11-17; B11.7, 4211d99): n at the 384 ksps base rate, so at 192 ksps each sample steps by 2;
+/// I = n, Q = 2^24 - 1 - I; a retune keeps every sample; a rate change to 96 ksps falls on a packet boundary (the
+/// next packet steps by 4 from one old step after the last sample) and no packet holds two rates.
 #[test]
 fn rx_signal_counter_b11_7() {
     let mut r = Radio::new(Config::default(), 0);
@@ -706,29 +707,38 @@ fn rx_signal_counter_b11_7() {
     session(&mut r, a, 0);
     r.rx_counter = Some(0);
     let mut pk = Vec::new();
-    for i in 1..=40u64 {
+    for i in 1..=60u64 {
         if i == 20 {
             r.on_datagram(i * MS, &rx(a, port::HIGH_PRIORITY, &hp(true, false, 7.1e6)));
+        }
+        if i == 40 {
+            r.on_datagram(i * MS, &rx(a, port::DDC_SPECIFIC, &ddc(96)));
         }
         pk.extend(r.tick(i * MS).into_iter().filter(|t| t.src_port == port::DDC0_IQ));
     }
     assert!(pk.len() > 20, "{} DDC0 packets", pk.len());
+    let m = (1u32 << 24) - 1;
     let word = |d: &[u8], o: usize| u32::from_be_bytes([0, d[o], d[o + 1], d[o + 2]]);
-    let mut next = None;
-    let mut seq_prev = None;
+    let (mut last, mut seq_prev, mut steps_seen) = (None::<(u32, u32)>, None, Vec::new());
     for t in &pk {
         let seq = u32::from_be_bytes([t.data[0], t.data[1], t.data[2], t.data[3]]);
         if let Some(s) = seq_prev {
-            assert_eq!(seq, s + 1);
+            assert_eq!(seq, s + 1, "consecutive numbers");
         }
         seq_prev = Some(seq);
+        let ns: Vec<u32> = (0..238).map(|k| word(&t.data, 16 + 6 * k)).collect();
         for k in 0..238 {
-            let i = word(&t.data, 16 + 6 * k);
-            assert_eq!(word(&t.data, 19 + 6 * k), (1 << 24) - 1 - i);
-            if let Some(n) = next {
-                assert_eq!(i, n);
-            }
-            next = Some((i + 1) & ((1 << 24) - 1));
+            assert_eq!(word(&t.data, 19 + 6 * k), m - ns[k]);
+        }
+        let step = ns[1].wrapping_sub(ns[0]) & m;
+        assert!(ns.windows(2).all(|w| w[1].wrapping_sub(w[0]) & m == step), "one rate per packet");
+        if let Some((l, old)) = last {
+            assert_eq!(ns[0].wrapping_sub(l) & m, old, "contiguous: one old step after the last sample");
+        }
+        last = Some((ns[237], step));
+        if steps_seen.last() != Some(&step) {
+            steps_seen.push(step);
         }
     }
+    assert_eq!(steps_seen, vec![2, 4], "192 ksps, then 96 ksps");
 }

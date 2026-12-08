@@ -457,8 +457,9 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
             }
         }
         "rx.signal" => {
-            // model only (T-B11-17): {kind: "counter"} makes DDC0 sample n carry I = n mod 2^24, Q = 2^24 - 1 - I
-            // (n counted from this call); {kind: "off"} the normal content
+            // model only (T-B11-17): {kind: "counter"} makes each DDC0 sample carry I = n mod 2^24, Q = 2^24 - 1 - I,
+            // n its index at the 384 ksps base rate counted from this call (step 384 / rate); {kind: "off"} the normal
+            // content
             let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("");
             match kind {
                 "counter" => r.rx_counter = Some(0),
