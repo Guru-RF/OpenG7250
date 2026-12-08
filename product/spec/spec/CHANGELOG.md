@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- A3.5 and Table B8-3: a PA drive or bias DAC write the firmware finds failed is an internal
+  error (`INTERNAL_ERROR`, class 2) and enters the fault state; keyed, the unkey reads reason 5
+  with drop reason 6 `FAULT`, not reason 7 (the host's PA disable); as A3.5's "an internal error"
+  already holds (fw-m3's question, M4 F2) (2026-12-08).
 - B11.7 and T-B6-24: "consecutive numbers mean contiguous samples" holds within one run of DDC0;
   across a stop that keeps the counter (a refusal, DDC-specific byte 7 bit [0] cleared, a session
   end that keeps the counters) the counter goes on by one per packet, with no skip, as B2.7's
