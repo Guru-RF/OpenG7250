@@ -59,3 +59,30 @@ Nits, no change needed:
   "Late DRDY service" would avoid saying it twice.
 
 **CHANGES** at 0592af21 (W1).
+
+## W1 diff check — his/next 0fee9341 (on 0592af21)
+
+`git diff 0592af21 0fee9341 -- his`: `his/80-rf-fpga.md`,
+`his/90-needs-hardware.md` (the F4-Q6 row).
+
+- **W1 done.**
+  - HIS 80 names the three cases: the newest block, an older block the FPGA
+    held, or a torn mix.
+  - The MUST no longer picks one of them. A block read after a late service
+    is not taken as contiguous with the block before (a gap of unknown length,
+    handled as a loss). It may be torn, and no flag is assumed to report it.
+  - Firmware counts its own late services.
+  - The HIS 90 row's "what is known" says the same.
+- **Nits taken.**
+  - The HIS 90 row opens "After F1, under the step rule below".
+  - The 0x02 flags are read after a normal service, a late one and the next
+    normal one (sticky or cleared on read).
+  - The F4-Q5 line points to the new point instead of repeating it.
+- No new fact, and no stock behaviour. 0fee9341 has the on8st noreply address
+  as author and committer.
+
+Nit, no change needed: the F4-Q1, F4-Q4, F4-Q5 row of HIS 90 still lists
+"late-read behaviour unknown". That is consistent, and the F4-Q6 row now
+carries the check.
+
+**CLEARED** at 0fee9341 for his/next.
