@@ -1140,6 +1140,60 @@ def t_b11_12(ctx: Ctx):
         ctx.part(LINK_LOCAL_OPEN)
 
 
+def outside_idx(ctx) -> int:
+    hosts = ctx.endpoint.get("hosts") or []
+    idx = next((i for i, x in enumerate(hosts) if x.get("in_subnet") is False), None)
+    if idx is None:
+        raise Skip("net.outside offered, but no host entry with in_subnet false")
+    return idx
+
+
+def mgmt_from(ctx, idx: int, cmd: str):
+    """One management request from host entry idx: its reply or None (no retransmission: a dropped request is the
+    point here)."""
+    from .mgmt import Mgmt
+    with Mgmt(ctx.net, idx=idx) as c:
+        return c.req(cmd, timeout=0.6)
+
+
+@test("T-A1-12")
+def t_a1_12(ctx: Ctx):
+    """Management requests from outside the subnet are not answered, except identification (IDENTIFY); while the radio
+    uses a link-local address, requests from any source on the link are answered (A1.10; 0111). The outside host: an
+    endpoint host entry with in_subnet false (net.outside). The link-local half where the radio is link-local now; the
+    subnet half on a static address (192.168.73.60/24 by SET_CONFIG, as T-B11-12), then back to DHCP (a power cycle)."""
+    ctx.need("net.outside")
+    from .t_linklocal import current_ip, is_link_local
+    idx = outside_idx(ctx)
+    s = None
+    if is_link_local(current_ip(ctx)):
+        r = mgmt_from(ctx, idx, "GET_STATS")
+        ctx.eq("link-local: GET_STATS from a source outside any subnet answered (0111)", r["status"] if r else None, 0)
+        ctx.need("power.cycle")
+        ctx.need("net.endpoint")
+        from .t_mgmt import secret_of
+        s = secret_of(ctx)
+    else:
+        ctx.part("requests from any source answered while link-local: the radio has a static or leased address here")
+    try:
+        if s is not None:
+            from .t_setip import base
+            if not base(ctx, s):
+                return
+        for cmd in ("GET_STATS", "GET_CHALLENGE", "READ_LOG"):
+            ctx.eq(f"{cmd} from outside the subnet: no reply", mgmt_from(ctx, idx, cmd), None)
+        r = mgmt_from(ctx, idx, "IDENTIFY")
+        ctx.eq("IDENTIFY from outside the subnet: answered", r["status"] if r else None, 0)
+        from .mgmt import Mgmt
+        with Mgmt(ctx.net) as c:
+            r = c.req("GET_STATS")
+        ctx.eq("the same from inside: answered (liveness)", r["status"] if r else None, 0)
+    finally:
+        if s is not None:
+            from .t_stored import dhcp_back
+            dhcp_back(ctx, s)
+
+
 LINK_LOCAL_OPEN = ("the same on a link-local address: open whether B11.15's subnet rule holds while link-local (P-NET-3's "
                    "placeholder: Set IP from any source there, B3.9); judged on a static address only")
 
