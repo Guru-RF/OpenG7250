@@ -1474,4 +1474,35 @@ mod tests {
             assert_eq!(path.tx_state() & 0x11, 0x10, "{drop:?}: not keyed, PA enable still cleared");
         }
     }
+
+    #[test]
+    fn unkeyed_a_tx_mode_class_write_leaves_tx_state_as_it_was_and_only_another_value_reads_back_changed_t_a3_77() {
+        // T-A3-77, its unkeyed half (A3.9c): unkeyed, a TX_MODE_CLASS write of the value in force
+        // reads back unchanged and leaves TX_STATE as it was; a write of another value reads back
+        // changed, and TX_STATE is still as it was (nothing was keyed, so no unkey reason). The
+        // steps are the board's after a register packet (p2.rs): the write, then the key path's
+        // mode_class_changed when the class reads otherwise, then TX_STATE from the key path.
+        let mut m = map();
+        let mut tx = TxCore::new(1, &MEASURED);
+        let mut path = KeyPath::new();
+        path.set_closed_bands(0);
+        path.pa_enable(true, &mut tx, &mut Rf);
+        m.watchdog_written = Some(true);
+        let write = |m: &mut RegMap, tx: &mut TxCore, path: &mut KeyPath, v: u32| {
+            let before = m.tx_mode_class;
+            let mut c = WriteCtx { from_owner: true, busy: false, tx, rf: &mut Rf, arm: ArmContext::default(), key: KeyContext::default(), path, now: 0 };
+            m.handle(&packet(&[(TX_MODE_CLASS, v)]), &mut c);
+            if m.tx_mode_class != before {
+                assert!(!path.mode_class_changed(tx, &mut Rf), "unkeyed: nothing was keyed");
+            }
+            m.tx_state = path.tx_state();
+        };
+        write(&mut m, &mut tx, &mut path, 2);
+        let state = m.read(TX_STATE, &tx);
+        assert_eq!((m.read(TX_MODE_CLASS, &tx), state.map(|s| s & 1)), (Some(2), Some(0)), "class 2, unkeyed");
+        write(&mut m, &mut tx, &mut path, 2);
+        assert_eq!((m.read(TX_MODE_CLASS, &tx), m.read(TX_STATE, &tx)), (Some(2), state), "the value in force: unchanged, TX_STATE as it was");
+        write(&mut m, &mut tx, &mut path, 3);
+        assert_eq!((m.read(TX_MODE_CLASS, &tx), m.read(TX_STATE, &tx)), (Some(3), state), "another value: reads back changed, TX_STATE as it was");
+    }
 }
