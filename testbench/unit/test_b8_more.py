@@ -27,5 +27,31 @@ class Helpers(unittest.TestCase):
         self.assertTrue(REGISTRY["T-B8-03"].whole)
 
 
+
+class PushLatency(unittest.TestCase):
+    """T-B8-01 on the emulator: from the cause's arrival (the host's last datagram to the cause port before the push)
+    to the push's send (net.log, the push found by its sequence number)."""
+
+    def entries(self):
+        e = lambda d, port, t, head="": {"dir": d, "radio_port": port, "peer": f"10.0.0.2:{50000}", "t_us": t, "head": head}
+        push = (77).to_bytes(4, "big") + bytes(12)
+        return push, [e("to_radio", 1024, 1000), e("to_radio", 1024, 2000), e("to_radio", 1027, 2500),
+                      e("from_radio", 7250, 5600, push.hex()), e("to_radio", 1024, 9000)]
+
+    def test_from_the_last_cause_before_the_push(self):
+        push, ent = self.entries()
+        self.assertEqual(t_p2.push_latency_us(ent, 50000, 1024, push), 3600)
+        self.assertEqual(t_p2.push_latency_us(ent, 50000, 1027, push), 3100)
+
+    def test_missing_push_or_cause(self):
+        push, ent = self.entries()
+        self.assertIsNone(t_p2.push_latency_us(ent, 50000, 1026, push))
+        self.assertIsNone(t_p2.push_latency_us(ent, 50000, 1024, (78).to_bytes(4, "big") + bytes(12)))
+
+    def test_whole(self):
+        from testbench.core import REGISTRY
+        self.assertTrue(REGISTRY["T-B8-01"].whole)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1130,6 +1130,83 @@ def t_b8_15(ctx):
         idle(a)
 
 
+PUSH_US = 5_000  # B8.2, T-B8-01: within 5 ms of a change
+# The "on change" and "event" registers of Table B8-2 the bench cannot change with a plain packet where TX is locked:
+PUSH_PARTS = ("LINK_STATUS (a link change is a fixture's moment, not a datagram's)", "SAFETY_STATE", "FAULT_CODE",
+              "FAULT_FLAGS", "FAULT_CLASS", "TRIP_COUNT", "LIMIT_STATUS", "LIMIT_INHIBIT", "SENSOR_VALID",
+              "FRONTEND_STATE", "ATU_STATE", "ANT_STATE")
+
+
+def push_latency_us(entries: list[dict], host_port: int, cause_port: int, push: bytes) -> int | None:
+    """net.log: the push's send time (from radio port 7250 to the host port, found by its sequence number) minus the
+    arrival of the host's last datagram to cause_port before it (the change's cause); None if either is missing."""
+    from .t_a2 import reg_send_us
+    sent = reg_send_us(entries, host_port, [push])[0]
+    if sent is None:
+        return None
+    arr = [e["t_us"] for e in entries if e.get("dir") == "to_radio" and e.get("radio_port") == cause_port
+           and str(e.get("peer", "")).endswith(f":{host_port}") and e["t_us"] <= sent]
+    return sent - max(arr) if arr else None
+
+
+@test("T-B8-01", whole=True)
+def t_b8_01(ctx):
+    """Every register of Table B8-2 marked "on change" or "event" is pushed within 5 ms of a change (B8.2). Judged
+    where a plain packet changes it: TX_ARM_STATE (an arm without a mode class: NO_MODE_CLASS), TX_STATE (PA enable set,
+    bit 4), WATCHDOG_STATE (General byte 38 bit [0] cleared), STREAM_STATUS (General byte 37 time stamp: reason 6), and
+    where TX is unlocked TX_ARM_TOKEN (a drop). On the emulator from net.log (the cause's arrival to the push's send);
+    on the model from the host's clock (send to receipt, 20 ms for the host); the rest are parts."""
+    from .t_a2 import netlog_read, netlog_start, same_clock
+    logged = netlog_start(ctx)
+    host_ok = same_clock(ctx)
+    if not logged and not host_ok:
+        raise Skip("needs net.log (the radio's own times) or the model (its clock is the host's)")
+
+    def case(h, label, cause_port, send, reg, pred):
+        t0 = time.monotonic()
+        send()
+        got = h.recv(0.3, PORT_REG)
+        push = next(((t, d) for _, d, t in got if (v := value(parse_regs(d), reg)) is not None and pred(v)), None)
+        if not ctx.check(f"{label}: pushed", push is not None, f"{len(got)} register packets in 0.3 s"):
+            return
+        if logged:
+            lat = push_latency_us(netlog_read(ctx), h.port, cause_port, push[1])
+            ctx.check(f"{label}: within 5 ms of the change (net.log, emulated time)", lat is not None and lat <= PUSH_US,
+                      "not found in net.log" if lat is None else f"{lat / 1000:.3f} ms")
+        else:
+            ms = radio_s(push[0] - t0) * 1000
+            ctx.check(f"{label}: within 5 ms of the change (host clock, + 15 ms for the host)", ms < 20, f"{ms:.1f} ms")
+
+    from .t_emu_a3 import arm
+    with host(ctx) as h:
+        h.start()  # PA enable clear, watchdog bit set
+        pairs = sum((parse_regs(d) for _, d, _ in h.recv(0.3, PORT_REG)), [])
+        tok = need_token(ctx, h, pairs)
+        case(h, "TX_ARM_STATE (an arm without a mode class: NO_MODE_CLASS)", PORT_REG,
+             lambda: h.send(PORT_REG, regs([(TX_ARM, tok ^ ARM_MAGIC)])), TX_ARM_STATE, lambda v: v >> 8 & 0xFF == 9)
+        case(h, "TX_STATE (PA enable set: bit 4 to 0)", PORT_DISC,
+             lambda: h.send(PORT_DISC, general(pa=True)), TX_STATE, lambda v: v >> 4 & 1 == 0)
+        wd0 = value(h.write([(WATCHDOG_STATE, 0)]), WATCHDOG_STATE)
+        case(h, "WATCHDOG_STATE (General byte 38 bit [0] cleared)", PORT_DISC,
+             lambda: h.send(PORT_DISC, general(wd=False, pa=True)), WATCHDOG_STATE, lambda v: v != wd0)
+        case(h, "STREAM_STATUS (General byte 37 time stamp: reason 6)", PORT_DISC,
+             lambda: h.send(PORT_DISC, general(pa=True, b37=0x09)), STREAM_STATUS, lambda v: v & 0x7F == 6)
+        h.send(PORT_DISC, general(pa=True))
+        h.recv(0.1)
+        rec = need_record(ctx, h)
+        if rec.get(0x20, 0) >> 4 & 1:
+            h.write([(TX_MODE_CLASS, 1)])
+            st = arm(ctx, h, [(TX_ARM_TOKEN, need_token(ctx, h))])
+            if ctx.check("armed for the token's drop", st is not None and st[0] == 1, f"{st}"):
+                tok1 = need_token(ctx, h)
+                case(h, "TX_ARM_TOKEN (a drop: TX_ARM 0)", PORT_REG,
+                     lambda: h.send(PORT_REG, regs([(TX_ARM, 0)])), TX_ARM_TOKEN, lambda v: v != tok1)
+        else:
+            ctx.part("TX_ARM_TOKEN on a drop: needs an arm, TX locked here (record tx bit 4 = 0)")
+        idle(h)
+    ctx.part("pushed within 5 ms, not changed by a plain packet here: " + ", ".join(PUSH_PARTS))
+
+
 @test("T-B8-19")
 def t_b8_19(ctx):
     try:
