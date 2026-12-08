@@ -1155,6 +1155,25 @@ mod tests {
     }
 
     #[test]
+    fn a_take_that_ends_at_the_end_of_the_buffer_is_one_piece_not_two() {
+        // Boundary sweep of 6e5b7896 (ddc.rs:765, n > first): what waits ends exactly at the end
+        // of the buffer, so it is one piece; a second, empty piece would be handed over at >=.
+        let r = Ring::<48>::new();
+        assert!(unsafe { r.push(&[7; 48]) });
+        assert_eq!(taken(&r, usize::MAX), (std::vec![7; 48], 1));
+        // From the middle to the end: one piece as well.
+        assert!(unsafe { r.push(&[1; 24]) });
+        assert_eq!(taken(&r, usize::MAX), (std::vec![1; 24], 1));
+        assert!(unsafe { r.push(&[2; 24]) });
+        assert_eq!(taken(&r, usize::MAX), (std::vec![2; 24], 1), "bytes 24..48, up to the end");
+        // Across the end: two pieces.
+        assert!(unsafe { r.push(&[5; 36]) });
+        assert_eq!(taken(&r, usize::MAX).1, 1);
+        assert!(unsafe { r.push(&[6; 24]) });
+        assert_eq!(taken(&r, usize::MAX), (std::vec![6; 24], 2), "bytes 36..48 and 0..12");
+    }
+
+    #[test]
     fn the_ring_keeps_whole_drdys_in_order_and_counts_what_it_drops() {
         // Room for 8 samples: one DRDY at 384 kS/s.
         let r = Ring::<48>::new();
