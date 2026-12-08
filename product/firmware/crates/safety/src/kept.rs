@@ -17,6 +17,30 @@ pub const HANDOVER: usize = 2 * SLOT_WORDS;
 pub const COMMANDED: usize = HANDOVER + 3;
 pub const WORDS: usize = COMMANDED + 1;
 
+/// Where the board places the block: section `.persist` (board/common/src/persist.rs) in the
+/// `PERSIST` region of the boot stage's and both slots' memory.x; check-kept-ram.py checks the
+/// symbol in every ELF. The host test below holds these to those files.
+pub const BASE: u32 = 0x2401_FF80;
+pub const LEN: u32 = 128;
+const _: () = assert!(WORDS * 8 <= LEN as usize);
+/// The commanded-reset word's address and size (one whole 64-bit word).
+pub const COMMANDED_ADDR: u32 = BASE + COMMANDED as u32 * 8;
+pub const COMMANDED_SIZE: u32 = 8;
+
+/// The `[kept_ram]` part of the store map (build.sh's `g7250-store-map.txt`), for the emulator's
+/// fixtures (T-A3-62); the radio never reads it.
+pub fn write_map(w: &mut impl core::fmt::Write) -> core::fmt::Result {
+    writeln!(w, "[kept_ram]")?;
+    writeln!(w, "# RAM kept over a reset without power loss (A3.5, A3.6; 0078), written in whole aligned 64-bit words (ECC).")?;
+    writeln!(w, "persist = 0x{:08X}-0x{:08X}", BASE, BASE + LEN)?;
+    writeln!(w, "reset_word = 0x{:08X}  (the commanded-reset word, A1.7, A3.6; 0078)", COMMANDED_ADDR)?;
+    writeln!(
+        w,
+        "reset_word_size = {}  bytes (u64: low u32 the reason line's sequence number, high u32 !(sequence ^ 0x{:08X}); 0 = cleared)",
+        COMMANDED_SIZE, COMMANDED_MIX
+    )
+}
+
 /// The commanded-reset word holds the reason line's sequence number in its low half and that
 /// number, inverted and mixed with this, in its high half: 0 (the cleared state) and a half
 /// written word do not check; power-on content of the RAM is not read (power loss), and an ECC
@@ -692,5 +716,41 @@ mod tests {
         write_handover(&mut m, &none);
         assert_eq!(m.writes.last(), Some(&HANDOVER), "the magic word last");
         assert_eq!(take_handover(&mut m), Some(none));
+    }
+    #[test]
+    fn the_map_s_reset_word_is_where_the_board_places_it_t_a3_62() {
+        // The PERSIST region of the boot stage and both slots, and the ELF check, all name BASE and
+        // LEN; the commanded-reset word is the block's last word.
+        let region = format!("PERSIST : ORIGIN = 0x{:08X}, LENGTH = {}", BASE, LEN);
+        for (name, x) in [
+            ("boot/memory.x", include_str!("../../../board/boot/memory.x")),
+            ("app/memory-slot-a.x", include_str!("../../../board/app/memory-slot-a.x")),
+            ("app/memory-slot-b.x", include_str!("../../../board/app/memory-slot-b.x")),
+        ] {
+            assert!(x.contains(&region), "{name} lacks {region}");
+        }
+        let check = include_str!("../../../board/check-kept-ram.py");
+        assert!(check.contains(&format!("\".persist\": (0x{:08X}, {})", BASE, LEN)), "check-kept-ram.py WANT");
+        assert!(check.contains(&format!("\"persist6REGION\": 0x{:08X}", BASE)), "check-kept-ram.py SYMBOLS");
+        assert_eq!(COMMANDED_ADDR, 0x2401_FFF8);
+        assert_eq!(COMMANDED_ADDR + COMMANDED_SIZE, BASE + LEN, "the last word of the block");
+        assert_eq!(COMMANDED_ADDR % 8, 0, "a whole aligned 64-bit word");
+
+        let mut m = String::new();
+        write_map(&mut m).unwrap();
+        assert!(m.starts_with("[kept_ram]\n"), "{m}");
+        for l in ["persist = 0x2401FF80-0x24020000", "reset_word = 0x2401FFF8  (", "reset_word_size = 8  bytes (", "^ 0x4737434D); 0 = cleared)"] {
+            assert!(m.contains(l), "{l} in {m}");
+        }
+
+        // The word the map describes is the one set_commanded writes and read_commanded takes.
+        let mut w = Ram { w: [0; WORDS], bad: [false; WORDS], reads: Cell::new(0), writes: vec![] };
+        set_commanded(&mut w, 0x1234_5678);
+        let v = w.get(COMMANDED).unwrap();
+        assert_eq!(v as u32, 0x1234_5678);
+        assert_eq!((v >> 32) as u32, !(0x1234_5678u32 ^ 0x4737_434D));
+        assert_eq!(read_commanded(&w), Some(0x1234_5678));
+        clear_commanded(&mut w);
+        assert_eq!(w.get(COMMANDED), Some(0));
     }
 }
