@@ -116,3 +116,26 @@ fn a_ptt_or_cwx_edge_without_an_arm_and_after_a_refused_arm_with_tx_locked_keys_
         assert_eq!(k.tx_state() & 1, 0, "{name}: TX_STATE bit 0 clear");
     }
 }
+
+#[test]
+fn unkeyed_in_a_session_with_pa_enable_and_an_arm_nothing_keys_and_no_bias_is_given_t_a3_71() {
+    // T-A3-71, its unkeyed half (A3.4, A3.6): armed, in a session with PA enable, with every
+    // key condition met but no request: over 5 s of High Priority packets with PTT and CWX
+    // clear, nothing keys, and no permit (so no bias) reaches the keyer: the bias channels hold
+    // their safe 0. TX_STATE bit 0 stays clear, the arm stands.
+    let mut rf = Counting::default();
+    let mut tx = TxCore::new(1, &calibrated());
+    let mut k = path(&mut tx, &mut rf);
+    let v = tx.token() ^ tx::ARM_MAGIC;
+    assert_eq!(tx.write_tx_arm(v, &arm_ctx(), &mut rf), ArmOutcome::Armed);
+    k.arm_confirmed(0);
+    drive(&mut k, &mut tx, &mut rf, 0, 5_000, |_| Requests::default());
+    assert_eq!((rf.keys, rf.elements, k.keyed(), tx.keyed()), (0, 0, None, None), "no key without a request");
+    assert!(rf.biases.is_empty(), "no permit, so no bias");
+    assert_eq!(k.tx_state() & 1, 0);
+    assert_eq!(tx.state(), tx::ArmState::Armed, "the arm stands");
+    // The double counts a key when one is asked for: the same path keys on a PTT edge (the
+    // keyed half's subject, T-A3-71's TX path part), so the zero above is not the double's.
+    drive(&mut k, &mut tx, &mut rf, 5_000, 5_100, |_| ptt(true));
+    assert_eq!(rf.keys, 1, "the double sees a key when there is one");
+}
