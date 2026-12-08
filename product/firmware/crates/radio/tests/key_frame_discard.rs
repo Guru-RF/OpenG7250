@@ -87,3 +87,37 @@ fn a_key_frame_write_drops_the_partial_packet_and_skips_a_number_without_the_los
     assert!(unsafe { ring.push(&raw(2000, SAMPLES as i32)) });
     assert_eq!(pass(&mut d, &mut b, &ring, &c, a), (vec![4], false));
 }
+
+#[test]
+fn samples_waiting_in_the_ring_at_a_key_frame_are_discarded_with_the_partial_packet() {
+    // fw-m2's check of K1: samples read after the last take and before key_frame stopped the
+    // reader (up to a tick's worth) wait in the ring. The pass that restarts the reader discards
+    // them with the partial packet and counts them into the skip; the next packet starts with the
+    // first sample read after the restart, so no packet holds samples from both sides of the pause.
+    let c = cal();
+    let a = Setup { ksps: 96, word: 7 };
+    let mut d = Ddc0::new();
+    let mut b = Fake { on: false };
+    let ring = Ring::<{ 1024 * SAMPLE_BYTES }>::new();
+    assert_eq!(pass(&mut d, &mut b, &ring, &c, a), (vec![], false));
+    // SAFETY: this test is the ring's only producer and consumer.
+    assert!(unsafe { ring.push(&raw(0, SAMPLES as i32 + 100)) });
+    assert_eq!(pass(&mut d, &mut b, &ring, &c, a), (vec![0], false));
+    // 300 more samples read, then the key frame's write stops the reader before the next take.
+    assert!(unsafe { ring.push(&raw(SAMPLES as i32 + 100, 300)) });
+    b.on = false;
+    // The restart: 100 packed and 300 waiting, 400 samples, two packets' worth: numbers 1, 2.
+    assert_eq!(pass(&mut d, &mut b, &ring, &c, a), (vec![], false));
+    assert!(b.on);
+    assert!(ring.is_empty(), "the samples from before the pause are gone");
+    assert!(unsafe { ring.push(&raw(5000, SAMPLES as i32)) });
+    let mut out = Vec::new();
+    let lost = unsafe {
+        d.pass(&mut b, &ring, &c, Some(a), true, |p| {
+            out.push((u32::from_be_bytes([p[0], p[1], p[2], p[3]]), i32::from_be_bytes([0, p[16], p[17], p[18]])));
+            true
+        })
+    };
+    assert_eq!(out, [(3, 5000)], "numbers 1 and 2 skipped; the packet starts after the restart");
+    assert!(!lost, "no byte 30 bit 0 for a planned discard");
+}

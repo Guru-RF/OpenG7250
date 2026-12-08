@@ -358,6 +358,14 @@ impl Ddc0 {
                     if let Some(i) = self.written.and_then(|w| cal.rate_index(w.ksps)) {
                         // Only when the reader starts: a frame with no P-RX-2 rate keeps it off,
                         // and would else skip a number every pass (fw-m2 N4; a lax test board).
+                        // What the ring still holds was read before the reader stopped (a key
+                        // frame's write, keyseq; the reader off for a set-up that went back): it
+                        // is discarded with the partial packet and counted into the skip, as on
+                        // the Idle path, so no packet holds samples from both sides of the pause
+                        // (B11.7; fw-m2's check of K1).
+                        // SAFETY: the caller is the only consumer.
+                        let cleared = unsafe { ring.clear() };
+                        self.frame_cleared(cleared);
                         self.reader_was_off(fresh);
                         board.reader_start(samples_per_drdy(i));
                     }
@@ -1152,6 +1160,25 @@ mod tests {
             pieces += 1;
         }) };
         (v, pieces)
+    }
+
+    #[test]
+    fn a_take_that_ends_at_the_end_of_the_buffer_is_one_piece_not_two() {
+        // Boundary sweep of 6e5b7896 (ddc.rs:765, n > first): what waits ends exactly at the end
+        // of the buffer, so it is one piece; a second, empty piece would be handed over at >=.
+        let r = Ring::<48>::new();
+        assert!(unsafe { r.push(&[7; 48]) });
+        assert_eq!(taken(&r, usize::MAX), (std::vec![7; 48], 1));
+        // From the middle to the end: one piece as well.
+        assert!(unsafe { r.push(&[1; 24]) });
+        assert_eq!(taken(&r, usize::MAX), (std::vec![1; 24], 1));
+        assert!(unsafe { r.push(&[2; 24]) });
+        assert_eq!(taken(&r, usize::MAX), (std::vec![2; 24], 1), "bytes 24..48, up to the end");
+        // Across the end: two pieces.
+        assert!(unsafe { r.push(&[5; 36]) });
+        assert_eq!(taken(&r, usize::MAX).1, 1);
+        assert!(unsafe { r.push(&[6; 24]) });
+        assert_eq!(taken(&r, usize::MAX), (std::vec![6; 24], 2), "bytes 36..48 and 0..12");
     }
 
     #[test]
