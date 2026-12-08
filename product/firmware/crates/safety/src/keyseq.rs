@@ -655,6 +655,15 @@ impl UnkeyRun {
         let reading = self.last_mw;
         if self.rf_off_failed {
             if !a.rf_off() {
+                // The retry has no end of its own (no permit, no receive frame, a bus that keeps
+                // refusing). In threshold mode RF measured gone (below P_rf_off) ends it: no RF is
+                // present, so the T/R lines may go back (fw-m2's K2a). Guard mode: spec is asked.
+                if let (crate::relays::RfGoneBy::Threshold { p_rf_off_mw, .. }, Some(p)) = (g, reading)
+                    && p < p_rf_off_mw
+                {
+                    self.finish(a);
+                    return UnkeyPoll::Ended;
+                }
                 return UnkeyPoll::Waiting;
             }
             self.rf_off_failed = false;
@@ -899,6 +908,30 @@ mod tests {
         let mut u = UnkeyRun::new();
         assert!(u.start(&mut a, 0, Some(&guard), false));
         assert_eq!(a.seq.log[1..], REST);
+    }
+
+    #[test]
+    fn in_threshold_mode_rf_measured_gone_ends_a_failing_rf_off_retry_k2a() {
+        let thr = crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone: crate::relays::RfGoneBy::Threshold { p_rf_off_mw: 500, t_rf_off_us: 20_000 } };
+        let mut a = FailOff { fails: u32::MAX, ..Default::default() };
+        let mut u = UnkeyRun::new();
+        assert!(!u.start(&mut a, 0, Some(&thr), true));
+        // RF off keeps failing; readings at or above P_rf_off, or none: the run waits on.
+        assert_eq!(u.poll(&mut a, 10_000, Some(800)), UnkeyPoll::Waiting);
+        assert_eq!(u.poll(&mut a, 50_000, None), UnkeyPoll::Waiting);
+        assert_eq!(u.poll(&mut a, 60_000, Some(500)), UnkeyPoll::Waiting);
+        assert!(a.seq.log.iter().all(|l| l == "RfOff"), "nothing but RF off tried again");
+        // A reading below P_rf_off: RF is gone, the rest follows although RF off never succeeded.
+        assert_eq!(u.poll(&mut a, 70_000, Some(499)), UnkeyPoll::Ended);
+        assert_eq!(a.seq.log[a.seq.log.len() - 5..], REST);
+        assert!(!u.pending());
+        // Guard mode: no reading decides, the retry goes on (spec asked).
+        let guard = crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone: crate::relays::RfGoneBy::Guard { t_rf_off_us: 20_000 } };
+        let mut a = FailOff { fails: u32::MAX, ..Default::default() };
+        let mut u = UnkeyRun::new();
+        u.start(&mut a, 0, Some(&guard), true);
+        assert_eq!(u.poll(&mut a, 10_000_000, Some(0)), UnkeyPoll::Waiting);
+        assert!(u.pending());
     }
 
     #[test]
