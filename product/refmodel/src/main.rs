@@ -380,7 +380,14 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
                 ("atu_latch_values", J::obj(["PD13", "PG2", "PG5"].iter().zip(r.hw.atu_latches)
                                               .map(|(k, v)| (*k, J::Num(v as f64))).collect())),
                 // the bias follows the key only: RF_PATH_TEST holds PB14 low (drive and bias at VrefL, 0125)
-                ("pa_dac", J::obj(vec![("reset_PB14", J::Num(0.0)), ("bias_nonzero_ever", J::Bool(r.hw.bias_nonzero_ever || r.hw.tx_levels))])),
+                ("pa_dac", J::obj(vec![("reset_PB14", J::Num(0.0)), ("bias_nonzero_ever", J::Bool(r.hw.bias_nonzero_ever || r.hw.tx_levels)),
+                                       // v1.3 "ch": the last word per DAC channel 1-8 (index channel - 1); the model
+                                       // gives the bias channels 2, 7, 8 (P-PWR-5 while keyed, 0 unkeyed), the rest null
+                                       ("ch", {
+                                           let b = r.bias_codes();
+                                           let n = |v: u16| J::Num(v as f64);
+                                           J::Arr(vec![J::Null, n(b[0]), J::Null, J::Null, J::Null, J::Null, n(b[1]), n(b[2])])
+                                       })])),
                 ("codec_reset_PB10", J::Num(0.0)),
                 ("PD12", J::Num(0.0)),
                 // v1.4: mode and level per watched pin; the model drives every HIS 85 item as the

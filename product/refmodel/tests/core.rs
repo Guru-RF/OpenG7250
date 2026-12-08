@@ -803,3 +803,18 @@ fn netlog_entries_and_cap() {
     l.add(10, true, 1, peer, &[0]);
     assert_eq!((l.entries.len(), l.dropped), (NETLOG_CAP, 1));
 }
+
+/// 0112, Annex P "Measurement build" (T-A1-106): while keyed the bias channels carry P-PWR-5 from the stored set, also an
+/// incomplete one; 0 with no P-PWR-5 in it; 0 unkeyed.
+#[test]
+fn bias_codes_from_p_pwr_5_t_a1_106() {
+    use g7250_refmodel::radio::Calibration;
+    let mut r = Radio::new(Config::default(), 0);
+    let set = |e: Vec<(String, Vec<u8>)>| Some(Calibration { id: [0; 32], date: 0, source: String::new(), entries: e });
+    r.cal = set(vec![("P-PWR-5".into(), vec![0, 1, 0, 2, 0, 3])]);
+    assert_eq!(r.bias_codes(), [0, 0, 0], "unkeyed: 0");
+    r.tx.keyed = true;
+    assert_eq!(r.bias_codes(), [1, 2, 3], "keyed: P-PWR-5's codes");
+    r.cal = set(vec![("P-SEN-1".into(), vec![0; 4])]);
+    assert_eq!(r.bias_codes(), [0, 0, 0], "keyed without P-PWR-5: 0");
+}

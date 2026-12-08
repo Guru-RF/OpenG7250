@@ -1266,6 +1266,16 @@ impl Radio {
     pub fn armed(&self) -> bool {
         self.arm.state != 0
     }
+    /// The PA bias DAC codes of channels 2, 7 and 8 (HIS 85): while keyed P-PWR-5 from the stored calibration set,
+    /// also an incomplete one, 0 with no P-PWR-5 in it; unkeyed 0 (A3.6; 0112; Annex P "Measurement build").
+    pub fn bias_codes(&self) -> [u16; 3] {
+        if !self.tx.keyed {
+            return [0; 3];
+        }
+        self.cal.as_ref()
+            .and_then(|c| c.entries.iter().find(|(k, v)| k == "P-PWR-5" && v.len() == 6))
+            .map_or([0; 3], |(_, v)| [be16(v, 0), be16(v, 2), be16(v, 4)])
+    }
     pub fn tx_state_word(&self) -> u32 {
         let pa_disabled = !self.session.as_ref().and_then(|s| s.s.general.as_ref()).map_or(false, |g| g.pa_enable());
         (self.tx.keyed as u32)
