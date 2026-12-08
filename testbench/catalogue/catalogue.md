@@ -20,7 +20,7 @@ Spec `spec/draft` at `324a44dd`, HIS `069ea0b`. Target: the minimum environment 
 | T-A1-07 | v1.0 | emulator |  |  |  |  | A1 | A block with a bad CRC-32 is rejected and requested again; an image for other hardware is refused before writing (A1). |
 | T-A1-08 | v1.0 | host | emulator |  | power.cycle |  | A1, A1.8a | Power loss at each step of an update to an image of this firmware leaves a bootable image (reference model). The foreign image of A1.8a item 3 is excluded; it has its own test. |
 | T-A1-09 | v1.0 | emulator |  |  |  |  | A1 | A trial boot without confirmation rolls back and logs it (A1). |
-| T-A1-10 | v1.0 | emulator |  |  |  |  | A1 | A bad network configuration or an address conflict falls back to the previous one (A1). |
+| T-A1-10 | v1.0 | emulator |  |  | eth.log, ip.conflict, power.cycle |  | A1 | A bad network configuration or an address conflict falls back to the previous one (A1). |
 | T-A1-11 | v1.0 | emulator |  |  |  |  | A1, A1.3 | A General packet that moves a P2 port onto the management port leaves the management socket in place and logs the conflict (A1.3). |
 | T-A1-12 | v1.0 | emulator |  |  | net.outside |  | A1, A1.10 | Requests from outside the subnet are not answered, except identification; while the radio uses a link-local address, requests from any source on the link are answered (A1.10; 0111). |
 | T-A1-13 | v1.0 | emulator |  |  |  |  | A1 | Wrong magic is dropped; a short or length-mismatched request gets status 17; an unknown major version gets status 18; an unknown command gets status 16 (A1). |

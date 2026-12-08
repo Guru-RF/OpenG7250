@@ -501,6 +501,52 @@ def static_back(ctx, s: bytes, mode0: bytes | None):
             ctx.part(f"the stored address mode not put back to {want.hex()} (status {st}): the next start may be static")
 
 
+def static_conflict_case(ctx: Ctx):
+    """A1.6 C-4 (T-A1-73, T-A1-10): a static address set, then a conflict on it (ip.conflict): the previous
+    configuration (DHCP here) in force again, logged; the case with no previous configuration (link-local) a part."""
+    from .t_mgmt import secret_of
+    from .t_store import get_config
+    from .t_update import updating
+    link_local_start(ctx, "a power cycle with no DHCP server")
+    s = secret_of(ctx)
+    ip = current_ip(ctx)
+    mode0 = None
+    try:
+        with updating(ctx, s, restart_at_end=False) as u:
+            conf0 = get_config(u.c)
+            mode0 = conf0.get(1)
+            static = bytes([169, 254, 77, 77])
+            r = u.req("SET_CONFIG", config_tlv((1, b"\x01"), (2, static), (3, bytes([255, 255, 0, 0])), (4, bytes(4))))
+            if not ctx.eq("a static address set: 0", r["status"] if r else None, 0):
+                return
+        time.sleep(0.5)
+        wait_reachable(ctx, "the static address", 40)
+        n0 = last_seq(ctx, s)
+        conflict(ctx, "a conflict on the static address")
+        with updating(ctx, s, restart_at_end=False) as u:
+            conf = get_config(u.c)
+            ctx.eq("a conflict on the static address: back to the previous configuration (C-4: address mode as before)",
+                   conf.get(1), conf0.get(1))
+        conflict_logged(ctx, "the conflict on the static address", s, n0)
+    finally:
+        static_back(ctx, s, mode0)  # also after an error: a static mode left stored is in force at the next start
+    ctx.part("a conflict on a static address with no previous configuration (link-local): not run, the bench cannot "
+             "remove the previous configuration")
+    ctx.notes.append(f"the radio started on {ip}; the static address used was 169.254.77.77")
+
+
+@test("T-A1-10", own_boot=True, whole=True)
+def t_a1_10(ctx: Ctx):
+    """A bad network configuration or an address conflict falls back to the previous one (A1.6 C-4): the conflict on
+    a static address as T-A1-73 judges it (static_conflict_case). A configuration that passes validation but cannot be
+    brought up has no fixture to make it so: a part (one invalid as a whole is refused with 48 before it is applied,
+    which T-A1-14 and the SET_CONFIG tests judge)."""
+    need(ctx, "eth.log", "ip.conflict", "power.cycle")
+    static_conflict_case(ctx)
+    ctx.part("a configuration that cannot be brought up: no fixture makes the network interface refuse a valid "
+             "configuration (needs one on the emulator)")
+
+
 @test("T-A1-73", own_boot=True)
 def t_a1_73(ctx: Ctx):
     """A1.6 C-4, A1.11 (0049, 0083): a conflict on a DHCP-leased address: DHCPDECLINE, link-local, DHCP again with
@@ -535,30 +581,4 @@ def t_a1_73(ctx: Ctx):
         conflict_logged(ctx, "the conflict on the leased address", s, n0)
     finally:
         ctx.fixture("dhcp.stop")
-    # a static address: the previous configuration (DHCP here), else link-local
-    link_local_start(ctx, "a power cycle with no DHCP server")
-    s = secret_of(ctx)
-    ip = current_ip(ctx)
-    mode0 = None
-    try:
-        with updating(ctx, s, restart_at_end=False) as u:
-            conf0 = get_config(u.c)
-            mode0 = conf0.get(1)
-            static = bytes([169, 254, 77, 77])
-            r = u.req("SET_CONFIG", config_tlv((1, b"\x01"), (2, static), (3, bytes([255, 255, 0, 0])), (4, bytes(4))))
-            if not ctx.eq("a static address set: 0", r["status"] if r else None, 0):
-                return
-        time.sleep(0.5)
-        wait_reachable(ctx, "the static address", 40)
-        n0 = last_seq(ctx, s)
-        conflict(ctx, "a conflict on the static address")
-        with updating(ctx, s, restart_at_end=False) as u:
-            conf = get_config(u.c)
-            ctx.eq("a conflict on the static address: back to the previous configuration (C-4: address mode as before)",
-                   conf.get(1), conf0.get(1))
-        conflict_logged(ctx, "the conflict on the static address", s, n0)
-    finally:
-        static_back(ctx, s, mode0)  # also after an error: a static mode left stored is in force at the next start
-    ctx.part("a conflict on a static address with no previous configuration (link-local): not run, the bench cannot "
-             "remove the previous configuration")
-    ctx.notes.append(f"the radio started on {ip}; the static address used was 169.254.77.77")
+    static_conflict_case(ctx)

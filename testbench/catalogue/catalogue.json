@@ -206,7 +206,11 @@
    "scope": "v1.0",
    "target": "emulator",
    "also": [],
-   "needs": [],
+   "needs": [
+    "eth.log",
+    "ip.conflict",
+    "power.cycle"
+   ],
    "pending": [],
    "tx_part": false,
    "notes": []

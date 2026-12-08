@@ -614,6 +614,7 @@ NEEDS_ADD = {
     "T-A1-107": ["build.prf3", "cal.plant", "power.cycle"],
     "T-A1-108": ["cal.plant", "power.cycle"],
     "T-A1-106": ["hw.observe"],
+    "T-A1-10": ["eth.log", "ip.conflict", "power.cycle"],
     "T-A3-64": ["pa.detector", "pa.observe"],
     "T-A3-65": ["power.cycle"],
     "T-A3-66": ["power.cycle"],
