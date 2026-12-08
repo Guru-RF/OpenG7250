@@ -176,6 +176,35 @@ fn a_pa_temperature_above_t4_is_a_fault_that_drops_the_arm_with_reason_6_and_tx_
 }
 
 #[test]
+fn a_failed_drive_write_s_internal_error_unkeys_with_reason_5_and_drops_the_arm_with_6_at_the_next_pass_t_a3_79_k4() {
+    // T-A3-79 (spec 5fdd109; fw-m2's K4): the board raises INTERNAL_ERROR (code 19, class 2) for
+    // a drive write that fails while keyed; the fault acts at the next pass, when sync_faults
+    // drops the arm with reason 6 FAULT and the key path unkeys with reason 5 (ArmDropped). Until
+    // then the key path is still keyed. As the board does it (fault.rs raise_internal, p2.rs
+    // sync_faults).
+    let (mut tx, mut k, mut rf) = path();
+    k.on_high_priority(ptt(true), 10, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), Some(Source::Ptt));
+    let mut latch = crate::fault::Faults::new();
+    assert!(latch.raise_at(crate::fault::code::INTERNAL_ERROR, 11));
+    assert_eq!(k.keyed(), Some(Source::Ptt), "the raise alone acts on nothing: the next pass does");
+    // The next pass: the fault entry.
+    assert!(latch.active());
+    assert!(tx.drop(crate::tx::DropReason::Fault, &mut rf));
+    k.arm_dropped();
+    assert_eq!((tx.arm_state_reg() >> 16) & 0xFF, crate::tx::DropReason::Fault as u32, "drop reason 6");
+    assert_eq!(crate::tx::DropReason::Fault as u32, 6);
+    assert_eq!(k.keyed(), None);
+    assert_eq!(reason(&k).0, UnkeyReason::ArmDropped as u32, "unkey reason 5");
+    assert_eq!(UnkeyReason::ArmDropped as u32, 5);
+    assert_eq!((latch.first_code(), latch.class()), (crate::fault::code::INTERNAL_ERROR as u32, 2));
+    // No re-key: the arm is gone, and a PTT now keys nothing.
+    k.on_high_priority(ptt(false), 20, &mut tx, &ctx(), &mut rf);
+    k.on_high_priority(ptt(true), 30, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), None);
+}
+
+#[test]
 fn rf_decaying_within_t_blank_after_an_unkey_between_samples_is_no_fault_and_after_it_is_t_a3_22() {
     // T-A3-22 (A3.9a item 6; P-SEN-3): decaying RF within t_blank after a normal unkey gives no
     // RF_NOT_KEYED; RF above the threshold after t_blank while not keyed does. The unkey falls
@@ -680,6 +709,85 @@ const RX_7: crate::relays::PathState = crate::relays::PathState::Rx(7);
 const RX_10: crate::relays::PathState = crate::relays::PathState::Rx(10);
 
 #[test]
+fn every_pass_gives_the_keyer_the_time_and_the_last_forward_power_for_a_pending_unkey_f3() {
+    // fw-m2's F3: the board carries on an unkey that waits for RF to be gone at every pass, keyed
+    // or not, with the forward power of the last sample (keyseq::UnkeyRun).
+    let (mut tx, mut k, mut rf) = path();
+    k.tick(5, 500, 300_000, &mut tx, &mut rf);
+    let hp = |on: bool| Requests { ptt: on, duc0: Some(word(14_200_000)), ..Default::default() };
+    k.on_high_priority(hp(true), 6, &mut tx, &ctx(), &mut rf);
+    k.tick(7, 500, 300_000, &mut tx, &mut rf);
+    k.on_high_priority(hp(false), 8, &mut tx, &ctx(), &mut rf);
+    k.tick(9, 500, 300_000, &mut tx, &mut rf);
+    assert_eq!(rf.unkey_polls, [(5, None), (7, None), (9, None)], "one poll per pass, keyed or not");
+}
+
+#[test]
+fn the_keyer_is_given_the_relays_timing_just_before_every_key_and_none_without_relays_s2_4() {
+    // M4 S2-4: the board's run_key judges B10.5's key latency with the relays' P-RF-2 and P-RF-3,
+    // given just before the key (after the permit); without relays, None (so FactsPending).
+    let hp = |on: bool| Requests { ptt: on, duc0: Some(word(14_200_000)), ..Default::default() };
+    let (mut tx, mut k, mut rf) = path();
+    k.on_high_priority(hp(true), 0, &mut tx, &ctx(), &mut rf);
+    assert_eq!(k.keyed(), Some(Source::Ptt));
+    let at_key = rf.log.iter().position(|l| *l == "key").unwrap();
+    assert_eq!(rf.timings, [(at_key, None)], "no relays: None, before the key");
+    k.on_high_priority(hp(false), 10, &mut tx, &ctx(), &mut rf);
+    let timing = relays().timing();
+    k.set_relays(Some(relays()));
+    k.rx_state_changed(RX_7, 20, &mut rf);
+    k.on_high_priority(hp(true), 30, &mut tx, &ctx(), &mut rf);
+    for t in 30..=45 {
+        k.poll_relays(t, &mut tx, &ctx(), &mut rf);
+    }
+    assert_eq!(k.keyed(), Some(Source::Ptt));
+    let keys: std::vec::Vec<usize> = rf.log.iter().enumerate().filter(|(_, l)| **l == "key").map(|(i, _)| i).collect();
+    assert_eq!(rf.timings.len(), 2, "once per key");
+    assert_eq!(rf.timings[1], (keys[1], Some(timing)), "the relays' timing, just before the second key");
+    // Never given unkeyed.
+    k.on_high_priority(hp(false), 50, &mut tx, &ctx(), &mut rf);
+    for t in 50..80 {
+        k.tick(t, 500, 300_000, &mut tx, &mut rf);
+        k.poll_relays(t, &mut tx, &ctx(), &mut rf);
+    }
+    assert_eq!(rf.timings.len(), 2);
+}
+
+#[test]
+fn the_keyer_is_given_each_relay_state_on_the_call_that_commands_it_s2_5() {
+    // M4 S2-5: the board writes the relays when they are commanded, so the settle clock and the
+    // hardware start together. After every call, the keyer's last state is the relays' state, and
+    // each change is given once.
+    let hp = |on: bool| Requests { ptt: on, duc0: Some(word(14_200_000)), ..Default::default() };
+    let tx14 = crate::relays::PathState::Tx(band_of(14_200_000));
+    let (mut tx, mut k, mut rf) = path();
+    k.set_relays(Some(relays()));
+    let check = |k: &KeyPath, rf: &Rf, at: &str| assert_eq!(rf.relay_states.last(), Some(&relay_state(k)), "{at}");
+    k.rx_state_changed(RX_7, 0, &mut rf);
+    check(&k, &rf, "receive state commanded");
+    k.on_high_priority(hp(true), 20, &mut tx, &ctx(), &mut rf);
+    check(&k, &rf, "the edge commands the TX state");
+    assert_eq!(rf.relay_states.last(), Some(&tx14));
+    for t in 21..=30 {
+        k.poll_relays(t, &mut tx, &ctx(), &mut rf);
+        k.tick(t, 500, 300_000, &mut tx, &mut rf);
+        check(&k, &rf, "waiting");
+    }
+    assert_eq!(k.keyed(), Some(Source::Ptt));
+    k.on_high_priority(hp(false), 50, &mut tx, &ctx(), &mut rf);
+    for t in 50..=60 {
+        k.poll_relays(t, &mut tx, &ctx(), &mut rf);
+        check(&k, &rf, "back to receive once RF is gone");
+    }
+    assert_eq!(rf.relay_states, [RX_7, tx14, RX_7], "each change once, in order");
+    // New relays: their state is given again at the next call.
+    k.set_relays(Some(relays()));
+    k.poll_relays(61, &mut tx, &ctx(), &mut rf);
+    assert_eq!(rf.relay_states.len(), 4);
+    check(&k, &rf, "new relays");
+}
+
+#[test]
 fn an_edge_during_the_return_to_receive_keys_one_t_settle_after_the_switch_to_tx_and_a_ddc0_change_waits_for_the_next_unkey_t_a3_52() {
     // T-A3-52 (A3.9a items 3, 3a, 4): DDC0 at 7.1 MHz, DUC0 at 14.2 MHz. After an unkey the path
     // returns to the 7 MHz receive state once RF is gone; a PTT edge during that return goes
@@ -690,7 +798,7 @@ fn an_edge_during_the_return_to_receive_keys_one_t_settle_after_the_switch_to_tx
     let tx14 = crate::relays::PathState::Tx(band_of(14_200_000));
     let (mut tx, mut k, mut rf) = path();
     k.set_relays(Some(relays()));
-    k.rx_state_changed(RX_7, 0);
+    k.rx_state_changed(RX_7, 0, &mut rf);
     assert_eq!(relay_state(&k), RX_7, "unkeyed: the receive state commanded");
     k.on_high_priority(hp(true), 20, &mut tx, &ctx(), &mut rf);
     k.poll_relays(30, &mut tx, &ctx(), &mut rf);
@@ -705,7 +813,7 @@ fn an_edge_during_the_return_to_receive_keys_one_t_settle_after_the_switch_to_tx
     k.on_high_priority(hp(true), 57, &mut tx, &ctx(), &mut rf);
     assert_eq!((relay_state(&k), k.relay_wait()), (tx14, Some(Source::Ptt)));
     // A DDC0-only change during the wait: deferred, the wait goes on.
-    k.rx_state_changed(RX_10, 60);
+    k.rx_state_changed(RX_10, 60, &mut rf);
     assert_eq!((relay_state(&k), k.relay_wait()), (tx14, Some(Source::Ptt)), "deferred, not refused");
     k.poll_relays(66, &mut tx, &ctx(), &mut rf);
     assert_eq!(k.keyed(), None);
@@ -725,11 +833,11 @@ fn a_ddc0_change_while_keyed_stays_deferred_and_relays_that_cannot_be_recommande
     let tx14 = crate::relays::PathState::Tx(band_of(14_200_000));
     let (mut tx, mut k, mut rf) = path();
     k.set_relays(Some(relays()));
-    k.rx_state_changed(RX_7, 0);
+    k.rx_state_changed(RX_7, 0, &mut rf);
     k.on_high_priority(hp(true), 20, &mut tx, &ctx(), &mut rf);
     k.poll_relays(30, &mut tx, &ctx(), &mut rf);
     assert_eq!(k.keyed(), Some(Source::Ptt));
-    k.rx_state_changed(RX_10, 40);
+    k.rx_state_changed(RX_10, 40, &mut rf);
     assert_eq!(relay_state(&k), tx14, "keyed: the receive change waits");
     k.on_high_priority(hp(false), 50, &mut tx, &ctx(), &mut rf);
     k.on_high_priority(hp(true), 51, &mut tx, &ctx(), &mut rf);
@@ -751,7 +859,7 @@ fn a_ddc0_change_while_keyed_stays_deferred_and_relays_that_cannot_be_recommande
         let (mut tx, mut k, mut rf) = path();
         k.set_relays(Some(slow(rf_gone)));
         k.on_sample(Sample { now_ms: 0, fwd_mw: Some(0), ..Default::default() }, false, &mut tx, &mut rf);
-        k.rx_state_changed(RX_7, 0);
+        k.rx_state_changed(RX_7, 0, &mut rf);
         k.on_high_priority(hp(true), 20, &mut tx, &ctx(), &mut rf);
         k.poll_relays(30, &mut tx, &ctx(), &mut rf);
         assert_eq!(k.keyed(), Some(Source::Ptt));

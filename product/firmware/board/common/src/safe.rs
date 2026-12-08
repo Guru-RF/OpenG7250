@@ -40,6 +40,43 @@ pub fn pins_back() {
     PINS_OUT.store(false, core::sync::atomic::Ordering::SeqCst);
 }
 
+/// The board's side of the A3.9a key and unkey sequences (g7250_safety::keyseq; M4 S2-2), run by
+/// `keyseq::run_key` and `run_unkey`. No key step is written yet: each one refuses, so a key
+/// sequence that got past `keyseq::FACTS` (it does not: FactsPending) would run the whole unkey
+/// sequence at once and key nothing. An unkey step puts its pins back at their safe levels
+/// (`keyseq::safe_level_writes`), and `pins_back` re-applies the whole safe state, which ends
+/// the TX path check's pause.
+pub struct KeySequence;
+
+impl g7250_safety::keyseq::SeqActuator for KeySequence {
+    fn pins_out(&mut self) {
+        pins_out();
+    }
+    fn pins_back(&mut self) {
+        reassert();
+    }
+    fn key_step(&mut self, _s: g7250_safety::keyseq::KeyStep) -> bool {
+        false
+    }
+    fn unkey_step(&mut self, s: g7250_safety::keyseq::UnkeyStep) {
+        for (port, pin, high) in g7250_safety::keyseq::safe_level_writes(s) {
+            drive(port, pin, high);
+        }
+    }
+}
+
+/// One rising edge of SPI1 chain A's latch PA11 (idle high; [HIS] HIS 85), for the relays' frame
+/// (M4 S2-5): called by the SPI1 owner once the frame has left SPI1, under its lock (interrupts enabled).
+/// PA10 is not touched: chain A's outputs stay as the safe state or the key sequence holds them.
+/// Named only as the latch argument of `spi1::shift_then` in main.rs, so it never latches a byte
+/// other than its own frame (fw-m2's review, F4; crates/layout/tests/forbidden.rs).
+pub fn chain_a_latch_pulse() {
+    use g7250_safety::safe_state::CHAIN_A_LATCH;
+    drive(CHAIN_A_LATCH.0, CHAIN_A_LATCH.1, false);
+    cortex_m::asm::delay(64); // 1 us at 64 MHz
+    drive(CHAIN_A_LATCH.0, CHAIN_A_LATCH.1, true);
+}
+
 /// Whether the TX path check (and its samples during flash work) is paused now
 /// (g7250_safety::txpath::paused).
 pub fn tx_check_paused() -> bool {
@@ -148,10 +185,16 @@ fn drive(port: Port, pin: u8, high: bool) {
     let g = gpio(port);
     let n = pin as usize;
     g.bsrr().write(|w| if high { w.set_bs(n, true) } else { w.set_br(n, true) });
-    g.otyper().modify(|w| w.set_ot(n, Ot::PUSH_PULL));
-    g.pupdr().modify(|w| w.set_pupdr(n, Pupdr::FLOATING));
-    g.ospeedr().modify(|w| w.set_ospeedr(n, Ospeedr::LOW_SPEED));
-    g.moder().modify(|w| w.set_moder(n, Moder::OUTPUT));
+    // The configuration's read-modify-writes in one short critical section: a caller in thread
+    // mode (the relays' latch pulse, the key sequence) can be preempted by the TX path check's
+    // reassert on the same port, which a write of a stale read would undo (fw-m2's review of
+    // 4a88615, R1). The level above is one atomic BSRR write.
+    cortex_m::interrupt::free(|_| {
+        g.otyper().modify(|w| w.set_ot(n, Ot::PUSH_PULL));
+        g.pupdr().modify(|w| w.set_pupdr(n, Pupdr::FLOATING));
+        g.ospeedr().modify(|w| w.set_ospeedr(n, Ospeedr::LOW_SPEED));
+        g.moder().modify(|w| w.set_moder(n, Moder::OUTPUT));
+    });
 }
 
 /// Input with the internal pull-up. The pull-up is set first, while the pin is still in its
@@ -164,8 +207,11 @@ pub(crate) fn input_pull_up(port: Port, pin: u8) {
     // Output register high as well: should anything ever switch the pin to an output, it drives
     // the idle level, not low.
     g.bsrr().write(|w| w.set_bs(n, true));
-    g.pupdr().modify(|w| w.set_pupdr(n, Pupdr::PULL_UP));
-    g.moder().modify(|w| w.set_moder(n, Moder::INPUT));
+    // The configuration's read-modify-writes in one short critical section, as in `drive`.
+    cortex_m::interrupt::free(|_| {
+        g.pupdr().modify(|w| w.set_pupdr(n, Pupdr::PULL_UP));
+        g.moder().modify(|w| w.set_moder(n, Moder::INPUT));
+    });
 }
 
 /// The safe state at reset (0045; A3.6): called from the boot stage's `__pre_init`, before the
@@ -429,8 +475,10 @@ pub fn tx_path_mismatch() -> Option<g7250_safety::txpath::Mismatch> {
 }
 
 /// The values last written to PA DAC channels 2, 7, 8 (g7250_safety::txpath::BIAS_CHANNELS).
-/// This firmware has no DAC driver and never writes the DAC (RESET held, all outputs at VrefL),
-/// so they stay 0; a DAC driver stores every value it writes here.
+/// The PA DAC's one driver (board/app/src/pa_dac.rs, M4 S2-3) writes only channel 1, the drive,
+/// and never these channels, so they stay 0 (and RESET, held low whenever not keyed, keeps every
+/// output at VrefL). A bias write, when it comes with the key steps, MUST go through a path that
+/// stores every value it writes here, since the TX path check reads them (fw-m2's review, F1).
 pub static DAC_BIAS_LAST: [core::sync::atomic::AtomicU16; 3] = [const { core::sync::atomic::AtomicU16::new(0) }; 3];
 
 /// The watchdog task's hold check (fw review F5): the safety pins of

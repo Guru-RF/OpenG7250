@@ -10,7 +10,10 @@ test sits at that boundary, or the boundary changes nothing (equivalent).
 It reads and writes only this tree: each mutant is written into the source file and the file is
 put back before the next, whatever happens. It refuses to run on uncommitted changes in crates/.
 
-A mutant that makes a test hang (over ten times the unmutated run) counts as killed.
+A mutant that makes a test hang (over ten times the unmutated run) counts as killed, and so does
+one whose cargo test process tree goes above MEM_LIMIT_KB resident ("killed: memory"; a mutated
+bound can make a test loop allocate without end). The peak resident size of each mutant's tree is
+kept, and the run's peak and the mutants that hit the cap are printed at the end.
 
 usage: boundary_mut.py list|run <crate>... [--out FILE]
   <crate>: a folder name under crates/ (safety, radio, store, update, proto, layout).
@@ -22,6 +25,7 @@ import signal
 import subprocess
 import time
 import sys
+import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)  # product/firmware
@@ -78,32 +82,96 @@ def sites(path):
     return out
 
 
+# The resident size above which a mutant's cargo test process tree (cargo, rustc, the test
+# binaries) is killed: 4 GB. One mutant runs at a time, so the job's own need stays near this.
+MEM_LIMIT_KB = 4 * 1024 * 1024
+
+# How often the process tree's resident size is read, in seconds.
+POLL_S = 0.2
+
+
+def tree_rss_kb(pgid):
+    """The resident size, in KiB, of every process in the process group `pgid` (the mutant's cargo
+    test was started as a session of its own, so its group holds cargo, rustc and the test
+    binaries). Read with ps, on macOS and Linux alike."""
+    r = subprocess.run(["ps", "-A", "-o", "pgid=,rss="], capture_output=True, text=True)
+    total = 0
+    for line in r.stdout.splitlines():
+        f = line.split()
+        if len(f) == 2 and f[0].isdigit() and f[1].isdigit() and int(f[0]) == pgid:
+            total += int(f[1])
+    return total
+
+
+def run_watched(cmd, cwd, limit_s, mem_limit_kb):
+    """Run `cmd` in a process group of its own; kill the whole group if it runs past `limit_s` or
+    its resident size goes above `mem_limit_kb`. (status, output, peak KiB): status is "exit N",
+    "timeout" or "memory"."""
+    p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    chunks = []
+    reader = threading.Thread(target=lambda: chunks.append(p.stdout.read()), daemon=True)
+    reader.start()
+    t0 = time.monotonic()
+    peak = 0
+    status = None
+    try:
+        while p.poll() is None:
+            rss = tree_rss_kb(p.pid)
+            peak = max(peak, rss)
+            if rss > mem_limit_kb:
+                status = "memory"
+            elif time.monotonic() - t0 > limit_s:
+                status = "timeout"
+            if status:
+                os.killpg(p.pid, signal.SIGKILL)
+                p.wait()
+                break
+            time.sleep(POLL_S)
+    except BaseException:
+        # Stopped from outside: no cargo or test binary is left running on the mutant.
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        raise
+    reader.join()
+    return (status or f"exit {p.returncode}", "".join(chunks), peak)
+
+
+# The peak resident size of the run, and the mutants that hit MEM_LIMIT_KB.
+PEAK = {"kb": 0, "at": None}
+MEMORY_KILLS = []
+
 # `--features f`: the tests run with these cargo features too (a measurement build's code and
 # tests are behind the feature `measurement`; without it their mutants survive unjudged).
 FEATURES = []
 
 
-def run_tests(pkg, limit_s):
-    """The crate's tests on the mutant. A run past `limit_s` (a mutant that makes a test loop) is
-    a kill: the whole process group, test binaries included, is stopped."""
-    p = subprocess.Popen(["cargo", "test", "-q", "-p", pkg] + FEATURES, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
-    try:
-        out, _ = p.communicate(timeout=limit_s)
-    except subprocess.TimeoutExpired:
-        os.killpg(p.pid, signal.SIGKILL)
-        p.communicate()
+def judge(status, out, limit_s):
+    """A mutant's result from its run: killed by a hang, by memory or by failing tests; a build
+    error; or SURVIVED."""
+    if status == "timeout":
         return f"killed (a test hangs: over {limit_s} s)"
-    except BaseException:
-        # Stopped from outside: no cargo or test binary is left running on the mutant.
-        os.killpg(p.pid, signal.SIGKILL)
-        raise
-    r = subprocess.CompletedProcess(p.args, p.returncode)
-    if r.returncode == 0:
+    if status == "memory":
+        return f"killed: memory (over {MEM_LIMIT_KB // (1024 * 1024)} GB resident)"
+    if status == "exit 0":
         return "SURVIVED"
     failed = sorted(set(re.findall(r"---- ([A-Za-z0-9_:]+) stdout ----", out)))
     if not failed:
         return "build-error" if "error[" in out or "could not compile" in out else "killed (no test name)"
     return "killed by " + ", ".join(f.split("::")[-1] for f in failed[:3]) + (" ..." if len(failed) > 3 else "")
+
+
+def run_tests(pkg, limit_s, what=None):
+    """The crate's tests on the mutant, watched: past `limit_s` (a test loops) or above
+    MEM_LIMIT_KB resident (a test allocates without end) the whole process group, test binaries
+    included, is stopped and the mutant counts as killed."""
+    status, out, peak = run_watched(["cargo", "test", "-q", "-p", pkg] + FEATURES, ROOT, limit_s, MEM_LIMIT_KB)
+    if peak > PEAK["kb"]:
+        PEAK["kb"], PEAK["at"] = peak, what
+    if status == "memory":
+        MEMORY_KILLS.append(what)
+    return judge(status, out, limit_s)
 
 
 def main(argv):
@@ -147,7 +215,7 @@ def main(argv):
         s = open(p).read()
         try:
             open(p, "w").write(s[:a] + new + s[b:])
-            r = run_tests(package(crate), limit[crate])
+            r = run_tests(package(crate), limit[crate], f"{os.path.relpath(p, ROOT)}:{ln}: {what}")
         finally:
             open(p, "w").write(s)
         counts[next(k for k in counts if r.startswith(k))] += 1
@@ -157,6 +225,8 @@ def main(argv):
             o.write(line + "\n")
             o.flush()
     print(counts)
+    print(f"peak resident: {PEAK['kb'] // 1024} MB ({PEAK['at'] or 'an unmutated run'})")
+    print(f"killed: memory ({len(MEMORY_KILLS)}):" + "".join(f"\n    {m}" for m in MEMORY_KILLS))
     return 0
 
 

@@ -106,6 +106,132 @@ run-time TX path of 0115 (a) is M4 (`docs/m4-plan.md`).
   set (0105, 0112; f23d75e, b80fe8b, e4d7d3a, 78ed4bc, c95f54b). A release holds none of its code
   and answers 16 (1c000bb).
 
+### The run-time TX path (M4, S2; fw-m3, PLAN 33)
+
+TX stays locked through every step: both `main.rs` assertions, the closed FPGA bus gate, and
+`NOT_CALIBRATED` on every arm.
+
+- S2-1: what each key and unkey step moves (`keyseq::key_moves`, `unkey_moves`, `send_moves`:
+  safe-state pins and buses), and a compile-time check that the pins the steps move are all in
+  the safe state and that those the watchdog's hold check judges are exactly
+  `safe_state::KEY_SEQUENCE_PINS` (`keyseq::moves_exactly_the_key_sequence_pins`). Chain B's
+  output enable and latch are named in the safe state (`CHAIN_B_OE`, `CHAIN_B_LATCH`) (c7f00f4).
+- S2-2: `BoardRf::key` and `unkey` run `keyseq::run_key` and `run_unkey` with the board's
+  `safe::KeySequence`. It refuses every key step (none is written yet; `run_key` already stops at
+  `FactsPending`), and an unkey step puts its pins back at their safe levels
+  (`keyseq::safe_level_writes`) before the safe state is re-applied (33618ff).
+- S2-3: the drive to DAC channel 1, host side. `Keyer::drive_level` gets the drive in force before
+  every key (for the source about to key, capped as 0085 says) and at every pass while keyed;
+  `keyseq::drive_code` is the law from the drive level 0-255 to the 10-bit code (linear, the
+  firmware's choice: P-PWR-1 is measured through it); `keyseq::DriveWriter` writes it only from
+  the key sequence's RF step, each change while keyed, and 0 first at the unkey. The board has no
+  SPI2 PA DAC writer yet, so `BoardRf` takes the default `Keyer::drive_level`, which writes nothing
+  (5c438dd).
+- S2-4: the bias settle time is a pin fact (`PinFacts::bias_settle_us`, `None`: HIS-12), and it
+  joins the key latency (0088 item 4): `keyseq::key_settle_us` is the longer of `t_settle` and the
+  bias settle, and `run_key` takes the relays' timing and refuses with nothing moved without it
+  (`FactsPending`) or when `t_rf_off` plus that settle is over 98.75 ms (`LatencyOver`).
+  `BoardRf::key` passes no timing yet (77c8ae3).
+- The drive law (spec 59e4239): `keyseq::drive_code` is the reference, the same in the release
+  and the measurement build; a host test pins its values and that `keyseq.rs` has no
+  feature-dependent code, run in both builds (2678fe6).
+- The settle step's length (spec ed0cc27): `relays::settle_in_force_us`, the longer of `t_settle`
+  and the bias settle time, takes `t_settle`'s place in B10.5's 98.75 ms bound
+  (`Timing::within_key_latency`, so `calset::relay_timing`; `keyseq::within_key_latency`) and in
+  P-RF-3 mode 1's guard time under the measurement flag (`provisional_rf::mode_1_t_rf_off`).
+  Unchanged while the bias settle time is unknown (HIS-12) (c67d856).
+- S2-5: the relay actuator, host side. `Keyer::relay_state` gives the keyer each state the relays
+  are commanded to, on the same call that commands them (`KeyPath::sync_relays` at the end of
+  `on_high_priority`, `tick`, `poll_relays`, `on_sample`, `atu_tune` and `rx_state_changed`, which
+  now takes the keyer); `keyseq::chain_a_frame` gives a TX state's chain A frame, the band's
+  filter bit alone with bit 7 clear, none for a receive state or an unknown bit. The board has no
+  SPI1 outside a measurement build's `RF_PATH_TEST`, so `BoardRf` takes the default, which writes
+  nothing; chain B waits for P-RF-1 and the HIS chain B bits (918e5ce).
+- The PA DAC word (S2-3, board half, host side): `keyseq::pa_dac_word`, HIS 85's REVERSE-low
+  format with two padding bits (his/next 5c3fc6ce), channels 1-8 only, codes up to 1023 (cf6a04f).
+- The PA DAC on SPI2 (S2-3, board half): `board/app/src/pa_dac.rs`, the one module that names
+  SPI2 and its pins (PB13 SCK, PB15 MOSI, PB12 LD), installed in every build and inert until its
+  first write (none in any product image while TX is locked). The SPI1/2/3 kernel clock is per_ck
+  (HSI) in every build now, not only in a measurement build. `crates/layout/tests/forbidden.rs`
+  gets a second exception, for `pa_dac.rs` and its install line only (1c2aa70).
+- The drive wiring (S2-3, board half): `BoardSequence` in `main.rs` runs `safe::KeySequence`'s
+  steps and writes DAC channel 1 through `pa_dac::write_drive` at the RF step, before RF, and 0 first at
+  RF off; `BoardRf::drive_level` writes each change while keyed, and takes the board to the safe
+  state if a write fails. `keyseq::DriveWriter::at_unkey` now gives a write only after an RF step,
+  so an unkey or session end in a build that never keys leaves SPI2 untouched (2fe7b7e; an
+  unused import removed in 4ba0a84).
+- S2-4, board half: `Keyer::key_timing` gives the keyer the relays' P-RF-2 and P-RF-3 (or `None`
+  without relays) just before every key; `BoardRf` keeps it and `run_key` judges the key latency
+  with it, instead of `None` (fca1156).
+- SPI1's one owner (S2-5, board half): `board/app/src/spi1.rs`, in every build, inert until its
+  first transfer; a byte and its latch pulse in one critical section, so chain A, chain B and the
+  ATU latches cannot interleave on the shared bus. A measurement build's `RF_PATH_TEST` now writes
+  through it (`rf_path.rs` no longer names SPI1). `forbidden.rs`'s first exception moves to
+  `spi1.rs` and its one install line, and `rf_path.rs` takes nothing from `pac` (3d6da99).
+- The relay write (S2-5, board half): `BoardRf::relay_state` latches a TX state's chain A frame
+  over SPI1 with one rising edge of PA11 (`safe::chain_a_latch_pulse`), PA10 untouched;
+  `keyseq::ChainALatch` lets a key follow only a latched TX frame, so a failed transfer or a band
+  with no known bit is refused at the key. A release holds no chain A bits (P-RF-1), so it writes
+  none; a measurement build uses check 0.7's (`provisional_rf::CHAIN_A_BIT`) (c372db8).
+- fw-m2's review of the TX path, F1: the PA DAC's driver writes only the drive channel
+  (`pa_dac::write_drive`); a build check keeps `pa_dac::` to main.rs's install line and drive
+  writes, and pa_dac.rs to SPI2 from `pac`. The `DAC_BIAS_LAST` comment says a bias write must
+  record its values there (a88701a).
+- fw-m2's review, F4: `safe::chain_a_latch_pulse` is named only as the latch argument of
+  `spi1::shift_then` in main.rs, and `spi1::shift_then` only in main.rs and rf_path.rs (a build
+  check), so no PA11 pulse latches a byte other than its own frame (16b5b81).
+- fw-m2's check of F1 and F4: the build check also refuses a renamed import (`as` after
+  `pa_dac`, `spi1`, `write_drive`, `shift_then` or `chain_a_latch_pulse`), names `write_drive`
+  and `shift_then` outside their modules only as `pa_dac::write_drive(` and
+  `spi1::shift_then(`, and keeps pa_dac.rs to reading SPI2's status and one transfer of the word
+  `pa_dac_word` builds for the drive channel. The M4 plan's N2 gives the drive change's delay as
+  about `TICK_MS` (2 ms) plus one pass.
+- fw-m2's integration check, I1 (B11.7): SPI1's byte and latch and SPI2's word no longer run
+  inside a critical section, which held off the DRDY interrupt for up to about 17 us; they lock
+  with a thread-mode mutex and refuse a call with interrupts masked, the end-of-transfer wait is
+  bounded in time (100 us), and SPI2 runs at 4 MHz (within HIS 85's bound). A build check keeps
+  every critical section in the board crates free of SPI transfers. I2 (one builder of the FPGA's
+  0x01 frame, the DRDY reader paused around key-step FPGA writes) is recorded in the M4 plan.
+- SAFETY.md says why a `safe::reassert` between chain A's byte and its latch is safe (PA10 high
+  disables the outputs, PA11 untouched, the latch pulse drives PA11 alone); a host test and a
+  build check pin it.
+- fw-m2's review of 4a88615 and 31bac29: `safe::drive` and `safe::input_pull_up` do their GPIO
+  configuration read-modify-writes in a short critical section, and so does each SPI bring-up's
+  pin configuration (`pin_config`), so the TX path check's reassert cannot be undone by a stale
+  write (R1); a transfer from a handler is refused (N1); the end-of-transfer wait reads the time
+  before TXC (`keyseq::bounded_wait`, host-tested), so a preemption cannot fail it (N2).
+- The FPGA's 0x01 configuration frame has one builder, `rx_frame::ConfigFrame` (fw-m2's I2): the
+  receive frame and, over byte 0, the transmit enable bits a key sequence will set (refused today:
+  the HIS gives no bits). The board writes only its frame; a build check keeps it that way. No
+  change to what is written today.
+- The key steps' 0x01 write (`rx::key_frame`): through the one builder, with the DDC0 reader
+  stopped before the write (`keyseq::write_key_frame`, host-tested);
+  refused without the bus permit or the HIS's transmit bits, so it writes nothing today and is
+  not yet called.
+- A PA DAC drive write that fails while keying (at the RF step or at a drive change) raises
+  INTERNAL_ERROR, logged as "internal error pa_dac": the fault entry unkeys and drops the arm
+  until a reset (spec 5fdd109, T-A3-79; fw-m2's F2), no bare safe-state reassert any more; the
+  failed code does not count as written. Unreachable today (no key step runs).
+- The unkey turns RF off at once (the drive to 0, then the transmit bits off at the FPGA through
+  the one 0x01 builder) and moves SEND, the T/R lines, the bias and chain A back only once RF is
+  gone (`t_rf_off` or `P_rf_off`), judged at each later pass (`keyseq::UnkeyRun`,
+  `Keyer::unkey_poll`; fw-m2's F3); a key is refused while it waits. Every unkey in this build
+  follows no RF step, so it still runs whole at once, as before.
+- In threshold mode the unkey's wait for RF gone ends with no reading `t_rf_off` after the unkey
+  (spec 7421728), and with a reading at or above `P_rf_off` until `t_reset_wait` it raises
+  RF_NOT_KEYED and waits on; nothing moves back to receive while RF is present (fw-m2's K3).
+- The 0x01 builder takes a change only once its frame is on the bus; an RF off that does not reach
+  the FPGA while RF was on raises INTERNAL_ERROR ("internal error rf_off") and is tried again at
+  each pass, nothing else moving until it succeeds (fw-m2's K2). Unreachable today.
+- A key or unkey's own 0x01 write leaves the DDC0 reader off for the DDC0 pass to restart, so the
+  gap shows as a planned discard: the partial packet dropped, at least one number skipped, no byte
+  30 bit 0 (spec 7421728; fw-m2's K1); radio test `key_frame_discard.rs` runs it through
+  `Ddc0::pass`.
+- A key path test of T-A3-79's fault entry: INTERNAL_ERROR acts at the next pass, with unkey
+  reason 5, drop reason 6, class 2 and no re-key (fw-m2's K4).
+- Gate review 18 (HIS 85 "SPI2", S1): PB14 low is the safe state's first step, before the output
+  enables PA10 and PH10; the reset plan applies port B first.
+
 ### Management, store and update (M5)
 
 - The log kept over resets: the start entry and the boot lines by the boot stage, one reading of

@@ -212,6 +212,106 @@ bounds at once, CWX on the same path, REDUCE and the UNKEY backstop).
 - **H3. `SensorCal::from_entries`**, the unused stub of §2: removed (the laws come from
   `calset::sensor_cal_for`).
 
+**S2 (fw-m3, PLAN 33, from 2026-12-08):** the board wiring behind the locks, one commit each:
+S2-1 the step-to-pin table (done, c7f00f4: `keyseq::key_moves`, `unkey_moves`, `send_moves` and
+the compile-time check against `KEY_SEQUENCE_PINS`); S2-2 `BoardRf::key` and `unkey` through
+`run_key` and `run_unkey` (done: `safe::KeySequence`, no key step written); S2-3 DAC channel 1 from
+`drive_in_force` (host side done: `Keyer::drive_level`, `keyseq::drive_code`
+and `DriveWriter`; the board's SPI2 PA DAC writer waits on the DAC word format in the HIS and a
+reviewed SPI2 exception in `forbidden.rs`); S2-4 the bias
+settle as a pin fact inside B10.5's key latency (done: `PinFacts::bias_settle_us`,
+`keyseq::within_key_latency`, `run_key` with the relays' timing); S2-5 the relay actuator for chain A's filter bits (host side done:
+`Keyer::relay_state`, `KeyPath::sync_relays`, `keyseq::chain_a_frame`; the board's SPI1 write and
+chain B wait).
+An emulator image that keys (S2-6) is a no-go until spec and ON8ST decide it.
+
+**For the key steps (S2 item 4; not built until 0129 or the HIS facts):** fw-m2's read-only
+review of the TX path (2026-12-08, a3934e7..4ba0a84 plus fca1156, 3d6da99, c372db8;
+g7250-fw-m2's `.work/reports/review-m3-txpath-4ba0a84.md`) found no blocker. F1 and F4 are fixed
+(a88701a, 16b5b81). These are to be built with the key steps:
+- **F2 (low-medium).** A failed `drive_level` write while keyed calls `safe::reassert()` outside
+  the unkey sequence: no RF off at the FPGA, no RF-gone wait, the T/R lines back to RX while RF
+  may be on (against HIS 85 "no switch back to receive while RF is present"), `PINS_OUT` cleared
+  while the key path still holds the key, and `DriveWriter` keeps the failed code as written, so
+  it is never tried again. To build: `drive_level` reports the failure, and the key path unkeys
+  (a fault reason), so that `run_unkey` runs RF off, RF gone and the pins back. The minimum is
+  `run_unkey(&mut BoardSequence)` in place of `reassert`. Built (spec 5fdd109, T-A3-79): not a
+  plain unkey but an internal error: a failed drive write at the RF step or while keyed raises
+  INTERNAL_ERROR ("pa_dac"), whose fault entry unkeys (reason 5), drops the arm (reason 6 FAULT)
+  and refuses arms until a reset; `DriveWriter::failed` keeps the code from counting as written.
+- **F3 (low).** `RfOff` (the FPGA write) and `RfGone` (the wait for `t_rf_off` or `P_rf_off`,
+  A3.9a item 1) do nothing on the board; nothing ties them to the key steps. To build with the key
+  steps: RF off through `fpga_gate`, and `unkey_step(RfGone)` with the relays' timing (as
+  `run_key` has it); add both to the first `main.rs` assertion's text, so a build that fills in
+  the key steps cannot leave them out. Built: `keyseq::UnkeyRun` (RF off at once; RF gone by
+  `t_rf_off` or `P_rf_off` judged at each pass; then the rest and the pins back; at once without
+  an RF step; `t_reset_wait` with RF on and no timing); `Keyer::unkey_poll` at every pass
+  (`KeyPath::tick`); the board's RF off is `rx::key_frame(false)` after the drive to 0; a key is
+  refused, with no reassert, while an unkey waits; both named in the first assertion's text.
+  fw-m2's review of items 1-4 (K3): in threshold mode the wait had no time bound, and with the
+  sensor lost (no reading) it never ended. Now (spec 7421728) with no reading RF counts as gone
+  `t_rf_off` after the unkey (P-RF-3's decay bound, 0116) and the sequence goes on; the missing
+  reading is its own fault, SENSOR_IMPLAUSIBLE, from the plausibility check (Table A3-2). With a
+  reading at or above `P_rf_off`, `t_reset_wait` after the unkey `UnkeyPoll::AtBound` is told
+  once, the board raises RF_NOT_KEYED (A3.9a item 1a) and the run waits on (HIS 85).
+  K2: the 0x01 builder takes a change only once its frame is on the bus (`rx.rs`: receive and
+  key frames), and RF off reports its result (`SeqActuator::rf_off`); a failed RF off while RF was
+  on raises INTERNAL_ERROR ("rf_off") and the run retries it at each pass, moving nothing else
+  until it succeeds (no T/R move with the FPGA's transmit enable on); the wait counts from then.
+- **N1.** The vendored embassy `blocking_write` already spins on TXC with no limit, inside the
+  `free()` of `pa_dac.rs` and `spi1.rs`, so their 100 000-step bound never acts: a stuck TXC hangs
+  with interrupts off until the IWDG resets the board (then PB14 floats high by the DAC's pull-up
+  until `apply_at_reset`, HIS 85's known exposure). For the key steps: a bounded transfer of our
+  own (write DR, then a bounded TXC wait), or the comments corrected. Since fw-m2's I1 the
+  transfers run under a thread-mode lock with interrupts enabled, and our TXC wait is bounded in
+  time (100 us); the driver's own wait stays unbounded, so a stuck TXC now stalls the net task
+  (interrupts and the TX path check still run) until the IWDG resets the board.
+- **N2.** A drive change reaches DAC channel 1 only at the next `tick` (`KeyPath::tick` gives
+  `drive_level`), not on the sample or packet that caused it. net.rs runs `p2.tick` before
+  `read_hp` in each pass, so a new byte 345 read in one pass acts at the next pass's tick: about
+  `TICK_MS` (2 ms) plus one pass, not within 1 ms (fw-m2's check of 1ce67e5). REDUCE acts at the
+  same tick. Inside Table A3-2's reaction times; to keep in mind for T-A3-71.
+- **I1** (fw-m2's integration check, fixed): `spi1::shift_then` (about 9 us) and
+  `pa_dac::write_drive` ran inside `cortex_m::interrupt::free`, which masks DRDY (18.9 us period,
+  about 4.7 us left for others): a second DRDY folded into the pending bit and was lost (B11.7).
+  Both now lock with a thread-mode mutex (every caller is in the net task), refuse a call with
+  PRIMASK or BASEPRI set, and SPI2 runs at 4 MHz (one word 4 us); a build check keeps every
+  critical section in the board crates free of these calls. Both stay inert until their first
+  transfer (a release writes nothing), as reviewed in S2-3 and S2-5.
+- **I2** (fw-m2's integration check, a rule for the key steps, not built): the FPGA's 0x01 frame
+  would get two writers, `rx_frame::config_frame` and the key sequence's `FpgaTxEnable` (byte 0),
+  and the key steps' FPGA writes share the bus with the DRDY reads. Rule: one builder of the 0x01
+  frame (the key sequence sets its TX enable bits through `rx_frame`'s builder, which holds the
+  whole frame), and the DRDY reader paused (DRDY interrupt off, any read in progress finished)
+  around each key-step FPGA write, then resumed; a host test of the frame builder with and
+  without the TX bits, and a guard that only the builder writes 0x01. Part one built (I2a):
+  `rx_frame::ConfigFrame` is the one builder (the receive frame, the transmit bits over byte 0,
+  refused while the HIS gives no bits, not byte 0, before a receive frame, or where the receive
+  frame already sets a bit); `config_frame` is crate-private; rx.rs writes only the builder's frame
+  (`rx::CONFIG`); build check `one_builder_of_the_0x01_frame_and_only_rx_rs_writes_it_i2`.
+  Part two built (I2b): `rx::key_frame(tx_on)`, the key steps' 0x01 write (`FpgaTxEnable`,
+  `RfOff`), through the builder and `keyseq::write_key_frame`, which stops the DDC0 reader before
+  the write; false at once without the bus permit or the HIS's bits (both today). Since fw-m2's
+  K1 the reader is left off: the DDC0 pass restarts it at its next pass through `reader_was_off`,
+  dropping the partial packet and skipping at least one number without byte 30 bit 0, a planned
+  discard (spec 7421728; A3.9a item 4, B11.7); a restart inside `key_frame` hid the gap from the
+  DDC0 pass. Host test
+  `a_key_step_s_frame_is_written_with_the_ddc0_reader_stopped_and_left_off_for_the_ddc0_pass_i2_k1`.
+  Called by RfOff (F3); the key step `FpgaTxEnable` will call it.
+- **fw-m2's review of 4a88615 and 31bac29** (fixed): R1, `safe::drive` and `safe::input_pull_up`
+  read-modify-write the GPIO configuration registers, and since I1 their thread-mode callers (the
+  relays' latch pulse, an SPI bring-up's pins) can be preempted by the TX path check's reassert on
+  the same port, whose writes a stale read would undo: their configuration writes, and the pin
+  configuration of each SPI bring-up (`crate::pin_config`), now run in one short critical section
+  each; the level is one atomic BSRR write, and no transfer runs in one. N1, a call from a
+  handler is refused (`interrupts_masked` reads VECTACTIVE), where the thread-mode lock would
+  panic. N2, the end-of-transfer wait (100 us) cannot fail by a preemption:
+  `keyseq::bounded_wait` reads the time before TXC, so a preemption (DRDY's handler takes about
+  14 us of each 18.9 us while DDC0 streams; the TX path check's pass at priority 6) only makes
+  the wait end later. The bound itself only has to cover the hardware's own end of transfer after
+  the driver's write returns, at most one frame: 8 us on SPI1 (1 MHz), 4 us on SPI2 (4 MHz), a
+  margin of 12 times or more; a false fail would need TXC still clear on a read after 100 us.
+
 **What blocks the rest:**
 
 | Part | Blocked by |

@@ -6,6 +6,7 @@
 | `test_repro_guard.sh` | test of `build.sh --repro`'s guard in a throwaway clone: untracked files taken, tracked changes refused |
 | `rf_path_fixture.py` | step 3b's 0.7 file into the fixture the measurement build's constants are tested against, and the constants to build in (`docs/radio-day-build.md` section 2) |
 | `boundary_mut.py` | boundary mutation of a crate's thresholds, the stand-in for cargo-mutants |
+| `test_boundary_mut.py` | host test of `boundary_mut.py`'s watch of a mutant's process tree (memory cap, time limit): `python3 tools/test_boundary_mut.py` |
 
 ## boundary_mut.py
 
@@ -34,6 +35,12 @@ python3 tools/boundary_mut.py run radio --features measurement --out boundary-m.
   `git checkout -- crates`.
 - A mutant that makes a test hang counts as killed: each crate's unmutated run sets the limit, ten
   times its time and at least 60 s.
+- A mutant whose cargo test process tree (cargo, rustc, the test binaries) goes above 4 GB resident
+  is killed too, as `killed: memory`, and counts as killed: a mutated bound can make a test loop
+  allocate without end (the 43 GB peak of the first S2 sweep). The run ends with its peak resident
+  size, the mutant it was seen at, and the mutants that hit the cap. One mutant runs at a time, so
+  an rgate job declares `--kind mutants --ram 6G`, with `CARGO_BUILD_JOBS=4` and
+  `RUST_TEST_THREADS=4`.
 - Test code is left alone: everything after a file's `#[cfg(test)]`, and `tests.rs` and `sim.rs`.
 - Run it before a release on the safety, radio, store, update and proto crates. Every survivor
   should then either have a test at the value, one below and one above, or a stated reason why
