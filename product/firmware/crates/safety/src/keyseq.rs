@@ -371,6 +371,10 @@ pub struct PinFacts {
     /// transmit status bits, that they are the transmit enable PROBABLE, in byte 0 PROBABLE; which
     /// bits of byte 0, unknown).
     pub fpga_tx_enable: Option<FpgaTxEnable>,
+    /// The bias settle time after the transmit bias is written, µs ([HIS] HIS 85 "Keying": not
+    /// known, a radio check; HIS-12). Part of the settle of A3.9a item 4, so of the key latency
+    /// (0088 item 4).
+    pub bias_settle_us: Option<u32>,
 }
 
 impl PinFacts {
@@ -381,7 +385,23 @@ impl PinFacts {
             && self.send.is_some()
             && matches!(self.fpga_tx_enable, Some(FpgaTxEnable { bits: Some(_), .. }))
             && matches!(self.chain_a_oe_per_key, Some(true))
+            && self.bias_settle_us.is_some()
     }
+}
+
+/// The settle step of A3.9a item 4 at a key, µs: `t_settle` (P-RF-2) from the T/R relay's change,
+/// and the bias settle time (HIS-12) from the bias written at the first step, whichever is longer
+/// (both start within the same sequence, the bias first). `None` while the bias settle time is
+/// unknown.
+pub fn key_settle_us(facts: &PinFacts, t: &crate::relays::Timing) -> Option<u64> {
+    facts.bias_settle_us.map(|b| (b as u64).max(t.t_settle_us as u64))
+}
+
+/// 0088 item 4: the bias settle time joins the key latency, so B10.5's bound holds with it:
+/// `t_rf_off` + the settle of [`key_settle_us`] at most 98.75 ms (`relays::KEY_LATENCY_BOUND_US`).
+/// False while the bias settle time is unknown.
+pub fn within_key_latency(facts: &PinFacts, t: &crate::relays::Timing) -> bool {
+    key_settle_us(facts, t).is_some_and(|s| t.t_rf_off_us() + s <= crate::relays::KEY_LATENCY_BOUND_US)
 }
 
 /// The facts of this build: what HIS 85 and HIS 80 give (his/next 4f058e5, gate review 12), the
@@ -400,6 +420,8 @@ pub const FACTS: PinFacts = PinFacts {
     rx_attenuator_tx: None,
     send: None,
     fpga_tx_enable: Some(FpgaTxEnable { frame_byte: 0, bits: None }),
+    // HIS 85 "Keying": not known (a radio check; HIS-12).
+    bias_settle_us: None,
 };
 
 /// What runs the steps on the board: the pin writes of each step, and the TX path check's pause
@@ -417,8 +439,11 @@ pub trait SeqActuator {
 /// Why a key sequence did not end with RF.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyStop {
-    /// A pin fact is missing: nothing moved, no pause was taken.
+    /// A pin fact is missing, or no relay timing is known: nothing moved, no pause was taken.
     FactsPending,
+    /// With the bias settle time, the key latency would exceed B10.5's bound (0088 item 4):
+    /// nothing moved, no pause was taken.
+    LatencyOver,
     /// The actuator stopped at this step; [`run_key`] has run the whole unkey sequence already,
     /// so every pin is back and the TX path check runs again.
     Step(KeyStep),
@@ -429,9 +454,17 @@ pub enum KeyStop {
 /// the whole unkey sequence before the answer (fw-m2's review of 8a65067, point 1), so no caller
 /// can leave pins out and the check paused by dropping the error; the unkey steps are safe from
 /// any point (RF off and RF gone are then at once).
-pub fn run_key(facts: &PinFacts, a: &mut impl SeqActuator) -> Result<(), KeyStop> {
+///
+/// `timing` is P-RF-2 and P-RF-3 as the relays hold them (`relays::Relays::timing`); without it,
+/// or with a key latency over B10.5's bound once the bias settle time joins it
+/// ([`within_key_latency`]), nothing at all either (M4 S2-4).
+pub fn run_key(facts: &PinFacts, timing: Option<&crate::relays::Timing>, a: &mut impl SeqActuator) -> Result<(), KeyStop> {
+    let Some(t) = timing else { return Err(KeyStop::FactsPending) };
     if !facts.complete() {
         return Err(KeyStop::FactsPending);
+    }
+    if !within_key_latency(facts, t) {
+        return Err(KeyStop::LatencyOver);
     }
     a.pins_out();
     for s in KEY_ORDER {
@@ -478,8 +511,14 @@ mod tests {
 
     /// Test values only, to run the sequencer: not HIS facts (the TX levels are unknown).
     fn known() -> PinFacts {
-        PinFacts { rx_attenuator_tx: Some(()), send: Some(SendLine::Fpga), fpga_tx_enable: Some(FpgaTxEnable { frame_byte: 0, bits: Some(0x01) }), chain_a_oe_per_key: Some(true), ..FACTS }
+        PinFacts { rx_attenuator_tx: Some(()), send: Some(SendLine::Fpga), fpga_tx_enable: Some(FpgaTxEnable { frame_byte: 0, bits: Some(0x01) }), chain_a_oe_per_key: Some(true), bias_settle_us: Some(5_000), ..FACTS }
     }
+
+    /// Simulated P-RF-2 and P-RF-3 (test values only): `t_settle` 10 ms, guard 20 ms.
+    fn timing(t_settle_us: u32, t_rf_off_us: u32) -> crate::relays::Timing {
+        crate::relays::Timing { t_settle_us, recommand_before_settled: false, rf_gone: crate::relays::RfGoneBy::Guard { t_rf_off_us } }
+    }
+    const T: Option<&crate::relays::Timing> = Some(&crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone: crate::relays::RfGoneBy::Guard { t_rf_off_us: 20_000 } });
 
     #[test]
     fn this_build_moves_nothing_while_his_question_1_is_open() {
@@ -487,7 +526,7 @@ mod tests {
         assert_eq!((FACTS.send, FACTS.rx_attenuator_tx), (None, None));
         assert_eq!(FACTS.fpga_tx_enable, Some(FpgaTxEnable { frame_byte: 0, bits: None }), "byte 0, its bits unknown (HIS 80)");
         let mut a = Rec::default();
-        assert_eq!(run_key(&FACTS, &mut a), Err(KeyStop::FactsPending));
+        assert_eq!(run_key(&FACTS, T, &mut a), Err(KeyStop::FactsPending));
         assert!(a.log.is_empty(), "no pause taken, no step run: {:?}", a.log);
         // Each missing fact alone stops it.
         assert_eq!(FACTS.chain_a_oe_per_key, None, "HIS question 3 open");
@@ -499,9 +538,10 @@ mod tests {
             PinFacts { fpga_tx_enable: Some(FpgaTxEnable { frame_byte: 0, bits: None }), ..known() },
             PinFacts { chain_a_oe_per_key: None, ..known() },
             PinFacts { chain_a_oe_per_key: Some(false), ..known() },
+            PinFacts { bias_settle_us: None, ..known() },
         ] {
             let mut a = Rec::default();
-            assert_eq!(run_key(&f, &mut a), Err(KeyStop::FactsPending));
+            assert_eq!(run_key(&f, T, &mut a), Err(KeyStop::FactsPending));
             assert!(a.log.is_empty());
         }
     }
@@ -509,7 +549,7 @@ mod tests {
     #[test]
     fn the_key_order_is_a3_9a_item_4_inside_the_pause() {
         let mut a = Rec::default();
-        assert_eq!(run_key(&known(), &mut a), Ok(()));
+        assert_eq!(run_key(&known(), T, &mut a), Ok(()));
         assert_eq!(a.log, ["pins_out", "BiasAndChainA", "TrAndRxAttenuator", "Settle", "Send", "RfDelay", "Rf"]);
         // Each step once.
         for s in KEY_ORDER {
@@ -526,7 +566,7 @@ mod tests {
         // sequence runs before the answer: every pin back, the check running again.
         for fail in KEY_ORDER {
             let mut a = Rec { fail_at: Some(fail), ..Default::default() };
-            assert_eq!(run_key(&known(), &mut a), Err(KeyStop::Step(fail)));
+            assert_eq!(run_key(&known(), T, &mut a), Err(KeyStop::Step(fail)));
             let at = KEY_ORDER.iter().position(|s| *s == fail).unwrap();
             let mut want: std::vec::Vec<std::string::String> = std::vec!["pins_out".into()];
             want.extend(KEY_ORDER[..=at].iter().map(|s| std::format!("{s:?}")));
@@ -712,6 +752,36 @@ mod tests {
         // A next key with no drive given writes 0 at its RF step.
         w.at_unkey();
         assert_eq!(w.before_rf(), 0);
+    }
+
+    #[test]
+    fn the_bias_settle_joins_the_key_latency_and_the_bound_holds_with_it_s2_4() {
+        // 0088 item 4, B10.5: t_rf_off + max(t_settle, bias settle) <= 98.75 ms.
+        assert_eq!(FACTS.bias_settle_us, None, "HIS-12 open");
+        assert_eq!(key_settle_us(&FACTS, &timing(10_000, 20_000)), None);
+        assert!(!within_key_latency(&FACTS, &timing(1, 1)), "unknown bias settle: never within");
+        let f = |b: u32| PinFacts { bias_settle_us: Some(b), ..known() };
+        // The longer of the two settles.
+        assert_eq!(key_settle_us(&f(5_000), &timing(10_000, 0)), Some(10_000));
+        assert_eq!(key_settle_us(&f(30_000), &timing(10_000, 0)), Some(30_000));
+        // The bound: at it, one below, one above, with the bias the longer and with t_settle.
+        let bound = crate::relays::KEY_LATENCY_BOUND_US as u32;
+        for (b, s) in [(40_000, 10_000), (10_000, 40_000)] {
+            let rf_off = bound - 40_000;
+            assert!(within_key_latency(&f(b), &timing(s, rf_off)));
+            assert!(within_key_latency(&f(b), &timing(s, rf_off - 1)));
+            assert!(!within_key_latency(&f(b), &timing(s, rf_off + 1)), "{b} {s}");
+        }
+        // A bias settle that pushes timing within B10.5 alone over the bound.
+        let t = timing(10_000, 80_000);
+        assert!(t.within_key_latency());
+        assert!(within_key_latency(&f(18_750), &t) && !within_key_latency(&f(18_751), &t));
+        // run_key: without a timing, or over the bound, nothing moves.
+        let mut a = Rec::default();
+        assert_eq!(run_key(&known(), None, &mut a), Err(KeyStop::FactsPending));
+        assert_eq!(run_key(&f(18_751), Some(&t), &mut a), Err(KeyStop::LatencyOver));
+        assert!(a.log.is_empty(), "{:?}", a.log);
+        assert_eq!(run_key(&f(18_750), Some(&t), &mut a), Ok(()));
     }
 
     #[test]

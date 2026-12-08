@@ -125,7 +125,13 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   `keyseq::drive_code` is the law from the drive level 0-255 to the 10-bit code (linear, the
   firmware's choice: P-PWR-1 is measured through it); `keyseq::DriveWriter` writes it only from
   the key sequence's RF step, each change while keyed, and 0 first at the unkey. The board has no
-  SPI2 PA DAC writer yet, so `BoardRf` takes the default `Keyer::drive_level`, which writes nothing.
+  SPI2 PA DAC writer yet, so `BoardRf` takes the default `Keyer::drive_level`, which writes nothing
+  (5c438dd).
+- S2-4: the bias settle time is a pin fact (`PinFacts::bias_settle_us`, `None`: HIS-12), and it
+  joins the key latency (0088 item 4): `keyseq::key_settle_us` is the longer of `t_settle` and the
+  bias settle, and `run_key` takes the relays' timing and refuses with nothing moved without it
+  (`FactsPending`) or when `t_rf_off` plus that settle is over 98.75 ms (`LatencyOver`).
+  `BoardRf::key` passes no timing yet.
 
 ### Management, store and update (M5)
 

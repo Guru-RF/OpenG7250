@@ -67,9 +67,10 @@ impl Keyer for BoardRf {
     fn key(&mut self, _permit: &KeyPermit<'_>) -> bool {
         // The A3.9a key sequence (M4 S2-2): run_key calls safe::pins_out() before it moves the
         // first TX-side pin. In this build it moves none: keyseq::FACTS is incomplete
-        // (FactsPending), and safe::KeySequence refuses every key step besides. Not keyed, the
-        // safe state is re-applied, as before.
-        let keyed = g7250_safety::keyseq::run_key(&g7250_safety::keyseq::FACTS, &mut safe::KeySequence).is_ok();
+        // (FactsPending), the board holds no relay timing to judge the key latency with (None:
+        // FactsPending too; M4 S2-4), and safe::KeySequence refuses every key step besides. Not
+        // keyed, the safe state is re-applied, as before.
+        let keyed = g7250_safety::keyseq::run_key(&g7250_safety::keyseq::FACTS, None, &mut safe::KeySequence).is_ok();
         if !keyed {
             safe::reassert();
         }
