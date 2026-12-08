@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 
-from .core import Ctx, Skip, test
+from .core import Ctx, Skip, is_model, test
 from .p2 import (ARM_MAGIC, PORT_DDC, PORT_DISC, PORT_REG, TX_ARM, TX_ARM_STATE, TX_STATE, Host, general,
                  need_record, need_token, parse_regs, regs, value, write_status)
 
@@ -28,13 +28,10 @@ SENSOR_VALID = 0x0307
 
 
 def sent_us(entries: list[dict], radio_port: int, host_port: int, packets: list[bytes]) -> list[int | None]:
-    """net.log send times (us) of the packets the host received from radio_port, by their 4-byte sequence number."""
-    by: dict[bytes, int] = {}
-    for e in entries:
-        if e.get("dir") == "from_radio" and e.get("radio_port") == radio_port and \
-                str(e.get("peer", "")).endswith(f":{host_port}"):
-            by.setdefault(bytes.fromhex(e.get("head", ""))[:4], e["t_us"])
-    return [by.get(d[:4]) for d in packets]
+    """net.log send times (us) of the packets the host received from radio_port, matched in order by their 4-byte
+    sequence number (t_a2.sends_in_order)."""
+    from .t_a2 import sends_in_order
+    return sends_in_order(entries, radio_port, host_port, packets)
 
 
 def clock(ctx):
@@ -94,7 +91,7 @@ def t_b9_01(ctx: Ctx):
         ts = status_times(ctx, "unkeyed", h, got, logged)
         if ts is not None:
             gaps = [b - a for a, b in zip(ts, ts[1:])]
-            tol = 0.001 if logged else 0.010
+            tol = 0.001 if logged and not is_model(ctx.endpoint) else 0.010  # the model: a host's scheduler
             ctx.check("unkeyed: every gap at most 50 ms", bool(gaps) and max(gaps) <= 0.050 + tol,
                       f"{len(ts)} packets, largest gap {max(gaps, default=0) * 1000:.2f} ms")
             span = ts[-1] - ts[0] if len(ts) > 1 else 0
@@ -112,7 +109,7 @@ def t_b9_01(ctx: Ctx):
                     if ts is not None and len(ts) > 1:
                         gaps = [b - a for a, b in zip(ts, ts[1:])]
                         span = ts[-1] - ts[0]
-                        if logged:
+                        if logged and not is_model(ctx.endpoint):
                             ctx.check("keyed: every gap at most 1 ms", max(gaps) <= 0.0011,
                                       f"{len(ts)} packets, largest gap {max(gaps) * 1000:.3f} ms")
                         else:

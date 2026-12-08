@@ -70,14 +70,27 @@ def netlog_copies(ctx, port: int) -> list[float] | None:
     return t
 
 
+def sends_in_order(entries: list[dict], radio_port: int, host_port: int, packets: list[bytes]) -> list[int | None]:
+    """net.log send times (us) of packets the host received from radio_port, in the order received: each takes the next
+    unused entry whose head (the first 16 bytes: the sequence number and what follows) is the packet's start. A port's
+    counter restarts with each session, so a sequence number alone comes back (a record and a token push both 0);
+    None for one not in the log."""
+    cand = [(e["t_us"], bytes.fromhex(e.get("head", ""))) for e in entries
+            if e.get("dir") == "from_radio" and e.get("radio_port") == radio_port
+            and str(e.get("peer", "")).endswith(f":{host_port}")]
+    out, k = [], 0
+    for d in packets:
+        j = next((j for j in range(k, len(cand)) if cand[j][1] and d[:len(cand[j][1])] == cand[j][1]), None)
+        out.append(None if j is None else cand[j][0])
+        if j is not None:
+            k = j + 1
+    return out
+
+
 def reg_send_us(entries: list[dict], host_port: int, seqs: list[bytes]) -> list[int | None]:
     """The emulated send times (us, net.log) of register packets from radio port 7250 to host port `host_port`,
-    matched by their 4-byte sequence number (the head's first bytes); None for one not in the log."""
-    by: dict[bytes, int] = {}
-    for e in entries:
-        if e.get("dir") == "from_radio" and e.get("radio_port") == PORT_REG and str(e.get("peer", "")).endswith(f":{host_port}"):
-            by.setdefault(bytes.fromhex(e.get("head", ""))[:4], e["t_us"])
-    return [by.get(s[:4]) for s in seqs]
+    matched in order by their 4-byte sequence number (sends_in_order); None for one not in the log."""
+    return sends_in_order(entries, PORT_REG, host_port, seqs)
 
 
 def send_times(ctx, label: str, answers: list[tuple[float, bytes]], host_port: int, logged: bool):
@@ -91,6 +104,8 @@ def send_times(ctx, label: str, answers: list[tuple[float, bytes]], host_port: i
             ctx.part(f"{label}: not judged, {us.count(None)} of {len(us)} answers not found in net.log")
             ctx.no_pass = True
             return None
+        if is_model(ctx.endpoint):  # the model's net.log: its own clock, but a host's scheduler behind it
+            return [u / 1e6 for u in us], "net.log send times, the model's clock"
         return [u / 1e6 for u in us], "net.log send times, emulated clock"
     if same_clock(ctx):
         return [t for t, _ in answers], "host receive times = radio clock"
@@ -102,7 +117,7 @@ def send_times(ctx, label: str, answers: list[tuple[float, bytes]], host_port: i
 def floor_of(basis: str, period_s: float) -> float:
     """The smallest gap that still meets 'at most once per period': 1 ms under it on the radio's send clock (a limiter
     tick), 10 % under it on the host's receive clock (delivery)."""
-    return period_s - 0.001 if basis.startswith("net.log") else period_s * 0.9
+    return period_s - 0.001 if basis.startswith("net.log") and "model" not in basis else period_s * 0.9
 
 
 def judge_spacing(ctx, label: str, answers: list[tuple[float, bytes]], host_port: int, logged: bool,

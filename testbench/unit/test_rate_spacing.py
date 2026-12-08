@@ -67,8 +67,34 @@ class B5_12(unittest.TestCase):
         without = seq(2)[:4] + struct.pack(">HI", 0x0001, 0)
         got = [(7250, with_ls, 0.5), (7250, without, 0.6), (1025, with_ls, 0.7)]
         self.assertEqual(B.link_answers(got), [(0.5, with_ls)])
-        ctx = judge("emulator", B.link_answers(got), [entry(1, 3_000)])
+        logged = dict(entry(1, 3_000), head=with_ls[:16].hex())  # net.log's head: the packet's first 16 bytes
+        ctx = judge("emulator", B.link_answers(got), [logged])
         self.assertEqual([c["ok"] for c in ctx.checks], [True])
+
+
+class InOrder(unittest.TestCase):
+    """A register counter restarts with each session: a sequence number can come back; packets take entries in order."""
+
+    def test_a_repeated_number_takes_the_next_entry(self):
+        log = [entry(0, 100), entry(1, 200), entry(0, 1_300_000), entry(0, 2_400_000)]
+        got = t_a2.reg_send_us(log, PORT, [seq(0), seq(0), seq(0)])
+        self.assertEqual(got, [100, 1_300_000, 2_400_000])
+
+    def test_the_head_tells_two_packets_with_one_number_apart(self):
+        # a session's first register packet is number 0 whether it holds the record or a token push
+        rec = (0).to_bytes(4, "big") + bytes.fromhex("0000473732350001")
+        tok = (0).to_bytes(4, "big") + bytes.fromhex("0200deadbeef0202")
+        e = lambda d, t: {"dir": "from_radio", "radio_port": 7250, "peer": f"10.0.0.2:{PORT}", "t_us": t, "head": d.hex()}
+        log = [e(rec, 100), e(tok, 500_000), e(rec, 1_200_000)]
+        self.assertEqual(t_a2.reg_send_us(log, PORT, [rec + b"x", rec + b"y"]), [100, 1_200_000])
+
+    def test_a_packet_not_in_the_log_takes_nothing(self):
+        log = [entry(0, 100), entry(2, 300)]
+        self.assertEqual(t_a2.reg_send_us(log, PORT, [seq(0), seq(1), seq(2)]), [100, None, 300])
+
+    def test_the_model_basis_is_loose(self):
+        self.assertAlmostEqual(t_a2.floor_of("net.log send times, the model's clock", 1.0), 0.9)
+        self.assertAlmostEqual(t_a2.floor_of("net.log send times, emulated clock", 1.0), 0.999)
 
 
 if __name__ == "__main__":
