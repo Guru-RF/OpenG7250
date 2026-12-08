@@ -254,6 +254,10 @@ g7250-fw-m2's `.work/reports/review-m3-txpath-4ba0a84.md`) found no blocker. F1 
   reading is its own fault, SENSOR_IMPLAUSIBLE, from the plausibility check (Table A3-2). With a
   reading at or above `P_rf_off`, `t_reset_wait` after the unkey `UnkeyPoll::AtBound` is told
   once, the board raises RF_NOT_KEYED (A3.9a item 1a) and the run waits on (HIS 85).
+  K2: the 0x01 builder takes a change only once its frame is on the bus (`rx.rs`: receive and
+  key frames), and RF off reports its result (`SeqActuator::rf_off`); a failed RF off while RF was
+  on raises INTERNAL_ERROR ("rf_off") and the run retries it at each pass, moving nothing else
+  until it succeeds (no T/R move with the FPGA's transmit enable on); the wait counts from then.
 - **N1.** The vendored embassy `blocking_write` already spins on TXC with no limit, inside the
   `free()` of `pa_dac.rs` and `spi1.rs`, so their 100 000-step bound never acts: a stuck TXC hangs
   with interrupts off until the IWDG resets the board (then PB14 floats high by the DAC's pull-up

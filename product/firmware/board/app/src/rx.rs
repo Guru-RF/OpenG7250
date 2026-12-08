@@ -115,17 +115,21 @@ fn write_config(permit: &g7250_safety::fpga_gate::BusPermit, f: &[u8; 24]) -> bo
 /// `FpgaTxEnable` (S2 item 4).
 pub fn key_frame(tx_on: bool) -> bool {
     let Some(permit) = g7250_safety::fpga_gate::permit() else { return false };
-    let frame = CONFIG.lock(|c| {
+    // The builder takes the change only once its frame is on the bus (fw-m2's K2), so after a
+    // failed RF off it still holds the transmit bits, as the FPGA does.
+    CONFIG.lock(|c| {
         let mut b = c.get();
-        let f = if tx_on {
+        let frame = if tx_on {
             g7250_safety::keyseq::FACTS.fpga_tx_enable.and_then(|en| b.tx_enable(&permit, en).ok())
         } else {
             b.tx_disable(&permit)
         };
-        c.set(b);
-        f
-    });
-    g7250_safety::keyseq::write_key_frame(&mut KeyBus { permit: &permit, per_drdy: 0 }, frame)
+        let ok = g7250_safety::keyseq::write_key_frame(&mut KeyBus { permit: &permit, per_drdy: 0 }, frame);
+        if ok {
+            c.set(b);
+        }
+        ok
+    })
 }
 
 /// The bus and the reader for a key step's 0x01 write.
@@ -159,15 +163,16 @@ pub struct Board<'a> {
 
 impl g7250_radio::ddc::RxBoard for Board<'_> {
     fn write_frame(&mut self, w: g7250_radio::ddc::Setup) -> bool {
-        let Some(f) = CONFIG.lock(|c| {
+        // The builder takes the new frame only once it is on the bus (fw-m2's K2).
+        CONFIG.lock(|c| {
             let mut b = c.get();
-            let f = b.receive(self.permit, self.cal, w.ksps, w.word);
-            c.set(b);
-            f
-        }) else {
-            return false;
-        };
-        write_config(self.permit, &f)
+            let Some(f) = b.receive(self.permit, self.cal, w.ksps, w.word) else { return false };
+            let ok = write_config(self.permit, &f);
+            if ok {
+                c.set(b);
+            }
+            ok
+        })
     }
 
     fn reader_start(&mut self, per_drdy: usize) {

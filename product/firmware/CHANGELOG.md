@@ -220,6 +220,9 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
 - In threshold mode the unkey's wait for RF gone ends with no reading `t_rf_off` after the unkey
   (spec 7421728), and with a reading at or above `P_rf_off` until `t_reset_wait` it raises
   RF_NOT_KEYED and waits on; nothing moves back to receive while RF is present (fw-m2's K3).
+- The 0x01 builder takes a change only once its frame is on the bus; an RF off that does not reach
+  the FPGA while RF was on raises INTERNAL_ERROR ("internal error rf_off") and is tried again at
+  each pass, nothing else moving until it succeeds (fw-m2's K2). Unreachable today.
 - Gate review 18 (HIS 85 "SPI2", S1): PB14 low is the safe state's first step, before the output
   enables PA10 and PH10; the reset plan applies port B first.
 

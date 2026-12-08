@@ -162,12 +162,16 @@ impl g7250_safety::keyseq::SeqActuator for BoardSequence {
                 // sequence (pins_back), and every output then reads VrefL.
                 let _ = pa_dac::write_drive(code);
             }
-            // RF off at the FPGA, after the drive (F3; HIS 85: the drive goes first): the
-            // transmit bits off through the one 0x01 builder, the DDC0 reader paused around it
-            // (rx::key_frame; I2). Refused in this build: no bus permit (the gate is closed).
-            let _ = rx::key_frame(false);
         }
         safe::KeySequence.unkey_step(s);
+    }
+    fn rf_off(&mut self) -> bool {
+        // The drive to 0 first (HIS 85), then RF off at the FPGA: the transmit bits off through
+        // the one 0x01 builder, the DDC0 reader paused around it (rx::key_frame; I2; F3), with
+        // its result (K2). Refused in this build: no bus permit (the gate is closed); every unkey
+        // here follows no RF step, so the result changes nothing.
+        self.unkey_step(g7250_safety::keyseq::UnkeyStep::RfOff);
+        rx::key_frame(false)
     }
 }
 
@@ -180,7 +184,11 @@ impl RfActuator for BoardRf {
         // last unkey (every unkey in this build) the whole sequence runs at once, as before.
         let rf_was_on = drive_writer(|w| w.rf_reached());
         let timing = cortex_m::interrupt::free(|cs| KEY_TIMING.borrow(cs).get());
-        unkey_run(|u| u.start(&mut BoardSequence, Instant::now().as_micros(), timing.as_ref(), rf_was_on));
+        // RF off that did not reach the FPGA while RF was on: INTERNAL_ERROR, and the run tries it
+        // again at each pass, moving nothing else until it succeeds (fw-m2's K2).
+        if !unkey_run(|u| u.start(&mut BoardSequence, Instant::now().as_micros(), timing.as_ref(), rf_was_on)) {
+            fault::raise_internal(g7250_safety::fault::internal::RF_OFF);
+        }
     }
 }
 

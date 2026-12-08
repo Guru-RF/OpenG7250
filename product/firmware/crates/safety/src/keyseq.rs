@@ -517,6 +517,12 @@ pub trait SeqActuator {
     /// One key step; `false` stops the sequence (then the caller unkeys).
     fn key_step(&mut self, s: KeyStep) -> bool;
     fn unkey_step(&mut self, s: UnkeyStep);
+    /// The `RfOff` step with its result: false if RF off did not reach the FPGA (fw-m2's K2). By
+    /// default the step, taken as done.
+    fn rf_off(&mut self) -> bool {
+        self.unkey_step(UnkeyStep::RfOff);
+        true
+    }
 }
 
 /// Why a key sequence did not end with RF.
@@ -581,6 +587,9 @@ pub struct UnkeyRun {
     gone: Option<crate::relays::RfGoneBy>,
     /// The bound was reported (once).
     bound_told: bool,
+    /// RF off failed while RF was on: it is tried again at each pass, and nothing else moves
+    /// until it succeeds (fw-m2's K2: no T/R move with the FPGA's transmit enable still on).
+    rf_off_failed: bool,
 }
 
 /// What a pass of [`UnkeyRun::poll`] found.
@@ -598,7 +607,7 @@ pub enum UnkeyPoll {
 
 impl UnkeyRun {
     pub const fn new() -> Self {
-        Self { since_us: None, gone: None, bound_told: false }
+        Self { since_us: None, gone: None, bound_told: false, rf_off_failed: false }
     }
 
     /// An unkey is waiting for RF to be gone.
@@ -608,18 +617,24 @@ impl UnkeyRun {
 
     /// The unkey at `now_us`: RF off now, the rest at once or once RF is gone. `rf_was_on`: the key
     /// sequence reached its RF step since the last unkey. Nothing new while one is pending (a
-    /// fault entry during the wait unkeys again: the wait goes on as it was).
-    pub fn start(&mut self, a: &mut impl SeqActuator, now_us: u64, timing: Option<&crate::relays::Timing>, rf_was_on: bool) {
+    /// fault entry during the wait unkeys again: the wait goes on as it was). False when RF off
+    /// failed while RF was on (the board raises INTERNAL_ERROR; fw-m2's K2): the run then tries RF
+    /// off again at each pass and moves nothing else until it succeeds; its wait for RF gone
+    /// counts from that success. Without RF on, a failed RF off changes nothing (no transmit bits
+    /// were set).
+    pub fn start(&mut self, a: &mut impl SeqActuator, now_us: u64, timing: Option<&crate::relays::Timing>, rf_was_on: bool) -> bool {
         if self.pending() {
-            return;
+            return true;
         }
-        a.unkey_step(UnkeyStep::RfOff);
+        let off = a.rf_off();
         if !rf_was_on {
             self.finish(a);
-            return;
+            return true;
         }
         self.since_us = Some(now_us);
         self.gone = Some(timing.map_or(crate::relays::RfGoneBy::Guard { t_rf_off_us: crate::relays::T_RESET_WAIT_US as u32 }, |t| t.rf_gone));
+        self.rf_off_failed = !off;
+        off
     }
 
     /// A pass at `now_us` with the forward power `fwd_mw` of the last sample. In threshold mode RF
@@ -629,7 +644,15 @@ impl UnkeyRun {
     /// `P_rf_off` until `t_reset_wait`, [`UnkeyPoll::AtBound`] is told once and the run waits on
     /// (fw-m2's K3).
     pub fn poll(&mut self, a: &mut impl SeqActuator, now_us: u64, fwd_mw: Option<u32>) -> UnkeyPoll {
-        let (Some(t0), Some(g)) = (self.since_us, self.gone) else { return UnkeyPoll::Waiting };
+        let (Some(mut t0), Some(g)) = (self.since_us, self.gone) else { return UnkeyPoll::Waiting };
+        if self.rf_off_failed {
+            if !a.rf_off() {
+                return UnkeyPoll::Waiting;
+            }
+            self.rf_off_failed = false;
+            self.since_us = Some(now_us);
+            t0 = now_us;
+        }
         let gone = match g {
             crate::relays::RfGoneBy::Guard { t_rf_off_us } => now_us >= t0 + t_rf_off_us as u64,
             crate::relays::RfGoneBy::Threshold { p_rf_off_mw, t_rf_off_us } => match fwd_mw {
@@ -794,6 +817,58 @@ mod tests {
         assert_eq!(u.poll(&mut a, crate::relays::T_RESET_WAIT_US - 1, None), UnkeyPoll::Waiting);
         assert_eq!(u.poll(&mut a, crate::relays::T_RESET_WAIT_US, None), UnkeyPoll::Ended);
         assert_eq!(a.log[1..], REST);
+    }
+
+    /// An actuator whose RF off fails `fails` times.
+    #[derive(Default)]
+    struct FailOff {
+        seq: RecSeq,
+        fails: u32,
+    }
+
+    impl SeqActuator for FailOff {
+        fn pins_out(&mut self) {
+            self.seq.pins_out();
+        }
+        fn pins_back(&mut self) {
+            self.seq.pins_back();
+        }
+        fn key_step(&mut self, s: KeyStep) -> bool {
+            self.seq.key_step(s)
+        }
+        fn unkey_step(&mut self, s: UnkeyStep) {
+            self.seq.unkey_step(s);
+        }
+        fn rf_off(&mut self) -> bool {
+            self.seq.unkey_step(UnkeyStep::RfOff);
+            if self.fails > 0 {
+                self.fails -= 1;
+                return false;
+            }
+            true
+        }
+    }
+
+    #[test]
+    fn a_failed_rf_off_while_rf_was_on_blocks_the_rest_until_it_succeeds_k2() {
+        let guard = crate::relays::Timing { t_settle_us: 10_000, recommand_before_settled: false, rf_gone: crate::relays::RfGoneBy::Guard { t_rf_off_us: 20_000 } };
+        let mut a = FailOff { fails: 2, ..Default::default() };
+        let mut u = UnkeyRun::new();
+        assert!(!u.start(&mut a, 0, Some(&guard), true), "told: the board raises INTERNAL_ERROR");
+        // Past t_rf_off, but RF off has not reached the FPGA: tried again, nothing else moves.
+        assert_eq!(u.poll(&mut a, 50_000, None), UnkeyPoll::Waiting);
+        assert_eq!(a.seq.log, ["RfOff", "RfOff"]);
+        // It succeeds at 60 ms: the wait for RF gone counts from there.
+        assert_eq!(u.poll(&mut a, 60_000, None), UnkeyPoll::Waiting);
+        assert_eq!(u.poll(&mut a, 79_999, None), UnkeyPoll::Waiting);
+        assert_eq!(a.seq.log, ["RfOff", "RfOff", "RfOff"]);
+        assert_eq!(u.poll(&mut a, 80_000, None), UnkeyPoll::Ended);
+        assert_eq!(a.seq.log[3..], REST);
+        // Without RF on, a failed RF off changes nothing: the whole sequence at once.
+        let mut a = FailOff { fails: 1, ..Default::default() };
+        let mut u = UnkeyRun::new();
+        assert!(u.start(&mut a, 0, Some(&guard), false));
+        assert_eq!(a.seq.log[1..], REST);
     }
 
     #[test]
