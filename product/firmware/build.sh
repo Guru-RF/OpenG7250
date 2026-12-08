@@ -5,6 +5,8 @@
 #   out/g7250-app-a.elf     application linked for slot A, 0x08040000 (with symbols)
 #   out/g7250-app-b.elf     application linked for slot B, 0x08080000 (with symbols)
 #   out/g7250.elf           boot stage + slot A in one file, for a single-file loader (0034)
+#   out/g7250-first-install.bin  boot stage, 0xFF to 0x08040000, slot A: the first install's flat
+#                           file (0028 Decision 1); not proven on the radio (an F1 question)
 #   out/*.bin               flat sealed images; out/SHA256SUMS
 #   out/size.txt            flash and RAM per image against the budget (board/check-size.py)
 #   out/BUILD.txt           how this image was built and how to rebuild it bit for bit
@@ -136,6 +138,11 @@ $tool check boot "$out/g7250-boot.elf"
 $tool check app-a "$out/g7250-app-a.elf"
 $tool check app-b "$out/g7250-app-b.elf"
 $tool merge "$out/g7250.elf" "$out/g7250-boot.elf" "$out/g7250-app-a.elf"
+# The first-install file (0028 Decision 1): boot stage from 0x08020000, 0xFF to 0x08040000,
+# then slot A, in the factory image's layout ([HIS] HIS 15). Not proven on the radio: whether the
+# vendor path takes this form is an F1 question. On no radio without ON8ST's go at the first
+# install (BUILD.txt says so).
+$tool first-install "$out/g7250-first-install.bin" "$out/g7250-boot.bin" "$out/g7250-app-a.bin"
 # Update packages, one per slot (A1.8; 0043): Table M-4 header, then the sealed image.
 # Named g7250-<version>-slot-<a|b>.g7pk (0071); out/ starts empty, so no earlier one is left.
 $tool package app-a "$out/g7250-app-a.bin" "$out"
@@ -247,7 +254,7 @@ echo "== flash and RAM per image against the budget"
 cat "$out/size.txt"
 
 echo "== no test-build text in a product image"
-for f in "$out/g7250.elf" "$out/g7250-boot.bin" "$out/g7250-app-a.bin" "$out/g7250-app-b.bin" "$out"/*.g7pk; do
+for f in "$out/g7250.elf" "$out/g7250-first-install.bin" "$out/g7250-boot.bin" "$out/g7250-app-a.bin" "$out/g7250-app-b.bin" "$out"/*.g7pk; do
   if grep -a -q "app: TEST" "$f"; then
     echo "$f: holds test-build text (app: TEST)" >&2
     exit 1
@@ -285,6 +292,11 @@ G7250_PKG_DIR="$out" cargo test --quiet -p g7250-update --test built_packages
   echo "To rebuild and compare: check out $G7250_REV, run product/firmware/build.sh --repro on a clean"
   echo "tree, and compare out/SHA256SUMS with this folder's. A --repro build of the same commit"
   echo "gives the same sums on any builder (README \"Build\")."
+  echo
+  echo "g7250-first-install.bin: the boot stage from 0x08020000, 0xFF to 0x08040000, then slot A"
+  echo "(0028 Decision 1, the first install through the vendor path). NOT PROVEN ON THE RADIO: whether"
+  echo "the vendor path takes this form is an F1 question. It goes on no radio without ON8ST's go at"
+  echo "the first install. For the emulator and the bench."
 } > "$out/BUILD.txt"
 # A release folder never carries the measurement marker (T-A1-104, T-A1-106; out-measurement/ does).
 if grep -q "measurement_build" "$out/BUILD.txt"; then
