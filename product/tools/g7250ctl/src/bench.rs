@@ -255,19 +255,15 @@ fn run_command(client: &mut Client, to: SocketAddr, code: u16, payload: &[u8], s
         Err(f) => return rep.failed(&f),
     };
     // CHANGE_SECRET: the new secret masked with the old one and this challenge (A1.10).
-    let masked;
-    let (payload, end_with) = match (Command::from_u16(code), new_secret) {
-        (Some(Command::ChangeSecret), Some(new)) => {
-            masked = auth::change_secret_mask(secret.bytes(), &ch, new.bytes());
-            (&masked[..], new)
-        }
-        (Some(Command::ChangeSecret), None) => {
-            rep.error = Some("CHANGE_SECRET needs --new-secret-file".into());
-            rep.exit = exit::USAGE;
-            return;
-        }
-        _ => (payload, secret),
-    };
+    let change = Command::from_u16(code) == Some(Command::ChangeSecret);
+    if change && new_secret.is_none() {
+        rep.error = Some("CHANGE_SECRET needs --new-secret-file".into());
+        rep.exit = exit::USAGE;
+        return;
+    }
+    let masked = new_secret.filter(|_| change).map(|new| auth::change_secret_mask(secret.bytes(), &ch, new.bytes()));
+    let payload = masked.as_ref().map_or(payload, |m| &m[..]);
+    let end_with = new_secret.filter(|_| change).unwrap_or(secret);
     match client.request_code(to, code, payload, Some((secret.bytes(), &ch)), sends) {
         Ok(a) => {
             rep.status = Some(a.status_code);
@@ -307,15 +303,15 @@ pub fn refused(reason: &str, detail: String) -> Report {
 
 /// Every package file read and checked, before anything is sent; the first that fails is
 /// refused with its word.
-pub fn load_packages(paths: &[std::path::PathBuf]) -> Result<Vec<PackageFile>, Report> {
+pub fn load_packages(paths: &[std::path::PathBuf]) -> Result<Vec<PackageFile>, Box<Report>> {
     let mut out = Vec::new();
     for p in paths {
         let name = p.display().to_string();
-        let bytes = std::fs::read(p).map_err(|e| refused(UNREADABLE, format!("{name}: {e}")))?;
+        let bytes = std::fs::read(p).map_err(|e| Box::new(refused(UNREADABLE, format!("{name}: {e}"))))?;
         if let Err(e) = mgmt_host::parse_package_file(&bytes) {
-            return Err(refused(package_word(e), format!("{name}: refused, nothing sent: {}", update::package_error(e))));
+            return Err(Box::new(refused(package_word(e), format!("{name}: refused, nothing sent: {}", update::package_error(e)))));
         }
-        out.push(PackageFile::from_bytes(&name, bytes).map_err(|d| refused("package", d))?);
+        out.push(PackageFile::from_bytes(&name, bytes).map_err(|d| Box::new(refused("package", d)))?);
     }
     Ok(out)
 }

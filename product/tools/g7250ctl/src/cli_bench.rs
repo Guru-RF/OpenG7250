@@ -70,7 +70,7 @@ fn report(policy: g7250ctl::transport::Policy, a: &BenchArgs) -> Result<Report, 
         // Every file is checked before anything is sent (Annex M "Package file"; 0071).
         let files = match bench::load_packages(&a.packages) {
             Ok(f) => f,
-            Err(r) => return Ok(r),
+            Err(r) => return Ok(*r),
         };
         let s = a.secret.load()?;
         let (mut c, to) = open(policy, &a.addr)?;
