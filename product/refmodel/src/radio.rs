@@ -2596,6 +2596,7 @@ impl Radio {
         let before_ddc = self.ddc0_reason();
         match kind {
             CcKind::General => {
+                let ts_before = self.tx_state_word();
                 let first = !self.session.as_ref().unwrap().record_sent;
                 let s = self.session.as_mut().unwrap();
                 let g = General { raw: d.to_vec() };
@@ -2610,8 +2611,14 @@ impl Radio {
                     self.send_unasked_record(out);
                 }
                 let pa_now = self.session.as_ref().unwrap().s.general.as_ref().unwrap().pa_enable();
+                let keyed = self.tx.keyed;
                 if pa_was && !pa_now {
                     self.unkey(unkey::PA_DISABLED, out);
+                }
+                // Table B8-2: TX_STATE on every change; PA enable is its bit 4 (pushed by the unkey where it keyed)
+                let ts = self.tx_state_word();
+                if ts != ts_before && !(keyed && pa_was && !pa_now) {
+                    self.push(&[(reg::TX_STATE, ts)], out);
                 }
                 let w = self.watchdog_state();
                 self.push(&[(reg::WATCHDOG_STATE, w)], out);

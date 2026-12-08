@@ -742,3 +742,20 @@ fn rx_signal_counter_b11_7() {
     }
     assert_eq!(steps_seen, vec![2, 4], "192 ksps, then 96 ksps");
 }
+
+/// Table B8-2: TX_STATE is pushed on every change; PA enable (General byte 58 bit [0]) is its bit 4, so setting and
+/// clearing it while unkeyed pushes TX_STATE (T-B8-01).
+#[test]
+fn tx_state_pushed_on_pa_enable_b8_2() {
+    let mut r = Radio::new(Config::default(), 0);
+    let a = host(50002);
+    let mut out = r.on_datagram(0, &rx(a, port::DISCOVERY, &general(true, false)));
+    out.extend(r.on_datagram(0, &rx(a, port::DDC_SPECIFIC, &ddc(192))));
+    out.extend(r.on_datagram(0, &rx(a, port::HIGH_PRIORITY, &hp(true, false, 14.1e6))));
+    let on = r.on_datagram(10 * MS, &rx(a, port::DISCOVERY, &general(true, true)));
+    assert_eq!(find(&on, reg::TX_STATE).map(|w| w >> 4 & 1), Some(0), "PA enable set: TX_STATE pushed, bit 4 = 0");
+    let off = r.on_datagram(20 * MS, &rx(a, port::DISCOVERY, &general(true, false)));
+    assert_eq!(find(&off, reg::TX_STATE).map(|w| w >> 4 & 1), Some(1), "PA enable cleared: TX_STATE pushed, bit 4 = 1");
+    let same = r.on_datagram(30 * MS, &rx(a, port::DISCOVERY, &general(true, false)));
+    assert_eq!(find(&same, reg::TX_STATE), None, "no change, no push");
+}
