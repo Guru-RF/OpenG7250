@@ -252,7 +252,7 @@ struct Report {
     hp_last: Option<HpStatus>,
     ddc: u32,
     samples: u64,
-    ddc_gaps: u32,
+    ddc_seq: g7250ctl::p2::ddcseq::Tracker,
     other: u32,
     /// `status_fill` of the record (B4.8); `None` if it could not be read.
     fill: Option<u32>,
@@ -266,7 +266,9 @@ impl Report {
                 .raw("hp_status_packets", self.hp)
                 .raw("ddc_packets", self.ddc)
                 .raw("ddc_samples", self.samples)
-                .raw("ddc_sequence_gaps", self.ddc_gaps)
+                .raw("ddc_sequence_gaps", self.ddc_seq.gaps)
+                .raw("ddc_packets_lost", self.ddc_seq.lost)
+                .raw("ddc_overrun_flags", self.ddc_seq.overrun_flags)
                 .raw("other_packets", self.other);
             if let Some(h) = self.hp_last {
                 // A field the firmware does not fill (B4.8 status_fill) is null, not 0.
@@ -296,7 +298,7 @@ impl Report {
                 w(h.adc0_max, 4)
             );
         }
-        println!("DDC0 packets       {} ({} samples, {} sequence gaps)", self.ddc, self.samples, self.ddc_gaps);
+        println!("DDC0 packets       {} ({} samples, {})", self.ddc, self.samples, self.ddc_seq.text());
         if self.other > 0 {
             println!("other packets      {}", self.other);
         }
@@ -315,7 +317,6 @@ fn session_run(s: &mut Session, seconds: f64, rate: Option<u16>, freq: u64, trac
     let t0 = Instant::now();
     s.start(Setup { hw_timer: true, ddc0_rate: rate, ddc0_hz: freq })?;
     let mut rep = Report::default();
-    let mut next_seq: Option<u32> = None;
     let end = Instant::now() + Duration::from_secs_f64(seconds.max(0.0));
     s.pump(end, &mut |i| match i {
         Incoming::Registers(pairs) => {
@@ -329,14 +330,12 @@ fn session_run(s: &mut Session, seconds: f64, rate: Option<u16>, freq: u64, trac
         Incoming::HpStatus(h) => {
             rep.hp += 1;
             rep.hp_last = Some(*h);
+            rep.ddc_seq.status(h);
         }
         Incoming::Ddc(d) => {
             rep.ddc += 1;
             rep.samples += d.samples.len() as u64;
-            if next_seq.is_some_and(|n| n != d.seq) {
-                rep.ddc_gaps += 1;
-            }
-            next_seq = Some(d.seq.wrapping_add(1));
+            rep.ddc_seq.ddc(d.seq);
         }
         Incoming::Other { .. } => rep.other += 1,
     })?;

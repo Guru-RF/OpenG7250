@@ -866,15 +866,25 @@ fn rx_measure(policy: Policy, target: &Target, params: &rx::Params, a: &RxArgs) 
                     Err(mpsc::TryRecvError::Disconnected) => return Err((exit::USAGE, "input ended before the run".into())),
                 }
             }
-            let mut buf: Vec<(i32, i32)> = Vec::with_capacity(a.samples);
+            // Contiguous samples only: a sequence skip (B11.7) starts the block again.
+            let mut block = g7250ctl::p2::ddcseq::Block::new(a.samples);
             let end = std::time::Instant::now() + Duration::from_secs_f64(a.samples as f64 / (r.ksps as f64 * 1e3) + 3.0);
-            while buf.len() < a.samples && std::time::Instant::now() < end {
+            while !block.full() && std::time::Instant::now() < end {
                 s.pump((std::time::Instant::now() + Duration::from_millis(100)).min(end), &mut |i| match i {
-                    Incoming::Ddc(d) => buf.extend(&d.samples),
-                    other => watch(&mut rf, other),
+                    Incoming::Ddc(d) => block.ddc(d),
+                    other => {
+                        if let Incoming::HpStatus(h) = other {
+                            block.status(h);
+                        }
+                        watch(&mut rf, other)
+                    }
                 })
                 .map_err(io)?;
             }
+            if block.tracker.gaps > 0 || block.tracker.overrun_flags > 0 {
+                eprintln!("  {} ksps: {}", r.ksps, block.tracker.text());
+            }
+            let buf = block.samples;
             let t = spectrum::strongest_tone(&buf, r.ksps as f64 * 1e3, 50.0)
                 .ok_or((exit::NO_REPLY, format!("{} ksps: {} samples received, too few to analyse", r.ksps, buf.len())))?;
             eprintln!("  tone at {:+.1} Hz, {:.2} dBFS, image {:.1} dB down", t.offset_hz, t.level_dbfs, t.image_db);

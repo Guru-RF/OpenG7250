@@ -20,6 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::capture::{self, OVERLOAD_FILL_BIT, WORD_FILL_BIT};
 use super::spectrum::{self, Tone, FULL_SCALE};
+use crate::p2::ddcseq::Block;
 use crate::p2::regs;
 use crate::p2::session::{Incoming, Session};
 
@@ -71,6 +72,8 @@ pub struct Capture {
     pub samples: Vec<(i32, i32)>,
     /// DDC0 packets missing between the first and the last one received (sequence gaps).
     pub lost: u64,
+    /// High Priority status packets with byte 30 bit 0 (a DDC FIFO overrun, B11.7) in the window.
+    pub overrun_flags: u64,
     /// The largest `adc0_max` word of the High Priority status in the window, if it is filled.
     pub adc0_max: Option<u16>,
     /// High Priority status packets with the ADC0 overload bit, if it is filled.
@@ -254,29 +257,26 @@ pub fn missing(last: u32, seq: u32) -> u64 {
     if d == 0 || d > u32::MAX / 2 { 0 } else { (d - 1) as u64 }
 }
 
-/// Collect `n` DDC0 samples, or what comes before `limit`; the High Priority status gives the
-/// ADC0 maximum and overloads, as far as the record's `status_fill` says they are filled.
+/// Collect `n` contiguous DDC0 samples, or what comes before `limit`; a sequence skip (an
+/// overrun, or samples the radio discarded at a retune or rate change, B11.7) starts the block
+/// again, so no block spans a gap. The High Priority status gives the ADC0 maximum and
+/// overloads, as far as the record's `status_fill` says they are filled, and the overrun flags.
 pub fn capture_ddc(s: &mut Session, n: usize, limit: Duration, fill: Option<u32>) -> io::Result<Capture> {
-    let mut c = Capture { samples: Vec::with_capacity(n), ..Default::default() };
+    let mut b = Block::new(n);
     let (mut max, mut over) = (0u16, 0u32);
-    let mut last_seq: Option<u32> = None;
     let end = Instant::now() + limit;
-    while c.samples.len() < n && Instant::now() < end {
+    while !b.full() && Instant::now() < end {
         s.pump((Instant::now() + Duration::from_millis(50)).min(end), &mut |i| match i {
-            Incoming::Ddc(d) if c.samples.len() < n => {
-                if let Some(l) = last_seq {
-                    c.lost += missing(l, d.seq);
-                }
-                last_seq = Some(d.seq);
-                c.samples.extend(d.samples.iter().take(n - c.samples.len()));
-            }
+            Incoming::Ddc(d) => b.ddc(d),
             Incoming::HpStatus(h) => {
+                b.status(h);
                 max = max.max(h.adc0_max);
                 over += h.adc0_overload as u32;
             }
             _ => {}
         })?;
     }
+    let mut c = Capture { lost: b.tracker.lost, overrun_flags: b.tracker.overrun_flags, samples: b.samples, ..Default::default() };
     let filled = |bit: u32| fill.is_none_or(|f| f >> bit & 1 == 1);
     c.adc0_max = filled(WORD_FILL_BIT[4]).then_some(max);
     c.overloads = filled(OVERLOAD_FILL_BIT).then_some(over);
@@ -343,10 +343,11 @@ pub fn log_points(s: &mut Session, lines: &Receiver<String>, plan: &Plan, out: &
                 std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?.write_all(iq_file(&row, &c.samples).as_bytes())?;
             }
             say(&format!(
-                "{} {k} ksps: {} samples, {} lost; tone {}; noise {}\n",
+                "{} {k} ksps: {} samples, {} lost{}; tone {}; noise {}\n",
                 p.label,
                 row.n,
                 row.lost,
+                if c.overrun_flags > 0 { format!(", {} overrun flags (byte 30 bit 0)", c.overrun_flags) } else { String::new() },
                 row.a.tone.map(|t| format!("{:+.1} Hz {:.2} dBFS", t.offset_hz, t.level_dbfs)).unwrap_or("-".into()),
                 row.a.noise_dbfs_hz.map(|v| format!("{v:.1} dBFS/Hz")).unwrap_or("-".into()),
             ));
