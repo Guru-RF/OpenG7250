@@ -172,10 +172,12 @@ fn code_lines() -> Vec<(PathBuf, String)> {
 fn only_the_key_path_calls_the_rf_hooks() {
     // docs/tx-lock-audit.md: Keyer::key needs a KeyPermit, but cw_element, atu_step, atu_result
     // and atu_recall do not; they are called only by g7250_safety::keypath, between a successful
-    // key and the unkey (atu_recall at the key, after the permit). Any other caller would bypass
+    // key and the unkey (atu_recall at the key, after the permit). drive_level (M4 S2-3) is given
+    // just before a key, after the permit, and at every keyed pass; relay_state (S2-5) when the
+    // key path commands the relays; key_timing (S2-4) just before a key, after the permit; unkey_poll (F3) at every pass. Any other caller would bypass
     // the key path. Every method of the Keyer trait is in the list, so a new hook cannot go
     // unscanned (fw-m2's audit of bc2f62f, A5).
-    const HOOKS: &[&str] = &["key", "cw_element", "atu_step", "atu_result", "atu_recall"];
+    const HOOKS: &[&str] = &["key", "cw_element", "atu_step", "atu_result", "atu_recall", "drive_level", "relay_state", "key_timing", "unkey_poll"];
     let keypath = std::fs::read_to_string(firmware_root().join("crates/safety/src/keypath.rs")).unwrap();
     let start = keypath.find("pub trait Keyer").expect("the Keyer trait");
     let body = &keypath[start..start + keypath[start..].find("\n}\n").expect("the end of the Keyer trait")];
@@ -207,11 +209,14 @@ fn rf_ports_and_rf_peripherals_are_named_only_by_the_safe_state() {
     const PERIPHERALS: &[&str] = &["SPI1", "SPI2", "DAC1", "pac::DAC", "p.DAC"];
     // PC13: CH394 INT# ([HIS] HIS 40, VERIFIED), an input.
     const PINS_ALLOWED: &[&str] = &["PG12", "PG13", "PG14", "PG15", "PB5", "PB6", "PB7", "PC13"];
-    // The one exception (0125 (a), 0127; accepted by ON8ST): a measurement build drives SPI1 chain
-    // A, the T/R lines and the ATU latches for RF_PATH_TEST, unkeyed with PB14 held. SPI1 may be
-    // named only in board/app/src/rf_path.rs, a module main.rs declares behind the feature
-    // `measurement` (a release does not compile it), and main.rs hands it SPI1, PG11 (SCK) and
-    // PD7 (MOSI) ([HIS] HIS 85 "SPI1") on its install line only, behind the same feature.
+    // The first exception (0125 (a), 0127, accepted by ON8ST; its owner moved in M4 S2-5): SPI1,
+    // shared by chain A, chain B and the ATU latches. SPI1 may be named only in
+    // board/app/src/spi1.rs, its one owner in every build, which main.rs hands SPI1, PG11 (SCK)
+    // and PD7 (MOSI) ([HIS] HIS 85 "SPI1") on its one install line, and nothing else. spi1.rs
+    // drives no pin (each latch pulse is the caller's, through the safe state) and names no RF
+    // port, no other RF peripheral, never PB14 and never safe::. A measurement build's
+    // RF_PATH_TEST (rf_path.rs, declared and installed behind the feature `measurement`; a
+    // release does not compile it) writes SPI1 only through spi1.rs.
     let main_rs = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap();
     let gated = |item: &str| {
         let lines: Vec<&str> = main_rs.lines().map(str::trim).collect();
@@ -219,11 +224,46 @@ fn rf_ports_and_rf_peripherals_are_named_only_by_the_safe_state() {
         !at.is_empty() && at.iter().all(|&i| i > 0 && lines[i - 1] == "#[cfg(feature = \"measurement\")]")
     };
     assert!(gated("mod rf_path;"), "main.rs declares rf_path behind the feature measurement");
-    assert!(gated("rf_path::install(p.SPI1, p.PG11, p.PD7);"), "main.rs installs rf_path behind the feature measurement");
-    const MEASUREMENT_INSTALL: &str = "rf_path::install(p.SPI1, p.PG11, p.PD7);";
+    assert!(gated("rf_path::install();"), "main.rs installs rf_path behind the feature measurement");
+    const SPI1_INSTALL: &str = "spi1::install(p.SPI1, p.PG11, p.PD7);";
+    assert_eq!(main_rs.lines().filter(|l| l.trim() == SPI1_INSTALL).count(), 1, "main.rs installs spi1 once");
+    assert!(main_rs.lines().any(|l| l.trim() == "mod spi1;"), "main.rs declares spi1");
+    // The second exception (M4 S2-3; [HIS] HIS 85 "SPI2", gate review 17): the PA DAC's SPI2, in
+    // every build. SPI2 may be named only in board/app/src/pa_dac.rs, which main.rs hands SPI2,
+    // PB13 (SCK), PB15 (MOSI) and PB12 (LD) on its one install line, and nothing else. pa_dac.rs
+    // names no RF port, no other RF peripheral, and never PB14 (the safe state's RESET;
+    // rf_pins_move_only_through_the_safe_state_and_rf_path_s_fixed_functions).
+    const PA_DAC_INSTALL: &str = "pa_dac::install(p.SPI2, p.PB13, p.PB15, p.PB12);";
+    assert_eq!(main_rs.lines().filter(|l| l.trim() == PA_DAC_INSTALL).count(), 1, "main.rs installs pa_dac once");
+    assert!(main_rs.lines().any(|l| l.trim() == "mod pa_dac;"), "main.rs declares pa_dac");
     for (f, code) in code_lines() {
         let path = f.to_string_lossy();
-        if path.ends_with("board/app/src/rf_path.rs") || (path.ends_with("board/app/src/main.rs") && code.trim() == MEASUREMENT_INSTALL) {
+        if path.ends_with("board/app/src/pa_dac.rs") || (path.ends_with("board/app/src/main.rs") && code.trim() == PA_DAC_INSTALL) {
+            for p in PORTS {
+                assert!(!code.contains(p), "{} names an RF port: {code}", f.display());
+            }
+            for p in PERIPHERALS.iter().filter(|p| **p != "SPI2") {
+                let hit = code.match_indices(p).any(|(i, _)| !code[i + p.len()..].starts_with(|c: char| c.is_ascii_digit()));
+                assert!(!hit, "{} uses an RF peripheral other than SPI2: {code}", f.display());
+            }
+            for (i, _) in code.match_indices("peripherals::") {
+                let rest: String = code[i + 13..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+                assert!(rest.is_empty() || ["SPI2", "PB12", "PB13", "PB15"].contains(&rest.as_str()), "{} takes {rest}: {code}", f.display());
+            }
+            for (i, _) in code.match_indices("p.P") {
+                let rest: String = code[i + 2..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+                assert!(["PB12", "PB13", "PB15"].contains(&rest.as_str()), "{} claims pin {rest}: {code}", f.display());
+            }
+            for (i, _) in code.match_indices("p.SPI") {
+                let rest: String = code[i + 2..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+                assert_eq!(rest, "SPI2", "{} claims {rest}: {code}", f.display());
+            }
+            for w in ["PB14", "PA_DAC_RESET", "(B, 14)", "safe::"] {
+                assert!(!code.contains(w), "pa_dac.rs names {w}: {code}");
+            }
+            continue;
+        }
+        if path.ends_with("board/app/src/spi1.rs") || (path.ends_with("board/app/src/main.rs") && code.trim() == SPI1_INSTALL) {
             // Narrow: SPI1 and the pins HIS 85 gives it, nothing else. No RF port by name (the
             // pins come from safe_state), no other RF peripheral, and the embassy singletons of
             // SPI1, PG11 (SCK) and PD7 (MOSI) only.
@@ -236,7 +276,7 @@ fn rf_ports_and_rf_peripherals_are_named_only_by_the_safe_state() {
             }
             for (i, _) in code.match_indices("peripherals::") {
                 let rest: String = code[i + 13..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
-                assert!(["SPI1", "PG11", "PD7"].contains(&rest.as_str()), "{} takes {rest}: {code}", f.display());
+                assert!(rest.is_empty() || ["SPI1", "PG11", "PD7"].contains(&rest.as_str()), "{} takes {rest}: {code}", f.display());
             }
             for (i, _) in code.match_indices("p.P") {
                 let rest: String = code[i + 2..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
@@ -245,6 +285,10 @@ fn rf_ports_and_rf_peripherals_are_named_only_by_the_safe_state() {
             for (i, _) in code.match_indices("p.SPI") {
                 let rest: String = code[i + 2..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
                 assert_eq!(rest, "SPI1", "{} claims {rest}: {code}", f.display());
+            }
+            // spi1.rs drives no pin: the latch pulses are the callers', through the safe state.
+            for w in ["PB14", "PA_DAC_RESET", "(B, 14)", "safe::"] {
+                assert!(!code.contains(w), "spi1.rs names {w}: {code}");
             }
             continue;
         }
@@ -302,7 +346,8 @@ fn gpio_registers_only_in_the_safe_state_console_and_fpga_and_rf_path_s_names_on
     // fw-m2's review of 2ccf1ec: (1) a GPIO register block moves any pin past the guards above
     // (a gap from before RF_PATH_TEST, in every file). `GPIO` + a port letter is named only in
     // board/common/src/safe.rs and console.rs (the console's PB6/PB7), and GPIOE in the FPGA
-    // module (only_the_fpga_module_touches_gpioe). rf_path.rs takes nothing from pac but SPI1.
+    // module (only_the_fpga_module_touches_gpioe). rf_path.rs takes nothing from pac, spi1.rs only
+    // SPI1 (M4 S2-5).
     // (2) The safe state's pin functions of RF_PATH_TEST are named only in safe.rs and rf_path.rs.
     const RF_PATH_FNS: &[&str] = &["set_rf_path_test", "rf_path_chain_a_latch", "rf_path_chain_a_enabled", "rf_path_tr_lines", "rf_path_atu_strobe", "rf_path_tx_path_safe"];
     for (f, code) in code_lines() {
@@ -316,9 +361,19 @@ fn gpio_registers_only_in_the_safe_state_console_and_fpga_and_rf_path_s_names_on
             }
         }
         if path.ends_with("board/app/src/rf_path.rs") {
+            // Since M4 S2-5 rf_path.rs reaches SPI1 only through spi1.rs: nothing from pac.
             assert!(!code.contains("GPIO") && !code.contains("gpio"), "rf_path.rs names a GPIO block: {code}");
+            assert!(!code.contains("pac::"), "rf_path.rs takes from pac: {code}");
+        }
+        if path.ends_with("board/app/src/spi1.rs") {
+            assert!(!code.contains("GPIO") && !code.contains("gpio"), "spi1.rs names a GPIO block: {code}");
             for (i, _) in code.match_indices("pac::") {
-                assert!(code[i + 5..].starts_with("SPI1"), "rf_path.rs takes from pac other than SPI1: {code}");
+                assert!(code[i + 5..].starts_with("SPI1"), "spi1.rs takes from pac other than SPI1: {code}");
+            }
+        }
+        if path.ends_with("board/app/src/pa_dac.rs") {
+            for (i, _) in code.match_indices("pac::") {
+                assert!(code[i + 5..].starts_with("SPI2"), "pa_dac.rs takes from pac other than SPI2: {code}");
             }
         }
         if !(path.ends_with("board/common/src/safe.rs") || path.ends_with("board/app/src/rf_path.rs") || path.ends_with("crates/layout/tests/forbidden.rs")) {
@@ -568,5 +623,277 @@ fn no_wideband_packet_is_sent_while_wideband_is_not_offered_b6_10_b() {
                 assert!(!src.contains(bad), "{} has {bad} while WB_OFFERED is false", f.display());
             }
         }
+    }
+}
+
+#[test]
+fn only_main_rs_calls_the_pa_dac_and_only_for_the_drive_channel() {
+    // fw-m2's review of the TX path, F1: the PA DAC's driver writes DAC channel 1, the drive, and
+    // nothing else (a bias write must record safe::DAC_BIAS_LAST, which the TX path check reads).
+    // pa_dac:: is named only in main.rs, by its install line and by write_drive; pa_dac.rs has no
+    // public function that takes a channel, and builds its one word for DRIVE_CHANNEL.
+    let calls = ["pa_dac::install(", "pa_dac::write_drive("];
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        for (i, _) in code.match_indices("pa_dac::") {
+            assert!(path.ends_with("board/app/src/main.rs"), "{} names pa_dac: {code}", f.display());
+            assert!(calls.iter().any(|c| code[i..].starts_with(c)), "main.rs calls pa_dac other than install and write_drive: {code}");
+        }
+        if path.ends_with("board/app/src/pa_dac.rs") {
+            assert!(!code.contains("channel:"), "pa_dac.rs takes a channel: {code}");
+            for (i, _) in code.match_indices("pa_dac_word(") {
+                assert!(code[i + 12..].starts_with("g7250_safety::keyseq::DRIVE_CHANNEL,"), "pa_dac.rs writes a channel other than the drive: {code}");
+            }
+        }
+    }
+    let main_rs = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap();
+    assert!(main_rs.contains("pa_dac::write_drive("), "the scan sees main.rs's drive writes");
+    let pa_dac = std::fs::read_to_string(firmware_root().join("board/app/src/pa_dac.rs")).unwrap();
+    assert!(pa_dac.contains("pa_dac_word(g7250_safety::keyseq::DRIVE_CHANNEL,"), "the scan sees pa_dac.rs's word");
+}
+
+#[test]
+fn chain_a_s_latch_pulse_follows_only_its_own_frame_on_spi1() {
+    // fw-m2's review of the TX path, F4: SCK and MOSI are shared by chain A, chain B and the ATU
+    // latches, so a PA11 pulse outside spi1::shift_then latches whatever byte last crossed SPI1.
+    // safe::chain_a_latch_pulse is named only in safe.rs (its definition) and in main.rs, and
+    // there only as the latch argument of spi1::shift_then; spi1::shift_then is named only in
+    // main.rs and rf_path.rs.
+    const PULSE: &str = "chain_a_latch_pulse";
+    let mut seen = false;
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if code.contains(PULSE) && !path.ends_with("board/common/src/safe.rs") {
+            assert!(path.ends_with("board/app/src/main.rs"), "{} names {PULSE}: {code}", f.display());
+            for (i, _) in code.match_indices(PULSE) {
+                let before = code[..i].trim_end();
+                assert!(before.ends_with("safe::") && code[..i].contains("spi1::shift_then("), "main.rs names {PULSE} outside spi1::shift_then's latch argument: {code}");
+                assert!(code[i + PULSE.len()..].trim_start().starts_with(')'), "main.rs calls {PULSE} itself: {code}");
+            }
+            seen = true;
+        }
+        if code.contains("shift_then(") && !path.ends_with("board/app/src/spi1.rs") {
+            assert!(path.ends_with("board/app/src/main.rs") || path.ends_with("board/app/src/rf_path.rs"), "{} calls spi1::shift_then: {code}", f.display());
+        }
+    }
+    assert!(seen, "the scan sees main.rs's relay write");
+}
+
+#[test]
+fn the_pa_dac_and_spi1_guards_see_no_renamed_import_and_no_raw_spi2_write() {
+    // fw-m2's check of a88701a and 16b5b81: the two guards above read text, so a renamed import
+    // (use crate::pa_dac as x; use crate::spi1::shift_then as s) or a glob import would reach the
+    // drivers under a name they do not look for, and a raw SPI2 register write or a second word
+    // inside pa_dac.rs would pass them. Refused here: `as` after any of these names, anywhere;
+    // outside their own modules, write_drive and shift_then only as pa_dac::write_drive( and
+    // spi1::shift_then(; in pa_dac.rs, SPI2's registers only read (the TXC wait), one transfer,
+    // and that transfer only of the one word pa_dac_word builds for the drive channel.
+    const NAMES: &[&str] = &["pa_dac", "spi1", "write_drive", "shift_then", "chain_a_latch_pulse"];
+    const RAW: &[&str] = &["unsafe", "write_volatile", "ptr::", ".modify(", ".write(", "txdr", "blocking_transfer", "blocking_read", "as_ptr", "write_value"];
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let (mut writes, mut words, mut word_built) = (0, 0, 0);
+    let (mut drive_calls, mut shift_calls) = (0, 0);
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        let spaced: String = code.split_whitespace().collect::<Vec<_>>().join(" ");
+        let compact: String = code.split_whitespace().collect();
+        for n in NAMES {
+            for (i, _) in spaced.match_indices(n) {
+                assert!(!spaced[i + n.len()..].starts_with(" as "), "{} renames {n}: {code}", f.display());
+            }
+        }
+        if !path.ends_with("board/app/src/pa_dac.rs") {
+            for (i, _) in compact.match_indices("write_drive") {
+                assert!(compact[..i].ends_with("pa_dac::") && compact[i + 11..].starts_with('('), "{} names write_drive other than as pa_dac::write_drive(: {code}", f.display());
+                drive_calls += 1;
+            }
+        }
+        if !path.ends_with("board/app/src/spi1.rs") {
+            for (i, _) in compact.match_indices("shift_then") {
+                assert!(compact[..i].ends_with("spi1::") && compact[i + 10..].starts_with('('), "{} names shift_then other than as spi1::shift_then(: {code}", f.display());
+                shift_calls += 1;
+            }
+        }
+        if path.ends_with("board/app/src/pa_dac.rs") {
+            for (i, _) in compact.match_indices("pac::SPI2") {
+                assert!(compact[i + 9..].starts_with(".sr().read()"), "pa_dac.rs does more than read SPI2's status: {code}");
+            }
+            for r in RAW {
+                assert!(!compact.contains(r), "pa_dac.rs has {r}: {code}");
+            }
+            for (i, _) in compact.match_indices("blocking_write(") {
+                assert!(compact[i + 15..].starts_with("&word)"), "pa_dac.rs writes other than its word: {code}");
+                writes += 1;
+            }
+            if compact.contains("letSome(word)=g7250_safety::keyseq::pa_dac_word(g7250_safety::keyseq::DRIVE_CHANNEL,") {
+                word_built += 1;
+            }
+            for (i, _) in compact.match_indices("word") {
+                let before = compact[..i].chars().next_back().is_some_and(is_ident);
+                let after = compact[i + 4..].chars().next().is_some_and(is_ident);
+                if !before && !after {
+                    words += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(writes, 1, "pa_dac.rs makes exactly one SPI2 transfer");
+    assert_eq!(word_built, 1, "pa_dac.rs builds its word once, from pa_dac_word for the drive channel");
+    assert_eq!(words, 2, "pa_dac.rs's word is built and sent, nothing else (no second binding, no change)");
+    assert!(drive_calls >= 1 && shift_calls >= 1, "the scan sees main.rs's drive writes and the SPI1 calls");
+}
+
+#[test]
+fn one_builder_of_the_0x01_frame_and_only_rx_rs_writes_it_i2() {
+    // fw-m2's integration check, I2: the 0x01 configuration frame has one builder,
+    // rx_frame::ConfigFrame (the receive frame and the transmit bits over it). config_frame is
+    // crate-private and called only in rx_frame.rs; Command::Config, the command that writes a
+    // 0x01 frame, is named only in fpga_gate.rs (its definition) and in rx.rs, whose frame comes
+    // from the builder (rx::CONFIG).
+    let mut config_writes = 0;
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if code.contains("config_frame(") {
+            assert!(path.ends_with("crates/safety/src/rx_frame.rs"), "{} builds a 0x01 frame outside the builder: {code}", f.display());
+        }
+        if code.contains("Command::Config") && !path.ends_with("crates/safety/src/fpga_gate.rs") {
+            assert!(path.ends_with("board/app/src/rx.rs"), "{} writes a 0x01 frame: {code}", f.display());
+            config_writes += 1;
+        }
+    }
+    assert_eq!(config_writes, 1, "one 0x01 write, rx.rs's");
+    let rx: String = std::fs::read_to_string(firmware_root().join("board/app/src/rx.rs")).unwrap().split_whitespace().collect();
+    assert!(rx.contains("CONFIG.lock(|c|{letmutb=c.get();letSome(f)=b.receive(self.permit,self.cal,w.ksps,w.word)else{returnfalse};letok=write_config(self.permit,&f);ifok{c.set(b);}ok})"), "rx.rs's frame comes from the builder, which takes it only once written (K2)");
+    // I2's second rule: a key step's 0x01 write goes through the builder too, with the DDC0
+    // reader paused around it (keyseq::write_key_frame, host-tested), and needs the bus permit.
+    assert!(rx.contains("pubfnkey_frame(tx_on:bool)->bool{letSome(permit)=g7250_safety::fpga_gate::permit()else{returnfalse};"), "key_frame needs the permit");
+    assert!(rx.contains("letok=g7250_safety::keyseq::write_key_frame(&mutKeyBus{permit:&permit},frame);ifok{c.set(b);}ok})"), "key_frame writes with the reader paused, and the builder takes the change only once written (K2)");
+    assert_eq!(rx.matches("write_config(").count(), 3, "one definition, the receive write and the key step's write");
+    let frame: String = std::fs::read_to_string(firmware_root().join("crates/safety/src/rx_frame.rs")).unwrap().split_whitespace().collect();
+    assert!(frame.contains("pub(crate)fnconfig_frame("), "config_frame stays crate-private");
+}
+
+#[test]
+fn a_failed_drive_write_enters_the_fault_never_a_bare_reassert_t_a3_79() {
+    // spec 5fdd109 (T-A3-79; fw-m2's review of the TX path, F2): a drive DAC write that fails
+    // while keying is INTERNAL_ERROR through the fault entry (A3.5), not safe::reassert outside the
+    // unkey sequence. In main.rs every pa_dac::write_drive failure while keying calls
+    // drive_failed, which marks the code not written and raises INTERNAL_ERROR named "pa_dac".
+    let main_rs: String = code_lines().into_iter().filter(|(p, _)| p.to_string_lossy().ends_with("board/app/src/main.rs")).map(|(_, c)| c).collect::<String>().split_whitespace().collect();
+    assert!(main_rs.contains("fndrive_failed(){drive_writer(|w|w.failed());fault::raise_internal(g7250_safety::fault::internal::PA_DAC);}"), "drive_failed marks the code and raises INTERNAL_ERROR");
+    assert!(main_rs.contains("if!pa_dac::write_drive(code){drive_failed();returnfalse;}"), "the RF step's write failure enters the fault");
+    assert!(main_rs.contains("&&!pa_dac::write_drive(code){drive_failed();}"), "a keyed drive change's failure enters the fault");
+    let at = main_rs.find("fndrive_level(&mutself,level:u8){").expect("BoardRf::drive_level");
+    let rest = &main_rs[at + 2..];
+    let body = &rest[..rest.find("fn").unwrap_or(rest.len())];
+    assert!(!body.contains("reassert"), "drive_level never reasserts by itself: {body}");
+    // What the image detects as a failed write (the fixture's question for T-A3-79): the driver's
+    // write returning an error (an SPI2 status error flag: MODF, TIFRE or CRCE, in the vendored
+    // driver's check_error_flags), or TXC still clear after the bounded wait; no read-back. These
+    // are write_drive's only false returns after the word is built, in this order.
+    let pa: String = code_lines().into_iter().filter(|(p, _)| p.to_string_lossy().ends_with("board/app/src/pa_dac.rs")).map(|(_, c)| c).collect::<String>().split_whitespace().collect();
+    let write = pa.find("ifd.spi.blocking_write(&word).is_err(){returnfalse;}").expect("the driver's error is a failure");
+    let txc = pa.find("if!g7250_safety::keyseq::bounded_wait(||embassy_time::Instant::now()>end,||embassy_stm32::pac::SPI2.sr().read().txc()){returnfalse;}").expect("TXC past the bound is a failure");
+    assert!(write < txc);
+    assert_eq!(pa[write..].matches("returnfalse").count(), 2, "no other failure after the write: no read-back");
+    let driver = std::fs::read_to_string(firmware_root().join("board/vendor/embassy-stm32-0.6.0/src/spi/mod.rs")).unwrap();
+    for flag in ["sr.modf()", "sr.tifre()", "sr.crce()"] {
+        assert!(driver.contains(flag), "the vendored driver still checks {flag}");
+    }
+}
+
+#[test]
+fn chain_a_s_latch_pulse_drives_pa11_alone_so_a_reassert_before_it_holds() {
+    // fw-m2's integration check, I1, and safe_state's
+    // a_reassert_between_a_chain_a_byte_and_its_latch_leaves_chain_a_s_outputs_disabled_i1: a
+    // reassert between a byte and its latch drives PA10 high; the pulse after it must not enable
+    // chain A again. Its body drives CHAIN_A_LATCH and nothing else, and names no output enable.
+    let safe = std::fs::read_to_string(firmware_root().join("board/common/src/safe.rs")).unwrap();
+    let start = safe.find("pub fn chain_a_latch_pulse() {").expect("safe.rs defines chain_a_latch_pulse");
+    let body = &safe[start..start + safe[start..].find("\n}\n").expect("its body ends")];
+    let code: Vec<&str> = body.lines().map(|l| l.split("//").next().unwrap()).collect();
+    let drives: Vec<&&str> = code.iter().filter(|l| l.contains("drive(")).collect();
+    assert_eq!(drives.len(), 2, "one low, one high: {body}");
+    for l in drives {
+        assert!(l.trim_start().starts_with("drive(CHAIN_A_LATCH.0, CHAIN_A_LATCH.1,"), "the pulse drives a pin other than PA11: {l}");
+    }
+    for bad in ["OE", "reassert", "pins_out", "input_pull_up", "GPIO"] {
+        assert!(!code.iter().any(|l| l.contains(bad)), "the pulse names {bad}: {body}");
+    }
+}
+
+#[test]
+fn no_critical_section_holds_off_drdy_for_an_spi_transfer() {
+    // fw-m2's integration check, I1 (B11.7): a byte on SPI1 (about 9 us at 1 MHz) or a word on
+    // SPI2 inside cortex_m::interrupt::free masks the DRDY interrupt (18.9 us period), and a
+    // second DRDY folds into the pending bit and is lost. spi1.rs and pa_dac.rs lock with a
+    // thread-mode mutex (no interrupt masking) and refuse a call with interrupts masked
+    // (crate::interrupts_masked, PRIMASK and BASEPRI); no critical section anywhere in the board
+    // crates wraps a spi1::shift_then or pa_dac::write_drive call.
+    const MASKS: &[&str] = &["free(", "critical_section::with(", "interrupt::Mutex", "CriticalSection"];
+    let mut by_file: Vec<(PathBuf, Vec<String>)> = Vec::new();
+    for (f, code) in code_lines() {
+        match by_file.last_mut() {
+            Some((p, v)) if *p == f => v.push(code),
+            _ => by_file.push((f, vec![code])),
+        }
+    }
+    let mut drivers = 0;
+    for (f, lines) in &by_file {
+        let path = f.to_string_lossy();
+        if path.ends_with("board/app/src/spi1.rs") || path.ends_with("board/app/src/pa_dac.rs") {
+            drivers += 1;
+            let all: String = lines.concat().split_whitespace().collect();
+            for m in MASKS {
+                assert!(!all.contains(m), "{} masks interrupts ({m})", f.display());
+            }
+            assert!(all.contains("Mutex<ThreadModeRawMutex,RefCell<State>>"), "{} locks other than with a thread-mode mutex", f.display());
+            let refused = all.matches("ifcrate::interrupts_masked(){returnfalse;}").count();
+            assert_eq!(refused, 1, "{} refuses a transfer with interrupts masked, once, at its entry", f.display());
+            let lock = all.find(".lock(|s|{").expect("the transfer runs under the lock");
+            assert!(all.find("ifcrate::interrupts_masked()").unwrap() < lock, "{} checks the mask before it locks", f.display());
+        }
+        if path.contains("/board/") {
+            // A critical section's braces, line by line: no transfer call inside one.
+            let mut depth: i64 = 0;
+            let mut inside = false;
+            for code in lines {
+                if !inside && (code.contains("free(") || code.contains("critical_section::with(") || code.contains("pin_config(")) {
+                    inside = true;
+                    depth = 0;
+                }
+                if inside {
+                    assert!(!code.contains("shift_then(") && !code.contains("write_drive("), "{} calls an SPI transfer inside a critical section: {code}", f.display());
+                    depth += code.matches(['{', '(']).count() as i64 - code.matches(['}', ')']).count() as i64;
+                    if depth <= 0 {
+                        inside = false;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(drivers, 2, "the scan sees spi1.rs and pa_dac.rs");
+    let main_rs: String = std::fs::read_to_string(firmware_root().join("board/app/src/main.rs")).unwrap().split_whitespace().collect();
+    assert!(
+        main_rs.contains("cortex_m::register::primask::read().is_inactive()||cortex_m::register::basepri::read()!=0"),
+        "crate::interrupts_masked reads PRIMASK and BASEPRI"
+    );
+    // fw-m2's review of 4a88615: N1, a call from a handler is refused (the thread-mode lock would
+    // panic there); R1, an SPI bring-up's pin configuration runs in crate::pin_config, which is a
+    // critical section around its closure and nothing else, and safe::drive and
+    // safe::input_pull_up do their configuration read-modify-writes in one.
+    assert!(main_rs.contains("||cortex_m::peripheral::SCB::vect_active()!=cortex_m::peripheral::scb::VectActive::ThreadMode"), "interrupts_masked refuses handler mode");
+    assert!(main_rs.contains("pub(crate)fnpin_config<R>(f:implFnOnce()->R)->R{cortex_m::interrupt::free(|_|f())}"), "pin_config is a critical section around its closure only");
+    for f in ["board/app/src/spi1.rs", "board/app/src/pa_dac.rs"] {
+        let code: String = code_lines().into_iter().filter(|(p, _)| p.to_string_lossy().ends_with(f)).map(|(_, c)| c).collect::<String>().split_whitespace().collect();
+        assert_eq!(code.matches("crate::pin_config(||").count(), 1, "{f} brings its pins up in pin_config, once");
+    }
+    let safe: String = code_lines().into_iter().filter(|(p, _)| p.to_string_lossy().ends_with("board/common/src/safe.rs")).map(|(_, c)| c).collect::<String>().split_whitespace().collect();
+    for f in ["fndrive(port:Port,pin:u8,high:bool){", "pub(crate)fninput_pull_up(port:Port,pin:u8){"] {
+        let at = safe.find(f).expect("safe.rs defines it");
+        let rest = &safe[at + f.len()..];
+        let body = &rest[..rest.find("fn").expect("a function follows")];
+        let cs = body.find("cortex_m::interrupt::free(|_|{").expect("its configuration in a critical section");
+        assert!(!body[..cs].contains(".modify("), "{f}: every read-modify-write inside the critical section");
     }
 }

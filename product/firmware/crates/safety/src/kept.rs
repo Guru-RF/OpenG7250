@@ -204,10 +204,8 @@ fn newest(m: &impl Words) -> Option<(usize, u32, Counters)> {
 /// block is then written and not read). Returns the counters kept over the reset, and whether they
 /// were found (false: they start again at 0).
 pub fn start(m: &mut impl Words, power_lost: bool) -> (Counters, bool) {
-    if !power_lost {
-        if let Some((_, _, c)) = newest(m) {
-            return (c, true);
-        }
+    if !power_lost && let Some((_, _, c)) = newest(m) {
+        return (c, true);
     }
     let z = Counters::default();
     write(m, 0, &z.encode(0));
@@ -568,6 +566,32 @@ mod tests {
         assert_eq!((m.reads.get() - r, m.writes.len() - w, read_commanded(&m)), (0, 1, None));
         // The word is the last of the block, apart from the counters and the handover.
         assert_eq!((COMMANDED, WORDS), (HANDOVER + 3, 16));
+    }
+
+    #[test]
+    fn a_cut_write_of_the_commanded_word_reads_as_the_old_value_the_new_one_or_none_t_a3_62() {
+        // T-A3-62's cut writes (emu ram.cut): the 64-bit write may be two 32-bit stores, and a
+        // reset may land between them, either half first. Every such tear of a set (0 to the
+        // word) and of a clear (the word to 0) reads as the value before, the value after, or
+        // no commanded reset: never as another sequence number.
+        let tears = |from: u64, to: u64| {
+            let (lo, hi) = (0xFFFF_FFFFu64, !0xFFFF_FFFFu64);
+            [from, (from & hi) | (to & lo), (to & hi) | (from & lo), to]
+        };
+        let mut m = ram(0);
+        for seq in [0u32, 1, 41, 0x8000_0000, !COMMANDED_MIX, u32::MAX] {
+            for (from, to, what) in [(0, commanded(seq), "set"), (commanded(seq), 0, "clear")] {
+                let ok = [read_word(from), read_word(to)];
+                for w in tears(from, to) {
+                    m.w[COMMANDED] = w;
+                    let r = read_commanded(&m);
+                    assert!(r.is_none() || ok.contains(&r), "{what} of {seq}: torn {w:#x} reads {r:?}");
+                }
+            }
+        }
+        fn read_word(w: u64) -> Option<u32> {
+            (w == commanded(w as u32)).then_some(w as u32)
+        }
     }
 
     #[test]

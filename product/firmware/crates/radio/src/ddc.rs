@@ -44,8 +44,10 @@ pub const DRDY_TOLERANCE_PCT: u32 = 10;
 /// 2 ms while P2 needs its tick (net.rs); the worst-case gap under load is not measured yet.
 pub const TICK_MS: u64 = 2;
 /// Tick gaps the ring bridges at every rate, 384 kS/s included: the planned tick plus one tick
-/// of slack for other net work. A longer gap overruns the ring, which drops whole DRDYs and
-/// sets High Priority status byte 30 bit [0] (B11.7).
+/// of slack for other net work. A longer gap overruns the ring, which drops whole DRDYs; the
+/// packet the loss falls in is dropped, the sequence number skips the packets the loss would
+/// have filled, and High Priority status byte 30 bit [0] is set (B11.7 "RX samples lost before
+/// packing"; [`Ddc0::samples_lost`]).
 pub const RING_TICKS: u64 = 2;
 /// Ring size in samples (board rx.rs, in DTCM): 42 ms at 48 kS/s, 5.3 ms at 384 kS/s (nominal
 /// DRDY). Two gaps at 384 kS/s and the upper DRDY rate need 1690.
@@ -144,6 +146,12 @@ pub struct Ddc0 {
     written: Option<Setup>,
     /// `Ring::dropped` when [`Ddc0::pass`] last looked.
     dropped_seen: u32,
+    /// Samples the ring held when it was cleared for the frame being written (a retune or a rate
+    /// change), counted into the numbers that frame skips (B11.7; [`Ddc0::frame_written`]).
+    discarded: usize,
+    /// The next frame starts or resumes the stream: after a reset, a stop (DDC0 not running) or
+    /// a counter restart. Its frame skips no number (B11.7, spec 5c48f8e; B2.7).
+    fresh: bool,
 }
 
 impl Default for Ddc0 {
@@ -154,7 +162,7 @@ impl Default for Ddc0 {
 
 impl Ddc0 {
     pub const fn new() -> Self {
-        Ddc0 { packer: Packer::new(), seq: 0, written: None, dropped_seen: 0 }
+        Ddc0 { packer: Packer::new(), seq: 0, written: None, dropped_seen: 0, discarded: 0, fresh: true }
     }
 
     /// One pass. `want` is `Some` while the DDC0 byte of `STREAM_STATUS` is running (Table B8-3),
@@ -164,11 +172,14 @@ impl Ddc0 {
     /// are sent for a rate or frequency the FPGA has not been given.
     pub fn step(&mut self, want: Option<Setup>, rf_safe: bool) -> Step {
         let Some(w) = want else {
-            // Stopped or refused: a partial packet is dropped (B6.7: DDC0 does not run).
+            // Stopped or refused: a partial packet is dropped, without a skip (B6.7: DDC0 does
+            // not run; B11.7, spec 5c48f8e). The resume skips nothing either, whatever its frame.
             self.packer.reset();
+            self.fresh = true;
             return Step::Idle;
         };
         if self.written == Some(w) {
+            self.fresh = false;
             Step::Stream
         } else if rf_safe {
             Step::WriteFrame(w)
@@ -177,14 +188,34 @@ impl Ddc0 {
         }
     }
 
-    /// The frame for `w` has been written. A new rate drops the partial packet, so a packet never
-    /// mixes two rates; a new frequency alone does not (B6.5: a rate change takes effect without
-    /// a stop). The sequence counter goes on in both cases (B2.7; 0020 §19).
+    /// The frame for `w` has been written. A retune (B6.8) or a rate change (B6.5) discards, at
+    /// the host's command, the partial packet and the samples the ring held (counted by the
+    /// caller's clear, [`Ddc0::frame_cleared`]): handled as a loss, the packet dropped and the
+    /// sequence number advanced by at least one, without byte 30 bit [0], which marks a loss the
+    /// radio did not intend (B11.7, spec 568d4f0, 77683fe, 4211d99). It advances by the packets
+    /// the counted samples would have filled, rounded up, and by one when none were counted: the
+    /// FPGA's samples while the frame is written are lost too, uncounted. So a packet never holds
+    /// two frequencies or two rates, also at a change on a packet boundary, and consecutive
+    /// numbers mean contiguous samples. A retune that waited for the safe state (Step::Idle)
+    /// comes here as well, its partial packet dropped (fw-m2 I3). The counter goes on (B2.7;
+    /// 0020 §19). The first frame of a stream skips nothing, nor does the frame of a resume
+    /// after a stop that kept the counter, even at a new rate or frequency, nor the first frame
+    /// after a counter restart, whose first packet is number 0 (B11.7, spec 5c48f8e; B2.7).
     pub fn frame_written(&mut self, w: Setup) {
-        if self.written.map(|x| x.ksps) != Some(w.ksps) {
-            self.packer.reset();
+        if !self.fresh && self.written.is_some_and(|x| x != w) {
+            let n = self.packer.n + self.discarded;
+            self.seq = self.seq.wrapping_add(n.div_ceil(SAMPLES).max(1) as u32);
         }
+        self.packer.reset();
+        self.discarded = 0;
         self.written = Some(w);
+        self.fresh = false;
+    }
+
+    /// The ring was cleared for a frame to be written, with `samples` in it (lost samples waiting
+    /// included): they count when the frame is written ([`Ddc0::frame_written`]).
+    pub fn frame_cleared(&mut self, samples: usize) {
+        self.discarded += samples;
     }
 
     /// The bytes of a 0x04 read, six per sample: two big-endian 24-bit signed values ([HIS]
@@ -201,10 +232,37 @@ impl Ddc0 {
         }
     }
 
+    /// `lost` samples were lost before packing (dropped DRDYs; B11.7 "RX samples lost before
+    /// packing"): the packet the loss falls in is dropped, so no packet carries samples that are
+    /// not contiguous; the sequence number goes on by the packets the lost samples, with those of
+    /// the dropped packet, would have filled, rounded up, so the loss shows as a gap; the next
+    /// packet starts with the first sample after the loss. The caller sets byte 30 bit [0].
+    pub fn samples_lost(&mut self, lost: u32) {
+        let packets = (self.packer.n + lost as usize).div_ceil(SAMPLES);
+        self.seq = self.seq.wrapping_add(packets as u32);
+        self.packer.reset();
+    }
+
+    /// The frame in force streams again after the reader was off. Not `fresh` (DDC0 ran on): a new
+    /// set-up waited for the safe state, or its frame write failed, and the host went back to
+    /// the frame in force; the samples while the reader was off were discarded at the host's
+    /// command, so the partial packet is dropped and the number skips as at a frame write, at
+    /// least one, without byte 30 bit [0] (B11.7, spec 77683fe; fw-m2 F2). `fresh` (a resume
+    /// after a stop or a counter restart): nothing to drop or skip (spec 5c48f8e).
+    fn reader_was_off(&mut self, fresh: bool) {
+        if !fresh {
+            let n = self.packer.n + self.discarded;
+            self.seq = self.seq.wrapping_add(n.div_ceil(SAMPLES).max(1) as u32);
+        }
+        self.packer.reset();
+        self.discarded = 0;
+    }
+
     /// The counter of port 1035 back to 0: at a stop, a takeover and a session start by another
     /// host (B2.7), as the other counters of the session.
     pub fn reset_seq(&mut self) {
         self.seq = 0;
+        self.fresh = true;
     }
 }
 
@@ -240,7 +298,7 @@ impl Ddc0 {
         }
         // The 1035 counter as B2.7 says (Event::restarts_counters).
         if e.restarts_counters() {
-            self.seq = 0;
+            self.reset_seq();
         }
     }
 
@@ -264,11 +322,13 @@ impl Ddc0 {
         mut send: impl FnMut(&[u8; LEN]) -> bool,
     ) -> bool {
         let mut lost = false;
+        let fresh = self.fresh;
         match self.step(want, rf_safe) {
             Step::WriteFrame(w) => {
                 board.reader_stop();
                 // SAFETY: the caller is the only consumer.
-                unsafe { ring.clear() };
+                let cleared = unsafe { ring.clear() };
+                self.frame_cleared(cleared);
                 if board.write_frame(w) {
                     self.frame_written(w);
                     if let Some(i) = cal.rate_index(w.ksps) {
@@ -281,18 +341,37 @@ impl Ddc0 {
                     board.reader_stop();
                 }
                 // SAFETY: as above.
-                unsafe { ring.clear() };
+                let cleared = unsafe { ring.clear() };
+                if want.is_some() {
+                    // A new set-up waits for the safe state: what is cleared now is discarded at
+                    // the host's command too, and counts when its frame is written.
+                    self.frame_cleared(cleared);
+                } else {
+                    // DDC0 does not run (B6.7): nothing waits to be counted into a frame's skip.
+                    self.discarded = 0;
+                }
             }
             Step::Stream => {
                 // The frame in force is the set-up wanted, but the reader may be off: after a
                 // stop, a standby or a refusal DDC0 resumes without a new frame (B5.4; T-B5-17).
                 if !board.reader_on() {
                     if let Some(i) = self.written.and_then(|w| cal.rate_index(w.ksps)) {
+                        // Only when the reader starts: a frame with no P-RX-2 rate keeps it off,
+                        // and would else skip a number every pass (fw-m2 N4; a lax test board).
+                        self.reader_was_off(fresh);
                         board.reader_start(samples_per_drdy(i));
                     }
                 }
+                // The samples in order, with each loss where it fell (B11.7).
                 // SAFETY: as above.
-                unsafe { ring.take(usize::MAX, |s| self.samples(cal, s, |p| lost |= !send(p))) };
+                unsafe {
+                    ring.take_with_gaps(|piece| match piece {
+                        Piece::Bytes(s) => self.samples(cal, s, |p| lost |= !send(p)),
+                        // Reported once, by the drop count below, at the first pass after the
+                        // drop (byte 30 bit [0]); here the stream skips it (B11.7).
+                        Piece::Lost(n) => self.samples_lost(n),
+                    })
+                };
             }
         }
         let dropped = ring.dropped();
@@ -301,6 +380,114 @@ impl Ddc0 {
             lost = true;
         }
         lost
+    }
+}
+
+/// The DRDY period at its nominal rate, ~48 kHz at every DDC0 rate ([HIS] HIS 80: MEDIUM, the
+/// absolute rate not measured; radio check F4-Q6), in nanoseconds. The late limit and the loss
+/// estimate use it; the measured period replaces it when T-B6-28 or the first permit build
+/// gives one (fw-m2 N2).
+pub const DRDY_PERIOD_NS: u32 = 1_000_000_000 / DRDY_HZ;
+
+/// What [`DrdyWatch`] assumes of the DRDY interrupt, ns (fw-m2 D1): it times the services, not
+/// the edges, so a missed DRDY (two edges folded into one pending bit) is seen only while the
+/// service latency (edge to `on_drdy`) varies by less than two shortest periods less the late
+/// limit and less the 1 µs tick of the time base (a time read rounds down, and late is a whole
+/// `dt_us` over 31), 2 × 18 939 − 31 249 − 1 000 = 5 629 ns at the upper DRDY rate (fw-m2's nit
+/// on D1). A latency that varies more can
+/// hide a missed DRDY: the block read then follows the last one under a consecutive number. The
+/// other way, one service more than half a period late drops a good block, with bit [0] (safe).
+pub const fn drdy_latency_jitter_max_ns() -> u32 {
+    2 * (1_000_000_000 / drdy_hz_max()) - 3 * DRDY_PERIOD_NS / 2 - 1_000
+}
+
+/// The DRDY service latency's spread, edge to `on_drdy`, worst case under network load, ns: not
+/// measured yet. To be measured at the first permit build, with the handler's time
+/// ([`DRDY_HANDLER_MEASURED_NS`]); it must stay under [`drdy_latency_jitter_max_ns`]. An edge
+/// counter or an edge-time capture in hardware would remove the condition (a HIS question).
+pub const DRDY_LATENCY_JITTER_MEASURED_NS: Option<u32> = None;
+
+/// A DRDY service more than this many microseconds after the last one is late: 1.5 nominal
+/// periods (31.25 µs), in whole microseconds of the 1 MHz time base (late from 32 µs on).
+pub const DRDY_LATE_AFTER_US: u32 = 3 * DRDY_PERIOD_NS / 2 / 1000;
+
+/// The most late services within `ms`: each is more than [`DRDY_LATE_AFTER_US`] after the one
+/// before it.
+pub const fn late_services_in_ms(ms: u64) -> usize {
+    (ms * 1000 / (DRDY_LATE_AFTER_US as u64 + 1)) as usize + 1
+}
+
+/// The DRDY interrupt's own count of late services ([HIS] HIS 80, F4-Q6). Whether the FPGA holds
+/// more than one block, or flags a block not read, is not known: a late read may return the
+/// newest block, an older one or a torn mix, and no flag is assumed. So the interrupt compares
+/// the time since its last service with the DRDY period: more than 1.5 periods
+/// ([`DRDY_LATE_AFTER_US`]) is a late service, and the block read now is not taken (it may be
+/// torn, and is not contiguous with the one before it). The samples lost cannot be counted, so
+/// they are estimated as B11.7 allows (spec d0d7f63): the time since the last block read over
+/// the nominal period, rounded up, in blocks (the missed ones and the one read now; at least
+/// two). The caller records the loss ([`Ring::push_lost`]): the packet it falls in is dropped,
+/// the numbers skipped, byte 30 bit [0] set (B11.7). Times are microseconds, modulo 2^32;
+/// u32 arithmetic only (no library divide in the handler).
+pub struct DrdyWatch {
+    last_us: core::sync::atomic::AtomicU32,
+    running: core::sync::atomic::AtomicBool,
+    late: core::sync::atomic::AtomicU32,
+}
+
+/// What the DRDY interrupt does with the block it read ([`DrdyWatch::on_drdy`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Service {
+    /// On time: push it.
+    Take,
+    /// The first block after a start: not pushed, not a loss.
+    Skip,
+    /// A late service: not pushed; this many blocks (the missed ones and this one) are lost
+    /// ([`Ring::push_lost`]).
+    Lost(u32),
+}
+
+impl Default for DrdyWatch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DrdyWatch {
+    pub const fn new() -> Self {
+        DrdyWatch {
+            last_us: core::sync::atomic::AtomicU32::new(0),
+            running: core::sync::atomic::AtomicBool::new(false),
+            late: core::sync::atomic::AtomicU32::new(0),
+        }
+    }
+
+    /// The reader starts: the next DRDY has no service before it to be late against.
+    pub fn restart(&self) {
+        self.running.store(false, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// A DRDY service at `now_us`: what the caller does with the block it reads.
+    pub fn on_drdy(&self, now_us: u32) -> Service {
+        use core::sync::atomic::Ordering::Relaxed;
+        let last = self.last_us.swap(now_us, Relaxed);
+        if !self.running.swap(true, Relaxed) {
+            // The first block after a start is not taken: the FPGA may hold one from before the
+            // frame was written (HIS 80 F4-Q6, from the start side; fw-m2 N3). The stream has not
+            // begun, so nothing is lost.
+            return Service::Skip;
+        }
+        let dt_us = now_us.wrapping_sub(last);
+        if dt_us <= DRDY_LATE_AFTER_US {
+            return Service::Take;
+        }
+        self.late.fetch_add(1, Relaxed);
+        // dt over the nominal period, rounded up (spec d0d7f63); saturated past ~89 s.
+        Service::Lost((dt_us.saturating_mul(DRDY_HZ / 1000).saturating_add(999) / 1000).max(2))
+    }
+
+    /// Late services seen since power-on.
+    pub fn late_services(&self) -> u32 {
+        self.late.load(core::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -321,6 +508,47 @@ pub struct Ring<const N: usize> {
     tail: core::sync::atomic::AtomicUsize,
     /// DRDYs whose samples found the ring full and were dropped.
     dropped: core::sync::atomic::AtomicU32,
+    /// Where samples were lost, in order (B11.7 "RX samples lost before packing"): a queue of
+    /// [`GAPS`] entries, written by the producer, emptied by the consumer. An entry is the head
+    /// position (mod 2N) at which DRDYs were dropped and the samples they held. A drop happens
+    /// only on a full ring, and a full ring's head does not move until the consumer takes, so
+    /// every drop of one episode has the same position and adds to one entry; a new episode
+    /// needs a take in between. The consumer handles an entry once its take has passed it.
+    gap_pos: [core::sync::atomic::AtomicUsize; GAPS],
+    gap_samples: [core::sync::atomic::AtomicU32; GAPS],
+    /// Entries written and entries handled, free-running (`GAPS` divides 2^32).
+    gap_head: core::sync::atomic::AtomicU32,
+    gap_tail: core::sync::atomic::AtomicU32,
+    /// The queue was full at a drop (see [`GAPS`]): the next take drops everything up to the
+    /// head and reports it, with the samples counted here, as one loss.
+    gap_full: core::sync::atomic::AtomicBool,
+    gap_full_samples: core::sync::atomic::AtomicU32,
+}
+
+/// Loss entries the ring keeps between two takes. Two kinds of loss make entries, each at the
+/// head where it fell, a loss at the same head as the newest entry joining it:
+/// - a DRDY the full ring drops: at most three wait at once (one the take ends at, one that
+///   began during it, one after it), since after such a drop no DRDY of the same size fits until
+///   a take;
+/// - a late DRDY service or a block not read ([`Ring::push_lost`], [`DrdyWatch`]): the ring need
+///   not be full, so the next DRDY's push moves the head and the next loss is a new entry. Two
+///   late services are more than [`DRDY_LATE_AFTER_US`] apart, so at most
+///   [`late_services_in_ms`]`(TICK_MS * RING_TICKS)` fall between two takes the ring bridges.
+///
+/// `GAPS` holds both, rounded up to a power of two. More (a take later than the ring bridges, or
+/// a DRDY of another size refused while there is room) and the entry is not kept: the next take
+/// drops everything up to the head and reports one loss of all of it (the safe answer: no packet
+/// mixes samples across a loss whose place is not known).
+pub const GAPS: usize = (late_services_in_ms(TICK_MS * RING_TICKS) + 3).next_power_of_two();
+const _: () = assert!(GAPS.is_power_of_two());
+
+/// What [`Ring::take_with_gaps`] hands over, in stream order.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Piece<'a> {
+    /// Ring bytes, whole samples.
+    Bytes(&'a [u8]),
+    /// Samples lost here, before the next bytes (dropped DRDYs; B11.7).
+    Lost(u32),
 }
 
 // SAFETY: one producer and one consumer, each through its `unsafe` methods (see there); the
@@ -353,7 +581,18 @@ impl<const N: usize> Ring<N> {
         #[allow(clippy::let_unit_value)]
         let _ = Self::WHOLE;
         use core::sync::atomic::{AtomicU32, AtomicUsize};
-        Ring { buf: core::cell::UnsafeCell::new([0; N]), head: AtomicUsize::new(0), tail: AtomicUsize::new(0), dropped: AtomicU32::new(0) }
+        Ring {
+            buf: core::cell::UnsafeCell::new([0; N]),
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
+            dropped: AtomicU32::new(0),
+            gap_pos: [const { AtomicUsize::new(0) }; GAPS],
+            gap_samples: [const { AtomicU32::new(0) }; GAPS],
+            gap_head: AtomicU32::new(0),
+            gap_tail: AtomicU32::new(0),
+            gap_full: core::sync::atomic::AtomicBool::new(false),
+            gap_full_samples: AtomicU32::new(0),
+        }
     }
 
     /// Bytes waiting.
@@ -383,6 +622,8 @@ impl<const N: usize> Ring<N> {
         let used = (head + Self::SPAN - self.tail.load(Acquire)) % Self::SPAN;
         if data.len() % SAMPLE_BYTES != 0 || data.len() > N - used {
             self.dropped.fetch_add(1, Relaxed);
+            // A part of a sample counts as a lost sample.
+            self.note_loss(head, data.len().div_ceil(SAMPLE_BYTES) as u32);
             return false;
         }
         let at = head % N;
@@ -393,6 +634,115 @@ impl<const N: usize> Ring<N> {
         buf[..data.len() - first].copy_from_slice(&data[first..]);
         self.head.store((head + data.len()) % Self::SPAN, Release);
         true
+    }
+
+    /// Samples lost before the next push, by the producer's own count (a late DRDY service,
+    /// [`DrdyWatch`]; a block not read): a loss at the head as for a dropped DRDY, counted in
+    /// `dropped`, so the stream drops the packet it falls in, skips its numbers and reports
+    /// byte 30 bit [0] (B11.7).
+    ///
+    /// # Safety
+    /// As for `push`: the producer only.
+    pub unsafe fn push_lost(&self, samples: u32) {
+        use core::sync::atomic::Ordering::Relaxed;
+        if samples == 0 {
+            return;
+        }
+        self.dropped.fetch_add(1, Relaxed);
+        self.note_loss(self.head.load(Relaxed), samples);
+    }
+
+    /// The producer's record of a drop at `head`: added to the newest waiting entry when it is at
+    /// the same position (the same episode), else a new entry; with the queue full (see
+    /// [`GAPS`]), counted for the next take, which then drops everything up to the head.
+    fn note_loss(&self, head: usize, samples: u32) {
+        use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+        let gh = self.gap_head.load(Relaxed);
+        let waiting = gh.wrapping_sub(self.gap_tail.load(Acquire)) as usize;
+        let newest = gh.wrapping_sub(1) as usize % GAPS;
+        if waiting > 0 && self.gap_pos[newest].load(Relaxed) == head {
+            self.gap_samples[newest].fetch_add(samples, Relaxed);
+            return;
+        }
+        if waiting == GAPS {
+            self.gap_full_samples.fetch_add(samples, Relaxed);
+            self.gap_full.store(true, Release);
+            return;
+        }
+        let i = gh as usize % GAPS;
+        self.gap_pos[i].store(head, Relaxed);
+        self.gap_samples[i].store(samples, Relaxed);
+        self.gap_head.store(gh.wrapping_add(1), Release);
+    }
+
+    /// Take everything that waits, in stream order, with the losses where they fell: bytes in
+    /// whole samples (at most two pieces between losses, across the end of the buffer), and
+    /// [`Piece::Lost`] at each position where DRDYs were dropped. A loss at the end of what is
+    /// taken waits for the next take (its episode may still go on), and comes first there.
+    ///
+    /// # Safety
+    /// As for `take`.
+    pub unsafe fn take_with_gaps(&self, mut f: impl FnMut(Piece<'_>)) {
+        use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+        let tail = self.tail.load(Relaxed);
+        // The head, then the overflow flag. Flag clear: any overflow is after the swap, so at or
+        // after this head, and nothing taken crosses it (fw-m2 D2). Flag set: the drop that set
+        // it was before the swap, so the head read again after the Acquire swap is at or past
+        // it, and everything up to there goes in the one loss (fw-m2 R1).
+        let mut n = (self.head.load(Acquire) + Self::SPAN - tail) % Self::SPAN;
+        // After head: every entry before the head read is visible (published before the push
+        // that moved head past it), and its count is final (the head moved, the episode ended).
+        let mut gh = self.gap_head.load(Acquire);
+        let mut gt = self.gap_tail.load(Relaxed);
+        #[cfg(test)]
+        tests::hook(&tests::BEFORE);
+        let full = self.gap_full.swap(false, Acquire);
+        #[cfg(test)]
+        tests::hook(&tests::AFTER);
+        if full {
+            n = (self.head.load(Acquire) + Self::SPAN - tail) % Self::SPAN;
+            gh = self.gap_head.load(Acquire);
+            // A loss whose place is not kept (see GAPS): everything up to the head goes, as one
+            // loss with the losses among it and those not kept.
+            let mut lost = n / SAMPLE_BYTES + self.gap_full_samples.swap(0, Relaxed) as usize;
+            while gt != gh {
+                lost += self.gap_samples[gt as usize % GAPS].load(Relaxed) as usize;
+                gt = gt.wrapping_add(1);
+            }
+            self.tail.store((tail + n) % Self::SPAN, Release);
+            self.gap_tail.store(gt, Release);
+            f(Piece::Lost(lost.min(u32::MAX as usize) as u32));
+            return;
+        }
+        // SAFETY: [tail, tail + n) was written before the producer's Release store of head.
+        let buf = unsafe { &*self.buf.get() };
+        let bytes = |from: usize, to: usize, f: &mut dyn FnMut(Piece<'_>)| {
+            if from == to {
+                return;
+            }
+            let at = (tail + from) % N;
+            let len = to - from;
+            let first = len.min(N - at);
+            f(Piece::Bytes(&buf[at..at + first]));
+            if len > first {
+                f(Piece::Bytes(&buf[..len - first]));
+            }
+        };
+        let mut done = 0;
+        while gt != gh {
+            let i = gt as usize % GAPS;
+            let d = (self.gap_pos[i].load(Relaxed) + Self::SPAN - tail) % Self::SPAN;
+            if d >= n {
+                break; // at the end of what is taken: next time
+            }
+            bytes(done, d, &mut f);
+            f(Piece::Lost(self.gap_samples[i].load(Relaxed)));
+            done = d;
+            gt = gt.wrapping_add(1);
+        }
+        bytes(done, n, &mut f);
+        self.tail.store((tail + n) % Self::SPAN, Release);
+        self.gap_tail.store(gt, Release);
     }
 
     /// Take what waits, up to `max` bytes (rounded down to whole samples), in at most two pieces
@@ -418,13 +768,27 @@ impl<const N: usize> Ring<N> {
         self.tail.store((tail + n) % Self::SPAN, Release);
     }
 
-    /// Drop what waits (a new frame: samples of the old rate or frequency never go out).
+    /// Drop what waits (a new frame: samples of the old rate or frequency never go out). Returns
+    /// the samples dropped: those that waited and those lost among them.
     ///
     /// # Safety
     /// As for `take`.
-    pub unsafe fn clear(&self) {
-        use core::sync::atomic::Ordering::{Acquire, Release};
-        self.tail.store(self.head.load(Acquire), Release);
+    pub unsafe fn clear(&self) -> usize {
+        use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+        let head = self.head.load(Acquire);
+        let waiting = (head + Self::SPAN - self.tail.load(Relaxed)) % Self::SPAN / SAMPLE_BYTES;
+        self.tail.store(head, Release);
+        // The losses among what is dropped go with it (the caller stops the reader first).
+        let gh = self.gap_head.load(Acquire);
+        let mut gt = self.gap_tail.load(Relaxed);
+        let mut lost = 0usize;
+        while gt != gh {
+            lost += self.gap_samples[gt as usize % GAPS].load(Relaxed) as usize;
+            gt = gt.wrapping_add(1);
+        }
+        self.gap_tail.store(gh, Release);
+        let full = if self.gap_full.swap(false, Acquire) { self.gap_full_samples.swap(0, Relaxed) as usize } else { 0 };
+        waiting + lost + full
     }
 }
 
@@ -436,6 +800,25 @@ fn s24(b: &[u8]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    type Hook = std::thread::LocalKey<core::cell::RefCell<Option<std::boxed::Box<dyn FnOnce()>>>>;
+
+    std::thread_local! {
+        /// Run once by `take_with_gaps` just before and just after it swaps the overflow flag:
+        /// a test's producer acting inside the take (the DRDY interrupt between its loads).
+        pub(super) static BEFORE: core::cell::RefCell<Option<std::boxed::Box<dyn FnOnce()>>> = const { core::cell::RefCell::new(None) };
+        pub(super) static AFTER: core::cell::RefCell<Option<std::boxed::Box<dyn FnOnce()>>> = const { core::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn hook(h: &'static Hook) {
+        if let Some(f) = h.with(|b| b.borrow_mut().take()) {
+            f();
+        }
+    }
+
+    fn set(h: &'static Hook, f: impl FnOnce() + 'static) {
+        h.with(|b| *b.borrow_mut() = Some(std::boxed::Box::new(f)));
+    }
 
     #[test]
     fn timing_ring_bridges_the_tick_gaps() {
@@ -451,6 +834,27 @@ mod tests {
         assert_eq!(samples_per_drdy(0), MAX_PER_DRDY);
         // 384 kS/s is 8 samples per DRDY at the nominal DRDY rate (HIS 80).
         assert_eq!(DRDY_HZ as usize * MAX_PER_DRDY, 384_000);
+    }
+
+    #[test]
+    fn timing_drdy_service_latency_jitter_the_detector_assumes() {
+        // fw-m2 D1: the detector times services, so it sees a missed DRDY only while the service
+        // latency varies by less than 2 × T_min − 1.5 × T_nom − the 1 µs tick.
+        assert_eq!(1_000_000_000 / drdy_hz_max(), 18_939);
+        assert_eq!(3 * DRDY_PERIOD_NS / 2, 31_249);
+        assert_eq!(drdy_latency_jitter_max_ns(), 5_629, "less the 1 µs tick");
+        if let Some(j) = DRDY_LATENCY_JITTER_MEASURED_NS {
+            assert!(j < drdy_latency_jitter_max_ns(), "measured jitter {j} ns: a missed DRDY can escape");
+        }
+        // At that bound, a fold at the upper rate is still late: the last service at latency
+        // J, this one after the next edge (latency 0 at best), 2 T_min - J apart.
+        let w = DrdyWatch::new();
+        let t_min_us = 1_000_000 / drdy_hz_max(); // 18 µs (floor)
+        w.restart();
+        assert_eq!(w.on_drdy(100), Service::Skip);
+        assert_eq!(w.on_drdy(100 + t_min_us), Service::Take);
+        let fold = 2 * 1_000_000_000 / drdy_hz_max() - drdy_latency_jitter_max_ns();
+        assert!(matches!(w.on_drdy(100 + t_min_us + fold / 1_000), Service::Lost(_)), "a fold within the bound is flagged");
     }
 
     #[test]
@@ -613,35 +1017,111 @@ mod tests {
     }
 
     #[test]
-    fn a_rate_change_drops_the_partial_packet_and_the_counter_goes_on() {
+    fn a_retune_or_a_rate_change_drops_the_partial_packet_and_skips_its_numbers_b11_7() {
+        // B11.7 (spec 568d4f0, 77683fe, 4211d99): samples discarded at a host's command (a
+        // retune, B6.8; a rate change, B6.5) are handled as a loss without byte 30 bit [0]: the
+        // partial packet is dropped and the counter advances by the packets they, with the
+        // samples the ring held, would have filled, rounded up, and by at least one. The first
+        // frame skips nothing.
         let mut d = Ddc0::new();
         let c = cal(0);
         d.frame_written(A);
         assert_eq!(run(&mut d, &c, &raw(0, SAMPLES as i32)).len(), 1);
         assert!(run(&mut d, &c, &raw(0, 100)).is_empty());
-        // A new frequency alone keeps the 100 samples: 138 more fill the packet.
+        // A new frequency: the 100 samples are dropped, number 1 is skipped.
         d.frame_written(Setup { word: 1, ..A });
-        let out = run(&mut d, &c, &raw(500, 138));
+        let out = run(&mut d, &c, &raw(500, SAMPLES as i32));
         assert_eq!(out.len(), 1);
-        assert_eq!(&out[0][0..4], &[0, 0, 0, 1]);
-        assert_eq!(&out[0][16..19], &[0, 0, 0], "the first sample is still sample 0 of the earlier read");
-        // A new rate drops a partial packet; the counter goes on (B2.7; 0020 §19).
+        assert_eq!(&out[0][0..4], &[0, 0, 0, 2]);
+        assert_eq!(&out[0][16..19], &[0, 0x01, 0xF4], "the packet starts with the first sample at the new frequency");
+        // A new rate: the same rule (B2.7; 0020 §19: the counter goes on).
         assert!(run(&mut d, &c, &raw(0, 100)).is_empty());
         d.frame_written(Setup { ksps: 48, word: 1 });
         let out = run(&mut d, &c, &raw(1000, SAMPLES as i32));
         assert_eq!(out.len(), 1);
-        assert_eq!(&out[0][0..4], &[0, 0, 0, 2]);
+        assert_eq!(&out[0][0..4], &[0, 0, 0, 4]);
         assert_eq!(&out[0][16..19], &[0, 0x03, 0xE8], "the packet starts with the first sample at the new rate");
+        // The ring's samples count too: none packed, 300 cleared, rounded up to 2 numbers.
+        d.frame_cleared(300);
+        d.frame_written(Setup { ksps: 48, word: 2 });
+        assert_eq!(&run(&mut d, &c, &raw(0, SAMPLES as i32))[0][0..4], &[0, 0, 0, 7]);
+        // Nothing counted (a change on a packet boundary, an empty ring): still one number
+        // skipped, for the samples lost uncounted while the frame was written (77683fe).
+        d.frame_written(Setup { ksps: 48, word: 3 });
+        assert_eq!(&run(&mut d, &c, &raw(0, SAMPLES as i32))[0][0..4], &[0, 0, 0, 9]);
+        // A rate change on a packet boundary: nothing to drop, one number skipped (4211d99).
+        d.frame_written(Setup { ksps: 96, word: 3 });
+        assert_eq!(&run(&mut d, &c, &raw(0, SAMPLES as i32))[0][0..4], &[0, 0, 0, 11]);
+        // Rounding: 238 counted samples are one number, 239 two.
+        d.frame_cleared(SAMPLES);
+        d.frame_written(Setup { ksps: 96, word: 4 });
+        assert_eq!(&run(&mut d, &c, &raw(0, SAMPLES as i32))[0][0..4], &[0, 0, 0, 13]);
+        d.frame_cleared(SAMPLES + 1);
+        d.frame_written(Setup { ksps: 96, word: 5 });
+        assert_eq!(&run(&mut d, &c, &raw(0, SAMPLES as i32))[0][0..4], &[0, 0, 0, 16]);
+        // The same frame again is no change: nothing skipped.
+        d.frame_written(Setup { ksps: 96, word: 5 });
+        assert_eq!(&run(&mut d, &c, &raw(0, SAMPLES as i32))[0][0..4], &[0, 0, 0, 17]);
         // A stop drops the partial packet too; a stop's counter reset is the caller's (B2.7).
         assert!(run(&mut d, &c, &raw(0, 10)).is_empty());
         assert_eq!(d.step(None, true), Step::Idle);
         d.reset_seq();
-        assert_eq!(d.step(Some(Setup { ksps: 48, word: 1 }), true), Step::Stream, "the frame is still in the FPGA");
+        assert_eq!(d.step(Some(Setup { ksps: 96, word: 5 }), true), Step::Stream, "the frame is still in the FPGA");
         let out = run(&mut d, &c, &raw(7, SAMPLES as i32));
         assert_eq!(&out[0][0..4], &[0, 0, 0, 0]);
         assert_eq!(&out[0][16..19], &[0, 0, 7]);
         // A trailing part of a sample is ignored.
         assert!(run(&mut d, &c, &[1, 2, 3, 4, 5]).is_empty());
+    }
+
+    #[test]
+    fn a_resume_after_a_stop_or_a_counter_restart_skips_nothing_b11_7_b2_7() {
+        // B11.7 (spec 5c48f8e): no skip across a stop that keeps the counter, also when the rate
+        // or the frequency changed during the stop; the packet left partial at the stop is
+        // discarded without a skip. After a counter restart the first packet is number 0 (B2.7),
+        // whatever frame comes first (fw-m2 F1). A change while running still skips.
+        let mut d = Ddc0::new();
+        let c = cal(0);
+        assert_eq!(d.step(Some(A), true), Step::WriteFrame(A));
+        d.frame_written(A);
+        assert_eq!(run(&mut d, &c, &raw(0, SAMPLES as i32 + 100)).len(), 1);
+        // A stop (byte 7 bit 0 cleared, a refusal, a standby) with 100 samples packed.
+        assert_eq!(d.step(None, true), Step::Idle);
+        let b = Setup { ksps: 96, word: 9 };
+        assert_eq!(d.step(Some(b), true), Step::WriteFrame(b), "a new rate and frequency at the resume");
+        d.frame_cleared(40);
+        d.frame_written(b);
+        let out = run(&mut d, &c, &raw(3, SAMPLES as i32));
+        assert_eq!(&out[0][0..4], &[0, 0, 0, 1], "the next number: the partial packet dropped, nothing skipped");
+        assert_eq!(&out[0][16..19], &[0, 0, 3]);
+        // The same frame at the resume: the next number as well.
+        assert_eq!(d.step(None, true), Step::Idle);
+        assert_eq!(d.step(Some(b), true), Step::Stream);
+        assert_eq!(&run(&mut d, &c, &raw(0, SAMPLES as i32))[0][0..4], &[0, 0, 0, 2]);
+        // While running, a change skips at least one number again.
+        let e = Setup { ksps: 96, word: 10 };
+        assert_eq!(d.step(Some(e), true), Step::WriteFrame(e));
+        d.frame_written(e);
+        assert_eq!(&run(&mut d, &c, &raw(0, SAMPLES as i32))[0][0..4], &[0, 0, 0, 4]);
+        // A counter restart (a stop, a takeover, another host's start: Ddc0::session_event)
+        // while running, then a new frame: number 0, not 1.
+        assert!(run(&mut d, &c, &raw(0, 50)).is_empty());
+        d.reset_seq();
+        let f = Setup { ksps: 192, word: 10 };
+        assert_eq!(d.step(Some(f), true), Step::WriteFrame(f));
+        d.frame_written(f);
+        let out = run(&mut d, &c, &raw(11, SAMPLES as i32));
+        assert_eq!(&out[0][0..4], &[0, 0, 0, 0], "the first packet after a counter restart is number 0");
+        assert_eq!(&out[0][16..19], &[0, 0, 11], "nothing of before the restart in it");
+        // A frame that waited for the safe state after the restart: number 0 as well.
+        assert!(run(&mut d, &c, &raw(0, SAMPLES as i32)).len() == 1);
+        d.reset_seq();
+        let g = Setup { ksps: 192, word: 11 };
+        assert_eq!(d.step(Some(g), false), Step::Idle);
+        d.frame_cleared(300);
+        assert_eq!(d.step(Some(g), true), Step::WriteFrame(g));
+        d.frame_written(g);
+        assert_eq!(&run(&mut d, &c, &raw(0, SAMPLES as i32))[0][0..4], &[0, 0, 0, 0]);
     }
 
     #[test]
@@ -821,5 +1301,364 @@ mod tests {
             }
         }
         // Drops counted by the producer's full-ring retries are not data losses here.
+    }
+
+    /// `n` samples numbered from `k`: the I value is the number (24 bits), Q its negation.
+    fn numbered(k: u32, n: u32) -> std::vec::Vec<u8> {
+        raw(k as i32, n as i32)
+    }
+
+    /// Everything a take hands over, as (sample numbers, losses) in order.
+    #[derive(Debug, PartialEq)]
+    enum Got {
+        S(i32),
+        Lost(u32),
+    }
+
+    fn got_of(piece: Piece<'_>, out: &mut std::vec::Vec<Got>) {
+        match piece {
+            Piece::Bytes(b) => {
+                assert_eq!(b.len() % SAMPLE_BYTES, 0, "whole samples");
+                out.extend(b.as_chunks::<SAMPLE_BYTES>().0.iter().map(|s| Got::S(s24(&s[0..3]))));
+            }
+            Piece::Lost(n) => out.push(Got::Lost(n)),
+        }
+    }
+
+    fn samples_from(k: i32, n: i32) -> std::vec::Vec<Got> {
+        (k..k + n).map(Got::S).collect()
+    }
+
+    #[test]
+    fn a_loss_is_handed_over_where_it_fell_and_one_at_the_end_of_a_take_waits_for_the_next_b11_7() {
+        // B11.7 "RX samples lost before packing": the ring reports each loss at its place in the
+        // stream, with the samples the dropped DRDYs held.
+        let r = Ring::<48>::new(); // 8 samples
+        let take = |r: &Ring<48>| {
+            let mut v = std::vec::Vec::new();
+            unsafe { r.take_with_gaps(|p| got_of(p, &mut v)) };
+            v
+        };
+        // Full after 0..8; 8..12 and 12..13 dropped: one loss of 5 at the end. The take hands
+        // over the 8 samples; the loss waits (the episode might go on).
+        assert!(unsafe { r.push(&numbered(0, 4)) } && unsafe { r.push(&numbered(4, 4)) });
+        assert!(!unsafe { r.push(&numbered(8, 4)) } && !unsafe { r.push(&numbered(12, 1)) });
+        assert_eq!(r.dropped(), 2);
+        assert_eq!(take(&r), samples_from(0, 8));
+        // Taken: the next DRDY goes in; the loss comes first, then it.
+        assert!(unsafe { r.push(&numbered(13, 2)) });
+        let mut want = std::vec![Got::Lost(5)];
+        want.extend(samples_from(13, 2));
+        assert_eq!(take(&r), want);
+        // A loss in the middle of a take: during a take (as from the DRDY interrupt) the ring
+        // fills and drops; after the next DRDYs, the take after that has it between them.
+        assert!(unsafe { r.push(&numbered(15, 4)) });
+        let mut first = std::vec::Vec::new();
+        unsafe {
+            r.take_with_gaps(|p| {
+                got_of(p, &mut first);
+                // The free 4 samples fill, then 23..25 is dropped.
+                assert!(r.push(&numbered(19, 4)));
+                assert!(!r.push(&numbered(23, 2)));
+            })
+        };
+        assert_eq!(first, samples_from(15, 4), "the head was read before the interrupt");
+        assert!(unsafe { r.push(&numbered(25, 3)) });
+        let mut want = samples_from(19, 4);
+        want.push(Got::Lost(2));
+        want.extend(samples_from(25, 3));
+        assert_eq!(take(&r), want);
+        // Two losses wait at once: one where a take ended (36), and one after it, when the ring
+        // filled again (45..48); each comes at its place, the second one with the next DRDY.
+        assert!(unsafe { r.push(&numbered(28, 4)) } && unsafe { r.push(&numbered(32, 4)) });
+        assert!(!unsafe { r.push(&numbered(36, 1)) });
+        assert_eq!(take(&r), samples_from(28, 8));
+        assert!(unsafe { r.push(&numbered(37, 8)) });
+        assert!(!unsafe { r.push(&numbered(45, 3)) });
+        let mut want = std::vec![Got::Lost(1)];
+        want.extend(samples_from(37, 8));
+        assert_eq!(take(&r), want);
+        assert!(unsafe { r.push(&numbered(48, 1)) });
+        assert_eq!(take(&r), std::vec![Got::Lost(3), Got::S(48)]);
+        // Cleared: the losses waiting go with the samples.
+        assert!(unsafe { r.push(&numbered(49, 8)) });
+        assert!(!unsafe { r.push(&numbered(57, 1)) });
+        unsafe { r.clear() };
+        assert!(unsafe { r.push(&numbered(58, 1)) });
+        assert_eq!(take(&r), samples_from(58, 1), "no loss after a clear");
+    }
+
+    #[test]
+    fn every_sample_comes_out_once_in_order_and_every_lost_one_is_counted_where_it_fell_b11_7() {
+        // From every whole-sample start of the counters, with DRDYs of 1 to 8 samples and the
+        // producer also running inside takes (an interrupt during the tick), the samples that
+        // come out and the losses reported account for every sample made, in order.
+        const N: usize = 48;
+        for start in (0..2 * N).step_by(SAMPLE_BYTES) {
+            let r = Ring::<N>::starting_at(start);
+            let mut rng = 0x2545_F491_4F6C_DD1Du64 ^ start as u64;
+            let mut next = || {
+                rng ^= rng >> 12;
+                rng ^= rng << 25;
+                rng ^= rng >> 27;
+                rng.wrapping_mul(0x2545_F491_4F6C_DD1D)
+            };
+            let made = core::cell::Cell::new(0u32);
+            let push = |n: u32| {
+                let k = made.get();
+                made.set(k + n);
+                let _ = unsafe { r.push(&numbered(k, n)) };
+            };
+            let mut want = 0i32; // the next sample number expected
+            let check = |g: Got, want: &mut i32| match g {
+                Got::S(k) => {
+                    assert_eq!(k, *want, "start {start}: out of order or lost without a report");
+                    *want += 1;
+                }
+                Got::Lost(n) => {
+                    assert!(n > 0);
+                    *want += n as i32;
+                }
+            };
+            for _ in 0..300 {
+                for _ in 0..next() % 4 {
+                    push(1 + (next() % 8) as u32);
+                }
+                let during = (next() % 3) as u32;
+                let mut v = std::vec::Vec::new();
+                let mut fired = false;
+                unsafe {
+                    r.take_with_gaps(|p| {
+                        got_of(p, &mut v);
+                        if !fired {
+                            fired = true;
+                            for _ in 0..during {
+                                push(1 + (next() % 8) as u32);
+                            }
+                        }
+                    })
+                };
+                for g in v {
+                    check(g, &mut want);
+                }
+            }
+            // Drain: a loss at the end comes with the next sample, which fits in the empty ring.
+            let mut v = std::vec::Vec::new();
+            unsafe { r.take_with_gaps(|p| got_of(p, &mut v)) };
+            push(1);
+            unsafe { r.take_with_gaps(|p| got_of(p, &mut v)) };
+            for g in v {
+                check(g, &mut want);
+            }
+            assert_eq!(want as u32, made.get(), "start {start}: every sample made is out or counted lost");
+        }
+    }
+
+    #[test]
+    fn a_loss_drops_the_packet_it_falls_in_and_advances_the_counter_by_the_packets_rounded_up_b11_7() {
+        // B11.7 "RX samples lost before packing": (samples of the dropped packet, lost samples)
+        // -> the numbers skipped, the dropped packet's own number included.
+        let c = cal(0);
+        let s = SAMPLES as u32;
+        for (k, lost, skipped) in [(0, 1, 1), (0, s, 1), (0, s + 1, 2), (20, 40, 1), (20, 1000, 5), (s - 1, 1, 1), (s - 1, 2, 2), (100, 3 * s, 4)] {
+            let mut d = Ddc0::new();
+            d.frame_written(A);
+            d.seq = 7;
+            assert!(run(&mut d, &c, &raw(0, k as i32)).is_empty(), "{k} samples: no packet yet");
+            d.samples_lost(lost);
+            // The next packet starts with the first sample after the loss.
+            let first = (k + lost) as i32;
+            let out = run(&mut d, &c, &raw(first, SAMPLES as i32));
+            assert_eq!(out.len(), 1, "({k}, {lost})");
+            assert_eq!(u32::from_be_bytes([out[0][0], out[0][1], out[0][2], out[0][3]]), 7 + skipped, "({k}, {lost}): the gap");
+            assert_eq!(s24(&out[0][16..19]), first, "({k}, {lost}): nothing of the dropped packet, nothing lost");
+        }
+    }
+
+    #[test]
+    fn a_late_drdy_service_is_a_loss_of_the_missed_blocks_and_the_one_read_his_80_f4_q6() {
+        // HIS 80 (F4-Q6): no assumption on what a late read returns. More than 1.5 DRDY periods
+        // since the last service: the missed DRDYs and the block read now are lost.
+        use Service::{Lost, Skip, Take};
+        let w = DrdyWatch::new();
+        assert_eq!(w.on_drdy(1_000), Skip, "the first block after a start is not taken (N3), not a loss");
+        assert_eq!(w.on_drdy(1_021), Take, "one period");
+        assert_eq!(w.on_drdy(1_052), Take, "31 µs: under 1.5 periods (31.25 µs)");
+        assert_eq!(w.late_services(), 0);
+        assert_eq!(w.on_drdy(1_084), Lost(2), "32 µs: late; 1.536 periods, rounded up (spec d0d7f63)");
+        assert_eq!(w.on_drdy(1_105), Take);
+        assert_eq!(w.on_drdy(1_105 + 1_000), Lost(48), "1 ms: 48 periods");
+        assert_eq!(w.on_drdy(1_105 + 1_000 + 1_001), Lost(49), "1001 µs: 48.05 periods, rounded up");
+        assert_eq!(w.late_services(), 3);
+        w.restart();
+        assert_eq!(w.on_drdy(0), Skip, "after a restart");
+        // Across the wrap of the microsecond counter.
+        assert!(matches!(w.on_drdy(u32::MAX - 5), Lost(n) if n > 4_000_000), "71 minutes on: a big loss (saturated), not 0");
+        assert_eq!(w.on_drdy(15), Take, "21 µs across the wrap: on time");
+        // A restart (the reader stopped and started): no lateness against the old service.
+        w.restart();
+        assert_eq!(w.on_drdy(1_000_000), Skip);
+        assert_eq!(w.on_drdy(1_000_021), Take);
+        assert_eq!(w.late_services(), 4);
+    }
+
+    #[test]
+    fn a_loss_the_producer_counts_drops_the_packet_and_skips_like_a_dropped_drdy_b11_7() {
+        // Ring::push_lost: a loss at the head, counted in dropped, handed over where it fell.
+        let r = Ring::<{ 64 * SAMPLE_BYTES }>::new();
+        assert!(unsafe { r.push(&numbered(0, 8)) });
+        unsafe { r.push_lost(0) };
+        assert_eq!(r.dropped(), 0, "nothing lost, nothing counted");
+        unsafe { r.push_lost(16) };
+        assert_eq!(r.dropped(), 1);
+        assert!(unsafe { r.push(&numbered(24, 8)) });
+        let mut v = std::vec::Vec::new();
+        unsafe { r.take_with_gaps(|p| got_of(p, &mut v)) };
+        let mut want = samples_from(0, 8);
+        want.push(Got::Lost(16));
+        want.extend(samples_from(24, 8));
+        assert_eq!(v, want);
+    }
+
+    /// A ring with room for every loss test below, numbered samples and losses on it.
+    struct Lossy {
+        r: &'static Ring<{ (GAPS + 32) * SAMPLE_BYTES }>,
+        k: std::rc::Rc<core::cell::Cell<u32>>,
+    }
+
+    impl Lossy {
+        fn new() -> Self {
+            Lossy { r: std::boxed::Box::leak(std::boxed::Box::new(Ring::new())), k: Default::default() }
+        }
+        /// `n` samples pushed (numbered on), true if they fit.
+        fn push(&self, n: u32) -> bool {
+            let ok = unsafe { self.r.push(&numbered(self.k.get(), n)) };
+            self.k.set(self.k.get() + n);
+            ok
+        }
+        /// `n` samples lost by the producer's own count (a late service).
+        fn lose(&self, n: u32) {
+            unsafe { self.r.push_lost(n) };
+            self.k.set(self.k.get() + n);
+        }
+        fn take(&self) -> std::vec::Vec<Got> {
+            let mut v = std::vec::Vec::new();
+            unsafe { self.r.take_with_gaps(|p| got_of(p, &mut v)) };
+            v
+        }
+        fn another(&self) -> Self {
+            Lossy { r: self.r, k: self.k.clone() }
+        }
+    }
+
+    #[test]
+    fn gaps_holds_the_late_services_between_two_takes_and_the_full_ring_drops() {
+        // fw-m2 D2: push_lost makes entries without a full ring. Two late services are more than
+        // DRDY_LATE_AFTER_US apart: 126 within the 4 ms the ring bridges, plus 3 drops.
+        assert_eq!(DRDY_LATE_AFTER_US, 31);
+        assert_eq!(late_services_in_ms(TICK_MS * RING_TICKS), 126);
+        assert!(GAPS >= late_services_in_ms(TICK_MS * RING_TICKS) + 3);
+        assert_eq!(GAPS, 256);
+        // GAPS late services, a DRDY pushed after each, then one take: every loss where it fell.
+        let l = Lossy::new();
+        assert!(l.push(10));
+        let mut want = samples_from(0, 10);
+        for _ in 0..GAPS {
+            l.lose(2);
+            want.push(Got::Lost(2));
+            want.push(Got::S(l.k.get() as i32));
+            assert!(l.push(1));
+        }
+        assert_eq!(l.take(), want);
+        assert_eq!(l.r.dropped(), GAPS as u32);
+    }
+
+    #[test]
+    fn an_overflow_drop_inside_a_take_is_dropped_with_everything_before_it() {
+        // fw-m2 R1: the queue is full, and between the take's head load and its flag swap the
+        // DRDY interrupt pushes a sample and then loses more: the entry not kept sets the overflow
+        // flag. The take must drop up to that loss's head: one loss of all of it, and no sample
+        // from before the loss left to come out after it.
+        let l = Lossy::new();
+        assert!(l.push(10));
+        for _ in 0..GAPS {
+            l.lose(8);
+            assert!(l.push(1));
+        }
+        let p = l.another();
+        set(&BEFORE, move || {
+            assert!(p.push(1));
+            p.lose(8);
+        });
+        // 10 + GAPS + 1 samples waiting, (GAPS + 1) × 8 lost: one loss of all of it.
+        let all = 10 + 9 * (GAPS as u32 + 1);
+        assert_eq!(l.take(), std::vec![Got::Lost(all)]);
+        assert_eq!(l.k.get(), all);
+        assert!(l.take().is_empty(), "no sample from before the loss after it");
+        assert!(l.push(1));
+        assert_eq!(l.take(), samples_from(all as i32, 1));
+    }
+
+    #[test]
+    fn an_overflow_drop_after_the_flag_swap_waits_for_the_next_take() {
+        // fw-m2 D2 (the mirror of R1): after the swap found the flag clear, the interrupt loses
+        // with the queue full (the flag set at head h) and pushes (head h'). The take ends at the
+        // head it read before the swap, with every kept loss in place; the next take drops from
+        // there to h' as one loss. No packet gets samples across the loss.
+        let l = Lossy::new();
+        assert!(l.push(10));
+        let mut want = samples_from(0, 10);
+        for _ in 0..GAPS {
+            l.lose(8);
+            want.push(Got::Lost(8));
+            want.push(Got::S(l.k.get() as i32));
+            assert!(l.push(1));
+        }
+        let p = l.another();
+        set(&AFTER, move || {
+            p.lose(5);
+            assert!(p.push(1));
+        });
+        assert_eq!(l.take(), want, "up to the head read before the swap");
+        assert_eq!(l.take(), std::vec![Got::Lost(5 + 1)], "then the overflow, as one loss");
+        assert!(l.take().is_empty());
+        assert!(l.push(1));
+        assert_eq!(l.take(), samples_from(l.k.get() as i32 - 1, 1));
+    }
+
+    #[test]
+    fn with_more_losses_than_the_queue_keeps_the_next_take_drops_up_to_the_head_as_one_loss() {
+        // More losses between two takes than GAPS (a take later than the ring bridges): the one
+        // not kept sets the overflow flag; the next take drops everything up to the head and
+        // reports one loss of all of it (the safe answer), so no packet mixes samples across a
+        // loss whose place is lost.
+        let l = Lossy::new();
+        let cap = (GAPS + 32) as u32;
+        assert!(l.push(10));
+        for _ in 0..=GAPS {
+            l.lose(8);
+            assert!(l.push(1));
+        }
+        assert_eq!(l.r.dropped(), GAPS as u32 + 1);
+        let all = 10 + 9 * (GAPS as u32 + 1);
+        assert_eq!(l.take(), std::vec![Got::Lost(all)]);
+        assert_eq!(l.k.get(), all);
+        // Back to normal: the next samples come out, and losses are kept again, a full ring's
+        // drop among them.
+        assert!(l.push(2));
+        assert_eq!(l.take(), samples_from(all as i32, 2));
+        assert!(l.push(cap) && !l.push(3) && l.push(0));
+        assert_eq!(l.take(), samples_from(all as i32 + 2, cap as i32), "a loss at the end waits");
+        assert!(l.push(1));
+        assert_eq!(l.take(), std::vec![Got::Lost(3), Got::S((all + 2 + cap + 3) as i32)]);
+        // A clear with the queue overflowed counts every sample it drops and resets it.
+        assert!(l.push(10));
+        for _ in 0..=GAPS {
+            l.lose(8);
+            assert!(l.push(1));
+        }
+        assert_eq!(unsafe { l.r.clear() }, (10 + GAPS + 1) + 8 * (GAPS + 1));
+        assert!(l.push(1));
+        assert_eq!(l.take(), samples_from(l.k.get() as i32 - 1, 1), "nothing left of the overflow");
     }
 }

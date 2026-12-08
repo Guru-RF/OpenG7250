@@ -74,8 +74,7 @@ fn each_arm_precondition_of_b10_2_item_3_rejects_with_its_own_reason_in_order_t_
     let v = u.token() ^ ARM_MAGIC;
     assert_eq!(u.write_tx_arm(v, &ok_ctx(), &mut rf), ArmOutcome::Rejected(Refusal::NotCalibrated));
     assert_eq!(u.arm_state_reg() >> 8 & 0xFF, 12);
-    let mut all_bad = ArmContext::default();
-    all_bad.ptt_bit = true;
+    let all_bad = ArmContext { ptt_bit: true, ..Default::default() };
     assert_eq!(u.write_tx_arm(v ^ 1, &all_bad, &mut rf), ArmOutcome::Rejected(Refusal::Arm(ArmReject::BadToken)), "the token first");
     assert!(rf.log.is_empty(), "a rejected arm touches nothing");
 }

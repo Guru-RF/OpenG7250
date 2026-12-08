@@ -9,7 +9,7 @@
 //! and the handler returns at once. The bus timing is the permit's (BusParams).
 
 use core::sync::atomic::{AtomicU8, Ordering};
-use g7250_radio::ddc::{Ring, MAX_PER_DRDY, RING_SAMPLES, SAMPLE_BYTES};
+use g7250_radio::ddc::{DrdyWatch, Ring, Service, MAX_PER_DRDY, RING_SAMPLES, SAMPLE_BYTES};
 
 /// Ring size: `ddc::RING_SAMPLES` (its tests check it against the DRDY rate and tick gap).
 pub const RING_BYTES: usize = RING_SAMPLES * SAMPLE_BYTES;
@@ -44,12 +44,15 @@ pub fn clear_dtcm() {
 pub static RING: Ring<RING_BYTES> = Ring::new();
 /// Samples per DRDY at the rate of the frame in force; 0: the reader is off.
 static PER_DRDY: AtomicU8 = AtomicU8::new(0);
+/// The handler's own count of late services ([HIS] HIS 80, F4-Q6; ddc::DrdyWatch).
+static WATCH: DrdyWatch = DrdyWatch::new();
 
 /// Turn the reader on for `per_drdy` samples per DRDY (after the frame for that rate is
 /// written), with the bus open.
 pub fn start(bus: &crate::fpga::Bus, per_drdy: usize) {
     cortex_m::interrupt::free(|_| {
         PER_DRDY.store(per_drdy.min(MAX_PER_DRDY) as u8, Ordering::Relaxed);
+        WATCH.restart();
         bus.drdy_irq(true);
     });
 }
@@ -66,6 +69,11 @@ pub fn on() -> bool {
     PER_DRDY.load(Ordering::Relaxed) != 0
 }
 
+/// Late DRDY services since power-on (HIS 80, F4-Q6: firmware counts its own).
+pub fn late_services() -> u32 {
+    WATCH.late_services()
+}
+
 /// Bound to EXTI15_10 after embassy's EXTI handler (net.rs).
 pub struct DrdyHandler;
 
@@ -80,13 +88,88 @@ impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::type
         if !bus.drdy_fired_rearm() {
             return;
         }
+        // Late against the DRDY period: the missed blocks and this one are a loss of their own
+        // count (HIS 80, F4-Q6: what a late read returns is not known; B11.7).
+        let late = WATCH.on_drdy(embassy_time::Instant::now().as_micros() as u32);
         let mut b = [0u8; MAX_PER_DRDY * SAMPLE_BYTES];
         let b = &mut b[..n * SAMPLE_BYTES];
-        if bus.command(g7250_safety::fpga_gate::Command::RxIq).is_ok() {
+        let read = bus.command(g7250_safety::fpga_gate::Command::RxIq).is_ok();
+        if read {
             bus.read(b);
-            // SAFETY: this handler is the ring's only producer and does not nest with itself.
-            unsafe { RING.push(b) };
         }
+        // SAFETY: this handler is the ring's only producer and does not nest with itself.
+        unsafe {
+            match late {
+                Service::Lost(blocks) => RING.push_lost(blocks.saturating_mul(n as u32)),
+                Service::Skip => {}
+                Service::Take if read => {
+                    RING.push(b);
+                }
+                // A block not read is lost too, where it fell.
+                Service::Take => RING.push_lost(n as u32),
+            }
+        }
+    }
+}
+
+/// The 0x01 frame's one builder (g7250_safety::rx_frame::ConfigFrame; fw-m2's integration check,
+/// I2): every 0x01 frame the board writes is its frame, so the receive tuning and a key
+/// sequence's transmit bits (none today: the HIS gives no bits) never overwrite each other.
+/// Thread mode only: the net task writes every frame.
+pub static CONFIG: embassy_sync::blocking_mutex::Mutex<embassy_sync::blocking_mutex::raw::ThreadModeRawMutex, core::cell::Cell<g7250_safety::rx_frame::ConfigFrame>> =
+    embassy_sync::blocking_mutex::Mutex::new(core::cell::Cell::new(g7250_safety::rx_frame::ConfigFrame::new()));
+
+/// The one 0x01 write on the bus: command 0x01, then the frame (the builder's: [`CONFIG`]).
+fn write_config(permit: &g7250_safety::fpga_gate::BusPermit, f: &[u8; 24]) -> bool {
+    let bus = crate::fpga::Bus::open(permit);
+    if bus.command(g7250_safety::fpga_gate::Command::Config).is_err() {
+        return false;
+    }
+    bus.write(f);
+    true
+}
+
+/// A key step's 0x01 write (fw-m2's I2): the transmit bits on (`KeyStep::FpgaTxEnable`) or off
+/// (`UnkeyStep::RfOff`), through the one builder, with the DDC0 reader stopped first and left
+/// off for the DDC0 pass (g7250_safety::keyseq::write_key_frame, host-tested; K1). False at once without the bus permit
+/// (none in this build: the FPGA bus gate is closed) or when the builder refuses (the HIS gives
+/// no transmit bits). Called by the unkey's RF off (F3) and, once written, the key step
+/// `FpgaTxEnable` (S2 item 4).
+pub fn key_frame(tx_on: bool) -> bool {
+    let Some(permit) = g7250_safety::fpga_gate::permit() else { return false };
+    // The builder takes the change only once its frame is on the bus (fw-m2's K2), so after a
+    // failed RF off it still holds the transmit bits, as the FPGA does.
+    CONFIG.lock(|c| {
+        let mut b = c.get();
+        let frame = if tx_on {
+            g7250_safety::keyseq::FACTS.fpga_tx_enable.and_then(|en| b.tx_enable(&permit, en).ok())
+        } else {
+            b.tx_disable(&permit)
+        };
+        let ok = g7250_safety::keyseq::write_key_frame(&mut KeyBus { permit: &permit }, frame);
+        if ok {
+            c.set(b);
+        }
+        ok
+    })
+}
+
+/// The bus and the reader for a key step's 0x01 write. The reader is stopped and left off: the
+/// DDC0 pass (p2.rs ddc0_pass, ddc::Ddc0::pass) restarts it at its next pass and counts the gap as
+/// a planned discard, at least one number skipped, no byte 30 bit 0 (spec 7421728; fw-m2's K1).
+struct KeyBus<'a> {
+    permit: &'a g7250_safety::fpga_gate::BusPermit,
+}
+
+impl g7250_safety::keyseq::FrameBus for KeyBus<'_> {
+    fn reader_on(&self) -> bool {
+        on()
+    }
+    fn reader_stop(&mut self) {
+        stop(&crate::fpga::Bus::attach(self.permit));
+    }
+    fn write(&mut self, frame: &[u8; 24]) -> bool {
+        write_config(self.permit, frame)
     }
 }
 
@@ -98,13 +181,16 @@ pub struct Board<'a> {
 
 impl g7250_radio::ddc::RxBoard for Board<'_> {
     fn write_frame(&mut self, w: g7250_radio::ddc::Setup) -> bool {
-        let Some(f) = g7250_safety::rx_frame::config_frame(self.permit, self.cal, w.ksps, w.word) else { return false };
-        let bus = crate::fpga::Bus::open(self.permit);
-        if bus.command(g7250_safety::fpga_gate::Command::Config).is_err() {
-            return false;
-        }
-        bus.write(&f);
-        true
+        // The builder takes the new frame only once it is on the bus (fw-m2's K2).
+        CONFIG.lock(|c| {
+            let mut b = c.get();
+            let Some(f) = b.receive(self.permit, self.cal, w.ksps, w.word) else { return false };
+            let ok = write_config(self.permit, &f);
+            if ok {
+                c.set(b);
+            }
+            ok
+        })
     }
 
     fn reader_start(&mut self, per_drdy: usize) {

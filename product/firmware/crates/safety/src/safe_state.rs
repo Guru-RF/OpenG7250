@@ -80,12 +80,14 @@ use Port::*;
 /// The safe state, in the order it is applied. RF parts first ([HIS] HIS 85: "before anything
 /// else in the RF section"), then the other parts held in reset, then the power hold.
 pub const SAFE_STATE: &[PinRule] = &[
-    // Output enables of both shift-register chains inactive first, so that whatever the chains
+    // PA DAC in reset first: all outputs at VrefL, so the drive and bias channels 2, 7, 8 are at
+    // 0 (HIS 85 "SPI2": "drive PB14 low as the first RF-section step", his/next 5c3fc6ce; the DAC
+    // has no power-on reset, so its output latches are unknown until then; gate review 18).
+    r(B, 14, DriveLow, "PA bias/drive DAC RESET asserted (outputs at VrefL)"),
+    // Then the output enables of both shift-register chains inactive, so that whatever the chains
     // hold cannot reach the relays (HIS 85: PA10, PH10 high = outputs disabled).
     r(A, 10, DriveHigh, "SPI1 chain A (TX LPF + T/R) output enable inactive"),
     r(H, 10, DriveHigh, "SPI1 chain B (RX BPF, preamp, attenuator) output enable inactive"),
-    // PA DAC in reset: all outputs at VrefL, so bias channels 2, 7, 8 are at 0 (HIS 85, SPI2).
-    r(B, 14, DriveLow, "PA bias/drive DAC RESET asserted (outputs at VrefL)"),
     // T/R lines at their RX levels (HIS 85: PF4 high; PF6, PC7, PH11 low).
     r(F, 4, DriveHigh, "T/R line, RX level"),
     r(F, 6, DriveLow, "T/R line, RX level"),
@@ -154,6 +156,14 @@ pub const PA_DAC_RESET: (Port, u8) = (B, 14);
 /// SPI1 chain A's output enable, active low ([HIS] HIS 85, HIGH): enabled at a key (`keyseq`).
 pub const CHAIN_A_OE: (Port, u8) = (A, 10);
 
+/// SPI1 chain B's output enable, active low ([HIS] HIS 85): the RX-side relays (band-pass,
+/// preamp, attenuator). Moved by the key sequence for the RX attenuator during TX (`keyseq`).
+pub const CHAIN_B_OE: (Port, u8) = (H, 10);
+
+/// SPI1 chain B's latch ([HIS] HIS 85). Left untouched by the safe state (PH10 disables the
+/// outputs instead); latched by the key sequence for the RX attenuator during TX (`keyseq`).
+pub const CHAIN_B_LATCH: (Port, u8) = (H, 12);
+
 /// SPI1 chain A's latch: the outputs take the shifted byte on a rising edge, idle high ([HIS] HIS
 /// 85 at `1a0f173`, MEDIUM). Left untouched by the safe state (PA10 disables the outputs); driven
 /// only by a measurement build's `RF_PATH_TEST` (0125 (a); board/app/src/rf_path.rs).
@@ -178,7 +188,9 @@ pub const TR_LINES: [(Port, u8); 4] = [(F, 4), (F, 6), (C, 7), (H, 11)];
 /// output enable PH10 (the RX-side relays) and the ATU latch strobes PD13, PG2, PG5 (the tuned
 /// state recalled before RF, 0103) ([HIS] HIS 85). While the TX path check is paused (keyed, or
 /// pins out; `txpath::paused`), the watchdog task's hold check leaves these out and keeps
-/// checking every other safety pin (fw review F5, N2).
+/// checking every other safety pin (fw review F5, N2). `keyseq` checks at compile time that the
+/// pins its key and unkey steps move outside [`TX_PATH_PINS`] are exactly these
+/// (`keyseq::moves_exactly_the_key_sequence_pins`).
 pub const KEY_SEQUENCE_PINS: [(Port, u8); 4] = [(H, 10), (D, 13), (G, 2), (G, 5)];
 
 /// Whether the watchdog task's hold check covers `r` now: a safety pin outside the TX path
@@ -221,7 +233,8 @@ const fn port_index(p: Port) -> usize {
 const fn reset_plan(t: &[PinRule]) -> ([PortStep; 8], usize) {
     let empty = PortStep { port: Port::A, bsrr: 0, otyper_clear: 0, pupdr_clear: 0, pupdr_set: 0, moder_clear: 0, moder_set: 0 };
     let mut plan = [empty; 8];
-    // Ports in the order of their first rule that acts: the output enables (PA10, PH10) first.
+    // Ports in the order of their first rule that acts: PB14 (the PA DAC reset) first, then the
+    // output enables (PA10, PH10).
     let mut slot_of = [usize::MAX; 8];
     let mut n = 0;
     let mut i = 0;
@@ -271,6 +284,25 @@ mod tests {
         }
         assert_eq!(rule(CHAIN_A_LATCH.0, CHAIN_A_LATCH.1).map(|r| r.action), Some(Action::LeaveUntouched));
         assert_eq!(rule(CHAIN_A_OE.0, CHAIN_A_OE.1).map(|r| r.action), Some(Action::DriveHigh));
+    }
+
+    #[test]
+    fn a_reassert_between_a_chain_a_byte_and_its_latch_leaves_chain_a_s_outputs_disabled_i1() {
+        // fw-m2's integration check, I1: spi1::shift_then runs with interrupts enabled, so the TX
+        // path check's safe::reassert can come between a byte and its latch pulse. The shifted
+        // byte reaches no output before the latch edge (the outputs show the storage register,
+        // and only while PA10 enables them); reassert applies every rule of the safe state proper,
+        // so PA10 goes high (chain A's outputs disabled, [HIS] HIS 85 HIGH), and it leaves PA11
+        // as it is, so the pulse in progress ends as it began. The latch edge after the reassert
+        // only loads the storage register behind disabled outputs: it cannot raise an output the
+        // reassert lowered. PA10 is the safe state's (a TX-path pin) and the latch pulse drives
+        // PA11 alone (crates/layout/tests/forbidden.rs): only the key sequence enables chain A.
+        let oe = rule(CHAIN_A_OE.0, CHAIN_A_OE.1).expect("PA10 has a rule");
+        assert!(oe.is_safety() && oe.action == Action::DriveHigh, "reassert drives PA10 high");
+        let latch = rule(CHAIN_A_LATCH.0, CHAIN_A_LATCH.1).expect("PA11 has a rule");
+        assert_eq!(latch.action, Action::LeaveUntouched, "reassert leaves PA11 as it is");
+        assert!(TX_PATH_PINS.contains(&(CHAIN_A_OE.0, CHAIN_A_OE.1, true)), "PA10 is checked at its safe level, high");
+        assert!(!TX_PATH_PINS.iter().any(|&(p, n, _)| (p, n) == CHAIN_A_LATCH), "PA11 is not a TX-path pin");
     }
 
     #[test]
@@ -374,10 +406,10 @@ mod tests {
     }
 
     #[test]
-    fn output_enables_before_anything_else() {
-        assert_eq!((SAFE_STATE[0].port, SAFE_STATE[0].pin), (A, 10));
-        assert_eq!((SAFE_STATE[1].port, SAFE_STATE[1].pin), (H, 10));
-        assert_eq!((SAFE_STATE[2].port, SAFE_STATE[2].pin), (B, 14));
+    fn pa_dac_reset_first_then_the_output_enables_his_85_s1() {
+        assert_eq!((SAFE_STATE[0].port, SAFE_STATE[0].pin, SAFE_STATE[0].action), (B, 14, DriveLow));
+        assert_eq!((SAFE_STATE[1].port, SAFE_STATE[1].pin), (A, 10));
+        assert_eq!((SAFE_STATE[2].port, SAFE_STATE[2].pin), (H, 10));
     }
 
     #[test]
@@ -432,7 +464,7 @@ mod tests {
                 // Before MODER changes: every pin that becomes an output already has its level.
                 g.moder = (g.moder & !st.moder_clear) | st.moder_set;
             }
-            assert_eq!(&order[..3], &[A, H, B], "output enables, then the PA DAC reset");
+            assert_eq!(&order[..3], &[B, A, H], "the PA DAC reset first (HIS 85 S1), then the output enables");
             for p in [A, B, C, D, E, F, G, H] {
                 let (g, b) = (regs[p as usize], before[p as usize]);
                 for pin in 0..16u8 {

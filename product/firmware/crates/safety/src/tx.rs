@@ -284,7 +284,7 @@ impl Tokens {
         Self { boot: boot_counter, seq: 0, last: 0 }
     }
 
-    pub fn next(&mut self) -> u32 {
+    pub fn next_token(&mut self) -> u32 {
         loop {
             self.seq = self.seq.wrapping_add(1);
             // High half from the boot counter, low half from the sequence, mixed so that
@@ -338,7 +338,7 @@ impl TxCore {
     /// State after any reset: disarmed, drop reason `RESET`, a new token (Table A3-1 event 5).
     pub fn new(boot_counter: u32, measured: &Measured) -> Self {
         let mut tokens = Tokens::new(boot_counter);
-        let token = tokens.next();
+        let token = tokens.next_token();
         Self {
             state: ArmState::Disarmed,
             token,
@@ -569,7 +569,7 @@ impl TxCore {
         self.keyed = None;
         self.state = ArmState::Disarmed;
         self.confirmed = false;
-        self.token = self.tokens.next();
+        self.token = self.tokens.next_token();
         self.last_drop = reason as u8;
         true
     }
@@ -579,7 +579,7 @@ impl TxCore {
     /// new token, so that an unarmed old owner learns it lost the radio (0022 §79).
     pub fn takeover(&mut self, rf: &mut impl RfActuator) {
         if !self.drop(DropReason::Takeover, rf) {
-            self.token = self.tokens.next();
+            self.token = self.tokens.next_token();
             self.last_drop = DropReason::Takeover as u8;
         }
     }
@@ -590,7 +590,7 @@ impl TxCore {
         if self.state != ArmState::Disarmed {
             self.drop(DropReason::RunCleared, rf);
         } else {
-            self.token = self.tokens.next();
+            self.token = self.tokens.next_token();
         }
     }
 }
@@ -909,7 +909,7 @@ mod tests {
             let mut t = Tokens::new(boot);
             let mut prev = 0;
             for _ in 0..70_000 {
-                let x = t.next();
+                let x = t.next_token();
                 assert!(x != 0 && x != 0xFFFF_FFFF && x != ARM_MAGIC);
                 assert_ne!(x, prev);
                 prev = x;
@@ -917,9 +917,9 @@ mod tests {
         }
         // The first token of one boot differs from the tokens of the boot before.
         let mut a = Tokens::new(41);
-        let last_a = (0..100).map(|_| a.next()).last().unwrap();
+        let last_a = (0..100).map(|_| a.next_token()).last().unwrap();
         let mut b = Tokens::new(42);
-        assert_ne!(b.next(), last_a);
+        assert_ne!(b.next_token(), last_a);
     }
 
     #[test]

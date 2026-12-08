@@ -223,7 +223,7 @@ mod tests {
         // Forced and released within the erase, seen for under 10 ms: no fault.
         let mut s = Sampler::default();
         for t in (0..2_000_000u32).step_by(1000) {
-            let bad = (t >= 100_000 && t < 100_000 + HOLD - 64_000).then_some(1);
+            let bad = (100_000..100_000 + HOLD - 64_000).contains(&t).then_some(1);
             s.sample(t, bad, HOLD);
         }
         assert_eq!((s.held, s.open_at(2_000_000)), (None, None));
@@ -233,7 +233,7 @@ mod tests {
         // Seen for 10 ms in the loop: the fault at once after the operation.
         let mut s = Sampler::default();
         for t in (0..2_000_000u32).step_by(1000) {
-            s.sample(t, (t >= 100_000 && t < 100_000 + HOLD + 1000).then_some(2), HOLD);
+            s.sample(t, (100_000..100_000 + HOLD + 1000).contains(&t).then_some(2), HOLD);
         }
         assert_eq!(s.held, Some(2));
         assert!(Check::new().after_flash(5_000, true, None));

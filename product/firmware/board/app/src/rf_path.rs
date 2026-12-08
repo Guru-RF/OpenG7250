@@ -2,7 +2,7 @@
 // Copyright (C) 2026 ON8ST
 //! The board's outputs of `RF_PATH_TEST` (0125 (a); Annex P "Measurement build"): SPI1 chain A
 //! and the T/R lines, unkeyed. A measurement build only (feature `measurement`); a release has
-//! neither this module nor SPI1. The rules (statuses, the test state and its ends) are
+//! not this module. SPI1 itself is crate::spi1's, its one owner in every build. The rules (statuses, the test state and its ends) are
 //! g7250_radio::rf_path_test's; this module drives the pins ([HIS] HIS 85 at `1a0f173`).
 //!
 //! - Chain A: one byte, MSB first, SPI1 mode 0 (SCK PG11, MOSI PD7, AF5); the outputs take it on
@@ -26,60 +26,26 @@
 
 use core::cell::RefCell;
 use cortex_m::interrupt::{Mutex, free};
-use embassy_stm32::mode::Blocking;
-use embassy_stm32::spi::{BitOrder, Config, MODE_0, Spi};
-use embassy_stm32::time::Hertz;
 use g7250_board::safe;
 use g7250_radio::rf_path_test::{Pins, Sequencer};
 
-/// SPI1's clock: the HIS gives no rate; 1 MHz is well inside any 74HC595-kind part.
-const SPI1_HZ: u32 = 1_000_000;
-
-/// SPI1 and the pins; the order of their changes is g7250_radio::rf_path_test::Sequencer's
-/// (host-tested).
-pub struct Board {
-    spi: Spi<'static, Blocking, embassy_stm32::spi::mode::Master>,
-}
+/// The pins of `RF_PATH_TEST`, over SPI1 (crate::spi1, the one owner of SPI1 and its pins in
+/// every build: a byte and its latch pulse in one section under its thread-mode lock). The order of their changes
+/// is g7250_radio::rf_path_test::Sequencer's (host-tested).
+pub struct Board;
 
 /// The outputs of `RF_PATH_TEST`.
 pub type RfPath = Sequencer<Board>;
 
 impl Board {
-    /// SPI1 transmit-only, mode 0, MSB first, 8-bit frames ([HIS] HIS 85). Its kernel clock is
-    /// per_ck (HSI; main.rs clock_config in a measurement build). PA11 is driven high, its idle
-    /// level, from its reset state; PA10 is still high (the safe state), so an edge there drives
-    /// nothing, and every test state latches 0x00 first.
-    pub fn new(
-        spi1: embassy_stm32::Peri<'static, embassy_stm32::peripherals::SPI1>,
-        sck: embassy_stm32::Peri<'static, embassy_stm32::peripherals::PG11>,
-        mosi: embassy_stm32::Peri<'static, embassy_stm32::peripherals::PD7>,
-    ) -> Self {
-        let mut c = Config::default();
-        c.mode = MODE_0;
-        c.bit_order = BitOrder::MsbFirst;
-        c.frequency = Hertz(SPI1_HZ);
-        let spi = Spi::new_blocking_txonly(spi1, sck, mosi, c);
-        let mut b = Board { spi };
+    /// PA11 is driven high, its idle level, from its reset state; PA10 is still high (the safe
+    /// state), so an edge there drives nothing, and every test state latches 0x00 first.
+    pub fn new() -> Self {
         // 0x00 shifted out first, so that even the first rising edge of PA11 (from its reset
         // state to idle high) latches a known frame with bit 7 clear (fw-m2's review, point 3).
-        let _ = b.shift(0x00);
+        let _ = crate::spi1::shift_then(0x00, || {});
         safe::rf_path_chain_a_latch(true);
-        b
-    }
-
-    /// One byte out on SPI1, to the end of the transfer (TXC). False if it failed or did not end.
-    fn shift(&mut self, byte: u8) -> bool {
-        if self.spi.blocking_write(&[byte]).is_err() {
-            return false;
-        }
-        let mut n = 0u32;
-        while !embassy_stm32::pac::SPI1.sr().read().txc() {
-            n += 1;
-            if n >= 100_000 {
-                return false;
-            }
-        }
-        true
+        Board
     }
 }
 
@@ -93,16 +59,14 @@ impl Pins for Board {
     }
 
     fn chain_a(&mut self, frame: u8) -> bool {
-        // The last bit has left SPI1 (TXC), whatever end-of-transfer wait the driver made; if
-        // not, no edge (the Sequencer disables chain A).
-        if !self.shift(frame) {
-            return false;
-        }
-        // One rising edge of PA11, idle high.
-        safe::rf_path_chain_a_latch(false);
-        cortex_m::asm::delay(64); // 1 us at 64 MHz
-        safe::rf_path_chain_a_latch(true);
-        true
+        // Once the last bit has left SPI1 (TXC), one rising edge of PA11 (idle high), with no
+        // other SPI1 transfer between; if the transfer did not end, no edge (the Sequencer
+        // disables chain A).
+        crate::spi1::shift_then(frame, || {
+            safe::rf_path_chain_a_latch(false);
+            cortex_m::asm::delay(64); // 1 us at 64 MHz
+            safe::rf_path_chain_a_latch(true);
+        })
     }
 
     fn atu_latch(&mut self, i: usize, value: u8) -> bool {
@@ -110,13 +74,12 @@ impl Pins for Board {
         // [HIS] HIS 85 "ATU latch frames"), directly after it, nothing else on SPI1 between. The
         // strobe ends inactive (high), as the safe state holds it. Unkeyed, PB14 held: no RF
         // drive while the relays switch.
-        if i >= 3 || !self.shift(value) {
-            return false;
-        }
-        safe::rf_path_atu_strobe(i, false);
-        cortex_m::asm::delay(64); // 1 us at 64 MHz
-        safe::rf_path_atu_strobe(i, true);
-        true
+        i < 3
+            && crate::spi1::shift_then(value, || {
+                safe::rf_path_atu_strobe(i, false);
+                cortex_m::asm::delay(64); // 1 us at 64 MHz
+                safe::rf_path_atu_strobe(i, true);
+            })
     }
 
     fn tr_lines(&mut self, tx: bool) {
@@ -132,17 +95,13 @@ impl Pins for Board {
     }
 }
 
-/// SPI1 for the outputs, from main to the network task (which runs the management server).
+/// The outputs, from main to the network task (which runs the management server).
 static SLOT: crate::once::Once<RfPath> = crate::once::Once::new();
 static HANDOFF: Mutex<RefCell<Option<&'static mut RfPath>>> = Mutex::new(RefCell::new(None));
 
-/// At start (main): SPI1 and its pins to the outputs.
-pub fn install(
-    spi1: embassy_stm32::Peri<'static, embassy_stm32::peripherals::SPI1>,
-    sck: embassy_stm32::Peri<'static, embassy_stm32::peripherals::PG11>,
-    mosi: embassy_stm32::Peri<'static, embassy_stm32::peripherals::PD7>,
-) {
-    let r = SLOT.init(Sequencer::new(Board::new(spi1, sck, mosi)));
+/// At start (main), after crate::spi1::install: the outputs.
+pub fn install() {
+    let r = SLOT.init(Sequencer::new(Board::new()));
     free(|cs| *HANDOFF.borrow(cs).borrow_mut() = Some(r));
 }
 

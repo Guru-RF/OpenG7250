@@ -423,3 +423,54 @@ fn short_and_stale_packets_together_feed_no_watchdog_and_each_is_counted_where_i
     assert_eq!(r.session.short_by_port, [1, 1, 1, 4]);
     assert_eq!(&r.server.stats.drop_port[1..4], &[1, 1, drop0 + 8]);
 }
+
+#[test]
+fn a_flood_from_another_host_to_every_port_moves_the_session_watchdog_not_by_a_millisecond_t_a3_13() {
+    // T-A3-13, the part a host test can show (A3; B5.6): what the firmware decides under a
+    // flood, not how fast the board runs (the emulator's run of T-A3-13). Another host sends, every
+    // millisecond, a short packet to each C&C port (discarded whole, B11.3, so no takeover,
+    // B5.7), register writes (an arm, a fault clear, a limit, a read) and management requests
+    // and junk. None of it feeds the session watchdog: with the owner's last packet at 40 ms the
+    // session ends at 1040 ms, not later, and the owner stays the owner until then. The keyed
+    // timeout and the limit actions are the key path's, with the lock closed here; the key path
+    // never sees a packet of another host at all (cnc above, as p2.rs).
+    let o = HOSTS[0];
+    let x = HOSTS[1];
+    let mut r = Radio::new();
+    let mut n = 0u8;
+    r.cnc(o, CnC::General, &general(true), 0);
+    for t in [10u64, 20, 30, 40] {
+        r.cnc(o, CnC::HighPriority, &hp(0, true, false, 0), t);
+    }
+    assert_eq!(r.session.owner(), Some(o));
+    let mut b = [0u8; 1000];
+    let id_len = mgmt::build_request(&mut b, 7, Command::Identify, &[], None).unwrap();
+    let identify = b[..id_len].to_vec();
+    let mut flooded = 0u64;
+    for now in 41..2_000u64 {
+        if r.session.running() {
+            r.cnc(x, CnC::General, &general(true)[..59], now);
+            r.cnc(x, CnC::DdcSpecific, &[0u8; 100], now);
+            r.cnc(x, CnC::DucSpecific, &[0u8; 59], now);
+            r.cnc(x, CnC::HighPriority, &hp(0, true, true, 1)[..10], now);
+            let token = r.tx.token();
+            r.registers(x, &[(addr::TX_ARM, token ^ g7250_safety::tx::ARM_MAGIC), (addr::FAULT_CLEAR, 1), (addr::KEYED_TIMEOUT, 2_000), (addr::CAP_REQUEST, 1)], now);
+            r.mgmt(x, &identify, now, &mut n);
+            r.mgmt(x, &[0xA5; 17], now, &mut n);
+            flooded += 1;
+            assert_eq!(r.session.owner(), Some(o), "{now} ms: no takeover by the flood");
+        }
+        let e = r.session.tick(now, r.regs.watchdog_effective(), true);
+        if now < 1_040 {
+            assert_eq!(e, None, "{now} ms: the watchdog ended early");
+        } else if now == 1_040 {
+            assert!(matches!(e, Some(Event::Ended { reason: g7250_radio::session::EndReason::Watchdog, .. })), "1040 ms: the watchdog ends the session, not later: {e:?}");
+            r.events(&[e.unwrap()]);
+        }
+        r.key.tick(now, r.regs.keyed_timeout_ms, r.regs.tx_time_in_force(), &mut r.tx, &mut r.rf);
+    }
+    assert!(!r.session.running());
+    assert_eq!(flooded, 1_000, "the flood ran from 41 ms to 1040 ms, the last one before the tick that ends the session");
+    assert_eq!(r.regs.keyed_timeout_ms, 500, "a non-owner's KEYED_TIMEOUT write changes nothing");
+    assert_eq!((r.rf.keys, r.tx.state()), (0, ArmState::Disarmed), "a non-owner's arm never takes");
+}

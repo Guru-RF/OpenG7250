@@ -124,6 +124,11 @@ impl Radio {
         let (out, ok) = (&mut self.out, self.send_ok);
         let lost = unsafe {
             self.d.pass(&mut self.fake, &self.ring, &self.cal, want, !self.armed, |p| {
+                // B11.7: no packet carries samples that are not contiguous (every test here).
+                let first = s24(&p[16..19]);
+                for s in 0..SAMPLES {
+                    assert_eq!(s24(&p[16 + 6 * s..19 + 6 * s]), first + s as i32, "packet with a gap inside, at sample {s}");
+                }
                 if ok {
                     out.push(Out { to: owner.unwrap(), seq: u32::from_be_bytes([p[0], p[1], p[2], p[3]]), first: s24(&p[16..19]) });
                 }
@@ -256,41 +261,50 @@ fn a_retune_waits_for_the_safe_state_and_a_rate_change_drops_the_partial_packet(
     assert!(r.ring.is_empty());
     r.drdy(100);
     assert!(r.ring.is_empty(), "the reader is off while the frame waits");
-    // Safe again: the frame for W2, the reader back at 4 per DRDY; the counter goes on.
+    // Safe again: the frame for W2, the reader back at 4 per DRDY.
     r.armed = false;
     r.tick();
     assert_eq!(r.fake.frames.last(), Some(&Setup { ksps: 192, word: W2 }));
     let at = r.fake.next;
+    assert_eq!(at, 360, "the reader was off while the frame waited");
     r.stream(1);
     let out = r.take_out();
-    assert_eq!(out.len(), 1);
-    assert_eq!(out[0].seq, 1);
-    // The packet starts with the 2 samples the packer held before the retune (a new frequency
-    // alone keeps them, B6.5); the 120 in the ring then (240-359) were cleared, and the reader
-    // was off while the frame waited, so the packet goes on at 360.
-    assert_eq!(out[0].first, 238);
-    assert_eq!(at, 360);
-    // A rate change to 48 kS/s: the partial packet dropped, 1 sample per DRDY, counter on.
+    // B11.7 (spec 568d4f0): the retune discarded, at the host's command, the 2 samples the
+    // packer held (238, 239) and the 120 the ring held (240-359): 122 samples, one packet's
+    // worth rounded up, so number 1 is skipped. The packet after it starts at 360, with nothing
+    // of the old frequency in it (every packet's samples are contiguous, checked in tick), and
+    // no overrun is reported: the loss was the host's command, not unintended.
+    assert_eq!(out.iter().map(|o| (o.seq, o.first)).collect::<Vec<_>>(), [(2, 360)]);
+    assert!(!r.lost, "no byte 30 bit [0] for a retune");
+    // A rate change to 48 kS/s, the same rule: 2 samples in the packer (598, 599) and 40 in the
+    // ring (600-639) make one packet's worth: number 3 is skipped; 1 sample per DRDY after it.
     r.drdy(10);
     r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 48));
     r.tick();
     assert_eq!(r.fake.frames.last(), Some(&Setup { ksps: 48, word: W2 }));
     assert_eq!(r.fake.per_drdy, 1);
     let first = r.fake.next;
+    assert_eq!(first, 640);
     r.stream(1);
     let out = r.take_out();
-    assert_eq!((out[0].seq, out[0].first), (2, first), "a packet never mixes two rates (B6.5, B2.7)");
+    assert_eq!((out[0].seq, out[0].first), (4, first), "a packet never mixes two rates (B6.5, B2.7); number 3 skipped (B11.7)");
+    assert!(!r.lost, "no byte 30 bit [0] for a rate change");
     // A rate P-RX-2 has no frame for (384, T-B6-10): reason 3, DDC0 stops, nothing written.
     r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 384));
     assert_eq!(r.status(), 3);
     r.tick();
     assert_eq!(r.fake.per_drdy, 0);
     assert_eq!(r.fake.frames.last(), Some(&Setup { ksps: 48, word: W2 }));
-    // A valid rate resumes it; the counter does not restart (T-B6-24).
+    // A valid rate resumes it; the counter does not restart (T-B6-24). A resume after a stop
+    // that kept the counter skips nothing, also at a new rate (B11.7, spec 5c48f8e): the next
+    // number, 5, and no bit 0.
     r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 96));
     r.tick();
+    let first = r.fake.next;
     r.stream(1);
-    assert_eq!(r.take_out()[0].seq, 3);
+    let out = r.take_out();
+    assert_eq!((out[0].seq, out[0].first), (5, first), "the next number, no skip");
+    assert!(!r.lost, "no byte 30 bit [0] for a resume");
 }
 
 #[test]
@@ -364,6 +378,75 @@ fn a_watchdog_standby_keeps_the_counter_and_a_takeover_restarts_it_for_the_new_o
     assert_eq!(r.status(), 1);
     r.tick();
     assert_eq!(r.fake.per_drdy, 0);
+}
+
+#[test]
+fn a_takeover_with_a_new_frequency_starts_the_new_owners_counter_at_zero_b2_7() {
+    // fw-m2 F1: a takeover restarts the counter (B2.7) and its new set-up needs a frame; that
+    // frame skips nothing (B11.7, spec 5c48f8e), so B's first packet is number 0, not 1, with
+    // nothing of A's partial packet in it.
+    let mut r = streaming();
+    r.stream(2);
+    r.take_out();
+    r.drdy(10);
+    r.cnc(B, CnC::HighPriority, &hp(true, W2));
+    assert_eq!(r.status(), stream::RUNNING);
+    r.tick();
+    assert_eq!(r.fake.frames.last(), Some(&Setup { ksps: 192, word: W2 }));
+    let first = r.fake.next;
+    r.stream(1);
+    let out = r.take_out();
+    assert_eq!((out[0].to, out[0].seq, out[0].first), (B, 0, first));
+    assert!(!r.lost);
+}
+
+/// fw-m2 F2: the reader was off for a set-up that did not get its frame, and the host went back
+/// to the frame in force: the samples of that time were discarded at the host's command, so the
+/// partial packet is dropped and at least one number skipped, without byte 30 bit [0] (B11.7,
+/// spec 77683fe). The tick checks that no packet has a gap inside.
+fn back_to_the_frame_in_force(r: &mut Radio, away: impl FnOnce(&mut Radio)) {
+    r.stream(1);
+    let last = r.take_out().last().unwrap().seq;
+    r.drdy(30);
+    away(r);
+    assert_eq!(r.fake.per_drdy, 0, "the reader is off");
+    assert!(r.take_out().is_empty());
+    r.cnc(A, CnC::HighPriority, &hp(true, W1));
+    r.tick();
+    assert_eq!(r.fake.per_drdy, 4, "the frame in force streams again, no new frame");
+    let first = r.fake.next;
+    r.stream(1);
+    let out = r.take_out();
+    // 2 samples in the packer and 120 cleared from the ring: one packet's worth, one skipped.
+    assert_eq!((out[0].seq, out[0].first), (last + 2, first), "the partial packet dropped, one number skipped");
+    assert!(!r.lost, "no byte 30 bit [0]: the host's command");
+}
+
+#[test]
+fn a_retune_that_waits_for_the_safe_state_and_goes_back_drops_the_partial_packet_and_skips() {
+    let mut r = streaming();
+    let frames = r.fake.frames.len();
+    back_to_the_frame_in_force(&mut r, |r| {
+        r.armed = true;
+        r.cnc(A, CnC::HighPriority, &hp(true, W2));
+        r.tick();
+        r.drdy(10);
+        r.tick();
+    });
+    assert_eq!(r.fake.frames.len(), frames, "W2 was never written");
+}
+
+#[test]
+fn a_frame_write_that_fails_and_goes_back_drops_the_partial_packet_and_skips() {
+    let mut r = streaming();
+    let frames = r.fake.frames.len();
+    back_to_the_frame_in_force(&mut r, |r| {
+        r.fake.refuse = true;
+        r.cnc(A, CnC::HighPriority, &hp(true, W2));
+        r.tick();
+        r.fake.refuse = false;
+    });
+    assert_eq!(r.fake.frames.len(), frames, "W2 was never written");
 }
 
 #[test]
@@ -486,4 +569,60 @@ fn after_a_link_loss_ddc0_resumes_at_its_rate_and_frequency_with_the_counter_goi
     let out = r.take_out();
     assert_eq!((out.len(), out[0].to, out[0].seq), (1, A, 2), "the counter goes on");
     assert_eq!(out[0].first, first, "no sample from before the loss");
+}
+
+#[test]
+fn packets_the_ch394_does_not_take_are_lost_whole_the_gap_shows_in_the_sequence_numbers_and_status_byte_30_bit_0_is_set_t_b11_05() {
+    // T-B11-05, the RX overrun of B11.7 (B11.6 "Outgoing"): two DDC0 packets the CH394 does not
+    // take (its transmit buffer full) are dropped whole and still use their sequence numbers,
+    // so the host sees 0, 1, 4, 5; the packet after the loss starts where the lost ones ended
+    // (no partial packet, nothing of the lost ones later); the next High Priority status packet
+    // has byte 30 bit [0] set, and the one after it clear.
+    let mut r = streaming();
+    r.stream(2);
+    r.send_ok = false;
+    r.stream(2);
+    let lost = std::mem::take(&mut r.lost);
+    assert!(lost, "the loss is reported");
+    r.send_ok = true;
+    r.stream(2);
+    assert!(!r.lost, "nothing lost after it");
+    let got: Vec<(u32, i32)> = r.take_out().iter().map(|o| (o.seq, o.first)).collect();
+    let s = SAMPLES as i32;
+    assert_eq!(got, [(0, 0), (1, s), (4, 4 * s), (5, 5 * s)], "whole packets lost, their numbers skipped");
+    // As p2.rs: the flag goes into the next status packet and is taken (B11.7).
+    use g7250_radio::telemetry::{status_packet, StatusInputs};
+    let mut flag = lost;
+    let b = status_packet(&StatusInputs { ddc_lost: core::mem::take(&mut flag), ..Default::default() });
+    assert_eq!(b[30] & 1, 1, "byte 30 bit [0] set after the loss");
+    let b = status_packet(&StatusInputs { ddc_lost: core::mem::take(&mut flag), ..Default::default() });
+    assert_eq!(b[30] & 1, 0, "and clear in the next one");
+}
+
+#[test]
+fn samples_the_full_ring_drops_cost_the_packet_they_fall_in_and_show_as_a_gap_b11_7_t_b11_05() {
+    // B11.7 "RX samples lost before packing" (spec 09c2c4d), through the tick as p2.rs runs it:
+    // at 192 kS/s (4 samples per DRDY) and a ring of 256 samples, the tick stalls while 74
+    // DRDYs come: 64 fit, 10 (samples 496..536) are dropped. Packets 0 and 1 go out whole; the
+    // 20 samples after packet 1 (476..496) and the 40 lost would have filled one packet, so
+    // number 2 is skipped and the next packet is number 3, starting with sample 536. Every
+    // packet's samples are contiguous (checked in tick), and the loss is reported.
+    let mut r = streaming();
+    r.stream(1); // 240 samples: packet 0 (0..238), 2 waiting
+    assert_eq!(r.take_out().iter().map(|o| (o.seq, o.first)).collect::<Vec<_>>(), [(0, 0)]);
+    assert!(!r.lost);
+    r.drdy(74); // the tick stalls: 64 DRDYs fit, 10 are dropped
+    assert_eq!(r.fake.next, 240 + 74 * 4);
+    r.tick();
+    assert!(r.lost, "the loss is reported at once (byte 30 bit [0])");
+    r.lost = false;
+    let s = SAMPLES as i32;
+    // (The loss is reported once: the passes that hand it over below do not report it again.)
+    assert_eq!(r.take_out().iter().map(|o| (o.seq, o.first)).collect::<Vec<_>>(), [(1, s)], "packet 1 is whole, before the loss");
+    // The next DRDYs after the stall: the loss first, then the samples after it.
+    r.stream(2);
+    let got: Vec<(u32, i32)> = r.take_out().iter().map(|o| (o.seq, o.first)).collect();
+    assert_eq!(got, [(3, 536), (4, 536 + s)], "number 2 skipped; the next packet starts with the first sample after the loss");
+    assert!(!r.lost, "one loss, one report: not again where it is handed over");
+    // The rounding for longer losses (several packets' worth) is pinned in ddc.rs's tests.
 }
