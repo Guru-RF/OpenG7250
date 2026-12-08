@@ -1,0 +1,25 @@
+{
+ "format": "g7250-testlist",
+ "version": 1,
+ "minor": 2,
+ "defaults": {
+  "timeout_s": 20
+ },
+ "boot": "per-list",
+ "tests": [
+  {
+   "id": "T-EMU-82",
+   "title": "rx.signal counter: DDC0 sample n carries I = n mod 2^24 and Q = 2^24 - 1 - I, n counted at 384 kS/s: step 1 at rate index 0, 2 at 1, 8 at 3, +8 per DRDY block, an unread block a gap, n running on over rate changes; off gives the tone again; refusals",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "timeout_s": 240,
+   "needs": [
+    "rx.signal"
+   ]
+  }
+ ],
+ "note": "The image is firmware-tests/bench/net_test.c: Fd drives the FPGA bus, so this list boots apart from runner-selfcheck.json, whose T-EMU-14 checks that net_test never drives it."
+}

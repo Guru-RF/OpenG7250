@@ -17,7 +17,9 @@
 //   0x02 status read: 7 bytes (flags + three 16-bit values), settable
 //   0x03 TX I/Q write: bytes counted (TxBytes); TX is not modelled further
 //   0x04 RX I/Q read: two signed 24-bit values per sample (I then Q), 8/4/2/1
-//        samples per DRDY for rate index 0-3; source: a complex tone
+//        samples per DRDY for rate index 0-3; source: a complex tone, or with
+//        the bench's rx.signal counter (2026-12-08, tb, T-B11-17) a sample index
+//        n at the base rate of 384 kS/s: I = n mod 2^24, Q = 2^24 - 1 - I
 //   0x08 version read: 3 bytes, settable (default 1.0.0)
 //   0x05/0x06/0x09/0x0A: must not be sent (his/80); counted (ForbiddenCommands)
 //        and logged as a warning
@@ -55,6 +57,13 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
         private ulong txBytes, forbidden, drdyCount;
         private readonly ulong[] cmdCount = new ulong[256];
         private double toneHz, amplitude;
+        // rx.signal counter: n advances by 8 at every DRDY edge whatever the rate; the block of that edge starts at
+        // cBlock with the step 1 << rate index latched there (8, 4, 2 or 1 samples a block at rate index 0 to 3);
+        // not touched by a reset of the MCU (the FPGA keeps running), back to 0 at power-on (PowerOn restores the
+        // fields as built)
+        private bool counter;
+        private ulong cBase, cBlock;
+        private int cStep = 1, cIdx;
         private readonly double toneHzDefault, amplitudeDefault;
 
         public G7250GpioeFpga(IMachine machine, long drdyRate = 48000, double rxToneHz = 1000.0, double rxAmplitude = 0.01)
@@ -66,7 +75,11 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
             drdy = new LimitTimer(machine.ClockSource, (ulong)drdyRate, this, "drdy", 1,
                                   direction: Direction.Descending, enabled: true,
                                   workMode: WorkMode.Periodic, eventEnabled: true);
-            drdy.LimitReached += () => { drdyCount++; pins[10].Set(true); pins[10].Set(false); };
+            drdy.LimitReached += () =>
+            {
+                lock(sync) { drdyCount++; cBlock = cBase; cBase += 8; cStep = 1 << RateIndex; cIdx = 0; }
+                pins[10].Set(true); pins[10].Set(false);
+            };
             Reset();
         }
 
@@ -93,6 +106,10 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
         public void ResetRxTone() { toneHz = toneHzDefault; amplitude = amplitudeDefault; }
         public double RxToneHz { get { return toneHz; } }
         public double RxLevel { get { return amplitude; } }
+        // the bench's rx.signal: counter on or off (off: the tone again)
+        public void SetRxCounter(bool on) { lock(sync) counter = on; }
+        public bool RxCounter { get { return counter; } }
+        public ulong RxCounterBase { get { return cBase; } }
 
         // The power-on reset (2026-12-02, the in-process reset study): G7250BenchAgent.PowerOn puts every field back as
         // built, the data-ready timer included (enabled, at its constructor value); Reset then sets the registers as at
@@ -136,6 +153,15 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
 
         private byte RxByte()
         {
+            if(counter)
+            {
+                ulong n = cBlock + (ulong)cIdx * (ulong)cStep;
+                int iv = (int)(n & 0xFFFFFF), qv = 0xFFFFFF - iv;
+                int cv = sampleByte < 3 ? iv : qv;
+                byte cb = (byte)(cv >> (16 - 8 * (sampleByte % 3)));   // big-endian, as the tone's
+                if(++sampleByte == 6) { sampleByte = 0; sample++; cIdx++; }
+                return cb;
+            }
             double fs = 384000.0 / (1 << RateIndex);
             double ph = 2 * Math.PI * toneHz * sample / fs;
             double full = 8388607.0 * amplitude;
@@ -169,7 +195,7 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
                     FlushFrame();
                     cmd = (int)(odr & 0xFF); readIdx = 0;
                     cmdCount[cmd]++;
-                    if(cmd == 0x04) sampleByte = 0;
+                    if(cmd == 0x04) sampleByte = 0;           // the counter's place in its block runs on (an image may read sample by sample)
                     if(cmd == 0x05 || cmd == 0x06 || cmd == 0x09 || cmd == 0x0A)
                     {
                         forbidden++;

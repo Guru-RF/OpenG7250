@@ -25,6 +25,8 @@ of the runner itself against firmware-tests/bench/net_test.c:
             over a reset); in tests/fakebench/cpu-fault.json
   T-EMU-79  ram.cut: a watchdog reset that keeps RAM after the n-th store into a range reached it, or without it (drop)
   T-EMU-80  a target host row with "emulator" in also and no needs runs (T-EMU-81: one whose need is not offered skips)
+  T-EMU-82  rx.signal counter: DDC0 samples carry n at 384 kS/s (steps 1, 2, 8; +8 a block, gaps); off; in
+            tests/fakebench/rx-signal.json
 """
 import argparse
 import json
@@ -1659,6 +1661,68 @@ def run_test(tid, ep):
                ctl.op("ram.cut", **{"from": W, "to": W + 8, "drop": "yes"}), ctl.op("ram.cut", clear=False)]
         out.append(check("refused: from >= to, outside RAM, reset power, after_writes 0, drop not a bool, clear false",
                          all(b.get("ok") is False for b in bad), str(bad)))
+        return out
+    if tid == "T-EMU-82":
+        # rx.signal counter (2026-12-08, tb's shape for T-B11-17): DDC0 sample n carries I = n mod 2^24 and
+        # Q = 2^24 - 1 - I, n at 384 kS/s (+8 per DRDY edge, step 8 >> (3 - rate index) per sample); net_test Fd reads
+        # three DRDY blocks at a rate index, every e-th DRDY (in its own list: the main list checks the FPGA bus idle)
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 47))
+        M = 0xFFFFFF
+
+        def fd(r, e):
+            sk.setblocking(False)
+            try:
+                while True:
+                    sk.recv(2048)
+            except OSError:
+                pass
+            sk.settimeout(1.0)
+            t0 = time.time()
+            sk.sendto(b"Fd" + bytes([r, e]), addr(c))
+            while time.time() - t0 < 60.0:
+                try:
+                    d = sk.recv(2048)
+                except socket.timeout:
+                    continue
+                if d[:2] == b"Fd":
+                    w = [int.from_bytes(d[2 + 4 * i:6 + 4 * i], "big") for i in range((len(d) - 2) // 4)]
+                    nb, k = w[0], w[1]
+                    blocks = [w[2 + b * k:2 + (b + 1) * k] for b in range(3)]
+                    return {"blocks_read": nb, "k": k, "i": blocks, "q0": w[2 + 3 * k]}
+            return None
+
+        def steps(b):
+            return [(b[j + 1] - b[j]) & M for j in range(len(b) - 1)]
+
+        out = []
+        a = ctl.op("rx.signal", kind="counter")
+        out.append(check("rx.signal counter: answered {kind: counter, state: on}",
+                         a.get("ok") and (a.get("value") or {}).get("kind") == "counter" and (a.get("value") or {}).get("state") == "on", str(a)))
+        r0 = fd(0, 1)
+        ok0 = r0 is not None and r0["blocks_read"] == 3 and r0["k"] == 8
+        out.append(check("rate index 0 (384 kS/s), every DRDY: 8 samples a block, step 1 within a block, +8 from block to block, "
+                         "Q = 2^24 - 1 - I",
+                         ok0 and all(steps(b) == [1] * 7 for b in r0["i"]) and ((r0["i"][1][0] - r0["i"][0][0]) & M) == 8
+                         and ((r0["i"][2][0] - r0["i"][1][0]) & M) == 8 and r0["q0"] == M - r0["i"][0][0], str(r0)))
+        r1 = fd(1, 1)
+        out.append(check("rate index 1 (192 kS/s): 4 samples a block, step 2, +8 a block; n ran on from the rate-0 reads",
+                         r1 is not None and r1["k"] == 4 and all(steps(b) == [2] * 3 for b in r1["i"])
+                         and ((r1["i"][1][0] - r1["i"][0][0]) & M) == 8 and ok0
+                         and 0 < ((r1["i"][0][0] - r0["i"][2][0]) & M) < (1 << 23), str(r1)))
+        r3 = fd(3, 2)
+        out.append(check("rate index 3 (48 kS/s), every second DRDY: 1 sample a block, n a multiple of 8, a gap of 16 from read "
+                         "block to read block (the unread block counted)",
+                         r3 is not None and r3["k"] == 1 and all(b[0] % 8 == 0 for b in r3["i"])
+                         and ((r3["i"][1][0] - r3["i"][0][0]) & M) == 16 and ((r3["i"][2][0] - r3["i"][1][0]) & M) == 16, str(r3)))
+        o = ctl.op("rx.signal", kind="off")
+        rt = fd(0, 1)
+        out.append(check("rx.signal off: {kind: off, state: off}, the tone again (Q not the counter's complement, steps not 1)",
+                         o.get("ok") and (o.get("value") or {}).get("state") == "off" and rt is not None
+                         and (rt["q0"] != M - rt["i"][0][0] or steps(rt["i"][0]) != [1] * 7), "%s %s" % (o, rt)))
+        bad = [ctl.op("rx.signal", kind="ramp"), ctl.op("rx.signal", kind="counter", phase=0), ctl.op("rx.signal")]
+        out.append(check("refused: kind ramp, an extra argument, no kind", all(b.get("ok") is False for b in bad), str(bad)))
         return out
     if tid == "T-EMU-30":
         # the diagnostic flash read log (off by default; run with G7250_FLASH_READLOG=0x080E0000-0x080E0FFF):

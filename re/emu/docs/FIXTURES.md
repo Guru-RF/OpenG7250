@@ -643,6 +643,22 @@ answers "fixture not offered: <name>".
   them) and watched again from each boot; a power cycle ends it (RAM is lost there anyway). The bench clears every
   arm it set at each case's end. T-EMU-79.
 
+## `rx.signal`
+
+- Arguments: `kind` "counter" or "off", alone.
+- Answer: `{kind, state ("on" or "off"), n_next_block}` (n_next_block: the n the next DRDY block starts at).
+- Refusals: "kind must be counter or off, and alone"; "emulator not ready".
+- Limits: Limit: tb's shape (2026-12-08, T-B11-17, spec 4211d99). counter: DDC0 sample n carries I = n mod 2^24 and
+  Q = 2^24 - 1 - I in the two 24-bit values of the RX read, in place of the tone. n is counted at the base rate of 384
+  kS/s, the highest DDC0 rate: it advances by 8 at every DRDY edge whatever the rate, and the block of that edge
+  holds 8, 4, 2 or 1 samples at rate index 0 to 3 with n = 8b, 8b + step, ..., the step 1, 2, 4 or 8 (so the step
+  per sample shows the rate). A block the image does not read shows as a gap of 8 in n; a rate change takes effect
+  from the next block; n runs on across retunes and rate changes, and over an MCU reset (the FPGA keeps running); it
+  starts at 0 at power-on and wraps at 2^24 (about 43.7 s at the base rate). n is the model's index on its DRDY
+  grid (about 48 kHz of emulated time), not the radio's ADC clock; a sample read beyond its block's count runs on
+  with the same step. off: the tone again (the platform's, or fpga.rx's). The setting outlives a power cycle (n
+  from 0 again); it ends with the test's emulator. T-EMU-82.
+
 ## `log.corrupt`
 
 - Arguments: `seq` (integer >= 0, an entry number of the kept log ring).

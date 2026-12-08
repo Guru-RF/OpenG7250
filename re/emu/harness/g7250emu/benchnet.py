@@ -1004,7 +1004,9 @@ class FixtureServer:
                # tb's shapes (2026-12-06, through the coordinator): the RF keying log, first tier (key, tr, tr_lines, rf)
                "rf.log",
                # tb's shape (2026-12-08, T-A3-62): an MCU reset that keeps RAM at the n-th image write into a range
-               "ram.cut"] + (
+               "ram.cut",
+               # tb's shape (2026-12-08, T-B11-17): DDC0 samples carrying their own index at the base rate
+               "rx.signal"] + (
                # log.corrupt: only where the runner knows the ring (G7250_LOG_RING, not in the endpoint)
                ["log.corrupt"] if os.environ.get("G7250_LOG_RING") else []) + (
                # diagnostics only (2026-12-06, the clock-slowdown watch item): the guest's executed instructions
@@ -1368,6 +1370,8 @@ class FixtureServer:
             self.supply_boots.append((time.time(), self.boot_no + 1, self.supply_sim))
         if self.macraw_fail:
             out.append("sysbus.spi6.ch394 MacrawFail true")
+        if getattr(self, "rx_counter", False):  # rx.signal counter: on again from this power-on, n from 0
+            out.append("sysbus.gpioPortE SetRxCounter true")
         if self.ch394_mac is not None:        # the chip's own MAC at this power-on
             out.append('sysbus.spi6.ch394 SetFactoryMac "%s" true' % self.ch394_mac)
         if getattr(self, "sock_on", False) and getattr(self, "sock_writes", False):   # sock.log writes over the cycle
@@ -1746,6 +1750,19 @@ class FixtureServer:
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
             _, n, hx = r.split(" ", 2)
             return {"ok": True, "value": {"frame": None if hx.strip() == "-" else hx.strip().lower(), "writes": int(n)}}
+        if op == "rx.signal":
+            # {kind: "counter"}: DDC0 sample n carries I = n mod 2^24, Q = 2^24 - 1 - I, n counted at 384 kS/s (+8 per
+            # DRDY edge); {kind: "off"}: the tone again (tb's shape, 2026-12-08, T-B11-17)
+            k = args.get("kind")
+            if k not in ("counter", "off") or len(args) != 1:
+                return {"ok": False, "error": "kind must be counter or off, and alone"}
+            if not agent:
+                return {"ok": False, "error": "emulator not ready"}
+            r = agent.ask("fpga signal %s" % k)
+            if not r or not r.startswith("ok "):
+                return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+            self.rx_counter = k == "counter"
+            return {"ok": True, "value": {"kind": k, "state": "on" if k == "counter" else "off", "n_next_block": int(r.split()[1])}}
         if op == "fpga.rx":
             if not agent:
                 return {"ok": False, "error": "emulator not ready"}

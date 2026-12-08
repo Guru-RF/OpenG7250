@@ -902,6 +902,12 @@ namespace Antmicro.Renode.Peripherals.SPI
                         ty.GetMethod("ResetRxTone").Invoke(f, new object[0]);
                         result = "ok";
                     }
+                    else if(w[1] == "signal" && w.Length >= 3 && (w[2] == "counter" || w[2] == "off"))
+                    {
+                        var sc = ty.GetMethod("SetRxCounter");
+                        if(sc == null) result = "err the FPGA model has no rx counter";
+                        else { sc.Invoke(f, new object[] { w[2] == "counter" }); result = "ok " + ty.GetProperty("RxCounterBase").GetValue(f, null); }
+                    }
                 }
                 catch(Exception e) { result = "err " + e.Message; }
                 done.Set();

@@ -172,6 +172,10 @@ static void wr16(uint16_t a, uint8_t bsb, uint16_t v) { uint8_t b[2] = { (uint8_
  *             then high); m bit 1 set: WORD8B instead (T-EMU-78: cpu.fault on_write; T-EMU-79: ram.cut)
  *             -> the word's low, high before the write
  *   Fr        WORD8 -> low, high, its address, the number of starts, WORD8B low, high, its address
+ *   Fd r e    the FPGA bus (his/80): a 0x01 frame with rate index r (byte 23; the other bytes 0), then DRDY on EXTI10 and
+ *             the RX I/Q blocks of every e-th DRDY read (8 >> r samples each), three blocks (T-EMU-82: rx.signal; in its
+ *             own list, as the main list checks that net_test never drives the FPGA bus)
+ *             -> blocks read, samples a block, then each block's I values, then the first block's first Q
  * WORD8: 8 bytes of kept RAM at 0x2401F100 that every start clears first (one STRD of 0, in early_hook, as a
  * product's boot stage clears its commanded-reset word); the starts are counted at 0x2401F108. WORD8B: 8 bytes of kept
  * RAM at 0x2401F110 that no start writes.
@@ -281,6 +285,37 @@ void TIM2_IRQHandler(void)
 
 static uint8_t us;                        // the UDP command socket: 0, or 1 after FO (0 again after FJ)
 
+/* the FPGA bus for Fd (his/80: D0-D7 = PE0-PE7, CMD = PE8, STB = PE9, DRDY = PE10; own test scaffolding as fpga_test.c) */
+#define GPIOE_B 0x58021000u
+#define FE_MODER REG(GPIOE_B + 0x00)
+#define FE_IDR   REG(GPIOE_B + 0x10)
+#define FE_BSRR  REG(GPIOE_B + 0x18)
+#define F_CMD (1u << 8)
+#define F_STB (1u << 9)
+static void fb_out(void) { FE_MODER = (FE_MODER & ~0xFFFFu) | 0x5555u; }
+static void fb_in(void)  { FE_MODER &= ~0xFFFFu; }
+static void fb_command(uint8_t c) { fb_out(); FE_BSRR = (0xFFu << 16) | c | F_CMD; FE_BSRR = F_STB; FE_BSRR = (F_STB | F_CMD) << 16; }
+static void fb_write(uint8_t d) { fb_out(); FE_BSRR = (0xFFu << 16) | d; FE_BSRR = F_STB; FE_BSRR = F_STB << 16; }
+static uint8_t fb_read(void) { fb_in(); FE_BSRR = F_STB; uint8_t d = (uint8_t)(FE_IDR & 0xFF); FE_BSRR = F_STB << 16; return d; }
+static volatile uint32_t fd_every, fd_cnt, fd_blocks, fd_k;
+static volatile uint32_t fd_i[3][8], fd_q0;
+void EXTI15_10_IRQHandler(void)
+{
+    if(!(REG(0x58000088u) & (1u << 10))) return;
+    REG(0x58000088u) = 1u << 10;
+    fd_cnt++;
+    if(fd_every == 0 || fd_blocks >= 3 || fd_cnt % fd_every != 0) return;
+    fb_command(0x04);
+    for(uint32_t j = 0; j < fd_k; j++)
+    {
+        uint8_t b[6];
+        for(int i = 0; i < 6; i++) b[i] = fb_read();
+        fd_i[fd_blocks][j] = (uint32_t)b[0] << 16 | (uint32_t)b[1] << 8 | b[2];
+        if(fd_blocks == 0 && j == 0) fd_q0 = (uint32_t)b[3] << 16 | (uint32_t)b[4] << 8 | b[5];
+    }
+    fd_blocks++;
+}
+
 /* edge interrupts on port H lines 3 to 6 (the key contacts PH3 and PH4, the power key PH5, PTT PH6), as a firmware
  * routes them: SYSCFG EXTICR to port H, rising and falling edges, unmasked for the core, the NVIC lines enabled
  * (RM0468 EXTI and SYSCFG; own test scaffolding) */
@@ -319,6 +354,31 @@ static uint16_t command(uint8_t *d, uint16_t len)
             __asm volatile ("str %1, [%0]\n str %2, [%0, #4]\n" : : "r"(w), "r"(lo), "r"(hi) : "memory");
         put_be(&d[2], o0); put_be(&d[6], o1);
         return 10;
+    }
+    if(d[1] == 'd' && len >= 4)
+    {
+        uint32_t r = d[2] & 3u;
+        fd_every = 0;
+        FE_MODER = (FE_MODER & ~(0x3Fu << 16)) | (0x5u << 16);    /* PE8, PE9 outputs; PE10 input */
+        FE_BSRR = (F_CMD | F_STB) << 16;
+        fb_command(0x01);
+        for(int i = 0; i < 24; i++) fb_write(i == 23 ? (uint8_t)r : 0);
+        fb_command(0x00);                                          /* the next command ends the frame */
+        REG(0x580244F4u) |= 1u << 1;                               /* RCC APB4ENR: SYSCFG clock */
+        REG(0x58000410u) = (REG(0x58000410u) & ~(0xFu << 8)) | (4u << 8);   /* EXTICR3: line 10 port E */
+        REG(0x58000000u) |= 1u << 10;                              /* rising edge */
+        REG(0x58000080u) |= 1u << 10;                              /* unmasked */
+        fd_k = 8u >> r; fd_blocks = 0; fd_cnt = 0;
+        nvic_enable(40);
+        irq_on();
+        fd_every = d[3] ? d[3] : 1u;
+        for(uint32_t n = 0; n < 40000000u && fd_blocks < 3; n++) {}
+        fd_every = 0;
+        put_be(&d[2], fd_blocks); put_be(&d[6], fd_k);
+        uint16_t o = 10;
+        for(uint32_t b = 0; b < 3; b++) for(uint32_t j = 0; j < fd_k; j++) { put_be(&d[o], fd_i[b][j]); o += 4; }
+        put_be(&d[o], fd_q0); o += 4;
+        return o;
     }
     if(d[1] == 'r')
     {
@@ -648,7 +708,7 @@ int main(void)
         rd((uint16_t)(rxrd + 8), (uint8_t)(sb + 2), data, len);
         wr16(0x0028, sb, (uint16_t)(rxrd + 8 + len));
         wr8(0x0001, sb, 0x40);            // RECV
-        if(len >= 2 && data[0] == 'F' && ((data[1] >= 'A' && data[1] <= 'Z') || data[1] == 'p' || data[1] == 'x' || data[1] == 'y' || data[1] == 'z' || data[1] == 'b' || data[1] == 'q' || data[1] == 'g' || data[1] == 'a' || data[1] == 's' || data[1] == 'c' || data[1] == 'w' || data[1] == 'r')) len = command(data, len);
+        if(len >= 2 && data[0] == 'F' && ((data[1] >= 'A' && data[1] <= 'Z') || data[1] == 'p' || data[1] == 'x' || data[1] == 'y' || data[1] == 'z' || data[1] == 'b' || data[1] == 'q' || data[1] == 'g' || data[1] == 'a' || data[1] == 's' || data[1] == 'c' || data[1] == 'w' || data[1] == 'r' || data[1] == 'd')) len = command(data, len);
         sb = (uint8_t)(1 + 4 * us);       // FO moves the command socket to 1
         wr(0x000C, sb, hdr, 4);           // DIPR = sender
         wr(0x0010, sb, &hdr[4], 2);       // DPORT = sender port
