@@ -131,7 +131,7 @@ def ctl_port(ctx) -> int:
 
 def ctl_sum_ok(template: str) -> tuple[bool, str]:
     """The binary of the g7250ctl template (its first word) against the SHA-256 in `<binary>.sha256` beside it (ctl's
-    build in its own rgate job, /Users/Shared/work/og7250/bin/g7250ctl-<commit>; openg7250, 8 Dec)."""
+    build: the path given in params.g7250ctl, built by ctl in its own rgate job; openg7250, 8 Dec)."""
     import hashlib
     import os
     binary = shlex.split(template)[0]
