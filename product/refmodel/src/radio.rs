@@ -115,6 +115,8 @@ pub struct Firmware {
 /// Flash layout of the model (IDENTIFY tag 25, 0062): in 128 KiB sectors, slot A, slot B, store.
 pub const LAYOUT: [(u8, u8); 3] = [(2, 2), (4, 2), (6, 2)];
 pub const SECTOR_BYTES: u32 = 128 * 1024;
+/// The store's first sector (6; LAYOUT's third entry): the model's store writes are logged there.
+pub const STORE_BASE: u32 = 0x0800_0000 + 6 * SECTOR_BYTES;
 
 impl Firmware {
     pub fn slot_size(slot: u8) -> u32 {
@@ -570,6 +572,8 @@ pub struct Radio {
     pub keylog: Option<KeyLog>,
     /// The net.log fixture (format v1.6): the model's datagrams both ways since start.
     pub netlog: Option<NetLog>,
+    /// The flash.log fixture (format v1.8): the model's flash erases and programs since start (kept over resets).
+    pub flashlog: Option<FlashLog>,
     /// sensors and the fault state (A3.4, A3.5; safety.rs, simulated values)
     pub sensors: crate::safety::Sensors,
     pub faults: crate::safety::Faults,
@@ -636,6 +640,17 @@ pub struct Radio {
     /// the High Priority packet being applied resynchronises the numbering: its 0->1 edge is ignored (B11.6a)
     pub hp_no_edge: bool,
 }
+
+/// flash.log (format v1.8, model): the model's flash writes in the shape of the emulator's flash controller log:
+/// (t_us, kind "erase" | "program", address, len, boot); sector = (address - 0x0800_0000) / 128 KiB, one bank.
+#[derive(Debug, Clone, Default)]
+pub struct FlashLog {
+    pub entries: Vec<(u64, &'static str, u32, u32, u32)>,
+    pub dropped: usize,
+}
+
+/// flash.log's cap: entries above it are counted as dropped (format v1.8).
+pub const FLASHLOG_CAP: usize = 100_000;
 
 /// net.log (format v1.6, model): every datagram the model takes (to_radio, at the time on_datagram gets) and sends
 /// (from_radio, at the send), on the model's clock (hw.observe t_us): (t_us, to_radio, radio port, peer, length, head).
@@ -858,6 +873,7 @@ impl Radio {
             keyer: Keyer::new(keyer::Settings { iambic: false, mode_b: false, strict: false, speed: 0, weight: 50 }),
             keylog: None,
             netlog: None,
+            flashlog: None,
             sensors: Default::default(),
             faults: Default::default(),
             pa: Default::default(),
@@ -1263,6 +1279,18 @@ impl Radio {
             if t != 0 && t != 0xFFFF_FFFF && t != ARM_MAGIC && t != self.token {
                 self.token = t;
                 return;
+            }
+        }
+    }
+    /// A flash erase or program in flash.log where it runs (A1.8: the update writes the other slot; the store writes
+    /// sectors 6 and 7; nothing writes sector 0 or the option bytes).
+    pub fn flash_event(&mut self, kind: &'static str, address: u32, len: u32) {
+        let (t, boot) = (self.now, self.cfg.boot_counter);
+        if let Some(l) = self.flashlog.as_mut() {
+            if l.entries.len() >= FLASHLOG_CAP {
+                l.dropped += 1;
+            } else {
+                l.entries.push((t, kind, address, len, boot));
             }
         }
     }
@@ -3819,6 +3847,7 @@ impl Radio {
         self.scheduled.clear();
         self.old_owner_notice = None;
         self.cfg.boot_counter = self.cfg.boot_counter.wrapping_add(1);
+        self.flash_event("program", STORE_BASE, 32); // the boot counter (A3.5), a record in the store
         self.token_n = 0;
         self.new_token();
         self.arm = ArmState { drop: drop::RESET, gen: self.arm.gen, ..Default::default() };

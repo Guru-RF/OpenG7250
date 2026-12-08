@@ -875,3 +875,21 @@ fn slow_link_status_answers_total_b5_8() {
     let most = (0..times.len()).map(|j| times.iter().filter(|&&t| t >= times[j] && t < times[j] + S).count()).max().unwrap_or(0);
     assert!(most <= 10 && times.len() >= 9, "{} answers, {most} in the busiest second", times.len());
 }
+
+/// flash.log on the model (format v1.8; T-A1-56): a flash event is logged with its address and length where the log
+/// runs, a reset logs the boot counter's program in the store (sector 6), and nothing before the start.
+#[test]
+fn flashlog_events_t_a1_56() {
+    use g7250_refmodel::radio::{FlashLog, STORE_BASE};
+    let mut r = Radio::new(Config::default(), 0);
+    r.flash_event("program", 0x0804_0000, 512); // not logged: the log has not started
+    r.flashlog = Some(FlashLog::default());
+    r.flash_event("erase", 0x0804_0000, 128 * 1024);
+    r.flash_event("program", 0x0804_0000, 512);
+    r.reset("software", Some("restart: restart"));
+    let l = r.flashlog.as_ref().unwrap();
+    let ops: Vec<(&str, u32)> = l.entries.iter().map(|e| (e.1, e.2)).collect();
+    assert_eq!(&ops[..2], &[("erase", 0x0804_0000), ("program", 0x0804_0000)]);
+    assert!(ops[2..].iter().any(|(op, a)| *op == "program" && *a == STORE_BASE), "{ops:?}");
+    assert!(ops.iter().all(|(_, a)| *a >= 0x0802_0000), "nothing in sector 0 or 1");
+}

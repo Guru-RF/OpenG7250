@@ -147,7 +147,7 @@ fn main() {
         }
     });
 
-    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "cal.plant", "build.prf3", "ch394.mac", "icmp.unreach", "sensor.set", "pa.detector", "pa.observe", "rf.log", "duc.fifo", "rx.signal", "net.log"];
+    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "cal.plant", "build.prf3", "ch394.mac", "icmp.unreach", "sensor.set", "pa.detector", "pa.observe", "rf.log", "duc.fifo", "rx.signal", "net.log", "flash.log"];
     if cfg.f1_open {
         fixtures.push("installer.state");
     }
@@ -553,6 +553,30 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
             let sp = args.get("speed").and_then(|v| v.as_f64()).unwrap_or(100.0) as u16;
             r.link_mbit = sp;
             ok(J::Null)
+        }
+        "flash.log" => {
+            // format v1.8 (model): the model's erases and programs, the emulator's shape (one bank, 128 KiB sectors)
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("read");
+            if action == "start" {
+                r.flashlog = Some(Default::default());
+                return ok(J::obj(vec![("t_us", J::Num(now as f64))]));
+            }
+            let Some(l) = r.flashlog.as_ref() else { return err("flash.log not started") };
+            let from = args.get("from").and_then(|v| v.as_f64()).unwrap_or(0.0) as usize;
+            const PAGE: usize = 5000;
+            let entries: Vec<J> = l.entries.iter().skip(from).take(PAGE).map(|(t, kind, addr, len, boot)| {
+                let sector = (addr.saturating_sub(0x0800_0000)) / (128 * 1024);
+                J::obj(vec![("t_us", J::Num(*t as f64)), ("op", J::Str((*kind).into())), ("bank", J::Num(1.0)),
+                            ("sector", J::Num(sector as f64)), ("address", J::Num(*addr as f64)),
+                            ("len", J::Num(*len as f64)), ("result", J::Str("ok".into())), ("boot", J::Num(*boot as f64))])
+            }).collect();
+            let v = J::obj(vec![("t_us", J::Num(now as f64)), ("count", J::Num(l.entries.len() as f64)),
+                                ("dropped", J::Num(l.dropped as f64)), ("from", J::Num(from as f64)),
+                                ("next", J::Num((from + entries.len()) as f64)), ("entries", J::Arr(entries))]);
+            if action == "stop" {
+                r.flashlog = None;
+            }
+            ok(v)
         }
         "net.log" => {
             // format v1.6 (model): the datagrams both ways on the model's clock; start empties and records, read

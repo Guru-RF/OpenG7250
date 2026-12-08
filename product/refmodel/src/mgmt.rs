@@ -830,6 +830,13 @@ impl Mgmt {
                     // to start until the next good verify (0067 items 2, 4)
                     if let Some(u) = self.upd.as_ref() {
                         r.fw.slots[(u.slot - 1) as usize] = None;
+                        // flash.log: the block written into its slot; the first block of a sector erases it (A1.8)
+                        let base = 0x0800_0000 + LAYOUT[(u.slot - 1) as usize].0 as u32 * crate::radio::SECTOR_BYTES;
+                        let addr = base + be32(payload, 0) * BLOCK as u32;
+                        if addr % crate::radio::SECTOR_BYTES == 0 {
+                            r.flash_event("erase", addr, crate::radio::SECTOR_BYTES);
+                        }
+                        r.flash_event("program", addr, (payload.len() - 8) as u32);
                     }
                 }
                 res
@@ -952,6 +959,7 @@ impl Mgmt {
                 r.app = App::Stock;
             }
             Some("ACTIVATE") => {
+                r.flash_event("program", crate::radio::STORE_BASE, 64); // the boot record (A1.8 U-5), in the store
                 // atomic switch, then the trial boot of the new image (A1.8 U-5, U-6)
                 if let Some(u) = self.upd.take() {
                     let why = format!("restart: update-activated slot {} {}.{}.{}", slot_name(u.slot), u.version.0, u.version.1, u.version.2);
