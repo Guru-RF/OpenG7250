@@ -679,6 +679,20 @@
    "timeout_s": 60
   },
   {
+   "id": "T-EMU-76",
+   "title": "rf.log relay_word: chain A's bits 0-6 as the raw word at each latch that changes them, none for the same word or bit 7 alone, before key at one latch",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "rf.log",
+    "time.wait"
+   ],
+   "timeout_s": 60
+  },
+  {
    "id": "T-EMU-74",
    "title": "sock.log writes: every image write to Sn_MR, Sn_PORT and the buffer sizes (a rewrite included) with boot, kept over a power cycle; OPEN with rxbuf and txbuf",
    "reqs": [

@@ -2559,7 +2559,7 @@ def run_test(tid, ep):
         r1 = ctl.op("rf.log", action="stop")
         v = r1.get("value") or {}
         ev = v.get("events") or []
-        got = [(e.get("kind"), e.get("value")) for e in ev]
+        got = [(e.get("kind"), e.get("value")) for e in ev if e.get("kind") != "relay_word"]   # T-EMU-76's kind
         want = [("key", 1), ("tr_lines", 1), ("tr_lines", 3), ("tr_lines", 7), ("tr_lines", 15), ("tr", 1), ("rf", 1),
                 ("rf", 0), ("tr_lines", 7), ("tr_lines", 3), ("tr_lines", 1), ("tr_lines", 0), ("tr", 0), ("key", 0)]
         ts = [e.get("t_us") for e in ev]
@@ -2582,6 +2582,72 @@ def run_test(tid, ep):
                       str({k: v.get(k) for k in ("count", "next", "dropped")})),
                 check("refused: action go, from -1, an unknown argument", all(x.get("ok") is False for x in bad), str(bad)[:300]),
                 check("after stop: no new events", (r2.get("value") or {}).get("count") == len(ev), str(r2)[:200])]
+    if tid == "T-EMU-76":
+        # rf.log relay_word (2026-12-08, tb's later kinds): net_test latches chain A words as an image would. The event
+        # is chain A's bits 0-6 as the raw word at each latch that changes them; the same word again gives none, nor
+        # does bit 7 alone. With the output enabled, a latch that changes both the word and bit 7 gives relay_word
+        # before key (rf 0 first, then relay_word, key, tr_lines, tr, rf 1).
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 42))
+
+        def cmd(payload, wait=30.0):
+            sk.settimeout(2.0)
+            t0 = time.time()
+            while time.time() - t0 < wait:
+                sk.sendto(payload, addr(c))
+                try:
+                    d = sk.recv(2048)
+                except socket.timeout:
+                    continue
+                if d[:2] == payload[:2]:
+                    return d
+            return None
+
+        def pin(port, n, level):
+            return cmd(b"Fg" + bytes([port, n, level]))
+
+        A = 0
+        base = cmd(b"Fa" + bytes([0x00]))                       # a known word before the start
+        r0 = ctl.op("rf.log", action="start")
+        cmd(b"Fa" + bytes([0x00]))                              # still 0: no event
+        rs = ctl.op("rf.log", action="read")                    # the base from the start answer, then a second start
+        cmd(b"Fa" + bytes([0x06]))
+        r0b = ctl.op("rf.log", action="start")
+        cmd(b"Fa" + bytes([0x00]))                              # back to 0 for the sequence below
+        r0 = ctl.op("rf.log", action="start")
+        steps = [cmd(b"Fa" + bytes([0x05])),                     # relay_word 5
+                 cmd(b"Fa" + bytes([0x05])),                     # the same word: none
+                 cmd(b"Fa" + bytes([0x85])),                     # bit 7 alone, output disabled: none
+                 cmd(b"Fa" + bytes([0x03])),                     # relay_word 3
+                 pin(A, 10, 0),                                  # output enabled, bit 7 clear: none
+                 cmd(b"Fa" + bytes([0x82])),                     # relay_word 2, then key 1
+                 cmd(b"Fa" + bytes([0x00]))]                     # relay_word 0, then key 0
+        ctl.op("time.wait", us=1000)
+        r1 = ctl.op("rf.log", action="stop")
+        pin(A, 10, 1)                                           # the output disabled again, as the safe state has it
+        v = r1.get("value") or {}
+        ev = v.get("events") or []
+        got = [(e.get("kind"), e.get("value")) for e in ev if e.get("kind") in ("relay_word", "key")]
+        want = [("relay_word", 5), ("relay_word", 3), ("relay_word", 2), ("key", 1), ("relay_word", 0), ("key", 0)]
+        rw = [e for e in ev if e.get("kind") == "relay_word"]
+        same = [(ev[i].get("t_us"), ev[i + 1].get("t_us")) for i in range(len(ev) - 1)
+                if ev[i].get("kind") == "relay_word" and ev[i + 1].get("kind") == "key"]
+        b0 = (r0.get("value") or {}).get("relay_word_base")
+        b6 = (r0b.get("value") or {}).get("relay_word_base")
+        n0 = (rs.get("value") or {}).get("count")
+        return [check("the start answer gives relay_word_base (0, then 6 after a latch of 6), the same word again no event",
+                      b0 == 0 and b6 == 6 and n0 == 0, "%s %s %s" % (b0, b6, n0)),
+                check("every net_test command answered", base is not None and all(x is not None for x in steps),
+                      str([x is not None for x in steps])),
+                check("relay_word at each changed word, none for the same word or bit 7 alone, before key at one latch",
+                      got == want, str(got)),
+                check("values 0..127 and one t_us each, not decreasing, within the test",
+                      all(isinstance(e.get("value"), int) and 0 <= e["value"] <= 127 for e in rw)
+                      and [e.get("t_us") for e in rw] == sorted(e.get("t_us") for e in rw)
+                      and (not rw or rw[0]["t_us"] >= (r0.get("value") or {}).get("t_us", 0)), str(rw)[:300]),
+                check("relay_word and key of one latch share their t_us", len(same) == 2 and all(a == b for a, b in same),
+                      str(same))]
     if tid == "T-EMU-72":
         # dac.force hold and its range (2026-12-06, T-A1-109): net_test Fb latches a bias DAC word as an image does. A
         # plain dac.force is one write the image's next latch of that channel replaces; with hold: true the forced word

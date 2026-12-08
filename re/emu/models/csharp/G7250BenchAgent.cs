@@ -189,12 +189,15 @@ namespace Antmicro.Renode.Peripherals.SPI
         //   rf        1 while key is 1 and the PA drive word (DAC channel 1) is non-zero; 0 when either ends (an
         //             emulator choice: no DUC output to watch, the FPGA bus stays closed; HIS 85: "the drive goes
         //             first"). A change the bench makes (dac.force, gpio.force) shows at the image's next command.
-        // When several change at one command: rf 0 first, then key, tr_lines, tr, then rf 1.
+        //   relay_word 0..127: chain A's latched bits 0-6 (the TX low-pass bank, HIS 85) as the raw word, at each
+        //             latch edge that changes them (2026-12-08, tb's later kinds); the latch alone, its output enable
+        //             not looked at; none before the first latch of this emulator start
+        // When several change at one command: rf 0 first, then relay_word, key, tr_lines, tr, then rf 1.
         private const int RfCap = 100000;
         private readonly List<string> rfLog = new List<string>();
         private volatile bool rfLogOn;
         private int rfLogDropped;
-        private int rfKey = -1, rfMask = -1, rfTr = -1, rfRf = -1;
+        private int rfKey = -1, rfMask = -1, rfTr = -1, rfRf = -1, rfRelay = -1;
         private static readonly int[] RfPorts = { 0, 2, 5, 7 };
 
         private static bool RfPort(int pn) { return pn == 0 || pn == 2 || pn == 5 || pn == 7; }
@@ -234,15 +237,17 @@ namespace Antmicro.Renode.Peripherals.SPI
                 int k = KeyNow(), mask = TrMask();
                 int tr = mask == 15 ? 1 : mask == 0 ? 0 : rfTr;
                 int rf = (k == 1 && drive) ? 1 : 0;
-                if(k == rfKey && mask == rfMask && tr == rfTr && rf == rfRf) return;
+                int relay = chainA < 0 ? -1 : chainA & 0x7F;
+                if(k == rfKey && mask == rfMask && tr == rfTr && rf == rfRf && relay == rfRelay) return;
                 ulong t = NowUs();
                 var evs = new List<string>();
                 if(rf != rfRf && rf == 0) evs.Add(RfEvent(t, "rf", 0));
+                if(relay != rfRelay && relay >= 0) evs.Add(RfEvent(t, "relay_word", relay));
                 if(k != rfKey) evs.Add(RfEvent(t, "key", k));
                 if(mask != rfMask) evs.Add(RfEvent(t, "tr_lines", mask));
                 if(tr != rfTr) evs.Add(RfEvent(t, "tr", tr));
                 if(rf != rfRf && rf == 1) evs.Add(RfEvent(t, "rf", 1));
-                rfKey = k; rfMask = mask; rfTr = tr; rfRf = rf;
+                rfKey = k; rfMask = mask; rfTr = tr; rfRf = rf; rfRelay = relay;
                 foreach(var e in evs)
                 {
                     if(rfLog.Count >= RfCap) { rfLogDropped++; continue; }
@@ -256,7 +261,8 @@ namespace Antmicro.Renode.Peripherals.SPI
             return "{\"t_us\": " + t + ", \"kind\": \"" + kind + "\", \"value\": " + value + "}";
         }
 
-        // rflog start|read|stop [from]: start clears the list and takes the present state as the base (no event for it)
+        // rflog start|read|stop [from]: start clears the list and takes the present state as the base (no event for it);
+        // the start answer gives the base relay word (relay_word_base, null before the first latch of this emulator start)
         private string RfLogCommand(string[] w)
         {
             string act = w.Length > 1 ? w[1] : "";
@@ -278,8 +284,9 @@ namespace Antmicro.Renode.Peripherals.SPI
                     rfKey = KeyNow(); rfMask = TrMask();
                     rfTr = rfMask == 15 ? 1 : 0;
                     rfRf = (rfKey == 1 && drive) ? 1 : 0;
+                    rfRelay = chainA < 0 ? -1 : chainA & 0x7F;
                     rfLogOn = true;
-                    return "ok {\"t_us\": " + NowUs() + "}";
+                    return "ok {\"t_us\": " + NowUs() + ", \"relay_word_base\": " + (rfRelay < 0 ? "null" : rfRelay.ToString()) + "}";
                 }
             }
             if(act != "read" && act != "stop") return "err rf.log action";

@@ -561,21 +561,24 @@ answers "fixture not offered: <name>".
 ## `rf.log`
 
 - Arguments: `action` "start", "read" or "stop"; `from` (integer >= 0, default 0).
-- Answer: start `{t_us}`; read and stop `{t_us, count, dropped, from, next, events}`, each event `{t_us, kind, value}`
-  at the moment the image commands the change (the port write or the latch edge), on hw.trace's clock; at most 5000
+- Answer: start `{t_us, relay_word_base}` (the latched relay word at the start, null before the first latch of this
+  emulator start); read and stop `{t_us, count, dropped, from, next, events}`, each event `{t_us, kind, value}` at the
+  moment the image commands the change (the port write or the latch edge), on hw.trace's clock; at most 5000
   events a page, 100000 kept. A start clears the list and takes the present state as its base (no event for it).
 - Kinds (tb's first tier, 2026-12-06): `key` 1, 0 (as key.log: chain A's latched bit 7 with its output enable low);
   `tr_lines` 0..15, the four T/R lines as a mask, one bit per line in the order of the cleared HIS's keying
   sequence (HIS 85 "Keying", PROBABLE), a bit set while its line is at its transmit level, at each change; `tr` 1
   when all four are at their transmit levels, 0 when all four are at their receive levels (a mixed state keeps the
-  last value); `rf` 1 while key is 1 and the PA drive word is non-zero, 0 when either ends. Several at one command:
-  rf 0 first, then key, tr_lines, tr, then rf 1.
+  last value); `rf` 1 while key is 1 and the PA drive word is non-zero, 0 when either ends; `relay_word` 0..127
+  (2026-12-08), chain A's latched bits 0-6 (the TX low-pass bank) as the raw word, no band mapping, at each latch
+  that changes them (the same word again or bit 7 alone gives none; the output enable not looked at). Several at
+  one command: rf 0 first, then relay_word, key, tr_lines, tr, then rf 1.
 - Refusals: "action must be start|read|stop, from an integer >= 0"; "emulator not ready".
 - Limits: Limit: no kind `send`: the HIS does not say which T/R line is the rear SEND output (HYPOTHESIS); the bench
   takes it from `tr_lines` once the radio check names the line. `rf` is an emulator choice (no DUC output to watch:
   the FPGA bus stays closed; HIS 85 "the drive goes first"). A change the bench makes (dac.force, gpio.force) shows at
-  the image's next command. Not yet: relay (as `relay_word`, the raw latch word), keyed_timeout, standby, ptt_edge,
-  rx_att. A power cycle ends the log. T-EMU-73.
+  the image's next command. Not yet: standby; keyed_timeout and ptt_edge (once an armed image runs); rx_att. A
+  power cycle ends the log. T-EMU-73, T-EMU-76.
 
 ## `log.corrupt`
 
