@@ -2639,7 +2639,14 @@ impl Radio {
                 }
                 s.s.general_seen = true;
                 let pa_was = s.s.general.as_ref().map_or(false, |g| g.pa_enable());
+                // B3.8: a General packet whose byte 37 bit [3] differs from discovery byte 21 (the phase word): the
+                // mismatch is logged when it begins (reason 13 while it stands)
+                let word_was = s.s.general.as_ref().map_or(true, |g| g.b(37) & 0b1000 != 0);
+                let word_now = g.b(37) & 0b1000 != 0;
                 s.s.general = Some(g);
+                if word_was && !word_now {
+                    self.logf("General byte 37 bit 3 = 0: phase word mismatch");
+                }
                 self.check_ports();
                 if first {
                     self.send_unasked_record(out);

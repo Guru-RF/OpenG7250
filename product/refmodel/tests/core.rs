@@ -818,3 +818,21 @@ fn bias_codes_from_p_pwr_5_t_a1_106() {
     r.cal = set(vec![("P-SEN-1".into(), vec![0; 4])]);
     assert_eq!(r.bias_codes(), [0, 0, 0], "keyed without P-PWR-5: 0");
 }
+
+/// B3.8: a General packet with byte 37 bit [3] = 0 (the frequency word) is logged once when the mismatch begins; a
+/// matching one ends it (T-B7-06).
+#[test]
+fn phase_word_mismatch_logged_b3_8() {
+    let mut r = Radio::new(Config::default(), 0);
+    let a = host(50005);
+    session(&mut r, a, 0);
+    let n0 = r.log.len();
+    let mut g = general(true, true);
+    g[37] = 0;
+    r.on_datagram(10 * MS, &rx(a, port::DISCOVERY, &g));
+    r.on_datagram(20 * MS, &rx(a, port::DISCOVERY, &g));
+    assert_eq!(r.log.len() - n0, 1, "logged once");
+    r.on_datagram(30 * MS, &rx(a, port::DISCOVERY, &general(true, true)));
+    r.on_datagram(40 * MS, &rx(a, port::DISCOVERY, &g));
+    assert_eq!(r.log.len() - n0, 2, "a new mismatch logged again");
+}
