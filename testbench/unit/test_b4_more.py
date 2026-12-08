@@ -38,5 +38,21 @@ class Helpers(unittest.TestCase):
             self.assertIn(tid, REGISTRY)
 
 
+class B4_09(unittest.TestCase):
+    """T-B4-09: the arm a mode class gets by record tx (B10.2 item 3; Table B8-3 order)."""
+
+    def test_arm_reason_by_tx(self):
+        from testbench.t_b5_more import arm_reason_for
+        self.assertEqual(arm_reason_for(0b01101, False), (0, 11))  # no bit 1: TX_NOT_IMPLEMENTED
+        self.assertEqual(arm_reason_for(0b01111, False), (0, 12))  # no bit 4: NOT_CALIBRATED
+        self.assertEqual(arm_reason_for(0b01111, True), (1, 0))  # measurement build under the flag: armed
+        self.assertEqual(arm_reason_for(0b11111, False), (1, 0))
+
+    def test_registered(self):
+        from testbench.core import REGISTRY
+        self.assertTrue(REGISTRY["T-B4-09"].whole)
+        self.assertIn("T-B4-16", REGISTRY)
+
+
 if __name__ == "__main__":
     unittest.main()

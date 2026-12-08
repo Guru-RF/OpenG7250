@@ -289,6 +289,168 @@ def find(pairs, addr):
     return next((v for a, v in pairs if a == addr), None)
 
 
+RATE_BITS = ((48, 0), (96, 1), (192, 2), (384, 3), (768, 4), (1536, 5))  # record ddc_rates bit per rate (B4.8)
+
+
+def arm_reason_for(tx: int, measurement: bool) -> tuple[int, int]:
+    """(TX_ARM_STATE [3:0], reject reason) an arm with a mode class must get by record tx (B10.2 item 3; Table B8-3
+    order): TX_NOT_IMPLEMENTED without bit 1, NOT_CALIBRATED without bit 4 outside a measurement build's flag, else
+    armed."""
+    if not tx >> 1 & 1:
+        return 0, 11
+    if not tx >> 4 & 1 and not measurement:
+        return 0, 12
+    return 1, 0
+
+
+@test("T-B4-09", whole=True)
+def t_b4_09(ctx: Ctx):
+    """ddc_rates, num_ddc, streams, duc_format, wb_format, wb_frame, link and tx match the behaviour of B5, B6 and B10:
+    num_ddc as discovery byte 20; each rate runs DDC0 at rate / 238 packets per second where streams bit 0 and its
+    ddc_rates bit are set, else is refused (reason 2 before P-RX-2, 3 after); no stream on a port B2.4a does not list
+    (no DDC audio, microphone or wideband while streams says so); wb_format, wb_frame 0 without wideband; streams bit 1
+    as tx bit 1; tx bits 2, 3 (arm and mode class required) by the arm without a mode class (NO_MODE_CLASS) and bits
+    1, 4 by the arm with one; link by a 10 Mbit/s link (link.set: no stream; B5.8). duc_format's 192 ksps, 24 bits
+    keyed is a part (the TX path)."""
+    from .p2 import PORT_DDC0, PORT_HP, TX_ARM, TX_ARM_STATE, TX_MODE_CLASS, ARM_MAGIC, need_record, need_token, value
+    with Host(ctx.net) as h:
+        d = h.discover()
+        rec = need_record(ctx, h)
+        streams, rates, tx = rec[0x0C], rec[0x10], rec[0x20]
+        ctx.eq("num_ddc 1, as discovery byte 20", (rec[0x0E], d[0][20] if d else None), (1, 1))
+        ctx.eq("ddc_rates bits 4, 5 (768, 1536 ksps) 0", rates & 0x30, 0)
+        ctx.eq("streams bits 2, 3, 5 (DDC audio, microphone, time stamps) 0", streams & 0x2C, 0)
+        ctx.eq("streams bit 1 (TX IQ) as tx bit 1", streams >> 1 & 1, tx >> 1 & 1)
+        ctx.eq("tx bits 0, 2, 3 (TX present, arm and mode class required) 1", tx & 0x0D, 0x0D)
+        ctx.eq("duc_format: 192 ksps, 24 bits", rec[0x11], 0x00C00018)
+        ctx.eq("link: 100 Mbit/s minimum", rec[0x54] & 0xFFFF, 100)
+        if not streams >> 4 & 1:
+            ctx.eq("no wideband (streams bit 4 = 0): wb_format and wb_frame 0", (rec[0x55], rec[0x56]), (0, 0))
+        else:
+            ctx.part("wideband offered (streams bit 4 = 1): wb_format and wb_frame against its packets (from M2)")
+        h.start(192)
+        h.recv_alive(0.2)
+        ports = set()
+        for rate, bit in RATE_BITS:
+            h.send(PORT_DDC, ddc_specific(rate))
+            h.recv(0.1)
+            ss = find(h.write([(STREAM_STATUS, 0)]), STREAM_STATUS)
+            got = h.recv_alive(0.5)
+            ports |= {p for p, _, _ in got}
+            n = sum(1 for p, _, _ in got if p == PORT_DDC0)
+            if streams & 1 and rates >> bit & 1:
+                want = rate * 1000 / 238 * 0.5
+                ctx.check(f"{rate} ksps offered: DDC0 runs (STREAM_STATUS bit 7) at about rate / 238 per second",
+                          ss is not None and ss >> 7 & 1 == 1 and abs(n - want) <= 0.15 * want,
+                          f"STREAM_STATUS {ss}, {n} packets in 0.5 s, about {want:.0f} wanted")
+            else:
+                ctx.check(f"{rate} ksps not offered: refused, no DDC0 (reason {3 if streams & 1 else 2})",
+                          ss is not None and ss & 0x7F == (3 if streams & 1 else 2) and n == 0,
+                          f"STREAM_STATUS {ss}, {n} packets")
+        ctx.check("only the ports B2.4a lists (no DDC audio, microphone or wideband stream)", ports <= {1025, 1035, 7250},
+                  f"{sorted(ports)}")
+        h.send(PORT_DDC, ddc_specific(192))
+        pairs = sum((parse_regs(x) for _, x, _ in h.recv(0.2, PORT_REG)), [])
+        tok = need_token(ctx, h, pairs)
+        st = value(h.write([(TX_ARM, tok ^ ARM_MAGIC)]), TX_ARM_STATE)
+        ctx.eq("tx bit 3: an arm without a mode class refused with NO_MODE_CLASS",
+               None if st is None else (st & 0xF, st >> 8 & 0xFF), (0, 9))
+        h.write([(TX_MODE_CLASS, 1)])
+        st = value(h.write([(TX_ARM, need_token(ctx, h) ^ ARM_MAGIC)]), TX_ARM_STATE)
+        want = arm_reason_for(tx, False)  # the measurement flag is not set here: a measurement build refuses too
+        got = None if st is None else (st & 0xF, st >> 8 & 0xFF if st & 0xF != 1 else 0)
+        ctx.eq(f"tx bits 1 and 4 ({tx >> 1 & 1}, {tx >> 4 & 1}): the arm with a mode class gives {want}", got, want)
+        if got and got[0] == 1:
+            h.write([(TX_ARM, 0)])
+        h.stop()
+    if "link.set" in ctx.endpoint.get("fixtures", []):
+        link(ctx, 10)
+        try:
+            with Host(ctx.net) as h:
+                h.start(192)
+                got = h.recv_alive(0.5)
+                ctx.eq("link 100: on a 10 Mbit/s link no stream starts (no status or DDC0 packet)",
+                       sum(1 for p, _, _ in got if p in (PORT_DDC, PORT_DDC0)), 0)
+                h.stop()
+        finally:
+            link(ctx, 100)
+    else:
+        ctx.part("link: a 10 Mbit/s link refuses the session (B5.8): needs link.set")
+    ctx.part("duc_format keyed: DUC I&Q at 192 ksps, 24 bits on the TX path (needs a key)")
+
+
+@test("T-B4-16")
+def t_b4_16(ctx: Ctx):
+    """On a 10 Mbit/s link a CAP_REQUEST is answered with the record and with LINK_STATUS and STREAM_STATUS; the
+    status answers are at most one per 100 ms per source and 10 per second in total (B5.8; B11.14). One source sends a
+    CAP_REQUEST every 20 ms for 1 s; then 20 sources for 1 s. Times from net.log where offered (t_a2.send_times)."""
+    from .p2 import regs as h_regs
+    from .t_a2 import floor_of, netlog_start, send_times
+    from .t_p2 import most_in_window
+    ctx.need("link.set")
+    link(ctx, 10)
+    try:
+        radio_wait(ctx, 1.1)  # the CAP_REQUEST allowance of earlier tests
+        with Host(ctx.net) as h:
+            h.send(PORT_REG, h_regs([(CAP_REQUEST, 1)]))
+            prs = [pr for _, pr in reg_answers(h.recv(0.3, PORT_REG))]  # the record and the status may come apart
+            ctx.check("10 Mbit/s: a CAP_REQUEST answered with the record",
+                      any(pr and pr[0] == (CAP_REQUEST, 1) and find(pr, 0) == 0x47373235 for pr in prs),
+                      f"{len(prs)} register packets")
+            ctx.check("and with LINK_STATUS and STREAM_STATUS",
+                      any(find(pr, LINK_STATUS) is not None and find(pr, STREAM_STATUS) is not None for pr in prs),
+                      f"{len(prs)} register packets")
+        logged = netlog_start(ctx)
+        radio_wait(ctx, 1.1)
+        with Host(ctx.net) as h:
+            got, e = [], None
+            from .p2 import Elapsed
+            e = Elapsed(1.0)
+            while e.more():
+                h.send(PORT_REG, h_regs([(CAP_REQUEST, 1)]))
+                got += h.recv(min(0.02, e.left()), PORT_REG)
+            got += h.recv(0.2, PORT_REG)
+            st = link_answers(got)
+            ctx.check("one source, a request every 20 ms: status answered", bool(st), f"{len(st)} answers")
+            r = send_times(ctx, "one source: status at most once per 100 ms", st, h.port, logged)
+            if r:
+                ts, basis = r
+                gaps = [y - x for x, y in zip(ts, ts[1:])]
+                ctx.check("one source: the status answers at most one per 100 ms",
+                          all(g >= floor_of(basis, 0.1) for g in gaps), f"gaps {[round(g * 1000) for g in gaps]} ms ({basis})")
+        radio_wait(ctx, 1.1)
+        hs = []
+        try:
+            for _ in range(20):
+                hs.append(Host(ctx.net))
+            ans = {x.port: [] for x in hs}
+            e = Elapsed(1.0)
+            while e.more():
+                for x in hs:
+                    x.send(PORT_REG, h_regs([(CAP_REQUEST, 1)]))
+                for x in hs:
+                    ans[x.port] += link_answers(x.recv(0.004, PORT_REG))
+            for x in hs:
+                ans[x.port] += link_answers(x.recv(0.05, PORT_REG))
+        finally:
+            for x in hs:
+                x.close()
+        all_ts, basis = [], None
+        for port, a in ans.items():
+            r = send_times(ctx, f"20 sources: the status answers to port {port}", a, port, logged)
+            if r is None:
+                return
+            all_ts += r[0]
+            basis = r[1]
+        if basis:
+            w = 1.0 - (0.001 if basis.startswith("net.log") and "model" not in basis else 0.1)
+            most = most_in_window(all_ts, w)
+            ctx.check("20 sources: at most 10 status answers per second in total", most <= 10,
+                      f"{most} in the busiest {w:g} s, {len(all_ts)} in all ({basis})")
+    finally:
+        link(ctx, 100)
+
+
 @test("T-B5-09")
 def t_b5_09(ctx: Ctx):
     """On a 10 Mbit/s link discovery is answered, no stream starts, and LINK_STATUS gives the reason."""
