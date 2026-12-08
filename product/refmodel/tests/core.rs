@@ -696,3 +696,39 @@ fn no_arm_after_the_latches_were_written_0127() {
     assert_eq!(arm_under_flag(&mut r, 0), (false, arm::NOT_CALIBRATED as u32));
     assert_eq!(r.atu_state(), 5);
 }
+
+/// rx.signal counter (T-B11-17; B11.7): consecutive DDC0 packets carry consecutive sample indices, I = n, Q = 2^24 - 1 - I;
+/// a retune keeps every sample (no skip, no gap).
+#[test]
+fn rx_signal_counter_b11_7() {
+    let mut r = Radio::new(Config::default(), 0);
+    let a = host(50001);
+    session(&mut r, a, 0);
+    r.rx_counter = Some(0);
+    let mut pk = Vec::new();
+    for i in 1..=40u64 {
+        if i == 20 {
+            r.on_datagram(i * MS, &rx(a, port::HIGH_PRIORITY, &hp(true, false, 7.1e6)));
+        }
+        pk.extend(r.tick(i * MS).into_iter().filter(|t| t.src_port == port::DDC0_IQ));
+    }
+    assert!(pk.len() > 20, "{} DDC0 packets", pk.len());
+    let word = |d: &[u8], o: usize| u32::from_be_bytes([0, d[o], d[o + 1], d[o + 2]]);
+    let mut next = None;
+    let mut seq_prev = None;
+    for t in &pk {
+        let seq = u32::from_be_bytes([t.data[0], t.data[1], t.data[2], t.data[3]]);
+        if let Some(s) = seq_prev {
+            assert_eq!(seq, s + 1);
+        }
+        seq_prev = Some(seq);
+        for k in 0..238 {
+            let i = word(&t.data, 16 + 6 * k);
+            assert_eq!(word(&t.data, 19 + 6 * k), (1 << 24) - 1 - i);
+            if let Some(n) = next {
+                assert_eq!(i, n);
+            }
+            next = Some((i + 1) & ((1 << 24) - 1));
+        }
+    }
+}

@@ -147,7 +147,7 @@ fn main() {
         }
     });
 
-    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "cal.plant", "build.prf3", "ch394.mac", "icmp.unreach", "sensor.set", "pa.detector", "pa.observe", "rf.log", "duc.fifo"];
+    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "cal.plant", "build.prf3", "ch394.mac", "icmp.unreach", "sensor.set", "pa.detector", "pa.observe", "rf.log", "duc.fifo", "rx.signal"];
     if cfg.f1_open {
         fixtures.push("installer.state");
     }
@@ -455,6 +455,17 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
                 Ok(()) => ok(J::obj(vec![("t_us", J::Num(now as f64))])),
                 Err(e) => err(&e),
             }
+        }
+        "rx.signal" => {
+            // model only (T-B11-17): {kind: "counter"} makes DDC0 sample n carry I = n mod 2^24, Q = 2^24 - 1 - I
+            // (n counted from this call); {kind: "off"} the normal content
+            let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            match kind {
+                "counter" => r.rx_counter = Some(0),
+                "off" => r.rx_counter = None,
+                _ => return err("rx.signal: kind must be counter or off"),
+            }
+            ok(J::obj(vec![("kind", J::Str(kind.into())), ("state", J::Str(if kind == "off" { "off" } else { "on" }.into()))]))
         }
         "duc.fifo" => {
             // model only: the DUC FIFO of B10.7 (duc.rs); {action: "reset"} restarts the counts and the maximum
