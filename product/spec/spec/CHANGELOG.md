@@ -7,6 +7,11 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B11.7: an RX loss inside the radio before packing (a buffer between sampling and packing that
+  overruns) is handled as an overrun: the packet it falls in is dropped, no packet carries
+  non-contiguous samples, the sequence number advances by the packets the lost samples would have
+  filled (rounded up), byte 30 bit [0] is set; as T-B11-05 already states (fw-m4's question)
+  (2026-12-08).
 - A3.9a item 4: the settle step holds `t_settle` (from the T/R command) and the bias settle (from
   the bias write) at once and ends at the later: the longer of the two, not their sum; where the
   bias settle ends later, the step's length counts as `t_settle` in B10.5's bound (0088 item 4)

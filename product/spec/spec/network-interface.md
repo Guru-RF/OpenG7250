@@ -4034,6 +4034,13 @@ B11.7 **Overruns.**
   full), the G7250 MUST drop the whole packet, MUST NOT send a partial packet, and MUST set
   High Priority status byte 30 bit [0] ([P2] High Priority Status packet; 0020 §28). The same
   applies to wideband and microphone packets.
+- **RX samples lost before packing.** The same holds wherever DDC0 samples are lost inside the
+  radio before they are packed (for example a buffer between the sampling and the packing that
+  overruns): the G7250 MUST drop the packet the loss falls in, MUST NOT send a packet whose
+  samples are not contiguous, MUST advance the sequence number by the number of packets the lost
+  samples, with those of the dropped packet, would have filled (rounded up), so that the loss shows
+  as a gap, and MUST set byte 30 bit [0]. Consecutive sequence numbers therefore always mean
+  contiguous samples (T-B11-05).
 - **TX.** While keyed, a DUC I&Q packet that finds the DUC FIFO full MUST be discarded whole;
   the CH394Q has no flow control in UDP mode ([CH394] section 12.2.4; 0020 §28). While unkeyed
   the oldest samples are dropped instead, so that the FIFO holds the latest 25 ms (B10.7; 0022
