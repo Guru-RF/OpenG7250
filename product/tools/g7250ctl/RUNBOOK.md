@@ -331,7 +331,12 @@ protocol 6.2).
   over the levels below the overload.
 - **STOP:**
   - "DDC0 does not run at N ksps" with a reason;
-  - packets lost, or fewer samples than asked;
+  - packets lost, or fewer samples than asked. The tool sets the rate and the frequency 300 ms
+    before each capture, so no command falls inside one, and every skip there is a loss. When
+    the point's line ends with "(N sequence gaps (M numbers skipped), L late, R counter
+    restarts, K overrun flags (byte 30 bit 0))", note it: K above 0 is the radio's own
+    overrun (B11.7); K 0 with a gap is a loss on the way (host load, the link). The samples
+    analysed are contiguous either way: a skip starts the capture block again;
   - a row with the generator on whose tone is not at the generator's offset (`offset_ok` 0:
     spectrum inverted or the wrong tuning word; go back to phase 4);
   - TX_STATE keyed (not expected: the tool never arms).
