@@ -382,11 +382,21 @@ pub struct Ring<const N: usize> {
     /// Entries written and entries handled, free-running (`GAPS` divides 2^32).
     gap_head: core::sync::atomic::AtomicU32,
     gap_tail: core::sync::atomic::AtomicU32,
+    /// The queue was full at a drop (see [`GAPS`]): the next take drops everything up to the
+    /// head and reports it, with the samples counted here, as one loss.
+    gap_full: core::sync::atomic::AtomicBool,
+    gap_full_samples: core::sync::atomic::AtomicU32,
 }
 
 /// Loss entries the ring keeps. At most three can wait at once: one the consumer's take ends at
 /// (the episode may still go on), one that began during that take, after its head was read, and
 /// one after the take that begins before the next one; each new one needs a take in between.
+/// That holds because every DRDY between two clears has the same size (the samples per DRDY are
+/// set by the frame, and the ring is cleared at every frame): after a drop no later DRDY fits
+/// until a take, so the head stays where the drop was. Where it does not hold (a DRDY of another
+/// size, or bytes that are not whole samples, refused while there is room), a fifth entry is not
+/// kept: the next take drops everything up to the head and reports one loss of all of it (the
+/// safe answer: no packet mixes samples across a loss whose place is not known).
 pub const GAPS: usize = 4;
 const _: () = assert!(GAPS.is_power_of_two());
 
@@ -438,6 +448,8 @@ impl<const N: usize> Ring<N> {
             gap_samples: [const { AtomicU32::new(0) }; GAPS],
             gap_head: AtomicU32::new(0),
             gap_tail: AtomicU32::new(0),
+            gap_full: core::sync::atomic::AtomicBool::new(false),
+            gap_full_samples: AtomicU32::new(0),
         }
     }
 
@@ -483,15 +495,20 @@ impl<const N: usize> Ring<N> {
     }
 
     /// The producer's record of a drop at `head`: added to the newest waiting entry when it is at
-    /// the same position (the same episode), else a new entry. A full queue cannot happen (see
-    /// [`GAPS`]); were it full, the samples would go to the newest entry, so they still count.
+    /// the same position (the same episode), else a new entry; with the queue full (see
+    /// [`GAPS`]), counted for the next take, which then drops everything up to the head.
     fn note_loss(&self, head: usize, samples: u32) {
         use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
         let gh = self.gap_head.load(Relaxed);
         let waiting = gh.wrapping_sub(self.gap_tail.load(Acquire)) as usize;
         let newest = gh.wrapping_sub(1) as usize % GAPS;
-        if waiting > 0 && (self.gap_pos[newest].load(Relaxed) == head || waiting == GAPS) {
+        if waiting > 0 && self.gap_pos[newest].load(Relaxed) == head {
             self.gap_samples[newest].fetch_add(samples, Relaxed);
+            return;
+        }
+        if waiting == GAPS {
+            self.gap_full_samples.fetch_add(samples, Relaxed);
+            self.gap_full.store(true, Release);
             return;
         }
         let i = gh as usize % GAPS;
@@ -515,6 +532,19 @@ impl<const N: usize> Ring<N> {
         // that moved head past it), and its count is final (the head moved, the episode ended).
         let gh = self.gap_head.load(Acquire);
         let mut gt = self.gap_tail.load(Relaxed);
+        if self.gap_full.swap(false, Acquire) {
+            // A loss whose place is not kept (see GAPS): everything up to the head goes, as one
+            // loss with the losses among it and those not kept.
+            let mut lost = n / SAMPLE_BYTES + self.gap_full_samples.swap(0, Relaxed) as usize;
+            while gt != gh {
+                lost += self.gap_samples[gt as usize % GAPS].load(Relaxed) as usize;
+                gt = gt.wrapping_add(1);
+            }
+            self.tail.store((tail + n) % Self::SPAN, Release);
+            self.gap_tail.store(gt, Release);
+            f(Piece::Lost(lost.min(u32::MAX as usize) as u32));
+            return;
+        }
         // SAFETY: [tail, tail + n) was written before the producer's Release store of head.
         let buf = unsafe { &*self.buf.get() };
         let bytes = |from: usize, to: usize, f: &mut dyn FnMut(Piece<'_>)| {
@@ -588,7 +618,8 @@ impl<const N: usize> Ring<N> {
             gt = gt.wrapping_add(1);
         }
         self.gap_tail.store(gh, Release);
-        waiting + lost
+        let full = if self.gap_full.swap(false, Acquire) { self.gap_full_samples.swap(0, Relaxed) as usize } else { 0 };
+        waiting + lost + full
     }
 }
 
@@ -1183,5 +1214,50 @@ mod tests {
             assert_eq!(u32::from_be_bytes([out[0][0], out[0][1], out[0][2], out[0][3]]), 7 + skipped, "({k}, {lost}): the gap");
             assert_eq!(s24(&out[0][16..19]), first, "({k}, {lost}): nothing of the dropped packet, nothing lost");
         }
+    }
+
+    #[test]
+    fn with_more_losses_than_the_queue_keeps_the_next_take_drops_up_to_the_head_as_one_loss() {
+        // GAPS assumes DRDYs of one size between clears. DRDYs of other sizes break it: after a
+        // drop of 8 a DRDY of 1 still fits, so five losses happen without a take. The fifth is
+        // not kept; the next take drops everything up to the head and reports one loss of all of
+        // it (the safe answer), so no packet mixes samples across a loss whose place is lost.
+        let r = Ring::<{ 16 * SAMPLE_BYTES }>::new();
+        let take = || {
+            let mut v = std::vec::Vec::new();
+            unsafe { r.take_with_gaps(|p| got_of(p, &mut v)) };
+            v
+        };
+        let k = core::cell::Cell::new(0u32);
+        let push = |n: u32| {
+            let ok = unsafe { r.push(&numbered(k.get(), n)) };
+            k.set(k.get() + n);
+            ok
+        };
+        assert!(push(10));
+        for _ in 0..5 {
+            assert!(!push(8), "8 do not fit");
+            assert!(push(1), "1 still does: the head moves without a take");
+        }
+        assert_eq!(r.dropped(), 5);
+        // 15 waiting, 5 × 8 lost: one loss of 55, no sample.
+        assert_eq!(take(), std::vec![Got::Lost(55)]);
+        assert_eq!(k.get(), 55);
+        // Back to normal: the next samples come out, and losses are kept again.
+        assert!(push(2));
+        assert_eq!(take(), samples_from(55, 2));
+        assert!(push(16) && !push(3) && push(0));
+        assert_eq!(take(), samples_from(57, 16), "a loss at the end waits");
+        assert!(push(1));
+        assert_eq!(take(), std::vec![Got::Lost(3), Got::S(76)]);
+        // A clear with the queue overflowed counts every sample it drops and resets it.
+        assert!(push(10));
+        for _ in 0..5 {
+            assert!(!push(8));
+            assert!(push(1));
+        }
+        assert_eq!(unsafe { r.clear() }, 15 + 5 * 8);
+        assert!(push(1));
+        assert_eq!(take(), samples_from(77 + 55, 1), "nothing left of the overflow");
     }
 }
