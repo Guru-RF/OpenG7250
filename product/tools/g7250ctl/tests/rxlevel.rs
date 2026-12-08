@@ -9,7 +9,7 @@ use std::f64::consts::PI;
 use std::net::UdpSocket;
 use std::sync::Arc;
 
-use common::p2::{p2_fake_streaming, DdcSource};
+use common::p2::{p2_fake_streaming, p2_fake_streaming_rated, DdcSource, RatedSource};
 use g7250ctl::measure::rxlevel::{self, Plan};
 use g7250ctl::p2::regs;
 use g7250ctl::p2::session::{Session, Setup};
@@ -80,4 +80,37 @@ fn ddc0_not_running_ends_the_run_with_its_reason() {
     assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
     assert!(e.to_string().contains("DDC0 does not run at 48 ksps: not offered"), "{e}");
     assert!(out.is_empty(), "no row");
+}
+
+#[test]
+fn no_capture_holds_samples_of_two_rates() {
+    // B11.7 and B6.5 (spec 4211d99): a DDC0 packet carries no rate, and the fake changes rate on
+    // a packet boundary with no number skipped, so nothing in the stream shows the change. Each
+    // sample says the rate it was made at (I = rate); every capture must hold one rate only, the
+    // one its row names: the block starts after ctl's own rate command has settled.
+    let src: RatedSource = Arc::new(|_, k| (k as i32 * 1000, -(k as i32)));
+    let f = p2_fake_streaming_rated(Box::new(|a, _| if a == regs::STREAM_STATUS { vec![(a, 0x80)] } else { vec![] }), Some(src));
+    let mut s = Session::new(UdpSocket::bind("127.0.0.1:0").unwrap(), f.radio);
+    s.start(Setup { hw_timer: true, ddc0_rate: Some(48), ddc0_hz: 14_000_000 }).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    for l in ["a off", "b off", ""] {
+        tx.send(l.to_string()).unwrap();
+    }
+    let dir = std::env::temp_dir().join(format!("g7250ctl-rxlevel-rates-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    // 48, 96, then 48 and 96 again for the second point: four commanded changes.
+    let plan = Plan { ddc0_hz: 14_000_000, rates: &[48, 96], samples: 4096, iq_dir: Some(&dir) };
+    let (mut out, mut said) = (Vec::new(), String::new());
+    let rows = rxlevel::log_points(&mut s, &rx, &plan, &mut out, &mut |m| said.push_str(m)).unwrap();
+    s.stop().unwrap();
+    assert_eq!(rows.len(), 4, "{said}");
+    for (label, k) in [("a", 48), ("b", 48), ("a", 96), ("b", 96)] {
+        let iq = std::fs::read_to_string(dir.join(format!("{label}-{k}k.txt"))).unwrap();
+        let samples: Vec<&str> = iq.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(samples.len(), 4096, "{label} {k}");
+        let want = format!("{} -{k}", k * 1000);
+        assert!(samples.iter().all(|l| *l == want), "{label} at {k} ksps holds a sample of another rate");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }

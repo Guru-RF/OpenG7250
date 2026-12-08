@@ -11,6 +11,12 @@
 //! count the samples lost around it (77683fe, T-B11-17), so "skipped" counts numbers, which is
 //! packets lost only for a real overrun.
 //!
+//! A DDC0 packet carries no rate, and no packet holds samples of two rates (B6.5, B11.7, spec
+//! 4211d99): a rate change shows as a skip, which starts the block again, or falls on a packet
+//! boundary, which nothing in the stream shows. So a caller starts a new `Block` only after its
+//! own rate command has settled (`measure rxlevel`, `measure rx`: the command, 300 ms of packets
+//! dropped, `STREAM_STATUS` read), and never changes the rate during a capture.
+//!
 //! The counter restarts at a new session or a radio reset (B2.7). A large backward jump, or
 //! `RESYNC_RUN` late packets in sequence with each other, is taken as such a restart: the new
 //! number becomes the reference, counted under `restarts`, and the block starts again.
@@ -173,6 +179,22 @@ mod tests {
         b.ddc(&pkt(17, 5));
         assert!(b.full());
         assert_eq!(b.tracker.text(), "1 sequence gaps (3 numbers skipped), 0 late, 0 counter restarts, 0 overrun flags (byte 30 bit 0)");
+    }
+
+    #[test]
+    fn a_rate_change_seen_as_a_skip_starts_the_block_again() {
+        // B11.7 (spec 4211d99): the radio drops the packet a rate change falls in and skips its
+        // number. The samples after the skip are at the new rate (here I = 96) and those before at
+        // the old (I = 48): the block keeps only the new rate's, and no overrun is counted.
+        let mut b = Block::new(100);
+        for s in 30..33 {
+            b.ddc(&pkt(s, 48));
+        }
+        b.ddc(&pkt(34, 96));
+        b.ddc(&pkt(35, 96));
+        assert!(b.samples.iter().all(|s| s.0 == 96), "{:?}", b.samples);
+        assert_eq!(b.samples.len(), 8);
+        assert_eq!((b.tracker.gaps, b.tracker.lost, b.tracker.overrun_flags), (1, 1, 0));
     }
 
     #[test]

@@ -7,7 +7,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -64,6 +64,9 @@ fn bind_all() -> (u16, Vec<UdpSocket>) {
 /// The DDC0 samples a streaming fake sends: sample number to (I, Q).
 pub type DdcSource = Arc<dyn Fn(u64) -> (i32, i32) + Send + Sync>;
 
+/// As `DdcSource`, also given the DDC0 rate in force (ksps) for the packet being made.
+pub type RatedSource = Arc<dyn Fn(u64, u16) -> (i32, i32) + Send + Sync>;
+
 /// Samples per DDC0 packet at 24 bits (B6.4).
 pub const DDC_PER_PACKET: usize = 238;
 
@@ -74,7 +77,16 @@ pub fn p2_fake(answer: Answer) -> P2Fake {
 /// As `p2_fake`, and while a session runs (High Priority byte 4 bit 0) it streams DDC0 from
 /// `ddc`, one packet of 238 samples every millisecond, numbered from 0.
 pub fn p2_fake_streaming(answer: Answer, ddc: Option<DdcSource>) -> P2Fake {
+    p2_fake_streaming_rated(answer, ddc.map(|src| -> RatedSource { Arc::new(move |n, _| src(n)) }))
+}
+
+/// As `p2_fake_streaming`, with samples that depend on the DDC0 rate: a DDC-specific packet
+/// (bytes 18-19) changes the rate from the next packet on, on a packet boundary, with no number
+/// skipped. That is the change no DDC0 packet shows (B11.7, spec 4211d99): the hard case for a
+/// host that must not mix two rates in one block. The rate starts at 48.
+pub fn p2_fake_streaming_rated(answer: Answer, ddc: Option<RatedSource>) -> P2Fake {
     let (offset, socks) = bind_all();
+    let rate = Arc::new(AtomicU16::new(48));
     let streaming = Arc::new(AtomicBool::new(false));
     let seen: Seen = Arc::new(Mutex::new(Vec::new()));
     let stamps = Arc::new(Mutex::new(Vec::new()));
@@ -85,7 +97,7 @@ pub fn p2_fake_streaming(answer: Answer, ddc: Option<DdcSource>) -> P2Fake {
     for (p, s) in by_port {
         let (seen, stamps, answer, regs_out) = (seen.clone(), stamps.clone(), answer.clone(), regs_out.try_clone().unwrap());
         super::stamp::enable(&s);
-        let (ddc, streaming, ddc_out) = (ddc.clone(), streaming.clone(), ddc_out.try_clone().unwrap());
+        let (ddc, streaming, ddc_out, rate) = (ddc.clone(), streaming.clone(), ddc_out.try_clone().unwrap(), rate.clone());
         thread::spawn(move || {
             let mut buf = [0u8; 2048];
             while let Ok((n, from, stamp)) = super::stamp::recv(&s, &mut buf) {
@@ -100,11 +112,12 @@ pub fn p2_fake_streaming(answer: Answer, ddc: Option<DdcSource>) -> P2Fake {
                         if let Some(src) = ddc.clone()
                             && !streaming.swap(true, Ordering::SeqCst)
                         {
-                            let (streaming, out) = (streaming.clone(), ddc_out.try_clone().unwrap());
-                            thread::spawn(move || stream(&out, from, &src, &streaming));
+                            let (streaming, out, rate) = (streaming.clone(), ddc_out.try_clone().unwrap(), rate.clone());
+                            thread::spawn(move || stream(&out, from, &src, &streaming, &rate));
                         }
                     }
                     port::HIGH_PRIORITY => streaming.store(false, Ordering::SeqCst),
+                    port::DDC_SPECIFIC if d.len() >= 20 => rate.store(u16::from_be_bytes([d[18], d[19]]), Ordering::SeqCst),
                     port::REGISTERS => {
                         let mut out = Vec::new();
                         for (a, v) in packets::parse_registers(&d) {
@@ -127,16 +140,17 @@ pub fn p2_fake_streaming(answer: Answer, ddc: Option<DdcSource>) -> P2Fake {
     P2Fake { radio: Radio { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), offset }, seen, stamps }
 }
 
-fn stream(out: &UdpSocket, to: SocketAddr, src: &DdcSource, on: &AtomicBool) {
+fn stream(out: &UdpSocket, to: SocketAddr, src: &RatedSource, on: &AtomicBool, rate: &AtomicU16) {
     let mut n: u64 = 0;
     let mut seq: u32 = 0;
     while on.load(Ordering::SeqCst) {
+        let k = rate.load(Ordering::SeqCst);
         let mut d = vec![0u8; 16];
         d[0..4].copy_from_slice(&seq.to_be_bytes());
         d[12..14].copy_from_slice(&24u16.to_be_bytes());
         d[14..16].copy_from_slice(&(DDC_PER_PACKET as u16).to_be_bytes());
         for _ in 0..DDC_PER_PACKET {
-            let (i, q) = src(n);
+            let (i, q) = src(n, k);
             d.extend(&i.to_be_bytes()[1..]);
             d.extend(&q.to_be_bytes()[1..]);
             n += 1;
