@@ -61,6 +61,8 @@ struct Radio {
     armed: bool,
     send_ok: bool,
     lost: bool,
+    /// DDC0 offered: the FPGA bus permit and P-RX-2 in the calibration set (p2.rs ddc0_offered).
+    built: bool,
 }
 
 fn s24(b: &[u8]) -> i32 {
@@ -82,6 +84,7 @@ impl Radio {
             armed: false,
             send_ok: true,
             lost: false,
+            built: true,
         }
     }
 
@@ -109,7 +112,7 @@ impl Radio {
             general: self.s.general,
             ddc: self.s.ddc,
             rates: self.cal.rate_mask() & 0x07,
-            ddc0_built: true,
+            ddc0_built: self.built,
             update: false,
         })
     }
@@ -200,6 +203,25 @@ fn streaming() -> Radio {
     assert_eq!(r.fake.frames, vec![Setup { ksps: 192, word: W1 }]);
     assert_eq!(r.fake.per_drdy, 4, "192 kS/s: 4 samples per DRDY (HIS 80)");
     r
+}
+
+#[test]
+fn before_p_rx_2_no_ddc0_packet_is_sent_b6_1_e() {
+    // B6.1-e: without the bus permit or P-RX-2 (DDC0 not offered) a session that asks for DDC0
+    // reads reason 2 and gets no frame, no reader and no packet, however long it runs.
+    let mut r = Radio::new();
+    r.built = false;
+    r.cnc(A, CnC::General, &general());
+    r.cnc(A, CnC::DdcSpecific, &ddc_packet(true, 192));
+    r.cnc(A, CnC::HighPriority, &hp(true, W1));
+    assert_eq!(r.status(), 2, "reason 2: not offered");
+    for _ in 0..10 {
+        r.tick();
+    }
+    assert!(r.fake.frames.is_empty(), "no frame written");
+    assert_eq!(r.fake.per_drdy, 0, "no reader");
+    r.stream(3);
+    assert!(r.take_out().is_empty(), "no DDC0 packet");
 }
 
 #[test]
