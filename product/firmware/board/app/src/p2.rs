@@ -7,7 +7,7 @@
 use g7250_board::println;
 use g7250_ch394::{Ch394, Error as ChError};
 use g7250_proto::ratelimit::apart;
-use g7250_radio::regmap::{self, Pair, RegMap};
+use g7250_radio::regmap::{self, EndDrop, Pair, RegMap};
 use g7250_radio::session::{Addr, CnC, EndReason, Event, Session};
 use core::cell::RefCell;
 use embassy_sync::blocking_mutex::Mutex;
@@ -571,27 +571,18 @@ impl P2 {
                     self.pushed.session_end();
                     self.tlm_clock.stop();
                     self.event_batch.session_end();
-                    let r = match reason {
-                        EndReason::Stop => DropReason::RunCleared,
-                        EndReason::Watchdog => DropReason::Watchdog,
-                        EndReason::Takeover => DropReason::Takeover,
-                        EndReason::LinkDown => DropReason::LinkDown,
+                    let drop = match reason {
+                        EndReason::Stop => EndDrop::Reason(DropReason::RunCleared),
+                        EndReason::Watchdog => EndDrop::Reason(DropReason::Watchdog),
+                        // A takeover drops with TAKEOVER also while not armed (A2.4 step 1).
+                        EndReason::Takeover => EndDrop::Takeover,
+                        EndReason::LinkDown => EndDrop::Reason(DropReason::LinkDown),
                     };
                     let mut rf = crate::BoardRf;
-                    // A takeover drops with TAKEOVER also while not armed (A2.4 step 1).
-                    if reason == EndReason::Takeover {
-                        self.tx.takeover(&mut rf);
-                    } else {
-                        let _ = self.tx.drop(r, &mut rf);
-                    }
-                    self.tx.session_end(&mut rf);
-                    self.key.arm_dropped();
-                    self.key.session_end();
+                    // The shared session-end steps (regmap::end_session, host-tested).
+                    regmap::end_session(&mut self.regs, &mut self.tx, &mut self.key, drop, &mut rf);
                     self.was_keyed = false;
                     duc(|f| f.unkey());
-                    self.regs.tx_state = self.key.tx_state();
-                    self.regs.session_end();
-                    self.regs.armed = false;
                     if reason == EndReason::Takeover {
                         // The first of the three copies now; the others from tick, so that the
                         // new session does not wait for them (A2.4 step 1).
@@ -828,17 +819,19 @@ impl P2 {
     /// `MAINTENANCE`), streams stop, and from now on until a restart no session starts.
     pub fn enter_update(&mut self, now: u64) {
         let mut rf = crate::BoardRf;
-        let _ = self.tx.drop(DropReason::Maintenance, &mut rf);
-        self.key.arm_dropped();
-        self.key.session_end();
         self.was_keyed = false;
         duc(|f| f.unkey());
-        self.regs.tx_state = self.key.tx_state();
         if let Some(owner) = self.session.owner() {
-            self.tx.session_end(&mut rf);
-            self.regs.session_end();
-            self.regs.armed = false;
+            // MAINTENANCE (A1.8; regmap::end_session, host-tested).
+            regmap::end_session(&mut self.regs, &mut self.tx, &mut self.key, EndDrop::Reason(DropReason::Maintenance), &mut rf);
             println!("p2: session of {}:{} ended (firmware update)", crate::net::ip_str(owner.0).as_str(), owner.1);
+        } else {
+            // No session: the arm and the key path only (no session values to return, and no
+            // new token from a session end, as before).
+            let _ = self.tx.drop(DropReason::Maintenance, &mut rf);
+            self.key.arm_dropped();
+            self.key.session_end();
+            self.regs.tx_state = self.key.tx_state();
         }
         self.session = Session::new();
         self.update_in_progress = true;
@@ -1219,15 +1212,10 @@ impl P2 {
         // the same host starts the next session.
         if let Some(owner) = self.session.address_changed() {
             let mut rf = crate::BoardRf;
-            let _ = self.tx.drop(DropReason::SessionChanged, &mut rf);
-            self.tx.session_end(&mut rf);
-            self.key.arm_dropped();
-            self.key.session_end();
+            // B3.9-f: SESSION_CHANGED (regmap::end_session, host-tested).
+            regmap::end_session(&mut self.regs, &mut self.tx, &mut self.key, EndDrop::Reason(DropReason::SessionChanged), &mut rf);
             self.was_keyed = false;
             duc(|f| f.unkey());
-            self.regs.tx_state = self.key.tx_state();
-            self.regs.session_end();
-            self.regs.armed = false;
             println!("p2: session of {}:{} ended (address change)", crate::net::ip_str(owner.0).as_str(), owner.1);
         }
     }

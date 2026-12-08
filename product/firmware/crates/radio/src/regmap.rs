@@ -226,6 +226,34 @@ impl FaultCleared {
     }
 }
 
+/// How a session's end drops the arm (A3.2; Table A3-1): with a drop reason, or as a takeover,
+/// which drops with `TAKEOVER` also while not armed (A2.4 step 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndDrop {
+    Reason(tx::DropReason),
+    Takeover,
+}
+
+/// The steps every session end takes on the arm, the key path and the session's registers: a
+/// session's own end (stop, watchdog, takeover, link), an `UPDATE_BEGIN` (`MAINTENANCE`, A1.8)
+/// and an address change (`SESSION_CHANGED`, B3.9; A1.11a). The arm drops with the reason (A3.2),
+/// the TX core ends its session (a new token while not armed, T-A3-47), the key path drops its
+/// arm and its session settings, and the session values of Table B8-2 return.
+pub fn end_session(regs: &mut RegMap, tx: &mut TxCore, key: &mut KeyPath, drop: EndDrop, rf: &mut impl tx::RfActuator) {
+    match drop {
+        EndDrop::Takeover => tx.takeover(rf),
+        EndDrop::Reason(r) => {
+            let _ = tx.drop(r, rf);
+        }
+    }
+    tx.session_end(rf);
+    key.arm_dropped();
+    key.session_end();
+    regs.tx_state = key.tx_state();
+    regs.session_end();
+    regs.armed = false;
+}
+
 /// `LINK_STATUS` bit 17: a non-default P2 port was asked for and not honoured, latched until the
 /// next session (B2.3; Table B8-2).
 pub const LINK_PORT_NOT_HONOURED: u32 = 1 << 17;
@@ -667,6 +695,35 @@ mod tests {
 
     fn map() -> RegMap {
         RegMap::new(record::build(&record::Params { fw_version: 0x0001_0001, tx_implemented: false, tx_calibrated: false, rate_384: false, rx_rates: None }))
+    }
+
+    #[test]
+    fn an_address_change_while_armed_drops_the_arm_with_session_changed_b3_9_f() {
+        // B3.9-f: a Set IP to a new address ends the session (A1.11a): the arm drops with
+        // SESSION_CHANGED (Table A3-1), a new token, and the session values return.
+        let mut m = map();
+        m.tx_mode_class = 1;
+        m.armed = true;
+        let mut tx = TxCore::new(1, &measured_with_atu());
+        let mut path = KeyPath::new();
+        path.set_closed_bands(0);
+        path.pa_enable(true, &mut tx, &mut Rf);
+        let arm = ArmContext { run: true, level1_active: true, watchdog_ok: true, mode_class_declared: true, ..Default::default() };
+        let v = tx.token() ^ tx::ARM_MAGIC;
+        let _ = tx.write_tx_arm(v, &arm, &mut Rf);
+        assert_eq!(tx.state(), tx::ArmState::Armed, "armed first");
+        let token = tx.token();
+        end_session(&mut m, &mut tx, &mut path, EndDrop::Reason(tx::DropReason::SessionChanged), &mut Rf);
+        assert_eq!(tx.state(), tx::ArmState::Disarmed);
+        assert_eq!((tx.arm_state_reg() >> 16) & 0xFF, tx::DropReason::SessionChanged as u32, "drop reason SESSION_CHANGED");
+        assert_ne!(tx.token(), token, "a new token");
+        assert!(!m.armed);
+        assert_eq!(m.tx_mode_class, 0, "session values back (Table B8-2)");
+        // A takeover while not armed still drops with TAKEOVER and a new token (A2.4 step 1).
+        let token = tx.token();
+        end_session(&mut m, &mut tx, &mut path, EndDrop::Takeover, &mut Rf);
+        assert_eq!((tx.arm_state_reg() >> 16) & 0xFF, tx::DropReason::Takeover as u32);
+        assert_ne!(tx.token(), token);
     }
 
     #[test]
