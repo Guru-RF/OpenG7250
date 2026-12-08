@@ -556,6 +556,45 @@ def t_a1_42(ctx):
     ctx.check("the excess counted (GET_STATS mg_cap_drop rose)", d1 > d0, f"mg_cap_drop {d0} -> {d1}")
 
 
+@test("T-A1-57", whole=True)
+def t_a1_57(ctx):
+    """With the controller disconnected (ctrl.set absent) and with a controller that does not respond (silent),
+    discovery, RX on level 1 and the management channel work, and identification reports the controller state
+    (IDENTIFY tag 19: 0 unknown until HIS-17, 1 not detected, 2 detected; never 2 while absent) (A1.5 I-6; 0023). RX:
+    High Priority status packets, and DDC0 where offered (before P-RX-2 a part). The controller put back at the end
+    (ctrl.set present)."""
+    from .p2 import PORT_DDC, PORT_DDC0, Host, ddc0_offered
+    ctx.need("ctrl.set")
+    try:
+        for state in ("absent", "silent"):
+            ctx.fixture("ctrl.set", state=state)
+            radio_pause(1.0)
+            with Host(ctx.net) as h:
+                ctx.check(f"controller {state}: discovery answered", bool(h.discover()), "no reply")
+                h.start()
+                got = h.recv_alive(0.5)
+                ctx.check(f"controller {state}: a level-1 session runs (High Priority status packets)",
+                          sum(1 for p, _, _ in got if p == PORT_DDC) >= 5, f"{len(got)} packets")
+                if ddc0_offered(ctx, h):
+                    ctx.check(f"controller {state}: RX IQ (DDC0) streams", any(p == PORT_DDC0 for p, _, _ in got), "none")
+                else:
+                    ctx.part(f"controller {state}: RX IQ (DDC0) before P-RX-2 (not offered)")
+                h.stop()
+            with m(ctx) as c:
+                t = identify(ctx, c)  # no reply fails the test
+            st = (t or {}).get(19)
+            ctx.check(f"controller {state}: the management channel answers IDENTIFY", t is not None, "no reply")
+            ctx.check(f"controller {state}: IDENTIFY tag 19 reports the controller state (0 or 1; never 2 detected"
+                      f"{' while absent' if state == 'absent' else ''})",
+                      st is not None and st[:1] in ((b"\x00", b"\x01") if state == "absent" else (b"\x00", b"\x01", b"\x02")),
+                      f"tag 19 {st!r}")
+    finally:
+        try:
+            ctx.fixture("ctrl.set", state="present")
+        except Exception as e:  # the format names absent and silent only: the put-back form asked of emu
+            ctx.notes.append(f"ctrl.set present (the put-back) answered {e}")
+
+
 @test("T-A1-63")
 def t_a1_63(ctx):
     s = secret_of(ctx)
