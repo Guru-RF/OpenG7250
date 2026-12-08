@@ -538,10 +538,10 @@ impl KeyPath {
     /// relays if the core refuses it.
     fn key_through_relays(&mut self, s: Source, now: u64, tx: &mut TxCore, ctx: &KeyContext, rf: &mut impl Keyer) -> bool {
         let keyed = self.try_key(s, now, tx, &KeyContext { rf_path_ready: true, ..*ctx }, rf);
-        if !keyed {
-            if let Some(r) = self.relays.as_mut() {
-                r.not_keyed();
-            }
+        if !keyed
+            && let Some(r) = self.relays.as_mut()
+        {
+            r.not_keyed();
         }
         keyed
     }
@@ -939,11 +939,11 @@ impl KeyPath {
         // TX_ARM_STATE reads 2 while armed and an inhibit stands (Table B8-2).
         tx.set_inhibit(self.limits.inhibit() != 0);
         self.trips = self.trips.saturating_add(self.limits.trips() - trips);
-        if let (Some(id), None) = (o.unkey, o.fault) {
-            if self.source.is_some() {
-                self.unkey(UnkeyReason::Limit, tx, rf);
-                self.limit_id = id;
-            }
+        if let (Some(id), None) = (o.unkey, o.fault)
+            && self.source.is_some()
+        {
+            self.unkey(UnkeyReason::Limit, tx, rf);
+            self.limit_id = id;
         }
         self.fold_reduce(o.cap_mw, o.lower_drive);
         SampleResult { changed: (self.tx_state(), self.limit_status()) != before, fault: o.fault, cap_mw: o.cap_mw, lower_drive: o.lower_drive }
@@ -1492,7 +1492,7 @@ mod tests {
             if i % 7 == 0 {
                 k.on_duc_specific(&duc(if i % 2 == 0 { BREAK_IN | CW | IAMBIC } else { CW }, 20, 100));
             }
-            let r = Requests { ptt: i % 2 == 0, cwx: true, dot: i % 3 == 0, dash: i % 4 == 0, seq: 0, drive: None, duc0: Some(word(14_100_000 + i as u64 * 1000)) };
+            let r = Requests { ptt: i % 2 == 0, cwx: true, dot: i % 3 == 0, dash: i % 4 == 0, seq: 0, drive: None, duc0: Some(word(14_100_000 + i * 1000)) };
             k.on_high_priority(r, i * 10, &mut tx, &ctx(), &mut rf);
             k.tick(i * 10 + 5, 500, 300_000, &mut tx, &mut rf);
         }
@@ -2140,6 +2140,7 @@ mod tests {
 
     /// Step a key path every ms from `from` to `to`, packets every 10 ms while `packets(t)`;
     /// returns the time at which it unkeyed, if it did.
+    #[allow(clippy::too_many_arguments)] // a test helper: the path, its time span and its inputs
     fn unkey_time(k: &mut KeyPath, tx: &mut TxCore, rf: &mut Rf, from: u64, to: u64, keyed_timeout: u32, r: impl Fn(u64) -> Requests, packets: impl Fn(u64) -> bool) -> Option<u64> {
         for t in from..to {
             if t % 10 == 0 && packets(t) {

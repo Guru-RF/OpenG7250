@@ -373,10 +373,10 @@ pub const fn moves_exactly_the_key_sequence_pins(facts: &PinFacts) -> bool {
         }
         i += 1;
     }
-    if let Some(p) = send_moves(facts.send).0 {
-        if !pin_ok(p) {
-            return false;
-        }
+    if let Some(p) = send_moves(facts.send).0
+        && !pin_ok(p)
+    {
+        return false;
     }
     let mut i = 0;
     while i < safe_state::KEY_SEQUENCE_PINS.len() {
