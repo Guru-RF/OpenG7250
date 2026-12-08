@@ -65,6 +65,16 @@ impl g7250_safety::keyseq::SeqActuator for KeySequence {
     }
 }
 
+/// One rising edge of SPI1 chain A's latch PA11 (idle high; [HIS] HIS 85), for the relays' frame
+/// (M4 S2-5): called by the SPI1 owner once the frame has left SPI1, in its critical section.
+/// PA10 is not touched: chain A's outputs stay as the safe state or the key sequence holds them.
+pub fn chain_a_latch_pulse() {
+    use g7250_safety::safe_state::CHAIN_A_LATCH;
+    drive(CHAIN_A_LATCH.0, CHAIN_A_LATCH.1, false);
+    cortex_m::asm::delay(64); // 1 us at 64 MHz
+    drive(CHAIN_A_LATCH.0, CHAIN_A_LATCH.1, true);
+}
+
 /// Whether the TX path check (and its samples during flash work) is paused now
 /// (g7250_safety::txpath::paused).
 pub fn tx_check_paused() -> bool {

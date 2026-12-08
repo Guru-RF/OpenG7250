@@ -48,9 +48,6 @@ pub fn install(spi1: Peri<'static, peripherals::SPI1>, sck: Peri<'static, periph
 /// One byte out on SPI1 to the end of the transfer (TXC), then `latch` (the caller's latch
 /// pulse), in one critical section. False, and `latch` not called, if nothing was installed or
 /// the transfer failed or did not end.
-// A release calls it from the relay wiring of M4 S2-5, the next commit; a measurement build from
-// rf_path.rs already.
-#[cfg_attr(not(feature = "measurement"), allow(dead_code))]
 pub fn shift_then(byte: u8, latch: impl FnOnce()) -> bool {
     free(|cs| {
         let mut s = SPI1.borrow(cs).borrow_mut();

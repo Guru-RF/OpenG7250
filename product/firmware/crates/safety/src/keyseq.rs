@@ -250,6 +250,35 @@ pub fn chain_a_frame(state: crate::relays::PathState, bits: &[Option<u8>]) -> Op
     }
 }
 
+/// Whether chain A holds the frame of the TX state the relays were last commanded to (M4 S2-5):
+/// a key may follow only then. A new relay state clears it; a receive state, or a TX state with
+/// no frame ([`chain_a_frame`]: its bit unknown), leaves it clear; a TX state's frame sets it once
+/// the board reports it latched. So a failed SPI1 transfer, or a key in a band whose bit is not
+/// known, is refused at the key (fail closed).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChainALatch {
+    ok: bool,
+}
+
+impl ChainALatch {
+    pub const fn new() -> Self {
+        Self { ok: false }
+    }
+    /// The relays were commanded to `state`: the frame to latch, if any.
+    pub fn on_state(&mut self, state: crate::relays::PathState, bits: &[Option<u8>]) -> Option<u8> {
+        self.ok = false;
+        chain_a_frame(state, bits)
+    }
+    /// The board latched the frame [`ChainALatch::on_state`] gave (`ok`), or failed to.
+    pub fn latched(&mut self, ok: bool) {
+        self.ok = ok;
+    }
+    /// A key may follow: chain A holds the TX state's frame.
+    pub const fn may_key(&self) -> bool {
+        self.ok
+    }
+}
+
 const fn same(a: (Port, u8), b: (Port, u8)) -> bool {
     a.0 as u8 == b.0 as u8 && a.1 == b.1
 }
@@ -886,6 +915,29 @@ mod tests {
             assert_eq!(pa_dac_word(ch, 0), None, "channel {ch}");
         }
         assert_eq!(pa_dac_word(1, 1024), None);
+    }
+
+    #[test]
+    fn a_key_may_follow_only_a_latched_tx_frame_and_every_new_state_clears_it_s2_5() {
+        use crate::relays::PathState;
+        let bits = [Some(3), None];
+        let mut l = ChainALatch::new();
+        assert!(!l.may_key(), "nothing latched at start");
+        assert_eq!(l.on_state(PathState::Tx(0), &bits), Some(0x08));
+        assert!(!l.may_key(), "not before the board reports it");
+        l.latched(true);
+        assert!(l.may_key());
+        // A failed transfer: refused.
+        assert_eq!(l.on_state(PathState::Tx(0), &bits), Some(0x08));
+        l.latched(false);
+        assert!(!l.may_key());
+        // A receive state, or a band whose bit is unknown: no frame, refused.
+        l.on_state(PathState::Tx(0), &bits);
+        l.latched(true);
+        assert_eq!(l.on_state(PathState::Rx(1), &bits), None);
+        assert!(!l.may_key());
+        assert_eq!(l.on_state(PathState::Tx(1), &bits), None);
+        assert!(!l.may_key());
     }
 
     #[test]

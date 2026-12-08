@@ -167,7 +167,12 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   first transfer; a byte and its latch pulse in one critical section, so chain A, chain B and the
   ATU latches cannot interleave on the shared bus. A measurement build's `RF_PATH_TEST` now writes
   through it (`rf_path.rs` no longer names SPI1). `forbidden.rs`'s first exception moves to
-  `spi1.rs` and its one install line, and `rf_path.rs` takes nothing from `pac`.
+  `spi1.rs` and its one install line, and `rf_path.rs` takes nothing from `pac` (3d6da99).
+- The relay write (S2-5, board half): `BoardRf::relay_state` latches a TX state's chain A frame
+  over SPI1 with one rising edge of PA11 (`safe::chain_a_latch_pulse`), PA10 untouched;
+  `keyseq::ChainALatch` lets a key follow only a latched TX frame, so a failed transfer or a band
+  with no known bit is refused at the key. A release holds no chain A bits (P-RF-1), so it writes
+  none; a measurement build uses check 0.7's (`provisional_rf::CHAIN_A_BIT`).
 
 ### Management, store and update (M5)
 

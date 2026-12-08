@@ -61,6 +61,19 @@ const _: () = assert!(
 /// (Keyer::key_timing; M4 S2-4): run_key judges B10.5's key latency with it.
 static KEY_TIMING: cortex_m::interrupt::Mutex<core::cell::Cell<Option<g7250_safety::relays::Timing>>> = cortex_m::interrupt::Mutex::new(core::cell::Cell::new(None));
 
+/// Each `tx_band` entry's SPI1 chain A TX low-pass bit (P-RF-1; [HIS] HIS 85): a release holds none
+/// (P-RF-1 not measured), so no relay frame is ever written and no key passes ChainALatch; a
+/// measurement build holds check 0.7's confirmed bits (0123).
+#[cfg(not(feature = "measurement"))]
+const CHAIN_A_BITS: [Option<u8>; g7250_radio::record::TX_BANDS.len()] = [None; g7250_radio::record::TX_BANDS.len()];
+#[cfg(feature = "measurement")]
+const CHAIN_A_BITS: [Option<u8>; g7250_radio::record::TX_BANDS.len()] = g7250_radio::provisional_rf::CHAIN_A_BIT;
+
+/// Whether chain A holds the frame of the relays' TX state (g7250_safety::keyseq::ChainALatch,
+/// host-tested; M4 S2-5).
+static CHAIN_A: cortex_m::interrupt::Mutex<core::cell::Cell<g7250_safety::keyseq::ChainALatch>> =
+    cortex_m::interrupt::Mutex::new(core::cell::Cell::new(g7250_safety::keyseq::ChainALatch::new()));
+
 /// When DAC channel 1 is written (g7250_safety::keyseq::DriveWriter, host-tested; M4 S2-3).
 static DRIVE: cortex_m::interrupt::Mutex<core::cell::Cell<g7250_safety::keyseq::DriveWriter>> =
     cortex_m::interrupt::Mutex::new(core::cell::Cell::new(g7250_safety::keyseq::DriveWriter::new()));
@@ -124,8 +137,10 @@ impl Keyer for BoardRf {
         // just before (key_timing; None without relays: FactsPending). In this build it moves
         // none: keyseq::FACTS is incomplete (FactsPending), and safe::KeySequence refuses every
         // key step besides. Not keyed, the safe state is re-applied, as before.
+        // A key needs chain A to hold the frame of the relays' TX state (M4 S2-5): else nothing.
+        let latched = cortex_m::interrupt::free(|cs| CHAIN_A.borrow(cs).get().may_key());
         let timing = cortex_m::interrupt::free(|cs| KEY_TIMING.borrow(cs).get());
-        let keyed = g7250_safety::keyseq::run_key(&g7250_safety::keyseq::FACTS, timing.as_ref(), &mut BoardSequence).is_ok();
+        let keyed = latched && g7250_safety::keyseq::run_key(&g7250_safety::keyseq::FACTS, timing.as_ref(), &mut BoardSequence).is_ok();
         if !keyed {
             safe::reassert();
         }
@@ -143,6 +158,28 @@ impl Keyer for BoardRf {
     /// at each change (keyseq::DriveWriter); before that, and in this build always, nothing. A
     /// write that fails takes the board to the safe state at once (PB14 low: every output at
     /// VrefL, the drive and the bias with it).
+    /// The relays were commanded to `state` (M4 S2-5): a TX state's chain A frame (its TX
+    /// low-pass bit, bit 7 clear) goes out on SPI1 with one rising edge of PA11, PA10 untouched;
+    /// whether it was latched decides whether a key may follow (ChainALatch). Nothing for a
+    /// receive state or a band whose bit is not known, which in a release is every band.
+    fn relay_state(&mut self, state: g7250_safety::relays::PathState) {
+        let frame = cortex_m::interrupt::free(|cs| {
+            let c = CHAIN_A.borrow(cs);
+            let mut l = c.get();
+            let f = l.on_state(state, &CHAIN_A_BITS);
+            c.set(l);
+            f
+        });
+        if let Some(frame) = frame {
+            let ok = spi1::shift_then(frame, safe::chain_a_latch_pulse);
+            cortex_m::interrupt::free(|cs| {
+                let c = CHAIN_A.borrow(cs);
+                let mut l = c.get();
+                l.latched(ok);
+                c.set(l);
+            });
+        }
+    }
     fn key_timing(&mut self, timing: Option<g7250_safety::relays::Timing>) {
         cortex_m::interrupt::free(|cs| KEY_TIMING.borrow(cs).set(timing));
     }
