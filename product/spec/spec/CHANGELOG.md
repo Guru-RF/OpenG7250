@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B11.7: samples the radio discards itself at a host's command (a DDC0 retune or rate change)
+  follow the same rule, packet dropped and sequence number advanced so consecutive numbers stay
+  contiguous samples, without byte 30 bit [0], which marks an unintended loss (fw-m4's retune
+  question) (2026-12-08).
 - B11.7: an RX loss inside the radio before packing (a buffer between sampling and packing that
   overruns) is handled as an overrun: the packet it falls in is dropped, no packet carries
   non-contiguous samples, the sequence number advances by the packets the lost samples would have

@@ -4040,7 +4040,10 @@ B11.7 **Overruns.**
   samples are not contiguous, MUST advance the sequence number by the number of packets the lost
   samples, with those of the dropped packet, would have filled (rounded up), so that the loss shows
   as a gap, and MUST set byte 30 bit [0]. Consecutive sequence numbers therefore always mean
-  contiguous samples (T-B11-05).
+  contiguous samples (T-B11-05). Samples the radio discards itself on a host's command (for
+  example at a DDC0 retune, B6.8, or rate change, B6.5) are handled the same way, packet dropped
+  and sequence number advanced, but do not set byte 30 bit [0], which marks a loss the radio did
+  not intend; a radio that keeps the samples across the command loses none and skips nothing.
 - **TX.** While keyed, a DUC I&Q packet that finds the DUC FIFO full MUST be discarded whole;
   the CH394Q has no flow control in UDP mode ([CH394] section 12.2.4; 0020 §28). While unkeyed
   the oldest samples are dropped instead, so that the FIFO holds the latest 25 ms (B10.7; 0022
