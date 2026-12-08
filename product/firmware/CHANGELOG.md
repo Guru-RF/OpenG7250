@@ -176,7 +176,10 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
 - fw-m2's review of the TX path, F1: the PA DAC's driver writes only the drive channel
   (`pa_dac::write_drive`); a build check keeps `pa_dac::` to main.rs's install line and drive
   writes, and pa_dac.rs to SPI2 from `pac`. The `DAC_BIAS_LAST` comment says a bias write must
-  record its values there.
+  record its values there (a88701a).
+- fw-m2's review, F4: `safe::chain_a_latch_pulse` is named only as the latch argument of
+  `spi1::shift_then` in main.rs, and `spi1::shift_then` only in main.rs and rf_path.rs (a build
+  check), so no PA11 pulse latches a byte other than its own frame.
 
 ### Management, store and update (M5)
 

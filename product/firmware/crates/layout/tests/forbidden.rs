@@ -651,3 +651,30 @@ fn only_main_rs_calls_the_pa_dac_and_only_for_the_drive_channel() {
     let pa_dac = std::fs::read_to_string(firmware_root().join("board/app/src/pa_dac.rs")).unwrap();
     assert!(pa_dac.contains("pa_dac_word(g7250_safety::keyseq::DRIVE_CHANNEL,"), "the scan sees pa_dac.rs's word");
 }
+
+#[test]
+fn chain_a_s_latch_pulse_follows_only_its_own_frame_on_spi1() {
+    // fw-m2's review of the TX path, F4: SCK and MOSI are shared by chain A, chain B and the ATU
+    // latches, so a PA11 pulse outside spi1::shift_then latches whatever byte last crossed SPI1.
+    // safe::chain_a_latch_pulse is named only in safe.rs (its definition) and in main.rs, and
+    // there only as the latch argument of spi1::shift_then; spi1::shift_then is named only in
+    // main.rs and rf_path.rs.
+    const PULSE: &str = "chain_a_latch_pulse";
+    let mut seen = false;
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if code.contains(PULSE) && !path.ends_with("board/common/src/safe.rs") {
+            assert!(path.ends_with("board/app/src/main.rs"), "{} names {PULSE}: {code}", f.display());
+            for (i, _) in code.match_indices(PULSE) {
+                let before = code[..i].trim_end();
+                assert!(before.ends_with("safe::") && code[..i].contains("spi1::shift_then("), "main.rs names {PULSE} outside spi1::shift_then's latch argument: {code}");
+                assert!(code[i + PULSE.len()..].trim_start().starts_with(')'), "main.rs calls {PULSE} itself: {code}");
+            }
+            seen = true;
+        }
+        if code.contains("shift_then(") && !path.ends_with("board/app/src/spi1.rs") {
+            assert!(path.ends_with("board/app/src/main.rs") || path.ends_with("board/app/src/rf_path.rs"), "{} calls spi1::shift_then: {code}", f.display());
+        }
+    }
+    assert!(seen, "the scan sees main.rs's relay write");
+}
