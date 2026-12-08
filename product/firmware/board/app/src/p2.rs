@@ -605,7 +605,9 @@ impl P2 {
                         }
                         self.takeovers += 1;
                     }
-                    if matches!(reason, EndReason::Stop | EndReason::Takeover) {
+                    // B2.7 (Event::restarts_counters, host-tested): after the takeover notice
+                    // above took the old owner's 7250 counter.
+                    if e.restarts_counters() {
                         self.seq_status = 0;
                         self.seq7250.session_reset();
                     }
@@ -637,7 +639,7 @@ impl P2 {
                     self.phase_encoding();
                     // Counters restart at a start by a host other than the last owner (B2.7); a
                     // stop and a takeover have reset them already.
-                    if !same_host {
+                    if e.restarts_counters() {
                         self.seq_status = 0;
                         self.seq7250.session_reset();
                     }

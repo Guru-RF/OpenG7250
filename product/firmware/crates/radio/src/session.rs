@@ -235,6 +235,20 @@ pub enum Event {
     Refused { from: Addr },
 }
 
+impl Event {
+    /// B2.7: the session's outgoing counters (1025 status, 1035 DDC0, 7250 to the owner) restart
+    /// at zero at a stop, at a takeover and at a start by a host other than the last owner; a
+    /// start by the same host continues them, and other ends (watchdog, link, address change)
+    /// leave them for the next start to judge. The 7250 counter for non-owners never restarts.
+    pub fn restarts_counters(&self) -> bool {
+        match *self {
+            Event::Ended { reason, .. } => matches!(reason, EndReason::Stop | EndReason::Takeover),
+            Event::Started { same_host, .. } => !same_host,
+            Event::Refused { .. } => false,
+        }
+    }
+}
+
 /// Packets kept in the set-up phase, per source (B5.1a item 1).
 #[derive(Clone, Copy, Debug)]
 struct Kept {
@@ -1043,6 +1057,40 @@ mod tests {
         assert_eq!(s.short_discarded, 16);
         assert_eq!(s.short_by_port, [4; 4], "four short ones of each kind, each on its own port");
         assert_eq!(CNC_PORTS[CnC::DucSpecific as usize], 1026);
+    }
+
+    #[test]
+    fn the_session_counters_restart_as_b2_7_says_b2_7_b_e() {
+        // B2.7: a stop and a takeover restart them; a watchdog or link end does not (the next
+        // start judges); a start by another host restarts them, by the same host continues.
+        let end = |reason| Event::Ended { owner: A, reason };
+        assert!(end(EndReason::Stop).restarts_counters());
+        assert!(end(EndReason::Takeover).restarts_counters());
+        assert!(!end(EndReason::Watchdog).restarts_counters());
+        assert!(!end(EndReason::LinkDown).restarts_counters());
+        let start = |same_host| Event::Started { owner: B, restart: false, takeover: false, same_host };
+        assert!(start(false).restarts_counters());
+        assert!(!start(true).restarts_counters());
+        assert!(!Event::Refused { from: A }.restarts_counters());
+        // The 7250 counters (B2.7-e): the owner's restarts, the non-owners' does not; a takeover
+        // notice takes the old owner's counter before the reset.
+        let mut c = crate::regmap::Port7250Seq::default();
+        c.next_owner();
+        c.next_owner();
+        c.next_other();
+        let for_notice = c.owner;
+        if end(EndReason::Takeover).restarts_counters() {
+            c.session_reset();
+        }
+        assert_eq!((for_notice, c.owner, c.other), (2, 0, 1));
+        // A watchdog end then a start by the same host: the counter goes on.
+        c.next_owner();
+        for e in [end(EndReason::Watchdog), start(true)] {
+            if e.restarts_counters() {
+                c.session_reset();
+            }
+        }
+        assert_eq!(c.next_owner(), 1);
     }
 
     #[test]

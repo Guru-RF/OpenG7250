@@ -234,16 +234,13 @@ impl Ddc0 {
     /// packet; the port 1035 counter restarts at a stop, a takeover and a start by a host other
     /// than the last owner (B2.7).
     pub fn session_event(&mut self, e: &crate::session::Event) {
-        use crate::session::{EndReason, Event};
-        match *e {
-            Event::Ended { reason, .. } => {
-                self.packer.reset();
-                if matches!(reason, EndReason::Stop | EndReason::Takeover) {
-                    self.seq = 0;
-                }
-            }
-            Event::Started { same_host: false, .. } => self.seq = 0,
-            _ => {}
+        use crate::session::Event;
+        if let Event::Ended { .. } = *e {
+            self.packer.reset();
+        }
+        // The 1035 counter as B2.7 says (Event::restarts_counters).
+        if e.restarts_counters() {
+            self.seq = 0;
         }
     }
 
