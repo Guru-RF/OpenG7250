@@ -397,14 +397,14 @@ impl PinFacts {
 /// (both start within the same sequence, the bias first). `None` while the bias settle time is
 /// unknown.
 pub fn key_settle_us(facts: &PinFacts, t: &crate::relays::Timing) -> Option<u64> {
-    facts.bias_settle_us.map(|b| (b as u64).max(t.t_settle_us as u64))
+    facts.bias_settle_us.map(|b| crate::relays::settle_in_force_us(t.t_settle_us, Some(b)))
 }
 
 /// 0088 item 4: the bias settle time joins the key latency, so B10.5's bound holds with it:
 /// `t_rf_off` + the settle of [`key_settle_us`] at most 98.75 ms (`relays::KEY_LATENCY_BOUND_US`).
 /// False while the bias settle time is unknown.
 pub fn within_key_latency(facts: &PinFacts, t: &crate::relays::Timing) -> bool {
-    key_settle_us(facts, t).is_some_and(|s| t.t_rf_off_us() + s <= crate::relays::KEY_LATENCY_BOUND_US)
+    facts.bias_settle_us.is_some() && t.within_key_latency_with(facts.bias_settle_us)
 }
 
 /// The facts of this build: what HIS 85 and HIS 80 give (his/next 4f058e5, gate review 12), the

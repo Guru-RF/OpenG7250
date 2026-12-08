@@ -134,7 +134,12 @@ TX stays locked through every step: both `main.rs` assertions, the closed FPGA b
   `BoardRf::key` passes no timing yet (77c8ae3).
 - The drive law (spec 59e4239): `keyseq::drive_code` is the reference, the same in the release
   and the measurement build; a host test pins its values and that `keyseq.rs` has no
-  feature-dependent code, run in both builds.
+  feature-dependent code, run in both builds (2678fe6).
+- The settle step's length (spec ed0cc27): `relays::settle_in_force_us`, the longer of `t_settle`
+  and the bias settle time, takes `t_settle`'s place in B10.5's 98.75 ms bound
+  (`Timing::within_key_latency`, so `calset::relay_timing`; `keyseq::within_key_latency`) and in
+  P-RF-3 mode 1's guard time under the measurement flag (`provisional_rf::mode_1_t_rf_off`).
+  Unchanged while the bias settle time is unknown (HIS-12).
 
 ### Management, store and update (M5)
 

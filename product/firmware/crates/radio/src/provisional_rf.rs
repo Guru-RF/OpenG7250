@@ -51,7 +51,7 @@ pub fn relays_with(set: &[u8], p_rf_2: Option<&[u8]>, p_rf_3: Option<&[u8]>) -> 
         // fall time. 0.7's own pair already holds its guard (ctl's derivation).
         Some(p2) if p_rf_3.first() == Some(&1) && p_rf_3.len() == 9 => {
             let t_settle = u32::from_be_bytes([*p2.first()?, *p2.get(1)?, *p2.get(2)?, *p2.get(3)?]);
-            let t_rf_off = u32::try_from(KEY_LATENCY_BOUND_US.checked_sub(t_settle as u64)?).ok().filter(|&t| t > 0)?;
+            let t_rf_off = mode_1_t_rf_off(t_settle, g7250_safety::keyseq::FACTS.bias_settle_us)?;
             let mut p3 = [0u8; 9];
             p3.copy_from_slice(p_rf_3);
             p3[5..9].copy_from_slice(&t_rf_off.to_be_bytes());
@@ -61,6 +61,14 @@ pub fn relays_with(set: &[u8], p_rf_2: Option<&[u8]>, p_rf_3: Option<&[u8]>) -> 
         None => crate::calset::relay_timing(p_rf_2?, p_rf_3)?,
     };
     Some(Relays::new(t, RX_UNKNOWN))
+}
+
+/// P-RF-3 mode 1's guard time under the flag: 98.75 ms minus the settle step's length in force,
+/// the longer of `t_settle` and the bias settle time (spec ed0cc27; `relays::settle_in_force_us`).
+/// `None` (no key) unless it is above 0.
+pub fn mode_1_t_rf_off(t_settle_us: u32, bias_us: Option<u32>) -> Option<u32> {
+    let settle = g7250_safety::relays::settle_in_force_us(t_settle_us, bias_us);
+    u32::try_from(KEY_LATENCY_BOUND_US.checked_sub(settle)?).ok().filter(|&t| t > 0)
 }
 
 /// [`relays_with`] with this build's 0.7 pair while it is built in; until then the release route
@@ -104,6 +112,21 @@ fn start_lines_of(p_rf_2: Option<&[u8]>, p_rf_3: Option<&[u8]>, bits: &[Option<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mode_1_s_guard_time_is_98_75_ms_minus_the_settle_step_s_length_ed0cc27() {
+        // t_settle the longer, or the bias settle unknown: 98.75 ms minus t_settle, as before.
+        assert_eq!(mode_1_t_rf_off(10_000, None), Some(88_750));
+        assert_eq!(mode_1_t_rf_off(10_000, Some(5_000)), Some(88_750));
+        // The bias settle the longer: it takes t_settle's place.
+        assert_eq!(mode_1_t_rf_off(10_000, Some(30_000)), Some(68_750));
+        assert_eq!(mode_1_t_rf_off(10_000, Some(30_001)), Some(68_749));
+        // Nothing left: no key.
+        assert_eq!(mode_1_t_rf_off(10_000, Some(98_749)), Some(1));
+        assert_eq!(mode_1_t_rf_off(10_000, Some(98_750)), None);
+        assert_eq!(mode_1_t_rf_off(98_750, None), None);
+        assert_eq!(mode_1_t_rf_off(98_751, None), None);
+    }
 
     #[test]
     fn the_measurement_build_s_relays_come_from_0_7_s_encoded_pair_unchanged_and_a_key_waits_their_settle_0123() {
