@@ -9,7 +9,7 @@
 //! and the handler returns at once. The bus timing is the permit's (BusParams).
 
 use core::sync::atomic::{AtomicU8, Ordering};
-use g7250_radio::ddc::{DrdyWatch, Ring, MAX_PER_DRDY, RING_SAMPLES, SAMPLE_BYTES};
+use g7250_radio::ddc::{DrdyWatch, Ring, Service, MAX_PER_DRDY, RING_SAMPLES, SAMPLE_BYTES};
 
 /// Ring size: `ddc::RING_SAMPLES` (its tests check it against the DRDY rate and tick gap).
 pub const RING_BYTES: usize = RING_SAMPLES * SAMPLE_BYTES;
@@ -99,13 +99,14 @@ impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::type
         }
         // SAFETY: this handler is the ring's only producer and does not nest with itself.
         unsafe {
-            if late != 0 {
-                RING.push_lost(late.saturating_mul(n as u32));
-            } else if read {
-                RING.push(b);
-            } else {
+            match late {
+                Service::Lost(blocks) => RING.push_lost(blocks.saturating_mul(n as u32)),
+                Service::Skip => {}
+                Service::Take if read => {
+                    RING.push(b);
+                }
                 // A block not read is lost too, where it fell.
-                RING.push_lost(n as u32);
+                Service::Take => RING.push_lost(n as u32),
             }
         }
     }

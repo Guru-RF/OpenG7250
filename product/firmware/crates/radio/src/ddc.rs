@@ -355,8 +355,10 @@ impl Ddc0 {
                 // The frame in force is the set-up wanted, but the reader may be off: after a
                 // stop, a standby or a refusal DDC0 resumes without a new frame (B5.4; T-B5-17).
                 if !board.reader_on() {
-                    self.reader_was_off(fresh);
                     if let Some(i) = self.written.and_then(|w| cal.rate_index(w.ksps)) {
+                        // Only when the reader starts: a frame with no P-RX-2 rate keeps it off,
+                        // and would else skip a number every pass (fw-m2 N4; a lax test board).
+                        self.reader_was_off(fresh);
                         board.reader_start(samples_per_drdy(i));
                     }
                 }
@@ -382,8 +384,26 @@ impl Ddc0 {
 }
 
 /// The DRDY period at its nominal rate, ~48 kHz at every DDC0 rate ([HIS] HIS 80: MEDIUM, the
-/// absolute rate not measured; radio check F4-Q6), in nanoseconds.
+/// absolute rate not measured; radio check F4-Q6), in nanoseconds. The late limit and the loss
+/// estimate use it; the measured period replaces it when T-B6-28 or the first permit build
+/// gives one (fw-m2 N2).
 pub const DRDY_PERIOD_NS: u32 = 1_000_000_000 / DRDY_HZ;
+
+/// What [`DrdyWatch`] assumes of the DRDY interrupt, ns (fw-m2 D1): it times the services, not
+/// the edges, so a missed DRDY (two edges folded into one pending bit) is seen only while the
+/// service latency (edge to `on_drdy`) varies by less than two shortest periods less the late
+/// limit, 2 × 18 939 − 31 249 = 6 629 ns at the upper DRDY rate. A latency that varies more can
+/// hide a missed DRDY: the block read then follows the last one under a consecutive number. The
+/// other way, one service more than half a period late drops a good block, with bit [0] (safe).
+pub const fn drdy_latency_jitter_max_ns() -> u32 {
+    2 * (1_000_000_000 / drdy_hz_max()) - 3 * DRDY_PERIOD_NS / 2
+}
+
+/// The DRDY service latency's spread, edge to `on_drdy`, worst case under network load, ns: not
+/// measured yet. To be measured at the first permit build, with the handler's time
+/// ([`DRDY_HANDLER_MEASURED_NS`]); it must stay under [`drdy_latency_jitter_max_ns`]. An edge
+/// counter or an edge-time capture in hardware would remove the condition (a HIS question).
+pub const DRDY_LATENCY_JITTER_MEASURED_NS: Option<u32> = None;
 
 /// A DRDY service more than this many microseconds after the last one is late: 1.5 nominal
 /// periods (31.25 µs), in whole microseconds of the 1 MHz time base (late from 32 µs on).
@@ -412,6 +432,18 @@ pub struct DrdyWatch {
     late: core::sync::atomic::AtomicU32,
 }
 
+/// What the DRDY interrupt does with the block it read ([`DrdyWatch::on_drdy`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Service {
+    /// On time: push it.
+    Take,
+    /// The first block after a start: not pushed, not a loss.
+    Skip,
+    /// A late service: not pushed; this many blocks (the missed ones and this one) are lost
+    /// ([`Ring::push_lost`]).
+    Lost(u32),
+}
+
 impl Default for DrdyWatch {
     fn default() -> Self {
         Self::new()
@@ -432,21 +464,23 @@ impl DrdyWatch {
         self.running.store(false, core::sync::atomic::Ordering::Relaxed);
     }
 
-    /// A DRDY service at `now_us`. Returns the blocks lost: 0 when on time, else the DRDYs missed
-    /// and the one being served (which the caller does not push).
-    pub fn on_drdy(&self, now_us: u32) -> u32 {
+    /// A DRDY service at `now_us`: what the caller does with the block it reads.
+    pub fn on_drdy(&self, now_us: u32) -> Service {
         use core::sync::atomic::Ordering::Relaxed;
         let last = self.last_us.swap(now_us, Relaxed);
         if !self.running.swap(true, Relaxed) {
-            return 0;
+            // The first block after a start is not taken: the FPGA may hold one from before the
+            // frame was written (HIS 80 F4-Q6, from the start side; fw-m2 N3). The stream has not
+            // begun, so nothing is lost.
+            return Service::Skip;
         }
         let dt_us = now_us.wrapping_sub(last);
         if dt_us <= DRDY_LATE_AFTER_US {
-            return 0;
+            return Service::Take;
         }
         self.late.fetch_add(1, Relaxed);
         // dt over the nominal period, rounded up (spec d0d7f63); saturated past ~89 s.
-        (dt_us.saturating_mul(DRDY_HZ / 1000).saturating_add(999) / 1000).max(2)
+        Service::Lost((dt_us.saturating_mul(DRDY_HZ / 1000).saturating_add(999) / 1000).max(2))
     }
 
     /// Late services seen since power-on.
@@ -798,6 +832,27 @@ mod tests {
         assert_eq!(samples_per_drdy(0), MAX_PER_DRDY);
         // 384 kS/s is 8 samples per DRDY at the nominal DRDY rate (HIS 80).
         assert_eq!(DRDY_HZ as usize * MAX_PER_DRDY, 384_000);
+    }
+
+    #[test]
+    fn timing_drdy_service_latency_jitter_the_detector_assumes() {
+        // fw-m2 D1: the detector times services, so it sees a missed DRDY only while the service
+        // latency varies by less than 2 × T_min − 1.5 × T_nom.
+        assert_eq!(1_000_000_000 / drdy_hz_max(), 18_939);
+        assert_eq!(3 * DRDY_PERIOD_NS / 2, 31_249);
+        assert_eq!(drdy_latency_jitter_max_ns(), 6_629);
+        if let Some(j) = DRDY_LATENCY_JITTER_MEASURED_NS {
+            assert!(j < drdy_latency_jitter_max_ns(), "measured jitter {j} ns: a missed DRDY can escape");
+        }
+        // At that bound, a fold at the upper rate is still late: the last service at latency
+        // J, this one after the next edge (latency 0 at best), 2 T_min - J apart.
+        let w = DrdyWatch::new();
+        let t_min_us = 1_000_000 / drdy_hz_max(); // 18 µs (floor)
+        w.restart();
+        assert_eq!(w.on_drdy(100), Service::Skip);
+        assert_eq!(w.on_drdy(100 + t_min_us), Service::Take);
+        let fold = 2 * 1_000_000_000 / drdy_hz_max() - drdy_latency_jitter_max_ns() + 1_000;
+        assert!(matches!(w.on_drdy(100 + t_min_us + fold / 1_000), Service::Lost(_)), "a fold within the bound is flagged");
     }
 
     #[test]
@@ -1422,25 +1477,26 @@ mod tests {
     fn a_late_drdy_service_is_a_loss_of_the_missed_blocks_and_the_one_read_his_80_f4_q6() {
         // HIS 80 (F4-Q6): no assumption on what a late read returns. More than 1.5 DRDY periods
         // since the last service: the missed DRDYs and the block read now are lost.
+        use Service::{Lost, Skip, Take};
         let w = DrdyWatch::new();
-        assert_eq!(w.on_drdy(1_000), 0, "the first service after a start has nothing before it");
-        assert_eq!(w.on_drdy(1_021), 0, "one period");
-        assert_eq!(w.on_drdy(1_052), 0, "31 µs: under 1.5 periods (31.25 µs)");
+        assert_eq!(w.on_drdy(1_000), Skip, "the first block after a start is not taken (N3), not a loss");
+        assert_eq!(w.on_drdy(1_021), Take, "one period");
+        assert_eq!(w.on_drdy(1_052), Take, "31 µs: under 1.5 periods (31.25 µs)");
         assert_eq!(w.late_services(), 0);
-        assert_eq!(w.on_drdy(1_084), 2, "32 µs: late; 1.536 periods, rounded up (spec d0d7f63)");
-        assert_eq!(w.on_drdy(1_105), 0);
-        assert_eq!(w.on_drdy(1_105 + 1_000), 48, "1 ms: 48 periods");
-        assert_eq!(w.on_drdy(1_105 + 1_000 + 1_001), 49, "1001 µs: 48.05 periods, rounded up");
+        assert_eq!(w.on_drdy(1_084), Lost(2), "32 µs: late; 1.536 periods, rounded up (spec d0d7f63)");
+        assert_eq!(w.on_drdy(1_105), Take);
+        assert_eq!(w.on_drdy(1_105 + 1_000), Lost(48), "1 ms: 48 periods");
+        assert_eq!(w.on_drdy(1_105 + 1_000 + 1_001), Lost(49), "1001 µs: 48.05 periods, rounded up");
         assert_eq!(w.late_services(), 3);
         w.restart();
-        assert_eq!(w.on_drdy(0), 0, "after a restart");
+        assert_eq!(w.on_drdy(0), Skip, "after a restart");
         // Across the wrap of the microsecond counter.
-        assert!(w.on_drdy(u32::MAX - 5) > 4_000_000, "71 minutes on: a big loss (saturated), not 0");
-        assert_eq!(w.on_drdy(15), 0, "21 µs across the wrap: on time");
+        assert!(matches!(w.on_drdy(u32::MAX - 5), Lost(n) if n > 4_000_000), "71 minutes on: a big loss (saturated), not 0");
+        assert_eq!(w.on_drdy(15), Take, "21 µs across the wrap: on time");
         // A restart (the reader stopped and started): no lateness against the old service.
         w.restart();
-        assert_eq!(w.on_drdy(1_000_000), 0);
-        assert_eq!(w.on_drdy(1_000_021), 0);
+        assert_eq!(w.on_drdy(1_000_000), Skip);
+        assert_eq!(w.on_drdy(1_000_021), Take);
         assert_eq!(w.late_services(), 4);
     }
 
