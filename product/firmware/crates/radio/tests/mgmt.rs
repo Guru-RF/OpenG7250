@@ -262,6 +262,30 @@ fn repeat_is_answered_from_the_cache() {
     assert_ne!(c.2, d.2);
 }
 
+#[test]
+fn a_step_back_in_time_panics_nowhere_in_the_server_t_a1_85() {
+    // T-A1-85 (3f4508ed): a time that steps back must not overflow any of the server's windows
+    // (the repeat cache, the challenge, the auth-fail window). Each then reads as within its
+    // window, which is the stricter reading.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let a = w.call(&mut s, HOST, &req(9, Command::GetChallenge, &[]), 10_000).unwrap();
+    let b = w.call(&mut s, HOST, &req(9, Command::GetChallenge, &[]), 9_000).unwrap();
+    assert_eq!(a.2, b.2, "the repeat cache: now < then is a repeat");
+    // The challenge, taken at a time before it was given: still fresh.
+    let ch: [u8; 16] = w.call(&mut s, HOST, &req(20, Command::GetChallenge, &[]), 10_000).unwrap().2.try_into().unwrap();
+    let mut buf = [0u8; 1000];
+    let n = mgmt::build_request(&mut buf, 21, Command::EndWriteSession, &[], Some((&[7; 32], &ch))).unwrap();
+    assert_eq!(w.call(&mut s, HOST, &buf[..n], 9_500).unwrap().1, Status::Ok);
+    // Failures, the later ones at earlier times: counted in the window, the fifth gives 34.
+    for (i, t) in [20_000u64, 19_000, 18_000, 17_000, 16_000].into_iter().enumerate() {
+        let n = mgmt::build_request(&mut buf, 100 + i as u32, Command::SetConfig, &[], Some((&[1; 32], &[2; 16]))).unwrap();
+        assert_eq!(w.call(&mut s, HOST, &buf[..n], t).unwrap().1, Status::AuthFailed, "failure {i} at {t}");
+    }
+    assert_eq!(w.call(&mut s, HOST, &req(200, Command::GetChallenge, &[]), 15_000).unwrap().1, Status::RateLimited);
+}
+
 fn auth_required_count(w: &mut World, s: &mut Server, id: u32, now: u64) -> u64 {
     let r = w.call(s, HOST, &req(id, Command::GetStats, &[]), now).unwrap();
     mgmt::payload::stats(&r.2).map(|e| e.unwrap()).find(|(n, _)| *n == b"mg_auth_required").unwrap().1

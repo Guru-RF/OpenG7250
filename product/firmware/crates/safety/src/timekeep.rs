@@ -17,6 +17,13 @@
 pub const HALF: u32 = 32_768;
 /// Core cycles per tick (the application asserts it against the core clock).
 pub const CYCLES_PER_US: u32 = 64;
+/// The longest masked span the cycle counter is trusted for, us: the flash limit (board
+/// flash.rs `LIMIT_MS`, 8 s; the application asserts it is below) with margin. A cycle span
+/// beyond it (a counter that runs faster than 64 MHz, as an emulator's may: T-A1-85 on
+/// 3f4508ed) is taken as this long, so the time can jump ahead by at most about this much and
+/// never by a whole wrap; a counter that wrapped gives a span too short, never one that goes
+/// back (the result is never below the 16-bit count since the mark).
+pub const MAX_SPAN_US: u32 = 8_500_000;
 
 /// What the time driver and the core offer; the board implements it on the registers.
 pub trait Clock {
@@ -58,7 +65,7 @@ pub fn begin(c: &mut impl Clock) -> Mark {
 /// Ticks from the mark to a counter value read now, `cycles` the cycle counter read with it.
 fn ticks(m: &Mark, cnt: u16, cycles: u32) -> u32 {
     let low = cnt.wrapping_sub(m.cnt) as u32;
-    let about = cycles.wrapping_sub(m.cycles) / CYCLES_PER_US;
+    let about = (cycles.wrapping_sub(m.cycles) / CYCLES_PER_US).min(MAX_SPAN_US);
     // The value nearest to `about` that the counter allows (about + HALF cannot overflow).
     if about + HALF <= low { low } else { low + (about + HALF - low) / 65_536 * 65_536 }
 }
@@ -244,6 +251,42 @@ mod tests {
             }
         }
         assert!(MAX < wrap);
+    }
+
+    #[test]
+    fn a_cycle_counter_too_fast_or_wrapped_never_steps_time_back_t_a1_85() {
+        // T-A1-85 (3f4508ed): a cycle counter that is not at 64 MHz of the timer's time (8.6 and
+        // 20 times fast; at 8.6 times an 8.1 s span also wraps it). The time may be off, but it
+        // never goes back, before or after the interrupt and over the next boundaries, and it is
+        // never ahead by more than MAX_SPAN_US and a period.
+        for skew in [760_000i64, 1_900_000] {
+            for l in [32_768u64, 1_000_000, 4_000_000, 7_800_000, 8_100_000] {
+                for phase in [0u64, 1, 16_384, 32_767, 32_768, 65_535] {
+                    let mut s = Sim::at(9 * HC + phase * US, 8);
+                    s.skew = skew;
+                    let before = s.now();
+                    let m = begin(&mut s);
+                    s.advance(l * US);
+                    end(&mut s, &m);
+                    let mut last = before;
+                    for k in 0..6 {
+                        let n = s.now();
+                        assert!(n >= last, "skew {skew} length {l} phase {phase} read {k}: {n} < {last}");
+                        assert!(n <= s.truth() + MAX_SPAN_US as u64 + 2 * HALF as u64, "skew {skew} length {l}: {n} far ahead of {}", s.truth());
+                        last = n;
+                        if k % 2 == 0 {
+                            s.isr();
+                        } else {
+                            s.advance(HC / 2);
+                        }
+                    }
+                }
+            }
+        }
+        // At 64 MHz the bound changes nothing: every span up to the flash limit stays exact
+        // (the cases above with skew 0).
+        #[allow(clippy::assertions_on_constants)]
+        const _: () = assert!(MAX_SPAN_US > 8_000_000 + 2 * HALF);
     }
 
     #[test]

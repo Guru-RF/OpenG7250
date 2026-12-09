@@ -408,7 +408,7 @@ impl GapMeter {
             return;
         }
         if let Some(f) = self.from_us {
-            self.max_us = self.max_us.max(now_us - f);
+            self.max_us = self.max_us.max(now_us.saturating_sub(f));
         }
         self.from_us = Some(now_us);
     }
@@ -714,6 +714,17 @@ mod tests {
     use super::*;
     // The host tests of the M2 checklist (T-B5-13, -16, -17), with these helpers: session/tests/radio.rs.
     mod radio;
+
+    #[test]
+    fn the_gap_meter_takes_a_step_back_in_time_as_no_gap() {
+        // T-A1-85's panic: a time that steps back gives a gap of 0, not an overflow.
+        let mut g = GapMeter::new();
+        g.check(1_000, true);
+        g.check(500, true);
+        assert_eq!(g.max_us, 0);
+        g.check(800, true);
+        assert_eq!(g.max_us, 300);
+    }
 
     #[test]
     fn the_slow_link_answer_reads_8_in_every_stream_byte_as_the_stream_rules_give_0110() {
