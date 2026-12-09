@@ -998,7 +998,11 @@ A1.10 **Security on a LAN** (0008, Security):
 - Requests MUST be answered only from the radio's own subnet (while link-local, every source, B11.15; 0111) and never from a broadcast
   source, except identification; authentication failures MUST be rate-limited and logged
   (S4). Replies MUST NOT exceed 20 per second per source IP address and port; requests above
-  that are dropped and counted (`mg_rate_drop`, Table M-6) (0022 §16).
+  that are dropped and counted (`mg_rate_drop`, Table M-6) (0022 §16). The radio tracks this
+  limit for at least 16 sources; the sources it does not track share one window of 20 replies
+  per second, so a source under 20 per second may lose replies only while more sources than the
+  table holds are sending at once; those drops also count in `mg_rate_drop`, and the total caps
+  below stay as they are (0133).
 - **Total reply caps** (0022 §71). An identification reply can be up to 1400 bytes for an
   18-byte request (A1.4), so a spoofed source gains up to about 78 times the traffic. In
   addition to the per-source limit, the G7250 MUST send at most 100 management replies per
@@ -2717,7 +2721,11 @@ B4.4 **When the record is sent** (0003 §2):
    General packet, in answer to that packet (A2.4 step 4). It goes to the owner's register
    destination (item 3). It has its own limit, separate from the `CAP_REQUEST` answers: it
    is left out only if an unasked record went to the same destination IP address and port
-   less than 1 s before, so that a takeover ping-pong cannot multiply it (B11.14). A
+   less than 1 s before, so that a takeover ping-pong cannot multiply it (B11.14). The radio
+   tracks this limit for at least 4 destinations; a destination it does not track, while every
+   tracked one had an unasked record less than 1 s before, is treated as if it had one too: the
+   record is left out and the host reads it with `CAP_REQUEST`; a tracked entry older than 1 s is
+   free for a new destination (0133). A
    `CAP_REQUEST` answer never suppresses it and it uses up no `CAP_REQUEST` allowance, so a
    host that reads the record before its run bit (B5.1 step 2) still gets the unasked record at
    its session start (0022 §49; §73 item 8). A General packet while no session runs (set-up

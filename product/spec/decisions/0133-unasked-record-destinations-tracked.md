@@ -1,6 +1,7 @@
 # 0133 — How many destinations or sources a per-address limit tracks
 
-- Status: proposed 2026-12-09 (not accepted). From fw-m2 on fw 5e7b888a, relayed by the
+- Status: accepted (ON8ST, 2026-12-09, "akkoord met al je voorstellen": (a), relayed by the
+  openg7250 session); proposed 2026-12-09. From fw-m2 on fw 5e7b888a, relayed by the
   openg7250 session; reading by this session the same day.
 - Date: 2026-12-09
 - Builds on: B4.4 item 2 (the unasked record, left out only if one went to the same destination
@@ -35,7 +36,7 @@ every untracked source would be stricter. Giving each one an unlimited allowance
 limit. The total caps of A1.10 (100 replies per second, of these 50 identification) bound the
 whole channel in any case.
 
-## Decision (proposed default, (a))
+## Decision ((a), accepted 2026-12-09)
 
 1. B4.4 item 2 gains: the radio tracks the limit for at least 4 destinations. A destination not
    tracked, while every tracked one had an unasked record less than 1 s before, is treated as

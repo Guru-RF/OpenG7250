@@ -116,6 +116,11 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0133 accepted by ON8ST on 2026-12-09 (proposal (a)).
+- 0133 (accepted 2026-12-09): the unasked record's 1 s limit tracks at least 4 destinations, a
+  further one while all are within 1 s is left out (B4.4 item 2); the management channel's
+  per-source limit tracks at least 16 sources, untracked sources sharing one 20 per second window
+  (A1.10).
 - 0132 accepted by ON8ST on 2026-12-09 (proposal (a)).
 - 0132 (accepted 2026-12-09): no outgoing stream packet later than 100 ms after a stop, the start
   of a watchdog standby or another session end that stops the streams; discovery and management
