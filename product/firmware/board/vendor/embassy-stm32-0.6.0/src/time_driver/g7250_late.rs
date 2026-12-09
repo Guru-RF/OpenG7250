@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) 2026 ON8ST
 // G7250 PATCH (late-interrupt): our change to the vendored embassy-stm32 (vendor/README.md).
-// No dependencies: `gp16.rs` uses it, and `g7250_safety::timekeep`'s host tests include this
-// same file.
+// No dependencies: `gp16.rs` uses it, and `g7250_safety` includes this same file
+// (`timekeep::begin` counts with it; its host tests model the driver with it).
 
 /// The half periods (32 768 ticks each) the time driver's interrupt counts. `over` and `half`
 /// are the overflow and halfway flags it found; `upper` is whether the counter is in its upper

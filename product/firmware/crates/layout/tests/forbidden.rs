@@ -563,7 +563,12 @@ fn vendored_embassy_keeps_late_interrupt_patch() {
     let late = read("board/vendor/embassy-stm32-0.6.0/src/time_driver/g7250_late.rs");
     assert!(late.contains("G7250 PATCH (late-interrupt)") && late.contains("pub fn half_periods("));
     let lib = read("crates/safety/src/lib.rs");
-    assert!(lib.contains("#[path = \"../../../board/vendor/embassy-stm32-0.6.0/src/time_driver/g7250_late.rs\"]"));
+    let at = lib.find("#[path = \"../../../board/vendor/embassy-stm32-0.6.0/src/time_driver/g7250_late.rs\"]").expect("safety includes the rule");
+    assert!(!lib[..at].trim_end().ends_with("#[cfg(test)]"), "in every build, not only the tests");
+    // timekeep's begin counts pending half periods by the same rule as the interrupt.
+    let timekeep = read("crates/safety/src/timekeep.rs");
+    let begin = &timekeep[timekeep.find("pub fn begin(").unwrap()..timekeep.find("pub fn end(").unwrap()];
+    assert!(begin.contains("crate::timekeep_late::half_periods(") && !begin.contains("over as u32 + half as u32"), "{begin}");
     assert!(read("board/vendor/README.md").contains("G7250 PATCH (late-interrupt)"));
 }
 

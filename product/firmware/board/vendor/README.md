@@ -85,8 +85,9 @@ Our change to the vendored embassy-stm32: unlike the third, it changes the drive
   odd k (3: none). Only `g7250_safety::timekeep` counts a whole span, around flash operations; a
   hold-off elsewhere (a long critical section, a higher-priority handler) still loses that time.
 - `g7250_late.rs` is new, ours, MIT OR Apache-2.0 like the crate, with no dependencies.
-  `g7250_safety` includes the same file in its host tests (`crates/safety/src/lib.rs`,
-  `timekeep_late`): `an_interrupt_held_off_for_3_4_or_5_half_periods_loses_time_but_never_steps_back`
+  `g7250_safety` includes the same file (`crates/safety/src/lib.rs`, `timekeep_late`, in every
+  build): `timekeep::begin` counts the half periods pending before a flash operation with it,
+  as the interrupt would (fw-m2's R1 on d3d8433c), and its host tests model the driver with it: `an_interrupt_held_off_for_3_4_or_5_half_periods_loses_time_but_never_steps_back`
   and the T-A1-85 replays.
 - `crates/layout/tests/forbidden.rs` (`vendored_embassy_keeps_late_interrupt_patch`) fails if the
   marker, the file or its use in `on_interrupt` is missing.
