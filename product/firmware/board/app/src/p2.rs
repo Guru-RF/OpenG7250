@@ -157,6 +157,9 @@ pub struct P2 {
     phase_mismatch: bool,
     /// Log entries for net.rs to write ([`Self::take_notes`]; A1.7).
     notes: u8,
+    /// A1.3's conflict in this session: the first General byte of the port field that asked for
+    /// the management port, logged once per session ([`note::PORT_CONFLICT`]).
+    port_conflict: Option<u8>,
 }
 
 /// The log entries P2 hands to net.rs (A1.7): a non-default port not honoured (B2.3), a
@@ -165,6 +168,8 @@ pub mod note {
     pub const PORT_NOT_HONOURED: u8 = 1;
     pub const ENCODING_MISMATCH: u8 = 2;
     pub const ENCODING_MATCH: u8 = 4;
+    /// A General packet asked to move a P2 port onto the management port (A1.3; once per session).
+    pub const PORT_CONFLICT: u8 = 8;
 }
 
 pub type Chip = Ch394<crate::net::CsDevice<'static>>;
@@ -224,6 +229,7 @@ impl P2 {
             addr_of_mut!((*p).last_update_answer).write(None);
             addr_of_mut!((*p).phase_mismatch).write(false);
             addr_of_mut!((*p).notes).write(0);
+            addr_of_mut!((*p).port_conflict).write(None);
             addr_of_mut!((*p).hp_gap).write(g7250_radio::session::GapMeter::new());
         }
     }
@@ -232,7 +238,7 @@ impl P2 {
     /// names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, rx_overrun: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _ } = s;
+        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, rx_overrun: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _, port_conflict: _ } = s;
     }
 
     /// Open the P2 sockets (Table B2-1). Port 1028 is never opened (0017).
@@ -305,6 +311,12 @@ impl P2 {
     /// §13): the default stays, the request is logged and `LINK_STATUS` bit 17 is set until the
     /// next session. Returns true if the bit was newly set.
     fn foreign_port(&mut self, g: Option<g7250_radio::session::General>) -> bool {
+        // A1.3: a port asked onto the management port is a conflict, logged as such once per
+        // session, whether or not bit 17 was already set by another port.
+        if let (None, Some(at)) = (self.port_conflict, g.and_then(|g| g.mgmt_port_at)) {
+            self.port_conflict = Some(at);
+            self.notes |= note::PORT_CONFLICT;
+        }
         if !self.regs.port_not_honoured(g.is_some_and(|g| g.foreign_port)) {
             return false;
         }
@@ -321,6 +333,11 @@ impl P2 {
             self.phase_mismatch = m;
             self.notes |= if m { note::ENCODING_MISMATCH } else { note::ENCODING_MATCH };
         }
+    }
+
+    /// A1.3's conflict of this session: the port field's first General byte ([`note::PORT_CONFLICT`]).
+    pub fn port_conflict(&self) -> Option<u8> {
+        self.port_conflict
     }
 
     /// The log entries since the last call ([`note`]).
@@ -607,6 +624,7 @@ impl P2 {
                     // Bit 17 is latched until the next session (Table B8-2); the start pushes
                     // below carry the value for this session's General packet.
                     self.regs.link_session_start();
+                    self.port_conflict = None;
                     self.foreign_port(self.session.general);
                     // B3.8: judged afresh for each session.
                     self.phase_mismatch = false;

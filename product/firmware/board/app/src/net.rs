@@ -72,12 +72,18 @@ fn log_compactions(mgmt: &mut crate::mgmt_init::MgmtInit, server: &mut Server<g7
     }
 }
 
-/// P2's log entries since the last pass (A1.7): a non-default port not honoured (B2.3, Table
-/// B7-1), a frequency-encoding mismatch begun or ended (B3.8).
+/// P2's log entries since the last pass (A1.7): a port asked onto the management port (A1.3),
+/// a non-default port not honoured (B2.3, Table B7-1), a frequency-encoding mismatch begun or
+/// ended (B3.8).
 fn p2_notes(p2: &mut crate::p2::P2, server: &mut Server<g7250_board::logmem::Mem>) {
     use crate::p2::note;
     let n = p2.take_notes();
     let now = Instant::now().as_millis();
+    if n & note::PORT_CONFLICT != 0
+        && let Some(at) = p2.port_conflict()
+    {
+        server.log.push(now, format_args!("{}", g7250_radio::session::PortConflict(at)));
+    }
     if n & note::PORT_NOT_HONOURED != 0 {
         server.log.push(now, format_args!("non-default P2 port not honoured, defaults kept (LINK_STATUS bit 17)"));
     }
