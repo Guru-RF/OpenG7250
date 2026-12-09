@@ -6,7 +6,15 @@
 //! g7250-imgtool seal  <boot|app-a|app-b> <elf> [--bin <out.bin>]
 //! g7250-imgtool check <boot|app-a|app-b> <elf>
 //! g7250-imgtool merge <out.elf> <boot.elf> <app.elf>...
+//! g7250-imgtool first-install <out.bin> <g7250-boot.bin> <g7250-app-a.bin>
 //! ```
+//!
+//! `first-install` writes the flat file of a first install through the vendor path (0028
+//! Decision 1): the sealed boot stage from 0x08020000, 0xFF up to 0x08040000, then the sealed
+//! application of slot A, in the layout of the factory image ([HIS] HIS 15: a flat image for
+//! 0x08020000). Whether the vendor path takes this form is an F1 question; not proven on the
+//! radio. For out/'s release pair only: a test or measurement image, a pair from two builds and
+//! bytes past the sealed length are refused.
 //!
 //! `merge` writes one ELF with the load segments of all inputs (entry point of the first), for
 //! a loader that takes a single file, such as the emulator black-box run (0034). It refuses
@@ -31,6 +39,40 @@ pub fn target(name: &str) -> Option<(Kind, Range)> {
         "app-b" => Some((Kind::Application, SLOT_B)),
         _ => None,
     }
+}
+
+/// Text that only a test or measurement build holds: board/check-no-test-text.py's MARK and
+/// FORBID list (a host test keeps the two equal). An input that holds any is refused.
+pub const NOT_RELEASE: [&[u8]; 7] =
+    [b"TEST ", b"compaction (forced)", b"measurement flag", b"RF path test", b"rf-path test", b"ATU latches written", b"measurement build:"];
+
+/// The first-install file (0028 Decision 1): `boot` (a sealed boot stage image) from
+/// 0x08020000, 0xFF to the end of the boot stage's sector, then `app` (a sealed slot A image).
+/// For out/'s release pair only. Refused: an input that fails the image check of its kind and
+/// region, holds bytes past its sealed length, or holds a test or measurement text
+/// ([`NOT_RELEASE`]), and a pair from different builds (revision, fw_version and beta unequal).
+pub fn first_install(boot: &[u8], app: &[u8]) -> Result<Vec<u8>, String> {
+    let b = header::validate(boot, Kind::BootStage, BOOT_STAGE, RAM).map_err(|e| format!("boot stage: {e:?}"))?;
+    let a = header::validate(app, Kind::Application, SLOT_A, RAM).map_err(|e| format!("slot A: {e:?}"))?;
+    let (bl, al) = (b.length as usize, a.length as usize);
+    if bl > BOOT_STAGE.len() as usize || al > SLOT_A.len() as usize || BOOT_STAGE.end != SLOT_A.start {
+        return Err("the images do not fit their regions".into());
+    }
+    for (what, img, n) in [("boot stage", boot, bl), ("slot A", app, al)] {
+        if img.len() != n {
+            return Err(format!("{what}: {} bytes, sealed length {n}: not a flat sealed image (seal --bin)", img.len()));
+        }
+        if let Some(t) = NOT_RELEASE.iter().find(|t| img.windows(t.len()).any(|w| w == **t)) {
+            return Err(format!("{what}: holds {:?}: a test or measurement build, not a release image", String::from_utf8_lossy(t)));
+        }
+    }
+    if (b.revision, b.fw_version, b.beta) != (a.revision, a.fw_version, a.beta) {
+        return Err("the boot stage and slot A are from different builds (revision, fw_version or beta)".into());
+    }
+    let mut out = vec![0xFF; (SLOT_A.start - BOOT_STAGE.start) as usize];
+    out[..bl].copy_from_slice(boot);
+    out.extend_from_slice(app);
+    Ok(out)
 }
 
 /// RAM the images may use (AXI SRAM, board/*/memory*.x).
@@ -175,7 +217,16 @@ pub fn bad_image(image: &mut [u8], region: Range, case: &str) -> Option<header::
 }
 
 fn run(args: &[String]) -> Result<(), String> {
-    let usage = "usage: g7250-imgtool <seal|check> <boot|app-a|app-b> <elf> [--bin <out>] | merge <out> <elf>... | package <app-a|app-b> <bin> <out-dir> | test-package <app-a|app-b> <bin> <out> <bad-hw|bad-kind|bad-entry>";
+    let usage = "usage: g7250-imgtool <seal|check> <boot|app-a|app-b> <elf> [--bin <out>] | merge <out> <elf>... | first-install <out.bin> <boot.bin> <app-a.bin> | package <app-a|app-b> <bin> <out-dir> | test-package <app-a|app-b> <bin> <out> <bad-hw|bad-kind|bad-entry>";
+    if let [c, out, boot, app] = args {
+        if c == "first-install" {
+            let read = |p: &String| std::fs::read(p).map_err(|e| format!("{p}: {e}"));
+            let b = first_install(&read(boot)?, &read(app)?)?;
+            std::fs::write(out, &b).map_err(|e| format!("{out}: {e}"))?;
+            println!("{out}: first install, {} bytes from {:#010x} (boot stage, 0xFF to {:#010x}, slot A)", b.len(), BOOT_STAGE.start, SLOT_A.start);
+            return Ok(());
+        }
+    }
     if let [c, out, ins @ ..] = args {
         if c == "merge" {
             let files: Vec<Vec<u8>> =
@@ -289,6 +340,81 @@ mod tests {
             }
             assert_eq!(bad_image(&mut good, region, "other"), None);
         }
+    }
+
+    /// A sealed synthetic image of `kind` for `region`, `n` bytes, of build `rev`.
+    fn sealed_rev(kind: Kind, region: Range, n: usize, fill: u8, rev: &str, text: &[u8]) -> Vec<u8> {
+        let mut b = vec![fill; n];
+        b[0..4].copy_from_slice(&0x2401_0000u32.to_le_bytes());
+        b[4..8].copy_from_slice(&(region.start + 0x501).to_le_bytes());
+        b[n - 100..n - 100 + text.len()].copy_from_slice(text);
+        let h = header::to_bytes(&Header::unsealed(kind, region.start, header::version(0, 1, 1), true, rev));
+        let o = g7250_layout::HEADER_OFFSET as usize;
+        b[o..o + h.len()].copy_from_slice(&h);
+        header::seal(&mut b).unwrap();
+        b
+    }
+
+    fn sealed(kind: Kind, region: Range, n: usize, fill: u8) -> Vec<u8> {
+        sealed_rev(kind, region, n, fill, "test", b"")
+    }
+
+    #[test]
+    fn the_first_install_file_is_the_boot_stage_0xff_to_slot_a_then_slot_a_0028() {
+        let boot = sealed(Kind::BootStage, BOOT_STAGE, 3000, 0x11);
+        let app = sealed(Kind::Application, SLOT_A, 5000, 0x22);
+        let f = first_install(&boot, &app).unwrap();
+        // From 0x08020000: the boot stage at offset 0, slot A at 0x20000 (0x08040000), 0xFF between.
+        let at = (SLOT_A.start - BOOT_STAGE.start) as usize;
+        assert_eq!((BOOT_STAGE.start, at), (0x0802_0000, 0x2_0000));
+        assert_eq!(f.len(), at + app.len());
+        assert_eq!(f[..boot.len()], boot[..]);
+        assert!(f[boot.len()..at].iter().all(|&b| b == 0xFF));
+        assert_eq!(f[at..], app[..]);
+        // Each part still passes its own image check where the vendor path would write it.
+        assert!(header::validate(&f[..at], Kind::BootStage, BOOT_STAGE, RAM).is_ok());
+        assert!(header::validate(&f[at..], Kind::Application, SLOT_A, RAM).is_ok());
+        // Only a sealed boot stage and a sealed slot A image: not swapped, not slot B, not broken.
+        assert!(first_install(&app, &boot).is_err());
+        assert!(first_install(&boot, &sealed(Kind::Application, SLOT_B, 5000, 0x22)).is_err());
+        let mut bad = app.clone();
+        bad[100] ^= 1;
+        assert!(first_install(&boot, &bad).is_err());
+    }
+
+    #[test]
+    fn the_first_install_file_takes_only_a_release_pair_of_one_build_fw_m2_f1_f2_f3() {
+        let boot = sealed(Kind::BootStage, BOOT_STAGE, 3000, 0x11);
+        let app = sealed(Kind::Application, SLOT_A, 5000, 0x22);
+        // F1: a test or measurement text in either image, sealed as it is: refused, each text.
+        for t in NOT_RELEASE {
+            let a = sealed_rev(Kind::Application, SLOT_A, 5000, 0x22, "test", t);
+            let e = first_install(&boot, &a).unwrap_err();
+            assert!(e.contains("not a release image"), "{e}");
+            let b = sealed_rev(Kind::BootStage, BOOT_STAGE, 3000, 0x11, "test", t);
+            assert!(first_install(&b, &app).unwrap_err().starts_with("boot stage"));
+        }
+        // The list is check-no-test-text.py's MARK and FORBID, no more and no fewer.
+        let py = include_str!("../../../board/check-no-test-text.py");
+        let forbid = py.lines().find(|l| l.starts_with("FORBID = [")).unwrap();
+        let texts: Vec<&str> = forbid.split("b\"").skip(1).map(|t| &t[..t.find('"').unwrap()]).collect();
+        assert!(py.contains("MARK = b\"TEST \""));
+        let want: Vec<&[u8]> = core::iter::once(&b"TEST "[..]).chain(texts.iter().map(|t| t.as_bytes())).collect();
+        assert_eq!(NOT_RELEASE.to_vec(), want);
+        // F2: a pair of two builds (another revision, another version): refused.
+        let other = sealed_rev(Kind::Application, SLOT_A, 5000, 0x22, "other", b"");
+        assert!(first_install(&boot, &other).unwrap_err().contains("different builds"));
+        let mut v2 = app.clone();
+        let o = g7250_layout::HEADER_OFFSET as usize;
+        let mut h = Header::parse(&v2[o..]).unwrap();
+        h.fw_version = header::version(0, 1, 2);
+        v2[o..o + header::HEADER_LEN].copy_from_slice(&header::to_bytes(&h));
+        header::seal(&mut v2).unwrap();
+        assert!(first_install(&boot, &v2).unwrap_err().contains("different builds"));
+        // F3: bytes past the sealed length: refused, not dropped.
+        let mut long = app.clone();
+        long.push(0xFF);
+        assert!(first_install(&boot, &long).unwrap_err().contains("sealed length"));
     }
 
     #[test]

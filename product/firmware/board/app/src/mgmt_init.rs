@@ -14,7 +14,7 @@ pub type NvStore = Store<crate::nv::BoardFlash>;
 pub struct MgmtInit {
     /// Kept for the write commands (step 4).
     pub store: Option<NvStore>,
-    pub secret: Option<[u8; 32]>,
+    pub secret: Option<[u8; g7250_store::SECRET_LEN]>,
     /// `GET_CONFIG` reply payload (Table M-3).
     pub config: heapless::Vec<u8, { m::payload::MAX_CONFIG }>,
     /// `GET_CALIBRATION` reply payload: set id (SHA-256 of the stored set), then the set.
@@ -87,14 +87,14 @@ impl MgmtInit {
         let mut get = |k: Kind, buf: &mut [u8]| store.as_mut().and_then(|s| s.get(k, buf).ok().flatten()).map(|(_, n)| n);
 
         let secret = match get(Kind::Secret, &mut buf) {
-            Some(32) => buf[..32].try_into().ok(),
+            Some(g7250_store::SECRET_LEN) => buf[..g7250_store::SECRET_LEN].try_into().ok(),
             _ => None,
         };
         let mut fell_back = (false, false, secret.is_none());
         // The start check (A1.10 "The old secret in flash"; 0069 and its addendum): another secret
         // than the live one, or data that is no complete record, in the sector that is not live.
         if let Some(s) = store.as_mut() {
-            let (done, failed) = match s.stale(Kind::Secret, secret.as_ref().map(|s: &[u8; 32]| &s[..])) {
+            let (done, failed) = match s.stale(Kind::Secret, secret.as_ref().map(|s: &[u8; g7250_store::SECRET_LEN]| &s[..])) {
                 Ok(Stale::Other) => ("store: stale secret erased", "store: stale secret not erased; erase failed"),
                 Ok(Stale::Unrecognised) => ("store: non-live sector erased (unrecognised data)", "store: non-live sector not erased (unrecognised data); erase failed"),
                 Ok(Stale::Nothing) | Err(_) => ("", ""),
@@ -194,7 +194,7 @@ pub fn apply_stored(m: &mut MgmtInit, e: g7250_radio::mgmt::Effect) -> Result<Op
             let st = m.store.as_mut().ok_or("no store")?;
             // A new secret over an old one: by a compaction, so that the old one is in a sector that
             // is no longer live; the next start, or the next compaction, erases it (0069).
-            let r = if m.secret.is_some() { st.replace(Kind::Secret, 1, &s) } else { st.put(Kind::Secret, 1, &s) };
+            let r = if m.secret.is_some() { st.replace(Kind::Secret, g7250_store::SECRET_VERSION, &s) } else { st.put(Kind::Secret, g7250_store::SECRET_VERSION, &s) };
             r.map_err(|_| "secret")?;
             m.secret = Some(s);
             m.identify.secret_set = true;
@@ -209,9 +209,9 @@ pub fn apply_stored(m: &mut MgmtInit, e: g7250_radio::mgmt::Effect) -> Result<Op
             let mut b = [0u8; m::payload::MAX_CONFIG];
             let n = record_of(&c).encode(&mut b).ok_or("configuration")?;
             if c3 {
-                st.write_limits(Some((Kind::Config, 1, &b[..n])), limits_of(&c)).map_err(|_| "configuration")?;
+                st.write_limits(Some((Kind::Config, g7250_store::CONFIG_VERSION, &b[..n])), limits_of(&c)).map_err(|_| "configuration")?;
             } else {
-                st.put(Kind::Config, 1, &b[..n]).map_err(|_| "configuration")?;
+                st.put(Kind::Config, g7250_store::CONFIG_VERSION, &b[..n]).map_err(|_| "configuration")?;
             }
             let l = st.limits();
             m.c3_lost = l.lost;

@@ -189,7 +189,13 @@ impl StatusClock {
         let changed = self.last_ms.is_some() && inputs != self.inputs;
         if spaced && (periodic || changed) {
             self.last_ms = Some(now);
-            self.next_ms = now + period;
+            // The next packet is due one period after this one's due time, not after the tick
+            // that sent it, so a late tick does not push every later packet back (T-B9-01: 51 ms
+            // gaps on the emulator). Late by a whole period or more, the schedule restarts from
+            // now: no burst to catch up. A send before its due time (an input change, the start
+            // of a transmission) counts the period from itself, as before.
+            let next = self.next_ms + period;
+            self.next_ms = if now >= self.next_ms && next > now { next } else { now + period };
             self.inputs = inputs;
             true
         } else {
@@ -815,6 +821,34 @@ mod tests {
         c.start(0);
         let v = sends(&mut c, 0, 104, 1, |t| t >= 101, |_| [0, 0]);
         assert_eq!(v, [0, 50, 100, 101, 102, 103]);
+    }
+
+    #[test]
+    fn a_late_tick_does_not_push_later_status_packets_back_t_b9_01() {
+        // The tick of every due time is missed: each packet goes 1 ms late, at the next tick.
+        // The next one is due 50 ms after the due time, not after the late tick, so the
+        // lateness does not add up (before: 0, 51, 102, ...).
+        let mut c = StatusClock::default();
+        c.start(0);
+        let mut v = std::vec::Vec::new();
+        for t in 0..10_000u64 {
+            if (t == 0 || t % 50 != 0) && c.due(t, false, [0, 0]) {
+                v.push(t);
+            }
+        }
+        assert_eq!(v.len(), 200);
+        assert_eq!(v[..4], [0, 51, 101, 151]);
+        assert!(v.windows(2).all(|w| w[1] - w[0] <= STATUS_PERIOD_MS + 1), "{v:?}");
+        assert!(v[1..].iter().enumerate().all(|(i, &t)| t == (i as u64 + 1) * 50 + 1), "{v:?}");
+        // Late by a whole period or more (no tick from 50 to 150): one packet, then 50 ms from
+        // it, no burst to catch up. Late by exactly one period (no tick from 50 to 99) is the
+        // boundary: the packet at 100 is the one due then, the next goes at 150, not at 101.
+        for (gap_end, want) in [(150u64, &[0u64, 151, 201][..]), (149, &[0, 150, 200]), (99, &[0, 100, 150, 200])] {
+            let mut c = StatusClock::default();
+            c.start(0);
+            let v: std::vec::Vec<u64> = (0..210u64).filter(|&t| !(50..=gap_end).contains(&t) && c.due(t, false, [0, 0])).collect();
+            assert_eq!(v, want, "no tick from 50 to {gap_end}");
+        }
     }
 
     #[test]

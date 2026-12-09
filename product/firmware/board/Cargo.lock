@@ -640,6 +640,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "g7250-f1"
+version = "0.1.0"
+dependencies = [
+ "cortex-m",
+ "cortex-m-rt",
+ "g7250-board",
+ "g7250-layout",
+ "g7250-safety",
+]
+
+[[package]]
 name = "g7250-layout"
 version = "0.1.0"
 dependencies = [

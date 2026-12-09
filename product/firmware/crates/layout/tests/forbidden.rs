@@ -547,6 +547,63 @@ fn vendored_embassy_keeps_time_patch() {
     }
 }
 
+/// The CH394's retry time RTIME (0x0019-0x001A) and count RCN (0x001B) stay at their reset values
+/// (200 ms, 8): [HIS] HIS 40 (`8de5214c`) puts an unanswered ARP at about 1.8 to 2.0 s from them,
+/// and `g7250_radio::dhcp_client::SEND_END_MS` (2.5 s) is set above that (gate review 26 N2). No
+/// code names the two registers or their addresses, apart from their definitions in the driver.
+#[test]
+fn ch394_retry_time_and_count_stay_at_their_defaults() {
+    const DEFINITIONS: [&str; 2] = ["pub const RTR: u16 = 0x0019;", "pub const RCR: u16 = 0x001B;"];
+    let word = |code: &str, w: &str| {
+        code.match_indices(w).any(|(i, _)| {
+            let before = code[..i].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+            let after = code[i + w.len()..].chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+            !before && !after
+        })
+    };
+    let mut defined = 0;
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if path.ends_with("crates/ch394/src/lib.rs") && DEFINITIONS.contains(&code.trim()) {
+            defined += 1;
+            continue;
+        }
+        let lower = code.to_ascii_lowercase();
+        for a in ["0x0019", "0x001a", "0x001b"] {
+            assert!(!lower.contains(a), "{} names a CH394 retry register's address: {code}", f.display());
+        }
+        for w in ["RTR", "RCR"] {
+            assert!(!word(&code, w), "{} names the CH394 register {w}: {code}", f.display());
+        }
+    }
+    assert_eq!(defined, 2, "the driver defines RTR and RCR, as the scan expects");
+}
+
+/// The time driver's interrupt counts a late run by the counter's half (vendor/README.md, fourth
+/// change), with the rule in the file that `g7250_safety` host-tests.
+#[test]
+fn vendored_embassy_keeps_late_interrupt_patch() {
+    let root = firmware_root();
+    let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+    let gp16 = read("board/vendor/embassy-stm32-0.6.0/src/time_driver/gp16.rs");
+    assert!(gp16.contains("G7250 PATCH (late-interrupt)"));
+    assert!(gp16.contains("#[path = \"g7250_late.rs\"]"));
+    let at = gp16.find("fn on_interrupt(").unwrap();
+    let body = &gp16[at..at + gp16[at..].find("\n    }\n").unwrap()];
+    assert!(body.contains("g7250_late::half_periods("), "on_interrupt counts through the rule");
+    assert!(!body.contains("if sr.uif()") && !body.contains("if sr.ccif(0)"), "no count per flag left");
+    let late = read("board/vendor/embassy-stm32-0.6.0/src/time_driver/g7250_late.rs");
+    assert!(late.contains("G7250 PATCH (late-interrupt)") && late.contains("pub fn half_periods("));
+    let lib = read("crates/safety/src/lib.rs");
+    let at = lib.find("#[path = \"../../../board/vendor/embassy-stm32-0.6.0/src/time_driver/g7250_late.rs\"]").expect("safety includes the rule");
+    assert!(!lib[..at].trim_end().ends_with("#[cfg(test)]"), "in every build, not only the tests");
+    // timekeep's begin counts pending half periods by the same rule as the interrupt.
+    let timekeep = read("crates/safety/src/timekeep.rs");
+    let begin = &timekeep[timekeep.find("pub fn begin(").unwrap()..timekeep.find("pub fn end(").unwrap()];
+    assert!(begin.contains("crate::timekeep_late::half_periods(") && !begin.contains("over as u32 + half as u32"), "{begin}");
+    assert!(read("board/vendor/README.md").contains("G7250 PATCH (late-interrupt)"));
+}
+
 /// The DWT cycle counter counts the core clock (`console::CORE_HZ`): the application's clock set-up
 /// keeps the core on the HSI, undivided. A change here needs CORE_HZ and timekeep.rs changed too.
 #[test]

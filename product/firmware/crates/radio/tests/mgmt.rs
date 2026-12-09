@@ -262,6 +262,30 @@ fn repeat_is_answered_from_the_cache() {
     assert_ne!(c.2, d.2);
 }
 
+#[test]
+fn a_step_back_in_time_panics_nowhere_in_the_server_t_a1_85() {
+    // T-A1-85 (3f4508ed): a time that steps back must not overflow any of the server's windows
+    // (the repeat cache, the challenge, the auth-fail window). Each then reads as within its
+    // window, which is the stricter reading.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.secret = Some([7; 32]);
+    let a = w.call(&mut s, HOST, &req(9, Command::GetChallenge, &[]), 10_000).unwrap();
+    let b = w.call(&mut s, HOST, &req(9, Command::GetChallenge, &[]), 9_000).unwrap();
+    assert_eq!(a.2, b.2, "the repeat cache: now < then is a repeat");
+    // The challenge, taken at a time before it was given: still fresh.
+    let ch: [u8; 16] = w.call(&mut s, HOST, &req(20, Command::GetChallenge, &[]), 10_000).unwrap().2.try_into().unwrap();
+    let mut buf = [0u8; 1000];
+    let n = mgmt::build_request(&mut buf, 21, Command::EndWriteSession, &[], Some((&[7; 32], &ch))).unwrap();
+    assert_eq!(w.call(&mut s, HOST, &buf[..n], 9_500).unwrap().1, Status::Ok);
+    // Failures, the later ones at earlier times: counted in the window, the fifth gives 34.
+    for (i, t) in [20_000u64, 19_000, 18_000, 17_000, 16_000].into_iter().enumerate() {
+        let n = mgmt::build_request(&mut buf, 100 + i as u32, Command::SetConfig, &[], Some((&[1; 32], &[2; 16]))).unwrap();
+        assert_eq!(w.call(&mut s, HOST, &buf[..n], t).unwrap().1, Status::AuthFailed, "failure {i} at {t}");
+    }
+    assert_eq!(w.call(&mut s, HOST, &req(200, Command::GetChallenge, &[]), 15_000).unwrap().1, Status::RateLimited);
+}
+
 fn auth_required_count(w: &mut World, s: &mut Server, id: u32, now: u64) -> u64 {
     let r = w.call(s, HOST, &req(id, Command::GetStats, &[]), now).unwrap();
     mgmt::payload::stats(&r.2).map(|e| e.unwrap()).find(|(n, _)| *n == b"mg_auth_required").unwrap().1
@@ -2768,6 +2792,86 @@ fn reply_caps_count_replies_sent_and_each_drop_once_t_a1_42() {
     }
     assert!(sent <= 50, "{sent}");
     assert_eq!(sent + s.stats.mgmt_dropped_cap + s.stats.mgmt_dropped_rate, 2000);
+}
+
+#[test]
+fn while_link_local_a_routable_source_gets_the_identify_total_not_the_outside_cap_0111_t_a1_42() {
+    // 0111 item 3 (A1.10): while the radio uses a link-local address every source counts as
+    // inside its own subnet, so the cap of 10 per second outside the subnet does not apply; the
+    // IDENTIFY total of 50 per second and the 20 per second per source do. Emu's T-A1-42 burst
+    // on c6aaa53c: 20 sources 10.99.0.20:33200-33219, two IDENTIFY each within 26 ms.
+    let burst = |w: &mut World, s: &mut Server| {
+        let mut sent = 0;
+        for round in 0..2u32 {
+            for i in 0..20u16 {
+                let t = 17_450 + round as u64 * 25 + i as u64 / 10;
+                sent += w.call(s, ([10, 99, 0, 20], 33_200 + i), &req(51_230 + round * 100 + i as u32, Command::Identify, &[]), t).is_some() as usize;
+            }
+        }
+        sent
+    };
+    // Link-local: no outside cap. The per-source table holds 16 sources; the other 4 share the
+    // window of the sources without an entry (20 per second; fw-m2's R1 on db1c2f94, 0133
+    // proposed): all 40 answered, nothing dropped. (On c6aaa53c, before the shared window, the 4
+    // got no reply: emu's run.)
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.own = [169, 254, 7, 9];
+    s.network_up(0);
+    assert_eq!(burst(&mut w, &mut s), 40, "link-local: no outside cap, and no one locked out");
+    assert_eq!((s.stats.mgmt_dropped_cap, s.stats.mgmt_dropped_rate), (0, 0));
+    // Two more rounds in the same second: the IDENTIFY total stops at 50 (40 + 10), the rest in
+    // mg_cap_drop; none over a per-source limit.
+    let mut more = 0;
+    for round in 0..2u32 {
+        for i in 0..20u16 {
+            let id = 60_000 + round * 100 + i as u32;
+            more += w.call(&mut s, ([10, 99, 0, 20], 33_200 + i), &req(id, Command::Identify, &[]), 17_600 + round as u64 * 20 + i as u64).is_some() as usize;
+        }
+    }
+    assert_eq!((more, s.stats.mgmt_dropped_cap, s.stats.mgmt_dropped_rate), (10, 30, 0), "the IDENTIFY total of 50 per second");
+    // One second after the first replies the window has passed: answered again.
+    assert!(w.call(&mut s, ([10, 99, 0, 20], 33_200), &req(61_000, Command::Identify, &[]), 18_451).is_some());
+    // A per-source limit still holds: one source, 25 IDENTIFY within one second, 20 answered.
+    let mut s = Server::new();
+    s.network_up(0);
+    let mut one = 0;
+    for k in 0..25u32 {
+        one += w.call(&mut s, ([10, 99, 0, 20], 33_250), &req(70_000 + k, Command::Identify, &[]), 30_000 + k as u64 * 10).is_some() as usize;
+    }
+    assert_eq!((one, s.stats.mgmt_dropped_rate), (20, 5), "20 per second per source");
+    // The same burst with a static address in another subnet (0111 item 2): the outside cap,
+    // 10 of the 40 answered, 30 in mg_cap_drop.
+    let mut s = Server::new();
+    let mut w = World::new();
+    s.network_up(0);
+    assert_eq!(burst(&mut w, &mut s), 10, "static address: the cap of 10 per second outside");
+    assert_eq!(s.stats.mgmt_dropped_cap, 30);
+}
+
+#[test]
+fn sixteen_hosts_holding_the_per_source_table_lock_out_no_other_host_r1() {
+    // fw-m2's R1 on db1c2f94: 16 (spoofed) hosts in the subnet at one request a second each keep
+    // every entry of the per-source table busy, under every cap; a 17th host (g7250ctl, or the P2
+    // owner: spec 0e5cc22, no exemption) is still answered, under the shared window of the
+    // untracked sources, and none of its requests is dropped below 20 per second.
+    let mut s = Server::new();
+    let mut w = World::new();
+    s.network_up(0);
+    let host = ([192, 168, 1, 77], 50_077);
+    let (mut asked, mut answered) = (0, 0);
+    for t in 0..3_000u64 {
+        if t % 1000 < 16 {
+            let k = (t % 1000) as u8;
+            assert!(w.call(&mut s, ([192, 168, 1, 100 + k], 40_000), &req(1_000_000 + t as u32, Command::GetConfig, &[]), t).is_some(), "the 16 at {t}");
+        }
+        if t % 100 == 50 {
+            asked += 1;
+            answered += w.call(&mut s, host, &req(2_000_000 + t as u32, Command::GetConfig, &[]), t).is_some() as usize;
+        }
+    }
+    assert_eq!((asked, answered), (30, 30), "the 17th host: 10 a second, every one answered");
+    assert_eq!((s.stats.mgmt_dropped_rate, s.stats.mgmt_dropped_cap), (0, 0));
 }
 
 #[test]

@@ -2,7 +2,7 @@
 # Board workspace: target thumbv7em-none-eabihf (STM32H72x/H73x Main, [HIS] HIS 00, HIS 10).
 [workspace]
 resolver = "3"
-members = ["common", "boot", "app"]
+members = ["common", "boot", "app", "f1"]
 
 [workspace.package]
 version = "0.1.0"

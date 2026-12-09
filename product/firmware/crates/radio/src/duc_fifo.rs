@@ -221,7 +221,7 @@ impl<const N: usize> DucFifo<N> {
         }
         if taken < want && self.underflow_since.is_none() {
             // It ran empty inside this period, at the moment its last sample went out.
-            let ran_out = now - (want - taken) / SAMPLES_PER_MS;
+            let ran_out = now.saturating_sub((want - taken) / SAMPLES_PER_MS);
             self.underflow_since = Some(ran_out);
         }
         taken
@@ -311,6 +311,18 @@ mod tests {
         assert_eq!(f.dropped_cw, 1);
         assert_eq!(f.consume(50), 0);
         assert!(f.underflow_since().is_none());
+    }
+
+    #[test]
+    fn a_consume_at_a_time_before_the_last_one_takes_nothing_and_does_not_panic() {
+        // T-A1-85's panic: a time that steps back is no period at all.
+        let mut f: DucFifo<20> = DucFifo::new();
+        f.key(100, true);
+        f.push(&pkt(0), 101);
+        f.consume(102);
+        let left = f.len_samples();
+        assert_eq!(f.consume(50), 0, "now < then: nothing taken");
+        assert_eq!(f.len_samples(), left);
     }
 
     /// A packet whose samples are all zero except sample `nz` (if any), I = 1.

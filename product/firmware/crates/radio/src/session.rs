@@ -155,6 +155,20 @@ pub struct General {
     /// A G7250 local port in bytes 5-12, 15-22 or 29-30 that is neither zero nor its default:
     /// not honoured, logged, `LINK_STATUS` bit 17 (B2.3, Table B7-1; 0020 §13).
     pub foreign_port: bool,
+    /// The first of those fields that asks for the management port (A1.3: never given away; the
+    /// conflict is logged): its first General byte.
+    pub mgmt_port_at: Option<u8>,
+}
+
+/// The log line of A1.3's conflict: a General packet asks to move a P2 port (General bytes
+/// `self.0`, `self.0 + 1`) onto the management port; the management socket stays and the port
+/// keeps its default. Within one log entry (72 bytes).
+pub struct PortConflict(pub u8);
+
+impl core::fmt::Display for PortConflict {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "P2 port conflict: bytes {}-{} asked for {} (mgmt port), default kept", self.0, self.0 + 1, g7250_proto::mgmt::PORT)
+    }
 }
 
 /// The G7250 local port fields of the General packet and their defaults (Table B2-1, B7-1).
@@ -178,6 +192,7 @@ impl General {
                 let v = u16::from_be_bytes([p[at], p[at + 1]]);
                 v != 0 && v != def
             }),
+            mgmt_port_at: GENERAL_PORTS.iter().find(|&&(at, _)| u16::from_be_bytes([p[at], p[at + 1]]) == g7250_proto::mgmt::PORT).map(|&(at, _)| at as u8),
         }
     }
 }
@@ -393,7 +408,7 @@ impl GapMeter {
             return;
         }
         if let Some(f) = self.from_us {
-            self.max_us = self.max_us.max(now_us - f);
+            self.max_us = self.max_us.max(now_us.saturating_sub(f));
         }
         self.from_us = Some(now_us);
     }
@@ -701,6 +716,17 @@ mod tests {
     mod radio;
 
     #[test]
+    fn the_gap_meter_takes_a_step_back_in_time_as_no_gap() {
+        // T-A1-85's panic: a time that steps back gives a gap of 0, not an overflow.
+        let mut g = GapMeter::new();
+        g.check(1_000, true);
+        g.check(500, true);
+        assert_eq!(g.max_us, 0);
+        g.check(800, true);
+        assert_eq!(g.max_us, 300);
+    }
+
+    #[test]
     fn the_slow_link_answer_reads_8_in_every_stream_byte_as_the_stream_rules_give_0110() {
         // 0110: the answer's STREAM_STATUS is what the stream rules give on a slow link
         // before any run bit, every byte 8 (DDC0, DUC0, microphone, wideband).
@@ -891,6 +917,33 @@ mod tests {
         let mut q = general(false, 50002);
         q[13..15].copy_from_slice(&1234u16.to_be_bytes());
         assert!(!General::parse(&q).foreign_port);
+    }
+
+    #[test]
+    fn a_port_moved_onto_the_management_port_is_named_in_its_own_line_t_a1_11() {
+        // A1.3: the conflict is logged as such, naming the field and 7251; any other foreign port
+        // is no conflict.
+        for &(at, _) in GENERAL_PORTS.iter() {
+            let mut q = general(false, 0);
+            q[at..at + 2].copy_from_slice(&7251u16.to_be_bytes());
+            assert_eq!(General::parse(&q).mgmt_port_at, Some(at as u8), "byte {at}");
+            q[at..at + 2].copy_from_slice(&7252u16.to_be_bytes());
+            assert_eq!(General::parse(&q).mgmt_port_at, None, "byte {at}");
+        }
+        // Two fields asking for it: the first is named. Bytes 31-32 (the host's own port) are not
+        // a radio port: 7251 there is no conflict.
+        let mut q = general(false, 7251);
+        assert_eq!(General::parse(&q).mgmt_port_at, None);
+        q[21..23].copy_from_slice(&7251u16.to_be_bytes());
+        q[17..19].copy_from_slice(&7251u16.to_be_bytes());
+        assert_eq!(General::parse(&q).mgmt_port_at, Some(17));
+        assert_eq!(
+            std::format!("{}", PortConflict(17)),
+            "P2 port conflict: bytes 17-18 asked for 7251 (mgmt port), default kept"
+        );
+        // The line tb's T-A1-11 looks for names the port, and fits a log entry.
+        let l = std::format!("{}", PortConflict(29));
+        assert!(l.contains("7251") && l.contains("conflict") && l.len() <= g7250_safety::logring::TEXT, "{l}");
     }
 
     #[test]

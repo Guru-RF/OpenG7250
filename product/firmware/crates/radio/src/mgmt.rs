@@ -181,7 +181,7 @@ impl<const N: usize> DropReasons<N> {
     /// line, if there are any and no line of that slot came in the last second; else `None` (they
     /// go into the next line).
     pub fn step(&mut self, i: usize, count: u64, now: u64) -> Option<u64> {
-        if count <= self.logged[i] || self.at_ms[i].is_some_and(|t| now - t < Self::EVERY_MS) {
+        if count <= self.logged[i] || self.at_ms[i].is_some_and(|t| now.saturating_sub(t) < Self::EVERY_MS) {
             return None;
         }
         let n = count - self.logged[i];
@@ -678,14 +678,14 @@ impl<W: logring::Words> Server<W> {
     }
 
     fn auth_limited(&self, ip: [u8; 4], now: u64) -> bool {
-        self.fails.iter().flatten().any(|f| f.ip == ip && f.count >= AUTH_FAIL_LIMIT && now - f.last_ms < AUTH_FAIL_WINDOW_MS)
+        self.fails.iter().flatten().any(|f| f.ip == ip && f.count >= AUTH_FAIL_LIMIT && now.saturating_sub(f.last_ms) < AUTH_FAIL_WINDOW_MS)
     }
 
     fn auth_failed(&mut self, ip: [u8; 4], now: u64) {
         self.stats.mgmt_auth_failures += 1;
         let i = Self::lru_slot(&self.fails, |f| f.ip == ip, |f| f.last_ms);
         let f = match self.fails[i] {
-            Some(f) if f.ip == ip && now - f.last_ms < AUTH_FAIL_WINDOW_MS => AuthFail { ip, count: f.count.saturating_add(1), last_ms: now },
+            Some(f) if f.ip == ip && now.saturating_sub(f.last_ms) < AUTH_FAIL_WINDOW_MS => AuthFail { ip, count: f.count.saturating_add(1), last_ms: now },
             _ => AuthFail { ip, count: 1, last_ms: now },
         };
         self.fails[i] = Some(f);
@@ -754,7 +754,7 @@ impl<W: logring::Words> Server<W> {
         // Repeat (A1.4): same host, id, command and payload hash within 5 s.
         let hash = auth::sha256(req.payload);
         if let Some(s) = self.repeat.iter().flatten().find(|s| {
-            s.addr == src && s.id == req.header.request_id && s.command == req.header.command && s.hash == hash && now - s.at_ms < REPEAT_MS
+            s.addr == src && s.id == req.header.request_id && s.command == req.header.command && s.hash == hash && now.saturating_sub(s.at_ms) < REPEAT_MS
         }) {
             let s = *s;
             if !self.rate_ok(src, identify, ctx) {
@@ -952,7 +952,7 @@ impl<W: logring::Words> Server<W> {
     fn take_challenge(&mut self, src: Addr, now: u64) -> Option<[u8; 16]> {
         let i = self.challenges.iter().position(|c| c.as_ref().is_some_and(|c| c.addr == src))?;
         let c = self.challenges[i].take()?;
-        if now - c.at_ms < CHALLENGE_MS { Some(c.value) } else { None }
+        if now.saturating_sub(c.at_ms) < CHALLENGE_MS { Some(c.value) } else { None }
     }
 }
 
@@ -1016,6 +1016,9 @@ mod drop_tests {
         assert_eq!(d.step(0, 5, 1010), Some(2), "the held ones in the next line");
         assert_eq!(d.step(0, 5, 5000), None, "nothing new: no line");
         assert_eq!(d.step(0, 6, 5001), Some(1));
+        // Time stepping back (now before the last line, T-A1-85's panic): held, no panic.
+        assert_eq!(d.step(0, 9, 4000), None, "now < then: within the second");
+        assert_eq!(d.step(0, 9, 6002), Some(3));
     }
 
     #[test]

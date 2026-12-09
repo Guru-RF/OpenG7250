@@ -122,6 +122,11 @@ pub enum Error<E> {
     Busy,
     /// Polling a command or flag gave up.
     Stuck,
+    /// CLOSE refused: the socket's last SEND has not ended (neither SEND_OK nor TIMEOUT). [HIS]
+    /// HIS 40 (`8de5214c`, F2-Q6): what CLOSE does to a SEND still under way is not known, so new
+    /// firmware MUST NOT close or re-open a socket before either; the caller waits, and past its
+    /// own bound resets the chip ([`Ch394::soft_reset`]) instead.
+    SendUnderWay,
 }
 
 /// Link state from PHYCFGR (W5500 section 4.1: bit 0 LNK, bit 1 SPD 100, bit 2 DPX full).
@@ -177,11 +182,47 @@ pub struct Ch394<S> {
     pub send_wait_polls: u32,
     /// Datagrams not sent because the previous send on their socket had not ended.
     pub dropped_busy: [u32; SOCKETS as usize],
+    /// Datagrams handed to the chip and lost ([HIS] HIS 40, `8de5214c`): a SEND ended by
+    /// TIMEOUT, or one still under way at a software reset.
+    pub lost: [u32; SOCKETS as usize],
+    /// SENDs issued per socket (wrapping): a caller that watches a socket's last SEND tells a
+    /// new one from the same one still under way (fw-m2's B2 on fb569f9d).
+    pub sends: [u32; SOCKETS as usize],
 }
 
 impl<S: SpiDevice> Ch394<S> {
     pub fn new(spi: S) -> Self {
-        Self { spi, buf_kib: [2; SOCKETS as usize], poll_limit: 100_000, pending: [false; SOCKETS as usize], send_wait_polls: 100, dropped_busy: [0; SOCKETS as usize] }
+        Self { spi, buf_kib: [2; SOCKETS as usize], poll_limit: 100_000, pending: [false; SOCKETS as usize], send_wait_polls: 100, dropped_busy: [0; SOCKETS as usize], lost: [0; SOCKETS as usize], sends: [0; SOCKETS as usize] }
+    }
+
+    /// The software reset, MODE bit 7 ([HIS] HIS 40: CH394DS1 V1.2 §7.1.1), for a chip that does
+    /// not end a SEND within the firmware's bound (HIS 40 `8de5214c`: instead of a CLOSE). Every
+    /// SEND still under way is counted lost; returns how many. The chip's registers then hold
+    /// their reset values (socket buffers 2 KiB each, as `buf_kib` is set back to): the caller
+    /// sets the chip up again. How long the reset takes is not in the HIS.
+    pub fn soft_reset(&mut self) -> Result<u32, Error<S::Error>> {
+        // The reset first: a failed write resets nothing and counts nothing (fw-m2's nit on
+        // fb569f9d), and the caller says so.
+        self.write(bsb::COMMON, common::MR, &[0x80])?;
+        let mut n = 0;
+        for s in 0..SOCKETS as usize {
+            if core::mem::take(&mut self.pending[s]) {
+                self.lost[s] = self.lost[s].saturating_add(1);
+                n += 1;
+            }
+        }
+        self.buf_kib = [2; SOCKETS as usize];
+        Ok(n)
+    }
+
+    /// The address, netmask and gateway the chip holds (SIPR, SUBR, GAR), as [`Self::set_ip`]
+    /// takes them: to set them again after [`Self::soft_reset`].
+    pub fn ip_config(&mut self) -> Result<([u8; 4], [u8; 4], [u8; 4]), Error<S::Error>> {
+        let (mut ip, mut mask, mut gw) = ([0u8; 4], [0u8; 4], [0u8; 4]);
+        self.read(bsb::COMMON, common::SIPR, &mut ip)?;
+        self.read(bsb::COMMON, common::SUBR, &mut mask)?;
+        self.read(bsb::COMMON, common::GAR, &mut gw)?;
+        Ok((ip, mask, gw))
     }
 
     pub fn release(self) -> S {
@@ -338,8 +379,16 @@ impl<S: SpiDevice> Ch394<S> {
         self.write(bsb::sock_reg(n), sock::INTE, &[sock::IR_RECV])
     }
 
+    /// Close socket `n`, only once its last SEND has ended ([HIS] HIS 40, `8de5214c`: no CLOSE
+    /// before SEND_OK or TIMEOUT; a TIMEOUT is a lost datagram, counted in `lost`). One status
+    /// read: `Err(SendUnderWay)` while it has not, and the socket stays open. Every open closes
+    /// first through this, so a re-open waits too.
     pub fn udp_close(&mut self, n: u8) -> Result<(), Error<S::Error>> {
-        self.pending[n as usize] = false;
+        match self.poll_send(n, 1) {
+            Ok(true) | Err(Error::SendTimeout) => {}
+            Ok(false) => return Err(Error::SendUnderWay),
+            Err(e) => return Err(e),
+        }
         self.command(n, sock::CR_CLOSE)?;
         self.write(bsb::sock_reg(n), sock::IR, &[0xFF])
     }
@@ -426,6 +475,7 @@ impl<S: SpiDevice> Ch394<S> {
         self.write(bsb::sock_reg(0), sock::TX_WR, &wr.wrapping_add(frame.len() as u16).to_be_bytes())?;
         self.command(0, sock::CR_SEND)?;
         self.pending[0] = true;
+        self.sends[0] = self.sends[0].wrapping_add(1);
         Ok(())
     }
 
@@ -433,10 +483,25 @@ impl<S: SpiDevice> Ch394<S> {
     /// Wait, at most `send_wait_polls` status reads, for the end of the SEND under way on socket
     /// `n`. Ok(true): no send under way any more; Ok(false): still under way.
     fn finish_send(&mut self, n: u8) -> Result<bool, Error<S::Error>> {
+        self.poll_send(n, self.send_wait_polls.max(1))
+    }
+
+    /// Whether the last SEND on socket `n` has ended, from one status read (no wait): Ok(true)
+    /// when it has (or none was made), Ok(false) while it is under way (its ARP, or the datagram
+    /// still leaving), Err(SendTimeout) when it ended in a timeout (counted lost). `udp_send`
+    /// returns before its datagram leaves, and [HIS] HIS 40 (`8de5214c`) allows no CLOSE before
+    /// the end: a caller that is about to close checks this first ([`Self::udp_close`] refuses
+    /// anyway).
+    pub fn send_done(&mut self, n: u8) -> Result<bool, Error<S::Error>> {
+        self.poll_send(n, 1)
+    }
+
+    /// Wait for the end of the SEND under way on socket `n`, at most `polls` status reads.
+    fn poll_send(&mut self, n: u8, polls: u32) -> Result<bool, Error<S::Error>> {
         if !self.pending[n as usize] {
             return Ok(true);
         }
-        for _ in 0..self.send_wait_polls.max(1) {
+        for _ in 0..polls {
             let ir = self.read_u8(bsb::sock_reg(n), sock::IR)?;
             if ir & sock::IR_SENDOK != 0 {
                 self.write(bsb::sock_reg(n), sock::IR, &[sock::IR_SENDOK])?;
@@ -446,6 +511,8 @@ impl<S: SpiDevice> Ch394<S> {
             if ir & sock::IR_TIMEOUT != 0 {
                 self.write(bsb::sock_reg(n), sock::IR, &[sock::IR_TIMEOUT])?;
                 self.pending[n as usize] = false;
+                // [HIS] HIS 40 (`8de5214c`): a SEND ended by INT_TIMEOUT is a lost datagram.
+                self.lost[n as usize] = self.lost[n as usize].saturating_add(1);
                 return Err(Error::SendTimeout);
             }
         }
@@ -481,6 +548,7 @@ impl<S: SpiDevice> Ch394<S> {
         self.write(bsb::sock_reg(n), sock::TX_WR, &wr.wrapping_add(data.len() as u16).to_be_bytes())?;
         self.command(n, sock::CR_SEND)?;
         self.pending[n as usize] = true;
+        self.sends[n as usize] = self.sends[n as usize].wrapping_add(1);
         match previous {
             Err(Error::SendTimeout) => Err(Error::SendTimeout),
             _ => Ok(()),

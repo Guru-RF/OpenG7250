@@ -166,7 +166,9 @@ Each is sealed (`.bin`) and checked by `g7250-imgtool` as `app-a` or `app-b`. Bo
 checks of `out/` (ramfunc, faultmask, kept RAM, stack, DTCM, fault vectors, safe margin, size),
 and `check-no-test-text.py` refuses each as a product image (their texts are on the script's
 FORBID list). So no product check could take one for a release. The folder has its own `BUILD.txt`
-(the commit and the 0.7 file with its SHA-256) and `SHA256SUMS`. It holds no image with the boot
+(the commit and the 0.7 file with its SHA-256, and the line `measurement_build: true`, the
+emulator runner's sign of a measurement folder for T-A1-104 and T-A1-106) and `SHA256SUMS`. The
+build stops if that line is missing there, or if `out/BUILD.txt` carries it. It holds no image with the boot
 stage and no update package. `out/` and its `SHA256SUMS` are the same with or without the option,
 and a build without it removes an older `out-measurement/`. The host tests run in step 1 above.
 Compare `out-measurement/SHA256SUMS` with a second `--repro` builder, as for `out/`, and write the
@@ -201,3 +203,22 @@ over the running slot starts as that slot's image, and the record stays as it is
 Right after the first install (A1.8a item 9), with no boot record, the boot stage picks slot A.
 Writing the boot record by hand (route (a2)) is not done: the record is an entry of the store, the
 same store that holds the calibration set.
+
+## 5. The F1 test image (drill F1)
+
+`out/f1/g7250-f1.elf` is the minimal test image of [HIS] HIS 90 step 4. It is never a product image: it has no image header, no store, no slot, no network and no update path. It goes on a radio only by SWD at the drill F1, with ON8ST's go, and only after HIS 90 steps 1-3. It is written from 0x08020000 into sector 1 only, with no mass erase. Sector 0 is read back before and after.
+
+What it does, in order. `__pre_init` first sets the HIS 85 safe state within 20 us of the first instruction (PH9 high from reset is part of it). It then saves VTOR and PRIMASK as the vendor bootloader left them, turns interrupts off and sets VTOR to its own table. From there on no interrupt or fault runs vendor code. `main` reads the rest of what it reports before anything it reports is changed, then applies the whole safe state again, the TX path pins included, and sets up USART1 TX on PB6 for the report. It touches no other pin and writes no supply setting or flash. It reports on the debug console at 115200 8N1 (lines in `g7250_safety::f1`):
+- the banner with the revision;
+- `f1: start ...`: what the vendor bootloader left (F1-Q3, F1-Q4: PWR_CR3, RCC_CR/CFGR/CSR, the reset flags without clearing them, VTOR and PRIMASK as saved, CCR, NVIC_ISER, the IWDG);
+- `f1: counter at 0x...`, then `f1: alive n safe state held` once a second.
+
+During the safe state itself, the first part of `__pre_init`, VTOR and PRIMASK are still the vendor bootloader's: an NMI or a fault in those few microseconds runs vendor code. That is the cost of putting the safe state first.
+
+The time bounds of `check-safe-margin.py` rest on a premise: the CPU at 64 MHz at the first instruction (HSI, the reset clock). The boot stage and this image at 0x08020000 are entered from the vendor bootloader, whose clocks at the jump are not known ([HIS] HIS 10, F1-Q4). A slower core clock scales every bound, the 20 us of the safe state and of the fault path included. The checker prints this premise with its bounds:
+- the safe state alone;
+- for this image, the safe state with `__pre_init`'s tail (VTOR and PRIMASK saved, interrupts off, VTOR set), reported apart with no limit.
+
+The `f1: start` line's RCC_CR and RCC_CFGR give the clock at entry. Whether and how the radio day checks it against the premise is spec's step.
+
+The counter `G7250_F1_COUNTER` can be read over SWD at the address printed. The watchdog is only reloaded, never started. CHIPV (F2-Q2) is not read here: the pins of the network chip are not the test image's (HIS 90 step 4). The product image reports it at its first run after F1 (`net: CH394 answers, version register 0x..`).

@@ -710,7 +710,7 @@ impl Limits {
             // 3 UNKEY trips within 10 s: FAULT SWR_REPEATED (A3.5 "Entry").
             self.swr_trips.rotate_left(1);
             self.swr_trips[SWR_REPEAT_COUNT - 1] = Some(s.now_ms);
-            if self.swr_trips.iter().all(|t| t.is_some_and(|t| s.now_ms - t < SWR_REPEAT_MS)) {
+            if self.swr_trips.iter().all(|t| t.is_some_and(|t| s.now_ms.saturating_sub(t) < SWR_REPEAT_MS)) {
                 o.fault(crate::fault::code::SWR_REPEATED);
                 self.swr_trips = [None; SWR_REPEAT_COUNT];
             }
@@ -847,6 +847,12 @@ mod tests {
         assert_eq!(l.step(&bad(5_000)).fault, None);
         assert_eq!(l.step(&bad(10_000)).fault, None, "the first is 10 s old: out of the window");
         assert_eq!(l.step(&bad(14_000)).fault, Some(crate::fault::code::SWR_REPEATED), "5, 10 and 14 s");
+        // Time stepping back (a sample older than an earlier trip; T-A1-85's panic): no panic,
+        // the trips count as within the window (the stricter reading).
+        let mut l = swr_only();
+        assert_eq!(l.step(&bad(20_000)).fault, None);
+        assert_eq!(l.step(&bad(19_000)).fault, None);
+        assert_eq!(l.step(&bad(18_000)).fault, Some(crate::fault::code::SWR_REPEATED), "now < then: within 10 s");
     }
 
     const TEMP: TempLimits = TempLimits { t_mc: [60_000, 70_000, 80_000, 90_000], hyst_mc: 5_000, p_temp_mw: 30_000 };

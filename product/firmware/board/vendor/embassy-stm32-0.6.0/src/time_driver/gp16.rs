@@ -21,6 +21,10 @@ use crate::rcc::{self, SealedRccPeripheral};
 use crate::rtc::Rtc;
 use crate::timer::{CoreInstance, GeneralInstance1Channel};
 
+// G7250 PATCH (late-interrupt): the count at a late interrupt (vendor/README.md).
+#[path = "g7250_late.rs"]
+mod g7250_late;
+
 // NOTE regarding ALARM_COUNT:
 //
 // As of 2023-12-04, this driver is implemented using CC1 as the halfway rollover interrupt, and any
@@ -165,7 +169,15 @@ impl RtcDriver {
         let r = regs_gp16();
 
         critical_section::with(|cs| {
-            let sr = r.sr().read();
+            // G7250 PATCH (late-interrupt): the flags with the counter's half, read with no
+            // boundary in between (vendor/README.md).
+            let (sr, upper) = loop {
+                let c = r.cnt().read().cnt();
+                let sr = r.sr().read();
+                if (r.cnt().read().cnt() ^ c) & 0x8000 == 0 {
+                    break (sr, c & 0x8000 != 0);
+                }
+            };
             let dier = r.dier().read();
 
             // Clear all interrupt flags. Bits in SR are "write 0 to clear", so write the bitwise NOT.
@@ -173,13 +185,10 @@ impl RtcDriver {
             // miss interrupts.
             r.sr().write_value(regs::SrGp16(!sr.0));
 
-            // Overflow
-            if sr.uif() {
-                self.next_period();
-            }
-
-            // Half overflow
-            if sr.ccif(0) {
+            // Overflow and half overflow; with both, the parity from the counter's half
+            // (G7250 PATCH (late-interrupt), `g7250_late.rs`).
+            let p = self.period.load(Ordering::Relaxed);
+            for _ in 0..g7250_late::half_periods(p, sr.uif(), sr.ccif(0), upper) {
                 self.next_period();
             }
 

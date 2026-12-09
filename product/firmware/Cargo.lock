@@ -130,6 +130,7 @@ version = "0.1.0"
 dependencies = [
  "g7250-layout",
  "g7250-proto",
+ "g7250-safety",
 ]
 
 [[package]]

@@ -5,6 +5,8 @@
 #   out/g7250-app-a.elf     application linked for slot A, 0x08040000 (with symbols)
 #   out/g7250-app-b.elf     application linked for slot B, 0x08080000 (with symbols)
 #   out/g7250.elf           boot stage + slot A in one file, for a single-file loader (0034)
+#   out/g7250-first-install.bin  boot stage, 0xFF to 0x08040000, slot A: the first install's flat
+#                           file (0028 Decision 1); not proven on the radio (an F1 question)
 #   out/*.bin               flat sealed images; out/SHA256SUMS
 #   out/size.txt            flash and RAM per image against the budget (board/check-size.py)
 #   out/BUILD.txt           how this image was built and how to rebuild it bit for bit
@@ -136,6 +138,13 @@ $tool check boot "$out/g7250-boot.elf"
 $tool check app-a "$out/g7250-app-a.elf"
 $tool check app-b "$out/g7250-app-b.elf"
 $tool merge "$out/g7250.elf" "$out/g7250-boot.elf" "$out/g7250-app-a.elf"
+# The first-install file (0028 Decision 1): boot stage from 0x08020000, 0xFF to 0x08040000,
+# then slot A, in the factory image's layout ([HIS] HIS 15). Not proven on the radio: whether the
+# vendor path takes this form is an F1 question. On no radio without ON8ST's go at the first
+# install (BUILD.txt says so).
+$tool first-install "$out/g7250-first-install.bin" "$out/g7250-boot.bin" "$out/g7250-app-a.bin"
+# The tool refuses a test or measurement image; the product image check runs on the file too.
+python3 board/check-no-test-text.py "$out/g7250-first-install.bin"
 # Update packages, one per slot (A1.8; 0043): Table M-4 header, then the sealed image.
 # Named g7250-<version>-slot-<a|b>.g7pk (0071); out/ starts empty, so no earlier one is left.
 $tool package app-a "$out/g7250-app-a.bin" "$out"
@@ -160,6 +169,17 @@ sh board/check-ramfunc.sh "$out/test/g7250-app-a-fill.elf"
 $tool seal app-a "$out/test/g7250-app-a-fill.elf"
 $tool merge "$out/test/g7250-fill.elf" "$out/g7250-boot.elf" "$out/test/g7250-app-a-fill.elf"
 python3 board/check-no-test-text.py "$out/g7250-app-a.elf" --expect "$out/test/g7250-app-a-fill.elf"
+
+echo "== F1 test image (HIS 90 step 4; never a product image; on no radio without ON8ST's go at F1)"
+# Built on its own (target/f1): its cortex-m-rt has no set-vtor, and building it with the other
+# members would unify that feature in (board/f1/Cargo.toml). Programmed by SWD from 0x08020000,
+# sector 1 only; never sealed, merged or packaged.
+(cd board && cargo build --release -p g7250-f1 --target-dir target/f1)
+mkdir -p "$out/f1"
+cp board/target/f1/thumbv7em-none-eabihf/release/g7250-f1 "$out/f1/g7250-f1.elf"
+python3 board/check-kept-ram.py "$out/f1/g7250-f1.elf"
+python3 board/check-fault-vectors.py "$out/f1/g7250-f1.elf"
+python3 board/check-safe-margin.py --reset "$out/f1/g7250-f1.elf" --fault "$out/f1/g7250-f1.elf"
 
 echo "== check build: the measurement build (0105; never a release, nothing of it in out/)"
 (cd board && cargo build --release -p g7250-app --features measurement --target-dir target/measurement)
@@ -196,6 +216,20 @@ if [ "$G7250_MEASUREMENT_IMAGE" = 1 ]; then
   done
   rm -f "$mout/no-test-text.txt"
   $tool seal app-a "$ma" --bin "$mout/g7250-app-a-measurement.bin"
+  # The first-install tool refuses the measurement image (fw-m2's F1 on ff7e8ac3): no first-install
+  # file is ever made from it.
+  if $tool first-install "$mout/first-install-refused.bin" "$out/g7250-boot.bin" "$mout/g7250-app-a-measurement.bin" > "$mout/first-install.txt" 2>&1; then
+    rm -f "$mout/first-install-refused.bin" "$mout/first-install.txt"
+    echo "$mout: g7250-imgtool first-install takes the measurement image" >&2
+    exit 1
+  fi
+  if ! grep -q "not a release image" "$mout/first-install.txt"; then
+    cat "$mout/first-install.txt" >&2
+    echo "$mout: first-install refused the measurement image for another reason than its marks" >&2
+    exit 1
+  fi
+  rm -f "$mout/first-install.txt"
+  echo "first-install: the measurement image is refused, as expected"
   $tool seal app-b "$mb" --bin "$mout/g7250-app-b-measurement.bin"
   $tool check app-a "$ma"
   $tool check app-b "$mb"
@@ -207,6 +241,9 @@ if [ "$G7250_MEASUREMENT_IMAGE" = 1 ]; then
     echo "G7250 MEASUREMENT images (0105, 0123): never a release. Flash over SWD the one for the running slot"
     echo "(IDENTIFY tag 23), its range only, never the boot stage or the store; never installed as an"
     echo "update (spec checklist 4.5, route (a1); docs/radio-day-build.md section 4)"
+    # The marker the emulator's runner looks for (T-A1-104, T-A1-106): this folder holds the
+    # measurement image. Never in out/BUILD.txt (checked below, both ways).
+    echo "measurement_build: true"
     echo "revision:  $G7250_REV"
     echo "built in:  $here"
     echo "repro:     $(if [ "${G7250_REPRO:-0}" = 1 ]; then echo "yes (build.sh --repro --measurement-image)"; else echo "no (built where the tree was; another path gives other sums)"; fi)"
@@ -221,6 +258,10 @@ if [ "$G7250_MEASUREMENT_IMAGE" = 1 ]; then
       echo "0.7 file:  none (no RF-path values built in: no relays, every key refused)"
     fi
   } > "$mout/BUILD.txt"
+  if ! grep -qx "measurement_build: true" "$mout/BUILD.txt"; then
+    echo "$mout/BUILD.txt: no measurement_build marker" >&2
+    exit 1
+  fi
   (cd "$mout" && shasum -a 256 BUILD.txt size.txt g7250-boot.elf g7250-app-a-measurement.elf g7250-app-a-measurement.bin g7250-app-b-measurement.elf g7250-app-b-measurement.bin > SHA256SUMS)
 fi
 
@@ -229,7 +270,7 @@ echo "== flash and RAM per image against the budget"
 cat "$out/size.txt"
 
 echo "== no test-build text in a product image"
-for f in "$out/g7250.elf" "$out/g7250-boot.bin" "$out/g7250-app-a.bin" "$out/g7250-app-b.bin" "$out"/*.g7pk; do
+for f in "$out/g7250.elf" "$out/g7250-first-install.bin" "$out/g7250-boot.bin" "$out/g7250-app-a.bin" "$out/g7250-app-b.bin" "$out"/*.g7pk; do
   if grep -a -q "app: TEST" "$f"; then
     echo "$f: holds test-build text (app: TEST)" >&2
     exit 1
@@ -267,8 +308,18 @@ G7250_PKG_DIR="$out" cargo test --quiet -p g7250-update --test built_packages
   echo "To rebuild and compare: check out $G7250_REV, run product/firmware/build.sh --repro on a clean"
   echo "tree, and compare out/SHA256SUMS with this folder's. A --repro build of the same commit"
   echo "gives the same sums on any builder (README \"Build\")."
+  echo
+  echo "g7250-first-install.bin: the boot stage from 0x08020000, 0xFF to 0x08040000, then slot A"
+  echo "(0028 Decision 1, the first install through the vendor path). NOT PROVEN ON THE RADIO: whether"
+  echo "the vendor path takes this form is an F1 question. It goes on no radio without ON8ST's go at"
+  echo "the first install. For the emulator and the bench."
 } > "$out/BUILD.txt"
-(cd "$out" && shasum -a 256 BUILD.txt size.txt g7250.elf g7250-boot.elf g7250-app-a.elf g7250-app-b.elf ./*.bin ./*.g7pk g7250-store-map.txt test/g7250-app-a-compact.elf test/g7250-app-a-fill.elf test/g7250-compact.elf test/g7250-fill.elf test/*.pkg > SHA256SUMS)
+# A release folder never carries the measurement marker (T-A1-104, T-A1-106; out-measurement/ does).
+if grep -q "measurement_build" "$out/BUILD.txt"; then
+  echo "$out/BUILD.txt: carries the measurement marker" >&2
+  exit 1
+fi
+(cd "$out" && shasum -a 256 BUILD.txt size.txt g7250.elf g7250-boot.elf g7250-app-a.elf g7250-app-b.elf ./*.bin ./*.g7pk g7250-store-map.txt test/g7250-app-a-compact.elf test/g7250-app-a-fill.elf test/g7250-compact.elf test/g7250-fill.elf test/*.pkg f1/g7250-f1.elf > SHA256SUMS)
 echo "== out/ holds exactly what SHA256SUMS lists"
 listed=$(cd "$out" && awk '{print $2}' SHA256SUMS | sed 's#^\./##' | sort)
 present=$(cd "$out" && find . -type f ! -name SHA256SUMS | sed 's#^\./##' | sort)
