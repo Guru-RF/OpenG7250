@@ -345,6 +345,75 @@ def renode_extra():
     return cmds
 
 
+def elf_functions(path):
+    """{name: address} of the FUNC symbols in an ELF32's .symtab (plain parse, no toolchain); Thumb bit cleared."""
+    d = open(path, "rb").read()
+    if d[:4] != b"\x7fELF" or d[4] != 1:
+        raise ValueError("not an ELF32 file: %s" % path)
+    shoff, = struct.unpack_from("<I", d, 0x20)
+    shentsize, shnum = struct.unpack_from("<HH", d, 0x2E)
+    secs = [struct.unpack_from("<IIIIIIIIII", d, shoff + i * shentsize) for i in range(shnum)]
+    out = {}
+    for s in secs:
+        if s[1] != 2:                     # SHT_SYMTAB
+            continue
+        stroff = secs[s[6]][4]            # sh_link: its string table
+        for k in range(s[5] // 16):
+            name, value, size, info = struct.unpack_from("<IIIB", d, s[4] + 16 * k)
+            if info & 0xF != 2 or not value:  # STT_FUNC with an address
+                continue
+            end = d.index(b"\0", stroff + name)
+            out[d[stroff + name:end].decode("latin-1")] = value & ~1
+    return out
+
+
+def symbol_matches(want, funcs):
+    """The symbols of funcs that are want: the name itself, or want's path ('a::b::c', or a plain name) as a Rust
+    mangled name: legacy '_ZN1a1b1c17h<hash>E', or v0 '_R...' ending in the path's last identifiers ('1a1b1c'; v0
+    puts the crate hash before them, so the crate's own name ends the match too)."""
+    if want in funcs:
+        return [want]
+    s = "".join("%d%s" % (len(p), p) for p in want.split("::"))
+    return sorted(n for n in funcs if (n.startswith("_ZN" + s + "17h") or (n.startswith("_R") and n.endswith(s))))
+
+
+def break_lines(elf, out):
+    """G7250_BREAK_SYMBOLS (2026-12-09, fw's T-A1-85 panic): diagnostics only, never a counted run. Function names,
+    ','-separated: a symbol or a Rust path (rust_begin_unwind, g7250_board::stop::stop; legacy or v0
+    mangling, symbol_matches), found in G7250_BREAK_ELF (default the booted ELF). At each entry (at most 8 hits per symbol named, all
+    starts together) the hook appends to break-hits.txt in the emulator start's folder (the test's own for an own-boot
+    test, else the list's): the symbol, pc, lr, sp, r0-r3, the executed instructions,
+    and the 256 words from sp up (for a stack walk offline). The hook reads registers and memory only."""
+    v = os.environ.get("G7250_BREAK_SYMBOLS", "").strip()
+    if not v:
+        return []
+    funcs = elf_functions(os.environ.get("G7250_BREAK_ELF") or elf)
+    hits = os.path.join(out, "break-hits.txt")
+    hook = os.path.join(out, "break-hook.py")
+    lines = []
+    for want in [w.strip() for w in v.split(",") if w.strip()]:
+        m = symbol_matches(want, funcs)
+        if len(m) != 1:
+            raise ValueError("G7250_BREAK_SYMBOLS: %s found %d times in the ELF (%s)" % (want, len(m), ", ".join(m[:4])))
+        lines.append("cpu AddHook 0x%08X \"NAME='%s'; exec(open('%s').read())\"" % (funcs[m[0]], want, hook))
+    with open(hook, "w") as f:
+        f.write("try:\n"
+                "    import os\n"
+                "    _p = %r\n"
+                "    _n = len([l for l in open(_p)]) if os.path.exists(_p) else 0\n"
+                "    if _n < 8 * 2 * %d:\n"
+                "        _r = lambda i: int(self.GetRegisterUnsafe(i).RawValue)\n"
+                "        _sp = _r(13)\n"
+                "        _f = open(_p, 'a')\n"
+                "        _f.write('hit %%s pc=0x%%08x lr=0x%%08x sp=0x%%08x r0=0x%%08x r1=0x%%08x r2=0x%%08x r3=0x%%08x insns=%%d\\n' %% "
+                "(NAME, _r(15), _r(14), _sp, _r(0), _r(1), _r(2), _r(3), int(self.ExecutedInstructions)))\n"
+                "        _f.write('stack ' + ' '.join('%%08x' %% int(self.Bus.ReadDoubleWord(_sp + 4 * i)) for i in range(256)) + '\\n')\n"
+                "        _f.close()\n"
+                "except Exception as _e:\n"
+                "    open(%r, 'a').write('hook error %%s\\n' %% _e)\n" % (hits, len(lines), hits))
+    return lines
+
+
 def build_product_resc(elf, out, console, log, ch_port, agent_port, boot="standin", flash_image=None, pwr_cr3=None,
                        flash_erase_us=0, flash_preload=(), boot_forces=(), boot_lines=(), fault_stub=False):
     """A product boot for a g7250-testlist run: the generic models, the CH394
@@ -414,7 +483,7 @@ def build_product_resc(elf, out, console, log, ch_port, agent_port, boot="standi
         'sysbus.watchdog PowerOnBoot',
         'sysbus.spi1.agent ArmBootHook',
     ] + (['sysbus.spi6.ch394 RenegotiationUs %d' % int(os.environ["G7250_LINK_RENEG_US"])]
-         if os.environ.get("G7250_LINK_RENEG_US") else []) + time_scale_lines() + renode_extra() + (['sysbus LogPeripheralAccess sysbus.flashController true', 'logLevel 0 sysbus.flashController']
+         if os.environ.get("G7250_LINK_RENEG_US") else []) + time_scale_lines() + renode_extra() + break_lines(elf, out) + (['sysbus LogPeripheralAccess sysbus.flashController true', 'logLevel 0 sysbus.flashController']
          if os.environ.get("G7250_LOG_FLASHCTRL") == "1" else []) + (['sysbus LogAllPeripheralsAccess true', 'logLevel 0'] if os.environ.get("G7250_LOG_ALL") == "1" else []) + (['emulation SetGlobalAdvanceImmediately true'] if os.environ.get("G7250_ADVANCE_IMMEDIATELY") == "1" else []) + [
         'start',
     ]

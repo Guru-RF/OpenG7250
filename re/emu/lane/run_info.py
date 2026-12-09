@@ -97,6 +97,10 @@ def main(a):
         "build_pwr2": {"1": True, "0": False}.get(os.environ.get("G7250_BUILD_PWR2", "")),
         # G7250_RENODE_EXTRA (2026-12-01, the speed study): Renode settings beside the defaults; never a counted run
         "renode_extra": [c.strip() for c in os.environ.get("G7250_RENODE_EXTRA", "").split(";") if c.strip()] or None,
+        # G7250_BREAK_SYMBOLS (2026-12-09, fw's T-A1-85 panic): entry hooks that dump registers and stack; never a counted run
+        "break_symbols": [c.strip() for c in os.environ.get("G7250_BREAK_SYMBOLS", "").split(",") if c.strip()] or None,
+        # G7250_KEEP_ANSWERS (2026-12-09, tb's T-A3-13): fixtures whose whole answers the fixture log keeps; diagnostics
+        "keep_answers": [c.strip() for c in os.environ.get("G7250_KEEP_ANSWERS", "").split(",") if c.strip()] or None,
         # G7250_TIME_SCALE (2026-12-02, the pacer): radio seconds per host second above 1; never a counted run
         "time_scale": float(os.environ["G7250_TIME_SCALE"]) if os.environ.get("G7250_TIME_SCALE", "").strip() not in ("", "1", "1.0") else None,
         "lane": {"gate": os.environ.get("G7250_LANE_GATE"), "port_base": os.environ.get("G7250_LANE_PORT_BASE") or "search",
@@ -125,6 +129,8 @@ def line(i):
         ", MODEL.PROPOSED %d decisions: an uncounted trial" % len(i["model_proposed"]) if i.get("model_proposed") else "") + (
         ", build_pwr2 %s" % ("true" if i["build_pwr2"] else "false") if i.get("build_pwr2") is not None else "") + (
         ", RENODE EXTRA %s: a speed study, not a counted run" % "; ".join(i["renode_extra"]) if i.get("renode_extra") else "") + (
+        ", BREAK %s: diagnostics, not a counted run" % ", ".join(i["break_symbols"]) if i.get("break_symbols") else "") + (
+        ", KEEP ANSWERS %s: diagnostics" % ", ".join(i["keep_answers"]) if i.get("keep_answers") else "") + (
         ", TIME SCALE %s: a speed study, not a counted run" % i["time_scale"] if i.get("time_scale") else "")
 
 

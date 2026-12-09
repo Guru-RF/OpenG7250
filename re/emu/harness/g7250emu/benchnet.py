@@ -1154,6 +1154,10 @@ class FixtureServer:
                     cr["cycle_waits"] = waits
                 if why:
                     cr["why"] = why
+                # G7250_KEEP_ANSWERS (2026-12-09, tb's T-A3-13): the whole answer of the named fixtures (','-separated,
+                # e.g. rf.log) kept in the call's entry; diagnostics, off by default
+                if req.get("op") in [x.strip() for x in os.environ.get("G7250_KEEP_ANSWERS", "").split(",") if x.strip()]:
+                    cr["answer"] = rep
                 self.fx_records.append(cr)
             except Exception as e:  # noqa: BLE001
                 # a handler that raised may have done part of its work: unknown, not false
