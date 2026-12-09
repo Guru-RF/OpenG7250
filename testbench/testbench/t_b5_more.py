@@ -12,6 +12,7 @@ from .core import Ctx, Skip, radio_wait, test
 from .p2 import (ARM_MAGIC, collect_for, none_for, PORT_DDC, PORT_DDC0, PORT_DISC, PORT_DUC, PORT_HP, PORT_REG, TX_ARM, TX_ARM_STATE,
                  WATCHDOG_STATE, Host, ddc0_offered, ddc_specific, duc_specific, general, high_priority, need_token,
                  parse_regs, value)
+from .p2 import DELIVERY_S, STOP_BOUND_S, TX_STATE, late_streams  # B5.4 "Bound on the stop" (0132)
 from .t_atu import read
 
 WATCHDOG_DISABLED, RUN_CLEARED, TAKEOVER = 3, 2, 4  # TX_ARM_STATE reject [15:8] / drop [23:16] (Table B8-3)
@@ -123,7 +124,9 @@ def t_b5_07(ctx: Ctx):
 
 @test("T-B5-08")
 def t_b5_08(ctx: Ctx):
-    """Clearing the run bit stops all streams, resets sequence counters and drops the arm with RUN_CLEARED."""
+    """Clearing the run bit stops all streams within the bound of B5.4 (no stream packet later than 100 ms after the
+    stop; 0132), resets sequence counters and drops the arm with RUN_CLEARED (B5.3, B5.4). The bound in radio time
+    (Host.recv) plus DELIVERY_S for the way to the host; the arm drop's push follows A3.9a and is not bound."""
     with Host(ctx.net) as h:
         armed = tx_unlocked(ctx, h)
         rx = ddc0_offered(ctx, h)
@@ -142,11 +145,12 @@ def t_b5_08(ctx: Ctx):
             ctx.part(f"DDC0 streaming before and its sequence numbers starting afresh after run again: {NO_DDC0}")
         h.drain(0.02)
         h.send(PORT_HP, high_priority(run=False))
-        pushes = sum((parse_regs(d) for _, d, _ in h.recv(0.2, PORT_REG)), [])
-        h.drain(0.05)
-        # stream packets only: a register packet (the owner's 1 s snapshot or a push on change, fw-m2) is no stream
-        none_for(ctx, h, "run cleared: no stream packet afterwards (DDC0, status; 0.3 s of radio time)", 0.3,
-                 keep=lambda g: g[0] != PORT_REG)
+        h.running = False
+        within = h.recv(STOP_BOUND_S + DELIVERY_S)
+        after = h.recv(0.3)
+        pushes = sum((parse_regs(d) for p, d, _ in within + after if p == PORT_REG), [])
+        ctx.eq(f"run cleared: no stream packet later than {STOP_BOUND_S * 1000:.0f} ms after the stop (B5.4, 0132), "
+               "for 300 ms", late_streams(after, exempt=(TX_ARM_STATE, TX_STATE))[:5], [])
         if armed:
             st = [v for a, v in pushes if a == TX_ARM_STATE]
             ctx.check("the arm dropped with RUN_CLEARED", bool(st) and st[-1] & 0xF == 0 and st[-1] >> 16 & 0xFF ==

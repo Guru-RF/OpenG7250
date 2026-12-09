@@ -595,6 +595,25 @@ def radio_pause(s: float):
         time.sleep(min(0.02, s - w) if w < s else 0.02)
 
 
+STOP_BOUND_S = 0.1  # B5.4 "Bound on the stop" (0132): no stream packet later than 100 ms after the stop is received
+DELIVERY_S = 0.01  # the way from the radio to the host's socket: a packet sent at the bound arrives up to this much later
+
+
+def late_streams(got, exempt: tuple = ()) -> list[tuple[int, int]]:
+    """(radio port, length) of the stream packets in a receive list (B5.4 "Bound on the stop", 0132): DDC0,
+    wideband, microphone, High Priority status and the register pushes to the owner. Not streams: discovery replies
+    (1024) and the management channel (7251); a register packet whose every pair is a register in `exempt` (the unkey
+    and the arm drop follow A3.9a, not the bound)."""
+    out = []
+    for p, d, _ in got:
+        if p in (PORT_DISC, PORT_MGMT):
+            continue
+        if p == PORT_REG and exempt and all(a in exempt for a, _ in parse_regs(d)):
+            continue
+        out.append((p, len(d)))
+    return out
+
+
 def none_for(ctx, h: "Host", name: str, radio_s: float, port: int | None = None, keep=None) -> bool:
     """The negative check "nothing from the radio at h" (from radio port `port`, or any) held for radio_s of radio
     time: core.judge_silent, so a slow emulator stretches the host wait by the emulated-to-wall ratio. `keep`:

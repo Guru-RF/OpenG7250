@@ -9,13 +9,14 @@ from __future__ import annotations
 import time
 
 from .core import Ctx, test
-from .p2 import (PORT_DDC, PORT_DDC0, PORT_HP, PORT_REG, STREAM_STATUS, Host, ddc_specific, high_priority, need_ddc0,
-                 need_record, value)
+from .p2 import (DELIVERY_S, PORT_DDC, PORT_DDC0, PORT_HP, STOP_BOUND_S, STREAM_STATUS, TX_ARM_STATE, TX_STATE, Host,
+                 ddc_specific, high_priority, late_streams, need_ddc0, need_record, value)
 
 DDC_RATES = 0x10  # record ddc_rates: bit 0 48, bit 1 96, bit 2 192, bit 3 384 ksps (B4.8)
 RATE_BIT = {48: 0, 96: 1, 192: 2, 384: 3}
 SAMPLES = 238  # I&Q samples per DDC0 packet (B6.4)
-STOP_GRACE_S, QUIET_S = 0.25, 0.3  # as T-B5-08: packets already on their way, then a quiet window
+QUIET_S = 0.3  # after the bound of the stop (p2.STOP_BOUND_S, 0132) a quiet window this long
+STANDBY_S = 1.1  # B5.6: in standby no later than 1100 ms after the owner's last C&C packet
 
 # Table B6-2 rows marked ignored (byte, mask); bytes 4 (accepted) and 17 = 0, 18-19, 22 (honoured) are left alone
 rng = lambda a, b: [(i, 0xFF) for i in range(a, b + 1)]
@@ -59,11 +60,22 @@ def steady(h: Host, secs: float = 0.5) -> list[tuple[int, float]]:
     return ddc0(h.recv_alive(secs, PORT_DDC0))
 
 
+def quiet_after(ctx, h: Host, label: str) -> None:
+    """Past the bound (STOP_BOUND_S, plus DELIVERY_S for the way to the host), no stream packet for QUIET_S."""
+    after = late_streams(h.recv(QUIET_S), exempt=(TX_ARM_STATE, TX_STATE))
+    ctx.eq(f"{label}: no stream packet later than {STOP_BOUND_S * 1000:.0f} ms (B5.4 'Bound on the stop', 0132), "
+           f"for {QUIET_S * 1000:.0f} ms", after[:5], [])
+
+
 @test("T-B6-14")
 def t_b6_14(ctx: Ctx):
-    """Clearing the run bit stops all streams (B5.4, B6): DDC0 and status running before; after the stop packet no
-    stream packet once STOP_GRACE_S has passed, for QUIET_S. The spec names no stop time: the time from the stop to the
-    last DDC0 packet is noted, not judged (a spec question)."""
+    """Clearing the run bit stops all streams: no packet of DDC0, wideband, microphone, High Priority status or
+    register pushes to the owner later than 100 ms after the stop is received; discovery and management still
+    answered; the same after the watchdog's standby begins (B5.4 "Bound on the stop", B5.6, B6; 0132). Times in radio
+    time (Host.recv), plus DELIVERY_S for the way to the host; the time from the stop to the last stream packet is
+    noted. The standby begins by 1100 ms after the last C&C packet (B5.6): the bound counts from there. The unkey and
+    the arm drop (TX_STATE, TX_ARM_STATE pushes) follow A3.9a and are not bound."""
+    from .mgmt import Mgmt, req_retransmit
     with Host(ctx.net) as h:
         need_ddc0(ctx, h)
         h.start()
@@ -74,12 +86,22 @@ def t_b6_14(ctx: Ctx):
         t0 = time.monotonic()
         h.send(PORT_HP, high_priority(run=False))
         h.running = False
-        tail = h.recv(STOP_GRACE_S)
+        tail = h.recv(STOP_BOUND_S + DELIVERY_S)
         last = max((t for p, _, t in tail if p in (PORT_DDC0, PORT_DDC)), default=t0)
         ctx.notes.append(f"last stream packet {(last - t0) * 1000:.1f} ms after the stop packet (host clock)")
-        after = [(p, len(d)) for p, d, _ in h.recv(QUIET_S) if p != PORT_REG]
-        ctx.eq(f"run cleared: no stream packet after {STOP_GRACE_S * 1000:.0f} ms, for {QUIET_S * 1000:.0f} ms",
-               after[:5], [])
+        quiet_after(ctx, h, "run cleared")
+        ctx.check("run cleared: discovery still answered", bool(h.discover()), "no reply")
+        with Mgmt(ctx.net) as c:
+            r = req_retransmit(c, "IDENTIFY")
+        ctx.eq("run cleared: the management channel still answers (IDENTIFY 0)", r["status"] if r else None, 0)
+        h.start()
+        got = h.recv_alive(0.3)
+        ctx.check("again streaming: DDC0", bool(ddc0(got)), f"{len(ddc0(got))} DDC0 packets")
+        h.keepalive(**getattr(h, "hp_kw", {}))  # the last C&C packet: the standby begins by STANDBY_S after it
+        h.running = False
+        h.recv(STANDBY_S + STOP_BOUND_S + DELIVERY_S)
+        quiet_after(ctx, h, "the watchdog's standby")
+        ctx.check("the watchdog's standby: discovery still answered", bool(h.discover()), "no reply")
 
 
 @test("T-B6-15")
