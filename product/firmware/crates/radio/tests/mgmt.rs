@@ -2795,6 +2795,60 @@ fn reply_caps_count_replies_sent_and_each_drop_once_t_a1_42() {
 }
 
 #[test]
+fn while_link_local_a_routable_source_gets_the_identify_total_not_the_outside_cap_0111_t_a1_42() {
+    // 0111 item 3 (A1.10): while the radio uses a link-local address every source counts as
+    // inside its own subnet, so the cap of 10 per second outside the subnet does not apply; the
+    // IDENTIFY total of 50 per second and the 20 per second per source do. Emu's T-A1-42 burst
+    // on c6aaa53c: 20 sources 10.99.0.20:33200-33219, two IDENTIFY each within 26 ms.
+    let burst = |w: &mut World, s: &mut Server| {
+        let mut sent = 0;
+        for round in 0..2u32 {
+            for i in 0..20u16 {
+                let t = 17_450 + round as u64 * 25 + i as u64 / 10;
+                sent += w.call(s, ([10, 99, 0, 20], 33_200 + i), &req(51_230 + round * 100 + i as u32, Command::Identify, &[]), t).is_some() as usize;
+            }
+        }
+        sent
+    };
+    // Link-local: no outside cap. The per-source table holds 16 sources (A1.10; a source with no
+    // free place is dropped as over its limit, spec's answer on T-A1-42 (c)): 16 answered per
+    // round, the other 4 sources never (emu's run: 4 sources with no reply), mg_rate_drop.
+    let mut s = Server::new();
+    let mut w = World::new();
+    w.own = [169, 254, 7, 9];
+    s.network_up(0);
+    assert_eq!(burst(&mut w, &mut s), 32, "link-local: no outside cap, 16 sources with a place");
+    assert_eq!((s.stats.mgmt_dropped_cap, s.stats.mgmt_dropped_rate), (0, 8));
+    // Two more rounds in the same second: the IDENTIFY total stops at 50 (32 + 16 + 2), the
+    // rest of the 16 in mg_cap_drop, the 4 without a place again in mg_rate_drop.
+    let mut more = 0;
+    for round in 0..2u32 {
+        for i in 0..20u16 {
+            let id = 60_000 + round * 100 + i as u32;
+            more += w.call(&mut s, ([10, 99, 0, 20], 33_200 + i), &req(id, Command::Identify, &[]), 17_600 + round as u64 * 20 + i as u64).is_some() as usize;
+        }
+    }
+    assert_eq!((more, s.stats.mgmt_dropped_cap, s.stats.mgmt_dropped_rate), (18, 14, 16), "the IDENTIFY total of 50 per second");
+    // One second after the first replies the window has passed: answered again.
+    assert!(w.call(&mut s, ([10, 99, 0, 20], 33_200), &req(61_000, Command::Identify, &[]), 18_451).is_some());
+    // A per-source limit still holds: one source, 25 IDENTIFY within one second, 20 answered.
+    let mut s = Server::new();
+    s.network_up(0);
+    let mut one = 0;
+    for k in 0..25u32 {
+        one += w.call(&mut s, ([10, 99, 0, 20], 33_250), &req(70_000 + k, Command::Identify, &[]), 30_000 + k as u64 * 10).is_some() as usize;
+    }
+    assert_eq!((one, s.stats.mgmt_dropped_rate), (20, 5), "20 per second per source");
+    // The same burst with a static address in another subnet (0111 item 2): the outside cap,
+    // 10 of the 40 answered, 30 in mg_cap_drop.
+    let mut s = Server::new();
+    let mut w = World::new();
+    s.network_up(0);
+    assert_eq!(burst(&mut w, &mut s), 10, "static address: the cap of 10 per second outside");
+    assert_eq!(s.stats.mgmt_dropped_cap, 30);
+}
+
+#[test]
 fn an_icmp_port_unreachable_for_the_owner_s_port_is_counted_and_logged_once_and_the_session_stays_t_b11_09() {
     // T-B11-09 (B11.9, B11.10; 0020 §28): with the hardware timer disabled and the owner gone,
     // the session stays until a takeover; an ICMP port unreachable for the owner's port is
