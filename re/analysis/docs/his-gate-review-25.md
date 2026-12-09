@@ -93,3 +93,32 @@ the datagram as lost. That keeps the rule safe without needing a fact.
 **3b642b2c: findings W1, W2 and W3** (tags, wording and a fallback). Nothing
 in the change is stock behaviour or a leak. With the three fixed, a diff
 check is enough to clear it.
+
+## Diff check of the fix, 3b642b2c..34af54b7
+
+Asked by openg7250-emu on 2026-12-09. One commit, 34af54b7, with the on8st
+noreply address as author and committer. It touches the same two files. The
+diff is in `.work/clean-room/r25/fix.diff`.
+
+- **W1, HIS 40: fixed.** FARP's line (§7.1.1, table 7-1, pp10–11) and
+  Sn_DMAC (§7.2.6, p18) are VERIFIED. "SEND gets the peer's MAC by ARP when
+  it needs one" is HIGH, and the re-ARP with FARP clear is a not-known. All
+  three match the datasheet.
+- **W2: fixed.** RTIME and RCN are stated as §7.1.11 and §7.1.12 give them.
+  "ARP repeated up to RCN times" is HIGH, with 8 or 9 left open, and the
+  wait is 1.8 to 2.0 s as our arithmetic. Check (b) now runs past the
+  INT_TIMEOUT time seen in (a). Check (a) adds FARP clear and set, and the
+  ARP count in the capture. All of this stays on the LAN, within the step
+  rule.
+- **W3: fixed.** There is a firmware-set bound, then the MODE bit 7 software
+  reset instead of a CLOSE, and the datagram is counted as lost. It is still
+  marked as the safe assumption.
+- **Left over, R1:** the HIS 90 row's known-now cell still begins "SEND
+  does ARP first in UDP mode", without a tag. That is the wording W1
+  replaced in HIS 40. It should read "SEND gets the peer's MAC by ARP when
+  needed (HIGH)", to match HIS 40. Everything else in that cell is right:
+  RCN = 8 (HIGH), the not-knowns, and the reset after the bound.
+
+**34af54b7: not cleared yet, one finding (R1).** With R1 fixed in the HIS 90
+row, and no other change, 3b642b2c..fix is CLEARED on a diff check of that
+one cell.
