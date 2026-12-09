@@ -54,6 +54,12 @@ if os.path.exists(elf):
         hook = open(os.path.join(d, "break-hook.py")).read()
         check("the hook reads only", "ReadDoubleWord" in hook and "Write" not in hook.replace("_f.write", "").replace(
             ").write", "") and "Pause" not in hook, hook)
+        check("the hook logs a clock line (virtual time, CYCCNT, core clock, timers)",
+              "cyccnt=" in hook and "0xE0001004" in hook.replace("3758100484", "0xE0001004") and "core_khz" in hook, hook)
+        os.environ["G7250_BREAK_SYMBOLS"] = "main,0x0802073B"
+        lines = product_run.break_lines(elf, d)
+        check("a raw address hooks there, Thumb bit dropped", len(lines) == 2 and lines[1].startswith(
+            "cpu AddHook 0x0802073A \"NAME='0x0802073B'"), lines)
         os.environ["G7250_BREAK_SYMBOLS"] = "no_such_function_here"
         try:
             product_run.break_lines(elf, d)

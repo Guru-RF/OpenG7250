@@ -380,10 +380,13 @@ def symbol_matches(want, funcs):
 def break_lines(elf, out):
     """G7250_BREAK_SYMBOLS (2026-12-09, fw's T-A1-85 panic): diagnostics only, never a counted run. Function names,
     ','-separated: a symbol or a Rust path (rust_begin_unwind, g7250_board::stop::stop; legacy or v0
-    mangling, symbol_matches), found in G7250_BREAK_ELF (default the booted ELF). At each entry (at most 8 hits per symbol named, all
-    starts together) the hook appends to break-hits.txt in the emulator start's folder (the test's own for an own-boot
-    test, else the list's): the symbol, pc, lr, sp, r0-r3, the executed instructions,
-    and the 256 words from sp up (for a stack walk offline). The hook reads registers and memory only."""
+    mangling, symbol_matches), or a raw address 0x... (Thumb bit dropped), found in G7250_BREAK_ELF (default the booted ELF). At each entry (at most G7250_BREAK_MAX hits per symbol named,
+    default 8, all starts together) the hook appends to break-hits.txt in the emulator start's folder (the test's own
+    for an own-boot test, else the list's): the symbol, pc, lr, sp, r0-r3, the executed instructions; a 'clock' line
+    (2026-12-09, fw's time-base question): the machine's virtual time in us, DWT CYCCNT, the clock model's core and
+    APB1 timer clocks in kHz, and the CNT of the general and basic timers (TIM1-8, 12-17; name=value, 'x' where the
+    read fails); and the G7250_BREAK_STACK words from sp up (default 256; for a stack walk offline). The hook reads
+    registers and memory only."""
     v = os.environ.get("G7250_BREAK_SYMBOLS", "").strip()
     if not v:
         return []
@@ -392,25 +395,46 @@ def break_lines(elf, out):
     hook = os.path.join(out, "break-hook.py")
     lines = []
     for want in [w.strip() for w in v.split(",") if w.strip()]:
+        if re.fullmatch(r"0x[0-9A-Fa-f]{1,8}", want):   # a raw address (e.g. a return address from an earlier hit)
+            lines.append("cpu AddHook 0x%08X \"NAME='%s'; exec(open('%s').read())\"" % (int(want, 16) & ~1, want, hook))
+            continue
         m = symbol_matches(want, funcs)
         if len(m) != 1:
             raise ValueError("G7250_BREAK_SYMBOLS: %s found %d times in the ELF (%s)" % (want, len(m), ", ".join(m[:4])))
         lines.append("cpu AddHook 0x%08X \"NAME='%s'; exec(open('%s').read())\"" % (funcs[m[0]], want, hook))
+    nmax = int(os.environ.get("G7250_BREAK_MAX") or 8)
+    nstack = int(os.environ.get("G7250_BREAK_STACK") or 256)
+    tims = [("TIM1", 0x40010000), ("TIM2", 0x40000000), ("TIM3", 0x40000400), ("TIM4", 0x40000800),
+            ("TIM5", 0x40000C00), ("TIM6", 0x40001000), ("TIM7", 0x40001400), ("TIM8", 0x40010400),
+            ("TIM12", 0x40001800), ("TIM13", 0x40001C00), ("TIM14", 0x40002000), ("TIM15", 0x40014000),
+            ("TIM16", 0x40014400), ("TIM17", 0x40014800)]
     with open(hook, "w") as f:
-        f.write("try:\n"
+        f.write("def _rd(a):\n"
+                "    try:\n"
+                "        return '%%d' %% int(self.Bus.ReadDoubleWord(a))\n"
+                "    except Exception:\n"
+                "        return 'x'\n"
+                "def _vt():\n"
+                "    try:\n"
+                "        return '%%.3f' %% self.Bus.Machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds\n"
+                "    except Exception:\n"
+                "        return 'x'\n"
+                "try:\n"
                 "    import os\n"
                 "    _p = %r\n"
                 "    _n = len([l for l in open(_p)]) if os.path.exists(_p) else 0\n"
-                "    if _n < 8 * 2 * %d:\n"
+                "    if _n < %d * 3 * %d:\n"
                 "        _r = lambda i: int(self.GetRegisterUnsafe(i).RawValue)\n"
                 "        _sp = _r(13)\n"
                 "        _f = open(_p, 'a')\n"
                 "        _f.write('hit %%s pc=0x%%08x lr=0x%%08x sp=0x%%08x r0=0x%%08x r1=0x%%08x r2=0x%%08x r3=0x%%08x insns=%%d\\n' %% "
                 "(NAME, _r(15), _r(14), _sp, _r(0), _r(1), _r(2), _r(3), int(self.ExecutedInstructions)))\n"
-                "        _f.write('stack ' + ' '.join('%%08x' %% int(self.Bus.ReadDoubleWord(_sp + 4 * i)) for i in range(256)) + '\\n')\n"
+                "        _f.write('clock vt_us=%%s cyccnt=%%s core_khz=%%s apb1_tim_khz=%%s %%s\\n' %% (_vt(), _rd(0xE0001004), _rd(0x5FFF0100), "
+                "_rd(0x5FFF0104), ' '.join('%%s=%%s' %% (n, _rd(a + 0x24)) for n, a in %r)))\n"
+                "        _f.write('stack ' + ' '.join('%%08x' %% int(self.Bus.ReadDoubleWord(_sp + 4 * i)) for i in range(%d)) + '\\n')\n"
                 "        _f.close()\n"
                 "except Exception as _e:\n"
-                "    open(%r, 'a').write('hook error %%s\\n' %% _e)\n" % (hits, len(lines), hits))
+                "    open(%r, 'a').write('hook error %%s\\n' %% _e)\n" % (hits, nmax, len(lines), tims, nstack, hits))
     return lines
 
 
