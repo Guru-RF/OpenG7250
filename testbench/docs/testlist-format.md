@@ -227,7 +227,7 @@ delivery is given in the last column; the reference model offers the ones marked
 | `hw.trace` | `hw.trace {action: "start", pins: [...]}`; `hw.trace {action: "stop"}` → `{count, dropped, file}` | the bench starts a trace at the beginning of every test, so latched observations count from the test start, and checks every event against HIS 85 | emulator first (raw events); model (start, and stop with zero events) |
 | `power.cycle` | `power.cycle {}` | token after power cycle, counters, T-B3-09, T-A3-38, L11 | emulator first; model |
 | `reset.wdt` | `reset.wdt {}` (processor watchdog reset) | A3.5 `WDT_RESET_AT_START`, T-A3-15, T-A3-38 | emulator first; model |
-| `ctrl.set` | `ctrl.set {state: "absent"\|"silent"}` | 0023 item 4, T-A1-57, T-A1-58 | emulator first |
+| `ctrl.set` | `ctrl.set {state: "absent"\|"silent"\|"present"}` (`present`, the put-back to the boot's state: emulator 14b0f772, 9 Dec 2026) | 0023 item 4, T-A1-57, T-A1-58 | emulator first |
 | `time.scale` | fixed 1.0 (flag); later `time.advance {s: n}` | 10 min update abandonment, 300 s window, 5 min TX time | fixed now; advance later |
 | `net.broadcast` | none (flag) | B3.2 limited and directed broadcast | emulator second |
 | `net.hosts` | none (flag: `hosts` has ≥ 2 in-subnet entries and 1 outside) | takeover, A1.10 S4, B11.15 | emulator second (network bridge); model (ports on one address) |

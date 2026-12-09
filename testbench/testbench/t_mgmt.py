@@ -705,10 +705,7 @@ def t_a1_57(ctx):
             ctx.eq(f"controller {state}: IDENTIFY tag 19 reports the controller state: 0 unknown (spec 2b56d15: HIS-17 open)",
                    None if st is None else st[:1], b"\x00")
     finally:
-        try:
-            ctx.fixture("ctrl.set", state="present")
-        except Exception as e:  # the format names absent and silent only: the put-back form asked of emu
-            ctx.notes.append(f"ctrl.set present (the put-back) answered {e}")
+        ctx.fixture("ctrl.set", state="present")  # the put-back (emu 14b0f772 accepts present)
 
 
 @test("T-A1-63")
