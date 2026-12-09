@@ -115,6 +115,10 @@ pub struct Stats {
     pub duc_not_tx: u64,
     pub duc_cw_drop: u64,
     pub duc_fifo_drop: u64,
+    /// DDC0 packets skipped by B11.7's loss rule, counted or estimated (byte 30 bit [0]); late
+    /// services of the sample-ready signal (HIS 80 F4-Q6). Decision 0130.
+    pub rx_lost: u64,
+    pub rx_late: u64,
     /// Packets discarded per receiving port of Table B2-1 ([`DROP_PORTS`]).
     pub drop_port: [u64; 7],
     /// `TRIP_COUNT` (A3.5).
@@ -226,8 +230,8 @@ impl Stats {
         self.subnet_seen = outside;
     }
 
-    /// The names and values of Table M-6, in its order (0074; 46 names, 0080).
-    pub fn table_m6(&self) -> [(&'static [u8], u64); 46] {
+    /// The names and values of Table M-6, in its order (0074; 48 names, 0080, 0130).
+    pub fn table_m6(&self) -> [(&'static [u8], u64); 48] {
         let d = &self.drop_port;
         let f = |i: usize| FAULT_NAMES[i].1.map_or(0, |k| self.fault_entries[k]);
         [
@@ -254,6 +258,8 @@ impl Stats {
             (b"duc_not_tx", self.duc_not_tx),
             (b"duc_cw_drop", self.duc_cw_drop),
             (b"duc_fifo_drop", self.duc_fifo_drop),
+            (b"rx_lost", self.rx_lost),
+            (b"rx_late", self.rx_late),
             (b"cw_speed_clamped", self.cw_speed_clamped),
             (b"cw_hang_clamped", self.cw_hang_clamped),
             (b"ll_unprobed", self.ll_unprobed),
@@ -548,6 +554,8 @@ impl<W: logring::Words> Server<W> {
                     duc_not_tx: 0,
                     duc_cw_drop: 0,
                     duc_fifo_drop: 0,
+                    rx_lost: 0,
+                    rx_late: 0,
                     drop_port: [0; 7],
                     trip_count: 0,
                 });

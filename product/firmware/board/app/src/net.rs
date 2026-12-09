@@ -1339,6 +1339,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 let (cw, fifo) = p2.duc_drops();
                 server.stats.duc_cw_drop = cw;
                 server.stats.duc_fifo_drop = fifo;
+                // Decision 0130: the DDC0 loss-rule skips and the late sample-ready services.
+                server.stats.rx_lost = p2.rx_lost();
+                server.stats.rx_late = crate::rx::late_services() as u64;
                 server.stats.trip_count = p2.regs.trip_count as u64;
                 // B11.6a: stale, resynchronised and released High Priority packets (Table M-6); each
                 // resynchronisation is logged (A1.7).

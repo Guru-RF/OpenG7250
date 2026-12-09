@@ -69,9 +69,8 @@ pub fn on() -> bool {
     PER_DRDY.load(Ordering::Relaxed) != 0
 }
 
-/// Late DRDY services since power-on (HIS 80, F4-Q6: firmware counts its own). No caller yet:
-/// the count stays internal until decision 0130 (GET_STATS rx_late) is accepted.
-#[allow(dead_code)] // decision 0130 pending: no status, log or debug field shows it yet
+/// Late DRDY services since power-on (HIS 80, F4-Q6: firmware counts its own): Table M-6
+/// rx_late (decision 0130; net.rs copies it into GET_STATS).
 pub fn late_services() -> u32 {
     WATCH.late_services()
 }
