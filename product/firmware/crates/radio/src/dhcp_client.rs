@@ -55,10 +55,18 @@ pub enum State {
 }
 
 /// The firmware's bound for a SEND to end (SEND_OK or TIMEOUT): past it the chip is taken as
-/// not responding. An unanswered ARP holds a SEND about 1.8 to 2.0 s (200 ms, up to 8 repeats;
-/// emu's HIS entry his/next-ch394send 34af54b7, not cleared yet: check against the cleared
-/// wording), so 2.5 s leaves margin over it. The wait happens with port 7251 still open, so it
-/// costs nothing against [`BORROW_MS`].
+/// not responding. [HIS] HIS 40 (his/next `8de5214c`): an unanswered ARP holds a SEND about 1.8
+/// to 2.0 s, from RTIME's default of 200 ms and RCN's default of 8 repeats (that RCN counts ARP
+/// repeats is HIGH; whether 8 or 9 is open), so 2.5 s leaves margin over it.
+///
+/// The bound holds only with RTIME (0x0019) and RCN (0x001B) at their reset values: the
+/// firmware writes neither, and `crates/layout/tests/forbidden.rs`
+/// (`ch394_retry_time_and_count_stay_at_their_defaults`) fails if code does. A change there
+/// needs this bound changed with it.
+///
+/// Before a borrow the wait happens with port 7251 still open. At the give-back it holds 7251
+/// closed: a DHCP send still under way then (a renewal's ARP to the server) can bring the borrow
+/// past [`BORROW_MS`] (HIS 40's MUST comes first; a spec point for A1.11).
 pub const SEND_END_MS: u64 = 2_500;
 
 /// What the board does with socket 7 this pass.
@@ -73,7 +81,8 @@ pub enum Take {
     ChipStuck,
 }
 
-/// The CH394 rule for socket 7 before a DHCP borrow (emu's HIS entry, pending clearance): never
+/// The CH394 rule for socket 7 before a DHCP borrow and its give-back ([HIS] HIS 40, his/next
+/// `8de5214c`, F2-Q6): never
 /// CLOSE or reopen a socket after a SEND until it has ended (SEND_OK or TIMEOUT; TIMEOUT is a
 /// lost datagram), and with neither within the firmware's bound, a software reset of the chip
 /// instead of a CLOSE, the datagram counted as lost. `udp_send` returns before the datagram

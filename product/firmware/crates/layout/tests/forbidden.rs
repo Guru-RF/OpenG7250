@@ -547,6 +547,38 @@ fn vendored_embassy_keeps_time_patch() {
     }
 }
 
+/// The CH394's retry time RTIME (0x0019-0x001A) and count RCN (0x001B) stay at their reset values
+/// (200 ms, 8): [HIS] HIS 40 (`8de5214c`) puts an unanswered ARP at about 1.8 to 2.0 s from them,
+/// and `g7250_radio::dhcp_client::SEND_END_MS` (2.5 s) is set above that (gate review 26 N2). No
+/// code names the two registers or their addresses, apart from their definitions in the driver.
+#[test]
+fn ch394_retry_time_and_count_stay_at_their_defaults() {
+    const DEFINITIONS: [&str; 2] = ["pub const RTR: u16 = 0x0019;", "pub const RCR: u16 = 0x001B;"];
+    let word = |code: &str, w: &str| {
+        code.match_indices(w).any(|(i, _)| {
+            let before = code[..i].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+            let after = code[i + w.len()..].chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+            !before && !after
+        })
+    };
+    let mut defined = 0;
+    for (f, code) in code_lines() {
+        let path = f.to_string_lossy();
+        if path.ends_with("crates/ch394/src/lib.rs") && DEFINITIONS.contains(&code.trim()) {
+            defined += 1;
+            continue;
+        }
+        let lower = code.to_ascii_lowercase();
+        for a in ["0x0019", "0x001a", "0x001b"] {
+            assert!(!lower.contains(a), "{} names a CH394 retry register's address: {code}", f.display());
+        }
+        for w in ["RTR", "RCR"] {
+            assert!(!word(&code, w), "{} names the CH394 register {w}: {code}", f.display());
+        }
+    }
+    assert_eq!(defined, 2, "the driver defines RTR and RCR, as the scan expects");
+}
+
 /// The time driver's interrupt counts a late run by the counter's half (vendor/README.md, fourth
 /// change), with the rule in the file that `g7250_safety` host-tests.
 #[test]
