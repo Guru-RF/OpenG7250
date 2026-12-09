@@ -503,6 +503,12 @@ def reply_peak(ctx, label: str, logged: bool, since_us: int, cap: int, n: int):
               f"{len(ts)} in all; the host saw {n}")
 
 
+def arrivals(entries: list[dict], ip: str, since_us: int, port: int = 7251) -> int:
+    """Datagrams net.log saw reach the radio's port from host ip (peer "ip:port") from since_us on."""
+    return sum(1 for e in entries if e.get("dir") == "to_radio" and e.get("radio_port") == port
+               and str(e.get("peer", "")).rsplit(":", 1)[0] == ip and e.get("t_us", 0) >= since_us)
+
+
 @test("T-A1-42", whole=True)
 def t_a1_42(ctx):
     """Identification requests from 200 sources inside the subnet at 10 per second each get at most 50 replies per
@@ -511,7 +517,7 @@ def t_a1_42(ctx):
     of 10 requests per second per source, then 1.1 s of quiet. Fewer than 200 sources where the port range binds
     fewer (noted); the outside phase needs net.outside."""
     from .mgmt import stats
-    from .t_a2 import netlog_start
+    from .t_a2 import netlog_read, netlog_start
     logged = netlog_start(ctx)
     now = lambda: int((ctx.fixture("hw.observe") or {}).get("t_us", 0)) if logged else 0
     radio_pause(1.1)
@@ -542,7 +548,16 @@ def t_a1_42(ctx):
             if outside:
                 t = now()
                 n = flood(outside, "IDENTIFY")
-                reply_peak(ctx, f"identification from {len(outside)} outside sources at 10 per second", logged, t, 10, n)
+                label = f"identification from {len(outside)} outside sources at 10 per second"
+                got = arrivals(netlog_read(ctx), hosts[idx].get("ip", ""), t) if logged else None
+                if got == 0:  # net.outside promises they reach the radio: none did, so nothing of the firmware's to judge
+                    ctx.part(f"{label}: none of the requests from {hosts[idx].get('ip')} reached the radio (net.log, "
+                             f"port 7251; the host saw {n} replies): the outside route, not judged")
+                    ctx.no_pass = True
+                else:
+                    if got is not None:
+                        ctx.notes.append(f"outside: {got} requests reached the radio (net.log)")
+                    reply_peak(ctx, label, logged, t, 10, n)
                 radio_pause(1.1)
             else:
                 ctx.part("identification from outside the subnet: no outside host entry binds")
