@@ -155,5 +155,18 @@ class BurstOnEmulator(unittest.TestCase):
         self.assertEqual(set(kinds), {"limited"})
 
 
+class CatalogueNeeds(unittest.TestCase):
+    """emu 9 Dec: no state.dump will be built; the row declares the emulator's way, so the runner runs it."""
+
+    def test_needs_the_emulator_way_not_state_dump(self):
+        import json
+        from pathlib import Path
+        cat = json.loads((Path(__file__).resolve().parents[1] / "catalogue" / "catalogue.json").read_text())
+        row = next(t for t in cat["tests"] if t["id"] == "T-B3-36")
+        self.assertNotIn("state.dump", row["needs"])
+        for n in ("net.endpoint", "flash.log", "time.advance"):
+            self.assertIn(n, row["needs"])
+
+
 if __name__ == "__main__":
     unittest.main()

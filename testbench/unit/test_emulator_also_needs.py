@@ -21,6 +21,8 @@ HALF = {
     "T-A3-13": "TX locked: the unarmed standby case; sensor.set only on the keyed path",
     "T-A1-54": "not for r1.0 (0114): a skip before any need off the model; the model with --f1 open needs its installer",
     "T-A1-55": "not for r1.0 (0114): a skip before any need off the model; the model with --f1 open needs its installer",
+    "T-B3-36": "state.dump only on the model's way; the emulator's way (EmuState) uses net.endpoint and flash.log, its "
+               "declared needs (emu 9 Dec: no state.dump)",
 }
 
 

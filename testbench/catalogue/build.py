@@ -640,7 +640,7 @@ NEEDS_ADD = {
     "T-A3-65": ["power.cycle"],
     "T-A3-66": ["power.cycle"],
     "T-A3-68": ["power.cycle"],
-    "T-B3-36": ["state.dump", "time.advance"],
+    "T-B3-36": ["net.endpoint", "flash.log", "time.advance"],  # the emulator's way (EmuState); emu builds no state.dump
     "T-B10-13": ["rf.log"],
     "T-B10-39": ["rf.log"],
     "T-B10-40": ["rf.log"],

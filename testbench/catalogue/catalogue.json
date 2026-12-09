@@ -5431,7 +5431,8 @@
    ],
    "needs": [
     "time.scale",
-    "state.dump",
+    "net.endpoint",
+    "flash.log",
     "time.advance"
    ],
    "pending": [],
