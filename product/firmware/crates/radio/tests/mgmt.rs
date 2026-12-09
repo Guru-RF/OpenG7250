@@ -2810,17 +2810,18 @@ fn while_link_local_a_routable_source_gets_the_identify_total_not_the_outside_ca
         }
         sent
     };
-    // Link-local: no outside cap. The per-source table holds 16 sources (A1.10; a source with no
-    // free place is dropped as over its limit, spec's answer on T-A1-42 (c)): 16 answered per
-    // round, the other 4 sources never (emu's run: 4 sources with no reply), mg_rate_drop.
+    // Link-local: no outside cap. The per-source table holds 16 sources; the other 4 share the
+    // window of the sources without an entry (20 per second; fw-m2's R1 on db1c2f94, 0133
+    // proposed): all 40 answered, nothing dropped. (On c6aaa53c, before the shared window, the 4
+    // got no reply: emu's run.)
     let mut s = Server::new();
     let mut w = World::new();
     w.own = [169, 254, 7, 9];
     s.network_up(0);
-    assert_eq!(burst(&mut w, &mut s), 32, "link-local: no outside cap, 16 sources with a place");
-    assert_eq!((s.stats.mgmt_dropped_cap, s.stats.mgmt_dropped_rate), (0, 8));
-    // Two more rounds in the same second: the IDENTIFY total stops at 50 (32 + 16 + 2), the
-    // rest of the 16 in mg_cap_drop, the 4 without a place again in mg_rate_drop.
+    assert_eq!(burst(&mut w, &mut s), 40, "link-local: no outside cap, and no one locked out");
+    assert_eq!((s.stats.mgmt_dropped_cap, s.stats.mgmt_dropped_rate), (0, 0));
+    // Two more rounds in the same second: the IDENTIFY total stops at 50 (40 + 10), the rest in
+    // mg_cap_drop; none over a per-source limit.
     let mut more = 0;
     for round in 0..2u32 {
         for i in 0..20u16 {
@@ -2828,7 +2829,7 @@ fn while_link_local_a_routable_source_gets_the_identify_total_not_the_outside_ca
             more += w.call(&mut s, ([10, 99, 0, 20], 33_200 + i), &req(id, Command::Identify, &[]), 17_600 + round as u64 * 20 + i as u64).is_some() as usize;
         }
     }
-    assert_eq!((more, s.stats.mgmt_dropped_cap, s.stats.mgmt_dropped_rate), (18, 14, 16), "the IDENTIFY total of 50 per second");
+    assert_eq!((more, s.stats.mgmt_dropped_cap, s.stats.mgmt_dropped_rate), (10, 30, 0), "the IDENTIFY total of 50 per second");
     // One second after the first replies the window has passed: answered again.
     assert!(w.call(&mut s, ([10, 99, 0, 20], 33_200), &req(61_000, Command::Identify, &[]), 18_451).is_some());
     // A per-source limit still holds: one source, 25 IDENTIFY within one second, 20 answered.
@@ -2846,6 +2847,31 @@ fn while_link_local_a_routable_source_gets_the_identify_total_not_the_outside_ca
     s.network_up(0);
     assert_eq!(burst(&mut w, &mut s), 10, "static address: the cap of 10 per second outside");
     assert_eq!(s.stats.mgmt_dropped_cap, 30);
+}
+
+#[test]
+fn sixteen_hosts_holding_the_per_source_table_lock_out_no_other_host_r1() {
+    // fw-m2's R1 on db1c2f94: 16 (spoofed) hosts in the subnet at one request a second each keep
+    // every entry of the per-source table busy, under every cap; a 17th host (g7250ctl, or the P2
+    // owner: spec 0e5cc22, no exemption) is still answered, under the shared window of the
+    // untracked sources, and none of its requests is dropped below 20 per second.
+    let mut s = Server::new();
+    let mut w = World::new();
+    s.network_up(0);
+    let host = ([192, 168, 1, 77], 50_077);
+    let (mut asked, mut answered) = (0, 0);
+    for t in 0..3_000u64 {
+        if t % 1000 < 16 {
+            let k = (t % 1000) as u8;
+            assert!(w.call(&mut s, ([192, 168, 1, 100 + k], 40_000), &req(1_000_000 + t as u32, Command::GetConfig, &[]), t).is_some(), "the 16 at {t}");
+        }
+        if t % 100 == 50 {
+            asked += 1;
+            answered += w.call(&mut s, host, &req(2_000_000 + t as u32, Command::GetConfig, &[]), t).is_some() as usize;
+        }
+    }
+    assert_eq!((asked, answered), (30, 30), "the 17th host: 10 a second, every one answered");
+    assert_eq!((s.stats.mgmt_dropped_rate, s.stats.mgmt_dropped_cap), (0, 0));
 }
 
 #[test]

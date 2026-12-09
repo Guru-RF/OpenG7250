@@ -4,7 +4,12 @@
 //! source IP address and port, and `total` per second in total. Requests above the limit are
 //! dropped and counted. A real one-second window (the times of the last replies); a small table of
 //! recent sources, whose entry is reused only once its window has passed, so the per-source limit
-//! holds for any number of sources (A1.10; spec's answer on T-A1-42 (c)).
+//! holds for any number of sources (A1.10). Sources with no entry while the table is full share
+//! one window of `per_source` replies per second: each of them gets at most that, so the
+//! per-source limit still holds, and a full table locks no one out (fw-m2's R1 on db1c2f94: 16
+//! sources at one request a second each kept every other host, g7250ctl and the P2 owner
+//! included, from any reply under every cap). The table-full case is the firmware's design, not
+//! spec text; the totals bound amplification (B11.14).
 
 /// The largest per-source limit a [`RateLimit`] counts exactly (A1.10: 20; B3.2: 10).
 pub const MAX_PER_SOURCE: usize = 20;
@@ -101,6 +106,9 @@ pub struct RateLimit<const N: usize> {
     total: u16,
     recent: Recent<MAX_TOTAL>,
     table: [Entry; N],
+    /// The replies to sources that had no entry (the table full): one window of `per_source`
+    /// per second that they share.
+    shared: Recent<MAX_PER_SOURCE>,
     /// Requests dropped by the limit since start.
     pub dropped: u32,
 }
@@ -115,6 +123,7 @@ impl<const N: usize> RateLimit<N> {
             total,
             recent: Recent::new(),
             table: [Entry { ip: [0; 4], port: 0, recent: Recent::new(), used: false }; N],
+            shared: Recent::new(),
             dropped: 0,
         }
     }
@@ -122,17 +131,21 @@ impl<const N: usize> RateLimit<N> {
     /// May a reply go to this source now? Records nothing ([`RateLimit::record`] does, once the
     /// reply goes out: A1.10, each limit counts replies sent, and a request dropped by one limit
     /// takes no place under the others). The per-source limit first, then the total: each dropped
-    /// request is counted once, by the first limit that drops it. A source not in the table takes
-    /// a free entry or one whose 1 s window has passed; with none, its rate cannot be kept, so
-    /// it is dropped as over the per-source limit (A1.10 "a flood can delay management for other
-    /// hosts"; spec's answer on T-A1-42 (c)). `now_ms` is a monotonic millisecond clock; a real
-    /// one-second window (A1.10 "at most 20 replies per second per source"; T-A1-26).
+    /// request is counted once, by the first limit that drops it. A source not in the table is
+    /// limited by the shared window of the sources without an entry: with an entry free, it takes
+    /// one at the reply, starting from that window's replies (any of its own may be among them, so
+    /// it never gets `per_source` twice in one second); with none free, it is answered under that
+    /// window. One untracked source thus never exceeds `per_source`, and a full table locks no
+    /// one out (fw-m2's R1 on db1c2f94; the bounded table is in decision 0133, proposed). A drop
+    /// by the shared window counts as over the per-source limit. `now_ms` is a monotonic
+    /// millisecond clock; a real one-second window (A1.10 "at most 20 replies per second per
+    /// source"; T-A1-26).
     pub fn verdict(&self, ip: [u8; 4], port: u16, now_ms: u64) -> Verdict {
         let now = now_ms as u32;
         if self.per_source != u16::MAX {
             let ok = match self.table.iter().find(|e| e.used && e.ip == ip && e.port == port) {
                 Some(e) => e.recent.room(self.per_source as usize, now),
-                None => self.free_entry(now).is_some(),
+                None => self.shared.room(self.per_source as usize, now),
             };
             if !ok {
                 return Verdict::Source;
@@ -148,12 +161,15 @@ impl<const N: usize> RateLimit<N> {
     pub fn record(&mut self, ip: [u8; 4], port: u16, now_ms: u64) {
         let now = now_ms as u32;
         if self.per_source != u16::MAX {
+            // A new entry starts from the shared window: the source may have had replies there.
+            let shared = self.shared;
             let i = match self.table.iter().position(|e| e.used && e.ip == ip && e.port == port) {
                 Some(i) => Some(i),
-                None => self.free_entry(now).inspect(|&i| self.table[i] = Entry { ip, port, recent: Recent::new(), used: true }),
+                None => self.free_entry(now).inspect(|&i| self.table[i] = Entry { ip, port, recent: shared, used: true }),
             };
-            if let Some(i) = i {
-                self.table[i].recent.push(now);
+            match i {
+                Some(i) => self.table[i].recent.push(now),
+                None => self.shared.push(now),
             }
         }
         self.recent.push(now);
@@ -265,9 +281,9 @@ mod tests {
 
     #[test]
     fn an_entry_is_reused_only_after_its_window_so_20_per_source_holds_for_any_number_of_sources() {
-        // Spec's answer on T-A1-42 (c), A1.10: a busy source among many keeps its count; a new
-        // source with no entry free (every entry had a reply in the last 1000 ms) is dropped as
-        // over the per-source limit, as its rate could not be kept.
+        // A1.10: a busy source among many keeps its count; a new source with no entry free (every
+        // entry had a reply in the last 1000 ms) is answered under the shared window of the
+        // untracked sources (fw-m2's R1 on db1c2f94; 0133, proposed).
         let mut r: RateLimit<16> = RateLimit::new(20, 100);
         let busy = [10, 0, 0, 200];
         let mut busy_ok = 0;
@@ -278,9 +294,11 @@ mod tests {
         }
         // 0-799 ms: within one second the busy source gets at most 20.
         assert_eq!(busy_ok, 20, "the busy source was never evicted");
-        // 16 entries: the busy one and 15 new sources; the 16th new source has no entry free.
-        assert_eq!(r.verdict([10, 0, 2, 0], 1, 900), Verdict::Source);
-        // After a second with no reply an entry is free again.
+        // 16 entries: the busy one and 15 new sources; the other 25 new sources had no entry free
+        // and shared one window: 20 of them were answered within the second, 5 not.
+        assert_eq!(r.dropped, 20 + 5, "the busy source's 20 over its limit, and 5 of the shared");
+        assert_eq!(r.verdict([10, 0, 2, 0], 1, 900), Verdict::Source, "the shared window is full");
+        // After a second the shared window has room again.
         assert_eq!(r.verdict([10, 0, 2, 0], 1, 1900), Verdict::Ok);
         // A verdict records nothing.
         let mut r: RateLimit<1> = RateLimit::new(1, 100);
@@ -289,5 +307,56 @@ mod tests {
         }
         r.record([1, 2, 3, 4], 1, 0);
         assert_eq!(r.verdict([1, 2, 3, 4], 1, 10), Verdict::Source);
+    }
+
+    #[test]
+    fn sixteen_sources_holding_the_table_lock_no_one_out_r1() {
+        // fw-m2's R1 on db1c2f94: 16 (spoofed) sources at one request a second each keep every
+        // entry busy; a 17th host (g7250ctl, the P2 owner) is still answered, under the shared
+        // window, at up to 20 per second, and never more.
+        let mut r: RateLimit<16> = RateLimit::new(20, 100);
+        let mut host_ok = 0;
+        for t in 0..5_000u64 {
+            if t % 1000 < 16 {
+                assert!(r.allow([10, 0, 9, (t % 1000) as u8], 1, t), "the 16 hold the table at {t}");
+            }
+            // From 16 ms on, once the 16 hold every entry (none goes quiet: each has a reply
+            // less than 1000 ms old at every one of the host's requests).
+            if t % 10 == 5 && t >= 16 {
+                host_ok += r.allow([10, 0, 0, 2], 7, t) as usize;
+            }
+        }
+        assert!(!r.table.iter().any(|e| e.used && e.ip == [10, 0, 0, 2]), "the host never had an entry");
+        // 100 requests a second for 5 s: 20 answered in each of the 5 seconds.
+        assert_eq!(host_ok, 100, "the 17th host is answered, 20 per second");
+    }
+
+    #[test]
+    fn one_untracked_source_never_gets_more_than_its_limit_in_any_second_also_when_it_takes_an_entry() {
+        // The shared window and the entry the source later takes count together: its replies in
+        // any 1000 ms stay at most 20 (A1.10). The table is full from 15 to 1400 ms, then one entry
+        // goes quiet and frees; the flooding source takes it at its next reply.
+        let mut r: RateLimit<16> = RateLimit::new(20, 100);
+        let flood = ([10, 0, 0, 77], 9);
+        let mut at: Vec<u64> = Vec::new();
+        for t in 0..4_000u64 {
+            // Source 0 stops at 500 ms (free from 1500 ms); the other 15 stay busy.
+            for k in 0..16u64 {
+                if t % 400 == k && (k != 0 || t < 500) {
+                    r.allow([10, 0, 8, k as u8], 1, t);
+                }
+            }
+            // From 16 ms on, with the table full: the shared window first; source 0's entry is
+            // free from 1400 ms (its last reply at 400 ms).
+            if t >= 16 && r.allow(flood.0, flood.1, t) {
+                at.push(t);
+            }
+        }
+        for (i, &a) in at.iter().enumerate() {
+            let in_window = at[i..].iter().take_while(|&&b| b < a + 1000).count();
+            assert!(in_window <= 20, "{in_window} replies from {a} ms");
+        }
+        assert!(r.table.iter().any(|e| e.used && (e.ip, e.port) == flood), "it took the freed entry");
+        assert!(at.len() >= 60, "{} replies in 4 s", at.len());
     }
 }
