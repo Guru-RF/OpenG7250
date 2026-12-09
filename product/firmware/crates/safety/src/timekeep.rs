@@ -106,13 +106,15 @@ mod tests {
         period: u32,
         /// Error of the cycle counter, in parts per 100 000.
         skew: i64,
+        /// The cycle counter when `t` is 0 (it starts in the boot stage, the timer later).
+        cyc_off: u32,
     }
 
     const HC: u64 = (HALF * CYCLES_PER_US) as u64;
 
     impl Sim {
         fn at(t: u64, step: u64) -> Sim {
-            Sim { t, step, over: false, half: false, period: (t / HC) as u32, skew: 0 }
+            Sim { t, step, over: false, half: false, period: (t / HC) as u32, skew: 0, cyc_off: 0 }
         }
         fn advance(&mut self, dt: u64) {
             let (a, b) = (self.t / HC, (self.t + dt) / HC);
@@ -165,7 +167,7 @@ mod tests {
             self.advance(self.step);
         }
         fn cycles(&mut self) -> u32 {
-            let v = (self.t as i64 + self.t as i64 / 100_000 * self.skew) as u32;
+            let v = ((self.t as i64 + self.t as i64 / 100_000 * self.skew) as u32).wrapping_add(self.cyc_off);
             self.advance(self.step);
             v
         }
@@ -347,5 +349,100 @@ mod tests {
             back += (s.now() < before) as u32;
         }
         assert!(back > 0);
+    }
+
+    /// Emu's late erase on 3f4508ed (T-A1-85, job bt3): TIM12 19296 at entry and 23908 at the
+    /// return, CYCCNT 926923504 at entry and 512000264 cycles to the return, 0, 1 or 2 half
+    /// periods flagged and not yet counted at entry. `lag` sets the flags; the Sim stands at the
+    /// entry.
+    fn emu_entry(lag: u64) -> Sim {
+        let t0 = 40 * HC + 19_296 * US;
+        // From just before the last `lag` boundaries, without the interrupt.
+        let mut s = Sim::at(if lag == 0 { t0 } else { (41 - lag) * HC - 5 * US }, 8);
+        s.advance(t0 - s.t);
+        assert_eq!((s.over as u64 + s.half as u64, s.t), (lag, t0));
+        s.cyc_off = 926_923_504u32.wrapping_sub(t0 as u32);
+        s
+    }
+
+    /// Reads after the end: before the interrupt, after it, and racing the next boundaries;
+    /// whether one went back, and whether all were exact.
+    fn reads_after(s: &mut Sim, mut last: u64) -> (bool, bool) {
+        let (mut back, mut exact) = (false, true);
+        let mut read = |s: &Sim| {
+            let n = s.now();
+            back |= n < last;
+            exact &= n == s.truth();
+            last = n;
+        };
+        read(s);
+        s.isr();
+        read(s);
+        for _ in 0..3 {
+            s.advance(HC - s.t % HC - 1);
+            read(s);
+            s.advance(1);
+            read(s);
+            s.isr();
+            read(s);
+        }
+        (back, exact)
+    }
+
+    #[test]
+    fn emus_late_erase_replayed_is_exact_t_a1_85() {
+        // timekeep begin/end over the span emu measured, with the update flag pending at entry
+        // or not: exact and monotonic, before and after the interrupt.
+        for lag in 0..=2 {
+            let mut s = emu_entry(lag);
+            let entry = s.t;
+            let before = s.now();
+            let m = begin(&mut s);
+            // begin() reads the cycle counter one access after the timer.
+            assert!(m.cycles.wrapping_sub(926_923_504) < 64, "{}", m.cycles);
+            s.advance(entry + 512_000_264 - s.t);
+            assert_eq!(s.cnt(), 23_908);
+            assert!(end(&mut s, &m));
+            assert_eq!(reads_after(&mut s, before), (false, true), "lag {lag}");
+        }
+    }
+
+    #[test]
+    fn on_3f4508ed_the_erase_went_on_after_the_give_up_and_the_time_stepped_back_t_a1_85() {
+        // Emu's return is 3f4508ed's give-up: 512000264 cycles is the limit (8 s, 512000000
+        // cycles) and one poll; the erase was still running. timekeep counted up to there, and
+        // the CPU's next fetch from the bank stalled until the erase ended (RM0468; the vector
+        // table is in the bank too), so the time driver's interrupt was held off. On its late
+        // run it counts the two flags it finds, however many half periods went by: with an odd
+        // number of 3 or more, the period's parity is wrong and `now()` steps back by 65.5 ms
+        // at the next boundary, before the interrupt has run (telemetry::wait spinning; the
+        // panic at telemetry.rs:66). 7ceae91b waits for the end masked, in RAM: one span.
+        let mut seen = [false; 2];
+        for late in (0..400_000u64).step_by(997) {
+            for lag in 0..=2 {
+                // 3f4508ed: end() at the give-up, the rest of the erase without the interrupt.
+                let mut s = emu_entry(lag);
+                let entry = s.t;
+                let before = s.now();
+                let m = begin(&mut s);
+                s.advance(entry + 512_000_264 - s.t);
+                end(&mut s, &m);
+                let giveup = s.t;
+                s.advance(late * US);
+                let k = s.t / HC - giveup / HC;
+                let (back, _) = reads_after(&mut s, before);
+                assert_eq!(back, k >= 3 && k % 2 == 1, "late {late} lag {lag}: {k} half periods");
+                seen[back as usize] = true;
+                // 7ceae91b: the same erase, one span up to its end.
+                let mut s = emu_entry(lag);
+                let entry = s.t;
+                let before = s.now();
+                let m = begin(&mut s);
+                s.advance(entry + 512_000_264 + late * US - s.t);
+                end(&mut s, &m);
+                assert_eq!(reads_after(&mut s, before), (false, true), "7ceae91b: late {late} lag {lag}");
+            }
+        }
+        assert_eq!(seen, [true, true]);
     }
 }
