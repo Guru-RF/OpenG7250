@@ -4123,8 +4123,10 @@ that another radio's replies could be get no answer at all: a datagram to port 1
 source port 1024 (B3.2), a management datagram whose type is not 1 (A1.4), and a non-owner's
 register packet from source port 7250 (B8.5) (0022 §73 item 20). Requests above a limit are
 dropped and
-counted (`GET_STATS`). The owner's own traffic is not limited, except the unasked capability
-record (B4.4 item 2). Safety timing does not depend on the load (A3.10). Known limit (0022
+counted (`GET_STATS`). The owner's own P2 traffic is not limited, except the unasked capability
+record (B4.4 item 2). The management channel is not P2 traffic: its per-source limit and total
+caps (A1.10) apply to every source, the P2 owner's address included, since a spoofed request
+with the owner's address would otherwise draw unlimited replies to the owner. Safety timing does not depend on the load (A3.10). Known limit (0022
 §49): a spoofed High Priority packet with run set, from an address inside the radio's subnet
 while no session runs, starts a session and so makes the radio send High Priority status to
 the spoofed address, and, if a spoofed DDC-specific packet enabling DDC0 comes with it (B5.2),

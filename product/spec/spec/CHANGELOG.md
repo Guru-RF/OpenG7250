@@ -7,6 +7,9 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B11.14: "the owner's own traffic is not limited" means its P2 traffic; the management limits of
+  A1.10 apply to every source, the P2 owner's included, as A1.10 already states without an
+  exception (fw-m2's review R3) (2026-12-09).
 - T-A1-57: `IDENTIFY` tag 19 reads 0 (unknown) with the controller present, disconnected or
   silent until HIS-17 tells how the main unit detects it, as A1.5 I-6 says; 1 and 2 wait for that
   answer (tb's question) (2026-12-08).
