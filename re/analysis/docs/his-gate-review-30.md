@@ -87,3 +87,31 @@ Sources checked:
 **e9446270: finding W1 and nits N1 to N3.** Nothing in it is stock behaviour
 except W1's basis, which the PROBABLE tag then states. Nothing in it is a
 leak. With W1 fixed, a diff check is enough to clear it.
+
+## Diff check of the fix, e9446270..a2409b1c
+
+One commit, a2409b1c, with the on8st noreply address as author and committer.
+It touches HIS 10, HIS 85 and the HIS 90 SPI2 DAC row. The diff is in
+`.work/clean-room/r30/fix.diff`.
+
+- **W1: fixed.**
+  - The bias outputs sit at VrefL, pin 1's voltage. The 0 to 1.5 V range is
+    VERIFIED from the datasheet's Electrical Characteristics. Pin 1's board
+    tie is not known (0 V likely, not checked). "VrefL is pin 1" stays HIGH.
+  - "No PA bias current at VrefL" is PROBABLE, with its basis stated (stock
+    writes the bias channels 0 outside transmit). That is the review 12
+    form, and it adds no stock sequence or value beyond our own MUST.
+  - The bias-0 MUST stands.
+- **New HIS 90 items:** the SPI2 DAC row adds two checks. One finds pin 1's
+  connection and resistance to GND from photos, with power off. The other
+  measures the PA stages' supply current with bias channels 2, 7 and 8 at 0,
+  against the idle current. That runs in RX, with dummy loads on both ports,
+  no drive, no PTT, under the step rule, and with our own image after F1.
+  Nothing in it can key the PA or put RF on a port, so it is safe.
+- **N1: fixed.** HIS 10 keeps only a pointer to decision 0129 and `re/emu`
+  for the emulator's answer. The value is gone from HIS.
+- **N2: fixed.** "No bus error" stays VERIFIED; "no side effect" is HIGH,
+  tagged on its own.
+- **N3: fixed.** Table 45, p294.
+
+**his/next-ch394send f5140969..a2409b1c (e9446270, a2409b1c): CLEARED.**
