@@ -41,6 +41,18 @@ class Gaps(unittest.TestCase):
         self.assertTrue(max(t_b9.gaps_us(ts)) <= 50_000 + 1_000)
 
 
+    def test_one_stamp_tick_over_51_ms(self):
+        # count of 3f4508ed (fw 7852fbc4): 'largest gap 51.001 ms' from whole-us net.log stamps
+        ts = [12.950000, 13.001001]
+        self.assertEqual(t_b9.gaps_us(ts), [51_001])
+        self.assertTrue(max(t_b9.gaps_us(ts)) <= t_b9.unkeyed_limit_us(True, False))
+        self.assertFalse(51_002 <= t_b9.unkeyed_limit_us(True, False))
+
+    def test_host_clock_bound(self):
+        self.assertEqual(t_b9.unkeyed_limit_us(False, True), 60_000)
+        self.assertEqual(t_b9.unkeyed_limit_us(True, True), 60_000)
+
+
 class SentUs(unittest.TestCase):
     def test_by_sequence_number_port_and_peer(self):
         e = lambda port, peer, seq, t: {"dir": "from_radio", "radio_port": port, "peer": f"10.0.0.2:{peer}",
