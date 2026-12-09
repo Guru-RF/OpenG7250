@@ -464,3 +464,42 @@ fn a_16_s_lease_without_answers_ends_at_16_s_not_later() {
     }
     assert_eq!(ended, Some(20_200), "4.2 s + 16 s");
 }
+
+#[test]
+fn socket_7_is_not_closed_while_a_send_is_under_way_and_past_send_end_ms_the_chip_is_reset_his_40() {
+    use g7250_radio::dhcp_client::{SEND_END_MS, Take, TakeGate};
+    // [HIS] HIS 40 (8de5214c): no CLOSE or re-open after a SEND until SEND_OK or TIMEOUT; with
+    // neither within the firmware's bound, the software reset instead of a CLOSE.
+    // No send under way: the socket may be taken at once.
+    let mut g = TakeGate::default();
+    assert_eq!(g.may_take(false, 1_000), Take::Now);
+    // A send under way: wait, pass after pass, up to SEND_END_MS from the first pass that found
+    // it; an unanswered ARP (about 1.8 to 2.0 s, HIS 40) is still waited out.
+    assert_eq!(g.may_take(true, 2_000), Take::Wait);
+    assert_eq!(g.may_take(true, 2_002), Take::Wait);
+    assert_eq!(g.may_take(true, 2_000 + 2_000), Take::Wait, "an ARP of 2.0 s ends before the bound");
+    assert_eq!(g.may_take(true, 2_000 + SEND_END_MS - 1), Take::Wait);
+    // It ends: taken now, and the next wait starts from nothing.
+    assert_eq!(g.may_take(false, 2_000 + SEND_END_MS - 1), Take::Now);
+    assert_eq!(g.may_take(true, 9_000), Take::Wait);
+    assert_eq!(g.may_take(false, 9_003), Take::Now);
+    // A send that never ends (no SEND_OK, no TIMEOUT): the chip is not responding at SEND_END_MS,
+    // never a CLOSE; the next wait starts fresh.
+    assert_eq!(g.may_take(true, 20_000), Take::Wait);
+    assert_eq!(g.may_take(true, 20_000 + SEND_END_MS - 1), Take::Wait);
+    assert_eq!(g.may_take(true, 20_000 + SEND_END_MS), Take::ChipStuck);
+    assert_eq!(g.may_take(true, 20_001 + SEND_END_MS), Take::Wait);
+    // Pass after pass with a send under way: Wait until exactly SEND_END_MS, never Now.
+    let mut g = TakeGate::default();
+    let mut t = 40_000;
+    let end = loop {
+        match g.may_take(true, t) {
+            Take::Wait => t += 2,
+            other => break other,
+        }
+    };
+    assert_eq!((end, t), (Take::ChipStuck, 40_000 + SEND_END_MS));
+    // The bound lies above the longest unanswered ARP of HIS 40 (about 2.0 s).
+    #[allow(clippy::assertions_on_constants)]
+    const _: () = assert!(SEND_END_MS > 2_000);
+}

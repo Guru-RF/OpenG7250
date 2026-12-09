@@ -3,7 +3,7 @@
 use embedded_hal::spi::{ErrorKind, ErrorType, Operation, SpiDevice};
 use g7250_ch394::*;
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 struct E;
 impl embedded_hal::spi::Error for E {
     fn kind(&self) -> ErrorKind {
@@ -23,11 +23,13 @@ struct Chip {
     rx_base: [u16; 8],
     /// SEND does not end (an ARP under way): SEND_OK is not set.
     hold_sendok: bool,
+    /// SEND ends with TIMEOUT (an ARP with no answer) instead of SEND_OK.
+    timeout_send: bool,
 }
 
 impl Chip {
     fn new() -> Self {
-        let mut c = Chip { common: [0; 0x40], sreg: [[0; 0x30]; 8], rx: [[0; 2048]; 8], tx: [[0; 2048]; 8], sent: vec![], tx_rd: [0; 8], rx_base: [0; 8], hold_sendok: false };
+        let mut c = Chip { common: [0; 0x40], sreg: [[0; 0x30]; 8], rx: [[0; 2048]; 8], tx: [[0; 2048]; 8], sent: vec![], tx_rd: [0; 8], rx_base: [0; 8], hold_sendok: false, timeout_send: false };
         c.common[0x39] = 0x04;
         c.common[0x09..0x0F].copy_from_slice(&[0x02, 0xAB, 0xCD, 0x00, 0x00, 0x01]);
         c.common[0x2E] = 0b011; // link up, 100 Mbit/s, half duplex
@@ -77,7 +79,9 @@ impl Chip {
                 let ip = [self.sreg[n][0x0C], self.sreg[n][0x0D], self.sreg[n][0x0E], self.sreg[n][0x0F]];
                 let port = u16::from_be_bytes([self.sreg[n][0x10], self.sreg[n][0x11]]);
                 self.sent.push((n as u8, ip, port, d));
-                if !self.hold_sendok {
+                if self.timeout_send {
+                    self.sreg[n][0x02] |= 0x08;
+                } else if !self.hold_sendok {
                     self.sreg[n][0x02] |= 0x10;
                 }
             }
@@ -222,6 +226,84 @@ fn buffers_are_checked() {
     c.set_buffers([1, 2, 1, 3, 6, 0, 2, 1], [1, 1, 1, 0, 0, 8, 2, 3]).unwrap();
     // A datagram larger than its socket's transmit buffer is refused.
     assert!(matches!(c.udp_send(0, [1, 2, 3, 4], 1, &[0u8; 1500]), Err(Error::TooLarge)));
+}
+
+#[test]
+fn send_done_tells_a_send_under_way_from_one_that_ended_his_40() {
+    // [HIS] HIS 40 (8de5214c): no CLOSE before a SEND has ended. send_done reports a send still
+    // under way (SEND_OK not set yet, an ARP), from one read, and its end.
+    let mut c = chip();
+    assert!(c.send_done(7).unwrap(), "no send made: done");
+    c.udp_open(7, 7251).unwrap();
+    let mut d = c.release().0;
+    d.hold_sendok = true;
+    let mut c = Ch394::new(Dev(d));
+    c.udp_send(7, [10, 0, 0, 1], 5000, &[1]).unwrap();
+    assert!(!c.send_done(7).unwrap(), "SEND_OK not set: under way");
+    assert!(!c.send_done(7).unwrap(), "still under way: no wait, no change");
+    // A send the chip ends at once: done from the status read, and SEND_OK cleared by it.
+    let mut d = c.release().0;
+    d.hold_sendok = false;
+    let mut c = Ch394::new(Dev(d));
+    c.udp_send(7, [10, 0, 0, 1], 5000, &[2]).unwrap();
+    let d = c.release().0;
+    assert_eq!(d.sreg[7][0x02] & 0x10, 0x10, "the model sets SEND_OK at once");
+    let mut c = Ch394::new(Dev(d));
+    c.udp_send(7, [10, 0, 0, 1], 5000, &[3]).unwrap();
+    assert!(c.send_done(7).unwrap(), "SEND_OK set: done");
+    assert!(c.send_done(7).unwrap(), "and stays done");
+    let d = c.release().0;
+    assert_eq!(d.sreg[7][0x02] & 0x10, 0, "SEND_OK cleared");
+    let sent: Vec<u8> = d.sent.iter().filter(|s| s.0 == 7).map(|s| s.3[0]).collect();
+    assert_eq!(sent, vec![1, 2, 3]);
+}
+
+#[test]
+fn no_close_or_reopen_before_a_send_ends_a_timeout_is_lost_and_a_reset_counts_the_rest_his_40() {
+    // [HIS] HIS 40 (8de5214c): no CLOSE or re-open after a SEND until SEND_OK or TIMEOUT; a SEND
+    // ended by TIMEOUT is a lost datagram; the software reset (MODE bit 7) instead of a CLOSE
+    // for a chip that ends neither, the datagram counted lost.
+    let mut c = chip();
+    c.udp_open(7, 7251).unwrap();
+    let mut d = c.release().0;
+    d.hold_sendok = true;
+    let mut c = Ch394::new(Dev(d));
+    c.udp_send(7, [10, 0, 0, 1], 5000, &[1]).unwrap();
+    assert_eq!(c.udp_close(7), Err(Error::SendUnderWay), "no CLOSE while the SEND is under way");
+    assert_eq!(c.udp_open(7, 68), Err(Error::SendUnderWay), "nor a re-open, which closes first");
+    let d = c.release().0;
+    assert_eq!(d.sreg[7][0x03], 0x22, "the socket is still open in UDP");
+    assert_eq!(d.sreg[7][0x00], 0x02, "on its old mode");
+    // The chip never ends it: the software reset instead, the datagram counted lost.
+    let mut c = Ch394::new(Dev(d));
+    c.udp_send(7, [10, 0, 0, 1], 5000, &[2]).ok();
+    // (A fresh driver knows of the send it made itself only.)
+    assert_eq!(c.udp_close(7), Err(Error::SendUnderWay));
+    assert_eq!(c.soft_reset(), Ok(1));
+    assert_eq!(c.lost[7], 1);
+    assert_eq!(c.udp_close(7), Ok(()), "nothing under way after the reset");
+    let d = c.release().0;
+    assert_eq!(d.common[0x00] & 0x80, 0x80, "MODE bit 7 written");
+    // A SEND ended by TIMEOUT: closed at once, the datagram counted lost.
+    let mut d = d;
+    d.common[0x00] = 0;
+    d.hold_sendok = false;
+    d.timeout_send = true;
+    let mut c = Ch394::new(Dev(d));
+    c.udp_open(7, 7251).unwrap();
+    c.udp_send(7, [10, 0, 0, 1], 5000, &[3]).unwrap();
+    assert_eq!(c.udp_close(7), Ok(()));
+    assert_eq!(c.lost[7], 1, "the TIMEOUT is a lost datagram");
+    let d = c.release().0;
+    assert_eq!(d.sreg[7][0x03], 0x00, "closed");
+    // A SEND that ended with SEND_OK: closed, nothing lost.
+    let mut d = d;
+    d.timeout_send = false;
+    let mut c = Ch394::new(Dev(d));
+    c.udp_open(7, 7251).unwrap();
+    c.udp_send(7, [10, 0, 0, 1], 5000, &[4]).unwrap();
+    assert_eq!(c.udp_close(7), Ok(()));
+    assert_eq!(c.lost[7], 0);
 }
 
 #[test]

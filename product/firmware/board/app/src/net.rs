@@ -21,7 +21,7 @@ use g7250_proto::ratelimit::RateLimit;
 use g7250_proto::dhcp;
 use g7250_proto::ipv4ll;
 use g7250_proto::mgmt as m;
-use g7250_radio::dhcp_client::{Action as DhcpAction, Client as DhcpClient};
+use g7250_radio::dhcp_client::{Action as DhcpAction, Client as DhcpClient, Take, TakeGate};
 use g7250_radio::mgmt::{Ctx, Server};
 
 // DMA rule for later (RM0468): SPI6 is in the D3 domain and can use only the BDMA, which reaches
@@ -449,7 +449,7 @@ async fn dhcp(chip: &mut Chip, mac: [u8; 6], xid: u32) -> Option<(NetConfig, g72
         }
         None
     };
-    let _ = chip.udp_close(SOCK_MGMT);
+    let _ = close_sent(chip, SOCK_MGMT).await;
     result
 }
 
@@ -493,7 +493,7 @@ async fn claim_link_local(chip: &mut Chip, claim: &mut ipv4ll::Claim) -> NetConf
     }
     if let Err(e) = open {
         let c = claim.candidate();
-        let _ = chip.udp_close(0);
+        let _ = close_sent(chip, 0).await;
         let _ = chip.set_ip(c.ip, c.mask, c.gateway);
         unprobed(c.ip);
         println!("net: link-local {} used without probe or announcement: socket 0 cannot open in MACRAW ({:?})", ip_str(c.ip).as_str(), e);
@@ -524,7 +524,8 @@ async fn claim_link_local(chip: &mut Chip, claim: &mut ipv4ll::Claim) -> NetConf
                 }
             }
             ipv4ll::Action::Claimed(c) => {
-                let _ = chip.udp_close(0);
+                // The last announcement has left first (HIS 40 `8de5214c`).
+                let _ = close_sent(chip, 0).await;
                 let _ = chip.set_ip(c.ip, c.mask, c.gateway);
                 if send_failed == 0 {
                     LL_UNPROBED_NOW.store(false, core::sync::atomic::Ordering::Relaxed);
@@ -557,11 +558,78 @@ fn unprobed(ip: Ip) {
 }
 
 /// Every socket closed: before a probe on socket 0 and a new configuration (0049: discovery and
-/// the other sockets are closed during the probe).
-fn close_all(chip: &mut Chip) {
+/// the other sockets are closed during the probe). Each once its last SEND has ended
+/// ([`close_sent`]); a chip that does not end one is reset, which closes them all.
+async fn close_all(chip: &mut Chip) {
     for s in 0..g7250_ch394::SOCKETS {
-        let _ = chip.udp_close(s);
+        if close_sent(chip, s).await {
+            return;
+        }
     }
+}
+
+/// Close socket `n` once its last SEND has ended ([HIS] HIS 40, `8de5214c`: no CLOSE or re-open
+/// before INT_SEND_SUC or INT_TIMEOUT). With neither within
+/// [`g7250_radio::dhcp_client::SEND_END_MS`] the chip is not responding: [`reset_chip`] instead
+/// of a CLOSE. Returns true if the chip was reset (every socket is closed then).
+async fn close_sent(chip: &mut Chip, n: u8) -> bool {
+    let start = Instant::now();
+    loop {
+        match chip.udp_close(n) {
+            Err(ChError::SendUnderWay) if crate::since(start).as_millis() >= g7250_radio::dhcp_client::SEND_END_MS => {
+                reset_chip(chip).await;
+                return true;
+            }
+            Err(ChError::SendUnderWay) => Timer::after_millis(1).await,
+            _ => return false,
+        }
+    }
+}
+
+/// [HIS] HIS 40 (`8de5214c`): a chip that ends no SEND within the firmware's bound is not
+/// responding; it is reset by MODE bit 7 (the software reset) instead of a CLOSE, and the
+/// datagram is counted lost (`Ch394::lost`). Then set up as it was: socket buffers, INT#
+/// sources, the MAC address if the firmware had set it, address, netmask and gateway; every
+/// socket closed (the caller opens them). How long the reset takes is not in the HIS: the
+/// 200 ms of the power-on bring-up, then the version register as there.
+async fn reset_chip(chip: &mut Chip) {
+    let mac = chip.mac().ok();
+    let ip = chip.ip_config().ok();
+    let lost = chip.soft_reset().unwrap_or(0);
+    println!(
+        "net: FAULT CH394 not responding (a SEND ended neither by SEND_OK nor by TIMEOUT within {} ms): software reset, {} datagram(s) lost",
+        g7250_radio::dhcp_client::SEND_END_MS,
+        lost
+    );
+    Timer::after_millis(200).await;
+    for _ in 0..10 {
+        if chip.probe().is_ok() {
+            break;
+        }
+        Timer::after_millis(100).await;
+    }
+    let _ = chip.set_buffers(BUF_RX_KIB, BUF_TX_KIB);
+    let _ = chip.enable_recv_interrupts(0xFF);
+    if let Some(m) = mac {
+        if chip.mac().ok() != Some(m) {
+            let _ = chip.write(g7250_ch394::bsb::COMMON, g7250_ch394::common::SHAR, &m);
+        }
+    }
+    if let Some((ip, mask, gw)) = ip {
+        let _ = chip.set_ip(ip, mask, gw);
+    }
+}
+
+/// After [`reset_chip`] in normal running: the P2 and management sockets open again, at the
+/// address in use; socket 7 is no longer lent to DHCP.
+async fn recover_chip(chip: &mut Chip, borrowed: &mut bool) -> bool {
+    reset_chip(chip).await;
+    *borrowed = false;
+    if crate::p2::P2::open(chip).is_err() || chip.udp_open(SOCK_MGMT, m::PORT).is_err() {
+        println!("net: FAULT cannot reopen the P2 and management ports after the CH394 reset");
+        return false;
+    }
+    true
 }
 
 async fn configure(chip: &mut Chip, mac: [u8; 6], want: NetConfig, claim: &mut ipv4ll::Claim) -> (NetConfig, Source, Option<DhcpClient>) {
@@ -583,7 +651,7 @@ async fn configure(chip: &mut Chip, mac: [u8; 6], want: NetConfig, claim: &mut i
         return (c, Source::Dhcp, Some(DhcpClient::new(mac, xid.wrapping_add(16), ll, Some((c, server, lease)), now)));
     }
     // DHCP attempts first, then the probe and announcements, before any socket opens (0048, 0049).
-    let _ = chip.udp_close(SOCK_MGMT);
+    let _ = close_sent(chip, SOCK_MGMT).await;
     claim.restart(now);
     let ll = claim_link_local(chip, claim).await;
     println!("net: no DHCP lease; link-local, DHCP keeps trying (A1.11)");
@@ -596,8 +664,23 @@ async fn configure(chip: &mut Chip, mac: [u8; 6], want: NetConfig, claim: &mut i
 /// stops listening, at most [`g7250_radio::dhcp_client::WAIT_MS`], and then always given back to
 /// the management port, for a finished exchange as for an abandoned one.
 /// Returns true when the client falls back to link-local (lease end, DHCPNAK): the caller then
-/// probes it again with every socket closed ([`relink`]; 0049).
-fn dhcp_step(chip: &mut Chip, c: &mut DhcpClient, borrowed: &mut bool, cfg: &mut NetConfig, p2: &mut crate::p2::P2, buf: &mut [u8], now: u64) -> bool {
+/// probes it again with every socket closed ([`relink`]; 0049). Sets `stuck` when a SEND on
+/// socket 7 has not ended within SEND_END_MS: the caller resets the chip ([`recover_chip`]).
+/// [HIS] HIS 40 (`8de5214c`): socket 7 is neither closed for a borrow nor given back while its
+/// last SEND (a management reply, or a DHCP message) is under way ([`TakeGate`]).
+#[allow(clippy::too_many_arguments)]
+fn dhcp_step(chip: &mut Chip, c: &mut DhcpClient, borrowed: &mut bool, gates: &mut [TakeGate; 2], stuck: &mut bool, cfg: &mut NetConfig, p2: &mut crate::p2::P2, buf: &mut [u8], now: u64) -> bool {
+    if !*borrowed {
+        let under_way = matches!(chip.send_done(SOCK_MGMT), Ok(false));
+        match gates[0].may_take(under_way, now) {
+            Take::Now => {}
+            Take::Wait => return false,
+            Take::ChipStuck => {
+                *stuck = true;
+                return false;
+            }
+        }
+    }
     let mut relink = false;
     let mut actions: heapless::Vec<DhcpAction, 2> = heapless::Vec::new();
     if *borrowed {
@@ -611,7 +694,7 @@ fn dhcp_step(chip: &mut Chip, c: &mut DhcpClient, borrowed: &mut bool, cfg: &mut
             DhcpAction::None => {}
             DhcpAction::Send { to, msg } => {
                 if !*borrowed {
-                    let _ = chip.udp_close(SOCK_MGMT);
+                    // Its last SEND has ended (the gate above): the open's CLOSE goes ahead.
                     *borrowed = chip.udp_open(SOCK_MGMT, dhcp::CLIENT_PORT).is_ok();
                 }
                 let mut b = [0u8; dhcp::MSG_LEN];
@@ -634,11 +717,21 @@ fn dhcp_step(chip: &mut Chip, c: &mut DhcpClient, borrowed: &mut bool, cfg: &mut
         }
     }
     if *borrowed && !c.listening() {
-        *borrowed = false;
-        // udp_open closes first; a failed open is tried again on the next pass.
-        if chip.udp_open(SOCK_MGMT, m::PORT).is_err() {
-            *borrowed = true;
-            println!("net: FAULT cannot give socket 7 back to the management port; retrying");
+        // udp_open closes first, and not while the last DHCP send is under way (an ARP for a
+        // renewal's server): then socket 7 is given back on a later pass, at most SEND_END_MS
+        // (HIS 40 `8de5214c` before A1.11's 2 s: no CLOSE before the SEND ends). A failed open
+        // is tried again on the next pass.
+        match chip.udp_open(SOCK_MGMT, m::PORT) {
+            Ok(()) => {
+                *borrowed = false;
+                let _ = gates[1].may_take(false, now);
+            }
+            Err(ChError::SendUnderWay) => {
+                if gates[1].may_take(true, now) == Take::ChipStuck {
+                    *stuck = true;
+                }
+            }
+            Err(_) => println!("net: FAULT cannot give socket 7 back to the management port; retrying"),
         }
     }
     relink
@@ -650,7 +743,7 @@ fn dhcp_step(chip: &mut Chip, c: &mut DhcpClient, borrowed: &mut bool, cfg: &mut
 /// the sockets open again (A1.11; 0049). False if they cannot be opened.
 async fn relink(chip: &mut Chip, claim: &mut ipv4ll::Claim, p2: &mut crate::p2::P2, dhcpc: &mut Option<DhcpClient>, cfg: &mut NetConfig, borrowed: &mut bool) -> bool {
     p2.address_changed(chip, Instant::now().as_millis());
-    close_all(chip);
+    close_all(chip).await;
     *borrowed = false;
     let c = claim_link_local(chip, claim).await;
     if let Some(d) = dhcpc.as_mut() {
@@ -668,7 +761,8 @@ async fn relink(chip: &mut Chip, claim: &mut ipv4ll::Claim, p2: &mut crate::p2::
 /// DHCPDECLINE for a leased address in conflict (RFC 2131 section 3.1 item 5; 0049), broadcast
 /// from port 68 on socket 7; the caller closes the sockets after it.
 async fn send_decline(chip: &mut Chip, mac: [u8; 6], xid: u32, declined: Ip, server: Ip) {
-    let _ = chip.udp_close(SOCK_MGMT);
+    // Not before socket 7's last SEND has ended (HIS 40 `8de5214c`); a chip reset closes it.
+    let _ = close_sent(chip, SOCK_MGMT).await;
     if chip.udp_open(SOCK_MGMT, dhcp::CLIENT_PORT).is_ok() {
         let mut b = [0u8; dhcp::MSG_LEN];
         let n = dhcp::decline(xid, mac, declined, server, &mut b);
@@ -731,6 +825,9 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
     let (mut cfg, src, mut dhcpc) = configure(&mut chip, mac, start_cfg, &mut claim).await;
     // Socket 7 lent to DHCP (port 68) for a running exchange (A1.11).
     let mut dhcp_borrowed = false;
+    // A borrow waits for a send under way on socket 7 (T-A1-50; dhcp_client::TakeGate).
+    // [0] before a borrow, [1] before the give-back.
+    let mut take_gates = [TakeGate::default(); 2];
     print_cfg(&cfg, src);
 
     // All P2 sockets of Table B2-1 (1024-1027, 1029, 1035, 7250); 1028 is never opened (0017).
@@ -932,7 +1029,15 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
         // sockets can hold a borrow of socket 7 past its 2 s (0041).
         if let Some(c) = dhcpc.as_mut() {
             let t = Instant::now();
-            let relink_now = dhcp_step(&mut chip, c, &mut dhcp_borrowed, &mut cfg, p2, &mut mrx, Instant::now().as_millis());
+            let mut stuck = false;
+            let relink_now = dhcp_step(&mut chip, c, &mut dhcp_borrowed, &mut take_gates, &mut stuck, &mut cfg, p2, &mut mrx, Instant::now().as_millis());
+            if stuck {
+                // HIS 40 (`8de5214c`): a SEND on socket 7 that does not end: the chip is reset.
+                if !recover_chip(&mut chip, &mut dhcp_borrowed).await {
+                    return;
+                }
+                continue;
+            }
             step(&mut steps, 1, t);
             read_hp(&mut chip, p2, &mut rx, &mut hp_rx, &mut steps);
             if relink_now {
@@ -1057,7 +1162,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                                 }
                             };
                             flash_failures(server);
-                            close_all(&mut chip);
+                            close_all(&mut chip).await;
                             prev_cfg = Some(configured);
                             configured = want;
                             let (c, s, d) = configure(&mut chip, mac, want, &mut claim).await;
@@ -1435,7 +1540,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                                 }
                                 let now = Instant::now().as_millis();
                                 p2.address_changed(&mut chip, now);
-                                close_all(&mut chip);
+                                close_all(&mut chip).await;
                                 prev_cfg = Some(old);
                                 prev_stored = before.clone();
                                 let (c, s, dc) = configure(&mut chip, mac, want, &mut claim).await;
@@ -1520,7 +1625,7 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                             }
                             prev_cfg = None;
                             configured = p;
-                            close_all(&mut chip);
+                            close_all(&mut chip).await;
                             let (c, s, dc) = configure(&mut chip, mac, p, &mut claim).await;
                             cfg = c;
                             dhcpc = dc;

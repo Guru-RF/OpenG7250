@@ -54,6 +54,52 @@ pub enum State {
     Rebinding { until_ms: u64 },
 }
 
+/// The firmware's bound for a SEND to end (SEND_OK or TIMEOUT): past it the chip is taken as
+/// not responding. An unanswered ARP holds a SEND about 1.8 to 2.0 s (200 ms, up to 8 repeats;
+/// emu's HIS entry his/next-ch394send 34af54b7, not cleared yet: check against the cleared
+/// wording), so 2.5 s leaves margin over it. The wait happens with port 7251 still open, so it
+/// costs nothing against [`BORROW_MS`].
+pub const SEND_END_MS: u64 = 2_500;
+
+/// What the board does with socket 7 this pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Take {
+    /// No SEND under way: the socket may be closed and taken now.
+    Now,
+    /// A SEND under way: no CLOSE yet, the client is not polled; again next pass.
+    Wait,
+    /// A SEND under way for [`SEND_END_MS`]: the chip is not responding. No CLOSE: the board
+    /// resets the chip by its software reset and counts the datagram as lost.
+    ChipStuck,
+}
+
+/// The CH394 rule for socket 7 before a DHCP borrow (emu's HIS entry, pending clearance): never
+/// CLOSE or reopen a socket after a SEND until it has ended (SEND_OK or TIMEOUT; TIMEOUT is a
+/// lost datagram), and with neither within the firmware's bound, a software reset of the chip
+/// instead of a CLOSE, the datagram counted as lost. `udp_send` returns before the datagram
+/// leaves, so a management reply may still be under way when DHCP falls due. Counted from the
+/// first pass that found a send under way; a send that ends resets the count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TakeGate {
+    since: Option<u64>,
+}
+
+impl TakeGate {
+    /// `send_under_way`: the last SEND on socket 7 has not ended (`Ch394::send_done` false).
+    pub fn may_take(&mut self, send_under_way: bool, now: u64) -> Take {
+        if !send_under_way {
+            self.since = None;
+            return Take::Now;
+        }
+        let since = *self.since.get_or_insert(now);
+        if now.saturating_sub(since) >= SEND_END_MS {
+            self.since = None;
+            return Take::ChipStuck;
+        }
+        Take::Wait
+    }
+}
+
 /// What the board must do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
